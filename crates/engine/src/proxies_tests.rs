@@ -1,9 +1,14 @@
 //! Proxies end to end: create (background job) + attach + toggle gives the same composite modulo
 //! resolution (scale-aware effects and Motion), attach checks, export ignores proxies, toggling
-//! doesn't dirty the project, ingest copies on import.
+//! doesn't dirty the project, ingest copies on import, a proxy of a file the item no longer reads
+//! is stale (not read, reported, rebuilt by Create Proxies), also when the replacing file won't
+//! open as media, after an undo, and in a project opened again.
 
-use filmcraft_media::DemoScene;
-use filmcraft_project::{ParamValue, find_effect};
+use std::path::{Path, PathBuf};
+
+use filmcraft_media::{DemoScene, FrameRequest};
+use filmcraft_project::{ItemId, MediaRef, ParamValue, find_effect};
+use filmcraft_time::Tick;
 use serde_json::json;
 
 use crate::Session;
@@ -541,19 +546,32 @@ fn generated_proxy_attaches_when_the_stored_duration_is_too_long() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
-/// An output made from a file the item no longer is (relinked or refreshed while the job ran) is not applied.
+/// An output made from a file the item no longer is (another length stored, or the file written
+/// over and read again while the job ran) is not applied.
 #[test]
 fn an_item_changed_since_the_job_started_is_not_the_same_source() {
-    let root = tmp_dir("proxy-changed");
-    let a = root.join("a.mov");
+    use crate::proxies::unchanged_since_start;
+    let root = tempfile::tempdir().unwrap();
+    let a = root.path().join("a.mov");
     make_movie(&a, DemoScene::Aurora, W, H, 12);
     let (mut s, items, _) = session_with(&[&a]);
+    s.execute("media.refreshChanged", json!({})).unwrap();
     let clip = s.project.item(items[0]).unwrap().as_media().unwrap().clone();
     let started = vec![(items[0], a.to_string_lossy().into_owned(), clip.info.duration)];
-    assert!(crate::proxies::unchanged_since_start(&s.project, items[0], &started));
+    let out = job_output(&s, items[0], &root.path().join("a_Proxy.mov"));
+    assert!(unchanged_since_start(&s.project, &out, &started));
+    let before = s.project.clone();
     std::sync::Arc::make_mut(&mut s.project).item_mut(items[0]).unwrap().as_media_mut().unwrap().info.duration = clip.info.duration + clip.info.duration;
-    assert!(!crate::proxies::unchanged_since_start(&s.project, items[0], &started));
-    let _ = std::fs::remove_dir_all(&root);
+    assert!(!unchanged_since_start(&s.project, &out, &started));
+    s.project = before;
+    // another movie of the same length written over the first and read again: the stored length
+    // is still the first's, and a proxy of the first is not one of it
+    let other = root.path().join("other.mov");
+    make_movie(&other, DemoScene::CityNight, W / 2, H / 2, 12);
+    std::fs::copy(&other, &a).unwrap();
+    assert_eq!(s.execute("media.refreshChanged", json!({})).unwrap()["refreshed"], json!([items[0].0]));
+    assert_eq!(s.project.item(items[0]).unwrap().duration(), clip.info.duration, "the stored length is the first's");
+    assert!(!unchanged_since_start(&s.project, &out, &started));
 }
 
 /// A job that finishes after another project was installed must not apply its outputs: its item ids
@@ -567,11 +585,11 @@ fn a_finished_job_of_a_replaced_project_applies_nothing() {
     let before = s.project.item(items[0]).unwrap().as_media().unwrap().media.clone();
     let out = root.join("copy.mov");
     make_movie(&out, DemoScene::Aurora, W, H, 12);
+    let output = job_output(&s, items[0], &out);
     let pending = |epoch| crate::proxies::PendingJob {
         job: u64::MAX,
         on_done: crate::proxies::OnDone::ReplaceMedia,
-        outputs: std::sync::Arc::new(std::sync::Mutex::new(vec![(items[0], out.to_string_lossy().into_owned())])),
-        source_durations: Default::default(),
+        outputs: std::sync::Arc::new(std::sync::Mutex::new(vec![output.clone()])),
         started_from: Vec::new(),
         epoch,
     };
@@ -582,4 +600,1395 @@ fn a_finished_job_of_a_replaced_project_applies_nothing() {
     s.media_jobs.push(pending(s.document_epoch));
     crate::proxies::poll(&mut s);
     assert_ne!(s.project.item(items[0]).unwrap().as_media().unwrap().media, before);
+}
+
+/// The width of the pictures the monitors get for `item`: a proxy's are its own size, the
+/// original's theirs.
+fn monitor_width(s: &Session, item: ItemId) -> u32 {
+    s.source(item).unwrap().video_frame(FrameRequest { time: Tick::ZERO, scale: 1.0 }).unwrap().width
+}
+
+/// The width of the pictures in the file at `path`.
+fn file_width(s: &Session, path: &str) -> u32 {
+    s.media.open_file(path, &*s.services).unwrap().info().video.as_ref().unwrap().width
+}
+
+/// The file `item` reads.
+fn media_file(s: &Session, item: ItemId) -> String {
+    match &s.project.item(item).unwrap().as_media().unwrap().media {
+        MediaRef::File { path } => path.clone(),
+        MediaRef::Generator(_) => panic!("not file media"),
+    }
+}
+
+/// `media.findMissing`'s status for `item`, if it lists it.
+fn listed_status(s: &mut Session, item: ItemId) -> Option<String> {
+    let r = s.execute("media.findMissing", json!({})).unwrap();
+    r["missing"].as_array().unwrap().iter().find(|m| m["item"] == json!(item.0)).map(|m| m["status"].as_str().unwrap().to_string())
+}
+
+/// `media.status`'s `proxy.stale` for `item`.
+fn reported_stale(s: &mut Session, item: ItemId) -> bool {
+    s.execute("media.status", json!({"item": item.0})).unwrap()[0]["proxy"]["stale"].as_bool().unwrap()
+}
+
+/// A folder of a test's files, removed with it whether the test passes or fails. A path itself, so
+/// a test that takes it apart keeps it, and the folder, as long as it uses it.
+struct TempRoot(tempfile::TempDir);
+
+impl std::ops::Deref for TempRoot {
+    type Target = Path;
+    fn deref(&self) -> &Path {
+        self.0.path()
+    }
+}
+
+impl AsRef<Path> for TempRoot {
+    fn as_ref(&self) -> &Path {
+        self.0.path()
+    }
+}
+
+/// A new [`TempRoot`], its folder named after `name`.
+fn temp_root(name: &str) -> TempRoot {
+    TempRoot(tempfile::Builder::new().prefix(name).tempdir().unwrap())
+}
+
+/// A session reading `a.mov` through `proxy.mp4`, a proxy of other pictures at another size, with
+/// the media files' stamps taken as the watcher's first look takes them; beside them `b.mov`, another
+/// scene at a third size. All in `root`.
+struct Proxied {
+    s: Session,
+    item: ItemId,
+    root: TempRoot,
+    a: PathBuf,
+    b: PathBuf,
+    proxy: String,
+    /// What `media.toggleProxies` counted as proxied clips while the proxy was current.
+    proxied_count: u64,
+}
+
+fn proxied(name: &str) -> Proxied {
+    proxied_at(name, 1, 12, Path::to_path_buf)
+}
+
+/// [`proxied`] with `a.mov` `scale` times as wide and high, all three movies `frames` long, and
+/// `a.mov` imported under the path `named` gives it.
+fn proxied_at(name: &str, scale: u32, frames: i64, named: fn(&Path) -> PathBuf) -> Proxied {
+    let mut p = proxied_unwatched(name, scale, frames, named);
+    p.s.execute("media.refreshChanged", json!({})).unwrap();
+    p
+}
+
+/// [`proxied_at`] before the watcher's first look at its files.
+fn proxied_unwatched(name: &str, scale: u32, frames: i64, named: fn(&Path) -> PathBuf) -> Proxied {
+    let root = temp_root(name);
+    let (a, b, proxy) = (root.join("a.mov"), root.join("b.mov"), root.join("proxy.mp4"));
+    make_movie(&a, DemoScene::Aurora, scale * W, scale * H, frames);
+    make_movie(&b, DemoScene::CityNight, W / 2, H / 2, frames);
+    make_movie(&proxy, DemoScene::Plasma, W / 4, H / 4, frames);
+    let (mut s, items, _) = session_with(&[&named(&a)]);
+    let item = items[0];
+    let proxy = proxy.to_string_lossy().into_owned();
+    s.execute("media.attachProxies", json!({"item": item.0, "path": proxy})).unwrap();
+    let proxied_count = s.execute("media.toggleProxies", json!({"enabled": true})).unwrap()["clipsWithProxies"].as_u64().unwrap();
+    assert_eq!(monitor_width(&s, item), file_width(&s, &proxy), "the proxy is read");
+    assert_eq!((listed_status(&mut s, item), reported_stale(&mut s, item)), (None, false));
+    assert!(proxied_count >= 1, "a current proxy counts as proxied");
+    Proxied { s, item, root, a, b, proxy, proxied_count }
+}
+
+/// [`proxied`], then `change` makes the item read another file (`b.mov`'s pictures): the monitors
+/// read that file, as export does, the proxy is reported stale, and toggling proxies no longer
+/// counts it as proxied.
+fn stale_after(name: &str, change: impl FnOnce(&mut Session, ItemId, &Path, &Path)) -> Proxied {
+    let mut p = proxied(name);
+    let while_current = p.proxied_count;
+    change(&mut p.s, p.item, &p.a, &p.b);
+    let s = &mut p.s;
+    assert_stale(s, p.item, &p.proxy);
+    let counted = s.execute("media.toggleProxies", json!({"enabled": true})).unwrap()["clipsWithProxies"].as_u64().unwrap();
+    assert_eq!(counted, while_current - 1, "a stale proxy is not counted as a clip that plays its proxy");
+    p
+}
+
+/// `item` reads its file, as export does, not `proxy`, which is reported stale; the original is not
+/// missing.
+fn assert_stale(s: &mut Session, item: ItemId, proxy: &str) {
+    let now = file_width(s, &media_file(s, item));
+    assert_ne!(now, file_width(s, proxy), "the file the item reads now is another size than its proxy");
+    assert_eq!(monitor_width(s, item), now, "the monitors read the file export reads, not the proxy made from another");
+    assert_eq!(listed_status(s, item).as_deref(), Some("proxyStale"));
+    assert!(reported_stale(s, item));
+    assert!(!s.offline.missing.contains(&item), "the original is not missing");
+}
+
+/// Wait for the jobs reading anew the files a project opened (or an import found again) to finish,
+/// and land their reads, as the app does between frames.
+fn reads_landed(s: &mut Session) {
+    let busy = |s: &Session| s.jobs.iter().any(|j| !j.progress.finished.load(std::sync::atomic::Ordering::Relaxed));
+    for _ in 0..6000 {
+        if !busy(s) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    s.poll_persistence();
+    assert!(s.pending_reads.is_empty(), "the reads landed");
+}
+
+/// Copy `from` to `to` as Finder or `cp -p` copies a file: the copy keeps the time `from` has.
+fn copy_keeping_its_time(from: &Path, to: &Path) {
+    std::fs::copy(from, to).unwrap();
+    let modified = |f: &Path| std::fs::metadata(f).unwrap().modified().unwrap();
+    std::fs::File::options().write(true).open(to).unwrap().set_modified(modified(from)).unwrap();
+    assert_eq!(modified(to), modified(from), "the copy keeps its time");
+}
+
+/// The watcher (`media.refreshChanged`) reads a file written over the original again.
+fn replace_on_disk(s: &mut Session, item: ItemId, a: &Path, b: &Path) {
+    std::fs::copy(b, a).unwrap();
+    assert_eq!(s.execute("media.refreshChanged", json!({})).unwrap()["refreshed"], json!([item.0]));
+}
+
+#[test]
+fn a_proxy_of_a_file_replaced_on_disk_is_stale_and_not_read() {
+    stale_after("proxy-stale-replaced", replace_on_disk);
+}
+
+#[test]
+fn a_proxy_of_a_file_linked_to_another_is_stale_and_not_read() {
+    stale_after("proxy-stale-relinked", |s, item, _, b| {
+        s.execute("media.relink", json!({"item": item.0, "path": b.to_string_lossy(), "force": true})).unwrap();
+    });
+}
+
+#[test]
+fn create_proxies_rebuilds_a_stale_proxy() {
+    let Proxied { mut s, item, root: _root, .. } = stale_after("proxy-stale-rebuilt", replace_on_disk);
+    let r = s.execute("media.createProxies", json!({"items": [item.0], "preset": "prores_proxy_half", "wait": true})).unwrap();
+    let out = r["outputs"][0]["path"].as_str().unwrap_or_else(|| panic!("{r}")).to_string();
+    assert_eq!(s.project.item(item).unwrap().as_media().unwrap().proxy, Some(MediaRef::File { path: out.clone() }), "the new proxy is attached");
+    assert_ne!(file_width(&s, &out), file_width(&s, &media_file(&s, item)), "the new proxy is smaller than the file");
+    assert_eq!(monitor_width(&s, item), file_width(&s, &out), "the new proxy is read");
+    assert_eq!((listed_status(&mut s, item), reported_stale(&mut s, item)), (None, false));
+}
+
+/// Reconnect Full Resolution Media keeps a proxy as current as the records prove it. Linked to a
+/// copy of the file it was made from that kept its time (Finder, `cp -p`), a current proxy stays
+/// current, now made from the copy, so the copy edited in place later makes it stale; a copy of
+/// another date (`cp` without `-p`) proves nothing, and the proxy is stale on it. Linked to another
+/// file, or to the file at its own path written over since FilmCraft last read it (automatic
+/// refresh off), it is stale; and a stale proxy stays stale.
+#[test]
+fn reconnecting_full_resolution_media_keeps_a_proxy_as_current_as_it_was() {
+    // current: linked to a copy of its file, the proxy is still read
+    let Proxied { mut s, item, root, a, proxy, .. } = proxied_at("proxy-reconnect", 2, 48, Path::to_path_buf);
+    let copy = root.join("copy.mov");
+    copy_keeping_its_time(&a, &copy);
+    s.execute("media.reconnectFullRes", json!({"item": item.0, "path": copy.to_string_lossy(), "force": true})).unwrap();
+    assert_eq!(media_file(&s, item), copy.to_string_lossy(), "linked");
+    assert_eq!(monitor_width(&s, item), file_width(&s, &proxy), "the proxy is still read");
+    assert_eq!((listed_status(&mut s, item), reported_stale(&mut s, item)), (None, false));
+    s.execute("media.refreshChanged", json!({})).unwrap();
+    edit_in_place(&copy, None);
+    assert_eq!(s.execute("media.refreshChanged", json!({})).unwrap()["refreshed"], json!([item.0]));
+    assert_stale(&mut s, item, &proxy);
+    // a copy of another date
+    let Proxied { mut s, item, root, a, proxy, .. } = proxied("proxy-reconnect-dated");
+    let copy = root.join("copy.mov");
+    std::fs::copy(&a, &copy).unwrap();
+    let day = std::time::Duration::from_secs(86_400);
+    std::fs::File::options().write(true).open(&copy).unwrap().set_modified(std::time::UNIX_EPOCH + day).unwrap();
+    s.execute("media.reconnectFullRes", json!({"item": item.0, "path": copy.to_string_lossy(), "force": true})).unwrap();
+    assert_stale(&mut s, item, &proxy);
+    // another file
+    let Proxied { mut s, item, root: _root, b, proxy, .. } = proxied("proxy-reconnect-other");
+    s.execute("media.reconnectFullRes", json!({"item": item.0, "path": b.to_string_lossy(), "force": true})).unwrap();
+    assert_eq!(media_file(&s, item), b.to_string_lossy(), "linked");
+    assert_stale(&mut s, item, &proxy);
+    // the file at its own path, written over in place since it was last read
+    let Proxied { mut s, item, root: _root, a, proxy, .. } = proxied_at("proxy-reconnect-same-path", 2, 48, Path::to_path_buf);
+    edit_in_place(&a, None);
+    s.execute("media.reconnectFullRes", json!({"item": item.0, "path": a.to_string_lossy(), "force": true})).unwrap();
+    assert_stale(&mut s, item, &proxy);
+    // stale: linked to a copy of the file it reads now, which is still not what the proxy was made from
+    let Proxied { mut s, item, root, .. } = stale_after("proxy-reconnect-stale", replace_on_disk);
+    let copy = root.join("copy.mov");
+    std::fs::copy(media_file(&s, item), &copy).unwrap();
+    s.execute("media.reconnectFullRes", json!({"item": item.0, "path": copy.to_string_lossy()})).unwrap();
+    assert_eq!(media_file(&s, item), copy.to_string_lossy(), "linked");
+    assert_eq!(monitor_width(&s, item), file_width(&s, &copy.to_string_lossy()), "the stale proxy is still not read");
+    assert_eq!(listed_status(&mut s, item).as_deref(), Some("proxyStale"));
+}
+
+/// An original edited in place where its identity can't see, and read again, has a stale proxy. A
+/// copy of the edited file that kept its time, or a hard link to it, carries the edit under another
+/// name: reconnected to either, the proxy stays stale. The hard link is made only where the file
+/// system has hard links.
+#[test]
+fn a_copy_or_a_hard_link_of_an_original_edited_in_place_keeps_its_proxy_stale() {
+    for hard_link in [false, true] {
+        let Proxied { mut s, item, root, a, proxy, .. } = proxied_at("proxy-edited-elsewhere", 2, 48, Path::to_path_buf);
+        edit_in_place(&a, None);
+        assert_eq!(s.execute("media.refreshChanged", json!({})).unwrap()["refreshed"], json!([item.0]));
+        assert!(reported_stale(&mut s, item), "the premise: the edit is seen at the original's path");
+        let other = root.join("other.mov");
+        if !hard_link {
+            copy_keeping_its_time(&a, &other);
+        } else if let Err(e) = std::fs::hard_link(&a, &other) {
+            assert!(filmcraft_format::atomic::is_unsupported(&e), "a hard link where the file system has them: {e}");
+            eprintln!("SKIPPED (the hard link case): this file system has no hard links ({e})");
+            continue;
+        }
+        s.execute("media.reconnectFullRes", json!({"item": item.0, "path": other.to_string_lossy(), "force": true})).unwrap();
+        assert_eq!(media_file(&s, item), other.to_string_lossy(), "linked");
+        assert_stale(&mut s, item, &proxy);
+    }
+}
+
+/// A file written over the original that won't open as media (bad bytes, media FilmCraft can't
+/// read): the item records what the watcher saw of it all the same, so the proxy made from the old
+/// file is stale and the monitors stand down from it, as export already does.
+#[test]
+fn a_proxy_of_a_file_replaced_by_one_that_wont_open_is_stale() {
+    let mut p = proxied("proxy-stale-unreadable");
+    let gone = file_width(&p.s, &media_file(&p.s, p.item));
+    std::fs::write(&p.a, b"not a movie, and not the file the proxy was made from").unwrap();
+    let revision = p.s.revision;
+    let key = |s: &Session| s.media.picture_key(&s.project, p.item);
+    let read_from_the_proxy = key(&p.s);
+    let r = p.s.execute("media.refreshChanged", json!({})).unwrap();
+    assert_eq!(r["refreshed"], json!([]), "nothing refreshes: the file won't open as media");
+    assert_ne!(p.s.revision, revision, "the pictures cached from the proxy are made again");
+    // the pool let go of the source it opened from the old file, and of the proxy it read instead
+    assert_ne!(key(&p.s), read_from_the_proxy, "no picture cached from the proxy stands for the pictures read now");
+    let s = &mut p.s;
+    // The way the app reads monitors: once the file behind the source stops decoding, the slate
+    // in the item's own size shows. A stale proxy's pictures are smaller than that; a read proxy's
+    // decode fine and never fall back to it.
+    let monitor = s.media.monitor_source(p.item, s.source(p.item).unwrap());
+    for _ in 0..crate::media_pool::DAMAGED_AFTER {
+        let _ = monitor.video_frame(FrameRequest { time: Tick::ZERO, scale: 1.0 });
+    }
+    assert_eq!(
+        monitor.video_frame(FrameRequest { time: Tick::ZERO, scale: 1.0 }).unwrap().width,
+        gone,
+        "the monitors are off the proxy: the unreadable file shows the slate in the item's size"
+    );
+    assert_eq!(listed_status(s, p.item).as_deref(), Some("proxyStale"));
+    assert!(reported_stale(s, p.item));
+    let counted = s.execute("media.toggleProxies", json!({"enabled": true})).unwrap()["clipsWithProxies"].as_u64().unwrap();
+    assert_eq!(counted, p.proxied_count - 1, "a stale proxy is not counted as a clip that plays its proxy");
+}
+
+/// Undoing an edit made before the file was written over brings the project back as it was, but
+/// not the file: the proxy made from the old file stays stale.
+#[test]
+fn undoing_an_edit_made_before_the_file_was_replaced_keeps_its_proxy_stale() {
+    stale_after("proxy-stale-undo", |s, item, a, b| {
+        let seq = s.state.active_sequence.unwrap();
+        s.edit("Rename", |p, _| {
+            p.item_mut(seq).unwrap().name = "renamed".into();
+            Ok(())
+        })
+        .unwrap();
+        replace_on_disk(s, item, a, b);
+        s.undo().unwrap();
+        assert_ne!(s.project.item(seq).unwrap().name, "renamed", "the edit is undone");
+    });
+}
+
+/// A look between the link away and the undo drops the path from the watched set; a file written
+/// over `a.mov` meanwhile, while no item names it, is the file the item reads again when the undo
+/// brings it back. The next look reads it anew (its record's stamp is what it has of the path), so
+/// the proxy made from the old file is stale, not current on a record that predates the replacement.
+#[test]
+fn undoing_a_link_back_to_a_file_written_over_while_no_item_named_it_makes_its_proxy_stale() {
+    let Proxied { mut s, item, root: _root, a, b, proxy, .. } = proxied("proxy-stale-undo-back");
+    s.execute("media.relink", json!({"item": item.0, "path": b.to_string_lossy(), "force": true})).unwrap();
+    // a look with the item away drops a.mov from the watched set, keeping only its read.
+    s.execute("media.refreshChanged", json!({})).unwrap();
+    std::fs::copy(&b, &a).unwrap();
+    s.undo().unwrap();
+    assert_eq!(media_file(&s, item), a.to_string_lossy(), "the item reads a.mov again");
+    s.execute("media.refreshChanged", json!({})).unwrap();
+    assert_stale(&mut s, item, &proxy);
+}
+
+/// The file replaced and read again after the project was saved, and the project, still as saved,
+/// opened again: the proxy made from the file before is stale in the project opened again too.
+#[test]
+fn a_proxy_of_a_file_replaced_since_the_project_was_saved_is_stale_when_it_is_opened_again() {
+    stale_after("proxy-stale-reopened", |s, item, a, b| {
+        let saved = a.with_file_name("p.fcproj").to_string_lossy().into_owned();
+        s.execute("file.saveAs", json!({"path": saved})).unwrap();
+        replace_on_disk(s, item, a, b);
+        s.execute("file.open", json!({"path": saved})).unwrap();
+        reads_landed(s);
+        assert!(s.project.item(item).unwrap().as_media().unwrap().proxy.is_some(), "the project as saved, with its proxy");
+    });
+}
+
+/// A proxy stands in for its original while the file is missing. Another file found at its path
+/// once the project checks again (here, on an import) is not the file the proxy was made from.
+#[test]
+fn a_proxy_of_a_missing_file_that_comes_back_as_another_is_stale() {
+    stale_after("proxy-stale-came-back", |s, item, a, b| {
+        let away = a.with_extension("away");
+        std::fs::rename(a, &away).unwrap();
+        s.execute("media.findMissing", json!({})).unwrap();
+        assert!(s.offline.missing.contains(&item), "missing");
+        let proxy = s.project.item(item).unwrap().as_media().unwrap().proxy.clone();
+        let Some(MediaRef::File { path: proxy }) = proxy else { panic!("a proxy file is attached") };
+        assert_eq!(monitor_width(s, item), file_width(s, &proxy), "the proxy stands in for the missing file");
+        assert!(!reported_stale(s, item), "a missing original doesn't make its proxy stale");
+        std::fs::copy(b, a).unwrap();
+        let other = a.with_file_name("other.mov");
+        make_movie(&other, DemoScene::Plasma, W, H, 12);
+        s.execute("file.import", json!({"paths": [other.to_string_lossy()]})).unwrap();
+        reads_landed(s);
+    });
+}
+
+/// A file written over the original that won't open as media is not a file the project imported or
+/// linked: Make Offline, asked to delete the items' files, leaves it on disk.
+#[test]
+fn make_offline_leaves_a_file_written_over_the_original_that_wont_open() {
+    let Proxied { mut s, item, root: _root, a, .. } = proxied("proxy-unreadable-kept");
+    std::fs::write(&a, b"not a movie, and not the file the project imported").unwrap();
+    s.execute("media.refreshChanged", json!({})).unwrap();
+    assert!(reported_stale(&mut s, item), "the proxy is stale");
+    let r = s.execute("media.makeOffline", json!({"items": [item.0], "deleteFiles": true})).unwrap();
+    assert_eq!(r["deleted"], json!([]), "{r}");
+    assert!(a.exists(), "the file the project never imported is still there");
+}
+
+/// A proxy attached to an item without a recorded identity (an interchange import, a file that
+/// couldn't be read at import) records the file it was made from all the same, so a link to
+/// another file makes it stale. An attach reads nothing: one made while its original is away
+/// records the item's record of it alike, with the same result.
+#[test]
+fn a_proxy_attached_to_an_item_without_an_identity_is_stale_once_linked_to_another_file() {
+    for original_away in [false, true] {
+        stale_after("proxy-no-identity", |s, item, a, b| {
+            let proxy = s.project.item(item).unwrap().as_media().unwrap().proxy.clone();
+            s.execute("media.detachProxies", json!({"items": [item.0]})).unwrap();
+            std::sync::Arc::make_mut(&mut s.project).item_mut(item).unwrap().as_media_mut().unwrap().identity = None;
+            let away = a.with_extension("away");
+            if original_away {
+                std::fs::rename(a, &away).unwrap();
+            }
+            let Some(MediaRef::File { path: proxy }) = proxy else { panic!("a proxy file is attached") };
+            s.execute("media.attachProxies", json!({"item": item.0, "path": proxy})).unwrap();
+            if original_away {
+                std::fs::rename(&away, a).unwrap();
+            }
+            assert!(!reported_stale(s, item), "nothing tells the file it was made from apart from another yet");
+            s.execute("media.relink", json!({"item": item.0, "path": b.to_string_lossy(), "force": true})).unwrap();
+        });
+    }
+}
+
+/// `a` named through a folder beside it and back (`sub/../a.mov`): the same file, spelled as a
+/// project opened again never spells it.
+fn through_a_folder(a: &Path) -> PathBuf {
+    let sub = a.with_file_name("sub");
+    std::fs::create_dir_all(&sub).unwrap();
+    sub.join("..").join(a.file_name().unwrap())
+}
+
+/// Write over the middle of `file` in place, at its size with its first and last MiB kept (all an
+/// identity reads), and date it two seconds after `dated` (now when None), so it is seen as changed
+/// whatever the file system's timestamp resolution: its identity can't tell it from the file before.
+fn edit_in_place(file: &Path, dated: Option<std::time::SystemTime>) {
+    let identity = || crate::relink::identity_of(&crate::FsServices, &file.to_string_lossy()).unwrap();
+    let before = identity();
+    let mut bytes = std::fs::read(file).unwrap();
+    let span = crate::relink::FINGERPRINT_SPAN;
+    assert!(bytes.len() > 2 * span + 64, "a file larger than the two MiB an identity reads: {} bytes", bytes.len());
+    let middle = bytes.len() / 2;
+    for b in &mut bytes[middle..middle + 64] {
+        *b = !*b;
+    }
+    std::fs::write(file, &bytes).unwrap();
+    let at = dated.unwrap_or_else(std::time::SystemTime::now) + std::time::Duration::from_secs(2);
+    std::fs::File::options().write(true).open(file).unwrap().set_modified(at).unwrap();
+    assert_eq!(identity(), before, "the identity can't tell the edited file from the one before");
+}
+
+/// The file a proxy was made from, edited in place at its size with its first and last MiB kept
+/// (all an identity reads), dated now or before 1970, or imported under another spelling of its
+/// path than the project opened again gives it: the proxy is stale once the watcher reads the file
+/// again, and still stale in the project opened again from the file saved before the edit.
+#[test]
+fn a_proxy_of_a_file_edited_in_place_at_its_size_is_stale_also_in_the_project_opened_again() {
+    let year = std::time::Duration::from_secs(365 * 86_400);
+    let as_given: fn(&Path) -> PathBuf = Path::to_path_buf;
+    for (dated, named) in [(None, as_given), (Some(std::time::UNIX_EPOCH - year), as_given), (None, through_a_folder)] {
+        let Proxied { mut s, item, root, a, proxy, .. } = proxied_at("proxy-stale-in-place", 2, 48, named);
+        let imported_as = media_file(&s, item);
+        let date = |t| std::fs::File::options().write(true).open(&a).unwrap().set_modified(t).unwrap();
+        if let Some(t) = dated {
+            date(t);
+            assert_eq!(s.execute("media.refreshChanged", json!({})).unwrap()["refreshed"], json!([item.0]), "another date is a change");
+            s.execute("media.attachProxies", json!({"item": item.0, "path": proxy})).unwrap();
+            assert!(!reported_stale(&mut s, item), "made from the file as dated now");
+        }
+        let saved = root.join("p.fcproj").to_string_lossy().into_owned();
+        s.execute("file.saveAs", json!({"path": saved})).unwrap();
+        edit_in_place(&a, dated);
+        assert_eq!(s.execute("media.refreshChanged", json!({})).unwrap()["refreshed"], json!([item.0]));
+        assert_stale(&mut s, item, &proxy);
+        s.execute("file.open", json!({"path": saved})).unwrap();
+        reads_landed(&mut s);
+        assert!(s.project.item(item).unwrap().as_media().unwrap().proxy.is_some(), "the project as saved, with its proxy");
+        if imported_as.contains("..") {
+            assert_ne!(media_file(&s, item), imported_as, "opened again, the item names its file another way");
+        }
+        assert_stale(&mut s, item, &proxy);
+    }
+}
+
+/// A proxy attaches only to file media, `force` included: there is no file to record for a
+/// generator, so the command refuses it rather than answering `attached` to an attach that
+/// records nothing. A batch naming one attaches nothing at all, not some of it.
+#[test]
+fn a_proxy_never_attaches_to_an_item_that_is_not_file_media() {
+    let root = temp_root("attach-not-file");
+    let (a, proxy) = (root.join("a.mov"), root.join("proxy.mp4"));
+    make_movie(&a, DemoScene::Aurora, W, H, 12);
+    make_movie(&proxy, DemoScene::Plasma, W / 4, H / 4, 12);
+    let (mut s, items, _) = session_with(&[&a]);
+    let matte = ItemId(s.execute("file.newColorMatte", json!({})).unwrap()["item"].as_u64().unwrap());
+    let r = s.execute("media.attachProxies", json!({"item": matte.0, "path": proxy.to_string_lossy(), "force": true}));
+    assert!(r.is_err(), "force cannot make an attachment that records nothing: {r:?}");
+    assert!(s.project.item(matte).unwrap().as_media().unwrap().proxy.is_none(), "nothing was attached");
+    let r =
+        s.execute("media.attachProxies", json!({"items": [items[0].0, matte.0], "paths": [proxy.to_string_lossy(), proxy.to_string_lossy()], "force": true}));
+    assert!(r.is_err(), "nor in a batch: {r:?}");
+    assert!(s.project.item(items[0]).unwrap().as_media().unwrap().proxy.is_none(), "the batch is all or nothing");
+}
+
+/// A proxy attached by an older build records nothing it was made from: it is read whatever becomes
+/// of the file, as the build that attached it read it.
+#[test]
+fn a_proxy_attached_by_an_older_build_is_never_stale() {
+    let Proxied { mut s, item, root: _root, a, b, proxy, .. } = proxied("proxy-older-build");
+    std::sync::Arc::make_mut(&mut s.project).item_mut(item).unwrap().as_media_mut().unwrap().proxy_made_from = None;
+    replace_on_disk(&mut s, item, &a, &b);
+    assert_eq!(monitor_width(&s, item), file_width(&s, &proxy), "the proxy is still read");
+    assert_eq!((listed_status(&mut s, item), reported_stale(&mut s, item)), (None, false));
+}
+
+/// A movie written over by bytes that won't open, which the watcher hasn't read (automatic refresh
+/// off): Create Proxies makes no proxy from the decoder the monitors still hold of the file as it
+/// was, and the job says why.
+#[test]
+fn create_proxies_makes_no_proxy_of_a_file_that_no_longer_opens() {
+    let root = temp_root("proxy-of-unopenable");
+    let a = root.join("a.mov");
+    make_movie(&a, DemoScene::Aurora, W, H, 12);
+    let (mut s, items, _) = session_with(&[&a]);
+    let item = items[0];
+    assert!(s.source(item).is_some_and(|src| !src.is_offline_slate()), "the monitors hold a decoder of the file");
+    std::fs::write(&a, b"not a movie, and not the file the monitors read").unwrap();
+    let r = s.execute("media.createProxies", json!({"items": [item.0], "wait": true})).unwrap();
+    let proxy = &s.project.item(item).unwrap().as_media().unwrap().proxy;
+    assert!(proxy.is_none(), "no proxy of the file as it was: {proxy:?}");
+    let job = s.jobs.iter().find(|j| json!(j.id) == r["job"]).unwrap();
+    assert!(job.progress.error.lock().unwrap().is_some(), "the job says the file can't be read");
+}
+
+/// A generated proxy records the copy its job encoded, not the item's record as it is when the job's
+/// output is applied: an item with no record of its original yet (no read of this build reached it)
+/// whose original is gone by then still gets its proxy, which stands in for it, and another file
+/// found at its path later is not what the proxy was made from.
+#[test]
+fn a_generated_proxy_records_what_its_job_encoded_even_when_the_original_is_gone_by_its_end() {
+    let root = temp_root("proxy-encoded-origin");
+    let (a, b, out) = (root.join("a.mov"), root.join("b.mov"), root.join("a_Proxy.mov"));
+    make_movie(&a, DemoScene::Aurora, W, H, 12);
+    make_movie(&b, DemoScene::CityNight, W / 2, H / 2, 12);
+    let (mut s, items, _) = session_with(&[&a]);
+    let item = items[0];
+    s.execute("media.refreshChanged", json!({})).unwrap();
+    // what the job read and wrote
+    let copy = s.media.open_copy(&s.project, item, &*s.services).unwrap();
+    make_movie(&out, DemoScene::Plasma, W / 4, H / 4, 12);
+    std::fs::rename(&a, a.with_extension("away")).unwrap();
+    std::sync::Arc::make_mut(&mut s.project).item_mut(item).unwrap().as_media_mut().unwrap().last_read = None;
+    queue_finished(&mut s, item, crate::proxies::OnDone::AttachProxies, &out, copy);
+    crate::proxies::poll(&mut s);
+    assert_eq!(s.project.item(item).unwrap().as_media().unwrap().proxy, Some(MediaRef::File { path: out.to_string_lossy().into_owned() }));
+    assert!(!reported_stale(&mut s, item), "the proxy stands in for the missing original");
+    std::fs::copy(&b, &a).unwrap();
+    assert_eq!(s.execute("media.refreshChanged", json!({})).unwrap()["refreshed"], json!([item.0]));
+    assert!(reported_stale(&mut s, item), "another file at the path is not what the proxy was made from");
+}
+
+/// `out`, a job's output on `item`, encoded from `copy`, which read the file `origin` describes.
+fn output_of(item: ItemId, out: &Path, (copy, origin): (filmcraft_media::SharedSource, filmcraft_project::FileRecord)) -> crate::proxies::JobOutput {
+    crate::proxies::JobOutput { item, path: out.to_string_lossy().into_owned(), duration: copy.info().duration, origin }
+}
+
+/// `out`, a job's output on `item`, encoded from a copy of the item's file as it is now.
+fn job_output(s: &Session, item: ItemId, out: &Path) -> crate::proxies::JobOutput {
+    output_of(item, out, s.media.open_copy(&s.project, item, &*s.services).unwrap())
+}
+
+/// Queue `outputs` of a finished job on `item`, for the next poll to apply as `on_done`, by a job
+/// started while the item named the file and length it names now.
+fn queue_outputs(s: &mut Session, item: ItemId, on_done: crate::proxies::OnDone, outputs: Vec<crate::proxies::JobOutput>) {
+    let started = (item, media_file(s, item), s.project.item(item).unwrap().duration());
+    s.media_jobs.push(crate::proxies::PendingJob {
+        job: u64::MAX,
+        on_done,
+        outputs: std::sync::Arc::new(std::sync::Mutex::new(outputs)),
+        started_from: vec![started],
+        epoch: s.document_epoch,
+    });
+}
+
+/// [`queue_outputs`] of `out`, encoded from `copy`.
+fn queue_finished(
+    s: &mut Session,
+    item: ItemId,
+    on_done: crate::proxies::OnDone,
+    out: &Path,
+    copy: (filmcraft_media::SharedSource, filmcraft_project::FileRecord),
+) {
+    queue_outputs(s, item, on_done, vec![output_of(item, out, copy)]);
+}
+
+/// Put `bytes` at `at` the way an app saving by rename does: a source opened on the file before
+/// still reads the file as it was.
+fn rename_over(at: &Path, bytes: &[u8]) {
+    let incoming = at.with_extension("incoming");
+    std::fs::write(&incoming, bytes).unwrap();
+    std::fs::rename(&incoming, at).unwrap();
+}
+
+/// Code a [`TestFiles`] runs once, at the next reader it opens.
+type Hook = std::sync::Mutex<Option<Box<dyn FnOnce() + Send>>>;
+
+/// Run what `hook` holds, once, outside its lock, so the code may set another hook.
+fn run_hook(hook: &Hook) {
+    let then = hook.lock().unwrap().take();
+    if let Some(then) = then {
+        then();
+    }
+}
+
+/// The file system, as other apps and the host change it around FilmCraft's reads: it runs
+/// `before` and `after` just before and just after the next reader it opens (another app saving
+/// over a file the moment FilmCraft opens it), counts the reads of each file's content by the
+/// file's name, and opens readers of the file `untimed` names, while it names one, without the
+/// time their file was last written (a host that can't tell).
+#[derive(Default)]
+struct TestFiles {
+    before: Hook,
+    after: Hook,
+    read: std::sync::Mutex<std::collections::HashMap<String, usize>>,
+    untimed: std::sync::Mutex<Option<String>>,
+}
+
+impl TestFiles {
+    /// How many times content was read from files of `file`'s name.
+    fn reads(&self, file: &Path) -> usize {
+        self.read.lock().unwrap().get(&*file.file_name().unwrap().to_string_lossy()).copied().unwrap_or(0)
+    }
+
+    fn count(&self, path: &str) {
+        let name = Path::new(path).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        *self.read.lock().unwrap().entry(name).or_default() += 1;
+    }
+
+    /// Hold the next reader opened, just before it opens or, `opened`, just after, until the
+    /// returned sender sends or goes: a job reading the file is under way, but its read hasn't
+    /// landed. The returned receiver hears when the reader is reached.
+    fn hold_next_reader(&self, opened: bool) -> (std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>) {
+        let ((release, held), (reached, at)) = (std::sync::mpsc::channel(), std::sync::mpsc::channel());
+        let hold: Box<dyn FnOnce() + Send> = Box::new(move || {
+            let _ = reached.send(());
+            let _ = held.recv_timeout(std::time::Duration::from_secs(60));
+        });
+        *if opened { &self.after } else { &self.before }.lock().unwrap() = Some(hold);
+        (release, at)
+    }
+}
+
+/// A reader that can't tell when its file was last written.
+struct Untimed(filmcraft_media::SharedReader);
+
+impl filmcraft_media::ByteReader for Untimed {
+    fn len(&self) -> u64 {
+        self.0.len()
+    }
+    fn read_at(&self, offset: u64, buf: &mut [u8]) -> std::io::Result<()> {
+        self.0.read_at(offset, buf)
+    }
+}
+
+impl crate::Services for TestFiles {
+    fn read_file(&self, path: &str) -> std::io::Result<Vec<u8>> {
+        self.count(path);
+        crate::FsServices.read_file(path)
+    }
+    fn write_file(&self, path: &str, data: &[u8]) -> std::io::Result<()> {
+        crate::FsServices.write_file(path, data)
+    }
+    fn file_size(&self, path: &str) -> std::io::Result<u64> {
+        crate::FsServices.file_size(path)
+    }
+    fn read_range(&self, path: &str, offset: u64, len: usize) -> std::io::Result<Vec<u8>> {
+        self.count(path);
+        crate::FsServices.read_range(path, offset, len)
+    }
+    fn reader(&self, path: &str) -> Option<std::io::Result<filmcraft_media::SharedReader>> {
+        run_hook(&self.before);
+        self.count(path);
+        let opened = crate::FsServices.reader(path);
+        run_hook(&self.after);
+        if self.untimed.lock().unwrap().as_deref() != Some(path) {
+            return opened;
+        }
+        Some(opened?.map(|r| -> filmcraft_media::SharedReader { std::sync::Arc::new(Untimed(r)) }))
+    }
+}
+
+/// A job's copy records the file it opened, not the one the path named around the open: another
+/// movie put at the path between the job following it and opening it, or just after the open,
+/// with the first put back as it was before the job ends. The copy's record describes the movie
+/// the copy reads, so a proxy is attached only when that is the first.
+#[test]
+fn a_copy_records_the_file_it_opened_whatever_its_path_names_before_or_after() {
+    for swapped_after_the_open in [false, true] {
+        let root = temp_root("proxy-copy-swapped");
+        let (a, b, out) = (root.join("a.mov"), root.join("b.mov"), root.join("a_Proxy.mov"));
+        make_movie(&a, DemoScene::Aurora, W, H, 12);
+        make_movie(&b, DemoScene::CityNight, W / 2, H / 2, 12);
+        make_movie(&out, DemoScene::Plasma, W / 4, H / 4, 12);
+        let (mut s, items, _) = session_with(&[&a]);
+        let item = items[0];
+        let away = a.with_extension("away");
+        let (at, other, first) = (a.clone(), std::fs::read(&b).unwrap(), away.clone());
+        let swap: Box<dyn FnOnce() + Send> = Box::new(move || {
+            std::fs::rename(&at, &first).unwrap();
+            rename_over(&at, &other);
+        });
+        let services = TestFiles::default();
+        if swapped_after_the_open {
+            *services.after.lock().unwrap() = Some(swap);
+        } else {
+            crate::media_pool::set_seam(&crate::media_pool::BEFORE_COPY_OPENS, swap);
+        }
+        let (a_width, b_width) = (file_width(&s, &a.to_string_lossy()), file_width(&s, &b.to_string_lossy()));
+        let identity = |path: &Path| crate::relink::identity_of(&*s.services, &path.to_string_lossy()).unwrap();
+        let (a_identity, b_identity) = (identity(&a), identity(&b));
+        let copy = s.media.open_copy(&s.project, item, &services).unwrap();
+        let (read, recorded) = (copy.0.info().video.as_ref().unwrap().width, copy.1.identity);
+        let (expected, expected_identity) = if swapped_after_the_open { (a_width, a_identity) } else { (b_width, b_identity) };
+        assert_eq!((read, recorded), (expected, Some(expected_identity)), "the swap after the open: {swapped_after_the_open}");
+        std::fs::rename(&away, &a).unwrap();
+        queue_finished(&mut s, item, crate::proxies::OnDone::AttachProxies, &out, copy);
+        crate::proxies::poll(&mut s);
+        let proxy = &s.project.item(item).unwrap().as_media().unwrap().proxy;
+        assert_eq!(proxy.is_some(), swapped_after_the_open, "a proxy is attached only as a copy of the first movie: {proxy:?}");
+    }
+}
+
+/// A file renamed over by bytes that won't open: the item stops reading the file it was through
+/// the source still holding it open, and reads the file as it is (the slate) until a movie is
+/// there again, which the watcher then reads.
+#[test]
+fn a_file_renamed_over_by_one_that_wont_open_is_not_read_through_its_old_source() {
+    let Proxied { mut s, item, root: _root, a, b, proxy, .. } = proxied("proxy-renamed-over-unreadable");
+    rename_over(&a, b"not a movie, and not the file the item's source holds open");
+    assert_eq!(s.execute("media.refreshChanged", json!({})).unwrap()["refreshed"], json!([]), "the file won't open");
+    assert!(reported_stale(&mut s, item), "the proxy is stale");
+    assert!(s.source(item).unwrap().is_offline_slate(), "the item reads the file as it is, not as its old source still holds it");
+    rename_over(&a, &std::fs::read(&b).unwrap());
+    assert_eq!(s.execute("media.refreshChanged", json!({})).unwrap()["refreshed"], json!([item.0]));
+    assert_stale(&mut s, item, &proxy);
+}
+
+/// A copy written to disk alone (Create Proxies without attaching) is the job's whole product:
+/// its original changing before the job's end, and read again, is no reason to refuse it.
+#[test]
+fn a_copy_written_to_disk_alone_is_not_refused_when_its_original_changed() {
+    let Proxied { mut s, item, root, a, b, .. } = proxied("proxy-disk-only");
+    let copy = s.media.open_copy(&s.project, item, &*s.services).unwrap();
+    rename_over(&a, &std::fs::read(&b).unwrap());
+    assert_eq!(s.execute("media.refreshChanged", json!({})).unwrap()["refreshed"], json!([item.0]));
+    let out = root.join("a_Proxy.mov");
+    make_movie(&out, DemoScene::Plasma, W / 4, H / 4, 12);
+    queue_finished(&mut s, item, crate::proxies::OnDone::Nothing, &out, copy);
+    s.drain_events();
+    crate::proxies::poll(&mut s);
+    let errors: Vec<_> = s.drain_events().into_iter().filter(|e| matches!(e, crate::Event::Toast { error: true, .. })).collect();
+    assert!(errors.is_empty(), "{errors:?}");
+}
+
+/// A stale proxy made current by attaching it again, then stale again by undoing that: no source
+/// changes with the undo, yet the item's pictures are keyed apart from the proxy's, so none cached
+/// from the proxy stands for the original the monitors read after it.
+#[test]
+fn undoing_an_attach_that_made_a_proxy_current_keys_the_pictures_apart_from_the_proxy() {
+    let Proxied { mut s, item, root: _root, a, b, proxy, .. } = proxied("proxy-stale-by-undo");
+    rename_over(&a, &std::fs::read(&b).unwrap());
+    s.execute("media.refreshChanged", json!({})).unwrap();
+    assert!(reported_stale(&mut s, item), "made from the file before it was replaced");
+    s.execute("media.attachProxies", json!({"item": item.0, "path": proxy})).unwrap();
+    assert!(!reported_stale(&mut s, item), "attached again, made from the file as it is now");
+    let key = |s: &Session| s.media.picture_key(&s.project, item);
+    let read_from_the_proxy = key(&s);
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_stale(&mut s, item, &proxy);
+    assert_ne!(key(&s), read_from_the_proxy, "no picture cached from the proxy stands for the original read now");
+}
+
+/// A job that read one item's file twice (the item named twice, its file written over between the
+/// two reads) has two outputs made from two files. Each is checked against the copy it was encoded
+/// from: the one made from the file the item records attaches, and the other is never attached in
+/// its name, whichever of the two the item records. An item no read of this build reached is
+/// recorded by the identity import took, which only the first copy has.
+#[test]
+fn each_output_of_a_job_is_checked_against_the_copy_it_was_encoded_from() {
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Item {
+        NotReadAgain,
+        ReadAgain,
+        Unrecorded,
+    }
+    for case in [Item::NotReadAgain, Item::ReadAgain, Item::Unrecorded] {
+        let Proxied { mut s, item, root, a, b, .. } = proxied("proxy-two-outputs");
+        let first = job_output(&s, item, &root.join("a_Proxy.mov"));
+        rename_over(&a, &std::fs::read(&b).unwrap());
+        let second = job_output(&s, item, &root.join("a_Proxy_1.mov"));
+        for out in [&first, &second] {
+            make_movie(Path::new(&out.path), DemoScene::Plasma, W / 4, H / 4, 12);
+        }
+        match case {
+            Item::NotReadAgain => {}
+            Item::ReadAgain => assert_eq!(s.execute("media.refreshChanged", json!({})).unwrap()["refreshed"], json!([item.0])),
+            Item::Unrecorded => std::sync::Arc::make_mut(&mut s.project).item_mut(item).unwrap().as_media_mut().unwrap().last_read = None,
+        }
+        let kept = if case == Item::ReadAgain { &second } else { &first };
+        queue_outputs(&mut s, item, crate::proxies::OnDone::AttachProxies, vec![first.clone(), second.clone()]);
+        crate::proxies::poll(&mut s);
+        let m = s.project.item(item).unwrap().as_media().unwrap();
+        assert_eq!(m.proxy, Some(MediaRef::File { path: kept.path.clone() }), "{case:?}");
+        assert_eq!(m.proxy_made_from.as_ref(), Some(&kept.origin), "{case:?}");
+        assert!(!reported_stale(&mut s, item));
+    }
+}
+
+/// Two outputs of one job that the records both prove to be the item's file (an item no read of
+/// this build reached, recorded by the identity import took, its file edited in place between the
+/// two copies where its identity can't see) both attach in turn, and the proxy left records the copy
+/// it was encoded from, not the other's.
+#[test]
+fn each_output_of_a_job_attaches_with_the_record_of_its_own_copy() {
+    let Proxied { mut s, item, root, a, .. } = proxied_at("proxy-two-copies", 2, 48, Path::to_path_buf);
+    std::sync::Arc::make_mut(&mut s.project).item_mut(item).unwrap().as_media_mut().unwrap().last_read = None;
+    let first = job_output(&s, item, &root.join("a_Proxy.mov"));
+    edit_in_place(&a, None);
+    let second = job_output(&s, item, &root.join("a_Proxy_1.mov"));
+    for out in [&first, &second] {
+        make_movie(Path::new(&out.path), DemoScene::Plasma, W / 4, H / 4, 48);
+    }
+    assert_ne!(first.origin, second.origin, "two reads of the file, a stamp apart");
+    queue_outputs(&mut s, item, crate::proxies::OnDone::AttachProxies, vec![first, second.clone()]);
+    crate::proxies::poll(&mut s);
+    let m = s.project.item(item).unwrap().as_media().unwrap();
+    assert_eq!(m.proxy, Some(MediaRef::File { path: second.path.clone() }));
+    assert_eq!(m.proxy_made_from.as_ref(), Some(&second.origin), "made from its own copy");
+}
+
+/// An import's read of a file is the latest at its path, and it is the imported item's: another
+/// item on the file keeps its own record and source until FilmCraft reads the file for it. With the
+/// item's file written over and imported again before the watcher first looked at it, the
+/// watcher's first look reads the file again for the item imported before, whose own record no
+/// longer matches the file; and an undo of the import gives that item the newer read, so it lets go
+/// of the source opened from the old file. Either way it reads the new file, and its proxy is
+/// stale.
+#[test]
+fn an_import_of_a_file_written_over_leaves_no_item_on_it_reading_the_old_file() {
+    for undo in [false, true] {
+        let Proxied { mut s, item, root: _root, a, b, proxy, .. } = proxied_unwatched("proxy-imported-again", 1, 12, Path::to_path_buf);
+        rename_over(&a, &std::fs::read(&b).unwrap());
+        s.execute("file.import", json!({"paths": [a.to_string_lossy()]})).unwrap();
+        assert_eq!(monitor_width(&s, item), file_width(&s, &proxy), "the premise: the item imported before keeps its record until its file is read for it");
+        if undo {
+            s.undo().unwrap();
+        } else {
+            let refreshed = s.execute("media.refreshChanged", json!({})).unwrap()["refreshed"].clone();
+            assert!(refreshed.as_array().unwrap().contains(&json!(item.0)), "the first look reads it again: {refreshed}");
+        }
+        assert_stale(&mut s, item, &proxy);
+    }
+}
+
+/// Reconnect Full Resolution Media decides from the project's records alone whether a proxy was
+/// made from the item's original. A stale proxy stays stale on a copy of the file the item reads,
+/// even once that file is gone and nothing can be read of it; a proxy of an item no read of this
+/// build reached keeps what it was made from on another file.
+#[test]
+fn reconnecting_decides_from_the_records_whatever_can_be_read_of_the_previous_original() {
+    let Proxied { mut s, item, root, b, proxy, .. } = stale_after("proxy-reconnect-gone", |s, item, _, b| {
+        s.execute("media.relink", json!({"item": item.0, "path": b.to_string_lossy(), "force": true})).unwrap();
+    });
+    let copy = root.join("copy.mov");
+    std::fs::copy(&b, &copy).unwrap();
+    std::fs::rename(&b, b.with_extension("away")).unwrap();
+    s.execute("media.findMissing", json!({})).unwrap();
+    assert!(s.offline.missing.contains(&item), "the file the item reads is gone");
+    s.execute("media.reconnectFullRes", json!({"item": item.0, "path": copy.to_string_lossy()})).unwrap();
+    assert_eq!(media_file(&s, item), copy.to_string_lossy(), "linked");
+    assert_stale(&mut s, item, &proxy);
+    // no read of this build: the item is recorded by the identity import took, which the new file
+    // doesn't have, so what the proxy was made from is kept
+    let Proxied { mut s, item, root: _root, b, proxy, .. } = proxied("proxy-reconnect-unknown");
+    let made_from = s.project.item(item).unwrap().as_media().unwrap().proxy_made_from.clone();
+    std::sync::Arc::make_mut(&mut s.project).item_mut(item).unwrap().as_media_mut().unwrap().last_read = None;
+    s.execute("media.reconnectFullRes", json!({"item": item.0, "path": b.to_string_lossy(), "force": true})).unwrap();
+    assert_eq!(s.project.item(item).unwrap().as_media().unwrap().proxy_made_from, made_from, "what the proxy was made from is kept");
+    assert_stale(&mut s, item, &proxy);
+}
+
+/// A link records the candidate it opened, whatever its path names by the time the link is made:
+/// another file renamed over the candidate between its open and the link is neither the item's
+/// record of its original nor what its proxy is now made from.
+#[test]
+fn a_link_records_the_candidate_it_opened_whatever_its_path_names_by_the_link() {
+    let Proxied { mut s, item, root, a, b, .. } = proxied("proxy-reconnect-swapped");
+    let candidate = root.join("c.mov");
+    copy_keeping_its_time(&a, &candidate);
+    let identity = |s: &Session| crate::relink::identity_of(&*s.services, &candidate.to_string_lossy()).unwrap();
+    let opened = identity(&s);
+    let (at, other) = (candidate.clone(), std::fs::read(&b).unwrap());
+    crate::media_pool::set_seam(&crate::relink::CANDIDATE_OPENED, move || rename_over(&at, &other));
+    s.execute("media.reconnectFullRes", json!({"item": item.0, "path": candidate.to_string_lossy(), "force": true})).unwrap();
+    assert!(crate::relink::CANDIDATE_OPENED.with(|seam| seam.borrow().is_none()), "another file was put at the path between the open and the link");
+    assert_ne!(identity(&s), opened, "the path names another file now");
+    let m = s.project.item(item).unwrap().as_media().unwrap();
+    assert_eq!(m.identity, Some(opened), "the item records the file it opened");
+    assert_eq!(m.last_read.as_ref().and_then(|read| read.identity), Some(opened), "as its last read");
+    assert_eq!(m.proxy_made_from, m.last_read, "and its proxy, current on the copy it opened, as made from it");
+}
+
+/// A transcode takes its item's place only when the project's records prove it is a copy of the
+/// very file the item records: one whose item records no identity at all (an older build's item no
+/// read of this build reached) is refused. One whose item no read of this build reached is that
+/// copy by the identity import took, and so is one whose original went missing while it ran, as
+/// nothing read it since: it is linked.
+#[test]
+fn a_transcode_takes_its_items_place_only_when_the_records_say_it_is_a_copy_of_its_file() {
+    let root = temp_root("proxy-transcode");
+    let (a, out) = (root.join("a.mov"), root.join("a_transcoded.mov"));
+    make_movie(&a, DemoScene::Aurora, W, H, 12);
+    make_movie(&out, DemoScene::Aurora, W, H, 12);
+    let (mut s, items, _) = session_with(&[&a]);
+    let item = items[0];
+    let transcoded = job_output(&s, item, &out);
+    let recorded = s.project.clone();
+    let unread = |s: &mut Session| std::sync::Arc::make_mut(&mut s.project).item_mut(item).unwrap().as_media_mut().unwrap().last_read = None;
+    unread(&mut s);
+    std::sync::Arc::make_mut(&mut s.project).item_mut(item).unwrap().as_media_mut().unwrap().identity = None;
+    queue_outputs(&mut s, item, crate::proxies::OnDone::ReplaceMedia, vec![transcoded.clone()]);
+    crate::proxies::poll(&mut s);
+    assert_eq!(media_file(&s, item), a.to_string_lossy(), "not known to be a copy of the item's file: not linked");
+    s.project = recorded.clone();
+    unread(&mut s);
+    queue_outputs(&mut s, item, crate::proxies::OnDone::ReplaceMedia, vec![transcoded.clone()]);
+    crate::proxies::poll(&mut s);
+    assert_eq!(media_file(&s, item), out.to_string_lossy(), "a copy by the identity import took: linked");
+    s.project = recorded;
+    std::sync::Arc::make_mut(&mut s.project).item_mut(item).unwrap().as_media_mut().unwrap().identity = None;
+    std::fs::rename(&a, a.with_extension("away")).unwrap();
+    queue_outputs(&mut s, item, crate::proxies::OnDone::ReplaceMedia, vec![transcoded]);
+    crate::proxies::poll(&mut s);
+    assert_eq!(media_file(&s, item), out.to_string_lossy(), "a copy of the file the item records, gone since, takes its place");
+}
+
+/// A history change gives each item the latest read of the file at the path it names, whichever
+/// edit or look made it: linked away from its file and back, the file written over and read again
+/// (by the watcher after the link back, or by the link back itself), undoing both links never
+/// brings back the record of the file as it was before, so the proxy made from that stays stale.
+#[test]
+fn undoing_links_away_and_back_keeps_the_latest_read_of_each_file() {
+    for read_by_the_link in [false, true] {
+        stale_after("proxy-stale-undo-links", |s, item, a, b| {
+            let link = |s: &mut Session, to: &Path| {
+                s.execute("media.relink", json!({"item": item.0, "path": to.to_string_lossy(), "force": true})).unwrap();
+            };
+            link(s, b);
+            if read_by_the_link {
+                std::fs::copy(b, a).unwrap();
+                link(s, a);
+            } else {
+                link(s, a);
+                assert!(!reported_stale(s, item), "linked back to the file it was made from");
+                replace_on_disk(s, item, a, b);
+            }
+            for back_to in [b, a] {
+                s.undo().unwrap();
+                assert_eq!(media_file(s, item), back_to.to_string_lossy(), "the link undone");
+            }
+        });
+    }
+}
+
+/// Opening a project forgets what was read for the project open before it: no history change in
+/// the project opened brings back a read made for the other, here of a file since put back as it
+/// was, time and all. Nor does the open itself, where the project opened has no read of its own
+/// to take instead: an item no read of this build reached, its file missing at the open.
+#[test]
+fn a_project_opened_takes_back_no_read_made_for_the_project_before() {
+    for unread_and_missing in [false, true] {
+        let Proxied { mut s, item, root, a, .. } = proxied("proxy-reads-forgotten");
+        if unread_and_missing {
+            std::sync::Arc::make_mut(&mut s.project).item_mut(item).unwrap().as_media_mut().unwrap().last_read = None;
+        }
+        let saved = root.join("p.fcproj").to_string_lossy().into_owned();
+        s.execute("file.saveAs", json!({"path": saved})).unwrap();
+        let (bytes, modified) = (std::fs::read(&a).unwrap(), std::fs::metadata(&a).unwrap().modified().unwrap());
+        std::fs::write(&a, b"not a movie, read while the first project is open").unwrap();
+        s.execute("media.refreshChanged", json!({})).unwrap();
+        assert!(reported_stale(&mut s, item));
+        std::fs::write(&a, &bytes).unwrap();
+        std::fs::File::options().write(true).open(&a).unwrap().set_modified(modified).unwrap();
+        if unread_and_missing {
+            std::fs::rename(&a, a.with_extension("away")).unwrap();
+        }
+        s.execute("file.open", json!({"path": saved})).unwrap();
+        assert!(!reported_stale(&mut s, item), "the file as the project saved it");
+        let seq = s.state.active_sequence.unwrap();
+        s.edit("Rename", |p, _| {
+            p.item_mut(seq).unwrap().name = "renamed".into();
+            Ok(())
+        })
+        .unwrap();
+        s.undo().unwrap();
+        assert!(!reported_stale(&mut s, item), "no read of the project before comes back");
+    }
+}
+
+/// A project saved with its proxy, its folder copied elsewhere and opened there without the first:
+/// a job reads whole each file whose record a proxy needs at a new path, and until its read lands
+/// the proxy proves nothing, so the original plays. A copy of the original that kept its time is
+/// the file the proxy was made from, current once read, and an edit of it in place later, which
+/// its identity can't see, makes the proxy stale; a copy of another date proves nothing, and one
+/// written over by another file is another file, also at the original's size and time: the proxy
+/// is stale on each, also once read. A copy written over while the job reads it is read again by
+/// the watcher, and the job's read, older, takes the place of neither that read nor the item's
+/// record, also through an undo.
+#[test]
+fn a_proxy_of_a_moved_original_is_current_only_on_a_copy_that_kept_its_time() {
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Copied {
+        KeptItsTime,
+        OfAnotherDate,
+        WrittenOver,
+        WrittenOverAtItsSizeAndTime,
+        WrittenOverWhileRead,
+    }
+    for copied in [Copied::KeptItsTime, Copied::OfAnotherDate, Copied::WrittenOver, Copied::WrittenOverAtItsSizeAndTime, Copied::WrittenOverWhileRead] {
+        let Proxied { mut s, item, root, a, b, proxy, .. } = proxied_at("proxy-moved-project", 2, 48, Path::to_path_buf);
+        let saved = root.join("p.fcproj");
+        s.execute("file.saveAs", json!({"path": saved.to_string_lossy()})).unwrap();
+        let moved = temp_root("proxy-moved-project-there");
+        for file in [&saved, &a, Path::new(&proxy)] {
+            copy_keeping_its_time(file, &moved.join(file.file_name().unwrap()));
+        }
+        std::fs::rename(&a, a.with_extension("away")).unwrap();
+        let copy = moved.join("a.mov");
+        match copied {
+            Copied::KeptItsTime | Copied::WrittenOverWhileRead => {}
+            Copied::OfAnotherDate => {
+                let day = std::time::Duration::from_secs(86_400);
+                std::fs::File::options().write(true).open(&copy).unwrap().set_modified(std::time::UNIX_EPOCH + day).unwrap();
+            }
+            Copied::WrittenOver => {
+                std::fs::copy(&b, &copy).unwrap();
+            }
+            Copied::WrittenOverAtItsSizeAndTime => {
+                let (mut bytes, modified) = (std::fs::read(&copy).unwrap(), std::fs::metadata(&copy).unwrap().modified().unwrap());
+                let last = bytes.len() - 1;
+                bytes[last] = !bytes[last];
+                std::fs::write(&copy, &bytes).unwrap();
+                std::fs::File::options().write(true).open(&copy).unwrap().set_modified(modified).unwrap();
+            }
+        }
+        let files = std::sync::Arc::new(TestFiles::default());
+        let (release, reached) = files.hold_next_reader(copied == Copied::WrittenOverWhileRead);
+        let mut t = Session::new(files.clone());
+        t.execute("media.toggleProxies", json!({"enabled": true})).unwrap();
+        t.execute("file.open", json!({"path": moved.join("p.fcproj").to_string_lossy()})).unwrap();
+        reached.recv_timeout(std::time::Duration::from_secs(60)).expect("a job reads the copy");
+        assert_eq!(crate::doc_path::spelled_out(&media_file(&t, item)), crate::doc_path::spelled_out(&copy.to_string_lossy()), "the item names the copy");
+        // until the job's read lands, the proxy proves nothing
+        assert_stale(&mut t, item, &proxy);
+        if copied == Copied::WrittenOverWhileRead {
+            rename_over(&copy, &std::fs::read(&b).unwrap());
+            assert_eq!(t.execute("media.refreshChanged", json!({})).unwrap()["refreshed"], json!([item.0]), "the watcher reads the other movie");
+        }
+        release.send(()).unwrap();
+        reads_landed(&mut t);
+        if copied == Copied::WrittenOverWhileRead {
+            assert_stale(&mut t, item, &proxy);
+            let seq = t.state.active_sequence.unwrap();
+            t.edit("Rename", |p, _| {
+                p.item_mut(seq).unwrap().name = "renamed".into();
+                Ok(())
+            })
+            .unwrap();
+            t.undo().unwrap();
+        }
+        if copied == Copied::KeptItsTime {
+            assert_eq!((listed_status(&mut t, item), reported_stale(&mut t, item)), (None, false), "the copy that kept its time");
+            assert_eq!(monitor_width(&t, item), file_width(&t, &proxy), "the proxy is read once its original is");
+            t.execute("media.refreshChanged", json!({})).unwrap();
+            edit_in_place(&copy, None);
+            assert_eq!(t.execute("media.refreshChanged", json!({})).unwrap()["refreshed"], json!([item.0]));
+        }
+        assert_stale(&mut t, item, &proxy);
+    }
+}
+
+/// A proxy job's copy opens the file a symbolic link on its item's path names when the path is
+/// resolved, and its record names that file, whatever the link names by the open or by the time
+/// the record is taken: so the proxy is made from that file, and an edit of it in place that its
+/// identity can't see makes it stale. A link that names no file when the path is resolved is
+/// opened as given, and the record keeps that name, never the file the link names after the open.
+#[cfg(unix)]
+#[test]
+fn a_copy_through_a_link_retargeted_at_its_open_records_the_file_it_opened() {
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Retargeted {
+        /// to the other movie just after the open
+        After,
+        /// to the other movie just before the open, once the path is resolved
+        Before,
+        /// to no file before the path is resolved, to the first movie just before the open and
+        /// to the other just after it
+        FromNoFile,
+    }
+    for retargeted in [Retargeted::After, Retargeted::Before, Retargeted::FromNoFile] {
+        let root = temp_root("proxy-copy-link");
+        let (a, b, link, out) = (root.join("a.mov"), root.join("b.mov"), root.join("link.mov"), root.join("a_Proxy.mov"));
+        make_movie(&a, DemoScene::Aurora, 2 * W, 2 * H, 48);
+        make_movie(&b, DemoScene::CityNight, W / 2, H / 2, 48);
+        make_movie(&out, DemoScene::Plasma, W / 4, H / 4, 48);
+        std::os::unix::fs::symlink(&a, &link).unwrap();
+        let (mut s, items, _) = session_with(&[&link]);
+        let item = items[0];
+        s.execute("media.refreshChanged", json!({})).unwrap();
+        let retarget = |to: &Path| {
+            std::fs::remove_file(&link).unwrap();
+            std::os::unix::fs::symlink(to, &link).unwrap();
+        };
+        let to = |target: &Path| -> Box<dyn FnOnce() + Send> {
+            let (target, link) = (target.to_path_buf(), link.clone());
+            Box::new(move || {
+                std::fs::remove_file(&link).unwrap();
+                std::os::unix::fs::symlink(&target, &link).unwrap();
+            })
+        };
+        let services = TestFiles::default();
+        match retargeted {
+            Retargeted::After => *services.after.lock().unwrap() = Some(to(&b)),
+            Retargeted::Before => *services.before.lock().unwrap() = Some(to(&b)),
+            Retargeted::FromNoFile => {
+                retarget(&root.join("no file"));
+                *services.before.lock().unwrap() = Some(to(&a));
+                *services.after.lock().unwrap() = Some(to(&b));
+            }
+        }
+        let copy = s.media.open_copy(&s.project, item, &services).unwrap();
+        assert!(services.before.lock().unwrap().is_none() && services.after.lock().unwrap().is_none(), "the link was retargeted at the open");
+        let opened = if retargeted == Retargeted::FromNoFile { media_file(&s, item) } else { crate::doc_path::spelled_out(&a.to_string_lossy()) };
+        assert_eq!(copy.1.file, opened, "the record names the file the copy opened, as it named it ({retargeted:?})");
+        assert_eq!(copy.1.identity, crate::relink::identity_of(&crate::FsServices, &a.to_string_lossy()).ok(), "the copy read that file");
+        retarget(&a);
+        queue_finished(&mut s, item, crate::proxies::OnDone::AttachProxies, &out, copy);
+        crate::proxies::poll(&mut s);
+        assert!(s.project.item(item).unwrap().as_media().unwrap().proxy.is_some(), "made from the file the item reads");
+        assert!(!reported_stale(&mut s, item));
+        edit_in_place(&a, None);
+        assert_eq!(s.execute("media.refreshChanged", json!({})).unwrap()["refreshed"], json!([item.0]));
+        assert!(reported_stale(&mut s, item), "the file it was made from, edited in place");
+    }
+}
+
+/// A proxy attached by hand to an item no read of this build reached (its project saved by an older
+/// build) while its original is missing records the original by what the project saved of it: the
+/// path and the identity import took. It stands in for the missing file, and is stale once the item
+/// is linked to another file.
+#[test]
+fn a_proxy_attached_while_its_original_is_missing_is_stale_once_linked_to_another_file() {
+    let Proxied { mut s, item, root: _root, a, b, proxy, .. } = proxied("proxy-attached-missing");
+    s.execute("media.detachProxies", json!({"items": [item.0]})).unwrap();
+    std::sync::Arc::make_mut(&mut s.project).item_mut(item).unwrap().as_media_mut().unwrap().last_read = None;
+    std::fs::rename(&a, a.with_extension("away")).unwrap();
+    s.execute("media.findMissing", json!({})).unwrap();
+    assert!(s.offline.missing.contains(&item), "missing");
+    s.execute("media.attachProxies", json!({"item": item.0, "path": proxy})).unwrap();
+    assert_eq!(monitor_width(&s, item), file_width(&s, &proxy), "the proxy stands in for the missing file");
+    assert!(!reported_stale(&mut s, item));
+    s.execute("media.relink", json!({"item": item.0, "path": b.to_string_lossy(), "force": true})).unwrap();
+    assert_stale(&mut s, item, &proxy);
+}
+
+/// Another file of the size and modification time of the one a proxy was made from, with other
+/// bytes, is not that file: linked to it, the proxy is stale.
+#[test]
+fn a_proxy_is_stale_on_another_file_of_the_same_size_and_time() {
+    let Proxied { mut s, item, root, a, .. } = proxied("proxy-same-stamp");
+    let twin = root.join("twin.mov");
+    let mut bytes = std::fs::read(&a).unwrap();
+    let middle = bytes.len() / 2;
+    bytes[middle] = !bytes[middle];
+    std::fs::write(&twin, &bytes).unwrap();
+    let modified = std::fs::metadata(&a).unwrap().modified().unwrap();
+    std::fs::File::options().write(true).open(&twin).unwrap().set_modified(modified).unwrap();
+    let stamp = |f: &Path| std::fs::metadata(f).map(|m| (m.len(), m.modified().unwrap())).unwrap();
+    assert_eq!(stamp(&twin), stamp(&a), "the same size and time");
+    let identity = |f: &Path| crate::relink::identity_of(&*s.services, &f.to_string_lossy()).unwrap();
+    assert_ne!(identity(&twin), identity(&a), "other bytes");
+    s.execute("media.relink", json!({"item": item.0, "path": twin.to_string_lossy(), "force": true})).unwrap();
+    assert_eq!(listed_status(&mut s, item).as_deref(), Some("proxyStale"));
+    assert!(reported_stale(&mut s, item));
+}
+
+/// Collect Files takes a proxy along with its original as the original is on disk, and only while
+/// its copy is provably that file. Calculate lists and counts a proxy by a read of the original
+/// now, whatever the project last read of it (automatic refresh off): not after another file was
+/// put there unseen, and again once the original is back after the project read another. The job
+/// takes a listed proxy along only where the original stayed that read across the copy, both its
+/// stamps known, and the copy is that file. An edit of the original during the copy, which its
+/// identity can't see (also where the proxy's record keeps no stamp), a read before or after the
+/// copy that can't tell the file's time, or another file copied in its place with the original put
+/// back after, leaves the proxy behind, and the job says so, and why. A proxy taken along is a
+/// file in the collected folder, online and current on the original's copy, also of an original
+/// no one may write to (unix), as archived footage often is.
+#[test]
+fn collect_files_takes_a_proxy_along_only_while_it_is_current() {
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+    enum Case {
+        Unchanged,
+        EditedAndReadAgain,
+        ReplacedUnseen,
+        BackAfterAReplacementWasRead,
+        EditedWhileCopied,
+        EditedWhileCopiedWithNoStampMadeFrom,
+        UntimedBeforeTheCopy,
+        UntimedAfterTheCopy,
+        AnotherCopiedInItsPlace,
+    }
+    use Case::*;
+    let mut said = std::collections::HashMap::new();
+    for case in [
+        Unchanged,
+        EditedAndReadAgain,
+        ReplacedUnseen,
+        BackAfterAReplacementWasRead,
+        EditedWhileCopied,
+        EditedWhileCopiedWithNoStampMadeFrom,
+        UntimedBeforeTheCopy,
+        UntimedAfterTheCopy,
+        AnotherCopiedInItsPlace,
+    ] {
+        let Proxied { mut s, item, root, a, b, .. } = proxied_at("proxy-collect", 2, 48, Path::to_path_buf);
+        let files = std::sync::Arc::new(TestFiles::default());
+        s.services = files.clone();
+        let original = crate::doc_path::spelled_out(&a.to_string_lossy());
+        let (away, other) = (a.with_extension("away"), std::fs::read(&b).unwrap());
+        let (at, back) = (a.clone(), away.clone());
+        let in_job = |run: Box<dyn FnOnce()>| crate::media_pool::set_seam(&crate::project_manager::BEFORE_COLLECT_COPIES, run);
+        match case {
+            Unchanged => {
+                #[cfg(unix)]
+                std::fs::set_permissions(&a, std::os::unix::fs::PermissionsExt::from_mode(0o444)).unwrap();
+            }
+            UntimedBeforeTheCopy => {}
+            EditedAndReadAgain => {
+                edit_in_place(&a, None);
+                assert_eq!(s.execute("media.refreshChanged", json!({})).unwrap()["refreshed"], json!([item.0]));
+                assert!(reported_stale(&mut s, item), "the premise: the edit is read");
+            }
+            ReplacedUnseen => rename_over(&a, &other),
+            BackAfterAReplacementWasRead => {
+                std::fs::rename(&a, &away).unwrap();
+                rename_over(&a, &other);
+                assert_eq!(s.execute("media.refreshChanged", json!({})).unwrap()["refreshed"], json!([item.0]));
+                assert!(reported_stale(&mut s, item), "the premise: the project read the other file");
+                std::fs::rename(&away, &a).unwrap();
+            }
+            EditedWhileCopied | EditedWhileCopiedWithNoStampMadeFrom => {
+                if case == EditedWhileCopiedWithNoStampMadeFrom {
+                    let m = std::sync::Arc::make_mut(&mut s.project).item_mut(item).unwrap().as_media_mut().unwrap();
+                    m.proxy_made_from.as_mut().unwrap().stamp = None;
+                    assert!(!reported_stale(&mut s, item), "the premise: current by its identity");
+                }
+                in_job(Box::new(move || edit_in_place(&at, None)));
+            }
+            UntimedAfterTheCopy => {
+                let (files, original) = (files.clone(), original.clone());
+                in_job(Box::new(move || *files.untimed.lock().unwrap() = Some(original)));
+            }
+            AnotherCopiedInItsPlace => {
+                let files = files.clone();
+                in_job(Box::new(move || {
+                    std::fs::rename(&at, &back).unwrap();
+                    rename_over(&at, &other);
+                    // the original back once the copy is made, at its time: the job reads the copy first
+                    *files.after.lock().unwrap() = Some(Box::new(move || std::fs::rename(&back, &at).unwrap()));
+                }));
+            }
+        }
+        let dest = root.join("Collected");
+        let mut estimate = |include: bool| {
+            let dry = s.execute("file.projectManager", json!({"destination": dest.to_string_lossy(), "includeProxies": include, "dryRun": true})).unwrap();
+            dry["resultBytes"].as_u64().unwrap()
+        };
+        let counted = estimate(true) > estimate(false);
+        let listed = !matches!(case, EditedAndReadAgain | ReplacedUnseen);
+        assert_eq!(counted, listed, "Calculate counts the proxy by the original on disk ({case:?})");
+        if case == UntimedBeforeTheCopy {
+            *files.untimed.lock().unwrap() = Some(original.clone());
+            let files = files.clone();
+            in_job(Box::new(move || *files.untimed.lock().unwrap() = None));
+        }
+        let r = s.execute("file.projectManager", json!({"destination": dest.to_string_lossy(), "includeProxies": true, "wait": true})).unwrap();
+        assert!(crate::project_manager::BEFORE_COLLECT_COPIES.with(|seam| seam.borrow().is_none()), "the seam ran, if set");
+        assert!(files.after.lock().unwrap().is_none(), "the original was put back, if moved");
+        let job = s.jobs.iter().find(|j| json!(j.id) == r["job"]).unwrap();
+        let warnings = job.result.lock().unwrap().clone().unwrap().unwrap().warnings;
+        let collected = matches!(case, Unchanged | BackAfterAReplacementWasRead);
+        assert_eq!(warnings.len(), usize::from(listed && !collected), "the job says when a proxy it listed stays behind ({case:?}): {warnings:?}");
+        said.insert(case, warnings);
+        let mut t = Session::default();
+        t.execute("file.open", json!({"path": r["project"]})).unwrap();
+        assert!(Path::new(&media_file(&t, item)).starts_with(&dest), "the original's copy");
+        match t.project.item(item).unwrap().as_media().unwrap().proxy.clone() {
+            None => assert!(!collected, "a proxy of the file copied is collected ({case:?})"),
+            Some(MediaRef::File { path }) => {
+                assert!(collected, "a proxy the copy can't be proved to be made from is not collected ({case:?})");
+                assert!(Path::new(&path).starts_with(&dest), "the proxy's copy: {path}");
+                assert!(Path::new(&path).is_file(), "the proxy's file is collected");
+                let proxy = &t.execute("media.status", json!({"item": item.0})).unwrap()[0]["proxy"];
+                assert_eq!((&proxy["online"], &proxy["stale"]), (&json!(true), &json!(false)), "online and current on the original's copy: {proxy}");
+            }
+            Some(other) => panic!("{other:?}"),
+        }
+    }
+    // the job says why: a time it can't read is not a change
+    assert_eq!(said[&UntimedBeforeTheCopy], said[&UntimedAfterTheCopy]);
+    for changed in [EditedWhileCopiedWithNoStampMadeFrom, AnotherCopiedInItsPlace] {
+        assert_eq!(said[&changed], said[&EditedWhileCopied], "{changed:?}");
+    }
+    assert_ne!(said[&UntimedBeforeTheCopy], said[&EditedWhileCopied]);
+}
+
+/// What a project saved of each file is the last read of it: a file replaced after the project
+/// opens, there at the open or missing then, is read again at the watcher's first look, so the
+/// proxy made from the file before is stale. With proxies off, the item then reads the new file,
+/// not the old one through the decoder the pool opened before the replacement.
+#[test]
+fn a_file_replaced_after_its_project_opens_is_read_at_the_watchers_first_look() {
+    for missing_at_open in [false, true] {
+        let Proxied { mut s, item, root, a, b, proxy, .. } = proxied("proxy-first-look");
+        let saved = root.join("p.fcproj").to_string_lossy().into_owned();
+        s.execute("file.saveAs", json!({"path": saved})).unwrap();
+        if missing_at_open {
+            std::fs::rename(&a, a.with_extension("away")).unwrap();
+        }
+        let mut t = Session::default();
+        t.execute("file.open", json!({"path": saved})).unwrap();
+        assert!(!t.media.use_proxies(), "the premise: proxies off");
+        if missing_at_open {
+            assert_eq!(t.execute("media.refreshChanged", json!({})).unwrap()["refreshed"], json!([]), "a look while the file is missing");
+        } else {
+            assert_eq!(monitor_width(&t, item), file_width(&t, &a.to_string_lossy()), "the pool holds a decoder of the file before");
+        }
+        rename_over(&a, &std::fs::read(&b).unwrap());
+        assert_eq!(t.execute("media.refreshChanged", json!({})).unwrap()["refreshed"], json!([item.0]), "missing at the open: {missing_at_open}");
+        assert_stale(&mut t, item, &proxy);
+    }
+}
+
+/// A project opened from another folder, its file copied there without its time: what it saved
+/// describes the file at the old path, not the copy, so the watcher's first look only remembers
+/// the copy and reads nothing, as for any file it sees first.
+#[test]
+fn the_first_look_at_a_moved_projects_files_reads_none_of_them() {
+    let root = temp_root("moved-first-look");
+    let a = root.join("a.mov");
+    make_movie(&a, DemoScene::Aurora, W, H, 12);
+    let (mut s, items, _) = session_with(&[&a]);
+    let saved = root.join("p.fcproj");
+    s.execute("file.saveAs", json!({"path": saved.to_string_lossy()})).unwrap();
+    let moved = temp_root("moved-first-look-there");
+    for file in [&saved, &a] {
+        std::fs::copy(file, moved.join(file.file_name().unwrap())).unwrap();
+    }
+    let day = std::time::Duration::from_secs(86_400);
+    std::fs::File::options().write(true).open(moved.join("a.mov")).unwrap().set_modified(std::time::UNIX_EPOCH + day).unwrap();
+    std::fs::rename(&a, a.with_extension("away")).unwrap();
+    let mut t = Session::default();
+    t.execute("file.open", json!({"path": moved.join("p.fcproj").to_string_lossy()})).unwrap();
+    assert!(Path::new(&media_file(&t, items[0])).starts_with(&moved), "the item names the copy");
+    assert_eq!(t.execute("media.refreshChanged", json!({})).unwrap()["refreshed"], json!([]));
+}
+
+/// A read the watcher couldn't finish (the file wouldn't open) records no identity. Opening the
+/// project again reads the file anew once it opens, even at the size and time it had then, so a
+/// proxy attached after that is made from a file the project knows, and is current.
+#[test]
+fn an_unfinished_read_is_read_again_when_the_project_opens() {
+    let Proxied { mut s, item, root, a, proxy, .. } = proxied("proxy-unfinished-read");
+    let movie = std::fs::read(&a).unwrap();
+    std::fs::write(&a, vec![0; movie.len()]).unwrap();
+    let later = std::time::SystemTime::now() + std::time::Duration::from_secs(2);
+    std::fs::File::options().write(true).open(&a).unwrap().set_modified(later).unwrap();
+    assert_eq!(s.execute("media.refreshChanged", json!({})).unwrap()["refreshed"], json!([]), "the file won't open");
+    assert!(reported_stale(&mut s, item), "the premise: a read without an identity");
+    std::fs::write(&a, &movie).unwrap();
+    std::fs::File::options().write(true).open(&a).unwrap().set_modified(later).unwrap();
+    let saved = root.join("p.fcproj").to_string_lossy().into_owned();
+    s.execute("file.saveAs", json!({"path": saved})).unwrap();
+    let mut t = Session::default();
+    t.execute("file.open", json!({"path": saved})).unwrap();
+    reads_landed(&mut t);
+    t.execute("media.attachProxies", json!({"item": item.0, "path": proxy})).unwrap();
+    assert!(!reported_stale(&mut t, item), "made from the file as the project opened it");
+}
+
+/// Opening a project reads no file's content before it returns, and the job it starts reads whole
+/// only the files whose records a proxy needs read again, each once: a file named by two items with
+/// proxies, dated anew since the save, is opened once, and a file dated anew that no proxy was made
+/// from is not read at all.
+#[test]
+fn opening_a_project_reads_only_the_files_its_proxies_need_once_each() {
+    let Proxied { mut s, item, root, a, b, proxy, .. } = proxied("proxy-open-reads");
+    let twin = ItemId(s.execute("file.import", json!({"paths": [a.to_string_lossy()]})).unwrap()["items"][0].as_u64().unwrap());
+    assert_ne!(twin, item, "the premise: two items on one file");
+    s.execute("media.attachProxies", json!({"item": twin.0, "path": proxy})).unwrap();
+    s.execute("file.import", json!({"paths": [b.to_string_lossy()]})).unwrap();
+    let saved = root.join("p.fcproj").to_string_lossy().into_owned();
+    s.execute("file.saveAs", json!({"path": saved})).unwrap();
+    let later = std::time::SystemTime::now() + std::time::Duration::from_secs(2);
+    for file in [&a, &b] {
+        std::fs::File::options().write(true).open(file).unwrap().set_modified(later).unwrap();
+    }
+    let files = std::sync::Arc::new(TestFiles::default());
+    let (release, _) = files.hold_next_reader(false);
+    let mut t = Session::new(files.clone());
+    t.execute("file.open", json!({"path": saved})).unwrap();
+    assert_eq!((files.reads(&a), files.reads(&b)), (0, 0), "opening the project reads no content");
+    release.send(()).unwrap();
+    reads_landed(&mut t);
+    assert_eq!((files.reads(&a), files.reads(&b)), (1, 0), "{:?}", files.read.lock().unwrap());
 }

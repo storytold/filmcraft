@@ -615,6 +615,9 @@ pub struct Session {
     pub mask_jobs: Vec<masks::PendingTrack>,
     /// Scene Edit Detection jobs whose results are applied when they finish.
     pub scene_jobs: Vec<scene_detect::PendingScene>,
+    /// Reads of files the pool opens anew that land when their job finishes
+    /// ([`Session::read_anew`]).
+    pub(crate) pending_reads: Vec<media_watch::PendingReads>,
     /// Effect presets (built-in + the user's, persisted in the data directory).
     pub presets: presets::PresetLibrary,
     /// User-saved caption track styles, persisted in the data directory.
@@ -645,9 +648,10 @@ pub struct Session {
     /// Id of the outermost command [`Session::execute`] is running, stored with each undo step
     /// it makes.
     pub(crate) command_origin: Option<String>,
-    /// Each media file's size and modification time when last seen (Settings ▸ Media ▸
-    /// Automatically refresh growing files, [`media_watch`]).
-    pub media_stamps: std::collections::HashMap<String, media_watch::Stamp>,
+    /// What was last seen of each media file, by the path its items name: its size and
+    /// modification time when the watcher last looked (Settings ▸ Media ▸ Automatically refresh
+    /// growing files, [`media_watch`]), and the latest read of it ([`media_watch::Seen`]).
+    pub media_stamps: std::collections::HashMap<String, media_watch::Seen>,
     /// The stamps being taken on a worker thread ([`Session::start_media_scan`]).
     pub media_scan: Option<media_watch::MediaScan>,
 }
@@ -769,6 +773,7 @@ impl Session {
             media_jobs: Vec::new(),
             mask_jobs: Vec::new(),
             scene_jobs: Vec::new(),
+            pending_reads: Vec::new(),
             presets: Default::default(),
             caption_style_presets: Default::default(),
             caption_style_clipboard: None,
@@ -868,11 +873,12 @@ impl Session {
     }
 
     /// Apply worker notifications (call regularly, e.g. once per UI frame). Also applies the
-    /// results of finished proxy / ingest jobs.
+    /// results of finished proxy / ingest jobs, and the reads of files the pool opened anew.
     pub fn poll_persistence(&mut self) {
         proxies::poll(self);
         masks::poll(self);
         scene_detect::poll(self);
+        self.poll_reads();
         export_tools::pump_queue(self, false);
         panels::log_jobs(self);
         let Some(p) = self.persistence.as_mut() else { return };
@@ -972,6 +978,10 @@ impl Session {
         // `poll_persistence`: apply background mask tracking before each command (#3302)
         if self.exec_depth == 0 && !self.mask_jobs.is_empty() {
             masks::poll(self);
+        }
+        // and the reads a project opened started, so its proxies are read once proved current
+        if self.exec_depth == 0 && !self.pending_reads.is_empty() {
+            self.poll_reads();
         }
         let journal = spec.journal && !commands::reports_only(id, &params);
         if self.exec_depth == 0 && journal && self.trim_play.active() {
@@ -1287,6 +1297,7 @@ impl Session {
         self.history.redo = to.redo;
         self.history.merge_key = None;
         let previous = std::mem::replace(&mut self.project, to.project);
+        self.take_latest_reads();
         self.fix_media_after_history_change(None, &previous);
         self.state = to.state;
         self.bump();
@@ -1315,6 +1326,7 @@ impl Session {
         }
         if let Some(prev) = earliest {
             let cur = std::mem::replace(&mut self.project, prev);
+            self.take_latest_reads();
             self.fix_media_after_history_change(None, &cur);
             self.history.merge_key = None;
             self.fix_state();
@@ -1378,6 +1390,7 @@ impl Session {
         let (label, prev, origin) = self.history.undo.pop()?;
         self.history.merge_key = None;
         let cur = std::mem::replace(&mut self.project, prev);
+        self.take_latest_reads();
         self.fix_media_after_history_change(origin.as_deref(), &cur);
         self.history.redo.push((label.clone(), cur, origin));
         self.fix_state();
@@ -1390,6 +1403,7 @@ impl Session {
         let (label, next, origin) = self.history.redo.pop()?;
         self.history.merge_key = None;
         let cur = std::mem::replace(&mut self.project, next);
+        self.take_latest_reads();
         self.fix_media_after_history_change(origin.as_deref(), &cur);
         self.history.undo.push((label.clone(), cur, origin));
         self.fix_state();

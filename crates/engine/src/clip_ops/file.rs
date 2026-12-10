@@ -205,7 +205,9 @@ pub(super) fn offline_file(s: &mut Session, p: &Value) -> Result<Value> {
                 markers: vec![],
                 offline: true,
                 proxy: None,
+                proxy_made_from: None,
                 identity: None,
+                last_read: None,
             })),
             None,
         );

@@ -1377,6 +1377,90 @@ fn a_ripple_trim_of_the_second_clips_end_keeps_the_transition_within_it() {
     fx.seq.check().unwrap();
 }
 
+/// Razoring a clip leaves every frame showing the same media and effects animation as before,
+/// including a frame hold whose effects keep animating (Hold Filters off).
+#[test]
+fn razor_keeps_the_media_and_effect_time_under_the_timeline() {
+    for (speed, reverse, hold) in [(1.0, false, None), (2.0, false, None), (1.0, true, None), (1.0, false, Some(f(50))), (2.0, false, Some(f(50)))] {
+        let mut fx = Fx::new();
+        let v1 = fx.v(0);
+        let c = fx.put(v1, 100, 40, 200);
+        {
+            let it = fx.seq.find_item_mut(c).unwrap().1;
+            (it.speed, it.reverse, it.frame_hold) = (speed, reverse, hold);
+        }
+        let before = fx.seq.find_item(c).unwrap().1.clone();
+        let mut n = fx.next;
+        let new = razor(&mut fx.seq, &[v1], f(115), &mut Fx::ctx(&mut n));
+        assert_eq!(new.len(), 1);
+        let label = format!("speed {speed} reverse {reverse} hold {hold:?}");
+        for t in (100..140).map(f) {
+            let piece = fx.seq.track(v1).unwrap().items.iter().find(|i| i.start <= t && t < i.end()).unwrap();
+            assert_eq!(piece.source_time_at(t), before.source_time_at(t), "{label}: media at {t:?}");
+            assert_eq!(piece.effect_time_at(t), before.effect_time_at(t), "{label}: effects at {t:?}");
+        }
+    }
+}
+
+/// With Hold Filters on a frame hold is a still: its effects read the held frame, and a graphic reads
+/// its layers at that time less `source_in` (Responsive Design – Time). Razoring it or trimming its
+/// In edge must leave that clip-relative time alone, so the right piece keeps its `source_in`.
+#[test]
+fn a_held_clip_with_hold_filters_keeps_its_evaluation_origin() {
+    for (speed, edit) in [(1.0, "razor"), (2.0, "razor"), (1.0, "trim in"), (1.0, "extend in")] {
+        let mut fx = Fx::new();
+        let v1 = fx.v(0);
+        let c = fx.put(v1, 100, 40, 200);
+        {
+            let it = fx.seq.find_item_mut(c).unwrap().1;
+            (it.speed, it.frame_hold, it.hold_filters) = (speed, Some(f(220)), true);
+        }
+        let before = fx.seq.find_item(c).unwrap().1.clone();
+        let mut n = fx.next;
+        match edit {
+            "razor" => assert_eq!(razor(&mut fx.seq, &[v1], f(115), &mut Fx::ctx(&mut n)).len(), 1),
+            "trim in" => assert_eq!(trim(&mut fx.seq, c, Edge::In, TrimMode::Regular, f(7), &mut Fx::ctx(&mut n)).unwrap(), f(7)),
+            _ => assert_eq!(trim(&mut fx.seq, c, Edge::In, TrimMode::Regular, -f(4), &mut Fx::ctx(&mut n)).unwrap(), -f(4)),
+        }
+        for piece in &fx.seq.track(v1).unwrap().items {
+            let t = piece.start;
+            assert_eq!(piece.effect_time_at(t), before.effect_time_at(t), "speed {speed} {edit}: effects");
+            assert_eq!(piece.effect_time_at(t) - piece.source_in, before.effect_time_at(t) - before.source_in, "speed {speed} {edit}: clip-relative time");
+        }
+    }
+}
+
+/// A frame hold extended to the left has a `source_in` below zero (it keeps its effects animation
+/// in place). It needs no spare media, so Roll, Slide and Slip next to it move by what was asked.
+#[test]
+fn edits_next_to_a_held_clip_extended_to_the_left_move_by_what_was_asked() {
+    let setup = || {
+        let mut fx = Fx::new();
+        let v1 = fx.v(0);
+        let p = fx.put(v1, 10, 20, 100);
+        let h = fx.put(v1, 70, 30, 0);
+        fx.seq.find_item_mut(h).unwrap().1.frame_hold = Some(f(0));
+        let mut n = fx.next;
+        assert_eq!(trim(&mut fx.seq, h, Edge::In, TrimMode::Regular, -f(40), &mut Fx::ctx(&mut n)).unwrap(), -f(40));
+        fx.next = n;
+        assert!(fx.seq.find_item(h).unwrap().1.source_in < Tick::ZERO);
+        (fx, p, h)
+    };
+    for d in [-f(5), f(5)] {
+        let (mut fx, p, h) = setup();
+        let mut n = fx.next;
+        assert_eq!(roll(&mut fx.seq, p, h, d, &mut Fx::ctx(&mut n)).unwrap(), d, "roll {d:?}");
+    }
+    let (mut fx, p, _) = setup();
+    let mut n = fx.next;
+    assert_eq!(slide(&mut fx.seq, p, -f(5), &mut Fx::ctx(&mut n)).unwrap(), -f(5), "slide");
+    for d in [f(1), -f(1)] {
+        let (mut fx, _, h) = setup();
+        let mut n = fx.next;
+        assert_eq!(slip(&mut fx.seq, h, d, &mut Fx::ctx(&mut n)).unwrap(), d, "slip {d:?}");
+    }
+}
+
 /// #374: moving an edge must not change which media sits under any timeline time the clip still
 /// covers (the timeline's live trim preview draws its waveform from this item), and must leave the
 /// item as the trim itself does.
@@ -1402,6 +1486,9 @@ fn moving_an_edge_keeps_the_media_under_the_timeline() {
             while t < moved.end().min(before.end()) {
                 let (a, b) = (before.source_time_at(t), moved.source_time_at(t));
                 assert!((a - b).0.abs() <= 1, "{label}: at {t:?} {a:?} became {b:?}");
+                // effects animate through a hold (Hold Filters off), so they stay put too
+                let (a, b) = (before.effect_time_at(t), moved.effect_time_at(t));
+                assert!((a - b).0.abs() <= 1, "{label}: effects at {t:?} {a:?} became {b:?}");
                 t += f(1);
             }
             // and the item is what the real (unclamped) trim makes of it

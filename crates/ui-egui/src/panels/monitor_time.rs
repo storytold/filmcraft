@@ -12,7 +12,6 @@ use filmcraft_engine::{
     clip_ops::source_view,
     source_monitor::{RangeEdge, adjust_range},
 };
-use filmcraft_project::marked_end;
 use filmcraft_time::{FrameRate, Tick};
 use serde_json::json;
 
@@ -205,8 +204,8 @@ pub(crate) fn waveform(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which, 
     // The strip's origin, so the room its fit leaves before the origin stays and the wave lines up under the strip.
     let output = TimelineView::new(tl!("Time"), Bind::bound(&mut view), ctx.format, ctx.end).plain().fit_origin(ctx.origin).show(ui, |ui, _| {
         let mut wave = WaveformStrip::new(tl!("Waveform"), data)
-            // the strip shades up to where the marked span ends; the ruler, given the Out mark, adds that frame itself
-            .in_out((ctx.mark_in, marked_end(ctx.mark_out, ctx.rate)))
+            // like the ruler, the strip takes the Out mark and adds its frame itself
+            .in_out((ctx.mark_in, ctx.mark_out))
             .playhead(Bind::bound(&mut playhead))
             .automation_key(format!("{}.waveform", monitor_view::prefix(which)));
         if let Some((payload, preview)) = &drag {
