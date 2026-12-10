@@ -87,9 +87,9 @@ pub struct MediaClip {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub identity: Option<MediaIdentity>,
     /// The item's record of its original: the last read FilmCraft made of its file, whole (at
-    /// import, a relink, the media watcher reading a changed file again, and opening the project
-    /// where the file changed since). None for generators, and for projects from older builds
-    /// until a read of this build.
+    /// import, a relink, the media watcher reading a changed file again, and, for an item with a
+    /// proxy, opening the project where its record no longer describes the file). None for
+    /// generators, and for projects from older builds until a read of this build.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_read: Option<FileRecord>,
 }
@@ -138,10 +138,9 @@ impl FileStamp {
 /// first proves the second ([`Self::describes`]).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FileRecord {
-    /// The file, in the one spelling the engine gives every file it reads (the path to its final
-    /// file, symbolic links resolved, which is what the read opened, where the host has them), so a
-    /// file named another way later is still the same file, and a path through a link is the file
-    /// the link led to.
+    /// The file the read opened: the path to its final file, symbolic links resolved, where the
+    /// host has that spelling, else the path as opened. Opening a project reads a file anew when
+    /// its item's path no longer reaches this file.
     pub file: String,
     /// Its stamp; None where the host keeps no modification time.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -153,21 +152,21 @@ pub struct FileRecord {
 }
 
 impl FileRecord {
-    /// Whether the two records prove that `now` is the file this record describes: both
-    /// identities are known and equal, and no known stamp shows a change of the one file. Anything
-    /// short of that is no proof:
+    /// Whether the two records prove that `now` holds the bytes this record describes: both
+    /// identities are known and equal, and so are both stamps where both are known, wherever the
+    /// two files are. Anything short of that is no proof:
     /// - **another identity**, whatever the stamps say (another file may have the same size and
     ///   time);
-    /// - **the same file with another stamp** was written over, even at its size with its first
-    ///   and last MiB kept, which is all an identity reads;
+    /// - **another stamp**, whatever the identities say: an identity reads only the first and last
+    ///   MiB, so a file written over in the middle keeps it, and a copy, a hard link or a moved
+    ///   file carries that edit along under another name;
     /// - **an identity unknown** on either side.
     ///
-    /// Another file with the same identity is a copy: it needn't keep its modification time (`cp`
-    /// without `-p`; FAT and exFAT store times coarsely), so stamps are compared only within one
-    /// file.
+    /// So a copy that didn't keep its modification time (`cp` without `-p`) is no proof either. The
+    /// file's name plays no part: a link or a move changes it, not the bytes.
     pub fn describes(&self, now: &FileRecord) -> bool {
         let same_identity = matches!((self.identity, now.identity), (Some(then), Some(now)) if then == now);
-        let written_over = self.file == now.file && matches!((self.stamp, now.stamp), (Some(then), Some(now)) if then != now);
+        let written_over = matches!((self.stamp, now.stamp), (Some(then), Some(now)) if then != now);
         same_identity && !written_over
     }
 }

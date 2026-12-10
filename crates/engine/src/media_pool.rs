@@ -68,11 +68,11 @@ struct CachedSource {
 }
 
 /// A file as the host gives it to read: a random-access reader over the open file, or its bytes
-/// read whole (a host without readers). It is opened by the path to its final file
-/// ([`crate::doc_path::final_file`]), the file its record names, so a symbolic link on the path
-/// retargeted around the open never puts another file's name on what was read. One open gives
-/// both the source and the record of what it reads ([`Self::record`]), so the two always describe
-/// the same bytes.
+/// read whole (a host without readers). Its path is resolved once, before the open
+/// ([`crate::doc_path::spelled_out`]), and the file opened is the file its record names, so a
+/// symbolic link on the path retargeted around the open never puts another file's name on what
+/// was read. One open gives both the source and the record of what it reads ([`Self::record`]),
+/// so the two always describe the same bytes.
 #[derive(Clone)]
 pub(crate) struct Input {
     file: String,
@@ -98,13 +98,12 @@ pub(crate) enum Identify {
 
 impl Input {
     pub(crate) fn open(path: &str, services: &dyn Services) -> Result<Self, MediaError> {
-        let resolved = crate::doc_path::final_file(path);
-        let opened = resolved.as_deref().unwrap_or(path);
-        let bytes = match services.reader(opened) {
+        let file = crate::doc_path::spelled_out(path);
+        let bytes = match services.reader(&file) {
             Some(r) => Bytes::Reader(r.map_err(io_error)?),
-            None => Bytes::Whole(services.read_file(opened).map_err(io_error)?.into()),
+            None => Bytes::Whole(services.read_file(&file).map_err(io_error)?.into()),
         };
-        Ok(Self { file: resolved.unwrap_or_else(|| crate::doc_path::spelled_out(path)), bytes })
+        Ok(Self { file, bytes })
     }
 
     /// The record of this read: the file opened, the stamp of the file held open (not a look at
@@ -754,15 +753,23 @@ impl MediaPool {
         }
     }
 
-    /// [`Self::open_media_file`], and what the opened source reads ([`Input::record`]). An image
-    /// sequence reads each frame's file as it is shown, so what it reads is a read of its first
-    /// frame now, the file its item names.
-    fn open_recorded(&self, m: &MediaClip, file: &str, name: &str, services: &dyn Services) -> Result<(SharedSource, FileRecord), MediaError> {
+    /// [`Self::open_media_file`], and what the opened source reads ([`Input::record`]): the file
+    /// opened by the opener its kind needs, as the pool opens it, so a sequence stays a sequence
+    /// at its rate. An image sequence reads each frame's file as it is shown, so what it reads is a
+    /// read of its first frame now, the file its item names.
+    pub(crate) fn open_recorded(
+        &self,
+        m: &MediaClip,
+        file: &str,
+        name: &str,
+        services: &dyn Services,
+        identify: Identify,
+    ) -> Result<(SharedSource, FileRecord), MediaError> {
         if m.info.kind == filmcraft_media::MediaKind::ImageSequence {
-            let record = read_record(file, services, Identify::Required)?;
+            let record = read_record(file, services, identify)?;
             return Ok((self.open_media_file(m, file, name, services)?, record));
         }
-        self.open_file_recorded(file, services, Identify::Required)
+        self.open_file_recorded(file, services, identify)
     }
 
     /// A copy of `item`'s file for a job that makes a file from it (a proxy, a transcode), and
@@ -785,7 +792,7 @@ impl MediaPool {
         #[cfg(test)]
         run_seam(&BEFORE_COPY_OPENS);
         let name = p.item(item).map_or_else(|| file_name(path), |it| it.name.clone());
-        let (src, record) = self.open_recorded(m, &file, &name, services)?;
+        let (src, record) = self.open_recorded(m, &file, &name, services, Identify::Required)?;
         Ok((self.unsupported_as_slate(item, path, with_item_raw_settings(src, m, path)), record))
     }
 

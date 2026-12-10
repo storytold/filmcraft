@@ -166,7 +166,10 @@ pub fn run(s: &mut Session, p: &Value) -> Result<Value> {
             (unique_path(&dest_dir, &stem, "", &ext, &taken).to_string_lossy().into_owned(), None)
         };
         taken.push(out.clone());
-        let proxy = match (&m.proxy, include_proxies) {
+        // Only a proxy the job can take along is listed and counted: a current one, with an
+        // original copied whole. The job checks again as it copies, since the files can change
+        // after this estimate.
+        let proxy = match (&m.proxy, include_proxies && !transcode && !m.proxy_is_stale()) {
             (Some(MediaRef::File { path: pp }), true) => match s.media.follow(pp) {
                 Ok(resolved_proxy) if s.services.file_size(&resolved_proxy).is_ok() => {
                     let pf = Path::new(&resolved_proxy);
@@ -278,6 +281,25 @@ struct JobEnv<'a> {
     media: &'a crate::MediaPool,
 }
 
+#[cfg(test)]
+thread_local! {
+    /// A change of a file Collect Files copies, run between its read of the file and the copy
+    /// ([`execute`]).
+    pub(crate) static BEFORE_COLLECT_COPIES: crate::media_pool::SeamCode = crate::media_pool::SeamCode::new(None);
+}
+
+/// Give the copy `to` the modification time its source `from` has now, as a copy that keeps it
+/// (Finder, `cp -p`) does, so the copy is the same file by its stamp as well as its identity
+/// ([`filmcraft_project::FileRecord::describes`]). Where the time can't be read or set, the copy
+/// keeps its own, and proves nothing of its source.
+pub(crate) fn keep_modified(from: &str, to: &str) {
+    if let Ok(modified) = std::fs::metadata(from).and_then(|m| m.modified())
+        && let Ok(copy) = std::fs::File::options().write(true).open(to)
+    {
+        copy.set_modified(modified).ok();
+    }
+}
+
 fn execute(
     mut proj: Project,
     work: Vec<Work>,
@@ -297,17 +319,22 @@ fn execute(
             std::fs::create_dir_all(d).map_err(|e| format!("{}: {e}", d.display()))?;
         }
         // A proxy made from a record goes with its original only while the records prove it was
-        // made from the file this job copies: what it reads of the file before copying it, and the
-        // copy, whose record it then takes. Its old record would describe the copy by identity
-        // alone, and an edit an identity can't see would make a stale proxy current there.
+        // made from the file this job copies and that the copy is that file: the proxy's record
+        // describes what this job reads of the file just before copying it, and that read
+        // describes the copy, whose record the proxy then takes. The copy keeps the time its
+        // source has once it is copied, so an edit of the source after that read, even one its
+        // identity can't see, gives the copy another stamp than the read, and the proxy stays.
         let origin = proj.item(w.item).and_then(|i| i.as_media()).and_then(|m| m.proxy_made_from.clone());
         let copied_from = match (&w.proxy, w.range, &origin) {
             (Some(_), None, Some(_)) => crate::media_pool::read_record(&w.src_path, services, Identify::IfReadable).ok(),
             _ => None,
         };
+        #[cfg(test)]
+        crate::media_pool::run_seam(&BEFORE_COLLECT_COPIES);
         match w.range {
             None => {
                 bytes += std::fs::copy(&w.src_path, &w.out).map_err(|e| format!("copying {}: {e}", w.src_path))?;
+                keep_modified(&w.src_path, &w.out);
                 prog.done.fetch_add(1, Ordering::Relaxed);
             }
             Some(r) => {
@@ -332,7 +359,7 @@ fn execute(
             // a proxy of an older build records nothing it was made from, and goes as it is
             (Some(proxy), None, None) => Some((proxy, None)),
             (Some(proxy), None, Some(origin))
-                if copied_from.as_ref().is_some_and(|read| origin.describes(read)) && record.as_ref().is_some_and(|copy| origin.describes(copy)) =>
+                if copied_from.as_ref().is_some_and(|read| origin.describes(read) && record.as_ref().is_some_and(|copy| read.describes(copy))) =>
             {
                 Some((proxy, record.clone()))
             }

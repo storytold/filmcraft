@@ -405,9 +405,9 @@ fn apply(s: &mut Session, plans: Vec<Plan>, align_timecode: bool, confirmed_item
             m.offline = false;
             if let Some(record) = &p.cand.record {
                 // The proxy is made from the new file if the records prove it was made from the
-                // file this link read: its record then moves to that file, so a later change of the
-                // file at its own path shows by its stamp. Otherwise it keeps what it was made
-                // from, and is current again only on a file that record describes.
+                // file this link read, by identity and by stamp: its record then moves to that
+                // file, so a later change of the file shows by its stamp. Otherwise it keeps what
+                // it was made from, and is current again only on a file that record describes.
                 if let Some(origin) = m.proxy_made_from.as_mut()
                     && origin.describes(record)
                 {

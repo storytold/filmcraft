@@ -84,31 +84,16 @@ pub fn resolve(stored: &str, document: Option<&Path>) -> Result<String, NotFollo
     path.into_os_string().into_string().map_err(|_| NotFollowed::Refused(Refused::Invalid))
 }
 
-/// The file `file` reaches now, with symbolic links resolved (`std::fs::canonicalize`): what a
-/// read opens, so the file it names is the one it read whatever a link on the path names by then
-/// (`media_pool::Input::open`). None where the path reaches no file, or on a host whose paths have
-/// no such spelling (the web host's virtual paths).
-pub(crate) fn final_file(file: &str) -> Option<String> {
-    if cfg!(target_arch = "wasm32") {
-        return None;
-    }
-    std::fs::canonicalize(file).ok()?.into_os_string().into_string().ok()
-}
-
-/// `file`, a path the media pool opens, in the one spelling a record of a read keeps
-/// ([`filmcraft_project::FileRecord::file`]): the file it reaches ([`final_file`]), so a path
-/// through a link and back out of it (`link/..`) names the file the open read, not the one a fold
-/// of its text gives. A path that names no file now is made absolute as the host does it, with
-/// nothing folded across a component that can't be resolved; a path with no such spelling (the
-/// web host's virtual paths) keeps its own.
+/// `file`, a path the media pool opens, in the spelling a record of a read keeps
+/// ([`filmcraft_project::FileRecord::file`]): the path to the file it reaches now, symbolic links
+/// resolved (`std::fs::canonicalize`), so `link/..` names the file the open reaches, not the one a
+/// fold of its text gives. A path that reaches no file now, and one on a host without that
+/// spelling (the web host's virtual paths), is kept as given.
 pub(crate) fn spelled_out(file: &str) -> String {
-    if let Some(spelled) = final_file(file) {
-        return spelled;
-    }
     if cfg!(target_arch = "wasm32") {
         return file.to_string();
     }
-    std::path::absolute(file).ok().and_then(|p| p.into_os_string().into_string().ok()).unwrap_or_else(|| file.to_string())
+    std::fs::canonicalize(file).ok().and_then(|p| p.into_os_string().into_string().ok()).unwrap_or_else(|| file.to_string())
 }
 
 /// Whether an unresolved `craft_docpath::resolve` result starts with a drive (`C:`) or a share
