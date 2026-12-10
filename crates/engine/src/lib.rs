@@ -976,6 +976,8 @@ impl Session {
         let r = self.execute("file.import", serde_json::json!({ "paths": paths }))?;
         if clean {
             self.saved_revision = self.revision;
+            // the import told the auto-save worker the project changed: tell it the project is clean again
+            self.sync_persistence();
         }
         Ok(r)
     }

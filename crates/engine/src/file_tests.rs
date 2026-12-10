@@ -682,3 +682,18 @@ fn opening_a_file_at_launch_does_not_mark_the_project_edited() {
     s.execute("file.import", json!({"paths": [wav]})).unwrap();
     assert!(s.is_dirty());
 }
+
+/// The auto-save worker hears that the launch import left the project clean: it keeps no changed
+/// snapshot to journal, which a crash before the first poll would offer to recover.
+#[test]
+fn opening_a_file_at_launch_tells_auto_save_the_project_is_clean() {
+    let d = temp_dir("startup-import-autosave");
+    let wav = silent_wav(&d);
+    let mut s = Session::default();
+    s.start_autosave(crate::autosave::AutosaveConfig::new(d.join("data"))).unwrap();
+    s.import_startup_media(std::slice::from_ref(&wav)).unwrap();
+    let sent = s.persistence.as_ref().and_then(|p| p.last_sent.clone()).unwrap();
+    assert_eq!(sent.revision, sent.saved_revision, "the worker was last told the project is clean");
+    s.shutdown();
+    let _ = std::fs::remove_dir_all(&d);
+}
