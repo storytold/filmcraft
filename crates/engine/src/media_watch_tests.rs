@@ -3,10 +3,12 @@
 //! picture, new identity) without an undo step, a file still being written is tried again, and
 //! the background look does the same.
 
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 
-use filmcraft_media::DemoScene;
+use filmcraft_media::{DemoScene, SharedSource};
+use filmcraft_project::ItemId;
 use filmcraft_render::SourceProvider;
 use serde_json::json;
 
@@ -105,8 +107,9 @@ fn a_background_look_reads_changed_media_again() {
 
 /// A host whose first open of a media file stops half way: it says the open has begun, waits to be
 /// let go, then reads the file as it was (`None`: the read fails, as one caught by the rewrite
-/// would). Later opens read the same without waiting.
+/// would). Later opens read the file as it is now, through `host`.
 struct HeldOpen {
+    host: Arc<dyn Services>,
     was: Option<Arc<[u8]>>,
     begun: mpsc::Sender<()>,
     go: Mutex<mpsc::Receiver<()>>,
@@ -115,16 +118,17 @@ struct HeldOpen {
 
 impl Services for HeldOpen {
     fn read_file(&self, path: &str) -> std::io::Result<Vec<u8>> {
-        Err(std::io::Error::other(format!("{path}: read whole")))
+        self.host.read_file(path)
     }
-    fn write_file(&self, _path: &str, _data: &[u8]) -> std::io::Result<()> {
-        Ok(())
+    fn write_file(&self, path: &str, data: &[u8]) -> std::io::Result<()> {
+        self.host.write_file(path, data)
     }
     fn reader(&self, path: &str) -> Option<std::io::Result<filmcraft_media::SharedReader>> {
-        if !self.held.swap(true, Ordering::SeqCst) {
-            self.begun.send(()).unwrap();
-            self.go.lock().unwrap().recv().unwrap();
+        if self.held.swap(true, Ordering::SeqCst) {
+            return self.host.reader(path);
         }
+        self.begun.send(()).unwrap();
+        self.go.lock().unwrap().recv().unwrap();
         Some(match &self.was {
             Some(bytes) => Ok(Arc::new(filmcraft_media::reader::MemReader(bytes.clone()))),
             None => Err(std::io::Error::other(format!("{path}: changed while read"))),
@@ -132,31 +136,54 @@ impl Services for HeldOpen {
     }
 }
 
-/// A thread opens `a.mov` for the item (playback, a waveform job) and is held half way while the
-/// file is replaced and the watcher reads the new one; it then finishes reading the old file
-/// (`reads_old_file`) or fails on the rewrite.
+/// A thread (playback, a waveform job) opening the item of `file` through [`HeldOpen`], held half
+/// way. It began on first use after the project opened, so nothing was cached for the item.
+struct LateOpen {
+    s: Session,
+    item: ItemId,
+    file: PathBuf,
+    go: mpsc::Sender<()>,
+    open: std::thread::JoinHandle<Option<SharedSource>>,
+}
+
+impl LateOpen {
+    /// Once let go, the open reads `a.mov` as it was (`reads_old_file`) or fails on the rewrite.
+    fn begin(name: &str, reads_old_file: bool) -> Self {
+        let file = tmp_dir(name).join("a.mov");
+        make_movie(&file, DemoScene::Aurora, W, H, 12);
+        let was: Arc<[u8]> = std::fs::read(&file).unwrap().into();
+        let (mut s, items, _) = session_with(&[&file]);
+        let item = items[0];
+        refresh(&mut s);
+        s.media.clear();
+        let (begun_tx, begun) = mpsc::channel();
+        let (go, go_rx) = mpsc::channel();
+        let host =
+            HeldOpen { host: s.services.clone(), was: reads_old_file.then_some(was), begun: begun_tx, go: Mutex::new(go_rx), held: AtomicBool::new(false) };
+        let provider = s.media.provider(s.project.clone(), Arc::new(host));
+        let open = std::thread::spawn(move || provider.source(item));
+        begun.recv().expect("the open began");
+        Self { s, item, file, go, open }
+    }
+
+    /// Let the open finish: the session, and the source the open returned.
+    fn finish(self) -> (Session, SharedSource) {
+        self.go.send(()).unwrap();
+        (self.s, self.open.join().unwrap().unwrap())
+    }
+}
+
+/// While a thread opens `a.mov` (see [`LateOpen`]), the file is replaced and the watcher reads the
+/// new one; the open then finishes reading the old file (`reads_old_file`) or fails on the rewrite.
 fn open_overtaken_by_the_watcher(name: &str, reads_old_file: bool) {
-    let a = tmp_dir(name).join("a.mov");
-    make_movie(&a, DemoScene::Aurora, W, H, 12);
-    let was: Arc<[u8]> = std::fs::read(&a).unwrap().into();
-    let (mut s, items, _) = session_with(&[&a]);
-    let item = items[0];
-    refresh(&mut s);
-    // First use after opening the project: nothing cached for the item yet.
-    s.media.remove(item);
-    let (begun_tx, begun) = mpsc::channel();
-    let (go, go_rx) = mpsc::channel();
-    let host = HeldOpen { was: reads_old_file.then_some(was), begun: begun_tx, go: Mutex::new(go_rx), held: AtomicBool::new(false) };
-    let provider = s.media.provider(s.project.clone(), Arc::new(host));
-    let late = std::thread::spawn(move || provider.source(item));
-    begun.recv().expect("the open began");
+    let mut open = LateOpen::begin(name, reads_old_file);
+    let item = open.item;
     // Longer, so its size alone tells the watcher it changed.
-    make_movie(&a, DemoScene::CityNight, W, H, 24);
-    assert_eq!(refresh(&mut s), json!({"refreshed": [item.0]}));
-    let watched = s.media.cached(item).unwrap();
-    let record = s.media.offline_status(item);
-    go.send(()).unwrap();
-    let late = late.join().unwrap().unwrap();
+    make_movie(&open.file, DemoScene::CityNight, W, H, 24);
+    assert_eq!(refresh(&mut open.s), json!({"refreshed": [item.0]}));
+    let watched = open.s.media.cached(item).unwrap();
+    let record = open.s.media.offline_status(item);
+    let (s, late) = open.finish();
     assert!(Arc::ptr_eq(&s.media.source_for(&s.project, item, &*s.services).unwrap(), &watched), "the pool serves the new file");
     assert_eq!(s.media.offline_status(item), record, "the item keeps the offline record the watcher left");
     assert!(Arc::ptr_eq(&late, &watched), "the late open returns the new file too");
@@ -170,8 +197,28 @@ fn an_open_begun_before_the_file_was_replaced_never_caches_over_the_new_one() {
     open_overtaken_by_the_watcher("watch-late-failure", false);
 }
 
-/// With no overlap, as before: the pool's open of the file is cached and shared by later uses, and
-/// the watcher's read of the replaced file then takes its place.
+/// An open that began before the pool let go of the item's source never caches the old file: the
+/// item is opened again from the file now on disk, which here no longer opens, so it says why. The
+/// pool lets go of a source when the item is removed (deleted, or its replaced file refused) and
+/// when a project opens.
+#[test]
+fn an_open_begun_before_the_pool_let_go_of_the_item_never_caches_the_old_file() {
+    let ways: [(&str, fn(&Session, ItemId)); 2] = [("let-go-remove", |s, item| s.media.remove(item)), ("let-go-clear", |s, _| s.media.clear())];
+    for (name, let_go) in ways {
+        let open = LateOpen::begin(name, true);
+        let item = open.item;
+        // Replaced by a file that doesn't open, which renders as a refused one does: the unreadable
+        // slate, saying why. The old file's open would play instead.
+        std::fs::write(&open.file, b"not a movie").unwrap();
+        let_go(&open.s, item);
+        let (s, late) = open.finish();
+        assert!(s.media.offline_status(item).is_some(), "{name}: the item says its file doesn't open, instead of playing the old one");
+        assert!(Arc::ptr_eq(&late, &s.media.cached(item).unwrap()), "{name}: the late open returns what the pool holds");
+    }
+}
+
+/// With no overlap, the pool's open of the file is cached and shared by later uses, and the
+/// watcher's read of the replaced file then takes its place.
 #[test]
 fn an_open_and_a_replacement_that_do_not_overlap_are_cached_in_turn() {
     let a = tmp_dir("watch-in-turn").join("a.mov");
