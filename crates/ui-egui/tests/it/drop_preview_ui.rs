@@ -162,3 +162,15 @@ fn a_sequence_dropped_unnested_on_v2_previews_the_tracks_its_clips_land_on() {
     assert!(!filled.contains("timeline.dropPreview.V1"), "nothing lands below the drop track: {filled:?}");
     assert_eq!(shown, filled, "the previewed rows are the rows the clips land on");
 }
+
+/// #4916: with A1's source patch off, a clip with picture and sound dropped on V1 previews and
+/// places its picture only.
+#[test]
+fn an_unpatched_audio_track_keeps_the_sound_out_of_a_drop() {
+    let mut d = Driver::demo();
+    d.ok("engine.execute", json!({"command": "timeline.setTargeting", "params": {"track": "A1", "sourcePatch": false}}));
+    let (item, from) = d.footage_item(true, true).expect("the demo has a clip with picture and sound");
+    let shown = d.drag_to_track(from, "V1");
+    assert_eq!(shown, previews(&["V1"]), "no band on the unpatched audio track");
+    assert_eq!(d.tracks_holding(item), ["V1".to_string()].into_iter().collect(), "only the picture is placed");
+}

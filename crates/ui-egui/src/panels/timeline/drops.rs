@@ -83,6 +83,22 @@ fn destination(app: &FilmcraftApp, seq: &Sequence, spot: &Spot, item: ItemId, so
     (has && carries(kind)).then_some(Dest::New(kind))
 }
 
+/// Which kinds of stream a drop of `item` on `dest` may place (#4916): the kind of the row it is
+/// dropped on always, and the other kind only while one of its tracks carries the source patch (the
+/// A1 / V1 button is on). A sequence with no track of the other kind has no patch to turn off, and
+/// an item with no stream of the row's kind keeps both, so the drop never places nothing.
+fn streams(app: &FilmcraftApp, seq: &Sequence, dest: &Dest, item: ItemId, source: Option<SourceDrag>) -> (bool, bool) {
+    let (has_video, has_audio) = source.map_or_else(|| app.session.project.source_streams(item), |s| (s.video, s.audio));
+    let tg = app.session.targeting();
+    let video_patched = tg.video_dest.is_some() || seq.video_tracks.is_empty();
+    let audio_patched = tg.audio_dest.is_some() || seq.audio_tracks.is_empty();
+    match dest {
+        Dest::Row { kind: TrackKind::Video, .. } | Dest::New(TrackKind::Video) if has_video => (true, audio_patched),
+        Dest::Row { kind: TrackKind::Audio, .. } | Dest::New(TrackKind::Audio) if has_audio => (video_patched, true),
+        _ => (true, true),
+    }
+}
+
 /// The `(video, audio)` destination track ids of a drop on the row `index` of `kind`: the other kind
 /// goes on the track of the same number, else the first.
 fn pair(seq: &Sequence, kind: TrackKind, index: usize, id: u64) -> (Value, Value) {
@@ -146,7 +162,8 @@ fn spans(app: &FilmcraftApp, seq: &Sequence, item: ItemId, source: Option<Source
 fn item_preview(app: &FilmcraftApp, seq: &Sequence, spot: &Spot, item: ItemId, source: Option<SourceDrag>) -> Option<DropPreview> {
     let dest = destination(app, seq, spot, item, source)?;
     let (dur, range) = spans(app, seq, item, source);
-    let lanes = app.session.placement_lanes(item, range, source.is_none_or(|s| s.video), source.is_none_or(|s| s.audio));
+    let (video, audio) = streams(app, seq, &dest, item, source);
+    let lanes = app.session.placement_lanes(item, range, video && source.is_none_or(|s| s.video), audio && source.is_none_or(|s| s.audio));
     let bands = bands(seq, &dest, lanes, TimeRange::new(spot.at, dur), spot.cmd);
     (!bands.is_empty()).then_some(DropPreview::Bands(bands))
 }
@@ -314,11 +331,19 @@ fn place_items(app: &mut FilmcraftApp, ctx: &egui::Context, spot: &Spot, items: 
             [one] => params["item"] = json!(one.0),
             many => params["items"] = json!(many.iter().map(|i| i.0).collect::<Vec<_>>()),
         }
+        let (with_video, with_audio) = streams(app, seq, &dest, *first, source);
         if let Some(source) = source {
             params["sourceIn"] = json!(source.range.start.0);
             params["duration"] = json!(source.range.duration.0);
-            params["video"] = json!(source.video);
-            params["audio"] = json!(source.audio);
+            params["video"] = json!(source.video && with_video);
+            params["audio"] = json!(source.audio && with_audio);
+        } else {
+            // a stream the patch leaves out is named off; the other keeps the engine's default
+            for (key, on) in [("video", with_video), ("audio", with_audio)] {
+                if !on {
+                    params[key] = json!(false);
+                }
+            }
         }
         params
     };
