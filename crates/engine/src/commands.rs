@@ -7,6 +7,7 @@ use filmcraft_edit as edit;
 use filmcraft_edit::{Edge, TrimMode};
 use filmcraft_media::Generator;
 use filmcraft_media::generators::GeneratorSource;
+use filmcraft_media::sequence::ImageSequenceRate;
 use filmcraft_project::{
     ClipId, ItemId, ItemKind, Label, Marker, MarkerId, MarkerKind, MediaClip, MediaRef, ParamValue, Project, SequenceSettings, Track, TrackId, TrackKind,
     Transition, TransitionAlign, TransitionId, resolve_auto_points,
@@ -14,6 +15,7 @@ use filmcraft_project::{
 use filmcraft_time::{FrameRate, TICKS_PER_SECOND, Tick, TimeRange, parse_timecode};
 use serde_json::{Value, json};
 
+use crate::rolls::RollLimits;
 use crate::{EngineError, Result, Session};
 
 type Run = fn(&mut Session, &Value) -> Result<Value>;
@@ -78,7 +80,7 @@ impl NamedKeys {
 const SELECTION_ONLY: &[&str] = &[];
 
 macro_rules! cmd {
-    ($id:literal, $label:literal, [$($m:literal),*], $sc:expr, $params:literal, $en:expr, $run:expr) => {
+    ($id:literal, $label:literal, [$($m:literal),*], $sc:expr, $params:expr, $en:expr, $run:expr) => {
         CommandSpec { id: $id, label: $label, menu: &[$($m),*], shortcut: $sc, params: $params, enabled: $en, run: $run, journal: true, named: NamedKeys::NONE }
     };
 }
@@ -978,39 +980,12 @@ fn with_links_p(s: &Session, p: &Value, clip: ClipId) -> Vec<ClipId> {
     if bool_p(p, "linked").unwrap_or(true) { with_links(s, &[clip]) } else { vec![clip] }
 }
 
-/// The delta a roll of every cut in `pairs` can apply together: `delta` clamped by each pair's
-/// media and the frame left in each clip, each tried on a copy of `q`. 0 when a pair would roll
-/// by another amount (a clip whose Out point is past the end of its media rolls the other way).
-fn clamp_roll_linked(q: &filmcraft_project::Sequence, pairs: &[(ClipId, ClipId)], delta: Tick, ctx: &mut edit::EditCtx) -> Result<Tick> {
-    let mut d = delta;
-    for &(pl, pr) in pairs {
-        let mut probe = q.clone();
-        let x = edit::roll(&mut probe, pl, pr, d, ctx)?;
-        if x.abs() < d.abs() {
-            d = x;
-        }
-    }
-    if d != Tick::ZERO {
-        for &(pl, pr) in pairs {
-            let mut probe = q.clone();
-            if edit::roll(&mut probe, pl, pr, d, ctx)? != d {
-                return Ok(Tick::ZERO);
-            }
-        }
-    }
-    Ok(d)
-}
-
 /// The delta `timeline.roll` would apply for `delta`, without editing anything: the Timeline's
 /// Rolling Edit drag shows this, so the cut stops where the roll on release stops instead of
 /// following the pointer past the media.
 pub fn roll_delta(s: &Session, left: ClipId, right: ClipId, delta: Tick) -> Result<Tick> {
     let q = s.active_sequence().ok_or(EngineError::NoSequence)?;
-    let durations = |id: ItemId| crate::media_duration(&s.project, &s.media, id);
-    let starts = |id: ItemId| crate::media_start(&s.project, id);
-    let mut next = s.project.next_id;
-    let mut ctx = edit::EditCtx { next_id: &mut next, media_duration: &durations, media_start: &starts, min_duration: q.settings.frame_rate.frame_duration() };
-    clamp_roll_linked(q, &linked_roll_pairs(q, left, right, s.state.linked_selection), delta, &mut ctx)
+    RollLimits::new(q, s.state.linked_selection).delta(s, left, right, delta)
 }
 
 /// Sequence settings matching a media clip (New Sequence From Clip, New Sequence from an item):
@@ -1088,14 +1063,26 @@ pub fn import_streamed(s: &mut Session, path: &str, bin: Option<filmcraft_projec
 }
 
 /// Import the image sequence that the numbered still `path` starts (File ▸ Import with Image
-/// Sequence): one movie item at Settings ▸ Media ▸ Indeterminate Media Timebase. Returns the item,
-/// the frame count and the missing frame numbers (relative to the first).
+/// Sequence): one movie item at the embedded CinemaDNG rate or Settings ▸ Media ▸ Indeterminate
+/// Media Timebase. Returns the item, frame count and missing frames (relative to the first).
 pub fn import_image_sequence(s: &mut Session, path: &str, bin: Option<filmcraft_project::BinId>) -> Result<(ItemId, usize, Vec<usize>)> {
+    import_image_sequence_at_rate(s, path, bin, None)
+}
+
+fn import_image_sequence_at_rate(
+    s: &mut Session,
+    path: &str,
+    bin: Option<filmcraft_project::BinId>,
+    rate_override: Option<FrameRate>,
+) -> Result<(ItemId, usize, Vec<usize>)> {
     let name = std::path::Path::new(path).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| path.to_string());
-    let rate = crate::settings::timebase_rate(&s.prefs.media.indeterminate_timebase);
     let frames = crate::media_pool::image_sequence_frames(path, &*s.services)?;
     let missing: Vec<usize> = frames.iter().enumerate().filter(|(_, f)| f.is_none()).map(|(i, _)| i).collect();
-    let src = crate::media_pool::open_image_sequence(path, &*s.services, rate, &name)?;
+    let rate = match rate_override {
+        Some(rate) => ImageSequenceRate::Override(rate),
+        None => ImageSequenceRate::MetadataOr(crate::settings::timebase_rate(&s.prefs.media.indeterminate_timebase)),
+    };
+    let src = crate::media_pool::open_image_sequence_with_rate(path, &*s.services, rate, &name)?;
     let identity = crate::relink::identity_of(&*s.services, path).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
     let id = import_source(s, path, name, src, identity, bin)?;
     Ok((id, frames.len(), missing))
@@ -1641,6 +1628,7 @@ fn marker_list_mut(s: &mut Session) -> Result<(ItemId, Tick)> {
 
 /// Builds the command registry shared by the UI, CLI and control interfaces.
 fn build() -> Vec<CommandSpec> {
+    const FILE_IMPORT_ARGS: &str = r#"{"paths":[str],"bin":binId?,"imageSequence":bool?,"fps":f64? (image sequence only),"replace":bool?}"#;
     let mut v = vec![
         // ================= File =================
         cmd!("file.newProject", "Project…", ["File", "New"], Some("Cmd+Alt+N"), r#"{"name":str}"#, always, |s, p| {
@@ -1666,6 +1654,7 @@ fn build() -> Vec<CommandSpec> {
             s.project = std::sync::Arc::new(p);
             s.project_instance = std::sync::Arc::new(());
             s.document_epoch = s.document_epoch.wrapping_add(1);
+            s.demo_epoch = Some(s.document_epoch);
             s.history = Default::default();
             s.history.limit = 200;
             s.state = crate::Session::default().state;
@@ -1854,7 +1843,7 @@ fn build() -> Vec<CommandSpec> {
                 Ok(json!({"items": ids.iter().map(|i| i.0).collect::<Vec<_>>()}))
             }
         ),
-        cmd!("file.import", "Import…", ["File"], Some("Cmd+I"), r#"{"paths":[str],"bin":binId?,"imageSequence":bool?,"replace":bool?}"#, always, |s, p| {
+        cmd!("file.import", "Import…", ["File"], Some("Cmd+I"), FILE_IMPORT_ARGS, always, |s, p| {
             let bin = u64_p(p, "bin").map(filmcraft_project::BinId);
             let paths: Vec<String> = match p.get("paths").and_then(Value::as_array) {
                 Some(a) => a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect(),
@@ -1863,6 +1852,10 @@ fn build() -> Vec<CommandSpec> {
             if paths.is_empty() {
                 return Err(bad("file.import", "need `paths`"));
             }
+            if p.get("fps").is_some_and(|fps| !fps.is_null() && !fps.is_number()) {
+                return Err(bad("file.import", "fps must be a positive frame rate"));
+            }
+            let image_sequence_rate = fps_p(p, "file.import")?;
             if bool_p(p, "replace").unwrap_or(false) {
                 let name = s.project.name.clone();
                 s.execute("file.newProject", json!({ "name": name }))?;
@@ -1889,8 +1882,10 @@ fn build() -> Vec<CommandSpec> {
                     }
                     continue;
                 }
-                if as_sequence || (detect && detect_image_sequence(s, &path)) {
-                    match import_image_sequence(s, &path, bin) {
+                // So does a timeline document or a caption file: neither is a frame.
+                if (as_sequence && !crate::media_browser::is_document(&path)) || (detect && detect_image_sequence(s, &path)) {
+                    let imported = import_image_sequence_at_rate(s, &path, bin, image_sequence_rate);
+                    match imported {
                         Ok((id, frames, missing)) => {
                             ids.push(id.0);
                             image_sequences.push(json!({"item": id.0, "frames": frames, "missing": missing}));
@@ -3633,7 +3628,7 @@ fn build() -> Vec<CommandSpec> {
             let (x, n, linked) = s.edit_sequence("Rolling Edit", |q, ctx, _| {
                 let pairs = linked_roll_pairs(q, l, r, follow);
                 let linked = pairs.len() > 1;
-                let d = clamp_roll_linked(q, &pairs, d, ctx)?;
+                let d = RollLimits::new(q, follow).clamp(&pairs, d, ctx)?;
                 if d != Tick::ZERO {
                     for &(pl, pr) in &pairs {
                         edit::roll(q, pl, pr, d, ctx)?;
@@ -4370,6 +4365,7 @@ fn build() -> Vec<CommandSpec> {
     v.extend(crate::keyboard::commands());
     v.extend(crate::project_panel::commands());
     v.extend(crate::media_browser::commands());
+    v.extend(crate::recent_projects::commands());
     v.extend(crate::paste_media::commands());
     v.extend(crate::script_commands::commands());
     // Edit ▸ Label ▸ <colour>, Paste Attributes, subclips, Video / Audio Options, Replace With Clip…
@@ -4377,6 +4373,8 @@ fn build() -> Vec<CommandSpec> {
     crate::clip_ops::apply_layout(&mut v);
     // Search Bin, Find, Project Settings, Scene Edit Detection, Normalize Mix Track… (M3.11)
     crate::project_tools::apply_layout(&mut v);
+    // Markers ▸ Add Colored Marker ▸ <color>, after the Add Marker commands
+    crate::marker_color_commands::insert(&mut v);
     v.shrink_to_fit();
     v
 }
@@ -5456,7 +5454,7 @@ pub fn inspect_sequence(s: &Session, id: ItemId, q: &filmcraft_project::Sequence
         })
     };
     // the frames export renders, a partial last frame included
-    let (f0, f1) = filmcraft_export::frame_span(rate, TimeRange::new(Tick::ZERO, q.duration()));
+    let (f0, f1) = filmcraft_export::frame_span(rate, TimeRange::new(Tick::ZERO, q.export_end(Tick::ZERO)));
     json!({
         "id": id.0,
         "name": s.project.item(id).map(|i| i.name.clone()),

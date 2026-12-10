@@ -436,6 +436,27 @@ fn importing_a_folder_reports_a_sub_folder_it_cannot_list() {
     assert!(errors.iter().any(|e| e.as_str().unwrap().starts_with("/Shoot/Locked: ")), "{r}");
 }
 
+/// A job's folder holds Premiere's project and its auto-saves beside the media: importing the folder
+/// takes the media and says the projects were left out, instead of importing each one's sequences.
+#[test]
+fn importing_a_folder_leaves_its_premiere_projects_out() {
+    let mut fs = FakeFs::new();
+    let wav = filmcraft_media::wav::write_wav16(&[0.0; 4800], 2, 48_000);
+    fs.dirs.extend(["/Job", "/Job/Auto-Save"].map(String::from));
+    let files = fs.files.get_mut().unwrap();
+    files.insert("/Job/slate.wav".into(), wav);
+    for f in ["/Job/cut.prproj", "/Job/Auto-Save/cut-1.prproj", "/Job/Auto-Save/cut-2.PRPROJ"] {
+        files.insert(f.into(), b"<PremiereData/>".to_vec());
+    }
+    let mut s = Session::new(Arc::new(fs));
+    let r = s.execute("mediaBrowser.import", json!({"paths": ["/Job"], "imageSequence": false})).unwrap();
+    assert_eq!(r["items"].as_array().unwrap().len(), 1, "{r}");
+    assert_eq!(r["bins"].as_array().unwrap().len(), 1, "no bin for a folder of auto-saves: {r}");
+    let errors = r["errors"].as_array().unwrap();
+    assert_eq!(errors.len(), 1, "no project was read: {r}");
+    assert!(errors[0].as_str().unwrap().starts_with("/Job: 3 Premiere projects"), "{r}");
+}
+
 /// When none of the dropped files import, the error still names the folders without media.
 #[test]
 fn a_failed_file_import_still_reports_the_empty_folders() {

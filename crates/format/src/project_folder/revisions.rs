@@ -1,8 +1,8 @@
 //! Local writer serialization and optimistic revision checks. The manifest rename is the
 //! commit point. Older manifests and payloads stay available by digest.
-use super::{MANIFEST_LIMIT, Manifest, ROOT, assemble, digest, invalid, is_digest, materialize, read_member, records_from};
+use super::{MANIFEST_LIMIT, Manifest, ROOT, assemble, check_record_count, digest, invalid, is_digest, materialize, read_member, records_from};
+use crate::atomic_write_new;
 use craft_fcproj_format::records::ProjectRecords;
-use filmcraft_format::atomic_write_new;
 use serde::{Deserialize, Serialize};
 use std::fs::{File, OpenOptions, TryLockError};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -58,27 +58,46 @@ fn writer(folder: &Path) -> io::Result<File> {
     Ok(file)
 }
 
-pub(in super::super) fn checkout(folder: &Path, destination: &Path) -> io::Result<String> {
+/// Write the current snapshot to the new standard project file `destination` and return its
+/// revision digest.
+pub fn checkout(folder: &Path, destination: &Path) -> io::Result<String> {
     let bytes = read_member(&folder.join(ROOT), MANIFEST_LIMIT)?;
     let manifest = serde_json::from_slice(&bytes)?;
     atomic_write_new(destination, &assemble(folder, &manifest, destination)?)?;
     Ok(digest(&bytes))
 }
 
-pub(super) fn publish(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    if path.file_name().is_some_and(|name| name == ROOT) { filmcraft_format::atomic_write(path, bytes) } else { atomic_write_new(path, bytes) }
+/// Publish one file of a project folder: replace [`ROOT`] atomically, and create any other member,
+/// failing if it exists. The writer [`save`] and [`save_records`] use.
+pub fn publish(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    if path.file_name().is_some_and(|name| name == ROOT) { crate::atomic_write(path, bytes) } else { atomic_write_new(path, bytes) }
 }
 
-pub(in super::super) fn save(folder: &Path, expected: &str, source: &Path) -> io::Result<String> {
-    save_with(folder, expected, records_from(source, folder)?, publish)
+/// Save the edited standard project at `source` as the next revision, if the live revision is
+/// still `expected`. Returns the new revision digest, or `expected` when nothing changed.
+pub fn save(folder: &Path, expected: &str, source: &Path) -> io::Result<String> {
+    save_records(folder, expected, records_from(source, folder)?)
 }
 
-pub(in super::super) fn save_with(
-    folder: &Path,
-    expected: &str,
-    records: ProjectRecords,
-    mut write: impl FnMut(&Path, &[u8]) -> io::Result<()>,
-) -> io::Result<String> {
+/// [`save`] for records already in memory, as [`records_from`] makes them: a relative media or proxy
+/// path in them starts at `folder`, not at the project file they came from.
+pub fn save_records(folder: &Path, expected: &str, records: ProjectRecords) -> io::Result<String> {
+    save_with(folder, expected, records, publish)
+}
+
+/// [`save_records`] with `write` in place of [`publish`], to watch or interrupt each publication.
+/// Its `records` are the same, relative paths included.
+///
+/// `write` gets the path and bytes of each new member, then of the archived manifest, then of
+/// [`ROOT`], which commits the revision. It must do what [`publish`] does, best by calling it:
+/// - [`ROOT`] already exists, and is the live manifest until the new one is in place. Replace it
+///   atomically (write a temporary file, sync, rename): a write that fails halfway over it leaves
+///   the folder without a readable live manifest.
+/// - Any other path is an immutable member named by its digest. Create it whole, or fail if it
+///   exists.
+pub fn save_with(folder: &Path, expected: &str, records: ProjectRecords, mut write: impl FnMut(&Path, &[u8]) -> io::Result<()>) -> io::Result<String> {
+    // Before `write` gets any payload: a save refused later leaves the ones it wrote behind.
+    check_record_count(records.bins.len(), records.items.len())?;
     let _guard = writer(folder)?;
     let root = folder.join(ROOT);
     let previous_bytes = read_member(&root, MANIFEST_LIMIT)?;

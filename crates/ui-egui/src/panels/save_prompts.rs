@@ -23,6 +23,8 @@ pub(crate) enum After {
     },
     /// Restore the saved project.
     Revert,
+    /// Start the project a Home card's command starts: `file.newProject` or `file.openDemoProject`.
+    Start(&'static str),
 }
 
 /// The decision and its pending operation.
@@ -32,13 +34,15 @@ pub(crate) struct SavePrompt {
     pub(crate) id: DialogId,
     /// The operation awaiting the answer.
     pub(crate) after: After,
+    /// The project was just saved to a new file; the next pass goes on with `after`.
+    saved: bool,
 }
 
 fn scope_of(after: &After) -> CloseScope {
     match after {
         After::Quit => CloseScope::Quit,
         After::Revert => CloseScope::Revert,
-        After::Close | After::Open { .. } => CloseScope::Close,
+        After::Close | After::Open { .. } | After::Start(_) => CloseScope::Close,
     }
 }
 
@@ -58,6 +62,7 @@ fn open(app: &mut FilmcraftApp, ctx: &egui::Context, after: After, guard: CloseG
         After::Quit => "quit",
         After::Open { .. } => "openProject",
         After::Revert => "revert",
+        After::Start(command) => command.trim_start_matches("file."),
     };
     let mut dialog = UnsavedChangesDialog::new(scope, &name).automation_key(key);
     if scope != CloseScope::Revert {
@@ -78,7 +83,7 @@ fn open(app: &mut FilmcraftApp, ctx: &egui::Context, after: After, guard: CloseG
         });
     }
     let id = host.with(|h| h.open(HostedUnsavedChangesDialog::new(dialog)));
-    app.save_prompt = Some(SavePrompt { guard, after, id });
+    app.save_prompt = Some(SavePrompt { guard, after, id, saved: false });
 }
 
 /// Routes commands that require a save decision.
@@ -114,6 +119,15 @@ pub(crate) fn ask_before_open(app: &mut FilmcraftApp, ctx: &egui::Context, path:
     Some(Ok(json!({"dialog": "openProject"})))
 }
 
+/// Asks before a Home card's `command` starts a project in place of a dirty one, or returns `None` when it is clean.
+pub(crate) fn ask_before_start(app: &mut FilmcraftApp, ctx: &egui::Context, command: &'static str) -> Option<Result<Value, String>> {
+    if !app.session.is_dirty() {
+        return None;
+    }
+    ask(app, ctx, After::Start(command));
+    Some(Ok(json!({"dialog": command.trim_start_matches("file.")})))
+}
+
 /// Holds a window close until the save decision is answered.
 pub(crate) fn intercept_quit(app: &mut FilmcraftApp, ctx: &egui::Context) -> bool {
     if app.quit_confirmed || !app.session.is_dirty() {
@@ -135,11 +149,10 @@ fn retry(app: &mut FilmcraftApp, ctx: &egui::Context, mut prompt: SavePrompt, re
 
 fn finish(app: &mut FilmcraftApp, ctx: &egui::Context, after: After) {
     match after {
-        After::Close => {
-            if let Err(e) = app.session.execute("file.closeProject", json!({"force": true})) {
-                app.ui.status = e.to_string();
-            }
-        }
+        After::Close => match app.session.execute("file.closeProject", json!({"force": true})) {
+            Ok(_) => app.show_home_without_project(),
+            Err(e) => app.ui.status = e.to_string(),
+        },
         After::Quit => {
             if app.session.is_dirty()
                 && let Err(e) = app.session.execute("file.closeProject", json!({"force": true}))
@@ -155,6 +168,12 @@ fn finish(app: &mut FilmcraftApp, ctx: &egui::Context, after: After) {
             Err(e) => app.ui.status = e.to_string(),
         },
         After::Revert => {}
+        After::Start(command) => match app.session.execute(command, json!({})) {
+            // From Home, the editor shows the project.
+            Ok(_) if app.ui.mode == Mode::Home => app.ui.mode = Mode::Edit,
+            Ok(_) => {}
+            Err(e) => app.ui.status = e.to_string(),
+        },
     }
 }
 
@@ -170,6 +189,16 @@ pub(crate) fn pump(app: &mut FilmcraftApp, ctx: &egui::Context) {
             h.cancel_by_id(ctx, prompt.id);
             h.take_by_id::<HostedUnsavedChangesDialog>(prompt.id);
         });
+        return;
+    }
+    if prompt.saved {
+        // Something changed it again since.
+        if app.session.is_dirty() {
+            retry(app, ctx, prompt, None);
+        } else {
+            prompt.guard.saved();
+            finish(app, ctx, prompt.after);
+        }
         return;
     }
     let blocked = if app.session.path.is_some() {
@@ -201,7 +230,8 @@ pub(crate) fn pump(app: &mut FilmcraftApp, ctx: &egui::Context) {
             let request = PickRequest::save("project").file_name(format!("{}.fcproj", app.session.project.name)).filter(tl!("FilmCraft Project"), &["fcproj"]);
             let context = ctx.clone();
             app.save_prompt = Some(prompt);
-            app.pick_ui(request, move |app, picked| {
+            // In a browser, which picks no save path, this saves at once, as File ▸ Save As does.
+            let asked = app.pick_save(ctx, request, "/projects", move |app, picked| {
                 // A late answer finishes the newest prompt of the document it was asked for, whichever prompt asked.
                 if app.session.document_epoch != epoch || !app.save_prompt.as_ref().is_some_and(|p| p.guard.current() == Some(&epoch)) {
                     return;
@@ -213,9 +243,12 @@ pub(crate) fn pump(app: &mut FilmcraftApp, ctx: &egui::Context) {
                     None
                 };
                 match result {
+                    // A web page hosting the app hears between passes of the file the project now saves to, so the
+                    // project stays open until the next one.
                     Some(Ok(_)) if !app.session.is_dirty() => {
-                        prompt.guard.saved();
-                        finish(app, &context, prompt.after);
+                        prompt.saved = true;
+                        app.save_prompt = Some(prompt);
+                        context.request_repaint();
                     }
                     Some(Err(e)) => retry(app, &context, prompt, Some(e)),
                     _ => {
@@ -227,6 +260,9 @@ pub(crate) fn pump(app: &mut FilmcraftApp, ctx: &egui::Context) {
                     }
                 }
             });
+            if let Err(e) = asked {
+                app.ui.status = e;
+            }
         }
         GuardStep::Save(_) => match app.session.execute("file.save", json!({})) {
             Ok(_) if !app.session.is_dirty() => {

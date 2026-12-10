@@ -25,6 +25,7 @@ pub mod graphics;
 pub mod interchange;
 pub mod keyboard;
 mod keyframe_move;
+pub mod marker_color_commands;
 mod marker_edit;
 mod marker_export;
 pub mod masks;
@@ -49,8 +50,10 @@ pub mod project_panel;
 pub mod project_tools;
 pub mod proxies;
 pub mod raw_settings;
+pub mod recent_projects;
 pub mod relink;
 pub mod remix;
+pub mod rolls;
 pub mod scene_detect;
 pub mod scopes;
 pub mod script_commands;
@@ -223,6 +226,11 @@ pub trait Services: Send + Sync {
     fn export_in_memory(&self) -> bool {
         false
     }
+    /// The kind, size and date of one file (the Home page's recent projects). `None`: the host
+    /// cannot tell without reading the file, so the details stay unknown.
+    fn file_entry(&self, _path: &str) -> Option<std::io::Result<media_browser::DirEntry>> {
+        None
+    }
     /// Entries of a directory with their kind, size and date (the Media Browser). The default
     /// derives them from [`Services::list_dir`] (every name a file).
     fn list_entries(&self, dir: &str) -> Option<std::io::Result<Vec<media_browser::DirEntry>>> {
@@ -286,6 +294,9 @@ impl Services for FsServices {
     }
     fn list_entries(&self, dir: &str) -> Option<std::io::Result<Vec<media_browser::DirEntry>>> {
         Some(media_browser::std_list_entries(dir))
+    }
+    fn file_entry(&self, path: &str) -> Option<std::io::Result<media_browser::DirEntry>> {
+        Some(media_browser::std_file_entry(path))
     }
     fn volumes(&self) -> Vec<media_browser::Volume> {
         media_browser::std_volumes()
@@ -535,6 +546,8 @@ pub struct Session {
     /// open/import/recovery/template). Frontends use it to discard UI state (text edits, IME
     /// owners) that belongs to the replaced document even if item ids are reused.
     pub document_epoch: u64,
+    /// The `document_epoch` the demo project (`file.openDemoProject`) was installed at; see [`Session::demo_open`].
+    pub demo_epoch: Option<u64>,
     pub saved_revision: u64,
     pub path: Option<String>,
     pub state: EditorState,
@@ -598,7 +611,7 @@ pub struct Session {
     pub stepped: Vec<SteppedJob>,
     /// Speech recogniser for `transcript.generate` (None = the Whisper model named by the command,
     /// feature `whisper`). Hosts and tests install one here.
-    pub transcriber: Option<Arc<dyn filmcraft_speech::Transcriber>>,
+    pub transcriber: Option<Arc<dyn craft_asr::transcribe::Transcriber>>,
     /// The Events panel log: failed commands, job results, auto-save errors, messages.
     pub log: panels::EventLog,
     /// Media Browser navigation (directory, back / forward history, selected files).
@@ -699,6 +712,7 @@ impl Session {
             history: History { limit: 200, ..Default::default() },
             revision: 1,
             document_epoch: 0,
+            demo_epoch: None,
             saved_revision: 1,
             path: None,
             state: EditorState {
@@ -913,6 +927,12 @@ impl Session {
         if clean {
             self.saved_revision = self.revision;
         }
+    }
+
+    /// The open project is the demo project, saved nowhere yet: no other document was installed since
+    /// `file.openDemoProject`, and Save As has not given it a file (from then on it is that file's project).
+    pub fn demo_open(&self) -> bool {
+        self.demo_epoch == Some(self.document_epoch) && self.path.is_none()
     }
 
     pub fn is_dirty(&self) -> bool {
@@ -1614,6 +1634,8 @@ mod project_manager_tests;
 mod project_panel_tests;
 #[cfg(test)]
 mod proxies_tests;
+#[cfg(test)]
+mod prproj_import_tests;
 #[cfg(test)]
 mod raw_settings_tests;
 #[cfg(test)]

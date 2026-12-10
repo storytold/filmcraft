@@ -4,14 +4,14 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use craft_asr::transcribe::{self as asr, Options, ProgressFn, SpeechError, Transcriber, sample_tick, seconds_tick};
 use filmcraft_engine::Session;
 use filmcraft_project::{ItemId, Transcript, Word};
-use filmcraft_speech::{Options, ProgressFn, SpeechError, Transcriber, sample_tick, seconds_tick};
 use filmcraft_time::{Tick, TimeRange};
 use serde_json::{Value, json};
 
 /// Samples per word window (a quarter second at 16 kHz).
-const WINDOW: usize = filmcraft_speech::SAMPLE_RATE as usize / 4;
+const WINDOW: usize = asr::SAMPLE_RATE as usize / 4;
 
 /// A stub recogniser that "hears" a word in every quarter second whose level is above a
 /// threshold, at that quarter second's time, so the words show which audio it was given.
@@ -22,13 +22,13 @@ impl Transcriber for Ears {
         "ears".into()
     }
 
-    fn transcribe(&self, audio: &[f32], _: &Options, _: ProgressFn) -> Result<Transcript, SpeechError> {
-        let mut t = Transcript { language: "en".into(), ..Default::default() };
+    fn transcribe(&self, audio: &[f32], _: &Options, _: ProgressFn) -> Result<asr::Transcript, SpeechError> {
+        let mut t = asr::Transcript { language: "en".into(), ..Default::default() };
         for (k, w) in audio.chunks(WINDOW).enumerate() {
             let rms = (w.iter().map(|x| x * x).sum::<f32>() / w.len() as f32).sqrt();
             if w.len() == WINDOW && rms > 0.1 {
                 let at = (k * WINDOW) as i64;
-                let mut word = Word::new(format!("heard{k}"), sample_tick(at + 320), sample_tick(at + 3520));
+                let mut word = asr::Word::new(format!("heard{k}"), sample_tick(at + 320), sample_tick(at + 3520));
                 word.speaker = Some(0);
                 t.words.push(word);
             }

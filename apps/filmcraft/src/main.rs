@@ -4,8 +4,9 @@
 //! [project.fcproj | media files…]`; `--help` prints the options, `--version` the version. An
 //! unknown option is an error (exit code 2), not a file to open.
 //!
-//! Without a project, `--demo` or `--empty`, Settings ▸ General ▸ At Startup decides: Show Home
-//! (the demo project), Open Most Recent, or an empty project.
+//! Without a project, media, `--demo` or `--empty`, Settings ▸ General ▸ At Startup decides: Show Home
+//! (the Home page with no project open: New Project, Demo project and the recent projects),
+//! Open Most Recent (Home when none is there), or an empty project. `--demo` opens the demo project.
 //!
 //! `--control <port>` (or `FILMCRAFT_CONTROL_PORT`) starts a localhost JSON-lines control server;
 //! `FILMCRAFT_CONTROL_TOKEN` is required (see `docs/control-protocol.md`).
@@ -525,38 +526,48 @@ fn app_creator(launch: Launch, graphics: Arc<Mutex<Start>>, created: Arc<AtomicB
         // voice-over recording reads the microphone through cpal
         session.voiceover.input = Some(Box::new(audio_in::CpalIn::new(&session.prefs.audio_hardware.device_class)));
         let (project, media) = args::project_and_media(&files);
-        if let Some(p) = project {
-            if let Err(e) = session.execute("file.open", json!({"path": p})) {
-                log::error!("{e}");
-            }
-        } else if !startup_flag && session.prefs.general.at_startup == "openMostRecent" {
-            // Settings ▸ General ▸ At Startup ▸ Open Most Recent
-            let recent = session.prefs.general.recent_projects.iter().find(|p| std::path::Path::new(p).exists()).cloned();
-            match recent {
-                Some(p) => {
-                    if let Err(e) = session.execute("file.open", json!({"path": p})) {
-                        log::error!("{e}");
-                    }
-                }
-                None => {
-                    let _ = session.execute("file.openDemoProject", json!({}));
+        // only Open Most Recent looks for a recent project: checking one on an unreachable network
+        // share can take a while, and other launches never use the answer
+        let at_startup = session.prefs.general.at_startup.clone();
+        let recent = (project.is_none() && media.is_empty() && !startup_flag && at_startup == "openMostRecent")
+            .then(|| session.prefs.general.recent_projects.iter().find(|p| std::path::Path::new(p).exists()).cloned())
+            .flatten();
+        let start = args::startup(project.as_deref(), !media.is_empty(), demo, startup_flag, &at_startup, recent.as_deref());
+        match &start {
+            args::Startup::Open(p) => {
+                if let Err(e) = session.execute("file.open", json!({"path": p})) {
+                    log::error!("{e}");
                 }
             }
-        } else if !startup_flag && session.prefs.general.at_startup == "emptyProject" {
-        } else if demo {
-            let _ = session.execute("file.openDemoProject", json!({}));
+            args::Startup::Demo => {
+                let _ = session.execute("file.openDemoProject", json!({}));
+            }
+            args::Startup::Empty | args::Startup::Home => {}
         }
+        // Home with no project open, when nothing else was asked for (a recovered project below shows instead).
+        let mut show_home = start == args::Startup::Home;
         if !media.is_empty() {
             let _ = session.execute("file.import", json!({"paths": media}));
         }
         if recover == Some(true) && !session.recovery_candidates().is_empty() {
             let id = session.recovery_candidates()[0].id.clone();
+            let before = session.document_epoch;
             match session.execute("file.recover", json!({"id": id})) {
                 Ok(r) => log::info!("recovered {r}"),
                 Err(e) => log::error!("recovery failed: {e}"),
             }
+            // The recovered project shows, even when recovery installed it and then failed to confirm its new copy.
+            if session.document_epoch != before {
+                show_home = false;
+            }
         }
         let mut app = FilmcraftApp::new(session, &cc.egui_ctx).with_file_panels(panels);
+        if show_home {
+            app.show_home_without_project();
+        } else if app.ui.mode == filmcraft_ui_egui::state::Mode::Home {
+            // A project opened at launch shows in the editor, whatever page the last session left.
+            app.ui.mode = filmcraft_ui_egui::state::Mode::Edit;
+        }
         app.set_startup_update_check(session_notice.is_none());
         if let Some(health) = session_notice {
             // Updated by ArtCraft Launcher, never by the stable updater.

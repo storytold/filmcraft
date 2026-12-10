@@ -238,7 +238,7 @@ pub(super) static CATEGORIES: &[Category] = &[
                     ("system", "System Language"),
                     ("en", "English"),
                     // Alphabetical by the language's own name after English; Cyrillic, then
-                    // CJK names follow the Latin ones. Edit ▸ Language lists them the same way.
+                    // Devanagari, then CJK names follow the Latin ones. Edit ▸ Language lists them the same way.
                     ("id", "Bahasa Indonesia"),
                     ("bs", "Bosanski"),
                     ("cs", "Čeština"),
@@ -252,6 +252,7 @@ pub(super) static CATEGORIES: &[Category] = &[
                     ("tr", "Türkçe"),
                     ("ru", "Русский"),
                     ("uk", "Українська"),
+                    ("hi", "हिन्दी"),
                     ("ja", "日本語"),
                     ("zh-cn", "简体中文"),
                     ("ko", "한국어"),
