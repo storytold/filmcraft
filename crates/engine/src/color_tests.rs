@@ -342,8 +342,9 @@ fn color_info_says_which_values_no_tag_gave() {
                 .is_ok_and(|s| s.success())
         })
     };
-    let Some(untagged) = make("untagged.mp4", &[]) else { return };
-    let Some(tagged) = make("tagged-vui.mp4", &TAGGED_BT709) else { return };
+    let skip = |name: &str| filmcraft_testkit::oracle::skip("color_info_assumed", &format!("ffmpeg could not write {name}"));
+    let Some(untagged) = make("untagged.mp4", &[]) else { return skip("untagged.mp4") };
+    let Some(tagged) = make("tagged-vui.mp4", &TAGGED_BT709) else { return skip("tagged-vui.mp4") };
     let mut s = Session::default();
     let mut info = |path: &std::path::Path| {
         let r = s.execute("file.import", json!({"paths": [path.to_string_lossy()]})).unwrap();
