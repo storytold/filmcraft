@@ -81,11 +81,6 @@ fn media_of(p: &Project, item: ItemId) -> Option<(ItemId, &filmcraft_project::Me
     p.resolve_media(item)
 }
 
-fn start_timecode(m: &filmcraft_project::MediaClip) -> Tick {
-    let rate = m.frame_rate();
-    m.info.start_timecode.map(|f| rate.tick_of(f)).unwrap_or(Tick::ZERO)
-}
-
 /// A project item as a sync clip (the whole media, or a subclip's range; In/Out marks).
 pub fn project_clip(p: &Project, item: ItemId) -> Option<SyncClip> {
     let it = p.item(item)?;
@@ -100,7 +95,7 @@ pub fn project_clip(p: &Project, item: ItemId) -> Option<SyncClip> {
         range,
         in_point,
         out_point,
-        timecode: start_timecode(m),
+        timecode: m.timecode_start(),
         markers: m.markers.iter().map(|k| (k.start, k.name.clone())).collect(),
     })
 }
@@ -119,7 +114,7 @@ pub fn timeline_clip(p: &Project, ti: &TrackItem) -> SyncClip {
         range,
         in_point: range.start,
         out_point: range.end(),
-        timecode: media.map(|(_, m, _)| start_timecode(m)).unwrap_or(Tick::ZERO),
+        timecode: media.map_or(Tick::ZERO, |(_, m, _)| m.timecode_start()),
         markers,
     }
 }

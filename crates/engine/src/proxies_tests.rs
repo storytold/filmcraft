@@ -295,6 +295,8 @@ fn check_ingest_collision(action: &str) {
         .unwrap();
     let result = s.execute("file.import", json!({"paths": paths.iter().map(|p| p.to_string_lossy()).collect::<Vec<_>>()})).unwrap();
     assert_eq!(result["errors"], json!([]), "{result}");
+    let steps = s.history.undo.iter().filter(|h| h.2.as_deref() == Some("file.import")).count();
+    assert_eq!(steps, 1, "the import and its copies are one undo step");
     let items: Vec<ItemId> = result["items"].as_array().unwrap().iter().map(|i| ItemId(i.as_u64().unwrap())).collect();
     assert_eq!(items.len(), 2, "both takes imported");
     if let Some(id) = result["ingest"]["job"]["job"].as_u64() {

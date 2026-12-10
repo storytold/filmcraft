@@ -31,8 +31,8 @@ use filmcraft_edit as edit;
 use filmcraft_edit::EditCtx;
 use filmcraft_edit::multicam::Cut;
 use filmcraft_project::{
-    BinEntry, Camera, ClipId, ItemId, ItemKind, Label, MergedClip, MulticamAudio, MulticamSel, MulticamSource, Project, Sequence, SequenceSettings, Track,
-    TrackId, TrackItem, TrackKind, resolve_auto_points,
+    BinEntry, Camera, ClipId, ItemId, Label, MergedClip, MulticamAudio, MulticamSel, MulticamSource, Project, Sequence, SequenceSettings, Track, TrackId,
+    TrackItem, TrackKind, resolve_auto_points,
 };
 use filmcraft_time::{FrameRate, Tick, TimeRange};
 use serde::{Deserialize, Serialize};
@@ -500,18 +500,8 @@ fn sync_items(s: &Session, items: &[ItemId], cmd: &str) -> Result<Vec<SyncClip>>
 }
 
 fn settings_for(s: &Session, item: ItemId) -> SequenceSettings {
-    let media = match s.project.item(item).map(|i| &i.kind) {
-        Some(ItemKind::Media(m)) => Some(m.as_ref()),
-        Some(ItemKind::Subclip { parent, .. }) => s.project.item(*parent).and_then(|i| i.as_media()),
-        _ => None,
-    };
-    let mut st = media.map(crate::commands::default_seq_settings_for).unwrap_or_default();
-    if let Some(m) = s.project.item(item).and_then(|i| i.as_media())
-        && let Some(r) = m.interpret.frame_rate
-    {
-        st.frame_rate = r;
-    }
-    st
+    // a subclip's picture and rate are those of the media its chain of subclips ends in
+    s.project.resolve_media(item).map(|(_, m, _)| crate::commands::default_seq_settings_for(m)).unwrap_or_default()
 }
 
 fn processed_bin(p: &mut Project) -> filmcraft_project::BinId {
