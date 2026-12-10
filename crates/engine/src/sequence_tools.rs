@@ -1081,12 +1081,22 @@ fn go_to_split(s: &mut Session, p: &Value, side: Side) -> Result<Value> {
 }
 
 /// Source ranges for Insert / Overwrite with split points: (video range, audio range). Equal when
-/// the source has no split points. `full` is the range the ordinary In/Out give.
-pub(crate) fn split_source_ranges(s: &Session, item: ItemId, full: TimeRange) -> (TimeRange, TimeRange) {
-    let Some(pi) = s.project.item(item) else { return (full, full) };
+/// the source has no split points. `full` is the range the ordinary In/Out give. A split point the
+/// Source monitor doesn't show is an error.
+pub(crate) fn split_source_ranges(s: &Session, item: ItemId, full: TimeRange) -> Result<(TimeRange, TimeRange)> {
+    let Some(pi) = s.project.item(item) else { return Ok((full, full)) };
     let sp = pi.split;
     if sp.is_empty() {
-        return (full, full);
+        return Ok((full, full));
+    }
+    // A split point can be typed at any time, and a subclip can start restricting trims after its
+    // points were set: past what the Source monitor shows there is no frame of the item to place.
+    // A subclip that doesn't restrict trims shows its movie, so the bound is the Source ruler, not
+    // the ordinary In/Out.
+    if let Some(view) = crate::clip_ops::source_view(s, item)
+        && [sp.video_in, sp.video_out, sp.audio_in, sp.audio_out].into_iter().flatten().any(|t| !view.contains(t))
+    {
+        return Err(EngineError::Other("a split point is outside the Source clip".into()));
     }
     // an Out point takes in its whole frame: a subclip's is a frame of the media its chain ends in
     let rate = s.project.item_rate(item);
@@ -1096,7 +1106,7 @@ pub(crate) fn split_source_ranges(s: &Session, item: ItemId, full: TimeRange) ->
         let b = marked_end(o, rate).unwrap_or(full.end());
         TimeRange::from_bounds(a, b.max(a + fd))
     };
-    (range(sp.video_in, sp.video_out), range(sp.audio_in, sp.audio_out))
+    Ok((range(sp.video_in, sp.video_out), range(sp.audio_in, sp.audio_out)))
 }
 
 // ---------- markers ----------
