@@ -698,6 +698,15 @@ pub struct Summary {
 }
 
 impl ExportSettings {
+    /// Whether an AV1 export will use the hardware encoder: this machine has one and the
+    /// settings are ones it takes. Constant quality is the software encoder's, and the hardware
+    /// AV1 paths write square pixels only, so a non-square pixel aspect is the software
+    /// encoder's too. The summary and the encoder walk share this, so the summary names the
+    /// encoder that runs.
+    pub(crate) fn av1_uses_hardware(&self) -> bool {
+        crate::hardware_available(Format::Av1) && self.bitrate_mode != BitrateMode::Crf && !self.pixel_aspect.is_some_and(|(n, d)| n != d)
+    }
+
     /// Summary lines for a sequence of `seq_w`×`seq_h` at `seq_rate` / `seq_sr` exporting `duration`.
     pub fn summary(&self, seq_w: u32, seq_h: u32, seq_rate: FrameRate, seq_sr: u32, duration: Tick) -> Summary {
         let r = self.resolve(seq_w, seq_h, seq_rate, seq_sr);
@@ -737,7 +746,7 @@ impl ExportSettings {
                     v += &format!(", keyframe every {} frames", r.keyint);
                 }
                 Format::Av1 => {
-                    let hardware = crate::hardware_available(Format::Av1);
+                    let hardware = self.av1_uses_hardware();
                     let profile = if crate::hdr_available(Format::Av1) { "AV1 Main / Main 10 for HDR" } else { "AV1 Main" };
                     let encoder = if hardware { "hardware encoder" } else { "software encoder" };
                     v += &format!(", {profile} ({encoder}), {}", self.bitrate_mode.label());

@@ -628,6 +628,7 @@ pub(crate) fn av1_factory(format: Format, w: u32, h: u32, rate: FrameRate, s: &E
             let qindex = (crf * 4.0).round().clamp(1.0, 255.0) as u8;
             craft_video::av1::RateControl::ConstantQ(qindex)
         }
+        BitrateMode::Cqp => return Some(Err(ExportError::Unsupported("the software AV1 encoder does not support CQP: choose CBR, VBR or CRF".into()))),
         _ => craft_video::av1::RateControl::Bitrate { kbps },
     };
     let create = || -> Result<Box<dyn VideoEncoder>> {
@@ -635,6 +636,11 @@ pub(crate) fn av1_factory(format: Format, w: u32, h: u32, rate: FrameRate, s: &E
         let av1c = filmcraft_isobmff::Av1Config::parse(&enc.av1c()).map_err(|err| ExportError::Encode(format!("invalid software AV1 configuration: {err}")))?;
         let mut entry = SampleEntry::av1(av1c, w as u16, h as u16);
         s.signal.apply_to(&mut entry, false);
+        // AV1 has no pixel aspect in its bitstream: the sample entry's `pasp` (and the `tkhd`
+        // display size the muxer derives from it) is what stretches the squeezed picture back.
+        if let Some(v) = entry.video.as_mut() {
+            v.pixel_aspect = s.pixel_aspect.filter(|(n, d)| *n > 0 && *d > 0 && n != d);
+        }
         Ok(Box::new(Av1Encoder {
             enc,
             entry,
@@ -675,5 +681,25 @@ mod mjpeg_adapter_tests {
                 assert!(encoder.flush().unwrap().is_empty());
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod av1_adapter_tests {
+    use super::*;
+
+    /// The pipeline squeezes a non-square-pixel picture into the stored frame and expects the
+    /// container to stretch it back (pipeline.rs Geometry). AV1's bitstream has no aspect ratio,
+    /// so the sample entry's `pasp` must carry the export's PAR: without it a 1440×1080 4:3 export
+    /// plays 1440 wide.
+    #[test]
+    fn the_sample_entry_keeps_the_pixel_aspect() {
+        let s = ExportSettings { format: Format::Av1, pixel_aspect: Some((4, 3)), ..Default::default() };
+        let enc = av1_factory(Format::Av1, 1440, 1080, FrameRate::FPS_24, &s).unwrap().unwrap();
+        assert_eq!(enc.sample_entry().video.unwrap().pixel_aspect, Some((4, 3)));
+        // square pixels write no `pasp` box, as before
+        let s = ExportSettings { pixel_aspect: Some((1, 1)), ..s };
+        let enc = av1_factory(Format::Av1, 1440, 1080, FrameRate::FPS_24, &s).unwrap().unwrap();
+        assert_eq!(enc.sample_entry().video.unwrap().pixel_aspect, None);
     }
 }
