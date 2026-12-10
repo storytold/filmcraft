@@ -2,6 +2,8 @@
 //! (`UiState::panels`). Plain serde, so agents read it with `ui.inspect` (`ui.panels`) and change
 //! it with `ui.set {"panels": {"scopes": {...}, "timecode": {...}, ...}}` (fields merged).
 
+use craft::ui::list::EventLevel;
+use filmcraft_engine::panels::Level;
 use filmcraft_scopes::{Brightness, ColorSpace, ParadeType, Scale, ScopeKind, Targets, WaveformType};
 use filmcraft_time::TimeDisplay;
 use serde::{Deserialize, Serialize};
@@ -126,19 +128,6 @@ pub enum TcMode {
     Remaining,
 }
 
-impl TcMode {
-    pub const ALL: [TcMode; 5] = [TcMode::Current, TcMode::Media, TcMode::Duration, TcMode::InOut, TcMode::Remaining];
-    pub fn label(self) -> &'static str {
-        match self {
-            TcMode::Current => "Current Time",
-            TcMode::Media => "Media Time",
-            TcMode::Duration => "Duration",
-            TcMode::InOut => "In/Out Duration",
-            TcMode::Remaining => "Remaining",
-        }
-    }
-}
-
 /// Which monitor a Timecode row follows.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -150,23 +139,73 @@ pub enum TcSource {
     Source,
 }
 
-impl TcSource {
-    pub const ALL: [TcSource; 3] = [TcSource::Active, TcSource::Program, TcSource::Source];
-    pub fn label(self) -> &'static str {
-        match self {
-            TcSource::Active => "Active Monitor",
-            TcSource::Program => "Program",
-            TcSource::Source => "Source",
-        }
-    }
-}
-
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct TimecodeRow {
     pub source: TcSource,
     pub mode: TcMode,
-    pub display: TimeDisplay,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub display: Option<TimeDisplay>,
+}
+
+impl From<TcMode> for craft::timeline::ui::TimecodeRowKind {
+    fn from(value: TcMode) -> Self {
+        match value {
+            TcMode::Current => Self::CurrentTime,
+            TcMode::Media => Self::MediaTime,
+            TcMode::Duration => Self::Duration,
+            TcMode::InOut => Self::InOutDuration,
+            TcMode::Remaining => Self::Remaining,
+        }
+    }
+}
+
+impl From<craft::timeline::ui::TimecodeRowKind> for TcMode {
+    fn from(value: craft::timeline::ui::TimecodeRowKind) -> Self {
+        use craft::timeline::ui::TimecodeRowKind;
+        match value {
+            TimecodeRowKind::CurrentTime => Self::Current,
+            TimecodeRowKind::MediaTime => Self::Media,
+            TimecodeRowKind::Duration => Self::Duration,
+            TimecodeRowKind::InOutDuration => Self::InOut,
+            TimecodeRowKind::Remaining => Self::Remaining,
+            _ => Self::Current,
+        }
+    }
+}
+
+impl From<TcSource> for craft::timeline::ui::TimecodeSource {
+    fn from(value: TcSource) -> Self {
+        match value {
+            TcSource::Active => Self::Active,
+            TcSource::Program => Self::Program,
+            TcSource::Source => Self::Source,
+        }
+    }
+}
+
+impl From<craft::timeline::ui::TimecodeSource> for TcSource {
+    fn from(value: craft::timeline::ui::TimecodeSource) -> Self {
+        use craft::timeline::ui::TimecodeSource;
+        match value {
+            TimecodeSource::Active => Self::Active,
+            TimecodeSource::Program => Self::Program,
+            TimecodeSource::Source => Self::Source,
+            _ => Self::Active,
+        }
+    }
+}
+
+impl From<TimecodeRow> for craft::timeline::ui::TimecodeRow {
+    fn from(row: TimecodeRow) -> Self {
+        Self::new(row.mode.into()).source(row.source.into()).display(row.display)
+    }
+}
+
+impl From<craft::timeline::ui::TimecodeRow> for TimecodeRow {
+    fn from(row: craft::timeline::ui::TimecodeRow) -> Self {
+        Self { mode: row.kind.into(), source: row.source.into(), display: row.display }
+    }
 }
 
 /// The Timecode panel: one large row plus optional smaller rows.
@@ -222,8 +261,31 @@ pub struct EventsState {
     pub level: String,
     /// The selected entry (details shown below the list).
     pub selected: Option<u64>,
-    /// Entries seen when the panel was last shown (newer ones are "new").
-    pub seen: u64,
+}
+
+/// Converts an engine log level to the list's level.
+pub(crate) fn list_level(level: Level) -> EventLevel {
+    match level {
+        Level::Info => EventLevel::Info,
+        Level::Warning => EventLevel::Warning,
+        Level::Error => EventLevel::Error,
+    }
+}
+
+/// Converts the saved event-level name to the list's level (the engine owns the names).
+pub(crate) fn event_level(name: &str) -> EventLevel {
+    list_level(Level::from_name(name).unwrap_or(Level::Info))
+}
+
+/// The saved name of a list level.
+pub(crate) fn event_level_name(level: EventLevel) -> String {
+    // The engine knows three levels; a list level it does not know saves as the lowest.
+    let level = match level {
+        EventLevel::Warning => Level::Warning,
+        EventLevel::Error => Level::Error,
+        _ => Level::Info,
+    };
+    level.label().to_ascii_lowercase()
 }
 
 /// The Progress panel.

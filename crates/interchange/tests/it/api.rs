@@ -17,6 +17,18 @@ fn detect_by_content_and_extension() {
     assert_eq!(detect(b"TITLE: x\n", None), Some(Format::Edl));
     assert_eq!(detect(b"", Some("EDL")), Some(Format::Edl));
     assert_eq!(Format::from_extension(".fcpxml"), Some(Format::Fcpxml));
+    // Premiere's gzip under its own name, and nothing else's: a gzip `.xml` is not a project
+    assert_eq!(detect(&[0x1f, 0x8b, 8, 0], Some("PRPROJ")), Some(Format::Prproj));
+    assert_ne!(detect(&[0x1f, 0x8b, 8, 0], Some("xml")), Some(Format::Prproj));
+    assert_ne!(detect(b"<PremiereData/>", None), Some(Format::Prproj));
+}
+
+#[test]
+fn premiere_projects_are_read_not_written() {
+    assert!(!Format::ALL.contains(&Format::Prproj), "export menus list Format::ALL");
+    let mut p = Project::new("p");
+    let s = sequence(&mut p, "S", FrameRate::FPS_25, false);
+    assert!(export(&p, s, Format::Prproj, &ExportOptions::default()).is_err());
 }
 
 #[test]

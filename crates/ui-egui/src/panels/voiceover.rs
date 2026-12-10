@@ -6,80 +6,27 @@
 //!
 //! Automation ids: `timeline.track.<A1…>.voiceover` (click: record on that track / stop; right-
 //! click: menu), `timeline.track.<A1…>.voiceover.settings` (menu entry), and in the dialog
-//! `voiceover.source`, `voiceover.source.<i>`, `voiceover.input`, `voiceover.input.<i>`,
+//! `voiceover.source`, `voiceover.source.<device name>`, `voiceover.input`, `voiceover.input.<i>`,
 //! `voiceover.name`, `voiceover.countdown`, `voiceover.preroll`, `voiceover.postroll`,
 //! `voiceover.ok`, `voiceover.cancel`; the countdown overlay is `voiceover.countdown.overlay`.
 //! UI commands: `voiceover.recordToggle {track?}` and `voiceover.settingsDialog`.
 
-use crate::widgets::CenteredDialog as _;
-use egui::{Align2, Color32, Rect, RichText, Sense, Stroke, pos2, vec2};
-use filmcraft_engine::voiceover::VoiceOverPrefs;
-use filmcraft_project::TrackId;
+use std::collections::HashMap;
+
+use craft::theme::variant::Tone;
+use craft::timeline::{ActionId, TrackAction};
+use craft::ui::contract::{Bind, Props as _};
+use craft::ui::display::StatusCard;
+use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, HostedParamDialog, Param, ParamDialog, ParamKind, ParamResult};
+use craft::ui::runtime::env::UnitKind;
+use craft::ui::sections::{DialogRole, FooterButton};
+use craft::ui::style::TypeRole;
+use filmcraft_project::{TrackId, TrackKind};
 use filmcraft_time::Tick;
 use serde_json::{Value, json};
 
+use super::command_forms::{self, Accepted, ActionDone, FormOwner};
 use crate::FilmcraftApp;
-use crate::icons::{self, Icon};
-use crate::theme::Tokens;
-
-const RED: Color32 = Color32::from_rgb(0xd8, 0x50, 0x3f);
-
-/// What the header button asked for.
-pub enum Action {
-    Toggle(TrackId),
-    Settings,
-}
-
-#[derive(Clone, Default)]
-struct Draft {
-    prefs: VoiceOverPrefs,
-    devices: Vec<String>,
-    channels: u16,
-}
-
-fn draft_id() -> egui::Id {
-    egui::Id::unique("voiceover-settings-draft")
-}
-
-/// The microphone button of an audio track header. Returns the requested action.
-pub fn header_button(app: &mut FilmcraftApp, ui: &mut egui::Ui, track: TrackId, r: Rect, visible: Rect, label: &str, t: &Tokens) -> Option<Action> {
-    let recording_here = app.session.voiceover.rec.as_ref().is_some_and(|x| x.track == track);
-    let resp = ui.interact(r.intersect(visible), egui::Id::unique(("vo", track.0)), Sense::click());
-    if resp.hovered() {
-        ui.painter().rect_filled(r, 2.0, t.hover);
-    }
-    let col = if recording_here { RED } else { t.text_dim };
-    icons::paint(&ui.painter().with_clip_rect(visible), r.shrink(1.0), Icon::Mic, col);
-    let id = format!("timeline.track.{label}.voiceover");
-    app.auto.add(&id, r, if recording_here { "Stop Voice-over Recording" } else { "Voice-over Record" });
-    let mut act = None;
-    if resp.clicked() {
-        act = Some(Action::Toggle(track));
-    }
-    let resp = resp.on_hover_text(tl!("Voice-over record (right-click: Voice-Over Record Settings…)"));
-    resp.context_menu(|ui| {
-        let b = ui.button(tl!("Voice-Over Record Settings…"));
-        app.auto.add(&format!("{id}.settings"), b.rect, "Voice-Over Record Settings…");
-        if b.clicked() {
-            act = Some(Action::Settings);
-            ui.close();
-        }
-    });
-    act
-}
-
-pub fn run(app: &mut FilmcraftApp, ctx: &egui::Context, a: Action) {
-    let r = match a {
-        Action::Toggle(t) => toggle(app, Some(t.0)),
-        Action::Settings => {
-            open_settings(app, ctx);
-            Ok(Value::Null)
-        }
-    };
-    if let Err(e) = r {
-        app.ui.status = e;
-    }
-}
 
 /// Start recording on `track` (None = the engine's choice), or stop the recording in progress.
 pub fn toggle(app: &mut FilmcraftApp, track: Option<u64>) -> Result<Value, String> {
@@ -180,192 +127,248 @@ pub fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, p: &Value, d
             Some(toggle(app, track))
         }
         "voiceover.settingsDialog" if !dialogs => Some(app.session.execute("audio.voiceover.settings", json!({})).map_err(|e| e.to_string())),
-        "voiceover.settingsDialog" => {
-            open_settings(app, ctx);
-            Some(Ok(Value::Null))
-        }
+        "voiceover.settingsDialog" => Some(open_settings(app, ctx)),
         _ => None,
     }
 }
 
-fn open_settings(app: &mut FilmcraftApp, ctx: &egui::Context) {
-    let v = app.session.execute("audio.voiceover.settings", json!({})).unwrap_or_default();
-    let d = Draft {
-        prefs: app.session.prefs.voice_over.clone(),
-        devices: v["devices"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()).unwrap_or_default(),
-        channels: v["channels"].as_u64().unwrap_or(0) as u16,
-    };
-    ctx.data_mut(|m| m.insert_temp(draft_id(), Some(d)));
+/// The `source` field holds the device name itself ("" is the default input), so a saved device
+/// that is no longer listed never collides with an option id.
+struct SettingsOwner {
+    channels: HashMap<String, u16>,
+    /// The Source choices' devices by choice id: `0` is Default Input (no device name), then the devices.
+    sources: Vec<String>,
 }
 
-/// Every frame: the settings dialog, the countdown overlay, and the punch-out + post-roll stop.
-pub fn show(app: &mut FilmcraftApp, ctx: &egui::Context) {
-    settings_dialog(app, ctx);
-    let Some(rec) = app.session.voiceover.rec.clone() else { return };
-    let input_error = app.session.voiceover.input.as_ref().and_then(|input| input.error());
-    if input_error.is_some() {
-        // The engine's stop command discards the failed take and reports the device error. Stop
-        // playback too, so the overlay cannot keep claiming that voice-over is recording.
-        app.stop();
-        return;
+/// The device of the Source choice `fields` holds: choice ids are the numbers the automation keys
+/// (`voiceover.source.<i>`) have always used, `0` for Default Input.
+fn source_of<'a>(sources: &'a [String], fields: &DialogFields) -> &'a str {
+    fields.text("source").and_then(|id| id.parse::<usize>().ok()).and_then(|i| sources.get(i)).map_or("", String::as_str)
+}
+
+impl SettingsOwner {
+    fn count(&self, fields: &DialogFields) -> u16 {
+        self.channels.get(source_of(&self.sources, fields)).copied().unwrap_or(1).clamp(1, 64)
     }
-    if !app.playback.playing {
-        return;
-    }
-    let now = app.session.playhead();
-    if let Some(out) = rec.punch_out {
-        let post = Tick::from_seconds_f64(app.session.prefs.voice_over.postroll_seconds);
-        if now >= out + post {
-            app.stop();
-            return;
+}
+
+impl FormOwner for SettingsOwner {
+    fn edited(&mut self, _app: &mut FilmcraftApp, form: &mut HostedParamDialog, keys: &[String]) {
+        if keys.iter().any(|key| key == "source") {
+            let input = form.fields().text("input").and_then(|v| v.parse::<u16>().ok()).unwrap_or(0);
+            let input = input.min(self.count(form.fields()) - 1);
+            form.set_field("input", FieldValue::Text(input.to_string()));
         }
     }
-    let screen = ctx.content_rect();
-    let text = if now < rec.record_start {
-        let left = (rec.record_start - now).seconds().ceil().max(1.0) as i64;
-        format!("{left}")
-    } else if rec.punch_out.is_some_and(|o| now >= o) {
-        tl!("Post-roll").into()
-    } else {
-        tl!("● Recording").into()
-    };
-    let r = Rect::from_center_size(pos2(screen.center().x, screen.min.y + 90.0), vec2(220.0, 64.0));
-    egui::Area::new(egui::Id::unique("voiceover-countdown")).order(egui::Order::Foreground).fixed_pos(r.min).interactable(false).show(ctx, |ui| {
-        let p = ui.painter();
-        p.rect_filled(r, 8.0, Color32::from_black_alpha(180));
-        p.rect_stroke(r, 8.0, Stroke::new(2.0, RED), egui::StrokeKind::Inside);
-        p.text(r.center(), Align2::CENTER_CENTER, &text, Tokens::semibold(if text.len() <= 2 { 36.0 } else { 20.0 }), Color32::WHITE);
-    });
-    app.auto.add("voiceover.countdown.overlay", r, &text);
-    ctx.request_repaint();
-}
 
-fn settings_dialog(app: &mut FilmcraftApp, ctx: &egui::Context) {
-    let Some(Some(mut d)) = ctx.data(|m| m.get_temp::<Option<Draft>>(draft_id())) else { return };
-    crate::widgets::revert_drag_on_escape(ctx, egui::Id::unique("voiceover-settings-before-drag"), &mut d);
-    let mut elems: Vec<(String, Rect, String)> = Vec::new();
-    let mut close = false;
-    let mut apply = false;
-    let mut discard = false;
-    let accent = app.tokens.accent;
-    // the title is translated; the window keeps one id whatever the interface language
-    let id = egui::Id::unique("voiceover-settings");
-    egui::Window::new(tl!("Voice-Over Record Settings")).id(id).collapsible(false).resizable(false).centered(ctx).show(ctx, |ui| {
-        egui::Grid::new("voiceover-grid").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
-            ui.label(tl!("Name:"));
-            let r = crate::widgets::accessible_name(ui.add(egui::TextEdit::singleline(&mut d.prefs.name).desired_width(220.0)), "Name");
-            elems.push(("voiceover.name".into(), r.rect, d.prefs.name.clone()));
-            ui.end_row();
-            ui.label(tl!("Source:"));
-            let shown = if d.prefs.source.is_empty() { tl!("Default Input").to_string() } else { d.prefs.source.clone() };
-            let previous_source = d.prefs.source.clone();
-            let cb = crate::legacy_dropdown::Dropdown::from_id_salt("voiceover-source").selected_text(&shown).width(220.0).show_ui(ui, |ui| {
-                let mut opts = vec![(String::new(), tl!("Default Input").to_string())];
-                opts.extend(d.devices.iter().map(|x| (x.clone(), x.clone())));
-                for (i, (val, label)) in opts.into_iter().enumerate() {
-                    let r = ui.selectable_label(d.prefs.source == val, &label);
-                    elems.push((format!("voiceover.source.{i}"), r.rect, label));
-                    if r.clicked() {
-                        d.prefs.source = val;
-                    }
-                }
-            });
-            elems.push(("voiceover.source".into(), cb.response.rect, shown));
-            if d.prefs.source != previous_source {
-                let device = if d.prefs.source.is_empty() { app.session.prefs.audio_hardware.default_input.as_str() } else { d.prefs.source.as_str() };
-                if let Some(input) = app.session.voiceover.input.as_ref() {
-                    d.channels = input.channels(device);
-                    d.prefs.input_channel = d.prefs.input_channel.min(u32::from(d.channels.saturating_sub(1)));
-                }
-            }
-            ui.end_row();
-            ui.label(tl!("Input:"));
-            let n = u32::from(d.channels.clamp(1, 64));
-            d.prefs.input_channel = d.prefs.input_channel.min(63);
-            let cur = tlf!("Channel {n}", n = d.prefs.input_channel + 1);
-            let cb = crate::legacy_dropdown::Dropdown::from_id_salt("voiceover-input").selected_text(&cur).width(220.0).show_ui(ui, |ui| {
-                for c in 0..n.max(d.prefs.input_channel + 1) {
-                    let label = tlf!("Channel {n}", n = c + 1);
-                    let r = ui.selectable_label(d.prefs.input_channel == c, &label);
-                    elems.push((format!("voiceover.input.{c}"), r.rect, label));
-                    if r.clicked() {
-                        d.prefs.input_channel = c;
-                    }
-                }
-            });
-            elems.push(("voiceover.input".into(), cb.response.rect, cur));
-            ui.end_row();
-            ui.label("");
-            let r = ui.checkbox(&mut d.prefs.countdown_sound_cues, tl!("Countdown Sound Cues"));
-            elems.push(("voiceover.countdown".into(), r.rect, "Countdown Sound Cues".into()));
-            ui.end_row();
-            ui.label(tl!("Pre-roll:"));
-            let r = ui.add(crate::widgets::number_drag(&mut d.prefs.preroll_seconds).speed(0.1).range(0.0..=60.0).suffix(tl!(" seconds")));
-            elems.push(("voiceover.preroll".into(), r.rect, format!("{}", d.prefs.preroll_seconds)));
-            ui.end_row();
-            ui.label(tl!("Post-roll:"));
-            let r = ui.add(crate::widgets::number_drag(&mut d.prefs.postroll_seconds).speed(0.1).range(0.0..=60.0).suffix(tl!(" seconds")));
-            elems.push(("voiceover.postroll".into(), r.rect, format!("{}", d.prefs.postroll_seconds)));
-            ui.end_row();
-        });
-        ui.label(
-            RichText::new(tl!("Playback starts the pre-roll before the playhead (or the In point); with In/Out marked, recording punches in and out there."))
-                .weak()
-                .small(),
-        );
-        ui.add_space(8.0);
-        ui.horizontal(|ui| {
-            if app.session.voiceover.recording() {
-                let r = ui.button(tl!("Discard take"));
-                elems.push(("voiceover.discard".into(), r.rect, "Discard the active take".into()));
-                if r.clicked() {
-                    discard = true;
-                }
-            }
-            let c = ui.button(tl!("Cancel"));
-            elems.push(("voiceover.cancel".into(), c.rect, "Cancel".into()));
-            if c.clicked() {
-                close = true;
-            }
-            let o = ui.add(egui::Button::new(RichText::new(tl!("OK")).color(Color32::WHITE)).fill(accent));
-            elems.push(("voiceover.ok".into(), o.rect, "OK".into()));
-            if o.clicked() {
-                apply = true;
-            }
-        });
-    });
-    for (id, r, l) in elems {
-        app.auto.add(&id, r, &l);
-    }
-    if discard {
-        match app.session.execute("audio.voiceover.stop", json!({"discard":true})) {
+    fn action(&mut self, app: &mut FilmcraftApp, form: &mut HostedParamDialog, id: &str) -> ActionDone {
+        if id != "discard" {
+            return ActionDone::Stay;
+        }
+        match app.session.execute("audio.voiceover.stop", json!({"discard": true})) {
             Ok(_) => {
                 if app.playback.playing {
                     app.stop();
                 }
                 app.ui.status = tl!("Voice-over take discarded").into();
-                close = true;
+                ActionDone::Close
             }
-            Err(error) => app.ui.status = error.to_string(),
+            Err(e) => {
+                let message = e.to_string();
+                app.ui.status = message.clone();
+                form.refuse(Some(message.into()));
+                ActionDone::Stay
+            }
         }
     }
-    if crate::widgets::escape_closes(ctx) {
-        close = true;
-    }
-    if apply {
-        let v = &d.prefs;
+
+    fn accept(&mut self, app: &mut FilmcraftApp, _: &egui::Context, result: &ParamResult) -> Accepted {
+        let fields = &result.fields;
         let p = json!({
-            "source": v.source,
-            "inputChannel": v.input_channel,
-            "name": v.name,
-            "countdownSoundCues": v.countdown_sound_cues,
-            "prerollSeconds": v.preroll_seconds,
-            "postrollSeconds": v.postroll_seconds,
+            "source": source_of(&self.sources, fields),
+            "inputChannel": fields.text("input").and_then(|v| v.parse::<u32>().ok()).unwrap_or(0),
+            "name": fields.text("name").unwrap_or(""),
+            "countdownSoundCues": fields.bool("countdown").unwrap_or(false),
+            "prerollSeconds": fields.number("preroll").unwrap_or(0.0),
+            "postrollSeconds": fields.number("postroll").unwrap_or(0.0),
         });
         match app.session.execute("audio.voiceover.settings", p) {
-            Ok(_) => close = true,
-            Err(e) => app.ui.status = e.to_string(),
+            Ok(_) => Accepted::Close,
+            Err(e) => {
+                let message = e.to_string();
+                app.ui.status = message.clone();
+                Accepted::Refused(message)
+            }
         }
     }
-    ctx.data_mut(|m| m.insert_temp(draft_id(), if close { None } else { Some(d) }));
+}
+
+/// Open the Voice-Over settings dialog.
+pub(crate) fn open_settings(app: &mut FilmcraftApp, ctx: &egui::Context) -> Result<Value, String> {
+    let v = app.session.execute("audio.voiceover.settings", json!({})).map_err(|e| e.to_string())?;
+    let prefs = app.session.prefs.voice_over.clone();
+    let devices: Vec<String> = v["devices"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_owned)).collect()).unwrap_or_default();
+    let default = app.session.prefs.audio_hardware.default_input.clone();
+    let mut channels = HashMap::new();
+    if let Some(input) = app.session.voiceover.input.as_ref() {
+        channels.insert(String::new(), input.channels(&default));
+        channels.extend(input.device_channels(&devices));
+    }
+    channels.insert(prefs.source.clone(), v["channels"].as_u64().unwrap_or(0).min(u64::from(u16::MAX)) as u16);
+    // Default Input, the devices, and a saved device that is not connected now, which stays chosen
+    let mut sources = vec![String::new()];
+    sources.extend(devices.iter().cloned());
+    if !sources.contains(&prefs.source) {
+        sources.push(prefs.source.clone());
+    }
+    let chosen = sources.iter().position(|s| *s == prefs.source).unwrap_or(0);
+    let mut fields = DialogFields::new();
+    fields.set("source", chosen.to_string());
+    fields.set("input", prefs.input_channel.min(63).to_string());
+    let owner = SettingsOwner { channels: channels.clone(), sources: sources.clone() };
+    let form = HostedParamDialog::new(ctx, "voiceover", fields, move |fields| {
+        let count = channels.get(source_of(&sources, fields)).copied().unwrap_or(1).clamp(1, 64);
+        let current = fields.text("input").and_then(|v| v.parse::<u16>().ok()).unwrap_or(0).min(63);
+        let sources: Vec<_> = sources
+            .iter()
+            .enumerate()
+            .map(|(i, name)| (i.to_string(), if name.is_empty() { tl!("Default Input").into() } else { name.clone().into() }))
+            .collect();
+        let inputs = (0..count.max(current + 1)).map(|c| (c.to_string(), tlf!("Channel {n}", n = c + 1).into())).collect();
+        ParamDialog::new(
+            "voiceover",
+            tl!("Voice-Over Record Settings"),
+            vec![
+                Param::new("name", tl!("Name"), ParamKind::text(prefs.name.clone())),
+                Param::new("source", tl!("Source"), ParamKind::choice(sources, Some("0".into()))),
+                Param::new("input", tl!("Input"), ParamKind::choice(inputs, Some("0".into()))),
+                Param::new("countdown", tl!("Countdown Sound Cues"), ParamKind::bool(prefs.countdown_sound_cues)),
+                Param::number("preroll", tl!("Pre-roll"), prefs.preroll_seconds, 0.1, 1).bounds(Some(0.0), Some(60.0)).unit(UnitKind::Seconds),
+                Param::number("postroll", tl!("Post-roll"), prefs.postroll_seconds, 0.1, 1).bounds(Some(0.0), Some(60.0)).unit(UnitKind::Seconds),
+                Param::read_only_text(
+                    "help",
+                    "",
+                    tl!("Playback starts the pre-roll before the playhead (or the In point); with In/Out marked, recording punches in and out there."),
+                )
+                .full_width(),
+            ],
+        )
+        .values(Bind::bound(fields))
+        // Production's row: Discard take (while recording), Cancel, then the accented OK.
+        .extra_buttons(vec![("discard".to_owned(), FooterButton::new(tl!("Discard take"), DialogRole::Other).stays_open(true).start_place(0))])
+        .button_places(2, 1)
+        .accent_ok(true)
+    });
+    command_forms::open(app, ctx, form, Box::new(owner))
+}
+
+/// Update the discard action on the open settings form.
+pub(crate) fn poll(app: &mut FilmcraftApp, ctx: &egui::Context) {
+    super::dialogs::host(ctx).with(|host| {
+        if let Some(id) = host.open_dialogs().into_iter().find(|dialog| dialog.key.as_deref() == Some("voiceover")).map(|dialog| dialog.id)
+            && let Some(form) = host.get_dyn_mut(id).and_then(|dialog| dialog.downcast_mut::<HostedParamDialog>())
+        {
+            form.set_action_shown("discard", app.voiceover_shown_recording());
+        }
+    });
+}
+
+/// The voice-over record button as an owned `TrackAction`.
+pub(crate) struct TrackActionData {
+    /// The action's id.
+    pub id: craft::timeline::ActionId,
+    /// The action's icon.
+    pub icon: &'static str,
+    /// The action's label.
+    pub label: &'static str,
+    /// Whether the action is on.
+    pub on: Option<bool>,
+    /// The one-item menu.
+    pub menu: [(craft::timeline::ActionId, &'static str); 1],
+}
+
+impl TrackActionData {
+    /// The borrowed action for `TrackInfo::actions`.
+    pub(crate) fn action(&self) -> craft::timeline::TrackAction<'_> {
+        let action = TrackAction::new(self.id, self.icon, self.label).menu(&self.menu).kind(craft::timeline::ActionKind::Record);
+        if let Some(on) = self.on { action.on(on) } else { action }
+    }
+}
+
+/// The voice-over record action of `track`.
+pub(crate) fn track_action(app: &FilmcraftApp, track: TrackId) -> Option<TrackActionData> {
+    if !app.session.active_sequence()?.track(track).is_some_and(|t| t.kind == TrackKind::Audio) {
+        return None;
+    }
+    let on = app.session.voiceover.rec.as_ref().is_some_and(|rec| rec.track == track) || app.holds.voiceover.is_some_and(|hold| hold.track == track);
+    Some(TrackActionData {
+        id: ActionId::new("voiceover"),
+        // Production's track header microphone: an outlined capsule on its stand, filling the button.
+        icon: "track_mic",
+        label: if on { tl!("Stop Voice-over Recording") } else { tl!("Voice-over Record") },
+        on: Some(on),
+        menu: [(ActionId::new("voiceover.settings"), tl!("Voice-Over Record Settings…"))],
+    })
+}
+
+/// Runs the reported action `action` of `track`.
+pub(crate) fn on_action(app: &mut FilmcraftApp, ctx: &egui::Context, track: TrackId, action: craft::timeline::ActionId) {
+    let result = if action == ActionId::new("voiceover") {
+        toggle(app, Some(track.0))
+    } else if action == ActionId::new("voiceover.settings") {
+        open_settings(app, ctx)
+    } else {
+        return;
+    };
+    if let Err(e) = result {
+        app.ui.status = e;
+    }
+}
+
+/// Every frame: the countdown and the punch-out stop.
+pub(crate) fn step(app: &mut FilmcraftApp) {
+    if app.holds.voiceover.is_some() {
+        return;
+    }
+    let Some(rec) = app.session.voiceover.rec.as_ref() else { return };
+    if app.session.voiceover.input.as_ref().and_then(|input| input.error()).is_some() {
+        app.stop();
+        return;
+    }
+    if app.playback.playing
+        && rec.punch_out.is_some_and(|out| app.session.playhead() >= out + Tick::from_seconds_f64(app.session.prefs.voice_over.postroll_seconds))
+    {
+        app.stop();
+    }
+}
+
+/// The countdown overlay at the top of the Program monitor, whose panel is `body`.
+pub(crate) fn overlay(app: &mut FilmcraftApp, ui: &mut egui::Ui, body: egui::Rect) {
+    // The countdown's digit is large; the phase words are a title, as production's 20-point phase line.
+    let (text, role) = if let Some(hold) = app.holds.voiceover {
+        match hold.phase {
+            crate::control_holds::Phase::Countdown(n) => (n.to_string(), TypeRole::Display),
+            crate::control_holds::Phase::Recording => (tl!("● Recording").into(), TypeRole::Title),
+            crate::control_holds::Phase::Postroll => (tl!("Post-roll").into(), TypeRole::Title),
+        }
+    } else {
+        let Some(rec) = app.session.voiceover.rec.as_ref().filter(|_| app.playback.playing) else { return };
+        let now = app.session.playhead();
+        if now < rec.record_start {
+            (((rec.record_start - now).seconds().ceil().max(1.0) as i64).to_string(), TypeRole::Display)
+        } else if rec.punch_out.is_some_and(|out| now >= out) {
+            (tl!("Post-roll").into(), TypeRole::Title)
+        } else {
+            (tl!("● Recording").into(), TypeRole::Title)
+        }
+    };
+    // One card through every phase: it keeps the room of a digit and of the phases' words, so it does not jump as the
+    // count runs out.
+    StatusCard::new(text)
+        .tone(Tone::Bad)
+        .role(role)
+        .reserve(TypeRole::Display, ["0"])
+        .reserve(TypeRole::Title, [tl!("● Recording"), tl!("Post-roll")])
+        .automation_key("voiceover.countdown.overlay")
+        .show_over(ui, body, egui::Align2::CENTER_TOP);
 }

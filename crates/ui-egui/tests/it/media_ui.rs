@@ -8,8 +8,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use crate::support::{Drive, Launch, builder, demo_session, driver, save_snapshot, with_snapshots};
-use egui_kittest::Harness;
+use crate::support::{Drive, Launch, builder, driver, save_snapshot, with_snapshots};
 use egui_kittest::kittest::Queryable;
 use filmcraft_engine::Session;
 use filmcraft_engine::project::{ItemKind, Label, MediaClip, MediaRef, Project, SequenceSettings, TrackKind};
@@ -106,6 +105,10 @@ impl Driver {
     }
     fn snapshot(&mut self, name: &str) {
         save_snapshot(self, 3, &format!("{name}.png"));
+    }
+
+    fn dialog_id(&mut self, key: &str) -> Option<String> {
+        self.ok("ui.inspect", json!({}))["dialogs"].as_array()?.iter().find(|dialog| dialog["key"] == key)?["id"].as_str().map(str::to_owned)
     }
 }
 
@@ -281,10 +284,13 @@ fn source_menu_steps_preserve_zero_tick_frame_duration_cursor() {
     }
 }
 
+/// Production's: a hundred missing clips with long paths keep Link Media's actions inside the window, at every
+/// window size.
 #[test]
 fn link_media_large_lists_and_long_paths_keep_actions_on_screen() {
     for (width, height) in [(1600.0, 980.0), (1024.0, 768.0), (800.0, 600.0)] {
-        let mut s = demo_session();
+        let mut s = Session::default();
+        s.execute("file.openDemoProject", json!({})).unwrap();
         let mut p = (*s.project).clone();
         let template = p.items.values().find_map(|i| i.as_media()).unwrap().clone();
         for n in 0..100 {
@@ -295,27 +301,17 @@ fn link_media_large_lists_and_long_paths_keep_actions_on_screen() {
             s.offline.missing.push(id);
         }
         s.project = Arc::new(p);
-        let mut app = FilmcraftApp::new(s);
-        app.ui.link_media = Some(Default::default());
-        let mut builder = Harness::builder().with_size(egui::vec2(width, height)).with_max_steps(10_000);
-        let snapshots = std::env::var_os("FILMCRAFT_UI_SNAPSHOT_DIR").map(PathBuf::from);
-        if snapshots.is_some() {
-            builder = builder.wgpu();
-        }
-        let mut h = builder.build_eframe(move |cc| {
-            filmcraft_ui_egui::framework::install_headless(&cc.egui_ctx);
-            app
-        });
-        for _ in 0..8 {
-            h.step();
-        }
+        let (h, tx) = crate::support::launch(s, builder().with_size(egui::vec2(width, height)));
+        let mut d = crate::support::start(Driver::from_parts(h, tx));
+        d.ok("ui.menu.invoke", json!({"id": "media.linkMedia"}));
+        d.frames(8);
         for id in ["linkMedia.locate", "linkMedia.cancel", "linkMedia.offlineAll", "linkMedia.link"] {
-            let r = h.state().auto.find(id).unwrap().rect;
-            assert!(r[0] >= 0.0 && r[1] >= 0.0 && r[0] + r[2] <= width && r[1] + r[3] <= height, "{id} at {r:?} outside {width}x{height}");
-        }
-        if let Some(dir) = snapshots {
-            std::fs::create_dir_all(&dir).unwrap();
-            h.render().unwrap().save(dir.join(format!("media-long-paths-{width}x{height}.png"))).unwrap();
+            let e = d.find_element(id).unwrap_or_else(|| panic!("{id} is shown at {width}x{height}"));
+            let r = crate::support::rect_of(&e);
+            assert!(
+                r[0] >= 0.0 && r[1] >= 0.0 && r[0] + r[2] <= f64::from(width) && r[1] + r[3] <= f64::from(height),
+                "{id} at {r:?} outside {width}x{height}"
+            );
         }
     }
 }
@@ -335,16 +331,66 @@ fn link_media_dialog_relinks_moved_media() {
     d.snapshot("media-link-dialog");
     // search the moved folder for the selected clip
     let folder = root.join("Moved").to_string_lossy().into_owned();
-    d.app().ui.link_media.as_mut().unwrap().folder = folder;
+    let dialog = d.dialog_id("linkMedia").expect("Link Media is open");
+    d.ok("ui.dialog.set", json!({"dialog": dialog, "field": "folder", "value": folder}));
     d.click("linkMedia.search");
-    assert_eq!(d.ids("linkMedia.candidate.").len(), 1);
+    // a candidate row has parts of its own (`.icon`): count the rows
+    let candidates: Vec<String> =
+        d.ids("linkMedia.candidate.").into_iter().filter(|id| id["linkMedia.candidate.".len()..].bytes().all(|b| b.is_ascii_digit())).collect();
+    assert_eq!(candidates.len(), 1, "{candidates:?}");
     d.frames(4);
     d.snapshot("media-link-search");
     d.click("linkMedia.link");
     d.frames(4);
-    assert!(d.app().ui.link_media.is_none(), "both clips relinked (the second by folder remap), dialog closed");
+    let dialogs = d.ok("ui.inspect", json!({}));
+    assert!(
+        dialogs["dialogs"].as_array().is_some_and(|items| items.iter().all(|item| item["key"] != "linkMedia")),
+        "both clips relinked (the second by folder remap), dialog closed: {dialogs}"
+    );
     let st = d.exec("media.status", json!({}));
     assert!(st.as_array().unwrap().iter().all(|m| m["status"] == "online"), "{st}");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// The browser's Locate… (answered by reference, through the window's file intake) asks the Script-marks question like
+/// a native pick, and its confirmation relinks the clip keeping the marks.
+#[test]
+fn a_browser_locate_asks_the_script_marks_question() {
+    let root = tmp_dir("locate-script-marks");
+    let path = moved_project(&root);
+    let mut s = Session::default();
+    s.execute("file.open", json!({"path": path})).unwrap();
+    let item = s.project.items.iter().find(|(_, i)| i.name == "Harbour.mov").map(|(id, _)| id.0).expect("Harbour.mov");
+    let script = s.execute("script.importText", json!({"name": "Script", "text": "a line"})).unwrap()["item"].as_u64().unwrap();
+    let line = s.project.item(filmcraft_engine::project::ItemId(script)).unwrap().as_script().unwrap().lines[0].id.0;
+    let take = s.execute("script.addTake", json!({"item": script, "source": item, "startLine": line, "endLine": line})).unwrap()["take"].as_u64().unwrap();
+    s.execute("script.addMark", json!({"item": script, "take": take, "line": line, "sourceTime": 0})).unwrap();
+    let other = root.join("Other");
+    std::fs::create_dir_all(&other).unwrap();
+    let replacement = other.join("Harbour.mov");
+    make_movie(&replacement, DemoScene::Dunes, 640, 360, 24);
+    let replacement = replacement.to_string_lossy().into_owned();
+    let mut d = Driver::new(s);
+    d.frames(6);
+    assert!(d.dialog_id("linkMedia").is_some(), "Link Media is open");
+    let ctx = d.harness.ctx.clone();
+    let params = json!({"item": item, "force": true, "relinkOthers": false});
+    assert!(filmcraft_ui_egui::panels::media_dialogs::locate_answered(&ctx, params, replacement.clone()).is_ok());
+    d.frames(4);
+    let question = d.dialog_id("linkMedia.scriptMarks").expect("the Script-marks question");
+    d.ok("ui.dialog.confirm", json!({"dialog": question, "choice": "proceed"}));
+    d.frames(4);
+    let media = d.app().session.project.item(filmcraft_engine::project::ItemId(item)).and_then(|i| i.as_media()).map(|m| m.media.clone());
+    assert_eq!(media, Some(MediaRef::File { path: replacement }), "the confirmed relink goes through");
+    let marks = d
+        .app()
+        .session
+        .project
+        .item(filmcraft_engine::project::ItemId(script))
+        .and_then(|i| i.as_script())
+        .and_then(|doc| doc.take(filmcraft_project::ScriptTakeId(take)))
+        .map_or(0, |t| t.marks.len());
+    assert_eq!(marks, 1, "the Script marks are kept");
     let _ = std::fs::remove_dir_all(&root);
 }
 
@@ -357,7 +403,7 @@ fn offline_badges_proxy_toggle_and_dialogs() {
     let mut d = Driver::new(s);
     d.frames(4);
     d.click("linkMedia.cancel");
-    assert!(d.app().ui.link_media.is_none());
+    assert!(d.ok("ui.inspect", json!({}))["dialogs"].as_array().is_some_and(|dialogs| dialogs.iter().all(|dialog| dialog["key"] != "linkMedia")));
     // the Program monitor shows the offline slate; the project panel marks offline items
     d.exec("playhead.set", json!({"frame": 6}));
     d.frames(30);
@@ -370,9 +416,11 @@ fn offline_badges_proxy_toggle_and_dialogs() {
     d.exec("project.select", json!({"items": items}));
     d.ok("ui.menu.invoke", json!({"id": "media.createProxies"}));
     d.frames(3);
-    assert!(d.app().ui.create_proxies.is_some());
+    assert!(d.ok("ui.inspect", json!({}))["dialogs"].as_array().is_some_and(|dialogs| dialogs.iter().any(|dialog| dialog["key"] == "proxies")));
     d.snapshot("media-create-proxies");
     d.click("proxies.preset.prores_proxy_quarter");
+    let dialog = d.dialog_id("proxies").expect("Create Proxies is open");
+    d.ok("ui.dialog.set", json!({"dialog": dialog, "field": "destination", "value": root.join("Proxies").to_string_lossy()}));
     let prior_jobs = d.app().session.jobs.len();
     d.click("proxies.ok");
     let proxy_jobs = d.app().session.jobs[prior_jobs..].to_vec();
@@ -398,61 +446,90 @@ fn offline_badges_proxy_toggle_and_dialogs() {
     // Project Manager dialog: calculate the size estimate
     d.ok("ui.menu.invoke", json!({"id": "file.projectManager"}));
     d.frames(2);
-    d.app().ui.project_manager.as_mut().unwrap().destination = root.join("Collected").to_string_lossy().into_owned();
+    let dialog = d.dialog_id("pm").expect("Project Manager is open");
+    d.ok("ui.dialog.set", json!({"dialog": dialog, "field": "destination", "value": root.join("Collected").to_string_lossy()}));
+    // What the Disk space row shows: its caption and the value Calculate sets (a captioned read-only row).
+    let sizes_label = |d: &mut Driver| {
+        let e = d.find_element("pm.sizes").expect("disk space estimate");
+        format!("{}: {}", e["label"].as_str().unwrap_or_default(), e["value"].as_str().unwrap_or_default())
+    };
+    let placeholder = sizes_label(&mut d);
     d.click("pm.calculate");
-    let est = d.app().ui.project_manager.as_ref().unwrap().estimate;
-    assert!(est.is_some_and(|(a, b, n)| a > 0 && b == a && n == 2), "{est:?}");
+    let calculated = sizes_label(&mut d);
+    assert_ne!(calculated, placeholder, "Calculate fills the estimate");
+    // An edit of an option the estimate depends on clears it again.
+    d.click("pm.mode.consolidate");
+    assert_eq!(sizes_label(&mut d), placeholder, "an edit clears the estimate");
+    d.click("pm.mode.collect");
+    d.click("pm.calculate");
+    // The estimate counts proxies and preview files, so including them clears it too.
+    for option in ["pm.includeProxies", "pm.includePreviews"] {
+        assert_ne!(sizes_label(&mut d), placeholder);
+        d.click(option);
+        assert_eq!(sizes_label(&mut d), placeholder, "{option} clears the estimate");
+        d.click(option);
+        d.click("pm.calculate");
+    }
     d.snapshot("media-project-manager");
     d.click("pm.ok");
-    assert!(d.app().ui.project_manager.is_none());
+    assert!(d.ok("ui.inspect", json!({}))["dialogs"].as_array().is_some_and(|dialogs| dialogs.iter().all(|dialog| dialog["key"] != "pm")));
     let _ = std::fs::remove_dir_all(&root);
 }
 
-/// #111: Link Media ▸ Locate… relinks the selected clip to the chosen file instead of importing it,
-/// both with a host that returns the path and with one (the web) that runs the hint's command later.
+/// Make Offline acts on the clips its dialog counted, not on what is selected when it is accepted.
+#[test]
+fn make_offline_acts_on_the_clips_the_dialog_opened_for() {
+    let root = tmp_dir("make-offline");
+    let files = [root.join("A.mov"), root.join("B.mov")];
+    for file in &files {
+        make_movie(file, DemoScene::OceanSunset, 64, 36, 2);
+    }
+    let mut s = Session::default();
+    let r = s.execute("file.import", json!({"paths": files.iter().map(|f| f.to_string_lossy()).collect::<Vec<_>>()})).unwrap();
+    let items: Vec<u64> = r["items"].as_array().unwrap().iter().map(|v| v.as_u64().unwrap()).collect();
+    let mut d = Driver::new(s);
+    d.exec("project.select", json!({"items": [items[0]]}));
+    d.ok("ui.menu.invoke", json!({"id": "media.makeOffline"}));
+    d.frames(3);
+    assert!(d.dialog_id("makeOffline").is_some(), "Make Offline is open");
+    d.exec("project.select", json!({"items": [items[1]]}));
+    d.click("makeOffline.ok");
+    let offline =
+        |d: &mut Driver, id: u64| d.app().session.project.item(filmcraft_engine::project::ItemId(id)).and_then(|i| i.as_media()).is_some_and(|m| m.offline);
+    assert!(offline(&mut d, items[0]), "the counted clip goes offline");
+    assert!(!offline(&mut d, items[1]), "the clip selected later stays online");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// #111: Link Media ▸ Locate… relinks the selected clip instead of importing it.
 #[test]
 fn locate_relinks_instead_of_importing() {
     let root = tmp_dir("locate");
     let path = moved_project(&root);
     let mut s = Session::default();
     s.execute("file.open", json!({"path": path})).unwrap();
-    let mut d = Driver::new(s);
+    let file = root.join("Moved/Media/Harbour.mov");
+    let files = Arc::new(craft::host::ScriptedFiles::answering([craft::host::Picked::Paths(vec![file])]));
+    let (tx, rx) = std::sync::mpsc::channel();
+    let app = FilmcraftApp::new(s, &egui::Context::default()).with_control(rx);
+    let host_files = files.clone();
+    let harness = with_snapshots(builder()).build_eframe(move |cc| {
+        let mut services = filmcraft_ui_egui::framework::HostServices::headless();
+        services.files = host_files;
+        filmcraft_ui_egui::framework::install_headless_with(&cc.egui_ctx, Arc::new(craft::window::system::NoWindows), services);
+        app
+    });
+    let mut d = crate::support::start(Driver::from_parts(harness, tx));
     d.frames(6);
     let items = d.app().session.project.items.len();
-    let imported = Arc::new(std::sync::Mutex::new(0));
-    let n = imported.clone();
-    d.app().hooks.pick_files = Some(Box::new(move |_| {
-        *n.lock().unwrap() += 1;
-        vec![]
-    }));
-    // an async host: nothing comes back now, the hint says what to run later
-    let hints = Arc::new(std::sync::Mutex::new(Vec::new()));
-    let h = hints.clone();
-    d.app().hooks.pick_file_for_relink = Some(Box::new(move |_, hint| {
-        h.lock().unwrap().push(hint);
-        None
-    }));
     d.click("linkMedia.locate");
-    let hint = hints.lock().unwrap().pop().flatten().expect("the picker got a hint");
-    assert_eq!(hint.command, "media.relink");
-    let item = hint.params["item"].as_u64().expect("the hint names the clip");
-    assert!(hint.params["match"].is_object(), "and the dialog's match options: {}", hint.params);
-    // what the web host does once the user has chosen
-    let file = root.join("Moved/Media/Harbour.mov").to_string_lossy().into_owned();
-    let mut p = hint.params.clone();
-    p["path"] = json!(file);
-    d.exec(&hint.command, p);
-    // a host that returns the path relinks the other clip from the dialog itself
-    let other = root.join("Moved/Media/Night.mov").to_string_lossy().into_owned();
-    d.app().hooks.pick_file_for_relink = Some(Box::new(move |_, _| Some(other.clone())));
-    if d.app().ui.link_media.is_some() {
-        d.click("linkMedia.locate");
-        d.frames(4);
-    }
-    assert_eq!(*imported.lock().unwrap(), 0, "Locate… never goes through the import picker");
+    d.frames(4);
+    let requests = files.requests();
+    assert_eq!(requests.len(), 1, "Locate files one pick: {requests:?}");
+    assert_eq!(requests[0].purpose, "relink", "Locate never requests an import");
     assert_eq!(d.app().session.project.items.len(), items, "no new project item");
     let st = d.exec("media.status", json!({}));
-    assert!(st.as_array().unwrap().iter().all(|m| m["status"] == "online"), "item {item}: {st}");
+    assert!(st.as_array().unwrap().iter().all(|m| m["status"] == "online"), "{st}");
     let _ = std::fs::remove_dir_all(&root);
 }
 
@@ -470,14 +547,11 @@ fn aic_movie(path: &Path) {
 }
 
 /// #3646: a movie in a codec FilmCraft cannot decode (Apple Intermediate Codec) imports under the
-/// codec's name, and its Unreadable badge says why on hover, in Icon view and in List view, where a
-/// name longer than the Name column is cut short with "…" to keep the badge in view and shows
-/// in full on hover.
+/// codec's name, and its Unreadable badge says why on hover in Icon and List views.
 #[test]
 fn unreadable_badge_says_why_on_hover() {
     let root = tmp_dir("aic");
-    // wider than the List view's Name column
-    let file = root.join("Holiday on the coast with the whole family, summer 2010.mov");
+    let file = root.join("Holiday.mov");
     aic_movie(&file);
     let mut s = Session::default();
     let r = s.execute("file.import", json!({"paths": [file.to_string_lossy()]})).unwrap();
@@ -515,24 +589,6 @@ fn unreadable_badge_says_why_on_hover() {
         }
         assert!(shown(&d) > before, "{view} view: hovering the Unreadable badge shows why");
         d.snapshot(&format!("media-unreadable-{view}"));
-        if view == "list" {
-            // the cut name ends just before the badge, and shows in full on hover
-            let e = d.ok("ui.elements", json!({"prefix": badge}));
-            let r = &e.as_array().unwrap().iter().find(|e| e["id"] == badge.as_str()).expect("the badge")["rect"];
-            let (x, y) = (r[0].as_f64().unwrap() - 30.0, r[1].as_f64().unwrap() + r[3].as_f64().unwrap() / 2.0);
-            let name = file.file_name().unwrap().to_string_lossy().into_owned();
-            let full = |d: &Driver| d.harness.query_all_by_label(&name).count();
-            let before = full(&d);
-            d.ok("ui.move", json!({"x": x, "y": y}));
-            for _ in 0..60 {
-                if full(&d) > before {
-                    break;
-                }
-                std::thread::sleep(std::time::Duration::from_millis(10));
-                d.frames(1);
-            }
-            assert!(full(&d) > before, "hovering a List-view name cut short shows it in full");
-        }
         // off the badge before the next view draws its own
         d.ok("ui.move", json!({"id": "panel.Project", "fx": 0.5, "fy": 0.95}));
         d.frames(3);

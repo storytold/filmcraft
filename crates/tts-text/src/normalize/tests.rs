@@ -304,6 +304,17 @@ fn dates() {
 }
 
 #[test]
+fn a_day_the_month_does_not_have_is_not_read_as_a_date() {
+    for (text, lang) in [("2/31/2026", Lang::EnUs), ("4/31/2026", Lang::EnUs), ("2/29/2027", Lang::EnUs), ("31/4/2026", Lang::EnGb)] {
+        let spoken = words(text, lang);
+        // read literally: both slashes spoken, neither pair taken as a fraction
+        assert_eq!(spoken.matches("slash").count(), 2, "{text} read as {spoken:?}");
+    }
+    assert_eq!(words("2/29/2028", Lang::EnUs), "February twenty-ninth twenty twenty-eight");
+    assert_eq!(words("29/2/2028", Lang::EnGb), "the twenty-ninth of February twenty twenty-eight");
+}
+
+#[test]
 fn digit_groups() {
     assert_eq!(words("555-0134", Lang::EnUs), "five five five zero one three four");
     assert_eq!(words("555-0134-22", Lang::EnUs), "five five five zero one three four two two");
@@ -327,6 +338,20 @@ fn abbreviations() {
     // An abbreviation's dot never ends the sentence.
     let tokens = normalize("Call Dr. Smith. Now.", Lang::EnUs).unwrap();
     assert_eq!(flat(&tokens), "Call doctor Smith | Now |");
+}
+
+#[test]
+fn no_before_a_number_reads_as_number_and_does_not_end_the_sentence() {
+    for text in ["No. 5", "no. 5", "NO. 5", "No.5", "No.\u{a0}5", "No.\u{202f}5"] {
+        assert_eq!(flat(&normalize(text, Lang::EnUs).unwrap()), "number five", "{text:?}");
+    }
+    assert_eq!(flat(&normalize("Track No. 3 plays next.", Lang::EnUs).unwrap()), "Track number three plays next |");
+    assert!(words("Nocturne No. 1", Lang::EnGb).ends_with("number one"));
+    // Without a number right after it, the dot after "no" is still a full stop.
+    assert_eq!(flat(&normalize("I said no. Then I left.", Lang::EnUs).unwrap()), "I said no | Then I left |");
+    assert_eq!(flat(&normalize("Yes or no.  5 people voted.", Lang::EnUs).unwrap()), "Yes or no | five people voted |");
+    assert_eq!(flat(&normalize("No.\n5 people voted.", Lang::EnUs).unwrap()), "No | five people voted |");
+    assert_eq!(flat(&normalize("No.", Lang::EnUs).unwrap()), "No |");
 }
 
 #[test]
