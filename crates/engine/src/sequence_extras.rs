@@ -9,7 +9,7 @@
 //! | `captions.showActiveOnly` | Sequence ▸ Captions ▸ Show Active Caption Tracks Only | |
 //! | `markers.addFlashCue` | Markers ▸ Add Flash Cue Marker… | `MarkerKind::FlashCue` |
 //!
-//! **Simplify Sequence** (Premiere 26): makes a copy named "<name> (Simplified)" and opens it;
+//! **Simplify Sequence** (Premiere 26): makes a copy named "`<name>` (Simplified)" and opens it;
 //! the original is untouched. Options: remove disabled clips, remove empty tracks, close gaps (spans
 //! where no track has a clip), move video clips down to the lowest free track, remove video / audio
 //! effects (standard effects; Motion, Opacity, Volume… are kept), remove text (graphic clips and
@@ -56,7 +56,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             "Transcribe Sequence…",
             &["Sequence"],
             None,
-            r#"{"track":"mix"|"A1"|id?,"language":"en|auto"?,"diarize":bool?,"maxSpeakers":n?,"model":str?}"#,
+            r#"{"track":"mix"|"A1"|id?,"language":"en|auto"?,"diarize":bool?,"maxSpeakers":n?,"model":str?,"mode":"auto|whole|segmented"?,"partSeconds":0|600?}"#,
             can_transcribe_sequence,
             transcribe,
         ),
@@ -290,7 +290,7 @@ fn transcribe(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(EngineError::Other("there are no audio clips to transcribe".into()));
     }
     let mut params = json!({"items": items});
-    for k in ["language", "diarize", "maxSpeakers", "model"] {
+    for k in ["language", "diarize", "maxSpeakers", "model", "mode", "partSeconds"] {
         if let Some(v) = p.get(k) {
             params[k] = v.clone();
         }

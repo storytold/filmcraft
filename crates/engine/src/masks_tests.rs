@@ -149,6 +149,13 @@ fn merged_drag_is_one_undo_step_and_project_round_trips() {
         s.execute("masks.translate", json!({"delta": [3, 1], "merge": "drag-1"})).unwrap();
     }
     assert_eq!(s.history.undo.len(), n + 1);
+    let after_first = s.execute("masks.list", json!({})).unwrap()["masks"][0]["path"].clone();
+    for begin in [true, false] {
+        s.execute("masks.translate", json!({"delta": [3, 1], "merge": "drag-1", "begin": begin})).unwrap();
+    }
+    assert_eq!(s.history.undo.len(), n + 2, "a new drag starts a separate undo step");
+    s.undo();
+    assert_eq!(s.execute("masks.list", json!({})).unwrap()["masks"][0]["path"], after_first);
     s.execute("masks.set", json!({"mode": "subtract", "trackMethod": "position", "expansion": -4})).unwrap();
     let bytes = filmcraft_format::encode(&s.project, false);
     let back = filmcraft_format::decode(&bytes).unwrap().project;
@@ -468,7 +475,7 @@ fn replacing_the_project_drops_pending_tracking_jobs() {
     s.execute("masks.add", json!({"effect": "opacity", "shape": "ellipse", "center": [c.x, c.y], "size": [90, 90]})).unwrap();
     let job = s.execute("masks.track", json!({"direction": "forward"})).unwrap()["job"].clone();
     assert_eq!(s.mask_jobs.len(), 1);
-    s.execute("file.newProject", json!({"name": "Fresh"})).unwrap();
+    s.execute("file.newProject", json!({"name": "Fresh", "force": true})).unwrap();
     assert!(s.mask_jobs.is_empty(), "stale job survived file.newProject");
     for _ in 0..20 {
         s.poll_persistence();
@@ -502,7 +509,7 @@ fn every_project_replacing_path_drops_pending_tracking_jobs() {
         assert_eq!(s.mask_jobs.len(), 1);
         match path {
             "recover" => crate::commands::install_project(&mut s, filmcraft_project::Project::new("Recovered"), None, false),
-            "demo" => drop(s.execute("file.openDemoProject", json!({})).unwrap()),
+            "demo" => drop(s.execute("file.openDemoProject", json!({"force": true})).unwrap()),
             "close" => drop(s.execute("file.closeProject", json!({"force": true})).unwrap()),
             _ => drop(s.execute("file.newProjectFromTemplate", json!({"template": tpl, "force": true})).unwrap()),
         }

@@ -10,6 +10,8 @@
 //! Everything is deterministic: the same script and settings give the same samples.
 
 pub mod catalog;
+#[cfg(feature = "download")]
+pub mod download;
 pub mod formant;
 #[cfg(feature = "kokoro")]
 pub mod kokoro;

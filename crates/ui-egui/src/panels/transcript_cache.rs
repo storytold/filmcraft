@@ -108,7 +108,7 @@ mod tests {
         let undone = cache.content(&s);
         assert_eq!(undone.words()[1].text, "hello");
         assert_eq!(undone.word_at(during_word), Some(1));
-        s.execute("file.openDemoProject", json!({})).unwrap();
+        s.execute("file.openDemoProject", json!({"force": true})).unwrap();
         assert!(cache.content(&s).words().is_empty());
         assert!(cache.highlights("hello").is_empty());
     }
