@@ -452,16 +452,21 @@ fn box_padding_controls(ui: &mut egui::Ui, tr: &filmcraft_project::CaptionTrack,
         ("x", tl!("Pad X"), tl!("Box padding left and right (px at 1080 lines)"), pad_x),
         ("y", tl!("Pad Y"), tl!("Box padding above and below (px at 1080 lines)"), pad_y),
     ] {
-        Text::new(label).show(ui);
-        let field = craft::ui::text::NumberField::new(name, Bind::given(Some(f64::from(value))))
-            // the full range captions.setStyle accepts: a narrower one would clamp a stored value
-            .range(0.0..=500.0)
-            .scrub_step(0.5)
-            .fixed_decimals(1)
-            .unit("px")
-            .automation_key(format!("text.captions.style.backgroundPadding.{axis}"))
-            .show(ui);
-        for event in &field.events {
+        // a captioned field: the bar keeps the caption with its field when it wraps
+        let field = craft::ui::form::Field::new(label)
+            .show(ui, |ui, _| {
+                craft::ui::text::NumberField::new(name, Bind::given(Some(f64::from(value))))
+                    // the full range captions.setStyle accepts: a narrower one would clamp a stored value
+                    .range(0.0..=500.0)
+                    .scrub_step(0.5)
+                    .fixed_decimals(1)
+                    .unit("px")
+                    .automation_key(format!("text.captions.style.backgroundPadding.{axis}"))
+                    .show(ui)
+            })
+            .inner;
+        // no output when the bar has not shown the field this frame
+        for event in field.iter().flat_map(|out| &out.events) {
             if let EditEvent::Commit { after: Some(after), .. } | EditEvent::Set { after: Some(after), .. } = event
                 && after.is_finite()
                 && *after != f64::from(value)
