@@ -331,14 +331,11 @@ fn has_footage(s: &Session) -> std::result::Result<(), String> {
 }
 
 /// Media items addressed by `items`, else the Project panel selection, else the media of the
-/// selected timeline clips. A subclip stands for its master clip, whose footage it shows, as in
-/// Premiere.
+/// selected timeline clips. A subclip stands for the media its chain of subclips ends in, whose
+/// footage it shows, as in Premiere.
 pub(crate) fn footage_targets(s: &Session, p: &Value) -> Vec<ItemId> {
     let media = |i: &ItemId| s.project.item(*i).is_some_and(|it| matches!(it.kind, ItemKind::Media(_)));
-    let footage = |i: ItemId| match s.project.item(i).map(|it| &it.kind) {
-        Some(ItemKind::Subclip { parent, .. }) => Some(*parent).filter(media),
-        _ => Some(i).filter(media),
-    };
+    let footage = |i: ItemId| s.project.resolve_media(i).map(|(root, _, _)| root);
     let unique = |items: Vec<ItemId>| {
         let mut v: Vec<ItemId> = Vec::with_capacity(items.len());
         for i in items {

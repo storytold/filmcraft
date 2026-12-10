@@ -304,6 +304,17 @@ fn dates() {
 }
 
 #[test]
+fn a_day_the_month_does_not_have_is_not_read_as_a_date() {
+    for (text, lang) in [("2/31/2026", Lang::EnUs), ("4/31/2026", Lang::EnUs), ("2/29/2027", Lang::EnUs), ("31/4/2026", Lang::EnGb)] {
+        let spoken = words(text, lang);
+        // read literally: both slashes spoken, neither pair taken as a fraction
+        assert_eq!(spoken.matches("slash").count(), 2, "{text} read as {spoken:?}");
+    }
+    assert_eq!(words("2/29/2028", Lang::EnUs), "February twenty-ninth twenty twenty-eight");
+    assert_eq!(words("29/2/2028", Lang::EnGb), "the twenty-ninth of February twenty twenty-eight");
+}
+
+#[test]
 fn digit_groups() {
     assert_eq!(words("555-0134", Lang::EnUs), "five five five zero one three four");
     assert_eq!(words("555-0134-22", Lang::EnUs), "five five five zero one three four two two");

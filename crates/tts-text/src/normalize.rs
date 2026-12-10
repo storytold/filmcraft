@@ -533,9 +533,9 @@ fn parse_date(rest: &str, lang: Lang) -> Option<(Vec<Token>, usize)> {
         Lang::EnUs => (a, b),
         Lang::EnGb => (b, a),
     };
-    if !(1..=12).contains(&month) || !(1..=31).contains(&day) {
-        return None;
-    }
+    // A day the month doesn't have (`2/31/2026`, `2/29/2027`) is not a date.
+    let (y, m, d) = (i32::try_from(year).ok()?, u32::try_from(month).ok()?, u32::try_from(day).ok()?);
+    chrono::NaiveDate::from_ymd_opt(y, m, d)?;
     let mut tokens = date_words(month, day, lang);
     tokens.extend(year_words(year, lang));
     Some((tokens, year_end))
