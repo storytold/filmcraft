@@ -230,10 +230,15 @@ file ──► codecs (MP4/MOV, MKV, audio)        demux + decode, GOP-aware see
 - **Offline media and proxies.** The pool caches each item's source per reference (path, offline
   flag), so relinking and undo take effect at once. Media that can't be opened renders the offline
   slate (`render::offline`) instead of failing. With proxies enabled, an item with a proxy reads
-  it through `ProxySource`, which reports the original's size. Export always uses
-  `MediaPool::full_res_provider`. Background jobs (exports, Render Previews, proxies) open their
-  own copy of each file they can stream (`MediaPool::own_source`, `PoolProvider::own_sources`),
-  so they never take turns with the monitors on one decoder. See [project-files.md](project-files.md#media-offline-relinking-proxies-ingest).
+  it through `ProxySource`, which reports the original's size. A proxy records the identity of
+  the original it was made from (`MediaClip::proxy_made_from`); once the item reads another file
+  (replaced on disk and read again, linked to another, or replaced by one that won't open as
+  media — the watcher takes its identity from the bytes anyway and drops the pool's source of the
+  old file, so the item shows as unreadable), the proxy is stale (`MediaClip::proxy_is_stale`) and
+  the item reads the original, as it does when the proxy is missing or won't open. Export always uses `MediaPool::full_res_provider`. Background jobs
+  (exports, Render Previews, proxies) open their own copy of each file they can stream
+  (`MediaPool::own_source`, `PoolProvider::own_sources`), so they never take turns with the
+  monitors on one decoder. See [project-files.md](project-files.md#media-offline-relinking-proxies-ingest).
 - **Seeking.** `codecs::Mp4Source` seeks to the preceding sync sample and decodes forward, caching
   every frame of the GOP. Sequential playback reuses the decoder. Decoders implement
   `codecs::VideoDecoder`. `register_video_decoder` puts a factory in front of the built-in ones, so a

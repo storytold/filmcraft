@@ -411,6 +411,11 @@ the same name. The field is optional (`skip_serializing_if`); it and `ProjectSet
 v6, so builds that would drop them on save refuse the file instead. Projects from older builds
 have no identity, so relinking them skips the fingerprint check.
 
+Attaching a proxy also records the item's identity at that moment beside it
+(`MediaClip::proxy_made_from`): the file the proxy was made from. The field is optional and needs
+no schema step: a project from an older build, or saved by one, has none, and its proxies are
+never stale, as before.
+
 ### Offline media
 
 - **Opening a project** checks every file (`media.findMissing`). Missing items don't stop the open.
@@ -445,9 +450,9 @@ have no identity, so relinking them skips the fingerprint check.
 
 | Command | |
 |---|---|
-| `media.findMissing` | `{missing: [{item, name, fileName, path, status: missing\|offline\|proxyMissing, duration, startTimecode}]}` |
-| `media.status {item?}` | per item: `online`, `missing`, `offline`, `unreadable` or `generated`, plus identity and proxy |
-| `media.linkMedia` | File ▸ Link Media… (rescans; the UI opens the dialog when an item is missing or offline, else its status line says all media is online and how many proxy files are missing) |
+| `media.findMissing` | `{missing: [{item, name, fileName, path, status: missing\|offline\|proxyMissing\|proxyStale, duration, startTimecode}]}` |
+| `media.status {item?}` | per item: `online`, `missing`, `offline`, `unreadable` or `generated`, plus identity and proxy (`{path, online, stale}`) |
+| `media.linkMedia` | File ▸ Link Media… (rescans; the UI opens the dialog when an item is missing or offline, else its status line says all media is online and how many proxy files are missing or out of date) |
 | `media.relink {item, path, force?, confirmScriptSameFootage?, relinkOthers?=true, alignTimecode?, match?}` | check, link, then the others |
 | `media.autoRelink {from, to}` / `{folder}` | batch relink: a folder-prefix remap, or a search of a folder tree |
 | `media.search {folder, item?, exactName?=true}` | ranked candidates with `ok`, `identityMatch`, `problems` |
@@ -490,8 +495,9 @@ Link Media dialog automation ids: `linkMedia.row.<n>`,
 `linkMedia.scriptMarks.cancel`, `linkMedia.scriptMarks.confirm`.
 Make Offline: `makeOffline.deleteFiles.keep|delete`, `makeOffline.ok|cancel`. In the Project panel, offline items get a
 broken-link badge (`project.item.<id>.offline` in Icon and List view), and items with a proxy get
-a **P** badge (`project.item.<id>.proxy`). Hovering an Unreadable badge shows why the file cannot
-be read, such as "no decoder for Apple Intermediate Codec video".
+a **P** badge (`project.item.<id>.proxy`); a stale proxy's badge reads **Out of date** in the
+warning colour and its tip says why. Hovering an Unreadable badge shows why the file cannot be read, such as "no
+decoder for Apple Intermediate Codec video".
 
 ### Proxies
 
@@ -521,6 +527,20 @@ pixel-size effect parameters (blur radii…) give the same picture at the proxy'
 full resolution (48 dB at ½ playback resolution). **Export always uses full resolution**
 (`MediaPool::full_res_provider`). Toggling proxies bumps the revision so caches refresh, but it is
 not an edit and doesn't mark the project as modified.
+
+A proxy is **stale** once the item reads another file than the one it was made from: its identity
+no longer matches `proxy_made_from`, because the file was replaced on disk and read again
+(Settings ▸ Media ▸ Automatically refresh growing files, `media.refreshChanged`), because the item
+was linked to another file (Link Media, Replace Footage), or because the file was replaced by one
+FilmCraft cannot read as media (the new file's identity is taken from its bytes even when it won't
+open, so the proxy of the file that is gone goes stale, and the item reads as unreadable until the
+file opens). A stale proxy is not read: the monitors show the original, as export does.
+`media.findMissing` lists the item as `proxyStale`,
+`media.status` gives its proxy `stale: true`, and its badge and the List view's Proxy column read
+**Out of date** (the column reads **Attached** for a current proxy). Create Proxies
+makes a new one, made from the file the item reads now. A proxy job whose item was relinked or read
+again while it ran attaches nothing. Reconnect Full Resolution Media names the new file as the
+original of the proxy, so a current proxy stays current and a stale one stays stale.
 
 **Cost.** These numbers are from `proxy_playback_perf_4k`, an ignored test: `RAYON_NUM_THREADS=1
 cargo test --release -p filmcraft-engine proxy_playback_perf_4k -- --ignored --nocapture`. It plays a

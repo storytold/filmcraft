@@ -17,7 +17,7 @@ use std::sync::{Arc, Mutex};
 
 use filmcraft_export::{ExportSettings, Format, Progress, Report};
 use filmcraft_media::{MediaKind, SharedSource};
-use filmcraft_project::{IngestAction, ItemId, ItemKind, MediaClip, MediaRef, Project, SequenceSettings, TrackKind};
+use filmcraft_project::{IngestAction, ItemId, ItemKind, MediaClip, MediaIdentity, MediaRef, Project, SequenceSettings, TrackKind};
 use filmcraft_time::{Tick, TimeRange};
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -88,9 +88,10 @@ pub struct PendingJob {
     /// as it goes): a generated proxy is as long as that source, which a project's stored duration
     /// can overstate.
     pub source_durations: Arc<Mutex<Vec<(ItemId, Tick)>>>,
-    /// What each item was when the job started: (item, path, stored duration). An output whose item
-    /// has been relinked or refreshed since was made from a different file and is not applied.
-    pub started_from: Vec<(ItemId, String, Tick)>,
+    /// What each item was when the job started: (item, path, stored duration, identity). An output
+    /// whose item has been relinked or refreshed since was made from a different file and is not
+    /// applied.
+    pub started_from: Vec<(ItemId, String, Tick, Option<MediaIdentity>)>,
     /// `Session::document_epoch` when the job started: item ids mean something else in another project.
     pub epoch: u64,
 }
@@ -139,7 +140,7 @@ fn transcode_with_file(
     let mut p = Project::new("transcode");
     let mut c = clip.clone();
     c.offline = false;
-    c.proxy = None;
+    c.detach_proxy();
     let item = p.add_item(name, filmcraft_project::Label::Iris, ItemKind::Media(Box::new(c)), None);
     let has_v = info.video.is_some();
     let has_a = info.has_audio();
@@ -377,7 +378,7 @@ fn start_job(s: &mut Session, label: String, work: Vec<(ItemId, ReservedOutput, 
         }
         let source_duration = src.info().duration;
         total += frame_count(&clip, Some(TimeRange { start: Tick::ZERO, duration: source_duration }));
-        started_from.push((item, path, clip.info.duration));
+        started_from.push((item, path, clip.info.duration, clip.identity));
         tasks.push((item, clip, name, src, output, pr));
     }
     let id = s.next_job_id();
@@ -508,10 +509,11 @@ pub fn poll(s: &mut Session) {
     }
 }
 
-/// Whether `item` is still the file (path and stored length) it was when the job started.
-pub(crate) fn unchanged_since_start(p: &Project, item: ItemId, started: &[(ItemId, String, Tick)]) -> bool {
-    let Some((_, path, dur)) = started.iter().find(|(i, ..)| *i == item) else { return true };
-    media_path(p, item).is_some_and(|(clip, now, _)| now == *path && clip.info.duration == *dur)
+/// Whether `item` is still the file (path, stored length and identity) it was when the job started:
+/// a proxy attached to it records that identity as the file it was made from.
+pub(crate) fn unchanged_since_start(p: &Project, item: ItemId, started: &[(ItemId, String, Tick, Option<MediaIdentity>)]) -> bool {
+    let Some((_, path, dur, identity)) = started.iter().find(|(i, ..)| *i == item) else { return true };
+    media_path(p, item).is_some_and(|(clip, now, _)| now == *path && clip.info.duration == *dur && clip.identity == *identity)
 }
 
 /// Check a proxy file against its clip: duration within one frame, same frame rate.
@@ -557,7 +559,7 @@ fn attach_checked(s: &mut Session, pairs: &[(ItemId, String)], force: bool, sour
     s.edit("Attach Proxies", |proj, _| {
         for (i, p) in &pairs {
             if let Some(m) = proj.item_mut(*i).and_then(|it| it.as_media_mut()) {
-                m.proxy = Some(MediaRef::File { path: p.clone() });
+                m.attach_proxy(MediaRef::File { path: p.clone() });
             }
         }
         Ok(())
@@ -825,7 +827,7 @@ pub fn commands() -> Vec<CommandSpec> {
                     let mut n = 0;
                     for i in &items {
                         if let Some(m) = proj.item_mut(*i).and_then(|it| it.as_media_mut())
-                            && m.proxy.take().is_some()
+                            && m.detach_proxy().is_some()
                         {
                             n += 1;
                         }
@@ -852,7 +854,7 @@ pub fn commands() -> Vec<CommandSpec> {
                 let mut q = p.clone();
                 q["match"] = json!({"fileName": false, "extension": false});
                 q["relinkOthers"] = json!(false);
-                crate::relink::relink(s, &q)
+                crate::relink::relink_full_res(s, &q)
             },
             journal: true,
             named: crate::commands::NamedKeys::NONE,
@@ -869,8 +871,9 @@ pub fn commands() -> Vec<CommandSpec> {
                 let mut next = s.prefs.clone();
                 next.media.enable_proxies = on;
                 s.set_prefs(next).map_err(|e| EngineError::Other(format!("saving preferences: {e}")))?;
-                let attached = s.project.items.values().filter(|i| i.as_media().is_some_and(|m| m.proxy.is_some())).count();
-                Ok(json!({"enabled": on, "clipsWithProxies": attached}))
+                // A stale proxy is never read, so a clip with one is not proxied: the count is of current proxies.
+                let proxied = s.project.items.values().filter(|i| i.as_media().is_some_and(|m| m.proxy.is_some() && !m.proxy_is_stale())).count();
+                Ok(json!({"enabled": on, "clipsWithProxies": proxied}))
             },
             journal: false,
             named: crate::commands::NamedKeys::NONE,

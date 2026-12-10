@@ -8,9 +8,10 @@
 //!   do the frames of a file that opens but whose picture FilmCraft cannot decode (a codec or
 //!   profile without a decoder).
 //! - With proxies enabled ([`MediaPool::set_use_proxies`]) items with an attached proxy are read
-//!   from it. Proxy frames are smaller; the source still reports the full-resolution size, and the
-//!   compositor derives its pixel scale from the frame it gets, so effects and Motion render the
-//!   same picture at lower resolution. Export asks for [`MediaPool::full_res_provider`].
+//!   from it, unless it is missing, unreadable or stale ([`MediaClip::proxy_is_stale`]). Proxy
+//!   frames are smaller; the source still reports the full-resolution size, and the compositor
+//!   derives its pixel scale from the frame it gets, so effects and Motion render the same picture
+//!   at lower resolution. Export asks for [`MediaPool::full_res_provider`].
 //! - Background jobs (exports, Render Previews, proxies) read their own copy of each file
 //!   ([`MediaPool::own_source`], [`PoolProvider::own_sources`]): with the monitors' source they
 //!   would take turns on one decoder, seeking it back and forth between their frames.
@@ -475,6 +476,12 @@ impl MediaPool {
     }
 
     fn proxy_source(&self, item: ItemId, path: &str, m: &MediaClip, services: &dyn Services) -> Option<SharedSource> {
+        if m.proxy_is_stale() {
+            // made from another file than the item reads now: the original is read, as for a
+            // missing proxy, and the stale proxy's decoder is let go
+            self.proxies.write().unwrap_or_else(PoisonError::into_inner).remove(&item);
+            return None;
+        }
         let key = format!("proxy:{path}");
         if let Some((k, s)) = self.proxies.read().unwrap_or_else(PoisonError::into_inner).get(&item)
             && *k == key

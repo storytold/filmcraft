@@ -51,6 +51,7 @@ fn generated_fixture(secs: u32) -> Option<PathBuf> {
         markers: vec![],
         offline: false,
         proxy: None,
+        proxy_made_from: None,
         identity: None,
     };
     let item = p.add_item("scene", Label::Iris, ItemKind::Media(Box::new(clip)), None);

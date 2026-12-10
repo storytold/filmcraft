@@ -145,6 +145,7 @@ mod tests {
                 markers: vec![],
                 offline: false,
                 proxy: None,
+                proxy_made_from: None,
                 identity: None,
             };
             let id = p.add_item("hdr", Label::Iris, ItemKind::Media(Box::new(clip)), None);

@@ -74,6 +74,10 @@ pub struct MediaClip {
     pub offline: bool,
     /// Proxy media, if attached.
     pub proxy: Option<MediaRef>,
+    /// The [`identity`](Self::identity) of the original when the proxy was attached: the file it
+    /// was made from ([`Self::proxy_is_stale`]). None for proxies attached by older builds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proxy_made_from: Option<MediaIdentity>,
     /// Size and content fingerprint of the file when it was imported (or last linked); relinking
     /// checks a candidate against it. None for generators and projects from older builds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -114,6 +118,23 @@ impl MediaClip {
     }
     pub fn duration(&self) -> Tick {
         self.info.duration
+    }
+    /// Attach `proxy`, made from the file the item reads now.
+    pub fn attach_proxy(&mut self, proxy: MediaRef) {
+        self.proxy = Some(proxy);
+        self.proxy_made_from = self.identity;
+    }
+    /// Detach the proxy (returned), and forget what it was made from.
+    pub fn detach_proxy(&mut self) -> Option<MediaRef> {
+        self.proxy_made_from = None;
+        self.proxy.take()
+    }
+    /// Whether the attached proxy was made from another file than the one the item reads now (the
+    /// file was replaced on disk and read again, or the item was linked to another file): its
+    /// pictures are not the ones an export renders, so the original is read in its place. A proxy
+    /// with nothing recorded (attached by an older build) is never stale.
+    pub fn proxy_is_stale(&self) -> bool {
+        self.proxy.is_some() && self.proxy_made_from.is_some_and(|made| self.identity != Some(made))
     }
 }
 

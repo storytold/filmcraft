@@ -16,7 +16,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use filmcraft_media::MediaInfo;
-use filmcraft_project::{ItemId, ItemKind, MediaIdentity, MediaRef, Project};
+use filmcraft_project::{ItemId, ItemKind, MediaClip, MediaIdentity, MediaRef, Project};
 use filmcraft_time::Tick;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -68,6 +68,26 @@ pub fn identity_of(services: &dyn Services, path: &str) -> std::io::Result<Media
     Ok(MediaIdentity { size, fingerprint: fingerprint(size, &head, &tail) })
 }
 
+/// A watched file has been replaced on disk by one FilmCraft will not or cannot read as media
+/// (a refusal, or bytes that will not open): take the new file's identity — read from its bytes
+/// without opening it as media — so the item, its relink checks and its proxy's staleness
+/// describe the file that is really there. A proxy made from the file the item read before is
+/// stale from then on ([`MediaClip::proxy_is_stale`]) and stops standing in. The pool's source
+/// of `item` is let go too: it was opened on the file that is gone and would read the new bytes
+/// through that file's index, under the new identity (a transcript cached from it, say). The file
+/// is opened again on its next read, and shows as unreadable while it won't open. Returns whether
+/// the file's identity differs from what the item had recorded (the file really changed).
+pub(crate) fn note_replaced_file(m: &mut MediaClip, item: ItemId, pool: &MediaPool, services: &dyn Services, file: &str) -> bool {
+    match identity_of(services, file) {
+        Ok(identity) if m.identity != Some(identity) => {
+            m.identity = Some(identity);
+            pool.remove(item);
+            true
+        }
+        _ => false,
+    }
+}
+
 /// What the Link Media dialog lists.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct OfflineState {
@@ -86,7 +106,8 @@ pub struct Missing {
     pub name: String,
     pub file_name: String,
     pub path: String,
-    /// `missing` (file not found), `offline` (made offline) or `proxyMissing` (only the proxy).
+    /// `missing` (file not found), `offline` (made offline), `proxyMissing` (only the proxy) or
+    /// `proxyStale` (the proxy was made from another file than the one the item reads now).
     pub status: &'static str,
     pub duration: i64,
     pub start_timecode: Option<i64>,
@@ -103,8 +124,9 @@ fn split_ext(name: &str) -> (&str, &str) {
     }
 }
 
-/// Every media item whose file is missing (or that was made offline), in project order. A
-/// stored path the media pool does not follow ([`MediaPool::follow`]) counts as missing.
+/// Every media item whose file is missing (or that was made offline), or whose proxy is missing or
+/// stale, in project order. A stored path the media pool does not follow ([`MediaPool::follow`])
+/// counts as missing.
 pub fn scan(p: &Project, pool: &MediaPool, services: &dyn Services) -> Vec<Missing> {
     scan_items(p.items.values(), pool, services)
 }
@@ -123,6 +145,8 @@ pub(crate) fn scan_items<'a>(items: impl IntoIterator<Item = &'a filmcraft_proje
             && !exists(pp)
         {
             "proxyMissing"
+        } else if m.proxy_is_stale() {
+            "proxyStale"
         } else {
             continue;
         };
@@ -142,7 +166,7 @@ pub(crate) fn scan_items<'a>(items: impl IntoIterator<Item = &'a filmcraft_proje
 /// Rescan and remember the result. Returns the list.
 pub fn refresh(s: &mut Session) -> Vec<Missing> {
     let list = scan(&s.project, &s.media, &*s.services);
-    s.offline.missing = list.iter().filter(|m| m.status != "proxyMissing").map(|m| ItemId(m.item)).collect();
+    s.offline.missing = list.iter().filter(|m| matches!(m.status, "missing" | "offline")).map(|m| ItemId(m.item)).collect();
     list
 }
 
@@ -336,8 +360,16 @@ fn needs_script_review(s: &Session, media: ItemId, identity: Option<MediaIdentit
     s.project.items.values().filter_map(|item| item.as_script()).any(|doc| doc.unverified_marked_takes(&users, identity) > 0)
 }
 
-/// Apply planned relinks as one undo step.
-fn apply(s: &mut Session, plans: Vec<Plan>, align_timecode: bool, confirmed_item: Option<ItemId>, label: &str) -> Result<Vec<Value>> {
+/// Apply planned relinks as one undo step. `full_res_of_proxy`: the item whose new file is the
+/// full-resolution media of its proxy (Reconnect Full Resolution Media).
+fn apply(
+    s: &mut Session,
+    plans: Vec<Plan>,
+    align_timecode: bool,
+    confirmed_item: Option<ItemId>,
+    full_res_of_proxy: Option<ItemId>,
+    label: &str,
+) -> Result<Vec<Value>> {
     // A Script take, like a sequence clip, refers to a Project item. Resolve all subclips
     // before changing any media so both direct and nested references are checked together.
     let script_sources: Vec<_> = plans
@@ -366,10 +398,16 @@ fn apply(s: &mut Session, plans: Vec<Plan>, align_timecode: bool, confirmed_item
             let Some(m) = proj.item_mut(p.item).and_then(|i| i.as_media_mut()) else { continue };
             let old_tc = m.info.start_timecode;
             let rate = m.info.frame_rate();
+            // A proxy still made from the file being replaced stays current when the new file is
+            // named as its full-resolution media; one that was stale stays stale.
+            let current_proxy = m.proxy.clone().filter(|_| full_res_of_proxy == Some(p.item) && !m.proxy_is_stale());
             m.media = MediaRef::File { path: p.cand.path.clone() };
             m.offline = false;
             if p.cand.identity.is_some() {
                 m.identity = p.cand.identity;
+            }
+            if let Some(proxy) = current_proxy {
+                m.attach_proxy(proxy);
             }
             let mut shift = Tick::ZERO;
             if let Some(info) = &p.cand.info {
@@ -449,6 +487,16 @@ fn others(s: &Session, skip: ItemId, old: &str, new: &str, o: &MatchOptions) -> 
 
 /// `media.relink`: link `item` to `path` (checked unless `force`), then the others.
 pub fn relink(s: &mut Session, p: &Value) -> Result<Value> {
+    relink_as(s, p, false)
+}
+
+/// `media.reconnectFullRes`: [`relink`] `item` to the full-resolution media of its proxy. A proxy
+/// that was current then counts as made from the new file.
+pub(crate) fn relink_full_res(s: &mut Session, p: &Value) -> Result<Value> {
+    relink_as(s, p, true)
+}
+
+fn relink_as(s: &mut Session, p: &Value, full_res_of_proxy: bool) -> Result<Value> {
     let item = u64_p(p, "item").map(ItemId).ok_or_else(|| bad("media.relink", "need `item`"))?;
     let path = str_p(p, "path").ok_or_else(|| bad("media.relink", "need `path`"))?.to_string();
     let force = bool_p(p, "force").unwrap_or(false);
@@ -482,7 +530,7 @@ pub fn relink(s: &mut Session, p: &Value) -> Result<Value> {
         }
     }
     let confirmed_item = bool_p(p, "confirmScriptSameFootage").unwrap_or(false).then_some(item);
-    let rows = apply(s, plans, o.align_timecode, confirmed_item, "Link Media")?;
+    let rows = apply(s, plans, o.align_timecode, confirmed_item, full_res_of_proxy.then_some(item), "Link Media")?;
     Ok(json!({"relinked": rows, "needsReview": needs_review, "remaining": s.offline.missing.iter().map(|i| i.0).collect::<Vec<_>>()}))
 }
 
@@ -531,7 +579,7 @@ pub fn auto_relink(s: &mut Session, p: &Value) -> Result<Value> {
             true
         }
     });
-    let rows = if plans.is_empty() { Vec::new() } else { apply(s, plans, o.align_timecode, None, "Link Media")? };
+    let rows = if plans.is_empty() { Vec::new() } else { apply(s, plans, o.align_timecode, None, None, "Link Media")? };
     refresh(s);
     Ok(json!({"relinked": rows, "failed": failed, "needsReview": needs_review, "remaining": s.offline.missing.iter().map(|i| i.0).collect::<Vec<_>>()}))
 }
@@ -681,7 +729,11 @@ fn status_json(s: &Session, id: ItemId) -> Option<Value> {
         },
     };
     let proxy = match &m.proxy {
-        Some(MediaRef::File { path }) => json!({"path": path, "online": s.media.follow(path).is_ok_and(|file| s.services.file_size(&file).is_ok())}),
+        Some(MediaRef::File { path }) => json!({
+            "path": path,
+            "online": s.media.follow(path).is_ok_and(|file| s.services.file_size(&file).is_ok()),
+            "stale": m.proxy_is_stale(),
+        }),
         _ => Value::Null,
     };
     Some(json!({

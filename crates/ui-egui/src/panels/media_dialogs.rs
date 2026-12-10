@@ -615,14 +615,23 @@ pub(crate) fn open_link_media(app: &mut FilmcraftApp, ctx: &egui::Context, skipp
 }
 
 /// The status when File ▸ Link Media… has nothing to link, from `media.linkMedia`'s result. The dialog lists every
-/// entry of that result but those whose only problem is the clip's proxy file, so with no row to list, every entry is
-/// a proxy. A proxy is not linked in this dialog, so the message names the commands that attach one or make it again.
+/// entry of that result but those whose only problem is the clip's proxy, so with no row to list, every entry is a
+/// proxy: missing (`proxyMissing`) or out of date (`proxyStale`, made from another file than the clip uses now). A proxy
+/// is not linked in this dialog, so the message names the commands that fix it: a missing one is attached or made
+/// again, an out-of-date one made again from the file the clip uses now.
 fn nothing_to_link(result: &Value) -> String {
-    match result["missing"].as_array().map_or(0, Vec::len) {
-        0 => tl!("All media is online.").into(),
-        n => tlf!(
+    let count = |status: &str| result["missing"].as_array().map_or(0, |all| all.iter().filter(|m| m["status"] == status).count());
+    match (count("proxyMissing"), count("proxyStale")) {
+        (0, 0) => tl!("All media is online.").into(),
+        (n, 0) => tlf!(
             "All media is online. {n} proxy file(s) are missing: attach them with Clip > Proxy > Attach Proxies… or make them again with Clip > Proxy > Create Proxies…",
             n
+        ),
+        (0, n) => tlf!("All media is online. {n} proxy file(s) are out of date: make them again with Clip > Proxy > Create Proxies…", n),
+        (missing, stale) => tlf!(
+            "All media is online. {missing} proxy file(s) are missing and {stale} out of date: attach the missing ones with Clip > Proxy > Attach Proxies…, or make any of them again with Clip > Proxy > Create Proxies…",
+            missing,
+            stale
         ),
     }
 }

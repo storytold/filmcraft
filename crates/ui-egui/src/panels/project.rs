@@ -1560,6 +1560,7 @@ mod tests {
                     markers: vec![],
                     offline: false,
                     proxy: None,
+                    proxy_made_from: None,
                     identity: None,
                 };
                 project.add_item(name, filmcraft_project::Label::Iris, filmcraft_project::ItemKind::Media(Box::new(clip)), None)

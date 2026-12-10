@@ -1,9 +1,14 @@
 //! Proxies end to end: create (background job) + attach + toggle gives the same composite modulo
 //! resolution (scale-aware effects and Motion), attach checks, export ignores proxies, toggling
-//! doesn't dirty the project, ingest copies on import.
+//! doesn't dirty the project, ingest copies on import, a proxy of a file the item no longer reads
+//! is stale (not read, reported, rebuilt by Create Proxies), also when the replacing file won't
+//! open as media.
 
-use filmcraft_media::DemoScene;
-use filmcraft_project::{ParamValue, find_effect};
+use std::path::{Path, PathBuf};
+
+use filmcraft_media::{DemoScene, FrameRequest};
+use filmcraft_project::{ItemId, MediaRef, ParamValue, find_effect};
+use filmcraft_time::Tick;
 use serde_json::json;
 
 use crate::Session;
@@ -547,9 +552,17 @@ fn an_item_changed_since_the_job_started_is_not_the_same_source() {
     make_movie(&a, DemoScene::Aurora, W, H, 12);
     let (mut s, items, _) = session_with(&[&a]);
     let clip = s.project.item(items[0]).unwrap().as_media().unwrap().clone();
-    let started = vec![(items[0], a.to_string_lossy().into_owned(), clip.info.duration)];
+    let started = vec![(items[0], a.to_string_lossy().into_owned(), clip.info.duration, clip.identity)];
     assert!(crate::proxies::unchanged_since_start(&s.project, items[0], &started));
-    std::sync::Arc::make_mut(&mut s.project).item_mut(items[0]).unwrap().as_media_mut().unwrap().info.duration = clip.info.duration + clip.info.duration;
+    let mut longer = (*s.project).clone();
+    longer.item_mut(items[0]).unwrap().as_media_mut().unwrap().info.duration = clip.info.duration + clip.info.duration;
+    assert!(!crate::proxies::unchanged_since_start(&longer, items[0], &started));
+    // another file as long as the first written over it and read again: a proxy of the first is not one of it
+    s.execute("media.refreshChanged", json!({})).unwrap();
+    let other = root.join("other.mov");
+    make_movie(&other, DemoScene::CityNight, W / 2, H / 2, 12);
+    replace_on_disk(&mut s, items[0], &a, &other);
+    assert_eq!(s.project.item(items[0]).unwrap().duration(), clip.info.duration, "as long as the first");
     assert!(!crate::proxies::unchanged_since_start(&s.project, items[0], &started));
     let _ = std::fs::remove_dir_all(&root);
 }
@@ -580,4 +593,169 @@ fn a_finished_job_of_a_replaced_project_applies_nothing() {
     s.media_jobs.push(pending(s.document_epoch));
     crate::proxies::poll(&mut s);
     assert_ne!(s.project.item(items[0]).unwrap().as_media().unwrap().media, before);
+}
+
+/// The width of the pictures the monitors get for `item`: a proxy's are its own size, the
+/// original's theirs.
+fn monitor_width(s: &Session, item: ItemId) -> u32 {
+    s.source(item).unwrap().video_frame(FrameRequest { time: Tick::ZERO, scale: 1.0 }).unwrap().width
+}
+
+/// The width of the pictures in the file at `path`.
+fn file_width(s: &Session, path: &str) -> u32 {
+    s.media.open_file(path, &*s.services).unwrap().info().video.as_ref().unwrap().width
+}
+
+/// The file `item` reads.
+fn media_file(s: &Session, item: ItemId) -> String {
+    match &s.project.item(item).unwrap().as_media().unwrap().media {
+        MediaRef::File { path } => path.clone(),
+        MediaRef::Generator(_) => panic!("not file media"),
+    }
+}
+
+/// `media.findMissing`'s status for `item`, if it lists it.
+fn listed_status(s: &mut Session, item: ItemId) -> Option<String> {
+    let r = s.execute("media.findMissing", json!({})).unwrap();
+    r["missing"].as_array().unwrap().iter().find(|m| m["item"] == json!(item.0)).map(|m| m["status"].as_str().unwrap().to_string())
+}
+
+/// `media.status`'s `proxy.stale` for `item`.
+fn reported_stale(s: &mut Session, item: ItemId) -> bool {
+    s.execute("media.status", json!({"item": item.0})).unwrap()[0]["proxy"]["stale"].as_bool().unwrap()
+}
+
+/// A session reading `a.mov` through `proxy.mp4`, a proxy of other pictures at another size, with
+/// the media files' stamps taken as the watcher's first look takes them; beside them `b.mov`, another
+/// scene at a third size. All in `root`.
+struct Proxied {
+    s: Session,
+    item: ItemId,
+    root: PathBuf,
+    a: PathBuf,
+    b: PathBuf,
+    proxy: String,
+    /// What `media.toggleProxies` counted as proxied clips while the proxy was current.
+    proxied_count: u64,
+}
+
+fn proxied(name: &str) -> Proxied {
+    let root = tmp_dir(name);
+    let (a, b, proxy) = (root.join("a.mov"), root.join("b.mov"), root.join("proxy.mp4"));
+    make_movie(&a, DemoScene::Aurora, W, H, 12);
+    make_movie(&b, DemoScene::CityNight, W / 2, H / 2, 12);
+    make_movie(&proxy, DemoScene::Plasma, W / 4, H / 4, 12);
+    let (mut s, items, _) = session_with(&[&a]);
+    let item = items[0];
+    let proxy = proxy.to_string_lossy().into_owned();
+    s.execute("media.attachProxies", json!({"item": item.0, "path": proxy})).unwrap();
+    let proxied_count = s.execute("media.toggleProxies", json!({"enabled": true})).unwrap()["clipsWithProxies"].as_u64().unwrap();
+    s.execute("media.refreshChanged", json!({})).unwrap();
+    assert_eq!(monitor_width(&s, item), file_width(&s, &proxy), "the proxy is read");
+    assert_eq!((listed_status(&mut s, item), reported_stale(&mut s, item)), (None, false));
+    assert!(proxied_count >= 1, "a current proxy counts as proxied");
+    Proxied { s, item, root, a, b, proxy, proxied_count }
+}
+
+/// [`proxied`], then `change` makes the item read another file (`b.mov`'s pictures): the monitors
+/// read that file, as export does, the proxy is reported stale, and toggling proxies no longer
+/// counts it as proxied.
+fn stale_after(name: &str, change: impl FnOnce(&mut Session, ItemId, &Path, &Path)) -> Proxied {
+    let mut p = proxied(name);
+    let while_current = p.proxied_count;
+    change(&mut p.s, p.item, &p.a, &p.b);
+    let s = &mut p.s;
+    let now = file_width(s, &media_file(s, p.item));
+    assert_ne!(now, file_width(s, &p.proxy), "the file the item reads now is another size than its proxy");
+    assert_eq!(monitor_width(s, p.item), now, "the monitors read the file export reads, not the proxy made from another");
+    assert_eq!(listed_status(s, p.item).as_deref(), Some("proxyStale"));
+    assert!(reported_stale(s, p.item));
+    assert!(!s.offline.missing.contains(&p.item), "the original is not missing");
+    let counted = s.execute("media.toggleProxies", json!({"enabled": true})).unwrap()["clipsWithProxies"].as_u64().unwrap();
+    assert_eq!(counted, while_current - 1, "a stale proxy is not counted as a clip that plays its proxy");
+    p
+}
+
+/// The watcher (`media.refreshChanged`) reads a file written over the original again.
+fn replace_on_disk(s: &mut Session, item: ItemId, a: &Path, b: &Path) {
+    std::fs::copy(b, a).unwrap();
+    assert_eq!(s.execute("media.refreshChanged", json!({})).unwrap()["refreshed"], json!([item.0]));
+}
+
+#[test]
+fn a_proxy_of_a_file_replaced_on_disk_is_stale_and_not_read() {
+    let p = stale_after("proxy-stale-replaced", replace_on_disk);
+    let _ = std::fs::remove_dir_all(&p.root);
+}
+
+#[test]
+fn a_proxy_of_a_file_linked_to_another_is_stale_and_not_read() {
+    let p = stale_after("proxy-stale-relinked", |s, item, _, b| {
+        s.execute("media.relink", json!({"item": item.0, "path": b.to_string_lossy(), "force": true})).unwrap();
+    });
+    let _ = std::fs::remove_dir_all(&p.root);
+}
+
+#[test]
+fn create_proxies_rebuilds_a_stale_proxy() {
+    let Proxied { mut s, item, root, .. } = stale_after("proxy-stale-rebuilt", replace_on_disk);
+    let r = s.execute("media.createProxies", json!({"items": [item.0], "preset": "prores_proxy_half", "wait": true})).unwrap();
+    let out = r["outputs"][0]["path"].as_str().unwrap_or_else(|| panic!("{r}")).to_string();
+    assert_eq!(s.project.item(item).unwrap().as_media().unwrap().proxy, Some(MediaRef::File { path: out.clone() }), "the new proxy is attached");
+    assert_ne!(file_width(&s, &out), file_width(&s, &media_file(&s, item)), "the new proxy is smaller than the file");
+    assert_eq!(monitor_width(&s, item), file_width(&s, &out), "the new proxy is read");
+    assert_eq!((listed_status(&mut s, item), reported_stale(&mut s, item)), (None, false));
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// Reconnect Full Resolution Media names the item's new file as the one its proxy was made from:
+/// a current proxy stays current, and a stale one stays stale.
+#[test]
+fn reconnecting_full_resolution_media_keeps_a_proxy_as_current_as_it_was() {
+    // current: linked (past the checks) to another file, the proxy is still read
+    let Proxied { mut s, item, root, b, proxy, .. } = proxied("proxy-reconnect");
+    s.execute("media.reconnectFullRes", json!({"item": item.0, "path": b.to_string_lossy(), "force": true})).unwrap();
+    assert_eq!(media_file(&s, item), b.to_string_lossy(), "linked");
+    assert_eq!(monitor_width(&s, item), file_width(&s, &proxy), "the proxy is still read");
+    assert_eq!((listed_status(&mut s, item), reported_stale(&mut s, item)), (None, false));
+    let _ = std::fs::remove_dir_all(&root);
+    // stale: linked to a copy of the file it reads now, which is still not what the proxy was made from
+    let Proxied { mut s, item, root, .. } = stale_after("proxy-reconnect-stale", replace_on_disk);
+    let copy = root.join("copy.mov");
+    std::fs::copy(media_file(&s, item), &copy).unwrap();
+    s.execute("media.reconnectFullRes", json!({"item": item.0, "path": copy.to_string_lossy()})).unwrap();
+    assert_eq!(media_file(&s, item), copy.to_string_lossy(), "linked");
+    assert_eq!(monitor_width(&s, item), file_width(&s, &copy.to_string_lossy()), "the stale proxy is still not read");
+    assert_eq!(listed_status(&mut s, item).as_deref(), Some("proxyStale"));
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// A file written over the original that won't open as media (bad bytes, media FilmCraft can't
+/// read): the new file's identity is still taken from its bytes, so the proxy made from the old
+/// file is stale and the monitors stand down from it, as export already does.
+#[test]
+fn a_proxy_of_a_file_replaced_by_one_that_wont_open_is_stale() {
+    let mut p = proxied("proxy-stale-unreadable");
+    let gone = file_width(&p.s, &media_file(&p.s, p.item));
+    std::fs::write(&p.a, b"not a movie, and not the file the proxy was made from").unwrap();
+    let r = p.s.execute("media.refreshChanged", json!({})).unwrap();
+    assert_eq!(r["refreshed"], json!([]), "nothing refreshes: the file won't open as media");
+    let s = &mut p.s;
+    // The way the app reads monitors: once the file behind the source stops decoding, the slate
+    // in the item's own size shows. A stale proxy's pictures are smaller than that; a read proxy's
+    // decode fine and never fall back to it.
+    let monitor = s.media.monitor_source(p.item, s.source(p.item).unwrap());
+    for _ in 0..crate::media_pool::DAMAGED_AFTER {
+        let _ = monitor.video_frame(FrameRequest { time: Tick::ZERO, scale: 1.0 });
+    }
+    assert_eq!(
+        monitor.video_frame(FrameRequest { time: Tick::ZERO, scale: 1.0 }).unwrap().width,
+        gone,
+        "the monitors are off the proxy: the unreadable file shows the slate in the item's size"
+    );
+    assert_eq!(listed_status(s, p.item).as_deref(), Some("proxyStale"));
+    assert!(reported_stale(s, p.item));
+    let counted = s.execute("media.toggleProxies", json!({"enabled": true})).unwrap()["clipsWithProxies"].as_u64().unwrap();
+    assert_eq!(counted, p.proxied_count - 1, "a stale proxy is not counted as a clip that plays its proxy");
+    let _ = std::fs::remove_dir_all(&p.root);
 }

@@ -2,7 +2,9 @@
 //! sorting, view presets, Freeform positions / stacks / arrangements (undoable, saved with the
 //! project) and bin renames.
 
-use filmcraft_project::{BinEntry, ItemId, ItemKind};
+use std::sync::Arc;
+
+use filmcraft_project::{BinEntry, ItemId, ItemKind, MediaClip, MediaIdentity, MediaRef};
 use serde_json::{Value, json};
 
 use crate::Session;
@@ -299,6 +301,28 @@ fn usage_counts_sequence_uses() {
     let (text, _) = project_panel::cell(&s.project, it, if v > 0 { "Video Usage" } else { "Audio Usage" });
     assert_eq!(text, (if v > 0 { v } else { a }).to_string());
     assert!(!matches!(it.kind, ItemKind::Graphic { .. }));
+}
+
+/// The List view's Proxy column follows the stale rule the proxy badge shows: once the item reads
+/// another file than its proxy was made from, the column no longer says the proxy is attached but
+/// that it is out of date, in the badge's words.
+#[test]
+fn the_proxy_column_says_a_stale_proxy_is_out_of_date() {
+    fn clip(s: &mut Session, id: ItemId) -> &mut MediaClip {
+        Arc::make_mut(&mut s.project).item_mut(id).and_then(|i| i.as_media_mut()).unwrap()
+    }
+    let mut s = demo();
+    let id = media(&s)[0];
+    let proxy_cell = |s: &Session| project_panel::cell(&s.project, s.project.item(id).unwrap(), "Proxy").0;
+    let file = |fingerprint| Some(MediaIdentity { size: 1, fingerprint });
+    clip(&mut s, id).identity = file(1);
+    clip(&mut s, id).attach_proxy(MediaRef::File { path: "proxy.mp4".into() });
+    let current = proxy_cell(&s);
+    clip(&mut s, id).identity = file(2);
+    let stale = proxy_cell(&s);
+    assert_ne!(stale, current, "a stale proxy is not reported as the current one is");
+    let [.., out_of_date] = project_panel::PROXY_WORDS;
+    assert_eq!(stale, out_of_date, "the column and the proxy badge say the same of a stale proxy");
 }
 
 #[test]

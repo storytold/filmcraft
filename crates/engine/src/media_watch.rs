@@ -17,6 +17,10 @@
 //! view is refreshed without an undo step or modifying a clean project ([`Session::bump_view`]):
 //! the file changed, not the edit. A file seen for the first time is only remembered; one that
 //! can't be opened (still being written) is tried again once it changes again, not on every look.
+//! The new file's identity is still taken when a change can't be opened and the item has a proxy:
+//! the file the proxy was made from is gone, so the proxy reads as stale
+//! ([`filmcraft_project::MediaClip::proxy_is_stale`]) and stops standing in. The pool lets go of
+//! the old file's source with it, so the item reads as unreadable until the file opens.
 //!
 //! [`MediaInfo`]: filmcraft_media::MediaInfo
 
@@ -125,13 +129,22 @@ impl Session {
         }
         let mut fresh = Vec::new();
         let mut failed = BTreeSet::new();
+        // Changed files that wouldn't open, with the items that have a proxy: whatever becomes of
+        // these bytes, the file the proxy was made from is gone.
+        let mut unreadable = Vec::<(ItemId, String)>::new();
         for (id, it) in &self.project.items {
             let Some(m) = it.as_media().filter(|m| !m.offline) else { continue };
             let MediaRef::File { path } = &m.media else { continue };
-            if !changed.contains(path) || failed.contains(path) {
+            if !changed.contains(path) {
                 continue;
             }
             let Ok(file) = self.media.follow(path) else { continue };
+            if failed.contains(path) {
+                if m.proxy.is_some() {
+                    unreadable.push((*id, file));
+                }
+                continue;
+            }
             // Opened the way import opens it, so the info is what a new import would get.
             match self.media.open_file(&file, &*self.services) {
                 Ok(src) => {
@@ -146,12 +159,15 @@ impl Session {
                 }
                 Err(_) => {
                     failed.insert(path.clone());
+                    if m.proxy.is_some() {
+                        unreadable.push((*id, file));
+                    }
                 }
             }
         }
         // A file that can't be opened (still being written, or not media FilmCraft reads) keeps its
         // new stamp: it is tried again once it changes again, not on every look.
-        if fresh.is_empty() {
+        if fresh.is_empty() && unreadable.is_empty() {
             return Ok(json!({"refreshed": []}));
         }
         let p = Arc::make_mut(&mut self.project);
@@ -166,7 +182,20 @@ impl Session {
                 refreshed.push(id);
             }
         }
-        self.bump_view();
+        // The file behind an item with a proxy wouldn't open as media: its identity is read from
+        // its bytes, so the proxy made from the old file reads as stale and the monitors and
+        // export agree on what the item shows.
+        let mut stale_proxies = false;
+        for (id, file) in &unreadable {
+            if let Some(m) = p.item_mut(*id).and_then(|i| i.as_media_mut())
+                && crate::relink::note_replaced_file(m, *id, &self.media, &*self.services, file)
+            {
+                stale_proxies = true;
+            }
+        }
+        if !refreshed.is_empty() || stale_proxies {
+            self.bump_view();
+        }
         Ok(json!({"refreshed": refreshed.iter().map(|i| i.0).collect::<Vec<_>>()}))
     }
 }

@@ -247,6 +247,7 @@ fn tracking_session() -> (Session, ClipId) {
             markers: vec![],
             offline: false,
             proxy: None,
+            proxy_made_from: None,
             identity: None,
         })),
         None,

@@ -73,8 +73,8 @@ impl FilmcraftApp {
 
     /// Get a thumbnail texture for an item at a media time (requested at low priority).
     /// Cache revision of a project item's own frames: media changes only when its file does
-    /// (relink, Make Offline, proxies on/off), so its frames survive unrelated edits; other items
-    /// (sequences) follow the project revision.
+    /// (relink, Make Offline, proxies on/off, a proxy going stale), so its frames survive unrelated
+    /// edits; other items (sequences) follow the project revision.
     pub fn item_revision(&self, item: filmcraft_project::ItemId) -> u64 {
         let p = &self.session.project;
         let target = match p.item(item).map(|i| &i.kind) {
@@ -86,7 +86,7 @@ impl FilmcraftApp {
                 use std::hash::{Hash, Hasher};
                 let mut h = std::collections::hash_map::DefaultHasher::new();
                 filmcraft_engine::media_pool::media_key(m).hash(&mut h);
-                (m.proxy.is_some() && self.session.media.use_proxies()).hash(&mut h);
+                (m.proxy.is_some() && !m.proxy_is_stale() && self.session.media.use_proxies()).hash(&mut h);
                 h.finish()
             }
             _ => self.session.revision,

@@ -313,7 +313,7 @@ fn execute(
                 let info = filmcraft_media::open_bytes(&fname, b.into(), &openers).map_err(|e| format!("{}: {e}", w.out))?.info().clone();
                 if let Some(mm) = proj.item_mut(w.item).and_then(|i| i.as_media_mut()) {
                     mm.info = info;
-                    mm.proxy = None;
+                    mm.detach_proxy();
                 }
             }
         }
@@ -327,10 +327,13 @@ fn execute(
             mm.media = MediaRef::File { path: w.out.clone() };
             mm.offline = false;
             mm.identity = identity;
-            mm.proxy = match (&w.proxy, w.range) {
-                (Some((_, to)), None) => Some(MediaRef::File { path: to.clone() }),
-                _ => None,
-            };
+            match (&w.proxy, w.range) {
+                // the proxy's copy beside its original's: still made from what it was made from
+                (Some((_, to)), None) => mm.proxy = Some(MediaRef::File { path: to.clone() }),
+                _ => {
+                    mm.detach_proxy();
+                }
+            }
         }
     }
     if let Some((from, to)) = previews {

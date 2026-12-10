@@ -72,6 +72,7 @@ fn project(src: (u32, u32), src_par: (u32, u32), seq: (u32, u32), seq_par: (u32,
         markers: vec![],
         offline: false,
         proxy: None,
+        proxy_made_from: None,
         identity: None,
     };
     let item = p.add_item("halves", Label::Iris, ItemKind::Media(Box::new(clip)), None);

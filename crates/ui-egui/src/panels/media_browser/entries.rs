@@ -45,6 +45,7 @@ fn preview_item(
                         markers: vec![],
                         offline: false,
                         proxy: None,
+                        proxy_made_from: None,
                         identity: None,
                     })),
                     metadata: Default::default(),
