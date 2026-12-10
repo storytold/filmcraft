@@ -59,6 +59,13 @@ pub fn geometry(bytes: &[u8]) -> Option<(u32, u32, Orientation)> {
     Some((width, height, orientation))
 }
 
+/// The ICC profile tag (34675) of the first image directory.
+pub fn icc_profile(bytes: &[u8]) -> Option<Vec<u8>> {
+    let (t, first) = Tiff::new(bytes).ok()?;
+    let (ifd, _) = t.read_ifd(first, 0).ok()?;
+    t.value_bytes(ifd.get(34675)?).ok().map(<[u8]>::to_vec)
+}
+
 /// Decode with the shared codec and retain the app's colour and orientation policy.
 pub fn decode(name: &str, bytes: &[u8]) -> Result<Raster> {
     let bad = |what: &str| MediaError::Decode(format!("{name}: YCbCr TIFF: {what}"));

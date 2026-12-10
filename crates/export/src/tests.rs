@@ -329,12 +329,12 @@ fn hdr_exports_signal_pq_and_hlg() {
         // The SDR policy can change while HDR export must retain the original working
         // light. BT.2087 maps linear BT.709 red to this BT.2020 triple; allow the HDR
         // transfer's 8-bit quantization for H.264 (ProRes is 10-bit).
-        let working = filmcraft_render::colorman::decode(&Project::new("x"), ItemId(0), &f, 1, &ColorPipeline { working: ws, ..ColorPipeline::REC709 });
+        let working = filmcraft_render::colorman::decode(&Project::new("x"), ItemId(0), &f, 1, &ColorPipeline { working: ws, ..ColorPipeline::REC709 }, None);
         let hdr_rgb = filmcraft_render::Image::unpremul(working.get(160, 90));
         for (got, expected) in hdr_rgb[..3].iter().zip([0.6274, 0.0691, 0.0164]) {
             assert!((got - expected).abs() < 0.04, "{path}: HDR working light changed: {hdr_rgb:?}");
         }
-        let back = filmcraft_render::colorman::decode(&Project::new("x"), ItemId(0), &f, 1, &ColorPipeline::REC709);
+        let back = filmcraft_render::colorman::decode(&Project::new("x"), ItemId(0), &f, 1, &ColorPipeline::REC709, None);
         let c = filmcraft_render::Image::unpremul(back.get(160, 90));
         if transfer == Transfer::Hlg {
             // HLG uses the same `hlgSdr` conversion (the SDR-display OOTF by default) on

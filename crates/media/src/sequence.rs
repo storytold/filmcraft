@@ -142,6 +142,9 @@ pub struct ImageSequenceSource {
     cache: FrameCache<(usize, u8)>,
     /// DNG frames: the raw settings they are developed with and the first frame's as-shot white.
     raw: Option<RawInfo>,
+    /// The colour profile embedded in the first frame, which every frame is rendered with (see
+    /// [`MediaSource::embedded_profile`]): looked for once, not per frame.
+    profile: Option<Arc<crate::profile::EmbeddedProfile>>,
 }
 
 impl ImageSequenceSource {
@@ -168,6 +171,7 @@ impl ImageSequenceSource {
         })?;
         let (frame, has_alpha, pixel_format, timing) = decode_frame(&first, &bytes, &settings, 0)?;
         let raw = timing.is_some().then(|| RawInfo { as_shot: crate::still::dng::as_shot(&bytes), settings });
+        let profile = matches!(frame.data, filmcraft_frame::PixelData::Rgba8(_)).then(|| crate::still::embedded_profile(&bytes)).flatten().map(Arc::new);
         let (w, h) = (frame.width, frame.height);
         let (rate, start_timecode) = match rate_policy {
             ImageSequenceRate::MetadataOr(fallback) => timing.as_ref().map_or((fallback, None), |info| crate::still::dng::sequence_timing(info, fallback)),
@@ -199,7 +203,7 @@ impl ImageSequenceSource {
         };
         let cache = FrameCache::new(256 << 20);
         cache.insert((frames.iter().position(Option::is_some).unwrap_or(0), 0), Arc::new(frame));
-        Ok(Self { info, frames, loader, cache, raw })
+        Ok(Self { info, frames, loader, cache, raw, profile })
     }
 
     pub fn frame_count(&self) -> usize {
@@ -257,6 +261,10 @@ impl MediaSource for ImageSequenceSource {
 
     fn raw_info(&self) -> Option<RawInfo> {
         self.raw
+    }
+
+    fn embedded_profile(&self) -> Option<Arc<crate::profile::EmbeddedProfile>> {
+        self.profile.clone()
     }
 
     fn with_raw_settings(&self, settings: &RawSettings) -> Option<SharedSource> {

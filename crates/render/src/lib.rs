@@ -586,7 +586,8 @@ pub(crate) fn item_layer_ex(
             Affine::scale(opts.scale as f64, opts.scale as f64).then_apply(&motion).then_apply(&Affine::scale(1.0 / px_scale as f64, 1.0 / px_scale as f64));
         if (lw, lh) == (w, h) && identity_placement(&m) && media_interpolation(item, t, &src, seq.settings.frame_rate).is_none() {
             let cs = colorman::source_space(project, item.item, &frame);
-            if !colorman::needs_management(&seq.settings.color, cs, &frame) {
+            let profile = colorman::embedded_profile(project, item.item, src.as_ref());
+            if !colorman::needs_management(&seq.settings.color, cs, &frame, profile.as_deref()) {
                 let (op, bl) = opacity_blend(item, mt);
                 return Some(plain_layer(&frame, n, op, bl));
             }
@@ -692,11 +693,12 @@ struct MediaFrame<'a> {
 /// motion interpolated) with the next frame when the clip's speed asks for it.
 fn media_image(project: &Project, seq: &Sequence, item: &TrackItem, t: Tick, mf: MediaFrame<'_>, want: f32) -> Image {
     let MediaFrame { src, frame, n } = mf;
-    let img = colorman::decode(project, item.item, frame, n, &seq.settings.color);
+    let profile = colorman::embedded_profile(project, item.item, src.as_ref());
+    let img = colorman::decode(project, item.item, frame, n, &seq.settings.color, profile.as_deref());
     match media_interpolation(item, t, src, seq.settings.frame_rate) {
         Some((next_time, wgt)) => match src.video_frame(FrameRequest { time: next_time, scale: want }) {
             Ok(f2) if f2.width == frame.width && f2.height == frame.height => {
-                let b = colorman::decode(project, item.item, &f2, n, &seq.settings.color);
+                let b = colorman::decode(project, item.item, &f2, n, &seq.settings.color, profile.as_deref());
                 if item.time_interpolation == filmcraft_project::TimeInterpolation::OpticalFlow { flow::interpolate(&img, &b, wgt) } else { img.lerp(&b, wgt) }
             }
             _ => img,
@@ -834,7 +836,8 @@ pub fn render_item(project: &Project, item: ItemId, t: Tick, scale: f32, sources
             let full_w = src.info().video.as_ref().map_or(f.width, |v| v.width) as f32;
             let n = decimation(f.width as f32, full_w * scale);
             // the Source monitor shows media as SDR Rec. 709 (log/HDR tone mapped per its colour space)
-            Some(colorman::decode(project, item, &f, n, &filmcraft_color::ColorPipeline::REC709))
+            let profile = colorman::embedded_profile(project, item, src.as_ref());
+            Some(colorman::decode(project, item, &f, n, &filmcraft_color::ColorPipeline::REC709, profile.as_deref()))
         }
     }
 }

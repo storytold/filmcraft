@@ -33,6 +33,8 @@ rayon = { workspace = true }
 serde = { workspace = true }
 thiserror = { workspace = true }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "tiff", "bmp"] }
+# Colour profiles embedded in stills (Adobe RGB, Display P3), see `profile`.
+craft-cms = { workspace = true }
 
 [dev-dependencies]
 filmcraft-testkit = { workspace = true }

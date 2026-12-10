@@ -14,6 +14,7 @@ use filmcraft_time::{FrameRate, TICKS_PER_SECOND, Tick};
 use image::ImageDecoder;
 use image::metadata::Orientation;
 
+use crate::profile::EmbeddedProfile;
 use crate::{FrameRequest, MediaError, MediaInfo, MediaKind, MediaSource, Result, VideoStreamInfo};
 
 pub mod dng;
@@ -51,6 +52,22 @@ pub struct Raster {
     /// (`NoTransforms` when the format ignores it or none was present): the mapping
     /// from stored pixel coordinates to these pixels.
     pub orientation: Orientation,
+}
+
+/// The colour profile embedded in a still file [`decode_raster`] decodes to RGB: the ICC profile of
+/// a JPEG, PNG, WebP or TIFF, a Photoshop document's ICC resource or a Y'CbCr TIFF's ICC tag, read
+/// from the headers alone. `None` when there is none, or it needs no conversion or can't be used
+/// ([`EmbeddedProfile::from_icc`]); DPX and Targa carry none (`image` reads neither).
+pub fn embedded_profile(bytes: &[u8]) -> Option<EmbeddedProfile> {
+    let icc = if psd::sniff(bytes) {
+        psd::icc_profile(bytes)?
+    } else if ycbcr_tiff::sniff(bytes) {
+        ycbcr_tiff::icc_profile(bytes)?
+    } else {
+        let mut decoder = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format().ok()?.into_decoder().ok()?;
+        decoder.icc_profile().ok().flatten()?
+    };
+    EmbeddedProfile::from_icc(&icc)
 }
 
 /// Decode a still image file (`name` picks Targa, which has no magic number; the content picks
@@ -250,6 +267,8 @@ pub struct StillSource {
     frame: Arc<VideoFrame>,
     /// The EXIF Orientation the decoder applied to this picture (see [`Raster::orientation`]).
     orientation: Orientation,
+    /// The colour profile embedded in the file (see [`MediaSource::embedded_profile`]).
+    profile: Option<Arc<EmbeddedProfile>>,
 }
 
 impl StillSource {
@@ -258,7 +277,9 @@ impl StillSource {
             return hdr::still(name, bytes);
         }
         let r = decode_raster(name, bytes)?;
-        Ok(Self::from_rgba(name, r.width, r.height, r.rgba, r.has_alpha, bytes.len() as u64).with_orientation(r.orientation))
+        let mut s = Self::from_rgba(name, r.width, r.height, r.rgba, r.has_alpha, bytes.len() as u64).with_orientation(r.orientation);
+        s.profile = embedded_profile(bytes).map(Arc::new);
+        Ok(s)
     }
 
     /// Record the orientation the decoder applied; `from_rgba` pictures are already
@@ -292,7 +313,7 @@ impl StillSource {
             start_timecode: None,
             file_size: Some(file_size),
         };
-        Self { info, frame: Arc::new(VideoFrame::rgba8(w, h, rgba)), orientation: Orientation::NoTransforms }
+        Self { info, frame: Arc::new(VideoFrame::rgba8(w, h, rgba)), orientation: Orientation::NoTransforms, profile: None }
     }
 }
 
@@ -302,6 +323,9 @@ impl MediaSource for StillSource {
     }
     fn still_orientation(&self) -> Orientation {
         self.orientation
+    }
+    fn embedded_profile(&self) -> Option<Arc<EmbeddedProfile>> {
+        self.profile.clone()
     }
     fn video_frame(&self, _req: FrameRequest) -> Result<Arc<VideoFrame>> {
         Ok(self.frame.clone())

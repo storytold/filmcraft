@@ -4068,6 +4068,7 @@ name = "filmcraft-media"
 version = "0.21.1"
 dependencies = [
  "craft-audio",
+ "craft-cms",
  "craft-dpx",
  "craft-exr",
  "craft-hdr",

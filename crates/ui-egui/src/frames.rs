@@ -356,6 +356,9 @@ impl filmcraft_media::MediaSource for TimedSource {
     fn video_frame_unturned(&self, req: filmcraft_media::FrameRequest) -> filmcraft_media::Result<(Arc<filmcraft_frame::VideoFrame>, u8)> {
         timed_source(|| self.0.video_frame_unturned(req))
     }
+    fn embedded_profile(&self) -> Option<Arc<filmcraft_media::profile::EmbeddedProfile>> {
+        self.0.embedded_profile()
+    }
     fn audio(&self, start: i64, frames: usize, sample_rate: u32) -> filmcraft_media::Result<filmcraft_frame::AudioBuffer> {
         self.0.audio(start, frames, sample_rate)
     }

@@ -101,7 +101,7 @@ pub fn still(name: &str, bytes: &[u8]) -> Result<StillSource> {
         start_timecode: None,
         file_size: Some(bytes.len() as u64),
     };
-    Ok(StillSource { info, frame: Arc::new(d.frame), orientation: Orientation::NoTransforms })
+    Ok(StillSource { info, frame: Arc::new(d.frame), orientation: Orientation::NoTransforms, profile: None })
 }
 
 /// What a file may ask the header reader for: our pixel cap and `craft-exr`'s other defaults, but no

@@ -13,6 +13,8 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use filmcraft_color::{ColorPipeline, ColorSpace, InputTransform, OutputTransform, Range};
 use filmcraft_frame::VideoFrame;
+use filmcraft_media::MediaSource;
+use filmcraft_media::profile::EmbeddedProfile;
 use filmcraft_project::{ItemId, Project};
 
 use crate::Image;
@@ -27,10 +29,23 @@ pub fn source_space(project: &Project, item: ItemId, frame: &VideoFrame) -> Colo
     override_of(project, item).unwrap_or_else(|| ColorSpace::from_info(&frame.color))
 }
 
-/// Whether the frame needs more than the default (transfer-only) decode.
-pub fn needs_management(pipe: &ColorPipeline, cs: ColorSpace, frame: &VideoFrame) -> bool {
+/// The colour profile embedded in `src`'s pictures that frames of `item` are converted with
+/// ([`MediaSource::embedded_profile`]): none when Interpret Footage sets a colour space, which then
+/// reads the stored numbers alone (#5831).
+pub fn embedded_profile(project: &Project, item: ItemId, src: &dyn MediaSource) -> Option<Arc<EmbeddedProfile>> {
+    if override_of(project, item).is_some() { None } else { src.embedded_profile() }
+}
+
+/// `profile` when it applies to `frame`: the decoders' RGBA8 stills carry the stored numbers.
+fn profile_for<'a>(frame: &VideoFrame, profile: Option<&'a EmbeddedProfile>) -> Option<&'a EmbeddedProfile> {
+    profile.filter(|_| matches!(frame.data, filmcraft_frame::PixelData::Rgba8(_)))
+}
+
+/// Whether the frame needs more than the default (transfer-only) decode. `profile`: see
+/// [`embedded_profile`].
+pub fn needs_management(pipe: &ColorPipeline, cs: ColorSpace, frame: &VideoFrame, profile: Option<&EmbeddedProfile>) -> bool {
     let default_decode = cs == ColorSpace::from_info(&frame.color) && matches!(cs, ColorSpace::Rec709 | ColorSpace::Srgb | ColorSpace::Linear709);
-    !(pipe.is_plain() && default_decode)
+    !(pipe.is_plain() && default_decode) || profile_for(frame, profile).is_some()
 }
 
 type Key = (ColorSpace, Range, ColorPipeline, Option<u32>);
@@ -66,10 +81,14 @@ pub fn gpu_input(project: &Project, item: ItemId, pipe: &ColorPipeline, cs: Colo
     t.gpu_params().map(|_| t)
 }
 
-/// Decode a frame of `item` (box-decimated by `n`) into the working space of `pipe`.
-pub fn decode(project: &Project, item: ItemId, frame: &VideoFrame, n: usize, pipe: &ColorPipeline) -> Image {
+/// Decode a frame of `item` (box-decimated by `n`) into the working space of `pipe`. `profile`: the
+/// colour profile embedded in its source ([`embedded_profile`]).
+pub fn decode(project: &Project, item: ItemId, frame: &VideoFrame, n: usize, pipe: &ColorPipeline, profile: Option<&EmbeddedProfile>) -> Image {
+    if let Some(p) = profile_for(frame, profile) {
+        return decode_profiled(frame, n, pipe, p);
+    }
     let cs = source_space(project, item, frame);
-    if !needs_management(pipe, cs, frame) {
+    if !needs_management(pipe, cs, frame, None) {
         let (w, h, px) = frame.to_linear_f32_decimated(n);
         return Image { w, h, px };
     }
@@ -86,6 +105,21 @@ pub fn decode(project: &Project, item: ItemId, frame: &VideoFrame, n: usize, pip
     if t.has_pixel_stage() {
         img.map_rgb(|c, _, _| t.apply(c));
     }
+    img
+}
+
+/// An RGBA8 frame whose stored numbers are in `p` (box-decimated by `n`) in the working space of
+/// `pipe`: the profile's curve per channel, then its primaries to the working gamut, colours outside
+/// it desaturated into it as display-referred wide-gamut video is.
+fn decode_profiled(frame: &VideoFrame, n: usize, pipe: &ColorPipeline, p: &EmbeddedProfile) -> Image {
+    use filmcraft_color::spaces::{Gamut, apply3, gamut_matrix, to_f32};
+    let (w, h, px) = frame.to_linear_f32_decimated_with(n, Some(&p.decode));
+    let mut img = Image { w, h, px };
+    let wg = pipe.working_gamut();
+    let to_working = to_f32(&gamut_matrix(Gamut::Bt709, wg));
+    let m: [[f32; 3]; 3] = std::array::from_fn(|i| std::array::from_fn(|j| (0..3).map(|k| to_working[i][k] * p.to_rec709[k][j]).sum()));
+    let l = wg.luma().map(|v| v as f32);
+    img.map_rgb(|c, _, _| filmcraft_color::transform::desaturate_into_gamut(apply3(&m, c), l));
     img
 }
 
@@ -154,7 +188,7 @@ mod tests {
         };
         let out = |hdr: Option<HdrMetadata>, nits: f32| {
             let (p, id) = item_with(hdr);
-            decode(&p, id, &frame([px(nits); 3], pq), 1, &ColorPipeline::REC709).px[0]
+            decode(&p, id, &frame([px(nits); 3], pq), 1, &ColorPipeline::REC709, None).px[0]
         };
         // no metadata: a 1000 cd/m² master is assumed, so 2000 and 4000 both clip to SDR white
         assert!((out(None, 2000.0) - 1.0).abs() < 0.01 && (out(None, 4000.0) - 1.0).abs() < 0.01);
@@ -175,11 +209,11 @@ mod tests {
     #[test]
     fn plain_media_keeps_the_fast_path() {
         let f = frame([200, 100, 50], ColorInfo::SRGB_FULL);
-        assert!(!needs_management(&ColorPipeline::REC709, ColorSpace::Srgb, &f));
+        assert!(!needs_management(&ColorPipeline::REC709, ColorSpace::Srgb, &f, None));
         let hdr = ColorPipeline { working: WorkingSpace::Rec2100Pq, ..ColorPipeline::REC709 };
-        assert!(needs_management(&hdr, ColorSpace::Srgb, &f));
+        assert!(needs_management(&hdr, ColorSpace::Srgb, &f, None));
         let pq = ColorInfo { transfer: Transfer::Pq, primaries: Primaries::Bt2020, ..ColorInfo::SRGB_FULL };
-        assert!(needs_management(&ColorPipeline::REC709, ColorSpace::from_info(&pq), &frame([1, 2, 3], pq)));
+        assert!(needs_management(&ColorPipeline::REC709, ColorSpace::from_info(&pq), &frame([1, 2, 3], pq), None));
     }
 
     #[test]
@@ -187,13 +221,13 @@ mod tests {
         let p = Project::new("t");
         let pq = ColorInfo { transfer: Transfer::Pq, primaries: Primaries::Bt2020, ..ColorInfo::SRGB_FULL };
         // ~1000 cd/m² white (PQ 0.75) → SDR peak after BT.2390; 203 cd/m² (PQ 0.58) → ≈ 0.8
-        let hi = decode(&p, ItemId(99), &frame([192, 192, 192], pq), 1, &ColorPipeline::REC709);
+        let hi = decode(&p, ItemId(99), &frame([192, 192, 192], pq), 1, &ColorPipeline::REC709, None);
         assert!((hi.px[0] - 1.0).abs() < 0.03, "{:?}", &hi.px[..4]);
-        let rw = decode(&p, ItemId(99), &frame([148, 148, 148], pq), 1, &ColorPipeline::REC709);
+        let rw = decode(&p, ItemId(99), &frame([148, 148, 148], pq), 1, &ColorPipeline::REC709, None);
         assert!((0.7..0.9).contains(&rw.px[0]), "{:?}", &rw.px[..4]);
         // the same frame in a PQ sequence keeps its HDR values (working units, 1.0 = 203 cd/m²)
         let hdr = ColorPipeline { working: WorkingSpace::Rec2100Pq, ..ColorPipeline::REC709 };
-        let w = decode(&p, ItemId(99), &frame([192, 192, 192], pq), 1, &hdr);
+        let w = decode(&p, ItemId(99), &frame([192, 192, 192], pq), 1, &hdr, None);
         assert!(w.px[0] > 4.0, "{:?}", &w.px[..4]);
         let mut d = w.clone();
         to_display(&mut d, &hdr);

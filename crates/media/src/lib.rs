@@ -16,6 +16,7 @@ pub mod digits;
 pub mod dpx;
 pub mod generators;
 pub mod pending;
+pub mod profile;
 pub mod raw;
 pub mod reader;
 pub mod sequence;
@@ -269,6 +270,13 @@ pub trait MediaSource: Send + Sync {
     /// that is not a turned still reports `NoTransforms`.
     fn still_orientation(&self) -> image::metadata::Orientation {
         image::metadata::Orientation::NoTransforms
+    }
+    /// The colour profile embedded in this source's pictures (a still's ICC profile; an image
+    /// sequence's, from its first frame) that the renderer converts its RGBA8 frames with unless
+    /// Interpret Footage sets a colour space (#5831). Decided once, when the source opens. Wrappers
+    /// that hand out the inner source's frames must pass it on.
+    fn embedded_profile(&self) -> Option<Arc<profile::EmbeddedProfile>> {
+        None
     }
     /// Like [`audio`](Self::audio) for audio stream `stream` (an index into
     /// [`MediaInfo::audio_streams`]). Sources with a single audio stream need not override this:
