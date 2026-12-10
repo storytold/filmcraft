@@ -885,25 +885,7 @@ fn with_groups(s: &Session, clips: &[ClipId]) -> Vec<ClipId> {
 /// The delta a trim of `clips` (a clip and its linked partners) can apply together: `delta`
 /// clamped by each one's media and neighbours.
 fn clamp_trim_linked(q: &filmcraft_project::Sequence, clips: &[ClipId], edge: Edge, mode: TrimMode, delta: Tick, ctx: &edit::EditCtx) -> Result<Tick> {
-    let mut d = delta;
-    let mut any = false;
-    for c in clips {
-        match edit::clamp_trim(q, *c, edge, mode, d, ctx) {
-            Err(edit::EditError::Locked) => continue,
-            Err(e) => return Err(e.into()),
-            Ok(x) => {
-                any = true;
-                if x.abs() < d.abs() {
-                    d = x;
-                }
-            }
-        }
-    }
-    if !any {
-        return Err(edit::EditError::Locked.into());
-    }
-    let d = edit::align_group_trim_to_video_frame(q, clips, edge, mode, delta, d);
-    Ok(d)
+    Ok(edit::clamp_trim_group(q, clips, edge, mode, delta, ctx)?)
 }
 
 /// The delta `timeline.trim` would apply for `delta`, without editing anything: the Timeline's

@@ -808,6 +808,82 @@ fn a_standalone_audio_trim_keeps_sample_accurate_handles() {
 }
 
 #[test]
+fn linked_group_trim_aligns_exact_audio_media_boundary_to_video_frame() {
+    let mut fx = Fx::new();
+    let v1 = fx.v(0);
+    let a1 = fx.a(0);
+    let sample = Tick(filmcraft_time::TICKS_PER_SECOND / 48_000);
+    let media_10_plus_100 = f(10) + Tick(100 * sample.0);
+    let media_11_plus_100 = f(11) + Tick(100 * sample.0);
+
+    let dur = |id: ItemId| match id.0 {
+        1 => Some(f(1000)),
+        2 => Some(media_10_plus_100),
+        3 => Some(media_11_plus_100),
+        _ => None,
+    };
+    let mut n = fx.next;
+    fn ctx_with<'a>(next: &'a mut u64, dur: &'a dyn Fn(ItemId) -> Option<Tick>) -> EditCtx<'a> {
+        EditCtx { next_id: next, media_duration: dur, media_start: &|_| Tick::ZERO, min_duration: f(1) }
+    }
+
+    // Linked A/V pair where audio has 100 samples left past Out while video has plenty
+    let v_clip = fx.put(v1, 200, 10, 0);
+    let a_clip = fx.put(a1, 200, 10, 0);
+    fx.seq.find_item_mut(a_clip).unwrap().1.item = ItemId(2);
+    let exact = Tick(100 * sample.0);
+
+    assert_eq!(
+        clamp_trim_group(&fx.seq, &[v_clip, a_clip], Edge::Out, TrimMode::Regular, exact, &ctx_with(&mut n, &dur)).unwrap(),
+        Tick::ZERO,
+        "exact sub-frame audio media boundary aligns to video frame grid"
+    );
+    assert_eq!(clamp_trim_group(&fx.seq, &[v_clip, a_clip], Edge::Out, TrimMode::Regular, exact + Tick(1), &ctx_with(&mut n, &dur)).unwrap(), Tick::ZERO);
+    assert_eq!(clamp_trim_group(&fx.seq, &[v_clip, a_clip], Edge::Out, TrimMode::Regular, Tick(50 * sample.0), &ctx_with(&mut n, &dur)).unwrap(), Tick::ZERO);
+    assert_eq!(ripple_trim_group(&mut fx.seq, &[v_clip, a_clip], Edge::Out, exact, &mut ctx_with(&mut n, &dur)).unwrap(), Tick::ZERO);
+    assert_eq!(
+        clamp_trim_group(&fx.seq, &[a_clip], Edge::Out, TrimMode::Regular, exact, &ctx_with(&mut n, &dur)).unwrap(),
+        exact,
+        "standalone audio still trims to exact media boundary"
+    );
+
+    // 1 frame + 100 samples remaining past Out: exact request stops at 1 whole frame, matching +1 tick
+    fx.seq.find_item_mut(a_clip).unwrap().1.item = ItemId(3);
+    let one_frame_plus_100 = f(1) + exact;
+    assert_eq!(clamp_trim_group(&fx.seq, &[v_clip, a_clip], Edge::Out, TrimMode::Regular, f(1), &ctx_with(&mut n, &dur)).unwrap(), f(1));
+    assert_eq!(clamp_trim_group(&fx.seq, &[v_clip, a_clip], Edge::Out, TrimMode::Regular, one_frame_plus_100, &ctx_with(&mut n, &dur)).unwrap(), f(1));
+    assert_eq!(
+        clamp_trim_group(&fx.seq, &[v_clip, a_clip], Edge::Out, TrimMode::Regular, one_frame_plus_100 + Tick(1), &ctx_with(&mut n, &dur)).unwrap(),
+        f(1)
+    );
+    assert_eq!(ripple_trim_group(&mut fx.seq, &[v_clip, a_clip], Edge::Out, one_frame_plus_100, &mut ctx_with(&mut n, &dur)).unwrap(), f(1));
+    assert_eq!(fx.seq.find_item(v_clip).unwrap().1.end(), f(211));
+
+    // Linked In edge (Regular and Ripple)
+    let v_in = fx.put(v1, 30, 10, 5);
+    let a_in = fx.put(a1, 30, 10, 0);
+    {
+        let it = fx.seq.find_item_mut(a_in).unwrap().1;
+        it.item = ItemId(2);
+        it.source_in = exact;
+    }
+    assert_eq!(clamp_trim_group(&fx.seq, &[v_in, a_in], Edge::In, TrimMode::Regular, -exact, &ctx_with(&mut n, &dur)).unwrap(), Tick::ZERO);
+    assert_eq!(clamp_trim_group(&fx.seq, &[v_in, a_in], Edge::In, TrimMode::Regular, -(exact + Tick(1)), &ctx_with(&mut n, &dur)).unwrap(), Tick::ZERO);
+
+    let v_rip = fx.put(v1, 0, 10, 5);
+    let a_rip = fx.put(a1, 220, 10, 0);
+    {
+        let it = fx.seq.find_item_mut(a_rip).unwrap().1;
+        it.item = ItemId(3);
+        it.source_in = one_frame_plus_100;
+    }
+    assert_eq!(ripple_trim_group(&mut fx.seq, &[v_rip, a_rip], Edge::In, -one_frame_plus_100, &mut ctx_with(&mut n, &dur)).unwrap(), -f(1));
+    assert_eq!(fx.seq.find_item(v_rip).unwrap().1.duration, f(11));
+
+    fx.seq.check().unwrap();
+}
+
+#[test]
 fn ripple_trim_group_takes_a_split_edit_along() {
     // V1: a [0,10) then b [10,20). b's linked sound leads it by 4 on sync-locked A1: [6,20).
     let mut fx = Fx::new();

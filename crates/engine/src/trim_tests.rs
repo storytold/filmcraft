@@ -521,6 +521,24 @@ fn standalone_audio_timeline_trim_preserves_sample_handles() {
     let linked = s.execute("timeline.trim", json!({"clip": v_clip.0, "edge": "out", "mode": "regular", "deltaFrames": 5})).unwrap();
     assert_eq!(linked["delta"], json!(0));
 
+    let exact = Tick(100 * sample);
+    assert_eq!(
+        commands::trim_delta(&s, v_clip, filmcraft_edit::Edge::Out, filmcraft_edit::TrimMode::Regular, exact).unwrap(),
+        Tick::ZERO,
+        "exact sub-frame audio media boundary aligns to video frame grid"
+    );
+    assert_eq!(commands::trim_delta(&s, v_clip, filmcraft_edit::Edge::Out, filmcraft_edit::TrimMode::Regular, exact + Tick(1)).unwrap(), Tick::ZERO);
+    let exact_regular = s.execute("timeline.trim", json!({"clip": v_clip.0, "edge": "out", "mode": "regular", "delta": exact.0})).unwrap();
+    assert_eq!(exact_regular["delta"], json!(0));
+    assert_eq!(commands::trim_delta(&s, v_clip, filmcraft_edit::Edge::Out, filmcraft_edit::TrimMode::Ripple, exact).unwrap(), Tick::ZERO);
+    let exact_ripple = s.execute("timeline.trim", json!({"clip": v_clip.0, "edge": "out", "mode": "ripple", "delta": exact.0})).unwrap();
+    assert_eq!(exact_ripple["delta"], json!(0));
+    assert_eq!(
+        commands::trim_delta_linked(&s, a_clip, filmcraft_edit::Edge::Out, filmcraft_edit::TrimMode::Regular, exact, false).unwrap(),
+        exact,
+        "unlinked audio keeps exact-tick media boundary"
+    );
+
     let unlinked = s.execute("timeline.trim", json!({"clip": a_clip.0, "edge": "out", "mode": "regular", "delta": sample, "linked": false})).unwrap();
     assert_eq!(unlinked["delta"], json!(sample), "unlinked audio trim keeps sample-accurate handle");
 }

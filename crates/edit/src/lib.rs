@@ -767,8 +767,8 @@ fn neighbours(track: &Track, id: ClipId) -> (Tick, Tick) {
     (prev_end, next_start)
 }
 
-/// Compute the clamped delta a trim may apply (for UI feedback while dragging).
-pub fn clamp_trim(seq: &Sequence, clip: ClipId, edge: Edge, mode: TrimMode, delta: Tick, ctx: &EditCtx) -> Result<Tick> {
+/// Compute the `(lo, hi)` delta bounds a trim may apply for a single clip.
+fn trim_bounds(seq: &Sequence, clip: ClipId, edge: Edge, mode: TrimMode, ctx: &EditCtx) -> Result<(Tick, Tick)> {
     let tid = unlocked_track(seq, clip)?;
     let (_, it) = seq.find_item(clip).ok_or(EditError::NoItem(clip))?;
     let tr = seq.track(tid).ok_or(EditError::NoTrack(tid))?;
@@ -776,7 +776,6 @@ pub fn clamp_trim(seq: &Sequence, clip: ClipId, edge: Edge, mode: TrimMode, delt
     let (prev_end, next_start) = neighbours(tr, clip);
     let media = media_len(ctx, it);
     let speed = it.speed.abs().max(1e-9);
-    let mut d = delta;
     match edge {
         Edge::In => {
             // extending left (d<0) needs media before source_in; shortening needs min duration
@@ -826,7 +825,7 @@ pub fn clamp_trim(seq: &Sequence, clip: ClipId, edge: Edge, mode: TrimMode, delt
                 (true, _) => Tick::MIN,
                 (false, _) => lo,
             };
-            d = d.clamp(lo, hi);
+            Ok((lo, hi.max(lo)))
         }
         Edge::Out => {
             let lo = -(it.duration - ctx.min_duration);
@@ -871,31 +870,24 @@ pub fn clamp_trim(seq: &Sequence, clip: ClipId, edge: Edge, mode: TrimMode, delt
                 };
                 hi = hi.min(limit);
             }
-            d = d.clamp(lo, hi.max(lo));
+            Ok((lo, hi.max(lo)))
         }
     }
-    Ok(d)
 }
 
-/// When a multi-clip trim includes an unlocked video clip and a non-video partner clamped the
-/// delta mid-frame, pull the clamped delta back onto the video clip's frame grid.
-pub fn align_group_trim_to_video_frame(seq: &Sequence, clips: &[ClipId], edge: Edge, mode: TrimMode, requested: Tick, clamped: Tick) -> Tick {
-    if clamped == requested || clamped == Tick::ZERO || clamped.0.signum() != requested.0.signum() {
-        return clamped;
-    }
-    let Some(video) = clips
-        .iter()
-        .find_map(|c| seq.find_item(*c).filter(|(tid, _)| seq.track(*tid).is_some_and(|tr| !tr.locked && tr.kind == TrackKind::Video)).map(|(_, it)| it))
-    else {
-        return clamped;
-    };
+/// Compute the clamped delta a trim may apply (for UI feedback while dragging).
+pub fn clamp_trim(seq: &Sequence, clip: ClipId, edge: Edge, mode: TrimMode, delta: Tick, ctx: &EditCtx) -> Result<Tick> {
+    let (lo, hi) = trim_bounds(seq, clip, edge, mode, ctx)?;
+    Ok(delta.clamp(lo, hi))
+}
+
+fn align_delta_to_video_frame(video: &TrackItem, rate: FrameRate, edge: Edge, mode: TrimMode, delta: Tick) -> Tick {
     let invert = edge == Edge::In && mode == TrimMode::Ripple;
     let (base, m) = match (edge, mode) {
-        (Edge::In, TrimMode::Ripple) => (video.end(), -clamped),
-        (Edge::In, TrimMode::Regular) => (video.start, clamped),
-        (Edge::Out, _) => (video.end(), clamped),
+        (Edge::In, TrimMode::Ripple) => (video.end(), -delta),
+        (Edge::In, TrimMode::Regular) => (video.start, delta),
+        (Edge::Out, _) => (video.end(), delta),
     };
-    let rate = seq.settings.frame_rate;
     let target = Tick(base.0.saturating_add(m.0));
     let aligned = if m > Tick::ZERO {
         Tick(rate.snap(target).0.saturating_sub(base.0)).max(Tick::ZERO)
@@ -907,6 +899,62 @@ pub fn align_group_trim_to_video_frame(seq: &Sequence, clips: &[ClipId], edge: E
         -Tick(base.0.saturating_sub(snapped.0)).max(Tick::ZERO)
     };
     if invert { -aligned } else { aligned }
+}
+
+/// Compute the clamped delta a multi-clip trim may apply across `clips`. When the group includes an
+/// unlocked video clip and a non-video partner, any finite group boundary in `delta`'s direction is
+/// aligned onto the video clip's frame grid even when `delta` lands exactly on that boundary.
+pub fn clamp_trim_group(seq: &Sequence, clips: &[ClipId], edge: Edge, mode: TrimMode, delta: Tick, ctx: &EditCtx) -> Result<Tick> {
+    let mut d = delta;
+    let mut any = false;
+    let mut video: Option<&TrackItem> = None;
+    let mut has_non_video = false;
+    let mut group_lo = Tick::MIN;
+    let mut group_hi = Tick::MAX;
+    for c in clips {
+        match trim_bounds(seq, *c, edge, mode, ctx) {
+            Err(EditError::Locked) => continue,
+            Err(e) => return Err(e),
+            Ok((lo, hi)) => {
+                any = true;
+                if let Some((tid, it)) = seq.find_item(*c)
+                    && let Some(tr) = seq.track(tid)
+                {
+                    if tr.kind == TrackKind::Video {
+                        if video.is_none() {
+                            video = Some(it);
+                        }
+                    } else {
+                        has_non_video = true;
+                    }
+                }
+                group_lo = group_lo.max(lo);
+                group_hi = group_hi.min(hi);
+                let x = d.clamp(lo, hi);
+                if x.0.unsigned_abs() < d.0.unsigned_abs() {
+                    d = x;
+                }
+            }
+        }
+    }
+    if !any {
+        return Err(EditError::Locked);
+    }
+    if d == Tick::ZERO || d.0.signum() != delta.0.signum() || !has_non_video {
+        return Ok(d);
+    }
+    let Some(video) = video else {
+        return Ok(d);
+    };
+    let rate = seq.settings.frame_rate;
+    if delta > Tick::ZERO && group_hi > Tick::ZERO && group_hi < Tick::MAX {
+        let aligned = align_delta_to_video_frame(video, rate, edge, mode, group_hi);
+        d = d.min(aligned);
+    } else if delta < Tick::ZERO && group_lo < Tick::ZERO && group_lo > -Tick::MAX {
+        let aligned = align_delta_to_video_frame(video, rate, edge, mode, group_lo);
+        d = d.max(aligned);
+    }
+    Ok(d)
 }
 
 /// What moving one edge by `d` (already clamped) does to the item itself: its length, the media
@@ -1001,14 +1049,7 @@ pub fn ripple_trim_group(seq: &mut Sequence, clips: &[ClipId], edge: Edge, delta
     for c in clips {
         unlocked_track(seq, *c)?;
     }
-    let mut d = delta;
-    for c in clips {
-        let x = clamp_trim(seq, *c, edge, TrimMode::Ripple, d, ctx)?;
-        if x.abs() < d.abs() {
-            d = x;
-        }
-    }
-    d = align_group_trim_to_video_frame(seq, clips, edge, TrimMode::Ripple, delta, d);
+    let d = clamp_trim_group(seq, clips, edge, TrimMode::Ripple, delta, ctx)?;
     if d == Tick::ZERO {
         return Ok(d);
     }
