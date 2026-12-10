@@ -1616,7 +1616,7 @@ fn a_card_menu_stacks_only_the_selected_cards_of_its_bin() {
 fn a_reopened_project_shows_its_freeform_cards_after_a_saved_arrangement() {
     let mut d = project_driver();
     let open = |d: &mut Driver| {
-        d.exec("file.openDemoProject", json!({}));
+        d.exec("file.openDemoProject", json!({"force": true}));
         d.exec("file.newBin", json!({"name": "Stems", "parent": 1}));
         d.exec("file.newBin", json!({"name": "Empty"}));
         d.exec("project.moveToBin", json!({"items": [5, 6, 7, 8, 9, 10], "bin": null}));

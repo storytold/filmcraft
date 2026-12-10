@@ -1770,11 +1770,13 @@ fn marker_list_mut(s: &mut Session) -> Result<(ItemId, Tick)> {
 
 /// Builds the command registry shared by the UI, CLI and control interfaces.
 fn build() -> Vec<CommandSpec> {
-    const FILE_IMPORT_ARGS: &str = r#"{"paths":[str],"bin":binId?,"imageSequence":bool?,"fps":f64? (image sequence only),"replace":bool?}"#;
+    const FILE_IMPORT_ARGS: &str =
+        r#"{"paths":[str],"bin":binId?,"imageSequence":bool?,"fps":f64? (image sequence only),"replace":bool?,"force":bool? (with replace)}"#;
     let mut v = vec![
         // ================= File =================
-        cmd!("file.newProject", "Project…", ["File", "New"], Some("Cmd+Alt+N"), r#"{"name":str}"#, always, |s, p| {
+        cmd!("file.newProject", "Project…", ["File", "New"], Some("Cmd+Alt+N"), r#"{"name":str,"force":bool?}"#, always, |s, p| {
             let name = str_p(p, "name").unwrap_or("Untitled").to_string();
+            let snapshot = snapshot_if_dirty(s, bool_p(p, "force").unwrap_or(false))?;
             crate::masks::discard_jobs(s);
             s.project = std::sync::Arc::new(filmcraft_project::Project::new(&name));
             s.project_instance = std::sync::Arc::new(());
@@ -1789,9 +1791,10 @@ fn build() -> Vec<CommandSpec> {
             s.saved_revision = s.revision;
             s.events.push(crate::Event::ProjectChanged { revision: s.revision });
             // the project as `project_inspect` names it (#1545: an agent needs no extra round trip)
-            Ok(json!({"name": name, "revision": s.revision}))
+            Ok(json!({"name": name, "revision": s.revision, "snapshot": snapshot}))
         }),
-        cmd!("file.openDemoProject", "Demo Project", ["File", "New"], None, "{}", always, |s, _| {
+        cmd!("file.openDemoProject", "Demo Project", ["File", "New"], None, r#"{"force":bool?}"#, always, |s, p| {
+            let snapshot = snapshot_if_dirty(s, bool_p(p, "force").unwrap_or(false))?;
             let (p, seq) = crate::demo::demo_project(&s.media);
             s.project = std::sync::Arc::new(p);
             s.project_instance = std::sync::Arc::new(());
@@ -1810,7 +1813,7 @@ fn build() -> Vec<CommandSpec> {
             s.saved_revision = s.revision;
             s.events.push(crate::Event::ProjectChanged { revision: s.revision });
             s.events.push(crate::Event::OpenSequence(seq));
-            Ok(json!({"sequence": seq.0}))
+            Ok(json!({"sequence": seq.0, "snapshot": snapshot}))
         }),
         cmd!(
             "file.newSequence",
@@ -1998,12 +2001,19 @@ fn build() -> Vec<CommandSpec> {
                 return Err(bad("file.import", "fps must be a positive frame rate"));
             }
             let image_sequence_rate = fps_p(p, "file.import")?;
+            // `force` only matters with `replace`; the replaced project's snapshot is in the answer
+            let mut snapshot = Value::Null;
             if bool_p(p, "replace").unwrap_or(false) {
                 let name = s.project.name.clone();
-                s.execute("file.newProject", json!({ "name": name }))?;
+                let replaced = s.execute("file.newProject", json!({ "name": name, "force": bool_p(p, "force").unwrap_or(false) }))?;
+                snapshot = replaced["snapshot"].clone();
             }
             let label = import_label(&paths);
-            s.one_undo_step(&label, |s| import_paths(s, p, paths, bin, image_sequence_rate))
+            let mut out = s.one_undo_step(&label, |s| import_paths(s, p, paths, bin, image_sequence_rate))?;
+            if !snapshot.is_null() {
+                out["snapshot"] = snapshot;
+            }
+            Ok(out)
         }),
         cmd!(
             "file.exportInterchange",
@@ -2070,16 +2080,17 @@ fn build() -> Vec<CommandSpec> {
         cmd!("file.revert", "Revert", ["File"], None, "{}", has_saved_path, |s, _| {
             let path = s.path.clone().ok_or_else(|| bad("file.revert", "project was never saved"))?;
             let keep = s.state.active_sequence;
-            let r = open_project(s, &path)?;
+            // Revert discards the edits on purpose
+            let r = open_project(s, &path, true)?;
             if let Some(k) = keep.filter(|k| s.project.sequence(*k).is_some()) {
                 s.state.active_sequence = Some(k);
                 s.state.open_sequences = vec![k];
             }
             Ok(r)
         }),
-        cmd!("file.open", "Open Project…", ["File"], Some("Cmd+O"), r#"{"path":str}"#, always, |s, p| {
+        cmd!("file.open", "Open Project…", ["File"], Some("Cmd+O"), r#"{"path":str,"force":bool?}"#, always, |s, p| {
             let path = str_p(p, "path").ok_or_else(|| bad("file.open", "need `path`"))?.to_string();
-            open_project(s, &path)
+            open_project(s, &path, bool_p(p, "force").unwrap_or(false))
         }),
         cmd!("file.recover", "Recover Unsaved Changes…", ["File"], None, r#"{"id":str?}"#, has_recovery, |s, p| recover(s, str_p(p, "id"))),
         cmd!("file.discardRecovery", "Discard Unsaved Changes", [], None, r#"{"id":str?,"all":bool?}"#, has_recovery, |s, p| {
@@ -2135,9 +2146,21 @@ fn build() -> Vec<CommandSpec> {
                 "recoverable": per.candidates.len(),
             }))
         }),
-        query!("file.listAutoSaves", "Browse Auto-Saves", "{}", |s, _| {
-            let dir = auto_save_dir(s);
-            let files = filmcraft_format::autosave::list_auto_saves(&dir, &auto_save_name(s));
+        query!("file.listAutoSaves", "Browse Auto-Saves", r#"{"name":str?,"dir":str?}"#, |s, p| {
+            // `name` and `dir`: another project's versions (e.g. the one a New/Open just replaced, from its `snapshot` path)
+            let dir = match str_p(p, "dir") {
+                None => auto_save_dir(s),
+                // only an auto-save location: the current project's, or where a replaced project's snapshot went
+                Some(d) => {
+                    let d = std::path::PathBuf::from(d);
+                    if d != auto_save_dir(s) && !s.snapshot_dirs.contains(&d) {
+                        return Err(bad("file.listAutoSaves", "`dir` must be an auto-save folder: the project's own, or the one a `snapshot` went to"));
+                    }
+                    d
+                }
+            };
+            let name = str_p(p, "name").map_or_else(|| auto_save_name(s), str::to_string);
+            let files = filmcraft_format::autosave::list_auto_saves(&dir, &name);
             Ok(json!({"dir": dir, "files": files.iter().rev().map(|p| p.to_string_lossy().into_owned()).collect::<Vec<_>>()}))
         }),
         query!("prefs.get", "Get Preferences", r#"{"key":str?}"#, |s, p| match str_p(p, "key") {
@@ -5591,11 +5614,16 @@ pub(crate) fn install_project(s: &mut Session, mut proj: filmcraft_project::Proj
     crate::project_tools::warn_untrusted_scratch(s);
 }
 
-fn open_project(s: &mut Session, path: &str) -> Result<Value> {
+fn open_project(s: &mut Session, path: &str, discard: bool) -> Result<Value> {
     let loaded = crate::project_import::read(&*s.services, path)?;
     let (from, migrated) = (loaded.schema_version, loaded.migrated());
+    // after the target is read, so rotating the versions cannot remove what is being opened (#3621)
+    let snapshot = snapshot_if_dirty(s, discard)?;
+    // the snapshot's rotation may have removed the very version being opened: then nothing backs it
+    // and it stays unsaved
+    let backed = snapshot.is_none() || s.services.file_size(path).is_ok();
     crate::masks::discard_jobs(s);
-    install_project(s, loaded.project, Some(path.to_string()), true);
+    install_project(s, loaded.project, Some(path.to_string()), backed);
     if let Some(view) = loaded.view {
         s.restore_project_view(view);
     }
@@ -5609,7 +5637,7 @@ fn open_project(s: &mut Session, path: &str) -> Result<Value> {
         s.toast(format!("Upgraded project from schema v{from} to v{}; the original is kept as a backup when you save", filmcraft_format::SCHEMA_VERSION));
     }
     let missing = crate::relink::on_open(s);
-    Ok(json!({"path": path, "schemaVersion": from, "migrated": migrated, "missingMedia": missing}))
+    Ok(json!({"path": path, "schemaVersion": from, "migrated": migrated, "missingMedia": missing, "snapshot": snapshot}))
 }
 
 /// Load a recovery candidate (newest when `id` is None) as the current, unsaved project.
@@ -5646,6 +5674,76 @@ fn recover(s: &mut Session, id: Option<&str>) -> Result<Value> {
     per.candidates.remove(idx);
     s.toast(format!("Recovered unsaved changes to {} from {saved_at}", c.meta.project_name));
     Ok(json!({"id": c.id, "name": c.meta.project_name, "path": c.meta.project_path, "savedAt": saved_at, "revision": c.meta.revision}))
+}
+
+/// Before a dirty project is replaced, write it to the auto-save versions synchronously (also when it was
+/// never saved) so it can be brought back through `file.listAutoSaves`. Returns the snapshot's path, or
+/// `None` when the project has no unsaved changes. When the unsaved changes cannot be kept, the
+/// replacement is refused unless `force` (here `discard`) says to drop them; with it a snapshot is still taken
+/// when it can be, and a failure to take it is ignored (#3621).
+fn snapshot_if_dirty(s: &mut Session, discard: bool) -> Result<Option<String>> {
+    // The browser has no auto-save folder; replacing a project there works as before (documented in project-files.md).
+    if cfg!(target_arch = "wasm32") || !s.is_dirty() {
+        return Ok(None);
+    }
+    match snapshot_dirty(s) {
+        Ok(Some(path)) => {
+            // remembered, so `file.listAutoSaves` may list the replaced project's versions from there
+            if let Some(dir) = std::path::Path::new(&path).parent().map(std::path::Path::to_path_buf) {
+                // a folder used again is the newest one again, so the limit drops the folders left longest
+                s.snapshot_dirs.retain(|d| *d != dir);
+                s.snapshot_dirs.push(dir);
+                let extra = s.snapshot_dirs.len().saturating_sub(16);
+                s.snapshot_dirs.drain(..extra);
+            }
+            // not after the user chose to discard the changes (Don't Save): the copy is only a precaution then
+            if !discard {
+                s.toast(format!("Kept the unsaved changes to \u{201c}{}\u{201d} as an auto-save version: {path}", s.project.name));
+            }
+            Ok(Some(path))
+        }
+        Ok(None) if discard => Ok(None),
+        Ok(None) => Err(EngineError::UnsavedChanges(
+            "the project has unsaved changes and nowhere to keep a copy of them: save it first, or pass {\"force\": true} to discard them".into(),
+        )),
+        Err(_) if discard => Ok(None),
+        Err(e) => Err(EngineError::UnsavedChanges(format!("{e}; save the project first, or pass {{\"force\": true}} to discard its unsaved changes"))),
+    }
+}
+
+fn snapshot_dirty(s: &Session) -> Result<Option<String>> {
+    // Without a project path or a data directory there is nowhere that is not the working directory.
+    if s.path.is_none() && s.persistence.is_none() {
+        return Ok(None);
+    }
+    // an auto-save the worker has under way finishes first, so it cannot land after (and over) this one
+    if let Some(per) = &s.persistence {
+        let _ = per.flush();
+    }
+    let dir = auto_save_dir(s);
+    let name = auto_save_name(s);
+    let now = crate::autosave::unix_now();
+    let offset = s.persistence.as_ref().map_or(0, |p| (p.local_offset)(now));
+    // Media paths are stored for the auto-save folder the way the auto-save worker stores them, so the
+    // snapshot opens with its media wherever the project file is (#3621).
+    let dst = dir.join(filmcraft_format::autosave::auto_save_name(&name, now, offset));
+    let bytes = filmcraft_format::encode(&crate::doc_path::project_for_document(&s.project, dst.to_str(), |p| s.media.follow(p)), false);
+    let max = usize::try_from(s.prefs.auto_save.max_versions).unwrap_or(usize::MAX).max(1);
+    // The auto-save worker can write and rotate this folder while the snapshot is taken (`flush` is no write
+    // barrier), and with a short version limit its rotation could remove the snapshot just written. So the
+    // snapshot is checked after rotating and taken again when it is gone, a few times, before giving up.
+    for _ in 0..4 {
+        // never replaces a version there (a name in use gets the next collision number, which sorts after it);
+        // it rotates nothing itself, since pruning must not fail the snapshot
+        let path = filmcraft_format::autosave::write_auto_save(&dir, &name, now, offset, &bytes, usize::MAX)
+            .map_err(|e| EngineError::Other(format!("could not snapshot the unsaved project before replacing it: {e}")))?;
+        // Pruning old versions is best effort: a lost race with the worker's rotation must not stop the replacement
+        let _ = filmcraft_format::autosave::rotate(&dir, &name, max);
+        if path.exists() {
+            return Ok(Some(path.to_string_lossy().into_owned()));
+        }
+    }
+    Err(EngineError::Other("could not snapshot the unsaved project: its copy kept being removed by the auto-save rotation".into()))
 }
 
 /// Where auto-saves of the current project go.
