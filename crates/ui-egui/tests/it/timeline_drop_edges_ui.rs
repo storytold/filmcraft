@@ -47,9 +47,10 @@ impl Driver {
         panic!("the movie never appeared in the Project panel");
     }
 
-    fn clips_of(&mut self, item: u64) -> Vec<i64> {
+    /// (clip id, start) of every clip of `item` in the active sequence.
+    fn clips_of(&mut self, item: u64) -> Vec<(u64, i64)> {
         let q = self.app().session.active_sequence().unwrap();
-        q.all_tracks().flat_map(|t| &t.items).filter(|c| c.item.0 == item).map(|c| c.start.0).collect()
+        q.all_tracks().flat_map(|t| &t.items).filter(|c| c.item.0 == item).map(|c| (c.id.0, c.start.0)).collect()
     }
 }
 
@@ -57,15 +58,15 @@ impl Driver {
 fn a_drop_over_the_track_headers_goes_to_the_start() {
     let mut d = Driver::new();
     let movie = d.movie();
-    let before = d.clips_of(movie).len();
+    let before = d.clips_of(movie);
     let tracks = d.expect_rect("timeline.tracks");
     // over the V1 header, left of the track content
     let to = json!({"x": tracks[0] - 12.0, "y": tracks[1] + 12.0});
     d.ok("ui.drag", json!({"from": {"id": format!("project.item.{movie}")}, "to": to, "steps": 16}));
     d.frames(4);
-    let starts = d.clips_of(movie);
-    assert!(starts.len() > before, "the drop over the headers placed the movie: {starts:?}");
-    assert!(starts.contains(&0), "at the start of the visible time: {starts:?}");
+    let added: Vec<i64> = d.clips_of(movie).into_iter().filter(|c| !before.contains(c)).map(|(_, start)| start).collect();
+    assert!(!added.is_empty(), "the drop over the headers placed the movie");
+    assert!(added.iter().all(|start| *start == 0), "the new clips start at the start of the visible time: {added:?}");
 }
 
 #[test]

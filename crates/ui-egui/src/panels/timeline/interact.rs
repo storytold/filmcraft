@@ -1042,7 +1042,9 @@ fn drop_targets(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq: &Sequence, layou
         && let Some(raw_p) = drop_pointer(&ctx)
         && let p = over_tracks(app, layout, raw_p)
         && layout.content.contains(p)
-        && app.timeline_drop_target(ui.ctx(), p)
+        // who owns the drop is decided where the pointer really is (a floating panel may cover
+        // the headers); the point moved onto the tracks is only where it lands
+        && app.timeline_drop_target(ui.ctx(), raw_p)
     {
         drop_edge_scroll(app, &ctx, layout, raw_p);
         let source = crate::panels::dragged_source(ui);
@@ -1069,37 +1071,6 @@ fn drop_targets(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq: &Sequence, layou
         let range = source.map_or(filmcraft_time::TimeRange::new(Tick::ZERO, dur), |s| s.range);
         let lanes = app.session.placement_lanes(item, range, source.is_none_or(|s| s.video), source.is_none_or(|s| s.audio));
         let bands = drop_preview_bands(seq, layout, lanes, row.as_ref(), new_track);
-        for (k, (band, id, _track)) in bands.iter().enumerate() {
-            let r = Rect::from_min_max(pos2(layout.x_of(t), band.min.y + 1.0), pos2(layout.x_of(t + dur), band.max.y - 1.0));
-            ui.painter().rect_filled(r, 3.0, Color32::from_white_alpha(40));
-            ui.painter().rect_stroke(r, 3.0, Stroke::new(1.5, Color32::WHITE), StrokeKind::Inside);
-            app.auto.add(id, r, "tracks");
-            if k == 0 {
-                // always say what the drop does and how to get the other one: Insert pushes later
-                // clips along (to put a clip in front of others), Overwrite replaces what it covers
-                let covers = bands
-                    .iter()
-                    .filter_map(|(_, _, track)| *track)
-                    .any(|id| seq.all_tracks().find(|tr| tr.id == id).is_some_and(|tr| tr.items.iter().any(|c| c.start < t + dur && t < c.start + c.duration)));
-                let mac = cfg!(target_os = "macos");
-                let label = match (mods.command, covers) {
-                    (true, _) => tl!("Insert: later clips move along"),
-                    (false, true) if mac => tl!("Overwrite. Hold ⌘ to insert in front instead"),
-                    (false, true) => tl!("Overwrite. Hold Ctrl to insert in front instead"),
-                    (false, false) if mac => tl!("Hold ⌘ to insert (later clips move along)"),
-                    (false, false) => tl!("Hold Ctrl to insert (later clips move along)"),
-                };
-                let galley = ui.painter().layout_no_wrap(label.to_string(), Tokens::ui(12.0), Color32::WHITE);
-                let min_x = layout.content.min.x + 5.0;
-                let max_x = (layout.content.max.x - galley.size().x - 5.0).max(min_x);
-                let at = pos2((r.left() + 4.0).clamp(min_x, max_x), r.top() - 4.0 - galley.size().y);
-                let back = Rect::from_min_size(at, galley.size()).expand2(vec2(5.0, 2.0));
-                let fill = if mods.command { Color32::from_rgb(40, 110, 200) } else { Color32::from_black_alpha(200) };
-                ui.painter().rect_filled(back, 3.0, fill);
-                ui.painter().galley(at, galley, Color32::WHITE);
-                app.auto.add("timeline.dropHint", back, label);
-            }
-        }
         let target = match (&row, new_track) {
             (Some(row), _) => Some(match row.kind {
                 TrackKind::Video => (json!(row.track.0), json!(seq.audio_tracks.get(row.index).or(seq.audio_tracks.first()).map(|t| t.id.0))),
@@ -1110,14 +1081,59 @@ fn drop_targets(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq: &Sequence, layou
             (None, Some((TrackKind::Audio, _))) => Some((seq.video_tracks.get(seq.audio_tracks.len()).map_or(json!("new"), |t| json!(t.id.0)), json!("new"))),
             (None, None) => None,
         };
+        // dragging one of several selected project items places them all, back to back, as one edit
+        let items = match source {
+            None => crate::panels::dragged_selection(app, item),
+            Some(_) => vec![item],
+        };
+        let run_end = items.iter().skip(1).fold(t + dur, |end, i| {
+            let d = app.session.project.item(*i).map(|it| it.duration()).filter(|d| d.0 > 0).unwrap_or(still);
+            end + d
+        });
+        for (k, (band, id, _track)) in bands.iter().enumerate() {
+            let r = Rect::from_min_max(pos2(layout.x_of(t), band.min.y + 1.0), pos2(layout.x_of(t + dur), band.max.y - 1.0));
+            ui.painter().rect_filled(r, 3.0, Color32::from_white_alpha(40));
+            ui.painter().rect_stroke(r, 3.0, Stroke::new(1.5, Color32::WHITE), StrokeKind::Inside);
+            app.auto.add(id, r, "tracks");
+            if k == 0 {
+                // always say what the drop does and how to get the other one: Insert pushes later
+                // clips along (to put a clip in front of others), Overwrite replaces what it covers
+                // on every track the drop writes to (the preview's lanes and the A/V pair it targets),
+                // over the whole run of items it places
+                let mut dest: Vec<u64> = bands.iter().filter_map(|(_, _, track)| track.map(|id| id.0)).collect();
+                if let Some((vt, at)) = &target {
+                    dest.extend(vt.as_u64().into_iter().chain(at.as_u64()));
+                }
+                let covers =
+                    seq.all_tracks().filter(|tr| dest.contains(&tr.id.0)).any(|tr| tr.items.iter().any(|c| c.start < run_end && t < c.start + c.duration));
+                let mac = cfg!(target_os = "macos");
+                let label = match (mods.command, covers) {
+                    (true, _) => tl!("Insert: later clips move along"),
+                    (false, true) if mac => tl!("Overwrite. Hold ⌘ to insert in front instead"),
+                    (false, true) => tl!("Overwrite. Hold Ctrl to insert in front instead"),
+                    (false, false) if mac => tl!("Hold ⌘ to insert (later clips move along)"),
+                    (false, false) => tl!("Hold Ctrl to insert (later clips move along)"),
+                };
+                let (fill, ink) = if mods.command { (app.tokens.row_selected, app.tokens.text) } else { (app.tokens.panel_bg, app.tokens.text) };
+                let galley = ui.painter().layout_no_wrap(label.to_string(), Tokens::ui(12.0), ink);
+                let min_x = layout.content.min.x + 5.0;
+                let max_x = (layout.content.max.x - galley.size().x - 5.0).max(min_x);
+                let at = pos2((r.left() + 4.0).clamp(min_x, max_x), r.top() - 4.0 - galley.size().y);
+                let back = Rect::from_min_size(at, galley.size()).expand2(vec2(5.0, 2.0));
+                ui.painter().rect_filled(back, 3.0, fill);
+                ui.painter().rect_stroke(back, 3.0, Stroke::new(1.0, app.tokens.separator), StrokeKind::Inside);
+                ui.painter().galley(at, galley, ink);
+                app.auto.add("timeline.dropHint", back, label);
+                // screen readers get the hint as a label that is announced when it changes,
+                // without taking focus from the drag
+                let hint = ui.interact(back, ui.scope_id().with("timeline.dropHint"), egui::Sense::hover());
+                hint.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, label));
+                ui.ctx().accesskit_node_builder(hint.id, |node| node.set_live(egui::accesskit::Live::Polite));
+            }
+        }
         if drop_released(&ctx)
             && let Some((vt, at)) = target
         {
-            // dragging one of several selected project items places them all, back to back, as one edit
-            let items = match source {
-                None => crate::panels::dragged_selection(app, item),
-                Some(_) => vec![item],
-            };
             let mut params = json!({"track": vt, "audioTrack": at, "time": t.0, "insert": mods.command});
             match items.as_slice() {
                 [one] => params["item"] = json!(one.0),
@@ -1140,7 +1156,9 @@ fn drop_targets(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq: &Sequence, layou
         && let Some(raw_p) = drop_pointer(&ctx)
         && let p = over_tracks(app, layout, raw_p)
         && layout.content.contains(p)
-        && app.timeline_drop_target(ui.ctx(), p)
+        // who owns the drop is decided where the pointer really is (a floating panel may cover
+        // the headers); the point moved onto the tracks is only where it lands
+        && app.timeline_drop_target(ui.ctx(), raw_p)
     {
         drop_edge_scroll(app, &ctx, layout, raw_p);
         let t = snap(app, seq, layout, rate.snap_nearest(layout.tick_at(p.x).max(Tick::ZERO)), &[]);

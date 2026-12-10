@@ -3744,8 +3744,3 @@
 	AV1 2160p 4K Ultra HD	AV1 2160p 4K Ultra HD
 	AV1 1920×1080, VBR 1 pass, 14 Mbps target, AAC 320 kbps	AV1 1920×1080, VBR 1패스, 목표 14 Mbps, AAC 320 kbps
 	AV1 3840×2160, VBR 1 pass, 35 Mbps target, AAC 320 kbps	AV1 3840×2160, VBR 1패스, 목표 35 Mbps, AAC 320 kbps
-	Insert: later clips move along	삽입: 뒤 클립이 밀려납니다
-	Overwrite. Hold Ctrl to insert in front instead	덮어쓰기. 앞에 끼워 넣으려면 Ctrl을 누르세요
-	Overwrite. Hold ⌘ to insert in front instead	덮어쓰기. 앞에 끼워 넣으려면 ⌘를 누르세요
-	Hold Ctrl to insert (later clips move along)	Ctrl을 누르면 삽입 (뒤 클립이 밀려남)
-	Hold ⌘ to insert (later clips move along)	⌘를 누르면 삽입 (뒤 클립이 밀려남)
