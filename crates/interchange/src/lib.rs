@@ -349,7 +349,7 @@ pub fn import_with(bytes: &[u8], format: Format, opts: &ImportOptions) -> Result
         // gzip or plain XML: `craft-prproj` takes the bytes as they are on disk.
         let mut report = Report::default();
         let mut imported = timeline_model::import_prproj(bytes, opts, &mut report)?;
-        bound_start_timecodes(&mut imported, &mut report);
+        finish_import(&mut imported, &mut report)?;
         return Ok((imported, report));
     }
     let text = decode_text(bytes);
@@ -380,8 +380,8 @@ pub(crate) fn finish_import(imported: &mut Imported, report: &mut Report) -> Res
 /// longer opened (#2786). Repaired here, with a warning, as other out-of-range values are: marks
 /// and a work area outside the range are cleared, a clip, transition or caption that runs past it
 /// is shortened to end there, and one that starts outside it is left out (with the transitions into
-/// and out of it). A sequence that still
-/// fails the check (its settings: the host decides about those) refuses the import.
+/// and out of it). A sequence that still fails the check (its settings: the host decides about
+/// those) refuses the import.
 pub(crate) fn bound_sequence_times(imported: &mut Imported, report: &mut Report) -> Result<()> {
     use filmcraft_project::bounded_time_range as bounded;
     // Shortened to end at Tick::MAX if it starts inside the range; None to leave it out.
@@ -430,7 +430,7 @@ pub(crate) fn bound_sequence_times(imported: &mut Imported, report: &mut Report)
                 }
                 None => false,
             });
-            changed += before - (track.items.len() + track.transitions.len());
+            changed += before.saturating_sub(track.items.len() + track.transitions.len());
         }
         for track in &mut seq.caption_tracks {
             let before = track.captions.len();
@@ -442,7 +442,7 @@ pub(crate) fn bound_sequence_times(imported: &mut Imported, report: &mut Report)
                 }
                 None => false,
             });
-            changed += before - track.captions.len();
+            changed += before.saturating_sub(track.captions.len());
         }
         if changed > 0 {
             report.warn(format!("sequence \"{name}\": {changed} item(s) beyond the supported time range were shortened or left out"));
@@ -878,5 +878,69 @@ mod report_tests {
         r.push_n(Level::Info, "skipped", 3);
         r.push_n(Level::Info, "skipped", u32::MAX);
         assert_eq!((r.entries.len(), r.entries[0].count), (1, u32::MAX));
+    }
+}
+
+#[cfg(test)]
+mod sequence_time_tests {
+    use super::*;
+    use filmcraft_project::{Caption, CaptionFormat, CaptionTrack};
+    use filmcraft_time::TimeRange;
+
+    const TWO_CUTS: &str = "TITLE: Bounds
+FCM: NON-DROP FRAME
+
+001  A001     V     C        00:00:00:00 00:00:04:00 01:00:00:00 01:00:04:00
+002  A002     V     C        00:00:00:00 00:00:04:00 01:00:04:00 01:00:08:00
+";
+
+    fn caption(id: u64, start: Tick, duration: Tick) -> Caption {
+        Caption { id: ClipId(id), start, duration, text: "c".into(), speaker: None, cue_id: None, settings: String::new() }
+    }
+
+    /// The repairs besides leaving out a clip that starts past the range (the FCPXML integration
+    /// test): a clip or caption that runs past `Tick::MAX` ends there, one that starts at
+    /// `Tick::MAX` has no room and is left out, and out-of-range marks and work area are cleared.
+    #[test]
+    fn items_past_the_range_are_shortened_or_left_out_and_marks_cleared() {
+        let (mut imp, _) = import(TWO_CUTS.as_bytes(), Format::Edl, None).unwrap();
+        let id = imp.sequences[0];
+        let room = Tick(10);
+        let s = imp.project.sequence_mut(id).unwrap();
+        let clips = &mut s.video_tracks[0].items;
+        assert_eq!(clips.len(), 2);
+        clips[0].start = Tick(Tick::MAX.0 - room.0);
+        clips[1].start = Tick::MAX;
+        let mut captions = CaptionTrack::new(TrackId(9_000), "C".into(), CaptionFormat::Subtitle);
+        captions.captions = vec![caption(9_001, Tick(Tick::MAX.0 - room.0), Tick(100)), caption(9_002, Tick(0), Tick(100))];
+        s.caption_tracks.push(captions);
+        s.mark_in = Some(Tick(Tick::MIN.0.saturating_sub(1)));
+        s.mark_out = Some(Tick(5));
+        s.work_area = Some(TimeRange::new(Tick::MAX, Tick(1)));
+        assert!(s.check_bounds().is_err());
+
+        let mut report = Report::default();
+        bound_sequence_times(&mut imp, &mut report).unwrap();
+        let s = imp.project.sequence(id).unwrap();
+        assert_eq!(s.check_bounds(), Ok(()));
+        let clips = &s.video_tracks[0].items;
+        assert_eq!(clips.len(), 1, "the clip at Tick::MAX has no room");
+        assert_eq!((clips[0].start, clips[0].duration), (Tick(Tick::MAX.0 - room.0), room));
+        let kept: Vec<(Tick, Tick)> = s.caption_tracks[0].captions.iter().map(|c| (c.start, c.duration)).collect();
+        assert_eq!(kept, [(Tick(Tick::MAX.0 - room.0), room), (Tick(0), Tick(100))]);
+        assert_eq!((s.mark_in, s.mark_out, s.work_area), (None, Some(Tick(5)), None));
+        // Two marks/work area cleared, one clip left out, one clip and one caption shortened.
+        assert!(report.mentions("5 item(s) beyond the supported time range"), "{report}");
+    }
+
+    /// A sequence already within the range is left as it is, with no warning.
+    #[test]
+    fn sequences_within_the_range_are_unchanged() {
+        let (mut imp, _) = import(TWO_CUTS.as_bytes(), Format::Edl, None).unwrap();
+        let before = imp.project.sequence(imp.sequences[0]).cloned();
+        let mut report = Report::default();
+        bound_sequence_times(&mut imp, &mut report).unwrap();
+        assert_eq!(imp.project.sequence(imp.sequences[0]).cloned(), before);
+        assert!(!report.mentions("beyond the supported time range"), "{report}");
     }
 }
