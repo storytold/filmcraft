@@ -113,32 +113,84 @@ fn selected_clip(app: &FilmcraftApp) -> Option<(ClipId, TrackItem, TrackKind)> {
 /// The selected clip (video first) and the audio linked to it when that audio is selected or
 /// linked selection is on — so clip audio FX (Parametric EQ, Custom Setup) stay visible on A/V pairs.
 pub(crate) fn selected_clips(app: &FilmcraftApp) -> Vec<(ClipId, TrackItem, TrackKind)> {
-    let Some(seq) = app.session.active_sequence() else { return Vec::new() };
-    let picked: Vec<(ClipId, &TrackItem, TrackKind)> = app
-        .session
-        .state
-        .selection
-        .iter()
-        .filter_map(|c| {
-            let (tid, it) = seq.find_item(*c)?;
-            Some((*c, it, seq.track(tid)?.kind))
-        })
-        .collect();
-    let Some(&(clip, it, kind)) = picked.iter().find(|p| p.2 == TrackKind::Video).or(picked.first()) else { return Vec::new() };
-    let mut out = vec![(clip, it.clone(), kind)];
-    if kind == TrackKind::Video {
-        let linked = picked.iter().find(|p| p.2 == TrackKind::Audio && p.1.link.is_some() && p.1.link == it.link).copied().or_else(|| {
-            if !app.session.state.linked_selection {
-                return None;
+    selected_targets(app, false).0
+}
+
+/// The selected clip (video first, with linked audio if applicable) plus, when `collect_companions`
+/// is true, the IDs of any other selected video clips in a single indexed pass (#4603, #4817).
+fn selected_targets(app: &FilmcraftApp, collect_companions: bool) -> (Vec<(ClipId, TrackItem, TrackKind)>, Vec<u64>) {
+    let Some(seq) = app.session.active_sequence() else { return (Vec::new(), Vec::new()) };
+    let sel = &app.session.state.selection;
+    let Some(&first) = sel.first() else { return (Vec::new(), Vec::new()) };
+    if sel.len() == 1 {
+        let Some((tid, it)) = seq.find_item(first) else { return (Vec::new(), Vec::new()) };
+        let Some(kind) = seq.track(tid).map(|t| t.kind) else { return (Vec::new(), Vec::new()) };
+        let mut out = vec![(first, it.clone(), kind)];
+        if kind == TrackKind::Video
+            && app.session.state.linked_selection
+            && let Some(link) = it.link
+            && let Some(ai) = seq.audio_tracks.iter().flat_map(|t| t.items.iter()).find(|i| i.link == Some(link))
+        {
+            out.push((ai.id, ai.clone(), TrackKind::Audio));
+        }
+        return (out, Vec::new());
+    }
+    let mut sel_rank = std::collections::HashMap::with_capacity(sel.len());
+    for (rank, &id) in sel.iter().enumerate() {
+        sel_rank.entry(id).or_insert(rank);
+    }
+    let mut primary_video: Option<(usize, &TrackItem)> = None;
+    let mut video_ids = Vec::new();
+    for t in &seq.video_tracks {
+        for it in &t.items {
+            if let Some(&rank) = sel_rank.get(&it.id) {
+                if primary_video.is_none_or(|(best, _)| rank < best) {
+                    primary_video = Some((rank, it));
+                }
+                if collect_companions {
+                    video_ids.push(it.id);
+                }
             }
-            let link = it.link?;
-            seq.audio_tracks.iter().find_map(|t| t.items.iter().find(|i| i.link == Some(link)).map(|i| (i.id, i, TrackKind::Audio)))
-        });
-        if let Some((ac, ai, ak)) = linked {
-            out.push((ac, ai.clone(), ak));
         }
     }
-    out
+    if let Some((_, it)) = primary_video {
+        let clip = it.id;
+        let mut out = vec![(clip, it.clone(), TrackKind::Video)];
+        if let Some(link) = it.link {
+            let mut linked_sel: Option<(usize, &TrackItem)> = None;
+            let mut linked_any: Option<&TrackItem> = None;
+            for t in &seq.audio_tracks {
+                for ai in &t.items {
+                    if ai.link == Some(link) {
+                        if let Some(&rank) = sel_rank.get(&ai.id)
+                            && linked_sel.is_none_or(|(best, _)| rank < best)
+                        {
+                            linked_sel = Some((rank, ai));
+                        }
+                        if app.session.state.linked_selection && linked_any.is_none() {
+                            linked_any = Some(ai);
+                        }
+                    }
+                }
+            }
+            if let Some(ai) = linked_sel.map(|(_, ai)| ai).or(linked_any) {
+                out.push((ai.id, ai.clone(), TrackKind::Audio));
+            }
+        }
+        let with = if collect_companions { video_ids.into_iter().filter(|&id| id != clip).map(|id| id.0).collect() } else { Vec::new() };
+        return (out, with);
+    }
+    let mut primary_audio: Option<(usize, &TrackItem)> = None;
+    for t in &seq.audio_tracks {
+        for ai in &t.items {
+            if let Some(&rank) = sel_rank.get(&ai.id)
+                && primary_audio.is_none_or(|(best, _)| rank < best)
+            {
+                primary_audio = Some((rank, ai));
+            }
+        }
+    }
+    (primary_audio.map(|(_, ai)| vec![(ai.id, ai.clone(), TrackKind::Audio)]).unwrap_or_default(), Vec::new())
 }
 
 /// An effect (or preset) dragged from the Effects panel and released over this panel is applied to
@@ -1126,23 +1178,14 @@ pub fn lumetri_panel(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     run(app, ui.ctx(), actions.into_iter().map(|a| ("effects.setParam".to_string(), a)).collect());
 }
 
-/// The selected video clips other than `shown`, which a Transform change in the Properties panel
-/// moves by the same amount (#4603).
-fn other_selected_video(app: &FilmcraftApp, shown: ClipId) -> Vec<u64> {
-    let Some(seq) = app.session.active_sequence() else { return Vec::new() };
-    let sel = &app.session.state.selection;
-    seq.video_tracks.iter().flat_map(|t| t.items.iter()).filter(|i| i.id != shown && sel.contains(&i.id)).map(|i| i.id.0).collect()
-}
-
 /// Properties panel (Premiere 26): a compact inspector for the selected clip.
 pub fn properties_panel(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     let t = app.tokens;
-    let clips = selected_clips(app);
+    let (clips, with) = selected_targets(app, true);
     let Some((clip, it, kind)) = clips.first().cloned() else {
         crate::dock::placeholder(ui, rect, &t, tl!("Select a clip to see its properties"));
         return;
     };
-    let with = if kind == TrackKind::Video { other_selected_video(app, clip) } else { Vec::new() };
     let ph = app.session.playhead();
     let mt = it.effect_time_at(ph.clamp(it.start, it.end() - Tick(1)));
     let mut actions: Vec<(String, Value)> = Vec::new();
@@ -1844,6 +1887,42 @@ mod lane_tests {
         let mut labels = Vec::new();
         out.shapes.into_iter().for_each(|c| texts(c.shape, &mut labels));
         assert_eq!(labels, ["00:01:00:00", "00:01:02:00", "00:01:04:00"]);
+    }
+
+    #[test]
+    fn selected_targets_preserves_primary_and_video_companions() {
+        let mut s = filmcraft_engine::Session::default();
+        s.execute("file.openDemoProject", json!({})).unwrap();
+        let seq = s.active_sequence().unwrap();
+        let v1 = seq.video_tracks[0].items[0].id;
+        let v2 = seq.video_tracks[0].items[1].id;
+        let a1 = seq.audio_tracks[0].items[0].id;
+        let v2_linked = seq.video_tracks[0].items[1]
+            .link
+            .and_then(|link| seq.audio_tracks.iter().flat_map(|t| t.items.iter()).find(|i| i.link == Some(link)).map(|i| i.id));
+        let mut app = crate::FilmcraftApp::new(s);
+
+        // Single video clip: fast path returns it as primary and skips collecting companions.
+        app.session.state.selection = vec![v1];
+        let (clips, with) = selected_targets(&app, true);
+        assert_eq!(clips[0].0, v1);
+        assert!(with.is_empty());
+
+        // Mixed out-of-order selection with duplicate ID: first selected video is primary,
+        // linked audio stays attached if present, and `with` holds only the other video clips once.
+        app.session.state.selection = vec![a1, v2, v1, v2];
+        let (clips, with) = selected_targets(&app, true);
+        assert_eq!(clips[0].0, v2);
+        assert_eq!(clips.get(1).map(|c| c.0), v2_linked);
+        assert_eq!(with, vec![v1.0]);
+
+        // Audio-only selection: returns the first selected audio clip and empty `with`.
+        app.session.state.selection = vec![a1];
+        let (clips, with) = selected_targets(&app, true);
+        assert_eq!(clips.len(), 1);
+        assert_eq!(clips[0].0, a1);
+        assert_eq!(clips[0].2, TrackKind::Audio);
+        assert!(with.is_empty());
     }
 }
 

@@ -420,19 +420,35 @@ fn shifted_param(old: &ParamValue, new: &ParamValue, other: &ParamValue) -> Opti
     }
 }
 
-/// The value `pid` of effect `eff` on clip `c` in `seq` has at `at` (or the playhead, pinned to the
-/// clip), when the clip and the effect are there. Used to read a drag's starting values from the
-/// project before it began (#4817). A parameter an older instance lacks reads as its definition's
-/// default: that is the value the drag's first update inserts, so the snapshot's silence must not
-/// be mistaken for "no baseline" and fall back to the already-edited value.
-fn effect_param_value_at(seq: &filmcraft_project::Sequence, c: ClipId, eff: &Value, pid: &str, at: Option<Tick>, ph: Tick) -> Option<ParamValue> {
+/// The `nth` instance of effect `effect_id` on `it`. Matching companions by `(effect_id, nth)`
+/// keeps an indexed `effects.setParam` on the same effect across clips, even when clips hold
+/// different effects at the same slot index (#4817).
+fn nth_effect<'a>(it: &'a filmcraft_project::TrackItem, effect_id: &str, nth: usize) -> Option<&'a filmcraft_project::EffectInstance> {
+    it.effects.iter().filter(|e| e.effect == effect_id).nth(nth)
+}
+
+fn nth_effect_mut<'a>(it: &'a mut filmcraft_project::TrackItem, effect_id: &str, nth: usize) -> Option<&'a mut filmcraft_project::EffectInstance> {
+    it.effects.iter_mut().filter(|e| e.effect == effect_id).nth(nth)
+}
+
+/// The value `pid` of the `nth` instance of `effect_id` on clip `c` in `seq` has at `at` (or the
+/// playhead, pinned to the clip), when the clip and that effect instance are there. Used to read a
+/// drag's starting values from the project before it began (#4817). A parameter an older instance
+/// lacks reads as its definition's default: that is the value the drag's first update inserts, so
+/// the snapshot's silence must not be mistaken for "no baseline" and fall back to the already-edited
+/// value.
+fn effect_param_value_at(
+    seq: &filmcraft_project::Sequence,
+    c: ClipId,
+    effect_id: &str,
+    nth: usize,
+    pid: &str,
+    at: Option<Tick>,
+    ph: Tick,
+) -> Option<ParamValue> {
     let (_, it) = seq.find_item(c)?;
     let mt = it.effect_time_at(at.unwrap_or_else(|| ph.clamp(it.start, (it.end() - Tick(1)).max(it.start))));
-    let e = match eff {
-        Value::Number(n) => it.effects.get(n.as_u64().unwrap_or(0) as usize),
-        Value::String(sid) => it.effects.iter().find(|e| &e.effect == sid),
-        _ => None,
-    }?;
+    let e = nth_effect(it, effect_id, nth)?;
     e.param(pid).map(|p| p.value_at(mt)).or_else(|| e.def().and_then(|d| d.param(pid)).map(|d| d.default.clone()))
 }
 
@@ -3892,12 +3908,15 @@ fn build() -> Vec<CommandSpec> {
                 let (keyframes, value) = s.edit_sequence_as("Change Effect Parameter", merge.as_deref(), |q, _, _| {
                     let (_, it) = q.find_item_mut(c).ok_or(filmcraft_edit::EditError::NoItem(c))?;
                     let mt = it.effect_time_at(at.unwrap_or_else(|| ph.clamp(it.start, (it.end() - Tick(1)).max(it.start))));
-                    let e = match &eff {
-                        Value::Number(n) => it.effects.get_mut(n.as_u64().unwrap_or(0) as usize),
-                        Value::String(sid) => it.effects.iter_mut().find(|e| &e.effect == sid),
+                    let idx = match &eff {
+                        Value::Number(n) => n.as_u64().and_then(|i| usize::try_from(i).ok()).filter(|&i| i < it.effects.len()),
+                        Value::String(sid) => it.effects.iter().position(|e| &e.effect == sid),
                         _ => None,
                     }
                     .ok_or_else(|| bad("effects.setParam", "no such effect on clip"))?;
+                    let eff_id = it.effects.get(idx).ok_or_else(|| bad("effects.setParam", "no such effect on clip"))?.effect.clone();
+                    let eff_nth = it.effects.get(..idx).map_or(0, |before| before.iter().filter(|e| e.effect == eff_id).count());
+                    let e = it.effects.get_mut(idx).ok_or_else(|| bad("effects.setParam", "no such effect on clip"))?;
                     // the parameter's definition (a mask's own parameters have none)
                     let def = if pq.get("mask").is_none_or(Value::is_null) { e.def().and_then(|d| d.param(&pid)) } else { None };
                     // a choice takes its option name as well as its index, as transition parameters do
@@ -3948,17 +3967,14 @@ fn build() -> Vec<CommandSpec> {
                     apply_ultra_key_setting(e, &pid, &v);
                     // the value each clip started the drag with (#4817); the current value when this
                     // is not a drag that folds into an earlier step
-                    let started = |c: ClipId, now: ParamValue| start_seq.and_then(|seq| effect_param_value_at(seq, c, &eff, &pid, at, ph)).unwrap_or(now);
+                    let started =
+                        |c: ClipId, now: ParamValue| start_seq.and_then(|seq| effect_param_value_at(seq, c, &eff_id, eff_nth, &pid, at, ph)).unwrap_or(now);
                     let p0 = started(c, old);
                     // #4603: the other selected clips change by the same amount, in the same step
                     for &oc in &with {
                         let Some((_, oit)) = q.find_item_mut(oc) else { continue };
                         let omt = oit.effect_time_at(at.unwrap_or_else(|| ph.clamp(oit.start, (oit.end() - Tick(1)).max(oit.start))));
-                        let Some(oe) = (match &eff {
-                            Value::Number(n) => oit.effects.get_mut(n.as_u64().unwrap_or(0) as usize),
-                            Value::String(sid) => oit.effects.iter_mut().find(|e| &e.effect == sid),
-                            _ => None,
-                        }) else {
+                        let Some(oe) = nth_effect_mut(oit, &eff_id, eff_nth) else {
                             continue;
                         };
                         let odef = oe.def().and_then(|d| d.param(&pid)).cloned();

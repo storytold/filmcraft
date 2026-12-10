@@ -248,6 +248,58 @@ fn a_drag_baseline_reads_the_default_of_a_parameter_the_primary_lacks() {
     assert_eq!(f64_param(&clip(&s, b), "motion", "scale"), 120.0, "B moved by the whole drag's change");
 }
 
+/// #4817: an indexed `effects.setParam` with `with` matches the primary effect's identity and
+/// instance occurrence on each companion and reads drag baselines using that same mapping.
+#[test]
+fn indexed_set_param_with_matches_effect_identity_and_drag_baseline() {
+    let mut s = demo();
+    let (a, b, c) = (v1(&s)[0].id.0, v1(&s)[1].id.0, v1(&s)[2].id.0);
+    let contrast_at = |s: &Session, id: u64, effect_id: &str, nth: usize| {
+        clip(s, id).effects.iter().filter(|e| e.effect == effect_id).nth(nth).and_then(|e| e.param("contrast")).and_then(|p| p.value.as_f64()).unwrap()
+    };
+
+    // 1. Different effect in the same slot (B holds ProcAmp at slot 2, A holds Brightness & Contrast).
+    s.execute("effects.apply", json!({"clips": [a], "effect": "brightness_contrast"})).unwrap();
+    s.execute("effects.apply", json!({"clips": [b], "effect": "proc_amp"})).unwrap();
+    let bc_slot_a = clip(&s, a).effects.iter().position(|e| e.effect == "brightness_contrast").unwrap();
+    assert_eq!(clip(&s, b).effects[bc_slot_a].effect, "proc_amp");
+    s.execute("effects.setParam", json!({"clip": a, "effect": bc_slot_a, "param": "contrast", "value": 25.0, "with": [b]})).unwrap();
+    assert_eq!(contrast_at(&s, a, "brightness_contrast", 0), 25.0);
+    assert_eq!(contrast_at(&s, b, "proc_amp", 0), 100.0, "ProcAmp in the same slot must not be edited");
+
+    // 2. Same effect in a different slot + merged drag baseline read from the matching instance.
+    s.execute("effects.setParam", json!({"clip": a, "effect": bc_slot_a, "param": "contrast", "value": 0.0})).unwrap();
+    s.execute("effects.apply", json!({"clips": [c], "effect": "proc_amp"})).unwrap();
+    s.execute("effects.apply", json!({"clips": [c], "effect": "brightness_contrast"})).unwrap();
+    let bc_slot_c = clip(&s, c).effects.iter().position(|e| e.effect == "brightness_contrast").unwrap();
+    assert_ne!(bc_slot_c, bc_slot_a);
+    s.execute("effects.setParam", json!({"clip": c, "effect": bc_slot_c, "param": "contrast", "value": -90.0})).unwrap();
+    for (i, v) in [-30.0, 10.0].into_iter().enumerate() {
+        let mut p = json!({"clip": a, "effect": bc_slot_a, "param": "contrast", "value": v, "with": [b, c], "merge": true});
+        if i == 0 {
+            p["begin"] = json!(true);
+        }
+        s.execute("effects.setParam", p).unwrap();
+    }
+    assert_eq!(contrast_at(&s, a, "brightness_contrast", 0), 10.0);
+    assert_eq!(contrast_at(&s, b, "proc_amp", 0), 100.0);
+    assert_eq!(contrast_at(&s, c, "proc_amp", 0), 100.0, "C's ProcAmp at the primary slot stays untouched");
+    assert_eq!(contrast_at(&s, c, "brightness_contrast", 0), -80.0, "C's Brightness & Contrast shifts from its -90 baseline");
+
+    // 3. Second stacked instance (nth = 1) matches only the second instance on companions.
+    s.execute("effects.apply", json!({"clips": [a], "effect": "brightness_contrast"})).unwrap();
+    s.execute("effects.apply", json!({"clips": [b], "effect": "brightness_contrast"})).unwrap();
+    s.execute("effects.apply", json!({"clips": [c], "effect": "brightness_contrast"})).unwrap();
+    let second_bc_a = clip(&s, a).effects.iter().rposition(|e| e.effect == "brightness_contrast").unwrap();
+    s.execute("effects.setParam", json!({"clip": a, "effect": second_bc_a, "param": "contrast", "value": 15.0, "with": [b, c]})).unwrap();
+    assert_eq!(contrast_at(&s, a, "brightness_contrast", 0), 10.0);
+    assert_eq!(contrast_at(&s, a, "brightness_contrast", 1), 15.0);
+    assert_eq!(contrast_at(&s, c, "brightness_contrast", 0), -80.0);
+    assert_eq!(contrast_at(&s, c, "brightness_contrast", 1), 15.0);
+    assert_eq!(contrast_at(&s, b, "brightness_contrast", 0), 0.0, "B has only one Brightness & Contrast");
+    assert_eq!(contrast_at(&s, b, "proc_amp", 0), 100.0);
+}
+
 #[test]
 fn paste_attributes_with_scaled_keyframes_and_remove_attributes() {
     let mut s = demo();
