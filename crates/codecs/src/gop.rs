@@ -640,10 +640,12 @@ const MAX_RANDOM_ACCESS_PROBE_BYTES: usize = 512 << 20;
 
 /// The container's sync flags may be wrong for the codec (an MP4 without `stss` marks every
 /// sample): step back from sync sample `key` to one the decoder can start from (`is_ra` says, with
-/// None meaning "cannot tell", which is taken as yes). A file whose index aliases many claimed
+/// None meaning "cannot tell", which is taken as yes) and that is not shown after the wanted
+/// sample `i`: the leading pictures of an open GOP need the GOP before, as in [`decode_start`],
+/// which could not see that from wrong flags. A file whose index aliases many claimed
 /// keyframes onto one large non-random-access sample would otherwise read it once per claim, so
 /// the search is bounded in probes and bytes, and stops when the request is cancelled.
-fn random_access_at_or_before(s: &dyn VideoSamples, mut key: usize, mut is_ra: impl FnMut(&[u8]) -> Option<bool>) -> crate::Result<usize> {
+fn random_access_at_or_before(s: &dyn VideoSamples, i: usize, mut key: usize, mut is_ra: impl FnMut(&[u8]) -> Option<bool>) -> crate::Result<usize> {
     let (mut probes, mut bytes) = (0usize, 0usize);
     // polled before the sample-zero exit too: a cancelled request must not go on to decode from there
     if filmcraft_media::cancel::cancelled() {
@@ -663,7 +665,7 @@ fn random_access_at_or_before(s: &dyn VideoSamples, mut key: usize, mut is_ra: i
         if data.len() > MAX_RANDOM_ACCESS_PROBE_BYTES - bytes {
             return Err(CodecError::Decode("no random-access picture found before the requested frame".into()));
         }
-        if is_ra(&data) != Some(false) {
+        if is_ra(&data) != Some(false) && s.pts(key) <= s.pts(i) {
             break;
         }
         probes += 1;
@@ -984,7 +986,7 @@ impl GopCache {
         let continuing = running && (st.next > key || near) && (i >= st.next || (st.start <= i && want_pts > st.out_max));
         if !continuing {
             SEEKS.fetch_add(1, Ordering::Relaxed);
-            key = random_access_at_or_before(s, key, |data| st.decoder.as_ref().and_then(|d| d.is_random_access(data)))?;
+            key = random_access_at_or_before(s, i, key, |data| st.decoder.as_ref().and_then(|d| d.is_random_access(data)))?;
             if let Some(d) = st.decoder.as_mut() {
                 d.reset();
             }
@@ -1073,7 +1075,7 @@ impl GopCache {
         // Continue the running decoder when the wanted sample is ahead within this GOP run.
         let continuing = *next != usize::MAX && *next > key && *next <= i + 16 && *next <= n;
         if !continuing {
-            key = random_access_at_or_before(s, key, |data| d.is_random_access(data))?;
+            key = random_access_at_or_before(s, i, key, |data| d.is_random_access(data))?;
             d.reset();
             *next = key;
         }

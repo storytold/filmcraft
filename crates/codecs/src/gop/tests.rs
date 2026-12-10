@@ -1201,13 +1201,13 @@ fn random_access_search_is_bounded_when_every_claimed_keyframe_is_not_one() {
     }
     // a candidate declared larger than the byte budget is refused without being read
     let h = Huge(Aliased { reads: Default::default() });
-    assert!(random_access_at_or_before(&h, 100, |_| Some(true)).is_err());
+    assert!(random_access_at_or_before(&h, 100, 100, |_| Some(true)).is_err());
     assert_eq!(h.0.reads.load(std::sync::atomic::Ordering::Relaxed), 0);
-    assert!(random_access_at_or_before(&s, 1 << 19, |_| Some(false)).is_err());
+    assert!(random_access_at_or_before(&s, 1 << 19, 1 << 19, |_| Some(false)).is_err());
     assert!(s.reads.load(std::sync::atomic::Ordering::Relaxed) <= MAX_RANDOM_ACCESS_PROBES);
     // a sample that can start a decode ends the search at once
-    assert_eq!(random_access_at_or_before(&s, 100, |_| Some(true)).unwrap(), 100);
-    assert_eq!(random_access_at_or_before(&s, 0, |_| Some(false)).unwrap(), 0);
+    assert_eq!(random_access_at_or_before(&s, 100, 100, |_| Some(true)).unwrap(), 100);
+    assert_eq!(random_access_at_or_before(&s, 0, 0, |_| Some(false)).unwrap(), 0);
     // a container that cannot say a sample's size: the oversized candidate is refused after its one read
     struct Unsized(Aliased);
     impl VideoSamples for Unsized {
@@ -1232,11 +1232,11 @@ fn random_access_search_is_bounded_when_every_claimed_keyframe_is_not_one() {
         }
     }
     let u = Unsized(Aliased { reads: Default::default() });
-    assert!(random_access_at_or_before(&u, 100, |_| Some(true)).is_err());
+    assert!(random_access_at_or_before(&u, 100, 100, |_| Some(true)).is_err());
     assert_eq!(u.0.reads.load(std::sync::atomic::Ordering::Relaxed), 1);
     // a cancelled request is refused even when the search starts at sample zero
     let flag = Arc::new(std::sync::atomic::AtomicBool::new(true));
-    let r = filmcraft_media::cancel::with_cancel(&flag, || random_access_at_or_before(&s, 0, |_| Some(true)));
+    let r = filmcraft_media::cancel::with_cancel(&flag, || random_access_at_or_before(&s, 0, 0, |_| Some(true)));
     assert!(matches!(r, Err(CodecError::Cancelled)));
 }
 
