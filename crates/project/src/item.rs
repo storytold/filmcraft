@@ -141,7 +141,7 @@ pub enum ItemKind {
         duration: Tick,
     },
     /// The source of graphic clips: a transparent canvas of the sequence frame size. The clip's
-    /// text and shape layers are effect instances on the track item (see [`graphic`]). Not shown
+    /// text and shape layers are effect instances on the track item (see [`crate::graphic`]). Not shown
     /// in the Project panel; unlimited duration.
     Graphic {
         width: u32,
