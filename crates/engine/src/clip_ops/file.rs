@@ -4,6 +4,7 @@ use super::{
     AudioChannels, BTreeMap, BinEntry, EngineError, FrameRate, ItemId, ItemKind, Label, MediaClip, MediaRef, Project, Result, Session, Tick, TimeRange, Value,
     bad, bool_p, f64_p, json, parse_timecode, place_item, str_p, u64_p,
 };
+use filmcraft_project::marked_end;
 
 // ---------------------------------------------------------------------------------------------
 // File
@@ -83,13 +84,13 @@ pub(crate) fn item_range(p: &Project, id: ItemId, still: Tick) -> Option<TimeRan
             let is_still = matches!(m.info.kind, filmcraft_media::MediaKind::Still);
             let full = if m.info.duration.0 > 0 && !is_still { m.info.duration } else { still };
             let a = m.mark_in.unwrap_or(Tick::ZERO);
-            let b = m.mark_out.map(|o| o + rate.frame_duration()).unwrap_or(full);
+            let b = marked_end(m.mark_out, rate).unwrap_or(full);
             TimeRange::from_bounds(a, b.max(a + rate.frame_duration()))
         }
         ItemKind::Subclip { range, .. } => *range,
         ItemKind::Sequence(q) => {
             let a = q.mark_in.unwrap_or(Tick::ZERO);
-            let b = q.mark_out.map(|o| o + q.settings.frame_rate.frame_duration()).unwrap_or(q.duration());
+            let b = marked_end(q.mark_out, q.settings.frame_rate).unwrap_or(q.duration());
             TimeRange::from_bounds(a, b.max(a + q.settings.frame_rate.frame_duration()))
         }
         _ => TimeRange::new(Tick::ZERO, it.duration()),

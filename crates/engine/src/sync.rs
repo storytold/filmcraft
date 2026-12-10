@@ -15,7 +15,7 @@
 //! `offset` (frames) shifts every clip but the reference by that much (a known delay to correct).
 
 use filmcraft_audio_dsp::sync::{SyncOptions, SyncResult, find_offset, mixdown};
-use filmcraft_project::{ItemId, Project, TrackItem};
+use filmcraft_project::{ItemId, Project, TrackItem, marked_end};
 use filmcraft_time::{FrameRate, TICKS_PER_SECOND, Tick, TimeRange};
 use serde_json::{Value, json};
 
@@ -88,7 +88,7 @@ pub fn project_clip(p: &Project, item: ItemId) -> Option<SyncClip> {
     let range = sub.unwrap_or(TimeRange::new(Tick::ZERO, m.duration()));
     let rate = m.frame_rate();
     let in_point = m.mark_in.filter(|_| sub.is_none()).unwrap_or(range.start);
-    let out_point = m.mark_out.filter(|_| sub.is_none()).map(|o| o + rate.frame_duration()).unwrap_or(range.end());
+    let out_point = marked_end(m.mark_out.filter(|_| sub.is_none()), rate).unwrap_or(range.end());
     Some(SyncClip {
         item,
         name: it.name.clone(),

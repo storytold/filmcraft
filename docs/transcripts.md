@@ -77,10 +77,12 @@ the word and starts the next one after the pause, and silence at the edges is tr
 what `transcript.removePauses` and the extract / lift cuts see. Speakers are labelled by
 clustering per-chunk MFCC statistics (`craft_asr::transcribe::diarize`); no model is involved.
 
-Both are **optional features**, off by default and never built for the web:
+Both are **features**: on by default in the `filmcraft` and `filmcraft-cli` apps, so release
+builds can transcribe (G19), off by default in the library crates and never built for the web:
 
-- `whisper` (on `filmcraft-engine`, and the `filmcraft` / `filmcraft-cli` apps, where it also
-  enables downloads; craft-asr's `candle`): candle inference.
+- `whisper` (on `filmcraft-engine`, and the `filmcraft` / `filmcraft-cli` apps, where it is on by
+  default and also enables downloads; craft-asr's `candle`): candle inference.
+  `--no-default-features` builds the apps without it.
 - `speech-download` (on the engine; craft-asr's `download`): HTTPS model downloads through
   craft-asr's consent-gated downloader. Running `transcript.downloadModel` is the user's consent:
   hosts show the size, source and licence first.
@@ -103,15 +105,46 @@ install any recogniser in `Session::transcriber`, which enables transcription in
 
 ### Models
 
-Weights are **never** bundled or committed. They are downloaded on request into
+Weights are **never** bundled or committed. In the app, Transcribe (Text panel, or Sequence ▸
+Transcribe Sequence…) without the chosen model asks first: a notice in the Transcript tab, which
+comes forward, names the model, its download
+size, its source and every licence its publishers state (each linked to its terms), says the audio
+stays on the computer, and warns that a long recording keeps the editor busy while it transcribes.
+Download and Transcribe runs `transcript.downloadModel {"wait": false}` as a background job (the
+notice shows its progress and Cancel stops it; a file only counts once it is complete and its
+SHA-256 checks out), then transcribes the clips that were chosen when Transcribe was
+clicked (not whatever is selected by then; nothing, if another project was opened meanwhile).
+A second download of the same model is refused until a cancelled one has stopped, and Transcribe
+during a download keeps that download's notice. From `engine.execute`, `transcript.generate`
+without the model goes on to the engine and answers that the model is missing; from a menu or
+`ui.click` it answers `{"dialog": "speechModel"}` and the notice opens. Settings ▸ Media Analysis &
+Transcription shows whether the chosen model is downloaded, and **Remove…** (then confirm) deletes
+its files, partial downloads included (`transcript.removeModel`; a file it can't read is an error). Downloads go through
+craft-asr's downloader, whose connect, response and read timeouts stop a stalled connection with
+an error instead of hanging. Agents call `transcript.models`, `transcript.downloadModel` and
+`transcript.removeModel` themselves (`wait` defaults to true).
+
+**Licences (G19).** FilmCraft discloses the terms each publisher states and links them; the
+person reads them and decides. OpenAI states MIT for the Whisper code and weights; the safetensors
+files in OpenAI's Hugging Face repositories are labelled Apache-2.0. The notice and
+`transcript.models` (`licences`) list both. The inference code is ours on candle (MIT OR
+Apache-2.0), and nothing model-derived is shipped in the app.
+
+The catalogue is craft-asr's (`craft_asr::transcribe::models`); the licence labels are an interim
+FilmCraft table (`crates/engine/src/speech_models.rs`) until craft-asr carries them. The
+upgrade is the shared AI layer in storytold/craft-ai-integrations: a person chooses a speech model
+once under `audio.transcribe`, downloads go through its guarded resolver, and model folders are
+shared between Craft apps.
+
+Models are downloaded into
 `<data dir>/models/<id>/` (see `filmcraft_engine::autosave::default_data_dir`), each file pinned to a
 revision of OpenAI's Hugging Face repositories and checked against its SHA-256:
 
 | Id | Languages | Licence |
 |---|---|---|
-| `whisper-tiny` | multilingual | MIT (OpenAI); HF conversion Apache-2.0 |
-| `whisper-base` (default) | multilingual | MIT (OpenAI); HF conversion Apache-2.0 |
-| `whisper-small` | multilingual | MIT (OpenAI); HF conversion Apache-2.0 |
+| `whisper-tiny` | multilingual | Weights: MIT (stated by OpenAI); files: Apache-2.0 (as labelled on Hugging Face) |
+| `whisper-base` (default) | multilingual | Weights: MIT (stated by OpenAI); files: Apache-2.0 (as labelled on Hugging Face) |
+| `whisper-small` | multilingual | Weights: MIT (stated by OpenAI); files: Apache-2.0 (as labelled on Hugging Face) |
 
 ### Testing
 

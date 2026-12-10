@@ -268,6 +268,47 @@ fn selected_keyframes_move_together_and_undo_as_one_edit() {
     assert_eq!(serde_json::to_value(&d.harness.state().session.project).unwrap(), after);
 }
 
+/// Alt-drag duplicates the selected keyframes as in Premiere: the originals stay, the drop
+/// creates copies with the same values, the copies become the selection, one undo reverts.
+#[test]
+fn alt_drag_copies_keyframes_in_effect_controls() {
+    let (mut d, clip) = Driver::demo();
+    let keys = lane_keys(&mut d, &clip, &[("scale", 1.0), ("scale", 2.0)]);
+    select_keys(&mut d, &keys);
+    let (first, second) = (key_id(&mut d, &keys[0]), key_id(&mut d, &keys[1]));
+    let from = center(d.rect(&first));
+    let undo = d.harness.state().session.history.undo.len();
+    let before = serde_json::to_value(&d.harness.state().session.project).unwrap();
+    let to = from + egui::vec2(half_gap(&mut d, &first, &second), 0.0);
+    let alt = egui::Modifiers { alt: true, ..egui::Modifiers::NONE };
+    d.press_drag(from, to, alt);
+    assert_eq!(serde_json::to_value(&d.harness.state().session.project).unwrap(), before, "the preview does not edit the project");
+    d.release(to, alt);
+    let selected = d.harness.state().ui.keyframe_selection.clone();
+    assert_eq!(selected.len(), 2, "the copied keyframes become the new selection");
+    let delta = selected[0].time - keys[0].time;
+    assert!(delta > Tick::ZERO);
+    for (old, new) in keys.iter().zip(&selected) {
+        assert_eq!(new.time, old.time + delta);
+        assert_eq!(new.param, old.param);
+    }
+    let motion = d.parameter(&clip, "motion", "scale");
+    assert_eq!(motion.keyframes.len(), 4, "both originals and copies are present");
+    for orig in &keys {
+        assert!(motion.keyframes.iter().any(|k| k.time == orig.time), "original {orig:?} stays");
+    }
+    for copied in &selected {
+        assert!(motion.keyframes.iter().any(|k| k.time == copied.time), "copy {copied:?} lands");
+    }
+    assert_eq!(d.harness.state().session.history.undo.len(), undo + 1);
+    let after = serde_json::to_value(&d.harness.state().session.project).unwrap();
+    d.exec("edit.undo", json!({}));
+    assert_eq!(serde_json::to_value(&d.harness.state().session.project).unwrap(), before);
+    assert_eq!(d.parameter(&clip, "motion", "scale").keyframes.len(), 2);
+    d.exec("edit.redo", json!({}));
+    assert_eq!(serde_json::to_value(&d.harness.state().session.project).unwrap(), after);
+}
+
 /// #1916: with three Scale keyframes selected, the interpolation chosen in the right-click menu
 /// applies to all three as one undo step, not only to the keyframe under the pointer. A fourth,
 /// unselected keyframe is left alone, and right-clicking it changes only that one.

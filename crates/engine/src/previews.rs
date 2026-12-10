@@ -32,7 +32,7 @@ use std::sync::{Arc, Mutex, RwLock};
 
 use filmcraft_frame::{AudioBuffer, VideoFrame};
 use filmcraft_media::{FrameRequest, SharedSource};
-use filmcraft_project::{ItemId, Project};
+use filmcraft_project::{ItemId, Project, marked_end};
 use filmcraft_render::preview::{AudioSegment, Need, Segment, segment_at, video_segments};
 use filmcraft_time::{FrameRate, Tick, TimeRange};
 use serde::Serialize;
@@ -619,9 +619,8 @@ pub fn dir_for_project(project_path: &str) -> PathBuf {
 fn in_out(s: &Session) -> Result<(ItemId, TimeRange)> {
     let id = s.state.active_sequence.ok_or(EngineError::NoSequence)?;
     let q = s.project.sequence(id).ok_or(EngineError::NoSequence)?;
-    let fd = q.settings.frame_rate.frame_duration();
     let a = q.mark_in.unwrap_or(Tick::ZERO);
-    let b = q.mark_out.map(|o| o + fd).unwrap_or(q.duration());
+    let b = marked_end(q.mark_out, q.settings.frame_rate).unwrap_or(q.duration());
     Ok((id, TimeRange::from_bounds(a, b.max(a))))
 }
 

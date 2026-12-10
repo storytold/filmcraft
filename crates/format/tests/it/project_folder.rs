@@ -7,7 +7,7 @@ use std::collections::BTreeSet;
 use std::{fs, io, path::Path};
 use tempfile::tempdir;
 
-fn fixture(name: &str) -> Vec<u8> {
+pub(super) fn fixture(name: &str) -> Vec<u8> {
     fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures").join(name)).unwrap()
 }
 
@@ -32,7 +32,7 @@ fn legacy_roundtrips_match_ordinary_migration() {
     }
 }
 
-fn current() -> Value {
+pub(super) fn current() -> Value {
     let loaded = filmcraft_format::decode(&fixture("v1-edit.fcproj")).unwrap();
     let mut doc: Value = serde_json::from_slice(&filmcraft_format::encode(&loaded.project, false)).unwrap();
     doc["extra"] = json!({"unknown":[null,{}]});
@@ -282,7 +282,7 @@ fn editing_one_sequence_changes_only_its_record() {
     assert_eq!(cut, project["project"]["items"]["73"]);
 }
 
-fn write_doc(path: &Path, doc: &Value) {
+pub(super) fn write_doc(path: &Path, doc: &Value) {
     fs::write(path, serde_json::to_vec(doc).unwrap()).unwrap();
 }
 

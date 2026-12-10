@@ -346,6 +346,20 @@ pub fn painted_texts(h: &AppHarness) -> Vec<egui::epaint::TextShape> {
     out
 }
 
+/// Every rectangle drawn in the last frame, in paint order, with the clip it was drawn under.
+pub fn painted_rects(h: &AppHarness) -> Vec<(egui::epaint::RectShape, egui::Rect)> {
+    fn walk(s: &egui::Shape, clip: egui::Rect, out: &mut Vec<(egui::epaint::RectShape, egui::Rect)>) {
+        match s {
+            egui::Shape::Rect(r) => out.push((r.clone(), clip)),
+            egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, clip, out)),
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    h.output().shapes.iter().for_each(|c| walk(&c.shape, c.clip_rect, &mut out));
+    out
+}
+
 /// Engine file services held in memory, standing in for the browser's file table: what the app
 /// writes is kept under its path (the web host offers it as a download).
 #[derive(Default)]
