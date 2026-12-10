@@ -2204,3 +2204,23 @@ fn opus_audio_is_refused_for_an_audio_only_format_without_audio() {
     let e = wav(true).validate().unwrap_err().to_string();
     assert!(e.contains("Opus") && e.contains("WebM"), "{e}");
 }
+
+/// WebM's Opus track carries mono or stereo only, so a wider saved layout is refused before the
+/// output is created; the panel shows the effective stereo layout without narrowing the saved
+/// settings, and an explicit pick is what changes them. A silent export writes no audio, so the
+/// wider layout is harmless there.
+#[test]
+fn vp9_webm_rejects_more_than_two_audio_channels() {
+    let webm = |channels, include_audio| ExportSettings {
+        format: Format::Vp9,
+        path: "x.webm".into(),
+        include_audio,
+        audio: AudioSettings { channels, ..Default::default() },
+        ..Default::default()
+    };
+    assert!(webm(1, true).validate().is_ok());
+    assert!(webm(2, true).validate().is_ok());
+    let e = webm(6, true).validate().unwrap_err().to_string();
+    assert!(e.contains("WebM") && e.contains("mono or stereo"), "{e}");
+    assert!(webm(6, false).validate().is_ok(), "no audio is written, so the layout cannot be lost");
+}

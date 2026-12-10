@@ -191,6 +191,51 @@ fn a_format_shows_its_own_video_and_audio_rows() {
     }
 }
 
+/// The VP9 WebM controls: Opus audio shown at a fixed 48 kHz and mono or stereo only. Showing
+/// those effective values must not rewrite the saved settings: a rate and layout another format
+/// asked for survive visiting VP9, until the user picks in a control.
+#[test]
+fn webm_vp9_panel_shows_effective_audio_without_mutating_settings() {
+    use filmcraft_engine::export::{AudioCodec, Format};
+    let mut d = Driver::new("vp9-controls");
+    // Settings WebM cannot carry: another sample rate and a 5.1 layout.
+    d.app().ui.export.settings.audio.sample_rate = Some(44_100);
+    d.app().ui.export.settings.audio.channels = 6;
+    d.ok("ui.set", json!({"mode":"export", "export":{"settings":{"format":"vp9"}}}));
+    d.frames(4);
+    let settings = &d.app().ui.export.settings;
+    assert_eq!(settings.format, Format::Vp9);
+    assert_eq!(settings.audio_codec(), AudioCodec::Opus);
+    // entering VP9 shows its effective audio without narrowing the saved settings
+    assert_eq!(settings.audio.sample_rate, Some(44_100), "the saved rate survives visiting VP9");
+    assert_eq!(settings.audio.channels, 6, "the saved 5.1 layout survives visiting VP9");
+    let shown_rate = d.find_element("export.audio.sampleRate").expect("the sample-rate control")["value"].as_str().unwrap_or_default().to_string();
+    assert!(shown_rate.contains("48000"), "the control shows WebM's 48 kHz: {shown_rate:?}");
+    let shown_channels = d.find_element("export.audio.channels").expect("the channels control")["value"].as_str().unwrap_or_default().to_string();
+    assert!(shown_channels.contains("Stereo"), "the control shows the stereo WebM writes: {shown_channels:?}");
+    for id in ["export.audio.bitrate", "export.audio.sampleRate", "export.audio.channels"] {
+        assert!(d.has(id), "missing {id}");
+    }
+    // 48 kHz is the only rate on offer; picking it is an explicit choice and writes it
+    d.click("export.audio.sampleRate");
+    assert!(d.has("export.audio.sampleRate.option.0"));
+    assert!(!d.has("export.audio.sampleRate.option.1"), "no other rate: {:?}", d.ids("export.audio.sampleRate.option"));
+    d.click("export.audio.sampleRate.option.0");
+    assert_eq!(d.app().ui.export.settings.audio.sample_rate, Some(48_000), "an explicit pick writes the rate");
+    assert_eq!(d.app().ui.export.settings.audio.channels, 6, "picking the rate leaves the saved layout alone");
+    // mono or stereo, no 5.1; picking mono is explicit and writes it
+    d.click("export.audio.channels");
+    assert!(d.has("export.audio.channels.option.0") && d.has("export.audio.channels.option.1"));
+    assert!(!d.has("export.audio.channels.option.2"), "no 5.1: {:?}", d.ids("export.audio.channels.option"));
+    d.click("export.audio.channels.option.0");
+    assert_eq!(d.app().ui.export.settings.audio.channels, 1);
+    // the Opus bit rate is chosen from the listed rates
+    d.click("export.audio.bitrate");
+    assert!(d.has("export.audio.bitrate.option.0"), "{:?}", d.ids("export.audio.bitrate"));
+    d.click("export.audio.bitrate.option.0");
+    assert_eq!(d.app().ui.export.settings.audio.bitrate_kbps, 128);
+}
+
 #[test]
 fn preset_manager_search_favourite_save_apply() {
     let mut d = Driver::new("manager");
