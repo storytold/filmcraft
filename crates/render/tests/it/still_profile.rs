@@ -12,9 +12,9 @@ use filmcraft_frame::PixelData;
 use filmcraft_media::sequence::ImageSequenceSource;
 use filmcraft_media::still::{StillSource, decode_raster};
 use filmcraft_media::{FrameRequest, SharedSource};
-use filmcraft_project::{ItemKind, Label, MediaClip, MediaRef, Project};
-use filmcraft_render::{SourceMap, render_item};
-use filmcraft_time::{FrameRate, Tick};
+use filmcraft_project::{ItemKind, Label, MediaClip, MediaRef, Project, SequenceSettings, TrackKind};
+use filmcraft_render::{RenderOptions, SourceMap, render_item, render_sequence};
+use filmcraft_time::{FrameRate, Tick, TimeRange};
 use image::{ExtendedColorType, ImageEncoder};
 
 /// The stored numbers of sRGB red 220 60 40 in Adobe RGB, and a grey and a green.
@@ -270,4 +270,55 @@ fn an_image_sequence_renders_every_frame_with_its_profile() {
     }
     // each frame file is read once: the profile is not looked for again per frame
     assert_eq!(reads.load(Ordering::SeqCst), 2, "the first frame at open, then frame 2");
+}
+
+/// `src` alone on a sequence of its size with colour pipeline `pipe`: the first row rendered.
+fn on_a_sequence(src: SharedSource, pipe: filmcraft_color::ColorPipeline) -> Vec<[f32; 3]> {
+    let mut p = Project::new("p");
+    let info = src.info().clone();
+    let (w, h) = info.video.as_ref().map(|v| (v.width, v.height)).unwrap();
+    let clip = MediaClip {
+        media: MediaRef::File { path: "photo".into() },
+        info,
+        interpret: Default::default(),
+        mark_in: None,
+        mark_out: None,
+        markers: vec![],
+        offline: false,
+        proxy: None,
+        identity: None,
+    };
+    let id = p.add_item("photo", Label::Iris, ItemKind::Media(Box::new(clip)), None);
+    let rate = FrameRate::FPS_24;
+    let seq = p.new_sequence("s", SequenceSettings { width: w, height: h, frame_rate: rate, color: pipe, ..Default::default() }, 1, 0, None);
+    let mut ti = p.make_track_item(id, TrackKind::Video, Tick::ZERO, TimeRange::new(Tick::ZERO, rate.tick_of(10)), rate).unwrap();
+    ti.scale_to_frame = true;
+    p.sequence_mut(seq).unwrap().video_tracks[0].items.push(ti);
+    let mut map = SourceMap::default();
+    map.0.insert(id, src);
+    let img = render_sequence(&p, seq, Tick::ZERO, RenderOptions::default(), &map);
+    (0..img.w).map(|x| img.get(x, 0)).map(|c| [c[0], c[1], c[2]]).collect()
+}
+
+#[test]
+fn a_still_on_a_sequence_is_converted_in_every_working_space() {
+    // the sRGB numbers of the Adobe RGB colours: the same colours with no profile
+    let enc = |l: f32| {
+        let v = if l <= 0.003_130_8 { l * 12.92 } else { 1.055 * l.powf(1.0 / 2.4) - 0.055 };
+        (v * 255.0).round().clamp(0.0, 255.0) as u8
+    };
+    let srgb: Vec<[u8; 3]> = converted(Builtin::AdobeRgbCompat, &PIXELS).iter().map(|c| c.map(enc)).collect();
+    let adobe = png(&PIXELS, Some(icc(Builtin::AdobeRgbCompat)));
+    let plain = png(&srgb, None);
+    for (what, pipe) in [
+        ("Rec. 709", filmcraft_color::ColorPipeline::REC709),
+        ("wide gamut", filmcraft_color::ColorPipeline { wide_gamut: true, ..filmcraft_color::ColorPipeline::REC709 }),
+        ("Rec. 2100 PQ", filmcraft_color::ColorPipeline { working: filmcraft_color::WorkingSpace::Rec2100Pq, ..filmcraft_color::ColorPipeline::REC709 }),
+    ] {
+        let got = on_a_sequence(still("photo.png", &adobe), pipe);
+        let want = on_a_sequence(still("photo.png", &plain), pipe);
+        let ok = got.iter().flatten().zip(want.iter().flatten()).all(|(g, w)| (g - w).abs() <= 0.004 + 0.02 * w.abs());
+        assert!(ok, "{what}: {got:?}, want {want:?}");
+        assert!((got[0][0] - on_a_sequence(still("photo.png", &png(&PIXELS, None)), pipe)[0][0]).abs() > 0.02, "{what}: converted");
+    }
 }
