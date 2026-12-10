@@ -13,8 +13,8 @@ use craft::theme::variant::Tone;
 use craft::theme::{ControlSize, Variant};
 use craft::ui::buttons::{Button, IconButton};
 use craft::ui::contract::{
-    ActivateOn, Bind, CollectionEvent, Entry as MenuEntry, Gap, Pad, PadEdges, Props as _, RowAlign, Show as _, ShowCollection as _, ShowContainer as _,
-    lead_position,
+    ActivateOn, Bind, CollectionEvent, Entry as MenuEntry, Gap, Pad, PadEdges, Politeness, Props as _, RowAlign, Show as _, ShowCollection as _,
+    ShowContainer as _, announce, lead_position,
 };
 use craft::ui::display::{Picture, Shade, Text};
 use craft::ui::layout_components::{Row, Stack};
@@ -390,8 +390,11 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     if close_action {
         close(app, &ctx);
     }
-    if hide_action && let Err(e) = crate::menus::invoke(app, &ctx, HIDE_DEMO, json!({})) {
-        app.status(e);
+    if hide_action {
+        match crate::menus::invoke(app, &ctx, HIDE_DEMO, json!({})) {
+            Ok(_) => announce(&ctx, tl!("Demo project hidden"), Politeness::Polite),
+            Err(e) => app.status(e),
+        }
     }
     if card_action == Some(OPEN) {
         open_project(app, &ctx);

@@ -95,9 +95,14 @@ fn delete_label_preset(s: &mut Session, p: &Value) -> Result<Value> {
 
 /// Home's trash can on the Demo project's card: hides the card for good. The demo itself stays (File ▸ New).
 fn hide_demo_project(s: &mut Session, _: &Value) -> Result<Value> {
+    let was = s.prefs.general.hide_demo_project;
     let mut next = s.prefs.clone();
     next.general.hide_demo_project = true;
-    s.set_prefs(next).map_err(|e| EngineError::Other(format!("saving preferences: {e}")))?;
+    if let Err(e) = s.set_prefs(next) {
+        // Not saved, the card would be back in the next launch: it stays, to try again.
+        s.prefs.general.hide_demo_project = was;
+        return Err(EngineError::Other(format!("saving preferences: {e}")));
+    }
     Ok(Value::Null)
 }
 

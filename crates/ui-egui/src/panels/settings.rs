@@ -856,17 +856,15 @@ impl PreferencesModel for SettingsModel<'_> {
         false
     }
 
-    /// The page back to its defaults, keeping the recent-projects list, Home's hidden Demo project card and the saved
-    /// copy of the suite's theme selection (`appearance.lastSuite`, which no edit of a page writes). Appearance also
-    /// puts the pending suite selection back to the default appearance, which OK then hands to the suite.
+    /// The page back to its defaults, keeping the recent-projects list and the saved copy of the suite's theme
+    /// selection (`appearance.lastSuite`, which no edit of a page writes). Appearance also puts the pending suite
+    /// selection back to the default appearance, which OK then hands to the suite.
     fn reset_page(&mut self, page: &str) {
         let defaults = filmcraft_engine::autosave::Preferences::default().to_value();
-        let keep = ["general.recentProjects", "general.hideDemoProject"].map(|key| (key, get(&self.draft.values, key).clone()));
+        let keep = get(&self.draft.values, "general.recentProjects").clone();
         let suite = get(&self.draft.values, "appearance.lastSuite").clone();
         self.draft.values[page] = defaults[page].clone();
-        for (key, value) in keep {
-            put(&mut self.draft.values, key, value);
-        }
+        put(&mut self.draft.values, "general.recentProjects", keep);
         put(&mut self.draft.values, "appearance.lastSuite", suite);
         if page == "appearance" {
             self.draft.selection = appearance::default_selection();
@@ -1001,8 +999,9 @@ fn save(app: &mut FilmcraftApp, d: &mut SettingsDraft) -> Result<(), String> {
     let mut changes = Map::new();
     diff("", &app.session.prefs.to_value(), &d.values, &mut changes);
     // The saved theme selection is the theme store's, kept current while the dialog is open: the
-    // draft's copy is the one from when it opened.
-    changes.retain(|key, _| !settings::is_last_suite_key(key));
+    // draft's copy is the one from when it opened. So is its copy of Home's hidden Demo project card, which no page
+    // shows: only `home.hideDemoProject` changes it.
+    changes.retain(|key, _| !settings::is_last_suite_key(key) && key != "general.hideDemoProject");
     person_only_agent_settings(app, d, &mut changes)?;
     let saved = apply_agent_settings(app, &d.values, &mut changes).and_then(|()| {
         if !changes.is_empty() {

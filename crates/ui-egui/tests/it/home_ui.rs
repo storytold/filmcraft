@@ -436,7 +436,7 @@ fn the_demo_card_s_trash_can_hides_it_for_good() {
 
 #[test]
 fn the_open_demo_s_card_is_hidden_from_the_keyboard_beside_its_close_box() {
-    let mut d = Driver::demo();
+    let mut d = Driver::open(demo_session(), with_snapshots(builder().with_step_dt(1.0 / 60.0)));
     d.home();
     // Off the card, so only focus shows its boxes.
     d.hover("home.file.newProject");
@@ -467,6 +467,7 @@ fn the_open_demo_s_card_is_hidden_from_the_keyboard_beside_its_close_box() {
     press(&mut d, "Enter");
     d.frames(2);
     assert!(!d.has(DEMO_CARD), "Enter hides the card");
+    assert!(d.texts().contains("Demo project hidden"), "and says so");
     assert!(d.app().project_open() && d.app().session.demo_open(), "the demo stays open");
     assert_eq!((d.app().session.document_epoch, d.app().ui.mode), (epoch, Mode::Home));
     assert!(focused(&d, "Open Project…"), "the keyboard's place moves to the card before it");
