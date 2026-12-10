@@ -590,4 +590,34 @@ mod tests {
         assert!(validate_reorder_depth(MAX_REORDER_DEPTH).is_ok());
         assert!(validate_reorder_depth(MAX_REORDER_DEPTH + 1).is_err());
     }
+
+    /// The sample entry's `colr` box is a Media Foundation hint: the pixel format asked of
+    /// VideoToolbox (full-range `420f` or video-range `420v`) stays the bitstream's VUI range.
+    #[test]
+    fn layout_range_follows_the_vui_not_the_container_hint() {
+        let info = NalStreamInfo {
+            codec: NalCodec::H264,
+            length_size: 4,
+            highest_tid: None,
+            parameter_sets: Vec::new(),
+            coded: (1920, 1080),
+            crop: (0, 0, 1920, 1080),
+            chroma_format_idc: 1,
+            bit_depth_luma: 8,
+            bit_depth_chroma: 8,
+            interlaced: false,
+            profile_idc: 100,
+            color: filmcraft_color::ColorInfo { range: filmcraft_color::Range::Limited, ..filmcraft_color::ColorInfo::REC709 },
+            color_assumed: filmcraft_color::ColorAssumed::default(),
+            hint_color: Some((
+                filmcraft_color::ColorInfo { range: filmcraft_color::Range::Full, ..filmcraft_color::ColorInfo::REC709 },
+                filmcraft_color::ColorAssumed::default(),
+            )),
+            par: (1, 1),
+            reorder: 0,
+        };
+        let layout = layout(&info).expect("a layout");
+        assert_eq!(layout.pixel_format, NV12_VIDEO, "the VUI says video range");
+        assert_eq!(layout.color.range, filmcraft_color::Range::Limited);
+    }
 }

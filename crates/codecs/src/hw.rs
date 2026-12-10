@@ -126,10 +126,14 @@ pub struct NalStreamInfo {
     pub interlaced: bool,
     /// H.264 `profile_idc` / HEVC `general_profile_idc`.
     pub profile_idc: u8,
-    /// Colour of every output picture, as the software decoder reports it.
+    /// Colour of every output picture, as the software decoder reports it (the bitstream's VUI).
     pub color: filmcraft_color::ColorInfo,
-    /// Which of `color`'s values no tag in the file gives (they are the defaults).
+    /// Which of `color`'s values the bitstream gives no tag for (they are the defaults).
     pub color_assumed: filmcraft_color::ColorAssumed,
+    /// The colour the whole sample entry describes (its `colr` box over the bitstream's) and
+    /// which values no tag gives, for decoders that take container colour hints. `color` stays
+    /// the bitstream's: VideoToolbox picks its output pixel format (full or video range) from it.
+    pub hint_color: Option<(filmcraft_color::ColorInfo, filmcraft_color::ColorAssumed)>,
     /// Pixel aspect ratio, as the software decoder reports it.
     pub par: (u32, u32),
     /// Pictures that may precede a picture in decoding order and follow it in output order
@@ -233,22 +237,21 @@ fn read_sets(rec: &[u8], pos: &mut usize, count: usize, out: &mut Vec<Vec<u8>>) 
 }
 
 impl NalStreamInfo {
-    /// The stream info of an `avcC` / `hvcC` sample entry (`None` for other codecs), with the
-    /// colour the whole entry describes (its `colr` box wins over the bitstream's VUI).
+    /// The stream info of an `avcC` / `hvcC` sample entry (`None` for other codecs), with
+    /// `hint_color` the colour the whole entry describes (its `colr` box wins over the
+    /// bitstream's VUI).
     pub fn from_entry(e: &SampleEntry) -> Option<Result<Self>> {
         match &e.codec {
-            CodecConfig::Avc(a) => Some(Self::from_avcc(&a.to_bytes()).map(|i| i.with_entry_color(e))),
-            CodecConfig::Hevc(c) => Some(Self::from_hvcc(&c.to_bytes()).map(|i| i.with_entry_color(e))),
+            CodecConfig::Avc(a) => Some(Self::from_avcc(&a.to_bytes()).map(|i| i.with_hint_color(e))),
+            CodecConfig::Hevc(c) => Some(Self::from_hvcc(&c.to_bytes()).map(|i| i.with_hint_color(e))),
             _ => None,
         }
     }
 
-    /// This stream's colour as `e` describes it: the container's `colr` box over the VUI, with
-    /// the values neither gives marked assumed.
-    fn with_entry_color(mut self, e: &SampleEntry) -> Self {
-        let (color, assumed) = crate::stream_color::from_entry(e, self.crop.2, self.crop.3);
-        self.color = color;
-        self.color_assumed = assumed;
+    /// The colour `e` describes for decoders that take container hints: its `colr` box over the
+    /// bitstream's, with the values neither gives marked assumed.
+    fn with_hint_color(mut self, e: &SampleEntry) -> Self {
+        self.hint_color = Some(crate::stream_color::from_entry(e, self.crop.2, self.crop.3));
         self
     }
 
@@ -292,6 +295,7 @@ impl NalStreamInfo {
             profile_idc: sps.profile_idc,
             color: vui_color(crop.2, crop.3, vui.colour_primaries, vui.matrix_coefficients, vui.transfer_characteristics, vui.full_range),
             color_assumed,
+            hint_color: None,
             par: sar_par(vui.sar),
             // as the software decoder's DPB (`max_reorder`)
             reorder: sps.max_num_reorder_frames().min(sps.max_dpb_frames()),
@@ -345,6 +349,7 @@ impl NalStreamInfo {
             profile_idc: sps.ptl.profile_idc,
             color: vui_color(crop.2, crop.3, vui.colour_primaries, vui.matrix_coefficients, vui.transfer_characteristics, vui.full_range),
             color_assumed,
+            hint_color: None,
             par: sar_par(vui.sar),
             reorder: sps.max_num_reorder as usize,
         })
@@ -457,6 +462,7 @@ mod tests {
             profile_idc: 1,
             color: filmcraft_color::ColorInfo::REC709,
             color_assumed: filmcraft_color::ColorAssumed::default(),
+            hint_color: None,
             par: (1, 1),
             reorder: 0,
         }

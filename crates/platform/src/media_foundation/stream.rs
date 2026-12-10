@@ -210,7 +210,10 @@ impl Stream {
         match self {
             Self::Nal(info) => {
                 let (_, _, w, h) = info.crop;
-                let mut base_attrs = color_attrs(&info.color, info.color_assumed);
+                // the input type is told the colour the sample entry describes (its `colr` box
+                // over the VUI); the pictures keep the bitstream's own (`color`)
+                let (color, assumed) = info.hint_color.unwrap_or((info.color, info.color_assumed));
+                let mut base_attrs = color_attrs(&color, assumed);
                 match info.codec {
                     NalCodec::H264 => Spec { subtype: MFVideoFormat_H264, label: "H.264", missing: "", size: (w, h), format, attrs: base_attrs },
                     NalCodec::Hevc => {
@@ -330,6 +333,7 @@ mod tests {
             profile_idc,
             color: filmcraft_color::ColorInfo::REC709,
             color_assumed: filmcraft_color::ColorAssumed::default(),
+            hint_color: None,
             par: (1, 1),
             reorder: 2,
         }
@@ -520,6 +524,24 @@ mod tests {
         info.color = Some(bt709);
         info.color_assumed = nothing_assumed;
         assert_eq!(Stream::Frame(info).spec(SurfaceFormat::Nv12).attrs, color_attrs(&bt709, nothing_assumed));
+    }
+
+    /// The container's `colr` box is what the input type is told, while the pictures keep the
+    /// bitstream's colour: a full-range nclx over a limited-range VUI asks Media Foundation for
+    /// full-range buffers, but the frames are still tagged as the VUI says.
+    #[test]
+    fn colour_hints_follow_the_container_not_the_bitstream() {
+        use windows::Win32::Media::MediaFoundation::{MFNominalRange_0_255, MFVideoPrimaries_BT709};
+        let vui = filmcraft_color::ColorInfo { primaries: filmcraft_color::Primaries::Bt2020, ..filmcraft_color::ColorInfo::REC709 };
+        let colr = filmcraft_color::ColorInfo { range: filmcraft_color::Range::Full, ..filmcraft_color::ColorInfo::REC709 };
+        let mut info = nal(NalCodec::H264, 100, 8, 1);
+        info.color = vui;
+        info.hint_color = Some((colr, ColorAssumed::default()));
+        let attrs = Stream::Nal(info.clone()).spec(SurfaceFormat::Nv12).attrs;
+        assert_eq!(attrs.iter().find(|(k, _)| *k == MF_MT_VIDEO_NOMINAL_RANGE), Some(&(MF_MT_VIDEO_NOMINAL_RANGE, Attr::U32(MFNominalRange_0_255.0 as u32))));
+        assert_eq!(attrs.iter().find(|(k, _)| *k == MF_MT_VIDEO_PRIMARIES), Some(&(MF_MT_VIDEO_PRIMARIES, Attr::U32(MFVideoPrimaries_BT709.0 as u32))));
+        // what the frames carry is the bitstream's colour, not the hint
+        assert_eq!(Stream::Nal(info).first_geometry(SurfaceFormat::Nv12).color, vui);
     }
 
     /// The MFT retry deletes exactly the attributes the colour hints set: the two lists must not
