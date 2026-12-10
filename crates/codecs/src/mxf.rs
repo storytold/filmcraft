@@ -315,30 +315,48 @@ fn cinema_dng_codec(probe: Option<&DngProbe>, dng: &mut Option<DngPictures>, uns
 /// pictures stored before it, so only a restarted count goes back. The second field of a frame
 /// stored as its own access unit shares the first field's reference and never opens a GOP.
 ///
-/// `heads` is consumed one access unit at a time, as in [`avc_presentation_order`]. `None`
-/// when some head carries no picture header at all.
+/// References count modulo 1024, so one is read as the value nearest the highest so far: a
+/// stream that runs past 1023 without a GOP header keeps its order.
+///
+/// `heads` is consumed one access unit at a time, as in [`avc_presentation_order`]. Each must
+/// reach the end of its first picture's coding extension, which alone says whether the picture is
+/// a field (MPEG-1 has none: the first slice's start code). `None` when a head has no picture
+/// header or stops short of this.
 pub fn mpeg2_presentation_order<H: AsRef<[u8]>>(heads: impl IntoIterator<Item = H>) -> Option<Vec<i64>> {
     let mut keys: Vec<(i64, i64)> = Vec::new();
     let mut gop = 0i64;
     let mut max_reference: Option<i64> = None;
-    // The first field of a frame whose second field has not been seen yet: (reference, structure).
-    let mut open_field: Option<(i64, u8)> = None;
+    // The first field of a frame whose second field has not been seen yet: (reference, structure,
+    // whether it is a B field).
+    let mut open_field: Option<(i64, u8, bool)> = None;
     for h in heads {
-        let au = craft_video::mpeg2::scan_access_unit(h.as_ref());
-        let first = au.pictures.first()?;
-        let reference = first.0.temporal_reference as i64;
-        // picture_structure: 1 top field, 2 bottom field, 3 frame (also when the extension is absent)
-        let structure = first.1.as_ref().map_or(3, |e| e.picture_structure);
+        let h = h.as_ref();
+        let au = craft_video::mpeg2::scan_access_unit(h);
+        let (picture, extension) = au.pictures.first()?;
+        // picture_structure: 1 top field, 2 bottom field, 3 frame (also MPEG-1, which has no extension)
+        let structure = match extension {
+            Some(e) => e.picture_structure,
+            None if first_picture_headers_end(h) => 3,
+            None => return None,
+        };
+        let reference = picture.temporal_reference as i64;
         let field = structure == 1 || structure == 2;
-        let second_field = field && open_field.is_some_and(|(r, s)| r == reference && s != structure);
-        let opens = !second_field && if au.gop.is_some() { !keys.is_empty() } else { au.is_intra() && max_reference.is_some_and(|m| reference <= m) };
-        if opens {
+        let b = picture.coding_type == craft_video::mpeg2::PictureType::B;
+        // a GOP header never stands between the two fields of a frame, and both are B or neither
+        let second_field = field && au.gop.is_none() && open_field.is_some_and(|(r, s, first_b)| r == reference && s != structure && first_b == b);
+        let unwrapped = max_reference.map_or(reference, |m| m + (reference - m + 512).rem_euclid(1024) - 512);
+        let opens = if au.gop.is_some() { !keys.is_empty() } else { !second_field && au.is_intra() && max_reference.is_some_and(|m| unwrapped <= m) };
+        let key = if opens {
             gop += 1;
             max_reference = None;
-        }
-        open_field = if field && !second_field { Some((reference, structure)) } else { None };
-        max_reference = Some(max_reference.map_or(reference, |m| m.max(reference)));
-        keys.push((gop, reference));
+            reference
+        } else {
+            unwrapped
+        };
+        // an access unit that holds both fields leaves none open
+        open_field = (field && !second_field && au.pictures.len() == 1).then_some((reference, structure, b));
+        max_reference = Some(max_reference.map_or(key, |m| m.max(key)));
+        keys.push((gop, key));
     }
     let mut stored_by_key: Vec<usize> = (0..keys.len()).collect();
     stored_by_key.sort_by_key(|&s| keys[s]);
@@ -349,9 +367,16 @@ pub fn mpeg2_presentation_order<H: AsRef<[u8]>>(heads: impl IntoIterator<Item = 
     Some(pts)
 }
 
+/// Whether `head` goes past the headers of its first picture: a start code other than an
+/// extension or user data follows the picture header.
+fn first_picture_headers_end(head: &[u8]) -> bool {
+    use craft_video::mpeg2::headers;
+    headers::start_codes(head).iter().skip_while(|c| c.1 != headers::PICTURE_START).skip(1).any(|c| c.1 != headers::EXTENSION && c.1 != headers::USER_DATA)
+}
+
 /// [`mpeg2_presentation_order`] over the first `cap` bytes of every picture, read lazily one
-/// at a time. A failed read is an error; `Ok(None)` means only that a picture header was
-/// unreadable.
+/// at a time. A failed read is an error; `Ok(None)` means only that a picture's headers were
+/// unreadable or went past `cap`.
 fn mpeg2_order_from_samples(r: &dyn filmcraft_media::ByteReader, samples: &[craft_media::mxf::Sample], cap: usize) -> crate::Result<Option<Vec<i64>>> {
     let mut failed = None;
     let heads = samples.iter().map_while(|s| match filmcraft_media::reader::read_range(r, s.offset, (s.size as usize).min(cap)) {
@@ -368,9 +393,9 @@ fn mpeg2_order_from_samples(r: &dyn filmcraft_media::ByteReader, samples: &[craf
     }
 }
 
-/// Bytes read from the front of every picture to find its picture header when the index has
-/// no usable temporal offsets (`mpeg2_presentation_order`), and the longer read for pictures
-/// where that is not enough.
+/// Bytes read from the front of every picture to find its picture header and picture coding
+/// extension when the index has no usable temporal offsets (`mpeg2_presentation_order`), and the
+/// longer read for pictures where that is not enough.
 const MPEG2_ORDER_HEAD: usize = 2 << 10;
 const MPEG2_ORDER_HEAD_MAX: usize = 16 << 10;
 
@@ -378,7 +403,7 @@ const MPEG2_ORDER_HEAD_MAX: usize = 16 << 10;
 /// temporal offsets, from the picture headers' temporal references
 /// ([`mpeg2_presentation_order`]). `Ok(None)` when the headers cannot be read:
 /// the caller keeps stored order. The short head is tried first, the long one
-/// only when some picture header does not fit in it.
+/// only when some picture's header and coding extension do not fit in it.
 fn mpeg2_bitstream_order(r: &dyn filmcraft_media::ByteReader, samples: &[craft_media::mxf::Sample]) -> crate::Result<Option<Vec<i64>>> {
     match mpeg2_order_from_samples(r, samples, MPEG2_ORDER_HEAD)? {
         Some(o) => Ok(Some(o)),
@@ -883,7 +908,8 @@ mod tests {
         assert!(matches!(e, CodecError::Container(ref m) if m.contains("disk gone")), "{e}");
     }
 
-    /// One access-unit head: an optional GOP header, then one picture header.
+    /// One MPEG-1 access-unit head: an optional GOP header, one picture header and the first
+    /// slice's start code.
     /// `coding_type` is the MPEG-2 picture_coding_type (1 I, 2 P, 3 B).
     fn mpeg2_head(closed_gop: Option<bool>, temporal_reference: u16, coding_type: u8) -> Vec<u8> {
         let mut head = Vec::new();
@@ -893,7 +919,7 @@ mod tests {
         let word = ((temporal_reference as u32) << 22) | ((coding_type as u32) << 19);
         head.extend_from_slice(&[0, 0, 1, 0x00]);
         head.extend_from_slice(&word.to_be_bytes());
-        head.extend_from_slice(&[0; 4]);
+        head.extend_from_slice(&[0, 0, 0, 0, 0, 0, 1, 0x01]);
         head
     }
 
@@ -901,6 +927,7 @@ mod tests {
     /// `picture_structure` 1 (top) or 2 (bottom) follows the picture header.
     fn mpeg2_field_head(temporal_reference: u16, coding_type: u8, structure: u8) -> Vec<u8> {
         let mut head = mpeg2_head(None, temporal_reference, coding_type);
+        head.truncate(head.len() - 4);
         head.extend_from_slice(&[0, 0, 1, 0xB5, 0x8F, 0xFF, 0xF0 | structure, 0, 0, 0, 0]);
         head
     }
@@ -924,6 +951,40 @@ mod tests {
         let heads: Vec<Vec<u8>> = gop.iter().chain(gop.iter()).map(|&(r, t, s)| mpeg2_field_head(r, t, s)).collect();
         let vpts = mpeg2_presentation_order(&heads).expect("synthetic heads carry picture headers");
         assert_eq!(vpts, [4, 5, 0, 1, 2, 3, 10, 11, 6, 7, 8, 9]);
+    }
+
+    #[test]
+    fn a_coding_extension_past_the_short_head_is_read() {
+        // one GOP of I(2) B(0) B(1) as field pairs, one field per sample; the short head ends
+        // between the I fields' picture header and the extension that says they are fields
+        let mut bytes = Vec::new();
+        let mut samples = Vec::new();
+        for (r, t, s) in [(2, 1, 1), (2, 1, 2), (0, 3, 1), (0, 3, 2), (1, 3, 1), (1, 3, 2)] {
+            let head = mpeg2_field_head(r, t, s);
+            let header = mpeg2_head(None, r, t).len() - 4;
+            let offset = bytes.len() as u64;
+            bytes.resize(bytes.len() + if t == 1 { MPEG2_ORDER_HEAD - header } else { 0 }, 0);
+            bytes.extend(head);
+            samples.push(craft_media::mxf::Sample { offset, size: (bytes.len() as u64 - offset) as u32, pts: 0, key: t == 1, b_picture: t == 3 });
+        }
+        let reader = filmcraft_media::reader::MemReader(bytes.into());
+        assert_eq!(mpeg2_order_from_samples(&reader, &samples, MPEG2_ORDER_HEAD).unwrap(), None);
+        assert_eq!(mpeg2_bitstream_order(&reader, &samples).unwrap(), Some(vec![4, 5, 0, 1, 2, 3]));
+    }
+
+    #[test]
+    fn a_gop_after_a_whole_field_pair_is_not_taken_for_its_second_field() {
+        // each sample holds both fields of a frame; B(1) is bottom field first, and the next
+        // GOP's I(1) is top field first with the same reference
+        let pair = |r, t, first| [mpeg2_field_head(r, t, first), mpeg2_field_head(r, t, 3 - first)].concat();
+        let heads = [pair(2, 1, 1), pair(0, 3, 1), pair(1, 3, 2), pair(1, 1, 1), pair(0, 3, 1)];
+        assert_eq!(mpeg2_presentation_order(heads), Some(vec![2, 0, 1, 4, 3]));
+    }
+
+    #[test]
+    fn references_past_1023_keep_counting() {
+        let heads = (0..1030u16).map(|r| mpeg2_head(None, r % 1024, if r == 0 { 1 } else { 2 }));
+        assert_eq!(mpeg2_presentation_order(heads), Some((0..1030).collect()));
     }
 
     #[test]
