@@ -298,14 +298,14 @@ fn usage_counts_sequence_uses() {
     let (v, a) = project_panel::usage(&s.project, used);
     assert!(v + a > 0);
     let it = s.project.item(used).unwrap();
-    let (text, _) = project_panel::cell(&s, it, if v > 0 { "Video Usage" } else { "Audio Usage" });
+    let (text, _) = project_panel::cell(&s.project, it, if v > 0 { "Video Usage" } else { "Audio Usage" });
     assert_eq!(text, (if v > 0 { v } else { a }).to_string());
     assert!(!matches!(it.kind, ItemKind::Graphic { .. }));
 }
 
 /// The List view's Proxy column follows the stale rule the proxy badge shows: once the file its
-/// proxy was made from is written over, the column no longer says the proxy is attached but that
-/// it is out of date, in the badge's words.
+/// proxy was made from is written over and read again, the column no longer says the proxy is
+/// attached but that it is out of date, in the badge's words.
 #[test]
 fn the_proxy_column_says_a_stale_proxy_is_out_of_date() {
     fn clip(s: &mut Session, id: ItemId) -> &mut MediaClip {
@@ -313,23 +313,23 @@ fn the_proxy_column_says_a_stale_proxy_is_out_of_date() {
     }
     let mut s = demo();
     let id = media(&s)[0];
-    let proxy_cell = |s: &Session| project_panel::cell(s, s.project.item(id).unwrap(), "Proxy").0;
-    let dir = crate::media_test_util::tmp_dir("proxy-column");
-    let file = dir.join("a.mov");
+    let proxy_cell = |s: &Session| project_panel::cell(&s.project, s.project.item(id).unwrap(), "Proxy").0;
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("a.mov");
     std::fs::write(&file, b"the file the proxy is made from").unwrap();
     let path = file.to_string_lossy().into_owned();
-    clip(&mut s, id).media = MediaRef::File { path: path.clone() };
-    let origin = s.media.proxy_origin(&path, &*s.services);
-    clip(&mut s, id).attach_proxy(MediaRef::File { path: "proxy.mp4".into() }, origin);
+    let record = crate::media_pool::read_record(&path, &*s.services).unwrap();
+    let m = clip(&mut s, id);
+    m.media = MediaRef::File { path };
+    m.record_read(record);
+    let origin = m.original();
+    m.attach_proxy(MediaRef::File { path: "proxy.mp4".into() }, origin);
     s.execute("media.refreshChanged", json!({})).unwrap();
-    let current = proxy_cell(&s);
+    let [_, attached, out_of_date] = project_panel::PROXY_WORDS;
+    assert_eq!(proxy_cell(&s), attached, "made from the file as it is");
     std::fs::write(&file, b"another file, written over the one the proxy is made from").unwrap();
     s.execute("media.refreshChanged", json!({})).unwrap();
-    let stale = proxy_cell(&s);
-    assert_ne!(stale, current, "a stale proxy is not reported as the current one is");
-    let [.., out_of_date] = project_panel::PROXY_WORDS;
-    assert_eq!(stale, out_of_date, "the column and the proxy badge say the same of a stale proxy");
-    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(proxy_cell(&s), out_of_date, "the column and the proxy badge say the same of a stale proxy");
 }
 
 #[test]
@@ -453,16 +453,16 @@ fn metadata_identity_survives_columns_sort_edit_and_reload() {
     assert_ne!(cols.iter().find(|c| c.name == "Mood").unwrap().width, 171.0);
     s.execute("project.sort", json!({"column": "metadata:Name", "descending": false})).unwrap();
     let mut order = vec![a, b];
-    project_panel::sort_items(&s, &mut order, &s.prefs.project_panel.view.sort);
+    project_panel::sort_items(&s.project, &mut order, &s.prefs.project_panel.view.sort);
     assert_eq!(order, vec![b, a]);
     let it = s.project.item(a).unwrap();
     for (key, expected) in
         [("Name", name.as_str()), ("metadata:Name", "z custom"), ("Scene", "upper"), ("metadata:scene", "lower"), ("Mood", "z"), ("mood", "a")]
     {
-        assert_eq!(project_panel::cell(&s, it, key).0, expected);
+        assert_eq!(project_panel::cell(&s.project, it, key).0, expected);
     }
-    assert_eq!(project_panel::cell(&s, it, "Name (metadata)").0, "literal suffix");
-    assert_eq!(project_panel::cell(&s, it, "metadata:metadata:Name").0, "literal prefix");
+    assert_eq!(project_panel::cell(&s.project, it, "Name (metadata)").0, "literal suffix");
+    assert_eq!(project_panel::cell(&s.project, it, "metadata:metadata:Name").0, "literal prefix");
     assert_eq!(FindQuery::simple(&metadata_id("Name"), FindOp::Matches, "z custom").find(&s.project), vec![a]);
     assert_eq!(FindQuery::simple("scene", FindOp::Matches, "lower").find(&s.project), vec![a]);
     assert_eq!(FindQuery::simple("SCENE", FindOp::Matches, "upper").find(&s.project), vec![]);
@@ -556,7 +556,7 @@ fn new_items_land_in_the_given_bin() {
 fn a_subclip_of_a_subclip_shows_its_media_cells_in_the_project_panel() {
     // the whole four seconds, so the subclips' Media Duration is the media's
     let (s, media, direct, nested) = crate::media_test_util::subclip_chain(0, 100);
-    let cell = |id: ItemId, column: &str| project_panel::cell(&s, s.project.item(id).unwrap(), column).0;
+    let cell = |id: ItemId, column: &str| project_panel::cell(&s.project, s.project.item(id).unwrap(), column).0;
     assert!(!cell(media, "Video Info").is_empty(), "the bars carry picture");
     for column in ["Frame Rate", "Media Duration", "Video Info"] {
         assert_eq!(cell(nested, column), cell(direct, column), "{column} of a subclip of a subclip");

@@ -322,11 +322,12 @@ fn execute(
                 .and_then(|_| std::fs::copy(from, to))
                 .map_err(|e| format!("copying {from}: {e}"))?;
         }
-        let identity = crate::relink::identity_of(services, &w.out).ok();
+        let record = crate::media_pool::read_record(&w.out, services).ok();
         if let Some(mm) = proj.item_mut(w.item).and_then(|i| i.as_media_mut()) {
             mm.media = MediaRef::File { path: w.out.clone() };
             mm.offline = false;
-            mm.identity = identity;
+            mm.identity = record.as_ref().and_then(|r| r.identity);
+            mm.last_read = record.map(|r| r.read);
             match (&w.proxy, w.range) {
                 // the proxy's copy beside its original's: still made from what it was made from
                 (Some((_, to)), None) => mm.proxy = Some(MediaRef::File { path: to.clone() }),

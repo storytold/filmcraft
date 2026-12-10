@@ -76,7 +76,7 @@ impl FilmcraftApp {
     /// ([`filmcraft_engine::MediaPool::picture_key`]), so their frames survive unrelated edits;
     /// other items (sequences) follow the project revision.
     pub fn item_revision(&self, item: filmcraft_project::ItemId) -> u64 {
-        self.session.media.picture_key(&self.session.project, item, &*self.session.services).unwrap_or(self.session.revision)
+        self.session.media.picture_key(&self.session.project, item).unwrap_or(self.session.revision)
     }
 
     /// Get a thumbnail texture for an item at a media time (requested at low priority).

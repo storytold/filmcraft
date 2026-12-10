@@ -452,14 +452,24 @@ the same name. The field is optional (`skip_serializing_if`); it and `ProjectSet
 v6, so builds that would drop them on save refuse the file instead. Projects from older builds
 have no identity, so relinking them skips the fingerprint check.
 
-Attaching a proxy also records beside it the original it was made from
-(`MediaClip::proxy_made_from`, a `ProxyOrigin`): the file, absolute with `.` and `..` folded (the
-form a reopened project gives it; the browser's own name for a file it was given); its **stamp**
-(size and modification time in nanoseconds from 1970, the time hex-encoded like the fingerprint,
-with a `-` before a time before 1970); and its identity. Each can be absent on its own: the stamp
-where the host keeps no modification time (the browser), the identity where the file couldn't be
-read, and both for a missing original. The field is optional and needs no schema step: a project
-from an older build, or saved by one, has none, and its proxies are never stale, as before.
+FilmCraft also records what it last read of each file (`MediaClip::last_read`, a `FileRead`): the
+file, in one spelling, and its **stamp** (size and modification time in nanoseconds from 1970, the
+time hex-encoded like the fingerprint, with a `-` before a time before 1970). The spelling is the
+file the open reached, with symbolic links resolved, so `link/../a.mov` is the file the link's
+target folder holds, not `a.mov` beside the link; a path that names no file is made absolute
+without folding `..`, and the browser keeps its own name for a file it was given. With the
+identity, it is the item's **record of its original** (`MediaClip::original`, a `FileRecord`).
+Its stamp is taken from the open that reads the file, from the file held open: at import, when
+the media watcher reads a changed file again, and when a relink (Link Media, Replace Footage,
+Reconnect Full Resolution Media) opens its candidate. Import and a relink read the identity
+through that same open, so a relink records the candidate it checked; the watcher reads it just
+after, as it always has. Opening a project, and an import that finds a missing file again, take
+the stamp of each file the pool will open anew, leaving its identity as recorded. Attaching a proxy records
+beside it the original it was made from (`MediaClip::proxy_made_from`, a record of the same kind).
+Each part can be absent on its own: the stamp where the host keeps no modification time (the
+browser), the identity where the file couldn't be read. Both fields are optional and need no
+schema step: a project from an older build, or saved by one, has neither. Its proxies are never
+stale, as before, and its items are recorded when this build opens it.
 
 ### Offline media
 
@@ -573,56 +583,79 @@ full resolution (48 dB at ½ playback resolution). **Export always uses full res
 (`MediaPool::full_res_provider`). Toggling proxies bumps the revision so caches refresh, but it is
 not an edit and doesn't mark the project as modified.
 
-A proxy is **stale** once the item's original is no longer the one recorded in `proxy_made_from`.
-The media pool compares the record with its own look at the file, taken once per project opened
-and again whenever the watcher reads the file again (Settings ▸ Media ▸ Automatically refresh
-growing files, `media.refreshChanged`) or the item is linked to a file. A command that records what
-a proxy is made from makes that record the pool's look once its edit is made, and the monitors
-read the item again with it; a command that is refused, or a job that attaches nothing, changes no
-look. The watcher's first look at a file the pool already looked at and saw otherwise (a proxy
-attached while automatic refresh was off, its original replaced since) reads the file again, as
-any change does. The look is not part of the project, so an undo or a reopened project can't
-bring back a file written over since. Each decision reads one look from start to end, so it never
-weighs one file's stamp against another's identity.
+A proxy is **stale** when the project's two records say it was made from another file than the
+one its item reads: `proxy_made_from` against the item's record of its original
+(`MediaClip::proxy_is_stale`). Nothing is read to decide it, so playback, the monitors' picture
+keys, `media.status`, `media.findMissing` and the Project panel all decide it from the project
+alone.
 
-- **The same stamp** is the same file as far as anything short of reading it all can tell,
-  at the same path or another (a moved project, a copy that kept its time), so nothing is read.
+- **The same stamp** is the same file as far as anything short of reading it all can tell, at the
+  same path or another (a moved project, a copy that kept its time).
 - **The same file with another stamp** was written over, even at the same size with its first and
-  last MiB unchanged, which is all its identity reads, however its path was spelled (a relative
-  path given in this session, the absolute one a reopened project gives). A file whose time alone
-  changed (`touch`) counts as written over too, as the watcher already treats it.
+  last MiB unchanged, which is all its identity reads. A file whose time alone changed (`touch`)
+  counts as written over too, as the watcher already treats it.
 - **Another file with another stamp** (Link Media, Replace Footage, a copy that didn't keep its
   time: `cp` without `-p` gives it a new one, and FAT and exFAT drives store times far more
-  coarsely than nanoseconds) is compared by identity. Reading it costs 2 MiB of the file, once per
-  look. A record made while the original couldn't be read has no identity, so another file makes
-  it stale. Bytes the browser is still fetching aren't known yet: the proxy stands in for them, and
-  the next check reads them.
-- **A file that won't open** after a change (refused, or not media FilmCraft reads) is looked at
-  again all the same, so its proxy is stale. The pool also lets go of the source it opened from
-  the file before, so the item shows the file as it is, the offline slate, rather than the old file
-  through a source still holding it open; once the file opens again, the watcher reads it.
+  coarsely than nanoseconds) is compared by identity. A proxy's record without an identity is of
+  its own file alone, so another file makes it stale.
+- **When the records can't tell**, the proxy is current: it stands in, as it does for a missing
+  original. That is so for an item with no record of its original yet and a proxy attached by an
+  older build, and when the item's record has no identity and the stamps don't settle it.
 - **What can't be seen:** a file written over at the same size with its modification time set
   back, or another file with the same stamp or, failing that, the same identity. Telling those
   apart would mean reading every byte.
 
-A stale proxy is not read: the monitors show the original, as export does.
-`media.findMissing` lists the item as `proxyStale`,
-`media.status` gives its proxy `stale: true`, and its badge and the List view's Proxy column read
-**Out of date** (the column reads **Attached** for a current proxy). Create Proxies
-makes a new one, made from the file the item reads now. A proxy job opens a copy of the file of
-its own, and its proxy records what that copy read: the stamp the open file had and its identity,
-read through the copy's own reader. So no file put at the path before or after the open, gone or
-written over by the time the proxy is attached, changes what it was made from. A file that won't
-open as it is now makes no proxy: the job never reads the monitors' source instead, which may hold
-the file as it was. A job's proxy or transcode goes into the project only if, when the job ends,
-its item names the path and length it named when the job started, and that file is still the one
-the copy read; the check compares those two states only, so an item linked away and back to the
-same unchanged file still takes it. Proxies written without attaching them (`attach: false`) are
-the job's whole product, so no change to their originals refuses them. A proxy attached by hand
-records its item's file as it is then. Reconnect Full Resolution Media names the new file as the
-original of a current proxy, so it stays current; a stale proxy keeps its record, so it stays
-stale unless the new file is the one the record describes (a copy of the original it was made
-from). Which it is, is decided on the file as it is then, not on the pool's last look.
+A change is seen when FilmCraft reads the file anew: the media watcher reading a changed file again
+(Settings ▸ Media ▸ Automatically refresh growing files, or `media.refreshChanged`), a relink,
+Reconnect Full Resolution Media, an import that finds a missing file again, and opening the
+project. The watcher's first look at a file only remembers its stamp. **With automatic refresh off,
+a file replaced on disk is seen only on those occasions**: until then the item's record, the
+monitors' decoder and the proxy all still describe the file as it was read. A changed file that
+won't open (refused, or not media FilmCraft reads) is recorded by the stamp the watcher saw, so its
+proxy is stale, and the pool lets go of the source it opened from the file before: the item shows
+the file as it is, the offline slate, rather than the old file through a source still holding it
+open. The watcher tries such a file again only once its stamp changes again: one that becomes
+readable without a new size or modification time is read again by a relink, an import that finds
+it, or the project opened again. A missing original that comes back unreadable is recorded the same
+way: by the watcher if it saw the file before it went missing, else by an import that finds it, a
+relink or the project opened again; until then its proxy stands in for it. What was read of a
+file is a fact about the file, not an edit: undo, redo and a cancelled gesture keep each item's
+latest record of its original (the stamp, and the identity read with it) while it names the same
+file, so an undo can't bring back a file written over since,
+and a project saved before the change is compared, once opened again, with the file as it is then.
+
+A stale proxy is not read: the monitors show the original, as export does. `media.findMissing`
+lists the item as `proxyStale`, unless its proxy file is missing too, which it lists first as
+`proxyMissing`; `media.status` gives its proxy `stale: true` either way. Its badge and the List
+view's Proxy column read **Out of date** (the column reads **Attached** for a current proxy).
+Create Proxies makes a new one, made from the file the item reads now.
+
+A proxy job opens a copy of the file of its own, and its proxy records what that copy read: the
+stamp the open file had and its identity, read through the copy's own reader. So no file put at
+the path before or after the open changes what it was made from. The copy's reader, reopened
+after the pool of open files closed it, reaches only the file it opened on unix (its device and
+inode). On Windows it can compare the file's length alone, as `std` exposes no stable file
+identity there, so a file at least as long put at the path while the job runs can be read in its
+place. A file that won't open as it is now makes no proxy: the job never reads the monitors'
+source instead, which may hold the file as it was.
+
+A job's output goes into the project only if, when the job ends, its item names the path and
+length it named when the job started, and the records agree on the copy that output was encoded
+from; each output is checked against its own copy, so a job that read one item's file twice never
+takes one output for the other. A proxy attaches unless the item's record says the copy read
+another file: it stands in for an original that went missing meanwhile, as a proxy does. An ingest
+transcode takes its item's place only when the records say it is a copy of the very file the item
+records, so one whose item has no record of its original is refused. An original that went missing
+while the job ran was not read since, so its copy still matches: its transcode is linked in its
+place. Proxies written without attaching them (`attach: false`) are the job's whole product, so no
+change to their originals refuses them.
+
+A proxy attached by hand records its item's record of its original. A relink records the candidate
+it checked, as its open read it, even if the path names another file by the time the link is made.
+Reconnect Full Resolution Media names the new file as the original of a proxy the records say was
+made from the item's original, so it stays current. A stale proxy, or one the records can't tell,
+keeps what it was made from, so it is current on the new file only if that record describes it (a
+copy of the original it was made from).
 
 **Cost.** These numbers are from `proxy_playback_perf_4k`, an ignored test: `RAYON_NUM_THREADS=1
 cargo test --release -p filmcraft-engine proxy_playback_perf_4k -- --ignored --nocapture`. It plays a

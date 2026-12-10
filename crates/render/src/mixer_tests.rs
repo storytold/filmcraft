@@ -77,6 +77,7 @@ fn audio_clips_from_one_container_mix_distinct_streams() {
             proxy: None,
             proxy_made_from: None,
             identity: None,
+            last_read: None,
         })),
         None,
     );
@@ -678,6 +679,7 @@ fn nested_tone(inner_rate: u32) -> (Project, ItemId, SourceMap, Arc<Tone>) {
             proxy: None,
             proxy_made_from: None,
             identity: None,
+            last_read: None,
         })),
         None,
     );

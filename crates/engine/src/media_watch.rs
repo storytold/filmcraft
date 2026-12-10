@@ -12,22 +12,27 @@
 //! agents).
 //!
 //! Refreshing opens the file again: the item gets the file's new [`MediaInfo`] (a longer
-//! duration, another frame size) and identity (so relinking compares against the new file), the
-//! media pool swaps in the new source (the old one still indexes the file as it was), and the
-//! view is refreshed without an undo step or modifying a clean project ([`Session::bump_view`]):
-//! the file changed, not the edit. A file seen for the first time is only remembered, unless the
-//! pool looked at it before and saw another file. One that can't be opened (still being written)
-//! is tried again once it changes again, not on every look; meanwhile the pool lets go of the
-//! source opened from the file before, so the item shows the slate rather than the old file. The
-//! pool looks at a changed file again whether or not it opens, so a proxy made from it before
-//! reads as stale ([`MediaPool::proxy_is_stale`]).
+//! duration, another frame size), the stamp that open saw and the file's identity (the item's
+//! record of its original, [`MediaClip::last_read`]; relinking compares against the new file, and
+//! a proxy made from the file before is stale, [`MediaClip::proxy_is_stale`]); the media
+//! pool swaps in the new source (the old one still indexes the file as it was), and the view is
+//! refreshed without an undo step or modifying a clean project ([`Session::bump_view`]): the file
+//! changed, not the edit. A file seen for the first time is only remembered. One that can't be
+//! opened (still being written, or not media FilmCraft reads) keeps its new stamp, and is tried
+//! again only once its stamp changes again, not on every look: a file that becomes readable without
+//! a new size or modification time is read again only by a relink or the project opened again.
+//! Meanwhile the item records the stamp it was seen with, so a proxy made from the file before is
+//! stale, and the pool lets go of the source opened from the file before, so the item shows the
+//! slate rather than the old file.
 //!
 //! [`MediaInfo`]: filmcraft_media::MediaInfo
+//! [`MediaClip::last_read`]: filmcraft_project::MediaClip::last_read
+//! [`MediaClip::proxy_is_stale`]: filmcraft_project::MediaClip::proxy_is_stale
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use filmcraft_project::{ItemId, ItemKind, MediaRef, Project};
+use filmcraft_project::{FileRead, FileRecord, ItemId, ItemKind, MediaRef, Project};
 use serde_json::{Value, json};
 
 use crate::{MediaPool, Result, Session};
@@ -39,14 +44,39 @@ pub type Stamp = filmcraft_project::FileStamp;
 pub type MediaScan = Arc<Mutex<Option<Vec<(String, Option<Stamp>)>>>>;
 
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn stamp(path: &str) -> Option<Stamp> {
+fn stamp(path: &str) -> Option<Stamp> {
     let meta = std::fs::metadata(path).ok()?;
     Some(Stamp::new(meta.len(), meta.modified().ok()?))
 }
 
 #[cfg(target_arch = "wasm32")]
-pub(crate) fn stamp(_: &str) -> Option<Stamp> {
+fn stamp(_: &str) -> Option<Stamp> {
     None
+}
+
+/// The file a media item's `path` leads to as it is now, with its stamp, as a record of a read
+/// ([`filmcraft_project::FileRead`]); None when the pool doesn't follow the path, the file isn't
+/// there, or the host keeps no stamps (the browser).
+fn read_now(pool: &MediaPool, path: &str) -> Option<FileRead> {
+    let file = pool.follow(path).ok()?;
+    let stamp = stamp(&file)?;
+    Some(FileRead { file: crate::doc_path::spelled_out(&file), stamp: Some(stamp) })
+}
+
+/// Take the files of `items` (file media not made offline) as they are now as what FilmCraft last
+/// read of them, where the pool opens them anew without the watcher: a project opened, files that
+/// came back after they were missing. The pool opens each when it is next shown, so a proxy made
+/// from a file written over meanwhile is stale from then on, as the source then reads the new
+/// file. Their identities are left as import or a relink recorded them. Not an edit.
+pub(crate) fn note_reads(p: &mut Project, pool: &MediaPool, items: &[ItemId]) {
+    for item in items {
+        let Some(m) = p.item(*item).and_then(|it| it.as_media()).filter(|m| !m.offline) else { continue };
+        let MediaRef::File { path } = &m.media else { continue };
+        let Some(read) = read_now(pool, path).filter(|read| m.last_read.as_ref() != Some(read)) else { continue };
+        if let Some(m) = p.item_mut(*item).and_then(|it| it.as_media_mut()) {
+            m.last_read = Some(read);
+        }
+    }
 }
 
 /// The files of `p`'s file media items (made-offline ones aside): each item's path → the file the
@@ -107,7 +137,7 @@ impl Session {
     fn apply_media_stamps(&mut self, now: Vec<(String, Option<Stamp>)>) -> Result<Value> {
         // Only the files the project uses now are remembered.
         let before: HashMap<String, Stamp> = std::mem::take(&mut self.media_stamps);
-        let mut changed = BTreeSet::new();
+        let mut changed = BTreeMap::new();
         for (path, stamp) in now {
             match (before.get(&path), stamp) {
                 // Not there right now (an app saving by delete and rename): keep the last stamp.
@@ -115,15 +145,8 @@ impl Session {
                     self.media_stamps.insert(path, *old);
                 }
                 (old, Some(new)) => {
-                    // A file seen for the first time is only remembered, unless the media pool
-                    // looked at it before (a proxy attached with automatic refresh off) and saw
-                    // another file: that look is the earlier one, and the file changed since.
-                    let since = match old {
-                        Some(old) => *old != new,
-                        None => self.media.saw_other_than(&path, new),
-                    };
-                    if since {
-                        changed.insert(path.clone());
+                    if old.is_some_and(|o| *o != new) {
+                        changed.insert(path.clone(), new);
                     }
                     self.media_stamps.insert(path, new);
                 }
@@ -134,17 +157,20 @@ impl Session {
             return Ok(json!({"refreshed": []}));
         }
         let mut fresh = Vec::new();
-        let mut failed = BTreeSet::new();
+        // the changed files that won't open, with what was seen of them
+        let mut failed: BTreeMap<String, FileRead> = BTreeMap::new();
         for (id, it) in &self.project.items {
             let Some(m) = it.as_media().filter(|m| !m.offline) else { continue };
             let MediaRef::File { path } = &m.media else { continue };
-            if !changed.contains(path) || failed.contains(path) {
+            let Some(stamp) = changed.get(path) else { continue };
+            if failed.contains_key(path) {
                 continue;
             }
             let Ok(file) = self.media.follow(path) else { continue };
-            // Opened the way import opens it, so the info is what a new import would get.
-            match self.media.open_file(&file, &*self.services) {
-                Ok(src) => {
+            // Opened the way import opens it, so the info is what a new import would get, and the
+            // stamp is the one that open saw.
+            match self.media.open_file_read(&file, &*self.services) {
+                Ok((src, read)) => {
                     let mut info = src.info().clone();
                     if info.kind == filmcraft_media::MediaKind::Still
                         && let Some(v) = info.video.as_mut()
@@ -152,44 +178,44 @@ impl Session {
                         v.frame_rate = crate::settings::timebase_rate(&self.prefs.media.indeterminate_timebase);
                     }
                     let identity = crate::relink::identity_of(&*self.services, &file).ok();
-                    fresh.push((*id, path.clone(), info, identity, src));
+                    fresh.push((*id, path.clone(), info, FileRecord { read, identity }, src));
                 }
                 Err(_) => {
-                    failed.insert(path.clone());
+                    failed.insert(path.clone(), FileRead { file: crate::doc_path::spelled_out(&file), stamp: Some(*stamp) });
                 }
             }
         }
         // A changed file that won't open is no longer the one the item's source was opened from:
-        // the pool lets go of that source, of the item's proxy's and of its look at the file, so
-        // the item reads the file as it is (the slate, until it opens) rather than the old one
-        // through a source still holding it, a proxy made from it before reads as stale, and the
-        // item's pictures are keyed apart from those of before. The project is left alone.
-        let mut let_go = false;
+        // the pool lets go of that source and of the item's proxy's, so the item reads the file as
+        // it is (the slate, until it opens) rather than the old one through a source still holding
+        // it, and its pictures are keyed apart from those of before. The item records the stamp the
+        // file was seen with, so a proxy made from it before is stale, but not an identity: Make
+        // Offline trusts the identity as the file the project imported or linked.
+        let mut let_go = Vec::new();
         for it in self.project.items.values() {
             if let Some(m) = it.as_media()
                 && !m.offline
-                && matches!(&m.media, MediaRef::File { path } if failed.contains(path))
+                && let MediaRef::File { path } = &m.media
+                && let Some(read) = failed.get(path)
             {
                 self.media.remove(it.id);
-                let_go = true;
+                let_go.push((it.id, read.clone()));
             }
         }
-        // A file that can't be opened (still being written, or not media FilmCraft reads) keeps its
-        // new stamp: it is tried again once it changes again, not on every look.
-        if fresh.is_empty() {
-            if let_go {
-                self.bump_view();
-            }
+        if fresh.is_empty() && let_go.is_empty() {
             return Ok(json!({"refreshed": []}));
         }
         let p = Arc::make_mut(&mut self.project);
+        for (id, read) in let_go {
+            if let Some(m) = p.item_mut(id).and_then(|i| i.as_media_mut()) {
+                m.last_read = Some(read);
+            }
+        }
         let mut refreshed: Vec<ItemId> = Vec::new();
-        for (id, path, info, identity, src) in fresh {
+        for (id, path, info, record, src) in fresh {
             if let Some(m) = p.item_mut(id).and_then(|i| i.as_media_mut()) {
                 m.info = info;
-                if identity.is_some() {
-                    m.identity = identity;
-                }
+                m.record_read(record);
                 self.media.insert_reopened_file(id, &path, src, m.interpret.raw);
                 refreshed.push(id);
             }

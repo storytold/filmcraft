@@ -67,7 +67,7 @@ impl BinModel<ProjectKey> for FilmBins<'_> {
         }
         let Some(bin) = project.root.find_bin(id) else { return };
         // The bin's own order (User Order): the view sorts it by its own column, the list's or Sort Icons'.
-        let (bins, items) = pp::bin_children(&self.app.session, bin, &pp::SortSpec::default());
+        let (bins, items) = pp::bin_children(project, bin, &pp::SortSpec::default());
         out.extend(bins.into_iter().map(|bin| ModelEntry::Bin(ProjectKey::Bin(bin.0))));
         if parent.is_none() && self.search_bins {
             out.extend(project.search_bins.iter().map(|bin| ModelEntry::Bin(ProjectKey::Bin(bin.id.0))));
@@ -161,7 +161,7 @@ impl BinModel<ProjectKey> for FilmBins<'_> {
         if name == "Label" {
             return super::labels::name(&self.app.session.prefs.labels, item.label, item.custom_label_color).as_str().to_owned();
         }
-        let value = pp::cell(&self.app.session, item, name).0;
+        let value = pp::cell(&self.app.session.project, item, name).0;
         if matches!(name, "Media Type" | "Proxy") { I18N.t(lang(), &value).to_owned() } else { value }
     }
 
@@ -174,7 +174,7 @@ impl BinModel<ProjectKey> for FilmBins<'_> {
         if name == "Label" {
             return None;
         }
-        match pp::cell(&self.app.session, item, name).1 {
+        match pp::cell(&self.app.session.project, item, name).1 {
             pp::SortKey::Num(value) => Some(value),
             pp::SortKey::Text(_) => None,
         }
@@ -278,7 +278,7 @@ pub fn media_badge(app: &FilmcraftApp, it: &filmcraft_project::ProjectItem) -> B
         }
     }
     b.proxy = m.proxy.is_some();
-    b.proxy_stale = app.session.media.proxy_is_stale(id, m, &*app.session.services);
+    b.proxy_stale = m.proxy_is_stale();
     b.proxy_on = app.session.media.use_proxies();
     b
 }

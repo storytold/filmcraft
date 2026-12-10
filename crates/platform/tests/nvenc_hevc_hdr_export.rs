@@ -47,6 +47,7 @@ fn project(working: WorkingSpace) -> (Arc<Project>, filmcraft_project::ItemId, S
             proxy: None,
             proxy_made_from: None,
             identity: None,
+            last_read: None,
         })),
         None,
     );

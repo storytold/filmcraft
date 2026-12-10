@@ -84,18 +84,18 @@ pub fn resolve(stored: &str, document: Option<&Path>) -> Result<String, NotFollo
     path.into_os_string().into_string().map_err(|_| NotFollowed::Refused(Refused::Invalid))
 }
 
-/// `file`, a file the media pool opens, in the one spelling the pool follows a path stored in a
-/// document to ([`resolve`]): absolute, with `.` and `..` folded. So a file named one way in this session (a
-/// relative path given to the control channel, `a/../b`) and another once the project is opened
-/// again reads as the same file. A relative path is taken from the working directory, as the file
-/// system opens it. A file with no such spelling (one `resolve` refuses, the web host's virtual
-/// paths) keeps its own.
+/// `file`, a path the media pool opens, in the one spelling a record of a read keeps
+/// ([`filmcraft_project::FileRead::file`]): the file the open reaches, with symbolic links
+/// resolved (`std::fs::canonicalize`), so a path through a link and back out of it (`link/..`)
+/// names the file the open read, not the one a fold of its text gives. A path that names no file
+/// now is made absolute as the host does it, with nothing folded across a component that can't be
+/// resolved; a path with no such spelling (the web host's virtual paths) keeps its own.
 pub(crate) fn spelled_out(file: &str) -> String {
     if cfg!(target_arch = "wasm32") {
         return file.to_string();
     }
-    let Some(absolute) = std::path::absolute(file).ok().and_then(|p| p.into_os_string().into_string().ok()) else { return file.to_string() };
-    resolve(&absolute, None).unwrap_or(absolute)
+    let spelled = std::fs::canonicalize(file).or_else(|_| std::path::absolute(file));
+    spelled.ok().and_then(|p| p.into_os_string().into_string().ok()).unwrap_or_else(|| file.to_string())
 }
 
 /// Whether an unresolved `craft_docpath::resolve` result starts with a drive (`C:`) or a share
@@ -418,6 +418,7 @@ mod tests {
                 proxy: None,
                 proxy_made_from: None,
                 identity: None,
+                last_read: None,
             })),
             None,
         );
@@ -469,6 +470,7 @@ mod tests {
                 proxy: Some(MediaRef::File { path: dir.join("a.proxy.mp4").to_string_lossy().into_owned() }),
                 proxy_made_from: None,
                 identity: None,
+                last_read: None,
             })),
             None,
         );

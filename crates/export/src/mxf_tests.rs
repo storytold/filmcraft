@@ -35,6 +35,7 @@ fn project() -> (Arc<Project>, ItemId, SourceMap) {
                 proxy: None,
                 proxy_made_from: None,
                 identity: None,
+                last_read: None,
             })),
             None,
         )

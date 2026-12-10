@@ -128,7 +128,7 @@ pub fn import(s: &mut Session, path: &str, bytes: &[u8], format: Format, bin: Op
                     continue;
                 }
             };
-            let Ok(src) = media.open_file(&file, &*services) else {
+            let Ok((src, record)) = media.open_file_recorded(&file, &*services) else {
                 offline.push(mpath);
                 continue;
             };
@@ -138,7 +138,7 @@ pub fn import(s: &mut Session, path: &str, bytes: &[u8], format: Format, bin: Op
             if let Some(m) = proj.item_mut(id).and_then(|i| i.as_media_mut()) {
                 m.info = info;
                 m.offline = false;
-                m.identity = crate::relink::identity_of(&*services, &file).ok();
+                m.record_read(record);
             }
             if let (Some(tc), Some(rate)) = (rebase, rate) {
                 filmcraft_interchange::rebase_source_timecode(proj, id, tc, rate);

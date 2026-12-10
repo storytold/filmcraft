@@ -47,6 +47,7 @@ fn preview_item(
                         proxy: None,
                         proxy_made_from: None,
                         identity: None,
+                        last_read: None,
                     })),
                     metadata: Default::default(),
                     created: 0,

@@ -66,6 +66,7 @@ impl Builder {
                 proxy: None,
                 proxy_made_from: None,
                 identity: None,
+                last_read: None,
             })),
             None,
         );

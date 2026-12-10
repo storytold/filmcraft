@@ -575,8 +575,7 @@ fn current_identity(s: &Session, item: ItemId) -> Option<filmcraft_project::Medi
 /// and a proxy is read. A stale proxy is not read: the mix reads the original again, so the cache
 /// holds for it too.
 fn may_use_cache(s: &Session, item: ItemId) -> bool {
-    !(s.media.use_proxies()
-        && s.project.item(item).and_then(|it| it.as_media()).is_some_and(|m| m.proxy.is_some() && !s.media.proxy_is_stale(item, m, &*s.services)))
+    !(s.media.use_proxies() && s.project.item(item).and_then(|it| it.as_media()).is_some_and(|m| m.proxy.is_some() && !m.proxy_is_stale()))
 }
 
 /// What a cached transcript of `item` must match: the file's identity ([`current_identity`]), the

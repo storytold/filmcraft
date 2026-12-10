@@ -18,6 +18,7 @@ pub(crate) fn add_generator_clip(p: &mut Project, name: &str, src: &GeneratorSou
             proxy: None,
             proxy_made_from: None,
             identity: None,
+            last_read: None,
         })),
         None,
     )
@@ -208,22 +209,25 @@ fn projects_without_caption_tracks_load() {
     assert!(q.sequence(seq).unwrap().caption_tracks.is_empty());
 }
 
-/// A proxy saved by a build that recorded nothing beside it loads with nothing recorded, and
-/// saving the project again writes it as it was read.
+/// A project saved by a build that recorded neither what a proxy was made from nor what was last
+/// read of the file loads with nothing recorded, and saving it again writes it as it was read.
 #[test]
 fn a_proxy_saved_without_what_it_was_made_from_saves_unchanged() {
     let (mut p, clip, _) = demo_project();
     let m = p.item_mut(clip).unwrap().as_media_mut().unwrap();
     m.media = MediaRef::File { path: "a.mov".into() };
-    let origin =
-        ProxyOrigin { file: "a.mov".into(), stamp: Some(FileStamp { size: 1, modified: 1 }), identity: Some(MediaIdentity { size: 1, fingerprint: 1 }) };
+    m.last_read = Some(FileRead { file: "a.mov".into(), stamp: Some(FileStamp { size: 1, modified: 1 }) });
+    m.identity = Some(MediaIdentity { size: 1, fingerprint: 1 });
+    let origin = m.original();
     m.attach_proxy(MediaRef::File { path: "a_Proxy.mov".into() }, origin);
     let mut old: serde_json::Value = serde_json::from_str(&p.to_json()).unwrap();
     let media = old["items"].as_object_mut().unwrap().values_mut().find_map(|it| it["kind"].get_mut("Media")).unwrap();
-    assert!(media.as_object_mut().unwrap().remove("proxy_made_from").is_some(), "the field an older build doesn't write");
+    for field in ["proxy_made_from", "last_read"] {
+        assert!(media.as_object_mut().unwrap().remove(field).is_some(), "{field}: a field an older build doesn't write");
+    }
     let q = Project::from_json(&old.to_string()).unwrap();
     let m = q.item(clip).unwrap().as_media().unwrap();
-    assert!(m.proxy.is_some() && m.proxy_made_from.is_none(), "the proxy, with nothing recorded beside it");
+    assert!(m.proxy.is_some() && m.proxy_made_from.is_none() && m.last_read.is_none(), "the proxy, with nothing recorded beside it");
     assert_eq!(serde_json::from_str::<serde_json::Value>(&q.to_json()).unwrap(), old, "saved again unchanged");
 }
 

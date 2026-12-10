@@ -87,7 +87,7 @@ fn metadata_out_point_is_the_last_frame_kept() {
     let g = s.execute("metadata.get", json!({"item": id.0})).unwrap();
     let it = s.project.item(id).unwrap();
     for (field_name, column) in [("In Point", "Video In Point"), ("Out Point", "Video Out Point")] {
-        assert_eq!(field(&g, field_name)["value"], json!(crate::project_panel::cell(&s, it, column).0), "{field_name}");
+        assert_eq!(field(&g, field_name)["value"], json!(crate::project_panel::cell(&s.project, it, column).0), "{field_name}");
     }
     let (_, range) = crate::commands::source_range(&s).unwrap();
     let rate = it.frame_rate();

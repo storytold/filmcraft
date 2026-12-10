@@ -58,7 +58,7 @@ fn main() {
             Some((rate, filmcraft_project::ItemKind::Media(m))) => (rate, m.info.video.as_ref().map_or(1920, |v| v.width)),
             _ => continue,
         };
-        let Some(rev) = s.media.picture_key(&s.project, id, &*s.services) else { continue };
+        let Some(rev) = s.media.picture_key(&s.project, id) else { continue };
         let key = FrameKey { target: Target::Item(id), frame: 0, size: 160, revision: rev, draft: false };
         server.request(key, rate.tick_of(0), 160.0 / width.max(1) as f32, &s.project.clone(), 50);
         keys.push(key);

@@ -74,14 +74,22 @@ pub struct MediaClip {
     pub offline: bool,
     /// Proxy media, if attached.
     pub proxy: Option<MediaRef>,
-    /// The original the proxy was made from, as it was when the proxy was attached
-    /// ([`Self::attach_proxy`]). None for proxies attached by older builds.
+    /// The original the proxy was made from ([`Self::attach_proxy`]): the item's record of its
+    /// original ([`Self::original`]) when the proxy was attached by hand, what a proxy job's own
+    /// copy of the file read when a job made it. None for proxies attached by older builds, and to
+    /// an item with no record of its original; such a proxy is never stale.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub proxy_made_from: Option<ProxyOrigin>,
+    pub proxy_made_from: Option<FileRecord>,
     /// Size and content fingerprint of the file when it was imported (or last linked); relinking
     /// checks a candidate against it. None for generators and projects from older builds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub identity: Option<MediaIdentity>,
+    /// The file FilmCraft last read for this item, and its stamp then: at import, a relink, the
+    /// media watcher reading a changed file again, and opening the project. With
+    /// [`Self::identity`], the item's record of its original ([`Self::original`]). None for
+    /// generators, and for projects from older builds until a read of this build.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_read: Option<FileRead>,
 }
 
 /// What a media file looked like when it was linked: its size plus a fast content fingerprint
@@ -121,23 +129,62 @@ impl FileStamp {
     }
 }
 
-/// The original file a proxy was made from, as it was when the proxy was attached. The engine's
-/// media pool compares it with the file the item reads now to tell whether the proxy still shows
-/// it: by its stamp, which changes when the file is written over in place whatever its size, and
-/// another file with another stamp (a relink, a copy that didn't keep its time) by its identity.
+/// A file as FilmCraft read it: which file it was, and its stamp then.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ProxyOrigin {
-    /// The file the item read, in one spelling (absolute, `.` and `..` folded, where the host has
-    /// such paths), so naming it another way later still names the same file.
+pub struct FileRead {
+    /// The file, in the one spelling the engine gives every file it reads (the path its open
+    /// followed, with symbolic links resolved, where the host has them), so a file named another
+    /// way later is still the same file, and a path through a link is the file the link led to.
     pub file: String,
-    /// Its stamp then; None where the host keeps none (no modification time), whether or not its
-    /// identity was read.
+    /// Its stamp then; None where the host keeps no modification time.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stamp: Option<FileStamp>,
-    /// Its identity then; None when it could not be read (a missing original), whether or not it
-    /// has a stamp. Without either, only `file` ties the proxy to it.
+}
+
+/// What FilmCraft knows of a media file from one read of it: the file and its stamp, and its
+/// identity. An item's record of its original ([`MediaClip::original`]) and the original its proxy
+/// was made from ([`MediaClip::proxy_made_from`]) are each one, and the proxy is stale when the two
+/// describe different files ([`Self::describes`]).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileRecord {
+    pub read: FileRead,
+    /// Its identity; None where none was read (an item imported from an interchange file while its
+    /// media was missing, a project from an older build).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub identity: Option<MediaIdentity>,
+}
+
+impl FileRecord {
+    /// Whether `now` is the file this record describes, from the two records alone:
+    /// - **the same stamp** is the same file as far as anything short of reading it all can tell,
+    ///   at the same path or another (a moved project, a copy that kept its time);
+    /// - **the same file with another stamp** was written over, even at its size with its first
+    ///   and last MiB kept, which is all an identity reads;
+    /// - **otherwise the identities decide**: a copy needn't keep its modification time (`cp`
+    ///   without `-p`; FAT and exFAT store times coarsely), so another file with another stamp is
+    ///   the same if its identity is. A record without an identity is of its own file alone.
+    ///
+    /// None when the records can't tell: `now` has no identity and the stamps don't settle it.
+    pub fn describes(&self, now: &FileRecord) -> Option<bool> {
+        self.describes_read(&now.read, now.identity)
+    }
+
+    fn describes_read(&self, read: &FileRead, identity: Option<MediaIdentity>) -> Option<bool> {
+        let same_file = self.read.file == read.file;
+        if let (Some(then), Some(now)) = (self.read.stamp, read.stamp) {
+            if then == now {
+                return Some(true);
+            }
+            if same_file {
+                return Some(false);
+            }
+        }
+        match (self.identity, identity) {
+            (Some(then), Some(now)) => Some(then == now),
+            (None, Some(_)) if !same_file => Some(false),
+            _ => None,
+        }
+    }
 }
 
 /// Integers as hex strings in JSON, at least 16 digits, with a `-` before a negative one's
@@ -191,10 +238,38 @@ impl MediaClip {
     pub fn duration(&self) -> Tick {
         self.info.duration
     }
-    /// Attach `proxy`, made from `origin`.
-    pub fn attach_proxy(&mut self, proxy: MediaRef, origin: ProxyOrigin) {
+    /// The item's record of its original: the file FilmCraft last read for it ([`Self::last_read`])
+    /// with its identity. None until this build read it.
+    pub fn original(&self) -> Option<FileRecord> {
+        Some(FileRecord { read: self.last_read.clone()?, identity: self.identity })
+    }
+    /// Take `record`, what a read of the item's file found, as the item's record of its original.
+    /// A read that took no identity keeps the one recorded before.
+    pub fn record_read(&mut self, record: FileRecord) {
+        self.last_read = Some(record.read);
+        if record.identity.is_some() {
+            self.identity = record.identity;
+        }
+    }
+    /// Whether the attached proxy was made from the original the item records now
+    /// ([`FileRecord::describes`]). None without a proxy, without a record of either (a proxy
+    /// attached by an older build, an item no read of this build reached), or when the records
+    /// can't tell.
+    pub fn proxy_made_from_original(&self) -> Option<bool> {
+        self.proxy.as_ref()?;
+        self.proxy_made_from.as_ref()?.describes_read(self.last_read.as_ref()?, self.identity)
+    }
+    /// Whether the attached proxy is stale: made from another file than the one the item records,
+    /// or from that file before it was written over, so its pictures are not the ones export
+    /// renders. Decided from the project alone; nothing is read. Where the records can't tell, the
+    /// proxy is current: it stands in for the original, as for a missing file.
+    pub fn proxy_is_stale(&self) -> bool {
+        self.proxy_made_from_original() == Some(false)
+    }
+    /// Attach `proxy`, made from `origin` (None: not known).
+    pub fn attach_proxy(&mut self, proxy: MediaRef, origin: Option<FileRecord>) {
         self.proxy = Some(proxy);
-        self.proxy_made_from = Some(origin);
+        self.proxy_made_from = origin;
     }
     /// Detach the proxy (returned), and forget what it was made from.
     pub fn detach_proxy(&mut self) -> Option<MediaRef> {
@@ -209,7 +284,7 @@ impl MediaClip {
     /// What the clip's media shows and plays depends on of the clip ([`MediaContent`]). Every
     /// field is named, so a new one has to be put in or left out here.
     pub fn content(&self) -> MediaContent<'_> {
-        let MediaClip { media, info, interpret, mark_in: _, mark_out: _, markers: _, offline, proxy: _, proxy_made_from: _, identity } = self;
+        let MediaClip { media, info, interpret, mark_in: _, mark_out: _, markers: _, offline, proxy: _, proxy_made_from: _, identity, last_read: _ } = self;
         MediaContent { media, info, interpret, offline: *offline, identity: identity.as_ref() }
     }
 }

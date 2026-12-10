@@ -1050,18 +1050,19 @@ fn edit_matching_sequence(s: &mut Session, p: &Value, item: Option<ItemId>, labe
 /// Import bytes as a media item (engine-level; the UI reads files through services).
 pub fn import_bytes(s: &mut Session, path: &str, bytes: std::sync::Arc<[u8]>, bin: Option<filmcraft_project::BinId>) -> Result<ItemId> {
     let name = std::path::Path::new(path).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| path.to_string());
-    let identity = crate::relink::identity_of_bytes(&bytes);
+    // bytes handed over, not a file opened: they have no stamp
+    let read = filmcraft_project::FileRead { file: crate::doc_path::spelled_out(path), stamp: None };
+    let record = filmcraft_project::FileRecord { read, identity: Some(crate::relink::identity_of_bytes(&bytes)) };
     let src = s.media.open_bytes(&name, bytes)?;
-    import_source(s, path, name, src, identity, bin)
+    import_source(s, path, name, src, record, bin)
 }
 
 /// Import a media file through the host's random-access reader ([`crate::Services::reader`]):
 /// only the container index is read now (web `Blob`s are never copied whole for containers).
 pub fn import_streamed(s: &mut Session, path: &str, bin: Option<filmcraft_project::BinId>) -> Result<ItemId> {
     let name = std::path::Path::new(path).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| path.to_string());
-    let identity = crate::relink::identity_of(&*s.services, path).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
-    let src = s.media.open_file(path, &*s.services)?;
-    import_source(s, path, name, src, identity, bin)
+    let (src, record) = s.media.open_file_recorded(path, &*s.services)?;
+    import_source(s, path, name, src, record, bin)
 }
 
 /// Import the image sequence that the numbered still `path` starts (File ▸ Import with Image
@@ -1085,8 +1086,9 @@ fn import_image_sequence_at_rate(
         None => ImageSequenceRate::MetadataOr(crate::settings::timebase_rate(&s.prefs.media.indeterminate_timebase)),
     };
     let src = crate::media_pool::open_image_sequence_with_rate(path, &*s.services, rate, &name)?;
-    let identity = crate::relink::identity_of(&*s.services, path).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
-    let id = import_source(s, path, name, src, identity, bin)?;
+    // its frames are read as they are shown: what is recorded is the first, the file the item names
+    let record = crate::media_pool::read_record(path, &*s.services).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
+    let id = import_source(s, path, name, src, record, bin)?;
     Ok((id, frames.len(), missing))
 }
 
@@ -1100,7 +1102,7 @@ fn import_source(
     path: &str,
     name: String,
     src: filmcraft_media::SharedSource,
-    identity: filmcraft_project::MediaIdentity,
+    record: filmcraft_project::FileRecord,
     bin: Option<filmcraft_project::BinId>,
 ) -> Result<ItemId> {
     let mut info = src.info().clone();
@@ -1128,7 +1130,8 @@ fn import_source(
                 offline: false,
                 proxy: None,
                 proxy_made_from: None,
-                identity: Some(identity),
+                identity: record.identity,
+                last_read: Some(record.read),
             })),
             bin,
         ))
@@ -1270,11 +1273,16 @@ fn import_paths(
     }
     // Newly imported files may resolve paths the project already listed as offline
     // (issue #110): rebuild s.offline.missing so the "Media missing" badge clears, and drop
-    // the cached slate of every item that came back so the monitors show the file again.
+    // the cached slate of every item that came back so the monitors show the file again. The
+    // pool opens each anew, so the file as it is now is what the item reads.
     let was_missing = s.offline.missing.clone();
     crate::relink::refresh(s);
-    for item in was_missing.iter().filter(|i| !s.offline.missing.contains(i)) {
+    let back: Vec<ItemId> = was_missing.iter().copied().filter(|i| !s.offline.missing.contains(i)).collect();
+    for item in &back {
         s.media.remove(*item);
+    }
+    if !back.is_empty() {
+        crate::media_watch::note_reads(std::sync::Arc::make_mut(&mut s.project), &s.media, &back);
     }
     Ok(out)
 }
@@ -5598,6 +5606,9 @@ pub(crate) fn install_project(s: &mut Session, mut proj: filmcraft_project::Proj
     s.offline = Default::default();
     let first = proj.sequences().next().map(|i| i.id);
     s.media.add_stored(&proj, path.as_deref());
+    // The new pool opens every file anew: what is there now is what the project reads.
+    let items: Vec<ItemId> = proj.items.keys().copied().collect();
+    crate::media_watch::note_reads(&mut proj, &s.media, &items);
     // Projects saved before stills applied EXIF Orientation keep a portrait still's
     // unturned size and the anchors baked from it (#4613).
     crate::still_migration::migrate_legacy_still_sizes(&mut proj, &s.media, &*s.services);

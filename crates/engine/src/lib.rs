@@ -1284,7 +1284,8 @@ impl Session {
         self.history.undo.truncate(to.undo);
         self.history.redo = to.redo;
         self.history.merge_key = None;
-        self.project = to.project;
+        let cur = std::mem::replace(&mut self.project, to.project);
+        self.keep_latest_reads(&cur);
         self.state = to.state;
         self.bump();
     }
@@ -1311,7 +1312,8 @@ impl Session {
             n += 1;
         }
         if let Some(prev) = earliest {
-            self.project = prev;
+            let cur = std::mem::replace(&mut self.project, prev);
+            self.keep_latest_reads(&cur);
             self.history.merge_key = None;
             self.fix_state();
             self.bump();
@@ -1374,6 +1376,7 @@ impl Session {
         let (label, prev, origin) = self.history.undo.pop()?;
         self.history.merge_key = None;
         let cur = std::mem::replace(&mut self.project, prev);
+        self.keep_latest_reads(&cur);
         self.fix_import_media_after_history_change(origin.as_deref(), &cur);
         self.history.redo.push((label.clone(), cur, origin));
         self.fix_state();
@@ -1386,11 +1389,39 @@ impl Session {
         let (label, next, origin) = self.history.redo.pop()?;
         self.history.merge_key = None;
         let cur = std::mem::replace(&mut self.project, next);
+        self.keep_latest_reads(&cur);
         self.fix_import_media_after_history_change(origin.as_deref(), &cur);
         self.history.undo.push((label.clone(), cur, origin));
         self.fix_state();
         self.bump();
         Some(label)
+    }
+
+    /// An item's record of its original ([`filmcraft_project::MediaClip::original`]: what FilmCraft
+    /// last read of its file, and the identity read with it) is a fact about the file, not an edit:
+    /// the media watcher and an import of files that came back take it without an undo step. So the
+    /// project an undo, a redo, a revert or a roll-back brings back keeps the latest record of every
+    /// item that still names the same file in `previous`, the project it replaced, and a proxy made
+    /// from that file before it changed stays stale.
+    fn keep_latest_reads(&mut self, previous: &Project) {
+        let newer: Vec<(ItemId, filmcraft_project::FileRecord)> = previous
+            .items
+            .values()
+            .filter_map(|it| {
+                let was = it.as_media()?;
+                let now = self.project.item(it.id)?.as_media()?;
+                (now.media == was.media && now.last_read != was.last_read).then(|| was.original()).flatten().map(|record| (it.id, record))
+            })
+            .collect();
+        if newer.is_empty() {
+            return;
+        }
+        let p = Arc::make_mut(&mut self.project);
+        for (id, record) in newer {
+            if let Some(m) = p.item_mut(id).and_then(|it| it.as_media_mut()) {
+                m.record_read(record);
+            }
+        }
     }
 
     fn fix_import_media_after_history_change(&mut self, origin: Option<&str>, previous: &Project) {

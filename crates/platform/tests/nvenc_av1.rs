@@ -41,6 +41,7 @@ fn av1_export_round_trips_mp4_sdr_pq_and_hlg() {
                 proxy: None,
                 proxy_made_from: None,
                 identity: None,
+                last_read: None,
             })),
             None,
         );
@@ -119,6 +120,7 @@ fn av1_default_export_preserves_frame_order_and_timestamps() {
             proxy: None,
             proxy_made_from: None,
             identity: None,
+            last_read: None,
         })),
         None,
     );

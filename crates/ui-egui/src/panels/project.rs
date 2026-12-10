@@ -594,7 +594,7 @@ fn preview_of(app: &FilmcraftApp) -> Option<Preview> {
     let id = app.session.state.project_selection.first().copied()?;
     let it = app.session.project.item(id)?;
     let p = &app.session.project;
-    let col = |c: &str| pp::cell(&app.session, it, c).0;
+    let col = |c: &str| pp::cell(p, it, c).0;
     let (vu, au) = pp::usage(p, id);
     let lines = vec![
         format!("{}{}", I18N.t(lang(), it.type_label()), if it.has_video() { format!(", {}", col("Video Info")) } else { String::new() }),
@@ -1562,6 +1562,7 @@ mod tests {
                     proxy: None,
                     proxy_made_from: None,
                     identity: None,
+                    last_read: None,
                 };
                 project.add_item(name, filmcraft_project::Label::Iris, filmcraft_project::ItemKind::Media(Box::new(clip)), None)
             })
@@ -1576,7 +1577,7 @@ mod tests {
     /// The premise of the File Size tests: the sizes' shown texts, in the order of their bytes, do not sort as text
     /// in that order, so only a sort by value gives it.
     fn assert_text_order_differs_from_byte_order(app: &FilmcraftApp, by_bytes: &[ItemId]) {
-        let texts: Vec<String> = by_bytes.iter().map(|id| pp::cell(&app.session, app.session.project.item(*id).unwrap(), "File Size").0).collect();
+        let texts: Vec<String> = by_bytes.iter().map(|id| pp::cell(&app.session.project, app.session.project.item(*id).unwrap(), "File Size").0).collect();
         let collator = craft::i18n::Collator::new("en");
         let mut as_text = texts.clone();
         as_text.sort_by(|a, b| collator.compare(a, b));

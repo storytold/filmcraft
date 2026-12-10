@@ -54,6 +54,7 @@ pub fn media(p: &mut Project, path: &str, video: bool, audio: bool, rate: FrameR
             proxy: None,
             proxy_made_from: None,
             identity: None,
+            last_read: None,
         })),
         None,
     )
@@ -76,6 +77,7 @@ pub fn generator(p: &mut Project, name: &str, g: Generator) -> ItemId {
             proxy: None,
             proxy_made_from: None,
             identity: None,
+            last_read: None,
         })),
         None,
     )

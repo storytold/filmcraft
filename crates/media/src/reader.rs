@@ -212,6 +212,7 @@ pub struct FileReader {
 /// path can tell whether it reached the file it opened or a new one its path now names.
 /// Where the host exposes no file identity (Windows: comparing would need
 /// `GetFileInformationByHandle`, and `unsafe` belongs to `crates/platform` alone) there is none.
+#[cfg(any(unix, windows))]
 fn file_id(m: &std::fs::Metadata) -> Option<(u64, u64)> {
     #[cfg(unix)]
     {
@@ -504,7 +505,7 @@ mod tests {
         let gone = dir.join("gone.bin");
         std::fs::write(&gone, b"0123456789").unwrap();
         let kept = FileReader::open_in(&gone, &pool).unwrap();
-        std::fs::write(&dir.join("third.bin"), b"x").unwrap();
+        std::fs::write(dir.join("third.bin"), b"x").unwrap();
         let filler = FileReader::open_in(&dir.join("third.bin"), &pool).unwrap(); // closes kept's file
         assert!(kept.read_at(4, &mut b).is_ok_and(|()| &b == b"456"), "the same file reopened and read");
         drop((opened, kept, filler));
