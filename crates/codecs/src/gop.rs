@@ -621,6 +621,10 @@ const CONTINUE_THROUGH: usize = 48;
 /// show them).
 const RUN_AHEAD: usize = 8;
 
+/// Samples after one within which the next picture in presentation order lies: a decoder holds
+/// at most a DPB (16 pictures) back.
+const MAX_REORDER: usize = 17;
+
 /// Threads that run the caches' decoding (see [`isolated`]); `None` where none can be made.
 #[cfg(not(target_arch = "wasm32"))]
 fn decode_pool() -> Option<&'static rayon::ThreadPool> {
@@ -1024,10 +1028,15 @@ impl GopCache {
         // The pictures up to the next one playback shows (as far ahead as this one is from the one
         // shown before) are not shown: they are kept back rather than read back.
         let run_ahead = if late_before.is_some() && shown_before.is_some() { RUN_AHEAD } else { 0 };
+        // The picture right after this one is handed out, though: a blended frame (Frame
+        // Blending, Optical Flow) asks for it next, without playback hints, and a kept-back
+        // picture would be decoded again from its sync sample. The next presented picture is
+        // within a reorder window of samples.
         if let (Some(h), Some(lo)) = (hidden.as_mut(), shown_before)
             && run_ahead > 0
         {
-            h.between.push((want_pts, want_pts.saturating_add(want_pts - lo)));
+            let next = (i + 1..s.count().min(i + 1 + MAX_REORDER)).map(|k| s.pts(k)).filter(|&p| p > want_pts).min();
+            h.between.push((next.unwrap_or(want_pts), want_pts.saturating_add(want_pts - lo)));
         }
         // with the lock held: see `isolated`
         let st = &mut *st;

@@ -195,7 +195,9 @@ fn pictures_playback_skips_are_kept_back_without_restarting_the_decoder() {
     assert_eq!(s.resets.load(Ordering::Relaxed), 1, "only the first request seeks");
     {
         let st = c.shared.state.lock().unwrap();
-        let between: Vec<i64> = st.frames.keys().copied().filter(|p| (33_000..64_000).contains(p) || (97_000..128_000).contains(p)).collect();
+        // the picture right after a shown one is handed out (a blended frame asks for it next;
+        // running_ahead_keeps_a_blended_frames_second_picture), the rest of the gap is not
+        let between: Vec<i64> = st.frames.keys().copied().filter(|p| (34_000..64_000).contains(p) || (98_000..128_000).contains(p)).collect();
         assert!(between.is_empty(), "pictures playback skips are not handed out: {between:?}");
     }
     // a request without playback hints for a skipped picture (a scrub) gets that exact picture
@@ -506,8 +508,24 @@ fn running_ahead_keeps_back_the_pictures_playback_skips() {
     // a 32 times faster source than the timeline: 128 due, 96 shown before, 160 is next
     assert_eq!(index_of(&c.frame_late(&s, 128_000, Some(128_000), Some(96_000)).expect("frame")), 128);
     let st = c.shared.state.lock().unwrap();
-    assert!(st.next > 129, "the decoder went on past the frame");
-    assert!(st.frames.keys().all(|&p| p <= 128_000), "the pictures it decoded ahead are not shown: none is read back");
+    assert!(st.next > 130, "the decoder went on past the frame");
+    // the picture right after the frame is handed out (a blended frame asks for it next); the
+    // others it decoded ahead are not shown: none is read back
+    assert!(st.frames.keys().all(|&p| p <= 129_000), "{:?}", st.frames.keys().filter(|&&p| p > 129_000).collect::<Vec<_>>());
+}
+
+#[test]
+fn running_ahead_keeps_a_blended_frames_second_picture() {
+    // A 240 fps source on a 23.976 timeline with Frame Blending: the frame due blends pictures 20
+    // and 21, the one before showed 11. The run ahead after 20 must not keep 21 back: the frame
+    // asks for it right after 20, without playback hints, and a kept-back picture is decoded
+    // again from its sync sample.
+    let s = samples(300, 250, 2, false);
+    let c = GopCache::new(None);
+    assert_eq!(index_of(&c.frame_late(&s, 20_000, Some(20_000), Some(11_000)).expect("frame")), 20);
+    let resets = s.resets.load(Ordering::Relaxed);
+    assert_eq!(index_of(&c.frame(&s, 21_000).expect("frame")), 21);
+    assert_eq!(s.resets.load(Ordering::Relaxed), resets, "the second picture came without restarting the decoder");
 }
 
 #[test]
