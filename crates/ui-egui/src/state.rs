@@ -421,18 +421,6 @@ pub struct MonitorChoice {
     pub primary: bool,
 }
 
-/// Full Screen on Monitor's display chooser (open when Some).
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct MonitorFullScreenDialog {
-    /// The Source Monitor (else the Program Monitor).
-    pub source: bool,
-    /// The displays connected when the command was pressed (refreshed when they changed).
-    pub displays: Vec<MonitorChoice>,
-    /// What the chooser tells the user, e.g. that the displays changed and a pick has to be redone.
-    #[serde(default)]
-    pub message: Option<String>,
-}
-
 /// An In/Out range drag in progress on a monitor's ruler.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RangeDraft {
@@ -729,9 +717,6 @@ pub struct UiState {
     /// Which monitor the open New Guide or Manage Guides dialog acts on.
     #[serde(skip)]
     pub guide_dialog: Option<crate::panels::monitor::Which>,
-    /// Open Full Screen on Monitor display chooser.
-    #[serde(default)]
-    pub monitor_fullscreen: Option<MonitorFullScreenDialog>,
     /// M3.11 menu items: their dialog, Dynamic Audio Waveforms, the Media Browser selection. See
     /// `panels::menu_commands`.
     #[serde(default)]
@@ -883,7 +868,6 @@ impl Default for UiState {
             multicam_record: true,
             monitors: Default::default(),
             guide_dialog: None,
-            monitor_fullscreen: None,
             extras: Default::default(),
             gfx_templates: Default::default(),
             panels: Default::default(),
