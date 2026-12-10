@@ -29,8 +29,8 @@ pub struct FxCtx<'a> {
     pub clip_name: &'a str,
     /// The project (LUT library for Color Grading); `None` in isolated effect tests.
     pub project: Option<&'a filmcraft_project::Project>,
-    /// The clip's surroundings (other frames, other tracks, sequence geometry) for temporal,
-    /// track-reading and reframing effects; `None` in isolated tests and adjustment layers.
+    /// The clip's surroundings (other frames, other tracks, sequence geometry). Adjustment
+    /// layers supply this only to effects that use the clip's animation span.
     pub env: Option<&'a dyn crate::vfx::FxEnv>,
     /// Sequence frame rate (shutter-angle motion blur); also known where `env` is `None`.
     pub frame_rate: f64,

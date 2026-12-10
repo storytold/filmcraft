@@ -348,6 +348,16 @@ impl Track {
     pub fn end(&self) -> Tick {
         self.items.iter().map(|i| i.end()).max().unwrap_or(Tick::ZERO)
     }
+    /// Timeline span of the item including any handles shown by its transitions.
+    pub fn visible_item_range(&self, item: &TrackItem) -> TimeRange {
+        let mut range = item.range();
+        for tr in &self.transitions {
+            if tr.duration > Tick::ZERO && (tr.from == Some(item.id) || tr.to == Some(item.id)) {
+                range = TimeRange::from_bounds(range.start.min(tr.start), range.end().max(tr.end()));
+            }
+        }
+        range
+    }
     /// Item covering time `t`.
     pub fn item_at(&self, t: Tick) -> Option<&TrackItem> {
         // items are sorted by start
