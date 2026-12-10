@@ -804,6 +804,10 @@ pub fn opener(name: &str, bytes: Arc<[u8]>) -> Option<Result<SharedSource, Media
     Some(Mp4Source::open(name, bytes).map(|s| Arc::new(s) as SharedSource).map_err(Into::into))
 }
 
+/// How many whole-unit grid points in a row must sit one unit off before that offset is read as a
+/// slipped clock and snapped by [`snap_to_frame_grid`]; a shorter run keeps its times.
+pub(crate) const MIN_SLIP_RUN: usize = 10;
+
 /// Put the video samples of a constant-rate file whose pictures sit just off its frame grid back
 /// on the grid (#1282). Phone footage stamps frames up to a millisecond after where they belong (a
 /// first frame 34.1 ms long at 30 fps), and the frame shown at a time is the last one that starts at
@@ -814,11 +818,14 @@ pub fn opener(name: &str, bytes: Arc<[u8]>) -> Option<Result<SharedSource, Media
 /// on the same one: a frame that far off was placed there (variable frame rate), so a file with one
 /// such picture keeps all its times. A picture one unit off a grid point that falls between two
 /// units is left where it is: that can't be told from the timescale's rounding. On a grid point that
-/// is a whole unit (30 fps over 600, iPhone video) nothing was rounded, so a unit off there is drift
-/// and is snapped, but only on a steady clock: one where at most one whole-unit grid point in ten
-/// sits at a different offset from the one before it. A camera clock that slips a unit holds the
-/// new offset for thousands of frames; timing that moves pictures by a unit here and there keeps
-/// them. Snapping keeps the samples' presentation order. Only the video samples move: the first picture, which the audio and
+/// is a whole unit (30 fps over 600, iPhone video) nothing was rounded, so a unit off there may be
+/// drift: it is snapped when the same offset is held over at least [`MIN_SLIP_RUN`] whole-unit grid
+/// points in a row. A camera clock that slips a unit holds the new offset for thousands of frames;
+/// a picture or a few set a unit off on purpose keep their times. Ambiguous, and treated as drift: a
+/// deliberate one-unit shift of a long stretch reads the same as a slipped clock (as a two-unit
+/// shift already does). Ambiguous, and kept: a slip shorter than the run, such as a short clip
+/// whose clock slips and slips back within a few frames. Snapping keeps the samples' presentation
+/// order. Only the video samples move: the first picture, which the audio and
 /// `rebase_unedited_video` go by, is the grid's origin, and the clip's duration comes from the
 /// track header.
 fn snap_to_frame_grid(file: &mut Mp4File, vtrack: Option<usize>) {
@@ -845,17 +852,18 @@ fn snap_to_frame_grid(file: &mut Mp4File, vtrack: Option<usize>) {
         Some((n, at, (n * step_num).rem_euclid(step_den) != 0))
     };
     let Some(placed) = t.samples.iter().map(|s| place(s.pts)).collect::<Option<Vec<_>>>() else { return };
-    // the offsets at whole-unit grid points, in grid order: a steady clock rarely changes them
+    // the offsets at whole-unit grid points, in grid order, each with how many points in a row hold it
     let mut whole: Vec<(i128, i128)> = t.samples.iter().zip(&placed).filter(|(_, p)| !p.2).map(|(s, &(n, at, _))| (n, i128::from(s.pts) - at)).collect();
     whole.sort_unstable();
-    let steady = whole.windows(2).filter(|w| w[0].1 != w[1].1).count() * 10 <= whole.len();
+    let runs: Vec<(i128, usize)> = whole.chunk_by(|a, b| a.1 == b.1).flat_map(|c| c.iter().map(move |w| (w.0, c.len()))).collect();
+    let held = |n: i128| runs.binary_search_by_key(&n, |r| r.0).ok().and_then(|i| runs.get(i)).is_some_and(|r| r.1 >= MIN_SLIP_RUN);
     let snapped: Option<Vec<(i128, i64)>> = t
         .samples
         .iter()
         .zip(&placed)
         .map(|(s, &(n, at, rounded))| {
             let off_grid = (i128::from(s.pts) - at).abs();
-            let keep = off_grid == 0 || (off_grid == 1 && (rounded || !steady));
+            let keep = off_grid == 0 || (off_grid == 1 && (rounded || !held(n)));
             Some((n, if keep { s.pts } else { i64::try_from(at).ok()? }))
         })
         .collect();
