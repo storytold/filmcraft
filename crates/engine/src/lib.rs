@@ -39,6 +39,7 @@ pub mod multicam;
 pub mod narration;
 mod palette;
 pub mod panels;
+pub mod paste_across;
 pub mod paste_media;
 pub mod perf;
 pub mod presets;
@@ -451,6 +452,9 @@ pub struct EditorState {
     /// Timeline clipboard (serialized track items with their relative track index).
     #[serde(skip)]
     pub clipboard: Vec<(TrackKind, usize, filmcraft_project::TrackItem)>,
+    /// The project `clipboard` was copied from, so a paste into another project brings its items along.
+    #[serde(skip)]
+    pub clipboard_source: Option<paste_across::ClipboardSource>,
     pub default_video_transition: String,
     pub default_audio_transition: String,
     /// Selected edit points (trim mode).
@@ -1162,6 +1166,17 @@ impl Session {
     }
 
     /// Apply an undoable project edit. The closure gets a mutable copy; on error nothing changes.
+    /// A fresh editor state for another project document. The clipboards belong to the app, not the document:
+    /// they stay, so clips copied in one project paste into the next one opened ([`paste_across`]).
+    pub(crate) fn reset_state_for_new_document(&mut self) {
+        let old = std::mem::replace(&mut self.state, Session::default().state);
+        self.state.clipboard = old.clipboard;
+        self.state.clipboard_source = old.clipboard_source;
+        self.state.clipboard_markers = old.clipboard_markers;
+        self.state.clipboard_transitions = old.clipboard_transitions;
+        self.state.caption_clipboard = old.caption_clipboard;
+    }
+
     pub fn edit<R>(&mut self, label: &str, f: impl FnOnce(&mut Project, &mut EditorState) -> Result<R>) -> Result<R> {
         let mut p = (*self.project).clone();
         let mut st = self.state.clone();
@@ -1692,6 +1707,8 @@ mod one_step_commands_tests;
 mod panels_tests;
 #[cfg(test)]
 mod par_tests;
+#[cfg(test)]
+mod paste_across_tests;
 #[cfg(test)]
 mod paste_media_tests;
 #[cfg(test)]
