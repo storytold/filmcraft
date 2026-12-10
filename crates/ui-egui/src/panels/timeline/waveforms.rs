@@ -465,11 +465,15 @@ pub(super) fn source_peaks(src: &dyn filmcraft_media::MediaSource, stream: usize
     while s < total {
         let n = chunk.min(total - s);
         // attribute pending per read, as the render leaf reads do: clear any flag an earlier
-        // read/job left on this thread first, then consume this read's own mark after it, so a
-        // real failure is never misread as pending (and a pending failure is never cached as one)
+        // read/job left on this thread first; then this read's own mark (on `Ok`, or on `Err`
+        // before checking `err_is_pending_caused`) is consumed, so a real failure is never
+        // misread as pending (and a pending failure is never cached as one)
         let _ = filmcraft_media::pending::take();
         match src.audio_stream(stream, s as i64, n, sr) {
             Ok(buf) => {
+                if filmcraft_media::pending::take() {
+                    return SourcePeaks::Pending;
+                }
                 let ch = buf.channels.first().cloned().unwrap_or_default();
                 for c in ch.chunks(256) {
                     let (lo, hi) = c.iter().fold((0f32, 0f32), |(l, h), v| (l.min(*v), h.max(*v)));
@@ -715,6 +719,32 @@ mod tests {
     /// A still-loading source: also no peaks, but as pending (retried next pass, never
     /// negative-cached), and the job consumes the pending flag instead of leaving it set on
     /// the pool thread.
+    /// A read can complete while an inner read inside it was deferred (e.g. pre-roll priming):
+    /// pending-marked `Ok` is a pending read too, retried, never cached as silence.
+    #[test]
+    fn a_pending_mark_on_ok_read_is_pending() {
+        struct PendingMarkedOk(filmcraft_media::MediaInfo);
+        impl filmcraft_media::MediaSource for PendingMarkedOk {
+            fn info(&self) -> &filmcraft_media::MediaInfo {
+                &self.0
+            }
+            fn video_frame(&self, _req: filmcraft_media::FrameRequest) -> filmcraft_media::Result<Arc<filmcraft_frame::VideoFrame>> {
+                Err(filmcraft_media::MediaError::NoStream("video"))
+            }
+            fn audio(&self, start: i64, frames: usize, sample_rate: u32) -> filmcraft_media::Result<filmcraft_frame::AudioBuffer> {
+                self.audio_stream(0, start, frames, sample_rate)
+            }
+            fn audio_stream(&self, _stream: usize, _start: i64, frames: usize, sample_rate: u32) -> filmcraft_media::Result<filmcraft_frame::AudioBuffer> {
+                filmcraft_media::pending::mark();
+                Ok(filmcraft_frame::AudioBuffer { sample_rate, channels: vec![vec![0.1; frames]] })
+            }
+        }
+        let _ = filmcraft_media::pending::take();
+        let src = PendingMarkedOk(one_stream_info());
+        assert!(matches!(source_peaks(&src, 0, Tick(TICKS_PER_SECOND)), SourcePeaks::Pending), "a pending mark on a completed read retries");
+        assert!(!filmcraft_media::pending::is_set(), "the deferral was consumed");
+    }
+
     #[test]
     fn a_pending_read_makes_no_peaks_and_clears_the_flag() {
         let _ = filmcraft_media::pending::take();
