@@ -72,8 +72,6 @@ impl AudioEncoder for AacEncoder {
 pub(crate) struct FlacAudio {
     enc: craft_audio::flac::Encoder,
     format: SampleFormat,
-    /// Samples of the frame `flush` returns (shorter than a full block).
-    tail: u32,
 }
 
 impl FlacAudio {
@@ -83,7 +81,7 @@ impl FlacAudio {
         let mut cfg = craft_audio::flac::EncoderConfig::new(sample_rate, ch, format.bits() as u8);
         cfg.level = s.audio.flac_level.min(8);
         let enc = craft_audio::flac::Encoder::new(cfg).map_err(|e| ExportError::Unsupported(format!("FLAC: {e}")))?;
-        Ok(FlacAudio { enc, format, tail: 0 })
+        Ok(FlacAudio { enc, format })
     }
 }
 
@@ -100,9 +98,9 @@ impl AudioEncoder for FlacAudio {
         Ok(self.flush_timed()?.into_iter().map(|(au, _)| au).collect())
     }
     fn flush_timed(&mut self) -> Result<Vec<(Vec<u8>, u32)>> {
-        self.tail = self.enc.pending_samples() as u32;
+        let tail = self.enc.pending_samples() as u32;
         let last = self.enc.finish();
-        Ok(if last.is_empty() { Vec::new() } else { vec![(last, self.tail)] })
+        Ok(if last.is_empty() { Vec::new() } else { vec![(last, tail)] })
     }
     fn priming(&self) -> u32 {
         0
@@ -111,7 +109,7 @@ impl AudioEncoder for FlacAudio {
         4096
     }
     fn final_sample_entry(&self) -> Option<SampleEntry> {
-        Some(SampleEntry::flac(&self.enc.streaminfo()))
+        Some(self.sample_entry())
     }
 }
 
@@ -487,13 +485,6 @@ impl VideoEncoder for H264Encoder {
     }
 }
 
-/// Slices per H.264 picture: one per four macroblock rows. The encoder's default follows the core
-/// count, which would make the stream (and every decoded picture) depend on the machine; this is
-/// what it picks on a machine with enough cores.
-pub(crate) fn h264_slices(height: u32) -> usize {
-    (height.div_ceil(16) as usize).div_ceil(4).max(1)
-}
-
 pub(crate) fn h264_factory(format: Format, w: u32, h: u32, rate: FrameRate, s: &ExportSettings) -> Option<Result<Box<dyn VideoEncoder>>> {
     if format != Format::H264 {
         return None;
@@ -505,7 +496,8 @@ pub(crate) fn h264_factory(format: Format, w: u32, h: u32, rate: FrameRate, s: &
     cfg.format = if s.format.is_mxf() { craft_video::h264::PacketFormat::AnnexB } else { craft_video::h264::PacketFormat::LengthPrefixed };
     cfg.aud = s.format.is_mxf();
     cfg.keyint = s.keyframe_distance.filter(|k| *k > 0).unwrap_or_else(|| (rate.num as f64 / rate.den as f64 * 2.0).round().max(1.0) as u32);
-    cfg.slices = h264_slices(h);
+    // Fix slices at one per four macroblock rows so core count does not affect the stream.
+    cfg.slices = (h.div_ceil(16) as usize).div_ceil(4).max(1);
     let kbps = s.bitrate_kbps.max(100);
     let max = s.max_bitrate_kbps.filter(|m| *m >= kbps).unwrap_or_else(|| (u64::from(kbps) * 3 / 2).min(u64::from(u32::MAX)) as u32);
     cfg.rate = match s.bitrate_mode {
