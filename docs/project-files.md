@@ -186,6 +186,32 @@ The first changed save upgrades the folder to layout version 2, which retains it
 manifests by digest. Each save still reads and validates the complete project. Shared
 filesystem locking requires separate qualification.
 
+### Editor sessions
+
+`filmcraft_format::project_folder::FolderSnapshot` is an editor's open folder. `open` checks
+every record. `save` takes the project as last saved and as it is now, and writes only the
+records that differ, so an editor can save or discard one bin's changes on their own. Unknown
+fields of an edited record are kept where possible. A changed list is replaced whole unless each
+of its elements has an ID of its own, so editing one of a clip's effects also drops the unknown
+fields of the others. If keeping them would make the record unreadable, or read as something
+other than the edit, the record is saved without any of them. `while_current` runs a step with
+other writers locked out, if the folder is still at the revision the editor has.
+The first edit to a folder in an older schema rewrites all of its records in the current one.
+
+`save_transfers` saves one side of a sequence moved between bins:
+
+- **The destination alone.** The sequence keeps its ID there, and whatever plays it follows
+  the saved cut. The source bin's record isn't rewritten. Until that bin is saved, its entry
+  reads as a copy of the cut as it was. The copy is a new sequence, saved in its own record: it,
+  its tracks, clips, markers and transitions have new IDs, and it has only the fields this build
+  knows. The manifest's `copies` hold which entry it stands for.
+- **The source alone.** The revision keeps the cut as it left, in its `moves`. `rescue` and
+  `restore-copy` take that cut's digest in place of a historical revision, and
+  `project_folder move-backups FOLDER` lists them, newest first: revision number, source bin,
+  destination bin, sequence, the revision that last saved it there, and the cut.
+
+Builds from before these fields refuse a folder that has them, rather than save without them.
+
 ### Recover a sequence
 
 Run `project_folder history FOLDER` to list revision numbers and digests, newest first.
@@ -194,8 +220,8 @@ to add the old cut alongside the current one. The result prints the new project 
 and revision. The copy goes into the current cut's bin, or the root if the original
 was removed. The copy's tracks, clips, markers and transitions get new IDs, so editing
 one cut never changes the other. Existing media and nested sequences keep their IDs. If a
-required source is missing or changed, its attached data changed, or the project LUT
-library differs, use `rescue` to export the historical cut as a separate project. Sources
+required source is missing or changed, one deleted before that revision is back, its attached data
+changed, or the project LUT library differs, use `rescue` to export the historical cut as a separate project. Sources
 saved again by the editor without changes still count as unchanged.
 
 `project_folder rescue FOLDER HISTORICAL_REVISION SEQUENCE_ID NEW_FILE.fcproj` writes

@@ -316,6 +316,23 @@ impl Sequence {
             cam.video_track.iter_mut().chain(&mut cam.audio_tracks).for_each(track);
         }
     }
+    /// Visit every id [`Self::reassign_ids`] replaces. A clip link or group number repeats.
+    pub fn visit_ids(&self, mut visit: impl FnMut(u64)) {
+        self.markers.iter().for_each(|m| visit(m.id.0));
+        for t in self.all_tracks().chain(&self.submix_tracks) {
+            visit(t.id.0);
+            for c in &t.items {
+                visit(c.id.0);
+                c.link.into_iter().chain(c.group).for_each(&mut visit);
+                c.markers.iter().for_each(|m| visit(m.id.0));
+            }
+            t.transitions.iter().for_each(|tr| visit(tr.id.0));
+        }
+        for t in &self.caption_tracks {
+            visit(t.id.0);
+            t.captions.iter().for_each(|c| visit(c.id.0));
+        }
+    }
     pub fn track(&self, id: TrackId) -> Option<&Track> {
         self.all_tracks().find(|t| t.id == id)
     }
