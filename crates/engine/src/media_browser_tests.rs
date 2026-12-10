@@ -492,18 +492,27 @@ fn a_slowly_loading_probe_recovers_instead_of_exhausting() {
 struct Scripted {
     bytes: Arc<[u8]>,
     counts: Arc<[u64]>,
+    /// Scripted `(available bytes, requested chunk)` pairs, reported via
+    /// `would_block_with_request` like the web `BlobReader`, when set instead of `counts`.
+    requests: Option<Arc<[(u64, u64)]>>,
     next: Arc<std::sync::atomic::AtomicUsize>,
 }
 
 impl Scripted {
     fn new(bytes: Vec<u8>, counts: Vec<u64>) -> Self {
-        Scripted { bytes: bytes.into(), counts: counts.into(), next: Default::default() }
+        Scripted { bytes: bytes.into(), counts: counts.into(), requests: None, next: Default::default() }
+    }
+
+    /// One scripted deferral per `(available bytes, requested chunk)` pair, in order.
+    fn with_requests(bytes: Vec<u8>, requests: Vec<(u64, u64)>) -> Self {
+        Scripted { bytes: bytes.into(), counts: Vec::new().into(), requests: Some(requests.into()), next: Default::default() }
     }
 }
 
 struct ScriptedReader {
     bytes: Arc<[u8]>,
     counts: Arc<[u64]>,
+    requests: Option<Arc<[(u64, u64)]>>,
     next: Arc<std::sync::atomic::AtomicUsize>,
 }
 
@@ -518,6 +527,15 @@ impl filmcraft_media::ByteReader for ScriptedReader {
             return Err(std::io::Error::new(std::io::ErrorKind::UnexpectedEof, "read past end"));
         };
         let i = self.next.fetch_add(1, Ordering::Relaxed);
+        if let Some(requests) = &self.requests {
+            return match requests.get(i) {
+                Some(&(available, chunk)) => Err(filmcraft_media::pending::would_block_with_request(available, chunk)),
+                None => {
+                    buf.copy_from_slice(&self.bytes[start..end]);
+                    Ok(())
+                }
+            };
+        }
         match self.counts.get(i) {
             Some(count) => Err(filmcraft_media::pending::would_block_with(*count)),
             None => {
@@ -536,7 +554,7 @@ impl Services for Scripted {
         Ok(())
     }
     fn reader(&self, _path: &str) -> Option<std::io::Result<filmcraft_media::SharedReader>> {
-        Some(Ok(Arc::new(ScriptedReader { bytes: self.bytes.clone(), counts: self.counts.clone(), next: self.next.clone() })))
+        Some(Ok(Arc::new(ScriptedReader { bytes: self.bytes.clone(), counts: self.counts.clone(), requests: self.requests.clone(), next: self.next.clone() })))
     }
 }
 
@@ -593,6 +611,69 @@ fn a_probe_of_a_reader_that_reaches_new_ranges_recovers_after_evictions() {
     assert!(deferrals > 30, "the regression needs more deferrals than the retry cap: {deferrals}");
     assert_eq!(info.audio().map(|a| a.channels), Some(2));
     assert!(s.browser.pending_probes.is_empty(), "the recovered probe is no longer pending");
+}
+
+/// A reader that reports the chunk it is missing (`would_block_with_request`, as the web
+/// `BlobReader` does) makes progress by asking for new chunks, even below the highest byte count
+/// it ever reported: after an eviction, distinct missing chunks under the peak are new ranges,
+/// so more deferrals than the retry cap must not exhaust the probe (reviewer dodgydave67 on
+/// #5582). Keying progress on the available-byte count alone would give up here.
+#[test]
+fn a_probe_requesting_new_chunks_below_its_peak_byte_count_recovers() {
+    use std::time::{Duration, Instant};
+    let wav = filmcraft_media::wav::write_wav16(&[0.1; 4800], 2, 48_000);
+    // The first deferral reports the peak (4096 bytes available, chunk 512 missing); every
+    // later one stays below that peak (1024 available) but asks for a distinct chunk under it.
+    let mut requests: Vec<(u64, u64)> = vec![(4096, 512)];
+    requests.extend((0..40).map(|chunk| (1024, chunk)));
+    let host = Arc::new(Scripted::with_requests(wav, requests));
+    let mut s = Session::new(host);
+    let path = "/files/below-the-peak.wav";
+    let mut now = Instant::now();
+    let mut deferrals = 0;
+    let info = loop {
+        if let Some(info) = media_browser::probe_at(&mut s, path, now) {
+            break info;
+        }
+        assert!(
+            s.browser.pending_probes.get(path).is_none_or(|p| !p.exhausted),
+            "a probe asking for new chunks is not exhausted, however far below its peak byte count"
+        );
+        deferrals += 1;
+        assert!(deferrals < 500, "the file finishes loading");
+        now += Duration::from_secs(3);
+    };
+    assert!(deferrals > 30, "the regression needs more deferrals than the retry cap: {deferrals}");
+    assert!(deferrals >= 41, "every scripted below-peak chunk was asked for: {deferrals}");
+    assert_eq!(info.audio().map(|a| a.channels), Some(2));
+    assert!(s.browser.pending_probes.is_empty(), "the recovered probe is no longer pending");
+    assert!(s.browser.probes.get(path).is_some_and(Option::is_some), "the result is cached");
+}
+
+/// A reader that keeps asking for the same missing chunk is not progressing, even while its
+/// available-byte count keeps rising (a cache refilling the same ranges): the repeated chunk
+/// counts towards the retry cap until the probe is exhausted (reviewer dodgydave67 on #5582).
+/// Counting the rising byte count as progress would retry it forever.
+#[test]
+fn a_probe_repeating_one_chunk_exhausts_even_as_its_byte_count_rises() {
+    use std::time::{Duration, Instant};
+    let wav = filmcraft_media::wav::write_wav16(&[0.1; 4800], 2, 48_000);
+    // Chunk 512 is reported missing again and again while the available count rises past it.
+    let requests: Vec<(u64, u64)> = (0..60).map(|i| (1024 + i * 1024, 512)).collect();
+    let host = Arc::new(Scripted::with_requests(wav, requests));
+    let mut s = Session::new(host);
+    let path = "/files/same-chunk.wav";
+    let mut now = Instant::now();
+    let mut exhausted = false;
+    for _ in 0..100 {
+        assert!(media_browser::probe_at(&mut s, path, now).is_none());
+        if s.browser.pending_probes.get(path).is_some_and(|p| p.exhausted) {
+            exhausted = true;
+            break;
+        }
+        now += Duration::from_secs(3);
+    }
+    assert!(exhausted, "a source that keeps asking for the same chunk is given up on, however much of it is cached");
 }
 
 /// The pending flag is shared by every read on the thread: a probe puts back a flag another
