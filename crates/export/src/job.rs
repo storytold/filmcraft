@@ -104,6 +104,19 @@ pub(crate) fn overlap_batch(batch: i64, frame_bytes: u64, budget: u64) -> i64 {
     i64::try_from(fit.min(want)).unwrap_or(1).max(1)
 }
 
+/// Block timestamp in nanoseconds of the Opus sample at `sample_pos`, `delay_ns` being the
+/// encoder's pre-skip.
+///
+/// The Opus packets start `pre_skip` samples before the first source sample (the decoder discards
+/// them), and `MkvWriter` stores each block at `pts_ns + CodecDelay`, the same pre-skip, which the
+/// demuxer subtracts again (RFC 9559 §5.1.4.1.25). So the timestamp handed to the muxer is the
+/// source position minus the delay: the first packet is stored at 0, and the first source sample
+/// presents at 0 rather than at +delay.
+fn opus_pts_ns(sample_pos: u64, delay_ns: u64) -> Result<i64> {
+    let ns = i128::from(sample_pos) * 1_000_000_000 / 48_000;
+    i64::try_from(ns - i128::from(delay_ns)).map_err(|_| ExportError::Encode("WebM audio timestamp out of range".into()))
+}
+
 /// A batch rendered while the previous one was being encoded.
 struct Ahead {
     /// First frame.
@@ -465,10 +478,10 @@ impl Exporter {
                 let ch = self.audio.as_ref().map_or(1, |a| a.channels);
                 let frame_floats = 960 * ch;
                 let enc = self.opus_encoder.as_mut().ok_or_else(|| ExportError::Io("Opus encoder not initialized".to_string()))?;
+                let delay_ns = u64::from(enc.pre_skip()) * 1_000_000_000 / 48_000;
                 while self.opus_pcm_leftover.len() >= frame_floats {
                     let encoded = enc.encode_float(&self.opus_pcm_leftover[..frame_floats]).map_err(|e| ExportError::Io(e.to_string()))?;
-                    let pts_ns = i64::try_from(u128::from(self.opus_sample_pos) * 1_000_000_000 / 48_000)
-                        .map_err(|_| ExportError::Encode("WebM audio timestamp out of range".into()))?;
+                    let pts_ns = opus_pts_ns(self.opus_sample_pos, delay_ns)?;
                     let duration_ns = 20_000_000u64;
                     m.write_frame(1, pts_ns, true, &encoded, Some(duration_ns)).map_err(|e| ExportError::Io(e.to_string()))?;
                     self.opus_pcm_leftover.drain(..frame_floats);
@@ -546,13 +559,13 @@ impl Exporter {
         let ch = self.audio.as_ref().map_or(1, |a| a.channels);
         let frame_floats = 960 * ch;
         let pre_skip = usize::from(enc.pre_skip());
+        let delay_ns = u64::from(enc.pre_skip()) * 1_000_000_000 / 48_000;
         self.opus_pcm_leftover.extend(std::iter::repeat_n(0.0, pre_skip * ch));
         // Samples still to be emitted: the padded leftover plus the lookahead now fed through.
         let mut real = self.opus_pcm_leftover.len() / ch;
         while self.opus_pcm_leftover.len() >= frame_floats {
             let encoded = enc.encode_float(&self.opus_pcm_leftover[..frame_floats]).map_err(|e| ExportError::Io(e.to_string()))?;
-            let pts_ns = i64::try_from(u128::from(self.opus_sample_pos) * 1_000_000_000 / 48_000)
-                .map_err(|_| ExportError::Encode("WebM audio timestamp out of range".into()))?;
+            let pts_ns = opus_pts_ns(self.opus_sample_pos, delay_ns)?;
             m.write_frame(1, pts_ns, true, &encoded, Some(20_000_000)).map_err(|e| ExportError::Io(e.to_string()))?;
             self.opus_pcm_leftover.drain(..frame_floats);
             self.opus_sample_pos += 960;
@@ -563,8 +576,7 @@ impl Exporter {
             let duration_ns = real as u64 * 1_000_000_000 / 48_000;
             self.opus_pcm_leftover.resize(frame_floats, 0.0);
             let encoded = enc.encode_float(&self.opus_pcm_leftover[..frame_floats]).map_err(|e| ExportError::Io(e.to_string()))?;
-            let pts_ns = i64::try_from(u128::from(self.opus_sample_pos) * 1_000_000_000 / 48_000)
-                .map_err(|_| ExportError::Encode("WebM audio timestamp out of range".into()))?;
+            let pts_ns = opus_pts_ns(self.opus_sample_pos, delay_ns)?;
             m.write_frame(1, pts_ns, true, &encoded, Some(duration_ns)).map_err(|e| ExportError::Io(e.to_string()))?;
             self.opus_pcm_leftover.clear();
             self.opus_sample_pos += 960;

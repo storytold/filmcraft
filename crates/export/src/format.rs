@@ -527,6 +527,12 @@ impl ExportSettings {
         if self.has_audio() && self.format == Format::Vp9 && self.audio.channels > 2 {
             return Err(ExportError::Unsupported("WebM Opus supports mono or stereo audio only".into()));
         }
+        if self.audio.codec == AudioCodec::Opus && self.format != Format::Vp9 {
+            return Err(ExportError::Unsupported(format!(
+                "Opus audio is written only by the WebM (VP9) export: {} export cannot carry it",
+                self.format.label()
+            )));
+        }
         if (self.has_audio() || self.format.is_audio_only())
             && !matches!(self.audio_codec(), AudioCodec::Aac | AudioCodec::Mp3 | AudioCodec::Opus)
             && !self.supports_sample_format(sample_format)
@@ -584,6 +590,12 @@ impl ExportSettings {
         }
         if let Some((width, height)) = self.frame_size {
             filmcraft_project::validate_frame_size(width, height).map_err(ExportError::Unsupported)?;
+        }
+        // The WebM writer records only PixelWidth/PixelHeight: a non-square pixel aspect would
+        // change the rendered picture's shape (Geometry) but be lost from the track, which readers
+        // take as square pixels.
+        if self.format == Format::Vp9 && self.pixel_aspect.is_some_and(|(n, d)| n != d) {
+            return Err(ExportError::Unsupported("WebM has no display dimensions: export with square pixels (aspect 1:1) or choose another format".into()));
         }
         if let Some(rate) = self.frame_rate
             && (rate.num <= 0

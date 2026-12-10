@@ -2151,3 +2151,35 @@ fn vp9_webm_export_writes_video_to_the_requested_path() {
     assert!(matches!(webm.tracks[0].codec, craft_media::matroska::Codec::Vp9 { .. }));
     assert_eq!(webm.tracks[0].samples.len(), 3);
 }
+
+/// WebM records only the pixel size: a non-square pixel aspect would be applied to the rendered
+/// picture but lost from the track (readers take square pixels), so it is refused up front.
+#[test]
+fn webm_rejects_a_non_square_pixel_aspect_it_cannot_store() {
+    let s = |par| ExportSettings { format: Format::Vp9, path: "x.webm".into(), include_audio: false, pixel_aspect: par, ..Default::default() };
+    assert!(s(None).validate().is_ok());
+    assert!(s(Some((1, 1))).validate().is_ok());
+    let e = s(Some((4, 3))).validate().unwrap_err().to_string();
+    assert!(e.contains("WebM") && e.contains("display dimensions"), "{e}");
+    // Formats whose codec metadata carries the aspect still take it.
+    assert!(ExportSettings { format: Format::H264, pixel_aspect: Some((4, 3)), ..Default::default() }.validate().is_ok());
+}
+
+/// An explicit Opus audio codec is only what the WebM export writes; QuickTime would advertise
+/// Opus in its summary but write a PCM sample entry and PCM samples.
+#[test]
+fn opus_audio_is_refused_outside_the_webm_export() {
+    let (p, seq, m) = matte([0.0, 0.0, 0.0, 1.0], 64, 36, None);
+    let s = ExportSettings {
+        format: Format::ProRes,
+        path: "unused.mov".into(),
+        audio: AudioSettings { codec: AudioCodec::Opus, ..Default::default() },
+        ..Default::default()
+    };
+    let e = export(&p, seq, &s, &m, &Progress::default()).unwrap_err().to_string();
+    assert!(e.contains("Opus") && e.contains("WebM"), "{e}");
+    // The WebM export is the one that writes Opus, whatever the codec setting says.
+    let webm = ExportSettings { format: Format::Vp9, ..Default::default() };
+    assert_eq!(webm.audio_codec(), AudioCodec::Opus);
+    assert!(ExportSettings { format: Format::ProRes, ..Default::default() }.validate().is_ok(), "QuickTime's PCM audio is unaffected");
+}

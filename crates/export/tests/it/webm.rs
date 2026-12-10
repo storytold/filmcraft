@@ -189,3 +189,21 @@ fn a_webm_export_keeps_the_audio_tail_on_an_exact_frame_multiple() {
         assert_source_tail(&samples[total_samples - 960..total_samples], total_samples - 960);
     }
 }
+
+/// The muxer stores each block at `pts + CodecDelay` (the Opus pre-skip) and the demuxer
+/// subtracts it again. The first packet is written at `-CodecDelay`: it lands at stored
+/// timestamp 0, and the first source sample (after the decoder discards the pre-skip) presents
+/// at 0 rather than at +delay.
+#[test]
+fn the_first_webm_audio_packet_is_stored_at_zero() {
+    let (p, seq, sources) = matte_and_tone(64, 48);
+    let range = TimeRange::new(Tick::ZERO, FrameRate::FPS_24.tick_of(2));
+    let (bytes, _) = export_webm(&p, seq, &sources, range, "delay");
+    let webm = craft_media::matroska::open(bytes.as_slice()).unwrap();
+    let audio = webm.tracks.iter().find(|t| t.kind == TrackKind::Audio).expect("an audio track");
+    let delay_ticks = (audio.codec_delay_ns as i64 + 500_000) / 1_000_000;
+    assert!(delay_ticks > 0, "the Opus track declares its pre-skip as CodecDelay");
+    let first = audio.samples.first().expect("the audio track has samples");
+    assert_eq!(first.pts, -delay_ticks, "the demuxed first packet is at -CodecDelay, so it is stored at 0");
+    assert_eq!(first.pts + delay_ticks, 0, "the first source sample presents at 0");
+}
