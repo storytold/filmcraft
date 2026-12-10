@@ -121,7 +121,6 @@ fn presets_never_carry_or_bring_an_analysis() {
     let (mut s, a, ai) = with_stabilizer();
     let b = ClipId(s.active_sequence().unwrap().video_tracks[0].items[1].id.0);
     s.execute("effects.apply", json!({"clips": [b.0], "effect": "warp_stabilizer"})).unwrap();
-    let bi = item(&s, b).effects.iter().position(|e| e.effect == "warp_stabilizer").unwrap();
     press(&mut s, a, ai);
     // saving drops the analysis and the flag, so a preset file never holds clip data
     s.execute("presets.save", json!({"clip": a.0, "name": "steady", "keyframes": "none", "effects": [ai]})).unwrap();
