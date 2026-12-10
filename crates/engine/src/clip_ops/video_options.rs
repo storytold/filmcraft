@@ -1,4 +1,4 @@
-use super::common::{item_rate, media_root};
+use super::common::media_root;
 use super::{
     BTreeMap, ClipId, EngineError, FieldOptions, FieldProcessing, FrameRate, ParamValue, Result, Session, TICKS_PER_SECOND, Tick, TimeInterpolation, TrackItem,
     Value, bad, bool_p, clips_p, edit, f64_p, json, parse_timecode, str_p, time_p,
@@ -40,7 +40,7 @@ pub(super) fn frame_hold_options(s: &mut Session, p: &Value) -> Result<Value> {
             .filter_map(|c| {
                 let (_, it) = q.find_item(*c)?;
                 let start_tc = media_root(&s.project, it.item).and_then(|(_, m, _)| m.info.start_timecode).unwrap_or(0);
-                Some((*c, (item_rate(&s.project, it.item), start_tc)))
+                Some((*c, (s.project.item_rate(it.item), start_tc)))
             })
             .collect()
     };

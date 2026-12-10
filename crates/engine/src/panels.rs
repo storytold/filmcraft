@@ -190,15 +190,10 @@ fn tc(t: Tick, rate: filmcraft_time::FrameRate) -> String {
 /// keeps them English, as `metadata.get` reports them.
 pub fn metadata_fields(p: &Project, id: ItemId, translate: impl Fn(&'static str) -> String) -> Vec<Field> {
     let Some(it) = p.item(id) else { return Vec::new() };
-    let media = match &it.kind {
-        ItemKind::Media(m) => Some(m.as_ref()),
-        ItemKind::Subclip { parent, .. } => p.item(*parent).and_then(|x| x.as_media()),
-        _ => None,
-    };
-    let rate = match &it.kind {
-        ItemKind::Subclip { parent, .. } => p.item(*parent).map(|x| x.frame_rate()).unwrap_or_default(),
-        _ => it.frame_rate(),
-    };
+    // A subclip has no media of its own: it shows the media its chain of subclips ends in, and that
+    // media's timecode, as the Info panel and the Source monitor do.
+    let media = p.resolve_media(id).map(|(_, m, _)| m);
+    let rate = p.item_rate(id);
     let mut out = Vec::new();
     let mut add = |section, name: &str, value: String, editable| out.push(Field { section, name: name.to_string(), id: name.to_string(), value, editable });
     add("Clip", "Name", it.name.clone(), true);
@@ -207,7 +202,7 @@ pub fn metadata_fields(p: &Project, id: ItemId, translate: impl Fn(&'static str)
     let col = |c: &str| filmcraft_project::find::column_text(p, it, c);
     add("Clip", "Frame Rate", col("Frame Rate"), false);
     // media start / end / duration in the item's own timecode
-    let start = media.and_then(|m| m.info.start_timecode).map(|f| rate.tick_of(f)).unwrap_or(Tick::ZERO);
+    let start = media.map_or(Tick::ZERO, filmcraft_project::MediaClip::timecode_start);
     let (offset, dur) = match &it.kind {
         ItemKind::Subclip { range, .. } => (range.start, range.duration),
         _ => (Tick::ZERO, it.duration()),
