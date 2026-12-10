@@ -36,7 +36,7 @@ fn context() -> egui::Context {
 
 /// The app in a harness of `size`, with the framework runtime installed.
 fn harness(size: egui::Vec2, app: FilmcraftApp) -> Harness<'static, FilmcraftApp> {
-    Harness::builder().with_size(size).build_eframe(move |cc| {
+    crate::support::harness().with_size(size).build_eframe(move |cc| {
         filmcraft_ui_egui::framework::install_headless(&cc.egui_ctx);
         app
     })

@@ -22,7 +22,7 @@ fn tool_shortcuts_pick_tools_and_traversal_changes_nothing() {
     let project = session.project.clone();
     let playheads = session.state.playheads.clone();
     let app = FilmcraftApp::new(session, &egui::Context::default());
-    let mut h = Harness::builder().with_size(vec2(1200.0, 800.0)).build_eframe(move |cc| {
+    let mut h = crate::support::harness().with_size(vec2(1200.0, 800.0)).build_eframe(move |cc| {
         filmcraft_ui_egui::framework::install_headless(&cc.egui_ctx);
         app
     });

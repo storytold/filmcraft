@@ -2,7 +2,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use crate::support::demo_session;
-use egui_kittest::Harness;
 use filmcraft_engine::Session;
 use filmcraft_time::Tick;
 use filmcraft_ui_egui::{AudioOut, FilmcraftApp, dock::PanelKind, menus};
@@ -16,7 +15,7 @@ fn app(item: u64) -> FilmcraftApp {
 
 #[test]
 fn source_runs_pauses_seeks_and_does_not_edit_the_sequence() {
-    let mut h = Harness::builder().with_step_dt(0.25).with_size(egui::vec2(1280.0, 800.0)).build_eframe(move |cc| {
+    let mut h = crate::support::harness().with_step_dt(0.25).with_size(egui::vec2(1280.0, 800.0)).build_eframe(move |cc| {
         filmcraft_ui_egui::framework::install_headless(&cc.egui_ctx);
         app(5)
     });
@@ -44,7 +43,7 @@ fn source_runs_pauses_seeks_and_does_not_edit_the_sequence() {
 
 #[test]
 fn source_stops_at_end_restarts_and_stops_when_item_changes() {
-    let mut h = Harness::builder().with_step_dt(0.25).with_size(egui::vec2(1280.0, 800.0)).build_eframe(move |cc| {
+    let mut h = crate::support::harness().with_step_dt(0.25).with_size(egui::vec2(1280.0, 800.0)).build_eframe(move |cc| {
         filmcraft_ui_egui::framework::install_headless(&cc.egui_ctx);
         app(5)
     });
@@ -109,7 +108,7 @@ fn audio_source_outputs_sound_and_uses_the_device_clock() {
     let fill = Arc::new(Mutex::new(None));
     let mut app = app(11);
     app.audio = Some(Box::new(Out { frames, fill: fill.clone(), stalled: false }));
-    let mut h = Harness::builder().with_step_dt(0.25).with_size(egui::vec2(1280.0, 800.0)).build_eframe(move |cc| {
+    let mut h = crate::support::harness().with_step_dt(0.25).with_size(egui::vec2(1280.0, 800.0)).build_eframe(move |cc| {
         filmcraft_ui_egui::framework::install_headless(&cc.egui_ctx);
         app
     });
@@ -140,7 +139,7 @@ fn audio_source_outputs_sound_and_uses_the_device_clock() {
 fn stalled_source_audio_falls_back_to_wall_clock() {
     let mut app = app(11);
     app.audio = Some(Box::new(Out { frames: Arc::new(AtomicU64::new(0)), fill: Arc::new(Mutex::new(None)), stalled: true }));
-    let mut h = Harness::builder().with_step_dt(0.25).with_size(egui::vec2(1280.0, 800.0)).build_eframe(move |cc| {
+    let mut h = crate::support::harness().with_step_dt(0.25).with_size(egui::vec2(1280.0, 800.0)).build_eframe(move |cc| {
         filmcraft_ui_egui::framework::install_headless(&cc.egui_ctx);
         app
     });
@@ -156,7 +155,7 @@ fn stalled_source_audio_falls_back_to_wall_clock() {
 
 #[test]
 fn source_range_playback_stops_at_out_and_loop_restarts_without_program_playback() {
-    let mut h = Harness::builder().with_step_dt(0.25).with_size(egui::vec2(1280.0, 800.0)).build_eframe(move |cc| {
+    let mut h = crate::support::harness().with_step_dt(0.25).with_size(egui::vec2(1280.0, 800.0)).build_eframe(move |cc| {
         filmcraft_ui_egui::framework::install_headless(&cc.egui_ctx);
         app(5)
     });
@@ -191,7 +190,7 @@ fn source_range_playback_stops_at_out_and_loop_restarts_without_program_playback
 }
 #[test]
 fn a_single_frame_source_range_starts_at_the_marked_last_frame() {
-    let mut h = Harness::builder().with_step_dt(0.1).with_size(egui::vec2(1280.0, 800.0)).build_eframe(move |cc| {
+    let mut h = crate::support::harness().with_step_dt(0.1).with_size(egui::vec2(1280.0, 800.0)).build_eframe(move |cc| {
         filmcraft_ui_egui::framework::install_headless(&cc.egui_ctx);
         app(5)
     });
@@ -219,7 +218,7 @@ fn a_single_frame_source_range_starts_at_the_marked_last_frame() {
 
 #[test]
 fn j_and_l_shuttle_the_source_both_ways_and_double_the_speed() {
-    let mut h = Harness::builder().with_step_dt(0.25).with_size(egui::vec2(1280.0, 800.0)).build_eframe(move |cc| {
+    let mut h = crate::support::harness().with_step_dt(0.25).with_size(egui::vec2(1280.0, 800.0)).build_eframe(move |cc| {
         filmcraft_ui_egui::framework::install_headless(&cc.egui_ctx);
         app(5)
     });
@@ -269,7 +268,7 @@ fn sequence_in_source(prepare: impl FnOnce(&mut Session)) -> (FilmcraftApp, Arc<
 #[test]
 fn a_sequence_with_sound_plays_in_the_source_monitor_through_the_device() {
     let (app, fill) = sequence_in_source(|_| {});
-    let mut h = Harness::builder().with_step_dt(0.25).with_size(egui::vec2(1280.0, 800.0)).build_eframe(move |cc| {
+    let mut h = crate::support::harness().with_step_dt(0.25).with_size(egui::vec2(1280.0, 800.0)).build_eframe(move |cc| {
         filmcraft_ui_egui::framework::install_headless(&cc.egui_ctx);
         app
     });
@@ -291,7 +290,7 @@ fn a_sequence_without_sound_plays_in_the_source_monitor_without_starting_the_out
         let picture = s.project.items.values().find(|i| i.as_media().is_some_and(|m| m.info.video.is_some())).expect("a picture item").id.0;
         s.execute("timeline.place", json!({"item": picture, "track": "V1", "time": 0, "insert": false, "audio": false})).unwrap();
     });
-    let mut h = Harness::builder().with_step_dt(0.25).with_size(egui::vec2(1280.0, 800.0)).build_eframe(move |cc| {
+    let mut h = crate::support::harness().with_step_dt(0.25).with_size(egui::vec2(1280.0, 800.0)).build_eframe(move |cc| {
         filmcraft_ui_egui::framework::install_headless(&cc.egui_ctx);
         app
     });

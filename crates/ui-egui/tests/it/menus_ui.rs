@@ -547,6 +547,7 @@ fn saving_the_project_says_where_in_the_status_bar() {
 /// bar's start, and the document title shows in the gap between the menus and the end controls.
 /// A mode tab strip that fills the row pushed the menus toward the end and left the title no room.
 #[test]
+#[cfg_attr(target_os = "macos", ignore = "macOS shows the menus in the system menu bar, not in the window")]
 fn the_menus_follow_the_mode_tabs_and_the_title_sits_between_them_and_the_end() {
     use crate::support::egui_rect;
     let mut d = Driver::new();
