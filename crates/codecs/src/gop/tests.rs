@@ -1075,7 +1075,8 @@ fn frame_budget_clamping_logic() {
 
     let (large_pool, large_cache) = clamp_frame_budgets(usize::MAX);
     assert_eq!(large_pool, (4u64 << 30).min(usize::MAX as u64) as usize);
-    assert_eq!(large_cache, 384 << 20); // capped at FRAME_CACHE_CEILING (384 MiB)
+    // 3/8 of the 4 GiB pool ceiling, under the per-source FRAME_CACHE_HARD_CAP (6 GiB)
+    assert_eq!(large_cache, ((4u64 << 30) * 3 / 8) as usize);
 
     // active_frame_budget returns a valid non-zero budget without modifying global state
     assert!(active_frame_budget() >= 256 << 20);
@@ -1247,7 +1248,7 @@ fn random_access_search_is_bounded_when_every_claimed_keyframe_is_not_one() {
 fn low_configured_budget_is_not_enlarged_by_large_frame_reserve() {
     let mut c = GopCache::new(None);
     let low_budget = 32 << 20;
-    c.budget = low_budget;
+    c.budget = Some(low_budget);
     let eight_mib = 8 << 20;
     assert!(c.cache_budget(eight_mib) <= low_budget);
     assert_eq!(c.cache_budget(eight_mib), low_budget);
@@ -1259,16 +1260,16 @@ fn inherited_budget_tracks_global_updates_while_explicit_limit_is_preserved() {
     pool.cache_budget_val.store(64 << 20, Ordering::Relaxed);
     let inherited = GopCache::in_pool(None, pool.clone());
     let mut explicit = GopCache::in_pool(None, pool.clone());
-    explicit.budget = 32 << 20;
+    explicit.budget = Some(32 << 20);
 
     // Increase pool's per-cache budget: inherited cache tracks it (up to FRAME_CACHE_CEILING), explicit stays at 32 MiB.
     pool.cache_budget_val.store(128 << 20, Ordering::Relaxed);
     assert_eq!(inherited.cache_budget(4 << 20), 128 << 20);
     assert_eq!(explicit.cache_budget(4 << 20), 32 << 20);
 
-    // Above FRAME_CACHE_CEILING: inherited cache is still capped at FRAME_CACHE_CEILING.
+    // Above the old 384 MiB ceiling it follows the pool up to FRAME_CACHE_HARD_CAP.
     pool.cache_budget_val.store(FRAME_CACHE_CEILING * 2, Ordering::Relaxed);
-    assert_eq!(inherited.cache_budget(4 << 20), FRAME_CACHE_CEILING);
+    assert_eq!(inherited.cache_budget(4 << 20), FRAME_CACHE_CEILING * 2);
     assert_eq!(explicit.cache_budget(4 << 20), 32 << 20);
 }
 

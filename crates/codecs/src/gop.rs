@@ -455,9 +455,9 @@ impl Pool {
         }
     }
 
-    /// Change the total budget ([`set_frame_cache_budget`]).
+    /// Change the total budget ([`set_frame_budget`]).
     fn set_budget(&self, bytes: usize) {
-        self.budget.store(bytes, Ordering::Relaxed);
+        self.budget_val.store(bytes, Ordering::Relaxed);
     }
 
     /// Caches idle for `recent` (< the idle time) are still trimmed, down to `hard_decoders`.
@@ -832,9 +832,10 @@ impl GopCache {
         // reopened. The reserve below stays on the fixed ceiling so that a hostile stream cannot
         // turn it into unbounded full-resolution copies.
         let budget = self.budget.unwrap_or_else(|| self.shared.pool.cache_budget_val.load(Ordering::Relaxed));
-        let cap = budget.min(FRAME_CACHE_HARD_CAP);
-        let reserve = MIN_FRAMES.saturating_mul(frame_bytes).min(FRAME_CACHE_CEILING);
-        budget.min(cap).max(reserve)
+        let limit = budget.min(FRAME_CACHE_HARD_CAP);
+        // The reserve is for a stream whose budget is unset, not a licence to enlarge one that is
+        // set: a low Settings ▸ Memory value has to hold even for frames larger than it.
+        if limit == 0 { MIN_FRAMES.saturating_mul(frame_bytes).min(FRAME_CACHE_CEILING) } else { limit }
     }
 
     /// Cache a frame [`Self::finish`] has been applied to ([`Self::store`] marks a raw one after).

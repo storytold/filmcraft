@@ -104,6 +104,8 @@ fn log_media_is_planned_on_the_gpu_path() {
             offline: false,
             proxy: None,
             identity: None,
+            last_read: None,
+            proxy_made_from: None,
         })),
         None,
     );

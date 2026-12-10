@@ -33,7 +33,7 @@ pub fn decode_json() -> Value {
         "liveDecoders": filmcraft_codecs::live_decoders(),
         // decoded frames all sources hold, and the budget idle sources are trimmed to
         "cacheMB": filmcraft_codecs::cached_bytes() as f64 / 1e6,
-        "cacheBudgetMB": filmcraft_codecs::frame_cache_budget() as f64 / 1e6,
+        "cacheBudgetMB": filmcraft_codecs::active_frame_budget() as f64 / 1e6,
         // decoded animated GIF / APNG frames all sources hold, and the budget they are evicted down to
         "animatedCacheMB": filmcraft_media::animated::cached_bytes() as f64 / 1e6,
         "animatedBudgetMB": filmcraft_media::animated::ANIMATED_BUDGET as f64 / 1e6,

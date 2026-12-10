@@ -831,7 +831,7 @@ impl Session {
         self.state.selection_follows_playhead = self.prefs.timeline.selection_follows_playhead;
         self.prefs.apply_hardware_decoding();
         self.media.set_use_proxies(self.prefs.media.enable_proxies);
-        filmcraft_codecs::set_frame_cache_budget(self.prefs.memory.decode_cache_mb as usize * (1 << 20));
+        filmcraft_codecs::set_frame_budget(self.prefs.memory.decode_cache_mb as usize * (1 << 20));
         self.shortcuts.set_dir(&cfg.data_dir);
         self.presets.set_dir(&cfg.data_dir);
         self.caption_style_presets.set_dir(&cfg.data_dir);
@@ -935,8 +935,8 @@ impl Session {
             self.bump_view();
         }
         let wanted = self.prefs.memory.decode_cache_mb as usize * (1 << 20);
-        if filmcraft_codecs::frame_cache_budget() != wanted {
-            filmcraft_codecs::set_frame_cache_budget(wanted);
+        if filmcraft_codecs::active_frame_budget() != wanted {
+            filmcraft_codecs::set_frame_budget(wanted);
         }
         if let Some(w) = &self.persistence {
             w.set_prefs(self.prefs.auto_save.clone());

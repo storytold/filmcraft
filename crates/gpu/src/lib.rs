@@ -790,12 +790,8 @@ impl GpuCompositor {
         let _ = Matrix::Bt709;
         // colour management (q0..q8), stage by stage as `InputTransform::apply`
         let q = src.input.map_or([0.0; CFG_FLOATS], |p| {
-            let curve = match p.curve {
-                filmcraft_color::GpuCurve::Sdr => 0.0,
-                filmcraft_color::GpuCurve::Linear => 1.0,
-                filmcraft_color::GpuCurve::Pq => 2.0,
-                filmcraft_color::GpuCurve::Hlg => 3.0,
-            };
+            // (a camera log curve is `4 + LogCurve::index()`, which `GpuCurve::code` returns)
+            let curve = p.curve.code();
             let (hl, hk, he) = p.hlg.unwrap_or(([0.0; 3], 0.0, 0.0));
             let mx = p.matrix.unwrap_or([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]);
             let (method, sp, dp) = match p.tone {
