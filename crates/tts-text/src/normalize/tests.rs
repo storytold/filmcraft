@@ -615,3 +615,13 @@ fn money_run_past_the_cap_is_read_digit_by_digit() {
     // At or below the cap nothing changes: an amount still goes through the amount path.
     assert_eq!(words("$12.50", Lang::EnUs), "twelve dollars and fifty cents");
 }
+
+/// An amount read digit by digit keeps its decimal point: the cents are not more digits of it.
+#[test]
+fn money_read_digit_by_digit_speaks_its_decimal_point() {
+    for lang in [Lang::EnUs, Lang::EnGb] {
+        assert_eq!(words("$1,234,567,890,123.45", lang), "one two three four five six seven eight nine zero one two three point four five");
+        assert_eq!(words("$05.50", lang), "zero five point five zero");
+        assert_eq!(words("£007", lang), "zero zero seven");
+    }
+}

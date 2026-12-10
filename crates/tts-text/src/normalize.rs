@@ -303,9 +303,15 @@ fn parse_money(rest: &str, lang: Lang) -> Option<(Vec<String>, usize)> {
     let skip = symbol.len_utf8();
     let (value, digits, used, minor, had_minor) = parse_amount(rest.get(skip..)?, lang)?;
     if digits > MAX_CARDINAL_DIGITS || has_leading_zero(&value, digits) {
-        // Oversized amounts: every digit, unit-free, no overflow.
-        let all = rest.get(skip..skip + used)?.chars().filter(char::is_ascii_digit).collect::<String>();
-        let (words, _) = digit_run_as_words(&all);
+        // Oversized amounts: every digit, unit-free, no overflow. The decimal point is spoken, so
+        // the fraction's digits are not read as more digits of the whole amount.
+        let amount = rest.get(skip..skip + used)?;
+        let (whole, frac) = amount.split_once('.').unwrap_or((amount, ""));
+        let (mut words, _) = digit_run_as_words(&whole.chars().filter(char::is_ascii_digit).collect::<String>());
+        if !frac.is_empty() {
+            words.push("point".into());
+            words.extend(digit_run_as_words(frac).0);
+        }
         return Some((words, used + skip));
     }
     let (unit, sub) = money_units(symbol, lang);
