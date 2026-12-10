@@ -323,12 +323,10 @@ fn cinema_dng_codec(probe: Option<&DngProbe>, dng: &mut Option<DngPictures>, uns
 /// a field (MPEG-1 has none: the first slice's start code). `None` when a head has no picture
 /// header or stops short of this.
 pub fn mpeg2_presentation_order<H: AsRef<[u8]>>(heads: impl IntoIterator<Item = H>) -> Option<Vec<i64>> {
-    let mut keys: Vec<(i64, i64)> = Vec::new();
-    let mut gop = 0i64;
-    let mut max_reference: Option<i64> = None;
-    // The first field of a frame whose second field has not been seen yet: (reference, structure,
-    // whether it is a B field).
-    let mut open_field: Option<(i64, u8, bool)> = None;
+    let mut pictures: Vec<StoredPicture> = Vec::new();
+    // Field pictures, and how many of them complete the one stored just before.
+    let (mut fields, mut seconds) = (0usize, 0usize);
+    let mut whole_pairs = false;
     for h in heads {
         let h = h.as_ref();
         let au = craft_video::mpeg2::scan_access_unit(h);
@@ -339,22 +337,47 @@ pub fn mpeg2_presentation_order<H: AsRef<[u8]>>(heads: impl IntoIterator<Item = 
             None if first_picture_headers_end(h) => 3,
             None => return None,
         };
-        let reference = picture.temporal_reference as i64;
-        let field = structure == 1 || structure == 2;
-        let b = picture.coding_type == craft_video::mpeg2::PictureType::B;
-        // a GOP header never stands between the two fields of a frame, and both are B or neither
-        let second_field = field && au.gop.is_none() && open_field.is_some_and(|(r, s, first_b)| r == reference && s != structure && first_b == b);
-        let unwrapped = max_reference.map_or(reference, |m| m + (reference - m + 512).rem_euclid(1024) - 512);
-        let opens = if au.gop.is_some() { !keys.is_empty() } else { !second_field && au.is_intra() && max_reference.is_some_and(|m| unwrapped <= m) };
+        let mut p = StoredPicture {
+            reference: picture.temporal_reference as i64,
+            coding_type: picture.coding_type,
+            structure,
+            gop_header: au.gop.is_some(),
+            second_field: false,
+        };
+        if structure != 3 {
+            fields += 1;
+            whole_pairs |= au.pictures.len() > 1;
+            p.second_field = pictures.last().is_some_and(|first| p.completes(first));
+            seconds += usize::from(p.second_field);
+        }
+        pictures.push(p);
+    }
+    // A track stores its fields one per access unit or in whole pairs, and a head may end before a
+    // pair's second field. Stored one by one, about every other field completes the one before; in
+    // whole pairs that is a coincidence (two GOPs meeting on the same reference).
+    if whole_pairs || seconds * 4 < fields {
+        pictures.iter_mut().for_each(|p| p.second_field = false);
+    }
+
+    let mut keys: Vec<(i64, i64)> = Vec::with_capacity(pictures.len());
+    let mut gop = 0i64;
+    let mut max_reference: Option<i64> = None;
+    for p in &pictures {
+        let unwrapped = match max_reference {
+            None => p.reference,
+            // a P picture presents after every picture stored before it, however many B pictures follow
+            Some(m) if p.coding_type == craft_video::mpeg2::PictureType::P => m + (p.reference - m).rem_euclid(1024),
+            Some(m) => m + (p.reference - m + 512).rem_euclid(1024) - 512,
+        };
+        let intra = matches!(p.coding_type, craft_video::mpeg2::PictureType::I | craft_video::mpeg2::PictureType::D);
+        let opens = if p.gop_header { !keys.is_empty() } else { !p.second_field && intra && max_reference.is_some_and(|m| unwrapped <= m) };
         let key = if opens {
             gop += 1;
             max_reference = None;
-            reference
+            p.reference
         } else {
             unwrapped
         };
-        // an access unit that holds both fields leaves none open
-        open_field = (field && !second_field && au.pictures.len() == 1).then_some((reference, structure, b));
         max_reference = Some(max_reference.map_or(key, |m| m.max(key)));
         keys.push((gop, key));
     }
@@ -365,6 +388,24 @@ pub fn mpeg2_presentation_order<H: AsRef<[u8]>>(heads: impl IntoIterator<Item = 
         pts[s] = d as i64;
     }
     Some(pts)
+}
+
+/// What [`mpeg2_presentation_order`] keeps of one access unit: its first picture's headers.
+struct StoredPicture {
+    reference: i64,
+    coding_type: craft_video::mpeg2::PictureType,
+    structure: u8,
+    gop_header: bool,
+    second_field: bool,
+}
+
+impl StoredPicture {
+    /// Whether this field picture can be the second field of the frame `first` begins. A GOP header
+    /// never stands between the two, and both are B fields or neither is.
+    fn completes(&self, first: &Self) -> bool {
+        let b = |p: &Self| p.coding_type == craft_video::mpeg2::PictureType::B;
+        !first.second_field && !self.gop_header && first.reference == self.reference && first.structure + self.structure == 3 && b(first) == b(self)
+    }
 }
 
 /// Whether `head` goes past the headers of its first picture: a start code other than an
