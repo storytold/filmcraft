@@ -1440,7 +1440,7 @@ pub fn commands() -> Vec<CommandSpec> {
         ),
         spec(
             "transcript.export",
-            "Transcript…",
+            "Export Transcript…",
             &["File", "Export"],
             r#"{"path":str,"format":"txt|docx|hwpx"? (default: from the extension, else txt),"timecodes":bool=false,"speakers":bool=true,"paragraphGapSeconds":f=1.5}"#,
             has_transcript,

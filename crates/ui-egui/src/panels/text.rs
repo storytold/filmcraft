@@ -19,11 +19,16 @@ pub(crate) mod transcript;
 
 /// The Text panel's engine commands that take a range or a file, which no key can bind: the transcript strip's
 /// Extract and Lift and the Captions tab's Import Captions.
-pub(crate) const PANEL_COMMANDS: &[&str] = &["transcript.extract", "transcript.lift", "captions.import"];
+pub(crate) const PANEL_COMMANDS: &[&str] = &["transcript.extract", "transcript.lift", "captions.import", "transcript.export"];
 
 /// The transcript strip's commands and their glyphs, as production drew the strip.
-pub(crate) const TRANSCRIPT_GLYPHS: &[(&str, &str)] =
-    &[("transcript.extract", "razor"), ("transcript.lift", "trash"), ("transcript.removeFillers", "link"), ("transcript.createCaptions", "captions")];
+pub(crate) const TRANSCRIPT_GLYPHS: &[(&str, &str)] = &[
+    ("transcript.extract", "razor"),
+    ("transcript.lift", "trash"),
+    ("transcript.removeFillers", "link"),
+    ("transcript.createCaptions", "captions"),
+    ("transcript.export", "export"),
+];
 
 /// The Captions tab's tool commands and their glyphs, as production drew its tool row.
 pub(crate) const CAPTION_GLYPHS: &[(&str, &str)] =
