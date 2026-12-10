@@ -73,6 +73,14 @@ impl VideoEncoder for Av1WebmEncoder {
     }
 }
 
+/// The AV1 quantizer index (`base_q_idx`, 1–255, lower is better) for FilmCraft's CRF (0–51,
+/// 0 is best): four index steps per CRF point, so the whole scale is used. Index 0 is outside
+/// the encoder's range, so the best CRF asks for 1.
+fn av1_qindex(crf: f32) -> u8 {
+    let crf = if crf.is_finite() { crf.max(0.0) } else { DEFAULT_CRF };
+    (crf * 4.0).round().clamp(1.0, 255.0) as u8
+}
+
 pub(crate) fn av1_webm_factory(format: Format, w: u32, h: u32, rate: FrameRate, s: &ExportSettings) -> Option<Result<Box<dyn VideoEncoder>>> {
     if format != Format::WebmAv1 {
         return None;
@@ -84,7 +92,7 @@ pub(crate) fn av1_webm_factory(format: Format, w: u32, h: u32, rate: FrameRate, 
     }
     cfg.rate = match s.bitrate_mode {
         BitrateMode::Cbr | BitrateMode::Vbr1Pass => craft_video::av1::RateControl::Bitrate { kbps: s.bitrate_kbps.max(50) },
-        BitrateMode::Crf => craft_video::av1::RateControl::ConstantQ(s.crf.round().clamp(0.0, 63.0) as u8),
+        BitrateMode::Crf => craft_video::av1::RateControl::ConstantQ(av1_qindex(s.crf)),
         BitrateMode::Vbr2Pass => return Some(Err(ExportError::Unsupported("WebM (AV1) does not support 2-pass VBR".into()))),
         BitrateMode::Cqp => return Some(Err(ExportError::Unsupported("WebM (AV1) does not support CQP".into()))),
     };
@@ -633,5 +641,26 @@ mod mjpeg_adapter_tests {
                 assert!(encoder.flush().unwrap().is_empty());
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod av1_webm_tests {
+    use super::*;
+
+    #[test]
+    fn a_higher_crf_asks_for_a_higher_av1_quantizer() {
+        // AV1's quantizer index is 1-255, so CRF 0 (the best) still asks for 1.
+        assert_eq!(av1_qindex(0.0), 1);
+        // CRF is scaled onto the whole index range, not passed through: the top CRF is coarse.
+        assert!(av1_qindex(51.0) > 128, "CRF 51 asks for {}", av1_qindex(51.0));
+        let mut last = av1_qindex(0.0);
+        for crf in [1.0, 10.0, 23.0, 35.0, 51.0] {
+            let q = av1_qindex(crf);
+            assert!(q > last, "CRF {crf} asks for {q}, not above {last}");
+            last = q;
+        }
+        // a hand-edited NaN is the default, not a panic or index 0
+        assert_eq!(av1_qindex(f32::NAN), av1_qindex(DEFAULT_CRF));
     }
 }

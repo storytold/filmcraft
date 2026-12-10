@@ -516,6 +516,11 @@ fn default_qp() -> Option<u32> {
 
 impl ExportSettings {
     fn validate_audio_settings(&self) -> Result<()> {
+        // Opus is written only by the WebM export: in any other container an explicit Opus
+        // request would fall through to PCM (or AAC) while the summary still said Opus.
+        if self.audio.codec == AudioCodec::Opus && self.format != Format::WebmAv1 {
+            return Err(ExportError::Unsupported("Opus audio is only supported in WebM exports".into()));
+        }
         if self.audio.sample_rate.is_some_and(|rate| rate == 0 || rate > 384_000) {
             return Err(ExportError::Unsupported("output sample rate must be between 1 and 384000 Hz".into()));
         }

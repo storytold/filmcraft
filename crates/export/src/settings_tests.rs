@@ -2011,6 +2011,31 @@ fn webm_av1_is_named_by_its_extension() {
 }
 
 #[test]
+fn opus_audio_is_only_accepted_in_webm() {
+    // WebM writes Opus whatever the stored codec says.
+    for codec in [AudioCodec::Auto, AudioCodec::Opus] {
+        let s = ExportSettings { format: Format::WebmAv1, audio: AudioSettings { codec, ..Default::default() }, ..Default::default() };
+        let checked = s.validate();
+        assert!(checked.is_ok(), "{codec:?}: {}", checked.unwrap_err());
+    }
+    // Other containers have no Opus encoder: the file would get PCM (or AAC) under an Opus summary.
+    for format in [Format::ProRes, Format::H264, Format::Wav] {
+        let s = ExportSettings { format, audio: AudioSettings { codec: AudioCodec::Opus, ..Default::default() }, ..Default::default() };
+        let e = s.validate().unwrap_err().to_string();
+        assert!(e.contains("Opus") && e.contains("WebM"), "{format:?}: {e}");
+    }
+}
+
+#[test]
+fn webm_summary_names_the_software_av1_encoder_and_opus_audio() {
+    let s = ExportSettings { format: Format::WebmAv1, ..Default::default() };
+    let summary = s.summary(1920, 1080, FrameRate::FPS_25, 48_000, Tick(TICKS_PER_SECOND));
+    assert!(summary.video.contains("AV1") && summary.video.contains("software encoder"), "{}", summary.video);
+    assert!(!summary.video.contains("hardware"), "{}", summary.video);
+    assert!(summary.audio.starts_with("Opus"), "{}", summary.audio);
+}
+
+#[test]
 fn sample_format_settings_round_trip_summary_and_estimate() {
     let s: ExportSettings = serde_json::from_value(serde_json::json!({"format": "wav", "audio": {"bits": 32, "float": true}})).unwrap();
     assert_eq!(s.audio.sample_format(), SampleFormat::Float32);
