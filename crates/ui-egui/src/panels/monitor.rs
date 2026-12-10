@@ -444,8 +444,15 @@ const MARKER_NOTES_SCAN: usize = 64;
 
 /// Whether the frame `frame` is on the marker `m`: its own frame, or any frame of a range marker.
 fn on_marker(m: &filmcraft_project::Marker, frame: i64, rate: filmcraft_time::FrameRate) -> bool {
-    let first = rate.frame_at(m.start);
-    let last = if m.duration > Tick::ZERO { (rate.frame_at(Tick(m.start.0.saturating_add(m.duration.0))) - 1).max(first) } else { first };
+    on_span(m.start, m.duration, frame, rate)
+}
+
+/// Whether the frame `frame` is on a marker at `start` lasting `duration`: the frame of `start`,
+/// and for a range every frame up to the one holding its last tick. A range ending inside a frame
+/// takes that frame in; one ending on a frame boundary does not take in the frame that starts there.
+fn on_span(start: Tick, duration: Tick, frame: i64, rate: filmcraft_time::FrameRate) -> bool {
+    let first = rate.frame_at(start);
+    let last = if duration > Tick::ZERO { rate.frame_at(Tick(start.0.saturating_add(duration.0).saturating_sub(1))).max(first) } else { first };
     (first..=last).contains(&frame)
 }
 
@@ -921,4 +928,22 @@ pub fn quantize_scale(s: f32) -> f32 {
 pub fn fit(area: Rect, w: f32, h: f32) -> Rect {
     let s = (area.width() / w).min(area.height() / h);
     Rect::from_center_size(area.center(), vec2(w * s, h * s))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Tick, on_span};
+    use filmcraft_time::FrameRate;
+
+    /// A range marker 1.5 frames long covers its first two frames; one exactly a frame long, only
+    /// its first; a point marker, only its own.
+    #[test]
+    fn a_range_marker_covers_the_frame_its_end_falls_in() {
+        let rate = FrameRate { num: 24, den: 1 };
+        let one = rate.tick_of(1);
+        let half = Tick(one.0 + one.0 / 2);
+        assert!(on_span(Tick::ZERO, half, 0, rate) && on_span(Tick::ZERO, half, 1, rate) && !on_span(Tick::ZERO, half, 2, rate));
+        assert!(on_span(Tick::ZERO, one, 0, rate) && !on_span(Tick::ZERO, one, 1, rate));
+        assert!(on_span(one, Tick::ZERO, 1, rate) && !on_span(one, Tick::ZERO, 2, rate));
+    }
 }
