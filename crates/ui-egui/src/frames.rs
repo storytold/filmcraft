@@ -1286,7 +1286,9 @@ impl FrameServer {
         } else {
             playback_ahead(speed, shown_fps, estimate.map(|(_, latency)| latency))
         };
-        self.shared.plans.lock().unwrap_or_else(PoisonError::into_inner).want(usize::try_from(ahead.saturating_add(buffer.saturating_mul(2))).unwrap_or(0));
+        if matches!(key.target, Target::SequencePlan(..)) {
+            self.shared.plans.lock().unwrap_or_else(PoisonError::into_inner).want(usize::try_from(ahead.saturating_add(buffer.saturating_mul(2))).unwrap_or(0));
+        }
         let furthest = self.request_ahead(Ahead {
             key,
             rate,
@@ -1367,15 +1369,35 @@ impl FrameServer {
     /// [`PREROLL_FRAMES`] until then. [`Self::preroll_ready`], [`Self::prefetch_paused`] and
     /// preroll's requests all use it, so the frames prefetched are the frames waited for.
     fn start_frames(&self, key: &FrameKey, fps: f64) -> i64 {
-        let sized = match key.target {
+        self.cached_bytes(key).map_or(PREROLL_FRAMES, |(bytes, budget)| start_frames_within(fps, bytes, budget))
+    }
+
+    /// The bytes `key`'s cached frame takes, and the budget of the cache it is in; `None` while it
+    /// is not cached.
+    fn cached_bytes(&self, key: &FrameKey) -> Option<(usize, usize)> {
+        match key.target {
             Target::SequencePlan(..) => self.shared.plans.lock().unwrap_or_else(PoisonError::into_inner).map.get(key).map(|(_, _, b)| (*b, PlanCache::BUDGET)),
             _ => {
                 let c = self.shared.done.lock().unwrap_or_else(PoisonError::into_inner);
                 // the image cache evicts down to 80 % of its budget once over it
                 c.map.get(key).map(|(v, _)| (v.px.len(), c.budget / 10 * 8))
             }
-        };
-        sized.map_or(PREROLL_FRAMES, |(bytes, budget)| start_frames_within(fps, bytes, budget))
+        }
+    }
+
+    /// How many of playback's first frames (`key`, at `fps`) a paused monitor showing `shown`
+    /// decodes ahead: [`start_buffer_frames`], at most what half the cache holds and possibly
+    /// none. Its frames are not protected from eviction, so a count that does not fit would be
+    /// evicted as it is decoded and asked for again on every refresh. Until `key`'s frame is
+    /// cached, its size is `shown`'s scaled to `key`'s resolution.
+    fn paused_prefetch_frames(&self, shown: &FrameKey, key: &FrameKey, fps: f64) -> i64 {
+        let sized = self.cached_bytes(key).or_else(|| {
+            let (bytes, budget) = self.cached_bytes(shown)?;
+            let ratio = f64::from(key.size) / f64::from(shown.size.max(1));
+            Some(((bytes as f64 * ratio * ratio).ceil() as usize, budget))
+        });
+        let Some((bytes, budget)) = sized else { return 0 };
+        start_buffer_frames(fps).min(i64::try_from(budget / 2 / bytes.max(1)).unwrap_or(i64::MAX))
     }
 
     /// Whether playback can start at `key` (a sequence at `rate`): the next
@@ -1387,18 +1409,21 @@ impl FrameServer {
     }
 
     /// While paused on `shown` (a sequence at `rate`), once its frame is ready: decode the first
-    /// [`Self::start_frames`] frames playback will ask for (`key`: the same frame at the playback
-    /// resolution, `scale`) at low priority, so Play starts on decoded frames (and the GPU has
-    /// clocked up) instead of on a decoder starting cold. Until `key`'s own frame is cached (its
-    /// size says how many fit) that is [`PREROLL_FRAMES`]. Queued frames of this view outside that
-    /// range (the playhead moved) are dropped. Nothing at ordinary frame rates, whose start buffer
-    /// is [`PREROLL_FRAMES`].
+    /// [`Self::paused_prefetch_frames`] frames playback will ask for (`key`: the same frame at the
+    /// playback resolution, `scale`) at low priority, so Play starts on decoded frames (and the GPU
+    /// has clocked up) instead of on a decoder starting cold. Queued frames of this view outside
+    /// that range (the playhead moved) are dropped. Nothing at ordinary frame rates, whose start
+    /// buffer is [`PREROLL_FRAMES`].
     pub fn prefetch_paused(&self, shown: FrameKey, key: FrameKey, rate: filmcraft_time::FrameRate, scale: f32, project: &Arc<Project>) {
         if start_buffer_frames(rate.as_f64()) <= PREROLL_FRAMES || !self.is_ready(&shown) {
             return;
         }
-        let n = self.start_frames(&key, rate.as_f64());
-        self.shared.plans.lock().unwrap_or_else(PoisonError::into_inner).want(usize::try_from(n.saturating_mul(2)).unwrap_or(0));
+        let n = self.paused_prefetch_frames(&shown, &key, rate.as_f64());
+        if matches!(key.target, Target::SequencePlan(..)) {
+            // only GPU plans count against the plan cache: a CPU monitor's prefetch must not
+            // lower what a playing GPU monitor keeps
+            self.shared.plans.lock().unwrap_or_else(PoisonError::into_inner).want(usize::try_from(n.saturating_mul(2)).unwrap_or(0));
+        }
         for i in 0..n {
             let frame = key.frame.saturating_add(i);
             self.request_job(FrameRequest {
@@ -2478,6 +2503,53 @@ mod tests {
             put(FrameKey { frame: f, ..key }, bytes);
         }
         assert!(server.preroll_ready(key, rate, 1.0, i64::MAX), "playback starts on the prefetched frames");
+    }
+
+    #[test]
+    fn a_paused_prefetch_asks_only_for_frames_its_cache_can_keep() {
+        use super::{FrameKey, FrameServer, Rgba};
+        use std::sync::Arc;
+        let rate = filmcraft_time::FrameRate { num: 960, den: 1 };
+        let target = Target::Sequence(ItemId(7));
+        // paused at a quarter of the playback resolution: a playback frame is 16 times the shown one
+        let shown = FrameKey { target, frame: 500, size: 250, revision: 0, draft: false };
+        let key = FrameKey { size: 1000, ..shown };
+        let queued = |shown_bytes: usize| {
+            let s = filmcraft_engine::Session::default();
+            let server = FrameServer::new(s.media.clone(), s.services.clone(), s.previews.clone(), 1);
+            server.shared.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+            server.set_cache_budget(16 << 20);
+            let project = Arc::new(filmcraft_project::Project::new("Frames"));
+            server.shared.done.lock().unwrap().insert(shown, Arc::new(Rgba { w: 1, h: shown_bytes / 4, px: vec![0; shown_bytes] }));
+            server.prefetch_paused(shown, key, rate, 1.0, &project);
+            let n = server.shared.queue.lock().unwrap().len();
+            drop(server);
+            n
+        };
+        // 1 MiB shown, 16 MiB a playback frame: not one fits half the cache, so none is asked for
+        // (it would be evicted as it is decoded, and asked for again on every refresh)
+        assert_eq!(queued(1 << 20), 0);
+        // 64 KiB shown, 1 MiB a playback frame: as many as half the cache (12.8 MiB of 16) holds
+        let n = queued(64 << 10);
+        assert!(n > 0 && n << 20 <= (16 << 20) / 10 * 8 / 2, "{n}");
+    }
+
+    #[test]
+    fn a_cpu_monitors_paused_prefetch_leaves_the_gpu_plan_count_alone() {
+        use super::{FrameKey, FrameServer, Rgba};
+        use std::sync::Arc;
+        let s = filmcraft_engine::Session::default();
+        let server = FrameServer::new(s.media.clone(), s.services.clone(), s.previews.clone(), 1);
+        server.shared.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        let project = Arc::new(filmcraft_project::Project::new("Frames"));
+        // a GPU monitor playing at 960 fps wants many plans
+        server.shared.plans.lock().unwrap().want(450);
+        // a paused CPU monitor at 60 fps prefetches its own frames
+        let shown = FrameKey { target: Target::Item(ItemId(3)), frame: 10, size: 500, revision: 0, draft: false };
+        server.shared.done.lock().unwrap().insert(shown, Arc::new(Rgba { w: 1, h: 1, px: vec![0; 4] }));
+        server.prefetch_paused(shown, shown, filmcraft_time::FrameRate { num: 60, den: 1 }, 0.5, &project);
+        assert!(!server.shared.queue.lock().unwrap().is_empty(), "the CPU monitor's prefetch ran");
+        assert_eq!(server.shared.plans.lock().unwrap().wanted, 450, "the GPU plan count stays the playing monitor's");
     }
 
     #[test]
