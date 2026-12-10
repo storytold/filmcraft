@@ -24,3 +24,6 @@ base64 = "0.23"
 schemars = "1"
 image = { version = "0.25", default-features = false, features = ["png"] }
 tempfile = "3"
+
+[features]
+wingman = ["filmcraft-engine/wingman"]

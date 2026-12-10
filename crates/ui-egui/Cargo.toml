@@ -10,6 +10,7 @@ rust-version.workspace = true
 workspace = true
 
 [dependencies]
+craft-ai-agents = { workspace = true, default-features = true }
 # The framework, through its one facade at the workspace's one rev: each feature is a framework
 # crate the app reaches as `craft::<module>` (`behavior`, `host` and `theme` are always there).
 craft = { workspace = true, features = [
@@ -101,3 +102,7 @@ toml = "1"
 # Agents in the open window (`automation-agents`): the agent link (control server, token, connection file), the
 # launcher's switch and the Agents page of Settings (desktop only; the web build has no control server).
 craft = { workspace = true, features = ["update", "dialogs", "automation-agents"] }
+
+[features]
+default = []
+wingman = ["filmcraft-captions/wingman", "filmcraft-edit/wingman", "filmcraft-engine/wingman", "filmcraft-export/wingman", "filmcraft-gpu/wingman", "filmcraft-project/wingman", "filmcraft-render/wingman"]

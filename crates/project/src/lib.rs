@@ -9,6 +9,7 @@
 
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable))]
 
+::core::cfg_select! { craft_wingman => { ::craft_ai_agents::wingman::host!(); } _ => {
 pub mod caption;
 pub mod effect;
 pub mod essential;
@@ -540,3 +541,4 @@ impl Project {
 
 #[cfg(test)]
 mod tests;
+}} // wingman:host

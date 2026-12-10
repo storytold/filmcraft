@@ -51,6 +51,7 @@
 
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable))]
 
+::core::cfg_select! { craft_wingman => { ::craft_ai_agents::wingman::host!(); } _ => {
 pub mod atomic;
 pub mod autosave;
 #[cfg(not(target_arch = "wasm32"))]
@@ -520,3 +521,4 @@ mod tests {
         assert!(matches!(e, FormatError::Migration { from: 2, .. }), "{e}");
     }
 }
+}} // wingman:host
