@@ -186,11 +186,15 @@ impl MediaSource for DngStill {
 /// frame is `info`: the FrameRate tag when present (else `default`), the TimeCodes tag when present.
 pub fn sequence_timing(info: &filmcraft_dng::Info, default: FrameRate) -> (FrameRate, Option<i64>) {
     let rate = info.frame_rate.map(|(n, d)| FrameRate::new(n, d).sane()).unwrap_or(default);
-    let tc = info.timecode.map(|t| {
+    (rate, sequence_timecode(info, rate))
+}
+
+/// The embedded start timecode expressed in frames at the sequence's playback rate.
+pub(crate) fn sequence_timecode(info: &filmcraft_dng::Info, rate: FrameRate) -> Option<i64> {
+    info.timecode.map(|t| {
         let drop = t.drop_frame && rate.supports_drop_frame();
         filmcraft_time::fields_to_frames(i64::from(t.hours), i64::from(t.minutes), i64::from(t.seconds), i64::from(t.frames), rate, drop)
-    });
-    (rate, tc)
+    })
 }
 
 #[cfg(test)]

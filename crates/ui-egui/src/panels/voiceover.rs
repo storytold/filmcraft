@@ -212,9 +212,7 @@ pub(crate) fn open_settings(app: &mut FilmcraftApp, ctx: &egui::Context) -> Resu
     let mut channels = HashMap::new();
     if let Some(input) = app.session.voiceover.input.as_ref() {
         channels.insert(String::new(), input.channels(&default));
-        for device in &devices {
-            channels.insert(device.clone(), input.channels(device));
-        }
+        channels.extend(input.device_channels(&devices));
     }
     channels.insert(prefs.source.clone(), v["channels"].as_u64().unwrap_or(0).min(u64::from(u16::MAX)) as u16);
     // Default Input, the devices, and a saved device that is not connected now, which stays chosen

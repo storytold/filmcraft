@@ -53,7 +53,9 @@ impl FilmcraftApp {
             corner_drag: None,
             holds: Default::default(),
             pending_relink: None,
+            relink_pick: None,
             pending_import: Vec::new(),
+            no_project: None,
             offer_recovery,
             control: None,
             resizes: Vec::new(),
@@ -147,6 +149,7 @@ impl FilmcraftApp {
             watched_render: None,
             steady_texts: Default::default(),
             applied_prefs: None,
+            hindi_pref_save_error: None,
             applied_ui_scale: None,
             workspace_restored: false,
             unrestored_layout,
@@ -154,9 +157,47 @@ impl FilmcraftApp {
         }
     }
 
-    /// The relink command and params that a web Locate pick left, taken once.
-    pub fn take_pending_relink(&mut self) -> Option<(String, serde_json::Value)> {
-        self.pending_relink.take()
+    /// Shows Home with no project open: the session's project is the empty one it holds in a project's place until New
+    /// Project, Open, the demo or media added to it opens one.
+    pub fn show_home_without_project(&mut self) {
+        self.no_project = Some(self.session.document_epoch);
+        self.ui.mode = state::Mode::Home;
+    }
+
+    /// Whether a project is open: false while the session holds only the empty project of the launch screen or of a
+    /// closed project, unchanged. Any change to it (media, a bin, a sequence) makes it a project.
+    pub fn project_open(&self) -> bool {
+        self.no_project.is_none_or(|epoch| {
+            epoch != self.session.document_epoch || !self.session.project.items.is_empty() || self.session.is_dirty() || self.session.path.is_some()
+        })
+    }
+
+    /// Whether a background job (an export, a render, a media job) is still running.
+    pub(crate) fn background_job_running(&self) -> bool {
+        self.session.jobs.iter().any(|job| !job.progress.finished.load(std::sync::atomic::Ordering::Relaxed))
+    }
+
+    /// Notes a project that opened since the last pass while none was open, however it opened (a Home card, a menu,
+    /// a dropped file, the automation interface): from Home, the editor shows it.
+    pub(crate) fn settle_project_open(&mut self) {
+        if self.no_project.is_some() && self.project_open() {
+            self.no_project = None;
+            if self.ui.mode == state::Mode::Home {
+                self.ui.mode = state::Mode::Edit;
+            }
+        }
+    }
+
+    /// The relink command and params of the relink pick that is open, waiting for its answer.
+    pub fn pending_relink(&self) -> Option<&(String, serde_json::Value)> {
+        self.pending_relink.as_ref()
+    }
+
+    /// The relink command and params of the web Locate pick that the browser file with handle `key` answered (taken
+    /// once); `None` for any other file, such as one dropped while the pick was open.
+    pub fn take_relink_pick(&mut self, key: u64) -> Option<(String, serde_json::Value)> {
+        let (_, command, params) = self.relink_pick.take_if(|(picked, _, _)| *picked == key)?;
+        Some((command, params))
     }
 
     /// The bin File ▸ Import's picker asked for when the browser file with handle `key` came from it (taken once);
@@ -275,7 +316,7 @@ impl FilmcraftApp {
         if self.fonts_ready {
             return;
         }
-        let code = self.ui.language.clone();
+        let code = self.session.prefs.general.interface_language.clone();
         i18n::apply_language(self, ctx, &code);
         self.fonts_ready = true;
         ctx.request_repaint();

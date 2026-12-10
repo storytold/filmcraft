@@ -73,7 +73,7 @@ cpu-time = "1"
 
 [dev-dependencies]
 craft = { workspace = true, features = ["ui-testing"] }
-filmcraft-speech = { workspace = true }
+craft-asr = { workspace = true }
 pollster = "1"
 filmcraft-audio-dsp = { workspace = true, features = ["test-util"] }
 filmcraft-codecs = { workspace = true }

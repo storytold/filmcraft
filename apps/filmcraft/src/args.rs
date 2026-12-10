@@ -67,7 +67,7 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Cli, String> {
         control: ControlOptions::default(),
         control_input_only: false,
         files: Vec::new(),
-        demo: true,
+        demo: false,
         startup_flag: false,
         recover: None,
         data_dir: None,
@@ -176,6 +176,42 @@ fn graphics_mode(name: &str) -> Result<craft::gpu::startup::Mode, String> {
     Ok(mode)
 }
 
+/// What the app opens at launch ([`startup`]).
+#[derive(Debug, PartialEq, Eq)]
+pub enum Startup {
+    /// A project named on the command line, or the most recent one.
+    Open(String),
+    /// The demo project (`--demo`).
+    Demo,
+    /// A new, empty project in the editor (`--empty`, Start with an Empty Project, or media files
+    /// to import with no project).
+    Empty,
+    /// The Home page with no project open.
+    Home,
+}
+
+/// The launch choice: a project on the command line first, then `--demo` / `--empty`, then
+/// Settings ▸ General ▸ At Startup. Show Home, and Open Most Recent with nothing to reopen
+/// (`recent`), show the Home page with no project open. Media files given on their own go into a
+/// new project in the editor whatever At Startup says: a clip opened from the file manager does
+/// not land in the last project. The demo opens only when asked for.
+pub fn startup(project: Option<&str>, media: bool, demo: bool, startup_flag: bool, at_startup: &str, recent: Option<&str>) -> Startup {
+    if let Some(p) = project {
+        return Startup::Open(p.to_string());
+    }
+    if startup_flag {
+        return if demo { Startup::Demo } else { Startup::Empty };
+    }
+    if media {
+        return Startup::Empty;
+    }
+    match (at_startup, recent) {
+        ("openMostRecent", Some(p)) => Startup::Open(p.to_string()),
+        ("emptyProject", _) => Startup::Empty,
+        _ => Startup::Home,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -189,6 +225,29 @@ mod tests {
             Ok(Cli::Run(l)) => l,
             other => panic!("{args:?} should start the app, got {other:?}"),
         }
+    }
+
+    /// #5526: the demo opens only when asked for; Open Most Recent with nothing to reopen is Home.
+    #[test]
+    fn the_demo_opens_only_when_asked_for() {
+        let startup = |project, demo, startup_flag, at_startup, recent| startup(project, false, demo, startup_flag, at_startup, recent);
+        assert_eq!(startup(None, true, false, "showHome", None), Startup::Home, "Show Home is the Home screen, not the demo");
+        assert_eq!(startup(None, true, false, "openMostRecent", None), Startup::Home, "nothing to reopen");
+        assert_eq!(startup(None, true, false, "openMostRecent", Some("a.fcproj")), Startup::Open("a.fcproj".into()));
+        assert_eq!(startup(None, true, false, "emptyProject", Some("a.fcproj")), Startup::Empty);
+        assert_eq!(startup(None, true, true, "showHome", None), Startup::Demo, "--demo");
+        assert_eq!(startup(None, false, true, "openMostRecent", Some("a.fcproj")), Startup::Empty, "--empty");
+        assert_eq!(startup(Some("b.fcproj"), true, false, "showHome", None), Startup::Open("b.fcproj".into()));
+    }
+
+    /// Media files given with no project go into a new project in the editor, not behind Home.
+    #[test]
+    fn media_files_alone_open_in_the_editor() {
+        for at_startup in ["showHome", "openMostRecent"] {
+            assert_eq!(startup(None, true, false, false, at_startup, None), Startup::Empty, "{at_startup}");
+        }
+        // Open Most Recent with a project still there doesn't take the media into it.
+        assert_eq!(startup(None, true, false, false, "openMostRecent", Some("a.fcproj")), Startup::Empty);
     }
 
     /// `filmcraft --help` used to open the app with "--help" as a media file to import.
@@ -230,7 +289,7 @@ mod tests {
                 control: ControlOptions::default(),
                 control_input_only: false,
                 files: vec![],
-                demo: true,
+                demo: false,
                 startup_flag: false,
                 recover: None,
                 data_dir: None,

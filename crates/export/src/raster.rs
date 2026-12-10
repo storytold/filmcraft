@@ -270,6 +270,33 @@ mod tests {
         }
     }
 
+    /// What FilmCraft exports as OpenEXR, FilmCraft opens again (the media crate's reader, which
+    /// image-sequence import uses): the same pixels in every compression, in linear light.
+    #[test]
+    fn exported_exr_reopens_with_the_same_pixels() {
+        let (px, w, h) = picture();
+        let floats = |d: &filmcraft_media::still::exr::Decoded| match &d.frame.data {
+            filmcraft_frame::PixelData::RgbaF32(p) => p.clone(),
+            _ => panic!("EXR frames are float"),
+        };
+        for alpha in [false, true] {
+            let open = |c| filmcraft_media::still::exr::decode("x.exr", &exr(&px, w, h, alpha, c).unwrap()).unwrap();
+            let plain = open(ExrCompression::None);
+            assert_eq!((plain.frame.width, plain.frame.height), (w, h));
+            let want = floats(&plain);
+            // pixel (5, 3) is opaque: its colour is the sRGB value in linear light
+            let table = filmcraft_color::srgb_u8_to_linear_table();
+            let at = ((3 * w + 5) * 4) as usize;
+            for (k, v) in px[at..at + 3].iter().enumerate() {
+                let (got, meant) = (want[at + k], table[usize::from(*v)]);
+                assert!((got - meant).abs() <= meant * 1e-3, "channel {k}: {got} vs {meant}");
+            }
+            for c in [ExrCompression::Rle, ExrCompression::Zips, ExrCompression::Zip] {
+                assert_eq!(floats(&open(c)), want, "{c:?}, alpha {alpha}");
+            }
+        }
+    }
+
     /// ffmpeg (external test oracle) decodes our OpenEXR files to the values we meant: linear
     /// light, premultiplied alpha, rows top to bottom; in every compression.
     #[test]
