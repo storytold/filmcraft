@@ -765,7 +765,7 @@ impl ExportSettings {
                 Format::DnxHr => v += &format!(", DNxHR {}", if self.dnx_profile.is_empty() { "HQ".into() } else { self.dnx_profile.to_ascii_uppercase() }),
                 Format::Apv => v += &format!(", {}", crate::apv_profile(&self.apv_profile).name()),
                 // craft-video's VP8 encoder is intra-only: every picture is a key frame
-                Format::Vp8 => v += &format!(", quality {}, every frame a keyframe (intra-only)", self.quality),
+                Format::Vp8 => v += &format!(", quality {}, every frame a keyframe (intra-only)", self.quality.clamp(0, 100)),
                 Format::Mjpeg | Format::JpegSequence => v += &format!(", quality {}", self.quality),
                 Format::DpxSequence => v += ", 10-bit RGB",
                 Format::ExrSequence => {
