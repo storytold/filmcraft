@@ -148,6 +148,29 @@ fn image_sequence_import_rate_is_per_clip_and_survives_reopen() {
 }
 
 #[test]
+fn refreshing_a_changed_image_sequence_keeps_it_a_sequence() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = write_frames(dir.path(), "shot_", &[1, 2, 3], "png");
+    let mut s = demo();
+    let id = item_of(&s.execute("file.import", json!({"paths": [paths[0]], "imageSequence": true, "fps": 30})).unwrap());
+    let before = s.project.item(id).unwrap().as_media().unwrap().info.clone();
+    assert_eq!(before.kind, MediaKind::ImageSequence);
+    assert_eq!(red_at(&s, id, 0), 10);
+    // First look: remembered, nothing to read.
+    assert_eq!(s.execute("media.refreshChanged", json!({})).unwrap()["refreshed"], json!([]));
+    // Frame 1 (the file the item names) is painted another colour.
+    std::thread::sleep(std::time::Duration::from_millis(30));
+    image::RgbaImage::from_pixel(32, 18, image::Rgba([200, 99, 7, 255])).save(&paths[0]).unwrap();
+    assert_eq!(s.execute("media.refreshChanged", json!({})).unwrap()["refreshed"], json!([id.0]));
+    let after = s.project.item(id).unwrap().as_media().unwrap().info.clone();
+    assert_eq!(after.kind, MediaKind::ImageSequence, "still a sequence, not its first frame as a still");
+    assert_eq!(after.duration, before.duration, "the same length");
+    assert_eq!(after.frame_rate(), before.frame_rate(), "the same rate");
+    assert_eq!(red_at(&s, id, 0), 200, "the new picture");
+    assert_eq!(red_at(&s, id, 2), 30, "later frames are still there");
+}
+
+#[test]
 fn invalid_image_sequence_rate_fails_before_replace() {
     let mut s = demo();
     let before = s.project.items.len();

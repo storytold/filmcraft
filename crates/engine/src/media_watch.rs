@@ -23,6 +23,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, Mutex, PoisonError};
 
+use filmcraft_media::sequence::ImageSequenceRate;
 use filmcraft_project::{ItemId, ItemKind, MediaRef, Project};
 use serde_json::{Value, json};
 
@@ -132,8 +133,16 @@ impl Session {
                 continue;
             }
             let Ok(file) = self.media.follow(path) else { continue };
-            // Opened the way import opens it, so the info is what a new import would get.
-            match self.media.open_file(&file, &*self.services) {
+            // Opened the way import opens it, so the info is what a new import would get. A numbered
+            // sequence is read again as a sequence (the first frame alone is a still), at the rate
+            // the item plays at.
+            let opened = if m.info.kind == filmcraft_media::MediaKind::ImageSequence {
+                let rate = m.info.video.as_ref().map_or(ImageSequenceRate::MetadataOr(Default::default()), |v| ImageSequenceRate::Override(v.frame_rate));
+                crate::media_pool::open_image_sequence_with_rate(&file, &*self.services, rate, &it.name)
+            } else {
+                self.media.open_file(&file, &*self.services)
+            };
+            match opened {
                 Ok(src) => {
                     let mut info = src.info().clone();
                     if info.kind == filmcraft_media::MediaKind::Still
