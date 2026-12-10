@@ -401,8 +401,10 @@ impl GpuPlan {
     /// wide-gamut sequence) with its prepared texels, and its layers (graphics, effects, caption
     /// overlays), which are linear float RGBA ([`PixelData::RgbaF32`], the compositor's working
     /// format). The pictures of sources (Y'CbCr planes, 8-bit RGBA stills) stay at their decoded
-    /// size, whatever their dimensions. A float source picture (EXR) counts as scaling: an
-    /// estimate too large asks for fewer frames, never for one the cache cannot keep.
+    /// size, whatever their dimensions. A float source picture (an EXR still) cannot be told from
+    /// a CPU render and keeps its size at any resolution, so a float layer grows with the area
+    /// but never shrinks below what it holds: an estimate too large asks for fewer frames, one
+    /// too small could ask for more than the cache keeps.
     fn bytes_at(&self, area: f64) -> usize {
         use filmcraft_frame::PixelData;
         use filmcraft_render::plan::{FramePlan, PlanLayer, PlanStep};
@@ -411,7 +413,7 @@ impl GpuPlan {
             ls.iter()
                 .map(|l| {
                     let b = l.frame.byte_size();
-                    if matches!(l.frame.data, PixelData::RgbaF32(_)) { scaled(b) } else { b }
+                    if matches!(l.frame.data, PixelData::RgbaF32(_)) { b.max(scaled(b)) } else { b }
                 })
                 .sum()
         };
@@ -2647,6 +2649,31 @@ mod tests {
         server.prefetch_paused(shown, key, filmcraft_time::FrameRate { num: 960, den: 1 }, 1.0, &project);
         let n = server.shared.queue.lock().unwrap().len() as i64;
         assert_eq!(n, start_buffer_frames(960.0).min((PlanCache::BUDGET / 2 / bytes) as i64), "sized as the plan is");
+    }
+
+    #[test]
+    fn a_float_source_picture_is_not_estimated_below_its_size() {
+        use super::{FrameKey, FrameServer, GpuPlan, PlanCache, start_buffer_frames};
+        use filmcraft_render::plan::{DeviceCaps, FramePlan, PlanLayer};
+        use std::sync::Arc;
+        let s = filmcraft_engine::Session::default();
+        let server = FrameServer::new(s.media.clone(), s.services.clone(), s.previews.clone(), 1);
+        server.shared.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        let project = Arc::new(filmcraft_project::Project::new("Frames"));
+        // paused at Full, playback at Half: a float EXR still keeps its decoded size (64 MiB) at
+        // any resolution, so the estimate must not shrink it to a quarter
+        let target = Target::SequencePlan(ItemId(7), DeviceCaps::NONE);
+        let shown = FrameKey { target, frame: 500, size: 1000, revision: 0, draft: false };
+        let key = FrameKey { size: 500, ..shown };
+        let (w, h) = (2048u32, 2048u32);
+        let frame = Arc::new(filmcraft_frame::VideoFrame::rgba_f32(w, h, vec![0.0; (w * h * 4) as usize]));
+        let bytes = frame.byte_size();
+        let layer = PlanLayer::new(frame, filmcraft_geom::Affine::IDENTITY, 1.0, filmcraft_render::Blend::Normal);
+        let plan = GpuPlan { plan: FramePlan::Layers { width: 4096, height: 4096, layers: vec![layer] }, prepared: Default::default() };
+        server.shared.plans.lock().unwrap().insert(shown, plan);
+        server.prefetch_paused(shown, key, filmcraft_time::FrameRate { num: 960, den: 1 }, 0.5, &project);
+        let n = server.shared.queue.lock().unwrap().len() as i64;
+        assert_eq!(n, start_buffer_frames(960.0).min((PlanCache::BUDGET / 2 / bytes) as i64), "no more frames than fit at the picture's own size");
     }
 
     #[test]
