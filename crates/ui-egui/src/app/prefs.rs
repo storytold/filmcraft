@@ -1,28 +1,9 @@
-use super::{FilmcraftApp, ThemeKind, Tokens, dock, i18n, state, theme};
+use craft::theme::MotionChoice;
+use craft::theme_store::SelectionChange;
+
+use super::{FilmcraftApp, dock, i18n, state};
 
 impl FilmcraftApp {
-    /// Show theme `k` with the Settings ▸ Appearance highlight colour and contrast.
-    pub fn set_theme(&mut self, ctx: &egui::Context, k: ThemeKind) {
-        let a = &self.session.prefs.appearance;
-        let highlight = filmcraft_engine::settings::parse_hex(&a.highlight_color);
-        self.tokens = Tokens::for_kind(k).with_appearance(highlight, a.accessible_contrast);
-        theme::apply_visuals(ctx, &self.tokens);
-        self.apply_tooltips(ctx);
-        self.ui.dark = k != ThemeKind::Light;
-    }
-
-    /// The system appearance: the host's reading, else what the windowing toolkit reports.
-    pub fn system_theme(&self, ctx: &egui::Context) -> Option<egui::Theme> {
-        self.hooks.system_theme.as_ref().and_then(|read| read(ctx)).or_else(|| ctx.system_theme())
-    }
-
-    /// The theme Settings ▸ Appearance selects: the light or dark theme of the Appearance Mode,
-    /// Auto following the system (dark when it gives no answer).
-    pub fn appearance_kind(&self, ctx: &egui::Context) -> ThemeKind {
-        let light = self.system_theme(ctx).map(|t| t == egui::Theme::Light);
-        ThemeKind::from_pref(self.session.prefs.appearance.shown_theme(light))
-    }
-
     fn apply_tooltips(&self, ctx: &egui::Context) {
         // Settings ▸ General ▸ Show Tool Tips
         let delay = if self.session.prefs.general.show_tool_tips { 0.5 } else { 1.0e9 };
@@ -57,54 +38,61 @@ impl FilmcraftApp {
         zoom
     }
 
+    /// Point the scrub output at the sequence that is active now (#2633).
+    /// [`FilmcraftApp::apply_prefs`] carries the sequence's sample rate to the output, but it
+    /// returns early while the settings stay the same, and Settings ▸ Sequence, opening another
+    /// project or switching sequences change what the next grain needs without changing them. A
+    /// stale rate mixes the grain at the wrong speed; and a stream that is still open keeps the
+    /// fill it was opened with, which mixes the sequence that was active then, so another sequence
+    /// needs it opened again even at the same rate.
+    fn sync_scrub_output(&mut self) {
+        let rate = self.session.active_sequence().map(|q| q.settings.sample_rate);
+        let sequence = self.session.state.active_sequence;
+        if rate == self.scrub_rate && sequence == self.scrub_sequence {
+            return;
+        }
+        let rate_changed = rate != self.scrub_rate;
+        self.scrub_rate = rate;
+        self.scrub_sequence = sequence;
+        if rate_changed {
+            let hw = self.session.prefs.audio_hardware.clone();
+            if let Some(out) = self.scrub_out.as_mut() {
+                out.stop();
+                out.configure(&hw, rate);
+            }
+        }
+        self.scrub.device_stopped();
+    }
+
     /// Make the UI follow the settings after they change (theme, tooltips, frame cache budget,
     /// play after rendering, audio device).
     pub fn apply_prefs(&mut self, ctx: &egui::Context) {
         self.apply_ui_scale(ctx);
-        // Appearance Mode ▸ Sync with system: follow the system while running. The host reports
-        // changes as they happen (no polling) and wakes the UI only when the value changes.
-        if self.applied_prefs.is_some() {
-            let k = self.appearance_kind(ctx);
-            if k != self.tokens.kind {
-                self.set_theme(ctx, k);
-            }
-        }
-        // checked every frame: a theme or font change installs the style again
-        let animation = if self.session.prefs.appearance.animations { theme::ANIMATION_TIME } else { 0.0 };
-        if ctx.global_style().animation_time != animation {
-            ctx.global_style_mut(|s| s.animation_time = animation);
-        }
+
         if self.applied_prefs.as_ref() == Some(&self.session.prefs) {
+            // A sequence can ask the device for another sample rate without touching the
+            // preferences: Settings ▸ Sequence, opening another project, switching sequences.
+            self.sync_scrub_output();
             return;
         }
         let p = self.session.prefs.clone();
         let prev = self.applied_prefs.take();
-        if prev.as_ref().is_none_or(|q| q.appearance != p.appearance || q.general.show_tool_tips != p.general.show_tool_tips) {
-            let k = self.appearance_kind(ctx);
-            self.set_theme(ctx, k);
+        if prev.as_ref().is_none_or(|q| q.general.show_tool_tips != p.general.show_tool_tips) {
+            self.apply_tooltips(ctx);
+        }
+        // The suite holds the motion choice (it seeds from this preference once); a later write of the preference
+        // (`prefs.set`, the CLI, an agent) sets the suite's motion, as production's applied it to the running UI.
+        if let Some(q) = prev.as_ref()
+            && q.appearance.animations != p.appearance.animations
+        {
+            let motion = if p.appearance.animations { MotionChoice::System } else { MotionChoice::Reduced };
+            self.theme.change(SelectionChange::motion(motion));
+            ctx.request_repaint();
         }
         if prev.as_ref().is_none_or(|q| q.general.interface_language != p.general.interface_language) {
-            let language = match i18n::Language::parse(&p.general.interface_language) {
-                Some(l) => l,
-                None if p.general.interface_language == "system" => {
-                    i18n::Language::from_locales(&self.hooks.system_languages.as_ref().map(|f| f()).unwrap_or_default())
-                }
-                None => i18n::Language::default(),
-            };
-            if language == i18n::Language::Ja && !i18n::install_japanese_font(ctx) {
-                self.ui.language = i18n::Language::En;
-                self.ui.status = tl!("no Japanese font is installed on this system; the interface stays in English").into();
-            } else if language == i18n::Language::ZhCn && !i18n::chinese_font_available() {
-                self.ui.language = i18n::Language::En;
-                self.ui.status = tl!("no Chinese font is installed on this system; the interface stays in English").into();
-            } else if language == i18n::Language::Ko && !i18n::korean_font_available() {
-                self.ui.language = i18n::Language::En;
-                self.ui.status = tl!("no Korean font is installed on this system; the interface stays in English").into();
-            } else {
-                self.ui.language = language;
-            }
-            i18n::set_current(self.ui.language);
-            ctx.set_language(Some(self.ui.language.bcp47().to_owned()));
+            // `apply_language` maps the code, installs fonts,
+            // falls back to English with the status text when the script is not covered, then `set_lang`.
+            i18n::apply_language(self, ctx, &p.general.interface_language);
         }
         self.frames.set_cache_budget(p.memory.frame_cache_mb as usize * (1 << 20));
         self.ui.play_after_render = p.timeline.play_after_rendering;
@@ -119,6 +107,13 @@ impl FilmcraftApp {
                 a.stop();
                 a.configure(&p.audio_hardware, rate);
             }
+            if let Some(out) = self.scrub_out.as_mut() {
+                out.stop();
+                out.configure(&p.audio_hardware, rate);
+            }
+            self.scrub.device_stopped();
+            self.scrub_rate = rate;
+            self.scrub_sequence = self.session.state.active_sequence;
         }
         if (hardware_changed || pitch_changed) && self.playback.playing && self.playback.preroll.is_none() {
             self.playback.anchor_tick = self.session.playhead();
@@ -131,10 +126,15 @@ impl FilmcraftApp {
             self.ui.status = note;
         }
         if prev.is_none() && !self.workspace_restored {
-            // reopen the workspace in use when the app last closed
-            self.workspace_restored = true;
+            // reopen the workspace in use when the app last closed, with the layout it had then.
+            // When it names no workspace (a damaged or edited file) and a layout is remembered,
+            // nothing is remembered this session: the default layout must not replace it.
             if let Some(w) = dock::find(&self.workspaces, &self.workspaces.current) {
+                self.workspace_restored = true;
                 self.set_workspace(&w);
+                self.restore_remembered_layout(&w);
+            } else if self.unrestored_layout.is_none() {
+                self.workspace_restored = true;
             }
         }
         self.applied_prefs = Some(p);
@@ -154,19 +154,20 @@ impl FilmcraftApp {
             return;
         };
         let stored = self.session.state.timeline_views.get(&active).copied();
+
         let v = &mut self.ui.timeline;
         let shown = filmcraft_engine::project::SequenceView {
-            pps: v.target_pps,
-            scroll: v.target_scroll,
+            pps: v.time.points_per_second,
+            scroll: v.time.start.seconds(),
             v_scroll: v.v_scroll,
             a_scroll: v.a_scroll,
             video_track_h: v.video_track_h,
             audio_track_h: v.audio_track_h,
         };
         let show = |v: &mut state::TimelineView, s: filmcraft_engine::project::SequenceView| {
-            (v.pps, v.target_pps, v.scroll, v.target_scroll) = (s.pps, s.pps, s.scroll, s.scroll);
+            v.time = craft::timeline::TimeView::new(filmcraft_time::Tick::from_seconds_f64(s.scroll), s.pps);
             (v.v_scroll, v.a_scroll, v.video_track_h, v.audio_track_h) = (s.v_scroll, s.a_scroll, s.video_track_h, s.audio_track_h);
-            (v.fit_pending, v.fit_empty) = (false, None);
+            (v.fit_requested, v.fit_empty) = (false, None);
         };
         if self.timeline_view_of != Some(active) {
             self.timeline_view_of = Some(active);
@@ -178,11 +179,11 @@ impl FilmcraftApp {
                 None => {
                     let d = state::TimelineView::default();
                     (v.v_scroll, v.a_scroll, v.video_track_h, v.audio_track_h) = (0.0, 0.0, d.video_track_h, d.audio_track_h);
-                    (v.fit_pending, v.fit_empty) = (true, None);
+                    (v.fit_requested, v.fit_empty) = (true, None);
                     self.timeline_view_last = None;
                 }
             }
-        } else if v.fit_pending {
+        } else if v.fit_requested {
             // the panel has not fitted the sequence yet: nothing to keep
         } else if self.timeline_view_last != Some(shown) {
             self.session.state.timeline_views.insert(active, shown);
@@ -192,5 +193,27 @@ impl FilmcraftApp {
             self.timeline_view_last = Some(s);
             self.session.state.timeline_views.insert(active, s);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use craft::theme::MotionChoice;
+    use serde_json::json;
+
+    use crate::FilmcraftApp;
+
+    /// Writing `appearance.animations` after the suite was seeded sets the suite's motion, so the running UI follows.
+    #[test]
+    fn the_animations_preference_sets_the_suite_motion() {
+        let ctx = egui::Context::default();
+        let mut app = FilmcraftApp::new(filmcraft_engine::Session::default(), &ctx);
+        app.apply_prefs(&ctx);
+        app.session.execute("prefs.set", json!({"key": "appearance.animations", "value": false})).unwrap();
+        app.apply_prefs(&ctx);
+        assert_eq!(app.theme.shown().motion, Some(MotionChoice::Reduced));
+        app.session.execute("prefs.set", json!({"key": "appearance.animations", "value": true})).unwrap();
+        app.apply_prefs(&ctx);
+        assert_eq!(app.theme.shown().motion, Some(MotionChoice::System));
     }
 }

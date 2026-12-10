@@ -1,10 +1,11 @@
+@id	language.name	Português (Brasil)
 # Brazilian Portuguese (pt-br) catalog. Same format as `es.tsv`: context <TAB> source <TAB> translation.
 #
 # Clean-room: every entry was written from the plain meaning of the English text using ordinary
 # Brazilian Portuguese video-editing vocabulary. No proprietary localisation resource, string table
 # or product UI was consulted or copied; add entries the same way. Commands use the infinitive
 # ("Salvar como…"), instructions use the polite imperative ("Selecione um clipe…"), and labels use
-# sentence case. Product, format and technology names (FilmCraft, ArtCraft, Lumetri, ProRes, LUFS,
+# sentence case. Product, format and technology names (FilmCraft, ArtCraft, ProRes, LUFS,
 # EDL, AAF…) keep their spelling; decimals in prose use a comma ("29,97 fps"). This catalog has the
 # same entries as `es.tsv` plus the native macOS Settings menu; strings added later show in English
 # until they are translated. A native-speaker review is welcome.
@@ -168,7 +169,6 @@
 	Go to Previous Caption Segment	Ir para o segmento de legenda anterior
 	Go to Previous Marker	Ir para o marcador anterior
 	Go to Split	Ir para a divisão
-	Graphics and Titles	Gráficos e títulos
 	Graphics…	Gráficos…
 	Green	Verde
 	Group	Agrupar
@@ -203,8 +203,8 @@
 	Refresh Changed Media	Atualizar mídia alterada
 	Linked Selection	Seleção vinculada
 	Lock Guides	Bloquear guias
-	Lumetri Color	Cor Lumetri
-	Lumetri Scopes	Escopos Lumetri
+	Color Grading	Gradação de cor
+	Video Scopes	Escopos de vídeo
 	Magnification	Ampliação
 	Make Offline…	Tornar offline…
 	Make Subclip…	Criar subclipe…
@@ -461,7 +461,7 @@
 	Replace	Substituir
 	Yes	Sim
 	No	Não
-	Add media to your project. Drop files anywhere in the window, or choose a source below.	Adicione mídia ao projeto. Solte arquivos em qualquer lugar da janela ou escolha uma origem abaixo.
+	Add media to your project. Drop files or folders anywhere in the window, or choose a source below.	Adicione mídia ao projeto. Solte arquivos ou pastas em qualquer lugar da janela ou escolha uma origem abaixo.
 	Browse files…	Procurar arquivos…
 	Movies, audio and stills from disk	Filmes, áudio e imagens estáticas do disco
 	Demo footage	Clipes de demonstração
@@ -583,6 +583,7 @@
 	Create a caption track or import a caption file.	Crie uma faixa de legendas ou importe um arquivo de legendas.
 	Create new caption track	Criar nova faixa de legendas
 	Import captions file…	Importar arquivo de legendas…
+	Import Captions…	Importar arquivo de legendas…
 	New {format} track	Nova faixa {format}
 	Add caption at playhead	Adicionar legenda no cursor de reprodução
 	Split caption at playhead	Dividir legenda no cursor de reprodução
@@ -612,6 +613,11 @@
 	(gap)	(lacuna)
 	Out: {name}	Saída: {name}
 	In: {name}	Entrada: {name}
+	Previous: {name}	Anterior: {name}
+	Next: {name}	Próximo: {name}
+	Slip: {offset} frame	Deslizar conteúdo: {offset} quadro
+	Slip: {offset} frames	Deslizar conteúdo: {offset} quadros
+	at the media limit	no limite da mídia
 	Play Around Edit (Space loops, Shift+K once)	Reproduzir ao redor da edição (Espaço em loop, Shift+K uma vez)
 	Trim Backward Many	Aparar muitos para trás
 	Trim Backward	Aparar para trás
@@ -899,7 +905,7 @@
 	Clip Volume	Volume do clipe
 	(no clip selected)	(nenhum clipe selecionado)
 	Master · {name}	Mestre · {name}
-	Add Lumetri Color to clip	Adicionar Cor Lumetri ao clipe
+	Add Color Grading to clip	Adicionar gradação de cor ao clipe
 	Input LUT	LUT de entrada
 	Color	Cor
 	Temperature	Temperatura
@@ -1678,7 +1684,7 @@
 	Elliptical	Elíptico
 	Emboss	Relevo
 	Enable HSL Secondary	Ativar HSL secundário
-	Enable Mercury Transmit	Ativar Mercury Transmit
+	Enable External Video Output	Ativar saída de vídeo externa
 	Enable ProRes hardware accelerated encoding, if available	Ativar a codificação ProRes acelerada por hardware, se disponível
 	Enable clip and XMP metadata linking	Ativar a vinculação de metadados de clipe e XMP
 	Enable developer mode	Ativar o modo de desenvolvedor
@@ -1746,7 +1752,7 @@
 	Focus Size	Tamanho do foco
 	Fold Motion	Movimento de dobra
 	Foldback	Retorno
-	For color management parameters, go to the Settings tab in the Lumetri Color panel.	Para os parâmetros de gerenciamento de cores, vá até a guia Configurações do painel Cor Lumetri.
+	For color management parameters, go to the Settings tab in the Color Grading panel.	Para os parâmetros de gerenciamento de cores, acesse a aba Configurações no painel Gradação de cor.
 	Format	Formato
 	Four Scopes (RGB, 8 bit)	Quatro escopos (RGB, 8 bits)
 	Four Scopes (YUV, float, no clamp)	Quatro escopos (YUV, ponto flutuante, sem limitar)
@@ -2015,7 +2021,7 @@
 	Luma Key	Chave de luma
 	Luma Source	Origem de luma
 	Luma and Chroma	Luma e croma
-	Lumetri Presets	Predefinições Lumetri
+	Color Grading Presets	Predefinições de gradação de cor
 	Luminance	Luminância
 	Luminance Threshold	Limiar de luminância
 	Luminosity	Luminosidade
@@ -3130,7 +3136,6 @@
 	Left align text	Alinhar texto à esquerda
 	Looping GIF, 640×360 at 15 fps	GIF em loop, 640×360 a 15 fps
 	Lower First	Inferior primeiro
-	Lumetri	Lumetri
 	MXF OP-Atom	MXF OP-Atom
 	MXF OP-Atom DNxHR (Avid)	MXF OP-Atom DNxHR (Avid)
 	MXF OP1a	MXF OP1a
@@ -3464,6 +3469,7 @@
 	Clip Speed / Duration	Velocidade/duração do clipe
 	Speed:	Velocidade:
 	Reverse Speed	Inverter velocidade
+	Maintain Audio Pitch	Manter tom do áudio
 	Ripple Edit, Shifting Trailing Clips	Edição em cascata, deslocando os clipes seguintes
 	About	Sobre
 	Contributors	Colaboradores
@@ -3575,6 +3581,23 @@
 	Edit Narration	Editar narração
 	Project Notes	Notas do projeto
 
+# Clip ▸ Source Settings… for camera raw footage (#1065)
+	White Balance	Balanço de branco
+	White balance:	Balanço de branco:
+	As Shot	Como capturado
+	Temperature:	Temperatura:
+	Tint:	Tonalidade:
+	As shot: {temperature} K, tint {tint}	Como capturado: {temperature} K, tonalidade {tint}
+	Exposure:	Exposição:
+	 stops	 stops
+	Highlights: clipped (highlight recovery is not available yet)	Realces: cortados (a recuperação de realces ainda não está disponível)
+	Decode Quality	Qualidade de decodificação
+	Demosaic:	Demosaico:
+	High (gradient-corrected)	Alta (corrigida por gradiente)
+	Fast (bilinear)	Rápida (bilinear)
+	Output color space: scene-linear Rec. 709	Espaço de cor de saída: Rec. 709 linear da cena
+	Reset to As Shot	Redefinir para Como capturado
+
 	Appearance Settings…	Configurações de aparência…
 
 	Add to favorites	Adicionar aos favoritos
@@ -3593,6 +3616,7 @@
 	Open a sequence to search its graphics	Abra uma sequência para pesquisar nos gráficos dela
 	No text graphics in this sequence. Add text with the Type tool.	Esta sequência não tem gráficos com texto. Adicione texto com a ferramenta Texto.
 	No matching text.	Nenhum texto corresponde.
+	Set Playhead	Definir cursor de reprodução
 	Enter a positive duration within the supported speed range.	Insira uma duração positiva dentro do intervalo de velocidade compatível.
 	Show Video Names	Mostrar nomes de vídeo
 	Show Audio Names	Mostrar nomes de áudio
@@ -3672,3 +3696,35 @@
 	Previous	Anterior
 	Next	Próximo
 	Enter a valid HH:MM:SS:FF timecode	Digite um timecode válido HH:MM:SS:FF
+
+# Export: H.264 High 10 and all-intra (#1221).
+	High 10	High 10
+	10-bit color	Cor de 10 bits
+	All Intra	Somente intra
+	Every frame a keyframe (edit-friendly, larger files)	Todo quadro é um quadro-chave (fácil de editar, arquivos maiores)
+	H.264 High 10 Master	H.264 High 10 Master
+	H.264 High 10 Intra	H.264 High 10 Intra
+	H.264 High 10 (10-bit 4:2:0) at the sequence's size, constant quality CRF 16, AAC 320 kbps; a 10-bit master	H.264 High 10 (10 bits 4:2:0) com o tamanho da sequência, qualidade constante CRF 16, AAC 320 kbps; um master de 10 bits
+	H.264 High 10 Intra (10-bit 4:2:0, every frame a keyframe), CRF 12, AAC 320 kbps; an edit-friendly intermediate	H.264 High 10 Intra (10 bits 4:2:0, todo quadro é um quadro-chave), CRF 12, AAC 320 kbps; um intermediário fácil de editar
+
+# Advanced Rate Control (CQP, multipass, AQ, lookahead)
+	CQP (constant quantizer)	CQP (quantizador constante)
+	Quantizer (QP)	Quantizador (QP)
+	Multipass	Passadas múltiplas
+	Spatial AQ	AQ espacial
+	Lookahead	Pré-análise
+	Enable hardware two-pass / multipass rate control	Ativar controle de taxa de duas passagens / multipassagem por hardware
+	Enable spatial adaptive quantization	Ativar quantização adaptativa espacial
+	Enable lookahead frame analysis	Ativar análise de quadros por pré-análise
+	List Color Grading Presets	Listar predefinições de gradação de cor
+	Apply Color Grading Preset	Aplicar predefinição de gradação de cor
+	Color Grading Preset Thumbnails	Miniaturas de predefinições de gradação de cor
+	Toggle Color Grading Section	Alternar seção de gradação de cor
+	Color Grading Section	Seção de gradação de cor
+	Read Video Scopes	Ler escopos de vídeo
+
+# Export: AV1 presets
+	AV1 1080p Full HD	AV1 1080p Full HD
+	AV1 2160p 4K Ultra HD	AV1 2160p 4K Ultra HD
+	AV1 1920×1080, VBR 1 pass, 14 Mbps target, AAC 320 kbps	AV1 1920×1080, VBR 1 passo, destino 14 Mbps, AAC 320 kbps
+	AV1 3840×2160, VBR 1 pass, 35 Mbps target, AAC 320 kbps	AV1 3840×2160, VBR 1 passo, destino 35 Mbps, AAC 320 kbps

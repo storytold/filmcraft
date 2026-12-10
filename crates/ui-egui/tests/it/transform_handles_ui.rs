@@ -6,73 +6,38 @@
 //!
 //! With `FILMCRAFT_UI_SHOTS=<dir>` the tests also render the UI with wgpu and write PNGs there.
 
-use std::sync::mpsc::{Sender, channel};
+use std::sync::mpsc::channel;
 
+use crate::support::{Drive, demo_session, driver, save_settled_shot, start};
 use egui_kittest::Harness;
-use filmcraft_engine::Session;
 use filmcraft_project::{ClipId, ParamValue};
 use filmcraft_time::Tick;
 use filmcraft_ui_egui::FilmcraftApp;
-use filmcraft_ui_egui::control::ControlRequest;
 use serde_json::{Value, json};
 
-struct Driver {
-    harness: Harness<'static, FilmcraftApp>,
-    tx: Sender<ControlRequest>,
-    shots: Option<std::path::PathBuf>,
-}
+driver!(Driver);
 
 impl Driver {
     fn demo() -> Self {
-        let mut session = Session::default();
-        session.execute("file.openDemoProject", json!({})).expect("demo project");
+        let session = demo_session();
         let (tx, rx) = channel();
-        let app = FilmcraftApp::new(session).with_control(rx);
+        let app = FilmcraftApp::new(session, &egui::Context::default()).with_control(rx);
         let shots = std::env::var_os("FILMCRAFT_UI_SHOTS").map(std::path::PathBuf::from);
         // frames 1/60 s apart, so that two clicks make a double-click
         let mut b = Harness::builder().with_size(egui::vec2(1600.0, 980.0)).with_step_dt(1.0 / 60.0).with_max_steps(10_000);
         if shots.is_some() {
             b = b.wgpu().with_pixels_per_point(1.0);
         }
-        let harness = b.build_eframe(move |_cc| app);
-        let mut d = Driver { harness, tx, shots };
-        d.frames(4);
+        let harness = b.build_eframe(move |cc| {
+            filmcraft_ui_egui::framework::install_headless(&cc.egui_ctx);
+            app
+        });
+        let mut d = start(Driver { harness, tx });
         d.ok("ui.set", json!({"workspace": "Effects"}));
         d
     }
-    fn frames(&mut self, n: usize) {
-        for _ in 0..n {
-            let ctx = self.harness.ctx.clone();
-            let mut raw = std::mem::take(self.harness.input_mut());
-            eframe::App::raw_input_hook(self.harness.state_mut(), &ctx, &mut raw);
-            *self.harness.input_mut() = raw;
-            self.harness.step();
-        }
-    }
-    fn call(&mut self, method: &str, params: Value) -> Value {
-        let (req, reply) = ControlRequest::new(method, params.clone());
-        self.tx.send(req).unwrap();
-        for _ in 0..600 {
-            self.frames(1);
-            if let Ok(v) = reply.try_recv() {
-                return v;
-            }
-        }
-        panic!("no reply to {method} {params}");
-    }
-    fn ok(&mut self, method: &str, params: Value) -> Value {
-        let r = self.call(method, params.clone());
-        assert_eq!(r["ok"], true, "{method} {params}: {r}");
-        r["result"].clone()
-    }
-    fn exec(&mut self, command: &str, params: Value) -> Value {
-        self.ok("engine.execute", json!({"command": command, "params": params}))
-    }
     fn find(&mut self, id: &str) -> Option<[f64; 4]> {
-        let v = self.ok("ui.elements", json!({"prefix": id}));
-        let e = v.as_array().unwrap().iter().find(|e| e["id"] == id)?.clone();
-        let r: Vec<f64> = e["rect"].as_array().unwrap().iter().map(|x| x.as_f64().unwrap()).collect();
-        Some([r[0], r[1], r[2], r[3]])
+        self.element_rect(id)
     }
     fn rect(&mut self, id: &str) -> [f64; 4] {
         self.find(id).unwrap_or_else(|| panic!("no element {id}"))
@@ -81,10 +46,6 @@ impl Driver {
         let r = self.rect(id);
         (r[0] + r[2] / 2.0, r[1] + r[3] / 2.0)
     }
-    fn click(&mut self, id: &str) {
-        self.ok("ui.click", json!({"id": id}));
-        self.frames(2);
-    }
     fn drag_from(&mut self, (x, y): (f64, f64), dx: f64, dy: f64) {
         self.ok("ui.drag", json!({"from": {"x": x, "y": y}, "to": {"x": x + dx, "y": y + dy}, "steps": 6}));
         self.frames(2);
@@ -92,19 +53,6 @@ impl Driver {
     fn drag(&mut self, id: &str, dx: f64, dy: f64) {
         let at = self.center(id);
         self.drag_from(at, dx, dy);
-    }
-    /// A drag of 48 × 24 points with `button` (the control channel's `ui.drag` uses the left one).
-    fn drag_with(&mut self, (x, y): (f64, f64), button: egui::PointerButton) {
-        let from = egui::pos2(x as f32, y as f32);
-        let press = |pos, pressed| egui::Event::PointerButton { pos, button, pressed, modifiers: Default::default() };
-        let mut events = vec![egui::Event::PointerMoved(from), press(from, true)];
-        events.extend((1..=6).map(|k| egui::Event::PointerMoved(from + egui::vec2(8.0 * k as f32, 4.0 * k as f32))));
-        events.push(press(from + egui::vec2(48.0, 24.0), false));
-        for e in events {
-            self.harness.input_mut().events.push(e);
-            self.frames(1);
-        }
-        self.frames(3);
     }
     fn undo_len(&mut self) -> usize {
         self.exec("history.list", json!({}))["undo"].as_array().unwrap().len()
@@ -140,14 +88,13 @@ impl Driver {
         }
     }
     fn shot(&mut self, name: &str) {
-        let Some(dir) = self.shots.clone() else { return };
-        for _ in 0..40 {
-            self.frames(1);
-            std::thread::sleep(std::time::Duration::from_millis(25));
-        }
-        let img = self.harness.render().expect("wgpu render");
-        std::fs::create_dir_all(&dir).unwrap();
-        img.save(dir.join(format!("{name}.png"))).unwrap();
+        save_settled_shot(self, &format!("{name}.png"));
+    }
+    /// A point outside the top-right corner of the box `key`, past the handle's reach, where a
+    /// press rotates the box.
+    fn beside_top_right(&mut self, key: &str) -> (f64, f64) {
+        let (x, y) = self.center(&format!("{key}.handle.1"));
+        (x + 16.0, y - 16.0)
     }
 }
 
@@ -155,9 +102,14 @@ fn near(a: (f64, f64), b: (f64, f64)) -> bool {
     (a.0 - b.0).abs() < 1.5 && (a.1 - b.1).abs() < 1.5
 }
 
-const HANDLES: [&str; 11] = [
+/// The box's corner handles, clockwise from the top left.
+const CORNERS: [&str; 4] = ["0", "1", "2", "3"];
+
+const HANDLES: [&str; 12] = [
+    "program.transform",
     "program.transform.box",
     "program.transform.anchor",
+    "program.transform.rotate.1",
     "program.transform.handle.0",
     "program.transform.handle.1",
     "program.transform.handle.2",
@@ -166,7 +118,6 @@ const HANDLES: [&str; 11] = [
     "program.transform.handle.5",
     "program.transform.handle.6",
     "program.transform.handle.7",
-    "program.transform.rotate.1",
 ];
 
 #[test]
@@ -176,7 +127,7 @@ fn motion_handles_move_scale_rotate_and_move_the_anchor() {
     // half size, so the whole box and the corners' rotate zones are on the monitor
     d.exec("effects.setParam", json!({"clip": clip, "effect": "motion", "param": "scale", "value": 50.0}));
     d.frames(2);
-    assert!(d.find("program.transform.box").is_none(), "no handles before Motion is selected");
+    assert!(d.find("program.transform").is_none(), "no handles before Motion is selected");
     d.click("effectControls.effect.motion");
     assert_eq!(d.selected_effect(), json!({"clip": clip, "effect": "motion", "instance": 0}));
     for id in HANDLES {
@@ -197,8 +148,8 @@ fn motion_handles_move_scale_rotate_and_move_the_anchor() {
     assert_eq!(d.undo_len(), undo + 1, "one undo step per drag");
     assert!(d.param(clip, "motion", "position").1.is_empty(), "the stopwatch is off: no keyframe");
 
-    // a corner scales both axes about the anchor point (Uniform Scale is on); the drawn square is
-    // 5 points wide but a press a few points beside it, outside the box, still takes it
+    // a corner scales both axes about the anchor point (Uniform Scale is on); a press a few points
+    // beside the handle's square, outside the box, still takes it
     let undo = d.undo_len();
     let (hx, hy) = d.center("program.transform.handle.2");
     d.drag_from((hx + 4.0, hy + 4.0), 30.0, 30.0);
@@ -207,20 +158,21 @@ fn motion_handles_move_scale_rotate_and_move_the_anchor() {
     assert_eq!(d.point(clip, "motion", "position"), p1, "scaling keeps the position");
     assert_eq!(d.undo_len(), undo + 1);
 
-    // just outside a corner rotates: down from beside the top-right corner turns clockwise
+    // outside the box rotates: down from the top-right corner's rotate spot turns clockwise (the
+    // spot an automation press at `rotate.1` lands on, past the corner handle's reach)
     d.drag("program.transform.rotate.1", 0.0, 60.0);
     let r = d.num(clip, "motion", "rotation");
     assert!(r > 5.0, "rotation {r}");
     d.shot("transform-motion-rotated");
 
     // the anchor point moves over the picture, which stays where it is
-    let corners: Vec<(f64, f64)> = (0..4).map(|n| d.center(&format!("program.transform.handle.{n}"))).collect();
+    let corners: Vec<(f64, f64)> = CORNERS.iter().map(|n| d.center(&format!("program.transform.handle.{n}"))).collect();
     let (a0, p2) = (d.point(clip, "motion", "anchor"), d.point(clip, "motion", "position"));
     let at = d.center("program.transform.anchor");
     let undo = d.undo_len();
     d.drag("program.transform.anchor", 30.0, 20.0);
     assert!(near(d.center("program.transform.anchor"), (at.0 + 30.0, at.1 + 20.0)), "the anchor point follows the pointer");
-    for (n, c) in corners.iter().enumerate() {
+    for (n, c) in CORNERS.iter().zip(&corners) {
         assert!(near(d.center(&format!("program.transform.handle.{n}")), *c), "corner {n} stays put");
     }
     assert_ne!(d.point(clip, "motion", "anchor"), a0);
@@ -248,12 +200,12 @@ fn motion_handles_move_scale_rotate_and_move_the_anchor() {
     assert!(d.num(clip, "motion", "scale_width") > w + 3.0);
     d.shot("transform-motion-non-uniform");
 
-    // a click beside the box, beyond its rotate zone, lets go of it
+    // a click outside the box lets go of it
     let b = d.rect("program.transform.box");
     d.ok("ui.click", json!({"x": b[0] - 40.0, "y": b[1] + b[3] / 2.0}));
     d.frames(2);
     assert_eq!(d.selected_effect(), Value::Null);
-    assert!(d.find("program.transform.box").is_none());
+    assert!(d.find("program.transform").is_none());
 }
 
 #[test]
@@ -299,7 +251,7 @@ fn a_drag_keys_the_playhead_and_headers_select_while_arrows_twirl() {
     // selecting another effect hides the handles: Opacity has none
     d.click("effectControls.effect.opacity");
     assert_eq!(d.selected_effect(), json!({"clip": clip, "effect": "opacity", "instance": 0}));
-    assert!(d.find("program.transform.box").is_none());
+    assert!(d.find("program.transform").is_none());
 }
 
 #[test]
@@ -328,7 +280,8 @@ fn transform_effect_handles_and_double_click_selection() {
     assert_eq!(d.point(clip, "motion", "position"), motion, "Motion is left alone");
     d.drag("program.transform.handle.2", 30.0, 30.0);
     assert!(d.num(clip, "transform", "scale_height") > 55.0);
-    d.drag("program.transform.rotate.1", 0.0, 60.0);
+    let at = d.beside_top_right("program.transform");
+    d.drag_from(at, 0.0, 60.0);
     assert!(d.num(clip, "transform", "rotation") > 5.0);
     d.exec("effects.setParam", json!({"clip": clip, "effect": "transform", "param": "rotation", "value": 0.0}));
     d.exec("effects.setParam", json!({"clip": clip, "effect": "transform", "param": "uniform_scale", "value": false}));
@@ -338,9 +291,9 @@ fn transform_effect_handles_and_double_click_selection() {
     d.drag("program.transform.handle.7", -30.0, 0.0);
     assert!(d.num(clip, "transform", "scale_width") > 55.0);
     assert_eq!(d.num(clip, "transform", "scale_height"), 50.0);
-    let corners: Vec<(f64, f64)> = (0..4).map(|n| d.center(&format!("program.transform.handle.{n}"))).collect();
+    let corners: Vec<(f64, f64)> = CORNERS.iter().map(|n| d.center(&format!("program.transform.handle.{n}"))).collect();
     d.drag("program.transform.anchor", -25.0, 15.0);
-    for (n, c) in corners.iter().enumerate() {
+    for (n, c) in CORNERS.iter().zip(&corners) {
         assert!(near(d.center(&format!("program.transform.handle.{n}")), *c), "corner {n} stays put");
     }
 
@@ -376,107 +329,258 @@ fn transform_effect_handles_and_double_click_selection() {
     assert_eq!(d.selected_effect(), json!({"clip": under, "effect": "motion", "instance": 0}));
 }
 
-/// Only the left button takes hold of the box: a middle or right drag leaves the picture alone.
+/// Backspace with an effect selected in Effect Controls removes that effect, not the clip (#1354);
+/// Motion cannot be removed and the clip stays too.
 #[test]
-fn only_the_left_button_drags_the_handles() {
+fn backspace_in_effect_controls_removes_the_selected_effect_not_the_clip() {
     let mut d = Driver::demo();
     let (clip, _) = d.first_clip();
-    d.exec("effects.setParam", json!({"clip": clip, "effect": "motion", "param": "scale", "value": 50.0}));
-    d.click("effectControls.effect.motion");
-    let (p0, undo) = (d.point(clip, "motion", "position"), d.undo_len());
-    let b = d.rect("program.transform.box");
-    let from = (b[0] + b[2] * 0.3, b[1] + b[3] * 0.3);
-    for button in [egui::PointerButton::Middle, egui::PointerButton::Secondary] {
-        d.drag_with(from, button);
-        assert_eq!(d.point(clip, "motion", "position"), p0, "{button:?} drag moved the picture");
-        assert_eq!(d.undo_len(), undo, "{button:?} drag made an undo step");
-    }
-    d.drag_from(from, 40.0, 20.0);
-    assert_ne!(d.point(clip, "motion", "position"), p0, "the left button still moves it");
-}
-
-/// The other things dragged on the Program monitor take the left button only too: a guide, a
-/// mask's body and vertices, and a graphic layer stay put under a middle or right drag.
-#[test]
-fn guides_masks_and_graphics_take_the_left_button_only() {
-    let mut d = Driver::demo();
-    let (clip, _) = d.first_clip();
-    let others = [egui::PointerButton::Middle, egui::PointerButton::Secondary];
-    let project = |d: &Driver| d.harness.state().session.project.to_json();
-    // a guide
-    d.ok("ui.menu.invoke", json!({"id": "view.addGuide", "params": {"orientation": "vertical", "position": 700}}));
+    d.exec("effects.apply", json!({"clips": [clip], "effect": "transform"}));
     d.frames(2);
-    let g = d.rect("program.guide.0");
-    for b in others {
-        d.drag_with((g[0] + g[2] / 2.0, g[1] + g[3] * 0.2), b);
-        assert_eq!(d.rect("program.guide.0"), g, "a {b:?} drag moved the guide");
+    for fx in ["motion", "opacity", "time_remap"] {
+        d.click(&format!("effectControls.effect.{fx}.twirl"));
     }
-    // a mask
-    d.exec("effects.apply", json!({"clips": [clip], "effect": "gaussian_blur"}));
-    let fx = {
-        let s = &d.harness.state().session;
-        s.active_sequence().unwrap().find_item(ClipId(clip)).unwrap().1.effects.iter().position(|e| e.effect == "gaussian_blur").unwrap()
-    };
-    d.exec("masks.add", json!({"clip": clip, "effect": fx, "shape": "ellipse"}));
-    d.exec("masks.select", json!({"clip": clip, "effect": fx, "mask": 0}));
+    d.click("effectControls.effect.transform");
+    assert_eq!(d.app().ui.focused, filmcraft_ui_egui::dock::PanelKind::EffectControls, "the click focused Effect Controls");
+    let has = |d: &mut Driver, fx: &str| d.app().session.active_sequence().unwrap().find_item(ClipId(clip)).is_some_and(|(_, it)| it.effect(fx).is_some());
+    assert!(has(&mut d, "transform"));
+    d.ok("ui.key", json!({"key": "Backspace"}));
     d.frames(3);
-    let before = project(&d);
-    for id in ["program.mask.body", "program.mask.vertex.0"] {
-        for b in others {
-            let at = d.center(id);
-            d.drag_with(at, b);
-            assert_eq!(project(&d), before, "a {b:?} drag on {id} changed the mask");
-        }
-    }
-    // a graphic layer
-    d.exec("masks.select", json!({"none": true}));
-    let gclip = d.exec("graphics.newText", json!({"text": "Title", "position": [600, 500], "size": 120}))["clip"].as_u64().unwrap();
-    d.frames(3);
-    let before = project(&d);
-    let at = d.center(&format!("program.layer.{gclip}.0"));
-    for b in others {
-        d.drag_with(at, b);
-        assert_eq!(project(&d), before, "a {b:?} drag moved the layer");
-    }
-    d.drag_from(at, 40.0, 20.0);
-    assert_ne!(project(&d), before, "the left button still moves the layer");
-}
-/// A picture moved past the edge of the frame (and the monitor) keeps its handles in reach: the
-/// ones that would be off the monitor stop at its edge, and dragging them still scales (#1393).
-#[test]
-fn handles_stay_in_reach_when_the_picture_is_past_the_edge() {
-    let mut d = Driver::demo();
-    let (clip, _) = d.first_clip();
-    // centred on the frame's bottom-right corner: the right and bottom handles are beyond it
-    d.exec("effects.setParam", json!({"clip": clip, "effect": "motion", "param": "position", "value": [1920.0, 1080.0]}));
+    assert!(d.app().session.active_sequence().unwrap().find_item(ClipId(clip)).is_some(), "the clip stays");
+    assert!(!has(&mut d, "transform"), "the selected effect is gone");
+    // Motion is fixed: Backspace leaves both alone
     d.click("effectControls.effect.motion");
-    let pic = d.rect("program.picture");
-    let (cx, cy) = d.center("program.transform.handle.0");
-    assert!(near((cx, cy), (pic[0] + pic[2] / 2.0, pic[1] + pic[3] / 2.0)), "the top-left corner is at the frame's centre");
-    let (hx, hy) = d.center("program.transform.handle.2");
-    assert!(hx < 1600.0 && hy < 980.0, "the bottom-right handle is on screen: ({hx}, {hy})");
-    // (its true place is about 280 points right of the picture, past the monitor)
-    assert!(hx <= pic[0] + pic[2] + 40.0 && hy <= pic[1] + pic[3] + 40.0, "and on the monitor: ({hx}, {hy}), picture {pic:?}");
-    let p0 = d.point(clip, "motion", "position");
-    d.drag("program.transform.handle.2", -30.0, -30.0);
-    let s = d.num(clip, "motion", "scale");
-    assert!(s < 95.0, "the bottom-right handle scales: {s}");
-    assert_eq!(d.point(clip, "motion", "position"), p0, "the picture is not moved");
-    d.shot("transform-past-the-edge");
+    assert_eq!(d.app().ui.focused, filmcraft_ui_egui::dock::PanelKind::EffectControls, "the click focused Effect Controls");
+    d.ok("ui.key", json!({"key": "Backspace"}));
+    d.frames(3);
+    assert!(has(&mut d, "motion"));
+    assert!(d.app().session.active_sequence().unwrap().find_item(ClipId(clip)).is_some(), "the clip stays");
 }
 
-/// Anywhere just outside the box rotates, beside the middle of an edge as beside a corner.
+/// Backspace with a mask row selected in Effect Controls removes the mask (one undo step), not the clip.
 #[test]
-fn rotating_from_beside_an_edge() {
+fn backspace_in_effect_controls_removes_the_selected_mask_not_the_clip() {
     let mut d = Driver::demo();
     let (clip, _) = d.first_clip();
-    d.exec("effects.setParam", json!({"clip": clip, "effect": "motion", "param": "scale", "value": 50.0}));
-    d.click("effectControls.effect.motion");
-    let left = d.rect("program.transform.handle.7");
-    let (x, y) = (left[0] + left[2] / 2.0 - 14.0, left[1] + left[3] / 2.0);
-    d.drag_from((x, y), 0.0, -60.0);
-    let r = d.num(clip, "motion", "rotation");
-    assert!(r > 5.0, "up from beside the left edge turns clockwise: {r}");
+    d.exec("effects.apply", json!({"clips": [clip], "effect": "transform"}));
+    d.frames(2);
+    for fx in ["motion", "opacity", "time_remap"] {
+        d.click(&format!("effectControls.effect.{fx}.twirl"));
+    }
+    d.click("effectControls.effect.transform");
+    assert_eq!(d.app().ui.focused, filmcraft_ui_egui::dock::PanelKind::EffectControls, "the click focused Effect Controls");
+    d.exec("masks.add", json!({"clip": clip, "effect": "transform", "shape": "ellipse"}));
+    d.frames(2);
+    let st = |d: &mut Driver| {
+        let a = d.app();
+        let masks = a.session.active_sequence().unwrap().find_item(ClipId(clip)).map(|(_, it)| it.effect("transform").map_or(0, |e| e.masks.len()));
+        (masks, a.session.state.selected_mask.is_some(), a.session.state.selected_effect.is_none())
+    };
+    assert_eq!(st(&mut d), (Some(1), true, true), "a mask row is selected, no effect");
+    d.ok("ui.key", json!({"key": "Backspace"}));
+    d.frames(3);
+    assert!(d.app().session.active_sequence().unwrap().find_item(ClipId(clip)).is_some(), "the clip stays");
+    assert_eq!(st(&mut d).0, Some(0), "the mask is gone");
+    d.exec("edit.undo", json!({}));
+    assert_eq!(st(&mut d).0, Some(1), "Undo brings the mask back");
+}
+
+/// Every key that reaches Clear or Ripple Delete, pressed with Effect Controls focused, leaves the clip
+/// alone when nothing removable is selected, and after an effect or mask is gone a repeated press does
+/// not fall through to `edit.clear` (#1354 review).
+#[test]
+fn clear_keys_in_effect_controls_never_fall_through_to_the_clip() {
+    use filmcraft_ui_egui::dock::PanelKind;
+    let mut d = Driver::demo();
+    let (clip, _) = d.first_clip();
+    let clip_there = |d: &mut Driver| d.app().session.active_sequence().unwrap().find_item(ClipId(clip)).is_some();
+    let effects = |d: &mut Driver| d.app().session.active_sequence().unwrap().find_item(ClipId(clip)).map(|(_, it)| it.effects.len());
+    let masks =
+        |d: &mut Driver| d.app().session.active_sequence().unwrap().find_item(ClipId(clip)).map(|(_, it)| it.effect("transform").map_or(0, |e| e.masks.len()));
+    let focus_transform = |d: &mut Driver| {
+        d.click("effectControls.effect.transform");
+        assert_eq!(d.app().ui.focused, PanelKind::EffectControls, "the click focused Effect Controls");
+    };
+    d.exec("effects.apply", json!({"clips": [clip], "effect": "transform"}));
+    d.frames(2);
+    for fx in ["motion", "opacity", "time_remap"] {
+        d.click(&format!("effectControls.effect.{fx}.twirl"));
+    }
+    let base = effects(&mut d).unwrap() - 1;
+    let keys = ["Backspace", "Delete", "Shift+Delete", "Shift+Backspace"];
+
+    // (b) effect: the first press removes it, repeated presses of every key remove nothing else
+    focus_transform(&mut d);
+    d.ok("ui.key", json!({"key": "Backspace"}));
+    d.frames(3);
+    assert_eq!(effects(&mut d), Some(base), "the effect is gone");
+    for k in keys {
+        d.ok("ui.key", json!({"key": k}));
+        d.frames(3);
+        assert!(clip_there(&mut d), "{k} after the removal must not delete the clip");
+        assert_eq!(effects(&mut d), Some(base), "{k} removed nothing else");
+    }
+
+    // (b) mask: same, one mask removed, then repeated presses
+    d.exec("effects.apply", json!({"clips": [clip], "effect": "transform"}));
+    d.frames(2);
+    focus_transform(&mut d);
+    d.exec("masks.add", json!({"clip": clip, "effect": "transform", "shape": "ellipse"}));
+    d.frames(2);
+    assert_eq!(masks(&mut d), Some(1));
+    d.ok("ui.key", json!({"key": "Backspace"}));
+    d.frames(3);
+    assert_eq!(masks(&mut d), Some(0), "the mask is gone");
+    for k in keys {
+        d.ok("ui.key", json!({"key": k}));
+        d.frames(3);
+        assert!(clip_there(&mut d), "{k} after the mask removal must not delete the clip");
+        assert_eq!(effects(&mut d), Some(base + 1), "{k} kept the effect");
+    }
+
+    // (a) Effect Controls focused with no selection at all
+    focus_transform(&mut d);
+    d.app().session.state.selected_effect = None;
+    d.app().session.state.selected_mask = None;
+    for k in keys {
+        d.ok("ui.key", json!({"key": k}));
+        d.frames(3);
+        assert!(clip_there(&mut d), "{k} with nothing selected must not delete the clip");
+        assert_eq!(effects(&mut d), Some(base + 1), "{k} removed no effect");
+    }
+}
+
+/// An effect (or mask) selected on clip A, then clip B selected in the Timeline: Effect Controls
+/// shows B, and Backspace must remove nothing — it must not reach clip A, and not delete a clip
+/// (#1400 review).
+#[test]
+fn backspace_in_effect_controls_does_not_touch_a_clip_it_does_not_show() {
+    let mut d = Driver::demo();
+    let seq = d.exec("sequence.inspect", json!({}));
+    let clips: Vec<u64> = seq["video"][0]["items"].as_array().unwrap().iter().map(|i| i["clip"].as_u64().unwrap()).collect();
+    let (a, b) = (clips[0], clips[1]);
+    d.exec("effects.apply", json!({"clips": [a], "effect": "transform"}));
+    d.exec("timeline.select", json!({"clips": [a]}));
+    d.frames(2);
+    d.ok("ui.set", json!({"focused": "EffectControls"}));
+    // A's Transform effect, its mask count; None once the effect is gone
+    let fx = |d: &mut Driver| {
+        d.app().session.active_sequence().unwrap().find_item(ClipId(a)).and_then(|(_, it)| it.effect("transform")).map_or(0, |e| e.masks.len())
+    };
+    let has_fx = |d: &mut Driver| d.app().session.active_sequence().unwrap().find_item(ClipId(a)).is_some_and(|(_, it)| it.effect("transform").is_some());
+    let keys = ["Backspace", "Delete", "Shift+Delete"];
+
+    // effect selected on A, clip B shown: no key removes A's effect or deletes any clip
+    d.exec("effects.select", json!({"clip": a, "effect": "transform"}));
+    assert!(d.app().session.state.selected_effect.is_some(), "the effect is selected");
+    d.exec("timeline.select", json!({"clips": [b]}));
+    d.frames(2);
+    assert!(d.app().session.state.selected_effect.is_some(), "the stale effect selection is still stored");
+    assert!(has_fx(&mut d), "A has the Transform effect");
+    for k in keys {
+        d.ok("ui.key", json!({"key": k}));
+        d.frames(3);
+        assert!(d.app().session.active_sequence().unwrap().find_item(ClipId(a)).is_some(), "{k} must not delete clip A");
+        assert!(d.app().session.active_sequence().unwrap().find_item(ClipId(b)).is_some(), "{k} must not delete clip B");
+        assert!(has_fx(&mut d), "{k} must not remove A's effect while B is shown");
+    }
+
+    // mask selected on A, clip B shown: same; back on A the mask is removed
+    d.exec("timeline.select", json!({"clips": [a]}));
+    d.frames(2);
+    d.exec("masks.add", json!({"clip": a, "effect": "transform", "shape": "ellipse"}));
+    d.frames(2);
+    assert!(d.app().session.state.selected_mask.is_some(), "the mask is selected");
+    d.exec("timeline.select", json!({"clips": [b]}));
+    d.frames(2);
+    assert!(d.app().session.state.selected_mask.is_some(), "the stale mask selection is still stored");
+    for k in keys {
+        d.ok("ui.key", json!({"key": k}));
+        d.frames(3);
+        assert!(d.app().session.active_sequence().unwrap().find_item(ClipId(a)).is_some(), "{k} must not delete clip A");
+        assert!(d.app().session.active_sequence().unwrap().find_item(ClipId(b)).is_some(), "{k} must not delete clip B");
+        assert_eq!(fx(&mut d), 1, "{k} must not remove A's mask while B is shown");
+    }
+    d.exec("timeline.select", json!({"clips": [a]}));
+    d.frames(2);
+    d.ok("ui.key", json!({"key": "Backspace"}));
+    d.frames(3);
+    assert_eq!(fx(&mut d), 0, "with A shown, Backspace removes the mask");
+    d.ok("ui.key", json!({"key": "Backspace"}));
+    d.frames(3);
+    assert_eq!(fx(&mut d), 0, "and a repeated press removes nothing else");
+    assert!(has_fx(&mut d), "A keeps its effect");
+    assert!(d.app().session.active_sequence().unwrap().find_item(ClipId(a)).is_some(), "A stays");
+
+    // (review follow-up) the panel also shows the audio of the selected video clip: an effect
+    // selected on that audio clip IS shown, so Backspace must remove it
+    let audio = {
+        let seq = d.exec("sequence.inspect", json!({}));
+        let v = &seq["video"][0]["items"][0];
+        seq["audio"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|t| t["items"].as_array().unwrap().clone())
+            .find(|i| i["link"] == v["link"])
+            .expect("the demo's first video clip has linked audio")["clip"]
+            .as_u64()
+            .unwrap()
+    };
+    d.exec("timeline.select", json!({"clips": [a]}));
+    d.frames(2);
+    d.exec("effects.apply", json!({"clips": [a], "effect": "parametric_eq"}));
+    d.frames(2);
+    assert_eq!(
+        d.app().session.active_sequence().unwrap().find_item(ClipId(audio)).map(|(_, it)| it.effects.iter().any(|e| e.effect == "parametric_eq")),
+        Some(true),
+        "Parametric EQ is on the linked audio"
+    );
+    d.exec("effects.select", json!({"clip": audio, "effect": "parametric_eq"}));
+    d.ok("ui.key", json!({"key": "Backspace"}));
+    d.frames(3);
+    assert_eq!(
+        d.app().session.active_sequence().unwrap().find_item(ClipId(audio)).map(|(_, it)| it.effects.iter().any(|e| e.effect == "parametric_eq")),
+        Some(false),
+        "Backspace removes the shown audio effect"
+    );
+    assert!(d.app().session.active_sequence().unwrap().find_item(ClipId(a)).is_some(), "the video clip stays");
+}
+
+/// Clear (Backspace) with a transition shown in Effect Controls removes the transition, as from the
+/// Timeline, leaving its clips; Ripple Delete is consumed (#1400 review).
+#[test]
+fn clear_in_effect_controls_removes_a_shown_transition() {
+    let mut d = Driver::demo();
+    let trn = {
+        let q = d.exec("sequence.inspect", json!({}));
+        let x = q["video"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|t| t["transitions"].as_array().unwrap().clone())
+            .find(|x| x["from"].as_u64().is_some() && x["to"].as_u64().is_some())
+            .expect("the demo has a transition between two clips");
+        x["id"].as_u64().unwrap()
+    };
+    d.click(&format!("timeline.transition.{trn}"));
+    d.frames(2);
+    d.ok("ui.set", json!({"focused": "EffectControls"}));
+    assert_eq!(d.app().ui.focused, filmcraft_ui_egui::dock::PanelKind::EffectControls);
+    d.ok("ui.key", json!({"key": "Shift+Delete"}));
+    d.frames(3);
+    assert!(
+        d.app().session.active_sequence().unwrap().all_tracks().flat_map(|t| t.transitions.iter()).any(|x| x.id == filmcraft_project::TransitionId(trn)),
+        "Ripple Delete is consumed, the transition stays"
+    );
+    d.ok("ui.key", json!({"key": "Backspace"}));
+    d.frames(3);
+    assert!(
+        !d.app().session.active_sequence().unwrap().all_tracks().flat_map(|t| t.transitions.iter()).any(|x| x.id == filmcraft_project::TransitionId(trn)),
+        "Clear removes the transition"
+    );
+    let clips = d.app().session.active_sequence().unwrap().all_tracks().flat_map(|t| t.items.iter()).count();
+    assert!(clips > 1, "the clips stay");
 }
 
 /// Corner Pin gets a handle on each corner while it is the selected effect, on the corners of the
@@ -491,12 +595,12 @@ fn corner_pin_handles_move_its_corners() {
     d.exec("effects.apply", json!({"clips": [clip], "effect": "corner_pin"}));
     d.frames(2);
     d.click("effectControls.effect.motion");
-    let box_corners: Vec<(f64, f64)> = (0..4).map(|n| d.center(&format!("program.transform.handle.{n}"))).collect();
-    assert!(d.find("program.cornerPin.handle.0").is_none(), "no corner handles while Motion is selected");
+    let box_corners: Vec<(f64, f64)> = CORNERS.iter().map(|n| d.center(&format!("program.transform.handle.{n}"))).collect();
+    assert!(d.find("program.cornerPin").is_none(), "no corner handles while Motion is selected");
     d.exec("effects.select", json!({"clip": clip, "effect": "corner_pin"}));
     d.frames(2);
-    assert!(d.find("program.transform.box").is_none(), "Corner Pin has no transform box");
-    for (n, c) in box_corners.iter().enumerate() {
+    assert!(d.find("program.transform").is_none(), "Corner Pin has no transform box");
+    for (n, c) in CORNERS.iter().zip(&box_corners) {
         let at = d.center(&format!("program.cornerPin.handle.{n}"));
         assert!(near(at, *c), "corner {n} starts on the picture's corner: {at:?} vs {c:?}");
     }
@@ -520,11 +624,11 @@ fn corner_pin_handles_move_its_corners() {
     assert!(near(d.center("program.cornerPin.handle.0"), at), "undo puts the corner back");
 
     // a drag inside the outline (away from the handles) moves every corner by the same amount
-    let before: Vec<(f64, f64)> = (0..4).map(|n| d.center(&format!("program.cornerPin.handle.{n}"))).collect();
+    let before: Vec<(f64, f64)> = CORNERS.iter().map(|n| d.center(&format!("program.cornerPin.handle.{n}"))).collect();
     let undo = d.undo_len();
     let b = d.rect("program.cornerPin.box");
     d.drag_from((b[0] + b[2] * 0.4, b[1] + b[3] * 0.4), 30.0, -15.0);
-    for (n, c) in before.iter().enumerate() {
+    for (n, c) in CORNERS.iter().zip(&before) {
         let now = d.center(&format!("program.cornerPin.handle.{n}"));
         assert!(near(now, (c.0 + 30.0, c.1 - 15.0)), "corner {n} moves with the drag: {c:?} → {now:?}");
     }

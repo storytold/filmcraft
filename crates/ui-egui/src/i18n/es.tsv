@@ -1,17 +1,22 @@
+@id	language.name	Español
 # Spanish (es) catalog. Columns, separated by a TAB:  context <TAB> source <TAB> translation
 #
 #   context  empty          a plain UI string; `source` is the English text in the code (`tl!("…")`,
-#                           a menu label, or a name the UI translates with `i18n::t`)
-#            anything else  a disambiguating context passed to `tr_ctx` (one English word that
-#                           needs two Spanish translations)
-#   escapes  \n  \t  \\  inside a column. `{name}` placeholders must appear in both columns;
-#            translators may reorder them. A trailing "…" (dialog commands) is kept.
+#                           a menu label, or a name the UI translates with `I18N.t`)
+#            anything else  a disambiguating context passed to `I18N.tc` (one English word that
+#                           needs two Spanish translations); a context starting with @ is
+#                           reserved by craft-i18n (@id, @msg, @plural, @msgplural)
+#   escapes  \n  \t  \\  inside a column; any other backslash is refused. `{name}` placeholders
+#            must appear in both columns; translators may reorder them. A trailing "…" (dialog
+#            commands) is kept. Empty sources and translations are invalid. A row breaking a rule
+#            is skipped; for a repeated context and source, the first row is kept.
+#            `catalogs_are_well_formed` lists both problems.
 #   lines starting with # and blank lines are ignored.
 #
 # Clean-room: every entry was written from the plain meaning of the English text using ordinary
 # Spanish video-editing vocabulary (pista, cabezal, secuencia, bandeja, procesar…). No proprietary
 # localisation resource, string table or product UI was consulted or copied; add entries the same
-# way. Product and technology names (FilmCraft, ArtCraft, Lumetri, ProRes, LUFS…) keep their
+# way. Product and technology names (FilmCraft, ArtCraft, ProRes, LUFS…) keep their
 # spelling. "video" is written without an accent, as in the rest of this catalog.
 
 	About FilmCraft	Acerca de FilmCraft
@@ -164,7 +169,6 @@
 	Go to Previous Caption Segment	Ir al segmento de subtítulo anterior
 	Go to Previous Marker	Ir al marcador anterior
 	Go to Split	Ir a la división
-	Graphics and Titles	Gráficos y títulos
 	Graphics…	Gráficos…
 	Green	Verde
 	Group	Agrupar
@@ -202,8 +206,8 @@
 	Refresh Changed Media	Actualizar medios cambiados
 	Linked Selection	Selección vinculada
 	Lock Guides	Bloquear guías
-	Lumetri Color	Color Lumetri
-	Lumetri Scopes	Ámbitos Lumetri
+	Color Grading	Gradación de color
+	Video Scopes	Medidores de vídeo
 	Magnification	Ampliación
 	Make Offline…	Desconectar…
 	Make Subclip…	Crear subclip…
@@ -461,7 +465,7 @@
 	Replace	Reemplazar
 	Yes	Sí
 	No	No
-	Add media to your project. Drop files anywhere in the window, or choose a source below.	Añade medios a tu proyecto. Suelta archivos en cualquier parte de la ventana o elige un origen abajo.
+	Add media to your project. Drop files or folders anywhere in the window, or choose a source below.	Añade medios a tu proyecto. Suelta archivos o carpetas en cualquier parte de la ventana o elige un origen abajo.
 	Browse files…	Examinar archivos…
 	Movies, audio and stills from disk	Películas, audio e imágenes fijas del disco
 	Demo footage	Material de demostración
@@ -587,6 +591,7 @@
 	Create a caption track or import a caption file.	Crea una pista de subtítulos o importa un archivo de subtítulos.
 	Create new caption track	Crear nueva pista de subtítulos
 	Import captions file…	Importar archivo de subtítulos…
+	Import Captions…	Importar archivo de subtítulos…
 	New {format} track	Nueva pista {format}
 	Add caption at playhead	Añadir subtítulo en el cabezal
 	Split caption at playhead	Dividir subtítulo en el cabezal
@@ -616,6 +621,11 @@
 	(gap)	(hueco)
 	Out: {name}	Salida: {name}
 	In: {name}	Entrada: {name}
+	Previous: {name}	Anterior: {name}
+	Next: {name}	Siguiente: {name}
+	Slip: {offset} frame	Desplazamiento: {offset} fotograma
+	Slip: {offset} frames	Desplazamiento: {offset} fotogramas
+	at the media limit	en el límite del medio
 	Play Around Edit (Space loops, Shift+K once)	Reproducir alrededor de la edición (Espacio en bucle, Mayús+K una vez)
 	Trim Backward Many	Recortar varios fotogramas hacia atrás
 	Trim Backward	Recortar hacia atrás
@@ -905,7 +915,7 @@
 	Clip Volume	Volumen del clip
 	(no clip selected)	(ningún clip seleccionado)
 	Master · {name}	Maestro · {name}
-	Add Lumetri Color to clip	Añadir Color Lumetri al clip
+	Add Color Grading to clip	Añadir gradación de color al clip
 	Input LUT	LUT de entrada
 	Color	Color
 	Temperature	Temperatura
@@ -1684,7 +1694,7 @@
 	Elliptical	Elíptico
 	Emboss	Relieve
 	Enable HSL Secondary	Activar HSL secundaria
-	Enable Mercury Transmit	Activar Mercury Transmit
+	Enable External Video Output	Activar salida de vídeo externa
 	Enable ProRes hardware accelerated encoding, if available	Activar la codificación ProRes acelerada por hardware, si está disponible
 	Enable clip and XMP metadata linking	Activar la vinculación de metadatos de clip y XMP
 	Enable developer mode	Activar el modo de desarrollador
@@ -1752,7 +1762,7 @@
 	Focus Size	Tamaño del foco
 	Fold Motion	Movimiento de plegado
 	Foldback	Retorno
-	For color management parameters, go to the Settings tab in the Lumetri Color panel.	Para los parámetros de gestión del color, ve a la pestaña Ajustes del panel Color Lumetri.
+	For color management parameters, go to the Settings tab in the Color Grading panel.	Para los parámetros de gestión del color, vaya a la pestaña Ajustes del panel Gradación de color.
 	Format	Formato
 	Four Scopes (RGB, 8 bit)	Cuatro ámbitos (RGB, 8 bits)
 	Four Scopes (YUV, float, no clamp)	Cuatro ámbitos (YUV, coma flotante, sin limitar)
@@ -2023,7 +2033,7 @@
 	Luma Key	Incrustación de luminancia
 	Luma Source	Origen de luminancia
 	Luma and Chroma	Luminancia y croma
-	Lumetri Presets	Ajustes preestablecidos de Lumetri
+	Color Grading Presets	Ajustes preestablecidos de gradación de color
 	Luminance	Luminancia
 	Luminance Threshold	Umbral de luminancia
 	Luminosity	Luminosidad
@@ -3007,6 +3017,9 @@
 	AAC Audio	AAC Audio
 	AAC Audio 48 kHz 320 kbps	AAC Audio 48 kHz 320 kbps
 	MPEG-4 audio (.m4a), stereo 48 kHz AAC-LC at 320 kbps	Audio MPEG-4 (.m4a), estéreo, AAC-LC de 48 kHz a 320 kbps
+	MP3	MP3
+	MP3 48 kHz 320 kbps	MP3 48 kHz 320 kbps
+	MPEG audio (.mp3), joint stereo 48 kHz at 320 kbps	Audio MPEG (.mp3), estéreo conjunto de 48 kHz a 320 kbps
 	AIFF	AIFF
 	AIFF 48 kHz 16-bit	AIFF 48 kHz 16 bits
 	AIFF, stereo 48 kHz 16-bit PCM	AIFF, estéreo, PCM de 48 kHz y 16 bits
@@ -3145,7 +3158,6 @@
 	Left align text	Alinear texto a la izquierda
 	Looping GIF, 640×360 at 15 fps	GIF en bucle, 640×360 a 15 fps
 	Lower First	Inferior primero
-	Lumetri	Lumetri
 	MXF OP-Atom	MXF OP-Atom
 	MXF OP-Atom DNxHR (Avid)	MXF OP-Atom DNxHR (Avid)
 	MXF OP1a	MXF OP1a
@@ -3479,6 +3491,7 @@
 	Clip Speed / Duration	Velocidad/duración del clip
 	Speed:	Velocidad:
 	Reverse Speed	Invertir velocidad
+	Maintain Audio Pitch	Mantener tono del audio
 	Ripple Edit, Shifting Trailing Clips	Edición de rizo, desplazando los clips posteriores
 	About	Acerca de
 	Contributors	Colaboradores
@@ -3600,6 +3613,22 @@
 	Notes for this project: to-dos, instructions, frame numbers… Saved with the project.	Notas de este proyecto: tareas pendientes, instrucciones, números de fotograma… Se guardan con el proyecto.
 	Use Effect Shutter Angle	Usar el ángulo de obturación del efecto
 
+# Clip ▸ Source Settings… for camera raw footage (#1065)
+	White Balance	Balance de blancos
+	White balance:	Balance de blancos:
+	As Shot	Como se tomó
+	Temperature:	Temperatura:
+	Tint:	Matiz:
+	As shot: {temperature} K, tint {tint}	Como se tomó: {temperature} K, matiz {tint}
+	Exposure:	Exposición:
+	 stops	 pasos
+	Highlights: clipped (highlight recovery is not available yet)	Altas luces: recortadas (la recuperación de altas luces aún no está disponible)
+	Decode Quality	Calidad de decodificación
+	Demosaic:	Interpolación cromática:
+	High (gradient-corrected)	Alta (con corrección de gradiente)
+	Fast (bilinear)	Rápida (bilineal)
+	Output color space: scene-linear Rec. 709	Espacio de color de salida: Rec. 709 lineal de escena
+	Reset to As Shot	Restablecer a Como se tomó
 	Appearance Settings…	Ajustes de apariencia…
 
 	Add to favorites	Añadir a favoritos
@@ -3614,6 +3643,7 @@
 	The default graphics are used from the next start.	Los gráficos predeterminados se usarán a partir del próximo inicio.
 	DirectX 12 only	Solo DirectX 12
 	software rendering	procesamiento por software
+	integrated GPU	GPU integrada
 	Label Color Presets	Ajustes preestablecidos de color de etiqueta
 	{name} (Modified)	{name} (modificado)
 	Revert to the preset's colors and names	Volver a los colores y nombres del ajuste preestablecido
@@ -3632,6 +3662,7 @@
 	Open a sequence to search its graphics	Abre una secuencia para buscar en sus gráficos
 	No text graphics in this sequence. Add text with the Type tool.	Esta secuencia no tiene gráficos con texto. Añade texto con la herramienta Texto.
 	No matching text.	Ningún texto coincide.
+	Set Playhead	Establecer cabezal
 # Markers: the Edit Marker dialog (#2416).
 	Edit Marker…	Editar marcador…
 	In:	Entrada:
@@ -3723,3 +3754,49 @@
 	Previous	Anterior
 	Next	Siguiente
 	Enter a valid HH:MM:SS:FF timecode	Introduce un código de tiempo válido HH:MM:SS:FF
+	Open Presets Folder	Abrir carpeta de ajustes preestablecidos
+	Scan Presets Folder	Escanear carpeta de ajustes preestablecidos
+	From preset file:	Desde archivo de ajustes preestablecidos:
+	No presets folder: the app has no data directory	No hay carpeta de ajustes preestablecidos: la aplicación no tiene directorio de datos
+	Imported {n} preset(s)	Se importaron {n} ajustes preestablecidos
+	Imported {n} preset(s); {skipped} skipped	Se importaron {n} ajustes preestablecidos; {skipped} omitidos
+	Imported {n} preset(s); {warnings} with unsupported parameters	Se importaron {n} ajustes preestablecidos; {warnings} con parámetros no compatibles
+	Imported {n} preset(s); {skipped} skipped, {warnings} with unsupported parameters	Se importaron {n} ajustes preestablecidos; {skipped} omitidos, {warnings} con parámetros no compatibles
+	Imported {n} preset(s); not imported: {error}	Se importaron {n} ajustes preestablecidos; no se importó: {error}
+	Preset library updated: {imported} loaded, {removed} removed	Biblioteca de ajustes preestablecidos actualizada: {imported} cargados, {removed} eliminados
+	Preset library updated	Biblioteca de ajustes preestablecidos actualizada
+	Preset library is up to date	La biblioteca de ajustes preestablecidos está actualizada
+
+# Export: H.264 High 10 and all-intra (#1221).
+	High 10	High 10
+	10-bit color	Color de 10 bits
+	All Intra	Solo intra
+	Every frame a keyframe (edit-friendly, larger files)	Cada fotograma es clave (fácil de editar, archivos más grandes)
+	H.264 High 10 Master	H.264 High 10 Master
+	H.264 High 10 Intra	H.264 High 10 Intra
+	H.264 High 10 (10-bit 4:2:0) at the sequence's size, constant quality CRF 16, AAC 320 kbps; a 10-bit master	H.264 High 10 (10 bits 4:2:0) con el tamaño de la secuencia, calidad constante CRF 16, AAC 320 kbps; un máster de 10 bits
+	H.264 High 10 Intra (10-bit 4:2:0, every frame a keyframe), CRF 12, AAC 320 kbps; an edit-friendly intermediate	H.264 High 10 Intra (10 bits 4:2:0, cada fotograma es clave), CRF 12, AAC 320 kbps; un intermedio fácil de editar
+
+# Advanced Rate Control (CQP, multipass, AQ, lookahead)
+	CQP (constant quantizer)	CQP (cuantizador constante)
+	Lookahead	Preanálisis
+	Multipass	Pasadas múltiples
+	Quantizer (QP)	Cuantizador (QP)
+	Spatial AQ	AQ espacial
+	Enable hardware two-pass / multipass rate control	Activar control de velocidad de dos pasos / pasadas múltiples por hardware
+	Enable spatial adaptive quantization	Activar cuantización adaptativa espacial
+	Enable lookahead frame analysis	Activar análisis de fotogramas por preanálisis
+	List Color Grading Presets	Listar ajustes preestablecidos de gradación de color
+	Apply Color Grading Preset	Aplicar ajuste preestablecido de gradación de color
+	Color Grading Preset Thumbnails	Miniaturas de ajustes preestablecidos de gradación de color
+	Toggle Color Grading Section	Alternar sección de gradación de color
+	Color Grading Section	Sección de gradación de color
+	Read Video Scopes	Leer medidores de vídeo
+
+# Export: AV1 presets
+	AV1 1080p Full HD	AV1 1080p Full HD
+	AV1 2160p 4K Ultra HD	AV1 2160p 4K Ultra HD
+	AV1 1920×1080, VBR 1 pass, 14 Mbps target, AAC 320 kbps	AV1 1920×1080, VBR 1 paso, objetivo 14 Mbps, AAC 320 kbps
+	AV1 3840×2160, VBR 1 pass, 35 Mbps target, AAC 320 kbps	AV1 3840×2160, VBR 1 paso, objetivo 35 Mbps, AAC 320 kbps
+	The clip's effects changed while the LUT was chosen; the LUT was not set.	Los efectos del clip cambiaron mientras se elegía la LUT; la LUT no se aplicó.
+	Eyedropper: the clip's effects changed; arm it again	Cuentagotas: los efectos del clip cambiaron; vuelva a activarlo
