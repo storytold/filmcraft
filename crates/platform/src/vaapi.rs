@@ -4,9 +4,9 @@
 //! buffer, and the GPU decodes one picture's slice data at a time into a surface. [`h264`] does the
 //! host side with the software decoder's own parsers and DPB (so the two decide alike), [`va`]
 //! drives libva (loaded at run time; no libva means no hardware decoder, never a failure to start),
-//! and [`VaDecoder`] puts them together as a [`VideoDecoder`]. H.264 8-bit 4:2:0 progressive
-//! (Constrained Baseline / Main / High), HEVC 4:2:0 (Main, Main 10, Main Still Picture) through
-//! [`hevc`] the same way, and VP8 through [`vp8`]; everything else stays in software.
+//! and [`VaDecoder`] puts them together as a [`filmcraft_codecs::VideoDecoder`]. H.264 8-bit 4:2:0
+//! progressive (Constrained Baseline / Main / High), HEVC 4:2:0 (Main, Main 10, Main Still Picture)
+//! through [`hevc`] the same way, and VP8 through [`vp8`]; everything else stays in software.
 //!
 //! The FFI is in [`ffi`] (declarations) and `va` (calls); the rest of this module is safe code.
 

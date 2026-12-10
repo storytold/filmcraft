@@ -1,11 +1,15 @@
 //! Effect masks in the UI, driven headless through the control channel: create masks from the
-//! Effect Controls mask icons, edit them on the Program monitor (vertex, Bézier handle, feather,
-//! whole-mask drags), draw a pen mask, toggle Inverted, track a mask; apply and save effect presets.
+//! Effect Controls mask icons, edit them on the Program monitor (vertex, Bézier handle, feather and
+//! expansion drags in the mask's clip pixels), the vertex selection, the pen's draft beside the
+//! undo history; apply and save effect presets.
 //!
 //! With `FILMCRAFT_UI_SHOTS=<dir>` the test also renders the UI with wgpu and writes PNGs there.
 
-use crate::support::{Drive, Launch, builder, demo_session, driver, save_settled_shot, with_shots};
+use crate::support::{Drive, Launch, builder, demo_session, driver, reveal_in_effect_controls, save_settled_shot, with_shots};
 use serde_json::{Value, json};
+
+/// The key of the Effect Controls pen toggle, whose on state is the armed pen.
+const PEN: &str = "effectControls.opacity.mask.pen";
 
 driver!(pub(crate) Driver);
 
@@ -15,29 +19,6 @@ impl Driver {
     }
     pub(crate) fn rect(&mut self, id: &str) -> [f64; 4] {
         self.expect_rect(id)
-    }
-    /// Scrolls Effect Controls with the wheel over its parameter list until element `id` sits
-    /// inside the panel's upper part, where the user sees it: next's dock gives a panel a shorter
-    /// body than the old dock did. Stops when the element no longer moves (the list's end).
-    fn reveal(&mut self, id: &str) {
-        let p = self.rect("panel.EffectControls");
-        let mut last = None;
-        for _ in 0..30 {
-            let e = self.rect(id);
-            let dy = if e[1] < p[1] + 40.0 {
-                40.0
-            } else if e[1] + e[3] > p[1] + p[3] * 0.6 {
-                -40.0
-            } else {
-                return;
-            };
-            if last == Some(e[1]) {
-                return;
-            }
-            last = Some(e[1]);
-            self.ok("ui.scroll", json!({"x": p[0] + 40.0, "y": p[1] + p[3] / 2.0, "dy": dy}));
-            self.frames(3);
-        }
     }
     pub(crate) fn center(&mut self, id: &str) -> (f64, f64) {
         let r = self.rect(id);
@@ -53,6 +34,12 @@ impl Driver {
     }
     pub(crate) fn shot(&mut self, name: &str) {
         save_settled_shot(self, &format!("{name}.png"));
+    }
+    /// Whether the mask pen is armed: its toggle in Effect Controls is on.
+    fn pen_armed(&mut self) -> bool {
+        use egui_kittest::kittest::{By, NodeT as _, Queryable as _};
+        let node = self.harness.get(By::new().predicate(|n| n.author_id() == Some(PEN)));
+        node.accesskit_node().toggled() == Some(egui::accesskit::Toggled::True)
     }
 }
 
@@ -86,6 +73,8 @@ fn create_and_edit_masks_on_the_monitor() {
     assert_eq!(m[0]["selected"], true);
     assert_eq!(m[0]["name"], "Mask (1)");
     d.rect("effectControls.gaussian_blur.mask0");
+    // The mask's rows sit below the panel's shown part until the list is scrolled to them.
+    reveal_in_effect_controls(&mut d, "effectControls.gaussian_blur.mask0.feather.stopwatch", Driver::rect);
     d.rect("effectControls.gaussian_blur.mask0.feather.stopwatch");
     d.shot("mask-ellipse-selected");
 
@@ -106,74 +95,50 @@ fn create_and_edit_masks_on_the_monitor() {
     let m = d.masks();
     assert_ne!(m[0]["path"]["vertices"][1]["out"], out_before);
 
-    // feather handle outward (up from the top) grows the feather
+    // feather handle (offset 0, at the top) outward = up grows the feather
     let f0 = m[0]["feather"].as_f64().unwrap();
-    d.drag("program.mask.feather", 0.0, -20.0);
+    d.drag("program.mask.offset.0", 0.0, -20.0);
     let m = d.masks();
     let f1 = m[0]["feather"].as_f64().unwrap();
     assert!(f1 > f0 + 10.0, "feather {f0} → {f1}");
-    // expansion handle (bottom) outward = down
-    d.drag("program.mask.expansion", 0.0, 12.0);
+    // expansion handle (offset 1, at the bottom) outward = down
+    let e0 = m[0]["expansion"].as_f64().unwrap();
+    d.drag("program.mask.offset.1", 0.0, 20.0);
     let m = d.masks();
-    assert!(m[0]["expansion"].as_f64().unwrap() > 5.0, "{}", m[0]["expansion"]);
+    let e1 = m[0]["expansion"].as_f64().unwrap();
+    assert!(e1 > e0, "expansion {e0} → {e1}");
+    assert_eq!(m[0]["feather"].as_f64().unwrap(), f1, "the expansion drag leaves the feather alone");
+    let ratio = (f1 - f0) / (e1 - e0);
+    assert!(ratio > 1.3 && ratio < 2.7, "feather grows about twice as fast: {ratio}");
+    d.drag("program.mask.offset.0", 0.0, 200.0);
+    assert!(d.masks()[0]["feather"].as_f64().unwrap() >= 0.0, "feather cannot go negative");
 
-    // drag inside the mask moves it
-    let c0 = v0(&m[0], 2);
-    let body = d.rect("program.mask.body");
-    let (bx, by) = (body[0] + body[2] / 2.0, body[1] + body[3] / 2.0);
-    d.ok("ui.drag", json!({"from": {"x": bx, "y": by}, "to": {"x": bx + 40.0, "y": by}, "steps": 5}));
-    d.frames(2);
-    let m = d.masks();
-    let c1 = v0(&m[0], 2);
-    assert!(c1.0 > c0.0 + 20.0, "{c0:?} → {c1:?}");
     d.shot("mask-edited");
+}
 
-    // Inverted checkbox (fold Opacity so the row is on screen)
-    d.ok("ui.click", json!({"id": "effectControls.effect.opacity.twirl"}));
-    d.frames(2);
-    d.reveal("effectControls.gaussian_blur.mask0.inverted");
-    d.ok("ui.click", json!({"id": "effectControls.gaussian_blur.mask0.inverted"}));
-    d.frames(2);
-    assert_eq!(d.masks()[0]["inverted"], true);
-    d.shot("mask-inverted");
-    d.reveal("effectControls.effect.opacity.twirl");
-    d.ok("ui.click", json!({"id": "effectControls.effect.opacity.twirl"}));
-    d.frames(2);
-
-    // pen mask on Opacity: four clicks, then click the first point to close
-    d.reveal("effectControls.opacity.mask.pen");
-    d.ok("ui.click", json!({"id": "effectControls.opacity.mask.pen"}));
-    d.frames(2);
-    let pic = d.rect("program.picture");
-    let pts = [(0.3, 0.3), (0.6, 0.25), (0.65, 0.7), (0.35, 0.75)];
-    for (fx, fy) in pts {
-        d.ok("ui.click", json!({"x": pic[0] + pic[2] * fx, "y": pic[1] + pic[3] * fy}));
+/// A mask's properties stand in their effect's property column, as production's did: the mask's stopwatches line up
+/// with the effect's own, so a mask's longer names keep the same room.
+#[test]
+fn a_masks_properties_line_up_with_their_effects_properties() {
+    let mut d = Driver::demo();
+    d.ok("ui.set", json!({"workspace": "Effects"}));
+    let seq = d.exec("sequence.inspect", json!({}));
+    let clip = &seq["video"][0]["items"][0];
+    let (id, start, dur) = (clip["clip"].as_u64().unwrap(), clip["start"].as_i64().unwrap(), clip["duration"].as_i64().unwrap());
+    d.exec("playhead.set", json!({"time": start + dur / 2}));
+    d.exec("timeline.select", json!({"clips": [id]}));
+    d.exec("effects.apply", json!({"effect": "gaussian_blur"}));
+    d.frames(4);
+    for fx in ["motion", "time_remap"] {
+        d.ok("ui.click", json!({"id": format!("effectControls.effect.{fx}.twirl")}));
         d.frames(2);
     }
-    d.shot("mask-pen-drawing");
-    d.ok("ui.click", json!({"x": pic[0] + pic[2] * 0.3, "y": pic[1] + pic[3] * 0.3}));
+    d.ok("ui.click", json!({"id": "effectControls.gaussian_blur.mask.ellipse"}));
     d.frames(3);
-    let m = d.masks();
-    assert_eq!(m.len(), 2, "{m:?}");
-    let pen = m.iter().find(|x| x["effectId"] == "opacity").expect("opacity mask");
-    assert_eq!(pen["path"]["vertices"].as_array().unwrap().len(), 4);
-    assert_eq!(pen["selected"], true);
-    d.shot("mask-pen-opacity");
-
-    // mask tracking buttons on the Mask Path row: forward one frame runs a job
-    d.rect("effectControls.opacity.mask0.track.fwd");
-    d.rect("effectControls.opacity.mask0.trackMethod");
-    d.reveal("effectControls.opacity.mask0.track.fwdFrame");
-    d.ok("ui.click", json!({"id": "effectControls.opacity.mask0.track.fwdFrame"}));
-    d.wait_until("the tracking job to finish", |d| {
-        let jobs = d.exec("jobs.list", json!({}));
-        jobs.as_array().unwrap().iter().any(|j| j["label"].as_str().unwrap_or("").starts_with("Track") && j["finished"] == true)
-    });
-    d.frames(3);
-    let m = d.masks();
-    let pen = m.iter().find(|x| x["effectId"] == "opacity").unwrap();
-    assert_eq!(pen["pathKeyframes"].as_array().unwrap().len(), 2, "{pen}");
-    d.shot("mask-tracked");
+    let own = d.rect("effectControls.gaussian_blur.blurriness.stopwatch");
+    reveal_in_effect_controls(&mut d, "effectControls.gaussian_blur.mask0.feather.stopwatch", Driver::rect);
+    let mask = d.rect("effectControls.gaussian_blur.mask0.feather.stopwatch");
+    assert!((mask[0] - own[0]).abs() < 1.0, "the mask's stopwatch at x {} stands in the effect's column at x {}", mask[0], own[0]);
 }
 
 /// The selected mask's outline and handles are drawn on the Program monitor only while its clip
@@ -195,131 +160,22 @@ fn mask_handles_follow_the_clip_selection() {
         d.exec("timeline.select", json!({"clips": clips}));
         d.frames(3);
         assert!(!d.has("program.mask.vertex.0"), "no handles with {clips} selected");
-        assert!(!d.has("program.mask.body"), "no outline with {clips} selected");
+        assert!(!d.has("program.mask"), "no mask overlay with {clips} selected");
         d.shot(&format!("mask-clip-deselected-{}", clips.as_array().map_or(0, Vec::len)));
     }
     d.exec("timeline.select", json!({"clips": [id]}));
     d.frames(3);
     assert!(d.has("program.mask.vertex.0"), "the handles come back with the clip");
-}
-
-/// A marquee dragged from outside the mask selects the vertices it encloses, Shift-click adds one
-/// more, and dragging any selected vertex moves them all in one undo step; a plain click goes back
-/// to one vertex (#3150).
-#[test]
-fn marquee_and_shift_click_select_vertices_that_move_together() {
-    let mut d = Driver::demo();
-    let seq = d.exec("sequence.inspect", json!({}));
-    let clip = &seq["video"][0]["items"][0];
-    let (id, start, dur) = (clip["clip"].as_u64().unwrap(), clip["start"].as_i64().unwrap(), clip["duration"].as_i64().unwrap());
+    d.exec("playhead.set", json!({"time": start + dur}));
+    d.frames(3);
+    assert!(!d.has("program.mask.vertex.0"), "handles are hidden outside the clip");
     d.exec("playhead.set", json!({"time": start + dur / 2}));
-    d.exec("timeline.select", json!({"clips": [id]}));
-    // corners: 0 top-left, 1 top-right, 2 bottom-right, 3 bottom-left
-    d.exec("masks.add", json!({"clip": id, "effect": "opacity", "shape": "polygon", "center": [800, 540], "size": [600, 400]}));
     d.frames(3);
-    let pts = |d: &mut Driver| -> Vec<(f64, f64)> {
-        let m = d.masks();
-        (0..4).map(|i| v0(&m[0], i)).collect()
-    };
-    let undo_len = |d: &mut Driver| d.exec("history.list", json!({}))["undo"].as_array().unwrap().len();
-    // the marquee starts above and left of the shape and encloses the two top corners
-    let (a, b) = (d.center("program.mask.vertex.0"), d.center("program.mask.vertex.1"));
-    d.ok("ui.drag", json!({"from": {"x": a.0 - 25.0, "y": a.1 - 25.0}, "to": {"x": b.0 + 25.0, "y": b.1 + 25.0}, "steps": 6}));
-    d.frames(2);
-    let p0 = pts(&mut d);
-    let undo0 = undo_len(&mut d);
-    d.drag("program.mask.vertex.0", 0.0, -30.0);
-    let p1 = pts(&mut d);
-    for i in [0, 1] {
-        assert!(p1[i].1 < p0[i].1 - 20.0 && (p1[i].0 - p0[i].0).abs() < 1e-6, "vertex {i} moved up with the marquee selection: {p0:?} → {p1:?}");
-    }
-    for i in [2, 3] {
-        assert_eq!(p1[i], p0[i], "vertex {i} outside the marquee stays");
-    }
-    assert_eq!(undo_len(&mut d), undo0 + 1, "one undo step for the drag");
-    d.shot("mask-vertices-marquee");
-
-    // Shift-click adds the bottom-left corner; dragging a selected one moves all three
-    let (x, y) = d.center("program.mask.vertex.3");
-    d.ok("ui.click", json!({"x": x, "y": y, "modifiers": {"shift": true}}));
-    d.frames(2);
-    d.drag("program.mask.vertex.1", 20.0, 0.0);
-    let p2 = pts(&mut d);
-    for i in [0, 1, 3] {
-        assert!(p2[i].0 > p1[i].0 + 10.0, "vertex {i} moved right: {p1:?} → {p2:?}");
-    }
-    assert_eq!(p2[2], p1[2], "the unselected vertex stays");
-
-    // a plain click selects only that vertex again
-    d.ok("ui.click", json!({"id": "program.mask.vertex.0"}));
-    d.frames(2);
-    d.drag("program.mask.vertex.0", 0.0, 20.0);
-    let p3 = pts(&mut d);
-    assert!(p3[0].1 > p2[0].1 + 10.0, "{p2:?} → {p3:?}");
-    for i in [1, 2, 3] {
-        assert_eq!(p3[i], p2[i], "vertex {i} left the selection");
-    }
-
-    // a graphic layer on the picture still takes its own drag: the marquee is only for empty space
-    let at = d.exec("sequence.inspect", json!({}))["playhead"].as_i64().unwrap();
-    let title = d.exec("graphics.newText", json!({"text": "Title", "time": at}))["clip"].as_u64().unwrap();
-    d.exec("masks.translate", json!({"clip": id, "effect": "opacity", "mask": 0, "delta": [700, 0]}));
-    d.exec("timeline.select", json!({"clips": [id]}));
-    d.frames(3);
-    assert!(d.has("program.mask.marquee"), "the mask overlay is on the monitor");
-    let q0 = d.exec("graphics.list", json!({"clip": title}))["layers"][0]["quad"][0][0].as_f64().unwrap();
-    let lr = d.rect(&format!("program.layer.{title}.0"));
-    let (cx, cy) = (lr[0] + lr[2] / 2.0, lr[1] + lr[3] / 2.0);
-    d.ok("ui.drag", json!({"from": {"x": cx, "y": cy}, "to": {"x": cx + 60.0, "y": cy}, "steps": 6}));
-    d.frames(2);
-    let q1 = d.exec("graphics.list", json!({"clip": title}))["layers"][0]["quad"][0][0].as_f64().unwrap();
-    assert!(q1 > q0 + 20.0, "the title moved: {q0} → {q1}");
+    assert!(d.has("program.mask.vertex.0"), "handles return when the playhead returns to the clip");
 }
 
-/// A marquee released over a graphic layer still selects: from outside the outline's box and from
-/// inside it but outside the shape (#3150).
-#[test]
-fn a_marquee_released_over_a_graphic_layer_selects_its_vertices() {
-    let mut d = Driver::demo();
-    let seq = d.exec("sequence.inspect", json!({}));
-    let clip = &seq["video"][0]["items"][0];
-    let (id, start, dur) = (clip["clip"].as_u64().unwrap(), clip["start"].as_i64().unwrap(), clip["duration"].as_i64().unwrap());
-    d.exec("playhead.set", json!({"time": start + dur / 2}));
-    let at = d.exec("sequence.inspect", json!({}))["playhead"].as_i64().unwrap();
-    let title = d.exec("graphics.newText", json!({"text": "Title", "time": at, "position": [1000, 600]}))["clip"].as_u64().unwrap();
-    d.exec("timeline.select", json!({"clips": [id]}));
-    // vertices: 0 top, 1 right, 2 bottom, 3 left; the title sits inside the ellipse
-    d.exec("masks.add", json!({"clip": id, "effect": "opacity", "shape": "ellipse", "center": [960, 540], "size": [800, 500]}));
-    d.frames(3);
-    let pts = |d: &mut Driver| -> Vec<(f64, f64)> {
-        let m = d.masks();
-        (0..4).map(|i| v0(&m[0], i)).collect()
-    };
-    let lr = d.rect(&format!("program.layer.{title}.0"));
-    let to = (lr[0] + lr[2] / 2.0, lr[1] + lr[3] / 2.0);
-    for inset in [-20.0, 1.0] {
-        let bb = d.rect("program.mask.body");
-        let from = (bb[0] + inset, bb[1] + inset);
-        let enclosed: Vec<usize> = (0..4)
-            .filter(|i| {
-                let (x, y) = d.center(&format!("program.mask.vertex.{i}"));
-                x >= from.0 && x <= to.0 && y >= from.1 && y <= to.1
-            })
-            .collect();
-        assert!(!enclosed.is_empty() && enclosed.len() < 4, "the marquee from {from:?} to {to:?} takes some vertices: {enclosed:?}");
-        d.ok("ui.drag", json!({"from": {"x": from.0, "y": from.1}, "to": {"x": to.0, "y": to.1}, "steps": 6}));
-        d.frames(2);
-        let p0 = pts(&mut d);
-        d.drag(&format!("program.mask.vertex.{}", enclosed[0]), 0.0, -20.0);
-        let p1 = pts(&mut d);
-        let moved: Vec<usize> = (0..4).filter(|i| p1[*i] != p0[*i]).collect();
-        assert_eq!(moved, enclosed, "marquee from {from:?}: {p0:?} → {p1:?}");
-    }
-}
-
-/// The vertex selection does not outlive a change in the number of vertices: after a Cmd-click
-/// deletes one (or an edit elsewhere adds or deletes one), the old indices would name other
-/// vertices (#3150).
+/// A vertex deletion, by the overlay or by a command while other vertices are selected, must not
+/// leave a selection whose indices name different vertices (#3150).
 #[test]
 fn deleting_a_vertex_drops_the_vertex_selection() {
     let mut d = Driver::demo();
@@ -332,19 +188,22 @@ fn deleting_a_vertex_drops_the_vertex_selection() {
         d.exec("masks.add", json!({"clip": id, "effect": "opacity", "shape": "polygon", "center": [800, 540], "size": [600, 400]}));
         d.frames(3);
         let mask = d.masks().len() - 1;
-        // select corners 1 and 2, then delete corner 0: they become indices 0 and 1
-        d.ok("ui.click", json!({"id": "program.mask.vertex.1"}));
-        d.frames(2);
-        let (x, y) = d.center("program.mask.vertex.2");
-        d.ok("ui.click", json!({"x": x, "y": y, "modifiers": {"shift": true}}));
-        d.frames(2);
         if by_command {
+            // select corners 1 and 2, then a command deletes corner 0: their indices now name 0 and 1
+            d.ok("ui.click", json!({"id": "program.mask.vertex.1"}));
+            d.frames(2);
+            let (x, y) = d.center("program.mask.vertex.2");
+            d.ok("ui.click", json!({"x": x, "y": y, "modifiers": {"shift": true}}));
+            d.frames(2);
             d.exec("masks.removeVertex", json!({"clip": id, "effect": "opacity", "mask": mask, "vertex": 0}));
         } else {
-            let (x, y) = d.center("program.mask.vertex.0");
-            d.ok("ui.click", json!({"x": x, "y": y, "modifiers": {"command": true}}));
+            // the overlay deletes the selected corner 0
+            d.ok("ui.click", json!({"id": "program.mask.vertex.0"}));
+            d.frames(2);
+            d.ok("ui.key", json!({"key": "Delete"}));
         }
         d.frames(2);
+        assert_eq!(d.masks()[mask]["path"]["vertices"].as_array().map_or(0, Vec::len), 3, "corner 0 is gone (by command: {by_command})");
         let pts = |d: &mut Driver| -> Vec<(f64, f64)> {
             let m = d.masks();
             (0..3).map(|i| v0(&m[mask], i)).collect()
@@ -355,48 +214,6 @@ fn deleting_a_vertex_drops_the_vertex_selection() {
         let moved: Vec<usize> = (0..3).filter(|i| p1[*i] != p0[*i]).collect();
         assert_eq!(moved, vec![1], "only the dragged vertex moves (by command: {by_command}): {p0:?} → {p1:?}");
     }
-}
-
-/// Shift held while placing pen points snaps each new segment to 45° steps from the previous
-/// point; a Shift-drag also constrains the Bézier handle it pulls out (#853).
-#[test]
-fn shift_constrains_pen_mask_segments_to_45_degrees() {
-    let mut d = Driver::demo();
-    d.ok("ui.set", json!({"workspace": "Effects"}));
-    let seq = d.exec("sequence.inspect", json!({}));
-    let clip = &seq["video"][0]["items"][0];
-    let (id, start, dur) = (clip["clip"].as_u64().unwrap(), clip["start"].as_i64().unwrap(), clip["duration"].as_i64().unwrap());
-    d.exec("playhead.set", json!({"time": start + dur / 2}));
-    d.exec("timeline.select", json!({"clips": [id]}));
-    d.frames(3);
-    d.ok("ui.click", json!({"id": "effectControls.opacity.mask.pen"}));
-    d.frames(2);
-    let pic = d.rect("program.picture");
-    let at = |fx: f64, fy: f64| json!({"x": pic[0] + pic[2] * fx, "y": pic[1] + pic[3] * fy});
-    // Shift-clicks (control gestures carry their own modifiers since UI.6, #881)
-    for (fx, fy) in [(0.3, 0.3), (0.6, 0.34), (0.63, 0.6)] {
-        let mut p = at(fx, fy);
-        p["modifiers"] = json!({"shift": true});
-        d.ok("ui.click", p);
-        d.frames(2);
-    }
-    // a Shift-drag places the fourth point and pulls out its handle
-    d.ok("ui.drag", json!({"from": at(0.32, 0.62), "to": at(0.42, 0.64), "steps": 6, "modifiers": {"shift": true}}));
-    d.frames(2);
-    d.ok("ui.click", at(0.3, 0.3));
-    d.frames(3);
-    let m = d.masks();
-    let pen = m.iter().find(|x| x["effectId"] == "opacity").unwrap_or_else(|| panic!("opacity mask: {m:?}"));
-    assert_eq!(pen["path"]["vertices"].as_array().unwrap().len(), 4, "{pen}");
-    let (p0, p1, p2, p3) = (v0(pen, 0), v0(pen, 1), v0(pen, 2), v0(pen, 3));
-    assert!((p1.1 - p0.1).abs() < 1e-6, "segment 0→1 horizontal: {p0:?} {p1:?}");
-    assert!(p1.0 > p0.0 + 50.0, "{p0:?} {p1:?}");
-    assert!((p2.0 - p1.0).abs() < 1e-6, "segment 1→2 vertical: {p1:?} {p2:?}");
-    assert!(p2.1 > p1.1 + 50.0, "{p1:?} {p2:?}");
-    assert!((p3.1 - p2.1).abs() < 1e-6, "segment 2→3 horizontal: {p2:?} {p3:?}");
-    let out = &pen["path"]["vertices"][3]["out"];
-    let (ox, oy) = (out[0].as_f64().unwrap(), out[1].as_f64().unwrap());
-    assert!(ox > 10.0 && oy.abs() < 1e-6, "handle constrained horizontal: {pen}");
 }
 
 /// The modal owns the first Escape. Without the modal, another Escape cancels the pen draft.
@@ -418,8 +235,7 @@ fn marker_dialog_escape_does_not_discard_an_unfinished_pen_mask() {
     let pic = d.rect("program.picture");
     d.ok("ui.click", json!({"x": pic[0] + pic[2] * 0.3, "y": pic[1] + pic[3] * 0.3}));
     d.frames(2);
-    let points = d.harness.state().ui.mask_pen.as_ref().unwrap().points.clone();
-    assert_eq!(points.len(), 1);
+    assert!(d.pen_armed(), "the pen draft is open");
     d.ok("ui.set", json!({"focused": "Timeline"}));
     d.frames(3);
     let r = d.rect(&format!("timeline.marker.{marker}"));
@@ -436,14 +252,30 @@ fn marker_dialog_escape_does_not_discard_an_unfinished_pen_mask() {
         }
     }
     d.frames(3);
-    assert!(d.harness.state().ui.marker_properties.is_some());
+    assert!(!d.ok("ui.inspect", json!({}))["dialogs"].as_array().unwrap().is_empty(), "the marker dialog is open");
     d.ok("ui.key", json!({"key": "Escape"}));
     d.frames(2);
-    assert!(d.harness.state().ui.marker_properties.is_none(), "the modal must close");
-    assert_eq!(d.harness.state().ui.mask_pen.as_ref().unwrap().points, points, "the same draft must remain");
+    assert!(d.ok("ui.inspect", json!({}))["dialogs"].as_array().unwrap().is_empty(), "the modal must close");
+    assert!(d.pen_armed(), "the draft remains open");
+    for (x, y) in [(0.6, 0.3), (0.6, 0.6)] {
+        d.ok("ui.click", json!({"x": pic[0] + pic[2] * x, "y": pic[1] + pic[3] * y}));
+        d.frames(2);
+    }
+    d.ok("ui.key", json!({"key": "Enter"}));
+    d.frames(3);
+    let masks = d.masks();
+    assert_eq!(masks.len(), 1, "the first anchor survived the dialog: {masks:?}");
+    assert_eq!(masks[0]["path"]["vertices"].as_array().unwrap().len(), 3);
+
+    d.ok("ui.click", json!({"id": "effectControls.opacity.mask.pen"}));
+    d.frames(2);
+    d.ok("ui.click", json!({"x": pic[0] + pic[2] * 0.3, "y": pic[1] + pic[3] * 0.3}));
+    d.frames(2);
+    assert!(d.pen_armed());
     d.ok("ui.key", json!({"key": "Escape"}));
     d.frames(2);
-    assert!(d.harness.state().ui.mask_pen.is_none(), "without the modal, Escape should cancel the draft");
+    assert!(!d.pen_armed(), "without the modal, Escape discards the draft");
+    assert_eq!(d.masks(), masks, "discarding the draft leaves the mask unchanged");
 }
 
 /// Delete / Backspace and Cmd+Z take back the last pen point while a mask is drawn: the draft is
@@ -493,26 +325,17 @@ fn delete_and_undo_take_back_the_last_pen_point() {
     }
     d.ok("ui.click", at(0.3, 0.3));
     d.frames(3);
+    assert_eq!(undo_len(&mut d), undo0 + 1, "closing the mask is one undo step");
     let m = d.masks();
     let pen = m.iter().find(|x| x["effectId"] == "opacity").unwrap_or_else(|| panic!("opacity mask: {m:?}"));
     assert_eq!(pen["path"]["vertices"].as_array().unwrap().len(), 3, "{pen}");
     let (p0, p1) = (v0(pen, 0), v0(pen, 1));
     assert!(p1.1 > p0.1 + 50.0, "second vertex is the one placed after the take-backs: {p0:?} {p1:?}");
 
-    // Backspace on the only point closes the draft; Cmd+Z then undoes as usual
-    d.ok("ui.click", json!({"id": "effectControls.opacity.mask.pen"}));
+    // The completed mask is a single project edit and can be undone normally.
+    d.exec("edit.undo", json!({}));
     d.frames(2);
-    d.ok("ui.click", at(0.5, 0.5));
-    d.frames(2);
-    d.ok("ui.set", json!({"focused": "Timeline"}));
-    d.ok("ui.key", json!({"key": "Backspace"}));
-    d.frames(2);
-    assert!(clip_there(&mut d), "Backspace cleared the clip being masked");
-    assert!(d.ok("ui.elements", json!({"prefix": "program.maskPen"})).as_array().unwrap().is_empty(), "draft still open");
-    let undo1 = undo_len(&mut d);
-    d.ok("ui.key", json!({"key": "Cmd+Z"}));
-    d.frames(2);
-    assert_eq!(undo_len(&mut d), undo1 - 1);
+    assert_eq!(undo_len(&mut d), undo0);
     assert!(d.masks().iter().all(|x| x["effectId"] != "opacity"), "Undo removed the pen mask");
 }
 

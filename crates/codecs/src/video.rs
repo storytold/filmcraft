@@ -232,7 +232,7 @@ pub fn mjpeg_factory(e: &SampleEntry) -> Option<Result<Box<dyn VideoDecoder>>> {
     matches!(e.codec, CodecConfig::Jpeg { .. }).then(|| Ok(Box::new(MjpegDecoder) as Box<dyn VideoDecoder>))
 }
 
-/// Our pure-Rust H.264 decoder (frame-threaded).
+/// Our pure-Rust H.264 decoder (4:2:0 and 4:2:2, 8 to 10 bits; frame-threaded).
 pub struct H264Decoder {
     avcc: Vec<u8>,
     dec: craft_video::h264::decode::Decoder,
@@ -269,30 +269,62 @@ impl H264Decoder {
         let threads = Self::threads_now();
         Self { avcc: Vec::new(), dec: craft_video::h264::decode::Decoder::with_threads(threads), length_size: 0, draft: false, threads }
     }
-    fn convert(p: craft_video::h264::decode::Picture) -> DecodedFrame {
+    /// A decoded picture as a frame: 8-bit pictures as [`PixelData::Yuv8`], deeper ones as
+    /// [`PixelData::Yuv16`] at the larger of the luma and chroma depths (a plane coded shallower
+    /// is scaled up to it), 4:2:0 or 4:2:2 as coded.
+    ///
+    /// [`PixelData::Yuv8`]: filmcraft_frame::PixelData::Yuv8
+    /// [`PixelData::Yuv16`]: filmcraft_frame::PixelData::Yuv16
+    fn convert(p: craft_video::h264::decode::DecodedPicture) -> Result<DecodedFrame> {
+        use craft_video::h264::decode::{ChromaFormat, Plane};
         use std::sync::Arc;
-        let draft = p.draft;
+        let chroma = match p.chroma {
+            ChromaFormat::C420 => filmcraft_frame::Chroma::C420,
+            ChromaFormat::C422 => filmcraft_frame::Chroma::C422,
+            other => return Err(CodecError::Unsupported(format!("H.264: chroma format {other:?}"))),
+        };
         let (w, h) = (p.width as usize, p.height as usize);
         let (cw, ch) = (p.chroma_width as usize, p.chroma_height as usize);
-        let y = tight_plane(p.y, p.y_stride, w, h);
-        let u = tight_plane(p.u, p.uv_stride, cw, ch);
-        let v = tight_plane(p.v, p.uv_stride, cw, ch);
+        let (ys, uvs) = (p.y_stride, p.uv_stride);
+        let data = match (p.y, p.u, p.v) {
+            (Plane::U8(y), Plane::U8(u), Plane::U8(v)) => filmcraft_frame::PixelData::Yuv8 {
+                planes: [Arc::new(tight_plane(y, ys, w, h)), Arc::new(tight_plane(u, uvs, cw, ch)), Arc::new(tight_plane(v, uvs, cw, ch))],
+                chroma,
+                alpha: None,
+            },
+            (y, u, v) => {
+                let bits = p.bit_depth.max(p.bit_depth_chroma);
+                let wide = |pl: Plane, depth: u32| -> Result<Vec<u16>> {
+                    let up = bits.saturating_sub(depth);
+                    match pl {
+                        Plane::U16(v) if up == 0 => Ok(v),
+                        Plane::U16(v) => Ok(v.into_iter().map(|s| s << up).collect()),
+                        Plane::U8(v) => Ok(v.into_iter().map(|s| u16::from(s) << up).collect()),
+                        _ => Err(CodecError::Unsupported("H.264: picture sample type".into())),
+                    }
+                };
+                let (luma, chroma_depth) = (p.bit_depth, p.bit_depth_chroma);
+                filmcraft_frame::PixelData::Yuv16 {
+                    planes: [
+                        Arc::new(tight_plane(wide(y, luma)?, ys, w, h)),
+                        Arc::new(tight_plane(wide(u, chroma_depth)?, uvs, cw, ch)),
+                        Arc::new(tight_plane(wide(v, chroma_depth)?, uvs, cw, ch)),
+                    ],
+                    chroma,
+                    bits,
+                    alpha: None,
+                }
+            }
+        };
         let color = vui_color(p.width, p.height, p.color.primaries, p.color.matrix, p.color.transfer, p.color.full_range);
         let par = sar_par(p.sar);
-        let frame = VideoFrame {
-            width: p.width,
-            height: p.height,
-            data: filmcraft_frame::PixelData::Yuv8 { planes: [Arc::new(y), Arc::new(u), Arc::new(v)], chroma: filmcraft_frame::Chroma::C420, alpha: None },
-            color,
-            par,
-            pts: filmcraft_time::Tick::ZERO,
-        };
-        DecodedFrame { pts: p.pts, frame, draft }
+        let frame = VideoFrame { width: p.width, height: p.height, data, color, par, pts: filmcraft_time::Tick::ZERO };
+        Ok(DecodedFrame { pts: p.pts, frame, draft: p.draft })
     }
 }
 
-/// An H.264 decoder error as a [`CodecError`]: a feature the decoder does not implement (High
-/// 4:2:2, field pictures...) is [`CodecError::Unsupported`], so the media pool shows the
+/// An H.264 decoder error as a [`CodecError`]: a feature the decoder does not implement (4:4:4,
+/// monochrome, more than 10 bits...) is [`CodecError::Unsupported`], so the media pool shows the
 /// unreadable slate instead of a black picture (#626); anything else is a decode error.
 fn h264_error(e: craft_video::h264::decode::Error) -> CodecError {
     match e {
@@ -303,11 +335,11 @@ fn h264_error(e: craft_video::h264::decode::Error) -> CodecError {
 
 impl VideoDecoder for H264Decoder {
     fn decode(&mut self, sample: &[u8], pts: i64) -> Result<Vec<DecodedFrame>> {
-        let pics = self.dec.decode(sample, pts).map_err(h264_error)?;
-        Ok(pics.into_iter().map(Self::convert).collect())
+        let pics = self.dec.decode_pictures(sample, pts).map_err(h264_error)?;
+        pics.into_iter().map(Self::convert).collect()
     }
     fn flush(&mut self) -> Vec<DecodedFrame> {
-        self.dec.flush().into_iter().map(Self::convert).collect()
+        self.dec.flush_pictures().into_iter().filter_map(|p| Self::convert(p).ok()).collect()
     }
     fn reset(&mut self) {
         self.dec.reset();
