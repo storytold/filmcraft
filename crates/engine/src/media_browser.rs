@@ -128,10 +128,11 @@ impl Default for MediaBrowserPrefs {
 const PROBE_RETRY_MIN: Duration = Duration::from_millis(100);
 const PROBE_RETRY_MAX: Duration = Duration::from_secs(2);
 /// Deferrals without progress before a pending probe is marked exhausted: at the capped
-/// backoff, about a minute. A deferral that reached new bytes resets the count, so a slowly
-/// loading file keeps retrying; a source that never progresses does not restart its retry cycle
-/// on every repaint. An exhausted probe is not retried again until Refresh clears the probe
-/// caches.
+/// backoff, about a minute. A deferral whose available-byte count is higher than every earlier
+/// one resets the count, so a slowly loading file keeps retrying; a count that only falls and
+/// rises again is a cache refilling the same ranges, not progress, so a source that never
+/// progresses does not restart its retry cycle on every repaint. An exhausted probe is not
+/// retried again until Refresh clears the probe caches.
 const PROBE_RETRY_ATTEMPTS_MAX: u32 = 30;
 
 /// A probe whose read the host deferred (the web `BlobReader` is still fetching the bytes): its
@@ -144,20 +145,23 @@ pub struct PendingProbe {
     pub retry_at: Option<Instant>,
     /// The retry cap was reached: no attempt until Refresh clears the probe caches.
     pub exhausted: bool,
-    /// Bytes the reader had available at the last deferral that counted them: a later deferral
-    /// with more is progress (the file is loading), not a stall.
+    /// The highest byte count the reader has reported at a deferral: a later deferral with more
+    /// is progress (the file is loading), not a stall. The count is of cached bytes, so eviction
+    /// can lower it; keeping the highest means a refill of the same ranges is not progress.
     last_available: Option<u64>,
 }
 
 impl PendingProbe {
-    /// Record one more deferral and schedule the next attempt. A deferral that reached new bytes
-    /// (`available` grew) is progress: it retries promptly and does not count towards the retry
-    /// cap, so a slowly loading file is not given up on. Only deferrals without progress count,
+    /// Record one more deferral and schedule the next attempt. A deferral whose count is above
+    /// every earlier one reached new bytes: it is progress, retries promptly and does not count
+    /// towards the retry cap, so a slowly loading file is not given up on. A count that falls
+    /// (eviction) and later rises only back to where it was is a refill of the same ranges, not
+    /// progress, so a churning source still exhausts. Only deferrals without progress count,
     /// which bounds a source that never becomes readable.
     fn defer(&mut self, now: Instant, available: Option<u64>) {
         let progressed = matches!((available, self.last_available), (Some(a), Some(b)) if a > b);
-        if available.is_some() {
-            self.last_available = available;
+        if let Some(a) = available {
+            self.last_available = Some(self.last_available.map_or(a, |b| b.max(a)));
         }
         self.attempts = if progressed { 0 } else { self.attempts.saturating_add(1) };
         // capped, so a file that takes long is retried at PROBE_RETRY_MAX intervals for as long

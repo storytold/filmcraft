@@ -488,6 +488,114 @@ fn a_slowly_loading_probe_recovers_instead_of_exhausting() {
     assert!(s.browser.probes.get(path).is_some_and(Option::is_some), "the result is cached");
 }
 
+/// A host whose reader reports a scripted sequence of cached-byte counts, one per deferral --
+/// a cache that evicts and refills -- and serves the file from memory once the script runs out.
+struct Scripted {
+    bytes: Arc<[u8]>,
+    counts: Arc<[u64]>,
+    next: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl Scripted {
+    fn new(bytes: Vec<u8>, counts: Vec<u64>) -> Self {
+        Scripted { bytes: bytes.into(), counts: counts.into(), next: Default::default() }
+    }
+}
+
+struct ScriptedReader {
+    bytes: Arc<[u8]>,
+    counts: Arc<[u64]>,
+    next: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl filmcraft_media::ByteReader for ScriptedReader {
+    fn len(&self) -> u64 {
+        self.bytes.len() as u64
+    }
+    fn read_at(&self, offset: u64, buf: &mut [u8]) -> std::io::Result<()> {
+        use std::sync::atomic::Ordering;
+        let start = usize::try_from(offset).unwrap_or(usize::MAX);
+        let Some(end) = start.checked_add(buf.len()).filter(|e| *e <= self.bytes.len()) else {
+            return Err(std::io::Error::new(std::io::ErrorKind::UnexpectedEof, "read past end"));
+        };
+        let i = self.next.fetch_add(1, Ordering::Relaxed);
+        match self.counts.get(i) {
+            Some(count) => Err(filmcraft_media::pending::would_block_with(*count)),
+            None => {
+                buf.copy_from_slice(&self.bytes[start..end]);
+                Ok(())
+            }
+        }
+    }
+}
+
+impl Services for Scripted {
+    fn read_file(&self, _path: &str) -> std::io::Result<Vec<u8>> {
+        Ok(self.bytes.to_vec())
+    }
+    fn write_file(&self, _path: &str, _data: &[u8]) -> std::io::Result<()> {
+        Ok(())
+    }
+    fn reader(&self, _path: &str) -> Option<std::io::Result<filmcraft_media::SharedReader>> {
+        Some(Ok(Arc::new(ScriptedReader { bytes: self.bytes.clone(), counts: self.counts.clone(), next: self.next.clone() })))
+    }
+}
+
+/// A reader whose cache keeps evicting and refilling the same ranges reports a count that falls
+/// and rises again; a rise back to where it was is not progress, so the probe is still given up
+/// on instead of retrying forever (reviewer dodgydave67 on #5582).
+#[test]
+fn a_probe_of_a_churning_reader_still_exhausts() {
+    use std::time::{Duration, Instant};
+    let wav = filmcraft_media::wav::write_wav16(&[0.1; 4800], 2, 48_000);
+    // The cache fills to 4096 bytes, is evicted to 1024, and refills the same ranges: the count
+    // never exceeds its first maximum.
+    let counts = (0..200).map(|i| if i % 2 == 0 { 4096 } else { 1024 }).collect();
+    let host = Arc::new(Scripted::new(wav, counts));
+    let mut s = Session::new(host);
+    let path = "/files/churning.wav";
+    let mut now = Instant::now();
+    let mut exhausted = false;
+    for _ in 0..200 {
+        assert!(media_browser::probe_at(&mut s, path, now).is_none());
+        if s.browser.pending_probes.get(path).is_some_and(|p| p.exhausted) {
+            exhausted = true;
+            break;
+        }
+        now += Duration::from_secs(3);
+    }
+    assert!(exhausted, "a source whose count only falls and refills the same ranges is given up on");
+}
+
+/// A reader whose cache evicts but keeps fetching new ranges reports dips followed by higher
+/// highs: a new high is progress, so the probe is not given up on and recovers, even though the
+/// count fell in between (#5582).
+#[test]
+fn a_probe_of_a_reader_that_reaches_new_ranges_recovers_after_evictions() {
+    use std::time::{Duration, Instant};
+    let wav = filmcraft_media::wav::write_wav16(&[0.1; 4800], 2, 48_000);
+    // Every peak reaches past the last (512, 768, 1024, ...), with an eviction (a lower count)
+    // between each pair: a fix that stopped trusting the count after a drop would give up.
+    let counts = (0..60).flat_map(|k| [128 + k * 256, 512 + k * 256]).collect();
+    let host = Arc::new(Scripted::new(wav, counts));
+    let mut s = Session::new(host);
+    let path = "/files/refilling.wav";
+    let mut now = Instant::now();
+    let mut deferrals = 0;
+    let info = loop {
+        if let Some(info) = media_browser::probe_at(&mut s, path, now) {
+            break info;
+        }
+        assert!(s.browser.pending_probes.get(path).is_none_or(|p| !p.exhausted), "a probe whose count reaches new highs is not exhausted");
+        deferrals += 1;
+        assert!(deferrals < 500, "the file finishes loading");
+        now += Duration::from_secs(3);
+    };
+    assert!(deferrals > 30, "the regression needs more deferrals than the retry cap: {deferrals}");
+    assert_eq!(info.audio().map(|a| a.channels), Some(2));
+    assert!(s.browser.pending_probes.is_empty(), "the recovered probe is no longer pending");
+}
+
 /// The pending flag is shared by every read on the thread: a probe puts back a flag another
 /// operation left set, whether it defers, succeeds, or retries an already-pending path.
 #[test]
