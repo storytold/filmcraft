@@ -140,6 +140,13 @@ fn aac_to_wav_order(channel_config: u8) -> Option<&'static [usize]> {
     })
 }
 
+/// The number of channels AudioSpecificConfig `asc` decodes to, counting the elements of a program
+/// config element when the channel configuration is 0. `None` if it can't be read or names none.
+pub(crate) fn aac_channels(asc: &[u8]) -> Option<u32> {
+    let n = craft_audio::aac::AudioSpecificConfig::parse(asc).ok()?.channels();
+    u32::try_from(n).ok().filter(|&n| n > 0)
+}
+
 /// [`aac_to_wav_order`] for a stream's configuration. Configuration 0 takes the speakers its
 /// program config element spells out (`craft_audio::aac::speaker_config`), so a PCE carried in an
 /// MP4 `esds` or in LATM's `StreamMuxConfig` in the shape of 5.1 is reordered like configuration 6;

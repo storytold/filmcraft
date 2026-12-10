@@ -280,6 +280,33 @@ impl DisplayMode {
     }
 }
 
+/// Centering Grid pattern: the lines drawn over the picture to help place a subject.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum CenterGridPattern {
+    /// Rule of thirds plus the centre cross.
+    #[default]
+    Thirds,
+    /// Only the centre cross.
+    Cross,
+    /// Golden-ratio lines plus the centre cross.
+    GoldenRatio,
+    /// Both corner-to-corner diagonals plus the centre cross.
+    Diagonals,
+}
+
+impl CenterGridPattern {
+    pub const ALL: [CenterGridPattern; 4] = [CenterGridPattern::Thirds, CenterGridPattern::Cross, CenterGridPattern::GoldenRatio, CenterGridPattern::Diagonals];
+    pub fn label(self) -> &'static str {
+        match self {
+            CenterGridPattern::Thirds => "Rule of Thirds",
+            CenterGridPattern::Cross => "Centre Cross",
+            CenterGridPattern::GoldenRatio => "Golden Ratio",
+            CenterGridPattern::Diagonals => "Diagonals",
+        }
+    }
+}
+
 /// Monitor guide (frame pixels): `vertical` = a line at x = `position`.
 pub type Guide = filmcraft_engine::autosave::Guide;
 
@@ -300,6 +327,11 @@ pub struct MonitorView {
     /// length (start, end), set with the zoom bar under the ruler; None = all of it.
     pub time_zoom: Option<[f64; 2]>,
     pub safe_margins: bool,
+    /// Centering Grid: rule-of-thirds lines and a centre cross over the picture help place a
+    /// subject in the middle (or on a third) of the frame.
+    pub center_grid: bool,
+    /// Centering Grid pattern (rule of thirds, centre cross, golden ratio or diagonals).
+    pub center_grid_pattern: CenterGridPattern,
     /// Transparency Grid: a checkerboard behind the picture shows its transparent areas.
     pub transparency_grid: bool,
     pub show_transport: bool,
@@ -328,6 +360,8 @@ impl Default for MonitorView {
             pan: [0.0, 0.0],
             time_zoom: None,
             safe_margins: false,
+            center_grid: false,
+            center_grid_pattern: CenterGridPattern::Thirds,
             transparency_grid: false,
             show_transport: true,
             // Optional buttons (Loop, Go to Previous/Next Edit Point) are available from the editor
@@ -372,6 +406,31 @@ pub struct MonitorRuntime {
     /// The marker whose menu is open on the ruler, and where the menu hangs: the strip reports the request in one
     /// pass only, and the menu shows each pass until it closes.
     pub marker_menu: Option<(u64, craft::ui::contract::overlay::Anchor)>,
+}
+
+/// One connected display offered by Full Screen on Monitor.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct MonitorChoice {
+    /// The display's index in the connected-monitors order (`ViewportCommand::SetMonitor`).
+    pub index: usize,
+    pub name: String,
+    pub width: u32,
+    pub height: u32,
+    pub x: i32,
+    pub y: i32,
+    pub primary: bool,
+}
+
+/// Full Screen on Monitor's display chooser (open when Some).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct MonitorFullScreenDialog {
+    /// The Source Monitor (else the Program Monitor).
+    pub source: bool,
+    /// The displays connected when the command was pressed (refreshed when they changed).
+    pub displays: Vec<MonitorChoice>,
+    /// What the chooser tells the user, e.g. that the displays changed and a pick has to be redone.
+    #[serde(default)]
+    pub message: Option<String>,
 }
 
 /// An In/Out range drag in progress on a monitor's ruler.
@@ -670,6 +729,9 @@ pub struct UiState {
     /// Which monitor the open New Guide or Manage Guides dialog acts on.
     #[serde(skip)]
     pub guide_dialog: Option<crate::panels::monitor::Which>,
+    /// Open Full Screen on Monitor display chooser.
+    #[serde(default)]
+    pub monitor_fullscreen: Option<MonitorFullScreenDialog>,
     /// M3.11 menu items: their dialog, Dynamic Audio Waveforms, the Media Browser selection. See
     /// `panels::menu_commands`.
     #[serde(default)]
@@ -821,6 +883,7 @@ impl Default for UiState {
             multicam_record: true,
             monitors: Default::default(),
             guide_dialog: None,
+            monitor_fullscreen: None,
             extras: Default::default(),
             gfx_templates: Default::default(),
             panels: Default::default(),
