@@ -990,14 +990,16 @@ pub fn roll_delta(s: &Session, left: ClipId, right: ClipId, delta: Tick) -> Resu
 
 /// Sequence settings matching a media clip (New Sequence From Clip, New Sequence from an item):
 /// its frame size, rate and pixel aspect ratio (Interpret Footage's, else the file's), so a
-/// 1440 x 1080 clip with 4:3 pixels makes a 1440 x 1080 sequence that displays 16:9.
+/// 1440 x 1080 clip with 4:3 pixels makes a 1440 x 1080 sequence that displays 16:9. Sound alone
+/// keeps the default frame and takes only the rate.
 pub(crate) fn default_seq_settings_for(media: &MediaClip) -> SequenceSettings {
     let info = &media.info;
-    let mut st = SequenceSettings::default();
+    // Sound alone plays at a rate too: one Interpret Footage stored on it, else the default. Sync
+    // places clips at it.
+    let mut st = SequenceSettings { frame_rate: media.frame_rate(), ..SequenceSettings::default() };
     if let Some(v) = &info.video {
         st.width = v.width;
         st.height = v.height;
-        st.frame_rate = media.frame_rate();
         st.par = media.pixel_aspect();
         st.preset = format!("{}x{} {}", v.width, v.height, st.frame_rate.label());
     }
@@ -1550,7 +1552,7 @@ fn place_items(s: &mut Session, p: &Value, items: &Value) -> Result<Value> {
                     }
                 }
             }
-            if let Some(end) = s.active_sequence().and_then(|q| clips.iter().filter_map(|c| q.find_item(*c).map(|(_, i)| i.end())).max()) {
+            if let Some(end) = placed_end(s, &clips) {
                 at = end;
             }
             placed.push(json!(clips.iter().map(|c| c.0).collect::<Vec<_>>()));
@@ -1748,20 +1750,25 @@ fn edit_at_source(s: &mut Session, insert: bool) -> Result<Value> {
     let at = seq.mark_in.unwrap_or(s.playhead());
     let tg = s.targeting();
     let label = if insert { "Insert" } else { "Overwrite" };
-    // split points: each channel takes its own range, offset by the difference of the In points
-    let (vr, ar) = crate::sequence_tools::split_source_ranges(s, item, range);
+    // split points: each channel takes its own range, offset by the difference of the In points;
+    // without them both are the ordinary range at `at`
+    let (vr, ar) = crate::sequence_tools::split_source_ranges(s, item, range)?;
     let base = vr.start.min(ar.start);
     let (vat, aat) = (at + (vr.start - base), at + (ar.start - base));
-    // equal ranges are one linked edit; the split Ins may still have moved both off the ordinary In
-    let ids = if vr == ar {
-        place_item(s, ItemPlacement { item, range: vr, at, vdest: tg.video_dest, adest: tg.audio_dest, insert, label, audio_split: None })?
-    } else {
-        place_item(s, ItemPlacement { item, range: vr, at: vat, vdest: tg.video_dest, adest: tg.audio_dest, insert, label, audio_split: Some((ar, aat)) })?
-    };
-    let end =
-        if vr == ar { at + s.sequence_rate().snap_nearest(vr.duration) } else { s.sequence_rate().snap_nearest((vat + vr.duration).max(aat + ar.duration)) };
-    s.set_playhead(end);
+    let ids =
+        place_item(s, ItemPlacement { item, range: vr, at: vat, vdest: tg.video_dest, adest: tg.audio_dest, insert, label, audio_split: Some((ar, aat)) })?;
+    // the next edit follows what was placed: a clip runs at least a sequence frame however short its
+    // source range, and a channel the split Ins offset can start between sequence frames
+    if let Some(end) = placed_end(s, &ids) {
+        s.set_playhead(s.sequence_rate().snap_nearest(end));
+    }
     Ok(json!({"clips": ids.iter().map(|c| c.0).collect::<Vec<_>>()}))
+}
+
+/// Where clips just placed in the active sequence end: the end of the edit that placed them.
+fn placed_end(s: &Session, ids: &[ClipId]) -> Option<Tick> {
+    let q = s.active_sequence()?;
+    ids.iter().filter_map(|c| q.find_item(*c).map(|(_, i)| i.end())).max()
 }
 
 fn marker_list_mut(s: &mut Session) -> Result<(ItemId, Tick)> {
@@ -1905,7 +1912,7 @@ fn build() -> Vec<CommandSpec> {
                         },
                     )?;
                     if !rest.is_empty() {
-                        let end = s.active_sequence().and_then(|q| ids.iter().filter_map(|c| q.find_item(*c).map(|(_, i)| i.end())).max()).unwrap_or_default();
+                        let end = placed_end(s, &ids).unwrap_or_default();
                         place_items(s, &json!({"time": end.0}), &json!(rest.iter().map(|i| i.0).collect::<Vec<_>>()))?;
                     }
                 }
