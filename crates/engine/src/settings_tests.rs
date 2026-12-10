@@ -931,6 +931,24 @@ fn explicitly_setting_the_same_hardware_mode_reapplies_the_global_switch() {
     assert!(filmcraft_codecs::hw::hardware_decoding(), "an explicit Auto request must restore the global switch");
 }
 
+#[test]
+fn resetting_playback_reapplies_the_default_hardware_mode() {
+    let _guard = crate::HW_SWITCH_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    for category in [json!({"category": "playback"}), json!({})] {
+        let mut auto = Session::default();
+        let mut off = Session::default();
+        set(&mut off, "playback.hardwareDecoding", json!("off"));
+        assert!(!filmcraft_codecs::hw::hardware_decoding());
+        auto.execute("prefs.reset", category.clone()).unwrap();
+        assert!(filmcraft_codecs::hw::hardware_decoding(), "{category}: a reset must apply the default (Auto) it reports");
+    }
+    let mut auto = Session::default();
+    let mut off = Session::default();
+    set(&mut off, "playback.hardwareDecoding", json!("off"));
+    auto.execute("prefs.reset", json!({"category": "timeline"})).unwrap();
+    assert!(!filmcraft_codecs::hw::hardware_decoding(), "resetting another category leaves the switch alone");
+}
+
 /// Settings ▸ Timeline ▸ "Place files dropped onto the Timeline directly on the Timeline": on by default.
 #[test]
 fn drop_import_to_timeline_defaults_to_on() {

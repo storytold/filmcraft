@@ -2136,6 +2136,9 @@ fn build() -> Vec<CommandSpec> {
             Ok(s.prefs.to_value())
         }),
         cmd!("prefs.reset", "Reset Preferences", [], None, r#"{"category":str?}"#, always, |s, p| {
+            // Resetting Playback (or everything) asks for the default decoder mode, even when this
+            // session already stores it and another session turned the process-wide switch.
+            let explicit_hardware_decoding = str_p(p, "category").is_none_or(|c| c == "playback");
             let next = match str_p(p, "category") {
                 Some(c) => {
                     refuse_agent_settings("prefs.reset", c)?;
@@ -2146,7 +2149,7 @@ fn build() -> Vec<CommandSpec> {
                 // Everything else back to its defaults; the agent settings stay the person's.
                 None => crate::autosave::Preferences { integrations: s.prefs.integrations.clone(), ..Default::default() },
             };
-            s.set_prefs(next).map_err(|e| EngineError::Other(format!("saving preferences: {e}")))?;
+            s.set_prefs_from_command(next, explicit_hardware_decoding).map_err(|e| EngineError::Other(format!("saving preferences: {e}")))?;
             Ok(s.prefs.to_value())
         }),
         cmd!(
