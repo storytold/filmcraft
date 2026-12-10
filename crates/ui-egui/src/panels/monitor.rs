@@ -525,7 +525,41 @@ pub(crate) fn empty_monitor(ui: &mut egui::Ui, rect: Rect, text: &str) {
     super::empty_state(text.to_owned()).show(&mut child);
 }
 
+/// The Source monitor as a drop target of Project items (#5219): letting one go over it opens it
+/// there to mark In and Out and drag from. The drag runtime picks the topmost target under the
+/// pointer, so a panel floating over the monitor takes the drop instead.
+struct SourceOpenTarget(Rect);
+
+impl craft::ui::runtime::drag::DropTarget<crate::drag::DragPayload> for SourceOpenTarget {
+    type Drop = filmcraft_project::ItemId;
+
+    fn accept(&self, payload: &crate::drag::DragPayload, _at: egui::Pos2, _op: craft::behavior::DropOperation) -> Option<Self::Drop> {
+        match payload {
+            // the first of several dragged items, as a click on the first would show it
+            crate::drag::DragPayload::Item(items) => items.first().copied(),
+            _ => None,
+        }
+    }
+
+    fn mark(&self, _drop: &Self::Drop) -> craft::ui::runtime::drag::DropMark {
+        craft::ui::runtime::drag::DropMark::Into(self.0)
+    }
+}
+
+fn source_drop(app: &mut FilmcraftApp, ui: &egui::Ui, rect: Rect) {
+    use craft::ui::runtime::drag::{DropZone, zone_target};
+    let zone = DropZone::new(ui.layer_id(), rect);
+    if let Some(item) = zone_target::<crate::drag::DragPayload, _>(ui, ui.scope_id().with("source-open-drop"), zone, &SourceOpenTarget(rect))
+        && let Err(e) = app.session.execute("source.open", json!({"item": item.0}))
+    {
+        app.ui.status = e.to_string();
+    }
+}
+
 pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, which: Which) {
+    if which == Which::Source {
+        source_drop(app, ui, rect);
+    }
     // The voice-over countdown and recording badge stand at the top of the Program monitor, as production's.
     if which == Which::Program {
         super::voiceover::overlay(app, ui, rect);

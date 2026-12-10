@@ -1833,3 +1833,36 @@ fn move_and_extend_selection_step_through_the_shown_items() {
     d.ok("ui.menu.invoke", json!({"id": "projectPanel.moveEnd"}));
     assert_eq!(selection(&mut d), [*shown.last().unwrap()]);
 }
+
+/// #5219: an item dragged from the Project panel and dropped on the Source monitor opens there; a
+/// drop elsewhere, or on a panel floating over the monitor, does not.
+#[test]
+fn an_item_dropped_on_the_source_monitor_opens_in_it() {
+    let mut d = Driver::demo();
+    d.ok("ui.panel.show", json!({"panel": "Project"}));
+    d.ok("ui.panel.show", json!({"panel": "Source"}));
+    d.frames(3);
+    let (bin, items) = d.footage();
+    d.ok("ui.menu.invoke", json!({"id": "projectPanel.openBin", "params": {"bin": bin, "how": "inPlace"}}));
+    let item = items[0];
+    d.wait_for(&format!("project.item.{item}"));
+    assert_ne!(d.app().session.state.source_item, Some(ItemId(item)), "the item starts out not in the Source monitor");
+    let drop_at = |d: &mut Driver, to: (f32, f32)| {
+        let from = centre(d.rect(&format!("project.item.{item}")));
+        d.ok("ui.drag", json!({"from": {"x": from.0, "y": from.1}, "to": {"x": to.0, "y": to.1}, "steps": 12}));
+        d.frames(3);
+        d.app().session.state.source_item
+    };
+    // a drop on the Program monitor leaves the Source monitor alone
+    let program = centre(d.rect("panel.Program"));
+    assert_ne!(drop_at(&mut d, program), Some(ItemId(item)));
+    // a panel floating over the middle of the Source monitor takes a drop there
+    let [x, y, w, h] = d.rect("panel.Source");
+    let middle = (x + w * 0.5, y + h * 0.5);
+    d.ok("engine.execute", json!({"command": "window.floatPanel", "params": {"panel": "Info", "rect": [middle.0 - 40.0, middle.1 - 40.0, 80.0, 80.0]}}));
+    d.frames(4);
+    assert_ne!(drop_at(&mut d, middle), Some(ItemId(item)), "the floating panel was the target");
+    // the uncovered part of the Source monitor opens the item
+    let corner = (x + w * 0.1, y + h * 0.3);
+    assert_eq!(drop_at(&mut d, corner), Some(ItemId(item)), "dropping the item on the Source monitor opens it");
+}
