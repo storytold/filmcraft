@@ -145,7 +145,10 @@ Essential Sound: `essentialSound.inspect`, `essentialSound.setType {type: dialog
 `creative.reverbPreset`, `ducking.against`, `ducking.reduceDb`, `ducking.fadeS`, `pan.value`,
 `volume.levelDb`, `mute`, section switches `<section>.enabled`), `essentialSound.applyPreset {preset, type?}`,
 `essentialSound.savePreset {name}`, `essentialSound.deletePreset {name}`, `essentialSound.autoMatch {target?}`,
-`essentialSound.generateDucking`; all take `clips` (default: the selected audio clips). UI ids:
+`essentialSound.generateDucking` (replaces the clip's Volume level keyframes; each clip's result has
+`triggers`, `regions`, the new `keyframes` `{time, seconds, levelDb}`, and `replacedKeyframes`, always
+present: the `{mediaTime, levelDb}` keyframes the clip had before and lost, empty when it had none. With
+nothing to duck under, the clip is left with no keyframes); all take `clips` (default: the selected audio clips). UI ids:
 `essentialSound.tab.<Browse|Edit>`, `essentialSound.type.<Dialogue|Music|SFX|Ambience>`,
 `essentialSound.clearType`, `essentialSound.preset[.save|.delete|.name|.ok]`,
 `essentialSound.section.<Name>[.toggle]`, a row per setting key (`essentialSound.repair.noise.on`,
@@ -282,7 +285,8 @@ the sequence as it is), and for the export settings dialogs and file pickers of 
 `path`: the engine command runs as given, which is an error for most of them, while `file.save` saves a
 project that already has a path to that path, and `file.newProject` starts an unsaved "Untitled".
 Confirmations (`file.revert`, `file.recover`, Close Project and Quit with unsaved changes) still ask, except
-Demo Project's: the [copy it keeps](project-files.md#auto-save) of the unsaved changes stands in for the question.
+New Project's and Demo Project's: the [copy they keep](project-files.md#auto-save) of the unsaved changes, or
+their refusal when no copy can be kept, stands in for the question.
 
 ## Panel docking commands
 

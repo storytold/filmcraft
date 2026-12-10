@@ -195,9 +195,7 @@ fn finish(app: &mut FilmcraftApp, ctx: &egui::Context, after: After, discard: bo
             if edit_after_open {
                 app.ui.mode = Mode::Edit;
             }
-            // the Project panel may still show a bin of the project that was open
-            let root = app.session.project.root.id;
-            app.import_paths_into(ctx, media, root);
+            app.import_paths(ctx, media);
         }
         // From Home, the editor shows the project.
         (Ok(_), After::Start(_)) if app.ui.mode == Mode::Home => app.ui.mode = Mode::Edit,

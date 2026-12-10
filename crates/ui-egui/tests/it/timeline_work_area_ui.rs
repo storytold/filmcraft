@@ -4,7 +4,7 @@
 
 use std::sync::mpsc::channel;
 
-use crate::support::{Drive, build, builder, demo_session, driver, start};
+use crate::support::{Drive, build, builder, demo_session, driver, painted_rects, start};
 use filmcraft_ui_egui::FilmcraftApp;
 use serde_json::{Value, json};
 
@@ -91,4 +91,34 @@ fn dragging_and_double_clicking_the_work_area_bar() {
     d.exec("sequence.workAreaBar", json!({"show": false}));
     d.frames(2);
     assert_eq!(d.bar(), None);
+}
+
+/// A work area set to the marked span (the Out frame in) is the reference: the In/Out shade on the ruler and over the
+/// tracks starts and ends where its bar does.
+#[test]
+fn the_in_out_shade_ends_after_the_out_frame() {
+    let mut d = Driver::demo();
+    let rate = d.harness.state().session.sequence_rate();
+    let (mark_in, mark_out) = (31, 43);
+    d.exec("sequence.setWorkArea", json!({"start": rate.tick_of(mark_in).0, "end": rate.tick_of(mark_out + 1).0}));
+    d.exec("markers.markIn", json!({"frame": mark_in, "target": "program"}));
+    d.exec("markers.markOut", json!({"frame": mark_out, "target": "program"}));
+    let time = &mut d.harness.state_mut().ui.timeline.time;
+    (time.points_per_second, time.start) = (240.0, filmcraft_time::Tick::ZERO);
+    d.frames(4);
+    let bar = d.bar().expect("the work area bar is drawn");
+    let (left, right, bottom) = (bar[0], bar[0] + bar[2], bar[1] + bar[3]);
+    let frame = bar[2] / (mark_out + 1 - mark_in) as f64;
+    assert!(frame > 4.0, "zoomed in, a frame is wider than the rounding: {frame}");
+    let shades: Vec<egui::Rect> = painted_rects(&d.harness)
+        .into_iter()
+        .filter(|(r, _)| r.fill.a() > 0 && (f64::from(r.rect.left()) - left).abs() < frame / 4.0)
+        .map(|(r, _)| r.rect)
+        .filter(|r| f64::from(r.width()) > bar[2] / 2.0)
+        .collect();
+    assert!(shades.iter().any(|r| f64::from(r.bottom()) > bottom + 40.0), "the tracks shade the marked span: {shades:?}, bar {bar:?}");
+    assert!(shades.iter().any(|r| f64::from(r.bottom()) <= bottom + 40.0), "the ruler shades the marked span: {shades:?}, bar {bar:?}");
+    for shade in &shades {
+        assert!((f64::from(shade.right()) - right).abs() < frame / 4.0, "the shade ends with the Out frame: {shade:?}, bar {bar:?}");
+    }
 }
