@@ -1005,6 +1005,41 @@ fn speed_change_with_ripple_moves_sync_locked_captions() {
 }
 
 #[test]
+fn speed_change_with_ripple_retimes_the_captions_over_the_clip() {
+    // a 10-frame clip with two-frame captions at 0, 3, 6 and 8, and one at 12 after the clip:
+    // the speed change plays the same material faster or slower, so the captions over the clip
+    // are retimed with it (none is deleted) and the later one moves with the later clips
+    use filmcraft_project::{Caption, CaptionFormat, CaptionTrack};
+    let half = |n: i64| Tick(f(n).0 / 2);
+    for (speed, expected) in [
+        (2.0, vec![(f(0), half(2)), (half(3), half(2)), (f(3), half(2)), (f(4), half(2)), (f(7), f(2))]),
+        (0.5, vec![(f(0), f(4)), (f(6), f(4)), (f(12), f(4)), (f(16), f(4)), (f(22), f(2))]),
+    ] {
+        let mut fx = Fx::new();
+        let v1 = fx.v(0);
+        let a = fx.put(v1, 0, 10, 0);
+        fx.put(v1, 10, 10, 0);
+        let mut tr = CaptionTrack::new(TrackId(900), "c".into(), CaptionFormat::Subtitle);
+        for (i, start) in [0, 3, 6, 8, 12].into_iter().enumerate() {
+            tr.captions.push(Caption {
+                id: ClipId(1 + i as u64),
+                start: f(start),
+                duration: f(2),
+                text: "x".into(),
+                speaker: None,
+                cue_id: None,
+                settings: String::new(),
+            });
+        }
+        fx.seq.caption_tracks.push(tr);
+        let mut n = fx.next;
+        set_speed(&mut fx.seq, a, speed, false, true, &mut Fx::ctx(&mut n)).unwrap();
+        let got: Vec<(Tick, Tick)> = fx.seq.caption_tracks[0].captions.iter().map(|c| (c.start, c.duration)).collect();
+        assert_eq!(got, expected, "speed {speed}");
+    }
+}
+
+#[test]
 fn linked_rate_stretch_uses_the_tighter_neighbour() {
     // picture and sound are 60 frames; a later clip on A1 starts at 70, so the sound has only 10
     // frames of room. Stretching the pair +20 must not leave the picture at 80f / 0.75x and the

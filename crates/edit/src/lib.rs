@@ -814,6 +814,41 @@ fn captions_follow_ripple(seq: &mut Sequence, edge: Edge, cut: Tick, shift: Tick
     }
 }
 
+/// Sync-locked captions after a ripple speed change of the clip that spanned `start..old_end` and
+/// is now `delta` longer: a speed change plays all of its material, faster or slower, so the
+/// captions over it are retimed with it (none is cut), and the captions after it move by `shift`
+/// with the later clips. A caption across the clip's end keeps its end with the later clips.
+fn captions_follow_speed(seq: &mut Sequence, start: Tick, old_end: Tick, delta: Tick, shift: Tick) {
+    let old_len = (old_end - start).0 as i128;
+    let new_len = old_len + delta.0 as i128;
+    if old_len <= 0 || (delta == Tick::ZERO && shift == Tick::ZERO) {
+        return;
+    }
+    // monotonic, so the captions keep their order and do not overlap
+    let over = |t: Tick| start + Tick(((t - start).0 as i128 * new_len / old_len) as i64);
+    for ct in seq.caption_tracks.iter_mut().filter(|c| !c.locked && c.sync_lock) {
+        for c in &mut ct.captions {
+            let (s, e) = (c.start, c.end());
+            if e <= start {
+                continue;
+            }
+            let ns = if s < start {
+                s
+            } else if s < old_end {
+                over(s)
+            } else {
+                s + shift
+            };
+            let ne = if e <= old_end { over(e) } else { e + shift };
+            c.start = ns;
+            c.duration = ne - ns;
+        }
+        // a caption retimed to less than one tick at an extreme speed has nothing left to show
+        ct.captions.retain(|c| c.duration > Tick::ZERO);
+        ct.sort();
+    }
+}
+
 /// Trim one edge of an item (Selection-tool edge drag = Regular; Ripple tool = Ripple).
 /// Linked partners should be trimmed by the caller with the same delta.
 pub fn trim(seq: &mut Sequence, clip: ClipId, edge: Edge, mode: TrimMode, delta: Tick, ctx: &mut EditCtx) -> Result<Tick> {
@@ -1278,7 +1313,10 @@ pub fn set_speed_group(seq: &mut Sequence, clips: &[ClipId], speed: f64, reverse
             }
             tr.sort();
         }
-        captions_follow_ripple(&mut work, Edge::Out, main_from, shift, ctx);
+    }
+    if ripple && let Some(&(_, old_end, delta)) = origins.first() {
+        let start = work.find_item(clips[0]).ok_or(EditError::NoItem(clips[0]))?.1.start;
+        captions_follow_speed(&mut work, start, old_end, delta, shift);
     }
     if ripple {
         transitions_follow_cuts(seq, &mut work);
