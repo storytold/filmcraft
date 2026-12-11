@@ -5,7 +5,7 @@ use craft::ui::display::{Divider, Shade, Text};
 use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, HostedParamDialog, Param, ParamDialog, ParamKind, ParamResult};
 use craft::ui::runtime::env::UnitKind;
 use craft::ui::value_drag::SliderScale;
-use filmcraft_project::{FindOp, find::COLUMNS};
+use filmcraft_project::{FindOp, Label, find::COLUMNS};
 use serde_json::{Value, json};
 
 use super::command_forms::{self, Accepted, FormOwner};
@@ -123,6 +123,7 @@ pub fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, params: &Val
 
 fn defaults(app: &mut FilmcraftApp, cmd: &str, bin: Option<Option<u64>>) -> Result<(Value, Value), String> {
     let shown_bin = bin.unwrap_or_else(|| super::project::shown_bin(app));
+    let colors = if cmd == "edit.find" { marker_colors(app) } else { vec![] };
     let s = &mut app.session;
     Ok(match cmd {
         "edit.find" => {
@@ -136,9 +137,11 @@ fn defaults(app: &mut FilmcraftApp, cmd: &str, bin: Option<Option<u64>>) -> Resu
             while rows.len() < 2 {
                 rows.push(json!({"column": "Name", "operator": "contains", "text": ""}));
             }
+            let mut info = custom_columns(s);
+            info["markerColors"] = json!(colors);
             (
-                json!({"scope": if timeline { "timeline" } else { "project" }, "rows": rows, "matchAll": true, "caseSensitive": false, "in": "all"}),
-                custom_columns(s),
+                json!({"scope": if timeline { "timeline" } else { "project" }, "rows": rows, "matchAll": true, "caseSensitive": false, "in": "all", "markerIn": "all", "markerColor": "", "markerKind": ""}),
+                info,
             )
         }
         "file.newSearchBin" => (json!({"name": "", "column": "All", "operator": "contains", "text": app.ui.project_panel.main.search}), custom_columns(s)),
@@ -299,7 +302,7 @@ fn params_for(cmd: &str, info: &Value, fields: &DialogFields) -> Vec<Param> {
     match cmd {
         "edit.find" => {
             let mut rows = vec![
-                choice("scope", tl!("Find in"), &[("project", tl!("Project")), ("timeline", tl!("Timeline"))], true),
+                choice("scope", tl!("Find in"), &[("project", tl!("Project")), ("timeline", tl!("Timeline")), ("markers", tl!("Markers"))], true),
                 Param::custom("scopeDivider", "", |ui, _, _| Divider::horizontal().show(ui)).full_width(),
             ];
             for n in 0..2 {
@@ -311,8 +314,26 @@ fn params_for(cmd: &str, info: &Value, fields: &DialogFields) -> Vec<Param> {
                 let row = if n == 0 { row.hide_caption_when("scope", "project") } else { row.hide_caption().visible_when("scope", "project") };
                 rows.push(row.beside_previous());
             }
+            // The Markers scope searches every marker of the project: sequences, source clips and timeline clips.
+            rows.push(
+                choice("markerIn", tl!("Search"), &[("all", tl!("Names and Comments")), ("name", tl!("Names")), ("comment", tl!("Comments"))], true)
+                    .visible_when("scope", "markers"),
+            );
+            let colors: Vec<(&str, &str)> =
+                info["markerColors"].as_array().into_iter().flatten().filter_map(|c| Some((c[0].as_str()?, c[1].as_str()?))).collect();
+            rows.push(choice("markerColor", tl!("Color"), &colors, false).visible_when("scope", "markers"));
+            let kinds = [
+                ("", tl!("Any Kind")),
+                ("comment", tl!("Comment")),
+                ("chapter", tl!("Chapter")),
+                ("segmentation", tl!("Segmentation")),
+                ("webLink", tl!("Web Link")),
+                ("flashCue", tl!("Flash Cue")),
+            ];
+            rows.push(choice("markerKind", tl!("Kind"), &kinds, false).visible_when("scope", "markers"));
             rows.push(choice("match", tl!("Match"), &[("all", tl!("All")), ("any", tl!("Any"))], true).visible_when("scope", "project"));
-            rows.push(check("caseSensitive", tl!("Case Sensitive")).visible_when("scope", "project").beside_previous());
+            // Beside Match in the Project scope; on a line of its own in the Markers scope, where Match is hidden.
+            rows.push(check("caseSensitive", tl!("Case Sensitive")).visible_when_in("scope", ["project", "markers"]).beside_previous());
             rows.push(
                 choice("in", tl!("Search"), &[("all", tl!("Clip Names and Markers")), ("clips", tl!("Clip Names")), ("markers", tl!("Markers"))], true)
                     .visible_when("scope", "timeline"),
@@ -417,6 +438,18 @@ fn params_for(cmd: &str, info: &Value, fields: &DialogFields) -> Vec<Param> {
     }
 }
 
+/// The Find dialog's marker colour choices, as `[value, label]` pairs: any colour, the presets, the project palette,
+/// then up to 64 more custom colours that markers use without being in the palette (a full palette doesn't hide them).
+fn marker_colors(app: &FilmcraftApp) -> Vec<(String, String)> {
+    let palette = super::custom_colors::available(app);
+    let used = filmcraft_project::find::markers::custom_colors(&app.session.project, &palette, 64);
+    let mut out: Vec<(String, String)> = vec![(String::new(), tl!("Any Color").into())];
+    // the value is the colour's stable name; the label is translated, as in the marker menu
+    out.extend(Label::ALL.iter().map(|c| (c.name().to_string(), crate::i18n::I18N.t(crate::i18n::lang(), c.name()).to_string())));
+    out.extend(palette.into_iter().chain(used).map(|c| (c.hex(), super::custom_colors::name(app, c))));
+    out
+}
+
 struct MenuForm {
     command: &'static str,
     carried: Value,
@@ -465,6 +498,16 @@ impl FormOwner for MenuForm {
                 // The timeline scope shows only the text and where to look: the hidden project rows' column,
                 // operator and case (kept from an earlier project Find) do not apply.
                 json!({"scope": "timeline", "rows": [{"text": fields.text("row.0.text").unwrap_or_default()}], "in": fields.text("in").unwrap_or("all")})
+            } else if fields.text("scope") == Some("markers") {
+                // The Markers scope shows no operator or second row: the hidden project rows' do not apply.
+                json!({
+                    "scope": "markers",
+                    "rows": [{"text": fields.text("row.0.text").unwrap_or_default()}],
+                    "in": fields.text("markerIn").unwrap_or("all"),
+                    "color": fields.text("markerColor").unwrap_or_default(),
+                    "kind": fields.text("markerKind").unwrap_or_default(),
+                    "caseSensitive": fields.bool("caseSensitive").unwrap_or(false),
+                })
             } else {
                 let mut rows: Vec<_> = (0..2)
                     .map(|n| {
