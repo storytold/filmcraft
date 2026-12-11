@@ -401,6 +401,7 @@ fn dynamic_names() -> Vec<String> {
     filmcraft_project::InputMap::ALL.iter().for_each(|m| push(&mut out, m.label()));
     filmcraft_engine::panels::LOG_FIELDS.iter().for_each(|f| push(&mut out, f));
     filmcraft_engine::project_panel::BUILTIN_COLUMNS.iter().for_each(|c| push(&mut out, c));
+    filmcraft_engine::project_panel::PROXY_WORDS.iter().for_each(|w| push(&mut out, w));
     filmcraft_project::find::COLUMNS.iter().for_each(|c| push(&mut out, c));
     filmcraft_project::FindOp::ALL.iter().for_each(|o| push(&mut out, o.label()));
     filmcraft_engine::media_browser::ALL_COLUMNS.iter().for_each(|c| push(&mut out, c));

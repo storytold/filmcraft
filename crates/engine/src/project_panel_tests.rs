@@ -2,7 +2,9 @@
 //! sorting, view presets, Freeform positions / stacks / arrangements (undoable, saved with the
 //! project) and bin renames.
 
-use filmcraft_project::{BinEntry, ItemId, ItemKind};
+use std::sync::Arc;
+
+use filmcraft_project::{BinEntry, ItemId, ItemKind, MediaClip, MediaRef};
 use serde_json::{Value, json};
 
 use crate::Session;
@@ -299,6 +301,35 @@ fn usage_counts_sequence_uses() {
     let (text, _) = project_panel::cell(&s.project, it, if v > 0 { "Video Usage" } else { "Audio Usage" });
     assert_eq!(text, (if v > 0 { v } else { a }).to_string());
     assert!(!matches!(it.kind, ItemKind::Graphic { .. }));
+}
+
+/// The List view's Proxy column follows the stale rule the proxy badge shows: once the file its
+/// proxy was made from is written over and read again, the column no longer says the proxy is
+/// attached but that it is out of date, in the badge's words.
+#[test]
+fn the_proxy_column_says_a_stale_proxy_is_out_of_date() {
+    fn clip(s: &mut Session, id: ItemId) -> &mut MediaClip {
+        Arc::make_mut(&mut s.project).item_mut(id).and_then(|i| i.as_media_mut()).unwrap()
+    }
+    let mut s = demo();
+    let id = media(&s)[0];
+    let proxy_cell = |s: &Session| project_panel::cell(&s.project, s.project.item(id).unwrap(), "Proxy").0;
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("a.mov");
+    std::fs::write(&file, b"the file the proxy is made from").unwrap();
+    let path = file.to_string_lossy().into_owned();
+    let record = crate::media_pool::read_record(&path, &*s.services, crate::media_pool::Identify::Required).unwrap();
+    let m = clip(&mut s, id);
+    m.media = MediaRef::File { path };
+    m.identity = record.identity;
+    m.last_read = Some(record.clone());
+    m.attach_proxy(MediaRef::File { path: "proxy.mp4".into() }, Some(record));
+    s.execute("media.refreshChanged", json!({})).unwrap();
+    let [_, attached, out_of_date] = project_panel::PROXY_WORDS;
+    assert_eq!(proxy_cell(&s), attached, "made from the file as it is");
+    std::fs::write(&file, b"another file, written over the one the proxy is made from").unwrap();
+    s.execute("media.refreshChanged", json!({})).unwrap();
+    assert_eq!(proxy_cell(&s), out_of_date, "the column and the proxy badge say the same of a stale proxy");
 }
 
 #[test]

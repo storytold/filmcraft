@@ -26,8 +26,9 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut Ui) {
         }
         notice.show(ui);
     }
-    if open_demo && let Err(e) = app.session.execute("file.openDemoProject", json!({})) {
-        app.ui.status = e.to_string();
+    // As File ▸ New ▸ Demo Project, which asks about unsaved changes first.
+    if open_demo && let Err(e) = crate::menus::invoke(app, ui.ctx(), "file.openDemoProject", json!({})) {
+        app.ui.status = e;
     }
     // the zones are named every pass the body shows, so a drop released over it always has a target
     let owner = ui.scope_id().with("timeline-empty-drops");

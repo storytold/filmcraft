@@ -102,7 +102,9 @@ mod tests {
             markers: vec![],
             offline: false,
             proxy: None,
+            proxy_made_from: None,
             identity: None,
+            last_read: None,
         };
         p.add_item(name, Label::Iris, ItemKind::Media(Box::new(clip)), None)
     }

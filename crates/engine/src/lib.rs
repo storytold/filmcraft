@@ -29,9 +29,12 @@ mod keyframe_move;
 pub mod marker_color_commands;
 mod marker_edit;
 mod marker_export;
+mod marker_find;
 pub mod masks;
 pub mod media_browser;
 pub mod media_pool;
+
+use media_pool::OfflineChange;
 #[cfg(not(target_arch = "wasm32"))]
 mod media_queue;
 pub mod media_watch;
@@ -65,6 +68,8 @@ pub mod shortcut_presets;
 pub mod shortcuts;
 pub mod slip;
 pub mod source_monitor;
+pub mod speech_models;
+pub mod stabilizer;
 pub mod still_migration;
 pub mod sync;
 pub mod transcript;
@@ -200,6 +205,11 @@ pub trait Services: Send + Sync {
     fn write_file_new(&self, _path: &str, _data: &[u8]) -> std::io::Result<()> {
         Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "exclusive file creation is unavailable on this host"))
     }
+    /// [`Services::write_file_new`] into a folder that is there already: a missing one is an error, and is never made.
+    /// The default is for hosts that have no folders.
+    fn write_file_new_in_folder(&self, path: &str, data: &[u8]) -> std::io::Result<()> {
+        self.write_file_new(path, data)
+    }
     /// Size of a file in bytes (an error when it is missing). Hosts should override this: the
     /// default reads the whole file.
     fn file_size(&self, path: &str) -> std::io::Result<u64> {
@@ -250,6 +260,10 @@ pub trait Services: Send + Sync {
     fn home_dir(&self) -> Option<String> {
         None
     }
+    /// The user's Documents folder, wherever the system has it.
+    fn documents_dir(&self) -> Option<String> {
+        None
+    }
 }
 
 /// Native filesystem services.
@@ -275,12 +289,10 @@ impl Services for FsServices {
                 error
             }
         })?;
-        match std::fs::symlink_metadata(path) {
-            Ok(_) => return Err(std::io::ErrorKind::AlreadyExists.into()),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => return Err(e),
-        }
-        filmcraft_format::atomic_write_new(path, data)
+        publish_new(path, data)
+    }
+    fn write_file_new_in_folder(&self, path: &str, data: &[u8]) -> std::io::Result<()> {
+        publish_new(std::path::Path::new(path), data)
     }
     fn file_size(&self, path: &str) -> std::io::Result<u64> {
         let m = std::fs::metadata(path)?;
@@ -310,6 +322,12 @@ impl Services for FsServices {
     fn home_dir(&self) -> Option<String> {
         media_browser::std_home_dir()
     }
+    fn documents_dir(&self) -> Option<String> {
+        #[cfg(not(target_arch = "wasm32"))]
+        return dirs::document_dir().map(|dir| dir.to_string_lossy().into_owned());
+        #[cfg(target_arch = "wasm32")]
+        None
+    }
     fn read_range(&self, path: &str, offset: u64, len: usize) -> std::io::Result<Vec<u8>> {
         use std::io::{Read, Seek, SeekFrom};
         let mut f = std::fs::File::open(path)?;
@@ -320,9 +338,26 @@ impl Services for FsServices {
     }
 }
 
+/// Write the new file `path`, in a folder that is there.
+fn publish_new(path: &std::path::Path, data: &[u8]) -> std::io::Result<()> {
+    match std::fs::symlink_metadata(path) {
+        Ok(_) => Err(std::io::ErrorKind::AlreadyExists.into()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => filmcraft_format::atomic_write_new(path, data),
+        Err(e) => Err(e),
+    }
+}
+
 /// A point in the undo history (its top step), from [`Session::undo_mark`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct UndoMark(Option<usize>);
+
+/// What [`Session::roll_back`] returns to.
+struct Checkpoint {
+    project: Arc<Project>,
+    state: EditorState,
+    undo: usize,
+    redo: Vec<(String, Arc<Project>, Option<String>)>,
+}
 
 /// Undo history of whole-project snapshots. Each step is its label, the project before (undo) or
 /// after (redo) it, and the id of the command that made it (None for an edit made outside
@@ -605,6 +640,11 @@ pub struct Session {
     pub mask_jobs: Vec<masks::PendingTrack>,
     /// Scene Edit Detection jobs whose results are applied when they finish.
     pub scene_jobs: Vec<scene_detect::PendingScene>,
+    /// Warp Stabilizer analyses still running (the effect's Stabilize button).
+    pub stabilizer_jobs: Vec<stabilizer::PendingStabilizer>,
+    /// Reads of files the pool opens anew that land when their job finishes
+    /// ([`Session::read_anew`]).
+    pub(crate) pending_reads: Vec<media_watch::PendingReads>,
     /// Effect presets (built-in + the user's, persisted in the data directory).
     pub presets: presets::PresetLibrary,
     /// User-saved caption track styles, persisted in the data directory.
@@ -635,9 +675,10 @@ pub struct Session {
     /// Id of the outermost command [`Session::execute`] is running, stored with each undo step
     /// it makes.
     pub(crate) command_origin: Option<String>,
-    /// Each media file's size and modification time when last seen (Settings ▸ Media ▸
-    /// Automatically refresh growing files, [`media_watch`]).
-    pub media_stamps: std::collections::HashMap<String, media_watch::Stamp>,
+    /// What was last seen of each media file, by the path its items name: its size and
+    /// modification time when the watcher last looked (Settings ▸ Media ▸ Automatically refresh
+    /// growing files, [`media_watch`]), and the latest read of it ([`media_watch::Seen`]).
+    pub media_stamps: std::collections::HashMap<String, media_watch::Seen>,
     /// The stamps being taken on a worker thread ([`Session::start_media_scan`]).
     pub media_scan: Option<media_watch::MediaScan>,
 }
@@ -759,6 +800,8 @@ impl Session {
             media_jobs: Vec::new(),
             mask_jobs: Vec::new(),
             scene_jobs: Vec::new(),
+            stabilizer_jobs: Vec::new(),
+            pending_reads: Vec::new(),
             presets: Default::default(),
             caption_style_presets: Default::default(),
             caption_style_clipboard: None,
@@ -858,11 +901,13 @@ impl Session {
     }
 
     /// Apply worker notifications (call regularly, e.g. once per UI frame). Also applies the
-    /// results of finished proxy / ingest jobs.
+    /// results of finished proxy / ingest jobs, and the reads of files the pool opened anew.
     pub fn poll_persistence(&mut self) {
         proxies::poll(self);
         masks::poll(self);
         scene_detect::poll(self);
+        stabilizer::poll(self);
+        self.poll_reads();
         export_tools::pump_queue(self, false);
         panels::log_jobs(self);
         let Some(p) = self.persistence.as_mut() else { return };
@@ -963,6 +1008,21 @@ impl Session {
         if self.exec_depth == 0 && !self.mask_jobs.is_empty() {
             masks::poll(self);
         }
+        // Likewise, a finished Warp Stabilizer analysis is saved into the project before the
+        // next headless command (e.g. `jobs.list`, then `file.save`), not only on a UI frame.
+        if self.exec_depth == 0 && !self.stabilizer_jobs.is_empty() {
+            // A cancel must reach its analysis before polling settles and applies that result.
+            if id == "jobs.cancel"
+                && let Some(job) = commands::checked_u64_p(&params, "job")
+            {
+                stabilizer::cancel_job(self, job);
+            }
+            stabilizer::poll(self);
+        }
+        // and the reads a project opened started, so its proxies are read once proved current
+        if self.exec_depth == 0 && !self.pending_reads.is_empty() {
+            self.poll_reads();
+        }
         let journal = spec.journal && !commands::reports_only(id, &params);
         if self.exec_depth == 0 && journal && self.trim_play.active() {
             self.settle_trim_playback(id);
@@ -1003,9 +1063,11 @@ impl Session {
         if self.exec_depth == 0 {
             source_monitor::track_history(self);
         }
-        // source graphics: an edited instance updates the shared layers and the other instances
-        if r.is_ok() && journal && id.starts_with("graphics.") && !self.project.source_graphics.is_empty() {
-            graphic_templates::sync_source_graphics(self);
+        // source graphics: an edited instance updates the shared layers and the other instances;
+        // the clip the command names identifies that instance
+        if r.is_ok() && journal && (id.starts_with("graphics.") || id == "presets.applyEffect") && !self.project.source_graphics.is_empty() {
+            let edited = commands::clip_p(&params, "clip");
+            graphic_templates::sync_source_graphics(self, edited);
         }
         if r.is_ok()
             && let Some(before) = transcription_before
@@ -1200,22 +1262,14 @@ impl Session {
     /// Run several undoable edits as one undo step labelled `label`. If `f` fails, every edit it made
     /// is rolled back and the history is as before.
     pub fn edit_group<R>(&mut self, label: &str, f: impl FnOnce(&mut Session) -> Result<R>) -> Result<R> {
-        let (project, state, undo, redo, limit) =
-            (self.project.clone(), self.state.clone(), self.history.undo.len(), self.history.redo.clone(), self.history.limit);
+        let (before, limit) = (self.checkpoint(), self.history.limit);
+        let undo = before.undo;
         // keep every step the group makes, however many, so the first one can be found afterwards
         self.history.limit = usize::MAX;
         // a panic inside the group must not leave the history unlimited: restore, then let it go on
         let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(self)));
         self.history.limit = limit;
         let first = self.history.undo.get(undo).map(|e| (e.1.clone(), e.2.clone()));
-        let rolled_back = |s: &mut Session| {
-            s.history.undo.truncate(undo);
-            s.history.redo = redo.clone();
-            s.history.merge_key = None;
-            s.project = project.clone();
-            s.state = state.clone();
-            s.bump();
-        };
         match (r, first) {
             (Ok(Ok(v)), Some((first, origin))) => {
                 self.history.undo.truncate(undo);
@@ -1228,11 +1282,11 @@ impl Session {
             }
             (Ok(Ok(v)), None) => Ok(v),
             (Ok(Err(e)), _) => {
-                rolled_back(self);
+                self.roll_back(before);
                 Err(e)
             }
             (Err(panic), _) => {
-                rolled_back(self);
+                self.roll_back(before);
                 std::panic::resume_unwind(panic)
             }
         }
@@ -1260,6 +1314,37 @@ impl Session {
         r.unwrap_or_else(|panic| std::panic::resume_unwind(panic))
     }
 
+    /// [`Session::one_undo_step`] for work that is taken back whole when `f` fails, which leaves the
+    /// undo history as it was.
+    pub(crate) fn one_undo_step_or_none<R>(&mut self, label: &str, f: impl FnOnce(&mut Session) -> Result<R>) -> Result<R> {
+        let before = self.checkpoint();
+        self.one_undo_step(label, |s| {
+            let r = f(s);
+            // now, as a full history drops its oldest step when this one ends
+            if r.is_err() && !Arc::ptr_eq(&s.project, &before.project) {
+                s.roll_back(before);
+            }
+            r
+        })
+    }
+
+    fn checkpoint(&self) -> Checkpoint {
+        Checkpoint { project: self.project.clone(), state: self.state.clone(), undo: self.history.undo.len(), redo: self.history.redo.clone() }
+    }
+
+    /// Take back the edits made since `to`, and their undo steps. No step from before it may have
+    /// left the history since.
+    fn roll_back(&mut self, to: Checkpoint) {
+        self.history.undo.truncate(to.undo);
+        self.history.redo = to.redo;
+        self.history.merge_key = None;
+        let previous = std::mem::replace(&mut self.project, to.project);
+        self.take_latest_reads();
+        self.fix_media_after_history_change(None, &previous);
+        self.state = to.state;
+        self.bump();
+    }
+
     /// Where the undo history stands now, for [`Session::revert_to`].
     pub fn undo_mark(&self) -> UndoMark {
         UndoMark(self.history.undo.last().map(|u| Arc::as_ptr(&u.1) as usize))
@@ -1282,7 +1367,9 @@ impl Session {
             n += 1;
         }
         if let Some(prev) = earliest {
-            self.project = prev;
+            let cur = std::mem::replace(&mut self.project, prev);
+            self.take_latest_reads();
+            self.fix_media_after_history_change(None, &cur);
             self.history.merge_key = None;
             self.fix_state();
             self.bump();
@@ -1345,7 +1432,8 @@ impl Session {
         let (label, prev, origin) = self.history.undo.pop()?;
         self.history.merge_key = None;
         let cur = std::mem::replace(&mut self.project, prev);
-        self.fix_import_media_after_history_change(origin.as_deref(), &cur);
+        self.take_latest_reads();
+        self.fix_media_after_history_change(origin.as_deref(), &cur);
         self.history.redo.push((label.clone(), cur, origin));
         self.fix_state();
         self.bump();
@@ -1357,19 +1445,33 @@ impl Session {
         let (label, next, origin) = self.history.redo.pop()?;
         self.history.merge_key = None;
         let cur = std::mem::replace(&mut self.project, next);
-        self.fix_import_media_after_history_change(origin.as_deref(), &cur);
+        self.take_latest_reads();
+        self.fix_media_after_history_change(origin.as_deref(), &cur);
         self.history.undo.push((label.clone(), cur, origin));
         self.fix_state();
         self.bump();
         Some(label)
     }
 
-    fn fix_import_media_after_history_change(&mut self, origin: Option<&str>, previous: &Project) {
+    fn fix_media_after_history_change(&mut self, origin: Option<&str>, previous: &Project) {
         if matches!(origin, Some("file.import" | "mediaBrowser.import" | "file.importFromMediaBrowser")) {
             for id in previous.items.keys().filter(|id| !self.project.items.contains_key(id)) {
                 self.media.remove(*id);
             }
             relink::refresh(self);
+        }
+        // A history change swaps the whole project, offline flags and all, without touching the
+        // pool. The watcher stops looking at the file of media made offline, so that file may have
+        // changed unseen while the flag said offline: for every media item whose flag the swap
+        // moved, let go of what the pool holds and move the item's pictures off their old keys, so
+        // the file opened after the swap is never stood in for by a frame decoded before it.
+        let offline_in = |p: &Project, id: ItemId| p.item(id).and_then(|it| it.as_media()).is_some_and(|m| m.offline);
+        let moved: std::collections::BTreeSet<ItemId> =
+            self.project.items.keys().chain(previous.items.keys()).copied().filter(|id| offline_in(&self.project, *id) != offline_in(previous, *id)).collect();
+        for id in moved {
+            // The record says the flag as the swap left it: a job that queued from the other
+            // side's snapshot is superseded by it, not the other way round.
+            self.media.let_go(id, MediaPool::made_offline_status(&self.project, id).map_or(OfflineChange::Online, OfflineChange::Set));
         }
     }
 
@@ -1659,6 +1761,8 @@ mod nest_editing_tests;
 mod nest_fidelity_tests;
 #[cfg(test)]
 mod nesting_tests;
+#[cfg(test)]
+mod one_step_commands_tests;
 #[cfg(test)]
 mod panels_tests;
 #[cfg(test)]
