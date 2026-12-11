@@ -42,6 +42,7 @@ mod marker_color_keys_ui;
 mod marker_edit_ui;
 mod mask_roundness_ui;
 mod masks_ui;
+mod media_search_ui;
 mod media_ui;
 mod menus_ui;
 mod meters_ui;
