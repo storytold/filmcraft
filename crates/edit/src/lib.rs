@@ -1215,9 +1215,9 @@ pub fn rate_stretch_items(seq: &mut Sequence, clips: &[ClipId], edge: Edge, delt
             Err(e) => return Err(e),
         }
     }
-    if open.is_empty() {
+    let Some(&last) = open.last() else {
         return Err(EditError::Locked);
-    }
+    };
     let clips = open.as_slice();
     let mut d = delta;
     for c in clips {
@@ -1227,6 +1227,10 @@ pub fn rate_stretch_items(seq: &mut Sequence, clips: &[ClipId], edge: Edge, delt
         } else if x.abs() < d.abs() {
             d = x;
         }
+    }
+    if d == Tick::ZERO {
+        // Recomputing from rounded source ticks can change the rate without moving either edge.
+        return seq.find_item(last).map(|(_, it)| it.speed.abs()).ok_or(EditError::NoItem(last));
     }
     let mut speed = 1.0;
     for c in clips {
@@ -1243,9 +1247,7 @@ pub fn rate_stretch_items(seq: &mut Sequence, clips: &[ClipId], edge: Edge, delt
         }
         it.duration = new_dur;
         it.speed = speed;
-        if d != Tick::ZERO {
-            fades_follow_edges(track_mut(seq, tid)?, *c);
-        }
+        fades_follow_edges(track_mut(seq, tid)?, *c);
     }
     Ok(speed)
 }
