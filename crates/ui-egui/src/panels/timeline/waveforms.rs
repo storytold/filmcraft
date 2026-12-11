@@ -99,6 +99,12 @@ impl PeakCache {
         self.shown.get(&key).map(|p| p.list.clone())
     }
 
+    /// Whether a media scan for `key` failed and settled: no further job is submitted
+    /// for it until `forget` (the user's regeneration) clears the settlement.
+    fn scan_settled(&self, key: PeakKey) -> bool {
+        self.failed.contains(&key)
+    }
+
     /// Drops one item's peaks, and the jobs still making them: those waiting or running, and those that finished but
     /// were not taken yet, which the next pump would otherwise put back on show.
     pub fn forget(&mut self, item: ItemId) {
@@ -139,7 +145,7 @@ impl PeakCache {
         if let Some(p) = self.shown.get(&key) {
             return Some(p);
         }
-        if self.failed.contains(&key) {
+        if self.scan_settled(key) {
             return None;
         }
         let queue = self.lane.existing()?;
@@ -505,6 +511,76 @@ mod tests {
         take(&mut shown, &mut made_from, &mut failed, key, Some(Made { list: vec![(-0.5, 0.5)], from: None }));
         assert!(!failed.contains(&key), "a success clears the settlement");
         assert!(shown.contains_key(&key), "the made peaks are on show");
+    }
+
+    /// A source counting its chunk reads and failing after the first: repeated requests
+    /// through the real queue decode the first chunk once, settle, and only rescan
+    /// after `forget` (the user's regeneration).
+    struct CountingFail {
+        info: filmcraft_media::MediaInfo,
+        chunks: Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    impl filmcraft_media::MediaSource for CountingFail {
+        fn info(&self) -> &filmcraft_media::MediaInfo {
+            &self.info
+        }
+        fn video_frame(&self, _req: filmcraft_media::FrameRequest) -> filmcraft_media::Result<Arc<filmcraft_frame::VideoFrame>> {
+            Err(filmcraft_media::MediaError::NoStream("video"))
+        }
+        fn audio(&self, start: i64, frames: usize, sample_rate: u32) -> filmcraft_media::Result<filmcraft_frame::AudioBuffer> {
+            self.chunks.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            if start > 0 {
+                Err(filmcraft_media::MediaError::Decode("bad packet".into()))
+            } else {
+                Ok(filmcraft_frame::AudioBuffer { sample_rate, channels: vec![vec![0.25; frames]] })
+            }
+        }
+        fn audio_stream(&self, _stream: usize, start: i64, frames: usize, sample_rate: u32) -> filmcraft_media::Result<filmcraft_frame::AudioBuffer> {
+            self.audio(start, frames, sample_rate)
+        }
+    }
+
+    #[test]
+    fn a_failing_scan_is_not_resubmitted_until_forgotten() {
+        let ctx = egui::Context::default();
+        craft::host::Host::builder(craft::host::AppInfo { id: "filmcraft", name: "FilmCraft", version: "0" })
+            .jobs(Arc::new(craft::host::InlineJobs))
+            .install(&ctx);
+        let chunks = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let src = Arc::new(CountingFail {
+            info: filmcraft_media::MediaInfo {
+                name: "bad.mkv".into(),
+                kind: filmcraft_media::MediaKind::Movie,
+                duration: Tick(8 * TICKS_PER_SECOND),
+                video: None,
+                audio_streams: Vec::new(),
+                container: "mkv".into(),
+                start_timecode: None,
+                file_size: None,
+            },
+            chunks: chunks.clone(),
+        });
+        let mut cache = PeakCache::default();
+        let key = (ItemId(9), 0);
+        let dur = Tick(8 * TICKS_PER_SECOND);
+        // three requests, as three repaints would make: only the first scans
+        for _ in 0..3 {
+            if cache.scan_settled(key) {
+                continue;
+            }
+            let job_src = src.clone();
+            cache.lane.ready(&ctx).unwrap().submit(key, Priority::VISIBLE, move |_| source_peaks(&*job_src, 0, dur).map(|list| Made { list, from: None }));
+            let PeakCache { shown, made_from, failed, lane, .. } = &mut cache;
+            let queue = lane.existing().unwrap();
+            while let Some(done) = queue.try_recv() {
+                take(shown, made_from, failed, done.key, done.result);
+            }
+        }
+        assert_eq!(chunks.load(std::sync::atomic::Ordering::SeqCst), 2, "one scan (two chunks), then settled: no rescan loop, no partial waveform cached");
+        assert!(cache.get(key).is_none());
+        cache.forget(ItemId(9));
+        assert!(!cache.scan_settled(key), "regeneration clears the settlement");
     }
 
     /// A nested sequence's peaks sit on the 48 kHz grid the painter reads at any rate: a click a minute in lands in
