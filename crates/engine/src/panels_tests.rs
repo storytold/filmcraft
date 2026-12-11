@@ -150,6 +150,31 @@ fn metadata_media_end_of_a_sub_frame_span_is_not_before_its_start() {
     assert_eq!(field(&g, "Media End")["value"], field(&g, "Media Start")["value"]);
 }
 
+/// The edit behind the sub-frame span: one frame of a subclip slowed to 50 % with ripple off, with a
+/// clip right after it. Media End stays in the frame Media Start is in, and neither moves by the
+/// subclip's own offset (a clip's source in is already counted in the parent media).
+#[test]
+fn metadata_of_a_one_frame_subclip_clip_slowed_down_keeps_its_end_with_its_start() {
+    let mut s = Session::default();
+    s.execute("file.newSequence", json!({"fps": 24, "video": 1, "audio": 0})).unwrap();
+    let media = ItemId(s.execute("file.newBarsAndTone", json!({"seconds": 4})).unwrap()["item"].as_u64().unwrap());
+    let sub = ItemId(s.execute("clip.makeSubclip", json!({"item": media.0, "startFrame": 10, "endFrame": 90})).unwrap()["item"].as_u64().unwrap());
+    let rate = s.sequence_rate();
+    let one = rate.frame_duration().0;
+    s.execute("timeline.place", json!({"item": sub.0, "frame": 0, "sourceIn": rate.tick_of(25).0, "duration": one})).unwrap();
+    s.execute("timeline.place", json!({"item": sub.0, "frame": 1, "sourceIn": rate.tick_of(40).0, "duration": one})).unwrap();
+    let clip_id = s.active_sequence().unwrap().video_tracks[0].items[0].id;
+    let ends = |s: &mut Session| {
+        let g = s.execute("metadata.get", json!({"clip": clip_id.0})).unwrap();
+        (field(&g, "Media Start")["value"].clone(), field(&g, "Media End")["value"].clone())
+    };
+    let (start, end) = ends(&mut s);
+    assert_eq!(start, end, "one frame starts and ends in the same frame");
+    s.execute("clip.speedDuration", json!({"clips": [clip_id.0], "speed": 50, "ripple": false})).unwrap();
+    assert_eq!(s.active_sequence().unwrap().find_item(clip_id).unwrap().1.duration.0, one, "ripple off keeps the clip one frame long");
+    assert_eq!(ends(&mut s), (start, end), "half a frame of source still reads as that frame");
+}
+
 #[test]
 fn metadata_targets_follow_the_selection() {
     let mut s = demo();
