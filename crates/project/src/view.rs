@@ -72,7 +72,7 @@ pub struct ProjectView {
     pub sequences: BTreeMap<ItemId, SequenceView>,
     /// Sequences whose first Timeline fit is still pending. Their stored track heights are
     /// intentional; zoom and horizontal scroll will be initialized by the next visible fit.
-    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    #[serde(default, deserialize_with = "lenient_pending_fits", skip_serializing_if = "BTreeSet::is_empty")]
     pub pending_fits: BTreeSet<ItemId>,
     /// Each sequence's playhead, so a sequence reopens where it was left. Files
     /// written before it existed have none, and every playhead starts at zero as it did then.
@@ -85,6 +85,14 @@ pub struct ProjectView {
     pub timeline_ui: TimelineUiSettings,
 }
 
+fn lenient_pending_fits<'de, D>(deserializer: D) -> Result<BTreeSet<ItemId>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(serde_json::from_value(value).unwrap_or_default())
+
+}
 /// Project-scoped Timeline display and interaction settings. These are serialized beside the
 /// project content, not in it. Deserialization tolerates a damaged settings block, and [`Self::checked`]
 /// clamps numbers and normalizes colours before the settings reach the UI.
