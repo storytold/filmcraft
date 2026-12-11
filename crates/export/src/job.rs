@@ -319,7 +319,13 @@ impl Exporter {
         }
         let (venc, declined) = make_venc(&settings, pipe.w, pipe.h, pipe.rate)?;
         log::info!("{} export: {} encoder", settings.video_format().label(), venc.hardware().unwrap_or("software"));
-        let warnings: Vec<String> = software_fallback(&settings, venc.as_ref(), declined).into_iter().collect();
+        let mut warnings: Vec<String> = software_fallback(&settings, venc.as_ref(), declined).into_iter().collect();
+        // The software AV1 encoder takes an average target only: an explicit Maximum
+        // Bitrate (e.g. from a preset) would otherwise be silently ignored.
+        if venc.hardware().is_none() && settings.format == Format::Av1 && settings.bitrate_mode == BitrateMode::Vbr1Pass && settings.max_bitrate_kbps.is_some()
+        {
+            warnings.push("Maximum Bitrate is ignored by the software AV1 encoder, which encodes to the average target only".into());
+        }
         for w in &warnings {
             log::warn!("{w}");
         }

@@ -633,7 +633,7 @@ fn video_section(ui: &mut egui::Ui, s: &mut ExportSettings, seq_w: u32, seq_h: u
                     }
                 });
                 if s.bitrate_mode != BitrateMode::Cbr {
-                    Field::new(tl!("Maximum Bitrate")).show(ui, |ui, _| {
+                    Field::new(tl!("Maximum Bitrate")).enabled(!(s.format == Format::Av1 && !s.av1_uses_hardware())).show(ui, |ui, _| {
                         let mbps = s.max_bitrate_kbps.unwrap_or(s.bitrate_kbps * 3 / 2) as f64 / 1000.0;
                         let field = NumberField::new(tl!("Max"), Bind::given(Some(mbps)))
                             .range(0.1..=1000.0)

@@ -785,12 +785,12 @@ impl ExportSettings {
         let crf_only = capable && self.bitrate_mode == BitrateMode::Crf;
         let message = match (square_only, crf_only) {
             (true, true) => {
-                "HDR AV1 export requires the hardware encoder, which writes square pixels only and has no CRF mode: choose square pixels and CBR, VBR or CQP"
+                "HDR AV1 export requires the hardware encoder, which writes square pixels only and has no CRF mode: choose square pixels and CBR or VBR (1 pass)"
             }
             (true, false) => {
                 "HDR AV1 export requires the hardware encoder, which writes square pixels only: choose square pixels, or export as SDR with the software encoder"
             }
-            (false, true) => "HDR AV1 export requires the hardware encoder, which has no CRF mode: choose CBR, VBR or CQP",
+            (false, true) => "HDR AV1 export requires the hardware encoder, which has no CRF mode: choose CBR or VBR (1 pass)",
             (false, false) => "HDR AV1 export requires a hardware encoder that writes HDR: export as SDR with the software encoder",
         };
         crate::ExportError::Unsupported(message.into())

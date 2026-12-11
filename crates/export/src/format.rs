@@ -552,6 +552,11 @@ impl ExportSettings {
         if self.has_audio() && !matches!(self.audio_codec(), AudioCodec::Aac | AudioCodec::Flac | AudioCodec::Pcm) {
             return Err(ExportError::Unsupported("MP3 audio cannot be written in Matroska: choose AAC, FLAC or PCM".into()));
         }
+        // The Matroska writer stores only the coded size (no display size), so a non-square
+        // AV1 export would silently play squeezed; MP4 carries the aspect in `pasp` instead.
+        if self.has_video() && self.format == Format::Av1 && self.pixel_aspect.is_some_and(|(n, d)| n.max(1) != d.max(1)) {
+            return Err(ExportError::Unsupported("AV1 in Matroska cannot carry a non-square pixel aspect: choose MP4 or set the pixel aspect to 1:1".into()));
+        }
         Ok(())
     }
 
@@ -567,7 +572,7 @@ impl ExportSettings {
                 return Err(ExportError::Unsupported("H.265 export has no CRF mode: choose CBR, VBR or CQP".into()));
             }
             if self.format == Format::Av1 && crate::hardware_available(Format::Av1) {
-                return Err(ExportError::Unsupported("Hardware AV1 export has no CRF mode: choose CBR, VBR or CQP".into()));
+                return Err(ExportError::Unsupported("Hardware AV1 export has no CRF mode: choose CBR or VBR (1 pass)".into()));
             }
             if !self.crf.is_finite() || !(0.0..=51.0).contains(&self.crf) {
                 return Err(ExportError::Unsupported("CRF must be between 0 and 51".into()));
