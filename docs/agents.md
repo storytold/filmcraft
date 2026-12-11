@@ -370,12 +370,17 @@ filmcraft-cli --bridge 127.0.0.1:9886 exec window.workspace.color   # the runnin
 `key=value` values are parsed as JSON when they can be (`3.5`, `true`, `[1,2]`), otherwise taken as
 strings; dotted keys nest (`color.r=1`). `run` prints one JSON line per command
 (`{"line","id","ok","result"|"error"}`) and stops at the first failure unless `--keep-going`.
-`--save` writes back to `--project`; `--save-as path` writes elsewhere.
+`--save` writes back to `--project`; `--save-as path` writes elsewhere. A run that stops at a failed
+line skips that save, so the lines that passed aren't saved either; it says so on stderr and exits 1.
+With `--keep-going`, the lines that pass are saved and the exit status is still 1. Every line is read
+before any runs, so a malformed line is a usage error (exit 2) with nothing run.
 
 Runs that save over the project they opened take turns, so parallel scripts don't lose edits. Each
 holds an OS lock on `.<name>.lock` next to the project from before it reads the file until it exits;
-the next one says so on stderr, waits, and then edits what the first one saved. A crash releases the
-lock, and the empty file left behind is harmless. Only these CLI runs take the lock: the desktop app,
+the next one says so on stderr, waits, and then edits what the first one saved. A run through a
+symbolic link also takes the lock next to the file the link points to, so it takes turns with runs
+through the real path or another link too. A crash releases the lock, and the empty file left behind
+is harmless. Only these CLI runs take the lock: the desktop app,
 `mcp`, and a `file.save` line in a script run without `--save` don't. OS locks can also be unreliable
 over network shares and synced folders. If the lock can't be taken, the run warns on stderr and
 saves anyway.

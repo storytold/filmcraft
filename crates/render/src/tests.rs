@@ -22,7 +22,9 @@ fn setup() -> (Project, ItemId, ItemId, ItemId, SourceMap) {
                 markers: vec![],
                 offline: false,
                 proxy: None,
+                proxy_made_from: None,
                 identity: None,
+                last_read: None,
             })),
             None,
         );
@@ -125,7 +127,9 @@ fn cross_dissolve_midpoint() {
             markers: vec![],
             offline: false,
             proxy: None,
+            proxy_made_from: None,
             identity: None,
+            last_read: None,
         })),
         None,
     );
@@ -177,7 +181,9 @@ fn audio_mix_bars_tone() {
             markers: vec![],
             offline: false,
             proxy: None,
+            proxy_made_from: None,
             identity: None,
+            last_read: None,
         })),
         None,
     );
@@ -306,7 +312,9 @@ fn tone_with(effects: &[(&str, &[(&str, f64)])]) -> (Project, ItemId, SourceMap)
             markers: vec![],
             offline: false,
             proxy: None,
+            proxy_made_from: None,
             identity: None,
+            last_read: None,
         })),
         None,
     );
@@ -510,7 +518,9 @@ fn a_reversed_clip_shows_exactly_its_source_range() {
             markers: vec![],
             offline: false,
             proxy: None,
+            proxy_made_from: None,
             identity: None,
+            last_read: None,
         })),
         None,
     );

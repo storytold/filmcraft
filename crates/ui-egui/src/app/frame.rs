@@ -110,6 +110,8 @@ impl FilmcraftApp {
                             } else if job.label.starts_with("Downloading ") {
                                 // a speech model download (G19): it is not an export
                                 tl!("Downloading").to_string()
+                            } else if let Some(clip) = job.label.strip_prefix("Stabilizing ") {
+                                format!("{} {clip}", tl!("Stabilizing"))
                             } else {
                                 tl!("Exporting").to_string()
                             };
@@ -150,17 +152,21 @@ impl FilmcraftApp {
             })
             .show(ui, self);
         self.ui.fullscreen_program = shown.screen_mode == ScreenMode::FullScreen;
+        panels::keyboard::apply_pending_monitor_fullscreen(self, &ctx);
 
         let notices = NoticeCenter::new().show(ui);
         crate::graphics_notice::ends(self, &ctx, &notices.ends);
         crate::notices::ends(self, &ctx, &notices.ends);
+        panels::shortcuts::ends(self, &notices.ends);
         panels::dialogs::show(self, &ctx);
         // after the panels, so a Cancel pressed in this pass wins over a download finishing in it
         panels::speech_model::poll(self, &ctx);
         updates_ui::show(self, ui);
 
         if cancel_job && let Some(job) = &job {
-            job.progress.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+            // Go through the command so a Warp Stabilizer analysis also sees its stop flag; a bare
+            // `progress.cancel` only stops the job once the analysis has already returned.
+            let _ = self.session.execute("jobs.cancel", serde_json::json!({"job": job.id}));
             self.watched_render = None;
         }
         if surface_clicked {

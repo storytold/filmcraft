@@ -247,7 +247,9 @@ mod tests {
                     markers: vec![],
                     offline: false,
                     proxy: None,
+                    proxy_made_from: None,
                     identity: None,
+                    last_read: None,
                 })),
                 None,
             )
@@ -374,7 +376,9 @@ mod tests {
             markers: vec![],
             offline: false,
             proxy: None,
+            proxy_made_from: None,
             identity: None,
+            last_read: None,
         };
         let item = p.add_item(&info.name, Label::Iris, ItemKind::Media(Box::new(media)), None);
         m.0.insert(item, Arc::new(g));
@@ -605,7 +609,9 @@ mod tests {
                 markers: vec![],
                 offline: false,
                 proxy: None,
+                proxy_made_from: None,
                 identity: None,
+                last_read: None,
             };
             let item = p.add_item(&format!("c{i}"), Label::Iris, ItemKind::Media(Box::new(media)), None);
             m.0.insert(item, Arc::new(g));
@@ -790,7 +796,9 @@ mod tests {
                 markers: vec![],
                 offline: false,
                 proxy: None,
+                proxy_made_from: None,
                 identity: None,
+                last_read: None,
             })),
             None,
         );

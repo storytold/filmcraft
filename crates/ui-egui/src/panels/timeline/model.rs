@@ -8,7 +8,7 @@ use craft::timeline as ct;
 use craft::timeline::ui::{TransitionEnds, TransitionInfo, TransitionKind};
 use craft::timeline::{ClipEdit, ClipInfo, TimeFormat, TimeRange, TimeView, TrackInfo, TrackKind as CKind};
 use filmcraft_engine::rolls::RollLimits;
-use filmcraft_project::{ClipId, Sequence, Track, TrackId, TrackItem, Transition, marked_end};
+use filmcraft_project::{ClipId, Sequence, Track, TrackId, TrackItem, Transition};
 use filmcraft_time::{TICKS_PER_SECOND, Tick};
 
 use super::lines::{LineData, clip_line, track_line};
@@ -415,7 +415,8 @@ impl ct::TimelineModel for SequenceModel<'_> {
     }
 
     fn in_out(&self) -> (Option<Tick>, Option<Tick>) {
-        (self.seq.mark_in, marked_end(self.seq.mark_out, self.seq.settings.frame_rate))
+        // the panel adds the Out mark's frame itself
+        (self.seq.mark_in, self.seq.mark_out)
     }
 
     fn work_area(&self) -> Option<TimeRange> {

@@ -48,7 +48,7 @@ fn nominal_rate(timescale: u32, samples: &[Sample]) -> Option<FrameRate> {
     let mut durs: Vec<u32> = samples.iter().map(|s| s.duration).filter(|&d| d > 0).collect();
     durs.sort_unstable();
     let &median = durs.get(durs.len() / 2)?;
-    let near: Vec<f64> = durs.iter().filter(|&&d| d.abs_diff(median) * 4 <= median).map(|&d| f64::from(d)).collect();
+    let near: Vec<f64> = durs.iter().filter(|&&d| d.abs_diff(median) <= median / 4).map(|&d| f64::from(d)).collect();
     let mean = near.iter().sum::<f64>() / near.len().max(1) as f64;
     if mean <= 0.0 {
         return None;
@@ -210,9 +210,10 @@ fn clean_aperture(c: CleanAperture, (w, h): (u32, u32)) -> Option<Region> {
     (!r.is_full(w as usize, h as usize)).then_some(r)
 }
 
-/// Colour of a video sample entry. The `colr` box (`nclx` / `nclc`) wins; what it leaves
-/// unspecified, or all of it when there is none (ffmpeg writes MP4 without `colr` by default),
-/// comes from the stream's own description: `vpcC` / `apvC`, or the SPS VUI in `avcC` / `hvcC`
+/// Colour of a video sample entry. The `colr` box (`nclx` / `nclc`) wins, except that a bitstream
+/// signalling full range beats a box saying limited (#4476). What the box leaves unspecified, or
+/// all of it when there is none (ffmpeg writes MP4 without `colr` by default), comes from the
+/// stream's own description: `vpcC` / `apvC`, or the SPS VUI in `avcC` / `hvcC`
 /// and the sequence header in `av1C`. The rest defaults by frame size, and the second value says
 /// which values did.
 fn color_from(entry: &filmcraft_isobmff::SampleEntry, w: u32, h: u32) -> (ColorInfo, filmcraft_color::ColorAssumed) {
@@ -242,6 +243,15 @@ fn color_from(entry: &filmcraft_isobmff::SampleEntry, w: u32, h: u32) -> (ColorI
         }),
         CodecConfig::Apv(_) => None,
         codec => crate::stream_color::from_codec_config(codec),
+    };
+    // A bitstream that says full range wins over a `colr` box that says limited (#4476): the decoders
+    // output what the bitstream signals, and ffmpeg and Premiere Pro show such files as full range.
+    // Some Android phones write this combination (`nclx` limited, VUI full range); taking the box's range
+    // stretched their pictures a second time and crushed everything below code 16. A VUI can only
+    // say full range when it signals the range at all (`video_signal_type_present_flag`).
+    let colr = match (colr, stream) {
+        (Some(c), Some(s)) if c.full_range == Some(false) && s.full_range == Some(true) => Some(ColorCodes { full_range: None, ..c }),
+        (c, _) => c,
     };
     let sources: Vec<ColorCodes> = [colr, stream].into_iter().flatten().collect();
     (crate::stream_color::resolve(w, h, &sources), crate::stream_color::assumed(&sources))
@@ -730,8 +740,10 @@ fn audio_stream_info(t: &filmcraft_isobmff::Track, bytes: &crate::Src) -> Option
                     None => ap.sample_rate as u32,
                 }
             },
-            // the configuration is an index (7 and 12 are both eight channels), not a count
-            if a.channels() > 0 { a.channels() } else { ap.channels },
+            // the configuration is an index (7 and 12 are both eight channels), not a count; 0
+            // leaves the layout to a program config element, and a muxer may still write 2 in
+            // the sample entry (#4258)
+            if a.channels() > 0 { a.channels() } else { crate::audio::aac_channels(&a.asc).unwrap_or(ap.channels) },
             None,
         ),
         CodecConfig::Pcm(p) => (p.sample_rate as u32, p.channels, Some(p.bits as u32)),
@@ -1251,5 +1263,34 @@ mod corrupt_audio_tests {
         let isolated = source.audio(1424, 132, rate).unwrap();
         assert!(isolated.channels[0].iter().any(|v| v.abs() > 0.001), "the second packet stops where the lost one would start");
         assert_eq!(&crossing.channels[0][124..], &isolated.channels[0]);
+    }
+}
+
+#[cfg(test)]
+mod nominal_rate_tests {
+    use filmcraft_isobmff::Sample;
+    use filmcraft_time::FrameRate;
+
+    fn samples(durations: &[u32]) -> Vec<Sample> {
+        durations.iter().map(|&duration| Sample { duration, ..Sample::default() }).collect()
+    }
+
+    /// `d.abs_diff(median) * 4` overflowed a u32 for a duration near 2^30 beside a tiny one: it
+    /// panicked in a debug build and wrapped in a release build.
+    #[test]
+    fn a_hostile_stts_duration_does_not_overflow_the_rate_estimate() {
+        // the outlier is left out of the mean: the rate is the other two durations'
+        assert_eq!(super::nominal_rate(90_000, &samples(&[1, 1, u32::MAX])), Some(FrameRate::from_f64_within(90_000.0, super::STANDARD_RATE_TOLERANCE).sane()));
+        assert_eq!(
+            super::nominal_rate(90_000, &samples(&[1, u32::MAX, u32::MAX])),
+            Some(FrameRate::from_f64_within(90_000.0 / f64::from(u32::MAX), super::STANDARD_RATE_TOLERANCE).sane())
+        );
+        // the tiny duration is outside the near-median window (wrapped, it joined the mean and the
+        // rate came out half as fast again)
+        let huge = FrameRate::from_f64_within(4_000_000_000.0 / f64::from(0x4000_0001u32), super::STANDARD_RATE_TOLERANCE).sane();
+        assert_eq!(super::nominal_rate(4_000_000_000, &samples(&[1, 0x4000_0001, 0x4000_0001])), Some(huge));
+        // the near-median window is unchanged for ordinary stamps
+        let rate = super::nominal_rate(90_000, &samples(&[2970, 2970, 3060, 2970, 2970, 3060]));
+        assert_eq!(rate, Some(FrameRate::FPS_30));
     }
 }

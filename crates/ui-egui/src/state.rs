@@ -280,6 +280,33 @@ impl DisplayMode {
     }
 }
 
+/// Centering Grid pattern: the lines drawn over the picture to help place a subject.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum CenterGridPattern {
+    /// Rule of thirds plus the centre cross.
+    #[default]
+    Thirds,
+    /// Only the centre cross.
+    Cross,
+    /// Golden-ratio lines plus the centre cross.
+    GoldenRatio,
+    /// Both corner-to-corner diagonals plus the centre cross.
+    Diagonals,
+}
+
+impl CenterGridPattern {
+    pub const ALL: [CenterGridPattern; 4] = [CenterGridPattern::Thirds, CenterGridPattern::Cross, CenterGridPattern::GoldenRatio, CenterGridPattern::Diagonals];
+    pub fn label(self) -> &'static str {
+        match self {
+            CenterGridPattern::Thirds => "Rule of Thirds",
+            CenterGridPattern::Cross => "Centre Cross",
+            CenterGridPattern::GoldenRatio => "Golden Ratio",
+            CenterGridPattern::Diagonals => "Diagonals",
+        }
+    }
+}
+
 /// Monitor guide (frame pixels): `vertical` = a line at x = `position`.
 pub type Guide = filmcraft_engine::autosave::Guide;
 
@@ -300,6 +327,11 @@ pub struct MonitorView {
     /// length (start, end), set with the zoom bar under the ruler; None = all of it.
     pub time_zoom: Option<[f64; 2]>,
     pub safe_margins: bool,
+    /// Centering Grid: rule-of-thirds lines and a centre cross over the picture help place a
+    /// subject in the middle (or on a third) of the frame.
+    pub center_grid: bool,
+    /// Centering Grid pattern (rule of thirds, centre cross, golden ratio or diagonals).
+    pub center_grid_pattern: CenterGridPattern,
     /// Transparency Grid: a checkerboard behind the picture shows its transparent areas.
     pub transparency_grid: bool,
     pub show_transport: bool,
@@ -328,6 +360,8 @@ impl Default for MonitorView {
             pan: [0.0, 0.0],
             time_zoom: None,
             safe_margins: false,
+            center_grid: false,
+            center_grid_pattern: CenterGridPattern::Thirds,
             transparency_grid: false,
             show_transport: true,
             // Optional buttons (Loop, Go to Previous/Next Edit Point) are available from the editor
@@ -372,6 +406,19 @@ pub struct MonitorRuntime {
     /// The marker whose menu is open on the ruler, and where the menu hangs: the strip reports the request in one
     /// pass only, and the menu shows each pass until it closes.
     pub marker_menu: Option<(u64, craft::ui::contract::overlay::Anchor)>,
+}
+
+/// One connected display offered by Full Screen on Monitor.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct MonitorChoice {
+    /// The display's index in the connected-monitors order (`ViewportCommand::SetMonitor`).
+    pub index: usize,
+    pub name: String,
+    pub width: u32,
+    pub height: u32,
+    pub x: i32,
+    pub y: i32,
+    pub primary: bool,
 }
 
 /// An In/Out range drag in progress on a monitor's ruler.
@@ -615,6 +662,9 @@ pub struct UiState {
     /// Effect Controls: the graph editor's value range per panel.
     #[serde(skip)]
     pub graph_ranges: std::collections::HashMap<String, craft::timeline::ui::GraphRange>,
+    /// Effect Controls: the keyframe area's zoom; `None` shows the whole clip.
+    #[serde(skip)]
+    pub keyframe_zoom: Option<crate::panels::effect_controls::zoom::KeyframeZoom>,
     /// Effect Controls: the mask path's selected vertices.
     #[serde(skip)]
     pub mask_vertices: craft::draw::ui::pen::PathSelection,
@@ -803,6 +853,7 @@ impl Default for UiState {
             transcript_sel_of: None,
             key_drag: filmcraft_time::Tick::ZERO,
             graph_ranges: Default::default(),
+            keyframe_zoom: None,
             mask_vertices: Default::default(),
             lumetri: LumetriView::default(),
             caption_track: None,

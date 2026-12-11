@@ -263,6 +263,13 @@ mod tests {
     }
 
     const RED: [u8; 4] = [255, 0, 0, 255];
+    const BLUE: [u8; 4] = [0, 0, 255, 255];
+
+    /// The picture media `item`'s pool source holds at its first frame, as a view decodes it.
+    fn picture_of(app: &FilmcraftApp, item: ItemId) -> Vec<u8> {
+        let src = app.session.media.source_for(&app.session.project, item, &*app.session.services).expect("the item has a source");
+        src.video_frame(filmcraft_media::FrameRequest { time: Tick::ZERO, scale: 1.0 }).expect("the first frame").to_rgba8()
+    }
 
     /// A save that changes only a row in the middle of an uncompressed still of over 2 MiB keeps the
     /// file's size and its first and last MiB, all its recorded identity sees. The watcher reads
@@ -425,7 +432,8 @@ mod tests {
     /// Deleting media lets go of its source, and the watcher stops looking at a file no item uses.
     /// Undo brings the items back and the pool opens the file anew, as it is now, so their
     /// pictures must not take back their keys from before the delete, or they show the old file's
-    /// frames. That open itself changes nothing the items show: the keys must stay through it, or
+    /// frames. That fresh source holds what the file says now, not what it said before the delete.
+    /// That open itself changes nothing the items show: the keys must stay through it, or
     /// every item the pool opens is decoded twice when it is shown.
     #[test]
     fn deleted_media_brought_back_by_undo_reads_its_file_anew_under_keys_of_its_own_that_the_open_keeps() {
@@ -439,10 +447,12 @@ mod tests {
         assert!(app.session.undo().is_some(), "the delete is taken back");
         let back = revisions(&app, items);
         show(&app, items);
-        let (old, moved) = (items_where(items, shown, back, false), items_where(items, back, revisions(&app, items), true));
+        let (old, moved, picture) =
+            (items_where(items, shown, back, false), items_where(items, back, revisions(&app, items), true), picture_of(&app, items[0]));
         assert!(
-            old.is_empty() && moved.is_empty(),
-            "of [media, subclip, nested] = {items:?}: the old file's pictures after the undo {old:?}; moved at the open {moved:?}"
+            old.is_empty() && moved.is_empty() && picture == plain(RED).into_raw(),
+            "of [media, subclip, nested] = {items:?}: the old file's pictures after the undo {old:?}; moved at the open {moved:?}; the read-anew \
+             source does not decode the red file: {picture:?}"
         );
     }
 
@@ -464,6 +474,92 @@ mod tests {
         assert!(app.session.undo().is_some(), "Make Offline is taken back");
         let old = items_where(items, online, revisions(&app, items), false);
         assert!(old.is_empty(), "of [media, subclip, nested] = {items:?}: the old file's pictures back online {old:?}");
+    }
+
+    /// Making media offline moves its pictures and those of every subclip over it off their keys
+    /// at once, before any view asks for the slate and whether any ever will, so no undo can hand
+    /// back the online frames. Caching the first slate is then an open like any other, keeping the
+    /// generation: advancing it afterwards too would leave the drawing the views asked for under
+    /// the key it no longer has, and ask every monitor for one render more than it needs.
+    #[test]
+    fn made_offline_media_moves_its_pictures_at_once_and_its_first_slate_keeps_the_key_it_asked_under() {
+        let (mut app, items, _dir) = subclip_chain();
+        show(&app, items);
+        let online = revisions(&app, items);
+        app.session.execute("media.makeOffline", json!({"items": [items[0].0]})).unwrap();
+        let offline = revisions(&app, items);
+        let at_home = items_where(items, online, offline, false);
+        assert!(at_home.is_empty(), "of [media, subclip, nested] = {items:?}: the online pictures stand for the slate {at_home:?}");
+        show(&app, items);
+        let moved = items_where(items, offline, revisions(&app, items), true);
+        assert!(moved.is_empty(), "of [media, subclip, nested] = {items:?}: the first slate moved the keys it was asked under {moved:?}");
+    }
+
+    /// Undoing Make Offline when no view drew the slate meanwhile: the pool may still hold the
+    /// source it opened before the media went offline, and the watcher need not have looked at
+    /// the file, which a second app may have replaced unseen. The pictures after the undo may
+    /// therefore not be keyed as they were before the offline state, and the source the undo
+    /// opens must be the file as it is now: a new key that decodes the old file's frames still
+    /// shows them.
+    #[test]
+    fn undoing_a_make_offline_nobody_saw_reopens_the_changed_file_not_the_source_held_from_before() {
+        let (mut app, items, _dir) = subclip_chain();
+        let still = file_of(&app, items[0]);
+        show(&app, items);
+        let online = revisions(&app, items);
+        app.session.execute("media.makeOffline", json!({"items": [items[0].0]})).unwrap();
+        save_over(&still, &plain(RED));
+        assert!(app.session.undo().is_some(), "the offline state is taken back");
+        let back = revisions(&app, items);
+        let (same, picture) = (items_where(items, online, back, false), picture_of(&app, items[0]));
+        assert!(
+            same.is_empty() && picture == plain(RED).into_raw(),
+            "of [media, subclip, nested] = {items:?}: the pictures from before the offline state stand after the undo {same:?}; what the opened \
+             source decodes is not the red file: {picture:?}"
+        );
+    }
+
+    /// History applies and takes back the offline state, and every offline stretch in between may
+    /// see the file swapped unseen: each move of the flag, the command's and the history's, must
+    /// let go of the source the pool holds, so every showing back online opens the file as it is
+    /// now, under keys no frame decoded earlier may match.
+    #[test]
+    fn every_trip_of_history_over_make_offline_reads_the_file_as_it_is_now() {
+        let (mut app, items, _dir) = subclip_chain();
+        let still = file_of(&app, items[0]);
+        show(&app, items);
+        app.session.execute("media.makeOffline", json!({"items": [items[0].0]})).unwrap();
+        save_over(&still, &plain(RED));
+        assert!(app.session.undo().is_some(), "the offline state is taken back");
+        show(&app, items);
+        let red = revisions(&app, items);
+        assert_eq!(picture_of(&app, items[0]), plain(RED).into_raw(), "the first undo opens the red file");
+        assert!(app.session.redo().is_some(), "the offline state is applied again");
+        save_over(&still, &plain(BLUE));
+        assert!(app.session.undo().is_some(), "the offline state is taken back again");
+        show(&app, items);
+        let (kept, picture) = (items_where(items, red, revisions(&app, items), false), picture_of(&app, items[0]));
+        assert!(
+            kept.is_empty() && picture == plain(BLUE).into_raw(),
+            "of [media, subclip, nested] = {items:?}: the red file's pictures stand after the second undo {kept:?}; the second undo decodes \
+             {picture:?} instead of the blue file"
+        );
+    }
+
+    /// A history change lets go only of the media whose offline flag it moves. Undoing Convert to
+    /// Master over media made offline turns the converted item, offline media of its own, back
+    /// into a subclip of that media, whose flag the undo leaves as it was: the media's slate must
+    /// keep its key, or it and the slate of every subclip over it are drawn again for nothing.
+    #[test]
+    fn undoing_a_conversion_to_master_over_offline_media_keeps_the_slate_of_the_media_it_came_from() {
+        let (mut app, items, _dir) = subclip_chain();
+        app.session.execute("media.makeOffline", json!({"items": [items[0].0]})).unwrap();
+        app.session.execute("clip.editSubclip", json!({"item": items[1].0, "convertToMaster": true})).unwrap();
+        let converted = app.session.project.item(items[1]).and_then(|i| i.as_media()).is_some_and(|m| m.offline);
+        assert!(converted, "the premise: the subclip is offline media of its own");
+        let before = app.item_revision(items[0]);
+        assert!(app.session.undo().is_some(), "the conversion is taken back");
+        assert_eq!(app.item_revision(items[0]), before, "the slate of the media whose flag stayed offline is keyed anew");
     }
 
     /// Opening a project starts the pool again: every item then reads one generation, which tells
