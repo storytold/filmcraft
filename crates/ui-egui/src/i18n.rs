@@ -48,14 +48,15 @@ pub const LANGUAGES: [(&str, &str); 18] = [
     ("ko", "한국어"),
 ];
 
-/// The available catalogs, as the app's column of craft-i18n's embedded catalogs. Explicit
-/// Hindi selection is supported before it has a catalog, so system locale matching skips it.
-pub static EMBEDDED: [(&str, &str, &str); 16] = [
+/// The catalogs, one per offered language other than English, as the app's column of craft-i18n's
+/// embedded catalogs (no shared catalog yet).
+pub static EMBEDDED: [(&str, &str, &str); 17] = [
     ("bs", "", include_str!("i18n/bs.tsv")),
     ("cs", "", include_str!("i18n/cs.tsv")),
     ("de", "", include_str!("i18n/de.tsv")),
     ("es", "", include_str!("i18n/es.tsv")),
     ("fr", "", include_str!("i18n/fr.tsv")),
+    ("hi", "", include_str!("i18n/hi.tsv")),
     ("id", "", include_str!("i18n/id.tsv")),
     ("it", "", include_str!("i18n/it.tsv")),
     ("ja", "", include_str!("i18n/ja.tsv")),
@@ -275,11 +276,10 @@ pub fn pref_lang(value: &str, hooks: &crate::HostHooks) -> Lang {
 /// Shows the interface in the language the saved preference `code` names ([`pref_lang`]): it
 /// installs the interface fonts for that language and, when they cannot draw it, keeps English and
 /// says so in the status line. The one place the language changes: at launch and at each change
-/// (Edit ▸ Language, Settings, the control channel). An explicit Hindi choice keeps its selected
-/// code with a Devanagari face, while the drawing language stays English until a catalog exists.
+/// (Edit ▸ Language, Settings, the control channel). `app.ui.language` gets the code shown.
 pub fn apply_language(app: &mut crate::FilmcraftApp, ctx: &egui::Context, code: &str) {
     let wanted = pref_lang(code, &app.hooks);
-    let wanted_code = if code == "hi" { "hi" } else { self::code(wanted) };
+    let wanted_code = self::code(wanted);
     app.font_source.fonts(&I18nScripts, wanted_code).install(ctx);
     let save_error = app.hindi_pref_save_error.take().filter(|_| wanted_code == "hi");
     let covered = crate::appearance::covers_language(ctx, wanted_code);
@@ -291,20 +291,10 @@ pub fn apply_language(app: &mut crate::FilmcraftApp, ctx: &egui::Context, code: 
         };
     }
     let (selected, shown) = if covered { (wanted_code, wanted) } else { ("en", Lang::EN) };
-    // Opening a project reapplies preferences. Only report a newly selected Hindi fallback.
-    let newly_selected = app.ui.language != selected;
     app.ui.language = selected.to_owned();
     set_lang(ctx, shown);
-    if newly_selected && let Some(notice) = hindi_fallback_notice(app) {
-        app.ui.status = save_error.unwrap_or_else(|| notice.into());
-    }
     crate::dock::retitle(&mut app.workspaces);
     crate::graphics_notice::retranslate(app, ctx);
-}
-
-/// The English fallback for a successful Hindi selection without a catalog.
-pub(crate) fn hindi_fallback_notice(app: &crate::FilmcraftApp) -> Option<&'static str> {
-    (app.ui.language == "hi" && lang() == Lang::EN).then(|| tl!("the interface stays in English until a Hindi catalog exists"))
 }
 
 /// The status line when the installed fonts cannot draw the language of `code`.

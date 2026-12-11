@@ -11,7 +11,7 @@ pub struct GeneralPrefs {
     /// `zh-cn`, `de`, `ru`, `fr`, `id`, `it`, `ko`, `cs`, `pl`, `sv`, `tr`, or `system` (the default: the operating system's preferred language when the
     /// interface has it, otherwise English).
     pub interface_language: String,
-    /// "At Startup": `showHome` (FilmCraft: the demo project), `openMostRecent`, `emptyProject`.
+    /// "At Startup": `showHome` (the Home page with no project open), `openMostRecent`, `emptyProject`.
     pub at_startup: String,
     /// "When Opening a Project": `showOpenDialog` | `showHome`.
     pub when_opening_project: String,
@@ -32,6 +32,12 @@ pub struct GeneralPrefs {
     pub show_mask_tracker_preview: bool,
     /// Most recently opened / saved projects (newest first; not shown in the dialog).
     pub recent_projects: Vec<String>,
+    /// Home's Demo project card is hidden (`home.hideDemoProject`). Kept for good: nothing in the app's UI shows the
+    /// card again, and it survives a General reset. It is an ordinary preference key, so `prefs.set` can write it
+    /// back to `false`, and a reset of all settings (`prefs.reset` with no category) restores the default.
+    pub hide_demo_project: bool,
+    /// The folder the New Project dialog last created a project in; empty before the first (not shown in the dialog).
+    pub new_project_folder: String,
 }
 
 impl Default for GeneralPrefs {
@@ -54,6 +60,8 @@ impl Default for GeneralPrefs {
             show_project_bin_in_tab: true,
             show_mask_tracker_preview: true,
             recent_projects: Vec::new(),
+            hide_demo_project: false,
+            new_project_folder: String::new(),
         }
     }
 }
@@ -303,7 +311,7 @@ impl Default for MediaAnalysisPrefs {
             speaker_labeling: "on".into(),
             language_auto_detect: false,
             default_language: "en".into(),
-            whisper_model: filmcraft_speech::models::DEFAULT_MODEL.into(),
+            whisper_model: craft_asr::transcribe::models::DEFAULT_MODEL.into(),
         }
     }
 }

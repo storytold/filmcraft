@@ -36,6 +36,15 @@ fn mb(b: u64) -> String {
     if b >= 1 << 30 { format!("{:.2} GB", b as f64 / (1u64 << 30) as f64) } else { format!("{:.1} MB", b as f64 / (1u64 << 20) as f64) }
 }
 
+/// The selected items that are file media, the ones a proxy can be attached to.
+fn file_clips(app: &FilmcraftApp) -> Vec<u64> {
+    let project = &app.session.project;
+    let file = |id: &filmcraft_project::ItemId| {
+        project.item(*id).and_then(|i| i.as_media()).is_some_and(|m| matches!(m.media, filmcraft_project::MediaRef::File { .. }))
+    };
+    app.session.state.project_selection.iter().filter(|id| file(id)).map(|id| id.0).collect()
+}
+
 /// Menu / shortcut entry points without params open a dialog. Returns None for other ids.
 pub fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, params: &Value) -> Option<Result<Value, String>> {
     let empty = params.as_object().is_none_or(|m| m.is_empty());
@@ -46,13 +55,11 @@ pub fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, params: &Val
     match id {
         "media.linkMedia" => {
             let r = app.session.execute("media.linkMedia", json!({})).map_err(|e| e.to_string());
-            if let Ok(v) = &r
-                && v["missing"].as_array().is_some_and(|a| a.is_empty())
+            if !open_link_media(app, ctx, Vec::new())
+                && let Ok(v) = &r
             {
-                app.ui.status = tl!("All media is online.").into();
-                return Some(r);
+                app.ui.status = nothing_to_link(v);
             }
-            open_link_media(app, ctx, Vec::new());
             Some(r)
         }
         "media.makeOffline" => Some(enabled(app, id).and_then(|_| {
@@ -118,10 +125,37 @@ pub fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, params: &Val
             });
             super::command_forms::open(app, ctx, form, Box::new(ProxiesForm { items }))
         })),
+        // Several clips: one pick of several files, each attached to the clip it is named for (#2280). Only file
+        // clips take a proxy, so a selection that also holds sequences or bins asks for the clips' files.
+        "media.attachProxies" if file_clips(app).len() > 1 => {
+            let items = file_clips(app);
+            // the clip ids name clips of this document only: another project opened meanwhile drops the pick
+            let epoch = app.session.document_epoch;
+            let request = PickRequest::open_many("proxies").title(tl!("Attach Proxies")).filter(tl!("Media"), filmcraft_media::VIDEO_EXTENSIONS);
+            // By reference, so a browser hands over handles instead of reading every video into memory.
+            let browser = || tl!("In the browser, attach a proxy to one clip at a time").to_string();
+            Some(app.pick_by_reference(
+                request,
+                move |app, picked| match picked {
+                    Picked::Paths(_) if app.session.document_epoch != epoch => app.ui.status = tl!("Nothing attached: another project opened meanwhile").into(),
+                    Picked::Paths(paths) => {
+                        let paths: Vec<String> = paths.iter().map(|p| p.to_string_lossy().into_owned()).collect();
+                        if let Err(e) = app.session.execute("media.attachProxies", json!({"items": items, "paths": paths, "byName": true})) {
+                            app.ui.status = e.to_string();
+                        }
+                    }
+                    // a failure's own message is already in the status bar (`finish_pick`)
+                    Picked::Cancelled | Picked::Failed(_) | Picked::Unavailable(_) => {}
+                    _ => app.ui.status = browser(),
+                },
+                move |app, _| app.ui.status = browser(),
+            ))
+        }
         "media.attachProxies" | "media.reconnectFullRes" => {
             let item = app.session.state.project_selection.first().copied();
             let Some(item) = item else { return Some(Err("select a clip in the Project panel".into())) };
             let command = id.to_string();
+            let epoch = app.session.document_epoch;
             let request = PickRequest::open("relink").filter(tl!("Media"), filmcraft_media::VIDEO_EXTENSIONS).by_reference();
             // The hint is set before `pick`: an answer that comes before it returns clears it, and a refusal (a pick is
             // already open) puts back the hint of the pick that is open.
@@ -131,6 +165,10 @@ pub fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, params: &Val
                 {
                     let command = command.clone();
                     move |app, picked| match picked {
+                        Picked::Paths(_) if app.session.document_epoch != epoch => {
+                            app.pending_relink = None;
+                            app.ui.status = tl!("Nothing attached: another project opened meanwhile").into();
+                        }
                         Picked::Paths(paths) => {
                             app.pending_relink = None;
                             if let Some(path) = paths.first()
@@ -562,13 +600,40 @@ fn missing_rows(app: &FilmcraftApp, skipped: &[u64]) -> Vec<RelinkRow<u64>> {
         .collect()
 }
 
-/// Opens Link Media on the window's host; one at a time. `skipped` are the missing items that are offline already and
-/// not listed.
-pub(crate) fn open_link_media(app: &mut FilmcraftApp, ctx: &egui::Context, skipped: Vec<u64>) {
+/// Opens Link Media on the window's host when it has rows to list; one at a time. `skipped` are the missing items that
+/// are offline already and not listed. Returns whether it had rows: with none there is nothing to link, and a dialog
+/// opened empty would only close itself on the next pass.
+pub(crate) fn open_link_media(app: &mut FilmcraftApp, ctx: &egui::Context, skipped: Vec<u64>) -> bool {
     let rows = missing_rows(app, &skipped);
+    if rows.is_empty() {
+        return false;
+    }
     let dialog = LinkMedia::new(rows, skipped, app);
     // An open dialog stays as it is.
     let _ = super::dialogs::host(ctx).with(|h| h.open_unless_open_in(ctx, dialog).ok());
+    true
+}
+
+/// The status when File ▸ Link Media… has nothing to link, from `media.linkMedia`'s result. The dialog lists every
+/// entry of that result but those whose only problem is the clip's proxy, so with no row to list, every entry is a
+/// proxy: missing (`proxyMissing`) or out of date (`proxyStale`, made from another file than the clip uses now). A proxy
+/// is not linked in this dialog, so the message names the commands that fix it: a missing one is attached or made
+/// again, an out-of-date one made again from the file the clip uses now.
+fn nothing_to_link(result: &Value) -> String {
+    let count = |status: &str| result["missing"].as_array().map_or(0, |all| all.iter().filter(|m| m["status"] == status).count());
+    match (count("proxyMissing"), count("proxyStale")) {
+        (0, 0) => tl!("All media is online.").into(),
+        (n, 0) => tlf!(
+            "All media is online. {n} proxy file(s) are missing: attach them with Clip > Proxy > Attach Proxies… or make them again with Clip > Proxy > Create Proxies…",
+            n
+        ),
+        (0, n) => tlf!("All media is online. {n} proxy file(s) are out of date: make them again with Clip > Proxy > Create Proxies…", n),
+        (missing, stale) => tlf!(
+            "All media is online. {missing} proxy file(s) are missing and {stale} out of date: attach the missing ones with Clip > Proxy > Attach Proxies…, or make any of them again with Clip > Proxy > Create Proxies…",
+            missing,
+            stale
+        ),
+    }
 }
 
 /// Every frame: open Link Media when a project asks for it, keep its rows current, close it when none is left, and
@@ -585,10 +650,8 @@ pub(crate) fn poll_link_media(app: &mut FilmcraftApp, ctx: &egui::Context) {
             let s = &app.session;
             let skipped: Vec<u64> =
                 s.offline.missing.iter().filter(|i| s.project.item(**i).and_then(|it| it.as_media()).is_some_and(|m| m.offline)).map(|i| i.0).collect();
-            if missing_rows(app, &skipped).is_empty() {
+            if !open_link_media(app, ctx, skipped) {
                 app.session.offline.prompt = false;
-            } else {
-                open_link_media(app, ctx, skipped);
             }
         }
         return;

@@ -53,6 +53,8 @@
 
 pub mod atomic;
 pub mod autosave;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod project_folder;
 
 use filmcraft_project::{Project, ProjectView};
 #[cfg(test)]
@@ -118,6 +120,24 @@ pub fn decode(bytes: &[u8]) -> Result<Loaded, FormatError> {
     validate_loaded(loaded(env, found))
 }
 
+/// Refuse an item that can't be opened.
+fn check_item(item: &filmcraft_project::ProjectItem) -> Result<(), FormatError> {
+    let name = &item.name;
+    match &item.kind {
+        filmcraft_project::ItemKind::Media(media) => match &media.info.video {
+            Some(video) if (video.width, video.height) != (0, 0) => {
+                filmcraft_project::validate_frame_size(video.width, video.height).map_err(|e| FormatError::Corrupt(format!("media `{name}`: {e}")))
+            }
+            _ => Ok(()),
+        },
+        filmcraft_project::ItemKind::Sequence(sequence) => sequence.check_bounds().map_err(|e| FormatError::Corrupt(format!("sequence `{name}`: {e}"))),
+        filmcraft_project::ItemKind::Script(doc) => doc.validate().map_err(|e| FormatError::Corrupt(format!("script `{name}`: {e}"))),
+        filmcraft_project::ItemKind::Subclip { .. } | filmcraft_project::ItemKind::Graphic { .. } | filmcraft_project::ItemKind::AdjustmentLayer { .. } => {
+            Ok(())
+        }
+    }
+}
+
 /// Refuse only values that would overflow or exhaust memory later (`Sequence::check_bounds`);
 /// structural rules such as overlaps are left to the editor, so projects that open today still open.
 fn validate_loaded(mut loaded: Loaded) -> Result<Loaded, FormatError> {
@@ -143,11 +163,6 @@ fn validate_loaded(mut loaded: Loaded) -> Result<Loaded, FormatError> {
         let name = item.name.clone();
         match &mut item.kind {
             filmcraft_project::ItemKind::Media(m) => {
-                if let Some(video) = &m.info.video
-                    && (video.width, video.height) != (0, 0)
-                {
-                    filmcraft_project::validate_frame_size(video.width, video.height).map_err(|e| FormatError::Corrupt(format!("media `{name}`: {e}")))?;
-                }
                 if m.info.audio_streams.len() > max {
                     log::warn!("media `{name}`: {} audio streams, keeping the first {max}", m.info.audio_streams.len());
                     m.info.audio_streams.truncate(max);
@@ -165,16 +180,7 @@ fn validate_loaded(mut loaded: Loaded) -> Result<Loaded, FormatError> {
             _ => {}
         }
     }
-    for item in loaded.project.sequences() {
-        if let filmcraft_project::ItemKind::Sequence(sequence) = &item.kind {
-            sequence.check_bounds().map_err(|e| FormatError::Corrupt(format!("sequence `{}`: {e}", item.name)))?;
-        }
-    }
-    for item in loaded.project.items.values() {
-        if let filmcraft_project::ItemKind::Script(doc) = &item.kind {
-            doc.validate().map_err(|e| FormatError::Corrupt(format!("script `{}`: {e}", item.name)))?;
-        }
-    }
+    loaded.project.items.values().try_for_each(check_item)?;
     // A missing linked clip must not make an otherwise sound project impossible to open.
     let valid_take_sources: std::collections::HashSet<_> = loaded
         .project
@@ -201,19 +207,25 @@ fn validate_loaded(mut loaded: Loaded) -> Result<Loaded, FormatError> {
             }
         }
     }
-    // Every new id is `next_id`, read from the file as is. One that lags behind the ids in it (an
-    // older build, a hand edit) would hand out an id in use, and the new item replace the old (#2809).
-    let project = &mut loaded.project;
-    let max = project.max_id();
-    let past = max.checked_add(1).ok_or_else(|| FormatError::Corrupt(format!("project ID space exhausted (id {max} in use)")))?;
-    if project.next_id < past {
-        log::warn!("next id {} is not past the largest id in the project, raised to {past}", project.next_id);
-        project.next_id = past;
-    }
-    if project.next_id > Project::MAX_NEXT_ID {
-        return Err(FormatError::Corrupt(format!("project ID space exhausted (next id {})", project.next_id)));
+    let next_id = next_id(&loaded.project)?;
+    if next_id > loaded.project.next_id {
+        log::warn!("next id {} is not past the largest id in the project, raised to {next_id}", loaded.project.next_id);
+        loaded.project.next_id = next_id;
     }
     Ok(loaded)
+}
+
+/// The id `project` should hand out next. Every new id is `next_id`, read from the file as is. One
+/// that lags behind the ids in it (an older build, a hand edit) would hand out an id in use, and
+/// the new item replace the old (#2809).
+fn next_id(project: &Project) -> Result<u64, FormatError> {
+    let max = project.max_id();
+    let past = max.checked_add(1).ok_or_else(|| FormatError::Corrupt(format!("project ID space exhausted (id {max} in use)")))?;
+    let next_id = project.next_id.max(past);
+    if next_id > Project::MAX_NEXT_ID {
+        return Err(FormatError::Corrupt(format!("project ID space exhausted (next id {next_id})")));
+    }
+    Ok(next_id)
 }
 
 #[cfg(test)]
@@ -312,6 +324,59 @@ mod tests {
         assert_ne!(uids[0], uids[1], "identical geometry and different text still get distinct identities");
         let again = decode(&encode(&loaded.project, false)).expect("the upgraded project round-trips");
         assert_eq!(again.project, loaded.project, "assigned uids are stable across saves");
+    }
+
+    /// A Warp Stabilizer analysis saved with its effect opens again unchanged, at the shared schema
+    /// version (the optional field needs no schema step of its own), and a file without it still opens.
+    #[test]
+    fn warp_stabilizer_analysis_round_trips_without_a_schema_step() {
+        use filmcraft_project::TrackMethod;
+        use filmcraft_project::effect::{StabilizerAnalysis, pack_steps};
+        use filmcraft_project::{ItemKind, SequenceSettings, TrackKind};
+        use filmcraft_time::{FrameRate, Tick, TimeRange};
+        let mut p = Project::new("Stabilized");
+        let rate = FrameRate::FPS_25;
+        let seq = p.new_sequence("Sequence 01", SequenceSettings::default(), 1, 1, None);
+        let graphic = p.add_item("Graphic", filmcraft_project::Label::Rose, ItemKind::Graphic { width: 1920, height: 1080, rate }, None);
+        let mut item = p.make_track_item(graphic, TrackKind::Video, Tick::ZERO, TimeRange::new(Tick::ZERO, rate.tick_of(100)), rate).unwrap();
+        let mut fx = filmcraft_project::find_effect("warp_stabilizer").expect("Warp Stabilizer is a built-in effect").instance();
+        let steps = pack_steps(&[[1.0, -2.0, 0.01, 0.0], [0.5, 0.25, -0.02, 0.001]]);
+        let analysis = StabilizerAnalysis {
+            clip: 42,
+            fps: 25.0,
+            width: 480,
+            height: 270,
+            method: TrackMethod::Position,
+            detailed: false,
+            identity: filmcraft_project::effect::steps_identity(&steps),
+            steps,
+        };
+        fx.analysis = Some(analysis.clone());
+        item.effects.push(fx);
+        p.sequence_mut(seq).unwrap().video_tracks[0].items = vec![item];
+        let bytes = encode(&p, false);
+        let loaded = decode(&bytes).expect("a project with an analysis opens");
+        assert_eq!(loaded.schema_version, SCHEMA_VERSION);
+        assert!(!loaded.migrated());
+        let fx = loaded.project.sequence(seq).unwrap().video_tracks[0].items[0].effects.iter().find(|e| e.effect == "warp_stabilizer").unwrap();
+        assert_eq!(fx.analysis.as_ref(), Some(&analysis));
+        // a file written without the field (an older build) opens with no analysis
+        let mut doc: Value = serde_json::from_slice(&bytes).unwrap();
+        assert!(serde_json::to_string(&doc).unwrap().contains("\"analysis\""), "the analysis is written with the effect");
+        fn strip(v: &mut Value) {
+            match v {
+                Value::Object(o) => {
+                    o.remove("analysis");
+                    o.values_mut().for_each(strip);
+                }
+                Value::Array(a) => a.iter_mut().for_each(strip),
+                _ => {}
+            }
+        }
+        strip(&mut doc);
+        let older = decode(&serde_json::to_vec(&doc).unwrap()).expect("a file without analyses opens");
+        let fx = older.project.sequence(seq).unwrap().video_tracks[0].items[0].effects.iter().find(|e| e.effect == "warp_stabilizer").unwrap();
+        assert!(fx.analysis.is_none());
     }
 
     #[test]
