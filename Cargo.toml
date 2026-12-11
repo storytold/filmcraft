@@ -92,6 +92,8 @@ craft-prproj = { version = "0.1.0", git = "https://github.com/storytold/craft-li
 # Speech-to-text (Whisper transcription, the model catalogue and its consent-gated downloads).
 craft-asr = { version = "0.1.0", git = "https://github.com/storytold/craft-libs", rev = "41b5dd4e49cc2262d55185ad7074ea3807eda75f" }
 craft-captions = { version = "0.1.0", git = "https://github.com/storytold/craft-libs", rev = "41b5dd4e49cc2262d55185ad7074ea3807eda75f" }
+# The HLG → SDR conversion (the BT.2100 OOTF at an SDR display's system gamma) and its reference values.
+craft-color-transform = { version = "0.1.0", git = "https://github.com/storytold/craft-libs", rev = "41b5dd4e49cc2262d55185ad7074ea3807eda75f" }
 
 # ui
 # Shared frontend components; keep this dependency above the engine boundary.

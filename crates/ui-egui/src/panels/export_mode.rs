@@ -189,8 +189,16 @@ fn sync_sequence(app: &mut FilmcraftApp) {
     }
 }
 
+/// Export and Quick Export wait for the queue: two encodes at once would compete for the machine.
 pub(super) fn is_export_busy(app: &FilmcraftApp) -> bool {
     crate::jobs::running_export(app).is_some() || app.session.export_queue.is_active()
+}
+
+/// The settings, the range and Send to Queue lock only while an Export runs (#2670). A queued
+/// item keeps its own copy of the settings and the project, so more can be queued while the queue
+/// encodes (#4040).
+pub(super) fn are_settings_locked(app: &FilmcraftApp) -> bool {
+    crate::jobs::running_export(app).is_some()
 }
 
 pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
@@ -205,7 +213,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
         sync_sequence(app);
     }
     let before = settings_json(&app.ui.export.settings);
-    let busy = is_export_busy(app);
+    let locked = are_settings_locked(app);
     // Production's shares at a desktop window: a narrow Destinations sidebar, the preview column two fifths of the page.
     // In a narrow window the sidebar stays a dock column wide, as production's fixed sidebar did, so its queue
     // buttons keep their labels.
@@ -223,7 +231,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
         Stack::new().label(tl!("Destinations")).surface(SurfaceKind::Panel).pad(Pad::Regular).fill().show(ui, |ui, _| queue_column(app, ui));
         // The settings and the preview stand off their panes' edges as production's did (14 px): the control pad
         // inside the panel's own.
-        Panel::new(tl!("Media File")).enabled(!busy).show(ui, |ui, _| {
+        Panel::new(tl!("Media File")).enabled(!locked).show(ui, |ui, _| {
             if sequence.is_some() {
                 Stack::new().pad(Pad::Control).fill_width().show(ui, |ui, _| settings_column(app, ui));
             } else {

@@ -237,7 +237,7 @@ pub const PREMIERE: &[Entry] = &[
     ("playhead.selectedClipEnd", "Shift+End", ""),
     ("window.maximizeFrame", "Shift+`", ""),
     ("window.maximizeFrameUnderCursor", "`", ""),
-    ("window.toggleFullScreen", "Ctrl+`", ""),
+    ("view.fullScreenProgram", "Ctrl+`", ""),
     ("window.openSearch", "Cmd+Shift+F", ""),
     ("panel.selectFindBox", "Shift+F", ""),
     ("playback.inToOutPreroll", "Shift+Space", ""),

@@ -139,7 +139,7 @@ pub(crate) fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, param
         }
         "mediaBrowser.menu.refresh" => {
             refresh(ctx);
-            app.session.browser.probes.clear();
+            app.session.browser.clear_probes();
             return Some(Ok(Value::Null));
         }
         "mediaBrowser.menu.addFavorite" => ("mediaBrowser.favorite", json!({"remove": false})),
