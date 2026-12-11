@@ -4,7 +4,10 @@
 //! order), also after `reset` + reseek; a forced mid-stream failure and a later VP8 keyframe of
 //! another size must continue in software with the software decoder's exact output; what the
 //! hardware path does not take is declined; damaged samples give errors or fall back, never
-//! crash or hang. Skips without ffmpeg (fixture generator) or without an NVIDIA GPU. Its own
+//! crash or hang. Skips without ffmpeg (fixture generator) or without an NVIDIA GPU; with
+//! `FILMCRAFT_REQUIRE_NVDEC=1` (and `FILMCRAFT_REQUIRE_ORACLES=1`, so a missing ffmpeg fails
+//! too) a missing NVDEC decoder fails instead of skipping, so a named hardware run cannot pass
+//! without exercising the hardware path. Its own
 //! test binary: one test turns the process-wide Hardware decoding switch off and on.
 #![cfg(all(target_os = "linux", target_pointer_width = "64"))]
 
@@ -20,11 +23,20 @@ use filmcraft_isobmff::{CodecConfig, FourCc, SampleEntry};
 use filmcraft_platform::HybridDecoder;
 use filmcraft_platform::nvdec::NvDecoder;
 
+/// A named hardware run (`FILMCRAFT_REQUIRE_NVDEC=1`) must not skip: a missing NVDEC decoder
+/// fails the test instead of letting it pass without exercising the hardware path.
+fn require_hardware() -> bool {
+    std::env::var_os("FILMCRAFT_REQUIRE_NVDEC").is_some_and(|v| v == "1")
+}
+
 fn hardware(s: &Stream) -> Option<Box<dyn VideoDecoder>> {
     match filmcraft_platform::nvdec_factory(&s.entry) {
         Some(Ok(d)) => Some(d),
         Some(Err(e)) => panic!("factory error: {e}"),
         None => {
+            if require_hardware() {
+                panic!("FILMCRAFT_REQUIRE_NVDEC is set but no NVDEC hardware decoder for {}", s.entry.codec.name());
+            }
             eprintln!("SKIPPED: no NVDEC hardware decoder for {}", s.entry.codec.name());
             None
         }
@@ -130,8 +142,13 @@ fn streams(ff: &std::path::Path) -> Vec<(String, Stream)> {
 #[test]
 fn bit_exact_with_the_software_decoder() {
     let ff = filmcraft_testkit::require_ffmpeg!();
+    let mut vp8_selected = false;
     for (name, s) in streams(&ff) {
         let Some(mut hw) = hardware(&s) else { continue };
+        if name == "nv_vp8.ivf" {
+            vp8_selected = true;
+            eprintln!("NVDEC selected for VP8 ({}): {}", hw.name(), s.entry.codec.name());
+        }
         let mut sw = software(&s);
         let a = decode_all(hw.as_mut(), &s.samples);
         assert!(a.len() >= 40, "{name}: {} pictures", a.len());
@@ -163,16 +180,27 @@ fn bit_exact_with_the_software_decoder() {
         assert_same(&format!("{name} after resets"), &decode_all(hw.as_mut(), &s.samples), &decode_all(sw.as_mut(), &s.samples));
         assert!(hw.name().starts_with("NVDEC"), "{name}: stayed in hardware ({})", hw.name());
     }
+    assert!(!require_hardware() || vp8_selected, "FILMCRAFT_REQUIRE_NVDEC is set but the VP8 stream never selected NVDEC");
 }
 
 #[test]
 fn mid_stream_failure_continues_in_software() {
     let ff = filmcraft_testkit::require_ffmpeg!();
+    let mut vp8_ran = false;
     for (name, s) in streams(&ff) {
         let info = stream_info(&s.entry).unwrap();
-        if NvDecoder::new(info.clone()).is_err() {
-            eprintln!("SKIPPED: no NVDEC hardware decoder for {name}");
-            continue;
+        match NvDecoder::new(info.clone()) {
+            Ok(_) => {}
+            Err(e) => {
+                if require_hardware() {
+                    panic!("FILMCRAFT_REQUIRE_NVDEC is set but no NVDEC hardware decoder for {name}: {e}");
+                }
+                eprintln!("SKIPPED: no NVDEC hardware decoder for {name}");
+                continue;
+            }
+        }
+        if name == "nv_vp8.ivf" {
+            vp8_ran = true;
         }
         let reference = decode_all(software(&s).as_mut(), &s.samples);
         let k = (1..s.samples.len()).find(|&i| s.sync[i]).unwrap();
@@ -185,6 +213,7 @@ fn mid_stream_failure_continues_in_software() {
             assert_same(&format!("{name} failing at sample {fail_at}"), &out, &reference);
         }
     }
+    assert!(!require_hardware() || vp8_ran, "FILMCRAFT_REQUIRE_NVDEC is set but the VP8 stream never ran on NVDEC");
 }
 
 /// A later VP8 keyframe of another size than the sample entry's (the start of a smaller VP8
@@ -203,9 +232,15 @@ fn vp8_later_keyframe_size_change_continues_in_software() {
         _ => panic!("the nv_vp8 fixtures are not VP8 frame streams"),
     };
     assert_ne!(big_size, small_size, "the second VP8 segment is another size");
-    if NvDecoder::new(info.clone()).is_err() {
-        eprintln!("SKIPPED: no NVDEC hardware decoder for nv_vp8.ivf");
-        return;
+    match NvDecoder::new(info.clone()) {
+        Ok(_) => {}
+        Err(e) => {
+            if require_hardware() {
+                panic!("FILMCRAFT_REQUIRE_NVDEC is set but no NVDEC hardware decoder for nv_vp8.ivf: {e}");
+            }
+            eprintln!("SKIPPED: no NVDEC hardware decoder for nv_vp8.ivf");
+            return;
+        }
     }
     assert!(!big.samples.is_empty() && !small.samples.is_empty(), "the VP8 fixtures have samples");
     let StreamInfo::Frame(small_frame) = &small_info else { panic!("nv_vp8_small.ivf is not a VP8 frame stream") };
