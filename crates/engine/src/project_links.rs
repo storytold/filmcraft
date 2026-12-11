@@ -79,6 +79,59 @@ fn hash_file(services: &dyn Services, path: &str, hash: &mut Sha256) -> std::res
     Ok(())
 }
 
+/// What a dependency's contents last hashed to, valid while its size and modification time are unchanged.
+type DigestEntry = (u64, std::time::SystemTime, [u8; 32]);
+
+/// Digests of linked footage by path. A link checks its revision every few seconds and again at
+/// export, so rereading every byte of an unchanged 400 MiB clip each time kept an idle app busy.
+static DIGESTS: std::sync::Mutex<std::collections::BTreeMap<String, DigestEntry>> = std::sync::Mutex::new(std::collections::BTreeMap::new());
+const MAX_DIGESTS: usize = 1024;
+
+/// The modification time that vouches for a cached digest. `None` where it is unknown (the web
+/// build), and then nothing is cached.
+fn modified(path: &str) -> Option<std::time::SystemTime> {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        std::fs::metadata(path).ok()?.modified().ok()
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = path;
+        None
+    }
+}
+
+/// Add a dependency's contents to `hash`, rereading the file only when its size or modification
+/// time changed since it was last hashed.
+fn hash_dependency(services: &dyn Services, path: &str, hash: &mut Sha256) -> std::result::Result<(), String> {
+    let size = services.file_size(path).map_err(|e| format!("{path}: {e}"))?;
+    let stamp = modified(path);
+    if let Some(t) = stamp
+        && let Some((s, m, digest)) = DIGESTS.lock().unwrap_or_else(PoisonError::into_inner).get(path)
+        && *s == size
+        && *m == t
+    {
+        hash.update(digest);
+        return Ok(());
+    }
+    let mut own = Sha256::new();
+    hash_file(services, path, &mut own)?;
+    let digest: [u8; 32] = own.finalize().into();
+    // A file that changed while it was read is not remembered under the stamp it had before.
+    if let Some(t) = stamp
+        && modified(path) == Some(t)
+        && services.file_size(path).ok() == Some(size)
+    {
+        let mut cache = DIGESTS.lock().unwrap_or_else(PoisonError::into_inner);
+        if cache.len() >= MAX_DIGESTS {
+            cache.clear();
+        }
+        cache.insert(path.to_string(), (size, t, digest));
+    }
+    hash.update(digest);
+    Ok(())
+}
+
 impl ProjectAdapter for EffectCraft {
     fn id(&self) -> &'static str {
         "effectcraft"
@@ -148,7 +201,6 @@ impl ProjectAdapter for EffectCraft {
         hash.update(format!("{:?}", meta.modified().ok()).as_bytes());
         hash_file(services, &link.project_path, &mut hash)?;
         let items = doc.get("items").and_then(Value::as_object).ok_or("missing items")?;
-        let mut dependency_bytes = 0_u64;
         for item in items.values() {
             let Some(k) = item.get("kind").filter(|k| k.get("type").and_then(Value::as_str) == Some("Footage")) else { continue };
             if k.get("kind").and_then(Value::as_str) == Some("Sequence") {
@@ -158,12 +210,8 @@ impl ProjectAdapter for EffectCraft {
                 // Footage paths come from the composition, not a user file picker. Refuse a
                 // foreign share/device before even metadata can initiate network access.
                 let path = crate::doc_path::resolve(path, Some(Path::new(&link.project_path))).map_err(|e| e.to_string())?;
-                dependency_bytes = dependency_bytes.checked_add(services.file_size(&path).map_err(|e| e.to_string())?).ok_or("dependency size overflow")?;
-                if dependency_bytes > 512 * 1024 * 1024 {
-                    return Err("composition dependencies exceed the 512 MiB prototype budget; bake this composition".into());
-                }
                 hash.update(path.as_bytes());
-                hash_file(services, &path, &mut hash)?;
+                hash_dependency(services, &path, &mut hash)?;
             }
         }
         Ok(format!("{:x}", hash.finalize()))
@@ -237,6 +285,15 @@ impl Drop for Runtime {
     fn drop(&mut self) {
         if let Some((_, p)) = &self.worker {
             p.cancel.store(true, Ordering::Relaxed);
+            // Give the worker a moment to act on it. The renderer it started is stopped by the worker,
+            // so leaving at once would leave `effectcraft-cli` running, and its partial file behind.
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                let deadline = web_time::Instant::now() + Duration::from_secs(2);
+                while !p.finished.load(Ordering::Relaxed) && web_time::Instant::now() < deadline {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+            }
         }
     }
 }
@@ -467,7 +524,10 @@ pub fn poll(s: &mut Session) {
                                 }
                                 s.media.insert_file(id, &path, src);
                                 s.offline.missing.retain(|item| item != &id);
-                                s.bump_view();
+                                // The render's path and revision are saved in the project, so this is a
+                                // change to save (no undo step), not a view-only one: a project closed
+                                // after the render finished must not reopen on the old picture.
+                                s.bump();
                                 s.project_links.status.insert(id, Status { state: "ready".into(), message: "Updated from saved project".into() });
                             }
                             Err(e) => {
@@ -571,6 +631,7 @@ fn render_cached(
     if progress.cancel.load(Ordering::Relaxed) {
         return Err("linked render cancelled".into());
     }
+    sweep_stale_parts(&dir);
     static NEXT_RENDER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let serial = NEXT_RENDER.fetch_add(1, Ordering::Relaxed);
     let part = dir.join(format!("{revision}-{}-{serial}.part.{}", std::process::id(), adapter.extension()));
@@ -598,6 +659,20 @@ fn render_cached(
     });
     let _ = std::fs::remove_file(&part);
     rendered
+}
+
+/// Remove half-written renders (`*.part.*`) that no renderer can still be writing. A render is
+/// stopped after ten minutes, so a partial file untouched for longer is left from a session that quit
+/// or crashed mid-render.
+fn sweep_stale_parts(dir: &Path) {
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    for entry in entries.flatten() {
+        let stale = entry.file_name().to_string_lossy().contains(".part.")
+            && entry.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|age| age > Duration::from_secs(15 * 60));
+        if stale {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
 }
 
 /// The per-user linked-render cache: `~/Library/Caches/FilmCraft` on macOS, `$XDG_CACHE_HOME/filmcraft`
@@ -651,6 +726,33 @@ macro_rules! query {
     };
 }
 
+/// Poll until no linked render is running. A script has no frame loop to poll for it, so without
+/// this `filmcraft-cli run` leaves before the first render finishes and the next export is refused.
+/// Native hosts only: the web build never renders a link.
+fn wait_idle(s: &mut Session, command: &str) -> Result<()> {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        // Scan now, not at the next five-second tick.
+        s.project_links.last_scan = None;
+        let deadline = web_time::Instant::now() + Duration::from_secs(15 * 60);
+        loop {
+            poll(s);
+            if s.project_links.worker.is_none() {
+                return Ok(());
+            }
+            if web_time::Instant::now() > deadline {
+                return Err(bad(command, "linked renders did not finish within 15 minutes"));
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = (s, command);
+        Ok(())
+    }
+}
+
 pub fn commands() -> Vec<CommandSpec> {
     vec![
         query!("linkedProject.configure", "Enable Linked Renderer", r#"{"executable":str}"#, configure),
@@ -658,7 +760,7 @@ pub fn commands() -> Vec<CommandSpec> {
         cmd!("linkedProject.import", "Import Linked Project", [], None, r#"{"path":str,"provider":str=effectcraft,"object":str?,"bin":id?}"#, always, import),
         cmd!("linkedProject.relink", "Relink Project", [], None, r#"{"item":id,"path":str,"object":str?}"#, always, relink),
         cmd!("linkedProject.bake", "Bake / Restore Project Link", [], None, r#"{"item":id,"path":str?,"restore":bool=false}"#, always, bake),
-        cmd!("linkedProject.refresh", "Refresh Linked Projects", [], None, "{}", always, |s, _| {
+        cmd!("linkedProject.refresh", "Refresh Linked Projects", [], None, r#"{"wait":bool=false}"#, always, |s, p| {
             s.edit("Refresh Linked Projects", |pr, _| {
                 for l in pr.project_links.values_mut().filter(|l| !l.baked) {
                     l.cache_generation = l.cache_generation.checked_add(1).ok_or_else(|| bad("linkedProject.refresh", "cache generation exhausted"))?;
@@ -668,6 +770,9 @@ pub fn commands() -> Vec<CommandSpec> {
             s.project_links.last_scan = None;
             s.project_links.paused = false;
             poll(s);
+            if p.get("wait").and_then(Value::as_bool).unwrap_or(false) {
+                wait_idle(s, "linkedProject.refresh")?;
+            }
             Ok(Value::Null)
         }),
         cmd!("linkedProject.cancel", "Cancel Linked Render", [], None, "{}", always, |s, _| {
@@ -677,7 +782,10 @@ pub fn commands() -> Vec<CommandSpec> {
             }
             Ok(Value::Null)
         }),
-        query!("linkedProject.status", "Linked Project Status", "{}", |s, _| {
+        query!("linkedProject.status", "Linked Project Status", r#"{"wait":bool=false}"#, |s, p| {
+            if p.get("wait").and_then(Value::as_bool).unwrap_or(false) {
+                wait_idle(s, "linkedProject.status")?;
+            }
             poll(s);
             Ok(
                 json!({"items":s.project.project_links.iter().map(|(id,l)| json!({"item":id.0,"link":l,"status":s.project_links.status.get(id)})).collect::<Vec<_>>(),"running":s.project_links.worker.is_some(),"progress":s.project_links.worker.as_ref().map(|(_,p)|p.status.lock().unwrap_or_else(PoisonError::into_inner).clone())}),

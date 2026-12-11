@@ -167,7 +167,6 @@ fn decode_at(folder: &Path, mut records: ProjectRecords, destination: &Path) -> 
     }
     let mut document = records.into_document().map_err(invalid)?;
     document["schema_version"] = version.into();
-    let document = crate::migrate_with(crate::MIGRATIONS, document, version).map_err(invalid)?;
     let bytes = serde_json::to_vec(&document)?;
     let loaded = crate::decode(&bytes).map_err(invalid)?;
     Ok((bytes, loaded))

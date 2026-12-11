@@ -603,8 +603,10 @@ pub fn spawn_export(
     let services = s.services.clone();
     let run = move || {
         *prog.status.lock().unwrap_or_else(|x| x.into_inner()) = "Checking linked sources".into();
-        let r =
-            preflight(&project, seq).and_then(|()| sidecar.as_ref().map_or(Ok(()), |plan| write_sidecar(&*services, plan))).map_err(|e| e.to_string()).and_then(|()| {
+        let r = preflight(&project, seq)
+            .and_then(|()| sidecar.as_ref().map_or(Ok(()), |plan| write_sidecar(&*services, plan)))
+            .map_err(|e| e.to_string())
+            .and_then(|()| {
                 filmcraft_export::on_own_threads(settings.max_threads, || filmcraft_export::export(&project, seq, &settings, &provider, &prog))
                     .map_err(|e| e.to_string())
             });

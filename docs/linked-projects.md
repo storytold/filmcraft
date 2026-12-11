@@ -6,7 +6,7 @@ adapters, not supported formats in this PR. No new EffectCraft dependency is lin
 
 ## Try it
 
-1. Install EffectCraft with `effectcraft-cli` (tested against 0.16.0).
+1. Install EffectCraft with `effectcraft-cli` (tested against 0.26.0).
 2. Choose **File > Import EffectCraft Composition**. Enter the absolute path to the installed CLI
    executable and enable it. This is session-only: a project file cannot select an executable.
 3. Browse folders in the centered Import modal, select an `.ecproj`, choose a composition and click Import. A project path can also be entered directly. Drag the new item onto
@@ -40,13 +40,17 @@ All engine commands are available through CLI/MCP/control, with JSON parameters:
 linkedProject.configure {"executable":"/absolute/path/to/effectcraft-cli"}
 linkedProject.inspect   {"path":"/absolute/path/title.ecproj"}
 linkedProject.import    {"path":"/absolute/path/title.ecproj","object":"1"}
-linkedProject.status    {}
-linkedProject.refresh   {}
+linkedProject.status    {"wait": bool = false}
+linkedProject.refresh   {"wait": bool = false}
 linkedProject.cancel    {}
 linkedProject.relink    {"item":42,"path":"/new/path/title.ecproj","object":"1"}
 linkedProject.bake      {"item":42,"path":"/new/path/title-baked.mov"}
 linkedProject.bake      {"item":42,"restore":true}
 ```
+
+`"wait": true` on `status` (or `refresh`) blocks until no render is running, for scripts and
+`filmcraft-cli run`, which have no frame loop to poll for it: run `import`, then `status` with
+`wait`, then `file.exportMedia`. It gives up with an error after fifteen minutes.
 
 Cancel pauses automatic retries until Refresh, a new import or renderer enablement. Refresh also
 increments the persistent cache generation, forcing a new render for environmental changes (fonts,
@@ -59,7 +63,7 @@ Loading a project cannot select or enable an executable.
 
 `Project::project_links` maps stable FilmCraft media item IDs to versioned, application-neutral
 `ProjectLink` descriptors: provider, source project path, provider-owned object ID, display name,
-successful revision, manual refresh generation and baked state. Schema 18 prevents older readers
+successful revision, manual refresh generation and baked state. Schema 23 prevents older readers
 from silently dropping the link. Paths are locators; moving a project requires explicit relinking.
 There is no universal cross-app document UUID in this prototype.
 
@@ -117,7 +121,7 @@ the authorized adapters without hashing project files.
   are refused; indirect expression reads, external fonts/LUT changes and other unlisted resources
   require explicit Refresh. No dependency-server protocol is claimed.
 - Project input: 16 MiB, 100,000 items; up to 256 compositions and 16 megapixels per frame, dimensions 1..16384; positive duration up to one hour;
-  nonzero bounded frame-rate components and at most 240 fps; direct dependencies total at most 512 MiB.
+  nonzero bounded frame-rate components and at most 240 fps.
 - Bake currently supports EffectCraft `.mov` output up to 128 MiB. Larger copies need a streaming,
   background host file-copy service. Baking writes a durable ordinary file; restoring keeps the
   original descriptor. Packaging/collecting linked dependencies is not implemented.

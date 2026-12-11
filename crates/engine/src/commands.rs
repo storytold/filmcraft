@@ -2447,6 +2447,10 @@ fn build() -> Vec<CommandSpec> {
                         if let Some(copy) = p.item_mut(nid) {
                             copy.custom_label_color = it.custom_label_color;
                         }
+                        // A copy of a linked composition stays linked, so it refreshes and is checked at export.
+                        if let Some(link) = p.project_links.get(&id).cloned() {
+                            p.project_links.insert(nid, link);
+                        }
                         out.push(nid);
                     }
                 }
