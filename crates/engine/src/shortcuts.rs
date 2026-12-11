@@ -19,13 +19,12 @@
 //! Commands the frontend owns (tools, transport, panels, workspaces) are registered with
 //! [`Shortcuts::register_external`] so they can be listed, bound and resolved here too.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use craft::keymap::{
-    Active, Binding, Chord, CommandDef, CommandRef, ConflictKind, Keymap, Lookup, Overrides, Platform, Policy, Profiles, Scope, Scopes, Trigger,
-};
+use craft::keymap::{Active, Binding, CommandDef, CommandRef, ConflictKind, Keymap, Lookup, Overrides, Policy, Profiles, Scope, Scopes, Trigger};
+pub use craft::keymap::{Chord, Platform};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -77,6 +76,15 @@ const DIR_NAME: &str = "Keyboard Shortcuts";
 const PROFILES_FILE: &str = "profiles.json";
 /// The earlier versions' active-set file, read when migrating.
 const ACTIVE_FILE: &str = "active.json";
+
+/// One binding of one command, flattened for conflict checks.
+#[derive(Clone, Debug)]
+pub struct FlatBinding {
+    pub command: String,
+    pub keys: String,
+    /// The panel the binding applies in; `None` is application-wide.
+    pub panel: Option<String>,
+}
 
 /// A command that can be bound (engine command or one registered by the frontend).
 #[derive(Clone, Debug, Serialize)]
@@ -164,7 +172,9 @@ fn is_controls_gesture(gesture: &str) -> bool {
     if gesture.len() > 96 {
         return false;
     }
-    let mut parts = gesture.split(" + ").collect::<Vec<_>>();
+    // `Alt+Scroll` and `Alt + Scroll` name the same gesture; a lone `+` key is no pointer gesture.
+    let spaced = gesture.split('+').map(str::trim).collect::<Vec<_>>().join(" + ");
+    let mut parts = spaced.split(" + ").collect::<Vec<_>>();
     let modifiers = parts.iter().take_while(|part| matches!(**part, "Ctrl" | "Shift" | "Alt")).copied().collect::<Vec<_>>();
     for _ in 0..modifiers.len() {
         parts.remove(0);
@@ -434,6 +444,8 @@ fn write_text(path: &Path, text: &str) -> std::result::Result<(), String> {
 struct Step {
     overrides: Overrides,
     active: String,
+    /// Pointer gestures assigned in Controls (they are not keyboard chords, so the keymap cannot hold them).
+    gestures: BTreeMap<String, String>,
 }
 
 /// Undo steps kept; older ones are dropped.
@@ -467,6 +479,8 @@ pub struct Shortcuts {
     /// The committed overrides the open Keyboard Shortcuts dialog started from ([`Self::editing_copy`]): OK keeps what
     /// commands changed meanwhile for the keys the dialog left as they were.
     edit_base: Option<Overrides>,
+    /// Pointer gestures assigned to commands through Controls, by command id.
+    gestures: BTreeMap<String, String>,
 }
 
 impl Default for Shortcuts {
@@ -493,6 +507,7 @@ impl Shortcuts {
             legacy_pending: false,
             before_preview: None,
             edit_base: None,
+            gestures: BTreeMap::new(),
         };
         s.rebuild();
         s
@@ -545,7 +560,7 @@ impl Shortcuts {
 
     /// The committed overrides and the set in use, as an undo step records them.
     fn step(&self) -> Step {
-        Step { overrides: self.committed().overrides().clone(), active: self.profiles.active_name(&self.builtins).to_string() }
+        Step { overrides: self.committed().overrides().clone(), active: self.profiles.active_name(&self.builtins).to_string(), gestures: self.gestures.clone() }
     }
 
     fn push_undo(&mut self, before: Step) {
@@ -564,7 +579,26 @@ impl Shortcuts {
     fn edit_keys<R>(&mut self, f: impl FnOnce(&mut Keymap) -> R) -> R {
         let before = self.step();
         let out = f(self.committed_mut());
-        if *self.committed().overrides() != before.overrides {
+        if *self.committed().overrides() != before.overrides || self.gestures != before.gestures {
+            self.push_undo(before);
+            self.redo.clear();
+        }
+        out
+    }
+
+    /// [`Self::edit_keys`] that also changes the pointer gestures, as one undo step: `change` edits the gestures first.
+    fn edit_keys_and_gestures<R>(&mut self, change: impl FnOnce(&mut BTreeMap<String, String>), f: impl FnOnce(&mut Keymap) -> R) -> R {
+        let before = self.step();
+        let depth = self.undo.len();
+        change(&mut self.gestures);
+        let gestures_changed = self.gestures != before.gestures;
+        let out = self.edit_keys(f);
+        if self.undo.len() > depth {
+            // the keymap's step began after the gesture change: put the gestures from before it back in that step
+            if let Some(last) = self.undo.last_mut() {
+                last.gestures = before.gestures;
+            }
+        } else if gestures_changed {
             self.push_undo(before);
             self.redo.clear();
         }
@@ -1072,26 +1106,34 @@ impl Shortcuts {
         let family = family(command);
         let home = Scope::app();
         let ctx = scope.clone().unwrap_or_else(Scope::app);
-        let taken = self.edit_keys(|k| -> std::result::Result<Vec<craft::keymap::Holder>, String> {
-            let before: Vec<Binding> = family.iter().flat_map(|c| k.bindings(c)).collect();
-            let assigned = k.assign(&cmd, bound.clone(), policy).map_err(|e| format!("{e:?}"))?;
-            if !add {
-                // the key as the keymap compares it: off macOS `Cmd+K` and `Ctrl+K` are one key, which
-                // `assign` kept rather than add twice
-                let platform = k.platform();
-                let new_key = bound.trigger.effective(platform);
-                for c in &family {
-                    for b in k.bindings(c) {
-                        let is_new = *c == cmd && b.trigger.effective(platform) == new_key;
-                        if b.scope_or(&home) == &ctx && !is_new {
-                            k.remove(c, &b);
+        let replaces_gesture = !add && scope.is_none();
+        let taken = self.edit_keys_and_gestures(
+            |gestures| {
+                if replaces_gesture {
+                    gestures.remove(command);
+                }
+            },
+            |k| -> std::result::Result<Vec<craft::keymap::Holder>, String> {
+                let before: Vec<Binding> = family.iter().flat_map(|c| k.bindings(c)).collect();
+                let assigned = k.assign(&cmd, bound.clone(), policy).map_err(|e| format!("{e:?}"))?;
+                if !add {
+                    // the key as the keymap compares it: off macOS `Cmd+K` and `Ctrl+K` are one key, which
+                    // `assign` kept rather than add twice
+                    let platform = k.platform();
+                    let new_key = bound.trigger.effective(platform);
+                    for c in &family {
+                        for b in k.bindings(c) {
+                            let is_new = *c == cmd && b.trigger.effective(platform) == new_key;
+                            if b.scope_or(&home) == &ctx && !is_new {
+                                k.remove(c, &b);
+                            }
                         }
                     }
                 }
-            }
-            follow_twins(k, &cmd, &before);
-            Ok(assigned.taken_from)
-        })?;
+                follow_twins(k, &cmd, &before);
+                Ok(assigned.taken_from)
+            },
+        )?;
         self.notify_changed();
         Ok(taken.into_iter().map(|h| (h.command.id, h.binding.trigger.portable(), panel_of(&h.binding))).collect())
     }
@@ -1112,28 +1154,39 @@ impl Shortcuts {
         // the application scope; for this pair that means every scope, which is what frees the chord (#773).
         let twins = shortcut_twins(command);
         let home = Scope::app();
-        let removed = self.edit_keys(|k| {
-            let before: Vec<Binding> = family.iter().flat_map(|c| k.bindings(c)).collect();
-            // the key as the keymap compares it, as `set` does: off macOS `Cmd+K` and `Ctrl+K` are one key
-            let platform = k.platform();
-            let key_ok = |b: &Binding| trigger.as_ref().is_none_or(|t| b.trigger.effective(platform) == t.effective(platform));
-            let mut n = 0usize;
-            for c in &family {
-                for b in k.bindings(c) {
-                    let hit = key_ok(&b)
-                        && match &selected {
-                            None => true,
-                            Some(None) if twins => true,
-                            Some(s) => b.scope_or(&home) == s.as_ref().unwrap_or(&home),
-                        };
-                    if hit && k.remove(c, &b) {
-                        n += 1;
+        // Clearing every application-wide key also unbinds the pointer gesture the command shows (an empty gesture
+        // means unbound, so the declared default does not come back).
+        let had_gesture = self.gestures.get(command).map_or_else(|| self.declared_gesture(command).is_some(), |g| !g.is_empty());
+        let unbinds_gesture = had_gesture && trigger.is_none() && matches!(selected, None | Some(None));
+        let removed = self.edit_keys_and_gestures(
+            |gestures| {
+                if unbinds_gesture {
+                    gestures.insert(command.to_string(), String::new());
+                }
+            },
+            |k| {
+                let before: Vec<Binding> = family.iter().flat_map(|c| k.bindings(c)).collect();
+                // the key as the keymap compares it, as `set` does: off macOS `Cmd+K` and `Ctrl+K` are one key
+                let platform = k.platform();
+                let key_ok = |b: &Binding| trigger.as_ref().is_none_or(|t| b.trigger.effective(platform) == t.effective(platform));
+                let mut n = 0usize;
+                for c in &family {
+                    for b in k.bindings(c) {
+                        let hit = key_ok(&b)
+                            && match &selected {
+                                None => true,
+                                Some(None) if twins => true,
+                                Some(s) => b.scope_or(&home) == s.as_ref().unwrap_or(&home),
+                            };
+                        if hit && k.remove(c, &b) {
+                            n += 1;
+                        }
                     }
                 }
-            }
-            n + follow_twins(k, &cmd, &before)
-        });
-        if removed > 0 {
+                n + follow_twins(k, &cmd, &before)
+            },
+        );
+        if removed > 0 || unbinds_gesture {
             self.notify_changed();
         }
         Ok(removed)
@@ -1158,6 +1211,7 @@ impl Shortcuts {
     /// Select the step's set again and put its keys in force. The keys are stored in that set, so a
     /// step from before a switch never lands in the set switched to; a set deleted since comes back.
     fn restore(&mut self, step: Step) {
+        self.gestures = step.gestures.clone();
         if self.profiles.select(&step.active, &self.builtins).is_err()
             && let Err(e) = self.profiles.save_as(&step.active, step.overrides.clone(), &self.builtins)
         {
@@ -1192,9 +1246,91 @@ impl Shortcuts {
         self.bindings_of(id).iter().map(|b| (b.trigger.portable(), panel_of(b))).collect()
     }
 
+    /// Every binding of every command, with the pointer gestures: what a conflict check compares against.
+    pub fn flat_bindings(&self) -> Vec<FlatBinding> {
+        let mut out = Vec::new();
+        for info in self.commands() {
+            for (keys, panel) in self.for_command(&info.id) {
+                out.push(FlatBinding { command: info.id.to_string(), keys, panel });
+            }
+            if let Some(gesture) = self.gestures.get(info.id.as_str()).cloned().or_else(|| self.declared_gesture(&info.id)).filter(|g| !g.is_empty()) {
+                out.push(FlatBinding { command: info.id.to_string(), keys: gesture, panel: None });
+            }
+        }
+        out
+    }
+
     /// The shortcut menus show: the first application-wide one.
     pub fn primary(&self, id: &str) -> Option<String> {
-        self.bindings_of(id).iter().find(|b| panel_of(b).is_none()).map(|b| b.trigger.portable())
+        if let Some(gesture) = self.gestures.get(id) {
+            return Some(gesture.clone()).filter(|g| !g.is_empty());
+        }
+        None.or_else(|| self.bindings_of(id).iter().find(|b| panel_of(b).is_none()).map(|b| b.trigger.portable())).or_else(|| self.declared_gesture(id))
+    }
+
+    /// The pointer gesture a command declares as its default (Controls bindings), if it is one.
+    fn declared_gesture(&self, id: &str) -> Option<String> {
+        let info = self.command(id)?;
+        info.defaults.iter().find(|(keys, panel)| panel.is_none() && is_controls_gesture(keys)).map(|(keys, _)| keys.clone())
+    }
+
+    /// Assign a pointer gesture to a command exposed by a Controls binding.
+    /// Keyboard chords continue to use [`Self::set`], which validates them as `Chord`s.
+    pub fn set_gesture(&mut self, command: &str, gesture: &str) -> std::result::Result<(), String> {
+        if self.command(command).is_none() {
+            return Err(format!("unknown command `{command}`"));
+        }
+        if !is_controls_gesture(gesture) {
+            return Err(format!("invalid Controls gesture `{gesture}`"));
+        }
+        let gesture = gesture.trim().to_string();
+        if self.primary(command).as_deref() == Some(gesture.as_str()) {
+            return Ok(());
+        }
+        let before = self.step();
+        for c in family(command) {
+            for b in self.committed().bindings(&c) {
+                if panel_of(&b).is_none() {
+                    self.committed_mut().remove(&c, &b);
+                }
+            }
+        }
+        self.gestures.insert(command.to_string(), gesture);
+        self.push_undo(before);
+        self.redo.clear();
+        self.notify_changed();
+        Ok(())
+    }
+
+    /// Restore one command's declared default bindings, including pointer gestures that are not
+    /// keyboard chords and therefore cannot be passed through [`Self::set`].
+    pub fn reset_command_to_default(&mut self, command: &str) -> std::result::Result<(), String> {
+        let info = self.command(command).ok_or_else(|| format!("unknown command `{command}`"))?;
+        let before = self.step();
+        let depth = self.undo.len();
+        let mut changed = self.gestures.remove(command).is_some();
+        for c in family(command) {
+            for b in self.committed().bindings(&c) {
+                self.committed_mut().remove(&c, &b);
+                changed = true;
+            }
+        }
+        for (keys, panel) in &info.defaults {
+            if is_controls_gesture(keys) {
+                continue;
+            }
+            if self.set(command, keys, panel.as_deref(), true, true).is_ok() {
+                changed = true;
+            }
+        }
+        if changed {
+            // `set` pushed its own steps; fold them into the one undo step
+            self.undo.truncate(depth);
+            self.push_undo(before);
+            self.redo.clear();
+            self.notify_changed();
+        }
+        Ok(())
     }
 
     /// [`Self::primary`] in this OS's notation (`⇧⌘K` on macOS, `Ctrl+Shift+K` elsewhere).

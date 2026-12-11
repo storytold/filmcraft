@@ -11,7 +11,7 @@ use craft::timeline::ui::ruler::{RenderBarState, RenderSpan};
 use craft::timeline::ui::stack;
 use craft::timeline::ui::view::WheelScroll;
 use craft::timeline::ui::{Timeline, TimelineTool};
-use egui::Rect;
+use egui::{Align2, Color32, CursorIcon, Pos2, Rect, Sense, Stroke, StrokeKind, pos2, vec2};
 use filmcraft_project::{ItemId, Label, Sequence};
 use filmcraft_time::TimeRange;
 
@@ -28,13 +28,62 @@ mod menus;
 pub(super) mod model;
 mod preview;
 mod probe;
+mod scrollbars;
+mod sliders;
 mod toolbar;
 mod waveforms;
 
 #[cfg(test)]
 pub(crate) use menus::{CLIP_MENU, EDIT_POINT_TYPES};
 pub(crate) use probe::{hit_json, locate};
+pub use scrollbars::geometry::{max_pps, max_scroll, min_pps, scroll_to_reveal, timeline_extent, zoom_about};
+pub(crate) use scrollbars::{capture_controls, reconcile_controls_capture};
+pub use scrollbars::{
+    controls_listening, flush_pending_zoombar_view_change, route_forwarded_slider_shortcut, route_slider_shortcut, set_track_slider_hidden, set_zoombar_hidden,
+    sync_slider_bindings, zoombar_cursor_watchdog,
+};
 pub(crate) use waveforms::request_peaks;
+
+/// A pointer gesture on the Timeline that the slider code needs to know about.
+#[derive(Clone, Debug)]
+pub enum Drag {
+    /// A clip move (`copy` when it duplicates).
+    Move { copy: bool },
+    /// The zoom bar's thumb or edge (`mode` 0 middle, 1 and 2 the edges) from where it was grabbed.
+    ZoomBar { grab: f32, start: f64, start_pps: f64, mode: u8 },
+}
+
+/// The vertical space between the video and audio panes' divider and the Mix row (points).
+pub const DIVIDER_H: f32 = 5.0;
+/// The Mix row's height (points).
+pub const MASTER_H: f32 = 34.0;
+
+/// One shown track row of the last pass.
+#[derive(Clone, Debug)]
+pub struct LayoutRow {
+    pub track: filmcraft_project::TrackId,
+    pub kind: filmcraft_project::TrackKind,
+    /// The track's place among the tracks of its kind.
+    pub index: usize,
+    pub rect: Rect,
+}
+
+/// Geometry of the Timeline body as the last pass laid it out, for the sliders and the control channel.
+#[derive(Clone, Debug)]
+pub struct Layout {
+    pub content: Rect,
+    pub ruler: Rect,
+    /// The track rows the widget showed, each with its index among the tracks of its kind.
+    pub rows: Vec<LayoutRow>,
+    pub pps: f64,
+    pub scroll: f64,
+    pub split_y: f32,
+    /// The audio pane: its top and its bottom.
+    pub audio_top: f32,
+    pub audio_bottom: f32,
+    pub v_scroll: f32,
+    pub a_scroll: f32,
+}
 
 /// Waveform peaks are kept per audio stream: (item, index into the media's `audio_streams`).
 pub type PeakKey = (ItemId, usize);
@@ -60,6 +109,33 @@ pub struct TlState {
     pub zones: Option<craft::timeline::EdgeZones>,
     /// The sequence the cached rows, axis and zones lay out.
     pub laid_out: Option<ItemId>,
+    /// The sequence and start a playback follow scrolled to, so it does not dirty the saved view.
+    pub playback_auto_scroll: Option<(ItemId, f64)>,
+    /// The sequence and playhead a playback stop left, for the next draw to reveal.
+    pub playback_stop_reveal: Option<(ItemId, f64)>,
+    /// Where the button of a running Slip or Slide went down, so its release can apply the pointer's last move.
+    pub slip_press_x: Option<f32>,
+    /// A track-height animation in flight: the video and audio heights it ends on, and their step.
+    pub track_anim: Option<[f32; 4]>,
+    pub drag: Option<Drag>,
+    pub layout: Option<Layout>,
+    pub zoom_anchor: Option<(f64, f32)>,
+    pub zoombar_cursor_lock: Option<Pos2>,
+    pub zoombar_cursor_viewport: Option<egui::ViewportId>,
+    pub zoombar_track_control: bool,
+    pub zoombar_unlock_catchup: bool,
+    pub track_slider_dragging: bool,
+    pub track_ring_w: [f32; 2],
+    pub playhead_captured: bool,
+    pub playhead_capture_vis: f64,
+    pub playhead_capture_u: f64,
+    pub zoombar_point_cursor: bool,
+    pub zoombar_resize_cursor: bool,
+    pub zoombar_hide_dialog_open: bool,
+    pub track_hide_dialog_open: bool,
+    pub track_slider_settings_pos: Option<Pos2>,
+    pub zoombar_settings_pos: Option<Pos2>,
+    pub zoombar_ring_w: f32,
 }
 
 impl TlState {
@@ -145,20 +221,43 @@ fn render_bar(app: &FilmcraftApp, seq: ItemId) -> Vec<RenderSpan> {
         .collect()
 }
 
+/// Hand the zoom bar's and wheel's targets to the widget, which eases the shown view toward them itself.
+fn ease_view(app: &mut FilmcraftApp, _ctx: &egui::Context) {
+    let v = &mut app.ui.timeline;
+    if v.time == v.mirror_time() {
+        (v.pps, v.scroll) = (v.target_pps, v.target_scroll);
+    }
+    v.before_show();
+}
+
 /// Draw the Timeline over `rect` and apply what the user did. With no (or a damaged) active
 /// sequence it shows the empty state.
 pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     let ctx = ui.ctx().clone();
     clips::pump(app, &ctx);
+    sliders::before(app, ui);
+    let full = rect;
+    let bands = sliders::bands(app, full);
+    let rect = bands.widget;
     // The project snapshot is an `Arc` clone: the sequence stays readable while commands mutate the session.
     let project = app.session.project.clone();
     app.tl.preview.keep_for(app.session.state.active_sequence);
     let Some((seq_id, seq)) = app.session.state.active_sequence.and_then(|id| Some((id, project.sequence(id)?))) else {
         ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| empty::show(app, ui));
+        app.auto.publish(ui);
         return;
     };
     refit_after_first_clip(&mut app.ui.timeline, seq.duration().seconds() <= 0.0);
+    sliders::limits(app, &ctx, seq);
+    ease_view(app, &ctx);
+    let scroll_before = app.ui.timeline.target_scroll;
+    app.tl.playback_auto_scroll = None;
     let tip = app.tl.preview.tip();
+    // The widget draws its own zoom bar and vertical bar along the bottom and right edges of what it is given. Give
+    // it that room past the clip, so only the Timeline sliders show and take the pointer.
+    let widget_rect = Rect::from_min_max(rect.min, rect.max + egui::vec2(sliders::WIDGET_BAR, sliders::WIDGET_BAR));
+    let saved_clip = ui.clip_rect();
+    ui.set_clip_rect(saved_clip.intersect(rect));
     let palette = label_palette(app);
     let storage = model::Storage::new(app, seq);
     let (output, (view, v_scroll, a_scroll)) = {
@@ -211,15 +310,33 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
                     Some(tip) => timeline.drag_tip(tip),
                     None => timeline,
                 }
-                .show_at(ui, rect)
+                .show_at(ui, widget_rect)
             },
         );
         (output, model.finish())
     };
     let tv = &mut app.ui.timeline;
-    (tv.time, tv.v_scroll, tv.a_scroll) = (view, v_scroll, a_scroll);
+    ui.set_clip_rect(saved_clip);
+    // a pan past a pane's home position clamps here, before the view is saved, so the next sync records no out-of-range value
+    (tv.v_scroll, tv.a_scroll) = (v_scroll.max(0.0), a_scroll.max(0.0));
+    tv.after_show(view);
+    // following the playhead while it plays moves the view without the user: it is not an unsaved view change
+    if app.playback.playing
+        && app.ui.timeline.follow
+        && app.session.prefs.timeline.auto_scroll != "noScroll"
+        && app.ui.timeline.target_scroll != scroll_before
+        && !ctx.input(|i| i.pointer.any_down())
+    {
+        app.tl.playback_auto_scroll = Some((seq_id, app.ui.timeline.target_scroll));
+    }
 
     let response = output.response;
+    if let Some(axis) = &output.axis {
+        let _ = axis;
+        app.last_timeline_width = output.rows.first().map_or(app.last_timeline_width, |row| rect.max.x - row.lane_left);
+        app.last_timeline_center_x = output.rows.first().map_or(app.last_timeline_center_x, |row| (rect.max.x + row.lane_left) / 2.0);
+    }
+    sliders::after(app, ui, &bands, seq, &output.rows);
     if output.axis.is_some() {
         let tv = &mut app.ui.timeline;
         if tv.fit_requested {
@@ -241,65 +358,5 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     }
     edits::apply(app, &ctx, output.edits);
     menus::show(app, ui, &response);
-}
-
-#[cfg(test)]
-mod slider_cursor_regression_tests {
-    use super::{Drag, FilmcraftApp, show};
-    use egui::{CursorIcon, Event, PointerButton, RawInput, Rect, pos2, vec2};
-
-    #[test]
-    fn full_timeline_keeps_pointer_cursor_during_either_zoom_edge_drag() {
-        let area = Rect::from_min_size(pos2(0.0, 0.0), vec2(1200.0, 800.0));
-        let screen_rect = Some(area);
-
-        for side in ["left", "right"] {
-            let mut session = filmcraft_engine::Session::default();
-            session.execute("file.openDemoProject", serde_json::json!({})).expect("open demo project");
-            let mut app = FilmcraftApp::new(session);
-            app.session.state.timeline_ui.slider_minimap = false;
-            let ctx = egui::Context::default();
-
-            let mut output = ctx.run_ui(RawInput { screen_rect, ..Default::default() }, |ui| show(&mut app, ui, area));
-            output.textures_delta.clear();
-
-            let element = app.auto.find("timeline.zoomBar").expect("Timeline zoom bar thumb");
-            let thumb = Rect::from_min_size(pos2(element.rect[0], element.rect[1]), vec2(element.rect[2], element.rect[3]));
-            let track_rect = app.auto.find("timeline.zoomBar.track").expect("Timeline zoom bar track").rect;
-            let edge_x = if side == "left" { thumb.min.x + track_rect[3] / 2.0 } else { thumb.max.x - 1.0 };
-            let press = pos2(edge_x, thumb.center().y);
-
-            let mut output = ctx.run_ui(
-                RawInput {
-                    screen_rect,
-                    events: vec![
-                        Event::PointerMoved(press),
-                        Event::PointerButton { pos: press, button: PointerButton::Primary, pressed: true, modifiers: Default::default() },
-                    ],
-                    ..Default::default()
-                },
-                |ui| show(&mut app, ui, area),
-            );
-            output.textures_delta.clear();
-
-            for x in [press.x + if side == "left" { 12.0 } else { -12.0 }, press.x + if side == "left" { 18.0 } else { -18.0 }] {
-                let mut output = ctx.run_ui(
-                    RawInput { screen_rect, events: vec![Event::PointerMoved(pos2(x, press.y))], ..Default::default() },
-                    |ui| show(&mut app, ui, area),
-                );
-                assert!(
-                    matches!(app.tl.drag, Some(Drag::ZoomBar { mode: 1 | 2, .. })),
-                    "the {side} zoom edge should remain actively dragged; thumb={thumb:?}, track={:?}, press={press:?}, drag={:?}",
-                    track_rect,
-                    app.tl.drag
-                );
-                assert_eq!(
-                    output.platform_output.cursor_icon,
-                    CursorIcon::PointingHand,
-                    "the complete Timeline frame must keep a pointer cursor during the {side} zoom-edge drag"
-                );
-                output.textures_delta.clear();
-            }
-        }
-    }
+    app.auto.publish(ui);
 }

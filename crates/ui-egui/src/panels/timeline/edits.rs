@@ -19,7 +19,8 @@ use crate::panels::mixer::{FADER_RANGE, FADER_SCALE};
 use crate::state::Tool;
 
 /// Applies the edits of one pass, in the order the user made them.
-pub(crate) fn apply(app: &mut FilmcraftApp, ctx: &egui::Context, edits: Vec<TimelineEdit>) {
+pub(crate) fn apply(app: &mut FilmcraftApp, ctx: &egui::Context, mut edits: Vec<TimelineEdit>) {
+    overflow_new_tracks(app, ctx, &mut edits);
     app.tl.preview = app.tl.preview.next(app, &edits);
     // The lanes drew this pass before their gesture edits arrived: the clips follow the pointer from the framework's own
     // gesture, the transitions from the preview just folded. The pass runs again, with no gesture edits, to draw them together.
@@ -31,9 +32,35 @@ pub(crate) fn apply(app: &mut FilmcraftApp, ctx: &egui::Context, edits: Vec<Time
     }
 }
 
+/// A clip drag released past the Timeline's edge adds an outer track: a video clip above the track panes, an audio clip
+/// below them. The framework Timeline keeps a move on its track once the pointer leaves its panes, so the move's
+/// `new_track` is set here, for the preview and the commit alike.
+fn overflow_new_tracks(app: &FilmcraftApp, ctx: &egui::Context, edits: &mut [TimelineEdit]) {
+    let (Some(layout), Some(pointer)) = (app.tl.layout.as_ref(), ctx.input(|i| i.pointer.latest_pos())) else { return };
+    let Some(seq) = app.session.active_sequence() else { return };
+    for edit in edits {
+        let TimelineEdit::Clip(EditEvent::Update { value, .. } | EditEvent::Commit { after: value, .. }) = edit else { continue };
+        let ClipEdit::Move { clips, new_track, track_delta, .. } = value else { continue };
+        if *new_track || *track_delta != 0 {
+            continue;
+        }
+        let Some(kind) = clips.first().and_then(|c| seq.find_item(ClipId(c.0))).and_then(|(tid, _)| seq.track(tid)).map(|t| t.kind) else { continue };
+        *new_track = match kind {
+            TrackKind::Video => {
+                let top = layout.rows.iter().filter(|r| r.kind == TrackKind::Video).map(|r| r.rect.min.y).reduce(f32::min);
+                pointer.y < layout.content.min.y || top.is_some_and(|top| pointer.y < top)
+            }
+            TrackKind::Audio => {
+                let bottom = layout.rows.iter().filter(|r| r.kind == TrackKind::Audio).map(|r| r.rect.max.y).reduce(f32::max);
+                pointer.y > layout.audio_bottom || bottom.is_some_and(|bottom| pointer.y > bottom)
+            }
+        };
+    }
+}
+
 fn apply_one(app: &mut FilmcraftApp, ctx: &egui::Context, edit: &TimelineEdit) {
     match edit {
-        TimelineEdit::Clip(event) => clip(app, event),
+        TimelineEdit::Clip(event) => clip(app, ctx, event),
         TimelineEdit::Playhead(event) => playhead(app, event),
         TimelineEdit::WorkArea(event) => work_area(app, event),
         TimelineEdit::MarkerSpan(event) => {
@@ -163,15 +190,23 @@ fn split_captions(seq: Option<&Sequence>, ids: impl IntoIterator<Item = u64>) ->
     ids.into_iter().partition(|id| !seq.is_some_and(|s| is_caption(s, *id)))
 }
 
-fn clip(app: &mut FilmcraftApp, event: &EditEvent<ClipEdit>) {
+fn clip(app: &mut FilmcraftApp, ctx: &egui::Context, event: &EditEvent<ClipEdit>) {
     match event {
-        // a running drag is previewed, not applied
+        // a running drag is previewed, not applied; a Slip or Slide remembers where its press went down
+        EditEvent::Update { value: ClipEdit::Slip { .. } | ClipEdit::Slide { .. }, .. } => {
+            if let Some(origin) = ctx.input(|i| i.pointer.press_origin()) {
+                app.tl.slip_press_x = Some(origin.x);
+            }
+            return;
+        }
         EditEvent::Begin { .. } | EditEvent::Update { .. } | EditEvent::Cancel { .. } => {
+            app.tl.slip_press_x = None;
             return;
         }
         _ => {}
     }
     let Some(edit) = committed(event) else { return };
+    let press_x = app.tl.slip_press_x.take();
     match edit {
         ClipEdit::Move { clips, delta, track_delta, new_track, copy, insert, .. } => {
             if *delta == Tick::ZERO && *track_delta == 0 && !*new_track {
@@ -240,11 +275,13 @@ fn clip(app: &mut FilmcraftApp, event: &EditEvent<ClipEdit>) {
             }
         }
         ClipEdit::Slip { clip, delta, .. } => {
+            let delta = &released_move(app, ctx, press_x).map_or(*delta, |moved| -moved);
             if *delta != Tick::ZERO {
                 exec(app, "timeline.slip", json!({"clip": clip.0, "delta": delta.0}));
             }
         }
         ClipEdit::Slide { clip, delta, .. } => {
+            let delta = &released_move(app, ctx, press_x).unwrap_or(*delta);
             if *delta != Tick::ZERO {
                 exec(app, "timeline.slide", json!({"clip": clip.0, "delta": delta.0}));
             }
@@ -300,6 +337,17 @@ fn select(app: &mut FilmcraftApp, change: &SelectionChange<craft::timeline::Clip
         SelectionChange::Clear => exec(app, "edit.deselectAll", json!({})),
         _ => {}
     }
+}
+
+/// The pointer's move since the last proposal of a Slip or Slide, in sequence time snapped to a frame. A final motion
+/// that reaches the Timeline in the same pass as the release (`PointerMoved` then the button up) is no proposal of its
+/// own, yet the edit ends where the pointer was released. `None` when nothing moved or the pointer is unknown.
+fn released_move(app: &FilmcraftApp, ctx: &egui::Context, press_x: Option<f32>) -> Option<Tick> {
+    let origin = press_x?;
+    let now = ctx.input(|i| i.pointer.latest_pos())?;
+    let axis = app.tl.axis.as_ref()?;
+    let rate = app.session.active_sequence()?.settings.frame_rate;
+    Some(rate.snap_nearest(axis.tick_at(now.x, 0.0) - axis.tick_at(origin, 0.0)))
 }
 
 fn open_clip(app: &mut FilmcraftApp, clip: craft::timeline::ClipId) {

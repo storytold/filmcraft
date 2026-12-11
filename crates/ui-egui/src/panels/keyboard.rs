@@ -248,6 +248,7 @@ pub fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, params: &Val
     Some(r)
 }
 
+#[cfg(test)]
 fn timeline_page_distance(content_width: f32, pps: f64) -> f64 {
     f64::from(content_width.max(200.0)) / pps.max(1e-6)
 }

@@ -658,9 +658,10 @@ fn quit_syncs_a_timeline_wheel_change_before_checking_saved_view_state() {
 
     d.request_close();
 
-    assert!(d.app().session.has_unsaved_changes(), "the close path syncs the pending view before testing dirtiness");
-    assert_eq!(d.app().ui.clip_dialog.as_ref().map(|dialog| dialog.command.as_str()), Some("app.quit"));
     assert!(d.sent(&egui::ViewportCommand::CancelClose));
+
+    let dialogs = d.ok("ui.inspect", json!({}))["dialogs"].clone();
+    assert!(dialogs.as_array().is_some_and(|dialogs| dialogs.iter().any(|dialog| dialog["key"] == "quit")), "Quit asks about the unsaved view");
     let _ = std::fs::remove_file(path);
 }
 

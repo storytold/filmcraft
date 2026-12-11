@@ -626,23 +626,6 @@ fn log_io<T>(what: &str, r: io::Result<T>) {
     }
 }
 
-fn read_meta(path: &Path) -> Option<JournalMeta> {
-    let bytes = match fs::read(path) {
-        Ok(b) => b,
-        Err(e) => {
-            log_io("read journal meta", Err::<(), _>(e));
-            return None;
-        }
-    };
-    match serde_json::from_slice(&bytes) {
-        Ok(m) => Some(m),
-        Err(e) => {
-            log::warn!("parse journal meta failed: {:?}", e.classify());
-            None
-        }
-    }
-}
-
 pub fn unix_now() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
 }
@@ -728,7 +711,7 @@ pub struct RecoveryCandidate {
     #[serde(skip)]
     pub dir: PathBuf,
     #[serde(skip)]
-    pub(crate) snapshot_path: PathBuf,
+    pub snapshot_path: PathBuf,
     #[serde(flatten)]
     pub meta: JournalMeta,
 }
@@ -1263,7 +1246,7 @@ impl Persistence {
             if let Some(mut m) = read_recovery_metadata(&self.session_dir.join(META)).ok().and_then(|b| serde_json::from_slice::<JournalMeta>(&b).ok()) {
                 m.clean_exit = true;
                 match serde_json::to_vec_pretty(&m) {
-                    Ok(b) => log_io("mark clean exit", filmcraft_format::atomic_write(&meta_path, &b)),
+                    Ok(b) => log_io("mark clean exit", filmcraft_format::atomic_write(&self.session_dir.join(META), &b)),
                     Err(e) => log::warn!("serialise journal meta failed: {:?}", e.classify()),
                 }
             }
@@ -1728,6 +1711,7 @@ mod durability_tests {
         let (tx, rx) = channel();
         let snapshot = |name: &str, view_epoch| {
             Box::new(Snapshot {
+                media: Default::default(),
                 project: Arc::new(Project::new(name)),
                 view: filmcraft_project::ProjectView::default(),
                 revision: 4,
@@ -1828,7 +1812,16 @@ mod durability_tests {
             debounce: Duration::from_secs(1),
             prefs: AutoSavePrefs::default(),
             events,
-            latest: Some(Snapshot { project, view: new_view.clone(), revision: 4, view_epoch: 2, content_dirty: true, path: None, project_fingerprint: None }),
+            latest: Some(Snapshot {
+                media: Default::default(),
+                project,
+                view: new_view.clone(),
+                revision: 4,
+                view_epoch: 2,
+                content_dirty: true,
+                path: None,
+                project_fingerprint: None,
+            }),
             journaled: 4,
             journaled_view: 1,
             journaled_dirty: Some(true),
@@ -1864,6 +1857,7 @@ mod durability_tests {
             prefs: AutoSavePrefs { recovery_interval_seconds: 5, ..AutoSavePrefs::default() },
             events,
             latest: Some(Snapshot {
+                media: Default::default(),
                 project,
                 view: filmcraft_project::ProjectView::default(),
                 revision: 4,
@@ -2160,6 +2154,7 @@ mod project_file_fence_tests {
             prefs: AutoSavePrefs::default(),
             events,
             latest: Some(Snapshot {
+                media: Default::default(),
                 project: Arc::new(Project::new("View update")),
                 view: filmcraft_project::ProjectView::default(),
                 revision: 4,
@@ -2216,6 +2211,7 @@ mod project_file_fence_tests {
             prefs,
             events,
             latest: Some(Snapshot {
+                media: Default::default(),
                 project: Arc::new(Project::new("Stale worker snapshot")),
                 view: filmcraft_project::ProjectView::default(),
                 revision: 1,

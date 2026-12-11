@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use super::super::layout::timeline_extent;
+use super::geometry::timeline_extent;
 use super::{Color32, FilmcraftApp, Pos2, Project, Rect, Sequence, Stroke, Tokens, parse_hex_color, pos2};
 use super::{
     ColorSetting, Sense, color_rect_key, color_setting, controls_arrow, family_contains_prev, family_push, flyout_to_the_right, grace_key, open_pointer_key,
@@ -430,11 +430,8 @@ pub(super) fn draw_minimap_clips(app: &FilmcraftApp, ui: &egui::Ui, bar: Rect, s
         // clips never disappear behind the slider.
         let cols = bar.width().max(1.0).ceil() as usize;
         let pri_audio = app.session.state.timeline_ui.prioritise_audio;
-        let mut previews = HashMap::new();
-        let mut edited = HashMap::new();
-        if !matches!(app.tl.drag, Some(super::super::Drag::Move { copy: true, .. })) {
-            super::super::preview_drag(app, seq, &mut previews, &mut edited);
-        }
+        // The widget keeps a clip drag's preview to itself, so the minimap shows clips where they are committed.
+        let previews = HashMap::new();
         let (class, cuts) = super::minimap::minimap_coverage(
             &app.session.project,
             seq,
@@ -823,7 +820,7 @@ mod tests {
     #[test]
     fn minimap_indicator_and_pattern_ink_keep_contrast_in_all_themes() {
         use super::{DEFAULT_AUDIO_COLOR, DEFAULT_OFFLINE_COLOR, DEFAULT_POS_COLOR, DEFAULT_VIDEO_COLOR};
-        use crate::theme::{ThemeKind, Tokens};
+        use crate::panels::timeline::scrollbars::Tokens;
         fn luminance(color: egui::Color32) -> f32 {
             fn channel(value: u8) -> f32 {
                 let value = f32::from(value) / 255.0;
@@ -835,12 +832,13 @@ mod tests {
             let (a, b) = (luminance(a), luminance(b));
             (a.max(b) + 0.05) / (a.min(b) + 0.05)
         }
-        for kind in [ThemeKind::Dark, ThemeKind::Medium, ThemeKind::Light] {
-            let theme = Tokens::for_kind(kind);
+        // The sliders draw with the dark and light panel palettes (the framework themes carry no slider colours).
+        for kind in [true, false] {
+            let theme = Tokens::for_dark(kind);
             // The position marker keeps its configured blue fill, with this theme's high-contrast
             // text stroke outside it. Test the rendered marker's outline rather than requiring
             // the user's selected fill colour to contrast by itself.
-            assert!(contrast(theme.text, theme.tl_track_bg) >= 4.5, "position marker outline and outline-mode pattern on {kind:?}");
+            assert!(contrast(theme.text, theme.panel_bg) >= 4.5, "position marker outline and outline-mode pattern on {kind:?}");
         }
         for clip in [DEFAULT_VIDEO_COLOR, DEFAULT_AUDIO_COLOR, DEFAULT_OFFLINE_COLOR] {
             assert!(contrast(minimap_pattern_ink(clip), clip) >= 4.5, "{clip:?}");

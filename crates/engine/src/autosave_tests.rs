@@ -768,7 +768,7 @@ fn concurrent_writers_of_one_name_each_keep_their_version() {
     let now = 1_790_000_000;
     let threads: Vec<_> = (0..8)
         .map(|n| {
-            let dir = dir.clone();
+            let dir = dir.to_path_buf();
             std::thread::spawn(move || {
                 let data = vec![n as u8; 64 * 1024];
                 let path = filmcraft_format::autosave::write_auto_save(&dir, "Same", now, 0, &data, 100).unwrap();

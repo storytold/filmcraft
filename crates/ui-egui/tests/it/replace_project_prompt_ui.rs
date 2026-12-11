@@ -1,4 +1,4 @@
-use crate::support::{Drive, Launch};
+use crate::support::Drive;
 use serde_json::json;
 
 use super::Driver;
@@ -43,7 +43,7 @@ fn a_named_empty_unsaved_placeholder_does_not_prompt_before_replacement() {
     let mut session = filmcraft_engine::Session::default();
     std::sync::Arc::make_mut(&mut session.project).name = "Custom empty project".into();
     session.project_view_changed();
-    let mut d = Driver::open(session, crate::support::builder());
+    let mut d = Driver::open(session);
 
     assert!(d.app().session.path.is_none());
     assert!(d.app().session.project.items.is_empty());
@@ -52,6 +52,6 @@ fn a_named_empty_unsaved_placeholder_does_not_prompt_before_replacement() {
 
     d.menu("file.openDemoProject");
 
-    assert!(d.app().ui.clip_dialog.is_none(), "the project name must not make an empty placeholder ask to save");
+    assert!(!d.has("replaceProject.cancel"), "the project name must not make an empty placeholder ask to save");
     assert!(d.app().session.active_sequence().is_some(), "the requested demo project opens");
 }

@@ -20,10 +20,15 @@ driver! {
 
 impl Driver {
     fn demo() -> Self {
+        Self::open(demo_session())
+    }
+
+    /// A window over `session`.
+    fn open(session: filmcraft_engine::Session) -> Self {
         let files = Arc::new(ScriptedFiles::held());
         let installed = files.clone();
         let (tx, rx) = channel();
-        let app = FilmcraftApp::new(demo_session(), &egui::Context::default()).with_control(rx);
+        let app = FilmcraftApp::new(session, &egui::Context::default()).with_control(rx);
         let harness = builder().build_eframe(move |cc| {
             let mut services = filmcraft_ui_egui::framework::HostServices::headless();
             services.files = installed;

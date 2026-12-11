@@ -174,7 +174,8 @@ fn disabled_playhead_centering_keeps_both_edge_zooms_anchored_at_the_view_center
     d.frames(4);
     assert!(!d.app().session.state.timeline_ui.playhead_centering, "the test has playhead centering disabled");
 
-    let view_width = f64::from(d.rect("timeline.tracks")[2]);
+    // the visible lanes: the framework Timeline lays its lanes 17 points wider, under its own (hidden) vertical bar
+    let view_width = f64::from(d.app().last_timeline_width);
     let (scroll_before, pps_before, ..) = d.view();
     let center_before = scroll_before + view_width / (2.0 * pps_before);
     let thumb = d.rect("timeline.zoomBar");
@@ -483,4 +484,22 @@ fn pending_zoom_setting_change_flushes_after_its_popup_stops_drawing() {
     d.frames(1);
     assert_eq!(d.app().session.view_epoch, before + 1, "the app UI pass commits the pending view change even when the settings popup is not drawn");
     assert_eq!(d.harness.ctx.data(|data| data.get_temp::<bool>(key)), None);
+}
+
+/// Moved here from the lib tests, which cannot run the whole Timeline frame: while either end handle is held and the
+/// pointer is still close to it, the cursor stays the pointing hand, not the resize arrow.
+#[test]
+fn full_timeline_keeps_pointer_cursor_during_either_zoom_edge_drag() {
+    for side in ["left", "right"] {
+        let mut d = Driver::tall();
+        let (thumb, track, y) = zoom_bar_at_start(&mut d);
+        let sign = if side == "left" { 1.0 } else { -1.0 };
+        let edge = if side == "left" { thumb[0] + track[3] / 2.0 } else { thumb[0] + thumb[2] - 1.0 };
+        d.press(edge, y);
+        for step in [2.0, 4.0] {
+            d.move_to(edge + sign * step, y);
+            assert_eq!(d.cursor(), CursorIcon::PointingHand, "the complete Timeline frame keeps a pointer cursor during the {side} zoom-edge drag");
+        }
+        d.release(edge + sign * 4.0, y);
+    }
 }

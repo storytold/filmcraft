@@ -383,7 +383,6 @@ impl FilmcraftApp {
                     self.timeline_view_of = None;
                     // The new document may reuse the previous sequence ID with a different
                     // playhead. Do not treat that restored value as a user jump.
-                    self.ui.timeline.seen_playhead = None;
                     self.tl.playback_stop_reveal = None;
                     self.ui.dock.restore_timeline();
                     let _ = self.apply_dock(craft::behavior::dock::Action::activate(PanelKind::Timeline));
@@ -430,6 +429,9 @@ impl FilmcraftApp {
         self.theme.sync();
         appearance::save_accepted(self);
         self.drain_control(ctx);
+        if self.tl.zoombar_cursor_lock.is_some() {
+            panels::timeline::zoombar_cursor_watchdog(&mut self.tl, ctx, &self.session.state.timeline_ui);
+        }
         self.handle_shortcuts(ctx);
         self.logic_background(ctx, now);
         self.logic_session_events();

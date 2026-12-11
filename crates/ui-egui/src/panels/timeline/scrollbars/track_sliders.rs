@@ -279,6 +279,9 @@ pub(in crate::panels::timeline) fn animate_track_sliders(app: &mut FilmcraftApp,
     }
 }
 
+/// Keeps a running track animation's scroll targets inside the panes' scroll ranges (the widget clamps what it shows
+/// now, so only the animation tests read this).
+#[cfg(test)]
 pub(in crate::panels::timeline) fn clamp_track_animation_scroll_targets(app: &mut FilmcraftApp, max_video_scroll: f32, max_audio_scroll: f32) {
     if let Some(target) = &mut app.tl.track_anim {
         target[1] = target[1].clamp(0.0, max_video_scroll);
@@ -618,7 +621,7 @@ pub(super) fn zoom_settings_row(
 
 /// The rows of the track sliders' settings popup (see [`track_slider_settings`]).
 fn track_slider_settings_rows(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
-    let t = app.tokens;
+    let t = Tokens::for_dark(app.ui.dark);
     // Track slider settings menu content width.
     let content_w = 220.19;
     ui.set_max_width(content_w + 16.0);
@@ -632,9 +635,10 @@ fn track_slider_settings_rows(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     let (r, _) = ui.allocate_exact_size(egui::vec2(row_w, 30.0), Sense::click());
     let hide_resp = ui.interact(r, egui::Id::unique(if hidden { "timeline-track-slider-unhide" } else { "timeline-track-slider-hide" }), Sense::click());
     if hide_resp.hovered() {
-        ui.painter().rect_filled(r, 4.0, app.tokens.switch_border.gamma_multiply(0.35));
+        ui.painter().rect_filled(r, 4.0, Tokens::for_dark(app.ui.dark).switch_border.gamma_multiply(0.35));
     }
-    let (label, color) = if hidden { (tl!("Unhide Slider"), app.tokens.accent) } else { (tl!("Hide Slider"), Color32::from_rgb(0xf8, 0x7e, 0x7a)) };
+    let (label, color) =
+        if hidden { (tl!("Unhide Slider"), Tokens::for_dark(app.ui.dark).accent) } else { (tl!("Hide Slider"), Color32::from_rgb(0xf8, 0x7e, 0x7a)) };
     ui.painter().text(r.center(), Align2::CENTER_CENTER, label, Tokens::ui(11.5), color);
     app.auto.add(if hidden { "timeline.trackSlider.settings.unhideSlider" } else { "timeline.trackSlider.settings.hideSlider" }, r, label);
     if hide_resp.clicked() {
@@ -988,13 +992,15 @@ pub(in crate::panels::timeline) fn vertical_scrollbar(
         p.circle_filled(pos2(cx, cy2), RING_OUT, t.icon_active);
         p.circle_filled(pos2(cx, cy2), RING_OUT - ring_w, t.panel_bg);
     }
-    // an end circle reads as a resize handle: a vertical resize cursor there (the caller ORs the
+    // an end circle keeps the normal arrow (the window runtime answered the old pointing-hand request with it): the
+    // slider asks for it so the Timeline widget's own bar under it cannot show its cursor. (The caller ORs the
     // answer into the zoom bar's flag, which wins over the tracks' grab cursors later in the
     // frame). It stays a pointer for the WHOLE edge drag -- the slider can run away from the
     // cursor and the middle is never affected
     let point = on_circle || (resp.dragged() && matches!(mode, 1 | 2));
     if point {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        craft_ui::runtime::cursor::request(ui.ctx(), craft_behavior::Cursor::System(craft_behavior::CursorIcon::Default), craft_behavior::CursorPriority::Drag);
     }
     if resp.dragged() && !controls_capturing(ui) {
         tl.track_slider_dragging = true;
@@ -1397,7 +1403,7 @@ mod edge_cursor_tests {
             let bar = Rect::from_min_max(pos2(100.0, 20.0), pos2(116.0, 520.0));
             let (mut value, mut track_h) = (100.0, 75.0);
             let bindings: [String; 5] = std::array::from_fn(|_| String::new());
-            let tokens = crate::FilmcraftApp::new(filmcraft_engine::Session::default()).tokens;
+            let tokens = crate::panels::timeline::scrollbars::Tokens::for_dark(true);
 
             let mut thumb = Rect::NOTHING;
             let mut output = ctx.run_ui(RawInput { screen_rect: screen, ..Default::default() }, |ui| {
@@ -1467,7 +1473,7 @@ mod controls_popup_tests {
     fn controls_capture_clears_when_track_settings_popup_disappears() {
         let mut session = filmcraft_engine::Session::default();
         session.execute("file.openDemoProject", serde_json::json!({})).unwrap();
-        let mut app = FilmcraftApp::new(session);
+        let mut app = FilmcraftApp::new(session, &egui::Context::default());
         app.ui.focused = PanelKind::Timeline;
         app.tl.track_slider_settings_pos = Some(egui::pos2(10.0, 10.0));
         let ctx = egui::Context::default();
@@ -1498,7 +1504,7 @@ mod track_animation_limit_tests {
 
     #[test]
     fn a_shrunk_scroll_range_rebases_the_animation_target_and_stops_repainting() {
-        let mut app = FilmcraftApp::new(filmcraft_engine::Session::default());
+        let mut app = FilmcraftApp::new(filmcraft_engine::Session::default(), &egui::Context::default());
         app.session.state.timeline_ui.track_slider_smooth = true;
         app.ui.timeline.a_scroll = 4.0;
         app.tl.track_anim = Some([app.ui.timeline.video_track_h, 0.0, app.ui.timeline.audio_track_h, 10.0]);

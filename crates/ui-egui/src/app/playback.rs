@@ -161,6 +161,7 @@ impl FilmcraftApp {
     /// showed are still on their way in, so a live switching pass stays open for them.
     fn stop_by_itself(&mut self, ctx: &egui::Context) {
         self.playback.stopping_by_itself = Some(ctx.cumulative_frame_nr());
+        self.mark_automatic_playhead_stop();
         self.stop();
         self.playback.stopping_by_itself = None;
         self.playback.stop_end = None;
@@ -546,10 +547,10 @@ mod smooth_playhead_tests {
         let mut session = Session::default();
         session.execute("file.openDemoProject", json!({})).unwrap();
         session.prefs.timeline.auto_scroll = "noScroll".into();
-        let mut app = FilmcraftApp::new(session);
+        let ctx = egui::Context::default();
+        let mut app = FilmcraftApp::new(session, &ctx);
         let active = app.session.state.active_sequence.unwrap();
         let duration = app.session.active_sequence().unwrap().duration();
-        app.ui.timeline.seen_playhead = Some((active, 0.0));
         app.playback.playing = true;
         app.playback.speed = 1.0;
         app.playback.anchor_tick = duration;
@@ -557,7 +558,6 @@ mod smooth_playhead_tests {
         app.set_now_for_test(1.0);
         app.advance_playback(&egui::Context::default());
         assert!(!app.playback.playing);
-        assert_eq!(app.ui.timeline.seen_playhead, Some((active, 0.0)), "the Timeline still sees the stop as a playhead jump");
         assert_eq!(app.tl.playback_stop_reveal, Some((active, app.session.playhead().seconds())));
     }
 

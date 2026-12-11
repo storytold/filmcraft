@@ -14,6 +14,7 @@ use craft::host::target::Backend;
 use craft::host::target::ShellInfo;
 use craft::host::{AppInfo, Host};
 use craft::keymap::Overrides;
+use craft::theme::{ColorToken, Rgba, ThemeDef};
 use craft::ui::InstallSpec;
 use craft::ui::fonts::{I18nScripts, UiFonts};
 use craft::ui::runtime::commands::{CommandInput, CommandSet as _, NavCommand};
@@ -218,7 +219,7 @@ pub fn before_input(ctx: &Context, app: &mut FilmcraftApp) {
         let commands = commands.states(&app.command_states).overrides(app.session.shortcuts.overrides_for_current()).paste_reads_clipboard(true);
         let mut root = appearance::app_root_env(app, &system).scale(Scale::new(ctx.zoom_factor()));
         if let Some(theme) = app.theme.theme(root.theme_id()) {
-            root = root.library_theme(Arc::new(theme));
+            root = root.library_theme(Arc::new(theme_with_panel_border(theme)));
         }
         let mut input = FrameInput::new(root).commands(commands);
         if let Some(host) = host {
@@ -233,18 +234,17 @@ pub fn before_input(ctx: &Context, app: &mut FilmcraftApp) {
     });
 }
 
-fn theme_with_panel_border(color: egui::Color32) -> Option<ThemeDef> {
-    let mut theme = craft_theme::builtins().iter().find(|theme| theme.id.as_str() == craft_theme::SUITE_DEFAULT)?.clone();
-    let panel = Rgba([color.r(), color.g(), color.b(), color.a()]);
+fn theme_with_panel_border(mut theme: ThemeDef) -> ThemeDef {
     for mode in [&mut theme.pins.light, &mut theme.pins.dark] {
         // The shared docking pattern derives its tab and frame surfaces from the runtime theme.
-        // Pin those surfaces to FilmCraft's panel color and use black dividers, matching the
+        // Raise the frame surface to the panel surface and use black dividers, matching the
         // old DockStyle's unoutlined panel edges instead of the shared pattern's grey strokes.
-        mode.colors.insert(ColorToken::SurfacePanel, panel);
-        mode.colors.insert(ColorToken::SurfaceRaised, panel);
+        if let Some(panel) = mode.colors.get(&ColorToken::SurfacePanel).copied() {
+            mode.colors.insert(ColorToken::SurfaceRaised, panel);
+        }
         mode.colors.insert(ColorToken::LineBorder, Rgba([0, 0, 0, 255]));
     }
-    Some(theme)
+    theme
 }
 
 /// How many events of one frame's raw input came after its first pointer press: the runtime gives a pass at most one
@@ -483,22 +483,23 @@ mod tests {
 }
 
 #[cfg(test)]
-mod tests {
+mod panel_border_tests {
     use super::theme_with_panel_border;
-    use craft_theme::{ColorToken, Rgba};
+    use craft::theme::{ColorToken, Rgba};
 
     #[test]
     fn runtime_dock_frame_border_blends_into_the_panel_surface_in_both_modes() {
-        let color = egui::Color32::from_rgb(29, 29, 29);
-        let panel = Rgba([29, 29, 29, 255]);
         let border = Rgba([0, 0, 0, 255]);
-        let theme = theme_with_panel_border(color).expect("the suite's default runtime theme is embedded");
+        let base = craft::theme::builtins()
+            .iter()
+            .find(|theme| theme.id.as_str() == craft::theme::SUITE_DEFAULT)
+            .expect("the suite's default runtime theme is embedded")
+            .clone();
+        let theme = theme_with_panel_border(base);
 
         for mode in [&theme.pins.dark, &theme.pins.light] {
             assert_eq!(mode.colors.get(&ColorToken::LineBorder), Some(&border));
-            for token in [ColorToken::SurfacePanel, ColorToken::SurfaceRaised] {
-                assert_eq!(mode.colors.get(&token), Some(&panel));
-            }
+            assert_eq!(mode.colors.get(&ColorToken::SurfaceRaised), mode.colors.get(&ColorToken::SurfacePanel));
         }
     }
 }

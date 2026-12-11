@@ -19,11 +19,19 @@ pub(crate) fn offer(app: &mut FilmcraftApp, ctx: &egui::Context) {
         let saved = u64::try_from(candidate.meta.saved_unix).unwrap_or(0);
         let age = Duration::from_secs(elapsed.saturating_sub(saved));
         let name = &candidate.meta.project_name;
-        let note = if candidate.meta.clean_exit {
-            tlf!("FilmCraft was closed while “{name}” had unsaved changes.", name)
-        } else {
-            tlf!("FilmCraft quit unexpectedly while “{name}” had unsaved changes.", name)
-        };
+        let view_only = candidate.meta.view_only;
+        let mut note = match (view_only, candidate.meta.clean_exit) {
+            (true, true) => tlf!("FilmCraft was closed with unsaved Timeline view settings for “{name}”.", name),
+            (true, false) => tlf!("FilmCraft quit unexpectedly with unsaved Timeline view settings for “{name}”.", name),
+            (false, true) => tlf!("FilmCraft was closed while “{name}” had unsaved changes.", name),
+            (false, false) => tlf!("FilmCraft quit unexpectedly while “{name}” had unsaved changes.", name),
+        }
+        .to_string();
+        // A view-only snapshot recovers onto the project file as it is now: say so when that file moved on.
+        if view_only && recovery_check_result(|| recovery_content_changed(candidate)) {
+            note.push(' ');
+            note.push_str(tl!("The project file has changed since this recovery snapshot. Recovering will replace its current contents."));
+        }
         let location = candidate.meta.project_path.as_deref().unwrap_or(tl!("The project had not been saved yet."));
         RecoveredDocument::new(&candidate.id, name, age).note(note).location(location)
     });
@@ -56,5 +64,32 @@ pub(crate) fn poll(app: &mut FilmcraftApp, ctx: &egui::Context) {
     }
     if advance {
         offer(app, ctx);
+    }
+}
+
+/// Whether the project file differs from the one a view-only snapshot was taken over.
+fn recovery_content_changed(candidate: &filmcraft_engine::autosave::RecoveryCandidate) -> bool {
+    candidate.meta.project_path.as_deref().is_some_and(|path| !path.is_empty() && filmcraft_engine::autosave::view_recovery_project_changed(candidate))
+}
+
+/// A comparison that panics counts as changed, so Recover is never offered as safe on a failed check.
+fn recovery_check_result(check: impl FnOnce() -> bool) -> bool {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(check)) {
+        Ok(changed) => changed,
+        Err(_) => {
+            log::error!("recovery project content comparison panicked; requiring confirmation");
+            true
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::recovery_check_result;
+
+    #[test]
+    fn recovery_content_check_panic_requires_confirmation_instead_of_sticking_pending() {
+        assert!(recovery_check_result(|| panic!("injected comparison failure")));
+        assert!(!recovery_check_result(|| false));
     }
 }

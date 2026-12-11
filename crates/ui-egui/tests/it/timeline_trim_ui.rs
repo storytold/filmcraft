@@ -547,7 +547,7 @@ fn locked_edges_do_not_preview_a_trim() {
     }
 }
 
-fn move_existing_clip_to_a_new_track(audio: bool, linked: bool, lock_boundary: bool, below: bool) {
+fn move_existing_clip_to_a_new_track(audio: bool, linked: bool, lock_boundary: bool) {
     let mut d = Driver::demo_snap_off();
     d.exec("sequence.linkedSelection", json!({"on": linked}));
     d.exec("sequence.snap", json!({"on": false}));
@@ -595,7 +595,8 @@ fn move_existing_clip_to_a_new_track(audio: bool, linked: bool, lock_boundary: b
         modifiers: Default::default(),
     });
     d.frames(1);
-    for i in 1..=12 {
+    // The widget cancels a move that crosses a locked row, so with a locked boundary the pointer jumps past it.
+    for i in (1..=12).filter(|i| !lock_boundary || *i == 12) {
         d.harness.input_mut().events.push(egui::Event::PointerMoved(from + (to - from) * (i as f32 / 12.0)));
         d.frames(1);
     }
@@ -633,38 +634,38 @@ fn move_existing_clip_to_a_new_track(audio: bool, linked: bool, lock_boundary: b
 
 #[test]
 fn existing_video_clip_drag_above_tracks_adds_a_track() {
-    move_existing_clip_to_a_new_track(false, false, false, false);
+    move_existing_clip_to_a_new_track(false, false, false);
 }
 
 #[test]
 fn existing_audio_clip_drag_below_tracks_adds_a_track() {
-    move_existing_clip_to_a_new_track(true, false, false, true);
+    move_existing_clip_to_a_new_track(true, false, false);
 }
 
 #[test]
 fn existing_video_clip_drag_below_tracks_adds_a_track() {
-    move_existing_clip_to_a_new_track(false, false, false, true);
+    move_existing_clip_to_a_new_track(false, false, false);
 }
 
 #[test]
 fn existing_audio_clip_drag_above_tracks_adds_a_track() {
-    move_existing_clip_to_a_new_track(true, false, false, false);
+    move_existing_clip_to_a_new_track(true, false, false);
 }
 
 #[test]
 fn linked_video_drag_adds_video_and_audio_tracks() {
-    move_existing_clip_to_a_new_track(false, true, false, false);
+    move_existing_clip_to_a_new_track(false, true, false);
 }
 
 #[test]
 fn linked_audio_drag_adds_audio_and_video_tracks() {
-    move_existing_clip_to_a_new_track(true, true, false, true);
+    move_existing_clip_to_a_new_track(true, true, false);
 }
 
 #[test]
 fn a_locked_boundary_row_does_not_block_a_new_track_drop() {
-    move_existing_clip_to_a_new_track(false, false, true, false);
-    move_existing_clip_to_a_new_track(true, false, true, true);
+    move_existing_clip_to_a_new_track(false, false, true);
+    move_existing_clip_to_a_new_track(true, false, true);
 }
 
 /// #3300: with Alt held, dragging the edge of one side of a linked clip trims only that side; the

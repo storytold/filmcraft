@@ -66,7 +66,7 @@ fn repeated_home_and_end_keys_reveal_a_playhead_already_at_the_endpoint() {
     let project = d.app().session.project.clone();
     let undo = d.app().session.history.undo.len();
     for (command, key, manual_scroll) in [("playhead.start", "Home", 5.0), ("playhead.end", "End", 0.0)] {
-        d.menu_command(command, json!({}));
+        d.menu(command);
         d.frames(3);
         let playhead = d.app().session.playhead();
         d.set_view(manual_scroll, 400.0);

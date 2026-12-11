@@ -50,6 +50,15 @@ impl Driver {
         self.frames(3);
     }
 
+    fn prompt_open(&mut self) -> bool {
+        self.ok("ui.inspect", json!({}))["dialogs"].as_array().is_some_and(|dialogs| dialogs.iter().any(|dialog| dialog["key"] == "quit"))
+    }
+
+    fn choose(&mut self, choice: &str) {
+        self.ok("ui.dialog.confirm", json!({"dialog": "top", "choice": choice}));
+        self.frames(3);
+    }
+
     fn prompt(&mut self) -> Value {
         self.ok("ui.inspect", json!({}))["dialogs"].as_array().unwrap().iter().find(|dialog| dialog["key"] == "quit").cloned().expect("quit save prompt")
     }
@@ -251,7 +260,7 @@ fn quit_save_waits_for_a_save_dialog_answered_later() {
 
 #[test]
 fn quit_confirms_view_only_project_changes() {
-    let mut d = Driver::new(true);
+    let mut d = Driver::new();
     d.app().session.project_view_changed();
     assert!(!d.app().session.is_dirty(), "the Timeline view change did not edit project content");
     assert!(d.app().session.has_unsaved_changes());
@@ -261,13 +270,13 @@ fn quit_confirms_view_only_project_changes() {
         d.frames(3);
     };
     close(&mut d);
-    assert!(d.app().ui.clip_dialog.is_some(), "Quit asks about the unsaved view change");
-    d.click("quit.cancel");
+    assert!(d.prompt_open(), "Quit asks about the unsaved view change");
+    d.choose("cancel");
     assert!(d.app().session.has_unsaved_changes(), "Cancel keeps the view-only change");
     assert!(!d.app().quit_confirmed);
 
     close(&mut d);
-    d.click("quit.dontSave");
+    d.choose("dontSave");
     assert!(d.app().quit_confirmed);
     assert!(!d.app().session.has_unsaved_changes(), "discarding the view change closes its recovery state");
 }
@@ -278,7 +287,7 @@ fn quitting_saves_timeline_slider_only_changes_and_reopens_them() {
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("view-only.fcproj");
     let _ = std::fs::remove_file(&path);
-    let mut d = Driver::new(true);
+    let mut d = Driver::new();
     d.ok("engine.execute", json!({"command": "file.saveAs", "params": {"path": path}}));
 
     d.ok("ui.set", json!({"timeline": {"pps": 137.0, "scroll": 4.25, "videoTrackHeight": 57.0}}));
@@ -288,8 +297,8 @@ fn quitting_saves_timeline_slider_only_changes_and_reopens_them() {
 
     d.harness.input_mut().viewports.entry(egui::ViewportId::ROOT).or_default().events.push(egui::ViewportEvent::Close);
     d.frames(3);
-    assert!(d.app().ui.clip_dialog.is_some(), "Quit asks to save the view-only slider change");
-    d.click("quit.save");
+    assert!(d.prompt_open(), "Quit asks to save the view-only slider change");
+    d.save();
     assert!(d.app().quit_confirmed, "Save on Quit completes the close");
     assert!(path.is_file(), "the project was saved before closing");
 

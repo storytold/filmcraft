@@ -157,7 +157,12 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, response: &egui::Response
     // only while a request's target is open, so the opener's own secondary clicks never open a stale target.
     Menu::context(tl!("Timeline"), response).anchor(anchor).open(Bind::bound(&mut open)).show(ui, |ui, _| match keyframes {
         Some(track) => crate::panels::timeline_automation::header_menu(app, ui, track, rect),
-        None => craft::menu::context::rows(ui, &nodes),
+        None => {
+            craft::menu::context::rows(ui, &nodes);
+            if matches!(target, MenuTarget::Clip(None)) {
+                hidden_slider_rows(app, ui);
+            }
+        }
     });
     app.tl.menus.open = open;
     if !open {
@@ -526,4 +531,38 @@ fn gap_nodes(app: &FilmcraftApp) -> Vec<Node> {
         Some(why) => item.tooltip(why.to_string()),
         None => item,
     })]
+}
+
+/// Timeline Slider Settings, Track Slider Settings and the Unhide rows: the room menu's last rows under a divider,
+/// each only while its own sliders are hidden.
+fn hidden_slider_rows(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
+    let ctx = ui.ctx().clone();
+    let unhide_bar = app.session.state.timeline_ui.zoom_bar_hidden;
+    let unhide_tracks = app.session.state.timeline_ui.track_slider_hidden;
+    if !(unhide_bar || unhide_tracks) {
+        return;
+    }
+    ui.separator();
+    if unhide_bar {
+        let r = ui.button(tl!("Timeline Slider Settings"));
+        app.auto.add("timeline.zoomBarSettings", r.rect, "Timeline Slider Settings");
+        if r.clicked() {
+            // the same settings popup as right-clicking the bar itself, in its default state
+            super::scrollbars::zoombar_state_reset(&ctx);
+            app.tl.zoombar_settings_pos = Some(r.rect.min);
+            // the two settings menus are mutually exclusive
+            app.tl.track_slider_settings_pos = None;
+            ui.close();
+        }
+    }
+    super::scrollbars::hidden_track_slider_settings_row(app, ui, &ctx);
+    if unhide_bar {
+        let r = ui.button(tl!("Unhide Timeline Slider"));
+        app.auto.add("timeline.unhideZoomBar", r.rect, "Unhide Timeline Slider");
+        if r.clicked() {
+            super::set_zoombar_hidden(app, &ctx, false);
+            ui.close();
+        }
+    }
+    super::scrollbars::hidden_track_slider_unhide_row(app, ui, &ctx);
 }

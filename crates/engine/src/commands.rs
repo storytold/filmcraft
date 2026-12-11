@@ -5626,19 +5626,20 @@ fn write_project(s: &mut Session, path: &str, adopt: bool) -> Result<Value> {
             let b = schema_backup_path(path, s.loaded_schema);
             match s.services.file_size(&b) {
                 Ok(_) => {}
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => match s.services.read_file_bounded(path, filmcraft_format::MAX_PROJECT_FILE_BYTES) {
-                    Ok(old) => {
-                        s.services.write_file(&b, &old).map_err(|e| EngineError::Other(format!("{b}: {e}")))?;
-                        backup = Some(b);
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    match s.services.read_file_bounded(path, filmcraft_format::MAX_PROJECT_FILE_BYTES) {
+                        Ok(old) => {
+                            s.services.write_file(&b, &old).map_err(|e| EngineError::Other(format!("{b}: {e}")))?;
+                            backup = Some(b);
+                        }
+                        Err(read_error) if read_error.kind() == std::io::ErrorKind::NotFound => {}
+                        Err(read_error) => {
+                            return Err(EngineError::Other(format!("cannot preserve the original project before saving: {path}: {read_error}")));
+                        }
                     }
-                    Err(read_error) if read_error.kind() == std::io::ErrorKind::NotFound => {}
-                    Err(read_error) => {
-                        return Err(EngineError::Other(format!("cannot preserve the original project before saving: {path}: {read_error}")));
-                    }
-                },
+                }
                 Err(error) => return Err(EngineError::Other(format!("cannot check the schema-upgrade backup {b}: {error}"))),
             }
-        }
         }
         s.services.write_file(path, &bytes).map_err(|e| EngineError::Other(format!("{path}: {e}")))
     })();
@@ -5721,6 +5722,9 @@ pub(crate) fn install_project(s: &mut Session, mut proj: filmcraft_project::Proj
 }
 
 fn open_project(s: &mut Session, path: &str, discard: bool) -> Result<Value> {
+    // the fence is held from before the read, so a pending autosave cannot overwrite the file between the read and the install
+    let fence_arc = s.project_file_fence.clone();
+    let mut fence = fence_arc.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let (loaded, bytes) = crate::project_import::read_with_bytes(&*s.services, path)?;
     let fingerprint = crate::autosave::snapshot_fingerprint(&bytes);
     let (from, migrated) = (loaded.schema_version, loaded.migrated());
@@ -5729,8 +5733,6 @@ fn open_project(s: &mut Session, path: &str, discard: bool) -> Result<Value> {
     // the snapshot's rotation may have removed the very version being opened: then nothing backs it
     // and it stays unsaved
     let backed = snapshot.is_none() || s.services.file_size(path).is_ok();
-    let fence_arc = s.project_file_fence.clone();
-    let mut fence = fence_arc.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     crate::masks::discard_jobs(s);
     install_project(s, loaded.project, Some(path.to_string()), backed);
     if let Some(view) = loaded.view {

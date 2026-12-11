@@ -719,8 +719,8 @@ pub(crate) mod tests {
 
     #[test]
     fn every_command_with_a_clip_dialog_can_be_bound() {
-        // This command is reached only after the template picker supplies its required `template`
-        // parameter; it cannot open a dialog by itself or be bound directly.
-        assert_dialog_commands_bindable("clip_dialogs::meta", |id| meta(id).is_some(), &["file.newProjectFromTemplate"]);
+        // The template command's prompt moved to `project_replace` upstream, so `meta` no longer opens a dialog for it
+        // and nothing needs excepting.
+        assert_dialog_commands_bindable("clip_dialogs::meta", |id| meta(id).is_some(), &[]);
     }
 }

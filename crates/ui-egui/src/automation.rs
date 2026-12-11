@@ -78,6 +78,34 @@ impl Registry {
     pub fn begin_frame(&mut self) {
         self.previous = std::mem::take(&mut self.elements);
     }
+    /// Hand this frame's elements to the access tree, where `ui.elements` and `ui.click {id}` find them by key: a
+    /// widget's own node takes the id as its automation key, a rect with no widget becomes an access region. The
+    /// frame's elements then stand as the previous ones.
+    pub fn publish(&mut self, ui: &egui::Ui) {
+        let mut seen = std::collections::HashSet::new();
+        let mut ours = HashMap::new();
+        for element in &self.elements {
+            if !seen.insert(element.id.clone()) {
+                continue;
+            }
+            match element.response_id {
+                Some(id) if ui.ctx().has_accesskit_node(id) => {
+                    ui.ctx().accesskit_node_builder(id, |node| node.set_author_id(element.id.clone()));
+                    ours.insert(element.id.clone(), craft::ui::runtime::egui::access::NodeKey::of(id).raw());
+                }
+                _ => {
+                    let [x, y, w, h] = element.rect;
+                    access_region(ui, &element.id, Rect::from_min_size(egui::pos2(x, y), egui::vec2(w, h)), &element.label);
+                    ours.insert(
+                        element.id.clone(),
+                        craft::ui::runtime::egui::access::NodeKey::of(ui.scope_id().with(("access-region", element.id.as_str()))).raw(),
+                    );
+                }
+            }
+        }
+        PUBLISHED.with(|p| *p.borrow_mut() = ours);
+        self.begin_frame();
+    }
     /// The entries of the last accepted UI pass, or the pass before it while the current pass is
     /// still being laid out (pass 0 clears `elements`; `drain_ui_requests` runs after the layout).
     pub fn all(&self) -> &[Element] {
@@ -97,6 +125,16 @@ impl Registry {
     pub fn query(&self, prefix: &str) -> Vec<&Element> {
         self.all().iter().filter(|e| e.id.starts_with(prefix)).collect()
     }
+}
+
+thread_local! {
+    /// The node each id of the last published frame names, by the node's raw id.
+    static PUBLISHED: std::cell::RefCell<HashMap<String, u64>> = std::cell::RefCell::new(HashMap::new());
+}
+
+/// The node the app published for `key` (`Registry::publish`), if it did.
+pub(crate) fn published_node(key: &str) -> Option<u64> {
+    PUBLISHED.with(|p| p.borrow().get(key).copied())
 }
 
 /// An automation id over `rect` with no widget of its own (a painted mark, a region of a component): an access node

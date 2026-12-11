@@ -45,6 +45,18 @@ pub(crate) fn open(app: &mut FilmcraftApp, ctx: &egui::Context) -> Result<Value,
     Ok(Value::Null)
 }
 
+/// Whether the Keyboard Shortcuts dialog is open.
+pub(crate) fn is_open(ctx: &egui::Context) -> bool {
+    super::dialogs::host(ctx).with(|host| host.get_mut::<HostedShortcuts>().is_some())
+}
+
+/// Opens the dialog for a shortcut another command already uses (the slider settings' warning mark). The dialog's
+/// own conflict handling lists who holds it.
+pub(crate) fn open_conflict_review(app: &mut FilmcraftApp, ctx: &egui::Context) {
+    // The dialog opens on the whole table; an open failure only leaves it closed.
+    let _ = open(app, ctx);
+}
+
 /// Every pass: puts the dialog's edits in force, runs its file steps, and keeps or drops its keymap when it closed.
 pub(crate) fn poll(app: &mut FilmcraftApp, ctx: &egui::Context) {
     let host = super::dialogs::host(ctx);

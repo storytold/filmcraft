@@ -1,6 +1,6 @@
 use super::{
-    Align2, Color32, CursorIcon, Drag, FilmcraftApp, Icon, Pos2, Rect, Sense, Tokens, close_zoombar_popup, family_contains_prev, family_push, grace_key, icons,
-    pos2, setting_hint, vec2,
+    Align2, Color32, CursorIcon, Drag, FilmcraftApp, Pos2, Rect, Sense, Tokens, close_zoombar_popup, family_contains_prev, family_push, grace_key, pos2,
+    setting_hint, vec2,
 };
 #[cfg(test)]
 use super::{flush_pending_zoombar_view_change, normalize_hex_edit, zoom_bar, zoombar_settings_popup};
@@ -336,10 +336,10 @@ fn conflicting_commands_for(app: &FilmcraftApp, command: fn(usize) -> Option<(&'
     let mut commands = app
         .session
         .shortcuts
-        .bindings
+        .flat_bindings()
         .iter()
         .filter_map(|binding| {
-            if binding.panel.as_deref().is_some_and(|p| p != "Timeline") {
+            if binding.panel.as_deref().is_some_and(|p| !p.eq_ignore_ascii_case("Timeline")) {
                 return None;
             }
             if own_command == binding.command {
@@ -531,7 +531,7 @@ pub fn hover_flyout(
                     // rows do, so the reset arrow lands at their distance from the right wall
                     let row_w = ui.available_width().max(170.0);
                     let (irow, _) = ui.allocate_exact_size(egui::vec2(row_w, 28.0), Sense::hover());
-                    let n_galley = ui.painter().layout_no_wrap((*name).to_string(), Tokens::ui(11.5), app.tokens.text);
+                    let n_galley = ui.painter().layout_no_wrap((*name).to_string(), Tokens::ui(11.5), Tokens::for_dark(app.ui.dark).text);
                     let bound = (profile.binding)(app, slot).clone();
                     let shown = if listening == Some(slot) {
                         if live.is_empty() { tl!("Enter Shortcut").to_string() } else { live.clone() }
@@ -567,7 +567,7 @@ pub fn hover_flyout(
                     let ibox = Rect::from_min_size(pos2(ix0 + n_galley.size().x + gap, irow.center().y - 10.0), egui::vec2(box_w, 20.0));
                     let bresp = ui.interact(ibox, flyout_id.with(("box", idx)), Sense::click());
                     if bresp.hovered() {
-                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                        crate::panels::timeline::scrollbars::slider_cursor(ui.ctx(), CursorIcon::PointingHand);
                     }
                     if bresp.clicked() {
                         // the new binding must work the moment it is captured: clicking into the
@@ -591,7 +591,7 @@ pub fn hover_flyout(
                         let r = Rect::from_min_size(pos2(ibox.max.x + 12.0, ibox.center().y - 10.0), vec2(other_w, 20.0));
                         let response = ui.interact(r, flyout_id.with("sequence-box"), Sense::click());
                         if response.hovered() {
-                            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                            crate::panels::timeline::scrollbars::slider_cursor(ui.ctx(), CursorIcon::PointingHand);
                         }
                         if response.clicked() {
                             app.ui.focused = crate::dock::PanelKind::Timeline;
@@ -628,23 +628,28 @@ pub fn hover_flyout(
                                 .interact(warning, flyout_id.with((&warn_id, idx)), Sense::click())
                                 .on_hover_text(tl!("This shortcut is already assigned. Open Keyboard Shortcuts to review it."));
                             if response.hovered() {
-                                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                                crate::panels::timeline::scrollbars::slider_cursor(ui.ctx(), CursorIcon::PointingHand);
                             }
                             if response.clicked() {
                                 let query = warn_text.to_owned();
                                 ui.ctx().data_mut(|d| d.insert_temp(controls_listen_key(), None::<usize>));
                                 (profile.close_for_conflict)(app, ui.ctx());
-                                crate::panels::shortcuts_dialog::open_conflict_review(app, &query, &conflicts);
+                                let _ = (&query, &conflicts);
+                                crate::panels::shortcuts::open_conflict_review(app, ui.ctx());
                             }
                             app.auto.add(&format!("{auto_id}.{warn_id}"), warning, "This shortcut is already assigned.");
                         }
                     }
-                    ui.painter().galley(pos2(ix0, irow.center().y - n_galley.size().y / 2.0), n_galley, app.tokens.text);
+                    ui.painter().galley(pos2(ix0, irow.center().y - n_galley.size().y / 2.0), n_galley, Tokens::for_dark(app.ui.dark).text);
                     // the circular reset arrow, the Effect Controls / Minimap colour rows' one
                     let rr = Rect::from_center_size(pos2(irow.max.x - 14.0, irow.center().y), vec2(16.0, 16.0));
                     let rresp = ui.interact(rr, flyout_id.with(("reset", idx)), Sense::click()).on_hover_text(tl!("Reset"));
                     app.auto.add(&format!("{auto_id}.reset{idx}"), rr, tl!("Reset"));
-                    icons::paint(ui.painter(), rr.shrink(2.0), Icon::Reset, if rresp.hovered() { app.tokens.text } else { app.tokens.text_dim });
+                    super::icon::reset(
+                        ui.painter(),
+                        rr.shrink(2.0),
+                        if rresp.hovered() { Tokens::for_dark(app.ui.dark).text } else { Tokens::for_dark(app.ui.dark).text_dim },
+                    );
                     if rresp.clicked() {
                         (profile.reset)(app, slot);
                         if let Some(other_slot) = secondary_slot {
@@ -657,13 +662,19 @@ pub fn hover_flyout(
                     let mut left = app.session.state.timeline_ui.control_tracks_angle_left;
                     let mut right = app.session.state.timeline_ui.control_tracks_angle_right;
                     let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 28.0), Sense::hover());
-                    let label = ui.painter().layout_no_wrap(tl!("Track Control Angle:").to_owned(), Tokens::ui(11.5), app.tokens.text);
+                    let label = ui.painter().layout_no_wrap(tl!("Track Control Angle:").to_owned(), Tokens::ui(11.5), Tokens::for_dark(app.ui.dark).text);
                     let group_width = label.size().x + 6.0 + 34.0 + 6.0 + 14.0 + 6.0 + 34.0;
                     let x = row.center().x - group_width / 2.0;
-                    ui.painter().galley(pos2(x, row.center().y - label.size().y / 2.0), label.clone(), app.tokens.text);
+                    ui.painter().galley(pos2(x, row.center().y - label.size().y / 2.0), label.clone(), Tokens::for_dark(app.ui.dark).text);
                     let left_rect = Rect::from_min_size(pos2(x + label.size().x + 6.0, row.center().y - 10.0), vec2(34.0, 20.0));
                     let right_rect = left_rect.translate(vec2(60.0, 0.0));
-                    ui.painter().text(pos2(left_rect.right() + 13.0, row.center().y), Align2::CENTER_CENTER, tl!("to"), Tokens::ui(11.5), app.tokens.text);
+                    ui.painter().text(
+                        pos2(left_rect.right() + 13.0, row.center().y),
+                        Align2::CENTER_CENTER,
+                        tl!("to"),
+                        Tokens::ui(11.5),
+                        Tokens::for_dark(app.ui.dark).text,
+                    );
                     let (l, r) = ui
                         .scope(|ui| {
                             ui.visuals_mut().widgets.inactive.bg_fill = Color32::from_gray(16);
@@ -676,7 +687,11 @@ pub fn hover_flyout(
                     app.auto.add("timeline.zoomBar.settings.controlsFlyout.angleRight", r.rect, "Right angle");
                     let reset = Rect::from_center_size(pos2(row.max.x - 14.0, row.center().y), vec2(16.0, 16.0));
                     let reset_response = ui.interact(reset, flyout_id.with("angle-reset"), Sense::click()).on_hover_text(tl!("Reset"));
-                    icons::paint(ui.painter(), reset.shrink(2.0), Icon::Reset, if reset_response.hovered() { app.tokens.text } else { app.tokens.text_dim });
+                    super::icon::reset(
+                        ui.painter(),
+                        reset.shrink(2.0),
+                        if reset_response.hovered() { Tokens::for_dark(app.ui.dark).text } else { Tokens::for_dark(app.ui.dark).text_dim },
+                    );
                     app.auto.add("timeline.zoomBar.settings.controlsFlyout.angleReset", reset, "Reset angle");
                     if reset_response.clicked() {
                         left = 71.565_05;
@@ -916,7 +931,7 @@ pub fn route_slider_shortcut_with_track(
     if reconcile_controls_capture(app, ctx) {
         return;
     }
-    if controls_listening(ctx) || ctx.text_edit_focused() || app.dialog == Some(crate::Dialog::Shortcuts) {
+    if controls_listening(ctx) || ctx.text_edit_focused() || crate::panels::shortcuts::is_open(ctx) {
         return;
     }
     let combo_key = egui::Id::unique("timeline-controls-held-modifiers");
@@ -971,7 +986,7 @@ pub fn route_forwarded_slider_shortcut_with_track(
     track_available: TrackShortcutAvailability,
     route_track: TrackShortcutRouter,
 ) {
-    if reconcile_controls_capture(app, ctx) || controls_listening(ctx) || ctx.text_edit_focused() || app.dialog == Some(crate::Dialog::Shortcuts) {
+    if reconcile_controls_capture(app, ctx) || controls_listening(ctx) || ctx.text_edit_focused() || crate::panels::shortcuts::is_open(ctx) {
         return;
     }
     let Some(text) = chord_and_button(events, modifiers) else { return };
@@ -1145,7 +1160,7 @@ mod slider_clipboard_shortcut_tests {
     fn reordered_modifier_shortcut_is_normalized_and_activates_center_action() {
         let mut session = filmcraft_engine::Session::default();
         session.execute("file.openDemoProject", serde_json::json!({})).expect("open a Timeline project");
-        let mut app = crate::FilmcraftApp::new(session);
+        let mut app = crate::FilmcraftApp::new(session, &egui::Context::default());
         app.ui.focused = crate::dock::PanelKind::Timeline;
 
         super::set_slider_binding(&mut app, false, 0, "Shift + Ctrl + K");
@@ -1173,7 +1188,7 @@ mod slider_clipboard_shortcut_tests {
 
     #[test]
     fn zoom_slider_reset_restores_its_declared_defaults() {
-        let mut app = crate::FilmcraftApp::new(filmcraft_engine::Session::default());
+        let mut app = crate::FilmcraftApp::new(filmcraft_engine::Session::default(), &egui::Context::default());
         app.session.shortcuts.set("timeline.sliderCenter", "Ctrl+K", None, false, true).expect("assign zoom-slider key");
         app.session.shortcuts.set("timeline.sliderExplode", "Ctrl+J", None, false, true).expect("assign zoom-slider explode key");
         app.session.state.timeline_ui.control_center_on_playhead = "Ctrl + K".into();
@@ -1188,7 +1203,7 @@ mod slider_clipboard_shortcut_tests {
 
     #[test]
     fn resetting_zoom_controls_restores_spaced_gesture_labels() {
-        let mut app = crate::FilmcraftApp::new(filmcraft_engine::Session::default());
+        let mut app = crate::FilmcraftApp::new(filmcraft_engine::Session::default(), &egui::Context::default());
         app.session.shortcuts.set_gesture("timeline.zoomScroll", "Ctrl + Shift + Scroll").expect("set a custom zoom gesture");
         super::reset_slider_binding(&mut app, false, 7);
         assert_eq!(super::control_binding(&mut app, 7), "Alt + Scroll");
@@ -1217,7 +1232,7 @@ mod slider_clipboard_shortcut_tests {
 
     #[test]
     fn controls_capture_persists_pointer_gestures_and_multi_modifier_chords() {
-        let mut app = crate::FilmcraftApp::new(filmcraft_engine::Session::default());
+        let mut app = crate::FilmcraftApp::new(filmcraft_engine::Session::default(), &egui::Context::default());
         super::set_slider_binding(&mut app, false, 0, "Double Click");
         assert_eq!(app.session.shortcuts.primary("timeline.sliderCenter").as_deref(), Some("Double Click"));
         assert_eq!(app.session.state.timeline_ui.control_center_on_playhead, "Double Click");
@@ -1228,7 +1243,7 @@ mod slider_clipboard_shortcut_tests {
         super::set_slider_binding(&mut app, false, 0, "Ctrl + Shift + Alt + K");
         let chord = app.session.shortcuts.primary("timeline.sliderCenter").expect("the key chord was recorded");
         let parsed = filmcraft_engine::shortcuts::Chord::parse(&chord).expect("the multi-modifier chord is valid");
-        assert_eq!(parsed.key, "K");
+        assert_eq!(parsed.key.to_string(), "K");
         assert!(parsed.mods.shift && parsed.mods.alt && (parsed.mods.ctrl || parsed.mods.cmd));
     }
 
@@ -1259,7 +1274,7 @@ mod slider_clipboard_shortcut_tests {
 
         let mut session = filmcraft_engine::Session::default();
         session.execute("file.openDemoProject", serde_json::json!({})).unwrap();
-        let mut app = crate::FilmcraftApp::new(session);
+        let mut app = crate::FilmcraftApp::new(session, &egui::Context::default());
         app.ui.focused = crate::dock::PanelKind::Timeline;
         app.tl.zoombar_settings_pos = Some(egui::pos2(10.0, 10.0));
         let ctx = egui::Context::default();
@@ -1307,7 +1322,7 @@ mod slider_clipboard_shortcut_tests {
 
     #[test]
     fn click_gesture_conflicts_include_same_and_other_slider_surfaces() {
-        let mut app = crate::FilmcraftApp::new(filmcraft_engine::Session::default());
+        let mut app = crate::FilmcraftApp::new(filmcraft_engine::Session::default(), &egui::Context::default());
         super::set_slider_binding(&mut app, false, 1, "Double Click");
         assert!(super::binding_conflicts(&app, false, 1, "Double Click"), "Explode must warn on Center's default Double Click");
 
@@ -1323,7 +1338,7 @@ mod slider_clipboard_shortcut_tests {
 
     #[test]
     fn built_in_gestures_shared_between_slider_surfaces_are_not_conflicts() {
-        let app = crate::FilmcraftApp::new(filmcraft_engine::Session::default());
+        let app = crate::FilmcraftApp::new(filmcraft_engine::Session::default(), &egui::Context::default());
         assert!(!super::binding_conflicts(&app, false, 0, "Double Click"), "Center on Playhead and Mirror act on separate sliders");
         assert!(!super::binding_conflicts(&app, false, 2, "Shift + Drag"), "the zoom and track sliders have separate alternate-drag gestures");
         assert!(!super::binding_conflicts(&app, true, 0, "Double Click"), "Mirror and Center on Playhead act on separate sliders");
@@ -1334,7 +1349,7 @@ mod slider_clipboard_shortcut_tests {
     fn rendered_conflict_warnings_appear_on_both_gesture_rows_during_capture() {
         use egui::{RawInput, Rect, pos2, vec2};
 
-        let mut app = crate::FilmcraftApp::new(filmcraft_engine::Session::default());
+        let mut app = crate::FilmcraftApp::new(filmcraft_engine::Session::default(), &egui::Context::default());
         super::set_slider_binding(&mut app, false, 1, "Double Click");
         app.tl.zoombar_settings_pos = Some(pos2(16.0, 16.0));
         let ctx = egui::Context::default();
@@ -1369,7 +1384,7 @@ mod slider_clipboard_shortcut_tests {
     fn built_in_cross_surface_gestures_render_without_conflict_icons_in_both_menus() {
         use egui::{RawInput, Rect, pos2, vec2};
 
-        let mut app = crate::FilmcraftApp::new(filmcraft_engine::Session::default());
+        let mut app = crate::FilmcraftApp::new(filmcraft_engine::Session::default(), &egui::Context::default());
         let ctx = egui::Context::default();
         let screen_rect = Rect::from_min_size(pos2(0.0, 0.0), vec2(1280.0, 900.0));
 
@@ -1411,7 +1426,7 @@ mod slider_clipboard_shortcut_tests {
     fn zoom_timeline_triple_click_marks_both_controls_rows() {
         use egui::{Event, PointerButton, RawInput, Rect, pos2, vec2};
 
-        let mut app = crate::FilmcraftApp::new(filmcraft_engine::Session::default());
+        let mut app = crate::FilmcraftApp::new(filmcraft_engine::Session::default(), &egui::Context::default());
         app.tl.zoombar_settings_pos = Some(pos2(16.0, 16.0));
         let ctx = egui::Context::default();
         let screen_rect = Rect::from_min_size(pos2(0.0, 0.0), vec2(1280.0, 900.0));
@@ -1473,7 +1488,7 @@ mod slider_clipboard_shortcut_tests {
     fn rendered_track_conflicts_warn_on_the_default_and_changed_gesture_rows_during_capture() {
         use egui::{RawInput, Rect, pos2, vec2};
 
-        let mut app = crate::FilmcraftApp::new(filmcraft_engine::Session::default());
+        let mut app = crate::FilmcraftApp::new(filmcraft_engine::Session::default(), &egui::Context::default());
         super::set_slider_binding(&mut app, true, 1, "Double Click");
         app.tl.track_slider_settings_pos = Some(pos2(16.0, 16.0));
         let ctx = egui::Context::default();
@@ -1509,7 +1524,7 @@ mod slider_clipboard_shortcut_tests {
     fn controls_capture_escape_and_idle_timeout_unbind_the_active_shortcut() {
         use egui::{Event, Key, RawInput};
 
-        let mut app = crate::FilmcraftApp::new(filmcraft_engine::Session::default());
+        let mut app = crate::FilmcraftApp::new(filmcraft_engine::Session::default(), &egui::Context::default());
         super::set_slider_binding(&mut app, false, 0, "Ctrl + K");
         let ctx = egui::Context::default();
         ctx.data_mut(|data| {
@@ -1553,12 +1568,12 @@ mod slider_clipboard_shortcut_tests {
 
         let mut session = filmcraft_engine::Session::default();
         session.execute("file.openDemoProject", serde_json::json!({})).unwrap();
-        let mut app = crate::FilmcraftApp::new(session);
+        let mut app = crate::FilmcraftApp::new(session, &egui::Context::default());
         let sequence = app.session.state.active_sequence.and_then(|id| app.session.project.sequence(id)).unwrap().clone();
         let bar = Rect::from_min_max(pos2(10.0, 100.0), pos2(990.0, 116.0));
         let ctx = egui::Context::default();
         ctx.data_mut(|data| data.insert_temp(super::zoom_bar::zoombar_popup_open_key(), true));
-        let tokens = app.tokens;
+        let tokens = crate::panels::timeline::scrollbars::Tokens::for_dark(app.ui.dark);
         let input = RawInput {
             screen_rect: Some(Rect::from_min_max(pos2(0.0, 0.0), pos2(1_000.0, 600.0))),
             events: vec![Event::Key { key: Key::Escape, physical_key: Some(Key::Escape), pressed: true, repeat: false, modifiers: Modifiers::NONE }],
@@ -1599,7 +1614,7 @@ mod slider_clipboard_shortcut_tests {
         let mut session = Session::default();
         session.execute("file.openDemoProject", serde_json::json!({})).unwrap();
         session.state.timeline_ui.control_center_on_playhead = "Ctrl + C".into();
-        let mut app = FilmcraftApp::new(session);
+        let mut app = FilmcraftApp::new(session, &egui::Context::default());
         app.ui.focused = PanelKind::Timeline;
         let ctx = egui::Context::default();
         ctx.data_mut(|d| {
@@ -1628,7 +1643,7 @@ mod slider_clipboard_shortcut_tests {
     #[test]
     fn controls_capture_clears_when_timeline_loses_its_session_context() {
         use crate::{FilmcraftApp, dock::PanelKind};
-        let app = FilmcraftApp::new(filmcraft_engine::Session::default());
+        let app = FilmcraftApp::new(filmcraft_engine::Session::default(), &egui::Context::default());
         let ctx = egui::Context::default();
         ctx.data_mut(|d| {
             d.insert_temp(super::controls_listen_key(), Some(2usize));
@@ -1639,7 +1654,7 @@ mod slider_clipboard_shortcut_tests {
         assert!(!super::controls_listening(&ctx));
         assert!(!ctx.data(|d| d.get_temp::<bool>(super::controls_listen_track_key()).unwrap_or(false)));
 
-        let mut app = FilmcraftApp::new(filmcraft_engine::Session::default());
+        let mut app = FilmcraftApp::new(filmcraft_engine::Session::default(), &egui::Context::default());
         app.ui.focused = PanelKind::Timeline;
         ctx.data_mut(|d| d.insert_temp(super::controls_listen_key(), Some(2usize)));
         let mut output = ctx.run_ui(Default::default(), |ui| super::route_zoom_slider_shortcut(&app, ui.ctx()));
@@ -1648,7 +1663,7 @@ mod slider_clipboard_shortcut_tests {
 
         let mut session = filmcraft_engine::Session::default();
         session.execute("file.openDemoProject", serde_json::json!({})).unwrap();
-        let mut app = FilmcraftApp::new(session);
+        let mut app = FilmcraftApp::new(session, &egui::Context::default());
         app.ui.focused = PanelKind::Timeline;
         ctx.data_mut(|d| {
             d.insert_temp(super::controls_listen_key(), Some(2usize));
@@ -1680,14 +1695,14 @@ mod slider_clipboard_shortcut_tests {
 
         let mut session = Session::default();
         session.execute("file.openDemoProject", serde_json::json!({})).expect("open demo project");
-        let mut app = FilmcraftApp::new(session);
+        let mut app = FilmcraftApp::new(session, &egui::Context::default());
         app.ui.focused = PanelKind::Timeline;
         let sequence = app.session.state.active_sequence.and_then(|id| app.session.project.sequence(id)).expect("demo sequence").clone();
         let bar = Rect::from_min_max(pos2(10.0, 100.0), pos2(990.0, 116.0));
         let pointer = pos2(400.0, bar.center().y);
         let ctx = egui::Context::default();
         let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(1_000.0, 700.0));
-        let tokens = app.tokens;
+        let tokens = crate::panels::timeline::scrollbars::Tokens::for_dark(app.ui.dark);
         let open = RawInput {
             screen_rect: Some(screen),
             time: Some(1.0),
@@ -1736,7 +1751,7 @@ mod slider_clipboard_shortcut_tests {
 
     #[test]
     fn zoom_setting_change_flushes_after_popup_stops_drawing() {
-        let mut app = crate::FilmcraftApp::new(filmcraft_engine::Session::default());
+        let mut app = crate::FilmcraftApp::new(filmcraft_engine::Session::default(), &egui::Context::default());
         let before = app.session.view_epoch;
         let ctx = egui::Context::default();
         let key = egui::Id::unique("tl-zoombar-view-pending");
@@ -1754,7 +1769,7 @@ mod slider_clipboard_shortcut_tests {
         let mut session = Session::default();
         session.execute("file.openDemoProject", serde_json::json!({})).unwrap();
         session.state.timeline_ui.control_center_on_playhead = "Ctrl + C".into();
-        let mut app = FilmcraftApp::new(session);
+        let mut app = FilmcraftApp::new(session, &egui::Context::default());
         app.ui.focused = PanelKind::Timeline;
         let ctx = egui::Context::default();
         ctx.data_mut(|d| {
@@ -1786,7 +1801,7 @@ mod slider_clipboard_shortcut_tests {
         let mut session = Session::default();
         session.execute("file.openDemoProject", serde_json::json!({})).unwrap();
         session.state.timeline_ui.control_center_on_playhead = "Ctrl + C".into();
-        let mut app = FilmcraftApp::new(session);
+        let mut app = FilmcraftApp::new(session, &egui::Context::default());
         app.ui.focused = PanelKind::Timeline;
         let ctx = egui::Context::default();
         ctx.data_mut(|d| {

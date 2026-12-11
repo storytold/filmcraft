@@ -102,6 +102,12 @@ impl FilmcraftApp {
         self.pending_pick()
     }
 
+    /// Whether a modal dialog is open: a file dialog, the save prompt, or any framework modal layer shown last
+    /// frame (Settings, Recovery and Revert are among them). The slider shortcuts and popups stand aside meanwhile.
+    pub(crate) fn modal_open(&self, ctx: &egui::Context) -> bool {
+        self.native_dialog_open() || self.save_prompt.is_some() || ctx.memory(|memory| memory.top_modal_layer().is_some())
+    }
+
     /// Whether an open file dialog holds the app modal (#2018): the runtime drops the window system's input
     /// (`WindowInput::Dropped`, as under `--control-input-only`), so clicks, keys, drops onto any window and native-menu
     /// commands other than Quit do nothing while it is up. A close request still runs the close path, so Quit works,

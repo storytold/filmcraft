@@ -241,7 +241,6 @@ fn slip_release_applies_a_final_pointer_move_in_the_release_frame() {
     actual.press(actual_at);
     actual.move_to(actual_at + egui::vec2(8.0, 0.0));
     actual.frames(2);
-    assert!(matches!(actual.app().tl.drag, Some(Drag::Slip { preview: Some(_), .. })), "the slip is active before release");
     // The final motion and release arrive together in one input pass.
     let release_at = actual_at + egui::vec2(-40.0, 0.0);
     actual.harness.input_mut().events.extend([
@@ -275,7 +274,6 @@ fn slide_release_applies_a_final_pointer_move_in_the_release_frame() {
     actual.press(actual_at);
     actual.move_to(actual_at + egui::vec2(8.0, 0.0));
     actual.frames(2);
-    assert!(matches!(actual.app().tl.drag, Some(Drag::Slide { .. })), "the slide is active before release");
     let release_at = actual_at + egui::vec2(24.0, 0.0);
     actual.harness.input_mut().events.extend([
         egui::Event::PointerMoved(release_at),

@@ -160,6 +160,10 @@ fn a_reopened_project_shows_its_tabs_as_they_were_left() {
     e.ok("ui.set", json!({"timeline": {"pps": 77.0, "scroll": 9.0}}));
     e.frames(3);
     e.exec("file.open", json!({"path": path}));
+    // the other window's own view change is unsaved, so Open asks first (the view is saved state); Don't Save takes the file
+    if e.ok("ui.inspect", json!({}))["dialogs"].as_array().is_some_and(|dialogs| !dialogs.is_empty()) {
+        e.ok("ui.dialog.confirm", json!({"dialog": "top", "choice": "dontSave"}));
+    }
     e.frames(3);
     assert_eq!((e.open(), e.active()), (vec![other, main], other));
     assert_eq!(e.view(), left_other);

@@ -684,6 +684,14 @@ fn route(
     result
 }
 
+/// Save commands may arrive after Timeline drawing changed the view but before the next normal sync pass. Checkpoint
+/// geometry for UI and automation callers before either route executes.
+fn sync_view_before_save(app: &mut FilmcraftApp, id: &str) {
+    if matches!(id, "file.autoSaveNow" | "file.save" | "file.saveAs" | "file.saveCopy" | "file.saveAll") {
+        app.sync_timeline_view();
+    }
+}
+
 fn route_command(
     app: &mut FilmcraftApp,
     ctx: &egui::Context,
@@ -691,6 +699,7 @@ fn route_command(
     mut params: Value,
     pasted: Option<craft::ui::runtime::commands::ClipContent>,
 ) -> Result<Value, String> {
+    sync_view_before_save(app, id);
     app.ui.script.sync_project(&app.session.project_instance, &app.session.state.script_tabs);
     if let Some(command) = export_preview_command(app, id, &params) {
         return crate::panels::export_mode::preview_command(app, command, &params);
@@ -888,13 +897,17 @@ fn route_command(
             let source = targets_source(app, &params);
             params.as_object_mut().ok_or("command parameters must be an object")?.insert("target".into(), json!(if source { "source" } else { "program" }));
         }
-        if params.get("path").is_none() {
+        if menu && params.get("path").is_none() {
             return crate::panels::frame_export::open(app, ctx, &params);
         }
     }
     if id == "perf.stats" {
         // the engine's counters plus playback, frame workers and UI timings
         return Ok(crate::perf::stats(app));
+    }
+    if matches!(id, "file.closeProject" | "file.closeAllProjects" | "file.open" | "file.revert" | "app.quit") {
+        crate::panels::timeline::flush_pending_zoombar_view_change(app, ctx);
+        app.sync_timeline_view();
     }
     // Close Project's and Quit's Save Project prompts are confirmations: `engine.execute` still gets them
     if let Some(r) = crate::panels::save_prompts::route(app, ctx, id, &params) {
@@ -966,7 +979,7 @@ fn route_command(
         }
         return r;
     }
-    if let Some(r) = crate::panels::voiceover::route(app, ctx, id, &params, true) {
+    if let Some(r) = crate::panels::voiceover::route(app, ctx, id, &params, menu) {
         return r;
     }
     if let Some(r) = crate::panels::misc::route_history(app, ctx, id, &params) {
@@ -1086,6 +1099,10 @@ fn route_command(
         }
         "view.zoomIn" | "view.zoomOut" | "view.zoomToSequence" => {
             use craft::timeline::ui::view::TimeCommand;
+            // Zoom waits for a Timeline that has a usable width
+            if !app.last_timeline_width.is_finite() || app.last_timeline_width <= 1.0 {
+                return Ok(Value::Null);
+            }
             let command = match id {
                 "view.zoomIn" => TimeCommand::ZoomIn,
                 "view.zoomOut" => TimeCommand::ZoomOut,
@@ -1192,52 +1209,52 @@ fn route_command(
         }
         "help.shortcuts" | "app.keyboardShortcuts" => return crate::panels::shortcuts::open(app, ctx),
         // File ▸ Export ▸ AAF… / OMF… open their settings dialogs; with a path they export directly.
-        "file.exportAaf" | "file.exportOmf" if params.get("path").is_none() => {
+        "file.exportAaf" | "file.exportOmf" if menu && params.get("path").is_none() => {
             filmcraft_engine::find_command(id).map_or(Ok(()), |c| (c.enabled)(&app.session))?;
             return crate::panels::interchange_export::open(app, ctx, id);
         }
         // File ▸ Export ▸ Captions… (and the Text panel's Export captions…) opens the caption export
         // settings (#3365); with a path it exports directly.
-        "captions.export" if params.get("path").is_none() => {
+        "captions.export" if menu && params.get("path").is_none() => {
             filmcraft_engine::find_command(id).map_or(Ok(()), |c| (c.enabled)(&app.session))?;
             return crate::panels::caption_export::open(app, ctx, &params);
         }
         // File ▸ Export ▸ Media… opens the Export mode, like ⌘M (#382); with a path it exports directly.
-        "file.exportMedia" if params.get("path").is_none() => {
+        "file.exportMedia" if menu && params.get("path").is_none() => {
             filmcraft_engine::find_command(id).map_or(Ok(()), |c| (c.enabled)(&app.session))?;
             app.set_mode(Mode::Export);
             return Ok(json!({"mode": "export"}));
         }
         // Audio Gain from the menu or G opens the dialog; with params it applies directly.
-        "clip.audioGain" if params.as_object().is_none_or(|m| m.is_empty()) => {
+        "clip.audioGain" if menu && params.as_object().is_none_or(|m| m.is_empty()) => {
             filmcraft_engine::find_command("clip.audioGain").map_or(Ok(()), |c| (c.enabled)(&app.session))?;
             return crate::panels::dialogs::open_audio_gain(app, ctx);
         }
         // Colour dialogs from the menus; with params the engine command applies directly.
-        "clip.interpretFootage" if params.get("colorSpace").is_none() && params.get("pixelAspect").is_none() => {
+        "clip.interpretFootage" if menu && params.get("colorSpace").is_none() && params.get("pixelAspect").is_none() => {
             filmcraft_engine::find_command(id).map_or(Ok(()), |c| (c.enabled)(&app.session))?;
             return crate::panels::color_dialogs::open_interpret(app, ctx, &params);
         }
         // Remix Properties… from the menu opens the dialog; with params it applies directly.
-        "clip.remix.properties" if params.as_object().is_none_or(|m| m.is_empty()) => {
+        "clip.remix.properties" if menu && params.as_object().is_none_or(|m| m.is_empty()) => {
             filmcraft_engine::find_command(id).map_or(Ok(()), |c| (c.enabled)(&app.session))?;
             return crate::panels::remix::open(app, ctx);
         }
         // Add Tracks… from the menu opens the dialog (new tracks after the last ones, as Premiere
         // offers); with params it adds the tracks directly.
-        "sequence.addTracks" if params.as_object().is_none_or(|m| m.is_empty()) => {
+        "sequence.addTracks" if menu && params.as_object().is_none_or(|m| m.is_empty()) => {
             filmcraft_engine::find_command(id).map_or(Ok(()), |c| (c.enabled)(&app.session))?;
             crate::panels::track_dialogs::open_add(app, ctx);
             return Ok(json!({"dialog": "addTracks"}));
         }
-        "sequence.deleteTracks" if params.as_object().is_none_or(|m| m.is_empty()) => {
+        "sequence.deleteTracks" if menu && params.as_object().is_none_or(|m| m.is_empty()) => {
             filmcraft_engine::find_command(id).map_or(Ok(()), |c| (c.enabled)(&app.session))?;
             crate::panels::track_dialogs::open_delete(app, ctx);
             return Ok(json!({"dialog": "deleteTracks"}));
         }
         // Sequence Settings… from the menu opens the dialog; with params the engine command applies
         // them directly.
-        "sequence.settings" if params.as_object().is_none_or(|m| m.is_empty()) => {
+        "sequence.settings" if menu && params.as_object().is_none_or(|m| m.is_empty()) => {
             filmcraft_engine::find_command(id).map_or(Ok(()), |c| (c.enabled)(&app.session))?;
             crate::panels::sequence_settings::open(app, ctx);
             return Ok(json!({"dialog": "sequenceSettings"}));
@@ -1248,7 +1265,7 @@ fn route_command(
             crate::panels::sequence_settings::open_new(app, ctx, crate::panels::project::bin_only(&params));
             return Ok(json!({"dialog": "newSequence"}));
         }
-        "sequence.colorSettings" if params.as_object().is_none_or(|m| m.is_empty()) => {
+        "sequence.colorSettings" if menu && params.as_object().is_none_or(|m| m.is_empty()) => {
             filmcraft_engine::find_command(id).map_or(Ok(()), |c| (c.enabled)(&app.session))?;
             return crate::panels::color_dialogs::open_sequence(app, ctx);
         }
@@ -1310,15 +1327,16 @@ fn route_command(
         return Ok(Value::Null);
     }
     // File dialogs for commands that need a path.
-    if (id == "file.import" && params.get("paths").is_none() && params.get("path").is_none())
-        || (id == "file.importImageSequence" && params.get("path").is_none())
-        || (id == "file.saveAs" && params.get("path").is_none())
-        || (id == "file.saveCopy" && params.get("path").is_none())
-        || (id == "file.open" && params.get("path").is_none())
-        || (id == "file.save" && params.get("path").is_none() && app.session.path.is_none())
-        || (id == "captions.import" && params.get("path").is_none())
-        || (id == "graphics.newFromFile" && params.get("path").is_none())
-        || (crate::EXPORT_SAVE_DIALOGS.iter().any(|(c, ..)| *c == id) && params.get("path").is_none())
+    if menu
+        && ((id == "file.import" && params.get("paths").is_none() && params.get("path").is_none())
+            || (id == "file.importImageSequence" && params.get("path").is_none())
+            || (id == "file.saveAs" && params.get("path").is_none())
+            || (id == "file.saveCopy" && params.get("path").is_none())
+            || (id == "file.open" && params.get("path").is_none())
+            || (id == "file.save" && params.get("path").is_none() && app.session.path.is_none())
+            || (id == "captions.import" && params.get("path").is_none())
+            || (id == "graphics.newFromFile" && params.get("path").is_none())
+            || (crate::EXPORT_SAVE_DIALOGS.iter().any(|(c, ..)| *c == id) && params.get("path").is_none()))
     {
         return app.file_dialog(ctx, id, &params);
     }
@@ -1628,6 +1646,87 @@ pub struct MenuItem {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hidden_slider_restore_is_not_registered_as_a_global_command() {
+        assert!(!external_commands().iter().any(|command| command.id == "timeline.showHiddenSliders"));
+    }
+
+    #[test]
+    fn fast_timeline_scroll_has_no_default_binding() {
+        let command = external_commands().into_iter().find(|command| command.id == "timeline.fastScroll").expect("Fast Timeline Scroll command");
+        assert!(command.defaults.is_empty());
+    }
+
+    #[test]
+    fn a_pending_slider_setting_change_prompts_before_closing_the_project() {
+        let mut session = filmcraft_engine::Session::default();
+        session.execute("file.openDemoProject", json!({})).unwrap();
+        let active = session.state.active_sequence.unwrap();
+        let mut app = FilmcraftApp::new(session, &egui::Context::default());
+        let shown = filmcraft_engine::project::SequenceView {
+            pps: app.ui.timeline.target_pps,
+            scroll: app.ui.timeline.target_scroll,
+            v_scroll: app.ui.timeline.v_scroll,
+            a_scroll: app.ui.timeline.a_scroll,
+            video_track_h: app.ui.timeline.video_track_h,
+            audio_track_h: app.ui.timeline.audio_track_h,
+        };
+        app.timeline_view_of = Some(active);
+        app.timeline_view_last = Some(shown);
+        app.session.state.timeline_views.insert(active, shown);
+        app.session.saved_view_epoch = app.session.view_epoch;
+        let ctx = egui::Context::default();
+        ctx.data_mut(|data| data.insert_temp(egui::Id::unique("tl-zoombar-view-pending"), true));
+
+        let result = invoke_command(&mut app, &ctx, "file.closeProject", json!({}));
+
+        assert_eq!(result.unwrap()["dialog"], "closeProject");
+        assert!(app.save_prompt.is_some(), "the pending view-only change must ask before closing");
+        assert_eq!(app.session.state.active_sequence, Some(active));
+        assert!(app.session.has_unsaved_changes());
+    }
+
+    #[test]
+    fn auto_save_now_syncs_the_timeline_view_before_requesting_a_checkpoint() {
+        let mut session = filmcraft_engine::Session::default();
+        session.execute("file.openDemoProject", json!({})).unwrap();
+        let active = session.state.active_sequence.unwrap();
+        let mut app = FilmcraftApp::new(session, &egui::Context::default());
+        let stored =
+            filmcraft_engine::project::SequenceView { pps: 100.0, scroll: 0.0, v_scroll: 0.0, a_scroll: 0.0, video_track_h: 50.0, audio_track_h: 50.0 };
+        app.timeline_view_of = Some(active);
+        app.timeline_view_last = Some(stored);
+        app.session.state.timeline_views.insert(active, stored);
+        app.ui.timeline.fit_requested = false;
+        app.ui.timeline.target_pps = 140.0;
+        app.ui.timeline.target_scroll = 6.0;
+        let before_epoch = app.session.view_epoch;
+
+        let result = invoke_command(&mut app, &egui::Context::default(), "file.autoSaveNow", json!({}));
+
+        assert!(result.is_err(), "the test session has no auto-save worker");
+        assert_eq!(app.session.state.timeline_views.get(&active).map(|view| (view.pps, view.scroll)), Some((140.0, 6.0)));
+        assert_eq!(app.session.view_epoch, before_epoch + 1, "the unsaved geometry reaches the checkpoint before auto-save is requested");
+
+        app.engine_call = true;
+        app.ui.timeline.target_pps = 175.0;
+        let before_epoch = app.session.view_epoch;
+        let result = invoke_command(&mut app, &egui::Context::default(), "file.autoSaveNow", json!({}));
+        assert!(result.is_err(), "the test session has no auto-save worker");
+        assert_eq!(app.session.state.timeline_views.get(&active).map(|view| view.pps), Some(175.0));
+        assert_eq!(app.session.view_epoch, before_epoch + 1, "automation checkpoints geometry before its engine-command early return");
+    }
+
+    #[test]
+    fn keyboard_zoom_waits_for_usable_timeline_width() {
+        let mut app = FilmcraftApp::new(filmcraft_engine::Session::default(), &egui::Context::default());
+        app.last_timeline_width = 0.0;
+        app.ui.timeline.target_pps = 10_000.0;
+        let result = invoke_command(&mut app, &egui::Context::default(), "view.zoomIn", json!({}));
+        assert!(result.is_ok());
+        assert_eq!(app.ui.timeline.target_pps, 10_000.0);
+    }
 
     /// An image whose RGBA size exceeds the 128 MiB cap is rejected before any RGBA copy is allocated.
     #[test]

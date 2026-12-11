@@ -27,6 +27,13 @@ pub(crate) enum After {
     Revert,
     /// Start the project a Home card's command starts: `file.newProject` or `file.openDemoProject`.
     Start(&'static str),
+    /// Replace the project through File ▸ New, Demo or Template once the unsaved changes are decided.
+    Replace {
+        /// The project-creation command.
+        command: String,
+        /// Its parameters.
+        params: Value,
+    },
 }
 
 /// The decision and its pending operation.
@@ -44,7 +51,7 @@ fn scope_of(after: &After) -> CloseScope {
     match after {
         After::Quit => CloseScope::Quit,
         After::Revert => CloseScope::Revert,
-        After::Close | After::Open { .. } | After::Start(_) => CloseScope::Close,
+        After::Close | After::Open { .. } | After::Start(_) | After::Replace { .. } => CloseScope::Close,
     }
 }
 
@@ -65,6 +72,7 @@ fn open(app: &mut FilmcraftApp, ctx: &egui::Context, after: After, guard: CloseG
         After::Open { .. } => "openProject",
         After::Revert => "revert",
         After::Start(command) => command.trim_start_matches("file."),
+        After::Replace { .. } => "replaceProject",
     };
     let mut dialog = UnsavedChangesDialog::new(scope, &name).automation_key(key);
     if scope != CloseScope::Revert {
@@ -93,7 +101,10 @@ pub(crate) fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, param
     if id == "file.open" {
         return params.get("path").and_then(Value::as_str).and_then(|path| ask_before_open(app, ctx, path, false, Vec::new()));
     }
-    if !params.as_object().is_none_or(|p| p.is_empty()) || !app.session.is_dirty() {
+    if matches!(id, "file.newProject" | "file.openDemoProject" | "file.newProjectFromTemplate") {
+        return ask_before_replace(app, ctx, id, params);
+    }
+    if !params.as_object().is_none_or(|p| p.is_empty()) || !app.session.has_unsaved_changes() {
         return None;
     }
     match id {
@@ -112,6 +123,24 @@ pub(crate) fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, param
     }
 }
 
+/// Asks before File ▸ New Project, Demo or Template replaces unsaved work. `None` lets the command run: nothing to
+/// save, an explicit `force`, a template that is not chosen yet, or the never-saved empty placeholder (which has a
+/// view change but no project contents to lose; it is told apart by its path and contents, never by its name).
+fn ask_before_replace(app: &mut FilmcraftApp, ctx: &egui::Context, command: &str, params: &Value) -> Option<Result<Value, String>> {
+    if command == "file.newProjectFromTemplate" && params.get("template").and_then(Value::as_str).is_none() {
+        return None;
+    }
+    if params.get("force").is_some() {
+        return None;
+    }
+    let empty_placeholder = app.session.path.is_none() && app.session.project.items.is_empty() && app.session.project.sequences().next().is_none();
+    if !app.session.has_unsaved_changes() || empty_placeholder {
+        return None;
+    }
+    ask(app, ctx, After::Replace { command: command.into(), params: params.clone() });
+    Some(Ok(json!({"dialog": "replaceProject"})))
+}
+
 /// Asks before replacing a dirty project, or returns `None` when it is clean. Once the project at `path` is open,
 /// `media` is imported into it.
 pub(crate) fn ask_before_open(
@@ -121,7 +150,7 @@ pub(crate) fn ask_before_open(
     edit_after_open: bool,
     media: Vec<String>,
 ) -> Option<Result<Value, String>> {
-    if !app.session.is_dirty() {
+    if !app.session.has_unsaved_changes() {
         return None;
     }
     ask(app, ctx, After::Open { path: path.into(), edit_after_open, media });
@@ -130,7 +159,7 @@ pub(crate) fn ask_before_open(
 
 /// Asks before a Home card's `command` starts a project in place of a dirty one, or returns `None` when it is clean.
 pub(crate) fn ask_before_start(app: &mut FilmcraftApp, ctx: &egui::Context, command: &'static str) -> Option<Result<Value, String>> {
-    if !app.session.is_dirty() {
+    if !app.session.has_unsaved_changes() {
         return None;
     }
     ask(app, ctx, After::Start(command));
@@ -139,7 +168,12 @@ pub(crate) fn ask_before_start(app: &mut FilmcraftApp, ctx: &egui::Context, comm
 
 /// Holds a window close until the save decision is answered.
 pub(crate) fn intercept_quit(app: &mut FilmcraftApp, ctx: &egui::Context) -> bool {
-    if app.quit_confirmed || !app.session.is_dirty() {
+    if !app.quit_confirmed {
+        // a Timeline change drawn since the last sync belongs to the saved view
+        crate::panels::timeline::flush_pending_zoombar_view_change(app, ctx);
+        app.sync_timeline_view();
+    }
+    if app.quit_confirmed || !app.session.has_unsaved_changes() {
         return false;
     }
     if !app.save_prompt.as_ref().is_some_and(|p| p.after == After::Quit) {
@@ -163,7 +197,7 @@ fn finish(app: &mut FilmcraftApp, ctx: &egui::Context, after: After, discard: bo
     let result = match &after {
         After::Close => app.session.execute("file.closeProject", json!({"force": discard})),
         After::Quit => {
-            if app.session.is_dirty()
+            if app.session.has_unsaved_changes()
                 && let Err(e) = app.session.execute("file.closeProject", json!({"force": true}))
             {
                 app.ui.status = e.to_string();
@@ -175,6 +209,13 @@ fn finish(app: &mut FilmcraftApp, ctx: &egui::Context, after: After, discard: bo
         After::Open { path, .. } => app.session.execute("file.open", json!({"path": path, "force": discard})),
         After::Revert => return,
         After::Start(command) => app.session.execute(command, json!({"force": discard})),
+        After::Replace { command, params } => {
+            let mut params = params.clone();
+            if let Some(map) = params.as_object_mut() {
+                map.insert("force".into(), json!(discard));
+            }
+            app.session.execute(command, params)
+        }
     };
     match (result, after) {
         (Ok(_), After::Close) => app.show_home_without_project(),
@@ -187,7 +228,7 @@ fn finish(app: &mut FilmcraftApp, ctx: &egui::Context, after: After, discard: bo
             app.import_paths_into(ctx, media, root);
         }
         // From Home, the editor shows the project.
-        (Ok(_), After::Start(_)) if app.ui.mode == Mode::Home => app.ui.mode = Mode::Edit,
+        (Ok(_), After::Start(_) | After::Replace { .. }) if app.ui.mode == Mode::Home => app.ui.mode = Mode::Edit,
         (Ok(_), _) => {}
         (Err(filmcraft_engine::EngineError::UnsavedChanges(_)), after) => ask(app, ctx, after),
         (Err(e), _) => app.ui.status = e.to_string(),

@@ -119,7 +119,7 @@ pub fn sync_track_slider_bindings(app: &mut FilmcraftApp) {
 mod tests {
     #[test]
     fn resetting_scroll_track_rows_restores_ctrl_scroll_and_spaced_gesture_label() {
-        let mut app = crate::FilmcraftApp::new(filmcraft_engine::Session::default());
+        let mut app = crate::FilmcraftApp::new(filmcraft_engine::Session::default(), &egui::Context::default());
         app.session.shortcuts.set_gesture("timeline.scrollTrackRows", "Alt + Scroll").expect("set a custom row-scroll gesture");
 
         super::super::reset_slider_binding(&mut app, false, 6);
@@ -130,7 +130,7 @@ mod tests {
 
     #[test]
     fn track_slider_reset_restores_its_default_without_changing_zoom_bindings() {
-        let mut app = crate::FilmcraftApp::new(filmcraft_engine::Session::default());
+        let mut app = crate::FilmcraftApp::new(filmcraft_engine::Session::default(), &egui::Context::default());
         app.session.shortcuts.set("timeline.sliderCenter", "Ctrl+K", None, false, true).expect("assign zoom-slider key");
         app.session.shortcuts.set("timeline.trackSliderMirror", "Ctrl+L", None, false, true).expect("assign track-slider key");
         app.session.state.timeline_ui.control_center_on_playhead = "Ctrl + K".into();
@@ -160,7 +160,7 @@ mod routing_tests {
             }
             session.state.timeline_ui.track_slider_hidden = hidden;
             session.state.timeline_ui.track_control_mirror = "Ctrl + K".into();
-            let mut app = FilmcraftApp::new(session);
+            let mut app = FilmcraftApp::new(session, &egui::Context::default());
             app.ui.focused = PanelKind::Timeline;
             let ctx = egui::Context::default();
             let modifiers = Modifiers { ctrl: true, ..Modifiers::default() };
@@ -193,7 +193,7 @@ mod routing_tests {
         session.state.timeline_ui.track_slider_hidden = false;
         assert!(session.state.timeline_ui.timeline_control_bindings.len() > 4);
         session.state.timeline_ui.timeline_control_bindings[4] = "Ctrl + M".into();
-        let mut app = FilmcraftApp::new(session);
+        let mut app = FilmcraftApp::new(session, &egui::Context::default());
         app.ui.focused = PanelKind::Timeline;
         let ctx = egui::Context::default();
         ctx.data_mut(|d| {
@@ -225,7 +225,7 @@ mod routing_tests {
         let mut session = Session::default();
         session.execute("file.openDemoProject", serde_json::json!({})).unwrap();
         session.state.timeline_ui.track_control_alternate_drag_speed = "Ctrl + S".into();
-        let mut app = FilmcraftApp::new(session);
+        let mut app = FilmcraftApp::new(session, &egui::Context::default());
         app.ui.focused = PanelKind::Timeline;
         let input = || egui::RawInput {
             events: vec![Event::Key {
@@ -263,7 +263,7 @@ mod routing_tests {
         let mut session = Session::default();
         session.execute("file.openDemoProject", serde_json::json!({})).unwrap();
         session.state.timeline_ui.track_control_mirror = "Ctrl + K".into();
-        let mut app = FilmcraftApp::new(session);
+        let mut app = FilmcraftApp::new(session, &egui::Context::default());
         app.ui.focused = PanelKind::Timeline;
         let ctx = egui::Context::default();
         app.session.state.timeline_ui.track_slider_hidden = true;

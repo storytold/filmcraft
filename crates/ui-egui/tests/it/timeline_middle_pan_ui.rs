@@ -40,13 +40,16 @@ impl Driver {
         self.exec("timeline.select", json!({"clips": []}));
         let shown = self.ok("ui.elements", json!({"prefix": "timeline.clip."}));
         let shown: Vec<String> = shown.as_array().unwrap().iter().map(|e| e["id"].as_str().unwrap().to_string()).collect();
+        // A pan drags 200 pt to the left, so the clip it starts on lies that far inside the lanes (the Timeline widget
+        // starts them right of the headers).
+        let lane_left = self.rect("timeline.tracks").min.x;
         let seq = self.exec("sequence.inspect", json!({}));
         for it in seq["video"][0]["items"].as_array().unwrap().clone() {
             let (clip, start) = (it["clip"].as_u64().unwrap(), it["start"].as_i64().unwrap());
             let id = format!("timeline.clip.{clip}");
             if shown.contains(&id) {
                 let r = self.rect(&id);
-                if r.width() > 40.0 && r.center().x > 600.0 {
+                if r.width() > 40.0 && r.center().x > lane_left + 200.0 {
                     return (clip, start, r);
                 }
             }

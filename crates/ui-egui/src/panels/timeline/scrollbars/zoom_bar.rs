@@ -1,4 +1,4 @@
-use super::super::layout::{max_pps, timeline_extent};
+use super::geometry::{max_pps, timeline_extent};
 use super::{
     Align2, CONTROLS_FLYOUT_W, Color32, CursorIcon, Drag, FilmcraftApp, HotNumberOptions, MIN_THUMB_W, Pos2, Rect, Sense, Sequence, Tokens, alternate_down,
     controls_arrow, controls_capturing, family_contains, family_reset, flush_pending_zoombar_view_change, gesture, hot_number_numeric, hover_flyout,
@@ -115,9 +115,10 @@ pub(super) fn zoombar_settings_rows(
         let hide_resp =
             ui.interact(r, egui::Id::unique(if hidden { "timeline-zoombar-unhide-slider" } else { "timeline-zoombar-hide-slider" }), Sense::click());
         if hide_resp.hovered() {
-            ui.painter().rect_filled(r, 4.0, app.tokens.switch_border.gamma_multiply(0.35));
+            ui.painter().rect_filled(r, 4.0, Tokens::for_dark(app.ui.dark).switch_border.gamma_multiply(0.35));
         }
-        let (label, color) = if hidden { (tl!("Unhide Slider"), app.tokens.accent) } else { (tl!("Hide Slider"), Color32::from_rgb(0xf8, 0x7e, 0x7a)) };
+        let (label, color) =
+            if hidden { (tl!("Unhide Slider"), Tokens::for_dark(app.ui.dark).accent) } else { (tl!("Hide Slider"), Color32::from_rgb(0xf8, 0x7e, 0x7a)) };
         ui.painter().text(r.center(), Align2::CENTER_CENTER, label, Tokens::ui(11.5), color);
         app.auto.add(if hidden { "timeline.zoomBar.settings.unhideSlider" } else { "timeline.zoomBar.settings.hideSlider" }, r, label);
         if hide_resp.clicked() {
@@ -137,8 +138,8 @@ pub(super) fn zoombar_settings_rows(
     let full_w = ui.available_width();
     let (row, _) = ui.allocate_exact_size(egui::vec2(full_w, 30.0), Sense::hover());
     let label = tl!("Controls");
-    let galley = ui.painter().layout_no_wrap(label.to_string(), Tokens::ui(11.5), app.tokens.text);
-    ui.painter().galley(pos2(row.center().x - galley.size().x / 2.0, row.center().y - galley.size().y / 2.0), galley, app.tokens.text);
+    let galley = ui.painter().layout_no_wrap(label.to_string(), Tokens::ui(11.5), Tokens::for_dark(app.ui.dark).text);
+    ui.painter().galley(pos2(row.center().x - galley.size().x / 2.0, row.center().y - galley.size().y / 2.0), galley, Tokens::for_dark(app.ui.dark).text);
     // the arrow points at whichever side the flyout fits on, the same distance from that wall
     app.auto.add("timeline.zoomBar.settings.controls", row, "Controls");
     let controls_right = hover_flyout(
@@ -162,12 +163,12 @@ pub(super) fn zoombar_settings_rows(
             (tl!("Zoom Out:"), "-", 10),
         ],
     );
-    controls_arrow(ui, row, content_w, content_right, controls_right, app.tokens.text_dim);
+    controls_arrow(ui, row, content_w, content_right, controls_right, Tokens::for_dark(app.ui.dark).text_dim);
     let settings = &mut app.session.state.timeline_ui;
 
     // Smooth Animations: a centered pill switch (left) + label group instead of a checkbox
     let (row, _) = ui.allocate_exact_size(egui::vec2(content_w, 30.0), Sense::hover());
-    let t = &app.tokens;
+    let t = &Tokens::for_dark(app.ui.dark);
     let label = tl!("Smooth Animations");
     let galley = ui.painter().layout_no_wrap(label.to_string(), Tokens::ui(11.5), t.text);
     let sw_w = 34.0;
@@ -242,7 +243,7 @@ pub(super) fn zoombar_settings_rows(
     let zoom_labels = [tl!("Closest"), tl!("Close"), tl!("Default"), tl!("Far"), tl!("Custom")];
     let (r, moved) = ui
         .allocate_ui_with_layout(egui::vec2(content_w, 46.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
-            tick_slider(ui, &mut zoom_choice, &zoom_labels, &app.tokens)
+            tick_slider(ui, &mut zoom_choice, &zoom_labels, &Tokens::for_dark(app.ui.dark))
         })
         .inner;
     changed |= moved;
@@ -272,7 +273,7 @@ pub(super) fn zoombar_settings_rows(
             tl!("Maximum zoom level in seconds"),
             egui::Id::unique("timeline-zoombar-max-zoom"),
             settings.max_zoom_seconds,
-            HotNumberOptions::new(0.05, (0.05, 3.0), 2, "s", &app.tokens),
+            HotNumberOptions::new(0.05, (0.05, 3.0), 2, "s", &Tokens::for_dark(app.ui.dark)),
         );
         app.auto.add("timeline.zoomBar.settings.maxZoomLevel", response.rect, "Maximum zoom level in seconds");
         if let Some(value) = value {
@@ -300,7 +301,7 @@ pub(super) fn zoombar_settings_rows(
     let speed_labels = [tl!("Very Slow"), tl!("Slow"), tl!("Default"), tl!("Fast"), tl!("Custom")];
     let (r, moved) = ui
         .allocate_ui_with_layout(egui::vec2(content_w, 46.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
-            tick_slider(ui, &mut speed_choice, &speed_labels, &app.tokens)
+            tick_slider(ui, &mut speed_choice, &speed_labels, &Tokens::for_dark(app.ui.dark))
         })
         .inner;
     changed |= moved;
@@ -331,7 +332,7 @@ pub(super) fn zoombar_settings_rows(
             tl!("Alternate drag speed multiplier"),
             egui::Id::unique("timeline-zoombar-shift-speed"),
             settings.shift_drag_speed,
-            HotNumberOptions::new(0.1, (0.1, 50.0), 1, "x", &app.tokens),
+            HotNumberOptions::new(0.1, (0.1, 50.0), 1, "x", &Tokens::for_dark(app.ui.dark)),
         );
         app.auto.add("timeline.zoomBar.settings.shiftDragSpeed", response.rect, "Alternate drag speed multiplier");
         if let Some(value) = value {
@@ -357,7 +358,7 @@ pub(super) fn zoombar_settings_rows(
     let range_labels = [tl!("3s"), tl!("5s"), tl!("10s"), tl!("30s"), tl!("Custom")];
     let (r, moved) = ui
         .allocate_ui_with_layout(egui::vec2(content_w, 46.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
-            tick_slider(ui, &mut range_choice, &range_labels, &app.tokens)
+            tick_slider(ui, &mut range_choice, &range_labels, &Tokens::for_dark(app.ui.dark))
         })
         .inner;
     changed |= moved;
@@ -387,7 +388,7 @@ pub(super) fn zoombar_settings_rows(
             tl!("Playhead centering range in seconds"),
             egui::Id::unique("timeline-zoombar-side"),
             settings.playhead_side_seconds,
-            HotNumberOptions::new(0.1, (0.1, 3600.0), 1, "s", &app.tokens),
+            HotNumberOptions::new(0.1, (0.1, 3600.0), 1, "s", &Tokens::for_dark(app.ui.dark)),
         );
         app.auto.add("timeline.zoomBar.settings.playheadSideSeconds", response.rect, "Playhead centering range in seconds");
         if let Some(value) = value {
@@ -1011,9 +1012,9 @@ pub(in crate::panels::timeline) fn zoom_scrollbar_with_layers(
     // their drag. Shift drags hide the cursor (it is pinned), so it stays hidden there.
     app.tl.zoombar_point_cursor = on_circle || edge_grab;
     if app.tl.zoombar_point_cursor && app.tl.zoombar_cursor_lock.is_none() {
-        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        crate::panels::timeline::scrollbars::slider_cursor(ui.ctx(), CursorIcon::PointingHand);
     } else if app.tl.zoombar_resize_cursor && app.tl.zoombar_cursor_lock.is_none() {
-        ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
+        crate::panels::timeline::scrollbars::slider_cursor(ui.ctx(), CursorIcon::ResizeHorizontal);
     }
     draw_overlay(app, ui, bar, view_w, seq, t);
     app.auto.add("timeline.zoomBar", thumb, "zoom scroll bar");
@@ -1082,7 +1083,7 @@ pub(in crate::panels::timeline) fn zoom_scrollbar_with_layers(
             let on_l = (pos.x - circle_l).abs() <= CIRCLE && (pos.y - cy).abs() <= CIRCLE;
             let on_r = (pos.x - circle_r).abs() <= CIRCLE && (pos.y - cy).abs() <= CIRCLE;
             if on_l || on_r {
-                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                crate::panels::timeline::scrollbars::slider_cursor(ui.ctx(), CursorIcon::PointingHand);
             }
         }
         app.tl.drag = Some(Drag::ZoomBar { grab: pos.x, start: app.ui.timeline.target_scroll, start_pps: app.ui.timeline.target_pps, mode });
@@ -1143,7 +1144,7 @@ mod zoom_drag_scale_tests {
         for side in ["left", "right"] {
             let mut session = filmcraft_engine::Session::default();
             session.execute("file.openDemoProject", serde_json::json!({})).expect("open demo project");
-            let mut app = crate::FilmcraftApp::new(session);
+            let mut app = crate::FilmcraftApp::new(session, &egui::Context::default());
             app.session.state.timeline_ui.slider_minimap = false;
             let sequence = app.session.state.active_sequence.and_then(|id| app.session.project.sequence(id)).expect("demo sequence").clone();
             let bar = Rect::from_min_max(pos2(10.0, 100.0), pos2(990.0, 116.0));
@@ -1158,7 +1159,7 @@ mod zoom_drag_scale_tests {
             let edge_circle = if side == "left" { thumb.0 + bar.height() / 2.0 } else { thumb.0 + thumb.1 - bar.height() / 2.0 };
             let edge_circle = pos2(edge_circle, bar.center().y);
             let ctx = egui::Context::default();
-            let tokens = app.tokens;
+            let tokens = crate::panels::timeline::scrollbars::Tokens::for_dark(app.ui.dark);
             let screen = Some(Rect::from_min_max(pos2(0.0, 0.0), pos2(1_000.0, 600.0)));
             let input = RawInput { screen_rect: screen, events: vec![Event::PointerMoved(edge_circle)], ..Default::default() };
             let mut output = ctx.run_ui(input, |ui| {
@@ -1248,7 +1249,7 @@ mod zoom_drag_scale_tests {
 
     #[test]
     fn the_thumb_is_its_smallest_exactly_at_the_maximum_zoom_level() {
-        use super::super::super::layout::timeline_extent;
+        use super::super::geometry::timeline_extent;
         use super::MIN_THUMB_W;
         use super::zoom_thumb;
         let bar = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(800.0, 13.0));

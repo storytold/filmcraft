@@ -66,7 +66,14 @@ fn the_track_height_actions_set_both_heights_and_close_the_timeline_menu() {
         d.harness.get_by_label(action).click();
         d.frames(3);
         let timeline = &d.harness.state().ui.timeline;
-        assert_eq!((timeline.video_track_h, timeline.audio_track_h), (height, height), "{action} sets both kinds to its height");
+        if action == "Expand All Tracks" {
+            assert_eq!((timeline.video_track_h, timeline.audio_track_h), (height, height), "{action} sets both kinds to its height");
+        } else {
+            // Minimize stops at each pane's layout minimum (the framework Timeline's video and audio panes differ in height)
+            for (kind, shown) in [("video", timeline.video_track_h), ("audio", timeline.audio_track_h)] {
+                assert!(shown >= height && shown < sizes.video, "{action}: {kind} tracks reach their layout minimum: {shown}");
+            }
+        }
         assert!(!d.has("timeline.settings.showThumbnails"), "{action} closes the menu");
     }
     assert!(sizes.least < sizes.video, "the premise: Minimize is smaller than Expand");

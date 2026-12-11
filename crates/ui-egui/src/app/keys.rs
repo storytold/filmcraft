@@ -24,6 +24,20 @@ impl FilmcraftApp {
         if self.session.trim_play.dynamic.is_some() && crate::framework::take_window_cancel(ctx) {
             let _ = self.session.execute("trim.cancelDynamic", json!({}));
         }
+        crate::panels::timeline::reconcile_controls_capture(self, ctx);
+        // Controls capture owns the whole input pass: it records its input and removes it before any
+        // editor command the runtime already matched can interpret the same key or gesture.
+        if crate::panels::timeline::controls_listening(ctx) {
+            crate::panels::timeline::capture_controls(self, ctx);
+            self.fired.retain(|fired| fired.source != FireSource::Key);
+        } else {
+            // A chord bound to a slider action wins over the same key in the editor.
+            let before = ctx.input(|i| i.events.len());
+            crate::panels::timeline::route_slider_shortcut(self, ctx);
+            if ctx.input(|i| i.events.len()) != before {
+                self.fired.retain(|fired| fired.source != FireSource::Key);
+            }
+        }
         for fired in std::mem::take(&mut self.fired) {
             self.run_fired(ctx, fired);
         }

@@ -519,7 +519,7 @@ fn check_recovery_candidates(app: &FilmcraftApp, v: &Value) -> Result<Apply, Str
     for (i, item) in list.iter().enumerate() {
         let meta: filmcraft_engine::autosave::JournalMeta = serde_json::from_value(item.clone()).map_err(|e| format!("`recoveryCandidates[{i}]`: {e}"))?;
         let id = format!("{SEED_PREFIX}{i}");
-        seeded.push(filmcraft_engine::autosave::RecoveryCandidate { dir: root.join(&id), id, meta });
+        seeded.push(filmcraft_engine::autosave::RecoveryCandidate { snapshot_path: root.join(&id).join("snapshot.fcproj"), dir: root.join(&id), id, meta });
     }
     Ok(Box::new(move |app| {
         if let Some(persistence) = app.session.persistence.as_mut() {
@@ -783,13 +783,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut session = filmcraft_engine::Session::default();
         session.execute("file.openDemoProject", json!({})).unwrap();
-        session.persistence = Some(
-            filmcraft_engine::autosave::Persistence::start(
-                &filmcraft_engine::autosave::AutosaveConfig::new(dir.path()),
-                filmcraft_engine::autosave::AutoSavePrefs::default(),
-            )
-            .unwrap(),
-        );
+        session.start_autosave(filmcraft_engine::autosave::AutosaveConfig::new(dir.path())).unwrap();
         let mut app = FilmcraftApp::new(session, &egui::Context::default());
         app.audio = Some(Box::new(Audio::default()));
         let cases = [

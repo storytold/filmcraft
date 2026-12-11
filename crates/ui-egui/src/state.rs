@@ -220,6 +220,67 @@ pub struct TimelineView {
     /// (`volume`, `pan`, `mute`, `send.<i>.level`, `fx.<slot>.<param>`).
     #[serde(default)]
     pub track_lanes: std::collections::BTreeMap<u64, String>,
+
+    /// The zoom bar's and wheel's view in points a second and start seconds: they ease toward `target_*`
+    /// and are written into `time` for the widget (see [`TimelineView::before_show`]).
+    #[serde(skip, default = "pps_default")]
+    pub pps: f64,
+    #[serde(skip, default = "pps_default")]
+    pub target_pps: f64,
+    #[serde(skip)]
+    pub scroll: f64,
+    #[serde(skip)]
+    pub target_scroll: f64,
+    /// The `time` last written to or read from the widget, to see who changed it since.
+    #[serde(skip, default = "time_default")]
+    pub mirror: craft::timeline::TimeView,
+}
+
+fn pps_default() -> f64 {
+    40.0
+}
+
+impl TimelineView {
+    /// Whether the zoom or scroll is still easing toward its target.
+    pub fn animating(&self) -> bool {
+        self.pps != self.target_pps || self.scroll != self.target_scroll
+    }
+
+    /// The `time` the widget was last given or returned.
+    pub fn mirror_time(&self) -> craft::timeline::TimeView {
+        self.mirror
+    }
+
+    /// Take the view from `time` into the easing fields, jumping (no animation).
+    pub fn snap_from_time(&mut self) {
+        self.pps = self.time.points_per_second;
+        self.target_pps = self.pps;
+        self.scroll = self.time.start.seconds();
+        self.target_scroll = self.scroll;
+        self.mirror = self.time;
+    }
+
+    /// Before the widget draws: a `time` changed from outside (restore, fit, another sequence) wins and the
+    /// easing fields jump to it; otherwise the fields' easing is written into `time`.
+    pub fn before_show(&mut self) {
+        if self.time != self.mirror {
+            self.snap_from_time();
+            return;
+        }
+        if self.pps != self.time.points_per_second || self.scroll != self.time.start.seconds() {
+            self.time = craft::timeline::TimeView::new(filmcraft_time::Tick::from_seconds_f64(self.scroll.max(0.0)), self.pps);
+            self.mirror = self.time;
+        }
+    }
+
+    /// After the widget draws and returned `view`: what it changed (wheel, drag, fit) becomes the new view.
+    pub fn after_show(&mut self, view: craft::timeline::TimeView) {
+        let widget_moved = view != self.mirror;
+        self.time = view;
+        if widget_moved {
+            self.snap_from_time();
+        }
+    }
 }
 
 /// The view of a timeline nothing was saved for: the start, at 40 points a second.
@@ -251,6 +312,11 @@ impl Default for TimelineView {
             show_audio_names: true,
             follow: true,
             track_lanes: Default::default(),
+            pps: 40.0,
+            target_pps: 40.0,
+            scroll: 0.0,
+            target_scroll: 0.0,
+            mirror: time_default(),
         }
     }
 }
