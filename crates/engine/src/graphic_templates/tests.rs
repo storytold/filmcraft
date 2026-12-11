@@ -648,6 +648,21 @@ fn applying_a_preset_to_one_instance_syncs_that_instance() {
     assert_eq!(size(&s, c2), ParamValue::Float(60.0), "the other instance follows the edited one");
 }
 
+/// Selecting a layer of one instance isn't an edit: an edit another instance holds stays.
+#[test]
+fn selecting_a_layer_of_one_instance_keeps_an_edit_of_another() {
+    let mut s = demo("gt-sync-select");
+    let c = clip_of(&s.execute("graphics.newText", json!({"text": "Shared"})).unwrap());
+    let item_id = s.execute("graphics.upgradeToSourceGraphic", json!({"clip": c.0})).unwrap()["item"].as_u64().unwrap();
+    let v1 = s.active_sequence().unwrap().find_item(c).unwrap().0;
+    s.execute("timeline.place", json!({"item": item_id, "track": v1.0, "time": Tick::from_seconds_f64(700.0).0})).unwrap();
+    let c2 = s.active_sequence().unwrap().video_tracks.iter().flat_map(|t| &t.items).find(|i| i.item.0 == item_id && i.id != c).unwrap().id;
+    s.execute("effects.setParam", json!({"clip": c2.0, "effect": "graphic_text", "param": "size", "value": 44.0})).unwrap();
+    s.execute("graphics.selectLayer", json!({"clip": c.0, "layers": [0]})).unwrap();
+    let size = item(&s, c2).effects.iter().find(|e| e.effect == "graphic_text").unwrap().params["size"].value.clone();
+    assert_eq!(size, ParamValue::Float(44.0));
+}
+
 #[test]
 fn replace_fonts_in_project() {
     let mut s = demo("gt-fonts");

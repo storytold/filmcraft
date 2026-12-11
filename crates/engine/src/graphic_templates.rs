@@ -1071,13 +1071,13 @@ pub fn sync_source_graphics(s: &mut Session, edited: Option<ClipId>) {
         let mut changed: Option<SourceGraphic> = None;
         if let Some(clip) = edited {
             // the clip the command named decides the new layers, even when another instance
-            // differs from the master for an unrelated, earlier edit
-            // An explicitly named instance is the one the command edited even when its layers
-            // match the master: it still has to reach the other instances.
+            // differs from the master for an unrelated, earlier edit. One that matches the master
+            // wasn't edited (the command may only have selected it): the others keep their own.
             if let Some(t) = p.sequences().find_map(|q| match &q.kind {
                 ItemKind::Sequence(sq) => sq.find_item(clip).map(|(_, t)| t),
                 _ => None,
             }) && t.item == item
+                && differs(t)
             {
                 changed = Some(snapshot(t));
             }
