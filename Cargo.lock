@@ -3910,6 +3910,7 @@ dependencies = [
  "craft-asr",
  "craft-docpath",
  "craft-media",
+ "dirs",
  "filmcraft-audio-dsp",
  "filmcraft-captions",
  "filmcraft-codecs",
