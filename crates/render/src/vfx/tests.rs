@@ -1631,7 +1631,7 @@ mod pipeline {
             let img = render_sequence(&p, seq, r.tick_of(12), RenderOptions::default(), &map);
             let s = p.sequence(seq).unwrap();
             let it = &s.video_tracks[0].items[0];
-            (img, crate::layer_matrix(s, it, (64, 36), None, it.effect_time_at(r.tick_of(12))))
+            (img, crate::layer_matrix(&p, s, it, (64, 36), None, it.effect_time_at(r.tick_of(12))))
         };
         let ((plain, _), (inverted, m)) = (frame(false), frame(true));
         let changed: Vec<(usize, usize)> = (0..64)
@@ -1646,6 +1646,26 @@ mod pipeline {
             (centre.x - (x0 + x1) / 2.0).abs() < 1.0 && (centre.y - (y0 + y1) / 2.0).abs() < 1.0,
             "drawn at {centre:?}, applied over x {x0}..{x1}, y {y0}..{y1}"
         );
+    }
+
+    #[test]
+    fn an_adjustment_layer_is_placed_by_motion_alone() {
+        // An adjustment layer renders inside its Motion frame, with no cover: a click outside
+        // that frame is not on it, even with Auto Reframe on the sequence's aspect.
+        let r = FrameRate::FPS_24;
+        let mut p = Project::new("adjust");
+        let a = p.add_item("Adjustment Layer", Label::Lavender, ItemKind::AdjustmentLayer { width: 18, height: 32, rate: r, duration: r.tick_of(48) }, None);
+        let seq = p.new_sequence("s", SequenceSettings { width: 36, height: 64, frame_rate: r, ..Default::default() }, 1, 0, None);
+        place(&mut p, seq, 0, a, vec![inst("auto_reframe")]);
+        p.sequence_mut(seq).unwrap().video_tracks[0].items[0].scale_to_frame = false;
+        let s = p.sequence(seq).unwrap();
+        let m = crate::layer_matrix(&p, s, &s.video_tracks[0].items[0], (18, 32), None, Tick::ZERO);
+        let on_layer = |x: f64, y: f64| {
+            let q = m.inverse().unwrap().apply(Vec2::new(x, y));
+            q.x >= 0.0 && q.y >= 0.0 && q.x <= 18.0 && q.y <= 32.0
+        };
+        assert!(on_layer(18.0, 32.0), "the frame's centre is on the layer");
+        assert!(!on_layer(2.0, 2.0), "a corner of the frame, outside the layer's 9..27 x 16..48, is on it");
     }
 
     #[test]
