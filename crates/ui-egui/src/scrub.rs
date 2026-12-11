@@ -2,9 +2,9 @@
 //! Program Monitors" (`audio.scrubAudio`, Shift+S), off by default. With it off, holding Alt (Option on a Mac) while the
 //! playhead is dragged plays the sound for as long as the key is held; Shift snaps the playhead.
 //!
-//! While the playhead moves with a mouse button down (the Timeline ruler, a monitor's scrub bar,
-//! a dragged timecode) and playback is stopped, a short grain of the sequence's sound plays from
-//! the new position. One output stream stays open for the whole scrub: each move only re-aims it,
+//! While a playhead moves with a mouse button down (the Timeline ruler, a monitor's scrub bar,
+//! a dragged timecode) and playback is stopped, a short grain of sound plays from the new position:
+//! the sequence's, or for the Source playhead the sound of the Source monitor's clip. One output stream stays open for the whole scrub: each move only re-aims it,
 //! so the device is not reopened every frame. The stream closes when the button is released and
 //! the grain has played, or when playback starts.
 //!
@@ -15,6 +15,7 @@
 
 use std::sync::{Arc, Mutex, PoisonError};
 
+use filmcraft_project::ItemId;
 use filmcraft_time::Tick;
 
 use crate::FilmcraftApp;
@@ -25,6 +26,11 @@ pub const GRAIN_S: f64 = 0.08;
 const RAMP_S: f64 = 0.004;
 /// How long the stream stays open after the last move once the button is up.
 const LINGER_S: f64 = 0.25;
+/// How long, in seconds, a [`ScrubOut`] keeps its stream open after the last [`play`](ScrubOut::play).
+pub const KEEP_S: u64 = 5;
+/// How long an open stream goes without another `play` while it is moved: well under [`KEEP_S`], so a long drag or
+/// one that falls silent in between never meets a stream that has closed.
+const REFRESH_S: f64 = KEEP_S as f64 / 2.0;
 
 /// The scrub grain's output, separate from playback's.
 ///
@@ -35,7 +41,7 @@ const LINGER_S: f64 = 0.25;
 pub trait ScrubOut {
     /// The rate the grain is mixed at, known without opening the stream.
     fn sample_rate(&self) -> u32;
-    /// Play `fill`, opening the output if needed. Returns at once.
+    /// Play `fill`, opening the output if needed, for [`KEEP_S`] seconds or until the next one. Returns at once.
     fn play(&mut self, fill: Box<dyn FnMut(&mut [f32], usize) + Send>);
     /// The device may be given back; the output closes when its own linger ends.
     fn stop(&mut self);
@@ -57,12 +63,33 @@ struct Grain {
     total: i64,
 }
 
+impl Grain {
+    /// Ends it: one not heard yet is dropped, and one under way fades out over `ramp` frames.
+    fn end(&mut self, ramp: i64) {
+        let done = self.total - self.left;
+        self.left = if done == 0 { 0 } else { self.left.min(ramp) };
+        self.total = done + self.left;
+    }
+}
+
+/// What a scrub plays.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Sound {
+    Sequence(ItemId),
+    Source(ItemId),
+}
+
 #[derive(Default)]
 pub struct ScrubAudio {
     grain: Arc<Mutex<Grain>>,
     /// The scrub stream is open.
     open: bool,
+    /// What the open stream plays, and when it was last told to.
+    sound: Option<(Sound, f64)>,
+    /// The frames a grain fades over.
+    ramp: i64,
     last_tick: Option<Tick>,
+    last_source: Option<(ItemId, Tick)>,
     last_move: f64,
 }
 
@@ -78,7 +105,7 @@ impl ScrubAudio {
 }
 
 impl FilmcraftApp {
-    /// Once a frame: play a grain when the playhead moved under a held mouse button, with the setting on or Alt held.
+    /// Once a frame: play a grain when a playhead moved under a held mouse button, with the setting on or Alt held.
     pub(crate) fn scrub_audio(&mut self, ctx: &egui::Context) {
         // The linger counts frames' own time (egui's clock), not the host clock, so a slow
         // frame cannot close a stream the next press would reuse.
@@ -93,6 +120,8 @@ impl FilmcraftApp {
     pub fn scrub_tick(&mut self, now: f64, down: bool, hold: bool) -> bool {
         let ph = self.session.playhead();
         let prev = self.scrub.last_tick.replace(ph);
+        let source = self.session.state.source_item.map(|item| (item, self.session.state.source_playhead));
+        let prev_source = std::mem::replace(&mut self.scrub.last_source, source);
         if self.playback.playing || self.source_playback.clock.playing {
             // playback (Program or Source) owns the playback output: it stopped the scrub stream
             // when it started, and the scrub must not stop it when the button is released. The
@@ -106,8 +135,19 @@ impl FilmcraftApp {
             return false;
         }
         let on = self.session.prefs.audio.scrub_audio || hold;
-        if on && down && prev.is_some_and(|p| p != ph) {
-            self.scrub_grain(ph, now);
+        if !on {
+            // An output still opening must not play it late.
+            self.scrub.grain.lock().unwrap_or_else(PoisonError::into_inner).end(self.scrub.ramp);
+        } else if down && prev.is_some_and(|p| p != ph) {
+            if let Some(sequence) = self.session.state.active_sequence {
+                self.scrub_grain(Sound::Sequence(sequence), ph, now);
+            }
+        } else if down
+            && let (Some((was, from)), Some((item, at))) = (prev_source, source)
+            && was == item
+            && from != at
+        {
+            self.scrub_grain(Sound::Source(item), at, now);
         }
         // Letting go of the hold key leaves the stream open, silent, until the button is up: it may come down again, and
         // opening a device is slow.
@@ -122,9 +162,8 @@ impl FilmcraftApp {
         self.scrub.open
     }
 
-    /// Aim the scrub stream at `at` (opening it if needed) and play one grain.
-    fn scrub_grain(&mut self, at: Tick, now: f64) {
-        let Some(seq_id) = self.session.state.active_sequence else { return };
+    /// Aim the scrub stream at `at` of `sound` (opening it if needed) and play one grain.
+    fn scrub_grain(&mut self, sound: Sound, at: Tick, now: f64) {
         let sr = match self.scrub_out.as_ref() {
             Some(out) => out.sample_rate(),
             None => self.audio.as_ref().map_or(0, |a| a.sample_rate()),
@@ -132,17 +171,32 @@ impl FilmcraftApp {
         if sr == 0 {
             return;
         }
+        let warm = self.scrub.sound.is_some_and(|(playing, since)| {
+            // playback's own output closes only when it is stopped
+            playing == sound && (self.scrub_out.is_none() || now - since < REFRESH_S)
+        });
+        let mix: Option<Box<dyn FnMut(i64, &mut [f32], usize) + Send>> = if self.scrub.open && warm {
+            None
+        } else {
+            let mix = match sound {
+                Sound::Sequence(id) => Some(Box::new(crate::playback_mix(&self.session, id, sr)) as Box<dyn FnMut(i64, &mut [f32], usize) + Send>),
+                Sound::Source(id) => crate::source_playback::scrub_mix(&self.session, id, sr),
+            };
+            if mix.is_none() {
+                return;
+            }
+            mix
+        };
         let total = ((GRAIN_S * sr as f64) as i64).max(1);
+        self.scrub.ramp = ((RAMP_S * sr as f64) as i64).max(1);
         {
             let mut g = self.scrub.grain.lock().unwrap_or_else(PoisonError::into_inner);
             *g = Grain { cursor: at.to_units_floor(sr as i64), left: total, total };
         }
         self.scrub.last_move = now;
-        if self.scrub.open {
-            return;
-        }
-        let mix = crate::playback_mix(&self.session, seq_id, sr);
-        let fill = grain_fill(mix, self.scrub.grain.clone(), ((RAMP_S * sr as f64) as i64).max(1));
+        let Some(mix) = mix else { return };
+        self.scrub.sound = Some((sound, now));
+        let fill = grain_fill(mix, self.scrub.grain.clone(), self.scrub.ramp);
         if let Some(out) = self.scrub_out.as_mut() {
             // Opens on the output's own thread: a cold device takes ~0.6 s, too long for this frame.
             self.scrub.open = true;
@@ -358,6 +412,82 @@ mod tests {
         }
         assert!(!app.scrub_tick(now + LINGER_S, false, true), "the release closes it, key held or not");
         assert!(fill.lock().unwrap().is_none());
+    }
+
+    /// Letting go of the hold key drops a grain an output still opening has not played, and fades one under way out.
+    #[test]
+    fn letting_go_of_the_hold_key_ends_its_grain() {
+        let (mut app, fill) = app(false);
+        let rate = app.session.sequence_rate();
+        app.session.set_playhead(rate.tick_of(48));
+        app.scrub_tick(0.0, true, false);
+        app.session.set_playhead(rate.tick_of(60));
+        assert!(app.scrub_tick(0.02, true, true), "the output opens");
+        app.scrub_tick(0.04, true, false);
+        assert_eq!(loudness(&fill), 0.0, "the key is up before the output plays");
+
+        let mut under_way = Grain { cursor: 0, left: 3000, total: 4000 };
+        under_way.end(200);
+        under_way.end(200);
+        assert_eq!((under_way.left, under_way.total), (200, 1200), "a grain being heard fades out");
+    }
+
+    /// The Source playhead plays the clip in the Source monitor, whatever the sequence plays where it stands.
+    #[test]
+    fn scrubbing_the_source_plays_its_clip() {
+        let (mut app, fill) = app(false);
+        // with no sequence, only the clip can be heard
+        app.session.state.active_sequence = None;
+        let clips: Vec<ItemId> = app.session.project.items.values().filter(|i| i.as_media().is_some_and(|m| m.info.has_audio())).map(|i| i.id).collect();
+        assert!(!clips.is_empty(), "the demo has clips with sound");
+        let mut now = 0.0;
+        let mut heard = 0;
+        for clip in &clips {
+            app.session.execute("source.open", serde_json::json!({"item": clip.0})).unwrap();
+            let mut scrub = |app: &mut FilmcraftApp, seconds: f64, hold: bool| {
+                now += 0.02;
+                app.session.execute("source.setPlayhead", serde_json::json!({"time": Tick::from_seconds_f64(seconds).0})).unwrap();
+                app.scrub_tick(now, true, hold);
+                loudness(&fill)
+            };
+            assert_eq!(scrub(&mut app, 0.5, true), 0.0, "opening another clip is no scrub");
+            heard += usize::from(scrub(&mut app, 1.0, true) > 0.0);
+            assert_eq!(scrub(&mut app, 1.5, false), 0.0, "silent without the key");
+        }
+        assert_eq!(heard, clips.len(), "each clip is heard as it is scrubbed");
+    }
+
+    /// An output that counts how often it is told to play.
+    struct Counts(Arc<Mutex<usize>>);
+
+    impl ScrubOut for Counts {
+        fn sample_rate(&self) -> u32 {
+            48_000
+        }
+        fn play(&mut self, _: Fill) {
+            *self.0.lock().unwrap() += 1;
+        }
+        fn stop(&mut self) {}
+    }
+
+    /// An output closes [`KEEP_S`] after the last time it was told to play, so a drag tells it again: one that goes on,
+    /// and one that falls silent for longer than that and is heard again with the button still down.
+    #[test]
+    fn a_long_drag_keeps_the_output_open() {
+        let (mut app, _) = app(false);
+        let plays = Arc::new(Mutex::new(0));
+        app.scrub_out = Some(Box::new(Counts(plays.clone())));
+        let rate = app.session.sequence_rate();
+        app.scrub_tick(0.0, true, false);
+        let mut heard_at = |now: f64, hold: bool| {
+            app.session.set_playhead(rate.tick_of(60 + (now * 20.0) as i64));
+            app.scrub_tick(now, true, hold);
+            *plays.lock().unwrap()
+        };
+        assert_eq!((heard_at(1.0, true), heard_at(1.1, true)), (1, 1), "one stream for the moves that follow each other");
+        assert!(heard_at(1.0 + REFRESH_S, true) > 1, "told again before it closes");
+        let before = heard_at(4.0, false);
+        assert!(heard_at(4.0 + 2.0 * KEEP_S as f64, true) > before, "and after it closed");
     }
 
     /// Source monitor playback (added on main next to this feature) owns the device too: a scrub
