@@ -207,7 +207,7 @@ fn a_symlinked_project_keeps_its_lock_after_a_save() {
     let link = dir.join("link.fcproj");
     std::os::unix::fs::symlink(&proj, &link).unwrap();
     for name in ["name=first", "name=second"] {
-        let held = hold_lock(&dir, "link.fcproj");
+        let held = hold_lock(&dir, "p.fcproj");
         let mut child = start_waiting_run(&["--project", link.to_str().unwrap(), "--save", "exec", "file.newBin", name]);
         drop(held);
         assert!(child.wait().unwrap().success(), "{name}");
@@ -317,6 +317,48 @@ fn a_link_sharing_a_lock_file_with_its_file_does_not_wait_on_itself() {
         std::thread::sleep(std::time::Duration::from_millis(10));
     };
     assert!(status.success());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Two links whose names match each other's targets in their first 200 bytes: each run takes the
+/// lock of its own file only, so the two can't each hold a lock the other is waiting for (#5968).
+#[cfg(unix)]
+#[test]
+fn runs_through_two_crossed_links_do_not_wait_on_each_other() {
+    let (dir, _) = lock_test_project("crossed");
+    let (a, b) = ("a".repeat(200), "b".repeat(200));
+    let (target_a, target_b) = (format!("{b}-target-a.fcproj"), format!("{a}-target-b.fcproj"));
+    for target in [&target_a, &target_b] {
+        json_out(&cli(&["--demo", "--save-as", dir.join(target).to_str().unwrap(), "exec", "file.newBin", "name=start"]));
+    }
+    let (link_a, link_b) = (dir.join(format!("{a}-link-a.fcproj")), dir.join(format!("{b}-link-b.fcproj")));
+    std::os::unix::fs::symlink(&target_a, &link_a).unwrap();
+    std::os::unix::fs::symlink(&target_b, &link_b).unwrap();
+    let held = hold_lock(&dir, &b);
+    let run = |link: &std::path::Path| {
+        let args = ["--project", link.to_str().unwrap(), "--save", "exec", "file.newBin", "name=crossed"];
+        crate::filmcraft_command().args(args).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap()
+    };
+    // with a lock of its own, the run through link b waits for that lock first and gets it first
+    let through_b = run(&link_b);
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    let through_a = run(&link_a);
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    drop(held);
+    let mut runs = [through_b, through_a];
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while !runs.iter_mut().all(|run| run.try_wait().unwrap().is_some()) {
+        if std::time::Instant::now() > deadline {
+            for run in &mut runs {
+                let _ = run.kill();
+            }
+            panic!("the two runs are waiting on each other");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    for run in &mut runs {
+        assert!(run.wait().unwrap().success());
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }
 

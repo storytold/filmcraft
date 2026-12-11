@@ -31,7 +31,7 @@ fn same_file(a: &str, b: &str) -> bool {
 /// The path this run saves over, when that is the file it opens. `--save-as` somewhere else replaces
 /// that file whatever it held, so there is no edit of its to lose.
 ///
-/// The lock goes by this path as written and, for a symlink, by the file it points to as well
+/// The lock goes by this path as written or, for a symlink, by the file it points to
 /// ([`lock_names`]).
 ///
 /// A missing `--project` is an error here, before anything else, the same one `Backend::open` would
@@ -54,22 +54,20 @@ fn saved_in_place(a: &Args) -> Result<Option<&Path>, String> {
     }
 }
 
-/// The paths whose locks a save of `project` takes, in the order it takes them. A run through a
-/// symlink and a run through the real path, or through another link, edit one file, so a link also
-/// takes the lock of the file it points to (#4151). It still takes its own lock first, though since
-/// a save keeps the link (#4007) the file's lock alone would keep runs apart. Taking the link's lock
-/// before the file's gives one order for runs through the same link, but not always across links:
-/// lock names keep only the first 200 bytes of a file name, so two links whose lock names match
-/// each other's targets take the same two lock files in opposite orders, and two runs through them
-/// can each hold a lock the other is waiting for.
+/// The paths whose locks a save of `project` takes: one, so two runs can never each hold a lock the
+/// other is waiting for. A run through a symlink and a run through the real path, or through
+/// another link, edit one file, so a link takes the lock of the file it points to (#4151) and none
+/// of its own: a save keeps the link (#4007), so that lock keeps every run on the file apart. A
+/// link's own lock taken as well would allow a deadlock: lock names keep only the first 200 bytes
+/// of a file name, so two links whose lock names match each other's targets would take the same
+/// two lock files in opposite orders (#5968).
 fn lock_names(project: &Path) -> Vec<PathBuf> {
-    let mut names = vec![project.to_path_buf()];
     if std::fs::symlink_metadata(project).is_ok_and(|m| m.file_type().is_symlink())
         && let Ok(target) = std::fs::canonicalize(project)
     {
-        names.push(target);
+        return vec![target];
     }
-    names
+    vec![project.to_path_buf()]
 }
 
 /// Open the lock file `path` and lock it, calling `waiting` first if another run holds it. `None`
@@ -160,7 +158,7 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn a_symlink_takes_its_own_lock_and_then_the_lock_of_the_file_it_points_to() {
+    fn a_symlink_takes_only_the_lock_of_the_file_it_points_to() {
         let dir = std::env::temp_dir().join(format!("fc-cli-lock-names-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("links")).unwrap();
@@ -172,8 +170,8 @@ mod tests {
         std::os::unix::fs::symlink(&link, &chained).unwrap();
         let real_name = std::fs::canonicalize(&real).unwrap();
         assert_eq!(lock_names(&real), std::slice::from_ref(&real));
-        assert_eq!(lock_names(&link), [link.clone(), real_name.clone()]);
-        assert_eq!(lock_names(&chained), [chained.clone(), real_name]);
+        assert_eq!(lock_names(&link), std::slice::from_ref(&real_name));
+        assert_eq!(lock_names(&chained), [real_name]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
