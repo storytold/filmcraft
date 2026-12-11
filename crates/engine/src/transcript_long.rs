@@ -25,6 +25,9 @@ const ASK_FROM_SECONDS: u64 = 20 * 60;
 const LONG_SECONDS: u64 = 60 * 60;
 /// Share of the available memory one pass may plan to use.
 const MEMORY_SHARE: f64 = 0.6;
+/// Process memory observed in addition to the ASR model and audio buffers (three whisper-small
+/// recordings showed a stable 648–685 MB resident-set gap from this estimate).
+const PROCESS_BASELINE_BYTES: u64 = 650_000_000;
 /// Resume folders older than this are removed.
 const KEEP_DAYS: u64 = 7;
 
@@ -85,9 +88,9 @@ fn model_bytes(model: &str) -> u64 {
     }
 }
 
-/// Estimated peak memory of transcribing `samples` (speech rate) in one pass with `model`: the
-/// samples and their padded copy (f32), the power spectrum (201 bins) and the mel spectrogram (80
-/// bands) at one frame per 160 samples, and the model.
+/// Estimated process working set of transcribing `samples` (speech rate) in one pass with `model`:
+/// the measured process baseline, samples and their padded copy (f32), the power spectrum (201 bins)
+/// and the mel spectrogram (80 bands) at one frame per 160 samples, and the model.
 pub fn need_bytes(samples: u64, model: &str) -> u64 {
     let frames = samples / 160;
     samples
@@ -95,6 +98,7 @@ pub fn need_bytes(samples: u64, model: &str) -> u64 {
         .saturating_add(frames.saturating_mul(201 * 4))
         .saturating_add(frames.saturating_mul(80 * 4))
         .saturating_add(model_bytes(model))
+        .saturating_add(PROCESS_BASELINE_BYTES)
 }
 
 /// The recommendation for a recording of `samples` (speech rate), checked in this order:
@@ -396,6 +400,12 @@ mod tests {
         // an hour of speech in one pass is about a gigabyte plus the model
         let hour = need_bytes(60 * MIN, "whisper-base");
         assert!(hour > gb && hour < 2 * gb, "{hour}");
+    }
+
+    #[test]
+    fn one_pass_estimate_includes_the_observed_process_baseline() {
+        // Three process samples differed from the ASR allocation estimate by 648-685 MB.
+        assert_eq!(need_bytes(0, "whisper-small"), 1_950_000_000);
     }
 
     #[test]
