@@ -379,12 +379,14 @@ Runs that save over the project they opened take turns, so parallel scripts don'
 holds an OS lock on `.<name>.lock` next to the project from before it reads the file until it exits;
 the next one says so on stderr, waits, and then edits what the first one saved. A run through a
 symbolic link takes the lock next to the file the link points to instead, so it takes turns with
-runs through the real path or another link too; only if that lock can't be taken does it use the
-one next to the link. A crash releases the lock, and the empty file left behind
+runs through the real path or another link too. A crash releases the lock, and the empty file left behind
 is harmless. Only these CLI runs take the lock: the desktop app,
 `mcp`, and a `file.save` line in a script run without `--save` don't. OS locks can also be unreliable
-over network shares and synced folders. If the lock can't be taken, the run warns on stderr and
-saves anyway.
+over network shares and synced folders. A lock file another user made, which this user can't
+write, is locked through a read-only handle, so their runs still take turns. A lock file the run
+can't open at all stops it before it reads the project, with exit 1 and nothing saved. If the lock
+can't be taken for another reason (a file system without locks), the run warns on stderr and saves
+anyway.
 
 Media that is offline when it is needed (the file is missing, was made offline, or can't be read)
 renders as the "media not found" placeholder. `export` and `render` then name each such item on

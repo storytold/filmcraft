@@ -138,12 +138,8 @@ fn hold_lock(dir: &std::path::Path, name: &str) -> std::fs::File {
 fn start_waiting_run(args: &[&str]) -> std::process::Child {
     use std::io::BufRead;
     let mut child = crate::filmcraft_command().args(args).stdout(Stdio::null()).stderr(Stdio::piped()).spawn().unwrap();
-    let mut stderr = std::io::BufReader::new(child.stderr.take().unwrap());
     let mut line = String::new();
-    // a warning about a lock it can't take may come first
-    while stderr.read_line(&mut line).unwrap() > 0 && !line.contains("waiting for another run saving") {
-        line.clear();
-    }
+    std::io::BufReader::new(child.stderr.take().unwrap()).read_line(&mut line).unwrap();
     assert!(line.contains("waiting for another run saving"), "{args:?}: {line}");
     assert!(child.try_wait().unwrap().is_none(), "{args:?} did not wait");
     child
@@ -366,25 +362,92 @@ fn runs_through_two_crossed_links_do_not_wait_on_each_other() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// When the lock of the file a link points to can't be had, here another user's lock file this one
-/// can't write, runs through the link still take turns on the link's own lock.
+/// Two writers through one link, the second unable to write the lock file of the file the link
+/// points to (another user's). It must take turns with the first, or fail, and every edit a writer
+/// reports as saved must be in the project.
 #[cfg(unix)]
 #[test]
-fn runs_through_a_link_fall_back_to_its_own_lock() {
+fn two_writers_through_one_link_keep_every_saved_edit() {
+    use std::io::{BufRead, Read};
     use std::os::unix::fs::PermissionsExt;
-    let (dir, proj) = lock_test_project("fallback");
-    let link = dir.join("link.fcproj");
-    std::os::unix::fs::symlink(&proj, &link).unwrap();
+    let (dir, proj) = lock_test_project("mixed-access");
+    let link = dir.join("team.fcproj");
+    std::os::unix::fs::symlink("p.fcproj", &link).unwrap();
+    let link = link.to_str().unwrap();
+    // The first writer takes the lock, reads the project and starts editing. Its results fill the
+    // pipe this test doesn't read yet, so it stops there with the lock held and its edits unsaved.
+    let names: Vec<String> = (0..2000).map(|i| format!("first-{i}")).collect();
+    let mut first = crate::filmcraft_command()
+        .args(["--project", link, "--save", "run", "-"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let script: String = names.iter().map(|name| format!("{}\n", json!({"id": "file.newBin", "params": {"name": name}}))).collect();
+    first.stdin.take().unwrap().write_all(script.as_bytes()).unwrap();
+    let mut results = std::io::BufReader::new(first.stdout.take().unwrap());
+    let mut line = String::new();
+    results.read_line(&mut line).unwrap();
+    assert!(line.contains("\"ok\":true"), "{line}");
+    let file_lock = dir.join(".p.fcproj.lock");
+    std::fs::set_permissions(&file_lock, std::fs::Permissions::from_mode(0o444)).unwrap();
+    // root writes it anyway, and then the second writer is no different from the first
+    let skip = std::fs::OpenOptions::new().write(true).open(&file_lock).is_ok();
+    let second = (!skip).then(|| {
+        crate::filmcraft_command()
+            .args(["--project", link, "--save", "exec", "file.newBin", "name=second-writer"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap()
+    });
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    let drain = std::thread::spawn(move || results.read_to_end(&mut Vec::new()));
+    let mut runs: Vec<_> = std::iter::once(first).chain(second).collect();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
+    while !runs.iter_mut().all(|run| run.try_wait().unwrap().is_some()) {
+        if std::time::Instant::now() > deadline {
+            for run in &mut runs {
+                let _ = run.kill();
+            }
+            panic!("the writers are still running");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    drain.join().unwrap().unwrap();
+    let saved: Vec<bool> = runs.iter_mut().map(|run| run.wait().unwrap().success()).collect();
+    let tree = json_out(&cli(&["--project", &proj, "inspect", "project"])).to_string();
+    let has = |name: &str| tree.contains(&format!("\"{name}\""));
+    assert!(saved[0], "the first writer failed");
+    let lost = names.iter().filter(|name| !has(name)).count();
+    assert_eq!(lost, 0, "the first writer reported {} edits saved and {lost} are missing", names.len());
+    if saved.get(1) == Some(&true) {
+        assert!(has("second-writer"), "the second writer reported its edit saved and it is missing");
+    }
+    let _ = std::fs::set_permissions(&file_lock, std::fs::Permissions::from_mode(0o644));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A lock file the run can't open at all may be held by another run, so the save stops before it
+/// reads the project, says so, and leaves the project as it was.
+#[cfg(unix)]
+#[test]
+fn a_lock_file_the_run_cannot_open_stops_the_save() {
+    use std::os::unix::fs::PermissionsExt;
+    let (dir, proj) = lock_test_project("unreadable-lock");
     let file_lock = dir.join(".p.fcproj.lock");
     std::fs::write(&file_lock, b"").unwrap();
-    std::fs::set_permissions(&file_lock, std::fs::Permissions::from_mode(0o444)).unwrap();
-    // root writes it anyway, and then there is nothing to fall back from
-    if std::fs::OpenOptions::new().write(true).open(&file_lock).is_err() {
-        let held = hold_lock(&dir, "link.fcproj");
-        let mut child = start_waiting_run(&["--project", link.to_str().unwrap(), "--save", "exec", "file.newBin", "name=fallback"]);
-        drop(held);
-        assert!(child.wait().unwrap().success());
+    std::fs::set_permissions(&file_lock, std::fs::Permissions::from_mode(0o000)).unwrap();
+    // root opens it anyway
+    if std::fs::File::open(&file_lock).is_err() {
+        let out = cli(&["--project", &proj, "--save", "exec", "file.newBin", "name=blocked"]);
+        assert_eq!(out.status.code(), Some(1), "{}", String::from_utf8_lossy(&out.stderr));
+        assert!(String::from_utf8_lossy(&out.stderr).contains("nothing was saved"));
+        let tree = json_out(&cli(&["--project", &proj, "inspect", "project"])).to_string();
+        assert!(!tree.contains("\"blocked\""));
     }
+    let _ = std::fs::set_permissions(&file_lock, std::fs::Permissions::from_mode(0o644));
     let _ = std::fs::remove_dir_all(&dir);
 }
 
