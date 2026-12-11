@@ -1,6 +1,9 @@
-//! Developer-only project-folder conversion. See docs/project-files.md.
+//! Native, content-addressed project-folder storage: convert a standard project into a folder of
+//! verified bin and item records and back, save changed records as one revision, and recover a
+//! historical cut. [`FolderSnapshot`] is an editor's open folder. The `project_folder` example is
+//! a developer CLI over this module. See docs/project-files.md.
+use crate::{Loaded, MAX_PROJECT_BYTES, atomic_write_new};
 use craft_fcproj_format::records::ProjectRecords;
-use filmcraft_format::{MAX_PROJECT_BYTES, atomic_write_new};
 use filmcraft_media::reader::read_regular_file_bounded;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -10,28 +13,56 @@ use std::fs;
 use std::io;
 use std::path::Path;
 
-#[path = "paths.rs"]
+mod checkpoint;
+mod editor;
+mod moves;
+mod overlay;
 mod paths;
-#[path = "recovery.rs"]
-pub(super) mod recovery;
-#[path = "revisions.rs"]
-pub(super) mod revisions;
+mod recovery;
+mod retention;
+mod revisions;
 
-pub(super) const ROOT: &str = "project.fcmod";
+pub use checkpoint::{Checkpoint, CheckpointStore, load_checkpoint};
+pub use editor::{Departure, DepartureCut, FolderSnapshot, SaveResult, TransferSave};
+pub use moves::{BinCopy, MoveBackup};
+pub use recovery::{history, move_backups, rescue, restore_copy};
+pub use retention::{RetentionPolicy, clean_up, keep_version, retention_policy, set_retention_policy};
+pub use revisions::{checkout, publish, save, save_records, save_with};
+
+/// The manifest file inside a project folder. Publishing it commits a conversion or revision.
+pub const ROOT: &str = "project.fcmod";
 const FORMAT: &str = "filmcraft.project-folder";
 const MANIFEST_LIMIT: u64 = 16 << 20;
 const RECORD_LIMIT: usize = 100_000;
 
-#[derive(Serialize, Deserialize)]
+// A build that doesn't know a field refuses the folder rather than saving without it.
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Manifest {
     format: String,
     layout: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     revision: Option<revisions::Revision>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    copies: Vec<BinCopy>,
     envelope: String,
     bins: Vec<(u64, String)>,
     items: Vec<(u64, String)>,
+}
+
+impl Manifest {
+    /// The digest of every record.
+    fn hashes(&self) -> impl Iterator<Item = &String> {
+        std::iter::once(&self.envelope).chain(self.bins.iter().chain(&self.items).map(|(_, hash)| hash))
+    }
+
+    fn number(&self) -> u64 {
+        self.revision.as_ref().map_or(0, |revision| revision.number)
+    }
+
+    fn same_records(&self, other: &Self) -> bool {
+        self.envelope == other.envelope && self.bins == other.bins && self.items == other.items && self.copies == other.copies
+    }
 }
 
 fn invalid(reason: impl std::fmt::Display) -> io::Error {
@@ -61,13 +92,18 @@ fn check_hash(hash: &str) -> io::Result<()> {
 }
 
 fn load_payload(folder: &Path, hash: &str, remaining: &mut u64) -> io::Result<Value> {
+    Ok(serde_json::from_slice(&read_payload(folder, hash, remaining)?)?)
+}
+
+/// The whole record `hash`, of no more than the `remaining` bytes, which it is taken from.
+fn read_payload(folder: &Path, hash: &str, remaining: &mut u64) -> io::Result<Vec<u8>> {
     check_hash(hash)?;
     let bytes = read_member(&folder.join(hash), *remaining)?;
     if digest(&bytes) != hash {
         return Err(invalid("SHA-256 mismatch"));
     }
     *remaining -= bytes.len() as u64;
-    Ok(serde_json::from_slice(&bytes)?)
+    Ok(bytes)
 }
 
 fn load_group(folder: &Path, kind: &str, entries: &[(u64, String)], budget: &mut u64) -> io::Result<BTreeMap<u64, Value>> {
@@ -88,7 +124,11 @@ fn check_manifest(manifest: &Manifest) -> io::Result<()> {
     if let Some(revision) = &manifest.revision {
         revision.validate()?;
     }
-    if manifest.bins.len().saturating_add(manifest.items.len()) > RECORD_LIMIT {
+    check_record_count(manifest.bins.len(), manifest.items.len())
+}
+
+fn check_record_count(bins: usize, items: usize) -> io::Result<()> {
+    if bins.saturating_add(items) > RECORD_LIMIT {
         return Err(invalid("too many project records"));
     }
     Ok(())
@@ -98,8 +138,12 @@ fn read_records(folder: &Path, manifest: &Manifest) -> io::Result<ProjectRecords
     check_manifest(manifest)?;
     let mut budget = MAX_PROJECT_BYTES;
     let envelope = load_payload(folder, &manifest.envelope, &mut budget).map_err(|e| invalid(format!("project metadata: {e}")))?;
-    let bins = load_group(folder, "bin", &manifest.bins, &mut budget)?;
+    let mut bins = load_group(folder, "bin", &manifest.bins, &mut budget)?;
     let items = load_group(folder, "item", &manifest.items, &mut budget)?;
+    if manifest.copies.iter().any(|copy| !items.contains_key(&copy.copy)) {
+        return Err(invalid("missing sequence copy"));
+    }
+    moves::rename_entries(&mut bins, &manifest.copies, moves::Side::Read)?;
     Ok(ProjectRecords { envelope, bins, items })
 }
 
@@ -111,14 +155,13 @@ fn encode_at(folder: &Path, records: ProjectRecords, destination: &Path) -> io::
     Ok(decode_at(folder, records, destination)?.0)
 }
 
-/// The standard document for `records` at `destination`, and the project the ordinary reader
-/// makes of it (with its repairs, such as a raised `next_id`).
-fn decode_at(folder: &Path, mut records: ProjectRecords, destination: &Path) -> io::Result<(Vec<u8>, filmcraft_project::Project)> {
+/// The standard document for `records` at `destination`, and what the ordinary reader makes of it
+/// (with its migrations, and its repairs such as a raised `next_id`).
+fn decode_at(folder: &Path, mut records: ProjectRecords, destination: &Path) -> io::Result<(Vec<u8>, Loaded)> {
     paths::rebase(&mut records, &folder.join(ROOT), destination)?;
-    let document = records.into_document().map_err(invalid)?;
-    let bytes = serde_json::to_vec(&document)?;
-    let project = filmcraft_format::decode(&bytes).map_err(invalid)?.project;
-    Ok((bytes, project))
+    let bytes = serde_json::to_vec(&records.into_document().map_err(invalid)?)?;
+    let loaded = crate::decode(&bytes).map_err(invalid)?;
+    Ok((bytes, loaded))
 }
 
 fn write_payload(folder: &Path, value: Value, write_new: &mut impl FnMut(&Path, &[u8]) -> io::Result<()>) -> io::Result<String> {
@@ -134,15 +177,15 @@ fn write_payload(folder: &Path, value: Value, write_new: &mut impl FnMut(&Path, 
     Ok(hash)
 }
 
-pub(super) fn records_from(source: &Path, folder: &Path) -> io::Result<ProjectRecords> {
+/// The shared records of the standard project at `source`, with file-backed media paths rebased
+/// to the folder at `folder`.
+pub fn records_from(source: &Path, folder: &Path) -> io::Result<ProjectRecords> {
     let mut records = {
         let bytes = read_regular_file_bounded(source, MAX_PROJECT_BYTES)?;
-        filmcraft_format::decode(&bytes).map_err(invalid)?;
+        crate::decode(&bytes).map_err(invalid)?;
         ProjectRecords::split(&bytes).map_err(invalid)?
     };
-    if records.bins.len().saturating_add(records.items.len()) > RECORD_LIMIT {
-        return Err(invalid("too many project records"));
-    }
+    check_record_count(records.bins.len(), records.items.len())?;
     let root = folder.join(ROOT);
     paths::rebase(&mut records, source, &root)?;
     Ok(records)
@@ -153,10 +196,21 @@ fn materialize(folder: &Path, records: ProjectRecords, mut write_new: impl FnMut
     let mut group = |values: BTreeMap<u64, Value>| -> io::Result<Vec<_>> {
         values.into_iter().map(|(id, value)| Ok((id, write_payload(folder, value, &mut write_new)?))).collect()
     };
-    Ok(Manifest { format: FORMAT.to_owned(), layout: 1, revision: None, envelope, bins: group(records.bins)?, items: group(records.items)? })
+    Ok(Manifest {
+        format: FORMAT.to_owned(),
+        layout: 1,
+        revision: None,
+        copies: Vec::new(),
+        envelope,
+        bins: group(records.bins)?,
+        items: group(records.items)?,
+    })
 }
 
-pub(super) fn pack(source: &Path, folder: &Path, mut write_new: impl FnMut(&Path, &[u8]) -> io::Result<()>) -> io::Result<()> {
+/// Split the standard project at `source` into the new folder `folder`, writing each member
+/// through `write_new`: [`publish`], or a stand-in for it that watches or interrupts each write.
+/// The manifest is written last, after the reassembled project verifies.
+pub fn pack(source: &Path, folder: &Path, mut write_new: impl FnMut(&Path, &[u8]) -> io::Result<()>) -> io::Result<()> {
     let records = records_from(source, folder)?;
     fs::create_dir(folder)?; // Exclusively reserve a fresh destination. Never adopt an existing directory.
     let root = folder.join(ROOT);
@@ -171,7 +225,8 @@ pub(super) fn pack(source: &Path, folder: &Path, mut write_new: impl FnMut(&Path
     write_new(&root, &bytes)
 }
 
-pub(super) fn unpack(folder: &Path, destination: &Path) -> io::Result<()> {
+/// Write the folder's current snapshot to the new standard project file `destination`.
+pub fn unpack(folder: &Path, destination: &Path) -> io::Result<()> {
     let manifest = serde_json::from_slice(&read_member(&folder.join(ROOT), MANIFEST_LIMIT)?)?;
     atomic_write_new(destination, &assemble(folder, &manifest, destination)?)
 }

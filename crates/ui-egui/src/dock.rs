@@ -212,11 +212,16 @@ pub struct WorkspacePrefs {
     /// built-in. A missing field reads as false; new preferences start true.
     #[serde(default)]
     pub lined_script_builtin: bool,
+    /// Written once the built-in workspaces fit the Tools panel to its tools. A file without it
+    /// predates that, so a Tools panel in it at the old built-in width was never resized, and
+    /// takes the new one. A missing field reads as false; new preferences start true.
+    #[serde(default)]
+    pub tools_width_fitted: bool,
 }
 
 impl Default for WorkspacePrefs {
     fn default() -> Self {
-        Self { saved: Vec::new(), current: String::new(), last: None, lined_script_builtin: true }
+        Self { saved: Vec::new(), current: String::new(), last: None, lined_script_builtin: true, tools_width_fitted: true }
     }
 }
 
@@ -259,8 +264,9 @@ impl WorkspacePrefs {
     /// workspace's edit. An entry that does not read back is left out.
     pub fn into_set(self, builtin: &[NamedWorkspace<PanelKind>]) -> WorkspaceSet<PanelKind> {
         let mut set = WorkspaceSet::new(builtin.to_vec()).edits(WorkspaceEdits::UntilSaved).order(WorkspaceOrder::ByName).deletes(WorkspaceDeletes::Current);
+        let read = |entry: &SavedWorkspace| read_saved(entry).map(|workspace| if self.tools_width_fitted { workspace } else { fit_tools(workspace) });
         for entry in &self.saved {
-            let Some(workspace) = read_saved(entry) else { continue };
+            let Some(workspace) = read(entry) else { continue };
             if let Some(own) = set.builtin.iter().find(|w| w.name == entry.name) {
                 let id = own.id.clone();
                 set.overrides.insert(id, workspace);
@@ -276,7 +282,7 @@ impl WorkspacePrefs {
             set.current = self.current.clone();
         }
         if let Some(last) = &self.last
-            && let Some(workspace) = read_saved(last)
+            && let Some(workspace) = read(last)
             && let Some(id) = saved_name_id(&set, &last.name)
             && id == set.current
         {
@@ -294,7 +300,13 @@ impl WorkspacePrefs {
         let current = set.current();
         let last = current.and_then(|c| set.edited.get(&c.id).and_then(|w| entry(&c.name, w)));
         // the set holds the built-in Lined Script, so a saved one is changes to it
-        WorkspacePrefs { saved, current: current.map_or_else(|| set.current.clone(), |c| c.name.clone()), last, lined_script_builtin: true }
+        WorkspacePrefs {
+            saved,
+            current: current.map_or_else(|| set.current.clone(), |c| c.name.clone()),
+            last,
+            lined_script_builtin: true,
+            tools_width_fitted: true,
+        }
     }
 
     /// Carries the entries of `on_disk` (the file as it is before this one replaces it) that this version cannot
@@ -474,6 +486,26 @@ pub fn read_saved(saved: &SavedWorkspace) -> Option<Workspace> {
     };
     workspace.validate().ok()?;
     Some(workspace)
+}
+
+/// `workspace` with each Tools panel still at the old built-in width at the present one. A Tools
+/// panel the user resized, grouped with other panels, or docked above another, where the size is
+/// its height, keeps its size.
+fn fit_tools(workspace: Workspace) -> Workspace {
+    fn fit(node: &mut Node<PanelKind>) {
+        let Node::Split { axis, size, first, second, .. } = node else { return };
+        let tools_first = matches!(&**first, Node::Tabs { panels, .. } if panels.as_slice() == [PanelKind::Tools]);
+        if *axis == Axis::X && *size == SplitSize::FixedFirst(OLD_TOOLS_WIDTH) && tools_first {
+            *size = SplitSize::FixedFirst(TOOLS_WIDTH);
+        }
+        fit(first);
+        fit(second);
+    }
+    let mut layout = workspace.layout().clone();
+    if let Some(root) = layout.root.as_mut() {
+        fit(root);
+    }
+    Workspace::from_parts(layout, workspace.hidden().to_vec(), workspace.floated().to_vec())
 }
 
 /// The saved layout of a workspace (see [`saved_workspace`]).
@@ -773,8 +805,11 @@ mod legacy {
     }
 }
 
-/// The width of the Tools panel in the built-in workspaces, in points.
-const TOOLS_WIDTH: f32 = 64.0;
+/// The width of the Tools panel in the built-in workspaces, in points: one column of tools, with the rail's padding
+/// on both sides.
+const TOOLS_WIDTH: f32 = 40.0;
+/// What [`TOOLS_WIDTH`] was before the panel was fitted to its tools.
+const OLD_TOOLS_WIDTH: f32 = 64.0;
 /// The width of the Audio Meters in the built-in workspaces, in points.
 const METERS_WIDTH: f32 = 116.0;
 
@@ -875,7 +910,7 @@ fn workspace_root(name: &str) -> Node<PanelKind> {
         // Editing (default), Learning, Review — Premiere 26 factory layout:
         // top: Source group | Program | Properties; bottom: Project group | Tools | Timeline | Meters.
         _ => vsplit(
-            Ratio(0.57),
+            Ratio(0.54),
             hsplit(
                 Ratio(0.72),
                 hsplit(Ratio(0.5), tabs(&[Source, EffectControls, AudioClipMixer, Metadata], 0), tabs(&[Program], 0)),
@@ -1032,6 +1067,7 @@ mod tests {
             current: "Mine".into(),
             last: None,
             lined_script_builtin: true,
+            tools_width_fitted: true,
         };
         let loaded = saved_docking(&prefs, "Mine");
         assert!(loaded.is_docked(PanelKind::Tools) && loaded.is_visible(PanelKind::Info) && loaded.is_visible(PanelKind::Effects), "{loaded:?}");
@@ -1088,7 +1124,7 @@ mod tests {
         assert_eq!(*size, SplitSize::FixedFirst(300.0));
         assert_eq!(saved_docking(&prefs, "Broken"), workspace("Broken"));
         let saved = SavedWorkspace { name: "Mine".into(), workspace: serde_json::to_value(Workspace::new(mine.clone())).unwrap(), ..Default::default() };
-        let prefs = WorkspacePrefs { saved: vec![saved], current: "Mine".into(), last: None, lined_script_builtin: true };
+        let prefs = WorkspacePrefs { saved: vec![saved], current: "Mine".into(), last: None, lined_script_builtin: true, tools_width_fitted: true };
         let text = serde_json::to_string(&prefs).unwrap();
         assert!(!text.contains("\"layout\":{\"Split\""), "{text}");
         let back: WorkspacePrefs = serde_json::from_str(&text).unwrap();
@@ -1105,6 +1141,7 @@ mod tests {
             current: "linedscript".into(),
             last: Some(saved("linedscript")),
             lined_script_builtin: false,
+            tools_width_fitted: true,
         };
         prefs.keep_custom_lined_script();
         let names: Vec<&str> = prefs.saved.iter().map(|entry| entry.name.as_str()).collect();
@@ -1115,9 +1152,30 @@ mod tests {
         assert_eq!(slugs.len(), 2, "every saved workspace keeps its own menu command");
         assert!(!slugs.contains(&slug("Lined Script")), "the built-in's command is free");
         // Marked preferences are left alone, including saved changes to the built-in.
-        let mut marked = WorkspacePrefs { saved: vec![saved("Lined Script")], current: "Lined Script".into(), last: None, lined_script_builtin: true };
+        let mut marked = WorkspacePrefs {
+            saved: vec![saved("Lined Script")],
+            current: "Lined Script".into(),
+            last: None,
+            lined_script_builtin: true,
+            tools_width_fitted: true,
+        };
         marked.keep_custom_lined_script();
         assert_eq!(marked.saved[0].name, "Lined Script");
+    }
+
+    /// The old built-in size of the Tools panel is fitted to its tools where it is a width. Where it is the height of a
+    /// panel docked above another, it is the user's.
+    #[test]
+    fn only_a_tools_panel_beside_another_is_fitted() {
+        let old = SplitSize::FixedFirst(OLD_TOOLS_WIDTH);
+        let beside = || hsplit(old, tabs(&[PanelKind::Tools], 0), tabs(&[PanelKind::Timeline], 0));
+        let above = || vsplit(old, tabs(&[PanelKind::Tools], 0), tabs(&[PanelKind::Timeline], 0));
+        let fitted = |root| fit_tools(Workspace::new(Layout::new(Some(root), Vec::new()))).layout().root.clone();
+        assert_ne!(fitted(beside()), Some(beside()));
+        assert_eq!(fitted(above()), Some(above()));
+        // a side-by-side pair inside a stacked split is still reached
+        let nested = vsplit(SplitSize::Ratio(0.5), tabs(&[PanelKind::Program], 0), beside());
+        assert_ne!(fitted(nested.clone()), Some(nested));
     }
 
     #[test]
@@ -1310,8 +1368,13 @@ mod tests {
             saved: Vec<OldSaved>,
         }
         let read = |layout: &Layout| {
-            let prefs =
-                WorkspacePrefs { saved: vec![SavedWorkspace::new("Mine", layout).unwrap()], current: "Mine".into(), last: None, lined_script_builtin: true };
+            let prefs = WorkspacePrefs {
+                saved: vec![SavedWorkspace::new("Mine", layout).unwrap()],
+                current: "Mine".into(),
+                last: None,
+                lined_script_builtin: true,
+                tools_width_fitted: true,
+            };
             let text = serde_json::to_string(&prefs).unwrap();
             assert_eq!(saved_docking(&serde_json::from_str(&text).unwrap(), "Mine"), *layout, "{text}");
             let old: OldPrefs = serde_json::from_str(&text).unwrap();

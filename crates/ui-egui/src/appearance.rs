@@ -174,7 +174,7 @@ pub fn root_env(selection: &Accepted, system: &SystemState, highlight: &str) -> 
     env.values.set(HeaderLayout::LabelTarget);
     // Production's path names its current place in the plain text of its ancestors.
     env.values.set(BreadcrumbLook::Plain);
-    // Production's Import page stands a page margin from the window's edges (q842).
+    // Production's start page stands a page margin from the window's edges (q842).
     env.values.set(craft::ui::shell::GreetingInset::PageMargin);
     // Production's menus and pick lists opened from the status bar's and the monitors' small controls had the rows of
     // every other menu, not the small controls' (row 1832).
@@ -343,14 +343,24 @@ impl FontSource {
     /// The interface fonts for the interface language `ui_language` (a saved code such as
     /// `pt-br`): Inter leads the proportional, medium and semibold families, JetBrains Mono the
     /// monospace one, then the source's craft faces, ordered for every offered language, then the
-    /// source's system faces.
+    /// source's system faces. The default source reads an installed face for a script no other
+    /// face has (Devanagari in a Hindi file name on a build without craft-fonts) the first time
+    /// one of its characters is drawn.
     pub fn fonts<'a>(&self, scripts: &'a I18nScripts, ui_language: &str) -> UiFonts<'a> {
         let fonts = fonts_with(scripts, ui_language, self.craft);
         match &self.system {
             Some(system) => fonts.system_provider(Arc::clone(system)),
-            None => fonts,
+            None => with_installed_faces(fonts),
         }
     }
+}
+
+/// `fonts` with installed faces registered on demand ([`craft::ui::fonts::SystemCandidates`]); the web has none.
+fn with_installed_faces(fonts: UiFonts<'_>) -> UiFonts<'_> {
+    #[cfg(not(target_arch = "wasm32"))]
+    return fonts.on_demand(Arc::new(craft::ui::fonts::SystemCandidates));
+    #[cfg(target_arch = "wasm32")]
+    fonts
 }
 
 /// The interface fonts over the craft faces `craft` ([`FontSource::fonts`]).
@@ -365,6 +375,7 @@ pub(crate) fn fonts_with<'a>(scripts: &'a I18nScripts, ui_language: &str, craft:
         .family(Family::named(MEDIUM).weight(500))
         .family(Family::named(SEMIBOLD).weight(600))
         .craft_faces(craft)
+        .prefer("Jpan", "BIZ UDPGothic")
         .languages(languages.as_slice())
         .ui_language(ui_language)
 }
@@ -572,6 +583,80 @@ mod tests {
                 assert!(chain.iter().any(|name| name.contains("Devanagari")), "{language} {family:?}: {chain:?}");
             }
         }
+    }
+
+    /// Japanese text in every text family draws with BIZ UDPGothic before the other Japanese
+    /// craft faces, whatever the interface language. Skipped without craft-fonts.
+    #[test]
+    fn japanese_leads_with_biz_udpgothic() {
+        let japanese: Vec<&str> = CRAFT_FACES.iter().filter(|f| f.scripts.contains(&"Jpan")).map(|f| f.family).collect();
+        if !japanese.iter().any(|family| family.starts_with("BIZ UDPGothic")) {
+            eprintln!("skipped: no craft-fonts BIZ UDPGothic face");
+            return;
+        }
+        for language in ["en", "ja"] {
+            let stack = fonts_with(&I18nScripts, language, &CRAFT_FACES).system_fonts(SystemFonts::Off).stack();
+            for family in [FontRef::proportional(), FontRef::named(MEDIUM), FontRef::named(SEMIBOLD)] {
+                let chain = stack.chain(&family);
+                let first = chain.iter().find(|name| japanese.iter().any(|j| name.starts_with(j)));
+                assert!(first.is_some_and(|name| name.starts_with("BIZ UDPGothic")), "{language} {family:?}: {chain:?}");
+            }
+        }
+    }
+
+    /// The characters of `text` that draw as the replacement glyph in each text family of `ctx`,
+    /// after a few passes that show `text` so faces registered on demand are in place.
+    fn undrawn(ctx: &egui::Context, text: &str) -> Vec<(String, char)> {
+        let families = [egui::FontFamily::Proportional, egui::FontFamily::Name(MEDIUM.into()), egui::FontFamily::Name(SEMIBOLD.into())];
+        for _ in 0..4 {
+            ctx.run_ui(egui::RawInput::default(), |ui| {
+                for family in &families {
+                    ui.label(egui::RichText::new(text).font(egui::FontId::new(13.0, family.clone())));
+                }
+            })
+            .textures_delta
+            .clear();
+        }
+        let mut undrawn = Vec::new();
+        ctx.fonts_mut(|f| {
+            for family in &families {
+                let font = egui::FontId::new(13.0, family.clone());
+                let replacement = f.layout_no_wrap("\u{fffd}".into(), font.clone(), egui::Color32::WHITE);
+                let replacement = replacement.rows[0].glyphs[0].uv_rect;
+                let galley = f.layout_no_wrap(text.into(), font, egui::Color32::WHITE);
+                for glyph in galley.rows.iter().flat_map(|r| &r.glyphs).filter(|g| !g.chr.is_whitespace()) {
+                    if glyph.uv_rect == replacement {
+                        undrawn.push((format!("{family:?}"), glyph.chr));
+                    }
+                }
+            }
+        });
+        undrawn
+    }
+
+    /// Without craft-fonts, Hindi file, clip and font names draw with an installed Devanagari face
+    /// in every text family: the default source reads one on demand. Skipped with a craft-fonts
+    /// Devanagari face, or with no installed Devanagari font.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn hindi_draws_with_an_installed_face_without_craft_fonts() {
+        use craft::ui::fonts::{FontCandidates as _, SystemCandidates};
+        const HINDI: &str = "नमस्ते दुनिया";
+        if CRAFT_FACES.iter().any(|f| f.scripts.contains(&"Deva")) {
+            eprintln!("skipped: built with a craft-fonts Devanagari face");
+            return;
+        }
+        if SystemCandidates.files("Deva", None).is_empty() {
+            eprintln!("skipped: no installed Devanagari font");
+            return;
+        }
+        let without = egui::Context::default();
+        fonts_with(&I18nScripts, "en", &[]).install(&without);
+        assert!(!undrawn(&without, HINDI).is_empty(), "Hindi draws without an installed face");
+        let ctx = egui::Context::default();
+        FontSource { craft: &[], system: None }.fonts(&I18nScripts, "en").install(&ctx);
+        let undrawn = undrawn(&ctx, HINDI);
+        assert!(undrawn.is_empty(), "undrawn: {undrawn:?}");
     }
 
     #[test]

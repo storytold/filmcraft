@@ -925,7 +925,7 @@ fn add_mark(s: &mut Session, p: &Value) -> Result<Value> {
     let take = script(&s.project, item, cmd)?.take(take_id).ok_or_else(|| bad(cmd, "take does not exist"))?;
     let source = take.source.ok_or_else(|| bad(cmd, "take is unlinked"))?;
     let view = crate::clip_ops::source_view(s, source).ok_or_else(|| bad(cmd, "source item is gone"))?;
-    if source_time < view.start || source_time >= view.end {
+    if !view.contains(source_time) {
         return Err(bad(cmd, "sourceTime is outside the source monitor span"));
     }
     let mark = s.edit("Add Script Mark", |project, _| {
@@ -962,7 +962,7 @@ fn set_mark_time(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let source = take.source.ok_or_else(|| bad(cmd, "take is unlinked"))?;
     let view = crate::clip_ops::source_view(s, source).ok_or_else(|| bad(cmd, "source item is gone"))?;
-    if source_time < view.start || source_time >= view.end {
+    if !view.contains(source_time) {
         return Err(bad(cmd, "sourceTime is outside the source monitor span"));
     }
     s.edit("Set Script Mark Time", |project, _| {
@@ -1035,7 +1035,7 @@ fn cue_mark(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let at = mark.source_time;
     let view = crate::clip_ops::source_view(s, source).ok_or_else(|| bad(cmd, "source item is gone"))?;
-    if at < view.start || at >= view.end {
+    if !view.contains(at) {
         return Err(bad(cmd, "mark is outside the linked source's visible span after relink; review the footage or rebind the take"));
     }
     let focus = p.get("focus").and_then(Value::as_bool).unwrap_or(true);
@@ -1078,7 +1078,7 @@ fn cue_line(s: &mut Session, p: &Value) -> Result<Value> {
         (Some((_, time)), _) | (_, Some((_, time))) => time,
         (None, None) => view.start,
     };
-    if at < view.start || at >= view.end {
+    if !view.contains(at) {
         return Err(bad(cmd, "cue is outside the linked source's visible span after relink; review the footage or rebind the take"));
     }
     open_script_cue(s, source, at, true)
@@ -1154,7 +1154,9 @@ mod tests {
                 markers: Vec::new(),
                 offline: false,
                 proxy: None,
+                proxy_made_from: None,
                 identity: Some(MediaIdentity { size: 10, fingerprint }),
+                last_read: None,
             })),
             None,
         )

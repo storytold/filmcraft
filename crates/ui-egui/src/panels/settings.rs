@@ -56,6 +56,9 @@ pub struct SettingsDraft {
     /// `mediaCache.info` while the Media Cache page is shown.
     #[serde(default)]
     pub cache_info: Value,
+    /// The chosen speech model's state on disk while the Media Analysis page is shown (G19).
+    #[serde(default)]
+    pub speech_model_info: Value,
     /// Audio devices reported by the platform (Audio Hardware page).
     #[serde(default)]
     pub devices: Option<AudioDevices>,
@@ -248,7 +251,7 @@ fn choice_text(v: &Value) -> String {
     }
 }
 
-fn mb(bytes: u64) -> String {
+pub(crate) fn mb(bytes: u64) -> String {
     if bytes >= 1 << 30 { format!("{:.1} GB", bytes as f64 / (1u64 << 30) as f64) } else { format!("{:.1} MB", bytes as f64 / (1u64 << 20) as f64) }
 }
 
@@ -665,6 +668,65 @@ impl<'a> SettingsModel<'a> {
         false
     }
 
+    /// The chosen speech model on this computer, with a way to remove it (G19).
+    fn speech_model_info(&mut self, ui: &mut Ui) -> bool {
+        let id = choice_text(get(&self.draft.values, "mediaAnalysis.whisperModel"));
+        let busy = filmcraft_engine::transcript::downloading(&id);
+        let generation = filmcraft_engine::transcript::models_generation();
+        let info = &mut self.draft.speech_model_info;
+        // look again when the choice changes, a download of it starts, or the models on disk changed (a download ended or
+        // a model was removed, here or by automation)
+        if info["model"].as_str() != Some(id.as_str()) || info["busy"].as_bool() != Some(busy) || info["generation"].as_u64() != Some(generation) {
+            *info = match (filmcraft_engine::transcript::model_status(&id), filmcraft_engine::transcript::model_leftovers(&id)) {
+                (Some((m, _, complete)), Some((bytes, any))) => {
+                    json!({"model": id, "name": m.name, "bytes": bytes, "any": any, "complete": complete, "busy": busy, "generation": generation})
+                }
+                _ => json!({"model": id, "busy": busy, "generation": generation}),
+            };
+        }
+        let Some(name) = info["name"].as_str().map(str::to_string) else { return false };
+        // everything Remove would delete, partial downloads included
+        let bytes = info["bytes"].as_u64().unwrap_or(0);
+        let any = info["any"].as_bool() == Some(true);
+        let text = match (any, info["complete"].as_bool() == Some(true)) {
+            (false, _) => tlf!("{model} is not downloaded. Transcribe asks before downloading it.", model = name),
+            (true, true) => tlf!("{model} is downloaded ({size}).", model = name, size = mb(bytes)),
+            (true, false) => tlf!("Part of {model} is downloaded ({size}).", model = name, size = mb(bytes)),
+        };
+        text_line(ui, &text);
+        if !any {
+            return false;
+        }
+        // two steps: the files take a new download to get back
+        let confirming = info["confirm"].as_bool() == Some(true);
+        let (mut remove, mut keep) = (false, false);
+        craft::ui::form::Field::new(UiLabel::from(tl!("Downloaded speech model").to_string())).show(ui, |ui, _| {
+            craft::ui::layout_components::Row::new().show(ui, |ui, _| {
+                let label = if confirming { tlf!("Remove {model}, {size}", model = name, size = mb(bytes)) } else { tl!("Remove…").to_string() };
+                remove = Button::new(UiLabel::from(label)).enabled(!busy).automation_key("settings.mediaAnalysis.removeSpeechModel").show(ui).clicked();
+                if confirming {
+                    keep = Button::new(UiLabel::from(tl!("Keep").to_string())).automation_key("settings.mediaAnalysis.keepSpeechModel").show(ui).clicked();
+                }
+            });
+        });
+        if remove && !confirming {
+            self.draft.speech_model_info["confirm"] = json!(true);
+        } else if remove {
+            self.draft.message = match self.app.session.execute("transcript.removeModel", json!({"model": id})) {
+                Ok(v) => tlf!("Removed {model}, {size}.", model = name, size = mb(v["bytes"].as_u64().unwrap_or(0))),
+                Err(e) => e.to_string(),
+            };
+            self.draft.speech_model_info = Value::Null;
+        } else if keep {
+            self.draft.speech_model_info["confirm"] = json!(false);
+        }
+        if !self.draft.message.is_empty() {
+            let message = self.draft.message.clone();
+            text_line(ui, &message);
+        }
+        false
+    }
+
     fn info(&mut self, ui: &mut Ui, name: &str) {
         match name {
             "memoryInfo" => {
@@ -768,6 +830,7 @@ impl PreferencesModel for SettingsModel<'_> {
             "labelPresets" => self.label_presets(ui),
             "appearanceModes" => self.appearance(ui),
             "agents" => self.agents_page(ui),
+            "speechModelInfo" => self.speech_model_info(ui),
             "memoryInfo" | "mediaCacheInfo" | "outputMapping" | "autoSaveStatus" => {
                 self.info(ui, key);
                 false

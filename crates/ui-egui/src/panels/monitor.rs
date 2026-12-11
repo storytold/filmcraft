@@ -46,11 +46,9 @@ pub(crate) fn runtime_mut(app: &mut FilmcraftApp, which: Which) -> &mut crate::s
 #[derive(Clone, Copy)]
 struct FrameRequest {
     target: Target,
-    frame_size: (u32, u32),
     rate: filmcraft_time::FrameRate,
     time: Tick,
     duration: Tick,
-    pic: Rect,
     prefix: &'static str,
     compare: bool,
 }
@@ -62,14 +60,14 @@ struct PreparedPicture {
 
 /// Request the frame and update playback state before painting the picture.
 fn prepare_picture(app: &mut FilmcraftApp, ctx: &egui::Context, which: Which, mv: &crate::state::MonitorView, pc: &FrameRequest) -> PreparedPicture {
-    let FrameRequest { target, frame_size, rate, time, duration, pic, prefix, .. } = *pc;
-    let ppp = ctx.pixels_per_point();
+    let FrameRequest { target, rate, time, duration, prefix, .. } = *pc;
     let display = mv.display_mode().unwrap_or(DisplayMode::Composite);
     let playing = if which == Which::Program { app.playback.playing } else { app.source_playback.clock.playing };
     let res = mv.effective_res(playing);
-    // frame pixels per screen pixel along the axis that needs the most of them
-    let screen_scale = (pic.width() * ppp / frame_size.0.max(1) as f32).max(pic.height() * ppp / frame_size.1.max(1) as f32).min(1.0);
-    let scale = quantize_scale(res.scale().min(screen_scale.max(1.0 / 32.0)));
+    // Frames render at the resolution's fraction of the frame size, and the monitor scales them to
+    // fit. Capping at the on-screen size made Full, 1/2 and often 1/4 render the same frame on a
+    // small monitor, so the setting did nothing (#1420).
+    let scale = quantize_scale(res.scale());
     let frame = rate.frame_at(time);
     let rev = match target {
         Target::Item(i) => app.item_revision(i),
@@ -124,7 +122,8 @@ fn prepare_picture(app: &mut FilmcraftApp, ctx: &egui::Context, which: Which, mv
             .or_else(|| asked.iter().find_map(|k| app.frames.get_plan(k).map(|p| (*k, p))))
             .or_else(|| playing_recent(app, key, dir).and_then(|k| app.frames.get_plan(&k).map(|p| (k, p))));
         match found {
-            Some((k, plan)) => (app.gpu_present(k, &plan).map(|(id, _)| id), Some(k)),
+            // a frame the GPU couldn't show (over its texture limit) is not on screen
+            Some((k, plan)) => app.gpu_present(k, &plan).map_or((None, None), |(id, _)| (Some(id), Some(k))),
             None => (app.gpu.as_ref().and_then(|g| g.texture), app.gpu.as_ref().and_then(|g| g.last_key)),
         }
     } else if grid {
@@ -156,7 +155,7 @@ fn prepare_picture(app: &mut FilmcraftApp, ctx: &egui::Context, which: Which, mv
             t => t,
         };
         let rkey = FrameKey { target: rtarget, frame: rf, size: size_key, revision: rev, draft: false };
-        app.frames.request(rkey, rate.tick_of(rf), scale, &project, 1);
+        app.frames.request_shown(rkey, rate.tick_of(rf), scale, &project, 1);
         if mv.transparency_grid {
             cpu_texture_as(app, ctx, &format!("monitor-{prefix}-ref-grid"), rkey, &[], None, DisplayMode::Composite, true, crate::frames::Lookback::backward(6))
                 .0
@@ -340,8 +339,12 @@ fn picture_canvas(app: &mut FilmcraftApp, ui: &mut egui::Ui, picture: PicturePas
             }
             // the motion path's keyframe squares, registered for automation once the picture is painted
             let mut path_keys: Vec<(Rect, String)> = Vec::new();
+            // The picture's rectangle on screen, captured from the same quad that paints it: the
+            // grid follows the letterbox, zoom and pan instead of marking the viewport's thirds.
+            let mut picture_rect = None;
             let paint = AppPaint::new(|painter: &craft::ui::primitives::ContentPainterCx<'_>, view: craft::behavior::CanvasView| {
                 let rect = Rect::from_points(&view.quad(doc));
+                picture_rect = Some(rect);
                 if cinema {
                     painter.painter.rect_filled(view.rect, 0.0, egui::Color32::BLACK);
                 }
@@ -376,6 +379,10 @@ fn picture_canvas(app: &mut FilmcraftApp, ui: &mut egui::Ui, picture: PicturePas
             }
             if mv.safe_margins && !reference && !cinema {
                 SafeMargins::new(tl!("Safe Margins")).cross().show_at(ui, body.rect);
+            }
+            if mv.center_grid && !reference && !cinema {
+                let rect = picture_rect.unwrap_or(body.rect);
+                crate::panels::monitor_view::center_grid(ui.painter(), rect, mv.center_grid_pattern);
             }
             if !reference && !cinema && mv.display != DisplayMode::Composite && mv.display != DisplayMode::Comparison {
                 let label = match mv.display {
@@ -480,6 +487,7 @@ fn shown_view(saved: &crate::state::MonitorView, cinema: bool) -> crate::state::
         mv.display = DisplayMode::Composite;
         mv.multicam = false;
         mv.safe_margins = false;
+        mv.center_grid = false;
         mv.transparency_grid = false;
         mv.zoom = None;
         mv.show_rulers = false;
@@ -629,7 +637,10 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, which: Which)
                 }
             })
             .show_at(ui, rect, |ui, body| {
-                picture_content(&mut app.borrow_mut(), ui, body.rect, &data);
+                // The picture stands clear of the timecode row under it.
+                let mut area = body.rect;
+                area.max.y -= craft::ui::runtime::env::Env::of(ui).tokens.tokens().space.gap.row.min(area.height());
+                picture_content(&mut app.borrow_mut(), ui, area, &data);
             });
     }
 }
@@ -699,7 +710,6 @@ fn picture_video(app: &mut FilmcraftApp, ui: &mut egui::Ui, video_area: Rect, da
     if !show_picture {
         return;
     }
-    let display_w = (f64::from(frame_size.0) * monitor_view::pixel_aspect(app, which)) as f32;
     if compare {
         use craft::ui::contract::Gap;
         use craft::ui::layout_components::Row;
@@ -712,9 +722,7 @@ fn picture_video(app: &mut FilmcraftApp, ui: &mut egui::Ui, video_area: Rect, da
                 if !craft::ui::runtime::measure::effect(ui.ctx(), "comparison frame request") {
                     return;
                 }
-                let (request_area, _) = body.rect.split_left_right_at_fraction(0.5);
-                let pic = fit(request_area, display_w, frame_size.1 as f32);
-                let request = FrameRequest { target, frame_size, rate, time, duration, pic, prefix, compare: true };
+                let request = FrameRequest { target, rate, time, duration, prefix, compare: true };
                 let current = shown_view(monitor_view::view(&app.borrow(), which), cinema);
                 let prepared = prepare_picture(&mut app.borrow_mut(), &ctx, which, &current, &request);
                 // Two equal cells the body's height, a tight gap apart, as production's: each picture fits its cell.
@@ -728,20 +736,7 @@ fn picture_video(app: &mut FilmcraftApp, ui: &mut egui::Ui, video_area: Rect, da
                 });
             });
     } else {
-        let request_area = if mv.show_rulers && !cinema {
-            let env = craft::ui::runtime::env::Env::of(ui);
-            let style = craft::ui::style::StyleCx::of_env(&ctx, &env);
-            craft::ui::canvas::Rulers::content_rect(&style, video_area)
-        } else {
-            video_area
-        };
-        let pic = if let Some(zoom) = mv.zoom.filter(|_| !cinema) {
-            let scale = zoom / ui.pixels_per_point();
-            Rect::from_center_size(request_area.center(), vec2(display_w * scale, frame_size.1 as f32 * scale))
-        } else {
-            fit(request_area, display_w, frame_size.1 as f32)
-        };
-        let request = FrameRequest { target, frame_size, rate, time, duration, pic, prefix, compare: false };
+        let request = FrameRequest { target, rate, time, duration, prefix, compare: false };
         let prepared = prepare_picture(app, &ctx, which, &mv, &request);
         picture_canvas(app, ui, PicturePass { area: video_area, which, mv: &mv, frame: frame_size, texture: prepared.shown, reference: false, cinema, name });
     }
@@ -781,7 +776,7 @@ fn play_direction(speed: f64) -> i64 {
 /// While playing, a frame to show when the one due is not ready at the project's revision: the
 /// same frame (or one just played) rendered for one of the last few revisions (#1673).
 fn playing_recent(app: &FilmcraftApp, key: FrameKey, dir: Option<i64>) -> Option<FrameKey> {
-    dir.and_then(|dir| app.frames.recent(key, dir, 6, crate::frames::PLAYING_REVISION_LAG))
+    dir.and_then(|dir| app.frames.recent(key, dir, crate::frames::PLAYING_RECENT_BACK, crate::frames::PLAYING_REVISION_LAG))
 }
 
 /// A monitor texture from the CPU frame path: the exact frame, else the nearest cached one before
