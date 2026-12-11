@@ -100,6 +100,7 @@ mod titlebar_ui;
 mod tools_panel_ui;
 mod track_color_ui;
 mod track_select_drag_ui;
+mod transcript_export_ui;
 mod transcript_ui;
 mod transform_handles_ui;
 mod transition_drop_ui;
