@@ -458,6 +458,18 @@ pub struct KeyframeRef {
     pub time: filmcraft_time::Tick,
 }
 
+/// A copied keyframe, kept separately from the Timeline's clip clipboard. `offset` is measured
+/// in sequence time from the first copied key so the group can be placed at a new playhead.
+#[derive(Clone, Debug)]
+pub struct KeyframeClipboardEntry {
+    pub effect: String,
+    pub effect_occurrence: usize,
+    pub param: String,
+    pub mask: Option<usize>,
+    pub offset: filmcraft_time::Tick,
+    pub keyframe: filmcraft_project::Keyframe,
+}
+
 /// The Color Grading panel's session state, never saved.
 #[derive(Clone, Debug)]
 pub struct LumetriView {
@@ -630,6 +642,10 @@ pub struct UiState {
     /// Effect Controls: the selected keyframes, highlighted in the keyframe lane (a click selects one).
     #[serde(default)]
     pub keyframe_selection: Vec<KeyframeRef>,
+    /// Effect Controls' private clipboard. This must never use the Timeline clip clipboard: a
+    /// Cmd/Ctrl-V after copying a keyframe should not create a duplicate clip.
+    #[serde(skip)]
+    pub keyframe_clipboard: Vec<KeyframeClipboardEntry>,
     /// Essential Sound sub-tab: "Edit" or "Browse".
     #[serde(default)]
     pub essential_sound_tab: String,
@@ -849,6 +865,7 @@ impl Default for UiState {
             caption_export_warnings: None,
             eyedropper: None,
             keyframe_selection: Vec::new(),
+            keyframe_clipboard: Vec::new(),
             essential_sound_tab: "Edit".into(),
             tts: Default::default(),
             export: Default::default(),

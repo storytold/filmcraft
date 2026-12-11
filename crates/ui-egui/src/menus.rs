@@ -518,6 +518,11 @@ pub(crate) fn state_of(app: &FilmcraftApp, id: &str) -> (bool, Option<bool>) {
         // clipboard says nothing about either.
         "edit.copy" if app.ui.focused == PanelKind::Script => app.ui.script.selected_lines.is_some(),
         "edit.paste" if app.ui.focused == PanelKind::Script => true,
+        // Keyframe Copy/Paste is private to Effect Controls. It deliberately does not populate
+        // the Timeline's clip clipboard, so enable the shared Edit commands from its own state;
+        // otherwise Ctrl/Cmd-V is discarded before `route_command` can paste the keys.
+        "edit.copy" if app.ui.focused == PanelKind::EffectControls => !app.ui.keyframe_selection.is_empty(),
+        "edit.paste" if !app.ui.keyframe_clipboard.is_empty() => true,
         // Help's practice has its own history, and its example clip is no project clip.
         "edit.undo" | "edit.redo" if app.ui.focused == PanelKind::Script && crate::panels::script::history_enabled(app, id).is_some() => {
             crate::panels::script::history_enabled(app, id).unwrap_or(false)
@@ -797,6 +802,16 @@ fn route_command(
         host.key_equivalent(host.key_window(), craft::ui::runtime::windows::KeyEquivalent::Tap(chord));
         ctx.request_repaint();
         return Ok(Value::Null);
+    }
+    // Effect Controls owns keyframe copy/paste. Without this interception Cmd/Ctrl-C and V fall
+    // through to the Timeline clipboard and duplicate the selected graphic clip at the playhead.
+    if id == "edit.copy" && crate::panels::effect_controls::copy_keyframes(app) {
+        return Ok(Value::Null);
+    }
+    if id == "edit.paste"
+        && let Some(result) = crate::panels::effect_controls::paste_keyframes(app)
+    {
+        return result;
     }
     // Select All / Deselect All act on the Project panel's items when it has focus (#168), only
     // what the shown bin lists (#456). Here and not in the key handling: on macOS the native menu
@@ -1637,5 +1652,31 @@ mod tests {
         let image = egui::ColorImage { size: [side, side], source_size: egui::vec2(100_000.0, 100_000.0), pixels: Vec::new() };
         let Err(error) = paste_image_media(&image) else { panic!("an oversized clipboard image was accepted") };
         assert!(error.contains("too large"), "{error}");
+    }
+
+    #[test]
+    fn keyframe_clipboard_enables_copy_and_paste_commands() {
+        let mut session = filmcraft_engine::Session::default();
+        session.execute("file.openDemoProject", json!({})).unwrap();
+        let mut app = FilmcraftApp::new(session, &egui::Context::default());
+        app.ui.focused = PanelKind::EffectControls;
+        app.ui.keyframe_selection.push(crate::state::KeyframeRef {
+            clip: 1,
+            effect: 0,
+            param: "position".into(),
+            mask: None,
+            time: filmcraft_time::Tick::ZERO,
+        });
+        assert!(state_of(&app, "edit.copy").0, "the selected Effect Controls keys enable Ctrl/Cmd-C");
+
+        app.ui.keyframe_clipboard.push(crate::state::KeyframeClipboardEntry {
+            effect: "motion".into(),
+            effect_occurrence: 0,
+            param: "position".into(),
+            mask: None,
+            offset: filmcraft_time::Tick::ZERO,
+            keyframe: filmcraft_project::Keyframe::new(filmcraft_time::Tick::ZERO, filmcraft_project::ParamValue::Float(1.0)),
+        });
+        assert!(state_of(&app, "edit.paste").0, "the private keyframe clipboard enables Ctrl/Cmd-V");
     }
 }

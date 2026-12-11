@@ -4237,6 +4237,15 @@ fn build() -> Vec<CommandSpec> {
             crate::keyframe_move::move_many
         ),
         cmd!(
+            "effects.pasteKeyframes",
+            "Paste Keyframes",
+            [],
+            None,
+            r#"{"clip":id,"keyframes":[{"effect":index,"param":str,"mask":n?,"keyframe":Keyframe}]}"#,
+            has_seq,
+            crate::keyframe_move::paste_many
+        ),
+        cmd!(
             "effects.setInterpolation",
             "Keyframe Interpolation",
             [],
