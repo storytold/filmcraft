@@ -26,8 +26,10 @@ mod text;
 #[cfg(test)]
 mod tests;
 
+use std::sync::Arc;
+
 use filmcraft_geom::{Affine, Vec2};
-use filmcraft_project::{EffectInstance, ParamValue, Project, Sequence, TrackItem};
+use filmcraft_project::{EffectInstance, ParamValue, Project, Sequence, TrackItem, TrackMethod};
 use filmcraft_time::{Tick, TimeDisplay, format_time};
 use rayon::prelude::*;
 
@@ -35,7 +37,8 @@ use crate::effects::FxCtx;
 use crate::image::Image;
 use crate::{RenderOptions, SourceProvider};
 
-pub use temporal::{StabilizerPath, clear_stabilizer_cache, stabilizer_path};
+pub use temporal::{StabilizerPath, analysis_usable, cached_stabilizer_path, clear_stabilizer_cache, stabilizer_path};
+pub(crate) use text::film_time_format;
 
 /// What an effect may know about the clip beyond its own pixels.
 pub trait FxEnv: Sync {
@@ -54,6 +57,15 @@ pub trait FxEnv: Sync {
     fn clip_offset(&self) -> f64;
     fn frame_rate(&self) -> f64;
     fn media_timecode(&self) -> String;
+    /// The sequence time now in `display` (Feet + Frames, Frames, ...); `None` when the host can't
+    /// format it, and the burn-in falls back to the sequence timecode.
+    fn sequence_time(&self, _display: TimeDisplay) -> Option<String> {
+        None
+    }
+    /// The clip's media time now in `display`; `None` falls back to [`FxEnv::media_timecode`].
+    fn media_time(&self, _display: TimeDisplay) -> Option<String> {
+        None
+    }
     fn file_name(&self) -> String;
     fn sequence_name(&self) -> String;
     /// Full-resolution sequence frame size.
@@ -121,7 +133,8 @@ impl FxEnv for ItemEnv<'_> {
         let src = crate::source_size(self.project, self.item.item).unwrap_or((1, 1));
         let cx = FxCtx {
             t: self.item.effect_time_at(t2),
-            px_scale: img.w as f32 / src.0.max(1) as f32,
+            px_scale: (img.w as f32 / src.0.max(1) as f32).min(crate::MAX_EFFECT_PX_SCALE),
+            mask_scale: img.w as f32 / src.0.max(1) as f32,
             seconds: (t2 - self.item.start).seconds(),
             timecode: self.tc,
             clip_name: &self.item.name,
@@ -179,6 +192,17 @@ impl FxEnv for ItemEnv<'_> {
         let s = &self.seq.settings;
         format_time(self.item.source_time_at(self.t), s.frame_rate, s.drop_frame, TimeDisplay::Timecode, s.sample_rate as i64)
     }
+    fn sequence_time(&self, display: TimeDisplay) -> Option<String> {
+        let s = &self.seq.settings;
+        Some(format_time(self.t, s.frame_rate, s.drop_frame, display, s.sample_rate as i64))
+    }
+    fn media_time(&self, display: TimeDisplay) -> Option<String> {
+        let s = &self.seq.settings;
+        // frames of the clip's own media: counted at the source's frame rate (the sequence's when
+        // the source has no video rate)
+        let rate = self.sources.source(self.item.item).map(|src| src.info().frame_rate()).filter(|r| r.num > 0 && r.den > 0).unwrap_or(s.frame_rate);
+        Some(format_time(self.item.source_time_at(self.t), rate, s.drop_frame, display, s.sample_rate as i64))
+    }
     fn file_name(&self) -> String {
         self.project.item(self.item.item).map(|p| p.name.clone()).unwrap_or_default()
     }
@@ -197,19 +221,54 @@ impl FxEnv for ItemEnv<'_> {
         crate::source_size(self.project, self.item.item).unwrap_or((self.seq.settings.width, self.seq.settings.height))
     }
     fn clip_key(&self) -> u64 {
-        let mut h = 0xcbf2_9ce4_8422_2325u64;
-        for v in [
-            self.item.item.0,
-            self.item.start.0 as u64,
-            self.item.duration.0 as u64,
-            self.item.source_in.0 as u64,
-            self.item.speed.to_bits(),
-            self.item.reverse as u64,
-        ] {
-            h = (h ^ v).wrapping_mul(0x0100_0000_01b3);
-        }
-        h
+        clip_key(self.item)
     }
+}
+
+/// FNV-1a identity of the source range an analysis covers: the media item, source in-point,
+/// duration, speed and reverse: everything the clip's source frames depend on. The timeline start
+/// is left out, so moving or rippling a clip keeps its analysis; trimming, slipping or changing
+/// speed invalidates it. The project-stored analysis uses the same key.
+pub fn clip_key(item: &TrackItem) -> u64 {
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    // Frame Hold changes which source frame the decoder reads at every timeline frame, so it is
+    // part of the analysed footage (the held frame's time included). The timeline start stays
+    // out: moving a clip alone still keeps its analysis.
+    let held = item.frame_hold.map_or(0, |t| t.0 as u64);
+    for v in [item.item.0, item.duration.0 as u64, item.source_in.0 as u64, item.speed.to_bits(), item.reverse as u64, item.frame_hold.is_some() as u64, held] {
+        h = (h ^ v).wrapping_mul(0x0100_0000_01b3);
+    }
+    h
+}
+
+/// Analyse `item` for Warp Stabilizer without rendering it: the clip's frames are decoded small
+/// and tracked, and the result is cached for the renderer. This is what the Stabilize button runs
+/// in the background; it returns `None` when the clip has no picture or was cancelled.
+///
+/// `on_frame` is called with the frame number as each analysed frame is decoded (the caller's
+/// progress accounting), and the analysis honours [`filmcraft_media::cancel`].
+pub fn analyze_stabilizer(
+    project: &Project,
+    seq: &Sequence,
+    item: &TrackItem,
+    sources: &dyn SourceProvider,
+    method: TrackMethod,
+    detailed: bool,
+    on_frame: Option<&(dyn Fn(usize) + Sync)>,
+) -> Option<Arc<StabilizerPath>> {
+    let env = ItemEnv {
+        project,
+        seq,
+        item,
+        t: item.start,
+        opts: RenderOptions { effects: false, ..RenderOptions::default() },
+        sources,
+        want: 1.0,
+        layer_size: crate::output_size(seq, 1.0),
+        layer_to_output: Affine::IDENTITY,
+        tc: "",
+    };
+    temporal::stabilizer_path_with(&env, 0.0, method, detailed, on_frame)
 }
 
 // ------------------------------------------------------------------ parameters

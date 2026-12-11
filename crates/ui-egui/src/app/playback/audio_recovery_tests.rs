@@ -44,7 +44,7 @@ fn forward_shuttle_playback_keeps_audio_enabled() {
 
     let mut session = Session::default();
     session.execute("file.newSequence", json!({"width":16,"height":16})).unwrap();
-    let mut app = FilmcraftApp::new(session);
+    let mut app = FilmcraftApp::new(session, &egui::Context::default());
     let starts = Arc::new(AtomicUsize::new(0));
     app.audio = Some(Box::new(Device { ready: true, starts: starts.clone(), reading: Some(0) }));
     app.play(2.0);
@@ -102,7 +102,7 @@ fn maintain_pitch_shuttling_controls_the_samples_sent_to_the_device() {
     let bytes: Arc<[u8]> = filmcraft_engine::previews::write_wav_f32(&inter, 48_000).into();
     let item = filmcraft_engine::commands::import_bytes(&mut session, "/shuttle-tone.wav", bytes, None).unwrap();
     session.execute("timeline.place", json!({"item":item.0,"audioTrack":"A1","seconds":0.0})).unwrap();
-    let mut app = FilmcraftApp::new(session);
+    let mut app = FilmcraftApp::new(session, &egui::Context::default());
     let samples = Arc::new(Mutex::new(Vec::new()));
     app.audio = Some(Box::new(Capture(samples.clone())));
     let mut normal = None;
@@ -136,7 +136,7 @@ fn changing_pitch_preference_restarts_audio_at_the_current_playhead() {
     let mut session = Session::default();
     session.execute("file.newSequence", json!({"width":16,"height":16})).unwrap();
     let ctx = egui::Context::default();
-    let mut app = FilmcraftApp::new(session);
+    let mut app = FilmcraftApp::new(session, &egui::Context::default());
     let starts = Arc::new(AtomicUsize::new(0));
     app.audio = Some(Box::new(Device { ready: true, starts: starts.clone(), reading: Some(0) }));
     app.session.prefs.audio_hardware.default_output = "available".into();
@@ -171,7 +171,7 @@ fn changing_hardware_recovers_wall_clock_playback_without_rewinding() {
     let mut session = Session::default();
     session.execute("file.newSequence", json!({"width":16,"height":16})).unwrap();
     let ctx = egui::Context::default();
-    let mut app = FilmcraftApp::new(session);
+    let mut app = FilmcraftApp::new(session, &egui::Context::default());
     let starts = Arc::new(AtomicUsize::new(0));
     app.audio = Some(Box::new(Device { ready: false, starts: starts.clone(), reading: Some(0) }));
     app.apply_prefs(&ctx);
@@ -193,7 +193,7 @@ fn a_failed_device_clock_resumes_from_the_displayed_frame() {
     let mut session = Session::default();
     session.execute("file.openDemoProject", json!({})).unwrap();
     let ctx = egui::Context::default();
-    let mut app = FilmcraftApp::new(session);
+    let mut app = FilmcraftApp::new(session, &egui::Context::default());
     app.audio = Some(Box::new(Device { ready: true, starts: Arc::new(AtomicUsize::new(0)), reading: None }));
     let displayed = app.session.sequence_rate().tick_of(48);
     app.session.set_playhead(displayed);
@@ -238,7 +238,7 @@ fn a_restarted_stream_keeps_the_device_clock_and_the_sound() {
     let mut session = Session::default();
     session.execute("file.openDemoProject", json!({})).unwrap();
     let ctx = egui::Context::default();
-    let mut app = FilmcraftApp::new(session);
+    let mut app = FilmcraftApp::new(session, &egui::Context::default());
     app.audio = Some(Box::new(Restartable { reading: None }));
     app.playback.playing = true;
     app.playback.audio_clock = true;
@@ -283,7 +283,7 @@ fn a_lost_output_is_reopened_and_the_sound_returns() {
     let mut session = Session::default();
     session.execute("file.openDemoProject", json!({})).unwrap();
     let ctx = egui::Context::default();
-    let mut app = FilmcraftApp::new(session);
+    let mut app = FilmcraftApp::new(session, &egui::Context::default());
     let starts = Arc::new(AtomicUsize::new(0));
     let ticking = Arc::new(AtomicBool::new(true));
     app.audio = Some(Box::new(Reviving { starts: starts.clone(), opens: Arc::new(AtomicBool::new(true)), ticking: ticking.clone() }));
@@ -312,7 +312,7 @@ fn a_device_that_appears_mid_playback_starts_sounding() {
     let mut session = Session::default();
     session.execute("file.openDemoProject", json!({})).unwrap();
     let ctx = egui::Context::default();
-    let mut app = FilmcraftApp::new(session);
+    let mut app = FilmcraftApp::new(session, &egui::Context::default());
     let starts = Arc::new(AtomicUsize::new(0));
     let opens = Arc::new(AtomicBool::new(false));
     app.audio = Some(Box::new(Reviving { starts: starts.clone(), opens: opens.clone(), ticking: Arc::new(AtomicBool::new(true)) }));
@@ -335,7 +335,7 @@ fn a_device_that_appears_mid_playback_starts_sounding() {
 fn only_a_running_transport_has_something_to_stop() {
     let mut session = Session::default();
     session.execute("file.newSequence", json!({"width": 16, "height": 16})).unwrap();
-    let mut app = FilmcraftApp::new(session);
+    let mut app = FilmcraftApp::new(session, &egui::Context::default());
     assert!(!app.transport_running(), "nothing runs in a new project");
     app.playback.playing = true;
     assert!(app.transport_running(), "Program playback runs a transport");
@@ -367,6 +367,7 @@ fn only_a_running_transport_has_something_to_stop() {
         punch_out: None,
         format: filmcraft_engine::voiceover::InputFormat { sample_rate: 48_000, channels: 1 },
         channel: 0,
+        epoch: app.session.document_epoch,
     });
     assert!(app.transport_running(), "a voice-over take runs one");
     app.session.voiceover.rec = None;
@@ -399,7 +400,7 @@ fn a_scrub_stops_a_text_to_speech_preview_but_not_an_idle_output() {
     let mut session = Session::default();
     session.execute("file.newSequence", json!({"width":16,"height":16})).unwrap();
     session.tts_preview = Some(Arc::new(filmcraft_tts::Audio { samples: vec![0.0; 4800], sample_rate: 48_000 }));
-    let mut app = FilmcraftApp::new(session);
+    let mut app = FilmcraftApp::new(session, &egui::Context::default());
     let stops = Arc::new(AtomicUsize::new(0));
     app.audio = Some(Box::new(Counting(stops.clone())));
     app.stop_for_scrub();
@@ -410,4 +411,101 @@ fn a_scrub_stops_a_text_to_speech_preview_but_not_an_idle_output() {
     assert_eq!(stops.load(Ordering::Relaxed), before + 1, "the preview ends when the playhead moves");
     app.stop_for_scrub();
     assert_eq!(stops.load(Ordering::Relaxed), before + 1, "and a second seek has nothing left to stop");
+}
+
+/// What a recording scrub output was asked to do, next to the playback output's starts.
+#[derive(Clone, Default)]
+struct ScrubLog {
+    rates: Arc<std::sync::Mutex<Vec<Option<u32>>>>,
+    events: Arc<std::sync::Mutex<Vec<&'static str>>>,
+}
+
+struct RecordingScrubOut(ScrubLog);
+
+impl crate::scrub::ScrubOut for RecordingScrubOut {
+    fn sample_rate(&self) -> u32 {
+        48_000
+    }
+    fn play(&mut self, _: Box<dyn FnMut(&mut [f32], usize) + Send>) {
+        self.0.events.lock().unwrap().push("scrub play");
+    }
+    fn stop(&mut self) {
+        self.0.events.lock().unwrap().push("scrub stop");
+    }
+    fn release(&mut self) {
+        self.0.events.lock().unwrap().push("scrub release");
+    }
+    fn configure(&mut self, _: &filmcraft_engine::settings::AudioHardwarePrefs, document_rate: Option<u32>) {
+        self.0.rates.lock().unwrap().push(document_rate);
+    }
+}
+
+/// A playback output that logs its starts into the scrub output's log.
+struct LoggedDevice(Arc<std::sync::Mutex<Vec<&'static str>>>);
+
+impl AudioOut for LoggedDevice {
+    fn sample_rate(&self) -> u32 {
+        48000
+    }
+    fn channels(&self) -> usize {
+        2
+    }
+    fn start(&mut self, _: Box<dyn FnMut(&mut [f32], usize) + Send>) -> Result<u32, String> {
+        self.0.lock().unwrap().push("playback start");
+        Ok(48000)
+    }
+    fn stop(&mut self) {}
+    fn played_frames(&self) -> Option<u64> {
+        Some(0)
+    }
+}
+
+/// #2633: the scrub output follows the sequence's sample rate, not only the audio settings.
+/// Settings ▸ Sequence (and opening another project or sequence) changes it without touching
+/// them, and `apply_prefs` returns early then, so the output kept the rate it was built with.
+#[test]
+fn the_scrub_output_follows_the_sequence_sample_rate() {
+    let mut session = Session::default();
+    session.execute("file.newSequence", json!({"width": 16, "height": 16})).unwrap();
+    let ctx = egui::Context::default();
+    let mut app = FilmcraftApp::new(session, &egui::Context::default());
+    let log = ScrubLog::default();
+    app.scrub_out = Some(Box::new(RecordingScrubOut(log.clone())));
+    app.apply_prefs(&ctx);
+    let first = app.session.active_sequence().unwrap().settings.sample_rate;
+    assert_eq!(*log.rates.lock().unwrap(), vec![Some(first)], "the first frame configures it");
+    app.apply_prefs(&ctx);
+    assert_eq!(log.rates.lock().unwrap().len(), 1, "the same rate is not configured again");
+    app.session.execute("sequence.settings", json!({"sampleRate": 44100})).unwrap();
+    app.apply_prefs(&ctx);
+    assert_eq!(*log.rates.lock().unwrap(), vec![Some(first), Some(44_100)], "the sequence's new rate reaches it");
+}
+
+/// #2633: the scrub stream lingers for a few seconds after the last grain, so playback gives its
+/// device back before opening its own stream: a device that takes one stream at a time (a raw ALSA
+/// `hw:` device, an exclusive-mode output) would refuse playback's otherwise.
+#[test]
+fn playback_gives_the_scrub_device_back_before_it_opens_its_stream() {
+    let mut session = Session::default();
+    session.execute("file.newSequence", json!({"width": 16, "height": 16})).unwrap();
+    let mut app = FilmcraftApp::new(session, &egui::Context::default());
+    app.session.prefs.audio.scrub_audio = true;
+    let log = ScrubLog::default();
+    app.scrub_out = Some(Box::new(RecordingScrubOut(log.clone())));
+    app.audio = Some(Box::new(LoggedDevice(log.events.clone())));
+    // A scrub: the playhead moves under a held button, and a grain plays on the scrub output.
+    app.scrub_tick(0.0, true);
+    app.session.set_playhead(filmcraft_time::Tick::from_seconds_f64(2.0));
+    assert!(app.scrub_tick(0.02, true), "the scrub stream is open");
+    app.play(1.0);
+    app.end_preroll(0.0);
+    let events = log.events.lock().unwrap().clone();
+    let pos = |e: &str| events.iter().position(|x| *x == e);
+    let (Some(release), Some(start)) = (pos("scrub release"), pos("playback start")) else {
+        panic!("expected a release and a playback start: {events:?}");
+    };
+    assert!(pos("scrub play").is_some_and(|p| p < release), "{events:?}");
+    assert!(release < start, "the scrub device is given back before playback opens: {events:?}");
+    assert!(!app.scrub.is_open(), "the scrub stream counts as closed");
+    app.stop();
 }
