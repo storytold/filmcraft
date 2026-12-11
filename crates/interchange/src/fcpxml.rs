@@ -825,9 +825,6 @@ impl<'a, 'i> Imp<'a, 'i, '_> {
                     };
                     video.link = Some(link);
                 }
-                if parent.audio_tracks.iter().any(|track| track.items.iter().any(|item| item.link == Some(link))) {
-                    continue;
-                }
                 audio.link = Some(link);
                 if self.b.place(parent, TrackKind::Audio, audio_lane, audio).is_some() {
                     repaired = true;

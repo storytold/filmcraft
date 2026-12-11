@@ -187,7 +187,7 @@ impl FilmcraftApp {
     }
 
     /// Run one of FilmCraft's `window.panel.*` commands on the current layout, all or nothing.
-    /// Workspaces are FilmCraft's own (Window ▸ Workspaces).
+    /// Workspaces are FilmCraft's own (Window â–¸ Workspaces).
     pub(crate) fn run_panel_command(&mut self, ctx: &egui::Context, id: &str, params: &Value) -> Result<(), String> {
         if id == "window.panel.layout" {
             let value = params.get("action").cloned().ok_or("missing docking action")?;

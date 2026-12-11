@@ -1,8 +1,9 @@
 //! The track header's context menu (#1117): right-clicking a track header offers Add Track, Add
-//! Tracks…, Delete Track and Delete Tracks…, next to the Sequence menu's dialogs.
+//! Tracksâ€¦, Delete Track and Delete Tracksâ€¦, next to the Sequence menu's dialogs.
 
 use crate::support::{Drive, Launch, driver};
 use serde_json::json;
+use std::time::Duration;
 
 driver! {
     Driver;
@@ -75,13 +76,19 @@ fn the_empty_part_of_the_header_column_offers_the_dialogs() {
     let mut d = Driver::demo();
     // short tracks leave room above the top video track: the header column has no track there
     d.ok("ui.set", json!({"timeline": {"videoTrackHeight": 30.0}}));
-    d.frames(4);
+    let mut last_height = None;
+    d.wait_until_for("the compact video track height to settle", Duration::from_secs(3), 2, |d| {
+        let height = d.harness.state().ui.timeline.video_track_h;
+        let settled = last_height.is_some_and(|previous: f32| (height - previous).abs() < 0.05);
+        last_height = Some(height);
+        settled
+    });
     let n = d.harness.state().session.active_sequence().unwrap().video_tracks.len();
     let top = d.expect_rect(&format!("timeline.track.V{n}.sourcePatch"));
     let tracks = d.expect_rect("timeline.tracks");
     let (x, y) = (top[0] + 30.0, (tracks[1] + top[1]) / 2.0);
     d.ok("ui.click", json!({"x": x, "y": y, "button": "right"}));
-    assert!(d.has("timeline.tracks.menu.addTracks"), "Add Tracks… is offered");
+    assert!(d.has("timeline.tracks.menu.addTracks"), "Add Tracksâ€¦ is offered");
     assert!(d.has("timeline.tracks.menu.deleteTracks"));
     assert!(!d.has(&format!("timeline.track.V{n}.menu.addTrack")), "not a track's menu");
     d.ok("ui.click", json!({"id": "timeline.tracks.menu.addTracks"}));

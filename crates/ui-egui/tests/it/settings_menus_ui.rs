@@ -63,8 +63,13 @@ fn the_track_height_actions_set_both_heights_and_close_the_timeline_menu() {
         d.ok("ui.click", json!({"id": "timeline.toggle.settings"}));
         d.frames(2);
         assert!(d.has("timeline.settings.showThumbnails"), "the menu opened for {action}");
+        let before = d.harness.state().ui.timeline.video_track_h;
         d.harness.get_by_label(action).click();
-        d.frames(3);
+        d.wait_until("the track height action to settle", |d| {
+            let timeline = &d.harness.state().ui.timeline;
+            let both_changed = if action == "Expand All Tracks" { timeline.video_track_h > before } else { timeline.video_track_h < before };
+            both_changed && (timeline.video_track_h - timeline.audio_track_h).abs() < 0.1
+        });
         let timeline = &d.harness.state().ui.timeline;
         if action == "Expand All Tracks" {
             assert_eq!((timeline.video_track_h, timeline.audio_track_h), (height, height), "{action} sets both kinds to its height");

@@ -39,8 +39,8 @@ pub(crate) use probe::{hit_json, locate};
 pub use scrollbars::geometry::{max_pps, max_scroll, min_pps, scroll_to_reveal, timeline_extent, zoom_about};
 pub(crate) use scrollbars::{capture_controls, reconcile_controls_capture};
 pub use scrollbars::{
-    controls_listening, flush_pending_zoombar_view_change, route_forwarded_slider_shortcut, route_slider_shortcut, set_track_slider_hidden, set_zoombar_hidden,
-    sync_slider_bindings, zoombar_cursor_watchdog,
+    controls_listening, flush_pending_zoombar_view_change, flush_pending_zoombar_view_change_before_document_replacement, route_forwarded_slider_shortcut,
+    route_slider_shortcut, set_track_slider_hidden, set_zoombar_hidden, sync_slider_bindings, zoombar_cursor_watchdog,
 };
 pub(crate) use waveforms::request_peaks;
 

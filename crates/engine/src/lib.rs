@@ -1222,6 +1222,7 @@ impl Session {
     pub fn restore_project_view(&mut self, view: filmcraft_project::ProjectView) {
         self.state.timeline_ui = view.timeline_ui.checked();
         self.state.script_tabs = view.script_tabs.checked(&self.project);
+        self.state.timeline_ui = view.timeline_ui.checked();
         if !self.prefs.timeline.restore_open_sequences {
             return;
         }

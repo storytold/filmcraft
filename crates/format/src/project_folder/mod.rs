@@ -78,15 +78,10 @@ fn is_digest(hash: &str) -> bool {
     hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
-fn check_hash(hash: &str) -> io::Result<()> {
+fn load_payload(folder: &Path, hash: &str, remaining: &mut u64) -> io::Result<Value> {
     if !is_digest(hash) {
         return Err(invalid("invalid SHA-256 digest"));
     }
-    Ok(())
-}
-
-fn load_payload(folder: &Path, hash: &str, remaining: &mut u64) -> io::Result<Value> {
-    check_hash(hash)?;
     let bytes = read_member(&folder.join(hash), *remaining)?;
     if digest(&bytes) != hash {
         return Err(invalid("SHA-256 mismatch"));
@@ -106,7 +101,7 @@ fn load_group(folder: &Path, kind: &str, entries: &[(u64, String)], budget: &mut
     Ok(group)
 }
 
-fn check_manifest(manifest: &Manifest) -> io::Result<()> {
+fn assemble(folder: &Path, manifest: &Manifest, destination: &Path) -> io::Result<Vec<u8>> {
     if manifest.format != FORMAT || !matches!((manifest.layout, &manifest.revision), (1, None) | (2, Some(_))) {
         return Err(invalid(format!("unsupported project folder format {:?}, layout {}", manifest.format, manifest.layout)));
     }
@@ -120,12 +115,7 @@ fn check_record_count(bins: usize, items: usize) -> io::Result<()> {
     if bins.saturating_add(items) > RECORD_LIMIT {
         return Err(invalid("too many project records"));
     }
-    Ok(())
-}
-
-fn read_records(folder: &Path, manifest: &Manifest) -> io::Result<ProjectRecords> {
-    check_manifest(manifest)?;
-    let mut budget = MAX_PROJECT_BYTES;
+    let mut budget = MAX_PROJECT_FILE_BYTES;
     let envelope = load_payload(folder, &manifest.envelope, &mut budget).map_err(|e| invalid(format!("project metadata: {e}")))?;
     let mut bins = load_group(folder, "bin", &manifest.bins, &mut budget)?;
     let items = load_group(folder, "item", &manifest.items, &mut budget)?;

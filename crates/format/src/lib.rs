@@ -468,7 +468,7 @@ mod tests {
     /// read, opens all the same.
     #[test]
     fn the_view_is_kept_beside_the_project_and_never_stops_a_file_from_opening() {
-        use filmcraft_project::{ItemId, SequenceSettings, SequenceView, TimelineUiSettings};
+        use filmcraft_project::{SequenceSettings, SequenceView, TimelineUiSettings};
         let mut p = Project::new("Tabs");
         let seq = p.new_sequence("Sequence 01", SequenceSettings::default(), 1, 1, None);
         let view = ProjectView {
@@ -520,6 +520,31 @@ mod tests {
         assert_eq!(decode(&serde_json::to_vec(&doc).unwrap()).unwrap().view.unwrap().open_sequences, [ItemId(424242)]);
     }
 
+    #[test]
+    fn unreadable_pending_fit_data_does_not_discard_the_rest_of_the_project_view() {
+        use filmcraft_project::{SequenceSettings, SequenceView, TimelineUiSettings};
+        let mut project = Project::new("Preserve valid view");
+        let sequence = project.new_sequence("Sequence 01", SequenceSettings::default(), 1, 1, None);
+        let view = ProjectView {
+            open_sequences: vec![sequence],
+            active_sequence: Some(sequence),
+            sequences: [(sequence, SequenceView { pps: 91.0, scroll: 27.0, v_scroll: 4.0, a_scroll: 8.0, video_track_h: 60.0, audio_track_h: 56.0 })].into(),
+            pending_fits: [sequence].into(),
+            playheads: [(sequence, filmcraft_time::Tick(3 * filmcraft_time::TICKS_PER_SECOND))].into(),
+            timeline_ui: TimelineUiSettings::default(),
+            ..ProjectView::default()
+        };
+        let mut document: Value = serde_json::from_slice(&encode_with_view(&project, Some(&view), false)).unwrap();
+        document["view"]["pending_fits"] = Value::Null;
+
+        let loaded = decode(&serde_json::to_vec(&document).unwrap()).unwrap();
+        let loaded_view = loaded.view.expect("valid tabs, sequence view, and playhead survive");
+        assert!(loaded_view.pending_fits.is_empty(), "an unreadable fit list falls back to no pending fits");
+        assert_eq!(loaded_view.open_sequences, [sequence]);
+        assert_eq!(loaded_view.active_sequence, Some(sequence));
+        assert_eq!(loaded_view.sequences.get(&sequence), view.sequences.get(&sequence));
+        assert_eq!(loaded_view.playheads.get(&sequence), view.playheads.get(&sequence));
+    }
     /// A clip with unresolved "auto" points (NaN) is written with `null` coordinates. Such a file
     /// used to be refused as damaged; it opens, and the points are still "auto".
     #[test]

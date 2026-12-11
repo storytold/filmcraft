@@ -486,6 +486,12 @@ fn handle_ui_set(app: &mut FilmcraftApp, ctx: &egui::Context, p: &Value) -> Resu
     if explicit_view {
         app.explicit_timeline_view_edit(app.ui.timeline.fit_requested && !explicit_zoom_or_scroll);
     }
+    if let Some(settings) = next_timeline_settings
+        && settings != app.session.state.timeline_ui
+    {
+        app.session.state.timeline_ui = settings;
+        app.session.project_view_changed();
+    }
     if let Some(q) = s("effectsSearch") {
         app.ui.effects_search = q.to_string();
     }
@@ -933,7 +939,13 @@ pub fn inspect(app: &FilmcraftApp, ctx: &egui::Context) -> Value {
         "fps": app.fps,
         "keyboardFocus": keyboard_focus(ctx),
         "input": {"mode": if app.control_input_only { "controlOnly" } else { "interactive" },
-            "nativeWindowFocused": app.native_window_focused, "effectiveWindowFocused": ctx.input(|input| input.focused)},
+            "nativeWindowFocused": app.native_window_focused, "effectiveWindowFocused": ctx.input(|input| input.focused),
+            "primaryButtonDown": primary_down, "shiftDown": shift_down},
+        "pointerHoverPos": pointer_hover_pos.map(|p| [p.x, p.y]),
+        "pointerPressOrigin": pointer_press_origin.map(|p| [p.x, p.y]),
+        "timelineSliderDrag": {
+            "zoomBar": matches!(app.tl.drag, Some(crate::panels::timeline::Drag::ZoomBar { .. })),
+            "trackSlider": app.tl.track_slider_dragging},
         "control": app.control_status.as_ref().map(|c| json!({"port": c.port, "listening": c.error.is_none(), "error": c.error})),
         "agents": agents,
         "ui": ui,

@@ -6,7 +6,7 @@ use std::sync::{Arc, mpsc::channel};
 
 use craft::host::{Files, Picked, ScriptedFiles};
 
-use crate::support::{Drive, Launch, driver};
+use crate::support::{Drive, Launch, builder, demo_session, driver, launch, start};
 use egui::accesskit::Role;
 use egui_kittest::kittest::Queryable;
 use filmcraft_engine::project::{ItemKind, Label};

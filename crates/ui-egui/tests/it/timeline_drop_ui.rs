@@ -1,4 +1,4 @@
-//! Files dropped from the OS onto the Timeline. With Preferences ▸ Timeline ▸ "Place files dropped
+//! Files dropped from the OS onto the Timeline. With Preferences â–¸ Timeline â–¸ "Place files dropped
 //! onto the Timeline directly on the Timeline" (`drop_import_to_timeline`) they are also placed at
 //! the pointer; with it off they are only imported to the bin.
 
