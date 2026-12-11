@@ -280,7 +280,7 @@ fn mid_stream_failure_continues_in_software() {
     for (name, s) in small_streams(&ff) {
         let name = name.as_str();
         let info = NalStreamInfo::from_entry(&s.entry).unwrap().unwrap();
-        let Ok(_) = VaDecoder::new(info.clone()) else {
+        let Ok(_) = VaDecoder::new(filmcraft_codecs::hw::StreamInfo::Nal(info.clone())) else {
             eprintln!("SKIPPED: no VA-API hardware decoder for {name}");
             continue;
         };
@@ -289,7 +289,7 @@ fn mid_stream_failure_continues_in_software() {
         // fail at the first sample, inside the first GOP, at a sync sample and just after one
         let k = (1..s.samples.len()).find(|&i| s.sync[i]).unwrap();
         for fail_at in [0, 5, k, k + 1, k + 9] {
-            let mut va = VaDecoder::new(info.clone()).unwrap();
+            let mut va = VaDecoder::new(filmcraft_codecs::hw::StreamInfo::Nal(info.clone())).unwrap();
             va.fail_after(fail_at as u64);
             let mut d = HybridDecoder::new(Box::new(va), s.entry.clone(), info.clone());
             let before = filmcraft_codecs::hw::hw_stats().fallbacks;
@@ -364,7 +364,7 @@ fn damaged_samples_and_parameter_sets_never_crash_or_hang() {
                 let mut seed = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
                 let mut d = filmcraft_platform::vaapi_factory(&entry).unwrap().unwrap();
                 let info = NalStreamInfo::from_entry(&entry).unwrap().unwrap();
-                let mut raw = VaDecoder::new(info).unwrap();
+                let mut raw = VaDecoder::new(filmcraft_codecs::hw::StreamInfo::Nal(info)).unwrap();
                 for (i, (smp, pts)) in samples.iter().enumerate().take(40) {
                     let mut m = smp.clone();
                     match xorshift(&mut seed) % 4 {
@@ -410,7 +410,7 @@ fn damaged_samples_and_parameter_sets_never_crash_or_hang() {
             let samples: Vec<_> = s.samples.iter().take(12).cloned().collect();
             bounded(&format!("{name} record round {round}"), Duration::from_secs(60), move || {
                 let Ok(info) = NalStreamInfo::from_avcc(&r) else { return };
-                let Ok(mut va) = VaDecoder::new(info) else { return };
+                let Ok(mut va) = VaDecoder::new(filmcraft_codecs::hw::StreamInfo::Nal(info)) else { return };
                 for (smp, pts) in &samples {
                     if va.decode(smp, *pts).is_err() {
                         break;

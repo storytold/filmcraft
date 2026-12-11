@@ -467,13 +467,13 @@ impl Session {
 
     /// Decode one picture into `surface`: the picture parameters `pic`, the scaling matrices `iq`
     /// when given, and a parameter + data buffer per slice; the buffers made go into `buffers`.
-    fn decode_into<P, Q, S>(
+    fn decode_into<P, Q, S, D: AsRef<[u8]>>(
         &self,
         surface: VASurfaceID,
         buffers: &mut Vec<ffi::VABufferID>,
         pic: &P,
         iq: Option<&Q>,
-        slices: &[(S, Vec<u8>)],
+        slices: &[(S, D)],
     ) -> Result<(), String> {
         buffers.push(self.value_buffer(ffi::VAPictureParameterBufferType, pic)?);
         if let Some(iq) = iq {
@@ -481,6 +481,7 @@ impl Session {
         }
         let head = buffers.len();
         for (params, data) in slices {
+            let data = data.as_ref();
             buffers.push(self.value_buffer(ffi::VASliceParameterBufferType, params)?);
             buffers.push(self.buffer(ffi::VASliceDataBufferType, data.as_ptr().cast(), data.len())?);
         }
@@ -582,7 +583,7 @@ impl Session {
         if ptr.is_null() { Err("vaMapBuffer returned no data".into()) } else { Ok(()) }
     }
 
-    fn decode_picture<P, Q, S>(&mut self, target: usize, pic: &P, iq: Option<&Q>, slices: &[(S, Vec<u8>)]) -> Result<(), String> {
+    fn decode_picture<P, Q, S, D: AsRef<[u8]>>(&mut self, target: usize, pic: &P, iq: Option<&Q>, slices: &[(S, D)]) -> Result<(), String> {
         let surface = *self.surfaces.get(target).ok_or("surface out of range")?;
         let mut buffers = Vec::with_capacity(2 + 2 * slices.len());
         let decoded = self.decode_into(surface, &mut buffers, pic, iq, slices);
@@ -650,6 +651,12 @@ impl Accel for Session {
         slices: &[(ffi::VASliceParameterBufferHEVC, Vec<u8>)],
     ) -> Result<(), String> {
         self.decode_picture(target, pic, iq, slices)
+    }
+
+    /// Decode one AV1 picture: the frame header goes in `pic`, the OBU data goes in the slice
+    /// buffers.
+    fn decode_av1(&mut self, target: usize, pic: &ffi::VAPictureParameterBufferAV1, slices: &[(ffi::VASliceParameterBufferAV1, &[u8])]) -> Result<(), String> {
+        self.decode_picture(target, pic, None::<&ffi::VAIQMatrixBufferHEVC>, slices)
     }
 
     fn read(&mut self, index: usize) -> Result<VideoFrame, String> {
