@@ -1516,6 +1516,68 @@ fn a_masked_auto_reframe_follows_the_subject_up_and_down_too() {
     assert!(bright(&img) > 0, "the disc left the layer");
 }
 
+/// A [`ClipEnv`] placed in the frame by `at` instead of at its top left.
+struct Placed {
+    clip: ClipEnv,
+    at: Affine,
+}
+impl FxEnv for Placed {
+    fn frame(&self, dt: f64, upto: &EffectInstance) -> Option<Image> {
+        self.clip.frame(dt, upto)
+    }
+    fn source_frame(&self, dt: f64, scale: f32) -> Option<Image> {
+        self.clip.source_frame(dt, scale)
+    }
+    fn track(&self, index: usize) -> Option<Image> {
+        self.clip.track(index)
+    }
+    fn layer_to_output(&self) -> Affine {
+        self.at
+    }
+    fn clip_seconds(&self) -> f64 {
+        self.clip.clip_seconds()
+    }
+    fn clip_offset(&self) -> f64 {
+        self.clip.clip_offset()
+    }
+    fn frame_rate(&self) -> f64 {
+        self.clip.frame_rate()
+    }
+    fn media_timecode(&self) -> String {
+        self.clip.media_timecode()
+    }
+    fn file_name(&self) -> String {
+        self.clip.file_name()
+    }
+    fn sequence_name(&self) -> String {
+        self.clip.sequence_name()
+    }
+    fn sequence_size(&self) -> (u32, u32) {
+        self.clip.sequence_size()
+    }
+    fn source_size(&self) -> (u32, u32) {
+        self.clip.source_size()
+    }
+    fn clip_key(&self) -> u64 {
+        self.clip.clip_key()
+    }
+}
+
+#[test]
+fn a_masked_auto_reframe_keeps_the_subject_in_the_part_of_the_layer_that_shows() {
+    // A 160 x 90 layer moved down a 90 x 160 frame (its point (80, 45) at (45, 179)): only its
+    // rows 0 to 26 show, and a subject near its top must stay in them.
+    fn high(x: f64, y: f64, _t: f64) -> [f32; 3] {
+        if (x - 80.0).hypot(y - 20.0) < 4.0 { [0.8; 3] } else { [0.2; 3] }
+    }
+    let env =
+        Placed { clip: ClipEnv { w: 160, h: 90, fps: 24.0, secs: 1.0, now: 0.5, key: 0xBEF4, seq: (90, 160), pic: high }, at: Affine::translate(-35.0, 134.0) };
+    let mut img = env.clip.render(0.5, 1.0);
+    crate::effects::apply(&mut img, &masked_reframe(), &FxCtx { seconds: 0.5, env: Some(&env), ..cx() });
+    let shown = (0..26).flat_map(|y| (35..125).map(move |x| (x, y))).filter(|&(x, y)| img.get(x, y)[0] > 0.5).count();
+    assert!(shown > 0, "the disc is out of the rows that show");
+}
+
 // ------------------------------------------------------------------ through the compositor
 
 mod pipeline {
