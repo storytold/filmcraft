@@ -288,7 +288,8 @@ fn show_body(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, clips: &[(Cl
                         for event in &ruler.playhead.events {
                             if let Some(time) = event.value() {
                                 app.stop_for_scrub();
-                                app.session.set_playhead(*time);
+                                // the ruler runs past the clip's end (the margin above), the playhead does not
+                                app.session.set_playhead((*time).clamp(start, end));
                             }
                         }
                         ClipLane::new(&info).tool(None).fill(ClipFill::Neutral).size(ControlSize::Sm).show(ui);
