@@ -240,3 +240,34 @@ fn transcript_empty_state_and_word_run_have_accessible_names_and_roles() {
     assert_eq!(content_tree.role_of(run), Some(craft::ui::contract::Role::Node(egui::accesskit::Role::ListBox)));
     assert_eq!(content_tree.name_of(run), Some("Transcript words"));
 }
+
+/// The transcript's keyboard focus targets are its words (`text.transcript.word.N`), which replaced the old
+/// `text.transcript.body` surface: each paragraph's WordRun is one Tab stop whose words take the focus. Focusing a
+/// word by automation puts egui's focus on it: Space picks that word, Select All from the keyboard takes every
+/// word, and Copy copies them.
+#[test]
+fn transcript_words_take_keyboard_focus_and_select_all_by_keyboard() {
+    let mut d = transcript_with_words(&["Hello", "there"]);
+    d.ok("ui.focus", json!({"id": "text.transcript.word.1"}));
+    d.frames(2);
+    let focused = d.elements("text.transcript.word.1");
+    assert_eq!(focused.len(), 1, "the word is listed: {focused:?}");
+    d.ok("ui.key", json!({"key": "Space"}));
+    d.frames(2);
+    assert_eq!(d.app().ui.transcript_sel, Some((1, 1)), "the focused word takes Space, so the focus is on it");
+    assert_eq!(d.app().ui.focused, filmcraft_ui_egui::dock::PanelKind::Text, "the Text panel is the focused panel");
+    d.ok("ui.key", json!({"key": "A", "command": true}));
+    d.frames(2);
+    assert_eq!(d.app().ui.transcript_sel, Some((0, 1)), "Select All from the keyboard selects every transcript word");
+    d.ok("ui.menu.invoke", json!({"id": "edit.copy", "params": {}}));
+    let mut copied = false;
+    for _ in 0..3 {
+        copied |=
+            d.harness.output().platform_output.commands.iter().any(|command| matches!(command, egui::OutputCommand::CopyText(text) if text == "Hello there"));
+        if copied {
+            break;
+        }
+        d.frames(1);
+    }
+    assert!(copied, "Copy then copies every selected word");
+}
