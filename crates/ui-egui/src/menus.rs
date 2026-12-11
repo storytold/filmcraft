@@ -517,6 +517,9 @@ pub(crate) fn state_of(app: &FilmcraftApp, id: &str) -> (bool, Option<bool>) {
         // The Script panel copies its selected rows as a section and pastes text or a section (`route`); the engine's
         // clipboard says nothing about either.
         "edit.copy" if app.ui.focused == PanelKind::Script => app.ui.script.selected_lines.is_some(),
+        "edit.copy" if app.ui.focused == PanelKind::Text && app.ui.text_tab == "Transcript" => {
+            crate::panels::text::transcript::has_selection(app, app.transcript_cache.word_count())
+        }
         "edit.paste" if app.ui.focused == PanelKind::Script => true,
         // Help's practice has its own history, and its example clip is no project clip.
         "edit.undo" | "edit.redo" if app.ui.focused == PanelKind::Script && crate::panels::script::history_enabled(app, id).is_some() => {
@@ -697,6 +700,9 @@ fn route_command(
     app.ui.project_panel.sync_project(&app.session.project_instance);
     if let Some(command) = export_preview_command(app, id, &params) {
         return crate::panels::export_mode::preview_command(app, command, &params);
+    }
+    if let Some(result) = crate::panels::text::transcript::route(app, ctx, id) {
+        return result;
     }
     if let Some(result) = route_script_transport(app, ctx, id, &mut params) {
         return result;

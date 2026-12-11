@@ -39,6 +39,11 @@ impl TranscriptCache {
         self.content.clone()
     }
 
+    /// Words in the transcript last derived (by [`Self::content`]); 0 before the first one.
+    pub fn word_count(&self) -> usize {
+        self.content.words.len()
+    }
+
     pub fn highlights(&mut self, query: &str) -> Arc<Vec<bool>> {
         if self.query.as_deref() != Some(query) {
             let mut flags = vec![false; self.content.words.len()];
