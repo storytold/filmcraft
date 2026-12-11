@@ -47,7 +47,9 @@ fn project(src: (u32, u32), scale: f64) -> (Project, ItemId) {
         markers: vec![],
         offline: false,
         proxy: None,
+        proxy_made_from: None,
         identity: None,
+        last_read: None,
     };
     let item = p.add_item("uhd", Label::Iris, ItemKind::Media(Box::new(clip)), None);
     let settings = SequenceSettings { width: 1080, height: 1920, frame_rate: FPS, ..Default::default() };

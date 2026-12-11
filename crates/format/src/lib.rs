@@ -42,15 +42,19 @@
 //! - **v16**: marker authors, named project swatches, and exact marker/clip hex colors.
 //! - **v17**: optional marker URLs, independent of notes and retained across marker-type changes.
 //! - **v18**: camera raw Source Settings on media items (`Interpretation::raw`, #1078), defined in
-//!   storytold/craft-libs. This build does not have the settings yet. Builds from before the
+//!   storytold/craft-libs. Absent settings use the values from the footage. Builds from before the
 //!   craft-libs pin move also wrote Script items as v18; those files read as v18 here and upgrade.
 //! - **v19**: Script Project items with linked takes, marks, and independently positioned thumbnails
 //!   (#2726), defined in storytold/craft-libs.
+//! - **v20**: mask colour ranges, defined in storytold/craft-libs. This build keeps a mask's range as read
+//!   (`Mask::color`) and writes it back unchanged; it does not apply it yet.
 
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable))]
 
 pub mod atomic;
 pub mod autosave;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod project_folder;
 
 use filmcraft_project::{Project, ProjectView};
 #[cfg(test)]
@@ -116,6 +120,24 @@ pub fn decode(bytes: &[u8]) -> Result<Loaded, FormatError> {
     validate_loaded(loaded(env, found))
 }
 
+/// Refuse an item that can't be opened.
+fn check_item(item: &filmcraft_project::ProjectItem) -> Result<(), FormatError> {
+    let name = &item.name;
+    match &item.kind {
+        filmcraft_project::ItemKind::Media(media) => match &media.info.video {
+            Some(video) if (video.width, video.height) != (0, 0) => {
+                filmcraft_project::validate_frame_size(video.width, video.height).map_err(|e| FormatError::Corrupt(format!("media `{name}`: {e}")))
+            }
+            _ => Ok(()),
+        },
+        filmcraft_project::ItemKind::Sequence(sequence) => sequence.check_bounds().map_err(|e| FormatError::Corrupt(format!("sequence `{name}`: {e}"))),
+        filmcraft_project::ItemKind::Script(doc) => doc.validate().map_err(|e| FormatError::Corrupt(format!("script `{name}`: {e}"))),
+        filmcraft_project::ItemKind::Subclip { .. } | filmcraft_project::ItemKind::Graphic { .. } | filmcraft_project::ItemKind::AdjustmentLayer { .. } => {
+            Ok(())
+        }
+    }
+}
+
 /// Refuse only values that would overflow or exhaust memory later (`Sequence::check_bounds`);
 /// structural rules such as overlaps are left to the editor, so projects that open today still open.
 fn validate_loaded(mut loaded: Loaded) -> Result<Loaded, FormatError> {
@@ -141,11 +163,6 @@ fn validate_loaded(mut loaded: Loaded) -> Result<Loaded, FormatError> {
         let name = item.name.clone();
         match &mut item.kind {
             filmcraft_project::ItemKind::Media(m) => {
-                if let Some(video) = &m.info.video
-                    && (video.width, video.height) != (0, 0)
-                {
-                    filmcraft_project::validate_frame_size(video.width, video.height).map_err(|e| FormatError::Corrupt(format!("media `{name}`: {e}")))?;
-                }
                 if m.info.audio_streams.len() > max {
                     log::warn!("media `{name}`: {} audio streams, keeping the first {max}", m.info.audio_streams.len());
                     m.info.audio_streams.truncate(max);
@@ -163,16 +180,7 @@ fn validate_loaded(mut loaded: Loaded) -> Result<Loaded, FormatError> {
             _ => {}
         }
     }
-    for item in loaded.project.sequences() {
-        if let filmcraft_project::ItemKind::Sequence(sequence) = &item.kind {
-            sequence.check_bounds().map_err(|e| FormatError::Corrupt(format!("sequence `{}`: {e}", item.name)))?;
-        }
-    }
-    for item in loaded.project.items.values() {
-        if let filmcraft_project::ItemKind::Script(doc) = &item.kind {
-            doc.validate().map_err(|e| FormatError::Corrupt(format!("script `{}`: {e}", item.name)))?;
-        }
-    }
+    loaded.project.items.values().try_for_each(check_item)?;
     // A missing linked clip must not make an otherwise sound project impossible to open.
     let valid_take_sources: std::collections::HashSet<_> = loaded
         .project
@@ -199,28 +207,58 @@ fn validate_loaded(mut loaded: Loaded) -> Result<Loaded, FormatError> {
             }
         }
     }
-    // Every new id is `next_id`, read from the file as is. One that lags behind the ids in it (an
-    // older build, a hand edit) would hand out an id in use, and the new item replace the old (#2809).
-    let project = &mut loaded.project;
-    let max = project.max_id();
-    let past = max.checked_add(1).ok_or_else(|| FormatError::Corrupt(format!("project ID space exhausted (id {max} in use)")))?;
-    if project.next_id < past {
-        log::warn!("next id {} is not past the largest id in the project, raised to {past}", project.next_id);
-        project.next_id = past;
-    }
-    if project.next_id > Project::MAX_NEXT_ID {
-        return Err(FormatError::Corrupt(format!("project ID space exhausted (next id {})", project.next_id)));
+    let next_id = next_id(&loaded.project)?;
+    if next_id > loaded.project.next_id {
+        log::warn!("next id {} is not past the largest id in the project, raised to {next_id}", loaded.project.next_id);
+        loaded.project.next_id = next_id;
     }
     Ok(loaded)
+}
+
+/// The id `project` should hand out next. Every new id is `next_id`, read from the file as is. One
+/// that lags behind the ids in it (an older build, a hand edit) would hand out an id in use, and
+/// the new item replace the old (#2809).
+fn next_id(project: &Project) -> Result<u64, FormatError> {
+    let max = project.max_id();
+    let past = max.checked_add(1).ok_or_else(|| FormatError::Corrupt(format!("project ID space exhausted (id {max} in use)")))?;
+    let next_id = project.next_id.max(past);
+    if next_id > Project::MAX_NEXT_ID {
+        return Err(FormatError::Corrupt(format!("project ID space exhausted (next id {next_id})")));
+    }
+    Ok(next_id)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// The schema this build writes is the last row of the schema history in docs/project-files.md, whose rows run
+    /// 1, 2, … without a gap: a schema bump (here or in craft-fcproj-format) fails until the table records it, with
+    /// one migration step for each row after the first. The format example shows the same version.
     #[test]
     fn schema_version_matches_table() {
-        assert_eq!(SCHEMA_VERSION, 19);
+        let doc = include_str!("../../../docs/project-files.md");
+        let history = doc.split("### Schema history").nth(1).expect("the schema history section");
+        let table = history.split("\n### ").next().unwrap_or(history);
+        let versions: Vec<u32> = table.lines().filter_map(|line| line.strip_prefix("| ")?.split(" |").next()?.trim().parse().ok()).collect();
+        let expected: Vec<u32> = (1..=SCHEMA_VERSION).collect();
+        assert_eq!(versions, expected, "the schema history lists every version up to the one this build writes");
+        assert_eq!(MIGRATIONS.len() + 1, versions.len(), "one migration step per row after the first");
+        assert!(doc.contains(&format!("\"schema_version\": {SCHEMA_VERSION},")), "the format example shows the written schema");
+    }
+
+    /// Schema 22 allows a discrete 7.1 master, which this build cannot hold yet: such a file is refused, not opened
+    /// with the layout dropped (a save would then lose it).
+    #[test]
+    fn a_7_1_audio_master_is_refused_rather_than_dropped() {
+        let mut p = Project::new("Surround");
+        let id = p.new_sequence("Mix", filmcraft_project::SequenceSettings::default(), 1, 1, None);
+        let mut file: Value = serde_json::from_slice(&encode(&p, false)).unwrap();
+        assert!(decode(&serde_json::to_vec(&file).unwrap()).is_ok());
+        let settings = &mut file["project"]["items"][id.0.to_string()]["kind"]["Sequence"]["settings"];
+        assert!(settings.get("audio_master").is_some(), "the master layout is in the sequence settings: {settings}");
+        settings["audio_master"] = Value::from("Surround71");
+        assert!(decode(&serde_json::to_vec(&file).unwrap()).is_err());
     }
 
     #[test]
@@ -330,6 +368,7 @@ mod tests {
         let doc = p.item_mut(script).unwrap().as_script_mut().unwrap();
         doc.next_id = 5;
         doc.slates.push(ScriptSlate {
+            outline_color: ScriptColor::Rose,
             id: ScriptSlateId(3),
             name: "setup".into(),
             thumbnail_line: None,
@@ -352,6 +391,7 @@ mod tests {
         p.next_id = script.0;
         let repaired = decode(&encode(&p, false)).unwrap();
         assert!(repaired.project.next_id > script.0);
+        assert_eq!(repaired.project.item(script).unwrap().as_script().unwrap().slates[0].outline_color, ScriptColor::Rose);
         let take = &repaired.project.item(script).unwrap().as_script().unwrap().slates[0].takes[0];
         assert_eq!(take.source, None);
         assert_eq!(take.source_name, "gone");
@@ -381,6 +421,7 @@ mod tests {
         let mut p = Project::new("Tabs");
         let seq = p.new_sequence("Sequence 01", SequenceSettings::default(), 1, 1, None);
         let view = ProjectView {
+            script_tabs: Default::default(),
             open_sequences: vec![seq],
             active_sequence: Some(seq),
             sequences: [(seq, SequenceView { pps: 80.0, scroll: 1.5, v_scroll: 0.0, a_scroll: 4.0, video_track_h: 60.0, audio_track_h: 56.0 })].into(),

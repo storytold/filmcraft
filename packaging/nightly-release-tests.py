@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import re
+import subprocess
 import tempfile
 import textwrap
 import base64
@@ -156,7 +157,7 @@ NIGHTLY_TRUST = {
     "macos-aarch64": ("apple_team_id", "DJ6XS33FX8"),
 }
 LINUX_KEY = ROOT / ".github/nightly-linux-signing-key.asc"
-# The installed v3 policy is Dylan's reviewed manual activation: manual dispatch only, no schedule.
+# The installed v3 policy enables automated scheduled nightlies plus reviewed manual activation.
 INSTALLED_POLICY = ROOT / ".github/nightly-signing-policy.json"
 
 SIGNER_BRANCH = "nightly-signer"
@@ -399,7 +400,8 @@ class TrustedSourcePreparation(unittest.TestCase):
         for platform, row in policy["platforms"].items():
             field, _ = NIGHTLY_TRUST[platform]
             with self.subTest(platform=platform):
-                self.assertEqual(set(row), {"unsigned_artifact_name", "trust"})
+                expected_keys = {"unsigned_artifact_name", "trust", "package_formats"} if platform == "linux-x86_64" and "package_formats" in row else {"unsigned_artifact_name", "trust"}
+                self.assertEqual(set(row), expected_keys)
                 self.assertEqual(set(row["trust"]), {field}, "each platform has only its own trust anchor")
 
     def test_candidate_example_has_exact_v3_fields_without_provider_scope_claim(self):
@@ -439,16 +441,26 @@ class TrustedSourcePreparation(unittest.TestCase):
         with self.assertRaises(ValueError):
             producer_platforms(source.replace("      " + current + "\n", ""))
 
-    def test_no_nightly_schedule_is_registered(self):
-        for name, event in (("nightly.yml", "workflow_dispatch"),
-                            ("nightly-dispatch.yml", "workflow_run"),
-                            ("nightly-sign.yml", "workflow_dispatch")):
+    def test_nightly_workflow_triggers_match_reviewed_schedule(self):
+        expected = (
+            ("nightly.yml", ["  schedule:", "  workflow_dispatch:"]),
+            ("nightly-dispatch.yml", ["  workflow_run:"]),
+            ("nightly-sign.yml", ["  workflow_dispatch:"]),
+        )
+        for name, expected_triggers in expected:
             source = (ROOT / ".github/workflows" / name).read_text()
             events = source.split("\non:\n", 1)[1].split("\npermissions:", 1)[0]
             triggers = [line for line in events.splitlines() if line.startswith("  ")
                         and not line.startswith("   ") and line.strip() and not line.lstrip().startswith("#")]
             with self.subTest(workflow=name):
-                self.assertEqual(triggers, [f"  {event}:"], "schedule/activation needs explicit review")
+                self.assertEqual(triggers, expected_triggers, "workflow triggers must match reviewed schedule/activation")
+        nightly = (ROOT / ".github/workflows/nightly.yml").read_text()
+        nightly_events = nightly.split("\non:\n", 1)[1].split("\npermissions:", 1)[0]
+        self.assertEqual(re.findall(r"(?m)^    - cron: '([^']+)'$", nightly_events), ["0 3 * * *"])
+        producer_name = re.findall(r"(?m)^name: (.+)$", nightly)
+        dispatcher = DISPATCHER.read_text()
+        self.assertEqual(producer_name, ["FilmCraft unsigned nightly"])
+        self.assertIn("workflows: [" + producer_name[0] + "]", dispatcher)
 
     def test_signer_serialization_contract_is_enforced(self):
         assert_nightly_serialization((ROOT / ".github/workflows/nightly-sign.yml").read_text())
@@ -532,12 +544,13 @@ class TrustedSourcePreparation(unittest.TestCase):
 
 
 class NightlyEnabledCallers(unittest.TestCase):
-    """Producer and signer run only in their exact context, for the reviewed manual actors, with no schedule."""
+    """Producer, dispatcher and signer run only in their exact context, for the reviewed actors."""
 
     GUARDS = {
         "nightly.yml": "github.repository == 'storytold/filmcraft' && github.ref == 'refs/heads/main' && "
                        "github.ref_type == 'branch' && (github.event_name == 'schedule' || "
                        "github.event_name == 'workflow_dispatch')",
+        "nightly-dispatch.yml": "github.repository == 'storytold/filmcraft' && github.event_name == 'workflow_run'",
         "nightly-sign.yml": "github.repository == 'storytold/filmcraft' && github.event_name == 'workflow_dispatch' && "
                             "github.ref == 'refs/heads/nightly-signer' && github.ref_type == 'branch'",
     }
@@ -553,7 +566,7 @@ class NightlyEnabledCallers(unittest.TestCase):
                 self.assertEqual(" ".join(expression.split()), expected, "guards may only change with review")
 
     def test_continuation_lines_of_any_scalar_form_reach_the_guard_checks(self):
-        for name in ("nightly.yml", "nightly-sign.yml"):
+        for name in self.GUARDS:
             source = (ROOT / ".github/workflows" / name).read_text()
             expected = self.GUARDS[name]
             guard = re.search(r"(?m)^    if: >-\n(?:      [^\n]*\n)+", source)[0]
@@ -567,7 +580,8 @@ class NightlyEnabledCallers(unittest.TestCase):
         source = (ROOT / ".github/workflows/nightly.yml").read_text()
         policy = json.loads(INSTALLED_POLICY.read_text())
         self.assertEqual(reviewed_manual_actors(source, policy), RELEASE_MANAGERS)
-        self.assertEqual(policy["automatic_signer_actors"], [], "no automatic signer without a schedule")
+        self.assertEqual(policy["automatic_signer_actors"], ["github-actions[bot]"],
+                         "scheduled dispatcher runs as github-actions[bot]")
 
     def test_an_actor_outside_the_release_managers_is_refused(self):
         source = (ROOT / ".github/workflows/nightly.yml").read_text()
@@ -812,9 +826,10 @@ class NightlyTrustAnchors(unittest.TestCase):
 
 
 class LinuxNightlyLaunchers(unittest.TestCase):
-    """Source contracts for the Linux Nightly launchers (argv behaviour: the bash suites)."""
+    """Contracts for the Linux Nightly launchers: their source, and the profile root each one passes."""
 
-    PROFILE = "${XDG_DATA_HOME:-${HOME:-}/.local/share}/filmcraft-nightly/profile"
+    DATA = 'data="${XDG_DATA_HOME:-${HOME:-}/.local/share}"'
+    PROFILE = 'profile="$data/filmcraft-nightly/profile"'
 
     def launchers(self):
         """The distro artifacts' launchers. The plain Nightly tar is the canonical shared template
@@ -838,12 +853,80 @@ class LinuxNightlyLaunchers(unittest.TestCase):
         for name, source in self.launchers().items():
             with self.subTest(launcher=name):
                 self.assertIn("--launch-profile nightly-v1", source)
+                self.assertIn(self.DATA, source, "one data folder, the system's own")
                 self.assertIn(self.PROFILE, source, "one profile root, outside stable and the install")
                 self.assertIn('case "${1-}" in', source)
                 self.assertIn("--profile-root | --version | -V | --help | -h", source)
                 # A caller-written `--` is stripped: the launcher's own separator must never
                 # arrive at the app as a file name.
                 self.assertIn('if [ "${1-}" = -- ]; then shift; fi', source)
+
+    def profile_root(self, name, source, box, env):
+        """Runs one launcher with an argv recorder as its GUI and returns the profile root it named."""
+        tree = box / name.replace("/", "-")
+        gui = {"tarball": "filmcraft-bin", "arch": ".filmcraft-nightly/filmcraft", "apprun": "usr/bin/filmcraft"}
+        recorder = tree / gui.get(name, "gui")
+        recorder.parent.mkdir(parents=True, exist_ok=True)
+        recorder.write_text('#!/bin/sh\nprintf "%s\\n" "$@"\n')
+        recorder.chmod(0o755)
+        if name in {"deb/rpm", "flatpak"}:
+            source, count = re.subn(r"(?m)^bin=/\S+$", lambda _: f"bin='{recorder}'", source)
+            self.assertEqual(count, 1, "the launcher names its GUI once")
+        elif name == "apprun":
+            self.assertEqual(source.count("\nCHANNEL=stable\n"), 1)
+            source = source.replace("\nCHANNEL=stable\n", "\nCHANNEL=nightly-v1\n")
+        launcher = tree / "launcher"
+        launcher.write_text(source)
+        launcher.chmod(0o755)
+        ran = subprocess.run(["/bin/sh", str(launcher), "--", "a b.fcproj"], cwd=box, capture_output=True, text=True,
+                             env={"PATH": "/usr/bin:/bin"} | {key: str(value) for key, value in env.items()})
+        self.assertEqual(ran.returncode, 0, ran.stderr)
+        argv = ran.stdout.splitlines()
+        self.assertEqual(argv[:3], ["--launch-profile", "nightly-v1", "--profile-root"])
+        self.assertEqual(argv[4:], ["--", "a b.fcproj"])
+        return argv[3]
+
+    def test_a_link_above_the_data_folder_is_named_by_its_real_path(self):
+        # Fedora Atomic links /home to var/home, and the app's fence refuses a profile path with a
+        # link in it, so a launcher that names the path as the system spells it never starts.
+        for name, source in self.launchers().items():
+            with self.subTest(launcher=name), tempfile.TemporaryDirectory() as temp:
+                box = Path(temp).resolve()
+                home = box / "var/home/some one"
+                home.mkdir(parents=True)
+                (box / "home").symlink_to("var/home")
+                linked = box / "home/some one"
+                below = "filmcraft-nightly/profile"
+                # A new account, with no data folder yet, then the same one with it in place.
+                for _ in range(2):
+                    root = self.profile_root(name, source, box, {"HOME": linked})
+                    self.assertEqual(root, str(home / ".local/share" / below))
+                # The Flatpak's shape: the data folder comes from XDG_DATA_HOME. A CDPATH in the
+                # caller's environment changes nothing.
+                env = {"HOME": linked, "XDG_DATA_HOME": linked / ".var/app/nightly/data", "CDPATH": box}
+                self.assertEqual(self.profile_root(name, source, box, env), str(home / ".var/app/nightly/data" / below))
+
+    def test_what_the_app_refuses_still_reaches_it_as_named(self):
+        for name, source in self.launchers().items():
+            with self.subTest(launcher=name), tempfile.TemporaryDirectory() as temp:
+                box = Path(temp).resolve()
+                below = "filmcraft-nightly/profile"
+                # A link below the data folder: the app's fence sees it and refuses.
+                data = box / "data"
+                data.mkdir()
+                (box / "elsewhere").mkdir()
+                (data / "filmcraft-nightly").symlink_to(box / "elsewhere")
+                env = {"HOME": box, "XDG_DATA_HOME": data}
+                self.assertEqual(self.profile_root(name, source, box, env), str(data / below))
+                # A data folder on a drive that isn't there must not be created on this one.
+                (box / "gone").symlink_to(box / "unmounted/share")
+                env["XDG_DATA_HOME"] = box / "gone"
+                self.assertEqual(self.profile_root(name, source, box, env), str(box / "gone" / below))
+                self.assertFalse((box / "unmounted").exists())
+                # A relative data folder stays relative, whatever the working folder is.
+                env["XDG_DATA_HOME"] = "data"
+                self.assertEqual(self.profile_root(name, source, box, env), f"data/{below}")
+
 
 class LinuxNightlyTarTemplate(unittest.TestCase):
     """The plain Nightly tar's launcher is the canonical shared template, byte for byte.
