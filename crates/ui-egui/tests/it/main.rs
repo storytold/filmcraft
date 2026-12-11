@@ -81,6 +81,7 @@ mod text_empty_state_ui;
 mod theme_surface_ui;
 mod timecode_ui;
 mod timeline_drop_ui;
+mod timeline_edges_ui;
 mod timeline_gap_ui;
 mod timeline_marker_drag_ui;
 mod timeline_marquee_ui;

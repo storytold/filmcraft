@@ -692,6 +692,7 @@ fn route_command(
     pasted: Option<craft::ui::runtime::commands::ClipContent>,
 ) -> Result<Value, String> {
     app.ui.script.sync_project(&app.session.project_instance, &app.session.state.script_tabs);
+    app.ui.project_panel.sync_project(&app.session.project_instance);
     if let Some(command) = export_preview_command(app, id, &params) {
         return crate::panels::export_mode::preview_command(app, command, &params);
     }
@@ -896,8 +897,9 @@ fn route_command(
         // the engine's counters plus playback, frame workers and UI timings
         return Ok(crate::perf::stats(app));
     }
-    // Close Project's and Quit's Save Project prompts are confirmations: `engine.execute` still gets them
-    if let Some(r) = crate::panels::save_prompts::route(app, ctx, id, &params) {
+    // Close Project's and Quit's Save Project prompts are confirmations: `engine.execute` still gets them. New
+    // Project's and Demo Project's are only for the interface.
+    if let Some(r) = crate::panels::save_prompts::route(app, ctx, id, &params, menu) {
         return r;
     }
     if let Some(r) = crate::panels::menu_commands::route(app, ctx, id, &params, menu) {

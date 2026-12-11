@@ -637,7 +637,10 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, which: Which)
                 }
             })
             .show_at(ui, rect, |ui, body| {
-                picture_content(&mut app.borrow_mut(), ui, body.rect, &data);
+                // The picture stands clear of the timecode row under it.
+                let mut area = body.rect;
+                area.max.y -= craft::ui::runtime::env::Env::of(ui).tokens.tokens().space.gap.row.min(area.height());
+                picture_content(&mut app.borrow_mut(), ui, area, &data);
             });
     }
 }

@@ -25,7 +25,7 @@ pub(crate) enum After {
     },
     /// Restore the saved project.
     Revert,
-    /// Start the project a Home card's command starts: `file.newProject` or `file.openDemoProject`.
+    /// Start the project this command starts: `file.newProject` or `file.openDemoProject`.
     Start(&'static str),
 }
 
@@ -88,8 +88,8 @@ fn open(app: &mut FilmcraftApp, ctx: &egui::Context, after: After, guard: CloseG
     app.save_prompt = Some(SavePrompt { guard, after, id, saved: false });
 }
 
-/// Routes commands that require a save decision.
-pub(crate) fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, params: &Value) -> Option<Result<Value, String>> {
+/// Routes commands that require a save decision. `menu`: the command comes from the interface, not `engine.execute`.
+pub(crate) fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, params: &Value, menu: bool) -> Option<Result<Value, String>> {
     if id == "file.open" {
         return params.get("path").and_then(Value::as_str).and_then(|path| ask_before_open(app, ctx, path, false, Vec::new()));
     }
@@ -107,6 +107,15 @@ pub(crate) fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, param
             }
             ask(app, ctx, After::Revert);
             Some(Ok(json!({"dialog": "revert"})))
+        }
+        // A script is not asked: the engine keeps a copy of the changes or refuses.
+        "file.newProject" if menu => {
+            ask(app, ctx, After::Start("file.newProject"));
+            Some(Ok(json!({"dialog": "newProject"})))
+        }
+        "file.openDemoProject" if menu => {
+            ask(app, ctx, After::Start("file.openDemoProject"));
+            Some(Ok(json!({"dialog": "openDemoProject"})))
         }
         _ => None,
     }
@@ -126,15 +135,6 @@ pub(crate) fn ask_before_open(
     }
     ask(app, ctx, After::Open { path: path.into(), edit_after_open, media });
     Some(Ok(json!({"dialog": "openProject"})))
-}
-
-/// Asks before a Home card's `command` starts a project in place of a dirty one, or returns `None` when it is clean.
-pub(crate) fn ask_before_start(app: &mut FilmcraftApp, ctx: &egui::Context, command: &'static str) -> Option<Result<Value, String>> {
-    if !app.session.is_dirty() {
-        return None;
-    }
-    ask(app, ctx, After::Start(command));
-    Some(Ok(json!({"dialog": command.trim_start_matches("file.")})))
 }
 
 /// Holds a window close until the save decision is answered.
@@ -182,9 +182,7 @@ fn finish(app: &mut FilmcraftApp, ctx: &egui::Context, after: After, discard: bo
             if edit_after_open {
                 app.ui.mode = Mode::Edit;
             }
-            // the Project panel may still show a bin of the project that was open
-            let root = app.session.project.root.id;
-            app.import_paths_into(ctx, media, root);
+            app.import_paths(ctx, media);
         }
         // From Home, the editor shows the project.
         (Ok(_), After::Start(_)) if app.ui.mode == Mode::Home => app.ui.mode = Mode::Edit,
@@ -371,7 +369,7 @@ mod tests {
     fn every_command_with_a_save_prompt_can_be_bound() {
         super::super::clip_dialogs::tests::assert_dialog_commands_bindable(
             "save prompts",
-            |id| matches!(id, "file.closeProject" | "file.closeAllProjects" | "file.open" | "file.revert"),
+            |id| matches!(id, "file.closeProject" | "file.closeAllProjects" | "file.open" | "file.revert" | "file.newProject" | "file.openDemoProject"),
             &[],
         );
     }

@@ -15,16 +15,22 @@
 //! `<monitor>.settings.<command suffix>` (wrench menu, e.g. `program.settings.display.alpha`),
 //! `<monitor>.ruler.top`, `<monitor>.ruler.left`, `<monitor>.guide.<n>`,
 //! `program.compare.<prev|next|set>`, `source.waveform`, and in the dialogs `guides.add.*`,
-//! `guides.save.*`, `guides.manage.*`.
+//! `guides.save.*`, `guides.manage.*`, `monitorFullScreen.*`.
 
+use std::sync::{Arc, Mutex, PoisonError};
+
+use craft::ui::contract::Bind;
+use craft::ui::patterns::form_dialogs::{DialogFields, HostedParamDialog, Param, ParamDialog, ParamKind, ParamResult};
+use craft::ui::runtime::env::Label;
 use filmcraft_time::Tick;
 use serde_json::{Value, json};
 
 use crate::FilmcraftApp;
 use crate::dock::PanelKind;
 use crate::frames::Rgba;
+use crate::panels::command_forms::{self, Accepted, FormOwner};
 use crate::panels::monitor::Which;
-use crate::state::{CenterGridPattern, DisplayMode, Guide, MonitorView, PlaybackRes};
+use crate::state::{CenterGridPattern, DisplayMode, Guide, MonitorChoice, MonitorView, PlaybackRes};
 
 /// Magnification levels (View ▸ Magnification and the monitor zoom menu).
 pub const ZOOMS: [(&str, f32); 10] =
@@ -530,58 +536,76 @@ pub fn center_grid(p: &egui::Painter, pic: egui::Rect, pattern: CenterGridPatter
     }
 }
 
-/// Full Screen on Monitor's display chooser: the displays connected when the command was
-/// pressed, asked every time (choosing one floats the monitor and full screens it there).
-pub fn monitor_fullscreen_dialog(app: &mut FilmcraftApp, ctx: &egui::Context) {
-    use craft::ui::contract::{Props as _, Show as _};
-    let Some(d) = app.ui.monitor_fullscreen.clone() else { return };
-    let mut close = ctx.input(|i| i.key_pressed(egui::Key::Escape));
-    let mut chosen: Option<crate::state::MonitorChoice> = None;
-    egui::Window::new(tl!("Full Screen on Monitor"))
-        .id(egui::Id::unique("Full Screen on Monitor"))
-        .collapsible(false)
-        .resizable(false)
-        .pivot(egui::Align2::CENTER_CENTER)
-        .default_pos(ctx.content_rect().center())
-        .show(ctx, |ui| {
-            ui.label(tl!("Choose the display for the full screen preview."));
-            if let Some(message) = &d.message {
-                let r = ui.label(egui::RichText::new(message).color(egui::Color32::from_rgb(0xe0, 0x80, 0x80)));
-                crate::automation::access_region(ui, "monitorFullScreen.message", r.rect, message);
+/// The displays Full Screen on Monitor's form offers.
+struct Displays {
+    /// The option id of the first one. Displays listed again get new ids, so a choice from an older list fits none of them.
+    first: usize,
+    list: Vec<MonitorChoice>,
+}
+
+impl Displays {
+    fn options(&self) -> Vec<(String, Label)> {
+        let label = |display: &MonitorChoice| {
+            let name = if display.name.is_empty() { tlf!("Monitor {n}", n = display.index + 1) } else { display.name.clone() };
+            if display.primary {
+                tlf!("{name} — {width} × {height} (Primary)", name, width = display.width, height = display.height)
+            } else {
+                tlf!("{name} — {width} × {height}", name, width = display.width, height = display.height)
             }
-            for display in &d.displays {
-                let name = if display.name.is_empty() { tlf!("Monitor {n}", n = display.index + 1) } else { display.name.clone() };
-                let label = if display.primary {
-                    tlf!("{name} — {width} × {height} (Primary)", name, width = display.width, height = display.height)
-                } else {
-                    tlf!("{name} — {width} × {height}", name, width = display.width, height = display.height)
-                };
-                let r = craft::ui::buttons::Button::new(label.clone()).automation_key(format!("monitorFullScreen.display.{}", display.index)).show(ui);
-                if r.clicked() {
-                    chosen = Some(display.clone());
-                }
+        };
+        self.list.iter().enumerate().map(|(at, display)| ((self.first + at).to_string(), label(display).into())).collect()
+    }
+
+    fn chosen(&self, option: &str) -> Option<&MonitorChoice> {
+        self.list.get(option.parse::<usize>().ok()?.checked_sub(self.first)?)
+    }
+
+    fn relist(&mut self, list: Vec<MonitorChoice>) {
+        self.first += self.list.len();
+        self.list = list;
+    }
+}
+
+/// Opens the form that asks which of `displays` Full Screen on Monitor uses for the Source (else the Program) Monitor.
+pub(crate) fn choose_display(app: &mut FilmcraftApp, ctx: &egui::Context, source: bool, displays: Vec<MonitorChoice>) -> Result<Value, String> {
+    let primary = displays.iter().position(|display| display.primary).unwrap_or(0);
+    let mut fields = DialogFields::new();
+    fields.set("display", primary.to_string());
+    let displays = Arc::new(Mutex::new(Displays { first: 0, list: displays }));
+    let owner = ChooseDisplay { source, displays: displays.clone() };
+    let form = HostedParamDialog::new(ctx, "monitorFullScreen", fields, move |fields| {
+        let options = displays.lock().unwrap_or_else(PoisonError::into_inner).options();
+        let rows = vec![
+            Param::read_only_text("note", "", tl!("Choose the display for the full screen preview.")).full_width(),
+            Param::new("display", tl!("Display"), ParamKind::radio(options, None)).stacked_options(),
+        ];
+        ParamDialog::new("monitorFullScreen", tl!("Full Screen on Monitor"), rows)
+            .ok_label(tl!("Full Screen").into())
+            .values(Bind::bound(fields))
+            .shaped(command_forms::width(command_forms::CLIP_DIALOG))
+    });
+    command_forms::open(app, ctx, form, Box::new(owner))
+}
+
+struct ChooseDisplay {
+    source: bool,
+    displays: Arc<Mutex<Displays>>,
+}
+
+impl FormOwner for ChooseDisplay {
+    fn accept(&mut self, app: &mut FilmcraftApp, ctx: &egui::Context, result: &ParamResult) -> Accepted {
+        use crate::panels::keyboard::{ChooseError, choose_monitor_fullscreen};
+        let mut displays = self.displays.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(display) = result.fields.text("display").and_then(|option| displays.chosen(option)).cloned() else {
+            return Accepted::Refused(tl!("Choose a display").into());
+        };
+        match choose_monitor_fullscreen(app, ctx, self.source, &display) {
+            Ok(_) => Accepted::Close,
+            Err(ChooseError::Changed(list)) => {
+                displays.relist(list);
+                Accepted::Refused(tl!("The connected displays changed. Choose again.").into())
             }
-            ui.horizontal(|ui| {
-                let r = craft::ui::buttons::Button::new(tl!("Cancel")).automation_key("monitorFullScreen.cancel").show(ui);
-                close |= r.clicked();
-            });
-            if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
-                close = true;
-            }
-        });
-    if let Some(display) = chosen {
-        match crate::panels::keyboard::choose_monitor_fullscreen(app, ctx, d.source, &display) {
-            Ok(_) => app.ui.monitor_fullscreen = None,
-            Err(crate::panels::keyboard::ChooseError::Changed(displays)) => {
-                let message = tl!("The connected displays changed. Choose again.").to_string();
-                app.ui.monitor_fullscreen = Some(crate::state::MonitorFullScreenDialog { source: d.source, displays, message: Some(message) });
-            }
-            Err(crate::panels::keyboard::ChooseError::Failed(e)) => {
-                app.ui.status = e;
-                app.ui.monitor_fullscreen = None;
-            }
+            Err(ChooseError::Failed(error)) => Accepted::Refused(error),
         }
-    } else if close {
-        app.ui.monitor_fullscreen = None;
     }
 }

@@ -263,6 +263,8 @@ pub struct FilmcraftApp {
     pub(crate) os_requests: Option<std::rc::Rc<craft::platform::open::FileIntake>>,
     /// The files of each request to open some, waiting for the save prompt's answer.
     pub(crate) os_files: std::collections::VecDeque<Vec<std::path::PathBuf>>,
+    /// The last frame of a Quit the OS asked for: the one its close request arrives in.
+    pub(crate) quit_frame: Option<u64>,
     /// Where the app colour editor gets its system panel from.
     pub color_panel: widgets::color_picker::ColorPanelSource,
     /// The one app-held system colour panel the app colour editor lends to its picker.

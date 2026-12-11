@@ -4,6 +4,7 @@
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::channel;
 
 use crate::support::{Drive, builder, demo_session, driver, start};
@@ -243,14 +244,14 @@ fn files_opened_from_the_os_wait_for_the_save_prompt() {
     }
 }
 
-/// Media opened from the OS with a project goes to the top of that project, even when a bin of the one that was open
-/// showed and has the number of one of its own.
+/// Media opened from the OS with a project, or right after it, goes to the top of that project, even when a bin of the
+/// one that was open showed and has the number of one of its own.
 #[test]
 fn media_opened_from_the_os_with_a_project_goes_to_the_top_of_that_project() {
     let (dir, cut, _, wav) = files();
     let next = dir.path().join("Next.fcproj");
     std::fs::copy(&cut, &next).unwrap();
-    for unsaved in [false, true] {
+    for (unsaved, with_it) in [(false, true), (true, true), (false, false), (true, false)] {
         let mut d = Driver::new(Session::default());
         d.os_open(&[&cut]);
         let bin = d.app().session.project.root.children.iter().find_map(|entry| if let BinEntry::Bin(bin) = entry { Some(bin.id) } else { None });
@@ -259,7 +260,12 @@ fn media_opened_from_the_os_with_a_project_goes_to_the_top_of_that_project() {
         if unsaved {
             d.edit();
         }
-        d.os_open(&[&next, &wav]);
+        if with_it {
+            d.os_open(&[&next, &wav]);
+        } else {
+            d.os.open(vec![next.clone()]);
+            d.os_open(&[&wav]);
+        }
         d.frames(2);
         if unsaved {
             d.answer("dontSave");
@@ -271,7 +277,7 @@ fn media_opened_from_the_os_with_a_project_goes_to_the_top_of_that_project() {
             .children
             .iter()
             .any(|entry| matches!(entry, BinEntry::Item(id) if project.item(*id).is_some_and(|item| item.name.starts_with("Room Tone"))));
-        assert!(top, "unsaved: {unsaved}");
+        assert!(top, "unsaved: {unsaved}, with it: {with_it}");
     }
 }
 
@@ -303,6 +309,40 @@ fn a_project_from_the_os_waits_for_the_question_quit_asks() {
     assert!(d.prompt("openProject"));
     d.answer("dontSave");
     assert_eq!(d.path(), Some(cut));
+}
+
+/// Files that come with Quit wait for what it asks in a frame laid out more than once too, and never open once the app
+/// is quitting.
+#[test]
+fn files_from_the_os_wait_for_quit_in_a_frame_laid_out_twice() {
+    let (_dir, _, _, wav) = files();
+    for (choice, opens) in [("cancel", true), ("dontSave", false)] {
+        let mut d = Driver::new(demo_session());
+        d.edit();
+        let passes = Arc::new(AtomicUsize::new(0));
+        let counted = passes.clone();
+        d.harness.ctx.on_end_pass(
+            "lay out twice",
+            Arc::new(move |ctx| {
+                counted.fetch_add(1, Ordering::Relaxed);
+                if ctx.current_pass_index() == 0 {
+                    ctx.request_discard("test");
+                }
+            }),
+        );
+        let frame = d.harness.ctx.cumulative_frame_nr();
+        d.os.quit();
+        d.os_open(&[&wav]);
+        let frames = d.harness.ctx.cumulative_frame_nr() - frame;
+        assert_eq!(passes.load(Ordering::Relaxed) as u64, 2 * frames, "each frame is laid out twice");
+        assert!(!d.has_item("Room Tone"), "nothing is imported before Quit asks");
+        d.harness.input_mut().viewports.entry(egui::ViewportId::ROOT).or_default().events.push(egui::ViewportEvent::Close);
+        d.frames(3);
+        assert!(d.prompt("quit") && !d.has_item("Room Tone"));
+        d.choose(choice);
+        assert_eq!(d.app().quit_confirmed, !opens);
+        assert_eq!(d.has_item("Room Tone"), opens, "{choice}");
+    }
 }
 
 /// A window that takes control input only takes no files from outside, and still quits.
