@@ -105,7 +105,8 @@
         "flatpak",
         "freebsd",
         "oci",
-        "rpm"
+        "rpm",
+        "web"
       ]
     },
     "macos-aarch64": {
