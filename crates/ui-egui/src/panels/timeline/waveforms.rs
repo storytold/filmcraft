@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use craft::host::queue::{JobQueue, Priority, QueueOptions};
@@ -87,6 +87,9 @@ pub struct PeakCache {
     /// The content key of each nested sequence's sound, with the session revision it was worked out for: working it
     /// out walks the whole sequence, so it is kept until the revision changes.
     seen: Mutex<HashMap<ItemId, (u64, u64)>>,
+    /// Media keys whose scan failed (a missing stream, a corrupt packet): settled until
+    /// `forget` so a permanently failing source is not rescanned every pass.
+    failed: HashSet<PeakKey>,
     lane: Lane<PeakKey, Option<Made>>,
 }
 
@@ -99,18 +102,21 @@ impl PeakCache {
     /// Drops one item's peaks, and the jobs still making them: those waiting or running, and those that finished but
     /// were not taken yet, which the next pump would otherwise put back on show.
     pub fn forget(&mut self, item: ItemId) {
-        let PeakCache { shown, made_from, seen, lane } = self;
+        let PeakCache { shown, made_from, seen, failed, lane } = self;
         if let Some(queue) = lane.existing() {
             queue.reprioritize(|key, priority| (key.0 != item).then_some(priority));
             while let Some(done) = queue.try_recv() {
                 if done.key.0 != item {
-                    take(shown, made_from, done.key, done.result);
+                    take(shown, made_from, failed, done.key, done.result);
                 }
             }
         }
         shown.retain(|key, _| key.0 != item);
         made_from.remove(&item);
         seen.get_mut().unwrap_or_else(|e| e.into_inner()).remove(&item);
+        // Jobs drained above may have recorded failures for other items; this item's own
+        // failure settles are dropped so Generate Audio Waveform retries it.
+        failed.retain(|key| key.0 != item);
     }
 
     /// Drops every cached peak list. Jobs still running finish into the dropped queue and are discarded.
@@ -132,6 +138,9 @@ impl PeakCache {
         let key = (item, stream);
         if let Some(p) = self.shown.get(&key) {
             return Some(p);
+        }
+        if self.failed.contains(&key) {
+            return None;
         }
         let queue = self.lane.existing()?;
         if queue.contains(&key) {
@@ -192,19 +201,24 @@ impl PeakCache {
 
 /// Takes the finished peak jobs into the cache; once per pass before the Timeline is shown (`clips::pump`).
 pub(super) fn pump_peaks(app: &mut FilmcraftApp, ctx: &egui::Context) {
-    let PeakCache { shown, made_from, lane, .. } = &mut app.tl.peaks;
+    let PeakCache { shown, made_from, failed, lane, .. } = &mut app.tl.peaks;
     let Some(queue) = lane.ready(ctx) else { return };
     // without threads (wasm32) the queue runs nothing by itself: one job a pass
     #[cfg(target_arch = "wasm32")]
     queue.run_inline(1);
     while let Some(done) = queue.try_recv() {
-        take(shown, made_from, done.key, done.result);
+        take(shown, made_from, failed, done.key, done.result);
     }
 }
 
-/// Puts a finished peak job's list on show.
-fn take(shown: &mut HashMap<PeakKey, Peaks>, made_from: &mut HashMap<ItemId, u64>, key: PeakKey, made: Option<Made>) {
-    let Some(made) = made else { return };
+/// Puts a finished peak job's list on show. A job that made nothing settles its key in
+/// `failed` so the media path does not resubmit it every pass; a success clears it.
+fn take(shown: &mut HashMap<PeakKey, Peaks>, made_from: &mut HashMap<ItemId, u64>, failed: &mut HashSet<PeakKey>, key: PeakKey, made: Option<Made>) {
+    let Some(made) = made else {
+        failed.insert(key);
+        return;
+    };
+    failed.remove(&key);
     let max = made.list.iter().fold(0f32, |m, (a, b)| m.max(a.abs()).max(b.abs()));
     shown.insert(key, Peaks { list: Arc::new(made.list), max });
     if let Some(from) = made.from {
@@ -470,14 +484,27 @@ mod tests {
             }
         }
         cache.forget(old.0);
-        let PeakCache { shown, made_from, lane, .. } = &mut cache;
+        let PeakCache { shown, made_from, failed, lane, .. } = &mut cache;
         if let Some(queue) = lane.existing() {
             while let Some(done) = queue.try_recv() {
-                take(shown, made_from, done.key, done.result);
+                take(shown, made_from, failed, done.key, done.result);
             }
         }
         assert!(cache.get(old).is_none(), "the forgotten item's finished result is gone");
         assert!(cache.get(other).is_some(), "another item's result is kept");
+    }
+
+    /// A failed scan settles its key (no resubmission churn) until a success clears it.
+    #[test]
+    fn a_failed_scan_settles_until_a_success_clears_it() {
+        let (mut shown, mut made_from, mut failed) = (HashMap::new(), HashMap::new(), HashSet::new());
+        let key = (ItemId(9), 0);
+        take(&mut shown, &mut made_from, &mut failed, key, None);
+        assert!(failed.contains(&key), "the failure is recorded");
+        assert!(!shown.contains_key(&key), "nothing is put on show");
+        take(&mut shown, &mut made_from, &mut failed, key, Some(Made { list: vec![(-0.5, 0.5)], from: None }));
+        assert!(!failed.contains(&key), "a success clears the settlement");
+        assert!(shown.contains_key(&key), "the made peaks are on show");
     }
 
     /// A nested sequence's peaks sit on the 48 kHz grid the painter reads at any rate: a click a minute in lands in
