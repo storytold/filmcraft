@@ -4022,6 +4022,7 @@ dependencies = [
  "craft-docx",
  "craft-media",
  "craft-wordmodel",
+ "craft-xml",
  "craft-zip",
  "dirs",
  "filmcraft-audio-dsp",

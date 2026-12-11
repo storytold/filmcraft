@@ -57,9 +57,8 @@ fn session() -> filmcraft_engine::Session {
 
 #[test]
 fn transcript_export_form_is_accessible_and_ok_exports_its_selected_format_and_options() {
-    let directory = std::env::temp_dir().join(format!("fc-transcript-export-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&directory);
-    std::fs::create_dir_all(&directory).unwrap();
+    let temp = tempfile::tempdir().unwrap();
+    let directory = temp.path().to_path_buf();
     let mut d = Driver::new(session(), directory.clone());
     d.ok("ui.menu.invoke", json!({"id":"transcript.export","params":{}}));
     d.frames(4);
@@ -77,9 +76,39 @@ fn transcript_export_form_is_accessible_and_ok_exports_its_selected_format_and_o
     d.ok("ui.dialog.confirm", json!({"dialog":"top"}));
     d.frames(4);
     d.answer_save("selected.txt");
+    assert!(d.app().ui.status.contains("selected.txt"), "the status names the file: {}", d.app().ui.status);
     let output = std::fs::read_to_string(directory.join("selected.txt")).unwrap();
     assert!(output.contains("[00:00:00]"), "selected timecode option is exported: {output:?}");
     assert!(output.contains("First line."), "transcript text is exported: {output:?}");
     assert!(!output.contains("Speaker"), "speaker names were disabled: {output:?}");
-    let _ = std::fs::remove_dir_all(directory);
+}
+
+/// The Transcript tab's button opens the settings, which offer the last choices again, and a name that gets the
+/// format's extension added leaves a file already there alone, since the save panel only asked about the typed name.
+#[test]
+fn the_toolbar_button_offers_the_last_choices_and_an_added_extension_replaces_no_file() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut d = Driver::new(session(), directory.path().to_path_buf());
+    d.ok("ui.set", json!({"workspace": "Captions and Graphics"}));
+    d.frames(2);
+    d.ok("ui.click", json!({"id": "text.tab.Transcript"}));
+    d.frames(3);
+    d.ok("ui.click", json!({"id": "text.transcript.export"}));
+    d.frames(4);
+    d.ok("ui.dialog.set", json!({"dialog":"top","fields":[{"field":"format","value":"hwpx"}, {"field":"speakers","value":false}]}));
+    d.ok("ui.dialog.confirm", json!({"dialog":"top"}));
+    d.frames(4);
+    let taken = directory.path().join("script.hwpx");
+    std::fs::write(&taken, "mine").unwrap();
+    d.answer_save("script");
+    assert_eq!(std::fs::read_to_string(&taken).unwrap(), "mine", "{}", d.app().ui.status);
+    assert!(d.app().ui.status.contains("script.hwpx"), "the status says why: {}", d.app().ui.status);
+    assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 1, "nothing else was written");
+
+    d.ok("ui.click", json!({"id": "text.transcript.export"}));
+    d.frames(4);
+    d.ok("ui.dialog.confirm", json!({"dialog":"top"}));
+    d.frames(4);
+    d.answer_save("second");
+    assert!(directory.path().join("second.hwpx").exists(), "the format chosen last is offered again: {}", d.app().ui.status);
 }

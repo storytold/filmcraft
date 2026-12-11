@@ -6,6 +6,7 @@ use craft_wordmodel::{Block, CharProps, Document, Paragraph, Run};
 
 use super::Script;
 
+/// One paragraph, with its first `label_len` bytes (the time and the speaker) in bold.
 fn paragraph(text: &str, label_len: usize, title: bool) -> Paragraph {
     let mut p = Paragraph::new();
     p.text = text.to_string();
@@ -25,14 +26,12 @@ fn paragraph(text: &str, label_len: usize, title: bool) -> Paragraph {
 fn document(script: &Script) -> Document {
     let mut doc = Document::new();
     doc.body.clear();
-    let title = script.title.trim();
-    if !title.is_empty() {
-        doc.body.push(Arc::new(Block::Para(paragraph(title, 0, true))));
+    if !script.title.is_empty() {
+        doc.body.push(Arc::new(Block::Para(paragraph(&script.title, 0, true))));
     }
     for p in &script.paragraphs {
         let prefix = script.prefix(p);
-        let mut text = prefix.clone();
-        text.push_str(&p.text);
+        let text = format!("{prefix}{}", p.text);
         doc.body.push(Arc::new(Block::Para(paragraph(&text, prefix.len(), false))));
     }
     doc

@@ -27,7 +27,8 @@ pub(crate) struct Paragraph {
     pub text: String,
 }
 
-/// The script to write: what every format writer gets.
+/// The script to write: what every format writer gets. [`script`] cleans the text, so a writer sees
+/// one-line titles and speakers, and in a paragraph's text `\n` is the only line break.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Script {
     pub title: String,
@@ -48,8 +49,7 @@ impl Script {
         if self.speakers
             && let Some(name) = p.speaker.as_deref().filter(|n| !n.trim().is_empty())
         {
-            // a speaker name is one line: a renamed speaker could carry line breaks
-            s.push_str(&name.split(['\r', '\n']).filter(|part| !part.trim().is_empty()).collect::<Vec<_>>().join(" "));
+            s.push_str(name);
             s.push_str(": ");
         }
         s
@@ -80,15 +80,6 @@ impl Format {
         }
     }
 
-    /// What the file-type menu and the save dialog's filter call it.
-    pub fn name(self) -> &'static str {
-        match self {
-            Format::Txt => "Plain Text (.txt)",
-            Format::Docx => "Word Document (.docx)",
-            Format::Hwpx => "Hangul Document (.hwpx)",
-        }
-    }
-
     /// `txt` / `docx` / `hwpx` in any case, with or without the dot.
     pub fn from_name(s: &str) -> Option<Format> {
         let s = s.trim().trim_start_matches('.');
@@ -96,18 +87,32 @@ impl Format {
     }
 }
 
+/// `text` with every line break as `\n`, and without the other control characters and U+FFFC. An
+/// imported transcript can hold any of them, and in a word processor's text some are commands: a
+/// form feed breaks the page, and U+FFFC stands for an embedded object.
+fn clean(text: &str) -> String {
+    text.replace("\r\n", "\n")
+        .replace(['\r', '\u{B}', '\u{C}', '\u{85}', '\u{2028}', '\u{2029}'], "\n")
+        .replace(|c: char| (c.is_control() && !matches!(c, '\n' | '\t')) || c == '\u{FFFC}', "")
+}
+
+/// [`clean`] text on one line, its lines joined by a space.
+fn one_line(text: &str) -> String {
+    clean(text).lines().map(str::trim).filter(|line| !line.is_empty()).collect::<Vec<_>>().join(" ")
+}
+
 /// The script of the active sequence.
 pub(crate) fn script(s: &Session, timecodes: bool, speakers: bool, gap: Tick) -> Result<Script> {
     let seq = s.state.active_sequence.ok_or(EngineError::NoSequence)?;
-    let title = s.project.item(seq).map(|i| i.name.clone()).unwrap_or_default();
+    let title = s.project.item(seq).map(|i| one_line(&i.name)).unwrap_or_default();
     let words = crate::transcript::sequence_words(s);
     let paragraphs = tx::paragraphs(&words, gap)
         .into_iter()
         .filter_map(|r| {
             let run = words.get(r)?;
             let first = run.first()?;
-            let text = run.iter().map(|w| w.text.trim()).filter(|t| !t.is_empty()).collect::<Vec<_>>().join(" ");
-            Some(Paragraph { start: first.start, speaker: first.speaker.clone(), text })
+            let words: Vec<String> = run.iter().map(|w| clean(&w.text).trim().to_string()).filter(|t| !t.is_empty()).collect();
+            Some(Paragraph { start: first.start, speaker: first.speaker.as_deref().map(one_line), text: words.join(" ") })
         })
         .collect();
     Ok(Script { title, paragraphs, timecodes, speakers })
@@ -125,39 +130,19 @@ pub(crate) fn render(script: &Script, format: Format) -> std::result::Result<Vec
 /// UTF-8 with a BOM and CRLF line ends; a blank line between paragraphs.
 fn txt(script: &Script) -> Vec<u8> {
     let mut s = String::from("\u{FEFF}");
-    let title = script.title.split(['\r', '\n']).map(str::trim).filter(|part| !part.is_empty()).collect::<Vec<_>>().join(" ");
-    if !title.is_empty() {
-        s.push_str(&title);
+    if !script.title.is_empty() {
+        s.push_str(&script.title);
         s.push_str("\r\n\r\n");
     }
     for (i, p) in script.paragraphs.iter().enumerate() {
         if i > 0 {
             s.push_str("\r\n\r\n");
         }
-        let line = format!("{}{}", script.prefix(p), p.text);
-        s.push_str(&line.replace("\r\n", "\n").replace(['\r', '\n'], "\r\n"));
+        s.push_str(&script.prefix(p));
+        s.push_str(&p.text.replace('\n', "\r\n"));
     }
     s.push_str("\r\n");
     s.into_bytes()
-}
-
-/// Escape text for XML character data and attribute values, dropping characters XML 1.0 cannot
-/// hold (most C0 controls), which a transcript could carry from an imported file.
-pub(crate) fn xml_escape(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for c in s.chars() {
-        match c {
-            '&' => out.push_str("&amp;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            '"' => out.push_str("&quot;"),
-            '\'' => out.push_str("&apos;"),
-            '\t' | '\n' | '\r' => out.push(c),
-            c if (c as u32) < 0x20 || c == '\u{FFFE}' || c == '\u{FFFF}' => {}
-            c => out.push(c),
-        }
-    }
-    out
 }
 
 pub(crate) fn export(s: &mut Session, p: &Value) -> Result<Value> {

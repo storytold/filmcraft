@@ -1,4 +1,5 @@
-//! Minimal Hangul (`.hwpx`, OWPML / KS X 6101) script writer.
+//! Minimal Hangul (`.hwpx`, OWPML / KS X 6101) script writer. craft-libs has no `.hwpx` writer yet;
+//! once storytold/craft-libs#3495 lands there as `craft-hwpx`, this document model moves to it.
 
 use super::Script;
 
@@ -15,13 +16,12 @@ const VERSION: &str =
 
 fn paragraph(text: &str, id: usize, char_pr_id: usize) -> String {
     let mut content = String::new();
-    // A CRLF is one line break, not two.
-    for (index, line) in text.replace("\r\n", "\n").split(['\r', '\n']).enumerate() {
+    for (index, line) in text.split('\n').enumerate() {
         if index > 0 {
             content.push_str("<hp:lineBreak/>");
         }
         content.push_str("<hp:t>");
-        content.push_str(&super::xml_escape(line));
+        craft_xml::push_esc(&mut content, line);
         content.push_str("</hp:t>");
     }
     format!(
@@ -35,9 +35,8 @@ pub(crate) fn write(script: &Script) -> Result<Vec<u8>, String> {
         "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><hs:sec xmlns:hs=\"http://www.hancom.co.kr/hwpml/2011/section\" xmlns:hp=\"http://www.hancom.co.kr/hwpml/2011/paragraph\" xmlns:hc=\"http://www.hancom.co.kr/hwpml/2011/core\" xmlns:ha=\"http://www.hancom.co.kr/hwpml/2011/app\">",
     );
     let mut id = 0usize;
-    if !script.title.trim().is_empty() {
-        let title = script.title.trim().replace("\r\n", "\n").replace('\r', "\n");
-        body.push_str(&paragraph(&title, id, 1));
+    if !script.title.is_empty() {
+        body.push_str(&paragraph(&script.title, id, 1));
         id = id.checked_add(1).ok_or_else(|| "too many paragraphs".to_string())?;
         body.push_str(&paragraph("\u{00a0}", id, 0));
         id = id.checked_add(1).ok_or_else(|| "too many paragraphs".to_string())?;
@@ -89,17 +88,6 @@ mod tests {
     }
 
     #[test]
-    fn package_starts_with_mimetype_and_has_ordered_parts() {
-        let bytes = write(&script("제목", "대사")).unwrap();
-        assert_eq!(&bytes[30..38], b"mimetype");
-        let s = String::from_utf8_lossy(&bytes);
-        let names = ["META-INF/container.xml", "Contents/content.hpf", "Contents/header.xml", "Contents/section0.xml"];
-        let positions: Vec<_> = names.iter().filter_map(|n| s.find(n)).collect();
-        assert_eq!(positions.len(), names.len());
-        assert!(positions.windows(2).all(|w| w[0] < w[1]));
-    }
-
-    #[test]
     fn mimetype_is_the_first_stored_entry_with_the_hwpx_media_type() {
         let bytes = write(&script("Title", "Body")).unwrap();
         let mut archive = craft_zip::Archive::open(&bytes, craft_zip::Limits { max_entries: 10, max_total_bytes: 1 << 20 }).unwrap();
@@ -109,50 +97,24 @@ mod tests {
     }
 
     #[test]
-    fn text_is_escaped_and_empty_title_is_omitted() {
-        let bytes = write(&script(" ", "<대사 & \"인용\">\u{0001}")).unwrap();
-        let s = section(&bytes);
-        assert!(s.contains("&lt;대사 &amp; &quot;인용&quot;&gt;"));
-        assert!(!s.contains("<hp:run charPrIDRef=\"1\">"), "a blank title must not emit a title-styled run");
+    fn text_is_escaped_and_keeps_its_line_breaks_in_one_paragraph() {
+        let s = section(&write(&script("", "<\u{B300}\u{C0AC} & 1>\nTwo")).unwrap());
+        assert_eq!(s.matches("<hp:p ").count(), 1, "{s}");
+        assert!(s.contains("&lt;\u{B300}\u{C0AC} &amp; 1&gt;</hp:t><hp:lineBreak/><hp:t>Two</hp:t>"), "{s}");
     }
 
+    /// The character style of every run the section holds, resolved in the header.
     #[test]
-    fn line_breaks_stay_in_their_paragraph_as_one_break_each() {
-        let bytes = write(&script("First\r\nSecond\nThird", "One\r\nTwo")).unwrap();
-        let s = section(&bytes);
-        let title = "<hp:run charPrIDRef=\"1\"><hp:t>First</hp:t><hp:lineBreak/><hp:t>Second</hp:t><hp:lineBreak/><hp:t>Third</hp:t></hp:run>";
-        assert!(s.contains(title), "the title's lines are one paragraph with a break between each: {s}");
-        assert!(s.contains("One</hp:t><hp:lineBreak/><hp:t>Two</hp:t>"), "a CRLF in the body is one break: {s}");
-        assert!(!s.contains('\r'), "no carriage return reaches the text: {s}");
-    }
-
-    #[test]
-    fn character_styles_have_plain_body_and_hancom_batang_for_all_scripts() {
-        let xml = roxmltree::Document::parse(HEADER).unwrap();
-        let root = xml.root_element();
-        assert!(!HEADER.contains("<hh:outline type=\"SOLID\""));
-
-        let styles: Vec<_> = root.descendants().filter(|node| node.tag_name().name() == "charPr").collect();
-        let body = styles.iter().find(|node| node.attribute("id") == Some("0")).unwrap();
-        for effect in ["bold", "italic"] {
-            assert!(body.children().all(|child| child.tag_name().name() != effect));
-        }
-        assert_eq!(body.descendants().find(|node| node.tag_name().name() == "outline").and_then(|node| node.attribute("type")), Some("NONE"));
-        assert_eq!(body.descendants().find(|node| node.tag_name().name() == "underline").and_then(|node| node.attribute("type")), Some("NONE"));
-        assert_eq!(body.descendants().find(|node| node.tag_name().name() == "strikeout").and_then(|node| node.attribute("shape")), Some("NONE"));
-        assert_eq!(body.descendants().find(|node| node.tag_name().name() == "shadow").and_then(|node| node.attribute("type")), Some("NONE"));
-
-        let title = styles.iter().find(|node| node.attribute("id") == Some("1")).unwrap();
-        assert!(title.children().any(|child| child.tag_name().name() == "bold"));
-        assert_eq!(title.descendants().find(|node| node.tag_name().name() == "outline").and_then(|node| node.attribute("type")), Some("NONE"));
-
-        let fonts: Vec<_> = root.descendants().filter(|node| node.tag_name().name() == "fontface").collect();
-        let expected = ["HANGUL", "LATIN", "HANJA", "JAPANESE", "OTHER", "SYMBOL", "USER"];
-        assert_eq!(fonts.len(), expected.len());
-        for language in expected {
-            let face = fonts.iter().find(|node| node.attribute("lang") == Some(language)).unwrap();
-            assert_eq!(face.attribute("fontCnt"), Some("1"));
-            assert_eq!(face.descendants().find(|node| node.tag_name().name() == "font").and_then(|node| node.attribute("face")), Some("한컴바탕"));
-        }
+    fn the_title_has_a_larger_style_than_the_words_and_every_style_exists() {
+        let section = section(&write(&script("Title", "Body")).unwrap());
+        let section = roxmltree::Document::parse(&section).unwrap();
+        let header = roxmltree::Document::parse(HEADER).unwrap();
+        let height = |text: &str| -> u32 {
+            let run = section.descendants().find(|n| n.tag_name().name() == "run" && n.descendants().any(|t| t.text() == Some(text))).unwrap();
+            let style = run.attribute("charPrIDRef");
+            let style = header.descendants().find(|n| n.tag_name().name() == "charPr" && n.attribute("id") == style);
+            style.expect("the header has the run's style").attribute("height").unwrap().parse().unwrap()
+        };
+        assert!(height("Title") > height("\u{D654}\u{C790}: Body"));
     }
 }

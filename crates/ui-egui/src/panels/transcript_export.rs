@@ -1,12 +1,10 @@
-//! File ? Export ? Transcript?, the Text panel ? Transcript tab's Export Transcript? toolbar
-//! button, and its context menu open transcript export settings. The format list offers plain text,
-//! Word, and Hangul documents. The timecodes and speaker checkboxes add each paragraph's sequence
-//! time and speaker name. A filename ending in a supported transcript extension selects that
-//! format; otherwise the chosen format's extension is appended. The last selection is remembered.
-//! Commands with a `path` export directly, for agents that do not use the dialog.
+//! Transcript export settings and the mapping from a chosen file name to its format, as
+//! [`super::caption_export`] has them for captions. File ▸ Export ▸ Export Transcript… and the
+//! Transcript tab's Export Transcript… button open them. The last choices are remembered. Commands
+//! with a `path` bypass this dialog.
 //!
-//! Automation ids: `transcriptExport`, `transcriptExport.format`, `transcriptExport.timecodes`,
-//! `transcriptExport.speakers`, `transcriptExport.cancel`, and `transcriptExport.ok`.
+//! Automation keys are `transcriptExport.format`, `transcriptExport.timecodes`,
+//! `transcriptExport.speakers`, `transcriptExport.ok` and `transcriptExport.cancel`.
 
 use crate::FilmcraftApp;
 use crate::panels::command_forms::{self, Accepted, FormOwner};
@@ -19,8 +17,8 @@ use serde_json::{Map, Value, json};
 fn format_label(format: Format) -> &'static str {
     match format {
         Format::Txt => tl!("Plain Text (.txt)"),
-        Format::Docx => tl!("Word Document (.docx)"),
-        Format::Hwpx => tl!("Hangul Document (.hwpx)"),
+        Format::Docx => tl!("DOCX Document (.docx)"),
+        Format::Hwpx => tl!("HWPX Document (.hwpx)"),
     }
 }
 
@@ -106,7 +104,7 @@ fn export(app: &mut FilmcraftApp, answered: &str, chosen: Format, mut params: Ma
                 return;
             }
             Err(e) => {
-                app.ui.status = format!("Cannot check export destination: {e}");
+                app.ui.status = tlf!("Cannot check export destination: {e}", e);
                 return;
             }
         }

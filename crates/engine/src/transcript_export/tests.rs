@@ -90,11 +90,6 @@ fn a_sequence_without_a_transcript_is_refused() {
 }
 
 #[test]
-fn xml_escape_drops_characters_xml_cannot_hold() {
-    assert_eq!(xml_escape("a<b>&\"'\u{1}\u{FFFF}c\t"), "a&lt;b&gt;&amp;&quot;&apos;c\t");
-}
-
-#[test]
 fn text_only_export_has_no_times_or_speakers() {
     let mut s = session();
     let dir = tempfile::tempdir().unwrap();
@@ -109,42 +104,28 @@ fn text_only_export_has_no_times_or_speakers() {
     assert_eq!(text.matches("\r\n[").count(), 2, "{text}");
 }
 
+/// A transcript, a speaker and a sequence name can all come from a file or an agent with line breaks
+/// and control characters in them: every format gets one-line labels, and no character that a word
+/// processor takes as a command.
 #[test]
-fn a_speaker_name_with_line_breaks_stays_on_one_line() {
-    let s = Script {
-        title: String::new(),
-        paragraphs: vec![Paragraph { start: Tick::ZERO, speaker: Some("Ann\r\nLee\n".into()), text: "Hi.".into() }],
-        timecodes: false,
-        speakers: true,
+fn line_breaks_and_control_characters_reach_no_format() {
+    let mut s = session();
+    let item = s.active_sequence().unwrap().audio_tracks[0].items[0].item;
+    s.execute("sequence.settings", json!({"name": " First\r\n Scene "})).unwrap();
+    let mut transcript = filmcraft_project::transcript::Transcript::clone(s.project.transcripts.get(&item).unwrap());
+    transcript.words[0].text = "One\r\nTwo\u{C}Three\u{1}\u{FFFC}".into();
+    transcript.speakers[0].name = "Ann\r\nLee\n".into();
+    s.execute("transcript.set", json!({"item": item.0, "transcript": transcript})).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let mut export = |name: &str| {
+        let path = dir.path().join(name);
+        s.execute("transcript.export", json!({"path": path.to_string_lossy()})).unwrap();
+        std::fs::read(path).unwrap()
     };
-    assert_eq!(s.prefix(&s.paragraphs[0]), "Ann Lee: ");
-    assert_eq!(String::from_utf8(txt(&s)).unwrap(), "\u{FEFF}Ann Lee: Hi.\r\n");
-}
-
-#[test]
-fn txt_normalizes_multiline_titles_and_the_complete_speaker_line() {
-    let script = Script {
-        title: " First\r\n Scene ".into(),
-        paragraphs: vec![Paragraph { start: Tick::ZERO, speaker: Some("Ann\nLee".into()), text: "First\nSecond".into() }],
-        timecodes: false,
-        speakers: true,
-    };
-    let output = String::from_utf8(txt(&script)).unwrap();
-    assert!(output.starts_with("\u{FEFF}First Scene\r\n\r\nAnn Lee: First\r\nSecond\r\n"), "{output:?}");
-    assert!(!output.replace("\r\n", "").contains('\n'), "all line endings are CRLF");
-}
-
-#[test]
-fn hwpx_keeps_an_embedded_line_break_in_its_transcript_paragraph() {
-    let script = Script {
-        title: String::new(),
-        paragraphs: vec![Paragraph { start: Tick::ZERO, speaker: None, text: "First\nSecond".into() }],
-        timecodes: false,
-        speakers: false,
-    };
-    let bytes = hwpx::write(&script).unwrap();
-    let mut archive = craft_zip::Archive::open(&bytes, craft_zip::Limits { max_entries: 10, max_total_bytes: 1 << 20 }).unwrap();
-    let section = String::from_utf8(archive.read("Contents/section0.xml", 1 << 20).unwrap().unwrap()).unwrap();
-    assert_eq!(section.matches("<hp:p ").count(), 1);
-    assert!(section.contains("<hp:lineBreak/>"));
+    let txt = String::from_utf8(export("a.txt")).unwrap();
+    assert!(txt.starts_with("\u{FEFF}First Scene\r\n\r\nAnn Lee: One\r\nTwo\r\nThree & <world>.\r\n"), "{txt:?}");
+    assert!(!txt.replace("\r\n", "").contains(['\r', '\n']), "{txt:?}");
+    let docx = craft_docx::read(&export("a.docx")).unwrap();
+    let paragraphs: Vec<&str> = docx.body.iter().filter_map(|b| b.as_para()).map(|p| p.text.as_str()).collect();
+    assert_eq!(paragraphs[..2], ["First Scene", "Ann Lee: One\nTwo\nThree & <world>."]);
 }
