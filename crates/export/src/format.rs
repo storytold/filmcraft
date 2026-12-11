@@ -567,6 +567,9 @@ impl ExportSettings {
         if self.format == Format::Av1 && self.bitrate_mode == BitrateMode::Vbr2Pass {
             return Err(ExportError::Unsupported("AV1 export has no two-pass mode: choose CBR or VBR, 1 pass".into()));
         }
+        if self.format == Format::WebmAv1 && self.bitrate_mode == BitrateMode::Vbr2Pass {
+            return Err(ExportError::Unsupported("WebM (AV1) export has no two-pass mode: choose CBR, VBR (1 pass) or CRF".into()));
+        }
         if self.bitrate_mode == BitrateMode::Crf {
             if self.format == Format::Hevc {
                 return Err(ExportError::Unsupported("H.265 export has no CRF mode: choose CBR, VBR or CQP".into()));
