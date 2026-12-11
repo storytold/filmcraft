@@ -91,6 +91,11 @@ pub struct PendingJob {
     pub started_from: Vec<(ItemId, String, Tick)>,
     /// `Session::document_epoch` when the job started: item ids mean something else in another project.
     pub epoch: u64,
+    /// Set when the job went back to wait for a read its copy stood in for. Its copy landed once,
+    /// as that read; a re-poll must not land it again. By then a newer copy or a whole read may
+    /// have landed over it, telling more of the file than this copy does, and landing the copy
+    /// back would let a relink certify itself against a record of its own making.
+    pub waits_for_a_read: bool,
 }
 
 /// One finished output of a media job, with the copy of its item's file it was encoded from
@@ -488,7 +493,7 @@ fn start_job(s: &mut Session, label: String, work: Vec<(ItemId, ReservedOutput, 
     };
     let run = crate::export_tools::guard_job(job.progress.clone(), job.result.clone(), run);
     s.jobs.push(job);
-    s.media_jobs.push(PendingJob { job: id, on_done, outputs, started_from, epoch: s.document_epoch });
+    s.media_jobs.push(PendingJob { job: id, on_done, outputs, started_from, epoch: s.document_epoch, waits_for_a_read: false });
     if wait || cfg!(target_arch = "wasm32") {
         run();
         poll(s);
@@ -513,7 +518,7 @@ pub fn poll(s: &mut Session) {
     // queued later lands and attaches after the earlier one, not before it
     let mut done: Vec<_> = finished.into_iter().rev().map(|i| s.media_jobs.remove(i)).collect();
     done.reverse();
-    for pj in done {
+    for mut pj in done {
         let outs = std::mem::take(&mut *pj.outputs.lock().unwrap_or_else(|e| e.into_inner()));
         if pj.epoch != s.document_epoch {
             // the project was replaced under the job: its ids may now name unrelated items
@@ -527,10 +532,16 @@ pub fn poll(s: &mut Session) {
         // asked for, is that read: the outputs are checked against it rather than refused for a
         // read still on its way. The path then goes on awaiting the read asked for last, which may
         // tell of a newer file than any this copy opened, and replaces this record with it. Each
-        // copy carries the count of reads asked for when it opened.
-        let copies =
-            outs.iter().filter_map(|o| Some((media_path(&s.project, o.item)?.1, o.origin.clone(), crate::media_watch::Made::Since(o.reads_opened)))).collect();
-        s.land_reads(copies);
+        // copy carries the count of reads asked for when it opened. A job that already went back
+        // to wait does not land its copies again: the record it left stands or falls by what has
+        // landed since, not by a re-landed copy of its own.
+        if !pj.waits_for_a_read {
+            let copies = outs
+                .iter()
+                .filter_map(|o| Some((media_path(&s.project, o.item)?.1, o.origin.clone(), crate::media_watch::Made::Since(o.reads_opened))))
+                .collect();
+            s.land_reads(copies);
+        }
         // A proxy whose file is read anew again has time to go stale and be read again; a relink
         // has none: the transcode becomes the clip's own file, and nothing compares it to the
         // path's reads after. So where an output's item path still awaits a read a job may land
@@ -544,6 +555,7 @@ pub fn poll(s: &mut Session) {
                     && unchanged_since_start(&s.project, o, &pj.started_from)
             })
         {
+            pj.waits_for_a_read = true;
             *pj.outputs.lock().unwrap_or_else(|e| e.into_inner()) = outs;
             s.media_jobs.push(pj);
             continue;

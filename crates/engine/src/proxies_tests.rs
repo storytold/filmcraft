@@ -592,6 +592,7 @@ fn a_finished_job_of_a_replaced_project_applies_nothing() {
         outputs: std::sync::Arc::new(std::sync::Mutex::new(vec![output.clone()])),
         started_from: Vec::new(),
         epoch,
+        waits_for_a_read: false,
     };
     s.media_jobs.push(pending(s.document_epoch.wrapping_sub(1)));
     crate::proxies::poll(&mut s);
@@ -1183,6 +1184,7 @@ fn queue_outputs(s: &mut Session, item: ItemId, on_done: crate::proxies::OnDone,
         outputs: std::sync::Arc::new(std::sync::Mutex::new(outputs)),
         started_from: vec![started],
         epoch: s.document_epoch,
+        waits_for_a_read: false,
     });
 }
 
@@ -2579,6 +2581,55 @@ fn proxy_jobs_finishing_together_apply_in_the_order_they_were_queued() {
     reads_landed(&mut t);
     let m = t.project.item(item).unwrap().as_media().unwrap().clone();
     assert!(!m.proxy_is_stale(), "the read finds the file the later copy read, so its proxy is current");
+}
+
+/// A relink whose copy stands in for an awaited read waits for that read, its copy landed once:
+/// while the read is on its way the record is that copy's, and a read that tells no more than the
+/// stat decides nothing. A copy another job queued later landed over the relink's while it
+/// waited: it read the file the path names at that very stamp, but another file. The relink must
+/// not renew its own record by landing its copy again: the verdict is the record as it stands
+/// then, and the relink of an older file is refused as changed, while the later job's proxy stays,
+/// current for the file its copy read.
+#[test]
+fn a_held_relink_is_refused_when_a_newer_copy_landed_while_the_read_it_waits_for_told_nothing() {
+    let Proxied { mut s, item, root, a, proxy, .. } = proxied("relink-held-behind-a-copy");
+    forget_identity_read(&mut s, item);
+    let saved = root.join("p.fcproj").to_string_lossy().into_owned();
+    s.execute("file.saveAs", json!({"path": saved})).unwrap();
+    let out = root.join("a_transcoded.mov");
+    make_movie(&out, DemoScene::Aurora, W, H, 12);
+    let second = root.join("second.mp4");
+    std::fs::copy(&proxy, &second).unwrap();
+    let files = std::sync::Arc::new(TestFiles::default());
+    let (release, reached) = files.hold_next_reader(false);
+    let mut t = Session::new(files.clone());
+    t.execute("file.open", json!({"path": saved})).unwrap();
+    reached.recv_timeout(std::time::Duration::from_secs(60)).expect("the open's job is about to read the file");
+    let earlier = t.media.open_copy(&t.project, item, &*t.services).unwrap();
+    another_at_its_size_and_time(&a);
+    let later = t.media.open_copy(&t.project, item, &*t.services).unwrap();
+    queue_finished(&mut t, item, crate::proxies::OnDone::ReplaceMedia, &out, earlier);
+    queue_finished(&mut t, item, crate::proxies::OnDone::AttachProxies, &second, later);
+    crate::proxies::poll(&mut t);
+    assert_eq!(media_file(&t, item), a.to_string_lossy(), "the relink waits while the read is on its way");
+    assert_eq!(
+        t.project.item(item).unwrap().as_media().unwrap().proxy,
+        Some(MediaRef::File { path: second.to_string_lossy().into_owned() }),
+        "the later job's proxy is attached"
+    );
+    // the awaited read can't read the file: it tells no more than the stat, and decides nothing
+    let away = a.with_extension("away");
+    std::fs::rename(&a, &away).unwrap();
+    release.send(()).unwrap();
+    reads_landed(&mut t);
+    let mut events = t.drain_events();
+    std::fs::rename(&away, &a).unwrap();
+    crate::proxies::poll(&mut t);
+    events.extend(t.drain_events());
+    assert_eq!(media_file(&t, item), a.to_string_lossy(), "the relink of the earlier file is not applied over the later copy");
+    let errors: Vec<_> = events.into_iter().filter(|e| matches!(e, crate::Event::Toast { error: true, .. })).collect();
+    assert!(!errors.is_empty(), "the job says its copy was not applied: {errors:?}");
+    assert_eq!((listed_status(&mut t, item), reported_stale(&mut t, item)), (None, false), "the later proxy is current for the file its copy read");
 }
 
 /// The read that lands over a proxy job's copy is the path's latest read thereafter: an undo
