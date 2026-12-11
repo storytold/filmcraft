@@ -326,6 +326,26 @@ fn elements_answer_promptly_once_the_timeline_is_at_rest() {
     }
 }
 
+/// In a window where the monitors' height limits the picture, the picture stands clear of the timecode row under it, by
+/// more than a quarter of the row's height.
+#[test]
+fn the_monitors_picture_stands_clear_of_the_timecode_row() {
+    let mut d = Driver::demo();
+    d.harness.set_size(egui::vec2(1440.0, 870.0));
+    let item = d.app().session.project.items.values().find(|i| i.name == "Ocean_Sunset.mp4").map(|i| i.id.0).expect("a video clip in the demo");
+    for (monitor, panel) in [("program", "panel.Program"), ("source", "panel.Source")] {
+        if monitor == "source" {
+            d.exec("source.open", json!({"item": item}));
+        }
+        d.frames(4);
+        let (picture, panel) = (d.rect(&format!("{monitor}.picture")), d.rect(panel));
+        assert!(picture[2] < panel[2], "{monitor}: the height limits the picture");
+        let row = d.rect(&format!("{monitor}.timecode"));
+        let gap = row[1] - (picture[1] + picture[3]);
+        assert!(gap > row[3] / 4.0, "{monitor}: {gap} points between the picture and the timecode row");
+    }
+}
+
 /// Manage Guides acts on the template a row names even after another command changed the list under the open dialog:
 /// with A deleted meanwhile, Delete on B's row deletes B, not C.
 #[test]
