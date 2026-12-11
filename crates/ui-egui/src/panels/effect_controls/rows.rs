@@ -27,6 +27,8 @@ pub(crate) enum RowContent {
     MaskGroup { effect: usize, mask: usize },
     /// A mask's inverted control.
     MaskInverted { effect: usize, mask: usize },
+    /// A mask's Color Range checkbox.
+    MaskColorRange { effect: usize, mask: usize },
     /// A parameter's value row.
     Param { effect: usize, mask: Option<usize>, param: &'static str },
     /// A parameter's detail row with its list and lane.

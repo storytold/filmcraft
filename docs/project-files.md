@@ -78,7 +78,7 @@ The result lists new timeline IDs in `sequences`. Each native-project entry unde
 | 17 | Marker URLs | Marker URLs default empty; older builds refuse v17 instead of silently discarding saved URLs; no-op step |
 | 18 | Camera raw Source Settings | Media items store white balance, exposure, highlights, demosaic quality and output colour space in `Interpretation::raw`. Absent settings use the values from the footage. Builds from before the craft-libs pin move also wrote Script items as v18; those files upgrade normally; no-op step |
 | 19 | Script items | Preserves screenplay rows, linked takes, marks, and independent thumbnail positions. Existing projects need no data rewrite; no-op step |
-| 20 | Mask colour ranges | Effect masks may carry a colour range; existing masks have none, and older builds refuse v20 instead of silently dropping saved colour ranges. This build keeps a mask's colour range as read and writes it back unchanged, but does not apply it yet; no-op step |
+| 20 | Mask colour ranges | Effect masks may carry a colour range; existing masks have none, and older builds refuse v20 instead of silently dropping saved colour ranges. The range (HSL Secondary key) limits the mask; see [Colour range masks](#colour-range-masks-schema-v20); no-op step |
 | 21 | MXF components | MXF audio and picture components may have independent identities and paths; earlier media references, Script items, RAW settings and mask colour ranges keep their representation; no-op step |
 | 22 | Discrete 7.1 audio | Audio tracks, clip channel formats and a sequence's `audio_master` may be discrete 7.1 (`"Surround71"`, WAVE order L, R, C, LFE, Lrs, Rrs, Ls, Rs); existing layouts are unchanged, and older builds refuse v22 instead of failing on, or dropping, the new layout. This build has no 7.1 track yet: it refuses to open a file that uses `"Surround71"` (an unknown channel layout) rather than drop it, and an interchange 7.1 track comes in as stereo, with a warning in the import report; no-op step |
 
@@ -835,3 +835,12 @@ Markers may store an optional `url` independently of their name and notes. Older
 load with an empty URL. Schema v17 prevents older builds from silently dropping links
 on save. Changing marker type retains the address. Project loading never opens it; the
 Edit Marker dialog offers explicit HTTP(S) browser opening for Web Link markers.
+
+## Colour range masks (schema v20)
+
+An effect mask may have a `color` object: `hue`, `hue_range`, `sat_min`, `luma_min`, `luma_max`,
+`soften` and `blur`, each a keyframable parameter with Lumetri HSL Secondary's meaning, range and
+default. The mask then covers only the pixels inside its shape whose colour is in the range, keyed
+on the picture the effect receives (for Opacity masks, the clip itself; on an adjustment layer, the
+picture below it). Masks without a colour range are written exactly as before. Schema v20
+prevents older builds from silently dropping colour ranges on save.

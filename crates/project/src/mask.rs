@@ -12,6 +12,10 @@
 //! hold otherwise), *Feather* (falloff width in pixels, centred on the edge), *Opacity* (%),
 //! *Expansion* (pixels, grows/shrinks the shape by signed distance), *Inverted*, and a combine
 //! [`MaskMode`] with the masks above it. Coverage is computed by `filmcraft_render::mask`.
+//!
+//! A mask can also carry a [`ColorRange`]: it then covers only the pixels inside its shape whose
+//! hue, saturation and lightness fall in the range (Lumetri's HSL Secondary key, computed on the
+//! picture the effect receives), so a qualifier combines with shapes and works on every effect.
 
 use filmcraft_geom::{Affine, Vec2};
 use serde::{Deserialize, Serialize};
@@ -391,15 +395,67 @@ pub struct Mask {
     pub mode: MaskMode,
     #[serde(default)]
     pub track_method: TrackMethod,
-    /// The colour range a mask may carry from schema v20 on (`craft-fcproj-format`'s `v19_to_v20`). This build
-    /// does not apply it yet: it keeps the value as read, so saving the project writes it back unchanged instead of
-    /// dropping it.
+    /// Limits the mask to a colour range (schema v20).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub color: Option<serde_json::Value>,
+    pub color: Option<Box<ColorRange>>,
 }
 
 /// Mask parameter ids (keyframe commands address them with `"mask": n`).
 pub const MASK_PARAMS: [&str; 4] = ["path", "feather", "opacity", "expansion"];
+
+/// Colour range parameter ids, present while the mask has a [`ColorRange`].
+pub const COLOR_PARAMS: [&str; 7] = ["color_hue", "color_hue_range", "color_sat_min", "color_luma_min", "color_luma_max", "color_soften", "color_blur"];
+
+/// A mask's colour range: Lumetri's HSL Secondary key with the same parameters, ranges and
+/// defaults (Hue Center and Hue Range in degrees, the others 0…100).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ColorRange {
+    pub hue: Param,
+    pub hue_range: Param,
+    pub sat_min: Param,
+    pub luma_min: Param,
+    pub luma_max: Param,
+    pub soften: Param,
+    pub blur: Param,
+}
+
+impl Default for ColorRange {
+    /// HSL Secondary's defaults: Hue Center 0°, Hue Range 30°, Saturation Min 10, Luma 5…95,
+    /// Soften 20, Blur 0.
+    fn default() -> Self {
+        let f = |v| Param::new(ParamValue::Float(v));
+        Self { hue: f(0.0), hue_range: f(30.0), sat_min: f(10.0), luma_min: f(5.0), luma_max: f(95.0), soften: f(20.0), blur: f(0.0) }
+    }
+}
+
+impl ColorRange {
+    /// The parameter with a [`COLOR_PARAMS`] id.
+    fn param(&self, id: &str) -> Option<&Param> {
+        match id {
+            "color_hue" => Some(&self.hue),
+            "color_hue_range" => Some(&self.hue_range),
+            "color_sat_min" => Some(&self.sat_min),
+            "color_luma_min" => Some(&self.luma_min),
+            "color_luma_max" => Some(&self.luma_max),
+            "color_soften" => Some(&self.soften),
+            "color_blur" => Some(&self.blur),
+            _ => None,
+        }
+    }
+    /// The parameter with a [`COLOR_PARAMS`] id, mutably.
+    fn param_mut(&mut self, id: &str) -> Option<&mut Param> {
+        match id {
+            "color_hue" => Some(&mut self.hue),
+            "color_hue_range" => Some(&mut self.hue_range),
+            "color_sat_min" => Some(&mut self.sat_min),
+            "color_luma_min" => Some(&mut self.luma_min),
+            "color_luma_max" => Some(&mut self.luma_max),
+            "color_soften" => Some(&mut self.soften),
+            "color_blur" => Some(&mut self.blur),
+            _ => None,
+        }
+    }
+}
 
 impl Mask {
     pub fn new(name: impl Into<String>, path: MaskPath) -> Self {
@@ -421,7 +477,7 @@ impl Mask {
             "feather" => Some(&self.feather),
             "opacity" => Some(&self.opacity),
             "expansion" => Some(&self.expansion),
-            _ => None,
+            _ => self.color.as_deref()?.param(id),
         }
     }
     pub fn param_mut(&mut self, id: &str) -> Option<&mut Param> {
@@ -430,7 +486,7 @@ impl Mask {
             "feather" => Some(&mut self.feather),
             "opacity" => Some(&mut self.opacity),
             "expansion" => Some(&mut self.expansion),
-            _ => None,
+            _ => self.color.as_deref_mut()?.param_mut(id),
         }
     }
     pub fn path_at(&self, t: filmcraft_time::Tick) -> MaskPath {
@@ -440,11 +496,15 @@ impl Mask {
         }
     }
     pub fn is_animated(&self) -> bool {
-        MASK_PARAMS.iter().any(|p| self.param(p).is_some_and(Param::is_animated))
+        MASK_PARAMS.iter().chain(&COLOR_PARAMS).any(|p| self.param(p).is_some_and(Param::is_animated))
     }
     /// Keyframe times of every mask parameter (for the keyframe lane / presets).
-    pub fn params_mut(&mut self) -> [&mut Param; 4] {
-        [&mut self.path, &mut self.feather, &mut self.opacity, &mut self.expansion]
+    pub fn params_mut(&mut self) -> Vec<&mut Param> {
+        let mut v = vec![&mut self.path, &mut self.feather, &mut self.opacity, &mut self.expansion];
+        if let Some(c) = self.color.as_deref_mut() {
+            v.extend([&mut c.hue, &mut c.hue_range, &mut c.sat_min, &mut c.luma_min, &mut c.luma_max, &mut c.soften, &mut c.blur]);
+        }
+        v
     }
 }
 
@@ -470,6 +530,31 @@ pub fn mask_param_defs() -> &'static [ParamDef] {
     })
 }
 
+/// Parameter schemas of a colour range's rows in Effect Controls (Lumetri's HSL Secondary labels).
+pub fn color_param_defs() -> &'static [ParamDef] {
+    use std::sync::OnceLock;
+    static DEFS: OnceLock<Vec<ParamDef>> = OnceLock::new();
+    DEFS.get_or_init(|| {
+        let fl = |id, label, def, (min, max): (f64, f64), unit| ParamDef {
+            id,
+            label,
+            kind: ParamKind::Float { min, max, soft_min: min, soft_max: max, unit, decimals: 0 },
+            default: ParamValue::Float(def),
+            animatable: true,
+            group: None,
+        };
+        vec![
+            fl("color_hue", "Hue Center", 0.0, (0.0, 360.0), "°"),
+            fl("color_hue_range", "Hue Range", 30.0, (1.0, 180.0), "°"),
+            fl("color_sat_min", "Saturation Min", 10.0, (0.0, 100.0), ""),
+            fl("color_luma_min", "Luma Min", 5.0, (0.0, 100.0), ""),
+            fl("color_luma_max", "Luma Max", 95.0, (0.0, 100.0), ""),
+            fl("color_soften", "Soften", 20.0, (0.0, 100.0), ""),
+            fl("color_blur", "Blur", 0.0, (0.0, 100.0), ""),
+        ]
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -478,7 +563,7 @@ mod tests {
     /// A mask's colour range (schema v20) is kept as read and written back unchanged, not dropped on save.
     #[test]
     fn a_masks_colour_range_survives_a_round_trip() {
-        let range = serde_json::json!({"hue": [0.1, 0.2], "luma": [0.0, 0.2], "softness": 5});
+        let range = serde_json::to_value(ColorRange { hue: Param::new(ParamValue::Float(120.0)), ..ColorRange::default() }).unwrap();
         let mut value = serde_json::to_value(Mask::new("Mask (1)", MaskPath::ellipse(Vec2::new(10.0, 10.0), Vec2::new(5.0, 5.0)))).unwrap();
         assert!(value.get("color").is_none(), "a mask without a range writes none");
         value["color"] = range.clone();
@@ -537,6 +622,29 @@ mod tests {
         m.feather.put_keyframe(Tick(10), ParamValue::Float(4.0));
         let s = serde_json::to_string(&m).unwrap();
         let back: Mask = serde_json::from_str(&s).unwrap();
+        assert_eq!(back, m);
+    }
+
+    /// A colour range round-trips, its parameters are addressable (and keyframable) by id, and a
+    /// mask without one reads and writes exactly as before.
+    #[test]
+    fn color_range_params_and_serde() {
+        let mut m = Mask::new("Mask (1)", MaskPath::rect(0.0, 0.0, 10.0, 10.0));
+        let plain = serde_json::to_value(&m).unwrap();
+        assert!(plain.get("color").is_none(), "{plain}");
+        assert_eq!(serde_json::from_value::<Mask>(plain).unwrap().color, None);
+        assert!(m.param("color_hue").is_none() && m.param_mut("color_blur").is_none());
+        assert_eq!(m.params_mut().len(), 4);
+        m.color = Some(Box::default());
+        assert_eq!(m.param("color_hue_range").and_then(|p| p.value.as_f64()), Some(30.0));
+        m.param_mut("color_hue").unwrap().put_keyframe(Tick(10), ParamValue::Float(20.0));
+        assert!(m.is_animated());
+        assert_eq!(m.params_mut().len(), 4 + COLOR_PARAMS.len());
+        for (id, d) in COLOR_PARAMS.iter().zip(color_param_defs()) {
+            assert_eq!(*id, d.id);
+            assert!(m.param(id).is_some(), "{id}");
+        }
+        let back: Mask = serde_json::from_str(&serde_json::to_string(&m).unwrap()).unwrap();
         assert_eq!(back, m);
     }
 

@@ -1,10 +1,11 @@
-//! Effect masks in the UI: the mask rows of Effect Controls (create ellipse / rectangle / pen
-//! masks, per-mask Path / Feather / Opacity / Expansion / Inverted / mode, mask tracking) and the
+//! Effect masks in the UI: the mask rows of Effect Controls (create ellipse / rectangle / pen /
+//! colour range masks, per-mask Path / Feather / Opacity / Expansion / Inverted / Color Range (with
+//! its HSL Secondary rows) / mode, mask tracking) and the
 //! selected mask's controls on the Program canvas (vertices, Bézier handles, the whole mask, the
 //! feather and expansion handles, the corner-roundness widgets; the pen draws a Bézier mask).
 //!
-//! Automation ids: `effectControls.<effect>.mask.{ellipse,rectangle,pen}`,
-//! `effectControls.<effect>.mask<k>` (+ `.mode`, `.inverted`, `.track.{back,backFrame,fwdFrame,fwd}`,
+//! Automation ids: `effectControls.<effect>.mask.{ellipse,rectangle,pen,color}`,
+//! `effectControls.<effect>.mask<k>` (+ `.mode`, `.inverted`, `.colorRange`, `.track.{back,backFrame,fwdFrame,fwd}`,
 //! `.trackMethod`, and the parameter rows `effectControls.<effect>.mask<k>.<param>.*`); on the
 //! Program canvas the controls are keyed `program.mask`: `program.mask.vertex.<i>`, the feather
 //! (`program.mask.offset.0`) and expansion (`program.mask.offset.1`) handles, and a widget per
@@ -360,7 +361,9 @@ pub(crate) fn mask_rows(
         let open = !app.ui.collapsed_fx.contains(&format!("mask:{}:{idx}:{k}", clip.0));
         let selected = app.session.state.selected_mask == Some(filmcraft_engine::masks::MaskSel { clip, effect: idx, mask: k });
         let path = mask.path_at(mt);
-        let glyph = if path.vertices.iter().all(|v| v.is_corner()) {
+        let glyph = if mask.color.is_some() {
+            "eyedropper"
+        } else if path.vertices.iter().all(|v| v.is_corner()) {
             "rectangle"
         } else if path.len() == 4 {
             "circle"
@@ -386,6 +389,16 @@ pub(crate) fn mask_rows(
         b.infos.push(PropertyRowInfo::new(rows::row_key(clip, &content), RowKind::Plain, tl!("Inverted")).depth(1));
         b.content.push(content);
         b.lanes.push(LaneKeys::default());
+        // Color Range: limits the mask to a hue / saturation / lightness range
+        let content = RowContent::MaskColorRange { effect: idx, mask: k };
+        b.infos.push(PropertyRowInfo::new(rows::row_key(clip, &content), RowKind::Plain, tl!("Color Range")).depth(1));
+        b.content.push(content);
+        b.lanes.push(LaneKeys::default());
+        if mask.color.is_some() {
+            for pd in filmcraft_project::mask::color_param_defs() {
+                rows::param_row(app, b, ParamAt { clip, it, idx, e, mask: Some(k), pd }, mt);
+            }
+        }
     }
 }
 
@@ -402,7 +415,10 @@ pub(crate) fn mask_cell(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: ClipId,
     use craft::ui::primitives::IconSpec;
 
     let idx = match content {
-        RowContent::MaskTools { effect } | RowContent::MaskGroup { effect, .. } | RowContent::MaskInverted { effect, .. } => *effect,
+        RowContent::MaskTools { effect }
+        | RowContent::MaskGroup { effect, .. }
+        | RowContent::MaskInverted { effect, .. }
+        | RowContent::MaskColorRange { effect, .. } => *effect,
         _ => return,
     };
     let Some(effect) = app.session.active_sequence().and_then(|s| s.find_item(clip)).and_then(|(_, it)| it.effects.get(idx)).cloned() else { return };
@@ -410,7 +426,11 @@ pub(crate) fn mask_cell(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: ClipId,
     match content {
         RowContent::MaskTools { .. } => {
             Row::new().show(ui, |ui, _| {
-                for (glyph, shape, label) in [("circle", "ellipse", tl!("Create ellipse mask")), ("rectangle", "rectangle", tl!("Create rectangle mask"))] {
+                for (glyph, shape, label) in [
+                    ("circle", "ellipse", tl!("Create ellipse mask")),
+                    ("rectangle", "rectangle", tl!("Create rectangle mask")),
+                    ("eyedropper", "color", tl!("Create color range mask")),
+                ] {
                     if IconButton::new(IconId::new(glyph))
                         .label(label.to_string())
                         .tooltip(label)
@@ -467,6 +487,22 @@ pub(crate) fn mask_cell(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: ClipId,
                 for event in shown.events {
                     if let Some(value) = event.value()
                         && let Err(err) = app.session.execute("masks.set", json!({"clip": clip.0, "effect": idx, "mask": mask, "inverted": value}))
+                    {
+                        app.ui.status = err.to_string();
+                    }
+                }
+            }
+        }
+        RowContent::MaskColorRange { mask, .. } => {
+            let Some(m) = effect.masks.get(*mask) else { return };
+            let shown = Field::new(tl!("Color Range"))
+                .side(SideLabel::new().kind(LabelKind::Hidden))
+                .sizing(craft::ui::contract::Sizing::Content)
+                .show(ui, |ui, _| Checkbox::new(Bind::given(m.color.is_some())).automation_key(format!("{base}.mask{mask}.colorRange")).show(ui));
+            if let Some(shown) = shown.inner {
+                for event in shown.events {
+                    if let Some(value) = event.value()
+                        && let Err(err) = app.session.execute("masks.set", json!({"clip": clip.0, "effect": idx, "mask": mask, "colorRange": value}))
                     {
                         app.ui.status = err.to_string();
                     }
