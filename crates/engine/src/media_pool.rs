@@ -708,11 +708,39 @@ impl MediaPool {
         {
             return self.follow(audio_path).ok();
         }
+        self.original_audio_path(media)
+    }
+
+    /// The path [`Self::audio_source_path_with`] reports when no proxy serves the audio.
+    fn original_audio_path(&self, media: &MediaClip) -> Option<String> {
         match &media.media {
             MediaRef::File { path } if !media.offline => self.follow(path).ok(),
             MediaRef::Generator(generator) => Some(format!("generator:{generator:?}")),
             _ => None,
         }
+    }
+
+    /// Resolve the source for an item and the path [`Self::audio_source_path`] reports for
+    /// it, from **one** proxy-open attempt: a caller that captures both (a waveform scan
+    /// binding its resume identity to the source it actually read) must not resolve the
+    /// identity in a second lookup that can succeed where the first fell back to the
+    /// original — the scan would then tag original audio with the proxy's path.
+    pub fn source_and_audio_path(&self, p: &Project, item: ItemId, services: &dyn Services) -> Option<(SharedSource, Option<String>)> {
+        let (root, media, _) = p.resolve_media(item)?;
+        let proxies = self.use_proxies();
+        if let Some(path) = proxy_in_use(media, proxies) {
+            if let Some(s) = self.proxy_source(root, path, media, services) {
+                let audio_path =
+                    self.proxies.read().unwrap_or_else(PoisonError::into_inner).get(&root).and_then(|(_, _, audio_path)| self.follow(audio_path).ok());
+                return Some((s, audio_path));
+            }
+            // the proxy did not open on this attempt: resolve the original without proxies,
+            // so no second open of the same proxy can succeed inside this call
+            let src = self.resolve(p, item, services, false)?;
+            return Some((src, self.original_audio_path(media)));
+        }
+        let src = self.resolve(p, item, services, proxies)?;
+        Some((src, self.original_audio_path(media)))
     }
 
     /// Resolve the full-resolution source for an item (never a proxy).

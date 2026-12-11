@@ -197,7 +197,9 @@ impl PeakCache {
             return None;
         }
         // No source: try again on a later pass instead of leaving the item pending forever.
-        let src = app.session.source(item)?;
+        // Source and identity come from one resolution: a second lookup could retry a proxy
+        // open the first attempt fell back from, tagging original audio with the proxy path.
+        let (src, resolved) = app.session.media.source_and_audio_path(&app.session.project, item, &*app.session.services)?;
         let dur = src.info().duration;
         let wake = ctx.map(Repaint::of);
         let scans = self.scans.clone();
@@ -208,7 +210,6 @@ impl PeakCache {
         // (the pool falls back to the original while it cannot, and retries it on later
         // passes, so "would use a proxy" is not the source the scan read). A relinked file
         // changes it even at the same duration and byte size.
-        let resolved = app.session.media.audio_source_path(&app.session.project, item, &*app.session.services);
         let identity = app
             .session
             .project
@@ -271,10 +272,12 @@ impl PeakCache {
         let provider = app.session.media.provider(project.clone(), app.session.services.clone()).freeze_proxy_selection();
         let wake = ctx.map(Repaint::of);
         let scans = self.scans.clone();
-        let frozen = provider.proxy_selection().unwrap_or_else(|| app.session.media.use_proxies());
-        let identity = nested_source_identity(&app.session.project, item, &app.session.media, &*app.session.services, frozen);
         queue.submit(key, Priority::VISIBLE, move |_| {
             let _wake = wake;
+            // the source identity is captured here, in the worker: resolving it on the paint
+            // thread would open every uncached eligible proxy before the job even starts
+            let frozen = provider.proxy_selection().unwrap_or_else(|| provider.pool.use_proxies());
+            let identity = nested_source_identity(&project, item, &provider.pool, &*provider.services, frozen);
             let Some(seq) = project.sequence(item) else { return Outcome::Failed(Some(content)) };
             let sr = seq.settings.sample_rate.max(1);
             let samples = seq.duration().to_units_floor(i64::from(sr)).max(0);

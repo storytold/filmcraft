@@ -1992,3 +1992,28 @@ fn opening_a_project_reads_only_the_files_its_proxies_need_once_each() {
     reads_landed(&mut t);
     assert_eq!((files.reads(&a), files.reads(&b)), (1, 0), "{:?}", files.read.lock().unwrap());
 }
+
+/// One resolution, one identity: while the proxy file is missing, `source_and_audio_path`
+/// reports the original as the audio source; once the proxy appears, the same call reports
+/// the proxy — never the original source paired with the proxy's path (or the reverse),
+/// which is how a resumed waveform scan could splice two sources' peaks.
+#[test]
+fn source_and_audio_path_agree_when_a_proxy_becomes_available() {
+    let root = tmp_dir("proxy-identity");
+    let a = root.join("a.mov");
+    make_movie(&a, DemoScene::Aurora, W, H, 12);
+    let (mut s, items, _) = session_with(&[&a]);
+    let proxy = root.join("proxy.mp4");
+    let mut p = (*s.project).clone();
+    if let Some(filmcraft_project::ItemKind::Media(m)) = p.item_mut(items[0]).map(|it| &mut it.kind) {
+        m.proxy = Some(MediaRef::File { path: proxy.to_string_lossy().into_owned() });
+    }
+    s.project = std::sync::Arc::new(p);
+    s.media.set_use_proxies(true);
+    let (_, path) = s.media.source_and_audio_path(&s.project, items[0], &*s.services).unwrap();
+    assert!(path.as_deref().is_some_and(|p| p.ends_with("a.mov")), "missing proxy: {path:?}");
+    make_movie(&proxy, DemoScene::Plasma, W, H, 12);
+    let (_, path) = s.media.source_and_audio_path(&s.project, items[0], &*s.services).unwrap();
+    assert!(path.as_deref().is_some_and(|p| p.ends_with("proxy.mp4")), "proxy appeared: {path:?}");
+    let _ = std::fs::remove_dir_all(&root);
+}
