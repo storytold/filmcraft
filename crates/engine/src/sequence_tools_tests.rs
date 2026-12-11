@@ -613,6 +613,124 @@ fn source_split_points_make_l_and_j_cuts() {
     assert!(s.project.item(ItemId(bars)).unwrap().split.audio_in.is_none());
 }
 
+/// An L-cut's sound runs on past its picture, and the playhead lands where the sound ends, the
+/// end of the edit.
+#[test]
+fn an_l_cut_moves_the_playhead_to_the_end_of_its_sound() {
+    let (mut s, bars) = fresh();
+    s.execute("source.open", json!({"item": bars})).unwrap();
+    let r = s.sequence_rate();
+    s.execute("project.setMarks", json!({"item": bars, "in": r.tick_of(48).0, "out": r.tick_of(95).0})).unwrap();
+    s.execute("markers.markSplitAudioOut", json!({"target": "source", "time": r.tick_of(107).0})).unwrap();
+    s.execute("playhead.set", json!({"frame": 0})).unwrap();
+    s.execute("source.overwrite", json!({})).unwrap();
+    let q = s.active_sequence().unwrap();
+    let (v, a) = (&q.video_tracks[0].items[0], &q.audio_tracks[0].items[0]);
+    assert!(a.end() > v.end(), "the sound runs past the picture");
+    assert_eq!(s.playhead(), a.end(), "the playhead lands where the sound ends");
+}
+
+/// A split Out point takes in its whole frame: a subclip's is a frame of its movie, so its split
+/// ranges are the ones its movie gives for the same points, also through a subclip of a subclip.
+#[test]
+fn a_subclip_split_points_give_the_ranges_its_movie_gives() {
+    let (mut s, media, direct, nested) = crate::media_test_util::subclip_chain(10, 90);
+    let rate = s.project.item_rate(media);
+    assert_ne!(rate, filmcraft_time::FrameRate::default(), "the movie carries a rate of its own");
+    let full = TimeRange::from_bounds(rate.tick_of(10), rate.tick_of(90));
+    let ranges = |s: &mut Session, item: ItemId| {
+        s.execute("source.open", json!({"item": item.0})).unwrap();
+        for (side, frame) in [("VideoIn", 20), ("VideoOut", 60), ("AudioIn", 14), ("AudioOut", 70)] {
+            s.execute(&format!("markers.markSplit{side}"), json!({"target": "source", "time": rate.tick_of(frame).0})).unwrap();
+        }
+        crate::sequence_tools::split_source_ranges(s, item, full).unwrap()
+    };
+    let movie = ranges(&mut s, media);
+    for item in [direct, nested] {
+        assert_eq!(ranges(&mut s, item), movie, "{item:?}");
+    }
+}
+
+/// Split points that give picture and sound one range place that range, not the one the ordinary
+/// In and Out give, and the playhead lands at its end: here both split Ins on one frame and a
+/// split Video Out on the subclip's last frame, which ends picture where sound ends.
+#[test]
+fn split_points_that_give_both_channels_one_range_place_that_range() {
+    let (mut s, _, subclip, _) = crate::media_test_util::subclip_chain(10, 90);
+    let rate = s.project.item_rate(subclip);
+    s.execute("source.open", json!({"item": subclip.0})).unwrap();
+    for (side, frame) in [("VideoIn", 20), ("AudioIn", 20), ("VideoOut", 89)] {
+        s.execute(&format!("markers.markSplit{side}"), json!({"target": "source", "time": rate.tick_of(frame).0})).unwrap();
+    }
+    s.execute("playhead.set", json!({"frame": 0})).unwrap();
+    s.execute("source.overwrite", json!({})).unwrap();
+    let q = s.active_sequence().unwrap();
+    let (v, a) = (&q.video_tracks[0].items[0], &q.audio_tracks[0].items[0]);
+    assert_eq!(v.source_in, rate.tick_of(20), "picture starts at its split In");
+    assert_eq!((a.start, a.source_in, a.duration), (v.start, v.source_in, v.duration), "sound runs with picture");
+    let (_, _, range) = s.project.resolve_media(subclip).unwrap();
+    assert_eq!(Some(v.source_in + v.duration), range.map(|r| r.end()), "picture runs through the frame of its split Out");
+    assert_eq!(s.playhead(), v.start + v.duration, "the playhead lands at the end of the edit");
+}
+
+/// A split point the Source monitor doesn't show refuses the edit, whether picture and sound take
+/// one range or two: past a subclip that restricts trims there is no frame of it to place. The
+/// same point on a subclip that doesn't restrict trims is a frame of its movie, and places.
+#[test]
+fn split_points_the_source_monitor_does_not_show_refuse_the_edit() {
+    // both split Ins past the subclip's end (one range), and the Video In alone there (two)
+    for sides in [&["VideoIn", "AudioIn"][..], &["VideoIn"]] {
+        for restrict in [true, false] {
+            let (mut s, media, _, _) = crate::media_test_util::subclip_chain(10, 90);
+            let r = s.execute("clip.makeSubclip", json!({"item": media.0, "startFrame": 10, "endFrame": 90, "restrictTrims": restrict})).unwrap();
+            let subclip = ItemId(r["item"].as_u64().unwrap());
+            let rate = s.project.item_rate(subclip);
+            let past = rate.tick_of(95);
+            let (_, movie, range) = s.project.resolve_media(subclip).unwrap();
+            assert!(range.is_some_and(|r| past >= r.end()) && past < movie.duration(), "past the subclip's end, inside its movie");
+            s.execute("source.open", json!({"item": subclip.0})).unwrap();
+            for side in sides {
+                s.execute(&format!("markers.markSplit{side}"), json!({"target": "source", "time": past.0})).unwrap();
+            }
+            s.execute("playhead.set", json!({"frame": 0})).unwrap();
+            let edit = s.execute("source.overwrite", json!({}));
+            let picture = s.active_sequence().unwrap().video_tracks.iter().flat_map(|t| &t.items).map(|v| v.source_in).next();
+            if restrict {
+                assert!(edit.is_err() && picture.is_none(), "{sides:?}: a subclip that restricts trims shows no frame past its range");
+            } else {
+                edit.unwrap();
+                assert_eq!(picture, Some(past), "{sides:?}: a subclip that doesn't restrict trims shows its movie past its range");
+            }
+        }
+    }
+}
+
+/// A split edit shorter than a sequence frame still moves the playhead to the end of what it
+/// placed, whether picture and sound take one range or two: else the next edit at the playhead
+/// would replace it.
+#[test]
+fn a_split_edit_shorter_than_a_sequence_frame_moves_the_playhead_past_it() {
+    // both split Ins on the subclip's last frame (one range), and the Audio In a frame earlier (two)
+    for audio_back in [0, 1] {
+        let (mut s, media, subclip, _) = crate::media_test_util::subclip_chain(10, 90);
+        std::sync::Arc::make_mut(&mut s.project).item_mut(media).and_then(|i| i.as_media_mut()).unwrap().interpret.frame_rate =
+            Some(filmcraft_time::FrameRate::FPS_119_88);
+        let (rate, fd) = (s.project.item_rate(subclip), s.sequence_rate().frame_duration());
+        assert_eq!(s.sequence_rate().snap_nearest(Tick(2 * rate.frame_duration().0)), Tick::ZERO, "two movie frames round to no sequence frame");
+        let (_, _, range) = s.project.resolve_media(subclip).unwrap();
+        let last = range.unwrap().end() - rate.frame_duration();
+        s.execute("source.open", json!({"item": subclip.0})).unwrap();
+        s.execute("markers.markSplitVideoIn", json!({"target": "source", "time": last.0})).unwrap();
+        s.execute("markers.markSplitAudioIn", json!({"target": "source", "time": last.0 - audio_back * rate.frame_duration().0})).unwrap();
+        s.execute("playhead.set", json!({"frame": 0})).unwrap();
+        let at = s.playhead();
+        s.execute("source.overwrite", json!({})).unwrap();
+        let end = s.active_sequence().unwrap().all_tracks().flat_map(|t| &t.items).map(|i| i.end()).max().unwrap();
+        assert!(s.playhead() > at, "audio {audio_back} frame(s) back: the playhead moves on from the edit");
+        assert!((s.playhead() - end).0.abs() * 2 <= fd.0, "audio {audio_back} frame(s) back: it lands on the frame nearest the end of the edit");
+    }
+}
+
 /// #920: Source Mark In/Out and Mark Split honour `frame` / `seconds` / `timecode`, not only `time`.
 #[test]
 fn source_mark_in_out_and_split_honour_frame_seconds_and_timecode() {

@@ -19,7 +19,6 @@ use std::sync::Arc;
 
 use filmcraft_engine::Services;
 use filmcraft_media::reader::{ByteReader, MemReader, SharedReader};
-use wasm_bindgen::JsCast;
 use wasm_bindgen_futures::JsFuture;
 
 /// Chunk size of Blob range reads.
@@ -54,7 +53,6 @@ struct Fs {
 
 thread_local! {
     static FS: RefCell<Fs> = RefCell::new(Fs::default());
-    static DOWNLOADS: RefCell<crate::download_pacing::Pacer> = RefCell::new(crate::download_pacing::Pacer::default());
 }
 
 /// Wake-up hook for arriving data.
@@ -65,10 +63,6 @@ pub fn set_on_data(f: impl Fn() + 'static) {
 /// Hook for written files (downloads).
 pub fn set_on_write(f: impl Fn(&str, &[u8]) + 'static) {
     FS.with(|fs| fs.borrow_mut().on_write = Some(Rc::new(f)));
-}
-
-fn file_name(path: &str) -> &str {
-    path.rsplit('/').next().unwrap_or(path)
 }
 
 /// Register a browser `File` (or named `Blob`) at an unused virtual path; collisions get numbered names.
@@ -265,6 +259,15 @@ pub struct BlobReader {
     size: u64,
 }
 
+/// Bytes of blob `id` held in the chunk cache now: what a deferred read can serve.
+fn cached_bytes(id: u32, size: u64) -> u64 {
+    FS.with(|fs| {
+        let fs = fs.borrow();
+        let cached: u64 = fs.chunks.iter().filter(|((i, _), _)| *i == id).map(|(_, (d, _))| d.len() as u64).sum();
+        cached.min(size)
+    })
+}
+
 impl ByteReader for BlobReader {
     fn len(&self) -> u64 {
         self.size
@@ -290,7 +293,7 @@ impl ByteReader for BlobReader {
             for c in missing.iter().copied().chain(c1 + 1..=(c1 + READ_AHEAD).min(last)) {
                 request(self.id, c);
             }
-            return Err(filmcraft_media::pending::would_block());
+            return Err(filmcraft_media::pending::would_block_with_request(cached_bytes(self.id, self.size), missing[0]));
         }
         let complete = FS.with(|fs| {
             let mut fs = fs.borrow_mut();
@@ -309,7 +312,8 @@ impl ByteReader for BlobReader {
             true
         });
         if !complete {
-            return Err(filmcraft_media::pending::would_block());
+            let missing = FS.with(|fs| (c0..=c1).find(|c| !fs.borrow().chunks.contains_key(&(self.id, *c)))).unwrap_or(c0);
+            return Err(filmcraft_media::pending::would_block_with_request(cached_bytes(self.id, self.size), missing));
         }
         // read-ahead for sequential access
         for c in c1 + 1..=(c1 + READ_AHEAD).min(last) {
@@ -444,41 +448,6 @@ impl Services for WebServices {
     fn home_dir(&self) -> Option<String> {
         Some("/files".into())
     }
-}
-
-thread_local! {
-    static DOWNLOAD_CLOCK: web_time::Instant = web_time::Instant::now();
-}
-
-/// Offer bytes as a browser download named `name`. Downloads are clicked at least
-/// [`crate::download_pacing::GAP_MS`] apart: Chrome drops a burst of them (#378).
-pub fn download(name: &str, data: &[u8]) -> Result<(), wasm_bindgen::JsValue> {
-    let doc = web_sys::window().and_then(|w| w.document()).ok_or("no document")?;
-    let blob = bytes_to_blob(data, "application/octet-stream")?;
-    let url = web_sys::Url::create_object_url_with_blob(&blob)?;
-    let a: web_sys::HtmlAnchorElement = doc.create_element("a")?.dyn_into()?;
-    a.set_href(&url);
-    a.set_download(file_name(name));
-    a.style().set_property("display", "none")?;
-    let now_ms = DOWNLOAD_CLOCK.with(|clock| clock.elapsed().as_secs_f64() * 1000.0);
-    let delay = DOWNLOADS.with(|d| d.borrow_mut().reserve(now_ms));
-    let name = name.to_owned();
-    wasm_bindgen_futures::spawn_local(async move {
-        if delay > 0.0 {
-            sleep(delay as i32).await;
-        }
-        let clicked = match doc.body() {
-            Some(body) => body.append_child(&a).map(|_| a.click()),
-            None => Err("no body".into()),
-        };
-        a.remove();
-        if let Err(e) = clicked {
-            log::warn!("download {name}: {e:?}");
-        }
-        sleep(60_000).await;
-        let _ = web_sys::Url::revoke_object_url(&url);
-    });
-    Ok(())
 }
 
 #[cfg(test)]

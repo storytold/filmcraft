@@ -12,10 +12,10 @@ pub enum Format {
     #[serde(rename = "h264", alias = "H264")]
     H264,
     /// MPEG-4 (or QuickTime, see [`Multiplexer`]), H.265 / HEVC Main (8-bit) video + AAC audio. There is no
-    /// built-in encoder: a platform hardware encoder registers one ([`register_encoder`]) and says so
-    /// with [`register_format_probe`]; [`available`] is false without it. HDR sequences export as HDR
-    /// (Main 10, PQ / HLG) only where an encoder also says so with [`register_hdr_probe`]
-    /// ([`hdr_available`]); elsewhere they are tone-mapped to SDR.
+    /// built-in encoder: a platform hardware encoder registers one ([`register_encoder`](crate::register_encoder)) and says so
+    /// with [`register_format_probe`](crate::register_format_probe); [`available`](crate::available) is false without it. HDR sequences export as HDR
+    /// (Main 10, PQ / HLG) only where an encoder also says so with [`register_hdr_probe`](crate::register_hdr_probe)
+    /// ([`hdr_available`](crate::hdr_available)); elsewhere they are tone-mapped to SDR.
     #[serde(rename = "hevc", alias = "Hevc")]
     Hevc,
     /// MPEG-4, AV1 Main (8-bit) video + AAC audio. Like H.265 it has no built-in encoder: offered
@@ -35,7 +35,7 @@ pub enum Format {
     /// QuickTime, Motion-JPEG + PCM.
     #[serde(rename = "mjpeg", alias = "Mjpeg")]
     Mjpeg,
-    /// Numbered PNG stills ([`image_sequence_path`]).
+    /// Numbered PNG stills ([`image_sequence_path`](crate::image_sequence_path)).
     #[serde(rename = "png", alias = "PngSequence")]
     PngSequence,
     /// Numbered TIFF stills.
@@ -77,7 +77,7 @@ pub enum Format {
     #[serde(rename = "mxf-op1a", alias = "MxfOp1a")]
     MxfOp1a,
     /// MXF OP-Atom (SMPTE ST 390, Avid style): the picture in one file, one mono PCM file per
-    /// audio channel ([`opatom_audio_paths`]).
+    /// audio channel ([`opatom_audio_paths`](crate::opatom_audio_paths)).
     #[serde(rename = "mxf-opatom", alias = "MxfOpAtom")]
     MxfOpAtom,
 }
@@ -184,7 +184,7 @@ impl Format {
             Format::MxfOpAtom => "MXF OP-Atom",
         }
     }
-    /// Numbered stills, one per frame ([`image_sequence_path`]).
+    /// Numbered stills, one per frame ([`image_sequence_path`](crate::image_sequence_path)).
     pub fn is_image_sequence(self) -> bool {
         matches!(
             self,
@@ -202,7 +202,7 @@ impl Format {
         matches!(self, Format::MxfOp1a | Format::MxfOpAtom)
     }
     /// Whether the crate carries an encoder for the format; the others need one registered at runtime
-    /// ([`register_format_probe`]).
+    /// ([`register_format_probe`](crate::register_format_probe)).
     pub fn has_builtin_encoder(self) -> bool {
         !matches!(self, Format::Hevc | Format::Av1)
     }
@@ -220,6 +220,9 @@ impl Format {
     }
     /// Whether the file is MPEG-4 rather than QuickTime for `mux`.
     pub fn is_mp4_with(self, mux: Multiplexer) -> bool {
+        if mux == Multiplexer::Mkv {
+            return false;
+        }
         self == Format::Av1 || (self.is_h26x() && mux == Multiplexer::Mp4)
     }
     pub const ALL: [Format; 22] = [
@@ -377,7 +380,7 @@ pub struct ExportSettings {
     /// Two-pass state (set by the exporter).
     #[serde(skip)]
     pub h264_pass: H264Pass,
-    /// Colour signalling chosen by [`export`] for the encoders (not set by callers).
+    /// Colour signalling chosen by [`export`](crate::export) for the encoders (not set by callers).
     #[serde(skip)]
     pub signal: ColorSignal,
     /// Encode into memory and hand each finished file (path, bytes) to this sink instead of
@@ -525,6 +528,25 @@ impl ExportSettings {
         Ok(())
     }
 
+    /// Matroska carries the video codecs FilmCraft writes for it, and AAC, FLAC or PCM audio. A
+    /// Matroska request on any other format is refused (not turned into another container); MP3
+    /// has no Matroska mapping here. Both are found before any file is created.
+    fn validate_multiplexer(&self) -> Result<()> {
+        if self.multiplexer != Multiplexer::Mkv {
+            return Ok(());
+        }
+        if !matches!(self.format, Format::H264 | Format::Hevc | Format::Av1 | Format::ProRes | Format::Mjpeg) {
+            return Err(ExportError::Unsupported(format!(
+                "{} cannot be written in Matroska: choose H.264, H.265, AV1, ProRes or Motion JPEG",
+                self.format.label()
+            )));
+        }
+        if self.has_audio() && !matches!(self.audio_codec(), AudioCodec::Aac | AudioCodec::Flac | AudioCodec::Pcm) {
+            return Err(ExportError::Unsupported("MP3 audio cannot be written in Matroska: choose AAC, FLAC or PCM".into()));
+        }
+        Ok(())
+    }
+
     fn validate_bitrate_mode(&self) -> Result<()> {
         if self.format == Format::Hevc && self.bitrate_mode == BitrateMode::Vbr2Pass {
             return Err(ExportError::Unsupported("H.265 export has no two-pass mode: choose CBR or VBR, 1 pass".into()));
@@ -584,6 +606,7 @@ impl ExportSettings {
             return Err(ExportError::Unsupported("output frame rate must be positive and at most 1000 fps".into()));
         }
         self.validate_audio_settings()?;
+        self.validate_multiplexer()?;
         if self.field_order != FieldOrder::Progressive && self.has_video() {
             return Err(ExportError::Unsupported(format!("{} field order: FilmCraft's encoders write progressive frames", self.field_order.label())));
         }

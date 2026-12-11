@@ -323,6 +323,131 @@ fn timeline_synchronize_by_audio_and_timecode() {
     assert_eq!(find_clip(q, items[1], true).start - find_clip(q, items[0], true).start, rate.tick_of(60));
 }
 
+/// Where the camera's recording starts in the recorder's, in samples: not on a 24 fps frame.
+const CAM_IN_REC: usize = 73_234;
+
+/// White noise from a fixed seed, `n` samples.
+fn noise(n: usize, seed: u64) -> Vec<f32> {
+    let mut x = seed;
+    (0..n)
+        .map(|_| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            ((x >> 40) as f32 / (1u64 << 24) as f32 - 0.5) * 0.6
+        })
+        .collect()
+}
+
+/// A recorder (10 s), a camera that heard the same thing from [`CAM_IN_REC`] on (5 s) and a piece
+/// of music that has nothing to do with them (5 s), as WAVs on A1, A2 and A3 of a 24 fps sequence
+/// at frames 0, 48 and 72, all selected. Returns (session, [recorder, camera, music] items).
+fn recorder_camera_and_music() -> (Session, [ItemId; 3]) {
+    recorder_camera_and_music_at([(0, 0), (1, 48), (2, 72)])
+}
+
+/// [`recorder_camera_and_music`] with each clip at its own (audio track index, frame).
+fn recorder_camera_and_music_at(at: [(usize, i64); 3]) -> (Session, [ItemId; 3]) {
+    let dir = tmp_dir("sync-reliable");
+    let rec = noise(10 * SR as usize, 7);
+    let cam = rec[CAM_IN_REC..CAM_IN_REC + 5 * SR as usize].to_vec();
+    let music = noise(5 * SR as usize, 99);
+    let mut paths = Vec::new();
+    for (name, samples) in [("rec.wav", &rec), ("cam.wav", &cam), ("music.wav", &music)] {
+        let path = dir.join(name);
+        std::fs::write(&path, filmcraft_media::wav::write_wav16(samples, 1, SR as u32)).unwrap();
+        paths.push(path);
+    }
+    let mut s = Session::default();
+    let refs: Vec<&Path> = paths.iter().map(PathBuf::as_path).collect();
+    let items = import(&mut s, &refs);
+    let mut p = (*s.project).clone();
+    let rate = FrameRate::FPS_24;
+    let seq = p.new_sequence("Sync", filmcraft_project::SequenceSettings { frame_rate: rate, ..Default::default() }, 1, 3, None);
+    for (it, (track, frame)) in items.iter().zip(at) {
+        let range = filmcraft_time::TimeRange::new(Tick::ZERO, p.item(*it).unwrap().duration());
+        let clip = p.make_track_item(*it, filmcraft_project::TrackKind::Audio, rate.tick_of(frame), range, rate).unwrap();
+        p.sequence_mut(seq).unwrap().audio_tracks[track].items.push(clip);
+    }
+    s.project = std::sync::Arc::new(p);
+    s.state.active_sequence = Some(seq);
+    let all: Vec<u64> = s.project.sequence(seq).unwrap().all_tracks().flat_map(|t| t.items.iter().map(|i| i.id.0)).collect();
+    s.execute("timeline.select", json!({"clips": all})).unwrap();
+    (s, [items[0], items[1], items[2]])
+}
+
+/// A clip whose audio match is not reliable stays where it is and is reported, instead of moving
+/// by whatever lag the correlation peaked at; `moveUnreliable` still moves it.
+#[test]
+fn synchronize_leaves_a_clip_without_a_reliable_audio_match_where_it_is() {
+    let (mut s, [rec, cam, music]) = recorder_camera_and_music();
+    let music_clip = find_clip(s.active_sequence().unwrap(), music, false).clone();
+    let r = s.execute("clip.synchronize", json!({"method": "audio", "track": "A1"})).unwrap();
+    let row = |item: ItemId| r["clips"].as_array().unwrap().iter().find(|c| c["item"] == item.0).unwrap().clone();
+    assert_eq!(row(cam)["audio"]["reliable"], true, "{r}");
+    assert_eq!(row(music)["audio"]["reliable"], false, "{r}");
+    assert_eq!(r["moved"], 1, "only the camera moves: {r}");
+    assert_eq!(r["skipped"], json!([music_clip.id.0]), "{r}");
+    let q = s.active_sequence().unwrap();
+    assert_eq!(find_clip(q, music, false), &music_clip, "the music stays where it was");
+    let (c, rc) = (find_clip(q, cam, false), find_clip(q, rec, false));
+    assert_eq!(c.start - c.source_in, rc.start + Tick::from_units(CAM_IN_REC as i64, SR), "the camera is in sync");
+    s.execute("edit.undo", json!({})).unwrap();
+    let all: Vec<u64> = s.active_sequence().unwrap().all_tracks().flat_map(|t| t.items.iter().map(|i| i.id.0)).collect();
+    s.execute("timeline.select", json!({"clips": all})).unwrap();
+    let r = s.execute("clip.synchronize", json!({"method": "audio", "track": "A1", "moveUnreliable": true})).unwrap();
+    assert!(r["moved"].as_u64() >= Some(2) && r["skipped"] == json!([]), "{r}");
+    assert_ne!(find_clip(s.active_sequence().unwrap(), music, false).start, music_clip.start, "moved when asked to");
+}
+
+/// The result says where each clip starts once synchronized: a clip whose sync point falls between
+/// frames starts on the next frame, with its source In trimmed by the rest, and the result gives
+/// that frame, not the one before it.
+#[test]
+fn synchronize_reports_where_each_clip_lands() {
+    let (mut s, [_, cam, _]) = recorder_camera_and_music();
+    let r = s.execute("clip.synchronize", json!({"method": "audio", "track": "A1"})).unwrap();
+    let rate = FrameRate::FPS_24;
+    let q = s.active_sequence().unwrap();
+    assert!(find_clip(q, cam, false).source_in > Tick::ZERO, "the sync point falls between frames");
+    for row in r["clips"].as_array().unwrap() {
+        let clip = find_clip(q, ItemId(row["item"].as_u64().unwrap()), false);
+        assert_eq!((row["start"].as_i64(), row["startFrame"].as_i64()), (Some(clip.start.0), Some(rate.frame_at(clip.start))), "{row}");
+    }
+}
+
+/// A clip left in place stays whole: when a clip that moves would land on it on the same track,
+/// Synchronize refuses, names it, and changes nothing (no edit, no undo step).
+#[test]
+fn synchronize_refuses_to_move_a_clip_onto_one_it_leaves_in_place() {
+    // the camera at frame 0 and the music right after it on A2; synced, the camera would cover it
+    let (mut s, [_, cam, music]) = recorder_camera_and_music_at([(0, 0), (1, 0), (1, 120)]);
+    let before = s.project.clone();
+    let undo = s.history.undo.len();
+    let music_before = find_clip(s.active_sequence().unwrap(), music, false).clone();
+    let r = s.execute("clip.synchronize", json!({"method": "audio", "track": "A1"}));
+    let q = s.active_sequence().unwrap();
+    let (music_clip, cam_clip) = (find_clip(q, music, false), find_clip(q, cam, false));
+    let err = match r {
+        Ok(r) => panic!(
+            "synchronized anyway, skipped {}: the music went from start frame {} ({} frames) to start frame {} ({} frames)",
+            r["skipped"],
+            FrameRate::FPS_24.frame_at(music_before.start),
+            FrameRate::FPS_24.frame_at(music_before.duration),
+            FrameRate::FPS_24.frame_at(music_clip.start),
+            FrameRate::FPS_24.frame_at(music_clip.duration)
+        ),
+        Err(e) => e.to_string(),
+    };
+    assert!(err.contains(&music_clip.name) && err.contains(&format!("clip {}", music_clip.id.0)), "names the clip left in place: {err}");
+    assert!(err.contains(&format!("clip {}", cam_clip.id.0)), "and the one that would move onto it: {err}");
+    assert!(*s.project == *before, "nothing changed");
+    assert_eq!(s.history.undo.len(), undo, "no undo step");
+    // with `moveUnreliable` nothing is left in place, so nothing is refused
+    let r = s.execute("clip.synchronize", json!({"method": "audio", "track": "A1", "moveUnreliable": true})).unwrap();
+    assert_eq!(r["skipped"], json!([]), "{r}");
+}
+
 // ------------------------------------------------------------------ editing (our own media)
 
 const W: u32 = 160;
@@ -382,6 +507,21 @@ fn multicam_from_clips_selected_in_the_timeline() {
     assert!(s.is_enabled("clip.mergeClips"));
     let r = s.execute("clip.mergeClips", json!({"method": "in"})).unwrap();
     assert!(r["item"].as_u64().is_some(), "{r}");
+}
+
+/// Merge Clips of sound alone runs at the rate its reference plays at: an Interpret Footage rate
+/// stored on sound alone, which a loaded project or an interchange import can hold, places the
+/// sync as it does on a clip with picture.
+#[test]
+fn merging_sound_alone_runs_at_the_rate_its_reference_plays_at() {
+    let mut s = Session::default();
+    let sound = |s: &mut Session| ItemId(s.execute("file.newOfflineFile", json!({"video": false, "audio": true})).unwrap()["item"].as_u64().unwrap());
+    let (reference, other) = (sound(&mut s), sound(&mut s));
+    std::sync::Arc::make_mut(&mut s.project).item_mut(reference).and_then(|i| i.as_media_mut()).unwrap().interpret.frame_rate = Some(FrameRate::FPS_25);
+    assert_ne!(s.project.item_rate(reference), FrameRate::default(), "the reference plays at a rate of its own");
+    let r = on_items(&mut s, "clip.mergeClips", &[reference, other], json!({"method": "in"})).unwrap();
+    let merged = s.project.sequence(ItemId(r["item"].as_u64().unwrap())).unwrap();
+    assert_eq!(merged.settings.frame_rate, s.project.item_rate(reference));
 }
 
 fn mc_session(audio: &str) -> (Session, Vec<ItemId>, ItemId, ItemId) {
@@ -565,6 +705,52 @@ fn live_switch_recording_from_playback_clock() {
     // stopped: a key press switches the clip at the playhead instead of cutting
     s.execute("multicam.cut", json!({"camera": 2, "frame": 10})).unwrap();
     assert_eq!(v1(&s), vec![(0, 1)]);
+}
+
+/// Playback that stops by itself holds the pass open: a camera key pressed before the stop showed
+/// cuts at the stop, in the same undo step, and any other edit ends the pass before it runs.
+#[test]
+fn a_held_pass_takes_late_keys_and_ends_before_another_edit() {
+    let (mut s, _, _, _) = mc_session("switch");
+    let undo_before = s.history.undo.len();
+    s.execute("multicam.recordStart", json!({"frame": 0})).unwrap();
+    s.execute("multicam.cut", json!({"camera": 2, "frame": 24})).unwrap();
+    let r = s.execute("multicam.recordStop", json!({"frame": 95, "hold": true})).unwrap();
+    assert_eq!(r["recording"], true, "held, not ended");
+    // the late key: the playhead has moved on, the cut lands at the stop and shows on its frame
+    s.set_playhead(Tick::ZERO);
+    s.execute("multicam.selectCamera3", json!({})).unwrap();
+    assert!(s.mcrec.held());
+    assert_eq!(v1(&s), vec![(0, 0), (24, 1), (95, 2)]);
+    assert_eq!(s.history.undo.len(), undo_before + 1, "one undo step for the pass and its late key");
+    // an undo ends the pass first, then takes all of it back
+    s.execute("edit.undo", json!({})).unwrap();
+    assert!(!s.mcrec.active(), "the undo ended the pass");
+    assert_eq!(v1(&s), vec![(0, 0)]);
+    assert_eq!(s.history.undo.len(), undo_before);
+}
+
+/// The History panel undoes and redoes through `Session::undo` / `redo`, not the command: that ends a
+/// held pass first too, so its cuts are never replayed over the state chosen there, and redo keeps
+/// the pass.
+#[test]
+fn a_direct_undo_ends_a_held_pass_and_keeps_redo() {
+    let (mut s, _, _, _) = mc_session("switch");
+    let undo_before = s.history.undo.len();
+    s.execute("multicam.recordStart", json!({"frame": 0})).unwrap();
+    s.execute("multicam.cut", json!({"camera": 2, "frame": 24})).unwrap();
+    s.execute("multicam.recordStop", json!({"frame": 95, "hold": true})).unwrap();
+    assert!(s.mcrec.held());
+    assert!(s.undo().is_some());
+    assert!(!s.mcrec.active(), "the undo ended the pass");
+    assert_eq!(v1(&s), vec![(0, 0)]);
+    assert_eq!(s.history.undo.len(), undo_before);
+    // nothing replays the pass later: another command leaves the undone state and the redo alone
+    s.execute("multicam.recordStop", json!({})).unwrap();
+    assert_eq!(v1(&s), vec![(0, 0)]);
+    assert!(s.history.can_redo(), "the pass can be redone");
+    assert!(s.redo().is_some());
+    assert!(v1(&s).contains(&(24, 1)), "the redone pass has its cut: {:?}", v1(&s));
 }
 
 #[test]
@@ -804,14 +990,18 @@ fn camera_keys_cut_and_select() {
     s.execute("multicam.selectCamera2", json!({})).unwrap();
     assert_eq!(v1(&s), [(0, 1), (30, 2)]);
     // the keys are bound by default
-    let keys: Vec<(String, String)> =
-        s.shortcuts.bindings.iter().filter(|b| b.command.starts_with("multicam.")).map(|b| (b.command.clone(), b.keys.clone())).collect();
-    assert!(keys.contains(&("multicam.selectCamera1".into(), "1".into())), "{keys:?}");
-    assert!(keys.contains(&("multicam.cutToCamera2".into(), "Ctrl+2".into())), "{keys:?}");
+    let platform = craft::keymap::Platform::current();
+    let bound = |id: &str, keys: &str| {
+        let want = craft::keymap::Trigger::parse(keys).unwrap().effective(platform).portable();
+        s.shortcuts.for_command(id).iter().any(|b| craft::keymap::Trigger::parse(&b.0).is_ok_and(|t| t.effective(platform).portable() == want))
+    };
+    assert!(bound("multicam.selectCamera1", "1"));
+    assert!(bound("multicam.cutToCamera2", "Ctrl+2"));
     // ⌃9 is Premiere's macOS key; off macOS Ctrl+9 is Toggle All Audio Targets (⌘9 there), which
     // wins, so Cut to Camera 9 has no default key on Windows, Linux and FreeBSD
-    let nine = keys.contains(&("multicam.cutToCamera9".into(), "Ctrl+9".into()));
-    assert_eq!(nine, cfg!(target_os = "macos"), "{keys:?}");
+    assert_eq!(bound("multicam.cutToCamera9", "Ctrl+9"), cfg!(target_os = "macos"));
+    assert!(bound("timeline.toggleAllAudioTargets", "Cmd+9"));
+    assert_eq!(s.shortcuts.for_command("multicam.cutToCamera9").is_empty(), !cfg!(target_os = "macos"));
 }
 
 /// Colour of camera `k` (0-based) in the many-angle tests: distinct reds and greens.

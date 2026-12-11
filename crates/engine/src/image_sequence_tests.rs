@@ -123,6 +123,62 @@ fn check_image_sequence_with_missing_frames(prefix: &str) {
 }
 
 #[test]
+fn image_sequence_import_rate_is_per_clip_and_survives_reopen() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = write_frames(dir.path(), "shot_", &[1, 2, 3], "png");
+    let mut s = demo();
+    s.execute("prefs.set", json!({"key": "media.indeterminateTimebase", "value": "25"})).unwrap();
+    let first = item_of(&s.execute("file.import", json!({"paths": [paths[0]], "imageSequence": true, "fps": 30})).unwrap());
+    let second = item_of(&s.execute("file.importImageSequence", json!({"path": paths[0], "fps": 59.94})).unwrap());
+    let third = item_of(&s.execute("file.importImageSequence", json!({"path": paths[0]})).unwrap());
+
+    let project = dir.path().join("rates.fcproj");
+    s.execute("file.saveAs", json!({"path": project})).unwrap();
+    let mut reopened = Session::default();
+    reopened.execute("file.open", json!({"path": project})).unwrap();
+    for (id, rate) in [(first, FrameRate::FPS_30), (second, FrameRate::from_f64(59.94)), (third, FrameRate::FPS_25)] {
+        let media = reopened.project.item(id).unwrap().as_media().unwrap();
+        assert_eq!(media.info.frame_rate(), rate);
+        assert_eq!(media.info.duration, rate.tick_of(3));
+        let source = reopened.media.source_for(&reopened.project, id, &*reopened.services).unwrap();
+        let image = source.video_frame(FrameRequest::full(rate.tick_of(1))).unwrap();
+        let filmcraft_frame::PixelData::Rgba8(pixels) = &image.data else { panic!("expected RGBA sequence frame") };
+        assert_eq!(pixels[0], 20);
+    }
+}
+
+/// A changed first frame of an imported sequence is read again as a frame of the sequence: the
+/// watcher reopens the item as the media pool opens it, through the sequence opener at its rate, so
+/// it stays a sequence of its length, and its source shows the new frame.
+#[test]
+fn a_sequence_whose_first_frame_changes_on_disk_is_read_again_as_a_sequence() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = write_frames(dir.path(), "shot_", &[1, 2, 3], "png");
+    let mut s = Session::default();
+    let item = item_of(&s.execute("file.import", json!({"paths": [paths[0]], "imageSequence": true, "fps": 30})).unwrap());
+    let info = |s: &Session| s.project.item(item).unwrap().as_media().unwrap().info.clone();
+    let (before, red) = (info(&s), red_at(&s, item, 0));
+    assert_eq!(before.kind, MediaKind::ImageSequence, "the premise");
+    s.execute("media.refreshChanged", json!({})).unwrap();
+    image::RgbaImage::from_pixel(32, 18, image::Rgba([200, 99, 7, 255])).save(&paths[0]).unwrap();
+    let later = std::time::SystemTime::now() + std::time::Duration::from_secs(2);
+    std::fs::File::options().write(true).open(&paths[0]).unwrap().set_modified(later).unwrap();
+    assert_eq!(s.execute("media.refreshChanged", json!({})).unwrap()["refreshed"], json!([item.0]));
+    let after = info(&s);
+    assert_eq!((after.kind, after.duration, after.frame_rate()), (before.kind, before.duration, before.frame_rate()), "a sequence of its length still");
+    assert_ne!(red_at(&s, item, 0), red, "the source reads the changed frame");
+}
+
+#[test]
+fn invalid_image_sequence_rate_fails_before_replace() {
+    let mut s = demo();
+    let before = s.project.items.len();
+    let fail = s.execute("file.import", json!({"paths": ["frame0001.png"], "imageSequence": true, "fps": 0, "replace": true}));
+    assert!(fail.unwrap_err().to_string().contains("positive frame rate"));
+    assert_eq!(s.project.items.len(), before, "invalid import cannot discard the current project");
+}
+
+#[test]
 fn import_numbered_webp_sequence_keeps_frames_and_alpha() {
     let dir = tmp_dir("webp-sequence-import");
     let mut paths = Vec::new();
@@ -244,6 +300,42 @@ fn import_cinemadng_folder_as_one_clip() {
 }
 
 #[test]
+fn cinemadng_import_rate_overrides_the_tag_and_survives_reopen() {
+    let dir = tempfile::tempdir().unwrap();
+    let first = dir.path().join("shot_0000.dng");
+    std::fs::write(&first, cinemadng_frame(0.1, 0)).unwrap();
+    std::fs::write(dir.path().join("shot_0001.dng"), cinemadng_frame(0.4, 1)).unwrap();
+
+    let mut s = demo();
+    s.execute("prefs.set", json!({"key": "media.indeterminateTimebase", "value": "25"})).unwrap();
+    let overridden = item_of(&s.execute("file.importImageSequence", json!({"path": first, "fps": 30})).unwrap());
+    let embedded = item_of(&s.execute("file.import", json!({"paths": [first], "imageSequence": true})).unwrap());
+    let check = |session: &Session, override_level| {
+        for (id, rate, level) in [(overridden, FrameRate::FPS_30, override_level), (embedded, FrameRate::FPS_23_976, 0.4)] {
+            let clip = session.project.item(id).unwrap().as_media().unwrap();
+            let source = session.media.source_for(&session.project, id, &*session.services).unwrap();
+            for info in [&clip.info, source.info()] {
+                assert_eq!(info.frame_rate(), rate);
+                assert_eq!(info.duration, rate.tick_of(2));
+                assert_eq!(info.start_timecode, Some(3600 * rate.timecode_base()));
+            }
+            let frame = source.video_frame(FrameRequest::full(rate.tick_of(1))).unwrap();
+            let filmcraft_frame::PixelData::RgbaF32(pixels) = &frame.data else { panic!("expected a linear CinemaDNG frame") };
+            assert!((pixels[(8 * 24 + 8) * 4 + 1] - level).abs() < 2e-3);
+        }
+    };
+    check(&s, 0.4);
+    s.execute("clip.sourceSettings", json!({"items": [overridden.0], "exposure": -1.0})).unwrap();
+    check(&s, 0.2);
+
+    let project = dir.path().join("timing.fcproj");
+    s.execute("file.saveAs", json!({"path": project})).unwrap();
+    let mut reopened = Session::default();
+    reopened.execute("file.open", json!({"path": project})).unwrap();
+    check(&reopened, 0.2);
+}
+
+#[test]
 fn image_sequence_survives_save_and_reopen() {
     let dir = tmp_dir("imgseq-reopen");
     let mut s = demo();
@@ -267,5 +359,63 @@ fn image_sequence_survives_save_and_reopen() {
     v.execute("file.open", json!({"path": proj.to_string_lossy()})).unwrap();
     let _ = v.media.source_for(&v.project, id, &*v.services);
     assert!(v.media.offline_status(id).is_some(), "missing first frame: offline");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// With Import as Image Sequence on, a timeline document or caption file still goes to its own
+/// reader, not the still reader; one chosen with a frame is not dropped.
+#[test]
+fn documents_import_as_themselves_when_image_sequences_are_asked_for() {
+    let dir = tmp_dir("imgseq-documents");
+    let mut docs = Vec::new();
+    let mut source = demo();
+    for format in ["edl", "xml", "fcpxml", "otio"] {
+        let path = dir.join(format!("cut.{format}")).to_string_lossy().to_string();
+        source.execute("file.exportInterchange", json!({"format": format, "path": path})).unwrap();
+        docs.push(path);
+    }
+    let premiere = dir.join("cut.prproj").to_string_lossy().to_string();
+    std::fs::write(&premiere, crate::prproj_import_tests::linked_av_project("/nowhere/example.mov")).unwrap();
+    docs.push(premiere.clone());
+    let captions = dir.join("cut1.srt").to_string_lossy().to_string();
+    std::fs::write(&captions, "1\n00:00:00,000 --> 00:00:01,000\nHello\n").unwrap();
+    docs.push(captions);
+    for path in &docs {
+        let mut s = Session::default();
+        s.execute("mediaBrowser.settings", json!({"importAsImageSequence": true})).unwrap();
+        let r = s.execute("mediaBrowser.import", json!({"paths": [path]})).unwrap_or_else(|e| panic!("{path}: {e}"));
+        assert_eq!(r["errors"], json!([]), "{path}");
+        assert!(s.project.sequences().next().is_some(), "{path}: {r}");
+    }
+    let frames = write_frames(&dir, "shot_", &[1, 2], "png");
+    let mut s = Session::default();
+    let r = s.execute("mediaBrowser.import", json!({"paths": [frames[0], premiere, frames[1]], "imageSequence": true})).unwrap();
+    assert_eq!(r["errors"], json!([]));
+    assert_eq!(r["imageSequences"].as_array().map(Vec::len), Some(1), "one sequence, from the first frame: {r}");
+    assert_eq!(r["sequences"].as_array().map(Vec::len), Some(1), "and the project: {r}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A folder imported as an image sequence gives its frames: an unnumbered image that sorts before
+/// them doesn't start the sequence, a document beside them doesn't import, and the Premiere projects
+/// left out are reported.
+#[test]
+fn a_folder_imported_as_an_image_sequence_gives_its_frames() {
+    let dir = tmp_dir("imgseq-folder");
+    let folder = dir.to_string_lossy().to_string();
+    for name in ["a.prproj", "b.PRPROJ", "a.edl", "a.mov"] {
+        std::fs::write(dir.join(name), b"x").unwrap();
+    }
+    image::RgbaImage::new(4, 4).save(dir.join("cover.png")).unwrap();
+    let mut s = Session::default();
+    let import = |s: &mut Session| s.execute("mediaBrowser.import", json!({"paths": [folder], "imageSequence": true}));
+    let e = import(&mut s).unwrap_err().to_string();
+    assert!(e.contains("2 Premiere projects") && e.contains("no numbered images"), "{e}");
+    write_frames(&dir, "shot_", &[1, 2, 3], "png");
+    let r = import(&mut s).unwrap();
+    assert_eq!(r["imageSequences"][0]["frames"], 3, "{r}");
+    assert!(r.get("sequences").is_none(), "no document imported: {r}");
+    let errors = r["errors"].as_array().unwrap();
+    assert!(errors.len() == 1 && errors[0].as_str().unwrap().contains("2 Premiere projects"), "{r}");
     let _ = std::fs::remove_dir_all(&dir);
 }

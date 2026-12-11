@@ -232,9 +232,15 @@ per-run human approval is introduced by candidate-v3; provider gaps remain block
 A Nightly build refuses to start without its private profile, and refuses the stable
 `FILMCRAFT_DATA_DIR` override, so every Linux format starts the GUI through the Launcher's literal
 protocol `--launch-profile nightly-v1 --profile-root <dir> -- <files>`. The deb/rpm wrapper, the
-AppImage's `AppRun`, the Arch handoff and the Flatpak use
+AppImage's `AppRun`, the Arch handoff, the Flatpak and the distro tarball's `filmcraft` (beside
+`filmcraft-bin`) use
 `${XDG_DATA_HOME:-$HOME/.local/share}/filmcraft-nightly/profile` (outside stable's folders and
-outside the installed copy, which the app's own fence would reject). The plain tar is the exception:
+outside the installed copy, which the app's own fence would reject). They name that data folder by
+its real path, because the fence also rejects a link in the profile path and some systems link a
+folder above the home folder (Fedora Atomic: `/home` to `var/home`). To do so they create the data
+folder if it is missing; a launch with neither `XDG_DATA_HOME` nor `HOME` set creates nothing. When
+the folder can't be created or reached, or `XDG_DATA_HOME` is relative, they pass the path as
+written. A version or help query creates nothing. The plain Nightly tar is the exception:
 its `filmcraft` is craft-common-actions' shared launcher template, rendered for this app, whose
 default root is `${XDG_DATA_HOME:-$HOME/.local/share}/ai.storyteller.filmcraft.nightly`. A
 first-argument `--version` or `-V` still answers, and a first-argument `--launch-profile` pair is
@@ -247,7 +253,7 @@ untouched, which the plain tar's narrower template does not.
 | AppImage | `AppRun` is a script (never a symlink): desktop integration plus the profile launch; `package.sh` switches its `DESK_ID` and `CHANNEL` for Nightly |
 | Arch handoff | `bin/filmcraft-nightly` launcher, GUI in `bin/.filmcraft-nightly/` |
 | Flatpak | GUI in `/app/libexec/filmcraft`, launcher in `/app/bin/filmcraft`; the Nightly bundle id is the only `FLATPAK_ID` the fence accepts |
-| plain tar | `filmcraft` launcher beside `filmcraft-bin`, and `install.sh` installs both |
+| distro tar | `filmcraft` launcher beside `filmcraft-bin`, and `install.sh` installs both |
 
 Nightly packages claim no MIME associations (desktop and metainfo), ship the channel icon, and keep
 the `filmcraft/neural-voices` feature the official package builds with.

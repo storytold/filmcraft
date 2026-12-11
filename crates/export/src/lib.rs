@@ -19,6 +19,7 @@ mod aac_out;
 mod audio_out;
 mod job;
 mod mix_store;
+mod mkv_out;
 mod mp3_out;
 mod mxf_out;
 mod pace;
@@ -31,7 +32,7 @@ pub mod still;
 pub use audio_out::LoudnessReport;
 pub use job::{Exporter, Step, stepped};
 pub use mxf_out::opatom_audio_paths;
-pub use pcm::{image_sequence_path, write_aiff, write_wav};
+pub use pcm::{PcmContainer, encode, header, image_sequence_path, write_aiff, write_wav};
 pub use pipeline::limit_rgba8;
 pub use presets::{ExportPreset, builtin_presets};
 pub use settings::*;
@@ -112,6 +113,8 @@ pub struct Progress {
     pub loudness: Mutex<Option<LoudnessReport>>,
     /// Readings of `done` over time, for [`Progress::eta`].
     pace: Mutex<pace::Pace>,
+    /// A time left that `Progress::eta` reports as is, for a stand-in job held for a capture.
+    held_eta: Mutex<Option<std::time::Duration>>,
 }
 
 impl Progress {
@@ -120,15 +123,19 @@ impl Progress {
         self.done.load(Ordering::Relaxed) as f32 / t as f32
     }
 
-    /// The estimated time left, from the job's speed over the last 15 seconds. Each call is also a
-    /// reading of that speed, so ask regularly (the UI does on every frame it draws the job).
-    /// `None` until a second of readings shows progress, and once the job is done or finished.
+    /// The estimated time left, from the job's speed over the last 15 seconds or a capture hold.
+    /// Each call without a hold is also a reading of that speed, so ask regularly (the UI does on
+    /// every frame it draws the job). Without a hold, `None` until a second of readings shows
+    /// progress or once the job is done; `None` once the job is finished.
     pub fn eta(&self) -> Option<std::time::Duration> {
         self.eta_at(web_time::Instant::now())
     }
 
     /// [`Progress::eta`] at a given time (tests, and hosts with a clock of their own).
     pub fn eta_at(&self, now: web_time::Instant) -> Option<std::time::Duration> {
+        if let Some(held) = *self.held_eta.lock().unwrap_or_else(PoisonError::into_inner) {
+            return (!self.finished.load(Ordering::Relaxed)).then_some(held);
+        }
         let (done, total) = (self.done.load(Ordering::Relaxed), self.total.load(Ordering::Relaxed));
         let mut pace = self.pace.lock().unwrap_or_else(PoisonError::into_inner);
         pace.observe(now, done);
@@ -137,6 +144,13 @@ impl Progress {
         }
         pace.eta(total - done)
     }
+
+    /// Holds the time left of a job that a capture sets (`ui.debug.job {etaSeconds}`), not for
+    /// production jobs. `None` measures again. The held value ends with the job.
+    pub fn hold_eta(&self, eta: Option<std::time::Duration>) {
+        *self.held_eta.lock().unwrap_or_else(PoisonError::into_inner) = eta;
+    }
+
     fn set_status(&self, s: impl Into<String>) {
         *self.status.lock().unwrap_or_else(PoisonError::into_inner) = s.into();
     }
@@ -179,3 +193,6 @@ mod determinism_tests;
 
 #[cfg(test)]
 mod hdr_tests;
+
+#[cfg(test)]
+mod ten_bit_tests;

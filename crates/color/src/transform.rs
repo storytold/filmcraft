@@ -5,9 +5,9 @@
 //! therefore keeps its values when it is placed in an HDR sequence, and HDR highlights are
 //! simply values above 1.0. Log media decodes to scene-linear reflectance (18 % grey = 0.18).
 //!
-//! **Input** ([`InputTransform`]): signal → per-channel decode table (curve) → HLG OOTF (BT.2100;
-//! γ = 1.2 at the 1000 cd/m² reference peak into HDR working spaces, or the SDR display's
-//! ≈ 0.846 system gamma straight to relative SDR light — the `HlgSdr` choice) → optional
+//! **Input** ([`InputTransform`]): signal → per-channel decode table (curve) → HLG OOTF (BT.2100,
+//! craft-libs' [`Ootf`]; γ = 1.2 at the 1000 cd/m² reference peak into HDR working spaces, or the
+//! SDR display's ≈ 0.846 system gamma straight to relative SDR light — the `HlgSdr` choice) → optional
 //! BT.2446-1 A (the broadcast HLG → SDR choice) → 3×3 gamut matrix into the working primaries →
 //! PQ tone mapping (when HDR enters SDR and Auto Tone Map is on) → gamut
 //! compression (only when the source gamut is wider than the working gamut).
@@ -29,24 +29,32 @@
 //! Compression (threshold 0.8, limit 1.25, power 1.2); colours inside 80 % of the gamut boundary
 //! are unchanged.
 
+use std::sync::OnceLock;
+
+use craft_color_transform::hlg::{Ootf, REFERENCE_PEAK_NITS};
+
 use crate::log::{Domain, normalized_from_signal, signal_from_normalized};
 use crate::spaces::{ColorPipeline, ColorSpace, Curve, Gamut, gamut_matrix, to_f32};
 use crate::{Range, hlg_inverse_oetf, hlg_oetf, linear_to_srgb, pq_eotf, pq_inverse_eotf, srgb_to_linear};
 
+// Part of this module's public API, so code that imports them from here keeps building; the
+// one definition is craft-libs'.
+pub use craft_color_transform::hlg::{SDR_PEAK_NITS, hlg_system_gamma};
+
 /// BT.2408 HDR reference white.
 pub const REFERENCE_WHITE_NITS: f64 = 203.0;
-/// Nominal peak of an HLG display (BT.2100 Note 5c) and the default mastering peak of PQ media
-/// without metadata.
-pub const HDR_PEAK_NITS: f64 = 1000.0;
-/// Nominal peak of the SDR display HLG media is converted for (BT.2035 reference viewing).
-pub const SDR_PEAK_NITS: f64 = 100.0;
-const HLG_GAMMA: f64 = 1.2;
+/// Nominal peak of an HLG display (BT.2100 Note 5c, the reference display of craft-libs' HLG
+/// OOTF) and the default mastering peak of PQ media without metadata.
+pub const HDR_PEAK_NITS: f64 = REFERENCE_PEAK_NITS;
 
-/// BT.2100 HLG system gamma for a display peaking at `nits` cd/m² — the extended form
-/// (`1.2 · 1.111^log2(nits/1000)`, libplacebo and libjxl implement the same): 1.2 at the
-/// 1000 cd/m² reference, ≈ 0.846 at [`SDR_PEAK_NITS`].
-pub fn hlg_system_gamma(nits: f64) -> f64 {
-    HLG_GAMMA * 1.111f64.powf((nits / HDR_PEAK_NITS).log2())
+/// BT.2100's 1000 cd/m² reference display (γ = 1.2): its OOTF, which takes HLG media into HDR
+/// working spaces, and the exponent (1 − γ)/γ that undoes it in HLG exports.
+fn reference_display() -> &'static (Ootf, f32) {
+    static REFERENCE: OnceLock<(Ootf, f32)> = OnceLock::new();
+    REFERENCE.get_or_init(|| {
+        let gamma = hlg_system_gamma(REFERENCE_PEAK_NITS);
+        (Ootf::new(REFERENCE_PEAK_NITS), ((1.0 - gamma) / gamma) as f32)
+    })
 }
 /// Source peak assumed when tone mapping log media: the curve's own peak, capped here so the
 /// BT.2390 knee starts above mid grey (≈ 45 cd/m², i.e. 0.22 in working units).
@@ -214,14 +222,16 @@ pub fn bt2446a(c: [f32; 3]) -> [f32; 3] {
 
 /// HLG display light (working units, BT.2020 primaries) re-rendered for the SDR display: the
 /// reference OOTF undone and the [`SDR_PEAK_NITS`] system gamma applied in one step,
-/// `sdr = c·k·(Y·k)^e` with `k` the working unit on the 1000 cd/m² scale, `Y` the BT.2020
-/// display luma and `e` = γ_sdr/γ_ref − 1 (`Y·k` is `Ys^γ_ref`, so the composition is exact
-/// for every colour). The inverse of [`InputTransform`]'s `HlgSdr::Ootf` path on HLG media,
-/// so monitoring an HLG sequence matches putting its media straight into an SDR sequence.
+/// `sdr = c·k·(Y·k)^e` with `k` the working unit on the 1000 cd/m² scale, `Y` the display
+/// luminance with the OOTF's BT.2020 weights and `e` = γ_sdr/γ_ref − 1 (`Y·k` is `Ys^γ_ref`, so
+/// the composition is exact for every colour). The inverse of [`InputTransform`]'s
+/// `HlgSdr::Ootf` path on HLG media, so monitoring an HLG sequence matches putting its media
+/// straight into an SDR sequence.
 #[inline]
 fn hlg_display_to_sdr(c: [f32; 3], exponent: f32) -> [f32; 3] {
     let k = (REFERENCE_WHITE_NITS / HDR_PEAK_NITS) as f32;
-    let yd = (0.2627 * c[0] + 0.6780 * c[1] + 0.0593 * c[2]).max(0.0) * k;
+    let [wr, wg, wb] = reference_display().0.weights();
+    let yd = (wr * c[0] + wg * c[1] + wb * c[2]).max(0.0) * k;
     let g = if yd > 0.0 { k * yd.powf(exponent) } else { 0.0 };
     c.map(|v| v * g)
 }
@@ -285,9 +295,8 @@ pub struct InputTransform {
     pub table: DecodeTable,
     matrix: [[f32; 3]; 3],
     identity_matrix: bool,
-    /// HLG OOTF luma weights (BT.2020), the scale into the output's units and the system
-    /// gamma exponent (γ − 1).
-    hlg: Option<([f32; 3], f32, f32)>,
+    /// The HLG OOTF and the scale from its display's peak into the output's units.
+    hlg: Option<(Ootf, f32)>,
     tone: Option<SdrToneMap>,
     compress: bool,
     /// Display-referred wide-gamut media (BT.2020 / P3 / HDR): desaturate into the working gamut
@@ -308,15 +317,8 @@ impl InputTransform {
         // 1000 cd/m² reference OOTF (γ = 1.2) and tone-maps with Method A instead.
         let sdr = src.is_hdr() && !pipe.working.is_hdr() && pipe.auto_tone_map;
         let ootf_sdr = sdr && curve == Curve::Hlg && pipe.hlg_sdr == crate::HlgSdr::Ootf;
-        let hlg = (curve == Curve::Hlg).then(|| {
-            let l = Gamut::Bt2020.luma();
-            let w = [l[0] as f32, l[1] as f32, l[2] as f32];
-            if ootf_sdr {
-                (w, 1.0, (hlg_system_gamma(SDR_PEAK_NITS) - 1.0) as f32)
-            } else {
-                (w, (HDR_PEAK_NITS / REFERENCE_WHITE_NITS) as f32, (HLG_GAMMA - 1.0) as f32)
-            }
-        });
+        let hlg =
+            (curve == Curve::Hlg).then(|| if ootf_sdr { (Ootf::sdr(), 1.0) } else { (reference_display().0, (HDR_PEAK_NITS / REFERENCE_WHITE_NITS) as f32) });
         let peak = match curve {
             Curve::Pq => src_peak_nits.unwrap_or(HDR_PEAK_NITS).clamp(REFERENCE_WHITE_NITS, 10_000.0),
             Curve::Hlg => HDR_PEAK_NITS,
@@ -342,11 +344,8 @@ impl InputTransform {
     /// The per-pixel stage (input: the table's output).
     #[inline]
     pub fn apply(&self, mut c: [f32; 3]) -> [f32; 3] {
-        if let Some((l, k, e)) = self.hlg {
-            let ys = (l[0] * c[0] + l[1] * c[1] + l[2] * c[2]).max(0.0);
-            // SDR gammas are < 1, so a non-positive luma must clamp to black, not infinity.
-            let g = if ys > 0.0 { k * ys.powf(e) } else { 0.0 };
-            c = c.map(|v| v * g);
+        if let Some((ootf, k)) = &self.hlg {
+            c = ootf.apply(c).map(|v| v * k);
         }
         // Method A's luma/chroma coefficients are BT.2020: run before the gamut matrix.
         if matches!(self.tone, Some(SdrToneMap::Bt2446A)) {
@@ -388,7 +387,7 @@ impl InputTransform {
         }
         Some(GpuInputParams {
             curve,
-            hlg: self.hlg,
+            hlg: self.hlg.map(|(ootf, k)| (ootf.weights(), k, ootf.exponent())),
             matrix: (!self.identity_matrix).then_some(self.matrix),
             tone: self.tone.as_ref().and_then(SdrToneMap::gpu_params),
             desaturate: self.desaturate,
@@ -477,7 +476,7 @@ impl OutputTransform {
         let tg = target.gamut();
         let tone = (pipe.working.is_hdr() && !target.is_hdr()).then(|| match pipe.working {
             crate::WorkingSpace::Rec2100Hlg => match pipe.hlg_sdr {
-                crate::HlgSdr::Ootf => SdrToneMap::HlgDisplay((hlg_system_gamma(SDR_PEAK_NITS) / HLG_GAMMA - 1.0) as f32),
+                crate::HlgSdr::Ootf => SdrToneMap::HlgDisplay((hlg_system_gamma(SDR_PEAK_NITS) / hlg_system_gamma(REFERENCE_PEAK_NITS) - 1.0) as f32),
                 crate::HlgSdr::Bt2446 => SdrToneMap::Bt2446A,
             },
             _ => SdrToneMap::Bt2390(ToneMap::new(HDR_PEAK_NITS, REFERENCE_WHITE_NITS)),
@@ -511,9 +510,10 @@ impl OutputTransform {
                 // inverse OOTF (BT.2100): display light (normalised to the 1000 cd/m² peak) → scene
                 let k = (REFERENCE_WHITE_NITS / HDR_PEAK_NITS) as f32;
                 let fd = l.map(|v| (v * k).clamp(0.0, 1.0));
-                let lm = Gamut::Bt2020.luma();
-                let yd = (lm[0] as f32 * fd[0] + lm[1] as f32 * fd[1] + lm[2] as f32 * fd[2]).max(1e-9);
-                let g = yd.powf(((1.0 - HLG_GAMMA) / HLG_GAMMA) as f32);
+                let (ootf, inverse_exponent) = reference_display();
+                let [wr, wg, wb] = ootf.weights();
+                let yd = (wr * fd[0] + wg * fd[1] + wb * fd[2]).max(1e-9);
+                let g = yd.powf(*inverse_exponent);
                 fd.map(|v| hlg_oetf((v * g).clamp(0.0, 1.0)))
             }
             curve => l.map(|v| encode_channel(v as f64, curve, Range::Full).clamp(0.0, 1.0) as f32),
