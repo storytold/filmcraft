@@ -15,15 +15,15 @@ const VERSION: &str =
     r##"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><hv:version xmlns:hv="http://www.hancom.co.kr/hwpml/2011/version" appVersion="12.0.0.0"/>"##;
 
 fn paragraph(text: &str, id: usize, char_pr_id: usize) -> String {
-    let mut content = String::new();
+    // a line break goes inside the text element
+    let mut content = String::from("<hp:t>");
     for (index, line) in text.split('\n').enumerate() {
         if index > 0 {
             content.push_str("<hp:lineBreak/>");
         }
-        content.push_str("<hp:t>");
         craft_xml::push_esc(&mut content, line);
-        content.push_str("</hp:t>");
     }
+    content.push_str("</hp:t>");
     format!(
         "<hp:p id=\"{id}\" paraPrIDRef=\"0\" styleIDRef=\"0\" pageBreak=\"0\" columnBreak=\"0\" merged=\"0\"><hp:run charPrIDRef=\"{char_pr_id}\">{content}</hp:run></hp:p>"
     )
@@ -100,7 +100,7 @@ mod tests {
     fn text_is_escaped_and_keeps_its_line_breaks_in_one_paragraph() {
         let s = section(&write(&script("", "<\u{B300}\u{C0AC} & 1>\nTwo")).unwrap());
         assert_eq!(s.matches("<hp:p ").count(), 1, "{s}");
-        assert!(s.contains("&lt;\u{B300}\u{C0AC} &amp; 1&gt;</hp:t><hp:lineBreak/><hp:t>Two</hp:t>"), "{s}");
+        assert!(s.contains("&lt;\u{B300}\u{C0AC} &amp; 1&gt;<hp:lineBreak/>Two</hp:t>"), "{s}");
     }
 
     /// The character style of every run the section holds, resolved in the header.

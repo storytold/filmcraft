@@ -129,3 +129,15 @@ fn line_breaks_and_control_characters_reach_no_format() {
     let paragraphs: Vec<&str> = docx.body.iter().filter_map(|b| b.as_para()).map(|p| p.text.as_str()).collect();
     assert_eq!(paragraphs[..2], ["First Scene", "Ann Lee: One\nTwo\nThree & <world>."]);
 }
+
+#[test]
+fn replace_false_leaves_a_file_already_there_alone() {
+    let mut s = session();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("a.txt");
+    let params = json!({"path": path.to_string_lossy(), "replace": false});
+    s.execute("transcript.export", params.clone()).unwrap();
+    std::fs::write(&path, "mine").unwrap();
+    assert!(s.execute("transcript.export", params).is_err());
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "mine");
+}

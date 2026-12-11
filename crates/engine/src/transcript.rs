@@ -1442,7 +1442,7 @@ pub fn commands() -> Vec<CommandSpec> {
             "transcript.export",
             "Export Transcript…",
             &["File", "Export"],
-            r#"{"path":str,"format":"txt|docx|hwpx"? (default: from the extension, else txt),"timecodes":bool=false,"speakers":bool=true,"paragraphGapSeconds":f=1.5}"#,
+            r#"{"path":str,"format":"txt|docx|hwpx"? (default: from the extension, else txt),"timecodes":bool=false,"speakers":bool=true,"paragraphGapSeconds":f=1.5,"replace":bool=true (false: an existing file is an error)}"#,
             has_transcript,
             crate::transcript_export::export,
             true,

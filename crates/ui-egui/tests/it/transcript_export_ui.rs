@@ -27,6 +27,14 @@ impl Driver {
         start(Driver { harness, tx, files, directory })
     }
 
+    /// Opens the settings and accepts them, so that the save panel is up.
+    fn ask_where(&mut self) {
+        self.ok("ui.menu.invoke", json!({"id":"transcript.export","params":{}}));
+        self.frames(4);
+        self.ok("ui.dialog.confirm", json!({"dialog":"top"}));
+        self.frames(4);
+    }
+
     fn answer_save(&mut self, name: &str) {
         let request = self.files.requests().last().cloned().expect("the form requested a save");
         assert!(self.files.answer(Picked::Saved { path: self.directory.join(name), file_type: None }).is_some());
@@ -111,4 +119,65 @@ fn the_toolbar_button_offers_the_last_choices_and_an_added_extension_replaces_no
     d.frames(4);
     d.answer_save("second");
     assert!(directory.path().join("second.hwpx").exists(), "the format chosen last is offered again: {}", d.app().ui.status);
+}
+
+/// The save panel suggests the name of the sequence it was opened for. An agent can open another meanwhile.
+#[test]
+fn a_sequence_opened_while_the_save_panel_is_up_is_not_exported_under_the_other_ones_name() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut session = session();
+    let first = session.state.active_sequence.unwrap();
+    session.execute("project.select", json!({"items": [first.0]})).unwrap();
+    let second = session.execute("edit.duplicate", json!({})).unwrap()["items"][0].clone();
+    session.execute("sequence.open", json!({"item": first.0})).unwrap();
+    let mut d = Driver::new(session, directory.path().to_path_buf());
+    for (open, exported) in [(second, false), (json!(first.0), true)] {
+        d.exec("sequence.open", json!({"item": first.0}));
+        d.ask_where();
+        d.exec("sequence.open", json!({"item": open}));
+        assert!(d.app().session.execute("transcript.inspect", json!({})).unwrap()["words"].as_array().is_some_and(|w| !w.is_empty()), "both can be exported");
+        d.answer_save("a.docx");
+        assert_eq!(directory.path().join("a.docx").exists(), exported, "{}", d.app().ui.status);
+    }
+}
+
+/// A folder in which another program takes the name just after the app looked.
+struct NameTakenMeanwhile;
+impl filmcraft_engine::Services for NameTakenMeanwhile {
+    fn read_file(&self, path: &str) -> std::io::Result<Vec<u8>> {
+        filmcraft_engine::FsServices.read_file(path)
+    }
+    fn write_file(&self, path: &str, data: &[u8]) -> std::io::Result<()> {
+        filmcraft_engine::FsServices.write_file(path, data)
+    }
+    fn write_file_new(&self, path: &str, data: &[u8]) -> std::io::Result<()> {
+        filmcraft_engine::FsServices.write_file_new(path, data)
+    }
+    fn file_size(&self, path: &str) -> std::io::Result<u64> {
+        let size = filmcraft_engine::FsServices.file_size(path);
+        if path.ends_with("taken.docx") {
+            std::fs::write(path, "mine").unwrap();
+        }
+        size
+    }
+}
+
+#[test]
+fn an_added_extension_replaces_no_file_that_appears_before_the_write() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut d = Driver::new(session(), directory.path().to_path_buf());
+    d.ask_where();
+    d.harness.state_mut().session.services = Arc::new(NameTakenMeanwhile);
+    d.answer_save("taken");
+    assert_eq!(std::fs::read_to_string(directory.path().join("taken.docx")).unwrap(), "mine", "{}", d.app().ui.status);
+}
+
+#[test]
+fn ui_set_changes_the_choices_the_form_offers_and_keeps_the_others() {
+    let mut d = Driver::new(session(), std::path::PathBuf::new());
+    d.ok("ui.set", json!({"transcriptExport": {"format": "hwpx", "timecodes": true}}));
+    d.ok("ui.set", json!({"transcriptExport": {"speakers": false}}));
+    let refused = d.call("ui.set", json!({"transcriptExport": {"format": "pages"}}));
+    assert_eq!(refused["ok"], false, "{refused}");
+    assert_eq!(d.ok("ui.inspect", json!({}))["ui"]["transcript_export"], json!({"format": "hwpx", "timecodes": true, "speakers": false}));
 }

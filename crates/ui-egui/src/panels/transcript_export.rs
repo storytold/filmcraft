@@ -50,6 +50,18 @@ pub fn open(app: &mut FilmcraftApp, ctx: &egui::Context, params: &Value) -> Resu
     command_forms::open(app, ctx, form, Box::new(Owner { params, available }))
 }
 
+/// `ui.set {"transcriptExport": {"format"?, "timecodes"?, "speakers"?}}`: the choices the form offers next.
+pub(crate) fn set_from_control(app: &mut FilmcraftApp, patch: &Value) -> Result<(), String> {
+    let mut choices = serde_json::to_value(&app.ui.transcript_export).unwrap_or_default();
+    crate::control::merge(&mut choices, patch);
+    let choices: crate::state::TranscriptExportChoice = serde_json::from_value(choices).map_err(|e| format!("bad `transcriptExport`: {e}"))?;
+    if let Some(format) = choices.format.as_deref().filter(|f| Format::from_name(f).is_none()) {
+        return Err(format!("bad `transcriptExport`: unknown format `{format}` (txt, docx or hwpx)"));
+    }
+    app.ui.transcript_export = choices;
+    Ok(())
+}
+
 struct Owner {
     params: Map<String, Value>,
     available: bool,
@@ -68,15 +80,11 @@ impl FormOwner for Owner {
         }
         let name = app.session.state.active_sequence.and_then(|s| app.session.project.item(s)).map(|i| i.name.clone()).unwrap_or_default();
         let stem = if name.trim().is_empty() { "Transcript".to_string() } else { name.replace(['/', '\\', ':', '*', '?', '"', '<', '>', '|'], "_") };
-        let mut request = PickRequest::save("transcriptExport")
+        // Only the chosen format: on Linux the panel can't say which file type was picked in it.
+        let request = PickRequest::save("transcriptExport")
             .file_name(format!("{stem}.{}", chosen.extension()))
             .suggested_extension(chosen.extension())
             .filter(format_label(chosen), &[chosen.extension()]);
-        for format in Format::ALL {
-            if format != chosen {
-                request = request.filter(format_label(format), &[format.extension()]);
-            }
-        }
         let mut params = self.params.clone();
         params.insert("timecodes".into(), json!(timecodes));
         params.insert("speakers".into(), json!(speakers));
@@ -84,9 +92,15 @@ impl FormOwner for Owner {
             export(app, &path, chosen, params);
             return Accepted::Close;
         }
+        // an agent can open another project or sequence while the panel is up
+        let opened = |app: &FilmcraftApp| (app.session.document_epoch, app.session.state.active_sequence);
+        let asked = opened(app);
         app.pick_ui(request, move |app, picked| {
-            if let Some(path) = picked.first_path().map(|p| p.to_string_lossy().into_owned()) {
+            let Some(path) = picked.first_path().map(|p| p.to_string_lossy().into_owned()) else { return };
+            if opened(app) == asked {
                 export(app, &path, chosen, params);
+            } else {
+                app.ui.status = tl!("Nothing exported: another project or sequence opened meanwhile").into();
             }
         });
         Accepted::Close
@@ -108,6 +122,8 @@ fn export(app: &mut FilmcraftApp, answered: &str, chosen: Format, mut params: Ma
                 return;
             }
         }
+        // nor may a file that appears there before the export is written
+        params.insert("replace".into(), json!(false));
     }
     app.ui.transcript_export.format = Some(format.extension().to_string());
     params.insert("format".into(), json!(format.extension()));
