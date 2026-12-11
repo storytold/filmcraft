@@ -33,6 +33,9 @@ pub(crate) struct Runtime {
     /// check result dialog shows it until it is closed or cleared.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) status_override: Option<Status>,
+    /// The interface-language generation the check dialog's words were resolved for.
+    #[cfg(not(target_arch = "wasm32"))]
+    words_generation: u64,
 }
 
 /// `ui.set {updater}`: puts the updater in a status without the network, or `null` to clear it.
@@ -102,6 +105,8 @@ impl Default for Runtime {
             manual_window_open: false,
             #[cfg(not(target_arch = "wasm32"))]
             status_override: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            words_generation: 0,
         }
     }
 }
@@ -138,7 +143,15 @@ fn update_words() -> UpdateWords {
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn update_texts() -> Vec<&'static str> {
     use craft::i18n::WordSet;
-    let mut out: Vec<&'static str> = UpdateWords::WORDS.iter().map(|word| word.english).collect();
+    // The two bridged words are looked up under FilmCraft's own catalog keys (`update_words`).
+    let mut out: Vec<&'static str> = UpdateWords::WORDS
+        .iter()
+        .map(|word| match word.english {
+            "Check for Updates" => "Check for Updates…",
+            "{app} {running} is the newest version." => "FilmCraft {version} is currently the newest version available.",
+            english => english,
+        })
+        .collect();
     out.extend(["Couldn't start the update ({error})", "Save or close your open work first; the update restarts the app."]);
     out
 }
@@ -286,12 +299,21 @@ fn sync_check_dialog(rt: &mut Runtime) {
         return;
     }
     let status = rt.status_override.clone().unwrap_or_else(|| rt.updater.status().clone());
+    let generation = crate::i18n::generation();
     if let Some(dialog) = rt.dialogs.get_mut::<UpdateCheckDialog>() {
+        // The dialog keeps its words as resolved text: after a language change, give the same dialog (status,
+        // focus and all) new words.
+        if rt.words_generation != generation {
+            let old = std::mem::replace(dialog, UpdateCheckDialog::new(env!("CARGO_PKG_VERSION")));
+            *dialog = old.words(update_words());
+            rt.words_generation = generation;
+        }
         dialog.set_status(status);
     } else {
         let mut dialog = UpdateCheckDialog::new(env!("CARGO_PKG_VERSION")).words(update_words());
         dialog.set_status(status);
         rt.dialogs.open(dialog);
+        rt.words_generation = generation;
     }
 }
 
@@ -337,7 +359,7 @@ mod tests {
         assert_eq!(translate("{panel} — coming in a later milestone", &[("panel", "Titel")]), "Titel – kommt in einem späteren Meilenstein");
         let missing = "The update could not be installed: {reason}";
         assert_eq!(translate(missing, &[("reason", "disk full")]), "The update could not be installed: disk full");
-        assert!(update_texts().contains(&"Check for Updates"));
+        assert!(update_texts().contains(&"Check for Updates…"));
         crate::i18n::set_lang(&egui::Context::default(), craft::i18n::Lang::EN);
     }
 
@@ -376,6 +398,22 @@ mod tests {
             "message in French: {shown:?}"
         );
         assert!(!shown.iter().any(|text| text.contains("is the newest version")), "no English left: {shown:?}");
+    }
+
+    /// A language change while the check dialog is open gives it the new language's words and keeps its status.
+    #[test]
+    #[cfg(not(target_arch = "wasm32"))]
+    fn open_check_dialog_follows_a_language_change() {
+        let ctx = egui::Context::default();
+        let mut rt = Runtime { manual_window_open: true, status_override: Some(Status::UpToDate), ..Runtime::default() };
+        crate::i18n::set_lang(&ctx, crate::i18n::code_lang("fr").unwrap());
+        sync_check_dialog(&mut rt);
+        let french = rt.words_generation;
+        crate::i18n::set_lang(&ctx, crate::i18n::code_lang("de").unwrap());
+        sync_check_dialog(&mut rt);
+        crate::i18n::set_lang(&ctx, craft::i18n::Lang::EN);
+        assert_ne!(rt.words_generation, french, "the words were resolved again");
+        assert!(rt.dialogs.get::<UpdateCheckDialog>().is_some(), "same dialog stays open");
     }
 
     #[test]
