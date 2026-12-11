@@ -4645,14 +4645,20 @@ fn store_cut(s: &mut Session, cut: Option<Clipboard>) -> usize {
     copied
 }
 
-/// Add Edit at `t`, a time on a frame, on the clips `wanted` accepts. A clip whose own edge is
-/// between frames stays whole when the cut would leave less than a frame of it on either side.
+/// Add Edit at `t`, a time on a frame, on the clips `wanted` accepts. A video clip whose own edge
+/// is between frames stays whole when the cut would leave less than a frame of it on either side.
+/// Audio is cut anyway: its pieces may be shorter than a frame.
 fn add_edit(q: &mut filmcraft_project::Sequence, t: Tick, ctx: &mut edit::EditCtx, wanted: impl Fn(TrackId, ClipId) -> bool) -> Vec<ClipId> {
     let rate = q.settings.frame_rate;
     let frame = rate.frame_at(t);
     let (before, after) = (rate.tick_of(frame.saturating_sub(1)), rate.tick_of(frame.saturating_add(1)));
-    let clips: Vec<ClipId> =
-        q.all_tracks().filter_map(|tr| tr.item_at(t).filter(|i| wanted(tr.id, i.id) && i.start <= before && after <= i.end())).map(|i| i.id).collect();
+    let clips: Vec<ClipId> = q
+        .all_tracks()
+        .filter_map(|tr| {
+            let i = tr.item_at(t).filter(|i| wanted(tr.id, i.id))?;
+            (tr.kind == TrackKind::Audio || (i.start <= before && after <= i.end())).then_some(i.id)
+        })
+        .collect();
     edit::razor_items(q, &clips, t, ctx)
 }
 

@@ -238,9 +238,9 @@ Notes:
 - Time is in ticks (254 016 000 000 per second). Commands also accept `seconds`, `frame` or
   `timecode`.
 - `sequence.addEdit` and `sequence.addEditAllTracks` cut on the nearest frame, as they do at the
-  playhead: `seconds=3.5` in a 23.976 fps sequence cuts at frame 84. A clip whose own edge is
+  playhead: `seconds=3.5` in a 23.976 fps sequence cuts at frame 84. A video clip whose own edge is
   between frames is left whole, and not counted in `cuts`, when the cut would leave a piece of it
-  shorter than a frame.
+  shorter than a frame. Audio is still cut there.
 - A track parameter (`track`, `audioTrack`) is a track id or a name such as `"V1"` / `"A2"`.
   Leaving it out picks the command's default track; naming a track the sequence does not have is
   an "invalid parameters" error, never a different track.
