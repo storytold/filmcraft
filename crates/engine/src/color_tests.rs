@@ -238,7 +238,9 @@ fn export_mxf(path: &std::path::Path, pipeline: filmcraft_color::ColorPipeline) 
         markers: vec![],
         offline: false,
         proxy: None,
+        proxy_made_from: None,
         identity: None,
+        last_read: None,
     };
     let mut p = Project::new("fixture");
     let item = p.add_item("matte", Label::Iris, ItemKind::Media(Box::new(clip)), None);
@@ -274,6 +276,8 @@ fn mxf_colour_labels_are_read() {
             let path = dir.join("ffmpeg-hlg.mxf");
             let out = std::process::Command::new(&ff)
                 .args(["-y", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc2=size=1920x1080:rate=25:duration=0.2"])
+                // newer ffmpeg labels the file with its frames' colour, not the options below
+                .args(["-vf", "setparams=color_primaries=bt2020:color_trc=arib-std-b67:colorspace=bt2020nc"])
                 .args(["-c:v", "dnxhd", "-profile:v", "dnxhr_hqx", "-pix_fmt", "yuv422p10le"])
                 .args(["-color_primaries", "bt2020", "-color_trc", "arib-std-b67", "-colorspace", "bt2020nc"])
                 .arg(&path)
