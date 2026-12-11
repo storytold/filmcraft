@@ -11,12 +11,13 @@ use crate::Session;
 
 #[test]
 fn project_names_become_one_export_filename_component() {
-    for name in ["../../outside", "/absolute/path", r"C:\\outside", ".."] {
+    for name in ["../../outside", "/absolute/path", r"C:\\outside", "..", "."] {
         let safe = crate::export_tools::file_safe(name);
         assert!(!safe.contains(['/', '\\']), "{name:?} became {safe:?}");
         assert_ne!(safe, ".");
         assert_ne!(safe, "..");
     }
+    assert_eq!(crate::export_tools::file_safe("Tom & Jerry, v2 [final]"), "Tom & Jerry, v2 [final]");
 }
 
 #[test]
