@@ -164,6 +164,16 @@ fn a_refused_press_leaves_no_flag_and_no_undo_entry() {
 }
 
 #[test]
+fn cancelling_a_job_refuses_a_fractional_id() {
+    let mut s = Session::default();
+    let e = s.execute("jobs.cancel", json!({ "job": 1.5 })).unwrap_err().to_string();
+    assert!(e.contains("need `job`"), "{e}");
+    // An integer-valued float is still an ID, so it reaches the lookup instead of being refused.
+    let e = s.execute("jobs.cancel", json!({ "job": 1.0 })).unwrap_err().to_string();
+    assert!(e.contains("no such job"), "{e}");
+}
+
+#[test]
 fn a_failed_stopped_or_dead_analysis_clears_the_flag_it_set_in_the_press_undo_step() {
     // failed: the press and the failure are one undo step
     let (mut s, clip, idx) = with_stabilizer();

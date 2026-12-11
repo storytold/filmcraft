@@ -989,7 +989,7 @@ impl Session {
         if self.exec_depth == 0 && !self.stabilizer_jobs.is_empty() {
             // A cancel must reach its analysis before polling settles and applies that result.
             if id == "jobs.cancel"
-                && let Some(job) = commands::u64_p(&params, "job")
+                && let Some(job) = commands::checked_u64_p(&params, "job")
             {
                 stabilizer::cancel_job(self, job);
             }
