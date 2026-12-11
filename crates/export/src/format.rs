@@ -231,6 +231,9 @@ impl Format {
     }
     /// Whether the file is MPEG-4 rather than QuickTime for `mux`.
     pub fn is_mp4_with(self, mux: Multiplexer) -> bool {
+        if mux == Multiplexer::Mkv {
+            return false;
+        }
         self == Format::Av1 || (self.is_h26x() && mux == Multiplexer::Mp4)
     }
     pub const ALL: [Format; 23] = [
@@ -540,6 +543,25 @@ impl ExportSettings {
         Ok(())
     }
 
+    /// Matroska carries the video codecs FilmCraft writes for it, and AAC, FLAC or PCM audio. A
+    /// Matroska request on any other format is refused (not turned into another container); MP3
+    /// has no Matroska mapping here. Both are found before any file is created.
+    fn validate_multiplexer(&self) -> Result<()> {
+        if self.multiplexer != Multiplexer::Mkv {
+            return Ok(());
+        }
+        if !matches!(self.format, Format::H264 | Format::Hevc | Format::Av1 | Format::ProRes | Format::Mjpeg) {
+            return Err(ExportError::Unsupported(format!(
+                "{} cannot be written in Matroska: choose H.264, H.265, AV1, ProRes or Motion JPEG",
+                self.format.label()
+            )));
+        }
+        if self.has_audio() && !matches!(self.audio_codec(), AudioCodec::Aac | AudioCodec::Flac | AudioCodec::Pcm) {
+            return Err(ExportError::Unsupported("MP3 audio cannot be written in Matroska: choose AAC, FLAC or PCM".into()));
+        }
+        Ok(())
+    }
+
     fn validate_bitrate_mode(&self) -> Result<()> {
         if self.format == Format::Hevc && self.bitrate_mode == BitrateMode::Vbr2Pass {
             return Err(ExportError::Unsupported("H.265 export has no two-pass mode: choose CBR or VBR, 1 pass".into()));
@@ -602,6 +624,7 @@ impl ExportSettings {
         if self.has_video() && self.format == Format::Vp8 && self.pixel_aspect.is_some_and(|(n, d)| n.max(1) != d.max(1)) {
             return Err(ExportError::Unsupported("WebM VP8 export cannot carry a non-square pixel aspect: set the pixel aspect to 1:1".into()));
         }
+        self.validate_multiplexer()?;
         if self.field_order != FieldOrder::Progressive && self.has_video() {
             return Err(ExportError::Unsupported(format!("{} field order: FilmCraft's encoders write progressive frames", self.field_order.label())));
         }
