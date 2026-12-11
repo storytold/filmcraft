@@ -154,6 +154,7 @@ pub const UI_COMMANDS: &[UiCommand] = &[
     uic!("window.workspace.effects", "Effects", ["Window", "Workspaces"], Some("Alt+Shift+4")),
     uic!("window.workspace.audio", "Audio", ["Window", "Workspaces"], Some("Alt+Shift+5")),
     uic!("window.workspace.captionsandgraphics", "Captions and Graphics", ["Window", "Workspaces"], Some("Alt+Shift+6")),
+    uic!("window.workspace.linedscript", "Lined Script", ["Window", "Workspaces"], None),
     uic!("script.openPanel", "Open in Lined Script", [], None),
     uic!("script.findInScript", "Find in Lined Script", [], None),
     uic!("script.playTake", "Play Lined Script Take", [], None),
@@ -827,16 +828,17 @@ fn route_command(
         return Ok(json!({"dialog": "clipMismatch"}));
     }
     // From a menu, a shortcut or `ui.menu.invoke`, a command without parameters opens the dialog
-    // that asks for them. An agent using `engine.execute` cannot see or close a dialog, so it runs
-    // the command with the given parameters. Sequence Settings answers with the settings instead.
-    if app.engine_call && id == "sequence.settings" && (params.is_null() || params.as_object().is_some_and(|m| m.is_empty())) {
+    // that asks for them. From the control channel's `engine.execute` it does not (#1540): an agent
+    // can neither see nor close a dialog, so the engine command runs with what was given, and
+    // Sequence Settings… answers the settings it would have shown.
+    let menu = !app.engine_call;
+    if !menu && id == "sequence.settings" && (params.is_null() || params.as_object().is_some_and(|m| m.is_empty())) {
         filmcraft_engine::find_command(id).map_or(Ok(()), |c| (c.enabled)(&app.session))?;
         let seq = app.session.execute("sequence.inspect", json!({})).map_err(|e| e.to_string())?;
         return Ok(json!({"settings": seq["settings"]}));
     }
-    // New Item and File ▸ New make their item in the bin the Project panel shows (the dialogs of
-    // Sequence and Color Matte take it when they open); a `bin` of the caller wins, null included
-    // (the engine's root)
+    // Create items and import from the Media Browser into the shown Project bin. An explicit
+    // `bin`, including null for the project root, takes precedence.
     if matches!(
         id,
         "file.newAdjustmentLayer"
@@ -1489,7 +1491,13 @@ fn paste_clipboard_media(
         },
     };
     let params = json!({"paths": paths, "insert": insert, "place": app.ui.focused == PanelKind::Timeline, "bin": app.import_bin().0});
-    Some(app.session.execute("edit.pasteMedia", params).map_err(|e| e.to_string()))
+    let result = app.session.execute("edit.pasteMedia", params).map_err(|e| e.to_string());
+    if let Ok(value) = &result
+        && let Some(errors) = value.get("errors").and_then(Value::as_array)
+    {
+        app.status(errors.iter().filter_map(Value::as_str).collect::<Vec<_>>().join("; "));
+    }
+    Some(result)
 }
 
 /// Whether the command `id` pastes files or an image from the system clipboard in the focused panel, so its key runs
@@ -1669,7 +1677,7 @@ mod tests {
         app.session.state.timeline_views.insert(active, shown);
         app.session.saved_view_epoch = app.session.view_epoch;
         let ctx = egui::Context::default();
-        ctx.data_mut(|data| data.insert_temp(egui::Id::unique("tl-zoombar-view-pending"), app.session.document_epoch));
+        ctx.data_mut(|data| data.insert_temp(egui::Id::unique("tl-zoombar-view-pending"), true));
 
         let result = invoke_command(&mut app, &ctx, "file.closeProject", json!({}));
 

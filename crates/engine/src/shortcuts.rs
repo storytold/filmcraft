@@ -1490,17 +1490,7 @@ pub fn commands() -> Vec<CommandSpec> {
             let conflicts = s.shortcuts.conflicts_json(Platform::current());
             Ok(json!({"keys": normal(keys), "reassigned": reassigned, "conflicts": conflicts}))
         }),
-        sc!("shortcuts.setGesture", "Assign Pointer Gesture", r#"{"command":id,"gesture":str}"#, true, |s, p| {
-            let id = str_p(p, "command").ok_or_else(|| bad("shortcuts.setGesture", "need `command`"))?;
-            let gesture = str_p(p, "gesture").ok_or_else(|| bad("shortcuts.setGesture", "need `gesture`"))?;
-            s.shortcuts.set_gesture(id, gesture).map_err(err("shortcuts.setGesture"))?;
-            Ok(json!({"command": id, "gesture": gesture}))
-        }),
-        sc!("shortcuts.resetCommandToDefault", "Reset Shortcut to Default", r#"{"command":id}"#, true, |s, p| {
-            let id = str_p(p, "command").ok_or_else(|| bad("shortcuts.resetCommandToDefault", "need `command`"))?;
-            s.shortcuts.reset_command_to_default(id).map_err(err("shortcuts.resetCommandToDefault"))?;
-            Ok(json!({"command": id, "shortcuts": s.shortcuts.for_command(id).iter().map(|binding| binding.keys.clone()).collect::<Vec<_>>()}))
-        }),        sc!("shortcuts.clear", "Clear Shortcut", r#"{"command":id,"keys":str?,"panel":str?}"#, true, |s, p| {
+        sc!("shortcuts.clear", "Clear Shortcut", r#"{"command":id,"keys":str?,"panel":str?}"#, true, |s, p| {
             let id = str_p(p, "command").ok_or_else(|| bad("shortcuts.clear", "need `command`"))?;
             let n = s.shortcuts.clear(id, str_p(p, "keys"), str_p(p, "panel")).map_err(err("shortcuts.clear"))?;
             Ok(json!({"removed": n}))

@@ -37,7 +37,7 @@ launch() { printf '<%s>\n' --launch-profile nightly-v1 --profile-root "$profile"
 case "$profile" in /*) ;; *) echo "FAIL: the profile is not absolute: $profile" >&2; exit 1 ;; esac
 case "$profile/" in "$work/tree/"*) echo "FAIL: the profile is inside the unpacked copy" >&2; exit 1 ;; esac
 
-expect "$(launch)"
+expect "$(launch)" 
 expect "$(launch 'project with spaces.fcproj' '--other-name.fcproj')" 'project with spaces.fcproj' '--other-name.fcproj'
 # A file spelled like a flag is a file once the caller writes the delimiter, and only the first
 # argument can be a version query: the template keeps the caller's own `--`, so it arrives once more.

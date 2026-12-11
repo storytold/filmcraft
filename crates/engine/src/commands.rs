@@ -865,6 +865,14 @@ pub fn linked_roll_pairs(seq: &filmcraft_project::Sequence, left: ClipId, right:
     pairs
 }
 
+/// Whether `clip.link` on `clips` unlinks: any of them is linked (#1103), so a title or a music
+/// clip among the selection does not turn Unlink into a re-link. Shared with the menus' Link /
+/// Unlink labels, so a label always says what the command will do.
+pub fn link_unlinks(s: &Session, clips: &[ClipId]) -> bool {
+    let Some(seq) = s.active_sequence() else { return false };
+    clips.iter().any(|c| seq.find_item(*c).is_some_and(|(_, i)| i.link.is_some()))
+}
+
 /// Keep each selected identity once, then expand linked partners when linked selection is on.
 pub fn with_links(s: &Session, clips: &[ClipId]) -> Vec<ClipId> {
     let mut out = Vec::new();
@@ -2199,10 +2207,12 @@ fn build() -> Vec<CommandSpec> {
         cmd!("prefs.set", "Set Preferences", [], None, r#"{"key":str,"value":any}|{"values":{key:value}}"#, always, |s, p| {
             let mut next = s.prefs.clone();
             if let Some(k) = str_p(p, "key") {
+                refuse_agent_settings("prefs.set", k)?;
                 next.set(k, p.get("value").cloned().ok_or_else(|| bad("prefs.set", "need `value`"))?).map_err(|e| bad("prefs.set", e))?;
             }
             if let Some(m) = p.get("values").and_then(Value::as_object) {
                 for (k, v) in m {
+                    refuse_agent_settings("prefs.set", k)?;
                     next.set(k, v.clone()).map_err(|e| bad("prefs.set", e))?;
                 }
             }
@@ -2212,11 +2222,13 @@ fn build() -> Vec<CommandSpec> {
         cmd!("prefs.reset", "Reset Preferences", [], None, r#"{"category":str?}"#, always, |s, p| {
             let next = match str_p(p, "category") {
                 Some(c) => {
+                    refuse_agent_settings("prefs.reset", c)?;
                     let mut n = s.prefs.clone();
                     n.reset_category(c).map_err(|e| bad("prefs.reset", e))?;
                     n
                 }
-                None => Default::default(),
+                // Everything else back to its defaults; the agent settings stay the person's.
+                None => crate::autosave::Preferences { integrations: s.prefs.integrations.clone(), ..Default::default() },
             };
             s.set_prefs(next).map_err(|e| EngineError::Other(format!("saving preferences: {e}")))?;
             Ok(s.prefs.to_value())
@@ -2226,7 +2238,7 @@ fn build() -> Vec<CommandSpec> {
             "Media…",
             ["File", "Export"],
             None,
-            r#"{"path":str,"preset":str?,"settings":ExportSettings?,"format":"h264|hevc|prores|dnxhr|apv|mjpeg|mxf-op1a|mxf-opatom|png|tiff|bmp|jpg|tga|dpx|exr|gif|wav|aiff|aac|mp3|flac"?,"audioCodec":"auto|aac|pcm|flac"?,"flacLevel":0..8=5,"width":u32?,"height":u32?,"fps":f64?,"bitrateKbps":u32?,"bitrateMode":"cbr|vbr1Pass|vbr2Pass|crf"?,"crf":0..51=23,"hardwareEncoding":"off|auto"?,"scale":f32=1,"audio":bool=true,"quality":0..100,"burnCaptions":bool=false,"alpha":bool=false,"exrCompression":"none|rle|zips|zip"?,"captionSidecar":"srt|vtt"?,"loudnessLufs":f64?,"proresProfile":"proxy|lt|standard|hq|4444|4444xq"?,"dnxProfile":"lb|sq|hq|hqx"?,"apvProfile":"422-10|422-12|444-10|444-12|4444-10|4444-12|400-10"?,"h264Profile":"baseline|main|high|high10"?,"h264IntraOnly":bool=false,"mxfVideoCodec":"dnxhr|proRes|h264"?,"sequence":id?,"range":"entire|inOut|workArea|custom"?,"startSeconds":f64?,"endSeconds":f64?,"wait":bool=false}"#,
+            r#"{"path":str,"preset":str?,"settings":ExportSettings?,"format":"h264|hevc|prores|dnxhr|apv|mjpeg|mxf-op1a|mxf-opatom|png|tiff|bmp|jpg|tga|dpx|exr|gif|wav|aiff|aac|mp3|flac"?,"audioCodec":"auto|aac|pcm|flac"?,"flacLevel":0..8=5,"width":u32?,"height":u32?,"fps":f64?,"bitrateKbps":u32?,"bitrateMode":"cbr|vbr1Pass|vbr2Pass|crf|cqp"?,"crf":0..51=23,"qp":0..51?,"multipass":bool?,"spatialAq":bool?,"lookahead":u32?,"hardwareEncoding":"off|auto"?,"scale":f32=1,"audio":bool=true,"quality":0..100,"burnCaptions":bool=false,"alpha":bool=false,"exrCompression":"none|rle|zips|zip"?,"captionSidecar":"srt|vtt"?,"loudnessLufs":f64?,"proresProfile":"proxy|lt|standard|hq|4444|4444xq"?,"dnxProfile":"lb|sq|hq|hqx"?,"apvProfile":"422-10|422-12|444-10|444-12|4444-10|4444-12|400-10"?,"h264Profile":"baseline|main|high|high10"?,"h264IntraOnly":bool=false,"mxfVideoCodec":"dnxhr|proRes|h264"?,"sequence":id?,"range":"entire|inOut|workArea|custom"?,"startSeconds":f64?,"endSeconds":f64?,"wait":bool=false}"#,
             has_seq,
             crate::export_tools::export_media
         ),
@@ -2428,7 +2440,11 @@ fn build() -> Vec<CommandSpec> {
                 for id in sel {
                     if let Some(it) = p.item(id).cloned() {
                         let bin = p.root.parent_of(id);
-                        let nid = p.add_item(&format!("{} Copy", it.name), it.label, it.kind.clone(), bin);
+                        // the copy's tracks, clips and markers get ids of their own: shared ones
+                        // let a selection or edit meant for one reach the other
+                        let mut kind = it.kind;
+                        kind.reassign_ids(&mut || p.alloc_id());
+                        let nid = p.add_item(&format!("{} Copy", it.name), it.label, kind, bin);
                         if let Some(copy) = p.item_mut(nid) {
                             copy.custom_label_color = it.custom_label_color;
                         }
@@ -2634,9 +2650,8 @@ fn build() -> Vec<CommandSpec> {
         }),
         cmd!("clip.link", "Link", ["Clip"], Some("Cmd+L"), r#"{"clips":[id]?}"#, has_selection, |s, p| {
             let sel = clips_p(s, p);
-            // Unlink when any selected clip is linked, as the Timeline's context menu says (#1103):
-            // a title or a music clip among the selection must not turn Unlink into a re-link
-            let linked = sel.iter().any(|c| s.active_sequence().and_then(|q| q.find_item(*c)).is_some_and(|(_, i)| i.link.is_some()));
+            // Unlink when any selected clip is linked, as the menus say (#1103)
+            let linked = link_unlinks(s, &sel);
             s.edit_sequence(if linked { "Unlink" } else { "Link" }, |q, ctx, _| {
                 if linked {
                     let mut links = Vec::new();
@@ -2993,7 +3008,7 @@ fn build() -> Vec<CommandSpec> {
             "Sequence Settings…",
             ["Sequence"],
             None,
-            r#"{"width":u32?,"height":u32?,"fps":f64?,"name":str?,"sampleRate":u32?,"mix":"Stereo|Mono|5.1|Adaptive"?,"dropFrame":bool?,"videoDisplay":"timecode|feet35|feet16|frames"?,"maxRenderQuality":bool?,"workingSpace":"rec709"|"rec2100-pq"|"rec2100-hlg"?,"wideGamut":bool?,"autoToneMap":bool?,"scaleMotion":bool=false}"#,
+            r#"{"width":u32?,"height":u32?,"fps":f64?,"name":str?,"sampleRate":u32?,"mix":"Stereo|Mono|5.1|Adaptive"?,"dropFrame":bool?,"videoDisplay":"timecode|feet35|feet16|frames"?,"maxRenderQuality":bool?,"workingSpace":"rec709"|"rec2100-pq"|"rec2100-hlg"?,"wideGamut":bool?,"autoToneMap":bool?,"hlgSdr":"ootf"|"bt2446"?,"scaleMotion":bool=false}"#,
             has_seq,
             |s, p| {
                 const CMD: &str = "sequence.settings";
@@ -3016,6 +3031,7 @@ fn build() -> Vec<CommandSpec> {
                     Some(w) => Some(filmcraft_color::WorkingSpace::parse(w).ok_or_else(|| bad(CMD, format!("unknown working space `{w}`")))?),
                     None => None,
                 };
+                let hlg_sdr = crate::color::hlg_sdr_param(p, CMD)?;
                 let drop_frame = bool_p(p, "dropFrame");
                 let display = match str_p(p, "videoDisplay") {
                     Some(d) => Some(
@@ -3070,6 +3086,9 @@ fn build() -> Vec<CommandSpec> {
                     }
                     if let Some(v) = bool_p(&p, "autoToneMap") {
                         c.auto_tone_map = v;
+                    }
+                    if let Some(h) = hlg_sdr {
+                        c.hlg_sdr = h;
                     }
                     q.settings.working_space = q.settings.color.working.label().into();
                     q.settings.validate().map_err(|e| bad(CMD, e))?;
@@ -5642,7 +5661,6 @@ fn write_project(s: &mut Session, path: &str, adopt: bool) -> Result<Value> {
         s.saved_view_epoch = s.view_epoch;
         s.loaded_schema = filmcraft_format::SCHEMA_VERSION;
         if let Some(fence) = fence.as_mut() {
-            fence.foreground_write_generation = fence.foreground_write_generation.wrapping_add(1);
             fence.revision = s.revision;
             fence.view_epoch = s.view_epoch;
             fence.path.clone_from(&s.path);
@@ -5771,9 +5789,6 @@ fn recover(s: &mut Session, id: Option<&str>) -> Result<Value> {
         if let Some(view) = loaded.view {
             s.restore_project_view(view);
         }
-    }
-    if c.meta.view_only {
-        s.view_changed();
     }
     if let Some(seq) = s.state.active_sequence {
         s.events.push(crate::Event::OpenSequence(seq));

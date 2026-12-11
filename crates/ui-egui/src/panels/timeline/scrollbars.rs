@@ -177,13 +177,8 @@ fn zoombar_settings_rows(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
 /// Commit a deferred settings change even if its popup stopped drawing during the gesture.
 pub fn flush_pending_zoombar_view_change(app: &mut FilmcraftApp, ctx: &egui::Context) {
     let key = egui::Id::unique("tl-zoombar-view-pending");
-    let pending_epoch = ctx.data(|data| data.get_temp::<u64>(key));
-    if pending_epoch.is_some_and(|epoch| epoch != app.session.document_epoch) {
-        // The project that owned the drag was replaced while the pointer was still down. Retire
-        // its deferred notification instead of marking the incoming project as edited.
-        ctx.data_mut(|d| d.remove_temp::<u64>(key));
-    } else if pending_epoch.is_some() && !ctx.input(|i| i.pointer.any_down()) {
-        ctx.data_mut(|d| d.remove_temp::<u64>(key));
+    if ctx.data(|d| d.get_temp::<bool>(key)).unwrap_or(false) && !ctx.input(|i| i.pointer.any_down()) {
+        ctx.data_mut(|d| d.remove_temp::<bool>(key));
         app.session.project_view_changed();
     }
 }

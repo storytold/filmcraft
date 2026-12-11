@@ -37,42 +37,8 @@ impl SequenceView {
     }
 }
 
-/// What was open when a project was saved: the Timeline's sequence tabs in order, the active one,
-/// how each sequence was shown and where its playhead was. Stored beside the project in its file,
-/// not in it: it is not part of the edit and never an undo step.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct ProjectView {
-    #[serde(default)]
-    pub script_tabs: ScriptTabsView,
-    #[serde(default)]
-    pub open_sequences: Vec<ItemId>,
-    #[serde(default)]
-    pub active_sequence: Option<ItemId>,
-    #[serde(default)]
-    pub sequences: BTreeMap<ItemId, SequenceView>,
-    /// Sequences whose first Timeline fit is still pending. Their stored track heights are
-    /// intentional; zoom and horizontal scroll will be initialized by the next visible fit.
-    #[serde(default, deserialize_with = "lenient_pending_fits", skip_serializing_if = "BTreeSet::is_empty")]
-    pub pending_fits: BTreeSet<ItemId>,
-    /// Each sequence's playhead, so a sequence reopens where it was left. Files
-    /// written before it existed have none, and every playhead starts at zero as it did then.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub playheads: BTreeMap<ItemId, Tick>,
-    /// Project-scoped Timeline settings, stored beside this view. A malformed or non-object
-    /// `timeline_ui` block falls back to defaults without discarding tabs or playheads; valid
-    /// settings are clamped before they reach controls or geometry.
-    #[serde(default, deserialize_with = "lenient_timeline_ui")]
-    pub timeline_ui: TimelineUiSettings,
-}
-
-fn lenient_pending_fits<'de, D>(deserializer: D) -> Result<BTreeSet<ItemId>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    let value = serde_json::Value::deserialize(deserializer)?;
-    Ok(serde_json::from_value(value).unwrap_or_default())
-}
-/// Open and active Lined Script tabs stored with the project view.
+/// Open Lined Script tabs in order and the selected tab. A null ID denotes the internal Help
+/// script. Only tab identities belong here, never a copy of the practice document.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ScriptTabsView {

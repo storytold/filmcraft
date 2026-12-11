@@ -181,8 +181,8 @@ pub fn display_name(name: &str) -> &str {
     filmcraft_engine::shortcuts::panel_label(name)
 }
 
-pub const WORKSPACES: [&str; 10] =
-    ["Editing", "Assembly", "Color", "Effects", "Audio", "Captions and Graphics", "Vertical", "Learning", "Review", "All Panels"];
+pub const WORKSPACES: [&str; 11] =
+    ["Editing", "Assembly", "Color", "Effects", "Audio", "Captions and Graphics", "Lined Script", "Vertical", "Learning", "Review", "All Panels"];
 
 /// The user's workspaces file, beside `preferences.json` in the data directory.
 pub const WORKSPACES_FILE: &str = "workspaces.json";
@@ -330,15 +330,46 @@ impl WorkspacePrefs {
             return Self::default();
         };
         let mut prefs: Self = serde_json::from_slice(&bytes).unwrap_or_default();
-        // Reopen the retired factory workspace's last arrangement under Editing. Explicitly
-        // saved layouts are still user workspaces, including one named Script.
+        prefs.keep_custom_lined_script();
+        // Before #5364 the built-in Lined Script workspace was named `Script`. A file still on it
+        // opens the restored built-in. A saved `Script` is the user's own workspace and stays theirs.
         if prefs.current == "Script" && !prefs.saved.iter().any(|entry| entry.name == "Script") {
-            prefs.current = "Editing".into();
+            prefs.current = "Lined Script".into();
             if let Some(last) = prefs.last.as_mut().filter(|last| last.name == "Script") {
                 last.name = prefs.current.clone();
             }
         }
         prefs
+    }
+    /// A file from before the built-in Lined Script may hold the user's own workspace whose menu
+    /// command is the built-in's (`window.workspace.linedscript`): "Lined Script", or any name
+    /// with the same slug. Keep its layout under a distinct name whose command is free, and keep
+    /// it current if it was. Preferences already marked are left alone.
+    fn keep_custom_lined_script(&mut self) {
+        if self.lined_script_builtin {
+            return;
+        }
+        self.lined_script_builtin = true;
+        let builtin = slug("Lined Script");
+        if !self.saved.iter().any(|entry| slug(&entry.name) == builtin) {
+            return;
+        }
+        let taken = |saved: &[SavedWorkspace], name: &str| saved.iter().any(|entry| slug(&entry.name) == slug(name));
+        let mut name = RENAMED_CUSTOM_LINED_SCRIPT.to_string();
+        let mut n = 2;
+        while taken(&self.saved, &name) {
+            name = format!("{RENAMED_CUSTOM_LINED_SCRIPT} {n}");
+            n += 1;
+        }
+        for entry in self.saved.iter_mut().filter(|entry| slug(&entry.name) == builtin) {
+            entry.name = name.clone();
+        }
+        if slug(&self.current) == builtin {
+            self.current = name.clone();
+        }
+        if let Some(last) = self.last.as_mut().filter(|last| slug(&last.name) == builtin) {
+            last.name = name;
+        }
     }
     pub fn save(&self, path: &std::path::Path) -> std::io::Result<()> {
         if let Some(d) = path.parent() {
@@ -356,7 +387,7 @@ impl WorkspacePrefs {
     }
 }
 
-/// A workspace's command-id key: `Captions and Graphics` â†’ `captionsandgraphics`.
+/// A workspace's command-id key: `Captions and Graphics` → `captionsandgraphics`.
 pub fn slug(name: &str) -> String {
     name.to_ascii_lowercase().replace(' ', "")
 }
@@ -845,6 +876,13 @@ fn workspace_root(name: &str) -> Node<PanelKind> {
             ),
             tabs(&[EssentialGraphics, Properties], 0),
         ),
+        // Lined Script: the script fills the upper left, the monitors and the project beside it, and the
+        // timeline across the bottom
+        "Lined Script" => vsplit(
+            Ratio(0.76),
+            hsplit(Ratio(0.67), tabs(&[Script], 0), vsplit(Ratio(0.58), tabs(&[Source, Program, Text], 0), tabs(&[Project, MediaBrowser], 0))),
+            bottom_editing(),
+        ),
         // Vertical (9:16 editing, #1822): the Program monitor runs the full height on the right, beside
         // the source and project panels and the timeline
         "Vertical" => hsplit(
@@ -869,7 +907,7 @@ fn workspace_root(name: &str) -> Node<PanelKind> {
             ),
             hsplit(Ratio(0.26), tabs(&[Project, MediaBrowser, Libraries, Info, Effects, Markers, History], 0), bottom_editing()),
         ),
-        // Editing (default), Learning, Review â€” Premiere 26 factory layout:
+        // Editing (default), Learning, Review — Premiere 26 factory layout:
         // top: Source group | Program | Properties; bottom: Project group | Tools | Timeline | Meters.
         _ => vsplit(
             Ratio(0.57),

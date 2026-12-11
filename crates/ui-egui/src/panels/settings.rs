@@ -192,6 +192,14 @@ pub fn appearance_context_menu(app: &mut FilmcraftApp, ui: &mut Ui) {
 /// Patch the open dialog's draft (`ui.set {"settings": {"page": "trim", "values": {key: value}}}`).
 pub fn patch(app: &mut FilmcraftApp, p: &Value) -> Result<(), String> {
     let d = app.ui.settings.as_mut().ok_or("the Settings dialog is not open")?;
+    // Settings › AI Integrations names the folders agents may use: control input doesn't fill it in
+    // for the person's next OK (`person_only_agent_settings` covers clicks and typing). The check reads
+    // the pointer each key writes, so `integrations/readRoot` is refused like `integrations.readRoot`.
+    if let Some(m) = p.get("values").and_then(Value::as_object)
+        && m.keys().any(|k| ptr(k).split('/').nth(1) == Some(AGENTS))
+    {
+        return Err(tl!("Only you can change AI Integrations: control input can't set its values.").to_string());
+    }
     if let Some(page) = p.get("page").and_then(Value::as_str) {
         d.page = settings::category(page).ok_or_else(|| format!("unknown settings category `{page}`"))?.id.into();
     }
