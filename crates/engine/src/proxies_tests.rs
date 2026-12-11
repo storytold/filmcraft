@@ -715,6 +715,46 @@ fn a_trimmed_transcode_starts_at_its_first_frame_and_an_untimed_one_has_no_track
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// A timecode track counts at most 255 frames a second: a faster source with a start timecode
+/// still gets its proxy, without the track and with a warning that says so, instead of none.
+#[test]
+fn a_source_too_fast_for_a_timecode_track_gets_a_proxy_and_a_warning() {
+    use filmcraft_media::generators::GeneratorSource;
+    use filmcraft_media::{Generator, MediaSource};
+    use filmcraft_project::{ItemKind, Label, MediaClip, Project};
+    use filmcraft_time::FrameRate;
+    let root = tmp_dir("proxy-fast");
+    let rate = FrameRate::new(300, 1);
+    let demo = Generator::Demo(DemoScene::Aurora);
+    let src = GeneratorSource::new(demo.clone(), W, H, rate, rate.tick_of(12));
+    let mut info = src.info().clone();
+    info.start_timecode = Some(300 * 60);
+    let clip = MediaClip {
+        media: MediaRef::Generator(demo),
+        info,
+        interpret: Default::default(),
+        mark_in: None,
+        mark_out: None,
+        markers: vec![],
+        offline: false,
+        proxy: None,
+        proxy_made_from: None,
+        identity: None,
+        last_read: None,
+    };
+    let mut p = Project::new("fast");
+    let item = p.add_item("fast", Label::Iris, ItemKind::Media(Box::new(clip)), None);
+    let source = p.item(item).unwrap().clone();
+    let out = root.join("fast.mov");
+    let preset = crate::proxies::preset("prores_proxy_quarter").unwrap();
+    let report = crate::proxies::transcode(&source, std::sync::Arc::new(src), None, &out.to_string_lossy(), preset, &Default::default()).unwrap();
+    let info = filmcraft_codecs::open_bytes("fast.mov", std::fs::read(&out).unwrap().into()).unwrap().info().clone();
+    assert!(info.video.is_some(), "the proxy has its picture");
+    assert_eq!(info.start_timecode, None);
+    assert!(report.warnings.iter().any(|w| w.contains("timecode")), "{:?}", report.warnings);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 /// A project can overstate a clip's duration; the generated proxy is as long as the opened source and still attaches,
 /// and the progress total counts the frames actually written.
 #[test]

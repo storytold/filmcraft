@@ -206,6 +206,12 @@ pub fn stepped(format: Format) -> bool {
 /// The sample description of a timecode track at `rate` (QuickTime File Format `tmcd`: flag 1
 /// drop frame, flag 2 wraps at 24 hours), carrying `reel` as its source name. `None` for a rate
 /// it can't describe.
+/// Whether a QuickTime timecode track can count frames at `rate`: its frames-per-second field is
+/// one byte, so rates above 255 fps have none.
+pub fn timecode_track_supported(rate: FrameRate) -> bool {
+    timecode_config(rate, false, "").is_some()
+}
+
 fn timecode_config(rate: FrameRate, drop_frame: bool, reel: &str) -> Option<filmcraft_isobmff::TimecodeConfig> {
     let rate = rate.sane();
     Some(filmcraft_isobmff::TimecodeConfig {

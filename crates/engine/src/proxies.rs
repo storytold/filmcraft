@@ -203,6 +203,9 @@ fn transcode_with_file(
     {
         t.channels = AudioChannels::Surround51;
     }
+    // a source at a rate a timecode track can't count (over 255 fps) gets a proxy without one, and
+    // so without the reel the track would name, rather than no proxy
+    let tc_dropped = start_tc.is_some() && !filmcraft_export::timecode_track_supported(rate);
     let format = if has_v { preset.format } else { Format::Wav };
     let settings = ExportSettings {
         format,
@@ -215,14 +218,18 @@ fn transcode_with_file(
         part_of_batch: true,
         prores_profile: preset.prores.to_string(),
         audio: AudioSettings { channels, ..Default::default() },
-        timecode_track: start_tc.is_some(),
+        timecode_track: start_tc.is_some() && !tc_dropped,
         reel_name: source.metadata.get("Tape Name").cloned().unwrap_or_default(),
         output_file,
         ..Default::default()
     };
     let project = Arc::new(p);
     let provider = move |id: ItemId| (id == item).then(|| src.clone());
-    filmcraft_export::export(&project, seq, &settings, &provider, progress).map_err(|e| e.to_string())
+    let mut report = filmcraft_export::export(&project, seq, &settings, &provider, progress).map_err(|e| e.to_string())?;
+    if tc_dropped {
+        report.warnings.push(format!("{name}: no timecode or reel written, a timecode track can't count {} fps", rate.as_f64()));
+    }
+    Ok(report)
 }
 
 /// An output created exclusively while choosing its name. Unless kept after a successful
@@ -449,6 +456,7 @@ fn start_job(s: &mut Session, label: String, work: Vec<(ItemId, ReservedOutput, 
     let run = move || {
         let t0 = web_time::Instant::now();
         let mut bytes = 0;
+        let mut warnings = Vec::new();
         let mut err = None;
         let n = tasks.len();
         for (k, (item, source, name, mut output, pr)) in tasks.into_iter().enumerate() {
@@ -472,6 +480,7 @@ fn start_job(s: &mut Session, label: String, work: Vec<(ItemId, ReservedOutput, 
             match transcode_with_file(&source, src, None, Dest { path: &out, file: output.file() }, pr, &prog) {
                 Ok(r) => {
                     bytes += r.bytes;
+                    warnings.extend(r.warnings);
                     output.preserve();
                     outs.lock().unwrap_or_else(|e| e.into_inner()).push(JobOutput { item, path: out, duration, origin });
                 }
@@ -488,7 +497,9 @@ fn start_job(s: &mut Session, label: String, work: Vec<(ItemId, ReservedOutput, 
                 *prog.error.lock().unwrap_or_else(|x| x.into_inner()) = Some(e.clone());
                 Err(e)
             }
-            None => Ok(Report { path: String::new(), frames, seconds: secs, bytes, render_fps: frames as f64 / secs.max(1e-6), ..Default::default() }),
+            None => {
+                Ok(Report { path: String::new(), frames, seconds: secs, bytes, render_fps: frames as f64 / secs.max(1e-6), warnings, ..Default::default() })
+            }
         };
         *prog.status.lock().unwrap_or_else(|e| e.into_inner()) = match &r {
             Ok(_) => format!("Done in {secs:.1}s"),
