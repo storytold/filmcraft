@@ -148,6 +148,7 @@ impl FilmcraftApp {
             last_time: 0.0,
             tl: Default::default(),
             meters: Default::default(),
+            media_search: Default::default(),
             transcript_cache: Default::default(),
             gpu: None,
             watched_render: None,
