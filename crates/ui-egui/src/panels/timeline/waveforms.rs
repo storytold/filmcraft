@@ -143,7 +143,7 @@ impl PeakCache {
         let wake = ctx.map(Repaint::of);
         queue.submit(key, Priority::VISIBLE, move |_| {
             let _wake = wake;
-            Some(Made { list: source_peaks(&*src, stream, dur), from: None })
+            source_peaks(&*src, stream, dur).map(|list| Made { list, from: None })
         });
         None
     }
@@ -319,7 +319,9 @@ fn grid_peaks(sr: u32, samples: i64, mut read: impl FnMut(i64, usize) -> Option<
 }
 
 /// Min/max peaks (one per 256 samples at 48 kHz) of audio stream `stream` of `src`, `dur` long.
-pub(super) fn source_peaks(src: &dyn filmcraft_media::MediaSource, stream: usize, dur: Tick) -> Vec<(f32, f32)> {
+/// `None` when a read fails before the duration is covered: the peaks made so far are an
+/// incomplete prefix and must not be cached as the whole waveform (the next request retries).
+pub(super) fn source_peaks(src: &dyn filmcraft_media::MediaSource, stream: usize, dur: Tick) -> Option<Vec<(f32, f32)>> {
     let sr = 48_000u32;
     // clamp in i64 before narrowing, and saturate so the limit itself fits a 32-bit usize
     let total = dur.to_units_floor(sr as i64).max(0).min(MAX_PEAKS.saturating_mul(256) as i64) as usize;
@@ -336,11 +338,11 @@ pub(super) fn source_peaks(src: &dyn filmcraft_media::MediaSource, stream: usize
                     out.push((lo, hi));
                 }
             }
-            Err(_) => break,
+            Err(_) => return None,
         }
         s += n;
     }
-    out
+    Some(out)
 }
 
 /// Waveform peaks of audio stream `stream` of `item` (a clip's `audio_stream`), submitting the job that makes them when
@@ -362,7 +364,7 @@ mod tests {
     fn a_source_claiming_an_absurd_duration_does_not_size_the_peak_buffer() {
         // a color matte has no audio, so the read stops at once; the duration is what must not allocate
         let src = GeneratorSource::new(Generator::ColorMatte { color: [0.0; 4] }, 16, 16, FrameRate::FPS_24, Tick(i64::MAX / 8));
-        assert!(source_peaks(&src, 0, Tick(i64::MAX / 8)).len() <= MAX_PEAKS);
+        assert!(source_peaks(&src, 0, Tick(i64::MAX / 8)).map_or(0, |p| p.len()) <= MAX_PEAKS);
     }
 
     /// A source whose audio streams are different constants (0.1 for stream 0, 0.5 for stream 1).
@@ -400,12 +402,54 @@ mod tests {
             file_size: None,
         };
         let src = TwoStreams(info);
-        let first = source_peaks(&src, 0, Tick(TICKS_PER_SECOND));
-        let second = source_peaks(&src, 1, Tick(TICKS_PER_SECOND));
+        let first = source_peaks(&src, 0, Tick(TICKS_PER_SECOND)).expect("stream 0 reads");
+        let second = source_peaks(&src, 1, Tick(TICKS_PER_SECOND)).expect("stream 1 reads");
         assert!(!first.is_empty() && first.len() == second.len());
         assert!(first.iter().all(|&(_, hi)| (hi - 0.1).abs() < 1e-6), "stream 0 is the quiet one");
         assert!(second.iter().all(|&(_, hi)| (hi - 0.5).abs() < 1e-6), "stream 1 is its own audio, not stream 0 again");
-        assert!(source_peaks(&src, 2, Tick(TICKS_PER_SECOND)).is_empty(), "a missing stream has no peaks");
+        assert!(source_peaks(&src, 2, Tick(TICKS_PER_SECOND)).is_none(), "a missing stream has no peaks");
+    }
+
+    /// A source that fails part-way (a bad packet after the first 4-second chunk): the peaks
+    /// made so far are a prefix, not the waveform, so the scan reports failure instead of
+    /// handing back a list the cache would install as complete.
+    struct FailsAfterFirstChunk;
+
+    impl filmcraft_media::MediaSource for FailsAfterFirstChunk {
+        fn info(&self) -> &filmcraft_media::MediaInfo {
+            static INFO: std::sync::OnceLock<filmcraft_media::MediaInfo> = std::sync::OnceLock::new();
+            INFO.get_or_init(|| filmcraft_media::MediaInfo {
+                name: "bad.mkv".into(),
+                kind: filmcraft_media::MediaKind::Movie,
+                duration: Tick(8 * TICKS_PER_SECOND),
+                video: None,
+                audio_streams: Vec::new(),
+                container: "mkv".into(),
+                start_timecode: None,
+                file_size: None,
+            })
+        }
+        fn video_frame(&self, _req: filmcraft_media::FrameRequest) -> filmcraft_media::Result<Arc<filmcraft_frame::VideoFrame>> {
+            Err(filmcraft_media::MediaError::NoStream("video"))
+        }
+        fn audio(&self, start: i64, frames: usize, sample_rate: u32) -> filmcraft_media::Result<filmcraft_frame::AudioBuffer> {
+            if start > 0 {
+                Err(filmcraft_media::MediaError::Decode("bad packet".into()))
+            } else {
+                Ok(filmcraft_frame::AudioBuffer { sample_rate, channels: vec![vec![0.25; frames]] })
+            }
+        }
+        fn audio_stream(&self, stream: usize, start: i64, frames: usize, sample_rate: u32) -> filmcraft_media::Result<filmcraft_frame::AudioBuffer> {
+            let _ = stream;
+            self.audio(start, frames, sample_rate)
+        }
+    }
+
+    #[test]
+    fn a_read_failure_part_way_is_not_a_complete_waveform() {
+        let src = FailsAfterFirstChunk;
+        assert!(source_peaks(&src, 0, Tick(8 * TICKS_PER_SECOND)).is_none(), "the prefix must not pass as the whole waveform");
+        assert!(source_peaks(&src, 0, Tick(TICKS_PER_SECOND)).is_some(), "a fully covered span still reads");
     }
 
     /// Forgetting an item's peaks (Generate Audio Waveform) also drops a result that finished but was not taken yet,
