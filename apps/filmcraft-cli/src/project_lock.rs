@@ -56,10 +56,12 @@ fn saved_in_place(a: &Args) -> Result<Option<&Path>, String> {
 
 /// The paths whose locks a save of `project` takes, in the order it takes them. A run through a
 /// symlink and a run through the real path, or through another link, edit one file, so a link also
-/// takes the lock of the file it points to (#4151). It takes its own lock as well. Since a save
-/// keeps the link (#4007), the file's lock alone keeps runs apart and the link's lock is redundant,
-/// but harmless. Every run takes the link's lock before the file's, so two runs can never each hold
-/// a lock the other is waiting for.
+/// takes the lock of the file it points to (#4151). It still takes its own lock first, though since
+/// a save keeps the link (#4007) the file's lock alone would keep runs apart. Taking the link's lock
+/// before the file's gives one order for runs through the same link, but not always across links:
+/// lock names keep only the first 200 bytes of a file name, so two links whose lock names match
+/// each other's targets take the same two lock files in opposite orders, and two runs through them
+/// can each hold a lock the other is waiting for.
 fn lock_names(project: &Path) -> Vec<PathBuf> {
     let mut names = vec![project.to_path_buf()];
     if std::fs::symlink_metadata(project).is_ok_and(|m| m.file_type().is_symlink())
