@@ -75,16 +75,18 @@ pub trait FxEnv: Sync {
     /// Identity of the clip and its source range (cache key for analyses).
     fn clip_key(&self) -> u64;
     /// Identity of the media the clip shows, the same in every project: its file or generator, how
-    /// it is interpreted and the file's fingerprint (a subclip's parent's). [`Self::clip_key`] is
-    /// project-local, so analyses kept for the whole process key on both. 0 when the clip has none
-    /// outside its project (nested sequences, graphics, adjustment layers).
+    /// it is interpreted and the file's fingerprint (a subclip's parent's), and the file read for
+    /// it (a proxy while proxies are on). [`Self::clip_key`] is project-local, so analyses kept for
+    /// the whole process key on both. 0 when the clip has none outside its project (nested
+    /// sequences, graphics, adjustment layers).
     fn source_key(&self) -> u64 {
         0
     }
-    /// The raw picture at `at` (0 to 1) of the whole media the clip shows, whatever part of it the
-    /// clip uses, at `scale` × its source size: for analyses of the media itself, which edits to
-    /// the clip leave alone. `None` when it can't be read now, or for a clip without media of its
-    /// own ([`Self::source_key`] 0).
+    /// The picture at `at` (0 to 1) of the whole media the clip shows, whatever part of it the
+    /// clip uses, at `scale` × its source size, in SDR Rec. 709 as the Source monitor shows it
+    /// whatever the sequence's colour settings: for analyses of the media itself, which edits to
+    /// the clip and the sequence it is in leave alone. `None` when it can't be read now, or for a
+    /// clip without media of its own ([`Self::source_key`] 0).
     fn media_frame(&self, _at: f64, _scale: f32) -> Option<Image> {
         None
     }
@@ -179,13 +181,22 @@ impl FxEnv for ItemEnv<'_> {
         Some(crate::render_seq_tracks(self.project, self.seq, self.t, o, self.sources, Some(index)))
     }
     fn source_key(&self) -> u64 {
-        media_key(self.project, self.item.item)
+        let media = media_key(self.project, self.item.item);
+        // the pool reads a proxy instead of the file while proxies are on (previews, not exports)
+        match self.sources.source(self.item.item) {
+            Some(src) if media != 0 => {
+                let i = src.info();
+                media ^ fnv(format!("{} {} {:?}", i.name, i.container, i.video.as_ref().map(|v| (v.width, v.height, &v.codec))).as_bytes())
+            }
+            _ => media,
+        }
     }
     fn media_frame(&self, at: f64, scale: f32) -> Option<Image> {
-        // a Frame Hold at that media time shows it whatever the clip's range, speed and direction
+        // read at that media time, whatever the clip's range, speed and direction, and converted
+        // as the Source monitor does: the sequence's working space would move near-black edges
+        // across the bars' threshold, and one result serves every sequence
         let len = self.sources.source(self.item.item)?.info().duration;
-        let held = TrackItem { frame_hold: Some(Tick((len.0 as f64 * at.clamp(0.0, 1.0)) as i64)), ..self.item.clone() };
-        crate::base_layer(self.project, self.seq, &held, self.t, self.opts, self.sources, scale.clamp(1.0 / 64.0, 1.0))
+        crate::render_item(self.project, self.item.item, Tick((len.0 as f64 * at.clamp(0.0, 1.0)) as i64), scale.clamp(1.0 / 64.0, 1.0), self.sources)
     }
     fn layer_to_output(&self) -> Affine {
         self.layer_to_output

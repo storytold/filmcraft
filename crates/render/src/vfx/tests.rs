@@ -1938,6 +1938,150 @@ mod pipeline {
             }
         }
     }
+
+    /// A 64 x 36 movie of one picture: a grey band with a light disc, between bars of `bar` (rows
+    /// 0 to 4 and 31 to 35).
+    struct Letterboxed {
+        info: filmcraft_media::MediaInfo,
+        frame: Arc<filmcraft_frame::VideoFrame>,
+    }
+
+    impl MediaSource for Letterboxed {
+        fn info(&self) -> &filmcraft_media::MediaInfo {
+            &self.info
+        }
+        fn video_frame(&self, _req: filmcraft_media::FrameRequest) -> filmcraft_media::Result<Arc<filmcraft_frame::VideoFrame>> {
+            Ok(self.frame.clone())
+        }
+        fn audio(&self, _start: i64, frames: usize, sample_rate: u32) -> filmcraft_media::Result<filmcraft_frame::AudioBuffer> {
+            Ok(filmcraft_frame::AudioBuffer::silence(sample_rate, 2, frames))
+        }
+    }
+
+    fn letterboxed(name: &str, bar: [u8; 3], bars: bool) -> Letterboxed {
+        let (w, h) = (64u32, 36u32);
+        let px: Vec<u8> = (0..w * h)
+            .flat_map(|i| {
+                let (x, y) = ((i % w) as f32 - 32.0, (i / w) as f32 - 18.0);
+                let [r, g, b] = if bars && !(5.0..31.0).contains(&(y + 18.0)) {
+                    bar
+                } else if x * x + y * y < 36.0 {
+                    [230; 3]
+                } else {
+                    [120; 3]
+                };
+                [r, g, b, 255]
+            })
+            .collect();
+        let frame = Arc::new(filmcraft_frame::VideoFrame::rgba8(w, h, px));
+        let info = filmcraft_media::MediaInfo {
+            name: name.into(),
+            kind: filmcraft_media::MediaKind::Movie,
+            duration: Tick(10 * TICKS_PER_SECOND),
+            video: Some(filmcraft_media::VideoStreamInfo {
+                width: w,
+                height: h,
+                frame_rate: FrameRate::FPS_24,
+                par: (1, 1),
+                codec: "test".into(),
+                pixel_format: "RGBA 8-bit".into(),
+                color: filmcraft_color::ColorInfo::SRGB_FULL,
+                has_alpha: false,
+                bitrate: None,
+                hdr: None,
+                color_assumed: None,
+            }),
+            audio_streams: Vec::new(),
+            container: "test".into(),
+            start_timecode: None,
+            file_size: None,
+        };
+        Letterboxed { info, frame }
+    }
+
+    /// `src` as the file `path` of a new item.
+    fn add_file(p: &mut Project, map: &mut SourceMap, path: &str, src: Letterboxed) -> ItemId {
+        let info = src.info.clone();
+        let id = p.add_item(
+            path,
+            Label::Iris,
+            ItemKind::Media(Box::new(MediaClip {
+                media: MediaRef::File { path: path.into() },
+                info,
+                interpret: Default::default(),
+                mark_in: None,
+                mark_out: None,
+                markers: vec![],
+                offline: false,
+                proxy: None,
+                proxy_made_from: None,
+                identity: None,
+                last_read: None,
+            })),
+            None,
+        );
+        map.0.insert(id, Arc::new(src) as SharedSource);
+        id
+    }
+
+    /// A 36 x 64 sequence (BT.2020 primaries with `wide`) showing `item` with Auto Reframe.
+    fn reframing_sequence(p: &mut Project, item: ItemId, wide: bool) -> ItemId {
+        let color = filmcraft_color::ColorPipeline { wide_gamut: wide, ..filmcraft_color::ColorPipeline::REC709 };
+        let seq = p.new_sequence("s", SequenceSettings { width: 36, height: 64, frame_rate: FrameRate::FPS_24, color, ..Default::default() }, 1, 0, None);
+        place(p, seq, 0, item, vec![inst("auto_reframe")]);
+        seq
+    }
+
+    /// What Auto Reframe finds as the picture of the first clip of `seq`, rendered with `sources`.
+    fn bars_seen(p: &Project, seq: ItemId, sources: &SourceMap) -> [f64; 4] {
+        let s = p.sequence(seq).unwrap();
+        let env = crate::vfx::ItemEnv {
+            project: p,
+            seq: s,
+            item: &s.video_tracks[0].items[0],
+            t: FrameRate::FPS_24.tick_of(12),
+            opts: RenderOptions::default(),
+            sources,
+            want: 1.0,
+            layer_size: (64, 36),
+            layer_to_output: Affine::IDENTITY,
+            tc: "",
+        };
+        temporal::active_picture(&env)
+    }
+
+    #[test]
+    fn the_bars_of_a_clip_dont_depend_on_which_sequence_shows_it_first() {
+        // Dark red edges: over the black threshold in Rec. 709 primaries, under it in BT.2020's.
+        // Each sequence alone, then after the other one, in one process.
+        let seen = |path: &str, wide_first: bool| {
+            let mut p = Project::new("orders");
+            let mut map = SourceMap::default();
+            let clip = add_file(&mut p, &mut map, path, letterboxed(path, [28, 0, 0], true));
+            let (rec709, wide) = (reframing_sequence(&mut p, clip, false), reframing_sequence(&mut p, clip, true));
+            let order = if wide_first { [wide, rec709] } else { [rec709, wide] };
+            order.map(|seq| bars_seen(&p, seq, &map))
+        };
+        let [wide_alone, _] = seen("orders-a.mov", true);
+        let [_, wide_after] = seen("orders-b.mov", false);
+        assert_eq!(wide_after, wide_alone, "the wide-gamut sequence got the Rec. 709 one's bars");
+        let [rec709_alone, _] = seen("orders-c.mov", false);
+        let [_, rec709_after] = seen("orders-d.mov", true);
+        assert_eq!(rec709_after, rec709_alone, "the Rec. 709 sequence got the wide-gamut one's bars");
+    }
+
+    #[test]
+    fn a_proxy_gets_its_own_bars() {
+        // Previews read a proxy while proxies are on, exports the file: one result must not
+        // stand for the other. A proxy with bars, then the file without.
+        let mut p = Project::new("proxy");
+        let mut map = SourceMap::default();
+        let clip = add_file(&mut p, &mut map, "proxied.mov", letterboxed("proxied_proxy.mov", [0; 3], true));
+        let seq = reframing_sequence(&mut p, clip, false);
+        assert!(bars_seen(&p, seq, &map)[1] > 0.0, "the proxy's bars weren't found");
+        map.0.insert(clip, Arc::new(letterboxed("proxied.mov", [0; 3], false)) as SharedSource);
+        assert_eq!(bars_seen(&p, seq, &map), [0.0, 0.0, 1.0, 1.0], "the file got the proxy's bars");
+    }
 }
 
 #[test]
