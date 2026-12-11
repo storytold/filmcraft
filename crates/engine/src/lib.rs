@@ -28,6 +28,7 @@ mod keyframe_move;
 pub mod marker_color_commands;
 mod marker_edit;
 mod marker_export;
+mod marker_find;
 pub mod masks;
 pub mod media_browser;
 pub mod media_pool;
