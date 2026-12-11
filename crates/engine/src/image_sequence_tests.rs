@@ -419,3 +419,22 @@ fn a_folder_imported_as_an_image_sequence_gives_its_frames() {
     assert!(errors.len() == 1 && errors[0].as_str().unwrap().contains("2 Premiere projects"), "{r}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn a_frame_replaced_as_the_sequence_opens_matches_the_recorded_identity() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = write_frames(dir.path(), "shot_", &[1, 2], "png");
+    let mut s = demo();
+    let id = item_of(&s.execute("file.importImageSequence", json!({"path": paths[0]})).unwrap());
+    let m = s.project.item(id).unwrap().as_media().unwrap().clone();
+    let read = crate::relink::identity_of_bytes(&std::fs::read(&paths[0]).unwrap());
+    let (from, to) = (paths[1].clone(), paths[0].clone());
+    crate::media_pool::AFTER_SEQUENCE_READ.with(|hook| *hook.borrow_mut() = Some(Box::new(move || std::fs::rename(from, to).unwrap())));
+    let (src, record) = s.media.open_recorded(&m, &paths[0], "shot", &*s.services, crate::media_pool::Identify::Required).unwrap();
+    assert_eq!(record.identity, Some(read));
+    let frame = src.video_frame(FrameRequest::full(src.info().frame_rate().tick_of(0))).unwrap();
+    match &frame.data {
+        filmcraft_frame::PixelData::Rgba8(p) => assert_eq!(p[0], 10, "the frame that was read, not the one renamed over it"),
+        _ => panic!("rgba frames"),
+    }
+}

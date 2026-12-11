@@ -124,6 +124,14 @@ impl Input {
         };
         Ok(FileRecord { file: self.file.clone(), stamp, identity })
     }
+
+    /// All of these bytes.
+    fn whole(&self) -> Result<Vec<u8>, MediaError> {
+        match &self.bytes {
+            Bytes::Reader(r) => filmcraft_media::reader::read_range(&**r, 0, usize::try_from(r.len()).unwrap_or(usize::MAX)).map_err(io_error),
+            Bytes::Whole(b) => Ok(b.to_vec()),
+        }
+    }
 }
 
 /// What the file at `path` is now, from one open of it ([`Input::record`]).
@@ -148,6 +156,9 @@ thread_local! {
     /// A change of the file a job's copy is about to open, run between the job following the
     /// item's path and opening what it names ([`MediaPool::open_copy`]).
     pub(crate) static BEFORE_COPY_OPENS: SeamCode = SeamCode::new(None);
+    /// A change of an image sequence's first frame, run between [`MediaPool::open_recorded`]
+    /// reading it and opening the sequence.
+    pub(crate) static AFTER_SEQUENCE_READ: SeamCode = SeamCode::new(None);
 }
 
 /// Run what a test set at `seam`, once.
@@ -299,6 +310,11 @@ pub fn open_image_sequence(first: &str, services: &dyn Services, rate: filmcraft
 }
 
 pub(crate) fn open_image_sequence_with_rate(first: &str, services: &dyn Services, rate: ImageSequenceRate, name: &str) -> Result<SharedSource, MediaError> {
+    image_sequence_source(first, services, rate, name, None)
+}
+
+/// [`open_image_sequence_with_rate`], decoding the first frame from `read`, bytes already read of it, when given.
+fn image_sequence_source(first: &str, services: &dyn Services, rate: ImageSequenceRate, name: &str, read: Option<Vec<u8>>) -> Result<SharedSource, MediaError> {
     let frames = image_sequence_frames(first, services)?;
     let loader = match services.file_loader() {
         Some(l) => l,
@@ -313,7 +329,24 @@ pub(crate) fn open_image_sequence_with_rate(first: &str, services: &dyn Services
             Arc::new(move |p: &str| files.get(p).map(|b| b.to_vec()).ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, p.to_string())))
         }
     };
+    let loader: filmcraft_media::sequence::FrameLoader = match read {
+        // the source's first load is the first frame, as it opens; every later one reads the file
+        Some(read) => {
+            let read = Mutex::new(Some(read));
+            Arc::new(move |p: &str| match read.lock().unwrap_or_else(PoisonError::into_inner).take() {
+                Some(bytes) => Ok(bytes),
+                None => loader(p),
+            })
+        }
+        None => loader,
+    };
     Ok(Arc::new(filmcraft_media::sequence::ImageSequenceSource::with_rate(name, frames, rate, loader)?))
+}
+
+/// The rate media `m`, an image sequence, plays at. The stored native rate is the effective playback
+/// rate chosen at import; a sequence reference without a video description still uses embedded timing.
+fn sequence_rate(m: &MediaClip) -> ImageSequenceRate {
+    m.info.video.as_ref().map_or(ImageSequenceRate::MetadataOr(Default::default()), |video| ImageSequenceRate::Override(video.frame_rate))
 }
 
 /// The frames of the image sequence starting at `first` (see [`open_image_sequence`]).
@@ -831,10 +864,7 @@ impl MediaPool {
     /// Open `file`, the file of media `m` (named `name`), as the pool reads it.
     fn open_media_file(&self, m: &MediaClip, file: &str, name: &str, services: &dyn Services) -> Result<SharedSource, MediaError> {
         if m.info.kind == filmcraft_media::MediaKind::ImageSequence {
-            // The stored native rate is the effective playback rate chosen at import.
-            // A sequence reference without a video description still uses embedded timing.
-            let rate = m.info.video.as_ref().map_or(ImageSequenceRate::MetadataOr(Default::default()), |video| ImageSequenceRate::Override(video.frame_rate));
-            open_image_sequence_with_rate(file, services, rate, name)
+            open_image_sequence_with_rate(file, services, sequence_rate(m), name)
         } else {
             self.open_file(file, services)
         }
@@ -853,8 +883,12 @@ impl MediaPool {
         identify: Identify,
     ) -> Result<(SharedSource, FileRecord), MediaError> {
         if m.info.kind == filmcraft_media::MediaKind::ImageSequence {
-            let record = read_record(file, services, identify)?;
-            return Ok((self.open_media_file(m, file, name, services)?, record));
+            // the first frame is decoded from the read the record is of, so the two describe the same bytes (#5863)
+            let input = Input::open(file, services)?;
+            let (record, first) = (input.record(identify)?, input.whole()?);
+            #[cfg(test)]
+            run_seam(&AFTER_SEQUENCE_READ);
+            return Ok((image_sequence_source(file, services, sequence_rate(m), name, Some(first))?, record));
         }
         self.open_file_recorded(file, services, identify)
     }
