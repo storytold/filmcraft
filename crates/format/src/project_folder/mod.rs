@@ -90,13 +90,18 @@ fn check_hash(hash: &str) -> io::Result<()> {
 }
 
 fn load_payload(folder: &Path, hash: &str, remaining: &mut u64) -> io::Result<Value> {
+    Ok(serde_json::from_slice(&read_payload(folder, hash, remaining)?)?)
+}
+
+/// The whole record `hash`, of no more than the `remaining` bytes, which it is taken from.
+fn read_payload(folder: &Path, hash: &str, remaining: &mut u64) -> io::Result<Vec<u8>> {
     check_hash(hash)?;
     let bytes = read_member(&folder.join(hash), *remaining)?;
     if digest(&bytes) != hash {
         return Err(invalid("SHA-256 mismatch"));
     }
     *remaining -= bytes.len() as u64;
-    Ok(serde_json::from_slice(&bytes)?)
+    Ok(bytes)
 }
 
 fn load_group(folder: &Path, kind: &str, entries: &[(u64, String)], budget: &mut u64) -> io::Result<BTreeMap<u64, Value>> {

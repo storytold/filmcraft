@@ -8,7 +8,7 @@
 //! It is safe beside an editor that saves. Choosing what to delete takes no lock. The writer lock
 //! is held for moments, and whatever was saved since then keeps its records.
 use super::revisions::{self, Revision};
-use super::{MANIFEST_LIMIT, Manifest, ROOT, check_manifest, digest, invalid, read_member, recovery};
+use super::{MANIFEST_LIMIT, Manifest, ROOT, check_manifest, digest, invalid, read_member, read_payload, recovery};
 use crate::MAX_PROJECT_BYTES;
 use filmcraft_project::{Bin, BinEntry, Project};
 use serde::{Deserialize, Serialize};
@@ -146,12 +146,17 @@ pub fn keep_version(folder: &Path, revision: &str, keep: bool) -> io::Result<()>
 /// moves left to recover, and what a pending move relies on
 /// ([`super::TransferSave::pending_sources`]). None of them counts towards the limits.
 pub fn clean_up(folder: &Path) -> io::Result<usize> {
+    clean_up_with(folder, |record| fs::remove_file(record))
+}
+
+/// [`clean_up`], deleting each record with `delete`.
+fn clean_up_with(folder: &Path, mut delete: impl FnMut(&Path) -> io::Result<()>) -> io::Result<usize> {
     let (mut deleted, mut failed) = (0, None);
     'plan: loop {
         let catalog = Catalog::read(folder)?;
         let mut plan = match Plan::new(folder, &catalog) {
             Ok(Some(plan)) => plan,
-            Ok(None) => return Ok(deleted),
+            Ok(None) => return failed.map_or(Ok(deleted), Err),
             // Another cleanup may have deleted what this one read.
             Err(_) if Catalog::read(folder)? != catalog => continue,
             Err(e) => return Err(e),
@@ -175,7 +180,7 @@ pub fn clean_up(folder: &Path) -> io::Result<usize> {
             while start.elapsed() < HOLD
                 && let Some(hash) = plan.garbage.pop_first()
             {
-                match fs::remove_file(folder.join(hash)) {
+                match delete(&folder.join(hash)) {
                     Ok(()) => deleted += 1,
                     Err(e) if e.kind() == io::ErrorKind::NotFound => {}
                     Err(e) => failed = Some(e),
@@ -253,10 +258,13 @@ impl Plan {
         }
         // An older version may be the only whole one, unless the live one is. Its records are
         // read; those of the others, which can be gigabytes, only have to be there.
+        // No more of them than opening the project reads, however often the manifest names one.
+        let mut budget = MAX_PROJECT_BYTES;
         for hash in manifest(&bytes)?.hashes() {
-            if digest(&read_member(&folder.join(hash), MAX_PROJECT_BYTES)?) != *hash {
-                return Err(invalid(format!("the project has a damaged record: {hash}")));
-            }
+            read_payload(folder, hash, &mut budget).map_err(|e| match e.kind() {
+                io::ErrorKind::InvalidData => invalid(format!("the project has a damaged record: {hash}: {e}")),
+                _ => e,
+            })?;
         }
         let is_there = |hash: &String| fs::symlink_metadata(folder.join(hash)).is_ok_and(|m| m.is_file() && m.len() > 0);
         if used.iter().chain(&visited).chain(&snapshots).any(|hash| !is_there(hash) && *hash != digest(&bytes)) {
@@ -442,6 +450,40 @@ mod tests {
         plan.head = plan.seen.clone();
         assert!(!plan.catch_up(&folder).unwrap());
     }
+
+    /// A record that couldn't be deleted is still an error when, meanwhile, cleanup is turned off.
+    #[test]
+    fn a_failed_deletion_is_told_when_nothing_is_due_any_more() {
+        let dir = tempfile::tempdir().unwrap();
+        let (source, folder) = (dir.path().join("source.fcproj"), dir.path().join("folder"));
+        let mut project = Project::new("Feature");
+        let cut = project.new_sequence("Reel", Default::default(), 1, 1, None);
+        fs::write(&source, crate::encode(&project, false)).unwrap();
+        pack(&source, &folder, revisions::publish).unwrap();
+        let (mut session, _) = FolderSnapshot::open(&folder.join(ROOT)).unwrap();
+        let view = ProjectView::default();
+        let first = fs::read(folder.join(ROOT)).unwrap();
+        for frame in 1..=5 {
+            let mut next = project.clone();
+            next.sequence_mut(cut).unwrap().start_timecode = frame;
+            session.save(&project, &view, &next, &view).unwrap();
+            project = next;
+        }
+        let policy = RetentionPolicy { enabled: true, max_bin_backups: 1, versions_per_bin: 1 };
+        set_retention_policy(&folder, policy).unwrap();
+        let mut tried = 0;
+        let cleaned = clean_up_with(&folder, |_| {
+            tried += 1;
+            // Before the next record it looks again, at another version of the project.
+            fs::write(folder.join(ROOT), &first).unwrap();
+            Catalog { policy: RetentionPolicy { enabled: false, ..policy }, ..Catalog::read(&folder)? }.write(&folder)?;
+            thread::sleep(HOLD);
+            Err(io::Error::other("in use"))
+        });
+        assert_eq!(tried, 1);
+        assert_eq!(cleaned.unwrap_err().to_string(), "in use");
+    }
+
     #[test]
     fn a_backup_past_one_bins_limit_for_anothers_sake_does_not_count() {
         let policy = RetentionPolicy { enabled: true, max_bin_backups: 100, versions_per_bin: 2 };
