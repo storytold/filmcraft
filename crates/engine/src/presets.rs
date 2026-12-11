@@ -14,7 +14,8 @@
 //!   in `<data dir>/effect-presets.json`. Preset files (export/import) are JSON:
 //!   `{"format": "filmcraft.effect-presets", "version": 1, "presets": [EffectPreset…]}`.
 //!
-//! Commands: `presets.list`, `presets.save`, `presets.apply` (undoable), `presets.delete`,
+//! Commands: `presets.list`, `presets.save`, `presets.apply` (undoable), `presets.applyEffect`
+//! (undoable; applies a preset onto one effect already on a clip), `presets.delete`,
 //! `presets.rename`, `presets.export`, `presets.import`.
 
 use std::collections::BTreeMap;
@@ -587,6 +588,7 @@ pub(crate) fn effect_instance(id: &str) -> EffectInstance {
         post_fader: false,
         essential: false,
         layer: None,
+        analysis: None,
     })
 }
 
@@ -684,6 +686,8 @@ pub fn capture(it: &TrackItem, idx: &[usize], name: &str, description: &str, mod
     let mut effects: Vec<EffectInstance> = idx.iter().filter_map(|i| it.effects.get(*i).cloned()).collect();
     for e in &mut effects {
         e.essential = false;
+        // a preset file never carries a clip-specific analysis
+        crate::stabilizer::clear_analysis(e);
         for p in params_mut(e) {
             match mode {
                 None => {
@@ -743,6 +747,8 @@ pub fn instantiate(p: &EffectPreset, target: &TrackItem, size: (u32, u32)) -> Ve
     let geometric = (sx - 1.0).abs() > 1e-9 || (sy - 1.0).abs() > 1e-9;
     let mut out = p.effects.clone();
     for e in &mut out {
+        // an analysis belongs to the clip it was taken from (a preset file may carry one)
+        crate::stabilizer::clear_analysis(e);
         // Point params scale only when they are positions (the def kind says so)
         let point_ids: Vec<String> = e
             .def()
@@ -848,6 +854,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             true,
         ),
         spec("presets.apply", "Apply Preset", r#"{"preset":str,"clips":[id]?}"#, has_seq, apply, true),
+        spec("presets.applyEffect", "Apply Preset to Effect", r#"{"preset":str,"clip":id,"index":n}"#, has_seq, apply_effect, true),
         spec("presets.delete", "Delete Preset", r#"{"name":str}"#, always, delete, true),
         spec("presets.rename", "Rename Preset", r#"{"name":str,"to":str}"#, always, rename, true),
         spec("presets.export", "Export Presets", r#"{"path":str,"names":[str]?}"#, always, export, false),
@@ -974,6 +981,197 @@ fn apply(s: &mut Session, p: &Value) -> Result<Value> {
         Ok(n)
     })?;
     Ok(json!({"applied": n}))
+}
+
+/// Apply a preset to one effect already on a clip (Effect Controls ▸ right-click ▸ Apply Preset):
+/// the preset's effect of the same type takes the place of the one clicked (same index, same
+/// enabled state), so it configures that effect instead of adding a duplicate; any other effects
+/// the preset carries are added to the clip like [`apply`]. One undo step.
+///
+/// A preset without an effect of that type is refused instead of applying half of it.
+/// The first free layer UID at or after `next`, added to `used`.
+fn free_layer_uid(used: &mut std::collections::BTreeSet<u64>, next: &mut u64) -> Result<u64> {
+    loop {
+        if !used.contains(next) {
+            let uid = *next;
+            used.insert(uid);
+            *next = uid.saturating_add(1);
+            return Ok(uid);
+        }
+        match next.checked_add(1) {
+            Some(value) => *next = value,
+            None => return Err(bad("presets.applyEffect", "no free layer UID")),
+        }
+    }
+}
+
+fn apply_effect(s: &mut Session, p: &Value) -> Result<Value> {
+    let name = str_p(p, "preset").or_else(|| str_p(p, "name")).ok_or_else(|| bad("presets.applyEffect", "need `preset`"))?;
+    let clip = clip_p(p, "clip").ok_or_else(|| bad("presets.applyEffect", "need `clip`"))?;
+    let index = p
+        .get("index")
+        .and_then(|v| v.as_u64().or_else(|| v.as_f64().filter(|f| f.is_finite() && *f >= 0.0 && f.fract() == 0.0).map(|f| f as u64)))
+        .and_then(|n| usize::try_from(n).ok())
+        .ok_or_else(|| bad("presets.applyEffect", "index must be a nonnegative integer"))?;
+    let preset = s.presets.find(name).ok_or_else(|| bad("presets.applyEffect", format!("no preset `{name}`")))?;
+    let (target, is_audio_track) = {
+        let seq = s.active_sequence().ok_or(EngineError::NoSequence)?;
+        let (track, it) = seq.find_item(clip).ok_or_else(|| bad("presets.applyEffect", "no such clip"))?;
+        let is_audio = seq.track(track).is_some_and(|t| t.kind == TrackKind::Audio);
+        (it.clone(), is_audio)
+    };
+    let current = target.effects.get(index).ok_or_else(|| bad("presets.applyEffect", "no such effect on the clip"))?;
+    let effect = current.effect.clone();
+    let effect_name = current.def().map(|d| d.name).unwrap_or(effect.as_str()).to_string();
+    let size = clip_size(s, &target);
+    // prepare the preset for this clip (keyframes re-timed, geometry scaled), then use the effect of
+    // the type clicked and let the rest be added like `presets.apply`
+    // An imported preset can carry effects of the other kind (audio on a video clip): drop them
+    // exactly as `presets.apply` does, so they are neither stored nor counted as extras.
+    let effects: Vec<_> = instantiate(&preset, &target, size)
+        .into_iter()
+        .filter(|e| e.def().is_some_and(|d| (d.kind == filmcraft_project::EffectKind::Audio) == is_audio_track))
+        .collect();
+    let Some(pos) = effects.iter().position(|e| e.effect == effect) else {
+        return Err(bad("presets.applyEffect", format!("the preset `{name}` has no {effect_name} effect")));
+    };
+    let mut effects = effects;
+    let replacement = effects.remove(pos);
+    // A preset that repeats the clicked intrinsic effect would send the extra copy through
+    // `put_effects`, which replaces the same intrinsic slot and undoes the enabled state kept
+    // below; refuse the ambiguous preset instead.
+    if replacement.def().is_some_and(|d| d.intrinsic) && effects.iter().any(|e| e.effect == effect) {
+        return Err(bad("presets.applyEffect", format!("the preset `{name}` has more than one {effect_name} effect")));
+    }
+    let keep_uid = current.layer.as_ref().map(|layer| layer.uid);
+    // Reserve the layers the clip keeps and the pin targets they point at, including one whose
+    // parent is already missing: a fresh layer must not reuse that UID and make the pin follow it.
+    let mut used: std::collections::BTreeSet<u64> = std::collections::BTreeSet::new();
+    for (i, e) in target.effects.iter().enumerate() {
+        // the clicked effect is replaced by the preset, pin included
+        if i == index {
+            continue;
+        }
+        let Some(layer) = e.layer.as_ref() else { continue };
+        if layer.uid != 0 {
+            used.insert(layer.uid);
+        }
+        if let Some(filmcraft_project::graphic_design::PinTarget::Layer(uid)) = layer.pin.as_ref().map(|pin| &pin.to)
+            && *uid != 0
+        {
+            used.insert(*uid);
+        }
+    }
+    // Start from 1 rather than the highest used UID: an imported preset may contain `u64::MAX`,
+    // and saturating past it would loop forever in the synchronous apply command.
+    let mut next = 1;
+    let extra = effects.len();
+    let mut extras = effects;
+    let label = format!("Apply Preset {}", preset.name);
+    s.edit_sequence(&label, |q, _, _| {
+        let (_, it) = q.find_item_mut(clip).ok_or(filmcraft_edit::EditError::NoItem(clip))?;
+        let Some(slot) = it.effects.get_mut(index) else { return Err(bad("presets.applyEffect", "the effect is gone")) };
+        if slot.effect != effect {
+            return Err(bad("presets.applyEffect", "the effect changed while applying the preset"));
+        }
+        // Keep where it is, whether it is on, and the clicked layer's UID. Extra graphic layers
+        // get fresh UIDs (and their internal pins follow), so a multi-layer preset applied onto
+        // a layer with one of the preset's UIDs can't create duplicate identities.
+        let enabled = slot.enabled;
+        let mut batch = Vec::with_capacity(1 + extras.len());
+        batch.push(replacement);
+        batch.append(&mut extras);
+        // A preset saved from a stabilized clip must not enable stabilization on a clip that has
+        // no analysis: the flag is only meaningful together with a stored analysis.
+        for e in &mut batch {
+            if let Some(param) = e.params.get_mut("stabilize") {
+                param.value = filmcraft_project::ParamValue::Bool(false);
+                param.keyframes.clear();
+            }
+        }
+        // A preset saved as a subset can pin a layer to a parent that was not saved with it. That
+        // target is external: reserve it, so a fresh UID never reuses it and the pin keeps
+        // pointing at the same absent layer instead of following an unrelated new one.
+        let preset_uids: std::collections::BTreeSet<u64> =
+            batch.iter().filter_map(|e| e.layer.as_ref().map(|layer| layer.uid)).filter(|uid| *uid != 0).collect();
+        for e in &batch {
+            if let Some(filmcraft_project::graphic_design::PinTarget::Layer(uid)) = e.layer.as_ref().and_then(|layer| layer.pin.as_ref()).map(|pin| &pin.to)
+                && *uid != 0
+                && !preset_uids.contains(uid)
+            {
+                used.insert(*uid);
+            }
+        }
+        // Repeated source UIDs make a pin's target ambiguous: reject them before remapping.
+        let mut seen_layer_uids = std::collections::BTreeSet::new();
+        for e in &batch {
+            if let Some(layer) = e.layer.as_ref()
+                && layer.uid != 0
+                && !seen_layer_uids.insert(layer.uid)
+            {
+                return Err(bad("presets.applyEffect", "the preset repeats a layer UID, so its pins are ambiguous"));
+            }
+        }
+        let mut remap = BTreeMap::new();
+        if let Some(replacement) = batch.first_mut() {
+            // A preset that omits `layer` must still keep the clicked layer's UID: default layer
+            // metadata is created for it, so pins and template controls keep their target.
+            if let Some(keep) = keep_uid.filter(|keep| *keep != 0) {
+                if replacement.layer.is_none() {
+                    replacement.layer = Some(Box::new(filmcraft_project::graphic_design::LayerExtra::default()));
+                }
+                if let Some(layer) = replacement.layer.as_mut() {
+                    let old = layer.uid;
+                    layer.uid = keep;
+                    used.insert(keep);
+                    if old != 0 && old != keep {
+                        remap.insert(old, keep);
+                    }
+                }
+            } else if let Some(layer) = replacement.layer.as_mut()
+                && layer.uid != 0
+            {
+                // No clicked UID to retain: the preset's own UID may already belong to another
+                // layer of this clip, so give the replacement a free one instead.
+                let old = layer.uid;
+                if used.contains(&old) {
+                    let uid = free_layer_uid(&mut used, &mut next)?;
+                    layer.uid = uid;
+                    remap.insert(old, uid);
+                } else {
+                    used.insert(old);
+                }
+            }
+        }
+        for e in batch.iter_mut().skip(1) {
+            let Some(layer) = e.layer.as_mut() else { continue };
+            let old = layer.uid;
+            let uid = free_layer_uid(&mut used, &mut next)?;
+            layer.uid = uid;
+            if old != 0 {
+                remap.insert(old, uid);
+            }
+        }
+        for e in &mut batch {
+            if let Some(pin) = e.layer.as_mut().and_then(|layer| layer.pin.as_mut())
+                && let filmcraft_project::graphic_design::PinTarget::Layer(uid) = pin.to
+                && let Some(&new) = remap.get(&uid)
+            {
+                pin.to = filmcraft_project::graphic_design::PinTarget::Layer(new);
+            }
+        }
+        let mut batch = batch.into_iter();
+        let Some(mut replacement) = batch.next() else {
+            return Err(bad("presets.applyEffect", "the preset effect is missing"));
+        };
+        // Keyframes outside the span the preset animates belong to the effect it replaces.
+        merge_keyframes(&mut replacement, &*slot);
+        *slot = replacement;
+        slot.enabled = enabled;
+        put_effects(it, batch.collect());
+        Ok(())
+    })?;
+    Ok(json!({"applied": 1, "added": extra}))
 }
 
 /// Engine command handler to delete a user preset.

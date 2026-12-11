@@ -223,7 +223,12 @@ impl FormOwner for SyncOwner {
         match app.session.execute(cmd, p) {
             Ok(v) => {
                 app.ui.status = match self.kind {
-                    "synchronize" => tlf!("Synchronized {n} clip group(s)", n = v["moved"]),
+                    "synchronize" => match v["skipped"].as_array().map_or(0, Vec::len) {
+                        0 => tlf!("Synchronized {n} clip group(s)", n = v["moved"]),
+                        skipped => {
+                            tlf!("Synchronized {n} clip group(s). {skipped} clip(s) left in place because their audio did not match.", n = v["moved"], skipped)
+                        }
+                    },
                     "merge" => tl!("Merged clip created").into(),
                     _ => tlf!("Multi-camera source sequence with {n} camera(s)", n = v["cameras"].as_array().map_or(0, Vec::len)),
                 };

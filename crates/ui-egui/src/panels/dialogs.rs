@@ -144,7 +144,6 @@ pub fn show(app: &mut FilmcraftApp, ctx: &egui::Context) {
     super::media_browser::columns::pump(app, ctx);
     super::export_mode::presets::poll(app, ctx);
     super::monitor_view::poll_guides(app, ctx);
-    super::monitor_view::monitor_fullscreen_dialog(app, ctx);
     super::workspaces::dialogs(app, ctx);
     super::misc::history_dialogs(app, ctx);
 }
