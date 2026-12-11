@@ -171,6 +171,9 @@ fn cancelling_a_job_refuses_a_fractional_id() {
     // An integer-valued float is still an ID, so it reaches the lookup instead of being refused.
     let e = s.execute("jobs.cancel", json!({ "job": 1.0 })).unwrap_err().to_string();
     assert!(e.contains("no such job"), "{e}");
+    // 2^64 is not a u64: saturating it would target u64::MAX instead.
+    let e = s.execute("jobs.cancel", json!({ "job": 18446744073709551616.0 })).unwrap_err().to_string();
+    assert!(e.contains("need `job`"), "{e}");
 }
 
 #[test]
