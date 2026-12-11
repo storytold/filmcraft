@@ -126,7 +126,9 @@ pub(crate) fn param_row(app: &mut FilmcraftApp, b: &mut RowsBuild, at: ParamAt<'
     b.content.push(content);
     b.lanes.push(super::keys::lane_keys(clip, it, idx, mask, pd.id, param));
     if animated && graphable && open {
-        for speed in [false, true] {
+        // Time Remapping's speed is already a percentage curve.
+        let graphs: &[bool] = if at.is_remap_speed() { &[true] } else { &[false, true] };
+        for &speed in graphs {
             let content = RowContent::Detail { effect: idx, mask, param: pd.id, speed };
             b.infos.push(PropertyRowInfo::new(row_key(clip, &content), RowKind::Detail, "").enabled(enabled));
             b.content.push(content);

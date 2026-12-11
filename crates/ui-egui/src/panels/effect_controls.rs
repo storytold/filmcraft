@@ -31,6 +31,12 @@ pub(crate) struct ParamAt<'a> {
     pub(crate) pd: &'a ParamDef,
 }
 
+impl ParamAt<'_> {
+    fn is_remap_speed(&self) -> bool {
+        self.mask.is_none() && self.e.effect == "time_remap" && self.pd.id == "speed"
+    }
+}
+
 /// Clamps the shared list width while leaving room for the keyframe lane.
 pub(crate) fn list_width(requested: f32, width: f32) -> f32 {
     requested.clamp(260.0, (width - 70.0).max(260.0))
@@ -522,6 +528,60 @@ mod graph_drag_tests {
         assert_eq!(old.x, new.x);
         assert_ne!(old.y, new.y);
         assert_eq!(after[1], second);
+    }
+
+    /// The speed graph edits the intermediate playback-speed key without moving its neighbors.
+    #[test]
+    fn time_remapping_speed_graph_drags_the_intermediate_keyframe() {
+        let mut session = filmcraft_engine::Session::default();
+        session.execute("file.openDemoProject", json!({})).unwrap();
+        let seq = session.state.active_sequence.unwrap();
+        let clip = session.active_sequence().unwrap().video_tracks[0].items[0].id;
+        let item = std::sync::Arc::make_mut(&mut session.project).sequence_mut(seq).unwrap().find_item_mut(clip).unwrap().1;
+        let first = Keyframe::new(item.source_in + Tick(item.duration.0 / 4), ParamValue::Float(50.0));
+        let middle = Keyframe::new(item.source_in + Tick(item.duration.0 / 2), ParamValue::Float(100.0));
+        let last = Keyframe::new(item.source_in + Tick(item.duration.0 * 3 / 4), ParamValue::Float(200.0));
+        let index = item.effects.iter().position(|effect| effect.effect == "time_remap").unwrap();
+        item.effects[index].params.insert("speed".into(), Param { value: first.value.clone(), keyframes: vec![first.clone(), middle.clone(), last.clone()] });
+        let mut app = FilmcraftApp::new(session, &egui::Context::default());
+        app.ui.keyframe_selection = vec![KeyframeRef { clip: clip.0, effect: index, param: "speed".into(), mask: None, time: middle.time }];
+        let mut harness = ui_harness(vec2(800.0, 300.0), app, move |ui, app| {
+            let item = app.session.active_sequence().unwrap().find_item(clip).unwrap().1.clone();
+            let effect = &item.effects[index];
+            let definition = effect.def().unwrap().param("speed").unwrap();
+            let format = TimeFormat::timecode(app.session.sequence_rate());
+            let range = TimeRange::new(item.start, Tick(item.duration.0.max(1)));
+            let view = TimeView::fit(range, ui.available_width(), 0.0);
+            TimelineView::new("Graph", Bind::given(view), format, range.end()).show(ui, |ui, _| {
+                let at = ParamAt { clip, it: &item, idx: index, e: effect, mask: None, pd: definition };
+                graphs::show(app, ui, Cell::DetailLane, at, true);
+            });
+        });
+        let ctx = harness.ctx.clone();
+        crate::framework::before_input(&ctx, harness.state_mut());
+        ctx.request_repaint();
+        harness.step();
+        let key = format!("effectControls.speed.graph.keyframe.{}", middle.time.0);
+        let start = harness.query_by(|node| node.author_id() == Some(key.as_str())).expect("intermediate speed key").rect().center();
+        let end = start - vec2(0.0, 20.0);
+        for event in [
+            egui::Event::PointerMoved(start),
+            egui::Event::PointerButton { pos: start, button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() },
+            egui::Event::PointerMoved(end),
+            egui::Event::PointerButton { pos: end, button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() },
+        ] {
+            harness.input_mut().events.push(event);
+            let ctx = harness.ctx.clone();
+            crate::framework::before_input(&ctx, harness.state_mut());
+            ctx.request_repaint();
+            harness.step();
+        }
+        let item = harness.state().session.active_sequence().unwrap().find_item(clip).unwrap().1;
+        let after = &item.effects[index].params["speed"].keyframes;
+        assert_eq!(after[0], first);
+        assert_eq!(after[1].time, middle.time);
+        assert_ne!(after[1].value, middle.value);
+        assert_eq!(after[2], last);
     }
 
     /// A double-click on the empty value graph keys the parameter there; a scalar takes the pointer's value.
