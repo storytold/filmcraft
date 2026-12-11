@@ -220,6 +220,80 @@ fn avc_order_from_samples(r: &dyn filmcraft_media::ByteReader, samples: &[craft_
     }
 }
 
+/// ITU-T H.273 `Unspecified`.
+const UNSPECIFIED: u8 = 2;
+
+/// The colour the first picture's own bitstream describes, which fills in what the picture
+/// descriptor's labels leave out: the ProRes frame header, the VC-3 header's colour volume (a
+/// BT.2020 one; its zero value, BT.709, is what headers without the field carry too), the MPEG-2
+/// sequence display extension, or the SPS VUI in front of an AVC picture. `None` for other codecs
+/// and for a picture that says nothing or can't be read.
+///
+/// The flag is set for RGB VC-3: the decoder makes Y'CbCr from it with the matrix given here
+/// (BT.2020 or BT.709 by colour volume, [`crate::video::dnx_to_video_frame`]), so that matrix
+/// describes the samples and no label may replace it.
+fn bitstream_color(
+    file: &MxfFile,
+    bytes: &crate::Src,
+    track: usize,
+    mpeg: Option<&craft_video::mpeg2::SequenceInfo>,
+) -> Option<(crate::stream_color::ColorCodes, bool)> {
+    use crate::stream_color::ColorCodes;
+    use craft_video::dnx::ColorVolume;
+    let codec = &file.tracks.get(track)?.codec;
+    // the ProRes header parser wants the whole frame, and an AVC SPS can follow long SEI
+    let first = || file.read_sample(bytes, track, 0).ok();
+    let codes = match codec {
+        Codec::Mpeg2 => {
+            let (primaries, transfer, matrix) = mpeg?.colour?;
+            ColorCodes { primaries, transfer, matrix, full_range: None }
+        }
+        Codec::ProRes { .. } => {
+            let c = craft_video::prores::probe(&first()?).ok()?.color;
+            ColorCodes { primaries: c.primaries, transfer: c.transfer, matrix: c.matrix, full_range: None }
+        }
+        Codec::Vc3 => {
+            let h = craft_video::dnx::probe(&first()?).ok()?;
+            let rgb = h.rgb_planes();
+            let codes = match h.color_volume {
+                ColorVolume::Bt2020Ncl => ColorCodes { primaries: 9, transfer: UNSPECIFIED, matrix: 9, full_range: None },
+                ColorVolume::Bt2020Cl => ColorCodes { primaries: 9, transfer: UNSPECIFIED, matrix: 10, full_range: None },
+                _ if rgb => ColorCodes { primaries: UNSPECIFIED, transfer: UNSPECIFIED, matrix: 1, full_range: None },
+                _ => return None,
+            };
+            return Some((codes, rgb));
+        }
+        Codec::Avc { .. } => crate::stream_color::from_avc_access_unit(&first()?)?,
+        _ => return None,
+    };
+    Some((codes, false))
+}
+
+/// The colour of an MXF picture track: the descriptor's labels and range win, what they leave out
+/// comes from the first picture's own description (`picture`, see [`bitstream_color`]), and the
+/// rest defaults by frame size. The flag says whether anything in the file describes it.
+fn picture_color(
+    p: &craft_media::mxf::PictureInfo,
+    picture: Option<(crate::stream_color::ColorCodes, bool)>,
+    w: u32,
+    h: u32,
+) -> (filmcraft_color::ColorInfo, filmcraft_color::ColorAssumed, bool) {
+    let (primaries, transfer, matrix) = p.color_codes();
+    let rgb_matrix = picture.is_some_and(|(_, fixed)| fixed);
+    let stream = picture.map(|(codes, _)| codes);
+    let labels = crate::stream_color::ColorCodes {
+        primaries: primaries.unwrap_or(UNSPECIFIED),
+        transfer: transfer.unwrap_or(UNSPECIFIED),
+        matrix: if rgb_matrix { UNSPECIFIED } else { matrix.unwrap_or(UNSPECIFIED) },
+        // black and white reference levels say full range; without them the descriptor says
+        // nothing, and a bitstream that signals full range is believed
+        full_range: p.full_range().then_some(true),
+    };
+    let described = p.full_range() || primaries.or(transfer).or(matrix).is_some() || stream.is_some();
+    let sources: Vec<_> = [Some(labels), stream].into_iter().flatten().collect();
+    (crate::stream_color::resolve(w, h, &sources), crate::stream_color::assumed(&sources), described)
+}
+
 /// Bytes read from the front of every picture to find its slice header when the index has no
 /// temporal offsets (`avc_presentation_order`), and the longer read for pictures where that is
 /// not enough.
@@ -374,15 +448,19 @@ impl MxfSource {
                 pixel_format = crate::video::mpeg2_pixel_format(info, fo);
                 mpeg2_header = header.clone();
             }
-            let mut color = filmcraft_color::ColorInfo { matrix: filmcraft_frame::default_matrix(w, h), ..filmcraft_color::ColorInfo::REC709 };
             // CinemaDNG (developed: `dng` is set exactly when the probe succeeded)
-            if let Some(Ok((_, _, pf, _))) = &dng_probe {
+            let (color, assumed) = if let Some(Ok((_, _, pf, _))) = &dng_probe {
                 pixel_format = pf.clone();
-                color = filmcraft_media::still::dng::LINEAR_709;
-            } else if p.full_range() {
-                color.range = filmcraft_color::Range::Full;
-                explicit_color = Some(color);
-            }
+                (filmcraft_media::still::dng::LINEAR_709, filmcraft_color::ColorAssumed::ALL)
+            } else {
+                let picture = bitstream_color(&file, &bytes, vi, mpeg.as_ref().map(|m| &m.0));
+                let (color, assumed, described) = picture_color(&p, picture, w, h);
+                // frames get the same colour as the stream info, unless nothing in the file describes it
+                if described {
+                    explicit_color = Some(color);
+                }
+                (color, assumed)
+            };
             let secs = vcount as f64 / rate.as_f64().max(1e-9);
             let bytes_total: u64 = t.samples.iter().map(|s| s.size as u64).sum();
             video = Some(VideoStreamInfo {
@@ -396,7 +474,7 @@ impl MxfSource {
                 has_alpha: p.alpha_depth > 0,
                 bitrate: (secs > 0.0).then(|| (bytes_total as f64 * 8.0 / (t.samples.len().max(1) as f64 / rate.as_f64().max(1e-9))) as u64),
                 hdr: None,
-                color_assumed: Some(filmcraft_color::ColorAssumed::ALL),
+                color_assumed: Some(assumed),
             });
         }
         // Audio: all PCM sound tracks of the first track's rate, channels in track order
@@ -626,6 +704,122 @@ pub fn reader_opener(name: &str, head: &[u8], reader: &filmcraft_media::SharedRe
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Noise, so a coded frame is longer than a short head read.
+    fn noise<'a>(planes: impl IntoIterator<Item = &'a mut Vec<u16>>) {
+        let mut seed = 1u32;
+        for v in planes.into_iter().flat_map(|p| p.iter_mut()) {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            *v = 64 + (seed >> 22) as u16 % 876;
+        }
+    }
+
+    /// One ProRes 422 frame whose header says BT.2020 HLG.
+    fn prores_hlg() -> (craft_media::mxf::PictureCoding, Vec<u8>) {
+        use craft_video::prores::{ChromaFormat, ColorInfo, Encoder, EncoderConfig, Frame, Profile};
+        let hlg = ColorInfo { primaries: 9, transfer: 18, matrix: 9 };
+        let mut frame = Frame::new(512, 256, ChromaFormat::Yuv422, 10, false).unwrap();
+        frame.color = hlg;
+        noise([&mut frame.y, &mut frame.cb, &mut frame.cr]);
+        let data =
+            Encoder::with_config(EncoderConfig { color: hlg, threads: false, ..EncoderConfig::new(Profile::Standard, 512, 256) }).encode(&frame).unwrap();
+        (craft_media::mxf::PictureCoding::ProRes { profile: 3 }, data)
+    }
+
+    /// One H.264 IDR picture whose SPS says BT.2020 HLG, behind 8 KiB of SEI.
+    fn avc_hlg_after_long_sei() -> (craft_media::mxf::PictureCoding, Vec<u8>) {
+        use craft_video::h264::{ColorConfig, Encoder, EncoderConfig, YuvFrame};
+        let cfg = EncoderConfig {
+            color: ColorConfig { primaries: 9, transfer: 18, matrix: 9, full_range: false },
+            intra_only: true,
+            bframes: 0,
+            aud: false,
+            threads: 1,
+            ..EncoderConfig::new(128, 64, 25, 1)
+        };
+        let (y, c) = (vec![128u8; 128 * 64], vec![128u8; 64 * 32]);
+        let mut enc = Encoder::new(cfg).unwrap();
+        let mut packets = enc.encode(&YuvFrame { y: &y, u: &c, v: &c, y_stride: 128, uv_stride: 64 }, 0).unwrap();
+        packets.extend(enc.flush());
+        // user data unregistered (payload type 5): a 16-byte UUID and 8000 bytes, then the RBSP stop bit
+        let size = 16 + 8000;
+        let mut sei = vec![0, 0, 0, 1, 0x06, 5];
+        sei.extend(std::iter::repeat_n(0xFF, size / 255));
+        sei.push((size % 255) as u8);
+        sei.extend(std::iter::repeat_n(0x55, size));
+        sei.push(0x80);
+        sei.extend(&packets[0].data);
+        (craft_media::mxf::PictureCoding::Avc { profile_idc: 100, intra: true }, sei)
+    }
+
+    /// One RGB DNxHR 444 frame with the default BT.709 colour volume.
+    fn dnxhr_rgb_709() -> (craft_media::mxf::PictureCoding, Vec<u8>) {
+        use craft_video::dnx::{ChromaFormat, Encoder, Frame, Profile};
+        let mut frame = Frame::new(256, 128, ChromaFormat::Yuv444, 10, false);
+        frame.rgb = true;
+        noise([&mut frame.y, &mut frame.cb, &mut frame.cr]);
+        let data = Encoder::new(Profile::R444, 256, 128).unwrap().encode(&frame).unwrap();
+        (craft_media::mxf::PictureCoding::Vc3 { cid: 1270 }, data)
+    }
+
+    /// A one-picture MXF of `essence` with the descriptor labels `color` writes, and those of
+    /// `drop` (local tags) renamed to a tag no reader knows.
+    fn mxf_of((coding, data): (craft_media::mxf::PictureCoding, Vec<u8>), color: craft_media::mxf::ColorSpace, drop: &[u16]) -> Vec<u8> {
+        use craft_media::mxf::{FrameInfo, MxfWriter, PackageIds, Pattern, PictureDesc, Rational, WriterConfig};
+        assert!(data.len() > 4 << 10, "{} bytes", data.len());
+        let (w, h) = match coding {
+            craft_media::mxf::PictureCoding::ProRes { .. } => (512, 256),
+            craft_media::mxf::PictureCoding::Avc { .. } => (128, 64),
+            _ => (256, 128),
+        };
+        let mut cfg = WriterConfig::new(Pattern::Op1a, Rational::new(25, 1), PackageIds::from_seed("colour", "colour"));
+        cfg.picture = Some(PictureDesc { color, ..PictureDesc::new(coding, w, h) });
+        let mut w = MxfWriter::new(std::io::Cursor::new(Vec::new()), cfg).unwrap();
+        w.push_picture(&data, FrameInfo::intra()).unwrap();
+        let mut bytes = w.finish().unwrap().into_inner();
+        for tag in drop {
+            // local tag, 16-byte length, then the label; in every copy of the header metadata
+            let item = [tag.to_be_bytes(), [0x00, 0x10]].concat();
+            let at: Vec<usize> = bytes.windows(4).enumerate().filter(|(_, x)| *x == item.as_slice()).map(|(i, _)| i).collect();
+            assert!(!at.is_empty(), "no {tag:04x} label");
+            for i in at {
+                bytes[i..i + 2].copy_from_slice(&0x7FFFu16.to_be_bytes());
+            }
+        }
+        bytes
+    }
+
+    /// The descriptor's colour labels win over the picture's own colour description, and what
+    /// they leave out comes from the picture, in the stream info and in decoded frames alike.
+    /// RGB VC-3 is made Y'CbCr with the matrix of its colour volume, so that matrix stays.
+    #[test]
+    fn descriptor_labels_then_bitstream_colour() {
+        use craft_media::mxf::ColorSpace;
+        use filmcraft_color::{Matrix, Primaries, Transfer};
+        const PRIMARIES: u16 = 0x3219;
+        const TRANSFER: u16 = 0x3210;
+        const EQUATIONS: u16 = 0x321A;
+        let hlg = (Primaries::Bt2020, Transfer::Hlg, Matrix::Bt2020Ncl);
+        let rows = [
+            ("ProRes, HLG transfer label only", prores_hlg(), ColorSpace::Rec2020Hlg, &[PRIMARIES, EQUATIONS][..], hlg),
+            ("ProRes, no labels", prores_hlg(), ColorSpace::Rec2020Hlg, &[PRIMARIES, TRANSFER, EQUATIONS][..], hlg),
+            ("ProRes, Rec. 709 labels", prores_hlg(), ColorSpace::Rec709, &[][..], (Primaries::Bt709, Transfer::Bt709, Matrix::Bt709)),
+            ("AVC, no labels, SPS after long SEI", avc_hlg_after_long_sei(), ColorSpace::Rec2020Hlg, &[PRIMARIES, TRANSFER, EQUATIONS][..], hlg),
+            ("RGB DNxHR 444, BT.2020 labels", dnxhr_rgb_709(), ColorSpace::Rec2020Hlg, &[][..], (Primaries::Bt2020, Transfer::Hlg, Matrix::Bt709)),
+        ];
+        let mut wrong = Vec::new();
+        for (name, essence, labels, drop, want) in rows {
+            let src = MxfSource::open("colour.mxf", mxf_of(essence, labels, drop).into()).unwrap();
+            let v = src.info().video.as_ref().unwrap();
+            let f = src.video_frame(FrameRequest::full(Tick::ZERO)).unwrap();
+            let info = (v.color.primaries, v.color.transfer, v.color.matrix);
+            let frame = (f.color.primaries, f.color.transfer, f.color.matrix);
+            if info != want || frame != want || v.color_assumed != Some(filmcraft_color::ColorAssumed::default()) {
+                wrong.push(format!("{name}: want {want:?}, stream info {info:?} (assumed {:?}), decoded frame {frame:?}", v.color_assumed));
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
 
     #[test]
     fn timecode_frames_at_the_media_rate() {
