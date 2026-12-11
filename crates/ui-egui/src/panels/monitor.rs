@@ -339,8 +339,12 @@ fn picture_canvas(app: &mut FilmcraftApp, ui: &mut egui::Ui, picture: PicturePas
             }
             // the motion path's keyframe squares, registered for automation once the picture is painted
             let mut path_keys: Vec<(Rect, String)> = Vec::new();
+            // The picture's rectangle on screen, captured from the same quad that paints it: the
+            // grid follows the letterbox, zoom and pan instead of marking the viewport's thirds.
+            let mut picture_rect = None;
             let paint = AppPaint::new(|painter: &craft::ui::primitives::ContentPainterCx<'_>, view: craft::behavior::CanvasView| {
                 let rect = Rect::from_points(&view.quad(doc));
+                picture_rect = Some(rect);
                 if cinema {
                     painter.painter.rect_filled(view.rect, 0.0, egui::Color32::BLACK);
                 }
@@ -375,6 +379,10 @@ fn picture_canvas(app: &mut FilmcraftApp, ui: &mut egui::Ui, picture: PicturePas
             }
             if mv.safe_margins && !reference && !cinema {
                 SafeMargins::new(tl!("Safe Margins")).cross().show_at(ui, body.rect);
+            }
+            if mv.center_grid && !reference && !cinema {
+                let rect = picture_rect.unwrap_or(body.rect);
+                crate::panels::monitor_view::center_grid(ui.painter(), rect, mv.center_grid_pattern);
             }
             if !reference && !cinema && mv.display != DisplayMode::Composite && mv.display != DisplayMode::Comparison {
                 let label = match mv.display {
@@ -479,6 +487,7 @@ fn shown_view(saved: &crate::state::MonitorView, cinema: bool) -> crate::state::
         mv.display = DisplayMode::Composite;
         mv.multicam = false;
         mv.safe_margins = false;
+        mv.center_grid = false;
         mv.transparency_grid = false;
         mv.zoom = None;
         mv.show_rulers = false;
@@ -628,7 +637,10 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, which: Which)
                 }
             })
             .show_at(ui, rect, |ui, body| {
-                picture_content(&mut app.borrow_mut(), ui, body.rect, &data);
+                // The picture stands clear of the timecode row under it.
+                let mut area = body.rect;
+                area.max.y -= craft::ui::runtime::env::Env::of(ui).tokens.tokens().space.gap.row.min(area.height());
+                picture_content(&mut app.borrow_mut(), ui, area, &data);
             });
     }
 }

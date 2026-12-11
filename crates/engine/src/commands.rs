@@ -346,6 +346,19 @@ pub(crate) fn u64_p(p: &Value, k: &str) -> Option<u64> {
     p.get(k).and_then(|v| v.as_u64().or_else(|| v.as_f64().map(|f| f as u64)))
 }
 
+/// An ID that must be a whole number: `1` and `1.0` are accepted, `1.5` is refused instead of
+/// being truncated to a different ID.
+pub(crate) fn checked_u64_p(p: &Value, k: &str) -> Option<u64> {
+    match p.get(k)? {
+        Value::Number(n) => {
+            // `u64::MAX as f64` rounds up to 2^64, so the upper bound must be strict: `2^64`
+            // saturates to `u64::MAX` instead of being refused.
+            n.as_u64().or_else(|| n.as_f64().filter(|f| f.is_finite() && f.fract() == 0.0 && *f >= 0.0 && *f < u64::MAX as f64).map(|f| f as u64))
+        }
+        _ => None,
+    }
+}
+
 /// Typed dimensions/counts must not truncate, wrap or silently accept negative/fractional values.
 /// Integer-valued floats (`1920.0`, as JSON from many clients) are integers.
 pub(crate) fn checked_u32_p(p: &Value, key: &str, cmd: &str) -> Result<Option<u32>> {
@@ -1050,18 +1063,19 @@ fn edit_matching_sequence(s: &mut Session, p: &Value, item: Option<ItemId>, labe
 /// Import bytes as a media item (engine-level; the UI reads files through services).
 pub fn import_bytes(s: &mut Session, path: &str, bytes: std::sync::Arc<[u8]>, bin: Option<filmcraft_project::BinId>) -> Result<ItemId> {
     let name = std::path::Path::new(path).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| path.to_string());
-    let identity = crate::relink::identity_of_bytes(&bytes);
+    // bytes handed over, not a file opened: they have no stamp
+    let record =
+        filmcraft_project::FileRecord { file: crate::doc_path::spelled_out(path), stamp: None, identity: Some(crate::relink::identity_of_bytes(&bytes)) };
     let src = s.media.open_bytes(&name, bytes)?;
-    import_source(s, path, name, src, identity, bin)
+    import_source(s, path, name, src, record, bin)
 }
 
 /// Import a media file through the host's random-access reader ([`crate::Services::reader`]):
 /// only the container index is read now (web `Blob`s are never copied whole for containers).
 pub fn import_streamed(s: &mut Session, path: &str, bin: Option<filmcraft_project::BinId>) -> Result<ItemId> {
     let name = std::path::Path::new(path).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| path.to_string());
-    let identity = crate::relink::identity_of(&*s.services, path).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
-    let src = s.media.open_file(path, &*s.services)?;
-    import_source(s, path, name, src, identity, bin)
+    let (src, record) = s.media.open_file_recorded(path, &*s.services, crate::media_pool::Identify::Required)?;
+    import_source(s, path, name, src, record, bin)
 }
 
 /// Import the image sequence that the numbered still `path` starts (File ▸ Import with Image
@@ -1085,8 +1099,10 @@ fn import_image_sequence_at_rate(
         None => ImageSequenceRate::MetadataOr(crate::settings::timebase_rate(&s.prefs.media.indeterminate_timebase)),
     };
     let src = crate::media_pool::open_image_sequence_with_rate(path, &*s.services, rate, &name)?;
-    let identity = crate::relink::identity_of(&*s.services, path).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
-    let id = import_source(s, path, name, src, identity, bin)?;
+    // its frames are read as they are shown: what is recorded is the first, the file the item names
+    let record =
+        crate::media_pool::read_record(path, &*s.services, crate::media_pool::Identify::Required).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
+    let id = import_source(s, path, name, src, record, bin)?;
     Ok((id, frames.len(), missing))
 }
 
@@ -1100,7 +1116,7 @@ fn import_source(
     path: &str,
     name: String,
     src: filmcraft_media::SharedSource,
-    identity: filmcraft_project::MediaIdentity,
+    record: filmcraft_project::FileRecord,
     bin: Option<filmcraft_project::BinId>,
 ) -> Result<ItemId> {
     let mut info = src.info().clone();
@@ -1127,11 +1143,14 @@ fn import_source(
                 markers: vec![],
                 offline: false,
                 proxy: None,
-                identity: Some(identity),
+                proxy_made_from: None,
+                identity: record.identity,
+                last_read: Some(record),
             })),
             bin,
         ))
     })?;
+    s.note_reads(&[id]);
     s.media.insert_file(id, path, src);
     Ok(id)
 }
@@ -1269,12 +1288,15 @@ fn import_paths(
     }
     // Newly imported files may resolve paths the project already listed as offline
     // (issue #110): rebuild s.offline.missing so the "Media missing" badge clears, and drop
-    // the cached slate of every item that came back so the monitors show the file again.
+    // the cached slate of every item that came back so the monitors show the file again. The
+    // pool opens each anew, so the file as it is now is what the item reads.
     let was_missing = s.offline.missing.clone();
     crate::relink::refresh(s);
-    for item in was_missing.iter().filter(|i| !s.offline.missing.contains(i)) {
+    let back: Vec<ItemId> = was_missing.iter().copied().filter(|i| !s.offline.missing.contains(i)).collect();
+    for item in &back {
         s.media.remove(*item);
     }
+    s.read_anew(&back);
     Ok(out)
 }
 
@@ -1782,25 +1804,7 @@ fn build() -> Vec<CommandSpec> {
         r#"{"paths":[str],"bin":binId?,"imageSequence":bool?,"fps":f64? (image sequence only),"replace":bool?,"force":bool? (with replace)}"#;
     let mut v = vec![
         // ================= File =================
-        cmd!("file.newProject", "Project…", ["File", "New"], Some("Cmd+Alt+N"), r#"{"name":str,"force":bool?}"#, always, |s, p| {
-            let name = str_p(p, "name").unwrap_or("Untitled").to_string();
-            let snapshot = snapshot_if_dirty(s, bool_p(p, "force").unwrap_or(false))?;
-            crate::masks::discard_jobs(s);
-            s.project = std::sync::Arc::new(filmcraft_project::Project::new(&name));
-            s.project_instance = std::sync::Arc::new(());
-            s.document_epoch = s.document_epoch.wrapping_add(1);
-            s.history = Default::default();
-            s.history.limit = 200;
-            s.state = crate::Session::default().state;
-            if s.path.take().is_some() {
-                s.previews.reset_temp();
-            }
-            s.revision += 1;
-            s.saved_revision = s.revision;
-            s.events.push(crate::Event::ProjectChanged { revision: s.revision });
-            // the project as `project_inspect` names it (#1545: an agent needs no extra round trip)
-            Ok(json!({"name": name, "revision": s.revision, "snapshot": snapshot}))
-        }),
+        cmd!("file.newProject", "Project…", ["File", "New"], Some("Cmd+Alt+N"), r#"{"name":str?,"path":str?,"force":bool?}"#, always, new_project),
         cmd!("file.openDemoProject", "Demo Project", ["File", "New"], None, r#"{"force":bool?}"#, always, |s, p| {
             let snapshot = snapshot_if_dirty(s, bool_p(p, "force").unwrap_or(false))?;
             let (p, seq) = crate::demo::demo_project(&s.media);
@@ -2217,9 +2221,12 @@ fn build() -> Vec<CommandSpec> {
         query!("jobs.list", "List Jobs", "{}", |s, _| Ok(Value::Array(s.jobs.iter().map(|j| crate::export_tools::job_json(s, j)).collect()))),
         query!("perf.stats", "Performance Statistics", "{}", |s, _| Ok(crate::perf::stats(s))),
         cmd!("jobs.cancel", "Cancel Job", [], None, r#"{"job":id}"#, always, |s, p| {
-            let id = u64_p(p, "job").ok_or_else(|| bad("jobs.cancel", "need `job`"))?;
-            let j = s.jobs.iter().find(|j| j.id == id).ok_or_else(|| bad("jobs.cancel", "no such job"))?;
-            j.progress.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+            let id = checked_u64_p(p, "job").ok_or_else(|| bad("jobs.cancel", "need `job`"))?;
+            {
+                let j = s.jobs.iter().find(|j| j.id == id).ok_or_else(|| bad("jobs.cancel", "no such job"))?;
+                j.progress.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+            crate::stabilizer::cancel_job(s, id);
             Ok(Value::Null)
         }),
         // ================= Edit =================
@@ -3950,8 +3957,44 @@ fn build() -> Vec<CommandSpec> {
                 if bool_p(p, "begin").unwrap_or(false) {
                     s.history.merge_key = None;
                 }
+                // where the effect is, to stop a running Warp Stabilizer analysis if another of its
+                // parameters changes (the analysis flag itself was cleared by the edit)
+                let effect_at = match &eff {
+                    Value::Number(n) => n.as_u64().map(|n| n as usize),
+                    Value::String(sid) => s.active_sequence().and_then(|q| q.find_item(c)).and_then(|(_, it)| it.effects.iter().position(|e| &e.effect == sid)),
+                    _ => None,
+                };
+                // One resolved mask selector for the checks and for `target_param`: an empty or
+                // otherwise malformed `mask` targets the effect's own parameter in both, instead
+                // of being "present" to the checks and "absent" to the edit.
+                let mask_arg = u64_p(p, "mask").map(|m| m as usize);
+                let stops_stabilizer = pid != "stabilize" && mask_arg.is_none();
+                // switching the flag off stops a running analysis (the stored one stays, so on again
+                // works while it is usable); on needs an analysis to show, so the next check can refuse it
+                let stabilize_off = pid == "stabilize" && mask_arg.is_none() && val.as_bool() == Some(false);
+                let stabilize_on = pid == "stabilize" && mask_arg.is_none() && val.as_bool() == Some(true);
                 let (keyframes, value) = s.edit_sequence_as("Change Effect Parameter", merge.as_deref(), |q, _, _| {
+                    let fps = q.settings.frame_rate.as_f64();
                     let (_, it) = q.find_item_mut(c).ok_or(filmcraft_edit::EditError::NoItem(c))?;
+                    let ready = |it: &filmcraft_project::TrackItem, idx: usize| {
+                        let e = &it.effects[idx];
+                        let (method, detailed) = crate::stabilizer::method_of_effect(e);
+                        e.analysis.as_ref().is_some_and(|a| {
+                            filmcraft_render::vfx::analysis_usable(a, filmcraft_render::vfx::clip_key(it), method, detailed, fps, it.duration.seconds())
+                        })
+                    };
+                    if stabilize_on {
+                        let at_idx = match &eff {
+                            Value::Number(n) => n.as_u64().map(|n| n as usize),
+                            Value::String(sid) => it.effects.iter().position(|e| &e.effect == sid),
+                            _ => None,
+                        };
+                        if let Some(i) = at_idx.filter(|i| it.effects.get(*i).is_some_and(|e| e.effect == "warp_stabilizer"))
+                            && !ready(it, i)
+                        {
+                            return Err(bad("effects.setParam", "Warp Stabilizer has no analysis for this clip and its settings: run effects.stabilize"));
+                        }
+                    }
                     let mt = it.effect_time_at(at.unwrap_or_else(|| ph.clamp(it.start, (it.end() - Tick(1)).max(it.start))));
                     let e = match &eff {
                         Value::Number(n) => it.effects.get_mut(n.as_u64().unwrap_or(0) as usize),
@@ -3959,8 +4002,22 @@ fn build() -> Vec<CommandSpec> {
                         _ => None,
                     }
                     .ok_or_else(|| bad("effects.setParam", "no such effect on clip"))?;
+                    // Warp Stabilizer runs only while its Stabilize flag is set: changing any other
+                    // parameter stops the analysis (the caller cancels the job) and needs the
+                    // Stabilize button again, as Premiere does.
+                    if e.effect == "warp_stabilizer"
+                        && pid != "stabilize"
+                        && mask_arg.is_none()
+                        && let Some(sp) = e.param_mut("stabilize")
+                    {
+                        sp.value = filmcraft_project::ParamValue::Bool(false);
+                        sp.keyframes.clear();
+                        // the old analysis belongs to the parameters that were stabilised; a new
+                        // Stabilize press analyses again
+                        e.analysis = None;
+                    }
                     // the parameter's definition (a mask's own parameters have none)
-                    let def = if pq.get("mask").is_none_or(Value::is_null) { e.def().and_then(|d| d.param(&pid)) } else { None };
+                    let def = if mask_arg.is_none() { e.def().and_then(|d| d.param(&pid)) } else { None };
                     // a choice takes its option name as well as its index, as transition parameters do
                     let val = match (def.map(|d| &d.kind), &val) {
                         (Some(filmcraft_project::ParamKind::Choice(opts)), Value::String(name)) => {
@@ -4027,6 +4084,13 @@ fn build() -> Vec<CommandSpec> {
                     }
                     Ok((keyframes, accepted_value))
                 })?;
+                // Only a committed edit may stop the running analysis: a request the edit refuses
+                // (an unanimated `stabilize` with `keyframe: true`) leaves the job running.
+                if (stabilize_off || stops_stabilizer)
+                    && let Some(idx) = effect_at
+                {
+                    crate::stabilizer::cancel(s, c, idx);
+                }
                 // 0 keyframes: the value is static (`time` was not used)
                 Ok(json!({"keyframes": keyframes, "param": pid, "value": value}))
             }
@@ -4099,12 +4163,18 @@ fn build() -> Vec<CommandSpec> {
                 }
                 Ok(())
             })?;
+            crate::stabilizer::cancel(s, c, idx);
             Ok(Value::Null)
         }),
         cmd!("effects.resetParam", "Reset Parameter", [], None, r#"{"clip":id,"effect":str|index,"param":str}"#, has_seq, |s, p| {
             let c = clip_p(p, "clip").ok_or_else(|| bad("effects.resetParam", "need `clip`"))?;
             let pid = str_p(p, "param").ok_or_else(|| bad("effects.resetParam", "need `param`"))?.to_string();
             let eff = p.get("effect").cloned().unwrap_or(json!("motion"));
+            let effect_at = match &eff {
+                Value::Number(n) => n.as_u64().map(|n| n as usize),
+                Value::String(sid) => s.active_sequence().and_then(|q| q.find_item(c)).and_then(|(_, it)| it.effects.iter().position(|e| &e.effect == sid)),
+                _ => None,
+            };
             let frame = s.active_sequence().map(|q| (q.settings.width, q.settings.height)).unwrap_or((1920, 1080));
             let source = s.active_sequence().and_then(|q| q.find_item(c)).and_then(|(_, i)| s.project.source_size(i.item)).unwrap_or(frame);
             let ph = s.playhead();
@@ -4122,6 +4192,9 @@ fn build() -> Vec<CommandSpec> {
                 }
                 Ok(())
             })?;
+            if let Some(idx) = effect_at {
+                crate::stabilizer::cancel(s, c, idx);
+            }
             Ok(Value::Null)
         }),
         cmd!(
@@ -4404,6 +4477,7 @@ fn build() -> Vec<CommandSpec> {
     v.extend(crate::proxies::commands());
     v.extend(crate::project_manager::commands());
     v.extend(crate::masks::commands());
+    v.extend(crate::stabilizer::commands());
     v.extend(crate::presets::commands());
     v.extend(crate::export_tools::commands());
     v.extend(crate::transcript::commands());
@@ -4450,6 +4524,11 @@ fn reset_params(e: &mut filmcraft_project::EffectInstance, only: Option<&str>, f
                 e.params.insert(id, prm);
             }
         }
+    }
+    // any reset of Warp Stabilizer changes what was analysed: the flag goes off and the analysis
+    // goes with it, so the button has to be pressed again
+    if any {
+        crate::stabilizer::clear_analysis(e);
     }
     any
 }
@@ -5548,11 +5627,14 @@ fn name_project(p: &mut filmcraft_project::Project, name: String) {
 fn write_project(s: &mut Session, path: &str, adopt: bool) -> Result<Value> {
     let t0 = web_time::Instant::now();
     // Save As renames the project after its new file (not an edit: no undo step, not dirty).
+    let mut renamed_from = None;
     if adopt
         && let Some(name) = project_name_for(path)
         && s.project.name != name
     {
-        name_project(std::sync::Arc::make_mut(&mut s.project), name);
+        let p = std::sync::Arc::make_mut(&mut s.project);
+        renamed_from = Some((p.name.clone(), p.root.name.clone()));
+        name_project(p, name);
     }
     // what is open (sequence tabs, how each is shown) goes into the file beside the project
     let view = s.project_view();
@@ -5561,16 +5643,27 @@ fn write_project(s: &mut Session, path: &str, adopt: bool) -> Result<Value> {
     let stored = crate::doc_path::project_for_document(&s.project, Some(path), |p| s.media.follow(p));
     let bytes = filmcraft_format::encode_with_view(&stored, Some(&view), false);
     let mut backup = None;
-    if adopt && s.path.as_deref() == Some(path) && s.loaded_schema < filmcraft_format::SCHEMA_VERSION {
-        let b = schema_backup_path(path, s.loaded_schema);
-        if s.services.read_file(&b).is_err()
-            && let Ok(old) = s.services.read_file_bounded(path, filmcraft_format::MAX_PROJECT_BYTES)
-        {
-            s.services.write_file(&b, &old).map_err(|e| EngineError::Other(format!("{b}: {e}")))?;
-            backup = Some(b);
+    let written = (|| -> Result<()> {
+        if adopt && s.path.as_deref() == Some(path) && s.loaded_schema < filmcraft_format::SCHEMA_VERSION {
+            let b = schema_backup_path(path, s.loaded_schema);
+            if s.services.read_file(&b).is_err()
+                && let Ok(old) = s.services.read_file_bounded(path, filmcraft_format::MAX_PROJECT_BYTES)
+            {
+                s.services.write_file(&b, &old).map_err(|e| EngineError::Other(format!("{b}: {e}")))?;
+                backup = Some(b);
+            }
         }
+        s.services.write_file(path, &bytes).map_err(|e| EngineError::Other(format!("{path}: {e}")))
+    })();
+    if let Err(e) = written {
+        // nothing was saved: the project keeps its name
+        if let Some((name, root)) = renamed_from {
+            let p = std::sync::Arc::make_mut(&mut s.project);
+            p.name = name;
+            p.root.name = root;
+        }
+        return Err(e);
     }
-    s.services.write_file(path, &bytes).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
     if adopt {
         s.path = Some(path.to_string());
         s.previews_follow_path();
@@ -5581,6 +5674,65 @@ fn write_project(s: &mut Session, path: &str, adopt: bool) -> Result<Value> {
     Ok(json!({"path": path, "bytes": bytes.len(), "ms": t0.elapsed().as_secs_f64() * 1000.0, "backup": backup}))
 }
 
+/// The folder the file `path` is in, as [`Services::list_dir`](crate::Services::list_dir) takes it.
+fn parent_folder(path: &str) -> String {
+    std::path::Path::new(path).parent().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default()
+}
+
+/// `file.newProject`. With a `path`, the project starts saved there: named after the file, which must be new, in a folder
+/// that exists. The open project stays until that file is written.
+fn new_project(s: &mut Session, p: &Value) -> Result<Value> {
+    let path = str_p(p, "path").map(str::to_string);
+    let name = match &path {
+        Some(path) => project_name_for(path).ok_or_else(|| bad("file.newProject", "`path` needs a file name"))?,
+        None => str_p(p, "name").unwrap_or("Untitled").to_string(),
+    };
+    let project = filmcraft_project::Project::new(&name);
+    let taken = |path: &str| EngineError::Other(format!("{path}: a file with this name already exists"));
+    let no_folder = |path: &str| EngineError::Other(format!("{}: there is no folder here", parent_folder(path)));
+    if let Some(path) = &path {
+        // Checked before the open project's unsaved changes are copied. A folder the host can't list is left to the write.
+        if s.services.file_size(path).is_ok() {
+            return Err(taken(path));
+        }
+        if let Some(Err(e)) = s.services.list_dir(&parent_folder(path))
+            && matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory)
+        {
+            return Err(no_folder(path));
+        }
+    }
+    let snapshot = snapshot_if_dirty(s, bool_p(p, "force").unwrap_or(false))?;
+    if let Some(path) = &path {
+        // The folder can be gone by now: it isn't made again.
+        s.services.write_file_new_in_folder(path, &filmcraft_format::encode(&project, false)).map_err(|e| match e.kind() {
+            std::io::ErrorKind::AlreadyExists => taken(path),
+            std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory => no_folder(path),
+            _ => EngineError::Other(format!("{path}: {e}")),
+        })?;
+    }
+    crate::masks::discard_jobs(s);
+    if path.is_some() {
+        // as opening the file does
+        install_project(s, project, path.clone(), true);
+        s.note_recent_project();
+    } else {
+        s.project = std::sync::Arc::new(project);
+        s.project_instance = std::sync::Arc::new(());
+        s.document_epoch = s.document_epoch.wrapping_add(1);
+        s.history = Default::default();
+        s.history.limit = 200;
+        s.state = crate::Session::default().state;
+        if s.path.take().is_some() {
+            s.previews.reset_temp();
+        }
+        s.revision += 1;
+        s.saved_revision = s.revision;
+        s.events.push(crate::Event::ProjectChanged { revision: s.revision });
+    }
+    // the project as `project_inspect` names it (#1545: an agent needs no extra round trip)
+    Ok(json!({"name": name, "revision": s.revision, "snapshot": snapshot, "path": path}))
+}
+
 fn schema_backup_path(path: &str, schema: u32) -> String {
     let stem = path.strip_suffix(".fcproj").unwrap_or(path);
     format!("{stem} (schema v{schema} backup).fcproj")
@@ -5588,6 +5740,8 @@ fn schema_backup_path(path: &str, schema: u32) -> String {
 
 /// Make `proj` the session's project (fresh history, media pool and editor state).
 pub(crate) fn install_project(s: &mut Session, mut proj: filmcraft_project::Project, path: Option<String>, clean: bool) {
+    // analyses of the project that was open must not outlive it
+    filmcraft_render::vfx::clear_stabilizer_cache();
     // Stored paths become the files they name at load; what cannot be followed keeps its stored
     // path and the pool refuses it (#3067).
     crate::doc_path::absolutize(&mut proj, path.as_deref(), crate::doc_path::FindMedia::of(s));
@@ -5605,6 +5759,15 @@ pub(crate) fn install_project(s: &mut Session, mut proj: filmcraft_project::Proj
     s.document_epoch = s.document_epoch.wrapping_add(1);
     s.history = Default::default();
     s.history.limit = 200;
+    // The new pool opens every file anew: what is there now is what the project reads. Reads
+    // made for the project before are no longer anything its history can bring back. What the
+    // project saved of each file is the last read of it, which the watcher's first look compares
+    // the file with; a file a proxy's record needs is read anew in a job, and the proxy is read
+    // only once that read proves it current.
+    s.forget_reads();
+    let items: Vec<ItemId> = s.project.items.keys().copied().collect();
+    s.note_saved_reads(&items);
+    s.read_anew(&items);
     s.state = crate::Session::default().state;
     s.state.active_sequence = first;
     s.state.open_sequences = first.into_iter().collect();

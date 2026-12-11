@@ -23,7 +23,9 @@ pub(crate) fn project() -> (Arc<Project>, ItemId, SourceMap) {
                 markers: vec![],
                 offline: false,
                 proxy: None,
+                proxy_made_from: None,
                 identity: None,
+                last_read: None,
             })),
             None,
         )
@@ -236,7 +238,9 @@ fn caption_burn_in_h264_ffmpeg_oracle() {
             markers: vec![],
             offline: false,
             proxy: None,
+            proxy_made_from: None,
             identity: None,
+            last_read: None,
         })),
         None,
     );
@@ -436,7 +440,9 @@ fn gpu_hook_hostile_frame_sizes() {
                 markers: vec![],
                 offline: false,
                 proxy: None,
+                proxy_made_from: None,
                 identity: None,
+                last_read: None,
             })),
             None,
         );

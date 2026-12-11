@@ -15,16 +15,22 @@
 //! `<monitor>.settings.<command suffix>` (wrench menu, e.g. `program.settings.display.alpha`),
 //! `<monitor>.ruler.top`, `<monitor>.ruler.left`, `<monitor>.guide.<n>`,
 //! `program.compare.<prev|next|set>`, `source.waveform`, and in the dialogs `guides.add.*`,
-//! `guides.save.*`, `guides.manage.*`.
+//! `guides.save.*`, `guides.manage.*`, `monitorFullScreen.*`.
 
+use std::sync::{Arc, Mutex, PoisonError};
+
+use craft::ui::contract::Bind;
+use craft::ui::patterns::form_dialogs::{DialogFields, HostedParamDialog, Param, ParamDialog, ParamKind, ParamResult};
+use craft::ui::runtime::env::Label;
 use filmcraft_time::Tick;
 use serde_json::{Value, json};
 
 use crate::FilmcraftApp;
 use crate::dock::PanelKind;
 use crate::frames::Rgba;
+use crate::panels::command_forms::{self, Accepted, FormOwner};
 use crate::panels::monitor::Which;
-use crate::state::{DisplayMode, Guide, MonitorView, PlaybackRes};
+use crate::state::{CenterGridPattern, DisplayMode, Guide, MonitorChoice, MonitorView, PlaybackRes};
 
 /// Magnification levels (View ▸ Magnification and the monitor zoom menu).
 pub const ZOOMS: [(&str, f32); 10] =
@@ -46,6 +52,18 @@ const DISPLAY_NAMES: [(&str, DisplayMode); 8] = [
     ("audioWaveform", DisplayMode::AudioWaveform),
     ("comparison", DisplayMode::Comparison),
     ("videoAndWaveform", DisplayMode::VideoAndWaveform),
+];
+
+/// Golden-ratio section lines: 1 − φ and 1/φ (about 0.382 and 0.618).
+const GOLDEN_LOW: f32 = 0.381_966_02;
+const GOLDEN_HIGH: f32 = 0.618_034;
+
+/// The Centering Grid patterns in menu order: key, pattern.
+pub(crate) const CENTER_GRID_NAMES: [(&str, CenterGridPattern); 4] = [
+    ("thirds", CenterGridPattern::Thirds),
+    ("cross", CenterGridPattern::Cross),
+    ("goldenRatio", CenterGridPattern::GoldenRatio),
+    ("diagonals", CenterGridPattern::Diagonals),
 ];
 
 pub fn prefix(w: Which) -> &'static str {
@@ -77,7 +95,7 @@ pub(crate) fn app_guides(guides: &[craft::ui::canvas::Guide]) -> Vec<Guide> {
 }
 
 /// The monitor a `view.*` command acts on: `params.monitor`, else the focused monitor.
-fn which_of(app: &FilmcraftApp, params: &Value) -> Which {
+pub(crate) fn which_of(app: &FilmcraftApp, params: &Value) -> Which {
     match params.get("monitor").and_then(Value::as_str) {
         Some("source") => Which::Source,
         Some("program") => Which::Program,
@@ -134,6 +152,13 @@ pub(crate) fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, param
         v.zoom = zoom;
         v.pan = [0.0, 0.0];
         return Some(Ok(json!({"monitor": pfx, "zoom": zoom})));
+    }
+    if let Some(pattern) = rest.strip_prefix("centerGrid.") {
+        let (_, pattern) = CENTER_GRID_NAMES.iter().find(|(key, _)| *key == pattern)?;
+        let v = view_mut(app, w);
+        v.center_grid = true;
+        v.center_grid_pattern = *pattern;
+        return Some(Ok(json!({"monitor": pfx, "centerGrid": true, "pattern": pattern.label()})));
     }
     let r = match rest {
         "highQualityPlayback" => {
@@ -231,6 +256,11 @@ pub(crate) fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, param
             } else {
                 app.session.set_prefs(next).map(|_| json!({"deleted": name})).map_err(|e| format!("saving preferences: {e}"))
             }
+        }
+        "centerGrid" => {
+            let v = view_mut(app, w);
+            v.center_grid = toggled(v.center_grid, params);
+            Ok(json!({"monitor": pfx, "centerGrid": v.center_grid}))
         }
         "compare.setReference" => {
             let t = params
@@ -421,9 +451,13 @@ pub fn checked(app: &FilmcraftApp, id: &str) -> Option<bool> {
     if let Some(z) = rest.strip_prefix("magnification.") {
         return Some(if z == "fit" { v.zoom.is_none() } else { ZOOMS.iter().find(|(n, _)| *n == z).is_some_and(|(_, f)| v.zoom == Some(*f)) });
     }
+    if let Some(pattern) = rest.strip_prefix("centerGrid.") {
+        return CENTER_GRID_NAMES.iter().find(|(key, _)| *key == pattern).map(|(_, pattern)| v.center_grid && v.center_grid_pattern == *pattern);
+    }
     match rest {
         "highQualityPlayback" => Some(v.high_quality),
         "safeMargins" => Some(v.safe_margins),
+        "centerGrid" => Some(v.center_grid),
         "transparencyGrid" => Some(v.transparency_grid),
         "showRulers" => Some(v.show_rulers),
         "showGuides" => Some(v.show_guides),
@@ -462,4 +496,116 @@ pub fn channel_view(img: &Rgba, mode: DisplayMode) -> Rgba {
         px.extend_from_slice(&[v, v, v, 255]);
     }
     Rgba { w: img.w, h: img.h, px }
+}
+
+/// The Centering Grid's lines over `pic` for `pattern`, the centre cross last. Empty when the
+/// picture has no area (an empty or infinite rect must not reach the painter).
+pub fn center_grid_lines(pic: egui::Rect, pattern: CenterGridPattern) -> Vec<[egui::Pos2; 2]> {
+    if !pic.is_positive() || !pic.min.is_finite() || !pic.max.is_finite() {
+        return Vec::new();
+    }
+    let (x0, y0, w, h) = (pic.left(), pic.top(), pic.width(), pic.height());
+    let (x1, y1) = (pic.right(), pic.bottom());
+    let (cx, cy) = (pic.center().x, pic.center().y);
+    let mut lines = match pattern {
+        CenterGridPattern::Thirds => vec![
+            [egui::pos2(x0 + w / 3.0, y0), egui::pos2(x0 + w / 3.0, y1)],
+            [egui::pos2(x0 + 2.0 * w / 3.0, y0), egui::pos2(x0 + 2.0 * w / 3.0, y1)],
+            [egui::pos2(x0, y0 + h / 3.0), egui::pos2(x1, y0 + h / 3.0)],
+            [egui::pos2(x0, y0 + 2.0 * h / 3.0), egui::pos2(x1, y0 + 2.0 * h / 3.0)],
+        ],
+        CenterGridPattern::GoldenRatio => vec![
+            [egui::pos2(x0 + w * GOLDEN_LOW, y0), egui::pos2(x0 + w * GOLDEN_LOW, y1)],
+            [egui::pos2(x0 + w * GOLDEN_HIGH, y0), egui::pos2(x0 + w * GOLDEN_HIGH, y1)],
+            [egui::pos2(x0, y0 + h * GOLDEN_LOW), egui::pos2(x1, y0 + h * GOLDEN_LOW)],
+            [egui::pos2(x0, y0 + h * GOLDEN_HIGH), egui::pos2(x1, y0 + h * GOLDEN_HIGH)],
+        ],
+        CenterGridPattern::Diagonals => vec![[egui::pos2(x0, y0), egui::pos2(x1, y1)], [egui::pos2(x1, y0), egui::pos2(x0, y1)]],
+        CenterGridPattern::Cross => Vec::new(),
+    };
+    lines.push([egui::pos2(cx, y0), egui::pos2(cx, y1)]);
+    lines.push([egui::pos2(x0, cy), egui::pos2(x1, cy)]);
+    lines
+}
+
+/// Paint the Centering Grid `pattern` over the picture `pic`.
+pub fn center_grid(p: &egui::Painter, pic: egui::Rect, pattern: CenterGridPattern) {
+    let cp = p.with_clip_rect(pic);
+    for line in center_grid_lines(pic, pattern) {
+        cp.line_segment(line, egui::Stroke::new(1.0, egui::Color32::from_white_alpha(100)));
+    }
+}
+
+/// The displays Full Screen on Monitor's form offers.
+struct Displays {
+    /// The option id of the first one. Displays listed again get new ids, so a choice from an older list fits none of them.
+    first: usize,
+    list: Vec<MonitorChoice>,
+}
+
+impl Displays {
+    fn options(&self) -> Vec<(String, Label)> {
+        let label = |display: &MonitorChoice| {
+            let name = if display.name.is_empty() { tlf!("Monitor {n}", n = display.index + 1) } else { display.name.clone() };
+            if display.primary {
+                tlf!("{name} — {width} × {height} (Primary)", name, width = display.width, height = display.height)
+            } else {
+                tlf!("{name} — {width} × {height}", name, width = display.width, height = display.height)
+            }
+        };
+        self.list.iter().enumerate().map(|(at, display)| ((self.first + at).to_string(), label(display).into())).collect()
+    }
+
+    fn chosen(&self, option: &str) -> Option<&MonitorChoice> {
+        self.list.get(option.parse::<usize>().ok()?.checked_sub(self.first)?)
+    }
+
+    fn relist(&mut self, list: Vec<MonitorChoice>) {
+        self.first += self.list.len();
+        self.list = list;
+    }
+}
+
+/// Opens the form that asks which of `displays` Full Screen on Monitor uses for the Source (else the Program) Monitor.
+pub(crate) fn choose_display(app: &mut FilmcraftApp, ctx: &egui::Context, source: bool, displays: Vec<MonitorChoice>) -> Result<Value, String> {
+    let primary = displays.iter().position(|display| display.primary).unwrap_or(0);
+    let mut fields = DialogFields::new();
+    fields.set("display", primary.to_string());
+    let displays = Arc::new(Mutex::new(Displays { first: 0, list: displays }));
+    let owner = ChooseDisplay { source, displays: displays.clone() };
+    let form = HostedParamDialog::new(ctx, "monitorFullScreen", fields, move |fields| {
+        let options = displays.lock().unwrap_or_else(PoisonError::into_inner).options();
+        let rows = vec![
+            Param::read_only_text("note", "", tl!("Choose the display for the full screen preview.")).full_width(),
+            Param::new("display", tl!("Display"), ParamKind::radio(options, None)).stacked_options(),
+        ];
+        ParamDialog::new("monitorFullScreen", tl!("Full Screen on Monitor"), rows)
+            .ok_label(tl!("Full Screen").into())
+            .values(Bind::bound(fields))
+            .shaped(command_forms::width(command_forms::CLIP_DIALOG))
+    });
+    command_forms::open(app, ctx, form, Box::new(owner))
+}
+
+struct ChooseDisplay {
+    source: bool,
+    displays: Arc<Mutex<Displays>>,
+}
+
+impl FormOwner for ChooseDisplay {
+    fn accept(&mut self, app: &mut FilmcraftApp, ctx: &egui::Context, result: &ParamResult) -> Accepted {
+        use crate::panels::keyboard::{ChooseError, choose_monitor_fullscreen};
+        let mut displays = self.displays.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(display) = result.fields.text("display").and_then(|option| displays.chosen(option)).cloned() else {
+            return Accepted::Refused(tl!("Choose a display").into());
+        };
+        match choose_monitor_fullscreen(app, ctx, self.source, &display) {
+            Ok(_) => Accepted::Close,
+            Err(ChooseError::Changed(list)) => {
+                displays.relist(list);
+                Accepted::Refused(tl!("The connected displays changed. Choose again.").into())
+            }
+            Err(ChooseError::Failed(error)) => Accepted::Refused(error),
+        }
+    }
 }

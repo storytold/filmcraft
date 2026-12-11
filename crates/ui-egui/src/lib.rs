@@ -258,6 +258,13 @@ pub struct FilmcraftApp {
     pub native_menu: Option<craft::menu::NativeMenu>,
     /// The intake of OS open requests, set by the web `start` (`None` by default).
     pub(crate) intake: Option<craft::platform::open::IntakeSender>,
+    /// What the OS asks of the desktop app from outside (macOS: files opened from Finder, the Dock's Quit), read every
+    /// logic pass.
+    pub(crate) os_requests: Option<std::rc::Rc<craft::platform::open::FileIntake>>,
+    /// The files of each request to open some, waiting for the save prompt's answer.
+    pub(crate) os_files: std::collections::VecDeque<Vec<std::path::PathBuf>>,
+    /// The last frame of a Quit the OS asked for: the one its close request arrives in.
+    pub(crate) quit_frame: Option<u64>,
     /// Where the app colour editor gets its system panel from.
     pub color_panel: widgets::color_picker::ColorPanelSource,
     /// The one app-held system colour panel the app colour editor lends to its picker.
@@ -401,6 +408,9 @@ pub struct FilmcraftApp {
     /// A plain notice the host posts (Nightly session health), shown above the status bar
     /// until dismissed (see [`notices`]). Not a modal: a Launcher start has nobody to dismiss one.
     pub notice: Option<notices::Notice>,
+    /// The card that tells the keys taken out of the saved shortcut sets, while one is posted (see
+    /// [`panels::shortcuts`]), with how many of the pending keys it names.
+    pub(crate) shortcuts_notice: Option<(craft::ui::runtime::toast::ToastId, usize)>,
     /// Fault injection for robustness tests: the next UI pass panics.
     #[doc(hidden)]
     pub panic_next_frame: bool,

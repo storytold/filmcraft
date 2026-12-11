@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 
 use filmcraft_media::{DemoScene, SharedSource};
-use filmcraft_project::ItemId;
+use filmcraft_project::{ItemId, Project};
 use filmcraft_render::SourceProvider;
 use serde_json::json;
 
@@ -82,6 +82,19 @@ fn a_file_still_being_written_is_tried_again() {
     assert_eq!(refresh(&mut s), json!({"refreshed": [items[0].0]}));
 }
 
+/// Wait for the look [`Session::start_media_scan`] began and apply it, as the interface does when
+/// it polls: to the project as it is by then.
+fn finish_look(s: &mut Session) -> serde_json::Value {
+    let t0 = std::time::Instant::now();
+    loop {
+        if let Some(r) = s.poll_media_scan() {
+            return r.unwrap();
+        }
+        assert!(t0.elapsed().as_secs() < 10, "the look never finished");
+        std::thread::yield_now();
+    }
+}
+
 #[test]
 fn a_background_look_reads_changed_media_again() {
     let root = tmp_dir("watch-scan");
@@ -90,14 +103,7 @@ fn a_background_look_reads_changed_media_again() {
     let (mut s, items, _) = session_with(&[&a]);
     let look = |s: &mut Session| {
         s.start_media_scan();
-        let t0 = std::time::Instant::now();
-        loop {
-            if let Some(r) = s.poll_media_scan() {
-                return r.unwrap();
-            }
-            assert!(t0.elapsed().as_secs() < 10, "the look never finished");
-            std::thread::yield_now();
-        }
+        finish_look(s)
     };
     assert_eq!(look(&mut s), json!({"refreshed": []}));
     rerender(&a, DemoScene::CityNight, 24);
@@ -250,4 +256,231 @@ fn only_file_media_is_watched() {
     assert!(crate::media_watch::has_media_files(&s.project));
     s.execute("media.makeOffline", json!({"items": [item]})).unwrap();
     assert!(!crate::media_watch::has_media_files(&s.project));
+}
+
+/// The watcher stops looking at the file of media made offline, and a look that runs meanwhile
+/// must not forget what the file was when it was last seen: if the file is replaced while the
+/// media is offline, that change is still owed, and the first look after an undo brings the media
+/// back opens the file again (seen for the first time, it would only be remembered, and the
+/// change never read).
+#[test]
+fn a_file_replaced_while_made_offline_is_read_again_when_the_media_comes_back() {
+    let root = tmp_dir("watch-offline-return");
+    let a = root.join("a.mov");
+    make_movie(&a, DemoScene::Aurora, W, H, 12);
+    let (mut s, items, _) = session_with(&[&a]);
+    let item = items[0];
+    let length = s.project.item(item).unwrap().duration();
+    assert_eq!(refresh(&mut s), json!({"refreshed": []}), "the premise: the file's stamp is remembered");
+    s.execute("media.makeOffline", json!({"items": [item.0]})).unwrap();
+    rerender(&a, DemoScene::CityNight, 24);
+    assert_eq!(refresh(&mut s), json!({"refreshed": []}), "the watcher does not read the file of made-offline media");
+    assert!(s.undo().is_some(), "Make Offline is taken back");
+    assert_eq!(refresh(&mut s), json!({"refreshed": [item.0]}), "the media back online gets its changed file opened again");
+    let m = s.project.item(item).unwrap().as_media().unwrap().clone();
+    assert_eq!(m.info.duration.0, length.0 * 2, "the new length");
+    let after = frame_rgba(&mut s, 3, 1.0).2;
+    assert!(psnr(&after, &reference("watch-offline-return-ref", DemoScene::CityNight, 24)) > 40.0, "the reopened file's picture");
+}
+
+/// A look that began while media was made offline does not take its file. When an undo brings the
+/// media back before the look is applied, the file must keep the stamp it was last seen with: seen
+/// for the first time by the next look, a change made while the media was offline is never read.
+#[test]
+fn a_look_begun_while_media_was_offline_keeps_its_files_stamp_for_the_media_an_undo_brings_back() {
+    let root = tmp_dir("watch-offline-at-look");
+    let (a, b) = (root.join("a.mov"), root.join("b.mov"));
+    make_movie(&a, DemoScene::Aurora, W, H, 12);
+    make_movie(&b, DemoScene::Aurora, W, H, 12);
+    let (mut s, items, _) = session_with(&[&a, &b]);
+    let item = items[0];
+    let length = s.project.item(item).unwrap().duration();
+    refresh(&mut s);
+    s.execute("media.makeOffline", json!({"items": [item.0]})).unwrap();
+    rerender(&a, DemoScene::CityNight, 24);
+    s.start_media_scan();
+    assert!(s.media_scan.is_some(), "the premise: a look of the file still online began");
+    assert!(s.undo().is_some(), "Make Offline is taken back before the look is applied");
+    assert_eq!(finish_look(&mut s), json!({"refreshed": []}), "the look did not take the file of media made offline");
+    assert_eq!(refresh(&mut s), json!({"refreshed": [item.0]}), "the next look reads the file changed while its media was offline");
+    assert!(s.project.item(item).unwrap().duration() > length, "the clip takes the new file's length");
+}
+
+/// A look finds a changed file, and the media on it is made offline before the look is applied:
+/// nothing reads the change then, so it must stay owed, and the first look after an undo brings
+/// the media back reads the file. Taken as seen, the change would never be read.
+#[test]
+fn a_change_found_by_a_look_applied_after_its_media_went_offline_is_read_when_the_media_comes_back() {
+    let a = tmp_dir("watch-offline-before-apply").join("a.mov");
+    make_movie(&a, DemoScene::Aurora, W, H, 12);
+    let (mut s, items, _) = session_with(&[&a]);
+    let item = items[0];
+    let length = s.project.item(item).unwrap().duration();
+    refresh(&mut s);
+    rerender(&a, DemoScene::CityNight, 24);
+    s.start_media_scan();
+    s.execute("media.makeOffline", json!({"items": [item.0]})).unwrap();
+    assert_eq!(finish_look(&mut s), json!({"refreshed": []}), "media made offline is not read");
+    assert!(s.undo().is_some(), "Make Offline is taken back");
+    assert_eq!(refresh(&mut s), json!({"refreshed": [item.0]}), "the change the look found is read once the media is back");
+    assert!(s.project.item(item).unwrap().duration() > length, "the clip takes the new file's length");
+}
+
+/// Media still online on a file that media made offline also uses reads a change of the file
+/// once, like media on a file of its own: the change is read, so the looks after it find nothing
+/// to read again.
+#[test]
+fn a_file_shared_with_media_made_offline_is_read_once_for_the_media_still_online() {
+    let a = tmp_dir("watch-offline-shared").join("a.mov");
+    make_movie(&a, DemoScene::Aurora, W, H, 12);
+    let (mut s, items, _) = session_with(&[&a]);
+    let imported = s.execute("file.import", json!({"paths": [a.to_string_lossy()]})).unwrap();
+    let other = ItemId(imported["items"][0].as_u64().unwrap());
+    assert!(other != items[0], "the premise: another item on the same file");
+    refresh(&mut s);
+    s.execute("media.makeOffline", json!({"items": [items[0].0]})).unwrap();
+    rerender(&a, DemoScene::CityNight, 24);
+    assert_eq!(refresh(&mut s), json!({"refreshed": [other.0]}), "the media still online reads the change");
+    assert_eq!(refresh(&mut s), json!({"refreshed": []}), "once, not on every look");
+}
+
+/// A caller that kept the project as it was while the media was online (a job that queues and
+/// opens its sources only later) comes round after Make Offline. It reads the *current*
+/// generation, so only the record the transition itself wrote can keep its view of the old file
+/// out of the shared cache and off the item's word on itself — the word the proxy builder and the
+/// export report read, and which would otherwise let a made-offline clip's proxy be transcoded
+/// from the slate.
+#[test]
+fn an_export_that_kept_an_online_snapshot_leaves_made_offline_media_saying_offline() {
+    use filmcraft_render::offline::OfflineReason;
+    let root = tmp_dir("pool-stale-online");
+    let a = root.join("a.mov");
+    make_movie(&a, DemoScene::Aurora, W, H, 12);
+    let (mut s, items, _) = session_with(&[&a]);
+    let item = items[0];
+    let online = s.project.clone();
+    s.execute("media.makeOffline", json!({"items": [item.0]})).unwrap();
+    let open = |s: &Session, p: &Project| s.media.source_for(p, item, &*s.services).unwrap();
+    let stale = open(&s, &online);
+    assert_eq!(
+        s.media.offline_status(item).map(|st| st.reason),
+        Some(OfflineReason::MadeOffline),
+        "Make Offline's own record outlives the stale open, before any view has asked"
+    );
+    let slate = open(&s, &s.project);
+    assert!(!Arc::ptr_eq(&stale, &slate), "the stale snapshot got its own file, uncached");
+    assert!(Arc::ptr_eq(&open(&s, &s.project), &slate), "the live slate is the one cached from then on");
+    assert_eq!(s.media.offline_status(item).map(|st| st.reason), Some(OfflineReason::MadeOffline), "and the item still says offline");
+}
+
+/// Its mirror: a caller that kept the made-offline snapshot comes round after an undo brought the
+/// media back. The stale slate claims neither the item's word on the flag nor the cache the
+/// brought-back file was opened into, and the live item keeps the source its file now backs.
+#[test]
+fn an_export_that_kept_an_offline_snapshot_leaves_brought_back_media_on_its_file() {
+    let root = tmp_dir("pool-stale-offline");
+    let a = root.join("a.mov");
+    make_movie(&a, DemoScene::Aurora, W, H, 12);
+    let (mut s, items, _) = session_with(&[&a]);
+    let item = items[0];
+    s.execute("media.makeOffline", json!({"items": [item.0]})).unwrap();
+    let offline_snap = s.project.clone();
+    assert!(s.undo().is_some(), "the media is back online");
+    let open = |s: &Session, p: &Project| s.media.source_for(p, item, &*s.services).unwrap();
+    open(&s, &offline_snap);
+    assert!(s.media.offline_status(item).is_none(), "the stale slate records nothing over the brought-back media");
+    let opened = open(&s, &s.project);
+    open(&s, &offline_snap);
+    assert!(Arc::ptr_eq(&open(&s, &s.project), &opened), "the live source outlives the stale slate, cached or not");
+}
+
+/// A read that changes an item's record of its file lets go of the item's source, but not of the
+/// word the last change of its offline flag wrote: a read moves no flag. Here the watcher reads a
+/// file written over by bytes that won't open, for media still online on it, and every item on the
+/// file takes that read, also one made offline or brought back by an undo. A caller that kept the
+/// project from the other side of the flag's change then comes round, as an export does in
+/// `an_export_that_kept_an_online_snapshot_leaves_made_offline_media_saying_offline` and its
+/// mirror, and must find the item's word where the change left it.
+#[test]
+fn a_read_that_changes_a_record_leaves_the_offline_flags_word_on_the_item() {
+    use filmcraft_render::offline::OfflineReason;
+    for brought_back in [false, true] {
+        let a = tmp_dir(if brought_back { "watch-read-brought-back" } else { "watch-read-made-offline" }).join("a.mov");
+        make_movie(&a, DemoScene::Aurora, W, H, 12);
+        let (mut s, items, _) = session_with(&[&a]);
+        let item = items[0];
+        s.execute("file.import", json!({"paths": [a.to_string_lossy()]})).unwrap();
+        refresh(&mut s);
+        let online = s.project.clone();
+        s.execute("media.makeOffline", json!({"items": [item.0]})).unwrap();
+        let offline = s.project.clone();
+        if brought_back {
+            assert!(s.undo().is_some(), "Make Offline is taken back");
+        }
+        let record = |s: &Session| s.project.item(item).unwrap().as_media().unwrap().last_read.clone();
+        let before = record(&s);
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        std::fs::write(&a, b"not a movie, and not the file the items read").unwrap();
+        refresh(&mut s);
+        assert_ne!(record(&s), before, "the premise: the item takes the watcher's read of its file");
+        let open = |s: &Session, p: &Project| s.media.source_for(p, item, &*s.services).unwrap();
+        if brought_back {
+            open(&s, &offline);
+            assert!(s.media.offline_status(item).is_none(), "the stale slate records nothing over the brought-back media");
+        } else {
+            open(&s, &online);
+            assert_eq!(s.media.offline_status(item).map(|st| st.reason), Some(OfflineReason::MadeOffline), "the made-offline item still says so");
+        }
+    }
+}
+
+/// The media's own file, and its path, record nothing: an item as a project saved before the
+/// records existed brings it. What the file keeps while only made-offline media uses it is all
+/// a later look can tell a change from: nothing on the file compares with the file any more.
+/// `a_file_replaced_while_made_offline_is_read_again_when_the_media_comes_back` runs the same
+/// sequence for media that record their file, where the comparison covers for the stamp too.
+#[test]
+fn a_file_replaced_while_made_offline_is_read_again_when_an_item_with_no_record_comes_back() {
+    let root = tmp_dir("watch-offline-return-no-record");
+    let a = root.join("a.mov");
+    make_movie(&a, DemoScene::Aurora, W, H, 12);
+    let (mut s, items, _) = session_with(&[&a]);
+    let item = items[0];
+    let length = s.project.item(item).unwrap().duration();
+    Arc::make_mut(&mut s.project).item_mut(item).unwrap().as_media_mut().unwrap().last_read = None;
+    s.media_stamps.clear();
+    assert_eq!(refresh(&mut s), json!({"refreshed": []}), "the premise: the file is remembered by its stamp");
+    s.execute("media.makeOffline", json!({"items": [item.0]})).unwrap();
+    rerender(&a, DemoScene::CityNight, 24);
+    assert_eq!(refresh(&mut s), json!({"refreshed": []}), "the watcher does not read the file of made-offline media");
+    assert!(s.undo().is_some(), "Make Offline is taken back");
+    assert_eq!(
+        refresh(&mut s),
+        json!({"refreshed": [item.0]}),
+        "the first look after the media comes back finds the change not yet seen: the file kept its last stamp while it was offline"
+    );
+    assert!(s.project.item(item).unwrap().duration() > length, "the clip takes the new file's length");
+}
+
+/// The same as `a_change_found_by_a_look_applied_after_its_media_went_offline_is_read_when_the_media_comes_back`,
+/// for an item that records nothing of its file and nothing is read at its path: the look that
+/// finds the change while the media is still online, and is applied only after it went offline,
+/// must keep the stamp it saw unspent. The records can tell the change from for no later look.
+#[test]
+fn a_change_found_by_a_look_applied_after_its_media_went_offline_is_read_when_an_item_with_no_record_comes_back() {
+    let a = tmp_dir("watch-offline-before-apply-no-record").join("a.mov");
+    make_movie(&a, DemoScene::Aurora, W, H, 12);
+    let (mut s, items, _) = session_with(&[&a]);
+    let item = items[0];
+    let length = s.project.item(item).unwrap().duration();
+    Arc::make_mut(&mut s.project).item_mut(item).unwrap().as_media_mut().unwrap().last_read = None;
+    s.media_stamps.clear();
+    refresh(&mut s);
+    rerender(&a, DemoScene::CityNight, 24);
+    s.start_media_scan();
+    s.execute("media.makeOffline", json!({"items": [item.0]})).unwrap();
+    assert_eq!(finish_look(&mut s), json!({"refreshed": []}), "media made offline is not read");
+    assert!(s.undo().is_some(), "Make Offline is taken back");
+    assert_eq!(refresh(&mut s), json!({"refreshed": [item.0]}), "the change the look found is read once the media is back: the look left its stamp unspent");
+    assert!(s.project.item(item).unwrap().duration() > length, "the clip takes the new file's length");
 }
