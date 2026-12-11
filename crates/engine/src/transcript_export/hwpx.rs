@@ -15,7 +15,8 @@ const VERSION: &str =
 
 fn paragraph(text: &str, id: usize, char_pr_id: usize) -> String {
     let mut content = String::new();
-    for (index, line) in text.split(['\r', '\n']).enumerate() {
+    // A CRLF is one line break, not two.
+    for (index, line) in text.replace("\r\n", "\n").split(['\r', '\n']).enumerate() {
         if index > 0 {
             content.push_str("<hp:lineBreak/>");
         }
@@ -116,13 +117,13 @@ mod tests {
     }
 
     #[test]
-    fn title_line_breaks_are_emitted_as_separate_paragraphs() {
-        let bytes = write(&script("First\r\nSecond\nThird", "Body")).unwrap();
+    fn line_breaks_stay_in_their_paragraph_as_one_break_each() {
+        let bytes = write(&script("First\r\nSecond\nThird", "One\r\nTwo")).unwrap();
         let s = section(&bytes);
-        assert!(s.contains("<hp:t>First</hp:t>"), "{s}");
-        assert!(s.contains("<hp:t>Second</hp:t>"), "{s}");
-        assert!(s.contains("<hp:t>Third</hp:t>"), "{s}");
-        assert!(!s.contains("<hp:t>First\r\nSecond"), "title lines must not share one run");
+        let title = "<hp:run charPrIDRef=\"1\"><hp:t>First</hp:t><hp:lineBreak/><hp:t>Second</hp:t><hp:lineBreak/><hp:t>Third</hp:t></hp:run>";
+        assert!(s.contains(title), "the title's lines are one paragraph with a break between each: {s}");
+        assert!(s.contains("One</hp:t><hp:lineBreak/><hp:t>Two</hp:t>"), "a CRLF in the body is one break: {s}");
+        assert!(!s.contains('\r'), "no carriage return reaches the text: {s}");
     }
 
     #[test]
