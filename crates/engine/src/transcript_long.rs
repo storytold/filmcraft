@@ -403,9 +403,16 @@ mod tests {
     }
 
     #[test]
-    fn one_pass_estimate_includes_the_observed_process_baseline() {
-        // Three process samples differed from the ASR allocation estimate by 648-685 MB.
-        assert_eq!(need_bytes(0, "whisper-small"), 1_950_000_000);
+    fn a_recording_whose_measured_process_outgrows_the_share_is_planned_in_parts() {
+        // A 45-minute recording transcribed with whisper-small in one pass: the process working
+        // set was measured at about 2.61 GB. With 60 % of the available memory below that, one
+        // pass would push the computer into swapping, so the plan must not recommend it.
+        let measured = 2_606_000_000u64;
+        let available = 4_000_000_000u64;
+        assert!((available as f64 * MEMORY_SHARE) < measured as f64);
+        let planned = plan(45 * MIN, "whisper-small", Some(available), None, 0);
+        assert_eq!((planned.recommended, planned.reason), (Mode::Segmented, "memory"));
+        assert!(planned.need_bytes as f64 > available as f64 * MEMORY_SHARE);
     }
 
     #[test]
