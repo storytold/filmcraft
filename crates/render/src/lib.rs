@@ -867,6 +867,53 @@ pub fn render_item(project: &Project, item: ItemId, t: Tick, scale: f32, sources
     }
 }
 
+/// Render a single project item (e.g. for the Source monitor) at media time `t` for `target`,
+/// returning both the rendered image and whether the actual decoded frame is HDR content
+/// (`Rec2100Pq`/`Rec2100Hlg` working sequence or decoded PQ/HLG media/proxy frame).
+pub fn render_item_for_display_classified(
+    project: &Project,
+    item: ItemId,
+    t: Tick,
+    scale: f32,
+    target: filmcraft_color::DisplayTarget,
+    hdr_graphics_white_nits: f32,
+    sources: &dyn SourceProvider,
+) -> Option<(Image, bool)> {
+    let pi = project.item(item)?;
+    match &pi.kind {
+        ItemKind::Sequence(s) => Some((
+            render_seq(project, s, t, RenderOptions { scale, display_target: target, hdr_graphics_white_nits, ..Default::default() }, sources),
+            s.settings.color.working.is_hdr(),
+        )),
+        _ if !target.is_hdr() => render_item(project, item, t, scale, sources).map(|img| (img, false)),
+        _ => {
+            let src = sources.source(item)?;
+            let f = src.video_frame(FrameRequest { time: t, scale }).ok()?;
+            let full_w = src.info().video.as_ref().map_or(f.width, |v| v.width) as f32;
+            let n = decimation(f.width as f32, full_w * scale);
+            let cs = colorman::source_space(project, item, &f);
+            let is_hdr = matches!(cs, filmcraft_color::ColorSpace::Rec2100Pq | filmcraft_color::ColorSpace::Rec2100Hlg);
+            let roll_off = target.roll_off_headroom();
+            if matches!(
+                cs,
+                filmcraft_color::ColorSpace::Rec2100Pq
+                    | filmcraft_color::ColorSpace::Rec2100Hlg
+                    | filmcraft_color::ColorSpace::Rec2020
+                    | filmcraft_color::ColorSpace::P3D65
+            ) {
+                let pipe = colorman::hdr_source_pipeline(cs);
+                let mut img = colorman::decode(project, item, &f, n, &pipe);
+                colorman::to_hdr_display(&mut img, &pipe, roll_off);
+                Some((img, is_hdr))
+            } else {
+                let mut img = colorman::decode(project, item, &f, n, &filmcraft_color::ColorPipeline::REC709);
+                colorman::to_hdr_display(&mut img, &filmcraft_color::ColorPipeline::REC709, roll_off);
+                Some((img, false))
+            }
+        }
+    }
+}
+
 /// Render a single project item (e.g. for the Source monitor) at media time `t` for `target`.
 ///
 /// When `target` is HDR (`DisplayTarget::HdrScRgb`) and the source colour space is HDR (PQ/HLG) or
@@ -883,37 +930,7 @@ pub fn render_item_for_display(
     hdr_graphics_white_nits: f32,
     sources: &dyn SourceProvider,
 ) -> Option<Image> {
-    let pi = project.item(item)?;
-    match &pi.kind {
-        ItemKind::Sequence(s) => {
-            Some(render_seq(project, s, t, RenderOptions { scale, display_target: target, hdr_graphics_white_nits, ..Default::default() }, sources))
-        }
-        _ if !target.is_hdr() => render_item(project, item, t, scale, sources),
-        _ => {
-            let src = sources.source(item)?;
-            let f = src.video_frame(FrameRequest { time: t, scale }).ok()?;
-            let full_w = src.info().video.as_ref().map_or(f.width, |v| v.width) as f32;
-            let n = decimation(f.width as f32, full_w * scale);
-            let cs = colorman::source_space(project, item, &f);
-            let roll_off = target.roll_off_headroom();
-            if matches!(
-                cs,
-                filmcraft_color::ColorSpace::Rec2100Pq
-                    | filmcraft_color::ColorSpace::Rec2100Hlg
-                    | filmcraft_color::ColorSpace::Rec2020
-                    | filmcraft_color::ColorSpace::P3D65
-            ) {
-                let pipe = colorman::hdr_source_pipeline(cs);
-                let mut img = colorman::decode(project, item, &f, n, &pipe);
-                colorman::to_hdr_display(&mut img, &pipe, roll_off);
-                Some(img)
-            } else {
-                let mut img = colorman::decode(project, item, &f, n, &filmcraft_color::ColorPipeline::REC709);
-                colorman::to_hdr_display(&mut img, &filmcraft_color::ColorPipeline::REC709, roll_off);
-                Some(img)
-            }
-        }
-    }
+    render_item_for_display_classified(project, item, t, scale, target, hdr_graphics_white_nits, sources).map(|(img, _)| img)
 }
 
 /// A shared, clonable source map for tests and simple hosts.

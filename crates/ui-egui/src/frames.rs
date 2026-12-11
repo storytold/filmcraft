@@ -31,12 +31,13 @@ pub enum Target {
     /// steps this device would have to composite on the CPU, on the UI thread.
     SequencePlan(ItemId, filmcraft_render::plan::DeviceCaps),
     /// A GPU frame plan of a sequence rendered in linear scRGB for an HDR display
-    /// (`hdr_graphics_white_nits` is Settings ▸ Color ▸ HDR Graphics White; display highlight
-    /// roll-off runs live in `HdrPresentPipeline`, so display/slider changes never invalidate cached frames).
-    SequencePlanHdr(ItemId, filmcraft_render::plan::DeviceCaps, u16),
+    /// (`hdr_graphics_white_bits` is [`hdr_graphics_white_key`] of Settings ▸ Color ▸ HDR Graphics
+    /// White; display highlight roll-off runs live in `HdrPresentPipeline`, so display/slider
+    /// changes never invalidate cached frames).
+    SequencePlanHdr(ItemId, filmcraft_render::plan::DeviceCaps, u32),
     /// A single project item rendered in linear scRGB for HDR Source monitor display
-    /// (`hdr_graphics_white_nits` is Settings ▸ Color ▸ HDR Graphics White).
-    ItemHdr(ItemId, u16),
+    /// (`hdr_graphics_white_bits` is [`hdr_graphics_white_key`] of Settings ▸ Color ▸ HDR Graphics White).
+    ItemHdr(ItemId, u32),
     /// The Multi-Camera view's angle grid of a multi-camera source at its time: one page (grid
     /// side, 0 = automatic; page) of the shown angles, each at the job's scale.
     MulticamGrid(ItemId, u8, u16),
@@ -403,11 +404,30 @@ impl GpuPlan {
     }
 }
 
+/// Cached linear f32 Source monitor image paired with the actual decoded colour classification
+/// (`is_hdr_content` = true for PQ/HLG media/proxies and HDR working sequences, false for SDR).
+#[derive(Clone)]
+pub struct HdrImage {
+    pub image: Arc<filmcraft_render::Image>,
+    pub is_hdr_content: bool,
+}
+
+/// Normalize `nits` identically across SDR and HDR paths (`80.0..=1000.0`, fallback `203.0`).
+fn normalize_hdr_white_nits(nits: f32) -> f32 {
+    if nits.is_finite() { nits.clamp(80.0, 1000.0) } else { filmcraft_color::REFERENCE_WHITE_NITS as f32 }
+}
+
+/// Canonical `f32` bit pattern of normalized `hdr_graphics_white_nits` for [`Target::SequencePlanHdr`]
+/// and [`Target::ItemHdr`] keys so fractional values (e.g. `250.5`) stay distinct and exact.
+pub fn hdr_graphics_white_key(nits: f32) -> u32 {
+    normalize_hdr_white_nits(nits).to_bits()
+}
+
 /// Pack `(generation, nits.to_bits())` into one atomic word so workers observe a consistent
 /// `(generation, value)` snapshot and detect any [`FrameServer::set_hdr_graphics_white_nits`]
 /// update before caching their result.
 fn pack_hdr_white(generation: u32, nits: f32) -> u64 {
-    (u64::from(generation) << 32) | u64::from(nits.to_bits())
+    (u64::from(generation) << 32) | u64::from(hdr_graphics_white_key(nits))
 }
 
 fn unpack_hdr_white_nits(packed: u64) -> f32 {
@@ -551,7 +571,7 @@ impl Playing {
 
 struct Cache {
     map: HashMap<FrameKey, (Arc<Rgba>, u64)>,
-    hdr: HashMap<FrameKey, (Arc<filmcraft_render::Image>, u64, usize)>,
+    hdr: HashMap<FrameKey, (HdrImage, u64, usize)>,
     bytes: usize,
     budget: usize,
     clock: u64,
@@ -580,7 +600,7 @@ impl Cache {
         })
     }
 
-    fn get_hdr(&mut self, k: &FrameKey) -> Option<Arc<filmcraft_render::Image>> {
+    fn get_hdr(&mut self, k: &FrameKey) -> Option<HdrImage> {
         self.clock += 1;
         let clock = self.clock;
         self.hdr.get_mut(k).map(|(img, used, _)| {
@@ -599,9 +619,9 @@ impl Cache {
         self.evict();
     }
 
-    fn insert_hdr(&mut self, k: FrameKey, img: Arc<filmcraft_render::Image>) {
+    fn insert_hdr(&mut self, k: FrameKey, img: HdrImage) {
         self.clock += 1;
-        let b = img.px.len().saturating_mul(std::mem::size_of::<f32>());
+        let b = img.image.px.len().saturating_mul(std::mem::size_of::<f32>());
         self.bytes = self.bytes.saturating_add(b);
         if let Some((_, _, old)) = self.hdr.insert(k, (img, self.clock, b)) {
             self.bytes = self.bytes.saturating_sub(old);
@@ -917,7 +937,7 @@ impl FrameServer {
     /// sequences; clears cached SDR images and plans when the level changes and invalidates
     /// in-flight SDR-target jobs started with the previous value.
     pub fn set_hdr_graphics_white_nits(&self, nits: f32) {
-        let clamped = if nits.is_finite() { nits.clamp(80.0, 1000.0) } else { filmcraft_color::REFERENCE_WHITE_NITS as f32 };
+        let clamped = normalize_hdr_white_nits(nits);
         let bits = clamped.to_bits();
         let mut cur = self.shared.hdr_graphics_white.load(Ordering::Acquire);
         loop {
@@ -1052,7 +1072,7 @@ impl FrameServer {
         self.shared.plans.lock().unwrap_or_else(PoisonError::into_inner).get(k)
     }
 
-    pub fn get_hdr_image(&self, k: &FrameKey) -> Option<Arc<filmcraft_render::Image>> {
+    pub fn get_hdr_image(&self, k: &FrameKey) -> Option<HdrImage> {
         self.shared.done.lock().unwrap_or_else(PoisonError::into_inner).get_hdr(k)
     }
 
@@ -1076,7 +1096,7 @@ impl FrameServer {
     }
 
     /// The HDR linear image of `key`'s frame, else of the nearest frame within `back` (see [`Lookback`]).
-    pub fn nearest_hdr_image(&self, key: FrameKey, back: Lookback) -> Option<(FrameKey, Arc<filmcraft_render::Image>)> {
+    pub fn nearest_hdr_image(&self, key: FrameKey, back: Lookback) -> Option<(FrameKey, HdrImage)> {
         let mut g = self.shared.done.lock().unwrap_or_else(PoisonError::into_inner);
         std::iter::once(key.frame).chain(back.frames_before(key.frame)).find_map(|frame| {
             let k = FrameKey { frame, ..key };
@@ -1658,32 +1678,92 @@ fn non_default_hdr_white(nits: f32) -> bool {
     (filmcraft_render::graphics::hdr_graphics_white_scale(filmcraft_color::WorkingSpace::Rec2100Pq, nits) - 1.0).abs() >= 1e-6
 }
 
-/// Whether `seq` or any enabled nested sequence inside it composites in an HDR working space (so
-/// `hdr_graphics_white_nits` scales its graphics, color mattes, or captions).
-fn has_hdr_working(project: &Project, seq: &filmcraft_project::Sequence, depth: u32) -> bool {
+/// Whether any enabled caption track of `seq` shows a caption at timeline time `t`.
+fn has_visible_captions(seq: &filmcraft_project::Sequence, t: Tick) -> bool {
+    seq.caption_tracks.iter().any(|tr| tr.enabled && tr.caption_at(t).is_some())
+}
+
+/// Whether `seq` (or any nested sequence contributing to it, matching `render_seq_tracks`'s track
+/// selection including explicitly selected multicam angle tracks) composites in an HDR working
+/// space. Memoized by `(seq_id, only, depth)` so repeated nests stay linear while preserving
+/// [`filmcraft_render::MAX_NEST_DEPTH`] for cyclic projects.
+fn has_hdr_working(
+    project: &Project,
+    seq_id: ItemId,
+    seq: &filmcraft_project::Sequence,
+    only: Option<usize>,
+    depth: u32,
+    memo: &mut HashMap<(ItemId, Option<usize>, u32), bool>,
+) -> bool {
+    if let Some(&cached) = memo.get(&(seq_id, only, depth)) {
+        return cached;
+    }
     if seq.settings.color.working.is_hdr() {
+        memo.insert((seq_id, only, depth), true);
         return true;
     }
     if depth >= filmcraft_render::MAX_NEST_DEPTH {
+        memo.insert((seq_id, only, depth), false);
         return false;
     }
-    seq.video_tracks.iter().filter(|t| t.enabled).flat_map(|t| t.items.iter()).any(|it| {
-        it.enabled
-            && matches!(
-                project.item(it.item).map(|pi| &pi.kind),
-                Some(filmcraft_project::ItemKind::Sequence(nested)) if has_hdr_working(project, nested, depth + 1)
-            )
-    })
+    let mut found = false;
+    'tracks: for (ti, track) in seq.video_tracks.iter().enumerate() {
+        if only.is_some_and(|o| o != ti) || (!track.enabled && only.is_none()) {
+            continue;
+        }
+        for it in &track.items {
+            if !it.enabled {
+                continue;
+            }
+            let Some(filmcraft_project::ItemKind::Sequence(nested)) = project.item(it.item).map(|pi| &pi.kind) else {
+                continue;
+            };
+            let nested_hdr = match it.multicam_angle(nested) {
+                Some(angle) => {
+                    nested.angle_video_track_index(angle).is_some_and(|sub_ti| has_hdr_working(project, it.item, nested, Some(sub_ti), depth + 1, memo))
+                }
+                None => has_hdr_working(project, it.item, nested, None, depth + 1, memo),
+            };
+            if nested_hdr {
+                found = true;
+                break 'tracks;
+            }
+        }
+    }
+    memo.insert((seq_id, only, depth), found);
+    found
 }
 
-/// Whether a cached SDR render preview (baked at default 203 cd/m² graphics white) may stand in
-/// for a live render of `seq` for `display_target` and `hdr_graphics_white_nits`.
-fn preview_allowed(project: &Project, seq: ItemId, display_target: filmcraft_color::DisplayTarget, hdr_graphics_white_nits: f32) -> bool {
+/// Whether a cached SDR render preview (baked at default 203 cd/m² graphics white, without
+/// captions) may stand in for a live render of `seq` at `time` for `display_target` and
+/// `hdr_graphics_white_nits`.
+fn preview_allowed(
+    project: &Project,
+    seq: ItemId,
+    time: Tick,
+    display_target: filmcraft_color::DisplayTarget,
+    hdr_graphics_white_nits: f32,
+    previews: &PreviewStore,
+) -> bool {
+    if previews.count() == 0 {
+        return false;
+    }
     project.sequence(seq).is_some_and(|q| {
-        if display_target.is_hdr() && (!q.settings.color.is_plain() || has_hdr_working(project, q, 0)) {
+        let non_plain = !q.settings.color.is_plain();
+        if display_target.is_hdr() && non_plain {
             return false;
         }
-        !(non_default_hdr_white(hdr_graphics_white_nits) && has_hdr_working(project, q, 0))
+        // Visible captions on non-plain sequences (e.g. HLG/PQ) must composite in working space
+        // before the non-identity display transform, which SDR preview compositing cannot match.
+        if non_plain && has_visible_captions(q, time) {
+            return false;
+        }
+        let check_hdr = display_target.is_hdr() || non_default_hdr_white(hdr_graphics_white_nits);
+        if !check_hdr {
+            return true;
+        }
+        let mut memo = HashMap::new();
+        !has_hdr_working(project, seq, q, None, 0, &mut memo)
     })
 }
 
@@ -1696,47 +1776,56 @@ fn execute_job(sh: &Shared, job: &Job, pool: &Arc<MediaPool>, services: &Arc<dyn
             let opts = filmcraft_render::RenderOptions { scale: job.scale, captions: true, hdr_graphics_white_nits: default_white_nits, ..Default::default() };
             let (plan, pv) = plan_job(job, seq, caps, opts, pool, services, previews);
             let loading = filmcraft_media::pending::take();
-            if !job.cancel.load(Ordering::Relaxed) && !loading {
+            if !job.cancel.load(Ordering::Acquire) && !loading {
                 // Convert texels for upload here, not on the UI thread when the frame is shown.
                 let prepared = filmcraft_gpu::prepare_with(&plan, sh.raw16.load(Ordering::Relaxed));
-                let mut plans = sh.plans.lock().unwrap_or_else(PoisonError::into_inner);
-                if sh.hdr_graphics_white.load(Ordering::Acquire) == white_snap {
-                    plans.insert(job.key, GpuPlan { plan, prepared });
+                // Synchronize with cancellation (`in_flight` -> `plans`) so a concurrent seek or
+                // graphics-white change cannot race a cancelled/stale plan into the cache.
+                let _in_flight = sh.in_flight.lock().unwrap_or_else(PoisonError::into_inner);
+                if !job.cancel.load(Ordering::Acquire) {
+                    let mut plans = sh.plans.lock().unwrap_or_else(PoisonError::into_inner);
+                    if sh.hdr_graphics_white.load(Ordering::Acquire) == white_snap {
+                        plans.insert(job.key, GpuPlan { plan, prepared });
+                    }
                 }
             }
             (pv, loading)
         }
-        Target::SequencePlanHdr(seq, caps, white_nits) => {
+        Target::SequencePlanHdr(seq, caps, white_bits) => {
             let opts = filmcraft_render::RenderOptions {
                 scale: job.scale,
                 captions: true,
                 display_target: filmcraft_color::DisplayTarget::HdrScRgb { headroom: None },
-                hdr_graphics_white_nits: f32::from(white_nits),
+                hdr_graphics_white_nits: normalize_hdr_white_nits(f32::from_bits(white_bits)),
                 ..Default::default()
             };
             let (plan, pv) = plan_job(job, seq, caps, opts, pool, services, previews);
             let loading = filmcraft_media::pending::take();
-            if !job.cancel.load(Ordering::Relaxed) && !loading {
+            if !job.cancel.load(Ordering::Acquire) && !loading {
                 let prepared = filmcraft_gpu::prepare_with(&plan, sh.raw16.load(Ordering::Relaxed));
-                sh.plans.lock().unwrap_or_else(PoisonError::into_inner).insert(job.key, GpuPlan { plan, prepared });
+                let _in_flight = sh.in_flight.lock().unwrap_or_else(PoisonError::into_inner);
+                if !job.cancel.load(Ordering::Acquire) {
+                    sh.plans.lock().unwrap_or_else(PoisonError::into_inner).insert(job.key, GpuPlan { plan, prepared });
+                }
             }
             (pv, loading)
         }
-        Target::ItemHdr(item, white_nits) => {
+        Target::ItemHdr(item, white_bits) => {
             let provider = provider(job, pool, services);
             let target = filmcraft_color::DisplayTarget::HdrScRgb { headroom: None };
-            let img = filmcraft_render::render_item_for_display(&job.project, item, job.time, job.scale, target, f32::from(white_nits), &provider);
+            let white_nits = normalize_hdr_white_nits(f32::from_bits(white_bits));
+            let rendered = filmcraft_render::render_item_for_display_classified(&job.project, item, job.time, job.scale, target, white_nits, &provider);
             let loading = filmcraft_media::pending::take();
-            if !job.cancel.load(Ordering::Relaxed) && !loading {
-                let img = img.unwrap_or_else(|| filmcraft_render::Image::new(1, 1));
-                sh.done.lock().unwrap_or_else(PoisonError::into_inner).insert_hdr(job.key, Arc::new(img));
+            if !job.cancel.load(Ordering::Acquire) && !loading {
+                let (img, is_hdr_content) = rendered.unwrap_or_else(|| (filmcraft_render::Image::new(1, 1), false));
+                sh.done.lock().unwrap_or_else(PoisonError::into_inner).insert_hdr(job.key, HdrImage { image: Arc::new(img), is_hdr_content });
             }
             (false, loading)
         }
         _ => {
             let (img, pv) = render_job(job, default_white_nits, pool, services, previews);
             let loading = filmcraft_media::pending::take();
-            if !job.cancel.load(Ordering::Relaxed) && !loading {
+            if !job.cancel.load(Ordering::Acquire) && !loading {
                 let mut done = sh.done.lock().unwrap_or_else(PoisonError::into_inner);
                 if !uses_shared_hdr_white(job.key.target) || sh.hdr_graphics_white.load(Ordering::Acquire) == white_snap {
                     done.insert(job.key, Arc::new(img));
@@ -1757,8 +1846,9 @@ fn plan_job(
     previews: &PreviewStore,
 ) -> (filmcraft_render::plan::FramePlan, bool) {
     // Render previews are 8-bit SDR baked at default 203 cd/m² graphics white: skip them for
-    // HDR/wide-gamut sequences on an HDR display, and for HDR sequences with non-default graphics white.
-    let allow_preview = preview_allowed(&job.project, seq, opts.display_target, opts.hdr_graphics_white_nits);
+    // HDR/wide-gamut sequences on an HDR display, non-plain sequences with visible captions, and
+    // HDR sequences with non-default graphics white.
+    let allow_preview = preview_allowed(&job.project, seq, job.time, opts.display_target, opts.hdr_graphics_white_nits, previews);
     if allow_preview
         && let Some(frame) = preview_frame(job, seq, pool, previews)
         && let Some(q) = job.project.sequence(seq)
@@ -1787,7 +1877,7 @@ fn plan_job(
 /// Render a job to RGBA8; the flag says whether it came from a render preview.
 fn render_job(job: &Job, hdr_graphics_white_nits: f32, pool: &Arc<MediaPool>, services: &Arc<dyn Services>, previews: &PreviewStore) -> (Rgba, bool) {
     if let Target::Sequence(seq) | Target::SequencePlan(seq, _) | Target::SequencePlanHdr(seq, ..) = job.key.target
-        && preview_allowed(&job.project, seq, filmcraft_color::DisplayTarget::Sdr, hdr_graphics_white_nits)
+        && preview_allowed(&job.project, seq, job.time, filmcraft_color::DisplayTarget::Sdr, hdr_graphics_white_nits, previews)
         && let Some(f) = preview_frame(job, seq, pool, previews)
         && let Some(q) = job.project.sequence(seq)
     {
@@ -2563,9 +2653,21 @@ mod tests {
         let s = filmcraft_engine::Session::default();
         let server = FrameServer::new(s.media.clone(), s.services.clone(), s.previews.clone(), 2);
 
-        let key_203 = FrameKey { target: Target::SequencePlanHdr(seq, DeviceCaps::ALL, 203), frame: 0, size: 1000, revision: 0, draft: false };
-        let key_300 = FrameKey { target: Target::SequencePlanHdr(seq, DeviceCaps::ALL, 300), frame: 0, size: 1000, revision: 0, draft: false };
-        let item_key = FrameKey { target: Target::ItemHdr(matte, 203), frame: 0, size: 1000, revision: 0, draft: false };
+        let key_203 = FrameKey {
+            target: Target::SequencePlanHdr(seq, DeviceCaps::ALL, super::hdr_graphics_white_key(203.0)),
+            frame: 0,
+            size: 1000,
+            revision: 0,
+            draft: false,
+        };
+        let key_300 = FrameKey {
+            target: Target::SequencePlanHdr(seq, DeviceCaps::ALL, super::hdr_graphics_white_key(300.0)),
+            frame: 0,
+            size: 1000,
+            revision: 0,
+            draft: false,
+        };
+        let item_key = FrameKey { target: Target::ItemHdr(matte, super::hdr_graphics_white_key(203.0)), frame: 0, size: 1000, revision: 0, draft: false };
         for k in [key_203, key_300, item_key] {
             server.request(k, Tick::ZERO, 1.0, &p, 0);
         }
@@ -2583,7 +2685,8 @@ mod tests {
         assert!(img_300.px[0] > 1.2, "HDR graphics white at 300 nits must exceed SDR 1.0, got {}", img_300.px[0]);
 
         let item_img = server.get_hdr_image(&item_key).expect("HDR item image should be cached in hdr_images");
-        assert_eq!((item_img.w, item_img.h), (64, 36));
+        assert_eq!((item_img.image.w, item_img.image.h), (64, 36));
+        assert!(!item_img.is_hdr_content, "SDR Rec. 709 matte must classify as SDR content");
         assert!(server.get(&item_key).is_none(), "Target::ItemHdr must not populate the SDR RGBA8 cache");
         let (used_bytes, _) = server.cache_usage();
         let (img_count, img_bytes, plan_count, _) = server.cache_entries();
@@ -2594,9 +2697,9 @@ mod tests {
         assert_eq!(nearest.map(|(k, _)| k), Some(item_key));
     }
 
-    fn hdr_image_of_bytes(bytes: usize) -> std::sync::Arc<filmcraft_render::Image> {
+    fn hdr_image_of_bytes(bytes: usize) -> super::HdrImage {
         let floats = (bytes / std::mem::size_of::<f32>()).max(4);
-        std::sync::Arc::new(filmcraft_render::Image { w: 1, h: 1, px: vec![0.0; floats] })
+        super::HdrImage { image: std::sync::Arc::new(filmcraft_render::Image { w: 1, h: 1, px: vec![0.0; floats] }), is_hdr_content: true }
     }
 
     #[test]
@@ -2610,7 +2713,8 @@ mod tests {
         fs.set_cache_budget(0);
         let budget = fs.cache_usage().1;
         let sdr_key = |frame| FrameKey { target: Target::Item(ItemId(1)), frame, size: 1000, revision: 0, draft: false };
-        let hdr_key = |frame| FrameKey { target: Target::ItemHdr(ItemId(2), 203), frame, size: 1000, revision: 0, draft: false };
+        let hdr_key =
+            |frame| FrameKey { target: Target::ItemHdr(ItemId(2), super::hdr_graphics_white_key(203.0)), frame, size: 1000, revision: 0, draft: false };
         let sdr = |bytes: usize| Arc::new(Rgba { w: 1, h: 1, px: vec![0; bytes] });
 
         // Two unprotected frames (one SDR, one HDR), each 60% of the budget, must not hold 120% combined.
@@ -2639,7 +2743,7 @@ mod tests {
         assert!(fs.get(&sdr_key(10)).is_some() && fs.get_hdr_image(&hdr_key(10)).is_some());
         fs.set_cache_budget(0);
         assert!(fs.get_hdr_image(&on_screen_hdr).is_some(), "on-screen HDR frame must survive budget shrink");
-        let kept_bytes = fs.get_hdr_image(&on_screen_hdr).unwrap().px.len() * std::mem::size_of::<f32>();
+        let kept_bytes = fs.get_hdr_image(&on_screen_hdr).unwrap().image.px.len() * std::mem::size_of::<f32>();
         assert!(fs.cache_usage().0 <= budget + kept_bytes, "unprotected SDR + HDR bytes exceeded shrunk budget: {:?}", fs.cache_usage());
     }
 
@@ -2653,7 +2757,13 @@ mod tests {
         let fs = FrameServer::new(s.media.clone(), s.services.clone(), s.previews.clone(), 0);
         fs.set_cache_budget(0);
         let budget = fs.cache_usage().1;
-        let key = |item, frame| FrameKey { target: Target::ItemHdr(ItemId(item), 203), frame, size: 1000, revision: 0, draft: false };
+        let key = |item, frame| FrameKey {
+            target: Target::ItemHdr(ItemId(item), super::hdr_graphics_white_key(203.0)),
+            frame,
+            size: 1000,
+            revision: 0,
+            draft: false,
+        };
 
         // Two on-screen HDR frames over half the budget each, plus one larger than the entire budget.
         let (a, b, huge) = (key(1, 10), key(2, 20), key(1, 11));
@@ -2682,7 +2792,8 @@ mod tests {
 
         // Preroll protects oversized HDR playback frames until playback stops (frame 100 is also
         // on screen via `shown: true`, so frames 101..106 are the ones guarded solely by `playing`).
-        let play_key = |frame| FrameKey { target: Target::ItemHdr(ItemId(5), 203), frame, size: 1000, revision: 0, draft: false };
+        let play_key =
+            |frame| FrameKey { target: Target::ItemHdr(ItemId(5), super::hdr_graphics_white_key(203.0)), frame, size: 1000, revision: 0, draft: false };
         fs.schedule_playback(play_key(100), FrameRate::FPS_24, 1.0, &s.project, 1.0, true);
         let asked: Vec<FrameKey> = fs.shared.queue.lock().unwrap().drain(..).map(|j| j.key).collect();
         for k in &asked {
@@ -2723,7 +2834,8 @@ mod tests {
             on_screen: VecDeque::new(),
             playing: VecDeque::new(),
         };
-        let rev_key = |revision| FrameKey { target: Target::ItemHdr(ItemId(6), 203), frame: 10, size: 1000, revision, draft: false };
+        let rev_key =
+            |revision| FrameKey { target: Target::ItemHdr(ItemId(6), super::hdr_graphics_white_key(203.0)), frame: 10, size: 1000, revision, draft: false };
         let late = ON_SCREEN_KEPT as u64 + 4;
         for revision in 0..20 {
             cache.show(rev_key(revision));
@@ -2849,11 +2961,12 @@ mod tests {
         // while keeping keyed HDR targets (`SequencePlanHdr`, `ItemHdr`) cached and uncancelled.
         let sdr_seq_key = FrameKey { target: Target::Sequence(seq), frame: 1, size: 1000, revision: 0, draft: false };
         let sdr_plan_key = FrameKey { target: Target::SequencePlan(seq, DeviceCaps::ALL), frame: 1, size: 1000, revision: 0, draft: false };
-        let hdr_plan_key = FrameKey { target: Target::SequencePlanHdr(seq, DeviceCaps::ALL, 300), frame: 1, size: 1000, revision: 0, draft: false };
-        let hdr_item_key = FrameKey { target: Target::ItemHdr(clip_item, 300), frame: 1, size: 1000, revision: 0, draft: false };
+        let w300 = super::hdr_graphics_white_key(300.0);
+        let hdr_plan_key = FrameKey { target: Target::SequencePlanHdr(seq, DeviceCaps::ALL, w300), frame: 1, size: 1000, revision: 0, draft: false };
+        let hdr_item_key = FrameKey { target: Target::ItemHdr(clip_item, w300), frame: 1, size: 1000, revision: 0, draft: false };
         server.shared.done.lock().unwrap().insert(sdr_seq_key, Arc::new(Rgba { w: 1, h: 1, px: vec![0; 4] }));
         server.shared.done.lock().unwrap().insert_hdr(hdr_item_key, hdr_image_of_bytes(16));
-        execute_job(&server.shared, &make_job(Target::SequencePlanHdr(seq, DeviceCaps::ALL, 300)), &server.pool, &server.services, &server.previews);
+        execute_job(&server.shared, &make_job(Target::SequencePlanHdr(seq, DeviceCaps::ALL, w300)), &server.pool, &server.services, &server.previews);
 
         let c_sdr_seq = Arc::new(AtomicBool::new(false));
         let c_sdr_plan = Arc::new(AtomicBool::new(false));
@@ -2873,7 +2986,7 @@ mod tests {
         assert!(!server.is_ready(&sdr_seq_key), "cached SDR frame should be cleared");
         assert!(server.is_ready(&hdr_item_key), "keyed ItemHdr frame should stay cached");
         assert!(
-            server.is_ready(&FrameKey { target: Target::SequencePlanHdr(seq, DeviceCaps::ALL, 300), frame: 0, size: 1000, revision: 0, draft: false }),
+            server.is_ready(&FrameKey { target: Target::SequencePlanHdr(seq, DeviceCaps::ALL, w300), frame: 0, size: 1000, revision: 0, draft: false }),
             "keyed SequencePlanHdr plan should stay cached"
         );
     }
@@ -2962,9 +3075,11 @@ mod tests {
 
         // At default 203 nits, SDR targets reuse the 203-nit preview for both HDR and SDR sequences;
         // HDR display target still skips the 8-bit SDR preview for the HDR sequence.
+        let w203 = super::hdr_graphics_white_key(203.0);
+        let w300 = super::hdr_graphics_white_key(300.0);
         let (hdr_seq_key, pv_seq_203) = run(Target::Sequence(hdr_seq));
         let (_, pv_plan_203) = run(Target::SequencePlan(hdr_seq, DeviceCaps::ALL));
-        let (_, pv_hdr_203) = run(Target::SequencePlanHdr(hdr_seq, DeviceCaps::ALL, 203));
+        let (_, pv_hdr_203) = run(Target::SequencePlanHdr(hdr_seq, DeviceCaps::ALL, w203));
         let (_, pv_nested_203) = run(Target::Sequence(nested_sdr_seq));
         assert!(pv_seq_203 && pv_plan_203 && pv_nested_203, "default 203 nits SDR paths should reuse preview");
         assert!(!pv_hdr_203, "HDR display must skip SDR preview for an HDR sequence");
@@ -2975,7 +3090,7 @@ mod tests {
         server.set_hdr_graphics_white_nits(300.0);
         let (hdr_seq_key_300, pv_seq_300) = run(Target::Sequence(hdr_seq));
         let (_, pv_plan_300) = run(Target::SequencePlan(hdr_seq, DeviceCaps::ALL));
-        let (_, pv_hdr_300) = run(Target::SequencePlanHdr(hdr_seq, DeviceCaps::ALL, 300));
+        let (_, pv_hdr_300) = run(Target::SequencePlanHdr(hdr_seq, DeviceCaps::ALL, w300));
         let (_, pv_nested_300) = run(Target::Sequence(nested_sdr_seq));
         assert!(!pv_seq_300 && !pv_plan_300 && !pv_hdr_300, "HDR sequence at 300 nits must bypass 203-nit preview");
         assert!(!pv_nested_300, "SDR sequence nesting an HDR sequence must bypass 203-nit preview at 300 nits");
@@ -2984,7 +3099,199 @@ mod tests {
 
         let (_, pv_sdr_seq_300) = run(Target::Sequence(sdr_seq));
         let (_, pv_sdr_plan_300) = run(Target::SequencePlan(sdr_seq, DeviceCaps::ALL));
-        let (_, pv_sdr_hdr_300) = run(Target::SequencePlanHdr(sdr_seq, DeviceCaps::ALL, 300));
+        let (_, pv_sdr_hdr_300) = run(Target::SequencePlanHdr(sdr_seq, DeviceCaps::ALL, w300));
         assert!(pv_sdr_seq_300 && pv_sdr_plan_300 && pv_sdr_hdr_300, "plain SDR sequence should still reuse previews at 300 nits");
+    }
+
+    #[test]
+    fn hdr_graphics_white_key_preserves_fractional_values_and_clamps_consistently() {
+        use super::hdr_graphics_white_key;
+
+        let k250 = hdr_graphics_white_key(250.0);
+        let k250_5 = hdr_graphics_white_key(250.5);
+        let k251 = hdr_graphics_white_key(251.0);
+        assert_ne!(k250, k250_5, "fractional white must stay distinct from integer white");
+        assert_ne!(k250_5, k251, "fractional white must not round up to next integer");
+        assert_eq!(f32::from_bits(k250_5), 250.5);
+        assert_eq!(hdr_graphics_white_key(f32::NAN), hdr_graphics_white_key(203.0));
+        assert_eq!(hdr_graphics_white_key(20.0), hdr_graphics_white_key(80.0));
+        assert_eq!(hdr_graphics_white_key(5000.0), hdr_graphics_white_key(1000.0));
+    }
+
+    #[test]
+    fn has_hdr_working_follows_multicam_disabled_tracks_and_memoizes_deep_nests() {
+        use super::has_hdr_working;
+        use filmcraft_color::{ColorPipeline, WorkingSpace};
+        use filmcraft_project::{MulticamSel, Project, SequenceSettings, TrackKind};
+        use filmcraft_time::{FrameRate, Tick, TimeRange};
+        use std::collections::HashMap;
+
+        let r = FrameRate::FPS_24;
+        let mut p = Project::new("multicam-and-diamond");
+        let pq_color = ColorPipeline { working: WorkingSpace::Rec2100Pq, ..ColorPipeline::REC709 };
+        let pq_seq = p.new_sequence("pq", SequenceSettings { width: 32, height: 18, frame_rate: r, color: pq_color, ..Default::default() }, 1, 0, None);
+        let mc_seq = p.new_sequence("mc", SequenceSettings { width: 32, height: 18, frame_rate: r, ..Default::default() }, 2, 0, None);
+        {
+            let ti = p.make_track_item(pq_seq, TrackKind::Video, Tick::ZERO, TimeRange::new(Tick::ZERO, r.tick_of(24)), r).unwrap();
+            let s = p.sequence_mut(mc_seq).unwrap();
+            s.multicam = Some(s.cameras());
+            // Track 1 holds the PQ nest and is disabled — ordinary nests skip it, multicam angle 1 selects it.
+            s.video_tracks[1].enabled = false;
+            s.video_tracks[1].items.push(ti);
+        }
+
+        let ordinary_parent = p.new_sequence("ordinary", SequenceSettings { width: 32, height: 18, frame_rate: r, ..Default::default() }, 1, 0, None);
+        {
+            let ti = p.make_track_item(mc_seq, TrackKind::Video, Tick::ZERO, TimeRange::new(Tick::ZERO, r.tick_of(24)), r).unwrap();
+            p.sequence_mut(ordinary_parent).unwrap().video_tracks[0].items.push(ti);
+        }
+        let multicam_parent = p.new_sequence("mc-parent", SequenceSettings { width: 32, height: 18, frame_rate: r, ..Default::default() }, 1, 0, None);
+        {
+            let mut ti = p.make_track_item(mc_seq, TrackKind::Video, Tick::ZERO, TimeRange::new(Tick::ZERO, r.tick_of(24)), r).unwrap();
+            ti.multicam = Some(MulticamSel { enabled: true, angle: 1 });
+            p.sequence_mut(multicam_parent).unwrap().video_tracks[0].items.push(ti);
+        }
+
+        let mut memo_ord = HashMap::new();
+        assert!(!has_hdr_working(&p, ordinary_parent, p.sequence(ordinary_parent).unwrap(), None, 0, &mut memo_ord), "ordinary nest must skip disabled track");
+        let mut memo_mc = HashMap::new();
+        assert!(
+            has_hdr_working(&p, multicam_parent, p.sequence(multicam_parent).unwrap(), None, 0, &mut memo_mc),
+            "multicam angle explicitly selecting disabled track must follow it"
+        );
+
+        // Build a 6-level diamond (10 clips per level -> 1,111,111 paths unmemoized) of all-SDR sequences.
+        let mut child = p.new_sequence("leaf-sdr", SequenceSettings { width: 32, height: 18, frame_rate: r, ..Default::default() }, 1, 0, None);
+        for level in 0..6 {
+            let parent = p.new_sequence(&format!("lvl-{level}"), SequenceSettings { width: 32, height: 18, frame_rate: r, ..Default::default() }, 1, 0, None);
+            for slot in 0..10 {
+                let start = r.tick_of(slot * 24);
+                let ti = p.make_track_item(child, TrackKind::Video, start, TimeRange::new(Tick::ZERO, r.tick_of(24)), r).unwrap();
+                p.sequence_mut(parent).unwrap().video_tracks[0].items.push(ti);
+            }
+            child = parent;
+        }
+        let mut memo_diamond = HashMap::new();
+        assert!(!has_hdr_working(&p, child, p.sequence(child).unwrap(), None, 0, &mut memo_diamond));
+        assert!(memo_diamond.len() <= 8, "memoized diamond traversal should visit each level once, got {} entries", memo_diamond.len());
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn preview_allowed_skips_non_plain_sequences_with_visible_captions_and_keeps_plain_sdr() {
+        use super::preview_allowed;
+        use filmcraft_color::{ColorPipeline, DisplayTarget, WorkingSpace};
+        use filmcraft_media::generators::GeneratorSource;
+        use filmcraft_media::{Generator, MediaSource};
+        use filmcraft_project::{
+            Caption, CaptionFormat, CaptionTrack, ClipId, ItemKind, Label, MediaClip, MediaRef, Project, SequenceSettings, TrackId, TrackKind,
+        };
+        use filmcraft_time::{FrameRate, TICKS_PER_SECOND, Tick, TimeRange};
+        use std::sync::Arc;
+
+        struct CleanupDir(std::path::PathBuf);
+        impl Drop for CleanupDir {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+        let dir = std::env::temp_dir().join(format!("filmcraft-frames-caption-preview-{}-{nanos:x}", std::process::id()));
+        let _cleanup = CleanupDir(dir.clone());
+
+        let r = FrameRate::FPS_24;
+        let mut s = filmcraft_engine::Session::default();
+        s.previews.set_dir(Some(dir));
+        let mut p = Project::new("CaptionPreview");
+        let g = GeneratorSource::new(Generator::ColorMatte { color: [1.0, 1.0, 1.0, 1.0] }, 32, 18, r, Tick(TICKS_PER_SECOND));
+        let info = g.info().clone();
+        let matte = p.add_item(
+            &info.name.clone(),
+            Label::Iris,
+            ItemKind::Media(Box::new(MediaClip {
+                media: MediaRef::Generator(g.generator.clone()),
+                info,
+                interpret: Default::default(),
+                mark_in: None,
+                mark_out: None,
+                markers: vec![],
+                offline: false,
+                proxy: None,
+                identity: None,
+            })),
+            None,
+        );
+        let hlg_color = ColorPipeline { working: WorkingSpace::Rec2100Hlg, ..ColorPipeline::REC709 };
+        let hlg_seq = p.new_sequence("hlg", SequenceSettings { width: 32, height: 18, frame_rate: r, color: hlg_color, ..Default::default() }, 1, 0, None);
+        let sdr_seq = p.new_sequence("sdr", SequenceSettings { width: 32, height: 18, frame_rate: r, ..Default::default() }, 1, 0, None);
+        for seq in [hlg_seq, sdr_seq] {
+            let ti = p.make_track_item(matte, TrackKind::Video, Tick::ZERO, TimeRange::new(Tick::ZERO, r.tick_of(24)), r).unwrap();
+            let q = p.sequence_mut(seq).unwrap();
+            q.video_tracks[0].items.push(ti);
+            let mut ct = CaptionTrack::new(TrackId(1), "Subtitle".into(), CaptionFormat::Subtitle);
+            ct.captions.push(Caption {
+                id: ClipId(1),
+                start: Tick::ZERO,
+                duration: r.tick_of(10),
+                text: "Hello".into(),
+                speaker: None,
+                cue_id: None,
+                settings: String::new(),
+            });
+            q.caption_tracks.push(ct);
+        }
+        s.project = Arc::new(p);
+
+        // Without any previews on disk, preview_allowed short-circuits false without walking the graph.
+        assert!(!preview_allowed(&s.project, sdr_seq, Tick::ZERO, DisplayTarget::Sdr, 203.0, &s.previews));
+
+        // Render one preview so PreviewStore::count() > 0.
+        s.state.active_sequence = Some(sdr_seq);
+        s.state.open_sequences = vec![sdr_seq];
+        let _ = s.execute("sequence.renderInToOut", serde_json::json!({"wait": true})).unwrap();
+        assert!(s.previews.count() > 0);
+
+        // Plain SDR sequence keeps preview reuse even with a visible caption.
+        assert!(preview_allowed(&s.project, sdr_seq, Tick::ZERO, DisplayTarget::Sdr, 203.0, &s.previews));
+        // HLG sequence with a visible caption at t=0 must bypass the SDR preview at 203 nits,
+        // while at t=15 frames (no caption visible) it may reuse the 203-nit preview.
+        assert!(!preview_allowed(&s.project, hlg_seq, Tick::ZERO, DisplayTarget::Sdr, 203.0, &s.previews));
+        assert!(preview_allowed(&s.project, hlg_seq, r.tick_of(15), DisplayTarget::Sdr, 203.0, &s.previews));
+    }
+
+    #[test]
+    fn cancelled_hdr_plan_is_not_cached() {
+        use super::{FrameKey, FrameServer, Job, execute_job};
+        use filmcraft_project::{Project, SequenceSettings};
+        use filmcraft_render::plan::DeviceCaps;
+        use filmcraft_time::{FrameRate, Tick};
+        use std::sync::{Arc, atomic::AtomicBool};
+
+        let s = filmcraft_engine::Session::default();
+        let mut p = Project::new("CancelledHdrPlan");
+        let seq = p.new_sequence("s", SequenceSettings { width: 32, height: 18, frame_rate: FrameRate::FPS_24, ..Default::default() }, 1, 0, None);
+        let p = Arc::new(p);
+        let server = FrameServer::new(s.media.clone(), s.services.clone(), s.previews.clone(), 0);
+        let key = FrameKey {
+            target: Target::SequencePlanHdr(seq, DeviceCaps::ALL, super::hdr_graphics_white_key(203.0)),
+            frame: 0,
+            size: 1000,
+            revision: 0,
+            draft: false,
+        };
+        let job = Job {
+            key,
+            queued: web_time::Instant::now(),
+            cancel: Arc::new(AtomicBool::new(true)),
+            prefetch: false,
+            catch_up: None,
+            time: Tick::ZERO,
+            scale: 1.0,
+            project: p,
+            prio: 0,
+            view: 0,
+        };
+        execute_job(&server.shared, &job, &server.pool, &server.services, &server.previews);
+        assert!(!server.is_ready(&key), "cancelled HDR plan must never be cached");
     }
 }

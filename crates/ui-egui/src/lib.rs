@@ -476,10 +476,14 @@ pub struct GpuState {
     pub program_hdr_view: Option<eframe::wgpu::TextureView>,
     pub program_hdr_key: Option<FrameKey>,
     pub program_hdr_size: (u32, u32),
+    /// Whether the retained `program_hdr_view` holds HDR content (roll-off) vs SDR (per-channel clip).
+    pub program_hdr_is_hdr: bool,
     /// Reusable linear `Rgba16Float` upload cache for Source monitor HDR frames.
     pub source_hdr_tex: filmcraft_gpu::hdr_present::HdrImageTexture,
     pub source_hdr_key: Option<FrameKey>,
     pub source_hdr_size: (u32, u32),
+    /// Whether the retained `source_hdr_tex` holds HDR content (roll-off) vs SDR (per-channel clip).
+    pub source_hdr_is_hdr: bool,
     /// Composite time of the last frame (ms).
     pub last_ms: f32,
     /// Set by the device's uncaptured-error handler: the GPU path failed (validation, lost

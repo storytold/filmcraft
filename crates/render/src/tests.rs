@@ -1050,3 +1050,31 @@ fn hdr_graphic_converts_srgb_primaries_to_working_space_matching_color_matte() {
         }
     }
 }
+
+#[test]
+fn render_item_for_display_classified_follows_decoded_proxy_color_space() {
+    use filmcraft_color::{ColorInfo, DisplayTarget, Primaries, REFERENCE_WHITE_NITS, Transfer, pq_inverse_eotf};
+
+    let pq = ColorInfo { transfer: Transfer::Pq, primaries: Primaries::Bt2020, ..ColorInfo::SRGB_FULL };
+    let code = |nits: f32| (pq_inverse_eotf(nits / 10_000.0) * 255.0).round() as u8;
+
+    let mut p = Project::new("proxy-color-classify");
+    let mut sdr_map = SourceMap::default();
+    let master = add_solid_clip(&mut p, &mut sdr_map, "rec709-master", [255, 255, 255], ColorInfo::SRGB_FULL);
+
+    // Simulate a PQ proxy frame served for a Rec. 709 master with no Interpret Footage override.
+    let mut pq_tmp = SourceMap::default();
+    let pq_proxy = add_solid_clip(&mut p, &mut pq_tmp, "pq-proxy", [code(812.0); 3], pq);
+    let mut pq_map = SourceMap::default();
+    pq_map.0.insert(master, pq_tmp.0.remove(&pq_proxy).unwrap());
+
+    let target = DisplayTarget::HdrScRgb { headroom: None };
+    let ref_white = REFERENCE_WHITE_NITS as f32;
+    let (pq_img, pq_is_hdr) = render_item_for_display_classified(&p, master, Tick::ZERO, 1.0, target, ref_white, &pq_map).unwrap();
+    assert!(pq_is_hdr, "decoded PQ proxy frame must classify as HDR content even when master metadata is Rec. 709");
+    assert!(pq_img.get(8, 8)[0] > 3.5, "PQ 812-nit proxy highlights must survive decode: {:?}", pq_img.get(8, 8));
+
+    // Genuine Rec. 709 frame classifies as SDR (`is_hdr == false`).
+    let (_, sdr_is_hdr) = render_item_for_display_classified(&p, master, Tick::ZERO, 1.0, target, ref_white, &sdr_map).unwrap();
+    assert!(!sdr_is_hdr, "decoded Rec. 709 frame must classify as SDR content");
+}

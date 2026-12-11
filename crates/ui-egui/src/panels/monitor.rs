@@ -75,8 +75,8 @@ fn present_program_hdr(
     app: &mut FilmcraftApp,
     tex_name: &str,
     lookup: &FrameLookup<'_>,
-    headroom: f32,
-    sdr_clip: bool,
+    display_headroom: f32,
+    is_hdr: bool,
 ) -> (Option<MonitorFrame>, Option<FrameKey>) {
     let found = app
         .frames
@@ -86,27 +86,24 @@ fn present_program_hdr(
         .or_else(|| lookup.asked.iter().find_map(|k| app.frames.get_plan(k).map(|p| (*k, p))))
         .or_else(|| lookup.recent.and_then(|k| app.frames.get_plan(&k).map(|p| (k, p))));
     match found {
-        Some((k, plan)) => match app.gpu_present_hdr(k, &plan) {
-            Some((view, _)) => (Some(MonitorFrame::Hdr { slot: crate::app::hdr_monitor::SLOT_PROGRAM, view, headroom, sdr_clip, opaque: true }), Some(k)),
+        Some((k, plan)) => match app.gpu_present_hdr(k, &plan, is_hdr) {
+            Some((view, _)) => {
+                let (headroom, sdr_clip) = hdr_mode_for_content(is_hdr, display_headroom);
+                (Some(MonitorFrame::Hdr { slot: crate::app::hdr_monitor::SLOT_PROGRAM, view, headroom, sdr_clip, opaque: true }), Some(k))
+            }
             None => (app.texture_existing(tex_name).map(|(id, _)| MonitorFrame::Sdr(id)), app.texture_key(tex_name)),
         },
-        None => match app.gpu.as_ref().and_then(|g| g.program_hdr_view.clone()) {
-            Some(view) => (
-                Some(MonitorFrame::Hdr { slot: crate::app::hdr_monitor::SLOT_PROGRAM, view, headroom, sdr_clip, opaque: true }),
-                app.gpu.as_ref().and_then(|g| g.program_hdr_key),
-            ),
+        None => match app.gpu.as_ref().and_then(|g| g.program_hdr_view.clone().map(|v| (v, g.program_hdr_is_hdr, g.program_hdr_key))) {
+            Some((view, retained_is_hdr, retained_key)) => {
+                let (headroom, sdr_clip) = hdr_mode_for_content(retained_is_hdr, display_headroom);
+                (Some(MonitorFrame::Hdr { slot: crate::app::hdr_monitor::SLOT_PROGRAM, view, headroom, sdr_clip, opaque: true }), retained_key)
+            }
             None => (app.gpu.as_ref().and_then(|g| g.texture).map(MonitorFrame::Sdr), app.gpu.as_ref().and_then(|g| g.last_key)),
         },
     }
 }
 
-fn present_source_hdr(
-    app: &mut FilmcraftApp,
-    tex_name: &str,
-    lookup: &FrameLookup<'_>,
-    headroom: f32,
-    sdr_clip: bool,
-) -> (Option<MonitorFrame>, Option<FrameKey>) {
+fn present_source_hdr(app: &mut FilmcraftApp, tex_name: &str, lookup: &FrameLookup<'_>, display_headroom: f32) -> (Option<MonitorFrame>, Option<FrameKey>) {
     let found = app
         .frames
         .get_hdr_image(&lookup.key)
@@ -115,15 +112,18 @@ fn present_source_hdr(
         .or_else(|| lookup.asked.iter().find_map(|k| app.frames.get_hdr_image(k).map(|img| (*k, img))))
         .or_else(|| lookup.recent.and_then(|k| app.frames.get_hdr_image(&k).map(|img| (k, img))));
     match found {
-        Some((k, img)) => match app.gpu_present_hdr_image(k, &img) {
-            Some((view, _)) => (Some(MonitorFrame::Hdr { slot: crate::app::hdr_monitor::SLOT_SOURCE, view, headroom, sdr_clip, opaque: true }), Some(k)),
+        Some((k, hdr_img)) => match app.gpu_present_hdr_image(k, &hdr_img.image, hdr_img.is_hdr_content) {
+            Some((view, _)) => {
+                let (headroom, sdr_clip) = hdr_mode_for_content(hdr_img.is_hdr_content, display_headroom);
+                (Some(MonitorFrame::Hdr { slot: crate::app::hdr_monitor::SLOT_SOURCE, view, headroom, sdr_clip, opaque: true }), Some(k))
+            }
             None => (app.texture_existing(tex_name).map(|(id, _)| MonitorFrame::Sdr(id)), app.texture_key(tex_name)),
         },
-        None => match app.gpu.as_ref().and_then(|g| g.source_hdr_tex.view()) {
-            Some(view) => (
-                Some(MonitorFrame::Hdr { slot: crate::app::hdr_monitor::SLOT_SOURCE, view, headroom, sdr_clip, opaque: true }),
-                app.gpu.as_ref().and_then(|g| g.source_hdr_key),
-            ),
+        None => match app.gpu.as_ref().and_then(|g| g.source_hdr_tex.view().map(|v| (v, g.source_hdr_is_hdr, g.source_hdr_key))) {
+            Some((view, retained_is_hdr, retained_key)) => {
+                let (headroom, sdr_clip) = hdr_mode_for_content(retained_is_hdr, display_headroom);
+                (Some(MonitorFrame::Hdr { slot: crate::app::hdr_monitor::SLOT_SOURCE, view, headroom, sdr_clip, opaque: true }), retained_key)
+            }
             None => (app.texture_existing(tex_name).map(|(id, _)| MonitorFrame::Sdr(id)), app.texture_key(tex_name)),
         },
     }
@@ -165,10 +165,17 @@ fn target_is_hdr_content(project: &filmcraft_project::Project, target: Target) -
     }
 }
 
-/// Choose `(headroom, sdr_clip)` for `HdrPresentPipeline`: HDR content rolls off smoothly into
-/// `display_headroom`; SDR content clips per-channel to `0.0..=1.0`.
+/// Choose `(headroom, sdr_clip)` for `HdrPresentPipeline` from whether the displayed frame holds
+/// HDR content: HDR content rolls off smoothly into `display_headroom`; SDR content clips
+/// per-channel to `0.0..=1.0`.
+fn hdr_mode_for_content(is_hdr: bool, display_headroom: f32) -> (f32, bool) {
+    if is_hdr { (display_headroom, false) } else { (1.0, true) }
+}
+
+/// Choose `(headroom, sdr_clip)` for `HdrPresentPipeline` from the project target metadata.
+#[cfg(test)]
 fn hdr_present_mode(project: &filmcraft_project::Project, target: Target, display_headroom: f32) -> (f32, bool) {
-    if target_is_hdr_content(project, target) { (display_headroom, false) } else { (1.0, true) }
+    hdr_mode_for_content(target_is_hdr_content(project, target), display_headroom)
 }
 
 /// Request the frame and update playback state before painting the picture.
@@ -196,10 +203,10 @@ fn prepare_picture(app: &mut FilmcraftApp, ctx: &egui::Context, which: Which, mv
     // render previews are opaque, so the grid and Display Mode ▸ Alpha take live renders
     let live = grid || display == DisplayMode::Alpha;
     let cpu_target = target;
-    let white_nits = app.session.prefs.color.hdr_graphics_white_nits().round().clamp(1.0, f32::from(u16::MAX)) as u16;
+    let white_bits = crate::frames::hdr_graphics_white_key(app.session.prefs.color.hdr_graphics_white_nits());
     let target = match (hdr_headroom.filter(|_| use_hdr), app.gpu.as_ref().filter(|_| use_gpu), target) {
-        (Some(_), Some(g), Target::Sequence(s)) => Target::SequencePlanHdr(s, g.compositor.caps(), white_nits),
-        (Some(_), _, Target::Item(i)) => Target::ItemHdr(i, white_nits),
+        (Some(_), Some(g), Target::Sequence(s)) => Target::SequencePlanHdr(s, g.compositor.caps(), white_bits),
+        (Some(_), _, Target::Item(i)) => Target::ItemHdr(i, white_bits),
         (None, Some(g), Target::Sequence(s)) => Target::SequencePlan(s, g.compositor.caps()),
         (_, None, Target::Sequence(s)) if live => Target::SequenceLive(s),
         (_, _, t) => t,
@@ -234,11 +241,11 @@ fn prepare_picture(app: &mut FilmcraftApp, ctx: &egui::Context, which: Which, mv
     let recent = playing_recent(app, key, dir);
     let lookup = FrameLookup { key, back, asked: &asked, recent };
     let (shown, on_screen) = if let Some(headroom) = hdr_headroom.filter(|_| use_hdr) {
-        let (present_headroom, sdr_clip) = hdr_present_mode(&app.session.project, cpu_target, headroom);
         if which == Which::Program {
-            present_program_hdr(app, &tex_name, &lookup, present_headroom, sdr_clip)
+            let is_hdr = target_is_hdr_content(&app.session.project, cpu_target);
+            present_program_hdr(app, &tex_name, &lookup, headroom, is_hdr)
         } else {
-            present_source_hdr(app, &tex_name, &lookup, present_headroom, sdr_clip)
+            present_source_hdr(app, &tex_name, &lookup, headroom)
         }
     } else if use_gpu {
         present_program_sdr(app, &lookup)
@@ -1031,5 +1038,10 @@ mod hdr_content_tests {
         assert_eq!(hdr_present_mode(&p, Target::Item(pq_clip), 2.5), (2.5, false));
         assert_eq!(hdr_present_mode(&p, Target::Sequence(sdr_seq), 2.5), (1.0, true));
         assert_eq!(hdr_present_mode(&p, Target::Item(sdr_clip), 2.5), (1.0, true));
+        // Retained view policy stays attached to the retained content (`is_hdr`) while tracking
+        // the current display headroom, independent of an incoming uncached target's content type.
+        assert_eq!(hdr_mode_for_content(true, 4.0), (4.0, false));
+        assert_eq!(hdr_mode_for_content(true, 2.0), (2.0, false));
+        assert_eq!(hdr_mode_for_content(false, 4.0), (1.0, true));
     }
 }
