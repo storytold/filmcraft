@@ -151,13 +151,17 @@ pub fn apply_preset(app: &mut FilmcraftApp, name: &str) -> bool {
     }
 }
 
+/// The name that will be used on disk, shared by the path and the settings preview.
+fn output_file_name(ex: &ExportUi) -> String {
+    // The user picks the folder in Location; the name must stay one component.
+    let name = filmcraft_engine::export_tools::file_safe(&ex.file_name);
+    format!("{name}.{}", ex.settings.extension())
+}
+
 /// Full output path of the current settings.
 pub fn output_path(ex: &ExportUi) -> String {
-    // exactly one filename component: a sequence name from a project file must not carry
-    // separators or `..` into the destination (the user picks the folder in Location)
-    let name = filmcraft_engine::export_tools::file_safe(&ex.file_name);
     let dir = filmcraft_engine::export_tools::expand_home(ex.location.trim());
-    let file = format!("{name}.{}", ex.settings.extension());
+    let file = output_file_name(ex);
     if dir.is_empty() { file } else { std::path::Path::new(&dir).join(file).to_string_lossy().to_string() }
 }
 
@@ -272,6 +276,15 @@ mod mkv_ui_tests {
             assert_eq!(ex.settings.effective_multiplexer(), Multiplexer::Mkv, "{format:?}");
             assert!(output_path(&ex).ends_with("Sequence.mkv"), "{format:?}: {}", output_path(&ex));
         }
+    }
+
+    #[test]
+    fn displayed_output_name_matches_the_output_path() {
+        let ex = ExportUi { file_name: "My edit?".into(), location: "/exports".into(), ..Default::default() };
+        let name = output_file_name(&ex);
+        assert_eq!(name, format!("My edit_.{}", ex.settings.extension()));
+        let path = output_path(&ex);
+        assert_eq!(std::path::Path::new(&path).file_name().and_then(|name| name.to_str()), Some(name.as_str()));
     }
 
     #[test]
