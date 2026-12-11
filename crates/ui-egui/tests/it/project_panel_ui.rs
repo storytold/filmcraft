@@ -211,6 +211,37 @@ fn clear_confirmation_asks_again_when_an_empty_folder_moves_into_the_bin() {
     assert!(d.app().session.project.item(ItemId(used)).is_none());
 }
 
+/// An item moved out of the bin being cleared while the confirmation is open is no longer Clear's:
+/// Delete keeps it and asks again for what is still in the bin.
+#[test]
+fn clear_confirmation_asks_again_when_an_item_moves_out_of_the_bin() {
+    let mut d = project_driver();
+    let (kept, moved, root) = {
+        let s = &d.app().session;
+        let mut used = s.project.sequences().next().unwrap().as_sequence().unwrap().all_tracks().flat_map(|t| &t.items).map(|c| c.item.0);
+        let kept = used.next().unwrap();
+        let moved = used.find(|i| *i != kept).unwrap();
+        (kept, moved, s.project.root.id.0)
+    };
+    let bin = d.app().session.execute("file.newBin", json!({"name": "Used media"})).unwrap()["bin"].as_u64().unwrap();
+    d.app().session.execute("project.moveToBin", json!({"items": [kept, moved], "bin": bin})).unwrap();
+    d.app().ui.project_panel.selected_bin = Some(bin);
+    d.exec("project.select", json!({"items": []}));
+    d.frames(2);
+    d.click("project.button.project.delete");
+    assert!(d.has("projectDelete.confirm"));
+    d.app().session.execute("project.moveToBin", json!({"items": [moved], "bin": root})).unwrap();
+    d.frames(1);
+    d.click("projectDelete.confirm");
+    assert!(d.app().session.project.item(ItemId(moved)).is_some(), "Delete does not take an item moved out of the bin");
+    assert!(d.app().session.project.item(ItemId(kept)).is_some(), "nothing is deleted before the dialog asks again");
+    assert!(d.has("projectDelete.confirm"), "the dialog asks again");
+    d.click("projectDelete.confirm");
+    assert!(d.app().session.project.item(ItemId(kept)).is_none());
+    assert!(d.app().session.project.item(ItemId(moved)).is_some(), "the moved item stays after the second Delete");
+    assert!(clips_in(&d.app().session, moved) > 0, "its clips stay too");
+}
+
 fn clips_in(s: &filmcraft_engine::Session, item: u64) -> usize {
     s.project.sequences().map(|seq| seq.as_sequence().unwrap().all_tracks().flat_map(|t| &t.items).filter(|c| c.item.0 == item).count()).sum()
 }

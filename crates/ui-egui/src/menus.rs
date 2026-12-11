@@ -203,10 +203,13 @@ fn ask_delete_confirmation(app: &mut FilmcraftApp, params: &Value) -> Result<boo
     if clips == 0 {
         return Ok(false);
     }
-    let mut items = plan["items"].as_array().cloned().unwrap_or_default();
-    items.extend(plan["bins"].as_array().cloned().unwrap_or_default());
-    items.sort_by_key(Value::as_u64);
-    items.dedup();
+    // Keep what was asked (the named items and bins, or the selection now), not the plan's
+    // expansion: Delete plans again from it, so an item moved into or out of a named bin while
+    // the dialog is open changes the plan and the dialog asks again.
+    let items: Vec<Value> = match params.get("items").and_then(Value::as_array) {
+        Some(asked) => asked.clone(),
+        None => app.session.state.project_selection.iter().map(|i| json!(i.0)).collect(),
+    };
     app.ui.project_panel.dialog = Some(crate::panels::project::ProjectDialog::DeleteInUse {
         params: json!({"items": items, "clips": "delete"}),
         clips,
