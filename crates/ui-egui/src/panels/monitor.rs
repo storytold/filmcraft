@@ -8,7 +8,7 @@
 //! that is dragged instead of waiting for the mouse to rest.
 
 use craft::theme::TypeRole;
-use craft_ui::contract::{Props as _, Show as _, ShowContainer as _};
+use craft_ui::contract::{Politeness, Props as _, Show as _, ShowContainer as _, announce};
 use craft_ui::display::{Shade, Text};
 use craft_ui::layout_components::Stack;
 use egui::{Color32, Rect, Sense, pos2, vec2};
@@ -466,12 +466,37 @@ fn on_span(start: Tick, duration: Tick, frame: i64, rate: filmcraft_time::FrameR
 
 /// Marker Notes: while the Program playhead is parked on sequence markers, their names and notes
 /// are written over the bottom of the visible picture `area`, each with its marker's colour.
-/// Monitor display only: nothing is rendered into the sequence or an export.
+/// Monitor display only: nothing is rendered into the sequence or an export. The plates appear
+/// away from keyboard focus, so a change in what they show is announced politely, once.
 fn marker_notes(app: &FilmcraftApp, ui: &mut egui::Ui, which: Which, mv: &crate::state::MonitorView, area: Rect) {
-    if which != Which::Program || !mv.marker_notes || app.playback.playing || area.width() < 80.0 || area.height() < 60.0 {
+    if which != Which::Program {
         return;
     }
-    let Some(rate) = app.session.active_sequence().map(|q| q.settings.frame_rate) else { return };
+    let shown = marker_note_plates(app, ui, mv, area);
+    let key = egui::Id::unique("filmcraft.programMarkerNotesAnnounced");
+    let previous: Vec<(u64, String)> = ui.ctx().data(|d| d.get_temp(key)).unwrap_or_default();
+    if let Some(text) = marker_notes_announcement(&previous, &shown) {
+        announce(ui.ctx(), text, Politeness::Polite);
+    }
+    if previous != shown {
+        ui.ctx().data_mut(|d| d.insert_temp(key, shown));
+    }
+}
+
+/// What Marker Notes announces when the plates shown change from `previous` to `shown` (marker id
+/// and text, in marker order): the new plates' text, or nothing when the set is unchanged (so a
+/// parked playhead is announced once, not on every paint) or when the plates are gone.
+fn marker_notes_announcement(previous: &[(u64, String)], shown: &[(u64, String)]) -> Option<String> {
+    (!shown.is_empty() && previous != shown).then(|| shown.iter().map(|(_, text)| text.as_str()).collect::<Vec<_>>().join(". "))
+}
+
+/// Draws the Marker Notes plates and returns the ones drawn (marker id and text, in marker order).
+fn marker_note_plates(app: &FilmcraftApp, ui: &mut egui::Ui, mv: &crate::state::MonitorView, area: Rect) -> Vec<(u64, String)> {
+    let mut shown = Vec::new();
+    if !mv.marker_notes || app.playback.playing || area.width() < 80.0 || area.height() < 60.0 {
+        return shown;
+    }
+    let Some(rate) = app.session.active_sequence().map(|q| q.settings.frame_rate) else { return shown };
     let frame = rate.frame_at(app.session.playhead());
     let labels = &app.session.prefs.labels;
     let notes: Vec<(u64, String, String, Color32)> = app
@@ -490,7 +515,7 @@ fn marker_notes(app: &FilmcraftApp, ui: &mut egui::Ui, which: Which, mv: &crate:
         })
         .unwrap_or_default();
     if notes.is_empty() {
-        return;
+        return shown;
     }
     // Over the picture, not the panel: a dark plate keeps white text readable on any frame, in every theme.
     let size = (area.height() * 0.04).clamp(11.0, 22.0);
@@ -539,8 +564,12 @@ fn marker_notes(app: &FilmcraftApp, ui: &mut egui::Ui, which: Which, mv: &crate:
         let response = ui.interact(plate, egui::Id::unique(("program-marker-notes", id)), Sense::hover());
         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &label));
         crate::automation::access_region(ui, &format!("program.markerNotes.{id}"), plate, &label);
+        shown.push((id, label));
         bottom = plate.min.y - (pad * 0.5).round();
     }
+    // drawn bottom-up, from the last marker; read in marker order
+    shown.reverse();
+    shown
 }
 
 fn reference_bar(app: &mut FilmcraftApp, ui: &mut egui::Ui, rate: filmcraft_time::FrameRate, drop_frame: bool, display: TimeDisplay) {
@@ -944,7 +973,7 @@ pub fn fit(area: Rect, w: f32, h: f32) -> Rect {
 
 #[cfg(test)]
 mod tests {
-    use super::{Tick, on_span};
+    use super::{Tick, marker_notes_announcement, on_span};
     use filmcraft_time::FrameRate;
 
     /// A range marker 1.5 frames long covers its first two frames; one exactly a frame long, only
@@ -957,5 +986,20 @@ mod tests {
         assert!(on_span(Tick::ZERO, half, 0, rate) && on_span(Tick::ZERO, half, 1, rate) && !on_span(Tick::ZERO, half, 2, rate));
         assert!(on_span(Tick::ZERO, one, 0, rate) && !on_span(Tick::ZERO, one, 1, rate));
         assert!(on_span(one, Tick::ZERO, 1, rate) && !on_span(one, Tick::ZERO, 2, rate));
+    }
+
+    /// Landing on markers announces their notes once; staying on them, or leaving them, does not;
+    /// landing on a different set, or back on the same one after leaving, announces again.
+    #[test]
+    fn marker_notes_are_announced_when_the_shown_set_changes() {
+        let a = vec![(1, "Intro: check the logo".to_owned())];
+        let ab = vec![(1, "Intro: check the logo".to_owned()), (2, "Fix colour".to_owned())];
+        let landed = marker_notes_announcement(&[], &a);
+        assert!(landed.as_deref().is_some_and(|t| t.contains("check the logo")));
+        assert_eq!(marker_notes_announcement(&a, &a), None);
+        assert_eq!(marker_notes_announcement(&a, &[]), None);
+        let more = marker_notes_announcement(&a, &ab);
+        assert!(more.as_deref().is_some_and(|t| t.contains("check the logo") && t.contains("Fix colour")));
+        assert!(marker_notes_announcement(&[], &a).is_some());
     }
 }
