@@ -527,6 +527,23 @@ pub fn poll(s: &mut Session) {
         let copies =
             outs.iter().filter_map(|o| Some((media_path(&s.project, o.item)?.1, o.origin.clone(), crate::media_watch::Made::Since(o.reads_opened)))).collect();
         s.land_reads(copies);
+        // A proxy whose file is read anew again has time to go stale and be read again; a relink
+        // has none: the transcode becomes the clip's own file, and nothing compares it to the
+        // path's reads after. So where an output's item path still awaits a read a job may land
+        // ([`Session::read_on_its_way`]) and the copy stands the proof against the record it
+        // landed, the job waits for that read. Once it has landed the output takes its usual
+        // path: linked if the records still prove the copy, refused as changed if the read found
+        // another file than the one the copy opened.
+        if matches!(pj.on_done, OnDone::ReplaceMedia)
+            && outs.iter().any(|o| {
+                s.read_on_its_way(&media_path(&s.project, o.item).map_or_else(String::new, |(_, path, _)| path))
+                    && unchanged_since_start(&s.project, o, &pj.started_from)
+            })
+        {
+            *pj.outputs.lock().unwrap_or_else(|e| e.into_inner()) = outs;
+            s.media_jobs.push(pj);
+            continue;
+        }
         // only an output the project takes in (attached, or swapped in for its clip) has to be of
         // the item as it is now: one written to disk alone is the job's whole product
         let (outs, changed): (Vec<_>, Vec<_>) = match pj.on_done {

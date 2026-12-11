@@ -1225,6 +1225,9 @@ fn run_hook(hook: &Hook) {
 struct TestFiles {
     before: Hook,
     after: Hook,
+    /// One-file holds from [`Self::hold_reader_named`]: what the next reader of each named file
+    /// waits on, and where (`before` or after its open), while other files' readers open freely.
+    holds: std::sync::Mutex<std::collections::HashMap<(std::ffi::OsString, bool), (std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>)>>,
     read: std::sync::Mutex<std::collections::HashMap<String, usize>>,
     untimed: std::sync::Mutex<Option<String>>,
 }
@@ -1256,6 +1259,24 @@ impl TestFiles {
         });
         *if opened { &self.after } else { &self.before }.lock().unwrap() = Some(hold);
         (release, at)
+    }
+
+    /// [`Self::hold_next_reader`] for one file: the next reader opened of the file named `name`
+    /// waits (the others open freely) as that hold does. The receiver hears when it's reached.
+    fn hold_reader_named(&self, name: &Path, opened: bool) -> (std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>) {
+        let (release, held) = std::sync::mpsc::channel();
+        let (reached, at) = std::sync::mpsc::channel();
+        self.holds.lock().unwrap().insert((name.file_name().unwrap().to_os_string(), opened), (reached, held));
+        (release, at)
+    }
+
+    /// Wait out the [`Self::hold_reader_named`] armed for this opening of `path`, if one is.
+    fn hold_named(&self, path: &str, opened: bool) {
+        let waiting = Path::new(path).file_name().map(|n| (n.to_os_string(), opened)).and_then(|key| self.holds.lock().unwrap().remove(&key));
+        if let Some((reached, held)) = waiting {
+            let _ = reached.send(());
+            let _ = held.recv_timeout(std::time::Duration::from_secs(60));
+        }
     }
 }
 
@@ -1291,9 +1312,11 @@ impl crate::Services for TestFiles {
     }
     fn reader(&self, path: &str) -> Option<std::io::Result<filmcraft_media::SharedReader>> {
         run_hook(&self.before);
+        self.hold_named(path, false);
         self.count(path);
         let opened = crate::FsServices.reader(path);
         run_hook(&self.after);
+        self.hold_named(path, true);
         if !self.is_untimed(path) {
             return opened;
         }
@@ -2064,10 +2087,12 @@ fn back_as_another_at_its_size_and_time(s: &mut Session, item: ItemId, a: &Path,
     assert!(s.pending_reads.asked.load(std::sync::atomic::Ordering::Relaxed) > asked, "the premise: the import asks for a read anew");
 }
 
-/// Two reads anew of one file: the one a project's open asked for, and the one an import asked for
-/// when it found the file again after it went missing, as another file at the first's size and
-/// time. Whichever finishes first, only the newer lands, so the item records the file at its path
-/// now, and the proxy made from the first is stale.
+/// Two reads anew of one file: the one a project's open asked for, and the one an import asked
+/// for when it found the file again after it went missing, as another file at the first's size
+/// and time. Whichever finishes first, only the newer lands, so the item records the file at its
+/// path now, and the proxy made from the first is stale. The branch where the older finishes
+/// first holds the newer's reader, and checks on its own that the older lands nowhere: the item
+/// keeps recording what it was holding while the path still awaits the newer read.
 #[test]
 fn only_the_newer_of_two_reads_anew_of_a_file_lands() {
     for older_finishes_first in [true, false] {
@@ -2081,14 +2106,28 @@ fn only_the_newer_of_two_reads_anew_of_a_file_lands() {
         t.execute("media.toggleProxies", json!({"enabled": true})).unwrap();
         t.execute("file.open", json!({"path": saved})).unwrap();
         reached.recv_timeout(std::time::Duration::from_secs(60)).expect("the open's job has the first file open");
+        // so the older read lands alone: the import's read job waits at its reader's opening,
+        // which the import (below) starts but can't reach before this arm
+        let newer = older_finishes_first.then(|| files.hold_reader_named(&a, false));
         back_as_another_at_its_size_and_time(&mut t, item, &a, &b);
         let reads: Vec<u64> = t.jobs.iter().filter(|j| j.label == "Checking proxies are up to date").map(|j| j.id).collect();
         assert_eq!(reads.len(), 2, "the premise: two reads anew of the file");
-        if !older_finishes_first {
+        if let Some((hold_newer, reached_newer)) = newer {
+            reached_newer.recv_timeout(std::time::Duration::from_secs(60)).expect("the import's job is about to read the file");
+            release.send(()).unwrap();
+            jobs_finished(&t, |j| j.id == reads[0]);
+            t.poll_persistence();
+            assert_eq!(
+                t.project.item(item).unwrap().as_media().unwrap().last_read.as_ref().and_then(|r| r.identity),
+                None,
+                "the older read lands nowhere: while the newer is on its way the item still records its stat-only read"
+            );
+            hold_newer.send(()).unwrap();
+        } else {
             jobs_finished(&t, |j| j.id == reads[1]);
             t.poll_persistence();
+            release.send(()).unwrap();
         }
-        release.send(()).unwrap();
         reads_landed(&mut t);
         let now = crate::relink::identity_of(&crate::FsServices, &a.to_string_lossy()).unwrap();
         let recorded = t.project.item(item).unwrap().as_media().unwrap().last_read.clone().unwrap();
@@ -2428,6 +2467,56 @@ fn a_read_at_the_stats_stamp_with_another_identity_than_the_copy_still_lands() {
     );
 }
 
+/// A transcode job that opens its copy while a read the project's open asked for is still on its
+/// way: the copy is the stat's file at its stamp, opened since the read was asked for, so it
+/// stands in for that read — and stands the transcode's own proof. A relinked transcode becomes
+/// the clip's own file with no later look to correct it, unlike a proxy's, so the job waits for
+/// the read: where it finds the copy's file the transcode is linked once the read has landed;
+/// where it finds another file the transcode is refused as changed, and the clip keeps its file.
+#[test]
+fn a_transcode_whose_copy_stands_in_for_an_awaited_read_waits_for_what_that_read_finds() {
+    for replaced_after_the_copy in [true, false] {
+        let Proxied { mut s, item, root, a, .. } = proxied("transcode-standing-in");
+        forget_identity_read(&mut s, item);
+        let saved = root.join("p.fcproj").to_string_lossy().into_owned();
+        s.execute("file.saveAs", json!({"path": saved})).unwrap();
+        let out = root.join("a_transcoded.mov");
+        make_movie(&out, DemoScene::Aurora, W, H, 12);
+        let files = std::sync::Arc::new(TestFiles::default());
+        let (release, reached) = files.hold_next_reader(false);
+        let mut t = Session::new(files.clone());
+        t.execute("file.open", json!({"path": saved})).unwrap();
+        reached.recv_timeout(std::time::Duration::from_secs(60)).expect("the open's job is about to read the file");
+        let copy = t.media.open_copy(&t.project, item, &*t.services).unwrap();
+        queue_finished(&mut t, item, crate::proxies::OnDone::ReplaceMedia, &out, copy);
+        crate::proxies::poll(&mut t);
+        assert_eq!(
+            media_file(&t, item),
+            a.to_string_lossy(),
+            "the transcode waits while the path still awaits its read (replaced after the copy: {replaced_after_the_copy})"
+        );
+        if replaced_after_the_copy {
+            another_at_its_size_and_time(&a);
+        }
+        release.send(()).unwrap();
+        reads_landed(&mut t);
+        crate::proxies::poll(&mut t);
+        let errors: Vec<_> = t.drain_events().into_iter().filter(|e| matches!(e, crate::Event::Toast { error: true, .. })).collect();
+        if replaced_after_the_copy {
+            assert_eq!(media_file(&t, item), a.to_string_lossy(), "the read found another file than the copy opened: the transcode is not linked");
+            assert!(!errors.is_empty(), "the job says why the transcode wasn't applied");
+            assert!(t.project.item(item).unwrap().as_media().unwrap().proxy_is_stale(), "the item records the file its path names now: its proxy says so");
+        } else {
+            assert!(errors.is_empty(), "nothing says the clip changed: {errors:?}");
+            assert_eq!(
+                media_file(&t, item),
+                out.to_string_lossy(),
+                "the read found the copy's file: the transcode takes the item's place once the read has landed"
+            );
+        }
+    }
+}
+
 /// Two copies of one path landing in one batch, the second of another file at the stat's stamp
 /// (as when one job copies two items on that path and the file is replaced between the two
 /// opens): the items take the later copy, so the read asked for there still lands over it.
@@ -2478,15 +2567,23 @@ fn undoing_an_edit_after_a_read_landed_over_a_copy_takes_the_read_not_the_copy()
     t.execute("file.open", json!({"path": saved})).unwrap();
     reached.recv_timeout(std::time::Duration::from_secs(60)).expect("the open's job is about to read the file");
     t.execute("media.createProxies", json!({"items": [item.0], "wait": true})).unwrap();
+    // the edit to undo, taken while the item records the job's copy: what an undo brings back is
+    // this project, copy record and all, and only re-taking the latest read keeps the read that
+    // lands later on the item
+    let late = root.join("late.mov");
+    make_movie(&late, DemoScene::OceanSunset, W, H, 12);
+    t.execute("file.import", json!({"paths": [late.to_string_lossy()]})).unwrap();
     std::fs::rename(&b, &a).unwrap();
     dated(9);
     release.send(()).unwrap();
     reads_landed(&mut t);
     assert!(t.project.item(item).unwrap().as_media().unwrap().proxy_is_stale());
-    // an edit to undo, on another file: undoing it re-takes the latest read of every file
-    let late = root.join("late.mov");
-    make_movie(&late, DemoScene::OceanSunset, W, H, 12);
-    t.execute("file.import", json!({"paths": [late.to_string_lossy()]})).unwrap();
     t.execute("edit.undo", json!({})).unwrap();
-    assert!(t.project.item(item).unwrap().as_media().unwrap().proxy_is_stale(), "the undo takes the read that landed, not the copy's older one");
+    let m = t.project.item(item).unwrap().as_media().unwrap().clone();
+    assert_eq!(
+        m.last_read.as_ref().and_then(|r| r.identity),
+        Some(crate::relink::identity_of(&*t.services, &a.to_string_lossy()).unwrap()),
+        "the undo takes the read that landed, not the copy's older one"
+    );
+    assert!(m.proxy_is_stale(), "the undo leaves the read's file current, not the copy's");
 }

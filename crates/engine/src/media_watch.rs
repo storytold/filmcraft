@@ -196,6 +196,9 @@ struct ReadJob {
     epoch: u64,
     /// The number its reads were asked for by ([`PendingReads::asked`]).
     asked: u64,
+    /// The paths its reads are due for: while this job hasn't landed, they await a read that may
+    /// still come ([`Session::read_on_its_way`]).
+    paths: Vec<String>,
     reads: Arc<Mutex<Vec<(Due, FileRecord)>>>,
 }
 
@@ -455,6 +458,7 @@ impl Session {
         let (prog, res, services) = (job.progress.clone(), job.result.clone(), self.services.clone());
         let reads: Arc<Mutex<Vec<(Due, FileRecord)>>> = Arc::default();
         let out = reads.clone();
+        let paths: Vec<String> = due.iter().map(|d| d.path.clone()).collect();
         let run = move || {
             let t0 = web_time::Instant::now();
             let read = read_due(due, &*services, &prog);
@@ -472,7 +476,7 @@ impl Session {
         let run = crate::export_tools::guard_job(job.progress.clone(), job.result.clone(), run);
         let (progress, result) = (job.progress.clone(), job.result.clone());
         self.jobs.push(job);
-        self.pending_reads.jobs.push(ReadJob { job: id, epoch: self.document_epoch, asked, reads });
+        self.pending_reads.jobs.push(ReadJob { job: id, epoch: self.document_epoch, asked, paths, reads });
         if cfg!(target_arch = "wasm32") {
             run();
         } else if let Err(e) = std::thread::Builder::new().name("filmcraft-read-anew".into()).spawn(run) {
@@ -565,6 +569,13 @@ impl Session {
             .collect();
         self.take_records(newer);
         self.bump_view();
+    }
+
+    /// Whether `path` awaits a whole read that a job may still land: something is awaited there,
+    /// and a job due for the path hasn't landed its reads yet. When its job finishes, whatever
+    /// the read told, or told nothing, the path awaits no more a read that could come.
+    pub(crate) fn read_on_its_way(&self, path: &str) -> bool {
+        self.pending_reads.awaited.contains_key(path) && self.pending_reads.jobs.iter().any(|j| j.paths.iter().any(|p| p == path))
     }
 
     /// Keep the records of `items`' originals as the latest reads at the paths they name

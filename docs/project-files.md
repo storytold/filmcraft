@@ -766,7 +766,12 @@ the file the item records; each output is checked against its own copy, so a job
 item's file twice never takes one output for the other. Proxies and ingest transcodes alike: an
 output whose item records no identity is refused (unless the job's own copy is the read anew the
 item awaits, above), and so is one whose item's record is older than the file the job read (a file
-changed since FilmCraft last read it, until the watcher or another read reads it anew). An original
+changed since FilmCraft last read it, until the watcher or another read reads it anew). A relink on a
+copy that stands in for a read still on its way waits for that read: while a running read can still
+reach the item's path, the job's outputs wait with it, and once the read has landed the output takes
+the verdict the records then prove, linked if the copy is still the file the item records and refused
+as changed if the read found another file than the copy opened. A proxy waits for nothing: one
+attached and left behind by the read after it is stale, and a stale proxy is read again. An original
 that went missing while the job ran was not read since, so its record still proves the copy: its
 proxy attaches and stands in for it, and its transcode is linked in its place. Proxies written
 without attaching them (`attach: false`) are the job's whole product, so no change to their
