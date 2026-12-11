@@ -91,11 +91,6 @@ pub struct PendingJob {
     pub started_from: Vec<(ItemId, String, Tick)>,
     /// `Session::document_epoch` when the job started: item ids mean something else in another project.
     pub epoch: u64,
-    /// Set when the job went back to wait for a read its copy stood in for. Its copy landed once,
-    /// as that read; a re-poll must not land it again. By then a newer copy or a whole read may
-    /// have landed over it, telling more of the file than this copy does, and landing the copy
-    /// back would let a relink certify itself against a record of its own making.
-    pub waits_for_a_read: bool,
 }
 
 /// One finished output of a media job, with the copy of its item's file it was encoded from
@@ -493,7 +488,7 @@ fn start_job(s: &mut Session, label: String, work: Vec<(ItemId, ReservedOutput, 
     };
     let run = crate::export_tools::guard_job(job.progress.clone(), job.result.clone(), run);
     s.jobs.push(job);
-    s.media_jobs.push(PendingJob { job: id, on_done, outputs, started_from, epoch: s.document_epoch, waits_for_a_read: false });
+    s.media_jobs.push(PendingJob { job: id, on_done, outputs, started_from, epoch: s.document_epoch });
     if wait || cfg!(target_arch = "wasm32") {
         run();
         poll(s);
@@ -514,11 +509,11 @@ pub fn poll(s: &mut Session) {
         .map(|(i, _)| i)
         .collect();
     // taken out from the back, so each index still names its job, and applied in the order they
-    // were queued: a job's copy lands as its item's record, so of two jobs on one path the one
-    // queued later lands and attaches after the earlier one, not before it
+    // were queued: a proxy job's copy lands as its item's record, so of two jobs on one path the
+    // one queued later lands and attaches after the earlier one, not before it
     let mut done: Vec<_> = finished.into_iter().rev().map(|i| s.media_jobs.remove(i)).collect();
     done.reverse();
-    for mut pj in done {
+    for pj in done {
         let outs = std::mem::take(&mut *pj.outputs.lock().unwrap_or_else(|e| e.into_inner()));
         if pj.epoch != s.document_epoch {
             // the project was replaced under the job: its ids may now name unrelated items
@@ -527,38 +522,22 @@ pub fn poll(s: &mut Session) {
             }
             continue;
         }
-        // A copy's own read is a whole read of its item's file. Where the item's path still awaits
+        // A proxy job's copy is a whole read of its item's file. Where the item's path still awaits
         // one, a copy of the file the path's stat names, at its stamp, opened since that read was
-        // asked for, is that read: the outputs are checked against it rather than refused for a
-        // read still on its way. The path then goes on awaiting the read asked for last, which may
-        // tell of a newer file than any this copy opened, and replaces this record with it. Each
-        // copy carries the count of reads asked for when it opened. A job that already went back
-        // to wait does not land its copies again: the record it left stands or falls by what has
-        // landed since, not by a re-landed copy of its own.
-        if !pj.waits_for_a_read {
+        // asked for (each copy carries the count of reads asked for when it opened), stands in for
+        // that read: the proxies are checked against it rather than refused for a read still on
+        // its way. The path then goes on awaiting the read asked for last, which may tell of a
+        // newer file than any this copy opened: landing, it replaces this record and leaves the
+        // proxy stale, and a stale proxy is read again. A transcode's copy never stands in: linked,
+        // the transcode is the clip's own file, which no later read corrects, so its outputs are
+        // judged against the item's record as it is, and refused while that is a stat still
+        // awaiting its read. A job that attaches nothing has no output to prove.
+        if pj.on_done == OnDone::AttachProxies {
             let copies = outs
                 .iter()
                 .filter_map(|o| Some((media_path(&s.project, o.item)?.1, o.origin.clone(), crate::media_watch::Made::Since(o.reads_opened))))
                 .collect();
             s.land_reads(copies);
-        }
-        // A proxy whose file is read anew again has time to go stale and be read again; a relink
-        // has none: the transcode becomes the clip's own file, and nothing compares it to the
-        // path's reads after. So where an output's item path still awaits a read a job may land
-        // ([`Session::read_on_its_way`]) and the copy stands the proof against the record it
-        // landed, the job waits for that read. Once it has landed the output takes its usual
-        // path: linked if the records still prove the copy, refused as changed if the read found
-        // another file than the one the copy opened.
-        if matches!(pj.on_done, OnDone::ReplaceMedia)
-            && outs.iter().any(|o| {
-                s.read_on_its_way(&media_path(&s.project, o.item).map_or_else(String::new, |(_, path, _)| path))
-                    && unchanged_since_start(&s.project, o, &pj.started_from)
-            })
-        {
-            pj.waits_for_a_read = true;
-            *pj.outputs.lock().unwrap_or_else(|e| e.into_inner()) = outs;
-            s.media_jobs.push(pj);
-            continue;
         }
         // only an output the project takes in (attached, or swapped in for its clip) has to be of
         // the item as it is now: one written to disk alone is the job's whole product

@@ -97,8 +97,8 @@ pub(crate) struct Due {
 #[derive(Default)]
 pub(crate) struct PendingReads {
     /// How many reads anew have been asked for: one asked for later has a higher number, and is
-    /// the newer read. A media job's thread reads this count as its copy opens, so the copy counts
-    /// as a read made then ([`crate::proxies::JobOutput::reads_opened`]).
+    /// the newer read. A media job's thread reads this count as its copy opens, so a proxy job's
+    /// copy counts as a read made then ([`crate::proxies::JobOutput::reads_opened`]).
     pub(crate) asked: Arc<AtomicU64>,
     /// Each path whose items hold a record no whole read has replaced yet: the stat it was asked
     /// with, and what the items record meanwhile ([`Session::land_reads`]).
@@ -116,7 +116,7 @@ impl PendingReads {
 
 /// What a path awaits: the read asked for last there, by its number, the record the stat it was
 /// asked with gave, and what the path's items record while it awaits, that stat's record or a
-/// proxy or transcode job's own copy of the file that landed first ([`Session::land_reads`]).
+/// proxy job's own copy of the file that landed first ([`Session::land_reads`]).
 /// A new request takes the path over: its stat is the awaited one, whatever landed under the old.
 struct Awaited {
     asked: u64,
@@ -130,8 +130,8 @@ struct Awaited {
 pub(crate) enum Made {
     /// By the job reading anew with this number.
     Asked(u64),
-    /// By a proxy or transcode job's own copy of the file, opened once this many reads anew had
-    /// been asked for.
+    /// By a proxy job's own copy of the file, opened once this many reads anew had been asked
+    /// for.
     Since(u64),
 }
 
@@ -140,9 +140,9 @@ enum Landing {
     /// Lands nowhere and the path awaits on: an older read, one that tells no more than the
     /// stat, or a copy of what the path records already.
     Nowhere,
-    /// A proxy or transcode job's copy standing in for the awaited read until it comes: the
-    /// items record it, and the path goes on awaiting the read asked for last there, which may
-    /// tell of a newer file than any the copy opened.
+    /// A proxy job's copy standing in for the awaited read until it comes: the items record it,
+    /// and the path goes on awaiting the read asked for last there, which may tell of a newer
+    /// file than any the copy opened.
     Copy,
     /// The read asked for last at the path, and not what the items record yet: they take it, and
     /// the path awaits no read after it. Taken also where its order against a copy that landed
@@ -158,11 +158,11 @@ enum Landing {
 impl Awaited {
     /// How `read`, a whole read of the file made as `made` says, bears on what this path awaits:
     /// it tells more than the stat, and is the read asked for last ([`Made::Asked`]), or a read
-    /// of the stat's file at its stamp made since that was asked for ([`Made::Since`]: a job's
-    /// copy opened after the stat). A read asked for before, or made before, is older than the
-    /// stat and never lands, whatever it read. One that couldn't read the file tells no more
-    /// than the stat, so the path still awaits a read, which a job's copy made once the file
-    /// opens can be.
+    /// of the stat's file at its stamp made since that was asked for ([`Made::Since`]: a proxy
+    /// job's copy opened after the stat). A read asked for before, or made before, is older than
+    /// the stat and never lands, whatever it read. One that couldn't read the file tells no more
+    /// than the stat, so the path still awaits a read, which a proxy job's copy made once the
+    /// file opens can be.
     fn landing(&self, read: &FileRecord, made: Made) -> Landing {
         if *read == self.stat {
             return Landing::Nowhere;
@@ -196,9 +196,6 @@ struct ReadJob {
     epoch: u64,
     /// The number its reads were asked for by ([`PendingReads::asked`]).
     asked: u64,
-    /// The paths its reads are due for: while this job hasn't landed, they await a read that may
-    /// still come ([`Session::read_on_its_way`]).
-    paths: Vec<String>,
     reads: Arc<Mutex<Vec<(Due, FileRecord)>>>,
 }
 
@@ -458,7 +455,6 @@ impl Session {
         let (prog, res, services) = (job.progress.clone(), job.result.clone(), self.services.clone());
         let reads: Arc<Mutex<Vec<(Due, FileRecord)>>> = Arc::default();
         let out = reads.clone();
-        let paths: Vec<String> = due.iter().map(|d| d.path.clone()).collect();
         let run = move || {
             let t0 = web_time::Instant::now();
             let read = read_due(due, &*services, &prog);
@@ -476,7 +472,7 @@ impl Session {
         let run = crate::export_tools::guard_job(job.progress.clone(), job.result.clone(), run);
         let (progress, result) = (job.progress.clone(), job.result.clone());
         self.jobs.push(job);
-        self.pending_reads.jobs.push(ReadJob { job: id, epoch: self.document_epoch, asked, paths, reads });
+        self.pending_reads.jobs.push(ReadJob { job: id, epoch: self.document_epoch, asked, reads });
         if cfg!(target_arch = "wasm32") {
             run();
         } else if let Err(e) = std::thread::Builder::new().name("filmcraft-read-anew".into()).spawn(run) {
@@ -510,15 +506,15 @@ impl Session {
     /// Land `reads`, whole reads of the files at their paths, each made as it says, at the paths
     /// that await one ([`Awaited::landing`]). A read asked for last at its path lands as the
     /// latest read at the path, where the record awaited is still that, and as the record of each
-    /// item on the path still recording what was awaited there — the stat's, or a proxy or
-    /// transcode job's own copy of the file the stat names, at its stamp, opened since, which
-    /// lands in its place and keeps the path awaiting until the read asked for last comes. That
-    /// read lands too where it differs, even when a copy landed first and its order against the
-    /// copy can't be known: a proxy left stale by mistake is read again, one left current for a
-    /// file FilmCraft hasn't read is not. Each landed read lets go of the source opened under the
-    /// record it replaces, as the watcher's reads do ([`Self::give_reads`]). An older read lands
-    /// nowhere, and so does any read where a read made since (the watcher's, an import's, a
-    /// link's) took the record awaited.
+    /// item on the path still recording what was awaited there — the stat's, or a proxy job's own
+    /// copy of the file the stat names, at its stamp, opened since, which lands in its place and
+    /// keeps the path awaiting until the read asked for last comes. That read lands too where it
+    /// differs, even when a copy landed first and its order against the copy can't be known: a
+    /// proxy left stale by mistake is read again, one left current for a file FilmCraft hasn't
+    /// read is not. Each landed read lets go of the source opened under the record it replaces, as
+    /// the watcher's reads do ([`Self::give_reads`]). An older read lands nowhere, and so does any
+    /// read where a read made since (the watcher's, an import's, a link's) took the record
+    /// awaited.
     pub(crate) fn land_reads(&mut self, reads: Vec<(String, FileRecord, Made)>) {
         // each path's landed read, with the record of its file it replaces
         let mut landed: HashMap<String, (FileRecord, FileRecord)> = HashMap::new();
@@ -569,13 +565,6 @@ impl Session {
             .collect();
         self.take_records(newer);
         self.bump_view();
-    }
-
-    /// Whether `path` awaits a whole read that a job may still land: something is awaited there,
-    /// and a job due for the path hasn't landed its reads yet. When its job finishes, whatever
-    /// the read told, or told nothing, the path awaits no more a read that could come.
-    pub(crate) fn read_on_its_way(&self, path: &str) -> bool {
-        self.pending_reads.awaited.contains_key(path) && self.pending_reads.jobs.iter().any(|j| j.paths.iter().any(|p| p == path))
     }
 
     /// Keep the records of `items`' originals as the latest reads at the paths they name

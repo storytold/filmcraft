@@ -688,10 +688,10 @@ so there every file a proxy was made from is read so. Until that read lands, eac
 records only what a stat of it tells, with no identity, so its proxy proves nothing and the original
 plays; a copied original written over before the project opens there is so seen before its proxy is
 read. A file read so again before the first read lands (an import that finds it once it was missing)
-awaits only the newer read: the older lands nowhere, whichever finishes first. A proxy or transcode
-job's own copy of the file, opened after the read was asked for, is that read when it read the file
-the stat names, at its stamp: it lands as the read would, and the job's output is checked against
-it, so a job that finishes first attaches its proxy. The path then still awaits the read asked for
+awaits only the newer read: the older lands nowhere, whichever finishes first. A proxy job's own
+copy of the file, opened after the read was asked for, is that read when it read the file the stat
+names, at its stamp: it lands as the read would, and the job's proxy is checked against it, so a job
+that finishes first attaches its proxy. The path then still awaits the read asked for
 last: one that read another file than the copy did, or a file whose order against the copy can't
 be known (another identity at the copy's own stamp), replaces the copy's record, and the proxy is
 out of date again rather than current for a file FilmCraft hasn't read. A read anew that can't read
@@ -764,18 +764,16 @@ A job's output goes into the project only if, when the job ends, its item names 
 it named when the job started, and the records prove that the copy the output was encoded from is
 the file the item records; each output is checked against its own copy, so a job that read one
 item's file twice never takes one output for the other. Proxies and ingest transcodes alike: an
-output whose item records no identity is refused (unless the job's own copy is the read anew the
+output whose item records no identity is refused (unless a proxy job's own copy is the read anew the
 item awaits, above), and so is one whose item's record is older than the file the job read (a file
-changed since FilmCraft last read it, until the watcher or another read reads it anew). A relink on a
-copy that stands in for a read still on its way waits for that read: while a running read can still
-reach the item's path, the job's outputs wait with it, and once the read has landed the output takes
-the verdict the records then prove, linked if the copy is still the file the item records and refused
-as changed if the read found another file than the copy opened. A proxy waits for nothing: one
-attached and left behind by the read after it is stale, and a stale proxy is read again. An original
-that went missing while the job ran was not read since, so its record still proves the copy: its
-proxy attaches and stands in for it, and its transcode is linked in its place. Proxies written
-without attaching them (`attach: false`) are the job's whole product, so no change to their
-originals refuses them.
+changed since FilmCraft last read it, until the watcher or another read reads it anew). A
+transcode's copy is never taken for that read: linked, the transcode is the clip's own file, which
+no later read corrects, so a transcode that finishes while its item's file still awaits its read
+anew is refused as changed, and its output stays on disk. An original that went missing while the
+job ran was not read since, so its record still proves the copy: its proxy attaches and stands in
+for it, and its transcode is linked in its place. Proxies written without attaching them
+(`attach: false`) are the job's whole product: no change to their originals refuses them, and with
+nothing to prove, their copies stand in for no read.
 
 A proxy attached by hand records its item's record of its original; attached while the original
 is missing, that is the record of its last read, or what the project saved of it (above), so a
