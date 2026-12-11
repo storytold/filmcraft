@@ -67,6 +67,7 @@ pub mod shortcuts;
 pub mod slip;
 pub mod source_monitor;
 pub mod speech_models;
+pub mod stabilizer;
 pub mod still_migration;
 pub mod sync;
 pub mod transcript;
@@ -637,6 +638,8 @@ pub struct Session {
     pub mask_jobs: Vec<masks::PendingTrack>,
     /// Scene Edit Detection jobs whose results are applied when they finish.
     pub scene_jobs: Vec<scene_detect::PendingScene>,
+    /// Warp Stabilizer analyses still running (the effect's Stabilize button).
+    pub stabilizer_jobs: Vec<stabilizer::PendingStabilizer>,
     /// Reads of files the pool opens anew that land when their job finishes
     /// ([`Session::read_anew`]).
     pub(crate) pending_reads: Vec<media_watch::PendingReads>,
@@ -795,6 +798,7 @@ impl Session {
             media_jobs: Vec::new(),
             mask_jobs: Vec::new(),
             scene_jobs: Vec::new(),
+            stabilizer_jobs: Vec::new(),
             pending_reads: Vec::new(),
             presets: Default::default(),
             caption_style_presets: Default::default(),
@@ -900,6 +904,7 @@ impl Session {
         proxies::poll(self);
         masks::poll(self);
         scene_detect::poll(self);
+        stabilizer::poll(self);
         self.poll_reads();
         export_tools::pump_queue(self, false);
         panels::log_jobs(self);
@@ -1000,6 +1005,17 @@ impl Session {
         // `poll_persistence`: apply background mask tracking before each command (#3302)
         if self.exec_depth == 0 && !self.mask_jobs.is_empty() {
             masks::poll(self);
+        }
+        // Likewise, a finished Warp Stabilizer analysis is saved into the project before the
+        // next headless command (e.g. `jobs.list`, then `file.save`), not only on a UI frame.
+        if self.exec_depth == 0 && !self.stabilizer_jobs.is_empty() {
+            // A cancel must reach its analysis before polling settles and applies that result.
+            if id == "jobs.cancel"
+                && let Some(job) = commands::checked_u64_p(&params, "job")
+            {
+                stabilizer::cancel_job(self, job);
+            }
+            stabilizer::poll(self);
         }
         // and the reads a project opened started, so its proxies are read once proved current
         if self.exec_depth == 0 && !self.pending_reads.is_empty() {

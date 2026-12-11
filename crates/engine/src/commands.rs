@@ -346,6 +346,19 @@ pub(crate) fn u64_p(p: &Value, k: &str) -> Option<u64> {
     p.get(k).and_then(|v| v.as_u64().or_else(|| v.as_f64().map(|f| f as u64)))
 }
 
+/// An ID that must be a whole number: `1` and `1.0` are accepted, `1.5` is refused instead of
+/// being truncated to a different ID.
+pub(crate) fn checked_u64_p(p: &Value, k: &str) -> Option<u64> {
+    match p.get(k)? {
+        Value::Number(n) => {
+            // `u64::MAX as f64` rounds up to 2^64, so the upper bound must be strict: `2^64`
+            // saturates to `u64::MAX` instead of being refused.
+            n.as_u64().or_else(|| n.as_f64().filter(|f| f.is_finite() && f.fract() == 0.0 && *f >= 0.0 && *f < u64::MAX as f64).map(|f| f as u64))
+        }
+        _ => None,
+    }
+}
+
 /// Typed dimensions/counts must not truncate, wrap or silently accept negative/fractional values.
 /// Integer-valued floats (`1920.0`, as JSON from many clients) are integers.
 pub(crate) fn checked_u32_p(p: &Value, key: &str, cmd: &str) -> Result<Option<u32>> {
@@ -2208,9 +2221,12 @@ fn build() -> Vec<CommandSpec> {
         query!("jobs.list", "List Jobs", "{}", |s, _| Ok(Value::Array(s.jobs.iter().map(|j| crate::export_tools::job_json(s, j)).collect()))),
         query!("perf.stats", "Performance Statistics", "{}", |s, _| Ok(crate::perf::stats(s))),
         cmd!("jobs.cancel", "Cancel Job", [], None, r#"{"job":id}"#, always, |s, p| {
-            let id = u64_p(p, "job").ok_or_else(|| bad("jobs.cancel", "need `job`"))?;
-            let j = s.jobs.iter().find(|j| j.id == id).ok_or_else(|| bad("jobs.cancel", "no such job"))?;
-            j.progress.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+            let id = checked_u64_p(p, "job").ok_or_else(|| bad("jobs.cancel", "need `job`"))?;
+            {
+                let j = s.jobs.iter().find(|j| j.id == id).ok_or_else(|| bad("jobs.cancel", "no such job"))?;
+                j.progress.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+            crate::stabilizer::cancel_job(s, id);
             Ok(Value::Null)
         }),
         // ================= Edit =================
@@ -3941,8 +3957,44 @@ fn build() -> Vec<CommandSpec> {
                 if bool_p(p, "begin").unwrap_or(false) {
                     s.history.merge_key = None;
                 }
+                // where the effect is, to stop a running Warp Stabilizer analysis if another of its
+                // parameters changes (the analysis flag itself was cleared by the edit)
+                let effect_at = match &eff {
+                    Value::Number(n) => n.as_u64().map(|n| n as usize),
+                    Value::String(sid) => s.active_sequence().and_then(|q| q.find_item(c)).and_then(|(_, it)| it.effects.iter().position(|e| &e.effect == sid)),
+                    _ => None,
+                };
+                // One resolved mask selector for the checks and for `target_param`: an empty or
+                // otherwise malformed `mask` targets the effect's own parameter in both, instead
+                // of being "present" to the checks and "absent" to the edit.
+                let mask_arg = u64_p(p, "mask").map(|m| m as usize);
+                let stops_stabilizer = pid != "stabilize" && mask_arg.is_none();
+                // switching the flag off stops a running analysis (the stored one stays, so on again
+                // works while it is usable); on needs an analysis to show, so the next check can refuse it
+                let stabilize_off = pid == "stabilize" && mask_arg.is_none() && val.as_bool() == Some(false);
+                let stabilize_on = pid == "stabilize" && mask_arg.is_none() && val.as_bool() == Some(true);
                 let (keyframes, value) = s.edit_sequence_as("Change Effect Parameter", merge.as_deref(), |q, _, _| {
+                    let fps = q.settings.frame_rate.as_f64();
                     let (_, it) = q.find_item_mut(c).ok_or(filmcraft_edit::EditError::NoItem(c))?;
+                    let ready = |it: &filmcraft_project::TrackItem, idx: usize| {
+                        let e = &it.effects[idx];
+                        let (method, detailed) = crate::stabilizer::method_of_effect(e);
+                        e.analysis.as_ref().is_some_and(|a| {
+                            filmcraft_render::vfx::analysis_usable(a, filmcraft_render::vfx::clip_key(it), method, detailed, fps, it.duration.seconds())
+                        })
+                    };
+                    if stabilize_on {
+                        let at_idx = match &eff {
+                            Value::Number(n) => n.as_u64().map(|n| n as usize),
+                            Value::String(sid) => it.effects.iter().position(|e| &e.effect == sid),
+                            _ => None,
+                        };
+                        if let Some(i) = at_idx.filter(|i| it.effects.get(*i).is_some_and(|e| e.effect == "warp_stabilizer"))
+                            && !ready(it, i)
+                        {
+                            return Err(bad("effects.setParam", "Warp Stabilizer has no analysis for this clip and its settings: run effects.stabilize"));
+                        }
+                    }
                     let mt = it.effect_time_at(at.unwrap_or_else(|| ph.clamp(it.start, (it.end() - Tick(1)).max(it.start))));
                     let e = match &eff {
                         Value::Number(n) => it.effects.get_mut(n.as_u64().unwrap_or(0) as usize),
@@ -3950,8 +4002,22 @@ fn build() -> Vec<CommandSpec> {
                         _ => None,
                     }
                     .ok_or_else(|| bad("effects.setParam", "no such effect on clip"))?;
+                    // Warp Stabilizer runs only while its Stabilize flag is set: changing any other
+                    // parameter stops the analysis (the caller cancels the job) and needs the
+                    // Stabilize button again, as Premiere does.
+                    if e.effect == "warp_stabilizer"
+                        && pid != "stabilize"
+                        && mask_arg.is_none()
+                        && let Some(sp) = e.param_mut("stabilize")
+                    {
+                        sp.value = filmcraft_project::ParamValue::Bool(false);
+                        sp.keyframes.clear();
+                        // the old analysis belongs to the parameters that were stabilised; a new
+                        // Stabilize press analyses again
+                        e.analysis = None;
+                    }
                     // the parameter's definition (a mask's own parameters have none)
-                    let def = if pq.get("mask").is_none_or(Value::is_null) { e.def().and_then(|d| d.param(&pid)) } else { None };
+                    let def = if mask_arg.is_none() { e.def().and_then(|d| d.param(&pid)) } else { None };
                     // a choice takes its option name as well as its index, as transition parameters do
                     let val = match (def.map(|d| &d.kind), &val) {
                         (Some(filmcraft_project::ParamKind::Choice(opts)), Value::String(name)) => {
@@ -4018,6 +4084,13 @@ fn build() -> Vec<CommandSpec> {
                     }
                     Ok((keyframes, accepted_value))
                 })?;
+                // Only a committed edit may stop the running analysis: a request the edit refuses
+                // (an unanimated `stabilize` with `keyframe: true`) leaves the job running.
+                if (stabilize_off || stops_stabilizer)
+                    && let Some(idx) = effect_at
+                {
+                    crate::stabilizer::cancel(s, c, idx);
+                }
                 // 0 keyframes: the value is static (`time` was not used)
                 Ok(json!({"keyframes": keyframes, "param": pid, "value": value}))
             }
@@ -4090,12 +4163,18 @@ fn build() -> Vec<CommandSpec> {
                 }
                 Ok(())
             })?;
+            crate::stabilizer::cancel(s, c, idx);
             Ok(Value::Null)
         }),
         cmd!("effects.resetParam", "Reset Parameter", [], None, r#"{"clip":id,"effect":str|index,"param":str}"#, has_seq, |s, p| {
             let c = clip_p(p, "clip").ok_or_else(|| bad("effects.resetParam", "need `clip`"))?;
             let pid = str_p(p, "param").ok_or_else(|| bad("effects.resetParam", "need `param`"))?.to_string();
             let eff = p.get("effect").cloned().unwrap_or(json!("motion"));
+            let effect_at = match &eff {
+                Value::Number(n) => n.as_u64().map(|n| n as usize),
+                Value::String(sid) => s.active_sequence().and_then(|q| q.find_item(c)).and_then(|(_, it)| it.effects.iter().position(|e| &e.effect == sid)),
+                _ => None,
+            };
             let frame = s.active_sequence().map(|q| (q.settings.width, q.settings.height)).unwrap_or((1920, 1080));
             let source = s.active_sequence().and_then(|q| q.find_item(c)).and_then(|(_, i)| s.project.source_size(i.item)).unwrap_or(frame);
             let ph = s.playhead();
@@ -4113,6 +4192,9 @@ fn build() -> Vec<CommandSpec> {
                 }
                 Ok(())
             })?;
+            if let Some(idx) = effect_at {
+                crate::stabilizer::cancel(s, c, idx);
+            }
             Ok(Value::Null)
         }),
         cmd!(
@@ -4395,6 +4477,7 @@ fn build() -> Vec<CommandSpec> {
     v.extend(crate::proxies::commands());
     v.extend(crate::project_manager::commands());
     v.extend(crate::masks::commands());
+    v.extend(crate::stabilizer::commands());
     v.extend(crate::presets::commands());
     v.extend(crate::export_tools::commands());
     v.extend(crate::transcript::commands());
@@ -4441,6 +4524,11 @@ fn reset_params(e: &mut filmcraft_project::EffectInstance, only: Option<&str>, f
                 e.params.insert(id, prm);
             }
         }
+    }
+    // any reset of Warp Stabilizer changes what was analysed: the flag goes off and the analysis
+    // goes with it, so the button has to be pressed again
+    if any {
+        crate::stabilizer::clear_analysis(e);
     }
     any
 }
@@ -5652,6 +5740,8 @@ fn schema_backup_path(path: &str, schema: u32) -> String {
 
 /// Make `proj` the session's project (fresh history, media pool and editor state).
 pub(crate) fn install_project(s: &mut Session, mut proj: filmcraft_project::Project, path: Option<String>, clean: bool) {
+    // analyses of the project that was open must not outlive it
+    filmcraft_render::vfx::clear_stabilizer_cache();
     // Stored paths become the files they name at load; what cannot be followed keeps its stored
     // path and the pool refuses it (#3067).
     crate::doc_path::absolutize(&mut proj, path.as_deref(), crate::doc_path::FindMedia::of(s));
