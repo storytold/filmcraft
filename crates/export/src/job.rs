@@ -608,13 +608,14 @@ impl Exporter {
                 self.opus_encoder = Some(Box::new(enc));
                 tracks.push(track);
             }
+            let title = if !self.settings.metadata.title.trim().is_empty() { Some(self.settings.metadata.title.trim().to_string()) } else { None };
             let opts = MuxOptions {
                 doc_type: "webm".to_string(),
                 timestamp_scale: 1_000_000,
                 cluster_duration_ns: 2_000_000_000,
                 lacing: LacingMode::None,
                 max_lace_frames: 1,
-                title: None,
+                title,
                 writing_app: "FilmCraft".to_string(),
             };
             self.webm = Some(MkvWriter::new(file, tracks, opts).map_err(|e| ExportError::Encode(format!("webm header: {e}")))?);

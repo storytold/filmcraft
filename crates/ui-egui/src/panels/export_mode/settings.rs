@@ -315,7 +315,7 @@ pub(super) fn settings_column(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
             if (s.has_audio()
                 || !s.has_video()
                 || s.format.is_mp4_video()
-                || matches!(s.format, Format::ProRes | Format::DnxHr | Format::Apv | Format::Mjpeg)
+                || matches!(s.format, Format::ProRes | Format::DnxHr | Format::Apv | Format::Mjpeg | Format::Vp8)
                 || s.format.is_mxf())
                 && !s.is_image_sequence()
                 && s.format != Format::Gif
@@ -386,10 +386,11 @@ pub(super) fn settings_column(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
                     |ui| section(ui, open, "effects", tl!("Effects"), |ui| effects_section(ui, s)),
                 );
             }
-            if matches!(s.format, Format::H264 | Format::Hevc | Format::Av1 | Format::ProRes | Format::DnxHr | Format::Apv | Format::Mjpeg) {
+            if matches!(s.format, Format::H264 | Format::Hevc | Format::Av1 | Format::ProRes | Format::DnxHr | Format::Apv | Format::Mjpeg | Format::Vp8) {
                 // Matroska writes only the segment title (the rest need Tags, which the muxer
-                // does not write), so hide the fields it would silently drop.
-                let mkv = s.effective_multiplexer() == Multiplexer::Mkv;
+                // does not write), so hide the fields it would silently drop. WebM is Matroska
+                // too, so VP8 shows the title row only.
+                let mkv = s.effective_multiplexer() == Multiplexer::Mkv || s.format == Format::Vp8;
                 section(ui, &mut ex.open_sections, "metadata", tl!("Metadata"), |ui| {
                     let m = &mut s.metadata;
                     let mut rows = vec![("title", tl!("Title"), &mut m.title)];
