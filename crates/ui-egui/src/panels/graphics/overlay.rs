@@ -8,7 +8,7 @@ use craft::ui::canvas_controls::SelectionOutline;
 use craft::ui::contract::{Bind, BodyCx, Props as _, Show as _};
 use craft::ui::runtime::env::Env;
 
-use super::canvas::{canvas_target, screen_scale, sp, to_canvas, visible_layers};
+use super::canvas::{screen_scale, sequence_canvas, sp, to_canvas, visible_layers};
 use super::handles::{is_paragraph, props_for};
 use super::layer_identity::layer_display_name_view;
 use super::text_of;
@@ -17,9 +17,10 @@ use crate::panels::monitor::Which;
 use crate::panels::monitor_view;
 
 /// `graphics.newText` for the Type tool: point text at `at`, or paragraph text in the box from
-/// `at` to `corner`.
-pub(super) fn new_text_action(app: &FilmcraftApp, pic: Rect, frame: (u32, u32), at: Pos2, corner: Option<Pos2>) -> (String, Value) {
-    let (into, m) = canvas_target(app, pic, frame);
+/// `at` to `corner`. A blank-canvas Type-tool click starts a new timeline graphic clip; adding a
+/// layer to an existing graphic is the explicit Properties-panel action.
+pub(super) fn new_text_action(_app: &FilmcraftApp, pic: Rect, frame: (u32, u32), at: Pos2, corner: Option<Pos2>) -> (String, Value) {
+    let m = sequence_canvas(pic, frame);
     let a = to_canvas(&m, at);
     let size = 100.0 * frame.1 as f64 / 1080.0;
     let mut prm = json!({"text": "", "position": [a.x, a.y], "size": size.round()});
@@ -31,15 +32,13 @@ pub(super) fn new_text_action(app: &FilmcraftApp, pic: Rect, frame: (u32, u32), 
             prm["box"] = json!([w, h]);
         }
     }
-    if let Some(cl) = into {
-        prm["clip"] = json!(cl.0);
-    }
     ("graphics.newText#edit".into(), prm)
 }
 
 /// The Program canvas's document: the picture at its display aspect in square document units
 /// (the sequence width times the pixel aspect, by the height), and the sequence frame size.
-/// `visible_layers` and `canvas_target` over this rectangle map layers into document units.
+/// `visible_layers` and the canvas mapping helpers over this rectangle map layers into document
+/// units.
 pub(super) fn program_doc(app: &FilmcraftApp) -> Option<(Rect, (u32, u32))> {
     let frame = monitor_view::frame_size(app, Which::Program)?;
     let aspect = monitor_view::pixel_aspect(app, Which::Program);
