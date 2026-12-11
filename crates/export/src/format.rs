@@ -548,6 +548,11 @@ impl ExportSettings {
         if self.multiplexer != Multiplexer::Mkv {
             return Ok(());
         }
+        // WebM is Matroska: a leftover Mkv choice on a WebM (AV1) preset reads as WebM through
+        // `effective_multiplexer`, so it must not be refused here.
+        if self.format == Format::WebmAv1 {
+            return Ok(());
+        }
         if !matches!(self.format, Format::H264 | Format::Hevc | Format::Av1 | Format::ProRes | Format::Mjpeg) {
             return Err(ExportError::Unsupported(format!(
                 "{} cannot be written in Matroska: choose H.264, H.265, AV1, ProRes or Motion JPEG",
