@@ -176,6 +176,31 @@ pub struct AudioStreamInfo {
     pub channels: u32,
     pub codec: String,
     pub bits_per_sample: Option<u32>,
+    /// The name the container gives this stream (an MKV track `Name`, an MP4 `hdlr`
+    /// handler name, an AVI `strn`), sanitised by [`stream_display_name`]: `None` when
+    /// the container carries none worth showing. Project files written before stream names
+    /// were kept deserialize it as `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+}
+
+/// The most characters of a container stream name kept for display: names come from files,
+/// and a hostile or broken file must not bloat the project with an unbounded string.
+pub const MAX_STREAM_NAME_CHARS: usize = 128;
+
+/// A container-provided stream name worth keeping: trimmed of surrounding whitespace and
+/// NUL padding, non-empty, cut to [`MAX_STREAM_NAME_CHARS`] characters. Stock handler names
+/// every muxer writes into MP4/MOV tracks ("SoundHandler" and its siblings) name no
+/// particular stream, so they fall back to the generic label like an absent name.
+pub fn stream_display_name(raw: &str) -> Option<String> {
+    // control characters (an interior NUL or newline from a container `Name`) never belong
+    // in a one-line track label; drop them, then trim the padding at both ends
+    let cleaned: String = raw.chars().filter(|c| !c.is_control()).collect();
+    let name = cleaned.trim();
+    if name.is_empty() || ["SoundHandler", "VideoHandler", "DataHandler", "HintHandler", "Meta Handler"].iter().any(|stock| name.eq_ignore_ascii_case(stock)) {
+        return None;
+    }
+    Some(name.chars().take(MAX_STREAM_NAME_CHARS).collect())
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -376,13 +401,28 @@ mod importable_tests {
     }
 
     #[test]
+    fn stream_display_name_keeps_real_names_and_drops_stock_ones() {
+        assert_eq!(stream_display_name("Mic").as_deref(), Some("Mic"));
+        assert_eq!(stream_display_name("  Full Mix\0").as_deref(), Some("Full Mix"));
+        assert_eq!(stream_display_name("Mic\0Check\nNext").as_deref(), Some("MicCheckNext"));
+        assert_eq!(stream_display_name(""), None);
+        assert_eq!(stream_display_name(" \0"), None);
+        // the stock names every muxer writes into MP4/MOV tracks name no particular stream
+        assert_eq!(stream_display_name("SoundHandler"), None);
+        assert_eq!(stream_display_name("soundhandler\0"), None);
+        // a hostile name is cut, not kept whole
+        let long = "x".repeat(MAX_STREAM_NAME_CHARS + 10);
+        assert_eq!(stream_display_name(&long).unwrap().chars().count(), MAX_STREAM_NAME_CHARS);
+    }
+
+    #[test]
     fn offline_media_does_not_allocate_from_stored_metadata() {
         let info = MediaInfo {
             name: "gone.wav".into(),
             kind: MediaKind::AudioOnly,
             duration: Tick(0),
             video: None,
-            audio_streams: vec![AudioStreamInfo { sample_rate: 48_000, channels: 60_000, codec: "pcm".into(), bits_per_sample: None }],
+            audio_streams: vec![AudioStreamInfo { sample_rate: 48_000, channels: 60_000, codec: "pcm".into(), bits_per_sample: None, name: None }],
             container: String::new(),
             start_timecode: None,
             file_size: None,

@@ -1225,8 +1225,11 @@ pub(crate) fn audio_placement_specs(clips: &[Vec<u16>], streams: usize) -> Vec<A
 /// Make sure the sequence has audio tracks for `count` clips starting at track index `first`,
 /// adding tracks at the bottom when it has fewer. A new track is a copy of the destination track
 /// (channel format, volume, pan, inserts) without its clips, transitions, lock / mute / solo
-/// state or mixer routing. Returns the ids of all the sequence's audio tracks, in order.
-pub(crate) fn ensure_audio_tracks(p: &mut Project, seq_id: ItemId, first: usize, count: usize, label: &str) -> Result<Vec<TrackId>> {
+/// state or mixer routing. `names`, when it reaches a newly added track (indexed from `first`),
+/// names it — the container stream name of the clip that needed the track (#5396); tracks that
+/// already existed keep their names, and a track with no name keeps the generic "Audio N".
+/// Returns the ids of all the sequence's audio tracks, in order.
+pub(crate) fn ensure_audio_tracks(p: &mut Project, seq_id: ItemId, first: usize, count: usize, names: &[Option<String>], label: &str) -> Result<Vec<TrackId>> {
     let (have, template) = {
         let q = p.sequence(seq_id).ok_or(EngineError::NoSequence)?;
         (q.audio_tracks.len(), q.audio_tracks.get(first).or(q.audio_tracks.last()).cloned())
@@ -1241,7 +1244,7 @@ pub(crate) fn ensure_audio_tracks(p: &mut Project, seq_id: ItemId, first: usize,
         for (k, id) in ids {
             let mut t = template.clone().unwrap_or_else(|| Track::new(id, TrackKind::Audio, String::new()));
             t.id = id;
-            t.name = format!("Audio {}", k + 1);
+            t.name = k.checked_sub(first).and_then(|i| names.get(i)).cloned().flatten().unwrap_or_else(|| format!("Audio {}", k + 1));
             t.items.clear();
             t.transitions.clear();
             t.locked = false;
@@ -1508,8 +1511,26 @@ pub(crate) fn place_item(s: &mut Session, placement: ItemPlacement<'_>) -> Resul
             let streams = p.resolve_media(item).map_or(1, |(_, m, _)| m.info.audio_streams.len());
             let specs = audio_placement_specs(&clips, streams);
             let first = p.sequence(seq_id).and_then(|q| q.audio_tracks.iter().position(|t| t.id == adest)).unwrap_or(0);
+            // a newly created track takes its stream's container name (#5396); the destination
+            // track already exists and keeps its name. Names are re-sanitised here: a project
+            // file can carry any string in `_audio_streams[i].name`.
+            let mut names: Vec<Option<String>> = vec![None; specs.len()];
+            for spec in &specs {
+                // only a distinct container stream names its track: channel-map split clips
+                // also play stream 0, whose name belongs to the destination track's clip
+                if spec.track_offset > 0
+                    && spec.audio_stream > 0
+                    && let Some(slot) = names.get_mut(spec.track_offset)
+                {
+                    *slot = p
+                        .resolve_media(item)
+                        .and_then(|(_, m, _)| m.info.audio_streams.get(spec.audio_stream))
+                        .and_then(|a| a.name.as_deref())
+                        .and_then(filmcraft_media::stream_display_name);
+                }
+            }
             // too few audio tracks below the destination: grow the sequence from the destination track
-            let tracks = ensure_audio_tracks(p, seq_id, first, specs.len(), label)?;
+            let tracks = ensure_audio_tracks(p, seq_id, first, specs.len(), &names, label)?;
             a.link = if link.is_none() && specs.len() > 1 { Some(p.alloc_id()) } else { link };
             for spec in specs {
                 let tid = match spec.track_offset {

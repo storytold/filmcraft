@@ -912,6 +912,27 @@ pub(crate) fn place_on_new_tracks(s: &mut Session, p: &Value) -> Result<Value> {
     // and its redo history are put back as they were
     s.edit_group("Place Clip", |s| {
         let added = add_tracks(s, &json!({"video": u64::from(new_v), "audio": u64::from(new_a)}))?;
+        // the audio track just added exists only for this clip: name it after stream 0, the
+        // way tracks created for further streams in `place_one` take their stream's name (#5396)
+        if new_a
+            && let Some(name) = s
+                .project
+                .resolve_media(item)
+                .and_then(|(_, m, _)| m.info.audio_streams.first())
+                .and_then(|a| a.name.as_deref())
+                .and_then(filmcraft_media::stream_display_name)
+            && let Some(tid) = added.get("audio").and_then(|ids| ids.get(0)).and_then(Value::as_u64)
+        {
+            let seq_id = s.state.active_sequence;
+            s.edit("Place Clip", |p, _st| {
+                if let Some(q) = seq_id.and_then(|seq| p.sequence_mut(seq))
+                    && let Some(t) = q.audio_tracks.iter_mut().find(|t| t.id.0 == tid)
+                {
+                    t.name = name;
+                }
+                Ok(())
+            })?;
+        }
         let mut q = p.clone();
         for (key, kind) in [("track", "video"), ("audioTrack", "audio")] {
             if is_new(key) {
