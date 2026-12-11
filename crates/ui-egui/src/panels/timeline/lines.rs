@@ -26,6 +26,25 @@ pub(crate) struct LineData {
 }
 
 impl LineData {
+    /// Carries the line of a clip that starts at `from.0` for `from.1` to where a gesture shows it: at `to.0` for `to.1`.
+    fn carry(&mut self, from: (Tick, Tick), to: (Tick, Tick)) {
+        if from == to {
+            return;
+        }
+        // i128 so a damaged file's extreme times cannot overflow
+        let (length, shown) = (i128::from(from.1.0).max(1), i128::from(to.1.0));
+        let carried = |t: Tick| {
+            let at = i128::from(to.0.0) + (i128::from(t.0) - i128::from(from.0.0)) * shown / length;
+            Tick(at.clamp(i128::from(i64::MIN), i128::from(i64::MAX)) as i64)
+        };
+        for (t, _) in &mut self.points {
+            *t = carried(*t);
+        }
+        for key in &mut self.keys {
+            key.at = carried(key.at);
+        }
+    }
+
     /// The borrowed info of this line.
     pub(crate) fn info(&self) -> ValueLineInfo<'_> {
         let info = ValueLineInfo::new(&self.points, &self.keys, &self.key);
@@ -58,7 +77,7 @@ pub(in crate::panels) fn sampled(mut anchors: Vec<Tick>, mut at: impl FnMut(Tick
     points
 }
 
-/// The volume line of clip `clip`: the previewed clip while a gesture changes it, else the clip of the active
+/// The volume line of clip `clip`: the previewed clip where a running gesture shows it, else the clip of the active
 /// sequence. A clip without a Volume effect has no line.
 pub(crate) fn clip_line(app: &FilmcraftApp, clip: ClipId) -> Option<LineData> {
     let it = match app.tl.preview.item(clip) {
@@ -66,6 +85,12 @@ pub(crate) fn clip_line(app: &FilmcraftApp, clip: ClipId) -> Option<LineData> {
         None => app.session.active_sequence()?.find_item(clip)?.1,
     };
     let mut line = timeline_volume::clip_line(it)?;
+    let preview = &app.tl.preview;
+    if !preview.copying()
+        && let Some((start, duration, _)) = preview.span(clip)
+    {
+        line.carry((it.start, it.duration), (start, duration));
+    }
     line.name = Some(I18N.t(lang(), "Volume").to_owned());
     Some(line)
 }
