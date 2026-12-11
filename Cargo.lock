@@ -3832,6 +3832,7 @@ dependencies = [
  "filmcraft-render",
  "filmcraft-testkit",
  "filmcraft-time",
+ "same-file",
  "serde_json",
  "tempfile",
  "tokio",
