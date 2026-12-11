@@ -164,7 +164,8 @@ fn rate_conversion_and_cancel_then_export_again() {
     assert_eq!((samples, pictures), (frames as usize, frames as usize));
     let after = hw_encode_stats();
     assert!(after.sessions >= before.sessions + 2, "both exports opened a hardware session");
-    assert_eq!(after.declined, before.declined, "nothing was declined to the software encoder");
+    // the report, not the process-wide declined count: tests running beside this one decline on purpose (#5630)
+    assert_eq!(report.encoder.as_deref(), Some("VideoToolbox"), "nothing was declined to the software encoder: {:?}", report.warnings);
 }
 
 #[test]
