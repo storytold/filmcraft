@@ -24,9 +24,10 @@ pub fn total_physical_memory() -> Option<u64> {
 /// Query physical memory available for new work in bytes, when the host can report it.
 ///
 /// Every desktop OS reports it through craft-libs' `craft_platform::usage` (`MemAvailable` on
-/// Linux, `sysinfo` on Windows and macOS), so no OS FFI is added here (ADR 0001). The sample
-/// counts this process's own memory as available to it; work it is about to start can only take
-/// what the system has left, so that part is taken off again.
+/// Linux, `sysinfo` on Windows and macOS), so no OS FFI is added here (ADR 0001). In that sample
+/// `used` is this process's own resident memory, not the system's, and `available` is the
+/// system's available memory plus `used` (what this process could grow to). Taking `used` off
+/// again leaves exactly the system's available memory, which is all new work can take.
 pub fn available_physical_memory() -> Option<u64> {
     craft_platform::usage::sample().map(|m| m.available.saturating_sub(m.used)).filter(|&free| free > 0)
 }
