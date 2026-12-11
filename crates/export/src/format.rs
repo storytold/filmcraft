@@ -550,6 +550,11 @@ impl ExportSettings {
         if self.multiplexer != Multiplexer::Mkv {
             return Ok(());
         }
+        // WebM is Matroska: a leftover Mkv choice on a VP9 preset reads as WebM through
+        // `effective_multiplexer`, so it must not be refused here.
+        if self.format == Format::Vp9 {
+            return Ok(());
+        }
         if !matches!(self.format, Format::H264 | Format::Hevc | Format::Av1 | Format::ProRes | Format::Mjpeg) {
             return Err(ExportError::Unsupported(format!(
                 "{} cannot be written in Matroska: choose H.264, H.265, AV1, ProRes or Motion JPEG",
@@ -568,6 +573,9 @@ impl ExportSettings {
         }
         if self.format == Format::Av1 && self.bitrate_mode == BitrateMode::Vbr2Pass {
             return Err(ExportError::Unsupported("AV1 export has no two-pass mode: choose CBR or VBR, 1 pass".into()));
+        }
+        if self.format == Format::Vp9 && self.bitrate_mode == BitrateMode::Vbr2Pass {
+            return Err(ExportError::Unsupported("VP9 export has no two-pass mode: choose CBR, VBR (1 pass) or CRF".into()));
         }
         if self.bitrate_mode == BitrateMode::Crf {
             if self.format == Format::Hevc {

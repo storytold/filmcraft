@@ -315,7 +315,7 @@ pub(super) fn settings_column(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
             if (s.has_audio()
                 || !s.has_video()
                 || s.format.is_mp4_video()
-                || matches!(s.format, Format::ProRes | Format::DnxHr | Format::Apv | Format::Mjpeg)
+                || matches!(s.format, Format::ProRes | Format::DnxHr | Format::Apv | Format::Mjpeg | Format::Vp9)
                 || s.format.is_mxf())
                 && !s.is_image_sequence()
                 && s.format != Format::Gif

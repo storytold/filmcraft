@@ -625,7 +625,10 @@ impl ExportSettings {
         };
         let keyint = self.keyframe_distance.filter(|k| *k > 0).unwrap_or_else(|| (fps * 2.0).round().max(1.0) as u32);
         let channels = self.effective_channels();
-        Resolved { width: w, height: h, rate, sample_rate: self.audio.sample_rate.unwrap_or(seq_sr), channels, target_kbps: target, max_kbps: max, keyint }
+        // WebM's Opus track is written at 48 kHz whatever the saved/sequence rate says, so
+        // `export.resolve` must report the rate the file actually carries.
+        let sample_rate = if self.format == Format::Vp9 { 48_000 } else { self.audio.sample_rate.unwrap_or(seq_sr) };
+        Resolved { width: w, height: h, rate, sample_rate, channels, target_kbps: target, max_kbps: max, keyint }
     }
 
     /// The channel count the export writes for the saved audio layout. WebM's Opus track carries

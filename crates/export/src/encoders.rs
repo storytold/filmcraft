@@ -60,6 +60,11 @@ impl VideoEncoder for Vp9Encoder {
         let (mut y, mut u, mut v) = (Vec::new(), Vec::new(), Vec::new());
         super::convert::rgba_to_yuv420_8(f.rgba, f.width as usize, f.height as usize, &mut y, &mut u, &mut v);
         let frame = self.enc.encode_frame(&y, &u, &v, f.index as i64 == 0);
+        // craft-video documents empty `data` as "nothing coded": muxing it would write a
+        // broken packet, so surface it as the encode failure it is.
+        if frame.data.is_empty() {
+            return Err(ExportError::Encode("VP9 encoder returned an empty packet".into()));
+        }
         let data = frame.data;
         Ok(vec![EncodedPacket { data, key: frame.key, duration: self.rate.den as u32, composition_offset: 0 }])
     }
