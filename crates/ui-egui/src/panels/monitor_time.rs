@@ -5,7 +5,7 @@ use craft::timeline::{
     ui::{DragEvent, MarkerEdit, MarkerStrip, RangeGrab, RulerLook, RulerWithMarkers, TimelineRuler, TimelineView, WaveData, WaveformStrip},
 };
 use craft::ui::contract::overlay::Anchor;
-use craft::ui::contract::{Bind, Props as _, Show as _, ShowContainer as _};
+use craft::ui::contract::{Bind, Gap, Props as _, Show as _, ShowContainer as _};
 use craft::ui::layout_components::Stack;
 use craft::ui::menu::Menu;
 use filmcraft_engine::{
@@ -93,7 +93,7 @@ pub(crate) fn strip(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which, ctx
         .follow(follow, playing, ctx.time)
         .bar_keys(format!("{prefix}.zoomBar"), format!("{prefix}.zoomBar.track"))
         .show(ui, |ui, _| {
-            Stack::new().fill_width().show(ui, |ui, _| {
+            Stack::new().fill_width().gap(Gap::Section).show(ui, |ui, _| {
                 let strip = MarkerStrip::new(tl!("Markers"), &shown).automation_key(prefix);
                 let ruler = TimelineRuler::new(tl!("Time ruler"), Bind::bound(&mut playhead))
                     .look(RulerLook::Monitor)
@@ -107,6 +107,8 @@ pub(crate) fn strip(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which, ctx
                 let (strip, ruler) = RulerWithMarkers::new(strip, ruler).show(ui);
                 marker_output = Some(strip);
                 ruler_output = Some(ruler);
+                // room under the ticks, so the zoom bar stands clear of them
+                Stack::new().fill_width().show(ui, |_, _| {});
             });
         });
     save_view(app, which, ctx, width, time_view, fitted);

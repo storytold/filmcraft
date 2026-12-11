@@ -461,19 +461,21 @@ pub struct PacketTime {
 /// stamp overwrote the end of one packet and left a hole of silence after another, a click every
 /// few packets: crackling throughout playback and export (#236).
 pub fn contiguous_starts(packets: impl IntoIterator<Item = PacketTime>, tolerance: i64) -> Vec<i64> {
+    packets.into_iter().map(contiguous_start(tolerance)).collect()
+}
+
+/// Track the predicted start across packets without collecting their timing records.
+pub(crate) fn contiguous_start(tolerance: i64) -> impl FnMut(PacketTime) -> i64 {
     let tolerance = tolerance.max(0).unsigned_abs();
     let mut next: Option<i64> = None;
-    packets
-        .into_iter()
-        .map(|p| {
-            let start = match next {
-                Some(n) if !p.stamped || n.abs_diff(p.stamp) <= tolerance => n,
-                _ => p.stamp,
-            };
-            next = p.samples.and_then(|k| start.checked_add(k));
-            start
-        })
-        .collect()
+    move |p| {
+        let start = match next {
+            Some(n) if !p.stamped || n.abs_diff(p.stamp) <= tolerance => n,
+            _ => p.stamp,
+        };
+        next = p.samples.and_then(|k| start.checked_add(k));
+        start
+    }
 }
 
 /// Whether AC-3 and E-AC-3 audio decode (our ATSC A/52 decoder).

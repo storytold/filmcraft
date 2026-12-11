@@ -79,12 +79,55 @@ fn slices_in(sample: &[u8]) -> usize {
     n
 }
 
+/// `first_mb_in_slice` of a slice NAL unit: the first Exp-Golomb code after the one-byte header.
+fn first_mb_of(nal: &[u8]) -> Option<u32> {
+    let mut zeros = 0;
+    let mut bits = nal.get(1..)?.iter().flat_map(|b| (0..8).rev().map(move |i| (b >> i) & 1));
+    while bits.next()? == 0 {
+        zeros += 1;
+        if zeros > 31 {
+            return None;
+        }
+    }
+    let mut v = 1u32;
+    for _ in 0..zeros {
+        v = (v << 1) | u32::from(bits.next()?);
+    }
+    Some(v - 1)
+}
+
+/// The `first_mb_in_slice` of every slice in a length-prefixed H.264 sample.
+fn slice_starts(sample: &[u8]) -> Vec<u32> {
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i + 4 <= sample.len() {
+        let len = u32::from_be_bytes([sample[i], sample[i + 1], sample[i + 2], sample[i + 3]]) as usize;
+        if let Some(nal) = sample.get(i + 4..(i + 4 + len).min(sample.len()))
+            && nal.first().is_some_and(|h| matches!(h & 0x1f, 1 | 5))
+        {
+            out.extend(first_mb_of(nal));
+        }
+        i += 4 + len;
+    }
+    out
+}
+
 #[test]
-fn h264_slices_follow_the_frame_size_not_the_cores() {
-    // 4096 lines = 256 macroblock rows: one slice per four rows on every machine, also on machines
-    // with fewer than 64 cores (the encoder's default caps the slices at the core count)
-    let path = tmp("tall.mp4");
-    let s = ExportSettings { format: Format::H264, path: path.clone(), frame_size: Some((64, 4096)), include_audio: false, ..Default::default() };
+fn h264_slices_never_exceed_what_hardware_decoders_keep() {
+    // 1080p is under the cap and keeps one slice per four macroblock rows
+    assert_eq!(encoders::h264_slices(1080), 17);
+    for height in [1, 16, 1080, 2048, 2160, 4320, 8640, u32::MAX] {
+        let n = encoders::h264_slices(height);
+        assert!((1..=encoders::H264_MAX_SLICES).contains(&n), "{height} lines give {n} slices");
+    }
+    assert!(encoders::h264_slices(4320) >= encoders::h264_slices(2160), "a taller frame never gets fewer slices");
+}
+
+#[test]
+fn a_2160_line_h264_export_has_at_most_32_slices_covering_the_picture() {
+    // 2160 lines = 135 macroblock rows = 34 slices of four rows without the cap (#5668)
+    let path = tmp("uhd-height.mp4");
+    let s = ExportSettings { format: Format::H264, path: path.clone(), frame_size: Some((64, 2160)), include_audio: false, ..Default::default() };
     let (p, seq, m) = project();
     export(&p, seq, &s, &m, &Progress::default()).unwrap();
     let bytes = std::fs::read(&path).unwrap();
@@ -93,7 +136,29 @@ fn h264_slices_follow_the_frame_size_not_the_cores() {
     assert_eq!(file.tracks[vt].samples.len(), 24);
     for i in 0..file.tracks[vt].samples.len() {
         let sample = file.read_sample(bytes.as_slice(), vt, i).unwrap();
-        assert_eq!(slices_in(&sample), 64, "picture {i}");
+        let starts = slice_starts(&sample);
+        assert!(starts.len() <= encoders::H264_MAX_SLICES, "picture {i}: {} slices", starts.len());
+        assert_eq!(starts.first(), Some(&0), "picture {i}: the first slice starts at the top");
+        assert!(starts.windows(2).all(|w| w[0] < w[1]), "picture {i}: slices start further down one after the other: {starts:?}");
+        assert_eq!(slices_in(&sample), starts.len(), "picture {i}: every slice header parsed");
+    }
+}
+
+#[test]
+fn h264_slices_follow_the_frame_size_not_the_cores() {
+    // 1024 lines = 64 macroblock rows: one slice per four rows on every machine, also on machines
+    // with fewer than 16 cores (the encoder's default caps the slices at the core count)
+    let path = tmp("tall.mp4");
+    let s = ExportSettings { format: Format::H264, path: path.clone(), frame_size: Some((64, 1024)), include_audio: false, ..Default::default() };
+    let (p, seq, m) = project();
+    export(&p, seq, &s, &m, &Progress::default()).unwrap();
+    let bytes = std::fs::read(&path).unwrap();
+    let file = filmcraft_isobmff::open(bytes.as_slice()).unwrap();
+    let vt = file.track_of_kind(filmcraft_isobmff::TrackKind::Video).unwrap();
+    assert_eq!(file.tracks[vt].samples.len(), 24);
+    for i in 0..file.tracks[vt].samples.len() {
+        let sample = file.read_sample(bytes.as_slice(), vt, i).unwrap();
+        assert_eq!(slices_in(&sample), 16, "picture {i}");
     }
 }
 

@@ -137,6 +137,20 @@ pub struct ProjectPanelUi {
     /// selection and `selected_bin`.
     selection: Selection<ProjectKey>,
     menu: Option<HeldMenu>,
+    /// The project all this is of.
+    project: Option<std::sync::Arc<()>>,
+}
+
+impl ProjectPanelUi {
+    /// The panels start afresh when another project opens: it may number its bins and items as the one before did, so
+    /// a bin shown or selected in that one would pass for one of its own.
+    pub(crate) fn sync_project(&mut self, project: &std::sync::Arc<()>) {
+        if self.project.as_ref().is_some_and(|previous| !std::sync::Arc::ptr_eq(previous, project)) {
+            // a bin panel still docked keeps its number until the dock closes it
+            *self = Self { next_bin: self.next_bin, ..Self::default() };
+        }
+        self.project = Some(project.clone());
+    }
 }
 
 pub type Actions = Vec<(String, Value)>;
