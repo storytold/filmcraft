@@ -14,11 +14,13 @@ use crate::FilmcraftApp;
 pub struct Extras {
     /// Whether waveforms follow the dynamic range of the clip.
     pub dynamic_waveforms: bool,
+    /// Last accepted mode for long recordings.
+    pub last_transcribe_mode: Option<String>,
 }
 
 impl Default for Extras {
     fn default() -> Self {
-        Self { dynamic_waveforms: true }
+        Self { dynamic_waveforms: true, last_transcribe_mode: None }
     }
 }
 

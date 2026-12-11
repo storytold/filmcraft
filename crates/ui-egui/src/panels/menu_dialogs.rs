@@ -488,6 +488,13 @@ impl FormOwner for MenuForm {
                 p[key] = v.clone();
             }
         }
+        if self.command == "sequence.transcribe" {
+            match super::transcribe_mode::open_if_needed(app, ctx, self.command, p.clone()) {
+                Ok(true) => return Accepted::Close,
+                Ok(false) => {}
+                Err(e) => return Accepted::Refused(e),
+            }
+        }
         match run(app, self.command, p) {
             Ok(Some(status)) => {
                 result.remember(ctx);
