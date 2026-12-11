@@ -491,7 +491,60 @@ fn transcriber(s: &Session, model: &str) -> Result<Arc<dyn Transcriber>> {
         return Err(EngineError::Other(NO_SPEECH.into()));
     }
     let dir = models_dir().ok_or_else(|| EngineError::Other("no data directory for speech models".into()))?;
-    asr::load(&dir, model).map_err(speech_err)
+    asr::load(&dir, model).map_err(|e| load_error(&dir, e))
+}
+
+/// Catalogue models whose files all had the right size but failed their checksums when loaded:
+/// a damaged file. The size check Transcribe makes before offering the download
+/// ([`model_status`]) counts them as missing, so the download notice comes up and the download replaces
+/// the damaged file. A finished download or a removal clears the mark.
+static DAMAGED: std::sync::Mutex<Vec<&'static str>> = std::sync::Mutex::new(Vec::new());
+
+/// Marks or clears model `id` as damaged. A change bumps [`models_generation`], so an open
+/// Settings page shows the model as incomplete (or complete again) at once.
+pub(crate) fn set_damaged(id: &'static str, damaged: bool) {
+    let mut list = DAMAGED.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let changed = list.contains(&id) != damaged;
+    list.retain(|d| *d != id);
+    if damaged {
+        list.push(id);
+    }
+    drop(list);
+    if changed {
+        models_changed();
+    }
+}
+
+/// After `transcript.removeModel` tried to delete model `m` from `dir`: the models on disk may
+/// have changed, even after a partial failure. The damage mark goes unless every file is still
+/// there by size, as when the removal failed before deleting anything; then the next Transcribe
+/// still offers the repair download.
+pub(crate) fn removal_done(dir: &std::path::Path, m: &'static asr::models::ModelInfo, removed: bool) {
+    models_changed();
+    if removed || !crate::speech_models::present(dir, m).1 {
+        set_damaged(m.id, false);
+    }
+}
+
+pub(crate) fn damaged(id: &str) -> bool {
+    DAMAGED.lock().unwrap_or_else(std::sync::PoisonError::into_inner).contains(&id)
+}
+
+/// Why a catalogue model in `dir` could not be loaded. Every file there by size but the model
+/// still not installed means a checksum failed: the model is marked damaged (see [`DAMAGED`]).
+pub(crate) fn load_error(dir: &std::path::Path, e: SpeechError) -> EngineError {
+    let SpeechError::NotInstalled(id) = e else { return speech_err(e) };
+    // every file at its size, following links as loading does: a linked file that fails its checksum
+    // is damaged too, or Transcribe ([`model_ready`]) would count it ready and never offer the download
+    if let Some(m) = asr::models::find(&id).filter(|m| files_at_size(dir, m)) {
+        set_damaged(m.id, true);
+        return EngineError::Other(format!(
+            "a file of the speech model `{id}` is damaged (its checksum does not match): Transcribe again to download it again, or run transcript.downloadModel"
+        ));
+    }
+    EngineError::Other(format!(
+        "the speech model `{id}` is not downloaded: Transcribe in the Text panel offers to download it, or run transcript.downloadModel"
+    ))
 }
 
 /// The media cache folder transcripts are kept in, when Settings ▸ Media Analysis &
@@ -518,9 +571,11 @@ fn current_identity(s: &Session, item: ItemId) -> Option<filmcraft_project::Medi
 }
 
 /// Whether the active audio source can use the original file's transcript cache. An attached
-/// proxy can have different audio, so neither reuse nor populate that cache while proxies are on.
+/// proxy can have different audio, so neither reuse nor populate that cache while proxies are on
+/// and a proxy is read. A stale proxy is not read: the mix reads the original again, so the cache
+/// holds for it too.
 fn may_use_cache(s: &Session, item: ItemId) -> bool {
-    !(s.media.use_proxies() && s.project.item(item).and_then(|it| it.as_media()).is_some_and(|m| m.proxy.is_some()))
+    !(s.media.use_proxies() && s.project.item(item).and_then(|it| it.as_media()).is_some_and(|m| m.proxy.is_some() && !m.proxy_is_stale()))
 }
 
 /// What a cached transcript of `item` must match: the file's identity ([`current_identity`]), the
@@ -1109,35 +1164,222 @@ fn models(_: &mut Session, _: &Value) -> Result<Value> {
         "dir": dir.as_ref().map(|d| d.to_string_lossy().to_string()),
         "models": asr::models::catalogue().iter().map(|m| json!({
             "id": m.id, "name": m.name, "multilingual": m.multilingual, "description": m.description,
-            "license": m.license, "source": m.source, "size": m.size(),
+            "license": m.license, "licences": crate::speech_models::licences(m), "source": m.source, "size": m.size(),
             "installed": dir.as_ref().is_some_and(|d| asr::models::installed(d, m)),
         })).collect::<Vec<_>>(),
     }))
 }
 
+/// Catalogue models with a download job still running in this process, including one that was
+/// cancelled and is still stopping: a second download of the same model would write the same
+/// `.part` files.
+static DOWNLOADING: std::sync::Mutex<Vec<&'static str>> = std::sync::Mutex::new(Vec::new());
+
+/// Whether a download of model `id` is still running (or still stopping after Cancel).
+pub fn downloading(id: &str) -> bool {
+    DOWNLOADING.lock().unwrap_or_else(std::sync::PoisonError::into_inner).contains(&id)
+}
+
+/// Marks a model as downloading until dropped, so a panicking or cancelled worker frees it too.
+/// Public so UI tests can hold one; nothing else should need it.
+pub struct InFlight(&'static str);
+
+impl InFlight {
+    /// Mark `id` as downloading; None when it already is.
+    pub fn start(id: &'static str) -> Option<Self> {
+        let mut list = DOWNLOADING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if list.contains(&id) {
+            return None;
+        }
+        list.push(id);
+        Some(InFlight(id))
+    }
+}
+
+impl Drop for InFlight {
+    fn drop(&mut self) {
+        DOWNLOADING.lock().unwrap_or_else(std::sync::PoisonError::into_inner).retain(|id| *id != self.0);
+        models_changed();
+    }
+}
+
+/// Bumped when a download ends (done, failed or cancelled) or a model is removed.
+static MODELS_GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn models_changed() {
+    MODELS_GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Changes whenever the speech models on disk may have changed (a download ended, a model was
+/// removed, by any frontend or automation), so a UI can tell when to look at the disk again.
+pub fn models_generation() -> u64 {
+    MODELS_GENERATION.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// What `transcript.removeModel` would delete for model `id`: the bytes of its files and partial
+/// downloads, and whether anything is there at all.
+pub fn model_leftovers(id: &str) -> Option<(u64, bool)> {
+    let m = asr::models::find(id)?;
+    Some(crate::speech_models::leftovers(&models_dir()?, m))
+}
+
+/// A transcription command with its targets resolved now: `transcript.generate` with the items it
+/// would transcribe at this moment named, for `transcript.generate` and `sequence.transcribe`.
+/// Run later (after a download), it transcribes the clips asked for, whatever is selected by then.
+/// None: the command is not a transcription, or there is nothing to transcribe.
+pub fn pinned_transcription(s: &Session, command: &str, p: &Value) -> Option<(String, Value)> {
+    let params = match command {
+        "transcript.generate" => {
+            let items: Vec<u64> = targets(s, p).into_iter().map(|i| i.0).collect();
+            if items.is_empty() {
+                return None;
+            }
+            let mut q = p.clone();
+            if !q.is_object() {
+                q = json!({});
+            }
+            q.as_object_mut()?.remove("item");
+            q["items"] = json!(items);
+            q
+        }
+        "sequence.transcribe" => crate::sequence_extras::transcribe_params(s, p).ok()?,
+        _ => return None,
+    };
+    Some(("transcript.generate".into(), params))
+}
+
+/// Model `id`'s bytes on disk (files of the right size, not checksummed) and whether every file
+/// is there, for showing in Settings. None for an id outside the catalogue or without a data
+/// directory.
+pub fn model_status(id: &str) -> Option<(&'static asr::models::ModelInfo, u64, bool)> {
+    let m = asr::models::find(id)?;
+    let (bytes, complete) = present_in(&models_dir()?, m);
+    Some((m, bytes, complete))
+}
+
+/// [`asr::models::present`], except that a model found damaged is not complete.
+pub(crate) fn present_in(dir: &std::path::Path, m: &'static asr::models::ModelInfo) -> (u64, bool) {
+    let (bytes, complete) = crate::speech_models::present(dir, m);
+    (bytes, complete && !damaged(m.id))
+}
+
+/// Whether every file of `m` is in `dir` at its size, following symbolic links as loading does.
+/// Not checksummed: loading checks every file's SHA-256.
+pub(crate) fn files_at_size(dir: &std::path::Path, m: &asr::models::ModelInfo) -> bool {
+    let d = asr::models::model_dir(dir, m);
+    m.files.iter().all(|f| std::fs::metadata(d.join(f.name)).is_ok_and(|md| md.is_file() && md.len() == f.size))
+}
+
+/// Whether `m` in `dir` can be loaded without a download, as far as a size check tells: every file
+/// at its size, following links as loading does ([`files_at_size`]), and not found damaged. Unlike
+/// [`present_in`] (what Settings shows), a linked file counts: the engine loads it.
+pub(crate) fn ready_in(dir: &std::path::Path, m: &asr::models::ModelInfo) -> bool {
+    !damaged(m.id) && files_at_size(dir, m)
+}
+
+/// What Transcribe checks before it asks to download a model: model `id` (the one Settings names
+/// when None), and whether it can be loaded without a download ([`ready_in`]). None when a host
+/// installed its own recogniser, for an id outside the catalogue, or without a data directory.
+/// Cheap enough for a click handler.
+pub fn model_ready(s: &Session, id: Option<&str>) -> Option<(&'static asr::models::ModelInfo, bool)> {
+    if s.transcriber.is_some() {
+        return None;
+    }
+    let m = asr::models::find(id.unwrap_or(&s.prefs.media_analysis.whisper_model))?;
+    Some((m, ready_in(&models_dir()?, m)))
+}
+
+/// A catalogue speech model by id.
+pub fn find_model(id: &str) -> Option<&'static asr::models::ModelInfo> {
+    asr::models::find(id)
+}
+
+/// The speech model `transcript.generate` will use (Settings ▸ Media Analysis & Transcription ▸
+/// Speech model), and whether it is downloaded. None when no transcriber needs one (a host
+/// installed its own) or the setting names no catalogue model.
+pub fn selected_model(s: &Session) -> Option<(&'static asr::models::ModelInfo, bool)> {
+    if s.transcriber.is_some() {
+        return None;
+    }
+    let m = asr::models::find(&s.prefs.media_analysis.whisper_model)?;
+    let installed = models_dir().is_some_and(|d| asr::models::installed(&d, m));
+    Some((m, installed))
+}
+
 /// Download a catalogue model into `<data dir>/models` (feature `speech-download`). Hosts show
-/// the size, source and licence (`transcript.models`) and ask before running this.
-fn download_model(_: &mut Session, p: &Value) -> Result<Value> {
+/// the size, source and licence (`transcript.models`) and ask before running this. With
+/// `"wait": false` it runs as a background job (progress, cancel) and returns its id; by default
+/// it finishes before returning, as it always did.
+fn download_model(s: &mut Session, p: &Value) -> Result<Value> {
+    let cmd = "transcript.downloadModel";
     let id = str_p(p, "model").unwrap_or(asr::models::DEFAULT_MODEL);
     let m = asr::models::find(id).ok_or_else(|| speech_err(SpeechError::UnknownModel(id.into())))?;
+    // first, so a cancelled download that is still stopping is never joined by a second one
+    let Some(in_flight) = InFlight::start(m.id) else {
+        return Err(bad(cmd, format!("the previous download of {} is still stopping; try again in a moment", m.name)));
+    };
     let dir = models_dir().ok_or_else(|| EngineError::Other("no data directory for speech models".into()))?;
-    #[cfg(feature = "speech-download")]
-    {
-        // Running this command is the user's confirmation: hosts show the size, source and
-        // licence first (`transcript.models`), so the consent covers exactly this model's manifest.
-        let manifest = m.manifest();
-        let mut consent = craft_asr::Consent::new();
-        consent.accept(&manifest).map_err(|e| EngineError::Other(format!("download: {e}")))?;
-        let target = asr::models::model_dir(&dir, m);
-        craft_asr::download_with(&consent, &manifest, &target, &craft_asr::HttpTransport::new(), &mut |_, _| {})
-            .map_err(|e| speech_err(SpeechError::Download(e.to_string())))?;
-        Ok(json!({"model": m.id, "dir": target.to_string_lossy()}))
+    let wait = p.get("wait").and_then(Value::as_bool).unwrap_or(true);
+    // checking what is there hashes up to 1 GB: here only when the caller waits anyway (agents,
+    // the CLI) or this build can't download; the app's download checks in its job, where the
+    // download skips every file already there
+    if (wait || !cfg!(feature = "speech-download")) && asr::models::installed(&dir, m) {
+        set_damaged(m.id, false);
+        return Ok(json!({"model": m.id, "job": null, "installed": true, "dir": asr::models::model_dir(&dir, m).to_string_lossy()}));
     }
-    #[cfg(not(feature = "speech-download"))]
-    {
-        let _ = (m, dir);
-        Err(EngineError::Other("model downloads are not available in this build (built without the `speech-download` feature)".into()))
+    if !cfg!(feature = "speech-download") {
+        return Err(bad(cmd, "model downloads are not available in this build (built without the `speech-download` feature)"));
     }
+    // the total is unknown (0) until the job has counted what is missing
+    let job = crate::narration::new_job(s, format!("Downloading {}", m.name));
+    let (prog, res) = (job.progress.clone(), job.result.clone());
+    let target = asr::models::model_dir(&dir, m).to_string_lossy().to_string();
+    let job_id = crate::narration::spawn(s, job, wait, "filmcraft-speech-download", move || {
+        let _in_flight = in_flight;
+        let t0 = web_time::Instant::now();
+        let r = fetch_model(&dir, m, &prog);
+        if r.is_ok() {
+            // every file was checked as it was written: a damaged one is replaced
+            set_damaged(m.id, false);
+        }
+        crate::narration::finish(&prog, &res, r.map(|()| format!("{} installed", m.name)), t0);
+    })?;
+    if wait {
+        // the job ran here: report its outcome as the command's
+        let failed = s.jobs.iter().find(|j| j.id == job_id).and_then(|j| j.progress.error.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone());
+        if let Some(e) = failed {
+            return Err(EngineError::Other(e));
+        }
+        return Ok(json!({"model": m.id, "job": job_id, "installed": true, "dir": target}));
+    }
+    Ok(json!({"model": m.id, "job": job_id, "installed": false, "dir": target}))
+}
+
+/// Delete a downloaded catalogue model (default: the one Settings ▸ Speech model names). Refused
+/// while it is downloading. Only the catalogue's own files go.
+fn remove_model(s: &mut Session, p: &Value) -> Result<Value> {
+    let cmd = "transcript.removeModel";
+    let id = str_p(p, "model").unwrap_or(&s.prefs.media_analysis.whisper_model).to_string();
+    let m = asr::models::find(&id).ok_or_else(|| speech_err(SpeechError::UnknownModel(id.clone())))?;
+    // reserved like a download, so none can start between this check and the removal
+    let Some(_reserved) = InFlight::start(m.id) else {
+        return Err(bad(cmd, format!("{} is still downloading; cancel it and wait for it to stop first", m.name)));
+    };
+    let dir = models_dir().ok_or_else(|| EngineError::Other("no data directory for speech models".into()))?;
+    let r = crate::speech_models::remove(&dir, m);
+    removal_done(&dir, m, r.is_ok());
+    let bytes = r.map_err(|e| EngineError::Other(format!("could not remove {}: {e}", m.name)))?;
+    Ok(json!({"model": m.id, "bytes": bytes}))
+}
+
+#[cfg(feature = "speech-download")]
+fn fetch_model(dir: &std::path::Path, m: &'static asr::models::ModelInfo, prog: &filmcraft_export::Progress) -> std::result::Result<(), String> {
+    crate::speech_models::fetch(dir, m, prog)
+}
+
+#[cfg(not(feature = "speech-download"))]
+fn fetch_model(_: &std::path::Path, _: &'static asr::models::ModelInfo, _: &filmcraft_export::Progress) -> std::result::Result<(), String> {
+    Err("model downloads are not available in this build (built without the `speech-download` feature)".into())
 }
 
 pub fn commands() -> Vec<CommandSpec> {
@@ -1173,7 +1415,8 @@ pub fn commands() -> Vec<CommandSpec> {
         spec("transcript.inspect", "Inspect Transcript", &[], r#"{"paragraphGapSeconds":f?}"#, always, inspect, false),
         spec("transcript.search", "Search Transcript", &[], r#"{"query":str}"#, always, search, false),
         spec("transcript.models", "List Speech Models", &[], "{}", always, models, false),
-        spec("transcript.downloadModel", "Download Speech Model", &[], r#"{"model":"whisper-base"?}"#, can_download, download_model, true),
+        spec("transcript.downloadModel", "Download Speech Model", &[], r#"{"model":"whisper-base"?,"wait":bool=true}"#, can_download, download_model, false),
+        spec("transcript.removeModel", "Remove Speech Model", &[], r#"{"model":"whisper-base"?}"#, always, remove_model, false),
         spec("transcript.select", "Mark Selected Text", &[], r#"{"from":word,"to":word?}"#, has_transcript, select, true),
         spec("transcript.extract", "Extract Selected Text", &[], r#"{"from":word,"to":word?}"#, has_transcript, |s, p| extract_or_lift(s, p, true), true),
         spec("transcript.lift", "Lift Selected Text", &[], r#"{"from":word,"to":word?}"#, has_transcript, |s, p| extract_or_lift(s, p, false), true),

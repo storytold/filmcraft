@@ -147,6 +147,28 @@ fn image_sequence_import_rate_is_per_clip_and_survives_reopen() {
     }
 }
 
+/// A changed first frame of an imported sequence is read again as a frame of the sequence: the
+/// watcher reopens the item as the media pool opens it, through the sequence opener at its rate, so
+/// it stays a sequence of its length, and its source shows the new frame.
+#[test]
+fn a_sequence_whose_first_frame_changes_on_disk_is_read_again_as_a_sequence() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = write_frames(dir.path(), "shot_", &[1, 2, 3], "png");
+    let mut s = Session::default();
+    let item = item_of(&s.execute("file.import", json!({"paths": [paths[0]], "imageSequence": true, "fps": 30})).unwrap());
+    let info = |s: &Session| s.project.item(item).unwrap().as_media().unwrap().info.clone();
+    let (before, red) = (info(&s), red_at(&s, item, 0));
+    assert_eq!(before.kind, MediaKind::ImageSequence, "the premise");
+    s.execute("media.refreshChanged", json!({})).unwrap();
+    image::RgbaImage::from_pixel(32, 18, image::Rgba([200, 99, 7, 255])).save(&paths[0]).unwrap();
+    let later = std::time::SystemTime::now() + std::time::Duration::from_secs(2);
+    std::fs::File::options().write(true).open(&paths[0]).unwrap().set_modified(later).unwrap();
+    assert_eq!(s.execute("media.refreshChanged", json!({})).unwrap()["refreshed"], json!([item.0]));
+    let after = info(&s);
+    assert_eq!((after.kind, after.duration, after.frame_rate()), (before.kind, before.duration, before.frame_rate()), "a sequence of its length still");
+    assert_ne!(red_at(&s, item, 0), red, "the source reads the changed frame");
+}
+
 #[test]
 fn invalid_image_sequence_rate_fails_before_replace() {
     let mut s = demo();

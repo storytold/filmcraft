@@ -10,7 +10,7 @@ use filmcraft_media::generators::GeneratorSource;
 use filmcraft_media::sequence::ImageSequenceRate;
 use filmcraft_project::{
     ClipId, ItemId, ItemKind, Label, Marker, MarkerId, MarkerKind, MediaClip, MediaRef, ParamValue, Project, SequenceSettings, Track, TrackId, TrackKind,
-    Transition, TransitionAlign, TransitionId, resolve_auto_points,
+    Transition, TransitionAlign, TransitionId, marked_end, resolve_auto_points,
 };
 use filmcraft_time::{FrameRate, TICKS_PER_SECOND, Tick, TimeRange, parse_timecode};
 use serde_json::{Value, json};
@@ -990,14 +990,16 @@ pub fn roll_delta(s: &Session, left: ClipId, right: ClipId, delta: Tick) -> Resu
 
 /// Sequence settings matching a media clip (New Sequence From Clip, New Sequence from an item):
 /// its frame size, rate and pixel aspect ratio (Interpret Footage's, else the file's), so a
-/// 1440 x 1080 clip with 4:3 pixels makes a 1440 x 1080 sequence that displays 16:9.
+/// 1440 x 1080 clip with 4:3 pixels makes a 1440 x 1080 sequence that displays 16:9. Sound alone
+/// keeps the default frame and takes only the rate.
 pub(crate) fn default_seq_settings_for(media: &MediaClip) -> SequenceSettings {
     let info = &media.info;
-    let mut st = SequenceSettings::default();
+    // Sound alone plays at a rate too: one Interpret Footage stored on it, else the default. Sync
+    // places clips at it.
+    let mut st = SequenceSettings { frame_rate: media.frame_rate(), ..SequenceSettings::default() };
     if let Some(v) = &info.video {
         st.width = v.width;
         st.height = v.height;
-        st.frame_rate = media.frame_rate();
         st.par = media.pixel_aspect();
         st.preset = format!("{}x{} {}", v.width, v.height, st.frame_rate.label());
     }
@@ -1048,18 +1050,19 @@ fn edit_matching_sequence(s: &mut Session, p: &Value, item: Option<ItemId>, labe
 /// Import bytes as a media item (engine-level; the UI reads files through services).
 pub fn import_bytes(s: &mut Session, path: &str, bytes: std::sync::Arc<[u8]>, bin: Option<filmcraft_project::BinId>) -> Result<ItemId> {
     let name = std::path::Path::new(path).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| path.to_string());
-    let identity = crate::relink::identity_of_bytes(&bytes);
+    // bytes handed over, not a file opened: they have no stamp
+    let record =
+        filmcraft_project::FileRecord { file: crate::doc_path::spelled_out(path), stamp: None, identity: Some(crate::relink::identity_of_bytes(&bytes)) };
     let src = s.media.open_bytes(&name, bytes)?;
-    import_source(s, path, name, src, identity, bin)
+    import_source(s, path, name, src, record, bin)
 }
 
 /// Import a media file through the host's random-access reader ([`crate::Services::reader`]):
 /// only the container index is read now (web `Blob`s are never copied whole for containers).
 pub fn import_streamed(s: &mut Session, path: &str, bin: Option<filmcraft_project::BinId>) -> Result<ItemId> {
     let name = std::path::Path::new(path).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| path.to_string());
-    let identity = crate::relink::identity_of(&*s.services, path).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
-    let src = s.media.open_file(path, &*s.services)?;
-    import_source(s, path, name, src, identity, bin)
+    let (src, record) = s.media.open_file_recorded(path, &*s.services, crate::media_pool::Identify::Required)?;
+    import_source(s, path, name, src, record, bin)
 }
 
 /// Import the image sequence that the numbered still `path` starts (File ▸ Import with Image
@@ -1083,8 +1086,10 @@ fn import_image_sequence_at_rate(
         None => ImageSequenceRate::MetadataOr(crate::settings::timebase_rate(&s.prefs.media.indeterminate_timebase)),
     };
     let src = crate::media_pool::open_image_sequence_with_rate(path, &*s.services, rate, &name)?;
-    let identity = crate::relink::identity_of(&*s.services, path).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
-    let id = import_source(s, path, name, src, identity, bin)?;
+    // its frames are read as they are shown: what is recorded is the first, the file the item names
+    let record =
+        crate::media_pool::read_record(path, &*s.services, crate::media_pool::Identify::Required).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
+    let id = import_source(s, path, name, src, record, bin)?;
     Ok((id, frames.len(), missing))
 }
 
@@ -1098,7 +1103,7 @@ fn import_source(
     path: &str,
     name: String,
     src: filmcraft_media::SharedSource,
-    identity: filmcraft_project::MediaIdentity,
+    record: filmcraft_project::FileRecord,
     bin: Option<filmcraft_project::BinId>,
 ) -> Result<ItemId> {
     let mut info = src.info().clone();
@@ -1125,11 +1130,14 @@ fn import_source(
                 markers: vec![],
                 offline: false,
                 proxy: None,
-                identity: Some(identity),
+                proxy_made_from: None,
+                identity: record.identity,
+                last_read: Some(record),
             })),
             bin,
         ))
     })?;
+    s.note_reads(&[id]);
     s.media.insert_file(id, path, src);
     Ok(id)
 }
@@ -1267,12 +1275,15 @@ fn import_paths(
     }
     // Newly imported files may resolve paths the project already listed as offline
     // (issue #110): rebuild s.offline.missing so the "Media missing" badge clears, and drop
-    // the cached slate of every item that came back so the monitors show the file again.
+    // the cached slate of every item that came back so the monitors show the file again. The
+    // pool opens each anew, so the file as it is now is what the item reads.
     let was_missing = s.offline.missing.clone();
     crate::relink::refresh(s);
-    for item in was_missing.iter().filter(|i| !s.offline.missing.contains(i)) {
+    let back: Vec<ItemId> = was_missing.iter().copied().filter(|i| !s.offline.missing.contains(i)).collect();
+    for item in &back {
         s.media.remove(*item);
     }
+    s.read_anew(&back);
     Ok(out)
 }
 
@@ -1470,7 +1481,7 @@ fn place_one(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let full = full_duration(s, pi);
     let (mi, mo) = match &pi.kind {
-        ItemKind::Media(m) => (m.mark_in, m.mark_out.map(|o| o + pi.frame_rate().frame_duration())),
+        ItemKind::Media(m) => (m.mark_in, marked_end(m.mark_out, pi.frame_rate())),
         ItemKind::Subclip { range, .. } => (Some(range.start), Some(range.end())),
         _ => (None, None),
     };
@@ -1550,7 +1561,7 @@ fn place_items(s: &mut Session, p: &Value, items: &Value) -> Result<Value> {
                     }
                 }
             }
-            if let Some(end) = s.active_sequence().and_then(|q| clips.iter().filter_map(|c| q.find_item(*c).map(|(_, i)| i.end())).max()) {
+            if let Some(end) = placed_end(s, &clips) {
                 at = end;
             }
             placed.push(json!(clips.iter().map(|c| c.0).collect::<Vec<_>>()));
@@ -1737,7 +1748,7 @@ pub(crate) fn source_range(s: &Session) -> Option<(ItemId, TimeRange)> {
     }
     let start = mi.unwrap_or(Tick::ZERO);
     let rate = pi.frame_rate();
-    let end = mo.map(|o| o + rate.frame_duration()).unwrap_or(dur).min(if dur.0 > 0 { dur } else { Tick::MAX });
+    let end = marked_end(mo, rate).unwrap_or(dur).min(if dur.0 > 0 { dur } else { Tick::MAX });
     Some((item, TimeRange::from_bounds(start, end.max(start + rate.frame_duration()))))
 }
 
@@ -1748,20 +1759,25 @@ fn edit_at_source(s: &mut Session, insert: bool) -> Result<Value> {
     let at = seq.mark_in.unwrap_or(s.playhead());
     let tg = s.targeting();
     let label = if insert { "Insert" } else { "Overwrite" };
-    // split points: each channel takes its own range, offset by the difference of the In points
-    let (vr, ar) = crate::sequence_tools::split_source_ranges(s, item, range);
+    // split points: each channel takes its own range, offset by the difference of the In points;
+    // without them both are the ordinary range at `at`
+    let (vr, ar) = crate::sequence_tools::split_source_ranges(s, item, range)?;
     let base = vr.start.min(ar.start);
     let (vat, aat) = (at + (vr.start - base), at + (ar.start - base));
-    // equal ranges are one linked edit; the split Ins may still have moved both off the ordinary In
-    let ids = if vr == ar {
-        place_item(s, ItemPlacement { item, range: vr, at, vdest: tg.video_dest, adest: tg.audio_dest, insert, label, audio_split: None })?
-    } else {
-        place_item(s, ItemPlacement { item, range: vr, at: vat, vdest: tg.video_dest, adest: tg.audio_dest, insert, label, audio_split: Some((ar, aat)) })?
-    };
-    let end =
-        if vr == ar { at + s.sequence_rate().snap_nearest(vr.duration) } else { s.sequence_rate().snap_nearest((vat + vr.duration).max(aat + ar.duration)) };
-    s.set_playhead(end);
+    let ids =
+        place_item(s, ItemPlacement { item, range: vr, at: vat, vdest: tg.video_dest, adest: tg.audio_dest, insert, label, audio_split: Some((ar, aat)) })?;
+    // the next edit follows what was placed: a clip runs at least a sequence frame however short its
+    // source range, and a channel the split Ins offset can start between sequence frames
+    if let Some(end) = placed_end(s, &ids) {
+        s.set_playhead(s.sequence_rate().snap_nearest(end));
+    }
     Ok(json!({"clips": ids.iter().map(|c| c.0).collect::<Vec<_>>()}))
+}
+
+/// Where clips just placed in the active sequence end: the end of the edit that placed them.
+fn placed_end(s: &Session, ids: &[ClipId]) -> Option<Tick> {
+    let q = s.active_sequence()?;
+    ids.iter().filter_map(|c| q.find_item(*c).map(|(_, i)| i.end())).max()
 }
 
 fn marker_list_mut(s: &mut Session) -> Result<(ItemId, Tick)> {
@@ -1905,7 +1921,7 @@ fn build() -> Vec<CommandSpec> {
                         },
                     )?;
                     if !rest.is_empty() {
-                        let end = s.active_sequence().and_then(|q| ids.iter().filter_map(|c| q.find_item(*c).map(|(_, i)| i.end())).max()).unwrap_or_default();
+                        let end = placed_end(s, &ids).unwrap_or_default();
                         place_items(s, &json!({"time": end.0}), &json!(rest.iter().map(|i| i.0).collect::<Vec<_>>()))?;
                     }
                 }
@@ -4152,7 +4168,7 @@ fn build() -> Vec<CommandSpec> {
             "Move Keyframes",
             [],
             None,
-            r#"{"keyframes":[{"clip":id,"effect":index,"param":str,"mask":n?,"time":mediaTicks}],"delta":timelineTicks}"#,
+            r#"{"keyframes":[{"clip":id,"effect":index,"param":str,"mask":n?,"time":mediaTicks}],"delta":timelineTicks,"copy":bool?}"#,
             has_seq,
             crate::keyframe_move::move_many
         ),
@@ -4581,9 +4597,8 @@ fn keyframe_op(s: &mut Session, p: &Value, op: &str) -> Result<Value> {
 /// The active sequence's In to Out (Out inclusive; the whole sequence when neither is set).
 pub(crate) fn in_out_range(s: &Session) -> Result<TimeRange> {
     let q = s.active_sequence().ok_or(EngineError::NoSequence)?;
-    let fd = q.settings.frame_rate.frame_duration();
     let a = q.mark_in.unwrap_or(Tick::ZERO);
-    let b = q.mark_out.map(|o| o + fd).unwrap_or(q.duration());
+    let b = marked_end(q.mark_out, q.settings.frame_rate).unwrap_or(q.duration());
     if b <= a {
         return Err(EngineError::Other("In point is after Out point".into()));
     }
@@ -5542,11 +5557,14 @@ fn name_project(p: &mut filmcraft_project::Project, name: String) {
 fn write_project(s: &mut Session, path: &str, adopt: bool) -> Result<Value> {
     let t0 = web_time::Instant::now();
     // Save As renames the project after its new file (not an edit: no undo step, not dirty).
+    let mut renamed_from = None;
     if adopt
         && let Some(name) = project_name_for(path)
         && s.project.name != name
     {
-        name_project(std::sync::Arc::make_mut(&mut s.project), name);
+        let p = std::sync::Arc::make_mut(&mut s.project);
+        renamed_from = Some((p.name.clone(), p.root.name.clone()));
+        name_project(p, name);
     }
     // what is open (sequence tabs, how each is shown) goes into the file beside the project
     let view = s.project_view();
@@ -5555,16 +5573,27 @@ fn write_project(s: &mut Session, path: &str, adopt: bool) -> Result<Value> {
     let stored = crate::doc_path::project_for_document(&s.project, Some(path), |p| s.media.follow(p));
     let bytes = filmcraft_format::encode_with_view(&stored, Some(&view), false);
     let mut backup = None;
-    if adopt && s.path.as_deref() == Some(path) && s.loaded_schema < filmcraft_format::SCHEMA_VERSION {
-        let b = schema_backup_path(path, s.loaded_schema);
-        if s.services.read_file(&b).is_err()
-            && let Ok(old) = s.services.read_file_bounded(path, filmcraft_format::MAX_PROJECT_BYTES)
-        {
-            s.services.write_file(&b, &old).map_err(|e| EngineError::Other(format!("{b}: {e}")))?;
-            backup = Some(b);
+    let written = (|| -> Result<()> {
+        if adopt && s.path.as_deref() == Some(path) && s.loaded_schema < filmcraft_format::SCHEMA_VERSION {
+            let b = schema_backup_path(path, s.loaded_schema);
+            if s.services.read_file(&b).is_err()
+                && let Ok(old) = s.services.read_file_bounded(path, filmcraft_format::MAX_PROJECT_BYTES)
+            {
+                s.services.write_file(&b, &old).map_err(|e| EngineError::Other(format!("{b}: {e}")))?;
+                backup = Some(b);
+            }
         }
+        s.services.write_file(path, &bytes).map_err(|e| EngineError::Other(format!("{path}: {e}")))
+    })();
+    if let Err(e) = written {
+        // nothing was saved: the project keeps its name
+        if let Some((name, root)) = renamed_from {
+            let p = std::sync::Arc::make_mut(&mut s.project);
+            p.name = name;
+            p.root.name = root;
+        }
+        return Err(e);
     }
-    s.services.write_file(path, &bytes).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
     if adopt {
         s.path = Some(path.to_string());
         s.previews_follow_path();
@@ -5599,6 +5628,15 @@ pub(crate) fn install_project(s: &mut Session, mut proj: filmcraft_project::Proj
     s.document_epoch = s.document_epoch.wrapping_add(1);
     s.history = Default::default();
     s.history.limit = 200;
+    // The new pool opens every file anew: what is there now is what the project reads. Reads
+    // made for the project before are no longer anything its history can bring back. What the
+    // project saved of each file is the last read of it, which the watcher's first look compares
+    // the file with; a file a proxy's record needs is read anew in a job, and the proxy is read
+    // only once that read proves it current.
+    s.forget_reads();
+    let items: Vec<ItemId> = s.project.items.keys().copied().collect();
+    s.note_saved_reads(&items);
+    s.read_anew(&items);
     s.state = crate::Session::default().state;
     s.state.active_sequence = first;
     s.state.open_sequences = first.into_iter().collect();

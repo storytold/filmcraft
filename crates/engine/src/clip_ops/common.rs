@@ -1,4 +1,5 @@
 use super::{BTreeSet, FrameRate, ItemId, ItemKind, MediaClip, Project, Session, Tick, TimeRange, TrackItem, Value, item_p, json};
+use filmcraft_project::marked_end;
 
 // ---------------------------------------------------------------------------------------------
 // helpers
@@ -32,13 +33,18 @@ pub struct SourceView {
 }
 
 impl SourceView {
+    /// Whether `t` is on the time ruler: a media time the Source monitor shows a frame at.
+    pub fn contains(&self, t: Tick) -> bool {
+        t >= self.start && t < self.end
+    }
+
     /// The marked Source span. Unset marks mean the beginning/end of the source; Out is inclusive.
     pub fn selected_range(&self) -> TimeRange {
         if self.start.0 < 0 || self.end <= self.start {
             return TimeRange::new(self.start, Tick::ZERO);
         }
         let start = self.mark_in.unwrap_or(self.start).clamp(self.start, self.end);
-        let end = self.mark_out.map(|o| Tick(o.0.saturating_add(self.rate.frame_duration().0))).unwrap_or(self.end).clamp(start, self.end);
+        let end = marked_end(self.mark_out, self.rate).unwrap_or(self.end).clamp(start, self.end);
         TimeRange::from_bounds(start, end)
     }
 
@@ -105,7 +111,8 @@ pub(super) fn items_p(s: &Session, p: &Value) -> Vec<ItemId> {
     }
 }
 
-/// Fold the undo steps pushed since the history had `n0` entries into one step named `label`.
+/// Fold the undo steps pushed since the history had `n0` entries into one step named `label`. Does
+/// nothing, or keeps too late a project, once the history is full: use [`Session::one_undo_step`].
 pub(crate) fn collapse_history(s: &mut Session, n0: usize, label: &str) {
     if s.history.undo.len() > n0 {
         let (first, origin) = (s.history.undo[n0].1.clone(), s.history.undo[n0].2.clone());

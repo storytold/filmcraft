@@ -4,7 +4,7 @@ use craft::timeline::ui::{TimecodePanel, TimecodePanelSettings, TimecodeShown, T
 use craft::ui::contract::Bind;
 use egui::Rect;
 use filmcraft_engine::clip_ops::source_view;
-use filmcraft_project::MediaClip;
+use filmcraft_project::{MediaClip, marked_end};
 use filmcraft_time::{FrameRate, Tick, TimeDisplay, format_time};
 
 use crate::FilmcraftApp;
@@ -78,7 +78,7 @@ pub fn row_text(app: &FilmcraftApp, row: &TimecodeRow) -> TimecodeShown {
     let monitor = if source == TcSource::Source { TimecodeSource::Source } else { TimecodeSource::Program };
     let display = row.display.unwrap_or_else(|| s.active_sequence().map_or(TimeDisplay::Timecode, |q| q.settings.display));
     let fmt = |t: Tick, rate: FrameRate, df: bool| format_time(t, rate, df, display, v.sample_rate);
-    let (a, b) = (v.marks.0.unwrap_or(v.span.0), v.marks.1.unwrap_or(v.span.1));
+    let (a, b) = (v.marks.0.unwrap_or(v.span.0), marked_end(v.marks.1, v.rate).unwrap_or(v.span.1));
     let value = match row.mode {
         TcMode::Current => fmt(v.t, v.rate, v.df),
         TcMode::Media => v.media.map_or_else(|| "--:--:--:--".into(), |(t, r)| fmt(t, r, false)),
