@@ -149,6 +149,23 @@ fn the_source_waveform_shades_the_span_the_ruler_marks() {
     );
 }
 
+/// The monitors' zoom bar stands clear of the ruler's ticks over it, by more than half its own height.
+#[test]
+fn the_monitors_zoom_bar_stands_clear_of_the_ruler() {
+    let mut d = Driver::demo();
+    let item = d.app().session.project.items.values().find(|i| i.name == "Ocean_Sunset.mp4").map(|i| i.id.0).expect("a video clip in the demo");
+    for monitor in ["program", "source"] {
+        if monitor == "source" {
+            d.exec("source.open", json!({"item": item}));
+            d.frames(3);
+        }
+        d.shot(&format!("bar-{monitor}"));
+        let (ruler, bar) = (d.rect(&format!("{monitor}.scrubBar")), d.rect(&format!("{monitor}.zoomBar.track")));
+        let gap = bar[1] - (ruler[1] + ruler[3]);
+        assert!(gap > bar[3] / 2.0, "{monitor}: {gap} points between the ruler and its zoom bar");
+    }
+}
+
 #[test]
 fn time_zoom_bar_zooms_and_scrolls_the_monitor_ruler() {
     let mut d = Driver::demo();
