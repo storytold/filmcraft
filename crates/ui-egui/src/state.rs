@@ -280,6 +280,33 @@ impl DisplayMode {
     }
 }
 
+/// Centering Grid pattern: the lines drawn over the picture to help place a subject.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum CenterGridPattern {
+    /// Rule of thirds plus the centre cross.
+    #[default]
+    Thirds,
+    /// Only the centre cross.
+    Cross,
+    /// Golden-ratio lines plus the centre cross.
+    GoldenRatio,
+    /// Both corner-to-corner diagonals plus the centre cross.
+    Diagonals,
+}
+
+impl CenterGridPattern {
+    pub const ALL: [CenterGridPattern; 4] = [CenterGridPattern::Thirds, CenterGridPattern::Cross, CenterGridPattern::GoldenRatio, CenterGridPattern::Diagonals];
+    pub fn label(self) -> &'static str {
+        match self {
+            CenterGridPattern::Thirds => "Rule of Thirds",
+            CenterGridPattern::Cross => "Centre Cross",
+            CenterGridPattern::GoldenRatio => "Golden Ratio",
+            CenterGridPattern::Diagonals => "Diagonals",
+        }
+    }
+}
+
 /// Monitor guide (frame pixels): `vertical` = a line at x = `position`.
 pub type Guide = filmcraft_engine::autosave::Guide;
 
@@ -300,6 +327,11 @@ pub struct MonitorView {
     /// length (start, end), set with the zoom bar under the ruler; None = all of it.
     pub time_zoom: Option<[f64; 2]>,
     pub safe_margins: bool,
+    /// Centering Grid: rule-of-thirds lines and a centre cross over the picture help place a
+    /// subject in the middle (or on a third) of the frame.
+    pub center_grid: bool,
+    /// Centering Grid pattern (rule of thirds, centre cross, golden ratio or diagonals).
+    pub center_grid_pattern: CenterGridPattern,
     /// Transparency Grid: a checkerboard behind the picture shows its transparent areas.
     pub transparency_grid: bool,
     pub show_transport: bool,
@@ -328,6 +360,8 @@ impl Default for MonitorView {
             pan: [0.0, 0.0],
             time_zoom: None,
             safe_margins: false,
+            center_grid: false,
+            center_grid_pattern: CenterGridPattern::Thirds,
             transparency_grid: false,
             show_transport: true,
             // Optional buttons (Loop, Go to Previous/Next Edit Point) are available from the editor
@@ -372,6 +406,19 @@ pub struct MonitorRuntime {
     /// The marker whose menu is open on the ruler, and where the menu hangs: the strip reports the request in one
     /// pass only, and the menu shows each pass until it closes.
     pub marker_menu: Option<(u64, craft::ui::contract::overlay::Anchor)>,
+}
+
+/// One connected display offered by Full Screen on Monitor.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct MonitorChoice {
+    /// The display's index in the connected-monitors order (`ViewportCommand::SetMonitor`).
+    pub index: usize,
+    pub name: String,
+    pub width: u32,
+    pub height: u32,
+    pub x: i32,
+    pub y: i32,
+    pub primary: bool,
 }
 
 /// An In/Out range drag in progress on a monitor's ruler.
@@ -499,6 +546,10 @@ pub struct UiState {
     // Kept for readers not yet migrated: UiState::sync_dialog; remove when they migrate
     #[serde(default)]
     pub sync_dialog: Option<SyncDraft>,
+    /// The speech model download asked for by Transcribe without the model (G19), shown in the Text panel's Transcript
+    /// tab. Its job id is not serialized: it lives only in this run.
+    #[serde(default)]
+    pub speech_download: Option<SpeechDownload>,
     /// Open Text Properties dialog (the wrench in the Properties panel's Text section).
     // Kept for readers not yet migrated: UiState::text_props_dialog; remove when they migrate
     #[serde(default)]
@@ -760,6 +811,7 @@ impl Default for UiState {
             sequence_settings: SequenceSettingsDraft::default(),
             show_scopes: false,
             sync_dialog: None,
+            speech_download: None,
             text_props_dialog: None,
             transition_duration: TransitionDurationDraft::default(),
             tool: Tool::Selection,
@@ -1137,6 +1189,36 @@ impl Default for AddTracksDraft {
     fn default() -> Self {
         Self { video: 1, video_after: 0, audio: 1, audio_after: 0, audio_type: "standard".into(), submix: 0, submix_after: 0, submix_type: "stereo".into() }
     }
+}
+
+/// The speech model download (G19): the model, the running download job, and the transcription to run once it is
+/// there.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SpeechDownload {
+    pub model: String,
+    #[serde(skip)]
+    pub job: Option<u64>,
+    pub then_command: String,
+    pub then_params: serde_json::Value,
+    pub error: String,
+    /// `error` is a failed download (worth retrying), not a refusal such as a build without downloads.
+    pub failed: bool,
+    /// The session's `document_epoch` when Transcribe was asked for: the transcription is not run in a project opened
+    /// since.
+    pub epoch: u64,
+    /// Another download of the model was running or stopping at the last poll: Download waits.
+    #[serde(skip)]
+    pub waited: bool,
+    /// That wait has ended: the notice says Download is available again, until it starts.
+    #[serde(skip)]
+    pub ready: bool,
+    /// Download (or Try Again) was pressed in this pass; the poll after the panels starts it.
+    #[serde(skip)]
+    pub start: bool,
+    /// Cancel was pressed in this pass; the poll after the panels stops the download and closes the notice.
+    #[serde(skip)]
+    pub cancel: bool,
 }
 
 /// The Audio Gain dialog (Clip ▸ Audio Gain…, G).

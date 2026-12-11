@@ -204,6 +204,7 @@ pub(crate) fn waveform(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which, 
     // The strip's origin, so the room its fit leaves before the origin stays and the wave lines up under the strip.
     let output = TimelineView::new(tl!("Time"), Bind::bound(&mut view), ctx.format, ctx.end).plain().fit_origin(ctx.origin).show(ui, |ui, _| {
         let mut wave = WaveformStrip::new(tl!("Waveform"), data)
+            // like the ruler, the strip takes the Out mark and adds its frame itself
             .in_out((ctx.mark_in, ctx.mark_out))
             .playhead(Bind::bound(&mut playhead))
             .automation_key(format!("{}.waveform", monitor_view::prefix(which)));

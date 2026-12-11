@@ -21,7 +21,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use filmcraft_project::{Bin, BinEntry, BinId, ItemId, ItemKind, MediaRef, Project, ProjectItem, TrackKind};
+use filmcraft_project::{Bin, BinEntry, BinId, ItemId, ItemKind, MediaRef, Project, ProjectItem, TrackKind, marked_end};
 use filmcraft_time::{Tick, TimeDisplay, format_time};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -351,6 +351,11 @@ pub fn usage(p: &Project, id: ItemId) -> (usize, usize) {
     (v, a)
 }
 
+/// The Proxy column's words for a media item with no proxy, with one, and with a stale one
+/// ([`filmcraft_project::MediaClip::proxy_is_stale`]), in English: the Project panel translates
+/// them, and its proxy badge shows the stale words too, so the column and the badge agree.
+pub const PROXY_WORDS: [&str; 3] = ["None", "Attached", "Out of date"];
+
 /// The text and sort key of one List view cell.
 pub fn cell(p: &Project, it: &ProjectItem, column: &str) -> (String, SortKey) {
     if let Some(key) = filmcraft_project::find::metadata_key(column) {
@@ -377,7 +382,7 @@ pub fn cell(p: &Project, it: &ProjectItem, column: &str) -> (String, SortKey) {
         ItemKind::Sequence(q) => (q.mark_in, q.mark_out),
         _ => (None, None),
     };
-    let (mi, mo) = (marks.0.unwrap_or(Tick::ZERO), marks.1.map(|o| o + fd).unwrap_or(dur).min(dur.max(fd)));
+    let (mi, mo) = (marks.0.unwrap_or(Tick::ZERO), marked_end(marks.1, rate).unwrap_or(dur).min(dur.max(fd)));
     let has_v = it.has_video();
     let has_a = it.has_audio();
     let text = |s: String| {
@@ -444,11 +449,15 @@ pub fn cell(p: &Project, it: &ProjectItem, column: &str) -> (String, SortKey) {
             Some(_) => "Online".into(),
             None => String::new(),
         }),
-        "Proxy" => text(match media {
-            Some(m) if m.proxy.is_some() => "Attached".into(),
-            Some(_) => "None".into(),
-            None => String::new(),
-        }),
+        "Proxy" => {
+            let [none, attached, out_of_date] = PROXY_WORDS;
+            text(match media {
+                Some(m) if m.proxy_is_stale() => out_of_date.into(),
+                Some(m) if m.proxy.is_some() => attached.into(),
+                Some(_) => none.into(),
+                None => String::new(),
+            })
+        }
         "File Path" => text(match media.map(|m| &m.media) {
             Some(MediaRef::File { path }) => path.clone(),
             _ => String::new(),
@@ -808,12 +817,8 @@ fn freeform_stack(s: &mut Session, p: &Value, on: bool) -> Result<Value> {
             let step = opts.card_size + 24.0;
             let positions: serde_json::Map<String, Value> =
                 all.iter().enumerate().map(|(k, i)| (i.0.to_string(), json!([base.0 + k as f32 * step, base.1]))).collect();
-            // part of the same gesture: fold into the unstack undo step
-            let before = s.history.undo.len();
+            // part of the same gesture, and the same undo step
             freeform_move(s, &json!({"positions": positions, "snap": false, "width": width}))?;
-            if s.history.undo.len() > before {
-                s.history.undo.pop();
-            }
         }
     }
     Ok(layout_json(s, bin, width))
@@ -1314,7 +1319,9 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
         c("project.freeform.alignToGrid", "Align to Grid", r#"{"bin":binId?,"grid":f32?,"width":f32?}"#, always, freeform_align),
         c("project.freeform.reset", "Reset to Grid", r#"{"bin":binId?}"#, always, freeform_reset),
         c("project.freeform.stack", "Stack Clips", r#"{"items":[id]?,"width":f32?}"#, always, |s, p| freeform_stack(s, p, true)),
-        c("project.freeform.unstack", "Unstack Clips", r#"{"items":[id]?,"width":f32?}"#, always, |s, p| freeform_stack(s, p, false)),
+        c("project.freeform.unstack", "Unstack Clips", r#"{"items":[id]?,"width":f32?}"#, always, |s, p| {
+            s.one_undo_step("Unstack Clips", |s| freeform_stack(s, p, false))
+        }),
         c("project.freeform.saveArrangement", "Save Arrangement", r#"{"name":str,"bin":binId?,"width":f32?}"#, always, arrangement_save),
         c("project.freeform.restoreArrangement", "Restore Arrangement", r#"{"name":str,"bin":binId?}"#, always, arrangement_restore),
         c("project.freeform.deleteArrangement", "Delete Arrangement", r#"{"name":str,"bin":binId?}"#, always, arrangement_delete),

@@ -1,9 +1,10 @@
 //! The Timeline's and monitors' current-time timecodes, driven headless through the control
 //! channel: dragging scrubs the playhead (1 frame per point, never before the start), a click
-//! turns the timecode into a field where Enter goes to the typed time and Escape cancels.
+//! turns the timecode into a field where Enter goes to the typed time and Escape cancels. The
+//! Timecode panel's marked-span rows read the span the marks give everywhere else.
 
 use crate::support::{Drive, bars_and_subclip, builder, demo_session, driver, launch, start};
-use filmcraft_project::ItemId;
+use filmcraft_project::{ClipId, ItemId};
 use filmcraft_time::{FrameRate, Tick, TimeDisplay, format_time, parse_timecode};
 use filmcraft_ui_egui::FilmcraftApp;
 use filmcraft_ui_egui::panels::panel_state::{TcMode, TcSource, TimecodeRow};
@@ -50,6 +51,41 @@ impl Driver {
         self.harness.state_mut().session.execute("playhead.set", json!({"frame": f})).unwrap();
         self.frames(2);
     }
+    /// What the Timecode panel's `mode` row on `source` reads, in frames.
+    fn panel_frames(&self, source: TcSource, mode: TcMode) -> i64 {
+        let shown = row_text(self.harness.state(), &TimecodeRow { source, mode, display: Some(TimeDisplay::Frames) }).value;
+        shown.parse().unwrap_or_else(|_| panic!("{shown:?} is not a frame count"))
+    }
+}
+
+#[test]
+fn the_source_in_out_and_remaining_rows_read_the_length_insert_places() {
+    let mut d = Driver::with_source();
+    d.exec("markers.markIn", json!({"target": "source", "frame": 10}));
+    d.exec("markers.markOut", json!({"target": "source", "frame": 19}));
+    d.exec("source.setPlayhead", json!({"frame": 10}));
+    let in_out = d.panel_frames(TcSource::Source, TcMode::InOut);
+    let remaining = d.panel_frames(TcSource::Source, TcMode::Remaining);
+    let placed = d.exec("source.insert", json!({}));
+    let s = &d.harness.state().session;
+    let q = s.active_sequence().unwrap();
+    // the rows count the clip's frames and the clip counts the sequence's: alike only at one rate
+    assert_eq!(d.source_rate(), q.settings.frame_rate);
+    let (_, clip) = q.find_item(ClipId(placed["clips"][0].as_u64().unwrap())).unwrap();
+    let length = q.settings.frame_rate.frame_at(clip.duration);
+    assert_eq!(in_out, length, "In/Out reads the length Insert places, Out frame included");
+    assert_eq!(remaining, length, "from the In mark, Remaining reads the same length");
+}
+
+#[test]
+fn the_program_in_out_row_reads_the_range_export_takes() {
+    let mut d = Driver::with_source();
+    d.exec("markers.markIn", json!({"target": "program", "frame": 10}));
+    d.exec("markers.markOut", json!({"target": "program", "frame": 19}));
+    let in_out = d.panel_frames(TcSource::Program, TcMode::InOut);
+    let s = &d.harness.state().session;
+    let range = filmcraft_export::export_range(&s.project, s.state.active_sequence.unwrap(), &Default::default()).unwrap();
+    assert_eq!(in_out, s.sequence_rate().frame_at(range.duration), "In/Out reads the range Export takes, Out frame included");
 }
 
 #[test]

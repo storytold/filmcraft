@@ -44,9 +44,15 @@ pub fn bars_and_subclip(size: (u32, u32), frames: (i64, i64), restrict_trims: bo
     (session, bars, subclip)
 }
 
+/// A harness builder for the OS the tests run on. egui_kittest reports Linux unless told, while the app reads
+/// shortcuts for the OS it was built for: on macOS a test's Cmd key then reached it as Ctrl+Cmd.
+pub fn harness<S>() -> HarnessBuilder<S> {
+    Harness::builder().with_os(egui::os::OperatingSystem::from_target_os())
+}
+
 /// The usual harness: a 1600×980 window that may take up to 10 000 steps to settle.
 pub fn builder() -> HarnessBuilder<FilmcraftApp> {
-    Harness::builder().with_size(egui::vec2(1600.0, 980.0)).with_max_steps(10_000)
+    harness().with_size(egui::vec2(1600.0, 980.0)).with_max_steps(10_000)
 }
 
 /// `FILMCRAFT_UI_SNAPSHOT_DIR`: where tests write PNGs of the window (off by default).
@@ -343,6 +349,20 @@ pub fn painted_texts(h: &AppHarness) -> Vec<egui::epaint::TextShape> {
     }
     let mut out = Vec::new();
     h.output().shapes.iter().for_each(|c| walk(&c.shape, &mut out));
+    out
+}
+
+/// Every rectangle drawn in the last frame, in paint order, with the clip it was drawn under.
+pub fn painted_rects(h: &AppHarness) -> Vec<(egui::epaint::RectShape, egui::Rect)> {
+    fn walk(s: &egui::Shape, clip: egui::Rect, out: &mut Vec<(egui::epaint::RectShape, egui::Rect)>) {
+        match s {
+            egui::Shape::Rect(r) => out.push((r.clone(), clip)),
+            egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, clip, out)),
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    h.output().shapes.iter().for_each(|c| walk(&c.shape, c.clip_rect, &mut out));
     out
 }
 

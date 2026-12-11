@@ -195,13 +195,15 @@ fn table(ui: &mut egui::Ui, rows: &[RecentProject], open: Option<&str>) -> Optio
             let Some((at, row)) = rows.iter().enumerate().find(|(_, row)| &row.path == path) else { return ListRow::spacer() };
             let size = row.size.map(filmcraft_engine::media_browser::format_size).unwrap_or_default();
             let modified = modified_text(&env, row, now);
-            let mut list_row = ListRow::new(row.name.clone());
-            if open == Some(row.path.as_str()) {
-                // The open project's row says so in words, in the accent, where its date stood; the date stays in the
-                // cell's tip.
+            let list_row = ListRow::new(row.name.clone());
+            // The open project's row says so in words, in the accent, where the others have their date; its date is in
+            // the cell's tip. A row draws both a status and a text set for one column, so it has one or the other.
+            let list_row = if open == Some(row.path.as_str()) {
                 let status = CellStatus::new(Tone::Accent, tl!("Open")).tip(tlf!("This project is open. Saved: {modified}", modified));
-                list_row = list_row.cell_status(MODIFIED, status);
-            }
+                list_row.cell_status(MODIFIED, status)
+            } else {
+                list_row.cell(MODIFIED, modified).cell_muted(MODIFIED)
+            };
             list_row
                 .cells(icx.cells())
                 .striped(icx.row.striped)
@@ -209,8 +211,6 @@ fn table(ui: &mut egui::Ui, rows: &[RecentProject], open: Option<&str>) -> Optio
                 .automation_key(format!("home.recent.{at}"))
                 .cell(TYPE, kind_text(row))
                 .cell_muted(TYPE)
-                .cell(MODIFIED, modified)
-                .cell_muted(MODIFIED)
                 .cell(SIZE, size)
                 .cell_muted(SIZE)
                 .cell(LOCATION, row.folder.clone())

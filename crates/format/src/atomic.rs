@@ -124,8 +124,22 @@ pub fn atomic_write_new(_path: &Path, _data: &[u8]) -> io::Result<()> {
     Err(io::Error::new(io::ErrorKind::Unsupported, "native exclusive file creation is unavailable in the browser"))
 }
 
+/// [`atomic_write_new`] without syncing the directory, for a caller that creates several files and
+/// syncs it once.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn atomic_write_new_unsynced(path: &Path, data: &[u8]) -> io::Result<()> {
+    create_new_with(path, |file| file.write_all(data).and_then(|_| file.sync_all()))
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 fn atomic_write_new_with(path: &Path, write: impl FnOnce(&mut File) -> io::Result<()>) -> io::Result<()> {
+    create_new_with(path, write)?;
+    sync_dir(&parent_dir(path));
+    Ok(())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn create_new_with(path: &Path, write: impl FnOnce(&mut File) -> io::Result<()>) -> io::Result<()> {
     let dir = parent_dir(path);
     #[cfg(unix)]
     let mut staged = {
@@ -137,9 +151,7 @@ fn atomic_write_new_with(path: &Path, write: impl FnOnce(&mut File) -> io::Resul
     #[cfg(not(unix))]
     let mut staged = tempfile::NamedTempFile::new_in(&dir)?;
     write(staged.as_file_mut())?;
-    publish_new(staged, path, |staged, path| staged.persist_noclobber(path))?;
-    sync_dir(&dir);
-    Ok(())
+    publish_new(staged, path, |staged, path| staged.persist_noclobber(path))
 }
 
 /// Move a complete staged file to the unoccupied name `path`, through `exclusive` where the file
@@ -159,7 +171,7 @@ fn publish_new(
 
 /// Whether the file system lacks the operation, rather than refusing this use of it.
 #[cfg(not(target_arch = "wasm32"))]
-fn is_unsupported(error: &io::Error) -> bool {
+pub fn is_unsupported(error: &io::Error) -> bool {
     // Rust before 1.100 doesn't count macOS's ENOTSUP (45) as `Unsupported`.
     error.kind() == io::ErrorKind::Unsupported || (cfg!(target_os = "macos") && error.raw_os_error() == Some(45))
 }

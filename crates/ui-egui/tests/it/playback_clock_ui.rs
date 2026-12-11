@@ -5,7 +5,6 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::support::demo_session;
-use egui_kittest::Harness;
 use filmcraft_engine::Session;
 use filmcraft_time::Tick;
 use filmcraft_ui_egui::{AudioOut, FilmcraftApp};
@@ -46,7 +45,7 @@ fn play_with(per_poll: u64, steps: usize) -> (f64, bool) {
     s.set_playhead(Tick::ZERO);
     let mut app = FilmcraftApp::new(s, &egui::Context::default());
     app.audio = Some(Box::new(FakeOut { played: Arc::new(AtomicU64::new(0)), per_poll, started: false, note: None }));
-    let mut h = Harness::builder().with_size(egui::vec2(1280.0, 800.0)).with_step_dt(0.25).build_eframe(move |cc| {
+    let mut h = crate::support::harness().with_size(egui::vec2(1280.0, 800.0)).with_step_dt(0.25).build_eframe(move |cc| {
         filmcraft_ui_egui::framework::install_headless(&cc.egui_ctx);
         app
     });
@@ -146,7 +145,7 @@ fn play_start(idle_frames: usize, pause: std::time::Duration) -> Option<(usize, 
     s.set_playhead(Tick::from_seconds_f64(6.0));
     let mut app = FilmcraftApp::new(s, &egui::Context::default());
     app.audio = Some(Box::new(FakeOut { played: Arc::new(AtomicU64::new(0)), per_poll: 800, started: false, note: None }));
-    let mut h = Harness::builder().with_size(egui::vec2(1280.0, 800.0)).with_step_dt(1.0 / 60.0).build_eframe(move |cc| {
+    let mut h = crate::support::harness().with_size(egui::vec2(1280.0, 800.0)).with_step_dt(1.0 / 60.0).build_eframe(move |cc| {
         filmcraft_ui_egui::framework::install_headless(&cc.egui_ctx);
         app
     });

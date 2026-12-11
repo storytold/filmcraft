@@ -244,3 +244,22 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
         app.ui.export.preset = CUSTOM.into();
     }
 }
+
+#[cfg(test)]
+mod mkv_ui_tests {
+    use super::*;
+
+    /// Picking Matroska for each video format it supports names the output `.mkv`.
+    #[test]
+    fn choosing_matroska_names_the_file_mkv() {
+        for format in [Format::H264, Format::Av1, Format::ProRes] {
+            let ex = ExportUi {
+                settings: ExportSettings { format, multiplexer: Multiplexer::Mkv, ..Default::default() },
+                file_name: "Sequence".into(),
+                ..Default::default()
+            };
+            assert_eq!(ex.settings.effective_multiplexer(), Multiplexer::Mkv, "{format:?}");
+            assert!(output_path(&ex).ends_with("Sequence.mkv"), "{format:?}: {}", output_path(&ex));
+        }
+    }
+}

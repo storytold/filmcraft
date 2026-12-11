@@ -324,13 +324,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
         open_project(app, &ctx);
     } else if let Some(cmd) = card_action {
         // The open demo's card goes back into it, as it stands; the other cards start their project.
-        let started = if cmd == DEMO && demo_open {
-            Ok(serde_json::Value::Null)
-        } else if let Some(asked) = super::save_prompts::ask_before_start(app, &ctx, cmd) {
-            asked
-        } else {
-            crate::menus::invoke(app, &ctx, cmd, json!({}))
-        };
+        let started = if cmd == DEMO && demo_open { Ok(serde_json::Value::Null) } else { crate::menus::invoke(app, &ctx, cmd, json!({})) };
         match started {
             // A prompt answers first; the page stays until a project opens.
             Ok(reply) if reply.get("dialog").is_some() => {}
@@ -346,7 +340,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
         Some(RecentAction::Open(path)) if open_path.as_deref() == Some(path.as_str()) => app.ui.mode = crate::state::Mode::Edit,
         Some(RecentAction::Close) => close(app, &ctx),
         Some(RecentAction::Open(path)) => {
-            if super::save_prompts::ask_before_open(app, &ctx, &path, true).is_none() {
+            if super::save_prompts::ask_before_open(app, &ctx, &path, true, Vec::new()).is_none() {
                 match crate::menus::invoke(app, &ctx, "file.open", json!({"path": path})) {
                     Ok(_) => app.ui.mode = crate::state::Mode::Edit,
                     Err(e) => app.status(e),
