@@ -303,9 +303,15 @@ fn parse_money(rest: &str, lang: Lang) -> Option<(Vec<String>, usize)> {
     let skip = symbol.len_utf8();
     let (value, digits, used, minor, had_minor) = parse_amount(rest.get(skip..)?, lang)?;
     if digits > MAX_CARDINAL_DIGITS || has_leading_zero(&value, digits) {
-        // Oversized amounts: every digit, unit-free, no overflow.
-        let all = rest.get(skip..skip + used)?.chars().filter(char::is_ascii_digit).collect::<String>();
-        let (words, _) = digit_run_as_words(&all);
+        // Oversized amounts: every digit, unit-free, no overflow. The decimal point is spoken, so
+        // the fraction's digits are not read as more digits of the whole amount.
+        let amount = rest.get(skip..skip + used)?;
+        let (whole, frac) = amount.split_once('.').unwrap_or((amount, ""));
+        let (mut words, _) = digit_run_as_words(&whole.chars().filter(char::is_ascii_digit).collect::<String>());
+        if !frac.is_empty() {
+            words.push("point".into());
+            words.extend(digit_run_as_words(frac).0);
+        }
         return Some((words, used + skip));
     }
     let (unit, sub) = money_units(symbol, lang);
@@ -477,7 +483,8 @@ fn parse_time(rest: &str) -> Option<(Vec<Token>, usize)> {
     let mut tokens = time_words(hour, minute);
     let after = rest.get(used..)?;
     for (lit, letter_pair) in [("am", ['a', 'm']), ("pm", ['p', 'm'])] {
-        if after.get(..2).is_some_and(|s| s.eq_ignore_ascii_case(lit)) {
+        // only as a whole word: in "3:30amazing" the letters begin the next word
+        if after.get(..2).is_some_and(|s| s.eq_ignore_ascii_case(lit)) && !peek(after, 2).is_some_and(char::is_alphanumeric) {
             for letter in letter_pair {
                 // Uppercase "A" so it is read as a letter name, not the article.
                 let letter = if letter == 'a' { 'A' } else { letter };
@@ -533,9 +540,9 @@ fn parse_date(rest: &str, lang: Lang) -> Option<(Vec<Token>, usize)> {
         Lang::EnUs => (a, b),
         Lang::EnGb => (b, a),
     };
-    if !(1..=12).contains(&month) || !(1..=31).contains(&day) {
-        return None;
-    }
+    // A day the month doesn't have (`2/31/2026`, `2/29/2027`) is not a date.
+    let (y, m, d) = (i32::try_from(year).ok()?, u32::try_from(month).ok()?, u32::try_from(day).ok()?);
+    chrono::NaiveDate::from_ymd_opt(y, m, d)?;
     let mut tokens = date_words(month, day, lang);
     tokens.extend(year_words(year, lang));
     Some((tokens, year_end))
@@ -662,25 +669,33 @@ fn parse_number_core(rest: &str, lang: Lang) -> Option<(Vec<Token>, usize)> {
         let words: Vec<Token> = digits.chars().map(|c| Token::Word(english_digit_word(c).into())).collect();
         return Some((words, used));
     }
-    // A year is a bare, ungrouped 4-digit number standing alone.
-    if !grouped && digits.len() == 4 && (1100..=2099).contains(&value) && year_is_standalone(rest, used) {
-        return Some((year_words(value, lang), used));
-    }
-    // A decade such as "1990s" reads as a plural year: "nineteen nineties".
+    // A decade such as "1990s" or "1990's" reads as a plural year: "nineteen nineties". Checked
+    // before the bare year, which would otherwise take "1990" and leave the "'s".
     if !grouped
         && digits.len() == 4
         && (1100..=2099).contains(&value)
         && value.is_multiple_of(10)
-        && matches!(peek(rest, used), Some('s'))
-        && !peek(rest, used + 1).is_some_and(char::is_alphanumeric)
+        && let Some(suffix) = decade_suffix_len(rest, used)
     {
         let mut words = year_words(value, lang);
         if let Some(Token::Word(last)) = words.last_mut() {
             *last = pluralize_decade(last);
         }
-        return Some((words, used + 1));
+        return Some((words, used + suffix));
+    }
+    // A year is a bare, ungrouped 4-digit number standing alone.
+    if !grouped && digits.len() == 4 && (1100..=2099).contains(&value) && year_is_standalone(rest, used) {
+        return Some((year_words(value, lang), used));
     }
     Some((english_cardinal(value).into_iter().map(Token::Word).collect(), used))
+}
+
+/// Length of a decade's plural ending at byte `at` of `rest`: `s`, `'s` or `’s`, not followed by
+/// a letter or digit.
+fn decade_suffix_len(rest: &str, at: usize) -> Option<usize> {
+    let after = rest.get(at..)?;
+    let tail = after.strip_prefix(['\'', '’']).unwrap_or(after).strip_prefix('s')?;
+    (!tail.starts_with(char::is_alphanumeric)).then(|| after.len() - tail.len())
 }
 
 /// Plural of the last word of a round year: ninety → nineties, hundred → hundreds.
@@ -1083,6 +1098,20 @@ fn dotted_abbreviation(lower: &str, rest: &str, used: usize) -> Option<(Vec<Toke
             }
             let capitalised = peek(rest, i).is_some_and(char::is_uppercase);
             vec![Token::Word(if capitalised { "saint".into() } else { "street".into() })]
+        }
+        // "No. 5" is "number five", but "I said no. Then…" ends a sentence: read it as
+        // "number" only when a digit follows the dot directly or after one space (a
+        // plain, no-break or narrow no-break one). Two spaces or a line break after a
+        // dot is how a sentence end is typed, so those keep the dot a full stop.
+        "no" => {
+            let gap = match peek(rest, used + 1) {
+                Some(c @ (' ' | '\u{a0}' | '\u{202f}')) => c.len_utf8(),
+                _ => 0,
+            };
+            if !peek(rest, used + 1 + gap).is_some_and(|c| c.is_ascii_digit()) {
+                return None;
+            }
+            vec![Token::Word("number".into())]
         }
         "vs" => vec![Token::Word("versus".into())],
         "etc" => vec![Token::Word("et cetera".into())],

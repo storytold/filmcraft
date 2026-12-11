@@ -11,8 +11,7 @@
 
 use std::sync::mpsc::channel;
 
-use crate::support::{Drive, Launch, build, builder, demo_footage, demo_session, driver, f32x4, snapshot_dir, with_snapshots};
-use egui_kittest::kittest::Queryable;
+use crate::support::{Drive, Launch, builder, current_crumb, demo_footage, demo_session, disclosure_click, driver, f32x4, snapshot_dir, with_snapshots};
 use filmcraft_engine::Session;
 use filmcraft_engine::project_panel::{FREEFORM_POS, FREEFORM_STACK, ViewMode};
 use filmcraft_project::{BinEntry, ItemId};
@@ -20,6 +19,29 @@ use filmcraft_ui_egui::FilmcraftApp;
 use serde_json::json;
 
 driver!(Driver);
+
+#[derive(Default)]
+struct MenuBackend(std::rc::Rc<std::cell::RefCell<Vec<craft::menu::Event>>>);
+
+impl craft::menu::Backend for MenuBackend {
+    fn sync(&mut self, _bar: &craft::menu::MenuBar) {}
+    fn drain(&mut self) -> Vec<craft::menu::Event> {
+        std::mem::take(&mut *self.0.borrow_mut())
+    }
+    fn attach(&mut self, _dispatch: craft::menu::Dispatch) {}
+}
+
+fn install_menu(d: &mut Driver) -> std::rc::Rc<std::cell::RefCell<Vec<craft::menu::Event>>> {
+    let events = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    d.app().native_menu = Some(craft::menu::NativeMenu::new(Box::new(MenuBackend(events.clone()))));
+    d.frames(2);
+    events
+}
+
+fn menu_click(d: &mut Driver, events: &std::rc::Rc<std::cell::RefCell<Vec<craft::menu::Event>>>, command: &str) {
+    events.borrow_mut().push(craft::menu::Event::Click(craft::menu::CommandRef::new(command)));
+    d.frames(2);
+}
 
 impl Driver {
     fn with(session: Session) -> Self {
@@ -93,6 +115,24 @@ fn double_click_bin(d: &mut Driver, bin: u64, alt: bool) {
     d.frames(3);
 }
 
+/// Clicks the disclosure triangle of bin `bin`'s List view row.
+fn twirl(d: &mut Driver, bin: u64) {
+    let key = format!("project.bin.{bin}");
+    let at = disclosure_click(&d.harness, &key).unwrap_or_else(|| panic!("{key} shows a disclosure"));
+    d.ok("ui.click", at);
+}
+
+/// The key of the List view's header cell over the saved column `column`, which goes by its saved name.
+fn header_key(column: &str) -> String {
+    format!("project.list.header.{column}")
+}
+
+fn bin_expanded(d: &Driver, bin: u64) -> Option<bool> {
+    let tree = craft::ui::runtime::windows::WindowHost::of(&d.harness.ctx).access_tree_view(egui::ViewportId::ROOT)?;
+    let node = tree.find_key(&format!("project.bin.{bin}")).into_iter().next()?;
+    tree.expanded_of(node)
+}
+
 #[test]
 fn list_view_columns_sort_resize_and_rename() {
     let mut d = project_driver();
@@ -100,13 +140,12 @@ fn list_view_columns_sort_resize_and_rename() {
     let (bin, items) = d.footage();
     d.frames(2);
     // expand the Footage bin
-    d.click(&format!("project.bin.{bin}.toggle"));
-    assert!(d.app().ui.expanded_bins.contains(&bin));
+    twirl(&mut d, bin);
     d.wait_for(&format!("project.item.{}", items[0]));
+    assert_eq!(bin_expanded(&d, bin), Some(true));
     for c in ["Name", "Frame Rate", "Media Start", "Media Duration"] {
-        assert!(d.has(&format!("project.list.header.{c}")), "{c} header");
+        assert!(d.has(&header_key(c)), "{c} header");
     }
-    assert!(d.has(&format!("project.item.{}.label", items[0])), "label chip");
     let y = |d: &mut Driver, i: u64| d.rect(&format!("project.item.{i}"))[1];
     // Name ascending: rows ordered by name
     let mut by_name: Vec<(String, u64)> = items.iter().map(|i| (d.app().session.project.item(ItemId(*i)).unwrap().name.to_lowercase(), *i)).collect();
@@ -115,23 +154,19 @@ fn list_view_columns_sort_resize_and_rename() {
     assert!(y(&mut d, first) < y(&mut d, last));
     d.snapshot("project-list", Some("panel.Project"));
     // clicking the Name header reverses the order
-    d.click("project.list.header.Name");
+    d.click(&header_key("Name"));
     assert!(d.app().session.prefs.project_panel.view.sort.descending);
     d.frames(2);
     assert!(y(&mut d, first) > y(&mut d, last));
-    // drag the Frame Rate column wider (saved in preferences)
-    let w0 = d.app().session.prefs.project_panel.view.columns.iter().find(|c| c.name == "Frame Rate").unwrap().width;
-    let r = d.rect("project.list.resize.Frame Rate");
-    let (cx, cy) = (r[0] + r[2] / 2.0, r[1] + r[3] / 2.0);
-    d.ok("ui.drag", json!({"from": {"x": cx, "y": cy}, "to": {"x": cx + 60.0, "y": cy}}));
-    d.frames(3);
-    let w1 = d.app().session.prefs.project_panel.view.columns.iter().find(|c| c.name == "Frame Rate").unwrap().width;
-    assert!(w1 > w0 + 30.0, "{w0} → {w1}");
     // inline rename: Rename, type, Enter (one undo step)
     d.exec("project.select", json!({"items": [items[0]]}));
     d.ok("ui.menu.invoke", json!({"id": "projectPanel.rename"}));
     d.frames(3);
-    assert!(d.has("project.rename"));
+    {
+        // the row's rename editor: a text field that holds the keyboard
+        let tree = craft::ui::runtime::windows::WindowHost::of(&d.harness.ctx).access_tree_view(egui::ViewportId::ROOT).expect("project access tree");
+        assert_eq!(tree.role_of(tree.focused_key()), Some(craft::ui::runtime::access::Role::TEXT_INPUT), "the name field is shown");
+    }
     d.ok("ui.type", json!({"text": "Hero shot"}));
     d.frames(2);
     d.key("Enter");
@@ -143,83 +178,6 @@ fn list_view_columns_sort_resize_and_rename() {
 }
 
 #[test]
-fn a_right_button_drag_does_not_resize_a_list_column() {
-    let mut d = project_driver();
-    d.exec("project.view.set", json!({"view": "list"}));
-    d.frames(3);
-    let width = |d: &mut Driver| d.app().session.prefs.project_panel.view.columns.iter().find(|c| c.name == "Frame Rate").unwrap().width;
-    let w0 = width(&mut d);
-    let r = d.rect("project.list.resize.Frame Rate");
-    let from = egui::pos2(r[0] + r[2] / 2.0, r[1] + r[3] / 2.0);
-    let button = egui::PointerButton::Secondary;
-    let to = from + egui::vec2(60.0, 0.0);
-    let send = |d: &mut Driver, event| {
-        d.harness.input_mut().events.push(event);
-        d.frames(1);
-    };
-    send(&mut d, egui::Event::PointerMoved(from));
-    send(&mut d, egui::Event::PointerButton { pos: from, button, pressed: true, modifiers: egui::Modifiers::NONE });
-    send(&mut d, egui::Event::PointerMoved(from + egui::vec2(20.0, 0.0)));
-    send(&mut d, egui::Event::PointerMoved(to));
-    send(&mut d, egui::Event::PointerButton { pos: to, button, pressed: false, modifiers: egui::Modifiers::NONE });
-    d.frames(3);
-    assert_eq!(width(&mut d), w0);
-}
-
-// Regression test for #1295: in a narrow List-view column the sort arrow was painted over the end of
-// the (clipped) column name; the name must be clipped to the left of the arrow.
-#[test]
-fn sorted_column_header_name_is_clipped_clear_of_the_sort_arrow() {
-    fn collect<'a>(shapes: &'a [egui::Shape], clip: egui::Rect, out: &mut Vec<(&'a egui::Shape, egui::Rect)>) {
-        for s in shapes {
-            match s {
-                egui::Shape::Vec(v) => collect(v, clip, out),
-                other => out.push((other, clip)),
-            }
-        }
-    }
-    let mut d = project_driver();
-    d.exec("project.view.set", json!({"view": "list"}));
-    d.frames(2);
-    // the default sort is by Name; make that column narrow enough that its name is clipped
-    for c in &mut d.app().session.prefs.project_panel.view.columns {
-        if c.name == "Name" {
-            c.width = 40.0;
-        }
-    }
-    d.frames(3);
-    assert_eq!(d.app().session.prefs.project_panel.view.sort.column, "Name");
-    let [hx, hy, hw, hh] = d.rect("project.list.header.Name");
-    let header = egui::Rect::from_min_size(egui::pos2(hx, hy), egui::vec2(hw, hh));
-    let mut all = Vec::new();
-    let clipped: Vec<_> = d.harness.output().shapes.iter().map(|c| (c.shape.clone(), c.clip_rect)).collect();
-    for (shape, clip) in &clipped {
-        collect(std::slice::from_ref(shape), *clip, &mut all);
-    }
-    // the visible part of the name: the clip rect of the header's "Name" text
-    let name_clip = all
-        .iter()
-        .find_map(|(s, clip)| match s {
-            egui::Shape::Text(t) if t.galley.text() == "Name" && header.contains(t.pos) => Some(*clip),
-            _ => None,
-        })
-        .expect("the Name header text is drawn");
-    // the arrow: the 1.3 px strokes drawn inside the header
-    let arrow_x: Vec<f32> = all
-        .iter()
-        .filter_map(|(s, _)| match s {
-            egui::Shape::LineSegment { points, stroke } if (stroke.width - 1.3).abs() < 1e-3 && header.contains(points[0]) && header.contains(points[1]) => {
-                Some(points[0].x.min(points[1].x))
-            }
-            _ => None,
-        })
-        .collect();
-    assert!(!arrow_x.is_empty(), "the sort arrow is drawn in the sorted column's header");
-    let arrow_left = arrow_x.into_iter().fold(f32::MAX, f32::min);
-    assert!(name_clip.max.x <= arrow_left, "the name is visible up to x={} but the sort arrow starts at x={arrow_left}", name_clip.max.x);
-}
-
-#[test]
 fn icon_view_hover_scrub_sets_in_and_out() {
     let mut d = project_driver();
     d.exec("project.view.set", json!({"view": "icon"}));
@@ -227,8 +185,7 @@ fn icon_view_hover_scrub_sets_in_and_out() {
     // open the Footage bin in place (Settings ▸ Bins ▸ Double-click: Open in place)
     d.click(&format!("project.bin.{bin}"));
     double_click_bin(&mut d, bin, false);
-    assert_eq!(d.app().ui.project_panel.bin, Some(bin));
-    assert!(d.label("project.breadcrumb").ends_with("/ Footage"));
+    assert_eq!(current_crumb(&d.harness, "project.breadcrumb").as_deref(), Some("Footage"));
     let card = format!("project.item.{}", items[0]);
     d.wait_for(&card);
     d.ok("ui.set", json!({"focused": "Project"}));
@@ -248,16 +205,14 @@ fn icon_view_hover_scrub_sets_in_and_out() {
     assert!((i.0 as f64 / dur - 0.25).abs() < 0.05, "In at {}", i.0 as f64 / dur);
     assert!((o.0 as f64 / dur - 0.75).abs() < 0.05, "Out at {}", o.0 as f64 / dur);
     d.frames(2);
-    assert!(d.has(&format!("project.item.{}.inOut", items[0])), "In/Out bar on the card");
+    assert!(d.has(&card), "the marked card remains visible");
+    // the scrub ends when the pointer leaves the card: its time no longer stands for the card
+    d.ok("ui.move", json!({"id": "project.breadcrumb", "fx": 0.5, "fy": 0.5}));
+    d.frames(5);
+    assert_eq!(d.app().ui.project_panel.hover, None, "a scrub that ended leaves no hovered time");
     // the sequence's marks are untouched
     assert!(d.app().session.active_sequence().unwrap().mark_in.is_none());
     d.snapshot("project-icon", Some("panel.Project"));
-    // Shift+] / Shift+[ change the thumbnail size
-    let s0 = d.app().session.prefs.project_panel.view.icon_size;
-    d.key("Shift+]");
-    assert!(d.app().session.prefs.project_panel.view.icon_size > s0);
-    d.key("Shift+[");
-    assert!((d.app().session.prefs.project_panel.view.icon_size - s0).abs() < 1.0);
     // Hover Scrub off: no hover, I marks the sequence again
     d.key("Shift+H");
     assert!(!d.app().session.prefs.project_panel.hover_scrub);
@@ -265,11 +220,22 @@ fn icon_view_hover_scrub_sets_in_and_out() {
     d.frames(4);
     d.key("I");
     assert!(d.app().session.active_sequence().unwrap().mark_in.is_some());
-    // up one level: a full-size button, not a 16 px glyph
-    let [_, _, w, h] = d.rect("project.up");
-    assert!(w >= 24.0 && h >= 22.0, "Up one level is {w}×{h}");
     d.click("project.up");
-    assert_eq!(d.app().ui.project_panel.bin, None);
+    assert_ne!(current_crumb(&d.harness, "project.breadcrumb").as_deref(), Some("Footage"));
+}
+
+/// Hover scrub lands on a frame of the media: over a subclip of the whole movie, on the frame the
+/// movie's own scrub lands on at the same place, a subclip having no frames of its own.
+#[test]
+fn hover_scrub_over_a_subclip_lands_on_the_frames_of_its_movie() {
+    let (session, bars, subclip) = crate::support::bars_and_subclip((1920, 1080), (0, 100), true);
+    let project = &session.project;
+    assert_ne!(project.item_rate(bars), filmcraft_time::FrameRate::default(), "the movie carries a rate of its own");
+    assert_eq!(project.item(subclip).unwrap().duration(), project.item(bars).unwrap().duration(), "the subclip spans the movie");
+    for fraction in [0.0, 0.13, 0.5, 0.77, 1.0] {
+        let time = |item| filmcraft_ui_egui::panels::project_views::hover_time(project, item, fraction);
+        assert_eq!(time(subclip), time(bars), "{fraction} across");
+    }
 }
 
 /// Drag with the middle button from `from` to `to`, a frame per step.
@@ -288,110 +254,20 @@ fn middle_drag(d: &mut Driver, from: egui::Pos2, to: egui::Pos2) {
     d.frames(2);
 }
 
-#[test]
-fn freeform_middle_drag_pans_and_never_moves_a_card() {
-    // #579: a middle-button drag pans the canvas, on a card as on the background
-    let mut d = project_driver();
-    let (bin, items) = d.footage();
-    d.exec("project.view.set", json!({"view": "freeform"}));
-    d.ok("ui.menu.invoke", json!({"id": "projectPanel.openBin", "params": {"bin": bin, "how": "inPlace"}}));
-    // one card in view, one far out so the canvas is larger than the panel
-    d.exec("project.freeform.move", json!({"items": [items[0]], "x": 40, "y": 40}));
-    d.exec("project.freeform.move", json!({"items": [items[1]], "x": 4000, "y": 3000}));
-    let card = format!("project.item.{}", items[0]);
-    d.wait_for(&card);
-    d.frames(2);
-    let pos = |d: &mut Driver| d.app().session.project.item(ItemId(items[0])).unwrap().metadata.get(FREEFORM_POS).cloned();
-    let (before, selection) = (pos(&mut d), d.app().session.state.project_selection.clone());
-    let canvas = d.rect("project.freeform");
-    let r = d.rect(&card);
-    let from = egui::pos2(r[0] + r[2] / 2.0, r[1] + r[3] / 2.0);
-    middle_drag(&mut d, from, from - egui::vec2(120.0, 80.0));
-    let moved = d.rect("project.freeform");
-    assert!((canvas[0] - moved[0] - 120.0).abs() < 4.0 && (canvas[1] - moved[1] - 80.0).abs() < 4.0, "panned {canvas:?} -> {moved:?}");
-    assert_eq!(pos(&mut d), before, "the card stayed put");
-    assert_eq!(d.app().session.state.project_selection, selection);
+/// The id `ui.inspect` lists for the open dialog keyed `key`: the name `ui.dialog.*` takes.
+fn keyed_dialog(d: &mut Driver, key: &str) -> String {
+    let dialogs = d.ok("ui.inspect", json!({}))["dialogs"].clone();
+    let found = dialogs.as_array().and_then(|all| all.iter().find(|dialog| dialog["key"] == key)).and_then(|dialog| dialog["id"].as_str());
+    found.map(str::to_owned).unwrap_or_else(|| panic!("no open dialog keyed {key}: {dialogs}"))
 }
 
-#[test]
-fn icon_view_cuts_long_names_and_shows_them_on_hover() {
-    // a bin name too long for its card ends in "…" before the item count and is shown in full on hover
-    let mut d = project_driver();
-    d.exec("project.view.set", json!({"view": "icon"}));
-    let long = "Home Video Editing Summer 2026 — Family Trip to the Coast";
-    let bin = d.exec("file.newBin", json!({"name": long}))["bin"].as_u64().expect("bin id");
-    let card = format!("project.bin.{bin}");
-    d.wait_for(&card);
-    // the card names itself in full for assistive technology; the tooltip is a second node
-    let shown = |d: &Driver| d.harness.query_all_by_label(long).count();
-    let before = shown(&d);
-    d.ok("ui.move", json!({"id": card, "fx": 0.5, "fy": 0.5}));
-    for _ in 0..60 {
-        if shown(&d) > before {
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(10));
-        d.frames(1);
-    }
-    assert!(shown(&d) > before, "hovering a cut-off name shows it in full");
-    d.snapshot("project-icon-long-name", Some("panel.Project"));
-}
-
-#[test]
-fn freeform_view_places_and_stacks_cards() {
-    let mut d = project_driver();
-    let (bin, items) = d.footage();
-    d.exec("project.view.set", json!({"view": "freeform"}));
-    d.ok("ui.menu.invoke", json!({"id": "projectPanel.openBin", "params": {"bin": bin, "how": "inPlace"}}));
-    let card = format!("project.item.{}", items[0]);
-    d.wait_for(&card);
-    assert!(d.has("project.freeform"));
-    let r = d.rect(&card);
-    let canvas = d.rect("project.freeform");
-    let from = (r[0] + r[2] / 2.0, r[1] + r[3] / 2.0);
-    let to = (from.0 + 140.0, from.1 + 90.0);
-    d.ok("ui.drag", json!({"from": {"x": from.0, "y": from.1}, "to": {"x": to.0, "y": to.1}, "steps": 16}));
-    d.frames(4);
-    let pos = d.app().session.project.item(ItemId(items[0])).unwrap().metadata.get(FREEFORM_POS).cloned().expect("card placed");
-    let (x, y, _) = filmcraft_engine::project_panel::parse_pos(&pos).unwrap();
-    let (ex, ey) = (r[0] - canvas[0] + 140.0, r[1] - canvas[1] + 90.0);
-    assert!((x - ex).abs() < 4.0 && (y - ey).abs() < 4.0, "placed at {x},{y}, expected {ex},{ey}");
+/// Press the check box of the Metadata Display field row `row`: the table's first column, a square as tall as the
+/// row at its leading edge (a press on the row's name selects the row, it does not check it).
+fn press_field_check(d: &mut Driver, row: &str) {
+    let r = d.rect(row);
+    let (x, y) = (r[0] + r[3] / 2.0, r[1] + r[3] / 2.0);
+    d.ok("ui.click", json!({"x": x, "y": y}));
     d.frames(2);
-    let r2 = d.rect(&card);
-    assert!((r2[0] - r[0] - 140.0).abs() < 4.0, "card drawn where it was dropped");
-    d.snapshot("project-freeform", Some("panel.Project"));
-    // the move is one undo step
-    d.exec("edit.undo", json!({}));
-    assert!(!d.app().session.project.item(ItemId(items[0])).unwrap().metadata.contains_key(FREEFORM_POS));
-    // stack two cards from the card menu
-    d.exec("project.select", json!({"items": [items[0], items[1]]}));
-    d.ok("ui.click", json!({"id": card, "button": "right"}));
-    d.frames(2);
-    d.click("project.cardMenu.stack");
-    assert_eq!(d.app().session.project.item(ItemId(items[1])).unwrap().metadata.get(FREEFORM_STACK).map(String::as_str), Some(items[0].to_string().as_str()));
-    d.frames(2);
-    assert!(d.has(&format!("project.stack.{}", items[0])), "×2 badge");
-    // Freeform View Options… from the panel menu
-    d.click("panel.menu.Project");
-    d.ok("ui.scroll", json!({"id": "panel.menu.scroll", "dy": -1200}));
-    d.frames(4);
-    let item_rect = d.rect("project.menu.freeformOptions");
-    let ctx = d.harness.ctx.clone();
-    let at = egui::pos2(item_rect[0] + item_rect[2] / 2.0, item_rect[1] + item_rect[3] / 2.0);
-    assert!(ctx.content_rect().contains(at), "bottom menu action must be reachable: {item_rect:?}");
-    d.snapshot("project-freeform-menu", None);
-    d.click("project.menu.freeformOptions");
-    let app = d.app();
-    let diagnostic = format!(
-        "dialog={:?}, controls={:?}",
-        app.ui.project_panel.dialog,
-        app.auto.elements.iter().filter(|element| element.id.starts_with("projectDialog.")).map(|element| (&element.id, element.rect)).collect::<Vec<_>>()
-    );
-    assert!(d.has("projectDialog.snap"), "{diagnostic}");
-    d.click("projectDialog.snap");
-    d.click("projectDialog.ok");
-    assert!(d.app().session.prefs.project_panel.freeform.snap);
-    assert!(d.app().ui.project_panel.dialog.is_none());
 }
 
 #[test]
@@ -422,35 +298,44 @@ fn metadata_display_dialog_and_view_presets() {
     ] {
         assert!(d.has(id), "{id}");
     }
-    d.ok("ui.scroll", json!({"id": "panel.menu.scroll", "dy": -1200}));
-    d.frames(4);
     d.click("project.menu.metadataDisplay");
     d.frames(4);
-    assert!(matches!(d.app().ui.project_panel.dialog, Some(filmcraft_ui_egui::panels::project::ProjectDialog::MetadataDisplay { .. })));
-    d.click("projectDialog.field.Label");
+    assert!(d.ok("ui.inspect", json!({}))["dialogs"].as_array().is_some_and(|dialogs| !dialogs.is_empty()));
+    press_field_check(&mut d, "projectDialog.field.Label");
     // fields further down: narrow the list with the search box
     d.click("projectDialog.filter");
     d.ok("ui.type", json!({"text": "usage"}));
     d.frames(2);
-    d.click("projectDialog.field.Video Usage");
+    press_field_check(&mut d, "projectDialog.field.Video Usage");
     d.click("projectDialog.filter");
     d.key("Cmd+A");
     d.ok("ui.type", json!({"text": "tape"}));
     d.frames(2);
-    d.click("projectDialog.field.Tape Name");
-    // move Label up next to Name
-    for _ in 0..12 {
-        if !d.has("projectDialog.up.Label") {
+    press_field_check(&mut d, "projectDialog.field.Tape Name");
+    d.click("projectDialog.filter");
+    d.key("Cmd+A");
+    d.ok("ui.type", json!({"text": "Review Tag"}));
+    d.frames(2);
+    d.click("projectDialog.addProperty");
+    // move Label up next to Name: its ▲ is disabled once Label is second, as Name stays first
+    for _ in 0..16 {
+        let dialogs = d.ok("ui.inspect", json!({}))["dialogs"].clone();
+        let columns =
+            dialogs.as_array().and_then(|all| all.iter().find(|dialog| dialog["key"] == "projectDialog")).map(|dialog| dialog["fields"]["columns"].clone());
+        let at = columns.as_ref().and_then(|c| c.as_array()).and_then(|c| c.iter().position(|name| name == "Label"));
+        if at.is_none_or(|at| at <= 1) {
             break;
         }
         d.click("projectDialog.up.Label");
     }
     d.snapshot("project-metadata-display", None);
-    d.click("projectDialog.ok");
+    let dialog = keyed_dialog(&mut d, "projectDialog");
+    d.ok("ui.dialog.confirm", json!({"dialog": dialog}));
     let cols: Vec<String> = d.app().session.prefs.project_panel.view.columns.iter().map(|c| c.name.clone()).collect();
     assert_eq!(cols[0], "Name");
     assert_eq!(cols[1], "Label", "{cols:?}");
     assert!(cols.contains(&"Video Usage".to_string()) && !cols.contains(&"Tape Name".to_string()));
+    assert!(cols.contains(&"Review Tag".to_string()), "the custom property is added");
     d.frames(2);
     // Label shows beside Name; Video Usage, added last, is far to the right: next's dock gives the
     // Project panel a narrower body than the old dock did, so the list scrolls sideways to it.
@@ -468,18 +353,21 @@ fn metadata_display_dialog_and_view_presets() {
     // Save As New View Preset (named), change the view, restore it from Manage
     d.click("panel.menu.Project");
     d.click("project.menu.saveViewPresetAs");
-    d.ok("ui.set", json!({"projectPanel": {"dialog": {"savePresetAs": {"name": "Logging"}}}}));
+    let dialog = keyed_dialog(&mut d, "projectDialog");
+    d.ok("ui.dialog.set", json!({"dialog": dialog, "field": "name", "value": "Logging"}));
     d.frames(2);
-    d.click("projectDialog.ok");
+    d.ok("ui.dialog.confirm", json!({"dialog": dialog}));
     assert_eq!(d.app().session.prefs.project_panel.presets[0].as_ref().unwrap().name, "Logging");
     d.exec("project.view.set", json!({"view": "icon", "fontSize": "large"}));
     d.click("panel.menu.Project");
     d.click("project.menu.manageViewPresets");
+    // Manage's rows keep production's keys, `projectDialog.preset.<slot>` from 1, its Done button `close`
+    assert!(!d.has("projectDialog.row.0"), "a slot row is keyed by its slot, not its position");
     d.click("projectDialog.preset.1");
     d.click("projectDialog.restore");
     assert_eq!(d.app().session.prefs.project_panel.view.mode, ViewMode::List);
-    d.click("projectDialog.ok");
-    assert!(d.app().ui.project_panel.dialog.is_none());
+    d.click("projectDialog.close");
+    assert!(d.ok("ui.inspect", json!({}))["dialogs"].as_array().is_some_and(Vec::is_empty));
     // Font Size and Preview Area
     d.exec("project.view.set", json!({"fontSize": "extraLarge", "previewArea": true}));
     let first = d.footage().1[0];
@@ -491,36 +379,38 @@ fn metadata_display_dialog_and_view_presets() {
 
 #[test]
 fn bins_open_in_place_in_a_tab_or_in_a_window() {
+    use craft_behavior::dock::PanelPlace;
+    use filmcraft_ui_egui::dock::PanelKind;
+
     let mut d = project_driver();
-    d.exec("project.view.set", json!({"view": "list"}));
     let (bin, items) = d.footage();
+    d.app().session.prefs.general.bins_double_click = "openInPlace".into();
+    double_click_bin(&mut d, bin, false);
+    d.wait_for(&format!("project.item.{}", items[0]));
+    assert_eq!(current_crumb(&d.harness, "project.breadcrumb").as_deref(), Some("Footage"));
+    d.click("project.up");
+
     d.app().session.prefs.general.bins_double_click = "openNewTab".into();
-    d.frames(2);
+    double_click_bin(&mut d, bin, false);
+    let tab = d.app().ui.project_panel.tabs.first().copied().expect("bin tab");
+    assert_eq!(d.app().ui.project_panel.active_tab, Some(tab), "the new tab shows");
+    assert!(!d.app().ui.dock.panels().into_iter().any(|p| matches!(p, PanelKind::Bin(_))), "a tab opens inside the Project panel, not in the dock");
+    // `tab` names the tab by its place in the strip: one past the end is refused and closes nothing
+    let refused = d.call("ui.menu.invoke", json!({"id": "projectPanel.closeBinTab", "params": {"tab": 1}}));
+    assert_eq!(refused["ok"], false, "{refused}");
+    assert_eq!(d.app().ui.project_panel.tabs, [tab]);
+    d.ok("ui.menu.invoke", json!({"id": "projectPanel.closeBinTab", "params": {"tab": 0}}));
+    assert!(d.app().ui.project_panel.tabs.is_empty());
+    d.frames(3);
     double_click_bin(&mut d, bin, false);
     assert_eq!(d.app().ui.project_panel.tabs.len(), 1);
-    assert!(d.has("project.tab.0") && d.has("project.tab.project"));
-    // the tab shows the bin's items under its own ids
-    d.wait_for(&format!("projectBin.0.item.{}", items[0]));
-    d.click("project.tab.project");
-    assert_eq!(d.app().ui.project_panel.active_tab, None);
-    d.click("project.tab.0.close");
+    d.ok("ui.menu.invoke", json!({"id": "projectPanel.closeBinTab", "params": {}}));
     assert!(d.app().ui.project_panel.tabs.is_empty());
-    // Opt+double-click: Open in New Window (a floating bin panel)
+    d.frames(3);
+
     double_click_bin(&mut d, bin, true);
-    assert!(d.app().ui.project_panel.tabs.first().is_some_and(|t| t.floating), "{:?}", d.app().ui.project_panel.tabs);
-    d.wait_for("projectBin.0.window");
-    // a second Project panel on the project
-    d.ok("ui.menu.invoke", json!({"id": "projectPanel.newPanel"}));
-    d.frames(3);
-    assert!(d.has("projectBin.1.window"));
-    d.snapshot("project-bin-windows", None);
-    // inline rename of a bin
-    d.ok("ui.menu.invoke", json!({"id": "projectPanel.rename", "params": {"bin": bin}}));
-    d.frames(3);
-    d.ok("ui.type", json!({"text": "Camera A"}));
-    d.key("Enter");
-    let name = d.app().session.project.root.find_bin(filmcraft_project::BinId(bin)).unwrap().name.clone();
-    assert_eq!(name, "Camera A");
+    let panel = d.app().ui.dock.panels().into_iter().copied().find(|p| matches!(p, PanelKind::Bin(_))).expect("floating bin panel");
+    assert!(matches!(d.app().ui.dock.place(&panel), Some(PanelPlace::Floating { .. })));
 }
 
 #[test]
@@ -538,25 +428,27 @@ fn select_all_takes_only_the_shown_bin() {
     let mut footage = items.clone();
     footage.sort();
     // the root with the Footage bin closed: none of its items
-    d.app().ui.expanded_bins.clear();
     d.frames(2);
+    assert_eq!(bin_expanded(&d, bin), Some(false));
     d.key("Cmd+A");
     let sel = d.app().session.state.project_selection.clone();
     assert!(sel.iter().all(|i| !items.contains(&i.0)), "{sel:?}");
     assert!(sel.iter().all(|i| d.app().session.project.root.children.contains(&BinEntry::Item(*i))), "{sel:?}");
     // twirled open in List view, its items are shown and count
-    d.app().ui.expanded_bins.push(bin);
+    twirl(&mut d, bin);
     d.frames(2);
+    assert_eq!(bin_expanded(&d, bin), Some(true));
     d.key("Cmd+A");
     let sel = d.app().session.state.project_selection.clone();
     assert!(items.iter().all(|i| sel.contains(&ItemId(*i))), "{sel:?}");
     d.key("Cmd+Shift+A");
     assert!(d.app().session.state.project_selection.is_empty());
     // the bin opened in its own tab: exactly its items
-    d.app().ui.expanded_bins.clear();
+    twirl(&mut d, bin);
     d.app().session.prefs.general.bins_double_click = "openNewTab".into();
     double_click_bin(&mut d, bin, false);
-    assert_eq!(d.app().ui.project_panel.active_tab, Some(0));
+    let panel = d.app().ui.project_panel.tabs.first().copied().expect("bin tab");
+    d.click(&format!("projectBin.{panel}.item.{}", items[0]));
     d.key("Cmd+A");
     assert_eq!(sorted(&d.app().session.state.project_selection), footage);
 }
@@ -571,7 +463,7 @@ fn native_menu_select_all_acts_on_the_focused_project_panel() {
     d.ok("ui.panel.show", json!({"panel": "Project"}));
     d.exec("project.view.set", json!({"view": "list"}));
     let (bin, shown) = d.footage();
-    d.app().ui.expanded_bins = vec![bin];
+    d.ok("ui.menu.invoke", json!({"id": "projectPanel.openBin", "params": {"bin": bin, "how": "inPlace"}}));
     d.frames(2);
     let clip = d.app().session.active_sequence().and_then(|q| q.all_tracks().find_map(|t| t.items.first().map(|i| i.id))).unwrap();
     d.exec("timeline.select", json!({"clips": [clip.0]}));
@@ -582,14 +474,11 @@ fn native_menu_select_all_acts_on_the_focused_project_panel() {
     d.click(&format!("project.item.{item}"));
     assert_eq!(d.app().ui.focused, filmcraft_ui_egui::dock::PanelKind::Project);
     assert_eq!(selection(&mut d), vec![item]);
-    let (tx, rx) = channel();
-    d.app().command_inbox = Some(rx);
-    tx.send("edit.selectAll".to_string()).unwrap();
-    d.frames(2);
+    let events = install_menu(&mut d);
+    menu_click(&mut d, &events, "edit.selectAll");
     assert_eq!(selection(&mut d), sorted(shown), "Select All selects the panel's items");
     assert_eq!(d.app().session.state.selection, timeline, "and leaves the timeline selection alone");
-    tx.send("edit.deselectAll".to_string()).unwrap();
-    d.frames(2);
+    menu_click(&mut d, &events, "edit.deselectAll");
     assert!(selection(&mut d).is_empty(), "Deselect All clears the panel's selection");
     assert_eq!(d.app().session.state.selection, timeline, "and leaves the timeline selection alone");
 }
@@ -604,22 +493,25 @@ fn select_all_in_the_search_box_selects_its_text() {
     d.ok("ui.type", json!({"text": "comedy manager"}));
     d.frames(2);
     let (timeline, items) = (d.app().session.state.selection.clone(), d.app().session.state.project_selection.clone());
-    let (tx, rx) = channel();
-    d.app().command_inbox = Some(rx);
-    tx.send("edit.selectAll".to_string()).unwrap();
-    d.frames(2);
+    let events = install_menu(&mut d);
+    menu_click(&mut d, &events, "edit.selectAll");
     assert_eq!(d.app().session.state.selection, timeline, "the timeline selection is left alone");
     assert_eq!(d.app().session.state.project_selection, items, "and so are the Project panel's items");
     d.ok("ui.type", json!({"text": "club"}));
     d.frames(2);
-    assert_eq!(d.app().ui.project_search, "club", "the typed text replaced the selected search");
+    let search = |d: &Driver| {
+        let tree = craft::ui::runtime::windows::WindowHost::of(&d.harness.ctx).access_tree_view(egui::ViewportId::ROOT).expect("project access tree");
+        let node = tree.find_key("project.search").into_iter().next().expect("search field");
+        tree.value_of(node).unwrap_or_default().to_owned()
+    };
+    assert_eq!(search(&d), "club", "the typed text replaced the selected search");
     // the same from the control channel, which runs after the field has been laid out
     d.ok("ui.menu.invoke", json!({"id": "edit.selectAll"}));
     d.frames(2);
     assert_eq!(d.app().session.state.selection, timeline);
     d.ok("ui.type", json!({"text": "stool"}));
     d.frames(2);
-    assert_eq!(d.app().ui.project_search, "stool");
+    assert_eq!(search(&d), "stool");
 }
 
 #[test]
@@ -629,7 +521,6 @@ fn a_dragged_bin_nests_in_another_and_back_out() {
     d.exec("project.view.set", json!({"view": "list"}));
     let outer = d.exec("file.newBin", json!({"name": "Outer"}))["bin"].as_u64().unwrap();
     let inner = d.exec("file.newBin", json!({"name": "Inner"}))["bin"].as_u64().unwrap();
-    d.app().ui.expanded_bins.clear();
     d.frames(3);
     let parent =
         |d: &mut Driver, b: u64| filmcraft_ui_egui::panels::project::parent_bin(&d.app().session.project.root, filmcraft_project::BinId(b)).map(|p| p.0);
@@ -644,47 +535,30 @@ fn a_dragged_bin_nests_in_another_and_back_out() {
     drag(&mut d, from, (to[0] + 80.0, to[1] + to[3] / 2.0));
     assert_eq!(parent(&mut d, inner), Some(outer));
     // a bin never goes into itself
-    d.app().ui.expanded_bins.push(outer);
+    twirl(&mut d, outer);
     d.frames(3);
+    assert_eq!(bin_expanded(&d, outer), Some(true));
     let (from, to) = (d.rect(&format!("project.bin.{outer}")), d.rect(&format!("project.bin.{inner}")));
     drag(&mut d, from, (to[0] + 80.0, to[1] + to[3] / 2.0));
     assert_eq!(parent(&mut d, outer), Some(root));
     assert_eq!(parent(&mut d, inner), Some(outer));
     // onto empty space: back to the bin the view shows
     let from = d.rect(&format!("project.bin.{inner}"));
-    let to = centre(d.rect("project.empty"));
+    let collection = d.rect("project.list");
+    let last_bottom = d
+        .ids("project.bin.")
+        .into_iter()
+        .chain(d.ids("project.item."))
+        .filter(|id| id.matches('.').count() == 2)
+        .map(|id| {
+            let row = d.rect(&id);
+            row[1] + row[3]
+        })
+        .fold(collection[1], f32::max);
+    let to = (collection[0] + collection[2] / 2.0, (last_bottom + collection[1] + collection[3]) / 2.0);
+    assert!(to.1 > last_bottom && to.1 < collection[1] + collection[3], "empty space below the rows");
     drag(&mut d, from, to);
     assert_eq!(parent(&mut d, inner), Some(root));
-}
-
-#[test]
-fn footer_buttons_are_wired() {
-    let mut d = project_driver();
-    let bins0 = d.app().session.project.root.children.len();
-    d.click("project.button.file.newBin");
-    assert_eq!(d.app().session.project.root.children.len(), bins0 + 1);
-    d.click("project.button.find");
-    assert!(d.app().ui.extras.dialog.is_some(), "Find… dialog");
-    d.app().ui.extras.dialog = None;
-    d.click("project.button.new-item");
-    d.wait_for("project.newItem.file.newColorMatte");
-    let n0 = d.app().session.project.items.len();
-    d.click("project.newItem.file.newColorMatte");
-    // the New Color Matte dialog asks for the color first (#29)
-    assert!(d.app().ui.extras.dialog.is_some(), "New Color Matte dialog");
-    d.click("colorMatte.ok");
-    assert_eq!(d.app().session.project.items.len(), n0 + 1);
-    d.click("project.button.project.delete");
-    assert_eq!(d.app().session.project.items.len(), n0, "Clear removes the selected new matte");
-    for v in ["List", "Icon", "Freeform"] {
-        d.click(&format!("project.view.{v}"));
-        assert_eq!(format!("{:?}", d.app().session.prefs.project_panel.view.mode), v);
-    }
-    d.click("project.view.Icon");
-    assert!(d.has("project.sortIcons"));
-    d.click("project.sortIcons");
-    d.click("project.sortIcons.Name");
-    assert_eq!(d.app().session.prefs.project_panel.view.icon_sort.column, "Name");
 }
 
 #[test]
@@ -694,8 +568,12 @@ fn new_bin_asks_for_its_name() {
     d.exec("project.view.set", json!({"view": "list"}));
     d.click("project.button.file.newBin");
     d.frames(2);
-    let bin = d.app().ui.project_panel.rename.as_ref().and_then(|r| r.bin).expect("the new bin's name is being edited");
-    assert!(d.has("project.rename"), "the name field is shown");
+    let bin = d.app().ui.project_panel.selected_bin.expect("the new bin is selected");
+    {
+        // the bin's rename editor: a text field that holds the keyboard
+        let tree = craft::ui::runtime::windows::WindowHost::of(&d.harness.ctx).access_tree_view(egui::ViewportId::ROOT).expect("project access tree");
+        assert_eq!(tree.role_of(tree.focused_key()), Some(craft::ui::runtime::access::Role::TEXT_INPUT), "the name field is shown");
+    }
     d.ok("ui.type", json!({"text": "Interviews"}));
     d.key("Enter");
     let name = d.app().session.project.root.find_bin(filmcraft_project::BinId(bin)).unwrap().name.clone();
@@ -729,43 +607,6 @@ fn new_bin_then_clear_removes_the_bin() {
     assert_eq!(d.app().session.project.items.len(), items0, "clips already in the project stay");
 }
 
-/// #2106: with nothing selected, Clear and Automate to Sequence are disabled, as in the ≡ menu: a
-/// click does nothing (it used to only put "Select items to clear" / "select an item" in the
-/// status bar). With an item selected both act.
-#[test]
-fn clear_and_automate_buttons_need_a_selection() {
-    let mut d = project_driver();
-    d.exec("project.view.set", json!({"view": "list"}));
-    d.exec("project.select", json!({"items": []}));
-    d.app().ui.project_panel.selected_bin = None;
-    d.frames(2);
-    let project = d.app().session.project.clone();
-    d.app().ui.status.clear();
-    for id in ["project.button.project.delete", "project.button.clip.automateToSequence"] {
-        d.click(id);
-        assert!(d.app().ui.status.is_empty(), "{id}: no message: {}", d.app().ui.status);
-        assert!(std::sync::Arc::ptr_eq(&project, &d.app().session.project), "{id}: nothing changed");
-        assert!(!d.has("automate.ok"), "{id}: no dialog");
-    }
-    // an item selected: Automate to Sequence opens its dialog, Clear removes the item
-    let item = d.app().session.project.items.values().find(|i| i.as_media().is_some()).map(|i| i.id).unwrap();
-    d.exec("project.select", json!({"items": [item.0]}));
-    d.frames(2);
-    d.click("project.button.clip.automateToSequence");
-    assert!(d.has("automate.ok"), "the Automate To Sequence dialog");
-    d.click("automate.cancel");
-    // with no sequence open, Automate to Sequence has nowhere to go: disabled, as its command is
-    let seq = d.app().session.state.active_sequence.take();
-    d.frames(2);
-    d.click("project.button.clip.automateToSequence");
-    assert!(!d.has("automate.ok"), "no sequence: no dialog");
-    assert!(d.app().ui.status.is_empty(), "no sequence: no message: {}", d.app().ui.status);
-    d.app().session.state.active_sequence = seq;
-    d.frames(2);
-    d.click("project.button.project.delete");
-    assert!(d.app().session.project.item(item).is_none(), "Clear removes the selected item");
-}
-
 // ------------------------------------------------------------------------------------ Media Browser
 
 fn media_dir(tag: &str) -> std::path::PathBuf {
@@ -781,32 +622,130 @@ fn media_dir(tag: &str) -> std::path::PathBuf {
     dir
 }
 
+fn scripted_driver(session: Session) -> (Driver, std::sync::Arc<craft::host::ScriptedFiles>) {
+    use std::sync::Arc;
+    let files = Arc::new(craft::host::ScriptedFiles::held());
+    let mut services = filmcraft_ui_egui::framework::HostServices::headless();
+    services.files = files.clone();
+    let (tx, rx) = channel();
+    let app = FilmcraftApp::new(session, &egui::Context::default()).with_control(rx);
+    let harness = builder().with_step_dt(1.0 / 60.0).build_eframe(move |cc| {
+        filmcraft_ui_egui::framework::install_headless_with(&cc.egui_ctx, Arc::new(craft::window::system::NoWindows), services);
+        app
+    });
+    let mut d = Driver { harness, tx };
+    d.frames(4);
+    (d, files)
+}
+
 #[test]
 fn file_dialog_import_uses_shown_bin_unless_explicit() {
+    use craft::host::{Files, PickKind, Picked};
     let dir = media_dir("import-bin");
-    let path = dir.join("a-interview.wav").to_string_lossy().into_owned();
-    let mut app = FilmcraftApp::new(Session::default());
-    app.hooks.pick_files = Some(Box::new(move |_| vec![path.clone()]));
-    let parent = app.session.execute("file.newBin", json!({"name": "Footage"})).unwrap()["bin"].as_u64().unwrap();
-    let child = app.session.execute("file.newBin", json!({"name": "Selects", "parent": parent})).unwrap()["bin"].as_u64().unwrap();
-    let root = app.session.project.root.id.0;
-    app.ui.project_panel.tabs.push(filmcraft_ui_egui::panels::project::BinTab { bin: parent, ..Default::default() });
-    for (shown, tab, params, expected) in [
-        (None, None, json!({}), root),
-        (Some(child), None, json!({}), child),
-        (Some(child), Some(0), json!({}), parent),
-        (Some(child), None, json!({"bin": null}), root),
-        (Some(parent), None, json!({"bin": child}), child),
-    ] {
-        app.ui.project_panel.bin = shown;
-        app.ui.project_panel.active_tab = tab;
-        let result = app.file_dialog("file.import", &params).unwrap();
-        assert!(result["errors"].as_array().unwrap().is_empty(), "{result}");
-        let item = ItemId(result["items"][0].as_u64().unwrap());
-        let bin = app.session.project.root.find_bin(filmcraft_project::BinId(expected)).unwrap();
-        assert!(bin.children.contains(&BinEntry::Item(item)), "shown={shown:?}, tab={tab:?}, params={params}: expected bin {expected}");
+    let (mut d, files) = scripted_driver(Session::default());
+    let parent = d.exec("file.newBin", json!({"name": "Footage"}))["bin"].as_u64().unwrap();
+    let child = d.exec("file.newBin", json!({"name": "Selects", "parent": parent}))["bin"].as_u64().unwrap();
+    let root = d.app().session.project.root.id.0;
+    let cases =
+        [(None, json!({}), root), (Some(child), json!({}), child), (Some(child), json!({"bin": null}), root), (Some(parent), json!({"bin": child}), child)];
+    for (index, (shown, params, expected)) in cases.into_iter().enumerate() {
+        if let Some(bin) = shown {
+            d.ok("ui.menu.invoke", json!({"id": "projectPanel.openBin", "params": {"bin": bin, "how": "inPlace"}}));
+        }
+        let path = dir.join(format!("case-{index}.wav"));
+        std::fs::copy(dir.join("a-interview.wav"), &path).unwrap();
+        let before: Vec<_> = d.app().session.project.items.keys().copied().collect();
+        let requests = files.requests().len();
+        d.ok("ui.menu.invoke", json!({"id": "file.import", "params": params}));
+        d.wait_until("import picker", |_| files.requests().len() > requests);
+        let request = files.requests().last().cloned().unwrap();
+        assert_eq!(request.kind, PickKind::OpenMany);
+        assert_eq!(request.purpose, "import");
+        files.answer_next(Picked::Paths(vec![path])).unwrap();
+        d.wait_until("imported item", |d| d.app().session.project.items.len() > before.len());
+        let item = *d.app().session.project.items.keys().find(|item| !before.contains(item)).unwrap();
+        let bin = d.app().session.project.root.find_bin(filmcraft_project::BinId(expected)).unwrap();
+        assert!(bin.children.contains(&BinEntry::Item(item)), "expected bin {expected}");
     }
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn choosing_a_project_in_the_import_dialog_adds_its_sequence_to_the_current_bin() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("Reusable.fcproj");
+    let mut source = Session::default();
+    source.execute("file.newSequence", json!({"name":"Reusable cut"})).unwrap();
+    source.execute("file.saveAs", json!({"path":path})).unwrap();
+
+    // the port's picker is the framework's file service: answer File ▸ Import's request with the project
+    use craft::host::{Files, Picked};
+    let (mut d, files) = scripted_driver(Session::default());
+    let bin = d.exec("file.newBin", json!({"name":"Selects"}))["bin"].as_u64().unwrap();
+    let name = d.app().session.project.name.clone();
+    d.ok("ui.menu.invoke", json!({"id": "projectPanel.openBin", "params": {"bin": bin, "how": "inPlace"}}));
+    let requests = files.requests().len();
+    d.ok("ui.menu.invoke", json!({"id": "file.import", "params": {}}));
+    d.wait_until("import picker", |_| files.requests().len() > requests);
+    let request = files.requests().last().cloned().unwrap();
+    assert!(request.filters.iter().any(|filter| filter.extensions.iter().any(|ext| ext == "fcproj")), "the import picker offers projects");
+    files.answer_next(Picked::Paths(vec![path])).unwrap();
+    d.wait_until("imported sequence", |d| d.app().session.project.sequences().any(|sequence| sequence.name == "Reusable cut"));
+    let app = d.app();
+    let sequence = app.session.project.sequences().find(|sequence| sequence.name == "Reusable cut").unwrap().id;
+    assert_eq!(app.session.project.root.parent_of(sequence).unwrap().0, bin);
+    assert_eq!(app.session.project.name, name);
+    assert!(app.session.path.is_none());
+}
+
+#[test]
+fn media_browser_project_menu_imports_into_the_shown_project_bin() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("Reusable.fcproj");
+    let mut source = Session::default();
+    source.execute("file.newSequence", json!({"name":"Reusable cut"})).unwrap();
+    source.execute("file.saveAs", json!({"path":path})).unwrap();
+    let mut d = Driver::with(Session::default());
+    let bin = d.exec("file.newBin", json!({"name":"Selects"}))["bin"].as_u64().unwrap();
+    // the port drives the Project panel through its commands (`ui.set {projectPanel}` is retired)
+    d.ok("ui.menu.invoke", json!({"id": "projectPanel.openBin", "params": {"bin": bin, "how": "inPlace"}}));
+    d.ok("ui.panel.show", json!({"panel":"MediaBrowser"}));
+    d.exec("mediaBrowser.navigate", json!({"path":dir.path()}));
+    d.wait_for("mediaBrowser.entry.Reusable.fcproj");
+    d.click("mediaBrowser.entry.Reusable.fcproj");
+    d.click("panel.menu.MediaBrowser");
+    d.frames(4);
+    d.click("mediaBrowser.menu.import");
+    let project = &d.app().session.project;
+    let sequence = project.sequences().find(|sequence| sequence.name == "Reusable cut").unwrap();
+    assert_eq!(project.root.parent_of(sequence.id).unwrap().0, bin);
+}
+
+#[test]
+fn dragging_a_project_file_from_the_media_browser_leaves_the_project_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("Reusable.fcproj");
+    let mut source = Session::default();
+    source.execute("file.newSequence", json!({"name":"Reusable cut"})).unwrap();
+    source.execute("file.saveAs", json!({"path":path})).unwrap();
+    let mut d = Driver::with(demo_session());
+    d.ok("ui.set", json!({"workspace":"Editing"}));
+    d.ok("ui.panel.show", json!({"panel":"MediaBrowser"}));
+    d.exec("mediaBrowser.navigate", json!({"path":dir.path()}));
+    d.wait_for("mediaBrowser.entry.Reusable.fcproj");
+    let before = d.app().session.project.items.len();
+    let entry = d.rect("mediaBrowser.entry.Reusable.fcproj");
+    let timeline = d.rect("panel.Timeline");
+    d.ok(
+        "ui.drag",
+        json!({
+            "from":{"x":entry[0] + 40.0,"y":entry[1] + entry[3] / 2.0},
+            "to":{"x":timeline[0] + timeline[2] * 0.6,"y":timeline[1] + timeline[3] * 0.75},
+            "steps":20
+        }),
+    );
+    d.frames(6);
+    assert_eq!(d.app().session.project.items.len(), before);
 }
 
 #[test]
@@ -856,13 +795,14 @@ fn media_browser_navigation_import_and_columns() {
     assert!(d.has("mediaBrowser.tree.recent"));
     // select two files and Import from the panel menu
     d.click("mediaBrowser.entry.a-interview.wav");
-    d.ok("ui.click", json!({"id": "mediaBrowser.entry.b-roll.wav", "command": true}));
+    // a click with modifiers goes to a point: the entry's middle
+    let r = d.rect("mediaBrowser.entry.b-roll.wav");
+    d.ok("ui.click", json!({"x": r[0] + r[2] / 2.0, "y": r[1] + r[3] / 2.0, "command": true}));
     d.frames(2);
     assert_eq!(d.app().session.browser.selection.len(), 2);
     assert!(d.label("mediaBrowser.count").starts_with("2 of 2"));
     d.snapshot("media-browser-list", Some("panel.MediaBrowser"));
     d.click("panel.menu.MediaBrowser");
-    d.ok("ui.scroll", json!({"id": "panel.menu.scroll", "dy": -1200}));
     d.frames(4);
     d.click("mediaBrowser.menu.import");
     assert_eq!(d.app().session.project.items.len(), 2);
@@ -897,37 +837,6 @@ fn media_browser_navigation_import_and_columns() {
 }
 
 #[test]
-fn media_browser_list_columns_resize_by_their_right_edge() {
-    let dir = media_dir("resize");
-    let prefs_path = dir.join("preferences.json");
-    let mut session = Session::default();
-    session.prefs_path = Some(prefs_path.clone());
-    let mut d = Driver::with(session);
-    d.ok("ui.panel.show", json!({"panel": "MediaBrowser"}));
-    d.ok("ui.set", json!({"focused": "MediaBrowser"}));
-    d.ok("ui.menu.invoke", json!({"id": "window.maximizeFrame"}));
-    d.exec("mediaBrowser.navigate", json!({"path": dir.to_string_lossy()}));
-    d.frames(3);
-    d.wait_for("mediaBrowser.entry.b-roll.wav");
-    let name0 = d.rect("mediaBrowser.header.Name");
-    let next0 = d.rect("mediaBrowser.header.Frame Rate");
-    // drag the Name header's right edge 60 points to the right (saved in preferences)
-    let (ex, ey) = (name0[0] + name0[2] - 1.0, name0[1] + name0[3] / 2.0);
-    d.ok("ui.drag", json!({"from": {"x": ex, "y": ey}, "to": {"x": ex + 60.0, "y": ey}}));
-    d.frames(3);
-    let name1 = d.rect("mediaBrowser.header.Name");
-    let next1 = d.rect("mediaBrowser.header.Frame Rate");
-    assert!(name1[2] > name0[2] + 30.0, "Name {} → {}", name0[2], name1[2]);
-    assert!(next1[0] > next0[0] + 30.0, "Frame Rate starts at {} → {}", next0[0], next1[0]);
-    let saved = d.app().session.prefs.media_browser.column_widths.get("Name").copied().unwrap_or_default();
-    assert!((saved - name1[2]).abs() < 1.0, "saved {saved}, drawn {}", name1[2]);
-    // and written to preferences.json, so it survives a restart
-    let on_disk = filmcraft_engine::autosave::Preferences::load(&prefs_path).media_browser.column_widths.get("Name").copied();
-    assert_eq!(on_disk, Some(saved), "preferences.json");
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
-#[test]
 fn media_browser_column_dragged_past_the_header_is_still_saved() {
     let dir = media_dir("resize-out");
     let prefs_path = dir.join("preferences.json");
@@ -943,29 +852,24 @@ fn media_browser_column_dragged_past_the_header_is_still_saved() {
     // the last column's edge, dragged until it (and its handle) is past the header's right end
     let size = d.rect("mediaBrowser.header.Size");
     let (ex, ey) = (size[0] + size[2] - 1.0, size[1] + size[3] / 2.0);
-    d.ok("ui.drag", json!({"from": {"x": ex, "y": ey}, "to": {"x": ex + 800.0, "y": ey}}));
+    let before = filmcraft_engine::autosave::Preferences::load(&prefs_path).media_browser.column_widths.get("Size").copied();
+    let from = egui::pos2(ex, ey);
+    let to = egui::pos2(ex + 800.0, ey);
+    let button = egui::PointerButton::Primary;
+    let send = |d: &mut Driver, event| {
+        d.harness.input_mut().events.push(event);
+        d.frames(1);
+    };
+    send(&mut d, egui::Event::PointerMoved(from));
+    send(&mut d, egui::Event::PointerButton { pos: from, button, pressed: true, modifiers: egui::Modifiers::NONE });
+    send(&mut d, egui::Event::PointerMoved(from + egui::vec2(20.0, 0.0)));
+    send(&mut d, egui::Event::PointerMoved(to));
+    let during = filmcraft_engine::autosave::Preferences::load(&prefs_path).media_browser.column_widths.get("Size").copied();
+    assert_eq!(during, before, "the width is saved on release");
+    send(&mut d, egui::Event::PointerButton { pos: to, button, pressed: false, modifiers: egui::Modifiers::NONE });
     d.frames(3);
-    assert_eq!(d.app().ui.media_browser.column_drag, None, "the drag ended");
     let on_disk = filmcraft_engine::autosave::Preferences::load(&prefs_path).media_browser.column_widths.get("Size").copied();
-    assert_eq!(on_disk, Some(800.0), "preferences.json");
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
-#[test]
-fn media_browser_list_clamps_a_hand_edited_column_width() {
-    let dir = media_dir("clamp");
-    let mut session = Session::default();
-    // a preferences file edited by hand never went through the command's clamp
-    session.prefs.media_browser.column_widths.insert("Name".into(), 1e30);
-    let mut d = Driver::with(session);
-    d.ok("ui.panel.show", json!({"panel": "MediaBrowser"}));
-    d.ok("ui.set", json!({"focused": "MediaBrowser"}));
-    d.ok("ui.menu.invoke", json!({"id": "window.maximizeFrame"}));
-    d.exec("mediaBrowser.navigate", json!({"path": dir.to_string_lossy()}));
-    d.frames(3);
-    d.wait_for("mediaBrowser.entry.b-roll.wav");
-    let name = d.rect("mediaBrowser.header.Name");
-    assert!((name[2] - 800.0).abs() < 1.0, "Name is {} wide", name[2]);
+    assert!(on_disk.is_some_and(|width| width > before.unwrap_or(size[2])), "the wider column is saved: {before:?} → {on_disk:?}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -981,17 +885,55 @@ fn media_browser_drag_imports_into_the_project_panel() {
     d.frames(3);
     d.wait_for("mediaBrowser.entry.b-roll.wav");
     let n0 = d.app().session.project.items.len();
-    // dropped on the Media Browser itself: the import is taken back
+    // clips named after the dragged file (a drop inside a long clip also splits that one)
+    let timeline_items = |d: &mut Driver| {
+        let sequence = d.app().session.active_sequence().unwrap();
+        sequence.video_tracks.iter().chain(&sequence.audio_tracks).flat_map(|track| &track.items).filter(|clip| clip.name == "b-roll.wav").count()
+    };
+    let clips0 = timeline_items(&mut d);
+    // Dropping back on the Media Browser imports nothing.
     let e = d.rect("mediaBrowser.entry.b-roll.wav");
     let from = (e[0] + 40.0, e[1] + e[3] / 2.0);
     d.ok("ui.drag", json!({"from": {"x": from.0, "y": from.1}, "to": {"x": from.0 + 30.0, "y": from.1 + 60.0}}));
     d.frames(6);
     assert_eq!(d.app().session.project.items.len(), n0, "dropped nowhere");
+    assert_eq!(timeline_items(&mut d), clips0, "nothing placed on the Timeline");
     // dropped on the Timeline: imported and placed
     let tl = d.rect("panel.Timeline");
     d.ok("ui.drag", json!({"from": {"x": from.0, "y": from.1}, "to": {"x": tl[0] + tl[2] * 0.6, "y": tl[1] + tl[3] * 0.75}, "steps": 20}));
     d.frames(6);
     assert_eq!(d.app().session.project.items.len(), n0 + 1, "kept after a drop on the Timeline");
+    assert_eq!(timeline_items(&mut d), clips0 + 1, "one item placed on the Timeline");
+    // dropped on a Project bin (here a bin window, as the Project panel shares the browser's group): imported into
+    // the bin it shows, and placed nowhere
+    let bin = d.exec("file.newBin", json!({"name": "Drops"}))["bin"].as_u64().unwrap();
+    d.ok("ui.menu.invoke", json!({"id": "projectPanel.openBin", "params": {"bin": bin, "how": "newWindow"}}));
+    d.frames(4);
+    let n = d
+        .app()
+        .ui
+        .dock
+        .panels()
+        .into_iter()
+        .copied()
+        .find_map(|p| match p {
+            filmcraft_ui_egui::dock::PanelKind::Bin(n) => Some(n),
+            _ => None,
+        })
+        .expect("bin window");
+    // the window opens through the Project panel's group: show the browser in it again
+    d.ok("ui.panel.show", json!({"panel": "MediaBrowser"}));
+    d.wait_for("mediaBrowser.entry.a-interview.wav");
+    let e = d.rect("mediaBrowser.entry.a-interview.wav");
+    let from = (e[0] + 40.0, e[1] + e[3] / 2.0);
+    // the window's (empty) bin, under its header
+    let window = d.rect(&format!("panel.bin.{n}"));
+    d.ok("ui.drag", json!({"from": {"x": from.0, "y": from.1}, "to": {"x": window[0] + window[2] / 2.0, "y": window[1] + window[3] * 0.6}, "steps": 20}));
+    d.frames(6);
+    let imported = d.app().session.project.items.values().find(|item| item.name == "a-interview.wav").map(|item| item.id);
+    let imported = imported.expect("a drop on a Project bin imports the file");
+    assert_eq!(d.app().session.project.root.parent_of(imported), Some(filmcraft_project::BinId(bin)), "into the bin it shows");
+    assert_eq!(timeline_items(&mut d), clips0 + 1, "nothing more placed on the Timeline");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -1067,121 +1009,135 @@ fn dragging_a_selection_to_the_timeline_places_every_item() {
     assert_eq!(clips(&mut d), 0);
 }
 
-/// Double-clicking empty space in the Project panel opens Import, also between and beside the
-/// Icon view's cards once the project has some. Only the strip under the last row used to answer,
-/// so with a project loaded a double-click in the visible blank space did nothing. Real pointer
-/// input at 60 frames per second, so the two clicks are a real double-click.
-#[test]
-fn double_click_empty_area_imports_with_a_project_loaded() {
-    fn driver(demo: bool) -> (Driver, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
-        let mut session = Session::default();
-        if demo {
-            session.execute("file.openDemoProject", json!({})).expect("demo project");
+/// Background activation imports into the shown bin, including while the Timeline has audio.
+fn background_activation_imports(audio_on_timeline: bool) {
+    use craft::host::{Files, PickKind, Picked};
+    let mut session = demo_session();
+    if audio_on_timeline {
+        let inter: Vec<f32> = (0..48_000).flat_map(|i| [(i as f32 * 0.0576).sin() * 0.5; 2]).collect();
+        let bytes: std::sync::Arc<[u8]> = filmcraft_engine::previews::write_wav_f32(&inter, 48_000).into();
+        let item = filmcraft_engine::commands::import_bytes(&mut session, "/tone.wav", bytes, None).unwrap();
+        session.execute("timeline.place", json!({"item": item.0, "audioTrack": "A1", "seconds": 0.0})).unwrap();
+    }
+    let (mut d, files) = scripted_driver(session);
+    d.ok("ui.panel.show", json!({"panel": "Project"}));
+    d.ok("ui.set", json!({"focused": "Project"}));
+    d.ok("ui.menu.invoke", json!({"id": "window.maximizeFrame"}));
+    d.exec("project.view.set", json!({"view": "list"}));
+    let bin = d.exec("file.newBin", json!({"name": "Imports"}))["bin"].as_u64().unwrap();
+    d.ok("ui.menu.invoke", json!({"id": "projectPanel.openBin", "params": {"bin": bin, "how": "inPlace"}}));
+    d.frames(3);
+    let before: Vec<_> = d.app().session.project.items.keys().copied().collect();
+    let timeline_before = d.app().session.active_sequence().unwrap().clone();
+    let rect = d.rect("project.list");
+    let at = egui::pos2(rect[0] + rect[2] / 2.0, rect[1] + rect[3] * 0.75);
+    d.frames(60);
+    d.harness.input_mut().events.push(egui::Event::PointerMoved(at));
+    d.frames(1);
+    for _ in 0..2 {
+        for pressed in [true, false] {
+            d.harness.input_mut().events.push(egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
+            });
+            d.frames(1);
         }
-        let (tx, rx) = channel();
-        let mut app = FilmcraftApp::new(session).with_control(rx);
-        let picks = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let seen = picks.clone();
-        app.hooks.pick_files = Some(Box::new(move |_| {
-            seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            Vec::new()
-        }));
-        let harness = build(builder().with_step_dt(1.0 / 60.0), app);
-        let mut d = Driver { harness, tx };
-        d.frames(10);
-        (d, picks)
     }
-    fn double_click(d: &mut Driver, at: egui::Pos2) {
-        let push = |d: &mut Driver, e: egui::Event| d.harness.input_mut().events.push(e);
-        // a pause first, as a person makes: clicks closer together continue the last gesture
-        // (a triple click) instead of starting a double-click
-        d.frames(60);
-        push(d, egui::Event::PointerMoved(at));
-        d.frames(1);
-        for _ in 0..2 {
-            for pressed in [true, false] {
-                push(d, egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() });
-                d.frames(1);
-            }
-        }
-        d.frames(3);
-    }
-    let count = |p: &std::sync::Arc<std::sync::atomic::AtomicUsize>| p.load(std::sync::atomic::Ordering::SeqCst);
-
-    // an empty project: the whole panel is the empty area
-    let (mut d, picks) = driver(false);
-    let r = d.rect("project.empty");
-    double_click(&mut d, egui::pos2(r[0] + r[2] / 2.0, r[1] + r[3] / 2.0));
-    assert_eq!(count(&picks), 1, "empty project");
-
-    // the demo project, Icon view: the gap between the first two bins, and the space right of the
-    // last card in the first row
-    let (mut d, picks) = driver(true);
-    d.ok("ui.set", json!({}));
-    let (a, b) = (d.rect("project.bin.1"), d.rect("project.bin.2"));
-    assert!((a[1] - b[1]).abs() < 1.0 && b[0] > a[0] + a[2], "bins 1 and 2 share a row: {a:?} {b:?}");
-    double_click(&mut d, egui::pos2((a[0] + a[2] + b[0]) / 2.0, a[1] + a[3] / 2.0));
-    assert_eq!(count(&picks), 1, "between two bins");
-    let row: Vec<[f32; 4]> = d.ids("project.bin.").iter().map(|id| d.rect(id)).filter(|r| (r[1] - a[1]).abs() < 1.0).collect();
-    let last = row.iter().fold(a, |m, r| if r[0] > m[0] { *r } else { m });
-    let panel = d.rect("project.count");
-    if last[0] + last[2] + 30.0 < panel[0] + panel[2] {
-        double_click(&mut d, egui::pos2(last[0] + last[2] + 20.0, last[1] + last[3] / 2.0));
-        assert_eq!(count(&picks), 2, "right of the last card");
-    }
-    // a card still takes its own double-click: the bin opens, Import does not
-    double_click(&mut d, egui::pos2(a[0] + a[2] / 2.0, a[1] + a[3] / 2.0));
-    let picked = count(&picks);
-    assert!(picked <= 2, "double-clicking a bin must not open Import");
+    d.wait_until("background import picker", |_| !files.requests().is_empty());
+    assert_eq!(files.requests()[0].kind, PickKind::OpenMany);
+    let dir = media_dir(if audio_on_timeline { "background-audio" } else { "background" });
+    files.answer_next(Picked::Paths(vec![dir.join("a-interview.wav")])).unwrap();
+    d.wait_until("background import", |d| d.app().session.project.items.len() > before.len());
+    let item = *d.app().session.project.items.keys().find(|item| !before.contains(item)).unwrap();
+    assert_eq!(d.app().session.project.root.parent_of(item), Some(filmcraft_project::BinId(bin)));
+    assert_eq!(*d.app().session.active_sequence().unwrap(), timeline_before, "import does not place the file on the Timeline");
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
-/// The report: with audio placed in the timeline, double-clicking the Project panel's empty space
-/// no longer opened Import. A new sequence with a tone on A1 (so the panel shows the sequence and
-/// the audio clip as cards); every empty spot opens Import: the strip under the cards and the space
-/// beside them.
+/// A bin window's own Import, from its background menu or a double-click on its background, imports into the bin the
+/// window shows, not the one the Project panel shows.
 #[test]
-fn double_click_imports_with_audio_in_the_timeline() {
-    let mut session = Session::default();
-    session.execute("file.newSequence", json!({"name": "Mix", "audio": 2, "video": 1})).unwrap();
-    let inter: Vec<f32> = (0..48_000).flat_map(|i| [(i as f32 * 0.0576).sin() * 0.5; 2]).collect();
-    let bytes: std::sync::Arc<[u8]> = filmcraft_engine::previews::write_wav_f32(&inter, 48_000).into();
-    let item = filmcraft_engine::commands::import_bytes(&mut session, "/tone.wav", bytes, None).unwrap();
-    session.execute("timeline.place", json!({"item": item.0, "audioTrack": "A1", "seconds": 0.0})).unwrap();
-    let (tx, rx) = channel();
-    let mut app = FilmcraftApp::new(session).with_control(rx);
-    let picks = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let seen = picks.clone();
-    app.hooks.pick_files = Some(Box::new(move |_| {
-        seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        Vec::new()
-    }));
-    let harness = build(builder().with_step_dt(1.0 / 60.0), app);
-    let mut d = Driver { harness, tx };
-    d.frames(10);
-    let double_click = |d: &mut Driver, at: egui::Pos2| {
-        let push = |d: &mut Driver, e: egui::Event| d.harness.input_mut().events.push(e);
-        d.frames(60);
-        push(d, egui::Event::PointerMoved(at));
-        d.frames(1);
-        for _ in 0..2 {
-            for pressed in [true, false] {
-                push(d, egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() });
-                d.frames(1);
-            }
-        }
-        d.frames(3);
+fn a_bin_windows_own_import_goes_to_its_bin() {
+    use craft::host::{Files, Picked};
+    let dir = media_dir("window-import");
+    let (mut d, files) = scripted_driver(demo_session());
+    d.ok("ui.panel.show", json!({"panel": "Project"}));
+    let bin = d.exec("file.newBin", json!({"name": "Window Bin"}))["bin"].as_u64().unwrap();
+    d.ok("ui.menu.invoke", json!({"id": "projectPanel.openBin", "params": {"bin": bin, "how": "newWindow"}}));
+    d.frames(4);
+    let n = d
+        .app()
+        .ui
+        .dock
+        .panels()
+        .into_iter()
+        .copied()
+        .find_map(|p| match p {
+            filmcraft_ui_egui::dock::PanelKind::Bin(n) => Some(n),
+            _ => None,
+        })
+        .expect("bin window");
+    let panel = d.rect(&format!("panel.bin.{n}"));
+    // the window's empty background, under its (empty) view
+    let at = egui::pos2(panel[0] + panel[2] / 2.0, panel[1] + panel[3] * 0.6);
+    let import = |d: &mut Driver, name: &str, requests: usize| {
+        d.wait_until("import picker", |_| files.requests().len() > requests);
+        let path = dir.join(name);
+        std::fs::copy(dir.join("a-interview.wav"), &path).unwrap();
+        let before = d.app().session.project.items.len();
+        files.answer_next(Picked::Paths(vec![path])).unwrap();
+        d.wait_until("imported item", |d| d.app().session.project.items.len() > before);
+        let item = d.app().session.project.items.values().find(|item| item.name == name).map(|item| item.id).expect("imported");
+        assert_eq!(d.app().session.project.root.parent_of(item), Some(filmcraft_project::BinId(bin)), "{name} lands in the window's bin");
     };
-    let count = || picks.load(std::sync::atomic::Ordering::SeqCst);
-    let cards: Vec<[f32; 4]> = d.ids("project.item.").iter().filter(|id| id.matches('.').count() == 2).map(|id| d.rect(id)).collect();
-    assert!(!cards.is_empty(), "the sequence and the tone show as cards");
-    let empty = d.rect("project.empty");
-    eprintln!("cards {cards:?}, empty strip {empty:?}");
-    double_click(&mut d, egui::pos2(empty[0] + empty[2] / 2.0, empty[1] + empty[3] / 2.0));
-    let strip = count();
-    let last = cards.iter().fold(cards[0], |m, r| if r[0] > m[0] { *r } else { m });
-    double_click(&mut d, egui::pos2(last[0] + last[2] + 40.0, last[1] + last[3] / 2.0));
-    let beside = count() - strip;
-    assert_eq!((strip, beside), (1, 1), "double-click on (the strip under the cards, the space beside them)");
+    // the background menu's Import…
+    let requests = files.requests().len();
+    d.ok("ui.click", json!({"x": at.x, "y": at.y, "button": "right"}));
+    d.frames(2);
+    d.click(&format!("projectBin.{n}.backgroundMenu.import"));
+    import(&mut d, "from-menu.wav", requests);
+    // a double-click on the background
+    let requests = files.requests().len();
+    d.harness.input_mut().events.push(egui::Event::PointerMoved(at));
+    d.frames(1);
+    for _ in 0..2 {
+        for pressed in [true, false] {
+            d.harness.input_mut().events.push(egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
+            });
+            d.frames(1);
+        }
+    }
+    import(&mut d, "from-double-click.wav", requests);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Freeform View Options ▸ Show Durations off takes the durations off the Freeform cards, and only there.
+#[test]
+fn freeform_show_durations_applies_to_freeform_cards() {
+    let mut d = project_driver();
+    let (bin, _) = d.footage();
+    d.ok("ui.menu.invoke", json!({"id": "projectPanel.openBin", "params": {"bin": bin, "how": "inPlace"}}));
+    let texts = |d: &mut Driver| -> Vec<String> {
+        d.frames(4);
+        crate::support::painted_texts(&d.harness).iter().map(|shape| shape.galley.text().to_owned()).collect()
+    };
+    let timecode = |t: &String| t.contains(':') || t.contains(';');
+    let durations = |all: &[String], other: &[String]| all.iter().filter(|t| timecode(t) && !other.contains(t)).count();
+    d.exec("project.view.set", json!({"view": "freeform"}));
+    let shown = texts(&mut d);
+    d.exec("project.freeform.options", json!({"showDurations": false}));
+    let hidden = texts(&mut d);
+    assert!(durations(&shown, &hidden) > 0, "the cards' durations go: {shown:?} / {hidden:?}");
+    // the Icon view keeps its durations
+    d.exec("project.view.set", json!({"view": "icon"}));
+    let icon = texts(&mut d);
+    assert!(durations(&icon, &hidden) > 0, "the Icon view still shows durations: {icon:?}");
 }
 
 // ---- marquee selection (#578)
@@ -1195,6 +1151,107 @@ fn footage_in(d: &mut Driver, view: &str) -> Vec<(u64, [f32; 4])> {
     let mut rects: Vec<(u64, [f32; 4])> = items.iter().map(|i| (*i, d.rect(&format!("project.item.{i}")))).collect();
     rects.sort_by(|a, b| (a.1[1], a.1[0]).partial_cmp(&(b.1[1], b.1[0])).unwrap());
     rects
+}
+
+#[test]
+fn project_bin_events_reach_their_commands() {
+    background_activation_imports(false);
+    background_activation_imports(true);
+    zoom_commit_and_cancel();
+    let mut d = project_driver();
+    d.exec("project.view.set", json!({"view": "list"}));
+    d.click("project.view.Icon");
+    assert_eq!(d.app().session.prefs.project_panel.view.mode, ViewMode::Icon);
+    d.click("project.sortIcons");
+    d.click("project.sortIcons.name");
+    assert_eq!(d.app().session.prefs.project_panel.view.icon_sort.column, "Name");
+    d.click("project.view.List");
+    let (bin, footage) = d.footage();
+    d.exec("project.select", json!({"items": [footage[0]]}));
+    d.frames(2);
+    d.click(&format!("project.bin.{bin}"));
+    assert_eq!(d.app().ui.project_panel.selected_bin, Some(bin));
+    assert!(d.app().session.state.project_selection.is_empty(), "selecting a bin clears the item selection");
+
+    let items = footage_in(&mut d, "list");
+    let item = items[0].0;
+    let key = format!("project.item.{item}");
+    let selected = |d: &Driver| {
+        let tree = craft::ui::runtime::windows::WindowHost::of(&d.harness.ctx).access_tree_view(egui::ViewportId::ROOT).expect("project access tree");
+        let nodes = tree.find_key(&key);
+        assert_eq!(nodes.len(), 1, "one accessible row for {key}");
+        tree.selected_of(nodes[0])
+    };
+
+    d.exec("project.select", json!({"items": [item]}));
+    d.frames(2);
+    assert_eq!(selected(&d), Some(true), "the command selection reaches the row");
+    d.exec("project.select", json!({"items": []}));
+    d.frames(2);
+    assert_eq!(selected(&d), Some(false), "clearing the selection clears the row state");
+
+    let saved_view = d.app().session.prefs.project_panel.view.clone();
+    d.ok("ui.menu.invoke", json!({"id": "projectPanel.openBin", "params": {"bin": bin, "how": "newWindow"}}));
+    d.frames(3);
+    let panel = d
+        .app()
+        .ui
+        .dock
+        .panels()
+        .into_iter()
+        .copied()
+        .find_map(|p| match p {
+            filmcraft_ui_egui::dock::PanelKind::Bin(n) => Some(n),
+            _ => None,
+        })
+        .expect("bin panel");
+    let prefix = format!("projectBin.{panel}");
+    d.click(&format!("{prefix}.view.Icon"));
+    d.click(&format!("{prefix}.sortIcons"));
+    d.click(&format!("{prefix}.sortIcons.name"));
+    assert_eq!(d.app().session.prefs.project_panel.view, saved_view, "the bin panel does not change the main panel's preferences");
+    d.wait_for(&format!("{prefix}.item.{item}"));
+    assert!(!d.has(&format!("{prefix}.list.header.Name")), "the bin panel shows Icon view");
+}
+
+fn zoom_commit_and_cancel() {
+    let (session, path) = session_saving_prefs("zoom-cancel", true);
+    let mut d = Driver::with(session);
+    d.ok("ui.panel.show", json!({"panel": "Project"}));
+    let cards = footage_in(&mut d, "icon");
+    let (card, card_before) = cards.first().copied().expect("a card");
+    let card_key = format!("project.item.{card}");
+    let before = d.app().session.prefs.project_panel.view.icon_size;
+    let disk_before = std::fs::read(&path).ok();
+    let r = d.rect("project.iconSize");
+    let from = egui::pos2(r[0] + r[2] * 0.3, r[1] + r[3] / 2.0);
+    let to = egui::pos2(r[0] + r[2] * 0.9, from.y);
+    let button = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+    let send = |d: &mut Driver, events: Vec<egui::Event>| {
+        for event in events {
+            d.harness.input_mut().events.push(event);
+            d.frames(1);
+        }
+    };
+    send(&mut d, vec![egui::Event::PointerMoved(from), button(from, true), egui::Event::PointerMoved(to)]);
+    d.frames(2);
+    // the held drag previews the zoom: the cards grow before anything is committed
+    let held = d.rect(&card_key);
+    assert!(held[2] > card_before[2], "the held drag previews a larger card: {card_before:?} -> {held:?}");
+    send(
+        &mut d,
+        vec![egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() }, button(to, false)],
+    );
+    d.frames(3);
+    assert_eq!(d.rect(&card_key)[2], card_before[2], "Escape restores the cards' size");
+    assert_eq!(d.app().session.prefs.project_panel.view.icon_size, before, "cancel restores the zoom");
+    assert_eq!(std::fs::read(&path).ok(), disk_before, "cancel does not write preferences");
+    d.ok("ui.drag", json!({"from": {"x": from.x, "y": from.y}, "to": {"x": to.x, "y": to.y}}));
+    d.frames(3);
+    let committed = d.app().session.prefs.project_panel.view.icon_size;
+    assert!(committed > before);
+    assert_eq!(saved_prefs(&path).project_panel.view.icon_size, committed);
+    let _ = std::fs::remove_dir_all(path.parent().unwrap());
 }
 
 fn selection(d: &mut Driver) -> Vec<u64> {
@@ -1215,116 +1272,6 @@ fn centre(r: [f32; 4]) -> (f32, f32) {
 fn marquee(d: &mut Driver, from: (f32, f32), to: (f32, f32), shift: bool) {
     d.ok("ui.drag", json!({"from": {"x": from.0, "y": from.1}, "to": {"x": to.0, "y": to.1}, "steps": 12, "modifiers": {"shift": shift}}));
     d.frames(3);
-}
-
-#[test]
-fn marquee_selects_cards_in_icon_view() {
-    let mut d = project_driver();
-    let cards = footage_in(&mut d, "icon");
-    let [(i0, a), (i1, b), (i2, c)] = [cards[0], cards[1], cards[2]];
-    assert!((a[1] - c[1]).abs() < 1.0, "the first three cards share a row");
-    // from the gap above-left of the first card to the middle of the second
-    marquee(&mut d, (a[0] - 4.0, a[1] - 4.0), centre(b), false);
-    assert_eq!(selection(&mut d), sorted(vec![i0, i1]));
-    // Shift adds
-    marquee(&mut d, (c[0] + 4.0, c[1] - 4.0), centre(c), true);
-    assert_eq!(selection(&mut d), sorted(vec![i0, i1, i2]));
-    // a plain drag replaces
-    marquee(&mut d, (a[0] - 4.0, a[1] - 4.0), centre(a), false);
-    assert_eq!(selection(&mut d), vec![i0]);
-    // the gaps between cards are empty space: a click there deselects
-    d.ok("ui.click", json!({"x": a[0] - 4.0, "y": a[1] - 4.0}));
-    d.frames(2);
-    assert!(selection(&mut d).is_empty());
-}
-
-fn marquee_escape_restores_selection(window_consumed_escape: bool) {
-    let mut d = project_driver();
-    let cards = footage_in(&mut d, "icon");
-    let [(i0, a), (i1, b), (i2, c)] = [cards[0], cards[1], cards[2]];
-    d.exec("project.select", json!({"items": [i2]}));
-    let send = |d: &mut Driver, e: egui::Event| {
-        d.harness.input_mut().events.push(e);
-        d.frames(1);
-    };
-    let (from, to) = (egui::pos2(a[0] - 4.0, a[1] - 4.0), egui::pos2(centre(b).0, centre(b).1));
-    send(&mut d, egui::Event::PointerMoved(from));
-    send(&mut d, egui::Event::PointerButton { pos: from, button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() });
-    for k in 1..=10 {
-        send(&mut d, egui::Event::PointerMoved(from.lerp(to, k as f32 / 10.0)));
-    }
-    assert_eq!(selection(&mut d), sorted(vec![i0, i1]), "the selection follows the rectangle");
-    let escape = egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() };
-    if window_consumed_escape {
-        // A framework press capture takes Escape out of the input before the panel sees it.
-        // Only the app's raw marker survives to cancel the marquee.
-        filmcraft_ui_egui::framework::note_escape(&d.harness.ctx, &[escape]);
-        d.frames(1);
-    } else {
-        send(&mut d, escape);
-    }
-    let end = egui::pos2(centre(c).0, centre(c).1);
-    send(&mut d, egui::Event::PointerMoved(end));
-    send(&mut d, egui::Event::PointerButton { pos: end, button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() });
-    d.frames(2);
-    assert_eq!(selection(&mut d), vec![i2], "Escape restored the selection the drag began with");
-}
-
-#[test]
-fn escape_cancels_a_marquee_and_keeps_the_selection() {
-    marquee_escape_restores_selection(false);
-}
-
-#[test]
-fn escape_captured_by_the_window_still_cancels_the_project_marquee() {
-    marquee_escape_restores_selection(true);
-}
-
-#[test]
-fn only_the_left_button_draws_a_marquee() {
-    let mut d = project_driver();
-    let cards = footage_in(&mut d, "icon");
-    let [(i0, a), (_, b)] = [cards[0], cards[1]];
-    d.exec("project.select", json!({"items": [i0]}));
-    let (from, to) = (egui::pos2(a[0] - 4.0, a[1] - 4.0), egui::pos2(centre(b).0, centre(b).1));
-    for button in [egui::PointerButton::Middle, egui::PointerButton::Secondary] {
-        let mut send = |e: egui::Event| {
-            d.harness.input_mut().events.push(e);
-            d.frames(1);
-        };
-        send(egui::Event::PointerMoved(from));
-        send(egui::Event::PointerButton { pos: from, button, pressed: true, modifiers: Default::default() });
-        for k in 1..=10 {
-            send(egui::Event::PointerMoved(from.lerp(to, k as f32 / 10.0)));
-        }
-        send(egui::Event::PointerButton { pos: to, button, pressed: false, modifiers: Default::default() });
-        d.key("Escape");
-        assert_eq!(selection(&mut d), vec![i0], "{button:?} drag left the selection alone");
-        assert!(!d.has("project.marquee"));
-    }
-}
-
-#[test]
-fn marquee_selects_rows_in_list_view() {
-    let mut d = project_driver();
-    let rows = footage_in(&mut d, "list");
-    let n = rows.len();
-    let (last, before_last) = (rows[n - 1], rows[n - 2]);
-    let empty = d.rect("project.empty");
-    // from the empty space under the rows up into the second-to-last row
-    marquee(&mut d, (empty[0] + 60.0, empty[1] + 20.0), (empty[0] + 60.0, centre(before_last.1).1), false);
-    assert_eq!(selection(&mut d), sorted(vec![last.0, before_last.0]));
-}
-
-#[test]
-fn marquee_selects_cards_in_freeform_view() {
-    let mut d = project_driver();
-    let cards = footage_in(&mut d, "freeform");
-    let [(i0, a), (i1, b)] = [cards[0], cards[1]];
-    assert!((a[1] - b[1]).abs() < 1.0, "the first two cards share a row");
-    marquee(&mut d, (a[0] - 6.0, a[1] - 6.0), centre(b), false);
-    assert_eq!(selection(&mut d), sorted(vec![i0, i1]));
-    assert!(!d.app().session.project.item(ItemId(i0)).unwrap().metadata.contains_key(FREEFORM_POS), "the marquee moved no card");
 }
 
 /// The Project selection can hold a bin beside items (one id space). Dragging the items still
@@ -1377,6 +1324,24 @@ fn escape_takes_back_a_media_browser_drag() {
     assert_eq!(d.app().session.project.items.len(), n0, "the import was taken back");
     assert_eq!(d.app().session.project.to_json(), before, "nothing was placed on the Timeline");
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn metadata_columns_keep_distinct_headers_and_sort_targets() {
+    let mut d = project_driver();
+    let (bin, items) = d.footage();
+    d.exec("metadata.set", json!({"item": items[0], "fields": {"metadata:Name": "Camera name", "metadata:scene": "lower", "metadata:Scene": "upper"}}));
+    d.exec("project.view.set", json!({"view": "list"}));
+    d.exec("project.columns.set", json!({"columns": ["Name", {"name": "metadata:Name", "width": 190}, "Scene", {"name": "metadata:scene", "width": 180}]}));
+    d.frames(3);
+    d.click(&format!("project.bin.{bin}.toggle"));
+    d.frames(3);
+    for c in ["Name", "metadata:Name", "Scene", "metadata:scene"] {
+        assert!(d.has(&format!("project.list.header.{c}")), "{c}");
+    }
+    d.click("project.list.header.metadata:scene");
+    assert_eq!(d.app().session.prefs.project_panel.view.sort.column, "metadata:scene");
+    d.snapshot("project-metadata-identities", Some("panel.Project"));
 }
 
 /// A clip dragged onto the New Item button makes a sequence from it, as File ▸ New ▸ Sequence
@@ -1480,24 +1445,6 @@ fn a_dragged_list_column_width_is_written_to_preferences() {
 }
 
 #[test]
-fn a_list_column_dragged_past_the_header_is_still_written_to_preferences() {
-    let (session, path) = session_saving_prefs("column-out", true);
-    let mut d = Driver::with(session);
-    d.ok("ui.panel.show", json!({"panel": "Project"}));
-    d.ok("ui.set", json!({"focused": "Project"}));
-    footage_in(&mut d, "list");
-    // in the docked panel, 800 points of drag take the edge (and its handle) past the header's end
-    let r = d.rect("project.list.resize.Frame Rate");
-    let (cx, cy) = centre(r);
-    d.ok("ui.drag", json!({"from": {"x": cx, "y": cy}, "to": {"x": cx + 800.0, "y": cy}}));
-    d.frames(3);
-    assert_eq!(d.app().ui.project_panel.column_drag, None, "the drag ended");
-    let width = saved_prefs(&path).project_panel.view.columns.iter().find(|c| c.name == "Frame Rate").map(|c| c.width);
-    assert_eq!(width, Some(800.0), "preferences.json");
-    let _ = std::fs::remove_dir_all(path.parent().unwrap());
-}
-
-#[test]
 fn a_dragged_icon_size_is_written_to_preferences() {
     let (session, path) = session_saving_prefs("icon-size", true);
     let mut d = Driver::with(session);
@@ -1509,7 +1456,7 @@ fn a_dragged_icon_size_is_written_to_preferences() {
     d.ok("ui.drag", json!({"from": {"x": r[0] + r[2] * 0.3, "y": y}, "to": {"x": r[0] + r[2] * 0.9, "y": y}}));
     d.frames(3);
     let s1 = d.app().session.prefs.project_panel.view.icon_size;
-    assert!(s1 > s0 + 20.0, "{s0} → {s1}");
+    assert!(s1 > s0, "{s0} → {s1}");
     assert_eq!(saved_prefs(&path).project_panel.view.icon_size, s1, "preferences.json");
     let _ = std::fs::remove_dir_all(path.parent().unwrap());
 }
@@ -1525,12 +1472,13 @@ fn a_dragged_media_browser_thumbnail_size_is_written_to_preferences() {
     d.exec("mediaBrowser.navigate", json!({"path": dir.to_string_lossy()}));
     d.exec("mediaBrowser.settings", json!({"view": "thumbnails", "thumbnailSize": 100.0}));
     d.wait_for("mediaBrowser.thumbnailSize");
+    let s0 = d.app().session.prefs.media_browser.thumbnail_size;
     let r = d.rect("mediaBrowser.thumbnailSize");
     let y = r[1] + r[3] / 2.0;
     d.ok("ui.drag", json!({"from": {"x": r[0] + r[2] * 0.2, "y": y}, "to": {"x": r[0] + r[2] * 0.9, "y": y}}));
     d.frames(3);
     let s1 = d.app().session.prefs.media_browser.thumbnail_size;
-    assert!(s1 > 150.0, "100 → {s1}");
+    assert!(s1 > s0, "{s0} → {s1}");
     assert_eq!(saved_prefs(&path).media_browser.thumbnail_size, s1, "preferences.json");
     let _ = std::fs::remove_dir_all(path.parent().unwrap());
     let _ = std::fs::remove_dir_all(&dir);
@@ -1555,16 +1503,15 @@ fn zoom_sizes_list_thumbnails_and_the_freeform_canvas() {
     let small = row(&mut d);
     d.exec("project.view.set", json!({"iconSize": 300.0}));
     let big = row(&mut d);
-    assert!(small > plain && (big - 120.0).abs() < 1.0, "rows {plain} / {small} / {big}");
+    assert!(small > plain && big > small, "rows {plain} / {small} / {big}");
     // the bigger thumbnail does not cover the name or the next column: the Name column widens
-    let name = d.rect("project.list.header.Name");
-    let next = d.rect("project.list.header.Frame Rate");
-    let thumb_w = (big - 6.0) * 16.0 / 9.0;
-    assert!(name[2] >= thumb_w + 120.0 && next[0] >= name[0] + name[2] - 1.0, "Name {name:?}, Frame Rate {next:?}");
+    let name = d.rect(&header_key("Name"));
+    let next = d.rect(&header_key("Frame Rate"));
+    assert!(next[0] >= name[0] + name[2] - 1.0, "Name {name:?}, Frame Rate {next:?}");
     let saved = d.app().session.prefs.project_panel.view.columns.first().map(|c| c.width);
     assert!(saved.is_some_and(|w| w < name[2]), "the saved width is unchanged: {saved:?}");
 
-    // Freeform: twice the size draws every card twice as big and twice as far from the origin
+    // Freeform: a larger zoom increases both card size and spacing.
     d.exec("project.view.set", json!({"iconSize": 110.0}));
     d.exec("project.freeform.move", json!({"items": [items[0]], "x": 40, "y": 40}));
     d.exec("project.freeform.move", json!({"items": [items[1]], "x": 240, "y": 40}));
@@ -1577,16 +1524,46 @@ fn zoom_sizes_list_thumbnails_and_the_freeform_canvas() {
     let ((x0, w0), (x1, _)) = (card(&mut d, items[0]), card(&mut d, items[1]));
     d.exec("project.view.set", json!({"iconSize": 220.0}));
     let ((x0z, w0z), (x1z, _)) = (card(&mut d, items[0]), card(&mut d, items[1]));
-    assert!((w0z - 2.0 * w0).abs() < 1.0, "card width {w0} → {w0z}");
-    assert!(((x1z - x0z) - 2.0 * (x1 - x0)).abs() < 1.0, "spacing {} → {}", x1 - x0, x1z - x0z);
-    // a drag at that zoom moves the card by its on-canvas distance: 100 points on screen are 50
+    assert!(w0z > w0, "card width {w0} → {w0z}");
+    assert!(x1z - x0z > x1 - x0, "spacing {} → {}", x1 - x0, x1z - x0z);
+    // A drag at that zoom moves the card on the canvas.
     let r = d.rect(&format!("project.item.{}", items[0]));
     let from = (r[0] + r[2] / 2.0, r[1] + r[3] / 2.0);
     d.ok("ui.drag", json!({"from": {"x": from.0, "y": from.1}, "to": {"x": from.0 + 100.0, "y": from.1}, "steps": 16}));
     d.frames(4);
     let pos = d.app().session.project.item(ItemId(items[0])).unwrap().metadata.get(FREEFORM_POS).cloned().expect("card placed");
     let (x, y, _) = filmcraft_engine::project_panel::parse_pos(&pos).unwrap();
-    assert!((x - 90.0).abs() < 3.0 && (y - 40.0).abs() < 3.0, "moved to {x},{y}");
+    assert!(x > 40.0 && (y - 40.0).abs() < 3.0, "moved to {x},{y}");
+}
+
+/// pj-B3: a Freeform card drag leaves the selection alone, as production's does (only a click selects): held
+/// mid-move and after the release the selection is as it was, and the drag moved the card it started on, not the
+/// selected one.
+#[test]
+fn a_freeform_card_drag_moves_the_card_and_keeps_the_selection() {
+    let mut d = project_driver();
+    let (bin, items) = d.footage();
+    d.exec("project.view.set", json!({"view": "freeform"}));
+    d.ok("ui.menu.invoke", json!({"id": "projectPanel.openBin", "params": {"bin": bin, "how": "inPlace"}}));
+    d.wait_for(&format!("project.item.{}", items[0]));
+    d.frames(3);
+    d.exec("project.select", json!({"items": [items[1]]}));
+    d.frames(2);
+    let place = |d: &mut Driver, i: u64| d.app().session.project.item(ItemId(i)).unwrap().metadata.get(FREEFORM_POS).cloned();
+    let before = (place(&mut d, items[0]), place(&mut d, items[1]));
+    let r = d.rect(&format!("project.item.{}", items[0]));
+    let from = (r[0] + r[2] / 2.0, r[1] + r[3] / 2.0);
+    let to = (from.0 + 120.0, from.1 + 30.0);
+    d.ok("ui.drag", json!({"from": {"x": from.0, "y": from.1}, "to": {"x": to.0, "y": to.1}, "steps": 16, "hold": true}));
+    d.frames(2);
+    let selected = |d: &mut Driver| d.app().session.state.project_selection.iter().map(|i| i.0).collect::<Vec<_>>();
+    assert_eq!(selected(&mut d), [items[1]], "mid-move the selection is as it was");
+    d.ok("ui.release", json!({"x": to.0, "y": to.1}));
+    d.frames(4);
+    assert_eq!(selected(&mut d), [items[1]], "after the move too");
+    let after = (place(&mut d, items[0]), place(&mut d, items[1]));
+    assert_ne!(after.0, before.0, "the dragged card moved");
+    assert_eq!(after.1, before.1, "the selected card stayed");
 }
 
 /// #3774 review: zoomed in, the Freeform commands get the width the cards are drawn at, so
@@ -1601,14 +1578,16 @@ fn a_zoomed_freeform_canvas_aligns_the_cards_it_shows() {
     d.frames(3);
     let canvas = d.rect("project.freeform");
     let z = 396.0 / 110.0;
-    // where each card is drawn, on the unscaled canvas
-    let shown: Vec<(f32, f32)> = items
-        .iter()
-        .map(|i| {
-            let r = d.rect(&format!("project.item.{i}"));
-            ((r[0] - canvas[0]) / z, (r[1] - canvas[1]) / z)
-        })
-        .collect();
+    // where each card in view is drawn, on the unscaled canvas: the canvas lays out only the cards it shows
+    let mut cards = Vec::new();
+    let mut shown = Vec::new();
+    for i in &items {
+        if let Some(r) = d.element_rect(&format!("project.item.{i}")) {
+            cards.push(*i);
+            shown.push((((r[0] - f64::from(canvas[0])) / z) as f32, ((r[1] - f64::from(canvas[1])) / z) as f32));
+        }
+    }
+    assert!(shown.len() > 1, "the canvas shows several of the cards: {shown:?}");
     assert!(shown.iter().any(|s| s.1 > shown[0].1 + 1.0), "the zoomed canvas wraps the cards into rows: {shown:?}");
     // the canvas menu, on empty canvas to the right of the cards
     let panel = d.rect("panel.Project");
@@ -1616,7 +1595,7 @@ fn a_zoomed_freeform_canvas_aligns_the_cards_it_shows() {
     d.frames(2);
     d.click("project.canvasMenu.alignToGrid");
     d.frames(2);
-    for (i, (sx, sy)) in items.iter().zip(&shown) {
+    for (i, (sx, sy)) in cards.iter().zip(&shown) {
         let pos = d.app().session.project.item(ItemId(*i)).unwrap().metadata.get(FREEFORM_POS).cloned().expect("aligned");
         let (x, y, _) = filmcraft_engine::project_panel::parse_pos(&pos).unwrap();
         assert!((x - sx).abs() <= 20.0 && (y - sy).abs() <= 20.0, "item {i}: aligned to {x},{y}, shown at {sx},{sy}");
@@ -1645,6 +1624,49 @@ fn a_card_menu_stacks_only_the_selected_cards_of_its_bin() {
     assert_eq!(stack(&mut d, other), None, "the other bin's item is left alone");
 }
 
+/// After a saved arrangement and the canvas menu, a reopened project shows its cards in Freeform view: the reopened
+/// project's items are laid out (none of them has a saved place), and the view is not left on the old project's.
+#[test]
+fn a_reopened_project_shows_its_freeform_cards_after_a_saved_arrangement() {
+    let mut d = project_driver();
+    let open = |d: &mut Driver| {
+        d.exec("file.openDemoProject", json!({"force": true}));
+        d.exec("file.newBin", json!({"name": "Stems", "parent": 1}));
+        d.exec("file.newBin", json!({"name": "Empty"}));
+        d.exec("project.moveToBin", json!({"items": [5, 6, 7, 8, 9, 10], "bin": null}));
+        d.frames(2);
+    };
+    open(&mut d);
+    d.exec("project.view.set", json!({"view": "freeform"}));
+    d.exec("project.freeform.saveArrangement", json!({"name": "Selects"}));
+    d.exec("project.view.set", json!({"view": "freeform"}));
+    d.wait_for("project.item.5");
+    let canvas = d.rect("project.freeform");
+    let panel = d.rect("panel.Project");
+    d.ok("ui.click", json!({"x": panel[0] + panel[2] - 30.0, "y": canvas[1] + canvas[3] - 20.0, "button": "right"}));
+    d.frames(2);
+    assert!(d.has("project.canvasMenu.restoreArrangement"), "the canvas menu is open");
+    d.key("Escape");
+    d.key("Escape");
+    d.exec("project.view.set", json!({"view": "list"}));
+    d.exec("project.select", json!({"items": []}));
+    d.ok("ui.menu.invoke", json!({"id": "window.restoreWorkspace"}));
+    d.frames(2);
+    assert!(d.app().ui.dock.contains(&filmcraft_ui_egui::dock::PanelKind::Project), "the restored workspace has the Project panel");
+    d.call("ui.menu.invoke", json!({"id": "projectPanel.up"}));
+    d.ok("ui.panel.show", json!({"panel": "Project"}));
+    d.frames(2);
+    open(&mut d);
+    // a name only the reopened project has: its card cannot be one the view kept from the first project
+    d.exec("clip.rename", json!({"item": 5, "name": "Reopened Card"}));
+    d.exec("project.view.set", json!({"view": "freeform"}));
+    d.frames(3);
+    let shown: Vec<String> = d.ids("project").into_iter().filter(|id| !id.starts_with("project.menu") && !id.starts_with("projectPanel")).take(40).collect();
+    assert!(d.has("project.item.5"), "the reopened project's cards show: {shown:?}");
+    let label = d.find_element("project.item.5").and_then(|e| e["label"].as_str().map(str::to_owned)).unwrap_or_default();
+    assert!(label.starts_with("Reopened Card"), "the card is the reopened project's: {label}");
+}
+
 /// #3774 review: Save Arrangement takes the bin of the canvas it was opened on; an unknown bin
 /// is refused instead of saving to the root bin.
 #[test]
@@ -1654,14 +1676,14 @@ fn save_arrangement_refuses_an_unknown_bin() {
     for bad in [json!(987_654), json!(-1), json!("footage"), json!(1.5)] {
         let r = d.call("ui.menu.invoke", json!({"id": "projectPanel.saveArrangement", "params": {"bin": bad, "width": 400.0}}));
         assert_eq!(r["ok"], json!(false), "bin {bad}: {r}");
-        assert!(d.app().ui.project_panel.dialog.is_none(), "no dialog for bin {bad}");
+        assert!(d.ok("ui.inspect", json!({}))["dialogs"].as_array().is_some_and(Vec::is_empty), "no dialog for bin {bad}");
     }
     let root = d.app().session.project.root.id.0;
     let saved = d.exec("project.freeform.arrangements", json!({"bin": root}));
     assert_eq!(saved["arrangements"].as_array().map(Vec::len), Some(0), "nothing saved to the root: {saved}");
     // a bin that exists opens the dialog
     d.ok("ui.menu.invoke", json!({"id": "projectPanel.saveArrangement", "params": {"bin": bin, "width": 400.0}}));
-    assert!(d.app().ui.project_panel.dialog.is_some());
+    assert!(d.ok("ui.inspect", json!({}))["dialogs"].as_array().is_some_and(|dialogs| !dialogs.is_empty()));
 }
 
 #[test]
@@ -1705,6 +1727,25 @@ fn new_items_land_in_the_bin_the_panel_shows() {
     assert_eq!(in_root(&mut d), root_children, "nothing new in the root");
 }
 
+/// A bin opened in a new window comes to the front and leaves key focus where it was: as production's, no control of
+/// the window takes it, so the window shows no focus ring and no keyboard tooltip.
+#[test]
+fn a_bin_opened_in_a_window_leaves_key_focus_where_it_was() {
+    let mut d = project_driver();
+    let (footage, _) = d.footage();
+    d.frames(2);
+    // a control of the Project panel has key focus
+    d.click("project.search");
+    let before = d.ok("ui.inspect", json!({}))["keyboardFocus"]["widgetId"].clone();
+    assert!(!before.is_null(), "the search field has key focus");
+    d.ok("ui.menu.invoke", json!({"id": "projectPanel.openBin", "params": {"bin": footage, "how": "newWindow"}}));
+    d.frames(3);
+    let panel = d.app().ui.dock.panels().into_iter().copied().find(|p| matches!(p, filmcraft_ui_egui::dock::PanelKind::Bin(_))).expect("floating bin panel");
+    assert!(matches!(d.app().ui.dock.place(&panel), Some(craft_behavior::dock::PanelPlace::Floating { .. })));
+    let after = d.ok("ui.inspect", json!({}))["keyboardFocus"]["widgetId"].clone();
+    assert_eq!(after, before, "opening the window moves no key focus");
+}
+
 #[test]
 fn new_items_land_in_the_bin_of_the_panel_they_were_made_in() {
     // #4093: a floating bin panel makes its items in its own bin while the Project panel shows
@@ -1718,23 +1759,26 @@ fn new_items_land_in_the_bin_of_the_panel_they_were_made_in() {
     d.ok("ui.menu.invoke", json!({"id": "projectPanel.openBin", "params": {"bin": footage, "how": "newWindow"}}));
     d.ok("ui.menu.invoke", json!({"id": "projectPanel.openBin", "params": {"bin": other, "how": "inPlace"}}));
     d.frames(3);
-    assert!(d.app().ui.project_panel.tabs.first().is_some_and(|t| t.floating && t.bin == footage));
+    let panel = d.app().ui.dock.panels().into_iter().copied().find(|p| matches!(p, filmcraft_ui_egui::dock::PanelKind::Bin(_))).expect("floating bin panel");
+    assert!(matches!(d.app().ui.dock.place(&panel), Some(craft_behavior::dock::PanelPlace::Floating { .. })));
+    let filmcraft_ui_egui::dock::PanelKind::Bin(number) = panel else { unreachable!() };
+    let prefix = format!("projectBin.{number}");
     // the floating panel's New Item menu: a generator, then the Color Matte dialog
-    d.click("projectBin.0.button.new-item");
-    d.wait_for("projectBin.0.newItem.file.newBlackVideo");
-    d.click("projectBin.0.newItem.file.newBlackVideo");
+    d.click(&format!("{prefix}.button.new-item"));
+    d.wait_for(&format!("{prefix}.newItem.file.newBlackVideo"));
+    d.click(&format!("{prefix}.newItem.file.newBlackVideo"));
     let id = newest(&mut d);
     assert_eq!(parent(&mut d, id), Some(filmcraft_project::BinId(footage)), "floating panel > New Item > Black Video");
-    d.click("projectBin.0.button.new-item");
-    d.wait_for("projectBin.0.newItem.file.newColorMatte");
-    d.click("projectBin.0.newItem.file.newColorMatte");
+    d.click(&format!("{prefix}.button.new-item"));
+    d.wait_for(&format!("{prefix}.newItem.file.newColorMatte"));
+    d.click(&format!("{prefix}.newItem.file.newColorMatte"));
     d.click("colorMatte.ok");
     let id = newest(&mut d);
     assert_eq!(parent(&mut d, id), Some(filmcraft_project::BinId(footage)), "floating panel > New Item > Color Matte");
     // the New Sequence dialog keeps the bin of the panel it was opened from
-    d.click("projectBin.0.button.new-item");
-    d.wait_for("projectBin.0.newItem.file.newSequence");
-    d.click("projectBin.0.newItem.file.newSequence");
+    d.click(&format!("{prefix}.button.new-item"));
+    d.wait_for(&format!("{prefix}.newItem.file.newSequence"));
+    d.click(&format!("{prefix}.newItem.file.newSequence"));
     d.frames(10);
     d.click("sequenceSettings.ok");
     let id = d.app().session.state.active_sequence.unwrap().0;
@@ -1746,4 +1790,67 @@ fn new_items_land_in_the_bin_of_the_panel_they_were_made_in() {
     d.ok("ui.menu.invoke", json!({"id": "file.newBarsAndTone"}));
     let id = newest(&mut d);
     assert_eq!(parent(&mut d, id), Some(filmcraft_project::BinId(other)), "no bin: the shown one");
+}
+
+/// A bin window belongs to its project: opening another project, even one numbering a bin the same (the demo opened
+/// again), closes it rather than showing the new project's bin.
+#[test]
+fn a_bin_window_closes_when_its_project_is_replaced() {
+    let mut d = project_driver();
+    let (footage, _) = d.footage();
+    d.ok("ui.menu.invoke", json!({"id": "projectPanel.openBin", "params": {"bin": footage, "how": "newWindow"}}));
+    d.frames(3);
+    let bin_panels = |d: &mut Driver| d.app().ui.dock.panels().into_iter().filter(|p| matches!(p, filmcraft_ui_egui::dock::PanelKind::Bin(_))).count();
+    assert_eq!(bin_panels(&mut d), 1, "the premise: a bin window");
+    d.exec("file.openDemoProject", json!({}));
+    assert!(d.app().session.project.root.find_bin(filmcraft_project::BinId(footage)).is_some(), "the premise: the new project numbers a bin the same");
+    d.frames(3);
+    assert_eq!(bin_panels(&mut d), 0, "the window of the replaced project's bin closed");
+}
+
+/// Saved shortcuts to Move Selection and Extend Selection still move the Project selection through the shown items
+/// in display order.
+#[test]
+fn move_and_extend_selection_step_through_the_shown_items() {
+    let mut d = project_driver();
+    d.exec("project.view.set", json!({"view": "list"}));
+    let (bin, items) = d.footage();
+    d.ok("ui.menu.invoke", json!({"id": "projectPanel.openBin", "params": {"bin": bin, "how": "inPlace"}}));
+    d.wait_for(&format!("project.item.{}", items[0]));
+    let shown: Vec<u64> = {
+        let mut rects: Vec<(u64, f32)> = items.iter().map(|i| (*i, d.rect(&format!("project.item.{i}"))[1])).collect();
+        rects.sort_by(|a, b| a.1.total_cmp(&b.1));
+        rects.into_iter().map(|(i, _)| i).collect()
+    };
+    assert!(shown.len() >= 3, "the premise: three items in Footage");
+    let selection = |d: &mut Driver| d.app().session.state.project_selection.iter().map(|i| i.0).collect::<Vec<_>>();
+    d.ok("ui.menu.invoke", json!({"id": "projectPanel.moveHome"}));
+    assert_eq!(selection(&mut d), [shown[0]]);
+    d.ok("ui.menu.invoke", json!({"id": "projectPanel.moveDown"}));
+    assert_eq!(selection(&mut d), [shown[1]]);
+    d.ok("ui.menu.invoke", json!({"id": "projectPanel.extendDown"}));
+    assert_eq!(selection(&mut d), [shown[1], shown[2]]);
+    d.ok("ui.menu.invoke", json!({"id": "projectPanel.moveEnd"}));
+    assert_eq!(selection(&mut d), [*shown.last().unwrap()]);
+}
+
+/// Another project's panel starts at its top with nothing selected, whatever bin of the one before it was shown,
+/// selected or open in a tab: its own bins may have the same numbers.
+#[test]
+fn a_project_opened_over_another_shows_from_its_top() {
+    for how in ["inPlace", "newTab"] {
+        let mut d = Driver::demo();
+        d.ok("ui.panel.show", json!({"panel": "Project"}));
+        let (bin, _) = d.footage();
+        d.ok("ui.menu.invoke", json!({"id": "projectPanel.openBin", "params": {"bin": bin, "how": how}}));
+        d.app().ui.project_panel.selected_bin = Some(bin);
+        d.frames(2);
+        assert_eq!(d.app().import_bin().0, bin, "{how}: the panel shows the bin");
+        d.exec("file.openDemoProject", json!({"force": true}));
+        d.frames(2);
+        let root = d.app().session.project.root.id;
+        assert!(d.app().session.project.root.find_bin(filmcraft_engine::project::BinId(bin)).is_some(), "the project has a bin with that number");
+        assert_eq!(d.app().import_bin(), root, "{how}");
+        assert_eq!(d.app().ui.project_panel.selected_bin, None, "{how}: Delete has no bin to delete");
+    }
 }

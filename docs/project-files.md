@@ -8,7 +8,7 @@ writing them is `crates/format` (`filmcraft-format`); the engine's `file.*` comm
 ```json
 {
   "format": "filmcraft.project",
-  "schema_version": 19,
+  "schema_version": 22,
   "generator": "FilmCraft 0.12.0",
   "project": { "name": "…", "settings": { … }, "root": { … }, "items": { … }, "next_id": 48 },
   "view": { "open_sequences": [21, 50], "active_sequence": 50, "sequences": { "21": { "pps": 40.0, "scroll": 0.0, … } } }
@@ -24,10 +24,12 @@ writing them is `crates/format` (`filmcraft-format`); the engine's `file.*` comm
   order, the active one, each sequence's zoom, scroll and track heights, and each sequence's
   playhead (`filmcraft_project::ProjectView`). It is beside the project, not in it: it is not part of the
   edit, never an undo step, and changing it does not mark the project as changed. Opening a
-  project restores it when the Timeline preference "Restore open sequences when opening projects"
-  is on. It is outside the schema version: older builds ignore it, ids that are not sequences and
-  numbers out of range are dropped or clamped (a playhead also snaps to a frame of its sequence), and a `view` that cannot be read is ignored (the
-  project opens on its first sequence, as it does without one or with no open sequence in it).
+  project restores its sequence view when the Timeline preference "Restore open sequences when opening projects"
+  is on. Lined Script independently restores its open tabs in order and its active tab. In
+  `script_tabs`, a null tab ID represents Help. Help edits live only in memory. Older builds
+  ignore unfamiliar view fields. On load, FilmCraft drops missing or mismatched tab IDs, clamps
+  view values to their supported ranges, and snaps each playhead to a frame of its sequence.
+  A project with an unreadable or missing view opens on its first sequence and the Help script.
 - A coordinate of an effect's point parameter may be `null`. Point parameters use NaN for "auto"
   (the frame centre, or the source centre for `anchor`), and JSON writes NaN as `null`; it reads back
   as "auto". Placing a clip resolves these points at once. An interchange import resolves them
@@ -35,6 +37,23 @@ writing them is `crates/format` (`filmcraft-format`); the engine's `file.*` comm
   the renderer centres it, until Link Media (`media.relink`, `media.autoRelink`) reads the file
   and with it the real picture size; a file that merely comes back at its old path does not
   change it. `null` anywhere else is a damaged file.
+
+### Reuse work from another project
+
+Choose **File ▸ Import…** and select a `.fcproj`, or import it from the Media Browser.
+Its bins and items appear in the current Project panel bin. Open an imported sequence from
+that panel to edit its existing tracks, effects, transitions, keyframes, and graphics.
+The current project's name, settings, notes, and open tabs stay in place. Each imported
+project is one undo step.
+
+FilmCraft reads media and proxy paths relative to the source project. It references the
+original files in place. Missing originals and proxies are listed under File ▸ Link Media….
+The source project file and its media are left untouched.
+
+Use `file.import {paths: ["source.fcproj"], bin?}` through automation or
+`filmcraft-cli --project destination.fcproj --save import source.fcproj` from the shell.
+The result lists new timeline IDs in `sequences`. Each native-project entry under
+`documents` includes `path`, `items`, `sequences`, and `missingMedia`.
 
 ### Schema history
 
@@ -57,8 +76,28 @@ writing them is `crates/format` (`filmcraft-format`); the engine's `file.*` comm
 | 15 | Project notes | Project notes default empty; no-op step |
 | 16 | Marker and custom colors | Marker authors, custom marker/clip colors and named project palettes; existing presets remain unchanged and new fields default empty; no-op step |
 | 17 | Marker URLs | Marker URLs default empty; older builds refuse v17 instead of silently discarding saved URLs; no-op step |
-| 18 | Camera raw Source Settings | Defined in craft-libs for camera raw Source Settings on media items (#1078); this build does not have them yet. Builds from before the craft-libs pin move also wrote Script items as v18; those files upgrade normally; no-op step |
+| 18 | Camera raw Source Settings | Media items store white balance, exposure, highlights, demosaic quality and output colour space in `Interpretation::raw`. Absent settings use the values from the footage. Builds from before the craft-libs pin move also wrote Script items as v18; those files upgrade normally; no-op step |
 | 19 | Script items | Preserves screenplay rows, linked takes, marks, and independent thumbnail positions. Existing projects need no data rewrite; no-op step |
+| 20 | Mask colour ranges | Effect masks may carry a colour range; existing masks have none, and older builds refuse v20 instead of silently dropping saved colour ranges. This build keeps a mask's colour range as read and writes it back unchanged, but does not apply it yet; no-op step |
+| 21 | MXF components | MXF audio and picture components may have independent identities and paths; earlier media references, Script items, RAW settings and mask colour ranges keep their representation; no-op step |
+| 22 | Discrete 7.1 audio | Audio tracks, clip channel formats and a sequence's `audio_master` may be discrete 7.1 (`"Surround71"`, WAVE order L, R, C, LFE, Lrs, Rrs, Ls, Rs); existing layouts are unchanged, and older builds refuse v22 instead of failing on, or dropping, the new layout. This build has no 7.1 track yet: it refuses to open a file that uses `"Surround71"` (an unknown channel layout) rather than drop it, and an interchange 7.1 track comes in as stereo, with a warning in the import report; no-op step |
+
+### Releases
+
+Which released FilmCraft reads which schema. A release refuses a project written in a newer schema
+(see [Newer files](#newer-files)) and opens every older one.
+
+| Release | Writes | Reads |
+|---|---|---|
+| 0.21.0 | v19 | v1 to v19 |
+| the next release after 0.21.0 | v22 | v1 to v22 |
+
+**After 0.21.0, projects are saved in schema v22.** Projects saved by FilmCraft after 0.21.0 need
+that version or a later one: FilmCraft 0.21.0 and earlier refuse them with "this project was saved
+by a newer version of FilmCraft (project schema v22); this build reads up to v19. Update FilmCraft to
+open it." They do not open part of the file. Older projects open and upgrade as before. The first
+save over an older project keeps the original next to it as a backup (see below). The backup keeps
+the original's schema, so FilmCraft 0.21.0 can open it only when that schema is v19 or earlier.
 
 ### Migrations
 
@@ -91,6 +130,145 @@ A file with a `schema_version` newer than the build supports is **refused**, not
 
 Reading it partially and saving it back would silently drop whatever the newer version added.
 
+## Developer project-folder converter
+
+Use the native `project_folder` example to split a saved project into a new directory or
+rebuild a standard project file from that directory. Both destination parents must exist.
+The example is a command-line wrapper around `filmcraft_format::project_folder`, which is
+built for native targets only. The editor doesn't use project folders yet.
+
+```sh
+cargo run -p filmcraft-format --example project_folder -- pack edit.fcproj edit-folder
+cargo run -p filmcraft-format --example project_folder -- unpack edit-folder restored.fcproj
+```
+
+Each bin and project item (including each sequence) has its own JSON record. The
+`project.fcmod` manifest maps stable project IDs to filenames. Each filename is the
+lowercase SHA-256 digest of its contents. A separate record retains the project envelope,
+view, and item inventory. Bin order, unfiled items and extension fields survive conversion.
+The converter also carries camera RAW settings at `interpret.raw` through pack and unpack.
+Preserving those settings on a subsequent editor Save is tracked in #1078.
+Packing an older supported standard project applies the ordinary in-memory schema migrations.
+
+The converter rebases relative original-media and proxy paths against each destination
+document so offline media can still be relinked. It reads only project data. Media files
+stay where they are. When a Windows network share and the destination are on different
+volumes, the converter can retain an absolute UNC path. FilmCraft still applies its network
+access rules when it opens media. Moving a completed folder later can change what its relative paths
+resolve to, just as moving a standard project can.
+
+Packing reserves a fresh directory, reads the records back, reconstructs the project with
+FilmCraft's standard reader, and publishes the manifest last. An interruption can leave
+records in the new directory. A folder without a manifest is incomplete. Retry packing
+the original project into a fresh destination. Unpacking checks every referenced digest
+and record ID before publishing a new standard file. Both commands refuse occupied
+destinations and keep their inputs intact.
+
+Both supported folder layouts accept at most 100,000 bin and item records, a 16 MiB manifest,
+and 256 MiB of combined record data. A standard input or export must also fit FilmCraft's
+ordinary project size limit.
+
+### Incremental saves
+
+`project_folder checkout FOLDER NEW_FILE.fcproj` exports the current snapshot and prints
+its revision digest. Edit the exported file, then run
+`project_folder save FOLDER BASE_REVISION EDITED.fcproj` with that digest. A successful
+save prints the next digest. An unchanged save returns the same digest. A stale or busy
+writer gets an error and retains its edited file. A stale writer can check out a fresh
+snapshot before reapplying its edits.
+
+On a local filesystem the writer holds an OS lock across the revision check and commit.
+The lock file stays in the folder so later writers lock the same file.
+Changed records and the previous manifest are written first. Replacing the current manifest
+commits the entire edit, including moves between bins. Changed bin and item records acquire
+an internal UTC edit time and revision number. Imported edit times start unknown.
+The first changed save upgrades the folder to layout version 2, which retains its previous
+manifests by digest. Each save still reads and validates the complete project. Shared
+filesystem locking requires separate qualification.
+
+### Editor sessions
+
+`filmcraft_format::project_folder::FolderSnapshot` is an editor's open folder. `open` checks
+every record. `save` takes the project as last saved and as it is now, and writes only the
+records that differ, so an editor can save or discard one bin's changes on their own. Unknown
+fields of an edited record are kept where possible. A changed list is replaced whole unless each
+of its elements has an ID of its own, so editing one of a clip's effects also drops the unknown
+fields of the others. If keeping them would make the record unreadable, or read as something
+other than the edit, the record is saved without any of them. `while_current` runs a step with
+other writers locked out, if the folder is still at the revision the editor has.
+The first edit to a folder in an older schema rewrites all of its records in the current one.
+
+`save_transfers` saves one side of a sequence moved between bins:
+
+- **The destination alone.** The sequence keeps its ID there, and whatever plays it follows
+  the saved cut. The source bin's record isn't rewritten. Until that bin is saved, its entry
+  reads as a copy of the cut as it was. The copy is a new sequence, saved in its own record: it,
+  its tracks, clips, markers and transitions have new IDs, and it has only the fields this build
+  knows. The manifest's `copies` hold which entry it stands for.
+- **The source alone.** The revision keeps the cut as it left, in its `moves`. `rescue` and
+  `restore-copy` take that cut's digest in place of a historical revision, and
+  `project_folder move-backups FOLDER` lists them, newest first: revision number, source bin,
+  destination bin, sequence, the revision that last saved it there, and the cut.
+
+Builds from before these fields refuse a folder that has them, rather than save without them.
+
+### Crash-recovery checkpoints
+
+`CheckpointStore` writes checkpoints of a project that has unsaved changes, in a directory that
+belongs to one editing session. It isn't part of a project folder: a checkpoint publishes nothing
+to one, and needs nothing from one. The first checkpoint writes the whole project. Each later one
+appends the items that changed, the rest of the project if that did, and an index of where all of
+them are. Then the editor stores where the checkpoint is, such as in its recovery journal, and
+`load_checkpoint` reads it from there after a crash. Until that is stored, the checkpoint before
+is the one to recover, and it is still whole: nothing in the file is ever written over. When most
+of the file is out of date, the next checkpoint is a whole one in a new file. The old file goes
+once the new checkpoint is stored.
+
+### Recover a sequence
+
+Run `project_folder history FOLDER` to list revision numbers and digests, newest first.
+Use `project_folder restore-copy FOLDER BASE_REVISION HISTORICAL_REVISION SEQUENCE_ID`
+to add the old cut alongside the current one. The result prints the new project item ID
+and revision. The copy goes into the current cut's bin, or the root if the original
+was removed. The copy's tracks, clips, markers and transitions get new IDs, so editing
+one cut never changes the other. Existing media and nested sequences keep their IDs. If a
+required source is missing or changed, one deleted before that revision is back, its attached data
+changed, or the project LUT library differs, use `rescue` to export the historical cut as a separate project. Sources
+saved again by the editor without changes still count as unchanged.
+
+`project_folder rescue FOLDER HISTORICAL_REVISION SEQUENCE_ID NEW_FILE.fcproj` writes
+a standard project with the selected cut, its transitive sources and a fresh root bin.
+It follows subclips, nested sequences, multicam angles and merged sources. File-backed
+media and proxy references are rebased to the destination. The root manifest, requested
+history chain, envelope and required item payloads must still be readable. Unrelated bins
+and items can be missing. This command leaves the damaged folder available for further
+recovery. Keep a separate backup for loss of the underlying volume.
+
+### Earlier versions
+
+Every save keeps the version it replaces. To stop them piling up, a folder has a limit on its bin
+backups. A save makes one of each bin it changes: the bin as it was before. A save that changes no
+bin, only project settings for example, makes one of the root bin. The default limits are 2,000
+backups of all bins together and 2,000 of any one bin. `set_retention_policy` changes them or turns
+cleanup off.
+
+`clean_up` (or `project_folder clean-up FOLDER`) brings a folder past a limit down to 90% of
+it. It retires the oldest versions, and deletes the records that only they use. A version that
+backs up several bins stays while any of them is within its own limit, so another of them can
+keep more than that. `history` leaves retired versions out, and `rescue` and `restore-copy`
+refuse them. These always stay, and don't count:
+
+- the live version, and those kept with `keep_version`
+- the cuts that moved sequences can be recovered from
+- what a move that is only half saved relies on (`TransferSave::pending_sources`)
+
+`recovery-retention.json` in the folder holds the limits and which versions are retired. It is
+written before any record is deleted, so a cleanup that was interrupted can be finished by the
+next. One runs beside an editor: it takes the writer lock for moments at a time, and a save waits
+up to a second for that. If the live version is damaged, or a version that should stay has records
+missing, nothing is deleted, as an older version may be the only whole one. Manifests of retired
+versions stay in the folder.
+
 ## Saving is atomic
 
 Every write of a project file, auto-save, recovery snapshot or preferences file goes through
@@ -104,25 +282,40 @@ Every write of a project file, auto-save, recovery snapshot or preferences file 
 A crash, `kill -9` or power cut at any point leaves either the complete old file or the complete new
 one. If a step fails, the temp file is removed and the old file is untouched.
 
+An auto-save is always a new file, so it is renamed to its name only if nothing has that name yet.
+exFAT on macOS can't do that in one step: there FilmCraft first claims the name with an empty file,
+and a crash in between leaves that empty file. One left in a project folder doesn't stop later saves.
+
 Atomic writes keep the file whole, but they don't merge: of two sessions that opened the same project,
 the one that saves last replaces what the other saved. `filmcraft-cli --save` runs take turns on a lock
 to avoid that ([agents.md](agents.md)); the desktop app and `mcp` sessions don't.
+
+A save through a symbolic link follows it. The file the link points to is replaced, with the temp file
+in that file's folder, and the link stays as it was. A link to a file that doesn't exist is an error,
+and nothing is written.
 
 ## Commands
 
 | Id | Menu | |
 |---|---|---|
+| `file.newProject {name?, path?, force?}` | File ▸ New ▸ Project… (⌥⌘N) | start an empty project; with `path`, saved there as a new file it is named after |
 | `file.save {path?}` | File ▸ Save (⌘S) | write to the project's path (or `path`) |
 | `file.saveAs {path}` | File ▸ Save As… (⇧⌘S) | write and adopt the new path |
 | `file.saveCopy {path}` | File ▸ Save a Copy… (⌥⌘S) | write a copy; the project keeps its path and unsaved state |
 | `file.revert` | File ▸ Revert | reload the last saved version, discarding changes |
 | `file.open {path}` | File ▸ Open Project… (⌘O) | returns `{schemaVersion, migrated}` |
 
+In the UI, New Project (File ▸ New ▸ Project… and Home's card) opens a window that asks for a name and a folder,
+and Create saves the project there. It starts in the folder the last project was created in, or in Documents, and
+never replaces a file. In the web app, it asks only for a name and the project starts unsaved. Importing media with
+no project open starts an unsaved one too.
+
 In the UI, Save / Save As / Save a Copy without a `path` show a file dialog.
 Open Project… shows one too. In the desktop app, when the current project has unsaved changes, it
 then asks *"Save changes to 'X' before closing?"* with **Cancel**, **Don't Save** and **Save**, and
-the chosen project opens after Save or Don't Save. File ▸ Open Recent and the Recent list on Home
-ask the same way.
+the chosen project opens after Save or Don't Save. File ▸ Open Recent and Home's Recent list ask the
+same way. So do New Project's Create, where **Cancel** goes back to its window, and Demo Project, from File ▸ New,
+Home's card and the empty Timeline. A script's `engine.execute` isn't asked: see the copy below.
 
 ## Auto Save
 
@@ -145,6 +338,17 @@ unsaved project uses `<data dir>/Auto-Save/`. After each write the oldest copies
 deleted. Only files named exactly `<name>-<timestamp>.fcproj` or `<name>-<timestamp>-<unix seconds>.fcproj` are ever deleted. An auto-save is an
 ordinary project file: open it with File ▸ Open Project. `file.listAutoSaves` lists them, newest
 first.
+
+Before New Project, Open Project, Demo Project or Import with `replace` replaces a project that has
+unsaved changes, the project is written to its auto-save copies at once, also when it was never
+saved, and the command's answer names that file in `snapshot` (New, Open and Demo answer `null`
+when nothing was unsaved; Import leaves it out).
+The copy stores media paths the way an auto-save does. When there is nowhere to keep a copy (no
+auto-save folder) or it can't be written, the command refuses and leaves the project as it is,
+unless `{"force": true}` says to discard the changes, as Close Project's `force` does. The web build
+has no auto-save folder and is unchanged: it takes no snapshot, and its crash-recovery copy follows
+the project that replaces it. `file.listAutoSaves` takes `name` (and `dir`, the folder a `snapshot`
+went to) to list a replaced project's copies after the switch.
 
 Project Settings ▸ Scratch Disks can send auto-saves (Project Auto Save), render previews (Video
 Previews), captured and generated media (Captured Audio and Video, also the default for proxies)
@@ -235,11 +439,12 @@ write (two fsynced files).
 | `file.discardRecovery {id?, all?}` | delete a candidate's journal |
 | `file.autoSaveNow` | write an auto-save now (if anything is unsaved) |
 | `file.autoSaveStatus` | prefs, folders, last auto-save / journal times, last encode/write ms and bytes |
-| `file.listAutoSaves` | auto-save files of the current project, newest first |
+| `file.listAutoSaves` | auto-save files of the current project, newest first; `name` and `dir` list a replaced project's copies |
 | `prefs.get {key?}` / `prefs.set {key, value}` or `{values:{…}}` / `prefs.reset {category?}` | settings (below) |
 
-UI automation ids: `recovery.recover`, `recovery.later`, `recovery.discard`, `recovery.item.<n>`;
-`revert.yes`, `revert.no` (File ▸ Revert asks first when invoked without params).
+Answer the recovery and Revert prompts through the `choice` field of `ui.dialog.set` or
+`ui.dialog.confirm`. File ▸ Revert asks first when invoked without params on a project with
+unsaved changes; on a clean project it reverts without a prompt.
 
 ## Settings
 
@@ -261,14 +466,14 @@ opens the dialog on a page.
 | Category | Takes effect |
 |---|---|
 | General | At Startup (Show Home = demo project, Open Most Recent, empty project; recent projects are remembered on open/save), Show Tool Tips |
-| Appearance | Appearance Mode `appearanceMode` (`auto` = Sync with system / `dark` (default) / `light`; the header button and View ▸ Appearance ▸ Next Appearance Mode cycle it), Dark Theme `darkTheme` (`darkest` (default) / `dark`), Light Theme `lightTheme` (`light`), highlight colour, accessible contrast. `colorTheme` (Darkest / Dark / Light) is legacy input: setting it (older files and clients, View ▸ Appearance ▸ a theme) selects that theme and fixes the mode to its family; a file without `appearanceMode` migrates to its theme's fixed mode. It is kept in line with the choices: the theme a fixed mode shows, the dark theme in Auto |
+| Appearance | Appearance Mode `appearanceMode` (`auto` = Sync with system / `dark` (default) / `light`; the header button and View ▸ Appearance ▸ Next Appearance Mode cycle the store's mode), Dark Theme `darkTheme` (`darkest` (default) / `dark`), Light Theme `lightTheme` (`light`), highlight colour, accessible contrast. `colorTheme` (Darkest / Dark / Light) is legacy input: setting it (older files and clients) sets that theme and fixes the mode to its family; a file without `appearanceMode` migrates to its theme's fixed mode. These appearance values seed the suite theme store once, while no selection is saved; from then on the store's selection (`appearance.lastSuite`, written only by the interface and refused by `prefs.set`) is the theme shown, and View ▸ Appearance or `ui.set` `theme` changes it. It is kept in line with the choices: the theme a fixed mode shows, the dark theme in Auto |
 | Audio | Automatch Time, Large Volume Adjustment, automation keyframe thinning (linear, minimum time) |
 | Audio Hardware | device class (cpal host), output device, I/O buffer size, sample rate, force document rate, Output Mapping (programme L/R → device channels) |
 | Auto Save | the auto-save ring and the crash-recovery journal |
 | Color | stored only (display colour management, EDR monitoring, HDR graphics white) |
 | Graphics | new text layers: smart quotes, ligatures, default font |
 | Labels | the 16 label names and colours (timeline, Project panel, Edit ▸ Label), label defaults for imported movies / video / audio / stills and new sequences, Label Color Presets: JSON files (`{"name", "labels": [16 × {"name", "color": "#rrggbb"}]}`) in `<data dir>/Label Presets`, built in: "Default" (the labels FilmCraft ships with), "Bright" (16 saturated hues) and "Roles" (B-Roll, Footage, Dialogue… named so the label defaults land on matching roles) (`labels.presets`, `labels.importPreset {path}`, `labels.exportPreset {path}`, `labels.deletePreset {name}`; `labels.preset` is the selected one) |
-| Media | Indeterminate Media Timebase (frame rate of stills), Default Media Scaling (Scale to / Set to frame size when a clip of another size is edited in), Enable proxies |
+| Media | Indeterminate Media Timebase (frame rate of stills), Default Media Scaling (Scale to / Set to frame size when a clip of another size is edited in), Enable proxies, Find media (which saved path of a media file a project tries first: relative to the project, the default, or the saved location; see Stored paths) |
 | Media Analysis & Transcription | auto-transcribe imported clips (scope "all imported"), speech model, default language / auto-detect, speaker labelling (defaults of `transcript.generate`) |
 | Media Cache | location (`<data dir>/Media Cache` by default; unsaved projects' render previews live there), automatic deletion (older than N days / beyond N GB), Delete… (`mediaCache.clean {all?}`, `mediaCache.info`) |
 | Memory | frame cache budget of the monitors and thumbnails |
@@ -295,6 +500,31 @@ the same name. The field is optional (`skip_serializing_if`); it and `ProjectSet
 v6, so builds that would drop them on save refuse the file instead. Projects from older builds
 have no identity, so relinking them skips the fingerprint check.
 
+FilmCraft also records what it last read of each file (`MediaClip::last_read`, a `FileRecord`):
+the item's **record of its original** (`MediaClip::original`). A record is one read of one file,
+and all of it comes from that read: the file; its **stamp** (size and modification time in
+nanoseconds from 1970, the time hex-encoded like the fingerprint, with a `-` before a time before
+1970), the stamp of the file held open; and its identity, read through that same open. The read
+resolves the path once, to its final file with symbolic links resolved, opens that file and names
+it in the record: `link/../a.mov` is the file the link's target folder holds, not `a.mov` beside
+the link, and a link retargeted around the open never puts another file's name on what was read. A
+path that reaches no file, and the browser's name for a file it was given, are kept as given.
+Files are read at import, when the media watcher reads a changed file again, when a relink (Link
+Media, Replace Footage, Reconnect Full Resolution Media) opens its candidate, and, for an item with
+a proxy made from a recorded file, when opening a project, or an import that finds a missing file
+again, finds that the item's path reaches another file, the file has another stamp, or the record
+has no identity. A read is of the file, whichever item it was made for: it is kept as the latest
+read at the path its item names (below). A part the read
+couldn't take is unknown, never kept from another read: the stamp where the host keeps no
+modification time (the browser), the identity where the bytes are still loading (an interchange
+import in the browser) or the file won't open as media. Before any read of this build reached an
+item (its file missing since an older build saved the project), its record of its original is
+what the project saved of the file: its path and the identity import took, its stamp unknown.
+Attaching a proxy records beside it the original it was made from (`MediaClip::proxy_made_from`,
+a record of the same kind). Both fields are optional and need no schema step: a project from an
+older build, or saved by one, has neither. Its proxies are never stale, as before, and its items
+are recorded as this build reads their files.
+
 ### Offline media
 
 - **Opening a project** checks every file (`media.findMissing`). Missing items don't stop the open.
@@ -312,14 +542,26 @@ have no identity, so relinking them skips the fingerprint check.
   `craft-docpath`); a relative path is taken from the document's folder. Other paths (another
   computer, a device) count as missing: the item shows the offline slate, the open says why, and
   the Link Media dialog lists it. A file imported or linked in this session is opened as given.
+- **Relative and saved locations.** A project file stores a media or proxy path relative to its
+  own folder when it can, so a project and the media beside it can move together (#3067). For
+  each path stored that way it also keeps the file's absolute path (`project.saved_media_paths`,
+  by media item). Opening tries both and uses the first that names a file, so a project file
+  copied away from its media, such as a template duplicated for each video, still finds it
+  (#5568). Settings ▸ Media ▸ Find media picks the order (`media.findMedia`:
+  `relativeFirst`, the default, or `savedLocationFirst`). It matters only when both paths name a
+  file, for example a template folder copied whole while the original is still in place:
+  relative first uses the copy's media. Both paths follow the rules above. The field is
+  optional and needs no schema step: a build that does not know it opens the file and only
+  loses the fallback. Files saved by v0.21.0 have relative paths only; a copy of one that has
+  lost its media needs Link Media once, and saving it again stores both.
 
 ### Link Media
 
 | Command | |
 |---|---|
-| `media.findMissing` | `{missing: [{item, name, fileName, path, status: missing\|offline\|proxyMissing, duration, startTimecode}]}` |
-| `media.status {item?}` | per item: `online`, `missing`, `offline`, `unreadable` or `generated`, plus identity and proxy |
-| `media.linkMedia` | File ▸ Link Media… (rescans; the UI opens the dialog) |
+| `media.findMissing` | `{missing: [{item, name, fileName, path, status: missing\|offline\|proxyMissing\|proxyStale, duration, startTimecode}]}` |
+| `media.status {item?}` | per item: `online`, `missing`, `offline`, `unreadable` or `generated`, plus identity and proxy (`{path, online, stale}`) |
+| `media.linkMedia` | File ▸ Link Media… (rescans; the UI opens the dialog when an item is missing or offline, else its status line says all media is online and how many proxy files are missing or out of date) |
 | `media.relink {item, path, force?, confirmScriptSameFootage?, relinkOthers?=true, alignTimecode?, match?}` | check, link, then the others |
 | `media.autoRelink {from, to}` / `{folder}` | batch relink: a folder-prefix remap, or a search of a folder tree |
 | `media.search {folder, item?, exactName?=true}` | ranked candidates with `ok`, `identityMatch`, `problems` |
@@ -352,7 +594,7 @@ its original file preserves Script marks and candles. If a relink candidate cann
 the same file and a linked Script take has marks, the command stops before changing any media.
 The Link Media dialog asks for an explicit same-footage confirmation; command clients may pass
 `confirmScriptSameFootage: true` after review. This preserves the marks; to use different footage,
-replace the take in the Script window instead.
+replace the take in the Lined Script window instead.
 
 Link Media dialog automation ids: `linkMedia.row.<n>`,
 `linkMedia.match.<fileName|extension|clipId|duration|mediaStart|metadata>`, `linkMedia.alignTimecode`,
@@ -360,17 +602,18 @@ Link Media dialog automation ids: `linkMedia.row.<n>`,
 `linkMedia.search`, `linkMedia.candidate.<n>`, `linkMedia.preview`, `linkMedia.link`,
 `linkMedia.locate`, `linkMedia.offline`, `linkMedia.offlineAll`, `linkMedia.cancel`,
 `linkMedia.scriptMarks.cancel`, `linkMedia.scriptMarks.confirm`.
-Make Offline: `makeOffline.keep|delete|ok|cancel`. In the Project panel, offline items get a
+Make Offline: `makeOffline.deleteFiles.keep|delete`, `makeOffline.ok|cancel`. In the Project panel, offline items get a
 broken-link badge (`project.item.<id>.offline` in Icon and List view), and items with a proxy get
-a **P** badge (`project.item.<id>.proxy`). Hovering an Unreadable badge shows why the file cannot
-be read, such as "no decoder for Apple Intermediate Codec video".
+a **P** badge (`project.item.<id>.proxy`); a stale proxy's badge reads **Out of date** in the
+warning colour and its tip says why. Hovering an Unreadable badge shows why the file cannot be read, such as "no
+decoder for Apple Intermediate Codec video".
 
 ### Proxies
 
 | Command | Menu | |
 |---|---|---|
 | `media.createProxies {items?, preset?, destination?, attach?=true, wait?}` | Clip ▸ Proxy ▸ Create Proxies… | background job; attaches when done |
-| `media.attachProxies {item, path}` / `{items, paths}` | Attach Proxies… | duration within one frame and the same frame rate are required; size and aspect may differ |
+| `media.attachProxies {item, path}` / `{items, paths, byName?}` | Attach Proxies… | duration within one frame and the same frame rate are required; size and aspect may differ. `items` and `paths` pair in order and must have the same non-zero length, with no empty path. With `byName: true` the paths come in any order and each pairs with the clip it is named for: the clip's file name, else `<name>_Proxy` or `<name>_Proxy <n>` (the names Create Proxies writes), extensions aside and ignoring case; refused when a clip is left without a file, two files of one name fit the same two clips, or two clips share a name. With several clips selected, Attach Proxies… asks for one file per clip and pairs them this way (the desktop app; in the browser one clip at a time). All or nothing, one undo step |
 | `media.detachProxies {items?}` | Detach Proxies | |
 | `media.reconnectFullRes {item, path}` | Reconnect Full Resolution Media… | link the full-resolution file of a clip that has a proxy |
 | `media.toggleProxies {enabled?}` | View ▸ Toggle Proxies, monitor button | Preferences ▸ Media ▸ `media.enableProxies` |
@@ -394,6 +637,145 @@ full resolution (48 dB at ½ playback resolution). **Export always uses full res
 (`MediaPool::full_res_provider`). Toggling proxies bumps the revision so caches refresh, but it is
 not an edit and doesn't mark the project as modified.
 
+A proxy is **current** only when the project's two records prove it was made from the file its
+item reads: `proxy_made_from` against the item's record of its original
+(`MediaClip::proxy_is_stale`). Both identities are known and equal, and so are both stamps where
+both are known, wherever the two files are. Nothing is read to decide it, so playback, the
+monitors' picture keys, `media.status`, `media.findMissing` and the Project panel all decide it
+from the project alone. Anything short of that proof is **stale**:
+
+- **Another identity** is another file, whatever the stamps say: two files can have one size and
+  modification time.
+- **Another stamp** is another file too, wherever it is: an identity reads only the first and last
+  MiB, so a file written over in the middle keeps it, at its own path or carried to another by a
+  copy, a hard link, a move or Collect Files. A file whose time alone changed (`touch`) counts as
+  written over too, as the watcher already treats it.
+- **An unknown identity** on either side proves nothing: an interchange import whose identity was
+  still loading, a file that won't open as media, an item that records no identity at all. The
+  identity is taken at the next whole read of the file (a change the watcher reads, a relink, the
+  project opened with a proxy on the item); the browser keeps no stamps, so there only a relink
+  reads it again.
+
+So a copy of the original is the file the proxy was made from only when it kept the original's
+time, as a Finder copy, `cp -p` and a folder moved whole do: a moved project, a link to such a copy
+and Reconnect Full Resolution Media keep a current proxy current on it; Collect Files proves its
+own copy instead (below). An
+original that goes missing keeps the record of its last read, so its proxy stands in for it. A
+proxy attached by an older build records nothing it was made from and is never stale, as before.
+
+**The cost of asking for proof.** A proxy can go stale where its original's content didn't
+change: a file with another stamp is stale even when its bytes are the same (touched, a copy
+that didn't keep its time, as `cp` without `-p` makes it, or a copy on a FAT or exFAT drive, which
+store times coarsely), and so is a proxy whose item's record has no identity. The monitors then
+play the original, as export does, until Create Proxies makes a new proxy, which is always safe.
+
+**What can't be seen:** a file written over at the same size with its modification time set back,
+or another file with the same identity and stamp. Telling those apart would mean reading every
+byte.
+
+A change is seen when FilmCraft reads the file anew: the media watcher reading a changed file again
+(Settings ▸ Media ▸ Automatically refresh growing files, or `media.refreshChanged`), a relink,
+Reconnect Full Resolution Media, and, for an item with a proxy, an import that finds a missing file
+again and opening the project. Opening a project reads no file's content: it starts a job that
+reads whole each file a proxy's record needs, once however many items name it: one at a new path (a
+moved project's), with another stamp, or whose record has no identity, whether automatic refresh is
+on or off. Until that read lands, each item on the file records only what a stat of it tells, with
+no identity, so its proxy proves nothing and the original plays; a copied original written over
+before the project opens there is so seen before its proxy is read. Other items keep their records,
+at no read: what a project saved of each
+file is the last read of it where the item's path still reaches that file, or no file, and the
+watcher's first look compares the file with it, so a file changed since the save, or replaced after
+the project opens, is read then. At a new path (a moved project) the first look only remembers the
+file, so a project whose copies didn't keep their times isn't read whole there. Each look of the
+watcher compares the file at a path with the stamp the last look saw, and with what each item on
+the path records of the file its latest read names (an import, a link, a project's saved record):
+a file changed since an item read it is read again for it, at the first look too, and though a
+read made for another item came after the change. A path with no read yet is only remembered. A
+path the project stopped naming keeps its read and drops its stamp; an item that names it again
+records that read (a history change gives every item the latest read at its path), so one written
+over while no item named the path is read when the item comes back to it. The file of media made
+offline isn't looked at, but keeps the stamp it was last seen with, so a change made meanwhile is
+read at the first look after the media comes back (an undo of Make Offline), and a proxy made from
+the file before is then stale; meanwhile such media still takes the reads made for every item on
+its file, as when the watcher reads it for other media there.
+**With automatic refresh off, a file replaced on disk is seen only on those occasions**: until then
+the item's record, the monitors' decoder and the proxy all still describe the file as it was read. A
+changed file that won't open (refused, or not media FilmCraft reads) is recorded by the stamp the
+watcher saw, its identity unknown, so its proxy is stale, and the pool lets go of the source it
+opened from the file before: the item shows the file as it is, the offline slate, rather than the
+old file through a source still holding it open. The watcher tries such a file again only once its
+stamp changes again: one that becomes readable without a new size or modification time is read
+again by a relink, or, for an item with a proxy, an import that finds it or the project opened
+again. A missing original that comes back unreadable is recorded the same way: by the watcher if it
+has a read or a stamp of the file from before it went missing, else by an import that finds it, a
+relink or the project opened again; until then its proxy stands in for it. What was read of a file
+is a fact about the file, not an edit. Every read of a file is kept as the latest read at the path
+its items name, beside the watcher's stamp of that path (`Session::media_stamps`). A read the
+watcher makes, or one made when the pool opens the project's files anew once its job finishes, is
+every item's on the path at once. An import's or a link's read is its own item's: another item on
+the file keeps the
+source it opened, and its record, until the watcher reads the file for it, which it does at its
+next look when that item's record no longer matches the file, as after an import of a file another
+item names, written over since that item read it. Undo, redo, a revert and a cancelled gesture give
+every item the latest read at its path, whichever edit or look made it: an undo can't bring back a
+file written over since, even across links away from the file and back. An item whose record
+changes so lets go of the source the pool opened under the old one, and reads the file anew. A
+project saved before the change is compared, once opened again, with the file as it is then.
+
+A stale proxy is not read: the monitors show the original, as export does. `media.findMissing` lists
+an item by its original's status first: `missing` or `offline` when the original is missing or made
+offline, whatever its proxy; otherwise `proxyMissing` when its proxy file is missing, and
+`proxyStale` only after those. `media.status` gives a stale proxy `stale: true` whatever the
+original's status. Its badge and the List view's Proxy column read **Out of date** (the column reads
+**Attached** for a current proxy). Create Proxies makes a new one, made from the file the item reads
+now.
+
+A proxy job opens a copy of the file of its own, and its proxy records what that copy read: the
+stamp the open file had and its identity, read through the copy's own reader. So no file put at the
+path in its place (renamed over it, or saved by replacing it) before or after the open changes what
+it was made from. That covers replacing the file at its path only: a write into the open file
+itself, in place, still changes what the job reads, while its record keeps the stamp the file had at
+the open; once FilmCraft reads the file again, the new stamp makes the proxy stale. The copy's
+reader, reopened after the pool of open files closed it, reaches only the file it opened on unix
+(its device and inode). On Windows it can compare the file's length alone, as `std` exposes no
+stable file identity there, so a file at least as long put at the path while the job runs can be
+read in its place. A file that won't open as it is now makes no proxy: the job never reads the
+monitors' source instead, which may hold the file as it was.
+
+A job's output goes into the project only if, when the job ends, its item names the path and length
+it named when the job started, and the records prove that the copy the output was encoded from is
+the file the item records; each output is checked against its own copy, so a job that read one
+item's file twice never takes one output for the other. Proxies and ingest transcodes alike: an
+output whose item records no identity is refused, and so is one whose item's record is older than
+the file the job read (a file changed since FilmCraft last read it, until the watcher or another
+read reads it anew). An original that went missing while the job ran was not read since, so its
+record still proves the copy: its proxy attaches and stands in for it, and its transcode is linked
+in its place. Proxies written without attaching them (`attach: false`) are the job's whole product,
+so no change to their originals refuses them.
+
+A proxy attached by hand records its item's record of its original; attached while the original
+is missing, that is the record of its last read, or what the project saved of it (above), so a
+later link to other footage makes it stale. A relink records the candidate it checked, as its open
+read it, even if the path names another file by the time the link is made. A link (Link Media,
+Replace Footage, Reconnect Full Resolution Media, `force` included) moves what a proxy was made
+from to the new file only when the records prove the proxy was made from the file the link read: a
+current proxy stays current on a copy of its original that kept its time, and a later change of
+that copy shows by its stamp. Otherwise the proxy keeps what it was made from, and is stale on the
+new file: Reconnect to the item's own path, written over since FilmCraft last read it, compares the
+file it opened, not the records from before.
+
+Collect Files copies each original whole. It lists a proxy that records what it was made from,
+and Calculate counts it, only when a read of the original as it is on disk, whatever the project
+last read of it, proves the proxy was made from that file. The job takes the proxy along only when
+the original is still that read once it is copied, its modification time known both times, and the
+copy is that file: an edit of the source during the copy, even one its identity can't see, or a
+time that can't be read, leaves the proxy behind, and the job's result (`jobs.list`) and the Events
+log say how many proxies stayed behind and why. The proxy's copy then records the original's copy
+as what it was made from, so it is current there. A proxy not listed is left behind, and the
+collected item has none. A proxy attached by an older build records nothing it was made from: it
+is copied along
+with an original copied whole, as it was, and still records nothing.
+
 **Cost.** These numbers are from `proxy_playback_perf_4k`, an ignored test: `RAYON_NUM_THREADS=1
 cargo test --release -p filmcraft-engine proxy_playback_perf_4k -- --ignored --nocapture`. It plays a
 2 s 3840×2160 H.264 clip (ffmpeg `testsrc2`, libx264) on one core of the development Mac and reports
@@ -416,7 +798,7 @@ Create Proxies dialog ids: `proxies.preset.<id>`, `proxies.destination`, `proxie
 ### Ingest settings
 
 `project.ingestSettings {enabled, action: copy|transcode|createProxies|copyAndCreateProxies,
-destination?, preset?}` (Project Settings ▸ Ingest) acts on every `file.import`:
+destination?, preset?}` (Project Settings ▸ Ingest) acts on media files directly imported with `file.import`:
 
 - **copy** copies the file to the destination (default `<media folder>/Ingested Media`), checks the
   copy's fingerprint against the original, and then uses the copy;

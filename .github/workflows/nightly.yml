@@ -1,8 +1,9 @@
 name: FilmCraft unsigned nightly
 
-# Enabled for supervised manual runs by the reviewed manual actors only; no schedule yet.
-# A later explicit opt-in may add a cadence (and a scheduled completion dispatcher with it).
+# Automated daily schedule (03:00 UTC) plus supervised manual runs by the reviewed manual actors.
 on:
+  schedule:
+    - cron: '0 3 * * *'
   workflow_dispatch:
 
 permissions:
@@ -32,4 +33,5 @@ jobs:
       # craft-common-actions main commit that merged the exact-analysis admission (#371, after #370,
       # #369 and #364).
       platforms: '["windows-x86_64","linux-x86_64","macos-aarch64"]'
+      freebsd-packages: true
       linux-package-formats: '["deb","rpm","appimage","flatpak","oci","arch"]'

@@ -590,6 +590,54 @@ fn ripple_trim_shifts_following() {
 }
 
 #[test]
+fn ripple_trim_moves_sync_locked_caption_tracks() {
+    // V1: a [0,10), b [10,20). C1 has a caption over b and one before the cut; C_Locked and C_Unsynced stay put.
+    let setup = || {
+        let mut fx = Fx::new();
+        let v1 = fx.v(0);
+        let a = fx.put(v1, 0, 10, 0);
+        let b = fx.put(v1, 10, 10, 0);
+        let c1 = fx.add_caption_track("C1", CaptionFormat::Subtitle);
+        fx.add_caption(c1, 2, 4, "before");
+        fx.add_caption(c1, 12, 4, "over b");
+        let locked = fx.add_caption_track("C_Locked", CaptionFormat::Subtitle);
+        fx.add_caption(locked, 12, 4, "locked");
+        fx.seq.caption_track_mut(locked).unwrap().locked = true;
+        let unsynced = fx.add_caption_track("C_Unsynced", CaptionFormat::Subtitle);
+        fx.add_caption(unsynced, 12, 4, "unsynced");
+        fx.seq.caption_track_mut(unsynced).unwrap().sync_lock = false;
+        (fx, a, b, c1, locked, unsynced)
+    };
+    let untouched = |fx: &Fx, locked, unsynced| {
+        assert_eq!(fx.caption_spans(locked), vec![(12, 4, "locked".into())]);
+        assert_eq!(fx.caption_spans(unsynced), vec![(12, 4, "unsynced".into())]);
+    };
+
+    // trim(): a longer tail opens a gap, a shorter tail closes it, and the head edge does the same
+    let (mut fx, a, b, c1, locked, unsynced) = setup();
+    let mut n = fx.next;
+    trim(&mut fx.seq, a, Edge::Out, TrimMode::Ripple, f(4), &mut Fx::ctx(&mut n)).unwrap();
+    assert_eq!(fx.caption_spans(c1), vec![(2, 4, "before".into()), (16, 4, "over b".into())], "longer tail");
+    trim(&mut fx.seq, a, Edge::Out, TrimMode::Ripple, -f(6), &mut Fx::ctx(&mut n)).unwrap();
+    assert_eq!(fx.caption_spans(c1), vec![(2, 4, "before".into()), (10, 4, "over b".into())], "shorter tail");
+    trim(&mut fx.seq, b, Edge::In, TrimMode::Ripple, f(2), &mut Fx::ctx(&mut n)).unwrap();
+    assert_eq!(fx.caption_spans(c1), vec![(2, 4, "before".into()), (8, 4, "over b".into())], "shorter head");
+    trim(&mut fx.seq, b, Edge::In, TrimMode::Ripple, -f(1), &mut Fx::ctx(&mut n)).unwrap();
+    assert_eq!(fx.caption_spans(c1), vec![(2, 4, "before".into()), (9, 4, "over b".into())], "longer head");
+    untouched(&fx, locked, unsynced);
+
+    // ripple_trim_group(): the same, for one clip and for a group
+    let (mut fx, a, _b, c1, locked, unsynced) = setup();
+    let mut n = fx.next;
+    ripple_trim_group(&mut fx.seq, &[a], Edge::Out, f(3), &mut Fx::ctx(&mut n)).unwrap();
+    assert_eq!(fx.caption_spans(c1), vec![(2, 4, "before".into()), (15, 4, "over b".into())], "longer tail");
+    ripple_trim_group(&mut fx.seq, &[a], Edge::Out, -f(5), &mut Fx::ctx(&mut n)).unwrap();
+    assert_eq!(fx.caption_spans(c1), vec![(2, 4, "before".into()), (10, 4, "over b".into())], "shorter tail");
+    untouched(&fx, locked, unsynced);
+    fx.seq.check().unwrap();
+}
+
+#[test]
 fn ripple_trim_group_takes_a_split_edit_along() {
     // V1: a [0,10) then b [10,20). b's linked sound leads it by 4 on sync-locked A1: [6,20).
     let mut fx = Fx::new();
@@ -934,6 +982,114 @@ fn rate_stretch_and_speed() {
     assert!((s - 0.5).abs() < 1e-9);
     set_speed(&mut fx.seq, a, 2.0, false, true, &mut Fx::ctx(&mut n)).unwrap();
     assert_eq!(fx.spans(v1), vec![(0, 5)]);
+}
+
+#[test]
+fn speed_change_with_ripple_moves_sync_locked_captions() {
+    use filmcraft_project::{Caption, CaptionFormat, CaptionTrack};
+    for speed in [2.0, 0.5] {
+        let mut fx = Fx::new();
+        let v1 = fx.v(0);
+        let a = fx.put(v1, 0, 10, 0);
+        let later = fx.put(v1, 10, 10, 0);
+        let mut tr = CaptionTrack::new(TrackId(900), "c".into(), CaptionFormat::Subtitle);
+        tr.captions.push(Caption { id: ClipId(1), start: f(12), duration: f(2), text: "x".into(), speaker: None, cue_id: None, settings: String::new() });
+        fx.seq.caption_tracks.push(tr);
+        let mut n = fx.next;
+        set_speed(&mut fx.seq, a, speed, false, true, &mut Fx::ctx(&mut n)).unwrap();
+        let clip_moved = fx.seq.find_item(later).unwrap().1.start - f(10);
+        assert_ne!(clip_moved, Tick::ZERO);
+        let caption_moved = fx.seq.find_caption(ClipId(1)).unwrap().1.start - f(12);
+        assert_eq!(caption_moved, clip_moved, "speed {speed}: the caption did not move with the later clip");
+    }
+}
+
+#[test]
+fn speed_change_with_ripple_retimes_the_captions_over_the_clip() {
+    // a 10-frame clip with two-frame captions at 0, 3, 6 and 8, and one at 12 after the clip:
+    // the speed change plays the same material faster or slower, so the captions over the clip
+    // are retimed with it (none is deleted) and the later one moves with the later clips
+    use filmcraft_project::{Caption, CaptionFormat, CaptionTrack};
+    let half = |n: i64| Tick(f(n).0 / 2);
+    for (speed, expected) in [
+        (2.0, vec![(f(0), half(2)), (half(3), half(2)), (f(3), half(2)), (f(4), half(2)), (f(7), f(2))]),
+        (0.5, vec![(f(0), f(4)), (f(6), f(4)), (f(12), f(4)), (f(16), f(4)), (f(22), f(2))]),
+    ] {
+        let mut fx = Fx::new();
+        let v1 = fx.v(0);
+        let a = fx.put(v1, 0, 10, 0);
+        fx.put(v1, 10, 10, 0);
+        let mut tr = CaptionTrack::new(TrackId(900), "c".into(), CaptionFormat::Subtitle);
+        for (i, start) in [0, 3, 6, 8, 12].into_iter().enumerate() {
+            tr.captions.push(Caption {
+                id: ClipId(1 + i as u64),
+                start: f(start),
+                duration: f(2),
+                text: "x".into(),
+                speaker: None,
+                cue_id: None,
+                settings: String::new(),
+            });
+        }
+        fx.seq.caption_tracks.push(tr);
+        let mut n = fx.next;
+        set_speed(&mut fx.seq, a, speed, false, true, &mut Fx::ctx(&mut n)).unwrap();
+        let got: Vec<(Tick, Tick)> = fx.seq.caption_tracks[0].captions.iter().map(|c| (c.start, c.duration)).collect();
+        assert_eq!(got, expected, "speed {speed}");
+    }
+}
+
+#[test]
+fn linked_speed_change_retimes_each_caption_with_its_own_clip() {
+    // a split edit: picture [0,10), its sound [0,14), later clips after both, and a caption at
+    // [12,14) over the sound only. At 2x the sound plays in [0,7) and at 0.5x in [0,28), so the
+    // caption is retimed to [6,7) or [24,28) with it, whichever member of the group comes first.
+    use filmcraft_project::{Caption, CaptionFormat, CaptionTrack};
+    for (speed, order, expected) in [(2.0, false, (f(6), f(1))), (2.0, true, (f(6), f(1))), (0.5, false, (f(24), f(4))), (0.5, true, (f(24), f(4)))] {
+        let mut fx = Fx::new();
+        let (v1, a1) = (fx.v(0), fx.a(0));
+        let a = fx.put(v1, 0, 10, 0);
+        fx.put(v1, 10, 10, 0);
+        let sound = fx.put(a1, 0, 14, 0);
+        fx.put(a1, 14, 10, 0);
+        let mut tr = CaptionTrack::new(TrackId(900), "c".into(), CaptionFormat::Subtitle);
+        tr.captions.push(Caption { id: ClipId(1), start: f(12), duration: f(2), text: "x".into(), speaker: None, cue_id: None, settings: String::new() });
+        fx.seq.caption_tracks.push(tr);
+        let group = if order { [sound, a] } else { [a, sound] };
+        let mut n = fx.next;
+        set_speed_group(&mut fx.seq, &group, speed, false, true, &mut Fx::ctx(&mut n)).unwrap();
+        let c = fx.seq.find_caption(ClipId(1)).unwrap().1;
+        assert_eq!((c.start, c.duration), expected, "speed {speed}, sound first: {order}");
+    }
+    // the sound starts 10 frames before the picture: sound [0,50), picture [10,60), captions at
+    // [0,8), [8,12) and [12,20). At 0.5x the sound plays in [0,100), and the captions stay in
+    // order with it, none lost
+    for order in [false, true] {
+        let mut fx = Fx::new();
+        let (v1, a1) = (fx.v(0), fx.a(0));
+        let a = fx.put(v1, 10, 50, 0);
+        fx.put(v1, 60, 10, 0);
+        let sound = fx.put(a1, 0, 50, 0);
+        fx.put(a1, 50, 10, 0);
+        let mut tr = CaptionTrack::new(TrackId(900), "c".into(), CaptionFormat::Subtitle);
+        for (i, (start, len)) in [(0, 8), (8, 4), (12, 8)].into_iter().enumerate() {
+            tr.captions.push(Caption {
+                id: ClipId(1 + i as u64),
+                start: f(start),
+                duration: f(len),
+                text: "x".into(),
+                speaker: None,
+                cue_id: None,
+                settings: String::new(),
+            });
+        }
+        fx.seq.caption_tracks.push(tr);
+        let group = if order { [sound, a] } else { [a, sound] };
+        let mut n = fx.next;
+        set_speed_group(&mut fx.seq, &group, 0.5, false, true, &mut Fx::ctx(&mut n)).unwrap();
+        let got: Vec<(Tick, Tick)> = fx.seq.caption_tracks[0].captions.iter().map(|c| (c.start, c.duration)).collect();
+        assert_eq!(got, vec![(f(0), f(16)), (f(16), f(8)), (f(24), f(16))], "sound first: {order}");
+    }
 }
 
 #[test]
@@ -1329,6 +1485,90 @@ fn a_ripple_trim_of_the_second_clips_end_keeps_the_transition_within_it() {
     fx.seq.check().unwrap();
 }
 
+/// Razoring a clip leaves every frame showing the same media and effects animation as before,
+/// including a frame hold whose effects keep animating (Hold Filters off).
+#[test]
+fn razor_keeps_the_media_and_effect_time_under_the_timeline() {
+    for (speed, reverse, hold) in [(1.0, false, None), (2.0, false, None), (1.0, true, None), (1.0, false, Some(f(50))), (2.0, false, Some(f(50)))] {
+        let mut fx = Fx::new();
+        let v1 = fx.v(0);
+        let c = fx.put(v1, 100, 40, 200);
+        {
+            let it = fx.seq.find_item_mut(c).unwrap().1;
+            (it.speed, it.reverse, it.frame_hold) = (speed, reverse, hold);
+        }
+        let before = fx.seq.find_item(c).unwrap().1.clone();
+        let mut n = fx.next;
+        let new = razor(&mut fx.seq, &[v1], f(115), &mut Fx::ctx(&mut n));
+        assert_eq!(new.len(), 1);
+        let label = format!("speed {speed} reverse {reverse} hold {hold:?}");
+        for t in (100..140).map(f) {
+            let piece = fx.seq.track(v1).unwrap().items.iter().find(|i| i.start <= t && t < i.end()).unwrap();
+            assert_eq!(piece.source_time_at(t), before.source_time_at(t), "{label}: media at {t:?}");
+            assert_eq!(piece.effect_time_at(t), before.effect_time_at(t), "{label}: effects at {t:?}");
+        }
+    }
+}
+
+/// With Hold Filters on a frame hold is a still: its effects read the held frame, and a graphic reads
+/// its layers at that time less `source_in` (Responsive Design – Time). Razoring it or trimming its
+/// In edge must leave that clip-relative time alone, so the right piece keeps its `source_in`.
+#[test]
+fn a_held_clip_with_hold_filters_keeps_its_evaluation_origin() {
+    for (speed, edit) in [(1.0, "razor"), (2.0, "razor"), (1.0, "trim in"), (1.0, "extend in")] {
+        let mut fx = Fx::new();
+        let v1 = fx.v(0);
+        let c = fx.put(v1, 100, 40, 200);
+        {
+            let it = fx.seq.find_item_mut(c).unwrap().1;
+            (it.speed, it.frame_hold, it.hold_filters) = (speed, Some(f(220)), true);
+        }
+        let before = fx.seq.find_item(c).unwrap().1.clone();
+        let mut n = fx.next;
+        match edit {
+            "razor" => assert_eq!(razor(&mut fx.seq, &[v1], f(115), &mut Fx::ctx(&mut n)).len(), 1),
+            "trim in" => assert_eq!(trim(&mut fx.seq, c, Edge::In, TrimMode::Regular, f(7), &mut Fx::ctx(&mut n)).unwrap(), f(7)),
+            _ => assert_eq!(trim(&mut fx.seq, c, Edge::In, TrimMode::Regular, -f(4), &mut Fx::ctx(&mut n)).unwrap(), -f(4)),
+        }
+        for piece in &fx.seq.track(v1).unwrap().items {
+            let t = piece.start;
+            assert_eq!(piece.effect_time_at(t), before.effect_time_at(t), "speed {speed} {edit}: effects");
+            assert_eq!(piece.effect_time_at(t) - piece.source_in, before.effect_time_at(t) - before.source_in, "speed {speed} {edit}: clip-relative time");
+        }
+    }
+}
+
+/// A frame hold extended to the left has a `source_in` below zero (it keeps its effects animation
+/// in place). It needs no spare media, so Roll, Slide and Slip next to it move by what was asked.
+#[test]
+fn edits_next_to_a_held_clip_extended_to_the_left_move_by_what_was_asked() {
+    let setup = || {
+        let mut fx = Fx::new();
+        let v1 = fx.v(0);
+        let p = fx.put(v1, 10, 20, 100);
+        let h = fx.put(v1, 70, 30, 0);
+        fx.seq.find_item_mut(h).unwrap().1.frame_hold = Some(f(0));
+        let mut n = fx.next;
+        assert_eq!(trim(&mut fx.seq, h, Edge::In, TrimMode::Regular, -f(40), &mut Fx::ctx(&mut n)).unwrap(), -f(40));
+        fx.next = n;
+        assert!(fx.seq.find_item(h).unwrap().1.source_in < Tick::ZERO);
+        (fx, p, h)
+    };
+    for d in [-f(5), f(5)] {
+        let (mut fx, p, h) = setup();
+        let mut n = fx.next;
+        assert_eq!(roll(&mut fx.seq, p, h, d, &mut Fx::ctx(&mut n)).unwrap(), d, "roll {d:?}");
+    }
+    let (mut fx, p, _) = setup();
+    let mut n = fx.next;
+    assert_eq!(slide(&mut fx.seq, p, -f(5), &mut Fx::ctx(&mut n)).unwrap(), -f(5), "slide");
+    for d in [f(1), -f(1)] {
+        let (mut fx, _, h) = setup();
+        let mut n = fx.next;
+        assert_eq!(slip(&mut fx.seq, h, d, &mut Fx::ctx(&mut n)).unwrap(), d, "slip {d:?}");
+    }
+}
+
 /// #374: moving an edge must not change which media sits under any timeline time the clip still
 /// covers (the timeline's live trim preview draws its waveform from this item), and must leave the
 /// item as the trim itself does.
@@ -1354,6 +1594,9 @@ fn moving_an_edge_keeps_the_media_under_the_timeline() {
             while t < moved.end().min(before.end()) {
                 let (a, b) = (before.source_time_at(t), moved.source_time_at(t));
                 assert!((a - b).0.abs() <= 1, "{label}: at {t:?} {a:?} became {b:?}");
+                // effects animate through a hold (Hold Filters off), so they stay put too
+                let (a, b) = (before.effect_time_at(t), moved.effect_time_at(t));
+                assert!((a - b).0.abs() <= 1, "{label}: effects at {t:?} {a:?} became {b:?}");
                 t += f(1);
             }
             // and the item is what the real (unclamped) trim makes of it
@@ -1391,4 +1634,15 @@ fn trim_caption_shorter_than_min_duration_does_not_cross_bounds() {
         assert!(c.start >= Tick(1000), "{edge:?}: start moved back into previous caption: {:?}", c.start);
         assert!(c.duration >= Tick(1000), "{edge:?}: caption shrank: {:?}", c.duration);
     }
+}
+
+#[test]
+fn ripple_delete_of_an_unknown_clip_changes_nothing() {
+    let mut fx = Fx::new();
+    let v = fx.v(0);
+    let a = fx.put(v, 0, 10, 0);
+    fx.put(v, 10, 10, 0);
+    let before = fx.seq.clone();
+    assert_eq!(ripple_delete_items(&mut fx.seq, &[a, ClipId(999_999)]), Err(EditError::NoItem(ClipId(999_999))));
+    assert_eq!(fx.seq, before);
 }

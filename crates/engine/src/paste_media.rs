@@ -35,20 +35,34 @@ pub fn save_pasted_image(s: &mut Session, png: &[u8]) -> Result<String> {
 
 fn paste_media(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "edit.pasteMedia";
-    let paths: Vec<String> =
+    let mut paths: Vec<String> =
         p.get("paths").and_then(Value::as_array).map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect()).unwrap_or_default();
     if paths.is_empty() {
         return Err(bad(cmd, "need `paths`"));
+    }
+    let mut skipped = Vec::new();
+    paths.retain(|path| {
+        if crate::project_import::is_project_file(path) {
+            skipped.push(format!("{path}: use File > Import to import a FilmCraft project"));
+            false
+        } else {
+            true
+        }
+    });
+    if paths.is_empty() {
+        return Err(bad(cmd, skipped.join("; ")));
     }
     let place = bool_p(p, "place").unwrap_or(true);
     if place && s.active_sequence().is_none() {
         return Err(EngineError::NoSequence);
     }
     let insert = bool_p(p, "insert").unwrap_or(false);
-    let n0 = s.history.undo.len();
-    let r = import_and_place(s, &paths, u64_p(p, "bin").map(BinId), place, insert);
-    crate::clip_ops::collapse_history(s, n0, if insert { "Paste Insert" } else { "Paste" });
-    r
+    let label = if insert { "Paste Insert" } else { "Paste" };
+    let mut result = s.one_undo_step(label, |s| import_and_place(s, &paths, u64_p(p, "bin").map(BinId), place, insert))?;
+    if !skipped.is_empty() {
+        result["errors"] = json!(skipped);
+    }
+    Ok(result)
 }
 
 fn import_and_place(s: &mut Session, paths: &[String], bin: Option<BinId>, place: bool, insert: bool) -> Result<Value> {
