@@ -112,6 +112,15 @@ impl PendingReads {
     pub(crate) fn is_empty(&self) -> bool {
         self.jobs.is_empty()
     }
+
+    /// Whether the file at `path` still awaits a whole read: until one lands, what the path's
+    /// items record is provisional — a proxy job's copy may stand in for the read asked for
+    /// last there, and that read can still tell of a newer file at the very size and time the
+    /// copy found. An awaited path is unsettled: no record of it counts as settled to anything a
+    /// later read couldn't put right.
+    pub(crate) fn awaits(&self, path: &str) -> bool {
+        self.awaited.contains_key(path)
+    }
 }
 
 /// What a path awaits: the read asked for last there, by its number, the record the stat it was
@@ -202,13 +211,15 @@ struct ReadJob {
 /// The reads anew that `items`' records need where the pool opens their files anew without the
 /// watcher: those of items with a proxy made from a recorded file (file media not made offline)
 /// whose record may no longer describe the file their path reaches now (another file, another
-/// stamp, or no identity), each path once, from a stat of each file and nothing read. Nothing
-/// compares the record of an item without such a proxy before the watcher's next look, which
-/// compares its file with it, so it is left as recorded, at no read: opening a project of
-/// thousands of clips reads only what its proxies need. A file that isn't there is due no read. On
-/// a host without stamps (the browser) a stat can't show a file unchanged, so every such item's
-/// file is due one.
-fn due_reads(p: &Project, pool: &MediaPool, services: &dyn Services, items: &[ItemId]) -> Vec<Due> {
+/// stamp, or no identity), and those whose path still awaits a read ([`PendingReads::awaits`]:
+/// what its items record may be a proxy job's copy standing in for the awaited read, and another
+/// file may have come to the path since that copy opened), each path once, from a stat of each
+/// file and nothing read. Nothing compares the record of an item without such a proxy before the
+/// watcher's next look, which compares its file with it, so it is left as recorded, at no read:
+/// opening a project of thousands of clips reads only what its proxies need. A file that isn't
+/// there is due no read. On a host without stamps (the browser) a stat can't show a file
+/// unchanged, so every such item's file is due one.
+fn due_reads(p: &Project, pool: &MediaPool, services: &dyn Services, items: &[ItemId], pending: &PendingReads) -> Vec<Due> {
     let mut due: BTreeMap<String, Due> = BTreeMap::new();
     for &item in items {
         let Some(m) = p.item(item).and_then(|it| it.as_media()).filter(|m| !m.offline && m.proxy_made_from.is_some()) else { continue };
@@ -219,7 +230,9 @@ fn due_reads(p: &Project, pool: &MediaPool, services: &dyn Services, items: &[It
         let Ok(file) = pool.follow(path) else { continue };
         let Ok(now) = services.file_stamp(&file) else { continue };
         let spelled = crate::doc_path::spelled_out(&file);
-        if now.is_some() && m.last_read.as_ref().is_some_and(|r| r.file == spelled && r.stamp == now && r.identity.is_some()) {
+        // A record that matches the file to the look, identity and all, is a settled one and no
+        // read is due; an awaited path's record is settled by nothing until the read lands.
+        if now.is_some() && !pending.awaits(path) && m.last_read.as_ref().is_some_and(|r| r.file == spelled && r.stamp == now && r.identity.is_some()) {
             continue;
         }
         due.insert(path.clone(), Due { path: path.clone(), file, stat: FileRecord { file: spelled, stamp: now, identity: None } });
@@ -438,7 +451,7 @@ impl Session {
     /// plays. A path read anew again awaits only the newer read. Not an edit; the items'
     /// identities, which relinking checks against, are left as import or a link recorded them.
     pub(crate) fn read_anew(&mut self, items: &[ItemId]) {
-        let due = due_reads(&self.project, &self.media, &*self.services, items);
+        let due = due_reads(&self.project, &self.media, &*self.services, items, &self.pending_reads);
         if due.is_empty() {
             return;
         }

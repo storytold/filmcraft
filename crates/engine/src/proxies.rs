@@ -530,8 +530,9 @@ pub fn poll(s: &mut Session) {
         // newer file than any this copy opened: landing, it replaces this record and leaves the
         // proxy stale, and a stale proxy is read again. A transcode's copy never stands in: linked,
         // the transcode is the clip's own file, which no later read corrects, so its outputs are
-        // judged against the item's record as it is, and refused while that is a stat still
-        // awaiting its read. A job that attaches nothing has no output to prove.
+        // judged against the item's record as it is, and refused while the item's path still
+        // awaits a read, whatever that record reads. A job that attaches nothing has no output
+        // to prove.
         if pj.on_done == OnDone::AttachProxies {
             let copies = outs
                 .iter()
@@ -543,7 +544,15 @@ pub fn poll(s: &mut Session) {
         // the item as it is now: one written to disk alone is the job's whole product
         let (outs, changed): (Vec<_>, Vec<_>) = match pj.on_done {
             OnDone::Nothing => (outs, Vec::new()),
-            OnDone::AttachProxies | OnDone::ReplaceMedia => outs.into_iter().partition(|o| unchanged_since_start(&s.project, o, &pj.started_from)),
+            OnDone::AttachProxies => outs.into_iter().partition(|o| unchanged_since_start(&s.project, o, &pj.started_from)),
+            // A relinked transcode is the clip's own file, which no later read corrects, so a
+            // path still awaiting a read settles no transcode however its record now reads: the
+            // read can yet tell of a newer file than any copy at the path stood in for. Such
+            // outputs are refused whole, past what the records alone would say.
+            OnDone::ReplaceMedia => outs.into_iter().partition(|o| {
+                media_path(&s.project, o.item).is_none_or(|(_, path, _)| !s.pending_reads.awaits(&path))
+                    && unchanged_since_start(&s.project, o, &pj.started_from)
+            }),
         };
         for JobOutput { item, .. } in &changed {
             let name = s.project.item(*item).map_or_else(|| format!("item {}", item.0), |i| i.name.clone());

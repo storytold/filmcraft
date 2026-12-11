@@ -723,15 +723,20 @@ fn assert_stale(s: &mut Session, item: ItemId, proxy: &str) {
     assert!(!s.offline.missing.contains(&item), "the original is not missing");
 }
 
-/// Wait, for a bounded time, until the jobs of `s` that `of` takes have finished.
+/// Wait, for a bounded time, until the jobs of `s` that `of` takes have finished. A match still
+/// running when the wait ran out fails the test with its ids: what polls after this assumes the
+/// jobs it waited for did their work, and says nothing about reads that never arrived.
 fn jobs_finished(s: &Session, of: impl Fn(&crate::Job) -> bool) {
-    let busy = |s: &Session| s.jobs.iter().any(|j| of(j) && !j.progress.finished.load(std::sync::atomic::Ordering::Relaxed));
+    let waiting =
+        |s: &Session| s.jobs.iter().filter(|j| of(j) && !j.progress.finished.load(std::sync::atomic::Ordering::Relaxed)).map(|j| j.id).collect::<Vec<_>>();
     for _ in 0..6000 {
-        if !busy(s) {
-            break;
+        if waiting(s).is_empty() {
+            return;
         }
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
+    let still = waiting(s);
+    assert!(still.is_empty(), "jobs {still:?} were still running when the wait ran out");
 }
 
 /// Wait for the jobs reading anew the files a project opened (or an import found again) to finish,
@@ -2479,6 +2484,37 @@ fn a_read_at_the_stats_stamp_with_another_identity_than_the_copy_still_lands() {
     );
 }
 
+/// The open's read is still on its way and a proxy job's copy stands in for it when the original
+/// goes missing and comes back as another file at the very size and time the copy recorded, which
+/// no stat tells from what the copy says. A path still awaiting a read is unsettled whatever its
+/// record matches: recovering the file there asks a read anew, and when the reads land the item
+/// records the returned file and the proxy made from the copy is stale.
+#[test]
+fn a_file_returning_over_a_standing_in_copy_asks_a_new_read() {
+    let Proxied { mut s, item, root, a, b, proxy, .. } = proxied("proxy-return-over-copy");
+    let saved = root.join("p.fcproj").to_string_lossy().into_owned();
+    s.execute("file.saveAs", json!({"path": saved})).unwrap();
+    let later = std::time::SystemTime::now() + std::time::Duration::from_secs(2);
+    std::fs::File::options().write(true).open(&a).unwrap().set_modified(later).unwrap(); // so the open reads the file anew
+    let files = std::sync::Arc::new(TestFiles::default());
+    let (release, reached) = files.hold_next_reader(false);
+    let mut t = Session::new(files.clone());
+    t.execute("media.toggleProxies", json!({"enabled": true})).unwrap();
+    t.execute("file.open", json!({"path": saved})).unwrap();
+    reached.recv_timeout(std::time::Duration::from_secs(60)).expect("the open's job is about to read the file");
+    // the proxy job attaches: its copy lands in the awaited read's place, and the path awaits it still
+    job_proxy_current_before_the_read(&mut t, item);
+    back_as_another_at_its_size_and_time(&mut t, item, &a, &b);
+    release.send(()).unwrap();
+    reads_landed(&mut t);
+    assert_eq!(
+        t.project.item(item).unwrap().as_media().unwrap().last_read.as_ref().and_then(|r| r.identity),
+        Some(crate::relink::identity_of(&*t.services, &a.to_string_lossy()).unwrap()),
+        "the item records the returned file, not the copy's"
+    );
+    assert_stale(&mut t, item, &proxy);
+}
+
 /// A transcode job's copy of the file a project's open is reading anew, opened since the read was
 /// asked for, at the file and stamp the stat names: a proxy job's copy so made stands in for the
 /// read, a transcode's never does. A relinked transcode becomes the clip's own file, which no later
@@ -2519,6 +2555,48 @@ fn a_transcodes_copy_never_stands_in_for_an_awaited_read() {
         Some(crate::relink::identity_of(&*t.services, &a.to_string_lossy()).unwrap()),
         "the read lands on the item"
     );
+}
+
+/// A proxy job's copy of a path a project's open is reading anew lands in that read's place, and
+/// every item of the path takes its record — the item that got its proxy and the path's other
+/// items alike. A transcode job on another item of that path must not relink on the strength of
+/// a record so landed: a path still awaiting its read is unsettled however its records look, and
+/// a relinked transcode is the clip's own file, which no later read corrects. The transcode is
+/// refused as one made from a stat alone is: its clip keeps its own file, the toast is out, and
+/// the awaited read, once it lands, is what settles the path.
+#[test]
+fn a_transcode_is_refused_while_its_path_awaits_a_read_though_another_items_copy_landed() {
+    let Proxied { mut s, item, root, a, .. } = proxied("transcode-awaiting-copy");
+    let twin = ItemId(s.execute("file.import", json!({"paths": [a.to_string_lossy()]})).unwrap()["items"][0].as_u64().unwrap());
+    assert_ne!(twin, item, "the premise: two items on one file");
+    let out = root.join("b_Transcode.mov");
+    make_movie(&out, DemoScene::Aurora, W, H, 12);
+    let saved = root.join("p.fcproj").to_string_lossy().into_owned();
+    s.execute("file.saveAs", json!({"path": saved})).unwrap();
+    let later = std::time::SystemTime::now() + std::time::Duration::from_secs(2);
+    std::fs::File::options().write(true).open(&a).unwrap().set_modified(later).unwrap(); // so the open reads the file anew
+    let files = std::sync::Arc::new(TestFiles::default());
+    let (release, reached) = files.hold_next_reader(false);
+    let mut t = Session::new(files.clone());
+    t.execute("media.toggleProxies", json!({"enabled": true})).unwrap();
+    t.execute("file.open", json!({"path": saved})).unwrap();
+    reached.recv_timeout(std::time::Duration::from_secs(60)).expect("the open's job is about to read the file");
+    job_proxy_current_before_the_read(&mut t, item);
+    let copy = t.media.open_copy(&t.project, twin, &*t.services).unwrap();
+    queue_finished(&mut t, twin, crate::proxies::OnDone::ReplaceMedia, &out, copy);
+    t.drain_events();
+    crate::proxies::poll(&mut t);
+    assert_eq!(media_file(&t, twin), a.to_string_lossy(), "the transcode kept the clip its own file: its path still awaited its read");
+    assert!(
+        t.drain_events().iter().any(|e| matches!(e, crate::Event::Toast { message, error: true } if message.contains("not applied"))),
+        "the job says its copy was not applied"
+    );
+    assert!(!t.pending_reads.is_empty(), "the open's read is still on its way");
+    release.send(()).unwrap();
+    reads_landed(&mut t);
+    crate::proxies::poll(&mut t);
+    assert_eq!(media_file(&t, twin), a.to_string_lossy(), "nothing waited to relink once the read landed");
+    assert!(!reported_stale(&mut t, item), "the proxy still stands in, current");
 }
 
 /// Two copies of one path landing in one batch, the second of another file at the stat's stamp
