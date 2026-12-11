@@ -46,7 +46,9 @@ fn project() -> (Project, ItemId) {
             markers: vec![],
             offline: false,
             proxy: None,
+            proxy_made_from: None,
             identity: None,
+            last_read: None,
         })),
         None,
     );
@@ -96,8 +98,7 @@ fn keys(dict: &Obj, p: u16) -> HashSet<Vec<u8>> {
 }
 
 /// #323: readers that load the meta-dictionary (pyaaf2) need its ClassDefinitions and
-/// TypeDefinitions sets. They are empty: everything written uses the baseline classes and types
-/// those readers already know.
+/// TypeDefinitions sets. They define the classes and types the file uses.
 #[test]
 fn the_meta_dictionary_has_its_class_and_type_definition_sets() {
     let (p, s) = project();
@@ -108,15 +109,18 @@ fn the_meta_dictionary_has_its_class_and_type_definition_sets() {
         for name in ["ClassDefinitions-3", "TypeDefinitions-4"] {
             // u32 count, u32 first free key, u32 last free key, u16 key pid, u8 key size
             let index = cf.read_path(&format!("MetaDictionary-1/{name} index")).unwrap_or_else(|e| panic!("{name}: {e}"));
-            assert_eq!(index.len(), 15, "{name}: an empty set");
-            assert_eq!(index[0..4], 0u32.to_le_bytes(), "{name}: no entries");
+            // 15 bytes of header, then one u32 local key, u32 reference count and key per entry
+            assert!(index.len() > 15, "{name}: has entries");
+            let count = (index.len() - 15) / 24;
+            assert_eq!(index.len(), 15 + count * 24, "{name}: whole entries");
+            assert_eq!(index[0..4], u32::try_from(count).unwrap().to_le_bytes(), "{name}: the entry count");
             assert_eq!(u16::from_le_bytes([index[12], index[13]]), pid::META_IDENTIFICATION, "{name}: keyed by the definition's AUID");
             assert_eq!(index[14], 16, "{name}: 16-byte keys");
         }
         let root = store::read(&bytes).unwrap();
         let meta = root.strong(pid::ROOT_META_DICTIONARY).unwrap();
         for set in [pid::META_CLASS_DEFINITIONS, pid::META_TYPE_DEFINITIONS] {
-            assert!(matches!(meta.get(set), Some(Value::StrongSet(items, k)) if items.is_empty() && *k == pid::META_IDENTIFICATION), "{set:#06x}");
+            assert!(matches!(meta.get(set), Some(Value::StrongSet(items, k)) if !items.is_empty() && *k == pid::META_IDENTIFICATION), "{set:#06x}");
         }
     }
 }

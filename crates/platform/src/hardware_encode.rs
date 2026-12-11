@@ -36,6 +36,9 @@ pub fn config_for(w: u32, h: u32, rate: FrameRate, s: &ExportSettings) -> Result
     if s.bitrate_mode == BitrateMode::Crf {
         return Err("CRF (constant quality)".into());
     }
+    if s.bitrate_mode == BitrateMode::Cqp {
+        return Err("CQP (constant quantizer)".into());
+    }
     if !hevc && s.h264_intra_only {
         return Err("all-intra H.264".into());
     }
@@ -138,7 +141,7 @@ pub fn videotoolbox_encoder_factory(
         Ok(c) => c,
         Err(why) => {
             log::info!("hardware {name} encoding declined: {why}");
-            filmcraft_export::note_hw_encode_declined();
+            filmcraft_export::note_hw_encode_declined_by("VideoToolbox", &why);
             return None;
         }
     };
@@ -149,7 +152,7 @@ pub fn videotoolbox_encoder_factory(
         }
         Err(why) => {
             log::info!("hardware {name} encoding declined: {why}");
-            filmcraft_export::note_hw_encode_declined();
+            filmcraft_export::note_hw_encode_declined_by("VideoToolbox", &why);
             None
         }
     }
@@ -305,6 +308,10 @@ impl VideoEncoder for HardwareEncoder {
     fn flush(&mut self) -> filmcraft_export::Result<Vec<EncodedPacket>> {
         let packets = self.vt.flush().map_err(ExportError::Encode)?;
         self.samples(packets)
+    }
+
+    fn hardware(&self) -> Option<&'static str> {
+        Some("VideoToolbox")
     }
 }
 

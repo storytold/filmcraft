@@ -13,6 +13,8 @@ use crate::{AUDIO_RETRY_S, AUDIO_STALL_S, FilmcraftApp, Playback, shuttle};
 #[derive(Default)]
 pub struct SourcePlayback {
     pub clock: Playback,
+    /// Identifies a continuous run, including when the same source is stopped and restarted.
+    pub(crate) run_id: u64,
     item: Option<ItemId>,
     shown: Tick,
     range_start: Option<Tick>,
@@ -98,6 +100,7 @@ impl FilmcraftApp {
         self.session.execute("source.setPlayhead", json!({"time": time.0})).map_err(|e| e.to_string())?;
         let time = self.session.state.source_playhead;
         self.source_playback.range_start = start;
+        self.source_playback.run_id = self.source_playback.run_id.wrapping_add(1);
         self.source_playback.item = Some(item);
         self.source_playback.shown = time;
         self.source_playback.clock = Playback { playing: true, speed, anchor_time: -1.0, anchor_tick: time, looping, stop_at: stop, ..Default::default() };

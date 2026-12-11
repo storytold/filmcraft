@@ -13,7 +13,9 @@ pub(crate) fn escape(s: &str) -> String {
             '>' => o.push_str("&gt;"),
             '"' => o.push_str("&quot;"),
             '\'' => o.push_str("&apos;"),
-            c if (c as u32) < 0x20 && !matches!(c, '\n' | '\r' | '\t') => {}
+            '\r' => o.push_str("&#13;"),
+            c if (c as u32) < 0x20 && !matches!(c, '\n' | '\t') => {}
+            '\u{fffe}' | '\u{ffff}' => {}
             c => o.push(c),
         }
     }
@@ -164,14 +166,58 @@ pub(crate) fn parse(text: &str) -> Result<roxmltree::Document<'_>, String> {
     // needed by any supported interchange format and can expand entities far
     // beyond the input size, so reject them before handing the document to the
     // parser. External entities remain unresolved because no resolver is set.
-    if let Some(start) = text.find("<!DOCTYPE") {
-        let declaration = &text[start..text[start..].find('>').map_or(text.len(), |end| start + end)];
-        if declaration.contains('[') {
-            return Err("internal DTD subsets are not supported".into());
+    // One forward pass: comments, CDATA sections and processing instructions are skipped (a
+    // `<!DOCTYPE` inside one is not a declaration), and quoted literals are skipped so a `>`
+    // inside a system identifier cannot hide the `[`.
+    if has_internal_subset(text) {
+        return Err("internal DTD subsets are not supported".into());
+    }
+    // A node ceiling keeps a large document from multiplying parse work with the file's size
+    // (audit: FilmCraft F3). Real interchange documents are far below it.
+    const MAX_NODES: u32 = 1_000_000;
+    let opts = roxmltree::ParsingOptions { allow_dtd: true, nodes_limit: MAX_NODES, ..Default::default() };
+    roxmltree::Document::parse_with_options(text, opts).map_err(|e| e.to_string())
+}
+
+/// Whether a `<!DOCTYPE` declaration in `text` opens an internal subset (`[`) before its closing
+/// `>`. Linear in the text: each part of it is looked at once.
+fn has_internal_subset(text: &str) -> bool {
+    let mut at = 0;
+    while let Some(off) = text[at..].find('<') {
+        let start = at + off;
+        let rest = &text[start..];
+        // What closes a section that has to be skipped whole.
+        let skip = [("<!--", "-->"), ("<![CDATA[", "]]>"), ("<?", "?>")].into_iter().find(|(open, _)| rest.starts_with(open));
+        if let Some((open, close)) = skip {
+            match rest[open.len()..].find(close) {
+                Some(end) => at = start + open.len() + end + close.len(),
+                None => return false,
+            }
+        } else if let Some(decl) = rest.strip_prefix("<!DOCTYPE") {
+            let mut quote = None;
+            let mut end = None;
+            for (i, c) in decl.char_indices() {
+                match (quote, c) {
+                    (Some(q), _) if q == c => quote = None,
+                    (Some(_), _) => {}
+                    (None, '"' | '\'') => quote = Some(c),
+                    (None, '[') => return true,
+                    (None, '>') => {
+                        end = Some(i + 1);
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+            match end {
+                Some(e) => at = start + "<!DOCTYPE".len() + e,
+                None => return false,
+            }
+        } else {
+            at = start + 1;
         }
     }
-    let opts = roxmltree::ParsingOptions { allow_dtd: true, ..Default::default() };
-    roxmltree::Document::parse_with_options(text, opts).map_err(|e| e.to_string())
+    false
 }
 
 #[cfg(test)]
@@ -194,6 +240,57 @@ mod tests {
         assert_eq!(num(100.0), "100");
         assert_eq!(num(-0.0), "0");
         assert_eq!(num(0.1 + 0.2).parse::<f64>().unwrap(), 0.1 + 0.2);
+    }
+
+    #[test]
+    fn internal_dtd_subsets_are_rejected_wherever_they_hide() {
+        assert!(parse("<!DOCTYPE xmeml><xmeml/>").is_ok());
+        assert!(parse("<!DOCTYPE xmeml SYSTEM \"a>b\"><xmeml/>").is_ok());
+        // the first marker sits in a comment; the real declaration follows
+        let hidden = "<!-- <!DOCTYPE x> --><!DOCTYPE xmeml [<!ENTITY a \"aaaa\">]><xmeml>&a;</xmeml>";
+        assert_eq!(parse(hidden).unwrap_err(), "internal DTD subsets are not supported");
+        // a `>` inside the system literal must not end the declaration early
+        let quoted = "<!DOCTYPE xmeml SYSTEM \"a>b\" [<!ENTITY a \"aaaa\">]><xmeml>&a;</xmeml>";
+        assert_eq!(parse(quoted).unwrap_err(), "internal DTD subsets are not supported");
+    }
+
+    #[test]
+    fn doctype_scan_is_linear_in_the_input() {
+        // Many markers inside one comment, and many with no closing `>` or `[` at all, were
+        // rescanned from each marker to the end.
+        let marker = "<!DOCTYPE ";
+        let in_comment = format!("<!--{}--><x/>", marker.repeat(100_000));
+        let unclosed = format!("<x>{}", marker.repeat(100_000));
+        let start = std::time::Instant::now();
+        assert!(parse(&in_comment).is_ok());
+        assert!(parse(&unclosed).is_err());
+        assert!(start.elapsed() < std::time::Duration::from_secs(5), "{:?}", start.elapsed());
+        // A declaration after a CDATA section and a processing instruction is still found.
+        assert!(parse("<?pi <!DOCTYPE a> ?><!DOCTYPE x [<!ENTITY a \"b\">]><x/>").is_err());
+    }
+
+    #[test]
+    fn text_carriage_return_roundtrip() {
+        let mut w = XmlWriter::new(None);
+        w.open("a", &[]);
+        w.text("v", "x\r\ny\rz");
+        let s = w.finish();
+        assert!(s.contains("x&#13;\ny&#13;z"));
+        let d = parse(&s).unwrap();
+        assert_eq!(child_text(d.root_element(), "v"), Some("x\r\ny\rz"));
+    }
+
+    #[test]
+    fn drops_xml_noncharacters_so_output_parses() {
+        let mut w = XmlWriter::new(None);
+        w.open("a", &[("name", "p\u{fffe}q\u{ffff}r")]);
+        w.text("b", "x\u{fffe}y\u{ffff}z");
+        w.close();
+        let s = w.finish();
+        let d = parse(&s).expect("output must be well-formed");
+        let a = d.root_element();
+        assert_eq!(a.attribute("name"), Some("pqr"));
+        assert_eq!(child_text(a, "b"), Some("xyz"));
     }
 
     #[test]

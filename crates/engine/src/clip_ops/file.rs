@@ -1,15 +1,20 @@
-use super::common::{collapse_history, item_rate, items_p, media_root};
+use super::common::{items_p, media_root};
 use super::enabled::is_clip_item;
 use super::{
     AudioChannels, BTreeMap, BinEntry, EngineError, FrameRate, ItemId, ItemKind, Label, MediaClip, MediaRef, Project, Result, Session, Tick, TimeRange, Value,
     bad, bool_p, f64_p, json, parse_timecode, place_item, str_p, u64_p,
 };
+use filmcraft_project::marked_end;
 
 // ---------------------------------------------------------------------------------------------
 // File
 // ---------------------------------------------------------------------------------------------
 
 pub(super) fn sequence_from_clip(s: &mut Session, p: &Value) -> Result<Value> {
+    s.one_undo_step("New Sequence From Clip", |s| new_sequence_from_clip(s, p))
+}
+
+fn new_sequence_from_clip(s: &mut Session, p: &Value) -> Result<Value> {
     let items: Vec<ItemId> = items_p(s, p).into_iter().filter(|i| is_clip_item(&s.project, *i)).collect();
     let first = *items.first().ok_or_else(|| bad("file.newSequenceFromClip", "select a clip in the Project panel"))?;
     let pi = s.project.item(first).ok_or_else(|| bad("file.newSequenceFromClip", "no such item"))?.clone();
@@ -28,7 +33,6 @@ pub(super) fn sequence_from_clip(s: &mut Session, p: &Value) -> Result<Value> {
             crate::commands::audio_placement_specs(m.interpret.audio_channels.as_ref().map_or(&[], |a| a.clips.as_slice()), m.info.audio_streams.len()).len()
         })
         .unwrap_or(1);
-    let n0 = s.history.undo.len();
     let name = pi.name.clone();
     let bin = s.project.root.parent_of(first).filter(|b| *b != s.project.root.id);
     let seq = s.edit("New Sequence From Clip", |pr, st| {
@@ -47,7 +51,7 @@ pub(super) fn sequence_from_clip(s: &mut Session, p: &Value) -> Result<Value> {
     let mut at = Tick::ZERO;
     let mut placed = Vec::new();
     for item in items {
-        let still = s.prefs.timeline.still_duration(item_rate(&s.project, item));
+        let still = s.prefs.timeline.still_duration(s.project.item_rate(item));
         let Some(range) = item_range(&s.project, item, still) else { continue };
         let tg = s.targeting();
         let ids = place_item(
@@ -66,7 +70,6 @@ pub(super) fn sequence_from_clip(s: &mut Session, p: &Value) -> Result<Value> {
         at = s.active_sequence().map(|q| q.duration()).unwrap_or(at);
         placed.extend(ids.iter().map(|c| c.0));
     }
-    collapse_history(s, n0, "New Sequence From Clip");
     s.state.selection.clear();
     s.events.push(crate::Event::OpenSequence(seq));
     Ok(json!({"sequence": seq.0, "clips": placed}))
@@ -75,19 +78,19 @@ pub(super) fn sequence_from_clip(s: &mut Session, p: &Value) -> Result<Value> {
 /// The media range an item edits in with: its In/Out marks, a subclip's range, or the whole item.
 pub(crate) fn item_range(p: &Project, id: ItemId, still: Tick) -> Option<TimeRange> {
     let it = p.item(id)?;
-    let rate = item_rate(p, id);
+    let rate = p.item_rate(id);
     Some(match &it.kind {
         ItemKind::Media(m) => {
             let is_still = matches!(m.info.kind, filmcraft_media::MediaKind::Still);
             let full = if m.info.duration.0 > 0 && !is_still { m.info.duration } else { still };
             let a = m.mark_in.unwrap_or(Tick::ZERO);
-            let b = m.mark_out.map(|o| o + rate.frame_duration()).unwrap_or(full);
+            let b = marked_end(m.mark_out, rate).unwrap_or(full);
             TimeRange::from_bounds(a, b.max(a + rate.frame_duration()))
         }
         ItemKind::Subclip { range, .. } => *range,
         ItemKind::Sequence(q) => {
             let a = q.mark_in.unwrap_or(Tick::ZERO);
-            let b = q.mark_out.map(|o| o + q.settings.frame_rate.frame_duration()).unwrap_or(q.duration());
+            let b = marked_end(q.mark_out, q.settings.frame_rate).unwrap_or(q.duration());
             TimeRange::from_bounds(a, b.max(a + q.settings.frame_rate.frame_duration()))
         }
         _ => TimeRange::new(Tick::ZERO, it.duration()),
@@ -202,7 +205,9 @@ pub(super) fn offline_file(s: &mut Session, p: &Value) -> Result<Value> {
                 markers: vec![],
                 offline: true,
                 proxy: None,
+                proxy_made_from: None,
                 identity: None,
+                last_read: None,
             })),
             None,
         );
@@ -217,7 +222,7 @@ pub(super) fn offline_file(s: &mut Session, p: &Value) -> Result<Value> {
 
 pub(super) fn close_project(s: &mut Session, p: &Value) -> Result<Value> {
     if s.is_dirty() && !bool_p(p, "force").unwrap_or(false) {
-        return Err(EngineError::Other("the project has unsaved changes: save it first, or pass {\"force\": true} to discard them".into()));
+        return Err(EngineError::UnsavedChanges("the project has unsaved changes: save it first, or pass {\"force\": true} to discard them".into()));
     }
     s.project = std::sync::Arc::new(Project::new("Untitled"));
     s.project_instance = std::sync::Arc::new(());

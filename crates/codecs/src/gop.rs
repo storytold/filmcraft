@@ -120,6 +120,12 @@ pub trait VideoSamples: Sync {
     /// The sample presented at `t` (track units), if any.
     fn sample_at(&self, t: i64) -> Option<usize>;
     fn read(&self, i: usize) -> crate::Result<Vec<u8>>;
+    /// Bytes sample `i` holds, from the index and without reading it. Implementations that know
+    /// it should say so: the random-access search checks a candidate against its byte budget
+    /// before [`read`](VideoSamples::read) allocates it. `None`: not known (read, then count).
+    fn sample_size(&self, _i: usize) -> Option<u64> {
+        None
+    }
     fn make_decoder(&self) -> crate::Result<Box<dyn VideoDecoder>>;
 }
 
@@ -297,7 +303,7 @@ const MAX_LIVE_DECODERS: usize = 4;
 /// A cache asked for a frame this recently may be needed again soon (the next clip being
 /// prefetched, a clip the user scrubs back to): it keeps its decoder up to [`HARD_DECODERS`], and
 /// beyond [`MAX_LIVE_DECODERS`] only until it has been idle this long. Its frames are only kept
-/// within [`FRAME_BUDGET`] once it has been idle for [`RECENT`]: going back to a clip left (or
+/// within [`active_frame_budget`] once it has been idle for [`RECENT`]: going back to a clip left (or
 /// paused) more than that long ago may cost a re-decode from its keyframe when other clips have
 /// filled the budget meanwhile. Frames go least recently used cache first, earliest frames first.
 const IDLE: Duration = Duration::from_secs(3);
@@ -306,7 +312,7 @@ const IDLE: Duration = Duration::from_secs(3);
 /// keeps its decoder and frames whatever the count. Caches idle for less than [`IDLE`] but longer
 /// than this are a burst of navigation (thumbnails of every clip, the playhead jumping from clip
 /// to clip) that the playhead has already left: they give up decoders beyond [`HARD_DECODERS`]
-/// and frames beyond [`FRAME_BUDGET`]. Without this, everything touched within [`IDLE`] counted
+/// and frames beyond [`active_frame_budget`]. Without this, everything touched within [`IDLE`] counted
 /// as in use, so a burst held every clip's decoder (42 live hardware sessions, 6.5 GB of VRAM)
 /// and hundreds of MB of frames per clip.
 const RECENT: Duration = Duration::from_millis(500);
@@ -315,10 +321,46 @@ const RECENT: Duration = Duration::from_millis(500);
 /// layers plus the clips just left behind).
 const HARD_DECODERS: usize = 8;
 
-/// Decoded frames all caches may hold together before idle ones give theirs up. Each cache also
+/// Base decoded frames all caches may hold together before idle ones give theirs up. Each cache also
 /// has its own budget, which alone let every clip on a timeline keep hundreds of MB of frames
 /// nobody was looking at.
 pub const FRAME_BUDGET: usize = 1 << 30;
+
+static GLOBAL_BUDGET: AtomicUsize = AtomicUsize::new(FRAME_BUDGET);
+static CACHE_BUDGET: AtomicUsize = AtomicUsize::new(384 << 20);
+static BUDGET_UPDATE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Clamp a candidate pool frame budget (in bytes) and calculate the matching per-stream budget.
+pub fn clamp_frame_budgets(bytes: usize) -> (usize, usize) {
+    let min_pool = 256 << 20;
+    let max_pool = (4u64 << 30).min(usize::MAX as u64) as usize;
+    let pool = bytes.clamp(min_pool, max_pool);
+    // Maintain standard per-stream cache budget at 384 MiB base (clamped up to 3/8 of pool)
+    // using 64-bit arithmetic to prevent overflow on 32-bit targets.
+    let per_cache_calc = ((pool as u64).saturating_mul(3) / 8).min(usize::MAX as u64) as usize;
+    let max_cache = (384u64 << 20).min(usize::MAX as u64) as usize;
+    let per_cache = per_cache_calc.clamp(96 << 20, max_cache);
+    (pool, per_cache)
+}
+
+/// Set the process-wide decoded frame budget (bytes) for GOP caching.
+/// Automatically adjusts pool budget for higher-RAM systems (e.g. 32 GB+); note that
+/// [`clamp_frame_budgets`] caps the per-cache limit at 384 MiB for any pool budget `>= 1 GiB`,
+/// so `CACHE_BUDGET` / `cache_budget_val` only diverges from 384 MiB when called with `< 1 GiB`.
+pub fn set_frame_budget(bytes: usize) {
+    let (pool, per_cache) = clamp_frame_budgets(bytes);
+    let _guard = BUDGET_UPDATE.lock().unwrap_or_else(|e| e.into_inner());
+    GLOBAL_BUDGET.store(pool, Ordering::Relaxed);
+    CACHE_BUDGET.store(per_cache, Ordering::Relaxed);
+    let global = Pool::global();
+    global.budget_val.store(pool, Ordering::Relaxed);
+    global.cache_budget_val.store(per_cache, Ordering::Relaxed);
+}
+
+/// Retrieve the active global frame budget in bytes.
+pub fn active_frame_budget() -> usize {
+    GLOBAL_BUDGET.load(Ordering::Relaxed)
+}
 
 /// What the caches of a process share: the cap on live decoders and the frame budget.
 struct Pool {
@@ -333,7 +375,8 @@ struct Pool {
     hard_decoders: usize,
     /// Bytes of the frames the caches hold.
     bytes: AtomicUsize,
-    budget: usize,
+    budget_val: AtomicUsize,
+    cache_budget_val: AtomicUsize,
 }
 
 /// The part of a [`GopCache`] its pool reaches.
@@ -369,7 +412,8 @@ impl Pool {
             recent: idle,
             hard_decoders: max_decoders,
             bytes: AtomicUsize::new(0),
-            budget,
+            budget_val: AtomicUsize::new(budget),
+            cache_budget_val: AtomicUsize::new(FRAME_CACHE_CEILING),
         }
     }
 
@@ -383,7 +427,12 @@ impl Pool {
     /// The pool of every cache in the process.
     fn global() -> Arc<Pool> {
         static POOL: std::sync::OnceLock<Arc<Pool>> = std::sync::OnceLock::new();
-        POOL.get_or_init(|| Arc::new(Pool::new(MAX_LIVE_DECODERS, IDLE, FRAME_BUDGET).tiered(RECENT, HARD_DECODERS))).clone()
+        POOL.get_or_init(|| {
+            let p = Pool::new(MAX_LIVE_DECODERS, IDLE, active_frame_budget()).tiered(RECENT, HARD_DECODERS);
+            p.cache_budget_val.store(CACHE_BUDGET.load(Ordering::Relaxed), Ordering::Relaxed);
+            Arc::new(p)
+        })
+        .clone()
     }
 
     fn register(&self, c: &Arc<Shared>) {
@@ -471,7 +520,8 @@ impl Pool {
     /// budget. Caches in use keep theirs (each within its own budget): a frame evicted before it is shown costs a
     /// re-decode from the keyframe.
     fn trim_frames(&self, me: &Shared) {
-        let over = || self.bytes.load(Ordering::Relaxed) > self.budget;
+        let limit = self.budget_val.load(Ordering::Relaxed);
+        let over = || self.bytes.load(Ordering::Relaxed) > limit;
         if !over() {
             return;
         }
@@ -517,6 +567,7 @@ pub struct GopCache {
     /// The container's clean aperture, cut from every frame before the rotation.
     crop: Option<Region>,
     budget: usize,
+    inherited_budget: usize,
 }
 
 /// The cache reserves room for this many small frames: a frame-threaded decoder runs up to ~2x
@@ -582,6 +633,49 @@ fn isolated<T: Send>(f: impl FnOnce() -> crate::Result<T> + Send) -> crate::Resu
     job()
 }
 
+/// Most sync candidates, and bytes read from them, one search for a random-access sample may try.
+// 65 536 probes is 18 minutes of an unkeyed 60 fps stream: far past any real GOP, yet each hostile probe stays bounded by the byte budget
+const MAX_RANDOM_ACCESS_PROBES: usize = 65_536;
+const MAX_RANDOM_ACCESS_PROBE_BYTES: usize = 512 << 20;
+
+/// The container's sync flags may be wrong for the codec (an MP4 without `stss` marks every
+/// sample): step back from sync sample `key` to one the decoder can start from (`is_ra` says, with
+/// None meaning "cannot tell", which is taken as yes). A file whose index aliases many claimed
+/// keyframes onto one large non-random-access sample would otherwise read it once per claim, so
+/// the search is bounded in probes and bytes, and stops when the request is cancelled.
+fn random_access_at_or_before(s: &dyn VideoSamples, mut key: usize, mut is_ra: impl FnMut(&[u8]) -> Option<bool>) -> crate::Result<usize> {
+    let (mut probes, mut bytes) = (0usize, 0usize);
+    // polled before the sample-zero exit too: a cancelled request must not go on to decode from there
+    if filmcraft_media::cancel::cancelled() {
+        return Err(CodecError::Cancelled);
+    }
+    while key > 0 {
+        if filmcraft_media::cancel::cancelled() {
+            return Err(CodecError::Cancelled);
+        }
+        // refused before the read: a claimed keyframe that is one huge sample must not be loaded
+        if s.sample_size(key).is_some_and(|n| n > (MAX_RANDOM_ACCESS_PROBE_BYTES - bytes) as u64) {
+            return Err(CodecError::Decode("no random-access picture found before the requested frame".into()));
+        }
+        let data = s.read(key)?;
+        // a container that cannot say a sample's size (see `sample_size`) is checked after the read:
+        // the initial read of an unknown size is allowed, but one sample past the budget ends the search
+        if data.len() > MAX_RANDOM_ACCESS_PROBE_BYTES - bytes {
+            return Err(CodecError::Decode("no random-access picture found before the requested frame".into()));
+        }
+        if is_ra(&data) != Some(false) {
+            break;
+        }
+        probes += 1;
+        bytes = bytes.saturating_add(data.len());
+        if probes >= MAX_RANDOM_ACCESS_PROBES || bytes > MAX_RANDOM_ACCESS_PROBE_BYTES {
+            return Err(CodecError::Decode("no random-access picture found before the requested frame".into()));
+        }
+        key = s.sync_before(key - 1);
+    }
+    Ok(key)
+}
+
 impl GopCache {
     pub fn new(explicit_color: Option<ColorInfo>) -> Self {
         // unit tests count decoder restarts: each of their caches gets a pool of its own
@@ -610,7 +704,8 @@ impl GopCache {
             pool: pool.clone(),
         });
         pool.register(&shared);
-        Self { shared, explicit_color, rotation: 0, crop: None, budget: FRAME_CACHE_CEILING }
+        let global = pool.cache_budget_val.load(Ordering::Relaxed);
+        Self { shared, explicit_color, rotation: 0, crop: None, budget: global, inherited_budget: global }
     }
 
     /// Turn every decoded frame clockwise by `quarter_turns` × 90° (the container's display
@@ -651,12 +746,19 @@ impl GopCache {
     /// the lock held, every frame worker and the decoder itself would wait for it, and a rotated
     /// phone clip played at 2 fps (#3467). The frame is cached raw instead and [`Self::finished`]
     /// does that work off the lock, for the frames requests actually take.
-    fn store(&self, st: &mut State, pts: i64, f: VideoFrame, draft: bool) {
+    /// Returns the stored picture as a request would take it, which the caller keeps even when
+    /// the cache evicts it again to meet the budget.
+    fn store(&self, st: &mut State, pts: i64, f: VideoFrame, draft: bool) -> Taken {
         if self.crop.is_none() && self.rotation == 0 {
-            return self.store_finished(st, pts, self.finish(f), draft);
+            let frame = self.store_finished(st, pts, self.finish(f), draft);
+            return Taken { pts, frame, raw: false };
         }
-        self.store_finished(st, pts, self.colored(f), draft);
-        st.raw.insert(pts);
+        let frame = self.store_finished(st, pts, self.colored(f), draft);
+        // an evicted frame leaves no entry to mark
+        if st.frames.contains_key(&pts) {
+            st.raw.insert(pts);
+        }
+        Taken { pts, frame, raw: true }
     }
 
     /// `t`'s frame with [`Self::finish`] applied, which must run without the cache's lock. The
@@ -680,11 +782,13 @@ impl GopCache {
     /// The small-frame reserve may use the configured cache budget, but may never enlarge it.
     fn cache_budget(&self, frame_bytes: usize) -> usize {
         let reserve = MIN_FRAMES.saturating_mul(frame_bytes).min(FRAME_CACHE_CEILING);
-        self.budget.min(FRAME_CACHE_CEILING).max(reserve)
+        let limit = if self.budget == self.inherited_budget { self.shared.pool.cache_budget_val.load(Ordering::Relaxed) } else { self.budget };
+        if limit == 0 { reserve } else { limit.min(FRAME_CACHE_CEILING) }
     }
 
     /// Cache a frame [`Self::finish`] has been applied to ([`Self::store`] marks a raw one after).
-    fn store_finished(&self, st: &mut State, pts: i64, f: impl Into<Arc<VideoFrame>>, draft: bool) {
+    /// Returns the stored picture, which the caller keeps even when the cache evicts it again.
+    fn store_finished(&self, st: &mut State, pts: i64, f: impl Into<Arc<VideoFrame>>, draft: bool) -> Arc<VideoFrame> {
         let f = f.into();
         st.last_used = Instant::now();
         if draft {
@@ -697,7 +801,7 @@ impl GopCache {
         let before = st.bytes;
         st.bytes += f.byte_size();
         st.raw.remove(&pts);
-        if let Some(old) = st.frames.insert(pts, f) {
+        if let Some(old) = st.frames.insert(pts, f.clone()) {
             st.bytes -= old.byte_size();
             filmcraft_frame::pool::recycle(old);
         }
@@ -705,13 +809,25 @@ impl GopCache {
         // decoder can emit a burst past the playhead; pivoting on those pts used to drop the
         // wanted picture and walk the GOP again.
         let pivot = if st.pin != i64::MIN { st.pin } else { pts };
-        while st.bytes > budget && st.frames.len() > 2 {
+        while st.bytes > budget && st.frames.len() > 1 {
             let (Some(&first), Some(&last)) = (st.frames.keys().next(), st.frames.keys().next_back()) else { break };
             let mut victim = if pivot - first > last - pivot { first } else { last };
             if victim == pivot || victim == pts {
                 victim = if victim == first { last } else { first };
                 if victim == pivot || victim == pts {
-                    break;
+                    // both ends are the request and the new decode: an interior frame goes,
+                    // or a reordered batch would stay cached far above the budget
+                    // (the ends are `pivot` and `pts`, so the interior frame farthest from `pivot` is the one next to the other end)
+                    let mut interior = st.frames.range((std::ops::Bound::Excluded(first), std::ops::Bound::Excluded(last)));
+                    let k = if pivot == first { interior.next_back() } else { interior.next() };
+                    if let Some((&k, _)) = k {
+                        victim = k;
+                    } else if pts != pivot {
+                        // only the request and the new decode remain: the new decode goes, the request stays
+                        victim = pts;
+                    } else {
+                        break;
+                    }
                 }
             }
             if let Some(v) = st.frames.remove(&victim) {
@@ -730,15 +846,23 @@ impl GopCache {
             pool.bytes.fetch_sub(before - st.bytes, Ordering::Relaxed);
         }
         pool.trim_frames(&self.shared);
+        f
     }
 
-    /// Store decoder output (in presentation order) and advance `out_max`.
-    fn store_output(&self, st: &mut State, out: Vec<crate::video::DecodedFrame>) {
+    /// Store decoder output (in presentation order) and advance `out_max`. Returns the stored
+    /// frame nearest at or before `want_pts`, which the caller keeps even when the cache evicts it.
+    fn store_output(&self, st: &mut State, out: Vec<crate::video::DecodedFrame>, want_pts: i64) -> Option<Taken> {
         count_frames(&out);
+        let mut nearest: Option<Taken> = None;
         for d in out {
             st.out_max = st.out_max.max(d.pts);
-            self.store(st, d.pts, d.frame, d.draft);
+            let pts = d.pts;
+            let t = self.store(st, pts, d.frame, d.draft);
+            if pts <= want_pts && nearest.as_ref().is_none_or(|n| pts > n.pts) {
+                nearest = Some(t);
+            }
         }
+        nearest
     }
 
     /// The frame presented at `target` (track units, clamped to the stream).
@@ -860,15 +984,7 @@ impl GopCache {
         let continuing = running && (st.next > key || near) && (i >= st.next || (st.start <= i && want_pts > st.out_max));
         if !continuing {
             SEEKS.fetch_add(1, Ordering::Relaxed);
-            // The container's sync flags may be wrong for the codec (an MP4 without `stss` marks
-            // every sample): step back to a sample the decoder can start from.
-            while key > 0 {
-                let data = s.read(key)?;
-                if st.decoder.as_ref().and_then(|d| d.is_random_access(&data)) != Some(false) {
-                    break;
-                }
-                key = s.sync_before(key - 1);
-            }
+            key = random_access_at_or_before(s, key, |data| st.decoder.as_ref().and_then(|d| d.is_random_access(data)))?;
             if let Some(d) = st.decoder.as_mut() {
                 d.reset();
             }
@@ -882,6 +998,15 @@ impl GopCache {
             return Err(CodecError::Decode("no video decoder".into()));
         };
         decoder.set_draft(draft);
+        // what this decode produced, kept apart from the cache: eviction may drop the only eligible fallback
+        let mut mine: Option<Taken> = None;
+        let keep = |mine: &mut Option<Taken>, t: Option<Taken>| {
+            if let Some(t) = t
+                && mine.as_ref().is_none_or(|m| t.pts > m.pts)
+            {
+                *mine = Some(t);
+            }
+        };
         while st.next < limit {
             if filmcraft_media::cancel::cancelled() {
                 // The decoder state stays consistent (`next`, `out_max`): a later request continues.
@@ -900,18 +1025,24 @@ impl GopCache {
             let out = timed(|| decoder.decode(&data, s.pts(k)))?;
             st.next += 1;
             DECODED.fetch_add(1, Ordering::Relaxed);
-            self.store_output(st, out);
+            keep(&mut mine, self.store_output(st, out, want_pts));
             if st.cached(want_pts, draft).is_some() {
                 break;
             }
         }
         if st.cached(want_pts, draft).is_none() {
             let out = st.decoder.as_mut().map(|d| timed(|| d.flush())).unwrap_or_default();
-            self.store_output(st, out);
+            keep(&mut mine, self.store_output(st, out, want_pts));
             st.next = usize::MAX;
         }
-        // nearest decoded frame at or before the wanted pts (robust to decoder pts quirks)
-        st.at_or_before(want_pts, draft).ok_or_else(|| CodecError::Decode("frame not produced".into()))
+        // nearest decoded frame at or before the wanted pts (robust to decoder pts quirks); a closer
+        // frame of this decode beats an older cached one, and covers the cache having evicted it
+        match (st.at_or_before(want_pts, draft), mine) {
+            (Some(c), Some(m)) if m.pts > c.pts => Ok(m),
+            (Some(c), _) => Ok(c),
+            (None, Some(m)) => Ok(m),
+            (None, None) => Err(CodecError::Decode("frame not produced".into())),
+        }
     }
 
     /// A nested request (see [`Self::frame`]): decode from the sync sample with a fresh decoder,
@@ -942,15 +1073,7 @@ impl GopCache {
         // Continue the running decoder when the wanted sample is ahead within this GOP run.
         let continuing = *next != usize::MAX && *next > key && *next <= i + 16 && *next <= n;
         if !continuing {
-            // The container's sync flags may be wrong for the codec (an MP4 without `stss` marks
-            // every sample): step back to a sample the decoder can start from.
-            while key > 0 {
-                let data = s.read(key)?;
-                if d.is_random_access(&data) != Some(false) {
-                    break;
-                }
-                key = s.sync_before(key - 1);
-            }
+            key = random_access_at_or_before(s, key, |data| d.is_random_access(data))?;
             d.reset();
             *next = key;
         }
@@ -999,10 +1122,22 @@ impl GopCache {
         }
         // cached raw: the request that takes a frame crops and turns it off the lock, or leaves
         // the turn to the GPU (`frame_late_unturned`)
+        // what this decode produced, kept apart from the cache: a concurrent request can move the pin and
+        // have the cache evict this frame before it is read back
+        let mut mine: Option<Taken> = None;
         for d in res? {
-            self.store(&mut st, d.pts, d.frame, d.draft);
+            let t = self.store(&mut st, d.pts, d.frame, d.draft);
+            if d.pts <= want_pts && mine.as_ref().is_none_or(|m| d.pts > m.pts) {
+                mine = Some(t);
+            }
         }
-        st.at_or_before(want_pts, true).ok_or_else(|| CodecError::Decode("frame not produced".into()))
+        match (st.at_or_before(want_pts, true), mine) {
+            // a closer frame of this decode beats an older cached one
+            (Some(c), Some(m)) if m.pts > c.pts => Ok(m),
+            (Some(c), _) => Ok(c),
+            (None, Some(m)) => Ok(m),
+            (None, None) => Err(CodecError::Decode("frame not produced".into())),
+        }
     }
 }
 

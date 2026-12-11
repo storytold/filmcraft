@@ -162,6 +162,79 @@ impl Transcript {
         }
         Ok(())
     }
+
+    /// Replace the words in the media range `range` with the words of `part` that fall in it, and
+    /// keep the words outside it: what transcribing part of an item again changes.
+    ///
+    /// A word is in the range when its midpoint is (as the sequence transcript decides which clip
+    /// a word is heard through); the words taken from `part` are clamped to the range. Speakers of
+    /// `part` are matched to this transcript's speakers by name, and names it does not have yet
+    /// are added. The language and source stay unless this transcript has none. The result is
+    /// [normalized](Self::normalize).
+    ///
+    /// The words kept outside the range keep their bounds: a new word that overlaps one (a kept
+    /// word whose midpoint is outside the range can reach into it) is cut back to the kept word's
+    /// edge, and dropped when nothing of it is left.
+    ///
+    /// Fails, and changes nothing, when the new speakers would take the transcript past
+    /// [`MAX_SPEAKERS`].
+    pub fn splice(&mut self, range: TimeRange, part: &Transcript) -> Result<(), String> {
+        let inside = |w: &Word| {
+            // i128: a stored word may span nearly the whole i64 range, so `end - start` can overflow
+            let (a, b) = (i128::from(w.start.0), i128::from(w.end.max(w.start).0));
+            i64::try_from(a + (b - a) / 2).is_ok_and(|mid| range.contains(Tick(mid)))
+        };
+        // Map the new words' speakers first, so a transcript that cannot take them stays as it was.
+        let mut speakers = self.speakers.clone();
+        let mut incoming = Vec::new();
+        for word in part.words.iter().filter(|w| inside(w)) {
+            let mut w = word.clone();
+            w.start = w.start.max(range.start);
+            w.end = w.end.min(range.end()).max(w.start);
+            if let Some(i) = word.speaker {
+                let name = part.speakers.get(i as usize).map_or_else(|| format!("Speaker {}", i as usize + 1), |s| s.name.clone());
+                let at = match speakers.iter().position(|s| s.name == name) {
+                    Some(at) => at,
+                    None => {
+                        speakers.push(Speaker { name });
+                        speakers.len() - 1
+                    }
+                };
+                match u32::try_from(at) {
+                    Ok(at) if at < MAX_SPEAKERS => w.speaker = Some(at),
+                    _ => return Err(format!("the merged transcript would have more than {MAX_SPEAKERS} speakers")),
+                }
+            }
+            incoming.push(w);
+        }
+        self.speakers = speakers;
+        self.words.retain(|w| !inside(w));
+        self.words.sort_by_key(|w| (w.start, w.end));
+        let mut fitted = Vec::with_capacity(incoming.len());
+        for mut w in incoming {
+            let empty = w.end == w.start;
+            for k in self.words_in(w.range()) {
+                let kept = &self.words[k];
+                if kept.start <= w.start {
+                    w.start = w.start.max(kept.end);
+                } else {
+                    w.end = w.end.min(kept.start);
+                }
+            }
+            if w.end > w.start || (empty && w.end == w.start) {
+                fitted.push(w);
+            }
+        }
+        self.words.extend(fitted);
+        if self.language.is_empty() {
+            self.language.clone_from(&part.language);
+        }
+        if self.source.is_empty() {
+            self.source.clone_from(&part.source);
+        }
+        self.normalize();
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -216,5 +289,51 @@ mod tests {
         assert_eq!(t.words[0].normalized(), "um");
         assert_eq!(t.words[1].normalized(), "don't");
         assert_eq!(t.text(), "Um, Don't! go");
+    }
+
+    #[test]
+    fn splice_keeps_the_bounds_of_words_outside_the_range() {
+        // "before" ends inside the range and "after" starts inside it, but their midpoints are
+        // outside, so both stay; the new words that overlap them are cut back to their edges.
+        let mut t = Transcript { words: vec![w("before", 0, 100), w("middle", 100, 130), w("after", 140, 300)], ..Default::default() };
+        t.normalize();
+        let kept: Vec<Word> = t.words.iter().filter(|x| x.text != "middle").cloned().collect();
+        let part = Transcript { words: vec![w("new1", 90, 120), w("new2", 125, 150), w("gone", 95, 99)], ..Default::default() };
+        let range = TimeRange::from_bounds(Tick(60), Tick(160));
+        t.splice(range, &part).unwrap();
+        t.check().unwrap();
+        for k in &kept {
+            assert!(t.words.contains(k), "{k:?} keeps its bounds: {:?}", t.words);
+        }
+        let new: Vec<&Word> = t.words.iter().filter(|x| !kept.contains(x)).collect();
+        assert!(new.iter().all(|x| x.text.starts_with("new")), "the old middle word is replaced, and a new word inside a kept one is dropped: {new:?}");
+        assert!(new.iter().all(|x| kept.iter().all(|k| x.end <= k.start || x.start >= k.end)), "new words sit between the kept ones: {new:?}");
+        assert!(["new1", "new2"].iter().all(|n| new.iter().any(|x| x.text == *n)), "new words that only partly overlap are kept: {new:?}");
+    }
+
+    #[test]
+    fn splice_finds_the_midpoint_of_a_word_spanning_all_of_time() {
+        let mut t = Transcript { words: vec![w("huge", -i64::MAX, i64::MAX)], ..Default::default() };
+        let part = Transcript { words: vec![w("new", 2, 8)], ..Default::default() };
+        t.splice(TimeRange::from_bounds(Tick(0), Tick(10)), &part).unwrap();
+        assert_eq!(t.text(), "new", "the huge word's midpoint is inside the range, so it is replaced");
+    }
+
+    #[test]
+    fn splice_refuses_speakers_past_the_limit_and_changes_nothing() {
+        let mut t = Transcript {
+            speakers: (0..MAX_SPEAKERS).map(|i| Speaker { name: format!("Person {i}") }).collect(),
+            words: vec![w("old", 0, 10)],
+            ..Default::default()
+        };
+        t.words[0].speaker = Some(MAX_SPEAKERS - 1);
+        let before = t.clone();
+        let mut part = Transcript { words: vec![w("new", 2, 8)], speakers: vec![Speaker { name: "Someone new".into() }], ..Default::default() };
+        part.words[0].speaker = Some(0);
+        assert!(t.splice(TimeRange::from_bounds(Tick(0), Tick(10)), &part).is_err());
+        assert_eq!(t, before);
+        part.speakers[0].name = "Person 3".into();
+        t.splice(TimeRange::from_bounds(Tick(0), Tick(10)), &part).unwrap();
+        assert_eq!(t.speaker_name(&t.words[0]).as_deref(), Some("Person 3"), "a known name still matches at the limit");
     }
 }

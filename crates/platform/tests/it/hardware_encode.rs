@@ -5,6 +5,11 @@
 //! must give errors and never crash. Tests that need a hardware encoder skip without one.
 #![cfg(target_os = "macos")]
 
+#[path = "hardware_encode_fixture.rs"]
+mod fixture;
+
+use fixture::{FPS, H, W, hardware_settings, picture, psnr};
+
 use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 
@@ -17,35 +22,10 @@ use filmcraft_isobmff::{CodecConfig, SampleEntry};
 use filmcraft_media::generators::GeneratorSource;
 use filmcraft_media::{DemoScene, MediaSource};
 use filmcraft_platform::hardware_encode::{HardwareEncoder, config_for, hevc_available, videotoolbox_encoder_factory};
-use filmcraft_platform::videotoolbox_encode::{VtConfig, VtEncoder, VtInput, VtProfile, VtRate};
+use filmcraft_platform::videotoolbox_encode::{VtConfig, VtEncoder, VtProfile, VtRate};
 use filmcraft_project::{ItemKind, Label, MediaClip, MediaRef, Project, SequenceSettings, TrackKind};
 use filmcraft_render::SourceMap;
 use filmcraft_time::{FrameRate, Tick, TimeRange};
-
-const W: u32 = 640;
-const H: u32 = 360;
-const FPS: FrameRate = FrameRate::FPS_30;
-
-/// A moving test picture: gradients plus a bar travelling across.
-fn picture(i: u64) -> Vec<u8> {
-    let (w, h) = (W as usize, H as usize);
-    let mut px = vec![255u8; w * h * 4];
-    let bar = (i as usize * 7) % (w - 40);
-    for y in 0..h {
-        for x in 0..w {
-            let o = (y * w + x) * 4;
-            let on_bar = x >= bar && x < bar + 40 && y > h / 3 && y < 2 * h / 3;
-            px[o] = if on_bar { 255 } else { ((x * 255 / w + i as usize * 3) % 256) as u8 };
-            px[o + 1] = if on_bar { 255 } else { (y * 255 / h) as u8 };
-            px[o + 2] = if on_bar { 255 } else { (((x + y) / 2 + i as usize * 5) % 256) as u8 };
-        }
-    }
-    px
-}
-
-fn hardware_settings() -> ExportSettings {
-    ExportSettings { format: Format::H264, hardware_encoding: HardwareEncoding::Auto, bitrate_kbps: 8_000, keyframe_distance: Some(30), ..Default::default() }
-}
 
 /// H.265 needs no opt-in: choosing the format is the opt-in.
 fn hevc_settings() -> ExportSettings {
@@ -92,110 +72,6 @@ fn decode(entry: &SampleEntry, packets: &[EncodedPacket]) -> Vec<(i64, Vec<u8>)>
     take(dec.flush(), &mut out);
     out.sort_by_key(|(pts, _)| *pts);
     out
-}
-
-fn psnr(a: &[u8], b: &[u8]) -> f64 {
-    assert_eq!(a.len(), b.len());
-    let mse = a.iter().zip(b).map(|(x, y)| (f64::from(*x) - f64::from(*y)).powi(2)).sum::<f64>() / a.len() as f64;
-    if mse == 0.0 { 99.0 } else { 10.0 * (255.0f64 * 255.0 / mse).log10() }
-}
-
-fn mean_abs_diff(a: &[u8], b: &[u8]) -> f64 {
-    assert_eq!(a.len(), b.len());
-    a.iter().zip(b).map(|(x, y)| (f64::from(*x) - f64::from(*y)).abs()).sum::<f64>() / a.len() as f64
-}
-
-/// Decode `packets` (decoding order, no reordering) with our software decoder: every picture's
-/// Y, Cb and Cr planes in presentation order.
-fn decode_planes(entry: &SampleEntry, packets: &[EncodedPacket]) -> Vec<[Vec<u8>; 3]> {
-    let mut dec = filmcraft_codecs::software_video_decoder(entry).expect("software decoder");
-    let mut out = Vec::new();
-    let take = |frames: Vec<filmcraft_codecs::DecodedFrame>, out: &mut Vec<(i64, [Vec<u8>; 3])>| {
-        for f in frames {
-            let PixelData::Yuv8 { planes, .. } = &f.frame.data else { panic!("expected 8-bit planes") };
-            out.push((f.pts, [planes[0].to_vec(), planes[1].to_vec(), planes[2].to_vec()]));
-        }
-    };
-    for (i, p) in packets.iter().enumerate() {
-        take(dec.decode(&p.data, i as i64).expect("decode"), &mut out);
-    }
-    take(dec.flush(), &mut out);
-    out.sort_by_key(|(pts, _)| *pts);
-    out.into_iter().map(|(_, planes)| planes).collect()
-}
-
-/// The sample entry of a session's stream (known once its first frame came out).
-fn entry_of(vt: &VtEncoder) -> SampleEntry {
-    let p = vt.parameter_sets().expect("parameter sets after the first frame");
-    SampleEntry::avc(filmcraft_isobmff::AvcConfig::new(p.sps, p.pps, 4), W as u16, H as u16)
-}
-
-/// RGBA pictures handed to VideoToolbox as they are (`32BGRA`, VideoToolbox converting) encode the
-/// same pictures as the planar path (our own BT.709 limited-range conversion into NV12): every
-/// plane of both decodes is within a few codes of our conversion of the source. A swapped channel,
-/// a full-range conversion, another matrix or a transfer-function conversion would be tens of codes
-/// off in some plane. The hardware output differs between the two paths by rate control and chroma
-/// filtering only, so the quality is compared, not the bytes.
-#[test]
-fn rgba_pictures_encode_like_the_cpu_conversion() {
-    let cfg = config_for(W, H, FPS, &hardware_settings()).expect("a hardware configuration");
-    let Ok(mut rgb) = VtEncoder::with_rgba_input(cfg.clone()) else {
-        eprintln!("SKIPPED: no VideoToolbox hardware H.264 encoder");
-        return;
-    };
-    let mut planar = VtEncoder::new(cfg).expect("the planar session opens where the RGB one does");
-    assert_eq!((rgb.input(), planar.input()), (VtInput::Bgra, VtInput::Nv12));
-    let n = 24u64;
-    let (mut a, mut b) = (Vec::new(), Vec::new());
-    let (mut y, mut u, mut v) = (Vec::new(), Vec::new(), Vec::new());
-    let mut copy = std::time::Duration::ZERO;
-    for i in 0..n {
-        let px = picture(i);
-        match rgb.encode_rgba(i, &px) {
-            Ok((packets, copied)) => {
-                a.extend(packets);
-                copy += copied;
-            }
-            Err(why) => {
-                eprintln!("SKIPPED: this VideoToolbox does not take RGBA pictures ({why})");
-                return;
-            }
-        }
-        rgba_to_yuv420_8(&px, W as usize, H as usize, &mut y, &mut u, &mut v);
-        b.extend(planar.encode(i, &y, &u, &v).expect("planar encode"));
-    }
-    a.extend(rgb.flush().expect("flush"));
-    b.extend(planar.flush().expect("flush"));
-    let a: Vec<EncodedPacket> = a.into_iter().map(|p| EncodedPacket { data: p.data, key: p.key, duration: 1, composition_offset: 0 }).collect();
-    let b: Vec<EncodedPacket> = b.into_iter().map(|p| EncodedPacket { data: p.data, key: p.key, duration: 1, composition_offset: 0 }).collect();
-    assert_eq!((a.len() as u64, b.len() as u64), (n, n));
-    let (da, db) = (decode_planes(&entry_of(&rgb), &a), decode_planes(&entry_of(&planar), &b));
-    assert_eq!((da.len() as u64, db.len() as u64), (n, n));
-    let mut worst = [99.0f64; 3];
-    let mut gap = [0.0f64; 3];
-    let mut apart = [0.0f64; 3];
-    for i in 0..n as usize {
-        rgba_to_yuv420_8(&picture(i as u64), W as usize, H as usize, &mut y, &mut u, &mut v);
-        for (c, reference) in [&y, &u, &v].into_iter().enumerate() {
-            let (pa, pb) = (psnr(&da[i][c], reference), psnr(&db[i][c], reference));
-            worst[c] = worst[c].min(pa);
-            gap[c] = gap[c].max(pb - pa);
-            apart[c] = apart[c].max(mean_abs_diff(&da[i][c], &db[i][c]));
-        }
-    }
-    // The planar path's chroma is our conversion itself (2×2 average), so against that reference it
-    // scores near-perfectly where VideoToolbox's filtered chroma siting scores ~40 dB: the gap is
-    // reported, the bounds are the absolute ones. (M2 Max: Y/Cb/Cr 52 / 41 / 37 dB, paths 0.2 / 0.6 /
-    // 0.8 codes apart; a swapped channel or a range or matrix mistake is tens of codes.)
-    eprintln!(
-        "RGBA input: worst PSNR Y/Cb/Cr {worst:.1?} dB, at most {gap:.1?} dB under the planar path, mean |Δ| between the paths {apart:.2?} codes; copy {:.2} ms a frame",
-        copy.as_secs_f64() * 1000.0 / n as f64
-    );
-    for c in 0..3 {
-        assert!(worst[c] > 30.0, "plane {c}: worst PSNR {:.1} dB against our conversion", worst[c]);
-        assert!(apart[c] < 2.0, "plane {c}: the paths are {:.2} codes apart on average", apart[c]);
-    }
-    assert!(gap[0] < 3.0, "luma {:.1} dB below the planar path", gap[0]);
 }
 
 /// The adapter the factory registers prefers RGB input; the pictures it writes decode at the same quality.
@@ -396,7 +272,9 @@ fn project(frames: i64) -> (Arc<Project>, filmcraft_project::ItemId, SourceMap) 
             markers: vec![],
             offline: false,
             proxy: None,
+            proxy_made_from: None,
             identity: None,
+            last_read: None,
         })),
         None,
     );

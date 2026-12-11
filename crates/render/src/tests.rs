@@ -22,7 +22,9 @@ fn setup() -> (Project, ItemId, ItemId, ItemId, SourceMap) {
                 markers: vec![],
                 offline: false,
                 proxy: None,
+                proxy_made_from: None,
                 identity: None,
+                last_read: None,
             })),
             None,
         );
@@ -125,7 +127,9 @@ fn cross_dissolve_midpoint() {
             markers: vec![],
             offline: false,
             proxy: None,
+            proxy_made_from: None,
             identity: None,
+            last_read: None,
         })),
         None,
     );
@@ -177,7 +181,9 @@ fn audio_mix_bars_tone() {
             markers: vec![],
             offline: false,
             proxy: None,
+            proxy_made_from: None,
             identity: None,
+            last_read: None,
         })),
         None,
     );
@@ -306,7 +312,9 @@ fn tone_with(effects: &[(&str, &[(&str, f64)])]) -> (Project, ItemId, SourceMap)
             markers: vec![],
             offline: false,
             proxy: None,
+            proxy_made_from: None,
             identity: None,
+            last_read: None,
         })),
         None,
     );
@@ -362,6 +370,21 @@ fn audio_fx_chain_is_continuous_and_random_access_matches() {
     let dry = mix(&tone_with(&[]).0, tone_with(&[]).1, &tone_with(&[]).2, start, 9_600);
     let diff = whole.iter().zip(&dry).map(|(a, b)| (a - b).abs()).fold(0f32, f32::max);
     assert!(diff > 1e-3, "delay had no effect");
+}
+
+#[test]
+fn audio_effect_history_does_not_cross_sources_with_matching_clip_ids() {
+    let effects = &[("delay", &[("delay", 0.05), ("feedback", 50.0), ("mix", 50.0)][..])];
+    let (a, seq_a, source_a) = tone_with(effects);
+    let (b, seq_b, mut source_b) = tone_with(effects);
+    let id = *source_b.0.keys().next().unwrap();
+    let silent = GeneratorSource::new(Generator::Tone { hz: 1000.0, db: -96.0 }, 64, 36, FrameRate::FPS_24, Tick(10 * TICKS_PER_SECOND));
+    source_b.0.insert(id, Arc::new(silent));
+    let expected = mix(&a, seq_a, &source_a, 0, 96_000);
+    let _ = mix(&b, seq_b, &source_b, 0, 48_000);
+    let actual = mix(&a, seq_a, &source_a, 48_000, 48_000);
+    let difference = expected[48_000..].iter().zip(actual).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
+    assert!(difference < 1e-4, "another source changed the effect tail by {difference}");
 }
 
 #[test]
@@ -495,7 +518,9 @@ fn a_reversed_clip_shows_exactly_its_source_range() {
             markers: vec![],
             offline: false,
             proxy: None,
+            proxy_made_from: None,
             identity: None,
+            last_read: None,
         })),
         None,
     );
