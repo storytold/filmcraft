@@ -390,6 +390,21 @@ fn preset_thumbnails_are_written_through_the_host_and_no_wider_than_the_presets(
     assert_eq!(r["width"].as_u64(), Some((n * (16 + 4) + 4) as u64));
 }
 
+/// Output options that put BT.709 in the H.264 SPS (VUI) and the MP4 `colr` box. `setparams` only
+/// retags frames, and FFmpeg 4.1's libx264 then writes no VUI colour description at all.
+const TAGGED_BT709: [&str; 10] = [
+    "-color_primaries",
+    "bt709",
+    "-color_trc",
+    "bt709",
+    "-colorspace",
+    "bt709",
+    "-x264-params",
+    "colorprim=bt709:transfer=bt709:colormatrix=bt709",
+    "-movflags",
+    "+write_colr",
+];
+
 /// `media.colorInfo` says which `metadata` values no tag in the file gave. An untagged ffmpeg H.264
 /// file and one tagged BT.709 give the same `metadata`; `assumed` tells them apart.
 #[test]
@@ -407,8 +422,9 @@ fn color_info_says_which_values_no_tag_gave() {
                 .is_ok_and(|s| s.success())
         })
     };
-    let Some(untagged) = make("untagged.mp4", &[]) else { return };
-    let Some(tagged) = make("tagged.mp4", &["-vf", "setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv"]) else { return };
+    let skip = |name: &str| filmcraft_testkit::oracle::skip("color_info_assumed", &format!("ffmpeg could not write {name}"));
+    let Some(untagged) = make("untagged.mp4", &[]) else { return skip("untagged.mp4") };
+    let Some(tagged) = make("tagged-vui.mp4", &TAGGED_BT709) else { return skip("tagged-vui.mp4") };
     let mut s = Session::default();
     let mut info = |path: &std::path::Path| {
         let r = s.execute("file.import", json!({"paths": [path.to_string_lossy()]})).unwrap();
