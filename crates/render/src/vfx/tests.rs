@@ -1086,6 +1086,8 @@ struct Interrupted<'a> {
     clip: ClipEnv,
     late: Option<&'a (dyn Fn(f32) -> Option<Image> + Sync)>,
     reads: std::sync::atomic::AtomicUsize,
+    /// shows no media of its own, as a nested sequence
+    nested: bool,
 }
 impl Interrupted<'_> {
     fn read(&self, at: f64, scale: f32, frame: impl FnOnce() -> Option<Image>) -> Option<Image> {
@@ -1140,7 +1142,7 @@ impl FxEnv for Interrupted<'_> {
         self.clip.clip_key()
     }
     fn source_key(&self) -> u64 {
-        self.clip.source_key()
+        if self.nested { 0 } else { self.clip.source_key() }
     }
 }
 
@@ -1574,7 +1576,7 @@ fn the_active_picture_is_inside_bars_on_both_sides_only() {
     fn black(_x: f64, _y: f64, _t: f64) -> [f32; 3] {
         [0.0; 3]
     }
-    let active = |key, pic| temporal::active_picture(&ClipEnv { w: 160, h: 90, fps: 24.0, secs: 1.0, now: 0.0, key, seq: (90, 160), pic }, 0.0);
+    let active = |key, pic| temporal::active_picture(&ClipEnv { w: 160, h: 90, fps: 24.0, secs: 1.0, now: 0.0, key, seq: (90, 160), pic });
     // 4:3 in 16:9: columns 40 to 119, and one more on each side
     assert_eq!(active(0xBA56, pillarbox), [41.0 / 160.0, 0.0, 1.0 - 41.0 / 160.0, 1.0]);
     // black on one side only (a night sky) and a black clip have no bars
@@ -1591,7 +1593,7 @@ fn clips_with_one_key_but_other_media_get_their_own_active_picture() {
     fn full(_x: f64, _y: f64, _t: f64) -> [f32; 3] {
         [0.3; 3]
     }
-    let active = |pic| temporal::active_picture(&ClipEnv { w: 160, h: 90, fps: 24.0, secs: 1.0, now: 0.0, key: 0xBA59, seq: (90, 160), pic }, 0.0);
+    let active = |pic| temporal::active_picture(&ClipEnv { w: 160, h: 90, fps: 24.0, secs: 1.0, now: 0.0, key: 0xBA59, seq: (90, 160), pic });
     assert_eq!(active(scope), [0.0, 13.0 / 90.0, 1.0, 1.0 - 13.0 / 90.0]);
     assert_eq!(active(full), [0.0, 0.0, 1.0, 1.0]);
 }
@@ -1608,19 +1610,19 @@ fn bars_seen_in_part_of_the_clip_are_not_kept() {
         stop.store(true, std::sync::atomic::Ordering::Relaxed);
         None
     };
-    let cancelled = Interrupted { clip: clip(), late: Some(&cancel), reads: Default::default() };
-    let partial = filmcraft_media::cancel::with_cancel(&stop, || temporal::active_picture(&cancelled, 0.0));
+    let cancelled = Interrupted { clip: clip(), late: Some(&cancel), reads: Default::default(), nested: false };
+    let partial = filmcraft_media::cancel::with_cancel(&stop, || temporal::active_picture(&cancelled));
     assert!(partial[1] > 0.0, "the dark shot alone looks letterboxed");
     // on the web, frames whose bytes are still loading don't arrive either
     let loading = |_| {
         filmcraft_media::pending::mark();
         None
     };
-    let loading = Interrupted { clip: clip(), late: Some(&loading), reads: Default::default() };
-    temporal::active_picture(&loading, 0.0);
+    let loading = Interrupted { clip: clip(), late: Some(&loading), reads: Default::default(), nested: false };
+    temporal::active_picture(&loading);
     filmcraft_media::pending::take();
     // with every frame there, the clip has no bars
-    assert_eq!(temporal::active_picture(&clip(), 0.0), [0.0, 0.0, 1.0, 1.0]);
+    assert_eq!(temporal::active_picture(&clip()), [0.0, 0.0, 1.0, 1.0]);
 }
 
 #[test]
@@ -1637,8 +1639,25 @@ fn frames_of_another_size_count_for_the_bars() {
         clip: ClipEnv { w: 160, h: 90, fps: 24.0, secs: 1.0, now: 0.0, key: 0xBA5D, seq: (90, 160), pic: opens_letterboxed },
         late: Some(&full),
         reads: Default::default(),
+        nested: false,
     };
-    assert_eq!(temporal::active_picture(&env, 0.0), [0.0, 0.0, 1.0, 1.0]);
+    assert_eq!(temporal::active_picture(&env), [0.0, 0.0, 1.0, 1.0]);
+}
+
+#[test]
+fn a_nested_sequence_has_no_bars() {
+    // Nothing tells the cache that a nested sequence's content changed, so a letterboxed one
+    // would keep its bars after its picture is replaced by a full one: it gets none.
+    fn letterboxed(_x: f64, y: f64, _t: f64) -> [f32; 3] {
+        if (18.0..72.0).contains(&y) { [0.3; 3] } else { [0.0; 3] }
+    }
+    let env = Interrupted {
+        clip: ClipEnv { w: 160, h: 90, fps: 24.0, secs: 1.0, now: 0.0, key: 0xBA5E, seq: (90, 160), pic: letterboxed },
+        late: None,
+        reads: Default::default(),
+        nested: true,
+    };
+    assert_eq!(temporal::active_picture(&env), [0.0, 0.0, 1.0, 1.0]);
 }
 
 #[test]
@@ -1650,13 +1669,14 @@ fn moving_or_trimming_a_clip_keeps_its_bars() {
         clip: ClipEnv { w: 160, h: 90, fps: 24.0, secs, now, key, seq: (90, 160), pic: scope },
         late: None,
         reads: Default::default(),
+        nested: false,
     };
     let first = placed(0xBA5B, 2.0, 0.5);
-    let bars = temporal::active_picture(&first, 0.5);
+    let bars = temporal::active_picture(&first);
     assert!(bars[1] > 0.0 && first.reads.into_inner() > 0);
     // trimmed to half its length and moved: another clip key, length and time in the clip
     let trimmed = placed(0xBA5C, 1.0, 0.25);
-    assert_eq!(temporal::active_picture(&trimmed, 0.25), bars);
+    assert_eq!(temporal::active_picture(&trimmed), bars);
     assert_eq!(trimmed.reads.into_inner(), 0, "looked at the media again");
 }
 

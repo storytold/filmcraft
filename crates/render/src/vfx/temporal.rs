@@ -155,7 +155,7 @@ fn analysis_key(env: &dyn FxEnv) -> u64 {
     (env.clip_key() ^ env.source_key()).wrapping_mul(0x0100_0000_01b3)
 }
 
-type ActiveCache = Mutex<HashMap<(u64, u64), [f64; 4]>>;
+type ActiveCache = Mutex<HashMap<u64, [f64; 4]>>;
 fn active_cache() -> &'static ActiveCache {
     static C: OnceLock<ActiveCache> = OnceLock::new();
     C.get_or_init(Default::default)
@@ -171,13 +171,16 @@ const WHOLE_FRAME: [f64; 4] = [0.0, 0.0, 1.0, 1.0];
 /// or pillarboxed source, as fractions (x0, y0, x1, y1). Bars are rows (or columns) at both edges,
 /// of about the same size, that stay black (below 24 / 255 in sRGB, as video black and its noise
 /// are) in every one of a few frames sampled over the clip's media. A dark sky on one side is not
-/// a bar. Bars belong to the media, so for a clip that has one the frames are spread over the
-/// whole media and the result is kept per media: moving, trimming or splitting the clip, or using
-/// the media again, doesn't look again.
-pub(super) fn active_picture(env: &dyn FxEnv, now: f64) -> [f64; 4] {
+/// a bar. Bars belong to the media, so the frames are spread over the whole media and the result
+/// is kept per media: moving, trimming or splitting the clip, or using the media again, doesn't
+/// look again. A clip without media of its own (a nested sequence, a graphic) has no bars: nothing
+/// would tell the cache that its content changed.
+pub(super) fn active_picture(env: &dyn FxEnv) -> [f64; 4] {
     let media = env.source_key();
-    let key = if media != 0 { (media, 0) } else { (0, analysis_key(env)) };
-    if let Some(a) = active_cache().lock().ok().and_then(|c| c.get(&key).copied()) {
+    if media == 0 {
+        return WHOLE_FRAME;
+    }
+    if let Some(a) = active_cache().lock().ok().and_then(|c| c.get(&media).copied()) {
         return a;
     }
     let scale = (320.0 / env.source_size().0.max(1) as f32).min(1.0);
@@ -191,8 +194,7 @@ pub(super) fn active_picture(env: &dyn FxEnv, now: f64) -> [f64; 4] {
             break;
         }
         let at = (k as f64 + 0.5) / BAR_SAMPLES as f64;
-        let frame = if media != 0 { env.media_frame(at, scale) } else { env.source_frame(env.clip_seconds().max(0.0) * at - now, scale) };
-        let Some(f) = frame else {
+        let Some(f) = env.media_frame(at, scale) else {
             all_read = false;
             continue;
         };
@@ -240,7 +242,7 @@ pub(super) fn active_picture(env: &dyn FxEnv, now: f64) -> [f64; 4] {
         if c.len() > 4096 {
             c.clear();
         }
-        c.insert(key, a);
+        c.insert(media, a);
     }
     a
 }
@@ -271,7 +273,7 @@ pub fn auto_reframe(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
     }
     let target = if lw / lh > r { (lh * r, lh) } else { (lw, lw / r) };
     // the window stays inside the active picture, zooming past a letterbox's or pillarbox's bars
-    let area = cx.env.map_or(WHOLE_FRAME, |env| active_picture(env, cx.seconds));
+    let area = cx.env.map_or(WHOLE_FRAME, active_picture);
     let (ax0, ay0, ax1, ay1) = (area[0] * lw, area[1] * lh, area[2] * lw, area[3] * lh);
     let (aw, ah) = (ax1 - ax0, ay1 - ay0);
     let z = (fv(e, "zoom", cx) as f64 / 100.0).max(1.0) * (target.0 / aw).max(target.1 / ah).max(1.0);
