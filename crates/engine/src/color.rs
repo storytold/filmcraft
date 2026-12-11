@@ -32,7 +32,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             "sequence.colorSettings",
             "Color Management…",
             &["Sequence"],
-            r#"{"workingSpace":"rec709"|"rec2100-pq"|"rec2100-hlg"?,"wideGamut":bool?,"autoToneMap":bool?}"#,
+            r#"{"workingSpace":"rec709"|"rec2100-pq"|"rec2100-hlg"?,"wideGamut":bool?,"autoToneMap":bool?,"hlgSdr":"ootf"|"bt2446"?}"#,
             has_seq,
             color_settings,
         ),
@@ -277,6 +277,18 @@ fn set_section(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"clip": clip.0, "param": param, "on": v}))
 }
 
+/// The `hlgSdr` parameter of `sequence.colorSettings` and `sequence.settings`: missing or
+/// `null` leaves the conversion unchanged; anything else must name one.
+pub(crate) fn hlg_sdr_param(p: &Value, cmd: &str) -> Result<Option<filmcraft_color::HlgSdr>> {
+    match p.get("hlgSdr") {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => {
+            let h = v.as_str().ok_or_else(|| bad(cmd, "`hlgSdr` must be \"ootf\" or \"bt2446\""))?;
+            filmcraft_color::HlgSdr::parse(h).map(Some).ok_or_else(|| bad(cmd, format!("unknown HLG conversion `{h}`")))
+        }
+    }
+}
+
 fn color_settings(s: &mut Session, p: &Value) -> Result<Value> {
     let id = s.state.active_sequence.ok_or_else(|| bad("sequence.colorSettings", "no active sequence"))?;
     let ws = match str_p(p, "workingSpace") {
@@ -284,8 +296,12 @@ fn color_settings(s: &mut Session, p: &Value) -> Result<Value> {
         None => None,
     };
     let (wide, tone) = (bool_p(p, "wideGamut"), bool_p(p, "autoToneMap"));
+    let hlg_sdr = hlg_sdr_param(p, "sequence.colorSettings")?;
     let cur = s.project.sequence(id).map(|q| q.settings.color).unwrap_or_default();
-    let changed = ws.is_some_and(|w| w != cur.working) || wide.is_some_and(|v| v != cur.wide_gamut) || tone.is_some_and(|v| v != cur.auto_tone_map);
+    let changed = ws.is_some_and(|w| w != cur.working)
+        || wide.is_some_and(|v| v != cur.wide_gamut)
+        || tone.is_some_and(|v| v != cur.auto_tone_map)
+        || hlg_sdr.is_some_and(|h| h != cur.hlg_sdr);
     if changed {
         s.edit("Sequence Color Settings", |pr, _| {
             let q = pr.sequence_mut(id).ok_or_else(|| bad("sequence.colorSettings", "no sequence"))?;
@@ -299,12 +315,15 @@ fn color_settings(s: &mut Session, p: &Value) -> Result<Value> {
             if let Some(v) = tone {
                 c.auto_tone_map = v;
             }
+            if let Some(h) = hlg_sdr {
+                c.hlg_sdr = h;
+            }
             q.settings.working_space = c.working.label().into();
             Ok(())
         })?;
     }
     let c = s.project.sequence(id).map(|q| q.settings.color).unwrap_or_default();
-    Ok(json!({"workingSpace": c.working.id(), "label": c.working.label(), "wideGamut": c.wide_gamut, "autoToneMap": c.auto_tone_map}))
+    Ok(json!({"workingSpace": c.working.id(), "label": c.working.label(), "wideGamut": c.wide_gamut, "autoToneMap": c.auto_tone_map, "hlgSdr": c.hlg_sdr.id()}))
 }
 
 fn has_footage(s: &Session) -> std::result::Result<(), String> {
@@ -312,13 +331,24 @@ fn has_footage(s: &Session) -> std::result::Result<(), String> {
 }
 
 /// Media items addressed by `items`, else the Project panel selection, else the media of the
-/// selected timeline clips.
+/// selected timeline clips. A subclip stands for the media its chain of subclips ends in, whose
+/// footage it shows, as in Premiere.
 pub(crate) fn footage_targets(s: &Session, p: &Value) -> Vec<ItemId> {
     let media = |i: &ItemId| s.project.item(*i).is_some_and(|it| matches!(it.kind, ItemKind::Media(_)));
+    let footage = |i: ItemId| s.project.resolve_media(i).map(|(root, _, _)| root);
+    let unique = |items: Vec<ItemId>| {
+        let mut v: Vec<ItemId> = Vec::with_capacity(items.len());
+        for i in items {
+            if !v.contains(&i) {
+                v.push(i);
+            }
+        }
+        v
+    };
     if let Some(a) = p.get("items").and_then(Value::as_array) {
-        return a.iter().filter_map(Value::as_u64).map(ItemId).filter(media).collect();
+        return unique(a.iter().filter_map(Value::as_u64).map(ItemId).filter_map(footage).collect());
     }
-    let mut v: Vec<ItemId> = s.state.project_selection.iter().copied().filter(media).collect();
+    let mut v: Vec<ItemId> = unique(s.state.project_selection.iter().copied().filter_map(footage).collect());
     if v.is_empty()
         && let Some(q) = s.active_sequence()
     {
