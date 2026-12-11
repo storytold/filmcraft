@@ -1,11 +1,12 @@
 //! Audio during scrubbing (#211): Settings ▸ Audio ▸ "Play audio while scrubbing in Source and
-//! Program Monitors" (`audio.scrubAudio`, Shift+S).
+//! Program Monitors" (`audio.scrubAudio`, Shift+S), off by default. With it off, holding Alt (Option on a Mac) while the
+//! playhead is dragged plays the sound for as long as the key is held; Shift snaps the playhead.
 //!
 //! While the playhead moves with a mouse button down (the Timeline ruler, a monitor's scrub bar,
 //! a dragged timecode) and playback is stopped, a short grain of the sequence's sound plays from
 //! the new position. One output stream stays open for the whole scrub: each move only re-aims it,
 //! so the device is not reopened every frame. The stream closes when the button is released and
-//! the grain has played, when the setting is off, or when playback starts.
+//! the grain has played, or when playback starts.
 //!
 //! The grain plays on [`ScrubOut`], a separate output from playback's: opening an output stream
 //! starts the OS audio engine, which can take most of a second (0.5-1 s measured on WASAPI,
@@ -77,19 +78,19 @@ impl ScrubAudio {
 }
 
 impl FilmcraftApp {
-    /// Once a frame: play a grain when the playhead moved under a held mouse button.
+    /// Once a frame: play a grain when the playhead moved under a held mouse button, with the setting on or Alt held.
     pub(crate) fn scrub_audio(&mut self, ctx: &egui::Context) {
         // The linger counts frames' own time (egui's clock), not the host clock, so a slow
         // frame cannot close a stream the next press would reuse.
-        let (now, down) = (ctx.input(|i| i.time), ctx.input(|i| i.pointer.any_down()));
-        if self.scrub_tick(now, down) {
+        let (now, down, alt) = ctx.input(|i| (i.time, i.pointer.any_down(), i.modifiers.alt));
+        if self.scrub_tick(now, down, alt) {
             ctx.request_repaint_after(std::time::Duration::from_secs_f64(LINGER_S));
         }
     }
 
-    /// `FilmcraftApp::scrub_audio` with the clock and the button state given. Returns whether
+    /// `FilmcraftApp::scrub_audio` with the clock, the button and the hold key's state given. Returns whether
     /// the scrub stream is still open.
-    pub fn scrub_tick(&mut self, now: f64, down: bool) -> bool {
+    pub fn scrub_tick(&mut self, now: f64, down: bool, hold: bool) -> bool {
         let ph = self.session.playhead();
         let prev = self.scrub.last_tick.replace(ph);
         if self.playback.playing || self.source_playback.clock.playing {
@@ -104,11 +105,13 @@ impl FilmcraftApp {
             }
             return false;
         }
-        let on = self.session.prefs.audio.scrub_audio;
+        let on = self.session.prefs.audio.scrub_audio || hold;
         if on && down && prev.is_some_and(|p| p != ph) {
             self.scrub_grain(ph, now);
         }
-        if self.scrub.open && (!on || (!down && now - self.scrub.last_move >= LINGER_S)) {
+        // Letting go of the hold key leaves the stream open, silent, until the button is up: it may come down again, and
+        // opening a device is slow.
+        if self.scrub.open && !down && now - self.scrub.last_move >= LINGER_S {
             if let Some(out) = self.scrub_out.as_mut() {
                 out.stop();
             } else if let Some(a) = self.audio.as_mut() {
@@ -275,9 +278,9 @@ mod tests {
         app.audio = Some(Box::new(Out { fill }));
         let rate = app.session.sequence_rate();
         app.session.set_playhead(rate.tick_of(48));
-        assert!(!app.scrub_tick(0.0, true), "pressing alone plays nothing");
+        assert!(!app.scrub_tick(0.0, true, false), "pressing alone plays nothing");
         app.session.set_playhead(rate.tick_of(60));
-        assert!(app.scrub_tick(0.02, true), "a move opens the stream");
+        assert!(app.scrub_tick(0.02, true, false), "a move opens the stream");
         app.session.execute("sequence.open", serde_json::json!({"item": first.0})).unwrap();
         app.apply_prefs(&egui::Context::default());
         assert!(!app.scrub.is_open(), "the stream the other sequence opened is not reused");
@@ -290,16 +293,16 @@ mod tests {
         let (mut app, fill) = app(true);
         let rate = app.session.sequence_rate();
         app.session.set_playhead(rate.tick_of(48));
-        assert!(!app.scrub_tick(0.0, true), "pressing alone plays nothing");
+        assert!(!app.scrub_tick(0.0, true, false), "pressing alone plays nothing");
         app.session.set_playhead(rate.tick_of(60));
-        assert!(app.scrub_tick(0.02, true), "a move opens the stream");
+        assert!(app.scrub_tick(0.02, true, false), "a move opens the stream");
         assert!(loudness(&fill) > 0.0, "the demo's music is heard");
         assert_eq!(loudness(&fill), 0.0, "one grain, then silence");
         app.session.set_playhead(rate.tick_of(72));
-        assert!(app.scrub_tick(0.04, true));
+        assert!(app.scrub_tick(0.04, true, false));
         assert!(loudness(&fill) > 0.0, "the next move plays again on the same stream");
-        assert!(app.scrub_tick(0.05, false), "lingers briefly after release");
-        assert!(!app.scrub_tick(0.05 + LINGER_S, false), "then closes");
+        assert!(app.scrub_tick(0.05, false, false), "lingers briefly after release");
+        assert!(!app.scrub_tick(0.05 + LINGER_S, false, false), "then closes");
         assert!(fill.lock().unwrap().is_none());
     }
 
@@ -311,15 +314,15 @@ mod tests {
             app.ui.mode = crate::state::Mode::Export;
             app.ui.export.range = "entire".into();
             app.session.set_playhead(app.session.sequence_rate().tick_of(48));
-            app.scrub_tick(0.0, true);
+            app.scrub_tick(0.0, true, false);
             crate::panels::export_mode::preview_command(&mut app, "export.preview.seek", &serde_json::json!({"frame": 60})).unwrap();
-            assert_eq!(app.scrub_tick(0.02, true), enabled);
+            assert_eq!(app.scrub_tick(0.02, true, false), enabled);
             if enabled {
                 assert!(loudness(&fill) > 0.0, "the export seek auditions the demo's sequence mix");
             } else {
                 assert!(fill.lock().unwrap().is_none());
             }
-            assert!(!app.scrub_tick(0.03 + LINGER_S, false));
+            assert!(!app.scrub_tick(0.03 + LINGER_S, false, false));
             assert!(fill.lock().unwrap().is_none());
         }
     }
@@ -328,16 +331,33 @@ mod tests {
     fn nothing_plays_with_the_setting_off_or_while_playing() {
         let (mut app, fill) = app(false);
         let rate = app.session.sequence_rate();
-        app.scrub_tick(0.0, true);
+        app.scrub_tick(0.0, true, false);
         app.session.set_playhead(rate.tick_of(60));
-        assert!(!app.scrub_tick(0.02, true));
+        assert!(!app.scrub_tick(0.02, true, false));
         assert!(fill.lock().unwrap().is_none());
 
         let (mut app, _) = self::app(true);
         app.playback.playing = true;
-        app.scrub_tick(0.0, true);
+        app.scrub_tick(0.0, true, false);
         app.session.set_playhead(rate.tick_of(60));
-        assert!(!app.scrub_tick(0.02, true), "playback owns the device");
+        assert!(!app.scrub_tick(0.02, true, false), "playback owns the device");
+    }
+
+    /// With the setting off, the hold key plays the sound while it is down, and it can come and go within one drag.
+    #[test]
+    fn the_hold_key_plays_the_sound_with_the_setting_off() {
+        let (mut app, fill) = app(false);
+        let rate = app.session.sequence_rate();
+        app.scrub_tick(0.0, true, false);
+        let mut now = 0.0;
+        for (frame, hold) in [(60, false), (72, true), (84, false), (96, true)] {
+            now += 0.02;
+            app.session.set_playhead(rate.tick_of(frame));
+            app.scrub_tick(now, true, hold);
+            assert_eq!(loudness(&fill) > 0.0, hold, "frame {frame}");
+        }
+        assert!(!app.scrub_tick(now + LINGER_S, false, true), "the release closes it, key held or not");
+        assert!(fill.lock().unwrap().is_none());
     }
 
     /// Source monitor playback (added on main next to this feature) owns the device too: a scrub
@@ -346,14 +366,14 @@ mod tests {
     fn source_playback_owns_the_device() {
         let (mut app, fill) = app(true);
         let rate = app.session.sequence_rate();
-        app.scrub_tick(0.0, true);
+        app.scrub_tick(0.0, true, false);
         app.session.set_playhead(rate.tick_of(60));
-        assert!(app.scrub_tick(0.02, true), "a grain opened the scrub stream");
+        assert!(app.scrub_tick(0.02, true, false), "a grain opened the scrub stream");
         // Source playback starts (it replaces the stream with its own)
         app.source_playback.clock.playing = true;
         let source_fill: Fill = Box::new(|buf: &mut [f32], _| buf.fill(0.5));
         *fill.lock().unwrap() = Some(source_fill);
-        assert!(!app.scrub_tick(0.05 + LINGER_S, false));
+        assert!(!app.scrub_tick(0.05 + LINGER_S, false, false));
         assert!(fill.lock().unwrap().is_some(), "the Source playback stream is still playing");
         assert!(!app.scrub.is_open());
     }
