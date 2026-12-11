@@ -132,6 +132,7 @@ fn opens_as_a_float_still() {
     let s = still("a.hdr", &file("-Y 2 +X 2", &body)).unwrap();
     let info = crate::MediaSource::info(&s);
     assert_eq!(info.video.as_ref().map(|v| (v.width, v.height, v.codec.as_str())), Some((2, 2, "HDR")));
+    assert!(info.decodes_to_float(), "Radiance HDR decodes to f32 RGBA");
     let src = crate::open_bytes("a.hdr", file("-Y 2 +X 2", &body).into(), &[]).unwrap();
     assert_eq!(src.info().kind, MediaKind::Still);
 }
