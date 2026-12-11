@@ -345,6 +345,29 @@ fn linear_gradient_blends_in_linear_light_and_turns_with_the_layer() {
 }
 
 #[test]
+fn gradient_position_slides_the_ramp_without_moving_the_shape() {
+    let mut shape = new_shape_layer(0, Vec2::new(100.0, 100.0), Vec2::new(80.0, 40.0), vec![]);
+    set(&mut shape, "fill_kind", ParamValue::Choice(1));
+    set(&mut shape, "gradient_start", ParamValue::Color([0.0, 0.0, 0.0, 1.0]));
+    set(&mut shape, "gradient_end", ParamValue::Color([1.0, 1.0, 1.0, 1.0]));
+    let render = |shape: &EffectInstance| {
+        let mut img = Image::new(200, 200);
+        render_graphic_layers(std::slice::from_ref(shape), Tick::ZERO, (200, 200), &Affine::IDENTITY, &mut img);
+        img
+    };
+    let default = render(&shape);
+    shape.params.remove("gradient_offset");
+    assert_eq!(render(&shape).px, default.px, "older projects keep their centered gradient");
+    shape.params.insert("gradient_offset".into(), filmcraft_project::Param::new(ParamValue::Float(25.0)));
+    let shifted = render(&shape);
+    assert!(shifted.get(100, 100)[0] < default.get(100, 100)[0]);
+    assert!((shifted.get(120, 100)[0] - default.get(100, 100)[0]).abs() < 0.01, "the gradient midpoint moves by a quarter of its span");
+    let (shifted_pixels, _) = shifted.px.as_chunks::<4>();
+    let (default_pixels, _) = default.px.as_chunks::<4>();
+    assert!(shifted_pixels.iter().zip(default_pixels).all(|(moved, original)| moved[3] == original[3]), "the shape stays in place");
+}
+
+#[test]
 fn linear_gradient_keeps_a_per_character_fill_solid() {
     use filmcraft_project::graphic_design::{CharStyle, LayerExtra, StyleRun};
     let mut e = new_text_layer("AAAA", Vec2::new(20.0, 100.0), 60.0);
@@ -487,4 +510,21 @@ fn responsive_time_remaps_layer_keyframes_not_the_clips_own_effects() {
     let own_at = |item: &TrackItem, clip_t: f64| crate::opacity_blend(item, item.effect_time_at(sec(clip_t))).0;
     assert!((own_at(&item, 2.5) - 0.5).abs() < 1e-4, "media 4.5 s: {}", own_at(&item, 2.5));
     assert!((own_at(&item, 0.0) - 1.0).abs() < 1e-4, "media 2 s: {}", own_at(&item, 0.0));
+}
+
+#[test]
+fn style_runs_that_own_no_glyph_cost_no_colour_group() {
+    use filmcraft_project::graphic_design::{CharStyle, LayerExtra, StyleRun};
+    let mut e = new_text_layer("A", Vec2::new(20.0, 100.0), 60.0);
+    set(&mut e, "fill_color", ParamValue::Color([1.0, 1.0, 1.0, 1.0]));
+    // 3000 runs over the one character, each with its own fill: only the last one wins it, and
+    // the rest own nothing, so they must not each cost a full-size mask and pass
+    let runs: Vec<StyleRun> =
+        (0..3000).map(|i| StyleRun { start: 0, end: 1, style: CharStyle { fill: Some([1.0, i as f32 / 3000.0, 0.0, 1.0]), ..Default::default() } }).collect();
+    e.layer = Some(Box::new(LayerExtra { runs, ..Default::default() }));
+    let mut img = Image::new(2000, 1000);
+    let t = std::time::Instant::now();
+    render_graphic_layers(&[e], Tick::ZERO, (2000, 1000), &Affine::IDENTITY, &mut img);
+    assert!(t.elapsed() < std::time::Duration::from_secs(15), "{:?}", t.elapsed());
+    assert!(ink_box(&img).is_some(), "the letter is still drawn");
 }

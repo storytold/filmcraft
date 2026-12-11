@@ -1,6 +1,6 @@
 # Hardware parity
 
-> **Last reviewed:** 2026-10-10 · **Last updated:** 2026-11-08 · **Change:** minor (adjustment layers on the GPU compositor) · **Target:** Adobe Premiere Pro 2026 (26.5.2)
+> **Last reviewed:** 2026-10-10 · **Last updated:** 2026-12-09 · **Change:** minor (H.264 10-bit / 4:2:2: where the hardware declines it, software decodes progressive High 10 / High 4:2:2) · **Target:** Adobe Premiere Pro 2026 (26.5.2)
 
 > **Naming update (2026-11-08):** First-party feature labels now follow the selected ArtCraft naming scheme in [PR #1880](https://github.com/storytold/filmcraft/pull/1880). Capabilities, estimates and parity scores were not re-measured.
 
@@ -19,7 +19,7 @@ release notes (Premiere does not run on Linux).
 | Codec / profile | Premiere macOS | **Ours macOS** (VideoToolbox) | Premiere Windows | **Ours Windows** (Media Foundation / D3D11) | **Ours Linux** (NVDEC, VA-API) |
 |---|---|---|---|---|---|
 | H.264 8-bit 4:2:0 | yes | **yes** | Intel, NVIDIA, AMD | **yes** (Baseline / Main / High) | **yes** (NVDEC; VA-API Intel / AMD / Mesa) |
-| H.264 10-bit / 4:2:2 | Apple silicon | **yes** where the chip decodes it | Intel; NVIDIA Blackwell (MXF too) | no (declined; no software fallback, [G3](gaps.md#g3-10-bit-and-422-camera-media-needs-hardware)) | no |
+| H.264 10-bit / 4:2:2 | Apple silicon | **yes** where the chip decodes it | Intel; NVIDIA Blackwell (MXF too) | no (declined; software decodes progressive High 10 / High 4:2:2, interlaced and 4:4:4 fail, [G3](gaps.md#g3-interlaced-and-444-camera-media-needs-hardware)) | no (software decodes progressive High 10 / High 4:2:2) |
 | HEVC Main / Main 10 4:2:0 | yes | **yes** | yes | **yes** | **yes** (NVDEC 8/10; VA-API Main / Main 10) |
 | HEVC 4:2:2 10-bit | Apple silicon | **yes** where supported | Intel; NVIDIA Blackwell | no | no |
 | VP9 profile 0 / 2 | — | software | — | **yes** | software (VA-API VP9 not yet) |
@@ -29,7 +29,9 @@ release notes (Premiere does not run on Linux).
 
 Measured (`cargo xtask bench --hw off|auto`): M4 Pro, CPU per 2160p frame H.264 119 → 4.2 ms,
 HEVC 86 → 3.7 ms, 4K plays with no dropped frames at Full; Intel Iris Xe VA-API H.264 2160p
-417 → 11.4 ms, HEVC Main 10 2160p 212 → 18.4 ms. Every decoded picture is read back to the CPU
+417 → 11.4 ms, HEVC Main 10 2160p 212 → 18.4 ms. VA-API now reads pictures through `vaDeriveImage` where libva and the driver allow it (else `vaGetImage`): 4K HEVC
+Main 10 decode 35 → 66–68 fps on an RX 9070 XT (measured during development, not with the bench;
+[performance.md](performance.md#va-api-read-back-through-vaderiveimage)). Every decoded picture is read back to the CPU
 and re-uploaded to wgpu (**no zero-copy** yet), which Premiere avoids.
 
 ## Hardware encode
@@ -65,7 +67,7 @@ against 793 s with our software encoder (SSIM 0.990). NVENC HEVC round trip 48.9
 
 | Hardware | Premiere | Ours | % |
 |---|---|---|---|
-| Audio interfaces | CoreAudio, ASIO, WASAPI; multichannel mapping | cpal (CoreAudio, WASAPI, ALSA); no ASIO; device reports #605, #602 | 60% |
+| Audio interfaces | CoreAudio, ASIO, WASAPI; multichannel mapping | cpal (CoreAudio, WASAPI, ALSA, FreeBSD PulseAudio); no ASIO; device reports #605, #602 | 60% |
 | Voice-over microphone | yes | yes (punch-in); macOS privacy declaration missing (#659) | 80% |
 | External video monitoring (Mercury Transmit, Blackmagic DeckLink, AJA) | yes | no | 0% |
 | Second computer monitor full-screen playback | yes | full screen inside the app window; no separate-display output or floating windows on other screens (#466) | 40% |
@@ -87,5 +89,7 @@ one encoder ~4–8 h ([target-app-parity.md](target-app-parity.md#calibration)).
 
 | Date | Change | Summary |
 |---|---|---|
+| 2026-12-09 | minor | H.264 10-bit / 4:2:2: where the hardware declines it, software decodes progressive High 10 / High 4:2:2 (storytold/craft-libs#7041, #5761); interlaced and 4:4:4 still fail ([G3](gaps.md#g3-interlaced-and-444-camera-media-needs-hardware)) |
+| 2026-10-24 | minor | VA-API read-back through vaDeriveImage |
 | 2026-10-23 | minor | Adjustment layers row: full-frame, opaque, Normal ones with GPU effects run on the GPU compositor |
 | 2026-10-10 | major | Created from ROADMAP.md's performance-and-hardware row and `crates/platform/README.md`; added Linux NVDEC (#549), GPU export and Color Grading on the GPU (#421), Premiere's per-platform hardware list, devices and I/O |

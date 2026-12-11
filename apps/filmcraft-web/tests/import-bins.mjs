@@ -1,12 +1,12 @@
 // Web import destinations: active bin tab, browser drop + navigation during pending reads.
-// Synthetic browser drop event exercises the production handler; physical OS drag/picker UI is outside this test.
+// Synthetic browser drop event exercises the canvas drop path; physical OS drag/picker UI is outside this test.
 export async function checkImportBins({ evaluate, media, timeoutMs = 120000 }) {
   const report = {gates: {}, cases: []};
   await evaluate('filmcraft.execute("file.newProject", {name: "Import bins"})');
   const parent = (await evaluate('filmcraft.execute("file.newBin", {name: "Footage"})')).bin;
   const child = (await evaluate(`filmcraft.execute("file.newBin", {name: "Selects", parent: ${parent}})`)).bin;
   await evaluate(`(async () => {window.__importBinFixture = new Uint8Array(await (await fetch(${JSON.stringify(media)})).arrayBuffer());})()`);
-  const setBin = bin => evaluate(`filmcraft.request("ui.set", {projectPanel: {bin: ${JSON.stringify(bin)}, activeTab: null}})`);
+  const setBin = bin => evaluate(`filmcraft.request("ui.menu.invoke", {id: "projectPanel.openBin", params: {bin: ${JSON.stringify(bin)}, how: "inPlace"}})`);
   const importExpression = name => `filmcraft.importFiles([new File([window.__importBinFixture], ${JSON.stringify(name)}, {type: "video/mp4"})])`;
   const locate = async name => {
     const deadline = Date.now() + timeoutMs;
@@ -29,13 +29,14 @@ export async function checkImportBins({ evaluate, media, timeoutMs = 120000 }) {
     const actual = await locate(name);
     report.cases.push({key, expected, actual, name}); report.gates[key] = actual === expected;
   };
-  await evaluate(`filmcraft.request("ui.set", {projectPanel: {bin: ${child}, activeTab: 0, tabs: [{bin: ${parent}}]}})`);
+  await setBin(child);
+  await evaluate(`filmcraft.request("ui.menu.invoke", {id: "projectPanel.openBin", params: {bin: ${parent}, how: "newTab"}})`);
   await evaluate(importExpression("tab.mp4")); await check("activeTab", parent, "tab.mp4");
   await setBin(child);
   await evaluate(`(() => {
     const transfer = new DataTransfer();
     transfer.items.add(new File([window.__importBinFixture], "drop.mp4", {type: "video/mp4"}));
-    window.dispatchEvent(new DragEvent("drop", {dataTransfer: transfer, bubbles: true, cancelable: true}));
+    document.querySelector("canvas").dispatchEvent(new DragEvent("drop", {dataTransfer: transfer, bubbles: true, cancelable: true}));
   })()`);
   await check("browserDrop", child, "drop.mp4");
   await setBin(child);
