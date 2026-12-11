@@ -75,6 +75,7 @@ pub mod sync;
 pub mod transcript;
 pub mod transcript_cache;
 pub mod transcript_long;
+pub mod transcript_search;
 pub mod trim;
 pub mod voiceover;
 
