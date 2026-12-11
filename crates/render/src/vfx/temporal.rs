@@ -155,14 +155,14 @@ fn analysis_key(env: &dyn FxEnv) -> u64 {
     (env.clip_key() ^ env.source_key()).wrapping_mul(0x0100_0000_01b3)
 }
 
-type ActiveCache = Mutex<HashMap<u64, [f64; 4]>>;
+type ActiveCache = Mutex<HashMap<(u64, u64), [f64; 4]>>;
 fn active_cache() -> &'static ActiveCache {
     static C: OnceLock<ActiveCache> = OnceLock::new();
     C.get_or_init(Default::default)
 }
 
-/// Frames of a clip looked at to find its black bars.
-const BAR_SAMPLES: usize = 8;
+/// Frames of a clip looked at to find its black bars. Each one is a seek, slow on long-GOP media.
+const BAR_SAMPLES: usize = 4;
 
 /// The whole frame, as an [`active_picture`].
 const WHOLE_FRAME: [f64; 4] = [0.0, 0.0, 1.0, 1.0];
@@ -170,9 +170,13 @@ const WHOLE_FRAME: [f64; 4] = [0.0, 0.0, 1.0, 1.0];
 /// The active picture of the clip `env` describes: its frame less the black bars of a letterboxed
 /// or pillarboxed source, as fractions (x0, y0, x1, y1). Bars are rows (or columns) at both edges,
 /// of about the same size, that stay black (below 24 / 255 in sRGB, as video black and its noise
-/// are) in every one of a few frames sampled over the clip. A dark sky on one side is not a bar.
+/// are) in every one of a few frames sampled over the clip's media. A dark sky on one side is not
+/// a bar. Bars belong to the media, so for a clip that has one the frames are spread over the
+/// whole media and the result is kept per media: moving, trimming or splitting the clip, or using
+/// the media again, doesn't look again.
 pub(super) fn active_picture(env: &dyn FxEnv, now: f64) -> [f64; 4] {
-    let key = analysis_key(env);
+    let media = env.source_key();
+    let key = if media != 0 { (media, 0) } else { (0, analysis_key(env)) };
     if let Some(a) = active_cache().lock().ok().and_then(|c| c.get(&key).copied()) {
         return a;
     }
@@ -180,9 +184,18 @@ pub(super) fn active_picture(env: &dyn FxEnv, now: f64) -> [f64; 4] {
     let limit = filmcraft_color::srgb_to_linear(24.0 / 255.0);
     // the brightest value of each row and column over the samples
     let (mut rows, mut cols): (Vec<f32>, Vec<f32>) = (Vec::new(), Vec::new());
+    let mut all_read = true;
     for k in 0..BAR_SAMPLES {
-        let t = env.clip_seconds().max(0.0) * (k as f64 + 0.5) / BAR_SAMPLES as f64;
-        let Some(f) = env.source_frame(t - now, scale) else { continue };
+        if filmcraft_media::cancel::cancelled() {
+            all_read = false;
+            break;
+        }
+        let at = (k as f64 + 0.5) / BAR_SAMPLES as f64;
+        let frame = if media != 0 { env.media_frame(at, scale) } else { env.source_frame(env.clip_seconds().max(0.0) * at - now, scale) };
+        let Some(f) = frame else {
+            all_read = false;
+            continue;
+        };
         if f.w == 0 || f.h == 0 || f.px.len() < f.w * f.h * 4 {
             continue;
         }
@@ -199,6 +212,9 @@ pub(super) fn active_picture(env: &dyn FxEnv, now: f64) -> [f64; 4] {
             }
         }
     }
+    // A frame job that was cancelled (the preview moved on), or whose media bytes are still
+    // loading (web), saw only some of the frames: its answer holds for that frame alone.
+    let settled = all_read && !filmcraft_media::cancel::cancelled() && !filmcraft_media::pending::is_set();
     if rows.is_empty() {
         return WHOLE_FRAME;
     }
@@ -216,6 +232,9 @@ pub(super) fn active_picture(env: &dyn FxEnv, now: f64) -> [f64; 4] {
     };
     let ((x0, x1), (y0, y1)) = (bars(&cols), bars(&rows));
     let a = [x0, y0, x1, y1];
+    if !settled {
+        return a;
+    }
     if let Ok(mut c) = active_cache().lock() {
         if c.len() > 4096 {
             c.clear();

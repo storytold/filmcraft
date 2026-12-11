@@ -81,6 +81,13 @@ pub trait FxEnv: Sync {
     fn source_key(&self) -> u64 {
         0
     }
+    /// The raw picture at `at` (0 to 1) of the whole media the clip shows, whatever part of it the
+    /// clip uses, at `scale` × its source size: for analyses of the media itself, which edits to
+    /// the clip leave alone. `None` when it can't be read now, or for a clip without media of its
+    /// own ([`Self::source_key`] 0).
+    fn media_frame(&self, _at: f64, _scale: f32) -> Option<Image> {
+        None
+    }
 }
 
 /// The environment of a track item being rendered by [`crate::item_layer`].
@@ -175,6 +182,12 @@ impl FxEnv for ItemEnv<'_> {
             _ => None,
         };
         media.map_or(0, |m| fnv(format!("{:?} {:?} {:?}", m.media, m.interpret, m.identity).as_bytes()))
+    }
+    fn media_frame(&self, at: f64, scale: f32) -> Option<Image> {
+        // a Frame Hold at that media time shows it whatever the clip's range, speed and direction
+        let len = self.sources.source(self.item.item)?.info().duration;
+        let held = TrackItem { frame_hold: Some(Tick((len.0 as f64 * at.clamp(0.0, 1.0)) as i64)), ..self.item.clone() };
+        crate::base_layer(self.project, self.seq, &held, self.t, self.opts, self.sources, scale.clamp(1.0 / 64.0, 1.0))
     }
     fn layer_to_output(&self) -> Affine {
         self.layer_to_output
