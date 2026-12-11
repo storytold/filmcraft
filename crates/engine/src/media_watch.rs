@@ -113,13 +113,14 @@ impl PendingReads {
         self.jobs.is_empty()
     }
 
-    /// Whether the file at `path` still awaits a whole read: until one lands, what the path's
-    /// items record is provisional — a proxy job's copy may stand in for the read asked for
-    /// last there, and that read can still tell of a newer file at the very size and time the
-    /// copy found. An awaited path is unsettled: no record of it counts as settled to anything a
-    /// later read couldn't put right.
+    /// Whether the read asked for last at `path` is still on its way: its job is still queued.
+    /// Until it lands, what the path's items record is provisional: a proxy job's copy may stand
+    /// in for that read, which can still tell of a newer file at the very size and time the copy
+    /// found. Once its job is gone (the read landed, told nothing, or was the project before's,
+    /// whose job [`Session::poll_reads`] drops), no read can replace what the path's items hold,
+    /// so it is settled.
     pub(crate) fn awaits(&self, path: &str) -> bool {
-        self.awaited.contains_key(path)
+        self.awaited.get(path).is_some_and(|a| self.jobs.iter().any(|job| job.asked == a.asked))
     }
 }
 

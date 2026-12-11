@@ -768,8 +768,8 @@ output whose item records no identity is refused (unless a proxy job's own copy 
 item awaits, above), and so is one whose item's record is older than the file the job read (a file
 changed since FilmCraft last read it, until the watcher or another read reads it anew). A
 transcode's copy is never taken for that read: linked, the transcode is the clip's own file, which
-no later read corrects, so a transcode that finishes while its item's file still awaits its read
-anew is refused as changed, and its output stays on disk. An original that went missing while the
+no later read corrects, so a transcode that finishes while a read anew of its item's file is still
+on its way is refused as changed, and its output stays on disk. An original that went missing while the
 job ran was not read since, so its record still proves the copy: its proxy attaches and stands in
 for it, and its transcode is linked in its place. Proxies written without attaching them
 (`attach: false`) are the job's whole product: no change to their originals refuses them, and with

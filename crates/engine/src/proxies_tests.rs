@@ -2410,6 +2410,93 @@ fn a_read_anew_that_cant_read_its_file_leaves_it_awaiting_one() {
     assert_eq!((listed_status(&mut t, item), reported_stale(&mut t, item)), (None, false), "made from the file the item records");
 }
 
+/// The read asked for last at a path came and told nothing, and a proxy job's own copy stands in
+/// for it at that record: no read coming can change what the copy says — the copy reads as the
+/// very file the awaited read named. A finished transcode job's copy on the other item, at the
+/// file and stamp it names, is applied, and nothing says it was refused: the settled read waits
+/// on no read any more, so no copy can wait for a replacement of it forever. While that read is
+/// still on its way the same transcode is refused —
+/// `a_transcode_is_refused_while_its_path_awaits_a_read_though_another_items_copy_landed`.
+#[test]
+fn a_settled_wait_lets_the_transcodes_copy_of_the_file_the_read_couldnt_reach_apply() {
+    let Proxied { mut s, item, root, a, .. } = proxied("transcode-after-settled-read");
+    let twin = ItemId(s.execute("file.import", json!({"paths": [a.to_string_lossy()]})).unwrap()["items"][0].as_u64().unwrap());
+    assert_ne!(twin, item, "the premise: two items on one file");
+    let out = root.join("b_Transcode.mov");
+    make_movie(&out, DemoScene::Aurora, W, H, 12);
+    let saved = root.join("p.fcproj").to_string_lossy().into_owned();
+    s.execute("file.saveAs", json!({"path": saved})).unwrap();
+    let later = std::time::SystemTime::now() + std::time::Duration::from_secs(2);
+    std::fs::File::options().write(true).open(&a).unwrap().set_modified(later).unwrap(); // so the open reads the file anew
+    let files = std::sync::Arc::new(TestFiles::default());
+    let (release, reached) = files.hold_next_reader(false);
+    let mut t = Session::new(files.clone());
+    t.execute("media.toggleProxies", json!({"enabled": true})).unwrap();
+    t.execute("file.open", json!({"path": saved})).unwrap();
+    reached.recv_timeout(std::time::Duration::from_secs(60)).expect("the open's job is about to read the file");
+    // the read asked for last there can't read its file: the file is away while it reads.
+    let away = a.with_extension("away");
+    std::fs::rename(&a, &away).unwrap();
+    release.send(()).unwrap();
+    reads_landed(&mut t);
+    std::fs::rename(&away, &a).unwrap();
+    assert_eq!(
+        t.project.item(item).unwrap().as_media().unwrap().last_read.as_ref().and_then(|r| r.identity),
+        None,
+        "the premise: the read told nothing of the file"
+    );
+    // a proxy job's copy stands in for the read, at the very record the read named; the copy
+    // reads as the file there, so the job made its proxy from what the awaited read couldn't tell.
+    t.execute("media.createProxies", json!({"items": [item.0], "wait": true})).unwrap();
+    // the read asked for last there came and went: the copy is as current as a read can make it.
+    assert!(t.pending_reads.is_empty(), "the premise: the read that was asked for last there is over");
+    assert!(!t.project.item(item).unwrap().as_media().unwrap().proxy_is_stale(), "the premise: the standing-in copy is current");
+    // a finished transcode job's copy on the second item, opened after the settled read was asked
+    // for, at the file and stamp it names: nothing can replace what the copy stands for.
+    let copy = t.media.open_copy(&t.project, twin, &*t.services).unwrap();
+    queue_finished(&mut t, twin, crate::proxies::OnDone::ReplaceMedia, &out, copy);
+    t.drain_events();
+    crate::proxies::poll(&mut t);
+    assert_eq!(media_file(&t, twin), out.to_string_lossy(), "the transcode is applied: no read of the file can still land");
+    assert!(
+        !t.drain_events().iter().any(|e| matches!(e, crate::Event::Toast { message, error: true } if message.contains("not applied"))),
+        "nothing says the copy was refused"
+    );
+}
+
+/// A new project replaces the open one while the open's read is still on its way. That read is
+/// the project before's: it lands in no other, and the next poll drops its job, though what it
+/// awaited at the path is left. It holds nothing back in the new project: the same file imported
+/// there and transcoded is linked.
+#[test]
+fn a_read_left_on_its_way_by_the_project_before_holds_back_no_transcode() {
+    let Proxied { mut s, root, a, .. } = proxied("transcode-after-project-replacement");
+    let saved = root.join("p.fcproj").to_string_lossy().into_owned();
+    s.execute("file.saveAs", json!({"path": saved})).unwrap();
+    let later = std::time::SystemTime::now() + std::time::Duration::from_secs(2);
+    std::fs::File::options().write(true).open(&a).unwrap().set_modified(later).unwrap(); // so the open reads the file anew
+    let files = std::sync::Arc::new(TestFiles::default());
+    let (release, reached) = files.hold_next_reader(false);
+    let mut t = Session::new(files.clone());
+    t.execute("file.open", json!({"path": saved})).unwrap();
+    reached.recv_timeout(std::time::Duration::from_secs(60)).expect("the open's job is about to read the file");
+    t.execute("file.newProject", json!({"force": true})).unwrap();
+    let again = ItemId(t.execute("file.import", json!({"paths": [a.to_string_lossy()]})).unwrap()["items"][0].as_u64().unwrap());
+    let out = root.join("t_Transcode.mov");
+    make_movie(&out, DemoScene::Aurora, W, H, 12);
+    let copy = t.media.open_copy(&t.project, again, &*t.services).unwrap();
+    queue_finished(&mut t, again, crate::proxies::OnDone::ReplaceMedia, &out, copy);
+    t.drain_events();
+    crate::proxies::poll(&mut t);
+    assert_eq!(media_file(&t, again), out.to_string_lossy(), "the new project's transcode is linked");
+    assert!(
+        !t.drain_events().iter().any(|e| matches!(e, crate::Event::Toast { message, error: true } if message.contains("not applied"))),
+        "nothing says the copy was refused"
+    );
+    release.send(()).unwrap();
+    reads_landed(&mut t);
+}
+
 /// Run Create Proxies on `item` to its end (`wait`) while the open's read of its file is still on
 /// its way, and check that the job's copy stood in for that read: the job's own proxy, not the one
 /// the project saved, is attached and current.
