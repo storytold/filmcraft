@@ -127,6 +127,39 @@ fn apply_effect_replaces_that_effect_in_place() {
 }
 
 #[test]
+fn apply_effect_keeps_keyframes_outside_the_presets_span() {
+    let (mut s, clips) = demo();
+    let (a, b) = (clips[0], clips[2]);
+    s.state.selection = vec![a];
+    s.execute("effects.apply", json!({"effect": "gaussian_blur"})).unwrap();
+    let ia = item(&s, a);
+    let k1 = ia.start + secs(0.5);
+    let k2 = ia.end() - secs(1.0);
+    s.execute("effects.toggleAnimation", json!({"clip": a.0, "effect": "gaussian_blur", "param": "blurriness", "time": k1.0})).unwrap();
+    s.execute("effects.setParam", json!({"clip": a.0, "effect": "gaussian_blur", "param": "blurriness", "value": 20.0, "time": k1.0})).unwrap();
+    s.execute("effects.setParam", json!({"clip": a.0, "effect": "gaussian_blur", "param": "blurriness", "value": 0.0, "time": k2.0})).unwrap();
+    let ai = item(&s, a).effects.iter().position(|e| e.effect == "gaussian_blur").unwrap();
+    s.execute("presets.save", json!({"clip": a.0, "name": "soft blur", "keyframes": "anchorIn", "effects": [ai]})).unwrap();
+
+    s.state.selection = vec![b];
+    s.execute("effects.apply", json!({"effect": "gaussian_blur"})).unwrap();
+    let ib = item(&s, b);
+    let early = ib.start + secs(0.1);
+    let bi = ib.effects.iter().position(|e| e.effect == "gaussian_blur").unwrap();
+    s.execute("effects.toggleAnimation", json!({"clip": b.0, "effect": "gaussian_blur", "param": "blurriness", "time": early.0})).unwrap();
+    s.execute("effects.setParam", json!({"clip": b.0, "effect": "gaussian_blur", "param": "blurriness", "value": 5.0, "time": early.0})).unwrap();
+
+    s.execute("presets.applyEffect", json!({"clip": b.0, "index": bi, "preset": "soft blur"})).unwrap();
+    let after = item(&s, b);
+    let keyframes = &after.effects[bi].param("blurriness").unwrap().keyframes;
+    assert!(
+        keyframes.iter().any(|k| k.value == ParamValue::Float(5.0)),
+        "the keyframe before the preset's span was dropped: {:?}",
+        keyframes.iter().map(|k| (k.time, k.value.clone())).collect::<Vec<_>>()
+    );
+}
+
+#[test]
 fn apply_effect_adds_the_other_effects_of_the_preset_once() {
     let (mut s, clips) = demo();
     let (a, b) = (clips[0], clips[1]);

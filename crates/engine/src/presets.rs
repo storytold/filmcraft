@@ -1156,9 +1156,11 @@ fn apply_effect(s: &mut Session, p: &Value) -> Result<Value> {
             }
         }
         let mut batch = batch.into_iter();
-        let Some(replacement) = batch.next() else {
+        let Some(mut replacement) = batch.next() else {
             return Err(bad("presets.applyEffect", "the preset effect is missing"));
         };
+        // Keyframes outside the span the preset animates belong to the effect it replaces.
+        merge_keyframes(&mut replacement, &*slot);
         *slot = replacement;
         slot.enabled = enabled;
         put_effects(it, batch.collect());
