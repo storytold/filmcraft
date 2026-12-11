@@ -182,7 +182,7 @@ fn default_gm_params() -> [[i32; 6]; TOTAL_REFS_PER_FRAME] {
     let mut g = [[0i32; 6]; TOTAL_REFS_PER_FRAME];
     for p in &mut g {
         p[2] = 1 << WARPEDMODEL_PREC_BITS;
-        p[3] = 1 << WARPEDMODEL_PREC_BITS;
+        p[5] = 1 << WARPEDMODEL_PREC_BITS;
     }
     g
 }
@@ -1857,6 +1857,10 @@ mod tests {
         let info = parse_frame_header(&w.finish(), &seq, 0, 0, &mut state, &mut [0; NUM_REFS]).unwrap();
         assert!(info.allow_high_precision_mv, "the first bit after found_ref");
         assert_eq!(info.interpolation_filter, 4, "SWITCHABLE");
+        // IDENTITY refs keep the default warp: diagonal at indices 2 and 5 (not beta/delta).
+        for rf in 1..TOTAL_REFS_PER_FRAME {
+            assert_eq!(info.gm_params[rf], [0, 0, 1 << WARPEDMODEL_PREC_BITS, 0, 0, 1 << WARPEDMODEL_PREC_BITS], "identity warp for ref {rf}");
+        }
     }
 
     #[test]
