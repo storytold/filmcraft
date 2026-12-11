@@ -141,7 +141,12 @@ fn still_matches(ff: &Path, ext: &str, pix_fmt: &str, extra: &[&str], tol: u8) {
     assert_eq!((v.width, v.height), (95, 63), "{name}");
     let ours = rgba(&src.video_frame(FrameRequest::full(filmcraft_time::Tick(0))).unwrap());
     // deeper than 8 bits: ffmpeg's 16-bit decode, rounded to 8 bits (its own 8-bit conversion dithers)
-    let want: Vec<u8> = if tol == 0 {
+    let want: Vec<u8> = if pix_fmt == "rgb555le" {
+        // ffmpeg widens a 5-bit channel by repeating its top bits, so its top 5 bits are the stored
+        // value; FilmCraft scales that value across 0..=255 (c × 255 / 31, truncated) as Pillow does.
+        let ffmpeg = ffmpeg_out(ff, &["-i", f.to_str().unwrap(), "-f", "rawvideo", "-pix_fmt", "rgba", "-"]);
+        ffmpeg.as_chunks::<4>().0.iter().flat_map(|&[r, g, b, a]| [r, g, b].map(|c| (u16::from(c >> 3) * 255 / 31) as u8).into_iter().chain([a])).collect()
+    } else if tol == 0 {
         ffmpeg_out(ff, &["-i", f.to_str().unwrap(), "-f", "rawvideo", "-pix_fmt", "rgba", "-"])
     } else {
         let wide = ffmpeg_out(ff, &["-i", f.to_str().unwrap(), "-f", "rawvideo", "-pix_fmt", "rgba64le", "-"]);
