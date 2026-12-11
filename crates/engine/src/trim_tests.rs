@@ -33,7 +33,7 @@ fn shortened_fades_leave_the_neighbour_or_gap_visible_and_undo_together() {
         let track = &s.active_sequence().unwrap().video_tracks[0];
         let (track, red, green) = (track.id, track.items[0].id, track.items[1].id);
         s.edit_sequence("Add fade", |seq, ctx, _| {
-            edit::add_transition(
+            filmcraft_edit::add_transition(
                 seq,
                 track,
                 Transition {
