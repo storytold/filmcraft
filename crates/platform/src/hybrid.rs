@@ -44,6 +44,9 @@ pub struct HybridDecoder {
     /// Defer establishing the VP9 format baseline until the first key frame updates `info`
     /// (only for decoders whose session is built from that key frame, see [`HybridDecoder::defer_vp9_baseline`]).
     vp9_baseline_pending: bool,
+    /// Whether the baseline was deferred at all, so `reset` can re-arm `vp9_baseline_pending`
+    /// for the next run instead of comparing its first key frame against the previous run's.
+    vp9_baseline_deferred: bool,
 }
 
 impl HybridDecoder {
@@ -57,6 +60,7 @@ impl HybridDecoder {
         // the baseline to that key frame (`defer_vp9_baseline`, VideoToolbox).
         Self {
             vp9_baseline_pending: false,
+            vp9_baseline_deferred: false,
             hw: Some(hw),
             sw: None,
             entry,
@@ -79,6 +83,7 @@ impl HybridDecoder {
     /// the hybrid falls back to software for it. A no-op for other codecs.
     pub fn defer_vp9_baseline(mut self) -> Self {
         self.vp9_baseline_pending = matches!(&self.info, StreamInfo::Frame(i) if i.codec == filmcraft_codecs::hw::FrameCodec::Vp9);
+        self.vp9_baseline_deferred = self.vp9_baseline_pending;
         self
     }
 
@@ -271,6 +276,11 @@ impl VideoDecoder for HybridDecoder {
         self.last_irap = 0;
         self.emitted.clear();
         self.carry.clear();
+        // A deferred VP9 baseline must be re-established from the next run's first key
+        // frame: `info` still holds the previous run's parameters, and comparing the new
+        // run against them would fall back to software for the rest of the run.
+        self.vp9_baseline_pending =
+            self.vp9_baseline_deferred && matches!(&self.info, StreamInfo::Frame(i) if i.codec == filmcraft_codecs::hw::FrameCodec::Vp9);
     }
 
     fn name(&self) -> &str {
@@ -368,6 +378,24 @@ mod tests {
         let kf32 = vp9_keyframe_header(32, 32);
         hybrid.decode(&kf32, 1).unwrap();
         assert!(!hybrid.is_hardware(), "later keyframe with different dimensions should trigger software fallback");
+    }
+
+    #[test]
+    fn deferred_vp9_baseline_is_reestablished_after_reset() {
+        let entry = filmcraft_isobmff::SampleEntry::video(
+            filmcraft_isobmff::FourCc(*b"vp09"),
+            filmcraft_isobmff::CodecConfig::Vp9(filmcraft_isobmff::VpcConfig::default()),
+            32,
+            32,
+        );
+        let info = filmcraft_codecs::hw::FrameStreamInfo::from_entry(&entry).unwrap().unwrap();
+        let mut hybrid = HybridDecoder::new(Box::new(StubHwDecoder), entry, info).defer_vp9_baseline();
+
+        hybrid.decode(&vp9_keyframe_header(64, 64), 0).unwrap();
+        assert!(hybrid.is_hardware(), "first run establishes its baseline");
+        hybrid.reset();
+        hybrid.decode(&vp9_keyframe_header(32, 32), 1).unwrap();
+        assert!(hybrid.is_hardware(), "after a reset the next run re-establishes its baseline instead of comparing against the previous run");
     }
 
     #[test]
