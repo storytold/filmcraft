@@ -266,6 +266,33 @@ fn a_watched_file_replaced_by_profile_5_is_refused_not_served_from_the_old_sourc
     assert!(s.media.offline_status(item).is_none(), "{:?}", s.media.offline_status(item));
 }
 
+/// A source kept open across the file it reads being replaced — the copy a background job holds, an
+/// export started before the replacement — keeps showing what its own bytes are: a kept source of
+/// the refused file still answers a frame with the slate. What it doesn't keep is the item: its
+/// frame must not write the old refusal back as the clip's record, or the playable replacement
+/// reads as unreadable and Create Proxies refuses it.
+#[test]
+fn a_kept_source_does_not_make_the_replaced_clip_unreadable_again() {
+    let dir = tmp_dir("dolby-vision-kept");
+    let path = write(&dir, "clip.mov", &movie(b"hvc1", None));
+    let mut s = Session::default();
+    let item = import(&mut s, &path);
+    // the first look only remembers the file; the next reads it again as profile 5
+    s.execute("media.refreshChanged", json!({})).unwrap();
+    write(&dir, "clip.mov", &movie(b"dvh1", dv(5, 0)));
+    assert_eq!(s.execute("media.refreshChanged", json!({})).unwrap(), json!({"refreshed": [item.0]}));
+    assert!(s.media.offline_status(item).is_some(), "the clip refuses the file it now has");
+    // a job takes its source of the refused file, and keeps it across the replacement
+    let kept = s.media.full_res_provider(s.project.clone(), s.services.clone()).own_sources().source(item).expect("a job's source");
+    write(&dir, "clip.mov", &movie(b"hvc1", None));
+    assert_eq!(s.execute("media.refreshChanged", json!({})).unwrap(), json!({"refreshed": [item.0]}));
+    assert!(s.media.offline_status(item).is_none(), "the playable replacement cleared the record");
+    // the kept source still shows its own picture: the slate the refused file gives
+    assert!(shows_the_unreadable_slate(&*kept, "clip.mov"), "the kept source keeps its slate");
+    // and that slate stays the kept source's own: the clip is none the worse for it
+    assert!(s.media.offline_status(item).is_none(), "the clip stays readable, so media.createProxies takes it: {:?}", s.media.offline_status(item));
+}
+
 /// A clip isn't linked to a file FilmCraft can't show, by a checked relink or a forced one, and the
 /// error says why. Nor does such a file stand in for the clip as its proxy: attaching one is
 /// refused, and one attached past the check is passed over for the clip's own file.
