@@ -783,17 +783,20 @@ impl crate::autosave::Preferences {
     pub fn category_value(&self, id: &str) -> Option<Value> {
         self.to_value().get(id).cloned()
     }
-    /// Reset one category to its defaults (`recentProjects` survives a General reset).
+    /// Reset one category to its defaults (`recentProjects`, `hideDemoProject` and `newProjectFolder` survive a
+    /// General reset).
     pub fn reset_category(&mut self, id: &str) -> std::result::Result<(), String> {
         if category(id).is_none() {
             return Err(format!("unknown settings category `{id}`"));
         }
         let mut v = self.to_value();
         let d = Self::default().to_value();
-        let keep = self.general.recent_projects.clone();
+        let (recent, hide_demo) = (self.general.recent_projects.clone(), self.general.hide_demo_project);
+        let folder = self.general.new_project_folder.clone();
         v[id] = d[id].clone();
         *self = serde_json::from_value(v).map_err(|e| e.to_string())?;
-        self.general.recent_projects = keep;
+        (self.general.recent_projects, self.general.new_project_folder) = (recent, folder);
+        self.general.hide_demo_project = hide_demo;
         Ok(())
     }
     /// Remember a project as the most recent one.

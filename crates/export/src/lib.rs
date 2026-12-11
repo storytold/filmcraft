@@ -32,7 +32,7 @@ pub mod still;
 pub use audio_out::LoudnessReport;
 pub use job::{Exporter, Step, stepped};
 pub use mxf_out::opatom_audio_paths;
-pub use pcm::{image_sequence_path, write_aiff, write_wav};
+pub use pcm::{PcmContainer, encode, header, image_sequence_path, write_aiff, write_wav};
 pub use pipeline::limit_rgba8;
 pub use presets::{ExportPreset, builtin_presets};
 pub use settings::*;
@@ -193,3 +193,6 @@ mod determinism_tests;
 
 #[cfg(test)]
 mod hdr_tests;
+
+#[cfg(test)]
+mod ten_bit_tests;
