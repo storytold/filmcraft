@@ -798,6 +798,16 @@ fn route_command(
         ctx.request_repaint();
         return Ok(Value::Null);
     }
+    // Effect Controls owns keyframe copy/paste. Without this interception Cmd/Ctrl-C and V fall
+    // through to the Timeline clipboard and duplicate the selected graphic clip at the playhead.
+    if id == "edit.copy" && crate::panels::effect_controls::copy_keyframes(app) {
+        return Ok(Value::Null);
+    }
+    if id == "edit.paste"
+        && let Some(result) = crate::panels::effect_controls::paste_keyframes(app)
+    {
+        return result;
+    }
     // Select All / Deselect All act on the Project panel's items when it has focus (#168), only
     // what the shown bin lists (#456). Here and not in the key handling: on macOS the native menu
     // takes Cmd+A once Select All is enabled (a sequence is open) and sends the id here (#1752).

@@ -24,6 +24,19 @@ struct Key {
     time: Tick,
 }
 
+/// A keyframe already translated to its destination parameter and media time by the UI. Keeping
+/// this command in the engine makes Paste one atomic, undoable edit rather than a series of
+/// property writes.
+#[derive(Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PasteKey {
+    effect: usize,
+    param: String,
+    #[serde(default)]
+    mask: Option<usize>,
+    keyframe: Keyframe,
+}
+
 type Lane = (u64, usize, Option<usize>, String);
 
 fn param_mut<'a>(sequence: &'a mut Sequence, lane: &Lane, command: &str) -> Result<&'a mut Param> {
@@ -114,6 +127,53 @@ pub(crate) fn move_many(s: &mut Session, p: &Value) -> Result<Value> {
         Ok(())
     })?;
     Ok(json!({"delta":delta,"keyframes":keys}))
+}
+
+/// Paste copied keys onto one clip. The caller resolves matching effects and translates the
+/// group from timeline time to the destination clip's media time; this command validates every
+/// destination before changing the project, then overwrites only colliding keys.
+pub(crate) fn paste_many(s: &mut Session, p: &Value) -> Result<Value> {
+    const COMMAND: &str = "effects.pasteKeyframes";
+    let clip = p.get("clip").and_then(Value::as_u64).map(ClipId).ok_or_else(|| bad(COMMAND, "need clip"))?;
+    let raw = p.get("keyframes").and_then(Value::as_array).ok_or_else(|| bad(COMMAND, "need keyframes"))?;
+    if raw.is_empty() || raw.len() > MAX_KEYS {
+        return Err(bad(COMMAND, "keyframe count must be between 1 and 4096"));
+    }
+    let keys: Vec<PasteKey> = serde_json::from_value(Value::Array(raw.clone())).map_err(|_| bad(COMMAND, "invalid pasted keyframe"))?;
+    let sequence = s.active_sequence().ok_or(crate::EngineError::NoSequence)?;
+    let (_, item) = sequence.find_item(clip).ok_or_else(|| bad(COMMAND, "clip does not exist"))?;
+    let mut occupied = HashSet::new();
+    for key in &keys {
+        if key.param.len() > 256 || !occupied.insert((key.effect, key.mask, key.param.clone(), key.keyframe.time)) {
+            return Err(bad(COMMAND, "duplicate or invalid pasted keyframe"));
+        }
+        let effect = item.effects.get(key.effect).ok_or_else(|| bad(COMMAND, "effect does not exist"))?;
+        let param = match key.mask {
+            Some(mask) => effect.masks.get(mask).and_then(|m| m.param(&key.param)),
+            None => effect.params.get(&key.param),
+        }
+        .ok_or_else(|| bad(COMMAND, "parameter does not exist"))?;
+        if std::mem::discriminant(&param.value) != std::mem::discriminant(&key.keyframe.value) {
+            return Err(bad(COMMAND, "keyframe value does not match the destination parameter"));
+        }
+    }
+    let pasted: Vec<Value> =
+        keys.iter().map(|key| json!({"clip": clip.0, "effect": key.effect, "param": key.param, "mask": key.mask, "time": key.keyframe.time.0})).collect();
+    s.edit_sequence("Paste Keyframes", |sequence, _, _| {
+        let mut lanes: BTreeMap<Lane, Vec<Keyframe>> = BTreeMap::new();
+        for key in &keys {
+            lanes.entry((clip.0, key.effect, key.mask, key.param.clone())).or_default().push(key.keyframe.clone());
+        }
+        for (lane, pasted) in lanes {
+            let param = param_mut(sequence, &lane, COMMAND)?;
+            let times: HashSet<_> = pasted.iter().map(|key| key.time).collect();
+            param.keyframes.retain(|key| !times.contains(&key.time));
+            param.keyframes.extend(pasted);
+            param.keyframes.sort_by_key(|key| key.time);
+        }
+        Ok(())
+    })?;
+    Ok(json!({"keyframes": pasted}))
 }
 
 /// `effects.setInterpolation` given a `keyframes` list: every listed key changes in one undo step,
@@ -351,5 +411,27 @@ mod tests {
         let undone_it = s.active_sequence().unwrap().find_item(clip).unwrap().1.clone();
         let scale_undone = undone_it.effect("motion").unwrap().param("scale").unwrap().keyframes.clone();
         assert_eq!(scale_undone, scale_before);
+    }
+
+    #[test]
+    fn pasted_keyframes_only_change_the_requested_parameter_and_are_undoable() {
+        const PASTE: &str = "effects.pasteKeyframes";
+        let (mut s, keys) = fixture();
+        let clip = ClipId(keys[0]["clip"].as_u64().unwrap());
+        let effect = keys[0]["effect"].as_u64().unwrap();
+        let original = s.project.clone();
+        let key = values(&s, &keys[0])[0].clone();
+        let destination = key.time + Tick::from_seconds_f64(0.25);
+        let before = s.history.undo.len();
+        let result = s
+            .execute(PASTE, json!({"clip": clip.0, "keyframes": [{"effect": effect, "param": "scale", "keyframe": {"time": destination.0, "value": key.value, "interp": "Hold", "in_influence": 0.2, "out_influence": 0.8}}]}))
+            .unwrap();
+        let pasted = &values(&s, &keys[0]);
+        assert!(pasted.iter().any(|candidate| candidate.time == destination && candidate.interp == Interpolation::Hold));
+        assert_eq!(values(&s, &keys[2]).len(), 1, "unrelated parameters stay untouched");
+        assert_eq!(result["keyframes"][0]["time"], json!(destination.0));
+        assert_eq!(s.history.undo.len(), before + 1);
+        s.undo();
+        assert_eq!(serde_json::to_value(&s.project).unwrap(), serde_json::to_value(&original).unwrap());
     }
 }

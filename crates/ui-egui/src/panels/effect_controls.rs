@@ -8,10 +8,10 @@ use egui::Rect;
 use egui::vec2;
 use filmcraft_project::{ClipId, EffectInstance, ParamDef, ParamValue, TrackItem, TrackKind};
 use filmcraft_time::Tick;
-use serde_json::json;
+use serde_json::{Value, json};
 
 use crate::FilmcraftApp;
-use crate::state::KeyframeRef;
+use crate::state::{KeyframeClipboardEntry, KeyframeRef};
 
 pub(crate) mod graphs;
 pub(crate) mod keys;
@@ -101,6 +101,83 @@ pub(crate) fn select_all_keyframes(app: &mut FilmcraftApp) -> bool {
     }
     app.ui.keyframe_selection = keys;
     true
+}
+
+/// Copy selected Effect Controls keys to their own clipboard. This intentionally runs before the
+/// Timeline's Edit ▸ Copy path so Ctrl/Cmd-C never also captures the selected graphic clip.
+pub(crate) fn copy_keyframes(app: &mut FilmcraftApp) -> bool {
+    if app.ui.focused != crate::dock::PanelKind::EffectControls || app.ui.keyframe_selection.is_empty() {
+        return false;
+    }
+    let Some(sequence) = app.session.active_sequence() else { return false };
+    let mut saved = Vec::new();
+    for reference in &app.ui.keyframe_selection {
+        let Some((_, item)) = sequence.find_item(ClipId(reference.clip)) else { continue };
+        let Some(effect) = item.effects.get(reference.effect) else { continue };
+        let param = match reference.mask {
+            Some(mask) => effect.masks.get(mask).and_then(|mask| mask.param(&reference.param)),
+            None => effect.params.get(&reference.param),
+        };
+        let Some(keyframe) = param.and_then(|param| param.keyframes.iter().find(|key| key.time == reference.time)).cloned() else { continue };
+        let occurrence = item.effects[..reference.effect].iter().filter(|candidate| candidate.effect == effect.effect).count();
+        saved.push((
+            timeline_time_of(item, reference.time),
+            KeyframeClipboardEntry {
+                effect: effect.effect.clone(),
+                effect_occurrence: occurrence,
+                param: reference.param.clone(),
+                mask: reference.mask,
+                offset: Tick::ZERO,
+                keyframe,
+            },
+        ));
+    }
+    let Some(origin) = saved.iter().map(|(time, _)| *time).min() else { return false };
+    app.ui.keyframe_clipboard = saved
+        .into_iter()
+        .map(|(time, mut entry)| {
+            entry.offset = time - origin;
+            entry
+        })
+        .collect();
+    app.ui.status = format!("Copied {} keyframe{}", app.ui.keyframe_clipboard.len(), if app.ui.keyframe_clipboard.len() == 1 { "" } else { "s" });
+    true
+}
+
+/// Paste only copied keyframes onto the selected clip at the playhead. Matching by effect id and
+/// its occurrence makes text-layer keys land on the corresponding text layer, rather than on a
+/// whole duplicated timeline clip.
+pub(crate) fn paste_keyframes(app: &mut FilmcraftApp) -> Option<Result<Value, String>> {
+    if app.ui.focused != crate::dock::PanelKind::EffectControls || app.ui.keyframe_clipboard.is_empty() {
+        return None;
+    }
+    let Some((clip, item, _)) = selected_clips(app).into_iter().next() else {
+        return Some(Err("select the destination clip before pasting keyframes".into()));
+    };
+    let playhead = app.session.playhead();
+    let mut keys = Vec::new();
+    for entry in &app.ui.keyframe_clipboard {
+        let effect = item.effects.iter().enumerate().filter(|(_, effect)| effect.effect == entry.effect).nth(entry.effect_occurrence).map(|(index, _)| index);
+        let Some(effect) = effect else { return Some(Err(format!("the destination clip has no matching {} effect", entry.effect))) };
+        let at = playhead + entry.offset;
+        if at < item.start || at >= item.end() {
+            return Some(Err("pasted keyframes must fit within the destination clip".into()));
+        }
+        let mut keyframe = entry.keyframe.clone();
+        keyframe.time = item.moving_source_time_at(at);
+        keys.push(json!({"effect": effect, "param": entry.param, "mask": entry.mask, "keyframe": keyframe}));
+    }
+    let result = app.session.execute("effects.pasteKeyframes", json!({"clip": clip.0, "keyframes": keys})).map_err(|error| error.to_string());
+    match &result {
+        Ok(value) => {
+            if let Ok(selection) = serde_json::from_value(value["keyframes"].clone()) {
+                app.ui.keyframe_selection = selection;
+            }
+            app.ui.status = format!("Pasted {} keyframe{}", app.ui.keyframe_selection.len(), if app.ui.keyframe_selection.len() == 1 { "" } else { "s" });
+        }
+        Err(error) => app.ui.status = error.clone(),
+    }
+    Some(result)
 }
 
 /// The selected clip (video first) and the audio linked to it when that audio is selected or
