@@ -41,6 +41,32 @@ pub struct LoudnessReport {
     pub gain_db: f64,
 }
 
+/// A measurement interrupted by a deferred read, kept so the retry resumes where it stopped
+/// instead of re-reading the whole range (a browser export of a range larger than the web
+/// reader's chunk cache could otherwise never finish: every restart misses again).
+struct MeasureState {
+    /// Next sample the raw pass still has to measure.
+    pos: i64,
+    meter: filmcraft_audio_dsp::LoudnessMeter,
+    /// The mix store written so far by the raw pass (`None` when it could not be created or
+    /// failed) — carried across deferrals like the meter.
+    store: Option<MixStore>,
+    trials: Option<TrialState>,
+}
+
+struct TrialState {
+    start: i64,
+    measured: f64,
+    trial_gain: f64,
+    best_gain: f64,
+    best_error: f64,
+    previous: Option<f64>,
+    done: u8,
+    /// The running limited meter of the trial in progress; a deferred chunk is rolled back
+    /// before it is fed to it, so the trial resumes at that chunk.
+    limited: Option<filmcraft_audio_dsp::LoudnessMeter>,
+}
+
 pub(crate) struct AudioOut {
     project: Arc<Project>,
     /// The sequence with the output sample rate.
@@ -61,6 +87,9 @@ pub(crate) struct AudioOut {
     store: Option<MixStore>,
     /// True while measuring passes re-pull the range: the store must outlive their ends.
     measuring: bool,
+    /// An unfinished measurement kept across a deferred read, so the retry resumes at the
+    /// deferred chunk instead of re-reading (and re-mixing) the whole range.
+    measure_state: Option<MeasureState>,
     #[cfg(test)]
     store_enabled: bool,
     #[cfg(test)]
@@ -100,6 +129,7 @@ impl AudioOut {
             loudness: None,
             store: None,
             measuring: false,
+            measure_state: None,
             #[cfg(test)]
             store_enabled: true,
             #[cfg(test)]
@@ -134,122 +164,155 @@ impl AudioOut {
     /// The loudness pass: measure the integrated loudness of the whole range and set the gain
     /// that brings it to the target. `cancel` is polled between chunks. Returns whether the
     /// measurement is complete: `false` when a read was deferred (the mix covered silence where
-    /// media is still loading), so the stepped caller retries via the pending mark and blocking
-    /// callers must refuse delivery instead of exporting with the initial gain.
+    /// media is still loading). The pass is resumable: the meter, cursor and stored mix (and,
+    /// for the limited trials, the trial meter and limiter state) are kept in
+    /// `measure_state`, so a retry continues at the deferred chunk instead of re-reading the
+    /// range — a browser export larger than the web reader's chunk cache could otherwise
+    /// never finish, every restart missing the chunks it evicted. The stepped caller retries
+    /// via the pending mark; blocking callers must refuse delivery instead of exporting with
+    /// the initial gain.
     pub fn measure(&mut self, settings: &ExportSettings, sources: &dyn SourceProvider, cancel: &dyn Fn() -> bool) -> Result<bool> {
         let ln = &settings.effects.loudness;
         if !ln.enabled {
             return Ok(true);
         }
-        let mut meter = filmcraft_audio_dsp::LoudnessMeter::new(self.sr as f64, self.channels);
-        let mut pos = self.out;
-        self.store = None;
-        let mut store = if pos < self.end { self.new_store() } else { None };
-        // A deferred read plays silence in this mix: keep that pending outcome for the whole
-        // measurement, because a successful read in the next chunk clears the thread-local flag.
-        let mut pending_seen = false;
-        while pos < self.end {
-            if cancel() {
-                return Err(ExportError::Cancelled);
+        let mut state = self.measure_state.take().unwrap_or_else(|| MeasureState {
+            pos: self.out,
+            meter: filmcraft_audio_dsp::LoudnessMeter::new(self.sr as f64, self.channels),
+            store: if self.out < self.end { self.new_store() } else { None },
+            trials: None,
+        });
+        if state.trials.is_none() {
+            // The raw measuring pass, resumed where the last deferred read stopped it.
+            self.store = None;
+            while state.pos < self.end {
+                if cancel() {
+                    // A cancelled measurement is abandoned, not resumed: dropping `state`
+                    // drops the store file with it.
+                    return Err(ExportError::Cancelled);
+                }
+                let n = (self.end - state.pos).min(self.sr as i64) as usize;
+                // live: the store being filled is not readable yet
+                let buf = self.mix_live(state.pos, n, sources)?;
+                if filmcraft_media::pending::take() {
+                    // The deferred chunk contributes nothing: the meter, the stored mix and
+                    // the cursor stay as they were before it, and the retry reads it again.
+                    filmcraft_media::pending::mark();
+                    self.measure_state = Some(state);
+                    return Ok(false);
+                }
+                if state.store.as_mut().is_some_and(|s| s.append(&buf).is_err()) {
+                    state.store = None;
+                }
+                let refs: Vec<&[f32]> = buf.iter().map(Vec::as_slice).collect();
+                state.meter.process(&refs);
+                state.pos += n as i64;
             }
-            let n = (self.end - pos).min(self.sr as i64) as usize;
-            // live: the store being filled is not readable yet
-            let buf = self.mix_live(pos, n, sources)?;
-            if filmcraft_media::pending::take() {
-                pending_seen = true;
+            if state.store.as_mut().is_some_and(|s| s.finish().is_err()) {
+                state.store = None;
             }
-            if store.as_mut().is_some_and(|s| s.append(&buf).is_err()) {
-                store = None;
+            self.store = state.store.take();
+            let measured = state.meter.integrated();
+            let gain_db = filmcraft_audio_dsp::normalize_gain_db(measured, ln.target_lufs);
+            if !measured.is_finite() || !ln.target_lufs.is_finite() {
+                let start = self.out;
+                self.measure_state = None;
+                self.measuring = false;
+                self.rewind(start, gain_db);
+                self.loudness = Some(LoudnessReport { measured_lufs: measured, gain_db });
+                return Ok(true);
             }
-            let refs: Vec<&[f32]> = buf.iter().map(Vec::as_slice).collect();
-            meter.process(&refs);
-            pos += n as i64;
+            state.trials = Some(TrialState {
+                start: self.out,
+                measured,
+                trial_gain: gain_db,
+                best_gain: gain_db,
+                best_error: f64::INFINITY,
+                previous: None,
+                done: 0,
+                limited: None,
+            });
         }
-        if pending_seen {
-            // The measurement covered silence where media was still loading: discard it (and the
-            // stored mix that has the same hole) and re-mark pending so the stepped caller
-            // retries this step instead of accepting a partial measurement.
-            filmcraft_media::pending::mark();
-            return Ok(false);
-        }
-        if store.as_mut().is_some_and(|s| s.finish().is_err()) {
-            store = None;
-        }
-        self.store = store;
+        let Some(mut trials) = state.trials.take() else {
+            return Err(ExportError::Encode("internal: measurement trial state missing".into()));
+        };
         self.measuring = true;
-        let measured = meter.integrated();
-        let gain_db = filmcraft_audio_dsp::normalize_gain_db(measured, ln.target_lufs);
         // Limiting changes integrated loudness. Measure the actual limited signal and
         // refine its INPUT gain; the peak ceiling remains in force on every pass.
         // Four trials and at most 9 dB of extra drive bound both work and compression.
-        let start = self.out;
-        let mut trial_gain = gain_db;
-        let mut best_gain = gain_db;
-        let mut best_error = f64::INFINITY;
-        let mut previous = None;
-        let mut trial_pending = false;
-        if measured.is_finite() && ln.target_lufs.is_finite() {
-            for _ in 0..4 {
-                self.rewind(start, trial_gain);
-                let mut limited = filmcraft_audio_dsp::LoudnessMeter::new(self.sr as f64, self.channels);
-                while self.out < self.end {
-                    if cancel() {
-                        self.measuring = false;
-                        self.store = None;
-                        self.rewind(start, best_gain);
-                        return Err(ExportError::Cancelled);
-                    }
-                    let until = self.out.saturating_add(self.sr as i64).min(self.end);
-                    match self.pull(until, sources) {
-                        Ok(Some(buf)) => {
+        while trials.done < 4 {
+            if trials.limited.is_none() {
+                self.rewind(trials.start, trials.trial_gain);
+                trials.limited = Some(filmcraft_audio_dsp::LoudnessMeter::new(self.sr as f64, self.channels));
+            }
+            let mut limited = trials.limited.take().unwrap_or_else(|| filmcraft_audio_dsp::LoudnessMeter::new(self.sr as f64, self.channels));
+            let mut deferred = false;
+            while self.out < self.end {
+                if cancel() {
+                    self.measure_state = None;
+                    self.measuring = false;
+                    self.store = None;
+                    self.rewind(trials.start, trials.best_gain);
+                    return Err(ExportError::Cancelled);
+                }
+                let until = self.out.saturating_add(self.sr as i64).min(self.end);
+                // Snapshot the pull state: a deferred chunk feeds silence through the limiter
+                // and advances the cursors, so resuming re-reads it from exactly here.
+                let snapshot = (self.out, self.next_in, self.gain, self.limiter.clone());
+                match self.pull(until, sources) {
+                    Ok(buf) => {
+                        if filmcraft_media::pending::take() {
+                            self.out = snapshot.0;
+                            self.next_in = snapshot.1;
+                            self.gain = snapshot.2;
+                            self.limiter = snapshot.3;
+                            deferred = true;
+                            break;
+                        }
+                        if let Some(buf) = buf {
                             let refs: Vec<&[f32]> = buf.iter().map(Vec::as_slice).collect();
                             limited.process(&refs);
                         }
-                        Ok(None) => {}
-                        Err(e) => {
-                            self.measuring = false;
-                            self.store = None;
-                            self.rewind(start, best_gain);
-                            return Err(e);
-                        }
                     }
-                    if filmcraft_media::pending::take() {
-                        trial_pending = true;
-                        break;
+                    Err(e) => {
+                        self.measure_state = None;
+                        self.measuring = false;
+                        self.store = None;
+                        self.rewind(trials.start, trials.best_gain);
+                        return Err(e);
                     }
                 }
-                if trial_pending {
-                    break;
-                }
-                let achieved = limited.integrated();
-                if !achieved.is_finite() {
-                    break;
-                }
-                let error = ln.target_lufs - achieved;
-                if error.abs() < best_error {
-                    best_error = error.abs();
-                    best_gain = trial_gain;
-                }
-                // Stop on convergence or a ceiling-limited plateau. An impossible target
-                // must not cause unbounded passes or ever bypass the limiter.
-                if error.abs() <= 0.1 || previous.is_some_and(|last: f64| (achieved - last).abs() < 0.02) {
-                    break;
-                }
-                previous = Some(achieved);
-                trial_gain += error.clamp(-3.0, 3.0);
             }
+            if deferred {
+                trials.limited = Some(limited);
+                state.trials = Some(trials);
+                self.measure_state = Some(state);
+                self.measuring = false;
+                filmcraft_media::pending::mark();
+                return Ok(false);
+            }
+            trials.done += 1;
+            let achieved = limited.integrated();
+            if !achieved.is_finite() {
+                break;
+            }
+            let error = ln.target_lufs - achieved;
+            if error.abs() < trials.best_error {
+                trials.best_error = error.abs();
+                trials.best_gain = trials.trial_gain;
+            }
+            // Stop on convergence or a ceiling-limited plateau. An impossible target
+            // must not cause unbounded passes or ever bypass the limiter.
+            if error.abs() <= 0.1 || trials.previous.is_some_and(|last: f64| (achieved - last).abs() < 0.02) {
+                break;
+            }
+            trials.previous = Some(achieved);
+            trials.trial_gain += error.clamp(-3.0, 3.0);
         }
+        self.measure_state = None;
         self.measuring = false;
-        if trial_pending {
-            // A limited trial read deferred: its measurement covered silence, so discard the
-            // gain (and the stored mix) and re-mark pending for the caller to retry or refuse.
-            self.store = None;
-            self.rewind(start, 0.0);
-            filmcraft_media::pending::mark();
-            return Ok(false);
-        }
-        self.rewind(start, best_gain);
-        self.loudness = Some(LoudnessReport { measured_lufs: measured, gain_db: best_gain });
+        self.rewind(trials.start, trials.best_gain);
+        self.loudness = Some(LoudnessReport { measured_lufs: trials.measured, gain_db: trials.best_gain });
         Ok(true)
     }
 

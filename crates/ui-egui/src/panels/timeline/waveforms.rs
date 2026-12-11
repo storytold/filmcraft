@@ -7,7 +7,7 @@ use craft::timeline::ui::ClipFace;
 use craft::ui::primitives::ContentPainterCx;
 use egui::{Align2, Color32, FontId, Rect, Shape, pos2, vec2};
 
-use filmcraft_project::{FileRecord, TrackItem};
+use filmcraft_project::{FileRecord, MediaRef, TrackItem};
 use filmcraft_time::Tick;
 
 use super::{FilmcraftApp, ItemId, PeakKey};
@@ -118,6 +118,9 @@ pub struct PeakCache {
 #[derive(Default)]
 struct Scans {
     progress: HashMap<PeakKey, ScanProgress>,
+    /// Nested sequences' grid progress by item, with the content key it was mixed for: a
+    /// deferred read resumes at its chunk, a changed sound (new content key) restarts.
+    nested: HashMap<ItemId, (u64, GridProgress)>,
     epoch: u64,
 }
 
@@ -143,6 +146,7 @@ impl PeakCache {
         {
             let mut scans = scans.lock().unwrap_or_else(|e| e.into_inner());
             scans.progress.retain(|key, _| key.0 != item);
+            scans.nested.remove(&item);
             scans.epoch += 1;
         }
         if let Some(queue) = lane.existing() {
@@ -197,10 +201,11 @@ impl PeakCache {
         let wake = ctx.map(Repaint::of);
         let scans = self.scans.clone();
         // The identity the resumed scan must match: the item's record of its original file (path,
-        // stamp and content fingerprint), what its proxy was made from, and whether a proxy is
-        // attached. A relinked file changes it even at the same duration and byte size.
+        // stamp and content fingerprint), what its proxy was made from, and the proxy reference
+        // itself (attaching a different proxy changes the effective source). A relinked file
+        // changes it even at the same duration and byte size.
         let identity =
-            app.session.project.resolve_media(item).map(|(_, m, _)| (m.original().map(|r| r.into_owned()), m.proxy_made_from.clone(), m.proxy.is_some()));
+            app.session.project.resolve_media(item).map(|(_, m, _)| (m.original().map(|r| r.into_owned()), m.proxy_made_from.clone(), m.proxy.clone()));
         queue.submit(key, Priority::VISIBLE, move |_| {
             let _wake = wake;
             // The lock is held only to take and put back the progress: never across the reads,
@@ -255,44 +260,67 @@ impl PeakCache {
         let project = app.session.project.clone();
         let provider = app.session.media.provider(project.clone(), app.session.services.clone());
         let wake = ctx.map(Repaint::of);
+        let scans = self.scans.clone();
         queue.submit(key, Priority::VISIBLE, move |_| {
             let _wake = wake;
             let Some(seq) = project.sequence(item) else { return Outcome::Failed(Some(content)) };
             let sr = seq.settings.sample_rate.max(1);
             let samples = seq.duration().to_units_floor(i64::from(sr)).max(0);
+            // Resume this content's grid where a deferred read stopped it (the lock is held
+            // only to take/put back the progress, never across the mixes).
+            let (mut grid, epoch) = {
+                let mut scans = scans.lock().unwrap_or_else(|e| e.into_inner());
+                let grid = match scans.nested.remove(&item) {
+                    Some((saved, g)) if saved == content => g,
+                    _ => GridProgress::default(),
+                };
+                (grid, scans.epoch)
+            };
             // a failed read fails the grid, so nothing is cached from it and the old peaks stay
             // on show; which kind of failure it was decides the retry: pending retries next
-            // pass, a retryable real failure retries without negative-caching, a permanently
-            // broken read is negative-cached for this content. (The checked mix marks this
-            // thread pending itself when a read was deferred, and a permanently broken read
-            // wins over pending there too, so the flags here never both describe a failure the
-            // grid would act differently on.)
+            // pass (resuming the grid), a retryable real failure retries without
+            // negative-caching, a permanently broken read is negative-cached for this content.
+            // (The checked mix marks this thread pending itself when a read was deferred, and
+            // a permanently broken read wins over pending there too, so the flags here never
+            // both describe a failure the grid would act differently on.)
             let (mut pending_seen, mut retryable_failed, mut decode_failed) = (false, false, false);
-            let list = grid_peaks(sr, samples, |start, n| match filmcraft_render::audio::mix_sequence_checked(&project, seq, start, n, &provider) {
-                Ok(buf) => {
-                    if filmcraft_media::pending::take() {
-                        pending_seen = true;
+            let list =
+                match scan_grid(sr, samples, &mut grid, |start, n| match filmcraft_render::audio::mix_sequence_checked(&project, seq, start, n, &provider) {
+                    Ok(buf) => {
+                        if filmcraft_media::pending::take() {
+                            pending_seen = true;
+                            None
+                        } else {
+                            buf.channels.into_iter().next()
+                        }
+                    }
+                    Err(e) => {
+                        if err_is_retryable(&e) {
+                            retryable_failed = true;
+                        } else {
+                            decode_failed = true;
+                        }
                         None
-                    } else {
-                        buf.channels.into_iter().next()
                     }
-                }
-                Err(e) => {
-                    if err_is_retryable(&e) {
-                        retryable_failed = true;
-                    } else {
-                        decode_failed = true;
-                    }
-                    None
-                }
-            });
-            match list {
+                }) {
+                    GridOutcome::Ready(list) => Some(list),
+                    GridOutcome::Aborted => None,
+                };
+            let outcome = match list {
                 Some(list) => Outcome::Made(Made { list, from: Some(content) }),
                 None if decode_failed => Outcome::Failed(Some(content)),
                 None if retryable_failed => Outcome::Retryable,
                 None if pending_seen => Outcome::Pending,
                 None => Outcome::Failed(Some(content)),
+            };
+            if matches!(outcome, Outcome::Pending | Outcome::Retryable) {
+                let mut scans = scans.lock().unwrap_or_else(|e| e.into_inner());
+                // a `forget` during the mixes bumped the epoch: its progress is stale
+                if scans.epoch == epoch {
+                    scans.nested.insert(item, (content, grid));
+                }
             }
+            outcome
         });
         have
     }
@@ -426,31 +454,75 @@ const INITIAL_PEAKS: usize = 1 << 16;
 /// use: one per 256 samples at 48 kHz, whatever the rate. Peak `k` holds the samples from `k·256·sr/48000` to the next
 /// peak's, so a painter that reads 256/48000 s a peak finds a sound where it is at 44.1 kHz too, not later and later.
 /// `None` when a read fails.
-fn grid_peaks(sr: u32, samples: i64, mut read: impl FnMut(i64, usize) -> Option<Vec<f32>>) -> Option<Vec<(f32, f32)>> {
+#[cfg(test)]
+fn grid_peaks(sr: u32, samples: i64, read: impl FnMut(i64, usize) -> Option<Vec<f32>>) -> Option<Vec<(f32, f32)>> {
+    let mut scan = GridProgress::default();
+    match scan_grid(sr, samples, &mut scan, read) {
+        GridOutcome::Ready(list) => Some(list),
+        GridOutcome::Aborted => None,
+    }
+}
+
+/// Where a nested grid got to, kept across a deferred read so the retry resumes at the failed
+/// chunk instead of re-mixing from the start (a range larger than the web reader's cache could
+/// otherwise never finish).
+#[derive(Default)]
+struct GridProgress {
+    sr: u32,
+    total: u64,
+    at: u64,
+    peak: (f32, f32),
+    next: u64,
+    out: Vec<(f32, f32)>,
+}
+
+enum GridOutcome {
+    Ready(Vec<(f32, f32)>),
+    /// A read returned `None` (pending or failed): `scan` keeps its cursor, current bucket and
+    /// completed peaks, so the next call resumes at the failed chunk.
+    Aborted,
+}
+
+/// Continue the grid in `scan` from its cursor: `Ready` with the finished peaks, or `Aborted`
+/// when a read fails (the caller tells pending from broken by its own flags).
+fn scan_grid(sr: u32, samples: i64, scan: &mut GridProgress, mut read: impl FnMut(i64, usize) -> Option<Vec<f32>>) -> GridOutcome {
     let sr = u64::from(sr.max(1));
     let edge = |k: u64| k.saturating_mul(256).saturating_mul(sr) / 48_000;
     let total = u64::try_from(samples).unwrap_or(0).min(edge(MAX_PEAKS as u64));
+    if scan.sr as u64 != sr || scan.total != total {
+        *scan = GridProgress {
+            sr: sr as u32,
+            total,
+            at: 0,
+            peak: (0.0, 0.0),
+            next: edge(1).max(1),
+            out: Vec::with_capacity(usize::try_from(total / edge(1).max(1) + 1).unwrap_or(0).min(INITIAL_PEAKS)),
+        };
+    }
     let chunk = edge(750).max(1);
-    let mut out = Vec::with_capacity(usize::try_from(total / edge(1).max(1) + 1).unwrap_or(0).min(INITIAL_PEAKS));
-    let (mut peak, mut next, mut at) = ((0f32, 0f32), edge(1).max(1), 0u64);
-    while at < total {
-        let n = usize::try_from(chunk.min(total - at)).ok()?;
+    while scan.at < scan.total {
+        let n = match usize::try_from(chunk.min(scan.total - scan.at)) {
+            Ok(n) => n,
+            Err(_) => return GridOutcome::Aborted,
+        };
+        let Ok(start) = i64::try_from(scan.at) else { return GridOutcome::Aborted };
         // a short read is silence where it falls short
-        let block = read(i64::try_from(at).ok()?, n)?;
+        let Some(block) = read(start, n) else { return GridOutcome::Aborted };
         for v in block.into_iter().chain(std::iter::repeat(0.0)).take(n) {
-            while at >= next {
-                out.push(peak);
-                peak = (0.0, 0.0);
-                next = edge(out.len() as u64 + 1).max(next + 1);
+            while scan.at >= scan.next {
+                scan.out.push(scan.peak);
+                scan.peak = (0.0, 0.0);
+                scan.next = edge(scan.out.len() as u64 + 1).max(scan.next + 1);
             }
-            peak = (peak.0.min(v), peak.1.max(v));
-            at += 1;
+            scan.peak = (scan.peak.0.min(v), scan.peak.1.max(v));
+            scan.at += 1;
         }
     }
-    if total > 0 {
-        out.push(peak);
+    let mut out = std::mem::take(&mut scan.out);
+    if scan.total > 0 {
+        out.push(scan.peak);
     }
-    Some(out)
+    GridOutcome::Ready(out)
 }
 
 /// What reading a whole source for peaks came back with: the peaks, a still-loading read
@@ -498,8 +570,8 @@ pub(super) fn source_peaks(src: &dyn filmcraft_media::MediaSource, stream: usize
 }
 
 /// Identity of the source a scan belongs to: the item's record of its original file (path, stamp
-/// and content fingerprint), what its proxy was made from, and whether a proxy is attached.
-type ScanIdentity = (Option<FileRecord>, Option<FileRecord>, bool);
+/// and content fingerprint), what its proxy was made from, and the proxy reference itself.
+type ScanIdentity = (Option<FileRecord>, Option<FileRecord>, Option<MediaRef>);
 
 /// Peaks scanned so far and the sample the next read starts at: kept across a deferred read so a
 /// retry resumes instead of re-reading the whole source.
@@ -836,19 +908,49 @@ mod tests {
         assert_eq!(all[first.len()], deferred_start, "the retry resumed at the deferred chunk instead of re-reading from the start");
     }
 
+    /// A nested grid whose read defers mid-way resumes at the deferred chunk: the completed
+    /// buckets are kept, the retry does not re-mix from the sequence start.
+    #[test]
+    fn a_deferred_nested_grid_resumes_at_the_deferred_chunk() {
+        let starts = std::sync::Mutex::new(Vec::new());
+        let deferred = std::sync::atomic::AtomicBool::new(false);
+        let mut read = |start: i64, n: usize| {
+            starts.lock().unwrap_or_else(|e| e.into_inner()).push(start);
+            if start > 0 && !deferred.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                return None;
+            }
+            Some(vec![0.1; n])
+        };
+        let mut grid = GridProgress::default();
+        assert!(matches!(scan_grid(48_000, 480_000, &mut grid, &mut read), GridOutcome::Aborted), "the second chunk defers");
+        let first: Vec<i64> = starts.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        assert!(matches!(scan_grid(48_000, 480_000, &mut grid, &mut read), GridOutcome::Ready(_)), "the retry completes");
+        let all: Vec<i64> = starts.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        assert_eq!(all[first.len()], first[first.len() - 1], "the retry resumed at the deferred chunk instead of re-mixing from the start: {all:?}");
+    }
+
     /// Progress saved for another source is discarded: a replaced source is scanned from its
     /// start instead of splicing its peaks onto the old source's, even when the replacement has
     /// the same range and byte size but a different file identity.
     #[test]
     fn a_replaced_source_restarts_instead_of_splicing_scans() {
         let record = |file: &str| FileRecord { file: file.into(), stamp: None, identity: None };
-        let old_identity: Option<ScanIdentity> = Some((Some(record("old.wav")), None, false));
-        let new_identity: Option<ScanIdentity> = Some((Some(record("new.wav")), None, false));
+        let old_identity: Option<ScanIdentity> = Some((Some(record("old.wav")), None, None));
+        let new_identity: Option<ScanIdentity> = Some((Some(record("new.wav")), None, None));
         let src = DefersSecondChunk { info: one_stream_info(), starts: std::sync::Mutex::new(vec![]), deferred: std::sync::atomic::AtomicBool::new(true) };
         // same scanned range and (absent) file size as the retry below: only the identity differs
         let mut scan = ScanProgress { cursor: 192_000, peaks: vec![(0.5, 0.5)], total: 480_000, file_size: None, identity: old_identity };
         assert!(matches!(scan_source(&src, 0, Tick(10 * TICKS_PER_SECOND), &new_identity, &mut scan), SourcePeaks::Ready(_)));
         assert_eq!(src.starts.lock().unwrap_or_else(|e| e.into_inner())[0], 0, "the scan restarted at the source's start, not the old cursor");
+
+        // attaching a different proxy is a different effective source too, even when the
+        // original record and its provenance are unchanged
+        let proxy_a: Option<ScanIdentity> = Some((Some(record("old.wav")), None, Some(MediaRef::File { path: "proxy-a.mp4".into() })));
+        let proxy_b: Option<ScanIdentity> = Some((Some(record("old.wav")), None, Some(MediaRef::File { path: "proxy-b.mp4".into() })));
+        let src = DefersSecondChunk { info: one_stream_info(), starts: std::sync::Mutex::new(vec![]), deferred: std::sync::atomic::AtomicBool::new(true) };
+        let mut scan = ScanProgress { cursor: 192_000, peaks: vec![(0.5, 0.5)], total: 480_000, file_size: None, identity: proxy_a };
+        assert!(matches!(scan_source(&src, 0, Tick(10 * TICKS_PER_SECOND), &proxy_b, &mut scan), SourcePeaks::Ready(_)));
+        assert_eq!(src.starts.lock().unwrap_or_else(|e| e.into_inner())[0], 0, "the scan restarted when the effective proxy changed");
     }
 
     /// `forget` drops the saved scan progress too (and bumps the epoch, so a job finishing after
@@ -857,9 +959,14 @@ mod tests {
     fn forget_drops_saved_scan_progress() {
         let mut cache = PeakCache::default();
         let key = (ItemId(9), 0);
-        cache.scans.lock().unwrap_or_else(|e| e.into_inner()).progress.insert(key, ScanProgress::default());
+        {
+            let mut scans = cache.scans.lock().unwrap_or_else(|e| e.into_inner());
+            scans.progress.insert(key, ScanProgress::default());
+            scans.nested.insert(key.0, (42, GridProgress::default()));
+        }
         cache.forget(key.0);
-        assert!(cache.scans.lock().unwrap_or_else(|e| e.into_inner()).progress.is_empty());
+        let scans = cache.scans.lock().unwrap_or_else(|e| e.into_inner());
+        assert!(scans.progress.is_empty() && scans.nested.is_empty(), "forget drops media and nested scan progress");
     }
 
     /// A read can complete while an inner read inside it was deferred (e.g. pre-roll priming):

@@ -1658,6 +1658,63 @@ fn a_blocking_export_refuses_an_incomplete_measurement_before_creating_the_outpu
     assert_eq!(std::fs::read(&wav).unwrap(), b"existing output", "the output was created/truncated despite the incomplete measurement");
 }
 
+/// A source that records every audio read start and defers the read at `defer_at` once (a web
+/// reader whose bytes are still loading), then serves the real source.
+struct DefersAtAudio {
+    inner: filmcraft_media::SharedSource,
+    starts: Arc<std::sync::Mutex<Vec<i64>>>,
+    defer_at: i64,
+    deferred: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl MediaSource for DefersAtAudio {
+    fn info(&self) -> &filmcraft_media::MediaInfo {
+        self.inner.info()
+    }
+    fn video_frame(&self, req: FrameRequest) -> filmcraft_media::Result<Arc<filmcraft_frame::VideoFrame>> {
+        self.inner.video_frame(req)
+    }
+    fn audio(&self, start: i64, frames: usize, sample_rate: u32) -> filmcraft_media::Result<filmcraft_frame::AudioBuffer> {
+        self.audio_stream(0, start, frames, sample_rate)
+    }
+    fn audio_stream(&self, stream: usize, start: i64, frames: usize, sample_rate: u32) -> filmcraft_media::Result<filmcraft_frame::AudioBuffer> {
+        self.starts.lock().unwrap_or_else(|e| e.into_inner()).push(start);
+        if start == self.defer_at && !self.deferred.swap(true, Ordering::SeqCst) {
+            filmcraft_media::pending::mark();
+            return Err(filmcraft_media::MediaError::Decode(filmcraft_media::pending::WOULD_BLOCK_MESSAGE.into()));
+        }
+        self.inner.audio_stream(stream, start, frames, sample_rate)
+    }
+}
+
+/// A measurement interrupted by a deferred chunk resumes at that chunk on the retry: the
+/// completed first chunk is not re-read (a range larger than the web reader's cache could
+/// otherwise never finish, every restart missing its evicted head).
+#[test]
+fn a_deferred_measurement_resumes_at_the_deferred_chunk() {
+    let (p, seq, mut sources) = matte([0.0, 0.0, 0.0, 1.0], 64, 36, Some(-6.0));
+    let mut p = Arc::unwrap_or_clone(p);
+    for it in p.sequence_mut(seq).unwrap().audio_tracks[0].items.iter_mut() {
+        it.duration = Tick(2 * TICKS_PER_SECOND);
+    }
+    let p = Arc::new(p);
+    let starts = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let deferred = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    for source in sources.0.values_mut() {
+        *source = Arc::new(DefersAtAudio { inner: source.clone(), starts: starts.clone(), defer_at: 48_000, deferred: deferred.clone() });
+    }
+    let range = TimeRange::new(Tick::ZERO, Tick(2 * TICKS_PER_SECOND));
+    let mut settings = ExportSettings::default();
+    settings.effects.loudness = LoudnessNormalization { enabled: true, target_lufs: -14.0, true_peak_dbtp: -2.0 };
+    let mut audio = audio_out::AudioOut::new(p, seq, &settings, range).unwrap();
+    assert!(!audio.measure(&settings, &sources, &|| false).unwrap(), "the deferred chunk makes the measurement incomplete");
+    assert!(filmcraft_media::pending::take(), "the deferral is marked for the caller's retry");
+    assert!(audio.measure(&settings, &sources, &|| false).unwrap(), "the retry completes the measurement");
+    assert!(audio.loudness.is_some());
+    let starts = starts.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    assert_eq!(starts, vec![0, 48_000, 48_000], "the retry resumed at the deferred chunk instead of re-reading from the start: {starts:?}");
+}
+
 #[test]
 fn a_decode_failure_in_the_mix_is_an_export_error_not_a_silent_gap() {
     let (p, seq, mut sources) = matte([0.0, 0.0, 0.0, 1.0], 64, 36, Some(-6.0));
