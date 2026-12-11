@@ -512,6 +512,50 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn windows_reopen_requires_the_file_that_was_opened() {
+        let dir = std::env::temp_dir().join(format!("filmcraft-windows-reader-identity-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let pool = Arc::new(FilePool::new(1));
+        let path = dir.join("media.bin");
+        let replacement = dir.join("replacement.bin");
+        let filler_path = dir.join("filler.bin");
+        std::fs::write(&path, b"0123456789").unwrap();
+        std::fs::write(&replacement, b"ABCDEFGHIJ").unwrap();
+        std::fs::write(&filler_path, b"x").unwrap();
+        let opened = FileReader::open_in(&path, &pool).unwrap();
+        let filler = FileReader::open_in(&filler_path, &pool).unwrap();
+
+        assert!(pool.get(opened.id).is_none(), "the first read must reopen the file");
+        let mut bytes = [0; 3];
+        opened.read_at(4, &mut bytes).unwrap();
+        assert_eq!(&bytes, b"456");
+
+        filler.read_at(0, &mut [0]).unwrap();
+        assert!(pool.get(opened.id).is_none(), "the original handle is closed before the rename");
+        // Keep the original alive under another name so the volume cannot reuse its identity.
+        std::fs::rename(&path, dir.join("original.bin")).unwrap();
+        std::fs::rename(&replacement, &path).unwrap();
+        assert_eq!(std::fs::metadata(&path).unwrap().len(), opened.len());
+        let error = opened.read_at(4, &mut bytes).unwrap_err();
+        assert!(error.to_string().contains("changed since it was opened"), "{error}");
+        assert_eq!(&bytes, b"456", "the rejected reader did not copy replacement bytes");
+
+        let mut fresh = FileReader::open_in(&path, &pool).unwrap();
+        // Simulate an initial handle that offers no usable file ID.
+        fresh.file_id = None;
+        fresh.read_at(4, &mut bytes).unwrap();
+        assert_eq!(&bytes, b"EFG", "a reader can read directly from its original open handle");
+        filler.read_at(0, &mut [0]).unwrap();
+        assert!(pool.get(fresh.id).is_none(), "the unverified reader must reopen");
+        let error = fresh.read_at(4, &mut bytes).unwrap_err();
+        assert!(error.to_string().contains("could not verify the identity"), "{error}");
+
+        drop((opened, filler, fresh));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     /// A reader that counts the bytes read from it.
     struct Counting(MemReader, std::sync::atomic::AtomicU64);
     impl ByteReader for Counting {
