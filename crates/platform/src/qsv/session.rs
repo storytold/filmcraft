@@ -355,9 +355,7 @@ unsafe impl Send for QsvSession {}
 fn unlock_async(transform: &IMFTransform) -> Result<Option<IMFMediaEventGenerator>, String> {
     // SAFETY: COM calls on live transform attributes and cast to IMFMediaEventGenerator when async.
     unsafe {
-        let Ok(attrs) = transform.GetAttributes() else {
-            return Ok(None);
-        };
+        let attrs = transform.GetAttributes().map_err(|e| format!("failed to read Intel encoder MFT attributes: {e}"))?;
         if attrs.GetUINT32(&MF_TRANSFORM_ASYNC).unwrap_or(0) == 0 {
             return Ok(None);
         }
@@ -724,11 +722,11 @@ impl QsvSession {
                 Err(e) if e.code() == MF_E_TRANSFORM_NEED_MORE_INPUT => return Ok(false),
                 Err(e) if e.code() == MF_E_TRANSFORM_STREAM_CHANGE => {
                     self.renegotiate_output()?;
-                    // This call consumed the async HaveOutput event even though it
-                    // produced no sample. The event loop will handle the next one.
-                    if self.events.is_some() {
-                        return Ok(false);
-                    }
+                    // Retry ProcessOutput now, async or not: renegotiation is what unblocks
+                    // it, and an async MFT does not repost HaveOutput for the output this
+                    // call already consumed — returning here would strand that output until
+                    // the flush deadline. The retry surfaces NEED_MORE_INPUT when there is
+                    // genuinely nothing to pull yet.
                     continue;
                 }
                 Err(e) => return Err(format!("Intel ProcessOutput failed: {e}")),
