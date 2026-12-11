@@ -540,7 +540,14 @@ impl Session {
             {
                 seen.read = Some(read.clone());
             }
-            landed.insert(path, (record, read));
+            // the items match against the record they held before this batch: where a path lands
+            // twice in it (one job's copies of two items on the path), the later read replaces that
+            match landed.entry(path) {
+                Entry::Occupied(mut l) => l.get_mut().1 = read,
+                Entry::Vacant(v) => {
+                    v.insert((record, read));
+                }
+            }
         }
         if landed.is_empty() {
             return;

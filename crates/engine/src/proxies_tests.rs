@@ -2428,6 +2428,37 @@ fn a_read_at_the_stats_stamp_with_another_identity_than_the_copy_still_lands() {
     );
 }
 
+/// Two copies of one path landing in one batch, the second of another file at the stat's stamp
+/// (as when one job copies two items on that path and the file is replaced between the two
+/// opens): the items take the later copy, so the read asked for there still lands over it.
+#[test]
+fn two_copies_of_a_path_landing_together_both_reach_its_items() {
+    let Proxied { mut s, item, root, a, .. } = proxied("two-copies-one-batch");
+    let saved = root.join("p.fcproj").to_string_lossy().into_owned();
+    s.execute("file.saveAs", json!({"path": saved})).unwrap();
+    let stamp = std::time::SystemTime::now() + std::time::Duration::from_secs(2);
+    std::fs::File::options().write(true).open(&a).unwrap().set_modified(stamp).unwrap(); // so the open reads the file anew
+    let files = std::sync::Arc::new(TestFiles::default());
+    let (release, reached) = files.hold_next_reader(false);
+    let mut t = Session::new(files.clone());
+    t.execute("file.open", json!({"path": saved})).unwrap();
+    reached.recv_timeout(std::time::Duration::from_secs(60)).expect("the open's job is about to read the file");
+    let recorded = |t: &Session| t.project.item(item).unwrap().as_media().unwrap().last_read.clone();
+    let stat = recorded(&t).expect("the item records the stat until a read lands");
+    let copy = |fingerprint| filmcraft_project::FileRecord { identity: Some(filmcraft_project::MediaIdentity { size: 1, fingerprint }), ..stat.clone() };
+    let opened = t.pending_reads.asked.load(std::sync::atomic::Ordering::Acquire);
+    let path = a.to_string_lossy().into_owned();
+    t.land_reads(vec![(path.clone(), copy(1), crate::media_watch::Made::Since(opened)), (path, copy(2), crate::media_watch::Made::Since(opened))]);
+    assert_eq!(recorded(&t), Some(copy(2)), "the item takes the later copy, not the stat's record");
+    release.send(()).unwrap();
+    reads_landed(&mut t);
+    assert_eq!(
+        recorded(&t).and_then(|r| r.identity),
+        Some(crate::relink::identity_of(&*t.services, &a.to_string_lossy()).unwrap()),
+        "the read asked for lands over the copies"
+    );
+}
+
 /// The read that lands over a proxy job's copy is the path's latest read thereafter: an undo
 /// takes that read, not the copy's, so a history change can't make the copy's file current
 /// again behind the read that replaced it.
