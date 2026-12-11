@@ -244,6 +244,31 @@ history chain, envelope and required item payloads must still be readable. Unrel
 and items can be missing. This command leaves the damaged folder available for further
 recovery. Keep a separate backup for loss of the underlying volume.
 
+### Earlier versions
+
+Every save keeps the version it replaces. To stop them piling up, a folder has a limit on its bin
+backups. A save makes one of each bin it changes: the bin as it was before. A save that changes no
+bin, only project settings for example, makes one of the root bin. The default limits are 2,000
+backups of all bins together and 2,000 of any one bin. `set_retention_policy` changes them or turns
+cleanup off.
+
+`clean_up` (or `project_folder clean-up FOLDER`) brings a folder past a limit down to 90% of
+it. It retires the oldest versions, and deletes the records that only they use. A version that
+backs up several bins stays while any of them is within its own limit, so another of them can
+keep more than that. `history` leaves retired versions out, and `rescue` and `restore-copy`
+refuse them. These always stay, and don't count:
+
+- the live version, and those kept with `keep_version`
+- the cuts that moved sequences can be recovered from
+- what a move that is only half saved relies on (`TransferSave::pending_sources`)
+
+`recovery-retention.json` in the folder holds the limits and which versions are retired. It is
+written before any record is deleted, so a cleanup that was interrupted can be finished by the
+next. One runs beside an editor: it takes the writer lock for moments at a time, and a save waits
+up to a second for that. If the live version is damaged, or a version that should stay has records
+missing, nothing is deleted, as an older version may be the only whole one. Manifests of retired
+versions stay in the folder.
+
 ## Saving is atomic
 
 Every write of a project file, auto-save, recovery snapshot or preferences file goes through
