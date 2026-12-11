@@ -138,8 +138,12 @@ fn hold_lock(dir: &std::path::Path, name: &str) -> std::fs::File {
 fn start_waiting_run(args: &[&str]) -> std::process::Child {
     use std::io::BufRead;
     let mut child = crate::filmcraft_command().args(args).stdout(Stdio::null()).stderr(Stdio::piped()).spawn().unwrap();
+    let mut stderr = std::io::BufReader::new(child.stderr.take().unwrap());
     let mut line = String::new();
-    std::io::BufReader::new(child.stderr.take().unwrap()).read_line(&mut line).unwrap();
+    // a warning about a lock it can't take may come first
+    while stderr.read_line(&mut line).unwrap() > 0 && !line.contains("waiting for another run saving") {
+        line.clear();
+    }
     assert!(line.contains("waiting for another run saving"), "{args:?}: {line}");
     assert!(child.try_wait().unwrap().is_none(), "{args:?} did not wait");
     child
@@ -358,6 +362,28 @@ fn runs_through_two_crossed_links_do_not_wait_on_each_other() {
     }
     for run in &mut runs {
         assert!(run.wait().unwrap().success());
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// When the lock of the file a link points to can't be had, here another user's lock file this one
+/// can't write, runs through the link still take turns on the link's own lock.
+#[cfg(unix)]
+#[test]
+fn runs_through_a_link_fall_back_to_its_own_lock() {
+    use std::os::unix::fs::PermissionsExt;
+    let (dir, proj) = lock_test_project("fallback");
+    let link = dir.join("link.fcproj");
+    std::os::unix::fs::symlink(&proj, &link).unwrap();
+    let file_lock = dir.join(".p.fcproj.lock");
+    std::fs::write(&file_lock, b"").unwrap();
+    std::fs::set_permissions(&file_lock, std::fs::Permissions::from_mode(0o444)).unwrap();
+    // root writes it anyway, and then there is nothing to fall back from
+    if std::fs::OpenOptions::new().write(true).open(&file_lock).is_err() {
+        let held = hold_lock(&dir, "link.fcproj");
+        let mut child = start_waiting_run(&["--project", link.to_str().unwrap(), "--save", "exec", "file.newBin", "name=fallback"]);
+        drop(held);
+        assert!(child.wait().unwrap().success());
     }
     let _ = std::fs::remove_dir_all(&dir);
 }

@@ -54,18 +54,19 @@ fn saved_in_place(a: &Args) -> Result<Option<&Path>, String> {
     }
 }
 
-/// The paths whose locks a save of `project` takes: one, so two runs can never each hold a lock the
-/// other is waiting for. A run through a symlink and a run through the real path, or through
-/// another link, edit one file, so a link takes the lock of the file it points to (#4151) and none
-/// of its own: a save keeps the link (#4007), so that lock keeps every run on the file apart. A
-/// link's own lock taken as well would allow a deadlock: lock names keep only the first 200 bytes
-/// of a file name, so two links whose lock names match each other's targets would take the same
-/// two lock files in opposite orders (#5968).
+/// The paths whose locks a save of `project` can take, best first; it holds one of them. A run
+/// through a symlink and a run through the real path, or through another link, edit one file, so a
+/// link takes the lock of the file it points to (#4151). Since a save keeps the link (#4007), that
+/// lock keeps every run on the file apart. The link's own lock is only a fallback, for when the
+/// file's lock can't be had (another user's lock file, a file system without locks), so that runs
+/// through the link still take turns. Holding both would allow a deadlock: lock names keep only the
+/// first 200 bytes of a file name, so two links whose lock names match each other's targets would
+/// take the same two lock files in opposite orders (#5968).
 fn lock_names(project: &Path) -> Vec<PathBuf> {
     if std::fs::symlink_metadata(project).is_ok_and(|m| m.file_type().is_symlink())
         && let Ok(target) = std::fs::canonicalize(project)
     {
-        return vec![target];
+        return vec![target, project.to_path_buf()];
     }
     vec![project.to_path_buf()]
 }
@@ -105,8 +106,11 @@ pub fn for_save(a: &Args) -> Vec<Handle> {
         let file = lock_path(&name);
         let waiting = || crate::diag(format_args!("filmcraft-cli: waiting for another run saving {shown}"));
         match lock(&file, &locks, waiting) {
-            Ok(Some(handle)) => locks.push(handle),
-            Ok(None) => {}
+            Ok(Some(handle)) => {
+                locks.push(handle);
+                break;
+            }
+            Ok(None) => break,
             Err(e) => {
                 crate::diag(format_args!("filmcraft-cli: warning: can't lock {} ({e}); another run saving it now could overwrite these edits", file.display()))
             }
@@ -158,7 +162,7 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn a_symlink_takes_only_the_lock_of_the_file_it_points_to() {
+    fn a_symlink_locks_the_file_it_points_to_and_falls_back_to_its_own_lock() {
         let dir = std::env::temp_dir().join(format!("fc-cli-lock-names-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("links")).unwrap();
@@ -170,8 +174,8 @@ mod tests {
         std::os::unix::fs::symlink(&link, &chained).unwrap();
         let real_name = std::fs::canonicalize(&real).unwrap();
         assert_eq!(lock_names(&real), std::slice::from_ref(&real));
-        assert_eq!(lock_names(&link), std::slice::from_ref(&real_name));
-        assert_eq!(lock_names(&chained), [real_name]);
+        assert_eq!(lock_names(&link), [real_name.clone(), link.clone()]);
+        assert_eq!(lock_names(&chained), [real_name, chained.clone()]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
