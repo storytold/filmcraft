@@ -451,7 +451,10 @@ pub fn file_safe(n: &str) -> String {
         .chars()
         .map(|c| {
             // Stored media paths also reject separator lookalikes (craft-docpath).
-            if c.is_control() || matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|' | '\u{FF0F}' | '\u{FF3C}' | '\u{2215}' | '\u{29F5}') {
+            if c.is_control()
+                || (!c.is_ascii() && c.is_whitespace())
+                || matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|' | '\u{FF0F}' | '\u{FF3C}' | '\u{2215}' | '\u{29F5}')
+            {
                 '_'
             } else {
                 c

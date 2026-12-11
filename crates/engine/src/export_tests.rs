@@ -21,6 +21,13 @@ fn project_names_become_one_export_filename_component() {
 }
 
 #[test]
+fn filename_normalization_does_not_merge_unicode_spacing_with_ascii_trimming() {
+    assert_eq!(crate::export_tools::file_safe(" Shot "), "Shot");
+    assert_eq!(crate::export_tools::file_safe("Shot\u{00A0}"), "Shot_");
+    assert_eq!(crate::export_tools::file_safe("Shot\u{3000}"), "Shot_");
+}
+
+#[test]
 fn export_names_round_trip_through_stored_media_paths() {
     let name = crate::export_tools::file_safe("Take\u{FF0F}A\u{FF3C}B\u{2215}C\u{29F5}D & notes");
     assert_eq!(name, "Take_A_B_C_D & notes");
