@@ -459,15 +459,18 @@ fn style_button_on_a_mixed_selection_styles_all_of_it() {
 }
 
 /// Text panel ▸ Graphics (#1487): the text of every text layer in the sequence, in timeline
-/// order, searchable; the timecode goes to the clip and selects the layer, and the text edits in
+/// order, searchable; the start label goes to the clip and selects the layer, and the text edits in
 /// place as one undo step.
 #[test]
 fn the_text_panels_graphics_tab_lists_and_edits_graphic_text() {
     let mut d = Driver::demo();
     d.ok("ui.set", json!({"workspace": "Captions and Graphics"}));
     let mut clips = Vec::new();
-    for (sec, text) in [(6.0, "Closing credits"), (1.0, "Opening title")] {
-        d.exec("playhead.set", json!({"seconds": sec}));
+    d.exec("sequence.settings", json!({"fps": 24, "dropFrame": false, "videoDisplay": "timecode"}));
+    let rate = d.harness.state().session.sequence_rate();
+    let credits_start = rate.tick_of(52);
+    for (start, text) in [(credits_start, "Closing credits"), (rate.tick_of(24), "Opening title")] {
+        d.exec("playhead.set", json!({"time": start.0}));
         let r = d.exec("graphics.newText", json!({"text": text, "seconds": 2}));
         clips.push(r["clip"].as_u64().unwrap());
     }
@@ -489,11 +492,20 @@ fn the_text_panels_graphics_tab_lists_and_edits_graphic_text() {
     d.ok("ui.key", json!({"key": "Backspace"}));
     d.frames(3);
     assert_eq!(rows(&mut d).len(), 2);
-    // the timecode goes to the clip and selects its layer
-    d.ok("ui.click", json!({"id": format!("text.graphics.{credits}.0.goto")}));
+    let goto = format!("text.graphics.{credits}.0.goto");
+    for (display, label) in [("timecode", "00:00:02:04"), ("frames", "52"), ("feet35", "3+04"), ("feet16", "1+12")] {
+        d.exec("sequence.settings", json!({"videoDisplay": display}));
+        d.frames(3);
+        let elements = d.ok("ui.elements", json!({"prefix": &goto}));
+        let lead = elements.as_array().unwrap().iter().find(|element| element["id"].as_str() == Some(goto.as_str())).expect("graphic start label");
+        assert_eq!(lead["label"].as_str(), Some(label), "{display}");
+    }
+    // The Feet + Frames label goes to the same clip and selects its layer.
+    d.ok("ui.click", json!({"id": &goto}));
     d.frames(3);
     let start = d.harness.state().session.active_sequence().unwrap().find_item(filmcraft_project::ClipId(credits)).unwrap().1.start;
-    assert_eq!(d.harness.state().session.playhead(), start);
+    assert_eq!(start, credits_start);
+    assert_eq!(d.harness.state().session.playhead(), credits_start);
     assert_eq!(d.harness.state().session.state.selection, vec![filmcraft_project::ClipId(credits)]);
     assert_eq!(d.harness.state().session.state.graphic_layers, vec![0]);
     // edit the title's text in place
