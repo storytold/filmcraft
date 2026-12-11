@@ -153,8 +153,7 @@ fn corner_shows(ui: &egui::Ui, item: (egui::Rect, egui::Id), list: (egui::Id, us
     if focus::has(ctx, list.0) && lead_position(ctx, list.0) == Some(list.1) {
         return true;
     }
-    let boxes: Vec<egui::Id> = ctx.data(|d| keys.iter().filter_map(|key| d.get_temp(corner_id(key))).collect());
-    boxes.into_iter().any(|id| focus::has(ctx, id))
+    keys.iter().any(|key| corner_focused(ctx, key))
 }
 
 /// Where a corner box stands.
@@ -181,6 +180,18 @@ impl Corner {
 /// The box that closes the open project `name`, drawn while [`corner_shows`]. Returns whether it was pressed.
 pub(super) fn close_box(ui: &mut egui::Ui, corner: Corner, name: &str, key: &str) -> bool {
     corner_box(ui, corner, "close", (tlf!("Close {name}", name), tl!("Close")), key)
+}
+
+/// The minus sign at the end of a recent project's `row`, which takes the project `name` off the list: not a trash
+/// can, as the project's file stays. Returns whether it was pressed.
+pub(super) fn remove_box(ui: &mut egui::Ui, row: egui::Rect, name: &str, key: &str) -> bool {
+    let label = tlf!("Remove {name} from Recent Files", name);
+    corner_box(ui, Corner::Row(row), "minus", (label, tl!("Remove from Recent Files")), key)
+}
+
+/// Whether the corner box `key` has keyboard focus.
+pub(super) fn corner_focused(ctx: &egui::Context, key: &str) -> bool {
+    ctx.data(|d| d.get_temp(corner_id(key))).is_some_and(|id| focus::has(ctx, id))
 }
 
 /// The trash can that hides the Demo project card, in the corner of its thumbnail `picture`, before the Close box
@@ -428,8 +439,10 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
             }
         }
         Some(RecentAction::Remove(path)) => {
-            if let Err(e) = crate::menus::invoke(app, &ctx, "file.removeRecent", json!({"path": path})) {
-                app.status(e);
+            let name = rows.iter().find(|row| row.path == path).map_or(path.as_str(), |row| row.name.as_str());
+            match crate::menus::invoke(app, &ctx, "file.removeRecent", json!({"path": path})) {
+                Ok(_) => announce(&ctx, tlf!("{name} removed from Recent Files", name), Politeness::Polite),
+                Err(e) => app.status(e),
             }
         }
         Some(RecentAction::Clear) => {
