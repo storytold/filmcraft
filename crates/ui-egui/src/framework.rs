@@ -96,7 +96,11 @@ pub fn install(ctx: &Context, app_id: &str, services: HostServices, frame: Decis
     let HostServices { files, clipboard } = services;
     install_host(ctx, files);
     let wake = ctx.clone();
-    let spec = InstallSpec::new(ShellInfo::default().backend(Backend::from_env()), Arc::new(SystemWindows))
+    // The main window opens on X11 wherever `prefer_x11` holds (`AppSpec::prefer_x11_for_drops`), XWayland included.
+    // `Backend::from_env` says Wayland whenever `WAYLAND_DISPLAY` is set, and the runtime then keeps floating panels
+    // inside the main window, though this X11 window reports its position and could give them OS windows of their own.
+    let backend = if craft::host::target::prefer_x11() { Backend::X11 } else { Backend::from_env() };
+    let spec = InstallSpec::new(ShellInfo::default().backend(backend), Arc::new(SystemWindows))
         .system(SystemReader::start(move || wake.request_repaint()))
         .clipboard(clipboard)
         .app_id(app_id)
