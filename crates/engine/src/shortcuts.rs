@@ -670,7 +670,7 @@ impl Shortcuts {
         std::mem::take(&mut self.dropped)
     }
 
-    /// [`Self::drop_control_keys`] on the sets in use, kept for [`Self::take_dropped`]; returns the keys taken out.
+    /// [`Self::drop_control_keys`] on every saved set, the ones not in use too, kept for [`Self::take_dropped`]; returns the keys taken out.
     fn clean_sets(&mut self) -> Vec<DroppedKey> {
         let mut profiles = std::mem::take(&mut self.profiles);
         let dropped = self.drop_control_keys(&mut profiles);
@@ -712,8 +712,10 @@ impl Shortcuts {
                 let pressed = key.trigger.effective(platform);
                 let takes = |b: &Binding| at(b) && !b.trigger.chord.mods.ctrl && b.trigger.effective(platform) == pressed;
                 let runs = km.catalog().iter().map(|d| &d.command).find(|c| *c != command && km.bindings(c).iter().any(takes)).map(|c| c.id.clone());
+                // `Keymap::remove` matches by effective key, which would take a Command key of the same command along
+                let rest: Vec<Binding> = km.bindings(command).into_iter().filter(|b| *b != bound).collect();
                 if let Some(runs) = runs
-                    && km.remove(command, &bound)
+                    && km.set_bindings(command, rest, Policy::Keep).is_ok()
                 {
                     let panel = panel_of(key);
                     dropped.push(DroppedKey { set: set.clone(), command: command.id.clone(), keys: key.trigger.portable(), panel, runs });

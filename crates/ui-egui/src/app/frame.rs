@@ -155,6 +155,7 @@ impl FilmcraftApp {
         let notices = NoticeCenter::new().show(ui);
         crate::graphics_notice::ends(self, &ctx, &notices.ends);
         crate::notices::ends(self, &ctx, &notices.ends);
+        panels::shortcuts::ends(self, &notices.ends);
         panels::dialogs::show(self, &ctx);
         // after the panels, so a Cancel pressed in this pass wins over a download finishing in it
         panels::speech_model::poll(self, &ctx);

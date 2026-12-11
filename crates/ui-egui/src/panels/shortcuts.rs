@@ -8,7 +8,7 @@ use craft::host::{PickRequest, Picked};
 use craft::keymap::{Platform, Trigger};
 use craft::menu::shortcuts::{CapNames, ConflictMode, DialogFit, Format, HostedShortcuts, KeyboardPlace, Layout, Options, Outcome};
 use craft::ui::dialog::DialogResult;
-use craft::ui::notices::{NoticeCenter, PostedNotice};
+use craft::ui::notices::{NoticeCenter, NoticeEnd, PostedNotice};
 use filmcraft_engine::shortcuts::DroppedKey;
 use serde_json::Value;
 
@@ -120,15 +120,35 @@ fn dropped_lines(app: &FilmcraftApp, dropped: &[DroppedKey]) -> Vec<String> {
 }
 
 /// Says in a notice which keys the saved or imported sets lost, once the window has room for its card. A measuring run
-/// posts nothing, so the next real pass posts it.
+/// posts nothing, so the next real pass posts it. The keys stay pending while the card is up: [`ends`] marks them told
+/// once the user is done with it, and a card the window's limit dropped is posted again.
 fn tell_dropped(app: &mut FilmcraftApp, ctx: &egui::Context) {
-    if app.session.shortcuts.dropped().is_empty() || !crate::notices::has_room(ctx) {
+    if app.shortcuts_notice.is_some() || app.session.shortcuts.dropped().is_empty() || !crate::notices::has_room(ctx) {
         return;
     }
     let lines = dropped_lines(app, app.session.shortcuts.dropped());
     let card = PostedNotice::new(tl!("Keyboard shortcuts changed").to_owned()).sticky().message(lines.join("\n")).automation_key("shortcuts.notice");
-    if NoticeCenter::new().post(ctx, &card, &[]).is_some() {
-        app.session.shortcuts.take_dropped();
+    app.shortcuts_notice = NoticeCenter::new().post(ctx, &card, &[]);
+}
+
+/// Acts on the ends the one `NoticeCenter` reported this pass, for the card of [`tell_dropped`] only: a card the
+/// window's limit dropped is posted again once there is room, with the keys still pending; a close, an expiry, an
+/// action or Don't Show Again tells them. Runs in the frame, right after the window showed its cards.
+pub(crate) fn ends(app: &mut FilmcraftApp, ends: &[NoticeEnd]) {
+    let Some(id) = app.shortcuts_notice else { return };
+    for end in ends {
+        match end {
+            NoticeEnd::Dropped(ended) if *ended == id => {
+                app.shortcuts_notice = None;
+                return;
+            }
+            NoticeEnd::Closed(ended) | NoticeEnd::Expired(ended) | NoticeEnd::Action(ended) | NoticeEnd::Silenced { id: ended, .. } if *ended == id => {
+                app.shortcuts_notice = None;
+                app.session.shortcuts.take_dropped();
+                return;
+            }
+            _ => {}
+        }
     }
 }
 
@@ -158,13 +178,14 @@ fn import(app: &mut FilmcraftApp, ctx: &egui::Context, picked: Picked) {
     match text.and_then(|text| app.session.shortcuts.set_text(&text)) {
         // a text the dialog refuses shows its message there itself
         Ok((text, dropped)) => {
-            let lines = dropped_lines(app, &dropped);
             super::dialogs::host(ctx).with(|host| {
                 if let Some(dialog) = host.get_mut::<HostedShortcuts>()
-                    && dialog.import_text(ctx, &text).is_ok()
-                    && !lines.is_empty()
+                    && let Ok(name) = dialog.import_text(ctx, &text)
+                    && !dropped.is_empty()
                 {
-                    dialog.show_error(lines.join("\n"));
+                    // the dialog stores the set under the name it returns, which differs from the file's when that one is taken
+                    let stored: Vec<DroppedKey> = dropped.into_iter().map(|key| DroppedKey { set: name.clone(), ..key }).collect();
+                    dialog.show_error(dropped_lines(app, &stored).join("\n"));
                 }
             })
         }

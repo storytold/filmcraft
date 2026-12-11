@@ -196,6 +196,12 @@ fn importing_a_set_with_exports_key_twice_says_which_command_lost_it() {
     }
     assert!(d.app().session.shortcuts.for_command("markers.addRangeInOut").is_empty());
     assert_eq!(d.app().session.shortcuts.for_command("mode.export").len(), 1);
+
+    // "Old Set" is taken now: the dialog stores the file's set as "Old Set 2" and the message names that one.
+    d.ok("ui.menu.invoke", json!({"id": "help.shortcuts"}));
+    d.frames(3);
+    import_through_the_dialog(&mut d, &file);
+    assert!(d.shows(&format!("Old Set 2{}", lost_key())), "the message names the set the dialog stores");
     let _ = std::fs::remove_dir_all(&dir);
 }
 

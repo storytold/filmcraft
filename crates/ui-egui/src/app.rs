@@ -135,6 +135,7 @@ impl FilmcraftApp {
             ui_error: None,
             graphics_notice: None,
             notice: None,
+            shortcuts_notice: None,
             panic_next_frame: false,
             quit_confirmed: false,
             fonts_ready: false,

@@ -561,7 +561,7 @@ fn default_keymaps_have_no_conflicts_on_any_platform() {
     }
 }
 
-/// The shortcuts of `platform`, with the Export command the frontend registers.
+/// `shortcuts`, with the Export command the frontend registers.
 fn with_export(mut s: Shortcuts) -> Shortcuts {
     s.register_external(vec![CommandInfo::new("mode.export", "Export", &["File", "Export"], Some("Cmd+M"))]);
     s
@@ -693,6 +693,23 @@ fn saved_sets_keep_the_keys_the_user_chose() {
             assert_eq!(s.primary(command), Some(norm(keys[0])), "{command}");
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+/// Only the Control key leaves: a Command key the user put on the same command stays, though it is one key with the
+/// Control one off macOS.
+#[test]
+fn only_the_control_key_leaves_a_command_that_also_has_the_command_key() {
+    let text = set_json("Mine", &[("markers.addRangeInOut", &["Ctrl+M", "Cmd+M"])]);
+    for platform in [Platform::Windows, Platform::Linux] {
+        let s = with_export(Shortcuts::for_platform(platform));
+        let (cleaned, dropped) = s.set_text(&text).unwrap();
+        assert_eq!(dropped, [lost("Mine", "markers.addRangeInOut", "Ctrl+M", "mode.export")], "{platform:?}");
+        let mut profiles = craft::keymap::Profiles::default();
+        profiles.import(&cleaned, &[]).unwrap();
+        let (_, overrides) = profiles.sets().iter().find(|(n, _)| n.as_str() == "Mine").unwrap();
+        let keys = overrides.get(&CommandRef::new("markers.addRangeInOut").key()).unwrap().to_vec();
+        assert_eq!(keys, [norm("Cmd+M")], "{platform:?}");
     }
 }
 
