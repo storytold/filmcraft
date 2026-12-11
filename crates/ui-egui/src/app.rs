@@ -68,6 +68,7 @@ impl FilmcraftApp {
             intake: None,
             os_requests: None,
             os_files: Default::default(),
+            quit_frame: None,
             color_panel: Default::default(),
             color_panel_slot: None,
             hosted_color_panel: Default::default(),
@@ -135,6 +136,7 @@ impl FilmcraftApp {
             ui_error: None,
             graphics_notice: None,
             notice: None,
+            shortcuts_notice: None,
             panic_next_frame: false,
             quit_confirmed: false,
             fonts_ready: false,
@@ -465,6 +467,7 @@ impl FilmcraftApp {
             self.apply_prefs(&ctx);
             self.sync_timeline_view();
             self.ui.script.sync_project(&self.session.project_instance, &self.session.state.script_tabs);
+            self.ui.project_panel.sync_project(&self.session.project_instance);
             panels::metadata::follow_selection(self, &ctx);
             self.handle_drops(&ctx);
             menu_model::sync(self, &ctx);

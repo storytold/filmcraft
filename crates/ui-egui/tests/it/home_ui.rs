@@ -7,6 +7,9 @@
 use std::path::PathBuf;
 
 use crate::support::{Drive, Launch, builder, demo_session, driver, save_snapshot, with_snapshots};
+use egui_kittest::kittest::{NodeT as _, Queryable as _};
+use filmcraft_engine::Session;
+use filmcraft_engine::autosave::Preferences;
 use filmcraft_ui_egui::state::Mode;
 use serde_json::{Value, json};
 
@@ -43,6 +46,19 @@ impl Driver {
     fn hover(&mut self, id: &str) {
         self.ok("ui.move", json!({"id": id}));
         self.frames(2);
+    }
+
+    /// Double-clicks the middle of `rect`, with a few frames between the clicks, as a hand's come.
+    fn double_click(&mut self, [x, y, w, h]: [f64; 4]) {
+        let pos = egui::pos2((x + w / 2.0) as f32, (y + h / 2.0) as f32);
+        for _ in 0..2 {
+            for pressed in [true, false] {
+                let (button, modifiers) = (egui::PointerButton::Primary, egui::Modifiers::NONE);
+                self.harness.input_mut().events.push(egui::Event::PointerButton { pos, button, pressed, modifiers });
+                self.frames(1);
+            }
+            self.frames(3);
+        }
     }
 
     /// Opens the context menu of the element `id` with a secondary click.
@@ -126,8 +142,10 @@ fn home_starts_a_new_project_or_the_demo() {
     // The demo card's picture is the demo's frame: it lands off the UI thread, and is named by the card's title.
     d.wait_until("the demo frame", |d| d.names("Image").iter().any(|n| n.starts_with("Demo project")));
     d.snapshot("cards");
-    let before = d.app().session.document_epoch;
+    let (before, dir) = (d.app().session.document_epoch, tempfile::tempdir().unwrap());
+    d.app().session.prefs.general.new_project_folder = dir.path().to_string_lossy().into_owned();
     d.click("home.file.newProject");
+    d.click("newProject.create");
     d.frames(3);
     let app = d.app();
     assert_ne!(app.session.document_epoch, before, "a new project replaced the demo");
@@ -277,7 +295,12 @@ fn with_no_project_open_home_has_the_app_s_header_and_project_commands_wait_for_
     assert!(d.call("ui.menu.invoke", json!({"id": "file.newSequence"})).get("error").is_some(), "no sequence in no project");
     assert_eq!(d.app().session.project.sequences().count(), 0);
     // A project opening brings the editor and its header back.
+    let dir = tempfile::tempdir().unwrap();
+    d.app().session.prefs.general.new_project_folder = dir.path().to_string_lossy().into_owned();
     d.click("home.file.newProject");
+    assert!(!d.app().project_open(), "the window asks first");
+    d.click("newProject.create");
+    d.frames(3);
     assert!(d.app().project_open());
     assert_eq!(d.app().ui.mode, Mode::Edit);
     let header = d.header();
@@ -364,8 +387,116 @@ fn the_open_demo_s_card_goes_back_into_it_or_closes_it() {
     assert!(!d.has("home.cardMenu.close"));
 }
 
+const DEMO_CARD: &str = "home.file.openDemoProject";
+const HIDE_DEMO: &str = "home.hideDemoProject";
+
+/// The app started over the preferences file `prefs` with no project open, on Home.
+fn launch_on(prefs: &std::path::Path) -> Driver {
+    let mut session = Session::default();
+    session.prefs = Preferences::load(prefs);
+    session.prefs_path = Some(prefs.to_path_buf());
+    let mut d = Driver::open(session, with_snapshots(builder()));
+    d.app().show_home_without_project();
+    d.frames(3);
+    d
+}
+
+#[test]
+fn the_demo_card_s_trash_can_hides_it_for_good() {
+    let dir = std::env::temp_dir().join(format!("fc-home-hide-demo-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let prefs = dir.join("preferences.json");
+    // Preferences saved before the trash can: the card shows, and the trash can on that card only.
+    std::fs::write(&prefs, r#"{"version": 2, "general": {"showEventIndicator": false}}"#).unwrap();
+    let mut d = launch_on(&prefs);
+    assert!(d.app().session.prefs.general.recent_projects.is_empty() && !d.app().session.prefs.general.show_event_indicator);
+    assert!(d.has(DEMO_CARD));
+    d.hover("home.file.newProject");
+    assert!(!d.has(HIDE_DEMO), "New Project has no trash can");
+    d.hover(DEMO_CARD);
+    assert!(d.has(HIDE_DEMO), "the demo's card has one on hover");
+    d.snapshot("hide-demo-hover");
+    // A click hides the card and opens nothing.
+    let epoch = d.app().session.document_epoch;
+    d.click(HIDE_DEMO);
+    d.frames(3);
+    assert!(!d.has(DEMO_CARD) && !d.has(HIDE_DEMO), "the card is gone");
+    d.assert_no_project();
+    assert_eq!(d.app().session.document_epoch, epoch, "the demo didn't open");
+    assert!(d.has("home.file.newProject") && d.has("home.file.open") && d.has("home.recent.empty"), "the rest of the page stays");
+    d.snapshot("hide-demo-hidden");
+    // And in the next launch.
+    drop(d);
+    let mut d = launch_on(&prefs);
+    assert!(!d.app().session.prefs.general.show_event_indicator, "the premise: the saved preferences");
+    assert!(d.has("home.file.newProject") && !d.has(DEMO_CARD), "still hidden after a restart");
+    // Only the card is hidden: File ▸ New ▸ Demo Project still opens the demo.
+    assert_eq!(d.menu_enabled("file.openDemoProject"), Some(true));
+    d.menu("file.openDemoProject");
+    d.frames(3);
+    assert!(d.app().session.demo_open());
+    d.home();
+    assert!(!d.has(DEMO_CARD), "hidden with the demo open too");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_open_demo_s_card_is_hidden_from_the_keyboard_beside_its_close_box() {
+    let mut d = Driver::open(demo_session(), with_snapshots(builder().with_step_dt(1.0 / 60.0)));
+    d.home();
+    // Off the card, so only focus shows its boxes.
+    d.hover("home.file.newProject");
+    d.focus_node("ListBox", "Start a project");
+    for _ in 0..4 {
+        if d.has(HIDE_DEMO) {
+            break;
+        }
+        d.ok("ui.key", json!({"key": "ArrowRight"}));
+        d.frames(2);
+    }
+    assert!(d.has(HIDE_DEMO) && d.has("home.close"), "the focused card shows both boxes");
+    let (hide, close) = (d.expect_rect(HIDE_DEMO), d.expect_rect("home.close"));
+    assert!(hide[0] + hide[2] <= close[0], "the trash can {hide:?} is clear of the Close box {close:?}");
+    let focused = |d: &Driver, name: &str| d.harness.query_all_by_label(name).any(|node| node.accesskit_node().is_focused());
+    let press = |d: &mut Driver, key: &str| {
+        d.ok("ui.key", json!({"key": key}));
+        d.frames(2);
+    };
+    press(&mut d, "Tab");
+    assert!(focused(&d, "Hide Demo Project"), "Tab goes from the card to its trash can");
+    press(&mut d, "Tab");
+    assert!(focused(&d, "Close Demo project"), "then to its Close box");
+    press(&mut d, "Shift+Tab");
+    assert!(focused(&d, "Hide Demo Project"), "and back");
+    d.snapshot("hide-demo-open");
+    let epoch = d.app().session.document_epoch;
+    press(&mut d, "Enter");
+    d.frames(2);
+    assert!(!d.has(DEMO_CARD), "Enter hides the card");
+    assert!(d.texts().contains("Demo project hidden for this session only"), "and says so, with no preferences file to keep it in");
+    assert!(d.app().project_open() && d.app().session.demo_open(), "the demo stays open");
+    assert_eq!((d.app().session.document_epoch, d.app().ui.mode), (epoch, Mode::Home));
+    assert!(focused(&d, "Open Project…"), "the keyboard's place moves to the card before it");
+}
+
+#[test]
+fn a_double_click_on_the_demo_card_s_close_box_only_closes_it() {
+    let mut d = Driver::open(demo_session(), builder().with_step_dt(1.0 / 60.0));
+    d.home();
+    d.hover(DEMO_CARD);
+    let rect = d.expect_rect("home.close");
+    // The trash can takes the Close box's place once the demo closes: the second click lands on it.
+    d.double_click(rect);
+    d.assert_no_project();
+    assert!(d.has(DEMO_CARD), "the card stays");
+    let trash = d.expect_rect(HIDE_DEMO);
+    assert!((trash[0] - rect[0]).abs() < 1.0, "the premise: the trash can {trash:?} is where the Close box {rect:?} was");
+}
+
 #[test]
 fn the_open_project_s_recent_row_closes_it_and_stays_listed() {
+    use egui_kittest::kittest::{Queryable as _, by};
     let mut d = Driver::demo();
     let (dir, a, b, _) = projects(&mut d, "closeRow");
     d.home();
@@ -373,6 +504,15 @@ fn the_open_project_s_recent_row_closes_it_and_stays_listed() {
     let [open_row, other_row] = [&b, &a].map(|path| format!("home.recent.{}", recent.iter().position(|p| p == path).unwrap()));
     assert!(d.row_cells("b.fcproj").iter().any(|c| c == "Open"), "the row says it is the open one: {:?}", d.row_cells("b.fcproj"));
     assert!(!d.row_cells("a.fcproj").iter().any(|c| c == "Open"));
+    // "Open" stands in the date's place, not over it, and the date is in its tip. The files' details are read off the UI
+    // thread, so they land a few passes after the names.
+    let size = filmcraft_engine::media_browser::format_size(std::fs::metadata(&a).unwrap().len());
+    d.wait_until("the files' details", |d| d.row_cells("a.fcproj").contains(&size));
+    assert_eq!(d.row_cells("b.fcproj").len(), d.row_cells("a.fcproj").len(), "one text to a column: {:?}", d.row_cells("b.fcproj"));
+    let dated = |tip: String| tip.strip_prefix("This project is open. Saved: ").is_some_and(|date| !date.is_empty());
+    let tips = d.harness.query_all(by().predicate(move |node| node.description().is_some_and(dated))).count();
+    assert_eq!(tips, 1, "the open row's tip has the date");
+    d.snapshot("open-row");
     // A click goes back into it without opening its file again.
     let epoch = d.app().session.document_epoch;
     d.click(&open_row);
@@ -384,6 +524,11 @@ fn the_open_project_s_recent_row_closes_it_and_stays_listed() {
     assert!(!d.has("home.recentMenu.close"));
     d.ok("ui.key", json!({"key": "Escape"}));
     d.frames(2);
+    // From the keyboard, the pointer still off it: up from the other row, which the menu was opened on.
+    d.focus_node("Table", "Recent Projects");
+    d.ok("ui.key", json!({"key": "ArrowUp"}));
+    d.frames(2);
+    assert!(d.has("home.recent.close"), "the open project's row has Close at the keyboard's place");
     d.hover(&open_row);
     assert!(d.has("home.recent.close"), "the open project's row has Close on hover");
     // Saved, it closes with no prompt, and stays on the list to open again.

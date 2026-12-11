@@ -198,8 +198,8 @@ fn a_save_in_place_waits_for_the_lock_then_edits_the_latest_project() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// A save through a symlink replaces the link. The runs before and after that must share one lock,
-/// or a run still waiting on the old one could overwrite a later run's save.
+/// Runs through a symlink take the same lock before and after a save, or a run still waiting on
+/// the old one could overwrite a later run's save.
 #[cfg(unix)]
 #[test]
 fn a_symlinked_project_keeps_its_lock_after_a_save() {
@@ -211,6 +211,24 @@ fn a_symlinked_project_keeps_its_lock_after_a_save() {
         let mut child = start_waiting_run(&["--project", link.to_str().unwrap(), "--save", "exec", "file.newBin", name]);
         drop(held);
         assert!(child.wait().unwrap().success(), "{name}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A save through a symlink edits the file the link points to, and the link stays (#4005).
+#[cfg(unix)]
+#[test]
+fn a_save_through_a_symlink_edits_the_file_it_points_to() {
+    let (dir, proj) = lock_test_project("through-link");
+    let link = dir.join("link.fcproj");
+    std::os::unix::fs::symlink("p.fcproj", &link).unwrap();
+    let link = link.to_str().unwrap();
+    json_out(&cli(&["--project", link, "--save", "exec", "file.newBin", "name=via-save"]));
+    json_out(&cli(&["--project", link, "--save-as", link, "exec", "file.newBin", "name=via-save-as"]));
+    assert!(std::fs::symlink_metadata(link).unwrap().file_type().is_symlink(), "the save replaced the link");
+    let tree = json_out(&cli(&["--project", &proj, "inspect", "project"])).to_string();
+    for name in ["via-save", "via-save-as"] {
+        assert!(tree.contains(&format!("\"{name}\"")), "{proj} lost {name}");
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -245,6 +263,63 @@ fn runs_that_do_not_save_in_place_ignore_the_lock() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A run through a symlink edits the same file as a run through the real path, or through another
+/// link to it, so it waits while either holds the lock (#4151).
+#[cfg(unix)]
+#[test]
+fn a_save_through_a_symlink_waits_for_a_save_through_the_real_path() {
+    use std::os::unix::fs::symlink;
+    let (dir, _) = lock_test_project("link-and-real");
+    std::fs::create_dir_all(dir.join("links")).unwrap();
+    // fresh links for each run: a save through a link replaces it with a regular file (#4005)
+    let direct = dir.join("links/direct.fcproj");
+    symlink("../p.fcproj", &direct).unwrap();
+    let (first, chained) = (dir.join("links/first.fcproj"), dir.join("chained.fcproj"));
+    symlink("../p.fcproj", &first).unwrap();
+    symlink(&first, &chained).unwrap();
+    for (n, through) in [&direct, &chained].into_iter().enumerate() {
+        // what a run through the real path holds while it edits
+        let held = hold_lock(&dir, "p.fcproj");
+        let name = format!("name=through-link-{n}");
+        let mut child = start_waiting_run(&["--project", through.to_str().unwrap(), "--save", "exec", "file.newBin", &name]);
+        drop(held);
+        assert!(child.wait().unwrap().success(), "{through:?}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A link and its file whose names share their first 200 bytes have one lock file between them,
+/// and the run through the link takes it once instead of waiting on itself.
+#[cfg(unix)]
+#[test]
+fn a_link_sharing_a_lock_file_with_its_file_does_not_wait_on_itself() {
+    let (dir, _) = lock_test_project("long-names");
+    let prefix = "p".repeat(200);
+    let real = dir.join(format!("{prefix}-real.fcproj"));
+    json_out(&cli(&["--demo", "--save-as", real.to_str().unwrap(), "exec", "file.newBin", "name=start"]));
+    let link = dir.join(format!("{prefix}-link.fcproj"));
+    std::os::unix::fs::symlink(real.file_name().unwrap(), &link).unwrap();
+    let mut child = crate::filmcraft_command()
+        .args(["--project", link.to_str().unwrap(), "--save", "exec", "file.newBin", "name=long"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break status;
+        }
+        if std::time::Instant::now() > deadline {
+            let _ = child.kill();
+            panic!("the run is waiting on its own lock");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    };
+    assert!(status.success());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn a_missing_project_gets_no_lock_file_and_keeps_its_error() {
     let (dir, _) = lock_test_project("missing");
@@ -263,6 +338,64 @@ fn a_missing_project_gets_no_lock_file_and_keeps_its_error() {
     assert!(!dir.join("other.fcproj").exists());
     // --project with --bridge stays a usage error.
     assert_eq!(cli(&["--bridge", "127.0.0.1:1", "--project", &gone, "--save", "exec", "file.newBin", "name=copy-only"]).status.code(), Some(2));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A run that stops at a failed line skips its save, all or nothing, and says so; `--keep-going`
+/// saves the lines that pass. A malformed line is caught before anything runs (#4598).
+#[test]
+fn a_run_that_stops_saves_nothing_and_says_so() {
+    let (dir, proj) = lock_test_project("run-stops");
+    let run = |args: &[&str], script: &str| {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_filmcraft-cli"))
+            .args(["--project", &proj])
+            .args(args)
+            .args(["run", "-"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all(script.as_bytes()).unwrap();
+        let out = child.wait_with_output().unwrap();
+        (out.status.code(), String::from_utf8_lossy(&out.stdout).into_owned(), String::from_utf8_lossy(&out.stderr).into_owned())
+    };
+    let saved = |name: &str| std::fs::read_to_string(&proj).unwrap().contains(&format!("\"{name}\""));
+    let fails = "{\"id\":\"no.such.command\"}\n";
+    let bin = |name: &str| format!("{{\"id\":\"file.newBin\",\"params\":{{\"name\":\"{name}\"}}}}\n");
+
+    let (code, stdout, stderr) = run(&["--save"], &(bin("stopped") + fails));
+    assert_eq!(code, Some(1));
+    assert!(stdout.contains("\"ok\":true"), "{stdout}");
+    assert!(stderr.contains("line 2 failed, so the run stopped before saving to"), "{stderr}");
+    assert!(!saved("stopped"));
+
+    let other = dir.join("other.fcproj").to_str().unwrap().to_string();
+    let (code, _, stderr) = run(&["--save-as", &other], &(bin("stopped-as") + fails));
+    assert_eq!(code, Some(1));
+    assert!(stderr.contains(&format!("stopped before saving to {other}.")), "{stderr}");
+    assert!(!dir.join("other.fcproj").exists());
+    // a line of the script saved the file already: the message mustn't call it unchanged
+    let save_line = format!("{}\n", json!({"id": "file.saveAs", "params": {"path": other}}));
+    let (code, _, stderr) = run(&["--save-as", &other], &(bin("saved-by-a-line") + &save_line + fails));
+    assert_eq!(code, Some(1));
+    assert!(stderr.contains(&format!("stopped before saving to {other}.")) && !stderr.contains("unchanged"), "{stderr}");
+    assert!(std::fs::read_to_string(&other).unwrap().contains("saved-by-a-line"));
+
+    let (code, _, stderr) = run(&["--save", "--keep-going"], &(bin("kept") + fails));
+    assert_eq!(code, Some(1));
+    assert!(!stderr.contains("stopped before saving"), "{stderr}");
+    assert!(saved("kept"));
+
+    let (code, stdout, stderr) = run(&[], &(bin("not-saving") + fails));
+    assert_eq!(code, Some(1));
+    assert!(stdout.contains("\"ok\":false"), "{stdout}");
+    assert!(!stderr.contains("stopped before saving"), "a run that doesn't save has nothing to say about it: {stderr}");
+
+    let (code, stdout, stderr) = run(&["--save", "--keep-going"], &(bin("before-bad-json") + "{not json\n"));
+    assert_eq!(code, Some(2), "{stderr}");
+    assert!(stdout.is_empty(), "a line ran before the malformed one was read: {stdout}");
+    assert!(!saved("before-bad-json"));
     let _ = std::fs::remove_dir_all(&dir);
 }
 

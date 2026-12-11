@@ -630,10 +630,11 @@ frame (Y'CbCr/RGB + metadata) ─► source colour space: Interpret Footage over
   Range**): `filmcraft_color::GradeSpace` (PQ: `PQ⁻¹(nits/10000) / PQ⁻¹(white/10000)`; HLG: the
   BT.2100 inverse OOTF of a display with that peak, then the OETF). So the sliders and curves span
   0 … HDR White like black … white in SDR, exposure is stops of light, and highlights above HDR
-  White pass through (contrast leaves them alone; **HDR Specular** scales them). Rec. 709
-  sequences grade exactly as before. HSL Secondary ▸ Refine: **Denoise** (median of the key,
-  radius 1–3 px) and **Blur** (Gaussian of the key, σ ≤ 20 px), both scaled with the playback
-  resolution.
+  White continue above it (contrast keeps their distance from HDR White, so positive contrast
+  leaves them alone and negative contrast moves them with white, without a step; **HDR Specular**
+  scales their distance from the graded white). Rec. 709 sequences grade exactly as before. HSL
+  Secondary ▸ Refine: **Denoise** (median of the key, radius 1–3 px) and **Blur** (Gaussian of the
+  key, σ ≤ 20 px), both scaled with the playback resolution.
 - **HDR metadata.** `VideoStreamInfo::hdr` (`HdrMetadata`: ST 2086 mastering luminance, MaxCLL,
   MaxFALL) is read from `mdcv` / `clli` (MP4 / MOV) and Matroska `MasteringMetadata` / `MaxCLL` /
   `MaxFALL`. PQ media tone mapped into an SDR working space uses it as the BT.2390 source peak
@@ -684,7 +685,9 @@ multi-camera clip = nested source + TrackItem::multicam {enabled, angle}
   Recordings with different gains, microphones (filtered), 0 dB SNR noise or a strong echo are
   aligned to the sample; two 10-minute recordings take ~2.4 s (release). Clips are placed on frame
   boundaries with the sub-frame remainder taken from their source In, so video stays on frames
-  while audio keeps sample accuracy.
+  while audio keeps sample accuracy. `clip.synchronize` leaves a clip whose audio match is not
+  reliable where it is and lists it in `skipped` (`moveUnreliable` moves it anyway); a sync that
+  would overwrite such a clip is refused as a whole.
 - **Render.** `render::item_layer` renders a multi-camera clip's angle track only
   (`render_seq_tracks`); `render::audio` mixes the nested source with only the audible tracks
   (`Sequence::with_angle_audio`). Nested audio now plays at all (it was skipped when the nest had

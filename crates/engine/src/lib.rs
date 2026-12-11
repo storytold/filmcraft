@@ -28,6 +28,7 @@ mod keyframe_move;
 pub mod marker_color_commands;
 mod marker_edit;
 mod marker_export;
+mod marker_find;
 pub mod masks;
 pub mod media_browser;
 pub mod media_pool;
@@ -67,6 +68,7 @@ pub mod shortcuts;
 pub mod slip;
 pub mod source_monitor;
 pub mod speech_models;
+pub mod stabilizer;
 pub mod still_migration;
 pub mod sync;
 pub mod transcript;
@@ -202,6 +204,11 @@ pub trait Services: Send + Sync {
     fn write_file_new(&self, _path: &str, _data: &[u8]) -> std::io::Result<()> {
         Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "exclusive file creation is unavailable on this host"))
     }
+    /// [`Services::write_file_new`] into a folder that is there already: a missing one is an error, and is never made.
+    /// The default is for hosts that have no folders.
+    fn write_file_new_in_folder(&self, path: &str, data: &[u8]) -> std::io::Result<()> {
+        self.write_file_new(path, data)
+    }
     /// Size of a file in bytes (an error when it is missing). Hosts should override this: the
     /// default reads the whole file.
     fn file_size(&self, path: &str) -> std::io::Result<u64> {
@@ -267,6 +274,10 @@ pub trait Services: Send + Sync {
     fn home_dir(&self) -> Option<String> {
         None
     }
+    /// The user's Documents folder, wherever the system has it.
+    fn documents_dir(&self) -> Option<String> {
+        None
+    }
 }
 
 /// Native filesystem services.
@@ -292,12 +303,10 @@ impl Services for FsServices {
                 error
             }
         })?;
-        match std::fs::symlink_metadata(path) {
-            Ok(_) => return Err(std::io::ErrorKind::AlreadyExists.into()),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => return Err(e),
-        }
-        filmcraft_format::atomic_write_new(path, data)
+        publish_new(path, data)
+    }
+    fn write_file_new_in_folder(&self, path: &str, data: &[u8]) -> std::io::Result<()> {
+        publish_new(std::path::Path::new(path), data)
     }
     fn file_size(&self, path: &str) -> std::io::Result<u64> {
         let m = std::fs::metadata(path)?;
@@ -327,6 +336,12 @@ impl Services for FsServices {
     fn home_dir(&self) -> Option<String> {
         media_browser::std_home_dir()
     }
+    fn documents_dir(&self) -> Option<String> {
+        #[cfg(not(target_arch = "wasm32"))]
+        return dirs::document_dir().map(|dir| dir.to_string_lossy().into_owned());
+        #[cfg(target_arch = "wasm32")]
+        None
+    }
     fn read_range(&self, path: &str, offset: u64, len: usize) -> std::io::Result<Vec<u8>> {
         use std::io::{Read, Seek, SeekFrom};
         let mut f = std::fs::File::open(path)?;
@@ -334,6 +349,15 @@ impl Services for FsServices {
         let mut out = Vec::with_capacity(len);
         f.take(len as u64).read_to_end(&mut out)?;
         Ok(out)
+    }
+}
+
+/// Write the new file `path`, in a folder that is there.
+fn publish_new(path: &std::path::Path, data: &[u8]) -> std::io::Result<()> {
+    match std::fs::symlink_metadata(path) {
+        Ok(_) => Err(std::io::ErrorKind::AlreadyExists.into()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => filmcraft_format::atomic_write_new(path, data),
+        Err(e) => Err(e),
     }
 }
 
@@ -630,6 +654,8 @@ pub struct Session {
     pub mask_jobs: Vec<masks::PendingTrack>,
     /// Scene Edit Detection jobs whose results are applied when they finish.
     pub scene_jobs: Vec<scene_detect::PendingScene>,
+    /// Warp Stabilizer analyses still running (the effect's Stabilize button).
+    pub stabilizer_jobs: Vec<stabilizer::PendingStabilizer>,
     /// Reads of files the pool opens anew, and what each path awaits until one lands
     /// ([`Session::read_anew`]).
     pub(crate) pending_reads: media_watch::PendingReads,
@@ -788,6 +814,7 @@ impl Session {
             media_jobs: Vec::new(),
             mask_jobs: Vec::new(),
             scene_jobs: Vec::new(),
+            stabilizer_jobs: Vec::new(),
             pending_reads: Default::default(),
             presets: Default::default(),
             caption_style_presets: Default::default(),
@@ -893,6 +920,7 @@ impl Session {
         proxies::poll(self);
         masks::poll(self);
         scene_detect::poll(self);
+        stabilizer::poll(self);
         self.poll_reads();
         export_tools::pump_queue(self, false);
         panels::log_jobs(self);
@@ -994,6 +1022,17 @@ impl Session {
         if self.exec_depth == 0 && !self.mask_jobs.is_empty() {
             masks::poll(self);
         }
+        // Likewise, a finished Warp Stabilizer analysis is saved into the project before the
+        // next headless command (e.g. `jobs.list`, then `file.save`), not only on a UI frame.
+        if self.exec_depth == 0 && !self.stabilizer_jobs.is_empty() {
+            // A cancel must reach its analysis before polling settles and applies that result.
+            if id == "jobs.cancel"
+                && let Some(job) = commands::checked_u64_p(&params, "job")
+            {
+                stabilizer::cancel_job(self, job);
+            }
+            stabilizer::poll(self);
+        }
         // and the reads a project opened started, so its proxies are read once proved current
         if self.exec_depth == 0 && !self.pending_reads.is_empty() {
             self.poll_reads();
@@ -1038,9 +1077,11 @@ impl Session {
         if self.exec_depth == 0 {
             source_monitor::track_history(self);
         }
-        // source graphics: an edited instance updates the shared layers and the other instances
-        if r.is_ok() && journal && id.starts_with("graphics.") && !self.project.source_graphics.is_empty() {
-            graphic_templates::sync_source_graphics(self);
+        // source graphics: an edited instance updates the shared layers and the other instances;
+        // the clip the command names identifies that instance
+        if r.is_ok() && journal && (id.starts_with("graphics.") || id == "presets.applyEffect") && !self.project.source_graphics.is_empty() {
+            let edited = commands::clip_p(&params, "clip");
+            graphic_templates::sync_source_graphics(self, edited);
         }
         if r.is_ok()
             && let Some(before) = transcription_before

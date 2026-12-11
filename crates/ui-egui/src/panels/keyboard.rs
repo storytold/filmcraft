@@ -287,8 +287,9 @@ fn toggle_monitor_fullscreen(app: &mut FilmcraftApp, ctx: &egui::Context, params
         return show_monitor_fullscreen(app, ctx, which, 0);
     }
     let source = which == crate::panels::monitor::Which::Source;
-    app.ui.monitor_fullscreen = Some(crate::state::MonitorFullScreenDialog { source, displays: displays.clone(), message: None });
-    Ok(json!({"dialog": "monitorFullScreen", "monitor": crate::panels::monitor_view::prefix(which), "displays": displays}))
+    let answer = json!({"dialog": "monitorFullScreen", "monitor": crate::panels::monitor_view::prefix(which), "displays": displays});
+    crate::panels::monitor_view::choose_display(app, ctx, source, displays)?;
+    Ok(answer)
 }
 
 thread_local! {
