@@ -184,6 +184,36 @@ fn typing_coalesces_into_one_undo_step_and_props_set() {
     assert_eq!(text_of(&layers(&s, clip)[0]), "");
 }
 
+#[test]
+fn new_text_inherits_the_selected_title_look_but_not_its_content_or_geometry() {
+    let mut s = demo();
+    let first = s.execute("graphics.newText", json!({"text": "Source", "position": [200, 300]})).unwrap();
+    let source = ClipId(first["clip"].as_u64().unwrap());
+    s.execute(
+        "graphics.set",
+        json!({"clip": source.0, "props": {
+            "font": "JetBrains Mono", "font_style": "Bold", "size": 156,
+            "align": "center", "fill_color": "#ffcc00", "stroke": true,
+            "stroke_width": 8, "shadow": true, "shadow_blur": 24
+        }}),
+    )
+    .unwrap();
+    // An animated property remains with the original layer rather than becoming part of the
+    // reusable title appearance.
+    s.execute("graphics.set", json!({"clip": source.0, "keyframe": true, "time": 0, "props": {"fill_color": "#ffcc00"}})).unwrap();
+    let second = s.execute("graphics.newText", json!({"text": "Fresh", "position": [700, 800], "newClip": true})).unwrap();
+    let fresh = ClipId(second["clip"].as_u64().unwrap());
+    let source = &layers(&s, source)[0];
+    let fresh_layer = &layers(&s, fresh)[0];
+    let LayerContent::Text(fresh_text) = &fresh_layer.content else { panic!() };
+    assert_eq!(fresh_text.text, "Fresh");
+    assert_eq!((fresh_layer.transform.position.x, fresh_layer.transform.position.y), (700.0, 800.0));
+    assert_eq!((fresh_text.font.as_str(), fresh_text.style.as_str(), fresh_text.size, fresh_text.align), ("JetBrains Mono", "Bold", 156.0, 1));
+    assert_eq!(fresh_layer.appearance, source.appearance);
+    let item = s.active_sequence().unwrap().find_item(fresh).unwrap().1;
+    assert!(item.effects.iter().find(|e| e.effect == "graphic_text").unwrap().params["fill_color"].keyframes.is_empty());
+}
+
 /// The older convention of a typing session: a first change with `merge: false` (or none), the
 /// rest with `merge: true`, is one undo step; the next session's first change starts another.
 #[test]

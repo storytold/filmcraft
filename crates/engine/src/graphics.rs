@@ -9,7 +9,7 @@
 
 use filmcraft_geom::Vec2;
 use filmcraft_project::graphic::{
-    self, LayerContent, SHAPE_OPTS, ensure_layer_uids, eval_layer, layer_display_name, layer_indices, new_shape_layer, new_text_layer,
+    self, LayerContent, SHAPE_OPTS, TEXT_LAYER, ensure_layer_uids, eval_layer, layer_display_name, layer_indices, new_shape_layer, new_text_layer,
 };
 use filmcraft_project::{ClipId, EffectInstance, ItemId, ItemKind, Label, Param, ParamValue, Sequence, TrackKind};
 use filmcraft_render::graphic_clip::{item_layer_specs, layer_local_bounds, layer_quad, text_layout};
@@ -59,6 +59,82 @@ pub fn target_clip(s: &Session, p: &Value) -> Option<ClipId> {
 fn has_graphic(s: &Session) -> std::result::Result<(), String> {
     has_seq(s)?;
     target_clip(s, &Value::Null).map(|_| ()).ok_or_else(|| "select a graphic clip".into())
+}
+
+/// Text parameters that describe the look of a title, as opposed to its content, geometry, or
+/// transform. New titles deliberately keep their own text, position and box dimensions.
+const INHERITED_TEXT_STYLE: &[&str] = &[
+    "font",
+    "font_style",
+    "size",
+    "align",
+    "tracking",
+    "kerning",
+    "ligatures",
+    "leading",
+    "baseline_shift",
+    "faux_bold",
+    "faux_italic",
+    "caps",
+    "underline",
+    "strikethrough",
+    "fill",
+    "fill_color",
+    "fill_kind",
+    "gradient_start",
+    "gradient_end",
+    "gradient_angle",
+    "gradient_offset",
+    "stroke",
+    "stroke_color",
+    "stroke_width",
+    "stroke_type",
+    "stroke2",
+    "stroke2_color",
+    "stroke2_width",
+    "stroke2_type",
+    "background",
+    "background_color",
+    "background_opacity",
+    "background_size",
+    "background_radius",
+    "shadow",
+    "shadow_color",
+    "shadow_opacity",
+    "shadow_angle",
+    "shadow_distance",
+    "shadow_size",
+    "shadow_blur",
+];
+
+/// The text layer the person was just working with: a selected text layer takes precedence,
+/// followed by the front-most text layer of a selected graphic. This mirrors an editor's normal
+/// "make another title like this one" workflow without copying content or placement.
+fn selected_text_layer(s: &Session) -> Option<&EffectInstance> {
+    let sequence = s.active_sequence()?;
+    for clip in &s.state.selection {
+        let Some((_, item)) = sequence.find_item(*clip) else { continue };
+        let layers = layer_indices(&item.effects);
+        for layer in s.state.graphic_layers.iter().copied().chain((0..layers.len()).rev()) {
+            let Some(effect) = layers.get(layer).and_then(|idx| item.effects.get(*idx)) else { continue };
+            if effect.effect == TEXT_LAYER {
+                return Some(effect);
+            }
+        }
+    }
+    None
+}
+
+/// Copy only fixed visual text settings. Animation belongs to the original title and must never
+/// sneak into a newly-created text layer.
+fn inherit_text_style(from: &EffectInstance, into: &mut EffectInstance) {
+    for id in INHERITED_TEXT_STYLE {
+        if let Some(value) = from.params.get(*id) {
+            let mut value = value.clone();
+            value.keyframes.clear();
+            into.params.insert((*id).into(), value);
+        }
+    }
 }
 
 /// Effect index of graphic layer `layer` (or the selected / frontmost layer) of `clip`.
@@ -1043,6 +1119,9 @@ pub fn commands() -> Vec<CommandSpec> {
                 layer.params.insert("ligatures".into(), Param::new(ParamValue::Bool(gp.ligatures)));
                 if !gp.default_font.trim().is_empty() {
                     layer.params.insert("font".into(), Param::new(ParamValue::Text(gp.default_font.trim().into())));
+                }
+                if let Some(previous) = selected_text_layer(s) {
+                    inherit_text_style(previous, &mut layer);
                 }
                 for (k, id) in [("font", "font"), ("fontStyle", "font_style")] {
                     if let Some(v) = str_p(p, k) {
