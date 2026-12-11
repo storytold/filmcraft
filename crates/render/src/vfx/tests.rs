@@ -1614,6 +1614,41 @@ mod pipeline {
     }
 
     #[test]
+    fn layer_matrix_places_a_mask_where_the_render_applies_it() {
+        // A mask on an effect after Auto Reframe works on the layer, which the cover then scales
+        // into the frame: overlays draw it with `layer_matrix`, and Motion alone puts it elsewhere.
+        let r = FrameRate::FPS_24;
+        let frame = |invert: bool| {
+            let mut p = Project::new("outline");
+            let mut map = SourceMap::default();
+            let clip = add(&mut p, &mut map, GeneratorSource::new(Generator::Demo(DemoScene::OceanSunset), 64, 36, r, Tick(10 * TICKS_PER_SECOND)));
+            let seq = p.new_sequence("s", SequenceSettings { width: 36, height: 64, frame_rate: r, ..Default::default() }, 1, 0, None);
+            let mut inv = inst("invert");
+            let mut mask = filmcraft_project::Mask::new("m", filmcraft_project::MaskPath::rect(34.0, 14.0, 40.0, 20.0));
+            mask.feather = Param::new(ParamValue::Float(0.0));
+            inv.masks.push(mask);
+            place(&mut p, seq, 0, clip, if invert { vec![inst("auto_reframe"), inv] } else { vec![inst("auto_reframe")] });
+            let img = render_sequence(&p, seq, r.tick_of(12), RenderOptions::default(), &map);
+            let s = p.sequence(seq).unwrap();
+            let it = &s.video_tracks[0].items[0];
+            (img, crate::layer_matrix(s, it, (64, 36), None, it.effect_time_at(r.tick_of(12))))
+        };
+        let ((plain, _), (inverted, m)) = (frame(false), frame(true));
+        let changed: Vec<(usize, usize)> = (0..64)
+            .flat_map(|y| (0..36).map(move |x| (x, y)))
+            .filter(|&(x, y)| (0..3).any(|c| (plain.get(x, y)[c] - inverted.get(x, y)[c]).abs() > 0.05))
+            .collect();
+        assert!(!changed.is_empty(), "the masked Invert shows");
+        let (x0, x1) = (changed.iter().map(|p| p.0).min().unwrap() as f64, changed.iter().map(|p| p.0).max().unwrap() as f64 + 1.0);
+        let (y0, y1) = (changed.iter().map(|p| p.1).min().unwrap() as f64, changed.iter().map(|p| p.1).max().unwrap() as f64 + 1.0);
+        let centre = m.apply(Vec2::new(37.0, 17.0));
+        assert!(
+            (centre.x - (x0 + x1) / 2.0).abs() < 1.0 && (centre.y - (y0 + y1) / 2.0).abs() < 1.0,
+            "drawn at {centre:?}, applied over x {x0}..{x1}, y {y0}..{y1}"
+        );
+    }
+
+    #[test]
     fn auto_reframe_zooms_the_layer_only_as_far_as_the_frame_needs() {
         enum Want {
             /// every pixel three in from the frame's edges is picture

@@ -38,7 +38,7 @@ pub(crate) fn start_pen(app: &mut FilmcraftApp, clip: ClipId, effect: usize) {
     app.ui.status = tl!("Click in the Program monitor to place mask points (drag for curves); click the first point or press Enter to close").into();
 }
 
-/// Clip pixels to Program document points for the clip's Motion at `time`: square-pixel document coordinates
+/// Clip pixels to Program document points where the render places them at `time` (Motion, and Auto Reframe's cover): square-pixel document coordinates
 /// (frame width × pixel aspect, as `graphics::visible_layers` takes them). `None` without a frame, or while the
 /// Motion collapses the clip, which then takes no edits.
 fn clip_to_doc(app: &FilmcraftApp, item: &TrackItem, time: Tick) -> Option<craft::behavior::kurbo::Affine> {
@@ -52,7 +52,7 @@ fn clip_to_doc(app: &FilmcraftApp, item: &TrackItem, time: Tick) -> Option<craft
     }
     let seq = app.session.active_sequence()?;
     let size = filmcraft_render::source_size(&app.session.project, item.item).unwrap_or(frame);
-    let m = filmcraft_render::motion_matrix(seq, item, size, filmcraft_render::source_par(&app.session.project, item.item), time);
+    let m = filmcraft_render::layer_matrix(seq, item, size, filmcraft_render::source_par(&app.session.project, item.item), time);
     m.inverse()?;
     Some(Affine::scale_non_uniform(par, 1.0) * Affine::new([m.a, m.b, m.c, m.d, m.e, m.f]))
 }
