@@ -294,18 +294,24 @@ to avoid that ([agents.md](agents.md)); the desktop app and `mcp` sessions don't
 
 | Id | Menu | |
 |---|---|---|
+| `file.newProject {name?, path?, force?}` | File ▸ New ▸ Project… (⌥⌘N) | start an empty project; with `path`, saved there as a new file it is named after |
 | `file.save {path?}` | File ▸ Save (⌘S) | write to the project's path (or `path`) |
 | `file.saveAs {path}` | File ▸ Save As… (⇧⌘S) | write and adopt the new path |
 | `file.saveCopy {path}` | File ▸ Save a Copy… (⌥⌘S) | write a copy; the project keeps its path and unsaved state |
 | `file.revert` | File ▸ Revert | reload the last saved version, discarding changes |
 | `file.open {path}` | File ▸ Open Project… (⌘O) | returns `{schemaVersion, migrated}` |
 
+In the UI, New Project (File ▸ New ▸ Project… and Home's card) opens a window that asks for a name and a folder,
+and Create saves the project there. It starts in the folder the last project was created in, or in Documents, and
+never replaces a file. In the web app, it asks only for a name and the project starts unsaved. Importing media with
+no project open starts an unsaved one too.
+
 In the UI, Save / Save As / Save a Copy without a `path` show a file dialog.
 Open Project… shows one too. In the desktop app, when the current project has unsaved changes, it
 then asks *"Save changes to 'X' before closing?"* with **Cancel**, **Don't Save** and **Save**, and
 the chosen project opens after Save or Don't Save. File ▸ Open Recent and Home's Recent list ask the
-same way. So do New Project and Demo Project, from File ▸ New, from Home's cards and, for Demo Project,
-from the empty Timeline. A script's `engine.execute` isn't asked: see the copy below.
+same way. So do New Project's Create, where **Cancel** goes back to its window, and Demo Project, from File ▸ New,
+Home's card and the empty Timeline. A script's `engine.execute` isn't asked: see the copy below.
 
 ## Auto Save
 

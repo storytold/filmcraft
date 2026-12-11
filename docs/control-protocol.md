@@ -275,7 +275,7 @@ Time is in ticks (254 016 000 000 per second); commands also accept `seconds`, `
 
 From a menu, a shortcut or `ui.menu.invoke`, a command sent without parameters opens the dialog
 that asks for them (Sequence Settings…, Add Tracks…, Audio Gain…, Interpret Footage…, Remix
-Properties…, New Sequence…, Color Management…, Find…, Media Properties…, Simplify Sequence…, Link
+Properties…, New Project…, New Sequence…, Color Management…, Find…, Media Properties…, Simplify Sequence…, Link
 Media…, Make Offline…, Create Proxies…, Project Manager… and the other dialog commands).
 `engine.execute` never does (#1540): an agent can neither see nor close a dialog. The engine command runs with the parameters given (so `sequence.addTracks {}`
 adds its default one video track, `clip.audioGain {}` answers "need `db`"), and
@@ -283,10 +283,10 @@ adds its default one video track, `clip.audioGain {}` answers "need `db`"), and
 reports them, instead of showing them. The same goes for the Clip Mismatch Warning (the clip goes into
 the sequence as it is), and for the export settings dialogs and file pickers of commands sent without a
 `path`: the engine command runs as given, which is an error for most of them, while `file.save` saves a
-project that already has a path to that path. Confirmations (`file.revert`, `file.recover`, Close
-Project and Quit with unsaved changes) still ask, except New Project's and Demo Project's: the
-[copy they keep](project-files.md#auto-save) of the unsaved changes, or their refusal when no copy
-can be kept, stands in for the question.
+project that already has a path to that path, and `file.newProject` starts an unsaved "Untitled".
+Confirmations (`file.revert`, `file.recover`, Close Project and Quit with unsaved changes) still ask, except
+New Project's and Demo Project's: the [copy they keep](project-files.md#auto-save) of the unsaved changes, or
+their refusal when no copy can be kept, stands in for the question.
 
 ## Panel docking commands
 
