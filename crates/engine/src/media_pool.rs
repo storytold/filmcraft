@@ -16,8 +16,9 @@
 //! - Media that can't be opened (missing, unreadable) or was made offline renders the offline
 //!   slate ([`filmcraft_render::offline`]) instead of failing; the reason is kept for the UI. So
 //!   do the frames of a file that opens but whose picture FilmCraft cannot decode (a codec or
-//!   profile without a decoder). A file whose picture FilmCraft decodes but can't show right
-//!   (Dolby Vision profile 5, [`crate::dolby_vision::showable`]) is refused when it is opened.
+//!   profile without a decoder), and every frame of one whose picture it decodes but can't show
+//!   right (Dolby Vision profile 5, [`crate::dolby_vision::refusal`]), whose reason is kept as
+//!   the file is opened. The sound of both still plays.
 //! - With proxies enabled ([`MediaPool::set_use_proxies`]) items with an attached proxy are read
 //!   from it, unless it is missing, unreadable or stale ([`MediaClip::proxy_is_stale`], decided
 //!   from the project alone). Proxy frames are smaller; the source still reports the
@@ -416,8 +417,8 @@ impl MediaPool {
     }
 
     fn cache_file(&self, item: ItemId, path: &str, src: SharedSource, reopened_for: Option<RawSettings>) {
-        let source = self.unsupported_as_slate(item, path, src);
-        self.replace(item, Some(CachedSource { key: format!("file:{path}"), source, reopened_for }), OfflineChange::Clear);
+        let (source, offline) = self.unsupported_as_slate(item, path, src);
+        self.replace(item, Some(CachedSource { key: format!("file:{path}"), source, reopened_for }), offline);
     }
 
     /// Change what the pool holds for `item` from outside an open: its cached source (`None`
@@ -504,9 +505,12 @@ impl MediaPool {
     }
 
     /// `src` (opened from `path` for `item`) showing the unreadable slate for the frames it
-    /// cannot decode.
-    fn unsupported_as_slate(&self, item: ItemId, path: &str, src: SharedSource) -> SharedSource {
-        Arc::new(UnsupportedAsSlate::new(src, item, path, self.offline.clone()))
+    /// cannot decode or FilmCraft can't show, and the item's offline record caching it writes
+    /// ([`UnsupportedAsSlate::record`]).
+    fn unsupported_as_slate(&self, item: ItemId, path: &str, src: SharedSource) -> (SharedSource, OfflineChange) {
+        let source = UnsupportedAsSlate::new(src, item, path, self.offline.clone());
+        let offline = source.record();
+        (Arc::new(source), offline)
     }
 
     pub fn remove(&self, item: ItemId) {
@@ -536,15 +540,6 @@ impl MediaPool {
     /// media that is in use, which leaves it offline, lets go of it through [`Self::remove`].
     pub(crate) fn let_go(&self, item: ItemId, offline: OfflineChange) {
         self.replace(item, None, offline);
-    }
-
-    /// Let go of every source held for `item` because its file at `path` was replaced by one
-    /// FilmCraft refuses to show, for the reason `why`, and record that reason in the same step:
-    /// the item renders the unreadable slate and says why, as it would if it were opened anew,
-    /// and an open of the old file begun before this caches nothing over it.
-    pub(crate) fn refuse_replaced_file(&self, item: ItemId, path: &str, why: &str) {
-        let refused = OfflineStatus { reason: OfflineReason::Unreadable, path: path.to_string(), error: why.to_string() };
-        self.drop_sources(item, OfflineChange::Set(refused));
     }
 
     /// The record `item`'s clip earns the moment it is made offline: the same one `resolve`'s
@@ -816,23 +811,21 @@ impl MediaPool {
                 {
                     (developed, OfflineChange::Clear)
                 }
-                MediaRef::File { path } => {
-                    match self.follow_media(path).and_then(|file| self.open_media_file(m, &file, &it.name, services)).and_then(crate::dolby_vision::showable) {
-                        Ok(s) => (self.unsupported_as_slate(item, path, with_item_raw_settings(s, m, path)), OfflineChange::Clear),
-                        Err(_) if filmcraft_media::pending::is_set() => {
-                            // the host is still fetching the file's bytes: show the slate for now, retry later
-                            return Some(Arc::new(SlateSource::new(m.info.clone(), &file_name(path), OfflineReason::Missing)));
-                        }
-                        Err(e) => {
-                            log::warn!("media offline: {path}: {e}");
-                            let reason = if matches!(e, MediaError::Offline(_)) { OfflineReason::Missing } else { OfflineReason::Unreadable };
-                            (
-                                Arc::new(SlateSource::new(m.info.clone(), &file_name(path), reason)),
-                                OfflineChange::Set(OfflineStatus { reason, path: path.clone(), error: e.to_string() }),
-                            )
-                        }
+                MediaRef::File { path } => match self.follow_media(path).and_then(|file| self.open_media_file(m, &file, &it.name, services)) {
+                    Ok(s) => self.unsupported_as_slate(item, path, with_item_raw_settings(s, m, path)),
+                    Err(_) if filmcraft_media::pending::is_set() => {
+                        // the host is still fetching the file's bytes: show the slate for now, retry later
+                        return Some(Arc::new(SlateSource::new(m.info.clone(), &file_name(path), OfflineReason::Missing)));
                     }
-                }
+                    Err(e) => {
+                        log::warn!("media offline: {path}: {e}");
+                        let reason = if matches!(e, MediaError::Offline(_)) { OfflineReason::Missing } else { OfflineReason::Unreadable };
+                        (
+                            Arc::new(SlateSource::new(m.info.clone(), &file_name(path), reason)),
+                            OfflineChange::Set(OfflineStatus { reason, path: path.clone(), error: e.to_string() }),
+                        )
+                    }
+                },
             };
             if self.commit(item, seen, CachedSource { key: key.clone(), source: src.clone(), reopened_for: None }, offline) {
                 return Some(src);
@@ -892,8 +885,7 @@ impl MediaPool {
         run_seam(&BEFORE_COPY_OPENS);
         let name = p.item(item).map_or_else(|| file_name(path), |it| it.name.clone());
         let (src, record) = self.open_recorded(m, &file, &name, services, Identify::Required)?;
-        let src = crate::dolby_vision::showable(src)?;
-        Ok((self.unsupported_as_slate(item, path, with_item_raw_settings(src, m, path)), record))
+        Ok((self.unsupported_as_slate(item, path, with_item_raw_settings(src, m, path)).0, record))
     }
 
     /// A copy of `item`'s file for a background job: the file opened again through the host's
@@ -911,10 +903,8 @@ impl MediaPool {
         let file = self.follow_media(path).ok()?;
         let reader = services.reader(&file)?.ok()?;
         let openers = self.openers.read().unwrap_or_else(PoisonError::into_inner).clone();
-        let src = filmcraft_media::reader::open_reader_within(&file_name(&file), reader, &filmcraft_codecs::reader_openers(), &openers, 0)
-            .and_then(crate::dolby_vision::showable)
-            .ok()?;
-        Some(self.unsupported_as_slate(item, path, with_item_raw_settings(src, m, path)))
+        let src = filmcraft_media::reader::open_reader_within(&file_name(&file), reader, &filmcraft_codecs::reader_openers(), &openers, 0).ok()?;
+        Some(self.unsupported_as_slate(item, path, with_item_raw_settings(src, m, path)).0)
     }
 
     fn proxy_source(&self, item: ItemId, path: &str, m: &MediaClip, services: &dyn Services) -> Option<SharedSource> {
@@ -1120,21 +1110,46 @@ impl MediaSource for SlateSource {
 }
 
 /// A file's source whose picture shows the unreadable slate for each frame its decoder reports as
-/// unsupported (H.264 4:4:4, a codec without a decoder...), instead of no picture at all,
-/// and marks the item unreadable with the reason, so the monitors and the Project panel say why
-/// (#626). Its sound plays as before.
+/// unsupported (H.264 4:4:4, a codec without a decoder...), instead of no picture at all, and for
+/// every frame of a picture FilmCraft decodes but can't show right ([`crate::dolby_vision::refusal`]),
+/// instead of wrong colours. It marks the item unreadable with the reason, so the monitors and the
+/// Project panel say why (#626). Its sound plays as before.
 struct UnsupportedAsSlate {
     inner: SharedSource,
     slate: SlateSource,
     item: ItemId,
     path: String,
+    /// Why no frame of the picture shows, when FilmCraft can't show it at all.
+    refused: Option<String>,
     offline: Arc<RwLock<HashMap<ItemId, Option<OfflineStatus>>>>,
 }
 
 impl UnsupportedAsSlate {
     fn new(inner: SharedSource, item: ItemId, path: &str, offline: Arc<RwLock<HashMap<ItemId, Option<OfflineStatus>>>>) -> Self {
         let slate = SlateSource::new(inner.info().clone(), &file_name(path), OfflineReason::Unreadable);
-        Self { inner, slate, item, path: path.to_string(), offline }
+        let refused = crate::dolby_vision::refusal(inner.info());
+        Self { inner, slate, item, path: path.to_string(), refused, offline }
+    }
+
+    /// The item's record for a picture that doesn't show, for the reason `why`.
+    fn unreadable(&self, why: String) -> OfflineStatus {
+        OfflineStatus { reason: OfflineReason::Unreadable, path: self.path.clone(), error: why }
+    }
+
+    /// The item's offline record that caching this source writes: why its picture doesn't show,
+    /// when that is known as the file opens, so the item says it before a frame is asked for.
+    /// Otherwise it is cleared, and a frame that turns out not to decode writes it.
+    fn record(&self) -> OfflineChange {
+        self.refused.clone().map_or(OfflineChange::Clear, |why| OfflineChange::Set(self.unreadable(why)))
+    }
+
+    /// A frame `decode` gives, or for a picture FilmCraft can't show, why: unsupported, as a frame
+    /// its decoder can't decode is.
+    fn decode<T>(&self, decode: impl FnOnce() -> filmcraft_media::Result<T>) -> filmcraft_media::Result<T> {
+        match &self.refused {
+            Some(why) => Err(MediaError::Unsupported(why.clone())),
+            None => decode(),
+        }
     }
 }
 
@@ -1143,11 +1158,11 @@ impl MediaSource for UnsupportedAsSlate {
         self.inner.info()
     }
     fn video_frame(&self, req: FrameRequest) -> filmcraft_media::Result<Arc<VideoFrame>> {
-        match self.inner.video_frame(req) {
+        match self.decode(|| self.inner.video_frame(req)) {
             Err(MediaError::Unsupported(why)) => {
                 self.offline.write().unwrap_or_else(PoisonError::into_inner).entry(self.item).or_insert_with(|| {
                     log::warn!("media unreadable: {}: {why}", self.path);
-                    Some(OfflineStatus { reason: OfflineReason::Unreadable, path: self.path.clone(), error: why })
+                    Some(self.unreadable(why))
                 });
                 self.slate.video_frame(req)
             }
@@ -1157,7 +1172,7 @@ impl MediaSource for UnsupportedAsSlate {
     /// The inner source's unturned frame; an unsupported one goes through [`Self::video_frame`]
     /// (the slate, upright).
     fn video_frame_unturned(&self, req: FrameRequest) -> filmcraft_media::Result<(Arc<VideoFrame>, u8)> {
-        match self.inner.video_frame_unturned(req) {
+        match self.decode(|| self.inner.video_frame_unturned(req)) {
             Err(MediaError::Unsupported(_)) => self.video_frame(req).map(|f| (f, 0)),
             r => r,
         }

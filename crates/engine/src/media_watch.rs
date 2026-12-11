@@ -19,10 +19,6 @@
 //! path just after that open, which relinking compares against; the media pool swaps in the new
 //! source (the old one still indexes the file as it was), and the view is refreshed without an
 //! undo step or modifying a clean project ([`Session::bump_view`]): the file changed, not the edit.
-//! A file that opens but that FilmCraft refuses to show ([`crate::dolby_vision::showable`]) still
-//! gives the item its information, record and identity, so the clip describes the file it
-//! refuses, but it is refused as it would be if the clip were opened anew: the clip shows the
-//! unreadable slate and says why.
 //!
 //! Each look compares a path's file with the stamp the last look saw, and with what each item on
 //! the path records of the file the path's latest read names (an import, a link, the record a
@@ -210,8 +206,7 @@ impl Session {
     }
 
     /// Compare the media files' stamps with the ones last seen and read the changed files
-    /// again. Returns `{refreshed: [item ids]}`: the items that now show their new file, so not
-    /// one whose new file is refused.
+    /// again. Returns `{refreshed: [item ids]}`.
     ///
     /// The stamps are of the files the project used when the look began, and the project may have
     /// changed since: media made offline, or brought back by an undo. A changed file's stamp moves
@@ -306,10 +301,7 @@ impl Session {
                     }
                     let identity = crate::relink::identity_of(&*self.services, &file).ok();
                     reads.insert(path.clone(), record.clone());
-                    // Opening and the refusal are taken apart: a file that doesn't open yet may
-                    // still be being written, while one refused is complete and stays refused
-                    // until it changes again.
-                    fresh.push((*id, path.clone(), info, record, identity, crate::dolby_vision::showable(src)));
+                    fresh.push((*id, path.clone(), info, record, identity, src));
                 }
                 Err(_) => {
                     failed.insert(path.clone());
@@ -322,23 +314,15 @@ impl Session {
         }
         let p = Arc::make_mut(&mut self.project);
         let mut refreshed: Vec<ItemId> = Vec::new();
-        for (id, path, info, record, identity, shown) in fresh {
+        for (id, path, info, record, identity, src) in fresh {
             if let Some(m) = p.item_mut(id).and_then(|i| i.as_media_mut()) {
-                // Shown or refused, the item describes the file now on disk, not the one replaced.
                 m.info = info;
                 m.last_read = Some(record);
                 if identity.is_some() {
                     m.identity = identity;
                 }
-                match shown {
-                    Ok(src) => {
-                        self.media.insert_reopened_file(id, &path, src, m.interpret.raw);
-                        refreshed.push(id);
-                    }
-                    // The old source indexes a file that is no longer there, so it must not stand
-                    // in for it.
-                    Err(why) => self.media.refuse_replaced_file(id, &path, &why.to_string()),
-                }
+                self.media.insert_reopened_file(id, &path, src, m.interpret.raw);
+                refreshed.push(id);
             }
         }
         // Every other item at a path read takes its read. One whose file won't open lets go of

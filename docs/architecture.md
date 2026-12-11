@@ -649,9 +649,10 @@ frame (Y'CbCr/RGB + metadata) ─► source colour space: Interpret Footage over
   HDR sequences are shown tone mapped. macOS EDR (extended-range `CAMetalLayer` output) is not
   wired up: HDR values above SDR white are never sent to the display. Dolby Vision per-frame
   metadata is not processed, so HLG SDR conversion need not match QuickTime HDR playback. A Dolby
-  Vision MP4, MOV or Matroska file plays as its base layer; the media pool refuses one whose base
-  layer needs that metadata to show (profile 5) when it opens the file to import, relink or play
-  it (`filmcraft_engine::dolby_vision`), and the clip's information names the configuration, e.g.
+  Vision MP4, MOV or Matroska file plays as its base layer. One whose base layer needs that
+  metadata to show (profile 5) is refused at import and relink, and as a proxy; a clip that already
+  has such a file shows the unreadable slate in place of its picture, says why, and keeps its sound
+  (`filmcraft_engine::dolby_vision`). The clip's information names the configuration, e.g.
   `Dolby Vision: 8.4 (HLG base layer)`.
   The scopes of an HDR sequence show the
   working-space values (waveform in cd/m² on a PQ scale, BT.2020 vectorscope). The Video Scopes
