@@ -616,7 +616,8 @@ frame (Y'CbCr/RGB + metadata) ─► source colour space: Interpret Footage over
   phones and Apple's own conversion, no second tone map); `bt2446` keeps the 1000-nit OOTF
   plus BT.2446-1 Method A (the broadcast convention). Either way the same conversion is
   shared by Source, automatic HLG input into an SDR sequence, HLG sequence monitoring
-  (the output transform composes the two OOTFs into one luma ratio) and SDR export.
+  (with the default OOTF conversion, the output transform runs the reference display's
+  inverse OOTF, then the SDR display's) and SDR export.
   SDR output is relative linear BT.709 before sRGB display encoding. The HDR working
   scale remains 203 cd/m² = 1, and HDR export bypasses SDR conversion. Projects without
   the setting default to the OOTF conversion.
