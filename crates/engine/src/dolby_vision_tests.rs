@@ -293,6 +293,23 @@ fn a_kept_source_does_not_make_the_replaced_clip_unreadable_again() {
     assert!(s.media.offline_status(item).is_none(), "the clip stays readable, so media.createProxies takes it: {:?}", s.media.offline_status(item));
 }
 
+/// Opening a project installs a new media pool and lets the old one go, so the handle a cached
+/// source's wrapper holds back to the pool's cache must be weak: if it were strong, the cache
+/// would own the wrapper and the wrapper would own the cache, and every project open since would
+/// keep the old pool's cached file sources and their decoders alive.
+#[test]
+fn a_replaced_pool_frees_the_sources_it_cached() {
+    let dir = tmp_dir("dolby-vision-pool-freed");
+    let (s, item) = reopened(&dir, "p5.mov", dv(5, 0));
+    let pool = s.media.clone();
+    let cached = pool.source_for(&s.project, item, &*s.services).expect("the clip's source");
+    let freed = std::sync::Arc::downgrade(&cached);
+    drop(cached);
+    drop(pool);
+    drop(s);
+    assert!(freed.upgrade().is_none(), "the replaced pool kept its cached source alive");
+}
+
 /// A clip isn't linked to a file FilmCraft can't show, by a checked relink or a forced one, and the
 /// error says why. Nor does such a file stand in for the clip as its proxy: attaching one is
 /// refused, and one attached past the check is passed over for the clip's own file.

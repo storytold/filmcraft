@@ -234,6 +234,11 @@ struct PictureContent {
 }
 
 pub struct MediaPool {
+    /// The cached sources and their generations ([`Sources`]). The pool is the only strong owner:
+    /// a wrapper cached in this table holds it back through a [`Weak`] handle
+    /// ([`UnsupportedAsSlate::sources`]) — a strong one on both sides is a cycle, and a pool that
+    /// is dropped (as every project open drops the one it replaces) would never free the file
+    /// sources and decoders still in its cache.
     sources: Arc<RwLock<Sources>>,
     proxies: RwLock<HashMap<ItemId, (String, SharedSource, String)>>,
     offline: Arc<RwLock<HashMap<ItemId, Option<OfflineStatus>>>>,
@@ -526,7 +531,7 @@ impl MediaPool {
     /// source that opens without being taken into the cache binds to the generation its item had
     /// before it opened.
     fn unsupported_as_slate(&self, item: ItemId, path: &str, src: SharedSource) -> (SharedSource, Arc<AtomicU64>, OfflineChange) {
-        let source = UnsupportedAsSlate::new(src, item, path, self.offline.clone(), self.sources.clone(), Arc::new(AtomicU64::new(u64::MAX)));
+        let source = UnsupportedAsSlate::new(src, item, path, self.offline.clone(), Arc::downgrade(&self.sources), Arc::new(AtomicU64::new(u64::MAX)));
         let offline = source.record();
         let bound = source.bound.clone();
         (Arc::new(source), bound, offline)
@@ -1163,9 +1168,12 @@ struct UnsupportedAsSlate {
     /// Why no frame of the picture shows, when FilmCraft can't show it at all.
     refused: Option<String>,
     offline: Arc<RwLock<HashMap<ItemId, Option<OfflineStatus>>>>,
-    /// The pool's cached sources, read as a frame would write the record: holding it across the
-    /// check and the write is what keeps [`MediaPool::replace`] from ending between the two.
-    sources: Arc<RwLock<Sources>>,
+    /// The pool's cached sources, weak so that this wrapper — which that table owns when the pool
+    /// cached it — doesn't keep the table alive with its own entry ([`MediaPool::sources`]).
+    /// Read as a frame would write the record: holding it across the check and the write is what
+    /// keeps [`MediaPool::replace`] from ending between the two. Gone means the pool is gone:
+    /// there is no item left to record, though the frame still gets its slate.
+    sources: Weak<RwLock<Sources>>,
     /// The generation whose item this source may record against. The pool sets it as it caches the
     /// source ([`MediaPool::replace`]); a source that opens without being cached takes the item's
     /// generation as it read it before opening. Never bound — [`u64::MAX`] — records nothing.
@@ -1178,7 +1186,7 @@ impl UnsupportedAsSlate {
         item: ItemId,
         path: &str,
         offline: Arc<RwLock<HashMap<ItemId, Option<OfflineStatus>>>>,
-        sources: Arc<RwLock<Sources>>,
+        sources: Weak<RwLock<Sources>>,
         bound: Arc<AtomicU64>,
     ) -> Self {
         let slate = SlateSource::new(inner.info().clone(), &file_name(path), OfflineReason::Unreadable);
@@ -1202,9 +1210,11 @@ impl UnsupportedAsSlate {
     /// source still stands for the item: no [`MediaPool::replace`] can move the item's generation
     /// under the read lock, so the record either answers to every change made before this point or
     /// to none, and a kept source can't write over what a replacement wrote. A frame of such a
-    /// source keeps its slate either way.
+    /// source keeps its slate either way — and so does one whose pool is gone entirely, which
+    /// writes nothing: its item belongs to no live pool.
     fn record_unreadable(&self, why: String) {
-        let sources = self.sources.read().unwrap_or_else(PoisonError::into_inner);
+        let Some(sources) = self.sources.upgrade() else { return };
+        let sources = sources.read().unwrap_or_else(PoisonError::into_inner);
         if sources.generation(self.item) != self.bound.load(Ordering::Relaxed) {
             return;
         }
