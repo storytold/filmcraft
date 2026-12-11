@@ -1,8 +1,9 @@
-//! What a hardware decoder needs to know about a VP9 or AV1 stream so that it behaves exactly like
-//! our software decoder for it (the frame-coded counterpart of [`crate::hw::NalStreamInfo`]):
-//! codec profile, bit depth and chroma format from the container's `vpcC` / `av1C`, the picture
-//! size and colour as the software decoder reports them (read from the bitstream the same way),
-//! random-access samples, and in-band changes of the stream's parameters.
+//! What a hardware decoder needs to know about a VP8, VP9 or AV1 stream so that it behaves exactly
+//! like our software decoder for it (the frame-coded counterpart of [`crate::hw::NalStreamInfo`]):
+//! codec profile, bit depth and chroma format from the container's `vpcC` / `av1C` (VP8 has no
+//! configuration record), the picture size and colour as the software decoder reports them (read
+//! from the bitstream the same way), random-access samples, and in-band changes of the stream's
+//! parameters.
 
 use filmcraft_color::{ColorInfo, Primaries, Transfer};
 use filmcraft_isobmff::{CodecConfig, SampleEntry};
@@ -10,9 +11,12 @@ use filmcraft_isobmff::{CodecConfig, SampleEntry};
 use crate::video::primaries_from_code;
 use crate::{CodecError, Result};
 
-/// The two frame-coded codecs hardware decoders take besides H.264 / HEVC.
+pub(crate) const VP8_COLOR: ColorInfo = ColorInfo { matrix: filmcraft_color::Matrix::Bt601, ..ColorInfo::REC709 };
+
+/// The frame-coded codecs hardware decoders take besides H.264 / HEVC.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FrameCodec {
+    Vp8,
     Vp9,
     Av1,
 }
@@ -29,7 +33,7 @@ pub struct PictureParams {
     pub color: ColorInfo,
 }
 
-/// A VP9 or AV1 stream, from its sample entry.
+/// A VP8, VP9 or AV1 stream, from its sample entry.
 #[derive(Clone, Debug)]
 pub struct FrameStreamInfo {
     pub codec: FrameCodec,
@@ -137,7 +141,8 @@ pub(crate) fn av1_color(width: u32, height: u32, matrix_coefficients: u8, transf
 }
 
 impl FrameStreamInfo {
-    /// The stream info of a `vpcC` / `av1C` sample entry (`None` for other codecs).
+    /// The stream info of a `vpcC` / `av1C` sample entry, or of a `vp08` one (VP8 has no
+    /// configuration record; `None` for other codecs).
     pub fn from_entry(e: &SampleEntry) -> Option<Result<Self>> {
         let size = e.video.as_ref().map_or((0, 0), |v| (u32::from(v.width), u32::from(v.height)));
         match &e.codec {
@@ -163,6 +168,19 @@ impl FrameStreamInfo {
                 }))
             }
             CodecConfig::Av1(c) => Some(Self::from_av1(c, size)),
+            _ if e.format.0 == *b"vp08" => Some(Ok(Self {
+                codec: FrameCodec::Vp8,
+                profile: 0,
+                bit_depth: 8,
+                subsampling: (1, 1),
+                mono: false,
+                size,
+                config_obus: Vec::new(),
+                sequence_header: None,
+                color: Some(VP8_COLOR),
+                transfer: None,
+                primaries: None,
+            })),
             _ => None,
         }
     }
@@ -215,19 +233,25 @@ impl FrameStreamInfo {
         }
     }
 
-    /// Whether decoding can start at `sample` (a VP9 key frame / an AV1 temporal unit whose first
-    /// frame is a shown key frame): the software decoders' own test.
+    /// Whether decoding can start at `sample` (a VP8 / VP9 key frame / an AV1 temporal unit whose
+    /// first frame is a shown key frame): the software decoders' own test.
     pub fn is_random_access(&self, sample: &[u8]) -> bool {
         match self.codec {
+            FrameCodec::Vp8 => craft_video::vp8::is_keyframe(sample),
             FrameCodec::Vp9 => craft_video::vp9::decode::is_keyframe(sample),
             FrameCodec::Av1 => craft_video::av1::decode::is_key_frame_unit(sample),
         }
     }
 
-    /// The picture parameters a random-access `sample` declares (a VP9 key frame header; an AV1
-    /// sample carrying a sequence header), or `None`.
+    /// The picture parameters a random-access `sample` declares (a VP8 or VP9 key frame header; an
+    /// AV1 sample carrying a sequence header), or `None`.
     pub fn picture_params(&self, sample: &[u8]) -> Option<PictureParams> {
         match self.codec {
+            FrameCodec::Vp8 => {
+                // the shared parser checks the start code and rejects zero dimensions
+                let k = craft_video::vp8::keyframe_info(sample)?;
+                Some(PictureParams { size: (k.width, k.height), bit_depth: 8, subsampling: (1, 1), color: VP8_COLOR })
+            }
             FrameCodec::Vp9 => {
                 let k = craft_video::vp9::decode::keyframe_info(sample)?;
                 let color = vp9_color(k.width, k.height, k.color.color_space, k.color.full_range, self.transfer, self.primaries);
@@ -251,15 +275,15 @@ impl FrameStreamInfo {
 
     /// Whether `sample` declares parameters the hardware session was not set up for: an AV1
     /// sequence header whose picture format (profile, size, colour configuration) differs from
-    /// `av1C`'s, a VP9 key frame of another size, bit depth or chroma format. The decoder then
-    /// hands the stream to our software decoder.
+    /// `av1C`'s, a VP8 or VP9 key frame of another size, bit depth or chroma format. The decoder
+    /// then hands the stream to our software decoder.
     pub fn parameters_changed(&self, sample: &[u8]) -> bool {
         match self.codec {
             // Only what the picture format depends on counts: encoders such as SVT-AV1 put a
             // provisional sequence header in `av1C` whose coding tool flags (CDEF, restoration,
             // warped motion…) differ from the in-band one, and decoders follow the in-band one.
             FrameCodec::Av1 => obus(sample).into_iter().any(|(t, p)| t == 1 && self.sequence_header.as_deref().is_none_or(|s| av1_format(s) != av1_format(p))),
-            FrameCodec::Vp9 => {
+            FrameCodec::Vp8 | FrameCodec::Vp9 => {
                 self.picture_params(sample).is_some_and(|p| p.size != self.size || p.bit_depth != self.bit_depth || p.subsampling != self.subsampling)
             }
         }
@@ -303,5 +327,17 @@ mod tests {
         assert!(i.parameters_changed(&[0x0a, 0x02, 0xe0, 0x00]));
         // no sequence header in the sample: nothing changed
         assert!(!i.parameters_changed(&[0x12, 0x00]));
+    }
+
+    #[test]
+    fn vp8_picture_params_rejects_zero_dimensions() {
+        let vp8 = FrameStreamInfo::for_tests(FrameCodec::Vp8, 0, 8, (1, 1), (320, 240));
+        // Valid VP8 keyframe tag + start code (0x9d 0x01 0x2a), zero width/height.
+        let zero_dims = [0x00, 0x00, 0x00, 0x9d, 0x01, 0x2a, 0x00, 0x00, 0x00, 0x00];
+        assert!(vp8.picture_params(&zero_dims).is_none());
+        let zero_h = [0x00, 0x00, 0x00, 0x9d, 0x01, 0x2a, 0x40, 0x01, 0x00, 0x00];
+        assert!(vp8.picture_params(&zero_h).is_none());
+        let valid = [0x00, 0x00, 0x00, 0x9d, 0x01, 0x2a, 0x40, 0x01, 0xf0, 0x00];
+        assert_eq!(vp8.picture_params(&valid).map(|p| p.size), Some((320, 240)));
     }
 }

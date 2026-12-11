@@ -1,17 +1,16 @@
 //! Synchronous NVDEC parser callbacks and CUDA readback. All driver handles stay here.
 use std::cell::Cell;
-use std::ffi::c_void;
+use std::ffi::{c_int, c_void};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::ptr;
 
-use filmcraft_codecs::hw::NalCodec;
 use filmcraft_frame::VideoFrame;
 
 use super::ffi::{
     CUVID_PKT_ENDOFPICTURE, CUVID_PKT_ENDOFSTREAM, CUVID_PKT_TIMESTAMP, CUVIDDECODECAPS, CUVIDDECODECREATEINFO, CUVIDEOFORMAT, CUVIDPARSERDISPINFO,
     CUVIDPARSERPARAMS, CUVIDPICPARAMS, CUVIDPROCPARAMS, CUVIDSOURCEDATAPACKET, CreateDecoder, CreateVideoParser, DecodePicture, DestroyDecoder,
     DestroyVideoParser, GetDecoderCaps, MapVideoFrame, ParseVideoData, ShortRect, UnmapVideoFrame, cudaVideoChromaFormat_420, cudaVideoCodec_H264,
-    cudaVideoCodec_HEVC, cudaVideoCreate_PreferCUVID, cudaVideoDeinterlaceMode_Weave, cudaVideoSurfaceFormat_NV12, cudaVideoSurfaceFormat_P016,
+    cudaVideoCreate_PreferCUVID, cudaVideoDeinterlaceMode_Weave, cudaVideoSurfaceFormat_NV12, cudaVideoSurfaceFormat_P016,
 };
 use crate::biplanar::{Biplanar, Geometry, to_frame};
 use crate::nvenc::device::Device;
@@ -361,15 +360,11 @@ pub struct Session {
 // calling thread.
 unsafe impl Send for Session {}
 impl Session {
-    pub fn new(codec: NalCodec, coded: (u32, u32), geometry: Geometry, reorder: usize) -> Result<Self, String> {
+    pub fn new(codec: c_int, coded: (u32, u32), geometry: Geometry, reorder: usize) -> Result<Self, String> {
         let delay = validate(coded, geometry, reorder)?;
-        if matches!(codec, NalCodec::H264) && geometry.bits != 8 {
+        if codec == cudaVideoCodec_H264 && geometry.bits != 8 {
             return Err("NVDEC only takes 8-bit H.264".into());
         }
-        let codec = match codec {
-            NalCodec::H264 => cudaVideoCodec_H264,
-            NalCodec::Hevc => cudaVideoCodec_HEVC,
-        };
         let (api, library) = Api::load()?;
         let device = Box::new(Device::new()?);
         {
@@ -565,6 +560,7 @@ pub fn probe() -> Result<String, String> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::ffi::cudaVideoCodec_HEVC;
     use super::*;
     fn geometry() -> Geometry {
         Geometry { crop: (0, 0, 640, 360), bits: 8, color: filmcraft_color::ColorInfo::REC709, par: (1, 1) }

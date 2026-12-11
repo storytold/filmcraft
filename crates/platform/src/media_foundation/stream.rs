@@ -1,7 +1,7 @@
 //! What differs between the codecs the Windows decoder takes: which streams the GPU's DXVA decoders
 //! can do, how the decoder MFT is asked for them, and how a container sample becomes the MFT's
 //! input. H.264 / HEVC (`avcC` / `hvcC`) go in as Annex B; VP9 frames and AV1 temporal units go in
-//! as they are in the container. Safe code, with the unit tests of what is declined.
+//! as they are in the container. VP8 is declined. Safe code, with the unit tests of what is declined.
 
 use filmcraft_codecs::hw::{FrameCodec, FrameStreamInfo, NalCodec, NalStreamInfo, StreamInfo};
 use windows::Win32::Graphics::Direct3D11::{
@@ -24,7 +24,7 @@ pub const MAX_SIDE: u32 = 8192;
 pub enum Stream {
     /// H.264 / HEVC.
     Nal(NalStreamInfo),
-    /// VP9 / AV1.
+    /// VP9 / AV1 (VP8 is declined).
     Frame(FrameStreamInfo),
 }
 
@@ -85,8 +85,9 @@ pub fn plan_nal(info: &NalStreamInfo) -> Result<Plan, String> {
     Ok(Plan { format, profile, size: info.coded })
 }
 
-/// What the decoder needs for a VP9 / AV1 stream, or why it is declined: 4:2:0 only, 8-bit
-/// (NV12) or 10-bit (P010), the profiles DXVA lists (VP9 profile 0 and 2, AV1 main profile).
+/// What the decoder needs for a VP9 / AV1 stream, or why it is declined (VP8 among them): 4:2:0
+/// only, 8-bit (NV12) or 10-bit (P010), the profiles DXVA lists (VP9 profile 0 and 2, AV1 main
+/// profile).
 pub fn plan_frame(info: &FrameStreamInfo) -> Result<Plan, String> {
     let (w, h) = info.size;
     if w == 0 || h == 0 || w > MAX_SIDE || h > MAX_SIDE {
@@ -102,6 +103,7 @@ pub fn plan_frame(info: &FrameStreamInfo) -> Result<Plan, String> {
         (FrameCodec::Av1, 0, 8) => (SurfaceFormat::Nv12, D3D11_DECODER_PROFILE_AV1_VLD_PROFILE0),
         (FrameCodec::Av1, 0, 10) => (SurfaceFormat::P010, D3D11_DECODER_PROFILE_AV1_VLD_PROFILE0),
         (FrameCodec::Av1, p, b) => return Err(format!("AV1 profile {p} at {b} bits")),
+        (FrameCodec::Vp8, _, _) => return Err("VP8 is not taken".into()),
     };
     Ok(Plan { format, profile, size: info.size })
 }
@@ -132,11 +134,11 @@ impl Stream {
     }
 
     /// The decoder MFT request.
-    pub fn spec(&self, format: SurfaceFormat) -> Spec {
+    pub fn spec(&self, format: SurfaceFormat) -> std::result::Result<Spec, String> {
         match self {
             Self::Nal(info) => {
                 let (_, _, w, h) = info.crop;
-                match info.codec {
+                Ok(match info.codec {
                     NalCodec::H264 => Spec { subtype: MFVideoFormat_H264, label: "H.264", missing: "", size: (w, h), format, attrs: Vec::new() },
                     NalCodec::Hevc => Spec {
                         subtype: MFVideoFormat_HEVC,
@@ -148,25 +150,26 @@ impl Stream {
                         // (eAVEncH265VProfile_Main_420_8 = 1, eAVEncH265VProfile_Main_420_10 = 2)
                         attrs: vec![(MF_MT_MPEG2_PROFILE, Attr::U32(if format == SurfaceFormat::P010 { 2 } else { 1 }))],
                     },
-                }
+                })
             }
             Self::Frame(info) => match info.codec {
-                FrameCodec::Vp9 => Spec {
+                FrameCodec::Vp9 => Ok(Spec {
                     subtype: MFVideoFormat_VP90,
                     label: "VP9",
                     missing: " (the VP9 Video Extensions are not installed)",
                     size: info.size,
                     format,
                     attrs: Vec::new(),
-                },
-                FrameCodec::Av1 => Spec {
+                }),
+                FrameCodec::Av1 => Ok(Spec {
                     subtype: MFVideoFormat_AV1,
                     label: "AV1",
                     missing: " (the AV1 Video Extension is not installed)",
                     size: info.size,
                     format,
                     attrs: Vec::new(),
-                },
+                }),
+                FrameCodec::Vp8 => Err("Media Foundation does not support VP8".into()),
             },
         }
     }

@@ -51,10 +51,15 @@ const MAX_OUTPUTS_PER_CALL: usize = 4096;
 /// The stream description of a sample entry this backend could take (`avcC` / `hvcC` / `vpcC` /
 /// `av1C`), or `None` for other codecs and unreadable configuration records.
 pub fn stream_info(entry: &filmcraft_isobmff::SampleEntry) -> Option<StreamInfo> {
-    use filmcraft_codecs::hw::{FrameStreamInfo, NalStreamInfo};
+    use filmcraft_codecs::hw::{FrameCodec, FrameStreamInfo, NalStreamInfo};
     match NalStreamInfo::from_entry(entry) {
         Some(r) => r.ok().map(StreamInfo::Nal),
-        None => FrameStreamInfo::from_entry(entry)?.ok().map(StreamInfo::Frame),
+        // The frame parser reads VP8 for NVDEC, but Media Foundation has no VP8 decoder: the
+        // backend is not a candidate for it, so it is not a declined hardware decode either.
+        None => match FrameStreamInfo::from_entry(entry)?.ok()? {
+            f if f.codec == FrameCodec::Vp8 => None,
+            f => Some(StreamInfo::Frame(f)),
+        },
     }
 }
 
@@ -151,7 +156,8 @@ impl MfDecoder {
         let gpu = Gpu::shared(api)?;
         gpu.supports(plan.profile, plan.format, plan.size)?;
         let format = plan.format;
-        let mft = Mft::new(api, &gpu, &stream.spec(format))?;
+        let spec = stream.spec(format)?;
+        let mft = Mft::new(api, &gpu, &spec)?;
         log::info!("hardware decoding: {} on {}", mft.name(), gpu.name());
         let geometry = stream.first_geometry(format);
         Ok(Self {
@@ -304,7 +310,8 @@ impl VideoDecoder for MfDecoder {
         }
         let annex_b = self.stream.input(sample, self.need_headers).map_err(CodecError::Decode)?;
         if self.mft.is_none() {
-            let mft = Mft::new(self.api, &self.gpu, &self.stream.spec(self.format)).map_err(CodecError::Decode)?;
+            let spec = self.stream.spec(self.format).map_err(CodecError::Decode)?;
+            let mft = Mft::new(self.api, &self.gpu, &spec).map_err(CodecError::Decode)?;
             self.mft = Some(mft);
             self.size_checked = false;
             self.need_headers = true;

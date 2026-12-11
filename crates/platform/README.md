@@ -91,10 +91,11 @@ let availability = filmcraft_platform::register(); // Available("VideoToolbox") 
   NVENC declines (CRF, all-intra H.264, two-pass, non-square pixels, interlacing, other colour
   signals, odd or zero sizes), and leaves H.264 and H.265 to NVENC where an NVIDIA GPU has it. The bindings are private (`amf::ffi`,
   `amf::session`); see the AMF addendum of [ADR 0001](../../docs/adr/0001-platform-ffi.md).
-- **Linux: NVDEC, H.264 (`avcC`) and HEVC (`hvcC`)** on NVIDIA's proprietary driver (`nvdec/`): H.264
-  8-bit and HEVC 8- / 10-bit, 4:2:0 progressive. `libnvcuvid.so.1` and `libcuda.so.1` are loaded at
-  run time; without them (or without a device) nothing is registered. NVIDIA's own parser takes the
-  stream as Annex B access units, so there is no host-side DPB: `cuvid::Session` creates the decoder
+- **Linux: NVDEC, H.264 (`avcC`), HEVC (`hvcC`) and VP8 (`vp08`)** on NVIDIA's proprietary driver
+  (`nvdec/`): H.264 8-bit, HEVC 8- / 10-bit and VP8 8-bit, 4:2:0 progressive. `libnvcuvid.so.1` and
+  `libcuda.so.1` are loaded at run time; without them (or without a device) nothing is registered.
+  NVIDIA's own parser takes H.264 / HEVC as Annex B access units and VP8 as raw frames, so there is
+  no host-side DPB: `cuvid::Session` creates the decoder
   in the parser's sequence callback, decodes in its picture callback, and reads each displayed
   picture back (NV12 / P016) through the CUDA driver into the same planes as the other backends.
   The factory goes in front of VA-API's: what NVDEC declines still reaches VA-API (another GPU),
