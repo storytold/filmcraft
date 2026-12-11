@@ -46,15 +46,19 @@ fn velocities(vals: &[Vec<f64>], secs: &[f64], reverse: bool) -> Vec<f64> {
 
 /// Where a graph samples its clip, as fractions of it: `n` steps over the whole clip, and up to `n` over the part
 /// `shown` when that is not all of it, so a zoomed curve is as smooth as a fitted one. Those are no shorter than
-/// `frame`: a value that jumps has no speed of its own, and one measured over less than a frame would dwarf the graph.
+/// `frame`, reaching past a part that is shorter: a value that jumps has no speed of its own, and one measured over
+/// less than a frame would dwarf the graph.
 fn samples_at(n: usize, (from, to): (f64, f64), frame: f64) -> Vec<f64> {
     let (from, to) = (from.clamp(0.0, 1.0), to.clamp(0.0, 1.0));
     let mut at: Vec<f64> = (0..=n).map(|i| i as f64 / n as f64).collect();
-    let steps = (n as f64).min(((to - from) / frame).round()).max(1.0);
-    let step = (to - from) / steps;
-    if step > 0.0 && step < 1.0 / n as f64 {
-        at.retain(|f| *f < from - step || *f > to + step);
-        at.extend((0..=steps as usize).map(|i| from + step * i as f64));
+    let span = to - from;
+    let steps = (n as f64).min((span / frame).floor()).max(1.0);
+    let step = (span / steps).max(frame);
+    if span > 0.0 && step < 1.0 / n as f64 {
+        let start = (from - (step * steps - span) / 2.0).clamp(0.0, (1.0 - step * steps).max(0.0));
+        let end = start + step * steps;
+        at.retain(|f| *f < start - step || *f > end + step);
+        at.extend((0..=steps as usize).map(|i| start + step * i as f64));
         at.sort_by(f64::total_cmp);
     }
     at
@@ -315,11 +319,37 @@ mod tests {
         for (shown, frame) in [((0.5, 0.51), 1e-9), ((0.0, 0.01), 1e-9), ((0.99, 1.0), 1e-9), ((0.5, 0.51), 0.001), ((0.5, 0.5001), 0.001)] {
             let zoomed = samples_at(100, shown, frame);
             let inside = zoomed.iter().filter(|f| (shown.0..=shown.1).contains(*f)).count();
-            assert!(inside >= 2, "{shown:?} {frame}: {inside}");
+            assert!(inside >= 2 || frame > shown.1 - shown.0, "{shown:?} {frame}: {inside}");
+            assert!(zoomed.iter().any(|f| *f <= shown.0) && zoomed.iter().any(|f| *f >= shown.1), "{shown:?} {frame}: samples reach both its ends");
             assert!(frame > 1e-4 || inside >= 100, "{shown:?} {frame}: {inside}");
             assert_eq!((zoomed.first(), zoomed.last()), (Some(&0.0), Some(&1.0)), "{shown:?}");
-            let least = ((shown.1 - shown.0) / 100.0).max(frame.min(shown.1 - shown.0));
-            assert!(gaps(&zoomed) > least * 0.6, "{shown:?} {frame}: no two at one time, {}", gaps(&zoomed));
+            let least = ((shown.1 - shown.0) / 100.0).max(frame);
+            assert!(gaps(&zoomed) > least * 0.999, "{shown:?} {frame}: no two within a frame, {}", gaps(&zoomed));
+        }
+    }
+
+    /// A value that jumps (a Hold keyframe) shows no more speed zoomed in than the jump over one frame, however little
+    /// of the clip shows and on whichever side of the jump it is.
+    #[test]
+    fn zooming_in_does_not_exaggerate_the_speed_of_a_jump() {
+        let frame = 1.0 / 240.0;
+        let peak = |at: &[f64], jump: f64| {
+            let vals: Vec<Vec<f64>> = at.iter().map(|f| vec![if *f < jump { 0.0 } else { 100.0 }]).collect();
+            let secs: Vec<f64> = at.windows(2).map(|w| (w[1] - w[0]) * 10.0).collect();
+            velocities(&vals, &secs, false).into_iter().fold(0.0, f64::max)
+        };
+        for jump in [0.002, 0.4, 0.5001, 0.998] {
+            let fitted = peak(&samples_at(100, (0.0, 1.0), frame), jump);
+            let by_frame = peak(&samples_at(240, (0.0, 1.0), frame), jump);
+            assert!(fitted > 0.0 && by_frame > fitted, "jump at {jump}: {fitted} {by_frame}");
+            for frames in [0.1, 0.5, 1.0, 1.5, 2.5, 20.0] {
+                for before in [-0.05, 0.0, 0.05, 0.5, 1.0, 1.05] {
+                    let from = jump - before * frames * frame;
+                    let zoomed = peak(&samples_at(100, (from, from + frames * frame), frame), jump);
+                    assert!(zoomed <= by_frame * 1.001, "jump at {jump}, {frames} frames from {from}: {zoomed}, over {by_frame}");
+                    assert!(zoomed > 0.0 || !(0.01..0.99).contains(&before), "jump at {jump}, {frames} frames from {from}: it shows");
+                }
+            }
         }
     }
 
