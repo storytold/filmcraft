@@ -384,9 +384,9 @@ is harmless. Only these CLI runs take the lock: the desktop app,
 `mcp`, and a `file.save` line in a script run without `--save` don't. OS locks can also be unreliable
 over network shares and synced folders. A lock file another user made, which this user can't
 write, is locked through a read-only handle, so their runs still take turns. A lock file the run
-can't open at all stops it before it reads the project, with exit 1 and nothing saved. If the lock
-can't be taken for another reason (a file system without locks), the run warns on stderr and saves
-anyway.
+can't open or create, for any reason, stops it before it reads the project, with exit 1 and nothing
+saved. If the file opens but the file system won't lock it (one without locks), the run warns on
+stderr and saves anyway.
 
 Media that is offline when it is needed (the file is missing, was made offline, or can't be read)
 renders as the "media not found" placeholder. `export` and `render` then name each such item on

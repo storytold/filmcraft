@@ -451,6 +451,20 @@ fn a_lock_file_the_run_cannot_open_stops_the_save() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Any failure to open the lock file stops the save, not only a permission error: here the lock's
+/// path is a folder, which no user can open as a file.
+#[test]
+fn a_lock_path_that_is_a_folder_stops_the_save() {
+    let (dir, proj) = lock_test_project("folder-lock");
+    std::fs::create_dir(dir.join(".p.fcproj.lock")).unwrap();
+    let out = cli(&["--project", &proj, "--save", "exec", "file.newBin", "name=unlocked"]);
+    assert_eq!(out.status.code(), Some(1), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("nothing was saved"));
+    let tree = json_out(&cli(&["--project", &proj, "inspect", "project"])).to_string();
+    assert!(!tree.contains("\"unlocked\""));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn a_missing_project_gets_no_lock_file_and_keeps_its_error() {
     let (dir, _) = lock_test_project("missing");

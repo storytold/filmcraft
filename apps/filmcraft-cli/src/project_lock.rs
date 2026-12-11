@@ -69,6 +69,17 @@ fn lock_names(project: &Path) -> Vec<PathBuf> {
     vec![project.to_path_buf()]
 }
 
+/// Why [`lock`] couldn't lock a lock file.
+#[derive(Debug)]
+enum LockError {
+    /// The lock file couldn't be opened or created. Another run may hold it, so a save without it
+    /// could drop that run's edits.
+    Open(std::io::Error),
+    /// The file is open, but the file system won't lock it: one without locks, or a network share
+    /// that refuses them. No run gets that lock, so none is holding it.
+    Lock(std::io::Error),
+}
+
 /// Open the lock file `path` and lock it, calling `waiting` first if another run holds it. `None`
 /// when `held` has it already. Two paths can name one lock file: the same folder and the same first
 /// 200 bytes, a link to the folder, a case-insensitive volume, a hard link. A second lock on a file
@@ -76,13 +87,13 @@ fn lock_names(project: &Path) -> Vec<PathBuf> {
 /// (device and inode, or volume and file index), not by how their paths are spelt.
 ///
 /// A lock file this user can't write, another user's, is opened to read: a lock taken through that
-/// still keeps runs apart. One it can't open at all is a `PermissionDenied` error.
-fn lock(path: &Path, held: &[Handle], waiting: impl FnOnce()) -> std::io::Result<Option<Handle>> {
+/// still keeps runs apart.
+fn lock(path: &Path, held: &[Handle], waiting: impl FnOnce()) -> Result<Option<Handle>, LockError> {
     let file = match File::options().create(true).truncate(false).read(true).write(true).open(path) {
-        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => File::open(path).map_err(|_| e)?,
-        file => file?,
+        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => File::open(path).map_err(|_| LockError::Open(e))?,
+        file => file.map_err(LockError::Open)?,
     };
-    let handle = Handle::from_file(file)?;
+    let handle = Handle::from_file(file).map_err(LockError::Open)?;
     if held.contains(&handle) {
         return Ok(None);
     }
@@ -90,9 +101,9 @@ fn lock(path: &Path, held: &[Handle], waiting: impl FnOnce()) -> std::io::Result
         Ok(()) => {}
         Err(TryLockError::WouldBlock) => {
             waiting();
-            handle.as_file().lock()?;
+            handle.as_file().lock().map_err(LockError::Lock)?;
         }
-        Err(TryLockError::Error(e)) => return Err(e),
+        Err(TryLockError::Error(e)) => return Err(LockError::Lock(e)),
     }
     Ok(Some(handle))
 }
@@ -100,9 +111,10 @@ fn lock(path: &Path, held: &[Handle], waiting: impl FnOnce()) -> std::io::Result
 /// Take the project's locks if this run saves over the file it opens, or exit if `--project` is
 /// missing. Call it before opening the project and keep the result until the save is done. Blocks
 /// while another run holds a lock, which is fine here: nothing else is running yet. A lock file
-/// this run can't open stops it before it reads the project: another run may hold that lock, and
-/// saving without it could drop that run's edits. A lock that can't be had for another reason (a
-/// file system without locks) is a warning and not an error, so that saving works where it did.
+/// this run can't open or create, for any reason, stops it before it reads the project: another run
+/// may hold that lock, and saving without it could drop that run's edits. A file system that won't
+/// lock an open file is a warning and not an error, so that saving works there as it did: no run
+/// can hold a lock on it, so the lock keeps no one apart and stopping would only block saving.
 pub fn for_save(a: &Args) -> Vec<Handle> {
     let Some(project) = saved_in_place(a).unwrap_or_else(|e| crate::fail(e)) else { return Vec::new() };
     let shown = project.display();
@@ -116,10 +128,11 @@ pub fn for_save(a: &Args) -> Vec<Handle> {
                 break;
             }
             Ok(None) => break,
-            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
-                crate::fail(format_args!("can't lock {} ({e}), so this run can't take turns with others saving {shown}; nothing was saved", file.display()))
-            }
-            Err(e) => {
+            Err(LockError::Open(e)) => crate::fail(format_args!(
+                "can't open the lock file {} ({e}), so this run can't take turns with others saving {shown}; nothing was saved",
+                file.display()
+            )),
+            Err(LockError::Lock(e)) => {
                 crate::diag(format_args!("filmcraft-cli: warning: can't lock {} ({e}); another run saving it now could overwrite these edits", file.display()))
             }
         }
