@@ -174,6 +174,11 @@ fn export_here(project: &Arc<Project>, seq: ItemId, settings: &ExportSettings, s
             out.write_all(&head).map_err(io)?;
             let mut buf = Vec::new();
             while let Some(planar) = a.pull(a.out.saturating_add(chunk), sources)? {
+                // A deferred read during delivery: refuse this buffer instead of encoding
+                // silence for media that is still loading (stepped delivery retries it).
+                if filmcraft_media::pending::take() {
+                    return Err(ExportError::Io("media data is still loading; run the export as a stepped job".into()));
+                }
                 if cancelled() {
                     return Err(ExportError::Cancelled);
                 }

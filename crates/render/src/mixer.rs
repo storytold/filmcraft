@@ -557,7 +557,7 @@ struct StripState {
     delays: Vec<DelayLine>,
 }
 
-struct GraphState {
+pub(crate) struct GraphState {
     next_out: i64,
     strips: Vec<StripState>,
     latency: usize,
@@ -945,12 +945,31 @@ pub(crate) fn mix_graph_at(
     let plan = Plan::build(seq, &ovs);
     let key = plan.structure_hash(sr);
     let outcome_before = crate::audio::sink_outcome(&at.errors);
-    let taken = {
-        let mut c = lock(cache());
-        c.get_mut(&key).and_then(|v| v.iter().position(|g| g.next_out == start).map(|i| v.swap_remove(i)))
+    // A nested graph's state is staged in the checked sink and committed to the cache only
+    // when the enclosing chunk commits (see the publish below), so a parent abort cannot
+    // strand an advanced child state a retry would misread as its starting state.
+    let taken = match &at.errors {
+        Some(sink) => {
+            let mut slot = sink.lock().unwrap_or_else(|p| p.into_inner());
+            match slot.staged.iter().position(|(k, g)| *k == key && g.next_out == start).map(|i| slot.staged.swap_remove(i)) {
+                Some((_, st)) => Some((st, true)),
+                None => {
+                    drop(slot);
+                    None
+                }
+            }
+        }
+        None => None,
     };
-    let (mut st, skip, took_state) = match taken {
-        Some(st) => (st, 0usize, true),
+    let taken = match taken {
+        Some(pair) => Some(pair),
+        None => {
+            let mut c = lock(cache());
+            c.get_mut(&key).and_then(|v| v.iter().position(|g| g.next_out == start).map(|i| (v.swap_remove(i), false)))
+        }
+    };
+    let (mut st, skip, took_state, took_from_staged) = match taken {
+        Some((st, from_staged)) => (st, 0usize, true, from_staged),
         None => {
             // refused: silence in the Mix's own width (6 channels for a 5.1 Mix)
             let refused = || AudioBuffer::silence(sr, plan.strips.last().map_or(2, |s| s.width), frames);
@@ -967,7 +986,7 @@ pub(crate) fn mix_graph_at(
                 return refused();
             };
             let pre = plan.preroll(Tick::from_units(start, sr as i64), sr).max(st.latency);
-            (st, pre, false)
+            (st, pre, false, false)
         }
     };
     let lat = st.latency as i64;
@@ -1011,13 +1030,26 @@ pub(crate) fn mix_graph_at(
         // Aborted chunk: nothing ran, so the taken state (if any) is still the pre-chunk
         // state — park it back at this start for the retry to take. The output is silence;
         // the checked caller discards this chunk and retries it.
+        // Discard nested states staged by this attempt first (see above), then park the
+        // taken state back where it came from.
+        if let Some(sink) = &at.errors {
+            sink.lock().unwrap_or_else(|p| p.into_inner()).staged.clear();
+        }
         if took_state {
-            let mut c = lock(cache());
-            let v = c.entry(key).or_default();
-            v.retain(|g| g.next_out != st.next_out);
-            v.push(st);
-            if v.len() > 4 {
-                v.remove(0);
+            if took_from_staged {
+                if let Some(sink) = &at.errors {
+                    let mut slot = sink.lock().unwrap_or_else(|p| p.into_inner());
+                    slot.staged.retain(|(k, g)| *k != key || g.next_out != st.next_out);
+                    slot.staged.push((key, st));
+                }
+            } else {
+                let mut c = lock(cache());
+                let v = c.entry(key).or_default();
+                v.retain(|g| g.next_out != st.next_out);
+                v.push(st);
+                if v.len() > 4 {
+                    v.remove(0);
+                }
             }
         }
         return AudioBuffer::silence(sr, plan.strips.last().map_or(2, |s| s.width), frames);
@@ -1076,15 +1108,39 @@ pub(crate) fn mix_graph_at(
     // same next position is replaced, never kept alongside the new one.
     if crate::audio::sink_outcome(&at.errors) == outcome_before {
         st.next_out = start + frames as i64;
-        let mut c = lock(cache());
-        let v = c.entry(key).or_default();
-        v.retain(|g| g.next_out != st.next_out);
-        v.push(st);
-        if v.len() > 4 {
-            v.remove(0);
-        }
-        if c.len() > 64 {
-            c.clear();
+        if at.depth > 0 && at.errors.is_some() {
+            // Nested reads stage their advanced states in the sink; the enclosing chunk
+            // commits them to the cache only when it commits itself (below), so a parent
+            // abort discards them instead of stranding a state past the retry's start.
+            if let Some(sink) = &at.errors {
+                sink.lock().unwrap_or_else(|p| p.into_inner()).staged.push((key, st));
+            }
+        } else {
+            let mut c = lock(cache());
+            let v = c.entry(key).or_default();
+            v.retain(|g| g.next_out != st.next_out);
+            v.push(st);
+            if v.len() > 4 {
+                v.remove(0);
+            }
+            if c.len() > 64 {
+                c.clear();
+            }
+            drop(c);
+            if at.depth == 0
+                && let Some(sink) = &at.errors
+            {
+                let staged: Vec<(u64, GraphState)> = std::mem::take(&mut sink.lock().unwrap_or_else(|p| p.into_inner()).staged);
+                let mut c = lock(cache());
+                for (k, staged_st) in staged {
+                    let v = c.entry(k).or_default();
+                    v.retain(|g| g.next_out != staged_st.next_out);
+                    v.push(staged_st);
+                    if v.len() > 4 {
+                        v.remove(0);
+                    }
+                }
+            }
         }
     }
     if let Some(l) = live {

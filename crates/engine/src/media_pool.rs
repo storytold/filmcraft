@@ -1101,6 +1101,21 @@ impl MediaSource for SlateSource {
         filmcraft_media::validate_audio_buffer_shape(channels, frames)?;
         Ok(AudioBuffer::silence(sample_rate, channels, frames))
     }
+    fn audio_stream(&self, stream: usize, start: i64, frames: usize, sample_rate: u32) -> filmcraft_media::Result<AudioBuffer> {
+        // Silence in the shape of every advertised stream: a secondary-stream read on an
+        // offline (or still-loading) clip is accepted silence, never a NoStream failure.
+        if stream == 0 && self.info.audio_streams.is_empty() {
+            // no advertised streams (e.g. video-only media made offline): stream 0 is the
+            // trait's `audio()` read, which has always answered silence here
+            return self.audio(start, frames, sample_rate);
+        }
+        let Some(a) = self.info.audio_streams.get(stream) else {
+            return Err(filmcraft_media::MediaError::NoStream("audio"));
+        };
+        let channels = a.channels as usize;
+        filmcraft_media::validate_audio_buffer_shape(channels, frames)?;
+        Ok(AudioBuffer::silence(sample_rate, channels, frames))
+    }
 }
 
 /// A file's source whose picture shows the unreadable slate for each frame its decoder reports as

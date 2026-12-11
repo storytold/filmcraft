@@ -41,6 +41,14 @@ pub fn db_to_gain(db: f64) -> f32 {
 pub(crate) struct DecodeSink {
     error: Option<filmcraft_media::MediaError>,
     pending_seen: bool,
+    /// Monotonic counts of deferred reads and recorded failures: a scope compares its
+    /// before/after counts to tell whether *it* observed a deferral, even when an earlier
+    /// read in the same request already set `pending_seen`.
+    deferrals: u64,
+    failures: u64,
+    /// Nested graph states staged by a checked mix, committed to the graph cache only when
+    /// the enclosing chunk commits (see `mixer::mix_graph_at`).
+    pub(crate) staged: Vec<(u64, crate::mixer::GraphState)>,
 }
 
 pub(crate) type DecodeErrors = Arc<Mutex<DecodeSink>>;
@@ -54,6 +62,7 @@ pub(crate) fn new_decode_errors() -> DecodeErrors {
 pub(crate) fn note_decode_error(errors: &Option<DecodeErrors>, e: filmcraft_media::MediaError) {
     let Some(sink) = errors else { return };
     let mut slot = sink.lock().unwrap_or_else(|p| p.into_inner());
+    slot.failures += 1;
     if slot.error.is_none() {
         slot.error = Some(e);
     }
@@ -62,7 +71,9 @@ pub(crate) fn note_decode_error(errors: &Option<DecodeErrors>, e: filmcraft_medi
 /// Records that at least one read of this checked read was deferred (still loading).
 fn note_pending_read(errors: &Option<DecodeErrors>) {
     let Some(sink) = errors else { return };
-    sink.lock().unwrap_or_else(|p| p.into_inner()).pending_seen = true;
+    let mut slot = sink.lock().unwrap_or_else(|p| p.into_inner());
+    slot.pending_seen = true;
+    slot.deferrals += 1;
 }
 
 /// Whether `e` reports a read deferred because its bytes are still loading rather than a real
@@ -90,6 +101,11 @@ pub(crate) fn checked_stream_read(
     frames: usize,
     sr: u32,
 ) -> Option<AudioBuffer> {
+    // A tolerant read never touches the pending mark: it stays available to a same-thread
+    // caller exactly as it did before checked reads existed.
+    if errors.is_none() {
+        return src.audio_stream(stream, start, frames, sr).ok();
+    }
     let _ = filmcraft_media::pending::take();
     let read = src.audio_stream(stream, start, frames, sr);
     let was_pending = filmcraft_media::pending::take();
@@ -129,28 +145,29 @@ pub(crate) fn finish_checked_read(errors: &DecodeErrors) -> Option<filmcraft_med
     None
 }
 
-/// Whether a checked read's sink has seen a deferral or a failure so far: the mixer compares
-/// before/after a chunk to tell a clean chunk from one whose reads were deferred or failed.
-pub(crate) fn sink_outcome(errors: &Option<DecodeErrors>) -> (bool, bool) {
-    let Some(sink) = errors else { return (false, false) };
+/// How many deferrals and failures a checked read's sink has recorded so far: a scope
+/// compares its before/after counts to tell whether *it* observed a deferral or failure,
+/// even when an earlier read in the same request already set the flags.
+pub(crate) fn sink_outcome(errors: &Option<DecodeErrors>) -> (u64, u64) {
+    let Some(sink) = errors else { return (0, 0) };
     let slot = sink.lock().unwrap_or_else(|p| p.into_inner());
-    (slot.pending_seen, slot.error.is_some())
+    (slot.deferrals, slot.failures)
 }
 
 /// Resolve a clip's source, capturing a pending outcome from the resolution itself: a provider
 /// whose bytes are still loading marks pending and may hand back a temporary slate (silence)
 /// or nothing, and the leaf read that follows would clear that mark before recording anything.
 /// An intentional offline slate marks nothing and is accepted as before. On a tolerant read
-/// (`errors` `None`) the mark is put back for the caller, as before.
+/// (`errors` `None`) the flag is not touched at all: resolution sees (and leaves) whatever
+/// mark an earlier read left, exactly as before.
 fn resolve_source(errors: &Option<DecodeErrors>, sources: &dyn SourceProvider, item: filmcraft_project::ItemId) -> Option<filmcraft_media::SharedSource> {
+    if errors.is_none() {
+        return sources.source(item);
+    }
     let _ = filmcraft_media::pending::take();
     let src = sources.source(item);
     if filmcraft_media::pending::take() {
-        if errors.is_some() {
-            note_pending_read(errors);
-        } else {
-            filmcraft_media::pending::mark();
-        }
+        note_pending_read(errors);
     }
     src
 }

@@ -12,6 +12,14 @@ use filmcraft_time::Tick;
 
 use super::{FilmcraftApp, ItemId, PeakKey};
 
+/// Whether a clip's proxy is its effective source under `use_proxies`, mirroring the media
+/// pool's rule (`proxy_in_use`): a file proxy, on a clip that is not offline, not camera raw
+/// and not served by a stale proxy. The scan identity carries this bit so toggling proxies
+/// restarts a scan only when it actually changes the effective source.
+fn proxy_is_effective(m: &filmcraft_project::MediaClip, use_proxies: bool) -> bool {
+    matches!(m.proxy, Some(MediaRef::File { .. })) && use_proxies && !m.offline && !filmcraft_media::still::dng::is_camera_raw(&m.info) && !m.proxy_is_stale()
+}
+
 /// A job queue on the context host's job runner, built by the pump (`ready`) because the painter, which only submits
 /// through `&self`, has no `&mut` to build it with. A job repaints through its own [`Repaint`], so no context is kept.
 pub(super) struct Lane<K, R> {
@@ -203,10 +211,16 @@ impl PeakCache {
         let scans = self.scans.clone();
         // The identity the resumed scan must match: the item's record of its original file (path,
         // stamp and content fingerprint), what its proxy was made from, and the proxy reference
-        // itself (attaching a different proxy changes the effective source). A relinked file
+        // itself (attaching a different proxy changes the effective source), and whether that
+        // proxy is the effective source under the current proxy selection (toggling proxies
+        // changes the effective source with no project change at all). A relinked file
         // changes it even at the same duration and byte size.
-        let identity =
-            app.session.project.resolve_media(item).map(|(_, m, _)| (m.original().map(|r| r.into_owned()), m.proxy_made_from.clone(), m.proxy.clone()));
+        let use_proxies = app.session.media.use_proxies();
+        let identity = app
+            .session
+            .project
+            .resolve_media(item)
+            .map(|(_, m, _)| (m.original().map(|r| r.into_owned()), m.proxy_made_from.clone(), m.proxy.clone(), proxy_is_effective(m, use_proxies)));
         queue.submit(key, Priority::VISIBLE, move |_| {
             let _wake = wake;
             // The lock is held only to take and put back the progress: never across the reads,
@@ -262,7 +276,7 @@ impl PeakCache {
         let provider = app.session.media.provider(project.clone(), app.session.services.clone());
         let wake = ctx.map(Repaint::of);
         let scans = self.scans.clone();
-        let identity = nested_source_identity(&app.session.project, item);
+        let identity = nested_source_identity(&app.session.project, item, app.session.media.use_proxies());
         queue.submit(key, Priority::VISIBLE, move |_| {
             let _wake = wake;
             let Some(seq) = project.sequence(item) else { return Outcome::Failed(Some(content)) };
@@ -440,26 +454,40 @@ pub(super) fn waveform_display_gain(source_peak: f32, clip_gain_db: f64) -> f32 
 /// FileRecord, what its proxy was made from and the proxy reference itself. A proxy change
 /// leaves the sequence's content key unchanged (it excludes proxies), so resumed grid progress
 /// is matched on this instead: a different effective source restarts the grid.
-fn nested_source_identity(project: &filmcraft_project::Project, item: ItemId) -> u64 {
+fn nested_source_identity(project: &filmcraft_project::Project, item: ItemId, use_proxies: bool) -> u64 {
     use std::hash::Hasher;
-    fn walk(project: &filmcraft_project::Project, seq_id: ItemId, depth: usize, seen: &mut HashSet<ItemId>, h: &mut std::collections::hash_map::DefaultHasher) {
+    fn walk(
+        project: &filmcraft_project::Project,
+        seq_id: ItemId,
+        depth: usize,
+        use_proxies: bool,
+        seen: &mut HashMap<ItemId, usize>,
+        h: &mut std::collections::hash_map::DefaultHasher,
+    ) {
         use std::hash::Hash;
-        if depth > 16 || !seen.insert(seq_id) {
+        if depth > 16 {
             return;
         }
+        // Revisit a sequence reached again at a shallower depth: the deeper visit may have
+        // pruned descendants this path can still reach within the depth limit.
+        if seen.get(&seq_id).is_some_and(|&d| d <= depth) {
+            return;
+        }
+        seen.insert(seq_id, depth);
         let Some(seq) = project.sequence(seq_id) else { return };
         for track in &seq.audio_tracks {
             for it in &track.items {
                 if project.sequence(it.item).is_some() {
-                    walk(project, it.item, depth + 1, seen, h);
+                    walk(project, it.item, depth + 1, use_proxies, seen, h);
                 } else if let Some((_, clip, _)) = project.resolve_media(it.item) {
-                    format!("{:?}", (clip.original().map(|r| r.into_owned()), clip.proxy_made_from.clone(), clip.proxy.clone())).hash(h);
+                    let effective_proxy = proxy_is_effective(clip, use_proxies);
+                    format!("{:?}", (clip.original().map(|r| r.into_owned()), clip.proxy_made_from.clone(), clip.proxy.clone(), effective_proxy)).hash(h);
                 }
             }
         }
     }
     let mut h = std::collections::hash_map::DefaultHasher::new();
-    walk(project, item, 0, &mut HashSet::new(), &mut h);
+    walk(project, item, 0, use_proxies, &mut HashMap::new(), &mut h);
     h.finish()
 }
 
@@ -600,7 +628,7 @@ pub(super) fn source_peaks(src: &dyn filmcraft_media::MediaSource, stream: usize
 
 /// Identity of the source a scan belongs to: the item's record of its original file (path, stamp
 /// and content fingerprint), what its proxy was made from, and the proxy reference itself.
-type ScanIdentity = (Option<FileRecord>, Option<FileRecord>, Option<MediaRef>);
+type ScanIdentity = (Option<FileRecord>, Option<FileRecord>, Option<MediaRef>, bool);
 
 /// Peaks scanned so far and the sample the next read starts at: kept across a deferred read so a
 /// retry resumes instead of re-reading the whole source.
@@ -964,8 +992,8 @@ mod tests {
     #[test]
     fn a_replaced_source_restarts_instead_of_splicing_scans() {
         let record = |file: &str| FileRecord { file: file.into(), stamp: None, identity: None };
-        let old_identity: Option<ScanIdentity> = Some((Some(record("old.wav")), None, None));
-        let new_identity: Option<ScanIdentity> = Some((Some(record("new.wav")), None, None));
+        let old_identity: Option<ScanIdentity> = Some((Some(record("old.wav")), None, None, false));
+        let new_identity: Option<ScanIdentity> = Some((Some(record("new.wav")), None, None, false));
         let src = DefersSecondChunk { info: one_stream_info(), starts: std::sync::Mutex::new(vec![]), deferred: std::sync::atomic::AtomicBool::new(true) };
         // same scanned range and (absent) file size as the retry below: only the identity differs
         let mut scan = ScanProgress { cursor: 192_000, peaks: vec![(0.5, 0.5)], total: 480_000, file_size: None, identity: old_identity };
@@ -974,8 +1002,8 @@ mod tests {
 
         // attaching a different proxy is a different effective source too, even when the
         // original record and its provenance are unchanged
-        let proxy_a: Option<ScanIdentity> = Some((Some(record("old.wav")), None, Some(MediaRef::File { path: "proxy-a.mp4".into() })));
-        let proxy_b: Option<ScanIdentity> = Some((Some(record("old.wav")), None, Some(MediaRef::File { path: "proxy-b.mp4".into() })));
+        let proxy_a: Option<ScanIdentity> = Some((Some(record("old.wav")), None, Some(MediaRef::File { path: "proxy-a.mp4".into() }), true));
+        let proxy_b: Option<ScanIdentity> = Some((Some(record("old.wav")), None, Some(MediaRef::File { path: "proxy-b.mp4".into() }), true));
         let src = DefersSecondChunk { info: one_stream_info(), starts: std::sync::Mutex::new(vec![]), deferred: std::sync::atomic::AtomicBool::new(true) };
         let mut scan = ScanProgress { cursor: 192_000, peaks: vec![(0.5, 0.5)], total: 480_000, file_size: None, identity: proxy_a };
         assert!(matches!(scan_source(&src, 0, Tick(10 * TICKS_PER_SECOND), &proxy_b, &mut scan), SourcePeaks::Ready(_)));

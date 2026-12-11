@@ -729,6 +729,14 @@ impl Exporter {
                 let until = self.sample_at_frame(g, sr);
                 let a = self.audio.as_mut().ok_or_else(|| ExportError::Encode("internal: the audio pipeline was not created".into()))?;
                 mixed.push(a.pull(until, sources)?);
+                // Consume pending after every pull: the next pull's checked mix would clear
+                // this pull's mark, and the batch would be encoded with its silence.
+                if filmcraft_media::pending::take() {
+                    if let (Some(a), Some(s)) = (self.audio.as_mut(), snapshot) {
+                        a.restore_delivery(s);
+                    }
+                    return Ok(Encoded::Pending);
+                }
             }
             note_stage(Stage::Audio, t.elapsed());
         }

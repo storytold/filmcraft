@@ -49,6 +49,11 @@ pub(crate) fn export(
     let io = |e: std::io::Error| ExportError::Io(e.to_string());
     let mut out = Out::create(settings)?;
     while let Some(planar) = a.pull(a.out.saturating_add(chunk), sources)? {
+        // A deferred read during delivery: refuse this buffer instead of encoding silence
+        // for media that is still loading (stepped delivery retries it).
+        if filmcraft_media::pending::take() {
+            return Err(ExportError::Io("media data is still loading; run the export as a stepped job".into()));
+        }
         if cancelled() {
             return Err(ExportError::Cancelled);
         }
