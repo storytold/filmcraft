@@ -129,6 +129,32 @@ pub(crate) fn finish_checked_read(errors: &DecodeErrors) -> Option<filmcraft_med
     None
 }
 
+/// Whether a checked read's sink has seen a deferral or a failure so far: the mixer compares
+/// before/after a chunk to tell a clean chunk from one whose reads were deferred or failed.
+pub(crate) fn sink_outcome(errors: &Option<DecodeErrors>) -> (bool, bool) {
+    let Some(sink) = errors else { return (false, false) };
+    let slot = sink.lock().unwrap_or_else(|p| p.into_inner());
+    (slot.pending_seen, slot.error.is_some())
+}
+
+/// Resolve a clip's source, capturing a pending outcome from the resolution itself: a provider
+/// whose bytes are still loading marks pending and may hand back a temporary slate (silence)
+/// or nothing, and the leaf read that follows would clear that mark before recording anything.
+/// An intentional offline slate marks nothing and is accepted as before. On a tolerant read
+/// (`errors` `None`) the mark is put back for the caller, as before.
+fn resolve_source(errors: &Option<DecodeErrors>, sources: &dyn SourceProvider, item: filmcraft_project::ItemId) -> Option<filmcraft_media::SharedSource> {
+    let _ = filmcraft_media::pending::take();
+    let src = sources.source(item);
+    if filmcraft_media::pending::take() {
+        if errors.is_some() {
+            note_pending_read(errors);
+        } else {
+            filmcraft_media::pending::mark();
+        }
+    }
+    src
+}
+
 /// Mix `frames` stereo samples of sequence audio starting at sample `start` (sequence rate), through
 /// the full mixer graph ([`crate::mixer`]). A 5.1 Mix is folded to stereo with the ITU-R BS.775
 /// downmix. Export and playback use [`mix_sequence_layout`] for other channel counts.
@@ -380,15 +406,23 @@ fn mix_item(project: &Project, item: &TrackItem, timing: &TrackItem, win: Window
         // The nested sequence is the clip's source: speed, reverse and clip effects apply to its
         // mix exactly as they do to a media clip's sound.
         let read = |m0: i64, len: usize| Some(nested_mix(project, &q, Window { start: m0, frames: len, sr }, sources, w, live.depth, &live.errors));
-        effected(item, &read, a0, n, sr, w, None)
+        effected(item, &read, a0, n, sr, w, EffectedSource { source: None, errors: &live.errors })
     } else {
-        let Some(src) = sources.source(item.item) else { return };
+        let Some(src) = resolve_source(&live.errors, sources, item.item) else { return };
         if !src.info().has_audio() {
             return;
         }
         // a failed read still plays silence here (effects, stretch and remix read through the
         // same closure), but a checked mix records the failure and refuses the delivered mix
-        effected(item, &|m0, len| checked_stream_read(&live.errors, &src, item.audio_stream, m0, len, sr), a0, n, sr, w, Some(&src))
+        effected(
+            item,
+            &|m0, len| checked_stream_read(&live.errors, &src, item.audio_stream, m0, len, sr),
+            a0,
+            n,
+            sr,
+            w,
+            EffectedSource { source: Some(&src), errors: &live.errors },
+        )
     };
     // gains: clip gain × Volume (keyframed, per 64-sample block) × channel volume × panner
     let clip_gain = db_to_gain(item.gain_db);
@@ -503,9 +537,14 @@ pub(crate) type SourceAudio<'a> = &'a dyn Fn(i64, usize) -> Option<AudioBuffer>;
 
 /// The clip's audio after speed/reverse and clip effects (before clip gain, Volume and Panner) for
 /// timeline samples `[a0, a0 + n)`, `w` channels.
-fn effected(item: &TrackItem, src: SourceAudio, a0: i64, n: usize, sr: u32, w: usize, source: Option<&filmcraft_media::SharedSource>) -> Vec<Vec<f32>> {
+struct EffectedSource<'a> {
+    source: Option<&'a filmcraft_media::SharedSource>,
+    errors: &'a Option<DecodeErrors>,
+}
+
+fn effected(item: &TrackItem, src: SourceAudio, a0: i64, n: usize, sr: u32, w: usize, source: EffectedSource) -> Vec<Vec<f32>> {
     let read = |x0: i64, len: usize| raw_channels(item, src, x0, len, sr, w);
-    if crate::audio_fx::has_effects(item) { crate::audio_fx::process_for_source(item, a0, n, sr, &read, source) } else { read(a0, n) }
+    if crate::audio_fx::has_effects(item) { crate::audio_fx::process_for_source(item, a0, n, sr, &read, source.source, source.errors) } else { read(a0, n) }
 }
 
 /// One clip's own signal for timeline samples `[start, start + frames)` (sequence rate): clip gain
@@ -544,7 +583,7 @@ fn clip_signal_with(
     sources: &dyn SourceProvider,
     errors: &Option<DecodeErrors>,
 ) -> Option<[Vec<f32>; 2]> {
-    let src = sources.source(item.item)?;
+    let src = resolve_source(errors, sources, item.item)?;
     if !src.info().has_audio() {
         return None;
     }
@@ -555,7 +594,15 @@ fn clip_signal_with(
         let n = (a1 - a0) as usize;
         let off = (a0 - start) as usize;
         let g = db_to_gain(item.gain_db);
-        let buf = effected(item, &|m0, len| checked_stream_read(errors, &src, item.audio_stream, m0, len, sr), a0, n, sr, 2, Some(&src));
+        let buf = effected(
+            item,
+            &|m0, len| checked_stream_read(errors, &src, item.audio_stream, m0, len, sr),
+            a0,
+            n,
+            sr,
+            2,
+            EffectedSource { source: Some(&src), errors },
+        );
         for (dst, b) in out.iter_mut().zip(&buf) {
             for (d, x) in dst[off..off + n].iter_mut().zip(b) {
                 *d = x * g;

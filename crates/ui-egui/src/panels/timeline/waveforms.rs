@@ -118,9 +118,10 @@ pub struct PeakCache {
 #[derive(Default)]
 struct Scans {
     progress: HashMap<PeakKey, ScanProgress>,
-    /// Nested sequences' grid progress by item, with the content key it was mixed for: a
-    /// deferred read resumes at its chunk, a changed sound (new content key) restarts.
-    nested: HashMap<ItemId, (u64, GridProgress)>,
+    /// Nested sequences' grid progress by item, with the content key and effective-source
+    /// identity it was mixed for: a deferred read resumes at its chunk, a changed sound (new
+    /// content key) or a changed effective source (identity) restarts.
+    nested: HashMap<ItemId, (u64, u64, GridProgress)>,
     epoch: u64,
 }
 
@@ -261,6 +262,7 @@ impl PeakCache {
         let provider = app.session.media.provider(project.clone(), app.session.services.clone());
         let wake = ctx.map(Repaint::of);
         let scans = self.scans.clone();
+        let identity = nested_source_identity(&app.session.project, item);
         queue.submit(key, Priority::VISIBLE, move |_| {
             let _wake = wake;
             let Some(seq) = project.sequence(item) else { return Outcome::Failed(Some(content)) };
@@ -271,7 +273,7 @@ impl PeakCache {
             let (mut grid, epoch) = {
                 let mut scans = scans.lock().unwrap_or_else(|e| e.into_inner());
                 let grid = match scans.nested.remove(&item) {
-                    Some((saved, g)) if saved == content => g,
+                    Some((saved_content, saved_identity, g)) if saved_content == content && saved_identity == identity => g,
                     _ => GridProgress::default(),
                 };
                 (grid, scans.epoch)
@@ -317,7 +319,7 @@ impl PeakCache {
                 let mut scans = scans.lock().unwrap_or_else(|e| e.into_inner());
                 // a `forget` during the mixes bumped the epoch: its progress is stale
                 if scans.epoch == epoch {
-                    scans.nested.insert(item, (content, grid));
+                    scans.nested.insert(item, (content, identity, grid));
                 }
             }
             outcome
@@ -434,6 +436,33 @@ pub(super) fn waveform_display_gain(source_peak: f32, clip_gain_db: f64) -> f32 
 
 /// A key that changes when the sound of sequence `item` does: its audio segments (clips,
 /// transitions, mixer state; see `filmcraft_render::preview::audio_segments`) and its length.
+/// Identity of the audio sources a nested sequence's mix reads: every media clip's original
+/// FileRecord, what its proxy was made from and the proxy reference itself. A proxy change
+/// leaves the sequence's content key unchanged (it excludes proxies), so resumed grid progress
+/// is matched on this instead: a different effective source restarts the grid.
+fn nested_source_identity(project: &filmcraft_project::Project, item: ItemId) -> u64 {
+    use std::hash::Hasher;
+    fn walk(project: &filmcraft_project::Project, seq_id: ItemId, depth: usize, seen: &mut HashSet<ItemId>, h: &mut std::collections::hash_map::DefaultHasher) {
+        use std::hash::Hash;
+        if depth > 16 || !seen.insert(seq_id) {
+            return;
+        }
+        let Some(seq) = project.sequence(seq_id) else { return };
+        for track in &seq.audio_tracks {
+            for it in &track.items {
+                if project.sequence(it.item).is_some() {
+                    walk(project, it.item, depth + 1, seen, h);
+                } else if let Some((_, clip, _)) = project.resolve_media(it.item) {
+                    format!("{:?}", (clip.original().map(|r| r.into_owned()), clip.proxy_made_from.clone(), clip.proxy.clone())).hash(h);
+                }
+            }
+        }
+    }
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    walk(project, item, 0, &mut HashSet::new(), &mut h);
+    h.finish()
+}
+
 fn sequence_audio_key(project: &filmcraft_project::Project, item: ItemId) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
@@ -962,7 +991,7 @@ mod tests {
         {
             let mut scans = cache.scans.lock().unwrap_or_else(|e| e.into_inner());
             scans.progress.insert(key, ScanProgress::default());
-            scans.nested.insert(key.0, (42, GridProgress::default()));
+            scans.nested.insert(key.0, (42, 7, GridProgress::default()));
         }
         cache.forget(key.0);
         let scans = cache.scans.lock().unwrap_or_else(|e| e.into_inner());

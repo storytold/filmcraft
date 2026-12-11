@@ -67,6 +67,15 @@ struct TrialState {
     limited: Option<filmcraft_audio_dsp::LoudnessMeter>,
 }
 
+/// Where delivery had got to before a batch pull, so a batch that hits a deferred (still
+/// loading) read can be rewound and re-read on the retry instead of losing that audio.
+pub(crate) struct DeliverySnapshot {
+    out: i64,
+    next_in: i64,
+    gain: f32,
+    limiter: Option<Limiter>,
+}
+
 pub(crate) struct AudioOut {
     project: Arc<Project>,
     /// The sequence with the output sample rate.
@@ -314,6 +323,19 @@ impl AudioOut {
         self.rewind(trials.start, trials.best_gain);
         self.loudness = Some(LoudnessReport { measured_lufs: trials.measured, gain_db: trials.best_gain });
         Ok(true)
+    }
+
+    /// Snapshot the delivery cursor and limiter state before pulling a batch.
+    pub(crate) fn delivery_snapshot(&self) -> DeliverySnapshot {
+        DeliverySnapshot { out: self.out, next_in: self.next_in, gain: self.gain, limiter: self.limiter.clone() }
+    }
+
+    /// Undo a pull that turned out to contain deferred audio, so the retry re-reads it.
+    pub(crate) fn restore_delivery(&mut self, s: DeliverySnapshot) {
+        self.out = s.out;
+        self.next_in = s.next_in;
+        self.gain = s.gain;
+        self.limiter = s.limiter;
     }
 
     /// Restore the output cursor and limiter history between measuring passes and delivery.

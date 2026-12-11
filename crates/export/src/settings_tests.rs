@@ -1712,7 +1712,11 @@ fn a_deferred_measurement_resumes_at_the_deferred_chunk() {
     assert!(audio.measure(&settings, &sources, &|| false).unwrap(), "the retry completes the measurement");
     assert!(audio.loudness.is_some());
     let starts = starts.lock().unwrap_or_else(|e| e.into_inner()).clone();
-    assert_eq!(starts, vec![0, 48_000, 48_000], "the retry resumed at the deferred chunk instead of re-reading from the start: {starts:?}");
+    // only the raw pass is asserted: with no store the limiter trials re-read live from zero
+    assert!(
+        starts.len() >= 3 && starts[..3] == [0, 48_000, 48_000],
+        "the retry resumed at the deferred chunk instead of re-reading from the start: {starts:?}"
+    );
 }
 
 #[test]

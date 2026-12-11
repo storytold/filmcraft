@@ -377,7 +377,7 @@ fn run(chain: &mut Chain, item: &TrackItem, in0: i64, input: &mut [Vec<f32>], sr
 /// raw planar audio (2 channels, or 6 on a 5.1 track) for timeline samples `[x0, x0 + len)`
 /// (silence outside the clip).
 pub fn process(item: &TrackItem, a0: i64, n: usize, sr: u32, read: &dyn Fn(i64, usize) -> Vec<Vec<f32>>) -> Vec<Vec<f32>> {
-    process_for_source(item, a0, n, sr, read, None)
+    process_for_source(item, a0, n, sr, read, None, &None)
 }
 
 pub(crate) fn process_for_source(
@@ -387,7 +387,9 @@ pub(crate) fn process_for_source(
     sr: u32,
     read: &dyn Fn(i64, usize) -> Vec<Vec<f32>>,
     source: Option<&SharedSource>,
+    errors: &Option<crate::audio::DecodeErrors>,
 ) -> Vec<Vec<f32>> {
+    let outcome_before = crate::audio::sink_outcome(errors);
     let width = read(a0, 0).len().max(1);
     let key = (item.id.0, structure_hash(item), sr, width, source.map(|s| SourceIdentity(Arc::downgrade(s))));
     let taken = {
@@ -420,14 +422,20 @@ pub(crate) fn process_for_source(
     run(&mut chain, item, in0, &mut input, sr);
     chain.next_out = a0 + n as i64;
     let out: Vec<Vec<f32>> = input.iter().map(|c| c[skip..].to_vec()).collect();
-    let mut c = cache().lock().unwrap_or_else(|e| e.into_inner());
-    let v = c.entry(key).or_default();
-    v.push(chain);
-    if v.len() > 4 {
-        v.remove(0);
-    }
-    if c.len() > 256 {
-        c.clear();
+    // Publish the chain only for a clean read: a deferred (or failed) read fed silence
+    // through it, and the retry must re-prime a fresh chain instead of inheriting that
+    // state. A stale chain parked at the same position is replaced, never kept alongside.
+    if crate::audio::sink_outcome(errors) == outcome_before {
+        let mut c = cache().lock().unwrap_or_else(|e| e.into_inner());
+        let v = c.entry(key).or_default();
+        v.retain(|ch| ch.next_out != chain.next_out);
+        v.push(chain);
+        if v.len() > 4 {
+            v.remove(0);
+        }
+        if c.len() > 256 {
+            c.clear();
+        }
     }
     out
 }
