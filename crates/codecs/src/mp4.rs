@@ -92,6 +92,8 @@ pub struct Mp4Source {
     snap: bool,
     /// The playable audio tracks in file order: `info.audio_streams[k]` describes `audios[k]`.
     audios: Vec<Mp4Audio>,
+    /// The reel named by the `tmcd` track ([`timecode_reel`]).
+    reel: Option<String>,
     /// Video samples the file holds ([`samples_held`]): the track ends after them.
     video_held: usize,
     /// When the file lost video samples: the ones it holds in presentation order, which the frame
@@ -493,6 +495,7 @@ impl Mp4Source {
             order.sort_by_key(|&k| (t.samples.get(k).map_or(i64::MAX, |s| s.pts), k));
             order
         });
+        let reel = timecode_reel(&file);
         Ok(Self {
             info,
             bytes,
@@ -503,6 +506,7 @@ impl Mp4Source {
             audios,
             video_held,
             video_cut_order,
+            reel,
         })
     }
 
@@ -606,6 +610,10 @@ impl VideoSamples for Mp4Video<'_> {
 impl MediaSource for Mp4Source {
     fn info(&self) -> &MediaInfo {
         &self.info
+    }
+
+    fn reel(&self) -> Option<String> {
+        self.reel.clone()
     }
 
     fn video_frame(&self, req: FrameRequest) -> Result<Arc<VideoFrame>, MediaError> {
@@ -1040,6 +1048,18 @@ fn presentation_duration(file: &Mp4File, t: &filmcraft_isobmff::Track) -> Tick {
         Ok(t) if t > 0 => Tick(t),
         _ => media,
     }
+}
+
+/// The source (reel) name of the timecode track the start timecode comes from (the first `tmcd`
+/// track with a start frame), cleaned with [`filmcraft_media::clean_reel`]: what the camera, or the
+/// tool that wrote the file, called the tape. A name on another timecode track is not this source's,
+/// so it is not used.
+fn timecode_reel(file: &Mp4File) -> Option<String> {
+    let tc = file.tracks.iter().find_map(|t| match t.codec() {
+        Some(CodecConfig::Timecode(tc)) if tc.start_frame.is_some() => Some(tc),
+        _ => None,
+    })?;
+    filmcraft_media::clean_reel(tc.name.as_deref()?)
 }
 
 /// [`filmcraft_media::ReaderOpener`] for MP4/MOV.
