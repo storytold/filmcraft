@@ -222,7 +222,9 @@ pub fn metadata_fields_of(p: &Project, id: ItemId, clip: Option<&filmcraft_proje
     };
     let first = start + offset;
     add("Clip", "Media Start", tc(first, rate), false);
-    let last = if dur > Tick::ZERO { first + dur - rate.frame_duration() } else { first };
+    // `first + dur` is the exclusive end; one tick before it lies in the last frame used, even when
+    // the span is shorter than a frame (a one-frame clip slowed down with ripple off).
+    let last = if dur > Tick::ZERO { first + dur - Tick(1) } else { first };
     add("Clip", "Media End", tc(last, rate), false);
     add("Clip", "Media Duration", tc(dur, rate), false);
     let marks = match &it.kind {

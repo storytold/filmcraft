@@ -130,6 +130,26 @@ fn metadata_of_a_timeline_clip_shows_the_range_it_uses() {
     assert_eq!(field(&g, "Media Duration")["value"], json!(value(&whole, "Media Duration")));
 }
 
+/// A clip whose source span is shorter than one frame (a one-frame clip slowed down) still ends in
+/// the frame it starts in, never one before.
+#[test]
+fn metadata_media_end_of_a_sub_frame_span_is_not_before_its_start() {
+    let mut s = demo();
+    let seq = s.state.active_sequence.unwrap();
+    let (clip_id, rate) = {
+        let c = &s.active_sequence().unwrap().video_tracks[0].items[0];
+        (c.id, s.project.item_rate(c.item))
+    };
+    {
+        let c = &mut Arc::make_mut(&mut s.project).sequence_mut(seq).unwrap().video_tracks[0].items[0];
+        c.source_in = rate.tick_of(12);
+        c.duration = rate.frame_duration();
+        c.speed = 0.5;
+    }
+    let g = s.execute("metadata.get", json!({"clip": clip_id.0})).unwrap();
+    assert_eq!(field(&g, "Media End")["value"], field(&g, "Media Start")["value"]);
+}
+
 #[test]
 fn metadata_targets_follow_the_selection() {
     let mut s = demo();
