@@ -25,7 +25,8 @@ fn export_names_round_trip_through_stored_media_paths() {
     let name = crate::export_tools::file_safe("Take\u{FF0F}A\u{FF3C}B\u{2215}C\u{29F5}D & notes");
     assert_eq!(name, "Take_A_B_C_D & notes");
     let filename = format!("{name}.wav");
-    let path = crate::doc_path::resolve(&filename, None).unwrap();
+    let document = std::env::temp_dir().join("export-test.fcproj");
+    let path = crate::doc_path::resolve(&filename, Some(&document)).unwrap();
     assert_eq!(Path::new(&path).file_name().unwrap().to_str(), Some(filename.as_str()));
 }
 
