@@ -350,11 +350,9 @@ pub(crate) fn u64_p(p: &Value, k: &str) -> Option<u64> {
 /// being truncated to a different ID.
 pub(crate) fn checked_u64_p(p: &Value, k: &str) -> Option<u64> {
     match p.get(k)? {
-        Value::Number(n) => n.as_u64().or_else(|| {
-            n.as_f64()
-                .filter(|f| f.is_finite() && f.fract() == 0.0 && *f >= 0.0 && *f <= u64::MAX as f64)
-                .map(|f| f as u64)
-        }),
+        Value::Number(n) => {
+            n.as_u64().or_else(|| n.as_f64().filter(|f| f.is_finite() && f.fract() == 0.0 && *f >= 0.0 && *f <= u64::MAX as f64).map(|f| f as u64))
+        }
         _ => None,
     }
 }
