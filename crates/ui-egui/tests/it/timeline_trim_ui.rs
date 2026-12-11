@@ -220,6 +220,9 @@ fn cursor_hit_test_and_press_agree_at_a_cut() {
         assert_eq!(d.cursor(), CursorIcon::ResizeHorizontal, "edge cursor at x {x}");
         let h = hit(&mut d, x, json!({}));
         assert_eq!((h["clip"].as_u64(), h["edge"].as_str(), h["kind"].as_str()), (Some(clip), Some(edge), Some("trim")), "at x {x}: {h}");
+        let round_trip = d.ok("ui.timeline.locate", json!({"clip": h["clip"], "edge": h["edge"]}));
+        let lower_case = d.ok("ui.timeline.locate", json!({"clip": clip, "edge": edge.to_ascii_lowercase()}));
+        assert_eq!(round_trip, lower_case, "locate accepts the edge returned by hit");
         let h = hit(&mut d, x, json!({"command": true}));
         assert_eq!(h["kind"], "ripple", "Cmd at x {x}: {h}");
     }
@@ -249,6 +252,24 @@ fn cursor_hit_test_and_press_agree_at_a_cut() {
                 "right of the cut the right clip's In edge moved: {city0:?} {city1:?} {dunes0:?} {dunes1:?}"
             );
         }
+    }
+}
+
+#[test]
+fn locating_a_one_frame_clip_returns_points_that_hit_its_edges() {
+    let mut d = Driver::demo_snap_off();
+    let clip = d.v1_clip(CITY);
+    let frame = d.frame();
+    let session = &mut d.harness.state_mut().session;
+    let active = session.state.active_sequence.unwrap();
+    let sequence = std::sync::Arc::make_mut(&mut session.project).sequence_mut(active).unwrap();
+    sequence.find_item_mut(ClipId(clip)).unwrap().1.duration = filmcraft_time::Tick(frame);
+    d.frames(3);
+    let (_, _, y) = d.edges(clip);
+    for edge in ["In", "Out"] {
+        let located = d.ok("ui.timeline.locate", json!({"clip": clip, "edge": edge}));
+        let hit = d.ok("ui.timeline.hit", json!({"x": located["x"], "y": y}));
+        assert_eq!((hit["clip"].as_u64(), hit["edge"].as_str()), (Some(clip), Some(edge)), "one-frame clip, {edge}: {hit}");
     }
 }
 

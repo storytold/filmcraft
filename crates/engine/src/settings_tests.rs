@@ -98,6 +98,20 @@ fn interface_language_persists_and_rejects_hostile_values() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// Hindi is stored as `hi`. A region tag or a different case is not a preference value.
+#[test]
+fn hindi_interface_language_persists_as_the_bare_code() {
+    let dir = tmp_dir("interface-language-hi");
+    let path = dir.join("preferences.json");
+    let mut s = Session { prefs_path: Some(path.clone()), ..Session::default() };
+    for value in [json!("hi-IN"), json!("HI")] {
+        assert!(s.execute("prefs.set", json!({"key": "general.interfaceLanguage", "value": value})).is_err());
+    }
+    set(&mut s, "general.interfaceLanguage", json!("hi"));
+    assert_eq!(Preferences::load(&path).general.interface_language, "hi");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// A new installation follows the operating system's language (#218); a saved choice is kept.
 #[test]
 fn interface_language_defaults_to_the_system_language() {
@@ -620,7 +634,7 @@ fn auto_transcribe_on_import_and_transcription_defaults() {
     let mut s = Session::default();
     let mut t = Transcript { language: "en".into(), ..Default::default() };
     t.words.push(Word::new("hello", Tick::ZERO, Tick::from_seconds_f64(0.4)));
-    s.transcriber = Some(std::sync::Arc::new(filmcraft_speech::FixedTranscriber { transcript: t, id: "fixed".into() }));
+    s.transcriber = Some(std::sync::Arc::new(craft_asr::transcribe::FixedTranscriber { transcript: crate::transcript::to_asr(t), id: "fixed".into() }));
     // off by default
     let r = s.execute("file.import", json!({"paths": [mov.to_string_lossy()]})).unwrap();
     let a = ItemId(r["items"][0].as_u64().unwrap());
@@ -651,7 +665,7 @@ fn auto_transcribe_sequence_clips_after_insertion() {
         let mut s = Session::default();
         let mut t = Transcript { language: "en".into(), ..Default::default() };
         t.words.push(Word::new("hello", Tick::ZERO, Tick::from_seconds_f64(0.4)));
-        s.transcriber = Some(std::sync::Arc::new(filmcraft_speech::FixedTranscriber { transcript: t, id: "fixed".into() }));
+        s.transcriber = Some(std::sync::Arc::new(craft_asr::transcribe::FixedTranscriber { transcript: crate::transcript::to_asr(t), id: "fixed".into() }));
         set(&mut s, "mediaAnalysis.autoTranscribe", json!(true));
         assert_eq!(s.prefs.media_analysis.auto_transcribe_scope, "sequenceClips");
         let r = s.execute("file.import", json!({"paths": [mov.to_string_lossy()]})).unwrap();
@@ -682,26 +696,26 @@ struct SequenceRecognizer {
     outcome: &'static str,
 }
 
-impl filmcraft_speech::Transcriber for SequenceRecognizer {
+impl craft_asr::transcribe::Transcriber for SequenceRecognizer {
     fn id(&self) -> String {
         "sequence-test".into()
     }
     fn transcribe(
         &self,
         audio: &[f32],
-        _: &filmcraft_speech::Options,
-        _: filmcraft_speech::ProgressFn,
-    ) -> Result<filmcraft_project::Transcript, filmcraft_speech::SpeechError> {
+        _: &craft_asr::transcribe::Options,
+        _: craft_asr::transcribe::ProgressFn,
+    ) -> Result<craft_asr::transcribe::Transcript, craft_asr::transcribe::SpeechError> {
         self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         assert!(!audio.is_empty(), "the synthetic audio must decode");
         match self.outcome {
-            "error" => Err(filmcraft_speech::SpeechError::Io("test recognizer failed".into())),
+            "error" => Err(craft_asr::transcribe::SpeechError::Io("test recognizer failed".into())),
             "panic" => panic!("test recognizer panicked"),
-            _ => Ok(filmcraft_project::Transcript {
+            _ => Ok(crate::transcript::to_asr(filmcraft_project::Transcript {
                 words: vec![filmcraft_project::Word::new("hello", Tick::ZERO, Tick::from_seconds_f64(0.4))],
                 source: self.id(),
                 ..Default::default()
-            }),
+            })),
         }
     }
 }
@@ -849,7 +863,7 @@ fn auto_transcribe_sequence_clips_do_not_change_opened_documents() {
     let saved = s.project.to_json();
     let path = dir.join("project.fcproj");
     std::fs::write(&path, &saved).unwrap();
-    s.execute("file.newProject", json!({})).unwrap();
+    s.execute("file.newProject", json!({"force": true})).unwrap();
     set(&mut s, "mediaAnalysis.autoTranscribe", json!(true));
     s.execute("file.open", json!({"path": path.to_string_lossy()})).unwrap();
     assert_eq!(s.project.to_json(), saved);
@@ -884,7 +898,8 @@ fn transcription_without_speech_to_text_says_so() {
     assert!(errors.iter().any(|e| e.as_str().is_some_and(|e| e.starts_with("transcription:") && e.contains("not available in this build"))), "{errors:?}");
     assert!(!s.project.transcripts.contains_key(&ItemId(r["items"][0].as_u64().unwrap())));
     // with a transcriber installed (a host's), the command is enabled again
-    s.transcriber = Some(std::sync::Arc::new(filmcraft_speech::FixedTranscriber { transcript: Default::default(), id: "fixed".into() }));
+    s.transcriber =
+        Some(std::sync::Arc::new(craft_asr::transcribe::FixedTranscriber { transcript: crate::transcript::to_asr(Default::default()), id: "fixed".into() }));
     assert!(s.is_enabled("transcript.generate"));
     let _ = std::fs::remove_dir_all(&dir);
 }

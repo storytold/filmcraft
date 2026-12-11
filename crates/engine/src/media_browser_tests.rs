@@ -222,7 +222,6 @@ fn import_the_selection_and_open_in_source() {
     assert_eq!(s.project.items.len(), 2);
     // undoable like any import
     s.execute("edit.undo", json!({})).unwrap();
-    s.execute("edit.undo", json!({})).unwrap();
     assert!(s.project.items.is_empty());
     // File ▸ Import from Media Browser uses the selection too
     let r = s.execute("file.importFromMediaBrowser", json!({})).unwrap();
@@ -436,6 +435,27 @@ fn importing_a_folder_reports_a_sub_folder_it_cannot_list() {
     assert!(errors.iter().any(|e| e.as_str().unwrap().starts_with("/Shoot/Locked: ")), "{r}");
 }
 
+/// A job's folder holds Premiere's project and its auto-saves beside the media: importing the folder
+/// takes the media and says the projects were left out, instead of importing each one's sequences.
+#[test]
+fn importing_a_folder_leaves_its_premiere_projects_out() {
+    let mut fs = FakeFs::new();
+    let wav = filmcraft_media::wav::write_wav16(&[0.0; 4800], 2, 48_000);
+    fs.dirs.extend(["/Job", "/Job/Auto-Save"].map(String::from));
+    let files = fs.files.get_mut().unwrap();
+    files.insert("/Job/slate.wav".into(), wav);
+    for f in ["/Job/cut.prproj", "/Job/Auto-Save/cut-1.prproj", "/Job/Auto-Save/cut-2.PRPROJ"] {
+        files.insert(f.into(), b"<PremiereData/>".to_vec());
+    }
+    let mut s = Session::new(Arc::new(fs));
+    let r = s.execute("mediaBrowser.import", json!({"paths": ["/Job"], "imageSequence": false})).unwrap();
+    assert_eq!(r["items"].as_array().unwrap().len(), 1, "{r}");
+    assert_eq!(r["bins"].as_array().unwrap().len(), 1, "no bin for a folder of auto-saves: {r}");
+    let errors = r["errors"].as_array().unwrap();
+    assert_eq!(errors.len(), 1, "no project was read: {r}");
+    assert!(errors[0].as_str().unwrap().starts_with("/Job: 3 Premiere projects"), "{r}");
+}
+
 /// When none of the dropped files import, the error still names the folders without media.
 #[test]
 fn a_failed_file_import_still_reports_the_empty_folders() {
@@ -444,4 +464,122 @@ fn a_failed_file_import_still_reports_the_empty_folders() {
     let mut s = Session::new(Arc::new(fs));
     let e = s.execute("mediaBrowser.import", json!({"paths": ["/Shoot/missing.wav", "/Shoot/Empty"], "imageSequence": false})).unwrap_err();
     assert!(e.to_string().contains("/Shoot/Empty: no media files"), "{e}");
+}
+
+/// A session on a shoot folder with more clips than its history holds steps, and a folder of numbered
+/// frames, after two edits that fill that history: the older one renames the project, the newer one its root bin.
+fn full_history_and_a_shoot() -> Session {
+    let mut fs = FakeFs::new();
+    let wav = filmcraft_media::wav::write_wav16(&[0.0; 4800], 2, 48_000);
+    fs.dirs.extend(["/Shoot", "/Shoot/Day 1", "/Frames"].map(String::from));
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::RgbaImage::new(4, 4).write_to(&mut png, image::ImageFormat::Png).unwrap();
+    let files = fs.files.get_mut().unwrap();
+    for f in ["/Frames/shot_0001.png", "/Frames/shot_0002.png"] {
+        files.insert(f.into(), png.get_ref().clone());
+    }
+    for f in ["/Shoot/slate.wav", "/Shoot/Day 1/take1.wav", "/Shoot/Day 1/take2.wav", "/Shoot/Day 1/take3.wav"] {
+        files.insert(f.into(), wav.clone());
+    }
+    files.insert("/Shoot/Day 1/broken.mov".into(), vec![0; 16]);
+    files.insert("/Shoot/Day 1/lines.srt".into(), b"1\n00:00:01,000 --> 00:00:02,000\nHello\n".to_vec());
+    let mut s = Session::new(Arc::new(fs));
+    s.history.limit = 2;
+    s.edit("Older", |p, _| {
+        p.name = "Older".into();
+        Ok(())
+    })
+    .unwrap();
+    s.edit("Newer", |p, _| {
+        p.root.name = "Newer".into();
+        Ok(())
+    })
+    .unwrap();
+    s
+}
+
+/// The import just made is the newest undo step: undo takes all of it back, redo brings it back
+/// playable, and the edit made before it can still be undone.
+fn check_one_undo_step(s: &mut Session, before: &filmcraft_project::Project, label: &str) {
+    let imported = s.project.clone();
+    let steps: Vec<&str> = s.history.undo.iter().map(|h| h.0.as_str()).collect();
+    assert_eq!(steps, ["Newer", label]);
+    s.execute("edit.undo", json!({})).unwrap();
+    assert!(*s.project == *before, "undo takes the whole import back");
+    s.execute("edit.redo", json!({})).unwrap();
+    assert!(*s.project == *imported, "redo brings the whole import back");
+    for item in s.project.items.values().filter(|i| i.as_media().is_some()) {
+        assert!(s.source(item.id).is_some(), "{} plays after redo", item.name);
+    }
+    s.execute("edit.undo", json!({})).unwrap();
+    s.execute("edit.undo", json!({})).unwrap();
+    assert!(s.project.name == "Older" && s.project.root.name != "Newer", "the edit before the import undoes");
+}
+
+#[test]
+fn a_folder_imports_as_one_undo_step() {
+    let mut s = full_history_and_a_shoot();
+    let before = s.project.clone();
+    // a file beside the folder: the file, the bins and what they hold are one step together
+    let r = s.execute("mediaBrowser.import", json!({"paths": ["/home/me/Movies/b-roll.wav", "/Shoot"]})).unwrap();
+    assert_eq!(r["items"].as_array().unwrap().len(), 5, "{r}");
+    assert_eq!(r["bins"].as_array().unwrap().len(), 2, "{r}");
+    assert_eq!(r["errors"].as_array().unwrap().len(), 1, "{r}");
+    check_one_undo_step(&mut s, &before, "Import");
+
+    let mut s = full_history_and_a_shoot();
+    let before = s.project.clone();
+    s.execute("mediaBrowser.import", json!({"paths": ["/Shoot"]})).unwrap();
+    check_one_undo_step(&mut s, &before, "Import Shoot");
+}
+
+/// As an image sequence too, the step is named after the folder chosen, not its first frame, and a
+/// document chosen with the frames is part of it.
+#[test]
+fn a_folder_of_frames_imports_as_one_undo_step() {
+    for (chosen, documents, label) in [(&["/Frames"][..], 0, "Import Frames"), (&["/Frames", "/Shoot/Day 1/lines.srt"], 1, "Import")] {
+        let mut s = full_history_and_a_shoot();
+        let before = s.project.clone();
+        let r = s.execute("mediaBrowser.import", json!({"paths": chosen, "imageSequence": true})).unwrap();
+        assert_eq!(r["imageSequences"][0]["frames"], 2, "{r}");
+        assert_eq!(r["documents"].as_array().map_or(0, Vec::len), documents, "{r}");
+        check_one_undo_step(&mut s, &before, label);
+    }
+}
+
+/// One undo step also when a file fails (the others stay) and when one is a document, whose import
+/// makes edits of its own (a new sequence, its captions).
+#[test]
+fn several_files_import_as_one_undo_step() {
+    let mut s = full_history_and_a_shoot();
+    let before = s.project.clone();
+    let paths = ["slate.wav", "Day 1/take1.wav", "Day 1/broken.mov", "Day 1/lines.srt", "Day 1/take2.wav"].map(|f| format!("/Shoot/{f}"));
+    let r = s.execute("file.import", json!({"paths": paths})).unwrap();
+    assert_eq!(r["items"].as_array().unwrap().len(), 3, "{r}");
+    assert_eq!(r["documents"].as_array().unwrap().len(), 1, "{r}");
+    let errors = r["errors"].as_array().unwrap();
+    assert!(errors.len() == 1 && errors[0].as_str().unwrap().contains("broken.mov"), "{r}");
+    check_one_undo_step(&mut s, &before, "Import");
+}
+
+/// An import of nothing but bad files makes no undo step, and what could be redone still can be.
+#[test]
+fn an_import_that_fails_leaves_the_history_alone() {
+    let mut s = full_history_and_a_shoot();
+    s.execute("edit.undo", json!({})).unwrap();
+    let project = s.project.clone();
+    s.execute("file.import", json!({"paths": ["/Shoot/Day 1/broken.mov", "/Shoot/missing.wav"]})).unwrap_err();
+    assert!(Arc::ptr_eq(&s.project, &project));
+    assert_eq!((s.history.undo.len(), s.history.redo.len(), s.history.limit), (1, 1, 2));
+}
+
+/// `replace` starts a new project, with a history of its own, before the import's step.
+#[test]
+fn an_import_that_replaces_the_project_undoes_to_the_new_empty_one() {
+    let mut s = full_history_and_a_shoot();
+    s.execute("file.import", json!({"paths": ["/Shoot/slate.wav", "/Shoot/Day 1/take1.wav"], "replace": true, "force": true})).unwrap();
+    assert_eq!(s.project.items.len(), 2);
+    assert_eq!(s.history.undo.len(), 1);
+    s.execute("edit.undo", json!({})).unwrap();
+    assert!(s.project.items.is_empty());
 }

@@ -2,7 +2,9 @@
 //! sorting, view presets, Freeform positions / stacks / arrangements (undoable, saved with the
 //! project) and bin renames.
 
-use filmcraft_project::{BinEntry, ItemId, ItemKind};
+use std::sync::Arc;
+
+use filmcraft_project::{BinEntry, ItemId, ItemKind, MediaClip, MediaRef};
 use serde_json::{Value, json};
 
 use crate::Session;
@@ -301,6 +303,35 @@ fn usage_counts_sequence_uses() {
     assert!(!matches!(it.kind, ItemKind::Graphic { .. }));
 }
 
+/// The List view's Proxy column follows the stale rule the proxy badge shows: once the file its
+/// proxy was made from is written over and read again, the column no longer says the proxy is
+/// attached but that it is out of date, in the badge's words.
+#[test]
+fn the_proxy_column_says_a_stale_proxy_is_out_of_date() {
+    fn clip(s: &mut Session, id: ItemId) -> &mut MediaClip {
+        Arc::make_mut(&mut s.project).item_mut(id).and_then(|i| i.as_media_mut()).unwrap()
+    }
+    let mut s = demo();
+    let id = media(&s)[0];
+    let proxy_cell = |s: &Session| project_panel::cell(&s.project, s.project.item(id).unwrap(), "Proxy").0;
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("a.mov");
+    std::fs::write(&file, b"the file the proxy is made from").unwrap();
+    let path = file.to_string_lossy().into_owned();
+    let record = crate::media_pool::read_record(&path, &*s.services, crate::media_pool::Identify::Required).unwrap();
+    let m = clip(&mut s, id);
+    m.media = MediaRef::File { path };
+    m.identity = record.identity;
+    m.last_read = Some(record.clone());
+    m.attach_proxy(MediaRef::File { path: "proxy.mp4".into() }, Some(record));
+    s.execute("media.refreshChanged", json!({})).unwrap();
+    let [_, attached, out_of_date] = project_panel::PROXY_WORDS;
+    assert_eq!(proxy_cell(&s), attached, "made from the file as it is");
+    std::fs::write(&file, b"another file, written over the one the proxy is made from").unwrap();
+    s.execute("media.refreshChanged", json!({})).unwrap();
+    assert_eq!(proxy_cell(&s), out_of_date, "the column and the proxy badge say the same of a stale proxy");
+}
+
 #[test]
 fn select_all_selects_every_project_item() {
     let mut s = demo();
@@ -517,4 +548,18 @@ fn new_items_land_in_the_given_bin() {
         assert!(s.execute(command, params).is_err(), "{command} refuses an unknown bin");
     }
     assert_eq!((s.project.items.len(), s.history.undo.len()), (items, undo));
+}
+
+/// The Project panel cells of a subclip chain read its media: the streams from the media, Frame
+/// Rate and Media Duration at its rate.
+#[test]
+fn a_subclip_of_a_subclip_shows_its_media_cells_in_the_project_panel() {
+    // the whole four seconds, so the subclips' Media Duration is the media's
+    let (s, media, direct, nested) = crate::media_test_util::subclip_chain(0, 100);
+    let cell = |id: ItemId, column: &str| project_panel::cell(&s.project, s.project.item(id).unwrap(), column).0;
+    assert!(!cell(media, "Video Info").is_empty(), "the bars carry picture");
+    for column in ["Frame Rate", "Media Duration", "Video Info"] {
+        assert_eq!(cell(nested, column), cell(direct, column), "{column} of a subclip of a subclip");
+        assert_eq!(cell(nested, column), cell(media, column), "{column} follows the chain to the media");
+    }
 }

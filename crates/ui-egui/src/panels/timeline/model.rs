@@ -1,11 +1,13 @@
 //! The sequence the Timeline panel shows: [`SequenceModel`] implements the framework's
 //! `TimelineModel` over the active sequence, the live gesture preview and the saved view values.
 
+use std::cell::OnceCell;
 use std::collections::HashMap;
 
 use craft::timeline as ct;
 use craft::timeline::ui::{TransitionEnds, TransitionInfo, TransitionKind};
 use craft::timeline::{ClipEdit, ClipInfo, TimeFormat, TimeRange, TimeView, TrackInfo, TrackKind as CKind};
+use filmcraft_engine::rolls::RollLimits;
 use filmcraft_project::{ClipId, Sequence, Track, TrackId, TrackItem, Transition};
 use filmcraft_time::{TICKS_PER_SECOND, Tick};
 
@@ -173,6 +175,8 @@ pub(super) struct SequenceModel<'a> {
     v_scroll: f32,
     a_scroll: f32,
     actions: Vec<Vec<ct::TrackAction<'a>>>,
+    /// How far the cuts under transitions may roll, read from the sequence once a pass.
+    roll_limits: OnceCell<RollLimits<'a>>,
 }
 
 impl<'a> SequenceModel<'a> {
@@ -193,7 +197,7 @@ impl<'a> SequenceModel<'a> {
                 v
             })
             .collect();
-        SequenceModel { app, seq, storage, view: tv.time, v_scroll: tv.v_scroll, a_scroll: tv.a_scroll, actions }
+        SequenceModel { app, seq, storage, view: tv.time, v_scroll: tv.v_scroll, a_scroll: tv.a_scroll, actions, roll_limits: OnceCell::new() }
     }
 
     /// The view and the video and audio pane scrolls the panel left.
@@ -210,13 +214,7 @@ impl<'a> SequenceModel<'a> {
 
     /// The whole media under `it`, on the timeline, when it is shown at `start`.
     fn media_span(&self, it: &TrackItem, start: Tick) -> Option<TimeRange> {
-        let media = self.app.session.project.item(it.item)?.duration();
-        let speed = it.speed.abs();
-        if !(speed.is_finite() && speed > 0.0) {
-            return None;
-        }
-        let scale = |t: Tick| Tick((t.0 as f64 / speed) as i64);
-        Some(TimeRange::new(start - scale(it.source_in), scale(media)))
+        media_span(it, self.app.session.project.item(it.item)?.duration(), start)
     }
 
     /// `it` as `track` shows it; `copy`: the ghost of the copy a copying drag makes of it, where the copy lands. While
@@ -250,7 +248,8 @@ impl<'a> SequenceModel<'a> {
         };
         let roll = match (trn.from, trn.to) {
             (Some(a), Some(b)) => {
-                let probe = |d: Tick| filmcraft_engine::commands::roll_delta(&self.app.session, a, b, d).unwrap_or(Tick::ZERO);
+                let limits = self.roll_limits.get_or_init(|| RollLimits::new(self.seq, self.app.session.state.linked_selection));
+                let probe = |d: Tick| limits.delta(&self.app.session, a, b, d).unwrap_or(Tick::ZERO);
                 TimeRange::from_bounds(cut + probe(-FAR), cut + probe(FAR))
             }
             _ => reach,
@@ -416,7 +415,8 @@ impl ct::TimelineModel for SequenceModel<'_> {
     }
 
     fn in_out(&self) -> (Option<Tick>, Option<Tick>) {
-        (self.seq.mark_in, self.seq.mark_out.map(|o| o + self.seq.settings.frame_rate.frame_duration()))
+        // the panel adds the Out mark's frame itself
+        (self.seq.mark_in, self.seq.mark_out)
     }
 
     fn work_area(&self) -> Option<TimeRange> {
@@ -531,5 +531,118 @@ impl ct::TimelineModel for SequenceModel<'_> {
             }
             _ => true,
         }
+    }
+}
+
+/// The whole media (`media` long) under `it`, on the timeline, when it is shown at `start`. The media before the clip's
+/// first frame is its head: the media before `source_in`, or for a reversed clip, which plays from its source out
+/// down to its source in, the media after `source_out`.
+fn media_span(it: &TrackItem, media: Tick, start: Tick) -> Option<TimeRange> {
+    let speed = it.speed.abs();
+    if !(speed.is_finite() && speed > 0.0) {
+        return None;
+    }
+    let scale = |t: Tick| Tick((t.0 as f64 / speed) as i64);
+    let head = if it.reverse { Tick(media.0.saturating_sub(it.source_out().0)) } else { it.source_in };
+    Some(TimeRange::new(Tick(start.0.saturating_sub(scale(head).0)), scale(media)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use filmcraft_project::{ItemId, Label};
+
+    fn clip(speed: f64, reverse: bool) -> TrackItem {
+        TrackItem {
+            custom_label_color: None,
+            id: ClipId(1),
+            item: ItemId(1),
+            name: String::new(),
+            label: Label::Iris,
+            start: Tick(10_000),
+            duration: Tick(4_000),
+            source_in: Tick(1_000),
+            speed,
+            reverse,
+            enabled: true,
+            link: None,
+            group: None,
+            effects: Vec::new(),
+            markers: Vec::new(),
+            gain_db: 0.0,
+            frame_hold: None,
+            scale_to_frame: false,
+            essential: None,
+            multicam: None,
+            time_interpolation: Default::default(),
+            maintain_pitch: false,
+            hold_filters: false,
+            field_options: None,
+            source_channels: Vec::new(),
+            audio_stream: 0,
+            graphic: None,
+        }
+    }
+
+    /// #5686: the Timeline says how far the cut under each transition in view may roll, on every pass. A pass reads the
+    /// sequence's cuts once for all of them. Reading them (or copying the sequence) for each transition made a sequence
+    /// with 154 transitions run at 6 fps.
+    #[test]
+    fn a_pass_reads_the_cuts_once_for_all_its_transitions() {
+        use ct::TimelineModel as _;
+        use serde_json::json;
+        let mut s = filmcraft_engine::Session::default();
+        s.execute("file.openDemoProject", json!({})).unwrap();
+        s.execute("file.newSequence", json!({"name": "Transitions", "video": 1, "audio": 1})).unwrap();
+        let rate = s.sequence_rate();
+        let item = s.project.items.values().find(|i| i.has_video() && i.has_audio() && i.as_media().is_some()).map(|i| i.id).unwrap();
+        for n in 0..5 {
+            s.execute("timeline.place", json!({"item": item.0, "frame": 48 * n, "sourceIn": rate.tick_of(24).0, "duration": rate.tick_of(48).0})).unwrap();
+        }
+        let seq = s.active_sequence().unwrap();
+        let second_on = |track: &Track| track.items[1..].iter().map(|it| it.id.0).collect::<Vec<_>>();
+        let (pictures, sounds) = (second_on(&seq.video_tracks[0]), second_on(&seq.audio_tracks[0]));
+        for (clips, effect) in [(pictures, "cross_dissolve"), (sounds, "constant_power")] {
+            for clip in clips {
+                s.execute("effects.apply", json!({"effect": effect, "clip": clip, "edge": "in"})).unwrap();
+            }
+        }
+        let app = FilmcraftApp::new(s, &egui::Context::default());
+        let seq = app.session.active_sequence().unwrap();
+        let storage = Storage::new(&app, seq);
+        let all = TimeRange::new(Tick::ZERO, seq.duration());
+
+        // what one pass of the Timeline does: a model, asked for the transitions of each track
+        let before = RollLimits::reads();
+        let model = SequenceModel::new(&app, seq, &storage);
+        let shown: Vec<_> = model.tracks().iter().flat_map(|track| model.transitions(track.id, all)).collect();
+        assert_eq!(RollLimits::reads() - before, 1, "one read for the {} transitions of the pass", shown.len());
+
+        for kind in [TransitionKind::Video, TransitionKind::Audio] {
+            let of_kind: Vec<_> = shown.iter().filter(|t| t.kind == kind).collect();
+            assert_eq!(of_kind.len(), 4, "a transition on every cut: {of_kind:?}");
+            assert!(of_kind.iter().all(|t| t.roll.start < t.cut && t.cut < t.roll.end()), "every cut has room to roll: {of_kind:?}");
+        }
+    }
+
+    /// The media span's head is the media the clip's first frame is preceded by: before `source_in` forward, after
+    /// `source_out` reversed (a reversed clip plays its source out first).
+    #[test]
+    fn media_span_head_follows_the_play_direction() {
+        let media = Tick(20_000);
+        // Forward at 100 %: 1 000 of media before the clip (source 1 000..5 000).
+        let forward = media_span(&clip(1.0, false), media, Tick(10_000)).unwrap();
+        assert_eq!((forward.start, forward.duration), (Tick(9_000), Tick(20_000)));
+        // Reversed: the clip starts on source out (5 000), so the 15 000 after it come first.
+        let reversed = media_span(&clip(1.0, true), media, Tick(10_000)).unwrap();
+        assert_eq!((reversed.start, reversed.duration), (Tick(-5_000), Tick(20_000)));
+        // At 200 % the clip uses 8 000 of media (source 1 000..9 000) and the media is half as long on the timeline.
+        let fast = media_span(&clip(2.0, true), media, Tick(10_000)).unwrap();
+        assert_eq!((fast.start, fast.duration), (Tick(4_500), Tick(10_000)));
+        // Either way the clip lies inside its media.
+        for span in [forward, reversed, fast] {
+            assert!(span.start <= Tick(10_000) && span.start + span.duration >= Tick(14_000));
+        }
+        assert!(media_span(&clip(f64::NAN, true), media, Tick(10_000)).is_none());
     }
 }

@@ -106,6 +106,9 @@ impl eframe::App for WebApp {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         let actions = ACTIONS.with(|a| std::mem::take(&mut *a.borrow_mut()));
         for f in actions {
+            // An action may open another project, under the same file name even: what was saved
+            // before it goes out first, while the saved bytes and the project's path are still there.
+            self.saves.flush(ctx, &self.app.session);
             f(self, ctx);
         }
         self.app.logic_inner(ctx);

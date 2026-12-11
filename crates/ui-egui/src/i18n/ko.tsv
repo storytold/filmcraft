@@ -3103,6 +3103,7 @@
 	Synchronize Clips	클립 동기화
 	Synchronize Point	동기화 지점
 	Synchronized {n} clip group(s)	클립 그룹 {n}개 동기화됨
+	Synchronized {n} clip group(s). {skipped} clip(s) left in place because their audio did not match.	클립 그룹 {n}개 동기화됨. 오디오가 일치하지 않아 클립 {skipped}개는 제자리에 남음.
 	Synchronize…	동기화…
 	Synthetic	합성
 	System Compatibility Report	시스템 호환성 보고서

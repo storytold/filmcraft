@@ -22,6 +22,12 @@ use crate::native_dialogs::FileDialog;
 const DEFAULT_THUMB_W: f32 = 96.0;
 const MIN_THUMB_W: f32 = 64.0;
 const MAX_THUMB_W: f32 = 192.0;
+const MAX_ROW_SPACING: u8 = 12;
+const DEFAULT_CANDLE_W: f32 = 5.0;
+const MIN_CANDLE_W: f32 = 2.0;
+const MAX_CANDLE_W: f32 = 12.0;
+const CANDLE_DISTANCE: std::ops::RangeInclusive<u8> = 2..=10;
+const DEFAULT_CANDLE_DISTANCE: u8 = 3;
 const IMPORT_LEADING_LINES: &str = "\n\n\n\n\n";
 const REBIND_WARNING: &str = "replacement is not identity-confirmed as the same footage;";
 const REBIND_SPAN_WARNING: &str = "replacement source span excludes existing marks;";
@@ -102,9 +108,18 @@ pub struct ScriptUi {
     pub text_column_width: Option<f32>,
     pub text_inset: Option<f32>,
     pub font_size: Option<f32>,
+    /// The extra height of each row in points, split above and below its text (Script settings ▸ Row spacing).
+    pub row_spacing: Option<u8>,
     pub thumbnail_width: Option<f32>,
+    /// The candle's stroke in points (Script settings ▸ Candle width).
+    pub candle_width: Option<f32>,
+    /// The room between the outer edges of the marks of adjacent takes in points (Script settings ▸ Candle distance).
+    pub candle_distance: Option<u8>,
     pub show_row_colors: Option<bool>,
     pub show_line_numbers: Option<bool>,
+    /// A setup's thumbnail and take numbers stay in view while its candles do (Script settings ▸ Keep setup thumbnails
+    /// visible while scrolling).
+    pub keep_thumbnails_visible: bool,
     /// The page labels stay out of the right margin (Script settings ▸ Hide page numbers in the right margin).
     pub hide_page_numbers: bool,
     /// The toolbar shows the page jump beside the scene jump (Script settings ▸ Show page controls).
@@ -210,6 +225,22 @@ enum MenuAct {
 fn thumbnail_width(state: &ScriptUi) -> f32 {
     let width = state.thumbnail_width.unwrap_or(DEFAULT_THUMB_W);
     if width.is_finite() { width.clamp(MIN_THUMB_W, MAX_THUMB_W) } else { DEFAULT_THUMB_W }
+}
+
+/// The extra height of each row the settings ask for: Help's examples sit closer by default.
+fn row_spacing(state: &ScriptUi) -> u8 {
+    state.row_spacing.unwrap_or(if state.practicing { 2 } else { 4 }).min(MAX_ROW_SPACING)
+}
+
+/// The candle stroke the settings ask for, inside the range the slider offers.
+fn candle_width(state: &ScriptUi) -> f32 {
+    let width = state.candle_width.unwrap_or(DEFAULT_CANDLE_W);
+    if width.is_finite() { width.clamp(MIN_CANDLE_W, MAX_CANDLE_W) } else { DEFAULT_CANDLE_W }
+}
+
+/// The room between the marks of adjacent takes the settings ask for; a larger saved distance is the most.
+fn candle_distance(state: &ScriptUi) -> u8 {
+    state.candle_distance.unwrap_or(DEFAULT_CANDLE_DISTANCE).clamp(*CANDLE_DISTANCE.start(), *CANDLE_DISTANCE.end())
 }
 
 pub(crate) fn add_mark_at_selection(app: &mut FilmcraftApp) -> Result<Value, String> {
