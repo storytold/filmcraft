@@ -238,7 +238,8 @@ fn a_proxy_saved_without_what_it_was_made_from_saves_unchanged() {
 #[test]
 fn a_file_stamp_keeps_every_time_apart_through_a_save() {
     use std::time::{Duration, UNIX_EPOCH};
-    let ns = Duration::from_nanos(1);
+    // the smallest step the platform clock holds: Windows file times count 100 ns, so one nanosecond would not change them
+    let ns = Duration::from_nanos(if cfg!(windows) { 100 } else { 1 });
     let far = UNIX_EPOCH + Duration::from_secs(19_000_000_000);
     let before = UNIX_EPOCH - Duration::from_secs(1);
     let times = [before - ns, before, UNIX_EPOCH - ns, UNIX_EPOCH, UNIX_EPOCH + ns, far, far + ns];
@@ -250,7 +251,7 @@ fn a_file_stamp_keeps_every_time_apart_through_a_save() {
         let saved = serde_json::to_string(a).unwrap();
         assert_eq!(serde_json::from_str::<FileStamp>(&saved).unwrap(), *a, "{saved} loads as another time");
     }
-    let nanos = 0x17f0_c0de_1234_5678_u64;
+    let nanos = 0x17f0_c0de_1234_5678_u64 / if cfg!(windows) { 100 } else { 1 } * if cfg!(windows) { 100 } else { 1 };
     let unsigned = format!(r#"{{"size":7,"modified":"{nanos:016x}"}}"#);
     assert_eq!(serde_json::from_str::<FileStamp>(&unsigned).unwrap(), FileStamp::new(7, UNIX_EPOCH + Duration::from_nanos(nanos)));
 }
