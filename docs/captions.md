@@ -52,8 +52,12 @@ is none, as SDI and frame-wrapped MXF (SMPTE 436M) carry them. It runs to where 
 export ends (the last video or audio clip, or the last caption when there is none). An export's MCC
 sidecar does the same over the frames it exports with `"captionSidecarEveryFrame": true` on
 `file.exportMedia`. MCC is written at 29.97 fps, so both need 29.97 fps video (the sequence's, or
-the export's frame rate) and are refused otherwise, and they cover at most 24 hours. The file is
-written as it is made, not held in memory.
+the export's frame rate) and are refused otherwise, and they cover at most 24 hours. On the desktop
+the file is written as it is made, not held in memory; in the browser it is built in memory.
+A ranged sidecar has packets only on the exported frames, so a caption that starts at the first
+exported frame, or less than its loading time after it, can only load there and shows once loaded
+(CEA-608 loads two characters a frame, so up to about a second late); a sparse sidecar loads it in
+the frames before the range instead.
 
 Details of each format and the SCC encoder are in craft-libs' [`crates/captions/README.md`](https://github.com/storytold/craft-libs/blob/main/crates/captions/README.md); FilmCraft's side (track mapping, burn-in) is in [`crates/captions/README.md`](../crates/captions/README.md).
 

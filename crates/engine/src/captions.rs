@@ -476,8 +476,8 @@ fn export(s: &mut Session, p: &Value) -> Result<Value> {
     let mut opts =
         filmcraft_captions::write_options(df, Some(filmcraft_captions::FrameRate { num: seq.settings.frame_rate.num, den: seq.settings.frame_rate.den }));
     if bool_p(p, "everyFrame").unwrap_or(false) {
-        // to where an Entire Sequence export of the programme ends
-        let end = seq.export_end(Tick::ZERO);
+        // to where an Entire Sequence export of the programme ends, which renders at least a frame
+        let end = seq.export_end(Tick::ZERO).max(seq.settings.frame_rate.frame_duration());
         opts.every_frame_until = Some(every_frame_until("captions.export", "everyFrame", format, seq.settings.frame_rate, end)?);
     }
     let warnings = filmcraft_captions::charset_warnings(&doc, format, opts);

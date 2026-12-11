@@ -591,6 +591,22 @@ fn caption_export_writes_an_mcc_packet_on_every_frame_on_request() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// An Entire Sequence export of an empty sequence still renders a frame, so `everyFrame` on an
+/// empty caption track writes that frame's packet.
+#[test]
+fn caption_export_every_frame_of_an_empty_sequence_writes_one_frame() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("empty.mcc");
+    let mut s = Session::default();
+    s.execute("file.newSequence", json!({"name": "Empty", "fps": 29.97, "video": 1, "audio": 0})).unwrap();
+    s.execute("captions.newTrack", json!({})).unwrap();
+    s.execute("captions.export", json!({"path": path.to_string_lossy(), "everyFrame": true})).unwrap();
+    let seq = s.state.active_sequence.unwrap();
+    let range = filmcraft_export::export_range(&s.project, seq, &filmcraft_export::ExportSettings::default()).unwrap();
+    assert_eq!(mcc_frames(range), 1, "{range:?}");
+    assert_eq!(mcc_packets(&path), 1, "one packet for the one frame an export renders");
+}
+
 /// MCC is written at 29.97 fps, so `everyFrame` matches the video frames only in a 29.97 fps
 /// sequence and is refused at any other rate, and past the 24 hours an MCC time code counts
 /// rather than cut short. A sparse MCC exports in every case.
