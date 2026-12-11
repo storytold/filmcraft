@@ -235,6 +235,10 @@ pub struct FilmcraftApp {
     /// the bin each goes into: they are imported, a project into the current one, where a dropped
     /// file in the same or another batch opens; never saved.
     pub(crate) pending_import: Vec<(u64, filmcraft_project::BinId)>,
+    /// While no project is open, the document epoch of the empty project the session holds in its place (at launch on
+    /// Home, and after Close Project). New, Open, the demo or adding media to it opens a project. See
+    /// [`FilmcraftApp::project_open`].
+    pub(crate) no_project: Option<u64>,
     /// Whether the startup recovery offer is still to be shown.
     pub(crate) offer_recovery: bool,
     /// The control channel the automation interface serves.
@@ -254,6 +258,13 @@ pub struct FilmcraftApp {
     pub native_menu: Option<craft::menu::NativeMenu>,
     /// The intake of OS open requests, set by the web `start` (`None` by default).
     pub(crate) intake: Option<craft::platform::open::IntakeSender>,
+    /// What the OS asks of the desktop app from outside (macOS: files opened from Finder, the Dock's Quit), read every
+    /// logic pass.
+    pub(crate) os_requests: Option<std::rc::Rc<craft::platform::open::FileIntake>>,
+    /// The files of each request to open some, waiting for the save prompt's answer.
+    pub(crate) os_files: std::collections::VecDeque<Vec<std::path::PathBuf>>,
+    /// The last frame of a Quit the OS asked for: the one its close request arrives in.
+    pub(crate) quit_frame: Option<u64>,
     /// Where the app colour editor gets its system panel from.
     pub color_panel: widgets::color_picker::ColorPanelSource,
     /// The one app-held system colour panel the app colour editor lends to its picker.
@@ -397,6 +408,9 @@ pub struct FilmcraftApp {
     /// A plain notice the host posts (Nightly session health), shown above the status bar
     /// until dismissed (see [`notices`]). Not a modal: a Launcher start has nobody to dismiss one.
     pub notice: Option<notices::Notice>,
+    /// The card that tells the keys taken out of the saved shortcut sets, while one is posted (see
+    /// [`panels::shortcuts`]), with how many of the pending keys it names.
+    pub(crate) shortcuts_notice: Option<(craft::ui::runtime::toast::ToastId, usize)>,
     /// Fault injection for robustness tests: the next UI pass panics.
     #[doc(hidden)]
     pub panic_next_frame: bool,
@@ -418,6 +432,8 @@ pub struct FilmcraftApp {
     pub tl: panels::timeline::TlState,
     /// The audio meters' levels per strip.
     pub meters: std::collections::HashMap<u64, Vec<craft::audio::ui::meter::ChannelLevel>>,
+    /// Text ▸ Search: the project-wide transcript search running for the current query.
+    pub(crate) media_search: panels::text::search::Search,
     pub(crate) transcript_cache: panels::transcript_cache::TranscriptCache,
     /// GPU compositor (when running on wgpu): device state + compositor + the egui texture it feeds.
     pub gpu: Option<GpuState>,

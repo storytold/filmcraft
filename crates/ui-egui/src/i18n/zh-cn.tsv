@@ -727,6 +727,7 @@
 	Camera Angle Metadata	摄像机角度元数据
 	Move source clips to Processed Clips bin	将源剪辑移到“已处理剪辑”素材箱
 	Synchronized {n} clip group(s)	已同步 {n} 个剪辑组
+	Synchronized {n} clip group(s). {skipped} clip(s) left in place because their audio did not match.	已同步 {n} 个剪辑组。{skipped} 个剪辑因音频不匹配而保持不动。
 	Merged clip created	已创建合并剪辑
 	Multi-camera source sequence with {n} camera(s)	包含 {n} 个摄像机的多机位源序列
 	No multi-camera clip at the playhead	播放头处无多机位剪辑

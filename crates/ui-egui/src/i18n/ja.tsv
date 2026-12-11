@@ -738,6 +738,7 @@
 	Camera Angle Metadata	カメラアングルのメタデータ
 	Move source clips to Processed Clips bin	ソースクリップを「Processed Clips」ビンに移動
 	Synchronized {n} clip group(s)	{n} 個のクリップグループを同期しました
+	Synchronized {n} clip group(s). {skipped} clip(s) left in place because their audio did not match.	{n} 個のクリップグループを同期しました。オーディオが一致しなかったため、{skipped} 個のクリップは移動しませんでした。
 	Merged clip created	結合クリップを作成しました
 	Multi-camera source sequence with {n} camera(s)	マルチカメラソースシーケンス (カメラ {n} 台)
 	No multi-camera clip at the playhead	再生ヘッドの位置にマルチカメラクリップがありません

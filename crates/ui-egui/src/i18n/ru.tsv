@@ -712,6 +712,7 @@
 	Camera Angle Metadata	Метаданные угла камеры
 	Move source clips to Processed Clips bin	Перемещать исходные клипы в корзину Processed Clips
 	Synchronized {n} clip group(s)	Синхронизировано групп клипов: {n}
+	Synchronized {n} clip group(s). {skipped} clip(s) left in place because their audio did not match.	Синхронизировано групп клипов: {n}. Оставлено на месте клипов, чьё аудио не совпало: {skipped}.
 	Merged clip created	Объединённый клип создан
 	Multi-camera source sequence with {n} camera(s)	Мультикамерная последовательность источника, камер: {n}
 	No multi-camera clip at the playhead	В позиции курсора воспроизведения нет мультикамерного клипа

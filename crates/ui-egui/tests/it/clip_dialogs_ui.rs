@@ -570,9 +570,16 @@ fn the_clip_menu_shows_user_label_names_untranslated() {
     assert_eq!(renamed[0]["label"], json!("Music"), "the user's name, as typed: {renamed}");
     let built_in = d.ok("ui.elements", json!({"prefix": "timeline.clipMenu.label.Blue"}));
     assert_eq!(built_in[0]["label"], json!(blue), "a built-in name is translated: {built_in}");
-    // the "Roles" preset names label Blue "Music": a name FilmCraft ships is still translated
+    // "Music" typed on Blue under the default preset is the user's name, though the "Roles" preset
+    // gives Blue that name
     let blue_key = filmcraft_engine::settings::label_id(Label::Blue);
     d.app().session.prefs.labels.colors.get_mut(&blue_key).unwrap().name = "Music".into();
+    d.frames(3);
+    let typed = d.ok("ui.elements", json!({"prefix": "timeline.clipMenu.label.Blue"}));
+    assert_eq!(typed[0]["label"], json!("Music"), "typed under another preset, as typed: {typed}");
+    // with the "Roles" preset selected, its name for Blue is one FilmCraft ships, so it is translated
+    let roles = filmcraft_engine::settings::LabelPreset::builtins().into_iter().find(|p| p.name == "Roles").expect("the Roles preset ships");
+    roles.apply(&mut d.app().session.prefs.labels);
     d.frames(3);
     let preset = d.ok("ui.elements", json!({"prefix": "timeline.clipMenu.label.Blue"}));
     assert_eq!(preset[0]["label"], json!(music), "a preset's name is translated: {preset}");

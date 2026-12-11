@@ -735,6 +735,7 @@
 	Camera Angle Metadata	Metadata Sudut Kamera
 	Move source clips to Processed Clips bin	Pindahkan klip sumber ke bin Klip Terproses
 	Synchronized {n} clip group(s)	{n} grup klip disinkronkan
+	Synchronized {n} clip group(s). {skipped} clip(s) left in place because their audio did not match.	{n} grup klip disinkronkan. {skipped} klip dibiarkan di tempatnya karena audionya tidak cocok.
 	Merged clip created	Klip gabungan dibuat
 	Multi-camera source sequence with {n} camera(s)	Sekuens sumber multi-kamera dengan {n} kamera
 	No multi-camera clip at the playhead	Tidak ada klip multi-kamera di kepala putar

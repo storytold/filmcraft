@@ -979,7 +979,7 @@ mod tests {
             filmcraft_export::ExportSettings { path: output.to_string_lossy().into_owned(), format: filmcraft_export::Format::ProRes, ..Default::default() };
         let project = s.project.clone();
         let caller = std::thread::current().id();
-        let job = crate::export_tools::spawn_export(&mut s, project, seq, settings, "Preflight regression".into(), crate::JobKind::Export, false).unwrap();
+        let (job, _) = crate::export_tools::spawn_export(&mut s, project, seq, settings, "Preflight regression".into(), crate::JobKind::Export, false).unwrap();
         let start = web_time::Instant::now();
         loop {
             let result = s.jobs.iter().find(|j| j.id == job).unwrap().result.lock().unwrap().clone();

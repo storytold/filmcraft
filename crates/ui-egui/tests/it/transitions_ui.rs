@@ -9,7 +9,6 @@
 use std::sync::mpsc::channel;
 
 use crate::support::{Drive, demo_session, driver, save_snapshot, start};
-use egui_kittest::Harness;
 use filmcraft_ui_egui::FilmcraftApp;
 use serde_json::{Value, json};
 
@@ -31,7 +30,7 @@ impl Driver {
         let app = FilmcraftApp::new(session, &egui::Context::default()).with_control(rx);
         let snapshots = std::env::var_os("FILMCRAFT_UI_SNAPSHOT_DIR").map(std::path::PathBuf::from);
         // 60 fps steps, so a double-click's two clicks fall within egui's double-click time
-        let mut b = Harness::builder().with_size(egui::vec2(1600.0, 980.0)).with_step_dt(1.0 / 60.0).with_max_steps(10_000);
+        let mut b = crate::support::harness().with_size(egui::vec2(1600.0, 980.0)).with_step_dt(1.0 / 60.0).with_max_steps(10_000);
         if snapshots.is_some() {
             b = b.wgpu();
         }
@@ -260,6 +259,39 @@ fn transition_settings_in_effect_controls() {
     let def = filmcraft_engine::project::vtransition::find_transition("push", filmcraft_engine::project::EffectKind::VideoTransition).unwrap();
     let want = serde_json::to_value(&def.instance().params.get("direction").unwrap().value).unwrap();
     assert_eq!(d.transition(id).unwrap()["params"]["direction"], want, "Reset puts Push's own defaults back");
+}
+
+/// A right-click on a transition in the Timeline selects it and opens its settings in a popup. They edit it as Effect
+/// Controls does, in one undo step, and Escape closes the popup.
+#[test]
+fn a_right_click_on_a_transition_opens_its_settings() {
+    let mut d = Driver::demo();
+    let x = d.crossing();
+    d.ok("ui.panel.show", json!({"panel": "Program"}));
+    let popup = |field: &str| format!("timeline.transitionSettings.{field}");
+    assert!(d.find(&popup("duration")).is_none(), "premise: no popup yet");
+    let (left, top, w, h, _) = d.find(&format!("timeline.transition.{}", x.id)).expect("the transition shows");
+    let at = (left + w / 4.0, top + h / 2.0);
+    d.ok("ui.click", json!({"x": at.0, "y": at.1, "button": "right"}));
+    d.frames(4);
+    for field in ["duration", "alignment", "reverse", "reset"] {
+        assert!(d.find(&popup(field)).is_some(), "the popup has {field}");
+    }
+    assert_eq!(d.exec("sequence.inspect", json!({}))["transitionSelection"], json!([x.id]), "it is selected");
+    d.snapshot("transition-settings-popup");
+
+    d.click(&popup("alignment"));
+    d.click(&popup("alignment.option.start"));
+    let moved = d.crossing();
+    assert_eq!(moved.start, x.cut, "it starts at the cut now");
+    assert_ne!(x.start, x.cut, "premise: it did not before");
+    assert!(d.find(&popup("alignment")).is_some(), "the popup stays open after a change");
+
+    d.ok("ui.key", json!({"key": "Escape"}));
+    d.frames(4);
+    assert!(d.find(&popup("duration")).is_none(), "Escape closes the popup");
+    d.exec("edit.undo", json!({}));
+    assert_eq!(d.crossing().start, x.start, "one undo takes the change back");
 }
 
 /// Effect Controls' own timeline for a selected transition (#577): clip A, clip B and the

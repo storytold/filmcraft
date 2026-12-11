@@ -258,7 +258,7 @@ The trailer and the grades in these screenshots were built exactly this way, by 
 New to editing in FilmCraft? Follow [Getting started: video fades and audio volume keyframes](docs/getting-started-fades.md).
 
 ```sh
-cargo run --release -p filmcraft                           # the desktop app, with a demo project
+cargo run --release -p filmcraft                           # the desktop app (--demo for the demo project)
 cargo run --release -p filmcraft -- --control 9886         # plus the JSON-lines control server
 cargo run --release -p filmcraft-cli -- commands           # list every engine command
 cargo run --release -p filmcraft-cli -- mcp --headless     # MCP server without a window
@@ -331,6 +331,13 @@ Nothing below the front ends depends on a UI toolkit or OS API. `cargo xtask ci`
 **New to FilmCraft?** Download it from the [FilmCraft page on getartcraft.com](https://getartcraft.com/apps/filmcraft). That's the easiest way to install it.
 
 **Want a specific build or format?** On GitHub, the [latest release](https://github.com/storytold/filmcraft/releases/latest) has every build listed below, and [all releases](https://github.com/storytold/filmcraft/releases) has earlier versions and their notes. `<ver>` in the file names is the version number, and `SHA256SUMS.txt` lists a checksum for every file.
+
+**With [Homebrew](https://brew.sh)** on macOS or Linux, which keeps them current with `brew upgrade`:
+
+```sh
+brew install --cask filmcraft    # the app
+brew install filmcraft-cli       # the command-line tool
+```
 
 ### Windows
 
