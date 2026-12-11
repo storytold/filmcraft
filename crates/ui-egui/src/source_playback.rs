@@ -222,7 +222,7 @@ impl FilmcraftApp {
                 let fill = crate::play_ahead::spawn(mix, cursor, sr, audio.channels(), self.source_playback.clock.audio_stats.clone());
                 #[cfg(target_arch = "wasm32")]
                 let fill = {
-                    let (mix, mut cursor) = (mix, cursor);
+                    let (mut mix, mut cursor) = (mix, cursor);
                     Box::new(move |buf: &mut [f32], ch: usize| {
                         mix(cursor, buf, ch);
                         cursor = cursor.saturating_add(i64::try_from(buf.len() / ch.max(1)).unwrap_or(0));

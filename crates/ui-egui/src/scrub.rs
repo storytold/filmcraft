@@ -175,26 +175,25 @@ impl FilmcraftApp {
             // playback's own output closes only when it is stopped
             playing == sound && (self.scrub_out.is_none() || now - since < REFRESH_S)
         });
-        let mix: Option<Box<dyn FnMut(i64, &mut [f32], usize) + Send>> = if self.scrub.open && warm {
-            None
-        } else {
-            let mix = match sound {
-                Sound::Sequence(id) => Some(Box::new(crate::playback_mix(&self.session, id, sr)) as Box<dyn FnMut(i64, &mut [f32], usize) + Send>),
-                Sound::Source(id) => crate::source_playback::scrub_mix(&self.session, id, sr),
-            };
-            if mix.is_none() {
-                return;
-            }
-            mix
-        };
         let total = ((GRAIN_S * sr as f64) as i64).max(1);
-        self.scrub.ramp = ((RAMP_S * sr as f64) as i64).max(1);
-        {
-            let mut g = self.scrub.grain.lock().unwrap_or_else(PoisonError::into_inner);
-            *g = Grain { cursor: at.to_units_floor(sr as i64), left: total, total };
+        let grain = Grain { cursor: at.to_units_floor(sr as i64), left: total, total };
+        if self.scrub.open && warm {
+            *self.scrub.grain.lock().unwrap_or_else(PoisonError::into_inner) = grain;
+            self.scrub.last_move = now;
+            return;
         }
+        let mix: Box<dyn FnMut(i64, &mut [f32], usize) + Send> = match sound {
+            Sound::Sequence(id) => Box::new(crate::playback_mix(&self.session, id, sr)),
+            Sound::Source(id) => {
+                let Some(mix) = crate::source_playback::scrub_mix(&self.session, id, sr) else { return };
+                mix
+            }
+        };
+        // The device may still call the previous mixer until its worker installs the new callback.
+        self.scrub.grain.lock().unwrap_or_else(PoisonError::into_inner).end(self.scrub.ramp);
+        self.scrub.grain = Arc::new(Mutex::new(grain));
+        self.scrub.ramp = ((RAMP_S * sr as f64) as i64).max(1);
         self.scrub.last_move = now;
-        let Some(mix) = mix else { return };
         self.scrub.sound = Some((sound, now));
         let fill = grain_fill(mix, self.scrub.grain.clone(), self.scrub.ramp);
         if let Some(out) = self.scrub_out.as_mut() {
@@ -205,7 +204,10 @@ impl FilmcraftApp {
             a.stop();
             match a.start(fill) {
                 Ok(_) => self.scrub.open = true,
-                Err(e) => log::warn!("audio output unavailable for scrubbing: {e}"),
+                Err(e) => {
+                    self.scrub.open = false;
+                    log::warn!("audio output unavailable for scrubbing: {e}");
+                }
             }
         }
     }
@@ -455,6 +457,23 @@ mod tests {
             assert_eq!(scrub(&mut app, 1.5, false), 0.0, "silent without the key");
         }
         assert_eq!(heard, clips.len(), "each clip is heard as it is scrubbed");
+    }
+
+    #[test]
+    fn a_lingering_program_callback_cannot_consume_the_source_grain() {
+        let (mut app, fill) = app(false);
+        let clip = app.session.project.items.values().find(|i| i.as_media().is_some_and(|m| m.info.has_audio())).unwrap().id;
+        app.session.execute("source.open", serde_json::json!({"item": clip.0})).unwrap();
+        app.scrub_tick(0.0, true, false);
+        app.session.set_playhead(app.session.sequence_rate().tick_of(60));
+        assert!(app.scrub_tick(0.02, true, true));
+        let mut program = fill.lock().unwrap().take().unwrap();
+
+        app.session.execute("source.setPlayhead", serde_json::json!({"time": Tick::from_seconds_f64(1.0).0})).unwrap();
+        assert!(app.scrub_tick(0.04, true, true));
+        // The device can still call the previous mixer before its worker installs the replacement.
+        assert!(run(&mut program, 4800).iter().all(|s| *s == 0.0), "the pending Program grain was cancelled");
+        assert!(loudness(&fill) > 0.0, "the Source callback still has its grain");
     }
 
     /// An output that counts how often it is told to play.
