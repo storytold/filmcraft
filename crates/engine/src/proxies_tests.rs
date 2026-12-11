@@ -715,44 +715,80 @@ fn a_trimmed_transcode_starts_at_its_first_frame_and_an_untimed_one_has_no_track
     let _ = std::fs::remove_dir_all(&root);
 }
 
-/// A timecode track counts at most 255 frames a second: a faster source with a start timecode
-/// still gets its proxy, without the track and with a warning that says so, instead of none.
+/// A source timecode a timecode track can't hold, a start out of its range or a rate over 255 fps,
+/// still gets the proxy, without the track and with a warning that says so, instead of no proxy or
+/// a silent loss. A start the track holds is written, and an untimed source has nothing to report.
 #[test]
-fn a_source_too_fast_for_a_timecode_track_gets_a_proxy_and_a_warning() {
+fn a_timecode_the_proxy_cant_hold_is_reported_and_an_untimed_source_is_quiet() {
     use filmcraft_media::generators::GeneratorSource;
     use filmcraft_media::{Generator, MediaSource};
     use filmcraft_project::{ItemKind, Label, MediaClip, Project};
     use filmcraft_time::FrameRate;
-    let root = tmp_dir("proxy-fast");
-    let rate = FrameRate::new(300, 1);
-    let demo = Generator::Demo(DemoScene::Aurora);
-    let src = GeneratorSource::new(demo.clone(), W, H, rate, rate.tick_of(12));
-    let mut info = src.info().clone();
-    info.start_timecode = Some(300 * 60);
-    let clip = MediaClip {
-        media: MediaRef::Generator(demo),
-        info,
-        interpret: Default::default(),
-        mark_in: None,
-        mark_out: None,
-        markers: vec![],
-        offline: false,
-        proxy: None,
-        proxy_made_from: None,
-        identity: None,
-        last_read: None,
-    };
-    let mut p = Project::new("fast");
-    let item = p.add_item("fast", Label::Iris, ItemKind::Media(Box::new(clip)), None);
-    let source = p.item(item).unwrap().clone();
-    let out = root.join("fast.mov");
+    let root = temp_root("proxy-timecode-held");
     let preset = crate::proxies::preset("prores_proxy_quarter").unwrap();
-    let report = crate::proxies::transcode(&source, std::sync::Arc::new(src), None, &out.to_string_lossy(), preset, &Default::default()).unwrap();
-    let info = filmcraft_codecs::open_bytes("fast.mov", std::fs::read(&out).unwrap().into()).unwrap().info().clone();
-    assert!(info.video.is_some(), "the proxy has its picture");
-    assert_eq!(info.start_timecode, None);
-    assert!(report.warnings.iter().any(|w| w.contains("timecode")), "{:?}", report.warnings);
-    let _ = std::fs::remove_dir_all(&root);
+    // (rate, the source's start timecode, written, reported)
+    let cases = [
+        (FrameRate::new(300, 1), Some(300 * 60), false, true),
+        (FrameRate::FPS_25, Some(4_294_967_300), false, true),
+        (FrameRate::FPS_25, Some(25 * 60), true, false),
+        (FrameRate::FPS_25, None, false, false),
+    ];
+    for (k, (rate, start, written, reported)) in cases.into_iter().enumerate() {
+        let demo = Generator::Demo(DemoScene::Aurora);
+        let src = GeneratorSource::new(demo.clone(), W, H, rate, rate.tick_of(12));
+        let mut info = src.info().clone();
+        info.start_timecode = start;
+        let clip = MediaClip {
+            media: MediaRef::Generator(demo),
+            info,
+            interpret: Default::default(),
+            mark_in: None,
+            mark_out: None,
+            markers: vec![],
+            offline: false,
+            proxy: None,
+            proxy_made_from: None,
+            identity: None,
+            last_read: None,
+        };
+        let mut p = Project::new("timed");
+        let item = p.add_item("timed", Label::Iris, ItemKind::Media(Box::new(clip)), None);
+        let source = p.item(item).unwrap().clone();
+        let out = root.join(format!("timed{k}.mov"));
+        let report = crate::proxies::transcode(&source, std::sync::Arc::new(src), None, &out.to_string_lossy(), preset, &Default::default())
+            .unwrap_or_else(|e| panic!("case {k}: {e}"));
+        let info = filmcraft_codecs::open_bytes("timed.mov", std::fs::read(&out).unwrap().into()).unwrap().info().clone();
+        assert!(info.video.is_some(), "case {k}: the proxy has its picture");
+        assert_eq!(info.start_timecode.is_some(), written, "case {k}");
+        assert_eq!(report.warnings.iter().any(|w| w.contains("timecode")), reported, "case {k}: {:?}", report.warnings);
+    }
+}
+
+/// A proxy job that stops at a later item keeps the outputs it made, and so what they reported:
+/// the warning of the first item's dropped timecode still reaches the job's result.
+#[test]
+fn a_job_that_fails_later_keeps_the_warnings_of_what_it_made() {
+    let root = temp_root("proxy-warn-then-fail");
+    let (a, b) = (root.join("a.mov"), root.join("b.mov"));
+    make_movie(&a, DemoScene::Aurora, W, H, 12);
+    make_movie(&b, DemoScene::CityNight, W, H, 12);
+    let (mut s, items, _) = session_with(&[&a, &b]);
+    // a start no timecode track holds: the first proxy is made, without its timecode, and says so
+    s.execute("clip.modifyTimecode", json!({"item": items[0].0, "frame": 4_294_967_300_i64})).unwrap();
+    // the second file goes once the job opens the first, so the job's own open of it fails
+    let files = std::sync::Arc::new(TestFiles::default());
+    let (gone, away) = (b.clone(), b.with_extension("away"));
+    *files.after.lock().unwrap() = Some(Box::new(move || std::fs::rename(&gone, &away).unwrap()));
+    s.services = files;
+    let dest = root.join("Proxies");
+    let r = s.execute("media.createProxies", json!({"items": [items[0].0, items[1].0], "destination": dest, "wait": true, "attach": false})).unwrap();
+    let job = r["job"]["job"].as_u64().or_else(|| r["job"].as_u64()).unwrap_or_else(|| panic!("{r}"));
+    let listed = s.execute("jobs.list", json!({})).unwrap();
+    let result = &listed.as_array().unwrap().iter().find(|j| j["id"] == json!(job)).unwrap_or_else(|| panic!("{listed}"))["result"];
+    assert!(result["error"].as_str().is_some_and(|e| e.starts_with("b")), "the premise: the second item failed: {result}");
+    assert!(dest.join("a_Proxy.mov").exists(), "the first proxy is kept");
+    let warned = result["warnings"].as_array().is_some_and(|w| w.iter().any(|w| w.as_str().is_some_and(|w| w.contains("timecode"))));
+    assert!(warned, "{result}");
 }
 
 /// A project can overstate a clip's duration; the generated proxy is as long as the opened source and still attaches,

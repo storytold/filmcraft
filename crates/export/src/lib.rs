@@ -109,6 +109,9 @@ pub struct Progress {
     pub finished: AtomicBool,
     pub status: Mutex<String>,
     pub error: Mutex<Option<String>>,
+    /// What a job that failed or was cancelled still has to report about the work it finished
+    /// first (a finished job reports in its [`Report`]).
+    pub warnings: Mutex<Vec<String>>,
     /// What loudness normalization measured (when it ran).
     pub loudness: Mutex<Option<LoudnessReport>>,
     /// Readings of `done` over time, for [`Progress::eta`].

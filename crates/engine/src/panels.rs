@@ -124,8 +124,16 @@ pub fn log_jobs(s: &mut Session) {
                     // what the export said about how it ran: hardware encoding asked for, software ran
                     out.extend(report.warnings.iter().map(|w| (Level::Warning, format!("{}: {w}", j.label))));
                 }
-                Err(_) if cancelled => out.push((Level::Warning, format!("Cancelled: {}", j.label))),
-                Err(e) => out.push((Level::Error, format!("Failed: {}: {e}", j.label))),
+                Err(e) => {
+                    if cancelled {
+                        out.push((Level::Warning, format!("Cancelled: {}", j.label)));
+                    } else {
+                        out.push((Level::Error, format!("Failed: {}: {e}", j.label)));
+                    }
+                    // what the work it finished before it stopped reported
+                    let warnings = j.progress.warnings.lock().unwrap_or_else(|e| e.into_inner());
+                    out.extend(warnings.iter().map(|w| (Level::Warning, format!("{}: {w}", j.label))));
+                }
             }
             s.log.jobs.insert(j.id, true);
         } else {

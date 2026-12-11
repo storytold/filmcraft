@@ -187,8 +187,11 @@ fn transcode_with_file(
     // source counts it at the file's own rate, which Interpret Footage may have changed, so it is
     // carried over by time before the range start (at the output rate) is added.
     let file_rate = info.frame_rate();
+    // a start too large to count as time (the conversion would clamp it to another frame) is out
+    // of range too
     let start_tc = info
         .start_timecode
+        .filter(|f| file_rate.frame_at(file_rate.tick_of(*f)) == *f)
         .map(|f| rate.frame_at(file_rate.tick_of(f)))
         .and_then(|f| f.checked_add(rate.frame_at(range.start)))
         .filter(|f| u32::try_from(*f).is_ok());
@@ -203,9 +206,16 @@ fn transcode_with_file(
     {
         t.channels = AudioChannels::Surround51;
     }
-    // a source at a rate a timecode track can't count (over 255 fps) gets a proxy without one, and
-    // so without the reel the track would name, rather than no proxy
-    let tc_dropped = start_tc.is_some() && !filmcraft_export::timecode_track_supported(rate);
+    // why the source's timecode isn't written, when it has one a timecode track can't hold: a start
+    // out of the track's range, or a rate it can't count (over 255 fps). The proxy is made without
+    // the track, and so without the reel the track would name, rather than not at all. An untimed
+    // source has nothing to report.
+    let tc_dropped = match (info.start_timecode, start_tc) {
+        (None, _) => None,
+        (Some(_), None) => Some("its start is out of a timecode track's range".to_string()),
+        (Some(_), Some(_)) if !filmcraft_export::timecode_track_supported(rate) => Some(format!("a timecode track can't count {} fps", rate.as_f64())),
+        (Some(_), Some(_)) => None,
+    };
     let format = if has_v { preset.format } else { Format::Wav };
     let settings = ExportSettings {
         format,
@@ -218,7 +228,7 @@ fn transcode_with_file(
         part_of_batch: true,
         prores_profile: preset.prores.to_string(),
         audio: AudioSettings { channels, ..Default::default() },
-        timecode_track: start_tc.is_some() && !tc_dropped,
+        timecode_track: start_tc.is_some() && tc_dropped.is_none(),
         reel_name: source.metadata.get("Tape Name").cloned().unwrap_or_default(),
         output_file,
         ..Default::default()
@@ -226,8 +236,8 @@ fn transcode_with_file(
     let project = Arc::new(p);
     let provider = move |id: ItemId| (id == item).then(|| src.clone());
     let mut report = filmcraft_export::export(&project, seq, &settings, &provider, progress).map_err(|e| e.to_string())?;
-    if tc_dropped {
-        report.warnings.push(format!("{name}: no timecode or reel written, a timecode track can't count {} fps", rate.as_f64()));
+    if let Some(why) = tc_dropped {
+        report.warnings.push(format!("{name}: no timecode or reel written, {why}"));
     }
     Ok(report)
 }
@@ -495,6 +505,8 @@ fn start_job(s: &mut Session, label: String, work: Vec<(ItemId, ReservedOutput, 
         let r = match err {
             Some(e) => {
                 *prog.error.lock().unwrap_or_else(|x| x.into_inner()) = Some(e.clone());
+                // the outputs made before the failure or cancel are kept, and so is what they reported
+                *prog.warnings.lock().unwrap_or_else(|x| x.into_inner()) = warnings;
                 Err(e)
             }
             None => {
