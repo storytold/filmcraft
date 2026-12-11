@@ -48,7 +48,9 @@ fn project_of(color: [f32; 4], source: impl Fn(&GeneratorSource) -> filmcraft_me
         markers: vec![],
         offline: false,
         proxy: None,
+        proxy_made_from: None,
         identity: None,
+        last_read: None,
     };
     let item = p.add_item(&info.name, Label::Iris, ItemKind::Media(Box::new(clip)), None);
     let seq = p.new_sequence("s", SequenceSettings { width: W, height: H, frame_rate: r, ..Default::default() }, 1, 0, None);
