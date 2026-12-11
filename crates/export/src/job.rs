@@ -565,9 +565,9 @@ impl Exporter {
     /// out of the encoder. Appending `pre_skip` zeros per channel pushes them out; every full frame
     /// and one final zero-padded frame are then encoded.
     ///
-    /// `MkvWriter` (craft-libs, pinned rev) writes no `DiscardPadding`, so the trailing zeros of
-    /// the last frame cannot be trimmed exactly: the block duration says how much of it is real
-    /// audio, and the file can end with up to one frame of silence.
+    /// The trailing zeros of the last frame are trimmed exactly: the block duration says how
+    /// much of it is real audio, and its `DiscardPadding` carries the rest, so a player stops
+    /// at the last source sample instead of emitting up to a frame of silence.
     fn finish_webm_audio(&mut self, m: &mut MkvWriter<Out>) -> Result<()> {
         let Some(enc) = self.opus_encoder.as_mut() else { return Ok(()) };
         if self.opus_sample_pos == 0 && self.opus_pcm_leftover.is_empty() {
@@ -590,12 +590,16 @@ impl Exporter {
             real -= 960;
         }
         if !self.opus_pcm_leftover.is_empty() {
-            // Pad the last frame (at most 20 ms, so the nanosecond count always fits).
+            // Pad the last frame (at most 20 ms, so the nanosecond count always fits) and mark
+            // the padding for discard: `real` is this frame's real audio (the appended
+            // lookahead zeros are part of it, their priming counterpart is already accounted
+            // for by the pts shift above).
             let duration_ns = real as u64 * 1_000_000_000 / 48_000;
+            let discard_padding_ns = (960 - real) as i64 * 1_000_000_000 / 48_000;
             self.opus_pcm_leftover.resize(frame_floats, 0.0);
             let encoded = enc.encode_float(&self.opus_pcm_leftover[..frame_floats]).map_err(|e| ExportError::Io(e.to_string()))?;
             let pts_ns = opus_pts_ns(self.opus_sample_pos, delay_ns)?;
-            m.write_frame(1, pts_ns, true, &encoded, Some(duration_ns)).map_err(|e| ExportError::Io(e.to_string()))?;
+            m.write_frame_with_discard_padding(1, pts_ns, true, &encoded, Some(duration_ns), discard_padding_ns).map_err(|e| ExportError::Io(e.to_string()))?;
             self.opus_pcm_leftover.clear();
             self.opus_sample_pos += 960;
         }

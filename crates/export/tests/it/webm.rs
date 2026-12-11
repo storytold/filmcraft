@@ -114,6 +114,26 @@ fn decode_webm_audio(bytes: &[u8]) -> Vec<Vec<f32>> {
     out
 }
 
+/// The `DiscardPadding` (ns) on the last audio packet of a WebM file.
+fn last_audio_discard_ns(bytes: &[u8]) -> i64 {
+    let webm = craft_media::matroska::open(bytes).unwrap();
+    let track = webm.tracks.iter().position(|t| t.kind == TrackKind::Audio).expect("an audio track");
+    let mut last = None;
+    for packet in craft_media::matroska::Demuxer::from_slice(bytes).unwrap() {
+        let packet = packet.unwrap();
+        if packet.track == track {
+            last = packet.discard_padding_ns;
+        }
+    }
+    last.expect("the last audio packet carries DiscardPadding")
+}
+
+/// How many samples a `DiscardPadding` of `ns` nanoseconds trims at 48 kHz.
+fn discard_samples(ns: i64) -> usize {
+    assert!(ns >= 0, "the final packet's padding is positive, got {ns}");
+    ((ns as u64 * 48_000 + 500_000_000) / 1_000_000_000) as usize
+}
+
 /// Assert `tail`, the last samples of a decoded export starting at source sample `first`, is
 /// the 440 Hz tone the source plays there: not silence, and not an earlier part of the tone.
 fn assert_source_tail(tail: &[f32], first: usize) {
@@ -162,10 +182,18 @@ fn a_webm_export_writes_vp9_video_and_opus_audio_tracks() {
     let range_ms = range.duration.to_units_floor(1000).max(0);
     assert!((audio_end_ms - range_ms).abs() <= frame_ms as i64, "the audio track ends {audio_end_ms} ms into a {range_ms} ms range");
 
-    // A range that ends inside a frame still decodes to the last source samples.
+    // A range that ends inside a frame still decodes to the last source samples, and the final
+    // packet's DiscardPadding trims exactly the zero padding after them.
     let decoded = decode_webm_audio(&bytes);
-    assert!(decoded[0].len() >= total_samples, "the last source samples are missing: {} < {total_samples}", decoded[0].len());
-    assert!(decoded[0].len() <= total_samples + 960, "at most one padded Opus frame follows the source: {} > {}", decoded[0].len(), total_samples + 960);
+    let discard_ns = last_audio_discard_ns(&bytes);
+    assert!(discard_ns > 0, "the padded final packet carries DiscardPadding");
+    assert_eq!(
+        decoded[0].len() - discard_samples(discard_ns),
+        total_samples,
+        "audible samples after DiscardPadding: {} decoded - {} discarded != {total_samples} source samples",
+        decoded[0].len(),
+        discard_samples(discard_ns)
+    );
     assert_source_tail(&decoded[0][total_samples - 960..total_samples], total_samples - 960);
 }
 
@@ -211,13 +239,16 @@ fn a_webm_export_keeps_the_audio_tail_on_an_exact_frame_multiple() {
     assert_eq!(total_samples % 960, 0, "the range is an exact Opus frame multiple");
     let (bytes, _) = export_webm(&p, seq, &sources, range, "exact");
     let decoded = decode_webm_audio(&bytes);
+    let discard_ns = last_audio_discard_ns(&bytes);
+    assert!(discard_ns > 0, "the flushed final packet carries DiscardPadding");
     for (ch, samples) in decoded.iter().enumerate() {
         assert!(samples.len() >= total_samples, "channel {ch}: the last source samples are still inside the encoder: {} < {total_samples}", samples.len());
-        assert!(
-            samples.len() <= total_samples + 960,
-            "channel {ch}: at most one padded Opus frame follows the source: {} > {}",
+        assert_eq!(
+            samples.len() - discard_samples(discard_ns),
+            total_samples,
+            "channel {ch}: audible samples after DiscardPadding: {} decoded - {} discarded != {total_samples} source samples",
             samples.len(),
-            total_samples + 960
+            discard_samples(discard_ns)
         );
         assert_source_tail(&samples[total_samples - 960..total_samples], total_samples - 960);
     }
