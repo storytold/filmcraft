@@ -150,31 +150,42 @@ fn centroid_cache() -> &'static CentroidCache {
 
 /// Auto Reframe: keeps the subject (a saliency centroid averaged over a time window set by the
 /// Motion Preset) in a window of the target aspect, which Reframe Zoom narrows. On the sequence's
-/// aspect, the layer covers the frame ([`super::reframes_to_sequence`]); a chosen aspect expects
-/// the clip placed so its centred window of that aspect fills the frame (Fill Frame does it).
+/// aspect, the layer covers the frame ([`super::reframes_to_sequence`]); one it leaves smaller than
+/// the frame (a masked Auto Reframe) zooms inside itself to the frame's size. A chosen aspect
+/// expects the clip placed so its centred window of that aspect fills the frame (Fill Frame does it).
 pub fn auto_reframe(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
     let (lw, lh) = (img.w as f64, img.h as f64);
-    // the aspect of the window, in layer pixels
-    let r = match (chv(e, "aspect"), cx.env) {
+    // the aspect of the window, in layer pixels, and the frame's size there when the layer is
+    // smaller than it
+    let (r, frame) = match (chv(e, "aspect"), cx.env) {
         (0, Some(env)) => {
             // the frame's, as the layer sees it: the box around the frame mapped back into the
             // layer, so pixel aspects, a non-uniform Scale and Rotation count (a quarter turn swaps
             // the sides)
             let Some(i) = env.layer_to_output().inverse() else { return };
             let (sw, sh) = env.sequence_size();
-            let (sw, sh) = (sw as f64, sh as f64);
-            ((i.a * sw).abs() + (i.c * sh).abs()) / ((i.b * sw).abs() + (i.d * sh).abs())
+            let o = env.output_scale();
+            let (sw, sh) = (sw as f64 * o, sh as f64 * o);
+            let (fw, fh) = ((i.a * sw).abs() + (i.c * sh).abs(), (i.b * sw).abs() + (i.d * sh).abs());
+            (fw / fh, (fw > lw * (1.0 + 1e-6) || fh > lh * (1.0 + 1e-6)).then_some((fw, fh)))
         }
         (0, None) => return,
-        (a, _) => [16.0 / 9.0, 9.0 / 16.0, 1.0, 4.0 / 5.0, 16.0 / 9.0][a.min(4) as usize],
+        (a, _) => ([16.0 / 9.0, 9.0 / 16.0, 1.0, 4.0 / 5.0, 16.0 / 9.0][a.min(4) as usize], None),
     };
     if !(r.is_finite() && r > 0.0) {
         return;
     }
     let target = if lw / lh > r { (lh * r, lh) } else { (lw, lw / r) };
-    let z = (fv(e, "zoom", cx) as f64 / 100.0).max(1.0);
-    // window of the source that stays visible
-    let (vw, vh) = (target.0.min(lw) / z, target.1.min(lh) / z);
+    let zoom = (fv(e, "zoom", cx) as f64 / 100.0).max(1.0);
+    let (z, (vw, vh)) = match frame {
+        // a layer smaller than the frame zooms inside itself to the frame's size, and the window
+        // of the source that stays visible is the frame's
+        Some((fw, fh)) => {
+            let z = zoom * (fw / lw).max(fh / lh);
+            (z, (fw.min(lw * z) / z, fh.min(lh * z) / z))
+        }
+        None => (zoom, (target.0.min(lw) / zoom, target.1.min(lh) / zoom)),
+    };
     let (half, step) = [(1.0, 0.25), (0.5, 0.125), (0.15, 0.05)][chv(e, "preset").min(2) as usize];
     let subject = match cx.env {
         Some(env) => {

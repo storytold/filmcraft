@@ -1470,6 +1470,21 @@ fn auto_reframe_follows_the_subject() {
     assert_eq!(img.px, raw.px);
 }
 
+#[test]
+fn auto_reframe_zooms_inside_a_layer_smaller_than_the_frame() {
+    // A masked Auto Reframe on the sequence's aspect leaves the layer at Motion's size (here the
+    // 160 x 90 layer sits 1:1 in a 90 x 160 frame), so the effect zooms inside it, to the frame's
+    // height: 160 / 90.
+    fn disc(x: f64, y: f64, _t: f64) -> [f32; 3] {
+        if (x - 110.0).hypot(y - 45.0) < 10.0 { [0.8; 3] } else { [0.2; 3] }
+    }
+    let env = ClipEnv { w: 160, h: 90, fps: 24.0, secs: 1.0, now: 0.5, key: 0xBEF1, seq: (90, 160), pic: disc };
+    let mut img = env.render(0.5, 1.0);
+    crate::effects::apply(&mut img, &inst("auto_reframe"), &FxCtx { seconds: 0.5, env: Some(&env), ..cx() });
+    let width = (0..160).filter(|&x| img.get(x, 45)[0] > 0.5).count();
+    assert!(width > 30, "the disc, 20 px wide, is {width} px wide");
+}
+
 // ------------------------------------------------------------------ through the compositor
 
 mod pipeline {
