@@ -202,6 +202,11 @@ pub trait Services: Send + Sync {
     fn write_file_new(&self, _path: &str, _data: &[u8]) -> std::io::Result<()> {
         Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "exclusive file creation is unavailable on this host"))
     }
+    /// [`Services::write_file_new`] into a folder that is there already: a missing one is an error, and is never made.
+    /// The default is for hosts that have no folders.
+    fn write_file_new_in_folder(&self, path: &str, data: &[u8]) -> std::io::Result<()> {
+        self.write_file_new(path, data)
+    }
     /// Size of a file in bytes (an error when it is missing). Hosts should override this: the
     /// default reads the whole file.
     fn file_size(&self, path: &str) -> std::io::Result<u64> {
@@ -252,6 +257,10 @@ pub trait Services: Send + Sync {
     fn home_dir(&self) -> Option<String> {
         None
     }
+    /// The user's Documents folder, wherever the system has it.
+    fn documents_dir(&self) -> Option<String> {
+        None
+    }
 }
 
 /// Native filesystem services.
@@ -277,12 +286,10 @@ impl Services for FsServices {
                 error
             }
         })?;
-        match std::fs::symlink_metadata(path) {
-            Ok(_) => return Err(std::io::ErrorKind::AlreadyExists.into()),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => return Err(e),
-        }
-        filmcraft_format::atomic_write_new(path, data)
+        publish_new(path, data)
+    }
+    fn write_file_new_in_folder(&self, path: &str, data: &[u8]) -> std::io::Result<()> {
+        publish_new(std::path::Path::new(path), data)
     }
     fn file_size(&self, path: &str) -> std::io::Result<u64> {
         let m = std::fs::metadata(path)?;
@@ -312,6 +319,12 @@ impl Services for FsServices {
     fn home_dir(&self) -> Option<String> {
         media_browser::std_home_dir()
     }
+    fn documents_dir(&self) -> Option<String> {
+        #[cfg(not(target_arch = "wasm32"))]
+        return dirs::document_dir().map(|dir| dir.to_string_lossy().into_owned());
+        #[cfg(target_arch = "wasm32")]
+        None
+    }
     fn read_range(&self, path: &str, offset: u64, len: usize) -> std::io::Result<Vec<u8>> {
         use std::io::{Read, Seek, SeekFrom};
         let mut f = std::fs::File::open(path)?;
@@ -319,6 +332,15 @@ impl Services for FsServices {
         let mut out = Vec::with_capacity(len);
         f.take(len as u64).read_to_end(&mut out)?;
         Ok(out)
+    }
+}
+
+/// Write the new file `path`, in a folder that is there.
+fn publish_new(path: &std::path::Path, data: &[u8]) -> std::io::Result<()> {
+    match std::fs::symlink_metadata(path) {
+        Ok(_) => Err(std::io::ErrorKind::AlreadyExists.into()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => filmcraft_format::atomic_write_new(path, data),
+        Err(e) => Err(e),
     }
 }
 
