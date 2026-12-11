@@ -181,6 +181,10 @@ impl AudioOut {
     /// via the pending mark; blocking callers must refuse delivery instead of exporting with
     /// the initial gain.
     pub fn measure(&mut self, settings: &ExportSettings, sources: &dyn SourceProvider, cancel: &dyn Fn() -> bool) -> Result<bool> {
+        // Consume any mark left by an earlier job on this thread (mirrors the stepped
+        // caller's entry take): otherwise a loudness-disabled measure returns with it
+        // still set, and delivery refuses a clean first pull as still-loading.
+        let _ = filmcraft_media::pending::take();
         let ln = &settings.effects.loudness;
         if !ln.enabled {
             return Ok(true);
@@ -416,8 +420,10 @@ impl AudioOut {
             c.resize(n_out, 0.0);
         }
         self.out = until;
-        if self.out >= self.end && !self.measuring {
-            // delivery is done: free the temporary file now
+        // Delivery is done only when this pull was clean: a deferred read marks the
+        // thread, and the caller's restore would rewind onto a missing store. Peeking
+        // (not taking) leaves the caller's own pending check untouched.
+        if self.out >= self.end && !self.measuring && !filmcraft_media::pending::is_set() {
             self.store = None;
         }
         Ok(Some(buf))
