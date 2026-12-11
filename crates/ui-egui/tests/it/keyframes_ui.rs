@@ -434,3 +434,28 @@ fn keyframe_menu_clear_deletes_only_the_clicked_keyframe_of_a_selection() {
     assert_eq!((scale.len(), position), (1, 1), "2 of 3 keyframes remain: {scale:?}");
     assert!(!scale.contains(&time), "the right-clicked Scale keyframe is the one deleted");
 }
+
+/// #5706: the lanes stop short of the list's scrollbar, so a keyframe on the clip's last frame can
+/// be clicked on its far half; the room this leaves on the ruler does not take the playhead past
+/// the clip.
+#[test]
+fn a_keyframe_on_the_last_frame_clears_the_scrollbar() {
+    let (mut d, clip) = Driver::demo();
+    let seq = d.harness.state().session.active_sequence().unwrap();
+    let frame = seq.settings.frame_rate.frame_duration();
+    let item = seq.find_item(ClipId(clip.id)).unwrap().1.clone();
+    let end = item.start + item.duration;
+    let keys = lane_keys(&mut d, &clip, &[("scale", 1.0), ("scale", (end - frame).seconds())]);
+    let id = key_id(&mut d, &keys[1]);
+    d.reveal(&id);
+    let at = center(d.rect(&id));
+    d.ok("ui.click", json!({"x": at.x + 4.0, "y": at.y}));
+    d.frames(3);
+    assert_eq!(d.harness.state().ui.keyframe_selection, keys[1..], "a press right of the diamond's centre selects it");
+    let ruler = d.rect("effectControls.ruler");
+    let from = center(ruler);
+    let to = egui::pos2((ruler[0] + ruler[2]) as f32 - 1.0, from.y);
+    d.press_drag(from, to, egui::Modifiers::NONE);
+    d.release(to, egui::Modifiers::NONE);
+    assert!(Tick(d.playhead()) <= end, "the playhead stays inside the clip");
+}
