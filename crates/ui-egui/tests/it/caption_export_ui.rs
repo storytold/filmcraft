@@ -5,7 +5,7 @@
 use std::sync::mpsc::channel;
 use std::sync::{Arc, Mutex};
 
-use crate::support::{Drive, builder, driver, start};
+use crate::support::{Drive, builder, driver, save_snapshot, start, with_snapshots};
 use craft::host::{Picked, ScriptedFiles};
 use craft::window::system::NoWindows;
 use filmcraft_engine::Session;
@@ -35,7 +35,7 @@ impl Driver {
         let host_files = files.clone();
         let typed = Arc::<Mutex<Option<String>>>::default();
         let app = FilmcraftApp::new(session, &egui::Context::default()).with_control(rx);
-        let harness = builder().build_eframe(move |cc| {
+        let harness = with_snapshots(builder()).build_eframe(move |cc| {
             framework::install_headless_with(&cc.egui_ctx, Arc::new(NoWindows), HostServices { files: host_files, ..HostServices::headless() });
             app
         });
@@ -44,12 +44,29 @@ impl Driver {
 
     /// Export WebVTT through the dialog, typing `name` in the save panel.
     fn export_vtt_as(&mut self, name: &str) {
+        self.export_as("vtt", name);
+    }
+
+    /// Export `format` through the dialog, typing `name` in the save panel.
+    fn export_as(&mut self, format: &str, name: &str) {
         *self.typed.lock().unwrap() = Some(name.to_string());
-        self.ok("ui.menu.invoke", json!({"id": "captions.export", "params": {"format": "vtt"}}));
+        self.ok("ui.menu.invoke", json!({"id": "captions.export", "params": {"format": format}}));
         self.frames(3);
         self.ok("ui.click", json!({"id": "captionExport.ok"}));
         self.frames(4);
         self.answer_save();
+    }
+
+    /// The warnings the dialog lists, from the UI state it shows.
+    fn warnings(&mut self) -> Vec<String> {
+        let v = self.ok("ui.inspect", json!({}))["ui"]["caption_export_warnings"]["warnings"].clone();
+        serde_json::from_value(v).unwrap_or_default()
+    }
+
+    /// The automation ids of the warnings dialog on screen.
+    fn warning_ids(&mut self) -> Vec<String> {
+        let v = self.ok("ui.elements", json!({"prefix": "captionExport.warnings"}));
+        v.as_array().into_iter().flatten().filter_map(|e| e["id"].as_str()).map(str::to_string).collect()
     }
 
     fn status(&mut self) -> String {
@@ -202,4 +219,45 @@ fn caption_export_in_the_browser_writes_where_the_web_host_downloads() {
     assert!(d.files.requests().is_empty(), "no save panel is asked for a path");
     let vtt = services.file("/exports/Main_Edit.vtt").map(String::from_utf8).and_then(Result::ok);
     assert!(vtt.as_deref().is_some_and(|v| v.starts_with("WEBVTT")), "captions written: {vtt:?}; status {}", d.status());
+}
+
+/// An export whose file can't hold every caption as it is lists the export's warnings in a dialog
+/// until Close (#4155: EBU STL writes `?` for characters outside ISO/IEC 6937; #4156: SCC cuts a
+/// caption to the rows CEA-608 shows). An export with nothing to report shows no dialog.
+#[test]
+fn caption_export_lists_what_the_file_could_not_hold() {
+    let dir = tmp("warnings");
+    let mut s = Session::default();
+    s.execute("file.newSequence", json!({"name": "Main Edit", "fps": 29.97, "audio": 1, "video": 1})).unwrap();
+    s.execute("captions.add", json!({"text": "Привет, мир", "seconds": 1.0})).unwrap();
+    let rows = (1..=20).map(|i| format!("Row {i}")).collect::<Vec<_>>().join("\n");
+    s.execute("captions.add", json!({"text": rows, "seconds": 4.0})).unwrap();
+    // what `captions.export` itself reports for each file
+    let engine = |s: &mut Session, name: &str| -> Vec<String> {
+        let v = s.execute("captions.export", json!({"path": dir.join(format!("engine-{name}")).to_string_lossy()})).unwrap();
+        serde_json::from_value(v["warnings"].clone()).unwrap()
+    };
+    let stl = engine(&mut s, "subs.stl");
+    let scc = engine(&mut s, "subs.scc");
+    assert!(!stl.is_empty() && !scc.is_empty(), "the captions lose something in both: {stl:?} {scc:?}");
+    let mut d = Driver::new(s, dir.clone());
+
+    for (format, name, expected) in [("stl", "subs.stl", &stl), ("scc", "subs.scc", &scc)] {
+        d.export_as(format, name);
+        assert!(dir.join(name).exists(), "{name} written");
+        save_snapshot(&mut d, 3, &format!("caption-export-{format}.png"));
+        assert_eq!(&d.warnings(), expected, "{name}: the dialog lists every warning of the export");
+        let ids = d.warning_ids();
+        assert!(ids.iter().any(|id| id == "captionExport.warnings.close"), "{name}: the dialog is on screen: {ids:?}");
+        d.ok("ui.click", json!({"id": "captionExport.warnings.close"}));
+        d.frames(3);
+        assert!(d.warning_ids().is_empty() && d.warnings().is_empty(), "{name}: Close closes it");
+    }
+
+    // SubRip holds the text as it is: no dialog
+    d.export_as("srt", "subs.srt");
+    d.frames(3);
+    assert!(dir.join("subs.srt").exists());
+    assert!(d.warning_ids().is_empty() && d.warnings().is_empty(), "no warnings, no dialog: {}", d.status());
+    let _ = std::fs::remove_dir_all(dir);
 }

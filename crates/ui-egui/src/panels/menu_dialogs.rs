@@ -430,6 +430,10 @@ fn run(app: &mut FilmcraftApp, command: &str, mut p: Value) -> Result<Option<Str
     if command == "sequence.transcribe" && p["language"] == "auto" {
         p.as_object_mut().map(|m| m.remove("language"));
     }
+    // without the speech model, ask to download it first, then transcribe (G19)
+    if command == "sequence.transcribe" && crate::panels::speech_model::request(app, command, p.clone()) {
+        return Ok(None);
+    }
     // the as-shot white balance takes no temperature / tint
     if command == "clip.sourceSettings"
         && p["whiteBalance"] == "asShot"
