@@ -2548,6 +2548,39 @@ fn two_copies_of_a_path_landing_together_both_reach_its_items() {
     );
 }
 
+/// Two proxy jobs on one item finishing together, the second's copy of another file at the
+/// first's size and time (replaced in place between the two opens): the jobs apply in the order
+/// they were queued, so the item records the later copy and keeps the later job's proxy, and the
+/// read asked for there, finding that file, leaves the proxy current.
+#[test]
+fn proxy_jobs_finishing_together_apply_in_the_order_they_were_queued() {
+    let Proxied { mut s, item, root, a, proxy, .. } = proxied("jobs-in-queue-order");
+    let saved = root.join("p.fcproj").to_string_lossy().into_owned();
+    s.execute("file.saveAs", json!({"path": saved})).unwrap();
+    let stamp = std::time::SystemTime::now() + std::time::Duration::from_secs(2);
+    std::fs::File::options().write(true).open(&a).unwrap().set_modified(stamp).unwrap(); // so the open reads the file anew
+    let files = std::sync::Arc::new(TestFiles::default());
+    let (release, reached) = files.hold_next_reader(false);
+    let mut t = Session::new(files.clone());
+    t.execute("file.open", json!({"path": saved})).unwrap();
+    reached.recv_timeout(std::time::Duration::from_secs(60)).expect("the open's job is about to read the file");
+    let (first, second) = (root.join("first.mp4"), root.join("second.mp4"));
+    std::fs::copy(&proxy, &first).unwrap();
+    std::fs::copy(&proxy, &second).unwrap();
+    let earlier = t.media.open_copy(&t.project, item, &*t.services).unwrap();
+    another_at_its_size_and_time(&a);
+    let later = t.media.open_copy(&t.project, item, &*t.services).unwrap();
+    queue_finished(&mut t, item, crate::proxies::OnDone::AttachProxies, &first, earlier);
+    queue_finished(&mut t, item, crate::proxies::OnDone::AttachProxies, &second, later);
+    crate::proxies::poll(&mut t);
+    let m = t.project.item(item).unwrap().as_media().unwrap().clone();
+    assert_eq!(m.proxy, Some(MediaRef::File { path: second.to_string_lossy().into_owned() }), "the job queued last is applied last");
+    release.send(()).unwrap();
+    reads_landed(&mut t);
+    let m = t.project.item(item).unwrap().as_media().unwrap().clone();
+    assert!(!m.proxy_is_stale(), "the read finds the file the later copy read, so its proxy is current");
+}
+
 /// The read that lands over a proxy job's copy is the path's latest read thereafter: an undo
 /// takes that read, not the copy's, so a history change can't make the copy's file current
 /// again behind the read that replaced it.

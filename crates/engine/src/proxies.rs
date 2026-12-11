@@ -508,8 +508,12 @@ pub fn poll(s: &mut Session) {
         .filter(|(_, pj)| s.jobs.iter().find(|j| j.id == pj.job).is_none_or(|j| j.progress.finished.load(Ordering::Relaxed)))
         .map(|(i, _)| i)
         .collect();
-    for i in finished.into_iter().rev() {
-        let pj = s.media_jobs.remove(i);
+    // taken out from the back, so each index still names its job, and applied in the order they
+    // were queued: a job's copy lands as its item's record, so of two jobs on one path the one
+    // queued later lands and attaches after the earlier one, not before it
+    let mut done: Vec<_> = finished.into_iter().rev().map(|i| s.media_jobs.remove(i)).collect();
+    done.reverse();
+    for pj in done {
         let outs = std::mem::take(&mut *pj.outputs.lock().unwrap_or_else(|e| e.into_inner()));
         if pj.epoch != s.document_epoch {
             // the project was replaced under the job: its ids may now name unrelated items
