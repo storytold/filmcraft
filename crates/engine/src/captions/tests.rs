@@ -650,6 +650,53 @@ fn mcc_sidecar_has_a_packet_on_every_exported_frame_on_request() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// The frame each MCC packet is labelled with (`HH:MM:SS;FF`, counted at MCC's 29.97 fps, drop-frame).
+fn mcc_label_frames(bytes: &[u8]) -> Vec<i64> {
+    let rate = filmcraft_captions::mcc::RATE;
+    let labels = String::from_utf8_lossy(bytes).lines().filter_map(|l| l.split_once('\t').map(|(tc, _)| tc.to_string())).collect::<Vec<_>>();
+    labels
+        .iter()
+        .map(|tc| {
+            let f: Vec<i64> = tc.split([':', ';']).map(|n| n.parse().unwrap()).collect();
+            let label = Tick(TICKS_PER_SECOND * (f[0] * 3600 + f[1] * 60 + f[2])) + filmcraft_time::FrameRate::new(30, 1).tick_of(f[3]);
+            filmcraft_captions::label_frame(label, rate, true)
+        })
+        .collect()
+}
+
+/// A ranged MCC sidecar with a packet on every frame, from a master starting at 01:00:00;00: the
+/// packets carry the master's time codes (#4130) and cover exactly the exported frames, one label
+/// after the other, rather than the sequence's first frames (#4024).
+#[test]
+fn every_frame_mcc_sidecar_of_a_range_pads_the_exported_frames_with_master_time_codes() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut s, _) = timecoded_sequence(29.97, 107_892, 12.0); // 01:00:00;00, a caption at 12 s
+    let rate = filmcraft_captions::mcc::RATE;
+    let (in_frame, out_frame) = (300, 600); // 01:00:10;00 up to 01:00:20;00
+    let export = |s: &mut Session, name: &str, every_frame: bool| {
+        let out = dir.path().join(format!("{name}.wav")).to_string_lossy().to_string();
+        let p = json!({"format": "wav", "path": out, "wait": true, "range": "custom", "startTime": rate.tick_of(in_frame).0,
+            "endTime": rate.tick_of(out_frame).0, "captionSidecar": "mcc", "captionSidecarEveryFrame": every_frame});
+        s.execute("file.exportMedia", p).unwrap();
+        std::fs::read(dir.path().join(format!("{name}.mcc"))).unwrap()
+    };
+    let sparse = export(&mut s, "sparse", false);
+    let padded = export(&mut s, "padded", true);
+    assert_eq!(first_time_code(&padded), "01:00:10;00", "the first packet is the first exported frame's");
+    let frames = mcc_label_frames(&padded);
+    let exported: Vec<i64> = (107_892 + in_frame..107_892 + out_frame).collect();
+    assert!(frames.len() >= exported.len(), "{} packets for {} frames", frames.len(), exported.len());
+    assert_eq!(frames[..exported.len()], exported[..], "a packet on every exported frame, each labelled one frame after the last");
+    assert!(frames[exported.len()..].iter().all(|f| *f >= 107_892 + out_frame), "only end-of-caption packets after the last frame");
+    // the caption keeps the time codes the sparse sidecar gives it
+    let read = |b: &[u8]| {
+        filmcraft_captions::parse(b, filmcraft_captions::Format::Mcc).unwrap().cues.iter().map(|c| (c.start, c.end, c.text.clone())).collect::<Vec<_>>()
+    };
+    let caption = read(&sparse);
+    assert_eq!(caption.len(), 1, "{caption:?}");
+    assert_eq!(read(&padded), caption, "padding keeps the caption's time codes");
+}
+
 #[test]
 fn caption_track_styles_copy_paste_and_saved_presets_are_undoable_and_persisted() {
     let dir = std::env::temp_dir().join(format!("fc-caption-style-presets-{}", std::process::id()));
