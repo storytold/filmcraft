@@ -517,7 +517,7 @@ mod tests {
         assert_eq!(v.timeline_ui, TimelineUiSettings::default(), "the damaged block falls back to the defaults");
         // unknown ids are not this crate's business (the editor checks them against the project)
         doc["view"] = serde_json::json!({"open_sequences": [424242]});
-        assert_eq!(decode(&serde_json::to_vec(&doc).unwrap()).unwrap().view.unwrap().open_sequences, [ItemId(424242)]);
+        assert_eq!(decode(&serde_json::to_vec(&doc).unwrap()).unwrap().view.unwrap().open_sequences, [filmcraft_project::ItemId(424242)]);
     }
 
     #[test]

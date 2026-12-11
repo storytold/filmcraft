@@ -1499,8 +1499,9 @@ pub fn commands() -> Vec<CommandSpec> {
         sc!("shortcuts.resetCommandToDefault", "Reset Shortcut to Default", r#"{"command":id}"#, true, |s, p| {
             let id = str_p(p, "command").ok_or_else(|| bad("shortcuts.resetCommandToDefault", "need `command`"))?;
             s.shortcuts.reset_command_to_default(id).map_err(err("shortcuts.resetCommandToDefault"))?;
-            Ok(json!({"command": id, "shortcuts": s.shortcuts.for_command(id).iter().map(|binding| binding.keys.clone()).collect::<Vec<_>>()}))
-        }),        sc!("shortcuts.clear", "Clear Shortcut", r#"{"command":id,"keys":str?,"panel":str?}"#, true, |s, p| {
+            Ok(json!({"command": id, "shortcuts": s.shortcuts.for_command(id).iter().map(|(keys, _)| keys.clone()).collect::<Vec<_>>()}))
+        }),
+        sc!("shortcuts.clear", "Clear Shortcut", r#"{"command":id,"keys":str?,"panel":str?}"#, true, |s, p| {
             let id = str_p(p, "command").ok_or_else(|| bad("shortcuts.clear", "need `command`"))?;
             let n = s.shortcuts.clear(id, str_p(p, "keys"), str_p(p, "panel")).map_err(err("shortcuts.clear"))?;
             Ok(json!({"removed": n}))

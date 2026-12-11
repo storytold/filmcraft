@@ -86,7 +86,7 @@ fn a_clean_view_change_writes_a_compact_journal_but_is_not_offered_as_recovery()
     let last_view_sent = s.persistence.as_ref().unwrap().last_view_sent.expect("the first view change records its coalescing time");
     s.state.timeline_ui.smooth_animations = true;
     s.view_changed();
-    s.sync_persistence_at(last_view_sent + std::time::Duration::from_millis(1));
+    s.sync_persistence_at(last_view_sent + std::time::Duration::from_millis(1), true);
     assert_ne!(s.persistence.as_ref().unwrap().last_sent.as_ref().unwrap().view_epoch, s.view_epoch, "per-frame view updates are coalesced");
     s.shutdown();
     let final_view: filmcraft_project::ProjectView = serde_json::from_slice(&std::fs::read(session_dir.join("snapshot.fcproj")).unwrap()).unwrap();

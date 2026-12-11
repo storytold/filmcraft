@@ -91,7 +91,6 @@ where
 {
     let value = serde_json::Value::deserialize(deserializer)?;
     Ok(serde_json::from_value(value).unwrap_or_default())
-
 }
 /// Project-scoped Timeline display and interaction settings. These are serialized beside the
 /// project content, not in it. Deserialization tolerates a damaged settings block, and [`Self::checked`]

@@ -44,6 +44,7 @@ impl FilmcraftApp {
         // A session whose preferences are not persisted (tests, a run with no data folder) keeps its theme
         // selection to itself rather than sharing the suite folder with every suite app on the machine.
         let theme = appearance::open_store(&session.prefs.appearance.last_suite, ctx, session.prefs_path.is_none());
+        let timeline_document_epoch = session.document_epoch;
         Self {
             session,
             script_practice: None,
@@ -142,6 +143,7 @@ impl FilmcraftApp {
             last_timeline_center_x: 500.0,
             font_source: appearance::FontSource::default(),
             timeline_view_of: None,
+            timeline_view_document_epoch: timeline_document_epoch,
             window_files: Vec::new(),
             timeline_view_last: None,
             fps: 60.0,

@@ -420,6 +420,9 @@ pub struct FilmcraftApp {
     /// The sequence whose view `ui.timeline` holds, and that view as it was last exchanged with
     /// `session.state.timeline_views` (see `sync_timeline_view`).
     timeline_view_of: Option<filmcraft_engine::project::ItemId>,
+    /// The document (`Session::document_epoch`) that `timeline_view_of` belongs to: reopening the same
+    /// path gives a new document whose stored view must replace the buffered one.
+    timeline_view_document_epoch: u64,
     /// Files dropped on the dock's floating windows last frame; the dock area reports them after
     /// the panels have drawn, so they are imported next frame.
     window_files: Vec<craft::ui::runtime::drag::OsFile>,

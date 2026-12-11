@@ -8,44 +8,88 @@ impl FilmcraftApp {
     /// sequence's automatic first fit has run.
     pub(crate) fn explicit_timeline_view_edit(&mut self, keep_pending_fit: bool) {
         let Some(active) = self.session.state.active_sequence else { return };
+        self.timeline_view_document_epoch = self.session.document_epoch;
         if keep_pending_fit {
             self.tl.track_anim = None;
-            self.session.state.timeline_pending_fits.insert(active);
-            let shown = filmcraft_engine::project::SequenceView {
+            let Some(shown) = (filmcraft_engine::project::SequenceView {
                 pps: 40.0,
                 scroll: 0.0,
                 v_scroll: self.ui.timeline.v_scroll,
                 a_scroll: self.ui.timeline.a_scroll,
                 video_track_h: self.ui.timeline.video_track_h,
                 audio_track_h: self.ui.timeline.audio_track_h,
+            })
+            .checked() else {
+                return;
             };
-            let previous = self.session.state.timeline_views.insert(active, shown);
+            let pending_fit_changed = self.session.state.timeline_pending_fits.insert(active);
+            let previous = self.session.state.timeline_views.insert(active, shown).and_then(|view| view.checked());
             self.timeline_view_of = Some(active);
             self.timeline_view_last = None;
-            if previous != Some(shown) {
+            if previous != Some(shown) || pending_fit_changed {
                 self.session.view_changed();
                 self.session.sync_persistence();
             }
             return;
         }
-        self.session.state.timeline_pending_fits.remove(&active);
-        self.ui.timeline.fit_requested = false;
-        self.ui.timeline.fit_empty = None;
-        let shown = filmcraft_engine::project::SequenceView {
+        let Some(shown) = (filmcraft_engine::project::SequenceView {
             pps: self.ui.timeline.target_pps,
             scroll: self.ui.timeline.target_scroll,
             v_scroll: self.ui.timeline.v_scroll,
             a_scroll: self.ui.timeline.a_scroll,
             video_track_h: self.ui.timeline.video_track_h,
             audio_track_h: self.ui.timeline.audio_track_h,
+        })
+        .checked() else {
+            return;
         };
-        let Some(shown) = shown.checked() else { return };
+        let pending_fit_changed = self.session.state.timeline_pending_fits.remove(&active);
+        self.ui.timeline.fit_requested = false;
+        self.ui.timeline.fit_empty = None;
         let previous = self.session.state.timeline_views.insert(active, shown).and_then(|view| view.checked());
         self.timeline_view_of = Some(active);
         self.timeline_view_last = Some(shown);
-        if previous != Some(shown) {
+        if previous != Some(shown) || pending_fit_changed {
             self.session.view_changed();
             self.session.sync_persistence();
+        }
+    }
+
+    /// Before a control-channel patch, make sure the local Timeline buffer belongs to the
+    /// active sequence and document. A partial patch must inherit the stored view, not defaults
+    /// from a buffer that has not yet been synchronized by a frame.
+    pub(crate) fn prepare_timeline_view_for_control_edit(&mut self) {
+        let Some(active) = self.session.state.active_sequence else { return };
+        if self.timeline_view_of == Some(active) && self.timeline_view_document_epoch == self.session.document_epoch {
+            return;
+        }
+        self.tl.track_anim = None;
+        self.timeline_view_of = Some(active);
+        self.timeline_view_document_epoch = self.session.document_epoch;
+        let stored = self.session.state.timeline_views.get(&active).copied().and_then(|view| view.checked());
+        let defaults = state::TimelineView::default();
+        let v = &mut self.ui.timeline;
+        let place = |v: &mut state::TimelineView, pps: f64, scroll: f64| {
+            v.time = craft::timeline::TimeView::new(filmcraft_time::Tick::from_seconds_f64(scroll), pps);
+            v.snap_from_time();
+        };
+        if self.session.state.timeline_pending_fits.contains(&active) {
+            let (v_scroll, a_scroll, video_h, audio_h) =
+                stored.map_or((0.0, 0.0, defaults.video_track_h, defaults.audio_track_h), |s| (s.v_scroll, s.a_scroll, s.video_track_h, s.audio_track_h));
+            (v.v_scroll, v.a_scroll, v.video_track_h, v.audio_track_h) = (v_scroll, a_scroll, video_h, audio_h);
+            place(v, 40.0, 0.0);
+            (v.fit_requested, v.fit_empty) = (true, None);
+            self.timeline_view_last = None;
+        } else if let Some(view) = stored {
+            place(v, view.pps, view.scroll);
+            (v.v_scroll, v.a_scroll, v.video_track_h, v.audio_track_h) = (view.v_scroll, view.a_scroll, view.video_track_h, view.audio_track_h);
+            (v.fit_requested, v.fit_empty) = (false, None);
+            self.timeline_view_last = Some(view);
+        } else {
+            place(v, 40.0, 0.0);
+            (v.v_scroll, v.a_scroll, v.video_track_h, v.audio_track_h) = (0.0, 0.0, defaults.video_track_h, defaults.audio_track_h);
+            (v.fit_requested, v.fit_empty) = (true, None);
+            self.timeline_view_last = None;
         }
     }
 
@@ -202,6 +246,7 @@ impl FilmcraftApp {
             return;
         };
         let stored = self.session.state.timeline_views.get(&active).copied();
+        let playback_auto_scroll = self.tl.playback_auto_scroll.take();
 
         let v = &mut self.ui.timeline;
         let shown = filmcraft_engine::project::SequenceView {
@@ -221,12 +266,15 @@ impl FilmcraftApp {
         if self.timeline_view_of != Some(active) {
             self.tl.track_anim = None;
             self.timeline_view_of = Some(active);
+            self.timeline_view_document_epoch = self.session.document_epoch;
             // the zoom ceiling is applied by animate_view with the measured content width --
             // clamping here (before the first layout) would use the placeholder width
             match stored.and_then(|s| s.checked()) {
                 Some(s) => {
                     if self.session.state.timeline_pending_fits.contains(&active) {
                         (v.v_scroll, v.a_scroll, v.video_track_h, v.audio_track_h) = (s.v_scroll, s.a_scroll, s.video_track_h, s.audio_track_h);
+                        v.time = craft::timeline::TimeView::new(filmcraft_time::Tick::from_seconds_f64(0.0), 40.0);
+                        v.snap_from_time();
                         (v.fit_requested, v.fit_empty) = (true, None);
                         self.timeline_view_last = None;
                     } else {
@@ -237,6 +285,8 @@ impl FilmcraftApp {
                 None => {
                     let d = state::TimelineView::default();
                     (v.v_scroll, v.a_scroll, v.video_track_h, v.audio_track_h) = (0.0, 0.0, d.video_track_h, d.audio_track_h);
+                    v.time = craft::timeline::TimeView::new(filmcraft_time::Tick::from_seconds_f64(0.0), 40.0);
+                    v.snap_from_time();
                     (v.fit_requested, v.fit_empty) = (true, None);
                     self.timeline_view_last = None;
                 }
@@ -254,7 +304,7 @@ impl FilmcraftApp {
             // autosave journal via the view counter (never the revision -- these change on
             // every frame of a drag, and a clean project must stay clean)
             let playing = self.playback.playing;
-            let playback_only_scroll = self.tl.playback_auto_scroll.take().is_some_and(|(sequence, scroll)| {
+            let playback_only_scroll = playback_auto_scroll.is_some_and(|(sequence, scroll)| {
                 playing
                     && sequence == active
                     && scroll == shown.scroll
@@ -267,8 +317,7 @@ impl FilmcraftApp {
                             && previous.audio_track_h == shown.audio_track_h
                     })
             });
-            let first_automatic_fit = stored.is_none() && previous.is_none();
-            if !playback_only_scroll && !first_automatic_fit {
+            if !playback_only_scroll && previous.is_some() {
                 self.session.view_changed();
             }
         } else if let Some(s) = stored.filter(|s| *s != shown).and_then(|s| s.checked()) {
@@ -337,6 +386,61 @@ mod playback_view_dirty_tests {
         app.tl.playback_auto_scroll = Some((active, app.ui.timeline.target_scroll - 1.0));
         app.sync_timeline_view();
         assert_ne!(app.session.view_epoch, app.session.saved_view_epoch, "a manual scroll still marks the view unsaved");
+    }
+
+    #[test]
+    fn completing_an_automatic_first_fit_does_not_mark_the_view_unsaved() {
+        let mut session = Session::default();
+        session.execute("file.openDemoProject", serde_json::json!({})).unwrap();
+        let mut app = FilmcraftApp::new(session, &egui::Context::default());
+        app.sync_timeline_view();
+        assert!(app.ui.timeline.fit_requested);
+        app.session.saved_view_epoch = app.session.view_epoch;
+
+        app.ui.timeline.fit_requested = false;
+        app.ui.timeline.target_pps = 73.0;
+        app.ui.timeline.target_scroll = 5.0;
+        app.sync_timeline_view();
+
+        assert_eq!(app.session.view_epoch, app.session.saved_view_epoch, "the automatic fit establishes a baseline without prompting to save");
+        let active = app.session.state.active_sequence.unwrap();
+        assert_eq!(app.session.state.timeline_views.get(&active).map(|view| (view.pps, view.scroll)), Some((73.0, 5.0)));
+    }
+
+    #[test]
+    fn explicit_view_requests_track_pending_fit_membership_even_when_geometry_is_unchanged() {
+        let mut session = Session::default();
+        session.execute("file.openDemoProject", serde_json::json!({})).unwrap();
+        let active = session.state.active_sequence.unwrap();
+        let mut app = FilmcraftApp::new(session, &egui::Context::default());
+        app.ui.timeline.target_pps = 40.0;
+        app.ui.timeline.target_scroll = 0.0;
+        let shown = filmcraft_engine::project::SequenceView {
+            pps: 40.0,
+            scroll: 0.0,
+            v_scroll: app.ui.timeline.v_scroll,
+            a_scroll: app.ui.timeline.a_scroll,
+            video_track_h: app.ui.timeline.video_track_h,
+            audio_track_h: app.ui.timeline.audio_track_h,
+        };
+        app.session.state.timeline_views.insert(active, shown);
+        app.session.saved_view_epoch = app.session.view_epoch;
+
+        app.explicit_timeline_view_edit(true);
+        let pending_epoch = app.session.view_epoch;
+        assert_eq!(pending_epoch, app.session.saved_view_epoch + 1, "adding a pending-fit marker is an unsaved view change");
+        assert!(app.session.state.timeline_pending_fits.contains(&active));
+
+        app.explicit_timeline_view_edit(true);
+        assert_eq!(app.session.view_epoch, pending_epoch, "repeating the same pending-fit request is a no-op");
+
+        app.explicit_timeline_view_edit(false);
+        let cleared_epoch = app.session.view_epoch;
+        assert_eq!(cleared_epoch, pending_epoch + 1, "removing a pending-fit marker is an unsaved view change");
+        assert!(!app.session.state.timeline_pending_fits.contains(&active));
+
+        app.explicit_timeline_view_edit(false);
+        assert_eq!(app.session.view_epoch, cleared_epoch, "repeating a request after the fit is canceled is a no-op");
     }
 
     #[test]
