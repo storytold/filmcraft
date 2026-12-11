@@ -101,13 +101,11 @@ fn is_folder(services: &dyn Services, folder: &str) -> bool {
     !folder.is_empty() && !matches!(services.list_dir(folder), Some(Err(_)))
 }
 
-/// The folder the last project went into, or Documents.
+/// The folder the last project went into, or Documents, or the home folder.
 fn start_folder(app: &FilmcraftApp) -> String {
     let services = &*app.session.services;
-    let home = services.home_dir();
-    let documents = home.as_ref().map(|home| Path::new(home).join("Documents").to_string_lossy().into_owned());
     let last = app.session.prefs.general.new_project_folder.clone();
-    [Some(last), documents, home].into_iter().flatten().find(|folder| is_folder(services, folder)).unwrap_or_default()
+    [Some(last), services.documents_dir(), services.home_dir()].into_iter().flatten().find(|folder| is_folder(services, folder)).unwrap_or_default()
 }
 
 /// Why the project can't be created, for what the form can tell without trying.

@@ -5586,6 +5586,11 @@ fn write_project(s: &mut Session, path: &str, adopt: bool) -> Result<Value> {
     Ok(json!({"path": path, "bytes": bytes.len(), "ms": t0.elapsed().as_secs_f64() * 1000.0, "backup": backup}))
 }
 
+/// The folder the file `path` is in, as [`Services::list_dir`](crate::Services::list_dir) takes it.
+fn parent_folder(path: &str) -> String {
+    std::path::Path::new(path).parent().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default()
+}
+
 /// `file.newProject`. With a `path`, the project starts saved there: named after the file, which must be new, in a folder
 /// that exists. The open project stays until that file is written.
 fn new_project(s: &mut Session, p: &Value) -> Result<Value> {
@@ -5596,22 +5601,24 @@ fn new_project(s: &mut Session, p: &Value) -> Result<Value> {
     };
     let project = filmcraft_project::Project::new(&name);
     let taken = |path: &str| EngineError::Other(format!("{path}: a file with this name already exists"));
+    let no_folder = |path: &str| EngineError::Other(format!("{}: there is no folder here", parent_folder(path)));
     if let Some(path) = &path {
         // Checked before the open project's unsaved changes are copied. A folder the host can't list is left to the write.
         if s.services.file_size(path).is_ok() {
             return Err(taken(path));
         }
-        let folder = std::path::Path::new(path).parent().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
-        if let Some(Err(e)) = s.services.list_dir(&folder)
+        if let Some(Err(e)) = s.services.list_dir(&parent_folder(path))
             && matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory)
         {
-            return Err(EngineError::Other(format!("{folder}: there is no folder here")));
+            return Err(no_folder(path));
         }
     }
     let snapshot = snapshot_if_dirty(s, bool_p(p, "force").unwrap_or(false))?;
     if let Some(path) = &path {
-        s.services.write_file_new(path, &filmcraft_format::encode(&project, false)).map_err(|e| match e.kind() {
+        // The folder can be gone by now: it isn't made again.
+        s.services.write_file_new_in_folder(path, &filmcraft_format::encode(&project, false)).map_err(|e| match e.kind() {
             std::io::ErrorKind::AlreadyExists => taken(path),
+            std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory => no_folder(path),
             _ => EngineError::Other(format!("{path}: {e}")),
         })?;
     }

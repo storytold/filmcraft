@@ -181,6 +181,50 @@ fn new_project_at_a_path_it_cannot_use_changes_nothing() {
     let _ = std::fs::remove_dir_all(&d);
 }
 
+/// The disk, with one folder that goes away as soon as it has been found to be there.
+struct GoneOnceListed(std::path::PathBuf);
+
+impl Services for GoneOnceListed {
+    fn read_file(&self, path: &str) -> std::io::Result<Vec<u8>> {
+        FsServices.read_file(path)
+    }
+    fn write_file(&self, path: &str, data: &[u8]) -> std::io::Result<()> {
+        FsServices.write_file(path, data)
+    }
+    fn write_file_new(&self, path: &str, data: &[u8]) -> std::io::Result<()> {
+        FsServices.write_file_new(path, data)
+    }
+    fn write_file_new_in_folder(&self, path: &str, data: &[u8]) -> std::io::Result<()> {
+        FsServices.write_file_new_in_folder(path, data)
+    }
+    fn file_size(&self, path: &str) -> std::io::Result<u64> {
+        FsServices.file_size(path)
+    }
+    fn list_dir(&self, dir: &str) -> Option<std::io::Result<Vec<String>>> {
+        let listed = FsServices.list_dir(dir);
+        if std::path::Path::new(dir) == self.0 {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+        listed
+    }
+}
+
+/// A folder that goes away between the check and the write isn't made again.
+#[test]
+fn new_project_in_a_folder_that_just_went_changes_nothing() {
+    let d = temp_dir("new-gone");
+    let folder = d.join("card");
+    std::fs::create_dir(&folder).unwrap();
+    let mut s = Session::new(std::sync::Arc::new(GoneOnceListed(folder.clone())));
+    s.execute("file.openDemoProject", json!({})).unwrap();
+    let before = (s.document_epoch, s.revision);
+    let e = s.execute("file.newProject", json!({"path": folder.join("new.fcproj"), "force": true})).unwrap_err().to_string();
+    assert!(e.contains("no folder") && e.contains("card"), "{e}");
+    assert_eq!(((s.document_epoch, s.revision), s.project.name.as_str()), (before, DEMO));
+    assert!(s.path.is_none() && !folder.exists(), "no folder is made");
+    let _ = std::fs::remove_dir_all(&d);
+}
+
 /// An unsaved project's previews don't move into the folder of the project that replaces it.
 #[test]
 fn new_project_with_a_path_leaves_the_old_previews() {

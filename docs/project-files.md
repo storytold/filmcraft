@@ -281,7 +281,7 @@ and Create saves the project there. It starts in the folder the last project was
 never replaces a file. In the web app, it asks only for a name and the project starts unsaved. Importing media with
 no project open starts an unsaved one too.
 
-Save / Save As / Save a Copy without a `path` show a file dialog.
+In the UI, Save / Save As / Save a Copy without a `path` show a file dialog.
 Open Project… shows one too. In the desktop app, when the current project has unsaved changes, it
 then asks *"Save changes to 'X' before closing?"* with **Cancel**, **Don't Save** and **Save**, and
 the chosen project opens after Save or Don't Save. File ▸ Open Recent and Home's Recent list ask the

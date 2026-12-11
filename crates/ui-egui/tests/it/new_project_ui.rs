@@ -6,7 +6,7 @@ use std::sync::mpsc::channel;
 
 use crate::support::{Drive, builder, demo_session, driver, save_snapshot, start, with_snapshots};
 use craft::host::{Files, Picked, ScriptedFiles};
-use filmcraft_engine::Session;
+use filmcraft_engine::{FsServices, Services, Session};
 use filmcraft_ui_egui::FilmcraftApp;
 use filmcraft_ui_egui::state::Mode;
 use serde_json::{Value, json};
@@ -427,4 +427,40 @@ fn the_folder_is_remembered_after_a_restart() {
     d.open_window();
     let shown = d.field("location");
     assert!(Path::new(&shown).is_dir(), "{shown}");
+}
+
+/// The disk of a user whose Documents folder isn't in the home folder.
+struct DocumentsIn(PathBuf);
+
+impl Services for DocumentsIn {
+    fn read_file(&self, path: &str) -> std::io::Result<Vec<u8>> {
+        FsServices.read_file(path)
+    }
+    fn write_file(&self, path: &str, data: &[u8]) -> std::io::Result<()> {
+        FsServices.write_file(path, data)
+    }
+    fn list_dir(&self, dir: &str) -> Option<std::io::Result<Vec<String>>> {
+        FsServices.list_dir(dir)
+    }
+    fn home_dir(&self) -> Option<String> {
+        Some(self.0.join("home").to_string_lossy().into_owned())
+    }
+    fn documents_dir(&self) -> Option<String> {
+        Some(self.0.join("moved").to_string_lossy().into_owned())
+    }
+}
+
+#[test]
+fn the_first_window_starts_in_documents_wherever_that_is() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("home/Documents")).unwrap();
+    let mut session = Session::new(Arc::new(DocumentsIn(dir.path().to_owned())));
+    session.execute("file.openDemoProject", json!({})).unwrap();
+    let mut d = Driver::with(session);
+    for expected in ["home", "moved"] {
+        std::fs::create_dir_all(dir.path().join(expected)).unwrap();
+        d.open_window();
+        assert_eq!(Path::new(&d.field("location")), dir.path().join(expected));
+        d.key("Escape");
+    }
 }
