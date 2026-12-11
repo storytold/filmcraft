@@ -1539,7 +1539,7 @@ mod tests {
             kind: filmcraft_media::MediaKind::AudioOnly,
             duration: filmcraft_time::Tick::ZERO,
             video: None,
-            audio_streams: vec![filmcraft_media::AudioStreamInfo { sample_rate, channels, codec: "pcm".into(), bits_per_sample: Some(32) }],
+            audio_streams: vec![filmcraft_media::AudioStreamInfo { sample_rate, channels, codec: "pcm".into(), bits_per_sample: Some(32), name: None }],
             container: "test".into(),
             start_timecode: None,
             file_size: None,
