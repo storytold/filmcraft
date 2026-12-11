@@ -59,6 +59,10 @@ pub struct SettingsDraft {
     /// preferences again even when the draft no longer differs from them.
     #[serde(default)]
     pub save_pending: bool,
+    /// Resetting Playback is an explicit hardware-decoding request, even if the default matches
+    /// this session's stored value and therefore does not appear in the ordinary preference diff.
+    #[serde(default)]
+    pub playback_reset_requested: bool,
 }
 
 /// Open the dialog on a category page.
@@ -883,6 +887,9 @@ const AGENTS: &str = "integrations";
 fn save(app: &mut FilmcraftApp, d: &mut SettingsDraft) -> Result<(), String> {
     let mut changes = Map::new();
     diff("", &app.session.prefs.to_value(), &d.values, &mut changes);
+    if d.playback_reset_requested {
+        changes.insert("playback.hardwareDecoding".into(), get(&d.values, "playback.hardwareDecoding").clone());
+    }
     person_only_agent_settings(app, d, &mut changes)?;
     let saved = apply_agent_settings(app, &d.values, &mut changes).and_then(|()| {
         if !changes.is_empty() {
@@ -1040,6 +1047,9 @@ pub fn show(app: &mut FilmcraftApp, ctx: &egui::Context) -> bool {
                 let keep = get(&d.values, "general.recentProjects").clone();
                 d.values[d.page.as_str()] = defaults[d.page.as_str()].clone();
                 put(&mut d.values, "general.recentProjects", keep);
+                if d.page == "playback" {
+                    d.playback_reset_requested = true;
+                }
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.add_space(20.0);

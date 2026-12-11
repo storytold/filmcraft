@@ -282,6 +282,32 @@ fn dropdowns_numbers_and_reset() {
 }
 
 #[test]
+fn resetting_playback_in_an_open_dialog_reapplies_the_default_hardware_mode() {
+    let mut d = Driver::demo();
+    assert_eq!(d.pref("playback.hardwareDecoding"), "auto");
+    d.exec("prefs.set", json!({"key": "playback.stepManyFrames", "value": 12}));
+    d.menu("app.settings.playback");
+
+    // Another FilmCraft session changes the process-wide switch while this dialog's draft remains
+    // Auto. The draft's Reset then OK must explicitly reapply Auto even though A's stored value is
+    // already Auto and therefore absent from the ordinary diff.
+    let mut other = demo_session();
+    other.execute("prefs.set", json!({"key": "playback.hardwareDecoding", "value": "off"})).unwrap();
+    assert!(!filmcraft_codecs::hw::hardware_decoding());
+
+    d.click("settings.reset");
+    d.click("settings.ok");
+    assert_eq!(d.pref("playback.hardwareDecoding"), "auto");
+    assert!(filmcraft_codecs::hw::hardware_decoding(), "Playback reset reapplies the default Auto mode");
+
+    other.execute("prefs.set", json!({"key": "playback.hardwareDecoding", "value": "off"})).unwrap();
+    d.menu("app.settings.timeline");
+    d.click("settings.timeline.snapPlayhead");
+    d.click("settings.ok");
+    assert!(!filmcraft_codecs::hw::hardware_decoding(), "an unrelated settings save does not reapply A's stored Auto mode");
+}
+
+#[test]
 fn view_menu_and_settings_name_each_color_theme_alike() {
     let mut d = Driver::demo();
     let menu = d.ok("ui.menu.list", json!({}));
