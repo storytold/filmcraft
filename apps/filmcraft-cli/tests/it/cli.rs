@@ -271,7 +271,7 @@ fn a_save_through_a_symlink_waits_for_a_save_through_the_real_path() {
     use std::os::unix::fs::symlink;
     let (dir, _) = lock_test_project("link-and-real");
     std::fs::create_dir_all(dir.join("links")).unwrap();
-    // fresh links for each run: a save through a link replaces it with a regular file (#4005)
+    // one run through a direct link and one through a chain of two links
     let direct = dir.join("links/direct.fcproj");
     symlink("../p.fcproj", &direct).unwrap();
     let (first, chained) = (dir.join("links/first.fcproj"), dir.join("chained.fcproj"));
