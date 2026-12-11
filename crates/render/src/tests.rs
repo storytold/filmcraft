@@ -888,3 +888,165 @@ fn hdr_graphics_white_scales_graphics_and_color_mattes_only_in_hdr_sequences() {
     assert!((cap_hdr_203 - 1.0).abs() < 1e-2, "HDR caption 203 nits should stay 1.0, got {cap_hdr_203}");
     assert!((cap_sdr_300 - 1.0).abs() < 1e-2, "SDR caption ignores hdr_graphics_white_nits, got {cap_sdr_300}");
 }
+
+#[test]
+fn hdr_captions_are_tone_mapped_for_sdr_display_and_rolled_off_for_hdr_display() {
+    use filmcraft_color::{ColorPipeline, DisplayTarget, OutputTransform, REFERENCE_WHITE_NITS, WorkingSpace};
+
+    let mut p = Project::new("cap-tm");
+    let map = SourceMap::default();
+    let rate = FrameRate::FPS_24;
+    let make_cap_seq = |p: &mut Project, working: WorkingSpace, color: [u8; 4]| {
+        let seq = p.new_sequence(
+            "cap",
+            SequenceSettings { width: 160, height: 90, frame_rate: rate, color: ColorPipeline { working, ..ColorPipeline::REC709 }, ..Default::default() },
+            0,
+            0,
+            None,
+        );
+        let mut ct = filmcraft_project::CaptionTrack::new(filmcraft_project::TrackId(1), "Subtitle".into(), filmcraft_project::CaptionFormat::Subtitle);
+        ct.style.background = true;
+        ct.style.background_color = color;
+        ct.style.color = color;
+        ct.captions.push(filmcraft_project::Caption {
+            id: filmcraft_project::ClipId(1),
+            start: Tick::ZERO,
+            duration: Tick(TICKS_PER_SECOND),
+            text: "CAP".into(),
+            speaker: None,
+            cue_id: None,
+            settings: String::new(),
+        });
+        p.sequence_mut(seq).unwrap().caption_tracks.push(ct);
+        seq
+    };
+
+    let pq_white = make_cap_seq(&mut p, WorkingSpace::Rec2100Pq, [255, 255, 255, 255]);
+    let hlg_white = make_cap_seq(&mut p, WorkingSpace::Rec2100Hlg, [255, 255, 255, 255]);
+    let sdr_white = make_cap_seq(&mut p, WorkingSpace::Rec709, [255, 255, 255, 255]);
+    let peak_pixel = |img: &Image| img.px.as_chunks::<4>().0.iter().copied().filter(|px| px[3] > 0.99).max_by(|a, b| a[0].total_cmp(&b[0])).unwrap();
+
+    let scale_300 = 300.0 / REFERENCE_WHITE_NITS as f32;
+    let pq_pipe = ColorPipeline { working: WorkingSpace::Rec2100Pq, ..ColorPipeline::REC709 };
+    let hlg_pipe = ColorPipeline { working: WorkingSpace::Rec2100Hlg, ..ColorPipeline::REC709 };
+    let expected_pq_sdr = OutputTransform::display(&pq_pipe).apply([scale_300; 3]);
+    let expected_hlg_sdr = OutputTransform::display(&hlg_pipe).apply([scale_300; 3]);
+
+    // DisplayTarget::Sdr must run captions through the sequence's SDR display tone map (<= 1.0),
+    // NOT composite unmapped 300/203 ≈ 1.478 values after SDR tone mapping.
+    let sdr_opts_300 = RenderOptions { captions: true, display_target: DisplayTarget::Sdr, hdr_graphics_white_nits: 300.0, ..Default::default() };
+    let pq_sdr_px = peak_pixel(&render_sequence(&p, pq_white, Tick::ZERO, sdr_opts_300, &map));
+    assert!(pq_sdr_px[0] <= 1.0 && (pq_sdr_px[0] - expected_pq_sdr[0]).abs() < 1e-2, "PQ SDR caption {pq_sdr_px:?} vs expected {expected_pq_sdr:?}");
+    let hlg_sdr_px = peak_pixel(&render_sequence(&p, hlg_white, Tick::ZERO, sdr_opts_300, &map));
+    assert!(hlg_sdr_px[0] <= 1.0 && (hlg_sdr_px[0] - expected_hlg_sdr[0]).abs() < 1e-2, "HLG SDR caption {hlg_sdr_px:?} vs expected {expected_hlg_sdr:?}");
+
+    // Plain SDR sequence stays untouched at 1.0.
+    let sdr_px = peak_pixel(&render_sequence(&p, sdr_white, Tick::ZERO, sdr_opts_300, &map));
+    assert!((sdr_px[0] - 1.0).abs() < 1e-3, "SDR sequence caption must stay 1.0: {sdr_px:?}");
+
+    // HDR display with explicit headroom still rolls off captions after compositing.
+    let rolled_opts =
+        RenderOptions { captions: true, display_target: DisplayTarget::HdrScRgb { headroom: Some(1.2) }, hdr_graphics_white_nits: 300.0, ..Default::default() };
+    let rolled_px = peak_pixel(&render_sequence(&p, pq_white, Tick::ZERO, rolled_opts, &map));
+    let expected_rolled = filmcraft_color::roll_off_hdr([scale_300; 3], 1.2);
+    assert!(
+        rolled_px[0] > 1.0 && rolled_px[0] <= 1.2 && (rolled_px[0] - expected_rolled[0]).abs() < 1e-2,
+        "HDR rolled caption {rolled_px:?} vs expected {expected_rolled:?}"
+    );
+}
+
+#[test]
+fn hdr_graphic_converts_srgb_primaries_to_working_space_matching_color_matte() {
+    use filmcraft_color::{ColorPipeline, DisplayTarget, REFERENCE_WHITE_NITS, WorkingSpace};
+    use filmcraft_project::graphic::new_shape_layer;
+
+    let rate = FrameRate::FPS_24;
+    for working in [WorkingSpace::Rec2100Pq, WorkingSpace::Rec2100Hlg] {
+        for color in [[1.0f32, 0.0, 0.0, 1.0], [0.0, 1.0, 0.0, 1.0]] {
+            let mut p = Project::new("primaries");
+            let mut map = SourceMap::default();
+            let matte_src = GeneratorSource::new(Generator::ColorMatte { color }, 32, 32, rate, Tick(10 * TICKS_PER_SECOND));
+            let matte_info = matte_src.info().clone();
+            let matte_item = p.add_item(
+                "matte",
+                Label::Iris,
+                ItemKind::Media(Box::new(MediaClip {
+                    media: MediaRef::Generator(matte_src.generator.clone()),
+                    info: matte_info,
+                    interpret: Default::default(),
+                    mark_in: None,
+                    mark_out: None,
+                    markers: vec![],
+                    offline: false,
+                    proxy: None,
+                    identity: None,
+                })),
+                None,
+            );
+            map.0.insert(matte_item, Arc::new(matte_src) as SharedSource);
+
+            let gfx_item = p.add_item("gfx", Label::Rose, ItemKind::Graphic { width: 32, height: 32, rate }, None);
+            let make_seq = |p: &mut Project, item: ItemId, with_shape: bool, with_fx: bool| {
+                let seq = p.new_sequence(
+                    "s",
+                    SequenceSettings {
+                        width: 32,
+                        height: 32,
+                        frame_rate: rate,
+                        color: ColorPipeline { working, ..ColorPipeline::REC709 },
+                        ..Default::default()
+                    },
+                    1,
+                    0,
+                    None,
+                );
+                let clip_id = place(p, seq, 0, item, 0, 24);
+                if with_shape {
+                    let mut shape = new_shape_layer(0, Vec2::new(16.0, 16.0), Vec2::new(32.0, 32.0), vec![]);
+                    shape.params.get_mut("fill_color").unwrap().value = ParamValue::Color(color);
+                    let (_, ti) = p.sequence_mut(seq).unwrap().find_item_mut(clip_id).unwrap();
+                    ti.effects.push(shape);
+                    if with_fx {
+                        ti.effects.push(filmcraft_project::find_effect("gaussian_blur").unwrap().instance());
+                    }
+                }
+                seq
+            };
+
+            let seq_matte = make_seq(&mut p, matte_item, false, false);
+            let seq_gfx = make_seq(&mut p, gfx_item, true, false);
+            let seq_gfx_fx = make_seq(&mut p, gfx_item, true, true);
+
+            let scale = 300.0 / REFERENCE_WHITE_NITS as f32;
+            let modes = [
+                ("working", RenderOptions { working_output: true, hdr_graphics_white_nits: 300.0, ..Default::default() }),
+                (
+                    "hdr_scrgb",
+                    RenderOptions { display_target: DisplayTarget::HdrScRgb { headroom: None }, hdr_graphics_white_nits: 300.0, ..Default::default() },
+                ),
+                ("sdr", RenderOptions { display_target: DisplayTarget::Sdr, hdr_graphics_white_nits: 300.0, ..Default::default() }),
+            ];
+
+            for (label, opts) in modes {
+                let matte_px = render_sequence(&p, seq_matte, Tick::ZERO, opts, &map).get(16, 16);
+                let gfx_px = render_sequence(&p, seq_gfx, Tick::ZERO, opts, &map).get(16, 16);
+                let gfx_fx_px = render_sequence(&p, seq_gfx_fx, Tick::ZERO, opts, &map).get(16, 16);
+                for ch in 0..4 {
+                    assert!((gfx_px[ch] - matte_px[ch]).abs() < 2e-3, "{working:?} {color:?} {label} fast-path ch{ch}: gfx={gfx_px:?} != matte={matte_px:?}");
+                    assert!(
+                        (gfx_fx_px[ch] - matte_px[ch]).abs() < 2e-3,
+                        "{working:?} {color:?} {label} base_layer ch{ch}: gfx_fx={gfx_fx_px:?} != matte={matte_px:?}"
+                    );
+                }
+                if label == "hdr_scrgb" {
+                    // In linear scRGB (BT.709 primaries), sRGB pure red/green roundtrips back to exact
+                    // BT.709 primary scaled by 300/203, with zero negative wide-gamut overshoot.
+                    for ch in 0..3 {
+                        let expected = color[ch] * scale;
+                        assert!((gfx_px[ch] - expected).abs() < 2e-3, "{working:?} {color:?} hdr_scrgb ch{ch}: got {gfx_px:?}, expected {expected}");
+                    }
+                }
+            }
+        }
+    }
+}

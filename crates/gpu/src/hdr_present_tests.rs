@@ -47,7 +47,7 @@ fn ref_present_pixel(rgba: [f32; 4], params: &HdrPresentParams) -> [f32; 4] {
     let g = params.gamut_matrix;
     let c =
         [g[0][0] * s[0] + g[0][1] * s[1] + g[0][2] * s[2], g[1][0] * s[0] + g[1][1] * s[1] + g[1][2] * s[2], g[2][0] * s[0] + g[2][1] * s[1] + g[2][2] * s[2]];
-    let c = ref_roll_off_hdr(c, params.headroom);
+    let c = if params.sdr_clip { c.map(|v| v.clamp(0.0, 1.0)) } else { ref_roll_off_hdr(c, params.headroom) };
     [c[0], c[1], c[2], if params.opaque { 1.0 } else { a }]
 }
 
@@ -227,7 +227,7 @@ fn hdr_present_gpu_gamut_matrix_alpha_and_non_finite_sanitization() {
     // BT.2020 -> BT.709 gamut matrix on pure BT.2020 red [1.0, 0.0, 0.0]: produces R > 1.0 and negative G/B in scRGB!
     let bt2020_to_709 = to_f32(&gamut_matrix(Gamut::Bt2020, Gamut::Bt709));
     let red_view = upload.upload(&dev, &q, 1, 1, &[1.0, 0.0, 0.0, 1.0]).expect("upload 1x1");
-    let params_gamut = HdrPresentParams { gamut_matrix: bt2020_to_709, headroom: 4.0, rect_px: [0.0, 0.0, 1.0, 1.0], opaque: true };
+    let params_gamut = HdrPresentParams { gamut_matrix: bt2020_to_709, headroom: 4.0, rect_px: [0.0, 0.0, 1.0, 1.0], opaque: true, sdr_clip: false };
     let out_gamut =
         render_and_read_rgba16f((&dev, &q), &pipeline, &red_view, &params_gamut, TargetDesc { size: (1, 1), clear: wgpu::Color::TRANSPARENT, viewport: None });
     let exp_gamut = ref_present_pixel([1.0, 0.0, 0.0, 1.0], &params_gamut);
@@ -468,6 +468,15 @@ fn hdr_present_params_default_is_identity_opaque() {
     assert_eq!(p.gamut_matrix, IDENTITY_GAMUT);
     assert_eq!(p.headroom, 0.0);
     assert!(p.opaque);
+    assert!(!p.sdr_clip);
+
+    let sdr = HdrPresentParams::sdr_scrgb([0.0, 0.0, 10.0, 10.0], true);
+    assert!(sdr.sdr_clip);
+    assert_eq!(ref_present_pixel([2.5, 1.25, 0.5, 1.0], &sdr), [1.0, 1.0, 0.5, 1.0]);
+    assert_eq!(ref_present_pixel([2.0, -0.2, 0.1, 1.0], &sdr), [1.0, 0.0, 0.1, 1.0]);
+    let hdr_1 = HdrPresentParams::scrgb([0.0, 0.0, 10.0, 10.0], 1.0, true);
+    assert!(!hdr_1.sdr_clip);
+    assert_eq!(ref_present_pixel([2.5, 1.25, 0.5, 1.0], &hdr_1), [1.0, 0.5, 0.2, 1.0]);
 }
 
 struct SolidFrameSource {
@@ -652,18 +661,59 @@ fn ten_bit_limited_rec709_superwhite_clamps_to_exact_sdr_white_on_hdr_display() 
         }
     }
 
-    // SDR working sequence with bright linear effect ([2.5, 1.25, 0.5]) caps cleanly at 1.0 when presented with headroom = 1.0.
+    // SDR working sequence with bright linear effect ([2.5, 1.25, 0.5]) and out-of-range negative
+    // channel ([2.0, -0.2, 0.1]): `sdr_scrgb` clips per-channel to 0..=1 matching SDR Rec.709
+    // monitors/exports (`[1.0, 1.0, 0.5]` and `[1.0, 0.0, 0.1]`), while HDR `scrgb` keeps
+    // hue-preserving `roll_off_hdr` (`[1.0, 0.5, 0.2]` at headroom 1.0, smooth roll-off at > 1.0).
     let bright_frame = Arc::new(VideoFrame::rgba_f32(w, h, [2.5f32, 1.25, 0.5, 1.0].repeat((w * h) as usize)));
     let bright_plan =
         FramePlan::Layers { width: w as usize, height: h as usize, layers: vec![PlanLayer::new(bright_frame, Affine::IDENTITY, 1.0, Blend::Normal)] };
     let bright_prep = prepare(&bright_plan);
     let (bright_view, _) = comp.composite_prepared_linear(&bright_plan, Some(&bright_prep));
-    let out_sdr_cap = render_and_read_rgba16f(
+    let out_sdr_clip = render_and_read_rgba16f(
+        (&dev, &q),
+        &pipeline,
+        &bright_view,
+        &HdrPresentParams::sdr_scrgb([0.0, 0.0, w as f32, h as f32], true),
+        TargetDesc { size: (w, h), clear: wgpu::Color::TRANSPARENT, viewport: None },
+    );
+    assert_rgba_close(&out_sdr_clip[0..4], [1.0, 1.0, 0.5, 1.0], 2e-3, "SDR sdr_clip must clip per-channel to [1.0, 1.0, 0.5]");
+    let out_hdr_roll = render_and_read_rgba16f(
         (&dev, &q),
         &pipeline,
         &bright_view,
         &HdrPresentParams::scrgb([0.0, 0.0, w as f32, h as f32], 1.0, true),
         TargetDesc { size: (w, h), clear: wgpu::Color::TRANSPARENT, viewport: None },
     );
-    assert_rgba_close(&out_sdr_cap[0..4], [1.0, 0.5, 0.2, 1.0], 2e-3, "SDR sequence bright effect capped to 1.0 preserving hue");
+    assert_rgba_close(&out_hdr_roll[0..4], [1.0, 0.5, 0.2, 1.0], 2e-3, "HDR roll_off_hdr at headroom=1.0 preserves channel ratios");
+    let out_hdr_4x = render_and_read_rgba16f(
+        (&dev, &q),
+        &pipeline,
+        &bright_view,
+        &HdrPresentParams::scrgb([0.0, 0.0, w as f32, h as f32], 4.0, true),
+        TargetDesc { size: (w, h), clear: wgpu::Color::TRANSPARENT, viewport: None },
+    );
+    assert_rgba_close(&out_hdr_4x[0..4], [2.5, 1.25, 0.5, 1.0], 3e-3, "HDR content preserves highlights below knee");
+
+    // Negative channel clipping under sdr_clip vs preservation under HDR roll-off.
+    let neg_frame = Arc::new(VideoFrame::rgba_f32(w, h, [2.0f32, -0.2, 0.1, 1.0].repeat((w * h) as usize)));
+    let neg_plan = FramePlan::Layers { width: w as usize, height: h as usize, layers: vec![PlanLayer::new(neg_frame, Affine::IDENTITY, 1.0, Blend::Normal)] };
+    let neg_prep = prepare(&neg_plan);
+    let (neg_view, _) = comp.composite_prepared_linear(&neg_plan, Some(&neg_prep));
+    let neg_sdr = render_and_read_rgba16f(
+        (&dev, &q),
+        &pipeline,
+        &neg_view,
+        &HdrPresentParams::sdr_scrgb([0.0, 0.0, w as f32, h as f32], true),
+        TargetDesc { size: (w, h), clear: wgpu::Color::TRANSPARENT, viewport: None },
+    );
+    assert_rgba_close(&neg_sdr[0..4], [1.0, 0.0, 0.1, 1.0], 2e-3, "SDR sdr_clip clamps negative channels to 0 and >1 to 1");
+    let neg_hdr = render_and_read_rgba16f(
+        (&dev, &q),
+        &pipeline,
+        &neg_view,
+        &HdrPresentParams::scrgb([0.0, 0.0, w as f32, h as f32], 1.4286, true),
+        TargetDesc { size: (w, h), clear: wgpu::Color::TRANSPARENT, viewport: None },
+    );
+    assert!(neg_hdr[0] > 1.1 && neg_hdr[1] < -0.05, "HDR roll-off preserves >1 and negative wide-gamut channels: {neg_hdr:?}");
 }

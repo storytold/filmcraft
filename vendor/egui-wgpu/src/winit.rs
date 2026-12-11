@@ -1,3 +1,6 @@
+// Modified from upstream egui-wgpu (storytold/egui@c4550042) for FilmCraft HDR display support
+// (storytold/egui#101 + Windows DirectComposition / HDR headroom / premultiplied linear sRGB fixes).
+
 #![expect(clippy::missing_errors_doc)]
 #![expect(clippy::undocumented_unsafe_blocks)]
 #![expect(clippy::unwrap_used)] // TODO(emilk): avoid unwraps
@@ -890,7 +893,8 @@ impl Painter {
             clear_color
         };
 
-        if let Some(space) = render_state.hdr_color_space {
+        let white = if let Some(space) = render_state.hdr_color_space {
+            let had_prior_read = surface_state.hdr.has_read();
             let prev_headroom = surface_state.hdr.headroom;
             let prev_white = surface_state.hdr.white;
             let prev_white_nits = surface_state.hdr.white_nits;
@@ -929,9 +933,15 @@ impl Painter {
             }
             self.context
                 .request_repaint_after_for(hdr::REFRESH_INTERVAL, viewport_id);
-        }
+
+            // Keep this frame's presentation white paired with the headroom that UI/callbacks
+            // already read before painting; when `changed` is true, the requested repaint applies
+            // the refreshed headroom and white together on the next frame.
+            hdr::frame_presentation_white(had_prior_read, prev_white, surface_state.hdr.white)
+        } else {
+            surface_state.hdr.white
+        };
         let pq = render_state.hdr_color_space == Some(wgpu::SurfaceColorSpace::Bt2100Pq);
-        let white = surface_state.hdr.white;
         let transform_output = pq || white != 1.0;
 
         let mut encoder =

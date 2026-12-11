@@ -26,19 +26,6 @@ impl SurfaceHdrInfo {
     }
 }
 
-/// Process-lifetime cached value of `FILMCRAFT_HDR_DISPLAY` so repaints never poll `std::env`.
-fn hdr_display_env_override() -> Option<&'static str> {
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        static ENV: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
-        ENV.get_or_init(|| std::env::var(filmcraft_engine::settings::HDR_DISPLAY_ENV).ok()).as_deref()
-    }
-    #[cfg(target_arch = "wasm32")]
-    {
-        None
-    }
-}
-
 impl FilmcraftApp {
     /// Record HDR surface metadata from `rs` independently of GPU compositing.
     pub fn set_surface_hdr(&mut self, rs: &eframe::egui_wgpu::RenderState) {
@@ -107,12 +94,18 @@ impl FilmcraftApp {
         s.viewport_headroom(viewport_id)
     }
 
-    /// Active HDR display headroom (`> 1.0`) for `viewport_id` when GPU compositing is active, an
-    /// HDR surface is live, Extended Dynamic Range monitoring is enabled, and the display reports
-    /// headroom above SDR white.
+    /// Active HDR display headroom (`> 1.0`) for `viewport_id` when GPU compositing is active,
+    /// HDR output was requested at startup (`hdr_requested`), an HDR surface is live, and the
+    /// display reports headroom above SDR white.
+    ///
+    /// Live toggles of `session.prefs.color.extended_dynamic_range` apply on the next launch and
+    /// never change active monitor HDR eligibility mid-session.
     pub fn hdr_display_headroom(&self, viewport_id: egui::ViewportId) -> Option<f32> {
-        self.gpu.as_ref()?;
-        if !filmcraft_engine::settings::hdr_display_enabled(self.session.prefs.color.extended_dynamic_range, hdr_display_env_override()) {
+        self.hdr_display_headroom_with_gpu(self.gpu.is_some(), viewport_id)
+    }
+
+    pub(crate) fn hdr_display_headroom_with_gpu(&self, gpu_active: bool, viewport_id: egui::ViewportId) -> Option<f32> {
+        if !gpu_active || !self.hdr_requested {
             return None;
         }
         self.hdr_surface_headroom(viewport_id)

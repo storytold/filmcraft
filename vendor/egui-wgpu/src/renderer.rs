@@ -1,3 +1,6 @@
+// Modified from upstream egui-wgpu (storytold/egui@c4550042) for FilmCraft HDR display support
+// (storytold/egui#101 + Windows DirectComposition / HDR headroom / premultiplied linear sRGB fixes).
+
 use core::{num::NonZeroU64, ops::Range};
 use std::borrow::Cow;
 

@@ -17,6 +17,8 @@ struct Params {
     // `flags.x != 0u` composites over black with output alpha = 1.0 (required for
     // Windows DX12 DirectComposition PreMultiplied swapchains); `0u` preserves
     // premultiplied alpha for the transparency grid overlay.
+    // `flags.y != 0u` applies SDR per-channel clipping (`clamp(c, 0.0, 1.0)`) instead
+    // of HDR hue-preserving highlight roll-off (`roll_off_hdr`).
     flags: vec4<u32>,
 };
 
@@ -77,7 +79,11 @@ fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
         dot(params.m1.xyz, c),
         dot(params.m2.xyz, c),
     );
-    c = roll_off_hdr(c, params.m0.w);
+    if params.flags.y != 0u {
+        c = clamp(c, vec3<f32>(0.0), vec3<f32>(1.0));
+    } else {
+        c = roll_off_hdr(c, params.m0.w);
+    }
     if params.flags.x != 0u {
         return vec4<f32>(c, 1.0);
     }

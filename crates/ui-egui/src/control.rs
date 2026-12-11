@@ -911,4 +911,40 @@ mod listener_tests {
         assert!((hdr["headroom"].as_f64().unwrap() - 1.4286).abs() < 1e-4, "surface headroom reported: {hdr}");
         assert_eq!(hdr["sdrWhiteNits"], json!(280.0));
     }
+
+    #[test]
+    fn hdr_monitor_eligibility_follows_startup_request_not_live_preference() {
+        use std::sync::Arc;
+
+        let ctx = egui::Context::default();
+        let mut app = FilmcraftApp::new(filmcraft_engine::Session::default(), &ctx);
+        let mut headrooms = egui::ViewportIdMap::default();
+        headrooms.insert(ViewportId::ROOT, Some(2.0));
+        app.surface_hdr = Some(crate::SurfaceHdrInfo {
+            target_format: eframe::wgpu::TextureFormat::Rgba16Float,
+            hdr_color_space: Some(eframe::wgpu::SurfaceColorSpace::ExtendedSrgbLinear),
+            display_headroom: Arc::new(egui::epaint::mutex::RwLock::new(Some(2.0))),
+            display_headrooms: Arc::new(egui::epaint::mutex::RwLock::new(headrooms)),
+            sdr_white_nits: Arc::new(egui::epaint::mutex::RwLock::new(Some(200.0))),
+        });
+
+        // Requested at startup, then user disables the preference mid-session for next launch:
+        // active monitor HDR headroom stays enabled, while ui.inspect distinguishes requested vs preference.
+        app.hdr_requested = true;
+        app.session.prefs.color.extended_dynamic_range = false;
+        assert_eq!(app.hdr_display_headroom_with_gpu(true, ViewportId::ROOT), Some(2.0));
+        assert_eq!(app.hdr_display_headroom_with_gpu(false, ViewportId::ROOT), None);
+        let hdr = inspect(&app, &ctx)["hdrDisplay"].clone();
+        assert_eq!(hdr["requested"], json!(true));
+        assert_eq!(hdr["preference"], json!(false));
+
+        // Not requested at startup, then user enables the preference mid-session for next launch:
+        // monitor HDR stays disabled until restart.
+        app.hdr_requested = false;
+        app.session.prefs.color.extended_dynamic_range = true;
+        assert_eq!(app.hdr_display_headroom_with_gpu(true, ViewportId::ROOT), None);
+        let hdr = inspect(&app, &ctx)["hdrDisplay"].clone();
+        assert_eq!(hdr["requested"], json!(false));
+        assert_eq!(hdr["preference"], json!(true));
+    }
 }

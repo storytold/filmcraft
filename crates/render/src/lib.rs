@@ -337,35 +337,19 @@ fn seq_canvas(project: &Project, seq: &Sequence, t: Tick, opts: RenderOptions, s
             None => {}
         }
     }
-    let hdr_display = opts.depth == 0 && !opts.working_output && opts.display_target.is_hdr();
-    if opts.depth == 0 && !opts.working_output {
-        if hdr_display {
-            if !canvas.is_empty() {
-                colorman::to_hdr_display(canvas.get(), &seq.settings.color, None);
-            }
-        } else if !colorman::display_is_identity(&seq.settings.color) {
-            colorman::to_display(canvas.get(), &seq.settings.color);
-        }
-    }
     // (a nested sequence's captions are part of its picture: see `base_layer`)
     if opts.captions {
-        let cap_scale = graphics::hdr_graphics_white_scale(seq.settings.color.working, opts.hdr_graphics_white_nits);
         for mut o in caption_overlays(seq, t, w, h) {
-            if (cap_scale - 1.0).abs() >= 1e-6 {
-                for p in o.px.as_chunks_mut::<4>().0 {
-                    p[0] *= cap_scale;
-                    p[1] *= cap_scale;
-                    p[2] *= cap_scale;
-                }
-            }
+            graphics::srgb_to_working_px(&mut o.px, &seq.settings.color, opts.hdr_graphics_white_nits);
             o.composite_onto(&mut canvas.get().px, w, h);
         }
     }
-    if hdr_display
-        && let Some(headroom) = opts.display_target.roll_off_headroom()
-        && !canvas.is_empty()
-    {
-        canvas.get().map_rgb(|c, _, _| filmcraft_color::roll_off_hdr(c, headroom));
+    if opts.depth == 0 && !opts.working_output && !canvas.is_empty() {
+        if opts.display_target.is_hdr() {
+            colorman::to_hdr_display(canvas.get(), &seq.settings.color, opts.display_target.roll_off_headroom());
+        } else if !colorman::display_is_identity(&seq.settings.color) {
+            colorman::to_display(canvas.get(), &seq.settings.color);
+        }
     }
     canvas
 }
@@ -604,7 +588,7 @@ pub(crate) fn item_layer_ex(
         let m = Affine::scale(opts.scale as f64, opts.scale as f64).then_apply(&motion);
         let mut canvas = Image::new(w, h);
         graphic_clip::render_graphic(item, mt, src_size, &m, &mut canvas);
-        graphics::scale_linear_rgb(&mut canvas, graphics::hdr_graphics_white_scale(seq.settings.color.working, opts.hdr_graphics_white_nits));
+        graphics::srgb_to_working(&mut canvas, &seq.settings.color, opts.hdr_graphics_white_nits);
         let (op, bl) = opacity_blend(item, mt);
         return Some(Layer::Full { image: canvas, opacity: op, blend: bl, opaque: false });
     }
@@ -792,7 +776,7 @@ pub(crate) fn base_layer(
             let (gw, gh) = (((src_size.0 as f32 * want).ceil() as usize).max(1), ((src_size.1 as f32 * want).ceil() as usize).max(1));
             let mut img = Image::new(gw, gh);
             graphic_clip::render_graphic(item, mt, src_size, &Affine::scale(want as f64, want as f64), &mut img);
-            graphics::scale_linear_rgb(&mut img, graphics::hdr_graphics_white_scale(seq.settings.color.working, opts.hdr_graphics_white_nits));
+            graphics::srgb_to_working(&mut img, &seq.settings.color, opts.hdr_graphics_white_nits);
             img
         }
     })

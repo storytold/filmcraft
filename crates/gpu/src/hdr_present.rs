@@ -30,18 +30,28 @@ pub struct HdrPresentParams {
     /// DirectComposition `PreMultiplied` swapchains). When `false`, preserve clamped premultiplied
     /// alpha for compositing over the transparency grid.
     pub opaque: bool,
+    /// When `true`, clip each linear RGB channel independently to `0.0..=1.0` after the gamut
+    /// matrix (matching SDR Rec. 709 monitor resolve and export clipping) instead of applying HDR
+    /// hue-preserving highlight roll-off (`roll_off_hdr`).
+    pub sdr_clip: bool,
 }
 
 impl Default for HdrPresentParams {
     fn default() -> Self {
-        Self { gamut_matrix: IDENTITY_GAMUT, headroom: 0.0, rect_px: [0.0, 0.0, 1.0, 1.0], opaque: true }
+        Self { gamut_matrix: IDENTITY_GAMUT, headroom: 0.0, rect_px: [0.0, 0.0, 1.0, 1.0], opaque: true, sdr_clip: false }
     }
 }
 
 impl HdrPresentParams {
-    /// Convenience constructor for frames already in linear BT.709 / scRGB primaries.
+    /// Convenience constructor for HDR frames already in linear BT.709 / scRGB primaries.
     pub fn scrgb(rect_px: [f32; 4], headroom: f32, opaque: bool) -> Self {
-        Self { gamut_matrix: IDENTITY_GAMUT, headroom, rect_px, opaque }
+        Self { gamut_matrix: IDENTITY_GAMUT, headroom, rect_px, opaque, sdr_clip: false }
+    }
+
+    /// Convenience constructor for SDR frames presented on an HDR scRGB surface with per-channel
+    /// `0.0..=1.0` clipping matching SDR Rec. 709 monitors and exports.
+    pub fn sdr_scrgb(rect_px: [f32; 4], opaque: bool) -> Self {
+        Self { gamut_matrix: IDENTITY_GAMUT, headroom: 1.0, rect_px, opaque, sdr_clip: true }
     }
 }
 
@@ -281,6 +291,7 @@ fn encode_uniforms(params: &HdrPresentParams) -> [u8; UNIFORM_SIZE] {
     let headroom = sanitize_f32(params.headroom);
     let rect = params.rect_px.map(sanitize_f32);
     let opaque = u32::from(params.opaque);
+    let sdr_clip = u32::from(params.sdr_clip);
     let words: [u32; 20] = [
         g[0][0].to_bits(),
         g[0][1].to_bits(),
@@ -299,7 +310,7 @@ fn encode_uniforms(params: &HdrPresentParams) -> [u8; UNIFORM_SIZE] {
         rect[2].to_bits(),
         rect[3].to_bits(),
         opaque,
-        0,
+        sdr_clip,
         0,
         0,
     ];

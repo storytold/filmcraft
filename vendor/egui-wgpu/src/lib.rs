@@ -1,3 +1,6 @@
+// Modified from upstream egui-wgpu (storytold/egui@c4550042) for FilmCraft HDR display support
+// (storytold/egui#101 + Windows DirectComposition / HDR headroom / premultiplied linear sRGB fixes).
+
 //! This crates provides bindings between [`egui`](https://github.com/emilk/egui) and [wgpu](https://crates.io/crates/wgpu).
 //!
 //! If you're targeting WebGL you also need to turn on the

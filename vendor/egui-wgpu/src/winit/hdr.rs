@@ -15,6 +15,8 @@ pub(super) struct WindowHdr {
     pub(super) white_nits: Option<f32>,
     #[cfg(all(target_os = "linux", feature = "wayland-hdr"))]
     wayland: crate::wayland_hdr::OutputQuery,
+    #[cfg(all(target_os = "linux", feature = "wayland-hdr"))]
+    metadata_submitted: core::cell::Cell<bool>,
 }
 
 impl Default for WindowHdr {
@@ -26,7 +28,28 @@ impl Default for WindowHdr {
             white_nits: None,
             #[cfg(all(target_os = "linux", feature = "wayland-hdr"))]
             wayland: Default::default(),
+            #[cfg(all(target_os = "linux", feature = "wayland-hdr"))]
+            metadata_submitted: core::cell::Cell::new(false),
         }
+    }
+}
+
+/// Choose the presentation white scale for the frame currently being painted.
+///
+/// On a surface's initial read (`!had_prior_read`), use `current_white` immediately so the first
+/// frame matches startup headroom / PQ white instead of flashing at `1.0`. Once an earlier frame
+/// has published headroom to `RenderState`, keep `prev_white` for the already-built frame so UI
+/// primitives and callbacks never mix previous headroom with newly refreshed `white`; the
+/// immediate repaint requested on change then applies both refreshed values together.
+pub(super) fn frame_presentation_white(
+    had_prior_read: bool,
+    prev_white: f32,
+    current_white: f32,
+) -> f32 {
+    if had_prior_read {
+        prev_white
+    } else {
+        current_white
     }
 }
 
@@ -46,6 +69,10 @@ fn presentation_white(
 }
 
 impl WindowHdr {
+    pub(super) fn has_read(&self) -> bool {
+        self.last_read.is_some()
+    }
+
     pub(super) fn refresh(
         &mut self,
         _window: &winit::window::Window,
@@ -101,15 +128,22 @@ impl WindowHdr {
         surface: &wgpu::Surface<'_>,
         space: wgpu::SurfaceColorSpace,
     ) {
-        if let Some(levels) = self.wayland.levels {
-            crate::wayland_hdr::set_metadata(device, surface, levels, space);
+        if let Some(levels) = self.wayland.levels
+            && levels.headroom().is_some()
+        {
+            let submitted = crate::wayland_hdr::set_metadata(device, surface, Some(levels), space);
+            self.metadata_submitted.set(submitted);
+        } else if self.metadata_submitted.get() {
+            // Previously submitted HDR metadata is now stale; overwrite with neutral SDR fallback.
+            crate::wayland_hdr::set_metadata(device, surface, None, space);
+            self.metadata_submitted.set(false);
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::presentation_white;
+    use super::{frame_presentation_white, presentation_white};
     use wgpu::SurfaceColorSpace;
 
     #[test]
@@ -173,6 +207,31 @@ mod tests {
             (presentation_white(SurfaceColorSpace::Bt2100Pq, false, true, None) - 203.0).abs()
                 < 1e-6,
             "PQ without reported white nits should default to 203 nits"
+        );
+    }
+
+    #[test]
+    fn frame_presentation_white_keeps_headroom_and_white_paired_within_a_frame() {
+        // First read on a fresh surface uses the newly measured white immediately (e.g. 3.5x on
+        // Windows HDR or 203 nits on BT.2100 PQ) instead of flashing at 1.0.
+        assert!(
+            (frame_presentation_white(false, 1.0, 3.5) - 3.5).abs() < 1e-6,
+            "initial read should apply measured Windows HDR white on frame 1"
+        );
+        assert!(
+            (frame_presentation_white(false, 1.0, 203.0) - 203.0).abs() < 1e-6,
+            "initial read should apply BT.2100 PQ white on frame 1"
+        );
+        // On a subsequent refresh where the SDR slider or display changed, the in-flight frame
+        // was built against the previous headroom, so it keeps `prev_white`; the next repaint
+        // then sees `prev_white == current_white == 5.0` together with the updated headroom.
+        assert!(
+            (frame_presentation_white(true, 1.0, 5.0) - 1.0).abs() < 1e-6,
+            "in-flight frame must keep previous white paired with previous headroom"
+        );
+        assert!(
+            (frame_presentation_white(true, 5.0, 5.0) - 5.0).abs() < 1e-6,
+            "next repaint applies the updated white once UI has read the updated headroom"
         );
     }
 }

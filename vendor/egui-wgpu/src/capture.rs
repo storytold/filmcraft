@@ -1,3 +1,6 @@
+// Modified from upstream egui-wgpu (storytold/egui@c4550042) for FilmCraft HDR display support
+// (storytold/egui#101 + Windows DirectComposition / HDR headroom / premultiplied linear sRGB fixes).
+
 use egui::ScreenshotCallback;
 use epaint::ColorImage;
 use std::sync::Arc;
@@ -292,25 +295,28 @@ struct BufferPadding {
     padded_bytes_per_row: u32,
 }
 
-/// One `Rgba16Float` pixel (little-endian, linear, premultiplied) as a gamma-encoded
-/// [`epaint::Color32`]; values outside `0..=1` (HDR highlights) are clipped.
+/// One `Rgba16Float` pixel (little-endian, linear, premultiplied) as a gamma-encoded,
+/// premultiplied [`epaint::Color32`]; values outside `0..=1` (HDR highlights / negative
+/// wide-gamut channels) are clipped.
 ///
-/// Gamma-encoding premultiplied channels is exact only for opaque pixels (encoding and
-/// premultiplying don't commute otherwise). That's fine here: window captures are opaque.
+/// For nonzero alpha, unpremultiplies linear RGB by `a`, encodes to sRGB gamma, and
+/// re-premultiplies by `a` via [`epaint::Color32::from`] so translucent captures stay accurate;
+/// `a == 0` avoids division by zero (transparent black stays `[0, 0, 0, 0]` and additive RGB
+/// follows `epaint`'s convention).
 fn linear_f16_to_color32(px: &[u8]) -> epaint::Color32 {
     let channel = |i: usize| {
         let bits = px
             .get(i..i + 2)
             .map_or(0, |b| u16::from_le_bytes([b[0], b[1]]));
-        f16_to_f32(bits).clamp(0.0, 1.0)
+        let value = f16_to_f32(bits);
+        if value.is_nan() {
+            0.0
+        } else {
+            value.clamp(0.0, 1.0)
+        }
     };
-    let gamma = epaint::ecolor::gamma_u8_from_linear_f32;
-    epaint::Color32::from_rgba_premultiplied(
-        gamma(channel(0)),
-        gamma(channel(2)),
-        gamma(channel(4)),
-        epaint::ecolor::linear_u8_from_linear_f32(channel(6)),
-    )
+    let [r, g, b, a] = [channel(0), channel(2), channel(4), channel(6)];
+    epaint::Color32::from(epaint::Rgba::from_rgba_premultiplied(r, g, b, a))
 }
 
 /// The value of an IEEE 754 half float.
@@ -455,6 +461,38 @@ mod tests {
         assert_eq!(
             linear_f16_to_color32(&px(0x3800, 0x3800, 0x3800, 0x3c00)).r(),
             188
+        );
+        // 50%-transparent linear white (premultiplied 0.5, 0.5, 0.5, 0.5) unpremultiplies to 1.0
+        // before sRGB encoding and re-premultiplies to ~128 (not gamma(0.5) = 188)
+        assert_eq!(
+            linear_f16_to_color32(&px(0x3800, 0x3800, 0x3800, 0x3800)),
+            epaint::Color32::from_rgba_premultiplied(128, 128, 128, 128),
+            "50%-transparent white must preserve premultiplied sRGB alpha"
+        );
+        // 50%-transparent linear-0.5 grey (premultiplied 0.25 = 0x3400, a = 0.5 = 0x3800):
+        // unpremultiplied 0.5 -> sRGB 188 -> re-premultiplied by 0.5 -> 94
+        assert_eq!(
+            linear_f16_to_color32(&px(0x3400, 0x3400, 0x3400, 0x3800)),
+            epaint::Color32::from_rgba_premultiplied(94, 94, 94, 128),
+            "translucent mid-grey must unpremultiply before gamma encoding"
+        );
+        // translucent HDR highlight (2.0 = 0x4000, a = 0.5) clips to premultiplied sRGB white
+        assert_eq!(
+            linear_f16_to_color32(&px(0x4000, 0x3400, 0x0000, 0x3800)),
+            epaint::Color32::from_rgba_premultiplied(128, 94, 0, 128),
+            "translucent HDR highlights must clip without exceeding alpha"
+        );
+        // fully transparent black avoids 0/0 division
+        assert_eq!(
+            linear_f16_to_color32(&px(0x0000, 0x0000, 0x0000, 0x0000)),
+            epaint::Color32::TRANSPARENT,
+            "fully transparent black must stay transparent"
+        );
+        // NaN (0x7e00) and negative wide-gamut (-1.0 = 0xbc00) clamp safely to 0
+        assert_eq!(
+            linear_f16_to_color32(&px(0x7e00, 0xbc00, 0x0000, 0x3c00)),
+            epaint::Color32::from_rgba_premultiplied(0, 0, 0, 255),
+            "NaN and negative scRGB channels must clamp to zero"
         );
         // a short slice reads as missing channels instead of panicking
         assert_eq!(

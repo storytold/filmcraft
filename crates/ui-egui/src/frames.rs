@@ -9,7 +9,7 @@
 
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -164,7 +164,6 @@ struct Shared {
     cv: Condvar,
     done: Mutex<Cache>,
     plans: Mutex<PlanCache>,
-    hdr_images: Mutex<HdrImageCache>,
     /// Running jobs: key, cancel flag, prefetch, view.
     in_flight: Mutex<Vec<(FrameKey, Arc<std::sync::atomic::AtomicBool>, bool, u32)>>,
     /// Per-job timings, collected while profiling is on (benchmarks, `ui.inspect`).
@@ -180,9 +179,11 @@ struct Shared {
     /// The GPU compositor uploads 16-bit planes as they are: plans leave them unconverted
     /// ([`filmcraft_gpu::prepare_with`]).
     raw16: AtomicBool,
-    /// Current `Settings ▸ Color ▸ HDR Graphics White (Nits)` stored as `f32::to_bits()`, used by
-    /// SDR-target jobs (`Sequence`, `SequencePlan`, `SequenceLive`, `Item`) when rendering HDR sequences.
-    hdr_graphics_white_nits: AtomicU32,
+    /// Current `(generation, hdr_graphics_white_nits.to_bits())` packed as `(generation << 32) | bits`,
+    /// used by SDR-target jobs (`Sequence`, `SequencePlan`, `SequenceLive`, `Item`) when rendering HDR
+    /// sequences. The generation bumps on every change so in-flight jobs rendered with an earlier white
+    /// level are rejected under lock instead of repopulating caches after invalidation.
+    hdr_graphics_white: AtomicU64,
     /// Set (under the queue lock) when the [`FrameServer`] is dropped: the workers return.
     stop: AtomicBool,
     /// Jobs a worker has taken from the queue (counted under the queue lock) and not yet finished
@@ -402,6 +403,23 @@ impl GpuPlan {
     }
 }
 
+/// Pack `(generation, nits.to_bits())` into one atomic word so workers observe a consistent
+/// `(generation, value)` snapshot and detect any [`FrameServer::set_hdr_graphics_white_nits`]
+/// update before caching their result.
+fn pack_hdr_white(generation: u32, nits: f32) -> u64 {
+    (u64::from(generation) << 32) | u64::from(nits.to_bits())
+}
+
+fn unpack_hdr_white_nits(packed: u64) -> f32 {
+    f32::from_bits(packed as u32)
+}
+
+/// Whether jobs for `target` read [`Shared::hdr_graphics_white`] rather than carrying graphics
+/// white in their [`FrameKey`].
+fn uses_shared_hdr_white(target: Target) -> bool {
+    matches!(target, Target::Sequence(_) | Target::SequencePlan(..) | Target::SequenceLive(_) | Target::Item(_))
+}
+
 /// Finished plans, bounded by count and bytes (oldest use evicted first).
 #[derive(Default)]
 struct PlanCache {
@@ -421,6 +439,11 @@ impl PlanCache {
             *used = clock;
             p.clone()
         })
+    }
+
+    fn clear_shared_white(&mut self) {
+        self.map.retain(|k, _| !uses_shared_hdr_white(k.target));
+        self.bytes = self.map.values().map(|(_, _, b)| *b).fold(0usize, usize::saturating_add);
     }
 
     fn insert(&mut self, k: FrameKey, p: GpuPlan) {
@@ -526,59 +549,9 @@ impl Playing {
     }
 }
 
-struct HdrImageCache {
-    map: HashMap<FrameKey, (Arc<filmcraft_render::Image>, u64, usize)>,
-    bytes: usize,
-    budget: usize,
-    clock: u64,
-}
-
-impl HdrImageCache {
-    const MAX: usize = 64;
-    const DEFAULT_BUDGET: usize = 512 << 20;
-
-    fn new() -> Self {
-        Self { map: HashMap::new(), bytes: 0, budget: Self::DEFAULT_BUDGET, clock: 0 }
-    }
-
-    fn get(&mut self, k: &FrameKey) -> Option<Arc<filmcraft_render::Image>> {
-        self.clock += 1;
-        let clock = self.clock;
-        self.map.get_mut(k).map(|(img, used, _)| {
-            *used = clock;
-            img.clone()
-        })
-    }
-
-    fn insert(&mut self, k: FrameKey, img: Arc<filmcraft_render::Image>) {
-        self.clock += 1;
-        let b = img.px.len().saturating_mul(std::mem::size_of::<f32>());
-        self.bytes = self.bytes.saturating_add(b);
-        if let Some((_, _, old)) = self.map.insert(k, (img, self.clock, b)) {
-            self.bytes = self.bytes.saturating_sub(old);
-        }
-        self.evict();
-    }
-
-    fn evict(&mut self) {
-        if self.map.len() <= Self::MAX && self.bytes <= self.budget {
-            return;
-        }
-        let target = self.budget * 8 / 10;
-        let mut all: Vec<(u64, FrameKey, usize)> = self.map.iter().map(|(k, (_, s, b))| (*s, *k, *b)).collect();
-        all.sort_unstable_by_key(|x| x.0);
-        for (_, k, b) in all {
-            if self.map.len() <= Self::MAX && self.bytes <= target {
-                break;
-            }
-            self.map.remove(&k);
-            self.bytes = self.bytes.saturating_sub(b);
-        }
-    }
-}
-
 struct Cache {
     map: HashMap<FrameKey, (Arc<Rgba>, u64)>,
+    hdr: HashMap<FrameKey, (Arc<filmcraft_render::Image>, u64, usize)>,
     bytes: usize,
     budget: usize,
     clock: u64,
@@ -594,38 +567,114 @@ struct Cache {
 }
 
 impl Cache {
+    /// Maximum number of cached linear f32 HDR images (`Target::ItemHdr`) when unprotected images
+    /// are present.
+    const HDR_MAX: usize = 64;
+
+    fn get(&mut self, k: &FrameKey) -> Option<Arc<Rgba>> {
+        self.clock += 1;
+        let clock = self.clock;
+        self.map.get_mut(k).map(|(v, s)| {
+            *s = clock;
+            v.clone()
+        })
+    }
+
+    fn get_hdr(&mut self, k: &FrameKey) -> Option<Arc<filmcraft_render::Image>> {
+        self.clock += 1;
+        let clock = self.clock;
+        self.hdr.get_mut(k).map(|(img, used, _)| {
+            *used = clock;
+            img.clone()
+        })
+    }
+
     fn insert(&mut self, k: FrameKey, v: Arc<Rgba>) {
         self.clock += 1;
-        self.bytes += v.px.len();
+        let b = v.px.len();
+        self.bytes = self.bytes.saturating_add(b);
         if let Some((old, _)) = self.map.insert(k, (v, self.clock)) {
-            self.bytes -= old.px.len();
+            self.bytes = self.bytes.saturating_sub(old.px.len());
         }
         self.evict();
     }
 
-    /// Back down to 80% of the budget, oldest first, once past it; the frames on screen are kept
-    /// and not counted.
-    fn evict(&mut self) {
-        if self.bytes <= self.budget {
-            return;
+    fn insert_hdr(&mut self, k: FrameKey, img: Arc<filmcraft_render::Image>) {
+        self.clock += 1;
+        let b = img.px.len().saturating_mul(std::mem::size_of::<f32>());
+        self.bytes = self.bytes.saturating_add(b);
+        if let Some((_, _, old)) = self.hdr.insert(k, (img, self.clock, b)) {
+            self.bytes = self.bytes.saturating_sub(old);
         }
+        self.evict();
+    }
+
+    fn clear_shared_white(&mut self) {
+        self.map.retain(|k, _| !uses_shared_hdr_white(k.target));
+        self.bytes = self.map.values().map(|(v, _)| v.px.len()).chain(self.hdr.values().map(|(_, _, b)| *b)).fold(0usize, usize::saturating_add);
+    }
+
+    fn protected_keys(&self) -> HashSet<FrameKey> {
         let mut protected: HashSet<FrameKey> = self.on_screen.iter().copied().collect();
         for p in &self.playing {
-            protected.extend(p.kept(self.map.keys()));
+            protected.extend(p.kept(self.map.keys().chain(self.hdr.keys())));
         }
         protected.extend(self.stand_ins());
-        let kept: usize = protected.iter().filter_map(|k| self.map.get(k)).map(|(v, _)| v.px.len()).sum();
-        if self.bytes > self.budget + kept {
-            let mut all: Vec<(u64, FrameKey, usize)> =
-                self.map.iter().filter(|(k, _)| !protected.contains(k)).map(|(k, (v, s))| (*s, *k, v.px.len())).collect();
-            all.sort_unstable_by_key(|x| x.0);
-            for (_, k, b) in all {
-                if self.bytes <= self.budget * 8 / 10 + kept {
-                    break;
-                }
-                self.map.remove(&k);
-                self.bytes -= b;
+        protected
+    }
+
+    fn evict_over_budget(&mut self, protected: &HashSet<FrameKey>, kept: usize) {
+        let target = (((self.budget as u128) * 8) / 10) as usize;
+        let limit = target.saturating_add(kept);
+        let mut all: Vec<(u64, bool, FrameKey, usize)> = self
+            .map
+            .iter()
+            .filter(|(k, _)| !protected.contains(k))
+            .map(|(k, (v, s))| (*s, false, *k, v.px.len()))
+            .chain(self.hdr.iter().filter(|(k, _)| !protected.contains(k)).map(|(k, (_, s, b))| (*s, true, *k, *b)))
+            .collect();
+        all.sort_unstable_by_key(|x| x.0);
+        for (_, is_hdr, k, b) in all {
+            if self.bytes <= limit {
+                break;
             }
+            if is_hdr {
+                self.hdr.remove(&k);
+            } else {
+                self.map.remove(&k);
+            }
+            self.bytes = self.bytes.saturating_sub(b);
+        }
+    }
+
+    fn evict_excess_hdr(&mut self, protected: &HashSet<FrameKey>) {
+        let mut all: Vec<(u64, FrameKey, usize)> = self.hdr.iter().filter(|(k, _)| !protected.contains(k)).map(|(k, (_, s, b))| (*s, *k, *b)).collect();
+        all.sort_unstable_by_key(|x| x.0);
+        for (_, k, b) in all {
+            if self.hdr.len() <= Self::HDR_MAX {
+                break;
+            }
+            self.hdr.remove(&k);
+            self.bytes = self.bytes.saturating_sub(b);
+        }
+    }
+
+    /// Back down to 80% of the combined SDR + HDR budget, oldest first, once past it; the frames
+    /// on screen, playing around the playhead, and stand-ins are kept and not counted.
+    fn evict(&mut self) {
+        if self.bytes <= self.budget && self.hdr.len() <= Self::HDR_MAX {
+            return;
+        }
+        let protected = self.protected_keys();
+        let kept: usize = protected
+            .iter()
+            .map(|k| self.map.get(k).map_or(0, |(v, _)| v.px.len()).saturating_add(self.hdr.get(k).map_or(0, |(_, _, b)| *b)))
+            .fold(0usize, usize::saturating_add);
+        if self.bytes > self.budget.saturating_add(kept) {
+            self.evict_over_budget(&protected, kept);
+        }
+        if self.hdr.len() > Self::HDR_MAX {
+            self.evict_excess_hdr(&protected);
         }
     }
 
@@ -636,9 +685,18 @@ impl Cache {
     /// be ready first: the newest revision is kept, whichever was cached or shown last.
     fn stand_ins(&self) -> Vec<FrameKey> {
         let picture = |k: &FrameKey| (k.target, k.size, k.draft);
-        let ready: Vec<_> = self.on_screen.iter().filter(|k| self.map.contains_key(k)).map(picture).collect();
+        let has = |k: &FrameKey| self.map.contains_key(k) || self.hdr.contains_key(k);
+        let ready: Vec<_> = self.on_screen.iter().filter(|k| has(k)).map(picture).collect();
         let waiting: HashSet<_> = self.on_screen.iter().map(picture).filter(|p| !ready.contains(p)).collect();
-        let newest = |p: &_| self.map.iter().filter(|(k, _)| picture(k) == *p).max_by_key(|(k, (_, clock))| (k.revision, *clock)).map(|(k, _)| *k);
+        let newest = |p: &_| {
+            self.map
+                .iter()
+                .map(|(k, (_, clock))| (*k, *clock))
+                .chain(self.hdr.iter().map(|(k, (_, clock, _))| (*k, *clock)))
+                .filter(|(k, _)| picture(k) == *p)
+                .max_by_key(|(k, clock)| (k.revision, *clock))
+                .map(|(k, _)| k)
+        };
         waiting.iter().filter_map(newest).collect()
     }
 
@@ -663,7 +721,7 @@ impl Cache {
         self.playing.retain(|p| !(p.at.target == at.target && p.at.size == at.size));
         self.playing.push_front(Playing { at, dir, ahead, preroll, when: Instant::now() });
         self.playing.truncate(PLAYING_MONITORS);
-        if self.bytes > self.budget {
+        if self.bytes > self.budget || self.hdr.len() > Self::HDR_MAX {
             self.evict();
         }
     }
@@ -844,47 +902,47 @@ pub fn keeps_playback_job(off: i64, dir: i64, span: i64, behind: i64) -> bool {
 impl FrameServer {
     /// Settings ▸ Memory ▸ frame cache budget (bytes); evicts down to it right away.
     pub fn set_cache_budget(&self, bytes: usize) {
-        let budget = bytes.max(16 << 20);
-        {
-            let mut c = self.shared.done.lock().unwrap_or_else(PoisonError::into_inner);
-            c.budget = budget;
-            if c.bytes > c.budget
-                && let Some((k, v)) = c.map.iter().next().map(|(k, (v, _))| (*k, v.clone()))
-            {
-                // re-inserting an entry runs the eviction pass
-                c.insert(k, v);
-            }
-        }
-        let mut h = self.shared.hdr_images.lock().unwrap_or_else(PoisonError::into_inner);
-        h.budget = budget;
-        h.evict();
+        let mut c = self.shared.done.lock().unwrap_or_else(PoisonError::into_inner);
+        c.budget = bytes.max(16 << 20);
+        c.evict();
     }
 
     /// (bytes cached across SDR & HDR image caches, budget).
     pub fn cache_usage(&self) -> (usize, usize) {
-        let (bytes, budget) = {
-            let c = self.shared.done.lock().unwrap_or_else(PoisonError::into_inner);
-            (c.bytes, c.budget)
-        };
-        let hdr_bytes = self.shared.hdr_images.lock().unwrap_or_else(PoisonError::into_inner).bytes;
-        (bytes.saturating_add(hdr_bytes), budget)
+        let c = self.shared.done.lock().unwrap_or_else(PoisonError::into_inner);
+        (c.bytes, c.budget)
     }
 
     /// Update `Settings ▸ Color ▸ HDR Graphics White (Nits)` for SDR-target jobs rendering HDR
-    /// sequences; clears cached SDR images and plans when the level changes.
+    /// sequences; clears cached SDR images and plans when the level changes and invalidates
+    /// in-flight SDR-target jobs started with the previous value.
     pub fn set_hdr_graphics_white_nits(&self, nits: f32) {
         let clamped = if nits.is_finite() { nits.clamp(80.0, 1000.0) } else { filmcraft_color::REFERENCE_WHITE_NITS as f32 };
         let bits = clamped.to_bits();
-        let prev = self.shared.hdr_graphics_white_nits.swap(bits, Ordering::Relaxed);
-        if prev != bits {
-            {
-                let mut done = self.shared.done.lock().unwrap_or_else(PoisonError::into_inner);
-                done.map.clear();
-                done.bytes = 0;
+        let mut cur = self.shared.hdr_graphics_white.load(Ordering::Acquire);
+        loop {
+            if cur as u32 == bits {
+                return;
             }
+            let next_generation = ((cur >> 32) as u32).wrapping_add(1);
+            let next = pack_hdr_white(next_generation, clamped);
+            match self.shared.hdr_graphics_white.compare_exchange_weak(cur, next, Ordering::AcqRel, Ordering::Acquire) {
+                Ok(_) => break,
+                Err(actual) => cur = actual,
+            }
+        }
+        {
+            let mut done = self.shared.done.lock().unwrap_or_else(PoisonError::into_inner);
+            done.clear_shared_white();
+        }
+        {
             let mut plans = self.shared.plans.lock().unwrap_or_else(PoisonError::into_inner);
-            plans.map.clear();
-            plans.bytes = 0;
+            plans.clear_shared_white();
+        }
+        for (k, c, ..) in self.shared.in_flight.lock().unwrap_or_else(PoisonError::into_inner).iter() {
+            if uses_shared_hdr_white(k.target) {
+                c.store(true, Ordering::Relaxed);
+            }
         }
     }
 
@@ -895,9 +953,16 @@ impl FrameServer {
         let shared = Arc::new(Shared {
             queue: Mutex::new(VecDeque::new()),
             cv: Condvar::new(),
-            done: Mutex::new(Cache { map: HashMap::new(), bytes: 0, budget: 768 << 20, clock: 0, on_screen: VecDeque::new(), playing: VecDeque::new() }),
+            done: Mutex::new(Cache {
+                map: HashMap::new(),
+                hdr: HashMap::new(),
+                bytes: 0,
+                budget: 768 << 20,
+                clock: 0,
+                on_screen: VecDeque::new(),
+                playing: VecDeque::new(),
+            }),
             plans: Mutex::new(PlanCache::default()),
-            hdr_images: Mutex::new(HdrImageCache::new()),
             in_flight: Mutex::new(Vec::new()),
             profiling: AtomicBool::new(false),
             records: Mutex::new(Vec::new()),
@@ -905,7 +970,7 @@ impl FrameServer {
             workers: workers.max(1),
             stats: Mutex::new(FrameStats::default()),
             raw16: AtomicBool::new(false),
-            hdr_graphics_white_nits: AtomicU32::new((filmcraft_color::REFERENCE_WHITE_NITS as f32).to_bits()),
+            hdr_graphics_white: AtomicU64::new(pack_hdr_white(0, filmcraft_color::REFERENCE_WHITE_NITS as f32)),
             stop: AtomicBool::new(false),
             taken: AtomicUsize::new(0),
         });
@@ -973,24 +1038,14 @@ impl FrameServer {
     pub fn cache_entries(&self) -> (usize, usize, usize, usize) {
         let (n, b) = {
             let c = self.shared.done.lock().unwrap_or_else(PoisonError::into_inner);
-            (c.map.len(), c.bytes)
-        };
-        let (hn, hb) = {
-            let h = self.shared.hdr_images.lock().unwrap_or_else(PoisonError::into_inner);
-            (h.map.len(), h.bytes)
+            (c.map.len().saturating_add(c.hdr.len()), c.bytes)
         };
         let p = self.shared.plans.lock().unwrap_or_else(PoisonError::into_inner);
-        (n.saturating_add(hn), b.saturating_add(hb), p.map.len(), p.bytes)
+        (n, b, p.map.len(), p.bytes)
     }
 
     pub fn get(&self, k: &FrameKey) -> Option<Arc<Rgba>> {
-        let mut c = self.shared.done.lock().unwrap_or_else(PoisonError::into_inner);
-        c.clock += 1;
-        let clock = c.clock;
-        c.map.get_mut(k).map(|(v, s)| {
-            *s = clock;
-            v.clone()
-        })
+        self.shared.done.lock().unwrap_or_else(PoisonError::into_inner).get(k)
     }
 
     pub fn get_plan(&self, k: &FrameKey) -> Option<Arc<GpuPlan>> {
@@ -998,14 +1053,14 @@ impl FrameServer {
     }
 
     pub fn get_hdr_image(&self, k: &FrameKey) -> Option<Arc<filmcraft_render::Image>> {
-        self.shared.hdr_images.lock().unwrap_or_else(PoisonError::into_inner).get(k)
+        self.shared.done.lock().unwrap_or_else(PoisonError::into_inner).get_hdr(k)
     }
 
     /// Whether the exact frame (image, HDR linear image or plan) is ready.
     pub fn is_ready(&self, k: &FrameKey) -> bool {
         match k.target {
             Target::SequencePlan(..) | Target::SequencePlanHdr(..) => self.shared.plans.lock().unwrap_or_else(PoisonError::into_inner).map.contains_key(k),
-            Target::ItemHdr(..) => self.shared.hdr_images.lock().unwrap_or_else(PoisonError::into_inner).map.contains_key(k),
+            Target::ItemHdr(..) => self.shared.done.lock().unwrap_or_else(PoisonError::into_inner).hdr.contains_key(k),
             _ => self.shared.done.lock().unwrap_or_else(PoisonError::into_inner).map.contains_key(k),
         }
     }
@@ -1022,10 +1077,10 @@ impl FrameServer {
 
     /// The HDR linear image of `key`'s frame, else of the nearest frame within `back` (see [`Lookback`]).
     pub fn nearest_hdr_image(&self, key: FrameKey, back: Lookback) -> Option<(FrameKey, Arc<filmcraft_render::Image>)> {
-        let mut g = self.shared.hdr_images.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut g = self.shared.done.lock().unwrap_or_else(PoisonError::into_inner);
         std::iter::once(key.frame).chain(back.frames_before(key.frame)).find_map(|frame| {
             let k = FrameKey { frame, ..key };
-            g.get(&k).map(|img| (k, img))
+            g.get_hdr(&k).map(|img| (k, img))
         })
     }
 
@@ -1041,8 +1096,8 @@ impl FrameServer {
                 keys.into_iter().find(|k| g.map.contains_key(k))
             }
             Target::ItemHdr(..) => {
-                let g = self.shared.hdr_images.lock().unwrap_or_else(|e| e.into_inner());
-                keys.into_iter().find(|k| g.map.contains_key(k))
+                let c = self.shared.done.lock().unwrap_or_else(|e| e.into_inner());
+                keys.into_iter().find(|k| c.hdr.contains_key(k))
             }
             _ => {
                 let c = self.shared.done.lock().unwrap_or_else(|e| e.into_inner());
@@ -1089,12 +1144,9 @@ impl FrameServer {
             if shown && !prefetch {
                 c.show(key);
             }
-            c.map.contains_key(&key)
+            c.map.contains_key(&key) || c.hdr.contains_key(&key)
         };
-        if cached
-            || self.shared.plans.lock().unwrap_or_else(PoisonError::into_inner).map.contains_key(&key)
-            || self.shared.hdr_images.lock().unwrap_or_else(PoisonError::into_inner).map.contains_key(&key)
-        {
+        if cached || self.shared.plans.lock().unwrap_or_else(PoisonError::into_inner).map.contains_key(&key) {
             hit();
             return;
         }
@@ -1600,9 +1652,45 @@ fn provider(job: &Job, pool: &Arc<MediaPool>, services: &Arc<dyn Services>) -> J
     JobProvider { inner: pool.provider(job.project.clone(), services.clone()) }
 }
 
+/// Whether `nits` differs from the default BT.2408 reference white (`203` cd/m²) baked into
+/// render previews (`filmcraft_render::RenderOptions::default`).
+fn non_default_hdr_white(nits: f32) -> bool {
+    (filmcraft_render::graphics::hdr_graphics_white_scale(filmcraft_color::WorkingSpace::Rec2100Pq, nits) - 1.0).abs() >= 1e-6
+}
+
+/// Whether `seq` or any enabled nested sequence inside it composites in an HDR working space (so
+/// `hdr_graphics_white_nits` scales its graphics, color mattes, or captions).
+fn has_hdr_working(project: &Project, seq: &filmcraft_project::Sequence, depth: u32) -> bool {
+    if seq.settings.color.working.is_hdr() {
+        return true;
+    }
+    if depth >= filmcraft_render::MAX_NEST_DEPTH {
+        return false;
+    }
+    seq.video_tracks.iter().filter(|t| t.enabled).flat_map(|t| t.items.iter()).any(|it| {
+        it.enabled
+            && matches!(
+                project.item(it.item).map(|pi| &pi.kind),
+                Some(filmcraft_project::ItemKind::Sequence(nested)) if has_hdr_working(project, nested, depth + 1)
+            )
+    })
+}
+
+/// Whether a cached SDR render preview (baked at default 203 cd/m² graphics white) may stand in
+/// for a live render of `seq` for `display_target` and `hdr_graphics_white_nits`.
+fn preview_allowed(project: &Project, seq: ItemId, display_target: filmcraft_color::DisplayTarget, hdr_graphics_white_nits: f32) -> bool {
+    project.sequence(seq).is_some_and(|q| {
+        if display_target.is_hdr() && (!q.settings.color.is_plain() || has_hdr_working(project, q, 0)) {
+            return false;
+        }
+        !(non_default_hdr_white(hdr_graphics_white_nits) && has_hdr_working(project, q, 0))
+    })
+}
+
 /// Dispatch one job into the appropriate render/plan cache; returns `(from_preview, media_loading)`.
 fn execute_job(sh: &Shared, job: &Job, pool: &Arc<MediaPool>, services: &Arc<dyn Services>, previews: &PreviewStore) -> (bool, bool) {
-    let default_white_nits = f32::from_bits(sh.hdr_graphics_white_nits.load(Ordering::Relaxed));
+    let white_snap = sh.hdr_graphics_white.load(Ordering::Acquire);
+    let default_white_nits = unpack_hdr_white_nits(white_snap);
     match job.key.target {
         Target::SequencePlan(seq, caps) => {
             let opts = filmcraft_render::RenderOptions { scale: job.scale, captions: true, hdr_graphics_white_nits: default_white_nits, ..Default::default() };
@@ -1611,7 +1699,10 @@ fn execute_job(sh: &Shared, job: &Job, pool: &Arc<MediaPool>, services: &Arc<dyn
             if !job.cancel.load(Ordering::Relaxed) && !loading {
                 // Convert texels for upload here, not on the UI thread when the frame is shown.
                 let prepared = filmcraft_gpu::prepare_with(&plan, sh.raw16.load(Ordering::Relaxed));
-                sh.plans.lock().unwrap_or_else(PoisonError::into_inner).insert(job.key, GpuPlan { plan, prepared });
+                let mut plans = sh.plans.lock().unwrap_or_else(PoisonError::into_inner);
+                if sh.hdr_graphics_white.load(Ordering::Acquire) == white_snap {
+                    plans.insert(job.key, GpuPlan { plan, prepared });
+                }
             }
             (pv, loading)
         }
@@ -1638,7 +1729,7 @@ fn execute_job(sh: &Shared, job: &Job, pool: &Arc<MediaPool>, services: &Arc<dyn
             let loading = filmcraft_media::pending::take();
             if !job.cancel.load(Ordering::Relaxed) && !loading {
                 let img = img.unwrap_or_else(|| filmcraft_render::Image::new(1, 1));
-                sh.hdr_images.lock().unwrap_or_else(PoisonError::into_inner).insert(job.key, Arc::new(img));
+                sh.done.lock().unwrap_or_else(PoisonError::into_inner).insert_hdr(job.key, Arc::new(img));
             }
             (false, loading)
         }
@@ -1646,7 +1737,10 @@ fn execute_job(sh: &Shared, job: &Job, pool: &Arc<MediaPool>, services: &Arc<dyn
             let (img, pv) = render_job(job, default_white_nits, pool, services, previews);
             let loading = filmcraft_media::pending::take();
             if !job.cancel.load(Ordering::Relaxed) && !loading {
-                sh.done.lock().unwrap_or_else(PoisonError::into_inner).insert(job.key, Arc::new(img));
+                let mut done = sh.done.lock().unwrap_or_else(PoisonError::into_inner);
+                if !uses_shared_hdr_white(job.key.target) || sh.hdr_graphics_white.load(Ordering::Acquire) == white_snap {
+                    done.insert(job.key, Arc::new(img));
+                }
             }
             (pv, loading)
         }
@@ -1662,8 +1756,9 @@ fn plan_job(
     services: &Arc<dyn Services>,
     previews: &PreviewStore,
 ) -> (filmcraft_render::plan::FramePlan, bool) {
-    // Render previews are 8-bit SDR: skip them for HDR/wide-gamut sequences on an HDR display.
-    let allow_preview = job.project.sequence(seq).is_some_and(|q| !opts.display_target.is_hdr() || q.settings.color.is_plain());
+    // Render previews are 8-bit SDR baked at default 203 cd/m² graphics white: skip them for
+    // HDR/wide-gamut sequences on an HDR display, and for HDR sequences with non-default graphics white.
+    let allow_preview = preview_allowed(&job.project, seq, opts.display_target, opts.hdr_graphics_white_nits);
     if allow_preview
         && let Some(frame) = preview_frame(job, seq, pool, previews)
         && let Some(q) = job.project.sequence(seq)
@@ -1692,6 +1787,7 @@ fn plan_job(
 /// Render a job to RGBA8; the flag says whether it came from a render preview.
 fn render_job(job: &Job, hdr_graphics_white_nits: f32, pool: &Arc<MediaPool>, services: &Arc<dyn Services>, previews: &PreviewStore) -> (Rgba, bool) {
     if let Target::Sequence(seq) | Target::SequencePlan(seq, _) | Target::SequencePlanHdr(seq, ..) = job.key.target
+        && preview_allowed(&job.project, seq, filmcraft_color::DisplayTarget::Sdr, hdr_graphics_white_nits)
         && let Some(f) = preview_frame(job, seq, pool, previews)
         && let Some(q) = job.project.sequence(seq)
     {
@@ -1911,7 +2007,8 @@ mod tests {
         // one by the time it is cached. The monitor shows those meanwhile, so a frame larger than
         // the budget must stay cached until the playhead passes it.
         let budget = 100;
-        let mut cache = Cache { map: Default::default(), bytes: 0, budget, clock: 0, on_screen: VecDeque::new(), playing: VecDeque::new() };
+        let mut cache =
+            Cache { map: Default::default(), hdr: Default::default(), bytes: 0, budget, clock: 0, on_screen: VecDeque::new(), playing: VecDeque::new() };
         let key = |frame, revision| FrameKey { target: Target::Item(ItemId(1)), frame, size: 1000, revision, draft: false };
         let rgba = || Arc::new(Rgba { w: 1, h: 1, px: vec![0; budget * 2] });
         let now = 500;
@@ -1954,7 +2051,8 @@ mod tests {
         // Each takes longer to render than the cache remembers passes, and is larger than the
         // budget: the monitor shows the last one ready, so it stays until a newer one is.
         let budget = 100;
-        let mut cache = Cache { map: Default::default(), bytes: 0, budget, clock: 0, on_screen: VecDeque::new(), playing: VecDeque::new() };
+        let mut cache =
+            Cache { map: Default::default(), hdr: Default::default(), bytes: 0, budget, clock: 0, on_screen: VecDeque::new(), playing: VecDeque::new() };
         let key = |item, revision| FrameKey { target: Target::Item(ItemId(item)), frame: 10, size: 1000, revision, draft: false };
         let rgba = || Arc::new(Rgba { w: 1, h: 1, px: vec![0; budget * 2] });
         let late = ON_SCREEN_KEPT as u64 + 4;
@@ -2494,5 +2592,399 @@ mod tests {
         assert_eq!(plan_count, 2);
         let nearest = server.nearest_hdr_image(FrameKey { frame: 2, ..item_key }, Lookback::backward(4));
         assert_eq!(nearest.map(|(k, _)| k), Some(item_key));
+    }
+
+    fn hdr_image_of_bytes(bytes: usize) -> std::sync::Arc<filmcraft_render::Image> {
+        let floats = (bytes / std::mem::size_of::<f32>()).max(4);
+        std::sync::Arc::new(filmcraft_render::Image { w: 1, h: 1, px: vec![0.0; floats] })
+    }
+
+    #[test]
+    fn sdr_and_hdr_image_caches_share_one_combined_budget() {
+        use super::{FrameServer, Rgba};
+        use filmcraft_time::Tick;
+        use std::sync::Arc;
+
+        let s = filmcraft_engine::Session::default();
+        let fs = FrameServer::new(s.media.clone(), s.services.clone(), s.previews.clone(), 0);
+        fs.set_cache_budget(0);
+        let budget = fs.cache_usage().1;
+        let sdr_key = |frame| FrameKey { target: Target::Item(ItemId(1)), frame, size: 1000, revision: 0, draft: false };
+        let hdr_key = |frame| FrameKey { target: Target::ItemHdr(ItemId(2), 203), frame, size: 1000, revision: 0, draft: false };
+        let sdr = |bytes: usize| Arc::new(Rgba { w: 1, h: 1, px: vec![0; bytes] });
+
+        // Two unprotected frames (one SDR, one HDR), each 60% of the budget, must not hold 120% combined.
+        fs.shared.done.lock().unwrap().insert(sdr_key(1), sdr(budget * 6 / 10));
+        fs.shared.done.lock().unwrap().insert_hdr(hdr_key(1), hdr_image_of_bytes(budget * 6 / 10));
+        assert!(fs.cache_usage().0 <= budget, "combined SDR + HDR usage exceeded single budget: {:?}", fs.cache_usage());
+        assert!(fs.get(&sdr_key(1)).is_none(), "older unprotected SDR frame should be evicted when HDR pushes past combined budget");
+        assert!(fs.get_hdr_image(&hdr_key(1)).is_some());
+
+        // Inserting a newer unprotected SDR frame evicts the older unprotected HDR frame.
+        fs.shared.done.lock().unwrap().insert(sdr_key(2), sdr(budget * 6 / 10));
+        assert!(fs.cache_usage().0 <= budget, "combined usage exceeded budget after SDR insert: {:?}", fs.cache_usage());
+        assert!(fs.get_hdr_image(&hdr_key(1)).is_none(), "older unprotected HDR frame should be evicted when SDR pushes past combined budget");
+        assert!(fs.get(&sdr_key(2)).is_some());
+
+        // Shrinking the budget coordinates eviction across both caches while keeping on-screen frames exempt.
+        fs.set_cache_budget(budget * 4);
+        let on_screen_hdr = hdr_key(99);
+        fs.request(on_screen_hdr, Tick::ZERO, 1.0, &s.project, 0);
+        {
+            let mut c = fs.shared.done.lock().unwrap();
+            c.insert(sdr_key(10), sdr(budget * 6 / 10));
+            c.insert_hdr(hdr_key(10), hdr_image_of_bytes(budget * 6 / 10));
+            c.insert_hdr(on_screen_hdr, hdr_image_of_bytes(budget * 2));
+        }
+        assert!(fs.get(&sdr_key(10)).is_some() && fs.get_hdr_image(&hdr_key(10)).is_some());
+        fs.set_cache_budget(0);
+        assert!(fs.get_hdr_image(&on_screen_hdr).is_some(), "on-screen HDR frame must survive budget shrink");
+        let kept_bytes = fs.get_hdr_image(&on_screen_hdr).unwrap().px.len() * std::mem::size_of::<f32>();
+        assert!(fs.cache_usage().0 <= budget + kept_bytes, "unprotected SDR + HDR bytes exceeded shrunk budget: {:?}", fs.cache_usage());
+    }
+
+    #[test]
+    fn hdr_images_protect_on_screen_playing_and_stand_in_frames_like_sdr() {
+        use super::{Cache, FrameServer, ON_SCREEN_KEPT};
+        use filmcraft_time::{FrameRate, Tick};
+        use std::collections::VecDeque;
+
+        let s = filmcraft_engine::Session::default();
+        let fs = FrameServer::new(s.media.clone(), s.services.clone(), s.previews.clone(), 0);
+        fs.set_cache_budget(0);
+        let budget = fs.cache_usage().1;
+        let key = |item, frame| FrameKey { target: Target::ItemHdr(ItemId(item), 203), frame, size: 1000, revision: 0, draft: false };
+
+        // Two on-screen HDR frames over half the budget each, plus one larger than the entire budget.
+        let (a, b, huge) = (key(1, 10), key(2, 20), key(1, 11));
+        for k in [a, b, huge] {
+            fs.request(k, Tick::ZERO, 1.0, &s.project, 0);
+        }
+        fs.shared.done.lock().unwrap().insert_hdr(a, hdr_image_of_bytes(budget * 6 / 10));
+        fs.shared.done.lock().unwrap().insert_hdr(b, hdr_image_of_bytes(budget * 6 / 10));
+        fs.shared.done.lock().unwrap().insert_hdr(huge, hdr_image_of_bytes(budget * 2));
+        assert!(fs.get_hdr_image(&a).is_some(), "first on-screen HDR frame was evicted before display");
+        assert!(fs.get_hdr_image(&b).is_some(), "second on-screen HDR frame was evicted before display");
+        assert!(fs.get_hdr_image(&huge).is_some(), "oversized on-screen HDR frame was evicted immediately");
+
+        // An unprotected oversized HDR frame is evicted immediately so retention stays bounded.
+        let off_screen = key(3, 0);
+        fs.request(off_screen, Tick::ZERO, 1.0, &s.project, 50);
+        fs.shared.done.lock().unwrap().insert_hdr(off_screen, hdr_image_of_bytes(budget * 2));
+        assert!(fs.get_hdr_image(&off_screen).is_none(), "unprotected oversized HDR frame stayed cached past budget");
+
+        // Pushing the oversized HDR frames off screen evicts them immediately.
+        for f in 0..ON_SCREEN_KEPT as i64 {
+            fs.request(key(4, f), Tick::ZERO, 1.0, &s.project, 0);
+        }
+        assert!(fs.get_hdr_image(&huge).is_none(), "HDR frame that left the screen stayed cached past budget");
+        assert!(fs.cache_usage().0 <= budget, "cache stayed over budget after HDR frames left on_screen");
+
+        // Preroll protects oversized HDR playback frames until playback stops (frame 100 is also
+        // on screen via `shown: true`, so frames 101..106 are the ones guarded solely by `playing`).
+        let play_key = |frame| FrameKey { target: Target::ItemHdr(ItemId(5), 203), frame, size: 1000, revision: 0, draft: false };
+        fs.schedule_playback(play_key(100), FrameRate::FPS_24, 1.0, &s.project, 1.0, true);
+        let asked: Vec<FrameKey> = fs.shared.queue.lock().unwrap().drain(..).map(|j| j.key).collect();
+        for k in &asked {
+            fs.shared.done.lock().unwrap().insert_hdr(*k, hdr_image_of_bytes(budget * 2));
+        }
+        assert!(fs.preroll_ready(play_key(100), 1.0, 1000), "oversized HDR preroll frames were evicted before playback could start");
+        fs.shared.done.lock().unwrap().drop_stopped(super::Instant::now() + super::PLAYING_STALE);
+        assert!(fs.get_hdr_image(&play_key(100)).is_some(), "current on-screen HDR frame stays cached");
+        for f in 101..100 + super::PREROLL_FRAMES {
+            assert!(fs.get_hdr_image(&play_key(f)).is_none(), "stopped HDR preroll frame {f} stayed cached past budget");
+        }
+
+        // Playing ahead only (cost > frame interval, so no frame is `shown`): next HDR frame stays
+        // cached while playing and goes back under the budget once playback stops.
+        let fs_play = FrameServer::new(s.media.clone(), s.services.clone(), s.previews.clone(), 0);
+        fs_play.set_cache_budget(0);
+        *fs_play.shared.render_cost.lock().unwrap() = 0.5;
+        fs_play.schedule_playback(play_key(200), FrameRate::FPS_24, 1.0, &s.project, 1.0, false);
+        let mut ahead: Vec<FrameKey> = fs_play.shared.queue.lock().unwrap().drain(..).map(|j| j.key).collect();
+        ahead.sort_unstable_by_key(|k| k.frame);
+        for k in &ahead {
+            fs_play.shared.done.lock().unwrap().insert_hdr(*k, hdr_image_of_bytes(budget * 2));
+        }
+        assert!(fs_play.get_hdr_image(&ahead[0]).is_some(), "next HDR playback frame was evicted before playhead reached it");
+        assert!(ahead.iter().any(|k| fs_play.get_hdr_image(k).is_none()), "unprotected HDR prefetch frames must still be evicted");
+        fs_play.shared.done.lock().unwrap().drop_stopped(super::Instant::now() + super::PLAYING_STALE);
+        assert!(fs_play.cache_usage().0 <= budget, "stopped HDR playback frames stayed cached past budget");
+
+        // Paused drag stand-in keeps the newest ready revision of an oversized ItemHdr frame,
+        // and HDR_MAX caps unprotected small HDR images while preserving protected ones.
+        let small_budget = 100;
+        let mut cache = Cache {
+            map: Default::default(),
+            hdr: Default::default(),
+            bytes: 0,
+            budget: small_budget,
+            clock: 0,
+            on_screen: VecDeque::new(),
+            playing: VecDeque::new(),
+        };
+        let rev_key = |revision| FrameKey { target: Target::ItemHdr(ItemId(6), 203), frame: 10, size: 1000, revision, draft: false };
+        let late = ON_SCREEN_KEPT as u64 + 4;
+        for revision in 0..20 {
+            cache.show(rev_key(revision));
+            if revision >= late {
+                cache.insert_hdr(rev_key(revision - late), hdr_image_of_bytes(small_budget * 2));
+                assert_eq!(cache.hdr.keys().copied().collect::<Vec<_>>(), [rev_key(revision - late)]);
+            }
+        }
+        let mut cap_cache = Cache {
+            map: Default::default(),
+            hdr: Default::default(),
+            bytes: 0,
+            budget: 1 << 20,
+            clock: 0,
+            on_screen: VecDeque::new(),
+            playing: VecDeque::new(),
+        };
+        let pinned = key(9, 0);
+        cap_cache.show(pinned);
+        cap_cache.insert_hdr(pinned, hdr_image_of_bytes(16));
+        for f in 1..=(Cache::HDR_MAX as i64 + 10) {
+            cap_cache.insert_hdr(key(9, f), hdr_image_of_bytes(16));
+        }
+        assert!(cap_cache.hdr.contains_key(&pinned), "protected HDR frame must survive HDR_MAX eviction");
+        assert!(cap_cache.hdr.len() <= Cache::HDR_MAX, "unprotected HDR frames must be capped at HDR_MAX");
+    }
+
+    #[test]
+    fn stale_in_flight_sdr_jobs_are_dropped_after_hdr_graphics_white_change() {
+        use super::{FrameKey, FrameServer, Job, Rgba, execute_job};
+        use filmcraft_color::{ColorPipeline, WorkingSpace};
+        use filmcraft_frame::{AudioBuffer, VideoFrame};
+        use filmcraft_media::generators::GeneratorSource;
+        use filmcraft_media::{FrameRequest, Generator, MediaInfo, MediaSource};
+        use filmcraft_project::{ItemKind, Label, MediaClip, MediaRef, Project, SequenceSettings, TrackKind};
+        use filmcraft_render::plan::DeviceCaps;
+        use filmcraft_time::{FrameRate, Tick, TimeRange};
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::{Arc, Mutex};
+
+        struct HookSource {
+            info: MediaInfo,
+            on_frame: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+        }
+
+        impl MediaSource for HookSource {
+            fn info(&self) -> &MediaInfo {
+                &self.info
+            }
+            fn video_frame(&self, _req: FrameRequest) -> filmcraft_media::Result<Arc<VideoFrame>> {
+                if let Some(f) = self.on_frame.lock().unwrap().take() {
+                    f();
+                }
+                Ok(Arc::new(VideoFrame::rgba8(8, 8, vec![255; 8 * 8 * 4])))
+            }
+            fn audio(&self, _start: i64, frames: usize, sample_rate: u32) -> filmcraft_media::Result<AudioBuffer> {
+                Ok(AudioBuffer::silence(sample_rate, 2, frames))
+            }
+        }
+
+        let r = FrameRate::FPS_24;
+        let info = GeneratorSource::new(Generator::ColorMatte { color: [1.0, 1.0, 1.0, 1.0] }, 8, 8, r, r.tick_of(24)).info().clone();
+        let src = Arc::new(HookSource { info: info.clone(), on_frame: Mutex::new(None) });
+
+        let mut p = Project::new("WhiteRace");
+        let clip_item = p.add_item(
+            "Hook",
+            Label::Iris,
+            ItemKind::Media(Box::new(MediaClip {
+                media: MediaRef::Generator(Generator::ColorMatte { color: [1.0, 1.0, 1.0, 1.0] }),
+                info,
+                interpret: Default::default(),
+                mark_in: None,
+                mark_out: None,
+                markers: vec![],
+                offline: false,
+                proxy: None,
+                identity: None,
+            })),
+            None,
+        );
+        let pq_color = ColorPipeline { working: WorkingSpace::Rec2100Pq, ..ColorPipeline::REC709 };
+        let seq = p.new_sequence("pq", SequenceSettings { width: 8, height: 8, frame_rate: r, color: pq_color, ..Default::default() }, 1, 0, None);
+        let ti = p.make_track_item(clip_item, TrackKind::Video, Tick::ZERO, TimeRange::new(Tick::ZERO, r.tick_of(24)), r).unwrap();
+        p.sequence_mut(seq).unwrap().video_tracks[0].items.push(ti);
+        let p = Arc::new(p);
+
+        let s = filmcraft_engine::Session::default();
+        s.media.insert(clip_item, src.clone());
+        let server = Arc::new(FrameServer::new(s.media.clone(), s.services.clone(), s.previews.clone(), 0));
+
+        let make_job = |target| Job {
+            key: FrameKey { target, frame: 0, size: 1000, revision: 0, draft: false },
+            queued: web_time::Instant::now(),
+            cancel: Default::default(),
+            prefetch: false,
+            catch_up: None,
+            time: Tick::ZERO,
+            scale: 1.0,
+            project: p.clone(),
+            prio: 0,
+            view: 0,
+        };
+
+        for target in [Target::Sequence(seq), Target::SequenceLive(seq), Target::SequencePlan(seq, DeviceCaps::ALL), Target::Item(seq)] {
+            server.set_hdr_graphics_white_nits(203.0);
+            let srv = server.clone();
+            *src.on_frame.lock().unwrap() = Some(Box::new(move || srv.set_hdr_graphics_white_nits(300.0)));
+            let stale_job = make_job(target);
+            // Execute directly (not in `in_flight`, so `cancel` stays false) to prove the generation
+            // check under lock alone rejects stale results after `set_hdr_graphics_white_nits`.
+            execute_job(&server.shared, &stale_job, &server.pool, &server.services, &server.previews);
+            assert!(!stale_job.cancel.load(Ordering::Relaxed));
+            assert!(!server.is_ready(&stale_job.key), "stale result for {target:?} must not be cached after graphics white changed");
+
+            // Running again at the new graphics white caches normally.
+            let fresh_job = make_job(target);
+            execute_job(&server.shared, &fresh_job, &server.pool, &server.services, &server.previews);
+            assert!(server.is_ready(&fresh_job.key), "fresh result for {target:?} should cache once graphics white is stable");
+        }
+
+        // Changing graphics white cancels in-flight SDR-target jobs and clears SDR caches,
+        // while keeping keyed HDR targets (`SequencePlanHdr`, `ItemHdr`) cached and uncancelled.
+        let sdr_seq_key = FrameKey { target: Target::Sequence(seq), frame: 1, size: 1000, revision: 0, draft: false };
+        let sdr_plan_key = FrameKey { target: Target::SequencePlan(seq, DeviceCaps::ALL), frame: 1, size: 1000, revision: 0, draft: false };
+        let hdr_plan_key = FrameKey { target: Target::SequencePlanHdr(seq, DeviceCaps::ALL, 300), frame: 1, size: 1000, revision: 0, draft: false };
+        let hdr_item_key = FrameKey { target: Target::ItemHdr(clip_item, 300), frame: 1, size: 1000, revision: 0, draft: false };
+        server.shared.done.lock().unwrap().insert(sdr_seq_key, Arc::new(Rgba { w: 1, h: 1, px: vec![0; 4] }));
+        server.shared.done.lock().unwrap().insert_hdr(hdr_item_key, hdr_image_of_bytes(16));
+        execute_job(&server.shared, &make_job(Target::SequencePlanHdr(seq, DeviceCaps::ALL, 300)), &server.pool, &server.services, &server.previews);
+
+        let c_sdr_seq = Arc::new(AtomicBool::new(false));
+        let c_sdr_plan = Arc::new(AtomicBool::new(false));
+        let c_hdr_plan = Arc::new(AtomicBool::new(false));
+        let c_hdr_item = Arc::new(AtomicBool::new(false));
+        {
+            let mut inf = server.shared.in_flight.lock().unwrap();
+            inf.push((sdr_seq_key, c_sdr_seq.clone(), false, 0));
+            inf.push((sdr_plan_key, c_sdr_plan.clone(), false, 0));
+            inf.push((hdr_plan_key, c_hdr_plan.clone(), false, 0));
+            inf.push((hdr_item_key, c_hdr_item.clone(), false, 0));
+        }
+
+        server.set_hdr_graphics_white_nits(250.0);
+        assert!(c_sdr_seq.load(Ordering::Relaxed) && c_sdr_plan.load(Ordering::Relaxed), "in-flight SDR jobs should be cancelled");
+        assert!(!c_hdr_plan.load(Ordering::Relaxed) && !c_hdr_item.load(Ordering::Relaxed), "keyed HDR jobs must not be cancelled");
+        assert!(!server.is_ready(&sdr_seq_key), "cached SDR frame should be cleared");
+        assert!(server.is_ready(&hdr_item_key), "keyed ItemHdr frame should stay cached");
+        assert!(
+            server.is_ready(&FrameKey { target: Target::SequencePlanHdr(seq, DeviceCaps::ALL, 300), frame: 0, size: 1000, revision: 0, draft: false }),
+            "keyed SequencePlanHdr plan should stay cached"
+        );
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn render_previews_are_skipped_for_hdr_sequences_with_non_default_graphics_white() {
+        use super::{FrameKey, FrameServer, Job, execute_job};
+        use filmcraft_color::{ColorPipeline, WorkingSpace};
+        use filmcraft_media::generators::GeneratorSource;
+        use filmcraft_media::{Generator, MediaSource};
+        use filmcraft_project::{ItemKind, Label, MediaClip, MediaRef, Project, SequenceSettings, TrackKind};
+        use filmcraft_render::plan::DeviceCaps;
+        use filmcraft_time::{FrameRate, TICKS_PER_SECOND, Tick, TimeRange};
+        use std::sync::Arc;
+
+        struct CleanupDir(std::path::PathBuf);
+        impl Drop for CleanupDir {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+
+        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+        let dir = std::env::temp_dir().join(format!("filmcraft-frames-hdr-preview-{}-{nanos:x}", std::process::id()));
+        let _cleanup = CleanupDir(dir.clone());
+
+        let r = FrameRate::FPS_24;
+        let mut s = filmcraft_engine::Session::default();
+        s.previews.set_dir(Some(dir));
+        let mut p = Project::new("HdrPreview");
+        let g = GeneratorSource::new(Generator::ColorMatte { color: [1.0, 1.0, 1.0, 1.0] }, 64, 36, r, Tick(TICKS_PER_SECOND));
+        let info = g.info().clone();
+        let matte = p.add_item(
+            &info.name.clone(),
+            Label::Iris,
+            ItemKind::Media(Box::new(MediaClip {
+                media: MediaRef::Generator(g.generator.clone()),
+                info,
+                interpret: Default::default(),
+                mark_in: None,
+                mark_out: None,
+                markers: vec![],
+                offline: false,
+                proxy: None,
+                identity: None,
+            })),
+            None,
+        );
+        let pq_color = ColorPipeline { working: WorkingSpace::Rec2100Pq, ..ColorPipeline::REC709 };
+        let hdr_seq = p.new_sequence("pq", SequenceSettings { width: 64, height: 36, frame_rate: r, color: pq_color, ..Default::default() }, 1, 0, None);
+        let sdr_seq = p.new_sequence("sdr", SequenceSettings { width: 64, height: 36, frame_rate: r, ..Default::default() }, 1, 0, None);
+        let nested_sdr_seq = p.new_sequence("nested", SequenceSettings { width: 64, height: 36, frame_rate: r, ..Default::default() }, 1, 0, None);
+        for (seq, src) in [(hdr_seq, matte), (sdr_seq, matte), (nested_sdr_seq, hdr_seq)] {
+            let ti = p.make_track_item(src, TrackKind::Video, Tick::ZERO, TimeRange::new(Tick::ZERO, r.tick_of(2)), r).unwrap();
+            p.sequence_mut(seq).unwrap().video_tracks[0].items.push(ti);
+        }
+        s.project = Arc::new(p);
+
+        for seq in [hdr_seq, sdr_seq, nested_sdr_seq] {
+            s.state.active_sequence = Some(seq);
+            s.state.open_sequences = vec![seq];
+            let res = s.execute("sequence.renderInToOut", serde_json::json!({"wait": true})).unwrap();
+            assert!(!res["job"].is_null(), "expected preview render job for {seq:?}: {res}");
+            assert!(s.previews.frame(&s.media, &s.project, seq, 0, 1.0).is_some(), "preview should exist for {seq:?}");
+        }
+
+        let server = FrameServer::new(s.media.clone(), s.services.clone(), s.previews.clone(), 0);
+        let run = |target| {
+            let job = Job {
+                key: FrameKey { target, frame: 0, size: 1000, revision: 0, draft: false },
+                queued: web_time::Instant::now(),
+                cancel: Default::default(),
+                prefetch: false,
+                catch_up: None,
+                time: Tick::ZERO,
+                scale: 1.0,
+                project: s.project.clone(),
+                prio: 0,
+                view: 0,
+            };
+            let (from_preview, loading) = execute_job(&server.shared, &job, &server.pool, &server.services, &server.previews);
+            assert!(!loading);
+            (job.key, from_preview)
+        };
+
+        // At default 203 nits, SDR targets reuse the 203-nit preview for both HDR and SDR sequences;
+        // HDR display target still skips the 8-bit SDR preview for the HDR sequence.
+        let (hdr_seq_key, pv_seq_203) = run(Target::Sequence(hdr_seq));
+        let (_, pv_plan_203) = run(Target::SequencePlan(hdr_seq, DeviceCaps::ALL));
+        let (_, pv_hdr_203) = run(Target::SequencePlanHdr(hdr_seq, DeviceCaps::ALL, 203));
+        let (_, pv_nested_203) = run(Target::Sequence(nested_sdr_seq));
+        assert!(pv_seq_203 && pv_plan_203 && pv_nested_203, "default 203 nits SDR paths should reuse preview");
+        assert!(!pv_hdr_203, "HDR display must skip SDR preview for an HDR sequence");
+        let px_203 = server.get(&hdr_seq_key).expect("203-nit SDR frame").px[0];
+
+        // At non-default 300 nits, HDR sequences (and SDR sequences nesting an HDR sequence) must
+        // bypass the 203-nit preview, while plain SDR sequences still reuse their previews.
+        server.set_hdr_graphics_white_nits(300.0);
+        let (hdr_seq_key_300, pv_seq_300) = run(Target::Sequence(hdr_seq));
+        let (_, pv_plan_300) = run(Target::SequencePlan(hdr_seq, DeviceCaps::ALL));
+        let (_, pv_hdr_300) = run(Target::SequencePlanHdr(hdr_seq, DeviceCaps::ALL, 300));
+        let (_, pv_nested_300) = run(Target::Sequence(nested_sdr_seq));
+        assert!(!pv_seq_300 && !pv_plan_300 && !pv_hdr_300, "HDR sequence at 300 nits must bypass 203-nit preview");
+        assert!(!pv_nested_300, "SDR sequence nesting an HDR sequence must bypass 203-nit preview at 300 nits");
+        let px_300 = server.get(&hdr_seq_key_300).expect("300-nit live SDR frame").px[0];
+        assert!(px_300 > px_203, "live 300-nit render ({px_300}) should be brighter than baked 203-nit preview ({px_203})");
+
+        let (_, pv_sdr_seq_300) = run(Target::Sequence(sdr_seq));
+        let (_, pv_sdr_plan_300) = run(Target::SequencePlan(sdr_seq, DeviceCaps::ALL));
+        let (_, pv_sdr_hdr_300) = run(Target::SequencePlanHdr(sdr_seq, DeviceCaps::ALL, 300));
+        assert!(pv_sdr_seq_300 && pv_sdr_plan_300 && pv_sdr_hdr_300, "plain SDR sequence should still reuse previews at 300 nits");
     }
 }
