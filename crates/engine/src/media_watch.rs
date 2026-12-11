@@ -299,9 +299,8 @@ impl Session {
                     {
                         v.frame_rate = crate::settings::timebase_rate(&self.prefs.media.indeterminate_timebase);
                     }
-                    let identity = crate::relink::identity_of(&*self.services, &file).ok();
                     reads.insert(path.clone(), record.clone());
-                    fresh.push((*id, path.clone(), info, record, identity, src));
+                    fresh.push((*id, path.clone(), info, record, src));
                 }
                 Err(_) => {
                     failed.insert(path.clone());
@@ -314,13 +313,14 @@ impl Session {
         }
         let p = Arc::make_mut(&mut self.project);
         let mut refreshed: Vec<ItemId> = Vec::new();
-        for (id, path, info, record, identity, src) in fresh {
+        for (id, path, info, record, src) in fresh {
             if let Some(m) = p.item_mut(id).and_then(|i| i.as_media_mut()) {
                 m.info = info;
-                m.last_read = Some(record);
-                if identity.is_some() {
-                    m.identity = identity;
+                // from the open above: a file renamed over the path since must not become the one Make Offline may delete (#5863)
+                if record.identity.is_some() {
+                    m.identity = record.identity;
                 }
+                m.last_read = Some(record);
                 self.media.insert_reopened_file(id, &path, src, m.interpret.raw);
                 refreshed.push(id);
             }
