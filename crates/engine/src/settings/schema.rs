@@ -549,6 +549,7 @@ pub(super) static CATEGORIES: &[Category] = &[
             Row::Custom("memoryInfo"),
             f("memory.ramReservedGb", "RAM reserved for other applications", int(1.0, 1024.0, "GB"), false),
             f("memory.frameCacheMb", "Frame cache for monitors and thumbnails", int(64.0, 65_536.0, "MB"), true),
+            f("memory.decodeCacheMb", "Decoded frame cache (playback)", int(128.0, 6144.0, "MB"), true),
         ],
     },
     Category {

@@ -23,6 +23,8 @@ struct U {
     q4: vec4<f32>,   // gamut matrix row 2, tone-mapping target peak cd/m²
     q5: vec4<f32>,   // desaturation luma weights, desaturation on
     q6: vec4<f32>,   // HLG OOTF exponent (system gamma − 1), unused
+    q7: vec4<f32>,   // log signal scale, log signal offset, camera-gamut compression on, its scale
+    q8: vec4<f32>,   // signal clamp lo, clamp hi (log decode tables span past 0..1)
 };
 
 @group(0) @binding(0) var<uniform> u: U;
@@ -107,6 +109,100 @@ fn pq1_inv(y: f32) -> f32 {
     return pow((c1 + c2 * p) / (1.0 + c3 * p), m2);
 }
 
+// ---- camera log curves (`filmcraft_color::log`): each function is the CPU's `LogCurve::decode`
+// on the curve-domain signal `y`, which `managed` gets from the decoder value through
+// `u.q6.xy`. Curve codes are `4 + LogCurve::index()` (`GpuCurve::code()`).
+
+fn slog3_decode(y: f32) -> f32 {
+    if y >= 171.2102946929 / 1023.0 { return pow(10.0, (y * 1023.0 - 420.0) / 261.5) * 0.19 - 0.01; }
+    return (y * 1023.0 - 95.0) * 0.01125 / (171.2102946929 - 95.0);
+}
+
+fn vlog_decode(y: f32) -> f32 {
+    if y < 0.181 { return (y - 0.125) / 5.6; }
+    return pow(10.0, (y - 0.598206) / 0.241514) - 0.00873;
+}
+
+fn clog2_decode(y: f32) -> f32 {
+    var x = (pow(10.0, (y - 0.092864125) / 0.24136077) - 1.0) / 87.09937546;
+    if y < 0.092864125 { x = -(pow(10.0, (0.092864125 - y) / 0.24136077) - 1.0) / 87.09937546; }
+    return x * 0.9;
+}
+
+fn clog3_decode(y: f32) -> f32 {
+    var x = (pow(10.0, (y - 0.12240537) / 0.36726845) - 1.0) / 14.98325;
+    if y <= 0.15277891 { x = (y - 0.12512219) / 1.9754798; }
+    if y < 0.097465473 { x = -(pow(10.0, (0.12783901 - y) / 0.36726845) - 1.0) / 14.98325; }
+    return x * 0.9;
+}
+
+fn logc3_decode(t: f32) -> f32 {
+    // ARRI LogC3 at EI 800: (cut, a, b, c, d, e, f)
+    let a = 5.555556; let b = 0.052272; let c = 0.247190; let d = 0.385537; let e = 5.367655; let f = 0.092809;
+    if t > e * 0.010591 + f { return (pow(10.0, (t - d) / c) - b) / a; }
+    return (t - f) / e;
+}
+
+fn logc4_decode(y: f32) -> f32 {
+    // constants of `logc4_consts()` (ARRI LogC4 specification), as f32
+    let a = 2231.8263; let b = 0.90713588; let c = 0.092864125; let s = 0.11359721; let t = -0.018056996;
+    if y >= 0.0 { return (pow(2.0, 14.0 * (y - c) / b + 6.0) - 64.0) / a; }
+    return y * s + t;
+}
+
+fn apple_log_decode(p: f32) -> f32 {
+    let r0 = -0.05641088; let c = 47.287112; let beta = 0.00964052; let gamma = 0.08550479; let delta = 0.69336945;
+    if p >= 0.20855532 { return pow(2.0, (p - delta) / gamma) - beta; }
+    if p >= 0.0 { return sqrt(p / c) + r0; }
+    return r0;
+}
+
+fn dlog_decode(y: f32) -> f32 {
+    if y <= 0.14 { return (y - 0.0929) / 6.025; }
+    return (pow(10.0, 3.89616 * y - 2.27752) - 0.0108) / 0.9892;
+}
+
+// Fujifilm F-Log / F-Log2: a, b, c, d, e, f and the decoding cut.
+fn fujifilm_decode(y: f32, a: f32, c: f32, d: f32, e: f32, f: f32, b: f32, cut: f32) -> f32 {
+    if y >= cut { return pow(10.0, (y - d) / c) / a - b / a; }
+    return (y - f) / e;
+}
+
+fn fLog_decode(y: f32) -> f32 {
+    return fujifilm_decode(y, 0.555556, 0.344676, 0.790453, 8.735631, 0.092864, 0.009468, 0.100537775223865);
+}
+fn fLog2_decode(y: f32) -> f32 {
+    return fujifilm_decode(y, 5.555556, 0.245281, 0.384316, 8.799461, 0.092864, 0.064829, 0.100686685370811);
+}
+
+fn log_decode(code: u32, y: f32) -> f32 {
+    switch code {
+        case 0u: { return slog3_decode(y); }
+        case 1u: { return vlog_decode(y); }
+        case 2u: { return clog2_decode(y); }
+        case 3u: { return clog3_decode(y); }
+        case 4u: { return logc3_decode(y); }
+        case 5u: { return logc4_decode(y); }
+        case 6u: { return apple_log_decode(y); }
+        case 7u: { return dlog_decode(y); }
+        case 8u: { return fLog_decode(y); }
+        case 9u: { return fLog2_decode(y); }
+        default: { return y; }
+    }
+}
+
+// `filmcraft_color::transform::gamut_compress`: colours outside the camera gamut move towards
+// the achromatic axis, `s` = `gamut_compress_scale()` (LIM maps to exactly 1.0). Colours inside
+// 80 % of the gamut boundary are untouched.
+fn gamut_compress_one(v: f32, ach: f32, s: f32) -> f32 {
+    let th = 0.8;
+    let d = (ach - v) / ach;
+    if d < th { return v; }
+    let x = (d - th) / s;
+    let dc = th + s * x / pow(1.0 + pow(x, 1.2), 1.0 / 1.2);
+    return ach - dc * ach;
+}
+
 // ITU-R BT.2390 EETF (`bt2390_eetf`), source peak s to target peak d, in cd/m².
 fn eetf(nits: f32, s: f32, d: f32) -> f32 {
     if d >= s || nits <= 0.0 { return clamp(nits, 0.0, max(s, d)); }
@@ -145,15 +241,21 @@ fn bt2446a(rgb: vec3<f32>) -> vec3<f32> {
 }
 
 // Signal → working linear: `InputTransform::convert` (curve, HLG OOTF, HLG tone mapping, gamut matrix, PQ tone
-// mapping, desaturation into the working gamut). The CPU's decode tables clamp the signal to 0..1.
+// mapping, desaturation into the working gamut). The CPU's decode tables clamp the signal to their own range: 0..1, or
+// −0.1..1.1 for log curves so that super-whites survive.
 fn managed(rgb: vec3<f32>) -> vec3<f32> {
-    let v = clamp(rgb, vec3(0.0), vec3(1.0));
+    let v = clamp(rgb, vec3(u.q8.x), vec3(u.q8.y));
     let curve = u32(u.q0.y);
     let white = u.q0.w;
     var c = v;
     if curve == 0u { c = srgb_to_linear(v); }
     if curve == 2u { c = vec3(pq1(v.r), pq1(v.g), pq1(v.b)) * (10000.0 / white); }
     if curve == 3u { c = hlg_inv(v); }
+    if curve >= 4u {
+        // log: normalise into the curve's own domain, then decode the published formula
+        let s = v * u.q7.x + u.q7.y;
+        c = vec3(log_decode(curve - 4u, s.r), log_decode(curve - 4u, s.g), log_decode(curve - 4u, s.b));
+    }
     // HLG OOTF (BT.2100): exponent γ−1 is 0.2 for the 1000-nit reference display,
     // ≈ −0.154 when the OOTF itself lands on the 100-nit SDR display (HlgSdr::Ootf).
     if u.q0.z > 0.0 {
@@ -177,6 +279,14 @@ fn managed(rgb: vec3<f32>) -> vec3<f32> {
                 k = eetf(nits, u.q3.w, u.q4.w) / nits;
             }
             c = c * k;
+        }
+    }
+    if u.q7.z > 0.5 {
+        let ach = max(max(c.r, c.g), c.b);
+        if ach <= 1e-9 {
+            c = max(c, vec3(0.0));
+        } else {
+            c = vec3(gamut_compress_one(c.r, ach, u.q7.w), gamut_compress_one(c.g, ach, u.q7.w), gamut_compress_one(c.b, ach, u.q7.w));
         }
     }
     if u.q5.w > 0.5 {

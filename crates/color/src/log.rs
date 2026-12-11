@@ -69,6 +69,12 @@ impl LogCurve {
         }
     }
 
+    /// Position in [`LogCurve::ALL`]: the shader's log-curve code is `4 + index()`
+    /// (`composite.wgsl`, `log_decode`).
+    pub fn index(self) -> u32 {
+        LogCurve::ALL.iter().position(|c| *c == self).unwrap_or(0) as u32
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             LogCurve::SLog3 => "S-Log3",
@@ -127,13 +133,20 @@ impl LogCurve {
     }
 }
 
+/// [`signal_from_normalized`] as the affine map `a·v + b` a shader can run: `v` is in code units
+/// of the file's range, `a·v + b` in the curve's own normalisation.
+pub fn signal_affine(range: Range, d: Domain) -> (f64, f64) {
+    match (range, d) {
+        (Range::Limited, Domain::CodeValue) => (876.0 / 1023.0, 64.0 / 1023.0),
+        (Range::Full, Domain::Ire) => (1023.0 / 876.0, -64.0 / 876.0),
+        _ => (1.0, 0.0),
+    }
+}
+
 /// Decoder-normalised value (0..1 in the file's range) → curve-domain signal.
 pub fn signal_from_normalized(v: f64, range: Range, d: Domain) -> f64 {
-    match (range, d) {
-        (Range::Limited, Domain::CodeValue) => (64.0 + 876.0 * v) / 1023.0,
-        (Range::Full, Domain::Ire) => (1023.0 * v - 64.0) / 876.0,
-        _ => v,
-    }
+    let (a, b) = signal_affine(range, d);
+    a * v + b
 }
 
 /// Curve-domain signal → decoder-normalised value (0..1 in the file's range).

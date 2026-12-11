@@ -16,6 +16,14 @@ pub fn decode_json() -> Value {
         "cacheMisses": g.misses,
         "cacheHitRate": g.hit_rate(),
         "seeks": g.seeks,
+        // why the decoder restarted: the frame was evicted, the request went backwards, or it never
+        // reached that position — the split says whether to fix the cache or the request order
+        "seeksEvicted": g.seeks_evicted,
+        "seeksBack": g.seeks_back,
+        "seeksFirst": g.seeks_first,
+        // caches built and dropped: a cache dropped between requests reopens the decoder
+        "cachesMade": g.caches_made,
+        "cachesDropped": g.caches_dropped,
         "samplesDecoded": g.decoded,
         "samplesSkipped": g.skipped,
         "draftFrames": g.draft,
@@ -25,7 +33,7 @@ pub fn decode_json() -> Value {
         "liveDecoders": filmcraft_codecs::live_decoders(),
         // decoded frames all sources hold, and the budget idle sources are trimmed to
         "cacheMB": filmcraft_codecs::cached_bytes() as f64 / 1e6,
-        "cacheBudgetMB": filmcraft_codecs::FRAME_BUDGET as f64 / 1e6,
+        "cacheBudgetMB": filmcraft_codecs::active_frame_budget() as f64 / 1e6,
         // decoded animated GIF / APNG frames all sources hold, and the budget they are evicted down to
         "animatedCacheMB": filmcraft_media::animated::cached_bytes() as f64 / 1e6,
         "animatedBudgetMB": filmcraft_media::animated::ANIMATED_BUDGET as f64 / 1e6,

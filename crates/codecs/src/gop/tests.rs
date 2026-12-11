@@ -633,10 +633,11 @@ impl VideoSamples for Big {
 #[test]
 fn large_frames_cannot_enlarge_the_gop_cache_ceiling() {
     let mut c = GopCache::new(None);
-    c.budget = usize::MAX;
-    assert_eq!(c.cache_budget(1), FRAME_CACHE_CEILING);
-    assert_eq!(c.cache_budget(FRAME_CACHE_CEILING), FRAME_CACHE_CEILING);
-    c.budget = 0;
+    c.budget = Some(usize::MAX);
+    let ceiling = FRAME_CACHE_HARD_CAP;
+    assert_eq!(c.cache_budget(1), ceiling, "a small frame may use the whole budget, never more");
+    assert_eq!(c.cache_budget(ceiling), ceiling);
+    c.budget = Some(0);
     assert_eq!(c.cache_budget(4), MIN_FRAMES * 4, "small frames retain the playback reserve");
     assert_eq!(c.cache_budget(FRAME_CACHE_CEILING), FRAME_CACHE_CEILING, "large frames are capped instead of reserving 64 copies");
 }
@@ -646,7 +647,7 @@ fn evicted_frames_are_decoded_into_again() {
     let s = Big(200);
     // room for MIN_FRAMES pictures only
     let mut c = GopCache::new(None);
-    c.budget = 0;
+    c.budget = Some(0);
     let reused = || filmcraft_frame::pool::stats().reused;
     let before = reused();
     // the cache holds MIN_FRAMES pictures: none is evicted yet, every plane is new
@@ -811,7 +812,7 @@ impl VideoSamples for Burst {
 fn long_gop_seek_keeps_the_target_and_does_not_walk_twice() {
     let s = Burst { n: 200, burst: 90, held: VecDeque::new(), resets: Default::default(), decodes: Default::default() };
     let mut c = GopCache::new(None);
-    c.budget = 0;
+    c.budget = Some(0);
     // Want a picture early in the GOP; the burst dumps 90 pictures at once (past MIN_FRAMES).
     assert_eq!(index_of(&c.frame(&s, 10_000).expect("frame")), 10);
     assert_eq!(s.resets.load(Ordering::Relaxed), 1);
@@ -830,7 +831,7 @@ fn long_gop_seek_keeps_the_target_and_does_not_walk_twice() {
 fn long_gop_continue_does_not_restart_for_the_next_frame() {
     let s = samples(300, 250, 8, false);
     let mut c = GopCache::new(None);
-    c.budget = 0;
+    c.budget = Some(0);
     assert_eq!(index_of(&c.frame(&s, 80_000).expect("frame")), 80);
     let resets = s.resets.load(Ordering::Relaxed);
     let decodes = s.decodes.load(Ordering::Relaxed);
@@ -1012,7 +1013,7 @@ fn raw_draft_frames_are_not_served_to_exact_requests() {
 fn evicting_raw_frames_keeps_the_cache_consistent() {
     let s = Wide(samples(200, 200, 0, false), 2, 1);
     let mut c = GopCache::new(None).with_rotation(1);
-    c.budget = 0;
+    c.budget = Some(0);
     let n = MIN_FRAMES as i64 + 30;
     for i in 0..n {
         assert_eq!(c.frame(&s, i * 1000).expect("frame").width, 1);
@@ -1074,7 +1075,8 @@ fn frame_budget_clamping_logic() {
 
     let (large_pool, large_cache) = clamp_frame_budgets(usize::MAX);
     assert_eq!(large_pool, (4u64 << 30).min(usize::MAX as u64) as usize);
-    assert_eq!(large_cache, 384 << 20); // capped at FRAME_CACHE_CEILING (384 MiB)
+    // 3/8 of the 4 GiB pool ceiling, under the per-source FRAME_CACHE_HARD_CAP (6 GiB)
+    assert_eq!(large_cache, ((4u64 << 30) * 3 / 8) as usize);
 
     // active_frame_budget returns a valid non-zero budget without modifying global state
     assert!(active_frame_budget() >= 256 << 20);
@@ -1102,7 +1104,7 @@ fn pool_with_updated_budget_trims_at_new_budget_not_at_base() {
 fn eviction_reaches_interior_frames_when_both_ends_are_protected() {
     // 1×1 RGBA pictures (4 bytes): the budget is the 64-frame playback reserve
     let mut c = GopCache::new(None);
-    c.budget = 0;
+    c.budget = Some(0);
     let budget = c.cache_budget(4);
     let mut st = c.shared.state.lock().unwrap();
     st.pin = 0;
@@ -1119,7 +1121,8 @@ fn eviction_reaches_interior_frames_when_both_ends_are_protected() {
 #[test]
 fn two_frames_over_the_ceiling_keep_only_the_requested_one() {
     // two ~200 MiB RGBA frames (zeroed, never touched) are over the 384 MiB ceiling together
-    let c = GopCache::new(None);
+    let mut c = GopCache::new(None);
+    c.budget = Some(FRAME_CACHE_CEILING);
     let mut st = c.shared.state.lock().unwrap();
     st.pin = 0;
     let big = || VideoFrame::rgba8(8192, 6400, vec![0; 8192 * 6400 * 4]);
@@ -1136,7 +1139,8 @@ fn two_frames_over_the_ceiling_keep_only_the_requested_one() {
 fn a_decode_whose_only_fallback_was_evicted_still_returns_it() {
     // two ~200 MiB frames around the pin: the cache keeps the newest one and drops the older, which is the
     // only frame at or before the wanted pts
-    let c = GopCache::new(None);
+    let mut c = GopCache::new(None);
+    c.budget = Some(FRAME_CACHE_CEILING);
     let mut st = c.shared.state.lock().unwrap();
     st.pin = 1000;
     let big = |pts| crate::video::DecodedFrame { pts, frame: VideoFrame::rgba8(8192, 6400, vec![0; 8192 * 6400 * 4]), draft: false };
@@ -1244,7 +1248,7 @@ fn random_access_search_is_bounded_when_every_claimed_keyframe_is_not_one() {
 fn low_configured_budget_is_not_enlarged_by_large_frame_reserve() {
     let mut c = GopCache::new(None);
     let low_budget = 32 << 20;
-    c.budget = low_budget;
+    c.budget = Some(low_budget);
     let eight_mib = 8 << 20;
     assert!(c.cache_budget(eight_mib) <= low_budget);
     assert_eq!(c.cache_budget(eight_mib), low_budget);
@@ -1256,16 +1260,16 @@ fn inherited_budget_tracks_global_updates_while_explicit_limit_is_preserved() {
     pool.cache_budget_val.store(64 << 20, Ordering::Relaxed);
     let inherited = GopCache::in_pool(None, pool.clone());
     let mut explicit = GopCache::in_pool(None, pool.clone());
-    explicit.budget = 32 << 20;
+    explicit.budget = Some(32 << 20);
 
     // Increase pool's per-cache budget: inherited cache tracks it (up to FRAME_CACHE_CEILING), explicit stays at 32 MiB.
     pool.cache_budget_val.store(128 << 20, Ordering::Relaxed);
     assert_eq!(inherited.cache_budget(4 << 20), 128 << 20);
     assert_eq!(explicit.cache_budget(4 << 20), 32 << 20);
 
-    // Above FRAME_CACHE_CEILING: inherited cache is still capped at FRAME_CACHE_CEILING.
+    // Above the old 384 MiB ceiling it follows the pool up to FRAME_CACHE_HARD_CAP.
     pool.cache_budget_val.store(FRAME_CACHE_CEILING * 2, Ordering::Relaxed);
-    assert_eq!(inherited.cache_budget(4 << 20), FRAME_CACHE_CEILING);
+    assert_eq!(inherited.cache_budget(4 << 20), FRAME_CACHE_CEILING * 2);
     assert_eq!(explicit.cache_budget(4 << 20), 32 << 20);
 }
 

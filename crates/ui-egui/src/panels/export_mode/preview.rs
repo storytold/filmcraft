@@ -129,7 +129,7 @@ pub(super) fn preview_column(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq_id: 
             app.textures.remove("export-preview");
         }
         let (mut texture, mut shown) =
-            crate::panels::monitor::cpu_texture(app, ui.ctx(), "export-preview", key, &asked, None, crate::state::DisplayMode::Composite);
+            crate::panels::monitor::cpu_texture(app, ui.ctx(), "export-preview", key, &asked, None, crate::state::DisplayMode::Composite, crate::frames::Lookback::backward(6));
         if shown.is_some_and(|old| {
             preview_bounds(app)
                 .is_some_and(|(first, last)| (app.playback.playing || (first..=last).contains(&key.frame)) && !(first..=last).contains(&old.frame))

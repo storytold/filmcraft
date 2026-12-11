@@ -3,7 +3,8 @@
 //!
 //! [`register`] puts the platform's hardware decoder factory in front of FilmCraft's own decoders
 //! (`filmcraft_codecs::register_video_decoder`). Today that is VideoToolbox on macOS for H.264
-//! (`avcC`) and HEVC (`hvcC`) streams, 8- and 10-bit, 4:2:0 and 4:2:2; Media Foundation / DXVA on
+//! (`avcC`) and HEVC (`hvcC`) streams, 8- and 10-bit, 4:2:0 and 4:2:2; Media Foundation / DXVA and
+//! Intel oneVPL ([`onevpl`], for HEVC 4:2:2 10-bit, which the other Windows decoders do not take) on
 //! Windows; NVDEC ([`nvdec`], NVIDIA's driver) and VA-API ([`vaapi`]) on Linux for H.264 and HEVC; on other systems (and on
 //! Linux with neither) registration does nothing and reports [`Availability::Unavailable`]. It also registers a
 //! hardware H.264 encoder factory (`filmcraft_export::register_encoder`) that only acts when an
@@ -50,6 +51,8 @@ pub mod nvenc;
 #[cfg(target_os = "macos")]
 #[allow(unsafe_code)]
 pub mod thread_priority;
+#[cfg(target_os = "windows")]
+pub mod onevpl;
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub mod vaapi;
 #[cfg(target_os = "macos")]
@@ -135,7 +138,13 @@ pub fn register() -> Availability {
             filmcraft_export::register_encoder(nvenc::export::factory);
             filmcraft_export::register_encoder(amf::export::factory);
         });
+        // `register_video_decoder` inserts at the front, so registering oneVPL *after* Media
+        // Foundation is what puts it in front: it is the only decoder here that takes HEVC 4:2:2
+        // 10-bit (Intel's drivers decode that nowhere else), and it declines every other stream
+        // before Media Foundation sees it. What it declines still reaches Media Foundation and then
+        // the software decoders.
         filmcraft_codecs::register_video_decoder(media_foundation_factory);
+        filmcraft_codecs::register_video_decoder(onevpl_factory);
         filmcraft_codecs::hw::set_hw_backend("Media Foundation");
         Availability::Available("Media Foundation")
     }
@@ -258,6 +267,26 @@ pub fn media_foundation_factory(entry: &filmcraft_isobmff::SampleEntry) -> Optio
         Ok(mf) => Some(Ok(Box::new(HybridDecoder::new(Box::new(mf), entry.clone(), info)))),
         Err(why) => {
             log::info!("hardware decoding declined for {} video: {why}", entry.codec.name());
+            filmcraft_codecs::hw::note_hw_declined();
+            None
+        }
+    }
+}
+
+/// The oneVPL factory: a [`HybridDecoder`] around [`onevpl::OneVplDecoder`] for HEVC 4:2:2 10-bit
+/// streams Intel's oneVPL runtime decodes in hardware, `None` otherwise (Media Foundation and the
+/// software decoders keep every other stream, and a machine without oneVPL or without a hardware
+/// HEVC implementation decodes 4:2:2 10-bit in software).
+#[cfg(target_os = "windows")]
+pub fn onevpl_factory(entry: &filmcraft_isobmff::SampleEntry) -> Option<filmcraft_codecs::Result<Box<dyn filmcraft_codecs::VideoDecoder>>> {
+    if !filmcraft_codecs::hw::hardware_decoding() {
+        return None;
+    }
+    let info = onevpl::stream_info(entry)?;
+    match onevpl::OneVplDecoder::new(info.clone()) {
+        Ok(vpl) => Some(Ok(Box::new(HybridDecoder::new(Box::new(vpl), entry.clone(), info)))),
+        Err(why) => {
+            log::info!("oneVPL declined {} video: {why}", entry.codec.name());
             filmcraft_codecs::hw::note_hw_declined();
             None
         }

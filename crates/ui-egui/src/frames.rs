@@ -2056,7 +2056,7 @@ mod tests {
     #[test]
     fn source_estimate_follows_the_source_being_played() {
         use super::FrameServer;
-        let seq = Target::SequencePlan(ItemId(1), filmcraft_render::plan::DeviceCaps::NONE);
+        let seq = Target::SequencePlan(ItemId(1), filmcraft_render::plan::DeviceCaps::ALL);
         let (fast, slow) = (Some(ItemId(2)), Some(ItemId(3)));
         // a fast clip played for 31 jobs, then the playhead reached a slow clip of the same
         // sequence (the same target): one slow sample

@@ -100,6 +100,7 @@ pub const SOURCE_HISTORY_MAX: usize = 20;
 pub(crate) fn track_history(s: &mut Session) {
     let current = s.state.source_item;
     let project = &s.project;
+    let previous = s.state.source_history.first().copied();
     let history = &mut s.state.source_history;
     history.retain(|i| project.item(*i).is_some());
     if let Some(cur) = current.filter(|i| project.item(*i).is_some())
@@ -109,6 +110,13 @@ pub(crate) fn track_history(s: &mut Session) {
         history.insert(0, cur);
     }
     history.truncate(SOURCE_HISTORY_MAX);
+    // A different clip is open in the Source monitor: the ones left behind keep their decoded
+    // frames, because the pool only trims caches idle for `RECENT` and a session that keeps
+    // switching clips has none. 22 clips of 6K came to 14 GB that Close All did not free.
+    // Skipped on every other command so steady playback keeps its lookahead.
+    if s.state.source_history.first().copied() != previous {
+        filmcraft_codecs::release_idle();
+    }
 }
 
 /// Enablement of Close / Close All: a clip is open in the Source monitor.
