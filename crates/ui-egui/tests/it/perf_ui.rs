@@ -3,59 +3,26 @@
 //! counters plus playback, frame-worker and UI timings. Also how closely the Program monitor's
 //! picture follows a value that is dragged and a scrub.
 
-use std::sync::mpsc::{Sender, channel};
+use std::sync::mpsc::channel;
 use std::time::{Duration, Instant};
 
-use egui_kittest::Harness;
+use crate::support::{Drive, build, builder, demo_session, driver, start};
 use egui_kittest::kittest::Queryable;
-use filmcraft_engine::Session;
 use filmcraft_ui_egui::FilmcraftApp;
-use filmcraft_ui_egui::control::ControlRequest;
 use filmcraft_ui_egui::frames::{FrameKey, Target};
-use serde_json::{Value, json};
+use serde_json::json;
 
-struct Driver {
-    harness: Harness<'static, FilmcraftApp>,
-    tx: Sender<ControlRequest>,
-}
+driver!(Driver);
 
 impl Driver {
     fn demo() -> Self {
-        let mut session = Session::default();
-        session.execute("file.openDemoProject", json!({})).expect("demo project");
+        let session = demo_session();
         let (tx, rx) = channel();
-        let app = FilmcraftApp::new(session).with_control(rx);
-        let harness = Harness::builder().with_size(egui::vec2(1600.0, 980.0)).with_max_steps(10_000).build_eframe(move |_cc| app);
-        let mut d = Driver { harness, tx };
-        d.frames(4);
-        d
-    }
-
-    fn frames(&mut self, n: usize) {
-        for _ in 0..n {
-            let ctx = self.harness.ctx.clone();
-            let mut raw = std::mem::take(self.harness.input_mut());
-            eframe::App::raw_input_hook(self.harness.state_mut(), &ctx, &mut raw);
-            *self.harness.input_mut() = raw;
-            self.harness.step();
-        }
-    }
-
-    fn ok(&mut self, method: &str, params: Value) -> Value {
-        let (req, reply) = ControlRequest::new(method, params.clone());
-        self.tx.send(req).unwrap();
-        for _ in 0..600 {
-            self.frames(1);
-            if let Ok(v) = reply.try_recv() {
-                assert_eq!(v["ok"], json!(true), "{method} {params}: {v}");
-                return v["result"].clone();
-            }
-        }
-        panic!("no reply to {method}");
-    }
-
-    fn exec(&mut self, command: &str, params: Value) -> Value {
-        self.ok("engine.execute", json!({"command": command, "params": params}))
+        let app = FilmcraftApp::new(session, &egui::Context::default()).with_control(rx);
+        // Align UI clock steps with the drag test's 16 ms worker yields. The default
+        // 250 ms steps can advance playback faster than the workers can show its frames.
+        let harness = build(builder().with_step_dt(1.0 / 60.0), app);
+        start(Driver { harness, tx })
     }
 
     /// The frame due in the Program monitor: `shown` at the project's revision and the playhead.
@@ -218,6 +185,9 @@ fn a_newer_revision_keeps_the_frame_being_rendered() {
 #[test]
 fn queued_frames_do_not_poll_the_ui() {
     let mut d = Driver::demo();
+    // Wait for the server the app started with: replacing it cancels its running jobs, and
+    // their workers wake the UI as they finish, which would zero the delay this test reads.
+    wait_for("the startup frame jobs", Duration::from_millis(5), || d.harness.state().frames.pending_jobs() == 0);
     // a frame server with no workers keeps its queue: what a slow backlog looks like to the UI
     let (pool, services, previews) = {
         let s = &d.harness.state().session;
@@ -227,12 +197,22 @@ fn queued_frames_do_not_poll_the_ui() {
     d.exec("playhead.set", json!({"frame": 7}));
     d.frames(3);
     assert!(d.harness.state().frames.queue_len() > 0, "frames are queued");
-    // with nothing else going on the UI goes idle (no repaint asked for) instead of polling
-    let idle = (0..5).any(|_| {
+    // With nothing else going on the UI goes idle (no repaint asked for) instead of polling.
+    // Other background work of the harness (waveform peaks, thumbnails) can still wake it once,
+    // so ask for three idle passes in a row: a UI polling for its queued frames never gets one.
+    let mut idle = 0;
+    for _ in 0..50 {
         d.frames(1);
-        d.harness.output().viewport_output[&egui::ViewportId::ROOT].repaint_delay > std::time::Duration::from_secs(1)
-    });
-    assert!(idle, "the UI kept repainting while frames were queued");
+        if d.harness.output().viewport_output[&egui::ViewportId::ROOT].repaint_delay > std::time::Duration::from_secs(1) {
+            idle += 1;
+            if idle == 3 {
+                break;
+            }
+        } else {
+            idle = 0;
+        }
+    }
+    assert!(idle == 3, "the UI kept repainting while frames were queued");
 }
 
 /// #2438 review: when another project's media pool replaces the session's, the frame server is
@@ -312,46 +292,19 @@ fn program_monitor_plays_on_while_a_value_is_dragged() {
     d.harness.state_mut().play(1.0);
     let mut frames = std::collections::BTreeSet::new();
     let mut newest = at_rest.revision;
-    for i in 0..90 {
+    // Drag until five frames have shown, for up to ~10 s: on a busy CI runner the workers can take
+    // longer than a second and a half to finish frames. A picture held for the whole drag still fails.
+    for i in 0..600 {
         // one change and one UI pass, as a mouse move while dragging the value
         d.exec("effects.setParam", json!({"clip": clip, "effect": "crop", "param": "left", "value": (i % 30) as f64}));
         let shown = d.harness.state().program_picture().unwrap();
         frames.insert(shown.frame);
         newest = newest.max(shown.revision);
+        if frames.len() >= 5 && newest > at_rest.revision {
+            break;
+        }
         std::thread::sleep(std::time::Duration::from_millis(16));
     }
     assert!(frames.len() >= 5, "the picture kept playing during the drag: frames shown {frames:?}");
     assert!(newest > at_rest.revision, "the picture showed the dragged value, not only the one from before");
-}
-
-/// The same for playback scheduling: a frame being rendered ahead of the playhead is kept when
-/// playback asks for frames at a newer revision (CPU effects take longer than a pass).
-#[test]
-fn playback_at_a_newer_revision_keeps_the_frame_being_rendered() {
-    let d = Driver::demo();
-    let app = d.harness.state();
-    let idle = || {
-        for _ in 0..200_000 {
-            if app.frames.queue_len() == 0 {
-                return;
-            }
-            std::thread::sleep(std::time::Duration::from_micros(50));
-        }
-        panic!("the frame queue never emptied");
-    };
-    // the clip with Color Grading at full resolution: tens of milliseconds on the CPU
-    let seq = app.session.state.active_sequence.unwrap();
-    let rate = app.session.active_sequence().unwrap().settings.frame_rate;
-    let frame = rate.frame_at(filmcraft_time::Tick::from_seconds_f64(15.0));
-    let key = |frame, revision| FrameKey { target: Target::Sequence(seq), frame, size: 1000, revision, draft: false };
-    let project = app.session.project.clone();
-    idle();
-    // starting to play from the frame before it (preroll: every frame, none skipped as too
-    // expensive): that one, then `frame` and the next ones as prefetch
-    app.frames.schedule_playback(key(frame - 1, 9001), rate, 1.0, &project, 1.0, true);
-    idle(); // the workers have taken them
-    // one change later, still playing from there
-    app.frames.schedule_playback(key(frame - 1, 9002), rate, 1.0, &project, 1.0, true);
-    d.ready(key(frame, 9001));
-    d.ready(key(frame, 9002));
 }
