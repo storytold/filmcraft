@@ -1,9 +1,10 @@
 //! Effects that look at other frames: Posterize Time, Echo, Auto Reframe and Warp Stabilizer.
 //!
-//! Warp Stabilizer is a 2-D (similarity / translation) stabilizer: on first use it analyses the
+//! Warp Stabilizer is a 2-D (similarity / translation) stabilizer: the Stabilize button analyses the
 //! clip — every frame decoded small, Shi–Tomasi features tracked frame to frame with pyramidal
 //! Lucas–Kanade and a RANSAC similarity fit (the mask tracker in [`crate::track`]) — and caches
-//! the per-frame steps in memory. Rendering smooths the accumulated camera path with a Gaussian
+//! the per-frame steps in memory; rendering only reads that cache (it never analyses on its own).
+//! Rendering smooths the accumulated camera path with a Gaussian
 //! (Smoothness) or holds it fixed (No Motion), warps each frame onto the smoothed path and frames
 //! the result (crop / auto-scale / synthesise edges). Perspective and Subspace Warp use the
 //! similarity model (no per-region warping).
@@ -11,6 +12,7 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
 
+use filmcraft_project::effect::StabilizerAnalysis;
 use filmcraft_project::{EffectInstance, TrackMethod};
 use rayon::prelude::*;
 
@@ -147,28 +149,32 @@ fn centroid_cache() -> &'static CentroidCache {
 }
 
 /// Auto Reframe: keeps the subject (a saliency centroid averaged over a time window set by the
-/// Motion Preset) in frame while zooming the clip to fill the sequence (or a chosen aspect).
+/// Motion Preset) in a window of the target aspect, which Reframe Zoom narrows. On the sequence's
+/// aspect, the layer covers the frame ([`super::reframes_to_sequence`]); a chosen aspect expects
+/// the clip placed so its centred window of that aspect fills the frame (Fill Frame does it).
 pub fn auto_reframe(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
     let (lw, lh) = (img.w as f64, img.h as f64);
-    // the frame the layer must fill, in layer pixels (Motion at its defaults places the layer
-    // centred in the sequence 1:1)
-    let target = match (chv(e, "aspect"), cx.env) {
+    // the aspect of the window, in layer pixels
+    let r = match (chv(e, "aspect"), cx.env) {
         (0, Some(env)) => {
+            // the frame's, as the layer sees it: the box around the frame mapped back into the
+            // layer, so pixel aspects, a non-uniform Scale and Rotation count (a quarter turn swaps
+            // the sides)
+            let Some(i) = env.layer_to_output().inverse() else { return };
             let (sw, sh) = env.sequence_size();
-            let (src_w, _) = env.source_size();
-            let k = lw / src_w.max(1) as f64;
-            (sw as f64 * k, sh as f64 * k)
+            let (sw, sh) = (sw as f64, sh as f64);
+            ((i.a * sw).abs() + (i.c * sh).abs()) / ((i.b * sw).abs() + (i.d * sh).abs())
         }
         (0, None) => return,
-        (a, _) => {
-            let r = [16.0 / 9.0, 9.0 / 16.0, 1.0, 4.0 / 5.0, 16.0 / 9.0][a.min(4) as usize];
-            if lw / lh > r { (lh * r, lh) } else { (lw, lw / r) }
-        }
+        (a, _) => [16.0 / 9.0, 9.0 / 16.0, 1.0, 4.0 / 5.0, 16.0 / 9.0][a.min(4) as usize],
     };
-    let zoom_user = (fv(e, "zoom", cx) as f64 / 100.0).max(1.0);
-    let z = (target.0 / lw).max(target.1 / lh).max(1.0) * zoom_user;
+    if !(r.is_finite() && r > 0.0) {
+        return;
+    }
+    let target = if lw / lh > r { (lh * r, lh) } else { (lw, lw / r) };
+    let z = (fv(e, "zoom", cx) as f64 / 100.0).max(1.0);
     // window of the source that stays visible
-    let (vw, vh) = (target.0.min(lw * z) / z, target.1.min(lh * z) / z);
+    let (vw, vh) = (target.0.min(lw) / z, target.1.min(lh) / z);
     let (half, step) = [(1.0, 0.25), (0.5, 0.125), (0.15, 0.05)][chv(e, "preset").min(2) as usize];
     let subject = match cx.env {
         Some(env) => {
@@ -228,6 +234,25 @@ pub struct StabilizerPath {
     pub fps: f64,
 }
 
+impl StabilizerPath {
+    /// The project-storable form of this analysis. `clip` is the [`FxEnv::clip_key`] of the clip it
+    /// was taken from; the analysis is only used again while that still matches.
+    pub fn to_analysis(&self, clip: u64, method: TrackMethod, detailed: bool) -> filmcraft_project::effect::StabilizerAnalysis {
+        let packed: Vec<[f32; 4]> = self.steps.iter().map(|m| decompose(m).map(|v| v as f32)).collect();
+        let steps = filmcraft_project::effect::pack_steps(&packed);
+        filmcraft_project::effect::StabilizerAnalysis {
+            clip,
+            fps: self.fps,
+            width: self.w.min(u32::MAX as usize) as u32,
+            height: self.h.min(u32::MAX as usize) as u32,
+            method,
+            detailed,
+            identity: filmcraft_project::effect::steps_identity(&steps),
+            steps,
+        }
+    }
+}
+
 type PathCache = Mutex<HashMap<u64, Arc<StabilizerPath>>>;
 fn path_cache() -> &'static PathCache {
     static C: OnceLock<PathCache> = OnceLock::new();
@@ -239,18 +264,18 @@ pub fn clear_stabilizer_cache() {
     if let Ok(mut c) = path_cache().lock() {
         c.clear();
     }
+    if let Ok(mut c) = stored_cache().lock() {
+        c.clear();
+    }
 }
 
 /// Frames decoded, prepared and tracked together; the analysis holds this many (plus one carried
 /// over from the block before) at a time, whatever the clip's length.
 pub(super) const ANALYSIS_BLOCK: usize = 64;
 
-/// The step between each pair of consecutive frames of `n`, and the size of the frames. `decode`
-/// makes frame `k` (`None` when it can't be read: its steps are the identity), `size` is a frame's
-/// (width, height), `step` the motion from one frame to the next given the size of the first frame
-/// that could be read. Frames are made `block` at a time, in parallel, and dropped once the steps
-/// they take part in are known; only the last frame of a block stays for the next one. `None` when
-/// cancelled or when no frame could be read.
+/// [`chunked_steps_with`] without the per-frame progress callback: the tests drive the block
+/// bookkeeping through it, production analysis wants the callback.
+#[cfg(test)]
 pub(super) fn chunked_steps<T: Send + Sync>(
     n: usize,
     block: usize,
@@ -258,6 +283,26 @@ pub(super) fn chunked_steps<T: Send + Sync>(
     size: impl Fn(&T) -> (usize, usize) + Sync,
     step: impl Fn(&T, &T, (usize, usize)) -> Affine + Sync,
     cancelled: impl Fn() -> bool + Sync,
+) -> Option<(Vec<Affine>, (usize, usize))> {
+    chunked_steps_with(n, block, decode, size, step, cancelled, None)
+}
+
+/// The step between each pair of consecutive frames of `n`, and the size of the frames. `decode`
+/// makes frame `k` (`None` when it can't be read: its steps are the identity), `size` is a frame's
+/// (width, height), `step` the motion from one frame to the next given the size of the first frame
+/// that could be read. Frames are made `block` at a time, in parallel, and dropped once the steps
+/// they take part in are known; only the last frame of a block stays for the next one. `on_frame`
+/// hears each frame number as a decoded frame is done. `None` when cancelled or when no frame
+/// could be read.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn chunked_steps_with<T: Send + Sync>(
+    n: usize,
+    block: usize,
+    decode: impl Fn(usize) -> Option<T> + Sync,
+    size: impl Fn(&T) -> (usize, usize) + Sync,
+    step: impl Fn(&T, &T, (usize, usize)) -> Affine + Sync,
+    cancelled: impl Fn() -> bool + Sync,
+    on_frame: Option<&(dyn Fn(usize) + Sync)>,
 ) -> Option<(Vec<Affine>, (usize, usize))> {
     let block = block.max(1);
     let mut steps = Vec::with_capacity(n.saturating_sub(1));
@@ -269,7 +314,27 @@ pub(super) fn chunked_steps<T: Send + Sync>(
             return None;
         }
         let end = (next + block).min(n);
-        let fresh: Vec<Option<T>> = (next..end).into_par_iter().map(|k| if cancelled() { None } else { decode(k) }).collect();
+        // The cancellation flag lives on the coordinator's thread: carry it into every pool
+        // worker so a seek already running there can stop with the job.
+        let context = filmcraft_media::cancel::Context::current();
+        let fresh: Vec<Option<T>> = (next..end)
+            .into_par_iter()
+            .map(|k| {
+                let context = context.clone();
+                context.run(|| {
+                    if cancelled() {
+                        return None;
+                    }
+                    let frame = decode(k);
+                    if frame.is_some()
+                        && let Some(cb) = on_frame
+                    {
+                        cb(k);
+                    }
+                    frame
+                })
+            })
+            .collect();
         if cancelled() {
             return None;
         }
@@ -293,20 +358,177 @@ pub(super) fn chunked_steps<T: Send + Sync>(
     Some((steps, dims?))
 }
 
-/// Analyse (or fetch the cached analysis of) the clip `env` describes.
-pub fn stabilizer_path(env: &dyn FxEnv, now: f64, method: TrackMethod, detailed: bool) -> Option<Arc<StabilizerPath>> {
-    let key = env.clip_key() ^ (method as u64).wrapping_mul(0x9E37) ^ (detailed as u64).wrapping_mul(0x51_7CC1);
-    if let Some(p) = path_cache().lock().ok().and_then(|c| c.get(&key).cloned()) {
+fn path_key(env: &dyn FxEnv, method: TrackMethod, detailed: bool) -> u64 {
+    env.clip_key() ^ (method as u64).wrapping_mul(0x9E37) ^ (detailed as u64).wrapping_mul(0x51_7CC1)
+}
+
+/// The cached analysis of the clip `env` describes, if it was analysed already. Rendering only
+/// reads the cache: applying Warp Stabilizer never starts an analysis on its own.
+pub fn cached_stabilizer_path(env: &dyn FxEnv, method: TrackMethod, detailed: bool) -> Option<Arc<StabilizerPath>> {
+    path_cache().lock().ok().and_then(|c| c.get(&path_key(env, method, detailed)).cloned())
+}
+
+/// Most steps a stored analysis may hold: the live analysis caps its frames at this too.
+const MAX_ANALYSIS_FRAMES: usize = 20_000;
+
+/// Longest `steps` text worth decoding: base64 of the most steps an analysis may hold.
+const MAX_STEPS_TEXT: usize = (MAX_ANALYSIS_FRAMES * 16).div_ceil(3) * 4 + 8;
+
+/// Frames of a clip `clip_seconds` long at `fps`, as an analysis counts them.
+fn analysis_frames(clip_seconds: f64, fps: f64) -> usize {
+    ((clip_seconds * fps.max(1.0)).round() as usize).clamp(1, MAX_ANALYSIS_FRAMES)
+}
+
+/// The decoded steps of a stored analysis, if it can be used for the clip `clip_key` with this
+/// method, at the sequence frame rate `seq_fps`, for a clip `clip_seconds` long. A stored analysis
+/// is untrusted (project files, imported timelines): a bad size, count or value is refused.
+fn usable_steps(a: &StabilizerAnalysis, clip_key: u64, method: TrackMethod, detailed: bool, seq_fps: f64, clip_seconds: f64) -> Option<Vec<[f32; 4]>> {
+    if a.clip != clip_key || a.method != method || a.detailed != detailed {
+        return None;
+    }
+    // The analysis samples at the sequence rate, but never below 1 fps (a 0.5 fps sequence is
+    // analysed at 1 fps); validate against the same rule used to produce it.
+    let sampling_fps = seq_fps.max(1.0);
+    if !a.fps.is_finite() || a.fps <= 0.0 || (a.fps - sampling_fps).abs() > 1e-3 || !(1..=16_384).contains(&a.width) || !(1..=16_384).contains(&a.height) {
+        return None;
+    }
+    if a.steps.len() > MAX_STEPS_TEXT {
+        return None;
+    }
+    let packed = filmcraft_project::effect::unpack_steps(&a.steps)?;
+    if packed.len() + 1 > MAX_ANALYSIS_FRAMES || (packed.len() + 1).abs_diff(analysis_frames(clip_seconds, a.fps)) > 1 {
+        return None;
+    }
+    let (maxx, maxy) = (4.0 * a.width as f32, 4.0 * a.height as f32);
+    let sane = |p: &[f32; 4]| {
+        p.iter().all(|v| v.is_finite()) && p[0].abs() <= maxx && p[1].abs() <= maxy && p[2].abs() <= std::f32::consts::PI && p[3].abs() <= 8f32.ln()
+    };
+    if !packed.iter().all(sane) {
+        return None;
+    }
+    // A cumulative path must stay finite: individually allowed steps can still overflow when
+    // composed, and a non-finite transform would reach the image warp.
+    let mut cum = Affine::IDENTITY;
+    for p in &packed {
+        cum = compose([p[0] as f64, p[1] as f64, p[2] as f64, p[3] as f64]).then_apply(&cum);
+        if !(cum.a.is_finite() && cum.b.is_finite() && cum.c.is_finite() && cum.d.is_finite() && cum.e.is_finite() && cum.f.is_finite())
+            || decompose(&cum).iter().any(|v| !v.is_finite())
+        {
+            return None;
+        }
+    }
+    Some(packed)
+}
+
+/// Whether `a` is an analysis the renderer will use for the clip `clip_key` (a clip `clip_seconds`
+/// long in a sequence at `seq_fps`) with this tracking method: the one test behind the Stabilize
+/// flag (the engine) and rendering ([`stored_stabilizer_path`]).
+pub fn analysis_usable(a: &StabilizerAnalysis, clip_key: u64, method: TrackMethod, detailed: bool, seq_fps: f64, clip_seconds: f64) -> bool {
+    usable_steps(a, clip_key, method, detailed, seq_fps, clip_seconds).is_some()
+}
+
+/// Path key, packed-step identity, analysis rate and size, and the sequence rate and clip length
+/// that validated it: separate equality-checked fields, not a XOR that can cancel out.
+type StoredKey = (u64, u64, u64, u64, u64, u64, u64);
+type StoredCache = Mutex<HashMap<StoredKey, Arc<StabilizerPath>>>;
+
+/// Identity of a packed `steps` string, memoised per allocation: a frame lookup does not rehash a
+/// long analysis, but a string whose contents were changed after packing still gets a new identity
+/// (the cheap prefix/suffix in the key catches it) instead of matching a cached valid path.
+type IdentityMemo = Mutex<HashMap<(usize, usize, u64, u64), u64>>;
+fn identity_memo() -> &'static IdentityMemo {
+    static C: OnceLock<IdentityMemo> = OnceLock::new();
+    C.get_or_init(Default::default)
+}
+fn word(bytes: &[u8]) -> u64 {
+    let mut b = [0u8; 8];
+    let n = bytes.len().min(8);
+    b[..n].copy_from_slice(&bytes[..n]);
+    u64::from_le_bytes(b)
+}
+fn packed_identity(a: &StabilizerAnalysis) -> u64 {
+    let steps = &a.steps;
+    // Short analyses are cheap to hash outright, and doing so catches a string edited after it was
+    // packed (the identity field then no longer describes it). Long ones are memoised: that is
+    // where rehashing hundreds of kilobytes per frame was measured.
+    if steps.len() <= 8 * 1024 {
+        return filmcraft_project::effect::steps_identity(steps);
+    }
+    let k = (steps.as_ptr() as usize, steps.len(), word(steps.as_bytes()), word(&steps.as_bytes()[steps.len().saturating_sub(8)..]));
+    if let Ok(m) = identity_memo().lock()
+        && let Some(h) = m.get(&k)
+    {
+        return *h;
+    }
+    let h = filmcraft_project::effect::steps_identity(steps);
+    if let Ok(mut m) = identity_memo().lock() {
+        if m.len() > 128 {
+            m.clear();
+        }
+        m.insert(k, h);
+    }
+    h
+}
+fn stored_cache() -> &'static StoredCache {
+    static C: OnceLock<StoredCache> = OnceLock::new();
+    C.get_or_init(Default::default)
+}
+
+/// The analysis saved in the project for `e`, if it still matches the clip `env` describes and the
+/// current tracking method. This is what keeps a stabilised clip stabilised after reopening the
+/// project (or on another computer) without pressing Stabilize again. The project's analysis is
+/// the only one rendering uses (an undone Stabilize renders unstabilized); the decoded path is
+/// remembered by the analysis's own content, so it is not decoded again for every frame.
+pub fn stored_stabilizer_path(env: &dyn FxEnv, e: &EffectInstance, method: TrackMethod, detailed: bool) -> Option<Arc<StabilizerPath>> {
+    let a = e.analysis.as_ref()?;
+    let ck = env.clip_key();
+    if a.clip != ck || a.method != method || a.detailed != detailed || a.steps.len() > MAX_STEPS_TEXT {
+        return None;
+    }
+    // Memoised per allocation: no rehash on every frame, but a packed string whose contents no
+    // longer match what was analysed still gets a different identity.
+    let content = packed_identity(a);
+    let key: StoredKey =
+        (path_key(env, method, detailed), content, a.fps.to_bits(), a.width as u64, a.height as u64, env.frame_rate().to_bits(), env.clip_seconds().to_bits());
+    if let Some(p) = stored_cache().lock().ok().and_then(|c| c.get(&key).cloned()) {
         return Some(p);
     }
+    let packed = usable_steps(a, ck, method, detailed, env.frame_rate(), env.clip_seconds())?;
+    let steps: Vec<Affine> = packed.into_iter().map(|p| compose([p[0] as f64, p[1] as f64, p[2] as f64, p[3] as f64])).collect();
+    let path = Arc::new(StabilizerPath { w: a.width as usize, h: a.height as usize, steps, fps: a.fps });
+    if let Ok(mut c) = stored_cache().lock() {
+        if c.len() > 64 {
+            c.clear();
+        }
+        c.insert(key, path.clone());
+    }
+    Some(path)
+}
+
+/// Analyse the clip `env` describes, or fetch its cached analysis. This is the explicit analysis
+/// the Stabilize button runs (in the background); rendering uses [`cached_stabilizer_path`].
+pub fn stabilizer_path(env: &dyn FxEnv, now: f64, method: TrackMethod, detailed: bool) -> Option<Arc<StabilizerPath>> {
+    stabilizer_path_with(env, now, method, detailed, None)
+}
+
+/// [`stabilizer_path`], calling `on_frame` with the frame number as each analysed frame is done.
+pub fn stabilizer_path_with(
+    env: &dyn FxEnv,
+    now: f64,
+    method: TrackMethod,
+    detailed: bool,
+    on_frame: Option<&(dyn Fn(usize) + Sync)>,
+) -> Option<Arc<StabilizerPath>> {
+    // an explicit analysis never reads the cache: the clip may have changed on disk
+    let key = path_key(env, method, detailed);
     let fps = env.frame_rate().max(1.0);
-    let n = ((env.clip_seconds() * fps).round() as usize).clamp(1, 20_000);
+    let n = analysis_frames(env.clip_seconds(), fps);
     let src_w = env.source_size().0.max(1) as f32;
     let target_w = if detailed { 960.0 } else { 480.0 };
     let scale = (target_w / src_w).min(1.0);
     // A few frames at a time: holding the pyramid of every frame of a long clip (a 10-minute clip
     // at 30 fps is 18,000 of them) took tens of gigabytes and ended the process (#1381).
-    let (steps, (w, h)) = chunked_steps(
+    let (steps, (w, h)) = chunked_steps_with(
         n,
         ANALYSIS_BLOCK,
         |k| env.source_frame(k as f64 / fps - now, scale).map(|f| Prepared::new(gray_of(&f))),
@@ -317,7 +539,12 @@ pub fn stabilizer_path(env: &dyn FxEnv, now: f64, method: TrackMethod, detailed:
             track_step(a, b, &region, method).map(|s| s.transform).unwrap_or(Affine::IDENTITY)
         },
         filmcraft_media::cancel::cancelled,
+        on_frame,
     )?;
+    // A stop that arrived during the last block still has to win: do not publish its path.
+    if filmcraft_media::cancel::cancelled() {
+        return None;
+    }
     let path = Arc::new(StabilizerPath { w, h, steps, fps });
     if let Ok(mut c) = path_cache().lock() {
         if c.len() > 64 {
@@ -487,8 +714,15 @@ pub(crate) fn cover_scale(corr: &Affine, w: f64, h: f64, max: f64) -> f64 {
 /// Warp Stabilizer: see the module docs.
 pub fn warp_stabilizer(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
     let Some(env) = cx.env else { return };
+    // the Stabilize button analyses the clip (and sets this parameter); rendering only uses a
+    // cached analysis and a parameter change clears the flag, so nothing is analysed here
+    if !bv(e, "stabilize") {
+        return;
+    }
     let method = if chv(e, "method") == 0 { TrackMethod::Position } else { TrackMethod::PositionScaleRotation };
-    let Some(path) = stabilizer_path(env, cx.seconds, method, bv(e, "detailed")) else { return };
+    let detailed = bv(e, "detailed");
+    // only the analysis saved in the project is used (see `stored_stabilizer_path`)
+    let Some(path) = stored_stabilizer_path(env, e, method, detailed) else { return };
     let n = path.steps.len() + 1;
     let k = ((cx.seconds * path.fps).round().max(0.0) as usize).min(n - 1);
     let smooth = fv(e, "smoothness", cx) as f64 / 100.0 * path.fps;

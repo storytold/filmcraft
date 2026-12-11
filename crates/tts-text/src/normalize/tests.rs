@@ -287,6 +287,10 @@ fn times() {
     assert_eq!(words("9:00 a.m.", Lang::EnUs), "nine A m");
     assert_eq!(words("9:00 PM", Lang::EnUs), "nine p m");
     assert_eq!(words("12:00", Lang::EnUs), "twelve");
+    // a word that only starts with "am" / "pm" keeps its letters
+    assert_eq!(words("3:30amazing", Lang::EnUs), "three thirty amazing");
+    assert_eq!(words("10:00pmish", Lang::EnUs), "ten pmish");
+    assert_eq!(words("3:30pm.", Lang::EnUs), words("3:30 pm.", Lang::EnUs));
 }
 
 #[test]
@@ -610,4 +614,14 @@ fn money_run_past_the_cap_is_read_digit_by_digit() {
     );
     // At or below the cap nothing changes: an amount still goes through the amount path.
     assert_eq!(words("$12.50", Lang::EnUs), "twelve dollars and fifty cents");
+}
+
+/// An amount read digit by digit keeps its decimal point: the cents are not more digits of it.
+#[test]
+fn money_read_digit_by_digit_speaks_its_decimal_point() {
+    for lang in [Lang::EnUs, Lang::EnGb] {
+        assert_eq!(words("$1,234,567,890,123.45", lang), "one two three four five six seven eight nine zero one two three point four five");
+        assert_eq!(words("$05.50", lang), "zero five point five zero");
+        assert_eq!(words("£007", lang), "zero zero seven");
+    }
 }

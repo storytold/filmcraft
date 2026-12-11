@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import re
+import subprocess
 import tempfile
 import textwrap
 import base64
@@ -825,9 +826,10 @@ class NightlyTrustAnchors(unittest.TestCase):
 
 
 class LinuxNightlyLaunchers(unittest.TestCase):
-    """Source contracts for the Linux Nightly launchers (argv behaviour: the bash suites)."""
+    """Contracts for the Linux Nightly launchers: their source, and the profile root each one passes."""
 
-    PROFILE = "${XDG_DATA_HOME:-${HOME:-}/.local/share}/filmcraft-nightly/profile"
+    DATA = 'data="${XDG_DATA_HOME:-${HOME:-}/.local/share}"'
+    PROFILE = 'profile="$data/filmcraft-nightly/profile"'
 
     def launchers(self):
         """The distro artifacts' launchers. The plain Nightly tar is the canonical shared template
@@ -851,12 +853,80 @@ class LinuxNightlyLaunchers(unittest.TestCase):
         for name, source in self.launchers().items():
             with self.subTest(launcher=name):
                 self.assertIn("--launch-profile nightly-v1", source)
+                self.assertIn(self.DATA, source, "one data folder, the system's own")
                 self.assertIn(self.PROFILE, source, "one profile root, outside stable and the install")
                 self.assertIn('case "${1-}" in', source)
                 self.assertIn("--profile-root | --version | -V | --help | -h", source)
                 # A caller-written `--` is stripped: the launcher's own separator must never
                 # arrive at the app as a file name.
                 self.assertIn('if [ "${1-}" = -- ]; then shift; fi', source)
+
+    def profile_root(self, name, source, box, env):
+        """Runs one launcher with an argv recorder as its GUI and returns the profile root it named."""
+        tree = box / name.replace("/", "-")
+        gui = {"tarball": "filmcraft-bin", "arch": ".filmcraft-nightly/filmcraft", "apprun": "usr/bin/filmcraft"}
+        recorder = tree / gui.get(name, "gui")
+        recorder.parent.mkdir(parents=True, exist_ok=True)
+        recorder.write_text('#!/bin/sh\nprintf "%s\\n" "$@"\n')
+        recorder.chmod(0o755)
+        if name in {"deb/rpm", "flatpak"}:
+            source, count = re.subn(r"(?m)^bin=/\S+$", lambda _: f"bin='{recorder}'", source)
+            self.assertEqual(count, 1, "the launcher names its GUI once")
+        elif name == "apprun":
+            self.assertEqual(source.count("\nCHANNEL=stable\n"), 1)
+            source = source.replace("\nCHANNEL=stable\n", "\nCHANNEL=nightly-v1\n")
+        launcher = tree / "launcher"
+        launcher.write_text(source)
+        launcher.chmod(0o755)
+        ran = subprocess.run(["/bin/sh", str(launcher), "--", "a b.fcproj"], cwd=box, capture_output=True, text=True,
+                             env={"PATH": "/usr/bin:/bin"} | {key: str(value) for key, value in env.items()})
+        self.assertEqual(ran.returncode, 0, ran.stderr)
+        argv = ran.stdout.splitlines()
+        self.assertEqual(argv[:3], ["--launch-profile", "nightly-v1", "--profile-root"])
+        self.assertEqual(argv[4:], ["--", "a b.fcproj"])
+        return argv[3]
+
+    def test_a_link_above_the_data_folder_is_named_by_its_real_path(self):
+        # Fedora Atomic links /home to var/home, and the app's fence refuses a profile path with a
+        # link in it, so a launcher that names the path as the system spells it never starts.
+        for name, source in self.launchers().items():
+            with self.subTest(launcher=name), tempfile.TemporaryDirectory() as temp:
+                box = Path(temp).resolve()
+                home = box / "var/home/some one"
+                home.mkdir(parents=True)
+                (box / "home").symlink_to("var/home")
+                linked = box / "home/some one"
+                below = "filmcraft-nightly/profile"
+                # A new account, with no data folder yet, then the same one with it in place.
+                for _ in range(2):
+                    root = self.profile_root(name, source, box, {"HOME": linked})
+                    self.assertEqual(root, str(home / ".local/share" / below))
+                # The Flatpak's shape: the data folder comes from XDG_DATA_HOME. A CDPATH in the
+                # caller's environment changes nothing.
+                env = {"HOME": linked, "XDG_DATA_HOME": linked / ".var/app/nightly/data", "CDPATH": box}
+                self.assertEqual(self.profile_root(name, source, box, env), str(home / ".var/app/nightly/data" / below))
+
+    def test_what_the_app_refuses_still_reaches_it_as_named(self):
+        for name, source in self.launchers().items():
+            with self.subTest(launcher=name), tempfile.TemporaryDirectory() as temp:
+                box = Path(temp).resolve()
+                below = "filmcraft-nightly/profile"
+                # A link below the data folder: the app's fence sees it and refuses.
+                data = box / "data"
+                data.mkdir()
+                (box / "elsewhere").mkdir()
+                (data / "filmcraft-nightly").symlink_to(box / "elsewhere")
+                env = {"HOME": box, "XDG_DATA_HOME": data}
+                self.assertEqual(self.profile_root(name, source, box, env), str(data / below))
+                # A data folder on a drive that isn't there must not be created on this one.
+                (box / "gone").symlink_to(box / "unmounted/share")
+                env["XDG_DATA_HOME"] = box / "gone"
+                self.assertEqual(self.profile_root(name, source, box, env), str(box / "gone" / below))
+                self.assertFalse((box / "unmounted").exists())
+                # A relative data folder stays relative, whatever the working folder is.
+                env["XDG_DATA_HOME"] = "data"
+                self.assertEqual(self.profile_root(name, source, box, env), f"data/{below}")
+
 
 class LinuxNightlyTarTemplate(unittest.TestCase):
     """The plain Nightly tar's launcher is the canonical shared template, byte for byte.
