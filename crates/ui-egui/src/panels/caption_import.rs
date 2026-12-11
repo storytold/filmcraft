@@ -50,7 +50,8 @@ pub fn show_documents(app: &mut FilmcraftApp, result: &Value) {
         ImportWarnings { path: path.clone(), warnings: warnings.clone() }
     } else {
         // several files: one list, each warning after its file's name, and no `path`
-        let warnings = files.iter().flat_map(|(path, warnings)| warnings.iter().map(move |w| format!("{}: {w}", file_name(path)))).collect();
+        let names = distinct_names(files.iter().map(|(path, _)| path.as_str()));
+        let warnings = files.iter().zip(&names).flat_map(|((_, warnings), name)| warnings.iter().map(move |w| format!("{name}: {w}"))).collect();
         ImportWarnings { path: String::new(), warnings }
     };
     app.ui.caption_import_warnings = Some(shown);
@@ -58,6 +59,27 @@ pub fn show_documents(app: &mut FilmcraftApp, result: &Value) {
 
 fn file_name(path: &str) -> String {
     std::path::Path::new(path).file_name().map_or_else(|| path.to_string(), |n| n.to_string_lossy().into_owned())
+}
+
+/// Each path's file name, with as many of its folders as it takes to tell it from the others
+/// (`a/en.srt` and `b/en.srt` for two `en.srt`).
+fn distinct_names<'a>(paths: impl Iterator<Item = &'a str>) -> Vec<String> {
+    let parts: Vec<Vec<std::path::Component>> = paths.map(|p| std::path::Path::new(p).components().collect()).collect();
+    let name = |parts: &[std::path::Component], n: usize| parts[parts.len().saturating_sub(n)..].iter().collect::<std::path::PathBuf>().display().to_string();
+    let mut keep = vec![1; parts.len()];
+    loop {
+        let names: Vec<String> = parts.iter().zip(&keep).map(|(p, &n)| name(p, n)).collect();
+        let mut longer = false;
+        for (i, k) in keep.iter_mut().enumerate() {
+            if *k < parts[i].len() && names.iter().enumerate().any(|(j, other)| j != i && *other == names[i]) {
+                *k += 1;
+                longer = true;
+            }
+        }
+        if !longer {
+            return names;
+        }
+    }
 }
 
 /// The dialog listing what the last caption import skipped or changed, one warning a line, until

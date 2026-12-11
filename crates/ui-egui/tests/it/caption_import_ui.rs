@@ -190,6 +190,28 @@ fn caption_files_imported_or_dropped_list_what_was_skipped() {
     }
     d.close_warnings("two files");
 
+    // two files with the same name in different folders, skipping one cue and two: each file's
+    // warnings after a name that tells it from the other
+    let (a, b) = (dir.path().join("a"), dir.path().join("b"));
+    std::fs::create_dir_all(&a).unwrap();
+    std::fs::create_dir_all(&b).unwrap();
+    let (a_en, b_en) = (a.join("en.srt"), b.join("en.srt"));
+    std::fs::write(&a_en, "1\n00:00:02,000 --> 00:00:01,000\nBackwards\n\n2\n00:00:03,000 --> 00:00:04,000\nKept\n").unwrap();
+    std::fs::write(&b_en, "1\n00:00:02,000 --> 00:00:01,000\nBackwards\n\n2\n00:00:06,000 --> 00:00:05,000\nAlso backwards\n\n3\n00:00:07,000 --> 00:00:08,000\nKept\n").unwrap();
+    let (a_warnings, b_warnings) = (engine(&a_en), engine(&b_en));
+    assert!(!a_warnings.is_empty() && a_warnings.len() != b_warnings.len(), "different counts: {a_warnings:?} {b_warnings:?}");
+    d.import_media(&[&a_en, &b_en]);
+    let listed = d.warnings();
+    let (a_name, b_name) = (std::path::Path::new("a").join("en.srt").display().to_string(), std::path::Path::new("b").join("en.srt").display().to_string());
+    for (name, warnings) in [(&a_name, &a_warnings), (&b_name, &b_warnings)] {
+        let own: Vec<&String> = listed.iter().filter(|l| l.starts_with(&format!("{name}: "))).collect();
+        assert_eq!(own.len(), warnings.len(), "{name}: its own warnings, and no more, in {listed:?}");
+        for w in warnings {
+            assert!(own.iter().any(|l| l.ends_with(w.as_str())), "{name}: {w} in {listed:?}");
+        }
+    }
+    d.close_warnings("two files with the same name");
+
     // a preset file's report sits in `documents` too, with warnings of its own: not caption ones
     let preset = dir.path().join("mixed.prfpset");
     std::fs::write(&preset, MIXED_PRESET).unwrap();
@@ -204,7 +226,7 @@ fn caption_files_imported_or_dropped_list_what_was_skipped() {
     // a file read as it is: no dialog, by either way in
     d.import_media(&[&clean]);
     d.drop_file(&clean);
-    assert_eq!(d.tracks(), 7, "{} caption tracks", d.tracks());
+    assert_eq!(d.tracks(), 9, "{} caption tracks", d.tracks());
     assert!(d.warning_ids().is_empty() && d.warnings().is_empty(), "no warnings, no dialog");
 }
 
