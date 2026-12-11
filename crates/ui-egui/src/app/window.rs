@@ -114,6 +114,11 @@ impl FilmcraftApp {
         if switched && let Err(e) = self.set_workspaces() {
             self.ui.status = e;
         }
+        // the workspace is for working from the transcript: its Text panel shows it, whichever
+        // tab the panel was last left on
+        if name == "Transcript" {
+            self.ui.text_tab = "Transcript".into();
+        }
     }
 
     pub fn show_panel(&mut self, p: PanelKind) {

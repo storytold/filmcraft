@@ -218,6 +218,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, p: PanelKind, rect: egui:
     }
 }
 
+pub(crate) mod transcript;
 pub(crate) mod transcript_cache;
 
 pub mod custom_colors;

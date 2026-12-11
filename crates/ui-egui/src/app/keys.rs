@@ -81,6 +81,19 @@ impl FilmcraftApp {
             }
             return true;
         }
+        // Backspace in the Transcript tab with words selected is Ripple Delete (Extract), not Clear (Lift) —
+        // even when a pointer click in the transcript moved egui focus out of the Text panel's tab strip.
+        if self.ui.focused == PanelKind::Text
+            && self.ui.text_tab == "Transcript"
+            && id == "edit.clear"
+            && !ctx.text_edit_focused()
+            && crate::panels::transcript::selection(self).is_some()
+        {
+            if let Err(e) = menus::invoke(self, ctx, "textPanel.rippleDelete", json!({})) {
+                self.ui.status = e;
+            }
+            return true;
+        }
         // Clear in the Project panel removes the selected bin when no item is selected (#587).
         if self.ui.focused == PanelKind::Project && id == "project.delete" {
             self.ui.project_panel.rename = None;

@@ -3,9 +3,8 @@
 //! and selects the layer, and the text edits in place (`graphics.set`). The Captions tab lists the caption
 //! segments of a caption track with editable in/out timecodes and text, a toolbar (add, split,
 //! merge, delete), track choice and the track style. Every edit dispatches a `captions.*` engine
-//! command; every widget registers an automation id (`text.*`). The Transcript tab shows the
-//! sequence transcript as speaker paragraphs of clickable words (click, Shift+click to extend);
-//! the selection marks In/Out and can be extracted or lifted (`transcript.*` commands).
+//! command; every widget registers an automation id (`text.*`). The Transcript tab is
+//! [`super::transcript`].
 
 use egui::Rect;
 use filmcraft_time::{TimeDisplay, format_time};
@@ -119,10 +118,14 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
         let body = ui.available_rect_before_wrap();
         match tab_of(&app.ui.text_tab) {
             TextTab::Captions => captions::show(app, ui, body),
-            TextTab::Transcript => transcript::show(app, ui, body),
+            TextTab::Transcript => super::transcript::show(app, ui, body),
             TextTab::Graphics => graphics::show(app, ui, body),
         }
     });
+}
+
+pub(super) fn speech_available(app: &FilmcraftApp) -> bool {
+    transcript::filmcraft_speech_available(app)
 }
 
 /// Whether a caption of the active sequence is selected.

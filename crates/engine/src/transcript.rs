@@ -28,6 +28,10 @@ use filmcraft_time::{TICKS_PER_SECOND, Tick, TimeRange};
 use crate::commands::{CommandSpec, always, bad, bool_p, f64_p, has_seq, str_p, u64_p};
 use crate::{EngineError, Result, Session};
 
+mod edits;
+mod files;
+pub mod sections;
+
 type Run = fn(&mut Session, &Value) -> Result<Value>;
 type Enabled = fn(&Session) -> std::result::Result<(), String>;
 
@@ -54,7 +58,11 @@ pub fn from_asr(t: asr::Transcript) -> Transcript {
         language: t.language,
         source: t.source,
         speakers: t.speakers.into_iter().map(|sp| Speaker { name: sp.name }).collect(),
-        words: t.words.into_iter().map(|w| Word { text: w.text, start: w.start, end: w.end, speaker: w.speaker, confidence: w.confidence }).collect(),
+        words: t
+            .words
+            .into_iter()
+            .map(|w| Word { text: w.text, start: w.start, end: w.end, speaker: w.speaker, confidence: w.confidence, para: None })
+            .collect(),
     }
 }
 
@@ -76,6 +84,69 @@ pub fn sequence_words(s: &Session) -> Vec<SeqWord> {
         Some(q) => tx::sequence_words(q, &s.project.transcripts, |item| media_item(s, item)),
         None => Vec::new(),
     }
+}
+
+/// The words of a media item's transcript as the Text panel's source view lists them (media time).
+pub fn source_words(s: &Session, item: ItemId) -> Vec<SeqWord> {
+    media_item(s, item).and_then(|m| s.project.transcripts.get(&m).map(|t| tx::source_words(t, m))).unwrap_or_default()
+}
+
+/// `item`, the clip whose own transcript a command works on: an item id. `None` when the key is
+/// absent or null (the sequence transcript). Anything else (text, a fraction, a negative number)
+/// is refused: read as absent, the command would work on the whole sequence instead; rounded, on
+/// another item.
+pub(super) fn item_p(p: &Value, cmd: &str) -> Result<Option<ItemId>> {
+    let Some(v) = p.get("item").filter(|v| !v.is_null()) else { return Ok(None) };
+    v.as_u64()
+        .or_else(|| v.as_f64().filter(|f| f.fract() == 0.0 && (0.0..=9.0e15).contains(f)).map(|f| f as u64))
+        .map(|i| Some(ItemId(i)))
+        .ok_or_else(|| bad(cmd, "`item` is an item id: a whole number"))
+}
+
+/// The words a command works on: the transcript of `item` when it names one (media time, the
+/// source view), else the sequence transcript.
+fn view_words(s: &Session, p: &Value, cmd: &str) -> Result<Vec<SeqWord>> {
+    match item_p(p, cmd)? {
+        Some(i) => {
+            let item = media_item(s, i).filter(|m| s.project.transcripts.contains_key(m)).ok_or_else(|| bad(cmd, "the item has no transcript"))?;
+            Ok(source_words(s, item))
+        }
+        None => Ok(sequence_words(s)),
+    }
+}
+
+/// Whether the command works on a clip's own transcript (`item`), as [`view_words`] decides it.
+pub(super) fn source_view_p(p: &Value) -> bool {
+    p.get("item").is_some_and(|v| !v.is_null())
+}
+
+/// A word index from `key`: a whole number, 0 or more. `None` when the key is absent. Anything
+/// else (a negative or fractional number, text) is refused: rounded to an index, it would name a
+/// word the caller did not.
+pub(super) fn index_p(p: &Value, key: &str, cmd: &str) -> Result<Option<usize>> {
+    let Some(v) = p.get(key).filter(|v| !v.is_null()) else { return Ok(None) };
+    whole(v).map(Some).ok_or_else(|| bad(cmd, format!("`{key}` is a word index: a whole number, 0 or more")))
+}
+
+/// A whole number, 0 or more, as an index (`3` or `3.0`; not `-1`, `1.5` or `"3"`).
+fn whole(v: &Value) -> Option<usize> {
+    v.as_u64().or_else(|| v.as_f64().filter(|f| f.fract() == 0.0 && (0.0..=9.0e15).contains(f)).map(|f| f as u64)).and_then(|n| usize::try_from(n).ok())
+}
+
+/// `mode`, one of two names: whether it is the second. The first when the key is absent. A value
+/// that is neither name, or is not text, is refused rather than read as the first.
+fn second_mode_p(p: &Value, cmd: &str, first: &str, second: &str) -> Result<bool> {
+    match p.get("mode") {
+        None | Some(Value::Null) => Ok(false),
+        Some(Value::String(m)) if m == first => Ok(false),
+        Some(Value::String(m)) if m == second => Ok(true),
+        Some(other) => Err(bad(cmd, format!("`mode` is {first} or {second}, not {other}"))),
+    }
+}
+
+/// The frame rate the words of [`view_words`] are timed against.
+fn view_rate(s: &Session, p: &Value) -> filmcraft_time::FrameRate {
+    item_p(p, "").ok().flatten().and_then(|i| crate::clip_ops::source_view(s, i)).map(|v| v.rate).unwrap_or_else(|| s.sequence_rate())
 }
 
 fn has_transcript(s: &Session) -> std::result::Result<(), String> {
@@ -980,11 +1051,11 @@ fn delete(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 fn word_json(i: usize, w: &SeqWord) -> Value {
-    json!({"i": i, "text": w.text, "start": w.start.0, "end": w.end.0, "speaker": w.speaker, "clip": w.clip.0, "item": w.item.0, "confidence": w.confidence})
+    json!({"i": i, "text": w.text, "start": w.start.0, "end": w.end.0, "speaker": w.speaker, "clip": w.clip.0, "item": w.item.0, "index": w.index, "confidence": w.confidence})
 }
 
 fn inspect(s: &mut Session, p: &Value) -> Result<Value> {
-    let words = sequence_words(s);
+    let words = view_words(s, p, "transcript.inspect")?;
     let gap = Tick::from_seconds_f64(f64_p(p, "paragraphGapSeconds").unwrap_or(1.5));
     let paras: Vec<Value> = tx::paragraphs(&words, gap)
         .into_iter()
@@ -1004,7 +1075,13 @@ fn inspect(s: &mut Session, p: &Value) -> Result<Value> {
         }
         v
     };
-    let current = tx::word_at(&words, s.playhead());
+    // a clip's current word is under the Source monitor's playhead, and only while that clip is
+    // open there
+    let current = match item_p(p, "transcript.inspect")?.and_then(|i| media_item(s, i)) {
+        None => tx::word_at(&words, s.playhead()),
+        Some(media) if s.state.source_item == Some(media) => tx::word_at(&words, s.state.source_playhead),
+        Some(_) => None,
+    };
     Ok(json!({
         "words": words.iter().enumerate().map(|(i, w)| word_json(i, w)).collect::<Vec<_>>(),
         "paragraphs": paras,
@@ -1014,10 +1091,14 @@ fn inspect(s: &mut Session, p: &Value) -> Result<Value> {
     }))
 }
 
+pub(crate) fn search_options(p: &Value) -> tx::SearchOptions {
+    tx::SearchOptions { whole_word: bool_p(p, "wholeWord").unwrap_or(false), match_case: bool_p(p, "matchCase").unwrap_or(false) }
+}
+
 fn search(s: &mut Session, p: &Value) -> Result<Value> {
     let q = str_p(p, "query").ok_or_else(|| bad("transcript.search", "`query` is required"))?;
-    let words = sequence_words(s);
-    let hits: Vec<Value> = tx::search(&words, q)
+    let words = view_words(s, p, "transcript.search")?;
+    let hits: Vec<Value> = tx::search_with(&words, q, search_options(p))
         .into_iter()
         .map(|r| json!({"from": r.start, "to": r.end - 1, "start": words[r.start].start.0, "end": words[r.end - 1].end.0}))
         .collect();
@@ -1039,7 +1120,8 @@ fn range_json(r: TimeRange) -> Value {
 fn select(s: &mut Session, p: &Value) -> Result<Value> {
     let r = range_p(s, p, "transcript.select")?;
     let fd = s.sequence_rate().frame_duration();
-    s.edit_sequence("Mark Transcript Selection", |q, _, _| {
+    // clicking from word to word is one undo step, not one per click
+    s.edit_sequence_as("Mark Transcript Selection", Some("transcript.select"), |q, _, _| {
         q.mark_in = Some(r.start);
         q.mark_out = Some(r.end() - fd);
         Ok(())
@@ -1052,7 +1134,10 @@ fn extract_or_lift(s: &mut Session, p: &Value, extract: bool) -> Result<Value> {
     let cmd = if extract { "transcript.extract" } else { "transcript.lift" };
     let r = range_p(s, p, cmd)?;
     let tg = s.targeting().targeted;
-    s.edit_sequence(if extract { "Extract Text" } else { "Lift Text" }, |q, ctx, _| {
+    // the cut goes to the clipboard, as the sequence's own Lift and Extract do: Paste puts the
+    // words back somewhere else
+    let cut = s.edit_sequence(if extract { "Extract Text" } else { "Lift Text" }, |q, ctx, st| {
+        let cut = crate::commands::cut_range(q, &tg, r, ctx, st.copy_paste_sequence_markers);
         if extract {
             edit::extract(q, &tg, r, ctx);
         } else {
@@ -1060,15 +1145,132 @@ fn extract_or_lift(s: &mut Session, p: &Value, extract: bool) -> Result<Value> {
         }
         q.mark_in = None;
         q.mark_out = None;
-        Ok(())
+        Ok(cut)
     })?;
+    let copied = crate::commands::store_cut(s, cut);
     s.set_playhead(r.start);
-    Ok(range_json(r))
+    let mut out = range_json(r);
+    out["copied"] = json!(copied);
+    Ok(out)
+}
+
+/// Copy the words `from..=to` (their clips on the targeted tracks) without changing the sequence.
+fn copy(s: &mut Session, p: &Value) -> Result<Value> {
+    let r = range_p(s, p, "transcript.copy")?;
+    let tg = s.targeting().targeted;
+    let q = s.active_sequence().ok_or(EngineError::NoSequence)?;
+    // the copied pieces get ids of their own when pasted; nothing here is written to the project
+    let mut next = s.project.next_id;
+    let (no_limit, from_zero) = (|_: ItemId| None, |_: ItemId| Tick::ZERO);
+    let mut ctx = edit::EditCtx { next_id: &mut next, media_duration: &no_limit, media_start: &from_zero, min_duration: s.sequence_rate().frame_duration() };
+    let cut = crate::commands::cut_range(q, &tg, r, &mut ctx, s.state.copy_paste_sequence_markers);
+    // nothing to copy: an error, and the clipboard keeps what it held (a Paste then would put
+    // back something else than these words)
+    let copied = crate::commands::store_cut(s, cut);
+    if copied == 0 {
+        return Err(EngineError::Other("no clips under those words on the targeted tracks: nothing was copied".into()));
+    }
+    let mut out = range_json(r);
+    out["copied"] = json!(copied);
+    Ok(out)
+}
+
+/// Paste the clipboard before word `at` (the word count: after the last word; absent, or 0 with
+/// no words: at the playhead), pushing what follows later (`mode` `"overwrite"` writes over it
+/// instead).
+fn paste(s: &mut Session, p: &Value) -> Result<Value> {
+    let cmd = "transcript.paste";
+    let insert = !second_mode_p(p, cmd, "insert", "overwrite")?;
+    if s.state.clipboard.is_empty() {
+        return Err(EngineError::Other("nothing to paste: cut or copy text first".into()));
+    }
+    let words = sequence_words(s);
+    let at = match index_p(p, "at", cmd)? {
+        None => s.playhead(),
+        // after the last word of none: where the playhead is
+        Some(0) if words.is_empty() => s.playhead(),
+        Some(i) => before_word(&words, i, s.sequence_rate()).ok_or_else(|| bad(cmd, "word index out of range"))?,
+    };
+    s.set_playhead(at);
+    crate::commands::paste(s, insert)?;
+    Ok(json!({"start": at.0, "end": s.playhead().0}))
+}
+
+/// The frame words go to when they are put before word `i` (the word count: after the last
+/// word): the frame at or before its start, where the word's own range starts (the nearest frame
+/// can be inside the word), or after the last word the first frame at or after its end.
+fn before_word(words: &[SeqWord], i: usize, rate: filmcraft_time::FrameRate) -> Option<Tick> {
+    match (words.get(i), words.last()) {
+        (Some(w), _) => Some(rate.snap(w.start)),
+        (None, Some(last)) if i == words.len() => {
+            let frame = rate.snap(last.end);
+            Some(if frame < last.end { frame + rate.frame_duration() } else { frame })
+        }
+        _ => None,
+    }
+}
+
+/// `transcript.move`: the words `from..=to` and their footage go before word `at` (the word
+/// count: after the last word), as one undo step. Where they were closes up, what follows `at`
+/// moves later, and the moved words are selected where they now are. The clipboard is left as it
+/// was: a move is not a Cut.
+fn move_words(s: &mut Session, p: &Value) -> Result<Value> {
+    let cmd = "transcript.move";
+    let words = sequence_words(s);
+    let from = index_p(p, "from", cmd)?.ok_or_else(|| bad(cmd, "`from` (a word index) is required"))?;
+    let to = index_p(p, "to", cmd)?.unwrap_or(from);
+    let (from, to) = (from.min(to), from.max(to));
+    let at = index_p(p, "at", cmd)?.ok_or_else(|| bad(cmd, "`at` (the word to put them before) is required"))?;
+    if to >= words.len() || at > words.len() {
+        return Err(bad(cmd, format!("word index out of range (the transcript has {} words)", words.len())));
+    }
+    if (from..=to + 1).contains(&at) {
+        return Err(bad(cmd, "the words are already there: `at` is one of them or the word after them"));
+    }
+    let rate = s.sequence_rate();
+    let r = tx::word_range(&words, from, to, rate).ok_or_else(|| bad(cmd, "word index out of range"))?;
+    let dest = before_word(&words, at, rate).ok_or_else(|| bad(cmd, "word index out of range"))?;
+    // where that is once the moved words' gap has closed (a word shorter than a frame can share
+    // the moved words' first or last frame: it goes to their edge)
+    let dest = if dest >= r.end() {
+        dest - r.duration
+    } else if dest > r.start {
+        r.start
+    } else {
+        dest
+    };
+    let n = to - from;
+    let (new_from, new_to) = if at > to { (at - n - 1, at - 1) } else { (at, at + n) };
+    let kept = (s.state.clipboard.clone(), s.state.clipboard_markers.clone(), s.state.clipboard_transitions.clone(), s.state.caption_clipboard.clone());
+    let out = s.edit_group("Move Text", |s| {
+        let cut = extract_or_lift(s, &json!({"from": from, "to": to}), true)?;
+        if cut["copied"].as_u64() == Some(0) {
+            return Err(EngineError::Other("no clips under those words on the targeted tracks".into()));
+        }
+        s.set_playhead(dest);
+        crate::commands::paste(s, true)?;
+        let end = s.playhead();
+        // the moved words, selected where they landed (In and Out on them)
+        let words = sequence_words(s);
+        if new_to < words.len() {
+            select(s, &json!({"from": new_from, "to": new_to}))?;
+        }
+        Ok(json!({"from": new_from, "to": new_to, "start": dest.0, "end": end.0}))
+    });
+    (s.state.clipboard, s.state.clipboard_markers, s.state.clipboard_transitions, s.state.caption_clipboard) = kept;
+    out
 }
 
 fn rename_speaker(s: &mut Session, p: &Value) -> Result<Value> {
     let name = str_p(p, "name").map(str::trim).filter(|n| !n.is_empty()).ok_or_else(|| bad("transcript.renameSpeaker", "`name` is required"))?.to_string();
-    let item = u64_p(p, "item").map(ItemId).and_then(|i| media_item(s, i));
+    // `item`: that clip's transcript only. One that names no transcript is refused: read as
+    // absent, the rename would go to every transcript.
+    let item = match item_p(p, "transcript.renameSpeaker")? {
+        Some(i) => Some(
+            media_item(s, i).filter(|m| s.project.transcripts.contains_key(m)).ok_or_else(|| bad("transcript.renameSpeaker", "the item has no transcript"))?,
+        ),
+        None => None,
+    };
     // `speaker`: the current name (every transcript), or an index (needs `item`)
     let (old_name, index) = match p.get("speaker") {
         Some(Value::String(n)) => (Some(n.clone()), None),
@@ -1102,32 +1304,74 @@ fn rename_speaker(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"renamed": n}))
 }
 
-fn remove_ranges(s: &mut Session, label: &str, ranges: Vec<TimeRange>) -> Result<Value> {
+/// Remove `ranges` from the timeline: `mode` `"extract"` (the default) closes the gaps, `"lift"`
+/// leaves them.
+fn remove_ranges(s: &mut Session, cmd: &str, label: &str, p: &Value, ranges: Vec<TimeRange>) -> Result<Value> {
+    let lift = second_mode_p(p, cmd, "extract", "lift")?;
     let n = ranges.len();
     if n == 0 {
         return Ok(json!({"removed": 0, "ticks": 0}));
     }
-    let total = s.edit_sequence(label, |q, ctx, _| Ok(tx::ripple_delete_ranges(q, ranges, ctx)))?;
+    let total = s.edit_sequence(label, |q, ctx, _| Ok(if lift { tx::lift_ranges(q, ranges, ctx) } else { tx::ripple_delete_ranges(q, ranges, ctx) }))?;
     Ok(json!({"removed": n, "ticks": total.0, "seconds": total.0 as f64 / TICKS_PER_SECOND as f64}))
+}
+
+/// Word indices from the array `k`: `None` when the key is absent or null (every one), an empty
+/// array for none. Anything else (one number instead of an array, an entry that is not a word
+/// index) is refused: read as absent, it would remove every one instead of those named.
+fn indices_p(p: &Value, k: &str, cmd: &str) -> Result<Option<Vec<usize>>> {
+    let Some(v) = p.get(k).filter(|v| !v.is_null()) else { return Ok(None) };
+    let refused = || bad(cmd, format!("`{k}` is a list of word indices, such as [3]"));
+    v.as_array().ok_or_else(refused)?.iter().map(|x| whole(x).ok_or_else(refused)).collect::<Result<Vec<_>>>().map(Some)
+}
+
+/// The filler words from `fillers`: the default list when the key is absent or null. Anything
+/// else that is not a list of words (one word instead of a list, an entry that is not text) is
+/// refused: read as absent, it would remove every default filler instead of those named.
+pub(crate) fn fillers_p(p: &Value, cmd: &str) -> Result<Vec<String>> {
+    let Some(v) = p.get("fillers").filter(|v| !v.is_null()) else { return Ok(tx::DEFAULT_FILLERS.iter().map(|f| f.to_string()).collect()) };
+    let refused = || bad(cmd, "`fillers` is a list of words, such as [\"um\", \"you know\"]");
+    v.as_array().ok_or_else(refused)?.iter().map(|x| x.as_str().map(str::to_string).ok_or_else(refused)).collect()
+}
+
+pub(crate) fn min_pause_p(p: &Value) -> Tick {
+    Tick::from_seconds_f64(f64_p(p, "minSeconds").unwrap_or(1.0).max(0.0))
 }
 
 fn remove_pauses(s: &mut Session, p: &Value) -> Result<Value> {
     let words = sequence_words(s);
-    let min = Tick::from_seconds_f64(f64_p(p, "minSeconds").unwrap_or(1.0));
-    let keep = Tick::from_seconds_f64(f64_p(p, "keepSeconds").unwrap_or(0.15));
-    let ranges = tx::find_pauses(&words, min, keep, s.sequence_rate());
-    remove_ranges(s, "Remove Pauses", ranges)
+    let keep = Tick::from_seconds_f64(f64_p(p, "keepSeconds").unwrap_or(0.15).max(0.0));
+    // `after`: only the pauses that follow these words (one result of a review, or a few)
+    let only = indices_p(p, "after", "transcript.removePauses")?;
+    let ranges = tx::pause_ranges(&words, min_pause_p(p), keep, s.sequence_rate())
+        .into_iter()
+        .filter(|(i, _)| only.as_ref().is_none_or(|o| o.contains(i)))
+        .map(|(_, r)| r)
+        .collect();
+    remove_ranges(s, "transcript.removePauses", "Remove Pauses", p, ranges)
 }
 
 fn remove_fillers(s: &mut Session, p: &Value) -> Result<Value> {
     let words = sequence_words(s);
-    let fillers: Vec<String> = match p.get("fillers").and_then(Value::as_array) {
-        Some(a) => a.iter().filter_map(Value::as_str).map(str::to_string).collect(),
-        None => tx::DEFAULT_FILLERS.iter().map(|f| f.to_string()).collect(),
-    };
-    let hits = tx::find_fillers(&words, &fillers);
+    // `at`: only the filler words that start at these words
+    let only = indices_p(p, "at", "transcript.removeFillers")?;
+    let hits: Vec<_> = tx::find_fillers(&words, &fillers_p(p, "transcript.removeFillers")?)
+        .into_iter()
+        .filter(|h| only.as_ref().is_none_or(|o| o.contains(&h.start)))
+        .collect();
     let ranges = tx::filler_ranges(&words, &hits, s.sequence_rate());
-    remove_ranges(s, "Remove Filler Words", ranges)
+    remove_ranges(s, "transcript.removeFillers", "Remove Filler Words", p, ranges)
+}
+
+/// Remove every search result (or only those starting at the words `at`) from the timeline.
+fn remove_matches(s: &mut Session, p: &Value) -> Result<Value> {
+    let cmd = "transcript.removeMatches";
+    let q = str_p(p, "query").filter(|q| !q.trim().is_empty()).ok_or_else(|| bad(cmd, "`query` is required"))?;
+    let words = sequence_words(s);
+    let only = indices_p(p, "at", cmd)?;
+    let hits: Vec<_> = tx::search_with(&words, q, search_options(p)).into_iter().filter(|h| only.as_ref().is_none_or(|o| o.contains(&h.start))).collect();
+    let ranges = tx::filler_ranges(&words, &hits, s.sequence_rate());
+    remove_ranges(s, cmd, "Remove Search Results", p, ranges)
 }
 
 fn create_captions(s: &mut Session, p: &Value) -> Result<Value> {
@@ -1141,7 +1385,12 @@ fn create_captions(s: &mut Session, p: &Value) -> Result<Value> {
         gap_frames: p.get("gapFrames").and_then(Value::as_i64).unwrap_or(d.gap_frames),
         break_pause: d.break_pause,
     };
+    // a filler mark is not something anyone reads
+    let words: Vec<SeqWord> = words.into_iter().filter(|w| w.text != filmcraft_project::transcript::FILLER_MARK).collect();
     let blocks = tx::caption_blocks(&words, &rules, s.sequence_rate());
+    if blocks.is_empty() {
+        return Err(bad("transcript.createCaptions", "the transcript has no text to caption (only filler marks)"));
+    }
     let format = str_p(p, "format").and_then(CaptionFormat::from_name).unwrap_or_default();
     let name = str_p(p, "name").unwrap_or("Transcript").to_string();
     let n = blocks.len();
@@ -1383,6 +1632,14 @@ fn fetch_model(_: &std::path::Path, _: &'static asr::models::ModelInfo, _: &film
 }
 
 pub fn commands() -> Vec<CommandSpec> {
+    let mut v = base_commands();
+    v.extend(edits::commands());
+    v.extend(files::commands());
+    v.extend(sections::commands());
+    v
+}
+
+fn base_commands() -> Vec<CommandSpec> {
     vec![
         spec(
             "transcript.generate",
@@ -1412,14 +1669,41 @@ pub fn commands() -> Vec<CommandSpec> {
             true,
         ),
         spec("transcript.delete", "Delete Transcript", &["Sequence", "Transcript"], r#"{"items":[id]?}"#, has_transcripts, delete, true),
-        spec("transcript.inspect", "Inspect Transcript", &[], r#"{"paragraphGapSeconds":f?}"#, always, inspect, false),
-        spec("transcript.search", "Search Transcript", &[], r#"{"query":str}"#, always, search, false),
+        spec(
+            "transcript.inspect",
+            "Inspect Transcript",
+            &[],
+            r#"{"paragraphGapSeconds":f?,"item":id? (that clip's transcript, media time)}"#,
+            always,
+            inspect,
+            false,
+        ),
+        spec("transcript.search", "Search Transcript", &[], r#"{"query":str,"wholeWord":bool?,"matchCase":bool?,"item":id?}"#, always, search, false),
         spec("transcript.models", "List Speech Models", &[], "{}", always, models, false),
         spec("transcript.downloadModel", "Download Speech Model", &[], r#"{"model":"whisper-base"?,"wait":bool=true}"#, can_download, download_model, false),
         spec("transcript.removeModel", "Remove Speech Model", &[], r#"{"model":"whisper-base"?}"#, always, remove_model, false),
         spec("transcript.select", "Mark Selected Text", &[], r#"{"from":word,"to":word?}"#, has_transcript, select, true),
         spec("transcript.extract", "Extract Selected Text", &[], r#"{"from":word,"to":word?}"#, has_transcript, |s, p| extract_or_lift(s, p, true), true),
         spec("transcript.lift", "Lift Selected Text", &[], r#"{"from":word,"to":word?}"#, has_transcript, |s, p| extract_or_lift(s, p, false), true),
+        spec("transcript.copy", "Copy Selected Text", &[], r#"{"from":word,"to":word?}"#, has_transcript, copy, true),
+        spec(
+            "transcript.move",
+            "Move Selected Text",
+            &[],
+            r#"{"from":word,"to":word?,"at":word (the word count: after the last word)}"#,
+            has_transcript,
+            move_words,
+            true,
+        ),
+        spec(
+            "transcript.paste",
+            "Paste Text",
+            &[],
+            r#"{"at":word? (before this word; the word count: after the last),"mode":"insert|overwrite"?}"#,
+            has_seq,
+            paste,
+            true,
+        ),
         spec(
             "transcript.renameSpeaker",
             "Rename Speaker…",
@@ -1433,12 +1717,29 @@ pub fn commands() -> Vec<CommandSpec> {
             "transcript.removePauses",
             "Remove Pauses",
             &["Sequence", "Transcript"],
-            r#"{"minSeconds":f?,"keepSeconds":f?}"#,
+            r#"{"minSeconds":f?,"keepSeconds":f?,"mode":"extract|lift"?,"after":[word]? (only the pauses after these words)}"#,
             has_transcript,
             remove_pauses,
             true,
         ),
-        spec("transcript.removeFillers", "Remove Filler Words", &["Sequence", "Transcript"], r#"{"fillers":[str]?}"#, has_transcript, remove_fillers, true),
+        spec(
+            "transcript.removeFillers",
+            "Remove Filler Words",
+            &["Sequence", "Transcript"],
+            r#"{"fillers":[str]?,"mode":"extract|lift"?,"at":[word]? (only the filler words starting at these words)}"#,
+            has_transcript,
+            remove_fillers,
+            true,
+        ),
+        spec(
+            "transcript.removeMatches",
+            "Remove Search Results",
+            &[],
+            r#"{"query":str,"wholeWord":bool?,"matchCase":bool?,"mode":"extract|lift"?,"at":[word]? (only the results starting at these words)}"#,
+            has_transcript,
+            remove_matches,
+            true,
+        ),
         spec(
             "transcript.createCaptions",
             "Create Captions from Transcript…",
@@ -1450,6 +1751,10 @@ pub fn commands() -> Vec<CommandSpec> {
         ),
     ]
 }
+
+#[cfg(test)]
+#[path = "transcript/tests.rs"]
+mod edit_tests;
 
 #[cfg(test)]
 mod tests {

@@ -166,6 +166,7 @@ pub const UI_COMMANDS: &[UiCommand] = &[
     uic!("script.thumbnailForward", "Lined Script Thumbnail Forward", [], None),
     uic!("window.workspace.allpanels", "All Panels", ["Window", "Workspaces"], None),
     uic!("window.workspace.vertical", "Vertical", ["Window", "Workspaces"], None),
+    uic!("window.workspace.transcript", "Transcript", ["Window", "Workspaces"], None),
     uic!("window.workspace.reset", "Reset to Saved Layout", ["Window", "Workspaces"], Some("Alt+Shift+0")),
     uic!("window.workspace.saveChanges", "Save Changes to this Workspace", ["Window", "Workspaces"], None),
     uic!("window.workspace.saveAs", "Save as New Workspace…", ["Window", "Workspaces"], None),
@@ -379,6 +380,33 @@ fn export_preview_command<'a>(app: &FilmcraftApp, id: &'a str, params: &Value) -
     }
 }
 
+/// Whether the Text panel has the keyboard with words of the sequence transcript selected.
+fn sequence_words_selected(app: &FilmcraftApp) -> bool {
+    app.ui.focused == PanelKind::Text && app.ui.text_tab == "Transcript" && !app.ui.transcript.source && crate::panels::transcript::selection(app).is_some()
+}
+
+/// The Transcript tab's own Cut, Copy, Paste, Delete or Ripple Delete for the Edit menu command
+/// `id`, when the tab has the keyboard and words of the sequence transcript are selected: the
+/// commands then act on those words (Delete lifts them, Ripple Delete also closes the gap). In the
+/// source view Cut, Delete and Ripple Delete are refused there. With nothing selected, a text
+/// field in use, or the command sent as `engine.execute`, the commands keep their usual meaning.
+fn transcript_edit_op(app: &FilmcraftApp, ctx: &egui::Context, id: &str, params: &Value) -> Option<&'static str> {
+    let op = match id {
+        "edit.cut" => "cut",
+        "edit.copy" => "copy",
+        "edit.paste" | "edit.pasteInsert" => "paste",
+        "edit.clear" => "delete",
+        "edit.rippleDelete" => "rippleDelete",
+        _ => return None,
+    };
+    let in_transcript = app.ui.focused == PanelKind::Text && app.ui.text_tab == "Transcript" && crate::panels::transcript::selection(app).is_some();
+    // a clip's own words are not cut: the Text panel refuses Cut, Clear and Ripple Delete there
+    // rather than letting them fall through to the Timeline clips left selected
+    let acts = !app.ui.transcript.source || matches!(op, "cut" | "delete" | "rippleDelete");
+    // an engine command sent over the control channel is the engine's, not the tab's
+    (!app.engine_call && in_transcript && acts && !ctx.text_edit_focused() && params.as_object().is_none_or(|map| map.is_empty())).then_some(op)
+}
+
 /// Execute a UI or engine command by id.
 pub fn invoke_command(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, params: Value) -> Result<Value, String> {
     route(app, ctx, id, params, None)
@@ -523,6 +551,9 @@ pub(crate) fn state_of(app: &FilmcraftApp, id: &str) -> (bool, Option<bool>) {
             crate::panels::script::history_enabled(app, id).unwrap_or(false)
         }
         "source.insert" | "source.overwrite" if crate::panels::script::example_visible(app) => false,
+        // with words of the sequence transcript selected these act on the words (see
+        // `transcript_edit_op`), whether or not a Timeline clip is selected
+        "edit.cut" | "edit.copy" | "edit.clear" | "edit.rippleDelete" if sequence_words_selected(app) => true,
         _ if filmcraft_engine::find_command(id).is_some() => app.session.is_enabled(id),
         _ => true,
     };
@@ -701,6 +732,12 @@ fn route_command(
     if let Some(result) = route_script_transport(app, ctx, id, &mut params) {
         return result;
     }
+    // Add Marker with words of the transcript selected marks them as a section
+    if !app.engine_call
+        && let Some((cmd, p)) = crate::panels::transcript::section_from_selection(app, ctx, id, &params)
+    {
+        return route(app, ctx, &cmd, p, None);
+    }
     if !app.engine_call
         && let Some(reply) = open_marker_at_playhead(app, ctx, id, &params)
     {
@@ -755,6 +792,9 @@ fn route_command(
     // Undo and Redo from a menu or a key undo Help's practice edits while Help shows, never the project's.
     if !app.engine_call && app.ui.focused == PanelKind::Script && crate::panels::script::history_enabled(app, id).is_some() {
         return crate::panels::script::execute(app, id, params);
+    }
+    if let Some(op) = transcript_edit_op(app, ctx, id, &params) {
+        return crate::panels::keyboard::text_panel_in(app, ctx, op);
     }
     if app.ui.focused == PanelKind::Script && params.as_object().is_none_or(|map| map.is_empty()) && matches!(id, "edit.copy" | "edit.paste") {
         // An open row or label editor pastes its own text (its Copy is the text field's, above): the menu's click and
