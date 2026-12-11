@@ -603,7 +603,8 @@ frame (Y'CbCr/RGB + metadata) ─► source colour space: Interpret Footage over
   primaries, the metadata holds a default (BT.709 transfer and primaries, the matrix by frame
   size); `media.colorInfo`'s `assumed` and `probe`'s `video.color_assumed` say which.
 - **Maths** in `filmcraft-color` (`transform`, `log`, `spaces`; formulas and sources in
-  [crates/color/README.md](../crates/color/README.md)); the renderer side is `render::colorman`.
+  [crates/color/README.md](../crates/color/README.md)), with the HLG OOTF and its system gamma
+  from craft-libs' `craft_color_transform::hlg`; the renderer side is `render::colorman`.
 - **Fast path.** A Rec. 709 sequence without wide gamut and media whose metadata says Rec. 709 /
   sRGB decodes exactly as before, and its layers stay on the GPU. Display-referred HDR/wide-gamut
   Y'CbCr on a plain Rec. 709 sequence also stays on the GPU: `GpuInputParams` carries the curve,
@@ -645,6 +646,9 @@ frame (Y'CbCr/RGB + metadata) ─► source colour space: Interpret Footage over
   frame header, `colr`, and for PQ `mdcv` (BT.2020 / D65, 1000 / 0.0001 cd/m²) and `clli`
   (MaxCLL/MaxFALL 0 = unknown, they are not measured) plus the matching H.264 SEI. `sdr: true`
   exports the tone-mapped SDR picture instead; render previews always do.
+- **SDR export depth.** Encoders that code more than 8 bits (ProRes, APV, DNxHR HQX, on their own or
+  in MXF) get the composited picture as sRGB-encoded floats, so a 10-bit source keeps its codes in
+  the file. All other encoders get RGBA8. ProRes 4444 with alpha keeps an 8-bit alpha.
 - **Monitors / display colour management.** The monitors are SDR (sRGB-encoded RGBA8 textures):
   HDR sequences are shown tone mapped. macOS EDR (extended-range `CAMetalLayer` output) is not
   wired up: HDR values above SDR white are never sent to the display. Dolby Vision per-frame

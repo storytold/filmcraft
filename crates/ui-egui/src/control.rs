@@ -418,6 +418,10 @@ fn handle_ui_set(app: &mut FilmcraftApp, ctx: &egui::Context, p: &Value) -> Resu
     if let Some(q) = s("effectsSearch") {
         app.ui.effects_search = q.to_string();
     }
+    // Text ▸ Search: the project-wide transcript query (`ui.inspect` → `ui.project_transcript_query`)
+    if let Some(q) = s("projectTranscriptQuery") {
+        app.ui.project_transcript_query = q.to_string();
+    }
     // Effect Controls keyframe selection (`[{clip, effect, param, mask?, time}]`), replaced;
     // references to missing keyframes are dropped by the panel
     if let Some(v) = p.get("keyframeSelection") {
