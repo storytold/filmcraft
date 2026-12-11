@@ -127,7 +127,7 @@ fn export_here(project: &Arc<Project>, seq: ItemId, settings: &ExportSettings, s
                 Step::Progress => {}
                 Step::Done(r) => return Ok(r),
                 // only asynchronous (web) sources defer; a blocking export cannot wait for them
-                Step::Pending => return Err(ExportError::Io("media data is still loading; run the export as a stepped job".into())),
+                Step::Pending => return Err(ExportError::Io("media data is still loading; wait for loading to finish, then try again".into())),
             }
         }
     }
@@ -166,7 +166,7 @@ fn export_here(project: &Arc<Project>, seq: ItemId, settings: &ExportSettings, s
                 // a deferred read left part of the measurement as silence: refuse before
                 // creating the output, rather than delivering it with unity gain
                 let _ = filmcraft_media::pending::take();
-                return Err(ExportError::Io("media data is still loading; run the export as a stepped job".into()));
+                return Err(ExportError::Io("media data is still loading; wait for loading to finish, then try again".into()));
             }
             *progress.loudness.lock().unwrap_or_else(PoisonError::into_inner) = a.loudness;
             let mut out = Out::create(settings)?;
@@ -177,7 +177,7 @@ fn export_here(project: &Arc<Project>, seq: ItemId, settings: &ExportSettings, s
                 // A deferred read during delivery: refuse this buffer instead of encoding
                 // silence for media that is still loading (stepped delivery retries it).
                 if filmcraft_media::pending::take() {
-                    return Err(ExportError::Io("media data is still loading; run the export as a stepped job".into()));
+                    return Err(ExportError::Io("media data is still loading; wait for loading to finish, then try again".into()));
                 }
                 if cancelled() {
                     return Err(ExportError::Cancelled);

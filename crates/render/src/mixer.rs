@@ -1140,6 +1140,10 @@ pub(crate) fn mix_graph_at(
                         v.remove(0);
                     }
                 }
+                // the global limit counts the staged publications too, not just this graph's
+                if c.len() > 64 {
+                    c.clear();
+                }
             }
         }
     }

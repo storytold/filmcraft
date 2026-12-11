@@ -140,6 +140,11 @@ enum Encoded {
     Done,
     /// Audio media was not ready: nothing was encoded, run the batch again.
     Pending,
+    /// A pull part-way through the batch deferred: the frames before the last successful
+    /// audio cut were encoded (and the mixer graph state they advanced stays advanced, so
+    /// the retry continues it sample-exactly instead of rebuilding it from a 3 s pre-roll).
+    /// The value is the next frame to encode.
+    Partial(i64),
 }
 
 /// What one [`Exporter::step`] did.
@@ -673,6 +678,11 @@ impl Exporter {
                     self.next = end;
                     Ok(Step::Progress)
                 }
+                Encoded::Partial(at) => {
+                    progress.done.fetch_add((at - f) as u64, Ordering::Relaxed);
+                    self.next = at;
+                    Ok(Step::Progress)
+                }
             };
         };
         let pipe = self.pipe.clone();
@@ -692,6 +702,13 @@ impl Exporter {
         }
         match encoded? {
             Encoded::Pending => Ok(Step::Pending),
+            // the batch rendered ahead starts past the partial point: it is dropped, and the
+            // next step renders from there (its frames were not encoded)
+            Encoded::Partial(at) => {
+                progress.done.fetch_add((at - f) as u64, Ordering::Relaxed);
+                self.next = at;
+                Ok(Step::Progress)
+            }
             Encoded::Done => {
                 self.overlapped_steps += 1;
                 progress.done.fetch_add((end - f) as u64, Ordering::Relaxed);
@@ -718,36 +735,57 @@ impl Exporter {
         }
         let end = f.saturating_add(i64::try_from(frames.len()).unwrap_or(0));
         // the audio of every interleave group that ends in this batch, mixed before encoding so a
-        // pending source stops the step before any frame of the batch is encoded (and the audio
-        // cursor is restored, so the retry reads the deferred audio instead of skipping it)
+        // pending source stops the step before any frame of the batch is encoded
         let cuts: Vec<i64> = (f + 1..=end).filter(|&g| (g - self.f0) % INTERLEAVE == 0).collect();
-        let mut mixed = Vec::with_capacity(cuts.len());
-        let snapshot = self.audio.as_ref().map(|a| a.delivery_snapshot());
+        let mut mixed: Vec<Option<Vec<Vec<f32>>>> = Vec::with_capacity(cuts.len());
         if let Some(sr) = self.audio.as_ref().map(|a| a.sr) {
             let t = web_time::Instant::now();
-            for &g in &cuts {
+            // delivery snapshot before every pull: when a pull defers, only that pull is
+            // rewound. Pulls before it are encoded right away (below) and the delivery cursor
+            // stays after them, together with the mixer graph state they advanced — rewinding
+            // the whole batch instead would discard that state, and the retry would rebuild
+            // the graph from a pre-roll of at most 3 s, losing longer effect history.
+            let mut snapshots: Vec<Option<crate::audio_out::DeliverySnapshot>> = Vec::with_capacity(cuts.len());
+            let mut deferred: Option<usize> = None;
+            for (i, &g) in cuts.iter().enumerate() {
                 let until = self.sample_at_frame(g, sr);
+                snapshots.push(self.audio.as_ref().map(|a| a.delivery_snapshot()));
                 let a = self.audio.as_mut().ok_or_else(|| ExportError::Encode("internal: the audio pipeline was not created".into()))?;
                 mixed.push(a.pull(until, sources)?);
                 // Consume pending after every pull: the next pull's checked mix would clear
                 // this pull's mark, and the batch would be encoded with its silence.
                 if filmcraft_media::pending::take() {
-                    if let (Some(a), Some(s)) = (self.audio.as_mut(), snapshot) {
-                        a.restore_delivery(s);
-                    }
+                    deferred = Some(i);
+                    break;
+                }
+            }
+            if let Some(k) = deferred {
+                if let Some(s) = snapshots.get_mut(k).and_then(|s| s.take())
+                    && let Some(a) = self.audio.as_mut()
+                {
+                    a.restore_delivery(s);
+                }
+                if k == 0 {
                     return Ok(Encoded::Pending);
                 }
+                // encode the frames up to the last successful cut, with their audio; the
+                // deferred pull's silence is dropped with the rest of the batch's frames
+                let upto = cuts[k - 1];
+                let n = usize::try_from(upto - f).unwrap_or(0).min(frames.len());
+                self.encode_frames(f, frames.into_iter().take(n).collect(), &cuts[..k], mixed.into_iter())?;
+                return Ok(Encoded::Partial(upto));
             }
             note_stage(Stage::Audio, t.elapsed());
         }
-        // taken right here, on the thread that pulled, before other work can touch the flag
-        if filmcraft_media::pending::take() {
-            if let (Some(a), Some(s)) = (self.audio.as_mut(), snapshot) {
-                a.restore_delivery(s);
-            }
-            return Ok(Encoded::Pending);
-        }
-        let mut mixed = mixed.into_iter();
+        self.encode_frames(f, frames, &cuts, mixed.into_iter())?;
+        Ok(Encoded::Done)
+    }
+
+    /// Encode `frames` (starting at frame `f`), muxing each entry of `mixed` after the frame
+    /// that ends its interleave group (the `cuts`). Used for a whole batch and for the prefix
+    /// of one whose later pull deferred, so both paths encode identically.
+    fn encode_frames(&mut self, f: i64, frames: Vec<Frame>, cuts: &[i64], mixed: impl Iterator<Item = Option<Vec<Vec<f32>>>>) -> Result<()> {
+        let mut mixed = mixed;
         for (k, frame) in frames.into_iter().enumerate() {
             let fi = f + k as i64;
             let packets = timed(Stage::Encode, || self.encode(std::slice::from_ref(&frame), fi))?;
@@ -764,7 +802,7 @@ impl Exporter {
                 timed(Stage::Audio, || self.write_audio(pcm))?;
             }
         }
-        Ok(Encoded::Done)
+        Ok(())
     }
 
     fn encode(&mut self, frames: &[(Vec<u8>, Vec<f32>)], f: i64) -> Result<Vec<EncodedPacket>> {

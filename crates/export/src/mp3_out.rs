@@ -43,7 +43,7 @@ pub(crate) fn export(
         // a deferred read left part of the measurement as silence: refuse before creating
         // the output, rather than delivering it with unity gain
         let _ = filmcraft_media::pending::take();
-        return Err(ExportError::Io("media data is still loading; run the export as a stepped job".into()));
+        return Err(ExportError::Io("media data is still loading; wait for loading to finish, then try again".into()));
     }
     *progress.loudness.lock().unwrap_or_else(|e| e.into_inner()) = a.loudness;
     let io = |e: std::io::Error| ExportError::Io(e.to_string());
@@ -52,7 +52,7 @@ pub(crate) fn export(
         // A deferred read during delivery: refuse this buffer instead of encoding silence
         // for media that is still loading (stepped delivery retries it).
         if filmcraft_media::pending::take() {
-            return Err(ExportError::Io("media data is still loading; run the export as a stepped job".into()));
+            return Err(ExportError::Io("media data is still loading; wait for loading to finish, then try again".into()));
         }
         if cancelled() {
             return Err(ExportError::Cancelled);

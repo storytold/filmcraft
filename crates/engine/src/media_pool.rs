@@ -694,8 +694,15 @@ impl MediaPool {
     /// The path whose bytes supply audio for the resolved source, including proxy audio or the
     /// original audio used when a proxy has fewer streams. This is for stable resume identities.
     pub fn audio_source_path(&self, p: &Project, item: ItemId, services: &dyn Services) -> Option<String> {
+        self.audio_source_path_with(p, item, services, self.use_proxies())
+    }
+
+    /// [`Self::audio_source_path`] under an explicit proxy selection, for a caller that froze
+    /// the selection when it captured its identity (a background job): the live setting
+    /// changing since must not make the recheck describe a different source than the reads.
+    pub fn audio_source_path_with(&self, p: &Project, item: ItemId, services: &dyn Services, proxies: bool) -> Option<String> {
         let (root, media, _) = p.resolve_media(item)?;
-        if let Some(path) = proxy_in_use(media, self.use_proxies())
+        if let Some(path) = proxy_in_use(media, proxies)
             && self.proxy_source(root, path, media, services).is_some()
             && let Some((_, _, audio_path)) = self.proxies.read().unwrap_or_else(PoisonError::into_inner).get(&root)
         {
@@ -945,12 +952,12 @@ impl MediaPool {
 
     /// A render-side provider bound to a project snapshot (proxies when enabled).
     pub fn provider(self: &Arc<Self>, project: Arc<Project>, services: Arc<dyn Services>) -> PoolProvider {
-        PoolProvider { pool: self.clone(), project, services, full_res: false, used: None, own: None }
+        PoolProvider { pool: self.clone(), project, services, full_res: false, proxies: None, used: None, own: None }
     }
 
     /// A provider that always reads full-resolution media (export).
     pub fn full_res_provider(self: &Arc<Self>, project: Arc<Project>, services: Arc<dyn Services>) -> PoolProvider {
-        PoolProvider { pool: self.clone(), project, services, full_res: true, used: None, own: None }
+        PoolProvider { pool: self.clone(), project, services, full_res: true, proxies: None, used: None, own: None }
     }
 }
 
@@ -972,6 +979,9 @@ pub struct PoolProvider {
     pub services: Arc<dyn Services>,
     /// Ignore proxies (export always renders full resolution).
     pub full_res: bool,
+    /// The proxy selection frozen by [`Self::freeze_proxy_selection`]: `Some` overrides the
+    /// pool's live setting for every resolve through this provider.
+    proxies: Option<bool>,
     /// Items asked for so far, when recording ([`PoolProvider::recording`]).
     used: Option<Mutex<BTreeSet<ItemId>>>,
     /// Per media item, its own copy or None to share the pool's source ([`PoolProvider::own_sources`]).
@@ -985,6 +995,19 @@ impl PoolProvider {
     pub fn own_sources(mut self) -> Self {
         self.own = self.full_res.then(Mutex::default);
         self
+    }
+
+    /// This provider, with the pool's proxy selection frozen as it is now: a background job
+    /// that captured its source identity at submit reads every clip through this provider, so
+    /// the live setting changing mid-job must not swap its sources under it.
+    pub fn freeze_proxy_selection(mut self) -> Self {
+        self.proxies = Some(self.pool.use_proxies());
+        self
+    }
+
+    /// The frozen proxy selection, when [`Self::freeze_proxy_selection`] set one.
+    pub fn proxy_selection(&self) -> Option<bool> {
+        self.proxies
     }
 
     /// This provider, remembering the items it is asked for so [`PoolProvider::offline_used`] can
@@ -1050,7 +1073,13 @@ impl filmcraft_render::SourceProvider for PoolProvider {
                 return Some(src);
             }
         }
-        if self.full_res { self.pool.full_res_source(&self.project, item, &*self.services) } else { self.pool.source_for(&self.project, item, &*self.services) }
+        if self.full_res {
+            self.pool.full_res_source(&self.project, item, &*self.services)
+        } else if let Some(proxies) = self.proxies {
+            self.pool.resolve(&self.project, item, &*self.services, proxies)
+        } else {
+            self.pool.source_for(&self.project, item, &*self.services)
+        }
     }
 }
 

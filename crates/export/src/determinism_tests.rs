@@ -353,6 +353,137 @@ fn a_deferred_measurement_chunk_is_retried_not_measured_as_silence() {
     assert!(other == reference, "a chunk deferred during measurement was accepted as silence");
 }
 
+/// A source that defers one audio read: the `at`-th read (0-based) of the export
+/// (a web reader whose bytes arrive late), then serves the real source.
+struct DefersAtSample {
+    inner: SharedSource,
+    at: usize,
+    reads: Arc<AtomicUsize>,
+    deferred: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl filmcraft_media::MediaSource for DefersAtSample {
+    fn info(&self) -> &filmcraft_media::MediaInfo {
+        self.inner.info()
+    }
+    fn video_frame(&self, req: filmcraft_media::FrameRequest) -> filmcraft_media::Result<Arc<filmcraft_frame::VideoFrame>> {
+        self.inner.video_frame(req)
+    }
+    fn audio(&self, start: i64, frames: usize, sample_rate: u32) -> filmcraft_media::Result<filmcraft_frame::AudioBuffer> {
+        self.audio_stream(0, start, frames, sample_rate)
+    }
+    fn audio_stream(&self, stream: usize, start: i64, frames: usize, sample_rate: u32) -> filmcraft_media::Result<filmcraft_frame::AudioBuffer> {
+        let n = self.reads.fetch_add(1, Ordering::SeqCst);
+        if n == self.at && !self.deferred.swap(true, Ordering::SeqCst) {
+            filmcraft_media::pending::mark();
+            return Err(filmcraft_media::MediaError::Decode("media data is still loading".into()));
+        }
+        self.inner.audio_stream(stream, start, frames, sample_rate)
+    }
+}
+
+struct DefersAtSampleProvider<'a> {
+    inner: &'a SourceMap,
+    at: usize,
+    reads: Arc<AtomicUsize>,
+    deferred: Arc<std::sync::atomic::AtomicBool>,
+    wrapped: std::sync::Mutex<std::collections::HashMap<ItemId, SharedSource>>,
+}
+
+impl SourceProvider for DefersAtSampleProvider<'_> {
+    fn source(&self, item: ItemId) -> Option<SharedSource> {
+        // the same wrapper Arc every time, like a real pool: the mixer's chain and stretch
+        // caches key on source identity, and a fresh wrapper per call would rebuild them
+        // every pull regardless of any deferral
+        let mut wrapped = self.wrapped.lock().unwrap();
+        if let Some(s) = wrapped.get(&item) {
+            return Some(s.clone());
+        }
+        let s = self
+            .inner
+            .source(item)
+            .map(|inner| Arc::new(DefersAtSample { inner, at: self.at, reads: self.reads.clone(), deferred: self.deferred.clone() }) as SharedSource)?;
+        wrapped.insert(item, s.clone());
+        Some(s)
+    }
+}
+
+/// A pull that defers part-way through a batch must not rewind the pulls before it: their
+/// audio is encoded and the mixer graph state they advanced stays advanced. Rewinding the
+/// whole batch would discard that state, and the retry would rebuild the graph from a
+/// pre-roll of at most 3 s — audible here, where the reverb's decay asks for 8 s.
+#[test]
+fn a_deferred_pull_mid_batch_keeps_the_mixer_state_from_earlier_pulls() {
+    let (p, seq, mut m) = project();
+    let mut p = Arc::unwrap_or_clone(p);
+    // a six-second tone to feed the reverb (the test project's tone source lasts only 2 s,
+    // and reads past a clip's media stop instead of returning silence)
+    let tone_item = p.sequence(seq).unwrap().audio_tracks[0].items[0].item;
+    if let Some(filmcraft_project::ItemKind::Media(mclip)) = p.item_mut(tone_item).map(|it| &mut it.kind) {
+        mclip.info.duration = Tick(6 * filmcraft_time::TICKS_PER_SECOND);
+    }
+    m.0.insert(
+        tone_item,
+        Arc::new(filmcraft_media::generators::GeneratorSource::new(
+            filmcraft_media::Generator::Tone { hz: 440.0, db: -6.0 },
+            320,
+            180,
+            FrameRate::FPS_24,
+            Tick(6 * filmcraft_time::TICKS_PER_SECOND),
+        )) as SharedSource,
+    );
+    for t in &mut p.sequence_mut(seq).unwrap().video_tracks {
+        for it in &mut t.items {
+            it.duration = Tick(6 * filmcraft_time::TICKS_PER_SECOND);
+        }
+    }
+    let mut reverb = filmcraft_project::find_effect("studio_reverb").unwrap().instance();
+    reverb.param_mut("decay").unwrap().value = filmcraft_project::ParamValue::Float(100.0);
+    for t in &mut p.sequence_mut(seq).unwrap().audio_tracks {
+        for it in &mut t.items {
+            it.duration = Tick(6 * filmcraft_time::TICKS_PER_SECOND);
+            it.effects.push(reverb.clone());
+        }
+    }
+    let p = Arc::new(p);
+    let settings = |name: &str| ExportSettings {
+        format: Format::Mjpeg,
+        path: tmp(name),
+        range: Some(TimeRange::new(Tick::ZERO, Tick(6 * filmcraft_time::TICKS_PER_SECOND))),
+        ..Default::default()
+    };
+    let run = |provider: &dyn SourceProvider, s: &ExportSettings| -> Vec<u8> {
+        pool(2).install(|| {
+            let prog = Progress::default();
+            let mut ex = Exporter::new(p.clone(), seq, s, &prog).unwrap();
+            ex.set_batch(48);
+            ex.set_overlap(false);
+            for _ in 0..1000 {
+                match ex.step(provider, &prog).unwrap() {
+                    Step::Done(_) => return std::fs::read(&s.path).unwrap(),
+                    Step::Pending | Step::Progress => {}
+                }
+            }
+            panic!("the export did not finish");
+        })
+    };
+    let reference = run(&m, &settings("midbatch-ref.mov"));
+    // the eighth leaf read (index 7) is the second pull of the third 48-frame batch: one
+    // 32 000-sample read per pull, cuts at 4.67 s and 5.33 s, so the batch's first pull has
+    // already advanced the graph (past the 3 s pre-roll cap) when the defer lands
+    let deferred = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let provider = DefersAtSampleProvider {
+        inner: &m,
+        at: 7,
+        reads: Arc::new(AtomicUsize::new(0)),
+        deferred: deferred.clone(),
+        wrapped: std::sync::Mutex::new(Default::default()),
+    };
+    let other = run(&provider, &settings("midbatch-deferred.mov"));
+    assert!(deferred.load(Ordering::SeqCst), "the deferred read never happened");
+    assert!(other == reference, "the retry after a mid-batch deferral rebuilt the effect state");
+}
+
 #[test]
 fn cancelling_drops_the_batch_rendered_ahead() {
     let s = ExportSettings { format: Format::Mjpeg, path: tmp("cancel.mov"), ..Default::default() };
