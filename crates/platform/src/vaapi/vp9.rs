@@ -264,9 +264,14 @@ fn parse_uncompressed_header(data: &[u8], session_size: (u32, u32), header: &mut
     info.frame_context_idx = r.read_bits(2).map_err(decode_err)? as u8;
 
     // setup_past_independence (7.2): key frames, intra-only frames and error resilient frames
-    // start from fresh loop filter deltas and segmentation features.
+    // start from fresh loop filter deltas and segmentation features. The segmentation
+    // probabilities are NOT part of that reset (they persist until a frame updates them),
+    // so carry them across.
     if frame_type == 0 || info.intra_only || error_resilient_mode {
+        let (seg_tree_probs, seg_pred_probs) = (header.seg_tree_probs, header.seg_pred_probs);
         *header = HeaderState::default();
+        header.seg_tree_probs = seg_tree_probs;
+        header.seg_pred_probs = seg_pred_probs;
     }
 
     read_loop_filter(&mut r, &mut header.lf)?;
@@ -741,7 +746,7 @@ fn pack_vp9_pic_fields(info: &FrameInfo) -> u32 {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::super::tests::Recorder;
     use super::*;
 
@@ -782,7 +787,7 @@ mod tests {
 
     /// A minimal VP9 key frame sample: profile 0, 8-bit, 320x184, key frame, followed by the
     /// 15 bytes of compressed header its header declares.
-    fn keyframe_sample() -> Vec<u8> {
+    pub(crate) fn keyframe_sample() -> Vec<u8> {
         // Bit layout (MSB first):
         // byte 0: marker(2)=10b | profile_lo(1)=0 | profile_hi(1)=0 | show_existing(1)=0
         //         | frame_type(1)=0 | show_frame(1)=0 | error_resilient(1)=0 | pad(1)=0 → 0x80
