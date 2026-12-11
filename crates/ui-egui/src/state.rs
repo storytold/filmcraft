@@ -639,7 +639,7 @@ pub struct UiState {
     /// Export mode: settings, preset, destination, range, the Preset Manager and Quick Export.
     #[serde(default)]
     pub export: crate::panels::export_mode::ExportUi,
-    /// Text panel: active tab ("Transcript" / "Captions" / "Graphics").
+    /// Text panel: active tab ("Transcript" / "Captions" / "Graphics" / "Search").
     #[serde(default = "captions_tab")]
     pub text_tab: String,
     /// Script panel: selected document, lined rows, take and in-progress text edits.
@@ -683,6 +683,9 @@ pub struct UiState {
     /// Text panel ▸ Transcript: search text.
     #[serde(default)]
     pub transcript_search: String,
+    /// Text panel ▸ Search: the project-wide source transcript query.
+    #[serde(default)]
+    pub project_transcript_query: String,
     /// Preferences ▸ Playback: play the rendered range when a preview render finishes.
     #[serde(default = "yes")]
     pub play_after_render: bool,
@@ -860,6 +863,7 @@ impl Default for UiState {
             caption_followed: None,
             graphics_search: String::new(),
             transcript_search: String::new(),
+            project_transcript_query: String::new(),
             play_after_render: true,
             mixer_fx_open: false,
             mixer_hidden: Vec::new(),
