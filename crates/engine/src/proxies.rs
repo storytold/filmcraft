@@ -521,7 +521,9 @@ pub fn poll(s: &mut Session) {
         // A copy's own read is a whole read of its item's file. Where the item's path still awaits
         // one, a copy of the file the path's stat names, at its stamp, opened since that read was
         // asked for, is that read: the outputs are checked against it rather than refused for a
-        // read still on its way. Each copy carries the count of reads asked for when it opened.
+        // read still on its way. The path then goes on awaiting the read asked for last, which may
+        // tell of a newer file than any this copy opened, and replaces this record with it. Each
+        // copy carries the count of reads asked for when it opened.
         let copies =
             outs.iter().filter_map(|o| Some((media_path(&s.project, o.item)?.1, o.origin.clone(), crate::media_watch::Made::Since(o.reads_opened)))).collect();
         s.land_reads(copies);

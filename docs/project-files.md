@@ -691,7 +691,11 @@ read. A file read so again before the first read lands (an import that finds it 
 awaits only the newer read: the older lands nowhere, whichever finishes first. A proxy or transcode
 job's own copy of the file, opened after the read was asked for, is that read when it read the file
 the stat names, at its stamp: it lands as the read would, and the job's output is checked against
-it, so a job that finishes first attaches its proxy. A read anew that can't read the file (in the
+it, so a job that finishes first attaches its proxy. The path then still awaits the read asked for
+last: one that read another file than the copy did, or a file whose order against the copy can't
+be known (another identity at the copy's own stamp), replaces the copy's record, and the proxy is
+out of date again rather than current for a file FilmCraft hasn't read. A read anew that can't read
+the file (in the
 browser, its bytes still loading) tells no more than the stat, so the path still awaits a read, and
 such a copy made once the file opens lands as it. Other items keep their records, at no read: what a
 project saved of each file is the last read of it where the item's path still reaches that file, or
