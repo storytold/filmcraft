@@ -860,10 +860,7 @@ impl Session {
     /// Clean shutdown: flush and stop the worker. Unsaved changes stay in the journal (offered on
     /// the next launch); otherwise the session's journal directory is removed.
     pub fn shutdown(&mut self) {
-        if let Some(p) = self.persistence.as_mut() {
-            p.last_view_sent = None;
-        }
-        self.sync_persistence();
+        self.sync_persistence_at(web_time::Instant::now(), false);
         if let Some(p) = self.persistence.take() {
             p.close();
         }
@@ -876,10 +873,10 @@ impl Session {
     /// Tell the worker about the current project state if it changed (cheap: an `Arc` clone and a
     /// channel send; serialization happens on the worker). Called after every command.
     pub fn sync_persistence(&mut self) {
-        self.sync_persistence_at(web_time::Instant::now());
+        self.sync_persistence_at(web_time::Instant::now(), true);
     }
 
-    fn sync_persistence_at(&mut self, now: web_time::Instant) {
+    fn sync_persistence_at(&mut self, now: web_time::Instant, throttle_view_updates: bool) {
         // the worker check and the revision check come first: the project view is a walk over
         // every sequence and it must not repeat on every command while nothing changed (or when
         // there is no worker to send it to at all)
@@ -901,7 +898,8 @@ impl Session {
         // A view drag can call this once per frame. Avoid walking every sequence and sending a
         // full ProjectView that quickly; the frame loop will hand off the newest state shortly,
         // while shutdown always synchronizes its final state before flushing.
-        if view_changed
+        if throttle_view_updates
+            && view_changed
             && self.persistence.as_ref().is_some_and(|p| {
                 p.last_sent.as_ref().is_some_and(|sent| sent.path == cur.path && sent.revision == cur.revision && sent.view_epoch != cur.view_epoch)
                     && p.last_view_sent.is_some_and(|last| now.duration_since(last) < std::time::Duration::from_millis(100))
