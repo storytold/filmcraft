@@ -24,6 +24,18 @@ fn with_ui_commands(s: &mut Session) {
     ]);
 }
 
+#[test]
+fn pointer_gesture_assignment_and_reset_are_registered_commands() {
+    let mut session = Session::default();
+    session.shortcuts.register_external(vec![CommandInfo::new("timeline.sliderCenter", "Center on Playhead", &["Timeline"], Some("Double Click"))]);
+
+    session.execute("shortcuts.setGesture", json!({"command": "timeline.sliderCenter", "gesture": "Triple Click"})).unwrap();
+    assert_eq!(session.shortcuts.primary("timeline.sliderCenter").as_deref(), Some("Triple Click"));
+
+    session.execute("shortcuts.resetCommandToDefault", json!({"command": "timeline.sliderCenter"})).unwrap();
+    assert_eq!(session.shortcuts.primary("timeline.sliderCenter").as_deref(), Some("Double Click"));
+}
+
 /// The canonical text the shortcuts report for `keys`.
 fn norm(keys: &str) -> String {
     Trigger::parse(keys).unwrap().portable()
