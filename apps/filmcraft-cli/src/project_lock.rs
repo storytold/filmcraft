@@ -58,10 +58,11 @@ fn saved_in_place(a: &Args) -> Result<Option<&Path>, String> {
 /// through a symlink and a run through the real path, or through another link, edit one file, so a
 /// link takes the lock of the file it points to (#4151). Since a save keeps the link (#4007), that
 /// lock keeps every run on the file apart. The link's own lock is only a fallback, for when the
-/// file's lock can't be had (another user's lock file, a file system without locks), so that runs
-/// through the link still take turns. Holding both would allow a deadlock: lock names keep only the
-/// first 200 bytes of a file name, so two links whose lock names match each other's targets would
-/// take the same two lock files in opposite orders (#5968).
+/// file's lock can't be had (another user's lock file, a file system without locks). It keeps apart
+/// only the runs that fall back to it, not those holding the file's lock, as the warning says.
+/// Holding both would allow a deadlock: lock names keep only the first 200 bytes of a file name, so
+/// two links whose lock names match each other's targets would take the same two lock files in
+/// opposite orders (#5968).
 fn lock_names(project: &Path) -> Vec<PathBuf> {
     if std::fs::symlink_metadata(project).is_ok_and(|m| m.file_type().is_symlink())
         && let Ok(target) = std::fs::canonicalize(project)
