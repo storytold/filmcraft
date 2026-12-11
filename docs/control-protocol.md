@@ -238,7 +238,10 @@ sequence as tone-mapped SDR.
 `shortcuts.undo` / `shortcuts.redo`, `shortcuts.conflicts {platform?}`, `shortcuts.forKey {key}`,
 `shortcuts.resolve {keys, panel?}`, `shortcuts.presets`, `shortcuts.loadPreset` / `savePreset` /
 `deletePreset {name}`, `shortcuts.export` / `import {path}`, `shortcuts.audit`. Keys use `Cmd` (⌘ /
-Ctrl), `Ctrl` (macOS ⌃), `Alt`, `Shift`. The dialog (Edit ▸ Keyboard Shortcuts…, ⌥⌘K) uses ids
+Ctrl), `Ctrl` (macOS ⌃), `Alt`, `Shift`. Off macOS `Cmd` and `Ctrl` are one key, so a built-in `Ctrl`
+shortcut in a saved or imported set gives way to another command's `Cmd` one there: `shortcuts.import`
+answers with those it took out, `dropped: [{set, command, keys, panel, runs}]`. The dialog (Edit ▸
+Keyboard Shortcuts…, ⌥⌘K) uses ids
 `shortcuts.*` engine commands remain available. Set the shortcuts dialog through `ui.dialog.set` fields `search`, `command`, `pressed`, and `assign`.
 
 ## Agents in the open window
