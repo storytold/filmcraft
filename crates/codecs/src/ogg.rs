@@ -374,4 +374,28 @@ mod cut_tests {
         let ratio = rms(-1_536) / rms(0);
         assert!((ratio - 0.5).abs() < 0.05, "-6 dB gain halves the level, got a ratio of {ratio}");
     }
+
+    /// A packet decode failure is returned to the caller, not cached as silence, and the
+    /// retry decodes from reset state like a fresh source would.
+    #[test]
+    fn a_failed_packet_is_returned_not_cached_and_retries_from_reset() {
+        let bytes: Arc<[u8]> = opus_file(10).into();
+        let src = OggSource::open("fail-once.opus", bytes.clone()).unwrap();
+        let Kind::Opus { head, state, .. } = &src.kind else { panic!("Opus source") };
+        {
+            let mut st = state.lock().unwrap();
+            let mut dec = PacketDecoder::opus((**head).clone()).unwrap();
+            dec.fail_next_decode();
+            st.decoder = Some(dec);
+        }
+        assert!(src.audio(0, 960, 48_000).is_err(), "the decode failure must reach the caller");
+        {
+            let st = state.lock().unwrap();
+            assert!(!st.packets.contains_key(&0), "the failed packet must not be cached");
+            assert_eq!(st.last_decoded, None, "the decoder position must be forgotten for the retry");
+        }
+        let retried = src.audio(0, 960, 48_000).unwrap();
+        let fresh = OggSource::open("fresh.opus", bytes).unwrap().audio(0, 960, 48_000).unwrap();
+        assert_eq!(retried.channels, fresh.channels, "the retry decodes from reset state, like a fresh source");
+    }
 }
