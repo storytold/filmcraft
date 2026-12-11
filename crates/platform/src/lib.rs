@@ -106,20 +106,20 @@ pub fn register() -> Availability {
         filmcraft_codecs::hw::set_hw_backend("VideoToolbox");
         Availability::Available("VideoToolbox")
     }
-    // Export ▸ H.265: NVENC and AMD AMF are FilmCraft's hardware encoders on Windows
+    // Export ▸ H.265 (and AV1): NVENC and AMD AMF are FilmCraft's hardware encoders on Windows
     // (AMD AMF AV1 export is deferred to a follow-up pending RDNA 3/4 hardware verification).
+    // The probes open small sessions (about half a second), so they are asked on threads of their
+    // own now rather than by the first draw of the format list. (Linux: below, after VA-API.)
     #[cfg(target_os = "windows")]
     {
-        filmcraft_export::register_format_probe(filmcraft_export::Format::Hevc, nvenc::hevc_available);
+        // NVENC's HEVC format and HDR probes go first, as before; AMF's after them
+        register_nvenc_hevc();
         filmcraft_export::register_format_probe(filmcraft_export::Format::Hevc, amf::hevc_available);
-        // HDR sequences export as HEVC Main 10 (PQ / HLG) only where an encoder has a 10-bit encoder
-        filmcraft_export::register_hdr_probe(filmcraft_export::Format::Hevc, nvenc::hevc_hdr_available);
         filmcraft_export::register_hdr_probe(filmcraft_export::Format::Hevc, amf::hevc_hdr_available);
         filmcraft_export::register_format_probe(filmcraft_export::Format::Av1, nvenc::av1_available);
         filmcraft_export::register_hdr_probe(filmcraft_export::Format::Av1, nvenc::av1_hdr_available);
         filmcraft_export::register_cqp_probe(filmcraft_export::Format::H264, nvenc::available);
         filmcraft_export::register_cqp_probe(filmcraft_export::Format::Hevc, nvenc::hevc_available);
-        nvenc::warm_hevc_probe();
         amf::warm_hevc_probe();
         nvenc::warm_av1_probe();
     }
@@ -167,12 +167,30 @@ pub fn register() -> Availability {
             }
             Err(why) => log::info!("no NVDEC hardware decoding: {why}"),
         }
+        // Export ▸ H.265 through NVENC, as on Windows. Only now: the probe thread calls `cuInit`, and
+        // NVIDIA's VA-API driver (nvidia-vaapi-driver) calls `cuInit` from its constructor, inside the
+        // `dlopen` that `vaInitialize` does under the dynamic loader's lock. A `cuInit` in progress
+        // on another thread waits for that lock while the constructor waits for it: a deadlock. By
+        // here VA-API is initialised and NVDEC has run `cuInit`, so the probe's `cuInit` returns at once.
+        #[cfg(target_pointer_width = "64")]
+        register_nvenc_hevc();
         available
     }
     #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
     {
         Availability::Unavailable("no hardware video decoder for this system yet")
     }
+}
+
+/// Make H.265 an Export format where NVENC has an HEVC encoder (see [`register`]), and HDR sequences
+/// export as HEVC Main 10 (PQ / HLG) only where it has a 10-bit one; elsewhere (and on macOS, whose
+/// VideoToolbox path is 8-bit) they are tone-mapped to SDR, as before. The probes run on a thread of
+/// their own.
+#[cfg(any(target_os = "windows", all(target_os = "linux", target_pointer_width = "64")))]
+fn register_nvenc_hevc() {
+    filmcraft_export::register_format_probe(filmcraft_export::Format::Hevc, nvenc::hevc_available);
+    filmcraft_export::register_hdr_probe(filmcraft_export::Format::Hevc, nvenc::hevc_hdr_available);
+    nvenc::warm_hevc_probe();
 }
 
 /// Whether [`register`] has put a hardware decoder factory in front of our decoders.
