@@ -1073,7 +1073,15 @@ fn linked_speed_change_retimes_each_caption_with_its_own_clip() {
         fx.put(a1, 50, 10, 0);
         let mut tr = CaptionTrack::new(TrackId(900), "c".into(), CaptionFormat::Subtitle);
         for (i, (start, len)) in [(0, 8), (8, 4), (12, 8)].into_iter().enumerate() {
-            tr.captions.push(Caption { id: ClipId(1 + i as u64), start: f(start), duration: f(len), text: "x".into(), speaker: None, cue_id: None, settings: String::new() });
+            tr.captions.push(Caption {
+                id: ClipId(1 + i as u64),
+                start: f(start),
+                duration: f(len),
+                text: "x".into(),
+                speaker: None,
+                cue_id: None,
+                settings: String::new(),
+            });
         }
         fx.seq.caption_tracks.push(tr);
         let group = if order { [sound, a] } else { [a, sound] };
