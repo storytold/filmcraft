@@ -639,7 +639,7 @@ pub struct UiState {
     /// Export mode: settings, preset, destination, range, the Preset Manager and Quick Export.
     #[serde(default)]
     pub export: crate::panels::export_mode::ExportUi,
-    /// Text panel: active tab ("Transcript" / "Captions" / "Graphics").
+    /// Text panel: active tab ("Transcript" / "Captions" / "Graphics" / "Search").
     #[serde(default = "captions_tab")]
     pub text_tab: String,
     /// Script panel: selected document, lined rows, take and in-progress text edits.
@@ -662,6 +662,9 @@ pub struct UiState {
     /// Effect Controls: the graph editor's value range per panel.
     #[serde(skip)]
     pub graph_ranges: std::collections::HashMap<String, craft::timeline::ui::GraphRange>,
+    /// Effect Controls: the keyframe area's zoom; `None` shows the whole clip.
+    #[serde(skip)]
+    pub keyframe_zoom: Option<crate::panels::effect_controls::zoom::KeyframeZoom>,
     /// Effect Controls: the mask path's selected vertices.
     #[serde(skip)]
     pub mask_vertices: craft::draw::ui::pen::PathSelection,
@@ -680,6 +683,9 @@ pub struct UiState {
     /// Text panel ▸ Transcript: search text.
     #[serde(default)]
     pub transcript_search: String,
+    /// Text panel ▸ Search: the project-wide source transcript query.
+    #[serde(default)]
+    pub project_transcript_query: String,
     /// Preferences ▸ Playback: play the rendered range when a preview render finishes.
     #[serde(default = "yes")]
     pub play_after_render: bool,
@@ -850,12 +856,14 @@ impl Default for UiState {
             transcript_sel_of: None,
             key_drag: filmcraft_time::Tick::ZERO,
             graph_ranges: Default::default(),
+            keyframe_zoom: None,
             mask_vertices: Default::default(),
             lumetri: LumetriView::default(),
             caption_track: None,
             caption_followed: None,
             graphics_search: String::new(),
             transcript_search: String::new(),
+            project_transcript_query: String::new(),
             play_after_render: true,
             mixer_fx_open: false,
             mixer_hidden: Vec::new(),

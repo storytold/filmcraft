@@ -1611,6 +1611,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "craft-color-transform"
+version = "0.1.0"
+source = "git+https://github.com/storytold/craft-libs?rev=f9bc79a98c309c908380f4b75015384ba6ccc324#f9bc79a98c309c908380f4b75015384ba6ccc324"
+dependencies = [
+ "craft-cms",
+ "craft-color",
+ "serde",
+]
+
+[[package]]
 name = "craft-color-ui"
 version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=f9bc79a98c309c908380f4b75015384ba6ccc324#f9bc79a98c309c908380f4b75015384ba6ccc324"
@@ -3870,6 +3880,7 @@ dependencies = [
 name = "filmcraft-color"
 version = "0.21.1"
 dependencies = [
+ "craft-color-transform",
  "proptest",
  "serde",
 ]
@@ -3910,6 +3921,7 @@ dependencies = [
  "craft-asr",
  "craft-docpath",
  "craft-media",
+ "dirs",
  "filmcraft-audio-dsp",
  "filmcraft-captions",
  "filmcraft-codecs",
@@ -4033,6 +4045,7 @@ name = "filmcraft-gpu"
 version = "0.21.1"
 dependencies = [
  "bytemuck",
+ "craft-color-transform",
  "filmcraft-color",
  "filmcraft-export",
  "filmcraft-frame",

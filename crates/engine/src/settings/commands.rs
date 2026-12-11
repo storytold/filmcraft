@@ -93,9 +93,25 @@ fn delete_label_preset(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(presets_json(s))
 }
 
+/// Home's trash can on the Demo project's card: hides the card for good. The demo itself stays (File ▸ New).
+/// Replies `{"saved": bool}`: `false` when the session has no preferences file (the web build, or no data folder),
+/// where the card is hidden for this session only and is back in the next one.
+fn hide_demo_project(s: &mut Session, _: &Value) -> Result<Value> {
+    let was = s.prefs.general.hide_demo_project;
+    let mut next = s.prefs.clone();
+    next.general.hide_demo_project = true;
+    if let Err(e) = s.set_prefs(next) {
+        // Not saved, the card would be back in the next launch: it stays, to try again.
+        s.prefs.general.hide_demo_project = was;
+        return Err(EngineError::Other(format!("saving preferences: {e}")));
+    }
+    Ok(json!({"saved": s.prefs_path.is_some()}))
+}
+
 pub fn commands() -> Vec<CommandSpec> {
     vec![
         spec("prefs.schema", "Settings Schema", r#"{"category":str?}"#, schema, false),
+        spec("home.hideDemoProject", "Hide Demo Project", "{}", hide_demo_project, true),
         spec("mediaCache.info", "Media Cache Info", "{}", cache_info, false),
         spec("mediaCache.clean", "Delete Media Cache Files", r#"{"all":bool?}"#, cache_clean, true),
         spec("labels.presets", "Label Color Presets", "{}", label_presets, false),

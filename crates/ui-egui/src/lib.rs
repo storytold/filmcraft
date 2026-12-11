@@ -408,6 +408,9 @@ pub struct FilmcraftApp {
     /// A plain notice the host posts (Nightly session health), shown above the status bar
     /// until dismissed (see [`notices`]). Not a modal: a Launcher start has nobody to dismiss one.
     pub notice: Option<notices::Notice>,
+    /// The card that tells the keys taken out of the saved shortcut sets, while one is posted (see
+    /// [`panels::shortcuts`]), with how many of the pending keys it names.
+    pub(crate) shortcuts_notice: Option<(craft::ui::runtime::toast::ToastId, usize)>,
     /// Fault injection for robustness tests: the next UI pass panics.
     #[doc(hidden)]
     pub panic_next_frame: bool,
@@ -429,6 +432,8 @@ pub struct FilmcraftApp {
     pub tl: panels::timeline::TlState,
     /// The audio meters' levels per strip.
     pub meters: std::collections::HashMap<u64, Vec<craft::audio::ui::meter::ChannelLevel>>,
+    /// Text ▸ Search: the project-wide transcript search running for the current query.
+    pub(crate) media_search: panels::text::search::Search,
     pub(crate) transcript_cache: panels::transcript_cache::TranscriptCache,
     /// GPU compositor (when running on wgpu): device state + compositor + the egui texture it feeds.
     pub gpu: Option<GpuState>,
