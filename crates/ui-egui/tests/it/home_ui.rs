@@ -467,7 +467,7 @@ fn the_open_demo_s_card_is_hidden_from_the_keyboard_beside_its_close_box() {
     press(&mut d, "Enter");
     d.frames(2);
     assert!(!d.has(DEMO_CARD), "Enter hides the card");
-    assert!(d.texts().contains("Demo project hidden"), "and says so");
+    assert!(d.texts().contains("Demo project hidden for this session only"), "and says so, with no preferences file to keep it in");
     assert!(d.app().project_open() && d.app().session.demo_open(), "the demo stays open");
     assert_eq!((d.app().session.document_epoch, d.app().ui.mode), (epoch, Mode::Home));
     assert!(focused(&d, "Open Project…"), "the keyboard's place moves to the card before it");

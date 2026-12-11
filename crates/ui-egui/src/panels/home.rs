@@ -392,6 +392,10 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     }
     if hide_action {
         match crate::menus::invoke(app, &ctx, HIDE_DEMO, json!({})) {
+            // Without a preferences file the choice lasts for this session only.
+            Ok(reply) if reply.get("saved").and_then(serde_json::Value::as_bool) == Some(false) => {
+                announce(&ctx, tl!("Demo project hidden for this session only"), Politeness::Polite)
+            }
             Ok(_) => announce(&ctx, tl!("Demo project hidden"), Politeness::Polite),
             Err(e) => app.status(e),
         }
