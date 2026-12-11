@@ -64,6 +64,11 @@ fn samples_at(n: usize, (from, to): (f64, f64), frame: f64) -> Vec<f64> {
     at
 }
 
+/// How many steps of `n` to measure a speed in over a whole clip: as [`samples_at`], none shorter than `frame`.
+fn speed_steps(n: usize, frame: f64) -> usize {
+    n.min((1.0 / frame) as usize).max(1)
+}
+
 /// Fills one detail cell with the parameter's inline graph or its range labels.
 pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, cell: Cell, at: ParamAt<'_>, speed: bool) {
     let ParamAt { clip, it, idx, e, mask, pd } = at;
@@ -83,7 +88,8 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, cell: Cell, at: Pa
         let (from, to) = (fraction(0.0), fraction(ui.available_width()));
         if it.reverse { (1.0 - to, 1.0 - from) } else { (from, to) }
     });
-    let sampled = samples_at(n, shown, app.session.sequence_rate().frame_duration().0 as f64 / duration);
+    let frame = app.session.sequence_rate().frame_duration().0 as f64 / duration;
+    let sampled = samples_at(if speed { speed_steps(n, frame) } else { n }, shown, frame);
     let vals: Vec<Vec<f64>> = sampled.iter().map(|f| components(&param.value_at(media(*f)))).collect();
     let secs: Vec<f64> = sampled.iter().zip(sampled.iter().skip(1)).map(|(a, b)| (b - a) * duration * rate / TICKS_PER_SECOND as f64).collect();
     let velocity = velocities(&vals, &secs, it.reverse);
@@ -308,7 +314,7 @@ fn insert_on_double_click(
 
 #[cfg(test)]
 mod tests {
-    use super::{samples_at, velocities};
+    use super::{samples_at, speed_steps, velocities};
 
     /// Zoomed in, the part shown is sampled as finely as a whole clip is, but never within a frame; the rest keeps its own.
     #[test]
@@ -328,26 +334,30 @@ mod tests {
         }
     }
 
-    /// A value that jumps (a Hold keyframe) shows no more speed zoomed in than the jump over one frame, however little
-    /// of the clip shows and on whichever side of the jump it is.
+    /// A value that jumps (a Hold keyframe) shows no more speed zoomed in than the jump over one frame, however short
+    /// the clip, however little of it shows and on whichever side of the jump that is.
     #[test]
     fn zooming_in_does_not_exaggerate_the_speed_of_a_jump() {
-        let frame = 1.0 / 240.0;
-        let peak = |at: &[f64], jump: f64| {
-            let vals: Vec<Vec<f64>> = at.iter().map(|f| vec![if *f < jump { 0.0 } else { 100.0 }]).collect();
-            let secs: Vec<f64> = at.windows(2).map(|w| (w[1] - w[0]) * 10.0).collect();
-            velocities(&vals, &secs, false).into_iter().fold(0.0, f64::max)
-        };
-        for jump in [0.002, 0.4, 0.5001, 0.998] {
-            let fitted = peak(&samples_at(100, (0.0, 1.0), frame), jump);
-            let by_frame = peak(&samples_at(240, (0.0, 1.0), frame), jump);
-            assert!(fitted > 0.0 && by_frame > fitted, "jump at {jump}: {fitted} {by_frame}");
-            for frames in [0.1, 0.5, 1.0, 1.5, 2.5, 20.0] {
-                for before in [-0.05, 0.0, 0.05, 0.5, 1.0, 1.05] {
-                    let from = jump - before * frames * frame;
-                    let zoomed = peak(&samples_at(100, (from, from + frames * frame), frame), jump);
-                    assert!(zoomed <= by_frame * 1.001, "jump at {jump}, {frames} frames from {from}: {zoomed}, over {by_frame}");
-                    assert!(zoomed > 0.0 || !(0.01..0.99).contains(&before), "jump at {jump}, {frames} frames from {from}: it shows");
+        let rate = 24.0;
+        for clip in [240.0, 24.0, 23.5, 2.0] {
+            let frame = 1.0 / clip;
+            let peak = |shown: (f64, f64), jump: f64| {
+                let at = samples_at(speed_steps(100, frame), shown, frame);
+                let vals: Vec<Vec<f64>> = at.iter().map(|f| vec![if *f < jump { 0.0 } else { 100.0 }]).collect();
+                let secs: Vec<f64> = at.windows(2).map(|w| (w[1] - w[0]) * clip / rate).collect();
+                velocities(&vals, &secs, false).into_iter().fold(0.0, f64::max)
+            };
+            let by_frame = 100.0 * rate;
+            for jump in [0.002, 0.4, 0.5001, 0.998] {
+                let fitted = peak((0.0, 1.0), jump);
+                assert!(fitted > 0.0 && fitted <= by_frame * 1.001, "{clip} frames, jump at {jump}: {fitted}");
+                for frames in [0.1, 0.5, 1.0, 1.5, 2.5, 20.0] {
+                    for before in [-0.05, 0.0, 0.05, 0.5, 1.0, 1.05] {
+                        let from = jump - before * frames * frame;
+                        let zoomed = peak((from, from + frames * frame), jump);
+                        assert!(zoomed <= by_frame * 1.001, "{clip} frames, jump at {jump}, {frames} from {from}: {zoomed}, over {by_frame}");
+                        assert!(zoomed > 0.0 || !(0.01..0.99).contains(&before), "{clip} frames, jump at {jump}, {frames} from {from}: it shows");
+                    }
                 }
             }
         }
