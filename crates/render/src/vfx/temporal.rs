@@ -250,8 +250,9 @@ pub(super) fn active_picture(env: &dyn FxEnv) -> [f64; 4] {
 /// Auto Reframe: keeps the subject (a saliency centroid averaged over a time window set by the
 /// Motion Preset) in a window of the target aspect, which Reframe Zoom narrows. On the sequence's
 /// aspect, the layer covers the frame ([`super::reframes_to_sequence`]); a chosen aspect expects
-/// the clip placed so its centred window of that aspect fills the frame (Fill Frame does it). The
-/// window stays inside the clip's [`active_picture`], so a letterboxed source's bars don't show.
+/// the clip placed so its centred window of that aspect fills the frame (Fill Frame does it). With
+/// Crop Black Bars on (the default), the window stays inside the clip's [`active_picture`], so a
+/// letterboxed source's bars don't show; off, it looks at no frames for them.
 pub fn auto_reframe(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
     let (lw, lh) = (img.w as f64, img.h as f64);
     // the aspect of the window, in layer pixels
@@ -273,7 +274,10 @@ pub fn auto_reframe(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
     }
     let target = if lw / lh > r { (lh * r, lh) } else { (lw, lw / r) };
     // the window stays inside the active picture, zooming past a letterbox's or pillarbox's bars
-    let area = cx.env.map_or(WHOLE_FRAME, active_picture);
+    let area = match cx.env {
+        Some(env) if bv(e, "crop_bars") => active_picture(env),
+        _ => WHOLE_FRAME,
+    };
     let (ax0, ay0, ax1, ay1) = (area[0] * lw, area[1] * lh, area[2] * lw, area[3] * lh);
     let (aw, ah) = (ax1 - ax0, ay1 - ay0);
     let z = (fv(e, "zoom", cx) as f64 / 100.0).max(1.0) * (target.0 / aw).max(target.1 / ah).max(1.0);

@@ -1566,6 +1566,70 @@ fn auto_reframe_keeps_letterbox_bars_out_of_the_frame() {
 }
 
 #[test]
+fn crop_black_bars_off_looks_at_no_frames_and_frames_as_before() {
+    // the letterboxed scope of `auto_reframe_keeps_letterbox_bars_out_of_the_frame`, its own
+    // function so no other test has its bars cached
+    fn scope(x: f64, y: f64, _t: f64) -> [f32; 3] {
+        if !(12.0..78.0).contains(&y) {
+            return [0.0; 3];
+        }
+        if (x - 110.0).hypot(y - 45.0) < 10.0 { [0.8; 3] } else { [0.3; 3] }
+    }
+    let run = |key, nested, crop: bool| {
+        let env = Interrupted {
+            clip: ClipEnv { w: 160, h: 90, fps: 24.0, secs: 1.0, now: 0.5, key, seq: (90, 160), pic: scope },
+            late: None,
+            reads: Default::default(),
+            nested,
+        };
+        let mut ar = inst("auto_reframe");
+        set(&mut ar, "crop_bars", ParamValue::Bool(crop));
+        let mut img = env.clip.render(0.5, 1.0);
+        crate::effects::apply(&mut img, &ar, &FxCtx { seconds: 0.5, env: Some(&env), ..cx() });
+        (img, env.reads.load(std::sync::atomic::Ordering::Relaxed))
+    };
+    // off first, so nothing is cached for this media; a clip without media of its own never looks
+    // for bars, as on main
+    let ((off, off_reads), (plain, plain_reads)) = (run(0xC0B1, false, false), run(0xC0B2, true, false));
+    assert_eq!(off_reads, plain_reads, "off, the effect read frames to look for bars");
+    assert!(max_diff(&off, &plain) < 1e-6, "off, the frame isn't the one without bar cropping");
+    let (on, on_reads) = run(0xC0B3, false, true);
+    assert!(on_reads > off_reads, "on, the effect looks for bars");
+    assert!(max_diff(&on, &off) > 0.1, "on, the bars are cropped");
+}
+
+#[test]
+fn an_old_auto_reframe_crops_black_bars_and_one_saved_off_stays_off() {
+    fn scope(x: f64, y: f64, _t: f64) -> [f32; 3] {
+        if !(12.0..78.0).contains(&y) {
+            return [0.0; 3];
+        }
+        if (x - 110.0).hypot(y - 45.0) < 10.0 { [0.8; 3] } else { [0.3; 3] }
+    }
+    // through the project file's form of the effect
+    let reload = |e: &EffectInstance| serde_json::from_str::<EffectInstance>(&serde_json::to_string(e).unwrap()).unwrap();
+    let black_rows = |e: &EffectInstance| {
+        let env = ClipEnv { w: 160, h: 90, fps: 24.0, secs: 1.0, now: 0.5, key: 0xC0B4, seq: (90, 160), pic: scope };
+        let mut img = env.render(0.5, 1.0);
+        crate::effects::apply(&mut img, e, &FxCtx { seconds: 0.5, env: Some(&env), ..cx() });
+        (0..90).filter(|&y| (56..104).all(|x| img.get(x, y)[0] < 0.1)).count()
+    };
+    // saved before the checkbox existed: on
+    let mut old = inst("auto_reframe");
+    old.params.remove("crop_bars");
+    let old = reload(&old);
+    assert!(old.param("crop_bars").is_none());
+    assert_eq!(find_effect("auto_reframe").and_then(|d| d.param("crop_bars")).map(|p| p.default.clone()), Some(ParamValue::Bool(true)));
+    assert_eq!(black_rows(&old), 0, "an old Auto Reframe shows the bars");
+    // saved off: reopens off, and the bars show
+    let mut off = inst("auto_reframe");
+    set(&mut off, "crop_bars", ParamValue::Bool(false));
+    let off = reload(&off);
+    assert_eq!(off.param("crop_bars").map(|p| p.value.clone()), Some(ParamValue::Bool(false)));
+    assert!(black_rows(&off) > 10, "off, the bars stay");
+}
+
+#[test]
 fn the_active_picture_is_inside_bars_on_both_sides_only() {
     fn pillarbox(x: f64, _y: f64, _t: f64) -> [f32; 3] {
         if (40.0..120.0).contains(&x) { [0.3; 3] } else { [0.0; 3] }
