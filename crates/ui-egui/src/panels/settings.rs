@@ -1000,7 +1000,7 @@ fn save(app: &mut FilmcraftApp, d: &mut SettingsDraft) -> Result<(), String> {
     diff("", &app.session.prefs.to_value(), &d.values, &mut changes);
     // The saved theme selection is the theme store's, kept current while the dialog is open: the
     // draft's copy is the one from when it opened. So is its copy of Home's hidden Demo project card, which no page
-    // shows: only `home.hideDemoProject` changes it.
+    // shows: it changes elsewhere (`home.hideDemoProject`, `prefs.set`, a full `prefs.reset`), not here.
     changes.retain(|key, _| !settings::is_last_suite_key(key) && key != "general.hideDemoProject");
     person_only_agent_settings(app, d, &mut changes)?;
     let saved = apply_agent_settings(app, &d.values, &mut changes).and_then(|()| {

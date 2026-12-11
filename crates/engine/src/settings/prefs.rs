@@ -32,8 +32,8 @@ pub struct GeneralPrefs {
     pub show_mask_tracker_preview: bool,
     /// Most recently opened / saved projects (newest first; not shown in the dialog).
     pub recent_projects: Vec<String>,
-    /// Home's Demo project card is hidden (`home.hideDemoProject`). Kept for good: nothing in the app shows the card
-    /// again, and it survives a General reset.
+    /// Home's Demo project card is hidden (`home.hideDemoProject`). No page of the app shows the card again, and it
+    /// survives a General reset. A full `prefs.reset` and a `prefs.set` of `general.hideDemoProject` do change it.
     pub hide_demo_project: bool,
 }
 
