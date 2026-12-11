@@ -936,6 +936,8 @@ pub(crate) struct Snapshot {
     /// The session's view counter at this snapshot: a view change to content that is already
     /// dirty journals again even though `revision` is unchanged.
     pub(crate) view_epoch: u64,
+    /// The session's document counter: a save of an earlier document at the same path is not this one's.
+    pub(crate) document_epoch: u64,
     /// Whether the project content was unsaved when this snapshot was taken.
     pub(crate) content_dirty: bool,
     pub(crate) path: Option<String>,
@@ -973,6 +975,22 @@ fn coalesce_dirty_updates(rx: &Receiver<Msg>, mut latest: Box<Snapshot>) -> (Box
     }
 }
 
+pub(crate) fn saved_project_matches_document(current_path: Option<&str>, current_epoch: u64, event_path: &str, event_epoch: u64) -> bool {
+    current_epoch == event_epoch && current_path == Some(event_path)
+}
+
+#[cfg(test)]
+mod saved_project_document_tests {
+    use super::saved_project_matches_document;
+
+    #[test]
+    fn saved_event_from_previous_document_does_not_match_reopened_same_path() {
+        assert!(!saved_project_matches_document(Some("same.fcproj"), 8, "same.fcproj", 7));
+        assert!(saved_project_matches_document(Some("same.fcproj"), 8, "same.fcproj", 8));
+        assert!(!saved_project_matches_document(Some("other.fcproj"), 8, "same.fcproj", 8));
+    }
+}
+
 /// Worker → session notifications.
 #[derive(Clone, Debug)]
 pub enum WorkerEvent {
@@ -995,6 +1013,7 @@ pub enum WorkerEvent {
     SavedProject {
         path: String,
         revision: u64,
+        document_epoch: u64,
         view_epoch: u64,
         fingerprint: [u8; 32],
     },
@@ -1590,6 +1609,7 @@ impl Worker {
                                 let _ = self.events.send(WorkerEvent::SavedProject {
                                     path: p.clone(),
                                     revision: s.revision,
+                                    document_epoch: s.document_epoch,
                                     view_epoch: s.view_epoch,
                                     fingerprint: snapshot_fingerprint(&project_bytes),
                                 });
@@ -1716,6 +1736,7 @@ mod durability_tests {
                 view: filmcraft_project::ProjectView::default(),
                 revision: 4,
                 view_epoch,
+                document_epoch: 0,
                 content_dirty: true,
                 path: None,
                 project_fingerprint: None,
@@ -1818,6 +1839,7 @@ mod durability_tests {
                 view: new_view.clone(),
                 revision: 4,
                 view_epoch: 2,
+                document_epoch: 0,
                 content_dirty: true,
                 path: None,
                 project_fingerprint: None,
@@ -1862,6 +1884,7 @@ mod durability_tests {
                 view: filmcraft_project::ProjectView::default(),
                 revision: 4,
                 view_epoch: 9,
+                document_epoch: 0,
                 content_dirty: true,
                 path: None,
                 project_fingerprint: None,
@@ -2159,6 +2182,7 @@ mod project_file_fence_tests {
                 view: filmcraft_project::ProjectView::default(),
                 revision: 4,
                 view_epoch: 1,
+                document_epoch: 0,
                 content_dirty: true,
                 path: None,
                 project_fingerprint: None,
@@ -2216,6 +2240,7 @@ mod project_file_fence_tests {
                 view: filmcraft_project::ProjectView::default(),
                 revision: 1,
                 view_epoch: 1,
+                document_epoch: 0,
                 content_dirty: true,
                 path: Some(project_path),
                 project_fingerprint: None,
