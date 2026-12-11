@@ -245,26 +245,13 @@ pub fn cue_times(capture_start: Tick, record_start: Tick) -> Vec<Tick> {
     v
 }
 
-/// Mono 32-bit float WAV.
+/// Mono 32-bit float WAV, through the shared PCM writer (`craft-audio`'s `pcm_export`, via
+/// `filmcraft-export`): the canonical float header (with `fact` chunk, RF64 past 4 GiB) and
+/// non-finite samples sanitised the way exports sanitise them. Empty when the writer refuses
+/// (a zero rate, or a size even RF64 cannot hold): callers import or file the bytes, and an
+/// empty file fails there instead of a silently malformed one.
 pub fn write_wav_f32(samples: &[f32], rate: u32) -> Vec<u8> {
-    let data_len = samples.len() * 4;
-    let mut v = Vec::with_capacity(44 + data_len);
-    v.extend_from_slice(b"RIFF");
-    v.extend_from_slice(&((36 + data_len) as u32).to_le_bytes());
-    v.extend_from_slice(b"WAVEfmt ");
-    v.extend_from_slice(&16u32.to_le_bytes());
-    v.extend_from_slice(&3u16.to_le_bytes());
-    v.extend_from_slice(&1u16.to_le_bytes());
-    v.extend_from_slice(&rate.to_le_bytes());
-    v.extend_from_slice(&(rate * 4).to_le_bytes());
-    v.extend_from_slice(&4u16.to_le_bytes());
-    v.extend_from_slice(&32u16.to_le_bytes());
-    v.extend_from_slice(b"data");
-    v.extend_from_slice(&(data_len as u32).to_le_bytes());
-    for s in samples {
-        v.extend_from_slice(&s.to_le_bytes());
-    }
-    v
+    filmcraft_export::write_wav(samples, 1, rate, filmcraft_export::SampleFormat::Float32).unwrap_or_default()
 }
 
 // ------------------------------------------------------------------------------------- commands

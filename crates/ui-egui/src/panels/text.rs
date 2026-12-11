@@ -21,8 +21,13 @@ pub(crate) mod transcript;
 pub(crate) const PANEL_COMMANDS: &[&str] = &["transcript.extract", "transcript.lift", "captions.import"];
 
 /// The transcript strip's commands and their glyphs, as production drew the strip.
-pub(crate) const TRANSCRIPT_GLYPHS: &[(&str, &str)] =
-    &[("transcript.extract", "razor"), ("transcript.lift", "trash"), ("transcript.removeFillers", "link"), ("transcript.createCaptions", "captions")];
+pub(crate) const TRANSCRIPT_GLYPHS: &[(&str, &str)] = &[
+    ("transcript.extract", "razor"),
+    ("transcript.lift", "trash"),
+    ("transcript.removeFillers", "link"),
+    ("transcript.removePauses", "pause"),
+    ("transcript.createCaptions", "captions"),
+];
 
 /// The Captions tab's tool commands and their glyphs, as production drew its tool row.
 pub(crate) const CAPTION_GLYPHS: &[(&str, &str)] =

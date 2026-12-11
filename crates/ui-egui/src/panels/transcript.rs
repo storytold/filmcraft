@@ -316,6 +316,7 @@ enum Icon {
     Lift,
     Link,
     Overwrite,
+    Pause,
     Pen,
     Razor,
     Sequence,
@@ -336,6 +337,7 @@ impl Icon {
             Icon::Lift => "lift_clip",
             Icon::Link => "link",
             Icon::Overwrite => "overwrite_clip",
+            Icon::Pause => "pause",
             Icon::Pen => "pen_tool",
             Icon::Razor => "razor",
             Icon::Sequence => "sequence",
@@ -403,6 +405,9 @@ fn tool_button(ui: &mut egui::Ui, r: Rect, icon: Icon, id: &str, label: &str, en
     }
     paint_icon(ui, r.shrink(5.0), icon, if enabled { t.icon } else { t.text_faint });
     tag(ui, &resp, id, label, enabled);
+    ui.ctx().accesskit_node_builder(resp.id, |node| {
+        node.set_role(egui::accesskit::Role::Button);
+    });
     resp.on_hover_text(label).clicked() && enabled
 }
 
@@ -1016,6 +1021,7 @@ fn tools(app: &mut FilmcraftApp, ui: &mut egui::Ui, bar: Rect, x: f32, st: &Tran
     } else {
         tools.push((Icon::Lift, "text.transcript.lift", tl!("Lift selected text"), any));
         tools.push((Icon::Extract, "text.transcript.extract", tl!("Extract selected text"), any));
+        tools.push((Icon::Pause, "text.transcript.removePauses", tl!("Remove Pauses"), true));
         tools.push((Icon::Captions, "text.transcript.createCaptions", tl!("Create captions"), true));
     }
     let (mut x, mut y, mut end, mut bottom) = (x, bar.min.y, bar.max.x - 56.0, bar.max.y);
@@ -1032,7 +1038,7 @@ fn tools(app: &mut FilmcraftApp, ui: &mut egui::Ui, bar: Rect, x: f32, st: &Tran
             if let Some(e) = &st.editing {
                 out.commit_edit = Some(e.clone());
             } else {
-                tool(app, id, cx, split_at, out);
+                tool(app, id, st, cx, split_at, out);
             }
         }
         x += 28.0;
@@ -1041,7 +1047,7 @@ fn tools(app: &mut FilmcraftApp, ui: &mut egui::Ui, bar: Rect, x: f32, st: &Tran
 }
 
 /// A tool button was pressed.
-fn tool(app: &mut FilmcraftApp, id: &str, cx: &Shown, split_at: Option<usize>, out: &mut Asked) {
+fn tool(app: &mut FilmcraftApp, id: &str, st: &TranscriptUi, cx: &Shown, split_at: Option<usize>, out: &mut Asked) {
     let range = cx.span().map(|(a, b)| json!({"from": a, "to": b})).unwrap_or_default();
     match id {
         "text.transcript.split" => out.actions.push(("transcript.splitParagraph".into(), cx.with_item(json!({"at": split_at})))),
@@ -1058,6 +1064,9 @@ fn tool(app: &mut FilmcraftApp, id: &str, cx: &Shown, split_at: Option<usize>, o
         "text.transcript.lift" | "text.transcript.extract" => {
             app.ui.transcript_sel = None;
             out.actions.push((id.replacen("text.", "", 1), range));
+        }
+        "text.transcript.removePauses" => {
+            out.actions.push(("transcript.removePauses".into(), json!({"minSeconds": st.min_pause, "mode": cx.mode})));
         }
         _ => out.actions.push(("transcript.createCaptions".into(), json!({}))),
     }

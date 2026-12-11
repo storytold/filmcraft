@@ -1041,9 +1041,11 @@ fn upgrade_to_source(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"clip": clip.0, "item": item.0}))
 }
 
-/// After a `graphics.*` command: copy an edited instance of a source graphic to the shared
-/// layers and every other instance (in the same undo step).
-pub fn sync_source_graphics(s: &mut Session) {
+/// After an edit command: copy the edited instance of a source graphic to the shared layers and
+/// every other instance (in the same undo step). `edited` is the clip the command touched, when
+/// it names one: another instance that already differs from the master must not be mistaken for
+/// it, and the edited clip already holds the new layers in place.
+pub fn sync_source_graphics(s: &mut Session, edited: Option<ClipId>) {
     if s.project.source_graphics.is_empty() {
         return;
     }
@@ -1052,22 +1054,36 @@ pub fn sync_source_graphics(s: &mut Session) {
     for item in items {
         let master = p.source_graphics[&item].clone();
         let layers_of = |t: &TrackItem| t.effects.iter().filter(|e| graphic::is_layer(e)).cloned().collect::<Vec<_>>();
-        // the first instance that differs from the master is the edited one
+        let differs = |t: &TrackItem| layers_of(t) != master.layers || t.graphic.as_deref().cloned() != master.meta;
+        let snapshot = |t: &TrackItem| SourceGraphic { layers: layers_of(t), meta: t.graphic.as_deref().cloned() };
         let mut changed: Option<SourceGraphic> = None;
-        for q in p.sequences() {
-            if let ItemKind::Sequence(sq) = &q.kind {
-                for tr in &sq.video_tracks {
-                    for t in tr.items.iter().filter(|t| t.item == item) {
-                        let l = layers_of(t);
-                        let m = t.graphic.as_deref().cloned();
-                        if l != master.layers || m != master.meta {
-                            changed = Some(SourceGraphic { layers: l, meta: m });
+        if let Some(clip) = edited {
+            // the clip the command named decides the new layers, even when another instance
+            // differs from the master for an unrelated, earlier edit. One that matches the master
+            // wasn't edited (the command may only have selected it): the others keep their own.
+            if let Some(t) = p.sequences().find_map(|q| match &q.kind {
+                ItemKind::Sequence(sq) => sq.find_item(clip).map(|(_, t)| t),
+                _ => None,
+            }) && t.item == item
+                && differs(t)
+            {
+                changed = Some(snapshot(t));
+            }
+        } else {
+            // no clip named: the first instance that differs from the master is the edited one
+            for q in p.sequences() {
+                if let ItemKind::Sequence(sq) = &q.kind {
+                    for tr in &sq.video_tracks {
+                        for t in tr.items.iter().filter(|t| t.item == item) {
+                            if differs(t) {
+                                changed = Some(snapshot(t));
+                            }
                         }
                     }
                 }
-            }
-            if changed.is_some() {
-                break;
+                if changed.is_some() {
+                    break;
+                }
             }
         }
         let Some(new) = changed else { continue };
@@ -1076,6 +1092,11 @@ pub fn sync_source_graphics(s: &mut Session) {
             if let Some(sq) = p.sequence_mut(id) {
                 for tr in &mut sq.video_tracks {
                     for t in tr.items.iter_mut().filter(|t| t.item == item) {
+                        // the edited clip already has these layers where the command put them;
+                        // rebuilding would move the effects that sit after them
+                        if edited == Some(t.id) {
+                            continue;
+                        }
                         let mut fx: Vec<EffectInstance> = t.effects.iter().filter(|e| !graphic::is_layer(e)).cloned().collect();
                         let at = fx.iter().position(|e| !e.def().is_some_and(|d| d.intrinsic)).unwrap_or(fx.len());
                         for (k, l) in new.layers.iter().enumerate() {

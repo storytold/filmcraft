@@ -365,7 +365,9 @@ pub(crate) fn media_clip(media: MediaRef, info: MediaInfo) -> MediaClip {
         markers: Vec::new(),
         offline: false,
         proxy: None,
+        proxy_made_from: None,
         identity: None,
+        last_read: None,
     }
 }
 
@@ -754,6 +756,7 @@ pub(crate) fn transition_effect(name: &str, audio: bool, report: &mut Report) ->
         post_fader: false,
         essential: false,
         layer: None,
+        analysis: None,
     })
 }
 
@@ -982,7 +985,9 @@ mod tests {
                 markers: vec![],
                 offline: false,
                 proxy: None,
+                proxy_made_from: None,
                 identity: None,
+                last_read: None,
             })),
             None,
         );

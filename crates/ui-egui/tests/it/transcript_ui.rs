@@ -6,6 +6,7 @@
 
 use crate::support::{Drive, Launch, builder, demo_session, driver, save_snapshot, with_snapshots};
 use craft::host::Files as _;
+use egui_kittest::kittest::Queryable as _;
 use filmcraft_ui_egui::dock::PanelKind;
 use serde_json::{Value, json};
 
@@ -146,6 +147,64 @@ fn transcript_tab_selects_and_extracts_words() {
     let left: Vec<&str> = r["words"].as_array().unwrap().iter().filter_map(|w| w["text"].as_str()).collect();
     assert_eq!(left, ["Hello", "there", "friend."]);
     assert_eq!(d.ids("text.transcript.word.").len(), 3);
+}
+
+/// The Transcript toolbar's Remove Pauses action applies the same edit as the engine command.
+#[test]
+fn transcript_toolbar_removes_pauses() {
+    let mut d = Driver::demo();
+    d.ok("ui.set", json!({"workspace": "Captions and Graphics"}));
+    d.frames(2);
+    d.ok("ui.click", json!({"id": "text.tab.Transcript"}));
+    d.frames(3);
+    let probe = demo_session();
+    let item = probe.active_sequence().unwrap().audio_tracks[0].items[0].clone();
+    let tk = |s: f64| item.source_in.0 + (s * filmcraft_time::TICKS_PER_SECOND as f64) as i64;
+    let words = json!([
+        {"text": "Hello", "start": tk(0.5), "end": tk(0.9)},
+        {"text": "there.", "start": tk(3.0), "end": tk(3.4)}
+    ]);
+    d.ok("engine.execute", json!({"command": "transcript.set", "params": {"item": item.item.0, "transcript": {"language": "en", "words": words}}}));
+    d.frames(3);
+    let gap = |d: &mut Driver| {
+        let r = d.ok("engine.execute", json!({"command": "transcript.inspect", "params": {}}));
+        let words = r["words"].as_array().unwrap();
+        words[1]["start"].as_f64().unwrap() - words[0]["end"].as_f64().unwrap()
+    };
+    let before = gap(&mut d);
+    assert!(before > 2.0, "the fixture starts with a long gap: {before}");
+    assert!(d.ids("text.transcript.removePauses").iter().any(|id| id == "text.transcript.removePauses"), "the toolbar offers Remove Pauses");
+    let _ = d.harness.get_by_role_and_label(egui::accesskit::Role::Button, "Remove Pauses");
+    d.ok("ui.click", json!({"id": "text.transcript.removePauses"}));
+    d.frames(3);
+    let after = gap(&mut d);
+    assert!(after < before / 2.0, "the pause was removed: {before} -> {after}");
+}
+
+/// #5614: Remove Pauses and Create captions both remain available in a narrow Text panel.
+#[test]
+fn transcript_toolbar_keeps_captions_and_remove_pauses_in_a_narrow_panel() {
+    let mut d = Driver::demo();
+    d.ok("ui.set", json!({"workspace": "Captions and Graphics"}));
+    d.frames(2);
+    d.ok("ui.click", json!({"id": "text.tab.Transcript"}));
+    d.frames(3);
+    let probe = demo_session();
+    let item = probe.active_sequence().unwrap().audio_tracks[0].items[0].clone();
+    let tk = |s: f64| item.source_in.0 + (s * filmcraft_time::TICKS_PER_SECOND as f64) as i64;
+    let words = json!([
+        {"text": "Hello", "start": tk(0.5), "end": tk(0.9)},
+        {"text": "there.", "start": tk(3.0), "end": tk(3.4)}
+    ]);
+    d.ok("engine.execute", json!({"command": "transcript.set", "params": {"item": item.item.0, "transcript": {"language": "en", "words": words}}}));
+    d.frames(3);
+    d.harness.set_size(egui::vec2(737.0, 980.0));
+    d.frames(3);
+    let panel = d.expect_rect("panel.Text");
+    assert!((panel[2] - 230.0).abs() < 1.0, "the test uses a 230 pt Text panel: {panel:?}");
+    let ids = d.ids("text.transcript.");
+    assert!(ids.iter().any(|id| id == "text.transcript.removePauses"), "Remove Pauses must remain reachable at 230 pt: {ids:?}");
+    assert!(ids.iter().any(|id| id == "text.transcript.createCaptions"), "Create captions must remain reachable at 230 pt: {ids:?}");
 }
 
 /// A transcript selection belongs to its sequence: showing another sequence drops it, so Extract and Lift never take
