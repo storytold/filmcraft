@@ -120,22 +120,25 @@ fn dropped_lines(app: &FilmcraftApp, dropped: &[DroppedKey]) -> Vec<String> {
 }
 
 /// Says in a notice which keys the saved or imported sets lost, once the window has room for its card. A measuring run
-/// posts nothing, so the next real pass posts it. The keys stay pending while the card is up: [`ends`] marks them told
-/// once the user is done with it, and a card the window's limit dropped is posted again.
+/// posts nothing, so the next real pass posts it. The keys stay pending while the card is up: [`ends`] marks the ones
+/// the card names told once the user is done with it (keys added meanwhile get a card of their own), and a card the
+/// window's limit dropped is posted again.
 fn tell_dropped(app: &mut FilmcraftApp, ctx: &egui::Context) {
     if app.shortcuts_notice.is_some() || app.session.shortcuts.dropped().is_empty() || !crate::notices::has_room(ctx) {
         return;
     }
-    let lines = dropped_lines(app, app.session.shortcuts.dropped());
+    let pending = app.session.shortcuts.dropped();
+    let count = pending.len();
+    let lines = dropped_lines(app, pending);
     let card = PostedNotice::new(tl!("Keyboard shortcuts changed").to_owned()).sticky().message(lines.join("\n")).automation_key("shortcuts.notice");
-    app.shortcuts_notice = NoticeCenter::new().post(ctx, &card, &[]);
+    app.shortcuts_notice = NoticeCenter::new().post(ctx, &card, &[]).map(|id| (id, count));
 }
 
 /// Acts on the ends the one `NoticeCenter` reported this pass, for the card of [`tell_dropped`] only: a card the
 /// window's limit dropped is posted again once there is room, with the keys still pending; a close, an expiry, an
 /// action or Don't Show Again tells them. Runs in the frame, right after the window showed its cards.
 pub(crate) fn ends(app: &mut FilmcraftApp, ends: &[NoticeEnd]) {
-    let Some(id) = app.shortcuts_notice else { return };
+    let Some((id, told)) = app.shortcuts_notice else { return };
     for end in ends {
         match end {
             NoticeEnd::Dropped(ended) if *ended == id => {
@@ -144,7 +147,8 @@ pub(crate) fn ends(app: &mut FilmcraftApp, ends: &[NoticeEnd]) {
             }
             NoticeEnd::Closed(ended) | NoticeEnd::Expired(ended) | NoticeEnd::Action(ended) | NoticeEnd::Silenced { id: ended, .. } if *ended == id => {
                 app.shortcuts_notice = None;
-                app.session.shortcuts.take_dropped();
+                // only the keys the card named; ones added while it was up get a card of their own
+                app.session.shortcuts.take_dropped_first(told);
                 return;
             }
             _ => {}

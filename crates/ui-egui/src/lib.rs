@@ -407,8 +407,8 @@ pub struct FilmcraftApp {
     /// until dismissed (see [`notices`]). Not a modal: a Launcher start has nobody to dismiss one.
     pub notice: Option<notices::Notice>,
     /// The card that tells the keys taken out of the saved shortcut sets, while one is posted (see
-    /// [`panels::shortcuts`]).
-    pub(crate) shortcuts_notice: Option<craft::ui::runtime::toast::ToastId>,
+    /// [`panels::shortcuts`]), with how many of the pending keys it names.
+    pub(crate) shortcuts_notice: Option<(craft::ui::runtime::toast::ToastId, usize)>,
     /// Fault injection for robustness tests: the next UI pass panics.
     #[doc(hidden)]
     pub panic_next_frame: bool,

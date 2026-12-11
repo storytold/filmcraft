@@ -670,6 +670,12 @@ impl Shortcuts {
         std::mem::take(&mut self.dropped)
     }
 
+    /// The first `count` of [`Self::dropped`], now told; the keys added after them stay pending.
+    pub fn take_dropped_first(&mut self, count: usize) -> Vec<DroppedKey> {
+        let count = count.min(self.dropped.len());
+        self.dropped.drain(..count).collect()
+    }
+
     /// [`Self::drop_control_keys`] on every saved set, the ones not in use too, kept for [`Self::take_dropped`]; returns the keys taken out.
     fn clean_sets(&mut self) -> Vec<DroppedKey> {
         let mut profiles = std::mem::take(&mut self.profiles);

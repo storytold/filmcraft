@@ -659,6 +659,23 @@ fn saved_sets_leave_ctrl_m_to_export_off_macos() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Telling the first keys leaves the ones after them pending, and asking for more than there are is fine.
+#[test]
+fn take_dropped_first_leaves_later_keys_pending() {
+    let dir = temp_dir("ctrl-m-first");
+    write_profiles(&dir, &[("Theirs", &[("markers.addRangeInOut", &["Ctrl+M"])])]);
+    let mut s = Shortcuts::for_platform(Platform::Windows);
+    s.set_dir(&dir);
+    let mut s = with_export(s);
+    let first = lost("Theirs", "markers.addRangeInOut", "Ctrl+M", "mode.export");
+    assert_eq!(s.dropped(), std::slice::from_ref(&first));
+    assert!(s.take_dropped_first(0).is_empty());
+    assert_eq!(s.dropped(), std::slice::from_ref(&first));
+    assert_eq!(s.take_dropped_first(5), [first]);
+    assert!(s.dropped().is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// macOS has both keys, so a set there keeps them, and its file is the same on the next start.
 #[test]
 fn saved_sets_keep_control_keys_on_macos() {
