@@ -9,6 +9,8 @@ rust-version.workspace = true
 workspace = true
 
 [dependencies]
+# The HLG system gamma and the BT.2100 HLG OOTF, which takes HLG to SDR.
+craft-color-transform = { workspace = true }
 serde = { workspace = true }
 
 [dev-dependencies]

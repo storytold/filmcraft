@@ -603,7 +603,8 @@ frame (Y'CbCr/RGB + metadata) ─► source colour space: Interpret Footage over
   primaries, the metadata holds a default (BT.709 transfer and primaries, the matrix by frame
   size); `media.colorInfo`'s `assumed` and `probe`'s `video.color_assumed` say which.
 - **Maths** in `filmcraft-color` (`transform`, `log`, `spaces`; formulas and sources in
-  [crates/color/README.md](../crates/color/README.md)); the renderer side is `render::colorman`.
+  [crates/color/README.md](../crates/color/README.md)), with the HLG OOTF and its system gamma
+  from craft-libs' `craft_color_transform::hlg`; the renderer side is `render::colorman`.
 - **Fast path.** A Rec. 709 sequence without wide gamut and media whose metadata says Rec. 709 /
   sRGB decodes exactly as before, and its layers stay on the GPU. Display-referred HDR/wide-gamut
   Y'CbCr on a plain Rec. 709 sequence also stays on the GPU: `GpuInputParams` carries the curve,
