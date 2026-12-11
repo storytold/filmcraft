@@ -109,6 +109,13 @@ fn fnv(bytes: &[u8]) -> u64 {
     bytes.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, &b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3))
 }
 
+/// The identity of the media `item` shows, the same in every project: its file or generator, how
+/// it is interpreted and the file's fingerprint, through any chain of subclips. 0 for an item
+/// without media of its own.
+pub(crate) fn media_key(project: &Project, item: filmcraft_project::ItemId) -> u64 {
+    project.resolve_media(item).map_or(0, |(_, m, _)| fnv(format!("{:?} {:?} {:?}", m.media, m.interpret, m.identity).as_bytes()))
+}
+
 fn resize(img: Image, w: usize, h: usize) -> Image {
     if img.w == w && img.h == h {
         return img;
@@ -172,16 +179,7 @@ impl FxEnv for ItemEnv<'_> {
         Some(crate::render_seq_tracks(self.project, self.seq, self.t, o, self.sources, Some(index)))
     }
     fn source_key(&self) -> u64 {
-        use filmcraft_project::ItemKind;
-        let media = match self.project.item(self.item.item).map(|p| &p.kind) {
-            Some(ItemKind::Media(m)) => Some(m),
-            Some(ItemKind::Subclip { parent, .. }) => match self.project.item(*parent).map(|p| &p.kind) {
-                Some(ItemKind::Media(m)) => Some(m),
-                _ => None,
-            },
-            _ => None,
-        };
-        media.map_or(0, |m| fnv(format!("{:?} {:?} {:?}", m.media, m.interpret, m.identity).as_bytes()))
+        media_key(self.project, self.item.item)
     }
     fn media_frame(&self, at: f64, scale: f32) -> Option<Image> {
         // a Frame Hold at that media time shows it whatever the clip's range, speed and direction

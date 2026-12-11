@@ -1079,21 +1079,19 @@ impl FxEnv for ClipEnv {
     }
 }
 
-/// A [`ClipEnv`] that counts the frames read from it. With `cut`, frames past the first quarter
-/// of the clip don't arrive: `cut` runs instead (the preview cancels, or the bytes are loading).
+/// A [`ClipEnv`] that counts the frames read from it. With `late`, frames past the first quarter
+/// of the clip come from `late` (given the scale) instead: none when the preview cancels or the
+/// bytes are loading, or one of another size.
 struct Interrupted<'a> {
     clip: ClipEnv,
-    cut: Option<&'a (dyn Fn() + Sync)>,
+    late: Option<&'a (dyn Fn(f32) -> Option<Image> + Sync)>,
     reads: std::sync::atomic::AtomicUsize,
 }
 impl Interrupted<'_> {
-    fn read(&self, at: f64, frame: impl FnOnce() -> Option<Image>) -> Option<Image> {
+    fn read(&self, at: f64, scale: f32, frame: impl FnOnce() -> Option<Image>) -> Option<Image> {
         self.reads.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        match self.cut {
-            Some(cut) if at > 0.25 => {
-                cut();
-                None
-            }
+        match self.late {
+            Some(late) if at > 0.25 => late(scale),
             _ => frame(),
         }
     }
@@ -1103,10 +1101,10 @@ impl FxEnv for Interrupted<'_> {
         self.clip.frame(dt, upto)
     }
     fn source_frame(&self, dt: f64, scale: f32) -> Option<Image> {
-        self.read((self.clip.now + dt) / self.clip.secs, || self.clip.source_frame(dt, scale))
+        self.read((self.clip.now + dt) / self.clip.secs, scale, || self.clip.source_frame(dt, scale))
     }
     fn media_frame(&self, at: f64, scale: f32) -> Option<Image> {
-        self.read(at, || self.clip.media_frame(at, scale))
+        self.read(at, scale, || self.clip.media_frame(at, scale))
     }
     fn track(&self, index: usize) -> Option<Image> {
         self.clip.track(index)
@@ -1606,17 +1604,41 @@ fn bars_seen_in_part_of_the_clip_are_not_kept() {
     }
     let clip = || ClipEnv { w: 160, h: 90, fps: 24.0, secs: 1.0, now: 0.0, key: 0xBA5A, seq: (90, 160), pic: dark_open };
     let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let cancel = || stop.store(true, std::sync::atomic::Ordering::Relaxed);
-    let cancelled = Interrupted { clip: clip(), cut: Some(&cancel), reads: Default::default() };
+    let cancel = |_| {
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        None
+    };
+    let cancelled = Interrupted { clip: clip(), late: Some(&cancel), reads: Default::default() };
     let partial = filmcraft_media::cancel::with_cancel(&stop, || temporal::active_picture(&cancelled, 0.0));
     assert!(partial[1] > 0.0, "the dark shot alone looks letterboxed");
     // on the web, frames whose bytes are still loading don't arrive either
-    let loading = filmcraft_media::pending::mark;
-    let loading = Interrupted { clip: clip(), cut: Some(&loading), reads: Default::default() };
+    let loading = |_| {
+        filmcraft_media::pending::mark();
+        None
+    };
+    let loading = Interrupted { clip: clip(), late: Some(&loading), reads: Default::default() };
     temporal::active_picture(&loading, 0.0);
     filmcraft_media::pending::take();
     // with every frame there, the clip has no bars
     assert_eq!(temporal::active_picture(&clip(), 0.0), [0.0, 0.0, 1.0, 1.0]);
+}
+
+#[test]
+fn frames_of_another_size_count_for_the_bars() {
+    // an image sequence whose first frame is letterboxed and the others full pictures, larger
+    fn opens_letterboxed(_x: f64, y: f64, _t: f64) -> [f32; 3] {
+        if (20.0..70.0).contains(&y) { [0.3; 3] } else { [0.0; 3] }
+    }
+    let full = |scale: f32| {
+        let (w, h) = ((192.0 * scale).round() as usize, (108.0 * scale).round() as usize);
+        Some(Image::filled(w, h, [0.3, 0.3, 0.3, 1.0]))
+    };
+    let env = Interrupted {
+        clip: ClipEnv { w: 160, h: 90, fps: 24.0, secs: 1.0, now: 0.0, key: 0xBA5D, seq: (90, 160), pic: opens_letterboxed },
+        late: Some(&full),
+        reads: Default::default(),
+    };
+    assert_eq!(temporal::active_picture(&env, 0.0), [0.0, 0.0, 1.0, 1.0]);
 }
 
 #[test]
@@ -1626,7 +1648,7 @@ fn moving_or_trimming_a_clip_keeps_its_bars() {
     }
     let placed = |key, secs, now| Interrupted {
         clip: ClipEnv { w: 160, h: 90, fps: 24.0, secs, now, key, seq: (90, 160), pic: scope },
-        cut: None,
+        late: None,
         reads: Default::default(),
     };
     let first = placed(0xBA5B, 2.0, 0.5);
@@ -1671,6 +1693,20 @@ mod pipeline {
         );
         map.0.insert(id, Arc::new(g) as SharedSource);
         id
+    }
+
+    #[test]
+    fn a_subclip_of_a_subclip_keys_on_its_media() {
+        let mut p = Project::new("subclips");
+        let mut map = SourceMap::default();
+        let media = add(&mut p, &mut map, GeneratorSource::demo(DemoScene::OceanSunset));
+        let range = TimeRange::new(Tick::ZERO, Tick(TICKS_PER_SECOND));
+        let sub = p.add_item("Sub", Label::Iris, ItemKind::Subclip { parent: media, range, restrict_trims: true }, None);
+        let sub_of_sub = p.add_item("Sub of Sub", Label::Iris, ItemKind::Subclip { parent: sub, range, restrict_trims: true }, None);
+        let key = crate::vfx::media_key(&p, media);
+        assert_ne!(key, 0);
+        assert_eq!(crate::vfx::media_key(&p, sub), key);
+        assert_eq!(crate::vfx::media_key(&p, sub_of_sub), key);
     }
 
     fn place(p: &mut Project, seq: ItemId, track: usize, item: ItemId, fx: Vec<EffectInstance>) {

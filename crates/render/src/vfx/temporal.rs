@@ -197,13 +197,14 @@ pub(super) fn active_picture(env: &dyn FxEnv, now: f64) -> [f64; 4] {
             continue;
         };
         if f.w == 0 || f.h == 0 || f.px.len() < f.w * f.h * 4 {
+            all_read = false;
             continue;
         }
+        // the first frame sets the size; an image sequence may hold frames of other sizes
         if rows.is_empty() {
             (rows, cols) = (vec![0.0; f.h], vec![0.0; f.w]);
-        } else if (rows.len(), cols.len()) != (f.h, f.w) {
-            continue;
         }
+        let f = super::resize(f, cols.len(), rows.len());
         for (row, line) in rows.iter_mut().zip(f.px.chunks_exact(f.w * 4)) {
             for (col, &[r, g, b, _]) in cols.iter_mut().zip(line.as_chunks::<4>().0) {
                 let v = r.max(g).max(b);
