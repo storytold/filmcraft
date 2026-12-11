@@ -37,6 +37,10 @@ use crate::log::{Domain, normalized_from_signal, signal_from_normalized};
 use crate::spaces::{ColorPipeline, ColorSpace, Curve, Gamut, gamut_matrix, to_f32};
 use crate::{Range, hlg_inverse_oetf, hlg_oetf, linear_to_srgb, pq_eotf, pq_inverse_eotf, srgb_to_linear};
 
+// Part of this module's public API, so code that imports them from here keeps building; the
+// one definition is craft-libs'.
+pub use craft_color_transform::hlg::{SDR_PEAK_NITS, hlg_system_gamma};
+
 /// BT.2408 HDR reference white.
 pub const REFERENCE_WHITE_NITS: f64 = 203.0;
 /// Nominal peak of an HLG display (BT.2100 Note 5c, the reference display of craft-libs' HLG
