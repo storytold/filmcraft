@@ -1507,15 +1507,31 @@ fn place_one(s: &mut Session, p: &Value) -> Result<Value> {
 /// Most items one `timeline.place` with `items` takes: a larger list is refused, not cut.
 const MAX_PLACE_ITEMS: usize = 10_000;
 
+/// One entry of `timeline.place`'s `items`: an item id, or `{"item": id, "video": bool?, "audio": bool?}`
+/// whose own `video` / `audio` replace the command's for that item.
+fn place_entry(v: &Value) -> Option<(ItemId, Option<bool>, Option<bool>)> {
+    if let Some(id) = v.as_u64() {
+        return Some((ItemId(id), None, None));
+    }
+    let o = v.as_object()?;
+    let flag = |key: &str| match o.get(key) {
+        None => Some(None),
+        Some(Value::Bool(b)) => Some(Some(*b)),
+        _ => None,
+    };
+    Some((ItemId(o.get("item")?.as_u64()?), flag("video")?, flag("audio")?))
+}
+
 /// `timeline.place` for `items`: the first at the given time, each next one where the previous one
 /// ends, all as one undo step. `track`, `audioTrack`, `insert`, `video` and `audio` apply to every
-/// item; `sourceIn` and `duration` name one item's range, so they need `item`.
+/// item unless its entry names its own `video` / `audio`; `sourceIn` and `duration` name one item's
+/// range, so they need `item`.
 fn place_items(s: &mut Session, p: &Value, items: &Value) -> Result<Value> {
-    let ids: Vec<ItemId> = items
+    let ids: Vec<(ItemId, Option<bool>, Option<bool>)> = items
         .as_array()
         .ok_or_else(|| bad("timeline.place", "`items` must be a list of item ids"))?
         .iter()
-        .map(|v| v.as_u64().map(ItemId).ok_or_else(|| bad("timeline.place", "`items` must be a list of item ids")))
+        .map(|v| place_entry(v).ok_or_else(|| bad("timeline.place", "`items` must be a list of item ids")))
         .collect::<Result<_>>()?;
     if p.get("item").is_some() || p.get("sourceIn").is_some() || p.get("duration").is_some() {
         return Err(bad("timeline.place", "give `item` or `items`, and no `sourceIn` or `duration` with `items`"));
@@ -1528,10 +1544,15 @@ fn place_items(s: &mut Session, p: &Value, items: &Value) -> Result<Value> {
         let mut placed = Vec::new();
         // "new" adds a track for the first item only; the rest follow it on that track
         let mut base = p.clone();
-        for item in ids {
+        for (item, video, audio) in ids {
             let mut one = base.clone();
             if let Some(o) = one.as_object_mut() {
                 o.remove("items");
+                for (key, on) in [("video", video), ("audio", audio)] {
+                    if let Some(on) = on {
+                        o.insert(key.into(), json!(on));
+                    }
+                }
                 for k in ["time", "frame", "seconds"] {
                     o.remove(k);
                 }
@@ -3452,10 +3473,10 @@ fn build() -> Vec<CommandSpec> {
             "Place Clip",
             [],
             None,
-            r#"{"item":id|"items":[id] (back to back, one undo step),"track":"V1"|id|"A1" (sound only)|"new" (a video track after the last)?,"audioTrack":"A1"|id|"new"?,"time":ticks|"frame":i64|"seconds":f64,"insert":bool,"sourceIn":ticks|{"frame"|"seconds"|"timecode"}?,"duration":ticks|{"frame"|"seconds"|"timecode"}?,"video":bool=true,"audio":bool=true,"matchSequence":bool=false (an empty sequence first takes the clip's frame size and rate)}"#,
+            r#"{"item":id|"items":[id|{"item":id,"video":bool?,"audio":bool?}] (back to back, one undo step; an entry's own video / audio replace the command's),"track":"V1"|id|"A1" (sound only)|"new" (a video track after the last)?,"audioTrack":"A1"|id|"new"?,"time":ticks|"frame":i64|"seconds":f64,"insert":bool,"sourceIn":ticks|{"frame"|"seconds"|"timecode"}?,"duration":ticks|{"frame"|"seconds"|"timecode"}?,"video":bool=true,"audio":bool=true,"matchSequence":bool=false (an empty sequence first takes the clip's frame size and rate)}"#,
             has_seq,
             |s, p| {
-                let first = item_p(p, "item").or_else(|| p.get("items").and_then(Value::as_array).and_then(|a| a.first()).and_then(Value::as_u64).map(ItemId));
+                let first = item_p(p, "item").or_else(|| p.get("items").and_then(Value::as_array).and_then(|a| a.first()).and_then(place_entry).map(|e| e.0));
                 let label = if p.get("items").is_some() { "Place Clips" } else { "Place Clip" };
                 edit_matching_sequence(s, p, first, label, |s| match p.get("items") {
                     Some(items) => place_items(s, p, items),
