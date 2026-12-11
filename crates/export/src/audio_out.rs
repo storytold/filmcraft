@@ -132,11 +132,14 @@ impl AudioOut {
     }
 
     /// The loudness pass: measure the integrated loudness of the whole range and set the gain
-    /// that brings it to the target. `cancel` is polled between chunks.
-    pub fn measure(&mut self, settings: &ExportSettings, sources: &dyn SourceProvider, cancel: &dyn Fn() -> bool) -> Result<()> {
+    /// that brings it to the target. `cancel` is polled between chunks. Returns whether the
+    /// measurement is complete: `false` when a read was deferred (the mix covered silence where
+    /// media is still loading), so the stepped caller retries via the pending mark and blocking
+    /// callers must refuse delivery instead of exporting with the initial gain.
+    pub fn measure(&mut self, settings: &ExportSettings, sources: &dyn SourceProvider, cancel: &dyn Fn() -> bool) -> Result<bool> {
         let ln = &settings.effects.loudness;
         if !ln.enabled {
-            return Ok(());
+            return Ok(true);
         }
         let mut meter = filmcraft_audio_dsp::LoudnessMeter::new(self.sr as f64, self.channels);
         let mut pos = self.out;
@@ -167,7 +170,7 @@ impl AudioOut {
             // stored mix that has the same hole) and re-mark pending so the stepped caller
             // retries this step instead of accepting a partial measurement.
             filmcraft_media::pending::mark();
-            return Ok(());
+            return Ok(false);
         }
         if store.as_mut().is_some_and(|s| s.finish().is_err()) {
             store = None;
@@ -184,6 +187,7 @@ impl AudioOut {
         let mut best_gain = gain_db;
         let mut best_error = f64::INFINITY;
         let mut previous = None;
+        let mut trial_pending = false;
         if measured.is_finite() && ln.target_lufs.is_finite() {
             for _ in 0..4 {
                 self.rewind(start, trial_gain);
@@ -209,6 +213,13 @@ impl AudioOut {
                             return Err(e);
                         }
                     }
+                    if filmcraft_media::pending::take() {
+                        trial_pending = true;
+                        break;
+                    }
+                }
+                if trial_pending {
+                    break;
                 }
                 let achieved = limited.integrated();
                 if !achieved.is_finite() {
@@ -229,9 +240,17 @@ impl AudioOut {
             }
         }
         self.measuring = false;
+        if trial_pending {
+            // A limited trial read deferred: its measurement covered silence, so discard the
+            // gain (and the stored mix) and re-mark pending for the caller to retry or refuse.
+            self.store = None;
+            self.rewind(start, 0.0);
+            filmcraft_media::pending::mark();
+            return Ok(false);
+        }
         self.rewind(start, best_gain);
         self.loudness = Some(LoudnessReport { measured_lufs: measured, gain_db: best_gain });
-        Ok(())
+        Ok(true)
     }
 
     /// Restore the output cursor and limiter history between measuring passes and delivery.

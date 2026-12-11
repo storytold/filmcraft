@@ -7,7 +7,7 @@ use craft::timeline::ui::ClipFace;
 use craft::ui::primitives::ContentPainterCx;
 use egui::{Align2, Color32, FontId, Rect, Shape, pos2, vec2};
 
-use filmcraft_project::TrackItem;
+use filmcraft_project::{FileRecord, TrackItem};
 use filmcraft_time::Tick;
 
 use super::{FilmcraftApp, ItemId, PeakKey};
@@ -196,6 +196,11 @@ impl PeakCache {
         let dur = src.info().duration;
         let wake = ctx.map(Repaint::of);
         let scans = self.scans.clone();
+        // The identity the resumed scan must match: the item's record of its original file (path,
+        // stamp and content fingerprint), what its proxy was made from, and whether a proxy is
+        // attached. A relinked file changes it even at the same duration and byte size.
+        let identity =
+            app.session.project.resolve_media(item).map(|(_, m, _)| (m.original().map(|r| r.into_owned()), m.proxy_made_from.clone(), m.proxy.is_some()));
         queue.submit(key, Priority::VISIBLE, move |_| {
             let _wake = wake;
             // The lock is held only to take and put back the progress: never across the reads,
@@ -204,7 +209,7 @@ impl PeakCache {
                 let mut scans = scans.lock().unwrap_or_else(|e| e.into_inner());
                 (scans.progress.remove(&key).unwrap_or_default(), scans.epoch)
             };
-            let r = scan_source(&*src, stream, dur, &mut scan);
+            let r = scan_source(&*src, stream, dur, &identity, &mut scan);
             // a deferred or retryable read resumes from here next pass; a finished scan is done
             if !matches!(r, SourcePeaks::Ready(_) | SourcePeaks::Failed) {
                 let mut scans = scans.lock().unwrap_or_else(|e| e.into_inner());
@@ -489,8 +494,12 @@ fn err_is_retryable(e: &filmcraft_media::MediaError) -> bool {
 /// Min/max peaks (one per 256 samples at 48 kHz) of audio stream `stream` of `src`, `dur` long.
 #[cfg(test)]
 pub(super) fn source_peaks(src: &dyn filmcraft_media::MediaSource, stream: usize, dur: Tick) -> SourcePeaks {
-    scan_source(src, stream, dur, &mut ScanProgress::default())
+    scan_source(src, stream, dur, &None, &mut ScanProgress::default())
 }
+
+/// Identity of the source a scan belongs to: the item's record of its original file (path, stamp
+/// and content fingerprint), what its proxy was made from, and whether a proxy is attached.
+type ScanIdentity = (Option<FileRecord>, Option<FileRecord>, bool);
 
 /// Peaks scanned so far and the sample the next read starts at: kept across a deferred read so a
 /// retry resumes instead of re-reading the whole source.
@@ -498,22 +507,24 @@ pub(super) fn source_peaks(src: &dyn filmcraft_media::MediaSource, stream: usize
 struct ScanProgress {
     cursor: usize,
     peaks: Vec<(f32, f32)>,
-    /// The scanned range and source size the progress belongs to: a replaced source (relink,
-    /// proxy, reconnect) restarts instead of splicing its peaks onto the old ones.
+    /// The scanned range, source size and source identity the progress belongs to: a replaced
+    /// source (relink, proxy, reconnect) restarts instead of splicing its peaks onto the old
+    /// ones, even when the replacement has the same duration and byte size.
     total: usize,
     file_size: Option<u64>,
+    identity: Option<ScanIdentity>,
 }
 
 /// Continue the scan in `scan` from its cursor, appending peaks: a deferred (or retryable) read
 /// keeps them and the cursor, so the next pass resumes at the failed chunk.
-fn scan_source(src: &dyn filmcraft_media::MediaSource, stream: usize, dur: Tick, scan: &mut ScanProgress) -> SourcePeaks {
+fn scan_source(src: &dyn filmcraft_media::MediaSource, stream: usize, dur: Tick, identity: &Option<ScanIdentity>, scan: &mut ScanProgress) -> SourcePeaks {
     let sr = 48_000u32;
     // clamp in i64 before narrowing, and saturate so the limit itself fits a 32-bit usize
     let total = dur.to_units_floor(sr as i64).max(0).min(MAX_PEAKS.saturating_mul(256) as i64) as usize;
     let file_size = src.info().file_size;
     // the source changed under the saved scan: start over instead of splicing two sources
-    if scan.total != total || scan.file_size != file_size {
-        *scan = ScanProgress { total, file_size, ..Default::default() };
+    if scan.total != total || scan.file_size != file_size || &scan.identity != identity {
+        *scan = ScanProgress { total, file_size, identity: identity.clone(), ..Default::default() };
     }
     let mut out = std::mem::take(&mut scan.peaks);
     out.reserve(((total / 256 + 1).min(INITIAL_PEAKS)).saturating_sub(out.len()));
@@ -817,21 +828,26 @@ mod tests {
         let src = DefersSecondChunk { info: one_stream_info(), starts: std::sync::Mutex::new(vec![]), deferred: std::sync::atomic::AtomicBool::new(false) };
         let dur = Tick(10 * TICKS_PER_SECOND);
         let mut scan = ScanProgress::default();
-        assert!(matches!(scan_source(&src, 0, dur, &mut scan), SourcePeaks::Pending), "the second chunk defers");
+        assert!(matches!(scan_source(&src, 0, dur, &None, &mut scan), SourcePeaks::Pending), "the second chunk defers");
         let first: Vec<i64> = src.starts.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let deferred_start = *first.last().expect("the deferred chunk was read");
-        assert!(matches!(scan_source(&src, 0, dur, &mut scan), SourcePeaks::Ready(_)), "the retry completes");
+        assert!(matches!(scan_source(&src, 0, dur, &None, &mut scan), SourcePeaks::Ready(_)), "the retry completes");
         let all: Vec<i64> = src.starts.lock().unwrap_or_else(|e| e.into_inner()).clone();
         assert_eq!(all[first.len()], deferred_start, "the retry resumed at the deferred chunk instead of re-reading from the start");
     }
 
     /// Progress saved for another source is discarded: a replaced source is scanned from its
-    /// start instead of splicing its peaks onto the old source's.
+    /// start instead of splicing its peaks onto the old source's, even when the replacement has
+    /// the same range and byte size but a different file identity.
     #[test]
     fn a_replaced_source_restarts_instead_of_splicing_scans() {
+        let record = |file: &str| FileRecord { file: file.into(), stamp: None, identity: None };
+        let old_identity: Option<ScanIdentity> = Some((Some(record("old.wav")), None, false));
+        let new_identity: Option<ScanIdentity> = Some((Some(record("new.wav")), None, false));
         let src = DefersSecondChunk { info: one_stream_info(), starts: std::sync::Mutex::new(vec![]), deferred: std::sync::atomic::AtomicBool::new(true) };
-        let mut scan = ScanProgress { cursor: 192_000, peaks: vec![(0.5, 0.5)], total: 7, file_size: None };
-        assert!(matches!(scan_source(&src, 0, Tick(10 * TICKS_PER_SECOND), &mut scan), SourcePeaks::Ready(_)));
+        // same scanned range and (absent) file size as the retry below: only the identity differs
+        let mut scan = ScanProgress { cursor: 192_000, peaks: vec![(0.5, 0.5)], total: 480_000, file_size: None, identity: old_identity };
+        assert!(matches!(scan_source(&src, 0, Tick(10 * TICKS_PER_SECOND), &new_identity, &mut scan), SourcePeaks::Ready(_)));
         assert_eq!(src.starts.lock().unwrap_or_else(|e| e.into_inner())[0], 0, "the scan restarted at the source's start, not the old cursor");
     }
 

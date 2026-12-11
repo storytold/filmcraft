@@ -162,7 +162,12 @@ fn export_here(project: &Arc<Project>, seq: ItemId, settings: &ExportSettings, s
                 progress.total.store(frames.div_ceil(chunk as u64).max(1), Ordering::Relaxed);
                 progress.set_status(format!("Exporting audio ({})", settings.format.label()));
             }
-            a.measure(settings, sources, &cancelled)?;
+            if !a.measure(settings, sources, &cancelled)? {
+                // a deferred read left part of the measurement as silence: refuse before
+                // creating the output, rather than delivering it with unity gain
+                let _ = filmcraft_media::pending::take();
+                return Err(ExportError::Io("media data is still loading; run the export as a stepped job".into()));
+            }
             *progress.loudness.lock().unwrap_or_else(PoisonError::into_inner) = a.loudness;
             let mut out = Out::create(settings)?;
             let io = |e: std::io::Error| ExportError::Io(e.to_string());

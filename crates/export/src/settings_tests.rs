@@ -1609,6 +1609,55 @@ impl MediaSource for BrokenAudio {
     }
 }
 
+/// A source that defers its first audio read (a web reader whose bytes are still loading),
+/// then serves the real source.
+struct DefersFirstAudio(filmcraft_media::SharedSource, Arc<std::sync::atomic::AtomicBool>);
+
+impl MediaSource for DefersFirstAudio {
+    fn info(&self) -> &filmcraft_media::MediaInfo {
+        self.0.info()
+    }
+    fn video_frame(&self, req: FrameRequest) -> filmcraft_media::Result<Arc<filmcraft_frame::VideoFrame>> {
+        self.0.video_frame(req)
+    }
+    fn audio(&self, start: i64, frames: usize, sample_rate: u32) -> filmcraft_media::Result<filmcraft_frame::AudioBuffer> {
+        self.audio_stream(0, start, frames, sample_rate)
+    }
+    fn audio_stream(&self, stream: usize, start: i64, frames: usize, sample_rate: u32) -> filmcraft_media::Result<filmcraft_frame::AudioBuffer> {
+        if !self.1.swap(true, Ordering::SeqCst) {
+            filmcraft_media::pending::mark();
+            return Err(filmcraft_media::MediaError::Decode(filmcraft_media::pending::WOULD_BLOCK_MESSAGE.into()));
+        }
+        self.0.audio_stream(stream, start, frames, sample_rate)
+    }
+}
+
+#[test]
+fn a_blocking_export_refuses_an_incomplete_measurement_before_creating_the_output() {
+    let (p, seq, mut sources) = matte([0.0, 0.0, 0.0, 1.0], 64, 36, Some(-6.0));
+    // two seconds of audio: the measurement reads two one-second chunks, the first deferred
+    let mut p = Arc::unwrap_or_clone(p);
+    for it in p.sequence_mut(seq).unwrap().audio_tracks[0].items.iter_mut() {
+        it.duration = Tick(2 * TICKS_PER_SECOND);
+    }
+    let p = Arc::new(p);
+    let deferred = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    for source in sources.0.values_mut() {
+        *source = Arc::new(DefersFirstAudio(source.clone(), deferred.clone()));
+    }
+    let dir = Scratch::new("pending-measure");
+    let wav = dir.path("pending.wav");
+    std::fs::write(&wav, b"existing output").unwrap();
+    let mut s = ExportSettings { format: Format::Wav, path: wav.clone(), ..Default::default() };
+    s.effects.loudness = LoudnessNormalization { enabled: true, target_lufs: -14.0, true_peak_dbtp: -2.0 };
+    let result = export(&p, seq, &s, &sources, &Progress::default());
+    assert!(
+        matches!(&result, Err(ExportError::Io(m)) if m.contains("still loading")),
+        "a deferred measurement must refuse the blocking export, got {result:?}"
+    );
+    assert_eq!(std::fs::read(&wav).unwrap(), b"existing output", "the output was created/truncated despite the incomplete measurement");
+}
+
 #[test]
 fn a_decode_failure_in_the_mix_is_an_export_error_not_a_silent_gap() {
     let (p, seq, mut sources) = matte([0.0, 0.0, 0.0, 1.0], 64, 36, Some(-6.0));
