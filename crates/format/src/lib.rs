@@ -468,7 +468,7 @@ mod tests {
     /// read, opens all the same.
     #[test]
     fn the_view_is_kept_beside_the_project_and_never_stops_a_file_from_opening() {
-        use filmcraft_project::{ItemId, SequenceSettings, SequenceView, TimelineUiSettings};
+        use filmcraft_project::{SequenceSettings, SequenceView, TimelineUiSettings};
         let mut p = Project::new("Tabs");
         let seq = p.new_sequence("Sequence 01", SequenceSettings::default(), 1, 1, None);
         let view = ProjectView {
@@ -522,7 +522,7 @@ mod tests {
 
     #[test]
     fn unreadable_pending_fit_data_does_not_discard_the_rest_of_the_project_view() {
-        use filmcraft_project::{ItemId, SequenceSettings, SequenceView, TimelineUiSettings};
+        use filmcraft_project::{SequenceSettings, SequenceView, TimelineUiSettings};
         let mut project = Project::new("Preserve valid view");
         let sequence = project.new_sequence("Sequence 01", SequenceSettings::default(), 1, 1, None);
         let view = ProjectView {
@@ -544,7 +544,6 @@ mod tests {
         assert_eq!(loaded_view.active_sequence, Some(sequence));
         assert_eq!(loaded_view.sequences.get(&sequence), view.sequences.get(&sequence));
         assert_eq!(loaded_view.playheads.get(&sequence), view.playheads.get(&sequence));
-        let _ = ItemId(0);
     }
     /// A clip with unresolved "auto" points (NaN) is written with `null` coordinates. Such a file
     /// used to be refused as damaged; it opens, and the points are still "auto".
