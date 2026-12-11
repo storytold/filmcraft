@@ -110,7 +110,8 @@ SUBCOMMANDS
   --version                     print the version
 
 OPTIONS
-  --project <p.fcproj>          open this project first (headless)
+  --project <p.fcproj>          open this project first (headless); edits are kept only with
+                                --save or --save-as (without them, stderr warns they were dropped)
   --demo                        open the built-in demo project (headless)
   --save                        save the project back to --project when done; runs saving one
                                 project take turns, so each edits what the last one saved
@@ -230,11 +231,34 @@ impl Backend {
                 None => Some(self.exec("file.save", json!({})).await),
             }
         } else {
+            // the session ends with this process: say so when its edits are about to be dropped,
+            // or a run that exits 0 looks like it changed the project (#4607)
+            if let Backend::Local(s) = &*self
+                && s.is_dirty()
+            {
+                diag(format_args!("{}", unsaved_warning(s.path.as_deref(), a.opt("--project"))));
+            }
             None
         };
         if let Some(Err(e)) = r {
             fail(format!("saving: {e}"));
         }
+    }
+}
+
+/// The stderr line for a run that left unsaved edits without `--save` or `--save-as`.
+/// When the active project differs from `--project`, `--save` would write it over the launch file,
+/// so suggest `file.save` in the script or `--save-as` instead; when there is no active path,
+/// suggest `--save-as` only.
+fn unsaved_warning(active: Option<&str>, launch: Option<&str>) -> String {
+    match active {
+        Some(active) if launch == Some(active) => {
+            format!("filmcraft-cli: warning: the changes were not saved to {active}; add --save to write them back, or --save-as <p.fcproj> to write a copy")
+        }
+        Some(active) => format!(
+            "filmcraft-cli: warning: the changes were not saved to {active}; run file.save in the script to write them back, or add --save-as <p.fcproj> to write a copy"
+        ),
+        None => "filmcraft-cli: warning: the changes were not saved; add --save-as <p.fcproj> to write them to a project file".to_string(),
     }
 }
 
@@ -878,6 +902,26 @@ mod format_tests {
             assert_eq!(super::absolute(&link.to_string_lossy()), link.to_string_lossy());
             std::fs::remove_dir_all(&dir).unwrap();
         }
+    }
+
+    #[test]
+    fn unsaved_warning_names_active_project_and_omits_save_flag_when_switched() {
+        let same = super::unsaved_warning(Some("a.fcproj"), Some("a.fcproj"));
+        assert!(same.contains("the changes were not saved to a.fcproj") && same.contains("add --save") && same.contains("--save-as"), "{same}");
+
+        let switched = super::unsaved_warning(Some("b.fcproj"), Some("a.fcproj"));
+        assert!(switched.contains("the changes were not saved to b.fcproj"), "{switched}");
+        assert!(switched.contains("file.save") && switched.contains("--save-as"), "{switched}");
+        assert!(!switched.contains("a.fcproj") && !switched.contains("--save "), "{switched}");
+
+        let opened = super::unsaved_warning(Some("b.fcproj"), None);
+        assert!(opened.contains("the changes were not saved to b.fcproj"), "{opened}");
+        assert!(opened.contains("file.save") && opened.contains("--save-as"), "{opened}");
+        assert!(!opened.contains("--save "), "{opened}");
+
+        let untitled = super::unsaved_warning(None, Some("a.fcproj"));
+        assert!(untitled.contains("the changes were not saved;") && untitled.contains("--save-as"), "{untitled}");
+        assert!(!untitled.contains("a.fcproj") && !untitled.contains("--save ") && !untitled.contains("file.save"), "{untitled}");
     }
 
     #[test]
