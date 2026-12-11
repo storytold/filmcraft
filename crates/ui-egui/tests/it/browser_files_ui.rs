@@ -111,12 +111,19 @@ fn the_save_prompt_saves_a_never_saved_project_in_a_browser() {
                 d.click(&format!("home.file.{command}"));
             }
             d.frames(3);
+            if command == "newProject" {
+                // a browser has no folder to choose
+                assert!(d.has("newProject.name") && !d.has("newProject.location"));
+                d.click("newProject.create");
+                d.frames(3);
+            }
         };
         let save = |d: &mut Driver| {
             d.ok("ui.dialog.confirm", json!({"dialog": "top", "choice": "save"}));
             d.frames(3);
         };
-        let prompt = |d: &mut Driver| d.ok("ui.inspect", json!({}))["dialogs"].as_array().is_some_and(|ds| ds.iter().any(|d| d["key"] == command));
+        let key = if command == "newProject" { "newProject.save" } else { command };
+        let prompt = |d: &mut Driver| d.ok("ui.inspect", json!({}))["dialogs"].as_array().is_some_and(|ds| ds.iter().any(|d| d["key"] == key));
         // a save that fails keeps the project and the prompt
         table.1.store(true, Ordering::Relaxed);
         start(&mut d);
@@ -145,6 +152,19 @@ fn the_save_prompt_saves_a_never_saved_project_in_a_browser() {
         d.exec("file.open", json!({"path": project}));
         assert!(d.app().session.project.sequences().any(|s| s.name == "Mix"), "{command}: the project was saved");
     }
+}
+
+/// File ▸ Import offers every timeline document the importer reads, Premiere projects included.
+#[test]
+fn import_offers_every_document_the_importer_reads() {
+    let mut d = Driver::new(Arc::new(Table::default()));
+    d.ok("ui.menu.invoke", json!({"id": "file.import"}));
+    d.frames(2);
+    let offered = d.files.requests()[0].filters[0].extensions.clone();
+    for ext in filmcraft_engine::interchange::EXTENSIONS.into_iter().chain(["fcproj", "srt", "mp4"]) {
+        assert!(offered.iter().any(|o| o == ext), "{ext}: {offered:?}");
+    }
+    assert!(offered.iter().any(|o| o == "prproj"));
 }
 
 /// File ▸ Open and the relink pickers answered by reference reach the window intake, which opens

@@ -415,7 +415,8 @@ impl ct::TimelineModel for SequenceModel<'_> {
     }
 
     fn in_out(&self) -> (Option<Tick>, Option<Tick>) {
-        (self.seq.mark_in, self.seq.mark_out.map(|o| o + self.seq.settings.frame_rate.frame_duration()))
+        // the panel adds the Out mark's frame itself
+        (self.seq.mark_in, self.seq.mark_out)
     }
 
     fn work_area(&self) -> Option<TimeRange> {

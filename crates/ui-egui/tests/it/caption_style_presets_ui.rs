@@ -84,7 +84,7 @@ fn the_preset_form_closes_when_another_project_opens() {
     d.ok("ui.click", json!({"id": "text.captions.style.preset.openSave"}));
     d.frames(2);
     assert!(!d.ids("text.captions.style.preset.ok").is_empty(), "the form is open");
-    d.app().session.execute("file.openDemoProject", json!({})).expect("another project");
+    d.app().session.execute("file.openDemoProject", json!({"force": true})).expect("another project");
     d.frames(3);
     assert!(d.ids("text.captions.style.preset.ok").is_empty(), "the form closed with its project");
     assert!(d.app().session.caption_style_presets.all().is_empty(), "nothing was saved");

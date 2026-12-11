@@ -1,6 +1,6 @@
 # Architecture
 
-> **Last reviewed:** 2026-10-10 · **Last updated:** 2026-10-10 · **Change:** trivial (status line, revision history and roadmap link added; content checked against the crate list) · **Target:** Adobe Premiere Pro 2026 (26.5.2)
+> **Last reviewed:** 2026-10-10 · **Last updated:** 2026-12-10 · **Change:** trivial (AVI `vprp` added to the sources of the pixel aspect ratio, #5708) · **Target:** Adobe Premiere Pro 2026 (26.5.2)
 
 FilmCraft is a Cargo workspace of small crates with strictly enforced layering. The engine is
 headless: every feature can be reached without a window, and the egui UI is one client among the
@@ -60,7 +60,7 @@ and `filmcraft-cli`.
 | `tts` | L2 | text to speech: `Voice` trait, voice catalogue, pause markers, built-in formant voices; Kokoro-82M natural voices on candle and their pinned package catalogue (feature `kokoro`) and its verified downloader (feature `download`). Same-layer edge to `tts-text` |
 | `tts-text` | L2 | text front end for narration: normalizer (numbers, money, dates, acronyms, pauses) and English pronunciation (CMUdict + letter-to-sound) to Kokoro phonemes |
 | `codecs` | L2 | container + codec hub: MP4/MOV, MKV, MXF, Ogg and MPEG TS / PS / video elementary stream sources, GOP-aware seeking, decoder registry, audio decoding |
-| `interchange` | L2 | EDL, FCP7 XML, FCPXML, OTIO, AAF (on `cfb`) and OMF 2.0 import/export (no file I/O; the engine supplies rendered audio essence) ([README](../crates/interchange/README.md)) |
+| `interchange` | L2 | EDL, FCP7 XML, FCPXML, OTIO, AAF (on `cfb`) and OMF 2.0 import/export, `.prproj` import (craft-libs `craft-prproj`) (no file I/O; the engine supplies rendered audio essence) ([README](../crates/interchange/README.md)) |
 | `render` | L3 | sequence evaluation, CPU compositor, video effects (`effects`, `vfx`; effects needing other frames or tracks read them through `vfx::FxEnv`), transitions, audio mix |
 | `gpu` | L3 | wgpu compositor (WGSL) |
 | `golden` | L3 | test-only: golden-image tests of the CPU renderer and GPU-vs-CPU parity; empty library, dev-dependencies only |
@@ -218,7 +218,7 @@ file ──► codecs (MP4/MOV, MKV, audio)        demux + decode, GOP-aware see
   thumbnails, playback and export. The engine's `MediaPool` creates one per project item, lazily,
   through registered openers (`codecs::openers()`: MP4/MOV, MKV/WebM, audio files).
 - **Pixel aspect ratio.** Demuxers report it in `VideoStreamInfo::par` (MP4/MOV `pasp`, Matroska
-  display size, MXF aspect ratio, MPEG sequence header / VUI); Interpret Footage's
+  display size, MXF aspect ratio, AVI OpenDML `vprp`, MPEG sequence header / VUI); Interpret Footage's
   `Interpretation::par` overrides it (`clip.interpretFootage {pixelAspect}`), and
   `SequenceSettings::par` is the sequence's. Both go through `project::checked_par` (a zero term
   or more than 8:1 either way = square). `render::motion_matrix` works in square display units,
@@ -230,10 +230,34 @@ file ──► codecs (MP4/MOV, MKV, audio)        demux + decode, GOP-aware see
 - **Offline media and proxies.** The pool caches each item's source per reference (path, offline
   flag), so relinking and undo take effect at once. Media that can't be opened renders the offline
   slate (`render::offline`) instead of failing. With proxies enabled, an item with a proxy reads
-  it through `ProxySource`, which reports the original's size. Export always uses
-  `MediaPool::full_res_provider`. Background jobs (exports, Render Previews, proxies) open their
-  own copy of each file they can stream (`MediaPool::own_source`, `PoolProvider::own_sources`),
-  so they never take turns with the monitors on one decoder. See [project-files.md](project-files.md#media-offline-relinking-proxies-ingest).
+  it through `ProxySource`, which reports the original's size. The project holds two records of
+  a file (`FileRecord`: the file, its stamp and its identity, all from one read of it): each
+  item's record of its original (`MediaClip::last_read`), taken by the open that reads the file
+  (import, the media watcher, a relink, and the job an opened project starts for the files its
+  proxies' records need, `Session::read_anew`), and
+  what its proxy was made from (`MediaClip::proxy_made_from`). A proxy is current only where the
+  two prove it was made from the item's file, by identity and by stamp wherever the files are,
+  and stale otherwise (`MediaClip::proxy_is_stale`, decided from the project alone): the item then
+  reads the original, as it does when the proxy is missing or won't open. Every read is also kept
+  as the latest at the path its item names, beside the watcher's stamp of that path
+  (`Session::media_stamps`); every item on the path takes a read of the watcher's at once, a
+  read anew once its job finishes (`Session::poll_reads`), and any read at a history change
+  (`Session::take_latest_reads`): what was read of a file is a fact
+  about the file, not an edit. An item whose record changes so lets go of the source opened under
+  the old one. Export
+  always uses `MediaPool::full_res_provider`. Background jobs open their own copy of a file, so
+  they never take turns with the monitors on one decoder. Exports and Render Previews open one of
+  each file they can stream (`MediaPool::own_source`, `PoolProvider::own_sources`). Proxy and transcode jobs open one of every file, and each output
+  records what its copy read, taken through its own reader (`ByteReader::modified`,
+  `relink::identity_of_reader`; `MediaPool::open_copy`). See
+  [project-files.md](project-files.md#media-offline-relinking-proxies-ingest).
+- **Opens racing changes.** The pool opens files outside its lock, so an item can change while
+  one opens: the watcher reads the file replaced on disk, the item is removed, the pool is
+  cleared. Each item has a generation that every such change advances. An open caches its source,
+  and changes the item's offline reason, only if the item's generation is still the one it read
+  before it began; otherwise it is dropped and the item resolved again from what is cached now.
+  So an open that began before a file was replaced never caches the old file over the new one,
+  while opens that overlap only each other are all cached, the last one kept.
 - **Seeking.** `codecs::Mp4Source` seeks to the preceding sync sample and decodes forward, caching
   every frame of the GOP. Sequential playback reuses the decoder. Decoders implement
   `codecs::VideoDecoder`. `register_video_decoder` puts a factory in front of the built-in ones, so a
@@ -475,11 +499,11 @@ stereo / mono track ──5.1 panner───┼─► 5.1 submix / 5.1 Mix ─�
 
 ### 5.1.2 Voice-over recording
 
-**Voice-over recording** (`engine::voiceover`, `audio.voiceover.*`). The record point R is the playhead, or the In point when In/Out are set (punch-in; punch-out at Out). Playback starts the pre-roll before it (C = max(0, R − pre-roll)) and the input is captured from C. When the UI's audio clock really starts, `audio.voiceover.sync` restarts the capture there. `audio.voiceover.stop` keeps the audio from R to min(stop, Out), writes a mono 32-bit float WAV `<Name> <n>.wav` (Scratch Disks ▸ Captured, else next to the project, else the data or temporary directory), imports it and overwrites it onto the record track at R as one undo step. The record track is the given one, else the record-armed one, else the first targeted one. Input goes through the `AudioInput` trait: cpal in the desktop app (`apps/filmcraft/src/audio_in.rs`, on its own thread), and `SyntheticInput` headless, which produces exactly the samples the timeline asks for so recordings land sample-accurately. Voice-Over Record Settings (Source, Input channel, Name, Countdown Sound Cues, Pre-/Post-roll) are preferences (`voiceOver`). The track header's microphone records or stops, and a right-click opens the settings dialog. Countdown beeps (1 kHz, 100 ms, each whole second of pre-roll and at R) are mixed into playback, an overlay counts down, and playback stops at Out + post-roll. A take records anywhere, also on the empty timeline past the end of the sequence: starting it never returns the playhead to the beginning, and playback keeps going past the end until the take is stopped.
+**Voice-over recording** (`engine::voiceover`, `audio.voiceover.*`). The record point R is the playhead, or the In point when In/Out are set (punch-in; punch-out P at the end of the Out frame, one frame after the Out mark). Playback starts the pre-roll before it (C = max(0, R − pre-roll)) and the input is captured from C. When the UI's audio clock really starts, `audio.voiceover.sync` restarts the capture there. `audio.voiceover.stop` keeps the audio from R to min(stop, P), writes a mono 32-bit float WAV `<Name> <n>.wav` (Scratch Disks ▸ Captured, else next to the project, else the data or temporary directory), imports it and overwrites it onto the record track at R as one undo step. The record track is the given one, else the record-armed one, else the first targeted one. Input goes through the `AudioInput` trait: cpal in the desktop app (`apps/filmcraft/src/audio_in.rs`, on its own thread), and `SyntheticInput` headless, which produces exactly the samples the timeline asks for so recordings land sample-accurately. Voice-Over Record Settings (Source, Input channel, Name, Countdown Sound Cues, Pre-/Post-roll) are preferences (`voiceOver`). The track header's microphone records or stops, and a right-click opens the settings dialog. Countdown beeps (1 kHz, 100 ms, each whole second of pre-roll and at R) are mixed into playback, an overlay counts down, and playback stops at P + post-roll. A take records anywhere, also on the empty timeline past the end of the sequence: starting it never returns the playhead to the beginning, and playback keeps going past the end until the take is stopped.
 
 ### 5.1.2a Text to Speech (narrations)
 
-**Narrations** (`engine::narration`, `tts.*`; voices in `filmcraft-tts`). The Text to Speech panel (Window ▸ Text to Speech) writes a script with pause markers (`[pause 1s]`), a voice, a vocal pitch and a pace; `tts.create` synthesizes it, writes `Narration <n>.wav` (mono 32-bit float, 24 kHz, where voice-over recordings go), imports it and places it at the playhead on the first free targeted audio track, else the first free audio track, else a new one, as one undo step. The settings are kept per generated item in `Project::narrations` (schema v14). Selecting a narration clip loads it into the panel; `tts.edit` writes a new file (beside the previous one) and swaps the clip to it, keeping the clip's start, duration and speed: longer speech is kept whole in the file but plays only to the clip's end; shorter speech is padded with silence to the clip's length. The old item and narration stay, so undo is exact. `tts.preview` synthesizes without changing the project and the UI plays `Session::tts_preview` on the audio output. Built-in voices are an original formant synthesizer (robotic, no download). The natural voices (feature `neural-voices` of the desktop app, off by default like `whisper`) are Kokoro-82M on candle (`filmcraft-tts`) fed by `filmcraft-tts-text` (normalizer, CMUdict + letter-to-sound); their 336 MB package is downloaded once after the user confirms (`tts.downloadVoices`, a job). The UI synthesizes with `tts.render` (a job filling `Session::tts_cache`) and then runs create / edit / preview, which use the cache.
+**Narrations** (`engine::narration`, `tts.*`; voices in `filmcraft-tts`). The Text to Speech panel (Window ▸ Text to Speech) writes a script with pause markers (`[pause 1s]`), a voice, a vocal pitch and a pace; `tts.create` synthesizes it, writes `Narration <n>.wav` (mono 32-bit float, 24 kHz, where voice-over recordings go), imports it and places it at the playhead on the first free targeted audio track, else the first free audio track, else a new one, as one undo step. The settings are kept per generated item in `Project::narrations` (schema v14). Selecting a narration clip loads it into the panel; `tts.edit` writes a new file (beside the previous one) and swaps the clip to it, keeping the clip's start, duration and speed: longer speech is kept whole in the file but plays only to the clip's end; shorter speech is padded with silence to the clip's length. The old item and narration stay, so undo is exact. `tts.preview` synthesizes without changing the project and the UI plays `Session::tts_preview` on the audio output. Built-in voices are an original formant synthesizer (robotic, no download). The natural voices (feature `neural-voices` of the desktop app, off by default) are Kokoro-82M on candle (`filmcraft-tts`) fed by `filmcraft-tts-text` (normalizer, CMUdict + letter-to-sound); their 336 MB package is downloaded once after the user confirms (`tts.downloadVoices`, a job). The UI synthesizes with `tts.render` (a job filling `Session::tts_cache`) and then runs create / edit / preview, which use the cache.
 
 ### 5.1.3 Remix
 
@@ -579,7 +603,8 @@ frame (Y'CbCr/RGB + metadata) ─► source colour space: Interpret Footage over
   primaries, the metadata holds a default (BT.709 transfer and primaries, the matrix by frame
   size); `media.colorInfo`'s `assumed` and `probe`'s `video.color_assumed` say which.
 - **Maths** in `filmcraft-color` (`transform`, `log`, `spaces`; formulas and sources in
-  [crates/color/README.md](../crates/color/README.md)); the renderer side is `render::colorman`.
+  [crates/color/README.md](../crates/color/README.md)), with the HLG OOTF and its system gamma
+  from craft-libs' `craft_color_transform::hlg`; the renderer side is `render::colorman`.
 - **Fast path.** A Rec. 709 sequence without wide gamut and media whose metadata says Rec. 709 /
   sRGB decodes exactly as before, and its layers stay on the GPU. Display-referred HDR/wide-gamut
   Y'CbCr on a plain Rec. 709 sequence also stays on the GPU: `GpuInputParams` carries the curve,
@@ -591,7 +616,8 @@ frame (Y'CbCr/RGB + metadata) ─► source colour space: Interpret Footage over
   phones and Apple's own conversion, no second tone map); `bt2446` keeps the 1000-nit OOTF
   plus BT.2446-1 Method A (the broadcast convention). Either way the same conversion is
   shared by Source, automatic HLG input into an SDR sequence, HLG sequence monitoring
-  (the output transform composes the two OOTFs into one luma ratio) and SDR export.
+  (with the default OOTF conversion, the output transform runs the reference display's
+  inverse OOTF, then the SDR display's) and SDR export.
   SDR output is relative linear BT.709 before sRGB display encoding. The HDR working
   scale remains 203 cd/m² = 1, and HDR export bypasses SDR conversion. Projects without
   the setting default to the OOTF conversion.
@@ -605,10 +631,11 @@ frame (Y'CbCr/RGB + metadata) ─► source colour space: Interpret Footage over
   Range**): `filmcraft_color::GradeSpace` (PQ: `PQ⁻¹(nits/10000) / PQ⁻¹(white/10000)`; HLG: the
   BT.2100 inverse OOTF of a display with that peak, then the OETF). So the sliders and curves span
   0 … HDR White like black … white in SDR, exposure is stops of light, and highlights above HDR
-  White pass through (contrast leaves them alone; **HDR Specular** scales them). Rec. 709
-  sequences grade exactly as before. HSL Secondary ▸ Refine: **Denoise** (median of the key,
-  radius 1–3 px) and **Blur** (Gaussian of the key, σ ≤ 20 px), both scaled with the playback
-  resolution.
+  White continue above it (contrast keeps their distance from HDR White, so positive contrast
+  leaves them alone and negative contrast moves them with white, without a step; **HDR Specular**
+  scales their distance from the graded white). Rec. 709 sequences grade exactly as before. HSL
+  Secondary ▸ Refine: **Denoise** (median of the key, radius 1–3 px) and **Blur** (Gaussian of the
+  key, σ ≤ 20 px), both scaled with the playback resolution.
 - **HDR metadata.** `VideoStreamInfo::hdr` (`HdrMetadata`: ST 2086 mastering luminance, MaxCLL,
   MaxFALL) is read from `mdcv` / `clli` (MP4 / MOV) and Matroska `MasteringMetadata` / `MaxCLL` /
   `MaxFALL`. PQ media tone mapped into an SDR working space uses it as the BT.2390 source peak
@@ -620,6 +647,9 @@ frame (Y'CbCr/RGB + metadata) ─► source colour space: Interpret Footage over
   frame header, `colr`, and for PQ `mdcv` (BT.2020 / D65, 1000 / 0.0001 cd/m²) and `clli`
   (MaxCLL/MaxFALL 0 = unknown, they are not measured) plus the matching H.264 SEI. `sdr: true`
   exports the tone-mapped SDR picture instead; render previews always do.
+- **SDR export depth.** Encoders that code more than 8 bits (ProRes, APV, DNxHR HQX, on their own or
+  in MXF) get the composited picture as sRGB-encoded floats, so a 10-bit source keeps its codes in
+  the file. All other encoders get RGBA8. ProRes 4444 with alpha keeps an 8-bit alpha.
 - **Monitors / display colour management.** The monitors are SDR (sRGB-encoded RGBA8 textures):
   HDR sequences are shown tone mapped. macOS EDR (extended-range `CAMetalLayer` output) is not
   wired up: HDR values above SDR white are never sent to the display. Dolby Vision per-frame
@@ -659,7 +689,9 @@ multi-camera clip = nested source + TrackItem::multicam {enabled, angle}
   Recordings with different gains, microphones (filtered), 0 dB SNR noise or a strong echo are
   aligned to the sample; two 10-minute recordings take ~2.4 s (release). Clips are placed on frame
   boundaries with the sub-frame remainder taken from their source In, so video stays on frames
-  while audio keeps sample accuracy.
+  while audio keeps sample accuracy. `clip.synchronize` leaves a clip whose audio match is not
+  reliable where it is and lists it in `skipped` (`moveUnreliable` moves it anyway); a sync that
+  would overwrite such a clip is refused as a whole.
 - **Render.** `render::item_layer` renders a multi-camera clip's angle track only
   (`render_seq_tracks`); `render::audio` mixes the nested source with only the audible tracks
   (`Sequence::with_angle_audio`). Nested audio now plays at all (it was skipped when the nest had
@@ -747,7 +779,8 @@ file.exportMedia {path, preset?, settings?, format?, range?, …}     export.qui
 Video encoders implement `export::VideoEncoder`. Codec crates plug in with `register_encoder` and
 `register_audio_encoder`.
 
-Timelines can be exchanged as EDL, FCP7 XML, FCPXML, OTIO, AAF or OMF. `file.import` detects these
+Timelines can be exchanged as EDL, FCP7 XML, FCPXML, OTIO, AAF or OMF, and Premiere Pro projects
+(`.prproj`, found by their extension) can be imported, not written. `file.import` detects these
 formats and merges the result into the project as one undoable step (AAF / OMF embedded audio is
 written next to the document first). `file.import {replace: true}` starts from an empty project
 with the same name (`file.newProject`) so a headless import→export round-trip contains only the
@@ -823,3 +856,4 @@ native menus) in `apps/filmcraft`. [roadmap.md](roadmap.md) has the milestone st
 | Date | Change | Summary |
 |---|---|---|
 | 2026-10-10 | trivial | Status line and revision history added; milestone link points at docs/roadmap.md |
+| 2026-12-10 | trivial | §5 Pixel aspect ratio: AVI files report the frame aspect of their OpenDML video properties header (`vprp`) (#5708) |

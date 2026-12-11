@@ -2,12 +2,13 @@
 //!
 //! The settings edit the duration, alignment, direction and effect parameters. The adjacent
 //! timeline shows the outgoing clip, transition, incoming clip, cut and ruler; its span edits
-//! change the transition, while a cut drag rolls the clips together on release.
+//! change the transition, while a cut drag rolls the clips together on release. A right-click on a transition in the
+//! Timeline opens the same settings in a popup.
 //!
 //! Automation keys begin with `effectControls.transition`: `duration`, `alignment` and its
 //! `option.<id>` parts, `reverse`, `reset`, `param.<id>`, and `timeline` with its `ruler`, `a`,
 //! `b`, `span`, `span.in`, `span.out`, `cut`, `cut.a` and `cut.b` parts. The divider is
-//! `effectControls.divider`; the duration form uses `transitionDuration.value`, `.ok` and
+//! `effectControls.divider`; the popup's keys begin with `timeline.transitionSettings`, and the duration form uses `transitionDuration.value`, `.ok` and
 //! `.cancel`.
 
 use craft::behavior::Axis;
@@ -22,13 +23,16 @@ use craft::timeline::{
 };
 use craft::ui::buttons::Button;
 use craft::ui::choice::Checkbox;
-use craft::ui::contract::{Bind, Entry, LabelScheme, Outcome as _, Props as _, Scroll, Show as _, ShowContainer as _, SizeLimits, Sizing};
+use craft::ui::contract::overlay::Anchor;
+use craft::ui::contract::{Bind, Entry, LabelScheme, LeastWidth, Outcome as _, Props as _, Scroll, Show as _, ShowContainer as _, SizeLimits, Sizing};
 use craft::ui::display::{Divider, Shade, Text};
 use craft::ui::docking::{DockSizes, SourceKind, SplitArea, SplitFramesCx, tree::FrameRules};
 use craft::ui::form::{Field, FieldGroup};
 use craft::ui::layout_components::Stack;
 use craft::ui::patterns::form_dialogs::{DialogFields, HostedParamDialog, Param, ParamDialog, ParamResult};
 use craft::ui::pickers::Select;
+use craft::ui::popover::Popover;
+use craft::ui::style::TypeRole;
 use egui::Rect;
 use filmcraft_edit::transitions::{self as trn, Alignment};
 use filmcraft_project::{Transition, TransitionId};
@@ -108,99 +112,113 @@ fn settings(app: &mut FilmcraftApp, ui: &mut egui::Ui, id: TransitionId) {
 }
 
 fn settings_form(app: &mut FilmcraftApp, ui: &mut egui::Ui, id: TransitionId) {
+    let Some((x, ..)) = lookup(app, id) else { return };
+    let seq_name = app.session.state.active_sequence.and_then(|i| app.session.project.item(i)).map(|i| i.name.clone()).unwrap_or_default();
+    Text::new(format!("{seq_name} · {}", name_of(&x))).shade(Shade::Muted).show(ui);
+    Stack::new().fill().scroll(Scroll::vertical()).show(ui, |ui, _| fields(app, ui, id, "effectControls.transition"));
+}
+
+fn name_of(x: &Transition) -> String {
+    x.effect.def().map_or(x.effect.effect.as_str(), |d| d.name).to_string()
+}
+
+/// The popup a right-click on a transition in the Timeline opens at `anchor`: its settings. Whether it stays open.
+pub(super) fn popup(app: &mut FilmcraftApp, ui: &mut egui::Ui, id: TransitionId, anchor: &Anchor) -> bool {
+    let Some((x, ..)) = lookup(app, id) else { return false };
+    let mut open = true;
+    let popover = Popover::new(tl!("Transition settings"), Bind::bound(&mut open))
+        .automation_key("timeline.transitionSettings")
+        .overlay(|overlay| overlay.anchor(anchor.clone()))
+        .least_width(LeastWidth::Popover);
+    let _ = popover.show(ui, |ui, _| {
+        Text::new(name_of(&x)).role(TypeRole::Title).show(ui);
+        fields(app, ui, id, "timeline.transitionSettings");
+    });
+    open
+}
+
+/// The settings of transition `id`, each applied as it changes, with the automation keys under `key`.
+fn fields(app: &mut FilmcraftApp, ui: &mut egui::Ui, id: TransitionId, key: &'static str) {
     let Some((x, align, max_frames)) = lookup(app, id) else { return };
     let Some(seq) = app.session.active_sequence() else { return };
     let (rate, drop_frame) = (seq.settings.frame_rate.sane(), seq.settings.drop_frame);
-    let seq_name = app.session.state.active_sequence.and_then(|i| app.session.project.item(i)).map(|i| i.name.clone()).unwrap_or_default();
     let def = x.effect.def();
-    let name = def.map_or(x.effect.effect.as_str(), |d| d.name).to_string();
     let one_sided = x.from.is_none() || x.to.is_none();
-    Text::new(format!("{seq_name} · {name}")).shade(Shade::Muted).show(ui);
-    Stack::new().fill().scroll(Scroll::vertical()).show(ui, |ui, _| {
-        FieldGroup::new(tl!("Transition settings")).labels(LabelScheme::Inspector).show(ui, |ui, _| {
-            // Each control starts at the value column; the alignment menu and the check box are as wide as their content.
-            Field::new(tl!("Duration")).show(ui, |ui, _| {
-                let mut duration = x.duration;
-                let format = TimeFormat::timecode(rate).drop_frame(drop_frame);
-                // A boxed field as wide as its timecode, as production's.
-                let shown = TimecodeField::new(tl!("Duration"), Bind::bound(&mut duration), format)
-                    .sizing(Sizing::Content)
-                    .min(rate.tick_of(1))
-                    .max(rate.tick_of(max_frames))
-                    .automation_key("effectControls.transition.duration")
-                    .show(ui);
-                for event in &shown.edit.events {
-                    let frames = rate.frame_at(event.value().copied().unwrap_or(x.duration));
-                    if let Err(error) = crate::value_edit::run(
-                        app,
-                        event,
-                        "sequence.setTransition",
-                        json!({"transition": id.0, "frames": frames}),
-                        &format!("transition:{}", id.0),
-                    ) {
-                        app.ui.status = error;
-                    }
+    FieldGroup::new(tl!("Transition settings")).labels(LabelScheme::Inspector).show(ui, |ui, _| {
+        // Each control starts at the value column; the alignment menu and the check box are as wide as their content.
+        Field::new(tl!("Duration")).show(ui, |ui, _| {
+            let mut duration = x.duration;
+            let format = TimeFormat::timecode(rate).drop_frame(drop_frame);
+            // A boxed field as wide as its timecode, as production's.
+            let shown = TimecodeField::new(tl!("Duration"), Bind::bound(&mut duration), format)
+                .sizing(Sizing::Content)
+                .min(rate.tick_of(1))
+                .max(rate.tick_of(max_frames))
+                .automation_key(format!("{key}.duration"))
+                .show(ui);
+            for event in &shown.edit.events {
+                let frames = rate.frame_at(event.value().copied().unwrap_or(x.duration));
+                if let Err(error) =
+                    crate::value_edit::run(app, event, "sequence.setTransition", json!({"transition": id.0, "frames": frames}), &format!("transition:{}", id.0))
+                {
+                    app.ui.status = error;
                 }
-            });
-            Divider::horizontal().show(ui);
-            Field::new(tl!("Alignment")).sizing(Sizing::Content).show(ui, |ui, _| {
-                let entries: Vec<_> = Alignment::MENU
-                    .into_iter()
-                    .enumerate()
-                    .map(|(i, a)| Entry::new(i as u8, crate::i18n::t(a.label()).to_string()).key(format!("option.{}", a.id())))
-                    .collect();
-                let mut value = Alignment::MENU.iter().position(|a| *a == align).map_or(3, |i| i as u8);
-                let shown = Select::new(tl!("Alignment"), Bind::bound(&mut value), &entries)
-                    .placeholder(crate::i18n::t(Alignment::Custom.label()).to_string())
-                    .sizing(Sizing::Content)
-                    .enabled(!one_sided)
-                    .automation_key("effectControls.transition.alignment")
-                    .show(ui);
-                for event in &shown.events {
-                    let a = event.value().and_then(|v| Alignment::MENU.get(usize::from(*v))).copied().unwrap_or(align);
-                    if let Err(error) = crate::value_edit::run(
-                        app,
-                        event,
-                        "sequence.setTransition",
-                        json!({"transition": id.0, "align": a.id()}),
-                        &format!("transition:{}", id.0),
-                    ) {
-                        app.ui.status = error;
-                    }
-                }
-            });
-            Divider::horizontal().show(ui);
-            Field::new(tl!("Reverse")).sizing(Sizing::Content).show(ui, |ui, _| {
-                let mut reverse = x.reverse;
-                let shown = Checkbox::new(Bind::bound(&mut reverse)).sizing(Sizing::Content).automation_key("effectControls.transition.reverse").show(ui);
-                for event in &shown.events {
-                    let reverse = event.value().copied().unwrap_or(x.reverse);
-                    if let Err(error) = crate::value_edit::run(
-                        app,
-                        event,
-                        "sequence.setTransition",
-                        json!({"transition": id.0, "reverse": reverse}),
-                        &format!("transition:{}", id.0),
-                    ) {
-                        app.ui.status = error;
-                    }
-                }
-            });
-            Divider::horizontal().show(ui);
-            for pd in def.map(|d| d.params.as_slice()).unwrap_or(&[]) {
-                let value = x.effect.params.get(pd.id).map_or(&pd.default, |p| &p.value);
-                Field::new(crate::i18n::t(pd.label).to_string()).show(ui, |ui, _| {
-                    super::effect_controls::values::show(app, ui, &super::effect_controls::values::ParamTarget::Transition { id }, pd, value);
-                });
-                Divider::horizontal().show(ui);
             }
         });
-        if Button::new(tl!("Reset")).automation_key("effectControls.transition.reset").show(ui).clicks > 0
-            && let Err(error) = app.session.execute("sequence.setTransition", json!({"transition": id.0, "reset": true}))
-        {
-            app.ui.status = error.to_string();
+        Divider::horizontal().show(ui);
+        Field::new(tl!("Alignment")).sizing(Sizing::Content).show(ui, |ui, _| {
+            let entries: Vec<_> = Alignment::MENU
+                .into_iter()
+                .enumerate()
+                .map(|(i, a)| Entry::new(i as u8, crate::i18n::t(a.label()).to_string()).key(format!("option.{}", a.id())))
+                .collect();
+            let mut value = Alignment::MENU.iter().position(|a| *a == align).map_or(3, |i| i as u8);
+            let shown = Select::new(tl!("Alignment"), Bind::bound(&mut value), &entries)
+                .placeholder(crate::i18n::t(Alignment::Custom.label()).to_string())
+                .sizing(Sizing::Content)
+                .enabled(!one_sided)
+                .automation_key(format!("{key}.alignment"))
+                .show(ui);
+            for event in &shown.events {
+                let a = event.value().and_then(|v| Alignment::MENU.get(usize::from(*v))).copied().unwrap_or(align);
+                if let Err(error) =
+                    crate::value_edit::run(app, event, "sequence.setTransition", json!({"transition": id.0, "align": a.id()}), &format!("transition:{}", id.0))
+                {
+                    app.ui.status = error;
+                }
+            }
+        });
+        Divider::horizontal().show(ui);
+        Field::new(tl!("Reverse")).sizing(Sizing::Content).show(ui, |ui, _| {
+            let mut reverse = x.reverse;
+            let shown = Checkbox::new(Bind::bound(&mut reverse)).sizing(Sizing::Content).automation_key(format!("{key}.reverse")).show(ui);
+            for event in &shown.events {
+                let reverse = event.value().copied().unwrap_or(x.reverse);
+                if let Err(error) = crate::value_edit::run(
+                    app,
+                    event,
+                    "sequence.setTransition",
+                    json!({"transition": id.0, "reverse": reverse}),
+                    &format!("transition:{}", id.0),
+                ) {
+                    app.ui.status = error;
+                }
+            }
+        });
+        Divider::horizontal().show(ui);
+        for pd in def.map(|d| d.params.as_slice()).unwrap_or(&[]) {
+            let value = x.effect.params.get(pd.id).map_or(&pd.default, |p| &p.value);
+            Field::new(crate::i18n::t(pd.label).to_string()).show(ui, |ui, _| {
+                super::effect_controls::values::show(app, ui, &super::effect_controls::values::ParamTarget::Transition { id, key }, pd, value);
+            });
+            Divider::horizontal().show(ui);
         }
     });
+    if Button::new(tl!("Reset")).automation_key(format!("{key}.reset")).show(ui).clicks > 0
+        && let Err(error) = app.session.execute("sequence.setTransition", json!({"transition": id.0, "reset": true}))
+    {
+        app.ui.status = error.to_string();
+    }
 }
 
 fn clip_info(track: u64, item: &filmcraft_project::TrackItem) -> ClipInfo<'_> {

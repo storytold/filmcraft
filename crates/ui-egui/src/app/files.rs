@@ -124,7 +124,8 @@ impl FilmcraftApp {
                     .iter()
                     .chain(filmcraft_media::AUDIO_EXTENSIONS)
                     .chain(filmcraft_media::STILL_EXTENSIONS)
-                    .chain(&["srt", "vtt", "scc", "edl", "xml", "fcpxml", "otio", "aaf", "omf", "prfpset", "fcproj"])
+                    .chain(&filmcraft_engine::interchange::EXTENSIONS)
+                    .chain(&["srt", "vtt", "scc", "prfpset", "fcproj"])
                     .copied()
                     .collect();
                 let bin = params.get("bin").cloned();
@@ -167,7 +168,7 @@ impl FilmcraftApp {
                     request,
                     move |app, picked| {
                         let Some(path) = picked_paths(&picked).into_iter().next() else { return };
-                        let r = match panels::save_prompts::ask_before_open(app, &ctx, &path, false) {
+                        let r = match panels::save_prompts::ask_before_open(app, &ctx, &path, false, Vec::new()) {
                             Some(asked) => asked,
                             None => app.session.execute("file.open", json!({"path": path})).map_err(|e| e.to_string()),
                         };
