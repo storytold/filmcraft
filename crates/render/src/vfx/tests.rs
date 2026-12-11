@@ -1614,6 +1614,33 @@ mod pipeline {
     }
 
     #[test]
+    fn auto_reframe_puts_the_subject_where_position_says() {
+        // Auto Reframe moves the subject to the clip's centre. With Position 6 px right of the
+        // frame's centre, the reframed clip's centre stays 6 px right, as after Fill Frame; the
+        // zoom was about the point under the frame's centre, which moved it 6 x 1.78 px.
+        let r = FrameRate::FPS_24;
+        let mut p = Project::new("reframe");
+        let mut map = SourceMap::default();
+        let clip = add(&mut p, &mut map, GeneratorSource::new(Generator::Demo(DemoScene::OceanSunset), 64, 36, r, Tick(10 * TICKS_PER_SECOND)));
+        let seq = p.new_sequence("s", SequenceSettings { width: 36, height: 64, frame_rate: r, ..Default::default() }, 1, 0, None);
+        place(&mut p, seq, 0, clip, vec![inst("auto_reframe")]);
+        let ti = &mut p.sequence_mut(seq).unwrap().video_tracks[0].items[0];
+        ti.effect_mut("motion").unwrap().params.get_mut("position").unwrap().value = ParamValue::Vec2(Vec2::new(24.0, 32.0));
+        let s = p.sequence(seq).unwrap();
+        let it = &s.video_tracks[0].items[0];
+        let motion = crate::motion_matrix(s, it, (64, 36), None, it.source_in);
+        let cover = crate::reframe_cover(s, it, (64, 36), motion);
+        let centre = cover.apply(Vec2::new(32.0, 18.0));
+        assert!((centre.x - 24.0).abs() < 1e-6 && (centre.y - 32.0).abs() < 1e-6, "the clip's centre is at {centre:?}");
+        // and the picture still covers the frame
+        let inv = cover.inverse().unwrap();
+        for corner in [Vec2::new(0.0, 0.0), Vec2::new(36.0, 0.0), Vec2::new(0.0, 64.0), Vec2::new(36.0, 64.0)] {
+            let q = inv.apply(corner);
+            assert!((-1e-6..=64.0 + 1e-6).contains(&q.x) && (-1e-6..=36.0 + 1e-6).contains(&q.y), "corner {corner:?} maps to {q:?}");
+        }
+    }
+
+    #[test]
     fn auto_reframe_zooms_the_layer_only_as_far_as_the_frame_needs() {
         enum Want {
             /// every pixel three in from the frame's edges is picture
