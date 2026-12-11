@@ -164,6 +164,14 @@ impl VideoDecoder for OneVplDecoder {
     fn is_disposable(&self, sample: &[u8]) -> bool {
         self.info.is_disposable(sample)
     }
+
+    fn set_scale(&mut self, level: u8) {
+        // A hardware decoder cannot decode smaller — the picture is always full size — so the level
+        // only decides how much of it `to_frame_at_level` reads out. Without this the field stayed
+        // 0 and every preview paid for 25 megapixels: a quarter-size monitor kept 103.8 MB plans
+        // and uploaded a 50 MB luma plane per frame.
+        self.level = level.min(4);
+    }
 }
 
 /// One mapped Y210 picture as the planar frame the rest of FilmCraft uses.
