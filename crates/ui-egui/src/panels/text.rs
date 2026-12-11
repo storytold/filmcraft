@@ -26,6 +26,7 @@ pub(crate) const TRANSCRIPT_GLYPHS: &[(&str, &str)] = &[
     ("transcript.extract", "razor"),
     ("transcript.lift", "trash"),
     ("transcript.removeFillers", "link"),
+    ("transcript.removePauses", "pause"),
     ("transcript.createCaptions", "captions"),
     ("transcript.export", "export"),
 ];
