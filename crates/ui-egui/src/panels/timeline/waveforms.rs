@@ -157,7 +157,7 @@ impl PeakCache {
             match seen.get(&item) {
                 Some(&(rev, key)) if rev == revision => key,
                 _ => {
-                    let key = sequence_audio_key(&app.session.project, item);
+                    let key = sequence_audio_key(&app.session.project, item, revision);
                     seen.insert(item, (revision, key));
                     key
                 }
@@ -271,11 +271,15 @@ pub(super) fn waveform_display_gain(source_peak: f32, clip_gain_db: f64) -> f32 
 
 /// A key that changes when the sound of sequence `item` does: its audio segments (clips,
 /// transitions, mixer state; see `filmcraft_render::preview::audio_segments`) and its length.
-fn sequence_audio_key(project: &filmcraft_project::Project, item: ItemId) -> u64 {
+fn sequence_audio_key(project: &filmcraft_project::Project, item: ItemId, revision: u64) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
     for seg in filmcraft_render::preview::audio_segments(project, item) {
         (seg.first_sample, seg.samples, seg.hash).hash(&mut h);
+        // a hash that did not cover the whole mix proves nothing: remix on every edit instead
+        if !seg.cacheable {
+            revision.hash(&mut h);
+        }
     }
     project.sequence(item).map(|q| (q.duration().0, q.settings.sample_rate)).hash(&mut h);
     h.finish()
@@ -455,11 +459,11 @@ mod tests {
         let mut s = filmcraft_engine::Session::default();
         s.execute("file.openDemoProject", serde_json::json!({})).unwrap();
         let seq_id = s.state.active_sequence.expect("the demo has an active sequence");
-        let before = sequence_audio_key(&s.project, seq_id);
-        assert_eq!(sequence_audio_key(&s.project, seq_id), before, "the same sequence keeps its key");
+        let before = sequence_audio_key(&s.project, seq_id, 0);
+        assert_eq!(sequence_audio_key(&s.project, seq_id, 1), before, "the same sequence keeps its key");
         let mut project = (*s.project).clone();
         let clip = project.sequence_mut(seq_id).and_then(|q| q.audio_tracks.iter_mut().flat_map(|t| &mut t.items).next()).expect("the demo has an audio clip");
         clip.start += Tick(TICKS_PER_SECOND);
-        assert_ne!(sequence_audio_key(&project, seq_id), before, "moving a sound is a new sound");
+        assert_ne!(sequence_audio_key(&project, seq_id, 1), before, "moving a sound is a new sound");
     }
 }
