@@ -1,6 +1,9 @@
 //! Tests of the panel commands (`panels`): Events log, Metadata edits with undo.
 
+use std::sync::Arc;
+
 use filmcraft_project::{ItemId, Label};
+use filmcraft_time::{Tick, TimeDisplay, TimeRange, format_time};
 use serde_json::{Value, json};
 
 use crate::Session;
@@ -92,6 +95,84 @@ fn metadata_out_point_is_the_last_frame_kept() {
     let (_, range) = crate::commands::source_range(&s).unwrap();
     let rate = it.frame_rate();
     assert_eq!((rate.frame_at(range.start), rate.frame_at(range.end())), (24, 72), "a Source edit places frames 24 to 71");
+}
+
+/// A clip on the timeline shows the media range it uses, not the whole file (#4305): two clips cut
+/// from one file read different durations, and neither reads the file's.
+#[test]
+fn metadata_of_a_timeline_clip_shows_the_range_it_uses() {
+    let mut s = demo();
+    let seq = s.state.active_sequence.unwrap();
+    let (item, clip_id, rate) = {
+        let c = &s.active_sequence().unwrap().video_tracks[0].items[0];
+        (c.item, c.id, s.project.item_rate(c.item))
+    };
+    let whole = metadata_fields(&s.project, item);
+    let value = |fs: &[crate::panels::Field], name: &str| fs.iter().find(|f| f.name == name).map(|f| f.value.clone()).unwrap();
+    let file_duration = s.project.item(item).unwrap().duration();
+    assert!(file_duration > rate.tick_of(36), "the demo clip is long enough to cut");
+    {
+        let c = &mut Arc::make_mut(&mut s.project).sequence_mut(seq).unwrap().video_tracks[0].items[0];
+        c.source_in = rate.tick_of(12);
+        c.duration = rate.tick_of(24);
+        c.speed = 1.0;
+    }
+    let g = s.execute("metadata.get", json!({"clip": clip_id.0})).unwrap();
+    let used = TimeRange::new(rate.tick_of(12), rate.tick_of(24));
+    let tc = |t| format_time(t, rate, false, TimeDisplay::Timecode, 48000);
+    let start = s.project.resolve_media(item).map_or(Tick::ZERO, |(_, m, _)| m.timecode_start());
+    assert_eq!(field(&g, "Media Duration")["value"], json!(tc(used.duration)));
+    assert_eq!(field(&g, "Media Start")["value"], json!(tc(start + used.start)));
+    assert_eq!(field(&g, "Media End")["value"], json!(tc(start + used.end() - rate.frame_duration())));
+    assert_ne!(field(&g, "Media Duration")["value"], json!(value(&whole, "Media Duration")), "not the whole file");
+    // the same item picked from the Project panel is still the whole file
+    let g = s.execute("metadata.get", json!({"item": item.0})).unwrap();
+    assert_eq!(field(&g, "Media Duration")["value"], json!(value(&whole, "Media Duration")));
+}
+
+/// A clip whose source span is shorter than one frame (a one-frame clip slowed down) still ends in
+/// the frame it starts in, never one before.
+#[test]
+fn metadata_media_end_of_a_sub_frame_span_is_not_before_its_start() {
+    let mut s = demo();
+    let seq = s.state.active_sequence.unwrap();
+    let (clip_id, rate) = {
+        let c = &s.active_sequence().unwrap().video_tracks[0].items[0];
+        (c.id, s.project.item_rate(c.item))
+    };
+    {
+        let c = &mut Arc::make_mut(&mut s.project).sequence_mut(seq).unwrap().video_tracks[0].items[0];
+        c.source_in = rate.tick_of(12);
+        c.duration = rate.frame_duration();
+        c.speed = 0.5;
+    }
+    let g = s.execute("metadata.get", json!({"clip": clip_id.0})).unwrap();
+    assert_eq!(field(&g, "Media End")["value"], field(&g, "Media Start")["value"]);
+}
+
+/// The edit behind the sub-frame span: one frame of a subclip slowed to 50 % with ripple off, with a
+/// clip right after it. Media End stays in the frame Media Start is in, and neither moves by the
+/// subclip's own offset (a clip's source in is already counted in the parent media).
+#[test]
+fn metadata_of_a_one_frame_subclip_clip_slowed_down_keeps_its_end_with_its_start() {
+    let mut s = Session::default();
+    s.execute("file.newSequence", json!({"fps": 24, "video": 1, "audio": 0})).unwrap();
+    let media = ItemId(s.execute("file.newBarsAndTone", json!({"seconds": 4})).unwrap()["item"].as_u64().unwrap());
+    let sub = ItemId(s.execute("clip.makeSubclip", json!({"item": media.0, "startFrame": 10, "endFrame": 90})).unwrap()["item"].as_u64().unwrap());
+    let rate = s.sequence_rate();
+    let one = rate.frame_duration().0;
+    s.execute("timeline.place", json!({"item": sub.0, "frame": 0, "sourceIn": rate.tick_of(25).0, "duration": one})).unwrap();
+    s.execute("timeline.place", json!({"item": sub.0, "frame": 1, "sourceIn": rate.tick_of(40).0, "duration": one})).unwrap();
+    let clip_id = s.active_sequence().unwrap().video_tracks[0].items[0].id;
+    let ends = |s: &mut Session| {
+        let g = s.execute("metadata.get", json!({"clip": clip_id.0})).unwrap();
+        (field(&g, "Media Start")["value"].clone(), field(&g, "Media End")["value"].clone())
+    };
+    let (start, end) = ends(&mut s);
+    assert_eq!(start, end, "one frame starts and ends in the same frame");
+    s.execute("clip.speedDuration", json!({"clips": [clip_id.0], "speed": 50, "ripple": false})).unwrap();
+    assert_eq!(s.active_sequence().unwrap().find_item(clip_id).unwrap().1.duration.0, one, "ripple off keeps the clip one frame long");
+    assert_eq!(ends(&mut s), (start, end), "half a frame of source still reads as that frame");
 }
 
 #[test]

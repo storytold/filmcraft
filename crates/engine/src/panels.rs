@@ -169,16 +169,22 @@ pub struct Field {
 /// The item the Metadata panel describes: `item`, else the item of timeline clip `clip`, else the
 /// Project panel selection, else the timeline selection.
 pub fn metadata_target(s: &Session, p: &Value) -> Option<ItemId> {
+    metadata_source(s, p).map(|(item, _)| item)
+}
+
+/// [`metadata_target`] and, when it came from a timeline clip, that clip: the panel then shows the
+/// range of the media the clip uses, not the whole file.
+pub fn metadata_source(s: &Session, p: &Value) -> Option<(ItemId, Option<filmcraft_project::ClipId>)> {
     if let Some(i) = item_p(p, "item") {
-        return Some(i);
+        return Some((i, None));
     }
     let clip = u64_p(p, "clip").map(filmcraft_project::ClipId);
     let seq = s.active_sequence();
-    let clip_item = |c| seq.and_then(|q| q.find_item(c)).map(|(_, it)| it.item);
+    let clip_item = |c| seq.and_then(|q| q.find_item(c)).map(|(_, it)| (it.item, Some(c)));
     if let Some(c) = clip {
         return clip_item(c);
     }
-    s.state.project_selection.first().copied().or_else(|| s.state.selection.first().and_then(|c| clip_item(*c)))
+    s.state.project_selection.first().map(|i| (*i, None)).or_else(|| s.state.selection.first().and_then(|c| clip_item(*c)))
 }
 
 fn tc(t: Tick, rate: filmcraft_time::FrameRate) -> String {
@@ -187,6 +193,14 @@ fn tc(t: Tick, rate: filmcraft_time::FrameRate) -> String {
 
 /// Every Metadata panel row of an item (Clip section, then File section).
 pub fn metadata_fields(p: &Project, id: ItemId) -> Vec<Field> {
+    metadata_fields_of(p, id, None)
+}
+
+/// [`metadata_fields`] for a clip placed on a timeline: Media Start, End and Duration describe the
+/// media range the clip uses (its source in to its source out), as a subclip over that range would.
+/// A clip of another item than `id` is ignored.
+pub fn metadata_fields_of(p: &Project, id: ItemId, clip: Option<&filmcraft_project::TrackItem>) -> Vec<Field> {
+    let clip = clip.filter(|c| c.item == id);
     let Some(it) = p.item(id) else { return Vec::new() };
     // A subclip has no media of its own: it shows the media its chain of subclips ends in, and that
     // media's timecode, as the Info panel and the Source monitor do.
@@ -201,13 +215,16 @@ pub fn metadata_fields(p: &Project, id: ItemId) -> Vec<Field> {
     add("Clip", "Frame Rate", col("Frame Rate"), false);
     // media start / end / duration in the item's own timecode
     let start = media.map_or(Tick::ZERO, filmcraft_project::MediaClip::timecode_start);
-    let (offset, dur) = match &it.kind {
-        ItemKind::Subclip { range, .. } => (range.start, range.duration),
-        _ => (Tick::ZERO, it.duration()),
+    let (offset, dur) = match (clip, &it.kind) {
+        (Some(c), _) => (c.source_in, (c.source_out() - c.source_in).max(Tick::ZERO)),
+        (None, ItemKind::Subclip { range, .. }) => (range.start, range.duration),
+        (None, _) => (Tick::ZERO, it.duration()),
     };
     let first = start + offset;
     add("Clip", "Media Start", tc(first, rate), false);
-    let last = if dur > Tick::ZERO { first + dur - rate.frame_duration() } else { first };
+    // `first + dur` is the exclusive end; one tick before it lies in the last frame used, even when
+    // the span is shorter than a frame (a one-frame clip slowed down with ripple off).
+    let last = if dur > Tick::ZERO { first + dur - Tick(1) } else { first };
     add("Clip", "Media End", tc(last, rate), false);
     add("Clip", "Media Duration", tc(dur, rate), false);
     let marks = match &it.kind {
@@ -274,9 +291,10 @@ fn format_bytes(b: u64) -> String {
 }
 
 fn metadata_get(s: &mut Session, p: &Value) -> Result<Value> {
-    let id = metadata_target(s, p).ok_or_else(|| bad("metadata.get", "no item: pass `item` or `clip`, or select one"))?;
+    let (id, clip) = metadata_source(s, p).ok_or_else(|| bad("metadata.get", "no item: pass `item` or `clip`, or select one"))?;
     let it = s.project.item(id).ok_or_else(|| bad("metadata.get", "no such item"))?;
-    let fields = metadata_fields(&s.project, id);
+    let clip = clip.and_then(|c| s.active_sequence()?.find_item(c)).map(|(_, t)| t);
+    let fields = metadata_fields_of(&s.project, id, clip);
     Ok(json!({"item": id.0, "name": it.name, "fields": fields, "metadata": it.metadata}))
 }
 
