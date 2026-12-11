@@ -662,6 +662,9 @@ pub struct UiState {
     /// Effect Controls: the graph editor's value range per panel.
     #[serde(skip)]
     pub graph_ranges: std::collections::HashMap<String, craft::timeline::ui::GraphRange>,
+    /// Effect Controls: the keyframe area's zoom; `None` shows the whole clip.
+    #[serde(skip)]
+    pub keyframe_zoom: Option<crate::panels::effect_controls::zoom::KeyframeZoom>,
     /// Effect Controls: the mask path's selected vertices.
     #[serde(skip)]
     pub mask_vertices: craft::draw::ui::pen::PathSelection,
@@ -850,6 +853,7 @@ impl Default for UiState {
             transcript_sel_of: None,
             key_drag: filmcraft_time::Tick::ZERO,
             graph_ranges: Default::default(),
+            keyframe_zoom: None,
             mask_vertices: Default::default(),
             lumetri: LumetriView::default(),
             caption_track: None,
