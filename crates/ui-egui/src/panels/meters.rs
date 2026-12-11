@@ -5,6 +5,7 @@ use craft::ui::contract::{Props as _, Show as _, ShowContainer as _};
 use craft::ui::sections::Panel;
 
 use crate::FilmcraftApp;
+use crate::dock::{LayoutExt as _, PanelKind};
 
 /// Meter key of the recording input.
 pub(crate) const INPUT_METER: u64 = u64::MAX - 1;
@@ -60,6 +61,12 @@ pub(crate) fn levels(app: &FilmcraftApp, strip: u64) -> &[ChannelLevel] {
 /// (consecutive, non-overlapping blocks, so gating and integration are correct). Seeks reset it.
 pub(crate) fn feed_loudness(app: &mut FilmcraftApp) {
     if !app.playback.playing {
+        return;
+    }
+    // Nobody reads the loudness while the Audio Meters panel is not in front: skip the re-mix on the UI
+    // thread, and drop the meter so its next reading starts fresh instead of integrating across the gap (#5807).
+    if !app.ui.dock.is_visible(PanelKind::AudioMeters) {
+        app.loudness = None;
         return;
     }
     let Some(seq) = app.session.active_sequence() else { return };
@@ -119,4 +126,59 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
             .sizing(craft::ui::contract::Sizing::Fill)
             .show(ui);
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui_kittest::Harness;
+    use serde_json::json;
+
+    /// The playing demo project with the Audio Meters shown.
+    fn playing() -> Harness<'static, FilmcraftApp> {
+        let mut session = filmcraft_engine::Session::default();
+        session.execute("file.openDemoProject", json!({})).unwrap();
+        let mut harness = Harness::builder().with_size(egui::vec2(1280.0, 800.0)).with_step_dt(1.0 / 60.0).build_eframe(move |cc| {
+            crate::framework::install_headless(&cc.egui_ctx);
+            FilmcraftApp::new(session, &cc.egui_ctx)
+        });
+        harness.step();
+        assert!(harness.state().ui.dock.is_visible(PanelKind::AudioMeters), "the default layout shows the meters");
+        harness.state_mut().play(1.0);
+        harness
+    }
+
+    fn frames(harness: &mut Harness<'static, FilmcraftApp>, n: usize) {
+        for _ in 0..n {
+            harness.step();
+        }
+    }
+
+    /// The position the loudness meter has been fed up to, if it exists.
+    fn fed_to(harness: &Harness<'static, FilmcraftApp>) -> Option<i64> {
+        harness.state().loudness.as_ref().map(|l| l.1)
+    }
+
+    /// With the meters closed, playing re-mixes nothing for the loudness readout; opening them feeds it again
+    /// from the playhead, with a fresh meter.
+    #[test]
+    fn closed_meters_are_not_fed_and_start_fresh_when_shown() {
+        let mut harness = playing();
+        frames(&mut harness, 12);
+        let shown = fed_to(&harness).expect("the shown meters are fed while playing");
+        assert!(harness.state().playback.playing);
+
+        harness.state_mut().apply_dock(craft::behavior::dock::Action::close(PanelKind::AudioMeters)).unwrap();
+        frames(&mut harness, 12);
+        assert!(harness.state().playback.playing, "playback goes on");
+        assert!(!harness.state().ui.dock.is_visible(PanelKind::AudioMeters));
+        assert!(fed_to(&harness).is_none(), "nothing is mixed for a loudness nobody sees");
+
+        harness.state_mut().show_panel(PanelKind::AudioMeters);
+        frames(&mut harness, 12);
+        let again = fed_to(&harness).expect("the reopened meters are fed again");
+        assert!(again > shown, "the new reading follows the playhead: {again} after {shown}");
+        let sr = i64::from(harness.state().session.active_sequence().expect("sequence").settings.sample_rate);
+        assert!(again <= harness.state().session.playhead().to_units_floor(sr), "no catch-up past the playhead");
+    }
 }

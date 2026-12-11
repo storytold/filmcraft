@@ -224,6 +224,20 @@ fn icon_view_hover_scrub_sets_in_and_out() {
     assert_ne!(current_crumb(&d.harness, "project.breadcrumb").as_deref(), Some("Footage"));
 }
 
+/// Hover scrub lands on a frame of the media: over a subclip of the whole movie, on the frame the
+/// movie's own scrub lands on at the same place, a subclip having no frames of its own.
+#[test]
+fn hover_scrub_over_a_subclip_lands_on_the_frames_of_its_movie() {
+    let (session, bars, subclip) = crate::support::bars_and_subclip((1920, 1080), (0, 100), true);
+    let project = &session.project;
+    assert_ne!(project.item_rate(bars), filmcraft_time::FrameRate::default(), "the movie carries a rate of its own");
+    assert_eq!(project.item(subclip).unwrap().duration(), project.item(bars).unwrap().duration(), "the subclip spans the movie");
+    for fraction in [0.0, 0.13, 0.5, 0.77, 1.0] {
+        let time = |item| filmcraft_ui_egui::panels::project_views::hover_time(project, item, fraction);
+        assert_eq!(time(subclip), time(bars), "{fraction} across");
+    }
+}
+
 /// Drag with the middle button from `from` to `to`, a frame per step.
 fn middle_drag(d: &mut Driver, from: egui::Pos2, to: egui::Pos2) {
     let button = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Middle, pressed, modifiers: egui::Modifiers::NONE };
@@ -1616,7 +1630,7 @@ fn a_card_menu_stacks_only_the_selected_cards_of_its_bin() {
 fn a_reopened_project_shows_its_freeform_cards_after_a_saved_arrangement() {
     let mut d = project_driver();
     let open = |d: &mut Driver| {
-        d.exec("file.openDemoProject", json!({}));
+        d.exec("file.openDemoProject", json!({"force": true}));
         d.exec("file.newBin", json!({"name": "Stems", "parent": 1}));
         d.exec("file.newBin", json!({"name": "Empty"}));
         d.exec("project.moveToBin", json!({"items": [5, 6, 7, 8, 9, 10], "bin": null}));
@@ -1818,4 +1832,25 @@ fn move_and_extend_selection_step_through_the_shown_items() {
     assert_eq!(selection(&mut d), [shown[1], shown[2]]);
     d.ok("ui.menu.invoke", json!({"id": "projectPanel.moveEnd"}));
     assert_eq!(selection(&mut d), [*shown.last().unwrap()]);
+}
+
+/// Another project's panel starts at its top with nothing selected, whatever bin of the one before it was shown,
+/// selected or open in a tab: its own bins may have the same numbers.
+#[test]
+fn a_project_opened_over_another_shows_from_its_top() {
+    for how in ["inPlace", "newTab"] {
+        let mut d = Driver::demo();
+        d.ok("ui.panel.show", json!({"panel": "Project"}));
+        let (bin, _) = d.footage();
+        d.ok("ui.menu.invoke", json!({"id": "projectPanel.openBin", "params": {"bin": bin, "how": how}}));
+        d.app().ui.project_panel.selected_bin = Some(bin);
+        d.frames(2);
+        assert_eq!(d.app().import_bin().0, bin, "{how}: the panel shows the bin");
+        d.exec("file.openDemoProject", json!({"force": true}));
+        d.frames(2);
+        let root = d.app().session.project.root.id;
+        assert!(d.app().session.project.root.find_bin(filmcraft_engine::project::BinId(bin)).is_some(), "the project has a bin with that number");
+        assert_eq!(d.app().import_bin(), root, "{how}");
+        assert_eq!(d.app().ui.project_panel.selected_bin, None, "{how}: Delete has no bin to delete");
+    }
 }

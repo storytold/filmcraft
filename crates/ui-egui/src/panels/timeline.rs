@@ -184,6 +184,9 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
             ui,
             |scope| {
                 scope.values.set(palette);
+                // Tracks scrolled under the ruler or over the Mix row show a thin line and the slightest shade at that
+                // edge, so the clips there stay clear.
+                scope.values.set(craft::ui::style::ScrollFades::Slight);
             },
             |ui| {
                 let timeline = Timeline::new(tl!("Timeline"), &mut model)
