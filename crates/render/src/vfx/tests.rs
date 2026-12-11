@@ -1470,19 +1470,50 @@ fn auto_reframe_follows_the_subject() {
     assert_eq!(img.px, raw.px);
 }
 
+/// Auto Reframe with a mask over the whole of a 160 x 90 layer (the mask itself is applied by the
+/// compositor; here it only marks the effect as masked).
+fn masked_reframe() -> EffectInstance {
+    let mut ar = inst("auto_reframe");
+    ar.masks.push(filmcraft_project::Mask::new("m", filmcraft_project::MaskPath::rect(0.0, 0.0, 160.0, 90.0)));
+    ar
+}
+
+/// The 160 x 90 layer of `pic`, 1:1 in a 90 x 160 frame, after `ar`.
+fn reframed_in_band(pic: fn(f64, f64, f64) -> [f32; 3], key: u64, ar: &EffectInstance) -> Image {
+    let env = ClipEnv { w: 160, h: 90, fps: 24.0, secs: 1.0, now: 0.5, key, seq: (90, 160), pic };
+    let mut img = env.render(0.5, 1.0);
+    crate::effects::apply(&mut img, ar, &FxCtx { seconds: 0.5, env: Some(&env), ..cx() });
+    img
+}
+
+/// Pixels brighter than 0.5.
+fn bright(img: &Image) -> usize {
+    (0..img.h).flat_map(|y| (0..img.w).map(move |x| (x, y))).filter(|&(x, y)| img.get(x, y)[0] > 0.5).count()
+}
+
 #[test]
-fn auto_reframe_zooms_inside_a_layer_smaller_than_the_frame() {
-    // A masked Auto Reframe on the sequence's aspect leaves the layer at Motion's size (here the
-    // 160 x 90 layer sits 1:1 in a 90 x 160 frame), so the effect zooms inside it, to the frame's
-    // height: 160 / 90.
+fn a_masked_auto_reframe_zooms_inside_a_layer_smaller_than_the_frame() {
+    // The cover skips a masked Auto Reframe on the sequence's aspect, so the effect zooms inside
+    // the layer, to the frame's height: 160 / 90. An unmasked one whose cover is declined (the
+    // frame's centre off the picture) keeps Reframe Zoom's own 100 %.
     fn disc(x: f64, y: f64, _t: f64) -> [f32; 3] {
         if (x - 110.0).hypot(y - 45.0) < 10.0 { [0.8; 3] } else { [0.2; 3] }
     }
-    let env = ClipEnv { w: 160, h: 90, fps: 24.0, secs: 1.0, now: 0.5, key: 0xBEF1, seq: (90, 160), pic: disc };
-    let mut img = env.render(0.5, 1.0);
-    crate::effects::apply(&mut img, &inst("auto_reframe"), &FxCtx { seconds: 0.5, env: Some(&env), ..cx() });
-    let width = (0..160).filter(|&x| img.get(x, 45)[0] > 0.5).count();
-    assert!(width > 30, "the disc, 20 px wide, is {width} px wide");
+    let width = |img: &Image| (0..160).filter(|&x| img.get(x, 45)[0] > 0.5).count();
+    let masked = width(&reframed_in_band(disc, 0xBEF1, &masked_reframe()));
+    assert!(masked > 30, "the disc, 20 px wide, is {masked} px wide");
+    let unmasked = width(&reframed_in_band(disc, 0xBEF2, &inst("auto_reframe")));
+    assert!((19..=21).contains(&unmasked), "unmasked, the disc is {unmasked} px wide");
+}
+
+#[test]
+fn a_masked_auto_reframe_follows_the_subject_up_and_down_too() {
+    // near the top of the layer: the window moves up to it, so it stays in view
+    fn high(x: f64, y: f64, _t: f64) -> [f32; 3] {
+        if (x - 80.0).hypot(y - 10.0) < 4.0 { [0.8; 3] } else { [0.2; 3] }
+    }
+    let img = reframed_in_band(high, 0xBEF3, &masked_reframe());
+    assert!(bright(&img) > 0, "the disc left the layer");
 }
 
 // ------------------------------------------------------------------ through the compositor

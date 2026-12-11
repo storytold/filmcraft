@@ -155,8 +155,10 @@ fn centroid_cache() -> &'static CentroidCache {
 /// expects the clip placed so its centred window of that aspect fills the frame (Fill Frame does it).
 pub fn auto_reframe(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
     let (lw, lh) = (img.w as f64, img.h as f64);
-    // the aspect of the window, in layer pixels, and the frame's size there when the layer is
-    // smaller than it
+    // the aspect of the window, in layer pixels, and the frame's size there when a masked Auto
+    // Reframe's layer is smaller than it (the cover skips those; an unmasked one it declines to
+    // scale keeps its own zoom)
+    let masked = e.masks.iter().any(|m| m.mode != filmcraft_project::MaskMode::None);
     let (r, frame) = match (chv(e, "aspect"), cx.env) {
         (0, Some(env)) => {
             // the frame's, as the layer sees it: the box around the frame mapped back into the
@@ -167,7 +169,7 @@ pub fn auto_reframe(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
             let o = env.output_scale();
             let (sw, sh) = (sw as f64 * o, sh as f64 * o);
             let (fw, fh) = ((i.a * sw).abs() + (i.c * sh).abs(), (i.b * sw).abs() + (i.d * sh).abs());
-            (fw / fh, (fw > lw * (1.0 + 1e-6) || fh > lh * (1.0 + 1e-6)).then_some((fw, fh)))
+            (fw / fh, (masked && (fw > lw * (1.0 + 1e-6) || fh > lh * (1.0 + 1e-6))).then_some((fw, fh)))
         }
         (0, None) => return,
         (a, _) => ([16.0 / 9.0, 9.0 / 16.0, 1.0, 4.0 / 5.0, 16.0 / 9.0][a.min(4) as usize], None),
@@ -178,11 +180,11 @@ pub fn auto_reframe(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
     let target = if lw / lh > r { (lh * r, lh) } else { (lw, lw / r) };
     let zoom = (fv(e, "zoom", cx) as f64 / 100.0).max(1.0);
     let (z, (vw, vh)) = match frame {
-        // a layer smaller than the frame zooms inside itself to the frame's size, and the window
-        // of the source that stays visible is the frame's
+        // a layer smaller than the frame zooms inside itself to the frame's size; the window the
+        // subject moves in is what shows of the layer within the frame
         Some((fw, fh)) => {
             let z = zoom * (fw / lw).max(fh / lh);
-            (z, (fw.min(lw * z) / z, fh.min(lh * z) / z))
+            (z, (fw.min(lw) / z, fh.min(lh) / z))
         }
         None => (zoom, (target.0.min(lw) / zoom, target.1.min(lh) / zoom)),
     };
