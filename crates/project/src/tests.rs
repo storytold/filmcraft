@@ -1,26 +1,32 @@
 use super::*;
+use filmcraft_media::generators::GeneratorSource;
 use filmcraft_media::{DemoScene, MediaSource};
 
-fn demo_project() -> (Project, ItemId, ItemId) {
-    let mut p = Project::new("Test");
-    let src = filmcraft_media::generators::GeneratorSource::demo(DemoScene::OceanSunset);
-    let info = src.info().clone();
-    let clip = p.add_item(
-        "Ocean_Sunset.mp4",
+/// Adds a media item of what `src` generates, as a project holds a generated clip.
+pub(crate) fn add_generator_clip(p: &mut Project, name: &str, src: &GeneratorSource) -> ItemId {
+    p.add_item(
+        name,
         Label::Iris,
         ItemKind::Media(Box::new(MediaClip {
-            media: MediaRef::Generator(Generator::Demo(DemoScene::OceanSunset)),
-            info,
+            media: MediaRef::Generator(src.generator.clone()),
+            info: src.info().clone(),
             interpret: Default::default(),
             mark_in: None,
             mark_out: None,
             markers: vec![],
             offline: false,
             proxy: None,
+            proxy_made_from: None,
             identity: None,
+            last_read: None,
         })),
         None,
-    );
+    )
+}
+
+fn demo_project() -> (Project, ItemId, ItemId) {
+    let mut p = Project::new("Test");
+    let clip = add_generator_clip(&mut p, "Ocean_Sunset.mp4", &GeneratorSource::demo(DemoScene::OceanSunset));
     let seq = p.new_sequence("Sequence 01", SequenceSettings::default(), 3, 3, None);
     (p, clip, seq)
 }
@@ -84,6 +90,14 @@ fn point_params_keep_auto_through_json_and_no_other_point_reads_null() {
     let both = serde_json::from_str::<ParamValue>(r#"{"Vec2":{"x":null,"y":null}}"#).unwrap().as_vec2().unwrap();
     assert!(both.x.is_nan() && both.y.is_nan());
     assert_eq!(serde_json::from_str::<ParamValue>(r#"{"Vec2":{"x":1.5,"y":-2}}"#).unwrap(), ParamValue::Vec2(Vec2::new(1.5, -2.0)));
+    // "auto" equals itself, on either axis, and nothing else
+    let point = |x, y| ParamValue::Vec2(Vec2::new(x, y));
+    assert_eq!(serde_json::from_str::<ParamValue>(&json).unwrap(), point(f64::NAN, 540.0));
+    assert_eq!(point(f64::NAN, f64::NAN), point(f64::NAN, f64::NAN));
+    assert_ne!(point(f64::NAN, 540.0), point(960.0, 540.0));
+    assert_ne!(point(f64::NAN, 540.0), point(f64::NAN, 541.0));
+    assert_ne!(point(f64::NAN, 540.0), point(540.0, f64::NAN));
+    assert_ne!(ParamValue::Float(1.0), ParamValue::Choice(1));
     // anything else is still an error, and so is a missing coordinate
     for bad in [r#"{"Vec2":{"x":"a","y":0}}"#, r#"{"Vec2":{"x":0}}"#, r#"{"Vec2":null}"#, r#"{"Float":null}"#] {
         assert!(serde_json::from_str::<ParamValue>(bad).is_err(), "{bad}");
@@ -193,6 +207,52 @@ fn projects_without_caption_tracks_load() {
     }
     let q = Project::from_json(&v.to_string()).unwrap();
     assert!(q.sequence(seq).unwrap().caption_tracks.is_empty());
+}
+
+/// A project saved by a build that recorded neither what a proxy was made from nor what was last
+/// read of the file loads with nothing recorded, and saving it again writes it as it was read.
+#[test]
+fn a_proxy_saved_without_what_it_was_made_from_saves_unchanged() {
+    let (mut p, clip, _) = demo_project();
+    let m = p.item_mut(clip).unwrap().as_media_mut().unwrap();
+    m.media = MediaRef::File { path: "a.mov".into() };
+    let identity = Some(MediaIdentity { size: 1, fingerprint: 1 });
+    m.last_read = Some(FileRecord { file: "a.mov".into(), stamp: Some(FileStamp { size: 1, modified: 1 }), identity });
+    m.identity = identity;
+    let origin = m.last_read.clone();
+    m.attach_proxy(MediaRef::File { path: "a_Proxy.mov".into() }, origin);
+    let mut old: serde_json::Value = serde_json::from_str(&p.to_json()).unwrap();
+    let media = old["items"].as_object_mut().unwrap().values_mut().find_map(|it| it["kind"].get_mut("Media")).unwrap();
+    for field in ["proxy_made_from", "last_read"] {
+        assert!(media.as_object_mut().unwrap().remove(field).is_some(), "{field}: a field an older build doesn't write");
+    }
+    let q = Project::from_json(&old.to_string()).unwrap();
+    let m = q.item(clip).unwrap().as_media().unwrap();
+    assert!(m.proxy.is_some() && m.proxy_made_from.is_none() && m.last_read.is_none(), "the proxy, with nothing recorded beside it");
+    assert_eq!(serde_json::from_str::<serde_json::Value>(&q.to_json()).unwrap(), old, "saved again unchanged");
+}
+
+/// A file's stamp tells apart every two times a file system can hold, before 1970 and past the
+/// 64 bits of nanoseconds that end in 2554 included, and a saved one loads as the time it was.
+/// One saved as unsigned hex nanoseconds loads as that same time.
+#[test]
+fn a_file_stamp_keeps_every_time_apart_through_a_save() {
+    use std::time::{Duration, UNIX_EPOCH};
+    let ns = Duration::from_nanos(1);
+    let far = UNIX_EPOCH + Duration::from_secs(19_000_000_000);
+    let before = UNIX_EPOCH - Duration::from_secs(1);
+    let times = [before - ns, before, UNIX_EPOCH - ns, UNIX_EPOCH, UNIX_EPOCH + ns, far, far + ns];
+    let stamps: Vec<FileStamp> = times.iter().map(|t| FileStamp::new(7, *t)).collect();
+    for (i, a) in stamps.iter().enumerate() {
+        for b in &stamps[i + 1..] {
+            assert_ne!(a, b, "two times read as one");
+        }
+        let saved = serde_json::to_string(a).unwrap();
+        assert_eq!(serde_json::from_str::<FileStamp>(&saved).unwrap(), *a, "{saved} loads as another time");
+    }
+    let nanos = 0x17f0_c0de_1234_5678_u64;
+    let unsigned = format!(r#"{{"size":7,"modified":"{nanos:016x}"}}"#);
+    assert_eq!(serde_json::from_str::<FileStamp>(&unsigned).unwrap(), FileStamp::new(7, UNIX_EPOCH + Duration::from_nanos(nanos)));
 }
 
 #[test]
@@ -476,24 +536,16 @@ fn reassigned_sequence_ids_are_all_new_and_its_references_follow_them() {
 
     let original = p.sequence(seq).unwrap().clone();
     let mut copy = original.clone();
-    copy.reassign_ids(&mut || p.alloc_id());
+    let mut replaced = Vec::new();
+    copy.reassign_ids(&mut || {
+        replaced.push(p.alloc_id());
+        replaced[replaced.len() - 1]
+    });
 
     // every id the sequence owns, of any kind
     fn owned(q: &Sequence) -> Vec<u64> {
-        let mut ids: Vec<u64> = q.markers.iter().map(|m| m.id.0).collect();
-        for t in q.all_tracks().chain(&q.submix_tracks) {
-            ids.push(t.id.0);
-            for c in &t.items {
-                ids.push(c.id.0);
-                ids.extend(c.markers.iter().map(|m| m.id.0));
-                ids.extend(c.link.into_iter().chain(c.group));
-            }
-            ids.extend(t.transitions.iter().map(|tr| tr.id.0));
-        }
-        for t in &q.caption_tracks {
-            ids.push(t.id.0);
-            ids.extend(t.captions.iter().map(|c| c.id.0));
-        }
+        let mut ids = Vec::new();
+        q.visit_ids(|id| ids.push(id));
         ids.sort_unstable();
         ids.dedup();
         ids
@@ -501,7 +553,8 @@ fn reassigned_sequence_ids_are_all_new_and_its_references_follow_them() {
     let (old, new) = (owned(&original), owned(&copy));
     assert_eq!(old.len(), new.len(), "the copy owns as many ids as its source");
     assert!(new.iter().all(|id| !old.contains(id)), "the copy shares no id with its source");
-    assert!(new.iter().all(|id| *id < p.next_id), "the copy's ids come from the project's allocator");
+    replaced.sort_unstable();
+    assert_eq!(new, replaced, "the ids visited are those reassigned");
 
     let (cv, ca) = (&copy.video_tracks[0], &copy.audio_tracks[0]);
     let tr = &cv.transitions[0];
@@ -514,4 +567,23 @@ fn reassigned_sequence_ids_are_all_new_and_its_references_follow_them() {
     assert_eq!((cam.video_track, cam.audio_tracks.as_slice()), (Some(cv.id), [ca.id].as_slice()), "cameras name the copy's tracks");
     assert!(copy.all_tracks().flat_map(|t| &t.items).all(|c| c.item == clip), "clips still play their source item");
     assert_eq!(cam.source, Some(clip), "a camera still names the item it came from");
+}
+
+#[test]
+fn source_items_are_those_an_item_names() {
+    let (mut p, clip, seq) = demo_project();
+    let sources = |p: &Project, id| {
+        let mut sources = Vec::new();
+        p.item(id).unwrap().visit_source_items(|source| sources.push(source.0));
+        sources
+    };
+    assert!(sources(&p, clip).is_empty() && sources(&p, seq).is_empty());
+    let sub = p.add_item("Sub", Label::Iris, ItemKind::Subclip { parent: clip, range: TimeRange::new(Tick(0), Tick(1)), restrict_trims: false }, None);
+    assert_eq!(sources(&p, sub), [clip.0]);
+    let rate = p.sequence(seq).unwrap().settings.frame_rate;
+    let used = p.make_track_item(clip, TrackKind::Video, Tick::ZERO, TimeRange::new(Tick::ZERO, rate.tick_of(10)), rate).unwrap();
+    let q = p.sequence_mut(seq).unwrap();
+    q.video_tracks[0].items = vec![used];
+    q.merged = Some(MergedClip { video: Some(ItemId(901)), audio: vec![ItemId(902)], ..Default::default() });
+    assert_eq!(sources(&p, seq), [clip.0, 901, 902], "one the project doesn't have included");
 }

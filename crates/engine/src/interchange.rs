@@ -128,7 +128,9 @@ pub fn import(s: &mut Session, path: &str, bytes: &[u8], format: Format, bin: Op
                     continue;
                 }
             };
-            let Ok(src) = media.open_file(&file, &*services) else {
+            // Only a file that won't open is offline: one whose identity is still loading (the
+            // browser) is linked all the same, its identity unknown until the file is next read.
+            let Ok((src, record)) = media.open_file_recorded(&file, &*services, crate::media_pool::Identify::IfReadable) else {
                 offline.push(mpath);
                 continue;
             };
@@ -138,7 +140,8 @@ pub fn import(s: &mut Session, path: &str, bytes: &[u8], format: Format, bin: Op
             if let Some(m) = proj.item_mut(id).and_then(|i| i.as_media_mut()) {
                 m.info = info;
                 m.offline = false;
-                m.identity = crate::relink::identity_of(&*services, &file).ok();
+                m.identity = record.identity;
+                m.last_read = Some(record);
             }
             if let (Some(tc), Some(rate)) = (rebase, rate) {
                 filmcraft_interchange::rebase_source_timecode(proj, id, tc, rate);
@@ -153,6 +156,7 @@ pub fn import(s: &mut Session, path: &str, bytes: &[u8], format: Format, bin: Op
         Ok((seqs, linked, offline))
     })?;
     let linked_count = linked.len();
+    s.note_reads(&linked.keys().copied().collect::<Vec<_>>());
     for (id, (mpath, src)) in linked {
         s.media.insert_file(id, &mpath, src);
     }

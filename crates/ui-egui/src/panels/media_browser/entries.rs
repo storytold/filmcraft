@@ -45,7 +45,9 @@ fn preview_item(
                         markers: vec![],
                         offline: false,
                         proxy: None,
+                        proxy_made_from: None,
                         identity: None,
+                        last_read: None,
                     })),
                     metadata: Default::default(),
                     created: 0,
@@ -197,7 +199,7 @@ fn thumbnails(app: &mut FilmcraftApp, ui: &mut egui::Ui, entries: &[Entry]) {
         let ready = {
             let mut app = app.borrow_mut();
             if matches!(entry.kind, "video" | "image") && mb::probe_background(&mut app.session, &entry.path).is_none() {
-                ctx.request_repaint_after(super::PROBE_POLL);
+                ctx.request_repaint_after(mb::probe_retry_in(&app.session).unwrap_or(super::PROBE_POLL));
             }
             preview_item(&mut app, &ctx, entry).is_some()
         };
@@ -313,10 +315,15 @@ fn list(app: &mut FilmcraftApp, ui: &mut egui::Ui, entries: &[Entry], columns: &
                 row = row.hue(DataColor::new(egui::Color32::from(crate::panels::labels::FOLDER)), HueTarget::Icon);
             }
             let info = if needs_probe && !entry.is_dir {
-                mb::probe_background(&mut app.session, &entry.path).unwrap_or_else(|| {
-                    ctx.request_repaint_after(super::PROBE_POLL);
-                    None
-                })
+                match mb::probe_background(&mut app.session, &entry.path) {
+                    Some(info) => info,
+                    None => {
+                        // still probing (or deferred by the host): look again later, after its
+                        // backoff when it has one, never on every repaint
+                        ctx.request_repaint_after(mb::probe_retry_in(&app.session).unwrap_or(super::PROBE_POLL));
+                        None
+                    }
+                }
             } else {
                 None
             };
