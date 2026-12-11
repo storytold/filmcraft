@@ -432,6 +432,8 @@ pub struct FilmcraftApp {
     pub tl: panels::timeline::TlState,
     /// The audio meters' levels per strip.
     pub meters: std::collections::HashMap<u64, Vec<craft::audio::ui::meter::ChannelLevel>>,
+    /// Text ▸ Search: the project-wide transcript search running for the current query.
+    pub(crate) media_search: panels::text::search::Search,
     pub(crate) transcript_cache: panels::transcript_cache::TranscriptCache,
     /// GPU compositor (when running on wgpu): device state + compositor + the egui texture it feeds.
     pub gpu: Option<GpuState>,
