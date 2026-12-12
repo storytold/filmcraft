@@ -73,8 +73,7 @@ pub(super) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
         crate::panels::show_feature_empty_state(notice, &mut child);
         return;
     }
-    let rate = seq.settings.frame_rate;
-    let df = seq.settings.drop_frame;
+    let format = TimeFormat::timecode(seq.settings.frame_rate).drop_frame(seq.settings.drop_frame).display(seq.settings.display);
     // the track shown: the one picked in the track list, else the one holding the first selected caption, else C1
     let sel = app.session.state.caption_selection.clone();
     let track_idx = sel.first().and_then(|c| seq.caption_tracks.iter().position(|tr| tr.caption(*c).is_some())).unwrap_or(0);
@@ -180,7 +179,7 @@ pub(super) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
                     for (edge, label, val) in [("in", tl!("Caption in"), c.start), ("out", tl!("Caption out"), c.end())] {
                         let actions = pending.clone();
                         let caption = c.id;
-                        let field = TimecodeField::new(label, Bind::given(val), TimeFormat::timecode(rate).drop_frame(df))
+                        let field = TimecodeField::new(label, Bind::given(val), format)
                             // Production framed each time in a small box of its own.
                             .automation_key(format!("text.captions.{}.{edge}", c.id.0));
                         lead = lead.field(field, move |out| {
