@@ -39,12 +39,6 @@ const LAYERS: &[(&str, u8)] = &[
     ("isobmff", 0),
     ("matroska", 0),
     ("cfb", 0),
-    ("riff", 0),
-    ("h264enc", 0),
-    ("vp8", 0),
-    ("prores", 0),
-    ("mjpeg", 0),
-    ("dnx", 0),
     ("dng", 0),
     ("frame", 1),
     ("media", 1),
@@ -53,9 +47,6 @@ const LAYERS: &[(&str, u8)] = &[
     ("text", 1),
     ("edit", 2),
     ("codecs", 2),
-    ("keyframe", 2),
-    ("effects", 2),
-    ("audio", 2),
     ("captions", 2),
     ("speech", 2),
     ("tts", 2),
@@ -65,7 +56,6 @@ const LAYERS: &[(&str, u8)] = &[
     ("gpu", 3),
     ("golden", 3),
     ("scopes", 3),
-    ("playback", 3),
     ("export", 3),
     ("format", 3),
     ("engine", 4),
@@ -81,23 +71,109 @@ const LAYERS: &[(&str, u8)] = &[
 const L0_FOUNDATION: &[&str] = &["time", "geom", "color", "bitstream", "testkit"];
 
 /// Allowed same-layer edges (from, to).
-const SAME_LAYER: &[(&str, &str)] = &[
-    ("media", "frame"),
-    ("project", "media"),
-    ("project", "frame"),
-    ("effects", "keyframe"),
-    ("audio", "keyframe"),
-    ("playback", "render"),
-    ("playback", "gpu"),
-    ("export", "render"),
-    ("scopes", "gpu"),
-    ("gpu", "render"),
-    ("cli", "filmcraft"),
-    ("tts", "tts-text"),
+const SAME_LAYER: &[(&str, &str)] =
+    &[("media", "frame"), ("project", "media"), ("project", "frame"), ("export", "render"), ("gpu", "render"), ("cli", "filmcraft"), ("tts", "tts-text")];
+
+/// Crates that must not appear below L5 (UI toolkits, windowing, OS audio/menus, and the
+/// frontend framework crates only the egui layer and the apps use). `craft-control` is
+/// deliberately absent: the engine (L4) uses its agent-settings types. `wgpu` is absent too:
+/// the L3 `gpu` crate uses it by design (the wasm compositor).
+const UI_ONLY: &[&str] = &[
+    "craft-ui",
+    "craft-behavior",
+    "craft-host",
+    "craft-window",
+    "craft-keymap",
+    "craft-theme",
+    "craft-automation",
+    "craft-update",
+    "egui",
+    "eframe",
+    "egui-wgpu",
+    "egui_extras",
+    "egui_kittest",
+    "winit",
+    "rfd",
+    "cpal",
+    "muda",
 ];
 
-/// Crates that must not appear below L5 (UI toolkits, windowing, OS audio/menus).
-const UI_ONLY: &[&str] = &["craft-ui", "egui", "eframe", "egui-wgpu", "winit", "rfd", "cpal", "muda"];
+/// craft-libs pins that deliberately differ from the workspace rev (package, rev): every other
+/// craft-libs dependency must sit on the one workspace rev, moved in its own PR (AGENTS.md
+/// rule 10). `craft-fcproj-format` carries the `.fcproj` schema migrations (v18/v19) and stays
+/// on the rev those were defined against until the format crate's migration chain moves.
+const CRAFT_LIBS_REV_EXCEPTIONS: &[(&str, &str)] = &[("craft-fcproj-format", "33fb95c7189686cab2fc0a6dbc1882ce7237e2c2")];
+
+/// The pinned rev in a cargo source id (`git+…?rev=<40 hex>#<40 hex>`), if it is pinned at all.
+fn source_rev(source: &str) -> Option<String> {
+    let hex40 = |s: &str| (s.len() == 40 && s.chars().all(|c| c.is_ascii_hexdigit())).then(|| s.to_string());
+    if let Some(frag) = source.rsplit('#').next()
+        && let Some(rev) = hex40(frag)
+    {
+        return Some(rev);
+    }
+    let start = source.find("rev=")? + 4;
+    let rest = &source[start..];
+    let end = rest.find(['&', '#']).unwrap_or(rest.len());
+    hex40(&rest[..end])
+}
+
+/// Violations of the single-rev rule among `(crate, dependency, pinned rev)` triples: the
+/// canonical rev is the one most dependencies pin (ties break on the rev string, so the choice
+/// is deterministic), exceptions aside.
+fn rev_violations(deps: &[(String, String, Option<String>)]) -> Vec<String> {
+    // Permitted exceptions do not vote: their rev is pinned by the exception, and counting it
+    // could elect it canonical if a later change adds more deps at the exception rev.
+    let mut counts: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
+    for (_, dep, rev) in deps {
+        if let Some(rev) = rev
+            && !CRAFT_LIBS_REV_EXCEPTIONS.contains(&(dep.as_str(), rev.as_str()))
+        {
+            *counts.entry(rev).or_default() += 1;
+        }
+    }
+    let Some((canonical, _)) = counts.iter().max_by(|a, b| a.1.cmp(b.1).then_with(|| a.0.cmp(b.0))) else {
+        // Nothing is pinned anywhere, so there is no canonical rev to elect — but every
+        // unpinned dep is still a violation, not a silent pass.
+        return deps
+            .iter()
+            .filter(|(_, _, rev)| rev.is_none())
+            .map(|(krate, dep, _)| format!("{krate}: `{dep}` from craft-libs is not pinned by rev; pin it in the manifest"))
+            .collect();
+    };
+    let canonical = *canonical;
+    fn short_rev(rev: &str) -> &str {
+        rev.get(..8).unwrap_or(rev)
+    }
+    deps.iter()
+        .filter_map(|(krate, dep, rev)| match rev {
+            None => Some(format!("{krate}: `{dep}` from craft-libs is not pinned by rev; pin it in the manifest")),
+            Some(r) if r == canonical => None,
+            Some(r) if CRAFT_LIBS_REV_EXCEPTIONS.contains(&(dep.as_str(), r.as_str())) => None,
+            Some(r) => Some(format!(
+                "{krate}: `{dep}` pins craft-libs {}…, expected the workspace rev {}…; move every craft-libs dep together in its own PR (exceptions: CRAFT_LIBS_REV_EXCEPTIONS in xtask)",
+                short_rev(r),
+                short_rev(canonical)
+            )),
+        })
+        .collect()
+}
+
+/// Every craft-libs dependency of every workspace crate (dev-deps included: a stale dev pin
+/// skews the lockfile just the same), as `(crate, dependency, pinned rev)`.
+fn craft_libs_deps(md: &Value) -> Vec<(String, String, Option<String>)> {
+    let mut out = Vec::new();
+    for p in md["packages"].as_array().into_iter().flatten() {
+        let krate = p["name"].as_str().unwrap_or_default().to_string();
+        for d in p["dependencies"].as_array().into_iter().flatten() {
+            let source = d["source"].as_str().unwrap_or_default();
+            if source.contains("storytold/craft-libs") {
+                out.push((krate.clone(), d["name"].as_str().unwrap_or_default().to_string(), source_rev(source)));
+            }
+        }
+    }
+    out
+}
 
 fn short(name: &str) -> &str {
     name.strip_prefix("filmcraft-").unwrap_or(name)
@@ -149,7 +225,10 @@ fn layers() -> Result<(), String> {
             if !d.starts_with("filmcraft-") {
                 continue;
             }
-            let Some(dl) = layer_of(d) else { continue };
+            let Some(dl) = layer_of(d) else {
+                errors.push(format!("{}: depends on `{d}`, which has no layer (add it to xtask LAYERS and docs/architecture.md §1)", short(&name)));
+                continue;
+            };
             let (a, b) = (short(&name), short(d));
             if l == 0 && !L0_FOUNDATION.contains(&a) && b != "bitstream" {
                 errors.push(format!("{a} (L0 codec/container) may depend only on bitstream, found {b}"));
@@ -160,6 +239,7 @@ fn layers() -> Result<(), String> {
             }
         }
     }
+    errors.extend(rev_violations(&craft_libs_deps(&md)));
     if errors.is_empty() {
         println!("layers: ok");
         Ok(())
@@ -446,15 +526,10 @@ mod serve_tests {
 
 /// (crate, test target, test) whose ignored test builds that crate's fixture matrix.
 const FIXTURE_GENERATORS: &[(&str, &str, &str)] = &[
-    ("h264", "it", "conformance::generate_fixtures"),
-    ("hevc", "it", "conformance::generate_fixtures"),
     ("isobmff", "it", "oracle_demux::generate_fixtures"),
     ("matroska", "oracle", "generate_fixtures"),
-    ("prores", "it", "oracle_decode::generate_fixtures"),
-    ("dnx", "it", "oracle_decode::generate_fixtures"),
     ("codecs", "it", "mxf_oracle::generate_fixtures"),
     ("codecs", "it", "mpeg_oracle::generate_fixtures"),
-    ("mpeg2v", "it", "oracle::generate_fixtures"),
     ("codecs", "it", "ogg_oracle::generate_fixtures"),
 ];
 
@@ -617,5 +692,59 @@ mod tests {
         assert!(plist.contains("<key>NSMicrophoneUsageDescription</key>"));
         let entitlements = macos_packaging("entitlements.plist");
         assert!(entitlements.contains("<key>com.apple.security.device.audio-input</key>\n  <true/>"));
+    }
+}
+
+#[cfg(test)]
+mod rev_tests {
+    use super::{CRAFT_LIBS_REV_EXCEPTIONS, rev_violations, source_rev};
+
+    fn dep(krate: &str, name: &str, rev: Option<&str>) -> (String, String, Option<String>) {
+        (krate.to_string(), name.to_string(), rev.map(str::to_string))
+    }
+
+    #[test]
+    fn source_rev_reads_the_pinned_commit() {
+        let rev = "69c746e9a8e2865d1664fe498b141790cf0da77b";
+        assert_eq!(source_rev(&format!("git+https://github.com/storytold/craft-libs?rev={rev}#{rev}")).as_deref(), Some(rev));
+        assert_eq!(source_rev(&format!("git+https://github.com/storytold/craft-libs?rev={rev}")).as_deref(), Some(rev));
+        assert_eq!(source_rev("git+https://github.com/storytold/craft-libs?branch=main"), None);
+        assert_eq!(source_rev("registry+https://github.com/rust-lang/crates.io-index"), None);
+    }
+
+    #[test]
+    fn only_the_workspace_rev_and_the_named_exception_pass() {
+        let main = "a".repeat(40);
+        let old = "b".repeat(40);
+        let deps = vec![
+            dep("filmcraft-a", "craft-video", Some(&main)),
+            dep("filmcraft-b", "craft-media", Some(&main)),
+            dep("filmcraft-c", "craft-jpeg", Some(&old)),
+            dep("filmcraft-d", "craft-fcproj-format", CRAFT_LIBS_REV_EXCEPTIONS.first().map(|e| e.1)),
+            dep("filmcraft-e", "craft-ui", None),
+        ];
+        let violations = rev_violations(&deps);
+        assert_eq!(violations.len(), 2, "{violations:?}");
+        assert!(violations.iter().any(|v| v.contains("craft-jpeg") && v.contains("expected the workspace rev")), "{violations:?}");
+        assert!(violations.iter().any(|v| v.contains("craft-ui") && v.contains("not pinned")), "{violations:?}");
+    }
+
+    #[test]
+    fn exceptions_do_not_vote_and_unpinned_deps_are_reported_without_a_canonical() {
+        let main = "a".repeat(40);
+        let exc = CRAFT_LIBS_REV_EXCEPTIONS[0].1;
+        let mut deps = vec![dep("filmcraft-a", "craft-video", Some(&main)), dep("filmcraft-b", "craft-media", Some(&main))];
+        // Three deps at the exception rev would outvote the workspace rev if exceptions voted.
+        for krate in ["filmcraft-c", "filmcraft-d", "filmcraft-e"] {
+            deps.push(dep(krate, "craft-fcproj-format", Some(exc)));
+        }
+        deps.push(dep("filmcraft-f", "craft-jpeg", Some(exc)));
+        let violations = rev_violations(&deps);
+        assert_eq!(violations.len(), 1, "only the non-exception dep at the exception rev: {violations:?}");
+        assert!(violations[0].contains("craft-jpeg"), "{violations:?}");
+
+        let unpinned = vec![dep("filmcraft-a", "craft-video", None), dep("filmcraft-b", "craft-ui", None)];
+        let violations = rev_violations(&unpinned);
+        assert_eq!(violations.len(), 2, "no canonical rev still reports every unpinned dep: {violations:?}");
     }
 }

@@ -25,15 +25,15 @@ Design principles:
  L6  apps/filmcraft · apps/filmcraft-cli · apps/filmcraft-web
  L5  ui-egui · automation · platform
  L4  engine
- L3  render · gpu · export · golden (test-only)
+ L3  render · gpu · export · scopes · format · golden (test-only)
  L2  edit · codecs · interchange · captions · speech · tts · tts-text
  L1  frame · media · project · audio-dsp · text
  L0  foundation: time · geom · color · bitstream · testkit (dev-dependency only)
-     codecs/containers: isobmff · matroska · cfb · dnx · dng · craft-media (avi · mpegts · mxf · ogg) · craft-video (h264 decoder and encoder · hevc · vp9 · av1 · mpeg2 · apv · prores decoder and encoder) · craft-audio (aac · ac3 · mpa · opus · flac · mp3 encoder)
+     codecs/containers: isobmff · matroska · cfb · dng · craft-media (avi · mpegts · mxf · ogg) · craft-video (h264 decoder and encoder · hevc · vp9 · av1 · mpeg2 · apv · prores decoder and encoder · dnx) · craft-audio (aac · ac3 · mpa · opus · flac · mp3 encoder)
 ```
 
-Crates are named `filmcraft-<dir>` (`crates/time` is `filmcraft-time`). The apps are `filmcraft`
-and `filmcraft-cli`.
+Crates are named `filmcraft-<dir>` (`crates/time` is `filmcraft-time`). The apps are `filmcraft`,
+`filmcraft-cli`, and `filmcraft-web`.
 
 | Crate | Layer | Purpose |
 |---|---|---|
@@ -44,12 +44,11 @@ and `filmcraft-cli`.
 | `isobmff` | L0 | MP4/MOV demux and mux |
 | `matroska` | L0 | MKV/WebM demux |
 | `cfb` | L0 | Compatibility facade over shared `craft-cfb`; AAF container parsing/writing lives in craft-libs ([README](../crates/cfb/README.md)) |
-| `dnx` | L0 | DNxHD / DNxHR (SMPTE ST 2019-1 VC-3) decoder and DNxHR encoder |
 | `dng` | L0 | DNG / CinemaDNG camera RAW decoder: TIFF container, uncompressed and lossless JPEG raw data, DNG processing to linear Rec. 709 ([README](../crates/dng/README.md)) |
 | `craft-audio` | shared | the audio codecs, from [craft-libs](https://github.com/storytold/craft-libs/tree/main/crates/audio): AAC-LC decoder and encoder, AC-3 / E-AC-3 decoder, MPEG-1/2 Audio Layer I and II decoder, Opus decoder, FLAC encoder, MPEG-1/2 Layer III (MP3) encoder. They moved there from this repository; fixes go to craft-libs |
 | `craft-asr` | shared | speech-to-text, from [craft-libs](https://github.com/storytold/craft-libs/tree/main/crates/asr): the `Transcriber` trait, the Whisper model catalogue and its consent-gated downloader (feature `download`), pure-Rust Whisper inference on candle with word timestamps (feature `candle`), speaker labelling. It moved there from this repository's `speech` crate; the engine converts its transcripts to the project's `Transcript` ([transcripts.md](transcripts.md)) |
 | `craft-media` | shared | containers from [craft-libs](https://github.com/storytold/craft-libs/tree/main/crates/media): ISO BMFF, Matroska, AVI / OpenDML, MPEG-2 transport and program streams, MXF (OP1a / OP-Atom demux and writer), and the Ogg demuxer with Ogg Opus timing and Vorbis headers |
-| `craft-video` | shared | video codecs from [craft-libs](https://github.com/storytold/craft-libs/tree/main/crates/video): H.264, H.265 (Main / Main 10), VP9, AV1 and MPEG-2 / MPEG-1 decoders; APV decoder and encoder; ProRes decoder and encoder. They moved there from this repository; fixes, their READMEs and their conformance tests are in craft-libs |
+| `craft-video` | shared | video codecs from [craft-libs](https://github.com/storytold/craft-libs/tree/main/crates/video): H.264, H.265 (Main / Main 10), VP9, AV1 and MPEG-2 / MPEG-1 decoders; APV decoder and encoder; ProRes decoder and encoder; DNxHD / DNxHR (SMPTE ST 2019-1 VC-3) decoder and DNxHR encoder. They moved there from this repository; fixes, their READMEs and their conformance tests are in craft-libs |
 | `testkit` | L0 | test-only helpers, used only as a dev-dependency: ffmpeg/ffprobe discovery, fixture dirs, golden images ([testing.md](testing.md)) |
 | `frame` | L1 | `VideoFrame` (planar YUV / RGBA8 / linear RGBA f32, colour metadata), `AudioBuffer` |
 | `media` | L1 | `MediaSource` trait, probing/openers, frame cache, generators, stills, image sequences, WAV / Broadcast WAV |
@@ -66,6 +65,7 @@ and `filmcraft-cli`.
 | `golden` | L3 | test-only: golden-image tests of the CPU renderer and GPU-vs-CPU parity; empty library, dev-dependencies only |
 | `scopes` | L3 | video scope maths: waveform, parade, histogram, YUV / HLS vectorscopes, numeric summaries ([crates/scopes/README.md](../crates/scopes/README.md)) |
 | `export` | L3 | render → encode → mux pipeline, progress/cancel |
+| `format` | L3 | `.fcproj` project files: schema envelope and the v1→current migration chain (re-exported from `craft-fcproj-format`, the one craft-libs pin allowed to differ — see `CRAFT_LIBS_REV_EXCEPTIONS` in xtask), atomic saves, auto-save rotation |
 | `engine` | L4 | `Session`, command registry, undo history, media pool, jobs, interchange glue |
 | `ui-egui` | L5 | the egui frontend: docking, panels, timeline, monitors, playback, control-channel handlers |
 | `automation` | L5 | MCP server (`rmcp`, stdio), headless or bridged to the running app |
@@ -76,17 +76,18 @@ and `filmcraft-cli`.
 
 ### What `cargo xtask layers` enforces
 
-The table of layers lives in `xtask/src/main.rs` (`LAYERS`). It also reserves names for planned
-crates. The check reads `cargo metadata` and looks at normal and build dependencies (dev-dependencies
-are exempt):
+The table of layers lives in `xtask/src/main.rs` (`LAYERS`) and lists only crates that exist. The
+check reads `cargo metadata` and looks at normal and build dependencies for the layering rules
+(dev-dependencies are exempt from those), and at every dependency kind for the rev rule:
 
 | Rule | Detail |
 |---|---|
-| Every crate has a layer | A new crate fails the check until it is added to `LAYERS`. |
+| Every crate has a layer | A new crate — or a dependency on a `filmcraft-*` crate with no layer — fails the check until it is added to `LAYERS`. |
 | Only downward edges | A crate may not depend on a crate in a higher layer. |
-| Same-layer edges are listed | From L1 up, a same-layer edge must be in `SAME_LAYER`: `media→frame`, `project→media`, `project→frame`, `gpu→render`, `export→render`, `cli→filmcraft`, plus a few reserved for planned crates. |
+| Same-layer edges are listed | From L1 up, a same-layer edge must be in `SAME_LAYER`: `media→frame`, `project→media`, `project→frame`, `gpu→render`, `export→render`, `cli→filmcraft`, `tts→tts-text`. |
 | L0 codecs stay standalone | L0 crates other than `time`, `geom`, `color`, `bitstream`, `testkit` may depend on no workspace crate except `filmcraft-bitstream`. External crates such as `thiserror` and `rayon` are allowed. |
-| No UI/OS crates below L5 | `egui`, `eframe`, `egui-wgpu`, `winit`, `rfd`, `cpal`, `muda` are allowed only in L5 and L6. |
+| No UI/OS crates below L5 | `egui`, `eframe`, `egui-wgpu`, `egui_extras`, `egui_kittest`, `winit`, `rfd`, `cpal`, `muda` and the `craft-{ui,behavior,host,window,keymap,theme,automation,update}` frontend crates are allowed only in L5 and L6 (`craft-control` is used by the L4 engine and stays allowed; `wgpu` is the L3 gpu crate's by design). |
+| One craft-libs rev | Every `storytold/craft-libs` dependency, in the root manifest or a crate's own, pins the one workspace rev (the majority pin), moved in its own PR. The single exception is named in `CRAFT_LIBS_REV_EXCEPTIONS` in xtask. An unpinned (branch-tracking) craft-libs dependency also fails. |
 
 `cargo xtask wasm` runs `cargo check --target wasm32-unknown-unknown` on every L0–L4 crate, the
 egui UI and the web app, so everything up to the engine stays web-portable and the web app builds
@@ -844,8 +845,9 @@ Protocol reference: [control-protocol.md](control-protocol.md). Agent guide: [ag
 
 ## 8. Not built yet
 
-The layer table reserves names for crates that don't exist yet: `riff`, `mjpeg`,
-`keyframe`, `effects`, `audio` and `playback`. (`platform` exists but holds only OS media FFI;
+The layer table lists only crates that exist: planned names (`riff`, `mjpeg`, `keyframe`,
+`effects`, `audio`, `playback`) were removed from it, so a new crate cannot silently inherit a
+layer — add the crate and its layer together. (`platform` exists but holds only OS media FFI;
 other OS integration stays in `apps/filmcraft`.)
 Until they exist, that work lives elsewhere: keyframes and effect definitions in `project`, effects
 and the audio mix in `render`, playback in `ui-egui`, and OS integration (cpal, rfd,
