@@ -447,7 +447,20 @@ pub fn default_export_dir(s: &Session) -> PathBuf {
 
 /// Convert project-derived display text into exactly one safe output filename component.
 pub fn file_safe(n: &str) -> String {
-    let s: String = n.chars().map(|c| if c.is_alphanumeric() || " -_().".contains(c) { c } else { '_' }).collect();
+    let s: String = n
+        .chars()
+        .map(|c| {
+            // Stored media paths also reject separator lookalikes (craft-docpath).
+            if c.is_control()
+                || (!c.is_ascii() && c.is_whitespace())
+                || matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|' | '\u{FF0F}' | '\u{FF3C}' | '\u{2215}' | '\u{29F5}')
+            {
+                '_'
+            } else {
+                c
+            }
+        })
+        .collect();
     let s = s.trim().to_string();
     if s.is_empty() || matches!(s.as_str(), "." | "..") { "Export".into() } else { s }
 }

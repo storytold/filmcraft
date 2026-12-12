@@ -817,6 +817,26 @@ fn extract_audio_writes_a_wav_and_imports_it() {
 }
 
 #[test]
+fn extract_audio_keeps_item_names_to_one_component_and_preserves_punctuation() {
+    let mut s = demo();
+    let dir = tmp_dir("extract-audio-name");
+    let forest = item_named(&s, "Misty_Forest.mp4");
+    for name in ["../../escaped.mp4", "/tmp/abs.mp4", r"..\..\escaped.mp4", ".."] {
+        std::sync::Arc::make_mut(&mut s.project).item_mut(forest).unwrap().name = name.into();
+        let r = s.execute("clip.extractAudio", json!({"items": [forest.0], "dir": dir.to_string_lossy()})).unwrap();
+        let path = std::path::PathBuf::from(r["extracted"][0]["path"].as_str().unwrap());
+        assert_eq!(path.parent(), Some(dir.as_path()), "{name:?} became {path:?}");
+        assert!(path.exists(), "{path:?}");
+    }
+    std::sync::Arc::make_mut(&mut s.project).item_mut(forest).unwrap().name = "Tom & Jerry, v2 [final].mp4".into();
+    let r = s.execute("clip.extractAudio", json!({"items": [forest.0], "dir": dir.to_string_lossy()})).unwrap();
+    let path = std::path::PathBuf::from(r["extracted"][0]["path"].as_str().unwrap());
+    assert_eq!(path, dir.join("Tom & Jerry, v2 [final] Audio Extracted.wav"));
+    assert!(path.exists(), "{path:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn replace_with_clip_from_source_match_frame_and_bin() {
     let mut s = demo();
     let rate = s.sequence_rate();
