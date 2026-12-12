@@ -244,6 +244,27 @@ fn short_hyphenated_groups_keep_every_number() {
 }
 
 #[test]
+fn a_hyphen_after_a_grouped_number_is_a_range() {
+    for lang in [Lang::EnUs, Lang::EnGb] {
+        assert_eq!(words("1,000-2,000 people", lang), "one thousand to two thousand people");
+        assert_eq!(words("1,500-2000", lang), "one thousand five hundred to two thousand");
+        assert_eq!(words("10,000-12,500,000", lang), "ten thousand to twelve million five hundred thousand");
+        // no range with a leading zero on either side, or when the right side goes on as a
+        // fraction, decimal or another hyphenated group: those keep their readings
+        for text in ["1,000-0500", "01,000-2", "1,000-1/4", "1,000-2.5", "1,000-15-3"] {
+            assert!(!words(text, lang).contains(" to "), "{text}: {}", words(text, lang));
+        }
+        assert!(words("1,000-1/4", lang).ends_with("one quarter"));
+        // a range that crosses a thousand, and one of percentages
+        assert_eq!(words("900-1,100 people", lang), "nine hundred to one thousand one hundred people");
+        assert_eq!(words("1,000-2,000%", lang), "one thousand to two thousand percent");
+        // an ordinal on the right stays an ordinal
+        assert_eq!(words("1,000-2,000th", lang), "one thousand to two thousandth");
+        assert_eq!(words("1,000-1st", lang), "one thousand to first");
+    }
+}
+
+#[test]
 fn percent() {
     assert_eq!(words("20%", Lang::EnUs), "twenty percent");
     assert_eq!(words("100%", Lang::EnUs), "one hundred percent");

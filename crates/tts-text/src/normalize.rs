@@ -763,6 +763,39 @@ fn parse_continuation(rest: &str, used: usize, value: u64, digits: &str) -> Opti
 /// otherwise `A-B` with two small groups reads "A to B".
 fn parse_digit_groups(rest: &str, used: usize) -> Option<(Vec<Token>, usize)> {
     let after = rest.get(used..)?.strip_prefix('-')?;
+    let head = rest.get(..used)?;
+    let head_digits: String = head.chars().filter(char::is_ascii_digit).collect();
+    // A number with thousands marks on either side is a quantity, never a phone-number or code
+    // group: the hyphen starts a range, "1,000-2,000" → "one thousand to two thousand",
+    // "900-1,100" → "nine hundred to one thousand one hundred". A zero-led number, and a right
+    // side that goes on as a fraction, decimal, time or another group ("1,000-1/4", "1,000-2.5",
+    // "1,000-15-3"), keep the readings below.
+    if let Some((b, b_digits, b_used)) = grouped_integer(after)
+        && !continues_number(after.get(b_used..).unwrap_or(""))
+        && head.chars().all(|c| c.is_ascii_digit() || c == ',')
+        && (head.contains(',') || after.get(..b_used).is_some_and(|b| b.contains(',')))
+        && !has_leading_zero_str(&head_digits)
+        && !has_leading_zero_str(&b_digits)
+    {
+        let a = head_digits.parse::<u64>().ok()?;
+        let mut words = english_cardinal(a);
+        words.push("to".into());
+        let mut end = used + 1 + b_used;
+        let tail = rest.get(end..).unwrap_or("");
+        if let Some(suffix) = percent_suffix_len(tail) {
+            // "1,000-2,000%"
+            words.extend(english_cardinal(b));
+            words.push("percent".into());
+            end += suffix;
+        } else if tail.get(..2).is_some_and(is_ordinal_suffix) && !peek(tail, 2).is_some_and(char::is_alphabetic) {
+            // "1,000-2,000th", as `parse_continuation` reads an ordinal
+            words.push(english_ordinal(b));
+            end += 2;
+        } else {
+            words.extend(english_cardinal(b));
+        }
+        return Some((words.into_iter().map(Token::Word).collect(), end));
+    }
     let mut groups: Vec<String> = Vec::new();
     let mut current = String::new();
     let mut end = used + 1;
@@ -843,6 +876,39 @@ fn parse_digit_groups(rest: &str, used: usize) -> Option<(Vec<Token>, usize)> {
         return Some((words.into_iter().map(Token::Word).collect(), end));
     }
     None
+}
+
+/// Whether `s` (what follows a number) carries the number on: a digit, or a `,` `.` `/` `:`
+/// before a digit, or another hyphenated group (`1,000-15-3` is a chain, not a range).
+fn continues_number(s: &str) -> bool {
+    let mut chars = s.chars();
+    match chars.next() {
+        Some(c) if c.is_ascii_digit() => true,
+        Some(',' | '.' | '/' | ':' | '-') => chars.next().is_some_and(|c| c.is_ascii_digit()),
+        _ => false,
+    }
+}
+
+/// An integer at the start of `s`, with optional valid thousands marks ("2,000"): its value, its
+/// digits and the bytes it takes. `None` without a digit, or past [`MAX_CARDINAL_DIGITS`] digits.
+fn grouped_integer(s: &str) -> Option<(u64, String, usize)> {
+    let mut digits = String::new();
+    let mut used = 0usize;
+    for (i, ch) in s.char_indices() {
+        if ch.is_ascii_digit() {
+            if digits.len() == MAX_CARDINAL_DIGITS {
+                return None;
+            }
+            digits.push(ch);
+            used = i + 1;
+        } else if ch == ',' && !digits.is_empty() && grouping_followed_by_3(s, i) {
+            used = i + 1;
+        } else {
+            break;
+        }
+    }
+    let value = digits.parse::<u64>().ok()?;
+    Some((value, digits, used))
 }
 
 fn is_ordinal_suffix(suffix: &str) -> bool {
