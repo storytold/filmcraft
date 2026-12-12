@@ -1,11 +1,16 @@
+@id	language.name	Español
 # Spanish (es) catalog. Columns, separated by a TAB:  context <TAB> source <TAB> translation
 #
 #   context  empty          a plain UI string; `source` is the English text in the code (`tl!("…")`,
-#                           a menu label, or a name the UI translates with `i18n::t`)
-#            anything else  a disambiguating context passed to `tr_ctx` (one English word that
-#                           needs two Spanish translations)
-#   escapes  \n  \t  \\  inside a column. `{name}` placeholders must appear in both columns;
-#            translators may reorder them. A trailing "…" (dialog commands) is kept.
+#                           a menu label, or a name the UI translates with `I18N.t`)
+#            anything else  a disambiguating context passed to `I18N.tc` (one English word that
+#                           needs two Spanish translations); a context starting with @ is
+#                           reserved by craft-i18n (@id, @msg, @plural, @msgplural)
+#   escapes  \n  \t  \\  inside a column; any other backslash is refused. `{name}` placeholders
+#            must appear in both columns; translators may reorder them. A trailing "…" (dialog
+#            commands) is kept. Empty sources and translations are invalid. A row breaking a rule
+#            is skipped; for a repeated context and source, the first row is kept.
+#            `catalogs_are_well_formed` lists both problems.
 #   lines starting with # and blank lines are ignored.
 #
 # Clean-room: every entry was written from the plain meaning of the English text using ordinary
@@ -586,6 +591,7 @@
 	Create a caption track or import a caption file.	Crea una pista de subtítulos o importa un archivo de subtítulos.
 	Create new caption track	Crear nueva pista de subtítulos
 	Import captions file…	Importar archivo de subtítulos…
+	Import Captions…	Importar archivo de subtítulos…
 	New {format} track	Nueva pista {format}
 	Add caption at playhead	Añadir subtítulo en el cabezal
 	Split caption at playhead	Dividir subtítulo en el cabezal
@@ -735,6 +741,7 @@
 	Camera Angle Metadata	Metadatos de ángulo de cámara
 	Move source clips to Processed Clips bin	Mover los clips de origen a la bandeja Clips procesados
 	Synchronized {n} clip group(s)	{n} grupo(s) de clips sincronizado(s)
+	Synchronized {n} clip group(s). {skipped} clip(s) left in place because their audio did not match.	{n} grupo(s) de clips sincronizado(s). {skipped} clip(s) no se movieron porque su audio no coincidía.
 	Merged clip created	Clip combinado creado
 	Multi-camera source sequence with {n} camera(s)	Secuencia de origen multicámara con {n} cámara(s)
 	No multi-camera clip at the playhead	No hay ningún clip multicámara en el cabezal
@@ -3607,6 +3614,22 @@
 	Notes for this project: to-dos, instructions, frame numbers… Saved with the project.	Notas de este proyecto: tareas pendientes, instrucciones, números de fotograma… Se guardan con el proyecto.
 	Use Effect Shutter Angle	Usar el ángulo de obturación del efecto
 
+# Clip ▸ Source Settings… for camera raw footage (#1065)
+	White Balance	Balance de blancos
+	White balance:	Balance de blancos:
+	As Shot	Como se tomó
+	Temperature:	Temperatura:
+	Tint:	Matiz:
+	As shot: {temperature} K, tint {tint}	Como se tomó: {temperature} K, matiz {tint}
+	Exposure:	Exposición:
+	 stops	 pasos
+	Highlights: clipped (highlight recovery is not available yet)	Altas luces: recortadas (la recuperación de altas luces aún no está disponible)
+	Decode Quality	Calidad de decodificación
+	Demosaic:	Interpolación cromática:
+	High (gradient-corrected)	Alta (con corrección de gradiente)
+	Fast (bilinear)	Rápida (bilineal)
+	Output color space: scene-linear Rec. 709	Espacio de color de salida: Rec. 709 lineal de escena
+	Reset to As Shot	Restablecer a Como se tomó
 	Appearance Settings…	Ajustes de apariencia…
 
 	Add to favorites	Añadir a favoritos
@@ -3754,9 +3777,27 @@
 	H.264 High 10 Intra	H.264 High 10 Intra
 	H.264 High 10 (10-bit 4:2:0) at the sequence's size, constant quality CRF 16, AAC 320 kbps; a 10-bit master	H.264 High 10 (10 bits 4:2:0) con el tamaño de la secuencia, calidad constante CRF 16, AAC 320 kbps; un máster de 10 bits
 	H.264 High 10 Intra (10-bit 4:2:0, every frame a keyframe), CRF 12, AAC 320 kbps; an edit-friendly intermediate	H.264 High 10 Intra (10 bits 4:2:0, cada fotograma es clave), CRF 12, AAC 320 kbps; un intermedio fácil de editar
+
+# Advanced Rate Control (CQP, multipass, AQ, lookahead)
+	CQP (constant quantizer)	CQP (cuantizador constante)
+	Lookahead	Preanálisis
+	Multipass	Pasadas múltiples
+	Quantizer (QP)	Cuantizador (QP)
+	Spatial AQ	AQ espacial
+	Enable hardware two-pass / multipass rate control	Activar control de velocidad de dos pasos / pasadas múltiples por hardware
+	Enable spatial adaptive quantization	Activar cuantización adaptativa espacial
+	Enable lookahead frame analysis	Activar análisis de fotogramas por preanálisis
 	List Color Grading Presets	Listar ajustes preestablecidos de gradación de color
 	Apply Color Grading Preset	Aplicar ajuste preestablecido de gradación de color
 	Color Grading Preset Thumbnails	Miniaturas de ajustes preestablecidos de gradación de color
 	Toggle Color Grading Section	Alternar sección de gradación de color
 	Color Grading Section	Sección de gradación de color
 	Read Video Scopes	Leer medidores de vídeo
+
+# Export: AV1 presets
+	AV1 1080p Full HD	AV1 1080p Full HD
+	AV1 2160p 4K Ultra HD	AV1 2160p 4K Ultra HD
+	AV1 1920×1080, VBR 1 pass, 14 Mbps target, AAC 320 kbps	AV1 1920×1080, VBR 1 paso, objetivo 14 Mbps, AAC 320 kbps
+	AV1 3840×2160, VBR 1 pass, 35 Mbps target, AAC 320 kbps	AV1 3840×2160, VBR 1 paso, objetivo 35 Mbps, AAC 320 kbps
+	The clip's effects changed while the LUT was chosen; the LUT was not set.	Los efectos del clip cambiaron mientras se elegía la LUT; la LUT no se aplicó.
+	Eyedropper: the clip's effects changed; arm it again	Cuentagotas: los efectos del clip cambiaron; vuelva a activarlo

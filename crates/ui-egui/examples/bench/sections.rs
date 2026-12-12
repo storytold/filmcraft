@@ -383,14 +383,13 @@ pub fn timeline(o: &Opts) -> Vec<Value> {
         let item = playback::import(&mut s, &path);
         let (_, clips) = big_sequence(&mut s, item, "Timeline 1000", 7);
         let (tx, rx) = std::sync::mpsc::channel();
-        let app = filmcraft_ui_egui::FilmcraftApp::new(s).with_control(rx);
         let mut b = egui_kittest::Harness::builder().with_size(egui::vec2(1920.0, 1080.0)).with_max_steps(100_000);
         if gpu {
             b = b.wgpu();
         }
         let harness = b.build_eframe(move |cc| {
             filmcraft_ui_egui::framework::install_headless(&cc.egui_ctx);
-            app
+            filmcraft_ui_egui::FilmcraftApp::new(s, &cc.egui_ctx).with_control(rx)
         });
         let mut ui = Ui { harness, tx };
         for _ in 0..8 {
@@ -411,18 +410,25 @@ pub fn timeline(o: &Opts) -> Vec<Value> {
             let mut vertices = 0usize;
             let mut shapes = 0usize;
             let scrolling = view.starts_with("zoomed");
+            let mut scroll = 0.0;
             for i in 0..frames {
                 // Pointer moving over the timeline (hover feedback), and a scroll step when zoomed.
                 let x = 300.0 + (i as f32 * 13.0) % 1500.0;
                 ui.harness.hover_at(egui::pos2(x, 820.0));
-                if scrolling {
-                    let tl = &mut ui.harness.state_mut().ui.timeline;
-                    tl.target_scroll += 0.2;
-                    tl.scroll = tl.target_scroll;
-                }
+                let reply = if scrolling {
+                    scroll += 0.2;
+                    let (request, reply) = filmcraft_ui_egui::control::ControlRequest::new("ui.set", json!({"timeline": {"scroll": scroll}}));
+                    ui.tx.send(request).expect("control");
+                    Some(reply)
+                } else {
+                    None
+                };
                 let t0 = Instant::now();
                 ui.frame();
                 let u = ms(t0.elapsed());
+                if let Some(reply) = reply {
+                    reply.try_recv().expect("scroll control reply");
+                }
                 let out = ui.harness.output();
                 shapes = out.shapes.len();
                 let t1 = Instant::now();

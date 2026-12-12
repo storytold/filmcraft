@@ -3,9 +3,9 @@
 //! - **CMX 3600 EDL** (`.edl`) with the common comment extensions (`* FROM CLIP NAME:`,
 //!   `* SOURCE FILE:`, `* LOC:`), `M2` speed lines, dissolves, wipes, key events, audio channels and
 //!   drop-frame timecode ([`edl`]);
-//! - **Final Cut Pro 7 XML** (`xmeml` v4/v5, the dialect Premiere Pro reads and writes) ([`fcp7`]);
-//! - **FCPXML** 1.9–1.11 ([`fcpxml`]);
-//! - **OpenTimelineIO** JSON (`.otio`) ([`otio`]);
+//! - **Final Cut Pro 7 XML** (`xmeml` v4/v5, the dialect Premiere Pro reads and writes) (`fcp7`);
+//! - **FCPXML** 1.9–1.11 (`fcpxml`);
+//! - **OpenTimelineIO** JSON (`.otio`) (`otio`);
 //! - **AAF** (`.aaf`, Edit Protocol, structured storage) ([`aaf`]);
 //! - **OMF Interchange 2.0** (`.omf`, Bento) for audio post ([`omf`]).
 //!
@@ -49,7 +49,7 @@ mod xml;
 
 use std::collections::{BTreeMap, HashMap};
 
-use filmcraft_project::{BinEntry, BinId, ClipId, ItemId, ItemKind, MarkerId, Project, TrackId, TransitionId};
+use filmcraft_project::{Bin, BinEntry, BinId, ClipId, EffectInstance, ItemId, ItemKind, MarkerId, ParamValue, Project, Sequence, TrackId, TransitionId};
 use filmcraft_time::{FrameRate, Tick};
 use serde::{Deserialize, Serialize};
 
@@ -112,9 +112,13 @@ pub enum Format {
     Aaf,
     /// OMF Interchange 2.0 (Bento container).
     Omf,
+    /// Premiere Pro project (`.prproj`: gzip-compressed XML), read through `craft-prproj`. Found by
+    /// its extension. Import only: it is not in [`Format::ALL`], and [`export`] refuses it.
+    Prproj,
 }
 
 impl Format {
+    /// The formats FilmCraft both imports and exports. [`Format::Prproj`] is import only.
     pub const ALL: [Format; 6] = [Format::Edl, Format::Fcp7Xml, Format::Fcpxml, Format::Otio, Format::Aaf, Format::Omf];
 
     pub fn name(self) -> &'static str {
@@ -125,6 +129,7 @@ impl Format {
             Format::Otio => "OpenTimelineIO",
             Format::Aaf => "AAF",
             Format::Omf => "OMF",
+            Format::Prproj => "Premiere Pro project",
         }
     }
 
@@ -137,6 +142,7 @@ impl Format {
             Format::Otio => "otio",
             Format::Aaf => "aaf",
             Format::Omf => "omf",
+            Format::Prproj => "prproj",
         }
     }
 
@@ -150,6 +156,7 @@ impl Format {
             "otio" => Some(Format::Otio),
             "aaf" => Some(Format::Aaf),
             "omf" | "omfi" => Some(Format::Omf),
+            "prproj" => Some(Format::Prproj),
             _ => None,
         }
     }
@@ -157,6 +164,11 @@ impl Format {
 
 /// Sniff the format of a document from its bytes, using the file extension as a hint.
 pub fn detect(bytes: &[u8], extension: Option<&str>) -> Option<Format> {
+    // Premiere saves gzip-compressed XML that nothing else here reads, so the name decides; a damaged
+    // file then gets the Premiere reader's parse error, not "unsupported".
+    if extension.and_then(Format::from_extension) == Some(Format::Prproj) {
+        return Some(Format::Prproj);
+    }
     if aaf::sniff(bytes) {
         return Some(Format::Aaf);
     }
@@ -333,6 +345,13 @@ pub fn import_with(bytes: &[u8], format: Format, opts: &ImportOptions) -> Result
         }
         return Ok((imported, report));
     }
+    if format == Format::Prproj {
+        // gzip or plain XML: `craft-prproj` takes the bytes as they are on disk.
+        let mut report = Report::default();
+        let mut imported = timeline_model::import_prproj(bytes, opts, &mut report)?;
+        finish_import(&mut imported, &mut report)?;
+        return Ok((imported, report));
+    }
     let text = decode_text(bytes);
     let mut report = Report::default();
     let imported = match format {
@@ -341,10 +360,98 @@ pub fn import_with(bytes: &[u8], format: Format, opts: &ImportOptions) -> Result
         Format::Fcpxml => timeline_model::import_fcpxml(&text, opts, &mut report)?,
         Format::Otio => timeline_model::import_otio(&text, opts, &mut report)?,
         Format::Aaf | Format::Omf => return Err(Error::Other("AAF / OMF are binary documents".into())),
+        Format::Prproj => return Err(Error::Other("Premiere Pro projects are binary documents".into())),
     };
     let mut imported = imported;
-    bound_start_timecodes(&mut imported, &mut report);
+    finish_import(&mut imported, &mut report)?;
     Ok((imported, report))
+}
+
+/// The last step of every import ([`import_with`], [`aaf::import`], [`omf::import`]): bound what
+/// the frame arithmetic can't hold ([`bound_start_timecodes`]), then keep every sequence within the
+/// time range a saved project can be opened with ([`bound_sequence_times`]).
+pub(crate) fn finish_import(imported: &mut Imported, report: &mut Report) -> Result<()> {
+    bound_start_timecodes(imported, report);
+    bound_sequence_times(imported, report)
+}
+
+/// Project load refuses a sequence that fails `Sequence::check_bounds`, so an imported clip past
+/// the supported time range (an FCPXML `offset` of 10 000 000 s) was saved into a project that no
+/// longer opened (#2786). Repaired here, with a warning, as other out-of-range values are: marks
+/// and a work area outside the range are cleared, a clip, transition or caption that runs past it
+/// is shortened to end there, and one that starts outside it is left out (with the transitions into
+/// and out of it). A sequence that still fails the check (its settings: the host decides about
+/// those) refuses the import.
+pub(crate) fn bound_sequence_times(imported: &mut Imported, report: &mut Report) -> Result<()> {
+    use filmcraft_project::bounded_time_range as bounded;
+    // Shortened to end at Tick::MAX if it starts inside the range; None to leave it out.
+    let fit = |start: Tick, duration: Tick| -> Option<Tick> {
+        if bounded(start, duration) {
+            Some(duration)
+        } else if bounded(start, Tick::ZERO) && duration > Tick::ZERO {
+            let room = Tick(Tick::MAX.0.saturating_sub(start.0));
+            (room > Tick::ZERO).then_some(room)
+        } else {
+            None
+        }
+    };
+    for item in imported.project.items.values_mut() {
+        let name = item.name.clone();
+        let Some(seq) = item.as_sequence_mut() else { continue };
+        let mut changed = 0usize;
+        for mark in [&mut seq.mark_in, &mut seq.mark_out] {
+            if mark.is_some_and(|t| !bounded(t, Tick::ZERO)) {
+                *mark = None;
+                changed += 1;
+            }
+        }
+        if seq.work_area.is_some_and(|r| !bounded(r.start, r.duration)) {
+            seq.work_area = None;
+            changed += 1;
+        }
+        for track in seq.all_tracks_mut() {
+            let before = track.items.len() + track.transitions.len();
+            track.items.retain_mut(|it| match fit(it.start, it.duration) {
+                Some(d) => {
+                    changed += usize::from(d != it.duration);
+                    it.duration = d;
+                    true
+                }
+                None => false,
+            });
+            // A transition into or out of a clip left out goes with it.
+            let kept: std::collections::HashSet<ClipId> = track.items.iter().map(|it| it.id).collect();
+            track.transitions.retain(|t| t.from.is_none_or(|c| kept.contains(&c)) && t.to.is_none_or(|c| kept.contains(&c)));
+            track.transitions.retain_mut(|t| match fit(t.start, t.duration) {
+                Some(d) => {
+                    changed += usize::from(d != t.duration);
+                    t.duration = d;
+                    true
+                }
+                None => false,
+            });
+            changed += before.saturating_sub(track.items.len() + track.transitions.len());
+        }
+        for track in &mut seq.caption_tracks {
+            let before = track.captions.len();
+            track.captions.retain_mut(|c| match fit(c.start, c.duration) {
+                Some(d) => {
+                    changed += usize::from(d != c.duration);
+                    c.duration = d;
+                    true
+                }
+                None => false,
+            });
+            changed += before.saturating_sub(track.captions.len());
+        }
+        if changed > 0 {
+            report.warn(format!("sequence \"{name}\": {changed} item(s) beyond the supported time range were shortened or left out"));
+        }
+        if seq.settings.validate().is_ok() {
+            seq.check_bounds().map_err(|e| Error::Other(format!("sequence \"{name}\" cannot be imported: {e}")))?;
+        }
+    }
+    Ok(())
 }
 
 /// Start timecodes beyond this many frames (about 100 hours at the highest accepted rate) are not
@@ -495,6 +602,7 @@ pub fn export(project: &Project, sequence: ItemId, format: Format, opts: &Export
         Format::Fcpxml => timeline_model::export_fcpxml(project, sequence, opts, &mut report)?,
         Format::Otio => timeline_model::export_otio(project, sequence, opts, &mut report)?,
         Format::Aaf | Format::Omf => return Err(Error::Other("AAF / OMF are binary documents".into())),
+        Format::Prproj => return Err(Error::Other("Premiere Pro projects are read, not written".into())),
     };
     Ok((text.into_bytes(), report))
 }
@@ -540,87 +648,174 @@ pub fn merge_into(target: &mut Project, fragment: Imported, bin: Option<BinId>) 
             target.custom_color_names.entry(*color).or_insert_with(|| name.clone());
         }
     }
-    let mut items: HashMap<ItemId, ItemId> = HashMap::new();
-    for id in frag.items.keys() {
-        items.insert(*id, ItemId(target.alloc_id()));
+    let mut ids = FragmentIds { items: frag.items.keys().map(|&id| (id, ItemId(target.alloc_id()))).collect(), luts: HashMap::new() };
+    for mut lut in frag.luts {
+        lut.id = ids.lut(target, &lut.id).to_string();
+        target.luts.push(lut);
     }
-    let mut map_u64: HashMap<u64, u64> = HashMap::new();
-    let mut fresh = |target: &mut Project, old: u64| *map_u64.entry(old).or_insert_with(|| target.alloc_id());
 
-    let mut new_items: BTreeMap<ItemId, filmcraft_project::ProjectItem> = BTreeMap::new();
+    let mut new_items = BTreeMap::new();
     for (old, mut it) in frag.items {
-        it.id = items[&old];
+        it.id = ids.item(target, old);
         it.created = it.id.0;
+        if let Some(stack) = it.metadata.get_mut(filmcraft_project::FREEFORM_STACK)
+            && let Ok(old) = stack.parse()
+        {
+            *stack = ids.item(target, ItemId(old)).0.to_string();
+        }
         match &mut it.kind {
-            ItemKind::Sequence(seq) => {
-                let seq = std::sync::Arc::make_mut(seq);
-                for m in &mut seq.markers {
-                    m.id = MarkerId(target.alloc_id());
-                }
-                for t in seq.all_tracks_mut() {
-                    t.id = TrackId(target.alloc_id());
-                    let mut clips: HashMap<ClipId, ClipId> = HashMap::new();
-                    for ti in &mut t.items {
-                        let n = ClipId(target.alloc_id());
-                        clips.insert(ti.id, n);
-                        ti.id = n;
-                        if let Some(i) = items.get(&ti.item) {
-                            ti.item = *i;
-                        }
-                        ti.link = ti.link.map(|l| fresh(target, l | (1 << 62)));
-                        ti.group = ti.group.map(|g| fresh(target, g | (1 << 61)));
-                        for m in &mut ti.markers {
-                            m.id = MarkerId(target.alloc_id());
-                        }
-                    }
-                    for tr in &mut t.transitions {
-                        tr.id = TransitionId(target.alloc_id());
-                        tr.from = tr.from.and_then(|c| clips.get(&c).copied());
-                        tr.to = tr.to.and_then(|c| clips.get(&c).copied());
-                    }
-                }
-            }
-            ItemKind::Subclip { parent, .. } => {
-                if let Some(p) = items.get(parent) {
-                    *parent = *p;
-                }
-            }
+            ItemKind::Sequence(seq) => ids.sequence(target, std::sync::Arc::make_mut(seq)),
+            ItemKind::Subclip { parent, .. } => *parent = ids.item(target, *parent),
             ItemKind::Media(m) => {
-                for mk in &mut m.markers {
-                    mk.id = MarkerId(target.alloc_id());
+                for marker in &mut m.markers {
+                    marker.id = MarkerId(target.alloc_id());
                 }
             }
             ItemKind::Script(doc) => {
-                for slate in &mut std::sync::Arc::make_mut(doc).slates {
-                    for take in &mut slate.takes {
-                        take.source = take.source.and_then(|source| items.get(&source).copied());
-                    }
+                for take in std::sync::Arc::make_mut(doc).slates.iter_mut().flat_map(|slate| &mut slate.takes) {
+                    take.source = take.source.map(|source| ids.item(target, source));
                 }
             }
             ItemKind::AdjustmentLayer { .. } | ItemKind::Graphic { .. } => {}
         }
         new_items.insert(it.id, it);
     }
-    fn remap_bin(b: &mut filmcraft_project::Bin, items: &HashMap<ItemId, ItemId>, target: &mut Project) {
-        for c in &mut b.children {
-            match c {
-                BinEntry::Item(i) => *i = items[i],
-                BinEntry::Bin(sub) => {
-                    sub.id = BinId(target.alloc_id());
-                    remap_bin(sub, items, target);
-                }
-            }
-        }
-    }
     let mut root = frag.root;
-    remap_bin(&mut root, &items, target);
+    ids.bin(target, &mut root);
     target.items.extend(new_items);
+    for (old, transcript) in frag.transcripts {
+        let id = ids.item(target, old);
+        target.transcripts.insert(id, transcript);
+    }
+    for (old, narration) in frag.narrations {
+        let id = ids.item(target, old);
+        target.narrations.insert(id, narration);
+    }
+    for (old, mut graphic) in frag.source_graphics {
+        let id = ids.item(target, old);
+        ids.effects(target, &mut graphic.layers);
+        target.source_graphics.insert(id, graphic);
+    }
+    for mut search in frag.search_bins {
+        search.id = BinId(target.alloc_id());
+        target.search_bins.push(search);
+    }
     let dest = match bin.and_then(|b| target.root.find_bin_mut(b)) {
         Some(b) => b,
         None => &mut target.root,
     };
     dest.children.extend(root.children);
-    sequences.iter().filter_map(|s| items.get(s).copied()).collect()
+    sequences.iter().filter_map(|s| ids.items.get(s).copied()).filter(|s| target.sequence(*s).is_some()).collect()
+}
+
+struct FragmentIds {
+    items: HashMap<ItemId, ItemId>,
+    luts: HashMap<String, String>,
+}
+
+impl FragmentIds {
+    // Reserve a fresh id for a missing reference too. Leaving the original id in place could
+    // make a clip with deleted footage, for example, play an unrelated item from the destination.
+    fn item(&mut self, target: &mut Project, old: ItemId) -> ItemId {
+        *self.items.entry(old).or_insert_with(|| ItemId(target.alloc_id()))
+    }
+
+    fn lut(&mut self, target: &mut Project, old: &str) -> &str {
+        self.luts.entry(old.to_string()).or_insert_with(|| format!("lut{}", target.alloc_id()))
+    }
+
+    fn effects(&mut self, target: &mut Project, effects: &mut [EffectInstance]) {
+        for effect in effects.iter_mut().filter(|effect| effect.effect == "lumetri") {
+            for name in ["input_lut", "look_lut"] {
+                if let Some(param) = effect.param_mut(name) {
+                    for value in std::iter::once(&mut param.value).chain(param.keyframes.iter_mut().map(|key| &mut key.value)) {
+                        if let ParamValue::Text(reference) = value
+                            && let Some(old) = reference.trim().strip_prefix("lib:")
+                        {
+                            *reference = format!("lib:{}", self.lut(target, old));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn sequence(&mut self, target: &mut Project, seq: &mut Sequence) {
+        let mut tracks = HashMap::new();
+        for track in seq.video_tracks.iter_mut().chain(&mut seq.audio_tracks).chain(&mut seq.submix_tracks) {
+            let old = track.id;
+            track.id = TrackId(target.alloc_id());
+            tracks.entry(old).or_insert(track.id);
+        }
+        let mut track_id = |target: &mut Project, old| *tracks.entry(old).or_insert_with(|| TrackId(target.alloc_id()));
+        let (mut links, mut groups) = (HashMap::new(), HashMap::new());
+        for marker in &mut seq.markers {
+            marker.id = MarkerId(target.alloc_id());
+        }
+        for t in seq.video_tracks.iter_mut().chain(&mut seq.audio_tracks).chain(&mut seq.submix_tracks) {
+            let mut clips = HashMap::new();
+            for clip in &mut t.items {
+                let id = ClipId(target.alloc_id());
+                clips.insert(clip.id, id);
+                clip.id = id;
+                clip.item = self.item(target, clip.item);
+                clip.link = clip.link.map(|old| *links.entry(old).or_insert_with(|| target.alloc_id()));
+                clip.group = clip.group.map(|old| *groups.entry(old).or_insert_with(|| target.alloc_id()));
+                for marker in &mut clip.markers {
+                    marker.id = MarkerId(target.alloc_id());
+                }
+                self.effects(target, &mut clip.effects);
+            }
+            for transition in &mut t.transitions {
+                transition.id = TransitionId(target.alloc_id());
+                transition.from = transition.from.and_then(|id| clips.get(&id).copied());
+                transition.to = transition.to.and_then(|id| clips.get(&id).copied());
+                self.effects(target, std::slice::from_mut(&mut transition.effect));
+            }
+            self.effects(target, &mut t.effects);
+        }
+        let strips = seq.video_tracks.iter_mut().chain(&mut seq.audio_tracks).chain(&mut seq.submix_tracks).map(|t| &mut t.mixer);
+        for mixer in strips.chain([&mut seq.master_mixer]) {
+            mixer.output = mixer.output.map(|id| track_id(target, id));
+            for send in &mut mixer.sends {
+                send.target = track_id(target, send.target);
+            }
+        }
+        self.effects(target, &mut seq.master_effects);
+        for track in &mut seq.caption_tracks {
+            track.id = TrackId(target.alloc_id());
+            for caption in &mut track.captions {
+                caption.id = ClipId(target.alloc_id());
+            }
+        }
+        if let Some(multicam) = &mut seq.multicam {
+            for camera in &mut multicam.cameras {
+                camera.video_track = camera.video_track.map(|id| track_id(target, id));
+                for track in &mut camera.audio_tracks {
+                    *track = track_id(target, *track);
+                }
+                camera.source = camera.source.map(|id| self.item(target, id));
+            }
+        }
+        if let Some(merged) = &mut seq.merged {
+            merged.video = merged.video.map(|id| self.item(target, id));
+            for item in &mut merged.audio {
+                *item = self.item(target, *item);
+            }
+        }
+    }
+
+    fn bin(&mut self, target: &mut Project, bin: &mut Bin) {
+        for child in &mut bin.children {
+            match child {
+                BinEntry::Item(id) => *id = self.item(target, *id),
+                BinEntry::Bin(sub) => {
+                    sub.id = BinId(target.alloc_id());
+                    self.bin(target, sub);
+                }
+            }
+        }
+    }
 }
 
 /// After probing a media file imported from an EDL (whose source times are absolute timecode),
@@ -683,5 +878,69 @@ mod report_tests {
         r.push_n(Level::Info, "skipped", 3);
         r.push_n(Level::Info, "skipped", u32::MAX);
         assert_eq!((r.entries.len(), r.entries[0].count), (1, u32::MAX));
+    }
+}
+
+#[cfg(test)]
+mod sequence_time_tests {
+    use super::*;
+    use filmcraft_project::{Caption, CaptionFormat, CaptionTrack};
+    use filmcraft_time::TimeRange;
+
+    const TWO_CUTS: &str = "TITLE: Bounds
+FCM: NON-DROP FRAME
+
+001  A001     V     C        00:00:00:00 00:00:04:00 01:00:00:00 01:00:04:00
+002  A002     V     C        00:00:00:00 00:00:04:00 01:00:04:00 01:00:08:00
+";
+
+    fn caption(id: u64, start: Tick, duration: Tick) -> Caption {
+        Caption { id: ClipId(id), start, duration, text: "c".into(), speaker: None, cue_id: None, settings: String::new() }
+    }
+
+    /// The repairs besides leaving out a clip that starts past the range (the FCPXML integration
+    /// test): a clip or caption that runs past `Tick::MAX` ends there, one that starts at
+    /// `Tick::MAX` has no room and is left out, and out-of-range marks and work area are cleared.
+    #[test]
+    fn items_past_the_range_are_shortened_or_left_out_and_marks_cleared() {
+        let (mut imp, _) = import(TWO_CUTS.as_bytes(), Format::Edl, None).unwrap();
+        let id = imp.sequences[0];
+        let room = Tick(10);
+        let s = imp.project.sequence_mut(id).unwrap();
+        let clips = &mut s.video_tracks[0].items;
+        assert_eq!(clips.len(), 2);
+        clips[0].start = Tick(Tick::MAX.0 - room.0);
+        clips[1].start = Tick::MAX;
+        let mut captions = CaptionTrack::new(TrackId(9_000), "C".into(), CaptionFormat::Subtitle);
+        captions.captions = vec![caption(9_001, Tick(Tick::MAX.0 - room.0), Tick(100)), caption(9_002, Tick(0), Tick(100))];
+        s.caption_tracks.push(captions);
+        s.mark_in = Some(Tick(Tick::MIN.0.saturating_sub(1)));
+        s.mark_out = Some(Tick(5));
+        s.work_area = Some(TimeRange::new(Tick::MAX, Tick(1)));
+        assert!(s.check_bounds().is_err());
+
+        let mut report = Report::default();
+        bound_sequence_times(&mut imp, &mut report).unwrap();
+        let s = imp.project.sequence(id).unwrap();
+        assert_eq!(s.check_bounds(), Ok(()));
+        let clips = &s.video_tracks[0].items;
+        assert_eq!(clips.len(), 1, "the clip at Tick::MAX has no room");
+        assert_eq!((clips[0].start, clips[0].duration), (Tick(Tick::MAX.0 - room.0), room));
+        let kept: Vec<(Tick, Tick)> = s.caption_tracks[0].captions.iter().map(|c| (c.start, c.duration)).collect();
+        assert_eq!(kept, [(Tick(Tick::MAX.0 - room.0), room), (Tick(0), Tick(100))]);
+        assert_eq!((s.mark_in, s.mark_out, s.work_area), (None, Some(Tick(5)), None));
+        // Two marks/work area cleared, one clip left out, one clip and one caption shortened.
+        assert!(report.mentions("5 item(s) beyond the supported time range"), "{report}");
+    }
+
+    /// A sequence already within the range is left as it is, with no warning.
+    #[test]
+    fn sequences_within_the_range_are_unchanged() {
+        let (mut imp, _) = import(TWO_CUTS.as_bytes(), Format::Edl, None).unwrap();
+        let before = imp.project.sequence(imp.sequences[0]).cloned();
+        let mut report = Report::default();
+        bound_sequence_times(&mut imp, &mut report).unwrap();
+        assert_eq!(imp.project.sequence(imp.sequences[0]).cloned(), before);
+        assert!(!report.mentions("beyond the supported time range"), "{report}");
     }
 }

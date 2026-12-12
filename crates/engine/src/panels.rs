@@ -124,8 +124,16 @@ pub fn log_jobs(s: &mut Session) {
                     // what the export said about how it ran: hardware encoding asked for, software ran
                     out.extend(report.warnings.iter().map(|w| (Level::Warning, format!("{}: {w}", j.label))));
                 }
-                Err(_) if cancelled => out.push((Level::Warning, format!("Cancelled: {}", j.label))),
-                Err(e) => out.push((Level::Error, format!("Failed: {}: {e}", j.label))),
+                Err(e) => {
+                    if cancelled {
+                        out.push((Level::Warning, format!("Cancelled: {}", j.label)));
+                    } else {
+                        out.push((Level::Error, format!("Failed: {}: {e}", j.label)));
+                    }
+                    // what the work it finished before it stopped reported
+                    let warnings = j.progress.warnings.lock().unwrap_or_else(|e| e.into_inner());
+                    out.extend(warnings.iter().map(|w| (Level::Warning, format!("{}: {w}", j.label))));
+                }
             }
             s.log.jobs.insert(j.id, true);
         } else {
@@ -157,9 +165,11 @@ pub const LOG_FIELDS: [&str; 9] = ["Description", "Scene", "Shot", "Take", "Log 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Field {
-    /// "Clip" or "File".
+    /// "Clip", "File" or "Metadata".
     pub section: &'static str,
     pub name: String,
+    /// Stable command selector; distinct from the displayed heading.
+    pub id: String,
     pub value: String,
     pub editable: bool,
 }
@@ -179,40 +189,39 @@ pub fn metadata_target(s: &Session, p: &Value) -> Option<ItemId> {
     s.state.project_selection.first().copied().or_else(|| s.state.selection.first().and_then(|c| clip_item(*c)))
 }
 
-fn tc(t: Tick, rate: filmcraft_time::FrameRate) -> String {
-    format_time(t, rate, false, TimeDisplay::Timecode, 48000)
+fn tc(t: Tick, rate: filmcraft_time::FrameRate, drop_frame: bool) -> String {
+    format_time(t, rate, drop_frame, TimeDisplay::Timecode, 48000)
 }
 
-/// Every Metadata panel row of an item (Clip section, then File section).
-pub fn metadata_fields(p: &Project, id: ItemId) -> Vec<Field> {
+/// Every Metadata panel row of an item (Clip section, then File section). `translate` gives the
+/// words a value names that the panel translates, a Dolby Vision base layer's name; `String::from`
+/// keeps them English, as `metadata.get` reports them.
+pub fn metadata_fields(p: &Project, id: ItemId, translate: impl Fn(&'static str) -> String) -> Vec<Field> {
     let Some(it) = p.item(id) else { return Vec::new() };
-    let media = match &it.kind {
-        ItemKind::Media(m) => Some(m.as_ref()),
-        ItemKind::Subclip { parent, .. } => p.item(*parent).and_then(|x| x.as_media()),
-        _ => None,
-    };
-    let rate = match &it.kind {
-        ItemKind::Subclip { parent, .. } => p.item(*parent).map(|x| x.frame_rate()).unwrap_or_default(),
-        _ => it.frame_rate(),
-    };
+    // A subclip has no media of its own: it shows the media its chain of subclips ends in, and that
+    // media's timecode, as the Info panel and the Source monitor do.
+    let media = p.resolve_media(id).map(|(_, m, _)| m);
+    let rate = p.item_rate(id);
     let mut out = Vec::new();
-    let mut add = |section, name: &str, value: String, editable| out.push(Field { section, name: name.to_string(), value, editable });
+    let mut add = |section, name: &str, value: String, editable| out.push(Field { section, name: name.to_string(), id: name.to_string(), value, editable });
     add("Clip", "Name", it.name.clone(), true);
     add("Clip", "Label", it.label_value(), true);
     add("Clip", "Media Type", it.type_label().to_string(), false);
     let col = |c: &str| filmcraft_project::find::column_text(p, it, c);
     add("Clip", "Frame Rate", col("Frame Rate"), false);
     // media start / end / duration in the item's own timecode
-    let start = media.and_then(|m| m.info.start_timecode).map(|f| rate.tick_of(f)).unwrap_or(Tick::ZERO);
+    let start = media.map_or(Tick::ZERO, filmcraft_project::MediaClip::timecode_start);
     let (offset, dur) = match &it.kind {
         ItemKind::Subclip { range, .. } => (range.start, range.duration),
         _ => (Tick::ZERO, it.duration()),
     };
     let first = start + offset;
-    add("Clip", "Media Start", tc(first, rate), false);
+    // in the file's own count: drop-frame when it is
+    let df = media.is_some_and(|m| m.info.drop_frame_timecode);
+    add("Clip", "Media Start", tc(first, rate, df), false);
     let last = if dur > Tick::ZERO { first + dur - rate.frame_duration() } else { first };
-    add("Clip", "Media End", tc(last, rate), false);
-    add("Clip", "Media Duration", tc(dur, rate), false);
+    add("Clip", "Media End", tc(last, rate, df), false);
+    add("Clip", "Media Duration", tc(dur, rate, df), false);
     let marks = match &it.kind {
         ItemKind::Media(m) => (m.mark_in, m.mark_out),
         ItemKind::Sequence(q) => (q.mark_in, q.mark_out),
@@ -220,12 +229,15 @@ pub fn metadata_fields(p: &Project, id: ItemId) -> Vec<Field> {
     };
     // `mark_out` is the start of the last frame kept, as edits and the Project panel read it
     if let (Some(i), Some(o)) = marks {
-        add("Clip", "In Point", tc(start + i, rate), false);
-        add("Clip", "Out Point", tc(start + o, rate), false);
+        add("Clip", "In Point", tc(start + i, rate, df), false);
+        add("Clip", "Out Point", tc(start + o, rate, df), false);
     }
     if let Some(v) = media.and_then(|m| m.info.video.as_ref()) {
         add("Clip", "Video Info", format!("{} x {} ({:.4})", v.width, v.height, v.par.0 as f64 / v.par.1.max(1) as f64), false);
         add("Clip", "Video Codec", v.codec.clone(), false);
+        if let Some(dv) = &v.dolby_vision {
+            add("Clip", crate::dolby_vision::CAPTION, dv.label(&translate), false);
+        }
         let detected = filmcraft_color::ColorSpace::from_info(&v.color);
         let cs = media.and_then(|m| m.interpret.color_space).unwrap_or(detected);
         add("Clip", "Color Space", cs.label().to_string(), false);
@@ -240,12 +252,6 @@ pub fn metadata_fields(p: &Project, id: ItemId) -> Vec<Field> {
     }
     for k in LOG_FIELDS {
         add("Clip", k, it.metadata.get(k).cloned().unwrap_or_default(), true);
-    }
-    // other stored fields (from imports, Edit Offline, agents…)
-    for (k, v) in &it.metadata {
-        if !LOG_FIELDS.contains(&k.as_str()) && !crate::project_panel::is_freeform_key(k) {
-            add("Clip", k, v.clone(), true);
-        }
     }
     if let Some(m) = media {
         let path = match &m.media {
@@ -264,6 +270,12 @@ pub fn metadata_fields(p: &Project, id: ItemId) -> Vec<Field> {
         }
         add("File", "Status", if m.offline { "Offline".into() } else { "Online".into() }, false);
     }
+    // Stored fields have their own identity even when named Name, Label or File Path.
+    for (k, v) in &it.metadata {
+        if !LOG_FIELDS.contains(&k.as_str()) && !crate::project_panel::is_internal_key(k) {
+            out.push(Field { section: "Metadata", name: k.clone(), id: filmcraft_project::find::metadata_id(k), value: v.clone(), editable: true });
+        }
+    }
     out
 }
 
@@ -279,13 +291,14 @@ fn format_bytes(b: u64) -> String {
 fn metadata_get(s: &mut Session, p: &Value) -> Result<Value> {
     let id = metadata_target(s, p).ok_or_else(|| bad("metadata.get", "no item: pass `item` or `clip`, or select one"))?;
     let it = s.project.item(id).ok_or_else(|| bad("metadata.get", "no such item"))?;
-    let fields = metadata_fields(&s.project, id);
+    let fields = metadata_fields(&s.project, id, String::from);
     Ok(json!({"item": id.0, "name": it.name, "fields": fields, "metadata": it.metadata}))
 }
 
 /// `metadata.set {item?, field, value}` or `{item?, fields: {name: value}}`: one undo step.
 /// Name renames the item, Label sets its label, every other name is a log field (an empty value
-/// removes it).
+/// removes it). An explicit `metadata:<exact key>` edits only stored metadata and preserves
+/// an empty string as a present value. Use `metadata.get` field IDs when editing UI rows.
 fn metadata_set(s: &mut Session, p: &Value) -> Result<Value> {
     let id = metadata_target(s, p).ok_or_else(|| bad("metadata.set", "no item: pass `item` or `clip`, or select one"))?;
     let mut changes: Vec<(String, String)> = Vec::new();
@@ -302,6 +315,12 @@ fn metadata_set(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(bad("metadata.set", "need `field` + `value` or `fields`"));
     }
     for (k, v) in &changes {
+        if let Some(key) = filmcraft_project::find::metadata_key(k) {
+            if key.trim().is_empty() || crate::project_panel::is_internal_key(key) {
+                return Err(bad("metadata.set", "empty or internal metadata key"));
+            }
+            continue;
+        }
         if k.trim().is_empty() {
             return Err(bad("metadata.set", "empty field name"));
         }
@@ -311,28 +330,38 @@ fn metadata_set(s: &mut Session, p: &Value) -> Result<Value> {
         if k.eq_ignore_ascii_case("name") && v.trim().is_empty() {
             return Err(bad("metadata.set", "the name cannot be empty"));
         }
-        if metadata_fields(&s.project, id).iter().any(|f| f.name.eq_ignore_ascii_case(k) && !f.editable) {
+        if metadata_fields(&s.project, id, String::from).iter().any(|f| f.name.eq_ignore_ascii_case(k) && !f.editable) {
             return Err(bad("metadata.set", format!("`{k}` is read-only")));
         }
     }
     let unchanged = {
         let it = s.project.item(id).ok_or_else(|| bad("metadata.set", "no such item"))?;
-        changes.iter().all(|(k, v)| match k.to_ascii_lowercase().as_str() {
-            "name" => it.name == *v,
-            "label" => {
-                if let Some(color) = filmcraft_project::HexColor::parse(v) {
-                    it.custom_label_color == Some(color)
-                } else {
-                    it.custom_label_color.is_none() && Label::from_color_name(v) == Some(it.label)
-                }
+        changes.iter().all(|(k, v)| {
+            if let Some(key) = filmcraft_project::find::metadata_key(k) {
+                return it.metadata.get(key) == Some(v);
             }
-            _ => it.metadata.get(k).map(String::as_str).unwrap_or("") == v.as_str(),
+            match k.to_ascii_lowercase().as_str() {
+                "name" => it.name == *v,
+                "label" => {
+                    if let Some(color) = filmcraft_project::HexColor::parse(v) {
+                        it.custom_label_color == Some(color)
+                    } else {
+                        it.custom_label_color.is_none() && Label::from_color_name(v) == Some(it.label)
+                    }
+                }
+                _ if v.is_empty() => !it.metadata.contains_key(k),
+                _ => it.metadata.get(k) == Some(v),
+            }
         })
     };
     if !unchanged {
         s.edit("Edit Metadata", |pr, _| {
             let it = pr.item_mut(id).ok_or_else(|| bad("metadata.set", "no such item"))?;
             for (k, v) in &changes {
+                if let Some(key) = filmcraft_project::find::metadata_key(k) {
+                    it.metadata.insert(key.to_string(), v.clone());
+                    continue;
+                }
                 match k.to_ascii_lowercase().as_str() {
                     "name" => it.name = v.trim().to_string(),
                     "label" => {

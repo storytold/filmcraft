@@ -1,74 +1,119 @@
 use super::{
-    AudioCodec, BitrateMode, ExportSettings, ExrCompression, FieldOrder, FileDialog, FilmcraftApp, Format, FrameRate, GpuRendering, H264Profile,
-    HardwareEncoding, Multiplexer, MxfVideoCodec, Placement, PresetManager, Rect, Reg, SampleFormat, Sense, TextOverlay, Tokens, apply_preset, is_export_busy,
-    pos2, vec2,
+    AudioCodec, BitrateMode, ExportSettings, ExrCompression, FieldOrder, FilmcraftApp, Format, FrameRate, GpuRendering, H264Profile, HardwareEncoding,
+    Multiplexer, MxfVideoCodec, Placement, SampleFormat, TextOverlay, apply_preset,
 };
+use craft::host::PickRequest;
+use craft::theme::variant::Tone;
+use craft::ui::buttons::{Button, Link};
+use craft::ui::choice::Checkbox;
+use craft::ui::contract::clicked;
+use craft::ui::contract::{Bind, Entry, LabelKind, Props as _, Show as _, ShowContainer as _, SideLabel, Sizing, UncaptionedRows};
+use craft::ui::display::Text;
+use craft::ui::form::{Field, FieldGroup};
+use craft::ui::layout_components::Row;
+use craft::ui::patterns::form_dialogs::PathRow;
+use craft::ui::patterns::presets::{PickerField, PresetFns, PresetKey, PresetListStyle, PresetPicker, PresetRow, PresetSource, PresetView};
+use craft::ui::pickers::Select;
+use craft::ui::runtime::env::Env;
+use craft::ui::sections::Section;
+use craft::ui::style::TypeRole;
+use craft::ui::text::{NumberField, TextField};
+use serde::{Deserialize, Serialize};
 
 // ---------------------------------------------------------------------------------------------
 // middle: settings
 // ---------------------------------------------------------------------------------------------
 
-const LABEL_W: f32 = 132.0;
-
-/// A labelled settings row.
-fn row<R>(ui: &mut egui::Ui, t: &Tokens, label: &str, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
-    ui.horizontal(|ui| {
-        ui.add_sized(vec2(LABEL_W, 20.0), egui::Label::new(egui::RichText::new(label).color(t.text_dim).size(12.0)).truncate());
-        add(ui)
-    })
-    .inner
+/// A row with no visible label whose content starts in the control column; `name` still names it.
+fn unlabelled(name: &str) -> Field<'static> {
+    Field::new(name.to_owned()).side(SideLabel::new().kind(LabelKind::Hidden))
 }
 
-/// A combo box over `options` (label, enabled); returns the chosen index.
-pub(super) fn combo(ui: &mut egui::Ui, reg: &mut Reg, id: &str, selected: &str, options: &[(String, bool)], width: f32) -> Option<usize> {
-    let why = tl!("Not supported by FilmCraft's encoders yet");
-    let options: Vec<(String, Option<&str>)> = options.iter().map(|(l, on)| (l.clone(), (!on).then_some(why))).collect();
-    combo_why(ui, reg, id, selected, &options, width)
+/// Shows `field` and returns the number it was edited to, for a stored number of another type or scale.
+fn edited(ui: &mut egui::Ui, field: NumberField<'_>) -> Option<f64> {
+    field.show(ui).value().copied().flatten()
 }
 
-/// [`combo`] whose options carry why they are greyed out (label, `Some(reason)` when disabled).
-fn combo_why(ui: &mut egui::Ui, reg: &mut Reg, id: &str, selected: &str, options: &[(String, Option<&str>)], width: f32) -> Option<usize> {
-    combo_tips(ui, reg, id, selected, options, width, |_| None)
-}
-
-/// [`combo_why`] with a hover tip per option (`tip(i)`), also shown on the closed box while that
-/// option is selected.
-fn combo_tips(
+fn select_reasons(
     ui: &mut egui::Ui,
-    reg: &mut Reg,
-    id: &str,
+    label: &str,
+    key: &str,
     selected: &str,
-    options: &[(String, Option<&str>)],
-    width: f32,
-    tip: impl Fn(usize) -> Option<&'static str>,
+    choices: &[(String, Option<&str>)],
+    description: impl Fn(usize) -> Option<&'static str>,
 ) -> Option<usize> {
-    let mut chosen = None;
-    // no row limit of our own: the list grows to the popup limit, so Frame Rate's last rates
-    // (119.88, 120) show without scrolling (the default 200 px cut them off)
-    let r = crate::legacy_dropdown::Dropdown::from_id_salt(id).selected_text(crate::i18n::t(selected)).width(width).height(f32::INFINITY).show_ui(ui, |ui| {
-        for (i, (label, why)) in options.iter().enumerate() {
-            let enabled = why.is_none();
-            let resp = ui.add_enabled(enabled, egui::Button::selectable(label == selected, crate::i18n::t(label)));
-            let resp = match why {
-                Some(why) => resp.on_disabled_hover_text(*why),
-                None => resp,
-            };
-            let resp = match tip(i) {
-                Some(t) => resp.on_hover_text(t),
-                None => resp,
-            };
-            reg.add(format!("{id}.option.{i}"), resp.rect, label.clone());
-            if resp.clicked() {
-                chosen = Some(i);
+    select_listing(ui, label, key, selected, choices, description, (Listing::Capped, Width::Own))
+}
+
+/// How wide a select of the settings column is.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Width {
+    /// As wide as its widest choice: production gave each of its settings lists a width of its own (Field Order,
+    /// Level, Channels), so they did not all reach the column's edge.
+    Own,
+    /// The value column's width, as production's Preset and Format.
+    Column,
+}
+
+/// How far a select's open list runs.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Listing {
+    /// The dropdown's standard share of the window, then it scrolls.
+    Capped,
+    /// Every option down to the screen's edge: production listed the Format and Frame Rate choices whole (q841).
+    Whole,
+}
+
+fn select_listing(
+    ui: &mut egui::Ui,
+    label: &str,
+    key: &str,
+    selected: &str,
+    choices: &[(String, Option<&str>)],
+    description: impl Fn(usize) -> Option<&'static str>,
+    (listing, width): (Listing, Width),
+) -> Option<usize> {
+    let entries: Vec<_> = choices
+        .iter()
+        .enumerate()
+        .map(|(index, (choice, reason))| {
+            let mut entry = Entry::new(index, crate::i18n::t(choice).to_string()).key(format!("option.{index}"));
+            if let Some(reason) = reason {
+                entry = entry.disabled_reason(reason.to_string());
             }
-        }
-    });
-    let current = options.iter().position(|(l, _)| l == selected);
-    if let Some(t) = current.and_then(&tip) {
-        r.response.clone().on_hover_text(t);
+            if let Some(text) = description(index) {
+                entry = entry.description(text);
+            }
+            entry
+        })
+        .collect();
+    // a current value that is none of the choices (a custom aspect, an unlisted rate) is an index past the entries,
+    // which the face shows as the placeholder
+    let listed = choices.iter().position(|(choice, _)| choice == selected);
+    let mut select = Select::new(label.to_owned(), Bind::given(listed.unwrap_or(choices.len())), &entries).automation_key(key.to_owned());
+    if listed.is_none() {
+        select = select.placeholder(crate::i18n::t(selected).to_string());
     }
-    reg.add(id, r.response.rect, selected);
-    chosen
+    if listing == Listing::Whole {
+        select = select.lists_every_option();
+    }
+    if width == Width::Own {
+        select = select.sizing(Sizing::Content);
+    }
+    select.show(ui).value().copied()
+}
+
+fn select_enabled(
+    ui: &mut egui::Ui,
+    label: &str,
+    key: &str,
+    selected: &str,
+    choices: &[(String, bool)],
+    description: impl Fn(usize) -> Option<&'static str>,
+) -> Option<usize> {
+    let reasons: Vec<_> =
+        choices.iter().map(|(choice, enabled)| (choice.clone(), (!*enabled).then_some(tl!("Not supported by FilmCraft's encoders yet")))).collect();
+    select_reasons(ui, label, key, selected, &reasons, description)
 }
 
 /// Why a format cannot be exported on this machine, or None when it can. H.265 and AV1 have no
@@ -91,126 +136,17 @@ fn opts(labels: &[&str]) -> Vec<(String, bool)> {
     labels.iter().map(|l| (l.to_string(), true)).collect()
 }
 
-fn section(ui: &mut egui::Ui, reg: &mut Reg, open: &mut Vec<String>, key: &str, title: &str, t: &Tokens) -> bool {
-    let is_open = open.iter().any(|k| k == key);
-    let (r, now) = crate::widgets::section_header(ui, egui::Id::unique(("export-sec", key)), title, is_open, t, true);
-    reg.add(format!("export.section.{key}"), r.rect, title);
-    if now != is_open {
-        if now {
-            open.push(key.into());
-        } else {
-            open.retain(|k| k != key);
+fn section(ui: &mut egui::Ui, open: &mut Vec<String>, key: &str, title: &str, mut body: impl FnMut(&mut egui::Ui)) {
+    let mut expanded = open.iter().any(|entry| entry == key);
+    // The page's sections are headings of one settings page, with no rule between them, as production's.
+    Section::new(title.to_string()).quiet_header().open(Bind::bound(&mut expanded)).automation_key(format!("export.section.{key}")).show(ui, |ui, _| body(ui));
+    if expanded {
+        if !open.iter().any(|entry| entry == key) {
+            open.push(key.to_owned());
         }
-    }
-    now
-}
-
-pub(super) struct DragOptions {
-    pub(super) range: std::ops::RangeInclusive<f64>,
-    pub(super) speed: f64,
-    pub(super) suffix: &'static str,
-    pub(super) decimals: usize,
-}
-
-pub(super) fn drag(ui: &mut egui::Ui, reg: &mut Reg, id: &str, v: &mut f64, options: DragOptions) -> bool {
-    let before = *v;
-    let r = ui.add(crate::widgets::number_drag(v).range(options.range).speed(options.speed).suffix(options.suffix).max_decimals(options.decimals));
-    reg.add(id, r.rect, format!("{v}"));
-    // a drag ended by Escape goes back to the value it started from (egui ends the drag, #580)
-    let home = r.id.with("before-drag");
-    if r.drag_started() {
-        ui.data_mut(|d| d.insert_temp(home, before));
-    }
-    if r.drag_stopped()
-        && let Some(b) = ui.data_mut(|d| d.remove_temp::<f64>(home))
-        && crate::framework::escape_pressed(ui.ctx())
-    {
-        *v = b;
-        return true;
-    }
-    r.changed()
-}
-
-pub(super) fn check(ui: &mut egui::Ui, reg: &mut Reg, id: &str, v: &mut bool, label: &str) -> bool {
-    let r = ui.checkbox(v, label);
-    reg.add(id, r.rect, label);
-    r.changed()
-}
-
-fn text(ui: &mut egui::Ui, reg: &mut Reg, id: &str, v: &mut String, hint: &str) {
-    let r = crate::widgets::accessible_name(ui.add(egui::TextEdit::singleline(v).hint_text(hint).desired_width(f32::INFINITY)), hint);
-    reg.add(id, r.rect, hint);
-}
-
-/// A text field over a value the caller fills in again every frame (a file name taken from a path,
-/// a folder that falls back to the default one). While it has focus it shows what is typed, even
-/// when that is not usable yet (emptied to retype, a half-typed path); each non-empty value is
-/// returned as it comes. Leaving shows the stored value again.
-pub(super) fn draft_text(ui: &mut egui::Ui, reg: &mut Reg, id: &str, stored: &str, hint: &str) -> Option<String> {
-    let draft_id = egui::Id::unique(("export-draft", id));
-    let mut v = ui.data(|m| m.get_temp::<String>(draft_id)).unwrap_or_else(|| stored.to_string());
-    let r = crate::widgets::accessible_name(ui.add(egui::TextEdit::singleline(&mut v).hint_text(hint).desired_width(f32::INFINITY)), hint);
-    reg.add(id, r.rect, hint);
-    if r.has_focus() {
-        ui.data_mut(|m| m.insert_temp(draft_id, v.clone()));
     } else {
-        ui.data_mut(|m| m.remove::<String>(draft_id));
+        open.retain(|entry| entry != key);
     }
-    (r.changed() && !v.trim().is_empty()).then_some(v)
-}
-
-/// Longest folder tail the link lays out or shows on hover.
-pub(super) const MAX_LOCATION_DISPLAY_BYTES: usize = 4096;
-
-/// Keep the tail of a UTF-8 folder name without copying or splitting a codepoint. Project item
-/// names can enter the generated export path, so UI display work must not scale with an arbitrary
-/// imported name.
-pub(super) fn location_tail(s: &str) -> (&str, bool) {
-    if s.len() <= MAX_LOCATION_DISPLAY_BYTES {
-        return (s, false);
-    }
-    let mut start = s.len() - MAX_LOCATION_DISPLAY_BYTES;
-    while !s.is_char_boundary(start) {
-        start += 1;
-    }
-    (&s[start..], true)
-}
-
-/// The output folder as a link (folder icon, accent colour, underlined); the caller opens the save
-/// dialog on a click. A path too long for the row loses its start, so the folder's name stays.
-pub(super) fn location_link(ui: &mut egui::Ui, t: &Tokens, folder: &str) -> egui::Response {
-    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::click());
-    let col = if resp.hovered() { t.accent_hover } else { t.accent };
-    crate::icons::paint(ui.painter(), Rect::from_center_size(pos2(r.min.x + 8.0, r.center().y), vec2(14.0, 14.0)), crate::icons::Icon::Folder, col);
-    let room = (r.width() - 22.0).max(0.0);
-    let (folder, truncated) = location_tail(folder);
-    let mut galley = ui.painter().layout_no_wrap(folder.to_string(), Tokens::ui(12.5), col);
-    if galley.size().x > room {
-        let starts: Vec<usize> = folder.char_indices().map(|(i, _)| i).collect();
-        let suffix = if starts.len() > 1 {
-            let mut lo = 1usize;
-            let mut hi = starts.len() - 1;
-            while lo < hi {
-                let mid = (lo + hi) / 2;
-                let candidate = format!("…{}", &folder[starts[mid]..]);
-                if ui.painter().layout_no_wrap(candidate, Tokens::ui(12.5), col).size().x <= room {
-                    hi = mid;
-                } else {
-                    lo = mid + 1;
-                }
-            }
-            format!("…{}", &folder[starts[lo]..])
-        } else {
-            "…".into()
-        };
-        galley = ui.painter().layout_no_wrap(suffix, Tokens::ui(12.5), col);
-    }
-    let at = pos2(r.min.x + 20.0, r.center().y - galley.size().y / 2.0);
-    let underline = at.y + galley.size().y;
-    ui.painter().hline(at.x..=at.x + galley.size().x, underline, egui::Stroke::new(1.0, col));
-    ui.painter().galley(at, galley, col);
-    let hover = if truncated { format!("…{folder}") } else { folder.to_string() };
-    resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(hover)
 }
 
 /// Video > Frame Rate when Match Source is off: up to the high rates a sequence can have (119.88, 120).
@@ -239,112 +175,142 @@ pub(crate) const PARS: [(&str, Option<(u32, u32)>); 6] = [
     ("Anamorphic 2:1 (2.0)", Some((2, 1))),
 ];
 
-pub(super) fn settings_column(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
-    let t = app.tokens;
-    let mut reg = Reg::default();
+#[derive(craft::ui::contract::MemoProps)]
+struct PresetInputs {
+    entries: Vec<(String, String, bool)>,
+}
+
+/// Which row of the preset picker a preset is: a favourite is listed twice, in Favorites and in its category, and
+/// each copy needs a key of its own.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, craft::ui::contract::MemoProps)]
+pub(super) enum PresetCopy {
+    /// The copy in the Favorites group.
+    Favorite(String),
+    /// The copy in the preset's category.
+    Listed(String),
+}
+
+impl PresetCopy {
+    fn name(self) -> String {
+        match self {
+            PresetCopy::Favorite(name) | PresetCopy::Listed(name) => name,
+        }
+    }
+}
+
+fn preset_rows(inputs: &PresetInputs, _: &Env) -> Vec<PresetRow<PresetKey<PresetCopy>>> {
+    let mut rows = Vec::new();
+    if inputs.entries.iter().any(|(_, _, favorite)| *favorite) {
+        rows.push(PresetRow::group(PresetKey::group(["Favorites"]), tl!("Favorites"), 0));
+        for (name, category, favorite) in &inputs.entries {
+            if *favorite {
+                let key = PresetKey::item(PresetCopy::Favorite(name.clone()));
+                rows.push(PresetRow::item(key, crate::i18n::t(name).to_string(), 1).keywords([category.clone()]));
+            }
+        }
+    }
+    let mut category = "";
+    for (name, next, _) in &inputs.entries {
+        if next != category {
+            category = next;
+            rows.push(PresetRow::group(PresetKey::group([category]), crate::i18n::t(category).to_string(), 0));
+        }
+        let key = PresetKey::item(PresetCopy::Listed(name.clone()));
+        rows.push(PresetRow::item(key, crate::i18n::t(name).to_string(), 1).keywords([next.clone()]));
+    }
+    rows
+}
+
+pub(super) fn settings_column(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     let mut open_manager = false;
     let mut chosen_preset: Option<String> = None;
-    let busy = is_export_busy(app);
-    let (seq_w, seq_h, seq_rate, seq_sr) = app
-        .session
-        .active_sequence()
-        .map(|q| (q.settings.width, q.settings.height, q.settings.frame_rate, q.settings.sample_rate))
-        .unwrap_or((1920, 1080, FrameRate::FPS_24, 48_000));
+    let (seq_w, seq_h, seq_sr) =
+        app.session.active_sequence().map(|q| (q.settings.width, q.settings.height, q.settings.sample_rate)).unwrap_or((1920, 1080, 48_000));
     let has_captions = app.session.active_sequence().is_some_and(|q| !q.caption_tracks.is_empty());
     // an HDR sequence exports HDR (H.265 Main 10 where the hardware encoder has it) unless SDR is asked for
     let seq_hdr = app.session.active_sequence().is_some_and(|q| q.settings.color.working.is_hdr());
     let all_presets = app.session.export_presets.all();
-    let favs: Vec<String> = all_presets.iter().filter(|p| app.session.export_presets.is_favorite(&p.name)).map(|p| p.name.clone()).collect();
-    let mut pick_folder = false;
-    let mut pick_overlay = false;
-    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink2(vec2(14.0, 10.0))).id_salt("export-settings"));
+    let inputs =
+        PresetInputs { entries: all_presets.iter().map(|p| (p.name.clone(), p.category.clone(), app.session.export_presets.is_favorite(&p.name))).collect() };
+    let source = PresetSource::new(inputs, PresetFns::new(preset_rows));
     let ex = &mut app.ui.export;
-    egui::ScrollArea::vertical().id_salt("export-settings-scroll").auto_shrink([false, false]).show(&mut child, |ui| {
-        ui.add_enabled_ui(!busy, |ui| {
-            ui.label(egui::RichText::new(tl!("Media File")).strong().size(14.0));
-            ui.add_space(6.0);
-            row(ui, &t, tl!("File Name"), |ui| {
-                if let Some(v) = draft_text(ui, &mut reg, "export.fileName", &ex.file_name, tl!("Sequence name")) {
-                    ex.file_name = v;
+    Text::new(tl!("Media File")).role(TypeRole::Title).show(ui);
+    // One label column down the page, through every section, as production's settings grid had. Its check boxes and
+    // uncaptioned rows (More presets…, Render at Maximum Depth, Export Audio) stand in the control column, under the
+    // controls, as production's did, apart from the app's dialogs, whose rows start under their captions.
+    // Production wrote the captions bare ("Format"), centred in their column.
+    let column = |overrides: &mut craft::ui::runtime::env::Overrides| {
+        overrides.values.set(UncaptionedRows::ControlColumn);
+        overrides.values.set(craft::ui::contract::CaptionAlign::Centre);
+        overrides.values.set(craft::ui::contract::CaptionColon::Bare);
+        // Production's caption column stood about 140 points wide, its values well clear of the longest caption.
+        overrides.values.set(craft::ui::contract::FormLabelColumn::at_least(EXPORT_CAPTIONS));
+    };
+    craft::ui::runtime::env::with_env(ui, column, |ui| {
+        FieldGroup::new(tl!("Media File")).show(ui, |ui, _| {
+            Field::new(tl!("File Name")).show(ui, |ui, _| {
+                TextField::with_codec(tl!("File Name"), Bind::bound(&mut ex.file_name), super::NonBlank)
+                    .placeholder(tl!("Sequence name"))
+                    .automation_key("export.fileName")
+                    .show(ui);
+            });
+            Field::new(tl!("Location")).show(ui, |ui, _| {
+                let result = PathRow::new(tl!("Location"), Bind::given(ex.location.clone()))
+                    .button("…")
+                    .placeholder(tl!("Folder"))
+                    .pick(PickRequest::folder("exportLocation").title(tl!("Choose folder")))
+                    .automation_key("export.location")
+                    .show(ui);
+                if let Some(value) = result.edit.value().filter(|value| !value.trim().is_empty()) {
+                    ex.location = value.clone();
+                }
+                if let Some(path) = result.picked {
+                    ex.location = path;
                 }
             });
-            row(ui, &t, tl!("Location"), |ui| {
-                let r = ui.small_button("…");
-                reg.add("export.location.browse", r.rect, "Choose folder");
-                pick_folder = r.clicked();
-                if let Some(v) = draft_text(ui, &mut reg, "export.location", &ex.location, tl!("Folder")) {
-                    ex.location = v;
+            Field::new(tl!("Preset")).show(ui, |ui, _| {
+                let current = (ex.preset != super::CUSTOM).then(|| PresetKey::item(PresetCopy::Listed(ex.preset.clone())));
+                let result = PresetPicker::new(tl!("Preset"), Bind::given(current), &source, Bind::bound(&mut ex.picker))
+                    .placeholder(tl!("Custom"))
+                    .field(PickerField::Name)
+                    // Production's: the presets' names under their groups' captions, no pictures.
+                    .view(PresetView::List)
+                    .list_style(PresetListStyle::Names)
+                    .action_rows([tl!("More presets…").into()])
+                    .automation_key("export.preset")
+                    .show(ui);
+                if let Some(PresetKey::Item(copy)) = result.picked {
+                    chosen_preset = Some(copy.name());
                 }
+                open_manager |= result.action == Some(0);
             });
-            // Preset: favourites, then every preset by category, then More presets…
-            row(ui, &t, tl!("Preset"), |ui| {
-                let r = crate::legacy_dropdown::Dropdown::from_id_salt("export.preset")
-                    .selected_text(crate::i18n::t(&ex.preset))
-                    .width(ui.available_width() - 4.0)
-                    .show_ui(ui, |ui| {
-                        if !favs.is_empty() {
-                            ui.label(egui::RichText::new(tl!("Favorites")).color(t.text_dim).size(11.0));
-                            for f in &favs {
-                                if ui.selectable_label(*f == ex.preset, crate::i18n::t(f)).clicked() {
-                                    chosen_preset = Some(f.clone());
-                                }
-                            }
-                            ui.separator();
-                        }
-                        let mut cat = String::new();
-                        for p in &all_presets {
-                            if p.category != cat {
-                                cat = p.category.clone();
-                                ui.label(egui::RichText::new(crate::i18n::t(&cat)).color(t.text_dim).size(11.0));
-                            }
-                            if ui.selectable_label(p.name == ex.preset, crate::i18n::t(&p.name)).clicked() {
-                                chosen_preset = Some(p.name.clone());
-                            }
-                        }
-                        ui.separator();
-                        if ui.button(tl!("More presets…")).clicked() {
-                            open_manager = true;
-                        }
-                    });
-                reg.add("export.preset", r.response.rect, ex.preset.clone());
-            });
-            ui.horizontal(|ui| {
-                ui.add_space(LABEL_W + 8.0);
-                let r = ui.link(tl!("More presets…"));
-                reg.add("export.preset.more", r.rect, "More presets…");
-                if r.clicked() {
+            unlabelled(tl!("More presets…")).show(ui, |ui, _| {
+                if clicked(&Link::new(tl!("More presets…")).automation_key("export.preset.more").show(ui)) {
                     open_manager = true;
                 }
             });
-            row(ui, &t, tl!("Format"), |ui| {
+            Field::new(tl!("Format")).show(ui, |ui, _| {
                 // a format without an encoder here says why: H.265 and AV1 have hardware encoders only
                 let labels: Vec<(String, Option<&str>)> = Format::ALL.iter().map(|f| (f.label().to_string(), unavailable_why(*f))).collect();
-                if let Some(i) = combo_why(ui, &mut reg, "export.format", ex.settings.format.label(), &labels, ui.available_width() - 4.0) {
+                if let Some(i) =
+                    select_listing(ui, tl!("Format"), "export.format", ex.settings.format.label(), &labels, |_| None, (Listing::Whole, Width::Column))
+                {
                     let f = Format::ALL[i];
                     if f != ex.settings.format {
-                        // a format switch starts from that format's defaults (keeping size / rate / range)
-                        let keep = ex.settings.clone();
-                        ex.settings = ExportSettings {
-                            format: f,
-                            frame_size: keep.frame_size,
-                            frame_rate: keep.frame_rate,
-                            effects: keep.effects,
-                            metadata: keep.metadata,
-                            ..Default::default()
-                        };
+                        switch_format(&mut ex.settings, f);
                     }
                 }
             });
             // a preset can name a format this machine cannot encode (an H.265 preset without a hardware
             // encoder): say so where the format is chosen, before the export fails
             if let Some(why) = unavailable_why(ex.settings.format) {
-                let r = ui.label(egui::RichText::new(why).color(t.danger).small());
-                reg.add("export.format.unavailable", r.rect, why);
+                Text::new(why).role(TypeRole::Caption).tone(Tone::Bad).automation_key("export.format.unavailable").show(ui);
             }
-            ui.add_space(8.0);
             let s = &mut ex.settings;
-            if s.has_video() && section(ui, &mut reg, &mut ex.open_sections, "video", tl!("Video"), &t) {
-                video_section(ui, &mut reg, s, &t, seq_w, seq_h, seq_hdr);
+            if s.has_video() {
+                section(ui, &mut ex.open_sections, "video", tl!("Video"), |ui| {
+                    video_section(ui, s, seq_w, seq_h, seq_hdr);
+                });
             }
             if (s.has_audio()
                 || !s.has_video()
@@ -353,152 +319,187 @@ pub(super) fn settings_column(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: R
                 || s.format.is_mxf())
                 && !s.is_image_sequence()
                 && s.format != Format::Gif
-                && section(ui, &mut reg, &mut ex.open_sections, "audio", tl!("Audio"), &t)
             {
-                audio_section(ui, &mut reg, s, &t, seq_sr);
-            }
-            if s.format.is_h26x() && section(ui, &mut reg, &mut ex.open_sections, "multiplexer", tl!("Multiplexer"), &t) {
-                row(ui, &t, tl!("Multiplexer"), |ui| {
-                    let cur = if s.multiplexer == Multiplexer::Mp4 { "MP4" } else { "QuickTime" };
-                    if let Some(i) = combo(ui, &mut reg, "export.multiplexer", cur, &opts(&["MP4", "QuickTime"]), 160.0) {
-                        s.multiplexer = if i == 0 { Multiplexer::Mp4 } else { Multiplexer::Mov };
-                    }
+                section(ui, &mut ex.open_sections, "audio", tl!("Audio"), |ui| {
+                    audio_section(ui, s, seq_sr);
                 });
             }
-            if s.has_video() && section(ui, &mut reg, &mut ex.open_sections, "captions", tl!("Captions"), &t) {
-                if !has_captions {
-                    ui.label(egui::RichText::new(tl!("The sequence has no caption track.")).color(t.text_dim).size(11.5));
-                }
-                row(ui, &t, tl!("Export Options"), |ui| {
-                    let modes = [tl!("None"), tl!("Burn Captions Into Video"), tl!("Create Sidecar File")];
-                    let cur = if s.burn_captions {
-                        modes[1]
-                    } else if s.caption_sidecar.is_some() {
-                        modes[2]
-                    } else {
-                        modes[0]
-                    };
-                    if let Some(i) = combo(ui, &mut reg, "export.captions.mode", cur, &opts(&modes), 220.0) {
-                        s.burn_captions = i == 1;
-                        s.caption_sidecar = (i == 2).then(|| s.caption_sidecar.clone().unwrap_or_else(|| "srt".into()));
-                    }
-                });
-                if let Some(kind) = s.caption_sidecar.clone() {
-                    row(ui, &t, tl!("File Format"), |ui| {
-                        let formats = [tl!("SubRip Subtitle (.srt)"), tl!("WebVTT (.vtt)")];
-                        let cur = if kind == "vtt" { formats[1] } else { formats[0] };
-                        if let Some(i) = combo(ui, &mut reg, "export.captions.format", cur, &opts(&formats), 220.0) {
-                            s.caption_sidecar = Some(if i == 0 { "srt" } else { "vtt" }.into());
+            if matches!(s.format, Format::H264 | Format::Hevc | Format::Av1 | Format::ProRes | Format::Mjpeg) {
+                section(ui, &mut ex.open_sections, "multiplexer", tl!("Multiplexer"), |ui| {
+                    Field::new(tl!("Multiplexer")).show(ui, |ui, _| {
+                        let choices: Vec<(&str, Multiplexer)> = match s.format {
+                            Format::H264 | Format::Hevc => {
+                                vec![("MP4", Multiplexer::Mp4), ("QuickTime", Multiplexer::Mov), ("Matroska (MKV)", Multiplexer::Mkv)]
+                            }
+                            Format::Av1 => vec![("MP4", Multiplexer::Mp4), ("Matroska (MKV)", Multiplexer::Mkv)],
+                            _ => vec![("QuickTime", Multiplexer::Mov), ("Matroska (MKV)", Multiplexer::Mkv)],
+                        };
+                        let cur = choices.iter().find(|(_, m)| *m == s.effective_multiplexer()).map_or("", |(label, _)| *label);
+                        let labels = opts(&choices.iter().map(|(label, _)| *label).collect::<Vec<_>>());
+                        if let Some(i) = select_enabled(ui, tl!("Multiplexer"), "export.multiplexer", cur, &labels, |_| None)
+                            && let Some((_, mux)) = choices.get(i)
+                        {
+                            s.multiplexer = *mux;
                         }
                     });
-                }
+                });
             }
-            if section(ui, &mut reg, &mut ex.open_sections, "effects", tl!("Effects"), &t) {
-                pick_overlay = effects_section(ui, &mut reg, s, &t);
+            if s.has_video() {
+                section(ui, &mut ex.open_sections, "captions", tl!("Captions"), |ui| {
+                    if !has_captions {
+                        Text::new(tl!("The sequence has no caption track.")).role(TypeRole::Caption).show(ui);
+                    }
+                    Field::new(tl!("Export Options")).show(ui, |ui, _| {
+                        let modes = [tl!("None"), tl!("Burn Captions Into Video"), tl!("Create Sidecar File")];
+                        let cur = if s.burn_captions {
+                            modes[1]
+                        } else if s.caption_sidecar.is_some() {
+                            modes[2]
+                        } else {
+                            modes[0]
+                        };
+                        if let Some(i) = select_enabled(ui, tl!("Export Options"), "export.captions.mode", cur, &opts(&modes), |_| None) {
+                            s.burn_captions = i == 1;
+                            s.caption_sidecar = (i == 2).then(|| s.caption_sidecar.clone().unwrap_or_else(|| "srt".into()));
+                        }
+                    });
+                    if let Some(kind) = s.caption_sidecar.clone() {
+                        Field::new(tl!("File Format")).show(ui, |ui, _| {
+                            let formats = [tl!("SubRip Subtitle (.srt)"), tl!("WebVTT (.vtt)")];
+                            let cur = if kind == "vtt" { formats[1] } else { formats[0] };
+                            if let Some(i) = select_enabled(ui, tl!("File Format"), "export.captions.format", cur, &opts(&formats), |_| None) {
+                                s.caption_sidecar = Some(if i == 0 { "srt" } else { "vtt" }.into());
+                            }
+                        });
+                    }
+                });
             }
-            if matches!(s.format, Format::H264 | Format::Hevc | Format::Av1 | Format::ProRes | Format::DnxHr | Format::Apv | Format::Mjpeg)
-                && section(ui, &mut reg, &mut ex.open_sections, "metadata", tl!("Metadata"), &t)
             {
-                let m = &mut s.metadata;
-                for (key, label, v) in [
-                    ("title", tl!("Title"), &mut m.title),
-                    ("creator", tl!("Creator"), &mut m.creator),
-                    ("copyright", tl!("Copyright"), &mut m.copyright),
-                    ("description", tl!("Description"), &mut m.description),
-                    ("comment", tl!("Comment"), &mut m.comment),
-                ] {
-                    row(ui, &t, label, |ui| text(ui, &mut reg, &format!("export.metadata.{key}"), v, ""));
-                }
+                // Production's effect switches (Image Overlay, Video Limiter…) stood at the form's start, not under the
+                // controls as its Export Audio box did.
+                let open = &mut ex.open_sections;
+                craft::ui::runtime::env::with_env(
+                    ui,
+                    |overrides| {
+                        overrides.values.set(UncaptionedRows::Start);
+                    },
+                    |ui| section(ui, open, "effects", tl!("Effects"), |ui| effects_section(ui, s)),
+                );
             }
-            let _ = seq_rate;
-        });
+            if matches!(s.format, Format::H264 | Format::Hevc | Format::Av1 | Format::ProRes | Format::DnxHr | Format::Apv | Format::Mjpeg) {
+                // Matroska writes only the segment title (the rest need Tags, which the muxer
+                // does not write), so hide the fields it would silently drop.
+                let mkv = s.effective_multiplexer() == Multiplexer::Mkv;
+                section(ui, &mut ex.open_sections, "metadata", tl!("Metadata"), |ui| {
+                    let m = &mut s.metadata;
+                    let mut rows = vec![("title", tl!("Title"), &mut m.title)];
+                    if !mkv {
+                        rows.extend([
+                            ("creator", tl!("Creator"), &mut m.creator),
+                            ("copyright", tl!("Copyright"), &mut m.copyright),
+                            ("description", tl!("Description"), &mut m.description),
+                            ("comment", tl!("Comment"), &mut m.comment),
+                        ]);
+                    }
+                    for (key, label, v) in rows {
+                        Field::new(label).show(ui, |ui, _| {
+                            TextField::new(label.to_string(), Bind::bound(&mut *v)).automation_key(format!("export.metadata.{key}")).show(ui);
+                        });
+                    }
+                });
+            }
+        })
     });
     if let Some(name) = chosen_preset {
         apply_preset(app, &name);
     }
     if open_manager {
-        app.ui.export.manager = Some(PresetManager { selected: app.ui.export.preset.clone(), ..Default::default() });
+        super::presets::open(app, ui.ctx());
     }
-    if pick_folder && !busy {
-        app.pick_ui(FileDialog::Folder { at: None }, |app, paths| {
-            if let Some(d) = paths.into_iter().next() {
-                app.ui.export.location = d;
-            }
-        });
-    }
-    if pick_overlay && !busy {
-        app.pick_ui(FileDialog::open_file(tl!("Image"), &["png", "jpg", "jpeg"]), |app, paths| {
-            if let Some(f) = paths.into_iter().next() {
-                app.ui.export.settings.effects.image_overlay.path = f;
-                app.ui.export.settings.effects.image_overlay.enabled = true;
-            }
-        });
-    }
-    reg.flush(app);
 }
 
-fn video_section(ui: &mut egui::Ui, reg: &mut Reg, s: &mut ExportSettings, t: &Tokens, seq_w: u32, seq_h: u32, seq_hdr: bool) {
+fn video_section(ui: &mut egui::Ui, s: &mut ExportSettings, seq_w: u32, seq_h: u32, seq_hdr: bool) {
     // frame size
-    let mut match_size = s.frame_size.is_none();
-    row(ui, t, tl!("Frame Size"), |ui| {
-        if check(ui, reg, "export.video.matchSize", &mut match_size, tl!("Match Source")) {
-            s.frame_size = if match_size { None } else { Some((seq_w, seq_h)) };
-        }
+    Field::new(tl!("Frame Size")).show(ui, |ui, _| {
+        Row::new().show(ui, |ui, _| {
+            if let Some(matched) =
+                Checkbox::new(Bind::given(s.frame_size.is_none())).label(tl!("Match Source")).automation_key("export.video.matchSize").show(ui).value().copied()
+            {
+                s.frame_size = if matched { None } else { Some((seq_w, seq_h)) };
+            }
+        });
     });
     if let Some((w, h)) = s.frame_size.as_mut() {
-        row(ui, t, "", |ui| {
-            let (mut fw, mut fh) = (*w as f64, *h as f64);
-            drag(ui, reg, "export.video.width", &mut fw, DragOptions { range: 16.0..=8192.0, speed: 1.0, suffix: "", decimals: 0 });
-            ui.label("×");
-            drag(ui, reg, "export.video.height", &mut fh, DragOptions { range: 16.0..=8192.0, speed: 1.0, suffix: "", decimals: 0 });
-            (*w, *h) = (fw as u32, fh as u32);
+        unlabelled(tl!("Frame Size")).show(ui, |ui, _| {
+            Row::new().show(ui, |ui, _| {
+                let width = NumberField::new(tl!("Width"), Bind::given(Some(f64::from(*w))))
+                    .range(16.0..=8192.0)
+                    .fixed_decimals(0)
+                    .automation_key("export.video.width");
+                if let Some(value) = edited(ui, width) {
+                    *w = value.round() as u32;
+                }
+                Text::new("×").show(ui);
+                let height = NumberField::new(tl!("Height"), Bind::given(Some(f64::from(*h))))
+                    .range(16.0..=8192.0)
+                    .fixed_decimals(0)
+                    .automation_key("export.video.height");
+                if let Some(value) = edited(ui, height) {
+                    *h = value.round() as u32;
+                }
+            });
         });
     }
     // frame rate
-    let mut match_rate = s.frame_rate.is_none();
-    row(ui, t, tl!("Frame Rate"), |ui| {
-        if check(ui, reg, "export.video.matchRate", &mut match_rate, tl!("Match Source")) {
-            s.frame_rate = if match_rate { None } else { Some(FrameRate::FPS_29_97) };
-        }
-        if let Some(r) = s.frame_rate {
-            let cur = RATES.iter().find(|(_, x)| *x == r).map(|(l, _)| l.to_string()).unwrap_or_else(|| r.label());
-            let labels: Vec<(String, bool)> = RATES.iter().map(|(l, _)| (l.to_string(), true)).collect();
-            if let Some(i) = combo(ui, reg, "export.video.fps", &cur, &labels, 90.0) {
-                s.frame_rate = Some(RATES[i].1);
+    Field::new(tl!("Frame Rate")).show(ui, |ui, _| {
+        Row::new().show(ui, |ui, _| {
+            if let Some(matched) =
+                Checkbox::new(Bind::given(s.frame_rate.is_none())).label(tl!("Match Source")).automation_key("export.video.matchRate").show(ui).value().copied()
+            {
+                s.frame_rate = if matched { None } else { Some(FrameRate::FPS_29_97) };
             }
-        }
+            if let Some(r) = s.frame_rate {
+                let cur = RATES.iter().find(|(_, x)| *x == r).map(|(l, _)| l.to_string()).unwrap_or_else(|| r.label());
+                let labels: Vec<(String, Option<&str>)> = RATES.iter().map(|(l, _)| (l.to_string(), None)).collect();
+                if let Some(i) = select_listing(ui, tl!("Frame Rate"), "export.video.fps", &cur, &labels, |_| None, (Listing::Whole, Width::Own)) {
+                    s.frame_rate = Some(RATES[i].1);
+                }
+            }
+        });
     });
-    row(ui, t, tl!("Field Order"), |ui| {
+    Field::new(tl!("Field Order")).show(ui, |ui, _| {
         let o = [FieldOrder::Progressive, FieldOrder::UpperFirst, FieldOrder::LowerFirst];
         let labels: Vec<(String, bool)> = o.iter().map(|f| (f.label().to_string(), *f == FieldOrder::Progressive)).collect();
-        if let Some(i) = combo(ui, reg, "export.video.fieldOrder", s.field_order.label(), &labels, 160.0) {
+        if let Some(i) = select_enabled(ui, tl!("Field Order"), "export.video.fieldOrder", s.field_order.label(), &labels, |_| None) {
             s.field_order = o[i];
         }
     });
-    row(ui, t, tl!("Aspect"), |ui| {
+    Field::new(tl!("Aspect")).show(ui, |ui, _| {
         let cur = PARS.iter().find(|(_, p)| *p == s.pixel_aspect).map(|(l, _)| l.to_string()).unwrap_or_else(|| tl!("Custom").into());
         let labels: Vec<(String, bool)> = PARS.iter().map(|(l, _)| (l.to_string(), true)).collect();
-        if let Some(i) = combo(ui, reg, "export.video.aspect", &cur, &labels, 220.0) {
+        if let Some(i) = select_enabled(ui, tl!("Aspect"), "export.video.aspect", &cur, &labels, |_| None) {
             s.pixel_aspect = PARS[i].1;
         }
     });
     if s.format.is_mxf() {
-        row(ui, t, tl!("Video Codec"), |ui| {
+        Field::new(tl!("Video Codec")).show(ui, |ui, _| {
             let labels: Vec<(String, bool)> = MxfVideoCodec::ALL.iter().map(|c| (c.label().to_string(), true)).collect();
-            if let Some(i) = combo(ui, reg, "export.video.mxfCodec", s.mxf_video_codec.label(), &labels, 180.0) {
+            if let Some(i) = select_enabled(ui, tl!("Video Codec"), "export.video.mxfCodec", s.mxf_video_codec.label(), &labels, |_| None) {
                 s.mxf_video_codec = MxfVideoCodec::ALL[i];
             }
         });
     }
     if s.supports_alpha() {
-        row(ui, t, tl!("Alpha"), |ui| {
-            check(ui, reg, "export.video.alpha", &mut s.alpha, tl!("Include Alpha Channel"));
+        // in a row, the check box shows its own text beside the field's label, as production's did
+        Field::new(tl!("Alpha")).show(ui, |ui, _| {
+            Row::new().show(ui, |ui, _| {
+                Checkbox::new(Bind::bound(&mut s.alpha)).label(tl!("Include Alpha Channel")).automation_key("export.video.alpha").show(ui);
+            });
         });
         if s.format == Format::Gif {
-            row(ui, t, "", |ui| {
+            unlabelled(tl!("When enabled, GIF transparency is on/off: alpha below 128 is transparent; 128 and above is opaque.")).show(ui, |ui, _| {
                 let hint = tl!("When enabled, GIF transparency is on/off: alpha below 128 is transparent; 128 and above is opaque.");
-                let r = ui.add(egui::Label::new(hint).wrap());
-                reg.add("export.video.alpha.hint", r.rect, hint);
+                Text::new(hint).role(TypeRole::Caption).automation_key("export.video.alpha.hint").show(ui);
             });
         }
     }
@@ -506,10 +507,15 @@ fn video_section(ui: &mut egui::Ui, reg: &mut Reg, s: &mut ExportSettings, t: &T
         f @ (Format::H264 | Format::Hevc | Format::Av1) => {
             // H.265 and AV1: hardware encoders only (one profile, level chosen by the encoder)
             let hevc = f != Format::H264;
+            let cqp_before = offers_hw_rate_control(s, seq_hdr);
             if hevc {
                 if f == Format::Av1 {
-                    row(ui, t, tl!("Profile"), |ui| ui.label(tl!("Main (8-bit)")));
-                    row(ui, t, tl!("Encoder"), |ui| ui.label(tl!("Hardware (AV1 has no software encoder)")));
+                    Field::new(tl!("Profile")).value(tl!("Main (8-bit)")).show(ui, |ui, _| {
+                        readout(ui, tl!("Main (8-bit)"));
+                    });
+                    Field::new(tl!("Encoder")).value(tl!("Hardware (AV1 has no software encoder)")).show(ui, |ui, _| {
+                        readout(ui, tl!("Hardware (AV1 has no software encoder)"));
+                    });
                 } else {
                     // the hardware encoder writes Main (8-bit 4:2:0), or Main 10 for HDR sequences where it can; level chosen by the encoder
                     let label = match (filmcraft_engine::export::hdr_available(Format::Hevc), seq_hdr && !s.sdr) {
@@ -517,131 +523,248 @@ fn video_section(ui: &mut egui::Ui, reg: &mut Reg, s: &mut ExportSettings, t: &T
                         (true, false) => tl!("Main (8-bit; Main 10 for HDR sequences)"),
                         (false, _) => tl!("Main (8-bit)"),
                     };
-                    row(ui, t, tl!("Profile"), |ui| ui.label(label));
-                    row(ui, t, tl!("Encoder"), |ui| ui.label(tl!("Hardware (H.265 has no software encoder)")));
+                    Field::new(tl!("Profile")).value(label).show(ui, |ui, _| {
+                        readout(ui, label);
+                    });
+                    Field::new(tl!("Encoder")).value(tl!("Hardware (H.265 has no software encoder)")).show(ui, |ui, _| {
+                        readout(ui, tl!("Hardware (H.265 has no software encoder)"));
+                    });
                 }
             } else {
-                row(ui, t, tl!("Profile"), |ui| {
+                Field::new(tl!("Profile")).show(ui, |ui, _| {
                     let o = [H264Profile::Baseline, H264Profile::Main, H264Profile::High, H264Profile::High10];
                     let labels: Vec<(String, Option<&str>)> = o.iter().map(|p| (p.label().to_string(), None)).collect();
                     let tip = |i: usize| (o.get(i) == Some(&H264Profile::High10)).then(|| tl!("10-bit color"));
-                    if let Some(i) = combo_tips(ui, reg, "export.video.profile", s.h264_profile.label(), &labels, 120.0, tip) {
+                    if let Some(i) = select_reasons(ui, tl!("Profile"), "export.video.profile", s.h264_profile.label(), &labels, tip) {
                         s.h264_profile = o[i];
                     }
                 });
-                row(ui, t, tl!("All Intra"), |ui| {
-                    check(ui, reg, "export.video.intraOnly", &mut s.h264_intra_only, tl!("Every frame a keyframe (edit-friendly, larger files)"));
+                Field::new(tl!("All Intra")).show(ui, |ui, _| {
+                    Row::new().show(ui, |ui, _| {
+                        Checkbox::new(Bind::bound(&mut s.h264_intra_only))
+                            .label(tl!("Every frame a keyframe (edit-friendly, larger files)"))
+                            .automation_key("export.video.intraOnly")
+                            .show(ui);
+                    });
                 });
-                row(ui, t, tl!("Level"), |ui| {
+                Field::new(tl!("Level")).show(ui, |ui, _| {
                     let levels: [Option<u8>; 13] =
                         [None, Some(30), Some(31), Some(32), Some(40), Some(41), Some(42), Some(50), Some(51), Some(52), Some(60), Some(61), Some(62)];
                     let lab = |l: &Option<u8>| l.map(|l| format!("{}.{}", l / 10, l % 10)).unwrap_or_else(|| tl!("Auto").into());
                     let labels: Vec<(String, bool)> = levels.iter().map(|l| (lab(l), true)).collect();
-                    if let Some(i) = combo(ui, reg, "export.video.level", &lab(&s.h264_level), &labels, 120.0) {
+                    if let Some(i) = select_enabled(ui, tl!("Level"), "export.video.level", &lab(&s.h264_level), &labels, |_| None) {
                         s.h264_level = levels[i];
                     }
                 });
             }
-            row(ui, t, tl!("Bitrate Encoding"), |ui| {
-                // a hardware encoder has one pass and no constant-quality mode: H.265 offers neither
-                let o = [BitrateMode::Cbr, BitrateMode::Vbr1Pass, BitrateMode::Vbr2Pass, BitrateMode::Crf];
-                let labels: Vec<(String, bool)> =
-                    o.iter().map(|m| (m.label().to_string(), !(hevc && matches!(m, BitrateMode::Vbr2Pass | BitrateMode::Crf)))).collect();
-                if let Some(i) = combo(ui, reg, "export.video.bitrateMode", s.bitrate_mode.label(), &labels, 140.0) {
+            let hw_rate_control = offers_hw_rate_control(s, seq_hdr);
+            Field::new(tl!("Bitrate Encoding")).show(ui, |ui, _| {
+                // a hardware encoder has one pass and no constant-quality mode: H.265 / AV1 offer neither
+                let o = [BitrateMode::Cbr, BitrateMode::Vbr1Pass, BitrateMode::Vbr2Pass, BitrateMode::Crf, BitrateMode::Cqp];
+                let labels: Vec<(String, Option<&str>)> = o
+                    .iter()
+                    .map(|m| {
+                        let reason = match m {
+                            BitrateMode::Vbr2Pass | BitrateMode::Crf if hevc => {
+                                Some(tl!("Hardware encoders support neither two-pass encoding nor constant quality mode"))
+                            }
+                            BitrateMode::Cqp if !hw_rate_control => Some(tl!("Constant QP needs a hardware encoder that takes these settings")),
+                            _ => None,
+                        };
+                        (m.label().to_string(), reason)
+                    })
+                    .collect();
+                if let Some(i) = select_reasons(ui, tl!("Bitrate Encoding"), "export.video.bitrateMode", s.bitrate_mode.label(), &labels, |_| None) {
                     s.bitrate_mode = o[i];
                 }
             });
             if s.bitrate_mode == BitrateMode::Crf {
-                row(ui, t, tl!("Quality (CRF)"), |ui| {
-                    let mut crf = if s.crf.is_finite() { f64::from(s.crf) } else { f64::from(filmcraft_engine::export::DEFAULT_CRF) };
-                    if drag(ui, reg, "export.video.crf", &mut crf, DragOptions { range: 0.0..=51.0, speed: 0.1, suffix: "", decimals: 0 }) {
+                Field::new(tl!("Quality (CRF)")).show(ui, |ui, _| {
+                    let crf = if s.crf.is_finite() { f64::from(s.crf) } else { f64::from(filmcraft_engine::export::DEFAULT_CRF) };
+                    let field = NumberField::new(tl!("Quality"), Bind::given(Some(crf)))
+                        .range(0.0..=51.0)
+                        .scrub_step(0.1)
+                        .unit("")
+                        .fixed_decimals(0)
+                        .automation_key("export.video.crf");
+                    if let Some(crf) = edited(ui, field) {
                         s.crf = crf.round() as f32;
                     }
                 });
-            } else if let Some(bpp) = s.adaptive_bitrate {
-                row(ui, t, tl!("Target Bitrate"), |ui| {
-                    ui.label(egui::RichText::new(tlf!("Adaptive ({bpp} bits per pixel)", bpp)).size(12.0));
-                    let r = ui.small_button(tl!("Set"));
-                    reg.add("export.video.fixedBitrate", r.rect, "Set a fixed bitrate");
-                    if r.clicked() {
-                        s.adaptive_bitrate = None;
+            } else if s.bitrate_mode == BitrateMode::Cqp {
+                Field::new(tl!("Quantizer (QP)")).show(ui, |ui, _| {
+                    let field = NumberField::new(tl!("Quantizer"), Bind::given(Some(f64::from(s.qp.unwrap_or(23)))))
+                        .range(0.0..=51.0)
+                        .scrub_step(1.0)
+                        .unit("")
+                        .fixed_decimals(0)
+                        .automation_key("export.video.qp");
+                    if let Some(qp) = edited(ui, field) {
+                        s.qp = Some(qp.round() as u32);
                     }
                 });
+            } else if let Some(bpp) = s.adaptive_bitrate {
+                // the adaptive rate and its Set button share the row, as production's
+                Field::new(tl!("Target Bitrate")).show(ui, |ui, _| {
+                    Row::new().show(ui, |ui, _| {
+                        Text::new(tlf!("Adaptive ({bpp} bits per pixel)", bpp)).show(ui);
+                        if clicked(&Button::new(tl!("Set")).automation_key("export.video.fixedBitrate").show(ui)) {
+                            s.adaptive_bitrate = None;
+                        }
+                    });
+                });
             } else {
-                row(ui, t, tl!("Target Bitrate"), |ui| {
-                    let mut mbps = s.bitrate_kbps as f64 / 1000.0;
-                    if drag(ui, reg, "export.video.target", &mut mbps, DragOptions { range: 0.1..=800.0, speed: 0.1, suffix: " Mbps", decimals: 1 }) {
+                Field::new(tl!("Target Bitrate")).show(ui, |ui, _| {
+                    let field = NumberField::new(tl!("Target"), Bind::given(Some(s.bitrate_kbps as f64 / 1000.0)))
+                        .range(0.1..=800.0)
+                        .scrub_step(0.1)
+                        .unit("Mbps")
+                        .fixed_decimals(1)
+                        .automation_key("export.video.target");
+                    if let Some(mbps) = edited(ui, field) {
                         s.bitrate_kbps = (mbps * 1000.0).round() as u32;
                     }
                 });
                 if s.bitrate_mode != BitrateMode::Cbr {
-                    row(ui, t, tl!("Maximum Bitrate"), |ui| {
-                        let mut mbps = s.max_bitrate_kbps.unwrap_or(s.bitrate_kbps * 3 / 2) as f64 / 1000.0;
-                        if drag(ui, reg, "export.video.max", &mut mbps, DragOptions { range: 0.1..=1000.0, speed: 0.1, suffix: " Mbps", decimals: 1 }) {
+                    Field::new(tl!("Maximum Bitrate")).show(ui, |ui, _| {
+                        let mbps = s.max_bitrate_kbps.unwrap_or(s.bitrate_kbps * 3 / 2) as f64 / 1000.0;
+                        let field = NumberField::new(tl!("Max"), Bind::given(Some(mbps)))
+                            .range(0.1..=1000.0)
+                            .scrub_step(0.1)
+                            .unit("Mbps")
+                            .fixed_decimals(1)
+                            .automation_key("export.video.max");
+                        if let Some(mbps) = edited(ui, field) {
                             s.max_bitrate_kbps = Some((mbps * 1000.0).round() as u32);
                         }
                     });
                 }
             }
-            row(ui, t, tl!("Key Frame Distance"), |ui| {
-                ui.add_enabled_ui(hevc || !s.h264_intra_only, |ui| {
-                    let mut on = s.keyframe_distance.is_some();
-                    if check(ui, reg, "export.video.keyframeOn", &mut on, "") {
+            Field::new(tl!("Key Frame Distance")).enabled(hevc || !s.h264_intra_only).show(ui, |ui, _| {
+                Row::new().show(ui, |ui, _| {
+                    // production's check box has no text of its own: the field's label names it
+                    if let Some(on) =
+                        Checkbox::new(Bind::given(s.keyframe_distance.is_some())).automation_key("export.video.keyframeOn").show(ui).value().copied()
+                    {
                         s.keyframe_distance = on.then_some(48);
                     }
                     if let Some(k) = s.keyframe_distance.as_mut() {
-                        let mut v = *k as f64;
-                        drag(ui, reg, "export.video.keyframe", &mut v, DragOptions { range: 1.0..=600.0, speed: 1.0, suffix: " frames", decimals: 0 });
-                        *k = v as u32;
+                        let field = NumberField::new(tl!("Key Frame Distance"), Bind::given(Some(f64::from(*k))))
+                            .range(1.0..=600.0)
+                            .scrub_step(1.0)
+                            .unit("frames")
+                            .fixed_decimals(0)
+                            .automation_key("export.video.keyframe");
+                        if let Some(frames) = edited(ui, field) {
+                            *k = frames as u32;
+                        }
                     }
                 });
             });
+            // the hardware rate controls, where the hardware encoder runs a bitrate mode (not constant QP, CRF or software two-pass)
+            if hw_rate_control && !matches!(s.bitrate_mode, BitrateMode::Cqp | BitrateMode::Crf | BitrateMode::Vbr2Pass) {
+                Field::new(tl!("Multipass")).show(ui, |ui, _| {
+                    Row::new().show(ui, |ui, _| {
+                        Checkbox::new(Bind::bound(&mut s.multipass))
+                            .label(tl!("Enable hardware two-pass / multipass rate control"))
+                            .automation_key("export.video.multipass")
+                            .show(ui);
+                    });
+                });
+                Field::new(tl!("Spatial AQ")).show(ui, |ui, _| {
+                    Row::new().show(ui, |ui, _| {
+                        Checkbox::new(Bind::bound(&mut s.spatial_aq))
+                            .label(tl!("Enable spatial adaptive quantization"))
+                            .automation_key("export.video.spatialAq")
+                            .show(ui);
+                    });
+                });
+                Field::new(tl!("Lookahead")).show(ui, |ui, _| {
+                    Row::new().show(ui, |ui, _| {
+                        if let Some(on) = Checkbox::new(Bind::given(s.lookahead.is_some()))
+                            .label(tl!("Enable lookahead frame analysis"))
+                            .automation_key("export.video.lookaheadOn")
+                            .show(ui)
+                            .value()
+                            .copied()
+                        {
+                            s.lookahead = on.then_some(16);
+                        }
+                        if let Some(la) = s.lookahead.as_mut() {
+                            // NVENC bounds lookahead by the B-frames it keeps
+                            let has_bframes = if hevc { s.keyframe_distance.is_none_or(|k| k > 2) } else { s.h264_profile != H264Profile::Baseline };
+                            let max_la: u32 = if has_bframes { 30 } else { 31 };
+                            let field = NumberField::new(tl!("Lookahead"), Bind::given(Some(f64::from((*la).min(max_la)))))
+                                .range(1.0..=f64::from(max_la))
+                                .scrub_step(1.0)
+                                .unit("frames")
+                                .fixed_decimals(0)
+                                .automation_key("export.video.lookaheadFrames");
+                            if let Some(frames) = edited(ui, field) {
+                                *la = (frames as u32).clamp(1, max_la);
+                            }
+                        }
+                    });
+                });
+            }
             // The system's hardware encoder where there is one (VideoToolbox on macOS, NVENC on NVIDIA
             // GPUs on Windows, VA-API on Linux); everything it does not take (two-pass, HDR, MXF) and
             // every machine without one keeps the built-in encoder.
             // H.265 and AV1 have only hardware encoders: choosing the format is the opt-in.
             if !hevc {
-                row(ui, t, "Hardware Encoding", |ui| {
-                    let mut on = s.hardware_encoding == HardwareEncoding::Auto;
-                    if check(ui, reg, "export.video.hardwareEncoding", &mut on, "Use the hardware encoder when available") {
-                        s.hardware_encoding = if on { HardwareEncoding::Auto } else { HardwareEncoding::Off };
-                    }
+                Field::new("Hardware Encoding").show(ui, |ui, _| {
+                    Row::new().show(ui, |ui, _| {
+                        if let Some(on) = Checkbox::new(Bind::given(s.hardware_encoding == HardwareEncoding::Auto))
+                            .label("Use the hardware encoder when available")
+                            .automation_key("export.video.hardwareEncoding")
+                            .show(ui)
+                            .value()
+                            .copied()
+                        {
+                            s.hardware_encoding = if on { HardwareEncoding::Auto } else { HardwareEncoding::Off };
+                        }
+                    });
                 });
+            }
+            // A change that takes constant QP away (hardware encoding off, High 10, all-intra) leaves a mode the
+            // export takes; a stored CQP the controls did not change stays.
+            if s.bitrate_mode == BitrateMode::Cqp && cqp_before && !offers_hw_rate_control(s, seq_hdr) {
+                s.bitrate_mode = BitrateMode::Vbr1Pass;
             }
         }
         Format::ProRes => {
-            row(ui, t, tl!("Profile"), |ui| {
+            Field::new(tl!("Profile")).show(ui, |ui, _| {
                 let keys = ["proxy", "lt", "standard", "hq", "4444", "4444xq"];
                 let labels =
                     ["Apple ProRes 422 Proxy", "Apple ProRes 422 LT", "Apple ProRes 422", "Apple ProRes 422 HQ", "Apple ProRes 4444", "Apple ProRes 4444 XQ"];
                 let cur = keys.iter().position(|k| *k == s.prores_profile).unwrap_or(3);
-                if let Some(i) = combo(ui, reg, "export.video.proresProfile", labels[cur], &opts(&labels), 220.0) {
+                if let Some(i) = select_enabled(ui, tl!("Profile"), "export.video.proresProfile", labels[cur], &opts(&labels), |_| None) {
                     s.prores_profile = keys[i].into();
                 }
             });
         }
         Format::DnxHr => {
-            row(ui, t, tl!("Profile"), |ui| {
+            Field::new(tl!("Profile")).show(ui, |ui, _| {
                 let keys = ["lb", "sq", "hq", "hqx"];
                 let labels = ["DNxHR LB", "DNxHR SQ", "DNxHR HQ", "DNxHR HQX (10-bit)"];
                 let cur = keys.iter().position(|k| *k == s.dnx_profile).unwrap_or(2);
-                if let Some(i) = combo(ui, reg, "export.video.dnxProfile", labels[cur], &opts(&labels), 220.0) {
+                if let Some(i) = select_enabled(ui, tl!("Profile"), "export.video.dnxProfile", labels[cur], &opts(&labels), |_| None) {
                     s.dnx_profile = keys[i].into();
                 }
             });
         }
         Format::Apv => {
-            row(ui, t, tl!("Profile"), |ui| {
+            Field::new(tl!("Profile")).show(ui, |ui, _| {
                 let keys = ["422-10", "422-12", "444-10", "444-12"];
                 let labels = ["APV 422-10", "APV 422-12", "APV 444-10", "APV 444-12"];
                 let cur = keys.iter().position(|k| *k == s.apv_profile).unwrap_or(0);
-                if let Some(i) = combo(ui, reg, "export.video.apvProfile", labels[cur], &opts(&labels), 220.0) {
+                if let Some(i) = select_enabled(ui, tl!("Profile"), "export.video.apvProfile", labels[cur], &opts(&labels), |_| None) {
                     s.apv_profile = keys[i].into();
                 }
             });
         }
         Format::ExrSequence => {
-            row(ui, t, tl!("Compression"), |ui| {
+            Field::new(tl!("Compression")).show(ui, |ui, _| {
                 // every mode is lossless; RLE and the ZIP variants shrink the files
                 let label = |c: ExrCompression| match c {
                     ExrCompression::None => tl!("None"),
@@ -650,90 +773,118 @@ fn video_section(ui: &mut egui::Ui, reg: &mut Reg, s: &mut ExportSettings, t: &T
                     ExrCompression::Zip => tl!("ZIP (16 scan lines)"),
                 };
                 let labels: Vec<&str> = ExrCompression::ALL.iter().map(|&c| label(c)).collect();
-                if let Some(i) = combo(ui, reg, "export.video.exrCompression", label(s.exr_compression), &opts(&labels), 220.0) {
+                if let Some(i) = select_enabled(ui, tl!("Compression"), "export.video.exrCompression", label(s.exr_compression), &opts(&labels), |_| None) {
                     s.exr_compression = ExrCompression::ALL[i];
                 }
             });
         }
         Format::Mjpeg | Format::JpegSequence => {
-            row(ui, t, tl!("Quality"), |ui| {
-                let mut q = s.quality as f64;
-                drag(ui, reg, "export.video.quality", &mut q, DragOptions { range: 1.0..=100.0, speed: 1.0, suffix: "", decimals: 0 });
-                s.quality = q as u8;
+            Field::new(tl!("Quality")).show(ui, |ui, _| {
+                let field = NumberField::new(tl!("Quality"), Bind::given(Some(f64::from(s.quality))))
+                    .range(1.0..=100.0)
+                    .scrub_step(1.0)
+                    .unit("")
+                    .fixed_decimals(0)
+                    .automation_key("export.video.quality");
+                if let Some(quality) = edited(ui, field) {
+                    s.quality = quality as u8;
+                }
             });
         }
         _ => {}
     }
     // Composite the picture on the GPU (filmcraft-gpu) instead of the CPU reference renderer;
     // Auto falls back to the CPU wherever the GPU cannot render the frame.
-    row(ui, t, tl!("GPU Rendering"), |ui| {
-        let mut on = s.gpu_rendering == GpuRendering::Auto;
-        if check(ui, reg, "export.gpuRendering", &mut on, tl!("Composite on the GPU when available")) {
-            s.gpu_rendering = if on { GpuRendering::Auto } else { GpuRendering::Off };
-        }
+    Field::new(tl!("GPU Rendering")).show(ui, |ui, _| {
+        Row::new().show(ui, |ui, _| {
+            if let Some(on) = Checkbox::new(Bind::given(s.gpu_rendering == GpuRendering::Auto))
+                .label(tl!("Composite on the GPU when available"))
+                .automation_key("export.gpuRendering")
+                .show(ui)
+                .value()
+                .copied()
+            {
+                s.gpu_rendering = if on { GpuRendering::Auto } else { GpuRendering::Off };
+            }
+        });
     });
-    row(ui, t, "", |ui| check(ui, reg, "export.video.maxDepth", &mut s.render_at_max_depth, tl!("Render at Maximum Depth")));
-    row(ui, t, "", |ui| check(ui, reg, "export.video.maxQuality", &mut s.max_render_quality, tl!("Use Maximum Render Quality")));
+    // a check box row of a form starts in the control column on its own
+    Checkbox::new(Bind::bound(&mut s.render_at_max_depth)).label(tl!("Render at Maximum Depth")).automation_key("export.video.maxDepth").show(ui);
+    Checkbox::new(Bind::bound(&mut s.max_render_quality)).label(tl!("Use Maximum Render Quality")).automation_key("export.video.maxQuality").show(ui);
 }
 
-fn audio_section(ui: &mut egui::Ui, reg: &mut Reg, s: &mut ExportSettings, t: &Tokens, seq_sr: u32) {
+/// Whether constant QP and the hardware rate controls are on offer: they need a hardware encoder that takes these
+/// settings, and the hardware encoder declines 10-bit, all-intra and HDR H.264.
+fn offers_hw_rate_control(s: &ExportSettings, seq_hdr: bool) -> bool {
+    let hevc = s.video_format() != Format::H264;
+    let h264_declined_by_hw = !hevc && (s.h264_profile == H264Profile::High10 || s.h264_intra_only || (seq_hdr && !s.sdr));
+    (hevc || s.hardware_encoding == HardwareEncoding::Auto) && !h264_declined_by_hw && filmcraft_engine::export::cqp_available(s.format)
+}
+
+fn audio_section(ui: &mut egui::Ui, s: &mut ExportSettings, seq_sr: u32) {
     let audio_only = !s.has_video();
     if !audio_only {
-        row(ui, t, "", |ui| check(ui, reg, "export.audio.include", &mut s.include_audio, tl!("Export Audio")));
+        Checkbox::new(Bind::bound(&mut s.include_audio)).label(tl!("Export Audio")).automation_key("export.audio.include").show(ui);
         if !s.include_audio {
             return;
         }
     }
-    row(ui, t, tl!("Audio Format"), |ui| {
-        let fixed = audio_only || s.format.is_mxf();
-        let cur = match s.audio_codec() {
-            AudioCodec::Aac => "AAC",
-            AudioCodec::Mp3 => "MP3",
-            AudioCodec::Flac => tl!("FLAC (lossless)"),
-            _ => tl!("Uncompressed (PCM)"),
-        };
+    let fixed = audio_only || s.format.is_mxf();
+    let cur = match s.audio_codec() {
+        AudioCodec::Aac => "AAC",
+        AudioCodec::Mp3 => "MP3",
+        AudioCodec::Flac => tl!("FLAC (lossless)"),
+        _ => tl!("Uncompressed (PCM)"),
+    };
+    let mut audio_field = Field::new(tl!("Audio Format"));
+    if fixed {
+        audio_field = audio_field.value(cur);
+    }
+    audio_field.show(ui, |ui, _| {
         // MP4 takes AAC or FLAC; QuickTime any of the three
         let labels = vec![
             ("AAC".to_string(), !audio_only),
-            (tl!("Uncompressed (PCM)").to_string(), !s.format.is_mp4_with(s.multiplexer)),
+            (tl!("Uncompressed (PCM)").to_string(), !s.format.is_mp4_with(s.effective_multiplexer())),
             (tl!("FLAC (lossless)").to_string(), true),
         ];
         if fixed {
-            ui.label(cur);
-        } else if let Some(i) = combo(ui, reg, "export.audio.codec", cur, &labels, 180.0) {
+            readout(ui, cur);
+        } else if let Some(i) = select_enabled(ui, tl!("Audio Format"), "export.audio.codec", cur, &labels, |_| None) {
             s.audio.codec = [AudioCodec::Aac, AudioCodec::Pcm, AudioCodec::Flac][i.min(2)];
         }
     });
-    row(ui, t, tl!("Sample Rate"), |ui| {
+    Field::new(tl!("Sample Rate")).show(ui, |ui, _| {
         let rates: [Option<u32>; 5] = [None, Some(32_000), Some(44_100), Some(48_000), Some(96_000)];
         let lab = |r: &Option<u32>| r.map(|r| format!("{r} Hz")).unwrap_or_else(|| tlf!("Match Source ({seq_sr} Hz)", seq_sr));
         let labels: Vec<(String, bool)> = rates.iter().map(|r| (lab(r), true)).collect();
-        if let Some(i) = combo(ui, reg, "export.audio.sampleRate", &lab(&s.audio.sample_rate), &labels, 180.0) {
+        if let Some(i) = select_enabled(ui, tl!("Sample Rate"), "export.audio.sampleRate", &lab(&s.audio.sample_rate), &labels, |_| None) {
             s.audio.sample_rate = rates[i];
         }
     });
-    row(ui, t, tl!("Channels"), |ui| {
+    Field::new(tl!("Channels")).show(ui, |ui, _| {
         let names = [tl!("Mono"), tl!("Stereo"), "5.1"];
         let cur = match s.audio.channels {
             1 => names[0],
             6 => names[2],
             _ => names[1],
         };
-        if let Some(i) = combo(ui, reg, "export.audio.channels", cur, &opts(&names), 120.0) {
+        if let Some(i) = select_enabled(ui, tl!("Channels"), "export.audio.channels", cur, &opts(&names), |_| None) {
             s.audio.channels = [1, 2, 6][i.min(2)];
         }
     });
     if matches!(s.audio_codec(), AudioCodec::Aac | AudioCodec::Mp3) {
-        row(ui, t, tl!("Audio Bitrate"), |ui| {
+        Field::new(tl!("Audio Bitrate")).show(ui, |ui, _| {
             // MP3 bit rates are Layer III's (16-24 kHz streams stop at 160 kbps)
             let rates: &[u32] = if s.audio_codec() == AudioCodec::Mp3 { &[64, 96, 128, 160, 192, 256, 320] } else { &[128, 160, 192, 256, 320] };
             let labels: Vec<(String, bool)> = rates.iter().map(|r| (format!("{r} kbps"), true)).collect();
-            if let Some(&r) = combo(ui, reg, "export.audio.bitrate", &format!("{} kbps", s.audio.bitrate_kbps), &labels, 120.0).and_then(|i| rates.get(i)) {
+            if let Some(&r) = select_enabled(ui, tl!("Audio Bitrate"), "export.audio.bitrate", &format!("{} kbps", s.audio.bitrate_kbps), &labels, |_| None)
+                .and_then(|i| rates.get(i))
+            {
                 s.audio.bitrate_kbps = r;
             }
         });
     } else {
-        row(ui, t, tl!("Sample Size"), |ui| {
+        Field::new(tl!("Sample Size")).show(ui, |ui, _| {
             // every size, the ones this codec and container cannot store greyed out; a size the
             // audio format no longer takes (float after switching to FLAC) becomes 32-bit integer
             if !s.supports_sample_format(s.audio.sample_format()) {
@@ -748,105 +899,198 @@ fn audio_section(ui: &mut egui::Ui, reg: &mut Reg, s: &mut ExportSettings, t: &T
             };
             let labels: Vec<(String, Option<&str>)> = SampleFormat::ALL.iter().zip(sizes).map(|(&f, l)| (l.to_string(), why(f))).collect();
             let cur = SampleFormat::ALL.iter().position(|&f| f == s.audio.sample_format()).and_then(|i| sizes.get(i).copied()).unwrap_or(sizes[0]);
-            if let Some(&f) = combo_why(ui, reg, "export.audio.bits", cur, &labels, 120.0).and_then(|i| SampleFormat::ALL.get(i)) {
+            if let Some(&f) = select_reasons(ui, tl!("Sample Size"), "export.audio.bits", cur, &labels, |_| None).and_then(|i| SampleFormat::ALL.get(i)) {
                 s.audio.set_sample_format(f);
             }
         });
     }
     if s.audio_codec() == AudioCodec::Flac {
         // every level is lossless: higher levels take longer for smaller files
-        row(ui, t, tl!("Compression Level"), |ui| {
-            let mut level = f64::from(s.audio.flac_level.min(8));
-            if drag(ui, reg, "export.audio.flacLevel", &mut level, DragOptions { range: 0.0..=8.0, speed: 0.05, suffix: "", decimals: 0 }) {
+        Field::new(tl!("Compression Level")).show(ui, |ui, _| {
+            let field = NumberField::new(tl!("Compression Level"), Bind::given(Some(f64::from(s.audio.flac_level.min(8)))))
+                .range(0.0..=8.0)
+                .scrub_step(0.05)
+                .unit("")
+                .fixed_decimals(0)
+                .automation_key("export.audio.flacLevel");
+            if let Some(level) = edited(ui, field) {
                 s.audio.flac_level = level.round() as u8;
             }
-            ui.label(egui::RichText::new(tl!("0 fastest, 8 smallest")).size(12.0));
+            Text::new(tl!("0 fastest, 8 smallest")).role(TypeRole::Caption).show(ui);
         });
     }
 }
 
-fn placement_combo(ui: &mut egui::Ui, reg: &mut Reg, id: &str, p: &mut Placement) {
+fn placement_combo(ui: &mut egui::Ui, id: &str, p: &mut Placement) {
     let labels: Vec<(String, bool)> = Placement::ALL.iter().map(|x| (x.label().to_string(), true)).collect();
-    if let Some(i) = combo(ui, reg, id, p.label(), &labels, 150.0) {
+    if let Some(i) = select_enabled(ui, tl!("Position"), id, p.label(), &labels, |_| None) {
         *p = Placement::ALL[i];
     }
 }
 
-fn text_overlay(ui: &mut egui::Ui, reg: &mut Reg, key: &str, o: &mut TextOverlay, t: &Tokens, text_label: &str) {
-    row(ui, t, text_label, |ui| text(ui, reg, &format!("export.effects.{key}.text"), &mut o.text, ""));
-    row(ui, t, tl!("Position"), |ui| placement_combo(ui, reg, &format!("export.effects.{key}.position"), &mut o.placement));
-    row(ui, t, tl!("Size / Opacity"), |ui| {
-        let (mut sz, mut op) = (o.size_percent as f64, o.opacity as f64);
-        drag(ui, reg, &format!("export.effects.{key}.size"), &mut sz, DragOptions { range: 1.0..=50.0, speed: 0.2, suffix: " %", decimals: 1 });
-        drag(ui, reg, &format!("export.effects.{key}.opacity"), &mut op, DragOptions { range: 0.0..=100.0, speed: 1.0, suffix: " %", decimals: 0 });
-        (o.size_percent, o.opacity) = (sz as f32, op as f32);
+fn text_overlay(ui: &mut egui::Ui, key: &str, o: &mut TextOverlay, text_label: &str) {
+    Field::new(text_label.to_string()).show(ui, |ui, _| {
+        TextField::new(text_label.to_string(), Bind::bound(&mut o.text)).automation_key(format!("export.effects.{key}.text")).show(ui);
+    });
+    Field::new(tl!("Position")).show(ui, |ui, _| placement_combo(ui, &format!("export.effects.{key}.position"), &mut o.placement));
+    Field::new(tl!("Size / Opacity")).show(ui, |ui, _| {
+        Row::new().show(ui, |ui, _| {
+            NumberField::named(tl!("Size"), Bind::bound(&mut o.size_percent))
+                .range(1.0..=50.0)
+                .scrub_step(0.2)
+                .unit("%")
+                .fixed_decimals(1)
+                .automation_key(format!("export.effects.{key}.size"))
+                .show(ui);
+            NumberField::named(tl!("Opacity"), Bind::bound(&mut o.opacity))
+                .range(0.0..=100.0)
+                .unit("%")
+                .fixed_decimals(0)
+                .automation_key(format!("export.effects.{key}.opacity"))
+                .show(ui);
+        });
     });
 }
 
-/// Returns whether the image overlay's Browse… was clicked.
-fn effects_section(ui: &mut egui::Ui, reg: &mut Reg, s: &mut ExportSettings, t: &Tokens) -> bool {
-    let mut browse = false;
+/// The least width of the export form's caption column, as production's settings grid stood.
+const EXPORT_CAPTIONS: f32 = 140.0;
+
+/// A row's value written as text, centred in a control's height as production's grid stood its read-only values level
+/// with the selects of the rows round them.
+fn readout(ui: &mut egui::Ui, text: impl Into<craft::ui::runtime::env::Label>) {
+    let text: craft::ui::runtime::env::Label = text.into();
+    // A control's pad above and below the text, so the row stands as high as the selects round it and its caption
+    // level with the text.
+    craft::ui::layout_components::Stack::new().pad(craft::ui::contract::Pad::Control).pad_edges(craft::ui::contract::PadEdges::Block).show(ui, |ui, _| {
+        Text::new(text.clone()).show(ui);
+    });
+}
+
+fn effects_section(ui: &mut egui::Ui, s: &mut ExportSettings) {
     let audio = s.has_audio() || !s.has_video();
     let video = s.has_video();
     let fx = &mut s.effects;
     if video {
-        check(ui, reg, "export.effects.imageOverlay", &mut fx.image_overlay.enabled, tl!("Image Overlay"));
+        Checkbox::new(Bind::bound(&mut fx.image_overlay.enabled)).label(tl!("Image Overlay")).automation_key("export.effects.imageOverlay").show(ui);
         if fx.image_overlay.enabled {
             let o = &mut fx.image_overlay;
-            row(ui, t, tl!("Image"), |ui| {
-                let r = ui.small_button(tl!("Browse…"));
-                reg.add("export.effects.imageOverlay.browse", r.rect, "Browse…");
-                browse = r.clicked();
-                text(ui, reg, "export.effects.imageOverlay.path", &mut o.path, tl!("PNG or JPEG file"));
+            Field::new(tl!("Image")).show(ui, |ui, _| {
+                let result = PathRow::new(tl!("Image"), Bind::bound(&mut o.path))
+                    .button(tl!("Browse…"))
+                    .placeholder(tl!("PNG or JPEG file"))
+                    .pick(PickRequest::open("exportOverlayImage").title(tl!("Image")).filter(tl!("Image"), &["png", "jpg", "jpeg"]))
+                    .automation_key("export.effects.imageOverlay.path")
+                    .browse_key("export.effects.imageOverlay.browse")
+                    .show(ui);
+                if let Some(path) = result.picked {
+                    o.path = path;
+                    o.enabled = true;
+                }
             });
-            row(ui, t, tl!("Position"), |ui| placement_combo(ui, reg, "export.effects.imageOverlay.position", &mut o.placement));
-            row(ui, t, tl!("Size / Opacity"), |ui| {
-                let (mut sz, mut op) = (o.size_percent as f64, o.opacity as f64);
-                drag(ui, reg, "export.effects.imageOverlay.size", &mut sz, DragOptions { range: 1.0..=100.0, speed: 0.5, suffix: " %", decimals: 1 });
-                drag(ui, reg, "export.effects.imageOverlay.opacity", &mut op, DragOptions { range: 0.0..=100.0, speed: 1.0, suffix: " %", decimals: 0 });
-                (o.size_percent, o.opacity) = (sz as f32, op as f32);
+            Field::new(tl!("Position")).show(ui, |ui, _| placement_combo(ui, "export.effects.imageOverlay.position", &mut o.placement));
+            Field::new(tl!("Size / Opacity")).show(ui, |ui, _| {
+                Row::new().show(ui, |ui, _| {
+                    NumberField::named(tl!("Size"), Bind::bound(&mut o.size_percent))
+                        .range(1.0..=100.0)
+                        .scrub_step(0.5)
+                        .unit("%")
+                        .fixed_decimals(1)
+                        .automation_key("export.effects.imageOverlay.size")
+                        .show(ui);
+                    NumberField::named(tl!("Opacity"), Bind::bound(&mut o.opacity))
+                        .range(0.0..=100.0)
+                        .unit("%")
+                        .fixed_decimals(0)
+                        .automation_key("export.effects.imageOverlay.opacity")
+                        .show(ui);
+                });
             });
         }
-        check(ui, reg, "export.effects.nameOverlay", &mut fx.name_overlay.enabled, tl!("Name Overlay"));
+        Checkbox::new(Bind::bound(&mut fx.name_overlay.enabled)).label(tl!("Name Overlay")).automation_key("export.effects.nameOverlay").show(ui);
         if fx.name_overlay.enabled {
-            text_overlay(ui, reg, "nameOverlay", &mut fx.name_overlay, t, tl!("Name"));
+            text_overlay(ui, "nameOverlay", &mut fx.name_overlay, tl!("Name"));
         }
-        check(ui, reg, "export.effects.timecodeOverlay", &mut fx.timecode_overlay.enabled, tl!("Timecode Overlay"));
+        Checkbox::new(Bind::bound(&mut fx.timecode_overlay.enabled)).label(tl!("Timecode Overlay")).automation_key("export.effects.timecodeOverlay").show(ui);
         if fx.timecode_overlay.enabled {
-            text_overlay(ui, reg, "timecodeOverlay", &mut fx.timecode_overlay, t, tl!("Prefix"));
+            text_overlay(ui, "timecodeOverlay", &mut fx.timecode_overlay, tl!("Prefix"));
         }
-        check(ui, reg, "export.effects.videoLimiter", &mut fx.video_limiter.enabled, tl!("Video Limiter"));
+        Checkbox::new(Bind::bound(&mut fx.video_limiter.enabled)).label(tl!("Video Limiter")).automation_key("export.effects.videoLimiter").show(ui);
         if fx.video_limiter.enabled {
-            row(ui, t, tl!("Luma Min / Max"), |ui| {
-                let (mut lo, mut hi) = (fx.video_limiter.min_percent as f64, fx.video_limiter.max_percent as f64);
-                drag(ui, reg, "export.effects.videoLimiter.min", &mut lo, DragOptions { range: 0.0..=50.0, speed: 0.5, suffix: " %", decimals: 1 });
-                drag(ui, reg, "export.effects.videoLimiter.max", &mut hi, DragOptions { range: 50.0..=100.0, speed: 0.5, suffix: " %", decimals: 1 });
-                (fx.video_limiter.min_percent, fx.video_limiter.max_percent) = (lo as f32, hi as f32);
+            Field::new(tl!("Luma Min / Max")).show(ui, |ui, _| {
+                Row::new().show(ui, |ui, _| {
+                    NumberField::named(tl!("Min"), Bind::bound(&mut fx.video_limiter.min_percent))
+                        .range(0.0..=50.0)
+                        .scrub_step(0.5)
+                        .unit("%")
+                        .fixed_decimals(1)
+                        .automation_key("export.effects.videoLimiter.min")
+                        .show(ui);
+                    NumberField::named(tl!("Max"), Bind::bound(&mut fx.video_limiter.max_percent))
+                        .range(50.0..=100.0)
+                        .scrub_step(0.5)
+                        .unit("%")
+                        .fixed_decimals(1)
+                        .automation_key("export.effects.videoLimiter.max")
+                        .show(ui);
+                });
             });
         }
     }
     if audio {
-        check(ui, reg, "export.effects.loudness", &mut fx.loudness.enabled, tl!("Loudness Normalization"));
+        Checkbox::new(Bind::bound(&mut fx.loudness.enabled)).label(tl!("Loudness Normalization")).automation_key("export.effects.loudness").show(ui);
         if fx.loudness.enabled {
-            row(ui, t, tl!("Target Loudness"), |ui| {
-                drag(
-                    ui,
-                    reg,
-                    "export.effects.loudness.target",
-                    &mut fx.loudness.target_lufs,
-                    DragOptions { range: -40.0..=-5.0, speed: 0.1, suffix: " LUFS", decimals: 1 },
-                );
+            Field::new(tl!("Target Loudness")).show(ui, |ui, _| {
+                let field = NumberField::new(tl!("Target"), Bind::given(Some(fx.loudness.target_lufs)))
+                    .range(-40.0..=-5.0)
+                    .scrub_step(0.1)
+                    .unit("LUFS")
+                    .fixed_decimals(1)
+                    .automation_key("export.effects.loudness.target");
+                if let Some(lufs) = edited(ui, field) {
+                    fx.loudness.target_lufs = lufs;
+                }
             });
-            row(ui, t, tl!("True Peak Limit"), |ui| {
-                drag(
-                    ui,
-                    reg,
-                    "export.effects.loudness.truePeak",
-                    &mut fx.loudness.true_peak_dbtp,
-                    DragOptions { range: -9.0..=0.0, speed: 0.1, suffix: " dBTP", decimals: 1 },
-                );
+            Field::new(tl!("True Peak Limit")).show(ui, |ui, _| {
+                let field = NumberField::new(tl!("True Peak"), Bind::given(Some(fx.loudness.true_peak_dbtp)))
+                    .range(-9.0..=0.0)
+                    .scrub_step(0.1)
+                    .unit("dBTP")
+                    .fixed_decimals(1)
+                    .automation_key("export.effects.loudness.truePeak");
+                if let Some(dbtp) = edited(ui, field) {
+                    fx.loudness.true_peak_dbtp = dbtp;
+                }
             });
         }
     }
-    browse
+}
+
+/// A format switch starts from that format's defaults (keeping size / rate / effects / metadata),
+/// so a Multiplexer chosen for the old format (Matroska) is not carried to one that has none.
+pub(crate) fn switch_format(settings: &mut ExportSettings, f: Format) {
+    let keep = std::mem::take(settings);
+    *settings = ExportSettings {
+        format: f,
+        frame_size: keep.frame_size,
+        frame_rate: keep.frame_rate,
+        effects: keep.effects,
+        metadata: keep.metadata,
+        ..Default::default()
+    };
+}
+
+#[cfg(test)]
+mod switch_tests {
+    use super::*;
+
+    #[test]
+    fn switching_from_matroska_to_wav_leaves_no_matroska_behind() {
+        let mut s = ExportSettings { format: Format::H264, multiplexer: Multiplexer::Mkv, ..Default::default() };
+        assert!(s.validate().is_ok());
+        switch_format(&mut s, Format::Wav);
+        assert!(s.validate().is_ok());
+        assert_ne!(s.multiplexer, Multiplexer::Mkv);
+        let summary = s.summary(64, 36, filmcraft_time::FrameRate::FPS_24, 48_000, filmcraft_time::Tick(filmcraft_time::TICKS_PER_SECOND));
+        assert!(!summary.format.contains("Matroska"), "{}", summary.format);
+    }
 }

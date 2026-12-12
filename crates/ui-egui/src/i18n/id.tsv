@@ -1,3 +1,4 @@
+@id	language.name	Bahasa Indonesia
 # Indonesian (id) catalog. Same format as `es.tsv`: context <TAB> source <TAB> translation.
 #
 # Clean-room: every entry was written from the plain meaning of the English text using ordinary
@@ -585,6 +586,7 @@
 	Create a caption track or import a caption file.	Buat trek takarir atau impor berkas takarir.
 	Create new caption track	Buat trek takarir baru
 	Import captions file…	Impor berkas takarir…
+	Import Captions…	Impor berkas takarir…
 	New {format} track	Trek {format} baru
 	Add caption at playhead	Tambah takarir di kepala putar
 	Split caption at playhead	Pisahkan takarir di kepala putar
@@ -733,6 +735,7 @@
 	Camera Angle Metadata	Metadata Sudut Kamera
 	Move source clips to Processed Clips bin	Pindahkan klip sumber ke bin Klip Terproses
 	Synchronized {n} clip group(s)	{n} grup klip disinkronkan
+	Synchronized {n} clip group(s). {skipped} clip(s) left in place because their audio did not match.	{n} grup klip disinkronkan. {skipped} klip dibiarkan di tempatnya karena audionya tidak cocok.
 	Merged clip created	Klip gabungan dibuat
 	Multi-camera source sequence with {n} camera(s)	Sekuens sumber multi-kamera dengan {n} kamera
 	No multi-camera clip at the playhead	Tidak ada klip multi-kamera di kepala putar
@@ -3585,6 +3588,23 @@
 	Use Effect Shutter Angle	Gunakan Sudut Rana Efek
 	Settings	Preferensi
 
+# Clip ▸ Source Settings… for camera raw footage (#1065)
+	White Balance	Keseimbangan Putih
+	White balance:	Keseimbangan putih:
+	As Shot	Sesuai Pengambilan
+	Temperature:	Suhu:
+	Tint:	Rona:
+	As shot: {temperature} K, tint {tint}	Sesuai pengambilan: {temperature} K, rona {tint}
+	Exposure:	Eksposur:
+	 stops	 stop
+	Highlights: clipped (highlight recovery is not available yet)	Sorotan: terpotong (pemulihan sorotan belum tersedia)
+	Decode Quality	Kualitas Dekode
+	Demosaic:	Demosaik:
+	High (gradient-corrected)	Tinggi (dikoreksi gradien)
+	Fast (bilinear)	Cepat (bilinear)
+	Output color space: scene-linear Rec. 709	Ruang warna output: Rec. 709 linear adegan
+	Reset to As Shot	Atur Ulang ke Sesuai Pengambilan
+
 	Appearance Settings…	Pengaturan Tampilan…
 	Add to favorites	Tambahkan ke favorit
 	Remove from favorites	Hapus dari favorit
@@ -3684,9 +3704,25 @@
 	H.264 High 10 Intra	H.264 High 10 Intra
 	H.264 High 10 (10-bit 4:2:0) at the sequence's size, constant quality CRF 16, AAC 320 kbps; a 10-bit master	H.264 High 10 (10-bit 4:2:0) pada ukuran sekuens, kualitas konstan CRF 16, AAC 320 kbps; master 10-bit
 	H.264 High 10 Intra (10-bit 4:2:0, every frame a keyframe), CRF 12, AAC 320 kbps; an edit-friendly intermediate	H.264 High 10 Intra (10-bit 4:2:0, setiap bingkai adalah bingkai kunci), CRF 12, AAC 320 kbps; intermediate yang mudah disunting
+
+# Advanced Rate Control (CQP, multipass, AQ, lookahead)
+	CQP (constant quantizer)	CQP (kuantisasi konstan)
+	Quantizer (QP)	Kuantiser (QP)
+	Multipass	Multipass
+	Spatial AQ	AQ Spasial
+	Lookahead	Lookahead
+	Enable hardware two-pass / multipass rate control	Aktifkan kontrol bitrate dua lintasan / multilintasan perangkat keras
+	Enable spatial adaptive quantization	Aktifkan kuantisasi adaptif spasial
+	Enable lookahead frame analysis	Aktifkan analisis frame lookahead
 	List Color Grading Presets	Daftar Preset Gradasi Warna
 	Apply Color Grading Preset	Terapkan Preset Gradasi Warna
 	Color Grading Preset Thumbnails	Gambar Mini Preset Gradasi Warna
 	Toggle Color Grading Section	Aktifkan/Nonaktifkan Bagian Gradasi Warna
 	Color Grading Section	Bagian Gradasi Warna
 	Read Video Scopes	Baca Skop Video
+
+# Export: AV1 presets
+	AV1 1080p Full HD	AV1 1080p Full HD
+	AV1 2160p 4K Ultra HD	AV1 2160p 4K Ultra HD
+	AV1 1920×1080, VBR 1 pass, 14 Mbps target, AAC 320 kbps	AV1 1920×1080, VBR 1 pass, target 14 Mbps, AAC 320 kbps
+	AV1 3840×2160, VBR 1 pass, 35 Mbps target, AAC 320 kbps	AV1 3840×2160, VBR 1 pass, target 35 Mbps, AAC 320 kbps

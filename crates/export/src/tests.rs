@@ -23,7 +23,9 @@ pub(crate) fn project() -> (Arc<Project>, ItemId, SourceMap) {
                 markers: vec![],
                 offline: false,
                 proxy: None,
+                proxy_made_from: None,
                 identity: None,
+                last_read: None,
             })),
             None,
         )
@@ -73,6 +75,48 @@ fn mjpeg_mov_roundtrip() {
             .unwrap();
         assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "24");
     }
+}
+
+/// The export result says which encoder wrote the file, so a file the hardware encoder
+/// declined - and the software encoder took instead - is visible (#3952).
+#[test]
+fn the_report_names_the_encoder_that_wrote_the_file() {
+    let (p, seq, m) = project();
+    let path = tmp("named.mov");
+    let prog = Progress::default();
+    let r = export(&p, seq, &ExportSettings { format: Format::Mjpeg, path, ..Default::default() }, &m, &prog).unwrap();
+    // no hardware encoder is registered in this crate's tests, so the software one wrote it
+    assert_eq!(r.encoder.as_deref(), Some("software"), "the software encoder wrote it");
+    assert_eq!(r.encoder_id, "software", "the stable identifier");
+    assert!(r.warnings.is_empty(), "nothing declined it");
+    // the status says it too, so the app shows which encoder ran without reading the result
+    let status = prog.status.lock().unwrap_or_else(|e| e.into_inner());
+    assert!(status.contains("software QuickTime (Motion JPEG)"), "{status}");
+}
+
+/// A GIF is a stream written by the image crate's encoder, even though it shares the still-writing
+/// path; an image sequence writes stills, so no encoder wrote it (#4339).
+#[test]
+fn gif_names_its_encoder_and_image_sequences_do_not() {
+    let (p, seq, m) = project();
+    let range = TimeRange::new(Tick::ZERO, FrameRate::FPS_24.tick_of(6));
+    let gif =
+        export(&p, seq, &ExportSettings { format: Format::Gif, path: tmp("named.gif"), range: Some(range), ..Default::default() }, &m, &Progress::default())
+            .unwrap();
+    // A GIF is written by the image crate's encoder through the still-writing path, not by a
+    // VideoEncoder, so there is no encoder to name - the same as an image sequence.
+    assert_eq!(gif.encoder, None, "a GIF is not written by a VideoEncoder");
+    assert_eq!(gif.encoder_id, "", "and names no identifier");
+    let stills = export(
+        &p,
+        seq,
+        &ExportSettings { format: Format::PngSequence, path: tmp("named-seq.png"), range: Some(range), ..Default::default() },
+        &m,
+        &Progress::default(),
+    )
+    .unwrap();
+    assert_eq!(stills.encoder, None, "an image sequence has no encoder");
+    assert_eq!(stills.encoder_id, "", "nor a stable identifier");
 }
 
 #[test]
@@ -148,6 +192,42 @@ fn sdr_exports_carry_a_colr_box() {
         let v = file.tracks[t].entries[0].video.as_ref().unwrap();
         assert_eq!(v.color.as_ref(), Some(&want), "{name}");
         assert!(v.mastering_display.is_none() && v.content_light.is_none(), "{name}: no HDR metadata on SDR");
+    }
+}
+
+/// With `timecode_track`, QuickTime and MP4 movies carry a `tmcd` track that starts at the
+/// sequence's Start Time (drop-frame as the sequence counts it) and names the reel; without it,
+/// none, as before.
+#[test]
+fn timecode_track_starts_at_the_sequence_start_time_and_names_the_reel() {
+    use filmcraft_isobmff::CodecConfig;
+    let timecode = |path: &str| {
+        let file = filmcraft_isobmff::open(std::fs::read(path).unwrap()).unwrap();
+        file.tracks.iter().find_map(|t| match t.codec() {
+            Some(CodecConfig::Timecode(tc)) => Some(tc.clone()),
+            _ => None,
+        })
+    };
+    let (p, seq, m) = project();
+    let mut p = (*p).clone();
+    let q = p.sequence_mut(seq).unwrap();
+    q.settings.frame_rate = FrameRate::FPS_29_97;
+    q.settings.drop_frame = true;
+    // 01:00:00;00 drop-frame
+    q.start_timecode = 107_892;
+    let p = Arc::new(p);
+    for (format, name) in [(Format::ProRes, "tc.mov"), (Format::H264, "tc.mp4")] {
+        let path = tmp(name);
+        let settings = ExportSettings { format, path: path.clone(), timecode_track: true, reel_name: "A001".into(), ..Default::default() };
+        export(&p, seq, &settings, &m, &Progress::default()).unwrap();
+        let tc = timecode(&path).unwrap_or_else(|| panic!("{name}: no timecode track"));
+        assert_eq!((tc.start_frame, tc.drop_frame(), tc.name.as_deref()), (Some(107_892), true, Some("A001")), "{name}");
+        assert_eq!((tc.timescale, tc.frame_duration, tc.frames_per_second), (30_000, 1001, 30), "{name}");
+        assert_eq!(tc.format_frame(107_892), "01:00:00;00");
+        let bytes: Arc<[u8]> = std::fs::read(&path).unwrap().into();
+        assert_eq!(filmcraft_codecs::open_bytes(name, bytes).unwrap().info().start_timecode, Some(107_892), "{name}");
+        export(&p, seq, &ExportSettings { format, path: path.clone(), ..Default::default() }, &m, &Progress::default()).unwrap();
+        assert_eq!(timecode(&path), None, "{name}: no timecode track unless asked for");
     }
 }
 
@@ -236,7 +316,9 @@ fn caption_burn_in_h264_ffmpeg_oracle() {
             markers: vec![],
             offline: false,
             proxy: None,
+            proxy_made_from: None,
             identity: None,
+            last_read: None,
         })),
         None,
     );
@@ -322,9 +404,25 @@ fn hdr_exports_signal_pq_and_hlg() {
         }
         // 709 red matte → BT.2020 HDR → decoded back into Rec. 709 (tone mapped) stays red
         let f = src.video_frame(FrameRequest::full(Tick::ZERO)).unwrap();
+        // The SDR policy can change while HDR export must retain the original working
+        // light. BT.2087 maps linear BT.709 red to this BT.2020 triple; allow the HDR
+        // transfer's 8-bit quantization for H.264 (ProRes is 10-bit).
+        let working = filmcraft_render::colorman::decode(&Project::new("x"), ItemId(0), &f, 1, &ColorPipeline { working: ws, ..ColorPipeline::REC709 });
+        let hdr_rgb = filmcraft_render::Image::unpremul(working.get(160, 90));
+        for (got, expected) in hdr_rgb[..3].iter().zip([0.6274, 0.0691, 0.0164]) {
+            assert!((got - expected).abs() < 0.04, "{path}: HDR working light changed: {hdr_rgb:?}");
+        }
         let back = filmcraft_render::colorman::decode(&Project::new("x"), ItemId(0), &f, 1, &ColorPipeline::REC709);
         let c = filmcraft_render::Image::unpremul(back.get(160, 90));
-        assert!(c[0] > 0.6 && c[1] < 0.05 && c[2] < 0.05, "{path}: {c:?}");
+        if transfer == Transfer::Hlg {
+            // HLG uses the same `hlgSdr` conversion (the SDR-display OOTF by default) on
+            // input and output. PQ retains the legacy pre/post-matrix BT.2390 behaviour.
+            let preview = filmcraft_render::render_sequence(&p, seq, Tick::ZERO, Default::default(), &m);
+            let expected = filmcraft_render::Image::unpremul(preview.get(160, 90));
+            assert!(c[..3].iter().zip(&expected[..3]).all(|(a, b)| (a - b).abs() < 0.05), "{path}: SDR round trip {c:?}, monitor {expected:?}");
+        }
+        let minimum_red = if transfer == Transfer::Hlg { 0.3 } else { 0.6 };
+        assert!(c[0] > minimum_red && c[1] < 0.05 && c[2] < 0.05, "{path}: {c:?}");
         // ffprobe agrees
         let Some(ffprobe) = filmcraft_testkit::ffprobe_or_skip("hdr export signalling") else { continue };
         let out = std::process::Command::new(&ffprobe)
@@ -420,7 +518,9 @@ fn gpu_hook_hostile_frame_sizes() {
                 markers: vec![],
                 offline: false,
                 proxy: None,
+                proxy_made_from: None,
                 identity: None,
+                last_read: None,
             })),
             None,
         );

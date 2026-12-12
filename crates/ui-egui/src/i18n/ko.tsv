@@ -1,3 +1,4 @@
+@id	language.name	한국어
 # Korean (ko) catalog. Columns, separated by a TAB:  context <TAB> source <TAB> translation
 # (format documented in the header of es.tsv).
 #
@@ -1494,6 +1495,7 @@
 	Import a preset file…	사전 설정 파일 가져오기…
 	Import as Image Sequence	이미지 시퀀스로 가져오기
 	Import captions file…	자막 파일 가져오기…
+	Import Captions…	자막 파일 가져오기…
 	Import From	가져오기 위치
 	Import from Media Browser	미디어 브라우저에서 가져오기
 	Import Image Sequence…	이미지 시퀀스 가져오기…
@@ -3101,6 +3103,7 @@
 	Synchronize Clips	클립 동기화
 	Synchronize Point	동기화 지점
 	Synchronized {n} clip group(s)	클립 그룹 {n}개 동기화됨
+	Synchronized {n} clip group(s). {skipped} clip(s) left in place because their audio did not match.	클립 그룹 {n}개 동기화됨. 오디오가 일치하지 않아 클립 {skipped}개는 제자리에 남음.
 	Synchronize…	동기화…
 	Synthetic	합성
 	System Compatibility Report	시스템 호환성 보고서
@@ -3609,6 +3612,22 @@
 	Shows the version, community links and credits in a FilmCraft window.	FilmCraft 창에 버전, 커뮤니티 링크, 제작진을 보여 줍니다.
 	Couldn't open your web browser	웹 브라우저를 열 수 없습니다
 	Open this address in your browser yourself:	이 주소를 브라우저에서 직접 여세요:
+# Clip ▸ Source Settings… for camera raw footage (#1065)
+	White Balance	화이트 밸런스
+	White balance:	화이트 밸런스:
+	As Shot	촬영 시 설정
+	Temperature:	색온도:
+	Tint:	색조:
+	As shot: {temperature} K, tint {tint}	촬영 시 설정: {temperature} K, 색조 {tint}
+	Exposure:	노출:
+	 stops	 스톱
+	Highlights: clipped (highlight recovery is not available yet)	밝은 영역: 클리핑됨 (밝은 영역 복구는 아직 지원되지 않습니다)
+	Decode Quality	디코드 품질
+	Demosaic:	디모자이크:
+	High (gradient-corrected)	높음 (그레이디언트 보정)
+	Fast (bilinear)	빠름 (이중선형)
+	Output color space: scene-linear Rec. 709	출력 색 공간: 장면 선형 Rec. 709
+	Reset to As Shot	촬영 시 설정으로 재설정
 # View > Reset Interface Zoom (#2253).
 	Reset Interface Zoom	인터페이스 확대/축소 재설정
 	Track Color	트랙 색상
@@ -3706,9 +3725,25 @@
 	H.264 High 10 Intra	H.264 High 10 Intra
 	H.264 High 10 (10-bit 4:2:0) at the sequence's size, constant quality CRF 16, AAC 320 kbps; a 10-bit master	H.264 High 10 (10비트 4:2:0), 시퀀스 크기, 고정 품질 CRF 16, AAC 320 kbps, 10비트 마스터
 	H.264 High 10 Intra (10-bit 4:2:0, every frame a keyframe), CRF 12, AAC 320 kbps; an edit-friendly intermediate	H.264 High 10 Intra (10비트 4:2:0, 모든 프레임이 키프레임), CRF 12, AAC 320 kbps, 편집하기 쉬운 중간 파일
+
+# Advanced Rate Control (CQP, multipass, AQ, lookahead)
+	CQP (constant quantizer)	CQP (고정 양자화기)
+	Quantizer (QP)	양자화기 (QP)
+	Multipass	다중 패스
+	Spatial AQ	공간 AQ
+	Lookahead	룩어헤드
+	Enable hardware two-pass / multipass rate control	하드웨어 2패스 / 다중 패스 비트레이트 제어 활성화
+	Enable spatial adaptive quantization	공간 적응형 양자화 활성화
+	Enable lookahead frame analysis	룩어헤드 프레임 분석 활성화
 	List Color Grading Presets	색 보정 사전 설정 목록
 	Apply Color Grading Preset	색 보정 사전 설정 적용
 	Color Grading Preset Thumbnails	색 보정 사전 설정 썸네일
 	Toggle Color Grading Section	색 보정 섹션 전환
 	Color Grading Section	색 보정 섹션
 	Read Video Scopes	비디오 스코프 읽기
+
+# Export: AV1 presets
+	AV1 1080p Full HD	AV1 1080p 풀 HD
+	AV1 2160p 4K Ultra HD	AV1 2160p 4K Ultra HD
+	AV1 1920×1080, VBR 1 pass, 14 Mbps target, AAC 320 kbps	AV1 1920×1080, VBR 1패스, 목표 14 Mbps, AAC 320 kbps
+	AV1 3840×2160, VBR 1 pass, 35 Mbps target, AAC 320 kbps	AV1 3840×2160, VBR 1패스, 목표 35 Mbps, AAC 320 kbps
