@@ -458,8 +458,7 @@ fn run_waits_for_an_export_on_its_last_line() {
 #[test]
 fn run_waits_for_background_jobs() {
     // #4143: the export queue and Project Manager finish their jobs before `run` exits
-    let dir = std::env::temp_dir().join(format!("fc-cli-run-jobs-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = private_dir("fc-cli-run-jobs");
     let queued = dir.join("queued.wav");
     let collected = dir.join("collected");
     let script = [
@@ -469,8 +468,7 @@ fn run_waits_for_background_jobs() {
     ]
     .map(|line| format!("{line}\n"))
     .concat();
-    let mut child =
-        Command::new(env!("CARGO_BIN_EXE_filmcraft-cli")).args(["--demo", "run", "-"]).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+    let mut child = crate::filmcraft_command().args(["--demo", "run", "-"]).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
     child.stdin.take().unwrap().write_all(script.as_bytes()).unwrap();
     let o = child.wait_with_output().unwrap();
     let stdout = String::from_utf8_lossy(&o.stdout);
