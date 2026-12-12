@@ -52,6 +52,7 @@ type ThumbKey = (ItemId, Tick, u32);
 #[derive(Default)]
 pub struct ThumbWants {
     wanted: RefCell<Vec<ThumbKey>>,
+    seen: RefCell<std::collections::HashSet<ThumbKey>>,
     /// What the last pump found for each tile wanted before it: the texture, or `None` while the frame is decoded
     /// (the frame server repaints when it arrives).
     shown: HashMap<ThumbKey, Option<egui::TextureId>>,
@@ -73,9 +74,8 @@ impl ThumbWants {
     /// Notes that this pass shows tile `key`, and gives its texture once a pump has uploaded it. A tile no pump has
     /// seen yet asks for another pass, so the pump can fetch it.
     fn want(&self, ctx: &egui::Context, key: ThumbKey) -> Option<egui::TextureId> {
-        let mut wanted = self.wanted.borrow_mut();
-        if !wanted.contains(&key) {
-            wanted.push(key);
+        if self.seen.borrow_mut().insert(key) {
+            self.wanted.borrow_mut().push(key);
         }
         match self.shown.get(&key) {
             Some(texture) => *texture,
@@ -147,15 +147,19 @@ impl DuplicateCache {
 
 /// Takes the finished peak and duplicate jobs, and uploads the frames the painter wanted in the passes since the last
 /// pump (each upload marks the texture used, so the least used thumbnails are freed past `MAX_THUMB_TEXTURES`); once
-/// per pass before the Timeline is shown. It reads no input, so a second pass of a frame takes the wants of the first.
+/// per pass before the Timeline is shown. A second pass of a frame takes the wants of the first.
 pub(crate) fn pump(app: &mut FilmcraftApp, ctx: &egui::Context) {
     waveforms::pump_peaks(app, ctx);
-    let wanted = app.tl.thumbs.wanted.take();
-    let mut shown = HashMap::with_capacity(wanted.len());
-    for key in wanted {
+    app.tl.thumbs.seen.get_mut().clear();
+    let mut wanted = app.tl.thumbs.wanted.take();
+    let mut shown = std::mem::take(&mut app.tl.thumbs.shown);
+    shown.clear();
+    shown.reserve(wanted.len());
+    for key in wanted.drain(..) {
         let texture = app.thumbnail(ctx, key.0, key.1, key.2).map(|(texture, _)| texture);
         shown.insert(key, texture);
     }
+    *app.tl.thumbs.wanted.get_mut() = wanted;
     app.tl.thumbs.shown = shown;
     let cache = &mut app.tl.duplicates;
     if let Some(queue) = cache.lane.ready(ctx) {
@@ -317,8 +321,18 @@ fn fx_badge_ink(tokens: &craft::theme::Tokens, standard: bool, fill: craft::them
 pub(super) fn paint(app: &FilmcraftApp, cx: &ContentPainterCx<'_>, face: &ClipFace, visible: Rect, info: &ClipInfo<'_>) {
     let Some(seq) = app.session.active_sequence() else { return };
     let id = ClipId(info.id.0);
-    let Some((track, stored)) = seq.find_item(id) else { return };
-    let Some(tr) = seq.track(track) else { return };
+    // The lane already supplies the track and start. A live trim or move
+    // can change either, so verify identity and fall back for such gestures.
+    let located = seq.track(filmcraft_project::TrackId(info.track.0)).and_then(|tr| {
+        let i = tr.items.partition_point(|it| it.start < info.range.start);
+        tr.items.get(i).filter(|it| it.id == id).map(|it| (tr, it))
+    });
+    let Some((tr, stored)) = located.or_else(|| {
+        let (track, it) = seq.find_item(id)?;
+        Some((seq.track(track)?, it))
+    }) else {
+        return;
+    };
     let previewed = app.tl.preview.item(id);
     let it = previewed.unwrap_or(stored);
     let body = face.name_band.union(face.picture);
