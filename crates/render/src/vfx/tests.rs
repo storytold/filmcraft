@@ -1069,6 +1069,81 @@ impl FxEnv for ClipEnv {
     fn clip_key(&self) -> u64 {
         self.key
     }
+    /// The picture is the media: two envs with one key but different pictures are two projects.
+    fn source_key(&self) -> u64 {
+        self.pic as usize as u64
+    }
+    /// The media is as long as the clip.
+    fn media_frame(&self, at: f64, scale: f32) -> Option<Image> {
+        Some(self.render((at * self.secs * self.fps).round() / self.fps, scale))
+    }
+}
+
+/// A [`ClipEnv`] that counts the frames read from it. With `late`, frames past the first quarter
+/// of the clip come from `late` (given the scale) instead: none when the preview cancels or the
+/// bytes are loading, or one of another size.
+struct Interrupted<'a> {
+    clip: ClipEnv,
+    late: Option<&'a (dyn Fn(f32) -> Option<Image> + Sync)>,
+    reads: std::sync::atomic::AtomicUsize,
+    /// shows no media of its own, as a nested sequence
+    nested: bool,
+}
+impl Interrupted<'_> {
+    fn read(&self, at: f64, scale: f32, frame: impl FnOnce() -> Option<Image>) -> Option<Image> {
+        self.reads.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        match self.late {
+            Some(late) if at > 0.25 => late(scale),
+            _ => frame(),
+        }
+    }
+}
+impl FxEnv for Interrupted<'_> {
+    fn frame(&self, dt: f64, upto: &EffectInstance) -> Option<Image> {
+        self.clip.frame(dt, upto)
+    }
+    fn source_frame(&self, dt: f64, scale: f32) -> Option<Image> {
+        self.read((self.clip.now + dt) / self.clip.secs, scale, || self.clip.source_frame(dt, scale))
+    }
+    fn media_frame(&self, at: f64, scale: f32) -> Option<Image> {
+        self.read(at, scale, || self.clip.media_frame(at, scale))
+    }
+    fn track(&self, index: usize) -> Option<Image> {
+        self.clip.track(index)
+    }
+    fn layer_to_output(&self) -> Affine {
+        self.clip.layer_to_output()
+    }
+    fn clip_seconds(&self) -> f64 {
+        self.clip.clip_seconds()
+    }
+    fn clip_offset(&self) -> f64 {
+        self.clip.clip_offset()
+    }
+    fn frame_rate(&self) -> f64 {
+        self.clip.frame_rate()
+    }
+    fn media_timecode(&self) -> String {
+        self.clip.media_timecode()
+    }
+    fn file_name(&self) -> String {
+        self.clip.file_name()
+    }
+    fn sequence_name(&self) -> String {
+        self.clip.sequence_name()
+    }
+    fn sequence_size(&self) -> (u32, u32) {
+        self.clip.sequence_size()
+    }
+    fn source_size(&self) -> (u32, u32) {
+        self.clip.source_size()
+    }
+    fn clip_key(&self) -> u64 {
+        self.clip.clip_key()
+    }
+    fn source_key(&self) -> u64 {
+        if self.nested { 0 } else { self.clip.source_key() }
+    }
 }
 
 fn texture(x: f64, y: f64) -> [f32; 3] {
@@ -1470,6 +1545,205 @@ fn auto_reframe_follows_the_subject() {
     assert_eq!(img.px, raw.px);
 }
 
+#[test]
+fn auto_reframe_keeps_letterbox_bars_out_of_the_frame() {
+    // a 2.4:1 picture (rows 12 to 77) letterboxed in 160 x 90, a bright disc right of centre
+    fn scope(x: f64, y: f64, _t: f64) -> [f32; 3] {
+        if !(12.0..78.0).contains(&y) {
+            return [0.0; 3];
+        }
+        if (x - 110.0).hypot(y - 45.0) < 10.0 { [0.8; 3] } else { [0.3; 3] }
+    }
+    // for a 9:16 sequence the frame shows the layer's centred 9:16 window, columns 55 to 105
+    let env = ClipEnv { w: 160, h: 90, fps: 24.0, secs: 1.0, now: 0.5, key: 0xBA55, seq: (90, 160), pic: scope };
+    let mut img = env.render(0.5, 1.0);
+    crate::effects::apply(&mut img, &inst("auto_reframe"), &FxCtx { seconds: 0.5, env: Some(&env), ..cx() });
+    for y in 0..90 {
+        for x in 56..104 {
+            assert!(img.get(x, y)[0] > 0.2, "black at ({x}, {y})");
+        }
+    }
+}
+
+#[test]
+fn crop_black_bars_off_looks_at_no_frames_and_frames_as_before() {
+    // the letterboxed scope of `auto_reframe_keeps_letterbox_bars_out_of_the_frame`, its own
+    // function so no other test has its bars cached
+    fn scope(x: f64, y: f64, _t: f64) -> [f32; 3] {
+        if !(12.0..78.0).contains(&y) {
+            return [0.0; 3];
+        }
+        if (x - 110.0).hypot(y - 45.0) < 10.0 { [0.8; 3] } else { [0.3; 3] }
+    }
+    let run = |key, nested, crop: bool| {
+        let env = Interrupted {
+            clip: ClipEnv { w: 160, h: 90, fps: 24.0, secs: 1.0, now: 0.5, key, seq: (90, 160), pic: scope },
+            late: None,
+            reads: Default::default(),
+            nested,
+        };
+        let mut ar = inst("auto_reframe");
+        set(&mut ar, "crop_bars", ParamValue::Bool(crop));
+        let mut img = env.clip.render(0.5, 1.0);
+        crate::effects::apply(&mut img, &ar, &FxCtx { seconds: 0.5, env: Some(&env), ..cx() });
+        (img, env.reads.load(std::sync::atomic::Ordering::Relaxed))
+    };
+    // off first, so nothing is cached for this media; a clip without media of its own never looks
+    // for bars, as on main
+    let ((off, off_reads), (plain, plain_reads)) = (run(0xC0B1, false, false), run(0xC0B2, true, false));
+    assert_eq!(off_reads, plain_reads, "off, the effect read frames to look for bars");
+    assert!(max_diff(&off, &plain) < 1e-6, "off, the frame isn't the one without bar cropping");
+    let (on, on_reads) = run(0xC0B3, false, true);
+    assert!(on_reads > off_reads, "on, the effect looks for bars");
+    assert!(max_diff(&on, &off) > 0.1, "on, the bars are cropped");
+}
+
+#[test]
+fn an_old_auto_reframe_crops_black_bars_and_one_saved_off_stays_off() {
+    fn scope(x: f64, y: f64, _t: f64) -> [f32; 3] {
+        if !(12.0..78.0).contains(&y) {
+            return [0.0; 3];
+        }
+        if (x - 110.0).hypot(y - 45.0) < 10.0 { [0.8; 3] } else { [0.3; 3] }
+    }
+    // through the project file's form of the effect
+    let reload = |e: &EffectInstance| serde_json::from_str::<EffectInstance>(&serde_json::to_string(e).unwrap()).unwrap();
+    let black_rows = |e: &EffectInstance| {
+        let env = ClipEnv { w: 160, h: 90, fps: 24.0, secs: 1.0, now: 0.5, key: 0xC0B4, seq: (90, 160), pic: scope };
+        let mut img = env.render(0.5, 1.0);
+        crate::effects::apply(&mut img, e, &FxCtx { seconds: 0.5, env: Some(&env), ..cx() });
+        (0..90).filter(|&y| (56..104).all(|x| img.get(x, y)[0] < 0.1)).count()
+    };
+    // saved before the checkbox existed: on
+    let mut old = inst("auto_reframe");
+    old.params.remove("crop_bars");
+    let old = reload(&old);
+    assert!(old.param("crop_bars").is_none());
+    assert_eq!(find_effect("auto_reframe").and_then(|d| d.param("crop_bars")).map(|p| p.default.clone()), Some(ParamValue::Bool(true)));
+    assert_eq!(black_rows(&old), 0, "an old Auto Reframe shows the bars");
+    // saved off: reopens off, and the bars show
+    let mut off = inst("auto_reframe");
+    set(&mut off, "crop_bars", ParamValue::Bool(false));
+    let off = reload(&off);
+    assert_eq!(off.param("crop_bars").map(|p| p.value.clone()), Some(ParamValue::Bool(false)));
+    assert!(black_rows(&off) > 10, "off, the bars stay");
+}
+
+#[test]
+fn the_active_picture_is_inside_bars_on_both_sides_only() {
+    fn pillarbox(x: f64, _y: f64, _t: f64) -> [f32; 3] {
+        if (40.0..120.0).contains(&x) { [0.3; 3] } else { [0.0; 3] }
+    }
+    fn dark_top(_x: f64, y: f64, _t: f64) -> [f32; 3] {
+        if y < 30.0 { [0.0; 3] } else { [0.3; 3] }
+    }
+    fn black(_x: f64, _y: f64, _t: f64) -> [f32; 3] {
+        [0.0; 3]
+    }
+    let active = |key, pic| temporal::active_picture(&ClipEnv { w: 160, h: 90, fps: 24.0, secs: 1.0, now: 0.0, key, seq: (90, 160), pic });
+    // 4:3 in 16:9: columns 40 to 119, and one more on each side
+    assert_eq!(active(0xBA56, pillarbox), [41.0 / 160.0, 0.0, 1.0 - 41.0 / 160.0, 1.0]);
+    // black on one side only (a night sky) and a black clip have no bars
+    assert_eq!(active(0xBA57, dark_top), [0.0, 0.0, 1.0, 1.0]);
+    assert_eq!(active(0xBA58, black), [0.0, 0.0, 1.0, 1.0]);
+}
+
+#[test]
+fn clips_with_one_key_but_other_media_get_their_own_active_picture() {
+    // two projects can give their clips the same ids and timing, so the same clip key
+    fn scope(_x: f64, y: f64, _t: f64) -> [f32; 3] {
+        if (12.0..78.0).contains(&y) { [0.3; 3] } else { [0.0; 3] }
+    }
+    fn full(_x: f64, _y: f64, _t: f64) -> [f32; 3] {
+        [0.3; 3]
+    }
+    let active = |pic| temporal::active_picture(&ClipEnv { w: 160, h: 90, fps: 24.0, secs: 1.0, now: 0.0, key: 0xBA59, seq: (90, 160), pic });
+    assert_eq!(active(scope), [0.0, 13.0 / 90.0, 1.0, 1.0 - 13.0 / 90.0]);
+    assert_eq!(active(full), [0.0, 0.0, 1.0, 1.0]);
+}
+
+#[test]
+fn bars_seen_in_part_of_the_clip_are_not_kept() {
+    // the clip opens on a dark shot lit across the middle, then shows a full picture
+    fn dark_open(_x: f64, y: f64, t: f64) -> [f32; 3] {
+        if t < 0.25 && !(30.0..60.0).contains(&y) { [0.0; 3] } else { [0.3; 3] }
+    }
+    let clip = || ClipEnv { w: 160, h: 90, fps: 24.0, secs: 1.0, now: 0.0, key: 0xBA5A, seq: (90, 160), pic: dark_open };
+    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let cancel = |_| {
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        None
+    };
+    let cancelled = Interrupted { clip: clip(), late: Some(&cancel), reads: Default::default(), nested: false };
+    let partial = filmcraft_media::cancel::with_cancel(&stop, || temporal::active_picture(&cancelled));
+    assert!(partial[1] > 0.0, "the dark shot alone looks letterboxed");
+    // on the web, frames whose bytes are still loading don't arrive either
+    let loading = |_| {
+        filmcraft_media::pending::mark();
+        None
+    };
+    let loading = Interrupted { clip: clip(), late: Some(&loading), reads: Default::default(), nested: false };
+    temporal::active_picture(&loading);
+    filmcraft_media::pending::take();
+    // with every frame there, the clip has no bars
+    assert_eq!(temporal::active_picture(&clip()), [0.0, 0.0, 1.0, 1.0]);
+}
+
+#[test]
+fn frames_of_another_size_count_for_the_bars() {
+    // an image sequence whose first frame is letterboxed and the others full pictures, larger
+    fn opens_letterboxed(_x: f64, y: f64, _t: f64) -> [f32; 3] {
+        if (20.0..70.0).contains(&y) { [0.3; 3] } else { [0.0; 3] }
+    }
+    let full = |scale: f32| {
+        let (w, h) = ((192.0 * scale).round() as usize, (108.0 * scale).round() as usize);
+        Some(Image::filled(w, h, [0.3, 0.3, 0.3, 1.0]))
+    };
+    let env = Interrupted {
+        clip: ClipEnv { w: 160, h: 90, fps: 24.0, secs: 1.0, now: 0.0, key: 0xBA5D, seq: (90, 160), pic: opens_letterboxed },
+        late: Some(&full),
+        reads: Default::default(),
+        nested: false,
+    };
+    assert_eq!(temporal::active_picture(&env), [0.0, 0.0, 1.0, 1.0]);
+}
+
+#[test]
+fn a_nested_sequence_has_no_bars() {
+    // Nothing tells the cache that a nested sequence's content changed, so a letterboxed one
+    // would keep its bars after its picture is replaced by a full one: it gets none.
+    fn letterboxed(_x: f64, y: f64, _t: f64) -> [f32; 3] {
+        if (18.0..72.0).contains(&y) { [0.3; 3] } else { [0.0; 3] }
+    }
+    let env = Interrupted {
+        clip: ClipEnv { w: 160, h: 90, fps: 24.0, secs: 1.0, now: 0.0, key: 0xBA5E, seq: (90, 160), pic: letterboxed },
+        late: None,
+        reads: Default::default(),
+        nested: true,
+    };
+    assert_eq!(temporal::active_picture(&env), [0.0, 0.0, 1.0, 1.0]);
+}
+
+#[test]
+fn moving_or_trimming_a_clip_keeps_its_bars() {
+    fn scope(_x: f64, y: f64, _t: f64) -> [f32; 3] {
+        if (15.0..75.0).contains(&y) { [0.4; 3] } else { [0.0; 3] }
+    }
+    let placed = |key, secs, now| Interrupted {
+        clip: ClipEnv { w: 160, h: 90, fps: 24.0, secs, now, key, seq: (90, 160), pic: scope },
+        late: None,
+        reads: Default::default(),
+        nested: false,
+    };
+    let first = placed(0xBA5B, 2.0, 0.5);
+    let bars = temporal::active_picture(&first);
+    assert!(bars[1] > 0.0 && first.reads.into_inner() > 0);
+    // trimmed to half its length and moved: another clip key, length and time in the clip
+    let trimmed = placed(0xBA5C, 1.0, 0.25);
+    assert_eq!(temporal::active_picture(&trimmed), bars);
+    assert_eq!(trimmed.reads.into_inner(), 0, "looked at the media again");
+}
+
 /// Auto Reframe with a mask over the whole of a 160 x 90 layer (the mask itself is applied by the
 /// compositor; here it only marks the effect as masked).
 fn masked_reframe() -> EffectInstance {
@@ -1611,6 +1885,20 @@ mod pipeline {
         );
         map.0.insert(id, Arc::new(g) as SharedSource);
         id
+    }
+
+    #[test]
+    fn a_subclip_of_a_subclip_keys_on_its_media() {
+        let mut p = Project::new("subclips");
+        let mut map = SourceMap::default();
+        let media = add(&mut p, &mut map, GeneratorSource::demo(DemoScene::OceanSunset));
+        let range = TimeRange::new(Tick::ZERO, Tick(TICKS_PER_SECOND));
+        let sub = p.add_item("Sub", Label::Iris, ItemKind::Subclip { parent: media, range, restrict_trims: true }, None);
+        let sub_of_sub = p.add_item("Sub of Sub", Label::Iris, ItemKind::Subclip { parent: sub, range, restrict_trims: true }, None);
+        let key = crate::vfx::media_key(&p, media);
+        assert_ne!(key, 0);
+        assert_eq!(crate::vfx::media_key(&p, sub), key);
+        assert_eq!(crate::vfx::media_key(&p, sub_of_sub), key);
     }
 
     fn place(p: &mut Project, seq: ItemId, track: usize, item: ItemId, fx: Vec<EffectInstance>) {
@@ -1784,6 +2072,151 @@ mod pipeline {
                 }
             }
         }
+    }
+
+    /// A 64 x 36 movie of one picture: a grey band with a light disc, between bars of `bar` (rows
+    /// 0 to 4 and 31 to 35).
+    struct Letterboxed {
+        info: filmcraft_media::MediaInfo,
+        frame: Arc<filmcraft_frame::VideoFrame>,
+    }
+
+    impl MediaSource for Letterboxed {
+        fn info(&self) -> &filmcraft_media::MediaInfo {
+            &self.info
+        }
+        fn video_frame(&self, _req: filmcraft_media::FrameRequest) -> filmcraft_media::Result<Arc<filmcraft_frame::VideoFrame>> {
+            Ok(self.frame.clone())
+        }
+        fn audio(&self, _start: i64, frames: usize, sample_rate: u32) -> filmcraft_media::Result<filmcraft_frame::AudioBuffer> {
+            Ok(filmcraft_frame::AudioBuffer::silence(sample_rate, 2, frames))
+        }
+    }
+
+    fn letterboxed(name: &str, bar: [u8; 3], bars: bool) -> Letterboxed {
+        let (w, h) = (64u32, 36u32);
+        let px: Vec<u8> = (0..w * h)
+            .flat_map(|i| {
+                let (x, y) = ((i % w) as f32 - 32.0, (i / w) as f32 - 18.0);
+                let [r, g, b] = if bars && !(5.0..31.0).contains(&(y + 18.0)) {
+                    bar
+                } else if x * x + y * y < 36.0 {
+                    [230; 3]
+                } else {
+                    [120; 3]
+                };
+                [r, g, b, 255]
+            })
+            .collect();
+        let frame = Arc::new(filmcraft_frame::VideoFrame::rgba8(w, h, px));
+        let info = filmcraft_media::MediaInfo {
+            name: name.into(),
+            kind: filmcraft_media::MediaKind::Movie,
+            duration: Tick(10 * TICKS_PER_SECOND),
+            video: Some(filmcraft_media::VideoStreamInfo {
+                width: w,
+                height: h,
+                frame_rate: FrameRate::FPS_24,
+                par: (1, 1),
+                codec: "test".into(),
+                pixel_format: "RGBA 8-bit".into(),
+                color: filmcraft_color::ColorInfo::SRGB_FULL,
+                has_alpha: false,
+                bitrate: None,
+                hdr: None,
+                color_assumed: None,
+            }),
+            audio_streams: Vec::new(),
+            container: "test".into(),
+            start_timecode: None,
+            drop_frame_timecode: false,
+            file_size: None,
+        };
+        Letterboxed { info, frame }
+    }
+
+    /// `src` as the file `path` of a new item.
+    fn add_file(p: &mut Project, map: &mut SourceMap, path: &str, src: Letterboxed) -> ItemId {
+        let info = src.info.clone();
+        let id = p.add_item(
+            path,
+            Label::Iris,
+            ItemKind::Media(Box::new(MediaClip {
+                media: MediaRef::File { path: path.into() },
+                info,
+                interpret: Default::default(),
+                mark_in: None,
+                mark_out: None,
+                markers: vec![],
+                offline: false,
+                proxy: None,
+                proxy_made_from: None,
+                identity: None,
+                last_read: None,
+            })),
+            None,
+        );
+        map.0.insert(id, Arc::new(src) as SharedSource);
+        id
+    }
+
+    /// A 36 x 64 sequence (BT.2020 primaries with `wide`) showing `item` with Auto Reframe.
+    fn reframing_sequence(p: &mut Project, item: ItemId, wide: bool) -> ItemId {
+        let color = filmcraft_color::ColorPipeline { wide_gamut: wide, ..filmcraft_color::ColorPipeline::REC709 };
+        let seq = p.new_sequence("s", SequenceSettings { width: 36, height: 64, frame_rate: FrameRate::FPS_24, color, ..Default::default() }, 1, 0, None);
+        place(p, seq, 0, item, vec![inst("auto_reframe")]);
+        seq
+    }
+
+    /// What Auto Reframe finds as the picture of the first clip of `seq`, rendered with `sources`.
+    fn bars_seen(p: &Project, seq: ItemId, sources: &SourceMap) -> [f64; 4] {
+        let s = p.sequence(seq).unwrap();
+        let env = crate::vfx::ItemEnv {
+            project: p,
+            seq: s,
+            item: &s.video_tracks[0].items[0],
+            t: FrameRate::FPS_24.tick_of(12),
+            opts: RenderOptions::default(),
+            sources,
+            want: 1.0,
+            layer_size: (64, 36),
+            layer_to_output: Affine::IDENTITY,
+            tc: "",
+        };
+        temporal::active_picture(&env)
+    }
+
+    #[test]
+    fn the_bars_of_a_clip_dont_depend_on_which_sequence_shows_it_first() {
+        // Dark red edges: over the black threshold in Rec. 709 primaries, under it in BT.2020's.
+        // Each sequence alone, then after the other one, in one process.
+        let seen = |path: &str, wide_first: bool| {
+            let mut p = Project::new("orders");
+            let mut map = SourceMap::default();
+            let clip = add_file(&mut p, &mut map, path, letterboxed(path, [28, 0, 0], true));
+            let (rec709, wide) = (reframing_sequence(&mut p, clip, false), reframing_sequence(&mut p, clip, true));
+            let order = if wide_first { [wide, rec709] } else { [rec709, wide] };
+            order.map(|seq| bars_seen(&p, seq, &map))
+        };
+        let [wide_alone, _] = seen("orders-a.mov", true);
+        let [_, wide_after] = seen("orders-b.mov", false);
+        assert_eq!(wide_after, wide_alone, "the wide-gamut sequence got the Rec. 709 one's bars");
+        let [rec709_alone, _] = seen("orders-c.mov", false);
+        let [_, rec709_after] = seen("orders-d.mov", true);
+        assert_eq!(rec709_after, rec709_alone, "the Rec. 709 sequence got the wide-gamut one's bars");
+    }
+
+    #[test]
+    fn a_proxy_gets_its_own_bars() {
+        // Previews read a proxy while proxies are on, exports the file: one result must not
+        // stand for the other. A proxy with bars, then the file without.
+        let mut p = Project::new("proxy");
+        let mut map = SourceMap::default();
+        let clip = add_file(&mut p, &mut map, "proxied.mov", letterboxed("proxied_proxy.mov", [0; 3], true));
+        let seq = reframing_sequence(&mut p, clip, false);
+        assert!(bars_seen(&p, seq, &map)[1] > 0.0, "the proxy's bars weren't found");
+        map.0.insert(clip, Arc::new(letterboxed("proxied.mov", [0; 3], false)) as SharedSource);
+        assert_eq!(bars_seen(&p, seq, &map), [0.0, 0.0, 1.0, 1.0], "the file got the proxy's bars");
     }
 }
 
