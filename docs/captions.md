@@ -46,6 +46,20 @@ format from `format` or from the file extension. Its result's `warnings` names e
 cannot carry: SCC and MCC drop the ones CEA-608 has no code for (such as …) or send a close one
 (’ as '), and the CEA-708 service in MCC sends `?` for the ones it has no code for (such as —).
 
+An MCC has a packet only on the frames with caption data. **A Packet on Every Frame** in Caption
+Export Settings (`"everyFrame": true`) writes one on every frame, with no caption data where there
+is none, as SDI and frame-wrapped MXF (SMPTE 436M) carry them. It runs to where an Entire Sequence
+export ends (the last video or audio clip, or the last caption when there is none). An export's MCC
+sidecar does the same over the frames it exports with `"captionSidecarEveryFrame": true` on
+`file.exportMedia`. MCC is written at 29.97 fps, so both need 29.97 fps video (the sequence's, or
+the export's frame rate) and are refused otherwise, and they cover at most 24 hours. On the desktop
+the file is written as it is made, not held in memory; in the browser it is built in memory.
+A ranged sidecar has packets only on the exported frames, so a caption that starts at the first
+exported frame, or less than its loading time after it, has no frames before it to load in
+(CEA-608 loads two characters a frame). The first caption is then painted on from its start frame
+instead, so its text shows a few frames after that frame rather than up to about a second late; a
+sparse sidecar loads it in the frames before the range.
+
 Details of each format and the SCC encoder are in craft-libs' [`crates/captions/README.md`](https://github.com/storytold/craft-libs/blob/main/crates/captions/README.md); FilmCraft's side (track mapping, burn-in) is in [`crates/captions/README.md`](../crates/captions/README.md).
 
 ## Editing
@@ -69,7 +83,7 @@ Details of each format and the SCC encoder are in craft-libs' [`crates/captions/
 | `captions.setTrack` | caption track header (eye, lock) | `track`, `name`, `format`, `language`, `enabled`, `locked`, `syncLock` |
 | `captions.setStyle` | Text panel style strip | `track`, `font`, `fontStyle`, `size`, `color`, `background`, `backgroundColor`, `outline`, `outlineColor`, `align`, `anchor`, `margin`, `lineSpacing`, `reset` |
 | `captions.deleteTrack` | | `track` |
-| `captions.import` / `captions.export` | File ▸ Export ▸ Captions… | `path`; import: `name`, `language` (default: the file's TTML `xml:lang`, else `en`); export: `format`, `track`, `dropFrame`. TTML and DFXP exports write the track's language as `xml:lang` |
+| `captions.import` / `captions.export` | File ▸ Export ▸ Captions… | `path`; import: `name`, `language` (default: the file's TTML `xml:lang`, else `en`); export: `format`, `track`, `dropFrame`, `everyFrame` (MCC). TTML and DFXP exports write the track's language as `xml:lang` |
 | `captions.list` | (query) | `track` — tracks, styles and captions with timecodes (a `track` that names no caption track is an error) |
 
 Tracks are addressed by id or `"C1"`, `"C2"`… (top first). Edits are limited by neighbouring
