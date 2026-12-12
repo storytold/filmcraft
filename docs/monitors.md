@@ -71,8 +71,11 @@ transport buttons; the saved marks are reused when reopening that clip. Out incl
 
 Drag the **Video only**, **Audio only**, or **Video + audio** icons between Fit and playback
 resolution to an open
-sequence. Drop video on a video track and audio on an audio track. Both uses the dropped track
-and its corresponding track of the other kind, creating linked clips in one undoable edit.
+sequence. Drop video on a video track and audio on an audio track. A linked media clip dropped
+on an existing track uses the row under the pointer for that stream. A source patch past the first
+track chooses the companion track. With the default patch or no patch, the drop uses the track
+of the same number, or the first track if there is no match. The preview and the edit use the same
+destination. The edit keeps the media clips linked in one undo step.
 Unavailable stream choices are disabled. Dragging the video picture also brings its available
 streams; a vertical drag from an audio waveform brings sound, while a horizontal drag scrubs.
 The drag captures the selected range at its start. Source playback pauses when lifting a clip.
