@@ -22,8 +22,8 @@ release notes (Premiere does not run on Linux).
 | H.264 10-bit / 4:2:2 | Apple silicon | **yes** where the chip decodes it | Intel; NVIDIA Blackwell (MXF too) | no (declined; software decodes progressive High 10 / High 4:2:2, interlaced and 4:4:4 fail, [G3](gaps.md#g3-interlaced-and-444-camera-media-needs-hardware)) | no (software decodes progressive High 10 / High 4:2:2) |
 | HEVC Main / Main 10 4:2:0 | yes | **yes** | yes | **yes** | **yes** (NVDEC 8/10; VA-API Main / Main 10) |
 | HEVC 4:2:2 10-bit | Apple silicon | **yes** where supported | Intel; NVIDIA Blackwell | no | no |
-| VP9 profile 0 / 2 | — | software | — | **yes** | software (VA-API VP9 not yet) |
-| AV1 main 8 / 10 | — | software | yes | **yes** | software |
+| VP9 profile 0 / 2 | — | **yes** where the chip decodes it | — | **yes** | software (VA-API VP9 not yet) |
+| AV1 main 8 / 10 | — | **yes** where the chip decodes it (M3 and later) | yes | **yes** | software |
 | ProRes | Apple silicon (M1 Pro / Max and later) | software (fast: 318 fps) | software | software | software |
 | Field-coded H.264 | yes | no | yes | no | no |
 

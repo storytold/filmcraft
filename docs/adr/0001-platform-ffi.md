@@ -138,7 +138,9 @@ Registering a hardware decoder never makes a file undecodable, and never changes
   decoding is Off, for formats the hardware path does not take (field-coded H.264, bit depths
   other than 8 / 10, 4:4:4, mismatched luma / chroma depth), and when the OS cannot create a
   hardware session for the stream (hardware decoding is *required*, so the OS's own software
-  decoder is never used instead of ours). On Windows that means the decoder MFT must be
+  decoder is never used instead of ours). VideoToolbox VP9 is the exception: its session is
+  made at the first key frame (see the addendum below), so a session VideoToolbox rejects is
+  reported by that first decode and falls back there, rather than being declined up front. On Windows that means the decoder MFT must be
   Direct3D-aware, the GPU's DXVA decoder must list the stream, and every picture must come back as
   a Direct3D 11 texture: Microsoft's decoder MFTs quietly decode in software when DXVA is not
   available, and a system-memory picture is treated as a failure.
@@ -279,3 +281,18 @@ above hold:
   (CRF, all-intra H.264, two-pass, non-square pixels, interlacing, a colour other than BT.709 SDR or
   BT.2020 PQ / HLG) is declined before a session opens, and on a machine with both, H.264 and
   H.265 go to NVENC.
+
+## Addendum (2026-12-07): VideoToolbox VP9 / AV1 decoding
+
+`videotoolbox` also decodes VP9 and AV1 from `vpcC` / `av1C` sample entries. Two points of the
+decision above need saying for these frame codecs:
+
+- **The session is made from the first sample when the entry may be provisional.** A WebM may
+  omit `CodecPrivate`, leaving Profile 0 / 8-bit / BT.709 defaults in the sample entry for a
+  Profile 2 / 10-bit / BT.2020 stream. For VP9 the session is therefore created on the first
+  sample, whose key frame header is authoritative (profile, size, bit depth, chroma format, colour
+  and full range), and the `vpcC` handed to CoreMedia is the container's record with that picture
+  format and range filled in. NAL and AV1 streams keep the eager session from `avcC` / `hvcC` / `av1C`.
+- **Shown pictures of both codecs come out in presentation order**, so the reorder buffer adds no
+  depth of its own beyond VideoToolbox's: it only holds a picture back while an earlier access
+  unit is still in flight. H.264 / HEVC keep the reorder depth their SPS declares.

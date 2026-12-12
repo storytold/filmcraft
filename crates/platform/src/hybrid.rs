@@ -41,6 +41,12 @@ pub struct HybridDecoder {
     emitted: BTreeSet<i64>,
     /// Pictures the hardware had decoded but not returned when it failed.
     carry: BTreeMap<i64, DecodedFrame>,
+    /// Defer establishing the VP9 format baseline until the first key frame updates `info`
+    /// (only for decoders whose session is built from that key frame, see [`HybridDecoder::defer_vp9_baseline`]).
+    vp9_baseline_pending: bool,
+    /// Whether the baseline was deferred at all, so `reset` can re-arm `vp9_baseline_pending`
+    /// for the next run instead of comparing its first key frame against the previous run's.
+    vp9_baseline_deferred: bool,
 }
 
 impl HybridDecoder {
@@ -48,7 +54,13 @@ impl HybridDecoder {
     pub fn new(hw: Box<dyn VideoDecoder>, entry: SampleEntry, info: impl Into<StreamInfo>) -> Self {
         let info = info.into();
         filmcraft_codecs::hw::note_hw_session();
+        // The VP9 baseline is the sample entry's by default: a decoder whose session was set up
+        // from the entry (Media Foundation) must fall back when the first key frame disagrees
+        // with it. Only a decoder that builds its session from the first key frame may defer
+        // the baseline to that key frame (`defer_vp9_baseline`, VideoToolbox).
         Self {
+            vp9_baseline_pending: false,
+            vp9_baseline_deferred: false,
             hw: Some(hw),
             sw: None,
             entry,
@@ -60,6 +72,19 @@ impl HybridDecoder {
             emitted: BTreeSet::new(),
             carry: BTreeMap::new(),
         }
+    }
+
+    /// Establish the VP9 format baseline from the first key frame instead of the sample entry.
+    ///
+    /// Only for a decoder that builds its session from that key frame (VideoToolbox: a VP9
+    /// entry may carry provisional defaults, e.g. a WebM without `CodecPrivate`). A decoder
+    /// whose session was set up from the entry (Media Foundation) must not defer: there the
+    /// first key frame disagreeing with the entry is a change the session cannot handle, and
+    /// the hybrid falls back to software for it. A no-op for other codecs.
+    pub fn defer_vp9_baseline(mut self) -> Self {
+        self.vp9_baseline_pending = matches!(&self.info, StreamInfo::Frame(i) if i.codec == filmcraft_codecs::hw::FrameCodec::Vp9);
+        self.vp9_baseline_deferred = self.vp9_baseline_pending;
+        self
     }
 
     /// Whether the hardware decoder is still in use (false after a fallback).
@@ -112,8 +137,10 @@ impl HybridDecoder {
         Ok(())
     }
 
-    /// In-band parameter sets (sequence header, key frame format) that differ from the sample
-    /// entry's (the hardware session was set up from those).
+    /// In-band parameter sets (sequence header, key frame format) that differ from the baseline
+    /// the hardware session was set up from: the sample entry's, or, for a VP9 decoder deferred
+    /// with [`HybridDecoder::defer_vp9_baseline`], the first key frame's (whose header is
+    /// authoritative when the entry carries only provisional defaults).
     fn parameter_sets_changed(&self, sample: &[u8]) -> bool {
         self.info.parameters_changed(sample)
     }
@@ -197,6 +224,17 @@ impl VideoDecoder for HybridDecoder {
             return Ok(self.merge(frames));
         }
         self.remember(sample, pts);
+        if self.vp9_baseline_pending
+            && let StreamInfo::Frame(info) = &mut self.info
+            && let Some(p) = info.picture_params(sample)
+        {
+            info.profile = p.profile;
+            info.size = p.size;
+            info.bit_depth = p.bit_depth;
+            info.subsampling = p.subsampling;
+            info.color = Some(p.color);
+            self.vp9_baseline_pending = false;
+        }
         if self.parameter_sets_changed(sample) {
             return self.fall_back(CodecError::Decode("in-band parameter sets differ from the sample entry".into()));
         }
@@ -238,6 +276,11 @@ impl VideoDecoder for HybridDecoder {
         self.last_irap = 0;
         self.emitted.clear();
         self.carry.clear();
+        // A deferred VP9 baseline must be re-established from the next run's first key
+        // frame: `info` still holds the previous run's parameters, and comparing the new
+        // run against them would fall back to software for the rest of the run.
+        self.vp9_baseline_pending =
+            self.vp9_baseline_deferred && matches!(&self.info, StreamInfo::Frame(i) if i.codec == filmcraft_codecs::hw::FrameCodec::Vp9);
     }
 
     fn name(&self) -> &str {
@@ -282,5 +325,93 @@ mod tests {
         let err = HybridDecoder::retain_replay(&mut retained, vec![frame(REPLAY_OUTPUT_MAX as i64)]).unwrap_err();
         assert!(err.to_string().contains("too many frames"));
         assert_eq!(retained.len(), REPLAY_OUTPUT_MAX);
+    }
+
+    struct StubHwDecoder;
+
+    impl VideoDecoder for StubHwDecoder {
+        fn decode(&mut self, _sample: &[u8], pts: i64) -> Result<Vec<DecodedFrame>> {
+            Ok(vec![frame(pts)])
+        }
+        fn flush(&mut self) -> Vec<DecodedFrame> {
+            Vec::new()
+        }
+        fn reset(&mut self) {}
+        fn name(&self) -> &str {
+            "stub-hw"
+        }
+    }
+
+    fn vp9_keyframe_header(w: u16, h: u16) -> Vec<u8> {
+        let wm1 = w - 1;
+        let hm1 = h - 1;
+        let mut out = vec![0u8; 32];
+        out[0] = 0x82;
+        out[1] = 0x49;
+        out[2] = 0x83;
+        out[3] = 0x42;
+        out[4] = (wm1 >> 12) as u8;
+        out[5] = (wm1 >> 4) as u8;
+        out[6] = ((wm1 & 0x0f) << 4) as u8 | (hm1 >> 12) as u8;
+        out[7] = (hm1 >> 4) as u8;
+        out[8] = ((hm1 & 0x0f) << 4) as u8;
+        // header_size_in_bytes = 1 (bits 96..112 -> bytes 12..14)
+        out[13] = 1;
+        out
+    }
+
+    #[test]
+    fn deferred_vp9_baseline_accepts_first_keyframe_and_catches_later_change() {
+        let entry = filmcraft_isobmff::SampleEntry::video(
+            filmcraft_isobmff::FourCc(*b"vp09"),
+            filmcraft_isobmff::CodecConfig::Vp9(filmcraft_isobmff::VpcConfig::default()),
+            32,
+            32,
+        );
+        let info = filmcraft_codecs::hw::FrameStreamInfo::from_entry(&entry).unwrap().unwrap();
+        let mut hybrid = HybridDecoder::new(Box::new(StubHwDecoder), entry, info).defer_vp9_baseline();
+
+        let kf64 = vp9_keyframe_header(64, 64);
+        hybrid.decode(&kf64, 0).unwrap();
+        assert!(hybrid.is_hardware(), "first keyframe should establish baseline without software fallback");
+
+        let kf32 = vp9_keyframe_header(32, 32);
+        hybrid.decode(&kf32, 1).unwrap();
+        assert!(!hybrid.is_hardware(), "later keyframe with different dimensions should trigger software fallback");
+    }
+
+    #[test]
+    fn deferred_vp9_baseline_is_reestablished_after_reset() {
+        let entry = filmcraft_isobmff::SampleEntry::video(
+            filmcraft_isobmff::FourCc(*b"vp09"),
+            filmcraft_isobmff::CodecConfig::Vp9(filmcraft_isobmff::VpcConfig::default()),
+            32,
+            32,
+        );
+        let info = filmcraft_codecs::hw::FrameStreamInfo::from_entry(&entry).unwrap().unwrap();
+        let mut hybrid = HybridDecoder::new(Box::new(StubHwDecoder), entry, info).defer_vp9_baseline();
+
+        hybrid.decode(&vp9_keyframe_header(64, 64), 0).unwrap();
+        assert!(hybrid.is_hardware(), "first run establishes its baseline");
+        hybrid.reset();
+        hybrid.decode(&vp9_keyframe_header(32, 32), 1).unwrap();
+        assert!(hybrid.is_hardware(), "after a reset the next run re-establishes its baseline instead of comparing against the previous run");
+    }
+
+    #[test]
+    fn vp9_entry_based_decoder_keeps_the_entry_baseline() {
+        // Without deferral (Media Foundation: its session was made from the entry) a first key
+        // frame disagreeing with the entry in size is a change it cannot handle: software.
+        let entry = filmcraft_isobmff::SampleEntry::video(
+            filmcraft_isobmff::FourCc(*b"vp09"),
+            filmcraft_isobmff::CodecConfig::Vp9(filmcraft_isobmff::VpcConfig::default()),
+            32,
+            32,
+        );
+        let info = filmcraft_codecs::hw::FrameStreamInfo::from_entry(&entry).unwrap().unwrap();
+        let mut hybrid = HybridDecoder::new(Box::new(StubHwDecoder), entry, info);
+
+        hybrid.decode(&vp9_keyframe_header(64, 64), 0).unwrap();
+        assert!(!hybrid.is_hardware(), "first keyframe disagreeing with the entry should trigger software fallback");
     }
 }

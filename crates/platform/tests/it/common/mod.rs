@@ -36,9 +36,9 @@ pub fn amf_hevc_hdr_available() -> bool {
     false
 }
 
-/// The parity fixtures: (file, ffmpeg arguments). B-frames everywhere (reordering), a 360-line
-/// picture (coded 368: cropping), two GOPs or more (seeks), and an open-GOP HEVC stream (CRA with
-/// RASL pictures).
+/// The parity fixtures: (file, ffmpeg arguments). The NAL fixtures have B-frames (reordering), a
+/// 360-line picture (coded 368: cropping), two GOPs or more (seeks) and an open-GOP HEVC stream
+/// (CRA with RASL pictures); the VP9 / AV1 fixtures exercise the frame-codec path.
 pub const FIXTURES: &[(&str, &[&str])] = &[
     (
         "h264_high.mp4",
@@ -99,6 +99,56 @@ pub const FIXTURES: &[(&str, &[&str])] = &[
             "yuv420p10le",
         ],
     ),
+    (
+        "av1_main.mp4",
+        &[
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=s=640x360:r=24:d=3,noise=alls=12:allf=t",
+            "-c:v",
+            "libaom-av1",
+            "-strict",
+            "experimental",
+            "-cpu-used",
+            "4",
+            "-row-mt",
+            "1",
+            "-g",
+            "24",
+            "-keyint_min",
+            "24",
+            "-tile-columns",
+            "2",
+            "-tile-rows",
+            "1",
+            "-pix_fmt",
+            "yuv420p",
+        ],
+    ),
+    (
+        "vp9_profile0.mp4",
+        &[
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=s=640x360:r=24:d=3,noise=alls=12:allf=t",
+            "-c:v",
+            "libvpx-vp9",
+            "-cpu-used",
+            "4",
+            "-g",
+            "24",
+            "-keyint_min",
+            "24",
+            "-tile-columns",
+            "2",
+            "-tile-rows",
+            "1",
+            "-pix_fmt",
+            "yuv420p",
+        ],
+    ),
 ];
 
 pub fn dir() -> PathBuf {
@@ -120,10 +170,19 @@ pub fn fixture(ff: &Path, name: &str, args: &[&str]) -> Option<PathBuf> {
     })
 }
 
-/// The fixture by name.
+/// The fixture by name. `av1_main.mp4` falls back to SVT-AV1 when the ffmpeg at hand has no
+/// libaom (Homebrew's may not).
 pub fn named(ff: &Path, name: &str) -> Option<PathBuf> {
     let (_, args) = FIXTURES.iter().find(|f| f.0 == name)?;
-    fixture(ff, name, args)
+    let made = fixture(ff, name, args);
+    if made.is_some() || name != "av1_main.mp4" {
+        return made;
+    }
+    fixture(
+        ff,
+        name,
+        &["-f", "lavfi", "-i", "testsrc2=s=640x360:r=24:d=3,noise=alls=12:allf=t", "-c:v", "libsvtav1", "-preset", "8", "-g", "24", "-pix_fmt", "yuv420p"],
+    )
 }
 
 /// A video track's sample entry, samples (decode order) with pts, and sync flags.

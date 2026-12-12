@@ -1,9 +1,10 @@
 //! VideoToolbox decoding against our software decoders (macOS): every picture of H.264 High,
-//! HEVC Main and HEVC Main 10 fixtures with B-frames must be identical (bit-exact planes, colour,
-//! pixel aspect, pts and presentation order), also after `reset` + reseek and a mid-stream
-//! `flush`; a forced mid-stream failure must continue in software with the software decoder's
-//! exact output; damaged samples and parameter sets must give errors or fall back, never crash or
-//! hang. Skips without ffmpeg (fixture generator) or without a hardware decoder.
+//! HEVC Main and HEVC Main 10 fixtures with B-frames, and of the VP9 and AV1 fixtures, must be
+//! identical (bit-exact planes, colour, pixel aspect, pts and presentation order), also after
+//! `reset` + reseek and a mid-stream `flush`; a forced mid-stream failure must continue in
+//! software with the software decoder's exact output; damaged samples and parameter sets must
+//! give errors or fall back, never crash or hang. Skips without ffmpeg (fixture generator) or
+//! without a hardware decoder.
 #![cfg(target_os = "macos")]
 
 use crate::common;
@@ -12,7 +13,7 @@ use std::time::Duration;
 
 use common::*;
 use filmcraft_codecs::VideoDecoder;
-use filmcraft_codecs::hw::NalStreamInfo;
+use filmcraft_codecs::hw::{FrameStreamInfo, NalStreamInfo, StreamInfo};
 use filmcraft_platform::HybridDecoder;
 use filmcraft_platform::videotoolbox::VtDecoder;
 
@@ -33,6 +34,19 @@ fn hardware(s: &Stream) -> Option<Box<dyn VideoDecoder>> {
 
 fn software(s: &Stream) -> Box<dyn VideoDecoder> {
     filmcraft_codecs::software_video_decoder(&s.entry).unwrap()
+}
+
+/// The stream info the decoder factories would make for `entry`: NAL codecs first, then the
+/// frame codecs (`vp09` / `av01`).
+fn stream_info(entry: &filmcraft_isobmff::SampleEntry) -> StreamInfo {
+    if let Some(info) = NalStreamInfo::from_entry(entry).transpose().expect("a NAL sample entry parses") {
+        return StreamInfo::Nal(info);
+    }
+    match FrameStreamInfo::from_entry(entry) {
+        Some(Ok(info)) => StreamInfo::Frame(info),
+        Some(Err(e)) => panic!("frame stream info: {e}"),
+        None => panic!("no stream info for {}", entry.codec.name()),
+    }
 }
 
 #[test]
@@ -74,13 +88,38 @@ fn bit_exact_with_the_software_decoders() {
     }
 }
 
+/// A VP9 / AV1 seek returns its keyframe without waiting for later samples: both codecs output
+/// their shown pictures in presentation order, so the reorder buffer adds no depth of its own.
+#[test]
+fn a_keyframe_seek_returns_its_picture_without_later_samples() {
+    let ff = filmcraft_testkit::require_ffmpeg!();
+    for name in ["av1_main.mp4", "vp9_profile0.mp4"] {
+        let Some(path) = named(&ff, name) else { continue };
+        let s = read_stream(&path);
+        let Some(mut hw) = hardware(&s) else { continue };
+        let Some(k) = (1..s.samples.len()).find(|&i| s.sync[i]) else { continue };
+        hw.reset();
+        let mut fed = 0;
+        let mut got = false;
+        for (smp, pts) in &s.samples[k..] {
+            fed += 1;
+            if !hw.decode(smp, *pts).unwrap().is_empty() {
+                got = true;
+                break;
+            }
+        }
+        assert!(got, "{name}: no picture after seeking to keyframe {k}");
+        assert!(fed < 8, "{name}: a seek to keyframe {k} needed {fed} samples");
+    }
+}
+
 #[test]
 fn mid_stream_failure_continues_in_software() {
     let ff = filmcraft_testkit::require_ffmpeg!();
     for (name, _) in FIXTURES {
         let Some(path) = named(&ff, name) else { continue };
         let s = read_stream(&path);
-        let info = NalStreamInfo::from_entry(&s.entry).unwrap().unwrap();
+        let info = stream_info(&s.entry);
         let Ok(_) = VtDecoder::new(info.clone()) else {
             eprintln!("SKIPPED: no VideoToolbox hardware decoder for {name}");
             continue;
@@ -91,7 +130,7 @@ fn mid_stream_failure_continues_in_software() {
         for fail_at in [0, 5, k, k + 1, k + 9] {
             let mut vt = VtDecoder::new(info.clone()).unwrap();
             vt.fail_after(fail_at as u64);
-            let mut d = HybridDecoder::new(Box::new(vt), s.entry.clone(), info.clone());
+            let mut d = HybridDecoder::new(Box::new(vt), s.entry.clone(), info.clone()).defer_vp9_baseline();
             let before = filmcraft_codecs::hw::hw_stats().fallbacks;
             let out = decode_all(&mut d, &s.samples);
             assert!(!d.is_hardware(), "{name}: switched to software");
@@ -158,12 +197,15 @@ fn damaged_samples_and_parameter_sets_never_crash_or_hang() {
             });
         }
         // damaged parameter sets: the factory declines or the decoder errors / falls back
-        let rec = match &s.entry.codec {
-            filmcraft_isobmff::CodecConfig::Avc(a) => a.to_bytes(),
-            filmcraft_isobmff::CodecConfig::Hevc(c) => c.to_bytes(),
+        let (rec, hevc) = match &s.entry.codec {
+            filmcraft_isobmff::CodecConfig::Avc(a) => (a.to_bytes(), false),
+            filmcraft_isobmff::CodecConfig::Hevc(c) => (c.to_bytes(), true),
+            // AV1's configuration OBUs are not an `avcC`: corrupt them in a copy of the entry.
+            filmcraft_isobmff::CodecConfig::Av1(c) => (c.config_obus.clone(), false),
             _ => continue,
         };
-        let hevc = matches!(s.entry.codec, filmcraft_isobmff::CodecConfig::Hevc(_));
+        let av1 = matches!(s.entry.codec, filmcraft_isobmff::CodecConfig::Av1(_));
+        let entry = s.entry.clone();
         let mut seed = 0x1234_5678u64;
         for round in 0..24 {
             let mut r = rec.clone();
@@ -178,8 +220,23 @@ fn damaged_samples_and_parameter_sets_never_crash_or_hang() {
                 }
             }
             let samples: Vec<_> = s.samples.iter().take(12).cloned().collect();
+            let entry = entry.clone();
             bounded(&format!("{name} record round {round}"), Duration::from_secs(60), move || {
-                let Some(info) = (if hevc { NalStreamInfo::from_hvcc(&r) } else { NalStreamInfo::from_avcc(&r) }).ok() else { return };
+                let info = if av1 {
+                    let mut entry = entry;
+                    let filmcraft_isobmff::CodecConfig::Av1(c) = &mut entry.codec else { return };
+                    c.config_obus = r.clone();
+                    match filmcraft_codecs::hw::FrameStreamInfo::from_entry(&entry) {
+                        Some(Ok(i)) => filmcraft_codecs::hw::StreamInfo::Frame(i),
+                        _ => return,
+                    }
+                } else if hevc {
+                    let Ok(i) = NalStreamInfo::from_hvcc(&r) else { return };
+                    filmcraft_codecs::hw::StreamInfo::Nal(i)
+                } else {
+                    let Ok(i) = NalStreamInfo::from_avcc(&r) else { return };
+                    filmcraft_codecs::hw::StreamInfo::Nal(i)
+                };
                 let Ok(mut vt) = VtDecoder::new(info) else { return };
                 for (smp, pts) in &samples {
                     if vt.decode(smp, *pts).is_err() {

@@ -8,9 +8,22 @@
 use crate::common;
 
 use common::*;
-use filmcraft_codecs::hw::NalStreamInfo;
+use filmcraft_codecs::hw::{FrameStreamInfo, NalStreamInfo, StreamInfo};
 use filmcraft_codecs::{DecodedFrame, Result, VideoDecoder};
 use filmcraft_platform::HybridDecoder;
+
+/// The stream info the decoder factories would make for `entry`: NAL codecs first, then the
+/// frame codecs (`vp09` / `av01`).
+fn stream_info(entry: &filmcraft_isobmff::SampleEntry) -> StreamInfo {
+    if let Some(info) = NalStreamInfo::from_entry(entry).transpose().expect("a NAL sample entry parses") {
+        return StreamInfo::Nal(info);
+    }
+    match FrameStreamInfo::from_entry(entry) {
+        Some(Ok(info)) => StreamInfo::Frame(info),
+        Some(Err(e)) => panic!("frame stream info: {e}"),
+        None => panic!("no stream info for {}", entry.codec.name()),
+    }
+}
 
 /// Decodes like the software decoder until `fail_after` samples were fed, then fails every call
 /// (its pending pictures stay retrievable through `flush`, as with a real session).
@@ -40,7 +53,7 @@ impl VideoDecoder for Failing {
 }
 
 fn hybrid(s: &Stream, fail_after: usize) -> HybridDecoder {
-    let info = NalStreamInfo::from_entry(&s.entry).unwrap().unwrap();
+    let info = stream_info(&s.entry);
     let inner = filmcraft_codecs::software_video_decoder(&s.entry).unwrap();
     HybridDecoder::new(Box::new(Failing { inner, fail_after, fed: 0 }), s.entry.clone(), info)
 }
@@ -171,11 +184,16 @@ fn damaged(sample: &[u8], nal_header: usize) -> Vec<u8> {
 #[test]
 fn a_sample_software_rejects_during_the_replay_loses_no_pictures() {
     let ff = filmcraft_testkit::require_ffmpeg!();
-    let mut checked = 0;
+    let (mut checked, mut nal) = (0, 0);
     for (name, _) in FIXTURES {
         let Some(path) = named(&ff, name) else { continue };
         let s = read_stream(&path);
-        let info = NalStreamInfo::from_entry(&s.entry).unwrap().unwrap();
+        let info = stream_info(&s.entry);
+        if matches!(info, StreamInfo::Frame(_)) {
+            // No disposable-picture hint for the frame codecs: no damaged-sample case to build.
+            continue;
+        }
+        nal += 1;
         let header = if name.starts_with("hevc") { 2 } else { 1 };
         // the second restart point, and a disposable picture before it that is not the first sample
         let Some(next) = (1..s.samples.len()).find(|&i| s.sync[i]) else { continue };
@@ -213,5 +231,5 @@ fn a_sample_software_rejects_during_the_replay_loses_no_pictures() {
         }
         checked += 1;
     }
-    assert_eq!(checked, FIXTURES.len(), "every fixture has a damaged-sample case");
+    assert_eq!(checked, nal, "every NAL fixture has a damaged-sample case");
 }
