@@ -198,7 +198,13 @@ fn clip(app: &mut FilmcraftApp, event: &EditEvent<ClipEdit>) {
                     .iter()
                     .filter_map(|c| {
                         let (tid, it) = seq.find_item(ClipId(*c))?;
-                        let to = if *new_track { json!("new") } else { json!(to.get(c).copied().flatten().unwrap_or(tid).0) };
+                        let landing = to.get(c).copied().flatten().unwrap_or(tid);
+                        // A partner that stays where it is: placing it again would drop the transitions at its edges.
+                        let stays = landing == tid && delta == Tick::ZERO && !named.contains(&ClipId(*c));
+                        if stays && !*new_track && !copy && !insert {
+                            return None;
+                        }
+                        let to = if *new_track { json!("new") } else { json!(landing.0) };
                         Some(json!({"clip": c, "track": to, "time": (it.start + delta).max(Tick::ZERO).0}))
                     })
                     .collect();
@@ -671,6 +677,25 @@ mod move_tests {
         drag_up(&mut app, video, false);
         assert_eq!(place(&app, video).0, 1, "the video goes up");
         assert_eq!(audio.map(|a| place(&app, a)), starts, "A2 is the last track: both keep theirs, neither is overwritten");
+    }
+
+    /// Placing a clip again where it is would drop the transitions at its edges.
+    #[test]
+    fn a_partner_that_stays_where_it_is_keeps_its_crossfade() {
+        let (mut app, video, audio) = demo();
+        app.session.execute("sequence.applyAudioTransition", json!({"clip": audio.0})).unwrap();
+        app.session
+            .edit_sequence("Set up", |seq, _, _| {
+                seq.audio_tracks.truncate(1);
+                Ok(())
+            })
+            .unwrap();
+        let sound = |app: &FilmcraftApp| app.session.active_sequence().unwrap().audio_tracks[0].clone();
+        let before = sound(&app);
+        assert!(!before.transitions.is_empty(), "premise: the sound has a crossfade");
+        drag_up(&mut app, video, false);
+        assert_eq!(place(&app, video).0, 1, "the video goes up");
+        assert_eq!(sound(&app), before, "the sound has no track to go to and is left alone");
     }
 
     #[test]

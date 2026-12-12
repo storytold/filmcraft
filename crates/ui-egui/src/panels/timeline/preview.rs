@@ -96,11 +96,13 @@ pub(super) fn carried_move(app: &FilmcraftApp, seq: &Sequence, named: &[ClipId],
         let video = seq.video_tracks.iter().position(|t| t.id == tid).map(|row| (true, row, seq.video_tracks.len()));
         video.or_else(|| seq.audio_tracks.iter().position(|t| t.id == tid).map(|row| (false, row, seq.audio_tracks.len())))
     };
-    let fits = |c: ClipId| place(c).is_none_or(|(_, row, rows)| usize::try_from(row as i64 + i64::from(track_delta)).is_ok_and(|to| to < rows));
-    let is_video = |c: ClipId| place(c).is_some_and(|(video, ..)| video);
-    for &c in &partners {
-        let kind_fits = partners.iter().filter(|p| is_video(**p) == is_video(c)).all(|p| fits(*p));
-        clips.push((c, land(c, if kind_fits { track_delta } else { 0 })));
+    let fits = |row: usize, rows: usize| usize::try_from(row as i64 + i64::from(track_delta)).is_ok_and(|to| to < rows);
+    let places: Vec<(ClipId, Option<(bool, usize, usize)>)> = partners.iter().map(|&c| (c, place(c))).collect();
+    let kind_fits = |video: bool| places.iter().filter_map(|(_, at)| *at).filter(|at| at.0 == video).all(|(_, row, rows)| fits(row, rows));
+    let (video_fits, audio_fits) = (kind_fits(true), kind_fits(false));
+    for &(c, at) in &places {
+        let fits = if at.is_some_and(|(video, ..)| video) { video_fits } else { audio_fits };
+        clips.push((c, land(c, if fits { track_delta } else { 0 })));
     }
     let spans: Vec<(TrackId, Tick, Tick)> = clips.iter().filter_map(|&(c, to)| seq.find_item(c).and_then(|(_, it)| Some((to?, it.start, it.end())))).collect();
     let first = spans.iter().map(|s| s.1).min().unwrap_or(Tick::ZERO);
