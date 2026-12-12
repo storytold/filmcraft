@@ -1,17 +1,16 @@
 //! Synchronous NVDEC parser callbacks and CUDA readback. All driver handles stay here.
 use std::cell::Cell;
-use std::ffi::c_void;
+use std::ffi::{c_int, c_void};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::ptr;
 
-use filmcraft_codecs::hw::NalCodec;
 use filmcraft_frame::VideoFrame;
 
 use super::ffi::{
     CUVID_PKT_ENDOFPICTURE, CUVID_PKT_ENDOFSTREAM, CUVID_PKT_TIMESTAMP, CUVIDDECODECAPS, CUVIDDECODECREATEINFO, CUVIDEOFORMAT, CUVIDPARSERDISPINFO,
     CUVIDPARSERPARAMS, CUVIDPICPARAMS, CUVIDPROCPARAMS, CUVIDSOURCEDATAPACKET, CreateDecoder, CreateVideoParser, DecodePicture, DestroyDecoder,
     DestroyVideoParser, GetDecoderCaps, MapVideoFrame, ParseVideoData, ShortRect, UnmapVideoFrame, cudaVideoChromaFormat_420, cudaVideoCodec_H264,
-    cudaVideoCodec_HEVC, cudaVideoCreate_PreferCUVID, cudaVideoDeinterlaceMode_Weave, cudaVideoSurfaceFormat_NV12, cudaVideoSurfaceFormat_P016,
+    cudaVideoCreate_PreferCUVID, cudaVideoDeinterlaceMode_Weave, cudaVideoSurfaceFormat_NV12, cudaVideoSurfaceFormat_P016,
 };
 use crate::biplanar::{Biplanar, Geometry, to_frame};
 use crate::nvenc::device::Device;
@@ -19,7 +18,7 @@ use crate::nvenc::device::Device;
 const MAX_SURFACES: u32 = 64;
 const MAX_FRAME_BYTES: usize = 256 * 1024 * 1024;
 const MAX_PACKET_BYTES: usize = 64 * 1024 * 1024;
-const MAX_READY_BYTES: usize = 512 * 1024 * 1024;
+pub(super) const MAX_READY_BYTES: usize = 512 * 1024 * 1024;
 
 #[derive(Clone, Copy)]
 struct Api {
@@ -224,10 +223,7 @@ impl State {
             return Err("NVDEC returned a null mapped address".into());
         }
         let (luma_size, total) = mapped_layout(self.coded, self.geometry.bits, pitch)?;
-        let picture_bytes = (self.coded.0 as usize)
-            .checked_mul(self.coded.1 as usize)
-            .and_then(|n| n.checked_mul(if self.geometry.bits == 10 { 3 } else { 2 }))
-            .ok_or("NVDEC output size overflows")?;
+        let picture_bytes = picture_bytes(self.coded, self.geometry.bits)?;
         if self.ready.len() >= MAX_SURFACES as usize
             || self.ready.len().checked_add(1).and_then(|n| n.checked_mul(picture_bytes)).is_none_or(|n| n > MAX_READY_BYTES)
         {
@@ -246,6 +242,13 @@ impl State {
         to_frame(&Biplanar { luma, chroma, stride: pitch as usize, chroma_stride: pitch as usize, rows: self.coded.1 as usize }, &self.geometry)
     }
 }
+pub(super) fn picture_bytes(coded: (u32, u32), bits: u32) -> Result<usize, String> {
+    (coded.0 as usize)
+        .checked_mul(coded.1 as usize)
+        .and_then(|n| n.checked_mul(if bits == 10 { 3 } else { 2 }))
+        .ok_or_else(|| "NVDEC output size overflows".into())
+}
+
 fn mapped_layout(coded: (u32, u32), bits: u32, pitch: u32) -> Result<(usize, usize), String> {
     let row_bytes = coded.0.checked_mul(if bits == 10 { 2 } else { 1 }).ok_or("NVDEC row size overflows")?;
     if pitch < row_bytes || pitch == 0 || coded.1 == 0 || !coded.1.is_multiple_of(2) || !matches!(bits, 8 | 10) {
@@ -361,15 +364,11 @@ pub struct Session {
 // calling thread.
 unsafe impl Send for Session {}
 impl Session {
-    pub fn new(codec: NalCodec, coded: (u32, u32), geometry: Geometry, reorder: usize) -> Result<Self, String> {
+    pub fn new(codec: c_int, coded: (u32, u32), geometry: Geometry, reorder: usize) -> Result<Self, String> {
         let delay = validate(coded, geometry, reorder)?;
-        if matches!(codec, NalCodec::H264) && geometry.bits != 8 {
+        if codec == cudaVideoCodec_H264 && geometry.bits != 8 {
             return Err("NVDEC only takes 8-bit H.264".into());
         }
-        let codec = match codec {
-            NalCodec::H264 => cudaVideoCodec_H264,
-            NalCodec::Hevc => cudaVideoCodec_HEVC,
-        };
         let (api, library) = Api::load()?;
         let device = Box::new(Device::new()?);
         {
@@ -462,11 +461,20 @@ impl Session {
         }
         Ok(std::mem::take(&mut state.ready))
     }
-    pub fn feed(&mut self, annex_b: &[u8], pts: i64) -> Result<Vec<(i64, VideoFrame)>, String> {
-        if annex_b.is_empty() || annex_b.len() > MAX_PACKET_BYTES {
+    pub fn set_color(&mut self, color: filmcraft_color::ColorInfo) {
+        self.state().geometry.color = color;
+    }
+
+    pub(super) fn picture_bytes(&mut self) -> Result<usize, String> {
+        let state = self.state();
+        picture_bytes(state.coded, state.geometry.bits)
+    }
+
+    pub fn feed(&mut self, access_unit: &[u8], pts: i64) -> Result<Vec<(i64, VideoFrame)>, String> {
+        if access_unit.is_empty() || access_unit.len() > MAX_PACKET_BYTES {
             return Err("NVDEC access unit is empty or too large".into());
         }
-        let result = self.parse(annex_b, pts, CUVID_PKT_TIMESTAMP | CUVID_PKT_ENDOFPICTURE);
+        let result = self.parse(access_unit, pts, CUVID_PKT_TIMESTAMP | CUVID_PKT_ENDOFPICTURE);
         if let Err(error) = &result {
             self.state().error.get_or_insert_with(|| error.clone());
         }
@@ -565,6 +573,7 @@ pub fn probe() -> Result<String, String> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::ffi::cudaVideoCodec_HEVC;
     use super::*;
     fn geometry() -> Geometry {
         Geometry { crop: (0, 0, 640, 360), bits: 8, color: filmcraft_color::ColorInfo::REC709, par: (1, 1) }

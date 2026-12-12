@@ -201,6 +201,12 @@ SHA-256 (craft-asr's `transcribe::models` in craft-libs, `docs/transcripts.md`).
 | `epaint_default_fonts::NOTO_EMOJI_REGULAR` (dependency font input) | The Noto Project Authors (Google) | [egui 6d518fc7](https://github.com/storytold/egui/tree/6d518fc799681571963842f95b55a6b68431b15a/crates/epaint_default_fonts/fonts), [Noto Emoji](https://fonts.google.com/noto/specimen/Noto+Emoji) | OFL-1.1 (Copyright 2013 Google Inc.; full upstream text in `NOTICE`) | NotoEmoji-Regular.ttf is the monochrome emoji fallback, included because the workspace enables `monochrome_emoji_fonts`. Dependency asset unmodified here; no font file copied into this repository. |
 | `epaint_default_fonts::HACK_REGULAR` (dependency font input) | Source Foundry Authors; Bitstream Inc.; DejaVu contributors | [egui 6d518fc7](https://github.com/storytold/egui/tree/6d518fc799681571963842f95b55a6b68431b15a/crates/epaint_default_fonts/fonts), [Hack](https://github.com/source-foundry/Hack) | MIT (Copyright (c) 2018 Source Foundry Authors) and the Bitstream Vera License (Copyright (c) 2003 Bitstream, Inc.); the DejaVu work is public domain; full upstream notices in `NOTICE` | Hack-Regular.ttf is egui's default monospace fallback, included by `default_fonts`. Dependency asset unmodified here; no font file copied into this repository. |
 
+## Header-derived FFI constants
+
+| File | Author | Source | Licence |
+|---|---|---|---|
+| `crates/platform/src/nvdec/ffi.rs` (`cudaVideoCodec_VP9 = 10`, `cudaVideoCodec_AV1 = 11`) | NVIDIA Corporation (`dynlink_cuviddec.h`); FFmpeg / nv-codec-headers contributors (packaging) | `cudaVideoCodec_enum` in [dynlink_cuviddec.h lines 86-88](https://github.com/FFmpeg/nv-codec-headers/blob/0a6fba9a2820628b8103464f4c8753ee05838baa/include/ffnvcodec/dynlink_cuviddec.h#L86-L88), nv-codec-headers n13.1.15.0 (commit 0a6fba9a2820), NVDEC API 13.1 | MIT (Copyright (c) 2010-2026 NVIDIA Corporation; notice kept in the file header) |
+
 ## Third-party Rust dependencies
 
 The following dependencies enter via the shared craft-libs and egui revisions. Their upstream copyright and
