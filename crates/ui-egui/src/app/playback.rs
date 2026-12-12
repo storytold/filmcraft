@@ -194,25 +194,29 @@ impl FilmcraftApp {
         let sr = a.sample_rate();
         // Output frames still follow the accelerated timeline. The pitch preference selects
         // either the original rate conversion or pitch-corrected program audio.
-        let Some((mix_rate, mix)) = shuttle::mix(&self.session, seq_id, sr, self.playback.speed) else {
+        let Some((mix_rate, mix)) = shuttle::mix(&self.session, sr, self.playback.speed, |rate| crate::audio::sequence_mix(&self.session, seq_id, rate)) else {
             a.stop();
             self.playback.audio_retry_at = 0.0;
             return;
         };
-        let cursor = start_tick.to_units_floor(i64::from(mix_rate));
+        let mut cursor = start_tick.to_units_floor(i64::from(mix_rate));
         // the old stream stops before the new mixer resets the underrun counters
         a.stop();
         // Desktop: mix ahead on a thread so the device callback never waits on decoding.
         #[cfg(not(target_arch = "wasm32"))]
-        let fill = play_ahead::spawn(mix, cursor, sr, a.channels(), self.playback.audio_stats.clone());
-        #[cfg(target_arch = "wasm32")]
-        let fill = {
-            let (mut mix, mut cursor) = (mix, cursor);
-            Box::new(move |buf: &mut [f32], ch: usize| {
-                mix(cursor, buf, ch);
-                cursor += (buf.len() / ch.max(1)) as i64;
-            })
+        let mut mix = {
+            let mut consume = play_ahead::spawn(mix, cursor, sr, a.channels(), self.playback.audio_stats.clone());
+            move |_, buf: &mut [f32], ch| consume(buf, ch)
         };
+        #[cfg(target_arch = "wasm32")]
+        let mut mix = mix;
+        // The ring may contain blocks mixed before capture started or stopped.
+        let output = panels::voiceover::playback_output(&self.session, mix_rate, sr);
+        let fill = Box::new(move |buf: &mut [f32], ch: usize| {
+            mix(cursor, buf, ch);
+            output(cursor, buf, ch);
+            cursor = cursor.saturating_add(i64::try_from(buf.len() / ch.max(1)).unwrap_or(i64::MAX));
+        });
         match a.start(fill) {
             Ok(_) => {
                 self.playback.audio_clock = true;

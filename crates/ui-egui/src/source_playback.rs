@@ -209,7 +209,9 @@ impl FilmcraftApp {
                     self.source_playback.clock.audio_retry_at = 0.0;
                     return;
                 }
-                let Some((mix_rate, mix)) = shuttle::mix(&self.session, item, sr, self.source_playback.clock.speed) else {
+                let Some((mix_rate, mix)) =
+                    shuttle::mix(&self.session, sr, self.source_playback.clock.speed, |rate| crate::playback_mix(&self.session, item, rate))
+                else {
                     audio.stop();
                     self.source_playback.clock.audio_retry_at = 0.0;
                     return;
