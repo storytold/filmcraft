@@ -159,8 +159,7 @@ pub(crate) struct SystemInfo {
 pub(crate) fn open_system_info(app: &mut FilmcraftApp, ctx: &egui::Context) {
     let adapter = app.gpu.as_ref().filter(|gpu| !gpu.broken.load(std::sync::atomic::Ordering::Relaxed)).map(|gpu| gpu.render_state.adapter.get_info());
     let platform = if cfg!(target_arch = "wasm32") { "Web" } else { std::env::consts::OS };
-    let mut summary =
-        format!("FilmCraft {}\nOperating system: {platform}\nBuild architecture: {}", crate::os_window::display_version(), std::env::consts::ARCH,);
+    let mut summary = format!("FilmCraft {}\nPlatform: {platform}\nBuild architecture: {}", crate::os_window::display_version(), std::env::consts::ARCH,);
     if let Some(info) = adapter {
         summary.push_str(&format!("\nGPU: {}\nGraphics backend: {:?}", info.name, info.backend));
         for (label, value) in [("GPU driver", info.driver), ("GPU driver details", info.driver_info)] {
@@ -181,7 +180,7 @@ pub(crate) fn open_system_info(app: &mut FilmcraftApp, ctx: &egui::Context) {
             .spawn(move || {
                 let mut details = String::new();
                 if let Some(info) = diagnostics::collect(RuntimeDiagnostics::default()) {
-                    details = format!("\nOS name: {}", info.os);
+                    details = format!("\nOperating system: {}", info.os);
                     for (label, value) in [("OS version", info.os_version), ("Kernel or OS build", info.kernel_version), ("CPU", info.cpu_model)] {
                         if let Some(value) = value {
                             details.push_str(&format!("\n{label}: {value}"));

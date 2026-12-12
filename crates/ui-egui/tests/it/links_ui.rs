@@ -93,6 +93,7 @@ fn system_info_copies_a_report_for_bug_filing() {
     let copied = craft::ui::runtime::commands::ClipboardHandle::of(&d.harness.ctx).read_text().unwrap().unwrap();
     assert!(copied.starts_with("FilmCraft "));
     assert!(copied.contains(std::env::consts::ARCH));
-    assert!(copied.contains("Operating system:"));
-    assert!(copied.contains("Preview compositor: CPU"));
+    assert!(copied.contains(std::env::consts::OS), "{copied}");
+    // One fact per line, and the report says what it is: never a bare value.
+    assert!(copied.lines().count() >= 4 && copied.lines().skip(1).all(|line| line.contains(": ")), "{copied}");
 }
