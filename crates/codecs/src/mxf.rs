@@ -205,11 +205,25 @@ fn start_frames(tc: &Timecode, rate: FrameRate) -> i64 {
 }
 
 /// [`avc_presentation_order`] over the first `cap` bytes of every picture, read lazily one at a
-/// time. A failed read is an error; `Ok(None)` means only that a slice header was unreadable.
-fn avc_order_from_samples(r: &dyn filmcraft_media::ByteReader, samples: &[craft_media::mxf::Sample], cap: usize) -> crate::Result<Option<Vec<i64>>> {
+/// time, and from the same reads whether the first key picture is an IDR picture
+/// ([`first_slice_is_idr`]). A failed read is an error; a `None` order means only that a slice
+/// header was unreadable.
+fn avc_order_from_samples(
+    r: &dyn filmcraft_media::ByteReader,
+    samples: &[craft_media::mxf::Sample],
+    cap: usize,
+) -> crate::Result<(Option<Vec<i64>>, Option<bool>)> {
     let mut failed = None;
+    let mut key_idr = None;
+    let mut key_seen = false;
     let heads = samples.iter().map_while(|s| match filmcraft_media::reader::read_range(r, s.offset, (s.size as usize).min(cap)) {
-        Ok(h) => Some(h),
+        Ok(h) => {
+            if s.key && !key_seen {
+                key_seen = true;
+                key_idr = first_slice_is_idr(&h);
+            }
+            Some(h)
+        }
         Err(e) => {
             failed = Some(CodecError::Container(format!("MXF: reading the picture at offset {}: {e}", s.offset)));
             None
@@ -218,40 +232,43 @@ fn avc_order_from_samples(r: &dyn filmcraft_media::ByteReader, samples: &[craft_
     let order = avc_presentation_order(heads);
     match failed {
         Some(e) => Err(e),
-        None => Ok(order),
+        None => Ok((order, key_idr)),
     }
 }
 
 /// Reorder an AVC track with B pictures but no temporal offsets from its slice headers. Only
 /// the slice headers are needed. The first picture of a stream has its parameter sets and SEI
 /// in front of the slice, so a short head of every picture is read first and the long one only
-/// if some slice header does not fit.
+/// if some slice header does not fit. `Some` when the order came from the bitstream, with
+/// whether its first key picture is an IDR picture (see [`first_slice_is_idr`]); `None` when
+/// the stored order stays.
 fn apply_avc_bitstream_order(
     name: &str,
     r: &dyn filmcraft_media::ByteReader,
     t: &craft_media::mxf::EssenceTrack,
     vorder: &mut Vec<usize>,
     vpts: &mut Vec<i64>,
-) -> crate::Result<()> {
+) -> crate::Result<Option<Option<bool>>> {
     if !(t.needs_reorder && matches!(t.codec, Codec::Avc { .. })) {
-        return Ok(());
+        return Ok(None);
     }
-    let order = match avc_order_from_samples(r, &t.samples, AVC_ORDER_HEAD)? {
-        Some(o) => Some(o),
-        None if t.samples.iter().all(|s| s.size as usize <= AVC_ORDER_HEAD) => None,
-        None => avc_order_from_samples(r, &t.samples, AVC_ORDER_HEAD_MAX)?,
+    let (order, key_idr) = match avc_order_from_samples(r, &t.samples, AVC_ORDER_HEAD)? {
+        (Some(o), k) => (Some(o), k),
+        (None, _) if t.samples.iter().all(|s| s.size as usize <= AVC_ORDER_HEAD) => (None, None),
+        (None, _) => avc_order_from_samples(r, &t.samples, AVC_ORDER_HEAD_MAX)?,
     };
-    match order {
-        Some(pts) => {
-            *vorder = vec![0; pts.len()];
-            for (s, &d) in pts.iter().enumerate() {
-                vorder[d as usize] = s;
-            }
-            *vpts = pts;
+    let Some(pts) = order else {
+        log::warn!("{name}: B pictures without temporal offsets and unreadable picture order: using stored order");
+        return Ok(None);
+    };
+    *vorder = vec![0; pts.len()];
+    for (s, &d) in pts.iter().enumerate() {
+        if let Some(slot) = vorder.get_mut(d as usize) {
+            *slot = s;
         }
-        None => log::warn!("{name}: B pictures without temporal offsets and unreadable picture order: using stored order"),
     }
-    Ok(())
+    *vpts = pts;
+    Ok(Some(key_idr))
 }
 
 /// ITU-T H.273 `Unspecified`.
@@ -572,6 +589,19 @@ fn first_gop_closed(r: &dyn filmcraft_media::ByteReader, samples: &[craft_media:
     }
 }
 
+/// Whether the first slice NAL unit (type 1 or 5) in an Annex B head is an IDR slice (type 5).
+/// Nothing after an IDR picture in decoding order predicts from anything before it, so the
+/// leading pictures of a track whose first key picture is one decode, and the floor does not
+/// apply (as for a closed MPEG-2 GOP). A non-IDR I picture (an open GOP, a recovery point) is
+/// `Some(false)`; `None` when the head has no slice NAL unit, and the caller floors as before.
+fn first_slice_is_idr(head: &[u8]) -> Option<bool> {
+    filmcraft_bitstream::annexb_nals(head).into_iter().find_map(|nal| match nal.first().map(|b| b & 0x1f) {
+        Some(5) => Some(true),
+        Some(1) => Some(false),
+        _ => None,
+    })
+}
+
 /// The closed-GOP flag in one access-unit head. The leading B pictures of a closed GOP predict
 /// only from its first I picture, so they decode without the GOP before it. That holds when
 /// `broken_link` is set too: the flag only warns that a forward reference may be missing, and a
@@ -665,14 +695,15 @@ impl MxfSource {
             let p = t.picture.clone().unwrap_or_default();
             vpts = t.samples.iter().map(|s| s.pts).collect();
             vorder = t.display_order.clone();
-            apply_avc_bitstream_order(name, &*bytes.0, t, &mut vorder, &mut vpts)?;
+            let avc_order = apply_avc_bitstream_order(name, &*bytes.0, t, &mut vorder, &mut vpts)?;
             let mpeg2_order = apply_mpeg2_bitstream_order(name, &*bytes.0, t, &mut vorder, &mut vpts)?;
+            let bitstream_order = avc_order.is_some() || mpeg2_order;
             vfirst = t.first_edit_unit().min(vorder.len() as i64);
             let avail = vorder.len() as i64 - vfirst;
             vcount = t.duration.map_or(avail, |d| d.min(avail)).max(0);
-            let closed_first_gop = if mpeg2_order { first_gop_closed(&*bytes.0, &t.samples) } else { None };
+            let closed_first_gop = if mpeg2_order { first_gop_closed(&*bytes.0, &t.samples) } else { avc_order.flatten() };
             let unfloored = vfirst;
-            (vfirst, vcount) = floor_at_first_key(vfirst, vcount, &t.samples, &vpts, mpeg2_order, closed_first_gop);
+            (vfirst, vcount) = floor_at_first_key(vfirst, vcount, &t.samples, &vpts, bitstream_order, closed_first_gop);
             let rate = if t.edit_rate.is_valid() { FrameRate::new(t.edit_rate.num as i64, t.edit_rate.den as i64) } else { FrameRate::FPS_25 };
             vskip_secs = ((vfirst - unfloored) as i128 * rate.den as i128, (rate.num as i128).max(1));
             // MPEG-2 (D-10 / IMX, XDCAM): the sequence header of the first picture
@@ -1140,7 +1171,7 @@ mod tests {
     #[test]
     fn failed_picture_head_read_is_an_error() {
         let samples = [craft_media::mxf::Sample { offset: 0, size: 100, pts: 0, key: true, b_picture: false }];
-        let e = avc_order_from_samples(&Failing, &samples, AVC_ORDER_HEAD).unwrap_err();
+        let e = avc_order_from_samples(&Failing, &samples, AVC_ORDER_HEAD).map(|_| ()).unwrap_err();
         assert!(matches!(e, CodecError::Container(ref m) if m.contains("disk gone")), "{e}");
     }
 
@@ -1227,6 +1258,16 @@ mod tests {
     fn b_pictures_far_below_their_anchor_present_before_it() {
         let heads = [(0u16, 1u8), (600, 2)].into_iter().chain((1..600).map(|r| (r, 3))).map(|(r, t)| mpeg2_head(None, r, t));
         assert_eq!(mpeg2_presentation_order(heads), Some([0, 600].into_iter().chain(1..600).collect()));
+    }
+
+    #[test]
+    fn avc_key_picture_kind_reads_from_its_first_slice() {
+        // an IDR key picture keeps its leading pictures (no floor); a non-IDR I picture
+        // (open GOP) and a head without a slice keep the floor
+        let sei_then = |nal_header: u8| vec![0, 0, 0, 1, 0x06, 0x05, 0x01, 0x00, 0x80, 0, 0, 0, 1, nal_header, 0x88, 0x84];
+        assert_eq!(first_slice_is_idr(&sei_then(0x65)), Some(true));
+        assert_eq!(first_slice_is_idr(&sei_then(0x41)), Some(false));
+        assert_eq!(first_slice_is_idr(&[0, 0, 0, 1, 0x67, 0x42, 0, 0x1e]), None);
     }
 
     #[test]
