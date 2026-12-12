@@ -757,6 +757,30 @@ impl GpuCompositor {
         key
     }
 
+    /// Bytes the cached uploads hold (their pixel buffers; stats). The cache keeps the buffers
+    /// alive on purpose (the key is the buffer address), so they are process memory, not just GPU.
+    pub fn uploads_bytes(&self) -> usize {
+        self.uploads
+            .values()
+            .map(|u| match &u._pixels {
+                PixelData::Rgba8(d) => d.len(),
+                PixelData::RgbaF32(d) => d.len() * std::mem::size_of::<f32>(),
+                PixelData::Yuv8 { planes, alpha, .. } => {
+                    planes.iter().map(|p| p.len()).sum::<usize>() + alpha.as_ref().map_or(0, |a| a.len())
+                }
+                PixelData::Yuv16 { planes, alpha, .. } => {
+                    (planes.iter().map(|p| p.len()).sum::<usize>() + alpha.as_ref().map_or(0, |a| a.len()))
+                        * std::mem::size_of::<u16>()
+                }
+            })
+            .sum()
+    }
+
+    /// How many uploads are cached (stats).
+    pub fn uploads_len(&self) -> usize {
+        self.uploads.len()
+    }
+
     /// Keep the most recent uploads (enough for several stacked layers + playback lookahead).
     fn evict_uploads(&mut self) {
         if self.uploads.len() > 24 {

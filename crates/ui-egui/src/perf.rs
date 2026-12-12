@@ -55,6 +55,8 @@ pub fn stats(app: &FilmcraftApp) -> Value {
             "uploadMs": g.compositor.split_ms[0],
             "recordMs": g.compositor.split_ms[1],
             "queueMs": g.compositor.split_ms[2],
+            "uploads": g.compositor.uploads_len(),
+            "uploadMB": g.compositor.uploads_bytes() as f64 / 1e6,
         })
     });
     // the Program monitor's picture against what is due: how far a drag or a scrub is ahead of it
@@ -64,7 +66,22 @@ pub fn stats(app: &FilmcraftApp) -> Value {
         "projectRevision": app.session.revision,
         "playheadFrame": app.session.active_sequence().map(|q| q.settings.frame_rate.frame_at(app.session.playhead())),
     });
-    v["ui"] = json!({"fps": app.fps, "frameMs": if app.fps > 0.0 { 1000.0 / app.fps as f64 } else { 0.0 }});
+    // egui textures kept by name (monitor stand-ins, thumbnails, export preview): their pixels are
+    // process memory too, and nothing else counts them
+    let (tex_n, tex_bytes) = app
+        .textures
+        .values()
+        .map(|(_, t)| {
+            let s = t.size_vec2();
+            (1usize, (s.x as usize).saturating_mul(s.y as usize).saturating_mul(4))
+        })
+        .fold((0usize, 0usize), |(n, b), (n2, b2)| (n + n2, b + b2));
+    v["ui"] = json!({
+        "fps": app.fps,
+        "frameMs": if app.fps > 0.0 { 1000.0 / app.fps as f64 } else { 0.0 },
+        "textures": tex_n,
+        "textureMB": tex_bytes as f64 / 1e6,
+    });
     v["process"] = json!({"cpuS": crate::frames::process_cpu_time().map(|d| d.as_secs_f64())});
     v
 }
