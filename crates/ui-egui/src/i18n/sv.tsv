@@ -3754,6 +3754,29 @@
 	Toggle Color Grading Section	Växla färggraderingsavsnitt
 	Color Grading Section	Färggraderingsavsnitt
 	Read Video Scopes	Läs av videoskop
+	MP3	MP3
+	MP3 48 kHz 320 kbps	MP3 48 kHz 320 kbit/s
+	MPEG audio (.mp3), joint stereo 48 kHz at 320 kbps	MPEG-ljud (.mp3), joint stereo 48 kHz med 320 kbit/s
+	Open Presets Folder	Öppna mappen för förinställningar
+	Scan Presets Folder	Skanna mappen för förinställningar
+	From preset file:	Från förinställningsfil:
+	No presets folder: the app has no data directory	Ingen mapp för förinställningar: appen har ingen datakatalog
+	Imported {n} preset(s)	Importerade {n} förinställning(ar)
+	Imported {n} preset(s); {skipped} skipped	Importerade {n} förinställning(ar); {skipped} överhoppade
+	Imported {n} preset(s); {warnings} with unsupported parameters	Importerade {n} förinställning(ar); {warnings} med parametrar som inte stöds
+	Imported {n} preset(s); {skipped} skipped, {warnings} with unsupported parameters	Importerade {n} förinställning(ar); {skipped} överhoppade, {warnings} med parametrar som inte stöds
+	Imported {n} preset(s); not imported: {error}	Importerade {n} förinställning(ar); inte importerade: {error}
+	Preset library updated: {imported} loaded, {removed} removed	Förinställningsbiblioteket har uppdaterats: {imported} inlästa, {removed} borttagna
+	Preset library updated	Förinställningsbiblioteket har uppdaterats
+	Preset library is up to date	Förinställningsbiblioteket är uppdaterat
+	Caption Track	Undertextspår
+	Copy of the project saved to {path}	En kopia av projektet sparades i {path}
+	Cube LUT	Cube-LUT
+	Export .cube…	Exportera .cube…
+	Exported {path}; not in the LUT: {effects}	Exporterade {path}; inte med i LUT:en: {effects}
+	Project saved to {path}	Projektet sparades i {path}
+	This preference is not available yet.	Den här inställningen är inte tillgänglig än.
+	Ticked attributes are removed from the selected clips.	Ikryssade attribut tas bort från de markerade klippen.
 	AV1 1080p Full HD	AV1 1080p Full HD
 	AV1 2160p 4K Ultra HD	AV1 2160p 4K Ultra HD
 	AV1 1920×1080, VBR 1 pass, 14 Mbps target, AAC 320 kbps	AV1 1920×1080, VBR 1 pass, mål 14 Mbps, AAC 320 kbps
@@ -3766,3 +3789,513 @@
 	Enable hardware two-pass / multipass rate control	Aktivera hårdvarubaserad tvåpass- / flerpasshastighetsstyrning
 	Enable spatial adaptive quantization	Aktivera spatiell adaptiv kvantisering
 	Enable lookahead frame analysis	Aktivera framåtblickande bildanalys
+	 stops	 stopp
+	As Shot	Som tagen
+	As shot: {temperature} K, tint {tint}	Som tagen: {temperature} K, färgton {tint}
+	Decode Quality	Avkodningskvalitet
+	Demosaic:	Demosaicering:
+	Exposure:	Exponering:
+	Eyedropper: the clip's effects changed; arm it again	Pipett: klippets effekter har ändrats, aktivera den igen
+	Fast (bilinear)	Snabb (bilinjär)
+	High (gradient-corrected)	Hög (gradientkorrigerad)
+	Highlights: clipped (highlight recovery is not available yet)	Högdagrar: urklippta (återställning av högdagrar finns inte än)
+	Next: {name}	Nästa: {name}
+	Output color space: scene-linear Rec. 709	Färgrymd för utdata: scenlinjär Rec. 709
+	Previous: {name}	Föregående: {name}
+	Reset to As Shot	Återställ till Som tagen
+	Slip: {offset} frame	Slip: {offset} bildruta
+	Slip: {offset} frames	Slip: {offset} bildrutor
+	Temperature:	Temperatur:
+	The clip's effects changed while the LUT was chosen; the LUT was not set.	Klippets effekter ändrades medan LUT:en valdes; LUT:en angavs inte.
+	Tint:	Färgton:
+	White Balance	Vitbalans
+	White balance:	Vitbalans:
+	at the media limit	vid mediegränsen
+	(none)	(inga)
+	1 result · {sources} transcribed · {missing} not transcribed	1 resultat · {sources} transkriberade · {missing} inte transkriberade
+	A project name can't contain {characters}	Ett projektnamn får inte innehålla {characters}
+	A save dialog is unavailable	Det finns ingen dialogruta för att spara
+	A search bin lists its matches under its disclosure; it does not open in place, in a tab or in a window	En sökbin visar sina träffar under sin expanderingspil; den öppnas inte på plats, i en flik eller i ett fönster
+	Action	Åtgärd
+	Add a mark at the Source playhead; cues the selected candle's source if needed	Lägg till en markering vid källans spelmarkör; laddar den markerade tagningslinjens källa vid behov
+	Add Another Candle	Lägg till ännu en tagningslinje
+	Add candle to this setup	Lägg till tagningslinje i den här uppställningen
+	Add or edit Page on the selected line	Lägg till eller redigera sida på den markerade raden
+	Add or edit Scene on the selected line	Lägg till eller redigera scen på den markerade raden
+	Add pause	Lägg till paus
+	Add pause inserts [pause 1s]. Change the number for a longer or shorter pause, e.g. [pause 500ms] or [pause 2s].	Lägg till paus infogar [pause 1s]. Ändra talet för en längre eller kortare paus, t.ex. [pause 500ms] eller [pause 2s].
+	Add to timeline	Lägg till på tidslinjen
+	AI apps on this computer can then open, edit and save projects in this window through plain filmcraft-cli mcp, which finds the window by itself.	AI-appar på den här datorn kan sedan öppna, redigera och spara projekt i det här fönstret med bara filmcraft-cli mcp, som hittar fönstret själv.
+	AI apps work with the desktop app; the web version has no connection for them.	AI-appar fungerar med skrivbordsappen; webbversionen har ingen anslutning för dem.
+	All files	Alla filer
+	All media is online. {missing} proxy file(s) are missing and {stale} out of date: attach the missing ones with Clip > Proxy > Attach Proxies…, or make any of them again with Clip > Proxy > Create Proxies…	All media är online. {missing} proxyfil(er) saknas och {stale} är inaktuella: koppla de saknade med Klipp > Proxy > Koppla proxyer…, eller skapa någon av dem igen med Klipp > Proxy > Skapa proxyer…
+	All media is online. {n} proxy file(s) are missing: attach them with Clip > Proxy > Attach Proxies… or make them again with Clip > Proxy > Create Proxies…	All media är online. {n} proxyfil(er) saknas: koppla dem med Klipp > Proxy > Koppla proxyer… eller skapa dem igen med Klipp > Proxy > Skapa proxyer…
+	All media is online. {n} proxy file(s) are out of date: make them again with Clip > Proxy > Create Proxies…	All media är online. {n} proxyfil(er) är inaktuella: skapa dem igen med Klipp > Proxy > Skapa proxyer…
+	And {count} more.	Och {count} till.
+	Another download of this model is still running or stopping…	En annan hämtning av den här modellen pågår fortfarande eller håller på att stoppas…
+	Any Color	Alla färger
+	Any Kind	Alla typer
+	Apply Preset	Använd förinställning
+	Attach Proxies	Koppla proxyer
+	audio	ljud
+	Audio analysis	Ljudanalys
+	Audio hardware: the default output device cannot be opened; using '{device}'	Ljudhårdvara: standardutgången kan inte öppnas; använder '{device}'
+	Audio Previews	Ljudförhandsgranskningar
+	Audio {n}	Ljud {n}
+	Audio: {value}	Ljud: {value}
+	Average Data Rate: {value}	Genomsnittlig datahastighet: {value}
+	B	N
+	Basic voices (built in)	Grundläggande röster (inbyggda)
+	Bypassed	Förbikopplad
+	C	C
+	Camera	Kamera
+	Cancel relink	Avbryt omlänkning
+	Candle	Tagningslinje
+	Candle Color	Tagningslinjens färg
+	Candle color	Tagningslinjens färg
+	Candle distance	Avstånd mellan tagningslinjer
+	Candle width	Tagningslinjebredd
+	Cannot check export destination: {e}	Det går inte att kontrollera exportmålet: {e}
+	Cannot read script as UTF-8 text: {error}	Det går inte att läsa manuset som UTF-8-text: {error}
+	Cannot read script: {error}	Det går inte att läsa manuset: {error}
+	Caption font	Undertexttypsnitt
+	Caption font style	Undertextens teckenstil
+	Caption in	Undertext in
+	Caption out	Undertext ut
+	Caption size	Undertextstorlek
+	Caption style	Undertextstil
+	Caption style actions and presets	Åtgärder och förinställningar för undertextstil
+	Caption text	Undertextens text
+	Caption tools	Undertextverktyg
+	Caption track	Undertextspår
+	Capture Format	Inspelningsformat
+	Captured and Generated	Tagna och genererade
+	Captured View	Tagen vy
+	Category	Kategori
+	Centering Grid	Centreringsrutnät
+	Channel Format	Kanalformat
+	Choose a display	Välj en skärm
+	Choose a script	Välj ett manus
+	Choose folder	Välj mapp
+	Choose linked take ({count})	Välj länkad tagning ({count})
+	Choose the display for the full screen preview.	Välj skärm för förhandsgranskning i helskärm.
+	Choose “Import” and open a UTF-8 plain-text file. Or choose “Blank” and paste script text inside.	Välj ”Importera” och öppna en UTF-8-textfil. Eller välj ”Tom” och klistra in manustext.
+	Clear Offscreen	Rensa utanför bild
+	Clip Overlap	Klippöverlappning
+	Close {name}	Stäng {name}
+	Codec	Kodek
+	Color Picker	Färgväljare
+	Colour: {value}	Färg: {value}
+	Column	Kolumn
+	Comments	Kommentarer
+	Confirm Same Footage and Relink	Bekräfta samma material och länka om
+	Constant QP needs a hardware encoder that takes these settings	Konstant QP kräver en hårdvarukodare som stöder de här inställningarna
+	Copy Track Style	Kopiera spårstil
+	Corner radius	Hörnradie
+	Could not open the search result: {error}	Det gick inte att öppna sökresultatet: {error}
+	Couldn't open {path}: {error}	Det gick inte att öppna {path}: {error}
+	Couldn't show {path} in the file manager: {error}	Det gick inte att visa {path} i filhanteraren: {error}
+	Create	Skapa
+	Create rectangle mask	Skapa rektangelmask
+	Crossover 1	Delningsfrekvens 1
+	Crossover 2	Delningsfrekvens 2
+	Crossover 3	Delningsfrekvens 3
+	Cue Source this many seconds before a script mark or candle row.	Ladda källan så här många sekunder före en manusmarkering eller tagningslinjerad.
+	Cy	Cy
+	Default clip size	Standardstorlek för klipp
+	Delete Line	Radera rad
+	Delete Mark	Radera markering
+	Delete Mask Vertices	Radera maskhörnpunkter
+	Demo project hidden	Demoprojektet är dolt
+	Demo project hidden for this session only	Demoprojektet är dolt endast den här sessionen
+	Demosaic	Demosaicering
+	Disk space	Diskutrymme
+	Display	Skärm
+	Display Format	Visningsformat
+	DOCX Document (.docx)	DOCX-dokument (.docx)
+	Download	Hämta
+	Download and Transcribe	Hämta och transkribera
+	Download natural voices ({mb} MB)…	Hämta naturliga röster ({mb} MB)…
+	Download the natural voices? {mb} MB, once.	Vill du hämta de naturliga rösterna? {mb} MB, en gång.
+	Download {model} ({size}) to transcribe	Hämta {model} ({size}) för att transkribera
+	Downloaded speech model	Hämtad talmodell
+	Downloading	Hämtar
+	Downloading natural voices	Hämtar naturliga röster
+	Downloading {model}: checking the files already here…	Hämtar {model}: kontrollerar filerna som redan finns…
+	Downloading {model}: {done} of {total}	Hämtar {model}: {done} av {total}
+	Drag Audio Only	Dra endast ljud
+	Drag the tab to move the panel	Dra fliken för att flytta panelen
+	Drag Video and Audio	Dra video och ljud
+	Drag Video Only	Dra endast video
+	Drop clip on these script lines	Släpp klippet på de här manusraderna
+	Dropping frames	Tappar bildrutor
+	DV	DV
+	Edit Line	Redigera rad
+	Editable properties	Redigerbara egenskaper
+	Editing Mode	Redigeringsläge
+	Editing the selected narration	Redigerar den markerade berättarrösten
+	Effect slot	Effektfack
+	Effect slot {n}	Effektfack {n}
+	Effects menu	Effektmeny
+	Enabled	Aktiverad
+	End	Slut
+	Enter a name and path	Ange ett namn och en sökväg
+	Enter a project name	Ange ett projektnamn
+	Entry	Post
+	Example clip unavailable	Exempelklippet är inte tillgängligt
+	Expansion	Utvidgning
+	Exposure (stops)	Exponering (steg)
+	Family	Familj
+	Fields	Fält
+	File Path: {value}	Sökväg: {value}
+	File Size: {value}	Filstorlek: {value}
+	Files	Filer
+	Files can't be imported here	Filer kan inte importeras här
+	Files licence: 	Licens för filer: 
+	FilmCraft cannot confirm this is the same footage used by linked Lined Script takes.	FilmCraft kan inte bekräfta att det här är samma material som används av länkade tagningar i Lined Script.
+	FilmCraft GPU Acceleration (wgpu)	FilmCraft GPU-acceleration (wgpu)
+	FilmCraft shortcuts	Kortkommandon i FilmCraft
+	FilmCraft Software Only (CPU)	FilmCraft endast programvara (CPU)
+	Find in	Sök i
+	Find in Project	Sök i projektet
+	Find in Script	Sök i manus
+	Find spoken words in any transcribed source, including unused clips.	Sök efter talade ord i alla transkriberade källor, även oanvända klipp.
+	Flash Cue	Flash Cue
+	Folders	Mappar
+	Fonts used in the project	Typsnitt som används i projektet
+	fr	fr
+	Frames per Still	Bildrutor per stillbild
+	Free draw mask	Frihandsmask
+	From {source} and github.com/cmusphinx/cmudict (pronunciations). Licence: {licence}. Every file is checked against a pinned SHA-256.	Från {source} och github.com/cmusphinx/cmudict (uttal). Licens: {licence}. Varje fil kontrolleras mot en fastställd SHA-256.
+	Full Screen	Helskärm
+	Full Screen on Monitor	Helskärm på bildskärm
+	Get started with Lined Script	Kom igång med Lined Script
+	Gradient Position	Gradientposition
+	Graphic text	Grafiktext
+	Graphics template	Grafikmall
+	Grid spacing	Rutnätsavstånd
+	Hardware encoders support neither two-pass encoding nor constant quality mode	Hårdvarukodare stöder varken tvåpasskodning eller läget konstant kvalitet
+	HDV	HDV
+	Hear this voice	Lyssna på rösten
+	HELP	HJÄLP
+	Help script unavailable	Hjälpmanuset är inte tillgängligt
+	Hide Demo Project	Dölj demoprojekt
+	Hide page numbers in the right margin	Dölj sidnummer i högermarginalen
+	HLG to SDR	HLG till SDR
+	HLG to SDR conversion:	Konvertering från HLG till SDR:
+	How do I add a take?	Hur lägger jag till en tagning?
+	How do I get back to a line?	Hur kommer jag tillbaka till en rad?
+	How do I get my script in?	Hur får jag in mitt manus?
+	HWPX Document (.hwpx)	HWPX-dokument (.hwpx)
+	If it is the same footage, confirm the relink to preserve their marks. Otherwise cancel and replace the takes in Lined Script.	Om det är samma material bekräftar du omlänkningen för att bevara deras märken. Annars avbryter du och ersätter tagningarna i Lined Script.
+	Import into project	Importera till projektet
+	Import Text…	Importera text…
+	In scripted film and TV, editors use it to see which takes cover each line and compare readings of the same dialogue. These clips are examples. Usually you’d see actors delivering these lines.	I manusbaserad film och tv använder klippare den för att se vilka tagningar som täcker varje replik och jämföra olika framföranden av samma dialog. De här klippen är exempel. Vanligtvis ser du skådespelare som framför replikerna.
+	In the browser, attach a proxy to one clip at a time	I bläddraren kopplar du en proxy till ett klipp i taget
+	Include Handles	Inkludera handtag
+	Include speaker names	Inkludera talarnamn
+	Include timecodes	Inkludera tidskoder
+	Include {row}	Inkludera {row}
+	Input	Indata
+	Insert Line Below	Infoga rad nedanför
+	INT. CUTTING ROOM - DAY	INT. KLIPPRUM - DAG
+	Invalid duration	Ogiltig längd
+	Jump to {caption} label	Hoppa till etiketten {caption}
+	Keep	Behåll
+	Keep setup thumbnails visible while scrolling	Håll miniatyrerna för inställningar synliga vid rullning
+	Keyboard shortcuts	Kortkommandon
+	Keyboard shortcuts changed	Kortkommandona har ändrats
+	Keyframe	Nyckelbildruta
+	Kind	Typ
+	L	L
+	Layout	Layout
+	Left margin	Vänstermarginal
+	Let AI agents use this window	Låt AI-agenter använda det här fönstret
+	Licence: 	Licens: 
+	Line {current} of {total}	Rad {current} av {total}
+	Link address	Länkadress
+	M	M
+	Mark Offscreen	Markera som utanför bild
+	Mark or clear the selected candle rows as off-screen	Markera eller rensa de markerade candle-raderna som utanför bild
+	Mark this line at the Source playhead	Märk den här raden vid spelmarkören i Källa
+	Marker menu	Markörmeny
+	Mask	Mask
+	Mask mode	Maskläge
+	Mask offsets	Maskförskjutningar
+	Mask path	Maskbana
+	Mask roundness	Maskens rundhet
+	Match	Matcha
+	Max	Max
+	Media Name	Medianamn
+	Mg	Mg
+	Min	Min
+	Monitor controls	Monitorkontroller
+	Monitor {n}	Bildskärm {n}
+	Move down	Flytta ned
+	Move Left	Flytta åt vänster
+	Move Right	Flytta åt höger
+	Move up	Flytta upp
+	Name the preset	Ge förinställningen ett namn
+	Names	Namn
+	Names and Comments	Namn och kommentarer
+	Natural voices	Naturliga röster
+	Natural voices are not included in this build.	Naturliga röster ingår inte i den här versionen.
+	Natural voices need a one-time download.	Naturliga röster kräver en engångsnedladdning.
+	New narration	Ny berättarröst
+	New Project	Nytt projekt
+	Next match	Nästa träff
+	Next match (Enter)	Nästa träff (Enter)
+	No audio output device found: playing without sound (check Settings > Audio Hardware)	Ingen ljudutgång hittades: spelar upp utan ljud (kontrollera Inställningar > Ljudhårdvara)
+	no clip	inget klipp
+	No file dialog is available here; type the path instead.	Ingen fildialogruta finns här; skriv sökvägen i stället.
+	No file service is available	Ingen filtjänst är tillgänglig
+	no Hindi font is installed on this system (for example Nirmala UI or Noto Sans Devanagari); the interface language is unchanged	inget hindi-typsnitt är installerat på systemet (till exempel Nirmala UI eller Noto Sans Devanagari); gränssnittsspråket har inte ändrats
+	No matches	Inga träffar
+	No matching words.	Inga matchande ord.
+	No Presets for This Effect	Inga förinställningar för den här effekten
+	No recent projects yet. Projects you open or save are listed here.	Inga senaste projekt ännu. Projekt som du öppnar eller sparar visas här.
+	No save dialog is available; run the command with a `path`.	Ingen dialogruta för att spara finns; kör kommandot med en `path`.
+	no sequence	ingen sekvens
+	Normalize Mix Track to	Normalisera mixspår till
+	Not every caption fits this format	Alla undertexter passar inte det här formatet
+	Nothing attached: another project opened meanwhile	Inget bifogades: ett annat projekt öppnades under tiden
+	Nothing exported: another project or sequence opened meanwhile	Inget exporterades: ett annat projekt eller en annan sekvens öppnades under tiden
+	Number of Channels	Antal kanaler
+	Off Screen	Utanför bild
+	Offset Audio by	Förskjut ljud med
+	Only you can change AI Integrations: control input can't set its values.	Bara du kan ändra AI-integrationer: styrindata kan inte ange deras värden.
+	Only you can change AI Integrations: these values were changed by an agent or a script, so they were put back. Set them yourself and click OK.	Bara du kan ändra AI-integrationer: de här värdena ändrades av en agent eller ett skript, så de återställdes. Ange dem själv och klicka på OK.
+	Open a project clip in Source to insert or overwrite.	Öppna ett projektklipp i Källa för att infoga eller skriva över.
+	Open Help first	Öppna Hjälp först
+	Open or start a project first.	Öppna eller starta ett projekt först.
+	Open scripts	Öppnade manus
+	Operator	Operator
+	Ordering	Ordning
+	Outline	Kontur
+	Outline Color	Konturfärg
+	Outline Width	Konturbredd
+	Pace	Tempo
+	Part of the file was not imported as it is	En del av filen importerades inte som den är
+	Part of {model} is downloaded ({size}).	En del av {model} har hämtats ({size}).
+	Passed	Godkänd
+	Paste Track Style	Klistra in spårstil
+	Pasted text exceeds the 4 MiB limit.	Den inklistrade texten överskrider gränsen på 4 MiB.
+	Peak Amplitude:	Toppamplitud:
+	Picture	Bild
+	Pixel Aspect Ratio	Pixelproportioner
+	Plain Text (.txt)	Oformaterad text (.txt)
+	Plain text .txt supported.	Oformaterad text (.txt) stöds.
+	Plain-text script	Manus i oformaterad text
+	Play take	Spela upp tagning
+	Play the selected take in Source.	Spela upp den markerade tagningen i Källa.
+	Play the take and click candle rows to time script marks.	Spela upp tagningen och klicka på täckningslinjernas rader för att tidsätta manusmärken.
+	Playing in time	Spelar upp i realtid
+	Pre-roll	Förrullning
+	Pre-Roll Playback	Uppspelning med förrullning
+	Presets can't be renamed here.	Det går inte att byta namn på förinställningar här.
+	Preview File Format	Filformat för förhandsgranskning
+	Previous match	Föregående träff
+	Previous match (Shift+Enter)	Föregående träff (Shift+Enter)
+	Project Auto Save	Autosparning av projekt
+	Project Name	Projektnamn
+	Projection	Projektion
+	Property	Egenskap
+	Property name	Egenskapsnamn
+	Quantizer	Kvantiserare
+	R	R
+	Read the Lined Script guide	Läs guiden om linjerat manus
+	Reattach this candle's source first.	Länka om täckningslinjens källa först.
+	Rebind to Selected Project Clip	Koppla till markerat projektklipp
+	Recent Projects	Senaste projekt
+	Reconnect every matching candle in all scripts. Matching footage keeps its marks; other replacements require review.	Återanslut alla matchande täckningslinjer i alla manus. Matchande material behåller sina märken; andra ersättningar måste granskas.
+	Reconnect matching candles	Återanslut matchande täckningslinjer
+	Reconnect matching practice candles. Changes reset when you leave Help.	Återanslut matchande täckningslinjer i övningen. Ändringarna återställs när du lämnar Hjälp.
+	Reconnect the candle’s source first.	Återanslut täckningslinjens källa först.
+	Reconnected {count} Script candle(s)	Återanslöt {count} täckningslinje(r) i manus
+	Record script marks	Spela in manusmärken
+	Reference track	Referensspår
+	Relink canceled; Script marks were preserved.	Omlänkningen avbröts; manusmärkena har bevarats.
+	Remove from Recent Files	Ta bort från Senaste filer
+	Remove {model}, {size}	Ta bort {model}, {size}
+	Remove {name} from Recent Files	Ta bort {name} från Senaste filer
+	Removed {model}, {size}.	Tog bort {model}, {size}.
+	Remove…	Ta bort…
+	Renderer	Renderare
+	Replace and Clear Marks	Ersätt och rensa märken
+	Replace matching candles and clear their marks?	Vill du ersätta matchande täckningslinjer och rensa deras märken?
+	Replace take?	Vill du ersätta tagningen?
+	Resize folders	Ändra storlek på mappar
+	Response	Frekvensgång
+	Restore Program Monitor	Återställ programmonitor
+	Review Script marks	Granska manusmärken
+	Row spacing	Radavstånd
+	Rulers	Linjaler
+	Save Caption Style Preset	Spara förinställning för undertextstil
+	Save changes to “{name}” before closing?	Spara ändringar i ”{name}” innan du stänger?
+	Save Current Style as Preset…	Spara aktuell stil som förinställning…
+	Scope	Omfång
+	Scope settings	Inställningar för scopes
+	Script	Manus
+	Script help	Manushjälp
+	Script line	Manusrad
+	Script mark	Manusmärke
+	Script section copied	Manusavsnittet kopierades
+	Script settings	Manusinställningar
+	Script text exceeds the 4 MiB import limit	Manustexten överskrider importgränsen på 4 MiB
+	Script text needs room for five leading setup lines	Manustexten behöver plats för fem inledande rader för kamerauppställningar
+	Script toolbar	Verktygsfält för manus
+	Search all source transcripts	Sök i alla källtranskriptioner
+	Search captions	Sök i undertexter
+	Search could not start: {error}	Sökningen kunde inte starta: {error}
+	Search failed; the project is unchanged	Sökningen misslyckades; projektet har inte ändrats
+	Search graphics text	Sök i grafiktext
+	Search limit reached. Refine your query.	Sökgränsen har nåtts. Förfina sökningen.
+	Search results	Sökresultat
+	Search status	Sökstatus
+	Search text	Sök i text
+	Search transcript	Sök i transkription
+	Search worker stopped	Sökprocessen stoppades
+	Searching…	Söker…
+	Segmentation	Segmentering
+	Select a candle first.	Markera en stapel först.
+	Select one available media clip, subclip, or multicamera source in Project first.	Markera ett tillgängligt mediaklipp, delklipp eller en flerkamerakälla i Projekt först.
+	Select Playback Resolution	Välj uppspelningsupplösning
+	Select the candle row, find the frame in Source, and click “Add script mark”. Click the mark to cue Source half a second early by default.	Markera stapelraden, leta upp bildrutan i Källa och klicka på ”Lägg till skriptmärke”. När du klickar på märket ställs Källa som standard en halv sekund tidigare.
+	Select the rows the take covers. Drag a clip or group from the Project panel onto that selection.	Markera raderna som tagningen täcker. Dra ett klipp eller en grupp från panelen Projekt till markeringen.
+	Select Zoom Level	Välj zoomnivå
+	Send level	Send-nivå
+	Send slot	Send-fack
+	Send slot {n}	Send-fack {n}
+	Set selected candle rows to the current color; right-click for palette	Ge markerade stapelrader den aktuella färgen; högerklicka för paletten
+	Setup	Konfiguration
+	Shot/Take	Bild/tagning
+	Show Help script	Visa Hjälp-skriptet
+	Show line numbers	Visa radnummer
+	Show page controls	Visa sidkontroller
+	Show row colors	Visa radfärger
+	Show: Search fields	Visa: Sökfält
+	Signal scale	Signalskala
+	Slip Monitor	Slip-monitor
+	Source: {author} ({source})	Källa: {author} ({source})
+	Space between the outer edges of script marks on adjacent takes.	Avstånd mellan ytterkanterna på skriptmärken för intilliggande tagningar.
+	Stabilizing	Stabiliserar
+	Start	Start
+	Start a project	Starta ett projekt
+	Step #1: Import a script	Steg 1: Importera ett skript
+	Step #2: Add clips	Steg 2: Lägg till klipp
+	Step #3: Follow candles	Steg 3: Följ staplarna
+	Step #4: Add marks	Steg 4: Lägg till märken
+	Step #{number}: {answer}	Steg {number}: {answer}
+	Stop take playback	Stoppa uppspelningen av tagningen
+	Stop the running take before marking another candle.	Stoppa den pågående tagningen innan du markerar en annan stapel.
+	Subclip:	Delklipp:
+	Synthesizing speech	Syntetiserar tal
+	Synthesizing…	Syntetiserar…
+	T	Ö
+	Target	Mål
+	Target Duration	Mållängd
+	Temperature (K)	Temperatur (K)
+	Template Name	Mallnamn
+	Template: {name}	Mall: {name}
+	Templates	Mallar
+	Text colour	Textfärg
+	Text layer	Textlager
+	Text size	Textstorlek
+	That session was already recovered or discarded.	Den sessionen har redan återställts eller kastats.
+	That’s the candle. It shows which rows the take covers. Double-click the candle or its thumbnail to open the take in Source. Press Space to play.	Det där är stapeln. Den visar vilka rader tagningen täcker. Dubbelklicka på stapeln eller dess miniatyr för att öppna tagningen i Källa. Tryck på Space för att spela upp.
+	The clip or the sequence changed while the Clip Mismatch question was open; the edit was not made.	Klippet eller sekvensen ändrades medan frågan Klipp matchar inte var öppen; snittet gjordes inte.
+	The connected displays changed. Choose again.	De anslutna skärmarna ändrades. Välj igen.
+	The control server can't listen on 127.0.0.1:{port}: {error}	Kontrollservern kan inte lyssna på 127.0.0.1:{port}: {error}
+	The download failed. Check your connection and try again.	Hämtningen misslyckades. Kontrollera anslutningen och försök igen.
+	The frame rate changed. Reopen the marker to continue.	Bildfrekvensen ändrades. Öppna markören igen för att fortsätta.
+	The mask could not be placed on the clip	Masken kunde inte placeras på klippet
+	The other download has ended. You can download the model now.	Den andra hämtningen är klar. Nu kan du hämta modellen.
+	the presets folder is not available in this session	mappen för förinställningar är inte tillgänglig i den här sessionen
+	The speech model is downloaded. Another project was opened meanwhile, so nothing was transcribed.	Talmodellen är hämtad. Ett annat projekt öppnades under tiden, så ingenting transkriberades.
+	The speech model is still downloading. Transcribe again when it has finished.	Talmodellen hämtas fortfarande. Transkribera igen när den är klar.
+	There is no folder at this location	Det finns ingen mapp på den här platsen
+	These are the settings of “{name}”, which is no longer the active sequence. Cancel and open Sequence Settings again.	Det här är inställningarna för ”{name}”, som inte längre är den aktiva sekvensen. Avbryt och öppna Sekvensinställningar igen.
+	These are the terms each publisher states. Read them before you download.	Det här är villkoren som varje förlag anger. Läs dem innan du hämtar.
+	These tracks belong to a sequence that is no longer active. Make it active again, or cancel.	De här spåren tillhör en sekvens som inte längre är aktiv. Gör den aktiv igen eller avbryt.
+	This format does not support 16 bit	Det här formatet stöder inte 16 bitar
+	This Nightly window can't take AI agents. Use the stable FilmCraft for them, or plain filmcraft-cli mcp --headless, which works without a window.	Det här Nightly-fönstret kan inte ta emot AI-agenter. Använd den stabila FilmCraft för dem, eller bara filmcraft-cli mcp --headless, som fungerar utan fönster.
+	This project is open	Det här projektet är öppet
+	This project is open. Saved: {modified}	Det här projektet är öppet. Sparat: {modified}
+	This replacement could be different footage. Old script marks would point to the wrong frames.	Ersättningen kan vara annat material. Gamla skriptmärken skulle peka på fel bildrutor.
+	This updates every matching candle in all scripts.	Detta uppdaterar alla matchande staplar i alla skript.
+	This updates matching candles in Help.	Detta uppdaterar matchande staplar i Hjälp.
+	Thumbnail size	Miniatyrstorlek
+	Thumbnail width; picture keeps a 16:9 aspect ratio	Miniatyrbredd; bilden behåller bildförhållandet 16:9
+	Time ruler	Tidslinjal
+	Timebase	Tidbas
+	Times	Tider
+	To mark during playback, select a candle and choose Record. Click its rows as you hear each line. Click Record again to stop.	Om du vill markera under uppspelning markerar du en stapel och väljer Spela in. Klicka på dess rader medan du hör varje replik. Klicka på Spela in igen för att stoppa.
+	Toggle off-screen passage	Slå på/av passage utanför bild
+	Total Duration: {value}	Total längd: {value}
+	Tracking method	Spårningsmetod
+	Transcribing a long recording keeps the editor busy until it finishes.	Transkribering av en lång inspelning håller programmet upptaget tills den är klar.
+	Transcript Export Settings	Inställningar för export av transkription
+	Transcript words	Transkriptionsord
+	Transcription runs on this computer; the audio is not sent anywhere.	Transkriberingen körs på den här datorn; ljudet skickas ingenstans.
+	Transfer curve	Överföringskurva
+	Transition	Övergång
+	Transition controls	Övergångskontroller
+	Transition settings	Övergångsinställningar
+	Transition timeline	Övergångstidslinje
+	Transport	Transport
+	Trim Monitor	Trimmonitor
+	True Peak	True peak
+	Try Again	Försök igen
+	Type what you want the voice to say	Skriv vad rösten ska säga
+	Type: {value}	Typ: {value}
+	UI	Gränssnitt
+	Untitled Script	Namnlöst skript
+	Update check is not supported in the web browser.	Sökning efter uppdateringar stöds inte i webbläsaren.
+	Use a query of at most {count} bytes.	Använd en sökfråga på högst {count} byte.
+	Use at most {count} words.	Använd högst {count} ord.
+	USER	ANVÄNDARE
+	Uses	Användningar
+	Variations	Variationer
+	Vertical text cannot wrap in a box	Lodrät text kan inte radbrytas i en ruta
+	video	video
+	video + audio	video + ljud
+	Video {n}	Video {n}
+	Video: {value}	Video: {value}
+	Vocal pitch	Röstens tonhöjd
+	Weights licence: 	Licens för vikter: 
+	What’s a lined script for?	Vad används ett linjerat skript till?
+	What’s the vertical line?	Vad är den lodräta linjen?
+	White balance	Vitbalans
+	With	Med
+	Wrap margin	Radbrytningsmarginal
+	X	X
+	Y	Y
+	Yl	Gu
+	{count} matches lie outside their source and are not listed.	{count} träffar ligger utanför sin källa och visas inte.
+	{count} results · {sources} transcribed · {missing} not transcribed	{count} resultat · {sources} transkriberade · {missing} inte transkriberade
+	{count} words over 8 KB were not searched.	{count} ord över 8 KB söktes inte igenom.
+	{current} of {count}	{current} av {count}
+	{db} dB	{db} dB
+	{ext} Project	{ext}-projekt
+	{field} (metadata)	{field} (metadata)
+	{label}:	{label}:
+	{label}: the proxy was made from another file than the clip uses now, so the original plays. Create Proxies makes a new one.	{label}: proxyn skapades från en annan fil än den klippet använder nu, så originalet spelas upp. Skapa proxyer skapar en ny.
+	{model} is downloaded ({size}).	{model} är hämtad ({size}).
+	{model} is not downloaded. Transcribe asks before downloading it.	{model} är inte hämtad. Transkribera frågar innan den hämtas.
+	{name} on/off	{name} på/av
+	{name} removed from Recent Files	{name} har tagits bort från Senaste filer
+	{name} was exported with these changes:	{name} exporterades med följande ändringar:
+	{name} was imported with these changes:	{name} importerades med följande ändringar:
+	{name} · {mode} · {secs} s	{name} · {mode} · {secs} s
+	{name} — {width} × {height}	{name} — {width} × {height}
+	{name} — {width} × {height} (Primary)	{name} — {width} × {height} (primär)
+	{name}: open or create a project first	{name}: öppna eller skapa ett projekt först
+	{n} bins	{n} binar
+	{n} Script-linked clip(s) still need review. Select each remaining source to relink.	{n} manuskopplade klipp behöver fortfarande granskas. Markera varje återstående källa för att länka om.
+	{points} pt	{points} pt
+	{seconds} s	{seconds} s
+	{set}: {keys} now runs {runs}, not {command}.	{set}: {keys} kör nu {runs}, inte {command}.
+	{voice} (download)	{voice} (hämta)
+	{v}/s	{v}/s
+	{width} px	{width} px
+	“{name}” already exists in this folder	”{name}” finns redan i den här mappen
