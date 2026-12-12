@@ -295,28 +295,17 @@ fn os_files_dropped_under_an_interface_zoom_land_at_the_desktop_pointer() {
 
 /// A 24 fps ProRes movie of `frames` frames, with its sound when `audio` (our own encoder).
 fn movie(name: &str, frames: i64, audio: bool) -> PathBuf {
-    use filmcraft_engine::project::{ItemKind, Label, MediaClip, MediaRef, Project, SequenceSettings, TrackKind};
+    use filmcraft_engine::project::{Label, Project, SequenceSettings, TrackKind};
     use filmcraft_media::generators::GeneratorSource;
-    use filmcraft_media::{DemoScene, Generator, MediaSource};
+    use filmcraft_media::{DemoScene, Generator};
     use filmcraft_time::{FrameRate, Tick, TimeRange};
 
     let path = fixture(name);
     let (w, h, rate) = (64, 36, FrameRate::FPS_24);
     let dur = rate.tick_of(frames);
-    let src = GeneratorSource::new(Generator::Demo(DemoScene::OceanSunset), w, h, rate, dur);
-    let clip = MediaClip {
-        media: MediaRef::Generator(Generator::Demo(DemoScene::OceanSunset)),
-        info: src.info().clone(),
-        interpret: Default::default(),
-        mark_in: None,
-        mark_out: None,
-        markers: vec![],
-        offline: false,
-        proxy: None,
-        identity: None,
-    };
+    let source = || GeneratorSource::new(Generator::Demo(DemoScene::OceanSunset), w, h, rate, dur);
     let mut p = Project::new("fixture");
-    let item = p.add_item("scene", Label::Iris, ItemKind::Media(Box::new(clip)), None);
+    let item = filmcraft_engine::demo::add_generator(&mut p, &filmcraft_engine::MediaPool::default(), source(), "scene", Label::Iris, None);
     let seq = p.new_sequence("s", SequenceSettings { width: w, height: h, frame_rate: rate, ..Default::default() }, 1, usize::from(audio), None);
     let range = TimeRange::new(Tick::ZERO, dur);
     let mut v = p.make_track_item(item, TrackKind::Video, Tick::ZERO, range, rate).unwrap();
@@ -334,7 +323,7 @@ fn movie(name: &str, frames: i64, audio: bool) -> PathBuf {
         include_audio: audio,
         ..Default::default()
     };
-    let shared: filmcraft_media::SharedSource = std::sync::Arc::new(src);
+    let shared: filmcraft_media::SharedSource = std::sync::Arc::new(source().with_name("scene"));
     let provider = move |id| (id == item).then(|| shared.clone());
     filmcraft_engine::export::export(&std::sync::Arc::new(p), seq, &settings, &provider, &Default::default()).unwrap();
     path
