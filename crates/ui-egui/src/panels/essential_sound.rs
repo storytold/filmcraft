@@ -1,667 +1,563 @@
-//! Essential Sound panel: Browse / Edit tabs, audio-type assignment, per-type collapsible sections
-//! (Loudness, Repair, Clarity, Creative, Ducking, Duration, Pan) with switch + slider rows, presets,
-//! and the Clip Volume / Mute footer. Every control runs an `essentialSound.*` command (slider drags
-//! are one undo step), so the panel, MCP and the control channel share one code path.
-//!
-//! Automation ids: `essentialSound.tab.<Browse|Edit>`, `essentialSound.type.<Dialogue|Music|SFX|
-//! Ambience>`, `essentialSound.clearType`, `essentialSound.preset` (+ `.save`, `.delete`,
-//! `.name`, `.ok`), `essentialSound.section.<Name>` (twirl) and `.toggle` (switch), setting rows by
-//! key (`essentialSound.repair.noise.on`, `essentialSound.repair.noise.amount`,
-//! `essentialSound.clarity.eqPreset`…), `essentialSound.autoMatch`,
-//! `essentialSound.ducking.against.<Type>`, `essentialSound.generateDucking`,
-//! `essentialSound.volume.on` / `.levelDb`, `essentialSound.mute`, and in Browse
-//! `essentialSound.browse.<Type>.<preset>`.
+//! Essential Sound: audio types, presets, clip processing and volume.
 
-use egui::{Align2, Color32, Painter, Rect, Sense, Stroke, StrokeKind, pos2, vec2};
+use std::cell::RefCell;
+
+use craft::behavior::{DisplayOrder, EditEvent, IconId, ItemSource, Mixed, SelectionChange};
+use craft::ui::buttons::{Button, ToggleButton};
+use craft::ui::choice::{Segmented, Switch};
+use craft::ui::contract::{
+    Bind, CollectionEvent, Entry, FieldLayout, Gap, LabelKind, LeadSource, Props as _, RowAlign, Show as _, ShowCollection as _, ShowContainer as _, SideLabel,
+    Sizing,
+};
+use craft::ui::display::{Shade, Text};
+use craft::ui::form::{Field, FieldDecimals, SliderField, SliderFieldLayout};
+use craft::ui::layout_components::{Row, Stack};
+use craft::ui::list::{List, ListRow, TreeLeaves};
+use craft::ui::patterns::presets::{NamedPresetEvent, NamedPresetRow, NamedPresetStyle, PickerField, PresetPicker, PresetRow, PresetSource, PresetState};
+use craft::ui::pickers::Select;
+use craft::ui::runtime::env::UnitKind;
+use craft::ui::sections::{FooterEdge, HeaderStrength, Panel, Section as UiSection, TitleRow};
+use craft::ui::tabs::{Tab, TabKind, TabStrip};
+use craft::ui::text::NumberLook;
+use craft::ui::text::{FieldLook, NumberField};
+use craft::ui::value_drag::Slider;
 use filmcraft_project::TrackItem;
 use filmcraft_project::essential::{self as es, AudioType, EssentialSound, Section, Slot};
+use serde::Serialize;
 use serde_json::{Value, json};
 
 use crate::FilmcraftApp;
-use crate::icons::{self, Icon};
-use crate::theme::Tokens;
 
-const PAD: f32 = 14.0;
-const FOOTER_H: f32 = 86.0;
-
-/// A command to run after layout.
-type Actions = Vec<(String, Value)>;
-
-struct Ctx<'a> {
-    t: Tokens,
-    auto: &'a mut crate::automation::Registry,
-    actions: Actions,
-    clips: Vec<u64>,
+/// The unit a slider shows: a kind the framework knows, or plain text for a quantity it has no kind for.
+#[derive(Clone, Copy)]
+enum Unit {
+    Kind(UnitKind),
+    Text(&'static str),
 }
 
-impl Ctx<'_> {
-    fn run(&mut self, cmd: &str, mut p: Value) {
-        if p.get("clips").is_none() && !cmd.ends_with("deletePreset") {
-            p["clips"] = json!(self.clips);
-        }
-        self.actions.push((cmd.to_string(), p));
-    }
-    fn set(&mut self, key: &str, v: Value, begin: bool) {
-        self.run("essentialSound.set", json!({"key": key, "value": v, "begin": begin}));
-    }
+enum Action {
+    Command(&'static str, Value),
+    Edit(String, EditEvent<Value>, Value),
+    Notice(String),
 }
 
-pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
-    let t = app.tokens;
-    let clip_ids = filmcraft_engine::essential_sound::targets(&app.session, &Value::Null);
-    let items: Vec<TrackItem> =
-        app.session.active_sequence().map(|seq| clip_ids.iter().filter_map(|c| seq.find_item(*c).map(|(_, i)| i.clone())).collect()).unwrap_or_default();
-    let presets = filmcraft_engine::essential_sound::presets(&app.session);
-    let tab = if app.ui.essential_sound_tab == "Browse" { "Browse" } else { "Edit" };
-    let mut cx = Ctx { t, auto: &mut app.auto, actions: Vec::new(), clips: clip_ids.iter().map(|c| c.0).collect() };
-    let painter = ui.painter().clone();
-    painter.rect_filled(rect, 0.0, t.panel_bg);
-    // ---- Browse | Edit
-    let mut x = rect.min.x + PAD;
-    let ty = rect.min.y + 16.0;
-    let mut new_tab = None;
-    for name in ["Browse", "Edit"] {
-        let shown = if name == "Browse" { tl!("Browse") } else { tl!("Edit") };
-        let g = painter.layout_no_wrap(shown.to_string(), Tokens::ui(12.5), t.text);
-        let r = Rect::from_min_size(pos2(x, ty - 9.0), vec2(g.size().x, 20.0));
-        let resp = ui.interact(r, egui::Id::unique(("es-tab", name)), Sense::click());
-        let col = if name == tab || resp.hovered() { t.text } else { t.text_dim };
-        painter.text(pos2(x, ty), Align2::LEFT_CENTER, shown, Tokens::ui(12.5), col);
-        if name == tab {
-            painter.line_segment([pos2(x, ty + 10.0), pos2(x + g.size().x, ty + 10.0)], Stroke::new(1.5, t.text));
-        }
-        cx.auto.add(&format!("essentialSound.tab.{name}"), r, name);
-        if resp.clicked() {
-            new_tab = Some(name.to_string());
-        }
-        x += g.size().x + 22.0;
+type Actions = RefCell<Vec<Action>>;
+
+struct Tabs;
+impl DisplayOrder<usize> for Tabs {
+    fn len(&self) -> usize {
+        2
     }
-    let body = Rect::from_min_max(pos2(rect.min.x, rect.min.y + 32.0), rect.max);
-    if tab == "Browse" {
-        browse(ui, &mut cx, body, &presets, &items);
-    } else {
-        edit(ui, &mut cx, body, &items, &presets, app.ui.collapsed_fx.clone(), app.ui.expanded_fx.clone());
+    fn key(&self, at: usize) -> usize {
+        at
     }
-    if let Some(n) = new_tab {
-        app.ui.essential_sound_tab = n;
-    }
-    // section twirls are UI state; everything else is a command
-    for (cmd, p) in std::mem::take(&mut cx.actions) {
-        if cmd == "ui.twirl" {
-            let key = p["key"].as_str().unwrap_or_default().to_string();
-            if p["open"].as_bool().unwrap_or(false) {
-                app.ui.collapsed_fx.retain(|k| *k != key);
-                app.ui.expanded_fx.push(key);
+}
+impl ItemSource<usize> for Tabs {}
+
+fn icon(kind: AudioType) -> IconId {
+    IconId::new(match kind {
+        AudioType::Dialogue => "note",
+        AudioType::Music => "music_note",
+        AudioType::Sfx => "sound_effect",
+        AudioType::Ambience => "ambience",
+    })
+}
+
+fn command(actions: &Actions, name: &'static str, params: Value) {
+    actions.borrow_mut().push(Action::Command(name, params));
+}
+
+fn edits<T: Serialize>(actions: &Actions, key: &str, events: impl IntoIterator<Item = EditEvent<T>>, scale: f64) {
+    for event in events {
+        let event = event.map(|value| {
+            let value = serde_json::to_value(value).unwrap_or(Value::Null);
+            if scale != 1.0
+                && let Some(n) = value.as_f64()
+            {
+                json!(n * scale)
             } else {
-                app.ui.expanded_fx.retain(|k| *k != key);
-                app.ui.collapsed_fx.push(key);
-            }
-            continue;
-        }
-        if let Err(e) = app.session.execute(&cmd, p) {
-            app.ui.status = e.to_string();
-        }
-    }
-}
-
-// ------------------------------------------------------------------------------------- browse
-
-fn browse(ui: &mut egui::Ui, cx: &mut Ctx, rect: Rect, presets: &[es::Preset], items: &[TrackItem]) {
-    let t = cx.t;
-    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink2(vec2(PAD, 4.0))).id_salt("es-browse"));
-    egui::ScrollArea::vertical().auto_shrink([false, false]).show(&mut child, |ui| {
-        ui.set_max_width(ui.available_width() - 10.0);
-        if items.is_empty() {
-            ui.label(egui::RichText::new(tl!("Select audio clips, then click a preset to apply it.")).color(t.text_faint).size(11.5));
-        }
-        for kind in AudioType::ALL {
-            ui.add_space(8.0);
-            let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::hover());
-            type_icon(ui.painter(), Rect::from_center_size(pos2(r.min.x + 8.0, r.center().y), vec2(16.0, 16.0)), kind, t.text);
-            ui.painter().text(pos2(r.min.x + 24.0, r.center().y), Align2::LEFT_CENTER, crate::i18n::t(kind.label()), Tokens::semibold(12.5), t.text);
-            for p in presets.iter().filter(|p| p.kind == kind) {
-                let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::click());
-                if resp.hovered() {
-                    ui.painter().rect_filled(r, 2.0, t.hover);
-                }
-                let name = if p.builtin { crate::i18n::t(&p.name).to_string() } else { tlf!("{name} (user)", name = p.name) };
-                ui.painter().text(
-                    pos2(r.min.x + 24.0, r.center().y),
-                    Align2::LEFT_CENTER,
-                    name,
-                    Tokens::ui(12.0),
-                    if items.is_empty() { t.text_dim } else { t.text },
-                );
-                cx.auto.add(&format!("essentialSound.browse.{}.{}", kind.label(), p.name), r, &p.name);
-                if resp.clicked() && !items.is_empty() {
-                    cx.run("essentialSound.applyPreset", json!({"type": kind.id(), "preset": p.name}));
-                }
-            }
-        }
-    });
-}
-
-// ------------------------------------------------------------------------------------- edit
-
-fn edit(ui: &mut egui::Ui, cx: &mut Ctx, rect: Rect, items: &[TrackItem], presets: &[es::Preset], collapsed: Vec<String>, expanded: Vec<String>) {
-    let t = cx.t;
-    if items.is_empty() {
-        crate::dock::placeholder(ui, rect, &t, tl!("Select audio clips to edit them here"));
-        return;
-    }
-    let mut kinds: Vec<Option<AudioType>> = items.iter().map(|i| i.essential.as_ref().map(|e| e.kind)).collect();
-    kinds.dedup();
-    let title = if items.len() > 1 { tl!("Multiple Clips Selected").to_string() } else { items[0].name.clone() };
-    let body = Rect::from_min_max(rect.min, pos2(rect.max.x, rect.max.y - FOOTER_H));
-    let mut child =
-        ui.new_child(egui::UiBuilder::new().max_rect(Rect::from_min_max(body.min + vec2(PAD, 2.0), body.max - vec2(PAD - 2.0, 2.0))).id_salt("es-edit"));
-    let typed = items.iter().find_map(|i| i.essential.clone());
-    egui::ScrollArea::vertical().auto_shrink([false, false]).show(&mut child, |ui| {
-        ui.set_max_width(ui.available_width() - 10.0);
-        ui.label(egui::RichText::new(&title).font(Tokens::semibold(14.0)).color(t.text));
-        ui.add_space(6.0);
-        match (&kinds[..], &typed) {
-            ([Some(_)], Some(st)) => typed_body(ui, cx, st, items, presets, &collapsed, &expanded),
-            _ => {
-                if kinds.len() > 1 {
-                    ui.label(
-                        egui::RichText::new(tl!("The selected clips have different audio types. Assign one type to edit them together."))
-                            .color(t.text_dim)
-                            .size(11.5),
-                    );
-                } else {
-                    ui.label(egui::RichText::new(tl!("Assign an audio type to the selection:")).color(t.text_dim).size(12.0));
-                }
-                ui.add_space(6.0);
-                for kind in AudioType::ALL {
-                    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 46.0), Sense::click());
-                    let p = ui.painter();
-                    p.rect_filled(r.shrink(2.0), 4.0, if resp.hovered() { t.hover } else { t.field_bg });
-                    p.rect_stroke(r.shrink(2.0), 4.0, Stroke::new(1.0, t.field_border), StrokeKind::Inside);
-                    type_icon(p, Rect::from_center_size(pos2(r.min.x + 26.0, r.center().y), vec2(22.0, 22.0)), kind, t.text);
-                    p.text(pos2(r.min.x + 50.0, r.center().y), Align2::LEFT_CENTER, crate::i18n::t(kind.label()), Tokens::semibold(13.0), t.text);
-                    cx.auto.add(&format!("essentialSound.type.{}", kind.label()), r, kind.label());
-                    if resp.clicked() {
-                        cx.run("essentialSound.setType", json!({"type": kind.id()}));
-                    }
-                }
-            }
-        }
-        ui.add_space(24.0);
-    });
-    footer(ui, cx, Rect::from_min_max(pos2(rect.min.x, rect.max.y - FOOTER_H), rect.max), typed.as_ref());
-}
-
-#[allow(clippy::too_many_arguments)]
-fn typed_body(ui: &mut egui::Ui, cx: &mut Ctx, st: &EssentialSound, items: &[TrackItem], presets: &[es::Preset], collapsed: &[String], expanded: &[String]) {
-    let t = cx.t;
-    let kind = st.kind;
-    // type badge + Clear Audio Type
-    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::hover());
-    type_icon(ui.painter(), Rect::from_center_size(pos2(r.min.x + 10.0, r.center().y), vec2(18.0, 18.0)), kind, t.text);
-    ui.painter().text(pos2(r.min.x + 28.0, r.center().y), Align2::LEFT_CENTER, crate::i18n::t(kind.label()), Tokens::ui(12.5), t.text);
-    let br = Rect::from_min_max(pos2(r.max.x - 122.0, r.min.y + 3.0), pos2(r.max.x, r.max.y - 3.0));
-    if button(ui, cx, br, tl!("Clear Audio Type"), "essentialSound.clearType") {
-        cx.run("essentialSound.clearType", json!({}));
-    }
-    ui.add_space(6.0);
-    // Preset: [▾] save delete
-    ui.label(egui::RichText::new(tl!("Preset:")).color(t.text_dim).size(12.0));
-    let mine: Vec<&es::Preset> = presets.iter().filter(|p| p.kind == kind).collect();
-    let current = if st.preset.is_empty() { tl!("(Custom)").to_string() } else { crate::i18n::t(&st.preset).to_string() };
-    let mut picked = None;
-    let draft_id = egui::Id::unique("es-preset-draft");
-    let mut draft: Option<String> = ui.data(|d| d.get_temp(draft_id));
-    ui.horizontal(|ui| {
-        let w = ui.available_width() - 56.0;
-        let cb = crate::legacy_dropdown::Dropdown::from_id_salt("es-preset").selected_text(&current).width(w).show_ui(ui, |ui| {
-            for p in &mine {
-                if ui.selectable_label(p.name == st.preset, &p.name).clicked() {
-                    picked = Some(p.name.clone());
-                }
+                value
             }
         });
-        cx.auto.add("essentialSound.preset", cb.response.rect, "Preset");
-        let (sr, sresp) = ui.allocate_exact_size(vec2(22.0, 22.0), Sense::click());
-        save_icon(ui.painter(), sr.shrink(3.0), if sresp.hovered() { t.text } else { t.text_dim });
-        cx.auto.add("essentialSound.preset.save", sr, "Save Preset");
-        if sresp.clicked() {
-            draft = Some(String::new());
-        }
-        let deletable = mine.iter().any(|p| !p.builtin && p.name == st.preset);
-        let (dr, dresp) = ui.allocate_exact_size(vec2(22.0, 22.0), Sense::click());
-        icons::paint(ui.painter(), dr.shrink(3.0), Icon::Trash, if deletable { t.text_dim } else { t.text_faint });
-        cx.auto.add("essentialSound.preset.delete", dr, "Delete Preset");
-        if dresp.clicked() && deletable {
-            cx.run("essentialSound.deletePreset", json!({"name": st.preset, "type": kind.id()}));
-        }
-    });
-    if let Some(name) = picked {
-        cx.run("essentialSound.applyPreset", json!({"preset": name}));
-    }
-    if let Some(mut d) = draft.take() {
-        let mut done = false;
-        ui.horizontal(|ui| {
-            let r = crate::widgets::accessible_name(
-                ui.add(egui::TextEdit::singleline(&mut d).hint_text(tl!("Preset name")).desired_width(ui.available_width() - 70.0)),
-                "Preset name",
-            );
-            cx.auto.add("essentialSound.preset.name", r.rect, "Preset name");
-            let ok = ui.button(tl!("Save"));
-            cx.auto.add("essentialSound.preset.ok", ok.rect, "Save");
-            if (ok.clicked() || (r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)))) && !d.trim().is_empty() {
-                cx.run("essentialSound.savePreset", json!({"name": d.trim()}));
-                done = true;
-            }
-            if crate::framework::escape_pressed(ui.ctx()) {
-                done = true;
-            }
-        });
-        ui.data_mut(|m| {
-            if done {
-                m.remove::<String>(draft_id);
-            } else {
-                m.insert_temp(draft_id, d);
-            }
-        });
-    } else {
-        ui.data_mut(|m| m.remove::<String>(draft_id));
-    }
-    ui.add_space(10.0);
-    for sec in kind.sections() {
-        let key = format!("essentialSound:{}", sec.label());
-        let default_open = !matches!(sec, Section::Loudness | Section::Pan | Section::Duration);
-        let open = if default_open { !collapsed.contains(&key) } else { expanded.contains(&key) };
-        let enabled = sec.key().and_then(|k| st.get(k)).and_then(|v| v.as_bool());
-        if section_header(ui, cx, *sec, open, enabled, &key) {
-            ui.add_space(4.0);
-            let on = enabled.unwrap_or(true);
-            match sec {
-                Section::Loudness => loudness(ui, cx, st, items),
-                Section::Repair => {
-                    slot(ui, cx, tl!("Reduce Noise"), "repair.noise", st.repair.noise, on);
-                    slot(ui, cx, tl!("Reduce Rumble"), "repair.rumble", st.repair.rumble, on);
-                    slot(ui, cx, tl!("DeHum"), "repair.dehum", st.repair.dehum, on);
-                    choice_row(ui, cx, "repair.humHz", &["50 Hz", "60 Hz"], usize::from(st.repair.hum_hz == 60), on && st.repair.dehum.on, |i| {
-                        json!(if i == 1 { 60 } else { 50 })
-                    });
-                    slot(ui, cx, tl!("DeEss"), "repair.deess", st.repair.deess, on);
-                    slot(ui, cx, tl!("Reduce Reverb"), "repair.reverb", st.repair.reverb, on);
-                }
-                Section::Clarity => {
-                    slot(ui, cx, tl!("Dynamics"), "clarity.dynamics", st.clarity.dynamics, on);
-                    switch_row(ui, cx, tl!("EQ"), "clarity.eq.on", st.clarity.eq.on, on);
-                    let names: Vec<&str> = es::EQ_PRESETS.iter().map(|p| p.name).collect();
-                    combo(ui, cx, "clarity.eqPreset", &names, &st.clarity.eq_preset, on && st.clarity.eq.on);
-                    slider(ui, cx, tl!("Amount"), "clarity.eq.amount", st.clarity.eq.amount, (0.0, 10.0), 1, "", on && st.clarity.eq.on);
-                    switch_row(ui, cx, tl!("Enhance Speech"), "clarity.enhance.on", st.clarity.enhance.on, on);
-                    choice_row(
-                        ui,
-                        cx,
-                        "clarity.enhanceTone",
-                        &[tl!("Low Tone"), tl!("High Tone")],
-                        st.clarity.enhance_tone as usize,
-                        on && st.clarity.enhance.on,
-                        |i| json!(i),
-                    );
-                    slider(ui, cx, tl!("Mix"), "clarity.enhance.amount", st.clarity.enhance.amount, (0.0, 10.0), 1, "", on && st.clarity.enhance.on);
-                }
-                Section::Creative => {
-                    switch_row(ui, cx, tl!("Reverb"), "creative.reverb.on", st.creative.reverb.on, on);
-                    ui.label(egui::RichText::new(tl!("Preset:")).color(t.text_dim).size(12.0));
-                    let names: Vec<&str> = es::REVERB_PRESETS.iter().map(|p| p.name).collect();
-                    combo(ui, cx, "creative.reverbPreset", &names, &st.creative.reverb_preset, on && st.creative.reverb.on);
-                    slider(ui, cx, tl!("Amount"), "creative.reverb.amount", st.creative.reverb.amount, (0.0, 10.0), 1, "", on && st.creative.reverb.on);
-                    if kind == AudioType::Ambience {
-                        slot(ui, cx, tl!("Stereo Width"), "creative.width", st.creative.width, on);
-                    }
-                }
-                Section::Ducking => ducking(ui, cx, st, on),
-                Section::Duration => {
-                    ui.label(
-                        egui::RichText::new(tl!("Remixing music to a target duration is not available yet. Trim the clip and add a crossfade instead."))
-                            .color(t.text_faint)
-                            .size(11.5),
-                    );
-                }
-                Section::Pan => slider(ui, cx, tl!("Pan"), "pan.value", st.pan.value, (-100.0, 100.0), 1, "", on),
-            }
-            ui.add_space(8.0);
-        }
-    }
-    let r = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover()).0;
-    ui.painter().line_segment([r.left_top(), r.right_top()], Stroke::new(1.0, t.separator));
-}
-
-fn loudness(ui: &mut egui::Ui, cx: &mut Ctx, st: &EssentialSound, items: &[TrackItem]) {
-    let t = cx.t;
-    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 28.0), Sense::hover());
-    let br = Rect::from_min_size(r.min + vec2(0.0, 2.0), vec2(104.0, 24.0));
-    if button(ui, cx, br, tl!("Auto-Match"), "essentialSound.autoMatch") {
-        cx.run("essentialSound.autoMatch", json!({}));
-    }
-    let text = match (st.loudness.measured_lufs, st.loudness.target_lufs) {
-        (Some(m), Some(tg)) => format!("{m:.1} → {tg:.1} LUFS ({:+.1} dB)", st.loudness.gain_db),
-        _ => tl!("Not matched yet").to_string(),
-    };
-    ui.painter().text(pos2(br.max.x + 10.0, r.center().y), Align2::LEFT_CENTER, text, Tokens::ui(11.5), t.text_dim);
-    if items.len() > 1 {
-        ui.label(egui::RichText::new(tlf!("Matches each of the {n} clips on its own.", n = items.len())).color(t.text_faint).size(11.0));
+        let value = match &event {
+            EditEvent::Begin { before: Mixed::Same(value), .. } => value.clone(),
+            _ => event.value().cloned().unwrap_or(Value::Null),
+        };
+        actions.borrow_mut().push(Action::Edit(key.to_owned(), event, value));
     }
 }
 
-fn ducking(ui: &mut egui::Ui, cx: &mut Ctx, st: &EssentialSound, on: bool) {
-    let t = cx.t;
-    ui.label(egui::RichText::new(tl!("Duck against:")).color(t.text_dim).size(12.0));
-    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::hover());
-    let mut x = r.min.x;
-    for kind in AudioType::ALL {
-        let br = Rect::from_min_size(pos2(x, r.min.y + 2.0), vec2(30.0, 26.0));
-        let sel = st.ducking.against.contains(&kind);
-        let resp = ui.interact(br, egui::Id::unique(("es-duck", kind.id())), Sense::click());
-        ui.painter().rect_filled(
-            br,
-            4.0,
-            if sel {
-                cx.t.pressed
-            } else if resp.hovered() {
-                t.hover
-            } else {
-                Color32::TRANSPARENT
-            },
-        );
-        type_icon(ui.painter(), br.shrink(6.0), kind, if sel { t.text } else { t.text_faint });
-        cx.auto.add(&format!("essentialSound.ducking.against.{}", kind.label()), br, kind.label());
-        if resp.clicked() && on {
-            let mut v = st.ducking.against.clone();
-            if sel {
-                v.retain(|k| *k != kind);
-            } else {
-                v.push(kind);
-            }
-            cx.set("ducking.against", json!(v), true);
-        }
-        x += 34.0;
+fn switch(ui: &mut egui::Ui, actions: &Actions, label: &str, key: &str, value: bool, enabled: bool) {
+    let out = Switch::new(Bind::given(value)).label(label.to_string()).enabled(enabled).automation_key(format!("essentialSound.{key}")).show(ui);
+    edits(actions, key, out.events, 1.0);
+}
+
+/// How a slider shows its value: the range it shows, the factor that turns a shown value into the stored one, and the
+/// unit.
+struct Shown {
+    range: std::ops::RangeInclusive<f64>,
+    scale: f64,
+    unit: Option<Unit>,
+    /// The smallest change, which also gives the decimals the value shows: a tenth for the 0 to 10 amounts ("5.0"),
+    /// whole steps for milliseconds ("800 ms").
+    step: f64,
+}
+
+impl Shown {
+    /// The stored value as it is, with no unit.
+    fn plain(range: std::ops::RangeInclusive<f64>) -> Self {
+        Self { range, scale: 1.0, unit: None, step: 0.1 }
     }
-    let br = Rect::from_min_size(pos2(x + 4.0, r.min.y + 2.0), vec2(84.0, 26.0));
-    let resp = ui.interact(br, egui::Id::unique("es-duck-untyped"), Sense::click());
-    let sel = st.ducking.against_untyped;
-    ui.painter().rect_filled(
-        br,
-        4.0,
-        if sel {
-            cx.t.pressed
-        } else if resp.hovered() {
-            t.hover
-        } else {
-            Color32::TRANSPARENT
+}
+
+fn slider(ui: &mut egui::Ui, actions: &Actions, label: &str, key: &str, value: f64, shown: Shown, enabled: bool) {
+    let Shown { range, scale, unit, step } = shown;
+    // The value as plain text at the row's end, framed only while edited, with its step's decimals ("5.0"), as
+    // production read its sound values beside their sliders; a slot's slider, whose switch above names it, has its
+    // value on its own line, as production's.
+    let layout = if label.is_empty() { SliderFieldLayout::Inline } else { SliderFieldLayout::Stacked };
+    let mut field = SliderField::new(label.to_string(), Bind::given(value), range)
+        .step(step)
+        .layout(layout)
+        .field_decimals(FieldDecimals::Step)
+        .field_sizing(craft::ui::contract::Sizing::Content)
+        .enabled(enabled)
+        .automation_key(format!("essentialSound.{key}"));
+    match unit {
+        Some(Unit::Kind(kind)) => field = field.unit_kind(kind),
+        Some(Unit::Text(text)) => field = field.unit(text),
+        None => {}
+    }
+    let out = craft::ui::runtime::env::with_env(
+        ui,
+        |overrides| {
+            overrides.values.set(NumberLook::Plain);
         },
+        |ui| field.show(ui),
     );
-    ui.painter().text(br.center(), Align2::CENTER_CENTER, tl!("Untagged"), Tokens::ui(11.5), if sel { t.text } else { t.text_faint });
-    cx.auto.add("essentialSound.ducking.against.Untagged", br, "Untagged");
-    if resp.clicked() && on {
-        cx.set("ducking.againstUntyped", json!(!sel), true);
-    }
-    slider(ui, cx, tl!("Sensitivity"), "ducking.sensitivity", st.ducking.sensitivity, (0.0, 10.0), 1, "", on);
-    slider(ui, cx, tl!("Reduce By"), "ducking.reduceDb", st.ducking.reduce_db, (-40.0, 0.0), 1, " dB", on);
-    slider(ui, cx, tl!("Fades"), "ducking.fadeS", st.ducking.fade_s * 1000.0, (0.0, 5000.0), 0, " ms", on);
-    ui.add_space(4.0);
-    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::hover());
-    let br = Rect::from_min_size(r.min + vec2(0.0, 2.0), vec2(150.0, 24.0));
-    if button(ui, cx, br, tl!("Generate Keyframes"), "essentialSound.generateDucking") && on {
-        cx.run("essentialSound.generateDucking", json!({}));
-    }
+    edits(actions, key, out.edit.events, scale);
 }
 
-fn footer(ui: &mut egui::Ui, cx: &mut Ctx, rect: Rect, st: Option<&EssentialSound>) {
-    let t = cx.t;
-    let p = ui.painter();
-    p.line_segment([pos2(rect.min.x + PAD, rect.min.y + 4.0), pos2(rect.max.x - PAD, rect.min.y + 4.0)], Stroke::new(1.0, t.separator));
-    let Some(st) = st else { return };
-    // Clip Volume: switch, label, blue value, slider
-    let row = Rect::from_min_max(pos2(rect.min.x + PAD, rect.min.y + 12.0), pos2(rect.max.x - PAD, rect.min.y + 34.0));
-    if switch(ui, cx, Rect::from_min_size(row.min + vec2(0.0, 4.0), vec2(28.0, 14.0)), st.volume.on, "essentialSound.volume.on", "Clip Volume") {
-        cx.set("volume.on", json!(!st.volume.on), true);
-    }
-    ui.painter().text(pos2(row.min.x + 38.0, row.center().y), Align2::LEFT_CENTER, tl!("Clip Volume"), Tokens::ui(12.5), t.text);
-    let vr = Rect::from_min_max(pos2(row.max.x - 70.0, row.min.y), row.max);
-    ui.painter().text(pos2(vr.max.x - 18.0, vr.center().y), Align2::RIGHT_CENTER, format!("{:.1}", st.volume.level_db), Tokens::ui(12.0), t.hot_text);
-    ui.painter().text(pos2(vr.max.x, vr.center().y), Align2::RIGHT_CENTER, "dB", Tokens::ui(12.0), t.text_dim);
-    let track = Rect::from_min_max(pos2(row.min.x + 38.0, row.max.y + 6.0), pos2(row.max.x, row.max.y + 18.0));
-    slider_track(ui, cx, track, "volume.levelDb", st.volume.level_db, (-24.0, 15.0), st.volume.on);
-    let mr = Rect::from_min_size(pos2(rect.min.x + PAD, rect.max.y - 24.0), vec2(28.0, 14.0));
-    if switch(ui, cx, mr, st.mute, "essentialSound.mute", "Mute") {
-        cx.set("mute", json!(!st.mute), true);
-    }
-    ui.painter().text(pos2(mr.max.x + 10.0, mr.center().y), Align2::LEFT_CENTER, tl!("Mute"), Tokens::ui(12.5), t.text);
+fn slot(ui: &mut egui::Ui, actions: &Actions, label: &str, key: &str, value: Slot, enabled: bool) {
+    switch(ui, actions, label, &format!("{key}.on"), value.on, enabled);
+    // The slot's slider belongs to its switch: production set it in under the switch's label.
+    Stack::new().indent(1).fill_width().show(ui, |ui, _| {
+        slider(ui, actions, "", &format!("{key}.amount"), value.amount, Shown::plain(0.0..=10.0), enabled && value.on);
+    });
 }
 
-// ------------------------------------------------------------------------------------- widgets
-
-/// Section header: twirl, bold title, switch at the right. Returns whether it is open.
-fn section_header(ui: &mut egui::Ui, cx: &mut Ctx, sec: Section, open: bool, enabled: Option<bool>, key: &str) -> bool {
-    let t = cx.t;
-    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 44.0), Sense::click());
-    ui.painter().line_segment([r.left_top(), r.right_top()], Stroke::new(1.0, t.separator));
-    icons::paint(
-        ui.painter(),
-        Rect::from_center_size(pos2(r.min.x + 10.0, r.center().y), vec2(11.0, 11.0)),
-        if open { Icon::ChevronDown } else { Icon::ChevronRight },
-        t.text,
-    );
-    ui.painter().text(pos2(r.min.x + 30.0, r.center().y), Align2::LEFT_CENTER, crate::i18n::t(sec.label()), Tokens::semibold(13.0), t.text);
-    cx.auto.add(&format!("essentialSound.section.{}", sec.label()), r, sec.label());
-    if let (Some(on), Some(k)) = (enabled, sec.key()) {
-        let sw = Rect::from_center_size(pos2(r.max.x - 16.0, r.center().y), vec2(30.0, 15.0));
-        if switch(ui, cx, sw, on, &format!("essentialSound.section.{}.toggle", sec.label()), sec.label()) {
-            cx.set(k, json!(!on), true);
-            return open;
-        }
-    }
-    if resp.clicked() {
-        cx.actions.push(("ui.twirl".into(), json!({"key": key, "open": !open})));
-    }
-    open
+fn pick(ui: &mut egui::Ui, actions: &Actions, key: &str, value: &str, names: &[&str], enabled: bool) {
+    let entries: Vec<_> = names.iter().map(|name| Entry::new((*name).to_string(), crate::i18n::t(name).to_string())).collect();
+    // The list spans the panel, as production's preset lists.
+    let out = Select::new(tl!("Preset"), Bind::given(value.to_string()), &entries)
+        .sizing(Sizing::FillWidth)
+        .enabled(enabled)
+        .automation_key(format!("essentialSound.{key}"))
+        .show(ui);
+    edits(actions, key, out.events, 1.0);
 }
 
-/// A pill switch. Returns clicked.
-fn switch(ui: &mut egui::Ui, cx: &mut Ctx, r: Rect, on: bool, id: &str, label: &str) -> bool {
-    let resp = ui.interact(r.expand(3.0), egui::Id::unique(("es-sw", id)), Sense::click());
-    let p = ui.painter();
-    let rad = r.height() / 2.0;
-    if on {
-        p.rect_filled(r, rad, cx.t.switch_fill);
-        p.circle_filled(pos2(r.max.x - rad, r.center().y), rad - 3.0, cx.t.switch_knob);
-    } else {
-        p.rect_stroke(r, rad, Stroke::new(1.5, if resp.hovered() { cx.t.control_handle_dim } else { cx.t.switch_border }), StrokeKind::Inside);
-        p.circle_stroke(pos2(r.min.x + rad, r.center().y), rad - 3.0, Stroke::new(1.5, cx.t.switch_fill));
-    }
-    cx.auto.add(id, r, label);
-    resp.clicked()
+fn choice(ui: &mut egui::Ui, actions: &Actions, key: &str, value: u32, entries: &[Entry<u32>], enabled: bool) {
+    // The segments are as wide as their words, as production's two-segment choices.
+    let out = Segmented::new(key.to_string(), Bind::given(value), entries).enabled(enabled).automation_key(format!("essentialSound.{key}")).show(ui);
+    edits(actions, key, out.events, 1.0);
 }
 
-fn switch_row(ui: &mut egui::Ui, cx: &mut Ctx, label: &str, key: &str, on: bool, active: bool) {
-    let t = cx.t;
-    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::hover());
-    let sw = Rect::from_min_size(pos2(r.min.x, r.center().y - 7.5), vec2(30.0, 15.0));
-    if switch(ui, cx, sw, on, &format!("essentialSound.{key}"), label) && active {
-        cx.set(key, json!(!on), true);
-    }
-    ui.painter().text(pos2(sw.max.x + 12.0, r.center().y), Align2::LEFT_CENTER, label, Tokens::ui(12.5), if active { t.text } else { t.text_faint });
-}
-
-/// Switch + label row and its 0…10 amount slider.
-fn slot(ui: &mut egui::Ui, cx: &mut Ctx, label: &str, key: &str, s: Slot, active: bool) {
-    switch_row(ui, cx, label, &format!("{key}.on"), s.on, active);
-    slider(ui, cx, "", &format!("{key}.amount"), s.amount, (0.0, 10.0), 1, "", active && s.on);
-}
-
-/// Label + value line, then a track with a ring knob.
-#[allow(clippy::too_many_arguments)]
-fn slider(ui: &mut egui::Ui, cx: &mut Ctx, label: &str, key: &str, v: f64, range: (f64, f64), decimals: usize, suffix: &str, active: bool) {
-    let t = cx.t;
-    let h = if label.is_empty() { 26.0 } else { 46.0 };
-    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::hover());
-    let col = if active { t.text_dim } else { t.text_faint };
-    let ty = if label.is_empty() {
-        let vx = r.max.x;
-        ui.painter().text(pos2(vx, r.center().y), Align2::RIGHT_CENTER, format!("{v:.decimals$}{suffix}"), Tokens::ui(11.5), col);
-        r.center().y
-    } else {
-        ui.painter().text(pos2(r.min.x, r.min.y + 10.0), Align2::LEFT_CENTER, label, Tokens::ui(12.5), if active { t.text } else { t.text_faint });
-        ui.painter().text(pos2(r.max.x, r.min.y + 10.0), Align2::RIGHT_CENTER, format!("{v:.decimals$}{suffix}"), Tokens::ui(11.5), col);
-        r.min.y + 32.0
-    };
-    let right = if label.is_empty() { r.max.x - 40.0 } else { r.max.x };
-    let track = Rect::from_min_max(pos2(r.min.x + if label.is_empty() { 42.0 } else { 0.0 }, ty - 6.0), pos2(right, ty + 6.0));
-    slider_track(ui, cx, track, key, v, range, active);
-}
-
-/// The bare slider: 1 pt track, hollow ring knob. Sends `essentialSound.set` while dragged.
-fn slider_track(ui: &mut egui::Ui, cx: &mut Ctx, track: Rect, key: &str, v: f64, (lo, hi): (f64, f64), active: bool) {
-    let t = cx.t;
-    let y = track.center().y;
-    let f = ((v - lo) / (hi - lo)).clamp(0.0, 1.0) as f32;
-    let kx = track.min.x + f * track.width();
-    let resp = ui.interact(track.expand2(vec2(6.0, 4.0)), egui::Id::unique(("es-slider", key)), Sense::click_and_drag());
-    let line = if active { cx.t.switch_border } else { cx.t.slider_disabled_track };
-    ui.painter().line_segment([pos2(track.min.x, y), pos2(kx - 7.0, y)], Stroke::new(1.5, line));
-    ui.painter().line_segment([pos2(kx + 7.0, y), pos2(track.max.x, y)], Stroke::new(1.5, line));
-    ui.painter().circle_filled(pos2(kx, y), 6.0, t.panel_bg);
-    ui.painter().circle_stroke(
-        pos2(kx, y),
-        6.0,
-        Stroke::new(
-            1.6,
-            if resp.dragged() {
-                t.hot_text
-            } else if active {
-                cx.t.switch_fill
+/// Shows the Essential Sound panel for the selected audio clips.
+pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
+    let ids = filmcraft_engine::essential_sound::targets(&app.session, &Value::Null);
+    let clips: Vec<u64> = ids.iter().map(|id| id.0).collect();
+    let items: Vec<TrackItem> =
+        app.session.active_sequence().map(|seq| ids.iter().filter_map(|id| seq.find_item(*id).map(|(_, item)| item.clone())).collect()).unwrap_or_default();
+    let presets = filmcraft_engine::essential_sound::presets(&app.session);
+    let typed = items.first().and_then(|item| item.essential.clone());
+    let same_type = items.iter().all(|item| item.essential.as_ref().map(|s| s.kind) == typed.as_ref().map(|s| s.kind));
+    let tab = usize::from(app.ui.essential_sound_tab != "Browse");
+    let mut next_tab = tab;
+    let actions = Actions::default();
+    let disclosure = Disclosure { collapsed: RefCell::new(app.ui.collapsed_fx.clone()), expanded: RefCell::new(app.ui.expanded_fx.clone()) };
+    // The footer shows for any selection holding a typed clip, whichever comes first.
+    let footer_state = items.iter().find_map(|item| item.essential.clone());
+    let mut preset_state = std::mem::take(&mut app.ui.essential_sound_presets);
+    Panel::new(tl!("Essential Sound"))
+        // Only a footer with the clip's controls in it is ruled off: an empty Edit tab shows no rule.
+        .footer_edge(if tab == 1 && footer_state.is_some() { FooterEdge::Ruled } else { FooterEdge::Open })
+        .footer(|ui, _| {
+            if tab == 1
+                && let Some(st) = &footer_state
+            {
+                footer(ui, &actions, st);
+            }
+        })
+        .show(ui, |ui, _| {
+            let tabs = TabStrip::new(tl!("Essential Sound")).kind(TabKind::Text).shown(tab).show_items(ui, &Tabs, &mut |at, _| {
+                let name = if *at == 0 { "Browse" } else { "Edit" };
+                Tab::new(crate::i18n::t(name).to_string()).automation_key(format!("essentialSound.tab.{name}"))
+            });
+            for event in tabs.response.events {
+                if let CollectionEvent::Selection { change: SelectionChange::Set(keys), .. } = event
+                    && let Some(at) = keys.last()
+                {
+                    next_tab = *at;
+                }
+            }
+            if tab == 0 {
+                browse(ui, &actions, &presets, !items.is_empty());
+            } else if items.is_empty() {
+                super::empty_state(tl!("Select audio clips to edit them here")).show(ui);
             } else {
-                cx.t.slider_disabled_knob
-            },
-        ),
-    );
-    cx.auto.add(&format!("essentialSound.{key}"), track, key);
-    if !active {
-        return;
-    }
-    if (resp.dragged() || resp.clicked())
-        && let Some(p) = resp.interact_pointer_pos()
-    {
-        let nf = ((p.x - track.min.x) / track.width()).clamp(0.0, 1.0) as f64;
-        let mut nv = lo + nf * (hi - lo);
-        nv = (nv * 10.0).round() / 10.0;
-        if (nv - v).abs() > 1e-9 {
-            // Fades are edited in ms and stored in seconds.
-            let send = if key == "ducking.fadeS" { (nv / 1000.0 * 100.0).round() / 100.0 } else { nv };
-            cx.set(key, json!(send), resp.drag_started() || resp.clicked());
+                let title = if items.len() > 1 { tl!("Multiple Clips Selected").to_string() } else { items[0].name.clone() };
+                // The clip's name heads the edit view in emphasised text, as production's bold clip line.
+                TitleRow::new(title).strength(HeaderStrength::Section).show(ui);
+                if same_type && let Some(st) = &typed {
+                    typed_body(ui, &actions, st, &items, &presets, &mut preset_state, &disclosure);
+                } else {
+                    // A selection of clips of different types asks for one type; an untyped one asks for a type.
+                    let prompt = if same_type {
+                        tl!("Assign an audio type to the selection:")
+                    } else {
+                        tl!("The selected clips have different audio types. Assign one type to edit them together.")
+                    };
+                    Text::new(prompt).shade(Shade::Muted).show(ui);
+                    // The four types are the panel's call to action: tall tiles across the panel with their names in
+                    // the strong face, as production's type choices.
+                    craft::ui::runtime::env::with_env(
+                        ui,
+                        |overrides| {
+                            overrides.values.set(craft::ui::buttons::ControlPlace::CallToAction);
+                        },
+                        |ui| {
+                            for kind in AudioType::ALL {
+                                if Button::new(crate::i18n::t(kind.label()).to_string())
+                                    .icon(icon(kind))
+                                    .sizing(Sizing::FillWidth)
+                                    .align(craft::ui::primitives::HAlign::Start)
+                                    .automation_key(format!("essentialSound.type.{}", kind.label()))
+                                    .show(ui)
+                                    .clicked()
+                                {
+                                    command(&actions, "essentialSound.setType", json!({"type": kind.id()}));
+                                }
+                            }
+                        },
+                    );
+                }
+            }
+        });
+    app.ui.essential_sound_presets = preset_state;
+    app.ui.essential_sound_tab = if next_tab == 0 { "Browse" } else { "Edit" }.to_string();
+    app.ui.collapsed_fx = disclosure.collapsed.into_inner();
+    app.ui.expanded_fx = disclosure.expanded.into_inner();
+    for action in actions.into_inner() {
+        let result = match action {
+            Action::Command(name, mut params) => {
+                if name != "essentialSound.deletePreset" {
+                    params["clips"] = json!(clips);
+                }
+                app.session.execute(name, params).map_err(|e| e.to_string())
+            }
+            Action::Edit(key, event, value) => {
+                let mut params = json!({"key": key, "clips": clips, "value": value});
+                // essentialSound.set merges changes of one setting unless told a new step begins: a click
+                // (a Set) is a step of its own, as a drag is.
+                if matches!(event, EditEvent::Set { .. }) {
+                    params["begin"] = json!(true);
+                }
+                crate::value_edit::run(app, &event, "essentialSound.set", params, &format!("essentialSound:{key}"))
+            }
+            Action::Notice(message) => Err(message),
+        };
+        if let Err(error) = result {
+            app.ui.status = error;
         }
     }
 }
 
-fn combo(ui: &mut egui::Ui, cx: &mut Ctx, key: &str, names: &[&str], current: &str, active: bool) {
-    let mut picked = None;
-    ui.add_enabled_ui(active, |ui| {
-        let cb = crate::legacy_dropdown::Dropdown::from_id_salt(("es-combo", key))
-            .selected_text(crate::i18n::t(current))
-            .width(ui.available_width() - 4.0)
-            .show_ui(ui, |ui| {
-                for n in names {
-                    if ui.selectable_label(*n == current, crate::i18n::t(n)).clicked() {
-                        picked = Some(n.to_string());
-                    }
+fn browse(ui: &mut egui::Ui, actions: &Actions, presets: &[es::Preset], enabled: bool) {
+    if !enabled {
+        Text::new(tl!("Select audio clips, then click a preset to apply it.")).shade(Shade::Faint).show(ui);
+    }
+    // Production's types head their presets in emphasised text after the type's glyph, a section gap above each type,
+    // the presets' text in line with the heading's (a tree whose top-level leaves keep the icon column), each row the
+    // list's width; with no clips the presets stay readable and a click applies nothing (the hint above says why).
+    Stack::new().gap(Gap::Section).fill_width().show(ui, |ui, _| {
+        for kind in AudioType::ALL {
+            let mine: Vec<&es::Preset> = presets.iter().filter(|p| p.kind == kind).collect();
+            let names: Vec<String> = mine.iter().map(|p| if p.builtin { crate::i18n::t(&p.name).to_string() } else { p.name.clone() }).collect();
+            let heading = crate::i18n::t(kind.label()).to_string();
+            let source = BrowseRows { heading: &heading, names: &names };
+            let out = List::<u64>::new(heading.clone())
+                .tree(true)
+                .tree_leaves(TreeLeaves::Aligned)
+                .automation_key(format!("essentialSound.browse.{}", kind.label()))
+                .show_items(ui, &source, &mut |_, icx| match icx.at {
+                    0 => ListRow::new(heading.clone()).icon(icon(kind).into()).section_heading(),
+                    at => ListRow::new(names[at - 1].clone()).depth(0).automation_key(format!("essentialSound.browse.{}.{}", kind.label(), mine[at - 1].name)),
+                });
+            for event in out.events {
+                // A click applies the preset it picks (again, on the preset already picked), as Enter does; a key that
+                // only moves the lead applies nothing.
+                let key = match event {
+                    CollectionEvent::Selection { change: SelectionChange::Set(keys), by: LeadSource::Pointer, .. } => keys.last().copied(),
+                    CollectionEvent::Selection { change: SelectionChange::Toggle(key), by: LeadSource::Pointer, .. }
+                    | CollectionEvent::Picked { key, .. }
+                    | CollectionEvent::Activate(key) => Some(key),
+                    _ => None,
+                };
+                if let Some(preset) = key.and_then(|k| usize::try_from(k).ok()).and_then(|at| at.checked_sub(1)).and_then(|at| mine.get(at))
+                    && enabled
+                {
+                    command(actions, "essentialSound.applyPreset", json!({"type": kind.id(), "preset": preset.name}));
+                }
+            }
+        }
+    });
+}
+
+/// One audio type's browse rows: its heading (a section the keys skip), then its presets' names.
+struct BrowseRows<'a> {
+    heading: &'a str,
+    names: &'a [String],
+}
+
+impl DisplayOrder<u64> for BrowseRows<'_> {
+    fn len(&self) -> usize {
+        self.names.len() + 1
+    }
+
+    fn key(&self, at: usize) -> u64 {
+        u64::try_from(at).unwrap_or(u64::MAX)
+    }
+
+    fn text(&self, at: usize) -> Option<std::borrow::Cow<'_, str>> {
+        Some(std::borrow::Cow::Borrowed(if at == 0 { self.heading } else { self.names[at - 1].as_str() }))
+    }
+
+    fn is_section(&self, at: usize) -> bool {
+        at == 0
+    }
+}
+
+impl ItemSource<u64> for BrowseRows<'_> {}
+
+fn preset_row(ui: &mut egui::Ui, actions: &Actions, state: &mut PresetState<String>, st: &EssentialSound, presets: &[es::Preset]) {
+    let mine: Vec<_> = presets.iter().filter(|p| p.kind == st.kind).collect();
+    let rows: Vec<_> =
+        mine.iter().map(|p| PresetRow::item(p.name.clone(), if p.builtin { crate::i18n::t(&p.name).to_string() } else { p.name.clone() }, 0)).collect();
+    let source = PresetSource::listed(&rows);
+    let selected = (!st.preset.is_empty()).then(|| st.preset.clone());
+    let picker =
+        PresetPicker::new(tl!("Preset"), Bind::given(selected), &source, Bind::bound(state)).field(PickerField::Name).automation_key("essentialSound.preset");
+    let events = NamedPresetRow::new(tl!("Preset"), picker)
+        .built_in(|name: &String| mine.iter().any(|p| p.name == *name && p.builtin))
+        .style(NamedPresetStyle::Icons)
+        .layout(FieldLayout::Above)
+        .automation_key("essentialSound.preset")
+        .show(ui)
+        .events;
+    for event in events {
+        match event {
+            NamedPresetEvent::Apply(name) => command(actions, "essentialSound.applyPreset", json!({"preset": name})),
+            NamedPresetEvent::Create { name, .. } => command(actions, "essentialSound.savePreset", json!({"name": name})),
+            NamedPresetEvent::Delete(name) => command(actions, "essentialSound.deletePreset", json!({"name": name, "type": st.kind.id()})),
+            NamedPresetEvent::Rename { .. } => actions.borrow_mut().push(Action::Notice(tl!("Presets can't be renamed here.").to_string())),
+            _ => {}
+        }
+    }
+}
+
+/// The sections whose open state differs from their default: collapsed ones that open by default, and expanded ones
+/// that start closed.
+struct Disclosure {
+    collapsed: RefCell<Vec<String>>,
+    expanded: RefCell<Vec<String>>,
+}
+
+fn typed_body(
+    ui: &mut egui::Ui,
+    actions: &Actions,
+    st: &EssentialSound,
+    items: &[TrackItem],
+    presets: &[es::Preset],
+    state: &mut PresetState<String>,
+    disclosure: &Disclosure,
+) {
+    let Disclosure { collapsed, expanded } = disclosure;
+    // The type and Clear Audio Type share one row, the button at its end, as production lays them out.
+    Row::new().fill_width().align(RowAlign::SpaceBetween).show(ui, |ui, _| {
+        TitleRow::new(crate::i18n::t(st.kind.label()).to_string()).icon(icon(st.kind).into()).fill(false).show(ui);
+        if Button::new(tl!("Clear Audio Type")).automation_key("essentialSound.clearType").show(ui).clicked() {
+            command(actions, "essentialSound.clearType", json!({}));
+        }
+    });
+    preset_row(ui, actions, state, st, presets);
+    for sec in st.kind.sections() {
+        let state_key = format!("essentialSound:{}", sec.label());
+        let default_open = !matches!(sec, Section::Loudness | Section::Pan | Section::Duration);
+        let mut open = if default_open { !collapsed.borrow().contains(&state_key) } else { expanded.borrow().contains(&state_key) };
+        let was_open = open;
+        let enabled = sec.key().and_then(|key| st.get(key)).and_then(|v| v.as_bool());
+        // Production's sound sections are panel sections under a rule, taller than its section buttons.
+        let mut section = UiSection::new(crate::i18n::t(sec.label()).to_string())
+            .strength(craft::ui::sections::HeaderStrength::Strong)
+            .open(Bind::bound(&mut open))
+            .automation_key(format!("essentialSound.section.{}", sec.label()));
+        if let (Some(on), Some(key)) = (enabled, sec.key()) {
+            section = section.controls(move |ui, _| {
+                // The section's heading is the switch's visible label: the switch names itself without showing it again.
+                let shown = Field::new(crate::i18n::t(sec.label()).to_string())
+                    .side(SideLabel::new().kind(LabelKind::Hidden))
+                    .sizing(Sizing::Content)
+                    .show(ui, |ui, _| Switch::new(Bind::given(on)).automation_key(format!("essentialSound.section.{}.toggle", sec.label())).show(ui).events);
+                if let Some(events) = shown.inner {
+                    edits(actions, key, events, 1.0);
                 }
             });
-        cx.auto.add(&format!("essentialSound.{key}"), cb.response.rect, key);
-    });
-    if let Some(n) = picked {
-        cx.set(key, json!(n), true);
-    }
-}
-
-/// Segmented choice (50 Hz | 60 Hz, Low Tone | High Tone).
-fn choice_row(ui: &mut egui::Ui, cx: &mut Ctx, key: &str, opts: &[&str], sel: usize, active: bool, value: impl Fn(usize) -> Value) {
-    let t = cx.t;
-    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 28.0), Sense::hover());
-    let w = 84.0;
-    for (i, o) in opts.iter().enumerate() {
-        let br = Rect::from_min_size(pos2(r.min.x + 42.0 + i as f32 * (w + 4.0), r.min.y + 3.0), vec2(w, 22.0));
-        let resp = ui.interact(br, egui::Id::unique(("es-choice", key, i)), Sense::click());
-        let on = i == sel;
-        ui.painter().rect_filled(
-            br,
-            4.0,
-            if on {
-                cx.t.pressed
-            } else if resp.hovered() && active {
-                t.hover
+        }
+        section.show(ui, |ui, _| {
+            let on = enabled.unwrap_or(true);
+            match sec {
+                Section::Loudness => loudness(ui, actions, st, items, on),
+                Section::Repair => {
+                    slot(ui, actions, tl!("Reduce Noise"), "repair.noise", st.repair.noise, on);
+                    slot(ui, actions, tl!("Reduce Rumble"), "repair.rumble", st.repair.rumble, on);
+                    slot(ui, actions, tl!("DeHum"), "repair.dehum", st.repair.dehum, on);
+                    let entries = [Entry::new(50, "50 Hz"), Entry::new(60, "60 Hz")];
+                    choice(ui, actions, "repair.humHz", st.repair.hum_hz, &entries, on && st.repair.dehum.on);
+                    slot(ui, actions, tl!("DeEss"), "repair.deess", st.repair.deess, on);
+                    slot(ui, actions, tl!("Reduce Reverb"), "repair.reverb", st.repair.reverb, on);
+                }
+                Section::Clarity => {
+                    slot(ui, actions, tl!("Dynamics"), "clarity.dynamics", st.clarity.dynamics, on);
+                    switch(ui, actions, tl!("EQ"), "clarity.eq.on", st.clarity.eq.on, on);
+                    let names: Vec<_> = es::EQ_PRESETS.iter().map(|p| p.name).collect();
+                    pick(ui, actions, "clarity.eqPreset", &st.clarity.eq_preset, &names, on && st.clarity.eq.on);
+                    slider(ui, actions, tl!("Amount"), "clarity.eq.amount", st.clarity.eq.amount, Shown::plain(0.0..=10.0), on && st.clarity.eq.on);
+                    switch(ui, actions, tl!("Enhance Speech"), "clarity.enhance.on", st.clarity.enhance.on, on);
+                    let entries = [Entry::new(0, tl!("Low Tone")), Entry::new(1, tl!("High Tone"))];
+                    choice(ui, actions, "clarity.enhanceTone", st.clarity.enhance_tone, &entries, on && st.clarity.enhance.on);
+                    slider(ui, actions, tl!("Mix"), "clarity.enhance.amount", st.clarity.enhance.amount, Shown::plain(0.0..=10.0), on && st.clarity.enhance.on);
+                }
+                Section::Creative => {
+                    switch(ui, actions, tl!("Reverb"), "creative.reverb.on", st.creative.reverb.on, on);
+                    let names: Vec<_> = es::REVERB_PRESETS.iter().map(|p| p.name).collect();
+                    pick(ui, actions, "creative.reverbPreset", &st.creative.reverb_preset, &names, on && st.creative.reverb.on);
+                    slider(
+                        ui,
+                        actions,
+                        tl!("Amount"),
+                        "creative.reverb.amount",
+                        st.creative.reverb.amount,
+                        Shown::plain(0.0..=10.0),
+                        on && st.creative.reverb.on,
+                    );
+                    if st.kind == AudioType::Ambience {
+                        slot(ui, actions, tl!("Stereo Width"), "creative.width", st.creative.width, on);
+                    }
+                }
+                Section::Ducking => ducking(ui, actions, st, on),
+                Section::Duration => {
+                    Text::new(tl!("Remixing music to a target duration is not available yet. Trim the clip and add a crossfade instead."))
+                        .shade(Shade::Muted)
+                        .show(ui);
+                }
+                Section::Pan => slider(ui, actions, tl!("Pan"), "pan.value", st.pan.value, Shown::plain(-100.0..=100.0), on),
+            }
+        });
+        if open != was_open {
+            collapsed.borrow_mut().retain(|key| key != &state_key);
+            expanded.borrow_mut().retain(|key| key != &state_key);
+            if open {
+                expanded.borrow_mut().push(state_key);
             } else {
-                t.field_bg
-            },
-        );
-        ui.painter().text(br.center(), Align2::CENTER_CENTER, *o, Tokens::ui(11.5), if active { t.text } else { t.text_faint });
-        cx.auto.add(&format!("essentialSound.{key}.{i}"), br, o);
-        if resp.clicked() && active && !on {
-            cx.set(key, value(i), true);
-        }
-    }
-}
-
-fn button(ui: &mut egui::Ui, cx: &mut Ctx, r: Rect, text: &str, id: &str) -> bool {
-    let t = cx.t;
-    let resp = ui.interact(r, egui::Id::unique(("es-btn", id)), Sense::click());
-    ui.painter().rect_filled(r, 4.0, if resp.hovered() { cx.t.button_hover } else { t.field_bg });
-    ui.painter().rect_stroke(r, 4.0, Stroke::new(1.0, cx.t.button_border), StrokeKind::Inside);
-    ui.painter().text(r.center(), Align2::CENTER_CENTER, text, Tokens::ui(12.0), t.text);
-    cx.auto.add(id, r, text);
-    resp.clicked()
-}
-
-// ------------------------------------------------------------------------------------- icons
-
-/// Audio-type glyphs, drawn from scratch: speech bubble, eighth note, burst, waves.
-pub fn type_icon(p: &Painter, r: Rect, kind: AudioType, col: Color32) {
-    let s = Stroke::new(1.4, col);
-    let at = |x: f32, y: f32| pos2(r.min.x + x * r.width(), r.min.y + y * r.height());
-    match kind {
-        AudioType::Dialogue => {
-            let b = Rect::from_min_max(at(0.08, 0.12), at(0.92, 0.68));
-            p.rect_stroke(b, r.width() * 0.16, s, StrokeKind::Middle);
-            p.add(egui::Shape::line(vec![at(0.3, 0.68), at(0.24, 0.9), at(0.48, 0.68)], s));
-        }
-        AudioType::Music => {
-            p.circle_filled(at(0.32, 0.78), r.width() * 0.15, col);
-            p.line_segment([at(0.45, 0.78), at(0.45, 0.1)], s);
-            p.add(egui::Shape::line(vec![at(0.45, 0.1), at(0.78, 0.3), at(0.78, 0.48)], s));
-        }
-        AudioType::Sfx => {
-            let c = r.center();
-            for k in 0..12 {
-                let a = k as f32 * std::f32::consts::TAU / 12.0;
-                let len = if k % 2 == 0 { 0.5 } else { 0.3 } * r.width();
-                p.line_segment([c, c + vec2(a.cos(), a.sin()) * len], s);
-            }
-        }
-        AudioType::Ambience => {
-            for (k, y) in [0.3f32, 0.55, 0.8].iter().enumerate() {
-                let pts: Vec<_> = (0..=12)
-                    .map(|i| {
-                        let x = i as f32 / 12.0;
-                        at(0.05 + x * 0.9, *y + 0.07 * (x * std::f32::consts::TAU + k as f32).sin())
-                    })
-                    .collect();
-                p.add(egui::Shape::line(pts, s));
+                collapsed.borrow_mut().push(state_key);
             }
         }
     }
 }
 
-/// Save preset: a downward arrow into a tray.
-fn save_icon(p: &Painter, r: Rect, col: Color32) {
-    let s = Stroke::new(1.4, col);
-    let at = |x: f32, y: f32| pos2(r.min.x + x * r.width(), r.min.y + y * r.height());
-    p.line_segment([at(0.5, 0.05), at(0.5, 0.62)], s);
-    p.add(egui::Shape::line(vec![at(0.28, 0.42), at(0.5, 0.64), at(0.72, 0.42)], s));
-    p.add(egui::Shape::line(vec![at(0.08, 0.6), at(0.08, 0.92), at(0.92, 0.92), at(0.92, 0.6)], s));
+fn loudness(ui: &mut egui::Ui, actions: &Actions, st: &EssentialSound, items: &[TrackItem], enabled: bool) {
+    if Button::new(tl!("Auto-Match")).enabled(enabled).automation_key("essentialSound.autoMatch").show(ui).clicked() {
+        command(actions, "essentialSound.autoMatch", json!({}));
+    }
+    let text = match (st.loudness.measured_lufs, st.loudness.target_lufs) {
+        (Some(measured), Some(target)) => format!("{measured:.1} → {target:.1} LUFS ({:+.1} dB)", st.loudness.gain_db),
+        _ => tl!("Not matched yet").to_string(),
+    };
+    Text::new(text).shade(Shade::Muted).show(ui);
+    if items.len() > 1 {
+        Text::new(tlf!("Matches each of the {n} clips on its own.", n = items.len())).shade(Shade::Faint).show(ui);
+    }
+}
+
+fn ducking(ui: &mut egui::Ui, actions: &Actions, st: &EssentialSound, enabled: bool) {
+    Text::new(tl!("Duck against:")).shade(Shade::Muted).show(ui);
+    Row::new().wrap(true).show(ui, |ui, _| {
+        for kind in AudioType::ALL {
+            let selected = st.ducking.against.contains(&kind);
+            let out = ToggleButton::new(crate::i18n::t(kind.label()).to_string(), Bind::given(selected))
+                .icon(icon(kind))
+                .icon_only()
+                .enabled(enabled)
+                .automation_key(format!("essentialSound.ducking.against.{}", kind.label()))
+                .show(ui);
+            for event in out.edit.events {
+                if let Some(value) = event.value() {
+                    let mut against = st.ducking.against.clone();
+                    against.retain(|k| *k != kind);
+                    if *value {
+                        against.push(kind);
+                    }
+                    let mapped = event.map(|_| json!(against));
+                    let value = mapped.value().cloned().unwrap_or(Value::Null);
+                    actions.borrow_mut().push(Action::Edit("ducking.against".into(), mapped, value));
+                }
+            }
+        }
+        // Production's Untagged is bare text at rest, as the type glyphs beside it.
+        let out = ToggleButton::new(tl!("Untagged"), Bind::given(st.ducking.against_untyped))
+            .variant(craft::theme::Variant::GHOST)
+            .enabled(enabled)
+            .automation_key("essentialSound.ducking.against.Untagged")
+            .show(ui);
+        edits(actions, "ducking.againstUntyped", out.edit.events, 1.0);
+    });
+    slider(ui, actions, tl!("Sensitivity"), "ducking.sensitivity", st.ducking.sensitivity, Shown::plain(0.0..=10.0), enabled);
+    let decibels = Shown { range: -40.0..=0.0, scale: 1.0, unit: Some(Unit::Kind(UnitKind::Decibels)), step: 0.1 };
+    slider(ui, actions, tl!("Reduce By"), "ducking.reduceDb", st.ducking.reduce_db, decibels, enabled);
+    // Fades are stored in hundredths of a second, so they move in tens of milliseconds.
+    let milliseconds = Shown { range: 0.0..=5000.0, scale: 0.001, unit: Some(Unit::Text("ms")), step: 10.0 };
+    slider(ui, actions, tl!("Fades"), "ducking.fadeS", st.ducking.fade_s * 1000.0, milliseconds, enabled);
+    if Button::new(tl!("Generate Keyframes")).enabled(enabled).automation_key("essentialSound.generateDucking").show(ui).clicked() {
+        command(actions, "essentialSound.generateDucking", json!({}));
+    }
+}
+
+/// The Clip Volume row (switch and value), its slider under it, and the Mute switch below, as production stacks them:
+/// across the footer's width from its start edge, the slider as wide as the panel and the value at the row's end.
+fn footer(ui: &mut egui::Ui, actions: &Actions, st: &EssentialSound) {
+    Stack::new().fill_width().show(ui, |ui, _| {
+        Row::new().fill_width().align(RowAlign::SpaceBetween).show(ui, |ui, _| {
+            switch(ui, actions, tl!("Clip Volume"), "volume.on", st.volume.on, true);
+            let field = NumberField::new(tl!("Clip Volume"), Bind::given(Some(st.volume.level_db)))
+                .look(FieldLook::Inline)
+                .unit_kind(UnitKind::Decibels)
+                .range(-24.0..=15.0)
+                .step(0.1)
+                // Production showed the level in the value colour with Clip Volume off too; it takes no edit then.
+                .read_only(!st.volume.on)
+                .automation_key("essentialSound.volume.levelDb.value")
+                .show(ui);
+            edits(actions, "volume.levelDb", field.edit.events.into_iter().filter_map(|event| event.filter_map(|value| value)), 1.0);
+        });
+        let track = Slider::new(Bind::given(st.volume.level_db), -24.0..=15.0)
+            .label(tl!("Clip Volume"))
+            .step(0.1)
+            .sizing(Sizing::FillWidth)
+            .enabled(st.volume.on)
+            .automation_key("essentialSound.volume.levelDb")
+            .show(ui);
+        edits(actions, "volume.levelDb", track.events, 1.0);
+        switch(ui, actions, tl!("Mute"), "mute", st.mute, true);
+    });
 }

@@ -30,7 +30,9 @@ fn project(w: u32, h: u32, frames: i64) -> (Arc<Project>, filmcraft_project::Ite
             markers: vec![],
             offline: false,
             proxy: None,
+            proxy_made_from: None,
             identity: None,
+            last_read: None,
         })),
         None,
     );
@@ -161,6 +163,11 @@ fn cqp_multipass_lookahead_and_spatial_aq_encode_for_h264_and_hevc() {
     filmcraft_platform::register();
     if !filmcraft_platform::nvenc::available() {
         eprintln!("no NVENC here: skipping rate-control hardware matrix");
+        return;
+    }
+    // the platform registers NVENC's CQP probes on Windows only; elsewhere export refuses CQP
+    if !filmcraft_export::cqp_available(Format::H264) {
+        eprintln!("no CQP probe registered here: skipping rate-control hardware matrix");
         return;
     }
     let (p, seq, m) = project(640, 360, 24);

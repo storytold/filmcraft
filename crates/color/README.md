@@ -9,7 +9,7 @@ gamut mapping, and LUT files.
 | `lib.rs` | `Matrix`/`Transfer`/`Primaries`/`Range`/`ColorInfo` (stream metadata), Y'CbCr↔R'G'B', sRGB, PQ (ST 2084), HLG (ARIB STD-B67), HSL, hex colours |
 | `log` | camera log curves (encode/decode), their signal domains |
 | `spaces` | gamuts and 3×3 matrices (SMPTE RP 177), `ColorSpace` (Interpret Footage choices), `WorkingSpace`, `ColorPipeline` |
-| `transform` | `InputTransform` (source → working), `OutputTransform` (working → monitor / export), HLG → SDR (OOTF at the SDR system gamma, or BT.2446 A), BT.2390 (PQ → SDR), gamut compression |
+| `transform` | `InputTransform` (source → working), `OutputTransform` (working → monitor / export), HLG → SDR (craft-libs' HLG OOTF at the SDR system gamma, or BT.2446 A), BT.2390 (PQ → SDR), gamut compression |
 | `lut` | `.cube` (1D, 3D, shaper + 3D) and `.3dl` parse/write, tetrahedral interpolation |
 
 ## Working units
@@ -68,8 +68,10 @@ the result against the published BT.709 RGB→XYZ and BT.2087 BT.709→BT.2020 m
 
 * **PQ** (SMPTE ST 2084 / BT.2100): decoded to absolute cd/m², then divided by 203.
 * **HLG** (ARIB STD-B67 / BT.2100): inverse OETF to scene light, then the BT.2100 OOTF
-  `Fd = Lw·Ys^(γ−1)·E` with Lw = 1000 cd/m², γ = 1.2 and Ys from BT.2020 luma, then ÷ 203. A 75 %
-  HLG signal lands at reference white (BT.2408). HLG export applies the inverse OOTF and the OETF.
+  `Fd = Lw·Ys^(γ−1)·E` with Lw = 1000 cd/m², γ = 1.2 and Ys the BT.2020 luminance (BT.2100's
+  weights 0.2627, 0.6780, 0.0593; craft-libs' `craft_color_transform::hlg::Ootf`), then ÷ 203.
+  A 75 % HLG signal lands at reference white (BT.2408). HLG export applies that OOTF's inverse
+  (`Ootf::apply_inverse`) and the OETF.
 
 ## Tone mapping (HDR/log → SDR)
 
@@ -81,11 +83,14 @@ on (the default), HLG sequence monitors and SDR exports:
   the inverse OETF decodes to scene light, then each channel scales by `Ys^(γ−1)` on BT.2020
   luminance, before the gamut matrix and with no second tone map. γ is the extended
   system-gamma formula `1.2 · 1.111^log2(Lw/1000)` (the form libplacebo and libjxl implement)
-  at `Lw` = 100 cd/m², ≈ 0.846. HLG 100 % lands on SDR white and 75 % at ≈ 0.33 linear —
+  at `Lw` = 100 cd/m², ≈ 0.846. The OOTF and its system gamma come from craft-libs'
+  `craft_color_transform::hlg` (`Ootf::sdr`, `hlg_system_gamma`), and the GPU path runs the
+  same weights and exponent. HLG 100 % lands on SDR white and 75 % at ≈ 0.33 linear —
   within two 8-bit sRGB codes of AVFoundation's own SDR conversion on the grey ramp, which
   is what iPhone footage should look like. On an HLG working sequence the SDR output
-  transform applies the two OOTFs composed (undo γ = 1.2, apply γ ≈ 0.846) as one ratio on
-  display luma, so monitoring matches putting the media straight into an SDR sequence.
+  transform runs the same pair of craft-libs OOTFs in order — the 1000 cd/m² reference
+  display's inverse (`Ootf::apply_inverse`), then the SDR display's (`Ootf::sdr().apply`) —
+  so monitoring matches putting the media straight into an SDR sequence.
 - **BT.2446-1 A** is the broadcast convention: the 1000-nit reference OOTF (γ = 1.2),
   then [ITU-R BT.2446-1 (03/2021), §4.1 Method A, tables 2–3](https://www.itu.int/pub/R-REP-BT.2446-1-2021),
   1000 → 100 cd/m² with its gamma-2.4 perceptual luma knee and chroma correction (including
@@ -119,7 +124,7 @@ Color Grading's controls work on a 0…1 signal. `GradeSpace` picks it from the 
 |---|---|---|
 | Rec. 709 | sRGB curve, clamped back to 0…1 | SDR white |
 | Rec. 2100 PQ | `PQ⁻¹(c·203/10000) / PQ⁻¹(W/10000)` (SMPTE ST 2084) | HDR White `W` cd/m² |
-| Rec. 2100 HLG | `F = c·203/W`, `Y = BT.2020 luma(F)`, `E = F·Y^((1−γ)/γ)`, signal = HLG OETF(E), γ = 1.2 + 0.42·log10(W/1000) (BT.2100 inverse OOTF, note 5f) | display peak `W` |
+| Rec. 2100 HLG | `F = c·203/W`, then the inverse OOTF of a `W` cd/m² display, `E = F·Y^((1−γ)/γ)` with `Y` the BT.2020 luminance of `F` (craft-libs' `Ootf::new(W).apply_inverse`, γ = `hlg_system_gamma(W)`: 1.2 at 1000 cd/m², BT.2390's extended model across the range), signal = HLG OETF(E) | display peak `W` |
 
 `W` is Color Grading's HDR White (Basic Correction) or HDR Range (Curves), default 1000 cd/m². HDR
 values above `W` are signals above 1 and are kept (PQ to 10 000 cd/m², HLG to signal 1.5). Checked
@@ -169,8 +174,13 @@ hue preservation, gamut compression, BT.709/BT.2087 matrices, LUT interpolation 
 trips. The HLG OOTF path is checked against AVFoundation's measured grey ramp and real-world
 patches; Method A has independent f64 reference values for neutral/coloured pixels, black/peak,
 hostile values, ramp monotonicity and sub-code knee steps; either conversion of direct HLG →
-SDR agrees with HLG → HDR working → SDR monitoring. `filmcraft-gpu` compares limited/full-range
+SDR agrees with HLG → HDR working → SDR monitoring. The HLG grading signal has the shared
+system gamma at HDR Whites from 100 to 10 000 cd/m², returns its light at each, and at
+1000 cd/m² gives the HLG export's signal for light up to that peak and HLG 100 %, where the
+export clips and grading keeps signals above 1. `filmcraft-gpu` compares limited/full-range
 HLG CPU/GPU outputs within two 8-bit codes for both HLG → SDR methods, including prepared
-uploads. `filmcraft-export`'s `hlg_sdr` integration test (`tests/it/hlg_sdr.rs`) checks
-procedural 10-bit patches through Source, Program, layer plans, PNG (pixel-exact) and H.264 /
-ProRes SDR exports (patch interiors within three codes; BT.709 signalling; ffmpeg decode).
+uploads, and checks the shader's HLG OOTF against craft-libs' HLG → SDR reference values
+(`craft_color_transform::hlg::REFERENCES`). `filmcraft-export`'s `hlg_sdr` integration test
+(`tests/it/hlg_sdr.rs`) checks procedural 10-bit patches through Source, Program, layer plans,
+PNG (pixel-exact) and H.264 / ProRes SDR exports (patch interiors within three codes; BT.709
+signalling; ffmpeg decode).

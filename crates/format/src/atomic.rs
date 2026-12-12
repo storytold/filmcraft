@@ -37,7 +37,12 @@ fn parent_dir(path: &Path) -> PathBuf {
 /// write `data` to a temp file in the same directory, `fsync` it, rename it over `path`, then
 /// `fsync` the directory so the rename itself survives a power cut. If anything fails the temp file
 /// is removed and `path` is untouched.
+///
+/// A symlink at `path` is followed: the file it points to is the one replaced, with the temp file
+/// in that file's folder, and the link stays as it was (#4005). A link to nothing is an error.
 pub fn atomic_write(path: &Path, data: &[u8]) -> io::Result<()> {
+    let target = follow_links(path)?;
+    let path = target.as_path();
     // `rename` replaces the inode, so a new staging file must inherit an existing project's
     // access mode instead of silently broadening a private file to the process default.
     let permissions = match fs::metadata(path) {
@@ -111,7 +116,9 @@ pub fn atomic_write_no_follow(_path: &Path, _data: &[u8]) -> io::Result<()> {
 
 /// Publish a complete new file without replacing an occupied final path, including a symlink.
 /// Bytes are staged and synced in the destination directory before no-clobber publication.
-/// A write failure leaves no partial final file; temporary-file cleanup is best effort.
+/// A write failure leaves no partial final file; temporary-file cleanup is best effort. Where the
+/// file system can't rename without replacing (exFAT on macOS), a crash while publishing can leave
+/// an empty final file.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn atomic_write_new(path: &Path, data: &[u8]) -> io::Result<()> {
     atomic_write_new_with(path, |file| file.write_all(data).and_then(|_| file.sync_all()))
@@ -122,8 +129,22 @@ pub fn atomic_write_new(_path: &Path, _data: &[u8]) -> io::Result<()> {
     Err(io::Error::new(io::ErrorKind::Unsupported, "native exclusive file creation is unavailable in the browser"))
 }
 
+/// [`atomic_write_new`] without syncing the directory, for a caller that creates several files and
+/// syncs it once.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn atomic_write_new_unsynced(path: &Path, data: &[u8]) -> io::Result<()> {
+    create_new_with(path, |file| file.write_all(data).and_then(|_| file.sync_all()))
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 fn atomic_write_new_with(path: &Path, write: impl FnOnce(&mut File) -> io::Result<()>) -> io::Result<()> {
+    create_new_with(path, write)?;
+    sync_dir(&parent_dir(path));
+    Ok(())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn create_new_with(path: &Path, write: impl FnOnce(&mut File) -> io::Result<()>) -> io::Result<()> {
     let dir = parent_dir(path);
     #[cfg(unix)]
     let mut staged = {
@@ -135,15 +156,81 @@ fn atomic_write_new_with(path: &Path, write: impl FnOnce(&mut File) -> io::Resul
     #[cfg(not(unix))]
     let mut staged = tempfile::NamedTempFile::new_in(&dir)?;
     write(staged.as_file_mut())?;
-    let _published = staged.persist_noclobber(path).map_err(|e| e.error)?;
-    sync_dir(&dir);
-    Ok(())
+    publish_new(staged, path, |staged, path| staged.persist_noclobber(path))
+}
+
+/// Move a complete staged file to the unoccupied name `path`, through `exclusive` where the file
+/// system has that operation.
+#[cfg(not(target_arch = "wasm32"))]
+fn publish_new(
+    staged: tempfile::NamedTempFile,
+    path: &Path,
+    exclusive: impl FnOnce(tempfile::NamedTempFile, &Path) -> Result<File, tempfile::PersistError>,
+) -> io::Result<()> {
+    match exclusive(staged, path) {
+        Ok(_) => Ok(()),
+        Err(e) if is_unsupported(&e.error) => publish_claimed(e.file, path),
+        Err(e) => Err(e.error),
+    }
+}
+
+/// Whether the file system lacks the operation, rather than refusing this use of it.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn is_unsupported(error: &io::Error) -> bool {
+    // Rust before 1.100 doesn't count macOS's ENOTSUP (45) as `Unsupported`.
+    error.kind() == io::ErrorKind::Unsupported || (cfg!(target_os = "macos") && error.raw_os_error() == Some(45))
+}
+
+/// [`publish_new`] without an exclusive rename or hard links (exFAT on macOS): create an empty file
+/// at `path`, which fails if the name is taken, then rename the staged file over it. A crash
+/// between the two leaves the empty file.
+#[cfg(not(target_arch = "wasm32"))]
+fn publish_claimed(staged: tempfile::NamedTempFile, path: &Path) -> io::Result<()> {
+    // Never follows a link: `create_new` counts one as taken.
+    OpenOptions::new().write(true).create_new(true).open(path)?;
+    staged.persist(path).map(|_| ()).map_err(|e| {
+        // Give the name back, unless another program has put something there since.
+        if fs::symlink_metadata(path).is_ok_and(|m| m.is_file() && m.len() == 0) {
+            let _ = fs::remove_file(path);
+        }
+        e.error
+    })
 }
 
 /// Best-effort directory sync; directory handles are not uniformly readable or syncable.
 fn sync_dir(dir: &Path) {
     if let Ok(d) = File::open(dir) {
         let _ = d.sync_all();
+    }
+}
+
+/// Most symlinks followed from one path, the limit Linux uses.
+const MAX_LINKS: usize = 40;
+
+/// The file a write to `path` replaces: `path` itself, or the file at the end of the chain of
+/// symlinks that starts there. Renaming over a link would replace the link and leave the file it
+/// points to as it was. A link to nothing is an error: the save would land wherever it points, in
+/// the empty mount point of a drive that isn't plugged in, for one.
+fn follow_links(path: &Path) -> io::Result<PathBuf> {
+    let mut path = path.to_path_buf();
+    let mut followed = 0;
+    loop {
+        match fs::symlink_metadata(&path) {
+            Ok(meta) if meta.file_type().is_symlink() => {
+                if followed == MAX_LINKS {
+                    return Err(io::Error::other(format!("{}: too many levels of symbolic links", path.display())));
+                }
+                followed += 1;
+                // a relative target is relative to the link's folder; `join` keeps an absolute one
+                let next = parent_dir(&path).join(fs::read_link(&path)?);
+                if matches!(fs::symlink_metadata(&next), Err(e) if e.kind() == io::ErrorKind::NotFound) {
+                    return Err(io::Error::new(io::ErrorKind::NotFound, format!("the symbolic link points to {}, which doesn't exist", next.display())));
+                }
+                path = next;
+            }
+            // not a link (or nothing there yet: a new file); the write itself reports any other problem
+            _ => return Ok(path),
+        }
     }
 }
 
@@ -212,6 +299,84 @@ mod tests {
         fs::remove_dir_all(&d).unwrap();
     }
 
+    /// No `.tmp` file is left anywhere under `dir`.
+    #[cfg(unix)]
+    fn no_temp_files(dir: &Path) -> bool {
+        fs::read_dir(dir).unwrap().flatten().all(|e| {
+            let p = e.path();
+            !e.file_name().to_string_lossy().ends_with(".tmp") && (p.is_symlink() || !p.is_dir() || no_temp_files(&p))
+        })
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_save_through_a_symlink_replaces_the_file_it_points_to() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+
+        let d = tmpdir("symlink");
+        fs::create_dir_all(d.join("links")).unwrap();
+        let real = d.join("real.fcproj");
+        fs::write(&real, b"before").unwrap();
+        fs::set_permissions(&real, fs::Permissions::from_mode(0o600)).unwrap();
+        // relative and in another folder, then a chain with an absolute link at the end
+        let relative = d.join("links/relative.fcproj");
+        symlink("../real.fcproj", &relative).unwrap();
+        let chained = d.join("links/chained.fcproj");
+        symlink(&relative, &chained).unwrap();
+        for (link, data) in [(&relative, &b"one"[..]), (&chained, b"two")] {
+            atomic_write(link, data).unwrap();
+            assert!(fs::symlink_metadata(&relative).unwrap().file_type().is_symlink(), "{link:?} replaced the link");
+            assert!(fs::symlink_metadata(&chained).unwrap().file_type().is_symlink(), "{link:?} replaced the link");
+            assert_eq!(fs::read(&real).unwrap(), data, "{link:?}");
+            assert_eq!(fs::metadata(&real).unwrap().permissions().mode() & 0o777, 0o600, "{link:?}");
+        }
+        assert_eq!(fs::read_link(&relative).unwrap(), Path::new("../real.fcproj"));
+        assert!(no_temp_files(&d));
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_dangling_symlink_or_a_loop_is_an_error_and_writes_nothing() {
+        use std::os::unix::fs::symlink;
+
+        let d = tmpdir("symlink-ends");
+        let dangling = d.join("dangling.fcproj");
+        symlink("new.fcproj", &dangling).unwrap();
+        assert_eq!(atomic_write(&dangling, b"new").unwrap_err().kind(), io::ErrorKind::NotFound);
+        assert!(fs::symlink_metadata(&dangling).unwrap().file_type().is_symlink());
+        assert!(!d.join("new.fcproj").exists());
+        let (a, b) = (d.join("a.fcproj"), d.join("b.fcproj"));
+        symlink(&b, &a).unwrap();
+        symlink(&a, &b).unwrap();
+        assert!(atomic_write(&a, b"x").is_err());
+        assert!(fs::symlink_metadata(&a).unwrap().file_type().is_symlink());
+        assert!(fs::symlink_metadata(&b).unwrap().file_type().is_symlink());
+        assert!(no_temp_files(&d));
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_chain_of_forty_symlinks_is_followed_and_one_of_forty_one_is_not() {
+        let d = tmpdir("symlink-chain");
+        let real = d.join("real.fcproj");
+        fs::write(&real, b"before").unwrap();
+        // link-1 points to the file, and each next one to the one before
+        let mut previous = real.clone();
+        for n in 1..=41 {
+            let link = d.join(format!("link-{n}"));
+            std::os::unix::fs::symlink(&previous, &link).unwrap();
+            previous = link;
+        }
+        atomic_write(&d.join("link-40"), b"after").unwrap();
+        assert_eq!(fs::read(&real).unwrap(), b"after");
+        assert!(atomic_write(&d.join("link-41"), b"x").is_err());
+        assert_eq!(fs::read(&real).unwrap(), b"after");
+        assert!(no_temp_files(&d));
+        fs::remove_dir_all(&d).unwrap();
+    }
+
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn new_file_is_published_complete_without_clobbering_or_temp_leaks() {
@@ -268,6 +433,53 @@ mod tests {
         .unwrap_err();
         assert_eq!(error.to_string(), "simulated full disk");
         assert!(!p.exists());
+        assert_eq!(fs::read_dir(&d).unwrap().count(), 0);
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// Publish `bytes` at `path` as on a file system with no exclusive rename or hard links.
+    /// `meanwhile` runs after the bytes are staged.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn publish_on_exfat(path: &Path, bytes: &[u8], meanwhile: impl FnOnce(&Path)) -> io::Result<()> {
+        let mut staged = tempfile::NamedTempFile::new_in(parent_dir(path)).unwrap();
+        staged.write_all(bytes).unwrap();
+        publish_new(staged, path, |file, _| {
+            meanwhile(file.path());
+            // macOS's ENOTSUP
+            let error = if cfg!(target_os = "macos") { io::Error::from_raw_os_error(45) } else { io::ErrorKind::Unsupported.into() };
+            Err(tempfile::PersistError { error, file })
+        })
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_new_file_is_published_without_an_exclusive_rename_and_still_replaces_nothing() {
+        let d = tmpdir("claimed");
+        let p = d.join("auto-save.fcproj");
+        publish_on_exfat(&p, b"complete", |_| {}).unwrap();
+        assert_eq!(fs::read(&p).unwrap(), b"complete");
+        assert_eq!(publish_on_exfat(&p, b"replacement", |_| {}).unwrap_err().kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(fs::read(&p).unwrap(), b"complete");
+        #[cfg(unix)]
+        for target in [p.clone(), d.join("missing")] {
+            let link = d.join("link.fcproj");
+            std::os::unix::fs::symlink(&target, &link).unwrap();
+            assert_eq!(publish_on_exfat(&link, b"replacement", |_| {}).unwrap_err().kind(), io::ErrorKind::AlreadyExists);
+            assert_eq!(fs::read_link(&link).unwrap(), target);
+            fs::remove_file(link).unwrap();
+        }
+        assert_eq!(fs::read(&p).unwrap(), b"complete");
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_failed_publication_gives_the_claimed_name_back() {
+        let d = tmpdir("claim-failed");
+        let p = d.join("auto-save.fcproj");
+        // Without its staged file, the rename over the claim fails.
+        let error = publish_on_exfat(&p, b"complete", |staged| fs::remove_file(staged).unwrap()).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::NotFound);
         assert_eq!(fs::read_dir(&d).unwrap().count(), 0);
         fs::remove_dir_all(&d).unwrap();
     }
