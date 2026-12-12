@@ -15,7 +15,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use filmcraft_export::{AudioSettings, ExportSettings, Format, Progress, Report};
+use filmcraft_export::{AudioSettings, ExportSettings, Format, HardwareEncoding, Progress, Report};
 use filmcraft_media::{MediaKind, SharedSource};
 use filmcraft_project::{AudioChannels, FileRecord, IngestAction, ItemId, ItemKind, MediaClip, MediaRef, Project, ProjectItem, SequenceSettings, TrackKind};
 use filmcraft_time::{Tick, TimeRange};
@@ -59,6 +59,21 @@ pub const PRESETS: &[Preset] = &[
     Preset { id: "prores_hq", label: "ProRes 422 HQ (full size)", format: Format::ProRes, scale: 1.0, prores: "hq", extension: "mov", proxy: false },
     Preset { id: "h264", label: "H.264 (full size)", format: Format::H264, scale: 1.0, prores: "", extension: "mp4", proxy: false },
 ];
+
+/// H.264 proxies and transcodes go to the system's hardware encoder where it takes them (the
+/// media engine of an iPad or a Mac), falling back to the built-in encoder where it does not. Off
+/// unless a host turns it on ([`set_hardware_encoding`]): the desktop apps keep the built-in encoder.
+static HARDWARE_ENCODING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Encode H.264 proxies and transcodes on the hardware encoder when there is one (see
+/// [`HARDWARE_ENCODING`]). Process-wide; jobs started afterwards follow it.
+pub fn set_hardware_encoding(on: bool) {
+    HARDWARE_ENCODING.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+fn hardware_encoding(format: Format) -> HardwareEncoding {
+    if format == Format::H264 && HARDWARE_ENCODING.load(std::sync::atomic::Ordering::Relaxed) { HardwareEncoding::Auto } else { HardwareEncoding::Off }
+}
 
 pub const DEFAULT_PROXY_PRESET: &str = "prores_proxy_quarter";
 pub const DEFAULT_TRANSCODE_PRESET: &str = "prores_lt";
@@ -231,6 +246,7 @@ fn transcode_with_file(
         timecode_track: start_tc.is_some() && tc_dropped.is_none(),
         reel_name: source.metadata.get("Tape Name").cloned().unwrap_or_default(),
         output_file,
+        hardware_encoding: hardware_encoding(format),
         ..Default::default()
     };
     let project = Arc::new(p);

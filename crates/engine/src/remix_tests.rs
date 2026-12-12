@@ -160,3 +160,39 @@ fn overlaps_are_refused_and_noise_cannot_be_remixed() {
     let err = s.execute("clip.remix.enable", json!({})).unwrap_err().to_string();
     assert!(err.contains("beat") || err.contains("short"), "{err}");
 }
+
+#[test]
+fn beat_markers_fall_on_the_beats_once_and_undo_together() {
+    let (m, a) = music();
+    let (mut s, c) = session(&m, None);
+    let r = s.execute("markers.addBeats", json!({"clip": c.0, "every": 4})).unwrap();
+    let added = r["markers"].as_array().unwrap().len();
+    assert!(added + 1 >= a.beats.len() / 4 && added <= a.beats.len() / 4 + 1, "{added} markers for {} beats", a.beats.len());
+    let q = s.active_sequence().unwrap();
+    let frame = q.settings.frame_rate.frame_duration();
+    for mk in &q.markers {
+        // unnamed, so Automate to Sequence at unnumbered markers cuts on them
+        assert!(mk.name.is_empty());
+        assert!(a.beats.iter().any(|b| (Tick::from_units(*b, SR as i64) - mk.start).0.abs() <= frame.0), "marker at {:?} is not on a beat", mk.start);
+    }
+    // every fourth beat of the 120 BPM music: a bar (2 s) apart
+    for w in q.markers.windows(2) {
+        let gap = (w[1].start - w[0].start).seconds();
+        assert!((gap - 4.0 * beat().seconds()).abs() < 0.1, "markers {gap} s apart");
+    }
+    // a second run finds a marker on every beat it would mark
+    let again = s.execute("markers.addBeats", json!({"clip": c.0, "every": 4})).unwrap();
+    assert!(again["markers"].as_array().unwrap().is_empty());
+    s.execute("edit.undo", json!({})).unwrap();
+    assert!(s.active_sequence().unwrap().markers.is_empty());
+}
+
+#[test]
+fn beat_markers_refuse_clips_without_a_beat_grid() {
+    let (m, _) = music();
+    let (mut s, c) = session(&m, None);
+    s.execute("clip.speedDuration", json!({"clips": [c.0], "speed": 100, "reverse": true, "ripple": false})).unwrap();
+    let e = s.execute("markers.addBeats", json!({"clip": c.0})).unwrap_err().to_string();
+    assert!(e.contains("reverse"), "{e}");
+    assert!(s.active_sequence().unwrap().markers.is_empty());
+}

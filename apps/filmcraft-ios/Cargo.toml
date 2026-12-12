@@ -1,0 +1,57 @@
+[package]
+name = "filmcraft-ios"
+description = "FilmCraft on iPadOS: the engine, playback, frame rendering and device tuning behind a C ABI for the native SwiftUI app (ios/)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+# Like `crates/platform`: the workspace lints, except that `unsafe_code` is `deny` instead of
+# `forbid`, so the one FFI module (`src/ffi.rs`) can opt in with `#[allow(unsafe_code)]`. Every
+# `unsafe` block there carries a `// SAFETY:` comment.
+[lints.rust]
+unsafe_code = "deny"
+
+[lints.clippy]
+cognitive_complexity = "deny"
+too_many_arguments = "deny"
+wildcard_imports = "deny"
+dbg_macro = "warn"
+todo = "warn"
+needless_range_loop = "allow"
+type_complexity = "allow"
+undocumented_unsafe_blocks = "deny"
+
+[lib]
+# `staticlib` is what Xcode links (ios/scripts/build-rust.sh); `rlib` is for the tests.
+crate-type = ["staticlib", "rlib"]
+
+[dependencies]
+filmcraft-engine = { workspace = true }
+filmcraft-project = { workspace = true }
+filmcraft-render = { workspace = true }
+filmcraft-media = { workspace = true }
+filmcraft-time = { workspace = true }
+filmcraft-frame = { workspace = true }
+filmcraft-geom = { workspace = true }
+filmcraft-codecs = { workspace = true }
+filmcraft-export = { workspace = true }
+filmcraft-gpu = { workspace = true }
+filmcraft-platform = { workspace = true }
+filmcraft-scopes = { workspace = true }
+filmcraft-audio-dsp = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+log = { workspace = true }
+
+# The Metal backend for the GPU compositor (filmcraft-gpu asks wgpu for no backend of its own).
+[target.'cfg(target_vendor = "apple")'.dependencies]
+wgpu = { version = "30", default-features = false, features = ["std", "parking_lot", "metal", "wgsl"] }
+
+[dev-dependencies]
+tempfile = "3"
+
+[[test]]
+name = "it"
+path = "tests/it/main.rs"
