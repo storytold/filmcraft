@@ -29,6 +29,8 @@ pub(super) struct Row {
     open: Option<bool>,
     pub(super) tip: Option<String>,
     pub(super) accent: bool,
+    /// Built-in rows pass through the interface catalog; user and imported preset names stay verbatim.
+    pub(super) translate: bool,
     transition: bool,
     badges: Vec<(&'static str, &'static str)>,
     /// The effect runs on the GPU: a gauge icon at the row's end, after the text badges.
@@ -37,12 +39,27 @@ pub(super) struct Row {
 }
 impl Row {
     pub(super) fn leaf(kind: RowKind, label: String, depth: usize) -> Self {
-        Self { kind, label, depth, open: None, tip: None, accent: false, transition: false, badges: Vec::new(), accelerated: false, texture: None }
+        Self {
+            kind,
+            label,
+            depth,
+            open: None,
+            tip: None,
+            accent: false,
+            translate: true,
+            transition: false,
+            badges: Vec::new(),
+            accelerated: false,
+            texture: None,
+        }
     }
     pub(super) fn folder(key: String, label: String, depth: usize, open: bool, preset: bool) -> Self {
         let mut row = Self::leaf(RowKind::Folder(key, preset), label, depth);
         row.open = Some(open);
         row
+    }
+    fn display_label(&self) -> &str {
+        if self.translate { crate::i18n::t(&self.label) } else { &self.label }
     }
     fn automation_key(&self) -> String {
         match &self.kind {
@@ -75,7 +92,7 @@ impl DisplayOrder<RowKind> for TreeRows<'_> {
         self.0[at].open.unwrap_or(false)
     }
     fn text(&self, at: usize) -> Option<std::borrow::Cow<'_, str>> {
-        Some(std::borrow::Cow::Borrowed(&self.0[at].label))
+        Some(std::borrow::Cow::Borrowed(self.0[at].display_label()))
     }
 }
 impl ItemSource<RowKind> for TreeRows<'_> {}
@@ -327,7 +344,7 @@ fn list(app: &mut FilmcraftApp, ui: &mut egui::Ui, filter: &str) {
         &source,
         &mut |_, cx| {
             let row = &entries[cx.at];
-            let mut item = ListRow::new(crate::i18n::t(&row.label).to_string()).depth(row.depth).automation_key(row.automation_key());
+            let mut item = ListRow::new(row.display_label().to_string()).depth(row.depth).automation_key(row.automation_key());
             if let Some(open) = row.open {
                 item = item.group(open).icon(IconSpec::svg(IconId::new("folder")));
             }
@@ -360,7 +377,8 @@ fn list(app: &mut FilmcraftApp, ui: &mut egui::Ui, filter: &str) {
                 item = item.trailing_icon(IconSpec::svg(IconId::new("gauge")), crate::i18n::t("Accelerated").to_string());
             }
             if let Some(tip) = &row.tip {
-                item = item.tooltip(crate::i18n::t(tip).to_string());
+                let tip = if row.translate { crate::i18n::t(tip) } else { tip.as_str() };
+                item = item.tooltip(tip.to_string());
             }
             if let Some(texture) = row.texture {
                 item = item.thumb_aspect(ThumbSize::Small, ThumbAspect::new(16, 9), move |cx, rect| {
@@ -486,6 +504,65 @@ mod tests {
         for query in ["Gaussian", "Ultra", "Scopes"] {
             assert!(!shows(&mut app, query), "query `{query}` must not show Color Grading");
         }
+    }
+
+    /// User and imported preset leaves and folders whose text happens to match a UI catalog key
+    /// (such as `"Export"` in French) must stay verbatim, while built-in preset labels still translate.
+    #[test]
+    fn user_preset_leaves_stay_verbatim_in_translated_ui() {
+        struct RestoreLang(egui::Context, craft::i18n::Lang);
+        impl Drop for RestoreLang {
+            fn drop(&mut self) {
+                crate::i18n::set_lang(&self.0, self.1);
+            }
+        }
+
+        let ctx = egui::Context::default();
+        crate::framework::install_headless(&ctx);
+        let host = craft::ui::runtime::windows::WindowHost::of(&ctx);
+        host.keep_access_tree();
+        let prev = crate::i18n::lang();
+        let _restore = RestoreLang(ctx.clone(), prev);
+        let fr = crate::i18n::code_lang("fr").expect("French catalog is bundled");
+        crate::i18n::set_lang(&ctx, fr);
+        assert_eq!(crate::i18n::t("Export"), "Exporter", "sanity check: Export is a French catalog key");
+
+        let data = tempfile::tempdir().unwrap();
+        let mut session = filmcraft_engine::Session::default();
+        session.presets.set_dir(data.path());
+        let library = session.presets.library_dir().unwrap();
+        let base = serde_json::to_value(&session.presets.all()[0]).unwrap();
+        let mut imported_leaf = base.clone();
+        imported_leaf["name"] = json!("Client ▸ Export");
+        imported_leaf["description"] = json!("Export");
+        let mut imported_folder = base;
+        imported_folder["name"] = json!("Export ▸ MyLook");
+        imported_folder["description"] = json!("");
+        let file = json!({"format": "filmcraft.effect-presets", "version": 1, "presets": [imported_leaf, imported_folder]});
+        std::fs::write(library.join("client.json"), serde_json::to_vec(&file).unwrap()).unwrap();
+        session.execute("presets.scan", json!({})).unwrap();
+
+        let mut app = FilmcraftApp::new(session, &ctx);
+        app.ui.expanded_fx = vec!["Presets".into(), "Presets/Client".into(), "Presets/Export".into()];
+        let rect = Rect::from_min_size(pos2(0.0, 0.0), egui::vec2(400.0, 900.0));
+        for _ in 0..3 {
+            ctx.run_ui(egui::RawInput::default(), |ui| show(&mut app, ui, rect)).textures_delta.clear();
+        }
+        let tree = host.access_tree_view(egui::ViewportId::ROOT).expect("access tree recorded");
+        let label_of = |key: &str| {
+            let nodes = tree.find_key(key);
+            assert_eq!(nodes.len(), 1, "expected one node for `{key}`, found {nodes:?}");
+            tree.name_of(nodes[0]).map(str::to_owned)
+        };
+        assert_eq!(label_of("effects.preset.Client ▸ Export").as_deref(), Some("Export"));
+        assert_eq!(label_of("effects.presetFolder.Presets/Export").as_deref(), Some("Export"));
+        assert_eq!(label_of("effects.preset.Blur In").as_deref(), Some("Entrée floue"));
+
+        let preset_rows = crate::panels::presets::preset_rows(&app, "");
+        let imported = preset_rows.iter().find(|r| r.kind == RowKind::Preset("Client ▸ Export".into())).unwrap();
+        assert!(!imported.translate, "imported preset row must not translate its leaf or tooltip");
+        let builtin = preset_rows.iter().find(|r| r.kind == RowKind::Preset("Blur In".into())).unwrap();
+        assert!(builtin.translate, "built-in preset row must remain translatable");
     }
 }
 
