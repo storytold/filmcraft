@@ -319,9 +319,8 @@ mod tests {
     }
 
     /// The native file system without a random-access reader, so a file opens from its bytes read
-    /// whole and its source keeps the save it read. What is `armed` runs at the next file size it
-    /// is asked for: in the watcher's read of a changed file, after the file is opened and before
-    /// its identity is read.
+    /// whole and its source keeps the save it read. What is `armed` runs after the next whole read:
+    /// the watcher's open of a changed file.
     #[derive(Default)]
     struct SaveDuringRead {
         armed: Mutex<Option<Box<dyn FnOnce() + Send>>>,
@@ -329,16 +328,17 @@ mod tests {
 
     impl Services for SaveDuringRead {
         fn read_file(&self, path: &str) -> std::io::Result<Vec<u8>> {
-            FsServices.read_file(path)
+            let bytes = FsServices.read_file(path);
+            let armed = self.armed.lock().unwrap().take();
+            if let Some(save) = armed {
+                save();
+            }
+            bytes
         }
         fn write_file(&self, path: &str, data: &[u8]) -> std::io::Result<()> {
             FsServices.write_file(path, data)
         }
         fn file_size(&self, path: &str) -> std::io::Result<u64> {
-            let armed = self.armed.lock().unwrap().take();
-            if let Some(save) = armed {
-                save();
-            }
             FsServices.file_size(path)
         }
         fn read_range(&self, path: &str, offset: u64, len: usize) -> std::io::Result<Vec<u8>> {
@@ -346,19 +346,22 @@ mod tests {
         }
     }
 
-    /// Another app saves the still again while the watcher reads its first save: after the file
-    /// is opened and before its identity is read. The pool's new source holds the first save's
-    /// pictures, so the second save must still reach the cached pictures of the media and of every
-    /// subclip over it when the watcher next looks.
+    /// Another app saves the still again right after the watcher opens its first save. The pool's
+    /// new source holds the first save's pictures and the item its identity, so the second save
+    /// must still reach the cached pictures of the media and of every subclip over it when the
+    /// watcher next looks.
     #[test]
     fn a_save_during_the_watchers_read_reaches_the_frames_at_its_next_look() {
         let services = Arc::new(SaveDuringRead::default());
         let (mut app, items, _dir) = chain_over(Session::new(services.clone()), "still.png", &image::RgbaImage::new(16, 9));
         save_over_the_still(&mut app, items, &plain(RED));
         let still = file_of(&app, items[0]);
+        let first_save = std::fs::read(&still).unwrap();
         *services.armed.lock().unwrap() = Some(Box::new(move || save_over(&still, &plain([0, 0, 255, 255]))));
         assert_read_again(&mut app, &items[..1]);
         assert!(services.armed.lock().unwrap().is_none(), "the premise: the second save came during that read");
+        let identity = app.session.project.item(items[0]).and_then(|i| i.as_media()).and_then(|m| m.identity);
+        assert_eq!(identity, Some(filmcraft_engine::relink::identity_of_bytes(&first_save)), "the identity is of the file the watcher opened");
         let first = revisions(&app, items);
         assert_read_again(&mut app, &items[..1]);
         let kept = items_where(items, first, revisions(&app, items), false);

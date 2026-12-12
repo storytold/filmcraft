@@ -419,3 +419,83 @@ fn a_folder_imported_as_an_image_sequence_gives_its_frames() {
     assert!(errors.len() == 1 && errors[0].as_str().unwrap().contains("2 Premiere projects"), "{r}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn a_frame_replaced_as_the_sequence_opens_matches_the_recorded_identity() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = write_frames(dir.path(), "shot_", &[1, 2], "png");
+    let mut s = demo();
+    let id = item_of(&s.execute("file.importImageSequence", json!({"path": paths[0]})).unwrap());
+    let m = s.project.item(id).unwrap().as_media().unwrap().clone();
+    let read = crate::relink::identity_of_bytes(&std::fs::read(&paths[0]).unwrap());
+    let (from, to) = (paths[1].clone(), paths[0].clone());
+    let renamed_red = match image::open(&paths[1]).unwrap().to_rgba8().get_pixel(0, 0) {
+        image::Rgba([red, ..]) => *red,
+    };
+    let read_red = match image::load_from_memory(&std::fs::read(&paths[0]).unwrap()).unwrap().to_rgba8().get_pixel(0, 0) {
+        image::Rgba([red, ..]) => *red,
+    };
+    crate::media_pool::AFTER_SEQUENCE_READ.with(|hook| *hook.borrow_mut() = Some(Box::new(move || std::fs::rename(from, to).unwrap())));
+    let (src, record) = s.media.open_recorded(&m, &paths[0], "shot", &*s.services, crate::media_pool::Identify::Required).unwrap();
+    assert_eq!(record.identity, Some(read));
+    let frame = src.video_frame(FrameRequest::full(src.info().frame_rate().tick_of(0))).unwrap();
+    match &frame.data {
+        filmcraft_frame::PixelData::Rgba8(p) => {
+            assert_ne!(read_red, renamed_red, "the two frames differ");
+            assert_eq!(p[0], read_red, "the frame that was read, not the one renamed over it");
+        }
+        _ => panic!("rgba frames"),
+    }
+}
+
+/// Two files can carry the first frame's number where names differ by case (`shot_0001.png` and
+/// `shot_0001.PNG`). The sequence starts with the one its item names, at import and when the watcher
+/// reads it again, so the identity Make Offline deletes by is always of the file whose picture is
+/// shown: the other file is never deleted, nor is a file saved over the named one since.
+#[test]
+fn a_first_frame_with_a_twin_of_another_case_is_the_file_the_item_names() {
+    let [imported, next, saved, twin_red] = [10, 60, 120, 200];
+    let png = |red: u8| {
+        let mut out = std::io::Cursor::new(Vec::new());
+        image::RgbaImage::from_pixel(32, 18, image::Rgba([red, 99, 7, 255])).write_to(&mut out, image::ImageFormat::Png).unwrap();
+        out.into_inner()
+    };
+    for (named, twin, replaced) in [("png", "PNG", false), ("png", "PNG", true), ("PNG", "png", false), ("PNG", "png", true)] {
+        let case = format!("item on .{named}, saved over before Make Offline: {replaced}");
+        let dir = tempfile::tempdir().unwrap();
+        let (first, other) = (dir.path().join(format!("shot_0001.{named}")), dir.path().join(format!("shot_0001.{twin}")));
+        std::fs::write(&other, png(twin_red)).unwrap();
+        std::fs::write(&first, png(imported)).unwrap();
+        std::fs::write(dir.path().join(format!("shot_0002.{named}")), png(next)).unwrap();
+        // a file system that ignores case holds one file for both names
+        let twins = std::fs::read_dir(dir.path()).unwrap().count() == 3;
+        assert!(twins || !cfg!(target_os = "linux"), "the premise: two files with the first frame's number");
+
+        let mut s = Session::default();
+        let item = item_of(&s.execute("file.importImageSequence", json!({"path": first})).unwrap());
+        let identity = |s: &Session| s.project.item(item).unwrap().as_media().unwrap().identity;
+        let of = |red: u8| Some(crate::relink::identity_of_bytes(&png(red)));
+        assert_eq!((red_at(&s, item, 0), identity(&s)), (imported, of(imported)), "{case}: imported");
+
+        s.execute("media.refreshChanged", json!({})).unwrap();
+        std::fs::write(&first, png(saved)).unwrap();
+        let later = std::time::SystemTime::now() + std::time::Duration::from_secs(2);
+        std::fs::File::options().write(true).open(&first).unwrap().set_modified(later).unwrap();
+        assert_eq!(s.execute("media.refreshChanged", json!({})).unwrap()["refreshed"], json!([item.0]), "{case}");
+        assert_eq!((red_at(&s, item, 0), identity(&s)), (saved, of(saved)), "{case}: read again by the watcher");
+        assert_eq!(red_at(&s, item, 1), next, "{case}: the frame after it");
+
+        if replaced {
+            std::fs::write(&first, png(twin_red)).unwrap();
+        }
+        let r = s.execute("media.makeOffline", json!({"items": [item.0], "deleteFiles": true})).unwrap();
+        let deleted = if replaced { json!([]) } else { json!([first]) };
+        assert_eq!(r["deleted"], deleted, "{case}: only the file the first frame was decoded from");
+        if replaced {
+            assert_eq!(std::fs::read(&first).unwrap(), png(twin_red), "{case}: the file saved over it is kept");
+        }
+        if twins {
+            assert_eq!(std::fs::read(&other).unwrap(), png(twin_red), "{case}: the twin is kept");
+        }
+    }
+}
