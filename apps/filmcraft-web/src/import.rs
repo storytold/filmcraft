@@ -117,6 +117,8 @@ async fn import_files_into(files: Vec<web_sys::File>, bin: Option<u64>) -> Value
     let mut paths = Vec::new();
     let mut sequences = Vec::new();
     let mut documents = Vec::new();
+    // the reports of other documents (caption files): what their readers skipped goes to the dialog
+    let mut reports = Vec::new();
     for f in files {
         let name = f.name();
         let size = f.size() as u64;
@@ -131,6 +133,7 @@ async fn import_files_into(files: Vec<web_sys::File>, bin: Option<u64>) -> Value
                     documents.extend(v.get("documents").and_then(Value::as_array).cloned().unwrap_or_default());
                 } else {
                     crate::recovery::keep_media(&path, &f);
+                    reports.extend(v.get("documents").and_then(Value::as_array).cloned().unwrap_or_default());
                 }
             }
             Err(e) => errors.push(json!(e)),
@@ -140,6 +143,10 @@ async fn import_files_into(files: Vec<web_sys::File>, bin: Option<u64>) -> Value
     if !errors.is_empty() {
         let msg = errors.iter().filter_map(Value::as_str).collect::<Vec<_>>().join("; ");
         crate::post(move |w, _| w.app.status(msg));
+    }
+    if !reports.is_empty() {
+        let reports = json!({"documents": reports});
+        crate::post(move |w, _| filmcraft_ui_egui::panels::caption_import::show_documents(&mut w.app, &reports));
     }
     let mut result = json!({"items": items, "errors": errors, "paths": paths});
     if !documents.is_empty() {

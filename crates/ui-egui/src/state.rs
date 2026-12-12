@@ -615,7 +615,8 @@ pub struct UiState {
     /// ([`crate::links::show_failed`]).
     #[serde(default)]
     pub failed_link: Option<crate::links::FailedLink>,
-    /// What the last caption import skipped or changed (`captions.import`'s `warnings`), shown
+    /// What the last caption import skipped or changed (`captions.import`'s `warnings`; with an
+    /// empty `path`, several files' warnings, each naming its file), shown
     /// until closed ([`crate::panels::caption_import::show_warnings`]). Not restored.
     #[serde(skip_deserializing)]
     pub caption_import_warnings: Option<crate::panels::caption_import::ImportWarnings>,

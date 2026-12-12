@@ -1222,7 +1222,11 @@ fn import_paths(
             Ok(b) => {
                 if let Some(fmt) = crate::captions::detect(&path, &b) {
                     match crate::captions::import(s, &path, &b, fmt, None, None) {
-                        Ok(r) => reports.push(r),
+                        Ok(mut r) => {
+                            // which file the report is about, as a project's report says
+                            r["path"] = json!(path);
+                            reports.push(r);
+                        }
                         Err(e) => errors.push(format!("{path}: {e}")),
                     }
                 } else if let Some(fmt) = crate::interchange::detect(&path, &b) {

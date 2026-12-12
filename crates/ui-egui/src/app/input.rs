@@ -137,6 +137,8 @@ impl FilmcraftApp {
                     }
                     self.ui.status = tlf!("Imported {n} preset(s)", n = presets.len());
                 }
+                // what the reader skipped in each dropped caption file
+                crate::panels::caption_import::show_documents(self, &v);
                 v["items"].as_array().map(|a| a.iter().filter_map(|i| i.as_u64()).map(ItemId).collect()).unwrap_or_default()
             }
             Err(e) => {
