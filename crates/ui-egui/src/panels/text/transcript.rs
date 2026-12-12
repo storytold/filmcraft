@@ -3,11 +3,14 @@
 use craft::behavior::IconId;
 use craft::behavior::fit::FitKeep;
 use craft::keymap::CommandRef;
+use craft::theme::variant::Tone;
 use craft::ui::bars::{Bar, BarItem, BarItems, BarKind};
+use craft::ui::contract::Politeness;
 use craft::ui::contract::{Bind, Gap, Lazy, Pad, Props as _, Scroll, Show as _, ShowContainer as _};
+use craft::ui::display::Progress;
 use craft::ui::display::{Shade, Text};
 use craft::ui::layout_components::Stack;
-use craft::ui::notices::{NoticeAction, NoticeIcon};
+use craft::ui::notices::{Notice, NoticeAction, NoticeIcon, NoticeLayout};
 use craft::ui::primitives::IconSpec;
 use craft::ui::runtime::env::Env as UiEnv;
 use craft::ui::style::{Span, SurfaceKind, TypeRole};
@@ -34,6 +37,32 @@ pub(crate) fn selection(app: &mut FilmcraftApp) -> Option<(usize, usize)> {
     app.ui.transcript_sel
 }
 
+/// A transcription running in the background: what it is doing, how far it is, and Cancel. Automation ids:
+/// `text.transcribing` (the notice; its label says what it is doing), `text.transcribing.progress`,
+/// `text.transcribing.cancel`.
+fn transcribing(app: &mut FilmcraftApp, ui: &mut egui::Ui, id: u64) {
+    use std::sync::atomic::Ordering;
+    let Some(job) = app.session.jobs.iter().find(|j| j.id == id) else { return };
+    let (done, total) = (job.progress.done.load(Ordering::Relaxed), job.progress.total.load(Ordering::Relaxed));
+    let status = job.progress.status.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
+    let stopping = job.progress.cancel.load(Ordering::Relaxed);
+    let fraction = if total > 0 { (done as f32 / total as f32).clamp(0.0, 1.0) } else { 0.0 };
+    let shown = Notice::new(Tone::Neutral, status)
+        .layout(NoticeLayout::Inline)
+        .title(tl!("Transcribing…"))
+        // what it is doing changes away from focus: screen readers hear it
+        .announce(Politeness::Polite)
+        .content(Progress::new(fraction).automation_key("text.transcribing.progress"), |_| {})
+        .action(NoticeAction::new(if stopping { tl!("Stopping…") } else { tl!("Cancel") }).enabled(!stopping).part("cancel"))
+        .automation_key("text.transcribing")
+        .show(ui);
+    if shown.action == Some(0) {
+        super::run(app, ui, vec![("jobs.cancel".into(), json!({"job": id}))]);
+    }
+    // the progress moves without input: keep drawing while it runs
+    ui.ctx().request_repaint_after(std::time::Duration::from_millis(200));
+}
+
 /// Shows the transcript and its editing actions.
 pub(super) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: egui::Rect) {
     let selected = selection(app);
@@ -42,10 +71,16 @@ pub(super) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: egui::Rect) 
         crate::panels::empty_state(tl!("Open a sequence to see its transcript")).show(&mut child);
         return;
     }
-    // Transcribe without the speech model asked to download it (G19): the notice stands above the transcript, in place
-    // of the invitation to transcribe while there is none
-    if app.ui.speech_download.is_some() {
-        Stack::new().pad(Pad::Regular).fill_width().show(&mut child, |ui, _| crate::panels::speech_model::show(app, ui));
+    // A transcription running in the background, or Transcribe without the speech model asking to download it (G19):
+    // the notice stands above the transcript, in place of the invitation to transcribe while there is none
+    let running = filmcraft_engine::transcript::running_job(&app.session);
+    if running.is_some() || app.ui.speech_download.is_some() {
+        Stack::new().pad(Pad::Regular).fill_width().gap(Gap::Item).show(&mut child, |ui, _| {
+            if let Some(id) = running {
+                transcribing(app, ui, id);
+            }
+            crate::panels::speech_model::show(app, ui);
+        });
         if app.transcript_cache.content(&app.session).words.is_empty() {
             return;
         }
