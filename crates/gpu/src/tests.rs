@@ -381,6 +381,46 @@ fn upload_cache_keeps_buffers_alive() {
     assert!(Arc::strong_count(&px) > 1, "cached upload must own its pixel buffer");
 }
 
+/// With an upload budget a frame drawn once does not stay cached after the frame that used it,
+/// while a picture every frame draws again (a logo) stays, and what the frame being drawn uploaded is
+/// never evicted whatever the budget.
+#[test]
+fn upload_budget_drops_pictures_drawn_once_and_keeps_the_ones_that_come_back() {
+    let Some((dev, q)) = device() else {
+        eprintln!("no GPU adapter; skipping");
+        return;
+    };
+    let mut c = GpuCompositor::new(&dev, &q);
+    // two frames of 64x64 RGBA8 (16 KiB of pixels, 32 KiB counting the textures) fit; more do not
+    c.set_upload_budget(80 << 10);
+    let rgba = |v: u8| Arc::new(VideoFrame { width: 64, height: 64, data: PixelData::Rgba8(Arc::new(vec![v; 64 * 64 * 4])), ..(*yuv_frame(64, 64)).clone() });
+    let layer =
+        |frame: &Arc<VideoFrame>| PlanLayer { frame: frame.clone(), matrix: Affine::IDENTITY, opacity: 1.0, blend: Blend::Normal, fx: None, input: None };
+    let logo = rgba(9);
+    let mut keep_last = None;
+    for n in 0..12u8 {
+        let picture = rgba(n);
+        c.composite(&FramePlan::Layers { width: 64, height: 64, layers: vec![layer(&picture), layer(&logo)] });
+        keep_last = Some(picture);
+    }
+    // 12 pictures and a logo went through: the budget holds a few of them, never all
+    assert!(c.uploads.len() <= 4, "{} uploads cached", c.uploads.len());
+    let logo_key = (
+        match &logo.data {
+            PixelData::Rgba8(d) => Arc::as_ptr(d) as *const u8 as usize,
+            _ => unreachable!(),
+        },
+        64,
+        64,
+    );
+    assert!(c.uploads.contains_key(&logo_key), "the picture every frame draws again stays cached");
+    // a frame with more layers than the budget holds still draws all of them
+    let many: Vec<Arc<VideoFrame>> = (0..8u8).map(|n| rgba(100 + n)).collect();
+    c.composite(&FramePlan::Layers { width: 64, height: 64, layers: many.iter().map(layer).collect() });
+    assert!(c.uploads.len() >= 8, "the frame being drawn kept its {} uploads", c.uploads.len());
+    drop(keep_last);
+}
+
 /// The WGSL tetrahedral LUT matches `Lut3d::apply` on the CPU.
 #[test]
 fn gpu_lut_matches_cpu_tetrahedral() {

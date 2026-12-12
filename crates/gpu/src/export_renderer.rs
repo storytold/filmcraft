@@ -97,6 +97,9 @@ pub struct ExportRenderer {
     compositor: GpuCompositor,
 }
 
+/// Memory a renderer's cached uploads may hold besides the frame being drawn's.
+const UPLOAD_BUDGET: u64 = 192 << 20;
+
 impl ExportRenderer {
     /// The off-screen device, or `None` when this host has no usable adapter or this build no
     /// wgpu backend.
@@ -140,7 +143,10 @@ impl ExportRenderer {
         if device_failed() {
             return None;
         }
-        let compositor = GpuCompositor::new(&device, &queue);
+        let mut compositor = GpuCompositor::new(&device, &queue);
+        // an export draws each decoded picture once: keep the pictures that come back (logos,
+        // frames, titles), not the ones a finished frame used
+        compositor.set_upload_budget(UPLOAD_BUDGET);
         Some(Self { _instance: instance, device, queue, compositor })
     }
 
