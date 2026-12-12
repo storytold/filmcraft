@@ -1477,9 +1477,10 @@ fn mark_keyframe_clipboard_current(ctx: &egui::Context) {
 }
 
 fn keyframe_clipboard_is_current(app: &FilmcraftApp, ctx: &egui::Context, pasted: Option<&craft::ui::runtime::commands::ClipContent>) -> bool {
+    let event_marker = pasted.and_then(|content| content.text.as_deref()).is_some_and(|text| text == KEYFRAME_CLIPBOARD_MARKER);
     keyframe_clipboard_has_priority(
         app,
-        craft::ui::runtime::commands::ClipboardHandle::of(ctx).holds_ours(),
+        event_marker || craft::ui::runtime::commands::ClipboardHandle::of(ctx).holds_ours(),
         pasted.and_then(|content| content.image.as_ref()).is_some(),
     )
 }
@@ -1731,6 +1732,51 @@ mod tests {
         // directly; native clipboards report that they no longer hold FilmCraft's marker.
         assert!(!keyframe_clipboard_has_priority(&app, true, true), "a later web image owns Paste");
         assert!(!keyframe_clipboard_has_priority(&app, false, false), "a later native image owns Paste");
+    }
+
+    #[test]
+    fn browser_marker_pastes_keyframes_through_the_edit_command() {
+        let mut session = filmcraft_engine::Session::default();
+        session.execute("file.newSequence", json!({"name": "Titles", "width": 1920, "height": 1080, "video": 1, "audio": 1})).unwrap();
+        let source = filmcraft_project::ClipId(
+            session.execute("graphics.newText", json!({"text": "Source", "time": 0, "seconds": 1})).unwrap()["clip"].as_u64().unwrap(),
+        );
+        session.execute("graphics.set", json!({"clip": source.0, "layer": 0, "keyframe": true, "time": 0, "props": {"position": [100, 200]}})).unwrap();
+        let destination = filmcraft_project::ClipId(
+            session
+                .execute(
+                    "graphics.newText",
+                    json!({"text": "Destination", "time": filmcraft_time::Tick::from_seconds_f64(2.0).0, "seconds": 1, "newClip": true}),
+                )
+                .unwrap()["clip"]
+                .as_u64()
+                .unwrap(),
+        );
+        let effect = session.active_sequence().unwrap().find_item(source).unwrap().1.effects.iter().position(|effect| effect.effect == "graphic_text").unwrap();
+        session.execute("timeline.select", json!({"clips": [source.0]})).unwrap();
+        let ctx = egui::Context::default();
+        let mut app = FilmcraftApp::new(session, &ctx);
+        app.ui.focused = PanelKind::EffectControls;
+        app.ui.keyframe_selection.push(crate::state::KeyframeRef {
+            clip: source.0,
+            effect,
+            param: "position".into(),
+            mask: None,
+            time: filmcraft_time::Tick::ZERO,
+        });
+        route_command(&mut app, &ctx, "edit.copy", json!({}), None).unwrap();
+
+        let destination_start = app.session.active_sequence().unwrap().find_item(destination).unwrap().1.start;
+        app.session.execute("timeline.select", json!({"clips": [destination.0]})).unwrap();
+        app.session.execute("playhead.set", json!({"time": destination_start.0})).unwrap();
+        app.ui.focused = PanelKind::Timeline;
+        let mut pasted = craft::ui::runtime::commands::ClipContent::default();
+        pasted.text = Some(KEYFRAME_CLIPBOARD_MARKER.into());
+        route_command(&mut app, &ctx, "edit.paste", json!({}), Some(pasted)).unwrap();
+
+        let (_, item) = app.session.active_sequence().unwrap().find_item(destination).unwrap();
+        let graphic = item.effects.iter().find(|effect| effect.effect == "graphic_text").unwrap();
+        assert!(graphic.params["position"].keyframes.iter().any(|key| key.time == item.moving_source_time_at(destination_start)));
     }
 
     #[test]

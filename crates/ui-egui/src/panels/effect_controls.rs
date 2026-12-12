@@ -521,16 +521,24 @@ fn show_body(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, clips: &[(Cl
                         break;
                     }
                 });
+            let key_pointer_event = output.keys.delta.is_some()
+                || output.keys.select.is_some()
+                || output.keys.clicked.is_some()
+                || output.keys.double_clicked.is_some()
+                || output.keys.context.is_some();
             // The blue playhead crosses the lanes visually, so it must be draggable there as well
             // as in the ruler. Keep this as raw pointer state rather than a lane-wide widget: the
             // property rows still own their keyframe diamonds, marquee, and scrolling.
             let playhead_drag_id = ui.scope_id().with("effectControls.playheadDrag");
             let mut dragging_playhead = ui.data(|data| data.get_temp::<bool>(playhead_drag_id)).unwrap_or(false);
             let began_on_playhead = !dragging_playhead
+                && !key_pointer_event
                 && ui.input(|input| {
                     input.pointer.primary_down()
                         && input.pointer.press_origin().is_some_and(|origin| {
-                            property_lanes_rect.contains(origin) && (origin.x - view.x_of(playhead, property_lanes_rect.left())).abs() <= 6.0
+                            property_lanes_rect.contains(origin)
+                                && (origin.x - view.x_of(playhead, property_lanes_rect.left())).abs() <= 6.0
+                                && input.pointer.interact_pos().is_some_and(|pointer| pointer.distance_sq(origin) > 4.0)
                         })
                 });
             if began_on_playhead {
@@ -555,7 +563,7 @@ fn show_body(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, clips: &[(Cl
             // blue playhead and keyframe drags, and an overlay would steal those gestures.
             let lane_paste_target =
                 ui.input(|input| input.pointer.button_clicked(egui::PointerButton::Primary).then(|| input.pointer.interact_pos()).flatten());
-            if let Some(pointer) = lane_paste_target.filter(|pointer| property_lanes_rect.contains(*pointer)) {
+            if let Some(pointer) = lane_paste_target.filter(|pointer| !key_pointer_event && property_lanes_rect.contains(*pointer)) {
                 app.ui.focused = crate::dock::PanelKind::EffectControls;
                 app.stop_for_scrub();
                 let time = view.time_at(pointer.x, property_lanes_rect.left()).clamp(start, end);

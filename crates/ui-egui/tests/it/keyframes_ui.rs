@@ -554,6 +554,21 @@ fn clicking_a_keyframe_lane_sets_the_paste_time_without_blocking_playhead_drag()
     d.release(left, egui::Modifiers::NONE);
 }
 
+/// A diamond has pointer priority over the blue playhead when both occupy the same x coordinate:
+/// moving that diamond must not also scrub the sequence or treat the release as an empty-lane click.
+#[test]
+fn dragging_a_keyframe_overlapping_the_playhead_does_not_scrub() {
+    let (mut d, clip, ids) = scale_keys(&[1.0]);
+    let at = d.seek(1.0);
+    let from = center(d.rect(&ids[0]));
+    let to = from + egui::vec2(36.0, 0.0);
+    d.press_drag(from, to, egui::Modifiers::NONE);
+    assert_eq!(d.playhead(), at, "dragging the overlapping diamond leaves the playhead parked");
+    d.release(to, egui::Modifiers::NONE);
+    assert_eq!(d.playhead(), at, "the key release is not treated as an empty-lane paste-position click");
+    assert_ne!(d.scale(&clip).0, vec![Tick::from_seconds_f64(1.0).0], "the keyframe itself moved");
+}
+
 /// #1533: with the keyframe area in use, Zoom In and Zoom Out zoom it, about the playhead, and leave the Timeline alone.
 #[test]
 fn zoom_in_and_out_zoom_the_keyframes_about_the_playhead() {
