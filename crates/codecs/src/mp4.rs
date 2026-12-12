@@ -224,6 +224,7 @@ fn color_from(
     entry: &filmcraft_isobmff::SampleEntry,
     w: u32,
     h: u32,
+    first_sample_size: u64,
     first_sample: impl FnOnce() -> std::io::Result<Vec<u8>>,
 ) -> crate::Result<(ColorInfo, filmcraft_color::ColorAssumed, bool)> {
     use crate::stream_color::ColorCodes;
@@ -259,7 +260,7 @@ fn color_from(
     // stretched their pictures a second time and crushed everything below code 16. A VUI can only
     // say full range when it signals the range at all (`video_signal_type_present_flag`).
     let record = entry.video.as_ref().and_then(|v| v.dolby_vision.as_ref()).map(filmcraft_isobmff::DolbyVisionConfig::summary);
-    let stream = crate::stream_color::stated_by_stream(&entry.codec, colr, stream, record, first_sample)?;
+    let stream = crate::stream_color::stated_by_stream(&entry.codec, colr, stream, record, first_sample_size, first_sample)?;
     let colr = match (colr, stream) {
         (Some(c), Some(s)) if c.full_range == Some(false) && s.full_range == Some(true) => Some(ColorCodes { full_range: None, ..c }),
         (c, _) => c,
@@ -365,11 +366,12 @@ impl Mp4Source {
             let (assumed, explicit);
             // `playable` gives a track with a first sample; a damaged table (see `samples_held`)
             // can still run it past the file, which reads empty and so states no colour
+            let first_sample_size = u64::from(t.samples[0].size);
             let first_sample = || {
                 let s0 = &t.samples[0];
                 filmcraft_media::reader::read_range(&*bytes.0, s0.offset, s0.size as usize)
             };
-            (color, assumed, explicit) = match color_from(entry, w, h, first_sample) {
+            (color, assumed, explicit) = match color_from(entry, w, h, first_sample_size, first_sample) {
                 Ok(c) => c,
                 Err(e) => return Some(Err(e)),
             };

@@ -458,6 +458,7 @@ fn color_of(
     h: u32,
     entry: Option<&filmcraft_isobmff::SampleEntry>,
     dolby_vision: Option<DolbyVisionSummary>,
+    first_sample_size: u64,
     first_sample: impl FnOnce() -> std::io::Result<Vec<u8>>,
 ) -> crate::Result<(ColorInfo, filmcraft_color::ColorAssumed, bool)> {
     // H.273 code points; `Range`: 1 broadcast (limited), 2 full, 0 / 3 not signalled here
@@ -472,7 +473,14 @@ fn color_of(
     });
     let explicit = container.is_some_and(|c| Matrix::from_code(c.matrix).is_some() || Transfer::from_code(c.transfer).is_some() || c.full_range == Some(true));
     let stream = match entry.map(|e| &e.codec) {
-        Some(codec) => crate::stream_color::stated_by_stream(codec, container, crate::stream_color::from_codec_config(codec), dolby_vision, first_sample)?,
+        Some(codec) => crate::stream_color::stated_by_stream(
+            codec,
+            container,
+            crate::stream_color::from_codec_config(codec),
+            dolby_vision,
+            first_sample_size,
+            first_sample,
+        )?,
         None => None,
     };
     let mut sources: Vec<ColorCodes> = [container, stream].into_iter().flatten().collect();
@@ -586,13 +594,14 @@ impl MkvSource {
             };
             ventry = sample_entry(&t.codec, &t.codec_private, t.video.as_ref(), w as u16, h as u16);
             // as the decoder gets it: lacing split, stripped headers put back
+            let first_sample_size = t.samples.first().map_or(0, |s| u64::from(s.size));
             let first_sample = || {
                 file.read_sample(&bytes, i, 0).map_err(|e| match e {
                     filmcraft_matroska::Error::Io(e) => e,
                     e => std::io::Error::other(e.to_string()),
                 })
             };
-            let (color, assumed, explicit) = color_of(&v, w, h, ventry.as_ref(), t.dolby_vision, first_sample)?;
+            let (color, assumed, explicit) = color_of(&v, w, h, ventry.as_ref(), t.dolby_vision, first_sample_size, first_sample)?;
             if explicit {
                 explicit_color = Some(color);
             }

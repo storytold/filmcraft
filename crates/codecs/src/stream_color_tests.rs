@@ -12,7 +12,7 @@ use filmcraft_isobmff::{Av1Config, AvcConfig, Brand, CodecConfig, HevcConfig, He
 use filmcraft_matroska::{MkvWriter, MuxOptions, TrackKind, TrackSpec};
 use filmcraft_media::MediaSource;
 
-use crate::stream_color::{ColorCodes, from_codec_config, resolve, stated_by_stream};
+use crate::stream_color::{ColorCodes, MAX_SAMPLE_BYTES, from_codec_config, resolve, stated_by_stream};
 
 /// The video signal description of a VUI: (colour_primaries, transfer_characteristics,
 /// matrix_coefficients) when `colour_description_present_flag` is set, and the range flag.
@@ -488,12 +488,12 @@ fn the_first_sample_is_read_only_where_the_record_would_give_the_colour() {
             was_read = true;
             Ok(sample.clone())
         };
-        let got = stated_by_stream(codec, container, from_codec_config(codec), record, first_sample).expect("the sample is there");
+        let got = stated_by_stream(codec, container, from_codec_config(codec), record, sample.len() as u64, first_sample).expect("the sample is there");
         assert_eq!((got, was_read), (stated, read), "{what}");
     }
     let unreadable = || Err(std::io::Error::other("a damaged file"));
     assert_eq!(
-        stated_by_stream(&silent, None, None, Some(record(4)), unreadable).expect("not a pending read"),
+        stated_by_stream(&silent, None, None, Some(record(4)), sample.len() as u64, unreadable).expect("not a pending read"),
         None,
         "a sample that can't be read says nothing"
     );
@@ -510,6 +510,33 @@ fn the_first_sample_is_read_only_where_the_record_would_give_the_colour() {
         assert!(!filmcraft_media::pending::take(), "{name}: nothing was left for the caller to retry");
         assert_eq!(source.info().video.as_ref().expect("video").color, ColorInfo::REC709, "{name}: the container's colour stands");
     }
+}
+
+/// A first sample's size comes from the file, and a damaged one can ask for gigabytes. A sample
+/// larger than any picture is never read and states nothing, so the record gives the colour and
+/// the file opens: opening must never allocate what the tables ask for just to look for a few
+/// bytes of parameter sets.
+#[test]
+fn a_first_sample_over_the_size_limit_is_never_read() {
+    use filmcraft_isobmff::DolbyVisionConfig;
+
+    let header = av1_sequence_header(64, 64, Some((9, 16, 9)), false);
+    // a temporal delimiter, then the sequence header
+    let sample = [&[(2 << 3) | 2, 0], header.as_slice()].concat();
+    let silent = av1(Vec::new());
+    let record = DolbyVisionConfig::new(8, 4, true, false, true, 4).expect("fits").summary();
+    let pq = Some(ColorCodes { primaries: 9, transfer: 16, matrix: 9, full_range: Some(false) });
+    let read = |size: u64| {
+        let mut was_read = false;
+        let got = stated_by_stream(&silent, None, None, Some(record), size, || {
+            was_read = true;
+            Ok(sample.clone())
+        })
+        .expect("the file opens");
+        (got, was_read)
+    };
+    assert_eq!(read(MAX_SAMPLE_BYTES + 1), (None, false), "a sample over the limit is not read and states nothing: the record gives the colour");
+    assert_eq!(read(MAX_SAMPLE_BYTES), (pq, true), "one the size of the limit is read");
 }
 
 #[test]

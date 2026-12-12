@@ -17,6 +17,13 @@ use crate::video::primaries_from_code;
 /// ITU-T H.273 `Unspecified`.
 const UNSPECIFIED: u8 = 2;
 
+/// The largest compressed sample worth reading. An 8K intra frame at a high bit rate is a few
+/// megabytes; a larger sample is damage, not a picture, and must not drive the allocation. The
+/// size a file's own tables give for a sample is checked against this before its bytes are read:
+/// the open that looks for a colour in the first sample, and the web build's decoder feeding the
+/// browser, share this one limit.
+pub const MAX_SAMPLE_BYTES: u64 = 64 << 20;
+
 /// Colour code points (ITU-T H.273 / ISO/IEC 23091-2) and range as one place in a file (a
 /// container colour box, a sequence header) signals them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -93,21 +100,29 @@ fn av1(config_obus: &[u8]) -> Option<ColorCodes> {
 /// sample says. An H.264, HEVC or AV1 track can keep its parameter sets in its samples alone,
 /// where the decoder finds them.
 ///
-/// The sample is read only where [`record_adds_color`] says the record would add its colour to
-/// `container` and `config`, so a file whose own tags state the colour never reads picture data
-/// when it opens. One still being fetched (`WouldBlock`) is an error: the open fails and is tried
-/// again once the bytes are there, instead of keeping the record's colour over what the stream
-/// says. One that can't be read, or that says nothing, leaves `config`.
+/// The sample (whose size the file gives as `first_sample_size`) is read only where
+/// [`record_adds_color`] says the record would add its colour to `container` and `config`, so a
+/// file whose own tags state the colour never reads picture data when it opens. A sample larger
+/// than [`MAX_SAMPLE_BYTES`] is damage, not a picture: it is never read, so opening never
+/// allocates what a damaged table asks for, and it states nothing. One still being fetched
+/// (`WouldBlock`) is an error: the open fails and is tried again once the bytes are there,
+/// instead of keeping the record's colour over what the stream says. One that can't be read, or
+/// that says nothing, leaves `config`.
 pub fn stated_by_stream(
     codec: &CodecConfig,
     container: Option<ColorCodes>,
     config: Option<ColorCodes>,
     record: Option<DolbyVisionSummary>,
+    first_sample_size: u64,
     first_sample: impl FnOnce() -> std::io::Result<Vec<u8>>,
 ) -> crate::Result<Option<ColorCodes>> {
     let in_band = matches!(codec, CodecConfig::Avc(_) | CodecConfig::Hevc(_) | CodecConfig::Av1(_));
     let tags: Vec<ColorCodes> = [container, config].into_iter().flatten().collect();
     if !in_band || !record_adds_color(record, &tags) {
+        return Ok(config);
+    }
+    // over the limit the sample is damage, not a picture: read no byte and allocate nothing
+    if first_sample_size > MAX_SAMPLE_BYTES {
         return Ok(config);
     }
     match first_sample() {
