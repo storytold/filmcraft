@@ -532,6 +532,39 @@ fn a_first_sample_over_the_size_limit_is_never_read() {
     assert_eq!(read(MAX_SAMPLE_BYTES), (pq, true), "one the size of the limit is read");
 }
 
+/// A first sample says its colour whatever it holds around the header: empty units before it, and
+/// after it one that is cut short, as in a file still being written.
+#[test]
+fn a_first_sample_states_its_colour_before_where_it_is_cut_short() {
+    let record = filmcraft_isobmff::DolbyVisionConfig::new(8, 4, true, false, true, 4).expect("fits").summary();
+    let prefixed = |sps: &[u8]| [&[0; 8][..], &(sps.len() as u32).to_be_bytes(), sps, &[0, 0, 1, 0, 0x26]].concat();
+    let (avc_set, hevc_set) = (h264_sps(45, 30, Some(SMPTE_170M)), hevc_sps(1920, 1080, Some(PQ_2020)));
+    let sequence = av1_sequence_header(1920, 1080, Some((9, 16, 9)), false);
+    // empty temporal delimiters, the sequence header, then a frame that says it is 127 bytes long
+    let obus = [&[(2 << 3) | 2, 0, (2 << 3) | 2, 0], sequence.as_slice(), &[(6 << 3) | 2, 127, 0]].concat();
+    for (what, codec, sample) in
+        [("H.264", avc(avc_set.clone()), prefixed(&avc_set)), ("HEVC", hevc(hevc_set.clone()), prefixed(&hevc_set)), ("AV1", av1(sequence), obus)]
+    {
+        let stated = from_codec_config(&codec);
+        assert!(stated.is_some(), "{what}: the description states a colour");
+        let got = stated_by_stream(&codec, None, None, Some(record), sample.len() as u64, || Ok(sample)).expect("the file opens");
+        assert_eq!(got, stated, "{what}");
+    }
+}
+
+/// A length can ask for more than there is, also more than an address holds on a 32-bit target.
+#[test]
+fn nal_units_end_at_the_first_one_cut_short() {
+    let nals = |sample: &'static [u8], width| crate::video::nals(sample, width).collect::<Vec<_>>();
+    let none: [&[u8]; 0] = [];
+    assert_eq!(nals(&[1, 0x67, 0, 2, 0x68, 1, 3, 0x65], 1), [&[0x67][..], &[], &[0x68, 1]], "the third says 3 bytes and has 1");
+    assert_eq!(nals(&[0, 0, 0, 1, 0x67, 0xff, 0xff, 0xff, 0xff, 0x65], 4), [&[0x67]]);
+    assert_eq!(nals(&[0, 0, 0], 4), none, "no whole length");
+    for width in [0, 5, usize::MAX] {
+        assert_eq!(nals(&[0; 8], width), none, "no length is {width} bytes");
+    }
+}
+
 #[test]
 fn mp4_matrix_10_and_primaries_7_keep_their_import_fallbacks() {
     use filmcraft_color::ColorAssumed;

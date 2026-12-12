@@ -87,9 +87,7 @@ fn hevc_sps<'a>(nals: impl IntoIterator<Item = &'a [u8]>) -> Option<ColorCodes> 
 }
 
 fn av1(config_obus: &[u8]) -> Option<ColorCodes> {
-    // OBU type 1: the sequence header
-    let (_, payload) = crate::hw_frame::obus(config_obus).into_iter().find(|(t, _)| *t == 1)?;
-    let c = craft_video::av1::decode::SequenceHeader::parse(payload).ok()?.color;
+    let c = craft_video::av1::decode::SequenceHeader::parse(crate::hw_frame::sequence_header(config_obus)?).ok()?.color;
     Some(ColorCodes { primaries: c.color_primaries, transfer: c.transfer_characteristics, matrix: c.matrix_coefficients, full_range: Some(c.color_range) })
 }
 
@@ -122,12 +120,12 @@ pub fn stated_by_stream(
     }
 }
 
-/// The colour of the first SPS in an H.264 or HEVC sample, split as the decoder splits it, or of
-/// the first sequence header in an AV1 one.
+/// The colour of the first SPS in an H.264 or HEVC sample, or of the first sequence header in an AV1
+/// one.
 fn from_first_sample(codec: &CodecConfig, sample: &[u8]) -> Option<ColorCodes> {
     match codec {
-        CodecConfig::Avc(c) => avc_sps(filmcraft_bitstream::length_prefixed_nals(sample, c.length_size as usize).ok()?),
-        CodecConfig::Hevc(c) => hevc_sps(filmcraft_bitstream::length_prefixed_nals(sample, c.length_size as usize).ok()?),
+        CodecConfig::Avc(c) => avc_sps(crate::video::nals(sample, c.length_size as usize)),
+        CodecConfig::Hevc(c) => hevc_sps(crate::video::nals(sample, c.length_size as usize)),
         CodecConfig::Av1(_) => av1(sample),
         _ => None,
     }
