@@ -403,9 +403,14 @@ fn cancelled_catch_up_does_not_wait_for_a_skipped_picture() {
     let r = filmcraft_media::cancel::with_cancel(&flag, || c.frame_late(&s, 41_000, Some(41_000)));
     assert!(matches!(r, Err(CodecError::Cancelled)));
     assert_eq!(s.decodes.load(Ordering::Relaxed), 3);
+    // Already submitted picture 4 is still in flight and can be retrieved
+    // without restarting. Picture 5 was not submitted and still needs a seek.
+    assert_eq!(index_of(&c.frame(&s, 4_000).expect("pending picture")), 4);
+    assert_eq!(s.resets.load(Ordering::Relaxed), 1);
+    assert_eq!(s.decodes.load(Ordering::Relaxed), 3 + 4);
     assert_eq!(index_of(&c.frame(&s, 5_000).expect("skipped picture")), 5);
     assert_eq!(s.resets.load(Ordering::Relaxed), 2);
-    assert_eq!(s.decodes.load(Ordering::Relaxed), 3 + 6 + 4);
+    assert_eq!(s.decodes.load(Ordering::Relaxed), 3 + 4 + 6 + 4);
 }
 
 #[test]

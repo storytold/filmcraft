@@ -4,7 +4,7 @@
 //! from the preceding sync sample, and cache every decoded frame (keyed by pts). Playback requests
 //! for the next frames therefore hit the cache or continue the running decoder without re-seeking.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError, Weak};
 use std::time::Duration;
@@ -187,6 +187,10 @@ fn decode_start(s: &dyn VideoSamples, i: usize) -> usize {
     key
 }
 
+// Keep the most recent gaps in decode order. A long or malformed GOP with
+// no output must not grow the history without bound.
+const SKIP_HISTORY: usize = 128;
+
 struct State {
     decoder: Option<Box<dyn VideoDecoder>>,
     /// The decoder only produces intra pictures: frames decode independently and in parallel.
@@ -196,9 +200,10 @@ struct State {
     /// Next sample (decode order) to feed, and the sync sample the current run started from.
     next: usize,
     start: usize,
-    /// Highest pts output or deliberately skipped in this run. A missed picture at or
-    /// below this watermark cannot be assumed to be waiting in the decoder.
-    resolved_max: i64,
+    /// Highest pts output in this run. Earlier pictures can still be in flight
+    /// when a later disposable sample is skipped.
+    out_max: i64,
+    skipped: VecDeque<usize>,
     /// Decoded frames by presentation pts (bounded).
     frames: BTreeMap<i64, Arc<VideoFrame>>,
     /// The cached frames that were decoded in draft mode: served to draft requests only.
@@ -220,6 +225,13 @@ struct State {
 }
 
 impl State {
+    fn waiting_for(&self, i: usize, pts: i64) -> bool {
+        // If a gap aged out of the history, restart for an earlier index rather
+        // than waiting for a picture that might never have been submitted.
+        let known = self.skipped.len() < SKIP_HISTORY || self.skipped.front().is_some_and(|&oldest| i >= oldest);
+        self.start <= i && pts > self.out_max && known && self.skipped.binary_search(&i).is_err()
+    }
+
     /// Give up the decoder (and the spare intra decoders): the next request that has to decode
     /// makes a new one and restarts at a sync sample. Returned so they are dropped off the lock.
     fn release_decoder(&mut self, pool: &Pool) -> Vec<Box<dyn VideoDecoder>> {
@@ -693,7 +705,8 @@ impl GopCache {
                 spare: Vec::new(),
                 next: usize::MAX,
                 start: 0,
-                resolved_max: i64::MIN,
+                out_max: i64::MIN,
+                skipped: VecDeque::new(),
                 frames: BTreeMap::new(),
                 drafts: Default::default(),
                 raw: Default::default(),
@@ -850,13 +863,13 @@ impl GopCache {
         f
     }
 
-    /// Store decoder output (in presentation order) and advance `resolved_max`. Returns the stored
+    /// Store decoder output (in presentation order) and advance `out_max`. Returns the stored
     /// frame nearest at or before `want_pts`, which the caller keeps even when the cache evicts it.
     fn store_output(&self, st: &mut State, out: Vec<crate::video::DecodedFrame>, want_pts: i64) -> Option<Taken> {
         count_frames(&out);
         let mut nearest: Option<Taken> = None;
         for d in out {
-            st.resolved_max = st.resolved_max.max(d.pts);
+            st.out_max = st.out_max.max(d.pts);
             let pts = d.pts;
             let t = self.store(st, pts, d.frame, d.draft);
             if pts <= want_pts && nearest.as_ref().is_none_or(|n| pts > n.pts) {
@@ -982,7 +995,7 @@ impl GopCache {
         // Decoding on through a short stretch into the next GOP is cheaper than a restart, and
         // playback wants those frames anyway.
         let near = st.next <= key && key - st.next <= CONTINUE_THROUGH;
-        let continuing = running && (st.next > key || near) && (i >= st.next || (st.start <= i && want_pts > st.resolved_max));
+        let continuing = running && (st.next > key || near) && (i >= st.next || st.waiting_for(i, want_pts));
         if !continuing {
             SEEKS.fetch_add(1, Ordering::Relaxed);
             key = random_access_at_or_before(s, key, |data| st.decoder.as_ref().and_then(|d| d.is_random_access(data)))?;
@@ -991,7 +1004,8 @@ impl GopCache {
             }
             st.next = key;
             st.start = key;
-            st.resolved_max = i64::MIN;
+            st.out_max = i64::MIN;
+            st.skipped.clear();
         }
         let limit = (i.max(st.next) + 64).min(n);
         let late = late_before.unwrap_or(i64::MIN).min(want_pts);
@@ -1010,17 +1024,17 @@ impl GopCache {
         };
         while st.next < limit {
             if filmcraft_media::cancel::cancelled() {
-                // The decoder state stays consistent (`next`, `resolved_max`): a later request continues.
+                // The decoder state stays consistent (`next`, `out_max`): a later request continues.
                 return Err(CodecError::Cancelled);
             }
             let k = st.next;
             let data = s.read(k)?;
             if k != i && s.pts(k) < late && st.decoder.as_ref().is_some_and(|d| d.is_disposable(&data)) {
                 st.next += 1;
-                // A cancelled seek may be followed by a request for this very picture
-                // before delayed output catches up. It was never fed, so a cache miss
-                // needs a restart even if the decoder has not output anything yet.
-                st.resolved_max = st.resolved_max.max(s.pts(k));
+                if st.skipped.len() == SKIP_HISTORY {
+                    st.skipped.pop_front();
+                }
+                st.skipped.push_back(k);
                 SKIPPED.fetch_add(1, Ordering::Relaxed);
                 continue;
             }
