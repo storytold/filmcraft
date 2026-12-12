@@ -73,6 +73,7 @@ pub mod still_migration;
 pub mod sync;
 pub mod transcript;
 pub mod transcript_cache;
+pub mod transcript_export;
 pub mod transcript_long;
 pub mod transcript_search;
 pub mod trim;
@@ -764,7 +765,10 @@ impl Job {
             "total": self.progress.total.load(Ordering::Relaxed),
             "status": self.progress.status.lock().unwrap_or_else(|e| e.into_inner()).clone(),
             "finished": res.is_some(),
-            "result": match res { Some(Ok(r)) => serde_json::to_value(r).unwrap_or_default(), Some(Err(e)) => serde_json::json!({"error": e}), None => Value::Null },
+            "result": match res { Some(Ok(r)) => serde_json::to_value(r).unwrap_or_default(), Some(Err(e)) => {
+                let warnings = self.progress.warnings.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                if warnings.is_empty() { serde_json::json!({"error": e}) } else { serde_json::json!({"error": e, "warnings": warnings}) }
+            } None => Value::Null },
         })
     }
 }
@@ -1010,6 +1014,21 @@ impl Session {
     /// `file.openDemoProject`, and Save As has not given it a file (from then on it is that file's project).
     pub fn demo_open(&self) -> bool {
         self.demo_epoch == Some(self.document_epoch) && self.path.is_none()
+    }
+
+    /// Import the files a launch was asked to open (`filmcraft clip.mp4`). Opening a file just to look at
+    /// it is not an edit: a fresh project (the demo or an empty one, with no file of its own) that was
+    /// clean stays clean, so closing the window right away does not ask to save. A project opened from a
+    /// file, or one with unsaved changes, stays modified: the import is not on disk.
+    pub fn import_startup_media(&mut self, paths: &[String]) -> Result<Value> {
+        let clean = !self.is_dirty() && self.path.is_none();
+        let r = self.execute("file.import", serde_json::json!({ "paths": paths }))?;
+        if clean {
+            self.saved_revision = self.revision;
+            // the import told the auto-save worker the project changed: tell it the project is clean again
+            self.sync_persistence();
+        }
+        Ok(r)
     }
 
     pub fn is_dirty(&self) -> bool {

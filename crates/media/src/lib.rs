@@ -194,6 +194,10 @@ pub struct MediaInfo {
     pub container: String,
     /// Timecode of the first frame (in frames at `video.frame_rate`), if the file carries one.
     pub start_timecode: Option<i64>,
+    /// The file counts its timecode drop-frame (SMPTE ST 12-1, 29.97 and 59.94 only), so it is
+    /// shown with `;` and skips frame labels. `start_timecode` is the true frame count either way.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub drop_frame_timecode: bool,
     pub file_size: Option<u64>,
 }
 
@@ -286,6 +290,28 @@ pub trait MediaSource: Send + Sync {
     fn with_raw_settings(&self, _settings: &raw::RawSettings) -> Option<SharedSource> {
         None
     }
+    /// The reel (tape) name the file gives its source, if any: the source name of the QuickTime
+    /// timecode track its start timecode comes from. Import makes it the item's Tape Name as it is,
+    /// so an implementation returns it through [`clean_reel`]: no control characters, at most
+    /// [`MAX_REEL_CHARS`] characters, `None` when nothing is left.
+    fn reel(&self) -> Option<String> {
+        None
+    }
+}
+
+/// Longest reel name kept, in characters (a damaged file can name one of any size).
+pub const MAX_REEL_CHARS: usize = 255;
+
+/// A reel name read from a file, made safe to keep as a Tape Name. Control characters (NUL, tab,
+/// line breaks and the rest) and runs of whitespace become one space, the ends are trimmed, and at
+/// most [`MAX_REEL_CHARS`] characters are kept; `None` when nothing is left. EDL, ALE and XMP exports
+/// write Tape Name as text, where a control character would end a line or field, or make the XML
+/// invalid.
+pub fn clean_reel(raw: &str) -> Option<String> {
+    let words: Vec<&str> = raw.split(|c: char| c.is_control() || c.is_whitespace()).filter(|w| !w.is_empty()).collect();
+    let name: String = words.join(" ").chars().take(MAX_REEL_CHARS).collect();
+    let name = name.trim_end();
+    (!name.is_empty()).then(|| name.to_string())
 }
 
 pub type SharedSource = Arc<dyn MediaSource>;
@@ -384,6 +410,31 @@ mod importable_tests {
         assert!(!is_importable(Path::new("notes.txt")));
     }
 
+    /// A reel name from a file keeps no control character an EDL, ALE or XMP export would trip on,
+    /// and is cut at 255 characters, not bytes.
+    #[test]
+    fn clean_reel_keeps_text_safe_for_exports() {
+        let accents = "é".repeat(300);
+        let cut = "é".repeat(255);
+        let spaced = format!("{} B", "A".repeat(254));
+        let cases: [(&str, Option<&str>); 10] = [
+            ("A001", Some("A001")),
+            ("  B002\0\0", Some("B002")),
+            ("A\0B", Some("A B")),
+            ("A\tB\r\nC", Some("A B C")),
+            ("R\u{7f}1\u{1b}2", Some("R 1 2")),
+            ("Day  1", Some("Day 1")),
+            ("  \0\0", None),
+            ("", None),
+            (&accents, Some(&cut)),
+            // cut right after a space: the space doesn't stay at the end
+            (&spaced, Some(&spaced[..254])),
+        ];
+        for (raw, want) in cases {
+            assert_eq!(clean_reel(raw).as_deref(), want, "{:?}", raw.chars().take(12).collect::<String>());
+        }
+    }
+
     #[test]
     fn offline_media_does_not_allocate_from_stored_metadata() {
         let info = MediaInfo {
@@ -394,6 +445,7 @@ mod importable_tests {
             audio_streams: vec![AudioStreamInfo { sample_rate: 48_000, channels: 60_000, codec: "pcm".into(), bits_per_sample: None }],
             container: String::new(),
             start_timecode: None,
+            drop_frame_timecode: false,
             file_size: None,
         };
         let src = OfflineSource { info };

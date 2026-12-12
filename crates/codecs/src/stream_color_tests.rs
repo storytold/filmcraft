@@ -327,6 +327,30 @@ fn matroska_without_colour_uses_the_bitstream() {
 }
 
 #[test]
+fn mp4_matrix_10_and_primaries_7_keep_their_import_fallbacks() {
+    use filmcraft_color::ColorAssumed;
+    use filmcraft_isobmff::ColorInfo::Nclx;
+
+    // FilmCraft approximates constant-luminance matrix 10 with BT.2020 NCL and skips
+    // primaries 7. Switching straight to craft-color would change both choices.
+    let probe = |vui| {
+        let colr = Nclx { primaries: 7, transfer: 2, matrix: 10, full_range: false };
+        let bytes = mp4(avc(h264_sps(80, 45, vui)), 1280, 720, Some(colr));
+        let src = crate::Mp4Source::open("clip.mp4", bytes).expect("open");
+        let video = src.info().video.as_ref().expect("video");
+        (video.color, video.color_assumed)
+    };
+    // Without a second source only the matrix is known.
+    let defaults = ColorInfo { matrix: Matrix::Bt2020Ncl, ..ColorInfo::REC709 };
+    assert_eq!(probe(None), (defaults, Some(ColorAssumed { matrix: false, ..ColorAssumed::ALL })));
+
+    // The VUI supplies P3-D65, HLG and full range, but its BT.709 matrix loses to the box.
+    let vui = Signal { codes: Some((12, 18, 1)), full_range: true };
+    let resolved = ColorInfo { matrix: Matrix::Bt2020Ncl, transfer: Transfer::Hlg, primaries: Primaries::P3D65, range: Range::Full };
+    assert_eq!(probe(Some(vui)), (resolved, Some(ColorAssumed::default())));
+}
+
+#[test]
 fn resolve_takes_each_field_from_the_first_source_that_knows_it() {
     let colr = ColorCodes { primaries: 1, transfer: 2, matrix: 0, full_range: None };
     let vui = ColorCodes { primaries: 9, transfer: 18, matrix: 9, full_range: Some(true) };

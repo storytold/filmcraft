@@ -94,11 +94,20 @@ fn proxy_jobs_wait_in_line_and_run_in_order() {
     }
     drop(busy);
     let all_done = |s: &Session| jobs.iter().all(|id| s.jobs.iter().any(|j| j.id == *id && j.progress.finished.load(std::sync::atomic::Ordering::Relaxed)));
-    for _ in 0..1200 {
-        if all_done(&s) {
-            break;
-        }
+    // The line is shared by every test in this process, so on a loaded machine these two jobs can
+    // wait behind many others. Fail only when nothing has moved for a minute: neither the line
+    // nor these jobs' own progress.
+    let motion = |s: &Session| {
+        let done: u64 = s.jobs.iter().filter(|j| jobs.contains(&j.id)).map(|j| j.progress.done.load(std::sync::atomic::Ordering::Relaxed)).sum();
+        (crate::media_queue::MEDIA_JOBS.ahead(), done)
+    };
+    let (mut last, mut since) = (motion(&s), std::time::Instant::now());
+    while !all_done(&s) && since.elapsed() < std::time::Duration::from_secs(60) {
         std::thread::sleep(std::time::Duration::from_millis(50));
+        let now = motion(&s);
+        if now != last {
+            (last, since) = (now, std::time::Instant::now());
+        }
     }
     assert!(all_done(&s), "both proxies finish once the line moves");
     s.poll_persistence();
@@ -524,6 +533,271 @@ fn render_previews_ignore_proxies() {
     let q = psnr(&f.to_rgba8(), &full.2);
     assert!(q > 30.0, "preview rendered from full-resolution media, not the (different) proxy: {q:.1} dB");
     let _ = std::fs::remove_dir_all(&root);
+}
+
+/// A 12-frame MXF OP1a (ProRes) movie of a demo scene at `rate`, its sound in `channels`
+/// channels, with its timecode starting at frame `start` (drop-frame or not): a source with a start
+/// timecode made by our own encoders.
+fn make_mxf(path: &std::path::Path, rate: filmcraft_time::FrameRate, start: i64, drop_frame: bool, channels: u32) {
+    use filmcraft_media::generators::GeneratorSource;
+    use filmcraft_media::{Generator, MediaSource};
+    use filmcraft_project::{ItemKind, Label, MediaClip, MediaRef, Project, SequenceSettings, TrackKind};
+    use filmcraft_time::{Tick, TimeRange};
+    let dur = rate.tick_of(12);
+    let demo = Generator::Demo(DemoScene::Aurora);
+    let src = GeneratorSource::new(demo.clone(), W, H, rate, dur);
+    let clip = MediaClip {
+        media: MediaRef::Generator(demo),
+        info: src.info().clone(),
+        interpret: Default::default(),
+        mark_in: None,
+        mark_out: None,
+        markers: vec![],
+        offline: false,
+        proxy: None,
+        proxy_made_from: None,
+        identity: None,
+        last_read: None,
+    };
+    let mut p = Project::new("fixture");
+    let item = p.add_item("scene", Label::Iris, ItemKind::Media(Box::new(clip)), None);
+    let seq = p.new_sequence("s", SequenceSettings { width: W, height: H, frame_rate: rate, drop_frame, ..Default::default() }, 1, 1, None);
+    let r = TimeRange::new(Tick::ZERO, dur);
+    let v = p.make_track_item(item, TrackKind::Video, Tick::ZERO, r, rate).unwrap();
+    let a = p.make_track_item(item, TrackKind::Audio, Tick::ZERO, r, rate).unwrap();
+    let q = p.sequence_mut(seq).unwrap();
+    q.start_timecode = start;
+    q.video_tracks[0].items.push(v);
+    q.audio_tracks[0].items.push(a);
+    let settings = filmcraft_export::ExportSettings {
+        format: filmcraft_export::Format::MxfOp1a,
+        mxf_video_codec: filmcraft_export::MxfVideoCodec::ProRes,
+        path: path.to_string_lossy().into_owned(),
+        audio: filmcraft_export::AudioSettings { channels, ..Default::default() },
+        ..Default::default()
+    };
+    let shared: filmcraft_media::SharedSource = std::sync::Arc::new(src);
+    let provider = move |id: filmcraft_project::ItemId| (id == item).then(|| shared.clone());
+    filmcraft_export::export(&std::sync::Arc::new(p), seq, &settings, &provider, &Default::default()).unwrap();
+}
+
+/// One source for [`proxies_keep_the_source_timecode_reel_and_channels`].
+struct ProxyCase {
+    name: &'static str,
+    rate: filmcraft_time::FrameRate,
+    drop_frame: bool,
+    start: i64,
+    channels: u32,
+    /// Interpret Footage ▸ frame rate.
+    interpret: Option<filmcraft_time::FrameRate>,
+    presets: &'static [&'static str],
+    /// The proxy's start frame (at the proxy's rate) and whether its timecode track is drop-frame.
+    want: (i64, bool),
+}
+
+/// A proxy can be traced to its source on its own, as an editor expects of one: it keeps the
+/// source's start timecode in a timecode track, with the item's Tape Name as the reel, and mono
+/// and 5.1 sound keep their channels instead of becoming stereo. Footage interpreted at another
+/// rate keeps its start time, counted at the new rate, and a drop-frame source's track is
+/// drop-frame.
+#[test]
+fn proxies_keep_the_source_timecode_reel_and_channels() {
+    use filmcraft_time::FrameRate;
+    let root = tmp_dir("proxy-traceable");
+    // 14:30:42:00 at 25 fps
+    let tc_25 = ((14 * 60 + 30) * 60 + 42) * 25;
+    let cases = [
+        ProxyCase {
+            name: "mono",
+            rate: FrameRate::FPS_25,
+            drop_frame: false,
+            start: tc_25,
+            channels: 1,
+            interpret: None,
+            presets: &["prores_proxy_quarter", "h264_quarter"],
+            want: (tc_25, false),
+        },
+        ProxyCase {
+            name: "stereo",
+            rate: FrameRate::FPS_25,
+            drop_frame: false,
+            start: tc_25,
+            channels: 2,
+            interpret: None,
+            presets: &["prores_proxy_quarter"],
+            want: (tc_25, false),
+        },
+        ProxyCase {
+            name: "5.1",
+            rate: FrameRate::FPS_25,
+            drop_frame: false,
+            start: tc_25,
+            channels: 6,
+            interpret: None,
+            presets: &["prores_proxy_quarter"],
+            want: (tc_25, false),
+        },
+        // one hour at 24 fps is one hour at 25 fps
+        ProxyCase {
+            name: "24 as 25",
+            rate: FrameRate::FPS_24,
+            drop_frame: false,
+            start: 86_400,
+            channels: 1,
+            interpret: Some(FrameRate::FPS_25),
+            presets: &["prores_proxy_quarter"],
+            want: (90_000, false),
+        },
+        // 01;00;00;00 drop-frame
+        ProxyCase {
+            name: "29.97 DF",
+            rate: FrameRate::FPS_29_97,
+            drop_frame: true,
+            start: 107_892,
+            channels: 1,
+            interpret: None,
+            presets: &["prores_proxy_quarter"],
+            want: (107_892, true),
+        },
+    ];
+    for c in cases {
+        let src = root.join(format!("{}.mxf", c.name.replace(' ', "_")));
+        make_mxf(&src, c.rate, c.start, c.drop_frame, c.channels);
+        let (mut s, items, _) = session_with(&[&src]);
+        let info = s.project.item(items[0]).unwrap().as_media().unwrap().info.clone();
+        assert_eq!((info.start_timecode, info.audio().map(|a| a.channels)), (Some(c.start), Some(c.channels)), "{}: the source", c.name);
+        if let Some(r) = c.interpret {
+            let mut p = (*s.project).clone();
+            p.item_mut(items[0]).and_then(|i| i.as_media_mut()).unwrap().interpret.frame_rate = Some(r);
+            s.project = std::sync::Arc::new(p);
+        }
+        s.execute("metadata.set", json!({"item": items[0].0, "field": "Tape Name", "value": "A001"})).unwrap();
+        for preset in c.presets {
+            let r = s.execute("media.createProxies", json!({"items": [items[0].0], "preset": preset, "wait": true})).unwrap();
+            let out = r["outputs"][0]["path"].as_str().unwrap().to_string();
+            let bytes = std::fs::read(&out).unwrap();
+            let tc = filmcraft_isobmff::open(bytes.as_slice()).unwrap().tracks.iter().find_map(|t| match t.codec() {
+                Some(filmcraft_isobmff::CodecConfig::Timecode(tc)) => Some(tc.clone()),
+                _ => None,
+            });
+            let tc = tc.unwrap_or_else(|| panic!("{}, {preset}: no timecode track", c.name));
+            assert_eq!((tc.name.as_deref(), tc.drop_frame()), (Some("A001"), c.want.1), "{}, {preset}: the reel and drop-frame", c.name);
+            let proxy = filmcraft_codecs::open_bytes(&out, bytes.into()).unwrap();
+            assert_eq!(proxy.info().start_timecode, Some(c.want.0), "{}, {preset}", c.name);
+            assert_eq!(proxy.info().audio().map(|a| a.channels), Some(c.channels), "{}, {preset}", c.name);
+            if c.name == "mono" && *preset == "prores_proxy_quarter" {
+                // PCM to PCM: the mono sound comes through as it was, not at another level
+                let source = s.media.full_res_source(&s.project, items[0], &*s.services).unwrap();
+                let (a, b) = (source.audio(0, 9600, 48_000).unwrap(), proxy.audio(0, 9600, 48_000).unwrap());
+                let diff = a.channels[0].iter().zip(&b.channels[0]).map(|(x, y)| (x - y).abs()).fold(0.0f32, f32::max);
+                assert!(diff <= 1.0 / 32768.0, "mono sound changed by up to {diff}");
+            }
+        }
+    }
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// Project Manager's trimmed copies go through `transcode` with a range, and the copy's timecode
+/// starts at the range's first frame. A source without a timecode gets no timecode track.
+#[test]
+fn a_trimmed_transcode_starts_at_its_first_frame_and_an_untimed_one_has_no_track() {
+    use filmcraft_time::{FrameRate, TimeRange};
+    let root = tmp_dir("proxy-range");
+    let tc_25 = ((14 * 60 + 30) * 60 + 42) * 25;
+    let timed = root.join("timed.mxf");
+    make_mxf(&timed, FrameRate::FPS_25, tc_25, false, 1);
+    let untimed = root.join("untimed.mov");
+    make_movie(&untimed, DemoScene::Aurora, W, H, 12);
+    let (s, items, _) = session_with(&[&timed, &untimed]);
+    let preset = crate::proxies::preset("prores_proxy_quarter").unwrap();
+    let r = FrameRate::FPS_25;
+    // (source, range, the copy's start timecode)
+    let cases = [(items[0], Some(TimeRange::new(r.tick_of(4), r.tick_of(6))), Some(tc_25 + 4)), (items[0], None, Some(tc_25)), (items[1], None, None)];
+    for (k, (item, range, want)) in cases.into_iter().enumerate() {
+        let source = s.project.item(item).unwrap().clone();
+        let src = s.media.full_res_source(&s.project, item, &*s.services).unwrap();
+        let out = root.join(format!("copy{k}.mov"));
+        crate::proxies::transcode(&source, src, range, &out.to_string_lossy(), preset, &Default::default()).unwrap();
+        let info = filmcraft_codecs::open_bytes("copy.mov", std::fs::read(&out).unwrap().into()).unwrap().info().clone();
+        assert_eq!(info.start_timecode, want, "case {k}");
+    }
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// A source timecode a timecode track can't hold, a start out of its range or a rate over 255 fps,
+/// still gets the proxy, without the track and with a warning that says so, instead of no proxy or
+/// a silent loss. A start the track holds is written, and an untimed source has nothing to report.
+#[test]
+fn a_timecode_the_proxy_cant_hold_is_reported_and_an_untimed_source_is_quiet() {
+    use filmcraft_media::generators::GeneratorSource;
+    use filmcraft_media::{Generator, MediaSource};
+    use filmcraft_project::{ItemKind, Label, MediaClip, Project};
+    use filmcraft_time::FrameRate;
+    let root = temp_root("proxy-timecode-held");
+    let preset = crate::proxies::preset("prores_proxy_quarter").unwrap();
+    // (rate, the source's start timecode, written, reported)
+    let cases = [
+        (FrameRate::new(300, 1), Some(300 * 60), false, true),
+        (FrameRate::FPS_25, Some(4_294_967_300), false, true),
+        (FrameRate::FPS_25, Some(25 * 60), true, false),
+        (FrameRate::FPS_25, None, false, false),
+    ];
+    for (k, (rate, start, written, reported)) in cases.into_iter().enumerate() {
+        let demo = Generator::Demo(DemoScene::Aurora);
+        let src = GeneratorSource::new(demo.clone(), W, H, rate, rate.tick_of(12));
+        let mut info = src.info().clone();
+        info.start_timecode = start;
+        let clip = MediaClip {
+            media: MediaRef::Generator(demo),
+            info,
+            interpret: Default::default(),
+            mark_in: None,
+            mark_out: None,
+            markers: vec![],
+            offline: false,
+            proxy: None,
+            proxy_made_from: None,
+            identity: None,
+            last_read: None,
+        };
+        let mut p = Project::new("timed");
+        let item = p.add_item("timed", Label::Iris, ItemKind::Media(Box::new(clip)), None);
+        let source = p.item(item).unwrap().clone();
+        let out = root.join(format!("timed{k}.mov"));
+        let report = crate::proxies::transcode(&source, std::sync::Arc::new(src), None, &out.to_string_lossy(), preset, &Default::default())
+            .unwrap_or_else(|e| panic!("case {k}: {e}"));
+        let info = filmcraft_codecs::open_bytes("timed.mov", std::fs::read(&out).unwrap().into()).unwrap().info().clone();
+        assert!(info.video.is_some(), "case {k}: the proxy has its picture");
+        assert_eq!(info.start_timecode.is_some(), written, "case {k}");
+        assert_eq!(report.warnings.iter().any(|w| w.contains("timecode")), reported, "case {k}: {:?}", report.warnings);
+    }
+}
+
+/// A proxy job that stops at a later item keeps the outputs it made, and so what they reported:
+/// the warning of the first item's dropped timecode still reaches the job's result.
+#[test]
+fn a_job_that_fails_later_keeps_the_warnings_of_what_it_made() {
+    let root = temp_root("proxy-warn-then-fail");
+    let (a, b) = (root.join("a.mov"), root.join("b.mov"));
+    make_movie(&a, DemoScene::Aurora, W, H, 12);
+    make_movie(&b, DemoScene::CityNight, W, H, 12);
+    let (mut s, items, _) = session_with(&[&a, &b]);
+    // a start no timecode track holds: the first proxy is made, without its timecode, and says so
+    s.execute("clip.modifyTimecode", json!({"item": items[0].0, "frame": 4_294_967_300_i64})).unwrap();
+    // the second file goes once the job opens the first, so the job's own open of it fails
+    let files = std::sync::Arc::new(TestFiles::default());
+    let (gone, away) = (b.clone(), b.with_extension("away"));
+    *files.after.lock().unwrap() = Some(Box::new(move || std::fs::rename(&gone, &away).unwrap()));
+    s.services = files;
+    let dest = root.join("Proxies");
+    let r = s.execute("media.createProxies", json!({"items": [items[0].0, items[1].0], "destination": dest, "wait": true, "attach": false})).unwrap();
+    let job = r["job"]["job"].as_u64().or_else(|| r["job"].as_u64()).unwrap_or_else(|| panic!("{r}"));
+    let listed = s.execute("jobs.list", json!({})).unwrap();
+    let result = &listed.as_array().unwrap().iter().find(|j| j["id"] == json!(job)).unwrap_or_else(|| panic!("{listed}"))["result"];
+    assert!(result["error"].as_str().is_some_and(|e| e.starts_with("b")), "the premise: the second item failed: {result}");
+    assert!(dest.join("a_Proxy.mov").exists(), "the first proxy is kept");
+    let warned = result["warnings"].as_array().is_some_and(|w| w.iter().any(|w| w.as_str().is_some_and(|w| w.contains("timecode"))));
+    assert!(warned, "{result}");
 }
 
 /// A project can overstate a clip's duration; the generated proxy is as long as the opened source and still attaches,
