@@ -330,6 +330,8 @@ fn execute(
     let mut bytes = 0;
     // how many proxies stayed behind, by why
     let mut behind: BTreeMap<&'static str, usize> = BTreeMap::new();
+    // what a trimmed copy's transcode reported (a timecode it couldn't write)
+    let mut notes: Vec<String> = Vec::new();
     let openers = filmcraft_codecs::openers();
     for w in &work {
         if prog.cancel.load(Ordering::Relaxed) {
@@ -347,11 +349,11 @@ fn execute(
                 prog.done.fetch_add(1, Ordering::Relaxed);
             }
             Some(r) => {
-                let m = proj.item(w.item).and_then(|i| i.as_media()).cloned().ok_or("item vanished")?;
-                let name = proj.item(w.item).map(|i| i.name.clone()).unwrap_or_default();
-                let src = sources.get(&w.item).cloned().ok_or_else(|| format!("{name}: no source"))?;
-                let rep = crate::proxies::transcode(&m, &name, src, Some(r), &w.out, pr, prog)?;
+                let source = proj.item(w.item).filter(|i| i.as_media().is_some()).cloned().ok_or("item vanished")?;
+                let src = sources.get(&w.item).cloned().ok_or_else(|| format!("{}: no source", source.name))?;
+                let rep = crate::proxies::transcode(&source, src, Some(r), &w.out, pr, prog)?;
                 bytes += rep.bytes;
+                notes.extend(rep.warnings);
                 // the clip now starts at the range start: shift its uses, take the new file's info
                 proj.shift_media_time(w.item, r.start);
                 let b = std::fs::read(&w.out).map_err(|e| format!("{}: {e}", w.out))?;
@@ -407,7 +409,7 @@ fn execute(
     let data = filmcraft_format::encode(&stored, false);
     filmcraft_format::atomic_write(Path::new(project_path), &data).map_err(|e| format!("{project_path}: {e}"))?;
     prog.done.fetch_add(1, Ordering::Relaxed);
-    let warnings = behind.into_iter().map(|(why, n)| format!("{n} proxy file{} left behind: {why}", if n == 1 { "" } else { "s" })).collect();
+    let warnings = behind.into_iter().map(|(why, n)| format!("{n} proxy file{} left behind: {why}", if n == 1 { "" } else { "s" })).chain(notes).collect();
     Ok((bytes + data.len() as u64, warnings))
 }
 
