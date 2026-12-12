@@ -149,6 +149,9 @@ impl FilmcraftApp {
                     PickRequest::save("project").filter(tl!("FilmCraft Project"), &["fcproj"]).file_name(suggested).suggested_extension("fcproj").save_as(true);
                 self.pick_save(ctx, request, "/projects", move |app, picked| {
                     let Some(path) = picked_paths(&picked).into_iter().next() else { return };
+                    // a zoom or scroll made since the last frame's sync belongs in the saved file; a
+                    // cancelled picker returned above and leaves the unsaved view as it was
+                    app.sync_timeline_view();
                     let r = app.session.execute(cmd, json!({"path": path})).map_err(|e| e.to_string());
                     match &r {
                         Ok(_) => crate::menus::saved_status(app, cmd, &path),

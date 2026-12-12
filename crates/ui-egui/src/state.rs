@@ -234,6 +234,11 @@ pub struct TimelineView {
     /// The `time` last written to or read from the widget, to see who changed it since.
     #[serde(skip, default = "time_default")]
     pub mirror: craft::timeline::TimeView,
+    /// `(requested, applied)` zoom while the pane's width forces `target_pps` away from what was
+    /// asked for. View sync saves the requested zoom, so a narrow pane is not an edit and a wider
+    /// one gets the request back; any explicit zoom change drops it.
+    #[serde(skip)]
+    pub layout_clamp: Option<(f64, f64)>,
 }
 
 fn pps_default() -> f64 {
@@ -317,6 +322,7 @@ impl Default for TimelineView {
             scroll: 0.0,
             target_scroll: 0.0,
             mirror: time_default(),
+            layout_clamp: None,
         }
     }
 }

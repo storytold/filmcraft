@@ -1763,6 +1763,25 @@ mod slider_clipboard_shortcut_tests {
     }
 
     #[test]
+    fn pending_zoom_setting_change_does_not_dirty_a_replaced_project() {
+        let mut app = crate::FilmcraftApp::new(filmcraft_engine::Session::default(), &egui::Context::default());
+        let ctx = egui::Context::default();
+        let key = egui::Id::unique("tl-zoombar-view-pending");
+        let document_key = egui::Id::unique("tl-zoombar-view-pending-document");
+        let outgoing = app.session.document_epoch;
+        ctx.data_mut(|d| {
+            d.insert_temp(key, true);
+            d.insert_temp(document_key, outgoing);
+        });
+        app.session.document_epoch += 1;
+        let before = app.session.view_epoch;
+        let mut output = ctx.run_ui(Default::default(), |ui| super::flush_pending_zoombar_view_change(&mut app, ui.ctx()));
+        output.textures_delta.clear();
+        assert_eq!(app.session.view_epoch, before, "the outgoing project's pending change must not reach the new project");
+        assert_eq!(ctx.data(|d| d.get_temp::<bool>(key)), None, "the stale pending change is discarded");
+    }
+
+    #[test]
     fn custom_slider_binding_does_not_suppress_app_shortcuts_outside_slider_regions() {
         use crate::{FilmcraftApp, dock::PanelKind};
         use filmcraft_engine::Session;

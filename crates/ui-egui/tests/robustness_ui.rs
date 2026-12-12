@@ -176,6 +176,8 @@ fn a_ui_panic_shows_an_error_window_and_the_app_keeps_running() {
     d.harness.state_mut().panic_next_frame = true;
     d.frames(2);
     assert!(d.harness.state().ui_error.is_some(), "the fault was recorded");
+    let shown = d.harness.state().ui_error.clone().unwrap_or_default();
+    assert!(shown.contains("injected UI fault"), "the error window shows the panic's own message, not a generic one: {shown}");
     // the session survived: commands still run and the error prompt is on screen
     d.ok("engine.execute", json!({"command": "playhead.set", "params": {"seconds": 2.0}}));
     assert!(prompt_listed(&d), "the prompt is listed");

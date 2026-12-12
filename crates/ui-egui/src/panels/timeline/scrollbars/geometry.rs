@@ -65,8 +65,21 @@ pub(crate) fn clamp_zoom_to_width(v: &mut TimelineView, sequence_seconds: f64, w
     }
     let ceiling = max_pps(width, min_view_secs);
     let floor = min_pps(sequence_seconds, width).min(ceiling);
+    // a zoom that this clamp applied earlier gives the request back unless something else changed it since
+    if let Some((requested, applied)) = v.layout_clamp.take()
+        && v.target_pps == applied
+    {
+        v.target_pps = requested;
+        if v.pps == applied {
+            v.pps = requested;
+        }
+    }
+    let requested = v.target_pps;
     v.target_pps = v.target_pps.clamp(floor, ceiling);
     v.pps = v.pps.clamp(floor, ceiling);
+    if v.target_pps != requested {
+        v.layout_clamp = Some((requested, v.target_pps));
+    }
 }
 
 /// Zoom about a time (keeps it under the same screen x).
@@ -94,6 +107,19 @@ mod zoom_width_tests {
 
         clamp_zoom_to_width(&mut view, 100.0, 100.0, 0.4);
         assert_eq!((view.pps, view.target_pps), (250.0, 250.0));
+    }
+
+    #[test]
+    fn a_narrow_pane_clamps_the_zoom_without_replacing_the_request() {
+        let mut view = TimelineView { pps: 2_000.0, target_pps: 2_000.0, ..Default::default() };
+        clamp_zoom_to_width(&mut view, 100.0, 400.0, 0.4);
+        assert_eq!(view.target_pps, 1_000.0, "the narrow pane limits what is shown");
+        assert_eq!(view.layout_clamp.map(|(requested, _)| requested), Some(2_000.0), "the request is what view sync saves");
+        clamp_zoom_to_width(&mut view, 100.0, 1_000.0, 0.4);
+        assert_eq!(view.target_pps, 2_000.0, "widening the pane restores the requested zoom");
+        view.target_pps = 500.0;
+        clamp_zoom_to_width(&mut view, 100.0, 400.0, 0.4);
+        assert_eq!(view.layout_clamp, None, "an explicit zoom is not undone by a later layout change");
     }
 }
 

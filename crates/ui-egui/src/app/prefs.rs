@@ -250,7 +250,7 @@ impl FilmcraftApp {
 
         let v = &mut self.ui.timeline;
         let shown = filmcraft_engine::project::SequenceView {
-            pps: v.target_pps,
+            pps: v.layout_clamp.filter(|(_, applied)| *applied == v.target_pps).map_or(v.target_pps, |(requested, _)| requested),
             scroll: v.target_scroll,
             v_scroll: v.v_scroll,
             a_scroll: v.a_scroll,

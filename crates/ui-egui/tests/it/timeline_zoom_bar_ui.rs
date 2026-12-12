@@ -34,7 +34,15 @@ impl Driver {
             self.frames(1);
         }
         let v = &self.app().ui.timeline;
-        (v.target_scroll, v.target_pps, v.v_scroll, v.a_scroll)
+        assert!(
+            (v.pps - v.target_pps).abs() <= 1e-6 * v.target_pps.abs().max(1.0) && (v.scroll - v.target_scroll).abs() <= 1e-6,
+            "the live Timeline view never reached its target: pps {} of {}, scroll {} of {}",
+            v.pps,
+            v.target_pps,
+            v.scroll,
+            v.target_scroll
+        );
+        (v.scroll, v.pps, v.v_scroll, v.a_scroll)
     }
 
     /// The demo sequence with enough tracks to scroll both halves, at a known zoom.

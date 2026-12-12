@@ -95,10 +95,19 @@ fn a_clean_view_change_writes_a_compact_journal_but_is_not_offered_as_recovery()
 
     let mut recovered = Session::default();
     start(&mut recovered, &d);
-    assert!(recovered.recovery_candidates().is_empty(), "clean view-only state is not unsaved project content");
-    assert!(!session_dir.exists(), "stale clean view-only journals are removed during startup cleanup");
-    assert_ne!(recovered.state.timeline_ui.inverted_controls, expected_setting, "a clean view-only change is not installed as recovery");
+    assert_eq!(recovered.recovery_candidates().len(), 1, "a view journal bound to the unchanged project is offered");
+    assert!(recovered.recovery_candidates()[0].meta.view_only);
+    assert!(session_dir.exists(), "a valid view journal survives startup cleanup");
+    assert_ne!(recovered.state.timeline_ui.inverted_controls, expected_setting, "the view is not installed until it is recovered");
     recovered.shutdown();
+
+    let changed = filmcraft_format::encode(&filmcraft_project::Project::new("Changed elsewhere"), false);
+    std::fs::write(&project_path, changed).unwrap();
+    let mut stale = Session::default();
+    start(&mut stale, &d);
+    assert!(stale.recovery_candidates().is_empty(), "a journal whose project changed is not offered");
+    assert!(!session_dir.exists(), "a confirmed mismatch is removed during startup cleanup");
+    stale.shutdown();
 }
 
 #[test]
@@ -617,6 +626,18 @@ fn scan_keeps_snapshot_when_session_metadata_is_unreadable() {
     let found = autosave::scan_candidates(&d, None);
     assert_eq!(found.len(), 1, "missing metadata still lists the snapshot");
     assert!(sess.join("snapshot.fcproj").is_file());
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
+fn scan_does_not_offer_an_oversized_snapshot_without_metadata() {
+    let d = temp_dir("recover-oversized");
+    let sess = autosave::recovery_root(&d).join("123-2");
+    std::fs::create_dir_all(&sess).unwrap();
+    let file = std::fs::File::create(sess.join("snapshot.fcproj")).unwrap();
+    file.set_len(filmcraft_format::MAX_PROJECT_FILE_BYTES + 1).unwrap();
+    drop(file);
+    assert!(autosave::scan_candidates(&d, None).is_empty(), "a snapshot the bounded loader rejects must not be offered");
     let _ = std::fs::remove_dir_all(&d);
 }
 

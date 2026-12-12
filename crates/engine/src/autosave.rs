@@ -630,6 +630,10 @@ pub fn unix_now() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
 }
 
+fn unix_nanos() -> u128 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0)
+}
+
 // ------------------------------------------------------------------ recovery candidates
 
 /// Snapshot meta written next to `snapshot.fcproj`.
@@ -639,6 +643,9 @@ pub struct JournalMeta {
     pub pid: u32,
     pub started_unix: i64,
     pub saved_unix: i64,
+    /// Orders records that share a snapshot fingerprint and timestamp: later writes are larger.
+    #[serde(default)]
+    pub generation: u128,
     pub revision: u64,
     pub project_name: String,
     pub project_path: Option<String>,
@@ -702,6 +709,46 @@ fn matching_journal_pair_bytes(snapshot: &Path, bytes: Option<&[u8]>, metadata: 
     Some((snapshot.to_path_buf(), metadata_for_snapshot(bytes?, metadata)?))
 }
 
+/// The newest recovery record whose metadata matches the bytes of the snapshot it describes,
+/// searched across the current and previous pairs. Scanning and cleanup share this rule, so an
+/// interrupted replacement never hides the latest intact generation. A snapshot without any
+/// matching metadata is still offered when it passes the bounded read (legacy journals); its
+/// fingerprint is recorded here so loading refuses a file that changed after the scan.
+fn select_recovery_pair(dir: &Path) -> Option<(PathBuf, JournalMeta)> {
+    let snap = dir.join(SNAPSHOT);
+    let previous_snap = dir.join(PREVIOUS_SNAPSHOT);
+    let snap_bytes = read_recovery_snapshot(&snap).ok();
+    let previous_bytes = read_recovery_snapshot(&previous_snap).ok();
+    let mut best: Option<(PathBuf, JournalMeta)> = None;
+    let sources = [
+        (&snap, snap_bytes.as_deref(), PENDING_META),
+        (&snap, snap_bytes.as_deref(), META),
+        (&previous_snap, previous_bytes.as_deref(), PREVIOUS_META),
+        (&previous_snap, previous_bytes.as_deref(), PENDING_META),
+        (&previous_snap, previous_bytes.as_deref(), META),
+    ];
+    for (snapshot, bytes, meta_name) in sources {
+        let Some((path, mut meta)) = matching_journal_pair_bytes(snapshot, bytes, &dir.join(meta_name)) else { continue };
+        // a record with no fingerprint binds to nothing: it only counts for the current snapshot
+        if meta.snapshot_fingerprint.is_none() {
+            if snapshot != &snap {
+                continue;
+            }
+            meta.snapshot_fingerprint = bytes.map(snapshot_fingerprint);
+        }
+        let newer = best.as_ref().is_none_or(|(_, held)| (meta.generation, meta.saved_unix) > (held.generation, held.saved_unix));
+        if newer {
+            best = Some((path, meta));
+        }
+    }
+    best.or_else(|| {
+        let legacy = |path: &Path, bytes: Option<&[u8]>| {
+            bytes.map(|bytes| (path.to_path_buf(), JournalMeta { dirty: true, snapshot_fingerprint: Some(snapshot_fingerprint(bytes)), ..JournalMeta::default() }))
+        };
+        legacy(&snap, snap_bytes.as_deref()).or_else(|| legacy(&previous_snap, previous_bytes.as_deref()))
+    })
+}
+
 /// Unsaved changes left behind by a session that is no longer running.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -721,6 +768,7 @@ pub struct RecoveryCandidate {
 pub fn view_recovery_project_changed(candidate: &RecoveryCandidate) -> bool {
     let Some(path) = candidate.meta.project_path.as_deref().filter(|path| !path.is_empty()) else { return false };
     let Some(expected) = candidate.meta.project_fingerprint else { return true };
+    // An unreadable base is not a confirmed mismatch: the caller keeps the journal for a later retry.
     read_recovery_snapshot(Path::new(path)).map_or(true, |bytes| snapshot_fingerprint(&bytes) != expected)
 }
 
@@ -797,26 +845,12 @@ fn scan_candidates_with_lock_warnings(data_dir: &Path, skip: Option<&Path>) -> (
             // candidate discovery. A scan must not mutate recovery data.
             continue;
         }
-        // Metadata is bound to its snapshot. A failed replacement may leave the new pending meta
-        // beside the previous snapshot; in that case use the preserved committed pair instead.
-        let snapshot_bytes = read_recovery_snapshot(&snap).ok();
-        let pending = matching_journal_pair_bytes(&snap, snapshot_bytes.as_deref(), &dir.join(PENDING_META));
-        let main = matching_journal_pair_bytes(&snap, snapshot_bytes.as_deref(), &dir.join(META));
-        let current = pending.or(main);
-        let previous = current
-            .is_none()
-            .then(|| {
-                let bytes = read_recovery_snapshot(&previous_snap).ok();
-                matching_journal_pair_bytes(&previous_snap, bytes.as_deref(), &dir.join(PREVIOUS_META))
-            })
-            .flatten();
-        let (snapshot_path, meta) = current
-            .or(previous)
-            .or_else(|| snap.is_file().then(|| (snap.clone(), JournalMeta { dirty: true, ..JournalMeta::default() })))
-            .unwrap_or_else(|| (previous_snap.clone(), JournalMeta { dirty: true, ..JournalMeta::default() }));
-        if !meta.dirty {
-            // A clean project's view journal is useful while the app is running, but it is not
-            // unsaved project content and must not be offered as crash recovery.
+        let Some((snapshot_path, meta)) = select_recovery_pair(&dir) else {
+            continue;
+        };
+        if !meta.dirty && !(meta.view_only && view_base_state(&meta) == ViewBase::Matches) {
+            // A clean project's journal is not unsaved project content. A view-only journal bound
+            // to the unchanged project file is the exception: it is offered so the view returns.
             continue;
         }
         out.push(RecoveryCandidate { id: e.file_name().to_string_lossy().into_owned(), dir, snapshot_path, meta });
@@ -848,24 +882,37 @@ fn cleanup_stale_clean_sessions(data_dir: &Path, skip: Option<&Path>) {
             }
             continue;
         }
-        let snapshot_bytes = read_recovery_snapshot(&snap).ok();
-        let pending = matching_journal_pair_bytes(&snap, snapshot_bytes.as_deref(), &dir.join(PENDING_META));
-        let main = matching_journal_pair_bytes(&snap, snapshot_bytes.as_deref(), &dir.join(META));
-        let current = pending.or(main);
-        let previous = current
-            .is_none()
-            .then(|| {
-                let bytes = read_recovery_snapshot(&previous_snap).ok();
-                matching_journal_pair_bytes(&previous_snap, bytes.as_deref(), &dir.join(PREVIOUS_META))
-            })
-            .flatten();
-        let (_, meta) = current.or(previous).unwrap_or_else(|| {
+        let (_, meta) = select_recovery_pair(&dir).unwrap_or_else(|| {
             let path = if snap.is_file() { snap } else { previous_snap };
             (path, JournalMeta { dirty: true, ..JournalMeta::default() })
         });
-        if !meta.dirty {
+        // A view journal whose project cannot be read right now (an unplugged volume) is kept: only
+        // a confirmed mismatch or a project that is gone for good makes it stale.
+        if !meta.dirty && !(meta.view_only && view_base_state(&meta) != ViewBase::Stale) {
             let _ = fs::remove_dir_all(&dir);
         }
+    }
+}
+
+/// How a view-only journal's project file compares with the one its journal was bound to.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum ViewBase {
+    /// Read successfully and unchanged: the journal can be recovered.
+    Matches,
+    /// Read successfully and changed, or gone for good: the journal is stale.
+    Stale,
+    /// Temporarily unreadable (an unplugged volume): neither offered nor deleted.
+    Unreadable,
+}
+
+fn view_base_state(meta: &JournalMeta) -> ViewBase {
+    let Some(path) = meta.project_path.as_deref().filter(|path| !path.is_empty()).map(Path::new) else { return ViewBase::Stale };
+    let Some(expected) = meta.project_fingerprint else { return ViewBase::Stale };
+    match read_recovery_snapshot(path) {
+        Ok(bytes) if snapshot_fingerprint(&bytes) == expected => ViewBase::Matches,
+        Ok(_) => ViewBase::Stale,
+        Err(error) if error.kind() == io::ErrorKind::NotFound && path.parent().is_some_and(Path::is_dir) => ViewBase::Stale,
+        Err(_) => ViewBase::Unreadable,
     }
 }
 
@@ -1145,6 +1192,7 @@ impl Persistence {
             autosaved: 0,
             autosaved_view: 0,
             autosaved_path: None,
+            autosaved_identity: None,
             first_pending: None,
             last_change: Instant::now(),
             next_autosave: Instant::now(),
@@ -1334,6 +1382,9 @@ struct Worker {
     autosaved: u64,
     autosaved_view: u64,
     autosaved_path: Option<PathBuf>,
+    /// Size and modification time of the file this worker last wrote at `autosaved_path`, so a
+    /// replacement by another writer is never reused or refreshed in place.
+    autosaved_identity: Option<(u64, Option<std::time::SystemTime>)>,
     first_pending: Option<Instant>,
     last_change: Instant,
     next_autosave: Instant,
@@ -1472,6 +1523,7 @@ impl Worker {
         let unix = unix_now();
         let mut meta = self.meta.clone();
         meta.saved_unix = unix;
+        meta.generation = unix_nanos();
         meta.revision = s.revision;
         meta.project_name = s.project.name.clone();
         meta.project_path = s.path.clone();
@@ -1489,7 +1541,12 @@ impl Worker {
             write_recovery_pair(&self.session_dir, bytes, &meta, filmcraft_format::atomic_write)
         } else {
             match write_recovery_metadata(&self.session_dir, &meta, filmcraft_format::atomic_write) {
-                Err(error) if error.kind() == io::ErrorKind::InvalidData && error.to_string().contains("metadata exceeds its size limit") => {
+                // The metadata-only path needs the snapshot it describes: a size-limit overflow or a
+                // snapshot a failed earlier write replaced both fall back to a full snapshot.
+                Err(error)
+                    if error.kind() == io::ErrorKind::InvalidData
+                        && (error.to_string().contains("metadata exceeds its size limit") || error.to_string().contains("changed before its view update")) =>
+                {
                     let snapshot = filmcraft_format::encode_with_view(&s.project, Some(&s.view), false);
                     meta.bytes = snapshot.len();
                     meta.snapshot_fingerprint = Some(snapshot_fingerprint(&snapshot));
@@ -1574,6 +1631,7 @@ impl Worker {
             .flatten()
             .filter(|path| {
                 path.is_file()
+                    && file_identity(path) == self.autosaved_identity
                     && path.parent() == Some(dir.as_path())
                     && path.file_name().is_some_and(|file_name| file_name.to_string_lossy().starts_with(&autosave_prefix))
             })
@@ -1592,6 +1650,7 @@ impl Worker {
                 self.autosaved = s.revision;
                 self.autosaved_view = s.view_epoch;
                 self.autosaved_path = Some(path.clone());
+                self.autosaved_identity = file_identity(&path);
                 if wrote_version {
                     let _ =
                         self.events.send(WorkerEvent::AutoSaved { path: path.clone(), revision: s.revision, unix, serialize_ms, write_ms, bytes: bytes.len() });
@@ -1604,7 +1663,14 @@ impl Worker {
                     if is_current {
                         let stored = crate::doc_path::project_for_document(&s.project, Some(p.as_str()), |x| s.media.follow(x));
                         let project_bytes = filmcraft_format::encode_with_view(&stored, Some(&s.view), false);
-                        match filmcraft_format::atomic_write(Path::new(p), &project_bytes) {
+                        // The project directory can encode media paths longer than the scratch copy
+                        // did: never replace a file Open would refuse.
+                        let write = if project_bytes.len() as u64 > filmcraft_format::MAX_PROJECT_FILE_BYTES {
+                            Err(io::Error::new(io::ErrorKind::InvalidData, "project exceeds the project file size limit"))
+                        } else {
+                            filmcraft_format::atomic_write(Path::new(p), &project_bytes)
+                        };
+                        match write {
                             Ok(()) => {
                                 let _ = self.events.send(WorkerEvent::SavedProject {
                                     path: p.clone(),
@@ -1629,6 +1695,11 @@ impl Worker {
     }
 }
 
+fn file_identity(path: &Path) -> Option<(u64, Option<std::time::SystemTime>)> {
+    let metadata = fs::metadata(path).ok()?;
+    Some((metadata.len(), metadata.modified().ok()))
+}
+
 fn journal_state_matches(revision: u64, view_epoch: u64, dirty: bool, journaled: u64, journaled_view: u64, journaled_dirty: Option<bool>) -> bool {
     revision == journaled && view_epoch == journaled_view && journaled_dirty == Some(dirty)
 }
@@ -1638,7 +1709,10 @@ fn view_only_journal_update(revision: u64, view_epoch: u64, dirty: bool, journal
 }
 
 fn project_snapshot_is_current(path: &str, revision: u64, view_epoch: u64, fence: &ProjectFileFence) -> bool {
-    fence.path.as_deref() == Some(path) && (revision > fence.revision || (revision == fence.revision && view_epoch >= fence.view_epoch))
+    // Strictly newer: a snapshot at the counters of the last foreground write describes what that
+    // write already stored, and Save may have normalized the bytes (the project name, for one) since
+    // the snapshot was taken, so writing the older encoding back would undo it.
+    fence.path.as_deref() == Some(path) && (revision > fence.revision || (revision == fence.revision && view_epoch > fence.view_epoch))
 }
 
 /// Keep dirty metadata ahead of a dirty snapshot and clean metadata behind a clean snapshot.
@@ -1652,17 +1726,45 @@ fn write_recovery_pair(dir: &Path, snapshot: &[u8], meta: &JournalMeta, mut writ
     let previous_snapshot = dir.join(PREVIOUS_SNAPSHOT);
     let previous_meta = dir.join(PREVIOUS_META);
     let pending_meta = dir.join(PENDING_META);
-    if let Ok(old_snapshot) = read_recovery_snapshot(&snapshot_path) {
+    // An absent snapshot has nothing to preserve; an unreadable one must stop the write before
+    // either generation changes, so the retry can still preserve it.
+    let old_len = match fs::metadata(&snapshot_path) {
+        Ok(found) if found.is_file() => Some(found.len()),
+        Ok(_) => return Err(io::Error::new(io::ErrorKind::InvalidData, "recovery snapshot is not a regular file")),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        Err(error) => return Err(error),
+    };
+    if let Some(old_len) = old_len {
         // A failed metadata write can leave the durable snapshot paired with pending metadata
         // while the main metadata still describes the previous generation. Preserve whichever
         // record actually matches the snapshot before replacing the pending generation.
-        let mut old_meta = metadata_for_snapshot(&old_snapshot, &pending_meta)
-            .or_else(|| metadata_for_snapshot(&old_snapshot, &meta_path))
-            .unwrap_or(JournalMeta { dirty: true, ..JournalMeta::default() });
-        old_meta.bytes = old_snapshot.len();
-        old_meta.snapshot_fingerprint = Some(snapshot_fingerprint(&old_snapshot));
-        write(&previous_snapshot, &old_snapshot)?;
+        // The records name their snapshot by fingerprint and length: when they all agree on one and
+        // the file has that length, the old bytes are neither read nor hashed.
+        let records: Vec<JournalMeta> = [&pending_meta, &meta_path, &previous_meta]
+            .into_iter()
+            .filter_map(|path| serde_json::from_slice::<JournalMeta>(&read_recovery_metadata(path).ok()?).ok())
+            .filter(|record| record.snapshot_fingerprint.is_some())
+            .collect();
+        // every record agrees on one snapshot, and that snapshot has the file's length
+        let unambiguous = records
+            .first()
+            .is_some_and(|first| first.bytes as u64 == old_len && records.iter().all(|record| record.snapshot_fingerprint == first.snapshot_fingerprint));
+        let mut old_meta = if unambiguous {
+            records.into_iter().next().unwrap_or_default()
+        } else {
+            let old_snapshot = read_recovery_snapshot(&snapshot_path)?;
+            let mut found = metadata_for_snapshot(&old_snapshot, &pending_meta)
+                .or_else(|| metadata_for_snapshot(&old_snapshot, &meta_path))
+                .or_else(|| metadata_for_snapshot(&old_snapshot, &previous_meta))
+                .unwrap_or(JournalMeta { dirty: true, ..JournalMeta::default() });
+            found.bytes = old_snapshot.len();
+            found.snapshot_fingerprint = Some(snapshot_fingerprint(&old_snapshot));
+            found
+        };
+        old_meta.bytes = old_len as usize;
+        // the record first (the old bytes are still in place), then the rename that makes them the previous pair
         write(&previous_meta, &serde_json::to_vec_pretty(&old_meta).map_err(io::Error::other)?)?;
+        fs::rename(&snapshot_path, &previous_snapshot)?;
     }
     let mut next = meta.clone();
     next.snapshot_fingerprint = Some(snapshot_fingerprint(snapshot));
@@ -1793,6 +1895,58 @@ mod durability_tests {
     }
 
     #[test]
+    fn interrupted_full_replacement_after_a_view_update_keeps_the_latest_view() {
+        let temp = tempfile::tempdir().unwrap();
+        let session = recovery_root(temp.path()).join("1-1");
+        fs::create_dir_all(&session).unwrap();
+        let project = Project::new("Snapshot A");
+        let original_view = filmcraft_project::ProjectView::default();
+        let snapshot = filmcraft_format::encode_with_view(&project, Some(&original_view), false);
+        write_recovery_pair(&session, &snapshot, &JournalMeta { dirty: true, generation: 1, bytes: snapshot.len(), ..JournalMeta::default() }, filmcraft_format::atomic_write).unwrap();
+        let mut latest_view = original_view;
+        latest_view.timeline_ui.inverted_controls = true;
+        let mut metadata = metadata_for_snapshot(&snapshot, &session.join(META)).unwrap();
+        metadata.recovery_view = Some(latest_view.clone());
+        metadata.generation = 2;
+        assert!(
+            write_recovery_metadata(&session, &metadata, |path, bytes| {
+                if path == session.join(META) {
+                    return Err(io::Error::other("interrupted before the view update committed"));
+                }
+                filmcraft_format::atomic_write(path, bytes)
+            })
+            .is_err()
+        );
+        // B's full write stops before A's bytes are replaced
+        let second = filmcraft_format::encode(&Project::new("Snapshot B"), false);
+        let result = write_recovery_pair(&session, &second, &JournalMeta { dirty: true, generation: 3, ..JournalMeta::default() }, |path, bytes| {
+            if path == session.join(SNAPSHOT) {
+                return Err(io::Error::other("interrupted before snapshot replacement"));
+            }
+            filmcraft_format::atomic_write(path, bytes)
+        });
+        assert!(result.is_err());
+
+        let candidates = scan_candidates(temp.path(), None);
+        assert_eq!(candidates.len(), 1);
+        let recovered = load_candidate(&candidates[0]).unwrap();
+        assert_eq!(recovered.project.name, "Snapshot A");
+        assert_eq!(recovered.view, Some(latest_view), "the newest matching generation survives the interrupted replacement");
+    }
+
+    #[test]
+    fn a_legacy_snapshot_that_changes_after_the_scan_is_not_loaded() {
+        let temp = tempfile::tempdir().unwrap();
+        let session = recovery_root(temp.path()).join("1-1");
+        fs::create_dir_all(&session).unwrap();
+        fs::write(session.join(SNAPSHOT), filmcraft_format::encode(&Project::new("Scanned"), false)).unwrap();
+        let candidates = scan_candidates(temp.path(), None);
+        assert_eq!(candidates.len(), 1);
+        fs::write(session.join(SNAPSHOT), filmcraft_format::encode(&Project::new("Replaced"), false)).unwrap();
+        assert!(load_candidate(&candidates[0]).is_err(), "the scanned identity is checked at load time");
+    }
+
+    #[test]
     fn recovery_snapshots_and_metadata_are_bounded_before_reading() {
         let dir = std::env::temp_dir().join(format!("fc-recovery-read-limits-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
@@ -1850,6 +2004,7 @@ mod durability_tests {
             autosaved: 0,
             autosaved_view: 0,
             autosaved_path: None,
+            autosaved_identity: None,
             first_pending: Some(Instant::now()),
             last_change: Instant::now(),
             next_autosave: Instant::now(),
@@ -1895,6 +2050,7 @@ mod durability_tests {
             autosaved: 0,
             autosaved_view: 0,
             autosaved_path: None,
+            autosaved_identity: None,
             first_pending: Some(now - Duration::from_secs(4)),
             last_change: now,
             next_autosave: now,
@@ -1967,6 +2123,32 @@ mod durability_tests {
         assert!(session.join(SNAPSHOT).is_file(), "repeated scans must remain read-only");
         cleanup_stale_clean_sessions(dir, None);
         assert!(!session.exists(), "the explicit stale-session cleanup removes clean view-only journals");
+    }
+
+    #[test]
+    fn view_journal_survives_cleanup_while_its_project_volume_is_unavailable() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        let session = recovery_root(dir).join("1-1");
+        fs::create_dir_all(&session).unwrap();
+        let snapshot = filmcraft_format::encode(&Project::default(), false);
+        let missing_volume = dir.join("unplugged").join("project.fcproj");
+        let meta = JournalMeta {
+            dirty: false,
+            view_only: true,
+            project_path: Some(missing_volume.to_string_lossy().into_owned()),
+            project_fingerprint: Some(snapshot_fingerprint(&snapshot)),
+            ..JournalMeta::default()
+        };
+        write_recovery_pair(&session, &snapshot, &meta, filmcraft_format::atomic_write).unwrap();
+
+        cleanup_stale_clean_sessions(dir, None);
+        assert!(session.join(SNAPSHOT).is_file(), "an unreadable base is not a confirmed mismatch");
+
+        let folder = dir.join("unplugged");
+        fs::create_dir_all(&folder).unwrap();
+        cleanup_stale_clean_sessions(dir, None);
+        assert!(!session.exists(), "a project that is confirmed gone makes the journal stale");
     }
 
     #[test]
@@ -2160,8 +2342,9 @@ mod project_file_fence_tests {
         assert!(!project_snapshot_is_current("project.fcproj", 9, 20, &fence), "older content must not replace a save");
         assert!(!project_snapshot_is_current("project.fcproj", 10, 6, &fence), "older view state must not replace a saved view");
         assert!(!project_snapshot_is_current("other.fcproj", 12, 8, &fence), "a replaced document's destination must not be written");
-        assert!(project_snapshot_is_current("project.fcproj", 10, 7, &fence));
+        assert!(!project_snapshot_is_current("project.fcproj", 10, 7, &fence), "a snapshot taken before Save normalized the bytes must not write them back");
         assert!(project_snapshot_is_current("project.fcproj", 11, 7, &fence));
+        assert!(project_snapshot_is_current("project.fcproj", 10, 8, &fence));
     }
 
     #[test]
@@ -2193,6 +2376,7 @@ mod project_file_fence_tests {
             autosaved: 0,
             autosaved_view: 0,
             autosaved_path: None,
+            autosaved_identity: None,
             first_pending: None,
             last_change: Instant::now(),
             next_autosave: Instant::now(),
@@ -2251,6 +2435,7 @@ mod project_file_fence_tests {
             autosaved: 0,
             autosaved_view: 0,
             autosaved_path: None,
+            autosaved_identity: None,
             first_pending: None,
             last_change: Instant::now(),
             next_autosave: Instant::now(),

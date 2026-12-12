@@ -74,6 +74,8 @@ pub const BUILTIN_PRESETS: [&str; 4] = [DEFAULT_PRESET, PREMIERE_PRESET, FCP_PRE
 const FILE_FORMAT: &str = "filmcraft-keyboard-shortcuts";
 const DIR_NAME: &str = "Keyboard Shortcuts";
 const PROFILES_FILE: &str = "profiles.json";
+/// Pointer gestures assigned in Controls, beside the sets (the keymap cannot hold a non-chord).
+const GESTURES_FILE: &str = "gestures.json";
 /// The earlier versions' active-set file, read when migrating.
 const ACTIVE_FILE: &str = "active.json";
 
@@ -880,6 +882,31 @@ impl Shortcuts {
         if let Err(e) = self.write_profiles() {
             log::warn!("saving keyboard shortcuts: {e}");
         }
+        if let Err(e) = self.write_gestures() {
+            log::warn!("saving Controls gestures: {e}");
+        }
+    }
+
+    fn gestures_path(&self) -> Option<PathBuf> {
+        self.dir.as_ref().map(|d| d.join(DIR_NAME).join(GESTURES_FILE))
+    }
+
+    fn write_gestures(&self) -> std::result::Result<(), String> {
+        let Some(path) = self.gestures_path() else { return Ok(()) };
+        if self.gestures.is_empty() && !path.exists() {
+            return Ok(());
+        }
+        write_text(&path, &serde_json::to_string_pretty(&self.gestures).map_err(|e| e.to_string())?)
+    }
+
+    /// The saved gesture assignments; anything that is not a Controls gesture (or a cleared binding) is dropped.
+    fn load_gestures(&mut self) {
+        let Some(path) = self.gestures_path() else { return };
+        let Ok(bytes) = std::fs::read(&path) else { return };
+        match serde_json::from_slice::<BTreeMap<String, String>>(&bytes) {
+            Ok(saved) => self.gestures = saved.into_iter().filter(|(_, gesture)| gesture.is_empty() || is_controls_gesture(gesture)).collect(),
+            Err(e) => log::warn!("{}: {e}", path.display()),
+        }
     }
 
     /// Use the per-user data directory: loads the saved sets, or, when there is no `profiles.json`,
@@ -890,6 +917,7 @@ impl Shortcuts {
     pub fn set_dir(&mut self, data_dir: &Path) {
         self.dir = Some(data_dir.to_path_buf());
         self.unreadable = None;
+        self.load_gestures();
         let Some(path) = self.profiles_path() else { return };
         match std::fs::read(&path) {
             Ok(bytes) => match serde_json::from_slice::<Profiles>(&bytes) {
@@ -1651,6 +1679,29 @@ mod reset_default_tests {
         assert_eq!(shortcuts.primary("timeline.sliderCenter").as_deref(), Some("Triple Click"));
         assert!(shortcuts.undo());
         assert_eq!(shortcuts.primary("timeline.sliderCenter").as_deref(), Some("Double Click"));
+    }
+
+    #[test]
+    fn saved_gesture_assignments_survive_a_reload() {
+        let dir = tempfile::tempdir().unwrap();
+        let info = || {
+            vec![
+                CommandInfo::new("timeline.sliderCenter", "Center on Playhead", &["Timeline"], Some("Double Click")),
+                CommandInfo::new("timeline.fastScroll", "Fast Scroll", &["Timeline"], None),
+            ]
+        };
+        let mut shortcuts = Shortcuts::new();
+        shortcuts.register_external(info());
+        shortcuts.set_dir(dir.path());
+        shortcuts.set_gesture("timeline.sliderCenter", "Triple Click").expect("assign the triple-click gesture");
+        shortcuts.set("timeline.fastScroll", "Ctrl+Shift+K", None, false, true).expect("assign a keyboard chord");
+        let chord = shortcuts.primary("timeline.fastScroll");
+
+        let mut reloaded = Shortcuts::new();
+        reloaded.register_external(info());
+        reloaded.set_dir(dir.path());
+        assert_eq!(reloaded.primary("timeline.sliderCenter").as_deref(), Some("Triple Click"), "the saved gesture is not discarded on load");
+        assert_eq!(reloaded.primary("timeline.fastScroll"), chord, "a saved keyboard chord still loads beside the gesture");
     }
 
     #[test]
