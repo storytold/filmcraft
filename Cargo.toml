@@ -97,6 +97,7 @@ craft-prproj = { version = "0.1.0", git = "https://github.com/storytold/craft-li
 # Speech-to-text (Whisper transcription, the model catalogue and its consent-gated downloads).
 craft-asr = { version = "0.1.0", git = "https://github.com/storytold/craft-libs", rev = "f1ae750aa7124907fc6a84412735114f83b2a135" }
 craft-captions = { version = "0.1.0", git = "https://github.com/storytold/craft-libs", rev = "f1ae750aa7124907fc6a84412735114f83b2a135" }
+craft-color = { version = "0.1.0", git = "https://github.com/storytold/craft-libs", rev = "f1ae750aa7124907fc6a84412735114f83b2a135" }
 # The HLG → SDR conversion (the BT.2100 OOTF at an SDR display's system gamma) and its reference values.
 craft-color-transform = { version = "0.1.0", git = "https://github.com/storytold/craft-libs", rev = "f1ae750aa7124907fc6a84412735114f83b2a135" }
 

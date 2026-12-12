@@ -3895,6 +3895,7 @@ dependencies = [
  "filmcraft-ui-egui",
  "log",
  "objc2-foundation 0.3.2",
+ "pollster 1.0.1",
  "rfd",
  "serde_json",
  "thiserror 2.0.21",
@@ -4006,6 +4007,7 @@ dependencies = [
 name = "filmcraft-color"
 version = "0.21.1"
 dependencies = [
+ "craft-color",
  "craft-color-transform",
  "proptest",
  "serde",
@@ -4265,12 +4267,14 @@ dependencies = [
 name = "filmcraft-platform"
 version = "0.21.1"
 dependencies = [
+ "ash",
  "craft-video",
  "filmcraft-bitstream",
  "filmcraft-codecs",
  "filmcraft-color",
  "filmcraft-export",
  "filmcraft-frame",
+ "filmcraft-gpu",
  "filmcraft-isobmff",
  "filmcraft-media",
  "filmcraft-project",
@@ -4288,7 +4292,9 @@ dependencies = [
  "objc2-core-video",
  "objc2-quartz-core 0.3.2",
  "objc2-video-toolbox",
+ "pollster 1.0.1",
  "tempfile",
+ "wgpu",
  "windows",
 ]
 
@@ -4321,6 +4327,7 @@ dependencies = [
  "filmcraft-text",
  "filmcraft-time",
  "image",
+ "log",
  "rayon",
  "rustix 1.1.6",
  "serde",

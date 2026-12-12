@@ -91,6 +91,17 @@ fn av1(config_obus: &[u8]) -> Option<ColorCodes> {
     Some(ColorCodes { primaries: c.color_primaries, transfer: c.transfer_characteristics, matrix: c.matrix_coefficients, full_range: Some(c.color_range) })
 }
 
+/// Match the decoder's BT.2020 approximation for constant luminance.
+pub(crate) fn matrix_from_code(code: u8) -> Option<Matrix> {
+    if code == 10 { Some(Matrix::Bt2020Ncl) } else { Matrix::from_code(code) }
+}
+
+// Resolve the value and its provenance together. A lower-priority exact tag
+// cannot make an approximation selected from the container exact.
+fn selected_matrix(sources: &[ColorCodes]) -> Option<(Matrix, bool)> {
+    sources.iter().find_map(|s| matrix_from_code(s.matrix).map(|matrix| (matrix, s.matrix == 10)))
+}
+
 /// The colour the stream states for itself: `config`, what the track's description says, or where
 /// that says nothing, what the first sample says. An H.264, HEVC or AV1 track can keep its
 /// parameter sets in its samples alone, where the decoder finds them.
@@ -143,9 +154,12 @@ pub fn base_layer_color(record: DolbyVisionSummary) -> Option<ColorCodes> {
     Some(ColorCodes { primaries: 9, transfer, matrix: 9, full_range: None })
 }
 
-/// The base layer's colour where `sources` leave a value for the `record` to state.
+/// The base layer's colour where `sources` leave a value for the `record` to state. A matrix FilmCraft
+/// approximates counts as assumed, but the sources do state it.
 fn added_by_record(record: Option<DolbyVisionSummary>, sources: &[ColorCodes]) -> Option<ColorCodes> {
-    record.and_then(base_layer_color).filter(|_| assumed(sources) != ColorAssumed::default())
+    let assumed = assumed(sources);
+    let unsaid = selected_matrix(sources).is_none() || assumed.transfer || assumed.primaries;
+    record.and_then(base_layer_color).filter(|_| unsaid)
 }
 
 /// Adds the base layer's colour after `sources` when they leave a value unsaid, and returns whether
@@ -164,7 +178,7 @@ pub fn add_base_layer(sources: &mut Vec<ColorCodes>, record: Option<DolbyVisionS
 /// BT.709 otherwise), BT.709 transfer and primaries, limited range.
 pub fn resolve(width: u32, height: u32, sources: &[ColorCodes]) -> ColorInfo {
     let mut c = ColorInfo { matrix: filmcraft_frame::default_matrix(width, height), ..ColorInfo::REC709 };
-    if let Some(m) = sources.iter().find_map(|s| Matrix::from_code(s.matrix)) {
+    if let Some((m, _)) = selected_matrix(sources) {
         c.matrix = m;
     }
     if let Some(t) = sources.iter().find_map(|s| Transfer::from_code(s.transfer)) {
@@ -179,11 +193,10 @@ pub fn resolve(width: u32, height: u32, sources: &[ColorCodes]) -> ColorInfo {
     c
 }
 
-/// Which values [`resolve`] takes from its defaults for `sources`: those no source signals with a
-/// code point FilmCraft knows.
+/// Which fields are defaults or approximations in the resolved colour.
 pub fn assumed(sources: &[ColorCodes]) -> ColorAssumed {
     ColorAssumed {
-        matrix: !sources.iter().any(|s| Matrix::from_code(s.matrix).is_some()),
+        matrix: selected_matrix(sources).is_none_or(|(_, approximate)| approximate),
         transfer: !sources.iter().any(|s| Transfer::from_code(s.transfer).is_some()),
         primaries: !sources.iter().any(|s| primaries_from_code(s.primaries).is_some()),
     }

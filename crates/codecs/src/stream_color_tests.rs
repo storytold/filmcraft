@@ -473,12 +473,14 @@ fn the_first_sample_is_read_only_where_the_record_would_give_the_colour() {
     let record = |id| DolbyVisionConfig::new(8, 4, true, false, true, id).expect("fits").summary();
     let pq = Some(ColorCodes { primaries: 9, transfer: 16, matrix: 9, full_range: Some(false) });
     let bt709 = ColorCodes { primaries: 1, transfer: 1, matrix: 1, full_range: Some(false) };
+    let constant_luminance = ColorCodes { primaries: 9, transfer: 18, matrix: 10, full_range: None };
     let one_value_left = ColorCodes { primaries: 2, transfer: 16, matrix: 2, full_range: None };
     for (what, container, codec, record, read, stated) in [
         ("an HLG base layer and a silent description", None, &silent, Some(record(4)), true, pq),
         ("a description that says it", None, &says_pq, Some(record(4)), false, pq),
         ("a description that says only the range", None, &says_range, Some(record(4)), false, range),
         ("a container that says it", Some(bt709), &silent, Some(record(4)), false, None),
+        ("a container that says it, the matrix one FilmCraft approximates", Some(constant_luminance), &silent, Some(record(4)), false, None),
         ("a container that leaves one value unsaid", Some(one_value_left), &silent, Some(record(4)), true, pq),
         ("an SDR base layer", None, &silent, Some(record(2)), false, None),
         ("no record", None, &silent, None, false, None),
@@ -572,21 +574,23 @@ fn mp4_matrix_10_and_primaries_7_keep_their_import_fallbacks() {
 
     // FilmCraft approximates constant-luminance matrix 10 with BT.2020 NCL and skips
     // primaries 7. Switching straight to craft-color would change both choices.
-    let probe = |vui| {
-        let colr = Nclx { primaries: 7, transfer: 2, matrix: 10, full_range: false };
+    let probe = |matrix, vui| {
+        let colr = Nclx { primaries: 7, transfer: 2, matrix, full_range: false };
         let bytes = mp4(avc(h264_sps(80, 45, vui)), 1280, 720, Some(colr));
         let src = crate::Mp4Source::open("clip.mp4", bytes).expect("open");
         let video = src.info().video.as_ref().expect("video");
         (video.color, video.color_assumed)
     };
-    // Without a second source only the matrix is known.
+    // The matrix is an approximation even with no other source.
     let defaults = ColorInfo { matrix: Matrix::Bt2020Ncl, ..ColorInfo::REC709 };
-    assert_eq!(probe(None), (defaults, Some(ColorAssumed { matrix: false, ..ColorAssumed::ALL })));
+    assert_eq!(probe(10, None), (defaults, Some(ColorAssumed::ALL)));
 
     // The VUI supplies P3-D65, HLG and full range, but its BT.709 matrix loses to the box.
     let vui = Signal { codes: Some((12, 18, 1)), full_range: true };
     let resolved = ColorInfo { matrix: Matrix::Bt2020Ncl, transfer: Transfer::Hlg, primaries: Primaries::P3D65, range: Range::Full };
-    assert_eq!(probe(Some(vui)), (resolved, Some(ColorAssumed::default())));
+    assert_eq!(probe(10, Some(vui)), (resolved, Some(ColorAssumed { matrix: true, ..ColorAssumed::default() })));
+    // Code 9 describes the same NCL matrix exactly.
+    assert_eq!(probe(9, Some(vui)), (resolved, Some(ColorAssumed::default())));
 }
 
 #[test]
