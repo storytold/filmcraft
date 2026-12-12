@@ -17,7 +17,7 @@ use rayon::prelude::*;
 
 use crate::settings::{ExportEffects, Placement, Scaling, TextOverlay};
 use crate::{
-    ExportError, ExportSettings, FrameRenderer, GpuRendering, GpuRgba8Frame, GpuRgba8Render, Result, keep_idle_renderers, note_gpu_fallback, note_gpu_frame,
+    ExportError, ExportSettings, Format, FrameRenderer, GpuRendering, GpuRgba8Frame, GpuRgba8Render, Result, keep_idle_renderers, note_gpu_fallback, note_gpu_frame,
     take_frame_renderer,
 };
 
@@ -242,7 +242,12 @@ impl Pipeline {
         } else {
             None
         };
-        let renderer = if settings.gpu_rendering == GpuRendering::Off {
+        // An H.265 export composites on the GPU even with GPU Rendering unticked (Off, the
+        // default): H.265 has no software encoder, so the export is a hardware export whatever
+        // the toggle says, and rendering every frame on the CPU first would defeat it. Other
+        // formats keep the unticked CPU renderer unless GPU Rendering is ticked.
+        let hardware_export = settings.format == Format::Hevc;
+        let renderer = if settings.gpu_rendering == GpuRendering::Off && !hardware_export {
             None
         } else {
             // Four renderers: as fast as one per worker (measured on 16 threads, where more only

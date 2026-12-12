@@ -92,7 +92,10 @@ pub enum HardwareEncoding {
 /// clip takes the same time (`docs/performance.md`). The GPU matches the CPU within the
 /// compositor's parity tolerance, not bit for bit, so an export's bytes can depend on the
 /// machine's GPU. Off = the CPU reference renderer, byte-reproducible everywhere; Off is the
-/// default (opt-in per export) until GPU export has been measured on Windows and macOS.
+/// default (opt-in per export) until GPU export has been measured on Windows and macOS. An
+/// H.265 export composites on the GPU anyway: it has no software encoder, so it is a hardware
+/// export whatever the toggle says, and rendering every frame on the CPU first would defeat
+/// it. Untick GPU Rendering on any other export to keep the CPU renderer.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum GpuRendering {

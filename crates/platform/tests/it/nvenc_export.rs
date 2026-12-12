@@ -13,6 +13,17 @@ use filmcraft_project::{ItemKind, Label, MediaClip, MediaRef, Project, SequenceS
 use filmcraft_render::SourceMap;
 use filmcraft_time::{FrameRate, Tick, TimeRange};
 
+/// VA-API's H.264 probe, or false where the VA-API encoder is not compiled (non-Linux).
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+fn vaapi_h264_available() -> bool {
+    filmcraft_platform::vaapi::encode::h264_available()
+}
+
+#[cfg(not(all(target_os = "linux", target_pointer_width = "64")))]
+fn vaapi_h264_available() -> bool {
+    false
+}
+
 fn project(w: u32, h: u32, frames: i64) -> (Arc<Project>, filmcraft_project::ItemId, SourceMap) {
     let rate = FrameRate::FPS_24;
     let mut p = Project::new("x");
@@ -145,20 +156,34 @@ fn what_nvenc_does_not_take_goes_to_the_software_encoder() {
         let after = hw_encode_stats();
         (after.frames - before.frames, after.declined - before.declined)
     };
-    // two-pass VBR is a software feature (both passes ask, both are declined)
-    assert_eq!(run("two_pass.mp4", &|s| s.bitrate_mode = BitrateMode::Vbr2Pass), (0, 2));
+    // Declines are counted per factory asked: NVENC (and, on 64-bit Linux, VA-API behind it)
+    // each decline a request they do not take, so two-pass (asked twice) declines 2 per factory.
+    #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+    let declines_per_ask = 2u64;
+    #[cfg(not(all(target_os = "linux", target_pointer_width = "64")))]
+    let declines_per_ask = 1u64;
+    // two-pass VBR is a software feature (both passes ask, every factory declines)
+    assert_eq!(run("two_pass.mp4", &|s| s.bitrate_mode = BitrateMode::Vbr2Pass), (0, 2 * declines_per_ask));
     // MXF H.264 is an Annex B stream with in-band parameter sets: the software encoder's
     assert_eq!(
         run("mxf.mxf", &|s| {
             s.format = Format::MxfOp1a;
             s.mxf_video_codec = filmcraft_export::MxfVideoCodec::H264;
         }),
-        (0, 1)
+        (0, declines_per_ask)
     );
-    // an odd frame size is rounded to even by the pipeline, so NVENC still takes it
+    // an odd frame size is rounded to even by the pipeline, so the hardware encoder still takes it;
+    // with only VA-API behind an absent NVENC, NVENC's factory declines once (counted) first
     let hardware_available = filmcraft_platform::nvenc::available() || amf_available() || qsv_h264_available();
     let odd = run("odd.mp4", &|s| s.frame_size = Some((641, 359)));
-    assert_eq!(odd, if hardware_available { (24, 0) } else { (0, 1) });
+    let odd_expected = if filmcraft_platform::nvenc::available() || amf_available() {
+        (24, 0)
+    } else if vaapi_h264_available() {
+        (24, 1)
+    } else {
+        (0, declines_per_ask)
+    };
+    assert_eq!(odd, odd_expected);
     // Off never touches the hardware encoder
     assert_eq!(run("off.mp4", &|s| s.hardware_encoding = HardwareEncoding::Off), (0, 0));
     // the decoded file of a declined export is fine

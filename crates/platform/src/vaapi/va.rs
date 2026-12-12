@@ -49,6 +49,8 @@ struct Api {
     render_picture: ffi::vaRenderPicture,
     end_picture: ffi::vaEndPicture,
     sync_surface: ffi::vaSyncSurface,
+    /// Waits for a coded buffer; optional (older libva), then `sync_surface` waits instead.
+    sync_buffer: Option<ffi::vaSyncBuffer>,
     create_image: ffi::vaCreateImage,
     destroy_image: ffi::vaDestroyImage,
     get_image: ffi::vaGetImage,
@@ -111,6 +113,7 @@ fn load() -> Result<Api, String> {
         render_picture: sym!(va, vaRenderPicture),
         end_picture: sym!(va, vaEndPicture),
         sync_surface: sym!(va, vaSyncSurface),
+        sync_buffer: sym_opt!(va, vaSyncBuffer),
         create_image: sym!(va, vaCreateImage),
         destroy_image: sym!(va, vaDestroyImage),
         get_image: sym!(va, vaGetImage),
@@ -142,6 +145,8 @@ pub struct Display {
     api: &'static Api,
     dpy: ffi::VADisplay,
     vendor: String,
+    /// The render node number (`/dev/dri/renderD<node>`).
+    node: u32,
     /// The render node; open for as long as the display uses it.
     _device: File,
 }
@@ -196,23 +201,64 @@ fn replace_shared(old: &Arc<Display>, new: Arc<Display>) {
     }
 }
 
+/// The shared display (see [`SHARED`]), opened on first use.
+pub fn shared_display() -> Result<Arc<Display>, String> {
+    shared()
+}
+
+/// Every DRM render node with a working VA-API driver, the shared display first, opened once and
+/// kept for the life of the process. Encoding tries them in order ([`EncSession::new`]): the
+/// first GPU may decode everything yet encode no HEVC, while a second GPU encodes it fine.
+pub fn all_displays() -> &'static [Arc<Display>] {
+    static ALL: OnceLock<Vec<Arc<Display>>> = OnceLock::new();
+    ALL.get_or_init(|| {
+        let mut out = Vec::new();
+        let mut skip = None;
+        if let Ok(d) = shared() {
+            skip = Some(d.node);
+            out.push(d);
+        }
+        for n in 128..144 {
+            if Some(n) == skip {
+                continue;
+            }
+            if let Ok(d) = Display::open_node(n) {
+                out.push(Arc::new(d));
+            }
+        }
+        out
+    })
+}
+
 impl Display {
     /// The first DRM render node with a working VA-API driver.
     pub fn open() -> Result<Self, String> {
-        let api = api()?;
         let mut why = "no DRM render node (/dev/dri/renderD*)".to_string();
         for n in 128..144 {
-            let path = format!("/dev/dri/renderD{n}");
-            let Ok(file) = OpenOptions::new().read(true).write(true).open(&path) else { continue };
-            match Self::init(api, file) {
+            match Self::open_node(n) {
                 Ok(d) => return Ok(d),
-                Err(e) => why = format!("{path}: {e}"),
+                Err(e) => why = e,
             }
         }
         Err(why)
     }
 
-    fn init(api: &'static Api, device: File) -> Result<Self, String> {
+    /// A display on one DRM render node (`/dev/dri/renderD{node}`), or why it has no working
+    /// VA-API driver. Encoding tries the nodes one by one ([`all_displays`]): a machine whose
+    /// first GPU cannot encode a profile may have a second that can.
+    pub fn open_node(node: u32) -> Result<Self, String> {
+        let api = api()?;
+        let path = format!("/dev/dri/renderD{node}");
+        let file = OpenOptions::new().read(true).write(true).open(&path).map_err(|e| format!("{path}: {e}"))?;
+        Self::init(api, file, node).map_err(|e| format!("{path}: {e}"))
+    }
+
+    /// The render node this display is on.
+    pub fn node(&self) -> u32 {
+        self.node
+    }
+
+    fn init(api: &'static Api, device: File, node: u32) -> Result<Self, String> {
         // SAFETY: the descriptor is an open render node, kept open by `device` (moved into the
         // returned display) for as long as the display exists.
         let dpy = unsafe { (api.get_display_drm)(device.as_raw_fd()) };
@@ -220,7 +266,7 @@ impl Display {
             return Err("vaGetDisplayDRM failed".into());
         }
         // From here on `Drop` terminates the display.
-        let mut d = Self { api, dpy, vendor: String::new(), _device: device };
+        let mut d = Self { api, dpy, vendor: String::new(), node, _device: device };
         // SAFETY: `dpy` is a display from vaGetDisplayDRM; a null info callback turns libva's info
         // messages off, and `on_error` matches `VAMessageCallback` and never unwinds.
         unsafe {
@@ -782,6 +828,398 @@ impl Drop for Session {
         // shared one never is).
         unsafe {
             if let Some(image) = self.image.take() {
+                (api.destroy_image)(dpy, image.image_id);
+            }
+            if self.context != ffi::VA_INVALID_ID {
+                (api.destroy_context)(dpy, self.context);
+            }
+            if !self.surfaces.is_empty() {
+                let n = c_int::try_from(self.surfaces.len()).unwrap_or(0);
+                (api.destroy_surfaces)(dpy, self.surfaces.as_mut_ptr(), n);
+            }
+            if self.config != ffi::VA_INVALID_ID {
+                (api.destroy_config)(dpy, self.config);
+            }
+        }
+    }
+}
+
+/// One stream's encoder: an `EncSlice` configuration of a profile (packed headers supplied by
+/// the caller, at rate-control mode `rc`), its context, one input surface and the reconstruction surfaces
+/// pictures are encoded from. The first display in [`all_displays`] whose driver takes the
+/// configuration wins, so an AMD card encodes HEVC on a machine whose Intel iGPU does not.
+///
+/// Pictures go in as biplanar rows ([`write`](Self::write), through `vaPutImage`); the coded
+/// bitstream comes back in [`read_coded`](Self::read_coded) as Annex B bytes.
+pub struct EncSession {
+    display: Arc<Display>,
+    config: ffi::VAConfigID,
+    context: ffi::VAContextID,
+    /// Surface 0 is the input; the rest are reconstruction surfaces, in rotation.
+    surfaces: Vec<VASurfaceID>,
+    image: Option<VAImage>,
+    rgba_image: Option<VAImage>,
+    size: (u32, u32),
+    bits: u32,
+}
+
+impl EncSession {
+    /// An encoder for `profile` at `rc` (a `VA_RC_*` value) and `bits`-bit 4:2:0, on the first
+    /// display whose driver takes it, with `size` pictures.
+    pub fn new(profile: ffi::VAProfile, rc: u32, bits: u32, size: (u32, u32)) -> Result<Self, String> {
+        let (rt_format, _, _) = formats(bits)?;
+        let mut why = "no VA-API display".to_string();
+        for display in all_displays() {
+            match Self::on(display.clone(), profile, rc, rt_format, bits, size) {
+                Ok(s) => return Ok(s),
+                Err(e) => why = format!("/dev/dri/renderD{}: {e}", display.node),
+            }
+        }
+        Err(why)
+    }
+
+    fn on(display: Arc<Display>, profile: ffi::VAProfile, rc: u32, rt_format: c_uint, bits: u32, size: (u32, u32)) -> Result<Self, String> {
+        let api = display.api;
+        let dpy = display.dpy;
+        // The render-target format and the rate-control mode must be offered for EncSlice.
+        // Packed headers are the application's (sequence, picture and slice; the Mesa and
+        // Intel drivers write no SPS/PPS of their own without them), so those modes must be
+        // offered too.
+        // Raw-data buffers are not used (only packed sequence, picture and slice headers), so
+        // they are not wanted: a driver that offers the three used modes without raw data
+        // (Intel HEVC) must still qualify.
+        let packed_want = ffi::VA_ENC_PACKED_HEADER_SEQUENCE | ffi::VA_ENC_PACKED_HEADER_PICTURE | ffi::VA_ENC_PACKED_HEADER_SLICE;
+        for (type_, want) in
+            [(ffi::VAConfigAttribRTFormat, rt_format), (ffi::VAConfigAttribRateControl, rc), (ffi::VAConfigAttribEncPackedHeaders, packed_want)]
+        {
+            let mut attr = VAConfigAttrib { type_, value: 0 };
+            // SAFETY: `dpy` is initialised; `attr` is one live attribute (count 1).
+            let st = unsafe { (api.get_config_attributes)(dpy, profile, ffi::VAEntrypointEncSlice, &mut attr, 1) };
+            display.check(st, "vaGetConfigAttributes")?;
+            if attr.value & want != want {
+                return Err(format!("profile {profile} does not encode {bits}-bit ({want:#x} not offered, {attr:#x} is)", attr = attr.value));
+            }
+        }
+        let mut attribs = [
+            VAConfigAttrib { type_: ffi::VAConfigAttribRTFormat, value: rt_format },
+            VAConfigAttrib { type_: ffi::VAConfigAttribRateControl, value: rc },
+            VAConfigAttrib { type_: ffi::VAConfigAttribEncPackedHeaders, value: packed_want },
+        ];
+        let mut config = ffi::VA_INVALID_ID;
+        // SAFETY: `dpy` is initialised; `attribs` are live attributes (count 3); `config` is a live output.
+        let st = unsafe { (api.create_config)(dpy, profile, ffi::VAEntrypointEncSlice, attribs.as_mut_ptr(), 3, &mut config) };
+        display.check(st, "vaCreateConfig")?;
+        // From here on `Drop` releases what was made.
+        let mut s = Self { display: display.clone(), config, context: ffi::VA_INVALID_ID, surfaces: Vec::new(), image: None, rgba_image: None, size, bits };
+        s.surfaces = s.display.create_surfaces(rt_format, size, 3)?;
+        let (w, h) = (c_int::try_from(size.0).map_err(|_| "picture too wide")?, c_int::try_from(size.1).map_err(|_| "picture too tall")?);
+        let mut context = ffi::VA_INVALID_ID;
+        // SAFETY: `config` and the surfaces were made on this display; `context` is a live output.
+        let st = unsafe { (api.create_context)(dpy, s.config, w, h, ffi::VA_PROGRESSIVE, s.surfaces.as_mut_ptr(), 3, &mut context) };
+        s.display.check(st, "vaCreateContext")?;
+        s.context = context;
+        Ok(s)
+    }
+
+    pub fn vendor(&self) -> &str {
+        self.display.vendor()
+    }
+
+    /// The input surface pictures are written into ([`write`](Self::write)).
+    pub fn input_surface(&self) -> VASurfaceID {
+        self.surfaces.first().copied().unwrap_or(ffi::VA_INVALID_SURFACE)
+    }
+
+    /// Reconstruction surface `index` (0 or 1): where the driver writes the decoded picture the
+    /// next pictures reference.
+    pub fn recon_surface(&self, index: usize) -> Result<VASurfaceID, String> {
+        self.surfaces.get(index + 1).copied().ok_or_else(|| "reconstruction surface out of range".to_string())
+    }
+
+    fn buffer(&self, ty: ffi::VABufferType, data: *const c_void, len: usize) -> Result<ffi::VABufferID, String> {
+        let size = c_uint::try_from(len).map_err(|_| "buffer too large")?;
+        let mut id = ffi::VA_INVALID_ID;
+        // SAFETY: `data` points to `len` readable bytes (the callers pass a live value or slice);
+        // libva copies them into the new buffer and never writes through the pointer.
+        let st = unsafe { (self.display.api.create_buffer)(self.display.dpy, self.context, ty, size, 1, data.cast_mut(), &mut id) };
+        self.display.check(st, "vaCreateBuffer")?;
+        Ok(id)
+    }
+
+    fn value_buffer<T>(&self, ty: ffi::VABufferType, value: &T) -> Result<ffi::VABufferID, String> {
+        self.buffer(ty, (value as *const T).cast(), std::mem::size_of::<T>())
+    }
+
+    /// A buffer of `ty` holding a copy of `data`.
+    pub fn data_buffer(&self, ty: ffi::VABufferType, data: &[u8]) -> Result<ffi::VABufferID, String> {
+        self.buffer(ty, data.as_ptr().cast(), data.len())
+    }
+
+    /// An empty buffer of `ty` (a coded buffer the driver fills).
+    pub fn empty_buffer(&self, ty: ffi::VABufferType, size: u32) -> Result<ffi::VABufferID, String> {
+        let mut id = ffi::VA_INVALID_ID;
+        // SAFETY: `id` is a live output; null data makes libva allocate `size` uninitialised bytes.
+        let st = unsafe { (self.display.api.create_buffer)(self.display.dpy, self.context, ty, size, 1, std::ptr::null_mut(), &mut id) };
+        self.display.check(st, "vaCreateBuffer")?;
+        Ok(id)
+    }
+
+    /// A parameter buffer of `ty` holding `value`.
+    pub fn param_buffer<T>(&self, ty: ffi::VABufferType, value: &T) -> Result<ffi::VABufferID, String> {
+        self.value_buffer(ty, value)
+    }
+
+    /// A buffer of `ty` holding the `len` bytes at `data` (a parameter struct behind a
+    /// codec-choice enum, whose concrete type the caller picked).
+    ///
+    /// # Safety
+    /// `data` must point to `len` readable bytes for the call.
+    pub unsafe fn raw_buffer(&self, ty: ffi::VABufferType, data: *const c_void, len: usize) -> Result<ffi::VABufferID, String> {
+        self.buffer(ty, data, len)
+    }
+
+    /// Destroy a buffer this session made, once.
+    pub fn destroy_buffer(&self, id: ffi::VABufferID) {
+        if id != ffi::VA_INVALID_ID {
+            // SAFETY: `id` was made on this context and is destroyed once, by this session only;
+            // the encoding that read it has been synchronised ([`sync_coded`](Self::sync_coded)).
+            unsafe { (self.display.api.destroy_buffer)(self.display.dpy, id) };
+        }
+    }
+
+    pub fn begin(&self, surface: VASurfaceID) -> Result<(), String> {
+        // SAFETY: `surface` is one of this session's surfaces.
+        let st = unsafe { (self.display.api.begin_picture)(self.display.dpy, self.context, surface) };
+        self.display.check(st, "vaBeginPicture")
+    }
+
+    pub fn render(&self, buffers: &mut [ffi::VABufferID]) -> Result<(), String> {
+        let n = c_int::try_from(buffers.len()).map_err(|_| "too many buffers")?;
+        // SAFETY: `buffers` are live buffer ids made on this context, `n` of them.
+        let st = unsafe { (self.display.api.render_picture)(self.display.dpy, self.context, buffers.as_mut_ptr(), n) };
+        self.display.check(st, "vaRenderPicture")
+    }
+
+    pub fn end(&self) -> Result<(), String> {
+        // SAFETY: the picture was begun on this context by [`begin`](Self::begin).
+        let st = unsafe { (self.display.api.end_picture)(self.display.dpy, self.context) };
+        self.display.check(st, "vaEndPicture")
+    }
+
+    fn image(&mut self) -> Result<VAImage, String> {
+        if let Some(image) = self.image {
+            return Ok(image);
+        }
+        let (_, fourcc, bits_per_pixel) = formats(self.bits)?;
+        let mut format = VAImageFormat { fourcc, byte_order: 1, bits_per_pixel, ..Default::default() };
+        let mut image = VAImage { image_id: ffi::VA_INVALID_ID, buf: ffi::VA_INVALID_ID, ..Default::default() };
+        let (w, h) = (c_int::try_from(self.size.0).map_err(|_| "picture too wide")?, c_int::try_from(self.size.1).map_err(|_| "picture too tall")?);
+        // SAFETY: `format` and `image` are live; the driver fills `image` in.
+        let st = unsafe { (self.display.api.create_image)(self.display.dpy, &mut format, w, h, &mut image) };
+        self.display.check(st, "vaCreateImage")?;
+        self.image = Some(image);
+        Ok(image)
+    }
+
+    /// Write one biplanar picture into the input surface: `luma` rows of `luma_stride` bytes
+    /// (`width * sample_bytes` used) and the interleaved chroma rows likewise, `sample_bytes`
+    /// 1 (NV12) or 2 (P010). Goes through an image and `vaPutImage`, as the decoder's fill does.
+    pub fn write(&mut self, luma: &[u8], luma_stride: usize, chroma: &[u8], chroma_stride: usize, sample_bytes: usize) -> Result<(), String> {
+        let image = self.image()?;
+        let (w, h) = self.size;
+        let used = usize::try_from(w).ok().and_then(|w| w.checked_mul(sample_bytes)).ok_or("picture size overflows")?;
+        let api = self.display.api;
+        let mut ptr: *mut c_void = std::ptr::null_mut();
+        // SAFETY: `image.buf` is the data buffer of an image made on this display; `ptr` is a live output.
+        let st = unsafe { (api.map_buffer)(self.display.dpy, image.buf, &mut ptr) };
+        self.display.check(st, "vaMapBuffer")?;
+        let written = if ptr.is_null() {
+            Err("vaMapBuffer returned no data".to_string())
+        } else {
+            // SAFETY: a mapped image buffer holds `data_size` writable bytes at `ptr` until it is
+            // unmapped below; the slice does not outlive this block.
+            let data = unsafe { std::slice::from_raw_parts_mut(ptr.cast::<u8>(), image.data_size as usize) };
+            let src = Biplanar { luma, chroma, stride: luma_stride, chroma_stride, rows: h as usize };
+            write_biplanar(image, data, &src, used)
+        };
+        // SAFETY: the buffer was mapped above; `data` is no longer used.
+        let st = unsafe { (api.unmap_buffer)(self.display.dpy, image.buf) };
+        written?;
+        self.display.check(st, "vaUnmapBuffer")?;
+        let surface = self.input_surface();
+        // SAFETY: the image and the input surface were made on this display, with the same size.
+        let st = unsafe { (api.put_image)(self.display.dpy, surface, image.image_id, 0, 0, w, h, 0, 0, w, h) };
+        self.display.check(st, "vaPutImage")
+    }
+
+    fn rgba_image(&mut self) -> Result<VAImage, String> {
+        if let Some(image) = self.rgba_image {
+            return Ok(image);
+        }
+        let mut format = VAImageFormat { fourcc: ffi::VA_FOURCC_RGBA, byte_order: 1, bits_per_pixel: 32, ..Default::default() };
+        let mut image = VAImage { image_id: ffi::VA_INVALID_ID, buf: ffi::VA_INVALID_ID, ..Default::default() };
+        let (w, h) = (c_int::try_from(self.size.0).map_err(|_| "picture too wide")?, c_int::try_from(self.size.1).map_err(|_| "picture too tall")?);
+        // SAFETY: `format` and `image` are live; the driver fills `image` in.
+        let st = unsafe { (self.display.api.create_image)(self.display.dpy, &mut format, w, h, &mut image) };
+        self.display.check(st, "vaCreateImage")?;
+        self.rgba_image = Some(image);
+        Ok(image)
+    }
+
+    /// Write one packed RGBA8888 picture into the input surface. Unlike [`write`](Self::write)
+    /// no colour conversion happens on the CPU: `vaPutImage` hands the driver an RGBA image for
+    /// an NV12 surface and the driver converts (on the GPU) as it copies.
+    pub fn write_rgba(&mut self, rgba: &[u8], stride: usize) -> Result<(), String> {
+        let image = self.rgba_image()?;
+        let (w, h) = self.size;
+        let used = usize::try_from(w).ok().and_then(|w| w.checked_mul(4)).ok_or("picture size overflows")?;
+        if stride < used {
+            return Err("RGBA row stride smaller than the picture".into());
+        }
+        let api = self.display.api;
+        let mut ptr: *mut c_void = std::ptr::null_mut();
+        // SAFETY: `image.buf` is the data buffer of an image made on this display; `ptr` is a live output.
+        let st = unsafe { (api.map_buffer)(self.display.dpy, image.buf, &mut ptr) };
+        self.display.check(st, "vaMapBuffer")?;
+        let written = if ptr.is_null() {
+            Err("vaMapBuffer returned no data".to_string())
+        } else {
+            // SAFETY: a mapped image buffer holds `data_size` writable bytes at `ptr` until it is
+            // unmapped below; the slice does not outlive this block.
+            let data = unsafe { std::slice::from_raw_parts_mut(ptr.cast::<u8>(), image.data_size as usize) };
+            let (pitch, offset) = (image.pitches[0] as usize, image.offsets[0] as usize);
+            let mut rows = Ok(());
+            for y in 0..h as usize {
+                let (Some(src), Some(dst)) = (rgba.get(y * stride..y * stride + used), data.get_mut(offset + y * pitch..offset + y * pitch + used)) else {
+                    rows = Err("RGBA picture or image smaller than the picture size".into());
+                    break;
+                };
+                dst.copy_from_slice(src);
+            }
+            rows
+        };
+        // SAFETY: the buffer was mapped above; `data` is no longer used.
+        let st = unsafe { (api.unmap_buffer)(self.display.dpy, image.buf) };
+        written?;
+        self.display.check(st, "vaUnmapBuffer")?;
+        let surface = self.input_surface();
+        // SAFETY: the image and the input surface were made on this display, with the same size.
+        let st = unsafe { (api.put_image)(self.display.dpy, surface, image.image_id, 0, 0, w, h, 0, 0, w, h) };
+        self.display.check(st, "vaPutImage")
+    }
+
+    /// Wait until the encoding into `coded` (of the picture begun on `surface`) is complete.
+    /// The wait is bounded and retried: a driver that never finishes a picture must not hang
+    /// the export (or the application) forever.
+    pub fn sync_coded(&self, coded: ffi::VABufferID, surface: VASurfaceID) -> Result<(), String> {
+        let api = self.display.api;
+        if let Some(sync) = api.sync_buffer {
+            for _ in 0..30 {
+                // SAFETY: `coded` is a live coded buffer of this context.
+                let st = unsafe { sync(self.display.dpy, coded, 100_000_000) };
+                if st != ffi::VA_STATUS_ERROR_TIMEDOUT {
+                    return self.display.check(st, "vaSyncBuffer");
+                }
+            }
+            Err("vaSyncBuffer: timed out waiting for the encoding".into())
+        } else {
+            // SAFETY: `surface` is one of this session's surfaces.
+            let st = unsafe { (api.sync_surface)(self.display.dpy, surface) };
+            self.display.check(st, "vaSyncSurface")
+        }
+    }
+
+    /// The coded bitstream of `coded` (after [`sync_coded`](Self::sync_coded)) as Annex B
+    /// bytes: the segments concatenated, each at its byte-aligned `bit_offset`.
+    pub fn read_coded(&self, coded: ffi::VABufferID) -> Result<Vec<u8>, String> {
+        let api = self.display.api;
+        let mut ptr: *mut c_void = std::ptr::null_mut();
+        // SAFETY: `coded` is a live coded buffer of this context; `ptr` is a live output.
+        let st = unsafe { (api.map_buffer)(self.display.dpy, coded, &mut ptr) };
+        self.display.check(st, "vaMapBuffer")?;
+        let read = if ptr.is_null() {
+            Err("vaMapBuffer returned no data".to_string())
+        } else {
+            // SAFETY: the mapped coded buffer is a `VACodedBufferSegment` list (va.h) that stays
+            // valid until it is unmapped below; each segment's `buf` holds `size` bytes of
+            // bitstream. The walk is bounded and every pointer is checked before use.
+            unsafe { read_segments(ptr.cast::<ffi::VACodedBufferSegment>()) }
+        };
+        // SAFETY: the buffer was mapped above; the segments are no longer used.
+        let st = unsafe { (api.unmap_buffer)(self.display.dpy, coded) };
+        let bytes = read?;
+        self.display.check(st, "vaUnmapBuffer")?;
+        Ok(bytes)
+    }
+}
+
+/// Copy biplanar rows (`src`: luma rows of `stride` bytes, interleaved chroma rows of
+/// `chroma_stride` bytes, `rows` luma rows) into a mapped image buffer at the image's own
+/// pitches and offsets, `used` bytes per row.
+fn write_biplanar(image: VAImage, data: &mut [u8], src: &Biplanar<'_>, used: usize) -> Result<(), String> {
+    let planes = [
+        (image.offsets[0] as usize, image.pitches[0] as usize, src.luma, src.stride, src.rows),
+        (image.offsets[1] as usize, image.pitches[1] as usize, src.chroma, src.chroma_stride, src.rows / 2),
+    ];
+    for (offset, pitch, src, stride, rows) in planes {
+        if pitch == 0 && rows > 0 {
+            return Err("the image has no pitch".into());
+        }
+        for row in 0..rows {
+            let dst = data.get_mut(offset + pitch * row..offset + pitch * row + used).ok_or("image row out of range")?;
+            let from = src.get(stride * row..stride * row + used).ok_or("picture row out of range")?;
+            dst.copy_from_slice(from);
+        }
+    }
+    Ok(())
+}
+
+/// Concatenate the segments of a mapped coded buffer; see [`EncSession::read_coded`].
+///
+/// # Safety
+/// `head` is the first segment of a mapped coded buffer (or null); the list and the segment
+/// buffers stay valid for the call.
+unsafe fn read_segments(head: *const ffi::VACodedBufferSegment) -> Result<Vec<u8>, String> {
+    let mut out = Vec::new();
+    let mut seg = head;
+    // A coded buffer holds one picture; more segments than this is a corrupt driver list.
+    for _ in 0..4096 {
+        if seg.is_null() {
+            return Ok(out);
+        }
+        // SAFETY: `seg` was checked non-null and walks the caller's list (see the fn contract).
+        let seg_ref = unsafe { &*seg };
+        if seg_ref.status & (ffi::VA_CODED_BUF_STATUS_FRAME_SIZE_OVERFLOW | ffi::VA_CODED_BUF_STATUS_BAD_BITSTREAM) != 0 {
+            return Err(format!("the driver reports a bad coded buffer (status {:#x})", seg_ref.status));
+        }
+        if seg_ref.bit_offset % 8 != 0 {
+            return Err(format!("coded segment starts at bit {} (not byte-aligned)", seg_ref.bit_offset));
+        }
+        let skip = (seg_ref.bit_offset / 8) as usize;
+        let size = seg_ref.size as usize;
+        if size > 0 {
+            if seg_ref.buf.is_null() {
+                return Err("coded segment has no buffer".into());
+            }
+            // SAFETY: `buf` holds the segment's `size` bytes at `skip` (the fn contract).
+            let bytes = unsafe { std::slice::from_raw_parts((seg_ref.buf as *const u8).add(skip), size) };
+            out.extend_from_slice(bytes);
+        }
+        seg = seg_ref.next.cast_const().cast::<ffi::VACodedBufferSegment>();
+    }
+    Err("coded buffer segment list is too long".into())
+}
+
+impl Drop for EncSession {
+    fn drop(&mut self) {
+        let (api, dpy) = (self.display.api, self.display.dpy);
+        // SAFETY: each object below was made on this display and is destroyed once, by this
+        // session only; the display itself is terminated when its last user lets it go.
+        unsafe {
+            if let Some(image) = self.image.take() {
+                (api.destroy_image)(dpy, image.image_id);
+            }
+            if let Some(image) = self.rgba_image.take() {
                 (api.destroy_image)(dpy, image.image_id);
             }
             if self.context != ffi::VA_INVALID_ID {
