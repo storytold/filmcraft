@@ -1250,6 +1250,84 @@ fn a_cyclic_subclip_chain_has_no_media_duration() {
     assert_eq!(crate::media_duration(&s.project, &s.media, sub), None);
 }
 
+/// Add Edit at the playhead cuts on a frame, since the playhead sits on one. Asked for a time
+/// between frames, `sequence.addEdit` and `sequence.addEditAllTracks` cut on the nearest frame too:
+/// at 23.976 fps 3.5 s is frame 83.916, so the cut lands on frame 84 instead of leaving a clip that
+/// ends partway through frame 83.
+#[test]
+fn add_edit_between_frames_cuts_on_the_nearest_frame() {
+    let mut s = Session::default();
+    s.execute("file.newSequence", json!({"name": "Add Edit", "width": 640, "height": 360, "fps": 23.976})).unwrap();
+    let media = json!({"name": "Ten seconds", "video": true, "audio": false, "width": 640, "height": 360, "fps": 23.976, "seconds": 10});
+    let item = s.execute("file.newOfflineFile", media).unwrap()["item"].as_u64().unwrap();
+    s.execute("timeline.place", json!({"item": item, "track": "V1", "frame": 0})).unwrap();
+    let clip = v1(&s)[0].id;
+    let frame_84 = s.sequence_rate().tick_of(84);
+    // the targeted tracks, a selected clip under the cut, and every track
+    for (command, selection) in [("sequence.addEdit", vec![]), ("sequence.addEdit", vec![clip]), ("sequence.addEditAllTracks", vec![])] {
+        for params in [json!({"seconds": 3.5}), json!({"time": Tick::from_seconds_f64(3.5).0})] {
+            s.state.selection = selection.clone();
+            let r = s.execute(command, params.clone()).unwrap();
+            assert_eq!(r["cuts"], json!(1), "{command} {params}");
+            let parts = v1(&s);
+            assert_eq!((parts[0].end(), parts[1].start, parts[1].source_in), (frame_84, frame_84, frame_84), "{command} {params}: the cut is on a frame");
+            s.execute("edit.undo", json!({})).unwrap();
+        }
+    }
+}
+
+/// Add Edit on a clip whose own edge is between frames (an earlier cut at frame 83.75 here) leaves
+/// the clip whole when the cut would split off less than a frame, before or after it. One frame
+/// further in, it cuts.
+#[test]
+fn add_edit_never_leaves_a_piece_shorter_than_a_frame() {
+    let mut s = Session::default();
+    s.execute("file.newSequence", json!({"name": "Add Edit", "width": 640, "height": 360, "fps": 23.976})).unwrap();
+    let media = json!({"name": "Ten seconds", "video": true, "audio": false, "width": 640, "height": 360, "fps": 23.976, "seconds": 10});
+    let item = s.execute("file.newOfflineFile", media).unwrap()["item"].as_u64().unwrap();
+    s.execute("timeline.place", json!({"item": item, "track": "V1", "frame": 0})).unwrap();
+    let frame = s.sequence_rate().tick_of(1).0;
+    let at = |hundredths: i64| frame * hundredths / 100;
+    let edge = Tick(at(8375));
+    s.edit_sequence("Cut", |q, ctx, _| Ok(filmcraft_edit::razor(q, &[], edge, ctx))).unwrap();
+    let (left, right) = (v1(&s)[0].id, v1(&s)[1].id);
+    for (command, select) in [("sequence.addEdit", true), ("sequence.addEdit", false), ("sequence.addEditAllTracks", false)] {
+        // 83.6 cuts on frame 84, 0.25 of a frame into the right piece; 83.4 on frame 83, 0.75 of a
+        // frame before the end of the left one
+        for (time, under, cuts) in [(8360, right, 0), (8340, left, 0), (8460, right, 1), (8240, left, 1)] {
+            s.state.selection = if select { vec![under] } else { vec![] };
+            let r = s.execute(command, json!({"time": at(time)})).unwrap();
+            let lengths: Vec<i64> = v1(&s).iter().map(|i| i.duration.0).collect();
+            assert!(lengths.iter().all(|d| *d >= frame), "{command}, selected {select}, at {time}: {lengths:?}");
+            assert_eq!((r["cuts"].as_i64(), lengths.len()), (Some(cuts), 2 + cuts as usize), "{command}, selected {select}, at {time}");
+            s.execute("edit.undo", json!({})).unwrap();
+        }
+    }
+}
+
+/// Audio may be cut finer than a frame, so Add Edit still cuts an audio clip next to an edge that is
+/// between frames, where it leaves a video clip whole.
+#[test]
+fn add_edit_still_cuts_audio_next_to_an_edge_between_frames() {
+    let mut s = Session::default();
+    s.execute("file.newSequence", json!({"name": "Add Edit", "width": 640, "height": 360, "fps": 23.976})).unwrap();
+    let media = json!({"name": "Ten seconds", "video": false, "audio": true, "fps": 23.976, "seconds": 10});
+    let item = s.execute("file.newOfflineFile", media).unwrap()["item"].as_u64().unwrap();
+    s.execute("timeline.place", json!({"item": item, "track": "A1", "frame": 0})).unwrap();
+    let frame = s.sequence_rate().tick_of(1).0;
+    let edge = Tick(frame * 8375 / 100);
+    s.edit_sequence("Cut", |q, ctx, _| Ok(filmcraft_edit::razor(q, &[], edge, ctx))).unwrap();
+    let a1 = |s: &Session| s.active_sequence().unwrap().audio_tracks[0].items.clone();
+    let right = a1(&s)[1].id;
+    for (command, select) in [("sequence.addEdit", true), ("sequence.addEdit", false), ("sequence.addEditAllTracks", false)] {
+        s.state.selection = if select { vec![right] } else { vec![] };
+        let r = s.execute(command, json!({"time": frame * 8360 / 100})).unwrap();
+        let starts: Vec<Tick> = a1(&s).iter().map(|i| i.start).collect();
+        assert_eq!((r["cuts"].as_i64(), starts), (Some(1), vec![Tick(0), edge, s.sequence_rate().tick_of(84)]), "{command}, selected {select}");
+        s.execute("edit.undo", json!({})).unwrap();
+    }
+}
+
 /// #164: Add Edit with a clip selected cut every targeted track. Like Premiere it now cuts only
 /// the selected clips under the playhead; with nothing selected there, the targeted tracks.
 #[test]

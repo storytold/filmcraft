@@ -2835,24 +2835,26 @@ fn build() -> Vec<CommandSpec> {
             Ok(json!({"index": to}))
         }),
         cmd!("sequence.addEdit", "Add Edit", ["Sequence"], Some("Cmd+K"), r#"{"time":ticks?}"#, has_seq, |s, p| {
-            let t = time_p(s, p, "").unwrap_or(s.playhead());
+            // a time between frames cuts on the nearest frame, as the playhead (always on one) does
+            let t = s.sequence_rate().snap_nearest(time_p(s, p, "").unwrap_or(s.playhead()));
             // Like Premiere: selected clips under the playhead are cut, and only they (#164);
             // with none, the targeted tracks are.
             let sel = s.state.selection.clone();
             let selected_here =
                 s.active_sequence().is_some_and(|q| sel.iter().any(|c| q.find_item(*c).is_some_and(|(_, it)| it.start < t && t < it.start + it.duration)));
             let n = if selected_here {
-                s.edit_sequence("Add Edit", |q, ctx, _| Ok(edit::razor_items(q, &sel, t, ctx)))?
+                s.edit_sequence("Add Edit", |q, ctx, _| Ok(add_edit(q, t, ctx, |_, c| sel.contains(&c))))?
             } else {
                 let tg = s.targeting().targeted;
-                s.edit_sequence("Add Edit", |q, ctx, _| Ok(edit::razor(q, &tg, t, ctx)))?
+                s.edit_sequence("Add Edit", |q, ctx, _| Ok(add_edit(q, t, ctx, |tr, _| tg.is_empty() || tg.contains(&tr))))?
             };
             Ok(json!({"cuts": n.len()}))
         }),
         cmd!("sequence.addEditAllTracks", "Add Edit to All Tracks", ["Sequence"], Some("Cmd+Shift+K"), r#"{"time":ticks?}"#, has_seq, |s, p| {
-            let t = time_p(s, p, "").unwrap_or(s.playhead());
+            // a time between frames cuts on the nearest frame, as in sequence.addEdit
+            let t = s.sequence_rate().snap_nearest(time_p(s, p, "").unwrap_or(s.playhead()));
             let n = s.edit_sequence("Add Edit to All Tracks", |q, ctx, _| {
-                let mut n = edit::razor(q, &[], t, ctx);
+                let mut n = add_edit(q, t, ctx, |_, _| true);
                 n.extend(edit::captions::split_captions_at(q, &[], t, ctx));
                 Ok(n)
             })?;
@@ -4840,6 +4842,23 @@ fn store_cut(s: &mut Session, cut: Option<Clipboard>) -> usize {
     let copied = cut.0.len();
     set_clipboard(&mut s.state, cut);
     copied
+}
+
+/// Add Edit at `t`, a time on a frame, on the clips `wanted` accepts. A video clip whose own edge
+/// is between frames stays whole when the cut would leave less than a frame of it on either side.
+/// Audio is cut anyway: its pieces may be shorter than a frame.
+fn add_edit(q: &mut filmcraft_project::Sequence, t: Tick, ctx: &mut edit::EditCtx, wanted: impl Fn(TrackId, ClipId) -> bool) -> Vec<ClipId> {
+    let rate = q.settings.frame_rate;
+    let frame = rate.frame_at(t);
+    let (before, after) = (rate.tick_of(frame.saturating_sub(1)), rate.tick_of(frame.saturating_add(1)));
+    let clips: Vec<ClipId> = q
+        .all_tracks()
+        .filter_map(|tr| {
+            let i = tr.item_at(t).filter(|i| wanted(tr.id, i.id))?;
+            (tr.kind == TrackKind::Audio || (i.start <= before && after <= i.end())).then_some(i.id)
+        })
+        .collect();
+    edit::razor_items(q, &clips, t, ctx)
 }
 
 /// What Lift and Extract put on the clipboard, as in Premiere (#3019): the clips of the unlocked
