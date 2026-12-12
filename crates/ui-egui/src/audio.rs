@@ -245,6 +245,7 @@ mod tests {
         assert!(Arc::ptr_eq(&session.previews.live.project().unwrap(), &session.project));
         let second = mix_buffer(&mut mix, FRAMES as i64, &files);
         let proxy_frame = &first[CHANNELS..2 * CHANNELS];
-        assert!(second.chunks_exact(CHANNELS).all(|frame| frame == proxy_frame), "an unchanged snapshot must keep the prewarmed proxy");
+        let (frames, _) = second.as_chunks::<CHANNELS>();
+        assert!(frames.iter().all(|frame| frame.as_slice() == proxy_frame), "an unchanged snapshot must keep the prewarmed proxy");
     }
 }
