@@ -1205,7 +1205,68 @@ pub fn mpeg2_factory(e: &SampleEntry) -> Option<Result<Box<dyn VideoDecoder>>> {
 
 #[cfg(test)]
 mod sei_tests {
-    use super::sei_has_recovery_point;
+    use super::{h264_random_access, sei_has_recovery_point};
+
+    /// The wasm32 hang input: payloadType 0, then 16 843 009 `0xFF` size bytes and a `0x00`, a
+    /// payloadSize of exactly `u32::MAX`, then the stop bit. On a 32-bit `usize` the old cursor
+    /// saturated there and the next step wrapped.
+    fn sei_size_u32_max() -> Vec<u8> {
+        let mut n = vec![0x06, 0x00];
+        n.extend(std::iter::repeat_n(0xFF, 16_843_009));
+        n.extend([0x00, 0x80]);
+        n
+    }
+
+    /// Access unit NALs with 4-byte length prefixes, as in an MP4 sample.
+    fn avcc_sample(nals: &[&[u8]]) -> Vec<u8> {
+        let mut s = Vec::new();
+        for n in nals {
+            s.extend((n.len() as u32).to_be_bytes());
+            s.extend_from_slice(n);
+        }
+        s
+    }
+
+    fn random_access(sample: &[u8]) -> bool {
+        let nals = filmcraft_bitstream::length_prefixed_nals(sample, 4).unwrap();
+        h264_random_access(nals.into_iter())
+    }
+
+    /// 32-bit regression (docs/testing.md, "32-bit parser regressions"): run natively and on
+    /// `wasm32-wasip1`, where `usize` is 32 bits. A payloadSize that reaches `u32::MAX`, every
+    /// truncation and bit flip of a valid recovery point SEI, and the hang input inside a sample
+    /// never panic or hang.
+    #[test]
+    fn hostile_lengths() {
+        let hang = sei_size_u32_max();
+        let r = std::panic::catch_unwind(|| sei_has_recovery_point(&hang));
+        assert_eq!(r.ok(), Some(false), "the u32::MAX payload size ends the walk");
+        let r = std::panic::catch_unwind(|| random_access(&avcc_sample(&[&hang])));
+        assert_eq!(r.ok(), Some(false));
+
+        let good = sei(&[(5, vec![0x11; 20]), (6, vec![0x80])]);
+        assert!(sei_has_recovery_point(&good));
+        let mut variants: Vec<Vec<u8>> = (0..good.len()).map(|n| good[..n].to_vec()).collect();
+        for bit in 0..good.len() * 8 {
+            let mut b = good.clone();
+            b[bit / 8] ^= 0x80 >> (bit % 8);
+            variants.push(b);
+        }
+        variants.push(vec![0x06; 64]);
+        variants.push(vec![0xFF; 64]);
+        for v in variants {
+            assert!(std::panic::catch_unwind(|| sei_has_recovery_point(&v)).is_ok(), "panicked on {v:02x?}");
+        }
+    }
+
+    #[test]
+    fn an_idr_after_an_oversized_sei_is_still_a_random_access_point() {
+        let hang = sei_size_u32_max();
+        let idr: &[u8] = &[0x65, 0x88, 0x84, 0x00];
+        let slice: &[u8] = &[0x41, 0x9a, 0x00];
+        assert!(random_access(&avcc_sample(&[&hang, idr])), "the IDR after the SEI is found");
+        assert!(!random_access(&avcc_sample(&[&hang, slice])), "a non-IDR slice is not a start");
+    }
 
     /// An SEI NAL: header byte 0x06, then each `(type, payload)` message with its 0xFF-coded size.
     fn sei(messages: &[(usize, Vec<u8>)]) -> Vec<u8> {
