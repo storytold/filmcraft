@@ -37,11 +37,11 @@ pub fn stats(app: &FilmcraftApp) -> Value {
     v["gpu"] = app.gpu.as_ref().map_or(Value::Null, |g| {
         let (reads, bytes) = g.compositor.readback_stats();
         json!({
-            "uploadedBytes": g.compositor.uploaded_bytes,
             "planeUploads": g.compositor.plane_uploads,
             "reusedUploads": g.compositor.upload_hits,
             "readbacks": reads,
             "readbackBytes": bytes,
+            "uploadedBytes": g.compositor.uploaded_bytes,
             "transitions": g.compositor.gpu_transitions,
             "cpuTransitions": g.compositor.cpu_transitions,
             "adjustments": g.compositor.gpu_adjustments,

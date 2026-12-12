@@ -2252,6 +2252,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "craft-preview-policy"
+version = "0.1.0"
+source = "git+https://github.com/storytold/craft-libs?rev=4961fd3da583bd989c5408cbe76962698b401915#4961fd3da583bd989c5408cbe76962698b401915"
+dependencies = [
+ "serde",
+]
+
+[[package]]
 name = "craft-print"
 version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=5de399617f0be3554e86fcaeb2e19bb18a53a6b3#5de399617f0be3554e86fcaeb2e19bb18a53a6b3"
@@ -2291,14 +2299,6 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror 2.0.21",
-]
-
-[[package]]
-name = "craft-preview-policy"
-version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=4961fd3da583bd989c5408cbe76962698b401915#4961fd3da583bd989c5408cbe76962698b401915"
-dependencies = [
- "serde",
 ]
 
 [[package]]

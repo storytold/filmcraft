@@ -104,14 +104,14 @@ pub struct GpuCompositor {
     /// the effect stage declining it. Planning with this device's caps keeps the second at zero.
     pub gpu_adjustments: u64,
     pub cpu_adjustments: u64,
-    /// Total bytes uploaded (stats).
-    pub uploaded_bytes: u64,
     /// Reused source textures and actual plane writes (one frame can have several planes).
     pub upload_hits: u64,
     pub plane_uploads: u64,
     // Completed staging transfers, excluding row padding and CPU format conversion.
     readbacks: std::sync::atomic::AtomicU64,
     readback_bytes: std::sync::atomic::AtomicU64,
+    /// Total bytes uploaded (stats).
+    pub uploaded_bytes: u64,
     /// 16-bit Y'CbCr planes upload as they are (`R16Unorm`, [`OPTIONAL_FEATURES`]) instead of
     /// being converted to half floats first.
     raw16: bool,
@@ -556,11 +556,11 @@ impl GpuCompositor {
             cpu_transitions: 0,
             gpu_adjustments: 0,
             cpu_adjustments: 0,
-            uploaded_bytes: 0,
             upload_hits: 0,
             plane_uploads: 0,
             readbacks: Default::default(),
             readback_bytes: Default::default(),
+            uploaded_bytes: 0,
             raw16: device.features().contains(wgpu::Features::TEXTURE_FORMAT_16BIT_NORM),
         }
     }
