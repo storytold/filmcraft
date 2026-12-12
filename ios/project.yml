@@ -50,7 +50,7 @@ targets:
         "LIBRARY_SEARCH_PATHS[sdk=iphoneos*]": $(SRCROOT)/build/rust/aarch64-apple-ios/$(RUST_PROFILE)
         "LIBRARY_SEARCH_PATHS[sdk=iphonesimulator*]": $(SRCROOT)/build/rust/aarch64-apple-ios-sim/$(RUST_PROFILE)
         RUST_PROFILE: debug
-        OTHER_LDFLAGS: -lfilmcraft_ios -lc++ -framework VideoToolbox -framework CoreMedia -framework CoreVideo -framework Metal -framework QuartzCore -framework IOSurface -framework AudioToolbox -framework Security -framework SystemConfiguration
+        OTHER_LDFLAGS: -lfilmcraft_ios -lobjc -liconv -framework VideoToolbox -framework CoreMedia -framework CoreVideo -framework CoreAudio -framework QuartzCore -framework CoreGraphics -framework Metal -framework CoreText -framework CoreFoundation -framework Foundation
         ENABLE_BITCODE: NO
       configs:
         Release:
