@@ -22,88 +22,7 @@ pub use lut::{Lut, Lut1d, Lut3d, LutFormat};
 pub use spaces::{ColorPipeline, ColorSpace, Curve, Gamut, HlgSdr, WorkingSpace};
 pub use transform::{DecodeTable, GpuCurve, GpuInputParams, GpuToneMap, InputTransform, OutputTransform, REFERENCE_WHITE_NITS, ToneMap};
 
-/// YUV ↔ RGB matrix coefficients.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub enum Matrix {
-    Bt601,
-    #[default]
-    Bt709,
-    Bt2020Ncl,
-}
-
-impl Matrix {
-    /// (Kr, Kb) luma coefficients.
-    pub fn kr_kb(self) -> (f32, f32) {
-        match self {
-            Matrix::Bt601 => (0.299, 0.114),
-            Matrix::Bt709 => (0.2126, 0.0722),
-            Matrix::Bt2020Ncl => (0.2627, 0.0593),
-        }
-    }
-    /// From an ISO/IEC 23091-2 `matrix_coefficients` code.
-    pub fn from_code(c: u8) -> Option<Matrix> {
-        match c {
-            1 => Some(Matrix::Bt709),
-            5 | 6 => Some(Matrix::Bt601),
-            9 | 10 => Some(Matrix::Bt2020Ncl),
-            _ => None,
-        }
-    }
-}
-
-/// Transfer characteristics.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub enum Transfer {
-    /// BT.709 / BT.1886 display (we use pure 2.4 gamma for display-referred decode, as NLEs do).
-    #[default]
-    Bt709,
-    Srgb,
-    Linear,
-    /// SMPTE ST 2084.
-    Pq,
-    /// ARIB STD-B67.
-    Hlg,
-}
-
-impl Transfer {
-    pub fn from_code(c: u8) -> Option<Transfer> {
-        match c {
-            1 | 6 | 14 | 15 => Some(Transfer::Bt709),
-            13 => Some(Transfer::Srgb),
-            8 => Some(Transfer::Linear),
-            16 => Some(Transfer::Pq),
-            18 => Some(Transfer::Hlg),
-            _ => None,
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub enum Primaries {
-    #[default]
-    Bt709,
-    Bt601_625,
-    Bt601_525,
-    Bt2020,
-    P3D65,
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub enum Range {
-    /// 16–235 (8-bit) "video" range.
-    #[default]
-    Limited,
-    Full,
-}
-
-/// Colour metadata attached to frames.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub struct ColorInfo {
-    pub matrix: Matrix,
-    pub transfer: Transfer,
-    pub primaries: Primaries,
-    pub range: Range,
-}
+pub use craft_color::{ColorInfo, Matrix, Primaries, Range, Transfer};
 
 /// HDR static metadata of a stream: SMPTE ST 2086 mastering display luminance and the CTA-861.3
 /// content light levels (MaxCLL / MaxFALL), in cd/m². Read from `mdcv` / `clli` (MP4 / MOV) and
@@ -132,11 +51,10 @@ impl HdrMetadata {
     }
 }
 
-/// Which values of a stream's [`ColorInfo`] FilmCraft assumed, because none of the tags it reads
-/// them from (a container colour box, the colour description of the codec configuration) gives
-/// one it knows: the matrix is then the default for the frame size, and the transfer and
-/// primaries are BT.709. Range is not listed: the bitstreams define a range they don't signal as
-/// limited.
+/// Fields supplied by defaults or approximations. For matrix code 10, FilmCraft
+/// uses BT.2020 non-constant luminance as an approximation. Missing fields use
+/// the frame-size matrix and BT.709 transfer and primaries. The bitstreams
+/// define a range they don't signal as limited.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct ColorAssumed {
     pub matrix: bool,
@@ -147,11 +65,6 @@ pub struct ColorAssumed {
 impl ColorAssumed {
     /// Nothing read from the file.
     pub const ALL: ColorAssumed = ColorAssumed { matrix: true, transfer: true, primaries: true };
-}
-
-impl ColorInfo {
-    pub const SRGB_FULL: ColorInfo = ColorInfo { matrix: Matrix::Bt709, transfer: Transfer::Srgb, primaries: Primaries::Bt709, range: Range::Full };
-    pub const REC709: ColorInfo = ColorInfo { matrix: Matrix::Bt709, transfer: Transfer::Bt709, primaries: Primaries::Bt709, range: Range::Limited };
 }
 
 /// Convert normalised Y'CbCr (Y in 0..1, Cb/Cr in -0.5..0.5) to non-linear R'G'B'.
