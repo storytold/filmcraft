@@ -310,14 +310,17 @@ pub(crate) fn pump_probes(app: &mut FilmcraftApp, ctx: &egui::Context) {
     };
     // A cached probe may describe an older file at the path (re-rendered, or still being written
     // when last hovered): each file of a drag is probed afresh, once, as the drop imports it anew.
+    // A probe still running from before the drag is waited out and its result dropped.
     app.tl.drag_probed.retain(|p| os_paths.contains(p));
-    for path in &os_paths {
-        if app.tl.drag_probed.insert(path.clone()) {
-            app.session.browser.probes.remove(path);
-        }
-    }
     let mut pending = false;
     for path in &os_paths {
+        if !app.tl.drag_probed.contains(path) {
+            if !filmcraft_engine::media_browser::forget_probe(&mut app.session, path) {
+                pending = true;
+                continue;
+            }
+            app.tl.drag_probed.insert(path.clone());
+        }
         if filmcraft_engine::media_browser::probe_background(&mut app.session, path).is_none() {
             pending = true;
         }
@@ -363,7 +366,10 @@ fn file_lanes_and_duration(app: &FilmcraftApp, seq: &Sequence, path: &str, reuse
         return Some(((1, 0), length));
     }
     let still = app.session.prefs.timeline.still_duration(seq.settings.frame_rate);
-    if let Some(Some(info)) = app.session.browser.probes.get(path) {
+    // an OS file's cached probe counts only once this drag has refreshed it
+    if (reuse_known || app.tl.drag_probed.contains(path))
+        && let Some(Some(info)) = app.session.browser.probes.get(path)
+    {
         let vlanes = usize::from(info.video.is_some() || info.kind == filmcraft_media::MediaKind::Still);
         let alanes = info.audio_streams.len().min(filmcraft_media::MAX_AUDIO_STREAMS);
         if vlanes == 0 && alanes == 0 {

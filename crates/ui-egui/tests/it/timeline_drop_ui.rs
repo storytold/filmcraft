@@ -501,4 +501,16 @@ fn os_file_hover_of_a_rerendered_file_previews_its_new_length() {
     let (bands, _) = d.hover_files(v1, &[&path], false);
     let long = bands["timeline.dropPreview.V1"][2];
     assert!(long > short * 1.5, "the second drag previews the new length: {short} then {long}");
+
+    // a probe an earlier drag started is still running: its result, of the older file, is dropped
+    let key = path.to_string_lossy().to_string();
+    let mut old = d.app().session.browser.probes.get(&key).cloned().flatten().unwrap();
+    old.duration = filmcraft_time::Tick(old.duration.0 / 2);
+    d.app().session.browser.probing.insert(key.clone());
+    d.harness.input_mut().hovered_files = vec![egui::HoveredFile { path: Some(path.clone()), mime: String::new() }];
+    d.frames(2);
+    d.app().session.browser.probe_results.lock().unwrap().push((key, Some(old)));
+    let (bands, _) = d.hover_files(v1, &[&path], false);
+    let after = bands["timeline.dropPreview.V1"][2];
+    assert!((after - long).abs() < 2.0, "the late result is not previewed: {after} against {long}");
 }

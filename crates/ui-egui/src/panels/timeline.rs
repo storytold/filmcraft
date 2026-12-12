@@ -62,7 +62,7 @@ pub struct TlState {
     pub laid_out: Option<ItemId>,
     /// The image sequence length of the numbered still being dragged.
     pub(crate) sequence_probe: Option<drops::SequenceProbe>,
-    /// The OS files of the current drag whose cached probe was dropped, so each is probed anew.
+    /// The OS files of the current drag whose older probe was dropped, so each is probed anew.
     pub(crate) drag_probed: std::collections::BTreeSet<String>,
 }
 
