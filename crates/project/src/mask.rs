@@ -391,6 +391,11 @@ pub struct Mask {
     pub mode: MaskMode,
     #[serde(default)]
     pub track_method: TrackMethod,
+    /// The colour range a mask may carry from schema v20 on (`craft-fcproj-format`'s `v19_to_v20`). This build
+    /// does not apply it yet: it keeps the value as read, so saving the project writes it back unchanged instead of
+    /// dropping it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<serde_json::Value>,
 }
 
 /// Mask parameter ids (keyframe commands address them with `"mask": n`).
@@ -407,6 +412,7 @@ impl Mask {
             inverted: false,
             mode: MaskMode::Add,
             track_method: TrackMethod::default(),
+            color: None,
         }
     }
     pub fn param(&self, id: &str) -> Option<&Param> {
@@ -468,6 +474,17 @@ pub fn mask_param_defs() -> &'static [ParamDef] {
 mod tests {
     use super::*;
     use filmcraft_time::Tick;
+
+    /// A mask's colour range (schema v20) is kept as read and written back unchanged, not dropped on save.
+    #[test]
+    fn a_masks_colour_range_survives_a_round_trip() {
+        let range = serde_json::json!({"hue": [0.1, 0.2], "luma": [0.0, 0.2], "softness": 5});
+        let mut value = serde_json::to_value(Mask::new("Mask (1)", MaskPath::ellipse(Vec2::new(10.0, 10.0), Vec2::new(5.0, 5.0)))).unwrap();
+        assert!(value.get("color").is_none(), "a mask without a range writes none");
+        value["color"] = range.clone();
+        let mask: Mask = serde_json::from_value(value).unwrap();
+        assert_eq!(serde_json::to_value(&mask).unwrap()["color"], range);
+    }
 
     #[test]
     fn ellipse_flattens_onto_the_ellipse() {
