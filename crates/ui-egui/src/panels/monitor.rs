@@ -439,6 +439,10 @@ fn picture_canvas(app: &mut FilmcraftApp, ui: &mut egui::Ui, picture: PicturePas
         }
         let picture = Rect::from_points(&held.view().quad(doc)).intersect(area);
         marker_notes(app, ui, which, mv, picture);
+    } else if cinema && which == Which::Program {
+        // Cinema hides the plates; forgetting the set announced lets the same marker be announced
+        // again when the monitor returns.
+        forget_marker_notes(ui.ctx());
     }
     if armed {
         app.eyedropper.focus = false;
@@ -473,14 +477,28 @@ fn marker_notes(app: &FilmcraftApp, ui: &mut egui::Ui, which: Which, mv: &crate:
         return;
     }
     let shown = marker_note_plates(app, ui, mv, area);
-    let key = egui::Id::unique("filmcraft.programMarkerNotesAnnounced");
-    let previous: Vec<(u64, String)> = ui.ctx().data(|d| d.get_temp(key)).unwrap_or_default();
+    let previous = announced_marker_notes(ui.ctx());
     if let Some(text) = marker_notes_announcement(&previous, &shown) {
         announce(ui.ctx(), text, Politeness::Polite);
     }
     if previous != shown {
-        ui.ctx().data_mut(|d| d.insert_temp(key, shown));
+        ui.ctx().data_mut(|d| d.insert_temp(marker_notes_key(), shown));
     }
+}
+
+/// Where the Program monitor keeps the Marker Notes plates it last announced.
+fn marker_notes_key() -> egui::Id {
+    egui::Id::unique("filmcraft.programMarkerNotesAnnounced")
+}
+
+/// The Marker Notes plates last announced (marker id and text, in marker order); none if forgotten.
+fn announced_marker_notes(ctx: &egui::Context) -> Vec<(u64, String)> {
+    ctx.data(|d| d.get_temp(marker_notes_key())).unwrap_or_default()
+}
+
+/// Forgets the Marker Notes plates last announced, for when the plates are hidden without being painted.
+fn forget_marker_notes(ctx: &egui::Context) {
+    ctx.data_mut(|d| d.remove::<Vec<(u64, String)>>(marker_notes_key()));
 }
 
 /// What Marker Notes announces when the plates shown change from `previous` to `shown` (marker id
@@ -973,7 +991,7 @@ pub fn fit(area: Rect, w: f32, h: f32) -> Rect {
 
 #[cfg(test)]
 mod tests {
-    use super::{Tick, marker_notes_announcement, on_span};
+    use super::{Tick, announced_marker_notes, forget_marker_notes, marker_notes_announcement, marker_notes_key, on_span};
     use filmcraft_time::FrameRate;
 
     /// A range marker 1.5 frames long covers its first two frames; one exactly a frame long, only
@@ -1001,5 +1019,16 @@ mod tests {
         let more = marker_notes_announcement(&a, &ab);
         assert!(more.as_deref().is_some_and(|t| t.contains("check the logo") && t.contains("Fix colour")));
         assert!(marker_notes_announcement(&[], &a).is_some());
+    }
+
+    /// Cinema hides the plates without painting them: returning to the same marker announces it again.
+    #[test]
+    fn marker_notes_are_announced_again_after_cinema() {
+        let ctx = egui::Context::default();
+        let a = vec![(1, "Intro: check the logo".to_owned())];
+        ctx.data_mut(|d| d.insert_temp(marker_notes_key(), a.clone()));
+        assert_eq!(marker_notes_announcement(&announced_marker_notes(&ctx), &a), None);
+        forget_marker_notes(&ctx);
+        assert!(marker_notes_announcement(&announced_marker_notes(&ctx), &a).is_some());
     }
 }
