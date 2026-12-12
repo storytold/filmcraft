@@ -168,6 +168,7 @@ pub fn import(s: &mut Session, path: &str, bytes: &[u8], format: Format, bin: Op
     }
     Ok(json!({
         "format": format.name(),
+        "path": path,
         "sequences": seqs.iter().map(|i| i.0).collect::<Vec<_>>(),
         "linkedMedia": linked_count,
         "offlineMedia": offline,

@@ -1347,6 +1347,12 @@ fn route_command(
     let save_path = params.get("path").and_then(Value::as_str).map(str::to_string);
     let unlink_from = (menu && id == "clip.link" && params.get("clips").is_none() && params.get("clip").is_none()).then(|| selected_links(app));
     let r = execute_engine(app, id, params).map_err(|e| e.to_string());
+    if menu
+        && matches!(id, "file.import" | "file.importFromMediaBrowser" | "mediaBrowser.import")
+        && let Ok(result) = &r
+    {
+        app.show_timeline_import_details(result);
+    }
     if let (Some(before), Ok(v)) = (unlink_from, &r)
         && v["linked"] == json!(false)
     {

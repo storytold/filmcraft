@@ -64,6 +64,7 @@ pub(crate) fn windows(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     crate::links::show_failed(app, ui);
     super::caption_import::show_warnings(app, ui);
     super::caption_export::show_warnings(app, ui);
+    super::timeline_import::show(app, ui);
     crate::widgets::color_picker::poll_hosted(app, ui);
 }
 
