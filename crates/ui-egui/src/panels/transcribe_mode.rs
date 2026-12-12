@@ -89,8 +89,14 @@ impl FormOwner for ModeForm {
         if mode == "segmented" {
             params["partSeconds"] = json!(fields.text("partSeconds").and_then(|s| s.parse::<u64>().ok()).filter(|s| matches!(*s, 0 | 600)).unwrap_or(0));
         }
-        match crate::menus::invoke(app, ctx, &self.command, params) {
-            Ok(_) => {
+        // Transcript Generate already checks the model in menus::invoke; Sequence Transcribe normally checks it in its first form.
+        let start = if self.command == "sequence.transcribe" && super::speech_model::request(app, &self.command, params.clone()) {
+            Ok(())
+        } else {
+            crate::menus::invoke(app, ctx, &self.command, params).map(|_| ())
+        };
+        match start {
+            Ok(()) => {
                 app.ui.extras.last_transcribe_mode = Some(mode.to_owned());
                 result.remember(ctx);
                 Accepted::Close

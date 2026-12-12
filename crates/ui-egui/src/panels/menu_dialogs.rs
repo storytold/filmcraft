@@ -427,9 +427,6 @@ fn run(app: &mut FilmcraftApp, command: &str, mut p: Value) -> Result<Option<Str
     if command == "markers.addFlashCue" && p["name"].as_str().is_some_and(str::is_empty) {
         p.as_object_mut().map(|m| m.remove("name"));
     }
-    if command == "sequence.transcribe" && p["language"] == "auto" {
-        p.as_object_mut().map(|m| m.remove("language"));
-    }
     // without the speech model, ask to download it first, then transcribe (G19)
     if command == "sequence.transcribe" && crate::panels::speech_model::request(app, command, p.clone()) {
         return Ok(None);
@@ -489,6 +486,12 @@ impl FormOwner for MenuForm {
             }
         }
         if self.command == "sequence.transcribe" {
+            // The form's Auto choice follows Settings, including when this opens a second dialog.
+            if p["language"] == "auto"
+                && let Some(params) = p.as_object_mut()
+            {
+                params.remove("language");
+            }
             match super::transcribe_mode::open_if_needed(app, ctx, self.command, p.clone()) {
                 Ok(true) => return Accepted::Close,
                 Ok(false) => {}
