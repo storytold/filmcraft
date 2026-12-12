@@ -90,6 +90,11 @@ pub trait FxEnv: Sync {
     fn media_frame(&self, _at: f64, _scale: f32) -> Option<Image> {
         None
     }
+    /// Output pixels per full-resolution sequence pixel (the render's scale), the unit of
+    /// [`Self::layer_to_output`].
+    fn output_scale(&self) -> f64 {
+        1.0
+    }
 }
 
 /// The environment of a track item being rendered by [`crate::item_layer`].
@@ -244,6 +249,9 @@ impl FxEnv for ItemEnv<'_> {
     }
     fn clip_key(&self) -> u64 {
         clip_key(self.item)
+    }
+    fn output_scale(&self) -> f64 {
+        f64::from(self.opts.scale)
     }
 }
 

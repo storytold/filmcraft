@@ -514,8 +514,9 @@ pub fn motion_matrix(seq: &Sequence, item: &TrackItem, src: (u32, u32), src_par:
 
 /// The placement of a clip whose Auto Reframe follows the sequence's aspect
 /// ([`vfx::reframes_to_sequence`]), for rendering with effects: `motion` ([`motion_matrix`]) scaled
-/// up about the source point at the frame's centre, just enough for the picture to cover the whole
-/// frame and never below Motion's own scale. Every frame corner is mapped back into the source, so
+/// up about the source's centre, just enough for the picture to cover the whole frame and never
+/// below Motion's own scale. The effect puts the subject at that centre, so it lands where
+/// Position puts it, as after Fill Frame. Every frame corner is mapped back into the source, so
 /// Rotation, Position, a non-uniform Scale and pixel aspects are all counted. The effect then picks
 /// the window that shows. Other clips, and a frame centre off the picture, keep `motion`.
 pub(crate) fn reframe_cover(seq: &Sequence, item: &TrackItem, src: (u32, u32), motion: Affine) -> Affine {
@@ -529,19 +530,18 @@ pub(crate) fn reframe_cover(seq: &Sequence, item: &TrackItem, src: (u32, u32), m
     if !(c.x > 0.0 && c.x < w && c.y > 0.0 && c.y < h) {
         return motion;
     }
-    // scaled by k about c, a corner mapped back to q lands at c + (q − c) / k: inside the source
-    // when k is at least the share of the room on that side it needs
+    // scaled by k about the centre m, a corner mapped back to q lands at m + (q − m) / k: inside
+    // the source when k is at least the share of the half width (or height) it needs
+    let m = Vec2::new(w / 2.0, h / 2.0);
     let mut k: f64 = 1.0;
     for corner in [Vec2::new(0.0, 0.0), Vec2::new(sw, 0.0), Vec2::new(0.0, sh), Vec2::new(sw, sh)] {
         let q = inv.apply(corner);
-        let kx = if q.x > c.x { (q.x - c.x) / (w - c.x) } else { (c.x - q.x) / c.x };
-        let ky = if q.y > c.y { (q.y - c.y) / (h - c.y) } else { (c.y - q.y) / c.y };
-        k = k.max(kx).max(ky);
+        k = k.max((q.x - m.x).abs() / m.x).max((q.y - m.y).abs() / m.y);
     }
     if !k.is_finite() || k <= 1.0 {
         return motion;
     }
-    motion.then_apply(&Affine::translate(c.x, c.y).then_apply(&Affine::scale(k, k)).then_apply(&Affine::translate(-c.x, -c.y)))
+    motion.then_apply(&Affine::translate(m.x, m.y).then_apply(&Affine::scale(k, k)).then_apply(&Affine::translate(-m.x, -m.y)))
 }
 
 /// Render one track item's layer at timeline time `t` into a canvas-sized image.

@@ -249,25 +249,36 @@ pub(super) fn active_picture(env: &dyn FxEnv) -> [f64; 4] {
 
 /// Auto Reframe: keeps the subject (a saliency centroid averaged over a time window set by the
 /// Motion Preset) in a window of the target aspect, which Reframe Zoom narrows. On the sequence's
-/// aspect, the layer covers the frame ([`super::reframes_to_sequence`]); a chosen aspect expects
-/// the clip placed so its centred window of that aspect fills the frame (Fill Frame does it). With
-/// Crop Black Bars on (the default), the window stays inside the clip's [`active_picture`], so a
-/// letterboxed source's bars don't show; off, it looks at no frames for them.
+/// aspect, the layer covers the frame ([`super::reframes_to_sequence`]); one it leaves smaller than
+/// the frame (a masked Auto Reframe) zooms inside itself to the frame's size. A chosen aspect
+/// expects the clip placed so its centred window of that aspect fills the frame (Fill Frame does it).
+/// With Crop Black Bars on (the default), the window stays inside the clip's [`active_picture`], so
+/// a letterboxed source's bars don't show; off, it looks at no frames for them.
 pub fn auto_reframe(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
     let (lw, lh) = (img.w as f64, img.h as f64);
-    // the aspect of the window, in layer pixels
-    let r = match (chv(e, "aspect"), cx.env) {
+    // the aspect of the window, in layer pixels, and the frame's size there when a masked Auto
+    // Reframe's layer is smaller than it (the cover skips those; an unmasked one it declines to
+    // scale keeps its own zoom)
+    let masked = e.masks.iter().any(|m| m.mode != filmcraft_project::MaskMode::None);
+    let (r, frame) = match (chv(e, "aspect"), cx.env) {
         (0, Some(env)) => {
             // the frame's, as the layer sees it: the box around the frame mapped back into the
             // layer, so pixel aspects, a non-uniform Scale and Rotation count (a quarter turn swaps
             // the sides)
             let Some(i) = env.layer_to_output().inverse() else { return };
             let (sw, sh) = env.sequence_size();
-            let (sw, sh) = (sw as f64, sh as f64);
-            ((i.a * sw).abs() + (i.c * sh).abs()) / ((i.b * sw).abs() + (i.d * sh).abs())
+            let o = env.output_scale();
+            let (sw, sh) = (sw as f64 * o, sh as f64 * o);
+            let corners = [(0.0, 0.0), (sw, 0.0), (0.0, sh), (sw, sh)].map(|(x, y)| i.apply(Vec2::new(x, y)));
+            let (x0, x1) = corners.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), p| (a.min(p.x), b.max(p.x)));
+            let (y0, y1) = corners.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), p| (a.min(p.y), b.max(p.y)));
+            let (fw, fh) = (x1 - x0, y1 - y0);
+            // and the part of the layer the frame shows
+            let shown = (x0.max(0.0), y0.max(0.0), x1.min(lw), y1.min(lh));
+            (fw / fh, (masked && (fw > lw * (1.0 + 1e-6) || fh > lh * (1.0 + 1e-6))).then_some((fw, fh, shown)))
         }
         (0, None) => return,
-        (a, _) => [16.0 / 9.0, 9.0 / 16.0, 1.0, 4.0 / 5.0, 16.0 / 9.0][a.min(4) as usize],
+        (a, _) => ([16.0 / 9.0, 9.0 / 16.0, 1.0, 4.0 / 5.0, 16.0 / 9.0][a.min(4) as usize], None),
     };
     if !(r.is_finite() && r > 0.0) {
         return;
@@ -280,9 +291,26 @@ pub fn auto_reframe(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
     };
     let (ax0, ay0, ax1, ay1) = (area[0] * lw, area[1] * lh, area[2] * lw, area[3] * lh);
     let (aw, ah) = (ax1 - ax0, ay1 - ay0);
-    let z = (fv(e, "zoom", cx) as f64 / 100.0).max(1.0) * (target.0 / aw).max(target.1 / ah).max(1.0);
-    // window of the source that stays visible
-    let (vw, vh) = ((target.0 / z).min(aw), (target.1 / z).min(ah));
+    let zoom = (fv(e, "zoom", cx) as f64 / 100.0).max(1.0);
+    // the zoom, the window of the layer the subject moves in, and the layer point it lands on
+    let (z, (vw, vh), at) = match frame {
+        // a layer smaller than the frame zooms inside itself to the frame's size; the subject
+        // moves in what the frame shows of the layer, and lands in its middle
+        Some((fw, fh, (x0, y0, x1, y1))) => {
+            if x1 <= x0 || y1 <= y0 {
+                return;
+            }
+            let z = zoom * (fw / lw).max(fh / lh);
+            let (vw, vh) = ((x1 - x0) / z, (y1 - y0) / z);
+            // and further, for that window to fit in the active picture
+            let past = (vw / aw).max(vh / ah).max(1.0);
+            (z * past, (vw / past, vh / past), ((x0 + x1) / 2.0, (y0 + y1) / 2.0))
+        }
+        None => {
+            let z = zoom * (target.0 / aw).max(target.1 / ah).max(1.0);
+            (z, ((target.0 / z).min(aw), (target.1 / z).min(ah)), (lw / 2.0, lh / 2.0))
+        }
+    };
     let (half, step) = [(1.0, 0.25), (0.5, 0.125), (0.15, 0.05)][chv(e, "preset").min(2) as usize];
     let subject = match cx.env {
         Some(env) => {
@@ -325,9 +353,9 @@ pub fn auto_reframe(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
     // is as wide as the active picture
     let sx = (subject.0 * lw + off.x).max(ax0 + vw / 2.0).min(ax1 - vw / 2.0);
     let sy = (subject.1 * lh + off.y).max(ay0 + vh / 2.0).min(ay1 - vh / 2.0);
-    // output(p) = input(subject + (p − centre) / z)
-    let m = Affine::translate(lw / 2.0, lh / 2.0).then_apply(&Affine::scale(z, z)).then_apply(&Affine::translate(-sx, -sy));
-    if (z - 1.0).abs() < 1e-9 && (sx - lw / 2.0).abs() < 1e-6 && (sy - lh / 2.0).abs() < 1e-6 {
+    // output(p) = input(subject + (p − at) / z)
+    let m = Affine::translate(at.0, at.1).then_apply(&Affine::scale(z, z)).then_apply(&Affine::translate(-sx, -sy));
+    if (z - 1.0).abs() < 1e-9 && (sx - at.0).abs() < 1e-6 && (sy - at.1).abs() < 1e-6 {
         return;
     }
     affine_warp(img, &m);
