@@ -617,6 +617,50 @@ fn hdr_input_gpu_matches_cpu() {
     }
 }
 
+/// HLG media in an SDR sequence (`HlgSdr::Ootf`): the shader, run with the weights and exponent
+/// `gpu_params` takes from craft-libs' OOTF, gives craft-libs' reference SDR light for each
+/// reference HLG signal. The sequence is wide gamut, so the light stays on BT.2020 primaries, as
+/// the reference values are.
+#[test]
+fn hlg_to_sdr_in_the_shader_gives_the_shared_reference_light() {
+    use craft_color_transform::hlg::REFERENCES;
+    use filmcraft_color::{ColorInfo, ColorPipeline, ColorSpace, InputTransform, Primaries};
+    let Some((dev, q)) = device() else {
+        eprintln!("no GPU adapter; skipping");
+        return;
+    };
+    let mut c = GpuCompositor::new(&dev, &q);
+    // one pixel per reference: its R'G'B' as full-range 16-bit BT.2020 Y'CbCr 4:4:4
+    let (kr, kb) = Matrix::Bt2020Ncl.kr_kb();
+    let (kr, kb) = (f64::from(kr), f64::from(kb));
+    let code = |v: f64| (v * 65535.0).round().clamp(0.0, 65535.0) as u16;
+    let (mut y, mut cb, mut cr) = (Vec::new(), Vec::new(), Vec::new());
+    for r in REFERENCES {
+        let [red, green, blue] = r.signal.map(f64::from);
+        let luma = kr * red + (1.0 - kr - kb) * green + kb * blue;
+        y.push(code(luma));
+        cb.push(code((blue - luma) / (2.0 * (1.0 - kb)) + 32768.0 / 65535.0));
+        cr.push(code((red - luma) / (2.0 * (1.0 - kr)) + 32768.0 / 65535.0));
+    }
+    let width = REFERENCES.len() as u32;
+    let color = ColorInfo { matrix: Matrix::Bt2020Ncl, transfer: Transfer::Hlg, primaries: Primaries::Bt2020, range: Range::Full };
+    let data = PixelData::Yuv16 { planes: [Arc::new(y), Arc::new(cb), Arc::new(cr)], chroma: Chroma::C444, bits: 16, alpha: None };
+    let frame = Arc::new(VideoFrame { width, height: 1, data, color, par: (1, 1), pts: Default::default() });
+    let pipe = ColorPipeline { wide_gamut: true, ..ColorPipeline::REC709 };
+    let t = Arc::new(InputTransform::new(ColorSpace::Rec2100Hlg, Range::Full, &pipe, None));
+    let layer = PlanLayer { input: Some(t), ..PlanLayer::new(frame, Affine::IDENTITY, 1.0, Blend::Normal) };
+    let plan = FramePlan::Layers { width: width as usize, height: 1, layers: vec![layer] };
+    let (_, _, light) = c.render_export_prepared(&plan, None).expect("readback");
+    let (pixels, _) = light.as_chunks::<4>();
+    assert_eq!(pixels.len(), REFERENCES.len());
+    for (r, got) in REFERENCES.iter().zip(pixels) {
+        // the 16-bit codes (uploaded as they are or as half floats) and the half-float
+        // accumulator round the light by up to about 1e-3
+        let near = (0..3).all(|i| (f64::from(got[i]) - r.sdr[i]).abs() <= 1e-3 + 2e-3 * r.sdr[i]);
+        assert!(near, "{}: the shader gives {:?}, the reference is {:?}", r.name, &got[..3], r.sdr);
+    }
+}
+
 #[test]
 fn gpu_adjustment_step_matches_cpu_between_layers() {
     use filmcraft_project::ParamValue;

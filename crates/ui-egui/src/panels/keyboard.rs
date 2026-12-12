@@ -6,10 +6,10 @@
 //! | Id | Premiere command | Default key (scope) |
 //! |---|---|---|
 //! | `window.maximizeFrame` / `window.maximizeFrameUnderCursor` | Maximize or Restore Active Frame / Frame Under Cursor | Shift+` / ` |
-//! | `window.toggleFullScreen` | Toggle Full Screen | Ctrl+` |
+//! | `window.toggleFullScreen` | Toggle Full Screen (the whole window) | |
 //! | `view.monitorFullScreen` | Full Screen on a Monitor (asks which connected display) | |
 //! | `view.restoreProgramMonitor` | Restore Program Monitor to its docked position | |
-//! | `view.fullScreenProgram` | Full Screen Program Monitor | |
+//! | `view.fullScreenProgram` | Full Screen Program Monitor (the picture alone; Esc leaves it) | Ctrl+` |
 //! | `window.nextPanel` / `window.prevPanel` | Select Next / Previous Panel | Ctrl+Shift+. / Ctrl+Shift+, |
 //! | `window.toggleMonitorFocus` | Toggle Source/Program Monitor Focus | |
 //! | `window.openSearch` / `panel.selectFindBox` | Open Search / Select Find Box | Cmd+Shift+F / Shift+F |
@@ -60,10 +60,9 @@ macro_rules! uic {
 pub const COMMANDS: &[UiCommand] = &[
     uic!("window.maximizeFrame", "Maximize or Restore Active Frame", [], Some("Shift+`")),
     uic!("window.maximizeFrameUnderCursor", "Maximize or Restore Frame Under Cursor", [], Some("`")),
-    uic!("window.toggleFullScreen", "Toggle Full Screen", [], Some("Ctrl+`")),
+    uic!("window.toggleFullScreen", "Toggle Full Screen", ["View"], None),
     uic!("view.monitorFullScreen", "Full Screen on Monitor", ["View"], None),
     uic!("view.restoreProgramMonitor", "Restore Program Monitor", ["View"], None),
-    uic!("view.fullScreenProgram", "Full Screen Program Monitor", [], None),
     uic!("window.nextPanel", "Select Next Panel", [], Some("Ctrl+Shift+.")),
     uic!("window.prevPanel", "Select Previous Panel", [], Some("Ctrl+Shift+,")),
     uic!("window.toggleMonitorFocus", "Toggle Source/Program Monitor Focus", [], None),
@@ -137,6 +136,9 @@ pub const COMMANDS: &[UiCommand] = &[
     uic!("graphics.beginTextEditing", "Begin Text Editing for a Graphic Layer", [], Some("Cmd+Alt+'")),
     uic!("help.filmcraftHelp", "FilmCraft Help…", ["Help"], Some("F1")),
     uic!("app.quit", "Quit FilmCraft", [], Some("Cmd+Q")),
+    // Last: on a key two commands share, the first one listed runs. A shortcut set saved while Ctrl+` was Toggle Full
+    // Screen's may have given the key to another command, which keeps it.
+    uic!("view.fullScreenProgram", "Full Screen Program Monitor", ["View"], Some("Ctrl+`")),
 ];
 
 /// FilmCraft's documentation (Help ▸ FilmCraft Help…, F1).
