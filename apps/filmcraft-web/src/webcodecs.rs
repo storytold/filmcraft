@@ -234,7 +234,9 @@ pub fn reader_opener(name: &str, head: &[u8], reader: &SharedReader) -> Option<R
         Err(_) => return Some(Ok(inner)),
     };
     let Some(track) = file.tracks.iter().position(|t| t.kind == TrackKind::Video && !t.samples.is_empty()) else { return Some(Ok(inner)) };
-    let Some(entry) = file.tracks[track].entries.first() else { return Some(Ok(inner)) };
+    // the description the samples name for their decoder, as Mp4Source makes its decoder from —
+    // not necessarily the first in the file
+    let Some(entry) = file.tracks[track].decoded_entry() else { return Some(Ok(inner)) };
     let fourcc = entry.format.to_string();
     let Some((family, codec, description)) = codec_string(&entry.codec, &fourcc) else { return Some(Ok(inner)) };
     if !SUPPORTED.with(|s| s.borrow().contains(&family)) {

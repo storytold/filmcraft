@@ -604,7 +604,7 @@ pub(crate) fn unchanged_since_start(p: &Project, out: &JobOutput, started: &[(It
 /// `source_duration`: the length a generated proxy has (the opened source's), when known; otherwise the clip's stored duration.
 fn check_proxy(s: &Session, item: ItemId, path: &str, source_duration: Option<Tick>) -> Result<()> {
     let (clip, _, name) = media_path(&s.project, item).ok_or_else(|| bad("media.attachProxies", format!("item {} is not file media", item.0)))?;
-    let src = s.media.open_file(path, &*s.services).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
+    let src = s.media.open_file(path, &*s.services).and_then(crate::dolby_vision::showable).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
     let pi = src.info();
     let fd = clip.info.frame_rate().frame_duration();
     let expected = source_duration.unwrap_or(clip.info.duration);

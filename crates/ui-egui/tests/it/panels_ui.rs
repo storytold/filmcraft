@@ -564,6 +564,40 @@ fn info_shows_a_subclip_duration_at_its_media_rate() {
     assert_eq!(d.info_row("Duration"), Some(want), "Info reads the subclip's duration at the media's rate");
 }
 
+/// The demo project with its first movie's video given a Dolby Vision configuration (an iPhone's
+/// 8.4) and that movie selected in the Project panel: the driver, and the label the configuration
+/// has in English.
+fn dolby_vision_clip() -> (Driver, String) {
+    let mut session = demo_session();
+    let dv = filmcraft_engine::dolby_vision::DolbyVisionSummary::from_record(&[1, 0, 0x10, 0x25, 0x40]).expect("an 8.4 configuration");
+    let project = Arc::make_mut(&mut session.project);
+    let movie = project.items.values().filter(|i| i.as_media().is_some_and(|m| m.info.has_video())).map(|i| i.id).min().expect("a movie");
+    let video = project.item_mut(movie).and_then(|i| i.as_media_mut()).and_then(|m| m.info.video.as_mut()).expect("its video");
+    video.dolby_vision = Some(dv);
+    let mut d = Driver::with(session);
+    d.ok("ui.menu.invoke", json!({"id":"window.panel.Info"}));
+    d.exec("project.select", json!({"items":[movie.0]}));
+    d.frames(3);
+    (d, dv.label(String::from))
+}
+
+/// The Info panel names the selected clip's Dolby Vision configuration.
+#[test]
+fn info_names_a_clip_s_dolby_vision_configuration() {
+    let (mut d, label) = dolby_vision_clip();
+    assert_eq!(d.info_row(filmcraft_engine::dolby_vision::CAPTION), Some(label));
+}
+
+/// The Properties dialog (File ▸ Get Media File Properties for ▸ Selection…) names it too.
+#[test]
+fn properties_name_a_clip_s_dolby_vision_configuration() {
+    let (mut d, label) = dolby_vision_clip();
+    d.ok("ui.menu.invoke", json!({"id": "file.mediaProperties"}));
+    d.frames(2);
+    let line = d.value("properties.file.0.dolbyVision");
+    assert!(line.starts_with(filmcraft_engine::dolby_vision::CAPTION) && line.contains(&label), "the Properties dialog's line: {line:?}");
+}
+
 #[test]
 fn inspectors_follow_reselected_project_items_and_clear_without_stale_targets() {
     let (mut d, a, b, clip) = inspector_selection_driver();
@@ -693,7 +727,7 @@ fn metadata_custom_name_edits_without_renaming_clip() {
     assert_eq!(d.app().session.project.item(item).unwrap().metadata["Name"], "original");
     d.snapshot("panels-metadata-custom", Some("metadata."));
     // Engine-visible identities remain separate from their display labels.
-    let fields = filmcraft_engine::panels::metadata_fields(&d.app().session.project, item);
+    let fields = filmcraft_engine::panels::metadata_fields(&d.app().session.project, item, String::from);
     assert!(fields.iter().any(|f| f.id == "Name" && f.value == name));
     assert!(fields.iter().any(|f| f.id == "metadata:Name" && f.value == "original"));
 }

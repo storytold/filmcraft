@@ -466,7 +466,7 @@ fn metadata_identity_survives_columns_sort_edit_and_reload() {
     assert_eq!(FindQuery::simple(&metadata_id("Name"), FindOp::Matches, "z custom").find(&s.project), vec![a]);
     assert_eq!(FindQuery::simple("scene", FindOp::Matches, "lower").find(&s.project), vec![a]);
     assert_eq!(FindQuery::simple("SCENE", FindOp::Matches, "upper").find(&s.project), vec![]);
-    let fields = crate::panels::metadata_fields(&s.project, a);
+    let fields = crate::panels::metadata_fields(&s.project, a, String::from);
     assert_eq!(fields.iter().filter(|f| f.name == "Name").count(), 2);
     assert!(fields.iter().any(|f| f.id == "metadata:Label" && f.editable && f.value == "not a label"));
     let n = s.history.undo.len();

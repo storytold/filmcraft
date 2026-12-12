@@ -53,6 +53,9 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
                                     ),
                                 );
                                 line(ui, tl!("Codec"), video.codec.clone());
+                                if let Some(dv) = &video.dolby_vision {
+                                    line(ui, crate::i18n::t(filmcraft_engine::dolby_vision::CAPTION), dv.label(|base| crate::i18n::t(base).to_owned()));
+                                }
                             }
                             if let Some(audio) = media.info.audio() {
                                 line(ui, tl!("Audio"), format!("{} Hz - {} ch - {}", audio.sample_rate, audio.channels, audio.codec));

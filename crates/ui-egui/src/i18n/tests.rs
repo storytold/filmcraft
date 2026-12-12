@@ -445,10 +445,15 @@ fn dynamic_names() -> Vec<String> {
     let _ = s.execute("file.openDemoProject", serde_json::json!({}));
     for it in s.project.items.values() {
         push(&mut out, it.type_label());
-        for f in filmcraft_engine::panels::metadata_fields(&s.project, it.id) {
+        for f in filmcraft_engine::panels::metadata_fields(&s.project, it.id, String::from) {
             push(&mut out, f.section);
             push(&mut out, &f.name);
         }
+    }
+    // a clip's Dolby Vision caption, and every base layer name its label can show
+    push(&mut out, filmcraft_engine::dolby_vision::CAPTION);
+    for name in filmcraft_engine::dolby_vision::BaseLayer::NAMES {
+        push(&mut out, name);
     }
     out
 }

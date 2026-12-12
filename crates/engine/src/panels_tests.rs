@@ -125,7 +125,7 @@ fn metadata_targets_follow_the_selection() {
 fn a_subclip_of_a_subclip_shows_the_media_fields_of_a_subclip_of_its_media() {
     // a subclip that starts after the media does, so its Media Start shows the rate it is read at
     let (s, _, direct, nested) = crate::media_test_util::subclip_chain(10, 40);
-    let fields = |id| metadata_fields(&s.project, id).into_iter().filter(|f| f.name != "Name").collect::<Vec<_>>();
+    let fields = |id| metadata_fields(&s.project, id, String::from).into_iter().filter(|f| f.name != "Name").collect::<Vec<_>>();
     assert!(fields(direct).iter().any(|f| f.name == "Video Info"), "a subclip of the media shows its streams");
     assert_eq!(fields(nested), fields(direct));
 }

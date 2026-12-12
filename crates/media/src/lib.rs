@@ -165,6 +165,20 @@ pub struct VideoStreamInfo {
     /// and media info saved before this was recorded.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub color_assumed: Option<filmcraft_color::ColorAssumed>,
+    /// The Dolby Vision configuration of the video track the source decodes, read from that same
+    /// track; `None` when it carries none, for sources that don't read one, and in media info
+    /// saved before this was recorded. FilmCraft decodes only the stream's base layer
+    /// ([`DolbyVisionSummary::base_layer`](craft_media::dolby_vision::DolbyVisionSummary::base_layer)).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dolby_vision: Option<craft_media::dolby_vision::DolbyVisionSummary>,
+    /// The video track's samples name more than one sample description, and those name Dolby
+    /// Vision differently: some name a configuration and some none, or the configurations differ
+    /// in profile or in what their base layer shows as. Then no single `dolby_vision` says what
+    /// every frame is, and a source that decodes the track with one description's decoder can't
+    /// show the combination. Sources that read one description per track, and media info saved
+    /// before this was recorded, say `false`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub dolby_vision_switches: bool,
 }
 
 /// Most audio streams a source reports (the count comes from the file: never trusted).
@@ -494,5 +508,27 @@ mod importable_tests {
         let mut edge = vec![vec![0.0; 1]];
         resample_window_into(&[vec![1.0]], 1, 1, 1, 2, &mut edge);
         assert_eq!(edge, vec![vec![0.5]]);
+    }
+}
+
+#[cfg(test)]
+mod saved_info_tests {
+    use super::*;
+    use craft_media::dolby_vision::DolbyVisionSummary;
+
+    /// Media info saved before it recorded a Dolby Vision configuration loads with none, info
+    /// without one saves without the key, so its projects don't change, and one that has it is
+    /// kept.
+    #[test]
+    fn a_dolby_vision_configuration_is_kept_and_left_out_when_there_is_none() {
+        let rate = FrameRate::FPS_24;
+        let plain = generators::GeneratorSource::new(Generator::BarsAndTone, 32, 18, rate, rate.tick_of(24)).info().video.clone().expect("video");
+        let saved = serde_json::to_string(&plain).expect("save");
+        assert!(!saved.contains("dolby_vision"), "{saved}");
+        assert_eq!(serde_json::from_str::<VideoStreamInfo>(&saved).expect("load"), plain);
+        let iphone = VideoStreamInfo { dolby_vision: DolbyVisionSummary::from_record(&[1, 0, 0x10, 0x25, 0x40]), ..plain };
+        assert!(iphone.dolby_vision.is_some());
+        let saved = serde_json::to_string(&iphone).expect("save");
+        assert_eq!(serde_json::from_str::<VideoStreamInfo>(&saved).expect("load"), iphone);
     }
 }
