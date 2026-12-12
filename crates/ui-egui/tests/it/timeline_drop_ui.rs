@@ -293,48 +293,74 @@ fn os_files_dropped_under_an_interface_zoom_land_at_the_desktop_pointer() {
     assert_eq!(counts.iter().sum::<usize>(), 1, "{counts:?}");
 }
 
-#[test]
-fn os_file_hover_previews_both_video_and_audio_tracks_with_probed_duration() {
-    let mut d = Driver::new_sequence();
-    d.ok("ui.set", json!({"timeline": {"pps": 50.0, "scroll": 0.0}}));
-    d.frames(4);
-    let v1 = d.point_on_row("timeline.track.V1.target");
-    let a1 = d.point_on_row("timeline.track.A1.target");
+/// A 24 fps ProRes movie of `frames` frames, with its sound when `audio` (our own encoder).
+fn movie(name: &str, frames: i64, audio: bool) -> PathBuf {
+    use filmcraft_engine::project::{ItemKind, Label, MediaClip, MediaRef, Project, SequenceSettings, TrackKind};
+    use filmcraft_media::generators::GeneratorSource;
+    use filmcraft_media::{DemoScene, Generator, MediaSource};
+    use filmcraft_time::{FrameRate, Tick, TimeRange};
 
-    let av_path = fixture("preview_av_upstream.mp4");
-    let av_info = filmcraft_media::MediaInfo {
-        name: "preview_av_upstream.mp4".into(),
-        kind: filmcraft_media::MediaKind::Movie,
-        duration: filmcraft_time::Tick::from_seconds_f64(4.0),
-        video: Some(filmcraft_media::VideoStreamInfo {
-            width: 1920,
-            height: 1080,
-            frame_rate: filmcraft_time::FrameRate::FPS_24,
-            par: (1, 1),
-            codec: "h264".into(),
-            pixel_format: "yuv420p".into(),
-            color: Default::default(),
-            has_alpha: false,
-            bitrate: None,
-            hdr: None,
-            color_assumed: None,
-        }),
-        audio_streams: vec![filmcraft_media::AudioStreamInfo { sample_rate: 48_000, channels: 2, codec: "aac".into(), bits_per_sample: None }],
-        container: "mp4".into(),
-        start_timecode: None,
-        file_size: None,
+    let path = fixture(name);
+    let (w, h, rate) = (64, 36, FrameRate::FPS_24);
+    let dur = rate.tick_of(frames);
+    let src = GeneratorSource::new(Generator::Demo(DemoScene::OceanSunset), w, h, rate, dur);
+    let clip = MediaClip {
+        media: MediaRef::Generator(Generator::Demo(DemoScene::OceanSunset)),
+        info: src.info().clone(),
+        interpret: Default::default(),
+        mark_in: None,
+        mark_out: None,
+        markers: vec![],
+        offline: false,
+        proxy: None,
+        identity: None,
     };
-    d.app().session.browser.probes.insert(av_path.to_string_lossy().to_string(), Some(av_info));
+    let mut p = Project::new("fixture");
+    let item = p.add_item("scene", Label::Iris, ItemKind::Media(Box::new(clip)), None);
+    let seq = p.new_sequence("s", SequenceSettings { width: w, height: h, frame_rate: rate, ..Default::default() }, 1, usize::from(audio), None);
+    let range = TimeRange::new(Tick::ZERO, dur);
+    let mut v = p.make_track_item(item, TrackKind::Video, Tick::ZERO, range, rate).unwrap();
+    for e in &mut v.effects {
+        filmcraft_engine::project::resolve_auto_points(e, (w, h), (w, h));
+    }
+    p.sequence_mut(seq).unwrap().video_tracks[0].items.push(v);
+    if audio {
+        let a = p.make_track_item(item, TrackKind::Audio, Tick::ZERO, range, rate).unwrap();
+        p.sequence_mut(seq).unwrap().audio_tracks[0].items.push(a);
+    }
+    let settings = filmcraft_engine::export::ExportSettings {
+        format: filmcraft_engine::export::Format::ProRes,
+        path: path.to_string_lossy().into_owned(),
+        include_audio: audio,
+        ..Default::default()
+    };
+    let shared: filmcraft_media::SharedSource = std::sync::Arc::new(src);
+    let provider = move |id| (id == item).then(|| shared.clone());
+    filmcraft_engine::export::export(&std::sync::Arc::new(p), seq, &settings, &provider, &Default::default()).unwrap();
+    path
+}
 
-    let hover_tracks = |d: &mut Driver, pos: egui::Pos2, path: &Path| -> Vec<(String, [f64; 4])> {
-        d.pointer_to(pos);
-        d.harness.input_mut().hovered_files = vec![egui::HoveredFile { path: Some(path.to_path_buf()), mime: String::new() }];
-        for _ in 0..8 {
-            d.frames(1);
-            std::thread::sleep(std::time::Duration::from_millis(10));
+impl Driver {
+    /// Hovers `paths` over `pos` until the Timeline knows what each holds, as the OS drag does, and
+    /// returns the drop preview's bands by automation id, as `[x, y, w, h]`; also whether a band is
+    /// tagged "Insert".
+    fn hover_files(&mut self, pos: egui::Pos2, paths: &[&Path], cmd: bool) -> (std::collections::BTreeMap<String, [f64; 4]>, bool) {
+        self.pointer_to(pos);
+        let input = self.harness.input_mut();
+        input.hovered_files = paths.iter().map(|p| egui::HoveredFile { path: Some(p.to_path_buf()), mime: String::new() }).collect();
+        input.events.push(egui::Event::ModifiersChanged(if cmd { egui::Modifiers::COMMAND } else { egui::Modifiers::NONE }));
+        // The probes run on background threads: frames go on until each file has its answer
+        let keys: Vec<String> = paths.iter().map(|p| p.to_string_lossy().to_string()).collect();
+        for _ in 0..5_000 {
+            self.frames(1);
+            if keys.iter().all(|k| self.app().session.browser.probes.contains_key(k)) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
         }
-        let elements = d.ok("ui.elements", json!({"prefix": "timeline.dropPreview."}));
-        let found = elements
+        self.frames(2);
+        let found = self
+            .ok("ui.elements", json!({"prefix": "timeline.dropPreview."}))
             .as_array()
             .into_iter()
             .flatten()
@@ -344,27 +370,69 @@ fn os_file_hover_previews_both_video_and_audio_tracks_with_probed_duration() {
                 Some((id, [r[0].as_f64()?, r[1].as_f64()?, r[2].as_f64()?, r[3].as_f64()?]))
             })
             .collect();
-        d.harness.input_mut().hovered_files.clear();
-        d.frames(1);
-        found
-    };
-
-    for pos in [v1, a1] {
-        let previews = hover_tracks(&mut d, pos, &av_path);
-        let ids: std::collections::BTreeSet<&str> = previews.iter().map(|(id, _)| id.as_str()).collect();
-        assert_eq!(ids, std::collections::BTreeSet::from(["timeline.dropPreview.V1", "timeline.dropPreview.A1"]), "both V1 and A1 previewed: {previews:?}");
-        for (_, r) in &previews {
-            assert!((r[2] - 200.0).abs() < 4.0, "preview width matches 4s clip at 50 pps: {r:?}");
-        }
+        let tagged = crate::support::painted_texts(&self.harness).iter().any(|t| t.galley.text() == "Insert");
+        let input = self.harness.input_mut();
+        input.hovered_files.clear();
+        input.events.push(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
+        self.frames(1);
+        (found, tagged)
     }
+}
+
+fn ids(bands: &std::collections::BTreeMap<String, [f64; 4]>) -> Vec<&str> {
+    bands.keys().map(String::as_str).collect()
+}
+
+/// What an OS file drag over the Timeline previews: the tracks the file fills at its probed length,
+/// several files end to end, and no Insert tag, as dropped files always overwrite.
+#[test]
+fn os_file_hover_previews_both_video_and_audio_tracks_with_probed_duration() {
+    let mut d = Driver::new_sequence();
+    d.ok("ui.set", json!({"timeline": {"pps": 50.0, "scroll": 0.0}}));
+    d.frames(4);
+    let v1 = d.point_on_row("timeline.track.V1.target");
+    let a1 = d.point_on_row("timeline.track.A1.target");
+
+    let short = movie("preview_av_short.mov", 24, true);
+    let long = movie("preview_av_long.mov", 48, true);
+    let picture = movie("preview_picture_only.mov", 24, false);
+
+    // picture and sound, whichever row the pointer is on, and the time the file runs
+    let mut widths = Vec::new();
+    for pos in [v1, a1] {
+        let (bands, _) = d.hover_files(pos, &[&short], false);
+        assert_eq!(ids(&bands), ["timeline.dropPreview.A1", "timeline.dropPreview.V1"], "{bands:?}");
+        let (a, v) = (bands["timeline.dropPreview.A1"], bands["timeline.dropPreview.V1"]);
+        assert!((a[0] - v[0]).abs() < 1.0 && (a[2] - v[2]).abs() < 1.0, "picture and sound cover the same time: {bands:?}");
+        widths.push(a[2]);
+    }
+    assert!((widths[0] - widths[1]).abs() < 1.0, "{widths:?}");
+    let (bands, _) = d.hover_files(v1, &[&long], false);
+    let long_w = bands["timeline.dropPreview.V1"][2];
+    assert!((long_w - 2.0 * widths[0]).abs() < 2.0, "twice the frames, twice the width: {long_w} against {}", widths[0]);
+
+    // the probe, not the extension, says a movie has no sound
+    let (bands, _) = d.hover_files(v1, &[&picture], false);
+    assert_eq!(ids(&bands), ["timeline.dropPreview.V1"], "{bands:?}");
+
+    // several files go end to end, each band with a key of its own
+    let (bands, _) = d.hover_files(v1, &[&short, &long], false);
+    assert_eq!(ids(&bands), ["timeline.dropPreview.A1", "timeline.dropPreview.A1.2", "timeline.dropPreview.V1", "timeline.dropPreview.V1.2"], "{bands:?}");
+    let (first, second) = (bands["timeline.dropPreview.V1"], bands["timeline.dropPreview.V1.2"]);
+    assert!((second[0] - (first[0] + first[2])).abs() < 1.0, "the second file starts where the first ends: {bands:?}");
+    assert!((second[2] - 2.0 * first[2]).abs() < 2.0, "{bands:?}");
+
+    // dropped files overwrite, so Cmd does not promise an insert
+    let (bands, tagged) = d.hover_files(v1, &[&short], true);
+    assert_eq!(bands.len(), 2, "{bands:?}");
+    assert!(!tagged, "no band is tagged Insert");
 
     let still_path = still("preview_still_upstream.png");
-    let still_previews = hover_tracks(&mut d, v1, &still_path);
-    let still_ids: std::collections::BTreeSet<&str> = still_previews.iter().map(|(id, _)| id.as_str()).collect();
-    assert_eq!(still_ids, std::collections::BTreeSet::from(["timeline.dropPreview.V1"]), "still previews V1 only: {still_previews:?}");
+    let (bands, _) = d.hover_files(v1, &[&still_path], false);
+    assert_eq!(ids(&bands), ["timeline.dropPreview.V1"], "a still fills V1 only: {bands:?}");
 
     let wav_path = tone("preview_wav_upstream.wav");
-    let wav_previews = hover_tracks(&mut d, v1, &wav_path);
-    let wav_ids: std::collections::BTreeSet<&str> = wav_previews.iter().map(|(id, _)| id.as_str()).collect();
-    assert_eq!(wav_ids, std::collections::BTreeSet::from(["timeline.dropPreview.A1"]), "wav previews A1 only: {wav_previews:?}");
+    let (bands, _) = d.hover_files(v1, &[&wav_path], false);
+    assert_eq!(ids(&bands), ["timeline.dropPreview.A1"], "a WAV fills A1 only: {bands:?}");
+    assert!(bands["timeline.dropPreview.A1"][2] < widths[0], "the tone's half second is shorter than the movie: {bands:?}");
 }

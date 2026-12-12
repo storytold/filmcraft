@@ -93,8 +93,13 @@ fn pair(seq: &Sequence, kind: TrackKind, index: usize, id: u64) -> (Value, Value
 }
 
 /// #1887: the rows a Project drop fills, as bands named `dropPreview.<V or A><n>`: the picture from
-/// the video destination up, the sound from the audio destination down.
-fn bands(seq: &Sequence, dest: &Dest, (vlanes, alanes): (usize, usize), range: TimeRange, cmd: bool) -> Vec<DropBand> {
+/// the video destination up, the sound from the audio destination down. Of several dropped files,
+/// the `file`th (counted from 0) names its bands `dropPreview.<V or A><n>.<file + 1>`, so no two
+/// bands share an automation key.
+fn bands(seq: &Sequence, dest: &Dest, (vlanes, alanes): (usize, usize), range: TimeRange, cmd: bool, file: usize) -> Vec<DropBand> {
+    let part = |letter: char, number: usize| {
+        if file == 0 { format!("dropPreview.{letter}{number}") } else { format!("dropPreview.{letter}{number}.{}", file.saturating_add(1)) }
+    };
     // first track index of each kind, `None` = a new track the drop adds
     let (video_first, audio_first) = match dest {
         Dest::Row { kind: TrackKind::Video, index, .. } => (Some(*index), Some(if *index < seq.audio_tracks.len() { *index } else { 0 })),
@@ -108,10 +113,10 @@ fn bands(seq: &Sequence, dest: &Dest, (vlanes, alanes): (usize, usize), range: T
             let band = match first {
                 Some(i) => {
                     let at = i.saturating_add(lane);
-                    seq.tracks(kind).get(at).map(|t| DropBand::new(range, format!("dropPreview.{letter}{}", at.saturating_add(1))).track(lane_id(t.id)))
+                    seq.tracks(kind).get(at).map(|t| DropBand::new(range, part(letter, at.saturating_add(1))).track(lane_id(t.id)))
                 }
                 None => (lane == 0 && matches!(dest, Dest::New(k) if *k == kind))
-                    .then(|| DropBand::new(range, format!("dropPreview.{letter}{}", seq.tracks(kind).len().saturating_add(1))).new_track(lane_kind(kind))),
+                    .then(|| DropBand::new(range, part(letter, seq.tracks(kind).len().saturating_add(1))).new_track(lane_kind(kind))),
             };
             if let Some(band) = band {
                 bands.push(if bands.is_empty() && cmd { band.tag(tl!("Insert").to_string()) } else { band });
@@ -147,7 +152,7 @@ fn item_preview(app: &FilmcraftApp, seq: &Sequence, spot: &Spot, item: ItemId, s
     let dest = destination(app, seq, spot, item, source)?;
     let (dur, range) = spans(app, seq, item, source);
     let lanes = app.session.placement_lanes(item, range, source.is_none_or(|s| s.video), source.is_none_or(|s| s.audio));
-    let bands = bands(seq, &dest, lanes, TimeRange::new(spot.at, dur), spot.cmd);
+    let bands = bands(seq, &dest, lanes, TimeRange::new(spot.at, dur), spot.cmd, 0);
     (!bands.is_empty()).then_some(DropPreview::Bands(bands))
 }
 
@@ -263,7 +268,7 @@ pub(crate) fn pump_probes(app: &mut FilmcraftApp, ctx: &egui::Context) {
     let paths: Vec<String> = ctx.input(|i| i.raw.hovered_files.iter().filter_map(|f| f.path.as_ref().map(|p| p.to_string_lossy().into_owned())).collect());
     let mut pending = false;
     for path in paths {
-        if project_media_info(app, &path).is_some() {
+        if filmcraft_engine::media_browser::item_for_path(&app.session, &path).is_some() {
             continue;
         }
         if filmcraft_engine::media_browser::probe_background(&mut app.session, &path).is_none() {
@@ -271,18 +276,8 @@ pub(crate) fn pump_probes(app: &mut FilmcraftApp, ctx: &egui::Context) {
         }
     }
     if pending {
-        ctx.request_repaint();
+        ctx.request_repaint_after(crate::panels::media_browser::PROBE_POLL);
     }
-}
-
-fn project_media_info<'a>(app: &'a FilmcraftApp, path: &str) -> Option<&'a filmcraft_media::MediaInfo> {
-    app.session.project.items.values().find_map(|item| {
-        let m = item.as_media()?;
-        match &m.media {
-            filmcraft_project::MediaRef::File { path: p } if p == path => Some(&m.info),
-            _ => None,
-        }
-    })
 }
 
 fn files_dest(seq: &Sequence, spot: &Spot) -> Option<Dest> {
@@ -291,22 +286,24 @@ fn files_dest(seq: &Sequence, spot: &Spot) -> Option<Dest> {
     Some(Dest::Row { kind: track.kind, index, id: track.id.0 })
 }
 
-fn file_lanes_and_duration(app: &FilmcraftApp, path: &str, rate: filmcraft_time::FrameRate) -> Option<((usize, usize), Tick)> {
-    let still = app.session.prefs.timeline.still_duration(rate);
-    let from_info = |info: &filmcraft_media::MediaInfo| {
+/// The `(video, audio)` lane counts and the duration of the file at `path` as a drop places it. A
+/// file already in the project counts as its item does; any other by its probe, else by its extension
+/// (a probe still running, or one that failed, as `timeline.place` imports such files anyway).
+fn file_lanes_and_duration(app: &FilmcraftApp, seq: &Sequence, path: &str) -> Option<((usize, usize), Tick)> {
+    if let Some(item) = filmcraft_engine::media_browser::item_for_path(&app.session, path) {
+        let (dur, range) = spans(app, seq, item, None);
+        let lanes = app.session.placement_lanes(item, range, true, true);
+        return (lanes != (0, 0)).then_some((lanes, dur));
+    }
+    let still = app.session.prefs.timeline.still_duration(seq.settings.frame_rate);
+    if let Some(Some(info)) = app.session.browser.probes.get(path) {
         let vlanes = usize::from(info.video.is_some() || info.kind == filmcraft_media::MediaKind::Still);
         let alanes = info.audio_streams.len().min(filmcraft_media::MAX_AUDIO_STREAMS);
         if vlanes == 0 && alanes == 0 {
             return None;
         }
         let dur = if info.kind == filmcraft_media::MediaKind::Still || info.duration.0 <= 0 { still } else { info.duration };
-        Some(((vlanes, alanes), dur))
-    };
-    if let Some(info) = project_media_info(app, path) {
-        return from_info(info);
-    }
-    if let Some(probed) = app.session.browser.probes.get(path) {
-        return probed.as_ref().and_then(from_info);
+        return Some(((vlanes, alanes), dur));
     }
     match filmcraft_engine::media_browser::kind_of(path) {
         Some("video") => Some(((1, 1), still)),
@@ -326,13 +323,16 @@ fn files_preview(app: &FilmcraftApp, seq: &Sequence, spot: &Spot, paths: &[Strin
     let rate = seq.settings.frame_rate;
     let mut cursor = spot.at;
     let mut all_bands = Vec::new();
-    for path in paths {
-        let Some((lanes, dur)) = file_lanes_and_duration(app, path, rate) else {
+    for (file, path) in paths.iter().enumerate() {
+        let Some((lanes, dur)) = file_lanes_and_duration(app, seq, path) else {
             continue;
         };
-        let range = TimeRange::new(cursor, dur);
-        cursor += dur;
-        all_bands.extend(bands(seq, &dest, lanes, range, spot.cmd && all_bands.is_empty()));
+        // `timeline.place` snaps each clip's start and end to the frame grid, and the next file
+        // starts where the previous clip ended. Files always overwrite, so no band is tagged Insert.
+        let start = rate.snap_nearest(cursor);
+        let end = rate.snap_nearest(start + dur);
+        cursor = end;
+        all_bands.extend(bands(seq, &dest, lanes, TimeRange::new(start, end - start), false, file));
     }
     if all_bands.is_empty() { files_placeholder(seq, spot, paths.len()) } else { DropPreview::Bands(all_bands) }
 }
