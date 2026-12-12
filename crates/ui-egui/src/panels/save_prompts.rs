@@ -297,10 +297,10 @@ fn advance(app: &mut FilmcraftApp, ctx: &egui::Context) {
             // An edit arrived while the export confirmation was open. It needs a save decision.
             prompt.dismiss(ctx);
             ask(app, ctx, After::Quit);
-        } else if !super::export_mode::is_export_busy(app) {
-            prompt.dismiss(ctx); // the export finished while the user was deciding
         } else if proceed == Some(true) {
             finish(app, ctx, After::Quit, false);
+        } else if !super::export_mode::is_export_busy(app) {
+            prompt.dismiss(ctx); // the export finished before the user answered
         } else {
             app.save_prompt = Some(prompt);
         }
@@ -414,6 +414,22 @@ fn advance(app: &mut FilmcraftApp, ctx: &egui::Context) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn quit_confirmation_survives_the_export_finishing_before_the_next_pass() {
+        let ctx = egui::Context::default();
+        crate::framework::install_headless(&ctx);
+        let mut app = FilmcraftApp::new(filmcraft_engine::Session::default(), &ctx);
+        let job = filmcraft_engine::Job::new(1, "Export demo.mp4".into(), filmcraft_engine::JobKind::Export);
+        app.session.jobs.push(job.clone());
+        assert!(intercept_quit(&mut app, &ctx));
+        super::super::dialogs::host(&ctx).with(|host| {
+            craft::automation::dialogs::dialog_method(host, &ctx, "ui.dialog.confirm", &json!({"dialog": "top", "choice": "proceed"})).unwrap().unwrap();
+        });
+        job.progress.finished.store(true, std::sync::atomic::Ordering::Relaxed);
+        advance(&mut app, &ctx);
+        assert!(app.quit_confirmed);
+    }
 
     /// A clean demo project whose auto-saves cannot be written, with a finished mask-tracking job whose key the next
     /// command applies.
