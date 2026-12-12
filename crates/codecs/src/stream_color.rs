@@ -17,11 +17,9 @@ use crate::video::primaries_from_code;
 /// ITU-T H.273 `Unspecified`.
 const UNSPECIFIED: u8 = 2;
 
-/// The largest compressed sample worth reading. An 8K intra frame at a high bit rate is a few
-/// megabytes; a larger sample is damage, not a picture, and must not drive the allocation. The
-/// size a file's own tables give for a sample is checked against this before its bytes are read:
-/// the open that looks for a colour in the first sample, and the web build's decoder feeding the
-/// browser, share this one limit.
+/// The largest compressed sample read for its colour when a file opens, or handed to a browser's
+/// decoder. An 8K intra frame at a high bit rate is a few megabytes; a larger size in a file's
+/// tables is damage, not a picture, and must not drive the allocation.
 pub const MAX_SAMPLE_BYTES: u64 = 64 << 20;
 
 /// Colour code points (ITU-T H.273 / ISO/IEC 23091-2) and range as one place in a file (a
@@ -96,18 +94,15 @@ fn av1(config_obus: &[u8]) -> Option<ColorCodes> {
 }
 
 /// The colour the stream states for itself: `config`, what the track's description says, or where
-/// the record would give a colour that `container` and `config` leave unsaid, what the first
-/// sample says. An H.264, HEVC or AV1 track can keep its parameter sets in its samples alone,
-/// where the decoder finds them.
+/// that says nothing, what the first sample says. An H.264, HEVC or AV1 track can keep its
+/// parameter sets in its samples alone, where the decoder finds them.
 ///
-/// The sample (whose size the file gives as `first_sample_size`) is read only where
-/// [`record_adds_color`] says the record would add its colour to `container` and `config`, so a
-/// file whose own tags state the colour never reads picture data when it opens. A sample larger
-/// than [`MAX_SAMPLE_BYTES`] is damage, not a picture: it is never read, so opening never
-/// allocates what a damaged table asks for, and it states nothing. One still being fetched
-/// (`WouldBlock`) is an error: the open fails and is tried again once the bytes are there,
-/// instead of keeping the record's colour over what the stream says. One that can't be read, or
-/// that says nothing, leaves `config`.
+/// The sample is read only where the Dolby Vision `record` would otherwise give a colour that the
+/// `container` leaves unsaid, so no other file reads picture data when it opens. One still being
+/// fetched (`WouldBlock`) is an error: the open fails and is tried again once the bytes are there,
+/// instead of keeping the record's colour over what the stream says. One that can't be read says
+/// nothing, and neither does one whose `first_sample_size` is over [`MAX_SAMPLE_BYTES`]: it isn't
+/// read.
 pub fn stated_by_stream(
     codec: &CodecConfig,
     container: Option<ColorCodes>,
@@ -117,18 +112,13 @@ pub fn stated_by_stream(
     first_sample: impl FnOnce() -> std::io::Result<Vec<u8>>,
 ) -> crate::Result<Option<ColorCodes>> {
     let in_band = matches!(codec, CodecConfig::Avc(_) | CodecConfig::Hevc(_) | CodecConfig::Av1(_));
-    let tags: Vec<ColorCodes> = [container, config].into_iter().flatten().collect();
-    if !in_band || !record_adds_color(record, &tags) {
-        return Ok(config);
-    }
-    // over the limit the sample is damage, not a picture: read no byte and allocate nothing
-    if first_sample_size > MAX_SAMPLE_BYTES {
+    if config.is_some() || !in_band || added_by_record(record, container.as_slice()).is_none() || first_sample_size > MAX_SAMPLE_BYTES {
         return Ok(config);
     }
     match first_sample() {
-        Ok(sample) => Ok(from_first_sample(codec, &sample).or(config)),
+        Ok(sample) => Ok(from_first_sample(codec, &sample)),
         Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => Err(crate::CodecError::Container(e.to_string())),
-        Err(_) => Ok(config),
+        Err(_) => Ok(None),
     }
 }
 
@@ -155,22 +145,18 @@ pub fn base_layer_color(record: DolbyVisionSummary) -> Option<ColorCodes> {
     Some(ColorCodes { primaries: 9, transfer, matrix: 9, full_range: None })
 }
 
-/// Whether the `record` would add its base layer's colour to `sources`: it names a base layer,
-/// and `sources` leave a value for it to state. The one question that says whether the record
-/// gives the colour, asked both before reading a file's first sample and when the colour is made.
-pub fn record_adds_color(record: Option<DolbyVisionSummary>, sources: &[ColorCodes]) -> bool {
-    record.and_then(base_layer_color).is_some() && assumed(sources) != ColorAssumed::default()
+/// The base layer's colour where `sources` leave a value for the `record` to state.
+fn added_by_record(record: Option<DolbyVisionSummary>, sources: &[ColorCodes]) -> Option<ColorCodes> {
+    record.and_then(base_layer_color).filter(|_| assumed(sources) != ColorAssumed::default())
 }
 
 /// Adds the base layer's colour after `sources` when they leave a value unsaid, and returns whether
 /// it did. A decoder never sees the Dolby Vision record, so its frames then need the stream's
 /// resolved colour in place of their own.
 pub fn add_base_layer(sources: &mut Vec<ColorCodes>, record: Option<DolbyVisionSummary>) -> bool {
-    if !record_adds_color(record, sources) {
-        return false;
-    }
-    sources.extend(record.and_then(base_layer_color));
-    true
+    let added = added_by_record(record, sources);
+    sources.extend(added);
+    added.is_some()
 }
 
 /// Colour from the code points a file signals, most authoritative first (the container's colour

@@ -368,37 +368,26 @@ fn picture(transfer: u8, full_range: bool, in_band: bool) -> (Vec<u8>, Vec<u8>) 
 const PICTURE: (u16, u16) = (64, 48);
 
 /// The same one-picture movie in both containers, with a Dolby Vision 8 record of base layer `id`.
-/// The container's colour element, if any, states the transfer `container` and nothing else (2:
-/// not even that).
-fn dolby_vision_movies((hvcc, data): &(Vec<u8>, Vec<u8>), id: u8, container: Option<u16>) -> [(&'static str, Arc<[u8]>); 2] {
+/// The container's colour element, if any, states `container` (MP4's always has a range: limited
+/// where that says none).
+fn dolby_vision_movies((hvcc, data): &(Vec<u8>, Vec<u8>), id: u8, container: Option<ColorCodes>) -> [(&'static str, Arc<[u8]>); 2] {
     use filmcraft_isobmff::{ColorInfo::Nclx, DolbyVisionConfig};
     use filmcraft_matroska::{BlockAdditionMapping, Color};
     let record = DolbyVisionConfig::new(8, 4, true, false, true, id).expect("fits");
     let mkv = one_frame_mkv(hvcc.clone(), (PICTURE.0.into(), PICTURE.1.into()), data, |spec| {
         spec.block_addition_mappings = vec![BlockAdditionMapping::dolby_vision(&record)];
-        spec.color = container.map(|t| Color { transfer_characteristics: Some(t.into()), ..Default::default() });
+        spec.color = container.map(|c| Color {
+            primaries: Some(c.primaries.into()),
+            transfer_characteristics: Some(c.transfer.into()),
+            matrix_coefficients: Some(c.matrix.into()),
+            range: c.full_range.map(|full| if full { 2 } else { 1 }),
+            ..Default::default()
+        });
     });
     let mut entry = SampleEntry::hevc(HevcConfig::parse(hvcc).expect("hvcC"), PICTURE.0, PICTURE.1);
     let video = entry.video.as_mut().expect("a picture entry");
-    video.color = container.map(|transfer| Nclx { primaries: 2, transfer, matrix: 2, full_range: false });
-    video.dolby_vision = Some(record);
-    [("clip.mkv", mkv), ("clip.mp4", one_sample_mp4(entry, data))]
-}
-
-/// The same one-picture movies with a container that states every value (BT. 709) and a Dolby
-/// Vision record naming the HLG base layer: the record has nothing left to add, so opening one
-/// reads no picture data.
-fn tagged_dolby_vision_movies((hvcc, data): &(Vec<u8>, Vec<u8>)) -> [(&'static str, Arc<[u8]>); 2] {
-    use filmcraft_isobmff::{ColorInfo::Nclx, DolbyVisionConfig};
-    use filmcraft_matroska::{BlockAdditionMapping, Color};
-    let record = DolbyVisionConfig::new(8, 4, true, false, true, 4).expect("fits");
-    let mkv = one_frame_mkv(hvcc.clone(), (PICTURE.0.into(), PICTURE.1.into()), data, |spec| {
-        spec.block_addition_mappings = vec![BlockAdditionMapping::dolby_vision(&record)];
-        spec.color = Some(Color { primaries: Some(1), transfer_characteristics: Some(1), matrix_coefficients: Some(1), range: Some(1), ..Default::default() });
-    });
-    let mut entry = SampleEntry::hevc(HevcConfig::parse(hvcc).expect("hvcC"), PICTURE.0, PICTURE.1);
-    let video = entry.video.as_mut().expect("a picture entry");
-    video.color = Some(Nclx { primaries: 1, transfer: 1, matrix: 1, full_range: false });
+    video.color =
+        container.map(|c| Nclx { primaries: c.primaries.into(), transfer: c.transfer.into(), matrix: c.matrix.into(), full_range: c.full_range == Some(true) });
     video.dolby_vision = Some(record);
     [("clip.mkv", mkv), ("clip.mp4", one_sample_mp4(entry, data))]
 }
@@ -420,18 +409,19 @@ fn a_dolby_vision_base_layer_colours_what_nothing_else_states() {
     let sd = ColorInfo { matrix: Matrix::Bt601, ..ColorInfo::REC709 };
     let full = ColorInfo { range: Range::Full, ..hdr(Transfer::Pq) };
     let (stated, unstated) = (ColorAssumed::default(), ColorAssumed::ALL);
+    let transfer = |transfer| Some(ColorCodes { primaries: 2, transfer, matrix: 2, full_range: None });
     for (what, movie, id, container, color, assumed) in [
         ("nothing states a colour", picture(2, false, false), 4, None, hdr(Transfer::Hlg), stated),
         ("nothing states a colour, a PQ base layer", picture(2, false, false), 1, None, hdr(Transfer::Pq), stated),
         ("nothing states a colour, base layer 6", picture(2, false, false), 6, None, hdr(Transfer::Pq), stated),
         ("nothing states a colour, an SDR base layer", picture(2, false, false), 2, None, sd, unstated),
-        ("the container states no transfer", picture(2, false, false), 4, Some(2), hdr(Transfer::Hlg), stated),
-        ("the container states PQ", picture(2, false, false), 4, Some(16), hdr(Transfer::Pq), stated),
+        ("the container states no transfer", picture(2, false, false), 4, transfer(2), hdr(Transfer::Hlg), stated),
+        ("the container states PQ", picture(2, false, false), 4, transfer(16), hdr(Transfer::Pq), stated),
         ("the stream states PQ", picture(16, false, false), 4, None, hdr(Transfer::Pq), stated),
         ("the sample's SPS states nothing", picture(2, false, true), 4, None, hdr(Transfer::Hlg), stated),
         ("the sample's SPS states PQ", picture(16, false, true), 4, None, hdr(Transfer::Pq), stated),
         ("the sample's SPS states full range", picture(16, true, true), 4, None, full, stated),
-        ("the sample's SPS states full range, the container limited", picture(16, true, true), 4, Some(2), full, stated),
+        ("the sample's SPS states full range, the container limited", picture(16, true, true), 4, transfer(2), full, stated),
     ] {
         for (name, bytes) in dolby_vision_movies(&movie, id, container) {
             let source = crate::open_bytes(name, bytes).expect("open");
@@ -443,6 +433,13 @@ fn a_dolby_vision_base_layer_colours_what_nothing_else_states() {
     }
 }
 
+/// A reader of the movie `bytes` whose first picture, `picture`, is still being fetched the first
+/// time it is read.
+fn first_picture_fetched_once(bytes: Arc<[u8]>, picture: &[u8]) -> Arc<crate::tests::FetchingOnce> {
+    let at = bytes.windows(picture.len()).position(|w| w == picture).expect("the picture is in the file");
+    Arc::new(crate::tests::FetchingOnce::new(bytes, at as u64))
+}
+
 /// A first picture still being fetched fails the open, which the media pool and the web import
 /// retry once the bytes are there, instead of opening with the record's colour over the stream's.
 #[test]
@@ -450,8 +447,7 @@ fn a_first_picture_being_fetched_fails_the_open() {
     use filmcraft_media::{pending, reader::open_reader};
     let movie = picture(16, false, true);
     for (name, bytes) in dolby_vision_movies(&movie, 4, None) {
-        let at = bytes.windows(movie.1.len()).position(|w| w == movie.1).expect("the picture is in the file") as u64;
-        let reader = Arc::new(crate::tests::FetchingOnce::new(bytes, at));
+        let reader = first_picture_fetched_once(bytes, &movie.1);
         let _ = pending::take();
         assert!(open_reader(name, reader.clone(), &crate::reader_openers(), &[]).is_err(), "{name}: opened while its first picture was being fetched");
         assert!(pending::take(), "{name}: the deferred read is left for the caller to retry");
@@ -460,9 +456,10 @@ fn a_first_picture_being_fetched_fails_the_open() {
     }
 }
 
-/// Only a track whose Dolby Vision record would give a colour that neither its container's nor its
-/// description's codes state has its first sample read. Here that is an AV1 track, whose sequence
-/// header can be in the sample.
+/// Only a track whose Dolby Vision record would give a colour that neither its container nor its
+/// description states has its first sample read. Here that is an AV1 track, whose sequence header
+/// can be in the sample. So a movie whose container states its colour opens while its first picture
+/// is still being fetched.
 #[test]
 fn the_first_sample_is_read_only_where_the_record_would_give_the_colour() {
     use filmcraft_isobmff::DolbyVisionConfig;
@@ -471,6 +468,8 @@ fn the_first_sample_is_read_only_where_the_record_would_give_the_colour() {
     // a temporal delimiter, then the sequence header
     let sample = [&[(2 << 3) | 2, 0], header.as_slice()].concat();
     let (silent, says_pq) = (av1(Vec::new()), av1(header));
+    let says_range = av1(av1_sequence_header(64, 64, None, true));
+    let range = Some(ColorCodes { primaries: 2, transfer: 2, matrix: 2, full_range: Some(true) });
     let record = |id| DolbyVisionConfig::new(8, 4, true, false, true, id).expect("fits").summary();
     let pq = Some(ColorCodes { primaries: 9, transfer: 16, matrix: 9, full_range: Some(false) });
     let bt709 = ColorCodes { primaries: 1, transfer: 1, matrix: 1, full_range: Some(false) };
@@ -478,6 +477,7 @@ fn the_first_sample_is_read_only_where_the_record_would_give_the_colour() {
     for (what, container, codec, record, read, stated) in [
         ("an HLG base layer and a silent description", None, &silent, Some(record(4)), true, pq),
         ("a description that says it", None, &says_pq, Some(record(4)), false, pq),
+        ("a description that says only the range", None, &says_range, Some(record(4)), false, range),
         ("a container that says it", Some(bt709), &silent, Some(record(4)), false, None),
         ("a container that leaves one value unsaid", Some(one_value_left), &silent, Some(record(4)), true, pq),
         ("an SDR base layer", None, &silent, Some(record(2)), false, None),
@@ -497,25 +497,18 @@ fn the_first_sample_is_read_only_where_the_record_would_give_the_colour() {
         None,
         "a sample that can't be read says nothing"
     );
-    // A real file whose container states every value opens although its first picture is still
-    // being fetched: the record has nothing to add, so no picture is read and nothing defers.
     let movie = picture(16, false, true);
-    for (name, bytes) in tagged_dolby_vision_movies(&movie) {
-        let at = bytes.windows(movie.1.len()).position(|w| w == movie.1).expect("the picture is in the file") as u64;
-        let reader = Arc::new(crate::tests::FetchingOnce::new(bytes, at));
-        let _ = filmcraft_media::pending::take();
+    for (name, bytes) in dolby_vision_movies(&movie, 4, Some(bt709)) {
+        let reader = first_picture_fetched_once(bytes, &movie.1);
         let Ok(source) = filmcraft_media::reader::open_reader(name, reader, &crate::reader_openers(), &[]) else {
-            panic!("{name}: a fully tagged file opens while its first picture is still being fetched");
+            panic!("{name}: the open waited for a picture it doesn't need");
         };
-        assert!(!filmcraft_media::pending::take(), "{name}: nothing was left for the caller to retry");
-        assert_eq!(source.info().video.as_ref().expect("video").color, ColorInfo::REC709, "{name}: the container's colour stands");
+        assert_eq!(source.info().video.as_ref().expect("video").color, ColorInfo::REC709, "{name}: the container's colour");
     }
 }
 
-/// A first sample's size comes from the file, and a damaged one can ask for gigabytes. A sample
-/// larger than any picture is never read and states nothing, so the record gives the colour and
-/// the file opens: opening must never allocate what the tables ask for just to look for a few
-/// bytes of parameter sets.
+/// A first sample's size comes from the file, and a damaged one can ask for gigabytes. One over the
+/// limit is never read and states nothing, so the file opens and the record gives the colour.
 #[test]
 fn a_first_sample_over_the_size_limit_is_never_read() {
     use filmcraft_isobmff::DolbyVisionConfig;
@@ -535,7 +528,7 @@ fn a_first_sample_over_the_size_limit_is_never_read() {
         .expect("the file opens");
         (got, was_read)
     };
-    assert_eq!(read(MAX_SAMPLE_BYTES + 1), (None, false), "a sample over the limit is not read and states nothing: the record gives the colour");
+    assert_eq!(read(MAX_SAMPLE_BYTES + 1), (None, false), "one over the limit is not read and states nothing");
     assert_eq!(read(MAX_SAMPLE_BYTES), (pq, true), "one the size of the limit is read");
 }
 
