@@ -472,7 +472,7 @@ fn color_of(
     });
     let explicit = container.is_some_and(|c| Matrix::from_code(c.matrix).is_some() || Transfer::from_code(c.transfer).is_some() || c.full_range == Some(true));
     let stream = match entry.map(|e| &e.codec) {
-        Some(codec) => crate::stream_color::stated_by_stream(codec, crate::stream_color::from_codec_config(codec), dolby_vision, first_sample)?,
+        Some(codec) => crate::stream_color::stated_by_stream(codec, container, crate::stream_color::from_codec_config(codec), dolby_vision, first_sample)?,
         None => None,
     };
     let mut sources: Vec<ColorCodes> = [container, stream].into_iter().flatten().collect();

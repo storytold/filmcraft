@@ -89,27 +89,31 @@ fn av1(config_obus: &[u8]) -> Option<ColorCodes> {
 }
 
 /// The colour the stream states for itself: `config`, what the track's description says, or where
-/// that says nothing, what the first sample says. An H.264, HEVC or AV1 track can keep its
-/// parameter sets in its samples alone, where the decoder finds them.
+/// the record would give a colour that `container` and `config` leave unsaid, what the first
+/// sample says. An H.264, HEVC or AV1 track can keep its parameter sets in its samples alone,
+/// where the decoder finds them.
 ///
-/// The sample is read only where the Dolby Vision `record` would give the colour otherwise, so no
-/// other file reads picture data when it opens. One still being fetched (`WouldBlock`) is an error:
-/// the open fails and is tried again once the bytes are there, instead of keeping the record's
-/// colour over what the stream says. One that can't be read says nothing.
+/// The sample is read only where [`record_adds_color`] says the record would add its colour to
+/// `container` and `config`, so a file whose own tags state the colour never reads picture data
+/// when it opens. One still being fetched (`WouldBlock`) is an error: the open fails and is tried
+/// again once the bytes are there, instead of keeping the record's colour over what the stream
+/// says. One that can't be read, or that says nothing, leaves `config`.
 pub fn stated_by_stream(
     codec: &CodecConfig,
+    container: Option<ColorCodes>,
     config: Option<ColorCodes>,
     record: Option<DolbyVisionSummary>,
     first_sample: impl FnOnce() -> std::io::Result<Vec<u8>>,
 ) -> crate::Result<Option<ColorCodes>> {
     let in_band = matches!(codec, CodecConfig::Avc(_) | CodecConfig::Hevc(_) | CodecConfig::Av1(_));
-    if config.is_some() || !in_band || record.and_then(base_layer_color).is_none() {
+    let tags: Vec<ColorCodes> = [container, config].into_iter().flatten().collect();
+    if !in_band || !record_adds_color(record, &tags) {
         return Ok(config);
     }
     match first_sample() {
-        Ok(sample) => Ok(from_first_sample(codec, &sample)),
+        Ok(sample) => Ok(from_first_sample(codec, &sample).or(config)),
         Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => Err(crate::CodecError::Container(e.to_string())),
-        Err(_) => Ok(None),
+        Err(_) => Ok(config),
     }
 }
 
@@ -136,13 +140,22 @@ pub fn base_layer_color(record: DolbyVisionSummary) -> Option<ColorCodes> {
     Some(ColorCodes { primaries: 9, transfer, matrix: 9, full_range: None })
 }
 
+/// Whether the `record` would add its base layer's colour to `sources`: it names a base layer,
+/// and `sources` leave a value for it to state. The one question that says whether the record
+/// gives the colour, asked both before reading a file's first sample and when the colour is made.
+pub fn record_adds_color(record: Option<DolbyVisionSummary>, sources: &[ColorCodes]) -> bool {
+    record.and_then(base_layer_color).is_some() && assumed(sources) != ColorAssumed::default()
+}
+
 /// Adds the base layer's colour after `sources` when they leave a value unsaid, and returns whether
 /// it did. A decoder never sees the Dolby Vision record, so its frames then need the stream's
 /// resolved colour in place of their own.
 pub fn add_base_layer(sources: &mut Vec<ColorCodes>, record: Option<DolbyVisionSummary>) -> bool {
-    let added = record.and_then(base_layer_color).filter(|_| assumed(sources) != ColorAssumed::default());
-    sources.extend(added);
-    added.is_some()
+    if !record_adds_color(record, sources) {
+        return false;
+    }
+    sources.extend(record.and_then(base_layer_color));
+    true
 }
 
 /// Colour from the code points a file signals, most authoritative first (the container's colour

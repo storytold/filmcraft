@@ -259,7 +259,7 @@ fn color_from(
     // stretched their pictures a second time and crushed everything below code 16. A VUI can only
     // say full range when it signals the range at all (`video_signal_type_present_flag`).
     let record = entry.video.as_ref().and_then(|v| v.dolby_vision.as_ref()).map(filmcraft_isobmff::DolbyVisionConfig::summary);
-    let stream = crate::stream_color::stated_by_stream(&entry.codec, stream, record, first_sample)?;
+    let stream = crate::stream_color::stated_by_stream(&entry.codec, colr, stream, record, first_sample)?;
     let colr = match (colr, stream) {
         (Some(c), Some(s)) if c.full_range == Some(false) && s.full_range == Some(true) => Some(ColorCodes { full_range: None, ..c }),
         (c, _) => c,

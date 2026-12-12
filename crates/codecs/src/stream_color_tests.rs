@@ -385,6 +385,24 @@ fn dolby_vision_movies((hvcc, data): &(Vec<u8>, Vec<u8>), id: u8, container: Opt
     [("clip.mkv", mkv), ("clip.mp4", one_sample_mp4(entry, data))]
 }
 
+/// The same one-picture movies with a container that states every value (BT. 709) and a Dolby
+/// Vision record naming the HLG base layer: the record has nothing left to add, so opening one
+/// reads no picture data.
+fn tagged_dolby_vision_movies((hvcc, data): &(Vec<u8>, Vec<u8>)) -> [(&'static str, Arc<[u8]>); 2] {
+    use filmcraft_isobmff::{ColorInfo::Nclx, DolbyVisionConfig};
+    use filmcraft_matroska::{BlockAdditionMapping, Color};
+    let record = DolbyVisionConfig::new(8, 4, true, false, true, 4).expect("fits");
+    let mkv = one_frame_mkv(hvcc.clone(), (PICTURE.0.into(), PICTURE.1.into()), data, |spec| {
+        spec.block_addition_mappings = vec![BlockAdditionMapping::dolby_vision(&record)];
+        spec.color = Some(Color { primaries: Some(1), transfer_characteristics: Some(1), matrix_coefficients: Some(1), range: Some(1), ..Default::default() });
+    });
+    let mut entry = SampleEntry::hevc(HevcConfig::parse(hvcc).expect("hvcC"), PICTURE.0, PICTURE.1);
+    let video = entry.video.as_mut().expect("a picture entry");
+    video.color = Some(Nclx { primaries: 1, transfer: 1, matrix: 1, full_range: false });
+    video.dolby_vision = Some(record);
+    [("clip.mkv", mkv), ("clip.mp4", one_sample_mp4(entry, data))]
+}
+
 /// BT.2020 in limited range with the transfer `transfer`, as an HDR base layer is.
 fn hdr(transfer: Transfer) -> ColorInfo {
     ColorInfo { matrix: Matrix::Bt2020Ncl, transfer, primaries: Primaries::Bt2020, range: Range::Limited }
@@ -442,8 +460,9 @@ fn a_first_picture_being_fetched_fails_the_open() {
     }
 }
 
-/// Only a track whose Dolby Vision record would give a colour that its description doesn't state has
-/// its first sample read. Here that is an AV1 track, whose sequence header can be in the sample.
+/// Only a track whose Dolby Vision record would give a colour that neither its container's nor its
+/// description's codes state has its first sample read. Here that is an AV1 track, whose sequence
+/// header can be in the sample.
 #[test]
 fn the_first_sample_is_read_only_where_the_record_would_give_the_colour() {
     use filmcraft_isobmff::DolbyVisionConfig;
@@ -454,22 +473,43 @@ fn the_first_sample_is_read_only_where_the_record_would_give_the_colour() {
     let (silent, says_pq) = (av1(Vec::new()), av1(header));
     let record = |id| DolbyVisionConfig::new(8, 4, true, false, true, id).expect("fits").summary();
     let pq = Some(ColorCodes { primaries: 9, transfer: 16, matrix: 9, full_range: Some(false) });
-    for (what, codec, record, read, stated) in [
-        ("an HLG base layer and a silent description", &silent, Some(record(4)), true, pq),
-        ("a description that says it", &says_pq, Some(record(4)), false, pq),
-        ("an SDR base layer", &silent, Some(record(2)), false, None),
-        ("no record", &silent, None, false, None),
+    let bt709 = ColorCodes { primaries: 1, transfer: 1, matrix: 1, full_range: Some(false) };
+    let one_value_left = ColorCodes { primaries: 2, transfer: 16, matrix: 2, full_range: None };
+    for (what, container, codec, record, read, stated) in [
+        ("an HLG base layer and a silent description", None, &silent, Some(record(4)), true, pq),
+        ("a description that says it", None, &says_pq, Some(record(4)), false, pq),
+        ("a container that says it", Some(bt709), &silent, Some(record(4)), false, None),
+        ("a container that leaves one value unsaid", Some(one_value_left), &silent, Some(record(4)), true, pq),
+        ("an SDR base layer", None, &silent, Some(record(2)), false, None),
+        ("no record", None, &silent, None, false, None),
     ] {
         let mut was_read = false;
         let first_sample = || {
             was_read = true;
             Ok(sample.clone())
         };
-        let got = stated_by_stream(codec, from_codec_config(codec), record, first_sample).expect("the sample is there");
+        let got = stated_by_stream(codec, container, from_codec_config(codec), record, first_sample).expect("the sample is there");
         assert_eq!((got, was_read), (stated, read), "{what}");
     }
     let unreadable = || Err(std::io::Error::other("a damaged file"));
-    assert_eq!(stated_by_stream(&silent, None, Some(record(4)), unreadable).expect("not a pending read"), None, "a sample that can't be read says nothing");
+    assert_eq!(
+        stated_by_stream(&silent, None, None, Some(record(4)), unreadable).expect("not a pending read"),
+        None,
+        "a sample that can't be read says nothing"
+    );
+    // A real file whose container states every value opens although its first picture is still
+    // being fetched: the record has nothing to add, so no picture is read and nothing defers.
+    let movie = picture(16, false, true);
+    for (name, bytes) in tagged_dolby_vision_movies(&movie) {
+        let at = bytes.windows(movie.1.len()).position(|w| w == movie.1).expect("the picture is in the file") as u64;
+        let reader = Arc::new(crate::tests::FetchingOnce::new(bytes, at));
+        let _ = filmcraft_media::pending::take();
+        let Ok(source) = filmcraft_media::reader::open_reader(name, reader, &crate::reader_openers(), &[]) else {
+            panic!("{name}: a fully tagged file opens while its first picture is still being fetched");
+        };
+        assert!(!filmcraft_media::pending::take(), "{name}: nothing was left for the caller to retry");
+        assert_eq!(source.info().video.as_ref().expect("video").color, ColorInfo::REC709, "{name}: the container's colour stands");
+    }
 }
 
 #[test]
