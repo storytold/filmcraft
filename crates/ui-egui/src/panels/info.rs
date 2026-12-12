@@ -57,6 +57,18 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
                             if let Some(audio) = media.info.audio() {
                                 line(ui, tl!("Audio"), format!("{} Hz - {} ch - {}", audio.sample_rate, audio.channels, audio.codec));
                             }
+                            // audio streams placement leaves out because nothing decodes them (#2758)
+                            let skipped: Vec<String> = media
+                                .info
+                                .audio_streams
+                                .iter()
+                                .enumerate()
+                                .filter(|(_, a)| !a.can_decode())
+                                .map(|(k, a)| format!("#{} ({})", k.saturating_add(1), a.codec))
+                                .collect();
+                            if !skipped.is_empty() {
+                                line(ui, tl!("Audio not decodable"), skipped.join(", "));
+                            }
                         }
                         line(ui, tl!("Duration"), format_time(item.duration(), rate, false, TimeDisplay::Timecode, 48000));
                     }

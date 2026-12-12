@@ -11,7 +11,9 @@ use filmcraft_project::marked_end;
 // ---------------------------------------------------------------------------------------------
 
 pub(super) fn sequence_from_clip(s: &mut Session, p: &Value) -> Result<Value> {
-    s.one_undo_step("New Sequence From Clip", |s| new_sequence_from_clip(s, p))
+    // one undo step; a placement that fails (media whose only audio can't be decoded, #2758) takes
+    // the new sequence back with it rather than leaving it empty
+    s.one_undo_step_or_none("New Sequence From Clip", |s| new_sequence_from_clip(s, p))
 }
 
 fn new_sequence_from_clip(s: &mut Session, p: &Value) -> Result<Value> {
@@ -30,7 +32,8 @@ fn new_sequence_from_clip(s: &mut Session, p: &Value) -> Result<Value> {
     let channels = media_root(&s.project, first).and_then(|(_, m, _)| m.info.audio().map(|a| a.channels)).unwrap_or(2);
     let n_audio = media_root(&s.project, first)
         .map(|(_, m, _)| {
-            crate::commands::audio_placement_specs(m.interpret.audio_channels.as_ref().map_or(&[], |a| a.clips.as_slice()), m.info.audio_streams.len()).len()
+            let decodable: Vec<bool> = m.info.audio_streams.iter().map(|a| a.can_decode()).collect();
+            crate::commands::audio_placement_specs(m.interpret.audio_channels.as_ref().map_or(&[], |a| a.clips.as_slice()), &decodable).len()
         })
         .unwrap_or(1);
     let name = pi.name.clone();
@@ -180,6 +183,7 @@ pub(super) fn offline_file(s: &mut Session, p: &Value) -> Result<Value> {
                 channels: u64_p(p, "channels").unwrap_or(2).max(1) as u32,
                 codec: String::new(),
                 bits_per_sample: None,
+                decodable: true,
             })
             .into_iter()
             .collect(),

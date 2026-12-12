@@ -313,6 +313,12 @@ Notes:
   an audio track given as `track` places the sound alone, on that track.
   The clip lands on the frame grid: its start and its end (`time + duration`) each snap to the
   nearest frame.
+  Audio streams FilmCraft can't decode (probe and `file.mediaProperties` mark them
+  `"decodable": false`, such as an iPhone's Apple Positional Audio `apac` stream) get no clip:
+  the decodable ones go on from `audioTrack` in file order, and the reply lists the left-out ones
+  under `skippedAudioStreams`. Video media none of whose audio decodes places its picture only;
+  audio-only media with no decodable stream has nothing to place, so `timeline.place` returns an
+  error naming the codecs.
 - `sequence.inspect` reports `durationFrames` as the number of frames, at the sequence's frame
   rate, that an Entire Sequence export renders: a sequence that ends partway through a frame
   counts that frame. An empty sequence is the exception: it reports 0, and its export renders one
