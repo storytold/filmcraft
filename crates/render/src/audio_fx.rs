@@ -377,7 +377,7 @@ fn run(chain: &mut Chain, item: &TrackItem, in0: i64, input: &mut [Vec<f32>], sr
 /// raw planar audio (2 channels, or 6 on a 5.1 track) for timeline samples `[x0, x0 + len)`
 /// (silence outside the clip).
 pub fn process(item: &TrackItem, a0: i64, n: usize, sr: u32, read: &dyn Fn(i64, usize) -> Vec<Vec<f32>>) -> Vec<Vec<f32>> {
-    process_for_source(item, a0, n, sr, read, None)
+    process_for_source(item, a0, n, sr, read, None, &None)
 }
 
 pub(crate) fn process_for_source(
@@ -387,17 +387,19 @@ pub(crate) fn process_for_source(
     sr: u32,
     read: &dyn Fn(i64, usize) -> Vec<Vec<f32>>,
     source: Option<&SharedSource>,
+    errors: &Option<crate::audio::DecodeErrors>,
 ) -> Vec<Vec<f32>> {
+    let outcome_before = crate::audio::sink_outcome(errors);
     let width = read(a0, 0).len().max(1);
     let key = (item.id.0, structure_hash(item), sr, width, source.map(|s| SourceIdentity(Arc::downgrade(s))));
     let taken = {
         let mut c = cache().lock().unwrap_or_else(|e| e.into_inner());
         c.get_mut(&key).and_then(|v| v.iter().position(|ch| ch.next_out == a0).map(|i| v.swap_remove(i)))
     };
-    let (mut chain, mut input, skip) = match taken {
+    let (mut chain, mut input, skip, took) = match taken {
         Some(chain) => {
             let l = chain.latency as i64;
-            (chain, read(a0 + l, n), 0usize)
+            (chain, read(a0 + l, n), 0usize, true)
         }
         None => {
             let act = active(item);
@@ -413,21 +415,47 @@ pub(crate) fn process_for_source(
             let latency = fx.iter().map(|d| d.latency()).sum::<usize>();
             let chain = Chain { fx, latency, next_out: a0 - pre as i64 };
             let x0 = a0 - pre as i64;
-            (chain, read(x0 + latency as i64, pre + n), pre)
+            (chain, read(x0 + latency as i64, pre + n), pre, false)
         }
     };
+    if crate::audio::sink_outcome(errors) != outcome_before {
+        // A read in this call deferred or failed: the input holds silence where it fell
+        // short, so do not run the chain on it. A taken chain goes back untouched (its
+        // next_out is still this call's start) for the retry to continue from exactly
+        // there — dropping it would lose effect tails older than the pre-roll. A fresh
+        // chain is dropped; the retry re-primes it from the now-ready reads.
+        if took {
+            let mut c = cache().lock().unwrap_or_else(|e| e.into_inner());
+            let v = c.entry(key).or_default();
+            v.retain(|ch| ch.next_out != chain.next_out);
+            v.push(chain);
+            if v.len() > 4 {
+                v.remove(0);
+            }
+            if c.len() > 256 {
+                c.clear();
+            }
+        }
+        return input.iter().map(|c| c[skip..].to_vec()).collect();
+    }
     let in0 = chain.next_out + chain.latency as i64;
     run(&mut chain, item, in0, &mut input, sr);
     chain.next_out = a0 + n as i64;
     let out: Vec<Vec<f32>> = input.iter().map(|c| c[skip..].to_vec()).collect();
-    let mut c = cache().lock().unwrap_or_else(|e| e.into_inner());
-    let v = c.entry(key).or_default();
-    v.push(chain);
-    if v.len() > 4 {
-        v.remove(0);
-    }
-    if c.len() > 256 {
-        c.clear();
+    // Publish the chain only for a clean read: a deferred (or failed) read fed silence
+    // through it, and the retry must re-prime a fresh chain instead of inheriting that
+    // state. A stale chain parked at the same position is replaced, never kept alongside.
+    if crate::audio::sink_outcome(errors) == outcome_before {
+        let mut c = cache().lock().unwrap_or_else(|e| e.into_inner());
+        let v = c.entry(key).or_default();
+        v.retain(|ch| ch.next_out != chain.next_out);
+        v.push(chain);
+        if v.len() > 4 {
+            v.remove(0);
+        }
+        if c.len() > 256 {
+            c.clear();
+        }
     }
     out
 }

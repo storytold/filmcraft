@@ -94,6 +94,8 @@ pub enum ExportError {
     Io(String),
     #[error("encode: {0}")]
     Encode(String),
+    #[error("decode: {0}")]
+    Decode(String),
     #[error("cancelled")]
     Cancelled,
 }

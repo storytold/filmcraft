@@ -265,6 +265,50 @@ fn auto_match_hits_the_target_loudness() {
     }
 }
 
+/// A source that defers its first audio read (a web reader whose bytes are still loading),
+/// then serves the real source.
+struct DefersFirstAudio(filmcraft_media::SharedSource, std::sync::atomic::AtomicBool);
+
+impl filmcraft_media::MediaSource for DefersFirstAudio {
+    fn info(&self) -> &filmcraft_media::MediaInfo {
+        self.0.info()
+    }
+    fn video_frame(&self, req: filmcraft_media::FrameRequest) -> filmcraft_media::Result<Arc<filmcraft_frame::VideoFrame>> {
+        self.0.video_frame(req)
+    }
+    fn audio(&self, start: i64, frames: usize, sample_rate: u32) -> filmcraft_media::Result<filmcraft_frame::AudioBuffer> {
+        self.audio_stream(0, start, frames, sample_rate)
+    }
+    fn audio_stream(&self, stream: usize, start: i64, frames: usize, sample_rate: u32) -> filmcraft_media::Result<filmcraft_frame::AudioBuffer> {
+        if !self.1.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            filmcraft_media::pending::mark();
+            return Err(filmcraft_media::MediaError::Decode("media data is still loading".into()));
+        }
+        self.0.audio_stream(stream, start, frames, sample_rate)
+    }
+}
+
+/// A clip whose audio is still loading is not measured as silence: Auto-Match writes no match
+/// from a partial measurement, and the retry succeeds once the media has arrived.
+#[test]
+fn auto_match_does_not_measure_loading_audio_as_silence() {
+    let sig = speech(6.0, 0.3, |t| (t % 3.0) < 2.2);
+    let (mut s, c) = session_with(&[(sig, 0.0)]);
+    let c = c[0];
+    s.execute("essentialSound.setType", json!({"clips": [c.0], "type": "dialogue"})).unwrap();
+    let item_id = item(&s, c).item;
+    let provider = s.media.provider(s.project.clone(), s.services.clone());
+    let inner = filmcraft_render::SourceProvider::source(&provider, item_id).expect("the clip's source");
+    s.media.insert(item_id, Arc::new(DefersFirstAudio(inner, std::sync::atomic::AtomicBool::new(false))));
+    let err = s.execute("essentialSound.autoMatch", json!({"clips": [c.0]})).unwrap_err();
+    assert!(err.to_string().contains("still loading"), "{err}");
+    assert!(item(&s, c).essential.as_ref().is_some_and(|st| st.loudness.gain_db == 0.0), "no match was written from a partial measurement");
+    // the retry measures the whole clip and writes the match
+    let r = s.execute("essentialSound.autoMatch", json!({"clips": [c.0]})).unwrap();
+    assert!(r["clips"][0]["measuredLufs"].as_f64().is_some());
+    assert!(item(&s, c).essential.as_ref().is_some_and(|st| st.loudness.gain_db != 0.0), "the retry matched the clip");
+}
+
 /// #296: a mono file measured ~3 LU too loud. The same speech imported as a 1-channel WAV and as
 /// a dual-mono stereo WAV must measure 3.01 LU apart (the stereo pair carries twice the energy),
 /// the mono clip must agree with a one-channel BS.1770 meter over the file (what ffmpeg's

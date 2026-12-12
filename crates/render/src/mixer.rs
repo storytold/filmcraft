@@ -53,7 +53,7 @@ use filmcraft_time::Tick;
 use rayon::prelude::*;
 
 use crate::SourceProvider;
-use crate::audio::{pan_gains, track_input_at};
+use crate::audio::{DecodeErrors, pan_gains, track_input_at};
 use crate::audio_fx::{Mapping, mapping};
 
 /// Strip id of the Mix (master) track in [`LiveMix`] and commands.
@@ -557,7 +557,7 @@ struct StripState {
     delays: Vec<DelayLine>,
 }
 
-struct GraphState {
+pub(crate) struct GraphState {
     next_out: i64,
     strips: Vec<StripState>,
     latency: usize,
@@ -888,11 +888,47 @@ fn run_strip(plan: &Plan, si: usize, st: &mut StripState, mut buf: Bus, run: Str
 /// Mix's width (2 channels, or 6 in L, R, C, LFE, Ls, Rs order for a 5.1 Mix). `live` adds the UI's
 /// held controls and receives the meters.
 pub fn mix_graph(project: &Project, seq: &Sequence, start: i64, frames: usize, sources: &dyn SourceProvider, live: Option<&LiveMix>) -> AudioBuffer {
-    mix_graph_at(project, seq, start, frames, sources, live, 0)
+    mix_graph_at(project, seq, start, frames, sources, live, GraphAt::root(None))
 }
 
-/// [`mix_graph`] for a sequence `depth` nests down from the one being mixed (see
-/// [`crate::MAX_NEST_DEPTH`]).
+/// Where in the nesting a graph mix runs: how many sequences deep it is (see
+/// [`crate::MAX_NEST_DEPTH`]), and the checked read's failure sink (`None` plays a failed read
+/// silent, for live playback).
+#[derive(Clone)]
+pub(crate) struct GraphAt {
+    pub(crate) depth: u32,
+    pub(crate) errors: Option<DecodeErrors>,
+}
+
+impl GraphAt {
+    fn root(errors: Option<DecodeErrors>) -> Self {
+        GraphAt { depth: 0, errors }
+    }
+}
+
+/// [`mix_graph`] as a checked read: the first clip audio read that fails (a decode error, other
+/// than a pending still-loading read) makes the mix an `Err` instead of playing that part silent.
+/// A recorded decode failure wins over pending reads in the same mix; a pending-only mix leaves
+/// the caller's pending flag set instead (see `crate::audio::finish_checked_read`), so the
+/// stepped export retries the step. Export mixes through here; live playback uses [`mix_graph`],
+/// which never stops for one clip.
+pub fn mix_graph_checked(
+    project: &Project,
+    seq: &Sequence,
+    start: i64,
+    frames: usize,
+    sources: &dyn SourceProvider,
+    live: Option<&LiveMix>,
+) -> filmcraft_media::Result<AudioBuffer> {
+    let errors = crate::audio::new_decode_errors();
+    let buf = mix_graph_at(project, seq, start, frames, sources, live, GraphAt::root(Some(errors.clone())));
+    match crate::audio::finish_checked_read(&errors) {
+        Some(e) => Err(e),
+        None => Ok(buf),
+    }
+}
+
+/// [`mix_graph`] at the nesting position and failure sink in `at`.
 pub(crate) fn mix_graph_at(
     project: &Project,
     seq: &Sequence,
@@ -900,7 +936,7 @@ pub(crate) fn mix_graph_at(
     frames: usize,
     sources: &dyn SourceProvider,
     live: Option<&LiveMix>,
-    depth: u32,
+    at: GraphAt,
 ) -> AudioBuffer {
     // the same bounded clock `audio::nested_mix` sizes its requests with: a damaged rate (1 Hz)
     // would otherwise multiply every nested request by the clamp at each level
@@ -908,12 +944,32 @@ pub(crate) fn mix_graph_at(
     let ovs = live.filter(|l| l.is_active()).map(LiveMix::overrides).unwrap_or_default();
     let plan = Plan::build(seq, &ovs);
     let key = plan.structure_hash(sr);
-    let taken = {
-        let mut c = lock(cache());
-        c.get_mut(&key).and_then(|v| v.iter().position(|g| g.next_out == start).map(|i| v.swap_remove(i)))
+    let outcome_before = crate::audio::sink_outcome(&at.errors);
+    // A nested graph's state is staged in the checked sink and committed to the cache only
+    // when the enclosing chunk commits (see the publish below), so a parent abort cannot
+    // strand an advanced child state a retry would misread as its starting state.
+    let taken = match &at.errors {
+        Some(sink) => {
+            let mut slot = sink.lock().unwrap_or_else(|p| p.into_inner());
+            match slot.staged.iter().position(|(k, g)| *k == key && g.next_out == start).map(|i| slot.staged.swap_remove(i)) {
+                Some((_, st)) => Some((st, true)),
+                None => {
+                    drop(slot);
+                    None
+                }
+            }
+        }
+        None => None,
     };
-    let (mut st, skip) = match taken {
-        Some(st) => (st, 0usize),
+    let taken = match taken {
+        Some(pair) => Some(pair),
+        None => {
+            let mut c = lock(cache());
+            c.get_mut(&key).and_then(|v| v.iter().position(|g| g.next_out == start).map(|i| (v.swap_remove(i), false)))
+        }
+    };
+    let (mut st, skip, took_state, took_from_staged) = match taken {
+        Some((st, from_staged)) => (st, 0usize, true, from_staged),
         None => {
             // refused: silence in the Mix's own width (6 channels for a 5.1 Mix)
             let refused = || AudioBuffer::silence(sr, plan.strips.last().map_or(2, |s| s.width), frames);
@@ -930,7 +986,7 @@ pub(crate) fn mix_graph_at(
                 return refused();
             };
             let pre = plan.preroll(Tick::from_units(start, sr as i64), sr).max(st.latency);
-            (st, pre)
+            (st, pre, false, false)
         }
     };
     let lat = st.latency as i64;
@@ -940,29 +996,76 @@ pub(crate) fn mix_graph_at(
     let mut bus: Vec<Option<Bus>> = (0..ns).map(|_| None).collect();
     let mut meters: Vec<(TrackId, Vec<f32>)> = Vec::new();
     let range = filmcraft_time::TimeRange::from_bounds(Tick::from_units(x0, sr as i64), Tick::from_units(x0 + total as i64, sr as i64));
-    // tracks: independent, in parallel
+    // Tracks, in two phases: first read every track's input without touching any strip
+    // state, then (only if no read deferred or failed) run the strips. A deferred chunk
+    // therefore aborts before any effect state advances, and its taken graph state goes
+    // back untouched for the retry to continue from exactly there.
     let ntr = plan.strips.iter().take_while(|s| s.kind == Kind::Track).count();
+    let inputs: Vec<Option<Bus>> = {
+        let (track_states, _rest) = st.strips.split_at_mut(ntr);
+        track_states
+            .par_iter_mut()
+            .enumerate()
+            .map(|(si, ss)| {
+                let s = &plan.strips[si];
+                if s.silent {
+                    return None;
+                }
+                let has_clips = s.track.items.iter().any(|i| i.enabled && i.range().overlaps(&range));
+                if !has_clips && s.pre.is_empty() && s.post.is_empty() && ss.delays.iter().all(DelayLine::is_empty) {
+                    return None;
+                }
+                if has_clips {
+                    let mut v =
+                        track_input_at(project, &s.track, crate::audio::Window { start: x0, frames: total, sr }, sources, &ovs, at.depth, &at.errors).channels;
+                    v.resize(s.width, vec![0.0; total]);
+                    Some(v)
+                } else {
+                    Some(silent(s.width, total))
+                }
+            })
+            .collect()
+    };
+    if crate::audio::sink_outcome(&at.errors) != outcome_before {
+        // Aborted chunk: nothing ran, so the taken state (if any) is still the pre-chunk
+        // state — park it back at this start for the retry to take. The output is silence;
+        // the checked caller discards this chunk and retries it.
+        // Discard nested states staged by this attempt first (see above), then park the
+        // taken state back where it came from.
+        if let Some(sink) = &at.errors {
+            sink.lock().unwrap_or_else(|p| p.into_inner()).staged.clear();
+        }
+        if took_state {
+            if took_from_staged {
+                if let Some(sink) = &at.errors {
+                    let mut slot = sink.lock().unwrap_or_else(|p| p.into_inner());
+                    slot.staged.retain(|(k, g)| *k != key || g.next_out != st.next_out);
+                    slot.staged.push((key, st));
+                }
+            } else {
+                let mut c = lock(cache());
+                let v = c.entry(key).or_default();
+                v.retain(|g| g.next_out != st.next_out);
+                v.push(st);
+                if v.len() > 4 {
+                    v.remove(0);
+                }
+            }
+        }
+        return AudioBuffer::silence(sr, plan.strips.last().map_or(2, |s| s.width), frames);
+    }
     let (track_states, rest) = st.strips.split_at_mut(ntr);
     let track_outs: Vec<Option<StripOut>> = track_states
         .par_iter_mut()
+        .zip(inputs)
         .enumerate()
-        .map(|(si, ss)| {
+        .map(|(si, (ss, input))| {
             let s = &plan.strips[si];
             if s.silent {
                 ss.delays.iter_mut().for_each(DelayLine::clear);
                 return None;
             }
-            let has_clips = s.track.items.iter().any(|i| i.enabled && i.range().overlaps(&range));
-            if !has_clips && s.pre.is_empty() && s.post.is_empty() && ss.delays.iter().all(DelayLine::is_empty) {
-                return None;
-            }
-            let input = if has_clips {
-                let mut v = track_input_at(project, &s.track, crate::audio::Window { start: x0, frames: total, sr }, sources, &ovs, depth).channels;
-                v.resize(s.width, vec![0.0; total]);
-                v
-            } else {
-                silent(s.width, total)
-            };
+            let input = input?;
             Some(run_strip(&plan, si, ss, input, StripRun { x0, skip, sr, ovs: &ovs }))
         })
         .collect();
@@ -999,16 +1102,49 @@ pub(crate) fn mix_graph_at(
             out = fin;
         }
     }
-    st.next_out = start + frames as i64;
-    {
-        let mut c = lock(cache());
-        let v = c.entry(key).or_default();
-        v.push(st);
-        if v.len() > 4 {
-            v.remove(0);
-        }
-        if c.len() > 64 {
-            c.clear();
+    // Publish the graph state only for a clean chunk: a deferred or failed read fed silence
+    // through the strips, and a retry of this chunk must not inherit that state (it builds
+    // fresh with pre-roll instead, reading the now-ready audio). A stale state parked at the
+    // same next position is replaced, never kept alongside the new one.
+    if crate::audio::sink_outcome(&at.errors) == outcome_before {
+        st.next_out = start + frames as i64;
+        if at.depth > 0 && at.errors.is_some() {
+            // Nested reads stage their advanced states in the sink; the enclosing chunk
+            // commits them to the cache only when it commits itself (below), so a parent
+            // abort discards them instead of stranding a state past the retry's start.
+            if let Some(sink) = &at.errors {
+                sink.lock().unwrap_or_else(|p| p.into_inner()).staged.push((key, st));
+            }
+        } else {
+            let mut c = lock(cache());
+            let v = c.entry(key).or_default();
+            v.retain(|g| g.next_out != st.next_out);
+            v.push(st);
+            if v.len() > 4 {
+                v.remove(0);
+            }
+            if c.len() > 64 {
+                c.clear();
+            }
+            drop(c);
+            if at.depth == 0
+                && let Some(sink) = &at.errors
+            {
+                let staged: Vec<(u64, GraphState)> = std::mem::take(&mut sink.lock().unwrap_or_else(|p| p.into_inner()).staged);
+                let mut c = lock(cache());
+                for (k, staged_st) in staged {
+                    let v = c.entry(k).or_default();
+                    v.retain(|g| g.next_out != staged_st.next_out);
+                    v.push(staged_st);
+                    if v.len() > 4 {
+                        v.remove(0);
+                    }
+                }
+                // the global limit counts the staged publications too, not just this graph's
+                if c.len() > 64 {
+                    c.clear();
+                }
+            }
         }
     }
     if let Some(l) = live {

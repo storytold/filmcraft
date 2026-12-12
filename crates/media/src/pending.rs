@@ -49,17 +49,20 @@ pub fn requested_chunk() -> Option<u64> {
     REQUESTED_CHUNK.with(Cell::get)
 }
 
+/// The message returned by the pending-read error constructors.
+pub const WOULD_BLOCK_MESSAGE: &str = "media data is still loading";
+
 /// The error a deferring reader returns.
 pub fn would_block() -> std::io::Error {
     mark();
-    std::io::Error::new(std::io::ErrorKind::WouldBlock, "media data is still loading")
+    std::io::Error::new(std::io::ErrorKind::WouldBlock, WOULD_BLOCK_MESSAGE)
 }
 
 /// [`would_block`] for a reader that can say how many bytes of its source are available now.
 pub fn would_block_with(available: u64) -> std::io::Error {
     mark();
     AVAILABLE.with(|a| a.set(Some(available)));
-    std::io::Error::new(std::io::ErrorKind::WouldBlock, "media data is still loading")
+    std::io::Error::new(std::io::ErrorKind::WouldBlock, WOULD_BLOCK_MESSAGE)
 }
 
 /// [`would_block_with`] for a reader that knows the first unavailable chunk it requested.

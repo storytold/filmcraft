@@ -250,6 +250,7 @@ impl AudioEffect for Gate {
 /// that long before the peak and has reached its target when the peak leaves the delay line. The
 /// delay line is always the longest look-ahead, so the latency does not change with the
 /// parameter. A final clip at the ceiling guarantees the sample peak never exceeds it.
+#[derive(Clone)]
 pub struct Limiter {
     pv: ParamValues,
     sr: f32,

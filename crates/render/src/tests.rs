@@ -372,6 +372,64 @@ fn audio_fx_chain_is_continuous_and_random_access_matches() {
     assert!(diff > 1e-3, "delay had no effect");
 }
 
+/// A source that defers reads starting in `[48_000, 96_000)` once (still loading), then serves.
+struct DeferOnceInRange {
+    inner: SharedSource,
+    deferred: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl MediaSource for DeferOnceInRange {
+    fn info(&self) -> &filmcraft_media::MediaInfo {
+        self.inner.info()
+    }
+    fn video_frame(&self, req: filmcraft_media::FrameRequest) -> filmcraft_media::Result<Arc<filmcraft_frame::VideoFrame>> {
+        self.inner.video_frame(req)
+    }
+    fn audio(&self, start: i64, frames: usize, sample_rate: u32) -> filmcraft_media::Result<filmcraft_frame::AudioBuffer> {
+        self.audio_stream(0, start, frames, sample_rate)
+    }
+    fn audio_stream(&self, stream: usize, start: i64, frames: usize, sample_rate: u32) -> filmcraft_media::Result<filmcraft_frame::AudioBuffer> {
+        if (48_000..96_000).contains(&start) && !self.deferred.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            filmcraft_media::pending::mark();
+            return Err(filmcraft_media::MediaError::Decode(filmcraft_media::pending::WOULD_BLOCK_MESSAGE.into()));
+        }
+        self.inner.audio_stream(stream, start, frames, sample_rate)
+    }
+}
+
+/// A chunk whose read defers must not publish its mixer graph state: the retry of that chunk
+/// (and the chunk after it) must match the uninterrupted mix, echoes included.
+#[test]
+fn a_deferred_chunk_does_not_publish_mixer_state() {
+    let _ = filmcraft_media::pending::take();
+    let effects = &[("delay", &[("delay", 0.05), ("feedback", 50.0), ("mix", 50.0)][..])];
+    let checked = |p: &Project, seq: ItemId, map: &SourceMap, start: i64| {
+        audio::mix_sequence_checked(p, p.sequence(seq).unwrap(), start, 48_000, map).unwrap().channels[0].clone()
+    };
+
+    let (p, seq, map) = tone_with(effects);
+    let mut reference_chunks = Vec::new();
+    for s in [0, 48_000, 96_000] {
+        reference_chunks.push(checked(&p, seq, &map, s));
+    }
+
+    let (p2, seq2, mut map2) = tone_with(effects);
+    let id = *map2.0.keys().next().unwrap();
+    let inner = map2.0.get(&id).unwrap().clone();
+    map2.0.insert(id, Arc::new(DeferOnceInRange { inner, deferred: Arc::new(std::sync::atomic::AtomicBool::new(false)) }));
+    let mut resumed_chunks = Vec::new();
+    resumed_chunks.push(checked(&p2, seq2, &map2, 0));
+    let deferred = audio::mix_sequence_checked(&p2, p2.sequence(seq2).unwrap(), 48_000, 48_000, &map2);
+    assert!(deferred.is_ok(), "a deferred chunk plays silence in the attempt: {deferred:?}");
+    assert!(filmcraft_media::pending::take(), "the deferred chunk marked pending");
+    resumed_chunks.push(checked(&p2, seq2, &map2, 48_000));
+    resumed_chunks.push(checked(&p2, seq2, &map2, 96_000));
+    for (k, (got, want)) in resumed_chunks.iter().zip(&reference_chunks).enumerate() {
+        let max = got.iter().zip(want).map(|(a, b)| (a - b).abs()).fold(0f32, f32::max);
+        assert!(max < 1e-4, "chunk {k} of the resumed mix differs from the uninterrupted mix by {max}");
+    }
+}
+
 #[test]
 fn audio_effect_history_does_not_cross_sources_with_matching_clip_ids() {
     let effects = &[("delay", &[("delay", 0.05), ("feedback", 50.0), ("mix", 50.0)][..])];
