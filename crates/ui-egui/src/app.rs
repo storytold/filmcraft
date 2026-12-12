@@ -1,6 +1,6 @@
 use std::sync::mpsc::Receiver;
 
-use super::audio::{AUDIO_RETRY_S, AUDIO_STALL_S};
+use super::audio::AUDIO_STALL_S;
 use super::gpu::{gpu_compositor_unsupported, plan_side};
 use super::*;
 
