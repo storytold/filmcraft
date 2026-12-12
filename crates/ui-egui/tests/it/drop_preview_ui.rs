@@ -162,3 +162,43 @@ fn a_sequence_dropped_unnested_on_v2_previews_the_tracks_its_clips_land_on() {
     assert!(!filled.contains("timeline.dropPreview.V1"), "nothing lands below the drop track: {filled:?}");
     assert_eq!(shown, filled, "the previewed rows are the rows the clips land on");
 }
+
+/// #4916: with A1's source patch off, a clip with picture and sound dropped on V1 previews and
+/// places its picture only.
+#[test]
+fn an_unpatched_audio_track_keeps_the_sound_out_of_a_drop() {
+    let mut d = Driver::demo();
+    d.ok("engine.execute", json!({"command": "timeline.setTargeting", "params": {"track": "A1", "sourcePatch": false}}));
+    let (item, from) = d.footage_item(true, true).expect("the demo has a clip with picture and sound");
+    let shown = d.drag_to_track(from, "V1");
+    assert_eq!(shown, previews(&["V1"]), "no band on the unpatched audio track");
+    assert_eq!(d.tracks_holding(item), ["V1".to_string()].into_iter().collect(), "only the picture is placed");
+}
+
+/// #4916: a selection of a clip with picture and sound and a sound-only clip, dropped on V1 with A1's
+/// source patch off, places the first one's picture and the sound-only clip on its sound track: the
+/// stream decision is made for each clip, and nothing is refused.
+#[test]
+fn an_unpatched_audio_track_leaves_out_the_sound_of_each_clip_with_a_picture_only() {
+    let mut d = Driver::demo();
+    d.ok("engine.execute", json!({"command": "timeline.setTargeting", "params": {"track": "A1", "sourcePatch": false}}));
+    // the demo's sound-only clip lives in the Audio bin: bring it next to the footage, so one list holds both
+    let (sound_only, footage) = {
+        let p = &d.harness.state().session.project;
+        let bin = |name: &str| p.root.children.iter().find_map(|e| if let BinEntry::Bin(b) = e { (b.name == name).then(|| b.clone()) } else { None });
+        let sound = bin("Audio").and_then(|b| {
+            b.children.iter().find_map(|e| match e {
+                BinEntry::Item(i) if p.source_streams(*i) == (false, true) => Some(*i),
+                _ => None,
+            })
+        });
+        (sound.expect("the demo has a clip with sound only"), bin("Footage").expect("the demo has a Footage bin").id)
+    };
+    d.ok("engine.execute", json!({"command": "project.moveToBin", "params": {"items": [sound_only.0], "bin": footage.0}}));
+    let (with_picture, from) = d.footage_item(true, true).expect("the demo has a clip with picture and sound");
+    d.ok("engine.execute", json!({"command": "project.select", "params": {"items": [with_picture.0, sound_only.0]}}));
+    d.frames(2);
+    d.drag_to_track(from, "V1");
+    assert_eq!(d.tracks_holding(with_picture), ["V1".to_string()].into_iter().collect(), "its sound stays out");
+    assert_eq!(d.tracks_holding(sound_only), ["A1".to_string()].into_iter().collect(), "the sound-only clip is still placed");
+}
