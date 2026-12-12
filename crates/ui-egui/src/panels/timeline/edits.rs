@@ -393,20 +393,30 @@ fn transition(app: &mut FilmcraftApp, event: &EditEvent<TransitionEdit>) {
     }
 }
 
-/// The tracks an Alt click left as the only ones on, and how their switches stood before it.
+/// The eye or mute of one track, and its solo: the switches that decide whether it is seen or heard.
+#[derive(Clone, Copy, PartialEq)]
+struct Shown {
+    track: u64,
+    value: bool,
+    /// Always off for a video track.
+    solo: bool,
+}
+
+/// The track an Alt click left as the only one on, and how the switches of its kind stood before it.
 pub(crate) struct ShownOnly {
     project: std::sync::Arc<()>,
     sequence: Option<filmcraft_project::ItemId>,
     key: &'static str,
     track: u64,
-    before: Vec<(u64, bool)>,
+    before: Vec<Shown>,
 }
 
-/// The values an Alt click on the switch `key` of `track` gives the tracks in `now` (each with its value; `on` is the
-/// value of a track that is seen or heard): only `track` on, and when it is already the only one, every track back to
-/// what it was before, or all on when that is not known.
-fn show_only(app: &mut FilmcraftApp, key: &'static str, now: Vec<(u64, bool)>, track: u64, on: bool) -> Vec<(u64, bool)> {
-    let only = |shown: u64| now.iter().all(|&(id, value)| (value == on) == (id == shown));
+/// What an Alt click on the switch `key` of `track` makes of the tracks in `now` (`on` is the value of a track that is
+/// seen or heard): only `track` on, and when it is already the only one, every track back to what it was before, or
+/// all on when that is not known.
+fn show_only(app: &mut FilmcraftApp, key: &'static str, now: &[Shown], track: u64, on: bool) -> Vec<Shown> {
+    // another track's solo silences this one, whatever the mutes say
+    let only = |shown: u64| now.iter().all(|t| (t.value == on) == (t.track == shown) && (!t.solo || t.track == shown));
     let sequence = app.session.state.active_sequence;
     let project = app.session.project_instance.clone();
     let same_tracks = |kept: &ShownOnly| {
@@ -414,23 +424,22 @@ fn show_only(app: &mut FilmcraftApp, key: &'static str, now: Vec<(u64, bool)>, t
             && kept.sequence == sequence
             && kept.key == key
             && kept.before.len() == now.len()
-            && kept.before.iter().zip(&now).all(|(a, b)| a.0 == b.0)
+            && kept.before.iter().zip(now).all(|(a, b)| a.track == b.track)
     };
-    // what an earlier Alt click kept, while the tracks still stand as it left them
-    let kept = app.shown_only.iter().position(|kept| same_tracks(kept) && only(kept.track)).map(|at| app.shown_only.swap_remove(at));
-    app.shown_only.retain(|kept| !same_tracks(kept));
+    // What an earlier Alt click kept, when the tracks stand as it left them. It stays kept, one for each track: undo can
+    // bring that state back.
+    let before = app.shown_only.iter().find(|kept| same_tracks(kept) && only(kept.track)).map(|kept| kept.before.clone());
     if only(track) {
-        return match kept {
-            Some(kept) if kept.before != now => kept.before,
-            _ => now.iter().map(|&(id, _)| (id, on)).collect(),
+        return match before {
+            Some(before) if before != now => before,
+            _ => now.iter().map(|t| Shown { value: on, solo: false, ..*t }).collect(),
         };
     }
-    let changes = now.iter().map(|&(id, _)| (id, (id == track) == on)).collect();
     // from one track to the next, the state before the first click is the one to go back to
-    let before = kept.map_or(now, |kept| kept.before);
-    app.shown_only.retain(|kept| std::sync::Arc::ptr_eq(&kept.project, &project));
+    let before = before.unwrap_or_else(|| now.to_vec());
+    app.shown_only.retain(|kept| std::sync::Arc::ptr_eq(&kept.project, &project) && !(kept.sequence == sequence && kept.key == key && kept.track == track));
     app.shown_only.push(ShownOnly { project, sequence, key, track, before });
-    changes
+    now.iter().map(|t| Shown { value: (t.track == track) == on, solo: t.solo && t.track == track, ..*t }).collect()
 }
 
 fn switch_track(app: &mut FilmcraftApp, track: craft::timeline::TrackId, switch: TrackSwitch, value: bool, exclusive: bool) {
@@ -455,19 +464,27 @@ fn switch_track(app: &mut FilmcraftApp, track: craft::timeline::TrackId, switch:
         _ => return,
     };
     let kind = seq.track(TrackId(track.0)).map(|t| t.kind);
-    // (track, on, muted) of every track of this kind
-    let same_kind: Vec<(u64, bool, bool)> = seq.all_tracks().filter(|t| Some(t.kind) == kind).map(|t| (t.id.0, t.enabled, t.muted)).collect();
-    // (track, value) for every track this click changes
-    let changes: Vec<(u64, bool)> = match switch {
-        _ if !exclusive => vec![(track.0, value)],
+    let same_kind: Vec<&filmcraft_project::Track> = seq.all_tracks().filter(|t| Some(t.kind) == kind).collect();
+    // (track, switch, value) for everything this click changes
+    let changes: Vec<(u64, &str, bool)> = match switch {
+        _ if !exclusive => vec![(track.0, key, value)],
         // Not the click's value: on a mute that would mute the track that was clicked.
-        TrackSwitch::Enabled => show_only(app, key, same_kind.iter().map(|&(id, enabled, _)| (id, enabled)).collect(), track.0, true),
-        TrackSwitch::Muted => show_only(app, key, same_kind.iter().map(|&(id, _, muted)| (id, muted)).collect(), track.0, false),
+        TrackSwitch::Enabled | TrackSwitch::Muted => {
+            let mute = matches!(switch, TrackSwitch::Muted);
+            let now: Vec<Shown> =
+                same_kind.iter().map(|t| Shown { track: t.id.0, value: if mute { t.muted } else { t.enabled }, solo: mute && t.solo }).collect();
+            let then = show_only(app, key, &now, track.0, !mute);
+            let changed = now.iter().zip(&then).flat_map(|(was, is)| {
+                let value = (was.value != is.value).then_some((is.track, key, is.value));
+                value.into_iter().chain((was.solo != is.solo).then_some((is.track, "solo", is.solo)))
+            });
+            changed.collect()
+        }
         // this track takes the value and every other track of its kind the opposite
-        _ => same_kind.iter().map(|&(id, ..)| (id, if id == track.0 { value } else { !value })).collect(),
+        _ => same_kind.iter().map(|t| (t.id.0, key, if t.id.0 == track.0 { value } else { !value })).collect(),
     };
     let grouped = app.session.edit_group("Track Settings", |session| {
-        for (id, value) in changes {
+        for (id, key, value) in changes {
             session.execute(command, json!({"track": id, key: value}))?;
         }
         Ok(())
@@ -752,6 +769,46 @@ mod switch_tests {
         switch_track(&mut app, a2, TrackSwitch::Muted, true, true);
         switch_track(&mut app, a2, TrackSwitch::Muted, true, true);
         assert_eq!(switches(&app), before, "the state before the last Alt click, not before the undone one");
+    }
+
+    /// A soloed track silences the others whatever their mutes say.
+    #[test]
+    fn alt_on_a_mute_is_heard_past_another_tracks_solo() {
+        let mut app = demo();
+        let (a1, a2) = (audio(&app, 0), audio(&app, 1));
+        set(&mut app, a1, "solo", true);
+        let solos = |app: &FilmcraftApp| app.session.active_sequence().unwrap().audio_tracks.iter().map(|t| t.solo).collect::<Vec<_>>();
+        let before = (switches(&app), solos(&app));
+        let steps = app.session.history.undo.len();
+
+        switch_track(&mut app, a2, TrackSwitch::Muted, true, true);
+        assert!(switches(&app).1.iter().enumerate().all(|(i, muted)| *muted == (i != 1)), "only A2 is unmuted");
+        assert!(solos(&app).iter().all(|solo| !solo), "and no other track is soloed over it");
+        assert_eq!(app.session.history.undo.len(), steps + 1, "one undo step");
+
+        switch_track(&mut app, a2, TrackSwitch::Muted, true, true);
+        assert_eq!((switches(&app), solos(&app)), before, "the second click puts the solo back too");
+    }
+
+    #[test]
+    fn an_undone_second_alt_click_can_be_made_again() {
+        let mut app = demo();
+        let (a1, a2, a3) = (audio(&app, 0), audio(&app, 1), audio(&app, 2));
+        set(&mut app, a1, "muted", true);
+        let before = switches(&app);
+        switch_track(&mut app, a2, TrackSwitch::Muted, true, true);
+        switch_track(&mut app, a2, TrackSwitch::Muted, true, true);
+        assert_eq!(switches(&app), before, "premise");
+        app.session.execute("edit.undo", json!({})).unwrap();
+        switch_track(&mut app, a2, TrackSwitch::Muted, true, true);
+        assert_eq!(switches(&app), before, "only A2 was on again, so this puts the others back");
+
+        // the same after undoing an Alt click on another track
+        switch_track(&mut app, a2, TrackSwitch::Muted, true, true);
+        switch_track(&mut app, a3, TrackSwitch::Muted, true, true);
+        app.session.execute("edit.undo", json!({})).unwrap();
+        switch_track(&mut app, a2, TrackSwitch::Muted, true, true);
+        assert_eq!(switches(&app), before);
     }
 
     /// Another project can have the same sequence and track ids.
