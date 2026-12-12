@@ -714,6 +714,7 @@
 	Camera Angle Metadata	Kamera Açısı Üstverisi
 	Move source clips to Processed Clips bin	Kaynak klipleri İşlenmiş Klipler klasörüne taşı
 	Synchronized {n} clip group(s)	{n} klip grubu senkronize edildi
+	Synchronized {n} clip group(s). {skipped} clip(s) left in place because their audio did not match.	{n} klip grubu senkronize edildi. Sesi eşleşmeyen {skipped} klip yerinde bırakıldı.
 	Merged clip created	Birleştirilmiş klip oluşturuldu
 	Multi-camera source sequence with {n} camera(s)	{n} kameralı çoklu kamera kaynak sekansı
 	No multi-camera clip at the playhead	Oynatma kafasında çoklu kamera klibi yok

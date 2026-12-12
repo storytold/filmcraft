@@ -12,7 +12,7 @@
 //! | `file.exportAle` | File ▸ Export ▸ Avid Log Exchange… |
 //! | `file.mediaPropertiesFile` / `file.mediaProperties` | File ▸ Get Media File Properties for ▸ File… / Selection… (⇧⌘H) |
 //! | `file.projectSettings.general` / `.scratchDisks` | File ▸ Project Settings ▸ General… / Scratch Disks… |
-//! | `edit.find` / `edit.findNext` | Edit ▸ Find… (⌘F) / Find Next |
+//! | `edit.find` / `edit.findNext` | Edit ▸ Find… (⌘F) / Find Next; scope `markers` goes through every marker of the project (`crate::marker_find`) |
 //! | `edit.editOriginal` | Edit ▸ Edit Original (⌘E): the frontend opens the files (regular files with a media extension only) |
 //! | `file.reveal` | Project panel ▸ Reveal in Finder / Show in Explorer: the frontend reveals the media file |
 //! | `clip.editOffline` | Clip ▸ Edit Offline… |
@@ -60,7 +60,7 @@ fn query(
     CommandSpec { id, label, menu, shortcut, params, enabled, run, journal: false, named: crate::commands::NamedKeys::NONE }
 }
 
-const FIND_PARAMS: &str = r#"{"scope":"project|timeline"?,"column":str?,"operator":"contains|matches|beginsWith|endsWith|doesNotContain"?,"text":str?,"rows":[{"column":str,"operator":str,"text":str}]?,"matchAll":bool=true,"caseSensitive":bool=false,"in":"all|clips|markers"?}"#;
+const FIND_PARAMS: &str = r#"{"scope":"project|timeline|markers"?,"column":str?,"operator":"contains|matches|beginsWith|endsWith|doesNotContain"?,"text":str?,"rows":[{"column":str,"operator":str,"text":str}]?,"matchAll":bool=true,"caseSensitive":bool=false,"in":"all|clips|markers|name|comment"?,"color":label_or_hex?,"kind":"comment|chapter|segmentation|webLink|flashCue"?}"#;
 
 pub(crate) fn commands() -> Vec<CommandSpec> {
     vec![
@@ -502,13 +502,27 @@ fn delete_search_bin(s: &mut Session, p: &Value) -> Result<Value> {
 /// The last Find: Find Next walks its results.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct FindState {
-    /// `project` or `timeline`.
+    /// `project`, `timeline` or `markers` (the markers of every sequence, media item and clip).
     pub scope: String,
     pub query: FindQuery,
-    /// Timeline: search clip names, marker names / comments, or both (`all`).
+    /// Timeline: search clip names, marker names / comments, or both (`all`). Markers: search
+    /// marker names, comments, or both (`name`, `comment`, `all`).
     pub within: String,
     /// Index of the current result.
     pub index: usize,
+    /// Markers: only markers of this colour (a preset name or `#RRGGBB`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
+    /// Markers: only markers of this kind (`comment`, `chapter`…).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+}
+
+/// The marker search of a Find in the Markers scope.
+fn marker_query(f: &FindState) -> Result<filmcraft_project::find::markers::MarkerQuery> {
+    let text = f.query.rows.iter().find(|r| !r.text.is_empty()).map(|r| r.text.as_str()).unwrap_or_default();
+    let p = json!({"text": text, "in": f.within, "caseSensitive": f.query.case_sensitive, "color": f.color, "kind": f.kind});
+    crate::marker_find::query_p(&p, "edit.find")
 }
 
 /// One timeline Find hit.
@@ -562,6 +576,15 @@ fn timeline_hits(s: &Session, f: &FindState) -> Vec<Hit> {
 
 /// Select / reveal result `f.index`.
 fn show_result(s: &mut Session, f: &FindState) -> Result<Value> {
+    if f.scope == "markers" {
+        let hits: Vec<_> = marker_query(f)?.find(&s.project).iter().map(|h| (h.owner, h.marker.id)).collect();
+        let index = f.index % hits.len().max(1);
+        let Some((owner, marker)) = hits.get(index).copied() else { return Err(EngineError::Other("no matches".into())) };
+        let mut out = crate::marker_find::go_to(s, owner, marker)?;
+        out["matches"] = json!(hits.len());
+        out["index"] = json!(index);
+        return Ok(out);
+    }
     if f.scope == "timeline" {
         let hits = timeline_hits(s, f);
         let Some(h) = hits.get(f.index % hits.len().max(1)).cloned() else { return Err(EngineError::Other("no matches".into())) };
@@ -589,8 +612,8 @@ fn show_result(s: &mut Session, f: &FindState) -> Result<Value> {
 
 fn find(s: &mut Session, p: &Value) -> Result<Value> {
     let scope = str_p(p, "scope").unwrap_or("project").to_ascii_lowercase();
-    if !matches!(scope.as_str(), "project" | "timeline") {
-        return Err(bad("edit.find", "`scope` is project or timeline"));
+    if !matches!(scope.as_str(), "project" | "timeline" | "markers") {
+        return Err(bad("edit.find", "`scope` is project, timeline or markers"));
     }
     let within = str_p(p, "in").unwrap_or("all").to_ascii_lowercase();
     if scope == "timeline" {
@@ -601,10 +624,33 @@ fn find(s: &mut Session, p: &Value) -> Result<Value> {
     if scope == "timeline" {
         query.rows.iter_mut().for_each(|r| r.column = "Name".into());
     }
-    if query.is_empty() {
+    // markers: a colour or kind filter, kept as given so Find Next applies the same one
+    let filter = |k: &str| -> Result<Option<String>> {
+        match p.get(k) {
+            Some(v) if scope == "markers" && !v.is_null() => {
+                v.as_str().map(|t| (!t.is_empty()).then(|| t.to_string())).ok_or_else(|| bad("edit.find", format!("`{k}` must be text")))
+            }
+            _ => Ok(None),
+        }
+    };
+    let (color, kind) = (filter("color")?, filter("kind")?);
+    let f = FindState { scope, query, within, index: 0, color, kind };
+    if f.scope == "markers" {
+        // one text that the name or comment contains: refuse what the marker search would ignore
+        let active: Vec<_> = f.query.rows.iter().filter(|r| !r.text.is_empty()).collect();
+        if active.len() > 1 {
+            return Err(bad("edit.find", "the Markers scope searches for one text; give `text` or a single row"));
+        }
+        if active.iter().any(|r| r.op != FindOp::Contains) {
+            return Err(bad("edit.find", "the Markers scope finds markers whose name or comment contains the text; other operators are not supported"));
+        }
+        let q = marker_query(&f)?;
+        if q.text.is_empty() && q.color.is_none() && q.kind.is_none() {
+            return Err(bad("edit.find", "enter text to find, or choose a marker colour or kind"));
+        }
+    } else if f.query.is_empty() {
         return Err(bad("edit.find", "enter text to find"));
     }
-    let f = FindState { scope, query, within, index: 0 };
     s.state.find = Some(f.clone());
     show_result(s, &f)
 }
@@ -615,8 +661,10 @@ fn find_next(s: &mut Session, _: &Value) -> Result<Value> {
     let r = show_result(s, &f);
     if let Ok(v) = &r {
         f.index = v["index"].as_u64().unwrap_or(0) as usize;
-        s.state.find = Some(f);
     }
+    // A match that can't be shown (a clip's marker trimmed out of the clip) keeps its place too,
+    // so the next Find Next moves past it instead of failing on it again.
+    s.state.find = Some(f);
     r
 }
 
@@ -856,8 +904,8 @@ pub fn info_json(name: &str, path: Option<&str>, info: &filmcraft_media::MediaIn
         "type": format!("{:?}", info.kind),
         "container": info.container,
         "fileSize": info.file_size,
-        "duration": {"ticks": info.duration.0, "seconds": secs, "timecode": filmcraft_time::format_timecode_frames(rate.frame_at(info.duration), rate, false)},
-        "startTimecode": info.start_timecode.map(|f| filmcraft_time::format_timecode_frames(f, rate, false)),
+        "duration": {"ticks": info.duration.0, "seconds": secs, "timecode": filmcraft_time::format_timecode_frames(rate.frame_at(info.duration), rate, info.drop_frame_timecode)},
+        "startTimecode": info.start_timecode.map(|f| filmcraft_time::format_timecode_frames(f, rate, info.drop_frame_timecode)),
         "dataRateKbps": info.file_size.filter(|_| secs > 0.0).map(|b| (b as f64 * 8.0 / secs / 1000.0).round()),
     });
     if let Some(vs) = &info.video {

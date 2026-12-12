@@ -1,8 +1,9 @@
 //! The Home page's recent projects: a table of name, type, date modified, size and folder.
 //!
 //! The rows are File ▸ Open Recent's list (`file.recentProjects` gives the same details to the automation interface).
-//! A click or Enter opens a project, Delete takes it off the list, and the row menu also shows it in its folder or
-//! clears the list. The open project's row says so, and its menu closes it (File ▸ Close Project).
+//! A click or Enter opens a project; Delete or the minus sign at its row's end (shown on hover or focus) takes it off
+//! the list, leaving its file; and the row menu also shows it in its folder or clears the list. The open project's row
+//! says so, and its Close box and menu close it (File ▸ Close Project).
 //! The files' details are read from the host off the UI thread, and kept for [`REFRESH`] once read.
 
 use std::time::Duration;
@@ -18,6 +19,7 @@ use craft::ui::list::{CellStatus, ListRow};
 use craft::ui::menu::Menu;
 use craft::ui::primitives::IconSpec;
 use craft::ui::runtime::env::{AgeStyle, Env};
+use craft::ui::runtime::focus::{self, FocusTarget};
 use craft::ui::style::TypeRole;
 use craft::ui::table::Table;
 use filmcraft_engine::recent_projects::RecentProject;
@@ -195,13 +197,15 @@ fn table(ui: &mut egui::Ui, rows: &[RecentProject], open: Option<&str>) -> Optio
             let Some((at, row)) = rows.iter().enumerate().find(|(_, row)| &row.path == path) else { return ListRow::spacer() };
             let size = row.size.map(filmcraft_engine::media_browser::format_size).unwrap_or_default();
             let modified = modified_text(&env, row, now);
-            let mut list_row = ListRow::new(row.name.clone());
-            if open == Some(row.path.as_str()) {
-                // The open project's row says so in words, in the accent, where its date stood; the date stays in the
-                // cell's tip.
+            let list_row = ListRow::new(row.name.clone());
+            // The open project's row says so in words, in the accent, where the others have their date; its date is in
+            // the cell's tip. A row draws both a status and a text set for one column, so it has one or the other.
+            let list_row = if open == Some(row.path.as_str()) {
                 let status = CellStatus::new(Tone::Accent, tl!("Open")).tip(tlf!("This project is open. Saved: {modified}", modified));
-                list_row = list_row.cell_status(MODIFIED, status);
-            }
+                list_row.cell_status(MODIFIED, status)
+            } else {
+                list_row.cell(MODIFIED, modified).cell_muted(MODIFIED)
+            };
             list_row
                 .cells(icx.cells())
                 .striped(icx.row.striped)
@@ -209,25 +213,39 @@ fn table(ui: &mut egui::Ui, rows: &[RecentProject], open: Option<&str>) -> Optio
                 .automation_key(format!("home.recent.{at}"))
                 .cell(TYPE, kind_text(row))
                 .cell_muted(TYPE)
-                .cell(MODIFIED, modified)
-                .cell_muted(MODIFIED)
                 .cell(SIZE, size)
                 .cell_muted(SIZE)
                 .cell(LOCATION, row.folder.clone())
                 .cell_muted(LOCATION)
         });
     let mut action = None;
-    // The open project's row: the red Close box at its end, as on the open demo's card.
-    if let Some(row) = open.and_then(|open| out.shown.iter().find(|row| row.key == open)) {
-        let name = rows.iter().find(|r| r.path == row.key).map_or("", |r| r.name.as_str());
-        if super::close_box(ui, (row.rect, row.rect), row.id, (row.rect.height(), 0.0), name, "home.recent.close") {
-            action = Some(RecentAction::Close);
+    // The box at the end of the row the pointer or the keyboard is at: the open project's Close box, as on the open
+    // demo's card, and the minus sign that takes any other project off the list.
+    let list = out.response.id;
+    for row in &out.shown {
+        let Some((at, project)) = rows.iter().enumerate().find(|(_, project)| project.path == row.key) else { continue };
+        let is_open = open == Some(row.key.as_str());
+        let key = if is_open { "home.recent.close".to_string() } else { format!("home.recentRemove.{at}") };
+        if !super::corner_shows(ui, (row.rect, row.id), (list, at), &[&key]) {
+            continue;
+        }
+        if is_open {
+            if super::close_box(ui, super::Corner::Row(row.rect), &project.name, &key) {
+                action = Some(RecentAction::Close);
+            }
+        } else if super::remove_box(ui, row.rect, &project.name, &key) {
+            // The box goes with its row: the keyboard's place stays with the list.
+            if super::corner_focused(ui.ctx(), &key) {
+                focus::request(ui.ctx(), FocusTarget::Id(list));
+            }
+            action = Some(RecentAction::Remove(row.key.clone()));
         }
     }
+    let on_box = action.is_some();
     for event in out.events {
         match event {
-            // A press on the Close box is not the row's.
-            CollectionEvent::Activate(_) if action == Some(RecentAction::Close) => {}
+            // A press on a row's box is not the row's.
+            CollectionEvent::Activate(_) if on_box => {}
             CollectionEvent::Activate(path) => action = Some(RecentAction::Open(path)),
             CollectionEvent::Delete(paths) => {
                 if let Some(path) = paths.into_iter().next() {

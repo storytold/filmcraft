@@ -173,6 +173,7 @@ impl ImageSequenceSource {
             ImageSequenceRate::MetadataOr(fallback) => timing.as_ref().map_or((fallback, None), |info| crate::still::dng::sequence_timing(info, fallback)),
             ImageSequenceRate::Override(rate) => (rate, timing.as_ref().and_then(|info| crate::still::dng::sequence_timecode(info, rate))),
         };
+        let drop_frame_timecode = timing.as_ref().is_some_and(|info| crate::still::dng::sequence_drop_frame(info, rate));
         let ext = first.rsplit('.').next().unwrap_or("image").to_ascii_uppercase();
         let n = frames.len() as i64;
         let info = MediaInfo {
@@ -195,6 +196,7 @@ impl ImageSequenceSource {
             audio_streams: Vec::new(),
             container: "Image Sequence".into(),
             start_timecode,
+            drop_frame_timecode,
             file_size: None,
         };
         let cache = FrameCache::new(256 << 20);

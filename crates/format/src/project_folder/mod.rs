@@ -13,16 +13,20 @@ use std::fs;
 use std::io;
 use std::path::Path;
 
+mod checkpoint;
 mod editor;
 mod moves;
 mod overlay;
 mod paths;
 mod recovery;
+mod retention;
 mod revisions;
 
+pub use checkpoint::{Checkpoint, CheckpointStore, load_checkpoint};
 pub use editor::{Departure, DepartureCut, FolderSnapshot, SaveResult, TransferSave};
 pub use moves::{BinCopy, MoveBackup};
 pub use recovery::{history, move_backups, rescue, restore_copy};
+pub use retention::{RetentionPolicy, clean_up, keep_version, retention_policy, set_retention_policy};
 pub use revisions::{checkout, publish, save, save_records, save_with};
 
 /// The manifest file inside a project folder. Publishing it commits a conversion or revision.
@@ -50,6 +54,10 @@ impl Manifest {
     /// The digest of every record.
     fn hashes(&self) -> impl Iterator<Item = &String> {
         std::iter::once(&self.envelope).chain(self.bins.iter().chain(&self.items).map(|(_, hash)| hash))
+    }
+
+    fn number(&self) -> u64 {
+        self.revision.as_ref().map_or(0, |revision| revision.number)
     }
 
     fn same_records(&self, other: &Self) -> bool {
@@ -84,13 +92,18 @@ fn check_hash(hash: &str) -> io::Result<()> {
 }
 
 fn load_payload(folder: &Path, hash: &str, remaining: &mut u64) -> io::Result<Value> {
+    Ok(serde_json::from_slice(&read_payload(folder, hash, remaining)?)?)
+}
+
+/// The whole record `hash`, of no more than the `remaining` bytes, which it is taken from.
+fn read_payload(folder: &Path, hash: &str, remaining: &mut u64) -> io::Result<Vec<u8>> {
     check_hash(hash)?;
     let bytes = read_member(&folder.join(hash), *remaining)?;
     if digest(&bytes) != hash {
         return Err(invalid("SHA-256 mismatch"));
     }
     *remaining -= bytes.len() as u64;
-    Ok(serde_json::from_slice(&bytes)?)
+    Ok(bytes)
 }
 
 fn load_group(folder: &Path, kind: &str, entries: &[(u64, String)], budget: &mut u64) -> io::Result<BTreeMap<u64, Value>> {

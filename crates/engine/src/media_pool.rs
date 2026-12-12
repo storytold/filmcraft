@@ -3,9 +3,13 @@
 //!
 //! - Sources are cached per item **and per reference** (the file path, the offline flag), so a
 //!   relink, Make Offline or their undo picks up the right file on the next frame.
-//! - Each item has a generation that every change of its source from outside an open advances.
-//!   The frames the views cache of an item are keyed on it ([`MediaPool::picture_key`]), so none
-//!   decoded from a source the pool let go of stands in for the frames of the one it reads now.
+//! - Each item has a generation that every change of its source from outside an open advances,
+//!   its clip being made offline or coming back included ([`MediaPool::let_go`]: the watcher stops
+//!   looking at the file of media made offline, so it may change unseen meanwhile, and a change of
+//!   the flag writes the item's offline record too, which an open kept from the older snapshot
+//!   that comes round only later must answer to). The frames the views cache of an item are keyed
+//!   on it ([`MediaPool::picture_key`]), so none decoded from a source the pool let go of stands
+//!   in for the frames of the one it reads now.
 //! - A file is opened outside the pool's lock and cached only if the item's generation is still
 //!   the one read before the open, so an open that began before the watcher read a replaced file
 //!   ([`crate::media_watch`]) never caches the old file, or why it failed, over the new one.
@@ -14,12 +18,15 @@
 //!   do the frames of a file that opens but whose picture FilmCraft cannot decode (a codec or
 //!   profile without a decoder).
 //! - With proxies enabled ([`MediaPool::set_use_proxies`]) items with an attached proxy are read
-//!   from it. Proxy frames are smaller; the source still reports the full-resolution size, and the
-//!   compositor derives its pixel scale from the frame it gets, so effects and Motion render the
-//!   same picture at lower resolution. Export asks for [`MediaPool::full_res_provider`].
+//!   from it, unless it is missing, unreadable or stale ([`MediaClip::proxy_is_stale`], decided
+//!   from the project alone). Proxy frames are smaller; the source still reports the
+//!   full-resolution size, and the compositor derives its pixel scale from the frame it gets, so
+//!   effects and Motion render the same picture at lower resolution. Export asks for
+//!   [`MediaPool::full_res_provider`].
 //! - Background jobs (exports, Render Previews, proxies) read their own copy of each file
-//!   ([`MediaPool::own_source`], [`PoolProvider::own_sources`]): with the monitors' source they
-//!   would take turns on one decoder, seeking it back and forth between their frames.
+//!   ([`MediaPool::own_source`], [`PoolProvider::own_sources`], `MediaPool::open_copy`): with the
+//!   monitors' source they would take turns on one decoder, seeking it back and forth between
+//!   their frames.
 //! - Paths that came from a document (the project file, a template, an interchange file) are
 //!   opened through [`crate::doc_path`] ([`MediaPool::follow`]); a refused one renders as missing.
 
@@ -33,8 +40,8 @@ use filmcraft_frame::{AudioBuffer, VideoFrame};
 use filmcraft_media::generators::GeneratorSource;
 use filmcraft_media::raw::RawSettings;
 use filmcraft_media::sequence::ImageSequenceRate;
-use filmcraft_media::{FrameRequest, MediaError, MediaInfo, MediaSource, Opener, SharedSource};
-use filmcraft_project::{ItemId, MediaClip, MediaRef, Project};
+use filmcraft_media::{FrameRequest, MediaError, MediaInfo, MediaSource, Opener, SharedReader, SharedSource};
+use filmcraft_project::{FileRecord, FileStamp, ItemId, MediaClip, MediaRef, Project};
 use filmcraft_render::offline::OfflineReason;
 
 use crate::Services;
@@ -62,6 +69,99 @@ struct CachedSource {
     key: String,
     source: SharedSource,
     reopened_for: Option<RawSettings>,
+}
+
+/// A file as the host gives it to read: a random-access reader over the open file, or its bytes
+/// read whole (a host without readers). Its path is resolved once, before the open
+/// ([`crate::doc_path::spelled_out`]), and the file opened is the file its record names, so a
+/// symbolic link on the path retargeted around the open never puts another file's name on what
+/// was read. One open gives both the source and the record of what it reads ([`Self::record`]),
+/// so the two always describe the same bytes.
+#[derive(Clone)]
+pub(crate) struct Input {
+    file: String,
+    bytes: Bytes,
+}
+
+#[derive(Clone)]
+enum Bytes {
+    Reader(SharedReader),
+    Whole(Arc<[u8]>),
+}
+
+/// Whether a read must take the file's identity ([`Input::record`]).
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Identify {
+    /// The read fails without it: what it opens has to be known by it (an import, a relink's
+    /// check of its candidate, a job's copy).
+    Required,
+    /// An identity that can't be read (bytes still on their way) is unknown in the record, and
+    /// the read goes on.
+    IfReadable,
+}
+
+impl Input {
+    pub(crate) fn open(path: &str, services: &dyn Services) -> Result<Self, MediaError> {
+        let file = crate::doc_path::spelled_out(path);
+        let bytes = match services.reader(&file) {
+            Some(r) => Bytes::Reader(r.map_err(io_error)?),
+            None => Bytes::Whole(services.read_file(&file).map_err(io_error)?.into()),
+        };
+        Ok(Self { file, bytes })
+    }
+
+    /// The record of this read: the file opened, the stamp of the file held open (not a look at
+    /// its path, which may name another file by now; bytes handed over whole have none), and the
+    /// identity of these bytes, read through this input and nothing else.
+    pub(crate) fn record(&self, identify: Identify) -> Result<FileRecord, MediaError> {
+        let (stamp, identity) = match &self.bytes {
+            Bytes::Reader(r) => (r.modified().map(|t| FileStamp::new(r.len(), t)), crate::relink::identity_of_reader(&**r)),
+            Bytes::Whole(b) => (None, Ok(crate::relink::identity_of_bytes(b))),
+        };
+        let identity = match identify {
+            Identify::Required => Some(identity.map_err(io_error)?),
+            Identify::IfReadable => identity.ok(),
+        };
+        Ok(FileRecord { file: self.file.clone(), stamp, identity })
+    }
+}
+
+/// What the file at `path` is now, from one open of it ([`Input::record`]).
+pub(crate) fn read_record(path: &str, services: &dyn Services, identify: Identify) -> Result<FileRecord, MediaError> {
+    Input::open(path, services)?.record(identify)
+}
+
+/// A file read error as a media error: a missing file is offline, anything else an I/O error.
+fn io_error(e: std::io::Error) -> MediaError {
+    if e.kind() == std::io::ErrorKind::NotFound { MediaError::Offline(e.to_string()) } else { MediaError::Io(e.to_string()) }
+}
+
+/// Code a test runs once at a point of the pool's work, on the thread that reaches it.
+#[cfg(test)]
+pub(crate) type Seam = std::thread::LocalKey<SeamCode>;
+
+#[cfg(test)]
+pub(crate) type SeamCode = std::cell::RefCell<Option<Box<dyn FnOnce()>>>;
+
+#[cfg(test)]
+thread_local! {
+    /// A change of the file a job's copy is about to open, run between the job following the
+    /// item's path and opening what it names ([`MediaPool::open_copy`]).
+    pub(crate) static BEFORE_COPY_OPENS: SeamCode = SeamCode::new(None);
+}
+
+/// Run what a test set at `seam`, once.
+#[cfg(test)]
+pub(crate) fn run_seam(seam: &'static Seam) {
+    if let Some(run) = seam.with(|hook| hook.borrow_mut().take()) {
+        run();
+    }
+}
+
+/// Set what `seam` runs, once.
+#[cfg(test)]
+pub(crate) fn set_seam(seam: &'static Seam, run: impl FnOnce() + 'static) {
+    seam.with(|hook| *hook.borrow_mut() = Some(Box::new(run)));
 }
 
 /// The cached sources, with a generation per item: every change of what the pool holds for an
@@ -108,9 +208,14 @@ impl Sources {
 }
 
 /// What caching or dropping an item's source does to the item's offline record.
-enum OfflineChange {
+pub(crate) enum OfflineChange {
     Keep,
+    /// The item's word on itself is forgotten: what a later open sees is what it writes again.
     Clear,
+    /// The media was brought back online: the record says online *as a record*, which a request
+    /// kept from the offline side of the change may not overrule.
+    Online,
+    /// The media was made offline, or opened as missing or unreadable: the record says why.
     Set(OfflineStatus),
 }
 
@@ -127,7 +232,7 @@ struct PictureContent {
 pub struct MediaPool {
     sources: RwLock<Sources>,
     proxies: RwLock<HashMap<ItemId, (String, SharedSource, String)>>,
-    offline: Arc<RwLock<HashMap<ItemId, OfflineStatus>>>,
+    offline: Arc<RwLock<HashMap<ItemId, Option<OfflineStatus>>>>,
     use_proxies: AtomicBool,
     /// Per item: video frames that failed in a row in the monitors (see [`Self::monitor_source`]).
     failures: Arc<Mutex<HashMap<ItemId, u32>>>,
@@ -175,11 +280,12 @@ pub fn media_key(m: &MediaClip) -> String {
 }
 
 /// The proxy file the pool reads a media clip's pictures from while proxies are `on`. None for
-/// media made offline, which shows its slate, and for camera raw footage, whose proxy has the
-/// Source Settings of the day it was made baked in.
+/// media made offline, which shows its slate, for camera raw footage, whose proxy has the Source
+/// Settings of the day it was made baked in, and for a stale proxy ([`MediaClip::proxy_is_stale`]),
+/// made from another file than the one export reads.
 fn proxy_in_use(m: &MediaClip, on: bool) -> Option<&str> {
     match &m.proxy {
-        Some(MediaRef::File { path }) if on && !m.offline && !filmcraft_media::still::dng::is_camera_raw(&m.info) => Some(path),
+        Some(MediaRef::File { path }) if on && !m.offline && !filmcraft_media::still::dng::is_camera_raw(&m.info) && !m.proxy_is_stale() => Some(path),
         _ => None,
     }
 }
@@ -279,7 +385,9 @@ impl MediaPool {
     ///   the pictures (the pixel aspect, which the monitors apply as they draw; the audio
     ///   channels): a change of it decodes them again once, for one definition shared with Render
     ///   Previews, which it does reach;
-    /// - the proxy the pool reads instead while proxies are on ([`proxy_in_use`]).
+    /// - the proxy the pool reads instead while proxies are on ([`proxy_in_use`]). A stale proxy
+    ///   is not read, so it is left out, and its going stale moves the key even when no source
+    ///   changes (an undo that brings back a record of the proxy the file no longer matches).
     pub fn picture_key(&self, p: &Arc<Project>, item: ItemId) -> Option<u64> {
         let (owner, m, _) = p.resolve_media(item)?;
         let mut h = DefaultHasher::new();
@@ -323,17 +431,54 @@ impl MediaPool {
 
     /// Cache `entry`, which [`Self::resolve`] opened for `item` outside the lock, and change the
     /// item's offline record, unless the item changed since its generation was `seen`: the open
-    /// may then have read a file that is no longer there. Returns whether it was cached. It keeps
+    /// may then have read a file that is no longer there. Returns whether the caller may serve
+    /// `entry` now — from the cache, or uncached because the item's own record says it was made
+    /// offline and this request predates that, a fresh look would change nothing; false means the
+    /// item moved and `resolve` reads it again. It keeps
     /// the generation, or an item would be decoded twice when first shown: the open reads the file
     /// its clip names, whose content the picture key holds, and replaces at most a source opened
-    /// for another state of the clip.
+    /// for another state of the clip. A made-offline record, which the flag change itself writes
+    /// through [`Self::let_go`], also refuses the cache: a request that kept an older snapshot
+    /// reads the new generation too, and only the record can tell it was superseded — and it must
+    /// then serve uncached, for nothing new will happen to end a retry.
     fn commit(&self, item: ItemId, seen: u64, entry: CachedSource, offline: OfflineChange) -> bool {
         let mut sources = self.sources.write().unwrap_or_else(PoisonError::into_inner);
         if sources.generation(item) != seen {
             return false;
         }
+        // The transition's own record outlives a generation the late caller can still read fresh.
+        if self
+            .offline
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&item)
+            .and_then(|record| record.as_ref())
+            .is_some_and(|st| st.reason == OfflineReason::MadeOffline)
+        {
+            return true;
+        }
         self.store(&mut sources, item, Some(entry), offline);
         true
+    }
+
+    /// [`Self::commit`]'s guards plus two more: a slate does not evict a source cached under
+    /// another key, and does not write a record over media known online or opened as something
+    /// else. A caller that kept a snapshot from one side of a change (an export queued while the
+    /// media was made offline, resolving the item only after an undo brought it back) reads the
+    /// *current* generation when it comes round at last: the other source's key, or the record
+    /// the change itself wrote, is what keeps that stale request out of the pool's way. An absent
+    /// record is the loaded project's, which no transition passed through, so the slate may claim
+    /// it. The superseded request gets its slate uncached either way.
+    fn commit_slate(&self, item: ItemId, seen: u64, entry: CachedSource, offline: OfflineChange) {
+        let mut sources = self.sources.write().unwrap_or_else(PoisonError::into_inner);
+        if sources.generation(item) != seen || sources.cached.get(&item).is_some_and(|c| c.key != entry.key) {
+            return;
+        }
+        match self.offline.read().unwrap_or_else(PoisonError::into_inner).get(&item) {
+            None | Some(Some(OfflineStatus { reason: OfflineReason::MadeOffline, .. })) => {}
+            _ => return,
+        }
+        self.store(&mut sources, item, Some(entry), offline);
     }
 
     /// Put `entry` in `item`'s place and change its offline record while the caller holds the
@@ -344,8 +489,11 @@ impl MediaPool {
             OfflineChange::Clear => {
                 self.offline.write().unwrap_or_else(PoisonError::into_inner).remove(&item);
             }
+            OfflineChange::Online => {
+                self.offline.write().unwrap_or_else(PoisonError::into_inner).insert(item, None);
+            }
             OfflineChange::Set(status) => {
-                self.offline.write().unwrap_or_else(PoisonError::into_inner).insert(item, status);
+                self.offline.write().unwrap_or_else(PoisonError::into_inner).insert(item, Some(status));
             }
         }
         match entry {
@@ -361,8 +509,41 @@ impl MediaPool {
     }
 
     pub fn remove(&self, item: ItemId) {
-        self.replace(item, None, OfflineChange::Clear);
+        self.drop_sources(item, OfflineChange::Clear);
+    }
+
+    /// Let go of every source held for `item`, its proxy's included (which may read the original's
+    /// audio), and change its offline record as `offline` says. A change of the project's record
+    /// of the item's file passes [`OfflineChange::Keep`]: it moves no offline flag, so the offline
+    /// record the flag's last change wrote ([`Self::let_go`]) still holds against a request that
+    /// kept the older snapshot, and the item's next open writes its own.
+    pub(crate) fn drop_sources(&self, item: ItemId, offline: OfflineChange) {
+        self.replace(item, None, offline);
         self.proxies.write().unwrap_or_else(PoisonError::into_inner).remove(&item);
+    }
+
+    /// Let go of the source held for `item` whose clip changed its offline flag — media made
+    /// offline, or brought back — and write `offline` as its record meanwhile. A view may not have
+    /// asked for the slate between, and the watcher stops looking at a made-offline file, so it
+    /// may change unseen; an open learns of the flag only when a view asks. Dropping the source
+    /// and advancing the generation moves the item's pictures off their old keys, so what the
+    /// item opens after the change is never stood in for by a frame decoded before it; the record
+    /// written here is the flag's own word, and the one thing a request that kept the older
+    /// snapshot cannot overrule ([`Self::commit`], [`Self::commit_slate`]) until a later change
+    /// writes a new one. The proxy stays: it follows the media file, not the offline flag. Make
+    /// Offline, Offline All and every move of the flag by the undo history come here; deleting
+    /// media that is in use, which leaves it offline, lets go of it through [`Self::remove`].
+    pub(crate) fn let_go(&self, item: ItemId, offline: OfflineChange) {
+        self.replace(item, None, offline);
+    }
+
+    /// The record `item`'s clip earns the moment it is made offline: the same one `resolve`'s
+    /// slate arm writes again when a view next asks. None when `item` is not made-offline file
+    /// media.
+    pub(crate) fn made_offline_status(p: &Project, item: ItemId) -> Option<OfflineStatus> {
+        let m = p.item(item)?.as_media()?;
+        let MediaRef::File { path } = &m.media else { return None };
+        m.offline.then(|| OfflineStatus { reason: OfflineReason::MadeOffline, path: path.clone(), error: "made offline".to_string() })
     }
 
     /// Record the media and proxy paths of `p`, loaded from the document at `document` (None: one
@@ -457,9 +638,9 @@ impl MediaPool {
         })
     }
 
-    /// Why an item last rendered offline (None = online or not opened yet).
+    /// Why an item last rendered offline (None = online, brought back, or not opened yet).
     pub fn offline_status(&self, item: ItemId) -> Option<OfflineStatus> {
-        self.offline.read().unwrap_or_else(PoisonError::into_inner).get(&item).cloned()
+        self.offline.read().unwrap_or_else(PoisonError::into_inner).get(&item).and_then(|record| record.clone())
     }
 
     /// Open a file through the registered openers.
@@ -471,13 +652,28 @@ impl MediaPool {
     /// Read and open a file through `services` (through its random-access reader when the host
     /// has one: containers then read only their index now and samples on demand).
     pub fn open_file(&self, path: &str, services: &dyn Services) -> Result<SharedSource, MediaError> {
-        let io = |e: std::io::Error| if e.kind() == std::io::ErrorKind::NotFound { MediaError::Offline(e.to_string()) } else { MediaError::Io(e.to_string()) };
-        if let Some(r) = services.reader(path) {
-            let openers = self.openers.read().unwrap_or_else(PoisonError::into_inner).clone();
-            return filmcraft_media::reader::open_reader(&file_name(path), r.map_err(io)?, &filmcraft_codecs::reader_openers(), &openers);
+        self.open_input(path, Input::open(path, services)?)
+    }
+
+    /// [`Self::open_file`], and what the source reads ([`Input::record`]): the record of a file the
+    /// app reads anew (an import, the watcher, a relink, a job's copy) comes from the very open the
+    /// source reads, never from another look at its path. The source is opened first, so a file
+    /// that opens is never refused for its identity alone where `identify` lets it be unknown.
+    pub(crate) fn open_file_recorded(&self, path: &str, services: &dyn Services, identify: Identify) -> Result<(SharedSource, FileRecord), MediaError> {
+        let input = Input::open(path, services)?;
+        let src = self.open_input(path, input.clone())?;
+        Ok((src, input.record(identify)?))
+    }
+
+    /// Open `input`, the file `path` as the host gives it.
+    pub(crate) fn open_input(&self, path: &str, input: Input) -> Result<SharedSource, MediaError> {
+        match input.bytes {
+            Bytes::Reader(r) => {
+                let openers = self.openers.read().unwrap_or_else(PoisonError::into_inner).clone();
+                filmcraft_media::reader::open_reader(&file_name(path), r, &filmcraft_codecs::reader_openers(), &openers)
+            }
+            Bytes::Whole(bytes) => self.open_bytes(&file_name(path), bytes),
         }
-        let bytes = services.read_file(path).map_err(io)?;
-        self.open_bytes(&file_name(path), bytes.into())
     }
 
     /// Open a file to look at it (Media Browser properties and thumbnails), not to import it: a
@@ -485,7 +681,7 @@ impl MediaPool {
     /// (#157). Hosts without random-access readers open the file as [`Self::open_file`] does.
     pub fn probe_file(&self, path: &str, services: &dyn Services) -> Result<SharedSource, MediaError> {
         let Some(r) = services.reader(path) else { return self.open_file(path, services) };
-        let r = r.map_err(|e| if e.kind() == std::io::ErrorKind::NotFound { MediaError::Offline(e.to_string()) } else { MediaError::Io(e.to_string()) })?;
+        let r = r.map_err(io_error)?;
         let openers = self.openers.read().unwrap_or_else(PoisonError::into_inner).clone();
         filmcraft_media::reader::open_reader_within(&file_name(path), r, &filmcraft_codecs::reader_openers(), &openers, PROBE_WHOLE_FILE_MAX)
     }
@@ -499,10 +695,7 @@ impl MediaPool {
     /// original audio used when a proxy has fewer streams. This is for stable resume identities.
     pub fn audio_source_path(&self, p: &Project, item: ItemId, services: &dyn Services) -> Option<String> {
         let (root, media, _) = p.resolve_media(item)?;
-        if self.use_proxies()
-            && !media.offline
-            && !filmcraft_media::still::dng::is_camera_raw(&media.info)
-            && let Some(MediaRef::File { path }) = &media.proxy
+        if let Some(path) = proxy_in_use(media, self.use_proxies())
             && self.proxy_source(root, path, media, services).is_some()
             && let Some((_, _, audio_path)) = self.proxies.read().unwrap_or_else(PoisonError::into_inner).get(&root)
         {
@@ -591,11 +784,16 @@ impl MediaPool {
                 MediaRef::File { path } if m.offline => {
                     let slate: SharedSource = Arc::new(SlateSource::new(m.info.clone(), &file_name(path), OfflineReason::MadeOffline));
                     let made_offline = OfflineStatus { reason: OfflineReason::MadeOffline, path: path.clone(), error: "made offline".to_string() };
-                    // The watcher stops looking at the file of media made offline, so its file may
-                    // change unseen. The slate advances the item's generation: what is opened for it
-                    // once it is back online is keyed apart from the pictures of before. It reads no
-                    // file, so no change of the item since can make it stale.
-                    self.replace(item, Some(CachedSource { key, source: slate.clone(), reopened_for: None }), OfflineChange::Set(made_offline));
+                    // The clip going offline is a change no open can see, and making it offline
+                    // already let go of the source and moved the generation ([`Self::let_go`]).
+                    // The slate reads no file, so no change of the item since can make it stale:
+                    // it is cached keeping the generation, and the views' first slate render
+                    // keeps the key it was asked under. Like every open here the commit guards
+                    // on the generation read above: a request that overlaps the media coming
+                    // back (an undo's `let_go` moves the generation, and the file the brought-
+                    // back media opens is cached next) caches nothing over that newer source and
+                    // simply serves its slate.
+                    self.commit_slate(item, seen, CachedSource { key, source: slate.clone(), reopened_for: None }, OfflineChange::Set(made_offline));
                     return Some(slate);
                 }
                 // Develop the refreshed or relinked file on first use. A numbered sequence still
@@ -608,20 +806,7 @@ impl MediaPool {
                 {
                     (developed, OfflineChange::Clear)
                 }
-                MediaRef::File { path } => match self.follow_media(path).and_then(|file| {
-                    if m.info.kind == filmcraft_media::MediaKind::ImageSequence {
-                        // The stored native rate is the effective playback rate chosen at import.
-                        // A sequence reference without a video description still uses embedded timing.
-                        let rate = m
-                            .info
-                            .video
-                            .as_ref()
-                            .map_or(ImageSequenceRate::MetadataOr(Default::default()), |video| ImageSequenceRate::Override(video.frame_rate));
-                        open_image_sequence_with_rate(&file, services, rate, &it.name)
-                    } else {
-                        self.open_file(&file, services)
-                    }
-                }) {
+                MediaRef::File { path } => match self.follow_media(path).and_then(|file| self.open_media_file(m, &file, &it.name, services)) {
                     Ok(s) => (self.unsupported_as_slate(item, path, with_item_raw_settings(s, m, path)), OfflineChange::Clear),
                     Err(_) if filmcraft_media::pending::is_set() => {
                         // the host is still fetching the file's bytes: show the slate for now, retry later
@@ -641,6 +826,61 @@ impl MediaPool {
                 return Some(src);
             }
         }
+    }
+
+    /// Open `file`, the file of media `m` (named `name`), as the pool reads it.
+    fn open_media_file(&self, m: &MediaClip, file: &str, name: &str, services: &dyn Services) -> Result<SharedSource, MediaError> {
+        if m.info.kind == filmcraft_media::MediaKind::ImageSequence {
+            // The stored native rate is the effective playback rate chosen at import.
+            // A sequence reference without a video description still uses embedded timing.
+            let rate = m.info.video.as_ref().map_or(ImageSequenceRate::MetadataOr(Default::default()), |video| ImageSequenceRate::Override(video.frame_rate));
+            open_image_sequence_with_rate(file, services, rate, name)
+        } else {
+            self.open_file(file, services)
+        }
+    }
+
+    /// [`Self::open_media_file`], and what the opened source reads ([`Input::record`]): the file
+    /// opened by the opener its kind needs, as the pool opens it, so a sequence stays a sequence
+    /// at its rate. An image sequence reads each frame's file as it is shown, so what it reads is a
+    /// read of its first frame now, the file its item names.
+    pub(crate) fn open_recorded(
+        &self,
+        m: &MediaClip,
+        file: &str,
+        name: &str,
+        services: &dyn Services,
+        identify: Identify,
+    ) -> Result<(SharedSource, FileRecord), MediaError> {
+        if m.info.kind == filmcraft_media::MediaKind::ImageSequence {
+            let record = read_record(file, services, identify)?;
+            return Ok((self.open_media_file(m, file, name, services)?, record));
+        }
+        self.open_file_recorded(file, services, identify)
+    }
+
+    /// A copy of `item`'s file for a job that makes a file from it (a proxy, a transcode), and
+    /// what the copy reads: the stamp and identity of the very file it opened, read through the
+    /// copy's own reader ([`Input::record`]). A file put at the path before or after the open is
+    /// not the one recorded, so the job's end tells it apart from the item's record of its file.
+    /// Unlike [`Self::own_source`] it never stands in the pool's source: that one may have been
+    /// opened before the file was written over, and the pool doesn't keep which bytes it reads. So
+    /// a file that won't open as it is now is an error, and a format without a streaming reader is
+    /// read whole, as the pool reads it. Nothing the pool keeps changes: a job's copy changes what
+    /// the monitors read only through the proxy it attaches.
+    pub(crate) fn open_copy(&self, p: &Project, item: ItemId, services: &dyn Services) -> Result<(SharedSource, FileRecord), MediaError> {
+        let not_file = || MediaError::Unsupported(format!("item {} is not file media", item.0));
+        let (item, m, _) = p.resolve_media(item).ok_or_else(not_file)?;
+        let MediaRef::File { path } = &m.media else { return Err(not_file()) };
+        if m.offline {
+            return Err(MediaError::Offline(format!("{path}: made offline")));
+        }
+        let file = self.follow_media(path)?;
+        #[cfg(test)]
+        run_seam(&BEFORE_COPY_OPENS);
+        let name = p.item(item).map_or_else(|| file_name(path), |it| it.name.clone());
+        let (src, record) = self.open_recorded(m, &file, &name, services, Identify::Required)?;
+        Ok((self.unsupported_as_slate(item, path, with_item_raw_settings(src, m, path)), record))
     }
 
     /// A copy of `item`'s file for a background job: the file opened again through the host's
@@ -754,6 +994,15 @@ impl PoolProvider {
         self
     }
 
+    /// Whether `id`'s media was made offline on purpose in this provider's own snapshot. This
+    /// answers before the pool's record: the provider renders from its snapshot, and a slate it
+    /// renders is intentional offline there even while the live item has moved on (an undo brought
+    /// it back and its live file now misses, say). A fresh pool record must not relabel the slate
+    /// this snapshot rendered; and media flagged online here keeps its pool-record answer.
+    fn made_offline_in(&self, id: ItemId) -> Option<OfflineStatus> {
+        MediaPool::made_offline_status(&self.project, id)
+    }
+
     /// The offline items among those asked for since [`PoolProvider::recording`], once each, in
     /// item order (subclips count as their media). Empty when not recording.
     pub fn offline_used(&self) -> Vec<OfflineMedia> {
@@ -763,7 +1012,7 @@ impl PoolProvider {
         media
             .into_iter()
             .filter_map(|id| {
-                let st = self.pool.offline_status(id)?;
+                let st = self.made_offline_in(id).or_else(|| self.pool.offline_status(id))?;
                 let status = match st.reason {
                     OfflineReason::Missing => "missing",
                     OfflineReason::MadeOffline => "offline",
@@ -863,11 +1112,11 @@ struct UnsupportedAsSlate {
     slate: SlateSource,
     item: ItemId,
     path: String,
-    offline: Arc<RwLock<HashMap<ItemId, OfflineStatus>>>,
+    offline: Arc<RwLock<HashMap<ItemId, Option<OfflineStatus>>>>,
 }
 
 impl UnsupportedAsSlate {
-    fn new(inner: SharedSource, item: ItemId, path: &str, offline: Arc<RwLock<HashMap<ItemId, OfflineStatus>>>) -> Self {
+    fn new(inner: SharedSource, item: ItemId, path: &str, offline: Arc<RwLock<HashMap<ItemId, Option<OfflineStatus>>>>) -> Self {
         let slate = SlateSource::new(inner.info().clone(), &file_name(path), OfflineReason::Unreadable);
         Self { inner, slate, item, path: path.to_string(), offline }
     }
@@ -882,7 +1131,7 @@ impl MediaSource for UnsupportedAsSlate {
             Err(MediaError::Unsupported(why)) => {
                 self.offline.write().unwrap_or_else(PoisonError::into_inner).entry(self.item).or_insert_with(|| {
                     log::warn!("media unreadable: {}: {why}", self.path);
-                    OfflineStatus { reason: OfflineReason::Unreadable, path: self.path.clone(), error: why }
+                    Some(OfflineStatus { reason: OfflineReason::Unreadable, path: self.path.clone(), error: why })
                 });
                 self.slate.video_frame(req)
             }
@@ -1160,7 +1409,7 @@ mod tests {
         assert!(shared(s.media.full_res_provider(s.project.clone(), Arc::new(WholeFiles)).own_sources()));
         // a file the pool last saw offline renders as the monitors show it
         let damaged = OfflineStatus { reason: OfflineReason::Unreadable, path: movie.to_string_lossy().into_owned(), error: "damaged".to_string() };
-        s.media.offline.write().unwrap().insert(item, damaged);
+        s.media.offline.write().unwrap().insert(item, Some(damaged));
         assert!(shared(s.media.full_res_provider(s.project.clone(), s.services.clone()).own_sources()));
         // and media that is not a file
         let r = s.execute("file.importDemoFootage", serde_json::json!({"scene": "Aurora"})).unwrap();
