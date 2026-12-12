@@ -31,7 +31,22 @@ pub(super) fn frame_hold_options(s: &mut Session, p: &Value) -> Result<Value> {
     if str_p(p, "timecode").is_some_and(|t| t.chars().count() > MAX_TIMECODE_LEN) {
         return Err(bad("clip.frameHoldOptions", "timecode is too long"));
     }
-    let seq_t = time_p(s, p, "");
+    // `sourceTimecode` reads `timecode` and `time` against the source (below): a timecode valid
+    // there may not be one under the sequence's drop-frame rules. Its other time keys are still
+    // checked for their form, and its `timecode` must be text.
+    let seq_t = if mode == "sourceTimecode" {
+        let mut others = p.clone();
+        if let Some(o) = others.as_object_mut() {
+            o.remove("timecode");
+        }
+        time_p(s, &others, "")?;
+        if p.get("timecode").is_some_and(|t| !t.is_null() && !t.is_string()) {
+            return Err(bad("clip.frameHoldOptions", "`timecode` must be a timecode like \"01:00:02:00\""));
+        }
+        None
+    } else {
+        time_p(s, p, "")?
+    };
     let tc = str_p(p, "timecode").map(str::to_string);
     let rates: BTreeMap<ClipId, (FrameRate, i64)> = {
         let q = s.active_sequence().ok_or(EngineError::NoSequence)?;
@@ -44,7 +59,10 @@ pub(super) fn frame_hold_options(s: &mut Session, p: &Value) -> Result<Value> {
             })
             .collect()
     };
-    let raw_time = p.get("time").and_then(Value::as_i64).map(Tick);
+    let raw_time = match p.get("time") {
+        None | Some(Value::Null) => None,
+        Some(t) => Some(t.as_i64().map(Tick).ok_or_else(|| bad("clip.frameHoldOptions", "`time` must be integer ticks"))?),
+    };
     let held = s.edit_sequence("Frame Hold Options", |q, _, _| {
         let mut out = Vec::new();
         for c in &clips {
@@ -88,7 +106,7 @@ pub(super) fn frame_hold_options(s: &mut Session, p: &Value) -> Result<Value> {
 /// Add Frame Hold: the selected clips (or the targeted video clip under the playhead) hold the
 /// frame at the playhead from there to their end; the clip is split at the playhead first.
 pub(crate) fn add_frame_hold(s: &mut Session, p: &Value) -> Result<Value> {
-    let t = time_p(s, p, "").unwrap_or(s.playhead());
+    let t = time_p(s, p, "")?.unwrap_or(s.playhead());
     let q = s.active_sequence().ok_or(EngineError::NoSequence)?;
     let mut clips: Vec<ClipId> = video_clips(s, p).into_iter().filter(|c| q.find_item(*c).is_some_and(|(_, i)| i.start <= t && t < i.end())).collect();
     if clips.is_empty() && p.get("clips").is_none() && p.get("clip").is_none() {
@@ -123,7 +141,7 @@ pub(super) fn insert_frame_hold_segment(s: &mut Session, p: &Value) -> Result<Va
     if let Some(params) = at.as_object_mut() {
         params.remove("seconds");
     }
-    let t = time_p(s, &at, "").unwrap_or(s.playhead());
+    let t = time_p(s, &at, "")?.unwrap_or(s.playhead());
     let q = s.active_sequence().ok_or(EngineError::NoSequence)?;
     let rate = q.settings.frame_rate;
     let pick = |c: &ClipId| q.video_tracks.iter().find_map(|tr| tr.item(*c).filter(|i| i.start <= t && t < i.end()).map(|i| (tr.id, i.clone())));

@@ -124,7 +124,7 @@ pub(crate) fn place_video_clip(
     source: impl FnOnce(&mut filmcraft_project::Project, (u32, u32, filmcraft_time::FrameRate)) -> (ItemId, Tick),
 ) -> Result<ClipId> {
     let seq_id = s.state.active_sequence.ok_or(EngineError::NoSequence)?;
-    let t = time_p(s, p, "").unwrap_or_else(|| s.playhead());
+    let t = time_p(s, p, "")?.unwrap_or_else(|| s.playhead());
     let want_track = u64_p(p, "track").map(|v| v as usize);
     let name = name.to_string();
     s.edit(label, |pr, st| {
@@ -907,6 +907,8 @@ fn menu_commands() -> Vec<CommandSpec> {
                 if crate::project_import::is_project_file(&path) {
                     return Err(bad("graphics.newFromFile", format!("{path}: choose an image or video file")));
                 }
+                // the placement time is checked before the import: a failed command keeps what it did
+                time_p(s, p, "")?;
                 let r = s.execute("file.import", json!({"paths": [path]}))?;
                 let item = r["items"].as_array().and_then(|a| a.first()).and_then(Value::as_u64).map(ItemId).ok_or_else(|| {
                     bad(
@@ -1141,7 +1143,7 @@ pub fn commands() -> Vec<CommandSpec> {
                 };
                 let targets = clips.iter().map(|&c| layer_effect_index(s, c, p).map(|(_, ei)| (c, ei))).collect::<Result<Vec<_>>>()?;
                 let props = p.get("props").and_then(Value::as_object).ok_or_else(|| bad("graphics.set", "need `props`"))?.clone();
-                let tl = time_p(s, p, "").unwrap_or_else(|| s.playhead());
+                let tl = time_p(s, p, "")?.unwrap_or_else(|| s.playhead());
                 // `merge`: a drag of a property is one undo step; `begin` starts a new one (#201)
                 let key = targets.iter().map(|(c, ei)| format!("{}:{ei}", c.0)).collect::<Vec<_>>().join(",");
                 let merge = merge_key_p(p, || format!("graphics.set:{key}"));
