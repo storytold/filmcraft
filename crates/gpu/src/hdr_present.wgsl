@@ -17,8 +17,12 @@ struct Params {
     // `flags.x != 0u` composites over black with output alpha = 1.0 (required for
     // Windows DX12 DirectComposition PreMultiplied swapchains); `0u` preserves
     // premultiplied alpha for the transparency grid overlay.
-    // `flags.y != 0u` applies SDR per-channel clipping (`clamp(c, 0.0, 1.0)`) instead
-    // of HDR hue-preserving highlight roll-off (`roll_off_hdr`).
+    // `flags.y`:
+    //   0u = HDR hue-preserving highlight roll-off (`roll_off_hdr`),
+    //   1u = Rec. 709 SDR per-channel clipping (`clamp(c, 0.0, 1.0)`),
+    //   2u = wide-gamut SDR clipping (`clamp` to `0.0..=1.0` in linear BT.2020
+    //        primaries, then back to linear scRGB, keeping SDR white at 1.0 while
+    //        preserving Display P3 / BT.2020 primaries outside BT.709).
     flags: vec4<u32>,
 };
 
@@ -64,6 +68,22 @@ fn roll_off_hdr(c: vec3<f32>, headroom: f32) -> vec3<f32> {
     return c * (m_out / m);
 }
 
+fn wide_gamut_sdr_clip(c: vec3<f32>) -> vec3<f32> {
+    // BT.709 (scRGB) linear -> BT.2020 linear (SMPTE RP 177, matching filmcraft_color::spaces).
+    let bt2020 = vec3<f32>(
+        0.6274039 * c.r + 0.32928304 * c.g + 0.04331307 * c.b,
+        0.06909729 * c.r + 0.9195404 * c.g + 0.01136232 * c.b,
+        0.01639144 * c.r + 0.08801331 * c.g + 0.89559525 * c.b,
+    );
+    let clamped = clamp(bt2020, vec3<f32>(0.0), vec3<f32>(1.0));
+    // BT.2020 linear -> BT.709 (scRGB) linear.
+    return vec3<f32>(
+        1.660491 * clamped.r - 0.58764114 * clamped.g - 0.07284986 * clamped.b,
+        -0.12455047 * clamped.r + 1.1328999 * clamped.g - 0.00834942 * clamped.b,
+        -0.01815076 * clamped.r - 0.1005789 * clamped.g + 1.11872966 * clamped.b,
+    );
+}
+
 @fragment
 fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     let uv = (pos.xy - params.rect.xy) / max(params.rect.zw, vec2<f32>(1.0));
@@ -79,8 +99,10 @@ fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
         dot(params.m1.xyz, c),
         dot(params.m2.xyz, c),
     );
-    if params.flags.y != 0u {
+    if params.flags.y == 1u {
         c = clamp(c, vec3<f32>(0.0), vec3<f32>(1.0));
+    } else if params.flags.y == 2u {
+        c = wide_gamut_sdr_clip(c);
     } else {
         c = roll_off_hdr(c, params.m0.w);
     }

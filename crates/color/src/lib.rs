@@ -21,8 +21,8 @@ pub use log::LogCurve;
 pub use lut::{Lut, Lut1d, Lut3d, LutFormat};
 pub use spaces::{ColorPipeline, ColorSpace, Curve, Gamut, HlgSdr, WorkingSpace};
 pub use transform::{
-    DecodeTable, DisplayTarget, GpuCurve, GpuInputParams, GpuToneMap, InputTransform, OutputTransform, REFERENCE_WHITE_NITS, ToneMap, hdr_gamut_matrix,
-    parse_hdr_graphics_white_nits, roll_off_hdr,
+    DecodeTable, DisplayContent, DisplayTarget, GpuCurve, GpuInputParams, GpuToneMap, InputTransform, OutputTransform, REFERENCE_WHITE_NITS, ToneMap,
+    hdr_gamut_matrix, parse_hdr_graphics_white_nits, roll_off_hdr,
 };
 
 /// YUV ↔ RGB matrix coefficients.

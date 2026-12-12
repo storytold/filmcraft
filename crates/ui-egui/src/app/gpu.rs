@@ -70,11 +70,11 @@ impl FilmcraftApp {
                     program_hdr_view: None,
                     program_hdr_key: None,
                     program_hdr_size: (0, 0),
-                    program_hdr_is_hdr: false,
+                    program_hdr_content: filmcraft_color::DisplayContent::Sdr,
                     source_hdr_tex: filmcraft_gpu::hdr_present::HdrImageTexture::new(),
                     source_hdr_key: None,
                     source_hdr_size: (0, 0),
-                    source_hdr_is_hdr: false,
+                    source_hdr_content: filmcraft_color::DisplayContent::Sdr,
                     last_ms: 0.0,
                     broken,
                     max_texture,
@@ -162,7 +162,7 @@ impl FilmcraftApp {
         // `composite_prepared` overwrites the shared linear accumulator; invalidate any cached HDR view.
         g.program_hdr_view = None;
         g.program_hdr_key = None;
-        g.program_hdr_is_hdr = false;
+        g.program_hdr_content = filmcraft_color::DisplayContent::Sdr;
         let mut renderer = g.render_state.renderer.write();
         let id = match g.texture {
             Some(id) => {
@@ -178,7 +178,12 @@ impl FilmcraftApp {
     }
 
     /// Composite a plan into the linear `Rgba16Float` accumulator for direct HDR display presentation.
-    pub fn gpu_present_hdr(&mut self, key: FrameKey, plan: &frames::GpuPlan, is_hdr: bool) -> Option<(eframe::wgpu::TextureView, (u32, u32))> {
+    pub fn gpu_present_hdr(
+        &mut self,
+        key: FrameKey,
+        plan: &frames::GpuPlan,
+        content: filmcraft_color::DisplayContent,
+    ) -> Option<(eframe::wgpu::TextureView, (u32, u32))> {
         if self.gpu.as_ref()?.broken.load(std::sync::atomic::Ordering::Relaxed) {
             self.disable_gpu("device error");
             return None;
@@ -187,7 +192,7 @@ impl FilmcraftApp {
         if g.program_hdr_key == Some(key)
             && let Some(view) = g.program_hdr_view.clone()
         {
-            g.program_hdr_is_hdr = is_hdr;
+            g.program_hdr_content = content;
             return Some((view, g.program_hdr_size));
         }
         if plan_side(&plan.plan) > g.max_texture as usize {
@@ -208,14 +213,19 @@ impl FilmcraftApp {
         g.program_hdr_view = Some(view.clone());
         g.program_hdr_key = Some(key);
         g.program_hdr_size = size;
-        g.program_hdr_is_hdr = is_hdr;
+        g.program_hdr_content = content;
         Some((view, size))
     }
 
     /// Upload a linear premultiplied `f32` RGBA image into the reusable `Rgba16Float` texture for
     /// HDR Source monitor presentation. Oversized frames exceeding the device texture limit are
     /// downscaled to fit while preserving aspect ratio and linear HDR precision.
-    pub fn gpu_present_hdr_image(&mut self, key: FrameKey, img: &filmcraft_render::Image, is_hdr: bool) -> Option<(eframe::wgpu::TextureView, (u32, u32))> {
+    pub fn gpu_present_hdr_image(
+        &mut self,
+        key: FrameKey,
+        img: &filmcraft_render::Image,
+        content: filmcraft_color::DisplayContent,
+    ) -> Option<(eframe::wgpu::TextureView, (u32, u32))> {
         if self.gpu.as_ref()?.broken.load(std::sync::atomic::Ordering::Relaxed) {
             self.disable_gpu("device error");
             return None;
@@ -224,7 +234,7 @@ impl FilmcraftApp {
         if g.source_hdr_key == Some(key)
             && let Some(view) = g.source_hdr_tex.view()
         {
-            g.source_hdr_is_hdr = is_hdr;
+            g.source_hdr_content = content;
             return Some((view, g.source_hdr_size));
         }
         let resized = fit_hdr_image_for_gpu(img, g.max_texture);
@@ -242,7 +252,7 @@ impl FilmcraftApp {
         let g = self.gpu.as_mut()?;
         g.source_hdr_key = Some(key);
         g.source_hdr_size = (w, h);
-        g.source_hdr_is_hdr = is_hdr;
+        g.source_hdr_content = content;
         Some((view, (w, h)))
     }
 }

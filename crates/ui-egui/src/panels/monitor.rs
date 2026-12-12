@@ -56,7 +56,7 @@ struct FrameRequest {
 #[derive(Clone)]
 enum MonitorFrame {
     Sdr(egui::TextureId),
-    Hdr { slot: u8, view: eframe::wgpu::TextureView, headroom: f32, sdr_clip: bool, opaque: bool },
+    Hdr { slot: u8, view: eframe::wgpu::TextureView, headroom: f32, content: filmcraft_color::DisplayContent, opaque: bool },
 }
 
 struct PreparedPicture {
@@ -76,7 +76,7 @@ fn present_program_hdr(
     tex_name: &str,
     lookup: &FrameLookup<'_>,
     display_headroom: f32,
-    is_hdr: bool,
+    content: filmcraft_color::DisplayContent,
 ) -> (Option<MonitorFrame>, Option<FrameKey>) {
     let found = app
         .frames
@@ -86,18 +86,23 @@ fn present_program_hdr(
         .or_else(|| lookup.asked.iter().find_map(|k| app.frames.get_plan(k).map(|p| (*k, p))))
         .or_else(|| lookup.recent.and_then(|k| app.frames.get_plan(&k).map(|p| (k, p))));
     match found {
-        Some((k, plan)) => match app.gpu_present_hdr(k, &plan, is_hdr) {
+        Some((k, plan)) => match app.gpu_present_hdr(k, &plan, content) {
             Some((view, _)) => {
-                let (headroom, sdr_clip) = hdr_mode_for_content(is_hdr, display_headroom);
-                (Some(MonitorFrame::Hdr { slot: crate::app::hdr_monitor::SLOT_PROGRAM, view, headroom, sdr_clip, opaque: true }), Some(k))
+                (Some(MonitorFrame::Hdr { slot: crate::app::hdr_monitor::SLOT_PROGRAM, view, headroom: display_headroom, content, opaque: true }), Some(k))
             }
             None => (app.texture_existing(tex_name).map(|(id, _)| MonitorFrame::Sdr(id)), app.texture_key(tex_name)),
         },
-        None => match app.gpu.as_ref().and_then(|g| g.program_hdr_view.clone().map(|v| (v, g.program_hdr_is_hdr, g.program_hdr_key))) {
-            Some((view, retained_is_hdr, retained_key)) => {
-                let (headroom, sdr_clip) = hdr_mode_for_content(retained_is_hdr, display_headroom);
-                (Some(MonitorFrame::Hdr { slot: crate::app::hdr_monitor::SLOT_PROGRAM, view, headroom, sdr_clip, opaque: true }), retained_key)
-            }
+        None => match app.gpu.as_ref().and_then(|g| g.program_hdr_view.clone().map(|v| (v, g.program_hdr_content, g.program_hdr_key))) {
+            Some((view, retained_content, retained_key)) => (
+                Some(MonitorFrame::Hdr {
+                    slot: crate::app::hdr_monitor::SLOT_PROGRAM,
+                    view,
+                    headroom: display_headroom,
+                    content: retained_content,
+                    opaque: true,
+                }),
+                retained_key,
+            ),
             None => (app.gpu.as_ref().and_then(|g| g.texture).map(MonitorFrame::Sdr), app.gpu.as_ref().and_then(|g| g.last_key)),
         },
     }
@@ -112,18 +117,30 @@ fn present_source_hdr(app: &mut FilmcraftApp, tex_name: &str, lookup: &FrameLook
         .or_else(|| lookup.asked.iter().find_map(|k| app.frames.get_hdr_image(k).map(|img| (*k, img))))
         .or_else(|| lookup.recent.and_then(|k| app.frames.get_hdr_image(&k).map(|img| (k, img))));
     match found {
-        Some((k, hdr_img)) => match app.gpu_present_hdr_image(k, &hdr_img.image, hdr_img.is_hdr_content) {
-            Some((view, _)) => {
-                let (headroom, sdr_clip) = hdr_mode_for_content(hdr_img.is_hdr_content, display_headroom);
-                (Some(MonitorFrame::Hdr { slot: crate::app::hdr_monitor::SLOT_SOURCE, view, headroom, sdr_clip, opaque: true }), Some(k))
-            }
+        Some((k, hdr_img)) => match app.gpu_present_hdr_image(k, &hdr_img.image, hdr_img.content) {
+            Some((view, _)) => (
+                Some(MonitorFrame::Hdr {
+                    slot: crate::app::hdr_monitor::SLOT_SOURCE,
+                    view,
+                    headroom: display_headroom,
+                    content: hdr_img.content,
+                    opaque: true,
+                }),
+                Some(k),
+            ),
             None => (app.texture_existing(tex_name).map(|(id, _)| MonitorFrame::Sdr(id)), app.texture_key(tex_name)),
         },
-        None => match app.gpu.as_ref().and_then(|g| g.source_hdr_tex.view().map(|v| (v, g.source_hdr_is_hdr, g.source_hdr_key))) {
-            Some((view, retained_is_hdr, retained_key)) => {
-                let (headroom, sdr_clip) = hdr_mode_for_content(retained_is_hdr, display_headroom);
-                (Some(MonitorFrame::Hdr { slot: crate::app::hdr_monitor::SLOT_SOURCE, view, headroom, sdr_clip, opaque: true }), retained_key)
-            }
+        None => match app.gpu.as_ref().and_then(|g| g.source_hdr_tex.view().map(|v| (v, g.source_hdr_content, g.source_hdr_key))) {
+            Some((view, retained_content, retained_key)) => (
+                Some(MonitorFrame::Hdr {
+                    slot: crate::app::hdr_monitor::SLOT_SOURCE,
+                    view,
+                    headroom: display_headroom,
+                    content: retained_content,
+                    opaque: true,
+                }),
+                retained_key,
+            ),
             None => (app.texture_existing(tex_name).map(|(id, _)| MonitorFrame::Sdr(id)), app.texture_key(tex_name)),
         },
     }
@@ -144,38 +161,42 @@ fn present_program_sdr(app: &mut FilmcraftApp, lookup: &FrameLookup<'_>) -> (Opt
     }
 }
 
-/// Whether `target` (before HDR target wrapping) is an HDR working sequence (`Rec2100Pq`/`Rec2100Hlg`)
-/// or an HDR (PQ/HLG) media item in the Source monitor that should drive display headroom above `1.0`
-/// with smooth highlight roll-off. SDR working sequences and SDR media items use per-channel SDR
-/// clipping (`clamp(rgb, 0.0, 1.0)`) so bright effects match Rec. 709 exports and SDR monitors WYSIWYG
-/// while retaining full FP16 precision within `0.0..=1.0`.
-fn target_is_hdr_content(project: &filmcraft_project::Project, target: Target) -> bool {
+/// Classify `target` (before HDR target wrapping) for HDR surface presentation:
+/// - HDR working sequences (`Rec2100Pq`/`Rec2100Hlg`) and PQ/HLG media → [`DisplayContent::Hdr`]
+///   (smooth highlight roll-off up to display headroom),
+/// - Wide-gamut SDR (`wide_gamut: true` Rec. 709 sequences, Display P3 / BT.2020 SDR media) →
+///   [`DisplayContent::WideGamutSdr`] (SDR white capped at `1.0` while preserving P3/BT.2020
+///   primaries),
+/// - Ordinary Rec. 709 SDR → [`DisplayContent::Sdr`] (per-channel `0.0..=1.0` clipping matching
+///   SDR Rec. 709 monitors and exports WYSIWYG).
+fn target_display_content(project: &filmcraft_project::Project, target: Target) -> filmcraft_color::DisplayContent {
+    use filmcraft_color::DisplayContent;
     match target {
         Target::Sequence(seq_id) | Target::SequencePlan(seq_id, _) | Target::SequencePlanHdr(seq_id, ..) | Target::SequenceLive(seq_id) => {
-            project.sequence(seq_id).is_some_and(|s| s.settings.color.working.is_hdr())
+            project.sequence(seq_id).map_or(DisplayContent::Sdr, |s| DisplayContent::from_pipeline(&s.settings.color))
         }
         Target::Item(item_id) | Target::ItemHdr(item_id, _) => match project.item(item_id).map(|pi| &pi.kind) {
-            Some(ItemKind::Sequence(s)) => s.settings.color.working.is_hdr(),
-            _ => project.resolve_media(item_id).is_some_and(|(_, media, _)| {
+            Some(ItemKind::Sequence(s)) => DisplayContent::from_pipeline(&s.settings.color),
+            _ => project.resolve_media(item_id).map_or(DisplayContent::Sdr, |(_, media, _)| {
                 let cs = media.interpret.color_space.or_else(|| media.info.video.as_ref().map(|v| filmcraft_color::ColorSpace::from_info(&v.color)));
-                matches!(cs, Some(filmcraft_color::ColorSpace::Rec2100Pq | filmcraft_color::ColorSpace::Rec2100Hlg))
+                cs.map_or(DisplayContent::Sdr, DisplayContent::from_color_space)
             }),
         },
-        Target::MulticamGrid(..) | Target::MulticamAngle(..) => false,
+        Target::MulticamGrid(..) | Target::MulticamAngle(..) => DisplayContent::Sdr,
     }
 }
 
-/// Choose `(headroom, sdr_clip)` for `HdrPresentPipeline` from whether the displayed frame holds
-/// HDR content: HDR content rolls off smoothly into `display_headroom`; SDR content clips
-/// per-channel to `0.0..=1.0`.
-fn hdr_mode_for_content(is_hdr: bool, display_headroom: f32) -> (f32, bool) {
-    if is_hdr { (display_headroom, false) } else { (1.0, true) }
+/// Choose [`HdrPresentParams`] (headroom + clamping mode) from `content` and `display_headroom`.
+#[cfg(test)]
+fn hdr_mode_for_content(content: filmcraft_color::DisplayContent, display_headroom: f32) -> (f32, filmcraft_gpu::hdr_present::HdrPresentMode) {
+    let p = filmcraft_gpu::hdr_present::HdrPresentParams::for_content(content, [0.0; 4], display_headroom, true);
+    (p.headroom, p.mode)
 }
 
-/// Choose `(headroom, sdr_clip)` for `HdrPresentPipeline` from the project target metadata.
+/// Choose `(headroom, HdrPresentMode)` for `HdrPresentPipeline` from the project target metadata.
 #[cfg(test)]
-fn hdr_present_mode(project: &filmcraft_project::Project, target: Target, display_headroom: f32) -> (f32, bool) {
-    hdr_mode_for_content(target_is_hdr_content(project, target), display_headroom)
+fn hdr_present_mode(project: &filmcraft_project::Project, target: Target, display_headroom: f32) -> (f32, filmcraft_gpu::hdr_present::HdrPresentMode) {
+    hdr_mode_for_content(target_display_content(project, target), display_headroom)
 }
 
 /// Request the frame and update playback state before painting the picture.
@@ -242,8 +263,8 @@ fn prepare_picture(app: &mut FilmcraftApp, ctx: &egui::Context, which: Which, mv
     let lookup = FrameLookup { key, back, asked: &asked, recent };
     let (shown, on_screen) = if let Some(headroom) = hdr_headroom.filter(|_| use_hdr) {
         if which == Which::Program {
-            let is_hdr = target_is_hdr_content(&app.session.project, cpu_target);
-            present_program_hdr(app, &tex_name, &lookup, headroom, is_hdr)
+            let content = target_display_content(&app.session.project, cpu_target);
+            present_program_hdr(app, &tex_name, &lookup, headroom, content)
         } else {
             present_source_hdr(app, &tex_name, &lookup, headroom)
         }
@@ -469,12 +490,8 @@ fn picture_canvas(app: &mut FilmcraftApp, ui: &mut egui::Ui, picture: PicturePas
                     Some(MonitorFrame::Sdr(texture)) => {
                         painter.picture(*texture, rect, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), 0.0);
                     }
-                    Some(MonitorFrame::Hdr { slot, view, headroom, sdr_clip, opaque }) if rect.width() > 0.0 && rect.height() > 0.0 => {
-                        let params = if *sdr_clip {
-                            filmcraft_gpu::hdr_present::HdrPresentParams::sdr_scrgb([0.0; 4], *opaque)
-                        } else {
-                            filmcraft_gpu::hdr_present::HdrPresentParams::scrgb([0.0; 4], *headroom, *opaque)
-                        };
+                    Some(MonitorFrame::Hdr { slot, view, headroom, content, opaque }) if rect.width() > 0.0 && rect.height() > 0.0 => {
+                        let params = filmcraft_gpu::hdr_present::HdrPresentParams::for_content(*content, [0.0; 4], *headroom, *opaque);
                         let cb = crate::app::hdr_monitor::HdrMonitorCallback::new(*slot, view.clone(), rect, params);
                         painter.painter.add(egui::Shape::Callback(eframe::egui_wgpu::Callback::new_paint_callback(rect, cb)));
                     }
@@ -997,9 +1014,19 @@ mod hdr_content_tests {
     }
 
     #[test]
-    fn target_is_hdr_content_matches_hdr_sequences_and_pq_hlg_media_only() {
+    fn target_display_content_distinguishes_sdr_wide_gamut_and_hdr() {
+        use filmcraft_color::DisplayContent;
+        use filmcraft_gpu::hdr_present::HdrPresentMode;
+
         let mut p = Project::new("hdr-headroom-policy");
         let sdr_seq = p.new_sequence("sdr", SequenceSettings::default(), 1, 0, None);
+        let wide_sdr_seq = p.new_sequence(
+            "wide-sdr",
+            SequenceSettings { color: ColorPipeline { wide_gamut: true, ..ColorPipeline::REC709 }, ..Default::default() },
+            1,
+            0,
+            None,
+        );
         let pq_seq = p.new_sequence(
             "pq",
             SequenceSettings { color: ColorPipeline { working: WorkingSpace::Rec2100Pq, ..ColorPipeline::REC709 }, ..Default::default() },
@@ -1014,34 +1041,42 @@ mod hdr_content_tests {
             0,
             None,
         );
-        assert!(!target_is_hdr_content(&p, Target::Sequence(sdr_seq)));
-        assert!(target_is_hdr_content(&p, Target::Sequence(pq_seq)));
-        assert!(target_is_hdr_content(&p, Target::Sequence(hlg_seq)));
-        assert!(!target_is_hdr_content(&p, Target::Item(sdr_seq)));
-        assert!(target_is_hdr_content(&p, Target::Item(pq_seq)));
+        assert_eq!(target_display_content(&p, Target::Sequence(sdr_seq)), DisplayContent::Sdr);
+        assert_eq!(target_display_content(&p, Target::Sequence(wide_sdr_seq)), DisplayContent::WideGamutSdr);
+        assert_eq!(target_display_content(&p, Target::Sequence(pq_seq)), DisplayContent::Hdr);
+        assert_eq!(target_display_content(&p, Target::Sequence(hlg_seq)), DisplayContent::Hdr);
+        assert_eq!(target_display_content(&p, Target::Item(sdr_seq)), DisplayContent::Sdr);
+        assert_eq!(target_display_content(&p, Target::Item(wide_sdr_seq)), DisplayContent::WideGamutSdr);
+        assert_eq!(target_display_content(&p, Target::Item(pq_seq)), DisplayContent::Hdr);
 
         let sdr_clip = add_clip(&mut p, "sdr", ColorInfo::REC709, None);
         let pq_clip = add_clip(&mut p, "pq", ColorInfo { transfer: Transfer::Pq, primaries: Primaries::Bt2020, ..ColorInfo::REC709 }, None);
         let hlg_clip = add_clip(&mut p, "hlg", ColorInfo { transfer: Transfer::Hlg, primaries: Primaries::Bt2020, ..ColorInfo::REC709 }, None);
-        let wide_sdr = add_clip(&mut p, "bt2020-sdr", ColorInfo { transfer: Transfer::Bt709, primaries: Primaries::Bt2020, ..ColorInfo::REC709 }, None);
+        let bt2020_sdr = add_clip(&mut p, "bt2020-sdr", ColorInfo { transfer: Transfer::Bt709, primaries: Primaries::Bt2020, ..ColorInfo::REC709 }, None);
+        let p3_sdr = add_clip(&mut p, "p3-sdr", ColorInfo { transfer: Transfer::Srgb, primaries: Primaries::P3D65, ..ColorInfo::REC709 }, None);
         let slog3_clip = add_clip(&mut p, "slog3", ColorInfo::REC709, Some(ColorSpace::SLog3SGamut3Cine));
         let pq_override = add_clip(&mut p, "pq-override", ColorInfo::REC709, Some(ColorSpace::Rec2100Pq));
-        assert!(!target_is_hdr_content(&p, Target::Item(sdr_clip)));
-        assert!(target_is_hdr_content(&p, Target::Item(pq_clip)));
-        assert!(target_is_hdr_content(&p, Target::Item(hlg_clip)));
-        assert!(!target_is_hdr_content(&p, Target::Item(wide_sdr)));
-        assert!(!target_is_hdr_content(&p, Target::Item(slog3_clip)));
-        assert!(target_is_hdr_content(&p, Target::Item(pq_override)));
+        assert_eq!(target_display_content(&p, Target::Item(sdr_clip)), DisplayContent::Sdr);
+        assert_eq!(target_display_content(&p, Target::Item(pq_clip)), DisplayContent::Hdr);
+        assert_eq!(target_display_content(&p, Target::Item(hlg_clip)), DisplayContent::Hdr);
+        assert_eq!(target_display_content(&p, Target::Item(bt2020_sdr)), DisplayContent::WideGamutSdr);
+        assert_eq!(target_display_content(&p, Target::Item(p3_sdr)), DisplayContent::WideGamutSdr);
+        assert_eq!(target_display_content(&p, Target::Item(slog3_clip)), DisplayContent::Sdr);
+        assert_eq!(target_display_content(&p, Target::Item(pq_override)), DisplayContent::Hdr);
 
-        // HDR targets pass live display headroom with sdr_clip=false; SDR targets enable sdr_clip=true.
-        assert_eq!(hdr_present_mode(&p, Target::Sequence(pq_seq), 2.5), (2.5, false));
-        assert_eq!(hdr_present_mode(&p, Target::Item(pq_clip), 2.5), (2.5, false));
-        assert_eq!(hdr_present_mode(&p, Target::Sequence(sdr_seq), 2.5), (1.0, true));
-        assert_eq!(hdr_present_mode(&p, Target::Item(sdr_clip), 2.5), (1.0, true));
-        // Retained view policy stays attached to the retained content (`is_hdr`) while tracking
-        // the current display headroom, independent of an incoming uncached target's content type.
-        assert_eq!(hdr_mode_for_content(true, 4.0), (4.0, false));
-        assert_eq!(hdr_mode_for_content(true, 2.0), (2.0, false));
-        assert_eq!(hdr_mode_for_content(false, 4.0), (1.0, true));
+        // HDR targets pass live display headroom with HdrRollOff; wide-gamut SDR keeps headroom 1.0
+        // with WideGamutSdrClip; ordinary Rec. 709 SDR clips per-channel with SdrClip.
+        assert_eq!(hdr_present_mode(&p, Target::Sequence(pq_seq), 2.5), (2.5, HdrPresentMode::HdrRollOff));
+        assert_eq!(hdr_present_mode(&p, Target::Item(pq_clip), 2.5), (2.5, HdrPresentMode::HdrRollOff));
+        assert_eq!(hdr_present_mode(&p, Target::Sequence(wide_sdr_seq), 2.5), (1.0, HdrPresentMode::WideGamutSdrClip));
+        assert_eq!(hdr_present_mode(&p, Target::Item(p3_sdr), 2.5), (1.0, HdrPresentMode::WideGamutSdrClip));
+        assert_eq!(hdr_present_mode(&p, Target::Item(bt2020_sdr), 2.5), (1.0, HdrPresentMode::WideGamutSdrClip));
+        assert_eq!(hdr_present_mode(&p, Target::Sequence(sdr_seq), 2.5), (1.0, HdrPresentMode::SdrClip));
+        assert_eq!(hdr_present_mode(&p, Target::Item(sdr_clip), 2.5), (1.0, HdrPresentMode::SdrClip));
+        // Retained view policy stays attached to the retained content while tracking current display headroom.
+        assert_eq!(hdr_mode_for_content(DisplayContent::Hdr, 4.0), (4.0, HdrPresentMode::HdrRollOff));
+        assert_eq!(hdr_mode_for_content(DisplayContent::Hdr, 2.0), (2.0, HdrPresentMode::HdrRollOff));
+        assert_eq!(hdr_mode_for_content(DisplayContent::WideGamutSdr, 4.0), (1.0, HdrPresentMode::WideGamutSdrClip));
+        assert_eq!(hdr_mode_for_content(DisplayContent::Sdr, 4.0), (1.0, HdrPresentMode::SdrClip));
     }
 }

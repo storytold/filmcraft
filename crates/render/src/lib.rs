@@ -868,8 +868,9 @@ pub fn render_item(project: &Project, item: ItemId, t: Tick, scale: f32, sources
 }
 
 /// Render a single project item (e.g. for the Source monitor) at media time `t` for `target`,
-/// returning both the rendered image and whether the actual decoded frame is HDR content
-/// (`Rec2100Pq`/`Rec2100Hlg` working sequence or decoded PQ/HLG media/proxy frame).
+/// returning both the rendered image and the [`filmcraft_color::DisplayContent`] classification of
+/// the actual rendered/decoded frame (ordinary Rec. 709 SDR, wide-gamut P3/BT.2020 SDR, or HDR
+/// PQ/HLG).
 pub fn render_item_for_display_classified(
     project: &Project,
     item: ItemId,
@@ -878,37 +879,32 @@ pub fn render_item_for_display_classified(
     target: filmcraft_color::DisplayTarget,
     hdr_graphics_white_nits: f32,
     sources: &dyn SourceProvider,
-) -> Option<(Image, bool)> {
+) -> Option<(Image, filmcraft_color::DisplayContent)> {
+    use filmcraft_color::DisplayContent;
     let pi = project.item(item)?;
     match &pi.kind {
         ItemKind::Sequence(s) => Some((
             render_seq(project, s, t, RenderOptions { scale, display_target: target, hdr_graphics_white_nits, ..Default::default() }, sources),
-            s.settings.color.working.is_hdr(),
+            if target.is_hdr() { DisplayContent::from_pipeline(&s.settings.color) } else { DisplayContent::Sdr },
         )),
-        _ if !target.is_hdr() => render_item(project, item, t, scale, sources).map(|img| (img, false)),
+        _ if !target.is_hdr() => render_item(project, item, t, scale, sources).map(|img| (img, DisplayContent::Sdr)),
         _ => {
             let src = sources.source(item)?;
             let f = src.video_frame(FrameRequest { time: t, scale }).ok()?;
             let full_w = src.info().video.as_ref().map_or(f.width, |v| v.width) as f32;
             let n = decimation(f.width as f32, full_w * scale);
             let cs = colorman::source_space(project, item, &f);
-            let is_hdr = matches!(cs, filmcraft_color::ColorSpace::Rec2100Pq | filmcraft_color::ColorSpace::Rec2100Hlg);
+            let content = DisplayContent::from_color_space(cs);
             let roll_off = target.roll_off_headroom();
-            if matches!(
-                cs,
-                filmcraft_color::ColorSpace::Rec2100Pq
-                    | filmcraft_color::ColorSpace::Rec2100Hlg
-                    | filmcraft_color::ColorSpace::Rec2020
-                    | filmcraft_color::ColorSpace::P3D65
-            ) {
+            if content != DisplayContent::Sdr {
                 let pipe = colorman::hdr_source_pipeline(cs);
                 let mut img = colorman::decode(project, item, &f, n, &pipe);
                 colorman::to_hdr_display(&mut img, &pipe, roll_off);
-                Some((img, is_hdr))
+                Some((img, content))
             } else {
                 let mut img = colorman::decode(project, item, &f, n, &filmcraft_color::ColorPipeline::REC709);
                 colorman::to_hdr_display(&mut img, &filmcraft_color::ColorPipeline::REC709, roll_off);
-                Some((img, false))
+                Some((img, DisplayContent::Sdr))
             }
         }
     }

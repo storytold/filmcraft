@@ -10,7 +10,7 @@ use filmcraft_render::Blend;
 use filmcraft_render::plan::{FramePlan, PlanLayer};
 
 use crate::blend_tests::device;
-use crate::hdr_present::{HdrImageTexture, HdrPresentParams, HdrPresentPipeline, IDENTITY_GAMUT};
+use crate::hdr_present::{HdrImageTexture, HdrPresentMode, HdrPresentParams, HdrPresentPipeline, IDENTITY_GAMUT};
 use crate::{GpuCompositor, f16_to_f32, prepare};
 
 /// CPU oracle matching `hdr_present.wgsl`'s `sanitize_channel`, 3×3 gamut matrix, and `roll_off_hdr`.
@@ -41,13 +41,24 @@ fn ref_roll_off_hdr(rgb: [f32; 3], headroom: f32) -> [f32; 3] {
     c.map(|v| v * s)
 }
 
+fn ref_wide_gamut_sdr_clip(c: [f32; 3]) -> [f32; 3] {
+    let to_2020 = to_f32(&gamut_matrix(Gamut::Bt709, Gamut::Bt2020));
+    let to_709 = to_f32(&gamut_matrix(Gamut::Bt2020, Gamut::Bt709));
+    let bt2020 = filmcraft_color::spaces::apply3(&to_2020, c).map(|v| v.clamp(0.0, 1.0));
+    filmcraft_color::spaces::apply3(&to_709, bt2020)
+}
+
 fn ref_present_pixel(rgba: [f32; 4], params: &HdrPresentParams) -> [f32; 4] {
     let s = [ref_sanitize(rgba[0]), ref_sanitize(rgba[1]), ref_sanitize(rgba[2])];
     let a = ref_sanitize(rgba[3]).clamp(0.0, 1.0);
     let g = params.gamut_matrix;
     let c =
         [g[0][0] * s[0] + g[0][1] * s[1] + g[0][2] * s[2], g[1][0] * s[0] + g[1][1] * s[1] + g[1][2] * s[2], g[2][0] * s[0] + g[2][1] * s[1] + g[2][2] * s[2]];
-    let c = if params.sdr_clip { c.map(|v| v.clamp(0.0, 1.0)) } else { ref_roll_off_hdr(c, params.headroom) };
+    let c = match params.mode {
+        HdrPresentMode::HdrRollOff => ref_roll_off_hdr(c, params.headroom),
+        HdrPresentMode::SdrClip => c.map(|v| v.clamp(0.0, 1.0)),
+        HdrPresentMode::WideGamutSdrClip => ref_wide_gamut_sdr_clip(c),
+    };
     [c[0], c[1], c[2], if params.opaque { 1.0 } else { a }]
 }
 
@@ -227,7 +238,8 @@ fn hdr_present_gpu_gamut_matrix_alpha_and_non_finite_sanitization() {
     // BT.2020 -> BT.709 gamut matrix on pure BT.2020 red [1.0, 0.0, 0.0]: produces R > 1.0 and negative G/B in scRGB!
     let bt2020_to_709 = to_f32(&gamut_matrix(Gamut::Bt2020, Gamut::Bt709));
     let red_view = upload.upload(&dev, &q, 1, 1, &[1.0, 0.0, 0.0, 1.0]).expect("upload 1x1");
-    let params_gamut = HdrPresentParams { gamut_matrix: bt2020_to_709, headroom: 4.0, rect_px: [0.0, 0.0, 1.0, 1.0], opaque: true, sdr_clip: false };
+    let params_gamut =
+        HdrPresentParams { gamut_matrix: bt2020_to_709, headroom: 4.0, rect_px: [0.0, 0.0, 1.0, 1.0], opaque: true, mode: HdrPresentMode::HdrRollOff };
     let out_gamut =
         render_and_read_rgba16f((&dev, &q), &pipeline, &red_view, &params_gamut, TargetDesc { size: (1, 1), clear: wgpu::Color::TRANSPARENT, viewport: None });
     let exp_gamut = ref_present_pixel([1.0, 0.0, 0.0, 1.0], &params_gamut);
@@ -460,22 +472,45 @@ fn hdr_present_shader_compiles_and_renders_on_dx12_fxc() {
     assert_rgba_close(&out[0..4], [1.0, 1.0, 1.0, 1.0], 1e-3, "DX12 FXC SDR white");
     let exp_hdr = ref_present_pixel([4.0, -0.2, 0.1, 1.0], &params);
     assert_rgba_close(&out[4..8], exp_hdr, 5e-3, "DX12 FXC HDR roll-off");
+
+    // Also exercise WideGamutSdrClip on DX12 FXC: BT.2020 green keeps negative R/B and >1 G,
+    // while overbright neutral white caps at 1.0.
+    let bt2020_green_scrgb = filmcraft_color::spaces::apply3(&to_f32(&gamut_matrix(Gamut::Bt2020, Gamut::Bt709)), [0.0, 1.0, 0.0]);
+    let wide_view = upload
+        .upload(&dev, &q, 2, 1, &[bt2020_green_scrgb[0], bt2020_green_scrgb[1], bt2020_green_scrgb[2], 1.0, 2.5, 2.5, 2.5, 1.0])
+        .expect("DX12 FXC wide upload");
+    let wide_params = HdrPresentParams::wide_gamut_sdr_scrgb([0.0, 0.0, 2.0, 1.0], true);
+    let wide_out =
+        render_and_read_rgba16f((&dev, &q), &pipeline, &wide_view, &wide_params, TargetDesc { size: (2, 1), clear: wgpu::Color::TRANSPARENT, viewport: None });
+    assert_rgba_close(&wide_out[0..4], [bt2020_green_scrgb[0], bt2020_green_scrgb[1], bt2020_green_scrgb[2], 1.0], 3e-3, "DX12 FXC BT.2020 green");
+    assert_rgba_close(&wide_out[4..8], [1.0, 1.0, 1.0, 1.0], 2e-3, "DX12 FXC wide-gamut SDR white cap");
 }
 
 #[test]
 fn hdr_present_params_default_is_identity_opaque() {
+    use filmcraft_color::DisplayContent;
+
     let p = HdrPresentParams::default();
     assert_eq!(p.gamut_matrix, IDENTITY_GAMUT);
     assert_eq!(p.headroom, 0.0);
     assert!(p.opaque);
-    assert!(!p.sdr_clip);
+    assert_eq!(p.mode, HdrPresentMode::HdrRollOff);
 
-    let sdr = HdrPresentParams::sdr_scrgb([0.0, 0.0, 10.0, 10.0], true);
-    assert!(sdr.sdr_clip);
+    let sdr = HdrPresentParams::for_content(DisplayContent::Sdr, [0.0, 0.0, 10.0, 10.0], 4.0, true);
+    assert_eq!(sdr.mode, HdrPresentMode::SdrClip);
     assert_eq!(ref_present_pixel([2.5, 1.25, 0.5, 1.0], &sdr), [1.0, 1.0, 0.5, 1.0]);
     assert_eq!(ref_present_pixel([2.0, -0.2, 0.1, 1.0], &sdr), [1.0, 0.0, 0.1, 1.0]);
-    let hdr_1 = HdrPresentParams::scrgb([0.0, 0.0, 10.0, 10.0], 1.0, true);
-    assert!(!hdr_1.sdr_clip);
+
+    let wide = HdrPresentParams::for_content(DisplayContent::WideGamutSdr, [0.0, 0.0, 10.0, 10.0], 4.0, true);
+    assert_eq!(wide.mode, HdrPresentMode::WideGamutSdrClip);
+    let p3_red = filmcraft_color::spaces::apply3(&to_f32(&gamut_matrix(Gamut::P3D65, Gamut::Bt709)), [1.0, 0.0, 0.0]);
+    let p3_out = ref_present_pixel([p3_red[0], p3_red[1], p3_red[2], 1.0], &wide);
+    assert!(p3_out[0] > 1.2 && p3_out[1] < -0.03, "WideGamutSdrClip preserves P3 red primaries: {p3_out:?}");
+    let overbright = ref_present_pixel([2.5, 2.5, 2.5, 1.0], &wide);
+    assert_rgba_close(&overbright, [1.0, 1.0, 1.0, 1.0], 1e-4, "WideGamutSdrClip caps overbright white to SDR 1.0");
+
+    let hdr_1 = HdrPresentParams::for_content(DisplayContent::Hdr, [0.0, 0.0, 10.0, 10.0], 1.0, true);
+    assert_eq!(hdr_1.mode, HdrPresentMode::HdrRollOff);
     assert_eq!(ref_present_pixel([2.5, 1.25, 0.5, 1.0], &hdr_1), [1.0, 0.5, 0.2, 1.0]);
 }
 
@@ -716,4 +751,150 @@ fn ten_bit_limited_rec709_superwhite_clamps_to_exact_sdr_white_on_hdr_display() 
         TargetDesc { size: (w, h), clear: wgpu::Color::TRANSPARENT, viewport: None },
     );
     assert!(neg_hdr[0] > 1.1 && neg_hdr[1] < -0.05, "HDR roll-off preserves >1 and negative wide-gamut channels: {neg_hdr:?}");
+}
+
+#[test]
+fn source_and_program_wide_gamut_sdr_preserve_p3_red_and_bt2020_green_through_presenter() {
+    use filmcraft_color::{ColorInfo, ColorPipeline, DisplayContent, DisplayTarget, Primaries, REFERENCE_WHITE_NITS, Transfer};
+    use filmcraft_media::{Generator, MediaSource, generators::GeneratorSource};
+    use filmcraft_project::{ItemKind, Label, MediaClip, MediaRef, Project, SequenceSettings, TrackKind};
+    use filmcraft_render::plan::{DeviceCaps, plan_frame};
+    use filmcraft_render::{RenderOptions, SourceMap, render_item_for_display_classified};
+    use filmcraft_time::{FrameRate, TICKS_PER_SECOND, Tick, TimeRange};
+
+    let Some((dev, q)) = device() else {
+        eprintln!("no GPU adapter; skipping");
+        return;
+    };
+    let mut comp = GpuCompositor::new(&dev, &q);
+    let pipeline = HdrPresentPipeline::new(&dev, wgpu::TextureFormat::Rgba16Float);
+    let (w, h) = (8u32, 8u32);
+
+    let add_solid = |project: &mut Project, map: &mut SourceMap, name: &str, rgb: [u8; 3], color: ColorInfo| {
+        let mut frame = VideoFrame::rgba8(w, h, [rgb[0], rgb[1], rgb[2], 255].repeat((w * h) as usize));
+        frame.color = color;
+        let mut info = GeneratorSource::new(Generator::BlackVideo, w, h, FrameRate::FPS_24, Tick(TICKS_PER_SECOND)).info().clone();
+        if let Some(v) = info.video.as_mut() {
+            v.color = color;
+        }
+        let item = project.add_item(
+            name,
+            Label::Iris,
+            ItemKind::Media(Box::new(MediaClip {
+                media: MediaRef::Generator(Generator::BlackVideo),
+                info: info.clone(),
+                interpret: Default::default(),
+                mark_in: None,
+                mark_out: None,
+                markers: vec![],
+                offline: false,
+                proxy: None,
+                identity: None,
+            })),
+            None,
+        );
+        map.0.insert(item, Arc::new(SolidFrameSource { info, frame: Arc::new(frame) }));
+        item
+    };
+
+    let p3_color = ColorInfo { transfer: Transfer::Srgb, primaries: Primaries::P3D65, ..ColorInfo::SRGB_FULL };
+    let bt2020_color = ColorInfo { transfer: Transfer::Bt709, primaries: Primaries::Bt2020, ..ColorInfo::SRGB_FULL };
+
+    let mut project = Project::new("wide-gamut-sdr-present");
+    let mut map = SourceMap::default();
+    let p3_red_item = add_solid(&mut project, &mut map, "red-p3", [255, 0, 0], p3_color);
+    let bt2020_green_item = add_solid(&mut project, &mut map, "green-2020", [0, 255, 0], bt2020_color);
+    let rec709_red_item = add_solid(&mut project, &mut map, "red-709", [255, 0, 0], ColorInfo::SRGB_FULL);
+
+    let target = DisplayTarget::HdrScRgb { headroom: None };
+    let ref_white = REFERENCE_WHITE_NITS as f32;
+    let mut tex = HdrImageTexture::new();
+
+    // Source monitor path: P3 red -> render_item_for_display_classified -> HdrImageTexture -> HdrPresentPipeline.
+    let (p3_img, p3_content) = render_item_for_display_classified(&project, p3_red_item, Tick::ZERO, 1.0, target, ref_white, &map).expect("P3 red source");
+    assert_eq!(p3_content, DisplayContent::WideGamutSdr);
+    let p3_view = tex.upload(&dev, &q, p3_img.w as u32, p3_img.h as u32, &p3_img.px).expect("upload P3 red");
+    for headroom in [1.0f32, 4.0] {
+        let p3_out = render_and_read_rgba16f(
+            (&dev, &q),
+            &pipeline,
+            &p3_view,
+            &HdrPresentParams::for_content(p3_content, [0.0, 0.0, w as f32, h as f32], headroom, true),
+            TargetDesc { size: (w, h), clear: wgpu::Color::TRANSPARENT, viewport: None },
+        );
+        assert!(
+            p3_out[0] > 1.20 && p3_out[1] < -0.03 && p3_out[2] < -0.01,
+            "P3 red at headroom={headroom} must preserve wide-gamut scRGB instead of clamping to Rec.709 [1,0,0]: {p3_out:?}"
+        );
+    }
+
+    // Source monitor path: BT.2020 green -> render_item_for_display_classified -> HdrImageTexture -> HdrPresentPipeline.
+    let (g2020_img, g2020_content) =
+        render_item_for_display_classified(&project, bt2020_green_item, Tick::ZERO, 1.0, target, ref_white, &map).expect("BT.2020 green source");
+    assert_eq!(g2020_content, DisplayContent::WideGamutSdr);
+    let g2020_view = tex.upload(&dev, &q, g2020_img.w as u32, g2020_img.h as u32, &g2020_img.px).expect("upload BT.2020 green");
+    for headroom in [1.0f32, 4.0] {
+        let g2020_out = render_and_read_rgba16f(
+            (&dev, &q),
+            &pipeline,
+            &g2020_view,
+            &HdrPresentParams::for_content(g2020_content, [0.0, 0.0, w as f32, h as f32], headroom, true),
+            TargetDesc { size: (w, h), clear: wgpu::Color::TRANSPARENT, viewport: None },
+        );
+        assert!(
+            g2020_out[0] < -0.55 && g2020_out[1] > 1.10 && g2020_out[2] < -0.09,
+            "BT.2020 green at headroom={headroom} must preserve wide-gamut scRGB instead of clamping to Rec.709 [0,1,0]: {g2020_out:?}"
+        );
+    }
+
+    // Ordinary Rec. 709 red classifies as Sdr and stays strictly inside [0, 1].
+    let (r709_img, r709_content) =
+        render_item_for_display_classified(&project, rec709_red_item, Tick::ZERO, 1.0, target, ref_white, &map).expect("Rec.709 red");
+    assert_eq!(r709_content, DisplayContent::Sdr);
+    let r709_view = tex.upload(&dev, &q, r709_img.w as u32, r709_img.h as u32, &r709_img.px).expect("upload Rec.709 red");
+    let r709_out = render_and_read_rgba16f(
+        (&dev, &q),
+        &pipeline,
+        &r709_view,
+        &HdrPresentParams::for_content(r709_content, [0.0, 0.0, w as f32, h as f32], 4.0, true),
+        TargetDesc { size: (w, h), clear: wgpu::Color::TRANSPARENT, viewport: None },
+    );
+    assert_rgba_close(&r709_out[0..4], [1.0, 0.0, 0.0, 1.0], 2e-3, "Rec.709 red stays exact [1,0,0]");
+
+    // Overbright neutral white in WideGamutSdr mode remains capped at SDR white 1.0 even on a 4.0x HDR display.
+    let overbright_view = tex.upload(&dev, &q, w, h, &[2.5f32, 2.5, 2.5, 1.0].repeat((w * h) as usize)).expect("upload overbright white");
+    let overbright_out = render_and_read_rgba16f(
+        (&dev, &q),
+        &pipeline,
+        &overbright_view,
+        &HdrPresentParams::for_content(DisplayContent::WideGamutSdr, [0.0, 0.0, w as f32, h as f32], 4.0, true),
+        TargetDesc { size: (w, h), clear: wgpu::Color::TRANSPARENT, viewport: None },
+    );
+    assert_rgba_close(&overbright_out[0..4], [1.0, 1.0, 1.0, 1.0], 2e-3, "WideGamutSdr caps neutral white at 1.0");
+
+    // Program monitor path: Rec.709 sequence with `wide_gamut: true` containing P3 red keeps wide primaries through HdrPresentPipeline.
+    let wide_pipe = ColorPipeline { wide_gamut: true, ..ColorPipeline::REC709 };
+    assert_eq!(DisplayContent::from_pipeline(&wide_pipe), DisplayContent::WideGamutSdr);
+    let wide_seq = project.new_sequence(
+        "wide-sdr-seq",
+        SequenceSettings { width: w, height: h, frame_rate: FrameRate::FPS_24, color: wide_pipe, ..Default::default() },
+        1,
+        0,
+        None,
+    );
+    let ti = project
+        .make_track_item(p3_red_item, TrackKind::Video, Tick::ZERO, TimeRange::new(Tick::ZERO, FrameRate::FPS_24.tick_of(24)), FrameRate::FPS_24)
+        .expect("track item");
+    project.sequence_mut(wide_seq).expect("seq").video_tracks[0].items.push(ti);
+    let plan = plan_frame(&project, wide_seq, Tick::ZERO, RenderOptions { display_target: target, ..Default::default() }, DeviceCaps::ALL, &map);
+    let prep = crate::prepare_with(&plan, comp.uploads_raw_16bit());
+    let (prog_view, _) = comp.composite_prepared_linear(&plan, Some(&prep));
+    let prog_out = render_and_read_rgba16f(
+        (&dev, &q),
+        &pipeline,
+        &prog_view,
+        &HdrPresentParams::for_content(DisplayContent::from_pipeline(&wide_pipe), [0.0, 0.0, w as f32, h as f32], 4.0, true),
+        TargetDesc { size: (w, h), clear: wgpu::Color::TRANSPARENT, viewport: None },
+    );
+    assert!(prog_out[0] > 1.20 && prog_out[1] < -0.03, "Program wide-gamut SDR sequence preserves P3 red through presenter: {prog_out:?}");
 }

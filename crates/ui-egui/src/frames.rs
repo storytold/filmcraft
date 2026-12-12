@@ -405,11 +405,11 @@ impl GpuPlan {
 }
 
 /// Cached linear f32 Source monitor image paired with the actual decoded colour classification
-/// (`is_hdr_content` = true for PQ/HLG media/proxies and HDR working sequences, false for SDR).
+/// (ordinary Rec. 709 SDR, wide-gamut P3/BT.2020 SDR, or HDR PQ/HLG).
 #[derive(Clone)]
 pub struct HdrImage {
     pub image: Arc<filmcraft_render::Image>,
-    pub is_hdr_content: bool,
+    pub content: filmcraft_color::DisplayContent,
 }
 
 /// Normalize `nits` identically across SDR and HDR paths (`80.0..=1000.0`, fallback `203.0`).
@@ -1683,8 +1683,27 @@ fn has_visible_captions(seq: &filmcraft_project::Sequence, t: Tick) -> bool {
     seq.caption_tracks.iter().any(|tr| tr.enabled && tr.caption_at(t).is_some())
 }
 
-/// Whether `seq` (or any nested sequence contributing to it, matching `render_seq_tracks`'s track
-/// selection including explicitly selected multicam angle tracks) composites in an HDR working
+/// Video track index explicitly read by an enabled effect (matching `crates/render/src/vfx.rs`:
+/// Track Matte Key, Compound Blur, and Legacy Gradient Wipe).
+fn effect_track_dependency(e: &filmcraft_project::EffectInstance) -> Option<usize> {
+    if !e.enabled {
+        return None;
+    }
+    let param_id = match e.effect.as_str() {
+        "track_matte" => "matte",
+        "compound_blur" | "gradient_wipe_legacy" => "layer",
+        _ => return None,
+    };
+    let idx = match e.param(param_id).map(|p| &p.value) {
+        Some(filmcraft_project::ParamValue::Choice(c)) => *c as usize,
+        _ => return None,
+    };
+    idx.checked_sub(1)
+}
+
+/// Whether `seq` (or any nested sequence or effect-selected track contributing to it, matching
+/// `render_seq_tracks`'s track selection including explicitly selected multicam angle tracks and
+/// Track Matte Key / Compound Blur / Gradient Wipe dependencies) composites in an HDR working
 /// space. Memoized by `(seq_id, only, depth)` so repeated nests stay linear while preserving
 /// [`filmcraft_render::MAX_NEST_DEPTH`] for cyclic projects.
 fn has_hdr_working(
@@ -1715,7 +1734,19 @@ fn has_hdr_working(
             if !it.enabled {
                 continue;
             }
-            let Some(filmcraft_project::ItemKind::Sequence(nested)) = project.item(it.item).map(|pi| &pi.kind) else {
+            let kind = project.item(it.item).map(|pi| &pi.kind);
+            if !matches!(kind, Some(filmcraft_project::ItemKind::AdjustmentLayer { .. })) {
+                for e in &it.effects {
+                    if let Some(dep_ti) = effect_track_dependency(e)
+                        && dep_ti < seq.video_tracks.len()
+                        && has_hdr_working(project, seq_id, seq, Some(dep_ti), depth + 1, memo)
+                    {
+                        found = true;
+                        break 'tracks;
+                    }
+                }
+            }
+            let Some(filmcraft_project::ItemKind::Sequence(nested)) = kind else {
                 continue;
             };
             let nested_hdr = match it.multicam_angle(nested) {
@@ -1817,8 +1848,8 @@ fn execute_job(sh: &Shared, job: &Job, pool: &Arc<MediaPool>, services: &Arc<dyn
             let rendered = filmcraft_render::render_item_for_display_classified(&job.project, item, job.time, job.scale, target, white_nits, &provider);
             let loading = filmcraft_media::pending::take();
             if !job.cancel.load(Ordering::Acquire) && !loading {
-                let (img, is_hdr_content) = rendered.unwrap_or_else(|| (filmcraft_render::Image::new(1, 1), false));
-                sh.done.lock().unwrap_or_else(PoisonError::into_inner).insert_hdr(job.key, HdrImage { image: Arc::new(img), is_hdr_content });
+                let (img, content) = rendered.unwrap_or_else(|| (filmcraft_render::Image::new(1, 1), filmcraft_color::DisplayContent::Sdr));
+                sh.done.lock().unwrap_or_else(PoisonError::into_inner).insert_hdr(job.key, HdrImage { image: Arc::new(img), content });
             }
             (false, loading)
         }
@@ -2686,7 +2717,7 @@ mod tests {
 
         let item_img = server.get_hdr_image(&item_key).expect("HDR item image should be cached in hdr_images");
         assert_eq!((item_img.image.w, item_img.image.h), (64, 36));
-        assert!(!item_img.is_hdr_content, "SDR Rec. 709 matte must classify as SDR content");
+        assert_eq!(item_img.content, filmcraft_color::DisplayContent::Sdr, "SDR Rec. 709 matte must classify as SDR content");
         assert!(server.get(&item_key).is_none(), "Target::ItemHdr must not populate the SDR RGBA8 cache");
         let (used_bytes, _) = server.cache_usage();
         let (img_count, img_bytes, plan_count, _) = server.cache_entries();
@@ -2699,7 +2730,10 @@ mod tests {
 
     fn hdr_image_of_bytes(bytes: usize) -> super::HdrImage {
         let floats = (bytes / std::mem::size_of::<f32>()).max(4);
-        super::HdrImage { image: std::sync::Arc::new(filmcraft_render::Image { w: 1, h: 1, px: vec![0.0; floats] }), is_hdr_content: true }
+        super::HdrImage {
+            image: std::sync::Arc::new(filmcraft_render::Image { w: 1, h: 1, px: vec![0.0; floats] }),
+            content: filmcraft_color::DisplayContent::Hdr,
+        }
     }
 
     #[test]
@@ -3293,5 +3327,90 @@ mod tests {
         };
         execute_job(&server.shared, &job, &server.pool, &server.services, &server.previews);
         assert!(!server.is_ready(&key), "cancelled HDR plan must never be cached");
+    }
+
+    #[test]
+    fn has_hdr_working_follows_track_matte_and_effect_dependencies_on_disabled_tracks() {
+        use super::has_hdr_working;
+        use filmcraft_color::{ColorPipeline, WorkingSpace};
+        use filmcraft_media::{Generator, MediaSource, generators::GeneratorSource};
+        use filmcraft_project::{ItemKind, Label, MediaClip, MediaRef, ParamValue, Project, SequenceSettings, TrackKind, find_effect};
+        use filmcraft_time::{FrameRate, TICKS_PER_SECOND, Tick, TimeRange};
+        use std::collections::HashMap;
+
+        let r = FrameRate::FPS_24;
+        let mut p = Project::new("track-matte-hdr-dep");
+        let g = GeneratorSource::new(Generator::ColorMatte { color: [0.5, 0.5, 0.5, 1.0] }, 32, 18, r, Tick(TICKS_PER_SECOND));
+        let info = g.info().clone();
+        let fg = p.add_item(
+            "fg",
+            Label::Iris,
+            ItemKind::Media(Box::new(MediaClip {
+                media: MediaRef::Generator(g.generator.clone()),
+                info,
+                interpret: Default::default(),
+                mark_in: None,
+                mark_out: None,
+                markers: vec![],
+                offline: false,
+                proxy: None,
+                identity: None,
+            })),
+            None,
+        );
+        let pq_color = ColorPipeline { working: WorkingSpace::Rec2100Pq, ..ColorPipeline::REC709 };
+        let pq_seq = p.new_sequence("pq-matte", SequenceSettings { width: 32, height: 18, frame_rate: r, color: pq_color, ..Default::default() }, 1, 0, None);
+        let parent = p.new_sequence("rec709-parent", SequenceSettings { width: 32, height: 18, frame_rate: r, ..Default::default() }, 2, 0, None);
+        {
+            let ti_fg = p.make_track_item(fg, TrackKind::Video, Tick::ZERO, TimeRange::new(Tick::ZERO, r.tick_of(24)), r).unwrap();
+            let ti_pq = p.make_track_item(pq_seq, TrackKind::Video, Tick::ZERO, TimeRange::new(Tick::ZERO, r.tick_of(24)), r).unwrap();
+            let s = p.sequence_mut(parent).unwrap();
+            s.video_tracks[0].items.push(ti_fg);
+            s.video_tracks[1].enabled = false;
+            s.video_tracks[1].items.push(ti_pq);
+        }
+
+        // Without any effect referencing disabled V2, the disabled track is skipped.
+        assert!(!has_hdr_working(&p, parent, p.sequence(parent).unwrap(), None, 0, &mut HashMap::new()));
+
+        // Enabled Track Matte Key on V1 selecting Video 2 (`Choice(2)`) pulls disabled V2 into HDR work.
+        let mut tm = find_effect("track_matte").unwrap().instance();
+        tm.param_mut("matte").unwrap().value = ParamValue::Choice(2);
+        p.sequence_mut(parent).unwrap().video_tracks[0].items[0].effects.push(tm);
+        assert!(
+            has_hdr_working(&p, parent, p.sequence(parent).unwrap(), None, 0, &mut HashMap::new()),
+            "Track Matte Key referencing disabled track with PQ nest must be detected"
+        );
+
+        // Disabling the Track Matte Key effect skips disabled V2 again.
+        p.sequence_mut(parent).unwrap().video_tracks[0].items[0].effects.last_mut().unwrap().enabled = false;
+        assert!(!has_hdr_working(&p, parent, p.sequence(parent).unwrap(), None, 0, &mut HashMap::new()));
+
+        // Enabled Compound Blur selecting Video 2 (`layer = Choice(2)`) also follows disabled V2.
+        let mut cb = find_effect("compound_blur").unwrap().instance();
+        cb.param_mut("layer").unwrap().value = ParamValue::Choice(2);
+        p.sequence_mut(parent).unwrap().video_tracks[0].items[0].effects.push(cb);
+        assert!(
+            has_hdr_working(&p, parent, p.sequence(parent).unwrap(), None, 0, &mut HashMap::new()),
+            "Compound Blur referencing disabled track with PQ nest must be detected"
+        );
+
+        // Cyclic Track Matte references between two SDR tracks terminate cleanly via MAX_NEST_DEPTH.
+        let cyc = p.new_sequence("cyclic-matte", SequenceSettings { width: 32, height: 18, frame_rate: r, ..Default::default() }, 2, 0, None);
+        {
+            let mut a = p.make_track_item(fg, TrackKind::Video, Tick::ZERO, TimeRange::new(Tick::ZERO, r.tick_of(24)), r).unwrap();
+            let mut tm_a = find_effect("track_matte").unwrap().instance();
+            tm_a.param_mut("matte").unwrap().value = ParamValue::Choice(2);
+            a.effects.push(tm_a);
+            let mut b = p.make_track_item(fg, TrackKind::Video, Tick::ZERO, TimeRange::new(Tick::ZERO, r.tick_of(24)), r).unwrap();
+            let mut tm_b = find_effect("track_matte").unwrap().instance();
+            tm_b.param_mut("matte").unwrap().value = ParamValue::Choice(1);
+            b.effects.push(tm_b);
+            let s = p.sequence_mut(cyc).unwrap();
+            s.video_tracks[0].items.push(a);
+            s.video_tracks[1].enabled = false;
+            s.video_tracks[1].items.push(b);
+        }
+        assert!(!has_hdr_working(&p, cyc, p.sequence(cyc).unwrap(), None, 0, &mut HashMap::new()));
     }
 }

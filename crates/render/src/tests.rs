@@ -768,9 +768,13 @@ fn render_item_for_display_preserves_hdr_and_wide_gamut_in_source_monitor() {
     let hlg_sdr = render_item(&p, hlg_item, Tick::ZERO, 1.0, &map).unwrap().get(8, 8);
     assert!((hlg_hdr[0] - 1.0).abs() < 0.05 && hlg_hdr[0] > hlg_sdr[0] * 2.5, "HLG 75% HDR {hlg_hdr:?} vs SDR {hlg_sdr:?}");
 
-    let wide_hdr = render_item_for_display(&p, wide_item, Tick::ZERO, 1.0, target, ref_white, &map).unwrap().get(8, 8);
+    let (wide_img, wide_content) = render_item_for_display_classified(&p, wide_item, Tick::ZERO, 1.0, target, ref_white, &map).unwrap();
+    let wide_hdr = wide_img.get(8, 8);
+    assert_eq!(wide_content, filmcraft_color::DisplayContent::WideGamutSdr, "BT.2020 SDR must classify as WideGamutSdr");
     assert!(wide_hdr[0] < -0.1 && wide_hdr[1] > 1.0, "BT.2020 wide gamut negative scRGB preserved: {wide_hdr:?}");
-    let p3_hdr = render_item_for_display(&p, p3_item, Tick::ZERO, 1.0, target, ref_white, &map).unwrap().get(8, 8);
+    let (p3_img, p3_content) = render_item_for_display_classified(&p, p3_item, Tick::ZERO, 1.0, target, ref_white, &map).unwrap();
+    let p3_hdr = p3_img.get(8, 8);
+    assert_eq!(p3_content, filmcraft_color::DisplayContent::WideGamutSdr, "P3 D65 SDR must classify as WideGamutSdr");
     assert!(p3_hdr[0] > 1.1 && p3_hdr[1] < 0.0, "P3 D65 wide gamut negative scRGB preserved: {p3_hdr:?}");
 }
 
@@ -1053,9 +1057,10 @@ fn hdr_graphic_converts_srgb_primaries_to_working_space_matching_color_matte() {
 
 #[test]
 fn render_item_for_display_classified_follows_decoded_proxy_color_space() {
-    use filmcraft_color::{ColorInfo, DisplayTarget, Primaries, REFERENCE_WHITE_NITS, Transfer, pq_inverse_eotf};
+    use filmcraft_color::{ColorInfo, DisplayContent, DisplayTarget, Primaries, REFERENCE_WHITE_NITS, Transfer, pq_inverse_eotf};
 
     let pq = ColorInfo { transfer: Transfer::Pq, primaries: Primaries::Bt2020, ..ColorInfo::SRGB_FULL };
+    let p3 = ColorInfo { transfer: Transfer::Srgb, primaries: Primaries::P3D65, ..ColorInfo::SRGB_FULL };
     let code = |nits: f32| (pq_inverse_eotf(nits / 10_000.0) * 255.0).round() as u8;
 
     let mut p = Project::new("proxy-color-classify");
@@ -1068,13 +1073,23 @@ fn render_item_for_display_classified_follows_decoded_proxy_color_space() {
     let mut pq_map = SourceMap::default();
     pq_map.0.insert(master, pq_tmp.0.remove(&pq_proxy).unwrap());
 
+    // Simulate a Display P3 wide-gamut SDR proxy frame served for a Rec. 709 master.
+    let mut p3_tmp = SourceMap::default();
+    let p3_proxy = add_solid_clip(&mut p, &mut p3_tmp, "p3-proxy", [255, 0, 0], p3);
+    let mut p3_map = SourceMap::default();
+    p3_map.0.insert(master, p3_tmp.0.remove(&p3_proxy).unwrap());
+
     let target = DisplayTarget::HdrScRgb { headroom: None };
     let ref_white = REFERENCE_WHITE_NITS as f32;
-    let (pq_img, pq_is_hdr) = render_item_for_display_classified(&p, master, Tick::ZERO, 1.0, target, ref_white, &pq_map).unwrap();
-    assert!(pq_is_hdr, "decoded PQ proxy frame must classify as HDR content even when master metadata is Rec. 709");
+    let (pq_img, pq_content) = render_item_for_display_classified(&p, master, Tick::ZERO, 1.0, target, ref_white, &pq_map).unwrap();
+    assert_eq!(pq_content, DisplayContent::Hdr, "decoded PQ proxy frame must classify as Hdr even when master metadata is Rec. 709");
     assert!(pq_img.get(8, 8)[0] > 3.5, "PQ 812-nit proxy highlights must survive decode: {:?}", pq_img.get(8, 8));
 
-    // Genuine Rec. 709 frame classifies as SDR (`is_hdr == false`).
-    let (_, sdr_is_hdr) = render_item_for_display_classified(&p, master, Tick::ZERO, 1.0, target, ref_white, &sdr_map).unwrap();
-    assert!(!sdr_is_hdr, "decoded Rec. 709 frame must classify as SDR content");
+    let (p3_img, p3_content) = render_item_for_display_classified(&p, master, Tick::ZERO, 1.0, target, ref_white, &p3_map).unwrap();
+    assert_eq!(p3_content, DisplayContent::WideGamutSdr, "decoded P3 proxy frame must classify as WideGamutSdr");
+    assert!(p3_img.get(8, 8)[0] > 1.1 && p3_img.get(8, 8)[1] < 0.0, "P3 proxy wide primaries must survive decode: {:?}", p3_img.get(8, 8));
+
+    // Genuine Rec. 709 frame classifies as ordinary SDR (`DisplayContent::Sdr`).
+    let (_, sdr_content) = render_item_for_display_classified(&p, master, Tick::ZERO, 1.0, target, ref_white, &sdr_map).unwrap();
+    assert_eq!(sdr_content, DisplayContent::Sdr, "decoded Rec. 709 frame must classify as Sdr");
 }

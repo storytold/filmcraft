@@ -46,7 +46,7 @@ pub mod lut;
 pub mod mask;
 mod transition;
 pub use export_renderer::ExportRenderer;
-pub use hdr_present::{HdrImageTexture, HdrPresentParams, HdrPresentPipeline};
+pub use hdr_present::{HdrImageTexture, HdrPresentMode, HdrPresentParams, HdrPresentPipeline};
 pub use lut::GpuLut;
 pub use mask::GpuMask;
 

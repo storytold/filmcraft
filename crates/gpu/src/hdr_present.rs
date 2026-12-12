@@ -12,6 +12,22 @@ pub const IDENTITY_GAMUT: [[f32; 3]; 3] = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.
 /// Byte size of the `Params` uniform block in `hdr_present.wgsl` (four `vec4<f32>` + one `vec4<u32>`).
 const UNIFORM_SIZE: usize = 80;
 
+/// Dynamic-range and gamut clamping policy applied by [`HdrPresentPipeline`] after the gamut
+/// matrix.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum HdrPresentMode {
+    /// Smooth hue-preserving highlight roll-off (`roll_off_hdr`) into `headroom` (HDR PQ/HLG).
+    #[default]
+    HdrRollOff,
+    /// Per-channel Rec. 709 SDR clipping (`clamp(rgb, 0.0, 1.0)`) matching SDR Rec. 709 monitors
+    /// and exports.
+    SdrClip,
+    /// Wide-gamut SDR clipping (`clamp` to `0.0..=1.0` in linear BT.2020 primaries, then back to
+    /// linear scRGB): caps SDR white at `1.0` while preserving Display P3 and BT.2020 primaries
+    /// (including negative and `> 1.0` scRGB components).
+    WideGamutSdrClip,
+}
+
 /// Draw parameters for [`HdrPresentPipeline`].
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct HdrPresentParams {
@@ -19,8 +35,9 @@ pub struct HdrPresentParams {
     /// ([`IDENTITY_GAMUT`] for frames already in scRGB primaries; working→BT.709 when presenting
     /// raw working-space frames).
     pub gamut_matrix: [[f32; 3]; 3],
-    /// Display headroom relative to SDR reference white (`1.0`). Values `<= 0.0` disable roll-off;
-    /// values `>= 1.0` preserve `<= 1.0` untouched and roll off highlights smoothly above the knee.
+    /// Display headroom relative to SDR reference white (`1.0`). Used by
+    /// [`HdrPresentMode::HdrRollOff`]: values `<= 0.0` disable roll-off; values `>= 1.0` preserve
+    /// `<= 1.0` untouched and roll off highlights smoothly above the knee.
     pub headroom: f32,
     /// Unclipped destination quad `[min_x, min_y, width, height]` in physical target pixels, used
     /// to derive exact texture UVs from `@builtin(position).xy` even when scrolled or zoomed past
@@ -30,28 +47,43 @@ pub struct HdrPresentParams {
     /// DirectComposition `PreMultiplied` swapchains). When `false`, preserve clamped premultiplied
     /// alpha for compositing over the transparency grid.
     pub opaque: bool,
-    /// When `true`, clip each linear RGB channel independently to `0.0..=1.0` after the gamut
-    /// matrix (matching SDR Rec. 709 monitor resolve and export clipping) instead of applying HDR
-    /// hue-preserving highlight roll-off (`roll_off_hdr`).
-    pub sdr_clip: bool,
+    /// Clamping / highlight roll-off policy applied after the gamut matrix.
+    pub mode: HdrPresentMode,
 }
 
 impl Default for HdrPresentParams {
     fn default() -> Self {
-        Self { gamut_matrix: IDENTITY_GAMUT, headroom: 0.0, rect_px: [0.0, 0.0, 1.0, 1.0], opaque: true, sdr_clip: false }
+        Self { gamut_matrix: IDENTITY_GAMUT, headroom: 0.0, rect_px: [0.0, 0.0, 1.0, 1.0], opaque: true, mode: HdrPresentMode::HdrRollOff }
     }
 }
 
 impl HdrPresentParams {
     /// Convenience constructor for HDR frames already in linear BT.709 / scRGB primaries.
     pub fn scrgb(rect_px: [f32; 4], headroom: f32, opaque: bool) -> Self {
-        Self { gamut_matrix: IDENTITY_GAMUT, headroom, rect_px, opaque, sdr_clip: false }
+        Self { gamut_matrix: IDENTITY_GAMUT, headroom, rect_px, opaque, mode: HdrPresentMode::HdrRollOff }
     }
 
-    /// Convenience constructor for SDR frames presented on an HDR scRGB surface with per-channel
-    /// `0.0..=1.0` clipping matching SDR Rec. 709 monitors and exports.
+    /// Convenience constructor for ordinary Rec. 709 SDR frames presented on an HDR scRGB surface
+    /// with per-channel `0.0..=1.0` clipping matching SDR Rec. 709 monitors and exports.
     pub fn sdr_scrgb(rect_px: [f32; 4], opaque: bool) -> Self {
-        Self { gamut_matrix: IDENTITY_GAMUT, headroom: 1.0, rect_px, opaque, sdr_clip: true }
+        Self { gamut_matrix: IDENTITY_GAMUT, headroom: 1.0, rect_px, opaque, mode: HdrPresentMode::SdrClip }
+    }
+
+    /// Convenience constructor for wide-gamut SDR frames (Display P3 / BT.2020 SDR) presented on
+    /// an HDR scRGB surface: keeps SDR white at `1.0` while preserving wide primaries outside
+    /// BT.709.
+    pub fn wide_gamut_sdr_scrgb(rect_px: [f32; 4], opaque: bool) -> Self {
+        Self { gamut_matrix: IDENTITY_GAMUT, headroom: 1.0, rect_px, opaque, mode: HdrPresentMode::WideGamutSdrClip }
+    }
+
+    /// Build presentation parameters for a rendered scRGB frame classified by `content` on a
+    /// display with `display_headroom`.
+    pub fn for_content(content: filmcraft_color::DisplayContent, rect_px: [f32; 4], display_headroom: f32, opaque: bool) -> Self {
+        match content {
+            filmcraft_color::DisplayContent::Hdr => Self::scrgb(rect_px, display_headroom, opaque),
+            filmcraft_color::DisplayContent::WideGamutSdr => Self::wide_gamut_sdr_scrgb(rect_px, opaque),
+            filmcraft_color::DisplayContent::Sdr => Self::sdr_scrgb(rect_px, opaque),
+        }
     }
 }
 
@@ -291,7 +323,11 @@ fn encode_uniforms(params: &HdrPresentParams) -> [u8; UNIFORM_SIZE] {
     let headroom = sanitize_f32(params.headroom);
     let rect = params.rect_px.map(sanitize_f32);
     let opaque = u32::from(params.opaque);
-    let sdr_clip = u32::from(params.sdr_clip);
+    let mode_flag: u32 = match params.mode {
+        HdrPresentMode::HdrRollOff => 0,
+        HdrPresentMode::SdrClip => 1,
+        HdrPresentMode::WideGamutSdrClip => 2,
+    };
     let words: [u32; 20] = [
         g[0][0].to_bits(),
         g[0][1].to_bits(),
@@ -310,7 +346,7 @@ fn encode_uniforms(params: &HdrPresentParams) -> [u8; UNIFORM_SIZE] {
         rect[2].to_bits(),
         rect[3].to_bits(),
         opaque,
-        sdr_clip,
+        mode_flag,
         0,
         0,
     ];

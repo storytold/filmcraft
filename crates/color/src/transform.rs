@@ -471,6 +471,45 @@ pub enum DisplayTarget {
     HdrScRgb { headroom: Option<f32> },
 }
 
+/// Dynamic-range and gamut classification of a rendered frame presented on an HDR/scRGB surface.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum DisplayContent {
+    /// Standard Rec. 709 SDR (linear BT.709 `0.0..=1.0`, clipped per-channel on presentation).
+    #[default]
+    Sdr,
+    /// Wide-gamut SDR (Display P3, BT.2020 SDR, or a Rec. 709 sequence with `wide_gamut: true`):
+    /// SDR white stays capped at `1.0`, while wide primaries (BT.2020/P3, including negative and
+    /// `> 1.0` linear scRGB components) are preserved without clipping to Rec. 709.
+    WideGamutSdr,
+    /// HDR content (Rec. 2100 PQ or HLG): drives display headroom above `1.0` with smooth
+    /// highlight roll-off (`roll_off_hdr`).
+    Hdr,
+}
+
+impl DisplayContent {
+    /// Classify a sequence's working colour pipeline for HDR surface presentation.
+    #[inline]
+    pub fn from_pipeline(pipe: &ColorPipeline) -> Self {
+        if pipe.working.is_hdr() {
+            Self::Hdr
+        } else if pipe.wide_gamut {
+            Self::WideGamutSdr
+        } else {
+            Self::Sdr
+        }
+    }
+
+    /// Classify a decoded source media colour space for HDR Source monitor presentation.
+    #[inline]
+    pub fn from_color_space(cs: ColorSpace) -> Self {
+        match cs {
+            ColorSpace::Rec2100Pq | ColorSpace::Rec2100Hlg => Self::Hdr,
+            ColorSpace::Rec2020 | ColorSpace::P3D65 => Self::WideGamutSdr,
+            _ => Self::Sdr,
+        }
+    }
+}
+
 impl DisplayTarget {
     /// Whether this target produces linear scRGB HDR output rather than tone-mapped SDR.
     #[inline]
