@@ -557,7 +557,7 @@ fn a_first_sample_states_its_colour_before_where_it_is_cut_short() {
 fn nal_units_end_at_the_first_one_cut_short() {
     let nals = |sample: &'static [u8], width| crate::video::nals(sample, width).collect::<Vec<_>>();
     let none: [&[u8]; 0] = [];
-    assert_eq!(nals(&[1, 0x67, 0, 2, 0x68, 1, 3, 0x65], 1), [&[0x67][..], &[], &[0x68, 1]], "the third says 3 bytes and has 1");
+    assert_eq!(nals(&[1, 0x67, 0, 2, 0x68, 1, 3, 0x65], 1), [&[0x67][..], &[], &[0x68, 1]], "the fourth says 3 bytes and has 1");
     assert_eq!(nals(&[0, 0, 0, 1, 0x67, 0xff, 0xff, 0xff, 0xff, 0x65], 4), [&[0x67]]);
     assert_eq!(nals(&[0, 0, 0], 4), none, "no whole length");
     for width in [0, 5, usize::MAX] {
