@@ -37,7 +37,8 @@
 //!   returns stereo.
 //!
 //! [`LiveMix`] carries what the UI does while playing: control overrides while a fader is held
-//! (with Touch's ramp back to the automation), per-strip meters, and the newest project snapshot.
+//! (with Touch's ramp back to the automation), per-strip meters, the signal into and out of the
+//! inserts an editor analyses ([`EffectTap`]), and the newest project snapshot.
 
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
@@ -46,6 +47,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use filmcraft_audio_dsp::AudioEffect;
 use filmcraft_audio_dsp::channels::{self as chans, Layout, Mixdown, Pan51};
+use filmcraft_audio_dsp::spectrum::TapRing;
 use filmcraft_frame::AudioBuffer;
 use filmcraft_project::mixer::{LANE_MUTE, LANE_PAN, LANE_PAN51_CENTER, LANE_PAN51_LFE, LANE_PAN51_X, LANE_PAN51_Y, LANE_VOLUME, fx_lane, send_lane};
 use filmcraft_project::{AudioChannels, EffectInstance, InputMap, Param, ParamValue, Project, Sequence, Track, TrackId};
@@ -79,6 +81,31 @@ pub struct Override {
     pub release: Option<(Tick, Tick)>,
 }
 
+/// Positions an [`EffectTap`] ring holds: the play-ahead lead, the analysis window and a mixing
+/// block, with room to spare at 96 kHz.
+const TAP_SAMPLES: usize = 1 << 16;
+
+/// An insert an editor analyses: track `strip`'s effect slot `slot`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct TapKey {
+    pub strip: TrackId,
+    pub slot: usize,
+}
+
+/// The mono signal into and out of a watched insert, stamped with timeline sample positions (the
+/// content time the insert's automation reads), for the editors' spectrum.
+#[derive(Debug)]
+pub struct EffectTap {
+    pub input: TapRing,
+    pub output: TapRing,
+}
+
+impl EffectTap {
+    fn new() -> Self {
+        Self { input: TapRing::new(TAP_SAMPLES), output: TapRing::new(TAP_SAMPLES) }
+    }
+}
+
 /// What the live mixer UI feeds into playback (and reads back from it).
 #[derive(Default)]
 pub struct LiveMix {
@@ -90,6 +117,10 @@ pub struct LiveMix {
     /// Peak levels of the recording input (voice-over), per input channel.
     input_meter: Mutex<Vec<f32>>,
     project: Mutex<Option<Arc<Project>>>,
+    /// The inserts an open editor analyses, and whether there are any (checked first, so mixing
+    /// without an analyser takes no lock).
+    taps: Mutex<Vec<(TapKey, Arc<EffectTap>)>>,
+    tapping: AtomicBool,
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -184,6 +215,39 @@ impl LiveMix {
     }
     pub fn project(&self) -> Option<Arc<Project>> {
         lock(&self.project).clone()
+    }
+    /// Analyse exactly the inserts `keys`: a tap that stays keeps its samples, a new one starts
+    /// empty, the others are dropped.
+    pub fn watch(&self, keys: &[TapKey]) {
+        let mut g = lock(&self.taps);
+        if g.len() == keys.len() && g.iter().zip(keys).all(|((a, _), b)| a == b) {
+            return;
+        }
+        let kept: Vec<(TapKey, Arc<EffectTap>)> =
+            keys.iter().map(|k| g.iter().find(|(o, _)| o == k).map_or_else(|| (*k, Arc::new(EffectTap::new())), |(_, t)| (*k, t.clone()))).collect();
+        *g = kept;
+        self.tapping.store(!g.is_empty(), Ordering::Release);
+    }
+    /// Whether an editor analyses any insert: playback then mixes live instead of playing rendered
+    /// audio previews, which carry no taps.
+    pub fn is_tapping(&self) -> bool {
+        self.tapping.load(Ordering::Acquire)
+    }
+    /// The tap of a watched insert.
+    pub fn effect_tap(&self, key: TapKey) -> Option<Arc<EffectTap>> {
+        lock(&self.taps).iter().find(|(k, _)| *k == key).map(|(_, t)| t.clone())
+    }
+    /// The taps for one mixing pass. The mixer never waits for the UI here: while the list is being
+    /// changed the pass goes untapped (its samples only feed a picture).
+    fn taps(&self) -> Vec<(TapKey, Arc<EffectTap>)> {
+        if !self.tapping.load(Ordering::Acquire) {
+            return Vec::new();
+        }
+        match self.taps.try_lock() {
+            Ok(g) => g.clone(),
+            Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner().clone(),
+            Err(std::sync::TryLockError::WouldBlock) => Vec::new(),
+        }
     }
 }
 
@@ -669,8 +733,9 @@ fn convert_width(buf: &Bus, layout: Layout, to: usize) -> Bus {
 }
 
 /// Run `chain` over `buf` (input-time samples from `x0`) with parameters at content time
-/// `x - lat` updated on the absolute [`PARAM_BLOCK`] grid.
-fn run_inserts(chain: &mut [Box<dyn AudioEffect>], ins: &[Insert], buf: &mut Bus, x0: i64, lat: usize, sr: u32) {
+/// `x - lat` updated on the absolute [`PARAM_BLOCK`] grid. `taps` (one per insert, or empty)
+/// receive each insert's input and output at content time.
+fn run_inserts(chain: &mut [Box<dyn AudioEffect>], ins: &[Insert], buf: &mut Bus, x0: i64, lat: usize, sr: u32, taps: &[Option<&EffectTap>]) {
     if chain.is_empty() {
         return;
     }
@@ -695,8 +760,18 @@ fn run_inserts(chain: &mut [Box<dyn AudioEffect>], ins: &[Insert], buf: &mut Bus
             }
         }
         let mut ch: Vec<&mut [f32]> = buf.iter_mut().map(|c| &mut c[i..end]).collect();
-        for d in chain.iter_mut() {
+        // content time of this block at each insert: the latency before the chain and before it in the chain
+        let mut at = pos - lat as i64;
+        for (k, d) in chain.iter_mut().enumerate() {
+            let tap = taps.get(k).copied().flatten();
+            if let Some(tap) = tap {
+                tap.input.write(at, &ch);
+            }
             d.process(&mut ch);
+            at -= d.latency() as i64;
+            if let Some(tap) = tap {
+                tap.output.write(at, &ch);
+            }
         }
         i = end;
     }
@@ -783,10 +858,20 @@ struct StripRun<'a> {
     skip: usize,
     sr: u32,
     ovs: &'a HashMap<(TrackId, String), Override>,
+    /// The inserts an editor analyses (usually none).
+    taps: &'a [(TapKey, Arc<EffectTap>)],
+}
+
+/// The tap of each insert of `ins` on `strip`, or nothing when no insert is analysed.
+fn insert_taps<'t>(taps: &'t [(TapKey, Arc<EffectTap>)], strip: TrackId, ins: &[Insert]) -> Vec<Option<&'t EffectTap>> {
+    if !taps.iter().any(|(k, _)| k.strip == strip) {
+        return Vec::new();
+    }
+    ins.iter().map(|i| taps.iter().find(|(k, _)| *k == TapKey { strip, slot: i.slot }).map(|(_, t)| &**t)).collect()
 }
 
 fn run_strip(plan: &Plan, si: usize, st: &mut StripState, mut buf: Bus, run: StripRun<'_>) -> StripOut {
-    let StripRun { x0, skip, sr, ovs } = run;
+    let StripRun { x0, skip, sr, ovs, taps } = run;
     let s = &plan.strips[si];
     let tr: &Track = &s.track;
     let id = tr.id;
@@ -822,7 +907,7 @@ fn run_strip(plan: &Plan, si: usize, st: &mut StripState, mut buf: Bus, run: Str
         }
     }
     let lat_a = st.in_lat;
-    run_inserts(&mut st.pre, &s.pre, &mut buf, x0, lat_a, sr);
+    run_inserts(&mut st.pre, &s.pre, &mut buf, x0, lat_a, sr, &insert_taps(taps, id, &s.pre));
     let lat_b = st.in_lat + st.lat_pre;
     let c_b = x0 - lat_b as i64;
     let send = |tap: Tap, buf: &Bus, c0: i64, scratch: &mut [f32], st: &mut StripState, outs: &mut Vec<(usize, Bus)>| {
@@ -863,7 +948,7 @@ fn run_strip(plan: &Plan, si: usize, st: &mut StripState, mut buf: Bus, run: Str
     let g = vol.fill(c_b, sr, &mut scratch, db_gain);
     apply_gain(&mut buf, g, &scratch);
     let meter: Vec<f32> = buf.iter().map(|c| c[skip.min(n)..].iter().fold(0f32, |a, x| a.max(x.abs()))).collect();
-    run_inserts(&mut st.post, &s.post, &mut buf, x0, lat_b, sr);
+    run_inserts(&mut st.post, &s.post, &mut buf, x0, lat_b, sr, &insert_taps(taps, id, &s.post));
     let lat_c = lat_b + st.lat_post;
     let c_c = x0 - lat_c as i64;
     send(Tap::Post, &buf, c_c, &mut scratch, st, &mut outs);
@@ -906,6 +991,8 @@ pub(crate) fn mix_graph_at(
     // would otherwise multiply every nested request by the clamp at each level
     let sr = crate::audio::bounded_sample_rate(seq.settings.sample_rate);
     let ovs = live.filter(|l| l.is_active()).map(LiveMix::overrides).unwrap_or_default();
+    // nested sequences are not the edited one: their inserts are not the ones an editor shows
+    let taps = live.filter(|_| depth == 0).map(LiveMix::taps).unwrap_or_default();
     let plan = Plan::build(seq, &ovs);
     let key = plan.structure_hash(sr);
     let taken = {
@@ -963,7 +1050,7 @@ pub(crate) fn mix_graph_at(
             } else {
                 silent(s.width, total)
             };
-            Some(run_strip(&plan, si, ss, input, StripRun { x0, skip, sr, ovs: &ovs }))
+            Some(run_strip(&plan, si, ss, input, StripRun { x0, skip, sr, ovs: &ovs, taps: &taps }))
         })
         .collect();
     let deliver = |o: StripOut, si: usize, bus: &mut Vec<Option<Bus>>, meters: &mut Vec<(TrackId, Vec<f32>)>| {
@@ -994,7 +1081,7 @@ pub(crate) fn mix_graph_at(
             continue;
         }
         let input = bus[si].take().unwrap_or_else(|| silent(s.width, total));
-        let o = run_strip(&plan, si, ss, input, StripRun { x0, skip, sr, ovs: &ovs });
+        let o = run_strip(&plan, si, ss, input, StripRun { x0, skip, sr, ovs: &ovs, taps: &taps });
         if let Some(fin) = deliver(o, si, &mut bus, &mut meters) {
             out = fin;
         }

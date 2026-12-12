@@ -1008,3 +1008,32 @@ fn a_stretched_clip_aligns_on_the_channels_it_plays() {
     both.source_channels = vec![0, 1];
     assert!(stretched(&both, &ltc, 60_000, 4_800, 1024)[1].iter().any(|s| s.abs() > 0.5));
 }
+
+/// An editor's analyser reads what goes into and out of the insert it shows, at the timeline
+/// positions where it is heard, from playback's own small blocks.
+#[test]
+fn a_watched_insert_taps_its_input_and_output_at_timeline_positions() {
+    use crate::mixer::TapKey;
+    fn tone(i: i64, _: usize) -> f32 {
+        0.5 * (std::f64::consts::TAU * 1_000.0 * i as f64 / SR as f64).sin() as f32
+    }
+    let mut r = Rig::new(&[tone]);
+    let mut eq = filmcraft_project::find_effect("parametric_eq").unwrap().instance();
+    eq.param_mut("master_gain").unwrap().value = ParamValue::Float(-12.0);
+    r.track(0).effects.push(eq);
+    let key = TapKey { strip: r.track(0).id, slot: 0 };
+    let live = LiveMix::new();
+    live.watch(&[key]);
+    r.mix_cut(0, 24_000, &[1024, 480], Some(&live));
+    let tap = live.effect_tap(key).expect("the watched insert has a tap");
+    let (mut input, mut output) = (vec![0.0; 4096], vec![0.0; 4096]);
+    assert_eq!(tap.input.read(20_000, &mut input), input.len(), "the whole window was tapped");
+    assert_eq!(tap.output.read(20_000, &mut output), output.len());
+    let first = 20_000 - input.len() as i64;
+    assert!(input.iter().enumerate().all(|(k, x)| close(*x, tone(first + k as i64, 0), 1e-4)), "the input lines up with the timeline");
+    let rms = |v: &[f32]| (v.iter().map(|x| x * x).sum::<f32>() / v.len() as f32).sqrt();
+    let ratio = rms(&output) / rms(&input);
+    assert!(ratio > 0.2 && ratio < 0.32, "the output carries the EQ's -12 dB: {ratio}");
+    live.watch(&[]);
+    assert!(live.effect_tap(key).is_none(), "an insert no editor shows is not tapped");
+}

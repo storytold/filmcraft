@@ -704,6 +704,12 @@ pub struct UiState {
     /// Audio Track Mixer ▸ Meter Input(s) Only: record-armed track meters show the recording input.
     #[serde(default)]
     pub mixer_meter_input_only: bool,
+    /// Track Fx Editor ▸ Parametric Equalizer: the live spectrum behind the curve is switched off.
+    #[serde(default)]
+    pub fx_spectrum_hidden: bool,
+    /// Track Fx Editor ▸ Parametric Equalizer: the spectrum shows the signal before the EQ, not after it.
+    #[serde(default)]
+    pub fx_spectrum_input: bool,
     /// Audio Clip Mixer: the keyframe times (ticks) shown for the selected clip.
     #[serde(skip)]
     pub clip_mixer_keyframes: Vec<u64>,
@@ -872,6 +878,8 @@ impl Default for UiState {
             mixer_hidden: Vec::new(),
             mixer_show_hide_open: false,
             mixer_meter_input_only: false,
+            fx_spectrum_hidden: false,
+            fx_spectrum_input: false,
             clip_mixer_keyframes: Vec::new(),
             settings: None,
             caption_export_format: None,
