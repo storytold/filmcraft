@@ -448,6 +448,8 @@ impl AviSource {
                 bitrate,
                 hdr: None,
                 color_assumed: Some(crate::stream_color::assumed(&[])),
+                dolby_vision: None,
+                dolby_vision_switches: false,
             });
             vcodec = codec;
         }
@@ -526,6 +528,7 @@ impl AviSource {
             audio_streams,
             container: "AVI".into(),
             start_timecode: None,
+            drop_frame_timecode: false,
             file_size: Some(bytes.0.len()),
         };
         let mut vorder: Vec<usize> = (0..vframes.len()).collect();

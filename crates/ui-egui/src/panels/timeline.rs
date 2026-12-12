@@ -60,6 +60,10 @@ pub struct TlState {
     pub zones: Option<craft::timeline::EdgeZones>,
     /// The sequence the cached rows, axis and zones lay out.
     pub laid_out: Option<ItemId>,
+    /// The image sequence length of the numbered still being dragged.
+    pub(crate) sequence_probe: Option<drops::SequenceProbe>,
+    /// The OS files of the current drag whose older probe was dropped, so each is probed anew.
+    pub(crate) drag_probed: std::collections::BTreeSet<String>,
 }
 
 impl TlState {
@@ -150,6 +154,7 @@ fn render_bar(app: &FilmcraftApp, seq: ItemId) -> Vec<RenderSpan> {
 pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     let ctx = ui.ctx().clone();
     clips::pump(app, &ctx);
+    drops::pump_probes(app, &ctx);
     // The project snapshot is an `Arc` clone: the sequence stays readable while commands mutate the session.
     let project = app.session.project.clone();
     app.tl.preview.keep_for(app.session.state.active_sequence);

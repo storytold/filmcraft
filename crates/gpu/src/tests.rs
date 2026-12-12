@@ -617,6 +617,50 @@ fn hdr_input_gpu_matches_cpu() {
     }
 }
 
+/// HLG media in an SDR sequence (`HlgSdr::Ootf`): the shader, run with the weights and exponent
+/// `gpu_params` takes from craft-libs' OOTF, gives craft-libs' reference SDR light for each
+/// reference HLG signal. The sequence is wide gamut, so the light stays on BT.2020 primaries, as
+/// the reference values are.
+#[test]
+fn hlg_to_sdr_in_the_shader_gives_the_shared_reference_light() {
+    use craft_color_transform::hlg::REFERENCES;
+    use filmcraft_color::{ColorInfo, ColorPipeline, ColorSpace, InputTransform, Primaries};
+    let Some((dev, q)) = device() else {
+        eprintln!("no GPU adapter; skipping");
+        return;
+    };
+    let mut c = GpuCompositor::new(&dev, &q);
+    // one pixel per reference: its R'G'B' as full-range 16-bit BT.2020 Y'CbCr 4:4:4
+    let (kr, kb) = Matrix::Bt2020Ncl.kr_kb();
+    let (kr, kb) = (f64::from(kr), f64::from(kb));
+    let code = |v: f64| (v * 65535.0).round().clamp(0.0, 65535.0) as u16;
+    let (mut y, mut cb, mut cr) = (Vec::new(), Vec::new(), Vec::new());
+    for r in REFERENCES {
+        let [red, green, blue] = r.signal.map(f64::from);
+        let luma = kr * red + (1.0 - kr - kb) * green + kb * blue;
+        y.push(code(luma));
+        cb.push(code((blue - luma) / (2.0 * (1.0 - kb)) + 32768.0 / 65535.0));
+        cr.push(code((red - luma) / (2.0 * (1.0 - kr)) + 32768.0 / 65535.0));
+    }
+    let width = REFERENCES.len() as u32;
+    let color = ColorInfo { matrix: Matrix::Bt2020Ncl, transfer: Transfer::Hlg, primaries: Primaries::Bt2020, range: Range::Full };
+    let data = PixelData::Yuv16 { planes: [Arc::new(y), Arc::new(cb), Arc::new(cr)], chroma: Chroma::C444, bits: 16, alpha: None };
+    let frame = Arc::new(VideoFrame { width, height: 1, data, color, par: (1, 1), pts: Default::default() });
+    let pipe = ColorPipeline { wide_gamut: true, ..ColorPipeline::REC709 };
+    let t = Arc::new(InputTransform::new(ColorSpace::Rec2100Hlg, Range::Full, &pipe, None));
+    let layer = PlanLayer { input: Some(t), ..PlanLayer::new(frame, Affine::IDENTITY, 1.0, Blend::Normal) };
+    let plan = FramePlan::Layers { width: width as usize, height: 1, layers: vec![layer] };
+    let (_, _, light) = c.render_export_prepared(&plan, None).expect("readback");
+    let (pixels, _) = light.as_chunks::<4>();
+    assert_eq!(pixels.len(), REFERENCES.len());
+    for (r, got) in REFERENCES.iter().zip(pixels) {
+        // the 16-bit codes (uploaded as they are or as half floats) and the half-float
+        // accumulator round the light by up to about 1e-3
+        let near = (0..3).all(|i| (f64::from(got[i]) - r.sdr[i]).abs() <= 1e-3 + 2e-3 * r.sdr[i]);
+        assert!(near, "{}: the shader gives {:?}, the reference is {:?}", r.name, &got[..3], r.sdr);
+    }
+}
+
 #[test]
 fn gpu_adjustment_step_matches_cpu_between_layers() {
     use filmcraft_project::ParamValue;
@@ -954,4 +998,73 @@ fn output_readback_retires_after_failed_wait_and_recovers() {
     prime_buf(&mut compositor);
     assert!(compositor.map_output_with_wait((u32::MAX, u32::MAX, 256), wait_mapped).is_none());
     assert_recovers(&mut compositor);
+}
+
+#[test]
+fn resident_nv12_matches_planar_yuv_colors() {
+    #[derive(Debug)]
+    struct Surface(Nv12Textures);
+
+    impl filmcraft_frame::Nv12Surface for Surface {
+        fn textures(&self) -> &dyn std::any::Any {
+            &self.0
+        }
+
+        fn download(&self) -> Result<[Arc<Vec<u8>>; 3], String> {
+            Err("The compositor must sample the resident planes".into())
+        }
+    }
+
+    let Some((device, queue)) = device() else {
+        eprintln!("no GPU adapter; skipping");
+        return;
+    };
+    let mut comp = GpuCompositor::new(&device, &queue);
+    let y = [32, 96, 155, 210, 210, 155, 96, 32];
+    let u = [83, 169];
+    let v = [179, 91];
+    let nv12 = [u[0], v[0], u[1], v[1]];
+    let surface = Arc::new(Surface(Nv12Textures {
+        device: device.clone(),
+        y: comp.plane_texture(4, 2, wgpu::TextureFormat::R8Unorm, &y, 1),
+        uv: comp.plane_texture(2, 1, wgpu::TextureFormat::Rg8Unorm, &nv12, 2),
+    }));
+    for range in [Range::Limited, Range::Full] {
+        let draw = |comp: &mut GpuCompositor, data| {
+            let frame = VideoFrame {
+                width: 4,
+                height: 2,
+                data,
+                color: filmcraft_color::ColorInfo { range, ..filmcraft_color::ColorInfo::REC709 },
+                par: (1, 1),
+                pts: Default::default(),
+            };
+            let plan = FramePlan::Layers { width: 4, height: 2, layers: vec![PlanLayer::new(Arc::new(frame), Affine::IDENTITY, 1.0, Blend::Normal)] };
+            comp.render_export_rgba8_prepared(&plan, None).expect("GPU color comparison").2
+        };
+        let resident = draw(&mut comp, PixelData::Nv12(surface.clone()));
+        let planar =
+            draw(&mut comp, PixelData::Yuv8 { planes: [Arc::new(y.to_vec()), Arc::new(u.to_vec()), Arc::new(v.to_vec())], chroma: Chroma::C420, alpha: None });
+        assert_eq!(resident, planar, "NV12 and planar YUV should render the same colors in {range:?} range");
+    }
+    // the second draw reuses the first one's cached views and still counts as a resident layer
+    assert_eq!(comp.resident_layers, 2);
+
+    // Only drawn layers count: one run layer, one destination-reading layer on the output and one
+    // off it (its quad touches no pixel, so it is skipped), all of the same resident picture
+    let layer = |blend, matrix| {
+        let frame = VideoFrame {
+            width: 4,
+            height: 2,
+            data: PixelData::Nv12(surface.clone()),
+            color: filmcraft_color::ColorInfo::REC709,
+            par: (1, 1),
+            pts: Default::default(),
+        };
+        PlanLayer::new(Arc::new(frame), matrix, 1.0, blend)
+    };
+    let layers =
+        vec![layer(Blend::Normal, Affine::IDENTITY), layer(Blend::Multiply, Affine::translate(100.0, 100.0)), layer(Blend::Multiply, Affine::IDENTITY)];
+    comp.render_export_rgba8_prepared(&FramePlan::Layers { width: 4, height: 2, layers }, None).expect("GPU draw of the resident layers");
+    assert_eq!(comp.resident_layers, 4, "the layer off the output is not counted");
 }

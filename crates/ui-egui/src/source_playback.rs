@@ -2,8 +2,9 @@
 
 use std::sync::{Arc, Mutex};
 
+use filmcraft_engine::Session;
 use filmcraft_engine::clip_ops::source_view;
-use filmcraft_project::{ItemId, ItemKind};
+use filmcraft_project::{ItemId, ItemKind, MediaClip};
 use filmcraft_render::SourceProvider;
 use filmcraft_time::Tick;
 use serde_json::json;
@@ -19,6 +20,67 @@ pub struct SourcePlayback {
     shown: Tick,
     range_start: Option<Tick>,
     failure: Arc<Mutex<Option<String>>>,
+}
+
+/// The sound of `media`, the file of item `id`, up to `end` in frames at rate `sr`: fills a buffer from a cursor at that
+/// rate, as the Source monitor plays it. A frame that does not decode is silence, and `failed` is told. `None` when the
+/// file is not there.
+fn media_mix(
+    session: &Session,
+    id: ItemId,
+    media: &MediaClip,
+    end: i64,
+    sr: u32,
+    failed: impl Fn(String) + Send + 'static,
+) -> Option<impl FnMut(i64, &mut [f32], usize) + Send + 'static> {
+    let source = session.media.provider(session.project.clone(), session.services.clone()).source(id)?;
+    let channels = media.interpret.audio_channels.as_ref().and_then(|m| m.clips.first()).cloned().unwrap_or_default();
+    let map = [session.prefs.audio_hardware.map_left, session.prefs.audio_hardware.map_right];
+    let mixdown = filmcraft_audio_dsp::channels::Mixdown::from_id(&session.prefs.audio.mixdown_type).unwrap_or_default();
+    Some(move |cursor: i64, buf: &mut [f32], ch: usize| {
+        buf.fill(0.0);
+        if ch == 0 || cursor >= end {
+            return;
+        }
+        let frames = (buf.len() / ch).min(usize::try_from(end.saturating_sub(cursor)).unwrap_or(0));
+        match source.audio(cursor, frames, sr) {
+            Ok(mut sound) => {
+                if !channels.is_empty() {
+                    sound.channels = channels.iter().filter_map(|c| sound.channels.get(usize::from(*c)).cloned()).collect();
+                }
+                let sound = filmcraft_render::audio::to_layout(sound, filmcraft_audio_dsp::channels::Layout::Stereo, mixdown);
+                let Some(left) = sound.channels.first() else { return };
+                let right = sound.channels.get(1).unwrap_or(left);
+                filmcraft_engine::settings::map_output(left, right, buf, ch, map);
+            }
+            Err(e) => failed(e.to_string()),
+        }
+    })
+}
+
+/// The sound a scrub of the Source monitor plays, of its item `item` at rate `sr`: `Ok(None)` when it has none, and
+/// the reason in `Err` when the clip is offline or its file is not there. `failed` is told when a grain does not decode.
+pub(crate) fn scrub_mix(
+    session: &Session,
+    item: ItemId,
+    sr: u32,
+    failed: impl Fn(String) + Send + 'static,
+) -> Result<Option<Box<dyn FnMut(i64, &mut [f32], usize) + Send>>, String> {
+    let Some(view) = source_view(session, item) else { return Ok(None) };
+    let Some(pi) = session.project.item(view.media) else { return Ok(None) };
+    match &pi.kind {
+        ItemKind::Media(media) if media.info.has_audio() => {
+            if media.offline {
+                return Err("Source media is offline: use Link Media first".into());
+            }
+            let failed = move |e: String| failed(format!("Source audio decoding failed: {e}"));
+            let mix = media_mix(session, view.media, media, view.end.to_units_floor(i64::from(sr)), sr, failed)
+                .ok_or("Source audio is unavailable: check Link Media")?;
+            Ok(Some(Box::new(mix)))
+        }
+        ItemKind::Sequence(_) => Ok(Some(Box::new(crate::playback_mix(session, view.media, sr)))),
+        _ => Ok(None),
+    }
 }
 
 impl FilmcraftApp {
@@ -92,6 +154,7 @@ impl FilmcraftApp {
         let end = stop.unwrap_or(if looping { range.end() } else { view.end });
         self.stop();
         self.stop_source();
+        self.release_scrub_output();
         let mut time = start.unwrap_or(self.session.state.source_playhead);
         // forward from the end (or before a looped range) starts over; backward runs from where it is
         if start.is_none() && speed > 0.0 && (time < first || time >= view.rate.snap(Tick(end.0.saturating_sub(view.rate.frame_duration().0))).max(first)) {
@@ -148,15 +211,6 @@ impl FilmcraftApp {
                     self.source_playback.clock.audio_retry_at = 0.0;
                     return;
                 }
-                let project = self.session.project.clone();
-                let provider = self.session.media.provider(project, self.session.services.clone());
-                let Some(source) = provider.source(view.media) else {
-                    self.ui.status = "Source audio is unavailable: check Link Media".into();
-                    return;
-                };
-                let channels = media.interpret.audio_channels.as_ref().and_then(|m| m.clips.first()).cloned().unwrap_or_default();
-                let map = [self.session.prefs.audio_hardware.map_left, self.session.prefs.audio_hardware.map_right];
-                let mixdown = filmcraft_audio_dsp::channels::Mixdown::from_id(&self.session.prefs.audio.mixdown_type).unwrap_or_default();
                 // A seek gets its own failure slot: a late callback from the old stream cannot stop it.
                 self.source_playback.failure = Arc::new(Mutex::new(None));
                 let failure = self.source_playback.failure.clone();
@@ -166,26 +220,12 @@ impl FilmcraftApp {
                     .stop_at
                     .unwrap_or_else(|| if self.source_playback.clock.looping { view.selected_range().end() } else { view.end })
                     .to_units_floor(i64::from(sr));
-                let mix = move |cursor: i64, buf: &mut [f32], ch: usize| {
-                    buf.fill(0.0);
-                    if ch == 0 || cursor >= end {
-                        return;
-                    }
-                    let frames = (buf.len() / ch).min(usize::try_from(end.saturating_sub(cursor)).unwrap_or(0));
-                    match source.audio(cursor, frames, sr) {
-                        Ok(mut sound) => {
-                            if !channels.is_empty() {
-                                sound.channels = channels.iter().filter_map(|c| sound.channels.get(usize::from(*c)).cloned()).collect();
-                            }
-                            let sound = filmcraft_render::audio::to_layout(sound, filmcraft_audio_dsp::channels::Layout::Stereo, mixdown);
-                            let Some(left) = sound.channels.first() else { return };
-                            let right = sound.channels.get(1).unwrap_or(left);
-                            filmcraft_engine::settings::map_output(left, right, buf, ch, map);
-                        }
-                        Err(e) => {
-                            *failure.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(format!("Source audio decoding failed: {e}"));
-                        }
-                    }
+                let failed = move |e: String| {
+                    *failure.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(format!("Source audio decoding failed: {e}"));
+                };
+                let Some(mix) = media_mix(&self.session, view.media, media, end, sr, failed) else {
+                    self.ui.status = "Source audio is unavailable: check Link Media".into();
+                    return;
                 };
 
                 let cursor = self.session.state.source_playhead.to_units_floor(i64::from(sr));
@@ -195,7 +235,7 @@ impl FilmcraftApp {
                 let fill = crate::play_ahead::spawn(mix, cursor, sr, audio.channels(), self.source_playback.clock.audio_stats.clone());
                 #[cfg(target_arch = "wasm32")]
                 let fill = {
-                    let (mix, mut cursor) = (mix, cursor);
+                    let (mut mix, mut cursor) = (mix, cursor);
                     Box::new(move |buf: &mut [f32], ch: usize| {
                         mix(cursor, buf, ch);
                         cursor = cursor.saturating_add(i64::try_from(buf.len() / ch.max(1)).unwrap_or(0));

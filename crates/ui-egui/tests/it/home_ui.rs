@@ -541,6 +541,65 @@ fn the_open_project_s_recent_row_closes_it_and_stays_listed() {
 }
 
 #[test]
+fn a_recent_row_s_minus_sign_takes_the_project_off_the_list() {
+    let mut d = Driver::open(demo_session(), with_snapshots(builder().with_step_dt(1.0 / 60.0)));
+    let (dir, a, b, gone) = projects(&mut d, "removeRow");
+    // A project that exists and opens, in the slot that comes under the pointer when `a` is gone: opening it would
+    // be seen.
+    let next = dir.join("next.fcproj").to_string_lossy().into_owned();
+    std::fs::copy(&a, &next).unwrap();
+    d.app().session.prefs.general.recent_projects.insert(2, next.clone());
+    d.home();
+    assert_eq!(d.recent(), [b.clone(), a.clone(), next.clone(), gone.clone()], "the premise: the open project first");
+    let epoch = d.app().session.document_epoch;
+    // On hover, a row's own box only; the open project's is Close.
+    d.hover("home.recent.0");
+    assert!(d.has("home.recent.close") && d.ids("home.recentRemove.").is_empty());
+    d.hover("home.recent.1");
+    assert_eq!(d.ids("home.recentRemove."), ["home.recentRemove.1"]);
+    assert!(!d.has("home.recent.close"));
+    d.snapshot("recent-remove");
+    // It takes the project off the list, opens nothing and leaves the file. The next row comes under the pointer: a
+    // double-click doesn't take that one too.
+    let rect = d.expect_rect("home.recentRemove.1");
+    d.double_click(rect);
+    assert_eq!(d.recent(), [b.clone(), next.clone(), gone.clone()]);
+    assert_eq!((d.app().session.document_epoch, d.app().ui.mode), (epoch, Mode::Home), "nothing opened");
+    assert!(std::path::Path::new(&a).exists(), "the file stays");
+    // On to the keyboard with `gone` the second row.
+    d.app().session.prefs.general.recent_projects.retain(|p| *p != next);
+    // From the keyboard, the pointer off the list.
+    d.hover("home.file.newProject");
+    d.focus_node("Table", "Recent Projects");
+    for _ in 0..3 {
+        if d.has("home.recentRemove.1") {
+            break;
+        }
+        d.ok("ui.key", json!({"key": "ArrowDown"}));
+        d.frames(2);
+    }
+    let on_box = |d: &Driver| {
+        let mut named = d.harness.query_all_by_label("Remove gone.fcproj from Recent Files");
+        named.any(|node| node.accesskit_node().is_focused())
+    };
+    // Past the column headings.
+    for _ in 0..3 {
+        if on_box(&d) {
+            break;
+        }
+        d.ok("ui.key", json!({"key": "Tab"}));
+        d.frames(2);
+    }
+    assert!(on_box(&d), "Tab goes from the row to its box");
+    d.ok("ui.key", json!({"key": "Enter"}));
+    d.frames(3);
+    assert_eq!(d.recent(), [b]);
+    assert!(d.texts().contains("gone.fcproj removed from Recent Files"), "it says so");
+    assert!(d.has("home.recent.close"), "the keyboard's place moves to the row before it");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn with_no_project_open_a_bin_makes_a_project_and_text_fields_keep_their_edit_commands() {
     let mut d = Driver::demo();
     d.exec("file.closeProject", json!({"force": true}));

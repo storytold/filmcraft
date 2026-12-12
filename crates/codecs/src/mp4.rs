@@ -92,6 +92,8 @@ pub struct Mp4Source {
     snap: bool,
     /// The playable audio tracks in file order: `info.audio_streams[k]` describes `audios[k]`.
     audios: Vec<Mp4Audio>,
+    /// The reel named by the `tmcd` track ([`timecode_reel`]).
+    reel: Option<String>,
     /// Video samples the file holds ([`samples_held`]): the track ends after them.
     video_held: usize,
     /// When the file lost video samples: the ones it holds in presentation order, which the frame
@@ -284,10 +286,11 @@ fn rtmd_fields(sample: &[u8], rate: FrameRate) -> Option<(i64, i64, i64, i64, bo
     Some((h, m, s, frames, drop))
 }
 
-/// Start timecode from a Sony `rtmd` track as a frame count at `rate` (issue #460), used when the
-/// file has no `tmcd` track. `None` if there is no `rtmd` track or it has no usable first sample.
+/// Start timecode from a Sony `rtmd` track as a frame count at `rate` (issue #460), and whether it
+/// counts drop-frame, used when the file has no `tmcd` track. `None` if there is no `rtmd` track or
+/// it has no usable first sample.
 /// Only the fixed-size header is read (a damaged `stsz` size can't drive a huge allocation).
-fn rtmd_start_timecode(file: &Mp4File, bytes: &crate::Src, rate: FrameRate) -> Option<i64> {
+fn rtmd_start_timecode(file: &Mp4File, bytes: &crate::Src, rate: FrameRate) -> Option<(i64, bool)> {
     let t = file.tracks.iter().find(|t| t.entries.first().is_some_and(|e| e.format.0 == *b"rtmd"))?;
     let s = t.samples.first()?;
     if s.size < RTMD_HEADER_LEN as u32 {
@@ -296,7 +299,7 @@ fn rtmd_start_timecode(file: &Mp4File, bytes: &crate::Src, rate: FrameRate) -> O
     let mut buf = [0u8; RTMD_HEADER_LEN];
     bytes.read_at(s.offset, &mut buf).ok()?;
     let (h, m, s, f, drop) = rtmd_fields(&buf, rate)?;
-    Some(filmcraft_time::fields_to_frames(h, m, s, f, rate, drop))
+    Some((filmcraft_time::fields_to_frames(h, m, s, f, rate, drop), drop))
 }
 
 impl Mp4Source {
@@ -331,9 +334,12 @@ impl Mp4Source {
         let rotation = vtrack.and_then(|i| file.tracks[i].display_rotation()).unwrap_or(0);
         // the clean aperture ('clap') cut from every frame, before the rotation
         let mut aperture = None;
-        let video = vtrack.map(|i| {
+        let video = vtrack.and_then(|i| {
             let t = &file.tracks[i];
-            let entry = &t.entries[0];
+            // The description the track's samples name for their decoder, not the first in the
+            // file: a track can carry a description its samples never use, and the first entry
+            // can belong to samples that are never decoded (`playable` gives a non-empty list).
+            let entry = t.decoded_entry()?;
             let vp = entry.video.clone().unwrap_or_default();
             let (w, h) = (if vp.width > 0 { vp.width as u32 } else { t.width }, if vp.height > 0 { vp.height as u32 } else { t.height });
             // H.264 and HEVC say their own output size (frame cropping / conformance window), which
@@ -356,6 +362,31 @@ impl Mp4Source {
                 explicit_color = Some(color);
             }
             let bitrate = (t.samples.iter().map(|s| s.size as u64).sum::<u64>() * 8 * t.timescale as u64).checked_div(t.duration);
+            // A track's samples each name the description they follow, and a track can switch
+            // between descriptions part-way: when the descriptions its samples name describe
+            // Dolby Vision differently (some name a configuration and some none, or the
+            // configurations differ in profile or in what their base layer shows as) no one
+            // configuration says what every frame is, and the source makes one decoder per track:
+            // say so. Descriptions that agree on those describe each other's frames well enough
+            // and play as they always did. Samples the file was cut short of don't count: none of
+            // them is ever decoded.
+            let dolby_vision_switches = t.has_mixed_descriptions() && {
+                // what the clip's information and the refusal read from a configuration
+                let configuration = |e: &filmcraft_isobmff::SampleEntry| {
+                    e.video.as_ref().and_then(|v| v.dolby_vision.as_ref()).map(|dv| {
+                        let s = dv.summary();
+                        (s.profile, s.base_layer())
+                    })
+                };
+                let configurations: Vec<_> = t.entries.iter().map(configuration).collect();
+                // A sample whose index names no entry (0, or past the last) is read from the first
+                // entry, as decoded_entry() resolves it: a sample left unnamed here would hide a
+                // switch behind it.
+                let held = held.get(i).and_then(|&n| t.samples.get(..n)).unwrap_or_default();
+                let mut named =
+                    held.iter().filter_map(|s| s.description_index.checked_sub(1).and_then(|i| configurations.get(i as usize)).or(configurations.first()));
+                named.next().is_some_and(|first| named.any(|c| c != first))
+            };
             let mut info = VideoStreamInfo {
                 width: w,
                 height: h,
@@ -369,6 +400,10 @@ impl Mp4Source {
                 bitrate,
                 hdr: entry.video.as_ref().and_then(|v| hdr_metadata(v.mastering_display.as_ref(), v.content_light)),
                 color_assumed: Some(assumed),
+                // From the named description of the track played, not the first video track the
+                // file lists: a fragmented file can declare tracks whose samples never come
+                dolby_vision: entry.video.as_ref().and_then(|v| v.dolby_vision.as_ref()).map(filmcraft_isobmff::DolbyVisionConfig::summary),
+                dolby_vision_switches,
             };
             if rotation % 2 == 1 {
                 (info.width, info.height) = (info.height, info.width);
@@ -403,7 +438,7 @@ impl Mp4Source {
                     info.pixel_format = format!("{} {sub}", if info.has_alpha { "YUVA" } else { "YUV" });
                 }
             }
-            info
+            Some(info)
         });
         // one entry per playable audio track (`playable` guarantees a sample description); a track
         // that somehow has none is dropped so `audio_streams` and `audios` stay index-aligned
@@ -411,12 +446,15 @@ impl Mp4Source {
             atracks.into_iter().filter_map(|i| Some((i, audio_stream_info(file.tracks.get(i)?, &bytes)?))).unzip();
         let duration = vtrack.or(atracks.first().copied()).and_then(|i| file.tracks.get(i)).map(|t| presentation_duration(&file, t)).unwrap_or_default();
         let start_timecode = file.tracks.iter().find_map(|t| match t.codec() {
-            Some(CodecConfig::Timecode(tc)) => tc.start_frame.map(|f| f as i64),
+            Some(CodecConfig::Timecode(tc)) => tc.start_frame.map(|f| (f as i64, tc.drop_frame())),
             _ => None,
         });
         // Sony XAVC files with no `tmcd` track carry the start timecode in an `rtmd` metadata
         // track; convert its fields to a frame count using the video frame rate.
         let start_timecode = start_timecode.or_else(|| rtmd_start_timecode(&file, &bytes, video.as_ref()?.frame_rate));
+        // drop-frame counting exists only at 29.97 and 59.94
+        let drop_frame_timecode = start_timecode.is_some_and(|(_, d)| d) && video.as_ref().is_some_and(|v| v.frame_rate.supports_drop_frame());
+        let start_timecode = start_timecode.map(|(f, _)| f);
         let mut info = MediaInfo {
             name: name.to_string(),
             kind: if video.is_some() { MediaKind::Movie } else { MediaKind::AudioOnly },
@@ -425,6 +463,7 @@ impl Mp4Source {
             audio_streams,
             container: if file.is_quicktime { "QuickTime".into() } else { "MPEG-4".into() },
             start_timecode,
+            drop_frame_timecode,
             file_size: Some(bytes.0.len()),
         };
         let mut audios: Vec<Mp4Audio> = atracks
@@ -488,6 +527,7 @@ impl Mp4Source {
             order.sort_by_key(|&k| (t.samples.get(k).map_or(i64::MAX, |s| s.pts), k));
             order
         });
+        let reel = timecode_reel(&file);
         Ok(Self {
             info,
             bytes,
@@ -498,7 +538,13 @@ impl Mp4Source {
             audios,
             video_held,
             video_cut_order,
+            reel,
         })
+    }
+
+    /// The track of the file whose video this source plays, if any.
+    pub fn video_track(&self) -> Option<usize> {
+        self.vtrack
     }
 
     fn read(&self, track: usize, i: usize) -> crate::Result<Vec<u8>> {
@@ -594,13 +640,20 @@ impl VideoSamples for Mp4Video<'_> {
         Some(u64::from(self.src.file.tracks.get(self.track)?.samples.get(i)?.size))
     }
     fn make_decoder(&self) -> crate::Result<Box<dyn VideoDecoder>> {
-        make_video_decoder(&self.src.file.tracks[self.track].entries[0])
+        // Made from the same description the information is read from: the one the samples name
+        let track = &self.src.file.tracks[self.track];
+        let entry = track.decoded_entry().ok_or_else(|| CodecError::Container("video track without a sample description".into()))?;
+        make_video_decoder(entry)
     }
 }
 
 impl MediaSource for Mp4Source {
     fn info(&self) -> &MediaInfo {
         &self.info
+    }
+
+    fn reel(&self) -> Option<String> {
+        self.reel.clone()
     }
 
     fn video_frame(&self, req: FrameRequest) -> Result<Arc<VideoFrame>, MediaError> {
@@ -1035,6 +1088,18 @@ fn presentation_duration(file: &Mp4File, t: &filmcraft_isobmff::Track) -> Tick {
         Ok(t) if t > 0 => Tick(t),
         _ => media,
     }
+}
+
+/// The source (reel) name of the timecode track the start timecode comes from (the first `tmcd`
+/// track with a start frame), cleaned with [`filmcraft_media::clean_reel`]: what the camera, or the
+/// tool that wrote the file, called the tape. A name on another timecode track is not this source's,
+/// so it is not used.
+fn timecode_reel(file: &Mp4File) -> Option<String> {
+    let tc = file.tracks.iter().find_map(|t| match t.codec() {
+        Some(CodecConfig::Timecode(tc)) if tc.start_frame.is_some() => Some(tc),
+        _ => None,
+    })?;
+    filmcraft_media::clean_reel(tc.name.as_deref()?)
 }
 
 /// [`filmcraft_media::ReaderOpener`] for MP4/MOV.

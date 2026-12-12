@@ -74,6 +74,11 @@ pub trait FxEnv: Sync {
     fn source_size(&self) -> (u32, u32);
     /// Identity of the clip and its source range (cache key for analyses).
     fn clip_key(&self) -> u64;
+    /// Output pixels per full-resolution sequence pixel (the render's scale), the unit of
+    /// [`Self::layer_to_output`].
+    fn output_scale(&self) -> f64 {
+        1.0
+    }
 }
 
 /// The environment of a track item being rendered by [`crate::item_layer`].
@@ -198,6 +203,9 @@ impl FxEnv for ItemEnv<'_> {
     }
     fn clip_key(&self) -> u64 {
         clip_key(self.item)
+    }
+    fn output_scale(&self) -> f64 {
+        f64::from(self.opts.scale)
     }
 }
 

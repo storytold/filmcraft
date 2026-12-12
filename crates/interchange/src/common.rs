@@ -343,6 +343,8 @@ pub(crate) fn media_info(name: &str, spec: &MediaSpec) -> MediaInfo {
             bitrate: None,
             hdr: None,
             color_assumed: None,
+            dolby_vision: None,
+            dolby_vision_switches: false,
         }),
         audio_streams: spec
             .audio
@@ -351,6 +353,7 @@ pub(crate) fn media_info(name: &str, spec: &MediaSpec) -> MediaInfo {
             .collect(),
         container: String::new(),
         start_timecode: spec.start_tc,
+        drop_frame_timecode: false,
         file_size: None,
     }
 }
@@ -971,6 +974,7 @@ mod tests {
             audio_streams: vec![],
             container: "mp4".into(),
             start_timecode: None,
+            drop_frame_timecode: false,
             file_size: None,
         };
         let media_id = p.add_item(
