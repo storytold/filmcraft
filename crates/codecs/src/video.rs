@@ -147,15 +147,15 @@ fn sei_has_recovery_point(nal: &[u8]) -> bool {
     // each message takes at least two bytes, so the walk ends at the end of the NAL
     while b.len().saturating_sub(i) >= 2 {
         let (Some(ty), Some(size)) = (read(&mut i), read(&mut i)) else { return false };
+        // a payload that runs past the end of the NAL ends the walk
+        let Some(payload) = i.checked_add(size).and_then(|next| b.get(i..next)) else { return false };
         // recovery_frame_cnt is ue(v): a leading 1 bit is the value 0, i.e. decoding from here is
-        // correct at once. A count above 0 (gradual intra refresh) is not a safe seek point.
-        if ty == 6 && b.get(i).is_some_and(|x| x & 0x80 != 0) {
+        // correct at once. A count above 0 (gradual intra refresh) is not a safe seek point. It is
+        // read from the payload only, never from the bytes after an empty one.
+        if ty == 6 && payload.first().is_some_and(|x| x & 0x80 != 0) {
             return true;
         }
-        match i.checked_add(size) {
-            Some(next) if next <= b.len() => i = next,
-            _ => return false,
-        }
+        i += size;
     }
     false
 }
@@ -1237,6 +1237,15 @@ mod sei_tests {
         // 2 MiB of user data (no zero bytes, so no emulation prevention) before the recovery point
         let big = vec![0x11; 2 << 20];
         assert!(sei_has_recovery_point(&sei(&[(5, big), (6, vec![0x80])])));
+    }
+
+    #[test]
+    fn a_recovery_point_needs_its_payload() {
+        // the first payload bit is recovery_frame_cnt; a message too short to hold it is no
+        // recovery point, even when the trailing bits that follow it start with a 1
+        assert!(!sei_has_recovery_point(&[0x06, 0x06, 0x00, 0x80]));
+        assert!(!sei_has_recovery_point(&[0x06, 0x06, 0x02, 0x80]));
+        assert!(sei_has_recovery_point(&[0x06, 0x06, 0x01, 0x80, 0x80]));
     }
 
     #[test]
