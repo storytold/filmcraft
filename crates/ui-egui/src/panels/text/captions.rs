@@ -401,6 +401,7 @@ fn style_strip(ui: &mut egui::Ui, tr: &filmcraft_project::CaptionTrack, menu: &S
                 actions.push(("captions.setStyle".into(), json!({"track": tr.id.0, "background": after})));
             }
         }
+        box_padding_controls(ui, tr, actions);
         outline_controls(ui, tr, actions);
         // Production's strip: a caption before each group, its segments by their letters, the full word as each
         // segment's hover text and description.
@@ -439,6 +440,43 @@ fn style_strip(ui: &mut egui::Ui, tr: &filmcraft_project::CaptionTrack, menu: &S
             }
         }
     });
+}
+
+/// The box padding (#3355): left and right, then above and below, in px at 1080 lines. With no padding stored, the
+/// fields show the automatic padding the box is drawn with: 0.3 × size at the sides, none above or below. A drag is
+/// one edit, committed where it ends; a drag back to the stored value is none.
+fn box_padding_controls(ui: &mut egui::Ui, tr: &filmcraft_project::CaptionTrack, actions: &mut Vec<(String, Value)>) {
+    let st = &tr.style;
+    let [pad_x, pad_y] = st.background_padding.unwrap_or([(st.size * 0.3).round(), 0.0]);
+    for (axis, label, name, value) in [
+        ("x", tl!("Pad X"), tl!("Box padding left and right (px at 1080 lines)"), pad_x),
+        ("y", tl!("Pad Y"), tl!("Box padding above and below (px at 1080 lines)"), pad_y),
+    ] {
+        // a captioned field: the bar keeps the caption with its field when it wraps
+        let field = craft::ui::form::Field::new(label)
+            .show(ui, |ui, _| {
+                craft::ui::text::NumberField::new(name, Bind::given(Some(f64::from(value))))
+                    // the full range captions.setStyle accepts: a narrower one would clamp a stored value
+                    .range(0.0..=500.0)
+                    .scrub_step(0.5)
+                    .fixed_decimals(1)
+                    .unit("px")
+                    .automation_key(format!("text.captions.style.backgroundPadding.{axis}"))
+                    .show(ui)
+            })
+            .inner;
+        // no output when the bar has not shown the field this frame
+        for event in field.iter().flat_map(|out| &out.events) {
+            if let EditEvent::Commit { after: Some(after), .. } | EditEvent::Set { after: Some(after), .. } = event
+                && after.is_finite()
+                && *after != f64::from(value)
+            {
+                let v = *after as f32;
+                let pad = if axis == "x" { [v, pad_y] } else { [pad_x, v] };
+                actions.push(("captions.setStyle".into(), json!({"track": tr.id.0, "backgroundPadding": pad})));
+            }
+        }
+    }
 }
 
 /// The track's subtitle outline (#5479): a switch, its width and its colour. Off is an outline of 0; turning it on
