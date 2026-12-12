@@ -80,7 +80,6 @@ fn dialog_command(id: &str) -> Option<&'static str> {
         "sequence.normalizeMixTrack" => "sequence.normalizeMixTrack",
         "sequence.simplify" => "sequence.simplify",
         "sequence.transcribe" => "sequence.transcribe",
-        "transcript.generate" => "transcript.generate",
         "file.saveAsTemplate" => "file.saveAsTemplate",
         "markers.addFlashCue" => "markers.addFlashCue",
         "file.newColorMatte" => "file.newColorMatte",
@@ -96,7 +95,7 @@ pub fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, params: &Val
     if !dialogs || !(params.as_object().is_none_or(|m| m.is_empty()) || bin.is_some() || want_dialog) {
         return None;
     }
-    let cmd = dialog_command(id)?;
+    let cmd = if want_dialog { "transcript.generate" } else { dialog_command(id)? };
     if let Err(e) = super::menu_commands::enabled(app, id) {
         app.ui.status = e.clone();
         return Some(Err(e));
@@ -454,7 +453,11 @@ fn params_for(cmd: &str, info: &Value, fields: &DialogFields) -> Vec<Param> {
             ]
         }
         "transcript.generate" => {
-            let models = [("whisper-base", "whisper-base"), ("whisper-tiny", "whisper-tiny"), ("whisper-small", "whisper-small")];
+            let models = [
+                ("whisper-tiny", "Whisper tiny (fastest)"),
+                ("whisper-base", "Whisper base (balanced)"),
+                ("whisper-small", "Whisper small (most accurate)"),
+            ];
             vec![
                 choice("language", tl!("Language"), WHISPER_LANGS, false),
                 choice("model", tl!("Model"), &models, false),
@@ -507,11 +510,8 @@ fn run(app: &mut FilmcraftApp, command: &str, mut p: Value) -> Result<Option<Str
     if command == "markers.addFlashCue" && p["name"].as_str().is_some_and(str::is_empty) {
         p.as_object_mut().map(|m| m.remove("name"));
     }
-    if (command == "sequence.transcribe" || command == "transcript.generate") && p["language"] == "auto" {
-        p.as_object_mut().map(|m| m.remove("language"));
-    }
     // without the speech model, ask to download it first, then transcribe (G19)
-    if command == "sequence.transcribe" && crate::panels::speech_model::request(app, command, p.clone()) {
+    if (command == "sequence.transcribe" || command == "transcript.generate") && crate::panels::speech_model::request(app, command, p.clone()) {
         return Ok(None);
     }
     // the as-shot white balance takes no temperature / tint

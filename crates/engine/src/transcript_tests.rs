@@ -600,3 +600,28 @@ impl MediaSource for UnsupportedVideoWithAudio {
         self.inner.audio(start, frames, sample_rate)
     }
 }
+
+#[test]
+fn targets_resolve_nested_sequences_and_still_selection_falls_back() {
+    let (mut s, item, _) = session();
+    // Create an inner sequence containing `item` on A1, then nest it inside a new outer sequence.
+    let inner_seq = s.execute("file.newSequence", json!({"name": "Inner"})).unwrap()["sequence"].as_u64().unwrap();
+    let dur = s.project.item(item).unwrap().as_media().unwrap().duration().0;
+    s.execute("timeline.place", json!({"item": item.0, "seconds": 0.0, "track": "A1"})).unwrap();
+    let outer_seq = s.execute("file.newSequence", json!({"name": "Outer"})).unwrap()["sequence"].as_u64().unwrap();
+    s.execute("timeline.place", json!({"item": inner_seq, "seconds": 0.0, "track": "A1"})).unwrap();
+    assert!(dur > 0);
+
+    // Selecting the outer sequence in the Project panel resolves into the nested sequence's audio.
+    s.execute("project.select", json!({"items": [outer_seq]})).unwrap();
+    let r = s.execute("transcript.generate", json!({})).unwrap();
+    let ids: Vec<u64> = r["items"].as_array().unwrap().iter().filter_map(|v| v["item"].as_u64()).collect();
+    assert_eq!(ids, vec![item.0], "nested sequence media was transcribed: {r}");
+
+    // Selecting a still / non-audio item in the Project panel falls back to the active sequence's audio.
+    let matte = s.execute("file.newColorMatte", json!({"name": "Still", "color": "#112233", "seconds": 2.0})).unwrap()["item"].as_u64().unwrap();
+    s.execute("project.select", json!({"items": [matte]})).unwrap();
+    let r = s.execute("transcript.generate", json!({})).unwrap();
+    let ids: Vec<u64> = r["items"].as_array().unwrap().iter().filter_map(|v| v["item"].as_u64()).collect();
+    assert_eq!(ids, vec![item.0], "still selection fell back to active sequence: {r}");
+}

@@ -224,3 +224,70 @@ fn transcript_export_without_a_path_errors_for_agents_and_opens_the_dialog_from_
     let opened = d.ok("ui.menu.invoke", json!({"id": "transcript.export", "params": {}}));
     assert_eq!(opened["dialog"], "transcriptExport", "the menu command opens the export dialog: {opened}");
 }
+
+#[derive(Clone)]
+struct RecordingTranscriber {
+    seen_languages: std::sync::Arc<std::sync::Mutex<Vec<Option<String>>>>,
+}
+
+impl craft_asr::transcribe::Transcriber for RecordingTranscriber {
+    fn id(&self) -> String {
+        "recording".into()
+    }
+
+    fn transcribe(
+        &self,
+        _audio: &[f32],
+        opts: &craft_asr::transcribe::Options,
+        _progress: craft_asr::transcribe::ProgressFn<'_>,
+    ) -> std::result::Result<craft_asr::transcribe::Transcript, craft_asr::transcribe::SpeechError> {
+        self.seen_languages.lock().unwrap().push(opts.language.clone());
+        Ok(craft_asr::transcribe::Transcript {
+            language: opts.language.clone().unwrap_or_else(|| "en".into()),
+            words: vec![craft_asr::transcribe::Word::new(
+                "Recorded",
+                craft_asr::transcribe::sample_tick(0),
+                craft_asr::transcribe::sample_tick(8_000),
+            )],
+            speakers: Vec::new(),
+            source: self.id(),
+        })
+    }
+}
+
+#[test]
+fn project_panel_transcribe_menu_and_transcript_tab_button() {
+    let mut d = Driver::demo();
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    d.app().session.transcriber = Some(std::sync::Arc::new(RecordingTranscriber { seen_languages: seen.clone() }));
+    d.app().session.prefs.media_analysis.language_auto_detect = false;
+    d.app().session.prefs.media_analysis.default_language = "en".into();
+
+    let item = demo_session().active_sequence().unwrap().audio_tracks[0].items[0].item.0;
+    // Right-click Transcribe… opens the dialog with Language, Model, Diarize, and sends "auto" (None to Transcriber)
+    let opened = d.ok("ui.menu.invoke", json!({"id": "transcript.generate", "params": {"items": [item], "dialog": true}}));
+    assert_eq!(opened["dialog"], json!("transcribeItem"), "{opened}");
+    d.frames(2);
+    assert!(!d.ids("transcribeItem.language").is_empty(), "Language dropdown shown");
+    assert!(!d.ids("transcribeItem.model").is_empty(), "Model dropdown shown");
+    assert!(!d.ids("transcribeItem.diarize").is_empty(), "Diarize checkbox shown");
+    d.ok("ui.click", json!({"id": "transcribeItem.language"}));
+    d.frames(3);
+    d.ok("ui.click", json!({"id": "transcribeItem.language.auto"}));
+    d.frames(3);
+    d.ok("ui.click", json!({"id": "transcribeItem.ok"}));
+    d.frames(3);
+    assert_eq!(*seen.lock().unwrap(), vec![None], "Auto-detect reached engine as None (not 'en')");
+    assert!(d.app().session.project.transcripts.contains_key(&filmcraft_project::ItemId(item)));
+
+    // Clear transcript, then click the Transcript tab's Transcribe button: must run immediately without opening the dialog
+    d.ok("engine.execute", json!({"command": "transcript.delete", "params": {"items": [item]}}));
+    d.ok("ui.set", json!({"workspace": "Captions and Graphics"}));
+    d.frames(2);
+    d.ok("ui.click", json!({"id": "text.tab.Transcript"}));
+    d.frames(3);
+    d.ok("ui.click", json!({"id": "text.transcript.generate"}));
+    d.frames(3);
+    assert!(d.ids("transcribeItem.ok").is_empty(), "Transcript tab button must not open the dialog");
+    assert!(seen.lock().unwrap().len() >= 2, "Transcript tab button started transcription immediately");
+}

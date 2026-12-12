@@ -115,41 +115,40 @@ fn ids_p(p: &Value, k: &str) -> Option<Vec<ItemId>> {
     p.get(k).and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_u64).map(ItemId).collect())
 }
 
-fn push_media_target(s: &Session, id: ItemId, out: &mut Vec<ItemId>) {
+fn push_media_target(s: &Session, id: ItemId, out: &mut Vec<ItemId>, seen_seqs: &mut HashSet<ItemId>, require_audio: bool) {
     if let Some(m) = media_item(s, id) {
-        if !out.contains(&m) {
+        if (!require_audio || s.project.item(m).is_some_and(|it| it.has_audio())) && !out.contains(&m) {
             out.push(m);
         }
-    } else if let Some(q) = s.project.sequence(id) {
+    } else if let Some(q) = s.project.sequence(id)
+        && seen_seqs.insert(id)
+    {
         for it in q.audio_tracks.iter().flat_map(|t| t.items.iter()).filter(|it| it.enabled) {
-            if let Some(m) = media_item(s, it.item)
-                && !out.contains(&m)
-            {
-                out.push(m);
-            }
+            push_media_target(s, it.item, out, seen_seqs, require_audio);
         }
     }
 }
 
 /// Items to transcribe: `items` / `item`, else the Project panel selection, else the media of the
-/// active sequence's enabled audio clips. Subclips and sequences resolve to their audio-clip media;
-/// duplicates are removed.
+/// active sequence's enabled audio clips. Subclips and sequences (including nested sequences) resolve
+/// to their audio-clip media; duplicates are removed.
 fn targets(s: &Session, p: &Value) -> Vec<ItemId> {
     let mut out = Vec::new();
+    let mut seen_seqs = HashSet::new();
     if let Some(explicit) = ids_p(p, "items").or_else(|| u64_p(p, "item").map(|i| vec![ItemId(i)])) {
         for i in explicit {
-            push_media_target(s, i, &mut out);
+            push_media_target(s, i, &mut out, &mut seen_seqs, false);
         }
         return out;
     }
     for i in &s.state.project_selection {
-        push_media_target(s, *i, &mut out);
+        push_media_target(s, *i, &mut out, &mut seen_seqs, true);
     }
     if out.is_empty()
         && let Some(q) = s.active_sequence()
     {
         for it in q.audio_tracks.iter().flat_map(|t| t.items.iter()).filter(|it| it.enabled) {
-            push_media_target(s, it.item, &mut out);
+            push_media_target(s, it.item, &mut out, &mut seen_seqs, true);
         }
     }
     out
