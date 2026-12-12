@@ -348,15 +348,25 @@ impl Track {
     pub fn end(&self) -> Tick {
         self.items.iter().map(|i| i.end()).max().unwrap_or(Tick::ZERO)
     }
-    /// Timeline span of the item including any handles shown by its transitions.
+    /// Timeline span over which a clip-length motion preset is visible.
     pub fn visible_item_range(&self, item: &TrackItem) -> TimeRange {
-        let mut range = item.range();
+        let (mut start, mut end) = (item.start, item.end());
         for tr in &self.transitions {
-            if tr.duration > Tick::ZERO && (tr.from == Some(item.id) || tr.to == Some(item.id)) {
-                range = TimeRange::from_bounds(range.start.min(tr.start), range.end().max(tr.end()));
+            if tr.duration <= Tick::ZERO || (tr.from != Some(item.id) && tr.to != Some(item.id)) {
+                continue;
+            }
+            // A dip shows A up to the solid colour, then B. On an off-centre dip the
+            // midpoint can also shorten a clip's visible span relative to the edit.
+            let effect = tr.effect.effect.as_str();
+            let midpoint =
+                matches!(effect.strip_suffix("_legacy").unwrap_or(effect), "dip_to_black" | "dip_to_white").then(|| tr.start + tr.duration.mul_ratio(1, 2));
+            if tr.from == Some(item.id) {
+                end = midpoint.unwrap_or_else(|| end.max(tr.end()));
+            } else {
+                start = midpoint.unwrap_or_else(|| start.min(tr.start));
             }
         }
-        range
+        TimeRange::from_bounds(start, end.max(start))
     }
     /// Item covering time `t`.
     pub fn item_at(&self, t: Tick) -> Option<&TrackItem> {

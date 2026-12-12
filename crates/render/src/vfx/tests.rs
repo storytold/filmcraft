@@ -1671,6 +1671,61 @@ mod pipeline {
     }
 
     #[test]
+    fn a_dip_times_the_outgoing_grow_and_incoming_move_to_its_midpoint() {
+        let r = FrameRate::FPS_24;
+        let mut p = Project::new("dip");
+        let mut map = SourceMap::default();
+        let red = add(&mut p, &mut map, GeneratorSource::new(Generator::ColorMatte { color: [1.0, 0.0, 0.0, 1.0] }, 64, 36, r, r.tick_of(120)));
+        let seq = p.new_sequence("s", SequenceSettings { width: 64, height: 36, frame_rate: r, ..Default::default() }, 1, 0, None);
+        let mut grow = inst("grow");
+        setf(&mut grow, "from", 25.0);
+        setf(&mut grow, "to", 100.0);
+        let mut movement = inst("move");
+        set(&mut movement, "from", ParamValue::Vec2(Vec2::ZERO));
+        set(&mut movement, "to", ParamValue::Vec2(Vec2::new(48.0, 0.0)));
+        set(&mut movement, "easing", ParamValue::Choice(0));
+        place(&mut p, seq, 0, red, vec![grow]);
+        place(&mut p, seq, 0, red, vec![movement]);
+        let track = &mut p.sequence_mut(seq).unwrap().video_tracks[0];
+        track.items[0].duration = r.tick_of(24);
+        track.items[1].start = r.tick_of(24);
+        track.items[1].duration = r.tick_of(24);
+        let (from, to) = (track.items[0].id, track.items[1].id);
+
+        // Red exceeds green only on the matte, even halfway through a fade to black or white.
+        let edge = |p: &Project, frame| {
+            let image = render_sequence(p, seq, r.tick_of(frame), RenderOptions::default(), &map);
+            (0..image.w)
+                .find(|&x| {
+                    let pixel = image.get(x, image.h / 2);
+                    pixel[0] > pixel[1] + 0.05
+                })
+                .expect("visible red matte")
+        };
+        // Compare with a straight cut at the colour handoff, even when it comes after the edit.
+        for (dip, midpoint) in [("dip_to_black", 24), ("dip_to_white", 24), ("dip_to_black", 30)] {
+            let mut reference = p.clone();
+            let track = &mut reference.sequence_mut(seq).unwrap().video_tracks[0];
+            track.transitions.clear();
+            track.items[0].duration = r.tick_of(midpoint);
+            track.items[1].start = r.tick_of(midpoint);
+            track.items[1].duration = r.tick_of(48 - midpoint);
+            p.sequence_mut(seq).unwrap().video_tracks[0].transitions = vec![filmcraft_project::Transition {
+                id: Default::default(),
+                effect: inst(dip),
+                start: r.tick_of(midpoint - 6),
+                duration: r.tick_of(12),
+                from: Some(from),
+                to: Some(to),
+                align: Default::default(),
+                reverse: false,
+            }];
+            assert_eq!(edge(&p, midpoint - 3), edge(&reference, midpoint - 3), "Grow before the midpoint of {dip}");
+            assert_eq!(edge(&p, midpoint + 3), edge(&reference, midpoint + 3), "Move after the midpoint of {dip}");
+        }
+    }
+
+    #[test]
     fn temporal_and_track_effects_render_through_the_sequence() {
         let mut p = Project::new("vfx");
         let mut map = SourceMap::default();
