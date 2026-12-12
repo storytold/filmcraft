@@ -399,6 +399,13 @@ fn mpeg2_rewrapped_excerpt_keeps_display_order() {
         let d = max_diff(&planes(&f), &planes(&c));
         assert!(d <= MPEG2_TOL, "excerpt frame {i} differs from camera frame {want} by {d}");
     }
+    // The sound skips the same two frames: the excerpt's first sample frame is the camera's at
+    // frame 120 (2002 sample frames per frame at 48 kHz and 24000/1001), not at frame 118.
+    let (a, cam_a) = (src.info().audio().cloned().unwrap(), cam_src.info().audio().cloned().unwrap());
+    let n = 4 * 2002;
+    let got = src.audio(0, n, a.sample_rate).unwrap();
+    let want = cam_src.audio(120 * 2002, n, cam_a.sample_rate).unwrap();
+    assert_eq!(got.channels, want.channels, "excerpt audio starts where its first video frame does");
 }
 
 #[test]

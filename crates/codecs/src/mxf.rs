@@ -389,8 +389,10 @@ fn cinema_dng_codec(probe: Option<&DngProbe>, dng: &mut Option<DngPictures>, uns
 /// pictures stored before it, so only a restarted count goes back. The second field of a frame
 /// stored as its own access unit shares the first field's reference and never opens a GOP.
 ///
-/// References count modulo 1024, so one is read as the value nearest the highest so far: a
-/// stream that runs past 1023 without a GOP header keeps its order.
+/// References count modulo 1024: a P picture's is read as the first value at or above the highest
+/// so far, a B picture's as the first value at or below the anchor stored before it, and an I
+/// picture's as the value nearest the highest so far. A stream that runs past 1023 without a GOP
+/// header keeps its order.
 ///
 /// `heads` is consumed one access unit at a time, as in [`avc_presentation_order`]. Each must
 /// reach the end of its first picture's coding extension, which alone says whether the picture is
@@ -436,23 +438,32 @@ pub fn mpeg2_presentation_order<H: AsRef<[u8]>>(heads: impl IntoIterator<Item = 
     let mut keys: Vec<(i64, i64)> = Vec::with_capacity(pictures.len());
     let mut gop = 0i64;
     let mut max_reference: Option<i64> = None;
+    // The anchor (I or P picture) stored last in this GOP: the B pictures stored after it present
+    // before it, and after the anchor stored before it.
+    let mut anchor: Option<i64> = None;
     for p in &pictures {
-        let unwrapped = match max_reference {
-            None => p.reference,
+        let unwrapped = match (max_reference, anchor) {
+            (None, _) => p.reference,
             // a P picture presents after every picture stored before it, however many B pictures follow
-            Some(m) if p.coding_type == craft_video::mpeg2::PictureType::P => m + (p.reference - m).rem_euclid(1024),
-            Some(m) => m + (p.reference - m + 512).rem_euclid(1024) - 512,
+            (Some(m), _) if p.coding_type == craft_video::mpeg2::PictureType::P => m + (p.reference - m).rem_euclid(1024),
+            // a B picture presents before the anchor stored before it, however far back its reference is
+            (Some(_), Some(a)) if p.coding_type == craft_video::mpeg2::PictureType::B => a - (a - p.reference).rem_euclid(1024),
+            (Some(m), _) => m + (p.reference - m + 512).rem_euclid(1024) - 512,
         };
         let intra = matches!(p.coding_type, craft_video::mpeg2::PictureType::I | craft_video::mpeg2::PictureType::D);
         let opens = if p.gop_header { !keys.is_empty() } else { !p.second_field && intra && max_reference.is_some_and(|m| unwrapped <= m) };
         let key = if opens {
             gop += 1;
             max_reference = None;
+            anchor = None;
             p.reference
         } else {
             unwrapped
         };
         max_reference = Some(max_reference.map_or(key, |m| m.max(key)));
+        if p.coding_type != craft_video::mpeg2::PictureType::B {
+            anchor = Some(key);
+        }
         keys.push((gop, key));
     }
     let mut stored_by_key: Vec<usize> = (0..keys.len()).collect();
@@ -591,12 +602,13 @@ fn first_slice_is_idr(head: &[u8]) -> Option<bool> {
     })
 }
 
-/// The closed-GOP flag in one access-unit head: `Some(true)` only for a clean
-/// closed GOP. A broken link means the leading B pictures' forward reference
-/// is gone, so they stay floored even when the GOP is closed.
+/// The closed-GOP flag in one access-unit head. The leading B pictures of a closed GOP predict
+/// only from its first I picture, so they decode without the GOP before it. That holds when
+/// `broken_link` is set too: the flag only warns that a forward reference may be missing, and a
+/// closed GOP has none.
 fn first_gop_closed_in(head: &[u8]) -> Option<bool> {
     let g = craft_video::mpeg2::scan_access_unit(head).gop?;
-    Some(g.closed_gop && !g.broken_link)
+    Some(g.closed_gop)
 }
 
 /// Presentation start for a track whose order came from the bitstream: the
@@ -632,6 +644,16 @@ fn floor_at_first_key(
     (floor, (vcount - (floor - vfirst)).max(0))
 }
 
+/// Sample frames at `rate_num / rate_den` Hz in `secs` (numerator, denominator) seconds, rounded
+/// to the nearest frame; 0 for an invalid rate or a negative time.
+fn sound_frames_in(secs: (i128, i128), rate_num: i128, rate_den: i128) -> u64 {
+    if secs.0 <= 0 || secs.1 <= 0 || rate_num <= 0 || rate_den <= 0 {
+        return 0;
+    }
+    let (n, d) = (secs.0 * rate_num, secs.1 * rate_den);
+    u64::try_from((n + d / 2) / d).unwrap_or(u64::MAX)
+}
+
 impl MxfSource {
     pub fn open(name: &str, bytes: Arc<[u8]>) -> crate::Result<Self> {
         Self::open_reader(name, Arc::new(filmcraft_media::reader::MemReader(bytes)))
@@ -665,6 +687,9 @@ impl MxfSource {
         let mut explicit_color = None;
         let mut mpeg2_header = Vec::new();
         let mut dng = None;
+        // Source time the first-key floor skips at the front of the video, in seconds as
+        // (numerator, denominator); the sound tracks skip the same time so they stay in sync.
+        let mut vskip_secs: (i128, i128) = (0, 1);
         if let Some(vi) = vtrack {
             let t = &file.tracks[vi];
             let p = t.picture.clone().unwrap_or_default();
@@ -677,8 +702,10 @@ impl MxfSource {
             let avail = vorder.len() as i64 - vfirst;
             vcount = t.duration.map_or(avail, |d| d.min(avail)).max(0);
             let closed_first_gop = if mpeg2_order { first_gop_closed(&*bytes.0, &t.samples) } else { avc_order.flatten() };
+            let unfloored = vfirst;
             (vfirst, vcount) = floor_at_first_key(vfirst, vcount, &t.samples, &vpts, bitstream_order, closed_first_gop);
             let rate = if t.edit_rate.is_valid() { FrameRate::new(t.edit_rate.num as i64, t.edit_rate.den as i64) } else { FrameRate::FPS_25 };
+            vskip_secs = ((vfirst - unfloored) as i128 * rate.den as i128, (rate.num as i128).max(1));
             // MPEG-2 (D-10 / IMX, XDCAM): the sequence header of the first picture
             let mpeg = (t.codec == Codec::Mpeg2)
                 .then(|| file.read_sample(&bytes, vi, 0).ok())
@@ -782,9 +809,12 @@ impl MxfSource {
                     continue;
                 }
                 let (n, d) = t.samples_per_edit_unit();
-                let first = (t.first_edit_unit() as i128 * n as i128 / d.max(1) as i128) as u64;
+                let origin = (t.first_edit_unit() as i128 * n as i128 / d.max(1) as i128) as u64;
+                // the time the video floor skipped, in this track's sample frames
+                let skip = sound_frames_in(vskip_secs, si.sample_rate.num as i128, si.sample_rate.den as i128);
+                let first = origin.saturating_add(skip);
                 let stored = t.stored_sample_frames().saturating_sub(first);
-                let presented = t.duration.map_or(stored, |du| ((du as i128 * n as i128 / d.max(1) as i128) as u64).min(stored));
+                let presented = t.duration.map_or(stored, |du| ((du as i128 * n as i128 / d.max(1) as i128) as u64).saturating_sub(skip).min(stored));
                 aframes = aframes.min(presented);
                 let next =
                     channels.checked_add(si.channels.max(1)).ok_or_else(|| CodecError::Unsupported("MXF: combined audio channel count overflows".into()))?;
@@ -1225,6 +1255,12 @@ mod tests {
     }
 
     #[test]
+    fn b_pictures_far_below_their_anchor_present_before_it() {
+        let heads = [(0u16, 1u8), (600, 2)].into_iter().chain((1..600).map(|r| (r, 3))).map(|(r, t)| mpeg2_head(None, r, t));
+        assert_eq!(mpeg2_presentation_order(heads), Some([0, 600].into_iter().chain(1..600).collect()));
+    }
+
+    #[test]
     fn avc_key_picture_kind_reads_from_its_first_slice() {
         // an IDR key picture keeps its leading pictures (no floor); a non-IDR I picture
         // (open GOP) and a head without a slice keep the floor
@@ -1240,11 +1276,14 @@ mod tests {
         assert_eq!(first_gop_closed_in(&mpeg2_head(Some(false), 2, 1)), Some(false));
         assert_eq!(first_gop_closed_in(&mpeg2_head(None, 2, 1)), None);
         assert_eq!(first_gop_closed_in(&[]), None);
-        // a broken link floors even a closed GOP: the leading B pictures'
-        // forward reference is gone
+        // a broken link keeps a closed GOP's leading B pictures: they predict only backward
         let mut broken = mpeg2_head(Some(true), 2, 1);
         broken[7] |= 0x20;
-        assert_eq!(first_gop_closed_in(&broken), Some(false));
+        assert_eq!(first_gop_closed_in(&broken), Some(true));
+        // an open GOP with a broken link stays floored
+        let mut open_broken = mpeg2_head(Some(false), 2, 1);
+        open_broken[7] |= 0x20;
+        assert_eq!(first_gop_closed_in(&open_broken), Some(false));
     }
 
     #[test]
