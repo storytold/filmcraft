@@ -1,8 +1,9 @@
+@id	language.name	简体中文
 # Chinese (zh-CN) catalog. Columns, separated by a TAB:  context <TAB> source <TAB> translation
 #
-#   context  空          普通界面字符串；`source` 是代码中的英文文本（`tl!("…")`、`i18n::t` 翻译的
+#   context  空          普通界面字符串；`source` 是代码中的英文文本（`tl!("…")`、`I18N.t` 翻译的
 #                         菜单标签或名称）。译文为简体中文。
-#           其它        传给 `tr_ctx` 的消歧上下文（一个需要两种译法的英文词）。
+#           其它        传给 `I18N.tc` 的消歧上下文（一个需要两种译法的英文词）；以 @ 开头的上下文由 craft-i18n 保留。
 #   转义    列内使用 \n \t \\。`{name}` 等占位符须同时出现在原文与译文中，可按需调整顺序。
 #            以 # 开头的行和空行会被忽略。
 #
@@ -577,6 +578,7 @@
 	Create a caption track or import a caption file.	创建字幕轨道或导入字幕文件。
 	Create new caption track	创建新字幕轨道
 	Import captions file…	导入字幕文件…
+	Import Captions…	导入字幕文件…
 	New {format} track	新建 {format} 轨道
 	Add caption at playhead	在播放头处添加字幕
 	Split caption at playhead	在播放头处拆分字幕
@@ -725,6 +727,7 @@
 	Camera Angle Metadata	摄像机角度元数据
 	Move source clips to Processed Clips bin	将源剪辑移到“已处理剪辑”素材箱
 	Synchronized {n} clip group(s)	已同步 {n} 个剪辑组
+	Synchronized {n} clip group(s). {skipped} clip(s) left in place because their audio did not match.	已同步 {n} 个剪辑组。{skipped} 个剪辑因音频不匹配而保持不动。
 	Merged clip created	已创建合并剪辑
 	Multi-camera source sequence with {n} camera(s)	包含 {n} 个摄像机的多机位源序列
 	No multi-camera clip at the playhead	播放头处无多机位剪辑
@@ -3582,6 +3585,22 @@
 	Delete Caption Tracks	删除多个字幕轨道
 	Delete Empty Caption Tracks	删除空字幕轨道
 
+# Clip ▸ Source Settings… for camera raw footage (#1065)
+	White Balance	白平衡
+	White balance:	白平衡：
+	As Shot	原照设置
+	Temperature:	色温：
+	Tint:	色调：
+	As shot: {temperature} K, tint {tint}	原照设置：{temperature} K，色调 {tint}
+	Exposure:	曝光：
+	 stops	档
+	Highlights: clipped (highlight recovery is not available yet)	高光：剪切（高光恢复尚不可用）
+	Decode Quality	解码质量
+	Demosaic:	去马赛克：
+	High (gradient-corrected)	高（梯度校正）
+	Fast (bilinear)	快速（双线性）
+	Output color space: scene-linear Rec. 709	输出色彩空间：场景线性 Rec. 709
+	Reset to As Shot	重置为原照设置
 	Appearance Settings…	外观设置…
 
 	Add to favorites	添加到收藏
@@ -3772,9 +3791,25 @@
 	H.264 High 10 Intra	H.264 High 10 Intra
 	H.264 High 10 (10-bit 4:2:0) at the sequence's size, constant quality CRF 16, AAC 320 kbps; a 10-bit master	H.264 High 10（10 位 4:2:0，采用序列的尺寸），恒定质量 CRF 16，AAC 320 kbps；10 位母版
 	H.264 High 10 Intra (10-bit 4:2:0, every frame a keyframe), CRF 12, AAC 320 kbps; an edit-friendly intermediate	H.264 High 10 Intra（10 位 4:2:0，每一帧都是关键帧），CRF 12，AAC 320 kbps；便于剪辑的中间文件
+
+# Advanced Rate Control (CQP, multipass, AQ, lookahead)
+	CQP (constant quantizer)	CQP（恒定画质量化）
+	Lookahead	预分析
+	Multipass	多遍处理
+	Quantizer (QP)	量化参数 (QP)
+	Spatial AQ	空间自适应量化 (AQ)
+	Enable hardware two-pass / multipass rate control	启用硬件双遍/多遍码率控制
+	Enable spatial adaptive quantization	启用空间自适应量化
+	Enable lookahead frame analysis	启用前向预测帧分析
 	List Color Grading Presets	列出色彩分级预设
 	Apply Color Grading Preset	应用色彩分级预设
 	Color Grading Preset Thumbnails	色彩分级预设缩略图
 	Toggle Color Grading Section	切换色彩分级分区
 	Color Grading Section	色彩分级分区
 	Read Video Scopes	读取视频示波器
+
+# Export: AV1 presets
+	AV1 1080p Full HD	AV1 1080p 全高清
+	AV1 2160p 4K Ultra HD	AV1 2160p 4K 超高清
+	AV1 1920×1080, VBR 1 pass, 14 Mbps target, AAC 320 kbps	AV1 1920×1080，VBR 1 次，目标 14 Mbps，AAC 320 kbps
+	AV1 3840×2160, VBR 1 pass, 35 Mbps target, AAC 320 kbps	AV1 3840×2160，VBR 1 次，目标 35 Mbps，AAC 320 kbps

@@ -25,7 +25,7 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
 use filmcraft_frame::{AudioBuffer, VideoFrame};
-use filmcraft_isobmff::{CodecConfig, Mp4File, TrackKind};
+use filmcraft_isobmff::{CodecConfig, Mp4File};
 use filmcraft_media::{FrameRequest, MediaError, MediaInfo, MediaSource, SharedReader, SharedSource};
 use filmcraft_time::Tick;
 use serde_json::json;
@@ -225,16 +225,21 @@ pub fn reader_opener(name: &str, head: &[u8], reader: &SharedReader) -> Option<R
     if !filmcraft_codecs::mp4::sniff(head) {
         return None;
     }
-    let inner: SharedSource = match filmcraft_codecs::Mp4Source::open_reader(name, reader.clone()) {
-        Ok(s) => Arc::new(s),
+    let inner = match filmcraft_codecs::Mp4Source::open_reader(name, reader.clone()) {
+        Ok(s) => s,
         Err(e) => return Some(Err(e.into())),
     };
+    // the track Mp4Source plays: it passes over one the file was cut short of
+    let played = inner.video_track();
+    let inner: SharedSource = Arc::new(inner);
     let file = match filmcraft_isobmff::open(ReaderSrc(reader.clone())) {
         Ok(f) => f,
         Err(_) => return Some(Ok(inner)),
     };
-    let Some(track) = file.tracks.iter().position(|t| t.kind == TrackKind::Video && !t.samples.is_empty()) else { return Some(Ok(inner)) };
-    let Some(entry) = file.tracks[track].entries.first() else { return Some(Ok(inner)) };
+    let Some(track) = played else { return Some(Ok(inner)) };
+    // the description the samples name for their decoder, as Mp4Source makes its decoder from —
+    // not necessarily the first in the file
+    let Some(entry) = file.tracks.get(track).and_then(|t| t.decoded_entry()) else { return Some(Ok(inner)) };
     let fourcc = entry.format.to_string();
     let Some((family, codec, description)) = codec_string(&entry.codec, &fourcc) else { return Some(Ok(inner)) };
     if !SUPPORTED.with(|s| s.borrow().contains(&family)) {

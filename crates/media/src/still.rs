@@ -254,10 +254,6 @@ pub struct StillSource {
 
 impl StillSource {
     pub fn decode(name: &str, bytes: &[u8]) -> Result<Self> {
-        // a DNG is a TIFF too: develop its raw image instead of reading its preview
-        if dng::sniff(bytes) {
-            return dng::still(name, bytes);
-        }
         if hdr::sniff(bytes) {
             return hdr::still(name, bytes);
         }
@@ -290,10 +286,13 @@ impl StillSource {
                 bitrate: None,
                 hdr: None,
                 color_assumed: None,
+                dolby_vision: None,
+                dolby_vision_switches: false,
             }),
             audio_streams: Vec::new(),
             container: "Image".into(),
             start_timecode: None,
+            drop_frame_timecode: false,
             file_size: Some(file_size),
         };
         Self { info, frame: Arc::new(VideoFrame::rgba8(w, h, rgba)), orientation: Orientation::NoTransforms }

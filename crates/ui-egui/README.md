@@ -3,21 +3,19 @@
 The egui frontend draws panels and dialogs, and dispatches project changes through the engine.
 Interactive controls keep stable automation ids regardless of the interface language.
 
-## Script coverage
+## Lined Script coverage
 
-Before a script is created or imported, the Script panel shows a short getting-started guide for
-text import, Project clip drops, candle coverage and Source playback, and frame-linked marks.
-The guide wraps and scrolls in small panels and disappears when a script is open. A ? button at the
-right of the Script toolbar opens the same guide in a scrollable help popover at any time.
+Lined Script opens project items in tabs. Its internal Help tab appears when the last script closes and can be reopened from the question-mark menu. Practice edits and marks reset when the user leaves Help.
+USER asks HELP how to use a lined script. HELP walks through four numbered steps in dialogue.
+The scene wraps and scrolls in small panels. The **?** button includes quick instructions and a link to the [Lined Script guide](../../docs/lined-script.md).
 Toolbar controls wrap onto additional rows when the panel is narrow, keeping Scene/Page labels
 with their menus and placing search and the document below the measured toolbar height.
 
-Plain text copied from another app can be pasted directly into Script. With no script open,
-paste creates a script; otherwise it inserts rows after the selected range (or appends).
+Plain text copied from another app can be pasted directly into Lined Script. Paste inserts rows after the selected range (or appends). Choose **Blank** first to keep pasted text as a project script.
 While editing a row, paste replaces the text selection at the caret. Each hard line break
 adds a row, including blank and terminal rows, with CRLF treated as one break. Later rows
 retain stable IDs, labels, candles and marks. A single Undo removes the paste while keeping
-text typed beforehand. Clicking outside a Script text field commits the edit and releases input
+text typed beforehand. Clicking outside a Lined Script text field commits the edit and releases input
 focus, including clicks into blank canvas or another panel. Oversized text, lines and invalid
 offsets fail before any paste edit.
 
@@ -27,7 +25,7 @@ Hidden marks cannot be selected or used to cue Source and do not choose the defa
 Scene and Page menus retain repeated labels as separate navigation points in script order.
 Double-clicking a candle, its mark or a setup thumbnail cues the linked clip and activates Source
 for playback shortcuts. Thumbnails open the displayed candle at its thumbnail frame (or first
-visible mark, then source start). A single mark click cues Source while retaining Script editing focus.
+visible mark, then source start). A single mark click cues Source while retaining Lined Script editing focus.
 Setup thumbnails and take-number boxes sit above the first covered row; candle caps, endpoint
 handles, off-screen notation and marks align with that row, including blank and wrapped lines.
 Candles extend to the exact top and bottom boundaries of their covered rows. The short gray end
@@ -60,7 +58,7 @@ or fingerprint, only the targeted candle can be identified safely. `script.rebin
 this batch behavior through optional `allMatching:true`; its default remains a single take.
 Script `layout.rs` shares row measurements and candle geometry across painting, endpoint targets and
 off-screen notation. `selection.rs` owns document-local state transitions: switching scripts through
-the toolbar, commands, creation/import or Find in Script clears old edits, drags and replacement
+the toolbar, commands, creation/import or Find in Lined Script clears old edits, drags and replacement
 confirmations while retaining view preferences and the section clipboard.
 The `script_ui` integration tests cover endpoint drags, hidden-mark targets and repeated labels;
 engine tests cover saved data, undo/redo, section copies and deleting hidden lines.
@@ -117,9 +115,7 @@ Chinese, German, Russian, French, Indonesian, Korean, Italian, Czech, Polish, Sw
 the whole interface; Ukrainian covers the core menus). The language is stored in the engine's `general.interfaceLanguage` preference,
 restored on startup, and also available in Settings > General.
 Its default, System Language (`system`), follows the operating system: the first of the user's
-preferred languages that the interface has (the host supplies them through
-`HostHooks::system_languages`: `sys-locale` on the desktop, `navigator.languages` on the web),
-otherwise English.
+preferred languages that the interface has (`I18n::system_lang`), otherwise English.
 The `app.language.*` UI commands and `prefs.set` reach it through the control channel.
 Japanese requires a craft-fonts build or a suitable installed font.
 
@@ -200,10 +196,10 @@ separately. Focus and input-ownership regressions cover document/playhead preser
 
 Compact monitor layouts separate the current and duration timecodes from zoom, resolution and
 settings. Source video/audio drag choices retain their existing placement behavior. Transport
-buttons use `widgets::toolbar_fit::fit_toolbar`; commands beyond the available width remain available
-through More, including their selected state and Source/Program routing. A scrolling fallback
-retains all commands if even More cannot fit. `monitor_geometry` checks the painted readouts,
-control bounds, overflow actions and Source drag payloads across monitor widths and themes.
+buttons use the framework overflow (the bar's "More" item); commands beyond the available width
+remain available through More, including their selected state and Source/Program routing. The
+framework `TransportBar` trial `a_narrow_transport_moves_its_last_buttons_into_more_and_a_more_row_presses_them`
+covers the fold-out, and `source_drag_ui` covers Source drag payloads.
 
 ## Marker properties
 
@@ -235,11 +231,13 @@ Red/Rose, Orange/Mango, Cyan/Teal and Pink/Magenta resolve to the same presets. 
 (including white, black, pink, and gray) override a marker's preset. Preset color filters
 leave custom markers visible. Selecting a preset clears the override, preserving the author. The preset colors also follow Settings → Labels in both views.
 
-The opaque sRGB editor lives in `widgets::color_picker`, independently of marker models,
-dialogs and project commands. Callers provide a `ColorDraft`, automation registry and id
-prefix. Its HSV conversion operates on sRGB channels; using linear-light saturation would
-make the center too white. Color Grading's grading wheels remain separate: they edit grading
-offsets. Existing effect/graphics pickers retain their alpha/float/color-space semantics.
+The opaque sRGB editor is the framework `ColorPicker`, independently of marker models, dialogs
+and project commands. Callers provide a `ColorDraft` built from the colour's RGB bytes
+(`ColorDraft::new(rgb)`), an id prefix, and a layout from `app.color_panel.layout()`: the
+`SystemPanel` layout (with Choose Color) when a system colour panel can open, and `Compact`
+(the editor inline) when none is available. `app.color_panel` only chooses the panel source;
+it does not hold the draft. Color Grading's grading wheels remain separate: they edit
+grading offsets. Existing effect/graphics pickers retain their alpha/float/color-space semantics.
 
 The same author and hex values are available to Source marker commands. Existing markers
 have an empty author; FilmCraft never infers authorship from the operating-system account.

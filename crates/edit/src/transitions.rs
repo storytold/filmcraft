@@ -58,6 +58,10 @@ impl Alignment {
 /// outgoing clip's start, the cut and the incoming clip's end; for a fade to or from nothing the cut
 /// is its clip's edge. `None` when its clips are gone.
 pub fn bounds(track: &Track, tr: &Transition) -> Option<(Tick, Tick, Tick)> {
+    if let Some(span) = track.multicam_fade_span(tr) {
+        let cut = if tr.to.is_some() { span.start } else { span.end() };
+        return Some((span.start, cut, span.end()));
+    }
     let from = tr.from.and_then(|c| track.item(c));
     let to = tr.to.and_then(|c| track.item(c));
     match (from, to) {
