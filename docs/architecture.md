@@ -601,7 +601,12 @@ frame (Y'CbCr/RGB + metadata) ─► source colour space: Interpret Footage over
   `None` = from metadata). Commands: `sequence.colorSettings`, `clip.interpretFootage`,
   `color.spaces`, `media.colorInfo`. Where no tag in a file gives the matrix, transfer or
   primaries, the metadata holds a default (BT.709 transfer and primaries, the matrix by frame
-  size); `media.colorInfo`'s `assumed` and `probe`'s `video.color_assumed` say which.
+  size). Where the reader tracks the source of each value, `media.colorInfo`'s `assumed`
+  and `probe`'s `video.color_assumed` flag defaults and approximations. FilmCraft reads
+  matrix code 10 (BT.2020 constant luminance) as BT.2020 non-constant luminance and
+  marks that approximation as assumed. Code 9 specifies it explicitly and leaves the
+  flag clear. The MPEG transport stream reader reports neither flag for H.264 or HEVC.
+  Both fields are `null` for those streams, even with code 10.
 - **Maths** in `filmcraft-color` (`transform`, `log`, `spaces`; formulas and sources in
   [crates/color/README.md](../crates/color/README.md)), with the HLG OOTF and its system gamma
   from craft-libs' `craft_color_transform::hlg`; the renderer side is `render::colorman`.

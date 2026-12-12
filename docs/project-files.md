@@ -279,8 +279,14 @@ Every write of a project file, auto-save, recovery snapshot or preferences file 
 3. rename it over the target (an atomic replace on every supported OS);
 4. `fsync` the directory so the rename itself is durable.
 
-A crash, `kill -9` or power cut at any point leaves either the complete old file or the complete new
-one. If a step fails, the temp file is removed and the old file is untouched.
+When both file and directory sync complete successfully on a filesystem that supports durable sync,
+a crash, `kill -9` or power cut after the save leaves either the complete old file or the complete
+new one. Some writable network filesystems, including some macOS SMB shares, support atomic
+replacement but explicitly do not support durable file sync. FilmCraft still performs the atomic
+rename there so an ordinary save is not refused, but the filesystem cannot guarantee which bytes
+survive a sudden power loss. Failures before the rename remove the temp file and leave the old file
+untouched. A directory-sync failure after the rename is treated as best-effort: the new file remains
+published, and the old file is no longer present at the target path.
 
 An auto-save is always a new file, so it is renamed to its name only if nothing has that name yet.
 exFAT on macOS can't do that in one step: there FilmCraft first claims the name with an empty file,
@@ -473,7 +479,7 @@ opens the dialog on a page.
 | Color | stored only (display colour management, EDR monitoring, HDR graphics white) |
 | Graphics | new text layers: smart quotes, ligatures, default font |
 | Labels | the 16 label names and colours (timeline, Project panel, Edit ▸ Label), label defaults for imported movies / video / audio / stills and new sequences, Label Color Presets: JSON files (`{"name", "labels": [16 × {"name", "color": "#rrggbb"}]}`) in `<data dir>/Label Presets`, built in: "Default" (the labels FilmCraft ships with), "Bright" (16 saturated hues) and "Roles" (B-Roll, Footage, Dialogue… named so the label defaults land on matching roles) (`labels.presets`, `labels.importPreset {path}`, `labels.exportPreset {path}`, `labels.deletePreset {name}`; `labels.preset` is the selected one) |
-| Media | Indeterminate Media Timebase (frame rate of stills), Default Media Scaling (Scale to / Set to frame size when a clip of another size is edited in), Enable proxies, Find media (which saved path of a media file a project tries first: relative to the project, the default, or the saved location; see Stored paths) |
+| Media | Indeterminate Media Timebase (frame rate of stills), Default Media Scaling (Fit oversized media reduces Motion Scale to fit the whole picture by default, preserving aspect ratio and leaving smaller sources at native size. None, Scale to frame size and Set to frame size are also available), Enable proxies, Find media (which saved path of a media file a project tries first: relative to the project, the default, or the saved location; see Stored paths) |
 | Media Analysis & Transcription | auto-transcribe imported clips (scope "all imported"), speech model, default language / auto-detect, speaker labelling (defaults of `transcript.generate`) |
 | Media Cache | location (`<data dir>/Media Cache` by default; unsaved projects' render previews live there), automatic deletion (older than N days / beyond N GB), Delete… (`mediaCache.clean {all?}`, `mediaCache.info`) |
 | Memory | frame cache budget of the monitors and thumbnails |
