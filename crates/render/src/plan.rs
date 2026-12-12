@@ -480,6 +480,7 @@ fn push_tracks(sc: Scene, layers: &mut PlanStack) {
         if !item.enabled {
             continue;
         }
+        let item = &crate::transitions::with_motion_handles(tr, item, seq.frame_rate());
         if is_adjustment(project, item) {
             if opts.effects {
                 push_adjustment(sc, item, layers);

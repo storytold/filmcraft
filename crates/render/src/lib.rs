@@ -285,6 +285,7 @@ fn seq_canvas(project: &Project, seq: &Sequence, t: Tick, opts: RenderOptions, s
         if !item.enabled {
             continue;
         }
+        let item = &transitions::with_motion_handles(track, item, seq.frame_rate());
         if is_adjustment(project, item) {
             if !opts.effects {
                 continue;

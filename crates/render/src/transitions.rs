@@ -37,7 +37,7 @@ mod motion_keys;
 mod special;
 pub mod wipe;
 
-pub(crate) use motion_keys::inputs;
+pub(crate) use motion_keys::{inputs, motion_handles, with_motion_handles};
 
 #[cfg(test)]
 mod tests;

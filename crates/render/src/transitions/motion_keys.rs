@@ -2,27 +2,51 @@ use std::borrow::Cow;
 use std::ops::RangeInclusive;
 
 use filmcraft_project::{Interpolation, Keyframe, Param, ParamKind, ParamValue, Track, TrackItem, Transition};
-use filmcraft_time::{FrameRate, Tick};
+use filmcraft_time::{FrameRate, Tick, TimeRange};
 
-/// The same clip geometry feeds the reference compositor and the GPU layer plan. A linear
-/// transform moving up to the cut keeps its velocity while the transition shows the handle.
-/// Use the same keys throughout the transition: Echo and Transform's shutter can sample the
-/// handle even when the frame being rendered is still inside the clip.
+/// The same clip geometry feeds the reference compositor and the GPU layer plan.
 pub(crate) fn inputs<'a>(track: &'a Track, transition: &Transition, rate: FrameRate) -> [Option<Cow<'a, TrackItem>>; 2] {
     [transition.from, transition.to].map(|id| {
         let item = track.item(id?).filter(|it| it.enabled)?;
-        let mut input = Cow::Borrowed(item);
-        // A subframe edit may sit between two sequence frame boundaries.
-        if transition.start < item.start {
-            let first_frame = rate.tick_of(rate.frame_at(item.start - Tick(1)) + 1).min(item.end());
-            extend(item, &mut input, item.start, first_frame, transition.start);
-        }
-        if transition.end() > item.end() {
-            let last_frame = rate.tick_of(rate.frame_at(item.end() - Tick(1))).max(item.start);
-            extend(item, &mut input, item.end(), last_frame, transition.end());
-        }
-        Some(input)
+        Some(with_motion_handles(track, item, rate))
     })
+}
+
+/// Temporal effects can sample both handles, including the hidden half of a dip.
+pub(crate) fn motion_handles(track: &Track, item: &TrackItem) -> Option<TimeRange> {
+    if track.transitions.is_empty() || !item.effects.iter().any(|e| e.enabled && matches!(e.effect.as_str(), "motion" | "transform") && e.is_animated()) {
+        return None;
+    }
+    let (mut start, mut end) = (item.start, item.end());
+    for tr in &track.transitions {
+        if tr.duration <= Tick::ZERO {
+            continue;
+        }
+        if tr.to == Some(item.id) {
+            start = start.min(tr.start);
+        }
+        if tr.from == Some(item.id) {
+            end = end.max(tr.end());
+        }
+    }
+    (start < item.start || end > item.end()).then(|| TimeRange::from_bounds(start, end))
+}
+
+/// Use one curve throughout the clip. Even before a transition begins, Echo and the
+/// Transform shutter can request a sample beyond the edit.
+pub(crate) fn with_motion_handles<'a>(track: &Track, item: &'a TrackItem, rate: FrameRate) -> Cow<'a, TrackItem> {
+    let mut input = Cow::Borrowed(item);
+    let Some(span) = motion_handles(track, item) else { return input };
+    // A subframe edit may sit between two sequence frame boundaries.
+    if span.start < item.start {
+        let first_frame = rate.tick_of(rate.frame_at(item.start - Tick(1)) + 1).min(item.end());
+        extend(item, &mut input, item.start, first_frame, span.start);
+    }
+    if span.end() > item.end() {
+        let last_frame = rate.tick_of(rate.frame_at(item.end() - Tick(1))).max(item.start);
+        extend(item, &mut input, item.end(), last_frame, span.end());
+    }
+    input
 }
 
 fn extend(item: &TrackItem, input: &mut Cow<'_, TrackItem>, edge: Tick, inside: Tick, target: Tick) {

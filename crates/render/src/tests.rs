@@ -226,8 +226,7 @@ fn echo_samples_the_same_transform_curve_throughout_a_dissolve() {
     // The matte's left edge starts at x=120 and moves left two pixels per frame.
     position.put_keyframe(rate.tick_of(0), ParamValue::Vec2(Vec2::new(280.0, 90.0)));
     position.put_keyframe(rate.tick_of(47), ParamValue::Vec2(Vec2::new(186.0, 90.0)));
-    let mut echo = filmcraft_project::find_effect("echo").unwrap().instance();
-    echo.param_mut("time").unwrap().value = ParamValue::Float(5.0 / rate.as_f64());
+    let echo = filmcraft_project::find_effect("echo").unwrap().instance();
     track.item_mut(id).unwrap().effects.extend([transform, echo]);
     track.transitions.push(filmcraft_project::Transition {
         id: filmcraft_project::TransitionId(999),
@@ -240,11 +239,21 @@ fn echo_samples_the_same_transform_curve_throughout_a_dissolve() {
         reverse: false,
     });
 
-    // The echo leads the matte by five frames, sampling frames 51 and 52 in the handle.
-    for (frame, expected) in [(46, 18), (47, 16)] {
-        let image = render_sequence(&p, seq, rate.tick_of(frame), RenderOptions::default(), &map);
-        let left_edge = (0..image.w).find(|&x| image.get(x, 90)[3] > 0.05);
-        assert_eq!(left_edge, Some(expected), "echo at frame {frame}");
+    // Sample the handle across both the start of the dissolve and the last keyed frame.
+    for (lead, frames) in [(20, [35, 36]), (5, [46, 47])] {
+        let item = p.sequence_mut(seq).unwrap().video_tracks[0].item_mut(id).unwrap();
+        item.effect_mut("echo").unwrap().param_mut("time").unwrap().value = ParamValue::Float(lead as f64 / rate.as_f64());
+        for frame in frames {
+            let t = rate.tick_of(frame);
+            let expected = 120 - 2 * (frame + lead) as usize;
+            let opts = RenderOptions::default();
+            let plan = plan::plan_frame(&p, seq, t, opts, plan::DeviceCaps::ALL, &map);
+            let reference = render_sequence(&p, seq, t, opts, &map);
+            for (path, image) in [("reference", reference), ("planned", plan::execute_cpu(&plan))] {
+                let edge = (0..image.w).find(|&x| image.get(x, 90)[3] > 0.05);
+                assert_eq!(edge, Some(expected), "{path} echo at frame {frame}");
+            }
+        }
     }
 }
 

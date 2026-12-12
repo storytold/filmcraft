@@ -308,12 +308,10 @@ fn hash_video_item(h: &mut Fnv128, project: &Project, track: &Track, it: &TrackI
         let span = track.visible_item_range(it);
         h.json(&("motion handles", span.start - it.start, span.duration));
     }
-    // Shutter and Echo can sample continued keys even if a centred dip leaves the span
-    // unchanged. Expire old transition previews, including those inside a nested sequence.
-    if it.effects.iter().any(|e| e.enabled && matches!(e.effect.as_str(), "motion" | "transform") && e.is_animated())
-        && track.transitions.iter().any(|tr| (tr.from == Some(it.id) || tr.to == Some(it.id)) && (depth > 0 || tr.range().contains(origin)))
-    {
-        h.json(&"motion continuation v1");
+    // Echo and the shutter can reach a handle from outside the transition. A centred dip
+    // still has those samples even though the visible preset span is unchanged.
+    if let Some(span) = crate::transitions::motion_handles(track, it) {
+        h.json(&("motion continuation", span.start - it.start, span.duration));
     }
     hash_item(h, project, it, origin, TrackKind::Video, depth);
 }
