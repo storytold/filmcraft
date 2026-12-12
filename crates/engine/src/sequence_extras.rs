@@ -50,13 +50,15 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             has_clips_or_edit_points,
             apply_default_transitions,
         ),
-        spec("sequence.normalizeMixTrack", "Normalize Mix Track…", &["Sequence"], None, r#"{"db":f64=0}"#, has_audio_clips, normalize_mix),
+        spec("sequence.normalizeMixTrack", "Normalize Mix Track…", &["Sequence"], None, r#"{"db":f64=0}"#, has_audio_clips, |s, p| {
+            s.one_undo_step("Normalize Mix Track", |s| normalize_mix(s, p))
+        }),
         spec(
             "sequence.transcribe",
             "Transcribe Sequence…",
             &["Sequence"],
             None,
-            r#"{"track":"mix"|"A1"|id?,"language":"en|auto"?,"diarize":bool?,"maxSpeakers":n?,"model":str?}"#,
+            r#"{"track":"mix"|"A1"|id?,"language":"en|auto"?,"diarize":bool?,"maxSpeakers":n?,"model":str?,"mode":"auto|whole|segmented"?,"partSeconds":0|600?}"#,
             can_transcribe_sequence,
             transcribe,
         ),
@@ -247,7 +249,6 @@ fn normalize_mix(s: &mut Session, p: &Value) -> Result<Value> {
     if !first.is_finite() {
         return Err(EngineError::Other("the mix is silent: nothing to normalize".into()));
     }
-    let n0 = s.history.undo.len();
     let mut peak = first;
     for _ in 0..3 {
         let delta = target - peak;
@@ -260,7 +261,6 @@ fn normalize_mix(s: &mut Session, p: &Value) -> Result<Value> {
         })?;
         peak = mix_peak_db(s)?;
     }
-    crate::clip_ops::collapse_history(s, n0, "Normalize Mix Track");
     let after = s.active_sequence().map(|q| q.master_volume_db).unwrap_or(0.0);
     Ok(json!({"peakBeforeDb": first, "peakDb": peak, "gainDb": after - before, "masterVolumeDb": after}))
 }
@@ -272,6 +272,13 @@ fn normalize_mix(s: &mut Session, p: &Value) -> Result<Value> {
 /// Sequence ▸ Transcribe Sequence…: transcribe the media of the sequence's audio clips (all audio
 /// tracks — "Mix" — or one track) with `transcript.generate`.
 fn transcribe(s: &mut Session, p: &Value) -> Result<Value> {
+    let params = transcribe_params(s, p)?;
+    s.execute("transcript.generate", params)
+}
+
+/// The `transcript.generate` parameters Transcribe Sequence… runs with: the items of the active
+/// sequence's audio clips, named, so they can be kept and run later on the same clips.
+pub(crate) fn transcribe_params(s: &Session, p: &Value) -> Result<Value> {
     let q = s.active_sequence().ok_or(EngineError::NoSequence)?;
     let track = match p.get("track") {
         None => None,
@@ -290,12 +297,12 @@ fn transcribe(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(EngineError::Other("there are no audio clips to transcribe".into()));
     }
     let mut params = json!({"items": items});
-    for k in ["language", "diarize", "maxSpeakers", "model"] {
+    for k in ["language", "diarize", "maxSpeakers", "model", "mode", "partSeconds"] {
         if let Some(v) = p.get(k) {
             params[k] = v.clone();
         }
     }
-    s.execute("transcript.generate", params)
+    Ok(params)
 }
 
 // ---------------------------------------------------------------------------------------------

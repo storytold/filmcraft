@@ -124,8 +124,16 @@ pub fn log_jobs(s: &mut Session) {
                     // what the export said about how it ran: hardware encoding asked for, software ran
                     out.extend(report.warnings.iter().map(|w| (Level::Warning, format!("{}: {w}", j.label))));
                 }
-                Err(_) if cancelled => out.push((Level::Warning, format!("Cancelled: {}", j.label))),
-                Err(e) => out.push((Level::Error, format!("Failed: {}: {e}", j.label))),
+                Err(e) => {
+                    if cancelled {
+                        out.push((Level::Warning, format!("Cancelled: {}", j.label)));
+                    } else {
+                        out.push((Level::Error, format!("Failed: {}: {e}", j.label)));
+                    }
+                    // what the work it finished before it stopped reported
+                    let warnings = j.progress.warnings.lock().unwrap_or_else(|e| e.into_inner());
+                    out.extend(warnings.iter().map(|w| (Level::Warning, format!("{}: {w}", j.label))));
+                }
             }
             s.log.jobs.insert(j.id, true);
         } else {
@@ -181,22 +189,17 @@ pub fn metadata_target(s: &Session, p: &Value) -> Option<ItemId> {
     s.state.project_selection.first().copied().or_else(|| s.state.selection.first().and_then(|c| clip_item(*c)))
 }
 
-fn tc(t: Tick, rate: filmcraft_time::FrameRate) -> String {
-    format_time(t, rate, false, TimeDisplay::Timecode, 48000)
+fn tc(t: Tick, rate: filmcraft_time::FrameRate, drop_frame: bool) -> String {
+    format_time(t, rate, drop_frame, TimeDisplay::Timecode, 48000)
 }
 
 /// Every Metadata panel row of an item (Clip section, then File section).
 pub fn metadata_fields(p: &Project, id: ItemId) -> Vec<Field> {
     let Some(it) = p.item(id) else { return Vec::new() };
-    let media = match &it.kind {
-        ItemKind::Media(m) => Some(m.as_ref()),
-        ItemKind::Subclip { parent, .. } => p.item(*parent).and_then(|x| x.as_media()),
-        _ => None,
-    };
-    let rate = match &it.kind {
-        ItemKind::Subclip { parent, .. } => p.item(*parent).map(|x| x.frame_rate()).unwrap_or_default(),
-        _ => it.frame_rate(),
-    };
+    // A subclip has no media of its own: it shows the media its chain of subclips ends in, and that
+    // media's timecode, as the Info panel and the Source monitor do.
+    let media = p.resolve_media(id).map(|(_, m, _)| m);
+    let rate = p.item_rate(id);
     let mut out = Vec::new();
     let mut add = |section, name: &str, value: String, editable| out.push(Field { section, name: name.to_string(), id: name.to_string(), value, editable });
     add("Clip", "Name", it.name.clone(), true);
@@ -205,16 +208,18 @@ pub fn metadata_fields(p: &Project, id: ItemId) -> Vec<Field> {
     let col = |c: &str| filmcraft_project::find::column_text(p, it, c);
     add("Clip", "Frame Rate", col("Frame Rate"), false);
     // media start / end / duration in the item's own timecode
-    let start = media.and_then(|m| m.info.start_timecode).map(|f| rate.tick_of(f)).unwrap_or(Tick::ZERO);
+    let start = media.map_or(Tick::ZERO, filmcraft_project::MediaClip::timecode_start);
     let (offset, dur) = match &it.kind {
         ItemKind::Subclip { range, .. } => (range.start, range.duration),
         _ => (Tick::ZERO, it.duration()),
     };
     let first = start + offset;
-    add("Clip", "Media Start", tc(first, rate), false);
+    // in the file's own count: drop-frame when it is
+    let df = media.is_some_and(|m| m.info.drop_frame_timecode);
+    add("Clip", "Media Start", tc(first, rate, df), false);
     let last = if dur > Tick::ZERO { first + dur - rate.frame_duration() } else { first };
-    add("Clip", "Media End", tc(last, rate), false);
-    add("Clip", "Media Duration", tc(dur, rate), false);
+    add("Clip", "Media End", tc(last, rate, df), false);
+    add("Clip", "Media Duration", tc(dur, rate, df), false);
     let marks = match &it.kind {
         ItemKind::Media(m) => (m.mark_in, m.mark_out),
         ItemKind::Sequence(q) => (q.mark_in, q.mark_out),
@@ -222,8 +227,8 @@ pub fn metadata_fields(p: &Project, id: ItemId) -> Vec<Field> {
     };
     // `mark_out` is the start of the last frame kept, as edits and the Project panel read it
     if let (Some(i), Some(o)) = marks {
-        add("Clip", "In Point", tc(start + i, rate), false);
-        add("Clip", "Out Point", tc(start + o, rate), false);
+        add("Clip", "In Point", tc(start + i, rate, df), false);
+        add("Clip", "Out Point", tc(start + o, rate, df), false);
     }
     if let Some(v) = media.and_then(|m| m.info.video.as_ref()) {
         add("Clip", "Video Info", format!("{} x {} ({:.4})", v.width, v.height, v.par.0 as f64 / v.par.1.max(1) as f64), false);

@@ -31,6 +31,8 @@ pub(crate) enum Accepted {
     Refused(String),
     /// Ask a confirmation before closing.
     Confirm(Box<StandardPrompt>),
+    /// Keep OK held: the owner answers it from `each_pass`.
+    Later,
 }
 
 /// What a form's owner answers to an action button.
@@ -232,7 +234,7 @@ pub(crate) fn pump(app: &mut FilmcraftApp, ctx: &egui::Context) {
                                 form.set_notes(vec![note.into()]);
                             }
                             Accepted::Refused(message) => form.answer_ok(Err(message.into())),
-                            Accepted::Confirm(_) => {}
+                            Accepted::Confirm(_) | Accepted::Later => {}
                         }
                     }
                 }),

@@ -226,6 +226,23 @@ fn prefs_persist_through_the_data_directory() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Audio during scrubbing goes off once for a file from before it was off by default; turned on after that, it stays on.
+#[test]
+fn an_older_files_scrub_audio_goes_off_once() {
+    let dir = tmp_dir("prefs-scrub-audio");
+    let path = dir.join("preferences.json");
+    let older = json!({"version": 2, "audio": {"scrubAudio": true, "minimumTimeMs": 40}});
+    std::fs::write(&path, older.to_string()).unwrap();
+    let mut s = Session::default();
+    s.start_autosave(crate::autosave::AutosaveConfig::new(&dir)).unwrap();
+    assert!(!s.prefs.audio.scrub_audio);
+    assert_eq!(s.prefs.audio.minimum_time_ms, 40, "the other settings are kept");
+    s.execute("audio.toggleScrubbing", json!({})).unwrap();
+    s.shutdown();
+    assert!(Preferences::load(&path).audio.scrub_audio, "the user's own choice is kept");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn v1_preferences_migrate_and_bad_values_are_repaired() {
     let dir = tmp_dir("prefs-migrate");
@@ -279,6 +296,31 @@ fn v1_preferences_migrate_and_bad_values_are_repaired() {
 }
 
 #[test]
+fn hiding_the_demo_card_takes_only_once_it_is_saved() {
+    let file = std::env::temp_dir().join(format!("fc-hide-demo-{}", std::process::id()));
+    std::fs::write(&file, "").unwrap();
+    // no folder to save in: a file stands in its place
+    let mut s = Session { prefs_path: Some(file.join("preferences.json")), ..Session::default() };
+    assert!(s.execute("home.hideDemoProject", json!({})).is_err());
+    assert!(!s.prefs.general.hide_demo_project, "the card stays, to try again");
+    s.prefs_path = Some(file.with_extension("json"));
+    let reply = s.execute("home.hideDemoProject", json!({})).unwrap();
+    assert!(s.prefs.general.hide_demo_project);
+    assert_eq!(reply["saved"], true, "it reached the preferences file");
+    let _ = std::fs::remove_file(&file);
+    let _ = std::fs::remove_file(file.with_extension("json"));
+}
+
+#[test]
+fn hiding_the_demo_card_says_when_there_is_no_preferences_file_to_keep_it_in() {
+    let mut s = Session::default();
+    assert!(s.prefs_path.is_none());
+    let reply = s.execute("home.hideDemoProject", json!({})).unwrap();
+    assert!(s.prefs.general.hide_demo_project, "hidden for this session");
+    assert_eq!(reply["saved"], false, "but not kept for the next one");
+}
+
+#[test]
 fn prefs_set_validates_and_reset_works_per_category() {
     let mut s = Session::default();
     let e = s.execute("prefs.set", json!({"key": "timeline.autoScroll", "value": "sideways"})).unwrap_err().to_string();
@@ -301,6 +343,8 @@ fn prefs_set_validates_and_reset_works_per_category() {
     set(&mut s, "timeline.autoScroll", json!("smoothScroll"));
     set(&mut s, "general.showToolTips", json!(false));
     s.prefs.general.recent_projects = vec!["/a.fcproj".into()];
+    s.execute("home.hideDemoProject", json!({})).unwrap();
+    s.prefs.general.new_project_folder = "/projects".into();
     // reset one category
     s.execute("prefs.reset", json!({"category": "timeline"})).unwrap();
     assert_eq!(s.prefs.timeline.auto_scroll, "pageScroll");
@@ -308,6 +352,8 @@ fn prefs_set_validates_and_reset_works_per_category() {
     s.execute("prefs.reset", json!({"category": "general"})).unwrap();
     assert!(s.prefs.general.show_tool_tips);
     assert_eq!(s.prefs.general.recent_projects, ["/a.fcproj"], "recent projects survive a reset");
+    assert!(s.prefs.general.hide_demo_project, "so does Home's hidden demo card");
+    assert_eq!(s.prefs.general.new_project_folder, "/projects", "so does New Project's folder");
     assert!(s.execute("prefs.reset", json!({"category": "nope"})).is_err());
     s.execute("prefs.reset", json!({})).unwrap();
     assert_eq!(s.prefs, Preferences::default());
@@ -863,7 +909,7 @@ fn auto_transcribe_sequence_clips_do_not_change_opened_documents() {
     let saved = s.project.to_json();
     let path = dir.join("project.fcproj");
     std::fs::write(&path, &saved).unwrap();
-    s.execute("file.newProject", json!({})).unwrap();
+    s.execute("file.newProject", json!({"force": true})).unwrap();
     set(&mut s, "mediaAnalysis.autoTranscribe", json!(true));
     s.execute("file.open", json!({"path": path.to_string_lossy()})).unwrap();
     assert_eq!(s.project.to_json(), saved);

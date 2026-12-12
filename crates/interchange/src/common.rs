@@ -351,6 +351,7 @@ pub(crate) fn media_info(name: &str, spec: &MediaSpec) -> MediaInfo {
             .collect(),
         container: String::new(),
         start_timecode: spec.start_tc,
+        drop_frame_timecode: false,
         file_size: None,
     }
 }
@@ -365,7 +366,9 @@ pub(crate) fn media_clip(media: MediaRef, info: MediaInfo) -> MediaClip {
         markers: Vec::new(),
         offline: false,
         proxy: None,
+        proxy_made_from: None,
         identity: None,
+        last_read: None,
     }
 }
 
@@ -649,6 +652,8 @@ pub(crate) fn unscaled(d: Tick, speed: f64) -> Tick {
 }
 
 /// Overwrite `item` onto `track` (EDL record semantics): whatever was under it is trimmed/split.
+/// A reversed clip plays from its source out down to `source_in`, so its left piece keeps the high
+/// end of the source and its right piece the low end.
 pub(crate) fn overwrite(track: &mut Track, item: TrackItem, alloc: &mut dyn FnMut() -> u64) {
     let (s, e) = (item.start, item.end());
     let mut out = Vec::with_capacity(track.items.len() + 2);
@@ -660,12 +665,17 @@ pub(crate) fn overwrite(track: &mut Track, item: TrackItem, alloc: &mut dyn FnMu
         if o.start < s {
             let mut l = o.clone();
             l.duration = s - o.start;
+            if o.reverse {
+                l.source_in = o.source_in + scaled(o.end() - s, o.speed);
+            }
             out.push(l);
         }
         if o.end() > e {
             let mut r = o.clone();
             r.id = ClipId(alloc());
-            r.source_in = o.source_in + scaled(e - o.start, o.speed);
+            if !o.reverse {
+                r.source_in = o.source_in + scaled(e - o.start, o.speed);
+            }
             r.start = e;
             r.duration = o.end() - e;
             out.push(r);
@@ -747,6 +757,7 @@ pub(crate) fn transition_effect(name: &str, audio: bool, report: &mut Report) ->
         post_fader: false,
         essential: false,
         layer: None,
+        analysis: None,
     })
 }
 
@@ -910,6 +921,36 @@ mod tests {
         assert_eq!(seq.video_tracks.len(), MAX_IMPORTED_TRACKS);
     }
 
+    /// An event laid over the middle of a reversed clip leaves both remaining pieces showing the
+    /// source frames the whole clip showed there.
+    #[test]
+    fn overwriting_a_reversed_clip_keeps_its_frames_in_place() {
+        let mut b = Builder::new("reverse");
+        let item = ItemId(1);
+        let rate = FrameRate::FPS_24;
+        for speed in [1.0, 2.0] {
+            let mut rev = b.clip(item, TrackKind::Video, "A", Tick::ZERO, rate.tick_of(100), rate.tick_of(1000));
+            rev.reverse = true;
+            rev.speed = speed;
+            let original = rev.clone();
+            let mut track = Track::new(TrackId(1), TrackKind::Video, "V1".into());
+            track.items.push(rev);
+            let over = b.clip(item, TrackKind::Video, "B", rate.tick_of(40), rate.tick_of(20), Tick::ZERO);
+            let over_id = over.id;
+            overwrite(&mut track, over, &mut || b.p.alloc_id());
+            let pieces: Vec<_> = track.items.iter().filter(|i| i.id != over_id).collect();
+            assert_eq!(pieces.len(), 2);
+            for piece in pieces {
+                for f in [0, 1, 39, 60, 61, 99] {
+                    let t = rate.tick_of(f);
+                    if piece.start <= t && t < piece.end() {
+                        assert_eq!(piece.source_time_at(t), original.source_time_at(t), "speed {speed}, frame {f}");
+                    }
+                }
+            }
+        }
+    }
+
     /// A huge duration at an integral speed saturates instead of overflowing (an EDL with a record-out
     /// timecode of 2147483647 hours and an `M2 ... 72.0` speed change panicked here).
     #[test]
@@ -931,6 +972,7 @@ mod tests {
             audio_streams: vec![],
             container: "mp4".into(),
             start_timecode: None,
+            drop_frame_timecode: false,
             file_size: None,
         };
         let media_id = p.add_item(
@@ -945,7 +987,9 @@ mod tests {
                 markers: vec![],
                 offline: false,
                 proxy: None,
+                proxy_made_from: None,
                 identity: None,
+                last_read: None,
             })),
             None,
         );

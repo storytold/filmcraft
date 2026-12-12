@@ -177,7 +177,8 @@ fn defaults(app: &FilmcraftApp, id: &str) -> (Value, Value) {
             let sub = s.state.project_selection.iter().find_map(|i| s.project.item(*i).filter(|it| matches!(it.kind, ItemKind::Subclip { .. })));
             let Some(it) = sub else { return (json!({}), Value::Null) };
             let ItemKind::Subclip { parent, range, restrict_trims } = &it.kind else { return (json!({}), Value::Null) };
-            let rate = s.project.item(*parent).and_then(|p| p.as_media()).map(|m| m.frame_rate()).unwrap_or_default();
+            // the frames clip.editSubclip reads: those of the media the chain of subclips ends in
+            let rate = s.project.item_rate(*parent);
             (
                 json!({"item": it.id.0, "startFrame": rate.frame_at(range.start), "endFrame": rate.frame_at(range.end()), "restrictTrims": restrict_trims, "convertToMaster": false}),
                 json!({"name": it.name, "fps": rate.as_f64()}),
@@ -199,7 +200,10 @@ fn defaults(app: &FilmcraftApp, id: &str) -> (Value, Value) {
             let (tc, tape) = it
                 .map(|(it, m)| {
                     let f = m.info.start_timecode.unwrap_or(0);
-                    (filmcraft_time::format_timecode_frames(f, m.frame_rate(), false), it.metadata.get("Tape Name").cloned().unwrap_or_default())
+                    (
+                        filmcraft_time::format_timecode_frames(f, m.frame_rate(), m.info.drop_frame_timecode),
+                        it.metadata.get("Tape Name").cloned().unwrap_or_default(),
+                    )
                 })
                 .unwrap_or_else(|| ("00:00:00:00".into(), String::new()));
             (json!({"timecode": tc, "tapeName": tape}), Value::Null)
@@ -211,7 +215,8 @@ fn defaults(app: &FilmcraftApp, id: &str) -> (Value, Value) {
             let tc = it
                 .as_ref()
                 .map(|i| {
-                    let rate = s.project.item(i.item).and_then(|p| p.as_media()).map(|m| m.frame_rate()).unwrap_or_default();
+                    // the frames clip.frameHoldOptions reads: a subclip's are its media's
+                    let rate = s.project.item_rate(i.item);
                     filmcraft_time::format_timecode_frames(rate.frame_at(i.frame_hold.unwrap_or(i.source_in)), rate, false)
                 })
                 .unwrap_or_else(|| "00:00:00:00".into());

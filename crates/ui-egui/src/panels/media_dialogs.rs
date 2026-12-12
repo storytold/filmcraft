@@ -55,13 +55,11 @@ pub fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, params: &Val
     match id {
         "media.linkMedia" => {
             let r = app.session.execute("media.linkMedia", json!({})).map_err(|e| e.to_string());
-            if let Ok(v) = &r
-                && v["missing"].as_array().is_some_and(|a| a.is_empty())
+            if !open_link_media(app, ctx, Vec::new())
+                && let Ok(v) = &r
             {
-                app.ui.status = tl!("All media is online.").into();
-                return Some(r);
+                app.ui.status = nothing_to_link(v);
             }
-            open_link_media(app, ctx, Vec::new());
             Some(r)
         }
         "media.makeOffline" => Some(enabled(app, id).and_then(|_| {
@@ -602,13 +600,40 @@ fn missing_rows(app: &FilmcraftApp, skipped: &[u64]) -> Vec<RelinkRow<u64>> {
         .collect()
 }
 
-/// Opens Link Media on the window's host; one at a time. `skipped` are the missing items that are offline already and
-/// not listed.
-pub(crate) fn open_link_media(app: &mut FilmcraftApp, ctx: &egui::Context, skipped: Vec<u64>) {
+/// Opens Link Media on the window's host when it has rows to list; one at a time. `skipped` are the missing items that
+/// are offline already and not listed. Returns whether it had rows: with none there is nothing to link, and a dialog
+/// opened empty would only close itself on the next pass.
+pub(crate) fn open_link_media(app: &mut FilmcraftApp, ctx: &egui::Context, skipped: Vec<u64>) -> bool {
     let rows = missing_rows(app, &skipped);
+    if rows.is_empty() {
+        return false;
+    }
     let dialog = LinkMedia::new(rows, skipped, app);
     // An open dialog stays as it is.
     let _ = super::dialogs::host(ctx).with(|h| h.open_unless_open_in(ctx, dialog).ok());
+    true
+}
+
+/// The status when File ▸ Link Media… has nothing to link, from `media.linkMedia`'s result. The dialog lists every
+/// entry of that result but those whose only problem is the clip's proxy, so with no row to list, every entry is a
+/// proxy: missing (`proxyMissing`) or out of date (`proxyStale`, made from another file than the clip uses now). A proxy
+/// is not linked in this dialog, so the message names the commands that fix it: a missing one is attached or made
+/// again, an out-of-date one made again from the file the clip uses now.
+fn nothing_to_link(result: &Value) -> String {
+    let count = |status: &str| result["missing"].as_array().map_or(0, |all| all.iter().filter(|m| m["status"] == status).count());
+    match (count("proxyMissing"), count("proxyStale")) {
+        (0, 0) => tl!("All media is online.").into(),
+        (n, 0) => tlf!(
+            "All media is online. {n} proxy file(s) are missing: attach them with Clip > Proxy > Attach Proxies… or make them again with Clip > Proxy > Create Proxies…",
+            n
+        ),
+        (0, n) => tlf!("All media is online. {n} proxy file(s) are out of date: make them again with Clip > Proxy > Create Proxies…", n),
+        (missing, stale) => tlf!(
+            "All media is online. {missing} proxy file(s) are missing and {stale} out of date: attach the missing ones with Clip > Proxy > Attach Proxies…, or make any of them again with Clip > Proxy > Create Proxies…",
+            missing,
+            stale
+        ),
+    }
 }
 
 /// Every frame: open Link Media when a project asks for it, keep its rows current, close it when none is left, and
@@ -625,10 +650,8 @@ pub(crate) fn poll_link_media(app: &mut FilmcraftApp, ctx: &egui::Context) {
             let s = &app.session;
             let skipped: Vec<u64> =
                 s.offline.missing.iter().filter(|i| s.project.item(**i).and_then(|it| it.as_media()).is_some_and(|m| m.offline)).map(|i| i.0).collect();
-            if missing_rows(app, &skipped).is_empty() {
+            if !open_link_media(app, ctx, skipped) {
                 app.session.offline.prompt = false;
-            } else {
-                open_link_media(app, ctx, skipped);
             }
         }
         return;

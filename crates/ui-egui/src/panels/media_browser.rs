@@ -49,7 +49,7 @@ struct Cache {
 const PREVIEW_BASE: u64 = 1 << 44;
 const CACHE_SECS: f64 = 3.0;
 /// How often to look for background probe results.
-const PROBE_POLL: std::time::Duration = std::time::Duration::from_millis(100);
+pub(crate) const PROBE_POLL: std::time::Duration = std::time::Duration::from_millis(100);
 /// The directory tree's share of the panel until the user moves the divider (production's start).
 const TREE_SHARE: f32 = 0.32;
 
@@ -139,7 +139,7 @@ pub(crate) fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, param
         }
         "mediaBrowser.menu.refresh" => {
             refresh(ctx);
-            app.session.browser.probes.clear();
+            app.session.browser.clear_probes();
             return Some(Ok(Value::Null));
         }
         "mediaBrowser.menu.addFavorite" => ("mediaBrowser.favorite", json!({"remove": false})),

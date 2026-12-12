@@ -78,13 +78,14 @@ fn neighbours(seq: &Sequence, clip: ClipId) -> (Option<ClipId>, Option<ClipId>) 
 }
 
 /// Add `sourceTimecode` to a side: its media time as the media's own timecode (its start
-/// timecode plus the media time, at the media's rate), as the Timecode panel shows it.
+/// timecode plus the media time, at the media's rate), as the Timecode panel shows it. A subclip
+/// has no media of its own: it reads the media its chain of subclips ends in.
 fn with_timecode(s: &Session, mut side: Value) -> Value {
-    let item = side["item"].as_u64().map(ItemId);
+    let item = side["item"].as_u64().map(ItemId).filter(|i| s.project.item(*i).is_some());
     let media_time = Tick(side["mediaTime"].as_i64().unwrap_or(0));
-    if let Some(it) = item.and_then(|i| s.project.item(i)) {
-        let rate = it.frame_rate();
-        let start = it.as_media().and_then(|m| m.info.start_timecode).map(|f| rate.tick_of(f)).unwrap_or_default();
+    if let Some(item) = item {
+        let rate = s.project.item_rate(item);
+        let start = s.project.resolve_media(item).map_or(Tick::ZERO, |(_, m, _)| m.timecode_start());
         side["sourceTimecode"] = json!(format_time(start + media_time, rate, false, TimeDisplay::Timecode, 48000));
     }
     side

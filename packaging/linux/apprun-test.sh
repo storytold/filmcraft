@@ -10,7 +10,7 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "$HERE/../.." && pwd)"
 APP_ID=ai.storyteller.filmcraft
 
-TMP="$(mktemp -d)"
+TMP="$(readlink -f "$(mktemp -d)")"
 trap 'rm -rf "$TMP"' EXIT
 
 # Fake AppDir with the real AppRun, .desktop template, icons, and a stub binary.
@@ -118,5 +118,13 @@ out="$(env -u APPIMAGE "$NIGHTLY_APPDIR/AppRun" --help)" || fail "Nightly usage 
 out="$(env -u APPIMAGE XDG_DATA_HOME="$TMP/nightly-data" "$NIGHTLY_APPDIR/AppRun" -- b.fcproj --version)" || fail "Nightly AppRun exited non-zero"
 expected="$(printf '<%s>\n' --launch-profile nightly-v1 --profile-root "$TMP/nightly-data/filmcraft-nightly/profile" -- b.fcproj --version)"
 [[ "$out" = "$expected" ]] || fail "Nightly AppRun kept a caller-written separator: $out"
+
+# 11. A link above the data folder (Fedora Atomic: /home -> var/home) is named by its real path,
+#     since the Nightly refuses a profile path with a link in it.
+mkdir -p "$TMP/var/linked-home"
+ln -s var/linked-home "$TMP/linked-home"
+out="$(env -u APPIMAGE -u XDG_DATA_HOME HOME="$TMP/linked-home" "$NIGHTLY_APPDIR/AppRun" a.fcproj)" || fail "Nightly AppRun exited non-zero"
+expected="$(printf '<%s>\n' --launch-profile nightly-v1 --profile-root "$TMP/var/linked-home/.local/share/filmcraft-nightly/profile" -- a.fcproj)"
+[[ "$out" = "$expected" ]] || fail "Nightly AppRun kept a link above the data folder: $out"
 
 echo "AppRun desktop integration ok"

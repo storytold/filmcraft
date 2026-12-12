@@ -285,3 +285,53 @@ fn in_to_out_transcribes_the_media_the_marks_show() {
     assert!(s.execute("transcript.generate", json!({"inOut": true})).is_err(), "In to Out needs a mark");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// `transcript.plan` plans the items `transcript.generate` transcribes: for In to Out, the media
+/// of the clips between the marks, not the Project panel selection.
+#[test]
+fn in_to_out_is_planned_for_the_media_it_transcribes() {
+    let dir = tmp_dir("plan-in-out");
+    let (mut s, shown) = session(&dir);
+    s.transcriber = None;
+    s.execute("file.newSequenceFromClip", json!({"items": [shown.0]})).unwrap();
+    let other = write_two_channel_wav(&dir.join("other.wav"));
+    let other = s.execute("file.import", json!({"paths": [other]})).unwrap()["items"][0].as_u64().unwrap();
+    s.transcriber = Some(Arc::new(Ears));
+    s.edit_sequence("Mark", |q, _, _| {
+        q.mark_in = Some(Tick::ZERO);
+        q.mark_out = Some(seconds_tick(1.0));
+        Ok(())
+    })
+    .unwrap();
+    s.state.project_selection = vec![ItemId(other)];
+
+    let items = |r: &Value| r["items"].as_array().unwrap().iter().map(|i| i["item"].as_u64().unwrap()).collect::<Vec<_>>();
+    for (p, expected) in [(json!({"inOut": true}), shown.0), (json!({"inOut": true, "items": [shown.0]}), shown.0), (json!({}), other)] {
+        let plan = s.execute("transcript.plan", p.clone()).unwrap();
+        let made = generate(&mut s, p.clone());
+        assert_eq!(items(&plan), [expected], "{p}: {plan}");
+        assert_eq!(items(&plan), items(&made), "{p}: planned and transcribed");
+        assert_eq!(plan["selectedItemCount"], 1, "{p}: {plan}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A Project panel selection with no media in it (the sequence itself, selected to open it) is not
+/// something to transcribe, so `transcript.generate` reads the open sequence as it does with
+/// nothing selected, and `transcript.plan` plans the same items.
+#[test]
+fn a_selected_sequence_transcribes_the_open_sequence() {
+    let dir = tmp_dir("selected-sequence");
+    let (mut s, shown) = session(&dir);
+    s.transcriber = None;
+    let seq = s.execute("file.newSequenceFromClip", json!({"items": [shown.0]})).unwrap()["sequence"].as_u64().unwrap();
+    s.transcriber = Some(Arc::new(Ears));
+    s.state.project_selection = vec![ItemId(seq)];
+
+    let items = |r: &Value| r["items"].as_array().unwrap().iter().map(|i| i["item"].as_u64().unwrap()).collect::<Vec<_>>();
+    let plan = s.execute("transcript.plan", json!({})).unwrap();
+    let made = generate(&mut s, json!({}));
+    assert_eq!(items(&plan), [shown.0], "the open sequence's media: {plan}");
+    assert_eq!(items(&plan), items(&made), "planned and transcribed");
+    let _ = std::fs::remove_dir_all(&dir);
+}
