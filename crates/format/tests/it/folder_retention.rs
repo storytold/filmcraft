@@ -49,6 +49,15 @@ impl Feature {
 
 #[test]
 fn a_mismatched_live_item_cannot_retire_recoverable_cuts() {
+    check_damaged_head(false);
+}
+
+#[test]
+fn a_missing_referenced_item_cannot_retire_recoverable_cuts() {
+    check_damaged_head(true);
+}
+
+fn check_damaged_head(remove: bool) {
     let mut f = Feature::new();
     let first = f.save_trim(f.cut, 1);
     for frame in 2..=5 {
@@ -59,8 +68,12 @@ fn a_mismatched_live_item_cannot_retire_recoverable_cuts() {
     let original = fs::read(&path).unwrap();
     let mut manifest: serde_json::Value = serde_json::from_slice(&original).unwrap();
     let items = manifest["items"].as_array_mut().unwrap();
-    let entry = items.iter_mut().find(|item| item[0] == f.cut.0).unwrap();
-    entry[0] = u64::MAX.into();
+    let index = items.iter().position(|item| item[0] == f.cut.0).unwrap();
+    if remove {
+        items.remove(index);
+    } else {
+        items[index][0] = u64::MAX.into();
+    }
     fs::write(&path, serde_json::to_vec(&manifest).unwrap()).unwrap();
     assert!(FolderSnapshot::open(&path).is_err());
     let before = versions(&f.folder);

@@ -256,9 +256,11 @@ impl Plan {
         for hash in snapshots.difference(&visited) {
             collect(&mut used, &recovery::move_backup(folder, hash)?);
         }
-        // An older version may be the only usable one. Check the live record mappings
+        // An older version may be the only usable one. Check the assembled project
         // just as opening does, even when every payload still matches its digest.
-        read_records(folder, &live).map_err(|e| invalid(format!("the project has a damaged record: {e}")))?;
+        read_records(folder, &live)
+            .and_then(|records| super::decode_at(folder, records, &folder.join(ROOT)))
+            .map_err(|e| invalid(format!("the project has a damaged record: {e}")))?;
         let is_there = |hash: &String| fs::symlink_metadata(folder.join(hash)).is_ok_and(|m| m.is_file() && m.len() > 0);
         if used.iter().chain(&visited).chain(&snapshots).any(|hash| !is_there(hash) && *hash != digest(&bytes)) {
             return Err(invalid("a version to keep is missing records"));
