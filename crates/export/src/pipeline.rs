@@ -81,7 +81,7 @@ impl RendererPool {
         let adjust_side = renderers.iter().map(|r| r.caps().adjust_side).min()?;
         Some(Self {
             capacity: renderers.len(),
-            caps: filmcraft_render::plan::DeviceCaps { adjust_side },
+            caps: filmcraft_render::plan::DeviceCaps { adjust_side, ..filmcraft_render::plan::DeviceCaps::NONE },
             renderers: std::sync::Mutex::new(renderers),
             available: std::sync::Condvar::new(),
             failed: std::sync::atomic::AtomicBool::new(false),

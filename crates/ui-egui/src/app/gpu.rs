@@ -24,9 +24,26 @@ impl FilmcraftApp {
             Ok(compositor) if !broken.load(std::sync::atomic::Ordering::Relaxed) => {
                 let max_texture = rs.device.limits().max_texture_dimension_2d;
                 self.frames.set_raw_16bit(compositor.uploads_raw_16bit());
-                self.gpu = Some(GpuState { render_state: rs, compositor, texture: None, last_key: None, size: (0, 0), last_ms: 0.0, broken, max_texture });
+                self.gpu = Some(GpuState {
+                    render_state: rs,
+                    compositor,
+                    texture: None,
+                    last_key: None,
+                    size: (0, 0),
+                    last_ms: 0.0,
+                    broken,
+                    max_texture,
+                    resident_nv12: None,
+                });
             }
             _ => log::error!("GPU compositor failed to initialise; compositing on the CPU"),
+        }
+    }
+
+    /// The desktop's hardware decoder can publish NV12 on the monitor's device.
+    pub fn set_resident_nv12(&mut self, enabled: std::sync::Arc<std::sync::atomic::AtomicBool>) {
+        if let Some(gpu) = &mut self.gpu {
+            gpu.resident_nv12 = Some(enabled);
         }
     }
 
