@@ -41,6 +41,7 @@ impl FilmcraftApp {
         // The code of the saved language (`system` resolved); `i18n::apply_language` installs its fonts, and
         // falls back to English when none cover it, on the first logic pass.
         let language = i18n::code(i18n::pref_lang(&session.prefs.general.interface_language, &HostHooks::default())).to_owned();
+        let export = panels::export_mode::ExportUi::restored(&session.prefs.export);
         // A session whose preferences are not persisted (tests, a run with no data folder) keeps its theme
         // selection to itself rather than sharing the suite folder with every suite app on the machine.
         let theme = appearance::open_store(&session.prefs.appearance.last_suite, ctx, session.prefs_path.is_none());
@@ -85,7 +86,7 @@ impl FilmcraftApp {
                 let ctx = ctx.clone();
                 move || ctx.request_repaint()
             })),
-            ui: UiState { language, ..UiState::default() },
+            ui: UiState { language, export, ..UiState::default() },
             // Kept for the readers listed at these fields in `FilmcraftApp`; remove when they migrate
             hooks: HostHooks::default(),
             auto: Default::default(),

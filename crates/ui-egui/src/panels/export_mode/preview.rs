@@ -203,7 +203,10 @@ pub(super) fn preview_column(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq_id: 
             }
         } else {
             match app.session.execute("file.exportMedia", export_params(app)) {
-                Ok(v) => app.ui.status = tlf!("Exporting {path}", path = v["path"].as_str().unwrap_or("")),
+                Ok(v) => {
+                    app.ui.status = tlf!("Exporting {path}", path = v["path"].as_str().unwrap_or(""));
+                    super::remember_settings(app);
+                }
                 Err(e) => app.ui.status = e.to_string(),
             }
         }
@@ -214,7 +217,10 @@ pub(super) fn preview_column(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq_id: 
             p["preset"] = json!(app.ui.export.preset);
         }
         match app.session.execute("export.queue.add", p) {
-            Ok(_) => app.ui.status = tl!("Added to the export queue").into(),
+            Ok(_) => {
+                app.ui.status = tl!("Added to the export queue").into();
+                super::remember_settings(app);
+            }
             Err(e) => app.ui.status = e.to_string(),
         }
     }

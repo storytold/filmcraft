@@ -428,6 +428,26 @@ fn range_with_warnings(s: &Session, project: &Project, seq: ItemId, v: Option<&V
     Ok((Some(range), warnings))
 }
 
+/// What Export mode remembers from the last export (`Preferences::export`). Values come from a
+/// file the user can edit, so the UI checks them before use.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ExportPrefs {
+    /// The output folder; empty until something has been exported.
+    pub location: String,
+    /// `entire` | `inOut` | `workArea` | `custom`; empty until something has been exported from
+    /// Export mode, and the Range then follows the sequence's In/Out marks.
+    pub range: String,
+    pub custom_start: f64,
+    pub custom_end: f64,
+}
+
+impl Default for ExportPrefs {
+    fn default() -> Self {
+        Self { location: String::new(), range: String::new(), custom_start: 0.0, custom_end: 10.0 }
+    }
+}
+
 /// Where exports go when no path is given: next to the saved project, else ~/Movies, else the
 /// home directory, else the temporary directory.
 pub fn default_export_dir(s: &Session) -> PathBuf {

@@ -693,3 +693,131 @@ fn the_export_range_follows_the_sequence_marks() {
     d.frames(2);
     assert_eq!(d.app().ui.export.range, "inOut");
 }
+
+fn in_export_mode(d: &mut Driver) -> bool {
+    d.app().ui.mode == filmcraft_ui_egui::state::Mode::Export
+}
+
+fn press_escape(d: &mut Driver) {
+    d.ok("ui.key", json!({"key": "Escape"}));
+    d.frames(3);
+}
+
+#[test]
+fn escape_goes_back_to_edit_after_closing_what_is_open() {
+    let mut d = Driver::new("escape");
+    d.ok("ui.set", json!({"mode": "export"}));
+    d.frames(3);
+    // a dropdown closes first
+    d.click("export.range");
+    press_escape(&mut d);
+    assert!(in_export_mode(&mut d), "Escape closed the dropdown only");
+    // a focused text field lets go first
+    d.click("export.fileName");
+    press_escape(&mut d);
+    assert!(in_export_mode(&mut d), "Escape left the field only");
+    // the Quick Export popup closes first
+    d.click("header.quickExport");
+    assert!(d.app().ui.export.quick_open);
+    press_escape(&mut d);
+    assert!(!d.app().ui.export.quick_open);
+    assert!(in_export_mode(&mut d), "Escape closed Quick Export only");
+    // nothing open: back to Edit, and only from Export mode
+    press_escape(&mut d);
+    assert_eq!(d.app().ui.mode, filmcraft_ui_egui::state::Mode::Edit, "Escape goes back to Edit");
+    d.ok("ui.set", json!({"mode": "import"}));
+    d.frames(3);
+    press_escape(&mut d);
+    assert_eq!(d.app().ui.mode, filmcraft_ui_egui::state::Mode::Import, "other modes are left alone");
+}
+
+#[test]
+fn an_export_remembers_its_location_and_range_for_the_next_launch() {
+    let mut d = Driver::new("remember");
+    let prefs = d.dir.join("data/preferences.json");
+    d.app().session.prefs_path = Some(prefs.clone());
+    let folder = d.dir.join("chosen");
+    std::fs::create_dir_all(&folder).unwrap();
+    let loc = folder.to_string_lossy().to_string();
+    d.ok("ui.set", json!({"mode": "export"}));
+    d.exec("markers.markIn", json!({"seconds": 0.0}));
+    d.exec("markers.markOut", json!({"seconds": 0.2}));
+    d.frames(3);
+    d.ok("ui.set", json!({"export": {"preset": "Waveform Audio 48 kHz 24-bit", "location": loc, "fileName": "kept", "range": "custom", "customStart": 0.0, "customEnd": 0.5}}));
+    d.frames(2);
+    // changing a setting is not enough: only an export remembers
+    assert_eq!(d.app().session.prefs.export.location, "");
+    d.click("export.button");
+    let out = folder.join("kept.wav");
+    d.wait_until("the export", |_| out.exists());
+
+    let relaunch = |prefs: &Path| {
+        let mut s = demo_session();
+        s.prefs = filmcraft_engine::autosave::Preferences::load(prefs);
+        FilmcraftApp::new(s, &egui::Context::default())
+    };
+    let app = relaunch(&prefs);
+    assert_eq!(app.ui.export.location, loc);
+    assert_eq!(app.ui.export.range, "custom");
+    assert_eq!((app.ui.export.custom_start, app.ui.export.custom_end), (0.0, 0.5));
+
+    // the remembered Range outlasts the sequence's marks moving (and the first sync at launch)
+    d.exec("markers.markOut", json!({"seconds": 0.4}));
+    d.frames(3);
+    assert_eq!(d.app().ui.export.range, "custom");
+
+    // hostile or stale values fall back to the defaults instead of breaking the panel
+    let mut v: Value = serde_json::from_slice(&std::fs::read(&prefs).unwrap()).unwrap();
+    v["export"] = json!({"location": folder.join("gone").to_string_lossy(), "range": "bogus", "customStart": 50.0, "customEnd": -1.0});
+    std::fs::write(&prefs, serde_json::to_vec(&v).unwrap()).unwrap();
+    let app = relaunch(&prefs);
+    assert_eq!(app.ui.export.location, "");
+    assert_eq!(app.ui.export.range, "entire");
+    assert_eq!((app.ui.export.custom_start, app.ui.export.custom_end), (0.0, 10.0));
+}
+
+#[test]
+fn a_remembered_range_survives_the_first_sync_and_exports_without_marks() {
+    let mut d = Driver::new("remembered-inout");
+    d.app().session.prefs.export.range = "inOut".into();
+    d.ok("ui.set", json!({"mode": "export"}));
+    d.frames(3);
+    assert!(d.app().session.active_sequence().is_some_and(|q| q.mark_in.is_none() && q.mark_out.is_none()), "the demo sequence has no marks");
+    assert_eq!(d.app().ui.export.range, "inOut", "the marks would have said Entire Source");
+    let loc = d.dir.to_string_lossy().to_string();
+    d.ok("ui.set", json!({"export": {"preset": "Waveform Audio 48 kHz 24-bit", "location": loc, "fileName": "nomarks"}}));
+    d.frames(2);
+    d.click("export.button");
+    let out = d.path("nomarks.wav");
+    d.wait_until("the export", |_| Path::new(&out).exists());
+}
+
+#[test]
+fn a_remembered_work_area_falls_back_on_a_sequence_without_one() {
+    let mut d = Driver::new("workarea");
+    d.app().session.prefs.export.range = "workArea".into();
+    d.ok("ui.set", json!({"mode": "export"}));
+    d.frames(3);
+    assert!(d.app().session.active_sequence().is_some_and(|q| q.work_area.is_none()), "the demo sequence has no work area");
+    assert_eq!(d.app().ui.export.range, "entire");
+}
+
+#[test]
+fn quick_export_shares_the_folder_but_not_the_range() {
+    let mut d = Driver::new("quickfolder");
+    let folder = d.dir.join("quick-folder");
+    std::fs::create_dir_all(&folder).unwrap();
+    d.app().session.prefs.export.location = folder.to_string_lossy().to_string();
+    d.click("header.quickExport");
+    let path = d.app().ui.export.quick_path.clone();
+    assert_eq!(Path::new(&path).parent().unwrap(), folder, "{path}");
+    let other = d.dir.join("other");
+    std::fs::create_dir_all(&other).unwrap();
+    d.ok("ui.set", json!({"export": {"quickPath": other.join("q.mp4").to_string_lossy()}}));
+    d.frames(2);
+    d.click("quickExport.go");
+    assert_eq!(d.app().session.prefs.export.location, other.to_string_lossy());
+    assert_eq!(d.app().session.prefs.export.range, "", "Quick Export has no Range to remember");
+    assert_eq!(d.app().ui.export.location, other.to_string_lossy());
+    d.wait_until("quick export", |d| d.app().session.jobs.iter().all(|j| j.progress.finished.load(std::sync::atomic::Ordering::Relaxed)));
+}

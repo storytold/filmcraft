@@ -195,6 +195,8 @@ pub struct Preferences {
     pub project_panel: crate::project_panel::ProjectPanelPrefs,
     /// Media Browser: Favorites, recent directories, file types, view, columns.
     pub media_browser: crate::media_browser::MediaBrowserPrefs,
+    /// Export mode: the folder and range of the last export.
+    pub export: crate::export_tools::ExportPrefs,
     /// Settings ▸ AI Integrations: whether agents may connect without the suite's `AI-MCP` flag
     /// ([`Integrations::connect_agents`]; with the flag the ArtCraft Launcher's switch decides), the
     /// control port they connect on, the folders they open from and save to, and what
@@ -229,6 +231,7 @@ impl Default for Preferences {
             voice_over: Default::default(),
             project_panel: Default::default(),
             media_browser: Default::default(),
+            export: Default::default(),
             integrations: Default::default(),
         }
     }

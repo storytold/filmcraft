@@ -3,6 +3,9 @@
 //! Video, Audio, Multiplexer, Captions, Effects and Metadata sections); the preview, Range,
 //! Scaling, the Summary with the estimated file size, and Send to Queue / Export on the right.
 //!
+//! Escape goes back to Edit mode. Each export remembers its Location and Range for the next launch
+//! (`Preferences::export`).
+//!
 //! Every setting lives in [`ExportUi`] (serde, `ui.inspect` / `ui.set {"export": {…}}`) and every
 //! action runs an engine command (`file.exportMedia`, `export.queue.*`, `export.presets.*`,
 //! `export.quick`).
@@ -17,6 +20,7 @@ use filmcraft_engine::export::{
     AudioCodec, BitrateMode, ExportSettings, ExrCompression, FieldOrder, Format, GpuRendering, H264Profile, HardwareEncoding, Multiplexer, MxfVideoCodec,
     Placement, SampleFormat, Scaling, TextOverlay, builtin_presets, format_bytes,
 };
+use filmcraft_engine::export_tools::ExportPrefs;
 use filmcraft_engine::time::{FrameRate, Tick};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -97,12 +101,89 @@ impl craft::behavior::Codec for NonBlank {
 }
 
 impl ExportUi {
+    /// The start-up state: defaults plus what the last export left in the preferences. Anything
+    /// unusable (a folder that has gone, an unknown range) keeps its default.
+    pub fn restored(p: &ExportPrefs) -> Self {
+        let mut ex = Self::default();
+        if usable_folder(&p.location) {
+            ex.location = p.location.clone();
+        }
+        if preview::RANGES.iter().any(|(k, _)| *k == p.range) {
+            ex.range = p.range.clone();
+        }
+        if p.custom_start.is_finite() && p.custom_end.is_finite() && 0.0 <= p.custom_start && p.custom_start < p.custom_end && p.custom_end <= 86_400.0 {
+            ex.custom_start = p.custom_start;
+            ex.custom_end = p.custom_end;
+        }
+        ex
+    }
+
     /// Takes over the state of `old` that is not serialized (the queue selection, the open Preset Manager, the preset
     /// picker): a `ui.set` patch replaces the state through JSON, which leaves these out.
     pub(crate) fn keep_unserialized(&mut self, old: ExportUi) {
         self.queue_selection = old.queue_selection;
         self.manager_dialog = old.manager_dialog;
         self.picker = old.picker;
+    }
+}
+
+pub(super) fn usable_folder(location: &str) -> bool {
+    let dir = filmcraft_engine::export_tools::expand_home(location.trim());
+    !dir.is_empty() && std::path::Path::new(&dir).is_dir()
+}
+
+fn save_export_prefs(app: &mut FilmcraftApp, export: ExportPrefs) {
+    if export == app.session.prefs.export {
+        return;
+    }
+    let mut prefs = app.session.prefs.clone();
+    prefs.export = export;
+    if let Err(e) = app.session.set_prefs(prefs) {
+        app.ui.status = e.to_string();
+    }
+}
+
+/// Keep the folder and range of an export that has started, for the next one and the next launch.
+pub(super) fn remember_settings(app: &mut FilmcraftApp) {
+    let ex = &app.ui.export;
+    let export = ExportPrefs { location: ex.location.trim().to_string(), range: ex.range.clone(), custom_start: ex.custom_start, custom_end: ex.custom_end };
+    save_export_prefs(app, export);
+}
+
+/// Keep the folder a Quick Export wrote to. It has no Range of its own, so the remembered one stays.
+pub(super) fn remember_quick_folder(app: &mut FilmcraftApp, path: &str) {
+    let Some(dir) = std::path::Path::new(path).parent().filter(|d| !d.as_os_str().is_empty()) else { return };
+    let location = dir.to_string_lossy().to_string();
+    app.ui.export.location = location.clone();
+    let export = ExportPrefs { location, ..app.session.prefs.export.clone() };
+    save_export_prefs(app, export);
+}
+
+/// The remembered Range when this sequence can use it (a Work Area needs one to exist).
+fn remembered_range(app: &FilmcraftApp, seq: filmcraft_engine::project::ItemId) -> Option<String> {
+    let range = &app.session.prefs.export.range;
+    let known = preview::RANGES.iter().any(|(k, _)| *k == range);
+    let usable = range != "workArea" || app.session.project.sequence(seq).is_some_and(|q| q.work_area.is_some());
+    (known && usable).then(|| range.clone())
+}
+
+/// Escape in Export mode goes back to Edit when nothing else took it: an open dropdown, popover,
+/// Preset Manager dialog or focused text field handles Escape first, and a held mouse button means
+/// Escape cancels a drag.
+fn escape_to_edit(app: &mut FilmcraftApp, ctx: &egui::Context) {
+    if app.ui.mode != crate::state::Mode::Export
+        || app.ui.export.manager_dialog.is_some()
+        || app.ui.export.quick_open
+        || app.native_dialog_open()
+        || ctx.input(|i| i.pointer.any_down())
+        || crate::framework::field_focused(ctx, None)
+    {
+        return;
+    }
+    let overlay = egui::Popup::is_any_open(ctx)
+        || ctx.memory(|m| m.areas().visible_layer_ids().iter().any(|l| matches!(l.order, egui::Order::Middle | egui::Order::Foreground)));
+    if !overlay && crate::framework::take_window_cancel(ctx) {
+        app.ui.mode = crate::state::Mode::Edit;
     }
 }
 
@@ -185,7 +266,8 @@ fn sync_sequence(app: &mut FilmcraftApp) {
     let now = Some((seq.0, marks.0, marks.1));
     if app.ui.export.range_for != now {
         app.ui.export.range_for = now;
-        app.ui.export.range = if marks.0.is_some() || marks.1.is_some() { "inOut" } else { "entire" }.into();
+        // the last export's Range wins over the marks
+        app.ui.export.range = remembered_range(app, seq).unwrap_or_else(|| if marks.0.is_some() || marks.1.is_some() { "inOut" } else { "entire" }.into());
     }
 }
 
@@ -251,6 +333,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     {
         app.ui.export.preset = CUSTOM.into();
     }
+    escape_to_edit(app, ui.ctx());
 }
 
 #[cfg(test)]

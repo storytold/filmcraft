@@ -55,7 +55,14 @@ fn quick_file(app: &FilmcraftApp, path: &str, seq_name: &str, ext: &str) -> Opti
         }
         Some(n) => format!("{n}.{ext}"),
     };
-    let dir = dir.map(std::path::Path::to_path_buf).unwrap_or_else(|| filmcraft_engine::export_tools::default_export_dir(&app.session));
+    let remembered = &app.session.prefs.export.location;
+    let dir = dir.map(std::path::Path::to_path_buf).unwrap_or_else(|| {
+        if super::usable_folder(remembered) {
+            filmcraft_engine::export_tools::expand_home(remembered.trim()).into()
+        } else {
+            filmcraft_engine::export_tools::default_export_dir(&app.session)
+        }
+    });
     Some(dir.join(file).to_string_lossy().to_string())
 }
 
@@ -204,7 +211,11 @@ pub fn quick_export(app: &mut FilmcraftApp, ui: &mut egui::Ui, opener: &egui::Re
     }
     if go && !busy {
         match app.session.execute("export.quick", json!({"preset": app.ui.export.quick_preset, "path": app.ui.export.quick_path})) {
-            Ok(v) => app.ui.status = tlf!("Quick Export: {path}", path = v["path"].as_str().unwrap_or("")),
+            Ok(v) => {
+                let path = v["path"].as_str().unwrap_or("");
+                app.ui.status = tlf!("Quick Export: {path}", path);
+                super::remember_quick_folder(app, path);
+            }
             Err(e) => app.ui.status = e.to_string(),
         }
         close = true;
