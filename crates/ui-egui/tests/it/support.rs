@@ -24,6 +24,17 @@ use serde_json::{Value, json};
 /// The harness every scripted test drives.
 pub type AppHarness = Harness<'static, FilmcraftApp>;
 
+/// Start the Media Browser in a test-owned folder before its first frame.
+pub fn in_browser_dir(mut session: Session, dir: &Path) -> Session {
+    session.prefs.media_browser.last_dir = dir.to_string_lossy().into_owned();
+    session
+}
+
+/// Keep real host error text intact when a test exercises error handling rather than fonts.
+pub fn allow_host_error_text(ctx: &egui::Context) {
+    ctx.set_missing_glyph_policy(egui::MissingGlyphPolicy::Tofu);
+}
+
 /// A fresh session with the demo project open.
 pub fn demo_session() -> Session {
     let mut session = Session::default();
