@@ -255,7 +255,8 @@ fn mp4_and_mov_export_only_requested_chapters_inside_the_range() {
         chapter(1, 6, "Before In", MarkerKind::Chapter),
         chapter(2, 8, "An ordinary note", MarkerKind::Comment),
         chapter(3, 9, "Scene two", MarkerKind::Chapter),
-        chapter(4, 12, "At Out", MarkerKind::Chapter),
+        chapter(4, 9, "Same timestamp", MarkerKind::Chapter),
+        chapter(5, 12, "At Out", MarkerKind::Chapter),
     ];
     let project = Arc::new(project);
     let range = Some(TimeRange::from_bounds(rate.tick_of(6) + Tick(1), rate.tick_of(12)));
@@ -267,7 +268,8 @@ fn mp4_and_mov_export_only_requested_chapters_inside_the_range() {
     ] {
         let path = tmp(name);
         let settings = ExportSettings { path: path.clone(), multiplexer, range, include_chapters, include_audio: false, ..Default::default() };
-        export(&project, seq, &settings, &sources, &Progress::default()).unwrap();
+        let report = export(&project, seq, &settings, &sources, &Progress::default()).unwrap();
+        assert_eq!(report.warnings.iter().any(|w| w.starts_with("Chapter markers")), include_chapters, "{name}");
         let bytes = std::fs::read(path).unwrap();
         let movie = filmcraft_isobmff::open(bytes.as_slice()).unwrap();
         let want = if include_chapters { expected.as_slice() } else { &[] };

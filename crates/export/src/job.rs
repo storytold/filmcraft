@@ -561,7 +561,11 @@ impl Exporter {
         let file = Out::create(&self.settings)?;
         let mut opts = WriterOptions::new(self.brand);
         opts.metadata = self.settings.metadata.udta();
-        opts.chapters = self.chapters(opts.movie_timescale)?;
+        let chapters = self.chapters(opts.movie_timescale)?;
+        opts.chapters = filmcraft_isobmff::chapters::normalize_chapters(&chapters, None);
+        if opts.chapters != chapters {
+            self.warnings.push("Chapter markers were shortened or omitted to fit the MP4/MOV chapter format".into());
+        }
         let mut mux = Mp4Writer::new(file, opts).map_err(|e| ExportError::Io(e.to_string()))?;
         let mut vcfg = TrackConfig::new(self.venc.sample_entry(), self.venc.timescale());
         vcfg.media_start = self.venc.media_start();
