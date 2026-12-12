@@ -451,7 +451,82 @@ pub fn desaturate_into_gamut(c: [f32; 3], luma: [f32; 3]) -> [f32; 3] {
     c.map(|v| (y + (v - y) * t).max(0.0))
 }
 
-/// Working space → monitor (display-referred SDR BT.709) or → encoded export signal.
+/// Target display dynamic range for monitor rendering.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum DisplayTarget {
+    /// Standard dynamic range (linear BT.709, 1.0 = SDR white; HDR content tone-mapped to SDR).
+    #[default]
+    Sdr,
+    /// Extended dynamic range linear scRGB (BT.709 primaries, 1.0 = reference white, negative
+    /// wide-gamut channels preserved).
+    ///
+    /// When `headroom` is `None`, only the working→BT.709 gamut matrix runs and display highlight
+    /// roll-off is left to the GPU presenter (`HdrPresentPipeline`), avoiding double roll-off and
+    /// cache invalidation on display or slider changes. When `headroom` is `Some(h)`,
+    /// [`roll_off_hdr`] also runs on the CPU for standalone callers.
+    HdrScRgb { headroom: Option<f32> },
+}
+
+impl DisplayTarget {
+    /// Whether this target produces linear scRGB HDR output rather than tone-mapped SDR.
+    #[inline]
+    pub fn is_hdr(self) -> bool {
+        matches!(self, Self::HdrScRgb { .. })
+    }
+
+    /// Valid display headroom (`> 0.0` and finite) for optional CPU [`roll_off_hdr`], or `None`
+    /// for SDR, GPU-owned roll-off (`HdrScRgb { headroom: None }`), or invalid values.
+    #[inline]
+    pub fn roll_off_headroom(self) -> Option<f32> {
+        match self {
+            Self::HdrScRgb { headroom: Some(h) } if h.is_finite() && h > 0.0 => Some(h),
+            _ => None,
+        }
+    }
+}
+
+/// Parse the HDR Graphics White preference (cd/m²): clamps finite numbers to `80.0..=1000.0`,
+/// falling back to [`REFERENCE_WHITE_NITS`] (`203.0`).
+pub fn parse_hdr_graphics_white_nits(value: &str) -> f32 {
+    value.trim().parse::<f32>().ok().filter(|v| v.is_finite()).map_or(REFERENCE_WHITE_NITS as f32, |v| v.clamp(80.0, 1000.0))
+}
+
+/// Softly roll off linear HDR highlights above a knee into `headroom` while keeping reference
+/// white (`1.0`) exact for every `headroom >= 1.0` and preserving hue and negative wide-gamut
+/// scRGB channels. Non-finite input channels are sanitised to `0.0`.
+#[inline]
+pub fn roll_off_hdr(rgb: [f32; 3], headroom: f32) -> [f32; 3] {
+    let rgb = rgb.map(|v| if v.is_finite() { v } else { 0.0 });
+    if !headroom.is_finite() || headroom <= 0.0 {
+        return rgb;
+    }
+    let m = rgb[0].max(rgb[1]).max(rgb[2]);
+    if m <= 0.0 {
+        return rgb;
+    }
+    let k = (headroom * 0.8).max(1.0).min(headroom);
+    if m <= k {
+        return rgb;
+    }
+    let m_out = if headroom <= k {
+        headroom
+    } else {
+        let r = headroom - k;
+        let t = (m - k) / r;
+        if t.is_finite() { k + r * (t / (1.0 + t)) } else { headroom }
+    };
+    let scale = m_out / m;
+    rgb.map(|c| c * scale)
+}
+
+/// 3×3 row-major matrix converting `pipe`'s working linear primaries into linear BT.709 (scRGB)
+/// primaries without gamut clipping.
+pub fn hdr_gamut_matrix(pipe: &ColorPipeline) -> [[f32; 3]; 3] {
+    let wg = pipe.working_gamut();
+    if wg == Gamut::Bt709 { [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]] } else { to_f32(&gamut_matrix(wg, Gamut::Bt709)) }
+}
+
+/// Working space → monitor (display-referred SDR BT.709 or HDR scRGB) or → encoded export signal.
 #[derive(Clone, Debug)]
 pub struct OutputTransform {
     pub target: ColorSpace,
@@ -460,12 +535,28 @@ pub struct OutputTransform {
     tone: Option<SdrToneMap>,
     /// Target luma weights when the working gamut is wider than the target's.
     compress: Option<[f32; 3]>,
+    /// When set, run [`roll_off_hdr`] to this display headroom (HDR scRGB output).
+    hdr_roll_off: Option<f32>,
 }
 
 impl OutputTransform {
     /// For the monitors: SDR BT.709 linear (encode with the sRGB curve as usual).
     pub fn display(pipe: &ColorPipeline) -> Self {
         Self::new(pipe, ColorSpace::Rec709)
+    }
+    /// For HDR monitors (scRGB): working linear → linear BT.709 primaries without gamut clipping
+    /// or SDR tone mapping, plus optional CPU [`roll_off_hdr`] when `headroom` is `Some(h)`
+    /// (`h.is_finite() && h > 0.0`). Pass `None` when the GPU presenter owns display roll-off.
+    pub fn hdr_scrgb(pipe: &ColorPipeline, headroom: Option<f32>) -> Self {
+        let wg = pipe.working_gamut();
+        OutputTransform {
+            target: ColorSpace::Linear709,
+            matrix: hdr_gamut_matrix(pipe),
+            identity_matrix: wg == Gamut::Bt709,
+            tone: None,
+            compress: None,
+            hdr_roll_off: headroom.filter(|h| h.is_finite() && *h > 0.0),
+        }
     }
     /// For export/encode into `target` (Rec709, Rec2100Pq or Rec2100Hlg).
     pub fn new(pipe: &ColorPipeline, target: ColorSpace) -> Self {
@@ -480,10 +571,10 @@ impl OutputTransform {
         });
         let l = tg.luma();
         let compress = (!gamut_within(wg, tg)).then(|| [l[0] as f32, l[1] as f32, l[2] as f32]);
-        OutputTransform { target, matrix: to_f32(&gamut_matrix(wg, tg)), identity_matrix: wg == tg, tone, compress }
+        OutputTransform { target, matrix: to_f32(&gamut_matrix(wg, tg)), identity_matrix: wg == tg, tone, compress, hdr_roll_off: None }
     }
     pub fn is_identity(&self) -> bool {
-        self.identity_matrix && self.tone.is_none()
+        self.identity_matrix && self.tone.is_none() && self.hdr_roll_off.is_none()
     }
     /// Working linear → target linear (SDR: 1.0 = white; HDR: working units).
     #[inline]
@@ -496,6 +587,9 @@ impl OutputTransform {
         }
         if let Some(l) = self.compress {
             c = desaturate_into_gamut(c, l);
+        }
+        if let Some(headroom) = self.hdr_roll_off {
+            c = roll_off_hdr(c, headroom);
         }
         c
     }
@@ -807,5 +901,124 @@ mod tests {
         assert!((hi[0] - 1.0).abs() < 0.01);
         // plain pipeline is an identity
         assert!(OutputTransform::display(&ColorPipeline::REC709).is_identity());
+    }
+
+    #[test]
+    fn display_target_headroom_validates_bounds() {
+        assert_eq!(DisplayTarget::default(), DisplayTarget::Sdr);
+        assert!(!DisplayTarget::Sdr.is_hdr());
+        assert_eq!(DisplayTarget::Sdr.roll_off_headroom(), None);
+        assert!(DisplayTarget::HdrScRgb { headroom: None }.is_hdr());
+        assert_eq!(DisplayTarget::HdrScRgb { headroom: None }.roll_off_headroom(), None);
+        for invalid in [0.0, -2.0, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let t = DisplayTarget::HdrScRgb { headroom: Some(invalid) };
+            assert!(t.is_hdr());
+            assert_eq!(t.roll_off_headroom(), None, "{invalid}");
+        }
+        assert_eq!(DisplayTarget::HdrScRgb { headroom: Some(1.0) }.roll_off_headroom(), Some(1.0));
+        assert_eq!(DisplayTarget::HdrScRgb { headroom: Some(1.4286) }.roll_off_headroom(), Some(1.4286));
+        assert_eq!(DisplayTarget::HdrScRgb { headroom: Some(4.0) }.roll_off_headroom(), Some(4.0));
+    }
+
+    #[test]
+    fn roll_off_hdr_preserves_reference_white_hue_wide_gamut_and_monotonicity() {
+        // Reference white 1.0 passes through EXACTLY unchanged for every headroom >= 1.0.
+        for h in [1.0f32, 1.1, 1.4286, 4.0] {
+            assert_eq!(roll_off_hdr([1.0, 1.0, 1.0], h), [1.0, 1.0, 1.0], "headroom={h}");
+            assert_eq!(roll_off_hdr([0.5, 0.25, 0.1], h), [0.5, 0.25, 0.1], "below white headroom={h}");
+        }
+        // Monotonicity, below-knee identity, continuity at knee, and upper bound <= headroom.
+        for h in [1.1f32, 1.4286, 4.0] {
+            let k = (h * 0.8).max(1.0).min(h);
+            assert_eq!(roll_off_hdr([k, k * 0.5, 0.0], h), [k, k * 0.5, 0.0], "exact at knee h={h}");
+            let mut prev = 0.0f32;
+            for step in 0..=500 {
+                let v = step as f32 * 0.1;
+                let out = roll_off_hdr([v; 3], h);
+                assert!(out.iter().all(|c| c.is_finite() && *c >= prev - 1e-6 && *c <= h + 1e-6), "h={h} v={v}: {out:?}");
+                assert!((out[0] - out[1]).abs() < 1e-6 && (out[1] - out[2]).abs() < 1e-6);
+                prev = out[0];
+            }
+            // At h=4.0, knee is 3.2: 2.0 passes untouched and 4.0 rolls to 3.6.
+            if (h - 4.0).abs() < 1e-6 {
+                assert_eq!(roll_off_hdr([2.0; 3], h), [2.0; 3]);
+                let at_peak = roll_off_hdr([4.0; 3], h);
+                assert!((at_peak[0] - 3.6).abs() < 1e-5, "{at_peak:?}");
+            }
+        }
+        // Hue & wide-gamut negative scRGB preservation above knee.
+        let wide = [3.0f32, -0.3, 0.15];
+        let rolled = roll_off_hdr(wide, 1.4286);
+        assert!(rolled[0] > 1.14 && rolled[0] <= 1.4286, "{rolled:?}");
+        assert!(rolled[1] < 0.0, "negative wide-gamut channel must survive: {rolled:?}");
+        assert!((rolled[1] / rolled[0] - wide[1] / wide[0]).abs() < 1e-5, "hue/chroma ratio: {rolled:?}");
+        assert!((rolled[2] / rolled[0] - wide[2] / wide[0]).abs() < 1e-5, "hue/chroma ratio: {rolled:?}");
+
+        // Headroom <= 1.0 clamps max channel to headroom while keeping ratios.
+        let low = roll_off_hdr([2.0, 1.0, 0.5], 0.5);
+        assert!((low[0] - 0.5).abs() < 1e-6 && (low[1] - 0.25).abs() < 1e-6 && (low[2] - 0.125).abs() < 1e-6, "{low:?}");
+
+        // Hostile non-finite and extreme inputs stay finite without panicking.
+        assert_eq!(roll_off_hdr([f32::NAN, 0.5, f32::INFINITY], 2.0), [0.0, 0.5, 0.0]);
+        assert_eq!(roll_off_hdr([f32::NEG_INFINITY, -0.1, 0.0], 2.0), [0.0, -0.1, 0.0]);
+        assert_eq!(roll_off_hdr([2.0, f32::NAN, 1.0], 0.0), [2.0, 0.0, 1.0]);
+        assert_eq!(roll_off_hdr([2.0, f32::INFINITY, 1.0], f32::NAN), [2.0, 0.0, 1.0]);
+        let extreme = roll_off_hdr([f32::MAX, 1.0, -1.0], 4.0);
+        assert!(extreme.iter().all(|c| c.is_finite()) && extreme[0] <= 4.0 + 1e-5 && extreme[0] >= 3.9, "{extreme:?}");
+    }
+
+    #[test]
+    fn hdr_scrgb_output_preserves_highlights_hlg_white_and_wide_gamut() {
+        // Identity gamut matrix for Rec. 709 working space.
+        assert_eq!(hdr_gamut_matrix(&ColorPipeline::REC709), [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]);
+
+        // PQ working space: 203 nits -> 1.0, 812 nits (4x) -> ~4.0 on headroom 5.0,
+        // and unrolled (`None`) passes 1000 nits (~4.93) straight through without CPU roll-off.
+        let pq_pipe = hdr(WorkingSpace::Rec2100Pq);
+        let pq_in = InputTransform::new(ColorSpace::Rec2100Pq, Range::Full, &pq_pipe, None);
+        let pq_out = OutputTransform::hdr_scrgb(&pq_pipe, Some(5.0));
+        let pq_unrolled = OutputTransform::hdr_scrgb(&pq_pipe, None);
+        let pq203 = pq_inverse_eotf(203.0 / 10_000.0);
+        let pq812 = pq_inverse_eotf(812.0 / 10_000.0);
+        let pq1000 = pq_inverse_eotf(1000.0 / 10_000.0);
+        let white = pq_out.apply(pq_in.convert([pq203; 3]));
+        assert!(white.iter().all(|v| (v - 1.0).abs() < 5e-3), "PQ 203 nits -> 1.0: {white:?}");
+        let bright = pq_out.apply(pq_in.convert([pq812; 3]));
+        assert!(bright.iter().all(|v| (v - 4.0).abs() < 2e-2), "PQ 812 nits -> ~4.0 on h=5.0: {bright:?}");
+        let raw_1000 = pq_unrolled.apply(pq_in.convert([pq1000; 3]));
+        assert!(raw_1000.iter().all(|v| (v - (1000.0 / 203.0)).abs() < 2e-2), "unrolled PQ 1000 nits: {raw_1000:?}");
+        assert!(!pq_out.is_identity());
+        assert!(!pq_unrolled.is_identity());
+        assert!(OutputTransform::hdr_scrgb(&ColorPipeline::REC709, None).is_identity());
+
+        // HLG 75% -> ~1.0 on HDR scRGB vs ~0.3245 on SDR OOTF display.
+        let hlg_pipe = hdr(WorkingSpace::Rec2100Hlg);
+        let hlg_in = InputTransform::new(ColorSpace::Rec2100Hlg, Range::Full, &hlg_pipe, None);
+        let hlg75_work = hlg_in.convert([0.75; 3]);
+        let hlg_hdr = OutputTransform::hdr_scrgb(&hlg_pipe, Some(5.0)).apply(hlg75_work);
+        let hlg_sdr = OutputTransform::display(&hlg_pipe).apply(hlg75_work);
+        assert!(hlg_hdr.iter().all(|v| (v - 1.0).abs() < 0.015), "HLG 75% HDR: {hlg_hdr:?}");
+        assert!(hlg_sdr.iter().all(|v| (v - 0.3245).abs() < 0.015), "HLG 75% SDR: {hlg_sdr:?}");
+        assert!(hlg_hdr[0] > hlg_sdr[0] * 2.5);
+
+        // BT.2020 wide gamut: pure BT.2020 green keeps negative scRGB R/B (no desaturate_into_gamut).
+        let green_hdr = pq_out.apply([0.0, 1.0, 0.0]);
+        let green_sdr = OutputTransform::display(&pq_pipe).apply([0.0, 1.0, 0.0]);
+        assert!(green_hdr[0] < -0.1 && green_hdr[2] < -0.05 && green_hdr[1] > 1.0, "wide gamut preserved: {green_hdr:?}");
+        assert!(green_sdr.iter().all(|v| *v >= 0.0), "SDR display clips gamut: {green_sdr:?}");
+    }
+
+    #[test]
+    fn parse_hdr_graphics_white_nits_clamps_and_falls_back() {
+        assert_eq!(parse_hdr_graphics_white_nits("100"), 100.0);
+        assert_eq!(parse_hdr_graphics_white_nits("203"), 203.0);
+        assert_eq!(parse_hdr_graphics_white_nits("300"), 300.0);
+        assert_eq!(parse_hdr_graphics_white_nits(" 250.5 "), 250.5);
+        assert_eq!(parse_hdr_graphics_white_nits("50"), 80.0);
+        assert_eq!(parse_hdr_graphics_white_nits("-100"), 80.0);
+        assert_eq!(parse_hdr_graphics_white_nits("5000"), 1000.0);
+        for bad in ["", "invalid", "NaN", "inf", "-inf"] {
+            assert_eq!(parse_hdr_graphics_white_nits(bad), REFERENCE_WHITE_NITS as f32, "{bad}");
+        }
     }
 }

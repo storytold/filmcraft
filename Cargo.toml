@@ -177,7 +177,7 @@ epaint = { git = "https://github.com/storytold/egui.git", rev = "c4550042e06a4bb
 epaint_default_fonts = { git = "https://github.com/storytold/egui.git", rev = "c4550042e06a4bb43b2c453464b21e247e295dff" }
 egui = { git = "https://github.com/storytold/egui.git", rev = "c4550042e06a4bb43b2c453464b21e247e295dff" }
 egui-winit = { git = "https://github.com/storytold/egui.git", rev = "c4550042e06a4bb43b2c453464b21e247e295dff" }
-egui-wgpu = { git = "https://github.com/storytold/egui.git", rev = "c4550042e06a4bb43b2c453464b21e247e295dff" }
+egui-wgpu = { path = "vendor/egui-wgpu" }
 egui_glow = { git = "https://github.com/storytold/egui.git", rev = "c4550042e06a4bb43b2c453464b21e247e295dff" }
 egui_extras = { git = "https://github.com/storytold/egui.git", rev = "c4550042e06a4bb43b2c453464b21e247e295dff" }
 egui_kittest = { git = "https://github.com/storytold/egui.git", rev = "c4550042e06a4bb43b2c453464b21e247e295dff" }
@@ -217,3 +217,8 @@ set_env = { RUST_MIN_STACK = "8388608" }
 
 # BEGIN port-kit framework patch
 # END port-kit framework patch
+
+# eframe also depends on egui-wgpu from inside the storytold/egui Git workspace; keep both
+# resolved to the temporary vendored renderer until storytold/egui#101 lands upstream.
+[patch."https://github.com/storytold/egui.git"]
+egui-wgpu = { path = "vendor/egui-wgpu" }

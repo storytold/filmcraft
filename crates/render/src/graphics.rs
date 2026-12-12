@@ -1,12 +1,96 @@
 //! Text and vector graphics drawn with `filmcraft-text`: the Timecode / Clip Name burn-ins and
 //! (see below) graphic clips' text and shape layers.
 
-use filmcraft_color::srgb_to_linear;
+use filmcraft_color::spaces::{apply3, gamut_matrix, to_f32};
+use filmcraft_color::{ColorPipeline, Gamut, REFERENCE_WHITE_NITS, WorkingSpace, srgb_to_linear};
 use filmcraft_geom::Vec2;
 use filmcraft_text::{Align, Mask, ParagraphStyle, TextStyle, layout, render};
 use rayon::prelude::*;
 
 use crate::image::Image;
+
+/// Linear RGB multiplier for graphics and color mattes in a sequence working space.
+///
+/// SDR sequences always return `1.0`. HDR working sequences (`Rec2100Pq` / `Rec2100Hlg`) scale
+/// relative to BT.2408 HDR reference white (`203` cd/m²), clamping finite `nits` to `80.0..=1000.0`
+/// so the default `203.0` produces an exact `1.0`.
+pub fn hdr_graphics_white_scale(working: WorkingSpace, nits: f32) -> f32 {
+    if !working.is_hdr() || !nits.is_finite() {
+        return 1.0;
+    }
+    let clamped = nits.clamp(80.0, 1000.0);
+    let ref_white = REFERENCE_WHITE_NITS as f32;
+    if (clamped - ref_white).abs() < 1e-4 { 1.0 } else { clamped / ref_white }
+}
+
+/// Scale premultiplied linear RGB channels of `img` by `factor`, leaving alpha untouched.
+pub fn scale_linear_rgb(img: &mut Image, factor: f32) {
+    if !factor.is_finite() || (factor - 1.0).abs() < 1e-6 || img.w == 0 || img.h == 0 {
+        return;
+    }
+    img.px.par_chunks_mut(img.w * 4).for_each(|row| {
+        for p in row.as_chunks_mut::<4>().0 {
+            p[0] *= factor;
+            p[1] *= factor;
+            p[2] *= factor;
+        }
+    });
+}
+
+/// Convert premultiplied linear BT.709 / sRGB RGBA pixels into `pipe`'s working primaries and
+/// apply [`hdr_graphics_white_scale`], leaving alpha untouched.
+pub fn srgb_to_working_px(px: &mut [f32], pipe: &ColorPipeline, hdr_graphics_white_nits: f32) {
+    let wg = pipe.working_gamut();
+    let scale = hdr_graphics_white_scale(pipe.working, hdr_graphics_white_nits);
+    let need_gamut = wg != Gamut::Bt709;
+    let need_scale = scale.is_finite() && (scale - 1.0).abs() >= 1e-6;
+    if !need_gamut && !need_scale {
+        return;
+    }
+    if !need_gamut {
+        for p in px.as_chunks_mut::<4>().0 {
+            p[0] *= scale;
+            p[1] *= scale;
+            p[2] *= scale;
+        }
+        return;
+    }
+    let m = to_f32(&gamut_matrix(Gamut::Bt709, wg));
+    let m = if need_scale { m.map(|row| row.map(|v| v * scale)) } else { m };
+    for p in px.as_chunks_mut::<4>().0 {
+        let [r, g, b] = apply3(&m, [p[0], p[1], p[2]]);
+        p[0] = r;
+        p[1] = g;
+        p[2] = b;
+    }
+}
+
+/// Convert a premultiplied linear BT.709 / sRGB [`Image`] (such as a rasterised graphic clip)
+/// into `pipe`'s working primaries and apply [`hdr_graphics_white_scale`], leaving alpha
+/// untouched.
+pub fn srgb_to_working(img: &mut Image, pipe: &ColorPipeline, hdr_graphics_white_nits: f32) {
+    let wg = pipe.working_gamut();
+    let scale = hdr_graphics_white_scale(pipe.working, hdr_graphics_white_nits);
+    let need_gamut = wg != Gamut::Bt709;
+    let need_scale = scale.is_finite() && (scale - 1.0).abs() >= 1e-6;
+    if (!need_gamut && !need_scale) || img.w == 0 || img.h == 0 {
+        return;
+    }
+    if !need_gamut {
+        scale_linear_rgb(img, scale);
+        return;
+    }
+    let m = to_f32(&gamut_matrix(Gamut::Bt709, wg));
+    let m = if need_scale { m.map(|row| row.map(|v| v * scale)) } else { m };
+    img.px.par_chunks_mut(img.w * 4).for_each(|row| {
+        for p in row.as_chunks_mut::<4>().0 {
+            let [r, g, b] = apply3(&m, [p[0], p[1], p[2]]);
+            p[0] = r;
+            p[1] = g;
+            p[2] = b;
+        }
+    });
+}
 
 /// Effect text is metadata-controlled; do not let its measured bounds allocate an unbounded mask.
 const MAX_BURN_TEXT_PIXELS: usize = 16 << 20;

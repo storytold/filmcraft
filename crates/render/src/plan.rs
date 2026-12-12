@@ -315,8 +315,11 @@ pub fn is_cpu_frame(project: &Project, seq_id: ItemId, t: Tick, opts: RenderOpti
 }
 
 /// The frames [`plan_frame`] does not plan: an HDR / wide-gamut sequence composites and converts
-/// on the CPU, and so does a frame with an adjustment layer the device (`caps`) can't run or a
-/// complex transition anywhere at `t` (whole-frame fallback).
+/// on the CPU (producing [`FramePlan::Image`] with full linear scRGB float when
+/// `opts.display_target` is [`filmcraft_color::DisplayTarget::HdrScRgb`]), while plain Rec. 709
+/// sequences stay on the GPU layer path (`FramePlan::Layers` / `FramePlan::Composite`) unless an
+/// adjustment layer the device (`caps`) can't run or a complex transition forces a whole-frame
+/// fallback.
 fn whole_frame_on_cpu(project: &Project, seq: &Sequence, t: Tick, scale: f32, caps: DeviceCaps) -> bool {
     !seq.settings.color.is_plain() || !layered_at(project, seq, t, scale, caps)
 }

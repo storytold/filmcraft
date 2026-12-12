@@ -638,3 +638,453 @@ fn in_between_frames_stay_inside_the_source_range() {
         }
     }
 }
+
+struct SolidColorSource {
+    info: filmcraft_media::MediaInfo,
+    frame: Arc<filmcraft_frame::VideoFrame>,
+}
+
+impl SolidColorSource {
+    fn new(rgb: [u8; 3], color: filmcraft_color::ColorInfo) -> Self {
+        let mut f = filmcraft_frame::VideoFrame::rgba8(16, 16, [rgb[0], rgb[1], rgb[2], 255].repeat(16 * 16));
+        f.color = color;
+        let mut info = GeneratorSource::new(Generator::BlackVideo, 16, 16, FrameRate::FPS_24, Tick(10 * TICKS_PER_SECOND)).info().clone();
+        if let Some(v) = info.video.as_mut() {
+            v.color = color;
+        }
+        Self { info, frame: Arc::new(f) }
+    }
+}
+
+impl filmcraft_media::MediaSource for SolidColorSource {
+    fn info(&self) -> &filmcraft_media::MediaInfo {
+        &self.info
+    }
+    fn video_frame(&self, _req: filmcraft_media::FrameRequest) -> filmcraft_media::Result<Arc<filmcraft_frame::VideoFrame>> {
+        Ok(Arc::clone(&self.frame))
+    }
+    fn audio(&self, _start_sample: i64, frames: usize, sample_rate: u32) -> filmcraft_media::Result<filmcraft_frame::AudioBuffer> {
+        Ok(filmcraft_frame::AudioBuffer::silence(sample_rate, 2, frames))
+    }
+}
+
+fn add_solid_clip(p: &mut Project, map: &mut SourceMap, name: &str, rgb: [u8; 3], color: filmcraft_color::ColorInfo) -> ItemId {
+    let src = SolidColorSource::new(rgb, color);
+    let info = src.info.clone();
+    let id = p.add_item(
+        name,
+        Label::Iris,
+        ItemKind::Media(Box::new(MediaClip {
+            media: MediaRef::Generator(Generator::BlackVideo),
+            info,
+            interpret: Default::default(),
+            mark_in: None,
+            mark_out: None,
+            markers: vec![],
+            offline: false,
+            proxy: None,
+            identity: None,
+        })),
+        None,
+    );
+    map.0.insert(id, Arc::new(src) as SharedSource);
+    id
+}
+
+#[test]
+fn hdr_sequence_display_target_preserves_highlights_while_sdr_and_working_stay_unchanged() {
+    use filmcraft_color::{ColorInfo, ColorPipeline, DisplayTarget, Primaries, Transfer, WorkingSpace, pq_inverse_eotf};
+
+    let pq = ColorInfo { transfer: Transfer::Pq, primaries: Primaries::Bt2020, ..ColorInfo::SRGB_FULL };
+    let code = |nits: f32| (pq_inverse_eotf(nits / 10_000.0) * 255.0).round() as u8;
+    let mut p = Project::new("hdr");
+    let mut map = SourceMap::default();
+    let ref_white = add_solid_clip(&mut p, &mut map, "pq203", [code(203.0); 3], pq);
+    let highlight = add_solid_clip(&mut p, &mut map, "pq812", [code(812.0); 3], pq);
+
+    let hdr_settings = SequenceSettings {
+        width: 16,
+        height: 16,
+        frame_rate: FrameRate::FPS_24,
+        color: ColorPipeline { working: WorkingSpace::Rec2100Pq, ..ColorPipeline::REC709 },
+        ..Default::default()
+    };
+    let seq_rw = p.new_sequence("hdr-rw", hdr_settings.clone(), 1, 0, None);
+    place(&mut p, seq_rw, 0, ref_white, 0, 24);
+    let seq_hi = p.new_sequence("hdr-hi", hdr_settings, 1, 0, None);
+    place(&mut p, seq_hi, 0, highlight, 0, 24);
+
+    let hdr_opts = RenderOptions { display_target: DisplayTarget::HdrScRgb { headroom: None }, ..Default::default() };
+    let rw_hdr = render_sequence(&p, seq_rw, Tick::ZERO, hdr_opts, &map).get(8, 8);
+    assert!((rw_hdr[0] - 1.0).abs() < 0.04, "reference white stays ~1.0: {rw_hdr:?}");
+
+    let hi_hdr = render_sequence(&p, seq_hi, Tick::ZERO, hdr_opts, &map).get(8, 8);
+    let hi_rolled = render_sequence(
+        &p,
+        seq_hi,
+        Tick::ZERO,
+        RenderOptions { display_target: DisplayTarget::HdrScRgb { headroom: Some(1.4286) }, ..Default::default() },
+        &map,
+    )
+    .get(8, 8);
+    let hi_sdr = render_sequence(&p, seq_hi, Tick::ZERO, RenderOptions::default(), &map).get(8, 8);
+    let hi_work = render_sequence(&p, seq_hi, Tick::ZERO, RenderOptions { working_output: true, ..hdr_opts }, &map).get(8, 8);
+    assert!((hi_hdr[0] - 4.0).abs() < 0.15, "HDR display with headroom: None keeps raw ~4.0 without CPU roll-off: {hi_hdr:?}");
+    assert!(hi_rolled[0] > 1.35 && hi_rolled[0] <= 1.43, "HDR display with headroom: Some(1.4286) rolls off once: {hi_rolled:?}");
+    assert!(hi_sdr[0] <= 1.01, "SDR display tone-maps <= 1.0: {hi_sdr:?}");
+    assert!((hi_work[0] - 4.0).abs() < 0.15, "working_output ignores display_target: {hi_work:?}");
+
+    // plan_frame: HDR sequence yields FramePlan::Image with linear scRGB float > 1.0,
+    // while plain Rec. 709 sequence stays on FramePlan::Layers (GPU fast path).
+    let plan_hdr = plan::plan_frame(&p, seq_hi, Tick::ZERO, hdr_opts, plan::DeviceCaps::ALL, &map);
+    match plan_hdr {
+        plan::FramePlan::Image(img) => assert!(img.get(8, 8)[0] > 3.5, "plan_frame HDR image preserves highlights: {:?}", img.get(8, 8)),
+        _ => panic!("expected FramePlan::Image for non-plain HDR sequence"),
+    }
+    let sdr_seq = p.new_sequence("sdr", SequenceSettings { width: 16, height: 16, frame_rate: FrameRate::FPS_24, ..Default::default() }, 1, 0, None);
+    let sdr_clip = add_solid_clip(&mut p, &mut map, "sdr-white", [255, 255, 255], ColorInfo::SRGB_FULL);
+    place(&mut p, sdr_seq, 0, sdr_clip, 0, 24);
+    let plan_sdr = plan::plan_frame(&p, sdr_seq, Tick::ZERO, hdr_opts, plan::DeviceCaps::ALL, &map);
+    assert!(matches!(plan_sdr, plan::FramePlan::Layers { .. }), "plain Rec. 709 stays on GPU Layers fast path");
+}
+
+#[test]
+fn render_item_for_display_preserves_hdr_and_wide_gamut_in_source_monitor() {
+    use filmcraft_color::{ColorInfo, DisplayTarget, Primaries, Transfer, pq_inverse_eotf};
+
+    let pq = ColorInfo { transfer: Transfer::Pq, primaries: Primaries::Bt2020, ..ColorInfo::SRGB_FULL };
+    let hlg = ColorInfo { transfer: Transfer::Hlg, primaries: Primaries::Bt2020, ..ColorInfo::SRGB_FULL };
+    let bt2020 = ColorInfo { transfer: Transfer::Bt709, primaries: Primaries::Bt2020, ..ColorInfo::SRGB_FULL };
+    let p3 = ColorInfo { transfer: Transfer::Srgb, primaries: Primaries::P3D65, ..ColorInfo::SRGB_FULL };
+    let code = |nits: f32| (pq_inverse_eotf(nits / 10_000.0) * 255.0).round() as u8;
+
+    let mut p = Project::new("src");
+    let mut map = SourceMap::default();
+    let pq_item = add_solid_clip(&mut p, &mut map, "pq812", [code(812.0); 3], pq);
+    let hlg_item = add_solid_clip(&mut p, &mut map, "hlg75", [191, 191, 191], hlg);
+    let wide_item = add_solid_clip(&mut p, &mut map, "green2020", [0, 255, 0], bt2020);
+    let p3_item = add_solid_clip(&mut p, &mut map, "redp3", [255, 0, 0], p3);
+    let target = DisplayTarget::HdrScRgb { headroom: None };
+    let ref_white = filmcraft_color::REFERENCE_WHITE_NITS as f32;
+
+    let pq_hdr = render_item_for_display(&p, pq_item, Tick::ZERO, 1.0, target, ref_white, &map).unwrap().get(8, 8);
+    let pq_sdr = render_item(&p, pq_item, Tick::ZERO, 1.0, &map).unwrap().get(8, 8);
+    let pq_sdr2 = render_item_for_display(&p, pq_item, Tick::ZERO, 1.0, DisplayTarget::Sdr, ref_white, &map).unwrap().get(8, 8);
+    assert!((pq_hdr[0] - 4.0).abs() < 0.15, "Source Monitor HDR PQ keeps raw ~4.0 without CPU roll-off: {pq_hdr:?}");
+    assert!(pq_sdr[0] <= 1.01, "render_item stays SDR: {pq_sdr:?}");
+    assert_eq!(pq_sdr, pq_sdr2, "DisplayTarget::Sdr delegates identically to render_item");
+
+    let hlg_hdr = render_item_for_display(&p, hlg_item, Tick::ZERO, 1.0, target, ref_white, &map).unwrap().get(8, 8);
+    let hlg_sdr = render_item(&p, hlg_item, Tick::ZERO, 1.0, &map).unwrap().get(8, 8);
+    assert!((hlg_hdr[0] - 1.0).abs() < 0.05 && hlg_hdr[0] > hlg_sdr[0] * 2.5, "HLG 75% HDR {hlg_hdr:?} vs SDR {hlg_sdr:?}");
+
+    let wide_hdr = render_item_for_display(&p, wide_item, Tick::ZERO, 1.0, target, ref_white, &map).unwrap().get(8, 8);
+    assert!(wide_hdr[0] < -0.1 && wide_hdr[1] > 1.0, "BT.2020 wide gamut negative scRGB preserved: {wide_hdr:?}");
+    let p3_hdr = render_item_for_display(&p, p3_item, Tick::ZERO, 1.0, target, ref_white, &map).unwrap().get(8, 8);
+    assert!(p3_hdr[0] > 1.1 && p3_hdr[1] < 0.0, "P3 D65 wide gamut negative scRGB preserved: {p3_hdr:?}");
+}
+
+#[test]
+fn hdr_graphics_white_scales_graphics_and_color_mattes_only_in_hdr_sequences() {
+    use filmcraft_color::{ColorPipeline, DisplayTarget, REFERENCE_WHITE_NITS, WorkingSpace};
+    use filmcraft_project::graphic::new_shape_layer;
+
+    let mut p = Project::new("gfx");
+    let mut map = SourceMap::default();
+    let rate = FrameRate::FPS_24;
+    let white_matte_src = GeneratorSource::new(Generator::ColorMatte { color: [1.0, 1.0, 1.0, 1.0] }, 32, 32, rate, Tick(10 * TICKS_PER_SECOND));
+    let matte_info = white_matte_src.info().clone();
+    let matte_item = p.add_item(
+        "white-matte",
+        Label::Iris,
+        ItemKind::Media(Box::new(MediaClip {
+            media: MediaRef::Generator(white_matte_src.generator.clone()),
+            info: matte_info,
+            interpret: Default::default(),
+            mark_in: None,
+            mark_out: None,
+            markers: vec![],
+            offline: false,
+            proxy: None,
+            identity: None,
+        })),
+        None,
+    );
+    map.0.insert(matte_item, Arc::new(white_matte_src) as SharedSource);
+
+    let gfx_item = p.add_item("white-gfx", Label::Rose, ItemKind::Graphic { width: 32, height: 32, rate }, None);
+    let make_seq = |p: &mut Project, working: WorkingSpace, item: ItemId, with_shape: bool, with_fx: bool| {
+        let seq = p.new_sequence(
+            "s",
+            SequenceSettings { width: 32, height: 32, frame_rate: rate, color: ColorPipeline { working, ..ColorPipeline::REC709 }, ..Default::default() },
+            1,
+            0,
+            None,
+        );
+        let clip_id = place(p, seq, 0, item, 0, 24);
+        if with_shape {
+            let mut shape = new_shape_layer(0, Vec2::new(16.0, 16.0), Vec2::new(32.0, 32.0), vec![]);
+            shape.params.get_mut("fill_color").unwrap().value = ParamValue::Color([1.0, 1.0, 1.0, 1.0]);
+            let (_, ti) = p.sequence_mut(seq).unwrap().find_item_mut(clip_id).unwrap();
+            ti.effects.push(shape);
+            if with_fx {
+                ti.effects.push(filmcraft_project::find_effect("gaussian_blur").unwrap().instance());
+            }
+        }
+        seq
+    };
+
+    let hdr_gfx = make_seq(&mut p, WorkingSpace::Rec2100Pq, gfx_item, true, false);
+    let hdr_gfx_fx = make_seq(&mut p, WorkingSpace::Rec2100Pq, gfx_item, true, true);
+    let sdr_gfx = make_seq(&mut p, WorkingSpace::Rec709, gfx_item, true, false);
+    let hdr_matte = make_seq(&mut p, WorkingSpace::Rec2100Pq, matte_item, false, false);
+    let sdr_matte = make_seq(&mut p, WorkingSpace::Rec709, matte_item, false, false);
+
+    let want_scale = 300.0 / REFERENCE_WHITE_NITS as f32;
+    let opts_300 = RenderOptions { display_target: DisplayTarget::HdrScRgb { headroom: None }, hdr_graphics_white_nits: 300.0, ..Default::default() };
+    let opts_203 = RenderOptions { display_target: DisplayTarget::HdrScRgb { headroom: None }, ..Default::default() };
+
+    // Graphic clip (both fast vector path and base_layer with standard effect) in HDR sequence
+    // scales to 300/203, stays 1.0 at default 203, and stays 1.0 in SDR.
+    let gfx_hdr_300 = render_sequence(&p, hdr_gfx, Tick::ZERO, opts_300, &map).get(16, 16);
+    let gfx_hdr_fx_300 = render_sequence(&p, hdr_gfx_fx, Tick::ZERO, opts_300, &map).get(16, 16);
+    let gfx_hdr_203 = render_sequence(&p, hdr_gfx, Tick::ZERO, opts_203, &map).get(16, 16);
+    let gfx_sdr_300 = render_sequence(&p, sdr_gfx, Tick::ZERO, opts_300, &map).get(16, 16);
+    assert!((gfx_hdr_300[0] - want_scale).abs() < 1e-3 && (gfx_hdr_300[3] - 1.0).abs() < 1e-6, "HDR graphic 300 nits: {gfx_hdr_300:?}");
+    assert!((gfx_hdr_fx_300[0] - want_scale).abs() < 1e-3 && (gfx_hdr_fx_300[3] - 1.0).abs() < 1e-6, "HDR graphic+fx 300 nits: {gfx_hdr_fx_300:?}");
+    assert!((gfx_hdr_203[0] - 1.0).abs() < 1e-3, "HDR graphic 203 nits: {gfx_hdr_203:?}");
+    assert!((gfx_sdr_300[0] - 1.0).abs() < 1e-3, "SDR graphic ignores hdr_graphics_white_nits: {gfx_sdr_300:?}");
+
+    // Color Matte in HDR sequence also scales to 300/203, and stays 1.0 in SDR.
+    let matte_hdr_300 = render_sequence(&p, hdr_matte, Tick::ZERO, opts_300, &map).get(16, 16);
+    let matte_hdr_203 = render_sequence(&p, hdr_matte, Tick::ZERO, opts_203, &map).get(16, 16);
+    let matte_sdr_300 = render_sequence(&p, sdr_matte, Tick::ZERO, opts_300, &map).get(16, 16);
+    assert!((matte_hdr_300[0] - want_scale).abs() < 1e-3 && (matte_hdr_300[3] - 1.0).abs() < 1e-6, "HDR matte 300 nits: {matte_hdr_300:?}");
+    assert!((matte_hdr_203[0] - 1.0).abs() < 1e-3, "HDR matte 203 nits: {matte_hdr_203:?}");
+    assert!((matte_sdr_300[0] - 1.0).abs() < 1e-3, "SDR matte ignores hdr_graphics_white_nits: {matte_sdr_300:?}");
+
+    // Burned-in captions in an HDR sequence also scale with hdr_graphics_white_nits, and stay 1.0 in SDR.
+    let add_caption_seq = |p: &mut Project, working: WorkingSpace| {
+        let seq = p.new_sequence(
+            "cap",
+            SequenceSettings { width: 160, height: 90, frame_rate: rate, color: ColorPipeline { working, ..ColorPipeline::REC709 }, ..Default::default() },
+            0,
+            0,
+            None,
+        );
+        let mut ct = filmcraft_project::CaptionTrack::new(filmcraft_project::TrackId(1), "Subtitle".into(), filmcraft_project::CaptionFormat::Subtitle);
+        ct.style.background = true;
+        ct.style.background_color = [255, 255, 255, 255];
+        ct.style.color = [255, 255, 255, 255];
+        ct.captions.push(filmcraft_project::Caption {
+            id: filmcraft_project::ClipId(1),
+            start: Tick::ZERO,
+            duration: Tick(TICKS_PER_SECOND),
+            text: "HDR".into(),
+            speaker: None,
+            cue_id: None,
+            settings: String::new(),
+        });
+        p.sequence_mut(seq).unwrap().caption_tracks.push(ct);
+        seq
+    };
+    let hdr_cap = add_caption_seq(&mut p, WorkingSpace::Rec2100Pq);
+    let sdr_cap = add_caption_seq(&mut p, WorkingSpace::Rec709);
+    let peak_r = |img: &Image| img.px.as_chunks::<4>().0.iter().map(|px| px[0]).fold(0.0f32, f32::max);
+    let cap_hdr_300 = peak_r(&render_sequence(&p, hdr_cap, Tick::ZERO, RenderOptions { captions: true, ..opts_300 }, &map));
+    let cap_hdr_203 = peak_r(&render_sequence(&p, hdr_cap, Tick::ZERO, RenderOptions { captions: true, ..opts_203 }, &map));
+    let cap_sdr_300 = peak_r(&render_sequence(&p, sdr_cap, Tick::ZERO, RenderOptions { captions: true, ..opts_300 }, &map));
+    assert!((cap_hdr_300 - want_scale).abs() < 1e-2, "HDR caption 300 nits should scale to {want_scale}, got {cap_hdr_300}");
+    assert!((cap_hdr_203 - 1.0).abs() < 1e-2, "HDR caption 203 nits should stay 1.0, got {cap_hdr_203}");
+    assert!((cap_sdr_300 - 1.0).abs() < 1e-2, "SDR caption ignores hdr_graphics_white_nits, got {cap_sdr_300}");
+}
+
+#[test]
+fn hdr_captions_are_tone_mapped_for_sdr_display_and_rolled_off_for_hdr_display() {
+    use filmcraft_color::{ColorPipeline, DisplayTarget, OutputTransform, REFERENCE_WHITE_NITS, WorkingSpace};
+
+    let mut p = Project::new("cap-tm");
+    let map = SourceMap::default();
+    let rate = FrameRate::FPS_24;
+    let make_cap_seq = |p: &mut Project, working: WorkingSpace, color: [u8; 4]| {
+        let seq = p.new_sequence(
+            "cap",
+            SequenceSettings { width: 160, height: 90, frame_rate: rate, color: ColorPipeline { working, ..ColorPipeline::REC709 }, ..Default::default() },
+            0,
+            0,
+            None,
+        );
+        let mut ct = filmcraft_project::CaptionTrack::new(filmcraft_project::TrackId(1), "Subtitle".into(), filmcraft_project::CaptionFormat::Subtitle);
+        ct.style.background = true;
+        ct.style.background_color = color;
+        ct.style.color = color;
+        ct.captions.push(filmcraft_project::Caption {
+            id: filmcraft_project::ClipId(1),
+            start: Tick::ZERO,
+            duration: Tick(TICKS_PER_SECOND),
+            text: "CAP".into(),
+            speaker: None,
+            cue_id: None,
+            settings: String::new(),
+        });
+        p.sequence_mut(seq).unwrap().caption_tracks.push(ct);
+        seq
+    };
+
+    let pq_white = make_cap_seq(&mut p, WorkingSpace::Rec2100Pq, [255, 255, 255, 255]);
+    let hlg_white = make_cap_seq(&mut p, WorkingSpace::Rec2100Hlg, [255, 255, 255, 255]);
+    let sdr_white = make_cap_seq(&mut p, WorkingSpace::Rec709, [255, 255, 255, 255]);
+    let peak_pixel = |img: &Image| img.px.as_chunks::<4>().0.iter().copied().filter(|px| px[3] > 0.99).max_by(|a, b| a[0].total_cmp(&b[0])).unwrap();
+
+    let scale_300 = 300.0 / REFERENCE_WHITE_NITS as f32;
+    let pq_pipe = ColorPipeline { working: WorkingSpace::Rec2100Pq, ..ColorPipeline::REC709 };
+    let hlg_pipe = ColorPipeline { working: WorkingSpace::Rec2100Hlg, ..ColorPipeline::REC709 };
+    let expected_pq_sdr = OutputTransform::display(&pq_pipe).apply([scale_300; 3]);
+    let expected_hlg_sdr = OutputTransform::display(&hlg_pipe).apply([scale_300; 3]);
+
+    // DisplayTarget::Sdr must run captions through the sequence's SDR display tone map (<= 1.0),
+    // NOT composite unmapped 300/203 ≈ 1.478 values after SDR tone mapping.
+    let sdr_opts_300 = RenderOptions { captions: true, display_target: DisplayTarget::Sdr, hdr_graphics_white_nits: 300.0, ..Default::default() };
+    let pq_sdr_px = peak_pixel(&render_sequence(&p, pq_white, Tick::ZERO, sdr_opts_300, &map));
+    assert!(pq_sdr_px[0] <= 1.0 && (pq_sdr_px[0] - expected_pq_sdr[0]).abs() < 1e-2, "PQ SDR caption {pq_sdr_px:?} vs expected {expected_pq_sdr:?}");
+    let hlg_sdr_px = peak_pixel(&render_sequence(&p, hlg_white, Tick::ZERO, sdr_opts_300, &map));
+    assert!(hlg_sdr_px[0] <= 1.0 && (hlg_sdr_px[0] - expected_hlg_sdr[0]).abs() < 1e-2, "HLG SDR caption {hlg_sdr_px:?} vs expected {expected_hlg_sdr:?}");
+
+    // Plain SDR sequence stays untouched at 1.0.
+    let sdr_px = peak_pixel(&render_sequence(&p, sdr_white, Tick::ZERO, sdr_opts_300, &map));
+    assert!((sdr_px[0] - 1.0).abs() < 1e-3, "SDR sequence caption must stay 1.0: {sdr_px:?}");
+
+    // HDR display with explicit headroom still rolls off captions after compositing.
+    let rolled_opts =
+        RenderOptions { captions: true, display_target: DisplayTarget::HdrScRgb { headroom: Some(1.2) }, hdr_graphics_white_nits: 300.0, ..Default::default() };
+    let rolled_px = peak_pixel(&render_sequence(&p, pq_white, Tick::ZERO, rolled_opts, &map));
+    let expected_rolled = filmcraft_color::roll_off_hdr([scale_300; 3], 1.2);
+    assert!(
+        rolled_px[0] > 1.0 && rolled_px[0] <= 1.2 && (rolled_px[0] - expected_rolled[0]).abs() < 1e-2,
+        "HDR rolled caption {rolled_px:?} vs expected {expected_rolled:?}"
+    );
+}
+
+#[test]
+fn hdr_graphic_converts_srgb_primaries_to_working_space_matching_color_matte() {
+    use filmcraft_color::{ColorPipeline, DisplayTarget, REFERENCE_WHITE_NITS, WorkingSpace};
+    use filmcraft_project::graphic::new_shape_layer;
+
+    let rate = FrameRate::FPS_24;
+    for working in [WorkingSpace::Rec2100Pq, WorkingSpace::Rec2100Hlg] {
+        for color in [[1.0f32, 0.0, 0.0, 1.0], [0.0, 1.0, 0.0, 1.0]] {
+            let mut p = Project::new("primaries");
+            let mut map = SourceMap::default();
+            let matte_src = GeneratorSource::new(Generator::ColorMatte { color }, 32, 32, rate, Tick(10 * TICKS_PER_SECOND));
+            let matte_info = matte_src.info().clone();
+            let matte_item = p.add_item(
+                "matte",
+                Label::Iris,
+                ItemKind::Media(Box::new(MediaClip {
+                    media: MediaRef::Generator(matte_src.generator.clone()),
+                    info: matte_info,
+                    interpret: Default::default(),
+                    mark_in: None,
+                    mark_out: None,
+                    markers: vec![],
+                    offline: false,
+                    proxy: None,
+                    identity: None,
+                })),
+                None,
+            );
+            map.0.insert(matte_item, Arc::new(matte_src) as SharedSource);
+
+            let gfx_item = p.add_item("gfx", Label::Rose, ItemKind::Graphic { width: 32, height: 32, rate }, None);
+            let make_seq = |p: &mut Project, item: ItemId, with_shape: bool, with_fx: bool| {
+                let seq = p.new_sequence(
+                    "s",
+                    SequenceSettings {
+                        width: 32,
+                        height: 32,
+                        frame_rate: rate,
+                        color: ColorPipeline { working, ..ColorPipeline::REC709 },
+                        ..Default::default()
+                    },
+                    1,
+                    0,
+                    None,
+                );
+                let clip_id = place(p, seq, 0, item, 0, 24);
+                if with_shape {
+                    let mut shape = new_shape_layer(0, Vec2::new(16.0, 16.0), Vec2::new(32.0, 32.0), vec![]);
+                    shape.params.get_mut("fill_color").unwrap().value = ParamValue::Color(color);
+                    let (_, ti) = p.sequence_mut(seq).unwrap().find_item_mut(clip_id).unwrap();
+                    ti.effects.push(shape);
+                    if with_fx {
+                        ti.effects.push(filmcraft_project::find_effect("gaussian_blur").unwrap().instance());
+                    }
+                }
+                seq
+            };
+
+            let seq_matte = make_seq(&mut p, matte_item, false, false);
+            let seq_gfx = make_seq(&mut p, gfx_item, true, false);
+            let seq_gfx_fx = make_seq(&mut p, gfx_item, true, true);
+
+            let scale = 300.0 / REFERENCE_WHITE_NITS as f32;
+            let modes = [
+                ("working", RenderOptions { working_output: true, hdr_graphics_white_nits: 300.0, ..Default::default() }),
+                (
+                    "hdr_scrgb",
+                    RenderOptions { display_target: DisplayTarget::HdrScRgb { headroom: None }, hdr_graphics_white_nits: 300.0, ..Default::default() },
+                ),
+                ("sdr", RenderOptions { display_target: DisplayTarget::Sdr, hdr_graphics_white_nits: 300.0, ..Default::default() }),
+            ];
+
+            for (label, opts) in modes {
+                let matte_px = render_sequence(&p, seq_matte, Tick::ZERO, opts, &map).get(16, 16);
+                let gfx_px = render_sequence(&p, seq_gfx, Tick::ZERO, opts, &map).get(16, 16);
+                let gfx_fx_px = render_sequence(&p, seq_gfx_fx, Tick::ZERO, opts, &map).get(16, 16);
+                for ch in 0..4 {
+                    assert!((gfx_px[ch] - matte_px[ch]).abs() < 2e-3, "{working:?} {color:?} {label} fast-path ch{ch}: gfx={gfx_px:?} != matte={matte_px:?}");
+                    assert!(
+                        (gfx_fx_px[ch] - matte_px[ch]).abs() < 2e-3,
+                        "{working:?} {color:?} {label} base_layer ch{ch}: gfx_fx={gfx_fx_px:?} != matte={matte_px:?}"
+                    );
+                }
+                if label == "hdr_scrgb" {
+                    // In linear scRGB (BT.709 primaries), sRGB pure red/green roundtrips back to exact
+                    // BT.709 primary scaled by 300/203, with zero negative wide-gamut overshoot.
+                    for ch in 0..3 {
+                        let expected = color[ch] * scale;
+                        assert!((gfx_px[ch] - expected).abs() < 2e-3, "{working:?} {color:?} hdr_scrgb ch{ch}: got {gfx_px:?}, expected {expected}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn render_item_for_display_classified_follows_decoded_proxy_color_space() {
+    use filmcraft_color::{ColorInfo, DisplayTarget, Primaries, REFERENCE_WHITE_NITS, Transfer, pq_inverse_eotf};
+
+    let pq = ColorInfo { transfer: Transfer::Pq, primaries: Primaries::Bt2020, ..ColorInfo::SRGB_FULL };
+    let code = |nits: f32| (pq_inverse_eotf(nits / 10_000.0) * 255.0).round() as u8;
+
+    let mut p = Project::new("proxy-color-classify");
+    let mut sdr_map = SourceMap::default();
+    let master = add_solid_clip(&mut p, &mut sdr_map, "rec709-master", [255, 255, 255], ColorInfo::SRGB_FULL);
+
+    // Simulate a PQ proxy frame served for a Rec. 709 master with no Interpret Footage override.
+    let mut pq_tmp = SourceMap::default();
+    let pq_proxy = add_solid_clip(&mut p, &mut pq_tmp, "pq-proxy", [code(812.0); 3], pq);
+    let mut pq_map = SourceMap::default();
+    pq_map.0.insert(master, pq_tmp.0.remove(&pq_proxy).unwrap());
+
+    let target = DisplayTarget::HdrScRgb { headroom: None };
+    let ref_white = REFERENCE_WHITE_NITS as f32;
+    let (pq_img, pq_is_hdr) = render_item_for_display_classified(&p, master, Tick::ZERO, 1.0, target, ref_white, &pq_map).unwrap();
+    assert!(pq_is_hdr, "decoded PQ proxy frame must classify as HDR content even when master metadata is Rec. 709");
+    assert!(pq_img.get(8, 8)[0] > 3.5, "PQ 812-nit proxy highlights must survive decode: {:?}", pq_img.get(8, 8));
+
+    // Genuine Rec. 709 frame classifies as SDR (`is_hdr == false`).
+    let (_, sdr_is_hdr) = render_item_for_display_classified(&p, master, Tick::ZERO, 1.0, target, ref_white, &sdr_map).unwrap();
+    assert!(!sdr_is_hdr, "decoded Rec. 709 frame must classify as SDR content");
+}

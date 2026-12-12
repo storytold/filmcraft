@@ -98,6 +98,28 @@ pub fn to_display(img: &mut Image, pipe: &ColorPipeline) {
     img.map_rgb(|c, _, _| o.apply(c));
 }
 
+/// Working space → HDR monitor (linear scRGB BT.709 primaries, 1.0 = reference white, wide-gamut
+/// negative channels preserved). When `headroom` is `Some(h)` (`h > 0`), highlights are also
+/// softly rolled off to `h` on the CPU; pass `None` when the GPU presenter owns display roll-off.
+pub fn to_hdr_display(img: &mut Image, pipe: &ColorPipeline, headroom: Option<f32>) {
+    let o = OutputTransform::hdr_scrgb(pipe, headroom);
+    if o.is_identity() {
+        return;
+    }
+    img.map_rgb(|c, _, _| o.apply(c));
+}
+
+/// Working colour pipeline for displaying a standalone source item on an HDR / wide-gamut monitor
+/// without forcing SDR Rec. 709 tone mapping or gamut clipping.
+pub fn hdr_source_pipeline(cs: ColorSpace) -> ColorPipeline {
+    match cs {
+        ColorSpace::Rec2100Pq => ColorPipeline { working: filmcraft_color::WorkingSpace::Rec2100Pq, ..ColorPipeline::REC709 },
+        ColorSpace::Rec2100Hlg => ColorPipeline { working: filmcraft_color::WorkingSpace::Rec2100Hlg, ..ColorPipeline::REC709 },
+        ColorSpace::Rec2020 | ColorSpace::P3D65 => ColorPipeline { wide_gamut: true, ..ColorPipeline::REC709 },
+        _ => ColorPipeline::REC709,
+    }
+}
+
 /// Whether [`to_display`] leaves every picture as it is.
 pub fn display_is_identity(pipe: &ColorPipeline) -> bool {
     pipe.is_plain() || display_transform(pipe).is_identity()

@@ -8,6 +8,7 @@ pub(crate) mod control;
 mod files;
 mod frame;
 mod gpu;
+pub(crate) mod hdr_monitor;
 mod input;
 mod keys;
 mod playback;
@@ -27,6 +28,7 @@ impl FilmcraftApp {
     pub(crate) fn with_frames(mut session: Session, frames: Arc<FrameServer>, ctx: &egui::Context) -> Self {
         session.shortcuts.register_external(menus::external_commands());
         session.shortcuts.register_fixed(crate::framework::fixed_overrides());
+        frames.set_hdr_graphics_white_nits(session.prefs.color.hdr_graphics_white_nits());
         let offer_recovery = !session.recovery_candidates().is_empty();
         let workspace_prefs =
             session.prefs_path.as_ref().and_then(|p| p.parent()).map(|d| dock::WorkspacePrefs::load(&d.join(dock::WORKSPACES_FILE))).unwrap_or_default();
@@ -151,6 +153,8 @@ impl FilmcraftApp {
             media_search: Default::default(),
             transcript_cache: Default::default(),
             gpu: None,
+            surface_hdr: None,
+            hdr_requested: false,
             watched_render: None,
             steady_texts: Default::default(),
             applied_prefs: None,
@@ -545,6 +549,12 @@ impl eframe::App for FilmcraftApp {
         // The one path macOS has: its quit ends the process after this, before `run_native`
         // returns, so the Nightly session record is finished here (and once, everywhere else).
         crate::exit_hook::run_once();
+    }
+
+    /// Linear clear colour on HDR (`Rgba16Float`) surfaces so the background matches egui's linear
+    /// rendering pass; default sRGB gamma clear colour on SDR surfaces.
+    fn clear_color(&self, visuals: &egui::Visuals) -> [f32; 4] {
+        if self.hdr_surface_active() { hdr_monitor::clear_color_linear(visuals.window_fill()) } else { visuals.window_fill().to_normalized_gamma_f32() }
     }
 
     /// Eframe's UI entry: hand the runtime the root's native window, draw `ui_inner`, then show the file panels the
