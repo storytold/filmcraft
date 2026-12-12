@@ -535,7 +535,9 @@ fn start_job(s: &mut Session, label: String, work: Vec<(ItemId, ReservedOutput, 
             Ok(_) => format!("Done in {secs:.1}s"),
             Err(e) => e.clone(),
         };
-        prog.finished.store(true, std::sync::atomic::Ordering::Relaxed);
+        // Release so the flag carries everything the job wrote: poll's Acquire read of it orders the
+        // outputs, the result and (through the queue, which gates the next job) the earlier jobs'
+        prog.finished.store(true, std::sync::atomic::Ordering::Release);
         *res.lock().unwrap_or_else(|x| x.into_inner()) = Some(r);
     };
     // its turn first, on the job's thread, so a queued job holds no pool of threads while it waits
@@ -565,17 +567,20 @@ fn start_job(s: &mut Session, label: String, work: Vec<(ItemId, ReservedOutput, 
 /// Apply the outputs of finished media jobs (attach proxies, switch to transcodes).
 pub fn poll(s: &mut Session) {
     use std::sync::atomic::Ordering;
-    let finished: Vec<usize> = s
-        .media_jobs
-        .iter()
-        .enumerate()
-        .filter(|(_, pj)| s.jobs.iter().find(|j| j.id == pj.job).is_none_or(|j| j.progress.finished.load(Ordering::Relaxed)))
-        .map(|(i, _)| i)
+    // Read the flags from the last job queued back to the first, each Acquire against a Release
+    // store: a job stores its flag before the queue lets the next one run, so once a later job is
+    // seen finished everything ordered before that store — including every earlier job's — is
+    // visible, and an Acquire read is not reordered earlier than the later read it follows.
+    // Reading first to last could show a later job finished while an earlier one's store was still
+    // on its way, and apply the two out of queue order.
+    let finished: Vec<usize> = (0..s.media_jobs.len())
+        .rev()
+        .filter(|&i| s.jobs.iter().find(|j| j.id == s.media_jobs[i].job).is_none_or(|j| j.progress.finished.load(Ordering::Acquire)))
         .collect();
     // taken out from the back, so each index still names its job, and applied in the order they
     // were queued: a proxy job's copy lands as its item's record, so of two jobs on one path the
     // one queued later lands and attaches after the earlier one, not before it
-    let mut done: Vec<_> = finished.into_iter().rev().map(|i| s.media_jobs.remove(i)).collect();
+    let mut done: Vec<_> = finished.into_iter().map(|i| s.media_jobs.remove(i)).collect();
     done.reverse();
     for pj in done {
         let outs = std::mem::take(&mut *pj.outputs.lock().unwrap_or_else(|e| e.into_inner()));
