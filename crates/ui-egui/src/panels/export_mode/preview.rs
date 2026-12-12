@@ -103,6 +103,9 @@ const VIDEO_BLACK: egui::Color32 = egui::Color32::BLACK;
 /// Video has square corners.
 const SQUARE: f32 = 0.0;
 
+/// Room the Export button's label needs beyond its text, both sides together, with some to spare.
+const GO_BUTTON_PADDING: f32 = 40.0;
+
 pub(super) fn preview_column(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq_id: filmcraft_engine::project::ItemId) {
     use craft::ui::buttons::Button;
     use craft::ui::contract::{LeastWidth, Props as _, RowAlign, Show as _, ShowContainer as _, clicked};
@@ -158,6 +161,16 @@ pub(super) fn preview_column(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq_id: 
     } else {
         tl!("Export")
     };
+    // Export, Cancel and Exporting take turns on the Export button: it keeps the width of the widest, so a job starting
+    // does not move it.
+    let go_least = {
+        let font = egui::FontId::proportional(13.0);
+        let widest = [tl!("Export"), tl!("Cancel"), tl!("Exporting")]
+            .into_iter()
+            .map(|text| ui.painter().layout_no_wrap(text.to_string(), font.clone(), egui::Color32::WHITE).size().x)
+            .fold(0.0_f32, f32::max);
+        (widest + GO_BUTTON_PADDING).ceil().clamp(104.0, 400.0) as u16
+    };
     let send = std::cell::Cell::new(false);
     let go = std::cell::Cell::new(false);
     let app = std::cell::RefCell::new(app);
@@ -183,7 +196,7 @@ pub(super) fn preview_column(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq_id: 
                     go.set(clicked(
                         &Button::new(label)
                             .variant(if active { Variant::DANGER } else { craft::ui::buttons::PILL_ACCEPT })
-                            .least_width(LeastWidth::Points(104))
+                            .least_width(LeastWidth::Points(go_least))
                             .enabled(!queue_active)
                             .automation_key("export.button")
                             .show(ui),
