@@ -176,3 +176,41 @@ fn marker_csv_menu_exports_sequence_review_notes() {
     assert_eq!(std::fs::read(direct).unwrap(), csv.as_bytes());
     assert_eq!(asked.requests().len(), 1);
 }
+
+#[test]
+fn chapter_marker_menu_saves_plain_text() {
+    let dir = tempfile::tempdir().unwrap();
+    let asked = Arc::new(ScriptedFiles::held());
+    let mut s = session();
+    s.execute("markers.clearAll", json!({"target":"program"})).unwrap();
+    s.execute("markers.add", json!({"target":"program", "frame":0, "name":"Introduction"})).unwrap();
+    let mut d = Driver::new(s, Some(dir.path().to_path_buf()), asked.clone());
+
+    let menu = d.ok("ui.menu.list", json!({}));
+    let entry = menu.as_array().unwrap().iter().find(|i| i["id"] == "markers.exportChapters").unwrap();
+    assert_eq!(entry["path"], json!(["Markers"]));
+    assert_eq!(entry["enabled"], true);
+    d.ok("ui.menu.invoke", json!({"id":"markers.exportChapters"}));
+    d.frames(3);
+
+    let suggested = asked.requests().last().unwrap().file_name.clone().unwrap();
+    assert!(suggested.ends_with(".txt"), "{suggested}");
+    d.answer_save();
+    assert_eq!(std::fs::read_to_string(dir.path().join(suggested)).unwrap(), "00:00 Introduction\n");
+    assert!(d.app().ui.status.contains("YouTube"));
+}
+
+#[test]
+fn marker_csv_save_cancel_and_disabled_menu_leave_the_session_alone() {
+    let asked = Arc::new(ScriptedFiles::held());
+    let mut d = Driver::new(session(), None, asked.clone());
+    let before = d.harness.state().session.project.clone();
+    assert_eq!(d.ok("ui.menu.invoke", json!({"id":"markers.exportCsv"})), Value::Null);
+    assert_eq!(*d.harness.state().session.project, *before);
+    d.answer_save();
+    assert_eq!(asked.requests().len(), 1);
+    let asked = Arc::new(ScriptedFiles::held());
+    let mut d = Driver::new(Session::default(), None, asked.clone());
+    assert_eq!(d.call("ui.menu.invoke", json!({"id":"markers.exportCsv"}))["ok"], false);
+    assert!(asked.requests().is_empty(), "disabled exports must not open a save dialog");
+}
