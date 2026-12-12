@@ -243,5 +243,8 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
         app.ui.status = craft::ui::runtime::env::Env::of(ui).words::<craft::timeline::ui::TimecodeWords>().message(error);
     }
     edits::apply(app, &ctx, output.edits);
+    if let Some(time) = output.toolbar.as_ref().and_then(|toolbar| menus::time_field(ui, response.rect, toolbar)) {
+        super::time_display::menu(app, ui, &time, "timeline.timecode");
+    }
     menus::show(app, ui, &response);
 }

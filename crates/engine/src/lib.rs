@@ -587,6 +587,9 @@ pub struct Session {
     pub project_instance: Arc<()>,
     pub history: History,
     pub revision: u64,
+    /// How many of those revisions changed only a sequence's time display format, which no picture
+    /// or sound depends on; see [`Session::render_revision`].
+    pub display_only_revisions: u64,
     /// Bumped whenever the session installs a different project document (`file.newProject`,
     /// open/import/recovery/template). Frontends use it to discard UI state (text edits, IME
     /// owners) that belongs to the replaced document even if item ids are reused.
@@ -763,6 +766,30 @@ impl Default for Session {
     }
 }
 
+/// Whether `b` is `a` with nothing changed but the time display format of one or more sequences.
+/// Most edits change no format and are told apart by the first pass alone; only a format change
+/// pays for the full comparison, which copies no sequence's tracks.
+fn only_time_display_differs(a: &Project, b: &Project) -> bool {
+    use filmcraft_project::{ItemKind, ProjectItem};
+    let other_format = |x: &ProjectItem, y: &ProjectItem| {
+        x.id == y.id && matches!((x.as_sequence(), y.as_sequence()), (Some(p), Some(q)) if p.settings.display != q.settings.display)
+    };
+    if a.items.len() != b.items.len() || !a.items.values().zip(b.items.values()).any(|(x, y)| other_format(x, y)) {
+        return false;
+    }
+    // `a` with `b`'s sequence in the place of each one that differs in no more than its format
+    // (an `Arc` clone), so one comparison covers the rest of the project
+    let mut same = a.clone();
+    for (x, y) in same.items.values_mut().zip(b.items.values()) {
+        if let (ItemKind::Sequence(p), ItemKind::Sequence(q)) = (&mut x.kind, &y.kind)
+            && p.differs_only_in_time_display(q)
+        {
+            *p = q.clone();
+        }
+    }
+    same == *b
+}
+
 impl Session {
     pub fn new(services: Arc<dyn Services>) -> Self {
         Self {
@@ -770,6 +797,7 @@ impl Session {
             project_instance: Arc::new(()),
             history: History { limit: 200, ..Default::default() },
             revision: 1,
+            display_only_revisions: 0,
             document_epoch: 0,
             demo_epoch: None,
             saved_revision: 1,
@@ -1229,7 +1257,7 @@ impl Session {
         let old = std::mem::replace(&mut self.project, Arc::new(p));
         // in `one_undo_step`, only the project from before its first edit is kept
         if self.history.one_step_from.is_none_or(|n| self.history.undo.len() <= n) {
-            self.history.undo.push((label.to_string(), old, self.command_origin.clone()));
+            self.history.undo.push((label.to_string(), old.clone(), self.command_origin.clone()));
             if self.history.undo.len() > self.history.limit {
                 self.history.undo.remove(0);
             }
@@ -1238,7 +1266,7 @@ impl Session {
         self.history.merge_key = None;
         self.state = st;
         self.drop_stale_gap();
-        self.bump();
+        self.bump_from(&old);
         Ok(r)
     }
 
@@ -1438,9 +1466,9 @@ impl Session {
         let cur = std::mem::replace(&mut self.project, prev);
         self.take_latest_reads();
         self.fix_media_after_history_change(origin.as_deref(), &cur);
-        self.history.redo.push((label.clone(), cur, origin));
+        self.history.redo.push((label.clone(), cur.clone(), origin));
         self.fix_state();
-        self.bump();
+        self.bump_from(&cur);
         Some(label)
     }
 
@@ -1451,9 +1479,9 @@ impl Session {
         let cur = std::mem::replace(&mut self.project, next);
         self.take_latest_reads();
         self.fix_media_after_history_change(origin.as_deref(), &cur);
-        self.history.undo.push((label.clone(), cur, origin));
+        self.history.undo.push((label.clone(), cur.clone(), origin));
         self.fix_state();
-        self.bump();
+        self.bump_from(&cur);
         Some(label)
     }
 
@@ -1531,6 +1559,22 @@ impl Session {
     fn bump(&mut self) {
         self.revision += 1;
         self.events.push(Event::ProjectChanged { revision: self.revision });
+    }
+
+    /// [`Session::bump`] after an edit, undo or redo that replaced `before`: a change of nothing but
+    /// a sequence's time display format leaves [`Session::render_revision`] where it was.
+    fn bump_from(&mut self, before: &Project) {
+        if only_time_display_differs(before, &self.project) {
+            self.display_only_revisions += 1;
+        }
+        self.bump();
+    }
+
+    /// The revision of what the project renders: it moves with [`Session::revision`] except for a
+    /// change of only a sequence's time display format (Timecode, Feet + Frames, Frames), so frames
+    /// cached for a sequence stay valid when the format is changed, undone or redone.
+    pub fn render_revision(&self) -> u64 {
+        self.revision.saturating_sub(self.display_only_revisions)
     }
 
     pub fn toast(&mut self, msg: impl Into<String>) {

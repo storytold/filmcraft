@@ -332,7 +332,7 @@ fn stroke_colour_pickers_edit_only_the_type_tool_selection() {
     // Wait for background rendering before the optional screenshot. The colour and undo
     // assertions above do not need a finished monitor frame when this runs headless in the suite.
     if shots_dir().is_some() {
-        let revision = d.harness.state().session.revision;
+        let revision = d.harness.state().session.render_revision();
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
         while d.harness.state().program_picture().is_none_or(|k| k.revision != revision) && std::time::Instant::now() < deadline {
             d.frames(1);

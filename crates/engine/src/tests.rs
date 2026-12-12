@@ -249,6 +249,27 @@ fn sequence_settings_video_display_format() {
     }
 }
 
+/// The display format is not in any picture, so changing it, and undoing and redoing that, leaves
+/// the render revision (what frame caches are keyed on) where it was. A change of the picture
+/// moves it, also when the same edit changes the format.
+#[test]
+fn a_display_format_change_keeps_the_render_revision() {
+    let mut s = demo();
+    let (render, revision) = (s.render_revision(), s.revision);
+    s.execute("sequence.settings", json!({"videoDisplay": "frames"})).unwrap();
+    assert_eq!(s.render_revision(), render, "format");
+    assert!(s.undo().is_some());
+    assert_eq!(s.render_revision(), render, "undo");
+    assert!(s.redo().is_some());
+    assert_eq!(s.render_revision(), render, "redo");
+    assert!(s.revision > revision, "each is still a change of the project");
+    s.execute("sequence.settings", json!({"videoDisplay": "feet35", "width": 1280})).unwrap();
+    let resized = s.render_revision();
+    assert!(resized > render, "format and frame size in one edit");
+    assert!(s.undo().is_some());
+    assert!(s.render_revision() > resized, "undoing it changes the picture back");
+}
+
 #[test]
 fn sequence_settings_timecode_render_quality_and_colour() {
     let mut s = demo();

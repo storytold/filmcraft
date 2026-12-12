@@ -65,6 +65,7 @@ pub(crate) mod shortcuts;
 pub mod slip_monitor;
 pub mod speech_model;
 pub mod text;
+pub mod time_display;
 pub mod timecode;
 pub mod timeline;
 pub mod timeline_automation;

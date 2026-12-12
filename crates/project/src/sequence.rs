@@ -178,6 +178,48 @@ pub struct Sequence {
     pub split: SplitMarks,
 }
 
+impl Sequence {
+    /// Whether `other` has another time display format and is otherwise this sequence.
+    pub fn differs_only_in_time_display(&self, other: &Sequence) -> bool {
+        // every field by name, so that a new one has to be compared here too
+        let Sequence {
+            settings,
+            video_tracks,
+            audio_tracks,
+            markers,
+            mark_in,
+            mark_out,
+            work_area,
+            start_timecode,
+            master_volume_db,
+            master_effects,
+            master_mixer,
+            submix_tracks,
+            caption_tracks,
+            multicam,
+            merged,
+            split,
+        } = self;
+        settings.display != other.settings.display
+            && SequenceSettings { display: other.settings.display, ..settings.clone() } == other.settings
+            && *video_tracks == other.video_tracks
+            && *audio_tracks == other.audio_tracks
+            && *markers == other.markers
+            && *mark_in == other.mark_in
+            && *mark_out == other.mark_out
+            && *work_area == other.work_area
+            && *start_timecode == other.start_timecode
+            && *master_volume_db == other.master_volume_db
+            && *master_effects == other.master_effects
+            && *master_mixer == other.master_mixer
+            && *submix_tracks == other.submix_tracks
+            && *caption_tracks == other.caption_tracks
+            && *multicam == other.multicam
+            && *merged == other.merged
+            && *split == other.split
+    }
+}
+
 /// Where the span an Out mark closes ends. An Out mark is the start of the last frame the span
 /// keeps, so the span ends one frame of `rate` after it. `None` without an Out mark: the span then
 /// runs to the end of whatever is marked, which only the caller knows.

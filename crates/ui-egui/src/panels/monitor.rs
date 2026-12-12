@@ -71,7 +71,7 @@ fn prepare_picture(app: &mut FilmcraftApp, ctx: &egui::Context, which: Which, mv
     let frame = rate.frame_at(time);
     let rev = match target {
         Target::Item(i) => app.item_revision(i),
-        _ => app.session.revision,
+        _ => app.session.render_revision(),
     };
     let size_key = (scale * 1000.0) as u32;
     let channel = display.is_channel();

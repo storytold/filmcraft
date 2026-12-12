@@ -226,7 +226,7 @@ fn show_body(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, clips: &[(Cl
         super::empty_state(tl!("(no sequences)")).show(ui);
         return;
     };
-    let format = TimeFormat::timecode(seq.settings.frame_rate.sane()).drop_frame(seq.settings.drop_frame);
+    let format = TimeFormat::timecode(seq.settings.frame_rate.sane()).drop_frame(seq.settings.drop_frame).display(seq.settings.display);
     let track = seq.find_item(*clip).map(|(id, _)| id.0).unwrap_or_default();
     let start = it.start;
     let end = start + Tick(it.duration.0.max(1));

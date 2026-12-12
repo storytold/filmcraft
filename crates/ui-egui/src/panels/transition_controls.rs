@@ -241,7 +241,7 @@ fn timeline(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, id: Transitio
     let Some(x) = track.transitions.iter().find(|x| x.id == id) else { return };
     let Some((lo, cut, hi)) = trn::bounds(track, x) else { return };
     let rate = seq.settings.frame_rate.sane();
-    let format = TimeFormat::timecode(rate).drop_frame(seq.settings.drop_frame);
+    let format = TimeFormat::timecode(rate).drop_frame(seq.settings.drop_frame).display(seq.settings.display);
     let half = x.duration.max(rate.frame_duration()).max(Tick(1)).mul_ratio(3, 2);
     let view_range = TimeRange::from_bounds(cut - half, cut + half);
     let ends = match (x.from, x.to) {

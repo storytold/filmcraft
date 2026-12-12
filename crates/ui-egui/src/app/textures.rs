@@ -74,9 +74,9 @@ impl FilmcraftApp {
     /// Cache revision of a project item's own frames. Media, and a subclip through the chain of
     /// subclips it ends in, change only when the media's pictures do
     /// ([`filmcraft_engine::MediaPool::picture_key`]), so their frames survive unrelated edits;
-    /// other items (sequences) follow the project revision.
+    /// other items (sequences) follow the project's render revision.
     pub fn item_revision(&self, item: filmcraft_project::ItemId) -> u64 {
-        self.session.media.picture_key(&self.session.project, item).unwrap_or(self.session.revision)
+        self.session.media.picture_key(&self.session.project, item).unwrap_or_else(|| self.session.render_revision())
     }
 
     /// Get a thumbnail texture for an item at a media time (requested at low priority).

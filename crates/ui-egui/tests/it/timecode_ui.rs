@@ -4,6 +4,7 @@
 //! Timecode panel's marked-span rows read the span the marks give everywhere else.
 
 use crate::support::{Drive, bars_and_subclip, builder, demo_session, driver, launch, start};
+use egui_kittest::kittest::Queryable as _;
 use filmcraft_project::{ClipId, ItemId};
 use filmcraft_time::{FrameRate, Tick, TimeDisplay, format_time, parse_timecode};
 use filmcraft_ui_egui::FilmcraftApp;
@@ -241,4 +242,99 @@ fn the_program_media_row_reads_a_subclip_clip_as_its_movie() {
     let movie = at(&mut app, rate.tick_of(7));
     assert_ne!(movie, "--:--:--:--", "the movie's clip is under the playhead");
     assert_eq!(at(&mut app, rate.tick_of(57)), movie);
+}
+
+/// The display format of the active sequence.
+fn display(d: &Driver) -> TimeDisplay {
+    d.harness.state().session.active_sequence().unwrap().settings.display
+}
+
+/// The time the element `id` reads, as a screen reader hears it.
+fn shown(d: &Driver, id: &str) -> String {
+    d.harness.query_by(|n| n.author_id() == Some(id)).and_then(|n| n.value()).unwrap_or_else(|| panic!("{id} has a value"))
+}
+
+// #5163: the display format is chosen on the time itself, without opening Sequence Settings.
+#[test]
+fn right_clicking_the_time_picks_the_display_format() {
+    let mut d = Driver::with_source();
+    d.set_frame(48);
+    let times = ["timeline.timecode", "program.timecode"];
+    let timecode = shown(&d, times[0]);
+    for id in ["timeline.timecode", "program.timecode", "source.timecode"] {
+        for (pick, format) in [("frames", TimeDisplay::Frames), ("timecode", TimeDisplay::Timecode)] {
+            d.ok("ui.click", json!({"id": id, "button": "right"}));
+            d.frames(2);
+            d.ok("ui.click", json!({"id": format!("{id}.display.{pick}")}));
+            d.frames(2);
+            assert_eq!(display(&d), format, "{id}");
+            let want = if format == TimeDisplay::Frames { "48" } else { timecode.as_str() };
+            for time in times {
+                assert_eq!(shown(&d, time), want, "{time} after the menu of {id}");
+            }
+        }
+    }
+    assert_eq!(d.frame(), 48, "the playhead stays");
+    // picking the format it is in already is no edit
+    let revision = d.harness.state().session.revision;
+    d.ok("ui.click", json!({"id": "program.timecode", "button": "right"}));
+    d.frames(2);
+    d.ok("ui.click", json!({"id": "program.timecode.display.timecode"}));
+    d.frames(2);
+    assert_eq!(d.harness.state().session.revision, revision);
+    // one undo step each, as in the dialog
+    d.exec("edit.undo", json!({}));
+    assert_eq!(display(&d), TimeDisplay::Frames);
+}
+
+// #3524: a time outside the Timeline and the Source and Program monitors is shown in the
+// sequence's display format too.
+#[test]
+fn the_reference_monitor_time_follows_the_display_format() {
+    let mut d = Driver::with_source();
+    d.ok("ui.panel.show", json!({"panel": "ReferenceMonitor"}));
+    d.set_frame(0);
+    let timecode = shown(&d, "reference.timecode");
+    assert_eq!(timecode, shown(&d, "timeline.timecode"), "parked at the start, where the playhead is");
+    for format in ["feet35", "frames"] {
+        d.exec("sequence.settings", json!({"videoDisplay": format}));
+        d.frames(3);
+        assert_eq!(shown(&d, "reference.timecode"), shown(&d, "timeline.timecode"), "{format}");
+        assert_ne!(shown(&d, "reference.timecode"), timecode, "{format}");
+    }
+}
+
+/// Closing the menu leaves the time untyped, so Space still plays; a field reached by the keyboard
+/// keeps the focus its menu took.
+#[test]
+fn the_display_format_menu_leaves_the_keyboard_as_it_was() {
+    let mut d = Driver::with_source();
+    d.set_frame(48);
+    for id in ["timeline.timecode", "program.timecode"] {
+        for pick in [true, false] {
+            d.ok("ui.click", json!({"id": id, "button": "right"}));
+            d.frames(2);
+            if pick {
+                d.ok("ui.click", json!({"id": format!("{id}.display.frames")}));
+            } else {
+                d.ok("ui.key", json!({"key": "Escape"}));
+            }
+            d.frames(4);
+            for playing in [true, false] {
+                d.ok("ui.key", json!({"key": "Space"}));
+                d.frames(2);
+                assert_eq!(d.harness.state().playback.playing, playing, "{id}, picked: {pick}");
+            }
+        }
+        d.ok("ui.focus", json!({"id": id}));
+        d.frames(2);
+        d.ok("ui.key", json!({"key": "F10", "modifiers": {"shift": true}}));
+        d.frames(2);
+        assert!(d.has(&format!("{id}.display.frames")), "Shift+F10 opens the menu of {id}");
+        d.ok("ui.key", json!({"key": "Escape"}));
+        d.frames(4);
+        assert!(d.harness.ctx.egui_wants_keyboard_input(), "{id} keeps the focus");
+        d.ok("ui.key", json!({"key": "Escape"}));
+        d.frames(2);
+    }
 }

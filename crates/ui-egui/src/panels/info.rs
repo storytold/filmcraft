@@ -5,7 +5,7 @@ use craft::ui::display::{Divider, Elide, Text};
 use craft::ui::form::{Field, FieldGroup};
 use craft::ui::layout_components::Stack;
 use craft::ui::runtime::env::with_env;
-use filmcraft_time::{TimeDisplay, format_time};
+use filmcraft_time::format_time;
 
 use crate::FilmcraftApp;
 
@@ -58,7 +58,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
                                 line(ui, tl!("Audio"), format!("{} Hz - {} ch - {}", audio.sample_rate, audio.channels, audio.codec));
                             }
                         }
-                        line(ui, tl!("Duration"), format_time(item.duration(), rate, false, TimeDisplay::Timecode, 48000));
+                        line(ui, tl!("Duration"), format_time(item.duration(), rate, false, super::time_display::current(app), 48000));
                     }
                     if let Some(seq) = sequence {
                         if item.is_some() {
@@ -81,7 +81,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
                         line(
                             ui,
                             tl!("Playhead"),
-                            format_time(app.session.playhead(), seq.settings.frame_rate, seq.settings.drop_frame, TimeDisplay::Timecode, 48000),
+                            format_time(app.session.playhead(), seq.settings.frame_rate, seq.settings.drop_frame, seq.settings.display, 48000),
                         );
                         for (i, track) in seq.video_tracks.iter().enumerate().rev() {
                             line(ui, tlf!("Video {n}", n = i + 1), track.item_at(app.session.playhead()).map(|clip| clip.name.clone()).unwrap_or_default());
