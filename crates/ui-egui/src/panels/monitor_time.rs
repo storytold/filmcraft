@@ -5,14 +5,13 @@ use craft::timeline::{
     ui::{DragEvent, MarkerEdit, MarkerStrip, RangeGrab, RulerLook, RulerWithMarkers, TimelineRuler, TimelineView, WaveData, WaveformStrip},
 };
 use craft::ui::contract::overlay::Anchor;
-use craft::ui::contract::{Bind, Props as _, Show as _, ShowContainer as _};
+use craft::ui::contract::{Bind, Gap, Props as _, Show as _, ShowContainer as _};
 use craft::ui::layout_components::Stack;
 use craft::ui::menu::Menu;
 use filmcraft_engine::{
     clip_ops::source_view,
     source_monitor::{RangeEdge, adjust_range},
 };
-use filmcraft_project::marked_end;
 use filmcraft_time::{FrameRate, Tick};
 use serde_json::json;
 
@@ -94,7 +93,7 @@ pub(crate) fn strip(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which, ctx
         .follow(follow, playing, ctx.time)
         .bar_keys(format!("{prefix}.zoomBar"), format!("{prefix}.zoomBar.track"))
         .show(ui, |ui, _| {
-            Stack::new().fill_width().show(ui, |ui, _| {
+            Stack::new().fill_width().gap(Gap::Section).show(ui, |ui, _| {
                 let strip = MarkerStrip::new(tl!("Markers"), &shown).automation_key(prefix);
                 let ruler = TimelineRuler::new(tl!("Time ruler"), Bind::bound(&mut playhead))
                     .look(RulerLook::Monitor)
@@ -108,6 +107,8 @@ pub(crate) fn strip(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which, ctx
                 let (strip, ruler) = RulerWithMarkers::new(strip, ruler).show(ui);
                 marker_output = Some(strip);
                 ruler_output = Some(ruler);
+                // room under the ticks, so the zoom bar stands clear of them
+                Stack::new().fill_width().show(ui, |_, _| {});
             });
         });
     save_view(app, which, ctx, width, time_view, fitted);
@@ -205,8 +206,8 @@ pub(crate) fn waveform(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which, 
     // The strip's origin, so the room its fit leaves before the origin stays and the wave lines up under the strip.
     let output = TimelineView::new(tl!("Time"), Bind::bound(&mut view), ctx.format, ctx.end).plain().fit_origin(ctx.origin).show(ui, |ui, _| {
         let mut wave = WaveformStrip::new(tl!("Waveform"), data)
-            // the strip shades up to where the marked span ends; the ruler, given the Out mark, adds that frame itself
-            .in_out((ctx.mark_in, marked_end(ctx.mark_out, ctx.rate)))
+            // like the ruler, the strip takes the Out mark and adds its frame itself
+            .in_out((ctx.mark_in, ctx.mark_out))
             .playhead(Bind::bound(&mut playhead))
             .automation_key(format!("{}.waveform", monitor_view::prefix(which)));
         if let Some((payload, preview)) = &drag {

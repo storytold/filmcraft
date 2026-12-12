@@ -3,7 +3,7 @@
 use super::moves::{self, BinCopy, MoveBackup, Side};
 use super::{
     FORMAT, MANIFEST_LIMIT, Manifest, ROOT, assemble, check_hash, check_manifest, check_record_count, decode_at, digest, invalid, load_payload, materialize,
-    overlay, read_member, read_records, recovery, revisions,
+    overlay, read_member, read_records, recovery, retention, revisions,
 };
 use crate::{FORMAT_ID, Loaded, MAX_PROJECT_BYTES, SCHEMA_VERSION};
 use craft_fcproj_format::{EnvelopeOut, records::ProjectRecords};
@@ -21,7 +21,7 @@ use std::{fs, io};
 /// JSON reader takes 128.
 const MAX_BIN_DEPTH: usize = 40;
 /// More than the JSON that joins one record to the others in a standard document.
-const JOIN_BYTES: u64 = 64;
+pub(super) const JOIN_BYTES: u64 = 64;
 
 /// The revision of a project folder that an editor last opened or saved.
 pub struct FolderSnapshot {
@@ -100,6 +100,10 @@ pub struct TransferSave<'a> {
     pub copies: Vec<BinCopy>,
     /// For a source bin saved: the sequences that left it.
     pub departures: Vec<Departure<'a>>,
+    /// For each sequence moved out of a bin that isn't saved yet, the revision that last saved it
+    /// there ([`Departure::saved_source`]), for [`super::clean_up`] to keep. `None` leaves those
+    /// of the last save.
+    pub pending_sources: Option<BTreeSet<String>>,
 }
 
 impl FolderSnapshot {
@@ -178,10 +182,15 @@ impl FolderSnapshot {
         let Locked { _guard, bytes: prior_bytes, manifest: prior, mut writer } = self.lock()?;
         let stored = self.saved_media_paths.keys().chain(after.saved_media_paths.keys());
         let saved_media_paths = self.media_paths_after(before, after, stored.copied());
+        let stored_sources = prior.revision.as_ref().map(|r| &r.pending_sources).cloned().unwrap_or_default();
+        let pending_sources = transfers.pending_sources.clone().unwrap_or_else(|| stored_sources.clone());
+        // A version that a cleanup could retire before the next save has to be named now.
+        let no_new_sources = pending_sources.is_subset(&stored_sources);
         // Upgrading writes records, so look for nothing to save first.
         if self.schema < SCHEMA_VERSION
             && transfers.copies.is_empty()
             && transfers.departures.is_empty()
+            && no_new_sources
             && saved_media_paths == self.saved_media_paths
             && before_view == after_view
             && before == after
@@ -201,12 +210,13 @@ impl FolderSnapshot {
         let new = (metadata(after, saved_media_paths.clone()), after_view, after);
         next.envelope = writer.save_metadata(&base.envelope, old, new)?;
 
-        if next.same_records(&base) && backups.is_empty() {
+        if next.same_records(&base) && backups.is_empty() && no_new_sources {
             return Ok(SaveResult { revision: self.revision.clone(), bytes: writer.bytes, move_backups: backups });
         }
         writer.check_size(&next)?;
         let mut bytes = writer.bytes;
-        let (revision, saved) = revisions::commit(&writer.folder, (&prior_bytes, &prior), next, backups.clone(), |path, data| {
+        let changes = revisions::Changes { moves: backups.clone(), bins: retention::changed_bins(before, &base, &next), pending_sources };
+        let (revision, saved) = revisions::commit(&writer.folder, (&prior_bytes, &prior), next, changes, |path, data| {
             revisions::publish(path, data)?;
             bytes += data.len() as u64;
             Ok(())
@@ -644,7 +654,7 @@ fn root_of(project: &Project) -> Bin {
 }
 
 /// `project` without its items and bins, but for the root's id.
-fn metadata(project: &Project, saved_media_paths: BTreeMap<ItemId, SavedMediaPaths>) -> Project {
+pub(super) fn metadata(project: &Project, saved_media_paths: BTreeMap<ItemId, SavedMediaPaths>) -> Project {
     // Every field is named, so that a new one has to be placed here.
     let Project {
         name,
@@ -692,7 +702,7 @@ fn envelope(metadata: &Project, view: &ProjectView, project: &Project) -> io::Re
     Ok(value)
 }
 
-fn same_item(before: &ProjectItem, after: &ProjectItem) -> bool {
+pub(super) fn same_item(before: &ProjectItem, after: &ProjectItem) -> bool {
     match (&before.kind, &after.kind) {
         // The timeline is the same one, so don't walk it.
         (ItemKind::Sequence(a), ItemKind::Sequence(b)) if Arc::ptr_eq(a, b) => {

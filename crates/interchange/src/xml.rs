@@ -15,6 +15,7 @@ pub(crate) fn escape(s: &str) -> String {
             '\'' => o.push_str("&apos;"),
             '\r' => o.push_str("&#13;"),
             c if (c as u32) < 0x20 && !matches!(c, '\n' | '\t') => {}
+            '\u{fffe}' | '\u{ffff}' => {}
             c => o.push(c),
         }
     }
@@ -277,6 +278,19 @@ mod tests {
         assert!(s.contains("x&#13;\ny&#13;z"));
         let d = parse(&s).unwrap();
         assert_eq!(child_text(d.root_element(), "v"), Some("x\r\ny\rz"));
+    }
+
+    #[test]
+    fn drops_xml_noncharacters_so_output_parses() {
+        let mut w = XmlWriter::new(None);
+        w.open("a", &[("name", "p\u{fffe}q\u{ffff}r")]);
+        w.text("b", "x\u{fffe}y\u{ffff}z");
+        w.close();
+        let s = w.finish();
+        let d = parse(&s).expect("output must be well-formed");
+        let a = d.root_element();
+        assert_eq!(a.attribute("name"), Some("pqr"));
+        assert_eq!(child_text(a, "b"), Some("xyz"));
     }
 
     #[test]

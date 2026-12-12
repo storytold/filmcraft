@@ -63,6 +63,13 @@ impl ThumbWants {
         *self = ThumbWants::default();
     }
 
+    /// Move the existing head tile with the edge. Asking for each intermediate source frame
+    /// would compete with interactive playback. After release the ordinary path requests the
+    /// committed frame. Never hold a picture across a change of source or camera.
+    fn trim_head(&self, ctx: &egui::Context, key: ThumbKey, original: ThumbKey) -> Option<egui::TextureId> {
+        self.want(ctx, if key.0 == original.0 { original } else { key })
+    }
+
     /// Notes that this pass shows tile `key`, and gives its texture once a pump has uploaded it. A tile no pump has
     /// seen yet asks for another pass, so the pump can fetch it.
     fn want(&self, ctx: &egui::Context, key: ThumbKey) -> Option<egui::TextureId> {
@@ -237,9 +244,23 @@ fn tile_frame(app: &FilmcraftApp, it: &TrackItem, rate: filmcraft_time::FrameRat
         .unwrap_or((it.item, at))
 }
 
+// A reversed In trim changes the duration while keeping source_in fixed. A move
+// preserves duration, and an Out trim preserves start.
+fn leading_trim_tile(it: &TrackItem, stored: &TrackItem, offset: Tick) -> bool {
+    offset == Tick::ZERO && it.start != stored.start && it.duration != stored.duration
+}
+
 /// Video thumbnails under the name band: the head frame, head and tail, or frames side by side across the clip (Show
 /// Video Thumbnails in the wrench menu).
-fn thumbnails(app: &FilmcraftApp, cx: &ContentPainterCx<'_>, face: &ClipFace, it: &TrackItem, rate: filmcraft_time::FrameRate, visible: Rect) {
+fn thumbnails(
+    app: &FilmcraftApp,
+    cx: &ContentPainterCx<'_>,
+    face: &ClipFace,
+    it: &TrackItem,
+    stored: &TrackItem,
+    rate: filmcraft_time::FrameRate,
+    visible: Rect,
+) {
     let body = face.picture;
     let th = Rect::from_min_max(pos2(body.min.x + 1.0, body.min.y), pos2(body.max.x - 1.0, body.max.y - 1.0));
     if th.width() <= 0.0 || th.height() <= 0.0 {
@@ -265,7 +286,14 @@ fn thumbnails(app: &FilmcraftApp, cx: &ContentPainterCx<'_>, face: &ClipFace, it
     cx.clipped(th.intersect(visible), |cx| {
         for (x, w, offset) in tiles {
             let (item, at) = tile_frame(app, it, rate, offset);
-            if let Some(texture) = app.tl.thumbs.want(cx.painter.ctx(), (item, at, THUMBNAIL_WIDTH)) {
+            let key = (item, at, THUMBNAIL_WIDTH);
+            let texture = if leading_trim_tile(it, stored, offset) {
+                let (source, time) = tile_frame(app, stored, rate, Tick::ZERO);
+                app.tl.thumbs.trim_head(cx.painter.ctx(), key, (source, time, THUMBNAIL_WIDTH))
+            } else {
+                app.tl.thumbs.want(cx.painter.ctx(), key)
+            };
+            if let Some(texture) = texture {
                 cx.picture(texture, Rect::from_min_size(pos2(x, th.min.y), vec2(w, th.height())), Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), 0.0);
             }
         }
@@ -298,7 +326,7 @@ pub(super) fn paint(app: &FilmcraftApp, cx: &ContentPainterCx<'_>, face: &ClipFa
     let rate = seq.settings.frame_rate;
     cx.clipped(visible, |cx| {
         if tr.kind == TrackKind::Video && app.ui.timeline.show_thumbnails && w > 20.0 && it.enabled {
-            thumbnails(app, cx, face, it, rate, visible);
+            thumbnails(app, cx, face, it, stored, rate, visible);
         }
         if tr.kind == TrackKind::Audio
             && app.ui.timeline.show_waveforms
@@ -359,6 +387,51 @@ pub(super) fn paint(app: &FilmcraftApp, cx: &ContentPainterCx<'_>, face: &ClipFa
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn trim_head_reversed_in_only() {
+        let mut session = filmcraft_engine::Session::default();
+        session.execute("file.openDemoProject", json!({})).unwrap();
+        let seq = session.active_sequence().unwrap();
+        let frame = seq.settings.frame_rate.frame_duration();
+        let mut stored = seq.video_tracks[0].items[0].clone();
+        stored.reverse = true;
+        let mut preview = stored.clone();
+        filmcraft_edit::move_edge(&mut preview, filmcraft_edit::Edge::In, frame, true);
+        assert_eq!(preview.source_in, stored.source_in);
+        assert_ne!(preview.source_time_at(preview.start), stored.source_time_at(stored.start));
+        assert!(leading_trim_tile(&preview, &stored, Tick::ZERO));
+        assert!(!leading_trim_tile(&preview, &stored, frame));
+        assert!(!leading_trim_tile(&preview, &preview, Tick::ZERO));
+        let mut moved = stored.clone();
+        moved.start += frame;
+        assert!(!leading_trim_tile(&moved, &stored, Tick::ZERO));
+        let mut out = stored.clone();
+        filmcraft_edit::move_edge(&mut out, filmcraft_edit::Edge::Out, -frame, true);
+        assert!(!leading_trim_tile(&out, &stored, Tick::ZERO));
+    }
+
+    #[test]
+    fn trim_head_requests_only_the_original_until_release() {
+        let ctx = egui::Context::default();
+        let mut thumbs = ThumbWants::default();
+        let old = (ItemId(1), Tick::ZERO, THUMBNAIL_WIDTH);
+        let picture = egui::TextureId::Managed(1);
+        thumbs.shown.insert(old, Some(picture));
+        for frame in 1..=120 {
+            let key = (ItemId(1), Tick(frame), THUMBNAIL_WIDTH);
+            assert_eq!(thumbs.trim_head(&ctx, key, old), Some(picture));
+            assert_eq!(thumbs.wanted.take(), vec![old]);
+        }
+        let committed = (ItemId(1), Tick(120), THUMBNAIL_WIDTH);
+        assert_eq!(thumbs.want(&ctx, committed), None);
+        assert_eq!(thumbs.wanted.take(), vec![committed]);
+        let other = (ItemId(2), Tick(1), THUMBNAIL_WIDTH);
+        assert_eq!(thumbs.trim_head(&ctx, other, old), None);
+        assert_eq!(thumbs.wanted.take(), vec![other]);
+        thumbs.clear();
+        assert_eq!(thumbs.trim_head(&ctx, committed, old), None);
+    }
+
     use super::*;
     use filmcraft_project::Sequence;
     use filmcraft_time::TICKS_PER_SECOND;

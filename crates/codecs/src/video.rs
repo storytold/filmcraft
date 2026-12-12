@@ -786,6 +786,9 @@ impl VideoDecoder for ProResDecoder {
         if let Some(t) = filmcraft_color::Transfer::from_code(f.color.transfer) {
             color.transfer = t;
         }
+        if let Some(p) = primaries_from_code(f.color.primaries) {
+            color.primaries = p;
+        }
         let frame = VideoFrame {
             width: f.width,
             height: f.height,
@@ -1340,11 +1343,29 @@ mod prores_color_tests {
     /// One black ProRes 422 HQ frame of `w`×`h` whose header signals the matrix `matrix` (ITU-T
     /// H.273 code point; 2 is unspecified) and leaves primaries and transfer unspecified.
     fn frame(w: u32, h: u32, matrix: u8) -> Vec<u8> {
-        use craft_video::prores::{ChromaFormat, ColorInfo, Encoder, EncoderConfig, Frame, Profile};
+        frame_with(w, h, craft_video::prores::ColorInfo { primaries: 2, transfer: 2, matrix })
+    }
+
+    /// One black ProRes 422 HQ frame of `w`×`h` whose header signals `color`.
+    fn frame_with(w: u32, h: u32, color: craft_video::prores::ColorInfo) -> Vec<u8> {
+        use craft_video::prores::{ChromaFormat, Encoder, EncoderConfig, Frame, Profile};
         let picture = Frame::new(w, h, ChromaFormat::Yuv422, 10, false).expect("valid ProRes test frame");
         let mut cfg = EncoderConfig::new(Profile::Hq, w, h);
-        cfg.color = ColorInfo { primaries: 2, transfer: 2, matrix };
+        cfg.color = color;
         Encoder::with_config(cfg).encode(&picture).expect("encode")
+    }
+
+    /// The primaries a frame header states reach the frame (#5882): without a container colour
+    /// tag they are all the renderer has to tell BT.2020 or P3 D65 SDR from Rec. 709.
+    #[test]
+    fn stated_primaries_are_kept() {
+        use craft_video::prores::ColorInfo;
+        use filmcraft_color::Primaries;
+        for (primaries, want) in [(9, Primaries::Bt2020), (12, Primaries::P3D65), (1, Primaries::Bt709), (2, Primaries::Bt709)] {
+            let decoded = ProResDecoder.decode(&frame_with(1280, 720, ColorInfo { primaries, transfer: 1, matrix: 1 }), 0).expect("decode");
+            let color = decoded.first().map(|d| d.frame.color).expect("one frame");
+            assert_eq!(color.primaries, want, "primaries code {primaries}");
+        }
     }
 
     /// A frame header that leaves the matrix unspecified (ffmpeg's `prores_ks` without colour

@@ -185,3 +185,27 @@ fn dragging_a_clip_to_another_track_carries_its_fade_in_the_preview() {
     let (a1, tr1) = (v2t.items.iter().find(|i| i.id == a0.id).unwrap(), &v2t.transitions[0]);
     assert_eq!(tr1.start.0 - tr0.start.0, a1.start.0 - a0.start.0, "the committed transition moved with the clip");
 }
+
+/// A clip's volume line goes with it while it is dragged, also onto another track (it stayed at the clip's old time).
+#[test]
+fn a_clip_dragged_to_another_track_takes_its_volume_line_along() {
+    let mut d = zoomed(demo_session());
+    d.app().ui.timeline.time.points_per_second = 12.0;
+    d.frames(2);
+    let clip = d.sequence().audio_tracks[0].items[0].id;
+    let row = d.rect("timeline.track.A2.locked").center().y;
+    let key = format!("timeline.clip.{}", clip.0);
+    let (home, line_home) = (d.rect(&key), d.rect(&format!("{key}.volume")));
+    let press = home.left_top() + egui::vec2(home.width() / 3.0, 8.0);
+    d.pointer(press, None);
+    d.pointer(press, Some(true));
+    for step in 1..=6 {
+        d.pointer(pos2(press.x + 4.0 * step as f32, press.y + (row - press.y) * step as f32 / 6.0), None);
+    }
+    d.frames(2);
+    let (clip_now, line) = (d.rect(&key), d.rect(&format!("{key}.volume")));
+    assert!(clip_now.center().y > home.bottom(), "premise: the drag shows the clip on A2");
+    assert!(clip_now.left() - home.left() > 10.0, "premise: the drag shows the clip later");
+    let lag = (line.left() - clip_now.left()) - (line_home.left() - home.left());
+    assert!(lag.abs() < 2.0, "the line {line:?} goes with its clip {clip_now:?}");
+}

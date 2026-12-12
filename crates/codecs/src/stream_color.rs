@@ -49,8 +49,18 @@ pub fn from_codec_config(codec: &CodecConfig) -> Option<ColorCodes> {
 }
 
 fn avc(c: &AvcConfig) -> Option<ColorCodes> {
+    avc_sps(c.sps.iter().map(Vec::as_slice))
+}
+
+/// The colour the first SPS in an H.264 Annex B access unit signals (in-band parameter sets, as
+/// MXF carries them): `None` when the unit has no SPS, or its SPS has no VUI.
+pub fn from_avc_access_unit(au: &[u8]) -> Option<ColorCodes> {
+    avc_sps(filmcraft_bitstream::annexb_nals(au))
+}
+
+fn avc_sps<'a>(nals: impl IntoIterator<Item = &'a [u8]>) -> Option<ColorCodes> {
     // NAL header byte: nal_unit_type 7 is an SPS
-    let nal = c.sps.iter().find(|n| n.first().is_some_and(|h| h & 0x1f == 7))?;
+    let nal = nals.into_iter().find(|n| n.first().is_some_and(|h| h & 0x1f == 7))?;
     let sps = craft_video::h264::decode::params::Sps::parse(&filmcraft_bitstream::unescape_rbsp(nal.get(1..)?)).ok()?;
     let v = sps.vui?;
     Some(ColorCodes { primaries: v.colour_primaries, transfer: v.transfer_characteristics, matrix: v.matrix_coefficients, full_range: Some(v.full_range) })

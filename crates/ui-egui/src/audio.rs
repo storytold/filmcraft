@@ -203,6 +203,20 @@ mod tests {
     }
 
     #[test]
+    fn sequence_scrub_in_both_monitors_keeps_startup_sources() {
+        let (mut session, files, item, seq_id) = proxied_playback();
+        let mut program = super::scrub_mix(&session, seq_id, RATE);
+        let mut source = crate::source_playback::scrub_mix(&session, seq_id, RATE, |err| panic!("{err}")).unwrap().unwrap();
+        let first = mix_buffer(&mut program, 0, &files);
+        assert!(first.iter().all(|&sample| sample < -0.05), "the startup source must be the proxy");
+        assert_eq!(mix_buffer(&mut source, 0, &files), first);
+
+        detach_proxy(&mut session, item);
+        assert_eq!(mix_buffer(&mut program, FRAMES as i64, &files), first);
+        assert_eq!(mix_buffer(&mut source, FRAMES as i64, &files), first);
+    }
+
+    #[test]
     fn unequal_rate_playback_switches_new_pulls_after_detaching_proxy() {
         let (mut session, files, item, seq_id) = proxied_playback();
         let mut mix = playback_mix(&session, seq_id, DEVICE_RATE);

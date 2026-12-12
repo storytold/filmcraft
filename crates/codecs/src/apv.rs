@@ -103,10 +103,13 @@ impl ApvSource {
                 bitrate,
                 hdr: None,
                 color_assumed: Some(assumed),
+                dolby_vision: None,
+                dolby_vision_switches: false,
             }),
             audio_streams: Vec::new(),
             container: "APV".into(),
             start_timecode: None,
+            drop_frame_timecode: false,
             file_size: Some(len),
         };
         Ok(Self { info, bytes, samples, rate, video: GopCache::new(explicit_color) })

@@ -68,9 +68,10 @@ fn import_picked(app: &mut FilmcraftApp, picked: Picked, bin: Option<Value>) {
 }
 
 /// Runs `command` with the first picked path as `path`, sending an error to the status line.
-fn run_on_first(app: &mut FilmcraftApp, picked: &Picked, command: &str) {
+fn run_on_first(app: &mut FilmcraftApp, picked: &Picked, command: &str, mut params: Value) {
     let Some(path) = picked_paths(picked).into_iter().next() else { return };
-    let r = app.session.execute(command, json!({"path": path})).map_err(|e| e.to_string());
+    params["path"] = json!(path);
+    let r = app.session.execute(command, params).map_err(|e| e.to_string());
     report(app, r);
 }
 
@@ -136,10 +137,11 @@ impl FilmcraftApp {
                     move |app, handles| import_handles(app, handles, handle_bin),
                 )
             }
-            // File ▸ Import with Image Sequence: choose the first numbered still
+            // File or Project panel ▸ Import Image Sequence: choose the first numbered still.
             "file.importImageSequence" => {
+                let params = json!({"bin": params.get("bin")});
                 let request = PickRequest::open("import").filter(tl!("Media"), filmcraft_media::STILL_EXTENSIONS);
-                self.pick(request, |app, picked| run_on_first(app, &picked, "file.importImageSequence"))
+                self.pick(request, move |app, picked| run_on_first(app, &picked, "file.importImageSequence", params))
             }
             "file.saveAs" | "file.save" | "file.saveCopy" => {
                 let suggested =
@@ -166,7 +168,7 @@ impl FilmcraftApp {
                     request,
                     move |app, picked| {
                         let Some(path) = picked_paths(&picked).into_iter().next() else { return };
-                        let r = match panels::save_prompts::ask_before_open(app, &ctx, &path, false) {
+                        let r = match panels::save_prompts::ask_before_open(app, &ctx, &path, false, Vec::new()) {
                             Some(asked) => asked,
                             None => app.session.execute("file.open", json!({"path": path})).map_err(|e| e.to_string()),
                         };
@@ -179,7 +181,7 @@ impl FilmcraftApp {
             "graphics.newFromFile" => {
                 let exts: Vec<&str> = filmcraft_media::STILL_EXTENSIONS.iter().chain(filmcraft_media::VIDEO_EXTENSIONS).copied().collect();
                 let request = PickRequest::open("import").filter(tl!("Media"), &exts);
-                self.pick(request, |app, picked| run_on_first(app, &picked, "graphics.newFromFile"))
+                self.pick(request, |app, picked| run_on_first(app, &picked, "graphics.newFromFile", json!({})))
             }
             "captions.import" => {
                 let request = PickRequest::open("captions").filter(tl!("Captions"), &["srt", "vtt", "scc", "mcc", "stl", "ttml", "dfxp", "xml"]);
