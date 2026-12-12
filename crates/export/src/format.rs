@@ -377,6 +377,8 @@ pub struct ExportSettings {
     pub caption_sidecar: Option<String>,
     pub effects: ExportEffects,
     pub metadata: ExportMetadata,
+    /// Include sequence chapter markers in MP4 and MOV video exports.
+    pub include_chapters: bool,
     /// QuickTime and MP4 movies: write a timecode track (`tmcd`) that starts at the sequence's
     /// Start Time, as MXF files always do. Off unless asked for.
     #[serde(default)]
@@ -497,6 +499,7 @@ impl Default for ExportSettings {
             caption_sidecar: None,
             effects: ExportEffects::default(),
             metadata: ExportMetadata::default(),
+            include_chapters: false,
             timecode_track: false,
             reel_name: String::new(),
             h264_pass: H264Pass::Single,

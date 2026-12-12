@@ -231,6 +231,50 @@ fn timecode_track_starts_at_the_sequence_start_time_and_names_the_reel() {
     }
 }
 
+#[test]
+fn mp4_and_mov_export_only_requested_chapters_inside_the_range() {
+    use filmcraft_isobmff::Chapter;
+    use filmcraft_project::{Marker, MarkerId, MarkerKind};
+
+    let (project, seq, sources) = project();
+    let mut project = Arc::unwrap_or_clone(project);
+    let rate = FrameRate::FPS_24;
+    let chapter = |id, frame, name: &str, kind| Marker {
+        id: MarkerId(id),
+        start: rate.tick_of(frame),
+        duration: Tick::ZERO,
+        name: name.into(),
+        comment: String::new(),
+        kind,
+        color: Label::Iris,
+        url: String::new(),
+        author: String::new(),
+        custom_color: None,
+    };
+    project.sequence_mut(seq).unwrap().markers = vec![
+        chapter(1, 6, "Before In", MarkerKind::Chapter),
+        chapter(2, 8, "An ordinary note", MarkerKind::Comment),
+        chapter(3, 9, "Scene two", MarkerKind::Chapter),
+        chapter(4, 12, "At Out", MarkerKind::Chapter),
+    ];
+    let project = Arc::new(project);
+    let range = Some(TimeRange::from_bounds(rate.tick_of(6) + Tick(1), rate.tick_of(12)));
+    let expected = [Chapter { start: 125, title: "Scene two".into() }];
+    for (name, multiplexer, include_chapters) in [
+        ("included-chapters.mp4", Multiplexer::Mp4, true),
+        ("included-chapters.mov", Multiplexer::Mov, true),
+        ("excluded-chapters.mp4", Multiplexer::Mp4, false),
+    ] {
+        let path = tmp(name);
+        let settings = ExportSettings { path: path.clone(), multiplexer, range, include_chapters, include_audio: false, ..Default::default() };
+        export(&project, seq, &settings, &sources, &Progress::default()).unwrap();
+        let bytes = std::fs::read(path).unwrap();
+        let movie = filmcraft_isobmff::open(bytes.as_slice()).unwrap();
+        let want = if include_chapters { expected.as_slice() } else { &[] };
+        assert_eq!(movie.read_chapters(bytes.as_slice()).unwrap(), want, "{name}");
+    }
+}
+
 /// ProRes 4444 / 4444 XQ export (#342): 4:4:4 frames under the `ap4h` / `ap4x` codes, and with
 /// Include Alpha Channel the picture's alpha survives instead of being flattened over black.
 #[test]

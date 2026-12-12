@@ -63,10 +63,10 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use filmcraft_isobmff::{Brand, Mp4Writer, PcmConfig, SampleEntry, TrackConfig, WriteSample, WriterOptions};
-use filmcraft_project::{ItemId, Project};
+use filmcraft_isobmff::{Brand, Chapter, Mp4Writer, PcmConfig, SampleEntry, TrackConfig, WriteSample, WriterOptions};
+use filmcraft_project::{ItemId, MarkerKind, Project};
 use filmcraft_render::SourceProvider;
-use filmcraft_time::FrameRate;
+use filmcraft_time::{FrameRate, TimeRange};
 use rayon::prelude::*;
 
 use crate::audio_out::AudioOut;
@@ -165,6 +165,7 @@ pub struct Exporter {
     settings: ExportSettings,
     f0: i64,
     f1: i64,
+    range: TimeRange,
     /// Next frame to encode.
     next: i64,
     batch: i64,
@@ -354,6 +355,7 @@ impl Exporter {
             pipe,
             f0,
             f1,
+            range,
             next: f0,
             batch: rayon::current_num_threads().clamp(2, 16) as i64,
             overlap: true,
@@ -501,6 +503,26 @@ impl Exporter {
         Ok((start, q.settings.drop_frame))
     }
 
+    fn chapters(&self, movie_timescale: u32) -> Result<Vec<Chapter>> {
+        if !self.settings.include_chapters {
+            return Ok(Vec::new());
+        }
+        let sequence = self.project.sequence(self.seq).ok_or(ExportError::NoSequence)?;
+        let origin = self.pipe.rate.tick_of(self.f0);
+        let mut markers: Vec<_> = sequence.markers.iter().filter(|m| m.kind == MarkerKind::Chapter && self.range.contains(m.start)).collect();
+        markers.sort_by_key(|m| m.start);
+        Ok(markers
+            .into_iter()
+            .enumerate()
+            .map(|(index, marker)| {
+                let offset = (marker.start - origin).to_units_floor(i64::from(movie_timescale));
+                let name = marker.name.trim();
+                let title = if name.is_empty() { format!("Chapter {}", index + 1) } else { name.to_owned() };
+                Chapter { start: u64::try_from(offset).unwrap_or_default(), title }
+            })
+            .collect())
+    }
+
     /// Create the muxer and its tracks (after the first batch was encoded).
     fn open_mux(&mut self) -> Result<()> {
         if self.settings.effective_multiplexer() == crate::Multiplexer::Mkv {
@@ -539,6 +561,7 @@ impl Exporter {
         let file = Out::create(&self.settings)?;
         let mut opts = WriterOptions::new(self.brand);
         opts.metadata = self.settings.metadata.udta();
+        opts.chapters = self.chapters(opts.movie_timescale)?;
         let mut mux = Mp4Writer::new(file, opts).map_err(|e| ExportError::Io(e.to_string()))?;
         let mut vcfg = TrackConfig::new(self.venc.sample_entry(), self.venc.timescale());
         vcfg.media_start = self.venc.media_start();
