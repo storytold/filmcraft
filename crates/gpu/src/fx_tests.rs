@@ -213,6 +213,10 @@ fn cases() -> Vec<(&'static str, Vec<(&'static str, ParamValue)>, bool)> {
         ("bokeh_blur", vec![("amount", fl(30.0)), ("shape", ch(1)), ("rotation", fl(-75.0)), ("highlight", fl(100.0)), ("threshold", fl(40.0))], false),
         ("bokeh_blur", vec![("amount", fl(60.0)), ("shape", ch(5)), ("highlight", fl(300.0)), ("threshold", fl(0.0))], false),
         ("bokeh_blur", vec![("amount", fl(500.0)), ("shape", ch(2))], false),
+        ("highlight_bloom", vec![], false),
+        ("highlight_bloom", vec![("threshold", fl(0.0)), ("radius", fl(0.0)), ("intensity", fl(100.0))], false),
+        ("highlight_bloom", vec![("threshold", fl(72.0)), ("radius", fl(13.0)), ("intensity", fl(200.0))], false),
+        ("highlight_bloom", vec![("threshold", fl(20.0)), ("radius", fl(1000.0)), ("intensity", fl(1000.0))], false),
         ("sharpen", vec![("amount", fl(80.0))], false),
         ("sharpen", vec![("amount", fl(4000.0))], false),
         ("unsharp_mask", vec![("amount", fl(150.0)), ("radius", fl(3.0)), ("threshold", fl(10.0))], true),
@@ -511,6 +515,14 @@ fn gpu_effect_chains_match_cpu() {
             effect("invert", &[("channel", ParamValue::Choice(4))]),
             effect("directional_blur", &[("length", fl(6.0)), ("direction", fl(90.0))]),
         ],
+        // a soft look: contrast, Highlight Bloom, Vignette (the bloom keeps the original between
+        // them)
+        vec![
+            effect("brightness_contrast", &[("contrast", fl(20.0))]),
+            effect("highlight_bloom", &[("threshold", fl(40.0)), ("radius", fl(6.0)), ("intensity", fl(60.0))]),
+            effect("vignette", &[("amount", fl(-35.0))]),
+            effect("highlight_bloom", &[("threshold", fl(70.0)), ("radius", fl(20.0))]),
+        ],
     ];
     for chain in chains {
         let ops: Vec<FxOp> = chain.iter().filter_map(|e| FxOp::eval(e, &cx(Tick::ZERO, 1.0), w as usize, h as usize)).collect();
@@ -593,6 +605,8 @@ fn hostile_parameters_are_bounded() {
         effect("lumetri", &[("temperature", fl(f64::INFINITY))]),
         effect("lumetri", &[("contrast", fl(f64::NAN))]),
         effect("lumetri", &[("vignette_amount", fl(f64::NAN))]),
+        effect("highlight_bloom", &[("threshold", fl(f64::NAN))]),
+        effect("highlight_bloom", &[("intensity", fl(f64::INFINITY))]),
     ];
     for e in &nan {
         let op = FxOp::eval(e, &cx(Tick::ZERO, 1.0), w, h);
@@ -624,6 +638,8 @@ fn hostile_parameters_are_bounded() {
         FxOp::eval(&effect("directional_blur", &[("length", fl(1e30))]), &cx(Tick::ZERO, 1.0), w, h).expect("op"),
         FxOp::eval(&effect("bokeh_blur", &[("amount", fl(1e30))]), &cx(Tick::ZERO, 1.0), w, h).expect("op"),
         FxOp::eval(&effect("bokeh_blur", &[("amount", fl(f64::NAN))]), &cx(Tick::ZERO, 1.0), w, h).expect("op"),
+        FxOp::eval(&effect("highlight_bloom", &[("radius", fl(1e30))]), &cx(Tick::ZERO, 1.0), w, h).expect("op"),
+        FxOp::eval(&effect("highlight_bloom", &[("radius", fl(f64::NAN))]), &cx(Tick::ZERO, 1.0), w, h).expect("op"),
     ];
     let t0 = std::time::Instant::now();
     let (_, _, gpu) = c.effect_image(&frame, &LayerFx { size: (w as u32, h as u32), decimation: 1, turns: 0, ops }).expect("effect image");

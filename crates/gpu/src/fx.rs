@@ -3,9 +3,9 @@
 //! A layer with effects is first drawn from its source (YUV planes or RGBA, through the
 //! compositor's own `fs` shader, so decoding is the same as for a plain layer) into a working
 //! texture of the size the CPU decodes it at; each [`FxOp`] then runs as compute passes that
-//! ping-pong between two working textures (three for Unsharp Mask, which keeps the original);
-//! the last one is drawn into the accumulator with the layer's matrix, opacity and blend mode
-//! like any RGBA layer. Working textures are `Rgba32Float` (the CPU reference's precision) and
+//! ping-pong between two working textures (three for Unsharp Mask and Highlight Bloom, which
+//! keep the original); the last one is drawn into the accumulator with the layer's matrix,
+//! opacity and blend mode like any RGBA layer. Working textures are `Rgba32Float` (the CPU reference's precision) and
 //! pooled per size; layers without effects never touch any of this.
 //!
 //! Box blurs (Gaussian Blur, Camera Blur, the blur inside Unsharp / Sharpen) run per pixel for
@@ -57,6 +57,9 @@ const OP_BOKEH_BOOST: u32 = 33;
 const OP_BOKEH: u32 = 34;
 const OP_BOKEH_UP: u32 = 35;
 const OP_THREE_WAY: u32 = 36;
+const OP_BLOOM_DOWN: u32 = 37;
+const OP_BLOOM_BLUR: u32 = 38;
+const OP_BLOOM_ADD: u32 = 39;
 
 type Target = (wgpu::Texture, wgpu::TextureView);
 
@@ -98,10 +101,11 @@ struct Step {
     code: u32,
     i1: [u32; 4],
     p: [f32; 24],
-    /// Unsharp combine: reads the blurred image and the original.
+    /// Unsharp / Highlight Bloom combine: reads the processed image and the original (as aux).
     combine: bool,
-    /// A blur pass of Unsharp Mask (the original stays untouched until the combine).
-    unsharp_blur: bool,
+    /// A pass before such a combine (Unsharp Mask's blur, Highlight Bloom's grid and blur): the
+    /// original stays untouched until the combine.
+    keep_original: bool,
     /// Bokeh Blur's gather: its kernel (`filmcraft_render::vfx::bokeh_kernel`), read as the aux
     /// texture.
     kernel: Vec<(i32, i32, f32)>,
@@ -112,7 +116,7 @@ fn step(code: u32, i1: [u32; 4], p: &[f32]) -> Step {
     for (d, s) in q.iter_mut().zip(p) {
         *d = *s;
     }
-    Step { run: false, code, i1, p: q, combine: false, unsharp_blur: false, kernel: Vec::new() }
+    Step { run: false, code, i1, p: q, combine: false, keep_original: false, kernel: Vec::new() }
 }
 
 /// Texels a row of a kernel texture holds.
@@ -219,11 +223,29 @@ fn steps(op: &FxOp, w: u32, h: u32) -> Vec<Step> {
                 }
             }
         }
+        FxOp::HighlightBloom { threshold, gain, sigma_q, radius } => {
+            // `gpufx::highlight_bloom`: the quarter grid and its blur in the top-left of the
+            // working textures (the original kept), then the combine adds it to the original
+            let (qw, qh) = filmcraft_render::gpufx::bloom_grid(w as usize, h as usize);
+            let (qw, qh) = (qw as u32, qh as u32);
+            let mut passes = vec![
+                step(OP_BLOOM_DOWN, [qw, qh, 0, 0], &[*threshold]),
+                step(OP_BLOOM_BLUR, [qw, qh, *radius, 0], &[*sigma_q]),
+                step(OP_BLOOM_BLUR, [qw, qh, *radius, 1], &[*sigma_q]),
+            ];
+            for s in &mut passes {
+                s.keep_original = true;
+            }
+            let mut add = step(OP_BLOOM_ADD, [qw, qh, 0, 0], &[*gain]);
+            add.combine = true;
+            passes.push(add);
+            out.extend(passes);
+        }
         FxOp::Unsharp { rx, ry, amount, threshold } => {
             boxes(rx, false, true, &mut out);
             boxes(ry, true, true, &mut out);
             for s in &mut out {
-                s.unsharp_blur = true;
+                s.keep_original = true;
             }
             let mut s = step(OP_UNSHARP, [0; 4], &[*amount, *threshold]);
             s.combine = true;
@@ -490,10 +512,10 @@ impl FxStage {
         let mut orig: Option<usize> = None;
         for s in &all {
             // (an Unsharp without blur passes, radius 0, combines the original with itself)
-            if (s.unsharp_blur || s.combine) && orig.is_none() {
+            if (s.keep_original || s.combine) && orig.is_none() {
                 orig = Some(cur);
             }
-            let keep = if s.unsharp_blur || s.combine { orig } else { None };
+            let keep = if s.keep_original || s.combine { orig } else { None };
             let dst = (0..n).find(|k| *k != cur && Some(*k) != keep)?;
             let kernel = (!s.kernel.is_empty()).then(|| kernel_texture(device, queue, &s.kernel));
             let aux = match (s.combine, orig, &kernel) {

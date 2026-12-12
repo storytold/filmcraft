@@ -574,6 +574,19 @@ pub(super) fn defs() -> Vec<EffectDef> {
                 ch("mode", "Blending Mode", &["Add", "Screen"], 0),
             ],
         ),
+        // A soft bloom: what is brighter than Threshold (display-encoded), averaged over 4x4 blocks,
+        // blurred by a Gaussian of sigma Radius (source pixels) and added back at Intensity. It
+        // runs on the GPU (`gpufx::FxOp::HighlightBloom`), unlike Wonder Glow.
+        video(
+            "highlight_bloom",
+            "Highlight Bloom",
+            LIGHTS,
+            vec![
+                pct("threshold", "Threshold", 50.0),
+                px("radius", "Radius", 10.0, 1000.0, 100.0),
+                fs("intensity", "Intensity", 30.0, (0.0, 1000.0), (0.0, 200.0), "%", 1),
+            ],
+        ),
         // ---- Perspective ----
         video(
             "long_shadow",
@@ -1258,6 +1271,9 @@ mod tests {
         "Twirl (Legacy)",
     ];
 
+    /// Video effects of our own, beyond Premiere's panel, and the folder each sits in.
+    const BEYOND_PREMIERE: &[(&str, &str)] = &[("Lights & Glows", "Highlight Bloom")];
+
     #[test]
     fn premiere_26_video_effects_catalogue() {
         let mut n = 0;
@@ -1279,7 +1295,13 @@ mod tests {
                 continue;
             }
             let listed = CATALOGUE.iter().any(|(cf, names)| *cf == f && names.contains(&d.name));
-            assert!(listed, "{} in {f} is not in Premiere's list", d.name);
+            let ours = BEYOND_PREMIERE.contains(&(f, d.name));
+            assert!(listed || ours, "{} in {f} is not in Premiere's list", d.name);
+        }
+        for (folder, name) in BEYOND_PREMIERE {
+            let d = find_effect_by_name(name).unwrap_or_else(|| panic!("missing {name}"));
+            assert_eq!(d.category, &["Video Effects", *folder], "{name} folder");
+            assert!(CATALOGUE.iter().all(|(_, names)| !names.contains(name)), "{name} is Premiere's");
         }
         for name in LEGACY_NAMES {
             let d = find_effect_by_name(name).unwrap_or_else(|| panic!("missing legacy {name}"));
