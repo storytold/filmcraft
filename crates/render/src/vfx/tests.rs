@@ -2187,3 +2187,25 @@ fn transform_shutter_takes_the_samples_of_its_speed_however_its_keyframes_cut_it
     e.params.get_mut("position").unwrap().keyframes.clear();
     assert_eq!(distort::transform_samples(&img, &e, &cx), 1);
 }
+
+#[test]
+fn transform_shutter_sees_a_flash_far_shorter_than_a_frame() {
+    // opaque only in the middle of the frame, for a thousandth of the shutter
+    let flash = |param: &str, values: [ParamValue; 3]| {
+        let (mut e, img, cx) = sliding_transform();
+        e.params.get_mut("position").unwrap().keyframes.clear();
+        set(&mut e, "shutter_override", ParamValue::Bool(true));
+        setf(&mut e, "shutter_angle", 360.0);
+        let keyframes = [-5_167_969, 0, 5_167_969].into_iter().zip(values.clone()).map(|(from_frame, v)| {
+            let mut key = Keyframe::new(cx.t + Tick(from_frame), v);
+            key.interp = Interpolation::Linear;
+            key
+        });
+        e.params.insert(param.into(), Param { value: values[0].clone(), keyframes: keyframes.collect() });
+        run("transform", &e, &img, &cx).get(64, 16)[0]
+    };
+    let lit = flash("opacity", [0.0, 100.0, 0.0].map(ParamValue::Float));
+    assert!(lit < 0.2, "the picture shows at full opacity: {lit}");
+    let aside = flash("position", [128.0, 160.0, 128.0].map(|x| ParamValue::Vec2(filmcraft_geom::Vec2::new(x, 16.0))));
+    assert!(aside > 0.8, "the picture is drawn where it is only for that moment: {aside}");
+}

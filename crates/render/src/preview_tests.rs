@@ -460,6 +460,27 @@ fn a_blurred_push_under_an_adjustment_that_dips_for_one_frame_is_marked_for_rend
     assert!(dips > opaque + 200.0, "{dips} ms, opaque throughout {opaque} ms");
 }
 
+/// The layer covers the whole frame at frames 39 and 47, a whole turn apart, and not between them.
+#[test]
+fn a_blurred_push_under_an_adjustment_that_turns_is_marked_for_rendering() {
+    let cost = |turn: f64| {
+        let (mut p, seq) = with_transition("push", Some(50.0));
+        let r = FrameRate::FPS_24;
+        let kind = ItemKind::AdjustmentLayer { width: 1920, height: 1080, rate: r, duration: r.tick_of(96) };
+        let layer = p.add_item("Adjustment Layer", Label::Iris, kind, None);
+        let id = place(&mut p, seq, 1, layer, 0, 96);
+        let (_, it) = p.sequence_mut(seq).unwrap().find_item_mut(id).unwrap();
+        let keys = [(31, -turn), (63, 3.0 * turn)].map(|(f, v)| (it.effect_time_at(r.tick_of(f)), v));
+        let rotation = it.effect_mut("motion").unwrap().params.get_mut("rotation").unwrap();
+        for (at, v) in keys {
+            rotation.put_keyframe(at, ParamValue::Float(v));
+        }
+        segment_at(&video_segments(&p, seq), 45).unwrap().cost_ms
+    };
+    let (turns, still) = (cost(360.0), cost(0.0));
+    assert!(turns > still + 200.0, "{turns} ms, standing still {still} ms");
+}
+
 #[test]
 fn a_nest_with_a_blurred_transition_is_marked_for_rendering() {
     let cost = |blur: f64| {
