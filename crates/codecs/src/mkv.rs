@@ -289,7 +289,13 @@ fn audio_info(t: &filmcraft_matroska::Track) -> Option<AudioStreamInfo> {
     let (rate, channels) = filmcraft_media::bounded_audio_dimensions(rate, channels).ok()?;
     // an audio codec without a decoder plays silent: say so in the media info, as MPEG / MXF do (#1422)
     let codec = if audio_decodable(&t.codec) { codec_label(&t.codec) } else { format!("{} (unsupported)", codec_label(&t.codec)) };
-    Some(AudioStreamInfo { sample_rate: rate, channels, codec, bits_per_sample: a.bit_depth.map(|b| b as u32) })
+    Some(AudioStreamInfo {
+        sample_rate: rate,
+        channels,
+        codec,
+        bits_per_sample: a.bit_depth.map(|b| b as u32),
+        name: filmcraft_media::stream_display_name(&t.name),
+    })
 }
 
 /// The track timestamp that media time zero stands for (#715): the earliest start among the
@@ -887,6 +893,8 @@ mod multi_audio_tests {
         }
         let source = super::MkvSource::open("two.mkv", writer.finish().unwrap().into_inner().into()).unwrap();
         assert_eq!(source.info().audio_streams.iter().map(|a| a.sample_rate).collect::<Vec<_>>(), vec![48_000, 24_000]);
+        // the muxed track names ride along on the stream info (#5396)
+        assert_eq!(source.info().audio_streams.iter().map(|a| a.name.as_deref()).collect::<Vec<_>>(), vec![Some("first"), Some("second")]);
         let primary = source.audio(0, 50, 48_000).unwrap();
         let secondary = source.audio_stream(1, 0, 50, 48_000).unwrap();
         assert!((primary.channels[0][20] - 0.25).abs() < 0.001);

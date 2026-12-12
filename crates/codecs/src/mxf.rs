@@ -506,7 +506,16 @@ impl MxfSource {
             }
             let sr = if rate.is_valid() { (rate.num as f64 / rate.den as f64).round() as u32 } else { 48_000 };
             if let Ok((sr, channels)) = filmcraft_media::bounded_audio_dimensions(sr, channels) {
-                audio = Some(AudioStreamInfo { sample_rate: sr, channels, codec: file.tracks[a0].codec.name().into(), bits_per_sample: Some(si0.bits) });
+                // no stream name: the file's audio tracks are combined into this one stream,
+                // and craft-media's EssenceTrack name prefers the package name over the
+                // track name, so it does not reliably name the sound either
+                audio = Some(AudioStreamInfo {
+                    sample_rate: sr,
+                    channels,
+                    codec: file.tracks[a0].codec.name().into(),
+                    bits_per_sample: Some(si0.bits),
+                    name: None,
+                });
             }
         }
         if aframes == u64::MAX {

@@ -502,6 +502,7 @@ impl AviSource {
                 channels,
                 codec: label,
                 bits_per_sample: (w.bits_per_sample > 0).then_some(u32::from(w.bits_per_sample)),
+                name: st.name.as_deref().and_then(filmcraft_media::stream_display_name),
             });
             let state = Mutex::new(AudioState { decoder: None, packets: HashMap::new(), order: Vec::new(), last_decoded: None, bytes: 0 });
             audios.push(AviAudio { stream: s, codec, pieces, first, starts, state });

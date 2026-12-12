@@ -486,6 +486,7 @@ fn from_media(m: &shared::MediaClip, ext: &shared::Ext) -> Result<film::MediaCli
                 channels: a.channels,
                 codec: String::new(),
                 bits_per_sample: a.bits_per_sample,
+                name: None,
             });
             out.sample_rate = a.sample_rate;
             out.channels = a.channels;
