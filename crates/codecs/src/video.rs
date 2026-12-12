@@ -889,7 +889,43 @@ pub fn apv_factory(e: &SampleEntry) -> Option<Result<Box<dyn VideoDecoder>>> {
 }
 
 /// Our DNxHD / DNxHR (VC-3) decoder (every frame is intra; macroblock rows decode in parallel).
-pub struct DnxDecoder;
+#[derive(Default)]
+pub struct DnxDecoder {
+    /// Read DNxHR HQX with the Table D.4 weights (see [`dnx_hqx_written_with_table_d4`]).
+    hqx_table_d4: bool,
+}
+
+/// The compressor name our DNxHR exports carry in their sample entry. Exports from before DNxHR
+/// HQX moved to the Table D.1 weights carry none, which is how the two are told apart.
+pub const DNX_COMPRESSOR_NAME: &str = "FilmCraft DNxHR";
+
+/// What the version of our DNxHR MXF exports ends with in the identification set, where an MXF file
+/// has no compressor name: exports from before DNxHR HQX moved to Table D.1 carry the bare version.
+pub const DNX_MXF_VERSION_MARK: &str = "+hqx-d1";
+
+/// Whether `writer` wrote DNxHR HQX (CID 1271) with the Table D.4 quantisation weights, not the
+/// Table D.1 weights SMPTE ST 2019-1 gives it. A stream does not say which table wrote it, and
+/// read with the other one it loses about 24 dB. `writer` is the compressor name of the sample
+/// entry, or the file's writing tool where the entry names none:
+///
+/// - ffmpeg (`Lavc62.11.100 dnxhd`) used D.4 until libavcodec 63.1.103 on the 9.0 branch and
+///   63.20.100 on the way to 9.1 ("fix incorrect luma and chroma weight table usage for CID 1271").
+///   In MXF, ffmpeg names its libavformat instead (`Lavf62.3.100`), which moved at 63.1.103 and
+///   63.10.100.
+/// - FilmCraft (`FilmCraft 0.21.0`, from `©too` or the MXF identification) used D.4 in every
+///   export that carries no compressor name or [`DNX_MXF_VERSION_MARK`]; later exports carry
+///   [`DNX_COMPRESSOR_NAME`].
+/// - Anything else is read as the standard says.
+pub fn dnx_hqx_written_with_table_d4(writer: &str) -> bool {
+    // the first libavcodec or libavformat minor version with the fix on the way to ffmpeg 9.1
+    let fixed_from = [("Lavc", 20), ("Lavf", 10)].into_iter().find_map(|(library, minor)| Some((writer.strip_prefix(library)?, minor)));
+    if let Some((version, fixed_minor)) = fixed_from {
+        let mut numbers = version.split(|c: char| !c.is_ascii_digit()).map(|n| n.parse::<u32>().ok());
+        let (Some(Some(major)), Some(Some(minor)), Some(Some(micro))) = (numbers.next(), numbers.next(), numbers.next()) else { return false };
+        return (major, minor, micro) < (63, 1, 103) || (major == 63 && (2..fixed_minor).contains(&minor));
+    }
+    writer.strip_prefix("FilmCraft ").is_some_and(|version| version.starts_with(|c: char| c.is_ascii_digit()))
+}
 
 /// Convert a decoded VC-3 frame to a [`VideoFrame`]. RGB (4:4:4) frames are converted to
 /// BT.709 video-range Y'CbCr 4:4:4 at the coded depth.
@@ -941,7 +977,7 @@ pub fn dnx_to_video_frame(f: craft_video::dnx::Frame) -> VideoFrame {
 
 impl VideoDecoder for DnxDecoder {
     fn decode(&mut self, sample: &[u8], pts: i64) -> Result<Vec<DecodedFrame>> {
-        let f = decode_dnx_frame(sample).map_err(|e| CodecError::Decode(e.to_string()))?;
+        let f = decode_dnx_frame(sample, self.hqx_table_d4).map_err(|e| CodecError::Decode(e.to_string()))?;
         Ok(vec![DecodedFrame { pts, frame: dnx_to_video_frame(f), draft: false }])
     }
     fn flush(&mut self) -> Vec<DecodedFrame> {
@@ -957,7 +993,10 @@ impl VideoDecoder for DnxDecoder {
 }
 
 pub fn dnx_factory(e: &SampleEntry) -> Option<Result<Box<dyn VideoDecoder>>> {
-    matches!(e.codec, CodecConfig::Dnx { .. }).then(|| Ok(Box::new(DnxDecoder) as Box<dyn VideoDecoder>))
+    matches!(e.codec, CodecConfig::Dnx { .. }).then(|| {
+        let writer = e.video.as_ref().map_or("", |v| v.compressor_name.as_str());
+        Ok(Box::new(DnxDecoder { hqx_table_d4: dnx_hqx_written_with_table_d4(writer) }) as Box<dyn VideoDecoder>)
+    })
 }
 
 /// Our MPEG-1 / MPEG-2 video decoder (Main / 4:2:2 profile, field and frame pictures).
@@ -1396,11 +1435,12 @@ mod prores_color_tests {
 /// budget would refuse.
 const DNX_MAX_FRAME_BYTES: usize = 1 << 30;
 
-/// Decode one DNx frame with craft-video, keeping FilmCraft's 1 GiB whole-frame limit.
-fn decode_dnx_frame(sample: &[u8]) -> craft_video::dnx::Result<craft_video::dnx::Frame> {
+/// Decode one DNx frame with craft-video, keeping FilmCraft's 1 GiB whole-frame limit. `hqx_table_d4`
+/// reads DNxHR HQX with the weights of a writer that used Table D.4.
+fn decode_dnx_frame(sample: &[u8], hqx_table_d4: bool) -> craft_video::dnx::Result<craft_video::dnx::Frame> {
     let h = craft_video::dnx::probe(sample)?;
     check_dnx_frame_budget(&h)?;
-    craft_video::dnx::decode_frame_with(sample, &dnx_decode_options())
+    craft_video::dnx::decode_frame_with(sample, &craft_video::dnx::DecodeOptions { hqx_table_d4, ..dnx_decode_options() })
 }
 
 /// craft-video decode options with the per-unit plane budget raised to FilmCraft's frame ceiling
@@ -1473,7 +1513,7 @@ mod dnx_resource_tests {
         // header with alpha is refused before any plane is allocated.
         let (_, big) = header_only(16384, 16384, true);
         assert!(craft_video::dnx::probe(&big).is_ok());
-        let err = decode_dnx_frame(&big).unwrap_err().to_string();
+        let err = decode_dnx_frame(&big, false).unwrap_err().to_string();
         assert!(err.contains("memory limit"), "{err}");
     }
 
@@ -1487,6 +1527,60 @@ mod dnx_resource_tests {
         let unit_bytes = 8192 * 4320 * 4 * std::mem::size_of::<u16>();
         assert!(craft_video::dnx::DecodeOptions::default().max_decoded_plane_bytes < unit_bytes);
         assert!(dnx_decode_options().max_decoded_plane_bytes >= unit_bytes);
+    }
+
+    #[test]
+    fn hqx_table_follows_the_writer() {
+        // ffmpeg: Table D.4 before the fix on either branch, Table D.1 from it
+        for old in ["Lavc62.11.100 dnxhd", "Lavc58.134.100 dnxhd", "Lavc63.1.100 dnxhd", "Lavc63.1.102 dnxhd", "Lavc63.2.100 dnxhd", "Lavc63.19.100 dnxhd"] {
+            assert!(dnx_hqx_written_with_table_d4(old), "{old}");
+        }
+        for new in ["Lavc63.1.103 dnxhd", "Lavc63.1.104 dnxhd", "Lavc63.20.100 dnxhd", "Lavc63.24.100 dnxhd", "Lavc64.0.100 dnxhd"] {
+            assert!(!dnx_hqx_written_with_table_d4(new), "{new}");
+        }
+        for old in ["Lavf62.3.100", "Lavf63.1.102", "Lavf63.9.100"] {
+            assert!(dnx_hqx_written_with_table_d4(old), "{old}");
+        }
+        for new in ["Lavf63.1.103", "Lavf63.10.100", "Lavf63.16.100"] {
+            assert!(!dnx_hqx_written_with_table_d4(new), "{new}");
+        }
+        // FilmCraft: an export named only by its `©too` version is an old one
+        assert!(dnx_hqx_written_with_table_d4("FilmCraft 0.21.0"));
+        assert!(!dnx_hqx_written_with_table_d4(DNX_COMPRESSOR_NAME));
+        // anyone else, and a name that cannot be read, gets the standard's table
+        for other in ["", "DNxHR HQX", "Avid DNxHR", "Lavc", "Lavc63", "Lavf", "Lavu62.3.100", "FilmCraft"] {
+            assert!(!dnx_hqx_written_with_table_d4(other), "{other:?}");
+        }
+    }
+
+    #[test]
+    fn the_decoder_reads_hqx_with_the_table_its_entry_names() {
+        let (w, h) = (640u32, 368u32);
+        let mut src = Frame::new(w, h, ChromaFormat::Yuv422, 10, false);
+        for (i, y) in src.y.iter_mut().enumerate() {
+            let (x, line) = (i as u32 % w, i as u32 / w);
+            *y = (64 + (x * 7 + line * 13) % 800 + (x.wrapping_mul(73856093) ^ line.wrapping_mul(19349663)) % 60) as u16;
+        }
+        let mut cfg = craft_video::dnx::EncoderConfig::new(Profile::Hqx, w, h);
+        cfg.bit_depth = 10;
+        let data = Encoder::with_config(cfg).unwrap().encode(&src).unwrap();
+        let luma = |name: &str| {
+            let mut entry = SampleEntry::dnx(filmcraft_isobmff::FourCc(*b"AVdh"), w as u16, h as u16);
+            entry.video.as_mut().unwrap().compressor_name = name.into();
+            let mut decoder = dnx_factory(&entry).unwrap().unwrap();
+            let frame = decoder.decode(&data, 0).unwrap().remove(0).frame;
+            match frame.data {
+                filmcraft_frame::PixelData::Yuv16 { planes, .. } => planes[0].to_vec(),
+                _ => panic!("a 10-bit frame"),
+            }
+        };
+        let error = |decoded: &[u16]| decoded.iter().zip(&src.y).map(|(&a, &b)| (a as f64 - b as f64).powi(2)).sum::<f64>();
+        // the encoder writes Table D.1: read so, the frame is nearer its source than read with D.4
+        let (as_written, as_old_ffmpeg, as_old_filmcraft) = (luma(DNX_COMPRESSOR_NAME), luma("Lavc62.11.100 dnxhd"), luma("FilmCraft 0.21.0"));
+        assert_eq!(as_written, luma(""));
+        assert_eq!(as_written, luma("Lavc63.24.100 dnxhd"));
+        assert_eq!(as_old_ffmpeg, as_old_filmcraft);
+        assert!(error(&as_written) * 1.2 < error(&as_old_ffmpeg), "{} as written, {} with Table D.4", error(&as_written), error(&as_old_ffmpeg));
     }
 }
 

@@ -176,6 +176,21 @@ fn failed_audio_span(packet_start: i64, request_start: i64, duration: u32, reque
     begin..end
 }
 
+/// A DNx sample entry that names no compressor, with the file's writing tool (`©too`) as its name.
+/// The DNx decoder reads DNxHR HQX by its writer (`dnx_hqx_written_with_table_d4`), and our own
+/// older exports name themselves only in `©too`.
+fn named_by_writing_tool(entry: &filmcraft_isobmff::SampleEntry, metadata: &filmcraft_isobmff::Metadata) -> Option<filmcraft_isobmff::SampleEntry> {
+    let video = entry.video.as_ref()?;
+    if !matches!(entry.codec, CodecConfig::Dnx { .. }) || !video.compressor_name.is_empty() {
+        return None;
+    }
+    // the sample entry stores the name in 31 bytes
+    let tool: String = metadata.get("©too")?.chars().take(31).collect();
+    let mut named = entry.clone();
+    named.video.as_mut()?.compressor_name = tool;
+    Some(named)
+}
+
 /// HDR static metadata from the sample entry's `mdcv` / `clli` boxes (0 = unknown).
 fn hdr_metadata(md: Option<&filmcraft_isobmff::MasteringDisplay>, cll: Option<(u16, u16)>) -> Option<filmcraft_color::HdrMetadata> {
     if md.is_none() && cll.is_none() {
@@ -603,7 +618,11 @@ impl VideoSamples for Mp4Video<'_> {
         Some(u64::from(self.src.file.tracks.get(self.track)?.samples.get(i)?.size))
     }
     fn make_decoder(&self) -> crate::Result<Box<dyn VideoDecoder>> {
-        make_video_decoder(&self.src.file.tracks[self.track].entries[0])
+        let entry = &self.src.file.tracks[self.track].entries[0];
+        match named_by_writing_tool(entry, &self.src.file.metadata) {
+            Some(named) => make_video_decoder(&named),
+            None => make_video_decoder(entry),
+        }
     }
 }
 

@@ -222,6 +222,11 @@ struct DnxEncoder {
 impl VideoEncoder for DnxEncoder {
     fn sample_entry(&self) -> SampleEntry {
         let mut e = SampleEntry::dnx(filmcraft_isobmff::FourCc(*b"AVdh"), self.w as u16, self.h as u16);
+        // Our exports from before DNxHR HQX moved to the Table D.1 weights carry no compressor name,
+        // and the decoder reads them by that.
+        if let Some(v) = e.video.as_mut() {
+            v.compressor_name = filmcraft_codecs::video::DNX_COMPRESSOR_NAME.into();
+        }
         self.signal.apply_to(&mut e, true);
         e
     }

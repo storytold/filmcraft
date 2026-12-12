@@ -549,3 +549,49 @@ fn rtmd_fields_reject_drop_frame_skipped_labels() {
     assert_eq!(df30(1, 0, 0), None);
     assert_eq!(df30(1, 0, 2), Some((0, 1, 0, 2, true)));
 }
+
+/// A one-frame 640×368 DNxHR HQX MOV whose sample entry names `compressor` and whose `©too` is
+/// `tool`, with the luma plane it was encoded from.
+fn hqx_mov(compressor: &str, tool: Option<&str>) -> (Arc<[u8]>, Vec<u16>) {
+    use craft_video::dnx::{ChromaFormat, Encoder, EncoderConfig, Frame, Profile};
+    let (w, h) = (640u32, 368u32);
+    let mut src = Frame::new(w, h, ChromaFormat::Yuv422, 10, false);
+    for (i, y) in src.y.iter_mut().enumerate() {
+        let (x, line) = (i as u32 % w, i as u32 / w);
+        *y = (64 + (x * 7 + line * 13) % 800 + (x.wrapping_mul(73856093) ^ line.wrapping_mul(19349663)) % 60) as u16;
+    }
+    let mut cfg = EncoderConfig::new(Profile::Hqx, w, h);
+    cfg.bit_depth = 10;
+    let data = Encoder::with_config(cfg).expect("encoder").encode(&src).expect("encode");
+    let mut options = WriterOptions::new(Brand::Mov);
+    options.metadata = tool.map(|t| ("©too".to_string(), t.to_string())).into_iter().collect();
+    let mut mux = Mp4Writer::new(std::io::Cursor::new(Vec::new()), options).expect("writer");
+    let mut entry = SampleEntry::dnx(FourCc(*b"AVdh"), w as u16, h as u16);
+    entry.video.as_mut().expect("video entry").compressor_name = compressor.into();
+    let t = mux.add_track(TrackConfig::new(entry, 25)).expect("track");
+    mux.write_sample(t, WriteSample { data: &data, duration: 1, composition_offset: 0, is_sync: true }).expect("sample");
+    (mux.finish().expect("finish").into_inner().into(), src.y)
+}
+
+/// A DNxHR HQX movie is read with the weights of whoever wrote it: Table D.4 for an export of
+/// ours that names itself only in `©too` and for ffmpeg before its fix, Table D.1 otherwise.
+#[test]
+fn dnxhr_hqx_is_read_with_its_writer_s_weights() {
+    let luma = |compressor: &str, tool: Option<&str>| {
+        let (bytes, src) = hqx_mov(compressor, tool);
+        let frame = Mp4Source::open("hqx.mov", bytes).expect("open").video_frame(FrameRequest::full(filmcraft_time::Tick::ZERO)).expect("frame");
+        let filmcraft_frame::PixelData::Yuv16 { planes, .. } = &frame.data else { panic!("a 10-bit frame") };
+        (planes[0].to_vec(), src)
+    };
+    let (standard, src) = luma(crate::video::DNX_COMPRESSOR_NAME, Some("FilmCraft 0.21.0"));
+    let error = |decoded: &[u16]| decoded.iter().zip(&src).map(|(&a, &b)| (a as f64 - b as f64).powi(2)).sum::<f64>();
+    // the frame was written with Table D.1, so that reading is the nearer one
+    let (old_export, _) = luma("", Some("FilmCraft 0.21.0"));
+    assert!(error(&standard) * 1.2 < error(&old_export), "{} as written, {} with Table D.4", error(&standard), error(&old_export));
+    assert_eq!(luma("Lavc62.11.100 dnxhd", None).0, old_export, "ffmpeg before the fix");
+    for (compressor, tool) in
+        [("", None), ("", Some("Some Other Tool 1.0")), ("Lavc63.24.100 dnxhd", Some("Lavf63.16.100")), ("Lavc63.24.100 dnxhd", Some("FilmCraft 0.21.0"))]
+    {
+        assert_eq!(luma(compressor, tool).0, standard, "{compressor:?} {tool:?}");
+    }
+}

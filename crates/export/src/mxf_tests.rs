@@ -190,10 +190,14 @@ fn op_atom_writes_one_file_per_essence() {
     assert_eq!(mv.tracks[0].samples.len(), 24);
     // the identification names FilmCraft, as the app's own writer did
     assert_eq!((mv.product_name.as_deref(), mv.company_name.as_deref()), (Some("FilmCraft"), Some("FilmCraft")));
+    // a DNxHR picture file says in its version that it has the Table D.1 HQX weights
+    let marked = format!("{}{}", env!("CARGO_PKG_VERSION"), filmcraft_codecs::video::DNX_MXF_VERSION_MARK);
+    assert_eq!(mv.product_version.as_deref(), Some(marked.as_str()));
     for (k, a) in r.extra_files.iter().enumerate() {
         let b = std::fs::read(a).unwrap();
         let ma = craft_media::mxf::open(&b).unwrap();
         assert_eq!((ma.product_name.as_deref(), ma.company_name.as_deref()), (Some("FilmCraft"), Some("FilmCraft")));
+        assert_eq!(ma.product_version.as_deref(), Some(env!("CARGO_PKG_VERSION")), "a sound file has the bare version");
         assert_eq!(ma.operational_pattern.name(), "OP-Atom");
         let t = &ma.tracks[0];
         assert_eq!(t.kind, craft_media::mxf::TrackKind::Sound);

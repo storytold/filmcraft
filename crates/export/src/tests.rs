@@ -245,6 +245,11 @@ fn dnxhr_export_roundtrip() {
         let src = filmcraft_codecs::open_bytes("dnx.mov", bytes).unwrap();
         let info = src.info().video.clone().unwrap();
         assert_eq!(info.codec, label);
+        // the entry names the writer, which is how a later import knows the HQX weights it used
+        let mov = filmcraft_isobmff::open(std::fs::read(&path).unwrap().as_slice()).unwrap();
+        let video = mov.tracks.iter().find_map(|t| t.entries.first()?.video.as_ref()).unwrap();
+        assert_eq!(video.compressor_name, filmcraft_codecs::video::DNX_COMPRESSOR_NAME);
+        assert!(!filmcraft_codecs::video::dnx_hqx_written_with_table_d4(&video.compressor_name));
         let f = src.video_frame(FrameRequest::full(Tick(TICKS_PER_SECOND / 3))).unwrap();
         assert!(f.format_label().contains("4:2:2"), "{}", f.format_label());
         let px = f.to_rgba8();

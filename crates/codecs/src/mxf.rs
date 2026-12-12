@@ -162,6 +162,18 @@ pub fn avc_presentation_order<H: AsRef<[u8]>>(heads: impl IntoIterator<Item = H>
 }
 
 /// ProRes FourCC from the RDD 44 coding label profile byte.
+/// The writer of an MXF file's DNx picture, as the name `dnx_hqx_written_with_table_d4` reads:
+/// ffmpeg's libavformat version, or FilmCraft's own.
+fn dnx_writer(file: &MxfFile) -> String {
+    let version = file.product_version.as_deref().unwrap_or("");
+    match (file.company_name.as_deref(), file.product_name.as_deref()) {
+        (Some("FFmpeg"), _) => format!("Lavf{version}"),
+        (_, Some("FilmCraft")) if version.ends_with(crate::video::DNX_MXF_VERSION_MARK) => crate::video::DNX_COMPRESSOR_NAME.into(),
+        (_, Some("FilmCraft")) => format!("FilmCraft {version}"),
+        _ => String::new(),
+    }
+}
+
 fn prores_fourcc(profile: Option<u8>) -> FourCc {
     FourCc(match profile {
         Some(1) => *b"apco",
@@ -606,7 +618,14 @@ impl VideoSamples for MxfVideo<'_> {
         match t.codec {
             Codec::Avc { .. } => Ok(Box::new(crate::video::H264Decoder::annexb())),
             Codec::Mpeg2 => Ok(Box::new(crate::video::Mpeg2Decoder::new(self.src.mpeg2_header.clone()))),
-            Codec::Vc3 => make_video_decoder(&SampleEntry::dnx(FourCc(*b"AVdh"), w, h)),
+            Codec::Vc3 => {
+                // the DNx decoder reads DNxHR HQX by its writer, which an MXF file names in its identification
+                let mut entry = SampleEntry::dnx(FourCc(*b"AVdh"), w, h);
+                if let Some(video) = entry.video.as_mut() {
+                    video.compressor_name = dnx_writer(&self.src.file);
+                }
+                make_video_decoder(&entry)
+            }
             Codec::ProRes { profile } => make_video_decoder(&SampleEntry::prores(prores_fourcc(profile), w, h)),
             other => Err(CodecError::Unsupported(format!("{} video in MXF", other.name()))),
         }
