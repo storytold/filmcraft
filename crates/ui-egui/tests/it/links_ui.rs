@@ -75,6 +75,7 @@ fn community_links_everywhere() {
 
 #[test]
 fn system_info_copies_a_report_for_bug_filing() {
+    use egui_kittest::kittest::Queryable as _;
     let mut d = Driver::demo();
     let menu = d.ok("ui.menu.list", json!({}));
     assert!(menu.as_array().unwrap().iter().any(|row| row["id"] == "help.systemInfo"));
@@ -86,7 +87,9 @@ fn system_info_copies_a_report_for_bug_filing() {
         std::thread::yield_now();
         d.frames(1);
     }
-    d.click("systemInfo.copy");
+    let copy = d.harness.query_by_label("Copy").expect("the Copy button is visible");
+    copy.click();
+    d.frames(3);
     let copied = craft::ui::runtime::commands::ClipboardHandle::of(&d.harness.ctx).read_text().unwrap().unwrap();
     assert!(copied.starts_with("FilmCraft "));
     assert!(copied.contains(std::env::consts::ARCH));

@@ -8,11 +8,13 @@ use craft::platform::diagnostics;
 use craft::platform::diagnostics::RuntimeDiagnostics;
 use craft::ui::buttons::Button;
 use craft::ui::contract::{Bind, Props as _, Show as _, ShowContainer as _};
+use craft::ui::dialog::Prompt;
 use craft::ui::display::{Icon, Shade, Text};
 use craft::ui::layout_components::Row;
 use craft::ui::patterns::form_dialogs::{DialogFields, HostedParamDialog, Param, ParamDialog, ParamResult};
 use craft::ui::primitives::IconSpec;
 use craft::ui::runtime::commands::{ClipItem, ClipboardHandle};
+use craft::ui::sections::{DialogRole, FooterButton};
 use serde_json::{Value, json};
 
 use super::command_forms::{self, Accepted, FormOwner};
@@ -148,6 +150,11 @@ pub(crate) fn open_report(app: &mut FilmcraftApp, ctx: &egui::Context) {
     open_read_only(app, ctx, "help.systemCompatibilityReport", rows);
 }
 
+pub(crate) struct SystemInfo {
+    summary: String,
+    native: Arc<Mutex<Option<String>>>,
+}
+
 /// Collect an allowlisted snapshot on demand. Project data stays outside the copied report.
 pub(crate) fn open_system_info(app: &mut FilmcraftApp, ctx: &egui::Context) {
     let adapter = app.gpu.as_ref().filter(|gpu| !gpu.broken.load(std::sync::atomic::Ordering::Relaxed)).map(|gpu| gpu.render_state.adapter.get_info());
@@ -191,23 +198,31 @@ pub(crate) fn open_system_info(app: &mut FilmcraftApp, ctx: &egui::Context) {
     if !diagnostics::available() {
         *native.lock().unwrap_or_else(PoisonError::into_inner) = Some(String::new());
     }
-    let rows = vec![
-        Param::custom("summary", "", move |ui, _, _| {
-            ui.vertical(|ui| {
-                let details = native.lock().unwrap_or_else(PoisonError::into_inner);
-                if let Some(details) = details.as_ref() {
-                    let text = format!("{summary}{details}");
-                    Text::new(text.clone()).show(ui);
-                    if Button::new(tl!("Copy")).automation_key("systemInfo.copy").show(ui).clicked() {
-                        ClipboardHandle::of(ui.ctx()).put(&[ClipItem::Text(text.into())]);
-                    }
-                } else {
-                    Text::new(tl!("Collecting system information…")).show(ui);
+    app.system_info = Some(SystemInfo { summary, native });
+    ctx.request_repaint();
+}
+
+pub(crate) fn show_system_info(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
+    let Some(info) = app.system_info.as_ref() else { return };
+    let details = info.native.lock().unwrap_or_else(PoisonError::into_inner).clone();
+    let text = details.as_ref().map(|details| format!("{}{details}", info.summary));
+    let mut open = true;
+    let prompt = Prompt::new(tl!("System Info"), tl!("Copy these details into your bug report."))
+        .automation_key("systemInfo")
+        .opened(Bind::bound(&mut open))
+        .extras(move |ui| {
+            if let Some(text) = text.as_ref() {
+                Text::new(text.clone()).show(ui);
+                if Button::new(tl!("Copy")).automation_key("systemInfo.copy").show(ui).clicked() {
+                    ClipboardHandle::of(ui.ctx()).put(&[ClipItem::Text(text.as_str().into())]);
                 }
-            })
-            .response
+            } else {
+                Text::new(tl!("Collecting system information…")).show(ui);
+            }
         })
-        .full_width(),
-    ];
-    open_read_only(app, ctx, "help.systemInfo", rows);
+        .answers([FooterButton::new(tl!("Close"), DialogRole::Cancel).key("close")]);
+    let shown = craft::ui::runtime::env::with_env(ui, super::dialogs::small_window, |ui| prompt.show(ui));
+    if shown.picked.is_some() || shown.closed.is_some() || !open {
+        app.system_info = None;
+    }
 }
