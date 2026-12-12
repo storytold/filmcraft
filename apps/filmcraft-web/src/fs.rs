@@ -65,6 +65,13 @@ pub fn set_on_write(f: impl Fn(&str, &[u8]) + 'static) {
     FS.with(|fs| fs.borrow_mut().on_write = Some(Rc::new(f)));
 }
 
+/// A bounded label for a JS error: its `name` when it is a short identifier (a `DOMException`
+/// name such as `QuotaExceededError`), else a fixed label. Never the message, which can repeat a path.
+pub fn js_error_label(e: &wasm_bindgen::JsValue) -> String {
+    let name = js_sys::Reflect::get(e, &"name".into()).ok().and_then(|n| n.as_string());
+    crate::diag::bounded_label(name.as_deref())
+}
+
 /// Register a browser `File` (or named `Blob`) at an unused virtual path; collisions get numbered names.
 /// Name + size do not identify content: replacing an occupied path changes every project item referencing it.
 pub fn register_blob(name: &str, blob: web_sys::Blob) -> String {
@@ -131,7 +138,13 @@ pub fn blob(path: &str) -> Option<web_sys::Blob> {
         let fs = fs.borrow();
         match fs.entries.get(path)? {
             Entry::Blob { id, .. } => fs.blobs.get(id).cloned(),
-            Entry::Mem(b) => bytes_to_blob(b, "application/octet-stream").ok(),
+            Entry::Mem(b) => match bytes_to_blob(b, "application/octet-stream") {
+                Ok(blob) => Some(blob),
+                Err(e) => {
+                    log::warn!("creating a blob from memory failed: {}", js_error_label(&e));
+                    None
+                }
+            },
         }
     })
 }

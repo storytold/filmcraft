@@ -36,7 +36,13 @@ fn be32(b: &[u8]) -> u64 {
 async fn prewarm(path: &str, size: u64) {
     let head_len = size.min(64 << 10);
     fs::prefetch(path, 0, head_len).await;
-    let Ok(head) = fs::WebServices.read_range(path, 0, head_len as usize) else { return };
+    let head = match fs::WebServices.read_range(path, 0, head_len as usize) {
+        Ok(head) => head,
+        Err(e) => {
+            log::warn!("prewarm: reading the head failed: {:?}", e.kind());
+            return;
+        }
+    };
     if filmcraft_codecs::mp4::sniff(&head) {
         // walk the top-level boxes to the `moov`
         let mut off = 0u64;
@@ -45,7 +51,13 @@ async fn prewarm(path: &str, size: u64) {
                 break;
             }
             fs::prefetch(path, off, off + 16).await;
-            let Ok(h) = fs::WebServices.read_range(path, off, 16) else { break };
+            let h = match fs::WebServices.read_range(path, off, 16) {
+                Ok(h) => h,
+                Err(e) => {
+                    log::warn!("prewarm: reading the box header at {off} failed: {:?}", e.kind());
+                    break;
+                }
+            };
             if h.len() < 8 {
                 break;
             }
@@ -120,7 +132,7 @@ async fn import_files_into(files: Vec<web_sys::File>, bin: Option<u64>) -> Value
     for f in files {
         let name = f.name();
         let size = f.size() as u64;
-        let path = fs::register_blob(&name, f.clone().into());
+        let path = fs::register_blob(&crate::diag::blob_name(&name), f.clone().into());
         prewarm(&path, size).await;
         match import_path(path.clone(), bin).await {
             Ok(v) => {
@@ -173,7 +185,7 @@ pub async fn open_project_bytes(path: String, bytes: Vec<u8>) -> Result<Value, S
 pub async fn import_blob(name: String, blob: web_sys::Blob) {
     let bin = on_ui(|w, _| w.app.import_bin().0).await;
     let size = blob.size() as u64;
-    let path = fs::register_blob(&name, blob);
+    let path = fs::register_blob(&crate::diag::blob_name(&name), blob);
     prewarm(&path, size).await;
     match import_path(path, bin).await {
         Ok(v) => {
@@ -227,7 +239,7 @@ pub fn take_dropped(app: &mut FilmcraftApp, dropped: Vec<craft::platform::open::
 
 fn relink_file(f: web_sys::File, command: String, mut params: Value) {
     wasm_bindgen_futures::spawn_local(async move {
-        let path = fs::register_blob(&f.name(), f.clone().into());
+        let path = fs::register_blob(&crate::diag::blob_name(&f.name()), f.clone().into());
         crate::recovery::keep_media(&path, &f);
         if !params.is_object() {
             params = json!({});
