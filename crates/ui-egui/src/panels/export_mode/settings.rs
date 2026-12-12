@@ -116,8 +116,8 @@ fn select_enabled(
     select_reasons(ui, label, key, selected, &reasons, description)
 }
 
-/// Why a format cannot be exported on this machine, or None when it can. H.265 and AV1 have no
-/// software encoder: without a hardware one (NVENC on NVIDIA, VideoToolbox on macOS) they are
+/// Why a format cannot be exported on this machine, or None when it can. H.265 has no
+/// software encoder: without a hardware one (NVENC on NVIDIA, VideoToolbox on macOS) it is
 /// greyed out with the reason, instead of failing at export time.
 fn unavailable_why(format: Format) -> Option<&'static str> {
     if filmcraft_engine::export::available(format) {
@@ -127,7 +127,6 @@ fn unavailable_why(format: Format) -> Option<&'static str> {
         Format::Hevc => tl!(
             "H.265 (HEVC) needs a hardware encoder (NVENC on NVIDIA GPUs, VideoToolbox on macOS); none was found on this machine, and FilmCraft has no software H.265 encoder yet. Choose H.264 or ProRes instead."
         ),
-        Format::Av1 => tl!("AV1 needs a hardware encoder; none was found on this machine, and FilmCraft has no software AV1 encoder yet."),
         _ => tl!("Not supported by FilmCraft's encoders yet"),
     })
 }
@@ -290,7 +289,7 @@ pub(super) fn settings_column(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
                 }
             });
             Field::new(tl!("Format")).show(ui, |ui, _| {
-                // a format without an encoder here says why: H.265 and AV1 have hardware encoders only
+                // a format without an encoder here says why: H.265 has hardware encoders only; AV1 uses the software encoder path
                 let labels: Vec<(String, Option<&str>)> = Format::ALL.iter().map(|f| (f.label().to_string(), unavailable_why(*f))).collect();
                 if let Some(i) =
                     select_listing(ui, tl!("Format"), "export.format", ex.settings.format.label(), &labels, |_| None, (Listing::Whole, Width::Column))
@@ -505,17 +504,23 @@ fn video_section(ui: &mut egui::Ui, s: &mut ExportSettings, seq_w: u32, seq_h: u
     }
     match s.video_format() {
         f @ (Format::H264 | Format::Hevc | Format::Av1) => {
-            // H.265 and AV1: hardware encoders only (one profile, level chosen by the encoder)
+            // H.265 (hardware-only) and AV1 (hardware when available, software encoder
+            // fallback): one profile, level chosen by the encoder.
             let hevc = f != Format::H264;
             let cqp_before = offers_hw_rate_control(s, seq_hdr);
             if hevc {
                 if f == Format::Av1 {
-                    Field::new(tl!("Profile")).value(tl!("Main (8-bit)")).show(ui, |ui, _| {
-                        readout(ui, tl!("Main (8-bit)"));
+                    let profile = if s.av1_writes_hdr() && seq_hdr && !s.sdr { tl!("Main 10 (10-bit, HDR)") } else { tl!("Main (8-bit)") };
+                    Field::new(tl!("Profile")).value(profile).show(ui, |ui, _| {
+                        readout(ui, profile);
                     });
-                    Field::new(tl!("Encoder")).value(tl!("Hardware (AV1 has no software encoder)")).show(ui, |ui, _| {
-                        readout(ui, tl!("Hardware (AV1 has no software encoder)"));
-                    });
+                    let encoder_label = if s.av1_uses_hardware() { tl!("Hardware (software AV1 fallback)") } else { tl!("Software AV1") };
+                    Field::new(tl!("Encoder"))
+                        .value(encoder_label)
+                        .tooltip(tl!("Software AV1 supports up to 4096 pixels per dimension and 2304 superblocks."))
+                        .show(ui, |ui, _| {
+                            readout(ui, encoder_label);
+                        });
                 } else {
                     // the hardware encoder writes Main (8-bit 4:2:0), or Main 10 for HDR sequences where it can; level chosen by the encoder
                     let label = match (filmcraft_engine::export::hdr_available(Format::Hevc), seq_hdr && !s.sdr) {
@@ -559,13 +564,15 @@ fn video_section(ui: &mut egui::Ui, s: &mut ExportSettings, seq_w: u32, seq_h: u
             }
             let hw_rate_control = offers_hw_rate_control(s, seq_hdr);
             Field::new(tl!("Bitrate Encoding")).show(ui, |ui, _| {
-                // a hardware encoder has one pass and no constant-quality mode: H.265 / AV1 offer neither
+                // a hardware encoder has one pass and no constant-quality mode: H.265 offers neither, and AV1
+                // neither while its hardware encoder is the one chosen
                 let o = [BitrateMode::Cbr, BitrateMode::Vbr1Pass, BitrateMode::Vbr2Pass, BitrateMode::Crf, BitrateMode::Cqp];
                 let labels: Vec<(String, Option<&str>)> = o
                     .iter()
                     .map(|m| {
                         let reason = match m {
-                            BitrateMode::Vbr2Pass | BitrateMode::Crf if hevc => {
+                            BitrateMode::Vbr2Pass if hevc => Some(tl!("Hardware encoders support neither two-pass encoding nor constant quality mode")),
+                            BitrateMode::Crf if f == Format::Hevc || (f == Format::Av1 && filmcraft_engine::export::hardware_available(f)) => {
                                 Some(tl!("Hardware encoders support neither two-pass encoding nor constant quality mode"))
                             }
                             BitrateMode::Cqp if !hw_rate_control => Some(tl!("Constant QP needs a hardware encoder that takes these settings")),
@@ -626,7 +633,7 @@ fn video_section(ui: &mut egui::Ui, s: &mut ExportSettings, seq_w: u32, seq_h: u
                     }
                 });
                 if s.bitrate_mode != BitrateMode::Cbr {
-                    Field::new(tl!("Maximum Bitrate")).show(ui, |ui, _| {
+                    Field::new(tl!("Maximum Bitrate")).enabled(!(s.format == Format::Av1 && !s.av1_uses_hardware())).show(ui, |ui, _| {
                         let mbps = s.max_bitrate_kbps.unwrap_or(s.bitrate_kbps * 3 / 2) as f64 / 1000.0;
                         let field = NumberField::new(tl!("Max"), Bind::given(Some(mbps)))
                             .range(0.1..=1000.0)
@@ -710,7 +717,8 @@ fn video_section(ui: &mut egui::Ui, s: &mut ExportSettings, seq_w: u32, seq_h: u
             // The system's hardware encoder where there is one (VideoToolbox on macOS, NVENC on NVIDIA
             // GPUs on Windows, VA-API on Linux); everything it does not take (two-pass, HDR, MXF) and
             // every machine without one keeps the built-in encoder.
-            // H.265 and AV1 have only hardware encoders: choosing the format is the opt-in.
+            // H.265 has only hardware encoders; AV1 prefers hardware when registered and falls back
+            // to the built-in software encoder automatically.
             if !hevc {
                 Field::new("Hardware Encoding").show(ui, |ui, _| {
                     Row::new().show(ui, |ui, _| {

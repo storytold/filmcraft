@@ -558,6 +558,112 @@ pub(crate) fn h264_factory(format: Format, w: u32, h: u32, rate: FrameRate, s: &
     )
 }
 
+/// AV1 Main (the pure-Rust encoder in craft-video): sRGB/709 RGBA8 → 8-bit limited-range BT.709
+/// 4:2:0, length-prefixed / OBU samples with `av1C` in the sample entry.
+struct Av1Encoder {
+    enc: craft_video::av1::Encoder,
+    entry: SampleEntry,
+    rate: FrameRate,
+    y: Vec<u8>,
+    u: Vec<u8>,
+    v: Vec<u8>,
+    y16: Vec<u16>,
+    u16: Vec<u16>,
+    v16: Vec<u16>,
+    signal: ColorSignal,
+}
+
+impl Av1Encoder {
+    fn packet(&self, p: craft_video::av1::Packet) -> EncodedPacket {
+        let dur = self.rate.den.max(1) as u32;
+        EncodedPacket { data: p.data, key: p.keyframe, duration: dur, composition_offset: 0 }
+    }
+}
+
+impl VideoEncoder for Av1Encoder {
+    fn sample_entry(&self) -> SampleEntry {
+        self.entry.clone()
+    }
+    fn timescale(&self) -> u32 {
+        self.rate.num.max(1) as u32
+    }
+    fn encode(&mut self, f: &EncoderFrame) -> Result<Vec<EncodedPacket>> {
+        timed(Stage::Convert, || match f.hdr {
+            Some(rgb) => {
+                let (kr, kb) = self.signal.kr_kb();
+                rgbf_to_yuv420_8(rgb, f.width as usize, f.height as usize, Matrix::new(kr, kb), &mut self.y, &mut self.u, &mut self.v)
+            }
+            None => rgba_to_yuv420_8(f.rgba, f.width as usize, f.height as usize, &mut self.y, &mut self.u, &mut self.v),
+        });
+        self.y16.clear();
+        self.y16.extend(self.y.iter().map(|&v| u16::from(v)));
+        self.u16.clear();
+        self.u16.extend(self.u.iter().map(|&v| u16::from(v)));
+        self.v16.clear();
+        self.v16.extend(self.v.iter().map(|&v| u16::from(v)));
+        let cw = (f.width as usize).div_ceil(2);
+        let frame = craft_video::av1::Frame { y: &self.y16, u: &self.u16, v: &self.v16, y_stride: f.width as usize, uv_stride: cw };
+        let p = self.enc.encode(&frame).map_err(|e| ExportError::Encode(e.to_string()))?;
+        Ok(vec![self.packet(p)])
+    }
+    fn flush(&mut self) -> Result<Vec<EncodedPacket>> {
+        Ok(Vec::new())
+    }
+}
+
+pub(crate) fn av1_factory(format: Format, w: u32, h: u32, rate: FrameRate, s: &ExportSettings) -> Option<Result<Box<dyn VideoEncoder>>> {
+    if format != Format::Av1 {
+        return None;
+    }
+    if s.signal.is_hdr() {
+        return Some(Err(s.av1_hdr_software_error()));
+    }
+    let (Ok(fps_num), Ok(fps_den)) = (u32::try_from(rate.num), u32::try_from(rate.den)) else {
+        return Some(Err(ExportError::Encode("invalid frame rate for AV1 encoder".into())));
+    };
+    let mut cfg = craft_video::av1::EncoderConfig::new(w, h, fps_num, fps_den);
+    let keyint = s.keyframe_distance.filter(|k| *k > 0).unwrap_or_else(|| ((rate.num as f64 / rate.den.max(1) as f64) * 2.0).round().max(1.0) as u32);
+    cfg.keyint = keyint.max(1);
+    cfg.color_primaries = s.signal.primaries;
+    cfg.transfer_characteristics = s.signal.transfer;
+    cfg.matrix_coefficients = s.signal.matrix;
+    let kbps = s.bitrate_kbps.max(100);
+    cfg.rate = match s.bitrate_mode {
+        BitrateMode::Cbr => craft_video::av1::RateControl::Bitrate { kbps },
+        BitrateMode::Crf => {
+            let crf = if s.crf.is_finite() { s.crf } else { DEFAULT_CRF };
+            let qindex = (crf * 4.0).round().clamp(1.0, 255.0) as u8;
+            craft_video::av1::RateControl::ConstantQ(qindex)
+        }
+        BitrateMode::Cqp => return Some(Err(ExportError::Unsupported("the software AV1 encoder does not support CQP: choose CBR, VBR or CRF".into()))),
+        _ => craft_video::av1::RateControl::Bitrate { kbps },
+    };
+    let create = || -> Result<Box<dyn VideoEncoder>> {
+        let enc = craft_video::av1::Encoder::new(cfg).map_err(|err| ExportError::Encode(err.to_string()))?;
+        let av1c = filmcraft_isobmff::Av1Config::parse(&enc.av1c()).map_err(|err| ExportError::Encode(format!("invalid software AV1 configuration: {err}")))?;
+        let mut entry = SampleEntry::av1(av1c, w as u16, h as u16);
+        s.signal.apply_to(&mut entry, false);
+        // AV1 has no pixel aspect in its bitstream: the sample entry's `pasp` (and the `tkhd`
+        // display size the muxer derives from it) is what stretches the squeezed picture back.
+        if let Some(v) = entry.video.as_mut() {
+            v.pixel_aspect = s.pixel_aspect.filter(|(n, d)| *n > 0 && *d > 0 && n != d);
+        }
+        Ok(Box::new(Av1Encoder {
+            enc,
+            entry,
+            rate,
+            y: Vec::new(),
+            u: Vec::new(),
+            v: Vec::new(),
+            y16: Vec::new(),
+            u16: Vec::new(),
+            v16: Vec::new(),
+            signal: s.signal,
+        }))
+    };
+    Some(create())
+}
+
 #[cfg(test)]
 mod mjpeg_adapter_tests {
     use super::*;
@@ -582,5 +688,25 @@ mod mjpeg_adapter_tests {
                 assert!(encoder.flush().unwrap().is_empty());
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod av1_adapter_tests {
+    use super::*;
+
+    /// The pipeline squeezes a non-square-pixel picture into the stored frame and expects the
+    /// container to stretch it back (pipeline.rs Geometry). AV1's bitstream has no aspect ratio,
+    /// so the sample entry's `pasp` must carry the export's PAR: without it a 1440×1080 4:3 export
+    /// plays 1440 wide.
+    #[test]
+    fn the_sample_entry_keeps_the_pixel_aspect() {
+        let s = ExportSettings { format: Format::Av1, pixel_aspect: Some((4, 3)), ..Default::default() };
+        let enc = av1_factory(Format::Av1, 1440, 1080, FrameRate::FPS_24, &s).unwrap().unwrap();
+        assert_eq!(enc.sample_entry().video.unwrap().pixel_aspect, Some((4, 3)));
+        // square pixels write no `pasp` box, as before
+        let s = ExportSettings { pixel_aspect: Some((1, 1)), ..s };
+        let enc = av1_factory(Format::Av1, 1440, 1080, FrameRate::FPS_24, &s).unwrap().unwrap();
+        assert_eq!(enc.sample_entry().video.unwrap().pixel_aspect, None);
     }
 }

@@ -770,6 +770,43 @@ pub struct Summary {
 }
 
 impl ExportSettings {
+    /// Whether an AV1 export will use the hardware encoder: this machine has one and the
+    /// settings are ones it takes. Constant quality is the software encoder's, and the hardware
+    /// AV1 paths write square pixels only, so a non-square pixel aspect is the software
+    /// encoder's too. The summary and the encoder walk share this, so the summary names the
+    /// encoder that runs.
+    pub fn av1_uses_hardware(&self) -> bool {
+        crate::hardware_available(Format::Av1) && self.bitrate_mode != BitrateMode::Crf && !self.pixel_aspect.is_some_and(|(n, d)| n != d)
+    }
+
+    /// Whether an AV1 export with these settings writes HDR: the machine has a hardware encoder
+    /// that writes HDR ([`crate::hdr_available`]) and these settings are ones it takes
+    /// ([`ExportSettings::av1_uses_hardware`]). Machine capability alone is not enough: a
+    /// non-square pixel aspect or constant quality sends the export to the software encoder,
+    /// which writes Main (8-bit) only.
+    pub fn av1_writes_hdr(&self) -> bool {
+        self.format == Format::Av1 && crate::hdr_available(Format::Av1) && self.av1_uses_hardware()
+    }
+
+    /// The error for an HDR AV1 export that would run on the software encoder, naming the
+    /// setting to change to keep HDR (or to export as SDR instead).
+    pub(crate) fn av1_hdr_software_error(&self) -> crate::ExportError {
+        let capable = crate::hdr_available(Format::Av1) && crate::hardware_available(Format::Av1);
+        let square_only = capable && self.pixel_aspect.is_some_and(|(n, d)| n != d);
+        let crf_only = capable && self.bitrate_mode == BitrateMode::Crf;
+        let message = match (square_only, crf_only) {
+            (true, true) => {
+                "HDR AV1 export requires the hardware encoder, which writes square pixels only and has no CRF mode: choose square pixels and CBR or VBR (1 pass)"
+            }
+            (true, false) => {
+                "HDR AV1 export requires the hardware encoder, which writes square pixels only: choose square pixels, or export as SDR with the software encoder"
+            }
+            (false, true) => "HDR AV1 export requires the hardware encoder, which has no CRF mode: choose CBR or VBR (1 pass)",
+            (false, false) => "HDR AV1 export requires a hardware encoder that writes HDR: export as SDR with the software encoder",
+        };
+        crate::ExportError::Unsupported(message.into())
+    }
+
     /// Summary lines for a sequence of `seq_w`×`seq_h` at `seq_rate` / `seq_sr` exporting `duration`.
     pub fn summary(&self, seq_w: u32, seq_h: u32, seq_rate: FrameRate, seq_sr: u32, duration: Tick) -> Summary {
         let r = self.resolve(seq_w, seq_h, seq_rate, seq_sr);
@@ -809,10 +846,14 @@ impl ExportSettings {
                     v += &format!(", keyframe every {} frames", r.keyint);
                 }
                 Format::Av1 => {
-                    let profile = if crate::hdr_available(Format::Av1) { "AV1 Main / Main 10 for HDR" } else { "AV1 Main" };
-                    v += &format!(", {profile} (hardware encoder), {}", self.bitrate_mode.label());
+                    let hardware = self.av1_uses_hardware();
+                    let profile = if self.av1_writes_hdr() { "AV1 Main / Main 10 for HDR" } else { "AV1 Main" };
+                    let encoder = if hardware { "hardware encoder" } else { "software encoder" };
+                    v += &format!(", {profile} ({encoder}), {}", self.bitrate_mode.label());
                     v += &match self.bitrate_mode {
                         BitrateMode::Cbr => format!(", {}", mbps(r.target_kbps)),
+                        BitrateMode::Crf => format!(" {}", self.crf),
+                        BitrateMode::Vbr1Pass if !hardware => format!(", Target {}", mbps(r.target_kbps)),
                         BitrateMode::Cqp => format!(", QP {}", self.qp.unwrap_or(23)),
                         _ => format!(", Target {}, Max {}", mbps(r.target_kbps), mbps(r.max_kbps)),
                     };

@@ -1421,7 +1421,7 @@ fn a_time_left_reads_like_a_clock() {
 }
 
 #[test]
-fn av1_is_an_mp4_format_that_needs_a_registered_encoder() {
+fn av1_is_an_mp4_format_with_builtin_encoder() {
     for name in ["av1", "AV1", "av01"] {
         assert_eq!(Format::from_name(name), Some(Format::Av1), "{name}");
     }
@@ -1440,17 +1440,151 @@ fn av1_is_an_mp4_format_that_needs_a_registered_encoder() {
     assert!((b as f64 - 25.4e6).abs() < 0.2e6, "{b}");
     let summary = a.summary(1920, 1088, FrameRate::FPS_25, 48_000, Tick(10 * TICKS_PER_SECOND));
     assert_eq!(summary.format, "AV1 (MP4)");
-    assert!(summary.video.contains("AV1 Main"), "{}", summary.video);
+    assert!(summary.video.contains("AV1 Main (software encoder)"), "{}", summary.video);
+    assert!(!summary.video.contains("hardware encoder"));
     let e = ExportSettings { bitrate_mode: BitrateMode::Vbr2Pass, ..a.clone() }.validate().unwrap_err();
     assert!(e.to_string().contains("two-pass"), "{e}");
-    let e = ExportSettings { bitrate_mode: BitrateMode::Crf, ..a.clone() }.validate().unwrap_err();
-    assert!(e.to_string().contains("no CRF mode"), "{e}");
-    assert!(!Format::Av1.has_builtin_encoder());
-    assert!(!available(Format::Av1), "nothing registered an encoder for it");
+    // CRF is the software encoder's; CQP needs a hardware encoder probe
+    assert!(ExportSettings { bitrate_mode: BitrateMode::Crf, ..a.clone() }.validate().is_ok());
+    let e = ExportSettings { bitrate_mode: BitrateMode::Cqp, ..a.clone() }.validate().unwrap_err();
+    assert!(e.to_string().contains("does not support CQP"), "{e}");
+    assert!(Format::Av1.has_builtin_encoder());
+    assert!(available(Format::Av1), "AV1 has a built-in software encoder");
     let (p, seq, m) = matte([0.0, 0.0, 1.0, 1.0], 160, 96, None);
-    let sc = Scratch::new("av1-missing");
-    let err = export(&p, seq, &ExportSettings { path: sc.path("x.mp4"), include_audio: false, ..a.clone() }, &m, &Progress::default()).unwrap_err().to_string();
-    assert!(err.contains("AV1") && err.contains("encoder not available"), "{err}");
+    let sc = Scratch::new("av1-export");
+    let out_path = sc.path("x.mp4");
+    let mut exp_settings = ExportSettings { path: out_path.clone(), include_audio: false, ..a.clone() };
+    exp_settings.range = Some(TimeRange::new(Tick::ZERO, FrameRate::FPS_24.tick_of(3)));
+    let r = export(&p, seq, &exp_settings, &m, &Progress::default()).unwrap();
+    assert_eq!(r.frames, 3);
+    let mp4_data = std::fs::read(&out_path).unwrap();
+    assert!(!mp4_data.is_empty());
+    let mp4 = filmcraft_isobmff::open(&mp4_data).unwrap();
+    assert_eq!(mp4.tracks.len(), 1);
+    assert_eq!(mp4.tracks[0].samples.len(), 3);
+    let mut decoder = filmcraft_codecs::software_video_decoder(&mp4.tracks[0].entries[0]).unwrap();
+    let mut decoded = Vec::new();
+    for i in 0..mp4.tracks[0].samples.len() {
+        let sample = mp4.read_sample(&mp4_data, 0, i).unwrap();
+        decoded.extend(decoder.decode(&sample, i as i64).unwrap());
+    }
+    decoded.extend(decoder.flush());
+    assert_eq!(decoded.len(), 3);
+    assert!(decoded.iter().all(|picture| picture.frame.width == 160 && picture.frame.height == 96));
+}
+
+/// On a machine whose hardware AV1 encoder writes HDR, settings that send the export to the
+/// software encoder (non-square pixels, constant quality) must not be offered or accepted as
+/// HDR: validation rejects them before the export starts, naming the setting to change, and
+/// the software factory would say the same thing later. The probes stand in for the machine,
+/// so no physical encoder is needed.
+#[test]
+fn hdr_av1_validation_uses_the_effective_encoder_not_machine_capability() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static HARDWARE: AtomicBool = AtomicBool::new(false);
+    static HDR: AtomicBool = AtomicBool::new(false);
+    fn hardware_probe() -> bool {
+        HARDWARE.load(Ordering::SeqCst)
+    }
+    fn hdr_probe() -> bool {
+        HDR.load(Ordering::SeqCst)
+    }
+    register_format_probe(Format::Av1, hardware_probe);
+    register_hdr_probe(Format::Av1, hdr_probe);
+    HARDWARE.store(true, Ordering::SeqCst);
+    HDR.store(true, Ordering::SeqCst);
+
+    // A PQ sequence with SDR not asked for, on the HDR-capable machine.
+    let base = ExportSettings { format: Format::Av1, signal: ColorSignal::PQ, sdr: false, ..Default::default() };
+    // 4:3 pixels are the software encoder's (the hardware paths write square pixels only):
+    // machine capability alone would offer Main 10, the effective encoder cannot write it.
+    let software = ExportSettings { pixel_aspect: Some((4, 3)), ..base.clone() };
+    assert!(!software.av1_uses_hardware());
+    assert!(!software.av1_writes_hdr());
+    // set_up's HDR decision runs first and follows the machine, not the settings: hdr_output
+    // with the same capability probe passes the PQ signal, so these settings are what the
+    // export starts with instead of a silent SDR downgrade.
+    assert!(crate::job::hdr_output(true, false, Format::Av1, crate::hdr_available), "the capability probe passes a PQ signal");
+    // The panel and the summary offer the effective encoder's profile, not the machine's:
+    // no Main 10 promise behind an export that cannot keep it.
+    let offered = software.summary(1440, 1080, FrameRate::FPS_24, 48_000, FrameRate::FPS_24.tick_of(1)).video;
+    assert!(offered.contains("AV1 Main (software encoder)") && !offered.contains("Main 10"), "{offered}");
+    let e = software.validate().unwrap_err();
+    assert!(e.to_string().contains("HDR AV1 export requires the hardware encoder"), "{e}");
+    assert!(e.to_string().contains("square pixels"), "{e}");
+    assert!(e.to_string().contains("export as SDR"), "{e}");
+    // Reported by validation before the export starts: the forced software factory, which the
+    // encoder walk would reach later, must say exactly the same thing, never a different one.
+    let late = crate::encoders::av1_factory(Format::Av1, 64, 64, FrameRate::FPS_24, &software)
+        .and_then(|r| r.err())
+        .expect("the software factory rejects the HDR export");
+    assert_eq!(late.to_string(), e.to_string(), "the software factory reports the same limitation");
+    // Constant quality is the software encoder's too, with its own instruction. Exporting as
+    // SDR is not offered here: CRF is rejected on this machine whatever the signal.
+    let crf = ExportSettings { bitrate_mode: BitrateMode::Crf, ..base.clone() };
+    let e = crf.validate().unwrap_err();
+    assert!(e.to_string().contains("HDR AV1 export requires the hardware encoder"), "{e}");
+    assert!(e.to_string().contains("no CRF mode"), "{e}");
+    assert!(!e.to_string().contains("export as SDR"), "{e}");
+    // Both causes together name both settings, and likewise offer no SDR alternative.
+    let both = ExportSettings { pixel_aspect: Some((4, 3)), bitrate_mode: BitrateMode::Crf, ..base.clone() };
+    let e = both.validate().unwrap_err();
+    assert!(e.to_string().contains("square pixels"), "{e}");
+    assert!(e.to_string().contains("CRF"), "{e}");
+    assert!(!e.to_string().contains("export as SDR"), "{e}");
+
+    // Square pixels with a bitrate mode: the hardware encoder runs and HDR passes this gate.
+    let hardware = base.clone();
+    assert!(hardware.av1_uses_hardware());
+    assert!(hardware.av1_writes_hdr());
+    assert!(hardware.validate().is_ok(), "{:?}", hardware.validate().err());
+    // SDR asked for keeps the software path: no HDR is promised, so nothing is rejected.
+    let sdr = ExportSettings { sdr: true, ..software };
+    assert!(sdr.validate().is_ok(), "{:?}", sdr.validate().err());
+
+    HARDWARE.store(false, Ordering::SeqCst);
+    HDR.store(false, Ordering::SeqCst);
+}
+
+/// A software AV1 export is a real MP4 stream, not just muxed packets: every sample decodes
+/// with the AV1 decoder at the sequence size, and its luma matches the source matte's.
+#[test]
+fn av1_export_decodes_every_frame_with_the_source_luma() {
+    let (w, h) = (160u32, 96u32);
+    let (p, seq, m) = matte([1.0, 0.0, 0.0, 1.0], w, h, None);
+    let sc = Scratch::new("av1-decode");
+    let out_path = sc.path("x.mp4");
+    let mut s = ExportSettings { format: Format::Av1, path: out_path.clone(), include_audio: false, ..Default::default() };
+    s.range = Some(TimeRange::new(Tick::ZERO, FrameRate::FPS_24.tick_of(3)));
+    assert_eq!(export(&p, seq, &s, &m, &Progress::default()).unwrap().frames, 3);
+
+    // The luma the encoder was fed: the source frame the export renders, through the export's
+    // own RGBA -> limited-range BT.709 4:2:0 conversion.
+    let item = p.sequence(seq).unwrap().video_tracks[0].items[0].item;
+    let rgba = m.0.get(&item).unwrap().video_frame(FrameRequest::full(Tick::ZERO)).unwrap().to_rgba8();
+    let (mut y, mut u, mut v) = (Vec::new(), Vec::new(), Vec::new());
+    rgba_to_yuv420_8(&rgba, w as usize, h as usize, &mut y, &mut u, &mut v);
+    let want = y[0];
+
+    let data = std::fs::read(&out_path).unwrap();
+    let mp4 = filmcraft_isobmff::open(&data).unwrap();
+    assert_eq!(mp4.tracks.len(), 1);
+    assert_eq!(mp4.tracks[0].samples.len(), 3, "one sample per exported frame");
+    let mut decoder = craft_video::av1::decode::Decoder::new();
+    let mut pictures = Vec::new();
+    for i in 0..mp4.tracks[0].samples.len() {
+        let sample = mp4.read_sample(&data, 0, i).unwrap();
+        pictures.extend(decoder.decode(&sample).unwrap());
+    }
+    pictures.extend(decoder.flush());
+    assert_eq!(pictures.len(), 3, "every muxed sample decoded to one shown frame");
+    for (i, pic) in pictures.iter().enumerate() {
+        assert_eq!((pic.width, pic.height), (w, h), "frame {i}");
+        for (x, row) in [(0, 0), (w / 2, h / 2), (w - 1, h - 1)] {
+            let got = pic.planes[0][(row * w + x) as usize];
+            assert!(got.abs_diff(want.into()) <= 6, "frame {i} luma at {x},{row}: {got} vs source {want}");
+        }
+    }
 }
 
 #[test]
@@ -2320,4 +2454,112 @@ fn gif_output_goes_through_the_reserved_handle_and_a_displaced_path_is_an_error(
     std::fs::write(&path, b"decoy").unwrap();
     assert!(export(&p, seq, &settings, &m, &Progress::default()).is_err());
     assert_eq!(std::fs::read(&path).unwrap(), b"decoy", "the replaced entry must not be written");
+}
+
+#[test]
+#[ignore = "1080p AV1 vs H.264 comparison benchmark"]
+fn av1_vs_h264_1080p_comparison() {
+    let ffmpeg = filmcraft_testkit::require_ffmpeg!();
+    let (w, h, n_frames) = (1920u32, 1080u32, 48usize);
+    let r = FrameRate::FPS_24;
+    let dur = Tick(4 * TICKS_PER_SECOND);
+    let g = GeneratorSource::new(Generator::Demo(filmcraft_media::DemoScene::OceanSunset), w, h, r, dur);
+    let info = g.info().clone();
+    let mut p = Project::new("cmp");
+    let id = p.add_item(
+        &info.name.clone(),
+        Label::Iris,
+        ItemKind::Media(Box::new(MediaClip {
+            media: MediaRef::Generator(g.generator.clone()),
+            info,
+            interpret: Default::default(),
+            mark_in: None,
+            mark_out: None,
+            markers: vec![],
+            offline: false,
+            proxy: None,
+            proxy_made_from: None,
+            identity: None,
+            last_read: None,
+        })),
+        None,
+    );
+    let src: Arc<dyn MediaSource> = Arc::new(g);
+    let mut m = SourceMap::default();
+    m.0.insert(id, src.clone());
+    let seq = p.new_sequence("s", SequenceSettings { width: w, height: h, frame_rate: r, ..Default::default() }, 1, 0, None);
+    let vi = p.make_track_item(id, TrackKind::Video, Tick::ZERO, TimeRange::new(Tick::ZERO, r.tick_of(n_frames as i64)), r).unwrap();
+    p.sequence_mut(seq).unwrap().video_tracks[0].items.push(vi);
+    let p = Arc::new(p);
+
+    let y_len = (w * h) as usize;
+    let uv_len = ((w / 2) * (h / 2)) as usize;
+    let frame_bytes = y_len + 2 * uv_len;
+    let mut ref_yuv = Vec::with_capacity(n_frames);
+    for i in 0..n_frames {
+        let vf = src.video_frame(FrameRequest::full(r.tick_of(i as i64))).unwrap();
+        let rgba = vf.to_rgba8();
+        let (mut ry, mut ru, mut rv) = (Vec::new(), Vec::new(), Vec::new());
+        crate::convert::rgba_to_yuv420_8(&rgba, w as usize, h as usize, &mut ry, &mut ru, &mut rv);
+        ref_yuv.push((ry, ru, rv));
+    }
+
+    let dir = Scratch::new("av1-vs-h264-1080p");
+    println!("| Codec | Mode | Size (bytes) | Bitrate (kbps) | Y PSNR (dB) | U PSNR (dB) | V PSNR (dB) | Speed (fps) |");
+    println!("|---|---|---:|---:|---:|---:|---:|---:|");
+
+    for (codec_name, format) in [("AV1 (software)", Format::Av1), ("H.264 (built-in)", Format::H264)] {
+        for (mode_name, bitrate_mode, bitrate_kbps, max_bitrate_kbps, crf) in [
+            ("CBR 8000", BitrateMode::Cbr, 8000, None, 23.0),
+            ("VBR 8000", BitrateMode::Vbr1Pass, 8000, Some(10_000), 23.0),
+            ("CRF 23", BitrateMode::Crf, 8000, None, 23.0),
+        ] {
+            let out_path = dir.path(&format!("{}_{}.mp4", format.id(), mode_name.replace(' ', "_")));
+            let s = ExportSettings {
+                format,
+                path: out_path.clone(),
+                hardware_encoding: HardwareEncoding::Off,
+                include_audio: false,
+                bitrate_mode,
+                bitrate_kbps,
+                max_bitrate_kbps,
+                crf,
+                range: Some(TimeRange::new(Tick::ZERO, r.tick_of(n_frames as i64))),
+                ..Default::default()
+            };
+            let t0 = std::time::Instant::now();
+            let rep = export(&p, seq, &s, &m, &Progress::default()).unwrap();
+            let elapsed = t0.elapsed().as_secs_f64();
+            assert_eq!(rep.frames as usize, n_frames);
+            let fps = (n_frames as f64) / elapsed.max(1e-6);
+            let actual_kbps = (rep.bytes as f64 * 8.0) / ((n_frames as f64) / 24.0) / 1000.0;
+
+            let out = std::process::Command::new(&ffmpeg)
+                .args(["-v", "error", "-xerror", "-i", &out_path, "-f", "rawvideo", "-pix_fmt", "yuv420p", "-"])
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{codec_name} {mode_name}: {}", String::from_utf8_lossy(&out.stderr));
+            assert_eq!(out.stdout.len(), n_frames * frame_bytes);
+
+            let (mut sy, mut su, mut sv) = (0.0f64, 0.0f64, 0.0f64);
+            for (fi, (ry, ru, rv)) in ref_yuv.iter().enumerate() {
+                let base = fi * frame_bytes;
+                let dy = &out.stdout[base..base + y_len];
+                let du = &out.stdout[base + y_len..base + y_len + uv_len];
+                let dv = &out.stdout[base + y_len + uv_len..base + frame_bytes];
+                let psnr = |a: &[u8], b: &[u8]| {
+                    if a.len() != b.len() || a.is_empty() {
+                        return f64::NEG_INFINITY;
+                    }
+                    let mse = a.iter().zip(b).map(|(&x, &y)| f64::from((x as i16 - y as i16).pow(2))).sum::<f64>() / a.len() as f64;
+                    if mse == 0.0 { f64::INFINITY } else { 10.0 * (255.0_f64 * 255.0_f64 / mse).log10() }
+                };
+                sy += psnr(ry, dy);
+                su += psnr(ru, du);
+                sv += psnr(rv, dv);
+            }
+            let n = n_frames as f64;
+            println!("| {codec_name} | {mode_name} | {} | {:.1} | {:.2} | {:.2} | {:.2} | {:.2} |", rep.bytes, actual_kbps, sy / n, su / n, sv / n, fps);
+        }
+    }
 }

@@ -243,6 +243,11 @@ pub(crate) fn hdr_output(working_hdr: bool, sdr: bool, format: Format, hdr_avail
 }
 
 fn make_venc(settings: &ExportSettings, w: u32, h: u32, rate: FrameRate) -> Result<(Box<dyn VideoEncoder>, Option<String>)> {
+    // The software AV1 encoder where the hardware one will not run: constant quality, and
+    // non-square pixels (the hardware AV1 paths write square pixels only).
+    if settings.video_format() == Format::Av1 && !settings.av1_uses_hardware() {
+        return pick_encoder(&[crate::encoders::av1_factory], Format::Av1, w, h, rate, settings);
+    }
     pick_encoder(&video_factories().read().unwrap_or_else(|e| e.into_inner()).clone(), settings.video_format(), w, h, rate, settings)
 }
 
@@ -259,6 +264,9 @@ fn software_fallback(settings: &ExportSettings, venc: &dyn VideoEncoder, decline
         None if format == Format::H264 && settings.hardware_encoding == HardwareEncoding::Auto => {
             Some("hardware encoding is Auto, but no hardware H.264 encoder is available here; the software encoder ran".into())
         }
+        // AV1 prefers the hardware encoder when the machine has one; if the export still ended
+        // in software (a setting it cannot take, a driver that failed), the report says so.
+        None if format == Format::Av1 && settings.av1_uses_hardware() => Some("hardware AV1 encoding is available, but the software AV1 encoder ran".into()),
         None => None,
     }
 }
@@ -316,6 +324,10 @@ impl Exporter {
             (true, _) => ColorSignal::HLG,
             _ => ColorSignal::default(),
         };
+        // Re-validate the derived signal: an HDR AV1 export these settings send to the software
+        // encoder (non-square pixels, constant quality) fails here, before the pipeline and
+        // encoder are set up, naming the setting to change to keep HDR.
+        settings.validate()?;
         // bake the derived bitrate / keyframe values in for the encoder factories
         let r = settings.resolve(q.settings.width, q.settings.height, q.settings.frame_rate, q.settings.sample_rate);
         settings.bitrate_kbps = r.target_kbps;
@@ -334,7 +346,13 @@ impl Exporter {
         }
         let (venc, declined) = make_venc(&settings, pipe.w, pipe.h, pipe.rate)?;
         log::info!("{} export: {} encoder", settings.video_format().label(), venc.hardware().unwrap_or("software"));
-        let warnings: Vec<String> = software_fallback(&settings, venc.as_ref(), declined).into_iter().collect();
+        let mut warnings: Vec<String> = software_fallback(&settings, venc.as_ref(), declined).into_iter().collect();
+        // The software AV1 encoder takes an average target only: an explicit Maximum
+        // Bitrate (e.g. from a preset) would otherwise be silently ignored.
+        if venc.hardware().is_none() && settings.format == Format::Av1 && settings.bitrate_mode == BitrateMode::Vbr1Pass && settings.max_bitrate_kbps.is_some()
+        {
+            warnings.push("Maximum Bitrate is ignored by the software AV1 encoder, which encodes to the average target only".into());
+        }
         for w in &warnings {
             log::warn!("{w}");
         }
@@ -932,6 +950,48 @@ mod tests {
         let prores = ExportSettings { format: Format::ProRes, hardware_encoding: HardwareEncoding::Auto, ..Default::default() };
         assert_eq!(software_fallback(&off, venc.as_ref(), None), None);
         assert_eq!(software_fallback(&prores, venc.as_ref(), None), None);
+    }
+
+    /// AV1 prefers the hardware encoder when the machine has one, so the summary must not name it
+    /// where the software encoder runs (constant quality, non-square pixels), and a report from a
+    /// falling-back export must say the software encoder ran.
+    #[test]
+    fn av1_fallbacks_are_summarized_and_reported_as_software() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        static HERE: AtomicBool = AtomicBool::new(false);
+        fn probe() -> bool {
+            HERE.load(Ordering::SeqCst)
+        }
+        crate::register_format_probe(Format::Av1, probe);
+        let av1 = ExportSettings { format: Format::Av1, bitrate_kbps: 4000, ..Default::default() };
+        let summary = |s: &ExportSettings| s.summary(1440, 1080, FrameRate::FPS_24, 48_000, FrameRate::FPS_24.tick_of(1)).video;
+
+        // no hardware probe says yes: the summary and the walk are software
+        assert!(summary(&av1).contains("software encoder"), "{}", summary(&av1));
+        HERE.store(true, Ordering::SeqCst);
+        // hardware available: a square-pixel bitrate export is the hardware encoder's...
+        assert!(summary(&av1).contains("hardware encoder"), "{}", summary(&av1));
+        let (venc, declined) = taken(pick_encoder(&[factory(takes_in_hardware), factory(takes)], Format::Av1, 1440, 1080, FrameRate::FPS_24, &av1));
+        assert_eq!(venc.hardware(), Some("NVENC"));
+        assert_eq!(software_fallback(&av1, venc.as_ref(), declined), None);
+        // ...but when it declines and the software encoder takes the export, the report says so
+        let (venc, declined) = taken(pick_encoder(&[factory(declines), factory(takes)], Format::Av1, 1440, 1080, FrameRate::FPS_24, &av1));
+        assert_eq!(venc.hardware(), None);
+        assert_eq!(
+            software_fallback(&av1, venc.as_ref(), declined).as_deref(),
+            Some("hardware encoding declined (NVENC: two-pass VBR); the software AV1 encoder ran")
+        );
+        // a backend that only notes the decline, with no reason: still reported
+        let (venc, declined) = taken(pick_encoder(&[factory(takes)], Format::Av1, 1440, 1080, FrameRate::FPS_24, &av1));
+        assert_eq!(declined, None);
+        assert_eq!(software_fallback(&av1, venc.as_ref(), declined).as_deref(), Some("hardware AV1 encoding is available, but the software AV1 encoder ran"));
+        // non-square pixels and constant quality are the software encoder's: no hardware is named
+        for s in [ExportSettings { pixel_aspect: Some((4, 3)), ..av1.clone() }, ExportSettings { bitrate_mode: crate::BitrateMode::Crf, ..av1.clone() }] {
+            let text = summary(&s);
+            assert!(text.contains("software encoder") && !text.contains("hardware encoder"), "{text}");
+            assert!(!s.av1_uses_hardware());
+        }
+        HERE.store(false, Ordering::SeqCst);
     }
 
     #[test]
