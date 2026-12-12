@@ -16,6 +16,7 @@ pub mod digits;
 pub mod dpx;
 pub mod generators;
 pub mod pending;
+pub mod raw;
 pub mod reader;
 pub mod sequence;
 pub mod still;
@@ -106,6 +107,34 @@ pub fn resample_source_frames(frames: usize, source_rate: u32, output_rate: u32)
         .ok_or_else(|| MediaError::Decode("resampled audio window overflows".into()))
 }
 
+/// Linearly resamples a decoded source window into `out`.
+///
+/// `window[c][j]` holds source sample `window_start + j` at `source_rate`; `out[c][k]` receives
+/// output sample `start + k` at `output_rate`. Each output position is computed from its absolute
+/// index, `(start + k) * source_rate / output_rate`, so a sample gets the same value however the
+/// caller cuts the timeline into requests (the mixer relies on that). Source samples outside the
+/// window read as silence (each neighbour is looked up on its own, so a left sample before the
+/// window still blends with an in-window right one), and a missing right neighbour repeats the left
+/// one. A zero output rate leaves `out` untouched.
+pub fn resample_window_into(window: &[Vec<f32>], window_start: i64, source_rate: u32, start: i64, output_rate: u32, out: &mut [Vec<f32>]) {
+    if output_rate == 0 {
+        return;
+    }
+    let ratio = f64::from(source_rate) / f64::from(output_rate);
+    for (o, s) in out.iter_mut().zip(window) {
+        for (k, d) in o.iter_mut().enumerate() {
+            let pos = start.saturating_add(i64::try_from(k).unwrap_or(i64::MAX)) as f64 * ratio;
+            let base = pos.floor();
+            let f = (pos - base) as f32;
+            let left = (base as i64).saturating_sub(window_start);
+            let at = |i: i64| usize::try_from(i).ok().and_then(|i| s.get(i)).copied();
+            let a = at(left).unwrap_or(0.0);
+            let b = at(left.saturating_add(1)).unwrap_or(a);
+            *d = a + (b - a) * f;
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum MediaKind {
     /// Video, possibly with audio.
@@ -165,6 +194,10 @@ pub struct MediaInfo {
     pub container: String,
     /// Timecode of the first frame (in frames at `video.frame_rate`), if the file carries one.
     pub start_timecode: Option<i64>,
+    /// The file counts its timecode drop-frame (SMPTE ST 12-1, 29.97 and 59.94 only), so it is
+    /// shown with `;` and skips frame labels. `start_timecode` is the true frame count either way.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub drop_frame_timecode: bool,
     pub file_size: Option<u64>,
 }
 
@@ -217,14 +250,68 @@ pub trait MediaSource: Send + Sync {
     fn info(&self) -> &MediaInfo;
     /// The frame displayed at media time `req.time`.
     fn video_frame(&self, req: FrameRequest) -> Result<Arc<VideoFrame>>;
+    /// Like [`video_frame`](Self::video_frame), but a source may leave the container's display
+    /// rotation to the caller: the frame comes with the clockwise quarter turns still to apply
+    /// to it (0: upright, as `video_frame` returns it).
+    fn video_frame_unturned(&self, req: FrameRequest) -> Result<(Arc<VideoFrame>, u8)> {
+        self.video_frame(req).map(|f| (f, 0))
+    }
     /// `frames` audio frames starting at sample index `start` (at `sample_rate`, media time).
     fn audio(&self, start: i64, frames: usize, sample_rate: u32) -> Result<AudioBuffer>;
+    /// Dimensions of the primary stream returned by [`audio`](Self::audio). Wrappers that route
+    /// audio to a proxy or alternate source must report that provider's dimensions here.
+    fn audio_info(&self) -> Option<&AudioStreamInfo> {
+        self.info().audio()
+    }
+    /// Whether this resolved source is the silent fallback used to render offline media.
+    fn is_offline_slate(&self) -> bool {
+        false
+    }
+    /// The EXIF Orientation the decoder applied to this source's still picture, as the
+    /// `image` crate reports it: the mapping from the file's stored pixel coordinates
+    /// to the upright picture [`video_frame`](Self::video_frame) returns. Anything
+    /// that is not a turned still reports `NoTransforms`.
+    fn still_orientation(&self) -> image::metadata::Orientation {
+        image::metadata::Orientation::NoTransforms
+    }
     /// Like [`audio`](Self::audio) for audio stream `stream` (an index into
     /// [`MediaInfo::audio_streams`]). Sources with a single audio stream need not override this:
     /// stream 0 is `audio`, any other index is [`MediaError::NoStream`].
     fn audio_stream(&self, stream: usize, start: i64, frames: usize, sample_rate: u32) -> Result<AudioBuffer> {
         if stream == 0 { self.audio(start, frames, sample_rate) } else { Err(MediaError::NoStream("audio")) }
     }
+    /// Camera raw sources (DNG stills and sequences, CinemaDNG in MXF): the as-shot white balance
+    /// and the settings in use. None for every other source.
+    fn raw_info(&self) -> Option<raw::RawInfo> {
+        None
+    }
+    /// Camera raw sources: the same media developed with `settings` (a new source; this one is
+    /// unchanged). None for every other source.
+    fn with_raw_settings(&self, _settings: &raw::RawSettings) -> Option<SharedSource> {
+        None
+    }
+    /// The reel (tape) name the file gives its source, if any: the source name of the QuickTime
+    /// timecode track its start timecode comes from. Import makes it the item's Tape Name as it is,
+    /// so an implementation returns it through [`clean_reel`]: no control characters, at most
+    /// [`MAX_REEL_CHARS`] characters, `None` when nothing is left.
+    fn reel(&self) -> Option<String> {
+        None
+    }
+}
+
+/// Longest reel name kept, in characters (a damaged file can name one of any size).
+pub const MAX_REEL_CHARS: usize = 255;
+
+/// A reel name read from a file, made safe to keep as a Tape Name. Control characters (NUL, tab,
+/// line breaks and the rest) and runs of whitespace become one space, the ends are trimmed, and at
+/// most [`MAX_REEL_CHARS`] characters are kept; `None` when nothing is left. EDL, ALE and XMP exports
+/// write Tape Name as text, where a control character would end a line or field, or make the XML
+/// invalid.
+pub fn clean_reel(raw: &str) -> Option<String> {
+    let words: Vec<&str> = raw.split(|c: char| c.is_control() || c.is_whitespace()).filter(|w| !w.is_empty()).collect();
+    let name: String = words.join(" ").chars().take(MAX_REEL_CHARS).collect();
+    let name = name.trim_end();
+    (!name.is_empty()).then(|| name.to_string())
 }
 
 pub type SharedSource = Arc<dyn MediaSource>;
@@ -261,8 +348,12 @@ pub fn open_bytes(name: &str, bytes: Arc<[u8]>, extra: &[Opener]) -> Result<Shar
     if wav::sniff(&bytes) {
         return Ok(Arc::new(wav::WavSource::parse(name, bytes)?));
     }
+    // a DNG is a TIFF too: develop its raw image instead of reading its preview
+    if still::dng::sniff(&bytes) {
+        return Ok(Arc::new(still::dng::DngStill::open(name, bytes, raw::RawSettings::default())?));
+    }
     // APNG, animated GIF, and animated WebP play as movies (#402); single-frame files fall through to the stills
-    if let Some(r) = animated::open(name, &bytes) {
+    if let Some(r) = animated::from_bytes(name, bytes.clone()) {
         return Ok(Arc::new(r?));
     }
     if still::sniff(name, &bytes) {
@@ -299,7 +390,10 @@ impl MediaSource for OfflineSource {
         Ok(Arc::new(VideoFrame::rgba8(w, h, px).with_pts(req.time)))
     }
     fn audio(&self, _start: i64, frames: usize, sample_rate: u32) -> Result<AudioBuffer> {
-        Ok(AudioBuffer::silence(sample_rate, self.info.audio().map_or(2, |a| a.channels as usize), frames))
+        // the shape comes from the project's stored metadata (the media is not there to check)
+        let channels = self.info.audio().map_or(2, |a| a.channels as usize);
+        validate_audio_buffer_shape(channels, frames)?;
+        Ok(AudioBuffer::silence(sample_rate, channels, frames))
     }
 }
 
@@ -316,6 +410,51 @@ mod importable_tests {
         assert!(!is_importable(Path::new("notes.txt")));
     }
 
+    /// A reel name from a file keeps no control character an EDL, ALE or XMP export would trip on,
+    /// and is cut at 255 characters, not bytes.
+    #[test]
+    fn clean_reel_keeps_text_safe_for_exports() {
+        let accents = "é".repeat(300);
+        let cut = "é".repeat(255);
+        let spaced = format!("{} B", "A".repeat(254));
+        let cases: [(&str, Option<&str>); 10] = [
+            ("A001", Some("A001")),
+            ("  B002\0\0", Some("B002")),
+            ("A\0B", Some("A B")),
+            ("A\tB\r\nC", Some("A B C")),
+            ("R\u{7f}1\u{1b}2", Some("R 1 2")),
+            ("Day  1", Some("Day 1")),
+            ("  \0\0", None),
+            ("", None),
+            (&accents, Some(&cut)),
+            // cut right after a space: the space doesn't stay at the end
+            (&spaced, Some(&spaced[..254])),
+        ];
+        for (raw, want) in cases {
+            assert_eq!(clean_reel(raw).as_deref(), want, "{:?}", raw.chars().take(12).collect::<String>());
+        }
+    }
+
+    #[test]
+    fn offline_media_does_not_allocate_from_stored_metadata() {
+        let info = MediaInfo {
+            name: "gone.wav".into(),
+            kind: MediaKind::AudioOnly,
+            duration: Tick(0),
+            video: None,
+            audio_streams: vec![AudioStreamInfo { sample_rate: 48_000, channels: 60_000, codec: "pcm".into(), bits_per_sample: None }],
+            container: String::new(),
+            start_timecode: None,
+            drop_frame_timecode: false,
+            file_size: None,
+        };
+        let src = OfflineSource { info };
+        // a 100-day transcription request at the stored channel count
+        // computed as u64: the product overflows a 32-bit usize (x86 Windows), where it must still be rejected
+        let frames = usize::try_from(48_000u64 * 86_400 * 100).unwrap_or(usize::MAX);
+        assert!(src.audio(0, frames, 48_000).is_err());
+    }
+
     #[test]
     fn hostile_audio_dimensions_are_bounded_before_adapters_allocate() {
         assert!(bounded_audio_dimensions(0, 0).is_err());
@@ -325,5 +464,35 @@ mod importable_tests {
         assert!(validate_audio_buffer_shape(MAX_AUDIO_CHANNELS as usize, MAX_AUDIO_BUFFER_BYTES / 4 / MAX_AUDIO_CHANNELS as usize).is_ok());
         assert!(validate_audio_buffer_shape(MAX_AUDIO_CHANNELS as usize, MAX_AUDIO_BUFFER_BYTES / 4 / MAX_AUDIO_CHANNELS as usize + 1).is_err());
         assert!(resample_source_frames(usize::MAX, MAX_AUDIO_SAMPLE_RATE, 1).is_err());
+    }
+
+    /// A window decoded from any start gives the samples of the whole source, and cuts don't matter.
+    #[test]
+    fn resampled_window_reads_absolute_positions() {
+        let source = filmcraft_testkit::cuts::noise(40_000, 3);
+        let read = |start: i64, frames: usize| {
+            let ratio = 48_000f64 / 47_000f64;
+            let s0 = (start as f64 * ratio).floor() as i64;
+            let need = resample_source_frames(frames, 48_000, 47_000).unwrap() + 2;
+            let window = vec![source[s0 as usize..(s0 as usize + need).min(source.len())].to_vec()];
+            let mut out = vec![vec![0.0; frames]];
+            resample_window_into(&window, s0, 48_000, start, 47_000, &mut out);
+            out
+        };
+        filmcraft_testkit::cuts::assert_cut_independent("window", 1_000, 20_000, read);
+        let mut whole = vec![vec![0.0; 20_000]];
+        resample_window_into(std::slice::from_ref(&source), 0, 48_000, 1_000, 47_000, &mut whole);
+        assert_eq!(whole, read(1_000, 20_000));
+        // outside the window: silence, never a panic; a zero output rate leaves the buffer alone
+        let mut out = vec![vec![7.0; 4]];
+        resample_window_into(&[vec![1.0; 4]], 100, 48_000, i64::MIN, 44_100, &mut out);
+        assert_eq!(out, vec![vec![0.0; 4]]);
+        let mut out = vec![vec![7.0; 4]];
+        resample_window_into(&[vec![1.0; 4]], 0, 48_000, 0, 0, &mut out);
+        assert_eq!(out, vec![vec![7.0; 4]]);
+        // a left neighbour before the window still blends with the in-window right one
+        let mut edge = vec![vec![0.0; 1]];
+        resample_window_into(&[vec![1.0]], 1, 1, 1, 2, &mut edge);
+        assert_eq!(edge, vec![vec![0.5]]);
     }
 }
