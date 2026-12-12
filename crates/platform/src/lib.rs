@@ -8,8 +8,9 @@
 //! Linux with neither) registration does nothing and reports [`Availability::Unavailable`]. It also registers a
 //! hardware H.264 encoder factory (`filmcraft_export::register_encoder`) that only acts when an
 //! export asks for it (`ExportSettings::hardware_encoding` = `Auto`), see `hardware_encode`; on
-//! macOS and on Windows (NVENC, [`nvenc`]) it also makes the H.265 export format available, and on Windows
-//! (Main 10) lets HDR sequences export as HDR H.265.
+//! macOS, on Windows (NVENC, [`nvenc`]) and on 64-bit Linux (NVENC, else VA-API, [`vaapi::encode`])
+//! it also makes the H.265 export format available, and on Windows and 64-bit Linux (Main 10) lets HDR
+//! sequences export as HDR H.265.
 //!
 //! Hardware decoding never makes a file undecodable:
 //!
@@ -22,6 +23,10 @@
 //!
 //! Pictures are the software decoder's: same planes (bit-exact on the parity fixtures), colour,
 //! pixel aspect, pts and presentation order, so the two are interchangeable.
+//!
+//! On 64-bit Linux the VA-API encoder ([`vaapi::encode`]) is registered behind NVENC's factory
+//! and makes H.265 (and HDR H.265, Main 10) available where NVENC is absent: AMD (Mesa
+//! radeonsi) and Intel (iHD) GPUs export H.264 (opt-in) and H.265 through it.
 //!
 //! This is the one crate allowed to use `unsafe` (OS FFI), and only in its FFI modules
 //! (docs/adr/0001-platform-ffi.md).
@@ -85,8 +90,11 @@ pub fn register() -> Availability {
         }
     });
 
+    // VA-API encoding first, so NVENC's registration below (in front of it) keeps an NVIDIA
+    // GPU on NVENC; VA-API takes what NVENC declines and machines with no NVIDIA GPU at all.
     #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
     {
+        filmcraft_export::register_encoder(vaapi::encode::export::factory);
         filmcraft_export::register_encoder(nvenc::export::factory);
     }
     #[cfg(target_os = "macos")]
@@ -182,7 +190,12 @@ pub fn register() -> Availability {
         #[cfg(target_pointer_width = "64")]
         {
             filmcraft_export::register_format_probe(filmcraft_export::Format::Hevc, nvenc::hevc_available);
+            filmcraft_export::register_format_probe(filmcraft_export::Format::Hevc, vaapi::encode::hevc_available);
             filmcraft_export::register_hdr_probe(filmcraft_export::Format::Hevc, nvenc::hevc_hdr_available);
+            filmcraft_export::register_hdr_probe(filmcraft_export::Format::Hevc, vaapi::encode::hevc_hdr_available);
+            filmcraft_export::register_cqp_probe(filmcraft_export::Format::H264, vaapi::encode::h264_cqp_available);
+            filmcraft_export::register_cqp_probe(filmcraft_export::Format::Hevc, vaapi::encode::hevc_cqp_available);
+            filmcraft_export::register_cqp_probe(filmcraft_export::Format::Hevc, nvenc::hevc_available);
         }
         available
     }

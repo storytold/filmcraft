@@ -1,6 +1,6 @@
 # Hardware parity
 
-> **Last reviewed:** 2026-10-10 · **Last updated:** 2026-12-09 · **Change:** minor (H.264 10-bit / 4:2:2: where the hardware declines it, software decodes progressive High 10 / High 4:2:2) · **Target:** Adobe Premiere Pro 2026 (26.5.2)
+> **Last reviewed:** 2026-10-10 · **Last updated:** 2026-12-12 · **Change:** minor (VA-API H.264 / HEVC hardware encode on Linux: AMD and Intel GPUs now export H.265 without NVIDIA) · **Target:** Adobe Premiere Pro 2026 (26.5.2)
 
 > **Naming update (2026-11-08):** First-party feature labels now follow the selected ArtCraft naming scheme in [PR #1880](https://github.com/storytold/filmcraft/pull/1880). Capabilities, estimates and parity scores were not re-measured.
 
@@ -38,10 +38,10 @@ and re-uploaded to wgpu (**no zero-copy** yet), which Premiere avoids.
 
 | Codec | Premiere macOS | **Ours macOS** | Premiere Windows | **Ours Windows** | **Ours Linux** |
 |---|---|---|---|---|---|
-| H.264 8-bit | yes | **yes** (VideoToolbox, opt-in, no B-frames; takes the RGBA pictures and converts them itself) | Intel QSV, NVENC, AMD | **NVENC only** (opt-in) | **NVENC only** |
+| H.264 8-bit | yes | **yes** (VideoToolbox, opt-in, no B-frames; takes the RGBA pictures and converts them itself) | Intel QSV, NVENC, AMD | **NVENC only** (opt-in) | **NVENC**, else **VA-API** (AMD / Intel, opt-in) |
 | H.264 10-bit / 4:2:2 | yes (Apple silicon) | no | Intel | no | no |
-| HEVC Main 8-bit | yes | **yes** (hardware-only format) | QSV, NVENC, AMD | **NVENC only** | **NVENC** |
-| HEVC Main 10 / HDR (PQ, HLG) | yes | **no** (tone-mapped to 8-bit SDR) | yes | **NVENC yes** (HDR10 SEI, `mdcv` / `clli`) | **NVENC yes** where the GPU has a 10-bit encoder |
+| HEVC Main 8-bit | yes | **yes** (hardware-only format) | QSV, NVENC, AMD | **NVENC only** | **NVENC**, else **VA-API** (AMD / Intel) |
+| HEVC Main 10 / HDR (PQ, HLG) | yes | **no** (tone-mapped to 8-bit SDR) | yes | **NVENC yes** (HDR10 SEI, `mdcv` / `clli`) | **NVENC yes** where the GPU has a 10-bit encoder; **VA-API** Main 10 likewise |
 | ProRes | Apple silicon | software only | software | software | software |
 | AV1 | — | no | via plug-ins / newer GPUs | no | no |
 
@@ -89,6 +89,7 @@ one encoder ~4–8 h ([target-app-parity.md](target-app-parity.md#calibration)).
 
 | Date | Change | Summary |
 |---|---|---|
+| 2026-12-12 | minor | VA-API hardware encode on Linux (`platform::vaapi::encode`): H.264 (opt-in) and HEVC Main / Main 10 export on AMD (Mesa radeonsi) and Intel (iHD) GPUs, behind NVENC where one is present; H.265 is no longer NVIDIA-only on Linux |
 | 2026-12-09 | minor | H.264 10-bit / 4:2:2: where the hardware declines it, software decodes progressive High 10 / High 4:2:2 (storytold/craft-libs#7041, #5761); interlaced and 4:4:4 still fail ([G3](gaps.md#g3-interlaced-and-444-camera-media-needs-hardware)) |
 | 2026-10-24 | minor | VA-API read-back through vaDeriveImage |
 | 2026-10-23 | minor | Adjustment layers row: full-frame, opaque, Normal ones with GPU effects run on the GPU compositor |

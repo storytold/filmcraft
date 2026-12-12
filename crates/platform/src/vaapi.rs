@@ -1,4 +1,5 @@
-//! Hardware decoding through VA-API (Linux: Intel, AMD and other Mesa / vendor drivers).
+//! Hardware decoding through VA-API (Linux: Intel, AMD and other Mesa / vendor drivers), and
+//! hardware encoding in [`encode`] (Linux, 64-bit).
 //!
 //! VA-API decoding is stateless: the application parses the stream and keeps the decoded picture
 //! buffer, and the GPU decodes one picture's slice data at a time into a surface. [`h264`] does the
@@ -10,6 +11,10 @@
 //!
 //! The FFI is in [`ffi`] (declarations) and `va` (calls); the rest of this module is safe code.
 
+/// Hardware encoding through VA-API (Linux, 64-bit, like NVENC): H.264 and HEVC.
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+#[allow(unsafe_code)]
+pub mod encode;
 pub mod ffi;
 pub mod h264;
 pub mod hevc;

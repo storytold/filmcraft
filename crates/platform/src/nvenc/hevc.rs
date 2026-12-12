@@ -66,6 +66,407 @@ const PTL_START: usize = 1;
 /// General profile space / tier / profile (1 byte), compatibility flags (4), constraint flags (6), level (1).
 const PTL_LEN: usize = 12;
 
+/// Index of the highest set bit of `data`, if any.
+fn last_set_bit(data: &[u8]) -> Option<usize> {
+    (0..data.len() * 8).rev().find(|&i| data[i / 8] >> (7 - i % 8) & 1 == 1)
+}
+
+/// `data` with a zero bit inserted at `at` (bits from `at` on shift one place later).
+fn insert_zero_bit(data: &[u8], at: usize) -> Vec<u8> {
+    // Every source bit lands at its own index, or one later from `at` on; the output bit at
+    // `at` itself is never written (the buffer starts zeroed), which is the inserted zero.
+    let mut out = vec![0u8; data.len() + 1];
+    for i in 0..data.len() * 8 {
+        let dst = if i < at { i } else { i + 1 };
+        out[dst / 8] |= (data[i / 8] >> (7 - i % 8) & 1) << (7 - dst % 8);
+    }
+    out
+}
+
+/// A bounds-checked MSB-first bit reader for the SPS walker below: every read past the end
+/// (or a `ue(v)` with more than 31 leading zeros) is `None`, never a fabricated value.
+struct Walker<'a> {
+    data: &'a [u8],
+    pos: usize,
+}
+
+impl Walker<'_> {
+    fn bit(&mut self) -> Option<u32> {
+        let byte = *self.data.get(self.pos / 8)?;
+        let v = u32::from(byte >> (7 - self.pos % 8) & 1);
+        self.pos += 1;
+        Some(v)
+    }
+
+    fn bits(&mut self, n: usize) -> Option<u32> {
+        let mut v = 0u32;
+        for _ in 0..n {
+            v = (v << 1) | self.bit()?;
+        }
+        Some(v)
+    }
+
+    fn flag(&mut self) -> Option<bool> {
+        Some(self.bit()? == 1)
+    }
+
+    fn ue(&mut self) -> Option<u32> {
+        let mut zeros = 0usize;
+        while self.bit()? == 0 {
+            zeros += 1;
+            if zeros > 31 {
+                return None;
+            }
+        }
+        Some((1u32 << zeros) - 1 + self.bits(zeros)?)
+    }
+
+    fn skip(&mut self, n: usize) -> Option<()> {
+        self.bits(n)?;
+        Some(())
+    }
+}
+
+/// Skip `profile_tier_level` (general PTL, sub-layer presence flags, reserved pairs, sub-layer PTLs).
+fn walk_ptl(r: &mut Walker<'_>, max_sub: usize) -> Option<()> {
+    // profile_tier_level: general PTL, sub-layer presence flags, reserved pairs, sub-layer PTLs
+    r.skip(2 + 1 + 5 + 32 + 48 + 8)?;
+    let (mut sub_profile, mut sub_level) = ([false; 7], [false; 7]);
+    for i in 0..max_sub.min(7) {
+        sub_profile[i] = r.flag()?;
+        sub_level[i] = r.flag()?;
+    }
+    for _ in max_sub..8 {
+        r.bits(2)?;
+    }
+    for i in 0..max_sub {
+        if sub_profile.get(i).copied().unwrap_or(false) {
+            r.skip(2 + 1 + 5 + 32 + 48)?;
+        }
+        if sub_level.get(i).copied().unwrap_or(false) {
+            r.bits(8)?;
+        }
+    }
+    Some(())
+}
+
+/// Walk the short-term reference picture sets. The DeltaPoc lists (negatives, then
+/// positives) are kept so a set predicted from an earlier one
+/// (`inter_ref_pic_set_prediction_flag`) counts and shifts its entries the same way
+/// the syntax derives them.
+fn walk_st_rps(r: &mut Walker<'_>) -> Option<()> {
+    // Short-term reference picture sets: the DeltaPoc lists (negatives, then positives) are
+    // kept so a set predicted from an earlier one (inter_ref_pic_set_prediction_flag) counts
+    // and shifts its entries the same way the syntax derives them.
+    let num_st = r.ue()? as usize;
+    let mut sets: Vec<(Vec<i32>, Vec<i32>)> = Vec::new();
+    for idx in 0..num_st {
+        let inter = if idx > 0 { r.flag()? } else { false };
+        if inter {
+            let sign = r.flag()?;
+            let abs = r.ue()? as i32 + 1;
+            let delta_rps = if sign { -abs } else { abs };
+            let (rs0, rs1) = sets.last()?.clone();
+            let n = rs0.len() + rs1.len();
+            let (mut used, mut use_delta) = (Vec::new(), Vec::new());
+            for _ in 0..=n {
+                let u = r.flag()?;
+                used.push(u);
+                use_delta.push(if u { true } else { r.flag()? });
+            }
+            let (mut s0, mut s1) = (Vec::new(), Vec::new());
+            for (j, &d) in rs1.iter().enumerate().rev() {
+                if d + delta_rps < 0 && use_delta[rs0.len() + j] {
+                    s0.push(d + delta_rps);
+                }
+            }
+            if delta_rps < 0 && use_delta[n] {
+                s0.push(delta_rps);
+            }
+            for (j, &d) in rs0.iter().enumerate() {
+                if d + delta_rps < 0 && use_delta[j] {
+                    s0.push(d + delta_rps);
+                }
+            }
+            for (j, &d) in rs0.iter().enumerate().rev() {
+                if d + delta_rps > 0 && use_delta[j] {
+                    s1.push(d + delta_rps);
+                }
+            }
+            if delta_rps > 0 && use_delta[n] {
+                s1.push(delta_rps);
+            }
+            for (j, &d) in rs1.iter().enumerate() {
+                if d + delta_rps > 0 && use_delta[rs0.len() + j] {
+                    s1.push(d + delta_rps);
+                }
+            }
+            sets.push((s0, s1));
+        } else {
+            let (nneg, npos) = (r.ue()?, r.ue()?);
+            let (mut s0, mut s1) = (Vec::new(), Vec::new());
+            let mut poc = 0i32;
+            for _ in 0..nneg {
+                poc -= r.ue()? as i32 + 1;
+                s0.push(poc);
+                r.flag()?;
+            }
+            poc = 0;
+            for _ in 0..npos {
+                poc += r.ue()? as i32 + 1;
+                s1.push(poc);
+                r.flag()?;
+            }
+            sets.push((s0, s1));
+        }
+    }
+    Some(())
+}
+
+/// Skip the VUI syntax to its end.
+fn walk_vui(r: &mut Walker<'_>) -> Option<()> {
+    if r.flag()? && r.bits(8)? == 255 {
+        r.bits(16)?;
+        r.bits(16)?;
+    }
+    if r.flag()? {
+        r.flag()?;
+    }
+    if r.flag()? {
+        r.bits(3)?;
+        r.flag()?;
+        if r.flag()? {
+            r.bits(24)?;
+        }
+    }
+    if r.flag()? {
+        r.ue()?;
+        r.ue()?;
+    }
+    r.flag()?;
+    r.flag()?;
+    r.flag()?;
+    if r.flag()? {
+        r.ue()?;
+        r.ue()?;
+        r.ue()?;
+        r.ue()?;
+    }
+    if r.flag()? {
+        r.bits(32)?;
+        r.bits(32)?;
+        if r.flag()? {
+            r.ue()?;
+        }
+        if r.flag()? {
+            return None; // HRD parameters present: not walked
+        }
+    }
+    if r.flag()? {
+        r.flag()?;
+        r.flag()?;
+        r.flag()?;
+        r.ue()?;
+        r.ue()?;
+        r.ue()?;
+        r.ue()?;
+        r.ue()?;
+    }
+    Some(())
+}
+
+/// Walk from the conformance window to the sub-layer ordering information; returns the
+/// `log2_max_pic_order_cnt_lsb` bit count the long-term sets below it are coded with.
+fn walk_ordering(r: &mut Walker<'_>, max_sub: usize) -> Option<usize> {
+    if r.flag()? {
+        r.ue()?;
+        r.ue()?;
+        r.ue()?;
+        r.ue()?;
+    }
+    r.ue()?;
+    r.ue()?;
+    let poc_lsb_bits = r.ue()? as usize + 4;
+    let ordering_all = r.flag()?;
+    for _ in (if ordering_all { 0 } else { max_sub })..=max_sub {
+        r.ue()?;
+        r.ue()?;
+        r.ue()?;
+    }
+    for _ in 0..6 {
+        r.ue()?;
+    }
+    Some(poc_lsb_bits)
+}
+
+/// The bit position of `sps_extension_present_flag` in `rbsp` (the SPS syntax walked to its
+/// end), or `None` when the RBSP runs out first — a genuinely truncated SPS — or through a
+/// part the walker does not skip (SPS scaling-list data, VUI HRD parameters), which this
+/// tolerance therefore never applies to.
+fn sps_extension_position(rbsp: &[u8]) -> Option<usize> {
+    let mut r = Walker { data: rbsp, pos: 0 };
+    r.bits(4)?;
+    let max_sub = r.bits(3)? as usize;
+    r.bit()?;
+    walk_ptl(&mut r, max_sub)?;
+    r.ue()?;
+    let chroma = r.ue()?;
+    if chroma == 3 {
+        r.bit()?;
+    }
+    r.ue()?;
+    r.ue()?;
+    let poc_lsb_bits = walk_ordering(&mut r, max_sub)?;
+    if r.flag()? && r.flag()? {
+        return None; // scaling_list_data present: not walked
+    }
+    r.flag()?;
+    r.flag()?;
+    if r.flag()? {
+        // pcm_enabled_flag
+        r.bits(4)?;
+        r.bits(4)?;
+        r.ue()?;
+        r.ue()?;
+        r.flag()?;
+    }
+    walk_st_rps(&mut r)?;
+    if r.flag()? {
+        for _ in 0..r.ue()? {
+            r.bits(poc_lsb_bits)?;
+            r.flag()?;
+        }
+    }
+    r.flag()?;
+    r.flag()?;
+    if r.flag()? {
+        walk_vui(&mut r)?;
+    }
+    Some(r.pos)
+}
+
+/// The SPS of an Intel-media-driver stream (iHD), whose RBSP ends with `rbsp_trailing_bits`
+/// where `sps_extension_present_flag` belongs: the strict parser reads the trailing one-bit
+/// as that flag and runs off the end reading the extension flags byte that is not there.
+///
+/// Accepted only when the walker reaches the extension flag with exactly the trailing bits
+/// (`1` then zeros to the byte end, at most 8 bits) remaining — the RBSP is complete — and
+/// the strict parser then accepts the RBSP padded with one zero byte (the absent
+/// extension-flags byte). A genuinely truncated SPS runs out in the walker first.
+fn parse_sps_missing_extension_flag(rbsp: &[u8]) -> Option<Sps> {
+    let pos = sps_extension_position(rbsp)?;
+    let total = rbsp.len() * 8;
+    if total - pos > 8 || rbsp[pos / 8] >> (7 - pos % 8) & 1 == 0 {
+        return None;
+    }
+    if (pos + 1..total).any(|i| rbsp[i / 8] >> (7 - i % 8) & 1 == 1) {
+        return None;
+    }
+    let mut padded = rbsp.to_vec();
+    padded.push(0);
+    Sps::parse(&padded).ok()
+}
+
+/// The bit spans and values of the `sps_max_dec_pic_buffering_minus1[i]` fields in an SPS
+/// RBSP, walked to the sub-layer ordering information, or `None` when the RBSP runs out first.
+fn sps_dpb_spans(rbsp: &[u8]) -> Option<Vec<(usize, usize, u32)>> {
+    let mut r = Walker { data: rbsp, pos: 0 };
+    r.bits(4)?;
+    let max_sub = r.bits(3)? as usize;
+    r.bit()?;
+    walk_ptl(&mut r, max_sub)?;
+    r.ue()?;
+    if r.ue()? == 3 {
+        r.bit()?;
+    }
+    r.ue()?;
+    r.ue()?;
+    if r.flag()? {
+        r.ue()?;
+        r.ue()?;
+        r.ue()?;
+        r.ue()?;
+    }
+    r.ue()?;
+    r.ue()?;
+    r.ue()?;
+    let all = r.flag()?;
+    let mut spans = Vec::new();
+    for _ in (if all { 0 } else { max_sub })..=max_sub {
+        let start = r.pos;
+        let value = r.ue()?;
+        spans.push((start, r.pos - start, value));
+        r.ue()?;
+        r.ue()?;
+    }
+    Some(spans)
+}
+
+/// The SPS NAL unit with every `sps_max_dec_pic_buffering_minus1` raised to at least 4 (a
+/// decoded picture buffer of five), everything else unchanged.
+///
+/// Both VA-API drivers derive the field from the single reference frame these encoders use
+/// and signal 0 (a buffer of one picture). Software decoders accept that, but the VCN decoder
+/// in Mesa radeonsi page-faults on the stream (it indexes the buffer the signalled size does
+/// not have) and resets the GPU; libx265 signals 2 for the same shape and decodes everywhere.
+/// Raising the signalled size changes no slice parsing: reference lists govern which pictures
+/// are referenced, the buffer only bounds how many may be kept. An SPS the walker cannot read
+/// is returned unchanged.
+pub(crate) fn raise_sps_dpb(nal: &[u8]) -> Vec<u8> {
+    const MIN_DPB_MINUS1: u32 = 4;
+    let Some(rbsp) = nal.get(2..).map(filmcraft_bitstream::unescape_rbsp) else { return nal.to_vec() };
+    let Some(spans) = sps_dpb_spans(&rbsp) else { return nal.to_vec() };
+    if spans.iter().all(|&(_, _, v)| v >= MIN_DPB_MINUS1) {
+        return nal.to_vec();
+    }
+    let mut bits: Vec<bool> = (0..rbsp.len() * 8).map(|i| rbsp[i / 8] >> (7 - i % 8) & 1 == 1).collect();
+    for (start, len, value) in spans.into_iter().rev() {
+        if value >= MIN_DPB_MINUS1 {
+            continue;
+        }
+        let code = format!("{:b}", MIN_DPB_MINUS1 + 1);
+        let mut ue = vec![false; code.len() - 1];
+        ue.extend(code.bytes().map(|b| b == b'1'));
+        bits.splice(start..start + len, ue);
+    }
+    let mut packed = vec![0u8; bits.len().div_ceil(8)];
+    for (i, &b) in bits.iter().enumerate() {
+        if b {
+            packed[i / 8] |= 1 << (7 - i % 8);
+        }
+    }
+    let mut out = nal.get(..2).unwrap_or_default().to_vec();
+    out.extend(escape_rbsp(&packed));
+    out
+}
+
+/// Emulation prevention over an RBSP (the inverse of `unescape_rbsp`).
+fn escape_rbsp(rbsp: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(rbsp.len() + rbsp.len() / 16);
+    let mut zeros = 0u32;
+    for &b in rbsp {
+        if zeros >= 2 && b <= 3 {
+            out.push(3);
+            zeros = 0;
+        }
+        out.push(b);
+        zeros = if b == 0 { zeros + 1 } else { 0 };
+    }
+    out
+}
+
+/// The SPS NAL unit of `parse_sps_missing_extension_flag`'s case, repaired: the missing zero
+/// `sps_extension_present_flag` bit inserted just before the trailing one (the RBSP's highest
+/// set bit), so strict parsers accept the stored SPS. Everything before that bit is unchanged.
+fn repaired_sps(nal: &[u8], rbsp: &[u8]) -> Vec<u8> {
+    let last = last_set_bit(rbsp).unwrap_or(0);
+    let mut inserted = insert_zero_bit(rbsp, last);
+    inserted.truncate((last + 2).div_ceil(8));
+    let mut out = nal.get(..2).unwrap_or_default().to_vec();
+    out.extend(escape_rbsp(&inserted));
+    out
+}
+
 /// The `hvcC` record of a stream of `size` pictures (width, height) whose parameter sets are `vps`,
 /// `sps` and `pps` (NAL units with their headers, without start codes or length prefixes). An error
 /// says why the stream is not the one that was asked for: `bit_depth` 8 is HEVC Main (profile 1),
@@ -86,7 +487,15 @@ pub fn hevc_config(vps: &[u8], sps: &[u8], pps: &[u8], size: (u32, u32), bit_dep
         }
     }
     let rbsp = unescape_rbsp(sps.get(2..).unwrap_or_default());
-    let parsed = Sps::parse(&rbsp).map_err(|e| format!("unreadable HEVC SPS: {e}"))?;
+    // The SPS stored in the record: the driver's own, repaired when it is the
+    // missing-extension-flag case strict parsers (ours and ffmpeg's alike) reject.
+    let (parsed, stored_sps) = match Sps::parse(&rbsp) {
+        Ok(p) => (p, sps.to_vec()),
+        Err(e) => match parse_sps_missing_extension_flag(&rbsp) {
+            Some(p) => (p, repaired_sps(sps, &rbsp)),
+            None => return Err(format!("unreadable HEVC SPS: {e}")),
+        },
+    };
     let ptl_bytes = rbsp.get(PTL_START..PTL_START + PTL_LEN).ok_or("the HEVC SPS is truncated before its profile / tier / level")?;
     // bytes 5..11 of the record are the 48 general constraint indicator flags
     let constraints = ptl_bytes.get(5..11).ok_or("the HEVC SPS is truncated before its constraint flags")?;
@@ -129,7 +538,7 @@ pub fn hevc_config(vps: &[u8], sps: &[u8], pps: &[u8], size: (u32, u32), bit_dep
         length_size: 4,
         arrays: vec![
             HevcNalArray { completeness: true, nal_type: 32, nalus: vec![vps.to_vec()] },
-            HevcNalArray { completeness: true, nal_type: 33, nalus: vec![sps.to_vec()] },
+            HevcNalArray { completeness: true, nal_type: 33, nalus: vec![stored_sps] },
             HevcNalArray { completeness: true, nal_type: 34, nalus: vec![pps.to_vec()] },
         ],
     })
@@ -137,6 +546,23 @@ pub fn hevc_config(vps: &[u8], sps: &[u8], pps: &[u8], size: (u32, u32), bit_dep
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn raised_dpb_sps_parses_with_a_larger_buffer() {
+        // A VA-API SPS (both drivers): `sps_max_dec_pic_buffering_minus1` is 0, which
+        // radeonsi's VCN decoder page-faults on. The rewrite raises it to 4 (buffer of five)
+        // and leaves the rest of the SPS alone.
+        let sps: Vec<u8> = vec![
+            0x42, 0x01, 0x03, 0x01, 0x60, 0x00, 0x00, 0x03, 0x00, 0x90, 0x00, 0x00, 0x03, 0x00, 0x00, 0x03, 0x00, 0x7b, 0x00, 0x00, 0xa0, 0x02, 0x80, 0x80,
+            0x2d, 0x16, 0x5f, 0xf2, 0x48, 0x52, 0xa2, 0x5c, 0x60, 0x20, 0x20, 0x00, 0x00, 0x03, 0x00, 0x20, 0x00, 0x00, 0x03, 0x03, 0x01,
+        ];
+        let raised = raise_sps_dpb(&sps);
+        let rbsp = filmcraft_bitstream::unescape_rbsp(raised.get(2..).unwrap());
+        let parsed = Sps::parse(&rbsp).expect("raised SPS parses");
+        assert_eq!(parsed.max_dec_pic_buffering, 5);
+        assert_eq!((parsed.width, parsed.height), (1280, 720));
+        assert_eq!(raise_sps_dpb(&raised), raised, "raising again changes nothing");
+    }
+
     use super::*;
 
     // The parameter sets NVENC wrote for a 1280x720, 24 fps, B-frame HEVC Main stream (RTX 5060, driver
@@ -229,6 +655,28 @@ mod tests {
         let mut other_space = s.clone();
         other_space[3] |= 0x40;
         assert!(hevc_config(&v, &other_space, &p, (1280, 720), 8).is_err());
+    }
+
+    // The parameter sets Intel's media driver (iHD, VA-API) wrote for a 640x360 HEVC Main
+    // stream: its SPS omits sps_extension_present_flag, ending with rbsp_trailing_bits where
+    // the flag belongs (see hevc_config).
+    const VPS_IHD: &str = "40010c03ffff01600000030090000003000003003f0000fe0480";
+    const SPS_IHD: &str = "42010301600000030090000003000003003f0000a00502016965ff248da25c602020000003002000000303c2";
+    const PPS_IHD: &str = "4401c0718112";
+
+    #[test]
+    fn an_intel_sps_without_the_extension_flag_is_accepted() {
+        let (v, s, p) = (unhex(VPS_IHD), unhex(SPS_IHD), unhex(PPS_IHD));
+        let c = hevc_config(&v, &s, &p, (640, 360), 8).unwrap();
+        assert_eq!((c.chroma_format_idc, c.bit_depth_luma, c.general_level_idc), (1, 8, 63));
+        // the stored SPS is the repaired one (extension flag inserted); it parses strictly,
+        // so feeding it back stores it unchanged
+        let repaired = c.sps()[0].to_vec();
+        assert_ne!(repaired, s);
+        let c2 = hevc_config(&v, &repaired, &p, (640, 360), 8).unwrap();
+        assert_eq!(c2.sps(), vec![&repaired[..]]);
+        // the size still has to match
+        assert!(hevc_config(&v, &s, &p, (1280, 720), 8).is_err());
     }
 
     #[test]
