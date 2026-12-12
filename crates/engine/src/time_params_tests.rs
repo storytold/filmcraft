@@ -64,8 +64,8 @@ fn every_time_key_in_the_wrong_form_is_refused() {
 }
 
 /// The engine doesn't undo what a failed command did before it failed, so a command that edits
-/// before it places reads its time first: a wrong form leaves no caption track, Lumetri effect or
-/// imported file behind.
+/// before it places reads its time first: a wrong form leaves no caption track, Lumetri effect,
+/// imported file or placed template behind.
 #[test]
 fn a_wrong_time_is_refused_before_the_command_edits_anything() {
     let png = crate::media_test_util::tmp_dir("time-params").join("layer.png");
@@ -75,11 +75,13 @@ fn a_wrong_time_is_refused_before_the_command_edits_anything() {
     let q = s.active_sequence().unwrap();
     assert!(q.caption_tracks.is_empty(), "captions.add makes a track first");
     let clip = q.video_tracks[0].items.iter().find(|i| !i.effects.iter().any(|e| e.effect == "lumetri")).unwrap().id.0;
+    let template = s.execute("graphics.template.list", json!({"source": "builtin"})).unwrap()[0]["id"].clone();
     // (command, parameters with a time in the wrong form, what it made before it read the time)
     let rows = [
         ("captions.add", json!({"text": "x", "time": {"seconds": 1}}), "a caption track"),
         ("lumetri.applyMatch", json!({"clip": clip, "referenceTime": {"seconds": 1}}), "a Lumetri effect"),
         ("graphics.newFromFile", json!({"path": png.to_string_lossy(), "time": {"seconds": 1}}), "an imported item"),
+        ("graphics.template.apply", json!({"template": template, "time": {"seconds": 1}}), "a placed template"),
     ];
     let left: Vec<String> = rows
         .into_iter()

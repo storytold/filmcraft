@@ -15,11 +15,12 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 
 use filmcraft_media::MediaKind;
-use filmcraft_project::{ItemId, ItemKind, MediaRef, Project};
+use filmcraft_project::{FileRecord, ItemId, ItemKind, MediaClip, MediaRef, Project};
 use filmcraft_time::{Tick, TimeRange};
 use serde_json::{Value, json};
 
 use crate::commands::{CommandSpec, bad, bool_p, str_p, u64_p};
+use crate::media_pool::Identify;
 use crate::proxies::{Preset, preset, unique_path};
 use crate::{EngineError, Result, Session};
 
@@ -77,6 +78,33 @@ struct Work {
     /// Consolidate: the media range to write; None = copy the file.
     range: Option<TimeRange>,
     proxy: Option<(String, String)>,
+    /// The read of the original that listed a proxy which records what it was made from
+    /// ([`read_before_copy`]); the job takes the proxy along only while the file stays that read.
+    pre: Option<FileRecord>,
+}
+
+/// What Collect Files reads of `m`'s original at `file` before it lists the proxy, from the disk
+/// rather than the project's last read of it: `Some(None)` for a proxy that records nothing it was
+/// made from, which goes as it is; `Some(Some(read))` where the read is the file the proxy was
+/// made from; `None` where it isn't, or can't be read, and the proxy stays behind.
+fn read_before_copy(m: &MediaClip, file: &str, services: &dyn crate::Services) -> Option<Option<FileRecord>> {
+    let Some(origin) = &m.proxy_made_from else { return Some(None) };
+    let pre = crate::media_pool::read_record(file, services, Identify::IfReadable).ok()?;
+    origin.describes(&pre).then_some(Some(pre))
+}
+
+/// Why a proxy listed by `pre` can't go with its original's copy, if it can't. It goes only where
+/// the source stayed the file `pre` read across the copy (`post`, read again once it is copied,
+/// has the same identity and stamp, both stamps known: an identity can't see an edit in a file's
+/// middle) and the copy is that file (`copy`'s identity is `pre`'s).
+fn left_behind(pre: &FileRecord, post: Option<&FileRecord>, copy: Option<&FileRecord>) -> Option<&'static str> {
+    match post {
+        Some(post) if pre.stamp.is_none() || post.stamp.is_none() => {
+            Some("the original's modification time can't be read, so its copy can't be proved unchanged")
+        }
+        Some(post) if pre.describes(post) && copy.is_some_and(|copy| copy.identity == pre.identity) => None,
+        _ => Some("the original changed while it was copied"),
+    }
 }
 
 /// Plan, estimate and (unless `dryRun`) run the Project Manager.
@@ -111,11 +139,16 @@ pub fn run(s: &mut Session, p: &Value) -> Result<Value> {
     // ---- the new project
     let mut proj = (*s.project).clone();
     if exclude_unused {
+        // Scripts are project items too: a take can be the only user of a clip. Keep the
+        // source's complete dependency chain, including parents of linked subclips.
+        let scripts: Vec<ItemId> = proj.items.values().filter(|item| matches!(item.kind, ItemKind::Script(_))).map(|item| item.id).collect();
+        let script_used = crate::project_tools::closure(&proj, &scripts);
         let keep: BTreeSet<ItemId> = proj
             .items
             .values()
             .filter(|i| {
                 used.contains(&i.id)
+                    || script_used.contains(&i.id)
                     || matches!(i.kind, ItemKind::Graphic { .. })
                     || (!matches!(i.kind, ItemKind::Media(_) | ItemKind::Subclip { .. } | ItemKind::Sequence(_)))
             })
@@ -160,28 +193,34 @@ pub fn run(s: &mut Session, p: &Value) -> Result<Value> {
             (unique_path(&dest_dir, &stem, "", &ext, &taken).to_string_lossy().into_owned(), None)
         };
         taken.push(out.clone());
-        let proxy = match (&m.proxy, include_proxies) {
+        // Only a proxy the job can take along is listed and counted: with an original copied
+        // whole, one made from the original as it is on disk now, whatever the project last read
+        // of it. The job checks again as it copies, since the file can change after this read.
+        let (proxy, pre) = match (&m.proxy, include_proxies && !transcode) {
             (Some(MediaRef::File { path: pp }), true) => match s.media.follow(pp) {
-                Ok(resolved_proxy) if s.services.file_size(&resolved_proxy).is_ok() => {
-                    let pf = Path::new(&resolved_proxy);
-                    let ps = pf.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                    let pe = pf.extension().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                    let o = unique_path(&dest_dir.join("Proxies"), &ps, "", &pe, &taken).to_string_lossy().into_owned();
-                    taken.push(o.clone());
-                    let b = s.services.file_size(&resolved_proxy).unwrap_or(0);
-                    original_bytes += b;
-                    result_bytes += b;
-                    Some((resolved_proxy, o))
-                }
-                _ => None,
+                Ok(resolved_proxy) if s.services.file_size(&resolved_proxy).is_ok() => match read_before_copy(&m, &source_path, &*s.services) {
+                    Some(pre) => {
+                        let pf = Path::new(&resolved_proxy);
+                        let ps = pf.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                        let pe = pf.extension().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                        let o = unique_path(&dest_dir.join("Proxies"), &ps, "", &pe, &taken).to_string_lossy().into_owned();
+                        taken.push(o.clone());
+                        let b = s.services.file_size(&resolved_proxy).unwrap_or(0);
+                        original_bytes += b;
+                        result_bytes += b;
+                        (Some((resolved_proxy, o)), pre)
+                    }
+                    None => (None, None),
+                },
+                _ => (None, None),
             },
-            _ => None,
+            _ => (None, None),
         };
-        work.push(Work { item: id, src_path: source_path, out, range, proxy });
+        work.push(Work { item: id, src_path: source_path, out, range, proxy, pre });
     }
     let previews = s.path.as_deref().map(crate::previews::dir_for_project).filter(|d| include_previews && d.is_dir());
     if let Some(d) = &previews {
-        let b = dir_size(d);
+        let b = dir_size(d).map_err(|e| EngineError::Other(format!("{}: {e}", d.display())))?;
         original_bytes += b;
         result_bytes += b;
     }
@@ -200,7 +239,7 @@ pub fn run(s: &mut Session, p: &Value) -> Result<Value> {
     if bool_p(p, "dryRun").unwrap_or(false) {
         return Ok(summary);
     }
-    if Path::new(&project_path).exists() && !bool_p(p, "overwrite").unwrap_or(false) {
+    if std::fs::symlink_metadata(&project_path).is_ok() && !bool_p(p, "overwrite").unwrap_or(false) {
         return Err(EngineError::Other(format!("{project_path} already exists")));
     }
     std::fs::create_dir_all(&dest_dir).map_err(|e| EngineError::Other(format!("{dest}: {e}")))?;
@@ -216,23 +255,31 @@ pub fn run(s: &mut Session, p: &Value) -> Result<Value> {
         .map(|w| w.range.map_or(1, |r| proj.item(w.item).and_then(|i| i.as_media()).map_or(1, |m| crate::proxies::frame_count(m, Some(r)))))
         .sum::<u64>()
         + 1;
-    let id = s.jobs.iter().map(|j| j.id).max().unwrap_or(0) + 1;
-    let job = crate::Job { id, label: format!("Project Manager: {name}"), progress: Default::default(), result: Default::default() };
+    let id = s.next_job_id();
+    let job = crate::Job::new(id, format!("Project Manager: {name}"), crate::JobKind::Other);
     job.progress.total.store(total, Ordering::Relaxed);
     let (prog, res) = (job.progress.clone(), job.result.clone());
     let prev_dst = crate::previews::dir_for_project(&project_path);
     let services = s.services.clone();
+    let media = s.media.clone();
     let run = move || {
         let t0 = web_time::Instant::now();
-        let r = execute(proj, work, sources, previews.map(|d| (d, prev_dst)), JobEnv { project_path: &project_path, pr, prog: &prog, services: &*services });
+        let r = execute(
+            proj,
+            work,
+            sources,
+            previews.map(|d| (d, prev_dst)),
+            JobEnv { project_path: &project_path, pr, prog: &prog, services: &*services, media: &media },
+        );
         let secs = t0.elapsed().as_secs_f64();
-        let r = r.map(|bytes| filmcraft_export::Report {
+        let r = r.map(|(bytes, warnings)| filmcraft_export::Report {
             path: project_path.clone(),
             frames: prog.done.load(Ordering::Relaxed),
             seconds: secs,
             bytes,
             render_fps: 0.0,
-            extra_files: Vec::new(),
+            warnings,
+            ..Default::default()
         });
         if let Err(e) = &r {
             *prog.error.lock().unwrap_or_else(|x| x.into_inner()) = Some(e.clone());
@@ -262,6 +309,14 @@ struct JobEnv<'a> {
     pr: &'a Preset,
     prog: &'a filmcraft_export::Progress,
     services: &'a dyn crate::Services,
+    media: &'a crate::MediaPool,
+}
+
+#[cfg(test)]
+thread_local! {
+    /// A change of a file Collect Files copies, run in the job just before the copy, after the
+    /// read that listed its proxy ([`execute`]).
+    pub(crate) static BEFORE_COLLECT_COPIES: crate::media_pool::SeamCode = crate::media_pool::SeamCode::new(None);
 }
 
 fn execute(
@@ -270,9 +325,13 @@ fn execute(
     sources: BTreeMap<ItemId, filmcraft_media::SharedSource>,
     previews: Option<(PathBuf, PathBuf)>,
     env: JobEnv<'_>,
-) -> std::result::Result<u64, String> {
-    let JobEnv { project_path, pr, prog, services } = env;
+) -> std::result::Result<(u64, Vec<String>), String> {
+    let JobEnv { project_path, pr, prog, services, media } = env;
     let mut bytes = 0;
+    // how many proxies stayed behind, by why
+    let mut behind: BTreeMap<&'static str, usize> = BTreeMap::new();
+    // what a trimmed copy's transcode reported (a timecode it couldn't write)
+    let mut notes: Vec<String> = Vec::new();
     let openers = filmcraft_codecs::openers();
     for w in &work {
         if prog.cancel.load(Ordering::Relaxed) {
@@ -282,17 +341,19 @@ fn execute(
         if let Some(d) = Path::new(&w.out).parent() {
             std::fs::create_dir_all(d).map_err(|e| format!("{}: {e}", d.display()))?;
         }
+        #[cfg(test)]
+        crate::media_pool::run_seam(&BEFORE_COLLECT_COPIES);
         match w.range {
             None => {
                 bytes += std::fs::copy(&w.src_path, &w.out).map_err(|e| format!("copying {}: {e}", w.src_path))?;
                 prog.done.fetch_add(1, Ordering::Relaxed);
             }
             Some(r) => {
-                let m = proj.item(w.item).and_then(|i| i.as_media()).cloned().ok_or("item vanished")?;
-                let name = proj.item(w.item).map(|i| i.name.clone()).unwrap_or_default();
-                let src = sources.get(&w.item).cloned().ok_or_else(|| format!("{name}: no source"))?;
-                let rep = crate::proxies::transcode(&m, &name, src, Some(r), &w.out, pr, prog)?;
+                let source = proj.item(w.item).filter(|i| i.as_media().is_some()).cloned().ok_or("item vanished")?;
+                let src = sources.get(&w.item).cloned().ok_or_else(|| format!("{}: no source", source.name))?;
+                let rep = crate::proxies::transcode(&source, src, Some(r), &w.out, pr, prog)?;
                 bytes += rep.bytes;
+                notes.extend(rep.warnings);
                 // the clip now starts at the range start: shift its uses, take the new file's info
                 proj.shift_media_time(w.item, r.start);
                 let b = std::fs::read(&w.out).map_err(|e| format!("{}: {e}", w.out))?;
@@ -300,33 +361,56 @@ fn execute(
                 let info = filmcraft_media::open_bytes(&fname, b.into(), &openers).map_err(|e| format!("{}: {e}", w.out))?.info().clone();
                 if let Some(mm) = proj.item_mut(w.item).and_then(|i| i.as_media_mut()) {
                     mm.info = info;
-                    mm.proxy = None;
+                    mm.detach_proxy();
                 }
             }
         }
-        if let Some((from, to)) = &w.proxy {
+        let record = crate::media_pool::read_record(&w.out, services, Identify::IfReadable).ok();
+        // A proxy listed by a read of its original goes along only while the source stayed that
+        // file across the copy and the copy is that file; its copy then records the original's
+        // copy as what it was made from.
+        let proxy = match (&w.proxy, w.range, &w.pre) {
+            // a proxy of an older build records nothing it was made from, and goes as it is
+            (Some(proxy), None, None) => Some((proxy, None)),
+            (Some(proxy), None, Some(pre)) => {
+                let post = crate::media_pool::read_record(&w.src_path, services, Identify::IfReadable).ok();
+                match left_behind(pre, post.as_ref(), record.as_ref()) {
+                    None => Some((proxy, record.clone())),
+                    Some(why) => {
+                        *behind.entry(why).or_default() += 1;
+                        None
+                    }
+                }
+            }
+            _ => None,
+        };
+        if let Some(((from, to), _)) = &proxy {
             bytes += std::fs::create_dir_all(Path::new(to).parent().unwrap_or(Path::new(".")))
                 .and_then(|_| std::fs::copy(from, to))
                 .map_err(|e| format!("copying {from}: {e}"))?;
         }
-        let identity = crate::relink::identity_of(services, &w.out).ok();
         if let Some(mm) = proj.item_mut(w.item).and_then(|i| i.as_media_mut()) {
             mm.media = MediaRef::File { path: w.out.clone() };
             mm.offline = false;
-            mm.identity = identity;
-            mm.proxy = match (&w.proxy, w.range) {
-                (Some((_, to)), None) => Some(MediaRef::File { path: to.clone() }),
-                _ => None,
-            };
+            mm.identity = record.as_ref().and_then(|r| r.identity);
+            mm.last_read = record;
+            match proxy {
+                Some(((_, to), origin)) => mm.attach_proxy(MediaRef::File { path: to.clone() }, origin),
+                None => {
+                    mm.detach_proxy();
+                }
+            }
         }
     }
     if let Some((from, to)) = previews {
         bytes += copy_dir(&from, &to).map_err(|e| format!("copying previews: {e}"))?;
     }
-    let data = filmcraft_format::encode(&proj, false);
+    let stored = crate::doc_path::project_for_document(&proj, Some(project_path), |p| media.follow(p));
+    let data = filmcraft_format::encode(&stored, false);
     filmcraft_format::atomic_write(Path::new(project_path), &data).map_err(|e| format!("{project_path}: {e}"))?;
     prog.done.fetch_add(1, Ordering::Relaxed);
-    Ok(bytes + data.len() as u64)
+    let warnings = behind.into_iter().map(|(why, n)| format!("{n} proxy file{} left behind: {why}", if n == 1 { "" } else { "s" })).chain(notes).collect();
+    Ok((bytes + data.len() as u64, warnings))
 }
 
 fn estimate_bytes(m: &filmcraft_project::MediaClip, dur: Tick, pr: &Preset) -> u64 {
@@ -342,20 +426,57 @@ fn estimate_bytes(m: &filmcraft_project::MediaClip, dur: Tick, pr: &Preset) -> u
     (mbps * 1e6 / 8.0 * secs + audio) as u64
 }
 
-fn dir_size(d: &Path) -> u64 {
-    std::fs::read_dir(d)
-        .map(|rd| rd.filter_map(|e| e.ok()).map(|e| if e.path().is_dir() { dir_size(&e.path()) } else { e.metadata().map_or(0, |m| m.len()) }).sum())
-        .unwrap_or(0)
+/// How deep the folder walks below go (a preview folder is one level, or a few).
+const MAX_DIR_DEPTH: u32 = 32;
+
+fn dir_size(d: &Path) -> std::io::Result<u64> {
+    dir_size_at(d, 0)
+}
+
+/// Bytes under `d`, not following symbolic links (a link back to an ancestor would otherwise
+/// repeat the walk over and over).
+fn dir_size_at(d: &Path, depth: u32) -> std::io::Result<u64> {
+    if depth > MAX_DIR_DEPTH {
+        // same limit as copy_dir, so a dry run reports what the job would fail on
+        return Err(std::io::Error::other("folder is nested too deeply to copy completely"));
+    }
+    let Ok(rd) = std::fs::read_dir(d) else { return Ok(0) };
+    let mut n = 0;
+    for e in rd.filter_map(|e| e.ok()) {
+        n += match e.file_type() {
+            Ok(t) if t.is_dir() => dir_size_at(&e.path(), depth + 1)?,
+            // links are not followed (copy_dir skips them): the tree is the project's own previews
+            Ok(t) if t.is_symlink() => 0,
+            _ => e.metadata().map_or(0, |m| m.len()),
+        };
+    }
+    Ok(n)
 }
 
 fn copy_dir(from: &Path, to: &Path) -> std::io::Result<u64> {
+    copy_dir_at(from, to, 0)
+}
+
+/// Copy the files under `from`, following no symbolic links (to folders they could loop, to files they could read from anywhere).
+fn copy_dir_at(from: &Path, to: &Path, depth: u32) -> std::io::Result<u64> {
+    if depth > MAX_DIR_DEPTH {
+        return Err(std::io::Error::other("folder is nested too deeply to copy completely"));
+    }
+    // the root is not a link either: a link there would read some other folder into the project
+    if std::fs::symlink_metadata(from)?.file_type().is_symlink() {
+        return Ok(0);
+    }
     std::fs::create_dir_all(to)?;
     let mut n = 0;
     for e in std::fs::read_dir(from)? {
         let e = e?;
         let p = e.path();
-        if p.is_dir() {
-            n += copy_dir(&p, &to.join(e.file_name()))?;
+        let t = e.file_type()?;
+        if t.is_dir() {
+            n += copy_dir_at(&p, &to.join(e.file_name()), depth + 1)?;
+        } else if t.is_symlink() {
+            // previews are files this program wrote: a link was put there, and its target is not ours to copy
+            continue;
         } else {
             n += std::fs::copy(&p, to.join(e.file_name()))?;
         }
@@ -373,5 +494,70 @@ pub fn commands() -> Vec<CommandSpec> {
         enabled: |s| if s.project.sequences().next().is_some() { Ok(()) } else { Err("the project has no sequences".into()) },
         run,
         journal: false,
+        named: crate::commands::NamedKeys::NONE,
     }]
+}
+
+#[cfg(all(test, unix))]
+mod folder_walk_tests {
+    use super::*;
+
+    #[test]
+    fn links_back_to_an_ancestor_are_not_walked() {
+        let dir = std::env::temp_dir().join(format!("fc-pm-walk-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("a/b")).unwrap();
+        std::fs::write(dir.join("a/b/f.bin"), [0u8; 10]).unwrap();
+        for i in 0..8 {
+            std::os::unix::fs::symlink(&dir, dir.join(format!("a/loop{i}"))).unwrap();
+            std::os::unix::fs::symlink(&dir, dir.join(format!("a/b/loop{i}"))).unwrap();
+        }
+        assert_eq!(dir_size(&dir).unwrap(), 10);
+        let out = dir.join("copy-out");
+        assert_eq!(copy_dir(&dir.join("a"), &out).unwrap(), 10);
+        assert!(out.join("b/f.bin").exists() && !out.join("loop0").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn file_links_are_skipped_and_a_too_deep_folder_is_an_error() {
+        let dir = std::env::temp_dir().join(format!("fc-pm-walk2-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("a")).unwrap();
+        std::fs::write(dir.join("f.bin"), [0u8; 10]).unwrap();
+        std::os::unix::fs::symlink(dir.join("f.bin"), dir.join("a/link.bin")).unwrap();
+        // a link to a file is not followed: it could name any file the user can read
+        assert_eq!(dir_size(&dir.join("a")).unwrap(), 0);
+        assert_eq!(copy_dir(&dir.join("a"), &dir.join("a-out")).unwrap(), 0);
+        assert!(!dir.join("a-out/link.bin").exists());
+        // nor is a link standing for the folder itself
+        std::os::unix::fs::symlink(&dir, dir.join("root-link")).unwrap();
+        assert_eq!(copy_dir(&dir.join("root-link"), &dir.join("root-out")).unwrap(), 0);
+        assert!(!dir.join("root-out").exists());
+        let mut deep = dir.join("deep");
+        for _ in 0..=MAX_DIR_DEPTH + 1 {
+            deep.push("d");
+        }
+        std::fs::create_dir_all(&deep).unwrap();
+        std::fs::write(deep.join("f.bin"), [0u8; 1]).unwrap();
+        assert!(dir_size(&dir.join("deep")).is_err());
+        assert!(copy_dir(&dir.join("deep"), &dir.join("out")).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(all(test, unix))]
+mod dangling_link_tests {
+    #[test]
+    fn a_dangling_link_in_the_destination_is_a_taken_name() {
+        let dir = std::env::temp_dir().join(format!("fc-pm-dangling-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let victim = dir.join("elsewhere.mov");
+        std::os::unix::fs::symlink(&victim, dir.join("clip.mov")).unwrap();
+        let p = crate::proxies::unique_path(&dir, "clip", "", "mov", &[]);
+        assert_eq!(p, dir.join("clip 2.mov"), "the name behind a dangling link is not free");
+        assert!(!victim.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

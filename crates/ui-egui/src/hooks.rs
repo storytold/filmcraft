@@ -1,5 +1,3 @@
-use super::*;
-
 /// Audio output provided by the platform layer (cpal on desktop, WebAudio on web).
 pub trait AudioOut {
     /// Start output; `fill(buffer, channels)` is called on the audio thread with interleaved f32.
@@ -30,6 +28,9 @@ pub trait AudioOut {
     fn note(&self) -> Option<String> {
         None
     }
+    /// Stands in for a hardware note, for automation (`ui.set {audio}`); `None` ends the stand-in.
+    // No `Note` type is reachable from here (`filmcraft_audio` has none; the desktop's is private), so the stand-in takes the text `note` returns
+    fn simulate_note(&self, _note: Option<String>) {}
 }
 
 /// What the platform audio layer can open (Settings ▸ Audio Hardware).
@@ -44,10 +45,9 @@ pub struct AudioDevices {
 }
 
 /// Host hooks for native file dialogs etc.
+// Kept for readers not yet migrated: app.hooks and its pickers; remove when they migrate
 #[derive(Default)]
 pub struct HostHooks {
-    /// Optional native custom-color editor; presets and project palette stay in FilmCraft.
-    pub pick_color: Option<crate::widgets::color_picker::NativeColorPicker>,
     pub pick_files: Option<Box<dyn FnMut(&[&str]) -> Vec<String>>>,
     /// The cursor in physical screen pixels. Where the windowing layer reports no pointer while files are dragged in from the OS (Windows), a drop is placed where this says it landed.
     pub cursor_screen_position: Option<Box<dyn Fn() -> Option<(i32, i32)>>>,
@@ -58,7 +58,7 @@ pub struct HostHooks {
     pub pick_save_as: Option<Box<dyn FnMut(&str, &[&str], &str) -> Option<String>>>,
     /// The menu tree changed (labels, shortcuts, enablement, checkmarks): update the native menu
     /// bar. Called from the frame loop only when something differs from the last call.
-    pub menu_changed: Option<Box<dyn FnMut(&[menus::MenuItem])>>,
+    pub menu_changed: Option<Box<dyn FnMut(&[crate::menus::MenuItem])>>,
     /// The user's preferred languages (locale tags, most preferred first) for Interface Language ▸
     /// System Language. Without it, System Language is English.
     pub system_languages: Option<Box<dyn Fn() -> Vec<String>>>,
@@ -81,10 +81,10 @@ pub struct HostHooks {
     /// Edit Original, Help ▸ Reveal Log Files).
     pub open_path: Option<Box<dyn FnMut(&str, bool) -> Result<(), String>>>,
     /// Show a file dialog without blocking the UI thread and answer on the returned channel with
-    /// the chosen paths (none: cancelled). With it, [`FilmcraftApp::pick`] keeps the frame loop
+    /// the chosen paths (none: cancelled). With it, `FilmcraftApp::pick` keeps the frame loop
     /// running while the dialog is open (the desktop app on Linux, #260); without it the
     /// synchronous pickers above are used.
-    pub run_dialog: Option<Box<dyn FnMut(native_dialogs::FileDialog) -> Receiver<Vec<String>>>>,
+    pub run_dialog: Option<Box<dyn FnMut(crate::native_dialogs::FileDialog) -> std::sync::mpsc::Receiver<Vec<String>>>>,
     /// Open a URL in the system browser (Help menu links, About dialog, Discord button, Import
     /// screen). Without it, or when it fails, links go through `egui::Context::open_url`, which
     /// opens a new tab on the web (the native egui backend is built without its `links` feature).
@@ -96,9 +96,12 @@ pub struct HostHooks {
     /// Files or an image on the system clipboard, for Paste in the Timeline and the Project panel
     /// (#611). Without it Paste only pastes clips copied in FilmCraft.
     pub clipboard_media: Option<Box<dyn FnMut() -> Option<ClipboardMedia>>>,
+    /// Plain text for native menu Paste; web/keyboard hosts can supply Event::Paste directly.
+    pub clipboard_text: Option<Box<dyn FnMut() -> Option<String>>>,
 }
 
 /// What [`HostHooks::clipboard_media`] found on the system clipboard.
+// Kept for readers not yet migrated: ClipboardMedia; remove when they migrate
 pub enum ClipboardMedia {
     /// Files copied in the file manager.
     Files(Vec<String>),
@@ -107,10 +110,12 @@ pub enum ClipboardMedia {
 }
 
 /// Reads the system appearance (Settings ▸ Appearance ▸ Appearance Mode ▸ Sync with system).
+// Kept for readers not yet migrated: SystemThemeFn (apps/filmcraft/src/appearance.rs); remove when they migrate
 pub type SystemThemeFn = Box<dyn Fn(&egui::Context) -> Option<egui::Theme>>;
 
 /// The command a [`HostHooks::pick_file_for_relink`] caller runs with the chosen file, for hosts
 /// that can only run it later.
+// Kept for readers not yet migrated: RelinkHint; remove when they migrate
 #[derive(Clone, Debug)]
 pub struct RelinkHint {
     /// `media.relink`, `media.attachProxies` or `media.reconnectFullRes`.
