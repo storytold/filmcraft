@@ -1029,6 +1029,12 @@ impl Session {
                 masks::poll(self);
             }
             if !self.scene_jobs.is_empty() {
+                // a cancel reaches its detection before the poll applies a result that just came in
+                if id == "jobs.cancel"
+                    && let Some(job) = commands::checked_u64_p(&params, "job")
+                {
+                    scene_detect::cancel_job(self, job);
+                }
                 scene_detect::poll(self);
             }
             if !self.media_jobs.is_empty() {

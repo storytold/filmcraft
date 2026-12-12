@@ -283,6 +283,16 @@ fn detect(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(out)
 }
 
+/// Raise the cancel flag of Scene Edit Detection job `id`, if it is one, so [`poll`] drops its
+/// results even when they are already in.
+pub fn cancel_job(s: &mut Session, id: u64) {
+    if s.scene_jobs.iter().any(|pj| pj.job == id)
+        && let Some(j) = s.jobs.iter().find(|j| j.id == id)
+    {
+        j.progress.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
 /// Apply finished jobs (one undo step each) and drop finished / cancelled ones. Called once per UI
 /// frame from [`Session::poll_persistence`], before each top-level [`Session::execute`] (headless
 /// sessions) and after synchronous runs.

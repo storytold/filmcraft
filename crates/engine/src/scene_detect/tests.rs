@@ -207,6 +207,28 @@ fn pending_job(s: &mut Session, id: u64, frames: i64) -> Arc<filmcraft_export::P
 }
 
 #[test]
+fn a_cancel_after_the_detection_ended_changes_nothing() {
+    // the results are in when `jobs.cancel` comes: the poll before the command must not apply them (#4145)
+    use std::sync::atomic::Ordering;
+    let dir = tmp_dir("scene-late-cancel");
+    let path = dir.join("late.mov");
+    make_cut_movie(&path, &[(DemoScene::Dunes, 18), (DemoScene::Plasma, 18)], 128, 72);
+    let (mut s, _, _) = session_with(&[&path]);
+    let clips = |s: &Session| s.active_sequence().unwrap().video_tracks[0].items.len();
+    // control: the same ended job is applied by any other command
+    pending_job(&mut s, 9001, 18).finished.store(true, Ordering::Relaxed);
+    s.execute("sequence.inspect", json!({})).unwrap();
+    assert_eq!(clips(&s), 2);
+    s.execute("edit.undo", json!({})).unwrap();
+    let rev = s.revision;
+    pending_job(&mut s, 9002, 18).finished.store(true, Ordering::Relaxed);
+    s.execute("jobs.cancel", json!({"job": 9002})).unwrap();
+    assert!(s.scene_jobs.is_empty());
+    assert_eq!(clips(&s), 1, "the cancelled detection cut the clip");
+    assert_eq!(s.revision, rev);
+}
+
+#[test]
 fn reopening_the_project_drops_a_pending_job() {
     // a job started on the old document must not cut the same clip in the reopened one when a later
     // command sees it end (#4145)
