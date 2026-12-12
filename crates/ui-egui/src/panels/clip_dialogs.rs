@@ -515,6 +515,21 @@ fn params_for(command: &str, info: &Value, fields: &DialogFields) -> Vec<Param> 
                 tl!("Processing Options"),
                 choices([("none", tl!("None")), ("alwaysDeinterlace", tl!("Always Deinterlace")), ("flickerRemoval", tl!("Flicker Removal"))]),
             ));
+            // what each choice does, so none is taken for more than it is
+            p.push(
+                Param::read_only_text(
+                    "deinterlaceNote",
+                    "",
+                    tl!("Always Deinterlace uses the Motion Adaptive method, with the media's field order.").to_owned(),
+                )
+                .full_width()
+                .visible_when("processing", "alwaysDeinterlace"),
+            );
+            p.push(
+                Param::read_only_text("flickerNote", "", tl!("Flicker Removal is not applied yet.").to_owned())
+                    .full_width()
+                    .visible_when("processing", "flickerRemoval"),
+            );
         }
         "clip.speedDuration" => {
             p.push(Param::number("speed", tl!("Speed:"), 100.0, 1.0, 2).bounds(Some(0.01), Some(100000.0)).unit(UnitKind::Percent));

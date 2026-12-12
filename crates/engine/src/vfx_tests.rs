@@ -292,3 +292,29 @@ fn warp_stabilizer_is_button_driven_and_parameter_changes_stop_it() {
     s.execute("effects.apply", json!({"clips": [clip], "effect": "gaussian_blur"})).unwrap();
     assert!(s.execute("effects.stabilize", json!({"clip": clip, "effect": "gaussian_blur", "wait": true})).is_err());
 }
+
+/// Rule 15: Field Options says what the deinterlacing source stage does for the clip, and that
+/// Flicker Removal is stored but not applied.
+#[test]
+fn field_options_report_what_the_stage_does() {
+    let mut s = demo();
+    let clip = first_v1_clip(&s);
+    s.execute("timeline.select", json!({"clips": [clip]})).unwrap();
+    let notes = |r: &Value| r["status"][0]["notes"].as_array().unwrap().iter().filter_map(|n| n.as_str().map(str::to_owned)).collect::<Vec<_>>();
+
+    let r = s.execute("clip.fieldOptions", json!({"processing": "alwaysDeinterlace"})).unwrap();
+    let status = &r["status"][0];
+    assert_eq!(status["active"], true);
+    assert_eq!(status["source"], "fieldOptions");
+    // the demo media is progressive or silent about its scan: the order is a guess, and says so
+    assert_eq!(status["fieldOrderAssumed"], true);
+    assert!(notes(&r).iter().any(|n| n.contains("assumed")), "{:?}", notes(&r));
+
+    let r = s.execute("clip.fieldOptions", json!({"processing": "flickerRemoval"})).unwrap();
+    assert_eq!(r["status"][0]["active"], false);
+    assert!(notes(&r).iter().any(|n| n.contains("Flicker Removal is not applied")), "{:?}", notes(&r));
+
+    let r = s.execute("clip.fieldOptions", json!({"processing": "none"})).unwrap();
+    assert_eq!(r["status"][0]["active"], false);
+    assert!(notes(&r).is_empty(), "{:?}", notes(&r));
+}

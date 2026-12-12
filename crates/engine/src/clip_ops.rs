@@ -80,6 +80,7 @@ pub(crate) use subclip::FILE_TC;
 pub use subclip::subclip_defaults;
 use subclip::{audio_channels, edit_subclip, make_subclip, modify_timecode};
 pub(crate) use video_options::add_frame_hold;
+pub use video_options::deinterlace_status;
 use video_options::{field_options, fit_fill, frame_hold_options, insert_frame_hold_segment, set_interpolation};
 
 /// The new commands.

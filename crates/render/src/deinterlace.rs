@@ -1,0 +1,652 @@
+//! Deinterlacing of decoded frames: the source stage behind Clip ▸ Field Options ▸ Always
+//! Deinterlace.
+//!
+//! The stage works on the decoded [`VideoFrame`], plane by plane, before colour management, box
+//! decimation and the GPU upload: that is the only place where the rows of the two fields are still
+//! told apart (later the picture is scaled, rotated, converted to RGB and decimated). Rows are
+//! numbered from 0; the *upper* field is the even rows, the *lower* field the odd rows, in every plane
+//! (interlaced 4:2:0 chroma alternates between the fields by row too).
+//!
+//! The methods are written from first principles:
+//!
+//! - **Line Doubling**: the rows of one field are kept as they are, each row of the other is the
+//!   average of the kept rows above and below it.
+//! - **Field Blend**: every row becomes ¼ row above + ½ row + ¼ row below, so both fields are in
+//!   every row.
+//! - **Edge Interpolation**: like Line Doubling, but the two samples to average are looked for along
+//!   the edge: the shift `d` (−2..=2 columns) with the smallest sum of absolute differences between
+//!   the row above shifted by `+d` and the row below shifted by `−d`, over three columns. A tie goes
+//!   to the vertical (`d = 0`), then to the smaller `|d|`. The result is held between the two
+//!   vertical neighbours, so a wrong direction cannot overshoot.
+//! - **Motion Adaptive**: where the picture is still, the other field of the same frame is right and
+//!   the frame is kept (weave); where it moves, that field belongs to another instant and the sample
+//!   is rebuilt as in Edge Interpolation. The motion of a missing sample is the larger of the change
+//!   between the previous and the next frame at that row and the comb of the current frame
+//!   (distance from the row's vertical neighbours' mean, less their own difference).
+
+use std::sync::Arc;
+
+use filmcraft_frame::{Chroma, PixelData, VideoFrame};
+use filmcraft_media::{FieldOrder, FrameRequest, Result as MediaResult, SharedSource};
+use filmcraft_project::{FieldProcessing, ItemKind, Project, TrackItem};
+use filmcraft_time::Tick;
+use rayon::prelude::*;
+
+// ---------------------------------------------------------------------------------------------
+// parameters
+
+/// How the missing rows of a field are rebuilt (the Method choice, in its order).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Method {
+    LineDoubling,
+    FieldBlend,
+    EdgeInterpolation,
+    MotionAdaptive,
+}
+
+/// One of the two fields of a frame.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Field {
+    /// The even rows.
+    Upper,
+    /// The odd rows.
+    Lower,
+}
+
+impl Field {
+    pub fn other(self) -> Field {
+        match self {
+            Field::Upper => Field::Lower,
+            Field::Lower => Field::Upper,
+        }
+    }
+    fn parity(self) -> usize {
+        match self {
+            Field::Upper => 0,
+            Field::Lower => 1,
+        }
+    }
+    /// The English label.
+    pub fn label(self) -> &'static str {
+        match self {
+            Field::Upper => "Upper First",
+            Field::Lower => "Lower First",
+        }
+    }
+    fn of_media(order: FieldOrder) -> Option<Field> {
+        match order {
+            FieldOrder::UpperFirst => Some(Field::Upper),
+            FieldOrder::LowerFirst => Some(Field::Lower),
+            FieldOrder::Progressive => None,
+        }
+    }
+}
+
+/// What [`deinterlace`] does to one frame.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Settings {
+    pub method: Method,
+    /// The field whose rows are kept (Field Blend mixes both and ignores it).
+    pub keep: Field,
+    /// Motion Adaptive: the motion, in percent of the format's full scale, below which the frame is
+    /// kept as it is and above twice which it is rebuilt (0: everything counts as moving).
+    pub threshold: f32,
+}
+
+/// Where a clip's deinterlacing comes from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Origin {
+    /// Clip ▸ Field Options ▸ Always Deinterlace.
+    FieldOptions,
+}
+
+/// A clip's deinterlacing as it is asked for, before the media's field order and the time are known.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Params {
+    pub origin: Origin,
+    /// The chosen field order; `None` is Auto.
+    pub order: Option<Field>,
+    pub method: Method,
+    pub threshold: f32,
+}
+
+impl Params {
+    /// The settings of Field Options ▸ Always Deinterlace: Motion Adaptive at its default threshold,
+    /// the field order of the media (Auto), frame rate.
+    pub const FIELD_OPTIONS: Params = Params { origin: Origin::FieldOptions, order: None, method: Method::MotionAdaptive, threshold: 10.0 };
+}
+
+/// The deinterlacing a clip asks for: Always Deinterlace in Field Options. `None`: the clip is shown
+/// as decoded.
+pub fn params_of(item: &TrackItem) -> Option<Params> {
+    item.field_options.filter(|f| f.processing == FieldProcessing::AlwaysDeinterlace).map(|_| Params::FIELD_OPTIONS)
+}
+
+/// The dominant (first in time) field and whether it was guessed. An explicit order wins; Auto takes
+/// the media's, and with media that is progressive or says nothing it is Upper First, a guess.
+/// Reverse Field Dominance turns Auto around (the guess too) and leaves an explicit order alone.
+pub fn dominant_field(order: Option<Field>, media: Option<FieldOrder>, reverse_dominance: bool) -> (Field, bool) {
+    if let Some(f) = order {
+        return (f, false);
+    }
+    let (field, assumed) = match media.and_then(Field::of_media) {
+        Some(f) => (f, false),
+        None => (Field::Upper, true),
+    };
+    (if reverse_dominance { field.other() } else { field }, assumed)
+}
+
+/// A frame's deinterlacing ready to run.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Stage {
+    pub settings: Settings,
+}
+
+/// The stage of `item`, if its deinterlacing applies to a media frame.
+pub fn stage_for(project: &Project, item: &TrackItem) -> Option<Stage> {
+    let p = params_of(item)?;
+    if !shows_media(project, item) {
+        return None;
+    }
+    let media = project.resolve_media(item.item).and_then(|(_, m, _)| m.info.video.as_ref()).and_then(|v| v.field_order);
+    let (keep, _) = dominant_field(p.order, media, item.field_options.is_some_and(|f| f.reverse_field_dominance));
+    Some(Stage { settings: Settings { method: p.method, keep, threshold: p.threshold } })
+}
+
+/// Whether `item` shows a media frame (a clip or a subclip), the only kind a source stage reaches.
+pub fn shows_media(project: &Project, item: &TrackItem) -> bool {
+    project.item(item.item).is_some_and(|p| matches!(p.kind, ItemKind::Media(_) | ItemKind::Subclip { .. }))
+}
+
+// ---------------------------------------------------------------------------------------------
+// fetching
+
+/// The frame of `src` at `time` for a clip with `stage`: deinterlaced, as decoded (the container's
+/// display rotation still to apply: the quarter turns come back with it). Without a stage it is the
+/// source's frame at `want` of its size. With one the frame is asked at full size, so the rows are
+/// the real ones, and the caller's decimation brings it down afterwards.
+///
+/// Motion Adaptive also reads the frames before and after `time` from the same source.
+pub fn fetch_unturned(src: &SharedSource, time: Tick, want: f32, stage: Option<&Stage>) -> MediaResult<(Arc<VideoFrame>, u8)> {
+    let Some(stage) = stage else { return src.video_frame_unturned(FrameRequest { time, scale: want }) };
+    let (cur, turns) = src.video_frame_unturned(FrameRequest { time, scale: 1.0 })?;
+    let (prev, next) = if stage.settings.method == Method::MotionAdaptive { neighbours(src, time) } else { (None, None) };
+    Ok((Arc::new(deinterlace(&cur, prev.as_deref(), next.as_deref(), stage.settings)), turns))
+}
+
+/// [`fetch_unturned`] with the display rotation applied: the upright frame.
+pub fn fetch(src: &SharedSource, time: Tick, want: f32, stage: Option<&Stage>) -> MediaResult<Arc<VideoFrame>> {
+    let Some(stage) = stage else { return src.video_frame(FrameRequest { time, scale: want }) };
+    let (frame, turns) = fetch_unturned(src, time, want, Some(stage))?;
+    Ok(if turns % 4 == 0 { frame } else { Arc::new(frame.rotated(turns)) })
+}
+
+/// The media frames before and after the one shown at `time` (`None` at the ends of the media, or
+/// where a frame can't be decoded).
+fn neighbours(src: &SharedSource, time: Tick) -> (Option<Arc<VideoFrame>>, Option<Arc<VideoFrame>>) {
+    let info: &filmcraft_media::MediaInfo = src.info();
+    let rate = info.frame_rate();
+    if rate.frame_duration().0 <= 0 {
+        return (None, None);
+    }
+    let f = rate.frame_at(time);
+    let get = |frame: i64| -> Option<Arc<VideoFrame>> {
+        let at = rate.tick_of(frame);
+        (frame >= 0 && at < info.duration).then(|| src.video_frame_unturned(FrameRequest { time: at, scale: 1.0 }).ok()).flatten().map(|(f, _)| f)
+    };
+    (get(f - 1), get(f + 1))
+}
+
+// ---------------------------------------------------------------------------------------------
+// status and notes (Rule 15: what the stage does and doesn't do, said in the GUI and in results)
+
+/// Something worth telling the user about a clip's deinterlacing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Note {
+    /// The clip isn't a video clip: nested sequences, graphics and adjustment layers are untouched.
+    VideoClipsOnly,
+    /// The order was read from the media.
+    OrderFromMedia(Field),
+    /// The media doesn't say: Upper First (or Lower First, reversed) is a guess.
+    OrderAssumed(Field),
+    /// Field Options ▸ Flicker Removal is stored but nothing applies it yet.
+    FlickerRemovalNotApplied,
+}
+
+impl Note {
+    /// The note in English (the key the interface translates).
+    pub fn text(self) -> String {
+        match self {
+            Note::VideoClipsOnly => "Deinterlace works on video clips only.".into(),
+            Note::OrderFromMedia(f) => format!("Field order: {} (from the media).", f.label()),
+            Note::OrderAssumed(f) => format!("Field order: {} (assumed: the media does not say).", f.label()),
+            Note::FlickerRemovalNotApplied => "Flicker Removal is not applied yet.".into(),
+        }
+    }
+}
+
+/// What the source stage does for a clip, for the interface and for automation.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Status {
+    /// The source stage runs for the clip.
+    pub active: bool,
+    pub origin: Option<Origin>,
+    /// The dominant field the stage uses (Upper First when nothing asks for deinterlacing).
+    pub field_order: Field,
+    /// The order is a guess: the media is progressive or doesn't say.
+    pub assumed: bool,
+    pub notes: Vec<Note>,
+}
+
+/// The status of `item`'s deinterlacing.
+pub fn status(project: &Project, item: &TrackItem) -> Status {
+    let mut notes = Vec::new();
+    if item.field_options.is_some_and(|f| f.processing == FieldProcessing::FlickerRemoval) {
+        notes.push(Note::FlickerRemovalNotApplied);
+    }
+    let Some(p) = params_of(item) else {
+        return Status { active: false, origin: None, field_order: Field::Upper, assumed: false, notes };
+    };
+    if !shows_media(project, item) {
+        notes.push(Note::VideoClipsOnly);
+        return Status { active: false, origin: Some(p.origin), field_order: Field::Upper, assumed: false, notes };
+    }
+    let media = project.resolve_media(item.item).and_then(|(_, m, _)| m.info.video.as_ref()).and_then(|v| v.field_order);
+    let (field_order, assumed) = dominant_field(p.order, media, item.field_options.is_some_and(|f| f.reverse_field_dominance));
+    if p.order.is_none() {
+        notes.push(if assumed { Note::OrderAssumed(field_order) } else { Note::OrderFromMedia(field_order) });
+    }
+    Status { active: true, origin: Some(p.origin), field_order, assumed, notes }
+}
+
+// ---------------------------------------------------------------------------------------------
+// the algorithms
+
+/// A sample type of a frame plane.
+trait Sample: Copy + Send + Sync {
+    /// The value as f32 (a float that isn't finite reads as 0).
+    fn get(self) -> f32;
+    /// The sample for `v`, rounded to the nearest and held inside `0..=max` (floats: finite).
+    fn put(v: f32, max: f32) -> Self;
+}
+
+impl Sample for u8 {
+    fn get(self) -> f32 {
+        f32::from(self)
+    }
+    fn put(v: f32, max: f32) -> u8 {
+        v.round().clamp(0.0, max.min(255.0)) as u8
+    }
+}
+
+impl Sample for u16 {
+    fn get(self) -> f32 {
+        f32::from(self)
+    }
+    fn put(v: f32, max: f32) -> u16 {
+        v.round().clamp(0.0, max.min(65535.0)) as u16
+    }
+}
+
+impl Sample for f32 {
+    fn get(self) -> f32 {
+        if self.is_finite() { self } else { 0.0 }
+    }
+    fn put(v: f32, _max: f32) -> f32 {
+        if v.is_finite() { v } else { 0.0 }
+    }
+}
+
+/// The shape of one plane (or of the packed RGBA picture) and how the algorithms read it.
+#[derive(Clone, Copy)]
+struct Geo {
+    w: usize,
+    h: usize,
+    /// Interleaved channels per pixel (1 for a plane, 4 for RGBA).
+    ch: usize,
+    /// Channels that add up to the edge direction's cost and to the motion (RGBA: the colour ones).
+    cost_ch: usize,
+    /// Largest horizontal shift the edge search tries.
+    reach: usize,
+    /// The format's full scale.
+    max: f32,
+}
+
+impl Geo {
+    fn row_len(&self) -> usize {
+        self.w * self.ch
+    }
+    fn len(&self) -> usize {
+        self.row_len() * self.h
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    Line,
+    Blend,
+    Edge,
+    /// Edge Interpolation weighed per sample by the motion map.
+    Adaptive,
+}
+
+/// One plane with its previous and next frame's.
+struct Planes<'a, T> {
+    cur: &'a [T],
+    prev: Option<&'a [T]>,
+    next: Option<&'a [T]>,
+}
+
+/// The neighbours of a missing row: the rows above and below, a missing one standing for the other.
+fn neighbours_of<T>(data: &[T], g: Geo, y: usize) -> (&[T], &[T]) {
+    let rl = g.row_len();
+    let row = |r: usize| &data[r * rl..(r + 1) * rl];
+    match (y.checked_sub(1), (y + 1 < g.h).then_some(y + 1)) {
+        (Some(a), Some(b)) => (row(a), row(b)),
+        (Some(a), None) => (row(a), row(a)),
+        (None, Some(b)) => (row(b), row(b)),
+        (None, None) => (row(y), row(y)),
+    }
+}
+
+/// The value Edge Interpolation gives channel `c` of pixel `x`, between the rows `a` (above) and `b`
+/// (below).
+fn edge_value<T: Sample>(a: &[T], b: &[T], g: Geo, x: usize, c: usize, shift: isize) -> f32 {
+    let col = |i: isize| i.clamp(0, g.w as isize - 1) as usize * g.ch;
+    let (xa, xb) = (col(x as isize + shift), col(x as isize - shift));
+    let (mid_a, mid_b) = (a[x * g.ch + c].get(), b[x * g.ch + c].get());
+    let v = (a[xa + c].get() + b[xb + c].get()) / 2.0;
+    v.clamp(mid_a.min(mid_b), mid_a.max(mid_b))
+}
+
+/// The shift of the edge through pixel `x` between rows `a` and `b`: the one with the least summed
+/// difference over three columns; a tie keeps the vertical, then the smaller shift.
+fn edge_shift<T: Sample>(a: &[T], b: &[T], g: Geo, x: usize) -> isize {
+    let col = |i: isize| i.clamp(0, g.w as isize - 1) as usize * g.ch;
+    let cost = |d: isize| -> f32 {
+        (-1..=1isize)
+            .map(|k| {
+                let (xa, xb) = (col(x as isize + k + d), col(x as isize + k - d));
+                (0..g.cost_ch).map(|c| (a[xa + c].get() - b[xb + c].get()).abs()).sum::<f32>()
+            })
+            .sum()
+    };
+    let mut best = (cost(0), 0isize);
+    for m in 1..=g.reach as isize {
+        for d in [-m, m] {
+            let c = cost(d);
+            if c < best.0 {
+                best = (c, d);
+            }
+        }
+    }
+    best.1
+}
+
+/// The plane with its missing rows (those not of the field `keep`) rebuilt. `alpha`: Motion Adaptive's
+/// weight of the rebuilt sample per pixel.
+fn rebuild<T: Sample>(planes: &Planes<'_, T>, g: Geo, mode: Mode, keep: Field, alpha: Option<&[f32]>) -> Vec<T> {
+    let rl = g.row_len();
+    let mut out = vec![T::put(0.0, g.max); g.len()];
+    if rl == 0 {
+        return out;
+    }
+    let cur = planes.cur;
+    out.par_chunks_mut(rl).enumerate().for_each(|(y, row)| {
+        let src = &cur[y * rl..(y + 1) * rl];
+        if mode == Mode::Blend {
+            let (a, b) = neighbours_of(cur, g, y);
+            let (a, b) = if y == 0 {
+                (src, b)
+            } else if y + 1 == g.h {
+                (a, src)
+            } else {
+                (a, b)
+            };
+            for (i, o) in row.iter_mut().enumerate() {
+                *o = T::put(0.25 * a[i].get() + 0.5 * src[i].get() + 0.25 * b[i].get(), g.max);
+            }
+            return;
+        }
+        if y % 2 == keep.parity() {
+            for (o, s) in row.iter_mut().zip(src) {
+                *o = T::put(s.get(), g.max);
+            }
+            return;
+        }
+        let (a, b) = neighbours_of(cur, g, y);
+        match mode {
+            Mode::Line => {
+                for (i, o) in row.iter_mut().enumerate() {
+                    *o = T::put((a[i].get() + b[i].get()) / 2.0, g.max);
+                }
+            }
+            Mode::Edge | Mode::Adaptive | Mode::Blend => {
+                for x in 0..g.w {
+                    let w = if mode == Mode::Adaptive { alpha.and_then(|m| m.get(y * g.w + x)).copied().unwrap_or(1.0) } else { 1.0 };
+                    let at = x * g.ch;
+                    if w <= 0.0 {
+                        for c in 0..g.ch {
+                            row[at + c] = T::put(src[at + c].get(), g.max);
+                        }
+                        continue;
+                    }
+                    let d = edge_shift(a, b, g, x);
+                    for c in 0..g.ch {
+                        let e = edge_value(a, b, g, x, c, d);
+                        row[at + c] = T::put(if w >= 1.0 { e } else { (1.0 - w) * src[at + c].get() + w * e }, g.max);
+                    }
+                }
+            }
+        }
+    });
+    out
+}
+
+/// Motion at every sample of the missing rows, as a share of the format's full scale (0 on kept
+/// rows): the larger of the change between the previous and the next frame and the comb of the
+/// current one. Without a previous or a next frame only the comb counts.
+fn motion_map<T: Sample>(planes: &Planes<'_, T>, g: Geo, keep: Field) -> Vec<f32> {
+    let mut m = vec![0.0f32; g.w * g.h];
+    if g.w == 0 || g.h == 0 {
+        return m;
+    }
+    let rl = g.row_len();
+    let scale = if g.max > 0.0 { 1.0 / g.max } else { 1.0 };
+    let (cur, pn) = (planes.cur, planes.prev.zip(planes.next));
+    m.par_chunks_mut(g.w).enumerate().for_each(|(y, row)| {
+        if y % 2 == keep.parity() {
+            return;
+        }
+        let (a, b) = neighbours_of(cur, g, y);
+        let src = &cur[y * rl..(y + 1) * rl];
+        for (x, o) in row.iter_mut().enumerate() {
+            let mut best = 0.0f32;
+            for c in 0..g.cost_ch {
+                let i = x * g.ch + c;
+                let (up, down, here) = (a[i].get(), b[i].get(), src[i].get());
+                let comb = ((here - (up + down) / 2.0).abs() - (up - down).abs()).max(0.0);
+                let change = pn.map_or(0.0, |(p, n)| (p[y * rl + i].get() - n[y * rl + i].get()).abs());
+                best = best.max(comb.max(change));
+            }
+            *o = best * scale;
+        }
+    });
+    m
+}
+
+/// How much of a sample is rebuilt for a motion `m` and a threshold `s` (both shares of full scale):
+/// none up to `s`, all from `2 s` on; a zero threshold rebuilds everything.
+fn weight(m: f32, s: f32) -> f32 {
+    if s <= 0.0 { 1.0 } else { ((m - s) / s).clamp(0.0, 1.0) }
+}
+
+/// The weights of a plane that is the luma plane shrunk by the shifts `(sx, sy)`: each sample takes
+/// the mean motion of the luma samples it covers (on the rows of its own field when the rows are
+/// halved), then the weight of that.
+fn weights(motion: &[f32], luma: (usize, usize), plane: (usize, usize), shifts: (u32, u32), threshold: f32) -> Vec<f32> {
+    let (w, h) = luma;
+    let (pw, ph) = plane;
+    let s = threshold / 100.0;
+    let mut out = vec![0.0f32; pw * ph];
+    if pw == 0 || ph == 0 || w == 0 || h == 0 {
+        return out;
+    }
+    out.par_chunks_mut(pw).enumerate().for_each(|(py, row)| {
+        // luma rows covered: the same row, or the two rows of the field of row `py` that it spans
+        let rows: [Option<usize>; 2] = if shifts.1 == 0 {
+            [Some(py), None]
+        } else {
+            let first = (2 * py).checked_sub(py % 2);
+            [first, first.map(|r| r + 2)]
+        };
+        for (px, o) in row.iter_mut().enumerate() {
+            let (x0, x1) = (px << shifts.0, ((px + 1) << shifts.0).min(w));
+            let (mut sum, mut n) = (0.0f32, 0u32);
+            for r in rows.iter().flatten().filter(|r| **r < h) {
+                for x in x0..x1 {
+                    sum += motion[r * w + x];
+                    n += 1;
+                }
+            }
+            *o = if n == 0 { 0.0 } else { weight(sum / n as f32, s) };
+        }
+    });
+    out
+}
+
+/// Deinterlace `cur` as `settings` say. `prev` and `next` are the frames before and after it in the
+/// same media (Motion Adaptive reads them; a missing or differently shaped one is ignored). A frame
+/// of one row or none is returned as it is.
+pub fn deinterlace(cur: &VideoFrame, prev: Option<&VideoFrame>, next: Option<&VideoFrame>, settings: Settings) -> VideoFrame {
+    let (w, h) = (cur.width as usize, cur.height as usize);
+    if h <= 1 || w == 0 {
+        return cur.clone();
+    }
+    let (prev, next) = (prev.filter(|o| o.width == cur.width && o.height == cur.height), next.filter(|o| o.width == cur.width && o.height == cur.height));
+    let data = match &cur.data {
+        PixelData::Yuv8 { planes, chroma, alpha } => {
+            let pick = |f: Option<&VideoFrame>| match f.map(|f| &f.data) {
+                Some(PixelData::Yuv8 { planes, chroma: c, .. }) if c == chroma => Some(planes.clone()),
+                _ => None,
+            };
+            yuv(YuvIn { planes: planes.clone(), alpha: alpha.clone(), prev: pick(prev), next: pick(next) }, (w, h), chroma.shifts(), 255.0, settings)
+                .map(|(planes, alpha)| PixelData::Yuv8 { planes, chroma: *chroma, alpha })
+        }
+        PixelData::Yuv16 { planes, chroma, bits, alpha } => {
+            let pick = |f: Option<&VideoFrame>| match f.map(|f| &f.data) {
+                Some(PixelData::Yuv16 { planes, chroma: c, bits: b, .. }) if c == chroma && b == bits => Some(planes.clone()),
+                _ => None,
+            };
+            let max = ((1u64 << (*bits).clamp(1, 16)) - 1) as f32;
+            yuv(YuvIn { planes: planes.clone(), alpha: alpha.clone(), prev: pick(prev), next: pick(next) }, (w, h), chroma.shifts(), max, settings)
+                .map(|(planes, alpha)| PixelData::Yuv16 { planes, chroma: *chroma, bits: *bits, alpha })
+        }
+        // A picture resident on the device (the GPU planner asks for none while a stage runs): its
+        // planes downloaded, 8-bit 4:2:0; one that can't be downloaded is left as decoded
+        PixelData::Nv12(surface) => surface.download().ok().and_then(|planes| {
+            let pick = |f: Option<&VideoFrame>| match f.map(|f| &f.data) {
+                Some(PixelData::Yuv8 { planes, chroma: Chroma::C420, .. }) => Some(planes.clone()),
+                Some(PixelData::Nv12(s)) => s.download().ok(),
+                _ => None,
+            };
+            yuv(YuvIn { planes, alpha: None, prev: pick(prev), next: pick(next) }, (w, h), Chroma::C420.shifts(), 255.0, settings)
+                .map(|(planes, alpha)| PixelData::Yuv8 { planes, chroma: Chroma::C420, alpha })
+        }),
+        PixelData::Rgba8(d) => {
+            let pick = |f: Option<&VideoFrame>| match f.map(|f| &f.data) {
+                Some(PixelData::Rgba8(d)) => Some(Arc::clone(d)),
+                _ => None,
+            };
+            packed(d, pick(prev), pick(next), (w, h), 255.0, settings).map(|v| PixelData::Rgba8(Arc::new(v)))
+        }
+        PixelData::RgbaF32(d) => {
+            let pick = |f: Option<&VideoFrame>| match f.map(|f| &f.data) {
+                Some(PixelData::RgbaF32(d)) => Some(Arc::clone(d)),
+                _ => None,
+            };
+            packed(d, pick(prev), pick(next), (w, h), 1.0, settings).map(|v| PixelData::RgbaF32(Arc::new(v)))
+        }
+    };
+    match data {
+        Some(data) => VideoFrame { width: cur.width, height: cur.height, data, color: cur.color, par: cur.par, pts: cur.pts },
+        // planes shorter than the picture say (a damaged frame): leave it alone
+        None => cur.clone(),
+    }
+}
+
+/// The method's plane mode.
+fn mode_of(m: Method) -> Mode {
+    match m {
+        Method::LineDoubling => Mode::Line,
+        Method::FieldBlend => Mode::Blend,
+        Method::EdgeInterpolation => Mode::Edge,
+        Method::MotionAdaptive => Mode::Adaptive,
+    }
+}
+
+/// The plane of a neighbouring frame, when it is big enough for `g`.
+fn sized<T>(o: &Option<Arc<Vec<T>>>, g: Geo) -> Option<&[T]> {
+    o.as_ref().filter(|d| d.len() >= g.len()).map(|d| d.as_slice())
+}
+
+/// Plane `i` of a neighbouring frame's planes, when it is big enough for `g`.
+fn sized_plane<T>(o: &Option<[Arc<Vec<T>>; 3]>, i: usize, g: Geo) -> Option<&[T]> {
+    o.as_ref().map(|p| &p[i]).filter(|d| d.len() >= g.len()).map(|d| d.as_slice())
+}
+
+/// A packed RGBA picture; the colour channels decide the edge direction and the motion, alpha follows.
+fn packed<T: Sample>(cur: &Arc<Vec<T>>, prev: Option<Arc<Vec<T>>>, next: Option<Arc<Vec<T>>>, (w, h): (usize, usize), max: f32, s: Settings) -> Option<Vec<T>> {
+    let g = Geo { w, h, ch: 4, cost_ch: 3, reach: 2, max };
+    if cur.len() < g.len() {
+        return None;
+    }
+    let planes = Planes { cur: cur.as_slice(), prev: sized(&prev, g), next: sized(&next, g) };
+    let mode = mode_of(s.method);
+    let alpha = (mode == Mode::Adaptive).then(|| weights(&motion_map(&planes, g, s.keep), (w, h), (w, h), (0, 0), s.threshold));
+    Some(rebuild(&planes, g, mode, s.keep, alpha.as_deref()))
+}
+
+/// The planes and the optional alpha plane of a deinterlaced Y'CbCr frame.
+type YuvOut<T> = ([Arc<Vec<T>>; 3], Option<Arc<Vec<T>>>);
+
+/// The planes of a Y'CbCr frame and its neighbours'.
+struct YuvIn<T> {
+    planes: [Arc<Vec<T>>; 3],
+    alpha: Option<Arc<Vec<T>>>,
+    prev: Option<[Arc<Vec<T>>; 3]>,
+    next: Option<[Arc<Vec<T>>; 3]>,
+}
+
+/// A planar Y'CbCr picture: luma and alpha at full size, chroma at its own. The motion is measured
+/// on luma and shared with the planes at their positions.
+fn yuv<T: Sample>(input: YuvIn<T>, (w, h): (usize, usize), shifts: (u32, u32), max: f32, s: Settings) -> Option<YuvOut<T>> {
+    let (cw, ch) = (w.div_ceil(1 << shifts.0), h.div_ceil(1 << shifts.1));
+    let luma = Geo { w, h, ch: 1, cost_ch: 1, reach: 2, max };
+    let chroma = Geo { w: cw, h: ch, ch: 1, cost_ch: 1, reach: if shifts.0 > 0 { 1 } else { 2 }, max };
+    let geos = [luma, chroma, chroma];
+    if input.planes.iter().zip(geos).any(|(p, g)| p.len() < g.len()) || input.alpha.as_ref().is_some_and(|a| a.len() < luma.len()) {
+        return None;
+    }
+    let plane = |i: usize| Planes { cur: input.planes[i].as_slice(), prev: sized_plane(&input.prev, i, geos[i]), next: sized_plane(&input.next, i, geos[i]) };
+    let mode = mode_of(s.method);
+    let (luma_weights, chroma_weights) = if mode == Mode::Adaptive {
+        let motion = motion_map(&plane(0), luma, s.keep);
+        (Some(weights(&motion, (w, h), (w, h), (0, 0), s.threshold)), Some(weights(&motion, (w, h), (cw, ch), shifts, s.threshold)))
+    } else {
+        (None, None)
+    };
+    let out = [
+        Arc::new(rebuild(&plane(0), luma, mode, s.keep, luma_weights.as_deref())),
+        Arc::new(rebuild(&plane(1), chroma, mode, s.keep, chroma_weights.as_deref())),
+        Arc::new(rebuild(&plane(2), chroma, mode, s.keep, chroma_weights.as_deref())),
+    ];
+    let alpha = input.alpha.as_ref().map(|a| {
+        let p = Planes { cur: a.as_slice(), prev: None, next: None };
+        Arc::new(rebuild(&p, luma, mode, s.keep, luma_weights.as_deref()))
+    });
+    Some((out, alpha))
+}
+
+#[cfg(test)]
+mod tests;

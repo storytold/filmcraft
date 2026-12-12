@@ -1,0 +1,152 @@
+//! The deinterlacing source stage inside the renderer, driven by Field Options ▸ Always
+//! Deinterlace: before decimation, and with the field order of the media.
+
+use super::*;
+use filmcraft_frame::Chroma;
+use filmcraft_media::generators::GeneratorSource;
+use filmcraft_media::{FieldOrder, Generator, MediaSource};
+use filmcraft_project::{FieldOptions, FieldProcessing, Label, MediaClip, MediaRef, SequenceSettings, TrackKind};
+use filmcraft_time::{FrameRate, TICKS_PER_SECOND, TimeRange};
+
+const W: usize = 320;
+const H: usize = 180;
+const BAR: usize = 8;
+const FIRST: usize = 100;
+const SECOND: usize = 140;
+
+/// An interlaced 4:2:0 source: a bright bar at `FIRST` in the even rows and at `SECOND` in the odd ones.
+struct Interlaced {
+    info: filmcraft_media::MediaInfo,
+}
+
+impl MediaSource for Interlaced {
+    fn info(&self) -> &filmcraft_media::MediaInfo {
+        &self.info
+    }
+    fn video_frame(&self, _req: FrameRequest) -> filmcraft_media::Result<Arc<VideoFrame>> {
+        let y = (0..W * H)
+            .map(|i| {
+                let (x, row) = (i % W, i / W);
+                let at = if row.is_multiple_of(2) { FIRST } else { SECOND };
+                if (at..at + BAR).contains(&x) { 220 } else { 40 }
+            })
+            .collect();
+        Ok(Arc::new(VideoFrame {
+            width: W as u32,
+            height: H as u32,
+            data: PixelData::Yuv8 { planes: [Arc::new(y), Arc::new(vec![128; W * H / 4]), Arc::new(vec![128; W * H / 4])], chroma: Chroma::C420, alpha: None },
+            color: filmcraft_color::ColorInfo::REC709,
+            par: (1, 1),
+            pts: Tick::ZERO,
+        }))
+    }
+    fn audio(&self, _start: i64, _frames: usize, _rate: u32) -> filmcraft_media::Result<filmcraft_frame::AudioBuffer> {
+        Err(filmcraft_media::MediaError::NoStream("audio"))
+    }
+}
+
+fn setup(order: Option<FieldOrder>) -> (Project, ItemId, filmcraft_project::ClipId, SourceMap) {
+    let mut p = Project::new("d");
+    let mut map = SourceMap::default();
+    let g = GeneratorSource::new(Generator::ColorMatte { color: [0.0, 0.0, 0.0, 1.0] }, W as u32, H as u32, FrameRate::FPS_24, Tick(10 * TICKS_PER_SECOND));
+    let mut info = g.info().clone();
+    if let Some(v) = info.video.as_mut() {
+        v.field_order = order;
+    }
+    let generator = g.generator.clone();
+    let media = p.add_item(
+        "interlaced",
+        Label::Iris,
+        ItemKind::Media(Box::new(MediaClip {
+            media: MediaRef::Generator(generator),
+            info: info.clone(),
+            interpret: Default::default(),
+            mark_in: None,
+            mark_out: None,
+            markers: vec![],
+            offline: false,
+            proxy: None,
+            proxy_made_from: None,
+            identity: None,
+            last_read: None,
+        })),
+        None,
+    );
+    map.0.insert(media, Arc::new(Interlaced { info }) as SharedSource);
+    let seq = p.new_sequence("s", SequenceSettings { width: W as u32, height: H as u32, frame_rate: FrameRate::FPS_24, ..Default::default() }, 1, 0, None);
+    let r = FrameRate::FPS_24;
+    let mut ti = p.make_track_item(media, TrackKind::Video, Tick::ZERO, TimeRange::new(Tick::ZERO, r.tick_of(48)), r).unwrap();
+    ti.scale_to_frame = true;
+    let clip = ti.id;
+    p.sequence_mut(seq).unwrap().video_tracks[0].items.push(ti);
+    (p, seq, clip, map)
+}
+
+fn item(p: &mut Project, seq: ItemId, clip: filmcraft_project::ClipId) -> &mut TrackItem {
+    p.sequence_mut(seq).unwrap().find_item_mut(clip).unwrap().1
+}
+
+fn render(p: &Project, seq: ItemId, scale: f32, map: &SourceMap) -> Image {
+    render_sequence(p, seq, Tick(1000), RenderOptions { scale, ..Default::default() }, map)
+}
+
+/// Mean distance of the rows in the middle of the picture from the mean of their neighbours.
+fn comb(img: &Image) -> f32 {
+    let mut sum = 0.0;
+    let rows = img.h / 4..img.h * 3 / 4;
+    for y in rows.clone() {
+        for x in 0..img.w {
+            let v = |yy: usize| img.get(x, yy)[0];
+            sum += (v(y) - (v(y - 1) + v(y + 1)) / 2.0).abs();
+        }
+    }
+    sum / (rows.len() * img.w) as f32
+}
+
+/// How bright the picture is where the odd field's bar is, at `scale`.
+fn second_bar(img: &Image, scale: f32) -> f32 {
+    img.get(((SECOND + BAR / 2) as f32 * scale) as usize, img.h / 2 + 1)[0]
+}
+
+fn always_deinterlace(p: &mut Project, seq: ItemId, clip: filmcraft_project::ClipId, reverse: bool) {
+    item(p, seq, clip).field_options = Some(FieldOptions { reverse_field_dominance: reverse, processing: FieldProcessing::AlwaysDeinterlace });
+}
+
+#[test]
+fn deinterlace_runs_before_decimation() {
+    let (mut p, seq, clip, map) = setup(Some(FieldOrder::UpperFirst));
+    let plain = [render(&p, seq, 1.0, &map), render(&p, seq, 0.5, &map)];
+    assert!(comb(&plain[0]) > 0.01, "the source combs at full size");
+    always_deinterlace(&mut p, seq, clip, false);
+    // the upper field is dominant: the odd field's bar must be rebuilt from it, not averaged in
+    for (img, (scale, before)) in [render(&p, seq, 1.0, &map), render(&p, seq, 0.5, &map)].iter().zip([(1.0f32, &plain[0]), (0.5, &plain[1])]) {
+        assert!(second_bar(img, scale) < second_bar(before, scale) * 0.5, "scale {scale}: the other field's bar is gone, not averaged in");
+    }
+    assert!(comb(&render(&p, seq, 1.0, &map)) < comb(&plain[0]) * 0.5);
+}
+
+#[test]
+fn always_deinterlace_field_option_deinterlaces() {
+    let (mut p, seq, clip, map) = setup(Some(FieldOrder::UpperFirst));
+    let plain = render(&p, seq, 1.0, &map);
+    for processing in [FieldProcessing::None, FieldProcessing::FlickerRemoval] {
+        item(&mut p, seq, clip).field_options = Some(FieldOptions { reverse_field_dominance: false, processing });
+        assert_eq!(render(&p, seq, 1.0, &map).px, plain.px, "{processing:?} leaves the picture as decoded");
+    }
+    always_deinterlace(&mut p, seq, clip, false);
+    assert!(comb(&render(&p, seq, 1.0, &map)) < comb(&plain) * 0.5);
+}
+
+#[test]
+fn reverse_field_dominance_flips_auto() {
+    let (mut p, seq, clip, map) = setup(Some(FieldOrder::UpperFirst));
+    always_deinterlace(&mut p, seq, clip, false);
+    let upper = render(&p, seq, 1.0, &map);
+    always_deinterlace(&mut p, seq, clip, true);
+    let reversed = render(&p, seq, 1.0, &map);
+    assert_ne!(upper.px, reversed.px, "Auto follows the media, reversed");
+    // the same as media that starts with the lower field, not reversed
+    let (mut q, qseq, qclip, qmap) = setup(Some(FieldOrder::LowerFirst));
+    always_deinterlace(&mut q, qseq, qclip, false);
+    assert_eq!(render(&q, qseq, 1.0, &qmap).px, reversed.px);
+}

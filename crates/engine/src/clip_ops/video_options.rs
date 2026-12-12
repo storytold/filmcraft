@@ -156,6 +156,25 @@ pub(super) fn insert_frame_hold_segment(s: &mut Session, p: &Value) -> Result<Va
     Ok(json!({"clip": id.0, "duration": dur.0}))
 }
 
+/// What the deinterlacing source stage does for `clip` in the active sequence, for the results of the
+/// commands that change it and for the Effect Controls: whether it runs, where it comes from, the
+/// field order it uses (and whether that is a guess) and notes on what it can't do.
+pub fn deinterlace_status(s: &Session, clip: ClipId) -> Option<Value> {
+    let q = s.active_sequence()?;
+    let (_, item) = q.find_item(clip)?;
+    let st = filmcraft_render::deinterlace::status(&s.project, item);
+    Some(json!({
+        "clip": clip.0,
+        "active": st.active,
+        "source": st.origin.map(|o| match o {
+            filmcraft_render::deinterlace::Origin::FieldOptions => "fieldOptions",
+        }),
+        "fieldOrder": st.field_order.label(),
+        "fieldOrderAssumed": st.assumed,
+        "notes": st.notes.iter().map(|n| n.text()).collect::<Vec<_>>(),
+    }))
+}
+
 pub(super) fn field_options(s: &mut Session, p: &Value) -> Result<Value> {
     let clips = video_clips(s, p);
     if clips.is_empty() {
@@ -176,7 +195,9 @@ pub(super) fn field_options(s: &mut Session, p: &Value) -> Result<Value> {
         }
         Ok(())
     })?;
-    Ok(json!({"clips": clips.len()}))
+    // what the setting does, per clip (Flicker Removal is stored but nothing applies it yet)
+    let status: Vec<Value> = clips.iter().filter_map(|c| deinterlace_status(s, *c)).collect();
+    Ok(json!({"clips": clips.len(), "status": status}))
 }
 
 pub(super) fn set_interpolation(s: &mut Session, p: &Value, m: TimeInterpolation) -> Result<Value> {

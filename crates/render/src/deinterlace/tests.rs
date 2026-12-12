@@ -1,0 +1,230 @@
+use super::*;
+use filmcraft_frame::Chroma;
+
+const ALL: [Method; 4] = [Method::LineDoubling, Method::FieldBlend, Method::EdgeInterpolation, Method::MotionAdaptive];
+
+fn settings(method: Method, keep: Field) -> Settings {
+    Settings { method, keep, threshold: 10.0 }
+}
+
+fn yuv8(w: usize, h: usize, luma: Vec<u8>) -> VideoFrame {
+    let (cw, ch) = (w.div_ceil(2), h.div_ceil(2));
+    VideoFrame {
+        width: w as u32,
+        height: h as u32,
+        data: PixelData::Yuv8 { planes: [Arc::new(luma), Arc::new(vec![128; cw * ch]), Arc::new(vec![128; cw * ch])], chroma: Chroma::C420, alpha: None },
+        color: filmcraft_color::ColorInfo::REC709,
+        par: (1, 1),
+        pts: Tick::ZERO,
+    }
+}
+
+fn luma(f: &VideoFrame) -> &[u8] {
+    match &f.data {
+        PixelData::Yuv8 { planes, .. } => planes[0].as_slice(),
+        _ => &[],
+    }
+}
+
+/// The picture of one instant: a bright bar at `bar` in the top half, a diagonal step edge in the
+/// bottom half (the same at every instant).
+fn instant(w: usize, h: usize, bar: usize) -> Vec<u8> {
+    let mut v = vec![30u8; w * h];
+    for y in 0..h {
+        for x in 0..w {
+            v[y * w + x] = if y < h / 2 {
+                if (bar..bar + 3).contains(&x) { 230 } else { 30 }
+            } else if x < y - h / 2 + w / 4 {
+                200
+            } else {
+                50
+            };
+        }
+    }
+    v
+}
+
+/// An interlaced frame: the even rows from the instant with the bar at `x0`, the odd rows from the
+/// one `k` columns on.
+fn interlaced(w: usize, h: usize, x0: usize, k: usize) -> VideoFrame {
+    let (a, b) = (instant(w, h, x0), instant(w, h, x0 + k));
+    yuv8(w, h, (0..w * h).map(|i| if (i / w).is_multiple_of(2) { a[i] } else { b[i] }).collect())
+}
+
+/// Mean comb (distance from the mean of the neighbouring rows) over rows `rows` of the luma plane.
+fn comb(f: &VideoFrame, rows: std::ops::Range<usize>) -> f32 {
+    let (w, l) = (f.width as usize, luma(f));
+    let mut sum = 0.0;
+    for y in rows.clone() {
+        for x in 0..w {
+            let (a, c, b) = (f32::from(l[(y - 1) * w + x]), f32::from(l[y * w + x]), f32::from(l[(y + 1) * w + x]));
+            sum += (c - (a + b) / 2.0).abs();
+        }
+    }
+    sum / (rows.len() * w) as f32
+}
+
+const W: usize = 48;
+const H: usize = 48;
+
+#[test]
+fn every_method_reduces_combing_on_motion() {
+    let f = interlaced(W, H, 10, 6);
+    let before = comb(&f, 3..H / 2 - 3);
+    assert!(before > 20.0, "the synthetic frame combs: {before}");
+    for m in ALL {
+        let out = deinterlace(&f, None, None, settings(m, Field::Upper));
+        assert!(comb(&out, 3..H / 2 - 3) < before * 0.5, "{m:?}");
+        assert_eq!((out.width, out.height), (f.width, f.height));
+    }
+}
+
+#[test]
+fn line_doubling_keeps_the_dominant_field_rows() {
+    let f = interlaced(W, H, 10, 6);
+    for (field, parity) in [(Field::Upper, 0), (Field::Lower, 1)] {
+        let out = deinterlace(&f, None, None, settings(Method::LineDoubling, field));
+        for y in (parity..H).step_by(2) {
+            assert_eq!(luma(&out)[y * W..(y + 1) * W], luma(&f)[y * W..(y + 1) * W], "row {y} kept for {field:?}");
+        }
+    }
+}
+
+#[test]
+fn swapping_field_order_changes_the_output() {
+    let f = interlaced(W, H, 10, 6);
+    for m in [Method::LineDoubling, Method::EdgeInterpolation, Method::MotionAdaptive] {
+        let up = deinterlace(&f, None, None, settings(m, Field::Upper));
+        let low = deinterlace(&f, None, None, settings(m, Field::Lower));
+        let moving = |o: &VideoFrame| luma(o)[2 * W..(H / 2 - 2) * W].to_vec();
+        assert_ne!(moving(&up), moving(&low), "{m:?}");
+    }
+}
+
+#[test]
+fn motion_adaptive_keeps_static_areas_intact() {
+    // a still scene (both fields show the same instant, neighbours the same): untouched everywhere
+    let still = interlaced(W, H, 10, 0);
+    let out = deinterlace(&still, Some(&still), Some(&still), settings(Method::MotionAdaptive, Field::Upper));
+    assert_eq!(luma(&out)[..(H - 2) * W], luma(&still)[..(H - 2) * W]);
+
+    // a mixed scene: the still half is as it was, the moving half is not
+    let mixed = interlaced(W, H, 10, 6);
+    let out = deinterlace(&mixed, None, None, settings(Method::MotionAdaptive, Field::Upper));
+    let rows = |f: &VideoFrame, a: usize, b: usize| luma(f)[a * W..b * W].to_vec();
+    assert_eq!(rows(&out, H / 2 + 2, H - 2), rows(&mixed, H / 2 + 2, H - 2));
+    assert_ne!(rows(&out, 2, H / 2 - 2), rows(&mixed, 2, H / 2 - 2));
+}
+
+#[test]
+fn motion_adaptive_threshold_zero_equals_edge_interpolation() {
+    let f = interlaced(W, H, 10, 6);
+    let (p, n) = (interlaced(W, H, 8, 6), interlaced(W, H, 12, 6));
+    let adaptive = deinterlace(&f, Some(&p), Some(&n), Settings { threshold: 0.0, ..settings(Method::MotionAdaptive, Field::Lower) });
+    let edge = deinterlace(&f, None, None, settings(Method::EdgeInterpolation, Field::Lower));
+    assert_eq!(luma(&adaptive), luma(&edge));
+}
+
+/// Total distance of the rebuilt (odd) rows from the picture both fields were cut from.
+fn rebuilt_error(out: &VideoFrame, truth: &[u8]) -> u32 {
+    (0..H).filter(|y| y % 2 == 1).flat_map(|y| (0..W).map(move |x| (y, x))).map(|(y, x)| u32::from(luma(out)[y * W + x].abs_diff(truth[y * W + x]))).sum()
+}
+
+#[test]
+fn edge_interpolation_staircases_less_than_line_doubling_on_a_diagonal() {
+    let truth = instant(W, H, 10);
+    let f = yuv8(W, H, truth.clone());
+    let line = rebuilt_error(&deinterlace(&f, None, None, settings(Method::LineDoubling, Field::Upper)), &truth);
+    let edge = rebuilt_error(&deinterlace(&f, None, None, settings(Method::EdgeInterpolation, Field::Upper)), &truth);
+    assert!(edge < line, "edge {edge} vs line doubling {line}");
+}
+
+#[test]
+fn edge_interpolation_stays_between_vertical_neighbours() {
+    let mut seed = 12345u32;
+    let noise: Vec<u8> = (0..W * H)
+        .map(|_| {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (seed >> 24) as u8
+        })
+        .collect();
+    let f = yuv8(W, H, noise.clone());
+    let out = deinterlace(&f, None, None, settings(Method::EdgeInterpolation, Field::Upper));
+    for y in (1..H - 1).step_by(2) {
+        for x in 0..W {
+            let (a, b) = (noise[(y - 1) * W + x], noise[(y + 1) * W + x]);
+            assert!((a.min(b)..=a.max(b)).contains(&luma(&out)[y * W + x]), "({x},{y})");
+        }
+    }
+}
+
+#[test]
+fn field_blend_has_no_comb_and_mixes_both_fields() {
+    let f = interlaced(W, H, 10, 6);
+    let out = deinterlace(&f, None, None, settings(Method::FieldBlend, Field::Upper));
+    assert!(comb(&out, 3..H / 2 - 3) < 2.0);
+    // the bar of each field shows in every row, dimmer than its own
+    for y in 3..H / 2 - 3 {
+        for x in [11, 17] {
+            let v = luma(&out)[y * W + x];
+            assert!(v > 30 && v < 230, "row {y} column {x}: {v}");
+        }
+    }
+}
+
+#[test]
+fn hostile_sizes_and_formats() {
+    for method in ALL {
+        let s = settings(method, Field::Upper);
+        for (w, h) in [(1, 1), (2, 1), (1, 2), (2, 2), (1, 3), (2, 3), (1, 5), (2, 5), (3, 5), (5, 3)] {
+            let f = yuv8(w, h, (0..w * h).map(|i| (i * 37 % 256) as u8).collect());
+            let out = deinterlace(&f, Some(&f), Some(&f), s);
+            assert_eq!((out.width, out.height), (w as u32, h as u32));
+            assert_eq!(out.byte_size(), f.byte_size());
+            let rgba = VideoFrame::rgba8(w as u32, h as u32, (0..w * h * 4).map(|i| (i * 11 % 256) as u8).collect());
+            assert_eq!(deinterlace(&rgba, None, None, s).byte_size(), rgba.byte_size());
+        }
+        for bits in [10u32, 12] {
+            let (w, h) = (6usize, 5usize);
+            let max = (1u16 << bits) - 1;
+            let n = w * h;
+            let cn = w.div_ceil(2) * h.div_ceil(2);
+            let f = VideoFrame {
+                width: w as u32,
+                height: h as u32,
+                data: PixelData::Yuv16 {
+                    planes: [Arc::new((0..n).map(|i| (i as u16 * 997) % (max + 1)).collect()), Arc::new(vec![max / 2; cn]), Arc::new(vec![max; cn])],
+                    chroma: Chroma::C420,
+                    bits,
+                    alpha: Some(Arc::new(vec![max; n])),
+                },
+                color: filmcraft_color::ColorInfo::REC709,
+                par: (1, 1),
+                pts: Tick::ZERO,
+            };
+            let out = deinterlace(&f, Some(&f), None, s);
+            let PixelData::Yuv16 { planes, alpha, .. } = &out.data else { panic!("format changed") };
+            assert!(planes.iter().chain(alpha.iter()).all(|p| p.iter().all(|v| *v <= max)), "{method:?} {bits}-bit stays in range");
+        }
+        let mut px = vec![0.5f32; 4 * 4 * 4];
+        px[3] = f32::NAN;
+        px[10] = f32::INFINITY;
+        px[21] = f32::NEG_INFINITY;
+        let f = VideoFrame::rgba_f32(4, 4, px);
+        let out = deinterlace(&f, Some(&f), Some(&f), s);
+        let PixelData::RgbaF32(d) = &out.data else { panic!("format changed") };
+        assert!(d.iter().all(|v| v.is_finite()), "{method:?} floats stay finite");
+    }
+}
+
+#[test]
+fn reverse_field_dominance_turns_only_auto_around() {
+    use filmcraft_media::FieldOrder::{LowerFirst, Progressive, UpperFirst};
+    assert_eq!(dominant_field(None, Some(UpperFirst), false), (Field::Upper, false));
+    assert_eq!(dominant_field(None, Some(UpperFirst), true), (Field::Lower, false));
+    assert_eq!(dominant_field(None, Some(LowerFirst), true), (Field::Upper, false));
+    assert_eq!(dominant_field(Some(Field::Upper), Some(UpperFirst), true), (Field::Upper, false));
+    // media that doesn't say: a guess, flagged
+    assert!(dominant_field(None, Some(Progressive), false).1);
+    assert!(dominant_field(None, None, false).1);
+}
