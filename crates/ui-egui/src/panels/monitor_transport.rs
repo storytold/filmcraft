@@ -214,7 +214,7 @@ mod tests {
         let mut frame = |saved: &[String], events: Vec<egui::Event>| {
             let input =
                 egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 100.0))), events, ..Default::default() };
-            let output = ctx.run_ui(input, |ui| {
+            let mut output = ctx.run_ui(input, |ui| {
                 let mut sent = Vec::new();
                 let props = TransportProps {
                     source: false,
@@ -233,6 +233,8 @@ mod tests {
                     }
                 }
             });
+            // This headless test consumes the accessibility tree without a painter.
+            output.textures_delta.clear();
             let tree = output.platform_output.accesskit_update.unwrap();
             tree.nodes.iter().find_map(|(_, node)| {
                 let bounds = node.bounds()?;
