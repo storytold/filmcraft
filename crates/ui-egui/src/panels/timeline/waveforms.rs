@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use craft::host::queue::{JobQueue, Priority, QueueOptions};
@@ -84,6 +84,9 @@ pub struct PeakCache {
     shown: HashMap<PeakKey, Peaks>,
     /// The content key each nested sequence's shown peaks were mixed from.
     made_from: HashMap<ItemId, u64>,
+    /// Keys whose waveform could not be made (a source read failed): not retried every pass, since
+    /// a broken source would be read again forever. Forgetting the item's peaks retries them.
+    failed: HashSet<PeakKey>,
     /// The content key of each nested sequence's sound, with the session revision it was worked out for: working it
     /// out walks the whole sequence, so it is kept until the revision changes.
     seen: Mutex<HashMap<ItemId, (u64, u64)>>,
@@ -99,17 +102,18 @@ impl PeakCache {
     /// Drops one item's peaks, and the jobs still making them: those waiting or running, and those that finished but
     /// were not taken yet, which the next pump would otherwise put back on show.
     pub fn forget(&mut self, item: ItemId) {
-        let PeakCache { shown, made_from, seen, lane } = self;
+        let PeakCache { shown, made_from, failed, seen, lane } = self;
         if let Some(queue) = lane.existing() {
             queue.reprioritize(|key, priority| (key.0 != item).then_some(priority));
             while let Some(done) = queue.try_recv() {
                 if done.key.0 != item {
-                    take(shown, made_from, done.key, done.result);
+                    take(shown, made_from, failed, done.key, done.result);
                 }
             }
         }
         shown.retain(|key, _| key.0 != item);
         made_from.remove(&item);
+        failed.retain(|key| key.0 != item);
         seen.get_mut().unwrap_or_else(|e| e.into_inner()).remove(&item);
     }
 
@@ -133,6 +137,9 @@ impl PeakCache {
         if let Some(p) = self.shown.get(&key) {
             return Some(p);
         }
+        if self.failed.contains(&key) {
+            return None;
+        }
         let queue = self.lane.existing()?;
         if queue.contains(&key) {
             return None;
@@ -143,7 +150,7 @@ impl PeakCache {
         let wake = ctx.map(Repaint::of);
         queue.submit(key, Priority::VISIBLE, move |_| {
             let _wake = wake;
-            Some(Made { list: source_peaks(&*src, stream, dur), from: None })
+            Some(Made { list: source_peaks(&*src, stream, dur)?, from: None })
         });
         None
     }
@@ -166,6 +173,9 @@ impl PeakCache {
         let key = (item, 0);
         let have = self.shown.get(&key);
         if have.is_some() && self.made_from.get(&item) == Some(&content) {
+            return have;
+        }
+        if self.failed.contains(&key) {
             return have;
         }
         let Some(queue) = self.lane.existing() else { return have };
@@ -192,19 +202,23 @@ impl PeakCache {
 
 /// Takes the finished peak jobs into the cache; once per pass before the Timeline is shown (`clips::pump`).
 pub(super) fn pump_peaks(app: &mut FilmcraftApp, ctx: &egui::Context) {
-    let PeakCache { shown, made_from, lane, .. } = &mut app.tl.peaks;
+    let PeakCache { shown, made_from, failed, lane, .. } = &mut app.tl.peaks;
     let Some(queue) = lane.ready(ctx) else { return };
     // without threads (wasm32) the queue runs nothing by itself: one job a pass
     #[cfg(target_arch = "wasm32")]
     queue.run_inline(1);
     while let Some(done) = queue.try_recv() {
-        take(shown, made_from, done.key, done.result);
+        take(shown, made_from, failed, done.key, done.result);
     }
 }
 
 /// Puts a finished peak job's list on show.
-fn take(shown: &mut HashMap<PeakKey, Peaks>, made_from: &mut HashMap<ItemId, u64>, key: PeakKey, made: Option<Made>) {
-    let Some(made) = made else { return };
+fn take(shown: &mut HashMap<PeakKey, Peaks>, made_from: &mut HashMap<ItemId, u64>, failed: &mut HashSet<PeakKey>, key: PeakKey, made: Option<Made>) {
+    let Some(made) = made else {
+        // A failed job is not retried on every pass; forgetting the item's peaks retries it.
+        failed.insert(key);
+        return;
+    };
     let max = made.list.iter().fold(0f32, |m, (a, b)| m.max(a.abs()).max(b.abs()));
     shown.insert(key, Peaks { list: Arc::new(made.list), max });
     if let Some(from) = made.from {
@@ -319,7 +333,8 @@ fn grid_peaks(sr: u32, samples: i64, mut read: impl FnMut(i64, usize) -> Option<
 }
 
 /// Min/max peaks (one per 256 samples at 48 kHz) of audio stream `stream` of `src`, `dur` long.
-pub(super) fn source_peaks(src: &dyn filmcraft_media::MediaSource, stream: usize, dur: Tick) -> Vec<(f32, f32)> {
+/// `None` when a read fails: a partial waveform is not a waveform.
+pub(super) fn source_peaks(src: &dyn filmcraft_media::MediaSource, stream: usize, dur: Tick) -> Option<Vec<(f32, f32)>> {
     let sr = 48_000u32;
     // clamp in i64 before narrowing, and saturate so the limit itself fits a 32-bit usize
     let total = dur.to_units_floor(sr as i64).max(0).min(MAX_PEAKS.saturating_mul(256) as i64) as usize;
@@ -328,19 +343,15 @@ pub(super) fn source_peaks(src: &dyn filmcraft_media::MediaSource, stream: usize
     let mut s = 0usize;
     while s < total {
         let n = chunk.min(total - s);
-        match src.audio_stream(stream, s as i64, n, sr) {
-            Ok(buf) => {
-                let ch = buf.channels.first().cloned().unwrap_or_default();
-                for c in ch.chunks(256) {
-                    let (lo, hi) = c.iter().fold((0f32, 0f32), |(l, h), v| (l.min(*v), h.max(*v)));
-                    out.push((lo, hi));
-                }
-            }
-            Err(_) => break,
+        let buf = src.audio_stream(stream, s as i64, n, sr).ok()?;
+        let ch = buf.channels.first().cloned().unwrap_or_default();
+        for c in ch.chunks(256) {
+            let (lo, hi) = c.iter().fold((0f32, 0f32), |(l, h), v| (l.min(*v), h.max(*v)));
+            out.push((lo, hi));
         }
         s += n;
     }
-    out
+    Some(out)
 }
 
 /// Waveform peaks of audio stream `stream` of `item` (a clip's `audio_stream`), submitting the job that makes them when
@@ -362,7 +373,7 @@ mod tests {
     fn a_source_claiming_an_absurd_duration_does_not_size_the_peak_buffer() {
         // a color matte has no audio, so the read stops at once; the duration is what must not allocate
         let src = GeneratorSource::new(Generator::ColorMatte { color: [0.0; 4] }, 16, 16, FrameRate::FPS_24, Tick(i64::MAX / 8));
-        assert!(source_peaks(&src, 0, Tick(i64::MAX / 8)).len() <= MAX_PEAKS);
+        assert!(source_peaks(&src, 0, Tick(i64::MAX / 8)).is_none_or(|p| p.len() <= MAX_PEAKS));
     }
 
     /// A source whose audio streams are different constants (0.1 for stream 0, 0.5 for stream 1).
@@ -401,12 +412,52 @@ mod tests {
             file_size: None,
         };
         let src = TwoStreams(info);
-        let first = source_peaks(&src, 0, Tick(TICKS_PER_SECOND));
-        let second = source_peaks(&src, 1, Tick(TICKS_PER_SECOND));
+        let first = source_peaks(&src, 0, Tick(TICKS_PER_SECOND)).expect("stream 0 reads");
+        let second = source_peaks(&src, 1, Tick(TICKS_PER_SECOND)).expect("stream 1 reads");
         assert!(!first.is_empty() && first.len() == second.len());
         assert!(first.iter().all(|&(_, hi)| (hi - 0.1).abs() < 1e-6), "stream 0 is the quiet one");
         assert!(second.iter().all(|&(_, hi)| (hi - 0.5).abs() < 1e-6), "stream 1 is its own audio, not stream 0 again");
-        assert!(source_peaks(&src, 2, Tick(TICKS_PER_SECOND)).is_empty(), "a missing stream has no peaks");
+        assert!(source_peaks(&src, 2, Tick(TICKS_PER_SECOND)).is_none(), "a missing stream has no peaks");
+    }
+
+    /// A source that reads for a while and then fails: the waveform must stop with no peaks at all,
+    /// not keep the part before the failure (which would be cached as the whole waveform).
+    struct FailsMidway(filmcraft_media::MediaInfo);
+
+    impl filmcraft_media::MediaSource for FailsMidway {
+        fn info(&self) -> &filmcraft_media::MediaInfo {
+            &self.0
+        }
+        fn video_frame(&self, _req: filmcraft_media::FrameRequest) -> filmcraft_media::Result<Arc<filmcraft_frame::VideoFrame>> {
+            Err(filmcraft_media::MediaError::NoStream("video"))
+        }
+        fn audio(&self, _start: i64, _frames: usize, _sample_rate: u32) -> filmcraft_media::Result<filmcraft_frame::AudioBuffer> {
+            Err(filmcraft_media::MediaError::NoStream("audio"))
+        }
+        fn audio_stream(&self, _stream: usize, start: i64, frames: usize, sample_rate: u32) -> filmcraft_media::Result<filmcraft_frame::AudioBuffer> {
+            if start == 0 {
+                Ok(filmcraft_frame::AudioBuffer { sample_rate, channels: vec![vec![0.25; frames]] })
+            } else {
+                Err(filmcraft_media::MediaError::Decode("bad packet".into()))
+            }
+        }
+    }
+
+    #[test]
+    fn a_failed_read_gives_no_waveform_instead_of_a_partial_one() {
+        let info = filmcraft_media::MediaInfo {
+            name: "broken.mkv".into(),
+            kind: filmcraft_media::MediaKind::Movie,
+            duration: Tick(10 * TICKS_PER_SECOND),
+            video: None,
+            audio_streams: Vec::new(),
+            container: "mkv".into(),
+            start_timecode: None,
+            drop_frame_timecode: false,
+            file_size: None,
+        };
+        // 10 s at 48 kHz is three read chunks: the first succeeds, the second fails
+        assert!(source_peaks(&FailsMidway(info), 0, Tick(10 * TICKS_PER_SECOND)).is_none());
     }
 
     /// Forgetting an item's peaks (Generate Audio Waveform) also drops a result that finished but was not taken yet,
@@ -427,14 +478,28 @@ mod tests {
             }
         }
         cache.forget(old.0);
-        let PeakCache { shown, made_from, lane, .. } = &mut cache;
+        let PeakCache { shown, made_from, failed, lane, .. } = &mut cache;
         if let Some(queue) = lane.existing() {
             while let Some(done) = queue.try_recv() {
-                take(shown, made_from, done.key, done.result);
+                take(shown, made_from, failed, done.key, done.result);
             }
         }
         assert!(cache.get(old).is_none(), "the forgotten item's finished result is gone");
         assert!(cache.get(other).is_some(), "another item's result is kept");
+    }
+
+    /// A failed peak job is remembered as failed (so a broken source is not re-read on every
+    /// pass), and forgetting the item's peaks lets it be tried again.
+    #[test]
+    fn a_failed_result_is_not_put_on_show_and_forget_clears_it() {
+        let mut cache = PeakCache::default();
+        let key = (ItemId(9), 0);
+        let PeakCache { shown, made_from, failed, .. } = &mut cache;
+        take(shown, made_from, failed, key, None);
+        assert!(cache.get(key).is_none(), "a failed job shows no waveform");
+        assert!(cache.failed.contains(&key), "and is not submitted again");
+        cache.forget(key.0);
+        assert!(!cache.failed.contains(&key), "regenerating tries again");
     }
 
     /// A nested sequence's peaks sit on the 48 kHz grid the painter reads at any rate: a click a minute in lands in

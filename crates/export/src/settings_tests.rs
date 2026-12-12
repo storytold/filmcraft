@@ -1462,7 +1462,7 @@ fn h265_is_a_format_that_needs_a_registered_encoder() {
     }
     assert_eq!(Format::from_name(Format::Hevc.id()), Some(Format::Hevc));
     assert_eq!((Format::Hevc.extension(), Format::Hevc.label()), ("mp4", "H.265 (HEVC)"));
-    assert!(Format::ALL.contains(&Format::Hevc) && Format::ALL.len() == 22);
+    assert!(Format::ALL.contains(&Format::Hevc) && Format::ALL.len() == 23);
     let s: ExportSettings = serde_json::from_value(serde_json::json!({"format": "hevc"})).unwrap();
     assert_eq!(s.format, Format::Hevc);
     assert_eq!(serde_json::to_value(&s).unwrap()["format"], "hevc");
@@ -2320,4 +2320,101 @@ fn gif_output_goes_through_the_reserved_handle_and_a_displaced_path_is_an_error(
     std::fs::write(&path, b"decoy").unwrap();
     assert!(export(&p, seq, &settings, &m, &Progress::default()).is_err());
     assert_eq!(std::fs::read(&path).unwrap(), b"decoy", "the replaced entry must not be written");
+}
+
+#[test]
+fn vp9_webm_export_writes_video_to_the_requested_path() {
+    let (p, seq, sources) = matte([0.0, 0.0, 1.0, 1.0], 160, 96, None);
+    let scratch = Scratch::new("vp9-webm");
+    let path = scratch.path("out.webm");
+    let settings = ExportSettings {
+        format: Format::Vp9,
+        path: path.clone(),
+        include_audio: false,
+        range: Some(TimeRange::new(Tick::ZERO, FrameRate::FPS_24.tick_of(3))),
+        ..Default::default()
+    };
+    let report = export(&p, seq, &settings, &sources, &Progress::default()).unwrap();
+    let bytes = std::fs::read(path).unwrap();
+    assert_eq!(report.bytes, bytes.len() as u64);
+    let webm = craft_media::matroska::open(bytes.as_slice()).unwrap();
+    assert_eq!(webm.tracks.len(), 1);
+    assert!(matches!(webm.tracks[0].codec, craft_media::matroska::Codec::Vp9 { .. }));
+    assert_eq!(webm.tracks[0].samples.len(), 3);
+}
+
+/// WebM records only the pixel size: a non-square pixel aspect would be applied to the rendered
+/// picture but lost from the track (readers take square pixels), so it is refused up front.
+#[test]
+fn webm_rejects_a_non_square_pixel_aspect_it_cannot_store() {
+    let s = |par| ExportSettings { format: Format::Vp9, path: "x.webm".into(), include_audio: false, pixel_aspect: par, ..Default::default() };
+    assert!(s(None).validate().is_ok());
+    assert!(s(Some((1, 1))).validate().is_ok());
+    let e = s(Some((4, 3))).validate().unwrap_err().to_string();
+    assert!(e.contains("WebM") && e.contains("display dimensions"), "{e}");
+    // Formats whose codec metadata carries the aspect still take it.
+    assert!(ExportSettings { format: Format::H264, pixel_aspect: Some((4, 3)), ..Default::default() }.validate().is_ok());
+}
+
+/// An explicit Opus audio codec is only what the WebM export writes; QuickTime would advertise
+/// Opus in its summary but write a PCM sample entry and PCM samples.
+#[test]
+fn opus_audio_is_refused_outside_the_webm_export() {
+    let (p, seq, m) = matte([0.0, 0.0, 0.0, 1.0], 64, 36, None);
+    let s = ExportSettings {
+        format: Format::ProRes,
+        path: "unused.mov".into(),
+        audio: AudioSettings { codec: AudioCodec::Opus, ..Default::default() },
+        ..Default::default()
+    };
+    let e = export(&p, seq, &s, &m, &Progress::default()).unwrap_err().to_string();
+    assert!(e.contains("Opus") && e.contains("WebM"), "{e}");
+    // A silent export writes no audio, so the Opus setting is harmless there.
+    let silent = ExportSettings { include_audio: false, ..s.clone() };
+    assert!(silent.validate().is_ok(), "no audio is written, so Opus cannot be lost");
+    // The WebM export is the one that writes Opus, whatever the codec setting says.
+    let webm = ExportSettings { format: Format::Vp9, ..Default::default() };
+    assert_eq!(webm.audio_codec(), AudioCodec::Opus);
+    assert!(ExportSettings { format: Format::ProRes, ..Default::default() }.validate().is_ok(), "QuickTime's PCM audio is unaffected");
+}
+
+/// An audio-only format dispatches to its audio writer by format, so clearing `include_audio`
+/// does not make a WAV export silent: an Opus codec setting there would still be written as PCM.
+/// Refuse it with or without audio requested, unlike a silent video export.
+#[test]
+fn opus_audio_is_refused_for_an_audio_only_format_without_audio() {
+    let wav = |include_audio| ExportSettings {
+        format: Format::Wav,
+        path: "unused.wav".into(),
+        include_audio,
+        audio: AudioSettings { codec: AudioCodec::Opus, ..Default::default() },
+        ..Default::default()
+    };
+    let e = wav(false).validate().unwrap_err().to_string();
+    assert!(e.contains("Opus") && e.contains("WebM"), "{e}");
+    let e = wav(true).validate().unwrap_err().to_string();
+    assert!(e.contains("Opus") && e.contains("WebM"), "{e}");
+}
+
+/// WebM's Opus track carries mono or stereo only, so a wider saved layout is mixed down to stereo
+/// for the export, not refused: the panel shows that effective layout, so what it offers is what
+/// is written. The saved settings keep the wider layout for formats that carry it.
+#[test]
+fn vp9_webm_mixes_a_wider_audio_layout_down_to_stereo() {
+    let webm =
+        |channels| ExportSettings { format: Format::Vp9, path: "x.webm".into(), audio: AudioSettings { channels, ..Default::default() }, ..Default::default() };
+    let rate = FrameRate::FPS_24;
+    for (channels, effective) in [(0, 1), (1, 1), (2, 2), (6, 2)] {
+        let s = webm(channels);
+        assert!(s.validate().is_ok(), "{channels}: {:?}", s.validate());
+        assert_eq!(s.effective_channels(), effective, "saved {channels}");
+        assert_eq!(s.resolve(64, 36, rate, 48_000).channels, effective, "the export writes the effective layout");
+        assert_eq!(s.audio.channels, channels, "resolving does not rewrite the saved layout");
+    }
+    // the summary names the layout the export writes, not the saved one
+    assert!(webm(6).summary(64, 36, rate, 48_000, Tick(TICKS_PER_SECOND)).audio.contains("Stereo"));
+    // another format keeps the saved 5.1
+    let h264 = |channels| ExportSettings { format: Format::H264, audio: AudioSettings { channels, ..Default::default() }, ..Default::default() };
+    assert_eq!(h264(6).effective_channels(), 6);
+    assert_eq!(h264(6).resolve(64, 36, rate, 48_000).channels, 6);
 }

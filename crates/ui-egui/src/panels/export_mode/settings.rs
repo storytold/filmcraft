@@ -315,7 +315,7 @@ pub(super) fn settings_column(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
             if (s.has_audio()
                 || !s.has_video()
                 || s.format.is_mp4_video()
-                || matches!(s.format, Format::ProRes | Format::DnxHr | Format::Apv | Format::Mjpeg)
+                || matches!(s.format, Format::ProRes | Format::DnxHr | Format::Apv | Format::Mjpeg | Format::Vp9)
                 || s.format.is_mxf())
                 && !s.is_image_sequence()
                 && s.format != Format::Gif
@@ -829,11 +829,12 @@ fn audio_section(ui: &mut egui::Ui, s: &mut ExportSettings, seq_sr: u32) {
             return;
         }
     }
-    let fixed = audio_only || s.format.is_mxf();
+    let fixed = audio_only || s.format.is_mxf() || s.format == Format::Vp9;
     let cur = match s.audio_codec() {
         AudioCodec::Aac => "AAC",
         AudioCodec::Mp3 => "MP3",
         AudioCodec::Flac => tl!("FLAC (lossless)"),
+        AudioCodec::Opus => "Opus",
         _ => tl!("Uncompressed (PCM)"),
     };
     let mut audio_field = Field::new(tl!("Audio Format"));
@@ -854,25 +855,37 @@ fn audio_section(ui: &mut egui::Ui, s: &mut ExportSettings, seq_sr: u32) {
         }
     });
     Field::new(tl!("Sample Rate")).show(ui, |ui, _| {
+        // WebM writes Opus at 48 kHz (the export path resamples to it). Show that rate without
+        // writing it into the saved settings: the rate another format asked for must survive a
+        // visit to VP9 (the export derives 48 kHz from the job clone), and only an explicit pick writes.
+        let webm = s.format == Format::Vp9;
+        let shown_rate = if webm { Some(48_000) } else { s.audio.sample_rate };
         let rates: [Option<u32>; 5] = [None, Some(32_000), Some(44_100), Some(48_000), Some(96_000)];
         let lab = |r: &Option<u32>| r.map(|r| format!("{r} Hz")).unwrap_or_else(|| tlf!("Match Source ({seq_sr} Hz)", seq_sr));
-        let labels: Vec<(String, bool)> = rates.iter().map(|r| (lab(r), true)).collect();
-        if let Some(i) = select_enabled(ui, tl!("Sample Rate"), "export.audio.sampleRate", &lab(&s.audio.sample_rate), &labels, |_| None) {
-            s.audio.sample_rate = rates[i];
+        let offered: &[Option<u32>] = if webm { &rates[3..4] } else { &rates };
+        let labels: Vec<(String, bool)> = offered.iter().map(|r| (lab(r), true)).collect();
+        if let Some(i) = select_enabled(ui, tl!("Sample Rate"), "export.audio.sampleRate", &lab(&shown_rate), &labels, |_| None) {
+            s.audio.sample_rate = offered[i];
         }
     });
     Field::new(tl!("Channels")).show(ui, |ui, _| {
+        // Show the layout the export writes (`effective_channels`): WebM's Opus encoder takes mono
+        // or stereo only, so a saved 5.1 shows as the stereo it is mixed down to, without narrowing
+        // the saved settings (returning to e.g. H.264 keeps the 5.1 choice); an explicit pick writes.
+        let webm = s.format == Format::Vp9;
+        let shown_channels = s.effective_channels();
         let names = [tl!("Mono"), tl!("Stereo"), "5.1"];
-        let cur = match s.audio.channels {
+        let choices: &[u32] = if webm { &[1, 2] } else { &[1, 2, 6] };
+        let cur = match shown_channels {
             1 => names[0],
             6 => names[2],
             _ => names[1],
         };
-        if let Some(i) = select_enabled(ui, tl!("Channels"), "export.audio.channels", cur, &opts(&names), |_| None) {
-            s.audio.channels = [1, 2, 6][i.min(2)];
+        if let Some(i) = select_enabled(ui, tl!("Channels"), "export.audio.channels", cur, &opts(&names[..choices.len()]), |_| None) {
+            s.audio.channels = choices[i.min(choices.len() - 1)];
         }
     });
-    if matches!(s.audio_codec(), AudioCodec::Aac | AudioCodec::Mp3) {
+    if matches!(s.audio_codec(), AudioCodec::Aac | AudioCodec::Mp3 | AudioCodec::Opus) {
         Field::new(tl!("Audio Bitrate")).show(ui, |ui, _| {
             // MP3 bit rates are Layer III's (16-24 kHz streams stop at 160 kbps)
             let rates: &[u32] = if s.audio_codec() == AudioCodec::Mp3 { &[64, 96, 128, 160, 192, 256, 320] } else { &[128, 160, 192, 256, 320] };

@@ -37,6 +37,62 @@ pub(crate) fn mjpeg_factory(format: Format, w: u32, h: u32, rate: FrameRate, s: 
     (format == Format::Mjpeg).then(|| Ok(Box::new(MjpegEncoder { w: w as u16, h: h as u16, quality: s.quality.clamp(1, 100), rate }) as Box<dyn VideoEncoder>))
 }
 
+/// VP9 Profile 0, 8-bit 4:2:0 SDR via craft-video::vp9::Vp9Encoder.
+/// WebM container uses TrackSpec directly for metadata; sample_entry returns a minimal
+/// isobmff entry for trait compliance (not used by the WebM muxer).
+struct Vp9Encoder {
+    enc: craft_video::vp9::Vp9Encoder,
+    w: u32,
+    h: u32,
+    rate: FrameRate,
+}
+
+impl VideoEncoder for Vp9Encoder {
+    fn sample_entry(&self) -> SampleEntry {
+        // WebM uses TrackSpec::new(TrackKind::Video, "V_VP9") with video_size and
+        // codec_private passed directly to MkvWriter. This entry is for trait compliance only.
+        SampleEntry::avc(filmcraft_isobmff::AvcConfig::new(vec![], vec![], 4), self.w as u16, self.h as u16)
+    }
+    fn timescale(&self) -> u32 {
+        self.rate.num as u32
+    }
+    fn encode(&mut self, f: &EncoderFrame) -> Result<Vec<EncodedPacket>> {
+        let (mut y, mut u, mut v) = (Vec::new(), Vec::new(), Vec::new());
+        super::convert::rgba_to_yuv420_8(f.rgba, f.width as usize, f.height as usize, &mut y, &mut u, &mut v);
+        let frame = self.enc.encode_frame(&y, &u, &v, f.index as i64 == 0);
+        // craft-video documents empty `data` as "nothing coded": muxing it would write a
+        // broken packet, so surface it as the encode failure it is.
+        if frame.data.is_empty() {
+            return Err(ExportError::Encode("VP9 encoder returned an empty packet".into()));
+        }
+        let data = frame.data;
+        Ok(vec![EncodedPacket { data, key: frame.key, duration: self.rate.den as u32, composition_offset: 0 }])
+    }
+    fn flush(&mut self) -> Result<Vec<EncodedPacket>> {
+        Ok(Vec::new())
+    }
+}
+
+pub(crate) fn vp9_factory(format: Format, w: u32, h: u32, rate: FrameRate, s: &ExportSettings) -> Option<Result<Box<dyn VideoEncoder>>> {
+    if format != Format::Vp9 {
+        return None;
+    }
+    let fps = rate.num as f64 / rate.den.max(1) as f64;
+    let keyframe_interval = s.keyframe_distance.filter(|k| *k > 0).unwrap_or_else(|| (fps * 2.0).round().max(1.0) as u32);
+    let (target_kbps, quality) = match s.bitrate_mode {
+        BitrateMode::Crf => {
+            let crf = if s.crf.is_finite() { s.crf.clamp(0.0, 51.0) } else { DEFAULT_CRF };
+            let quality = (100.0 - crf * (99.0 / 51.0)).round().clamp(1.0, 100.0) as u8;
+            (None, quality)
+        }
+        BitrateMode::Cqp => return Some(Err(ExportError::Unsupported("CQP is not supported by the software VP9 encoder".into()))),
+        _ => (Some(s.resolve(w, h, rate, 48_000).target_kbps), s.quality.clamp(1, 100)),
+    };
+    let cfg = craft_video::vp9::EncoderConfig { width: w, height: h, quality, keyframe_interval, target_kbps, frame_rate: fps, ..Default::default() };
+    let enc = craft_video::vp9::Vp9Encoder::new(cfg);
+    Some(Ok(Box::new(Vp9Encoder { enc, w, h, rate }) as Box<dyn VideoEncoder>))
+}
+
 /// AAC-LC (our encoder), 320 kbps stereo by default.
 struct AacEncoder {
     enc: craft_audio::aac::Encoder,
@@ -519,7 +575,7 @@ pub(crate) fn h264_factory(format: Format, w: u32, h: u32, rate: FrameRate, s: &
         BitrateMode::Cbr => craft_video::h264::RateControl::Cbr { kbps },
         // the encoder clamps to 0..=51; a NaN from a hand-edited preset becomes the default
         BitrateMode::Crf => craft_video::h264::RateControl::Crf(if s.crf.is_finite() { s.crf } else { DEFAULT_CRF }),
-        BitrateMode::Cqp => return Some(Err(ExportError::Unsupported("the software H.264 encoder does not support CQP: choose CBR, VBR or CRF".into()))),
+        BitrateMode::Cqp => return Some(Err(ExportError::Unsupported("CQP is not supported by the software H.264 encoder".into()))),
         _ => craft_video::h264::RateControl::Vbr { target_kbps: kbps, max_kbps: max },
     };
     cfg.pass = match &s.h264_pass {
@@ -582,5 +638,36 @@ mod mjpeg_adapter_tests {
                 assert!(encoder.flush().unwrap().is_empty());
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod vp9_adapter_tests {
+    use super::*;
+
+    #[test]
+    fn vp9_factory_rejects_cqp_and_respects_crf_quality() {
+        let cqp = ExportSettings { bitrate_mode: BitrateMode::Cqp, ..Default::default() };
+        assert!(matches!(vp9_factory(Format::Vp9, 64, 64, FrameRate::FPS_24, &cqp), Some(Err(ExportError::Unsupported(_)))));
+
+        let mut rgba = vec![0u8; 64 * 64 * 4];
+        for (i, px) in rgba.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            let x = (i % 64) as u8;
+            let y = (i / 64) as u8;
+            px[0] = x.wrapping_mul(7) ^ y.wrapping_mul(3);
+            px[1] = y.wrapping_mul(11);
+            px[2] = x.wrapping_add(y).wrapping_mul(5);
+            px[3] = 255;
+        }
+        let frame = EncoderFrame { width: 64, height: 64, rgba: &rgba, hdr: None, index: 0 };
+
+        let low_crf = ExportSettings { bitrate_mode: BitrateMode::Crf, crf: 6.0, ..Default::default() };
+        let high_crf = ExportSettings { bitrate_mode: BitrateMode::Crf, crf: 45.0, ..Default::default() };
+        let mut low_enc = vp9_factory(Format::Vp9, 64, 64, FrameRate::FPS_24, &low_crf).unwrap().unwrap();
+        let mut high_enc = vp9_factory(Format::Vp9, 64, 64, FrameRate::FPS_24, &high_crf).unwrap().unwrap();
+
+        let low_size = low_enc.encode(&frame).unwrap().into_iter().map(|p| p.data.len()).sum::<usize>();
+        let high_size = high_enc.encode(&frame).unwrap().into_iter().map(|p| p.data.len()).sum::<usize>();
+        assert!(low_size > high_size, "expected low CRF ({low_size}) > high CRF ({high_size})");
     }
 }

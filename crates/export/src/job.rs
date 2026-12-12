@@ -63,6 +63,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use craft_media::matroska::{Color, MkvWriter, MuxOptions, TrackKind, TrackSpec};
 use filmcraft_isobmff::{Brand, Mp4Writer, PcmConfig, SampleEntry, TrackConfig, WriteSample, WriterOptions};
 use filmcraft_project::{ItemId, Project};
 use filmcraft_render::SourceProvider;
@@ -108,6 +109,19 @@ pub(crate) fn overlap_batch(batch: i64, frame_bytes: u64, budget: u64) -> i64 {
     let want = u64::try_from(batch.max(1)).unwrap_or(1);
     let fit = (budget / 2) / frame_bytes.max(1);
     i64::try_from(fit.min(want)).unwrap_or(1).max(1)
+}
+
+/// Block timestamp in nanoseconds of the Opus sample at `sample_pos`, `delay_ns` being the
+/// encoder's pre-skip.
+///
+/// The Opus packets start `pre_skip` samples before the first source sample (the decoder discards
+/// them), and `MkvWriter` stores each block at `pts_ns + CodecDelay`, the same pre-skip, which the
+/// demuxer subtracts again (RFC 9559 §5.1.4.1.25). So the timestamp handed to the muxer is the
+/// source position minus the delay: the first packet is stored at 0, and the first source sample
+/// presents at 0 rather than at +delay.
+fn opus_pts_ns(sample_pos: u64, delay_ns: u64) -> Result<i64> {
+    let ns = i128::from(sample_pos) * 1_000_000_000 / 48_000;
+    i64::try_from(ns - i128::from(delay_ns)).map_err(|_| ExportError::Encode("WebM audio timestamp out of range".into()))
 }
 
 /// A batch rendered while the previous one was being encoded.
@@ -192,6 +206,17 @@ pub struct Exporter {
     mux: Option<Mp4Writer<Out>>,
     /// MXF exports write through this instead of `mux`.
     mxf: Option<MxfMux>,
+    /// WebM exports write through this muxer (Vp9 video + Opus audio).
+    webm: Option<MkvWriter<Out>>,
+    /// Video ticks written to the WebM track so far.
+    webm_video_ticks: u64,
+
+    /// Session-scoped Opus encoder (created once when WebM+Audio starts).
+    opus_encoder: Option<Box<craft_audio::opus::Encoder>>,
+    /// Cumulative sample count for sample-accurate PTS tracking.
+    opus_sample_pos: u64,
+    /// Leftover PCM samples from prior batch (for Opus flush at frame boundaries).
+    opus_pcm_leftover: Vec<f32>,
     /// Matroska exports write through this instead of `mux`.
     mkv: Option<MkvMux>,
     seq: ItemId,
@@ -205,7 +230,16 @@ pub struct Exporter {
 pub fn stepped(format: Format) -> bool {
     matches!(
         format,
-        Format::H264 | Format::Hevc | Format::Av1 | Format::ProRes | Format::DnxHr | Format::Apv | Format::Mjpeg | Format::MxfOp1a | Format::MxfOpAtom
+        Format::H264
+            | Format::Hevc
+            | Format::Av1
+            | Format::ProRes
+            | Format::DnxHr
+            | Format::Apv
+            | Format::Mjpeg
+            | Format::MxfOp1a
+            | Format::MxfOpAtom
+            | Format::Vp9
     )
 }
 
@@ -311,6 +345,10 @@ impl Exporter {
         let pipe = q.settings.color;
         let hdr_out = hdr_output(pipe.working.is_hdr(), settings.sdr, settings.video_format(), crate::hdr_available);
         let mut settings = settings.clone();
+        // The WebM audio track is Opus at 48 kHz: the mix is resampled to it.
+        if settings.format == Format::Vp9 {
+            settings.audio.sample_rate = Some(48_000);
+        }
         settings.signal = match (hdr_out, pipe.working) {
             (true, filmcraft_color::WorkingSpace::Rec2100Pq) => ColorSignal::PQ,
             (true, _) => ColorSignal::HLG,
@@ -370,6 +408,11 @@ impl Exporter {
             queued: Vec::new(),
             mux: None,
             mxf: None,
+            webm: None,
+            webm_video_ticks: 0,
+            opus_encoder: None,
+            opus_sample_pos: 0,
+            opus_pcm_leftover: Vec::new(),
             mkv: None,
             seq,
             project: project.clone(),
@@ -454,6 +497,45 @@ impl Exporter {
                 None => Ok(()),
             };
         }
+        // WebM muxer writes audio directly using session-scoped Opus encoder
+        if let Some(m) = self.webm.as_mut() {
+            if let Some(buf) = planar {
+                if buf.is_empty() {
+                    return Ok(());
+                }
+                // Interleave planar channels: [L0, R0, L1, R1, ...] for stereo,
+                // or just [L0, L1, ...] for mono. This matches Opus' interleaved format.
+                let mut interleaved: Vec<f32> = Vec::with_capacity(buf.iter().map(|c| c.len()).sum::<usize>());
+                if self.audio.as_ref().is_none_or(|a| a.channels == 1) {
+                    // Mono: just concatenate
+                    for channel in &buf {
+                        interleaved.extend_from_slice(channel);
+                    }
+                } else {
+                    // Stereo: interleave LRLR..., padding shorter channels with silence
+                    let max_len = buf.iter().map(|c| c.len()).max().unwrap_or(0);
+                    for frame_idx in 0..max_len {
+                        for channel in &buf {
+                            interleaved.push(channel.get(frame_idx).copied().unwrap_or(0.0));
+                        }
+                    }
+                }
+                self.opus_pcm_leftover.extend_from_slice(&interleaved);
+                let ch = self.audio.as_ref().map_or(1, |a| a.channels);
+                let frame_floats = 960 * ch;
+                let enc = self.opus_encoder.as_mut().ok_or_else(|| ExportError::Io("Opus encoder not initialized".to_string()))?;
+                let delay_ns = u64::from(enc.pre_skip()) * 1_000_000_000 / 48_000;
+                while self.opus_pcm_leftover.len() >= frame_floats {
+                    let encoded = enc.encode_float(&self.opus_pcm_leftover[..frame_floats]).map_err(|e| ExportError::Io(e.to_string()))?;
+                    let pts_ns = opus_pts_ns(self.opus_sample_pos, delay_ns)?;
+                    let duration_ns = 20_000_000u64;
+                    m.write_frame(1, pts_ns, true, &encoded, Some(duration_ns)).map_err(|e| ExportError::Io(e.to_string()))?;
+                    self.opus_pcm_leftover.drain(..frame_floats);
+                    self.opus_sample_pos += 960;
+                }
+            }
+            return Ok(());
+        }
         let (Some(at), Some(buf)) = (self.at, planar) else { return Ok(()) };
         let n = buf.first().map_or(0, Vec::len);
         if n == 0 {
@@ -485,10 +567,72 @@ impl Exporter {
         if let Some(m) = self.mxf.as_mut() {
             return m.write_video(packets);
         }
+        // WebM muxer writes video directly
+        if let Some(m) = self.webm.as_mut() {
+            let scale = u128::from(self.venc.timescale().max(1));
+            let ns = |ticks| u128::from(ticks) * 1_000_000_000 / scale;
+            for p in packets {
+                let end = self.webm_video_ticks.saturating_add(u64::from(p.duration));
+                let pts = i64::try_from(ns(self.webm_video_ticks)).map_err(|_| ExportError::Encode("WebM timestamp out of range".into()))?;
+                let duration = u64::try_from(ns(end) - ns(self.webm_video_ticks)).map_err(|_| ExportError::Encode("WebM duration out of range".into()))?;
+                m.write_frame(0, pts, p.key, &p.data, Some(duration)).map_err(|e| ExportError::Io(e.to_string()))?;
+                self.webm_video_ticks = end;
+            }
+            return Ok(());
+        }
         let mux = self.mux.as_mut().ok_or_else(|| ExportError::Encode("internal: the container writer was not created".into()))?;
         for p in packets {
             mux.write_sample(self.vt, WriteSample { data: &p.data, duration: p.duration, composition_offset: p.composition_offset, is_sync: p.key })
                 .map_err(|e| ExportError::Io(e.to_string()))?;
+        }
+        Ok(())
+    }
+
+    /// Encode the Opus lookahead out at the end of a WebM export and write the remaining blocks.
+    ///
+    /// The Opus encoder holds back [`pre_skip`](craft_audio::opus::Encoder::pre_skip) samples of
+    /// lookahead before it emits them. When the range ends on an exact Opus frame multiple no
+    /// leftover is padded, so without feeding that many zeros the last source samples never come
+    /// out of the encoder. Appending `pre_skip` zeros per channel pushes them out; every full frame
+    /// and one final zero-padded frame are then encoded.
+    ///
+    /// The trailing zeros of the last frame are trimmed exactly: the block duration says how
+    /// much of it is real audio, and its `DiscardPadding` carries the rest, so a player stops
+    /// at the last source sample instead of emitting up to a frame of silence.
+    fn finish_webm_audio(&mut self, m: &mut MkvWriter<Out>) -> Result<()> {
+        let Some(enc) = self.opus_encoder.as_mut() else { return Ok(()) };
+        if self.opus_sample_pos == 0 && self.opus_pcm_leftover.is_empty() {
+            // No audio was written at all (an empty range): there is no tail to push out.
+            return Ok(());
+        }
+        let ch = self.audio.as_ref().map_or(1, |a| a.channels);
+        let frame_floats = 960 * ch;
+        let pre_skip = usize::from(enc.pre_skip());
+        let delay_ns = u64::from(enc.pre_skip()) * 1_000_000_000 / 48_000;
+        self.opus_pcm_leftover.extend(std::iter::repeat_n(0.0, pre_skip * ch));
+        // Samples still to be emitted: the padded leftover plus the lookahead now fed through.
+        let mut real = self.opus_pcm_leftover.len() / ch;
+        while self.opus_pcm_leftover.len() >= frame_floats {
+            let encoded = enc.encode_float(&self.opus_pcm_leftover[..frame_floats]).map_err(|e| ExportError::Io(e.to_string()))?;
+            let pts_ns = opus_pts_ns(self.opus_sample_pos, delay_ns)?;
+            m.write_frame(1, pts_ns, true, &encoded, Some(20_000_000)).map_err(|e| ExportError::Io(e.to_string()))?;
+            self.opus_pcm_leftover.drain(..frame_floats);
+            self.opus_sample_pos += 960;
+            real -= 960;
+        }
+        if !self.opus_pcm_leftover.is_empty() {
+            // Pad the last frame (at most 20 ms, so the nanosecond count always fits) and mark
+            // the padding for discard: `real` is this frame's real audio (the appended
+            // lookahead zeros are part of it, their priming counterpart is already accounted
+            // for by the pts shift above).
+            let duration_ns = real as u64 * 1_000_000_000 / 48_000;
+            let discard_padding_ns = (960 - real) as i64 * 1_000_000_000 / 48_000;
+            self.opus_pcm_leftover.resize(frame_floats, 0.0);
+            let encoded = enc.encode_float(&self.opus_pcm_leftover[..frame_floats]).map_err(|e| ExportError::Io(e.to_string()))?;
+            let pts_ns = opus_pts_ns(self.opus_sample_pos, delay_ns)?;
+            m.write_frame_with_discard_padding(1, pts_ns, true, &encoded, Some(duration_ns), discard_padding_ns).map_err(|e| ExportError::Io(e.to_string()))?;
+            self.opus_pcm_leftover.clear();
+            self.opus_sample_pos += 960;
         }
         Ok(())
     }
@@ -534,6 +678,67 @@ impl Exporter {
                 audio: self.audio.as_ref().map(|a| (a.sr, a.channels)),
                 timecode: self.start_timecode()?,
             })?);
+            return Ok(());
+        }
+        if self.settings.format == Format::Vp9 {
+            // WebM: create MkvWriter with Vp9 video + Opus audio tracks. Validate before the
+            // output file is created (it is truncated on create). `resolve` folds a wider saved
+            // layout to the stereo Opus carries, so the channel count here is at most two.
+            if self.audio.as_ref().is_some_and(|a| a.sr != 48_000) {
+                return Err(ExportError::Encode("WebM Opus requires 48000 Hz audio".into()));
+            }
+            let file = Out::create(&self.settings)?;
+            let opts = MuxOptions { doc_type: "webm".into(), ..Default::default() };
+            let mut video_track = TrackSpec::new(TrackKind::Video, "V_VP9");
+            video_track.video_size = Some((self.pipe.w, self.pipe.h));
+            // The VP9 encoder always converts to 8-bit BT.709 limited-range SDR, whatever the
+            // sequence's working space: the track says that, not an HDR signal it does not carry.
+            let signal = ColorSignal::default();
+            video_track.color = Some(Color {
+                bits_per_channel: Some(8),
+                chroma_subsampling_horz: Some(1),
+                chroma_subsampling_vert: Some(1),
+                cb_subsampling_horz: Some(1),
+                cb_subsampling_vert: Some(1),
+                primaries: Some(signal.primaries as u64),
+                transfer_characteristics: Some(signal.transfer as u64),
+                matrix_coefficients: Some(signal.matrix as u64),
+                mastering: None,
+                max_cll: None,
+                max_fall: None,
+                chroma_siting_horz: None,
+                chroma_siting_vert: None,
+                range: Some(1),
+            });
+            let mut audio_track = TrackSpec::new(TrackKind::Audio, "A_OPUS");
+            if let Some(a) = &self.audio {
+                // Build Opus codec private header and seek pre-roll using session-scoped encoder
+                if self.opus_encoder.is_none() {
+                    // An unset bitrate is the 128 kbit/s default, not the 6 kbit/s minimum.
+                    let bitrate_bps = self.settings.opus_bitrate_kbps() * 1000;
+                    self.opus_encoder =
+                        Some(Box::new(craft_audio::opus::Encoder::new(a.channels as u8, bitrate_bps).map_err(|e| ExportError::Io(e.to_string()))?));
+                }
+                let enc = self.opus_encoder.as_ref().ok_or_else(|| ExportError::Io("Opus encoder not initialized".to_string()))?;
+                audio_track.codec_private = enc.opus_head();
+                let delay_ns = u64::from(enc.pre_skip()) * 1_000_000_000 / 48_000;
+                audio_track.codec_delay_ns = delay_ns;
+                audio_track.audio = Some((48_000.0, a.channels as u64, None));
+                audio_track.seek_pre_roll_ns = 80_000_000;
+            }
+            let opts = MuxOptions { doc_type: "webm".into(), ..opts };
+            let mut tracks = vec![video_track];
+            if self.audio.is_some() {
+                tracks.push(audio_track);
+            }
+            self.webm = Some(MkvWriter::new(file, tracks, opts).map_err(|e| ExportError::Io(e.to_string()))?);
+            // Reset sample position and video tick counter for a new export
+            self.opus_sample_pos = 0;
+            self.opus_pcm_leftover.clear();
+            self.webm_video_ticks = 0;
+            if self.audio.is_none() {
+                self.opus_encoder = None;
+            }
             return Ok(());
         }
         let file = Out::create(&self.settings)?;
@@ -619,7 +824,7 @@ impl Exporter {
         if filmcraft_media::pending::take() {
             return Ok(Step::Pending);
         }
-        if self.mux.is_none() && self.mxf.is_none() && self.mkv.is_none() {
+        if self.mux.is_none() && self.mxf.is_none() && self.webm.is_none() && self.mkv.is_none() {
             self.open_mux()?;
         }
         let mut tail = std::mem::take(&mut self.queued);
@@ -643,15 +848,23 @@ impl Exporter {
         }
         let (bytes, extra_files) = match self.mkv.take() {
             Some(m) => m.finish(&self.settings)?,
-            None => match self.mxf.take() {
-                Some(m) => m.finish(&self.settings)?,
-                None => {
-                    let mux = self.mux.take().ok_or_else(|| ExportError::Encode("internal: the container writer was not created".into()))?;
-                    // Upload services and progressive players need the MP4 metadata before media.
-                    // The muxer relocates data in bounded chunks and adjusts every sample offset.
-                    let w = if self.brand == Brand::Mp4 { mux.finish_faststart() } else { mux.finish() }.map_err(|e| ExportError::Io(e.to_string()))?;
-                    (w.finish(&self.settings)?, Vec::new())
+            None => match self.webm.take() {
+                Some(mut m) => {
+                    self.finish_webm_audio(&mut m)?;
+                    let out = m.finish().map_err(|e| ExportError::Io(e.to_string()))?;
+                    (out.finish(&self.settings)?, Vec::new())
                 }
+                None => match self.mxf.take() {
+                    Some(m) => m.finish(&self.settings)?,
+                    None => {
+                        let mux = self.mux.take().ok_or_else(|| ExportError::Encode("internal: the container writer was not created".into()))?;
+                        // Upload services and progressive players need the MP4 metadata before media.
+                        // The muxer relocates data in bounded chunks and adjusts every sample offset.
+                        let w = if self.brand == Brand::Mp4 { mux.finish_faststart() } else { mux.finish() }.map_err(|e| ExportError::Io(e.to_string()))?;
+                        // MP4 finish returns u64 (file size)
+                        (w.finish(&self.settings)?, Vec::new())
+                    }
+                },
             },
         };
         note_stage(Stage::Finish, finishing.elapsed());
@@ -771,7 +984,7 @@ impl Exporter {
             self.queued.extend(packets);
             if cuts.contains(&(fi + 1)) {
                 timed(Stage::Mux, || -> Result<()> {
-                    if self.mux.is_none() && self.mxf.is_none() && self.mkv.is_none() {
+                    if self.mux.is_none() && self.mxf.is_none() && self.webm.is_none() && self.mkv.is_none() {
                         self.open_mux()?;
                     }
                     let packets = std::mem::take(&mut self.queued);

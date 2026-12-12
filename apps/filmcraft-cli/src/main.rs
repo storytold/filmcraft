@@ -252,6 +252,7 @@ fn format_for(path: &str) -> Option<&'static str> {
     let ext = path.rsplit_once('.')?.1.to_ascii_lowercase();
     Some(match ext.as_str() {
         "mp4" | "m4v" => "h264",
+        "webm" => "vp9",
         "mov" => "prores",
         "mxf" => "mxf-op1a",
         "png" => "png",
@@ -908,6 +909,8 @@ mod format_tests {
     #[test]
     fn export_format_from_extension() {
         assert_eq!(super::format_for("out/clip.MXF"), Some("mxf-op1a"));
+        assert_eq!(super::format_for("out/clip.webm"), Some("vp9"));
+        assert_eq!(super::format_for("out/clip.WEBM"), Some("vp9"));
         assert_eq!(super::format_for("a.mov"), Some("prores"));
         assert_eq!(super::format_for("noext"), None);
     }
