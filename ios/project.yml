@@ -45,6 +45,7 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: ai.storyteller.filmcraftpad
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         SWIFT_OBJC_BRIDGING_HEADER: FilmCraftPad/Support/FilmCraftPad-Bridging-Header.h
         HEADER_SEARCH_PATHS: $(SRCROOT)/../apps/filmcraft-ios/include
         "LIBRARY_SEARCH_PATHS[sdk=iphoneos*]": $(SRCROOT)/build/rust/aarch64-apple-ios/$(RUST_PROFILE)
