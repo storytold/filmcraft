@@ -1118,6 +1118,29 @@ fn a_bin_windows_own_import_goes_to_its_bin() {
 }
 
 #[test]
+fn file_menu_image_sequence_import_uses_the_shown_bin() {
+    use craft::host::{Files, Picked};
+    let dir = tempfile::tempdir().unwrap();
+    for n in 1..=3 {
+        image::RgbaImage::from_pixel(16, 9, image::Rgba([n * 40, 0, 0, 255])).save(dir.path().join(format!("plate_{n:03}.png"))).unwrap();
+    }
+    let (mut d, files) = scripted_driver(Session::default());
+    let bin = d.exec("file.newBin", json!({"name": "Frames"}))["bin"].as_u64().unwrap();
+    d.ok("ui.menu.invoke", json!({"id": "projectPanel.openBin", "params": {"bin": bin, "how": "inPlace"}}));
+    let requests = files.requests().len();
+    let before = d.app().session.project.items.len();
+    d.ok("ui.menu.invoke", json!({"id": "file.importImageSequence", "params": {}}));
+    d.wait_until("image sequence picker", |_| files.requests().len() > requests);
+    files.answer_next(Picked::Paths(vec![dir.path().join("plate_001.png")])).unwrap();
+    d.wait_until("image sequence imported", |d| d.app().session.project.items.len() > before);
+    let project = &d.app().session.project;
+    let [BinEntry::Item(id)] = project.root.find_bin(filmcraft_project::BinId(bin)).unwrap().children.as_slice() else {
+        panic!("the imported image sequence belongs to the shown bin");
+    };
+    assert_eq!(project.item(*id).unwrap().as_media().unwrap().info.kind, filmcraft_media::MediaKind::ImageSequence);
+}
+
+#[test]
 fn a_bin_windows_image_sequence_import_keeps_its_destination() {
     use craft::host::{Files, PickKind, Picked};
     use filmcraft_media::MediaKind;
