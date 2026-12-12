@@ -4,8 +4,8 @@ use std::f32::consts::{FRAC_PI_2, PI};
 
 use super::cards::{Card, V3, eye, focal_for};
 use super::{
-    Tx, bell, ease_in, ease_in_out, ease_out, hash, line_blur, mid_mix, mix, over, paint, push_shutter, samples_for, scale4, shutter, shutter_along,
-    smoothstep, temporal, zoom_blur,
+    Tx, bell, ease_in, ease_in_out, ease_out, hash, line_blur, mid_mix, mix, over, paint, peak_travel, push_shutter, samples_for, scale4, shutter,
+    shutter_along, smoothstep, temporal, zoom_blur,
 };
 use crate::image::Image;
 
@@ -97,15 +97,10 @@ fn scene<'a>(t: &Tx<'a>, focal: f32, blur: (f32, usize), build: impl Fn(f32) -> 
     scene_sampled(t, focal, (sh, n), build)
 }
 
-/// The longest screen path, in pixels, of any card corner from shutter open to shutter close.
+/// The pixels a card corner moves on screen over the shutter, at the speed of the fastest one ([`peak_travel`]).
 /// `None` where the scene changes its cards in between or a corner passes behind the eye.
 fn corner_travel<'a>(t: &Tx<'a>, focal: f32, sh: f32, build: &impl Fn(f32) -> Vec<Layer<'a>>) -> Option<f32> {
     let e = eye(t.wf, t.hf, focal);
-    let at = |q: f32| build(q.clamp(0.0, 1.0));
-    let (open, mid, close) = (at(t.p - sh / 2.0), at(t.p), at(t.p + sh / 2.0));
-    if open.len() != mid.len() || close.len() != mid.len() {
-        return None;
-    }
     let on_screen = |l: &Layer, lx: f32, ly: f32| -> Option<(f32, f32)> {
         let c = l.card;
         let world = [c.origin[0] + lx * c.ex[0] + ly * c.ey[0], c.origin[1] + lx * c.ex[1] + ly * c.ey[1], c.origin[2] + lx * c.ex[2] + ly * c.ey[2]];
@@ -116,14 +111,16 @@ fn corner_travel<'a>(t: &Tx<'a>, focal: f32, sh: f32, build: &impl Fn(f32) -> Ve
         let k = -e[2] / depth;
         Some((e[0] + (world[0] - e[0]) * k, e[1] + (world[1] - e[1]) * k))
     };
-    let mut longest = 0.0f32;
-    for ((a, m), b) in open.iter().zip(&mid).zip(&close) {
-        for (lx, ly) in [(m.clip[0], m.clip[1]), (m.clip[2], m.clip[1]), (m.clip[0], m.clip[3]), (m.clip[2], m.clip[3])] {
-            let (pa, pm, pb) = (on_screen(a, lx, ly)?, on_screen(m, lx, ly)?, on_screen(b, lx, ly)?);
-            longest = longest.max((pm.0 - pa.0).hypot(pm.1 - pa.1) + (pb.0 - pm.0).hypot(pb.1 - pm.1));
+    // the same corners all through: the ones the frame's own time has
+    let clips: Vec<[f32; 4]> = build(t.p).iter().map(|l| l.clip).collect();
+    peak_travel(|k| {
+        let layers = build((t.p + (k - 0.5) * sh).clamp(0.0, 1.0));
+        if layers.len() != clips.len() {
+            return None;
         }
-    }
-    Some(longest)
+        let corners = layers.iter().zip(&clips).flat_map(|(l, c)| [(c[0], c[1]), (c[2], c[1]), (c[0], c[3]), (c[2], c[3])].map(|(x, y)| on_screen(l, x, y)));
+        corners.collect()
+    })
 }
 
 /// Render a card scene as the mean of `n` samples spread over `sh` of the transition.

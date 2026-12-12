@@ -62,6 +62,27 @@ pub(crate) fn samples_for(pixels: f32) -> usize {
     (pixels.max(0.0).ceil() as usize).saturating_add(1).clamp(2, MAX_BLUR_SAMPLES)
 }
 
+/// The pieces a shutter is cut into to find how fast the picture moves in it.
+pub(crate) const SHUTTER_PIECES: usize = 8;
+
+/// The pixels a move covers over a whole shutter at the speed of its fastest piece. The samples are spread evenly
+/// over time, so it is this, not the path's length, that keeps them a pixel apart where the speed changes. `at`
+/// gives the positions of the same points at a share of the shutter, 0 (open) to 1 (close); `None` where they
+/// cannot be compared.
+pub(crate) fn peak_travel(at: impl Fn(f32) -> Option<Vec<(f32, f32)>>) -> Option<f32> {
+    let mut from = at(0.0)?;
+    let mut fastest = 0.0f32;
+    for i in 1..=SHUTTER_PIECES {
+        let to = at(i as f32 / SHUTTER_PIECES as f32)?;
+        if to.len() != from.len() {
+            return None;
+        }
+        fastest = from.iter().zip(&to).map(|(a, b)| (b.0 - a.0).hypot(b.1 - a.1)).fold(fastest, f32::max);
+        from = to;
+    }
+    Some(fastest * SHUTTER_PIECES as f32)
+}
+
 /// Render transition `e` at progress `p`, as [`apply_scaled`]. `frames` is the transition's length
 /// in sequence frames: with it, Motion Blur is a shutter angle (50 % = 180°, half a frame) and
 /// the samples follow the distance moved; without it, a share of the transition as before.
@@ -91,7 +112,7 @@ pub fn apply_timed(e: &EffectInstance, a: &Image, b: &Image, p: f32, scale: f32,
 }
 
 /// Motion blur for a transition that moves the points `at` tracks (their positions in pixels at a
-/// progress): a real shutter with one sample a pixel of their longest path where the length is
+/// progress): a real shutter with one sample a pixel of their fastest move where the length is
 /// known, the share `max` of the transition as before where it is not.
 pub(crate) fn shutter_along(t: &Tx, max: f32, at: impl Fn(f32) -> Vec<(f32, f32)>) -> (f32, usize) {
     let mb = t.frac("motion_blur").clamp(0.0, 1.0);
@@ -102,19 +123,8 @@ pub(crate) fn shutter_along(t: &Tx, max: f32, at: impl Fn(f32) -> Vec<(f32, f32)
         return untimed_shutter(mb, max);
     };
     let sh = shutter_time(mb, frames);
-    // the path from shutter open to shutter close, in eight pieces
-    const PIECES: usize = 8;
-    let q = |i: usize| (t.p + (i as f32 / PIECES as f32 - 0.5) * sh).clamp(0.0, 1.0);
-    let mut from = at(q(0));
-    let mut path = vec![0.0f32; from.len()];
-    for i in 1..=PIECES {
-        let to = at(q(i));
-        for ((d, a), b) in path.iter_mut().zip(&from).zip(&to) {
-            *d += (b.0 - a.0).hypot(b.1 - a.1);
-        }
-        from = to;
-    }
-    (sh, samples_for(path.into_iter().fold(0.0, f32::max)))
+    let travel = peak_travel(|k| Some(at((t.p + (k - 0.5) * sh).clamp(0.0, 1.0))));
+    (sh, samples_for(travel.unwrap_or(0.0)))
 }
 
 /// The motion blur a transition takes at `t`: (shutter in progress units, samples).
@@ -555,6 +565,6 @@ pub fn push_shutter(e: &EffectInstance, p: f32, frames: Option<f32>, w: f32, h: 
     .max(1.0);
     let sh = shutter_time(mb, frames);
     let p = if p.is_finite() { p.clamp(0.0, 1.0) } else { 0.0 };
-    let (open, mid, close) = (ease_in_out(p - sh / 2.0), ease_in_out(p), ease_in_out(p + sh / 2.0));
-    (sh, samples_for(travel * ((mid - open).abs() + (close - mid).abs())))
+    let moved = peak_travel(|k| Some(vec![(travel * ease_in_out((p + (k - 0.5) * sh).clamp(0.0, 1.0)), 0.0)]));
+    (sh, samples_for(moved.unwrap_or(0.0)))
 }

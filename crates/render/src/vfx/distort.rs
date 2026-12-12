@@ -238,8 +238,17 @@ fn transform_span(e: &EffectInstance, cx: &FxCtx) -> f64 {
     (fv(e, "shutter_angle", cx) as f64 / 360.0) / cx.frame_rate.max(1.0)
 }
 
+/// How Transform places `im` at one time.
+struct Placed {
+    m: Affine,
+    opacity: f32,
+    /// Rotation in degrees, whole turns included, and the point it turns about in the picture.
+    rotation: f64,
+    anchor: Vec2,
+}
+
 /// Transform's placement and opacity of `im` at `k` of the shutter's time, −0.5 (open) to 0.5 (close).
-fn transform_at(im: &Image, e: &EffectInstance, cx: &FxCtx, k: f64) -> (Affine, f32) {
+fn transform_at(im: &Image, e: &EffectInstance, cx: &FxCtx, k: f64) -> Placed {
     let span = transform_span(e, cx);
     let cx2 = FxCtx {
         t: cx.t + Tick::from_seconds_f64(k * span),
@@ -267,33 +276,46 @@ fn transform_at(im: &Image, e: &EffectInstance, cx: &FxCtx, k: f64) -> (Affine, 
         .then_apply(&sk)
         .then_apply(&Affine::scale(sw, sh))
         .then_apply(&Affine::translate(-anchor.x, -anchor.y));
-    (m, op)
+    Placed { m, opacity: op, rotation: rot, anchor }
 }
 
 /// The motion-blur samples Transform takes of a picture the size of `im` (its pixels are not read): one a pixel of the
-/// longest path a corner takes while the shutter is open, so the samples read as one smear; a picture that does not
-/// move takes one.
+/// way a corner goes while the shutter is open, at the speed of its fastest part, so the samples read as one smear. A
+/// picture that only changes its opacity takes a few, and one that does not change takes one.
 pub(crate) fn transform_samples(im: &Image, e: &EffectInstance, cx: &FxCtx) -> usize {
+    /// Samples that average a changing opacity.
+    const OPACITY_SAMPLES: usize = 7;
+    const PIECES: usize = crate::transitions::SHUTTER_PIECES;
     if !bv(e, "shutter_override") || fv(e, "shutter_angle", cx) <= 0.5 {
         return 1;
     }
-    let [open, mid, close] = [-0.5, 0.0, 0.5].map(|k| transform_at(im, e, cx, k).0);
     let (w, h) = (im.w as f64, im.h as f64);
-    let path = [Vec2::new(0.0, 0.0), Vec2::new(w, 0.0), Vec2::new(0.0, h), Vec2::new(w, h)]
-        .into_iter()
-        .map(|c| {
-            let (a, m, b) = (open.apply(c), mid.apply(c), close.apply(c));
-            (m.x - a.x).hypot(m.y - a.y) + (b.x - m.x).hypot(b.y - m.y)
-        })
-        .fold(0.0, f64::max);
-    if path < 1e-3 { 1 } else { crate::transitions::samples_for(path as f32) }
+    let corners = [Vec2::new(0.0, 0.0), Vec2::new(w, 0.0), Vec2::new(0.0, h), Vec2::new(w, h)];
+    let distance = |a: Vec2, b: Vec2| (b.x - a.x).hypot(b.y - a.y);
+    let at = |i: usize| transform_at(im, e, cx, i as f64 / PIECES as f64 - 0.5);
+    let mut from = at(0);
+    let (mut fastest, mut fades) = (0.0f64, false);
+    for i in 1..=PIECES {
+        let to = at(i);
+        let turn = (to.rotation - from.rotation).to_radians().abs();
+        for c in corners {
+            // along the arc: after a whole turn the corner is back where it was
+            let arc = turn * distance(to.m.apply(to.anchor), to.m.apply(c));
+            fastest = fastest.max(distance(from.m.apply(c), to.m.apply(c))).max(arc);
+        }
+        fades |= (to.opacity - from.opacity).abs() > 1e-4;
+        from = to;
+    }
+    let travel = fastest * PIECES as f64;
+    let moving = if travel < 1e-3 { 1 } else { crate::transitions::samples_for(travel as f32) };
+    if fades { moving.max(OPACITY_SAMPLES) } else { moving }
 }
 
 /// Transform: affine place, with optional shutter-angle motion blur when the override is on.
 pub fn transform_fx(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
     let n = transform_samples(img, e, cx);
     motion_blurred(img, n, |im, k| {
-        let (m, op) = transform_at(im, e, cx, k);
+        let Placed { m, opacity: op, .. } = transform_at(im, e, cx, k);
         affine_warp(im, &m);
         if op < 1.0 - 1e-5 {
             im.px.par_chunks_mut(4).for_each(|p| {

@@ -399,6 +399,27 @@ fn a_blurred_push_is_marked_for_rendering_where_the_cpu_draws_it() {
 }
 
 #[test]
+fn a_blurred_push_is_marked_for_rendering_under_a_transition_the_cpu_draws() {
+    let cost = |blur: f64| {
+        let (mut p, seq) = with_transition("push", Some(blur));
+        let q = p.sequence_mut(seq).unwrap();
+        let mut over = q.video_tracks[0].clone();
+        for item in &mut over.items {
+            item.id = ClipId(item.id.0 + 1000);
+        }
+        for tr in &mut over.transitions {
+            tr.effect = find_effect("slide").unwrap().instance();
+            tr.effect.params.get_mut("motion_blur").unwrap().value = ParamValue::Float(0.0);
+            (tr.from, tr.to) = (tr.from.map(|c| ClipId(c.0 + 1000)), tr.to.map(|c| ClipId(c.0 + 1000)));
+        }
+        (q.video_tracks[1].items, q.video_tracks[1].transitions) = (over.items, over.transitions);
+        segment_at(&video_segments(&p, seq), 45).unwrap().clone()
+    };
+    let (sharp, blurred) = (cost(0.0), cost(50.0));
+    assert!(blurred.cost_ms > sharp.cost_ms + 200.0, "the Slide sends the whole frame to the CPU: {} ms, sharp {} ms", blurred.cost_ms, sharp.cost_ms);
+}
+
+#[test]
 fn a_nest_with_a_blurred_transition_is_marked_for_rendering() {
     let cost = |blur: f64| {
         let (mut p, inner) = with_transition("slide", Some(blur));
@@ -440,4 +461,28 @@ fn a_fast_transform_with_its_own_shutter_is_marked_for_rendering() {
     assert!(fast.cost_ms > off.cost_ms + 200.0, "fast {} ms, no shutter {} ms", fast.cost_ms, off.cost_ms);
     assert_eq!(fast.need, Need::Render);
     assert_eq!(slow.cost_ms, off.cost_ms, "a slow move takes no more samples than the estimate holds");
+}
+
+#[test]
+fn a_transform_on_a_small_picture_is_measured_at_its_own_size() {
+    let cost = |width: u32, height: u32| {
+        let (mut p, seq) = with_transform(true);
+        let small =
+            add_gen(&mut p, GeneratorSource::new(Generator::ColorMatte { color: [1.0; 4] }, width, height, FrameRate::FPS_24, Tick(60 * TICKS_PER_SECOND)));
+        let it = &mut p.sequence_mut(seq).unwrap().video_tracks[0].items[0];
+        it.item = small;
+        let (from, to) = (it.effect_time_at(it.start), it.effect_time_at(it.end()));
+        let params = &mut it.effect_mut("transform").unwrap().params;
+        for point in ["anchor", "position"] {
+            let middle = filmcraft_geom::Vec2::new(f64::from(width) / 2.0, f64::from(height) / 2.0);
+            params.get_mut(point).unwrap().value = ParamValue::Vec2(middle);
+        }
+        let rotation = params.get_mut("rotation").unwrap();
+        rotation.put_keyframe(from, ParamValue::Float(0.0));
+        rotation.put_keyframe(to, ParamValue::Float(160.0));
+        segment_at(&video_segments(&p, seq), 10).unwrap().cost_ms
+    };
+    // 160 degrees over 48 frames, half a frame of shutter: a corner 1100 px out smears 32 px, one 184 px out 5
+    let (small, full) = (cost(320, 180), cost(1920, 1080));
+    assert!(full > small + 50.0, "full size {full} ms, small {small} ms");
 }

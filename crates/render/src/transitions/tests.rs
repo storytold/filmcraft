@@ -704,6 +704,23 @@ fn a_timed_slide_is_one_smear_that_shortens_with_length() {
 }
 
 #[test]
+fn a_spring_that_turns_back_leaves_no_gaps_in_its_smear() {
+    // At a full bounce the spring is fast in one part of the shutter and turns back in another: samples spread for the
+    // whole path's length lie too far apart in the fast part.
+    let (column, black) = column_frames(480, 8, 250);
+    let mut e = filmcraft_project::find_effect("spring_motion").unwrap().instance();
+    e.params.get_mut("motion_blur").unwrap().value = ParamValue::Float(50.0);
+    e.params.get_mut("bounce").unwrap().value = ParamValue::Float(100.0);
+    for step in 4..15 {
+        let p = step as f32 / 18.0;
+        let (first, last, v) = lit_run(&apply_timed(&e, &black, &column, p, 1.0, Some(18.0)), 4, 1e-4);
+        let peak = |r: std::ops::Range<usize>| v[r].iter().copied().fold(0.0f32, f32::max);
+        let gaps: Vec<usize> = (3..v.len().saturating_sub(3)).filter(|&i| v[i] < 0.4 * peak(i - 3..i).min(peak(i + 1..i + 4))).map(|i| first + i).collect();
+        assert!(gaps.is_empty(), "at {p}: gaps at {gaps:?} in {first}..={last}");
+    }
+}
+
+#[test]
 fn turning_cards_blur_more_in_a_shorter_transition() {
     let (a, b) = (frame_a(), frame_b());
     for id in ["flip_motion", "roll", "spin_motion"] {

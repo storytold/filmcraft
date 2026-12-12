@@ -2113,6 +2113,38 @@ fn transform_shutter_draws_one_smear() {
     assert!(darkest > mean * 0.5, "gaps inside the smear: darkest {darkest}, mean {mean}");
 }
 
+/// [`sliding_transform`] standing still, with a 360° shutter, at 1/24 s, and `param` at `values` at shutter open, the
+/// frame's time and shutter close.
+fn held_transform(param: &str, values: [f64; 3]) -> (EffectInstance, Image, FxCtx<'static>) {
+    let (mut e, img, cx) = sliding_transform();
+    e.params.get_mut("position").unwrap().keyframes.clear();
+    set(&mut e, "shutter_override", ParamValue::Bool(true));
+    setf(&mut e, "shutter_angle", 360.0);
+    let keyframes = [1.0, 2.0, 3.0].into_iter().zip(values).map(|(k, v)| {
+        let mut key = Keyframe::new(Tick::from_seconds_f64(k / 48.0), ParamValue::Float(v));
+        key.interp = Interpolation::Linear;
+        key
+    });
+    e.params.insert(param.into(), Param { value: ParamValue::Float(values[1]), keyframes: keyframes.collect() });
+    (e, img, cx)
+}
+
+#[test]
+fn transform_shutter_blurs_whole_turns() {
+    // Open, middle and close look the same: only what lies between them shows the turn.
+    let (e, img, cx) = held_transform("rotation", [0.0, 360.0, 720.0]);
+    let out = run("transform", &e, &img, &cx);
+    let (column, beside) = (out.get(64, 2)[0], out.get(128, 2)[0]);
+    assert!(column < 0.2, "the column is smeared around, not sharp: {column} (middle of the frame {beside})");
+}
+
+#[test]
+fn transform_shutter_averages_a_changing_opacity() {
+    let (e, img, cx) = held_transform("opacity", [0.0, 100.0, 0.0]);
+    let lit = run("transform", &e, &img, &cx).get(64, 16)[0];
+    assert!((0.35..0.6).contains(&lit), "the mean of 0 to 100 to 0 %, not the 100 % in the middle: {lit}");
+}
+
 #[test]
 fn transform_shutter_without_movement_stays_sharp() {
     let (mut e, img, cx) = sliding_transform();

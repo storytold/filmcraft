@@ -200,7 +200,7 @@ pub fn video_segments(project: &Project, seq_id: ItemId) -> Vec<Segment> {
         if absolute {
             h.json(&("absolute", fa));
         }
-        let cost_ms = estimate_cost(project, seq, &layers);
+        let cost_ms = estimate_cost(project, seq, &layers, t);
         let budget = rate.frame_duration().seconds() * 1000.0 * REALTIME_BUDGET;
         let need = if cost_ms > budget {
             Need::Render
@@ -497,7 +497,7 @@ fn decode_cost_ms(project: &Project, id: ItemId, depth: u32) -> f64 {
             }
             // a nested sequence renders its worst segment on the CPU
             let tracks = || s.video_tracks.iter().filter(|t| t.enabled);
-            let items = tracks().flat_map(|t| &t.items).map(|it| decode_cost_ms(project, it.item, depth + 1) + item_fx_cost(it, 1.0, s));
+            let items = tracks().flat_map(|t| &t.items).map(|it| decode_cost_ms(project, it.item, depth + 1) + item_fx_cost(project, it, 1.0, s));
             let blurs = tracks().flat_map(|t| &t.transitions).map(|x| blur_load(x, s, true)).filter(|load| *load > 1.0).map(|load| 12.0 * load);
             let id_cost = items.chain(blurs).fold(0.0, f64::max);
             10.0 + id_cost
@@ -505,24 +505,40 @@ fn decode_cost_ms(project: &Project, id: ItemId, depth: u32) -> f64 {
     }
 }
 
-fn item_fx_cost(it: &TrackItem, px: f64, seq: &Sequence) -> f64 {
-    it.effects.iter().filter(|e| e.enabled && e.def().is_some_and(|d| !d.intrinsic)).map(|e| effect_cost_ms(&e.effect) * px * transform_load(it, e, seq)).sum()
+fn item_fx_cost(project: &Project, it: &TrackItem, px: f64, seq: &Sequence) -> f64 {
+    it.effects
+        .iter()
+        .filter(|e| e.enabled && e.def().is_some_and(|d| !d.intrinsic))
+        .map(|e| effect_cost_ms(&e.effect) * px * transform_load(project, it, e, seq))
+        .sum()
 }
 
 /// How many times the seven blur samples its estimate covers a Transform with its own shutter takes, at the fastest
 /// of a few times in its clip. 1 for every other effect.
-fn transform_load(it: &TrackItem, e: &filmcraft_project::EffectInstance, seq: &Sequence) -> f64 {
+fn transform_load(project: &Project, it: &TrackItem, e: &filmcraft_project::EffectInstance, seq: &Sequence) -> f64 {
     if !draws_transform_shutter(e) {
         return 1.0;
     }
-    // the size places the picture's corners; no pixel is read
-    let frame = crate::Image { w: seq.settings.width as usize, h: seq.settings.height as usize, px: Vec::new() };
+    let adjustment = project.item(it.item).is_some_and(|p| matches!(p.kind, ItemKind::AdjustmentLayer { .. }));
+    let own = if adjustment { None } else { crate::source_size(project, it.item) };
+    let size = own.unwrap_or((seq.settings.width, seq.settings.height));
     let samples = |share: f64| {
         let at = it.start + Tick((it.duration.0 as f64 * share) as i64);
+        let t = it.effect_time_at(at);
+        // the effect runs on the clip's own picture, before Motion, read smaller where Motion shrinks it
+        let scale = if own.is_some() {
+            let m = crate::motion_matrix(seq, it, size, crate::source_par(project, it.item), t);
+            m.a.hypot(m.b).max(m.c.hypot(m.d)).clamp(1.0 / 64.0, 1.0)
+        } else {
+            1.0
+        };
+        // the size places the picture's corners; no pixel is read
+        let side = |v: u32| (f64::from(v) * scale).round().max(1.0) as usize;
+        let frame = crate::Image { w: side(size.0), h: side(size.1), px: Vec::new() };
         let cx = crate::effects::FxCtx {
-            t: it.effect_time_at(at),
-            px_scale: 1.0,
-            mask_scale: 1.0,
+            t,
+            px_scale: scale as f32,
+            mask_scale: scale as f32,
             seconds: (at - it.start).seconds(),
             timecode: "",
             clip_name: "",
@@ -546,11 +562,11 @@ fn cpu_layer(project: &Project, it: &TrackItem) -> bool {
 
 fn layer_cost(project: &Project, seq: &Sequence, it: &TrackItem, px: f64, force_cpu: bool) -> f64 {
     if project.item(it.item).is_some_and(|p| matches!(p.kind, ItemKind::AdjustmentLayer { .. })) {
-        return 10.0 * px + item_fx_cost(it, px, seq);
+        return 10.0 * px + item_fx_cost(project, it, px, seq);
     }
     let decode = decode_cost_ms(project, it.item, 0);
     let path = if force_cpu || cpu_layer(project, it) { 10.0 * px } else { 0.5 };
-    decode + path + item_fx_cost(it, px, seq)
+    decode + path + item_fx_cost(project, it, px, seq)
 }
 
 /// How many times the six blur samples behind the base estimate a transition's shutter takes.
@@ -563,10 +579,11 @@ fn blur_load(x: &Transition, seq: &Sequence, on_cpu: bool) -> f64 {
     (n as f64 / 6.0).max(1.0)
 }
 
-fn estimate_cost(project: &Project, seq: &Sequence, layers: &[Layer]) -> f64 {
+fn estimate_cost(project: &Project, seq: &Sequence, layers: &[Layer], t: Tick) -> f64 {
     let px = (seq.settings.width as f64 * seq.settings.height as f64) / HD_PIXELS;
-    // an HDR or wide-gamut sequence is composited on the CPU (`plan::plan_frame`)
-    let on_cpu = !seq.settings.color.is_plain();
+    // an HDR or wide-gamut sequence is composited on the CPU, and so is a frame with one layer the GPU cannot draw
+    // (`plan::plan_frame`)
+    let on_cpu = !seq.settings.color.is_plain() || !crate::plan::layered_at(project, seq, t, 1.0, crate::plan::DeviceCaps::ALL);
     let mut total = 0.0;
     for l in layers {
         total += match l {
