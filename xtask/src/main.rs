@@ -277,6 +277,9 @@ fn web(args: &[String]) -> Result<(), String> {
     let profile = if dev { "dev" } else { "release" };
     let mut build = Command::new(env!("CARGO"));
     build.args(["build", "--target", "wasm32-unknown-unknown", "-p", "filmcraft-web", "--profile", profile]);
+    if !dev {
+        build.env("CARGO_PROFILE_RELEASE_CODEGEN_UNITS", "1");
+    }
     run(&mut build)?;
     let out = Command::new("wasm-bindgen")
         .arg("--version")
