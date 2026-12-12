@@ -345,7 +345,7 @@ fn image_sequence_source(first: &str, services: &dyn Services, rate: ImageSequen
             let read = Mutex::new(Some(read));
             let file = first.to_string();
             Arc::new(move |p: &str| {
-                // only the file the bytes were read from gets them; another listed for the first frame is read
+                // only the file the bytes were read from gets them: `first`, which the frames always start with
                 let taken = if p == file { read.lock().unwrap_or_else(PoisonError::into_inner).take() } else { None };
                 match taken {
                     Some(bytes) => Ok(bytes),
