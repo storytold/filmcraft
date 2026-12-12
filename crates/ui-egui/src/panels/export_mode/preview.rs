@@ -242,7 +242,7 @@ fn preview_details(
     use craft::ui::text::NumberField;
 
     let rate = q.settings.frame_rate;
-    let resolved = app.ui.export.settings.resolve(q.settings.width, q.settings.height, rate, q.settings.sample_rate);
+    let resolved = app.ui.export.settings.resolve(q.settings.width, q.settings.height, rate, &q.settings);
     let scaling = app.ui.export.settings.scaling;
     let source_size = vec2(q.settings.width as f32, q.settings.height as f32);
     let width = u16::try_from(resolved.width).unwrap_or(u16::MAX).max(1);
@@ -334,7 +334,7 @@ fn preview_details(
             }
         });
     }
-    let sum = ex.settings.summary(q.settings.width, q.settings.height, rate, q.settings.sample_rate, end - start);
+    let sum = ex.settings.summary(q.settings.width, q.settings.height, rate, &q.settings, end - start);
     let source =
         tlf!("Sequence, {w}x{h}, {fps} fps, {rate} Hz", w = q.settings.width, h = q.settings.height, fps = rate.label(), rate = q.settings.sample_rate);
     let range = format!("{} ({:.2} s)", crate::i18n::t(RANGES.iter().find(|(k, _)| *k == ex.range).map(|x| x.1).unwrap_or("")), (end - start).seconds());

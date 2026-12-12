@@ -1,6 +1,6 @@
 use super::{
-    AudioCodec, BitrateMode, ExportSettings, ExrCompression, FieldOrder, FilmcraftApp, Format, FrameRate, GpuRendering, H264Profile, HardwareEncoding,
-    Multiplexer, MxfVideoCodec, Placement, SampleFormat, TextOverlay, apply_preset,
+    AudioCodec, AudioSettings, BitrateMode, ExportSettings, ExrCompression, FieldOrder, FilmcraftApp, Format, FrameRate, GpuRendering, H264Profile,
+    HardwareEncoding, Multiplexer, MxfVideoCodec, Placement, SampleFormat, SourceAudio, TextOverlay, apply_preset,
 };
 use craft::host::PickRequest;
 use craft::theme::variant::Tone;
@@ -226,6 +226,8 @@ pub(super) fn settings_column(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     let mut chosen_preset: Option<String> = None;
     let (seq_w, seq_h, seq_sr) =
         app.session.active_sequence().map(|q| (q.settings.width, q.settings.height, q.settings.sample_rate)).unwrap_or((1920, 1080, 48_000));
+    // what Audio ▸ Match Source follows: the sequence's sample rate and master track layout
+    let seq_audio = app.session.active_sequence().map(|q| SourceAudio::from(&q.settings)).unwrap_or(SourceAudio::from(seq_sr));
     let has_captions = app.session.active_sequence().is_some_and(|q| !q.caption_tracks.is_empty());
     // an HDR sequence exports HDR (H.265 Main 10 where the hardware encoder has it) unless SDR is asked for
     let seq_hdr = app.session.active_sequence().is_some_and(|q| q.settings.color.working.is_hdr());
@@ -321,7 +323,7 @@ pub(super) fn settings_column(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
                 && s.format != Format::Gif
             {
                 section(ui, &mut ex.open_sections, "audio", tl!("Audio"), |ui| {
-                    audio_section(ui, s, seq_sr);
+                    audio_section(ui, s, seq_audio);
                 });
             }
             if matches!(s.format, Format::H264 | Format::Hevc | Format::Av1 | Format::ProRes | Format::Mjpeg) {
@@ -821,7 +823,8 @@ fn offers_hw_rate_control(s: &ExportSettings, seq_hdr: bool) -> bool {
     (hevc || s.hardware_encoding == HardwareEncoding::Auto) && !h264_declined_by_hw && filmcraft_engine::export::cqp_available(s.format)
 }
 
-fn audio_section(ui: &mut egui::Ui, s: &mut ExportSettings, seq_sr: u32) {
+fn audio_section(ui: &mut egui::Ui, s: &mut ExportSettings, seq_audio: SourceAudio) {
+    let seq_sr = seq_audio.sample_rate;
     let audio_only = !s.has_video();
     if !audio_only {
         Checkbox::new(Bind::bound(&mut s.include_audio)).label(tl!("Export Audio")).automation_key("export.audio.include").show(ui);
@@ -853,17 +856,33 @@ fn audio_section(ui: &mut egui::Ui, s: &mut ExportSettings, seq_sr: u32) {
             s.audio.codec = [AudioCodec::Aac, AudioCodec::Pcm, AudioCodec::Flac][i.min(2)];
         }
     });
-    Field::new(tl!("Sample Rate")).show(ui, |ui, _| {
+    // Match Source (#2700): sample rate and channels follow the sequence; the greyed controls show
+    // what the export will write (for MP3 after its resampling and stereo fold). Turning it off starts from those values, as the video's does.
+    let (rate, channels) = s.written_audio(seq_audio);
+    if Checkbox::new(Bind::bound(&mut s.audio.match_source)).label(tl!("Match Source")).automation_key("export.audio.matchSource").show(ui).value()
+        == Some(&false)
+    {
+        (s.audio.sample_rate, s.audio.channels) = (Some(rate), channels);
+    }
+    let matched = s.audio.match_source;
+    let (out_sr, out_channels) = s.written_audio(seq_audio);
+    // the "Match Source" entry (an unset rate) names the rate it exports at: a 192 kHz sequence
+    // exports AAC at 96 kHz, and MP3 at 48 kHz
+    let seq_sr = s.written_source_rate(seq_sr);
+    Field::new(tl!("Sample Rate")).enabled(!matched).show(ui, |ui, _| {
         let rates: [Option<u32>; 5] = [None, Some(32_000), Some(44_100), Some(48_000), Some(96_000)];
         let lab = |r: &Option<u32>| r.map(|r| format!("{r} Hz")).unwrap_or_else(|| tlf!("Match Source ({seq_sr} Hz)", seq_sr));
         let labels: Vec<(String, bool)> = rates.iter().map(|r| (lab(r), true)).collect();
-        if let Some(i) = select_enabled(ui, tl!("Sample Rate"), "export.audio.sampleRate", &lab(&s.audio.sample_rate), &labels, |_| None) {
-            s.audio.sample_rate = rates[i];
+        let cur = if matched { lab(&Some(out_sr)) } else { lab(&s.audio.sample_rate) };
+        if let Some(i) = select_enabled(ui, tl!("Sample Rate"), "export.audio.sampleRate", &cur, &labels, |_| None)
+            && let Some(rate) = rates.get(i)
+        {
+            s.audio.sample_rate = *rate;
         }
     });
-    Field::new(tl!("Channels")).show(ui, |ui, _| {
+    Field::new(tl!("Channels")).enabled(!matched).show(ui, |ui, _| {
         let names = [tl!("Mono"), tl!("Stereo"), "5.1"];
-        let cur = match s.audio.channels {
+        let cur = match if matched { out_channels } else { s.audio.channels } {
             1 => names[0],
             6 => names[2],
             _ => names[1],
@@ -1075,6 +1094,7 @@ pub(crate) fn switch_format(settings: &mut ExportSettings, f: Format) {
         frame_rate: keep.frame_rate,
         effects: keep.effects,
         metadata: keep.metadata,
+        audio: AudioSettings { match_source: keep.audio.match_source, ..Default::default() },
         ..Default::default()
     };
 }
