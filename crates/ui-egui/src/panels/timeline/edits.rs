@@ -395,6 +395,7 @@ fn transition(app: &mut FilmcraftApp, event: &EditEvent<TransitionEdit>) {
 
 /// The tracks an Alt click left as the only ones on, and how their switches stood before it.
 pub(crate) struct ShownOnly {
+    project: std::sync::Arc<()>,
     sequence: Option<filmcraft_project::ItemId>,
     key: &'static str,
     track: u64,
@@ -407,8 +408,13 @@ pub(crate) struct ShownOnly {
 fn show_only(app: &mut FilmcraftApp, key: &'static str, now: Vec<(u64, bool)>, track: u64, on: bool) -> Vec<(u64, bool)> {
     let only = |shown: u64| now.iter().all(|&(id, value)| (value == on) == (id == shown));
     let sequence = app.session.state.active_sequence;
+    let project = app.session.project_instance.clone();
     let same_tracks = |kept: &ShownOnly| {
-        kept.sequence == sequence && kept.key == key && kept.before.len() == now.len() && kept.before.iter().zip(&now).all(|(a, b)| a.0 == b.0)
+        std::sync::Arc::ptr_eq(&kept.project, &project)
+            && kept.sequence == sequence
+            && kept.key == key
+            && kept.before.len() == now.len()
+            && kept.before.iter().zip(&now).all(|(a, b)| a.0 == b.0)
     };
     // what an earlier Alt click kept, while the tracks still stand as it left them
     let kept = app.shown_only.iter().position(|kept| same_tracks(kept) && only(kept.track)).map(|at| app.shown_only.swap_remove(at));
@@ -422,7 +428,8 @@ fn show_only(app: &mut FilmcraftApp, key: &'static str, now: Vec<(u64, bool)>, t
     let changes = now.iter().map(|&(id, _)| (id, (id == track) == on)).collect();
     // from one track to the next, the state before the first click is the one to go back to
     let before = kept.map_or(now, |kept| kept.before);
-    app.shown_only.push(ShownOnly { sequence, key, track, before });
+    app.shown_only.retain(|kept| std::sync::Arc::ptr_eq(&kept.project, &project));
+    app.shown_only.push(ShownOnly { project, sequence, key, track, before });
     changes
 }
 
@@ -745,6 +752,25 @@ mod switch_tests {
         switch_track(&mut app, a2, TrackSwitch::Muted, true, true);
         switch_track(&mut app, a2, TrackSwitch::Muted, true, true);
         assert_eq!(switches(&app), before, "the state before the last Alt click, not before the undone one");
+    }
+
+    /// Another project can have the same sequence and track ids.
+    #[test]
+    fn an_alt_click_in_another_project_is_not_this_ones() {
+        let mut app = demo();
+        let (a1, a2) = (audio(&app, 0), audio(&app, 1));
+        set(&mut app, a1, "muted", true);
+        switch_track(&mut app, a2, TrackSwitch::Muted, true, true);
+        let only = switches(&app).1;
+
+        app.session.execute("file.openDemoProject", json!({"force": true})).unwrap();
+        assert_eq!((audio(&app, 0), audio(&app, 1)), (a1, a2), "premise: the same ids");
+        for (i, muted) in only.iter().enumerate() {
+            let track = audio(&app, i);
+            set(&mut app, track, "muted", *muted);
+        }
+        switch_track(&mut app, a2, TrackSwitch::Muted, true, true);
+        assert!(switches(&app).1.iter().all(|muted| !muted), "what was before is not known here: all on");
     }
 
     #[test]
