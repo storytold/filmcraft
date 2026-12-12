@@ -277,6 +277,40 @@ fn explicit_new_text_size_overrides_the_inherited_size() {
     assert_eq!(text.size, 40.0);
 }
 
+#[test]
+fn finished_title_style_survives_moving_the_playhead_earlier() {
+    let mut s = Session::default();
+    s.execute("file.newSequence", json!({"name": "Titles", "fps": 24, "width": 1920, "height": 1080, "video": 1, "audio": 1})).unwrap();
+    let first = s.execute("graphics.newText", json!({"text": "Later", "time": Tick::from_seconds_f64(20.0).0, "seconds": 5})).unwrap();
+    let source = ClipId(first["clip"].as_u64().unwrap());
+    s.execute("graphics.set", json!({"clip": source.0, "props": {"font": "JetBrains Mono", "size": 156}})).unwrap();
+
+    s.execute("edit.deselectAll", json!({})).unwrap();
+    s.execute("playhead.set", json!({"time": Tick::from_seconds_f64(10.0).0})).unwrap();
+    let second = s.execute("graphics.newText", json!({"text": "Earlier", "seconds": 5})).unwrap();
+    let fresh = ClipId(second["clip"].as_u64().unwrap());
+    let LayerContent::Text(text) = &layers(&s, fresh)[0].content else { panic!() };
+    assert_eq!((text.font.as_str(), text.size), ("JetBrains Mono", 156.0));
+}
+
+#[test]
+fn whole_title_character_style_becomes_the_next_titles_base_style() {
+    let mut s = Session::default();
+    s.execute("file.newSequence", json!({"name": "Titles", "fps": 24, "width": 1920, "height": 1080, "video": 1, "audio": 1})).unwrap();
+    let first = s.execute("graphics.newText", json!({"text": "Source", "seconds": 5})).unwrap();
+    let source = ClipId(first["clip"].as_u64().unwrap());
+    s.execute("graphics.setCharStyle", json!({"clip": source.0, "style": {"color": "#ff0000", "size": 156}})).unwrap();
+    s.execute("edit.deselectAll", json!({})).unwrap();
+
+    let second = s.execute("graphics.newText", json!({"text": "Fresh", "newClip": true})).unwrap();
+    let fresh = ClipId(second["clip"].as_u64().unwrap());
+    let item = s.active_sequence().unwrap().find_item(fresh).unwrap().1;
+    let effect = item.effects.iter().find(|effect| effect.effect == "graphic_text").unwrap();
+    assert_eq!(effect.params["size"].value, filmcraft_project::ParamValue::Float(156.0));
+    assert_eq!(effect.params["fill_color"].value, filmcraft_project::ParamValue::Color([1.0, 0.0, 0.0, 1.0]));
+    assert!(effect.layer.as_deref().is_none_or(|layer| layer.runs.is_empty()), "the source character ranges are not copied");
+}
+
 /// The older convention of a typing session: a first change with `merge: false` (or none), the
 /// rest with `merge: true`, is one undo step; the next session's first change starts another.
 #[test]

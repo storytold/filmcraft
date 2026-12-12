@@ -11,6 +11,7 @@ use filmcraft_geom::Vec2;
 use filmcraft_project::graphic::{
     self, LayerContent, SHAPE_OPTS, TEXT_LAYER, ensure_layer_uids, eval_layer, layer_display_name, layer_indices, new_shape_layer, new_text_layer,
 };
+use filmcraft_project::graphic_design::{CharStyle, range_styles};
 use filmcraft_project::{ClipId, EffectInstance, ItemId, ItemKind, Label, Param, ParamValue, Sequence, TrackItem, TrackKind};
 use filmcraft_render::graphic_clip::{item_layer_specs, layer_local_bounds, layer_quad, text_layout};
 use filmcraft_time::{Tick, TimeRange};
@@ -118,7 +119,7 @@ fn front_text_layer(item: &TrackItem) -> Option<&EffectInstance> {
 /// latest one ending at/before it.
 /// This mirrors making another title block like the one just finished without copying its content
 /// or placement.
-fn selected_text_layer(s: &Session) -> Option<&EffectInstance> {
+fn selected_text_layer_from_selection(s: &Session) -> Option<&EffectInstance> {
     let sequence = s.active_sequence()?;
     for clip in &s.state.selection {
         let Some((_, item)) = sequence.find_item(*clip) else { continue };
@@ -130,6 +131,26 @@ fn selected_text_layer(s: &Session) -> Option<&EffectInstance> {
             }
         }
     }
+    None
+}
+
+/// Preserve the title being finished before timeline deselection clears its identity. The stored
+/// layer is editor-only context; the next title still copies only the visual fields below.
+pub(crate) fn remember_selected_text_style(s: &mut Session) {
+    let Some(sequence) = s.state.active_sequence else { return };
+    let Some(layer) = selected_text_layer_from_selection(s).cloned() else { return };
+    s.state.last_text_styles.insert(sequence, layer);
+}
+
+fn selected_text_layer(s: &Session) -> Option<&EffectInstance> {
+    if let Some(layer) = selected_text_layer_from_selection(s) {
+        return Some(layer);
+    }
+    let sequence_id = s.state.active_sequence?;
+    if let Some(layer) = s.state.last_text_styles.get(&sequence_id) {
+        return Some(layer);
+    }
+    let sequence = s.active_sequence()?;
     let playhead = s.playhead();
     let covering = sequence
         .video_tracks
@@ -151,6 +172,59 @@ fn selected_text_layer(s: &Session) -> Option<&EffectInstance> {
     })
 }
 
+fn promote_uniform_char_style(from: &EffectInstance, into: &mut EffectInstance) {
+    let Some(runs) = from.layer.as_deref().map(|layer| &layer.runs).filter(|runs| !runs.is_empty()) else { return };
+    let n = graphic::text_chars(from, Tick::ZERO);
+    let styles = range_styles(runs, n, 0, n);
+    let Some(style) = styles.first().filter(|style| styles.iter().all(|other| other == *style)) else { return };
+
+    let mut set = |id: &str, value: Option<ParamValue>| {
+        if let Some(value) = value {
+            into.params.insert(id.into(), Param::new(value));
+        }
+    };
+    let CharStyle {
+        font,
+        font_style,
+        size,
+        fill,
+        stroke,
+        stroke_color,
+        stroke2_color,
+        stroke_width,
+        stroke_type,
+        stroke2,
+        stroke2_width,
+        stroke2_type,
+        faux_bold,
+        faux_italic,
+        underline,
+        strikethrough,
+        tracking,
+        baseline_shift,
+        caps,
+    } = style.clone();
+    set("font", font.map(ParamValue::Text));
+    set("font_style", font_style.map(ParamValue::Text));
+    set("size", size.map(|v| ParamValue::Float(v as f64)));
+    set("fill_color", fill.map(ParamValue::Color));
+    set("stroke", stroke.map(ParamValue::Bool));
+    set("stroke_color", stroke_color.map(ParamValue::Color));
+    set("stroke2_color", stroke2_color.map(ParamValue::Color));
+    set("stroke_width", stroke_width.map(|v| ParamValue::Float(v as f64)));
+    set("stroke_type", stroke_type.map(ParamValue::Choice));
+    set("stroke2", stroke2.map(ParamValue::Bool));
+    set("stroke2_width", stroke2_width.map(|v| ParamValue::Float(v as f64)));
+    set("stroke2_type", stroke2_type.map(ParamValue::Choice));
+    set("faux_bold", faux_bold.map(ParamValue::Bool));
+    set("faux_italic", faux_italic.map(ParamValue::Bool));
+    set("underline", underline.map(ParamValue::Bool));
+    set("strikethrough", strikethrough.map(ParamValue::Bool));
+    set("tracking", tracking.map(|v| ParamValue::Float(v as f64)));
+    set("baseline_shift", baseline_shift.map(|v| ParamValue::Float(v as f64)));
+    set("caps", caps.map(ParamValue::Choice));
+}
+
 /// Copy only fixed visual text settings. Animation belongs to the original title and must never
 /// sneak into a newly-created text layer.
 fn inherit_text_style(from: &EffectInstance, into: &mut EffectInstance) {
@@ -161,6 +235,7 @@ fn inherit_text_style(from: &EffectInstance, into: &mut EffectInstance) {
             into.params.insert((*id).into(), value);
         }
     }
+    promote_uniform_char_style(from, into);
 }
 
 /// Effect index of graphic layer `layer` (or the selected / frontmost layer) of `clip`.

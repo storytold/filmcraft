@@ -494,17 +494,18 @@ mod tests {
     use super::*;
     use filmcraft_engine::Session;
 
-    /// The Program Type tool's blank-canvas click creates another timeline Graphic at the same
-    /// playhead and carries the deselected title's look into it.
+    /// The Program Type tool carries the finished title's look to a new independent Graphic even
+    /// after deselection and moving the playhead earlier in the sequence.
     #[test]
     fn blank_canvas_type_click_creates_a_separate_styled_graphic() {
         let mut session = Session::default();
         session.execute("file.newSequence", json!({"name": "Titles", "width": 1920, "height": 1080, "video": 1, "audio": 1})).unwrap();
-        let first = session.execute("graphics.newText", json!({"text": "Source", "seconds": 5})).unwrap();
+        let first =
+            session.execute("graphics.newText", json!({"text": "Source", "time": filmcraft_time::Tick::from_seconds_f64(20.0).0, "seconds": 5})).unwrap();
         let source = ClipId(first["clip"].as_u64().unwrap());
         session.execute("graphics.set", json!({"clip": source.0, "props": {"font": "JetBrains Mono", "size": 156}})).unwrap();
-        session.state.selection.clear();
-        session.state.graphic_layers.clear();
+        session.execute("edit.deselectAll", json!({})).unwrap();
+        session.execute("playhead.set", json!({"time": filmcraft_time::Tick::from_seconds_f64(10.0).0})).unwrap();
         let mut app = FilmcraftApp::new(session, &egui::Context::default());
 
         apply(

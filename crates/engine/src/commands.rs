@@ -2407,6 +2407,7 @@ fn build() -> Vec<CommandSpec> {
             Ok(json!({"selected": s.state.selection.len()}))
         }),
         cmd!("edit.deselectAll", "Deselect All", ["Edit"], Some("Cmd+Shift+A"), "{}", always, |s, _| {
+            crate::graphics::remember_selected_text_style(s);
             s.state.selection.clear();
             s.state.caption_selection.clear();
             s.state.gap_selection = None;

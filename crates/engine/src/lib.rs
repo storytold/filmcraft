@@ -503,6 +503,10 @@ pub struct EditorState {
     /// Selected layers (indices among the graphic layers, 0 = back) of the selected graphic clip.
     #[serde(default)]
     pub graphic_layers: Vec<usize>,
+    /// Last text layer explicitly finished in each sequence. This is transient editor context,
+    /// used to seed the next independent title even after the playhead moves away.
+    #[serde(skip)]
+    pub last_text_styles: std::collections::BTreeMap<ItemId, filmcraft_project::EffectInstance>,
     /// The mask being edited on the Program monitor (Effect Controls selection).
     #[serde(default)]
     pub selected_mask: Option<masks::MaskSel>,
