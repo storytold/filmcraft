@@ -10,7 +10,7 @@ Portuguese (Brazil), Russian, Simplified Chinese.
 
 Edit ▸ Language (also Settings ▸ General, `general.interfaceLanguage`) switches the interface and
 persists across restarts; System Language (the default) follows the OS's or browser's preferred
-languages and falls back to English. Commands `app.language.<english|japanese|spanish|portuguese|ukrainian|chinese|german|russian|french|indonesian|italian|korean|czech|polish|swedish|turkish>`
+languages and falls back to English. Commands `app.language.<english|japanese|spanish|portuguese|ukrainian|hebrew|chinese|german|russian|french|indonesian|italian|korean|czech|polish|swedish|turkish>`
 are reachable over the control channel. One catalog per language,
 `crates/ui-egui/src/i18n/<code>.tsv` (format in the header of `es.tsv`); UI code wraps strings in
 `tl!("…")` / `tlf!("…{name}", name)`, and registry names (effects and their parameters, settings,
@@ -29,11 +29,10 @@ Traditional locales. Ukrainian uses the bundled Cyrillic interface fonts. Vertic
 is supported. The interface (egui) shapes each font run with harfrust and has Arabic and Hebrew
 fallback fonts, and its text primitive (craft_ui's `TextRun`/`TextLayout`,
 `crates/ui-contract/src/primitives/text.rs` in craft-libs) lays out each paragraph in the caller's
-`env.direction` (the text's first strong letter only decides which end an ellipsis cuts), but the
-interface has no bidi pass of its own: only captions (timeline
-blocks, the Text panel list when not being edited) are laid out in reading order, and the interface
-itself is never mirrored right to left. The title engine (`crates/text`, harfrust + bidi) lays out
-right to left, but Arabic titles are reported broken (#395).
+`env.direction` (`RootEnv::direction` mirrors Chrome, menus, and layout right to left alongside
+egui's `right_to_left` when Hebrew is active, and captions/timeline blocks are laid out in reading
+order). Legacy `iw` locale tags map to Hebrew (`he`). The title engine (`crates/text`, harfrust +
+bidi) lays out right to left, but Arabic titles are reported broken (#395).
 
 ## Status
 
@@ -62,7 +61,8 @@ whole interface, one PR) at ~4–8 h per language for the catalog plus tests.
 | *Other shipped:* Polish | pl | every Spanish entry plus the native macOS menu items; counts written count-neutral | as Spanish | Latin (bundled fonts) | not recorded; AI-drafted, review welcome | partial | review |
 | *Other shipped:* Swedish | sv | 3,581 (100%) | as Spanish | Latin (bundled fonts, å ä ö) | not recorded; welcome | partial | review |
 | *Other shipped:* Turkish | tr | 3,590 (same entries as Spanish, plus the macOS Settings item) | as Spanish | Latin (bundled fonts) | not recorded; welcome | partial | review |
-| *Other shipped:* Bosnian | bs | 3,749 (every entry of the other catalogs) | as Spanish | Latin (bundled fonts) | AI-assisted, not yet native-reviewed; welcome | partial | review |
+| Bosnian | bs | 3,749 (every entry of the other catalogs) | as Spanish | Latin (bundled fonts) | AI-assisted, not yet native-reviewed; welcome | partial | review |
+| *Other shipped:* Hebrew | he | 3,755 (UI, menus, settings, dialogs, effects, shortcuts) | as Spanish; RTL layout direction via `RootEnv::direction` and `right_to_left` | bundled/system Hebrew fallback fonts (`I18nScripts`) | AI-assisted, not yet native-reviewed; welcome | partial | review |
 | *Other shipped:* Ukrainian | uk | 351 (10.0%) | menus only | Cyrillic (bundled) | not recorded | menus only | 5–9 h |
 
 UI strings are catalog entries (the non-comment lines of `src/i18n/<code>.tsv`; English counts the

@@ -27,7 +27,7 @@ use craft::ui::fonts::I18nScripts;
 /// (Latin, Cyrillic, Devanagari, then CJK names). The saved code (`general.interfaceLanguage`, `UiState::language`)
 /// and the name shown in its own language; Edit ▸ Language and Settings ▸ Interface Language both
 /// list this table.
-pub const LANGUAGES: [(&str, &str); 18] = [
+pub const LANGUAGES: [(&str, &str); 19] = [
     ("en", "English"),
     ("id", "Bahasa Indonesia"),
     ("bs", "Bosanski"),
@@ -42,6 +42,7 @@ pub const LANGUAGES: [(&str, &str); 18] = [
     ("tr", "Türkçe"),
     ("ru", "Русский"),
     ("uk", "Українська"),
+    ("he", "עברית"),
     ("hi", "हिन्दी"),
     ("ja", "日本語"),
     ("zh-cn", "简体中文"),
@@ -50,12 +51,13 @@ pub const LANGUAGES: [(&str, &str); 18] = [
 
 /// The catalogs, one per offered language other than English, as the app's column of craft-i18n's
 /// embedded catalogs (no shared catalog yet).
-pub static EMBEDDED: [(&str, &str, &str); 17] = [
+pub static EMBEDDED: [(&str, &str, &str); 18] = [
     ("bs", "", include_str!("i18n/bs.tsv")),
     ("cs", "", include_str!("i18n/cs.tsv")),
     ("de", "", include_str!("i18n/de.tsv")),
     ("es", "", include_str!("i18n/es.tsv")),
     ("fr", "", include_str!("i18n/fr.tsv")),
+    ("he", "", include_str!("i18n/he.tsv")),
     ("hi", "", include_str!("i18n/hi.tsv")),
     ("id", "", include_str!("i18n/id.tsv")),
     ("it", "", include_str!("i18n/it.tsv")),
@@ -96,13 +98,19 @@ pub fn lang() -> Lang {
     LANG.with(std::cell::Cell::get)
 }
 
+/// Whether the active interface language is written right to left.
+pub fn is_rtl() -> bool {
+    I18N.rtl(lang())
+}
+
 /// Sets the language for drawing. Setting the language already shown changes nothing; a change
-/// raises [`generation`]. The host in `ctx` follows the selected language.
+/// raises [`generation`]. The host in `ctx` and egui's layout direction follow the selected language.
 pub fn set_lang(ctx: &egui::Context, lang: Lang) {
     if LANG.with(std::cell::Cell::get) != lang {
         LANG.with(|current| current.set(lang));
         GENERATION.with(|generation| generation.set(generation.get() + 1));
     }
+    ctx.all_styles_mut(|s| s.set_right_to_left(I18N.rtl(lang)));
     if let Some(host) = craft::host::Host::try_of_ctx(ctx)
         && host.lang() != lang
     {
@@ -232,7 +240,7 @@ pub fn lang_for_pref(value: &str, system: &[String]) -> Lang {
         if system.is_empty() {
             return I18N.system_lang();
         }
-        return system.iter().find_map(|tag| I18N.match_tag(tag).or_else(|| simplified_chinese(tag))).unwrap_or(Lang::EN);
+        return system.iter().find_map(|tag| I18N.match_tag(tag).or_else(|| legacy_hebrew(tag)).or_else(|| simplified_chinese(tag))).unwrap_or(Lang::EN);
     }
     code_lang(value).unwrap_or(Lang::EN)
 }
@@ -300,12 +308,19 @@ pub fn apply_language(app: &mut crate::FilmcraftApp, ctx: &egui::Context, code: 
 /// The status line when the installed fonts cannot draw the language of `code`.
 fn refusal(code: &str) -> &'static str {
     match code {
+        "he" => tl!("no Hebrew font is installed on this system; the interface stays in English"),
         "ja" => tl!("no Japanese font is installed on this system; the interface stays in English"),
         "zh-cn" => tl!("no Chinese font is installed on this system; the interface stays in English"),
         "ko" => tl!("no Korean font is installed on this system; the interface stays in English"),
         "hi" => tl!("no Hindi font is installed on this system; the interface stays in English"),
         _ => tl!("the installed fonts cannot draw this language; the interface stays in English"),
     }
+}
+
+/// Maps legacy ISO 639-1 `iw` locale tags (`iw`, `iw-IL`, `iw_IL.UTF-8`) to Hebrew (`he`).
+fn legacy_hebrew(tag: &str) -> Option<Lang> {
+    let primary = tag.split(['-', '_', '.', '@']).next().unwrap_or_default();
+    if primary.eq_ignore_ascii_case("iw") { code_lang("he") } else { None }
 }
 
 /// The Simplified Chinese catalog for a Chinese tag written in Simplified characters that names no

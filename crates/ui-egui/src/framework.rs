@@ -17,7 +17,7 @@ use craft::keymap::Overrides;
 use craft::ui::InstallSpec;
 use craft::ui::fonts::{I18nScripts, UiFonts};
 use craft::ui::runtime::commands::{CommandInput, CommandSet as _, NavCommand};
-use craft::ui::runtime::env::{Scale, SystemReader, system_appearance};
+use craft::ui::runtime::env::{Direction, Scale, SystemReader, system_appearance};
 use craft::ui::runtime::focus::{KeepKeys, KeyUse};
 use craft::ui::runtime::frame::{FrameInput, WindowInput};
 use craft::ui::runtime::keys::{Intent, with_window_intents};
@@ -216,7 +216,8 @@ pub fn before_input(ctx: &Context, app: &mut FilmcraftApp) {
             app.command_states.edit(|held| *held = states);
         }
         let commands = commands.states(&app.command_states).overrides(app.session.shortcuts.overrides_for_current()).paste_reads_clipboard(true);
-        let mut root = appearance::app_root_env(app, &system).scale(Scale::new(ctx.zoom_factor()));
+        let direction = if crate::i18n::is_rtl() { Direction::Rtl } else { Direction::Ltr };
+        let mut root = appearance::app_root_env(app, &system).scale(Scale::new(ctx.zoom_factor())).direction(direction);
         if let Some(theme) = app.theme.theme(root.theme_id()) {
             root = root.library_theme(Arc::new(theme));
         }

@@ -1,0 +1,8 @@
+asset:        he.tsv
+title:        Hebrew interface translation catalog
+author:       FilmCraft contributors
+source:       original work
+license:      MIT OR Apache-2.0
+license-file: LICENSE-MIT and LICENSE-APACHE
+added:        2026-11-26 by hrb9
+notes:        AI-assisted clean-room English-to-Hebrew (he) interface translations written from the plain meaning of the English labels; not yet reviewed by a native speaker.

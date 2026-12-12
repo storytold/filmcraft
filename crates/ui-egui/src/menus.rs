@@ -220,12 +220,13 @@ pub const UI_COMMANDS: &[UiCommand] = &[
 ];
 
 /// The interface languages by their command ids, which scripts and saved shortcuts keep using.
-pub(crate) const LANGUAGE_IDS: [(&str, &str); 18] = [
+pub(crate) const LANGUAGE_IDS: [(&str, &str); 19] = [
     ("app.language.english", "en"),
     ("app.language.japanese", "ja"),
     ("app.language.spanish", "es"),
     ("app.language.portuguese", "pt-br"),
     ("app.language.ukrainian", "uk"),
+    ("app.language.hebrew", "he"),
     ("app.language.chinese", "zh-cn"),
     ("app.language.german", "de"),
     ("app.language.russian", "ru"),

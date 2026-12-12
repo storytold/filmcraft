@@ -573,7 +573,12 @@ fn language_commands_switch_and_persist_without_a_document() {
     ] {
         switch_and_check(&mut app, &ctx, name, code, own, earlier);
     }
+    if crate::appearance::covers_language(&ctx, "he") {
+        switch_and_check(&mut app, &ctx, "hebrew", "he", "עברית", Some(("app.language.italian", "Italiano")));
+        assert!(ctx.global_style().right_to_left);
+    }
     switch(&mut app, &ctx, "app.language.english");
+    assert!(!ctx.global_style().right_to_left);
     assert_eq!((app.ui.language.as_str(), lang()), ("en", Lang::EN));
 }
 
@@ -599,6 +604,7 @@ fn system_language_preference_uses_the_host_languages() {
         "tr" => "tr_TR.UTF-8",
         "ru" => "ru-RU",
         "uk" => "uk-UA",
+        "he" => "he-IL",
         "hi" => "hi_IN.UTF-8",
         "ja" => "ja-JP",
         "zh-cn" => "zh_CN.UTF-8",
@@ -624,6 +630,12 @@ fn system_language_preference_uses_the_host_languages() {
     for unknown in ["xx", "pseudo", "pt", "zh", "ES"] {
         assert_eq!(lang_for_pref(unknown, &tags(&["es-ES"])), Lang::EN, "{unknown:?} is no offered code");
     }
+    let he = code_lang("he").unwrap();
+    for tag in ["he", "HE", "he-IL", "he_IL.UTF-8", "iw", "iw-IL"] {
+        assert_eq!(lang_for_pref("system", &tags(&[tag])), he, "{tag} picks he");
+    }
+    assert!(I18N.rtl(he));
+    assert!(!I18N.rtl(Lang::EN));
 }
 
 /// Edit ▸ Language ▸ Automatic, a `system` preference and launch read the host's own tags through one
