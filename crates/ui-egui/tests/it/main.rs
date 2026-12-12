@@ -40,6 +40,7 @@ mod links_ui;
 mod marked_playback_position;
 mod marker_color_keys_ui;
 mod marker_edit_ui;
+mod marker_notes_ui;
 mod mask_roundness_ui;
 mod masks_ui;
 mod media_search_ui;

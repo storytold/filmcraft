@@ -176,6 +176,11 @@ pub(crate) fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, param
             v.transparency_grid = toggled(v.transparency_grid, params);
             Ok(json!({"monitor": pfx, "transparencyGrid": v.transparency_grid}))
         }
+        "markerNotes" => {
+            let v = &mut app.ui.program;
+            v.marker_notes = toggled(v.marker_notes, params);
+            Ok(json!({"monitor": "program", "markerNotes": v.marker_notes}))
+        }
         "showRulers" => {
             let v = view_mut(app, w);
             v.show_rulers = toggled(v.show_rulers, params);
@@ -459,6 +464,7 @@ pub fn checked(app: &FilmcraftApp, id: &str) -> Option<bool> {
         "safeMargins" => Some(v.safe_margins),
         "centerGrid" => Some(v.center_grid),
         "transparencyGrid" => Some(v.transparency_grid),
+        "markerNotes" => Some(app.ui.program.marker_notes),
         "showRulers" => Some(v.show_rulers),
         "showGuides" => Some(v.show_guides),
         "showTransportControls" => Some(v.show_transport),

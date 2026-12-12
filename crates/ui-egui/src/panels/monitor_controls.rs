@@ -140,6 +140,9 @@ fn settings(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which) {
             view_row(app, ui, which, "snapInProgramMonitor", tl!("Snap in Program Monitor"), view.snap, true);
         }
         view_row(app, ui, which, "transparencyGrid", tl!("Transparency Grid"), view.transparency_grid, true);
+        if which == Which::Program {
+            view_row(app, ui, which, "markerNotes", tl!("Marker Notes"), view.marker_notes, true);
+        }
         Divider::horizontal().show(ui);
         view_row(app, ui, which, "safeMargins", tl!("Safe Margins"), view.safe_margins, true);
         view_row(app, ui, which, "showTransportControls", tl!("Show Transport Controls"), view.show_transport, true);
