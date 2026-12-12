@@ -20,6 +20,9 @@ pub struct StreamResampler {
     next_out: Option<i64>,
     /// An absurd rate ratio has already been reported for this stream.
     reported: bool,
+    /// Channel count of the source, learned from the first pull and kept across restarts, so a
+    /// silenced or empty block still has the source's shape (0 = not yet known).
+    channels: usize,
 }
 
 /// Most source frames one block may pull.
@@ -32,7 +35,7 @@ const BLOCK: usize = 1 << 16;
 impl StreamResampler {
     /// Rates of zero are treated as 1 Hz rather than dividing by zero.
     pub fn new(from: u32, to: u32) -> Self {
-        Self { from: from.max(1), to: to.max(1), held_start: 0, held: Vec::new(), next_out: None, reported: false }
+        Self { from: from.max(1), to: to.max(1), held_start: 0, held: Vec::new(), next_out: None, reported: false, channels: 0 }
     }
 
     pub fn rates(&self) -> (u32, u32) {
@@ -66,7 +69,8 @@ impl StreamResampler {
             let len = BLOCK.min(n - done);
             let part = self.block(out.saturating_add(done as i64), len, &mut pull);
             // a silenced block may report fewer channels than a pulled one: pad so every channel has n frames
-            acc.resize(acc.len().max(part.len()), vec![0.0; done]);
+            let ch = acc.len().max(part.len());
+            acc.resize_with(ch, || vec![0.0; done]);
             for (c, a) in acc.iter_mut().enumerate() {
                 a.extend(part.get(c).into_iter().flatten());
                 a.resize(done + len, 0.0);
@@ -78,7 +82,7 @@ impl StreamResampler {
 
     fn block(&mut self, out: i64, n: usize, pull: &mut dyn FnMut(i64, usize) -> Vec<Vec<f32>>) -> Vec<Vec<f32>> {
         if n == 0 {
-            return vec![Vec::new(); self.held.len().max(1)];
+            return vec![Vec::new(); self.channels.max(self.held.len()).max(1)];
         }
         let (first, _) = self.source_index(out);
         let (last, _) = self.source_index(out.saturating_add(n as i64 - 1));
@@ -96,7 +100,11 @@ impl StreamResampler {
                     self.reported = true;
                     log::warn!("resampler {} Hz -> {} Hz: block needs {want} source frames (limit {MAX_PULL}); outputting silence", self.from, self.to);
                 }
-                let channels = self.held.len().max(1);
+                if self.channels == 0 {
+                    // fresh stream: one frame tells the source's channel count (the restart re-pulls anyway)
+                    self.channels = pull(held_end, 1).len();
+                }
+                let channels = self.channels.max(self.held.len()).max(1);
                 self.held.clear();
                 self.next_out = None;
                 return vec![vec![0.0; n]; channels];
@@ -104,7 +112,8 @@ impl StreamResampler {
             let want = want as usize;
             let got = pull(held_end, want);
             if self.held.is_empty() {
-                self.held = vec![Vec::new(); got.len().max(1)];
+                self.channels = got.len().max(1);
+                self.held = vec![Vec::new(); self.channels];
             }
             for (c, h) in self.held.iter_mut().enumerate() {
                 let src = got.get(c).map(Vec::as_slice).unwrap_or_default();
@@ -247,5 +256,19 @@ mod tests {
         let b = r.process(10, 2 * BLOCK, stereo);
         assert_eq!(b.len(), 2);
         assert!(b.iter().all(|c| c.len() == 2 * BLOCK));
+    }
+
+    #[test]
+    fn a_silenced_call_keeps_the_source_channel_count() {
+        let stereo = |_: i64, k: usize| vec![vec![0.5; k]; 2];
+        // 4e9:1 silences even a short call; a fresh stream, a long all-silenced call, and the call after
+        // `held.clear()` must all still be planar stereo
+        let mut r = StreamResampler::new(4_000_000_000, 1);
+        let b = r.process(0, 10, stereo);
+        assert_eq!((b.len(), b[0].len()), (2, 10));
+        let b = r.process(0, 2 * BLOCK, stereo);
+        assert_eq!((b.len(), b[1].len()), (2, 2 * BLOCK));
+        let b = r.process(5, 0, stereo);
+        assert_eq!((b.len(), b[0].len()), (2, 0));
     }
 }
