@@ -354,7 +354,7 @@ fn mpeg2_long_gop_decodes() {
 /// #5004: an excerpt cut from a camera file with `ffmpeg -c copy` carries index temporal
 /// offsets that reach past the cut, the demuxer counts the table inconsistent and hands
 /// back stored order, and the frames come back I B B instead of B B I. Presentation order
-/// must come from the MPEG-2 picture headers instead, as it does for AVC.
+/// must come from the MPEG-2 picture headers instead.
 #[test]
 fn mpeg2_rewrapped_excerpt_keeps_display_order() {
     let ff = filmcraft_testkit::require_ffmpeg!();

@@ -222,38 +222,6 @@ fn avc_order_from_samples(r: &dyn filmcraft_media::ByteReader, samples: &[craft_
     }
 }
 
-/// Reorder an AVC track with B pictures but no temporal offsets from its slice headers. Only
-/// the slice headers are needed. The first picture of a stream has its parameter sets and SEI
-/// in front of the slice, so a short head of every picture is read first and the long one only
-/// if some slice header does not fit.
-fn apply_avc_bitstream_order(
-    name: &str,
-    r: &dyn filmcraft_media::ByteReader,
-    t: &craft_media::mxf::EssenceTrack,
-    vorder: &mut Vec<usize>,
-    vpts: &mut Vec<i64>,
-) -> crate::Result<()> {
-    if !(t.needs_reorder && matches!(t.codec, Codec::Avc { .. })) {
-        return Ok(());
-    }
-    let order = match avc_order_from_samples(r, &t.samples, AVC_ORDER_HEAD)? {
-        Some(o) => Some(o),
-        None if t.samples.iter().all(|s| s.size as usize <= AVC_ORDER_HEAD) => None,
-        None => avc_order_from_samples(r, &t.samples, AVC_ORDER_HEAD_MAX)?,
-    };
-    match order {
-        Some(pts) => {
-            *vorder = vec![0; pts.len()];
-            for (s, &d) in pts.iter().enumerate() {
-                vorder[d as usize] = s;
-            }
-            *vpts = pts;
-        }
-        None => log::warn!("{name}: B pictures without temporal offsets and unreadable picture order: using stored order"),
-    }
-    Ok(())
-}
-
 /// ITU-T H.273 `Unspecified`.
 const UNSPECIFIED: u8 = 2;
 
@@ -379,7 +347,7 @@ fn cinema_dng_codec(probe: Option<&DngProbe>, dng: &mut Option<DngPictures>, uns
 /// GOP already holds (other than the two fields of one frame), the references have wrapped past
 /// what they can tell apart: `None`, and the stream keeps its stored order.
 ///
-/// `heads` is consumed one access unit at a time, as in [`avc_presentation_order`]. Each must
+/// `heads` is consumed one access unit at a time. Each must
 /// reach the end of its first picture's coding extension, which alone says whether the picture is
 /// a field (MPEG-1 has none: the first slice's start code). `None` when a head has no picture
 /// header or stops short of this, or when references wrap as above.
@@ -628,6 +596,19 @@ fn floor_at_first_key(
     (floor, (vcount - (floor - vfirst)).max(0))
 }
 
+/// [`floor_at_first_key`] for a track whose MPEG-2 order came from the picture headers, with
+/// the closed-GOP flag read from its key picture; `(vfirst, vcount)` unchanged otherwise.
+fn floor_mpeg2_at_first_key(
+    r: &dyn filmcraft_media::ByteReader,
+    samples: &[craft_media::mxf::Sample],
+    vpts: &[i64],
+    (vfirst, vcount): (i64, i64),
+    mpeg2_order: bool,
+) -> (i64, i64) {
+    let closed = if mpeg2_order { first_gop_closed(r, samples) } else { None };
+    floor_at_first_key(vfirst, vcount, samples, vpts, mpeg2_order, closed)
+}
+
 /// Sample frames at `rate_num / rate_den` Hz in `secs` (numerator, denominator) seconds, rounded
 /// to the nearest frame; 0 for an invalid rate or a negative time.
 fn sound_frames_in(secs: (i128, i128), rate_num: i128, rate_den: i128) -> u64 {
@@ -679,14 +660,32 @@ impl MxfSource {
             let p = t.picture.clone().unwrap_or_default();
             vpts = t.samples.iter().map(|s| s.pts).collect();
             vorder = t.display_order.clone();
-            apply_avc_bitstream_order(name, &*bytes.0, t, &mut vorder, &mut vpts)?;
+            if t.needs_reorder && matches!(t.codec, Codec::Avc { .. }) {
+                // Only the slice headers are needed. The first picture of a stream has its
+                // parameter sets and SEI in front of the slice, so read a short head of every
+                // picture first and the long one only if some slice header does not fit.
+                let order = match avc_order_from_samples(&*bytes.0, &t.samples, AVC_ORDER_HEAD)? {
+                    Some(o) => Some(o),
+                    None if t.samples.iter().all(|s| s.size as usize <= AVC_ORDER_HEAD) => None,
+                    None => avc_order_from_samples(&*bytes.0, &t.samples, AVC_ORDER_HEAD_MAX)?,
+                };
+                match order {
+                    Some(pts) => {
+                        vorder = vec![0; pts.len()];
+                        for (s, &d) in pts.iter().enumerate() {
+                            vorder[d as usize] = s;
+                        }
+                        vpts = pts;
+                    }
+                    None => log::warn!("{name}: B pictures without temporal offsets and unreadable picture order: using stored order"),
+                }
+            }
             let mpeg2_order = apply_mpeg2_bitstream_order(name, &*bytes.0, t, &mut vorder, &mut vpts)?;
             vfirst = t.first_edit_unit().min(vorder.len() as i64);
             let avail = vorder.len() as i64 - vfirst;
             vcount = t.duration.map_or(avail, |d| d.min(avail)).max(0);
-            let closed_first_gop = if mpeg2_order { first_gop_closed(&*bytes.0, &t.samples) } else { None };
             let unfloored = vfirst;
-            (vfirst, vcount) = floor_at_first_key(vfirst, vcount, &t.samples, &vpts, mpeg2_order, closed_first_gop);
+            (vfirst, vcount) = floor_mpeg2_at_first_key(&*bytes.0, &t.samples, &vpts, (vfirst, vcount), mpeg2_order);
             let rate = if t.edit_rate.is_valid() { FrameRate::new(t.edit_rate.num as i64, t.edit_rate.den as i64) } else { FrameRate::FPS_25 };
             vskip_secs = ((vfirst - unfloored) as i128 * rate.den as i128, (rate.num as i128).max(1));
             // MPEG-2 (D-10 / IMX, XDCAM): the sequence header of the first picture
