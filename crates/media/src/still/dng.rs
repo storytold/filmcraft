@@ -149,6 +149,7 @@ impl DngStill {
             audio_streams: Vec::new(),
             container: "Image".into(),
             start_timecode: None,
+            drop_frame_timecode: false,
             file_size: Some(bytes.len() as u64),
         };
         let cache = FrameCache::new(512 << 20);
@@ -189,12 +190,15 @@ pub fn sequence_timing(info: &filmcraft_dng::Info, default: FrameRate) -> (Frame
     (rate, sequence_timecode(info, rate))
 }
 
+/// Whether the embedded time code counts drop-frame at `rate` (only the rates that have it do).
+pub(crate) fn sequence_drop_frame(info: &filmcraft_dng::Info, rate: FrameRate) -> bool {
+    info.timecode.is_some_and(|t| t.drop_frame) && rate.supports_drop_frame()
+}
+
 /// The embedded start timecode expressed in frames at the sequence's playback rate.
 pub(crate) fn sequence_timecode(info: &filmcraft_dng::Info, rate: FrameRate) -> Option<i64> {
-    info.timecode.map(|t| {
-        let drop = t.drop_frame && rate.supports_drop_frame();
-        filmcraft_time::fields_to_frames(i64::from(t.hours), i64::from(t.minutes), i64::from(t.seconds), i64::from(t.frames), rate, drop)
-    })
+    let drop = sequence_drop_frame(info, rate);
+    info.timecode.map(|t| filmcraft_time::fields_to_frames(i64::from(t.hours), i64::from(t.minutes), i64::from(t.seconds), i64::from(t.frames), rate, drop))
 }
 
 #[cfg(test)]
@@ -275,6 +279,24 @@ mod tests {
         lossy[at + 8..at + 10].copy_from_slice(&34892u16.to_le_bytes());
         let e = crate::open_bytes("x.dng", lossy.into(), &[]).err().unwrap();
         assert!(matches!(e, MediaError::Unsupported(ref m) if m.contains("lossy JPEG")), "{e}");
+    }
+
+    /// The sequence keeps whether its time code counts drop-frame (the TimeCodes frames byte's 0x40
+    /// flag), so it is shown as the camera wrote it; the flag counts only at 29.97 and 59.94.
+    #[test]
+    fn cinemadng_sequence_keeps_the_drop_frame_flag_of_its_time_code() {
+        // (FrameRate tag, TimeCodes bytes: frames, seconds, minutes, hours in BCD), start, drop-frame
+        let cases = [
+            ((30_000, 1001), [0x40, 0x00, 0x00, 0x01], 107_892, true),
+            ((30_000, 1001), [0x00, 0x00, 0x00, 0x01], 108_000, false),
+            ((25, 1), [0x40, 0x00, 0x00, 0x01], 90_000, false),
+        ];
+        for (rate, tc, start, drop_frame) in cases {
+            let dng = grey_dng(0.5, vec![(tags::FRAME_RATE, Value::SRational(vec![rate])), (tags::TIME_CODES, Value::Byte([&tc[..], &[0u8; 4][..]].concat()))]);
+            let loader: FrameLoader = Arc::new(move |_: &str| Ok(dng.clone()));
+            let s = ImageSequenceSource::new("A_0000.dng", vec![Some("/c/A_0000.dng".into())], FrameRate::FPS_25, loader).unwrap();
+            assert_eq!((s.info().start_timecode, s.info().drop_frame_timecode), (Some(start), drop_frame), "{rate:?} {tc:02x?}");
+        }
     }
 
     #[test]

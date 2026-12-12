@@ -749,7 +749,10 @@ impl Job {
             "total": self.progress.total.load(Ordering::Relaxed),
             "status": self.progress.status.lock().unwrap_or_else(|e| e.into_inner()).clone(),
             "finished": res.is_some(),
-            "result": match res { Some(Ok(r)) => serde_json::to_value(r).unwrap_or_default(), Some(Err(e)) => serde_json::json!({"error": e}), None => Value::Null },
+            "result": match res { Some(Ok(r)) => serde_json::to_value(r).unwrap_or_default(), Some(Err(e)) => {
+                let warnings = self.progress.warnings.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                if warnings.is_empty() { serde_json::json!({"error": e}) } else { serde_json::json!({"error": e, "warnings": warnings}) }
+            } None => Value::Null },
         })
     }
 }

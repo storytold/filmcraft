@@ -1470,6 +1470,114 @@ fn auto_reframe_follows_the_subject() {
     assert_eq!(img.px, raw.px);
 }
 
+/// Auto Reframe with a mask over the whole of a 160 x 90 layer (the mask itself is applied by the
+/// compositor; here it only marks the effect as masked).
+fn masked_reframe() -> EffectInstance {
+    let mut ar = inst("auto_reframe");
+    ar.masks.push(filmcraft_project::Mask::new("m", filmcraft_project::MaskPath::rect(0.0, 0.0, 160.0, 90.0)));
+    ar
+}
+
+/// The 160 x 90 layer of `pic`, 1:1 in a 90 x 160 frame, after `ar`.
+fn reframed_in_band(pic: fn(f64, f64, f64) -> [f32; 3], key: u64, ar: &EffectInstance) -> Image {
+    let env = ClipEnv { w: 160, h: 90, fps: 24.0, secs: 1.0, now: 0.5, key, seq: (90, 160), pic };
+    let mut img = env.render(0.5, 1.0);
+    crate::effects::apply(&mut img, ar, &FxCtx { seconds: 0.5, env: Some(&env), ..cx() });
+    img
+}
+
+/// Pixels brighter than 0.5.
+fn bright(img: &Image) -> usize {
+    (0..img.h).flat_map(|y| (0..img.w).map(move |x| (x, y))).filter(|&(x, y)| img.get(x, y)[0] > 0.5).count()
+}
+
+#[test]
+fn a_masked_auto_reframe_zooms_inside_a_layer_smaller_than_the_frame() {
+    // The cover skips a masked Auto Reframe on the sequence's aspect, so the effect zooms inside
+    // the layer, to the frame's height: 160 / 90. An unmasked one whose cover is declined (the
+    // frame's centre off the picture) keeps Reframe Zoom's own 100 %.
+    fn disc(x: f64, y: f64, _t: f64) -> [f32; 3] {
+        if (x - 110.0).hypot(y - 45.0) < 10.0 { [0.8; 3] } else { [0.2; 3] }
+    }
+    let width = |img: &Image| (0..160).filter(|&x| img.get(x, 45)[0] > 0.5).count();
+    let masked = width(&reframed_in_band(disc, 0xBEF1, &masked_reframe()));
+    assert!(masked > 30, "the disc, 20 px wide, is {masked} px wide");
+    let unmasked = width(&reframed_in_band(disc, 0xBEF2, &inst("auto_reframe")));
+    assert!((19..=21).contains(&unmasked), "unmasked, the disc is {unmasked} px wide");
+}
+
+#[test]
+fn a_masked_auto_reframe_follows_the_subject_up_and_down_too() {
+    // near the top of the layer: the window moves up to it, so it stays in view
+    fn high(x: f64, y: f64, _t: f64) -> [f32; 3] {
+        if (x - 80.0).hypot(y - 10.0) < 4.0 { [0.8; 3] } else { [0.2; 3] }
+    }
+    let img = reframed_in_band(high, 0xBEF3, &masked_reframe());
+    assert!(bright(&img) > 0, "the disc left the layer");
+}
+
+/// A [`ClipEnv`] placed in the frame by `at` instead of at its top left.
+struct Placed {
+    clip: ClipEnv,
+    at: Affine,
+}
+impl FxEnv for Placed {
+    fn frame(&self, dt: f64, upto: &EffectInstance) -> Option<Image> {
+        self.clip.frame(dt, upto)
+    }
+    fn source_frame(&self, dt: f64, scale: f32) -> Option<Image> {
+        self.clip.source_frame(dt, scale)
+    }
+    fn track(&self, index: usize) -> Option<Image> {
+        self.clip.track(index)
+    }
+    fn layer_to_output(&self) -> Affine {
+        self.at
+    }
+    fn clip_seconds(&self) -> f64 {
+        self.clip.clip_seconds()
+    }
+    fn clip_offset(&self) -> f64 {
+        self.clip.clip_offset()
+    }
+    fn frame_rate(&self) -> f64 {
+        self.clip.frame_rate()
+    }
+    fn media_timecode(&self) -> String {
+        self.clip.media_timecode()
+    }
+    fn file_name(&self) -> String {
+        self.clip.file_name()
+    }
+    fn sequence_name(&self) -> String {
+        self.clip.sequence_name()
+    }
+    fn sequence_size(&self) -> (u32, u32) {
+        self.clip.sequence_size()
+    }
+    fn source_size(&self) -> (u32, u32) {
+        self.clip.source_size()
+    }
+    fn clip_key(&self) -> u64 {
+        self.clip.clip_key()
+    }
+}
+
+#[test]
+fn a_masked_auto_reframe_keeps_the_subject_in_the_part_of_the_layer_that_shows() {
+    // A 160 x 90 layer moved down a 90 x 160 frame (its point (80, 45) at (45, 179)): only its
+    // rows 0 to 26 show, and a subject near its top must stay in them.
+    fn high(x: f64, y: f64, _t: f64) -> [f32; 3] {
+        if (x - 80.0).hypot(y - 20.0) < 4.0 { [0.8; 3] } else { [0.2; 3] }
+    }
+    let env =
+        Placed { clip: ClipEnv { w: 160, h: 90, fps: 24.0, secs: 1.0, now: 0.5, key: 0xBEF4, seq: (90, 160), pic: high }, at: Affine::translate(-35.0, 134.0) };
+    let mut img = env.clip.render(0.5, 1.0);
+    crate::effects::apply(&mut img, &masked_reframe(), &FxCtx { seconds: 0.5, env: Some(&env), ..cx() });
+    let shown = (0..26).flat_map(|y| (35..125).map(move |x| (x, y))).filter(|&(x, y)| img.get(x, y)[0] > 0.5).count();
+    assert!(shown > 0, "the disc is out of the rows that show");
+}
+
 // ------------------------------------------------------------------ through the compositor
 
 mod pipeline {
@@ -1610,6 +1718,33 @@ mod pipeline {
         for (s2f, scale, aspect) in [(true, 100.0, 0), (false, fill, 0), (false, fill, 1)] {
             let d = max_diff(&reframed(Setup { scale_to_frame: s2f, scale, aspect, ..Setup::default() }), &plain);
             assert!(d < 1e-3, "scale to frame {s2f}, scale {scale}, aspect {aspect}: {d}");
+        }
+    }
+
+    #[test]
+    fn auto_reframe_puts_the_subject_where_position_says() {
+        // Auto Reframe moves the subject to the clip's centre. With Position 6 px right of the
+        // frame's centre, the reframed clip's centre stays 6 px right, as after Fill Frame; the
+        // zoom was about the point under the frame's centre, which moved it 6 x 1.78 px.
+        let r = FrameRate::FPS_24;
+        let mut p = Project::new("reframe");
+        let mut map = SourceMap::default();
+        let clip = add(&mut p, &mut map, GeneratorSource::new(Generator::Demo(DemoScene::OceanSunset), 64, 36, r, Tick(10 * TICKS_PER_SECOND)));
+        let seq = p.new_sequence("s", SequenceSettings { width: 36, height: 64, frame_rate: r, ..Default::default() }, 1, 0, None);
+        place(&mut p, seq, 0, clip, vec![inst("auto_reframe")]);
+        let ti = &mut p.sequence_mut(seq).unwrap().video_tracks[0].items[0];
+        ti.effect_mut("motion").unwrap().params.get_mut("position").unwrap().value = ParamValue::Vec2(Vec2::new(24.0, 32.0));
+        let s = p.sequence(seq).unwrap();
+        let it = &s.video_tracks[0].items[0];
+        let motion = crate::motion_matrix(s, it, (64, 36), None, it.source_in);
+        let cover = crate::reframe_cover(s, it, (64, 36), motion);
+        let centre = cover.apply(Vec2::new(32.0, 18.0));
+        assert!((centre.x - 24.0).abs() < 1e-6 && (centre.y - 32.0).abs() < 1e-6, "the clip's centre is at {centre:?}");
+        // and the picture still covers the frame
+        let inv = cover.inverse().unwrap();
+        for corner in [Vec2::new(0.0, 0.0), Vec2::new(36.0, 0.0), Vec2::new(0.0, 64.0), Vec2::new(36.0, 64.0)] {
+            let q = inv.apply(corner);
+            assert!((-1e-6..=64.0 + 1e-6).contains(&q.x) && (-1e-6..=36.0 + 1e-6).contains(&q.y), "corner {corner:?} maps to {q:?}");
         }
     }
 
