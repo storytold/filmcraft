@@ -523,6 +523,9 @@ impl eframe::App for FilmcraftApp {
         crate::framework::before_input(ctx, self);
         self.native_window_focused = Some(raw_input.focused);
         crate::framework::restore_dropped_paste_press(ctx, raw_input);
+        if !self.control_input_only {
+            panels::timeline::header_wheel(self, ctx, raw_input);
+        }
         crate::framework::note_press_suffix(ctx, &raw_input.events);
         crate::framework::note_escape(ctx, &raw_input.events);
     }

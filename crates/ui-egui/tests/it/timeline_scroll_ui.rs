@@ -85,3 +85,47 @@ fn repeated_home_and_end_keys_reveal_a_playhead_already_at_the_endpoint() {
         assert_eq!(d.view().0, manual_scroll);
     }
 }
+
+fn wheel(d: &mut Driver, target: &str, delta: egui::Vec2, modifiers: egui::Modifiers) {
+    let [x, y, w, h] = d.rect(target);
+    let pos = egui::pos2(x + w / 2., y + h / 2.);
+    d.harness.input_mut().events.push(egui::Event::PointerMoved(pos));
+    d.frames(1);
+    d.harness.input_mut().events.push(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta,
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Unknown,
+        modifiers,
+    });
+    d.frames(5);
+}
+
+#[test]
+fn shift_wheel_resizes_only_the_hovered_header_kind() {
+    let mut d = Driver::demo();
+    let heights = |d: &mut Driver| (d.app().ui.timeline.video_track_h, d.app().ui.timeline.audio_track_h);
+    d.set_view(1., 160.);
+    let original = heights(&mut d);
+    let view = d.view();
+    wheel(&mut d, "timeline.track.V1.target", egui::vec2(0., 40.), egui::Modifiers::SHIFT);
+    assert_eq!(heights(&mut d), (original.0 + 12., original.1));
+    wheel(&mut d, "timeline.track.A1.target", egui::vec2(-40., 0.), egui::Modifiers::SHIFT);
+    assert_eq!(heights(&mut d), (original.0 + 12., original.1 - 12.));
+    assert_eq!(d.view(), view);
+    wheel(&mut d, "timeline.tracks", egui::vec2(0., -40.), egui::Modifiers::SHIFT);
+    assert!(d.view().0 > view.0);
+    assert_eq!(heights(&mut d), (original.0 + 12., original.1 - 12.));
+}
+
+#[test]
+fn native_horizontal_wheel_scrolls_time_under_both_preferences() {
+    let mut d = Driver::demo();
+    for mode in ["vertical", "horizontal"] {
+        d.app().session.prefs.timeline.mouse_scrolling = mode.into();
+        d.set_view(2., 160.);
+        wheel(&mut d, "timeline.tracks", egui::vec2(-40., 0.), egui::Modifiers::NONE);
+        assert!(d.view().0 > 2., "{mode}");
+        assert_eq!(d.view().1, 160.);
+    }
+}

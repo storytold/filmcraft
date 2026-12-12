@@ -42,6 +42,7 @@ pub type PeakKey = (ItemId, usize);
 /// Session state of the Timeline.
 #[derive(Default)]
 pub struct TlState {
+    header_pass: Option<(u64, egui::LayerId, Rect)>,
     /// The cached waveform peaks.
     pub peaks: waveforms::PeakCache,
     /// The Duplicate Frame Markers.
@@ -80,6 +81,53 @@ impl TlState {
     pub fn lays_out(&self, sequence: Option<ItemId>) -> bool {
         sequence.is_some() && self.laid_out == sequence
     }
+}
+
+/// Consume only header height gestures before the scroll panes can also pan the timeline.
+/// Use the last displayed rows, including clipping, and follow pointer events in input order.
+pub(crate) fn header_wheel(app: &mut FilmcraftApp, ctx: &egui::Context, raw: &mut egui::RawInput) {
+    use super::keyboard::{HEIGHT_STEP, MAX_TRACK_H, MIN_TRACK_H};
+    use egui::{Event, MouseWheelUnit};
+    let Some((frame, layer, rect)) = app.tl.header_pass else { return };
+    if frame + 1 != ctx.cumulative_frame_nr() || !app.tl.lays_out(app.session.state.active_sequence) || !raw.focused {
+        return;
+    }
+    let mut pointer = ctx.pointer_hover_pos();
+    raw.events.retain(|event| {
+        let (unit, delta) = match event {
+            Event::PointerMoved(p) => {
+                pointer = Some(*p);
+                return true;
+            }
+            Event::PointerGone => {
+                pointer = None;
+                return true;
+            }
+            Event::MouseWheel { unit, delta, modifiers, .. } if modifiers.shift_only() => (*unit, *delta),
+            _ => return true,
+        };
+        let Some(p) = pointer.filter(|p| rect.contains(*p) && ctx.layer_id_at(*p) == Some(layer)) else { return true };
+        let Some(row) = app.tl.rows.iter().find(|r| r.visible.contains(p) && p.x < r.lane_left) else { return true };
+        // Some devices deliver Shift + a vertical wheel as a horizontal delta.
+        let amount = if delta.y != 0.0 { delta.y } else { delta.x };
+        let lines = match unit {
+            MouseWheelUnit::Point => amount / 40.0,
+            MouseWheelUnit::Line => amount,
+            MouseWheelUnit::Page => amount * 5.0,
+        };
+        if !lines.is_finite() || lines == 0.0 {
+            return true;
+        }
+        let view = &mut app.ui.timeline;
+        let height = match row.kind {
+            craft::timeline::TrackKind::Video => &mut view.video_track_h,
+            craft::timeline::TrackKind::Audio => &mut view.audio_track_h,
+            _ => return true,
+        };
+        *height = (*height + HEIGHT_STEP * lines).clamp(MIN_TRACK_H, MAX_TRACK_H);
+        ctx.request_repaint();
+        false
+    });
 }
 
 /// The framework tool for the app's tool; the monitor-only tools press as the Selection tool.
@@ -235,6 +283,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
             tv.fit_empty = (seq.duration().seconds() <= 0.0).then_some(tv.time.points_per_second);
         }
         app.ui.timeline.fit_requested = false;
+        app.tl.header_pass = Some((ctx.cumulative_frame_nr(), ui.layer_id(), rect.intersect(ui.clip_rect())));
         app.tl.rows = output.rows;
         app.tl.axis = output.axis;
         app.tl.zones = Some(output.zones);
