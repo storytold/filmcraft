@@ -218,6 +218,8 @@ pub struct FilmcraftApp {
     pub(crate) fired: Vec<craft::ui::runtime::commands::Fired>,
     /// The undo mark of each running value gesture, forgotten when it ends.
     pub(crate) edit_marks: HashMap<craft::behavior::GestureId, filmcraft_engine::UndoMark>,
+    /// The running Level or Pan gesture that moves several audio clips together.
+    pub(crate) group_shift: Option<panels::effect_controls::GroupShift>,
     /// Each running drag of a clip's Volume line between two keyframes: the level (dB) under the
     /// pointer when it began, and the media time and level of the two keyframes then.
     pub(crate) line_grabs: HashMap<craft::behavior::GestureId, (f64, Vec<(filmcraft_time::Tick, f64)>)>,

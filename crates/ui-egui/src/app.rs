@@ -49,6 +49,7 @@ impl FilmcraftApp {
             script_practice: None,
             fired: Vec::new(),
             edit_marks: Default::default(),
+            group_shift: None,
             line_grabs: Default::default(),
             corner_drag: None,
             holds: Default::default(),

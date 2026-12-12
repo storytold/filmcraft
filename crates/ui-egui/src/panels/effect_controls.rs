@@ -16,7 +16,7 @@ use crate::state::KeyframeRef;
 pub(crate) mod graphs;
 pub(crate) mod keys;
 mod properties;
-pub(crate) use properties::properties_panel;
+pub(crate) use properties::{GroupShift, properties_panel};
 pub(crate) mod rows;
 pub(crate) mod values;
 pub(crate) mod zoom;

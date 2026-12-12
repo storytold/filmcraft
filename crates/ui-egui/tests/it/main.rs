@@ -63,6 +63,7 @@ mod playback_clock_ui;
 mod playhead_step_ui;
 mod preview_resolution_ui;
 mod project_panel_ui;
+mod properties_multi_volume_ui;
 mod remix_ui;
 mod script_ui;
 mod scripted;
