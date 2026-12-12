@@ -395,6 +395,30 @@ fn style_strip(ui: &mut egui::Ui, tr: &filmcraft_project::CaptionTrack, menu: &S
                 actions.push(("captions.setStyle".into(), json!({"track": tr.id.0, "color": [r, g, b, st.color[3]]})));
             }
         }
+        // the wrap width as a percentage of the frame width, to one decimal so a saved 90.5 % shows as itself
+        let stored_wrap = (f64::from(st.max_width) * 1000.0).round() / 10.0;
+        // a captioned field: the bar keeps the caption with its field when it wraps
+        let wrap = craft::ui::form::Field::new(tl!("Wrap"))
+            .show(ui, |ui, _| {
+                craft::ui::text::NumberField::new(tl!("Caption wrap width"), Bind::given(Some(stored_wrap)))
+                    .range(5.0..=100.0)
+                    .scrub_step(0.5)
+                    .fixed_decimals(1)
+                    .unit("%")
+                    .automation_key("text.captions.style.maxWidth")
+                    .show(ui)
+            })
+            .inner;
+        // no output when the bar has not shown the field this frame
+        for event in wrap.iter().flat_map(|out| &out.events) {
+            // a drag back to where it started is no edit
+            if let EditEvent::Commit { after: Some(after), .. } | EditEvent::Set { after: Some(after), .. } = event
+                && after.is_finite()
+                && *after != stored_wrap
+            {
+                actions.push(("captions.setStyle".into(), json!({"track": tr.id.0, "maxWidth": after / 100.0})));
+            }
+        }
         let bg = craft::ui::choice::Checkbox::new(Bind::given(st.background)).label(tl!("Box")).automation_key("text.captions.style.background").show(ui);
         for event in &bg.events {
             if let EditEvent::Commit { after, .. } | EditEvent::Set { after, .. } = event {
