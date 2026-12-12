@@ -250,7 +250,7 @@ fn seq_canvas(project: &Project, seq: &Sequence, t: Tick, opts: RenderOptions, s
         }
         // transition covering t?
         if let Some(tr) = track.transitions.iter().find(|tr| tr.range().contains(t)) {
-            let [a, b] = transitions::inputs(track, tr, seq.frame_rate(), t);
+            let [a, b] = transitions::inputs(track, tr, seq.frame_rate());
             // An adjustment layer has no picture of its own: in a transition it is the frame below
             // with its effects, so a dissolve fades the effects in or out.
             let layer = |i: &TrackItem, below: &Image| -> Option<(Image, Blend)> {

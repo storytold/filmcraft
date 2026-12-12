@@ -6,39 +6,42 @@ use filmcraft_time::{FrameRate, Tick};
 
 /// The same clip geometry feeds the reference compositor and the GPU layer plan. A linear
 /// transform moving up to the cut keeps its velocity while the transition shows the handle.
-/// Temporary endpoint keys also let Transform's shutter sample the motion on either side of a frame.
-pub(crate) fn inputs<'a>(track: &'a Track, transition: &Transition, rate: FrameRate, t: Tick) -> [Option<Cow<'a, TrackItem>>; 2] {
+/// Use the same keys throughout the transition: Echo and Transform's shutter can sample the
+/// handle even when the frame being rendered is still inside the clip.
+pub(crate) fn inputs<'a>(track: &'a Track, transition: &Transition, rate: FrameRate) -> [Option<Cow<'a, TrackItem>>; 2] {
     [transition.from, transition.to].map(|id| {
         let item = track.item(id?).filter(|it| it.enabled)?;
-        // A subframe edit may sit between two sequence frame boundaries.
-        let first_frame = rate.tick_of(rate.frame_at(item.start - Tick(1)) + 1).min(item.end());
-        let last_frame = rate.tick_of(rate.frame_at(item.end() - Tick(1))).max(item.start);
-        let (edge, inside, target) = if t <= first_frame && transition.start < item.start {
-            (item.start, first_frame, transition.start)
-        } else if t >= last_frame && transition.end() > item.end() {
-            (item.end(), last_frame, transition.end())
-        } else {
-            return Some(Cow::Borrowed(item));
-        };
-        let (edge, inside, target) = (item.effect_time_at(edge), item.effect_time_at(inside), item.effect_time_at(target));
         let mut input = Cow::Borrowed(item);
-        if target == edge {
-            return Some(input); // Hold Filters freezes transform time as well as the picture.
+        // A subframe edit may sit between two sequence frame boundaries.
+        if transition.start < item.start {
+            let first_frame = rate.tick_of(rate.frame_at(item.start - Tick(1)) + 1).min(item.end());
+            extend(item, &mut input, item.start, first_frame, transition.start);
         }
-        let edge_keys = edge.min(inside)..=edge.max(inside);
-        for (index, fx) in item.effects.iter().enumerate().filter(|(_, fx)| fx.enabled && matches!(fx.effect.as_str(), "motion" | "transform")) {
-            for (name, param) in &fx.params {
-                if param.keyframes.len() >= 2
-                    && matches!(name.as_str(), "position" | "anchor" | "rotation" | "scale" | "scale_width" | "scale_height" | "skew" | "skew_axis")
-                    && let Some(key) = continued_key(param, &edge_keys, target, fx.def().and_then(|def| def.param(name)).map(|p| &p.kind))
-                    && let Some(p) = input.to_mut().effects[index].param_mut(name)
-                {
-                    p.put_keyframe(key.time, key.value);
-                }
-            }
+        if transition.end() > item.end() {
+            let last_frame = rate.tick_of(rate.frame_at(item.end() - Tick(1))).max(item.start);
+            extend(item, &mut input, item.end(), last_frame, transition.end());
         }
         Some(input)
     })
+}
+
+fn extend(item: &TrackItem, input: &mut Cow<'_, TrackItem>, edge: Tick, inside: Tick, target: Tick) {
+    let (edge, inside, target) = (item.effect_time_at(edge), item.effect_time_at(inside), item.effect_time_at(target));
+    if target == edge {
+        return; // Hold Filters freezes transform time as well as the picture.
+    }
+    let edge_keys = edge.min(inside)..=edge.max(inside);
+    for (index, fx) in item.effects.iter().enumerate().filter(|(_, fx)| fx.enabled && matches!(fx.effect.as_str(), "motion" | "transform")) {
+        for (name, param) in &fx.params {
+            if param.keyframes.len() >= 2
+                && matches!(name.as_str(), "position" | "anchor" | "rotation" | "scale" | "scale_width" | "scale_height" | "skew" | "skew_axis")
+                && let Some(key) = continued_key(param, &edge_keys, target, fx.def().and_then(|def| def.param(name)).map(|p| &p.kind))
+                && let Some(p) = input.to_mut().effects[index].param_mut(name)
+            {
+                p.put_keyframe(key.time, key.value);
+            }
+        }
+    }
 }
 
 /// Only extend an outer key on the cut or the last displayed frame. A key in the handle, a

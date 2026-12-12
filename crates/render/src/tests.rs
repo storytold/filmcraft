@@ -216,6 +216,39 @@ fn cross_dissolve_continues_outgoing_zoom_and_incoming_movement_through_the_cut(
 }
 
 #[test]
+fn echo_samples_the_same_transform_curve_throughout_a_dissolve() {
+    let (mut p, red, _, seq, map) = setup();
+    let rate = FrameRate::FPS_24;
+    let id = place(&mut p, seq, 0, red, 0, 48);
+    let track = &mut p.sequence_mut(seq).unwrap().video_tracks[0];
+    let mut transform = filmcraft_project::find_effect("transform").unwrap().instance();
+    let position = transform.param_mut("position").unwrap();
+    // The matte's left edge starts at x=120 and moves left two pixels per frame.
+    position.put_keyframe(rate.tick_of(0), ParamValue::Vec2(Vec2::new(280.0, 90.0)));
+    position.put_keyframe(rate.tick_of(47), ParamValue::Vec2(Vec2::new(186.0, 90.0)));
+    let mut echo = filmcraft_project::find_effect("echo").unwrap().instance();
+    echo.param_mut("time").unwrap().value = ParamValue::Float(5.0 / rate.as_f64());
+    track.item_mut(id).unwrap().effects.extend([transform, echo]);
+    track.transitions.push(filmcraft_project::Transition {
+        id: filmcraft_project::TransitionId(999),
+        effect: filmcraft_project::find_effect("cross_dissolve").unwrap().instance(),
+        start: rate.tick_of(36),
+        duration: rate.tick_of(24),
+        from: Some(id),
+        to: None,
+        align: Default::default(),
+        reverse: false,
+    });
+
+    // The echo leads the matte by five frames, sampling frames 51 and 52 in the handle.
+    for (frame, expected) in [(46, 18), (47, 16)] {
+        let image = render_sequence(&p, seq, rate.tick_of(frame), RenderOptions::default(), &map);
+        let left_edge = (0..image.w).find(|&x| image.get(x, 90)[3] > 0.05);
+        assert_eq!(left_edge, Some(expected), "echo at frame {frame}");
+    }
+}
+
+#[test]
 fn audio_mix_bars_tone() {
     let mut p = Project::new("a");
     let g = GeneratorSource::new(Generator::BarsAndTone, 64, 36, FrameRate::FPS_24, Tick(5 * TICKS_PER_SECOND));

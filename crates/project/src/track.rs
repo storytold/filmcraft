@@ -286,6 +286,20 @@ impl Transition {
     pub fn range(&self) -> TimeRange {
         TimeRange::new(self.start, self.duration)
     }
+    /// Time spent fading each picture, excluding the solid colour at the centre of a dip.
+    /// The two fades are symmetric, including when the transition plays in reverse.
+    fn dip_fade_duration(&self) -> Option<Tick> {
+        match self.effect.effect.as_str() {
+            "dip_to_black" | "dip_to_white" | "dip_to_black_legacy" | "dip_to_white_legacy" => Some(self.duration.mul_ratio(1, 2)),
+            "dip_to_color" => {
+                // Match the percentage and non-finite fallback in the transition renderer.
+                let percent = self.effect.f64_at("hold", Tick::ZERO) as f32;
+                let hold = if percent.is_finite() { (percent / 100.0).clamp(0.0, 0.9) } else { 0.0 };
+                Some(Tick((self.duration.0 as f64 * f64::from((1.0 - hold) / 2.0)).round() as i64))
+            }
+            _ => None,
+        }
+    }
     /// Progress 0..1 at timeline `t`.
     pub fn progress(&self, t: Tick) -> f64 {
         if self.duration.0 <= 0 {
@@ -355,15 +369,12 @@ impl Track {
             if tr.duration <= Tick::ZERO || (tr.from != Some(item.id) && tr.to != Some(item.id)) {
                 continue;
             }
-            // A dip shows A up to the solid colour, then B. On an off-centre dip the
-            // midpoint can also shorten a clip's visible span relative to the edit.
-            let effect = tr.effect.effect.as_str();
-            let midpoint =
-                matches!(effect.strip_suffix("_legacy").unwrap_or(effect), "dip_to_black" | "dip_to_white").then(|| tr.start + tr.duration.mul_ratio(1, 2));
+            // A dip can also shorten the visible span when it is off-centre or holds a colour.
+            let fade = tr.dip_fade_duration();
             if tr.from == Some(item.id) {
-                end = midpoint.unwrap_or_else(|| end.max(tr.end()));
+                end = fade.map_or_else(|| end.max(tr.end()), |d| tr.start + d);
             } else {
-                start = midpoint.unwrap_or_else(|| start.min(tr.start));
+                start = fade.map_or_else(|| start.min(tr.start), |d| tr.end() - d);
             }
         }
         TimeRange::from_bounds(start, end.max(start))
