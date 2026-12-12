@@ -279,7 +279,7 @@ fn factory_with(
 fn hevc_factory(w: u32, h: u32, rate: FrameRate, s: &ExportSettings) -> Option<Result<Box<dyn VideoEncoder>>> {
     let declined = |why: &str| {
         log::info!("hardware H.265 encoding declined: {why}");
-        filmcraft_export::note_hw_encode_declined_by("nvenc", why);
+        filmcraft_export::note_hw_encode_declined_by("NVENC", why);
         Some(Err(ExportError::Unsupported(format!("H.265 export with NVENC: {why}"))))
     };
     let cfg = match config(Format::Hevc, w, h, rate, s) {

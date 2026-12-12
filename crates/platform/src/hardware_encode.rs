@@ -368,7 +368,7 @@ mod tests {
     fn the_encoder_names_itself_videotoolbox() {
         match HardwareEncoder::open(config()) {
             Ok(enc) => {
-                assert_eq!(enc.name(), "VideoToolbox");
+                assert_eq!(enc.hardware(), Some("VideoToolbox"));
                 assert_eq!(enc.id(), "videotoolbox", "the stable identifier");
             }
             Err(why) => eprintln!("SKIPPED: no VideoToolbox hardware encoder ({why})"),

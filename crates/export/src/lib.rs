@@ -159,7 +159,7 @@ pub struct Report {
     /// "videotoolbox", "media_foundation". A consumer compares this; `encoder` is the
     /// readable text. An image sequence, and every report that is not an export, leaves it
     /// empty.
-    #[serde(default, skip_serializing_if = "String::is_empty")]
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub encoder_id: String,
     /// What the user should know about how the export ran: hardware encoding asked for, but the
     /// software encoder ran instead (and why, when the hardware encoder said).

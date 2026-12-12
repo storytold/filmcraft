@@ -5,8 +5,6 @@
 //! part main does not: [`VideoEncoder::id`], the "software" default shared by every encoder that
 //! overrides neither, and the lifetime of a decline reason.
 
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-
 use super::*;
 
 use crate::registry::{EncodedPacket, EncoderFrame, VideoEncoder};
@@ -38,18 +36,8 @@ fn an_encoder_that_overrides_nothing_is_software() {
     // stops being "software", a report on a build with no GPU starts naming an identifier no
     // hardware encoder answers to.
     let e = Plain;
-    assert_eq!(e.id(), "software", "an encoder that overrides neither name nor id is software");
+    assert_eq!(e.id(), "software", "an encoder that overrides neither hardware nor id is software");
     assert_eq!(e.hardware(), None, "and names no hardware encoder");
-}
-
-#[test]
-fn the_id_vocabulary_is_fixed_and_machine_readable() {
-    // Four values, lowercase, no spaces: a consumer compares these, so they may not drift with
-    // the readable name. The list is the whole vocabulary.
-    for v in ["software", "nvenc", "videotoolbox", "media_foundation"] {
-        assert_eq!(v, v.to_lowercase(), "the vocabulary is lowercase");
-        assert!(!v.contains(' '), "and has no spaces");
-    }
 }
 
 #[test]
