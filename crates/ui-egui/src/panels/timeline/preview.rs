@@ -79,7 +79,7 @@ pub(super) struct CarriedMove {
 /// selects nothing, and the clip it names still takes its group and linked partners, as selecting it
 /// would have. A copy (Alt) takes only what is named. The widget limits the move by the clips it
 /// names, so the partners' own limits are applied here: none goes before zero, which would shift it
-/// against the others, and where one has no track to go to, the partners of its kind keep theirs.
+/// against the others, and the clips of a kind go no further than the one nearest the outer track.
 pub(super) fn carried_move(app: &FilmcraftApp, seq: &Sequence, named: &[ClipId], delta: Tick, track_delta: i32, copy: bool) -> CarriedMove {
     let land = |c: ClipId, rows: i32| seq.find_item(c).and_then(|(tid, _)| shift_track(seq, tid, rows));
     let partners: Vec<ClipId> = if copy || named.iter().any(|c| app.session.state.selection.contains(c)) {
@@ -87,23 +87,27 @@ pub(super) fn carried_move(app: &FilmcraftApp, seq: &Sequence, named: &[ClipId],
     } else {
         filmcraft_engine::commands::with_groups_and_links(&app.session, named).into_iter().filter(|c| !named.contains(c)).collect()
     };
-    let mut clips: Vec<(ClipId, Option<TrackId>)> = named.iter().map(|&c| (c, land(c, track_delta))).collect();
     if partners.is_empty() {
+        let clips = named.iter().map(|&c| (c, land(c, track_delta))).collect();
         return CarriedMove { clips, delta, collides: false };
     }
+    // (clip, whether it is on a video track, its row, the rows there are)
     let place = |c: ClipId| {
         let (tid, _) = seq.find_item(c)?;
         let video = seq.video_tracks.iter().position(|t| t.id == tid).map(|row| (true, row, seq.video_tracks.len()));
         video.or_else(|| seq.audio_tracks.iter().position(|t| t.id == tid).map(|row| (false, row, seq.audio_tracks.len())))
     };
-    let fits = |row: usize, rows: usize| usize::try_from(row as i64 + i64::from(track_delta)).is_ok_and(|to| to < rows);
-    let places: Vec<(ClipId, Option<(bool, usize, usize)>)> = partners.iter().map(|&c| (c, place(c))).collect();
-    let kind_fits = |video: bool| places.iter().filter_map(|(_, at)| *at).filter(|at| at.0 == video).all(|(_, row, rows)| fits(row, rows));
-    let (video_fits, audio_fits) = (kind_fits(true), kind_fits(false));
-    for &(c, at) in &places {
-        let fits = if at.is_some_and(|(video, ..)| video) { video_fits } else { audio_fits };
-        clips.push((c, land(c, if fits { track_delta } else { 0 })));
-    }
+    let places: Vec<(ClipId, Option<(bool, usize, usize)>)> = named.iter().chain(&partners).map(|&c| (c, place(c))).collect();
+    // the clips of a kind go as many rows as all of them can, so they keep their rows to each other
+    let rows = |video: bool| {
+        places.iter().filter_map(|(_, at)| *at).filter(|at| at.0 == video).fold(track_delta, |delta, (_, row, rows)| {
+            let last = rows.saturating_sub(1) as i32;
+            delta.clamp(-(row as i32), last - row as i32)
+        })
+    };
+    let (video_rows, audio_rows) = (rows(true), rows(false));
+    let clips: Vec<(ClipId, Option<TrackId>)> =
+        places.iter().map(|&(c, at)| (c, land(c, if at.is_some_and(|(video, ..)| video) { video_rows } else { audio_rows }))).collect();
     let spans: Vec<(TrackId, Tick, Tick)> = clips.iter().filter_map(|&(c, to)| seq.find_item(c).and_then(|(_, it)| Some((to?, it.start, it.end())))).collect();
     let first = spans.iter().map(|s| s.1).min().unwrap_or(Tick::ZERO);
     let collides = spans.iter().enumerate().any(|(i, a)| spans[..i].iter().any(|b| a.0 == b.0 && a.1 < b.2 && b.1 < a.2));
