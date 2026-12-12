@@ -13,8 +13,13 @@ fn range(s: &Session, c: ClipId) -> (Tick, Tick) {
 
 /// Three 48-frame clips in a row, pictures on V1 and their linked sounds on A1: [(picture, sound); 3].
 fn three_clips(s: &mut Session) -> [(ClipId, ClipId); 3] {
+    three_clips_on(s, 1)
+}
+
+/// [`three_clips`] in a sequence with `video` video tracks.
+fn three_clips_on(s: &mut Session, video: usize) -> [(ClipId, ClipId); 3] {
     s.execute("file.openDemoProject", json!({})).unwrap();
-    s.execute("file.newSequence", json!({"name": "Speed", "video": 1, "audio": 1})).unwrap();
+    s.execute("file.newSequence", json!({"name": "Speed", "video": video, "audio": 1})).unwrap();
     let rate = s.sequence_rate();
     let item = s.project.items.values().find(|i| i.has_video() && i.has_audio() && i.as_media().is_some()).map(|i| i.id).unwrap();
     for n in 0..3 {
@@ -195,4 +200,305 @@ fn maintain_audio_pitch_leaves_a_locked_linked_sound_alone() {
     s.execute("clip.speedDuration", json!({"clips": [picture.0], "speed": 150, "maintainPitch": true})).unwrap();
     assert!(flag(&s, picture), "the picture's own setting changes");
     assert!(!flag(&s, sound), "the locked sound keeps its setting");
+}
+
+/// With Ripple Sequence Markers on, a ripple speed change moves the markers on the later clips
+/// with them: later by the added length when slower, earlier when faster. A marker before the
+/// clip stays, and so does every marker when Ripple Edit is off.
+#[test]
+fn speed_with_ripple_ripples_sequence_markers() {
+    for (speed, ripple) in [(50, true), (200, true), (50, false)] {
+        let mut s = Session::default();
+        let [_, (picture2, _), (picture3, _)] = three_clips(&mut s);
+        s.state.ripple_sequence_markers = true;
+        let f = |n: i64| s.sequence_rate().tick_of(n);
+        let (early, late) = (f(10), f(120));
+        for (name, at) in [("early", early), ("late", late)] {
+            s.execute("markers.add", json!({"time": at.0, "name": name})).unwrap();
+        }
+        let next_before = range(&s, picture3).0;
+        s.execute("clip.speedDuration", json!({"clips": [picture2.0], "speed": speed, "ripple": ripple})).unwrap();
+        let moved = range(&s, picture3).0 - next_before;
+        let q = s.active_sequence().unwrap();
+        let at = |name: &str| q.markers.iter().find(|m| m.name == name).map(|m| m.start);
+        assert_eq!(at("early"), Some(early), "speed {speed}, ripple {ripple}: a marker before the clip stays");
+        assert_eq!(at("late"), Some(late + moved), "speed {speed}, ripple {ripple}: a later marker moves as far as the next clip");
+    }
+}
+
+/// A ripple speed-up deletes the markers over the part of the clip's old range it no longer
+/// covers, as a ripple trim of its Out point does. The second clip runs 48–96, so at 200% it ends
+/// at 72: markers at 72 and 95 go, 71 stays and 96 moves to 72.
+#[test]
+fn speed_up_with_ripple_deletes_markers_over_the_removed_tail() {
+    let mut s = Session::default();
+    let [_, (picture2, _), _] = three_clips(&mut s);
+    s.state.ripple_sequence_markers = true;
+    let rate = s.sequence_rate();
+    let f = |n: i64| rate.tick_of(n);
+    for n in [71, 72, 95, 96] {
+        s.execute("markers.add", json!({"time": f(n).0, "name": format!("m{n}")})).unwrap();
+    }
+    s.execute("clip.speedDuration", json!({"clips": [picture2.0], "speed": 200, "ripple": true})).unwrap();
+    let q = s.active_sequence().unwrap();
+    let marks: Vec<_> = q.markers.iter().map(|m| (m.name.as_str(), m.start)).collect();
+    assert_eq!(marks, [("m71", f(71)), ("m96", f(72))], "71 stays, 72 and 95 go, 96 moves back 24 frames");
+}
+
+/// With Ripple Sequence Markers off, a ripple speed change still moves the later clips but leaves
+/// every marker where it was.
+#[test]
+fn speed_with_ripple_and_marker_ripple_off_leaves_markers() {
+    let mut s = Session::default();
+    let [_, (picture2, _), (picture3, _)] = three_clips(&mut s);
+    s.state.ripple_sequence_markers = false;
+    let rate = s.sequence_rate();
+    let f = |n: i64| rate.tick_of(n);
+    let (early, late) = (f(10), f(120));
+    for (name, at) in [("early", early), ("late", late)] {
+        s.execute("markers.add", json!({"time": at.0, "name": name})).unwrap();
+    }
+    let next_before = range(&s, picture3).0;
+    s.execute("clip.speedDuration", json!({"clips": [picture2.0], "speed": 50, "ripple": true})).unwrap();
+    assert_eq!(range(&s, picture3).0 - next_before, f(48), "the next clip moves 48 frames later");
+    let q = s.active_sequence().unwrap();
+    let at = |name: &str| q.markers.iter().find(|m| m.name == name).map(|m| m.start);
+    assert_eq!((at("early"), at("late")), (Some(early), Some(late)), "both markers stay");
+}
+
+/// A split edit sped up with ripple: the sound runs 12 frames past its picture. The markers move
+/// from the earlier member end, the picture's, by the picture's change, as far as the next picture,
+/// whichever clip of the pair is picked. Picking the sound rippled the markers from the sound's
+/// end and left the markers over the next picture behind it.
+#[test]
+fn speed_up_with_ripple_on_a_split_edit_moves_markers_whichever_clip_is_picked() {
+    for pick_sound in [false, true] {
+        let mut s = Session::default();
+        let [_, (picture2, sound2), (picture3, sound3)] = three_clips(&mut s);
+        let rate = s.sequence_rate();
+        let f = |n: i64| rate.tick_of(n);
+        s.execute("sequence.linkedSelection", json!({"on": false})).unwrap();
+        s.execute("timeline.trim", json!({"clip": sound3.0, "edge": "in", "mode": "regular", "deltaFrames": 12})).unwrap();
+        s.execute("timeline.trim", json!({"clip": sound2.0, "edge": "out", "mode": "regular", "deltaFrames": 12})).unwrap();
+        s.execute("sequence.linkedSelection", json!({"on": true})).unwrap();
+        s.state.ripple_sequence_markers = true;
+        for n in [80, 100, 130] {
+            s.execute("markers.add", json!({"time": f(n).0, "name": format!("m{n}")})).unwrap();
+        }
+        let pick = if pick_sound { sound2 } else { picture2 };
+        s.execute("clip.speedDuration", json!({"clips": [pick.0], "speed": 200, "ripple": true})).unwrap();
+        s.active_sequence().unwrap().check().unwrap();
+        assert_eq!(range(&s, picture3).0, f(72), "the next picture moves back 24 frames");
+        let q = s.active_sequence().unwrap();
+        let marks: Vec<_> = q.markers.iter().map(|m| (m.name.as_str(), m.start)).collect();
+        assert_eq!(marks, [("m100", f(76)), ("m130", f(106))], "sound picked: {pick_sound}");
+    }
+}
+
+/// A split edit sped up with ripple, with an unlinked clip and a marker at frame 100 on V2. V2 has
+/// Sync Lock on and holds no member, so its later clip moves from the same point as the markers,
+/// whichever clip of the pair is picked. Picking the sound moved the markers from the picture's end
+/// and V2 from the sound's end, so the marker left the clip it sat on.
+#[test]
+fn speed_up_with_ripple_on_a_split_edit_moves_a_sync_locked_track_with_the_markers() {
+    for pick_sound in [false, true] {
+        let mut s = Session::default();
+        let [_, (picture2, sound2), (picture3, sound3)] = three_clips_on(&mut s, 2);
+        let rate = s.sequence_rate();
+        let f = |n: i64| rate.tick_of(n);
+        s.execute("sequence.linkedSelection", json!({"on": false})).unwrap();
+        s.execute("timeline.trim", json!({"clip": sound3.0, "edge": "in", "mode": "regular", "deltaFrames": 12})).unwrap();
+        s.execute("timeline.trim", json!({"clip": sound2.0, "edge": "out", "mode": "regular", "deltaFrames": 12})).unwrap();
+        s.execute("sequence.linkedSelection", json!({"on": true})).unwrap();
+        let item = s.project.items.values().find(|i| i.has_video() && i.as_media().is_some()).map(|i| i.id).unwrap();
+        s.execute("timeline.place", json!({"item": item.0, "frame": 100, "track": "V2", "audio": false, "sourceIn": f(48).0, "duration": f(10).0})).unwrap();
+        let later = s.active_sequence().unwrap().video_tracks[1].items[0].id;
+        assert!(s.active_sequence().unwrap().video_tracks[1].sync_lock, "V2 has Sync Lock on");
+        s.state.ripple_sequence_markers = true;
+        s.execute("markers.add", json!({"time": f(100).0, "name": "m100"})).unwrap();
+        let pick = if pick_sound { sound2 } else { picture2 };
+        s.execute("clip.speedDuration", json!({"clips": [pick.0], "speed": 200, "ripple": true})).unwrap();
+        let q = s.active_sequence().unwrap();
+        q.check().unwrap();
+        let marker = q.markers.iter().find(|m| m.name == "m100").map(|m| m.start);
+        assert_eq!(range(&s, picture3).0, f(72), "the next picture moves back 24 frames");
+        assert_eq!((range(&s, later).0, marker), (f(76), Some(f(76))), "the V2 clip and its marker move together, sound picked: {pick_sound}");
+    }
+}
+
+/// A pair and two unlinked clips on V2, which has Sync Lock on: `split` makes the pair's sound run
+/// 12 frames past its picture (48–96 and 48–108), `long` puts CodeRabbit's single 100-frame clip at
+/// 0 with its sound running to 112 instead of the three 48-frame clips. Returns the picture, its
+/// sound and the V2 clips, in the order given.
+fn pair_with_v2(s: &mut Session, split: bool, long: bool, v2: &[(i64, i64)]) -> (ClipId, ClipId, Vec<ClipId>) {
+    let (picture, sound) = if long {
+        s.execute("file.openDemoProject", json!({})).unwrap();
+        s.execute("file.newSequence", json!({"name": "Speed", "video": 2, "audio": 1})).unwrap();
+        let rate = s.sequence_rate();
+        let item = s.project.items.values().find(|i| i.has_video() && i.has_audio() && i.as_media().is_some()).map(|i| i.id).unwrap();
+        s.execute("timeline.place", json!({"item": item.0, "frame": 0, "sourceIn": 0, "duration": rate.tick_of(100).0})).unwrap();
+        let q = s.active_sequence().unwrap();
+        (q.video_tracks[0].items[0].id, q.audio_tracks[0].items[0].id)
+    } else {
+        let [_, pair, _] = three_clips_on(s, 2);
+        pair
+    };
+    if split || long {
+        s.execute("sequence.linkedSelection", json!({"on": false})).unwrap();
+        if !long {
+            let sound3 = s.active_sequence().unwrap().audio_tracks[0].items[2].id;
+            s.execute("timeline.trim", json!({"clip": sound3.0, "edge": "in", "mode": "regular", "deltaFrames": 12})).unwrap();
+        }
+        s.execute("timeline.trim", json!({"clip": sound.0, "edge": "out", "mode": "regular", "deltaFrames": 12})).unwrap();
+        s.execute("sequence.linkedSelection", json!({"on": true})).unwrap();
+    }
+    let rate = s.sequence_rate();
+    let item = s.project.items.values().find(|i| i.has_video() && i.as_media().is_some()).map(|i| i.id).unwrap();
+    let mut placed = Vec::new();
+    for (a, b) in v2 {
+        let before: Vec<ClipId> = s.active_sequence().unwrap().video_tracks[1].items.iter().map(|i| i.id).collect();
+        s.execute(
+            "timeline.place",
+            json!({"item": item.0, "frame": a, "track": "V2", "audio": false, "sourceIn": rate.tick_of(48).0, "duration": rate.tick_of(b - a).0}),
+        )
+        .unwrap();
+        placed.push(s.active_sequence().unwrap().video_tracks[1].items.iter().map(|i| i.id).find(|i| !before.contains(i)).unwrap());
+    }
+    assert!(s.active_sequence().unwrap().video_tracks[1].sync_lock, "V2 has Sync Lock on");
+    (picture, sound, placed)
+}
+
+/// A ripple speed-up with an unlinked clip on sync-locked V2 across the stretch the pair's tail
+/// closes refuses with a sync-lock conflict, as a ripple trim does, whichever clip of the pair is
+/// picked. The V2 clip stayed put while the clip after it moved past it (CodeRabbit's case and a
+/// pair without a split edit), or the edit failed with a bare overlap error.
+#[test]
+fn speed_up_with_ripple_is_refused_when_a_sync_locked_clip_crosses_the_closing_stretch() {
+    let cases = [
+        ("one 100-frame clip, sound to 112", false, true, [(80, 105), (110, 120)]),
+        ("a pair without a split edit", false, false, [(90, 100), (100, 110)]),
+        ("a split edit", true, false, [(90, 100), (100, 110)]),
+        ("a split edit, the later clip landing on the earlier", true, false, [(80, 105), (110, 120)]),
+    ];
+    for (name, split, long, v2) in cases {
+        for pick_sound in [false, true] {
+            let mut s = Session::default();
+            let (picture, sound, _) = pair_with_v2(&mut s, split, long, &v2);
+            s.state.ripple_sequence_markers = true;
+            let before = s.project.clone();
+            let pick = if pick_sound { sound } else { picture };
+            let e = s.execute("clip.speedDuration", json!({"clips": [pick.0], "speed": 200, "ripple": true})).unwrap_err();
+            let label = format!("{name}, sound picked: {pick_sound}");
+            assert!(e.to_string().contains("would break sync: V2 is sync-locked"), "{label}: {e}");
+            assert_eq!(*s.project, *before, "{label}: a refused edit changes nothing");
+        }
+    }
+}
+
+/// A clip on sync-locked V2 that ends where the closing stretch starts is not in the way: the
+/// speed-up goes ahead and the later V2 clip moves back with the next picture.
+#[test]
+fn speed_up_with_ripple_goes_ahead_when_a_sync_locked_clip_ends_before_the_stretch() {
+    for pick_sound in [false, true] {
+        let mut s = Session::default();
+        let (picture, sound, v2) = pair_with_v2(&mut s, true, false, &[(40, 72), (100, 110)]);
+        let rate = s.sequence_rate();
+        let f = |n: i64| rate.tick_of(n);
+        let pick = if pick_sound { sound } else { picture };
+        s.execute("clip.speedDuration", json!({"clips": [pick.0], "speed": 200, "ripple": true})).unwrap();
+        s.active_sequence().unwrap().check().unwrap();
+        assert_eq!((range(&s, v2[0]), range(&s, v2[1]).0), ((f(40), f(72)), f(76)), "sound picked: {pick_sound}");
+    }
+}
+
+/// A ripple slow-down closes nothing, so a clip on sync-locked V2 across the pair's old end stays
+/// put and the later V2 clip moves on by the pair's added length.
+#[test]
+fn slow_down_with_ripple_leaves_a_sync_locked_clip_across_the_old_end() {
+    for pick_sound in [false, true] {
+        let mut s = Session::default();
+        let (picture, sound, v2) = pair_with_v2(&mut s, false, false, &[(90, 100), (100, 110)]);
+        let rate = s.sequence_rate();
+        let f = |n: i64| rate.tick_of(n);
+        let pick = if pick_sound { sound } else { picture };
+        s.execute("clip.speedDuration", json!({"clips": [pick.0], "speed": 50, "ripple": true})).unwrap();
+        s.active_sequence().unwrap().check().unwrap();
+        assert_eq!((range(&s, v2[0]).0, range(&s, v2[1]).0), (f(90), f(148)), "sound picked: {pick_sound}");
+    }
+}
+
+/// Clips with no links, each on its own track as `(track, first frame, end frame)`, in a sequence
+/// with two video tracks and one audio track, all sync-locked. Returns the clips in the order given.
+fn unlinked_clips(s: &mut Session, clips: &[(&str, i64, i64)]) -> Vec<ClipId> {
+    s.execute("file.openDemoProject", json!({})).unwrap();
+    s.execute("file.newSequence", json!({"name": "Speed", "video": 2, "audio": 1})).unwrap();
+    let rate = s.sequence_rate();
+    let item = s.project.items.values().find(|i| i.has_video() && i.has_audio() && i.as_media().is_some()).map(|i| i.id).unwrap();
+    let ids = |s: &Session| -> Vec<ClipId> { s.active_sequence().unwrap().all_tracks().flat_map(|t| t.items.iter().map(|i| i.id)).collect() };
+    let mut placed = Vec::new();
+    for (track, a, b) in clips {
+        let before = ids(s);
+        let mut p = json!({"item": item.0, "frame": a, "track": track, "sourceIn": rate.tick_of(48).0, "duration": rate.tick_of(b - a).0});
+        if track.starts_with('V') {
+            p["audio"] = json!(false);
+        }
+        s.execute("timeline.place", p).unwrap();
+        placed.push(ids(s).into_iter().find(|i| !before.contains(i)).unwrap());
+    }
+    let q = s.active_sequence().unwrap();
+    assert!(q.all_tracks().all(|t| t.sync_lock), "every track has Sync Lock on");
+    assert!(q.all_tracks().flat_map(|t| t.items.iter()).all(|i| i.link.is_none()), "no clip is linked");
+    placed
+}
+
+/// Two selected clips with no link between them change in separate groups. Each sat in the
+/// stretch the other's speed-up closes, so the edit refused with a sync-lock conflict, whichever
+/// clip came first. Both clips change in the same command, so nothing is in the way.
+#[test]
+fn speed_up_with_ripple_on_two_selected_clips_without_a_link_goes_ahead() {
+    let cases = [("both 0–100", (0, 100), (0, 100), (50, 50)), ("V1 0–100, A1 20–70", (0, 100), (20, 70), (50, 45))];
+    for (name, v1, a1, (v1_end, a1_end)) in cases {
+        for reversed in [false, true] {
+            let mut s = Session::default();
+            let c = unlinked_clips(&mut s, &[("V1", v1.0, v1.1), ("A1", a1.0, a1.1)]);
+            let rate = s.sequence_rate();
+            let f = |n: i64| rate.tick_of(n);
+            let order: Vec<u64> = if reversed { vec![c[1].0, c[0].0] } else { vec![c[0].0, c[1].0] };
+            s.execute("clip.speedDuration", json!({"clips": order, "speed": 200, "ripple": true})).unwrap();
+            s.active_sequence().unwrap().check().unwrap();
+            let label = format!("{name}, reversed: {reversed}");
+            assert_eq!((range(&s, c[0]), range(&s, c[1])), ((f(v1.0), f(v1_end)), (f(a1.0), f(a1_end))), "{label}");
+        }
+    }
+}
+
+/// An unselected clip in the closing stretch on a sync-locked track still refuses the edit when
+/// two selected clips change speed, whichever comes first.
+#[test]
+fn speed_up_with_ripple_on_two_selected_clips_is_refused_when_an_unselected_clip_is_in_the_way() {
+    for reversed in [false, true] {
+        let mut s = Session::default();
+        let c = unlinked_clips(&mut s, &[("V1", 0, 100), ("A1", 0, 100), ("V2", 60, 90)]);
+        let before = s.project.clone();
+        let order: Vec<u64> = if reversed { vec![c[1].0, c[0].0] } else { vec![c[0].0, c[1].0] };
+        let e = s.execute("clip.speedDuration", json!({"clips": order, "speed": 200, "ripple": true})).unwrap_err();
+        assert!(e.to_string().contains("would break sync: V2 is sync-locked"), "reversed: {reversed}: {e}");
+        assert_eq!(*s.project, *before, "reversed: {reversed}: a refused edit changes nothing");
+    }
+}
+
+/// A later clip on the track of a selected clip must not move onto or past it while that clip waits
+/// for its own group: with V1 first, the A1 clip at 100–105 moved to 50–55, ahead of the selected
+/// A1 clip at 60–100. The edit refuses with a sync-lock conflict, whichever clip comes first.
+#[test]
+fn speed_up_with_ripple_on_two_selected_clips_is_refused_when_a_later_clip_would_pass_one() {
+    for reversed in [false, true] {
+        let mut s = Session::default();
+        let c = unlinked_clips(&mut s, &[("V1", 0, 100), ("A1", 60, 100), ("A1", 100, 105)]);
+        let before = s.project.clone();
+        let order: Vec<u64> = if reversed { vec![c[1].0, c[0].0] } else { vec![c[0].0, c[1].0] };
+        let e = s.execute("clip.speedDuration", json!({"clips": order, "speed": 200, "ripple": true})).unwrap_err();
+        assert!(e.to_string().contains("would break sync"), "reversed: {reversed}: {e}");
+        assert_eq!(*s.project, *before, "reversed: {reversed}: a refused edit changes nothing");
+    }
 }

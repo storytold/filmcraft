@@ -1274,8 +1274,26 @@ pub fn set_speed(seq: &mut Sequence, clip: ClipId, speed: f64, reverse: bool, ri
 /// later material moves once, on the members' tracks and on sync-locked tracks. Rippling each
 /// member on its own would move the later clips once per member. When the members' lengths change
 /// by different amounts (a split edit), the later material moves by the largest change, so no
-/// member is overlapped and the tracks stay in sync. Nothing changes when the edit fails.
+/// member is overlapped and the tracks stay in sync. A speed-up refuses with a sync-lock conflict
+/// when a sync-locked track with no member has a clip in the stretch it closes, as a ripple trim
+/// does. Nothing changes when the edit fails.
 pub fn set_speed_group(seq: &mut Sequence, clips: &[ClipId], speed: f64, reverse: bool, ripple: bool, ctx: &mut EditCtx) -> Result<()> {
+    set_speed_group_in(seq, clips, clips, speed, reverse, ripple, ctx)
+}
+
+/// [`set_speed_group`] for one group of a command that changes speed on every clip of `selection`,
+/// group by group. A selected clip in the stretch a speed-up closes on a sync-locked track takes
+/// its own speed in its own group, so it is not in the way unless a later clip on its track would
+/// move onto or past it.
+pub fn set_speed_group_in(
+    seq: &mut Sequence,
+    clips: &[ClipId],
+    selection: &[ClipId],
+    speed: f64,
+    reverse: bool,
+    ripple: bool,
+    ctx: &mut EditCtx,
+) -> Result<()> {
     if !(speed.is_finite() && speed > 0.0) {
         return Err(EditError::Other("speed must be positive".into()));
     }
@@ -1313,8 +1331,12 @@ pub fn set_speed_group(seq: &mut Sequence, clips: &[ClipId], speed: f64, reverse
         }
         origins.push((tid, old_end, delta));
     }
-    let main_from = origins.first().map(|o| o.1).unwrap_or_default();
+    // a sync-locked track with no member moves from the earliest old end of a member, whichever
+    // clip of the group comes first
+    let main_from = origins.iter().map(|o| o.1).min().unwrap_or_default();
     let shift = origins.iter().map(|o| o.2).max().unwrap_or_default();
+    // the members' own linked partners are the caller's to change or leave, as in a ripple trim
+    let own_links: Vec<u64> = clips.iter().filter_map(|c| seq.find_item(*c).and_then(|(_, i)| i.link)).collect();
     if ripple && shift != Tick::ZERO {
         for tr in work.all_tracks_mut() {
             if tr.locked {
@@ -1323,6 +1345,26 @@ pub fn set_speed_group(seq: &mut Sequence, clips: &[ClipId], speed: f64, reverse
             let member = origins.iter().find(|o| o.0 == tr.id).map(|o| o.1);
             if member.is_none() && !tr.sync_lock {
                 continue;
+            }
+            if member.is_none() && shift < Tick::ZERO {
+                // a speed-up closes the stretch just before the old end: a clip there would stay
+                // behind while the later clips moved onto or past it, so the edit refuses, as a
+                // ripple trim or a ripple delete does
+                let closing = TimeRange::new(main_from + shift, -shift);
+                let mut selected_end = None;
+                for i in tr.items.iter().filter(|i| i.range().overlaps(&closing) && !i.link.is_some_and(|l| own_links.contains(&l))) {
+                    if !selection.contains(&i.id) {
+                        return Err(EditError::SyncLockConflict(track_label(seq, tr.id)));
+                    }
+                    selected_end = selected_end.max(Some(i.end()));
+                }
+                // a selected clip there changes in its own group, so a later clip must not move
+                // onto or past it before then
+                if let Some(end) = selected_end
+                    && tr.items.iter().any(|i| !clips.contains(&i.id) && i.start >= main_from && i.start + shift < end)
+                {
+                    return Err(EditError::SyncLockConflict(track_label(seq, tr.id)));
+                }
             }
             let from = member.unwrap_or(main_from);
             for i in &mut tr.items {
