@@ -128,7 +128,8 @@ fn a_wrong_time_is_refused_where_another_parameter_picks_the_time() {
 #[test]
 fn a_source_timecode_is_read_against_the_clip_not_the_sequence() {
     let mut s = Session::default();
-    s.execute("file.newSequence", json!({"name": "Drop-frame", "fps": 29.97, "dropFrame": true})).unwrap();
+    s.execute("file.newSequence", json!({"name": "Drop-frame", "fps": 29.97})).unwrap();
+    s.execute("sequence.settings", json!({"dropFrame": true})).unwrap();
     let item = s.execute("file.newOfflineFile", json!({"name": "B001", "audio": false, "fps": 29.97, "seconds": 120})).unwrap()["item"].clone();
     let clip = s.execute("timeline.place", json!({"item": item, "track": "V1", "time": 0})).unwrap()["clips"][0].clone();
     assert!(s.execute("playhead.set", json!({"timecode": "00:01:00:00"})).is_err(), "not a drop-frame label");
