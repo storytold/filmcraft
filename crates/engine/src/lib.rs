@@ -216,6 +216,21 @@ pub trait Services: Send + Sync {
     fn file_size(&self, path: &str) -> std::io::Result<u64> {
         self.read_file(path).map(|b| b.len() as u64)
     }
+    /// A file's size and modification time, from a look that reads none of its content (an error
+    /// when it is missing). `None` where the host keeps no modification times: in the browser a
+    /// file only says it is there, so a look at it can never show it unchanged. The default looks
+    /// at the file system's own record of the file natively.
+    fn file_stamp(&self, path: &str) -> std::io::Result<Option<filmcraft_project::FileStamp>> {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let meta = std::fs::metadata(path)?;
+            Ok(meta.modified().ok().map(|t| filmcraft_project::FileStamp::new(meta.len(), t)))
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            self.file_size(path).map(|_| None)
+        }
+    }
     /// Up to `len` bytes of a file starting at `offset` (fewer at the end of the file).
     fn read_range(&self, path: &str, offset: u64, len: usize) -> std::io::Result<Vec<u8>> {
         let b = self.read_file(path)?;
@@ -643,9 +658,9 @@ pub struct Session {
     pub scene_jobs: Vec<scene_detect::PendingScene>,
     /// Warp Stabilizer analyses still running (the effect's Stabilize button).
     pub stabilizer_jobs: Vec<stabilizer::PendingStabilizer>,
-    /// Reads of files the pool opens anew that land when their job finishes
+    /// Reads of files the pool opens anew, and what each path awaits until one lands
     /// ([`Session::read_anew`]).
-    pub(crate) pending_reads: Vec<media_watch::PendingReads>,
+    pub(crate) pending_reads: media_watch::PendingReads,
     /// Effect presets (built-in + the user's, persisted in the data directory).
     pub presets: presets::PresetLibrary,
     /// User-saved caption track styles, persisted in the data directory.
@@ -805,7 +820,7 @@ impl Session {
             mask_jobs: Vec::new(),
             scene_jobs: Vec::new(),
             stabilizer_jobs: Vec::new(),
-            pending_reads: Vec::new(),
+            pending_reads: Default::default(),
             presets: Default::default(),
             caption_style_presets: Default::default(),
             caption_style_clipboard: None,
