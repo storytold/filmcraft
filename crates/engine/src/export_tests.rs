@@ -65,6 +65,231 @@ fn export_without_wait_says_where_to_poll() {
     assert!(r.get("poll").is_none() && r["result"].is_object(), "{r}");
 }
 
+/// #2793: an export over a file the project uses as media is refused, however its path is
+/// spelled, and the file is left as it was (the export would read the footage it overwrites).
+#[test]
+fn an_export_over_the_projects_own_media_is_refused() {
+    let mut s = demo();
+    let dir = Scratch::new("own-media");
+    let clip = dir.path("clip.wav");
+    let range = json!({"format": "wav", "range": "custom", "startSeconds": 0, "endSeconds": 0.25, "wait": true});
+    let with_path = |path: &str| {
+        let mut p = range.clone();
+        p["path"] = json!(path);
+        p
+    };
+    s.execute("file.exportMedia", with_path(&clip)).unwrap();
+    s.execute("file.import", json!({"paths": [clip]})).unwrap();
+    let before = std::fs::read(&clip).unwrap();
+    let respelled = Path::new(&dir.path(".")).join("clip.wav").to_string_lossy().to_string();
+    for path in [clip.as_str(), respelled.as_str()] {
+        let e = s.execute("file.exportMedia", with_path(path)).unwrap_err().to_string();
+        assert!(e.contains("media of “clip.wav”"), "{path}: {e}");
+    }
+    assert!(std::fs::read(&clip).unwrap() == before, "the media file changed");
+    // another file in the same folder still exports
+    s.execute("file.exportMedia", with_path(&dir.path("other.wav"))).unwrap();
+
+    // a queued export is checked against the project as it is when the item starts, not only
+    // against the snapshot it renders
+    let later = dir.path("later.wav");
+    s.execute("file.exportMedia", with_path(&later)).unwrap();
+    let mut queued = with_path(&later);
+    queued.as_object_mut().unwrap().remove("wait");
+    s.execute("export.queue.add", queued).unwrap();
+    s.execute("file.import", json!({"paths": [later]})).unwrap();
+    let before = std::fs::read(&later).unwrap();
+    s.execute("export.queue.start", json!({"wait": true})).unwrap();
+    let item = queue(&mut s).into_iter().next().unwrap();
+    assert_eq!(item["status"], json!("failed"), "{item}");
+    assert!(item["error"].as_str().unwrap().contains("media of"), "{item}");
+    assert!(std::fs::read(&later).unwrap() == before, "the queued export changed the media file");
+
+    // an image sequence is refused when one of the frames it would write is media
+    let mut frames = range.clone();
+    frames["format"] = json!("png");
+    frames["path"] = json!(dir.path("shot.png"));
+    s.execute("file.exportMedia", frames.clone()).unwrap();
+    let frame = dir.path("shot001.png");
+    s.execute("file.import", json!({"paths": [frame]})).unwrap();
+    let before = std::fs::read(&frame).unwrap();
+    let e = s.execute("file.exportMedia", frames.clone()).unwrap_err().to_string();
+    assert!(e.contains("media of"), "{e}");
+    assert!(std::fs::read(&frame).unwrap() == before, "the frame changed");
+    // a stem that ends in digits: `Scene 12.png` writes `Scene 12000.png`, so that frame is
+    // refused too, and a frame of another stem in the same folder doesn't block it
+    let mut numbered = range.clone();
+    numbered["format"] = json!("png");
+    numbered["path"] = json!(dir.path("Scene 12.png"));
+    s.execute("file.exportMedia", numbered.clone()).unwrap();
+    let scene_frame = dir.path("Scene 12000.png");
+    s.execute("file.import", json!({"paths": [scene_frame]})).unwrap();
+    let scene_before = std::fs::read(&scene_frame).unwrap();
+    let e = s.execute("file.exportMedia", numbered).unwrap_err().to_string();
+    assert!(e.contains("media of"), "{e}");
+    assert!(std::fs::read(&scene_frame).unwrap() == scene_before, "the frame changed");
+    let mut other = range.clone();
+    other["format"] = json!("png");
+    other["path"] = json!(dir.path("Scene 13.png"));
+    s.execute("file.exportMedia", other).unwrap();
+    // the same name in other case is the same file only where the file system says so
+    // (macOS, Windows), and is refused exactly there
+    let case_blind = Path::new(&dir.path("SHOT001.PNG")).exists();
+    frames["path"] = json!(dir.path("Shot.png"));
+    let r = s.execute("file.exportMedia", frames.clone());
+    assert_eq!(r.is_err(), case_blind, "{r:?}");
+    assert!(std::fs::read(&frame).unwrap() == before, "the frame changed");
+    // so is a frame name that leads to the media another way: here a link the export would
+    // write through
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(&frame, dir.path("Take001.png")).unwrap();
+        frames["path"] = json!(dir.path("Take.png"));
+        let e = s.execute("file.exportMedia", frames.clone()).unwrap_err().to_string();
+        assert!(e.contains("media of"), "{e}");
+        assert!(std::fs::read(&frame).unwrap() == before, "the frame changed");
+        // the link leads to media in another folder, whose name has no number to match
+        std::fs::create_dir_all(dir.path("elsewhere")).unwrap();
+        let source = dir.path("elsewhere/source.wav");
+        s.execute("file.exportMedia", with_path(&source)).unwrap();
+        s.execute("file.import", json!({"paths": [source]})).unwrap();
+        let source_before = std::fs::read(&source).unwrap();
+        std::os::unix::fs::symlink(&source, dir.path("Link000.png")).unwrap();
+        frames["path"] = json!(dir.path("Link.png"));
+        let e = s.execute("file.exportMedia", frames).unwrap_err().to_string();
+        assert!(e.contains("media of “source.wav”"), "{e}");
+        assert!(std::fs::read(&source).unwrap() == source_before, "the linked media changed");
+    }
+
+    // every frame of an imported image sequence is media, not only the first one the project
+    // stores; a name beside them that is no frame still exports
+    std::fs::create_dir_all(dir.path("stills")).unwrap();
+    let mut gif = range.clone();
+    gif["format"] = json!("gif");
+    gif["path"] = json!(dir.path("stills/still000.gif"));
+    s.execute("file.exportMedia", gif.clone()).unwrap();
+    for n in ["still001.gif", "still002.gif"] {
+        std::fs::copy(dir.path("stills/still000.gif"), dir.path(&format!("stills/{n}"))).unwrap();
+    }
+    s.execute("file.import", json!({"paths": [dir.path("stills/still000.gif")], "imageSequence": true})).unwrap();
+    let last = dir.path("stills/still002.gif");
+    let last_before = std::fs::read(&last).unwrap();
+    gif["path"] = json!(last);
+    let e = s.execute("file.exportMedia", gif.clone()).unwrap_err().to_string();
+    assert!(e.contains("media of"), "{e}");
+    assert!(std::fs::read(&last).unwrap() == last_before, "a later frame of the sequence changed");
+    gif["path"] = json!(dir.path("stills/still.gif"));
+    s.execute("file.exportMedia", gif.clone()).unwrap();
+    // the sequence's numbering says what its frames are, so they stay protected once its first
+    // frame is gone
+    std::fs::remove_file(dir.path("stills/still000.gif")).unwrap();
+    gif["path"] = json!(last);
+    let e = s.execute("file.exportMedia", gif.clone()).unwrap_err().to_string();
+    assert!(e.contains("media of"), "{e}");
+    assert!(std::fs::read(&last).unwrap() == last_before, "a later frame of the sequence changed");
+    // a frame that links elsewhere protects the file it leads to
+    #[cfg(unix)]
+    {
+        let target = dir.path("elsewhere/linked-frame.gif");
+        std::fs::create_dir_all(dir.path("elsewhere")).unwrap();
+        std::fs::copy(&last, &target).unwrap();
+        std::os::unix::fs::symlink(&target, dir.path("stills/still003.gif")).unwrap();
+        gif["path"] = json!(target);
+        let e = s.execute("file.exportMedia", gif).unwrap_err().to_string();
+        assert!(e.contains("media of"), "{e}");
+        assert!(std::fs::read(&target).unwrap() == last_before, "the frame's target changed");
+    }
+
+    // an image sequence never writes the name it is numbered from, so media by that name doesn't
+    // block it and is left as it was
+    let base = dir.path("base.png");
+    std::fs::copy(&frame, &base).unwrap();
+    s.execute("file.import", json!({"paths": [base]})).unwrap();
+    let mut sequence = range.clone();
+    sequence["format"] = json!("png");
+    sequence["path"] = json!(base);
+    s.execute("file.exportMedia", sequence).unwrap();
+    assert!(std::fs::read(&base).unwrap() == before, "the media the frames are numbered from changed");
+
+    // the frames to check are the export's own names, found without listing the folder: one that
+    // can be written to but not listed still refuses a frame that is media
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let locked = dir.path("locked");
+        std::fs::create_dir_all(&locked).unwrap();
+        let mut shots = range.clone();
+        shots["format"] = json!("png");
+        shots["path"] = json!(dir.path("locked/shot.png"));
+        s.execute("file.exportMedia", shots.clone()).unwrap();
+        let shot = dir.path("locked/shot001.png");
+        s.execute("file.import", json!({"paths": [shot]})).unwrap();
+        let shot_before = std::fs::read(&shot).unwrap();
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o300)).unwrap();
+        let r = s.execute("file.exportMedia", shots);
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(r.as_ref().is_err_and(|e| e.to_string().contains("media of")), "{r:?}");
+        assert!(std::fs::read(&shot).unwrap() == shot_before, "the frame changed");
+    }
+
+    // OP-Atom writes `_A<n>` audio files beside the video only when it has audio: media by those
+    // names blocks an export with audio and not a video-only one
+    let mut atom = range.clone();
+    atom["format"] = json!("mxf-opatom");
+    atom["path"] = json!(dir.path("cut.mxf"));
+    s.execute("file.exportMedia", atom.clone()).unwrap();
+    let track = dir.path("cut_A1.mxf");
+    s.execute("file.import", json!({"paths": [track]})).unwrap();
+    let track_before = std::fs::read(&track).unwrap();
+    let e = s.execute("file.exportMedia", atom.clone()).unwrap_err().to_string();
+    assert!(e.contains("media of"), "{e}");
+    atom["audio"] = json!(false);
+    s.execute("file.exportMedia", atom).unwrap();
+    assert!(std::fs::read(&track).unwrap() == track_before, "the audio media changed");
+}
+
+/// #2793: the check for media among an image sequence's stills looks at the stills already in
+/// the folder, not at every still a custom range names, so a range of months (hundreds of millions
+/// of stills) is still refused over a still that is media before the export starts, instead of
+/// holding up the command while it names them all.
+#[test]
+fn a_long_custom_range_is_checked_by_the_stills_that_exist() {
+    let mut s = demo();
+    let dir = Scratch::new("long-range");
+    let short = json!({"format": "png", "range": "custom", "startSeconds": 0, "endSeconds": 0.1, "wait": true, "path": dir.path("seed.png")});
+    s.execute("file.exportMedia", short).unwrap();
+    let mut long = json!({"format": "png", "range": "custom", "startSeconds": 0, "endSeconds": 1e7, "wait": true, "path": dir.path("shot.png")});
+    let frames = s.execute("export.resolve", long.clone()).unwrap()["frames"].as_u64().unwrap();
+    assert!(frames > 100_000_000, "{frames}");
+    // the export's own name for its second still: numbered as wide as the last still's number
+    let width = (frames - 1).to_string().len().max(3);
+    let still = dir.path(&format!("shot{:0width$}.png", 1));
+    std::fs::copy(dir.path("seed000.png"), &still).unwrap();
+    s.execute("file.import", json!({"paths": [still]})).unwrap();
+    let before = std::fs::read(&still).unwrap();
+    let e = s.execute("file.exportMedia", long.clone()).unwrap_err().to_string();
+    assert!(e.contains("media of"), "{e}");
+    assert!(std::fs::read(&still).unwrap() == before, "the still changed");
+    // a short range numbers its stills narrower and never writes that one: it exports and leaves
+    // the still as it was
+    long["endSeconds"] = json!(0.1);
+    s.execute("file.exportMedia", long).unwrap();
+    assert!(std::fs::read(&still).unwrap() == before, "the still changed");
+    // into a folder that doesn't exist yet there is no still to check: the long export starts,
+    // as a job that can be cancelled
+    let fresh = json!({"format": "png", "range": "custom", "startSeconds": 0, "endSeconds": 1e7, "path": dir.path("new/shot.png")});
+    let job = s.execute("file.exportMedia", fresh).unwrap()["job"].as_u64().unwrap();
+    s.execute("jobs.cancel", json!({"job": job})).unwrap();
+    let finished = |s: &mut Session| s.execute("jobs.list", json!({})).unwrap().as_array().unwrap().iter().any(|j| j["id"] == job && j["finished"] == true);
+    for _ in 0..1200 {
+        if finished(&mut s) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+    assert!(finished(&mut s), "the cancelled export stopped");
+}
+
 /// An export reads its own copy of each file, not the source the monitors read: the two would
 /// otherwise take turns on one decoder, seeking it between the export's frame and the playhead's
 /// (93 % of a 4K60 playback's frames dropped while an export of the same file ran).
