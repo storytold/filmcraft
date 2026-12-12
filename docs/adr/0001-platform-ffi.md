@@ -71,6 +71,8 @@ remain in effect; implementation differences are not exceptions to those rules.
 | Windows | [`amf::ffi`](../../crates/platform/src/amf/ffi.rs), [`amf::session`](../../crates/platform/src/amf/session.rs) | AMD AMF declarations, `amfrt64.dll` loading, encoder sessions and host-surface writes (see the AMF addendum). |
 | 64-bit Linux | [`nvdec::cuvid`](../../crates/platform/src/nvdec/cuvid.rs) | NVDEC driver calls, parser callbacks and CUDA readback, using `nvenc::device`. |
 | Linux | [`vaapi::va`](../../crates/platform/src/vaapi/va.rs) | libva/libva-drm loading, displays, decoding, surface readback and logging. |
+| 64-bit Linux | [`nvenc::gpu`](../../crates/platform/src/nvenc/gpu.rs) | Vulkan device creation with external memory and semaphores, and CUDA import of the exported buffer for NVENC's GPU input. |
+| Linux | [`driver_order`](../../crates/platform/src/driver_order.rs) | Loads `libcuda.so.1` and calls `cuInit` once per process, after the VA-API driver, so NVIDIA's two drivers never start at the same time. |
 | macOS | [`display_color::tag_windows_srgb`](../../crates/platform/src/display_color.rs) (function only) | Tags each window's Metal layer with its colour space (#2115); a non-media window-system call, like `cursor`. |
 
 The media allowances are on module declarations in

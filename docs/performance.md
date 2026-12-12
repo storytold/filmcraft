@@ -432,6 +432,10 @@ Wall time is about `max(render, encode + audio + mux)` instead of the sum. What 
   when a web export retries a batch after a pending audio source, that group of audio is lost. It is
   independent of the overlap (the web never overlaps); TODO: fix separately.
 
+On Linux, `perf.stats.export.hardware.residentFrames` counts pictures submitted to NVENC from GPU
+memory. It is included in `export.hardware.frames`. A GPU-rendered export can still use the host
+input path, for example when it needs the CPU video limiter.
+
 `perf.stats` `export.stages`: `renderMs` and `encodeMs` (and audio / mux) now run at the same time, so
 their sum can exceed the export's wall time. `waitMs` is the time the encoding side spent waiting for the
 next batch to finish rendering after it was done encoding: large means render-bound, near zero means

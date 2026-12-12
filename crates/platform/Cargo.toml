@@ -66,6 +66,11 @@ windows = { version = "0.62", features = [
 [target.'cfg(target_os = "linux")'.dependencies]
 libloading = "0.8"
 
+[target.'cfg(all(target_os = "linux", target_pointer_width = "64"))'.dependencies]
+ash = "0.38"
+pollster = "1"
+wgpu = { version = "30", default-features = false, features = ["vulkan"] }
+
 [dev-dependencies]
 filmcraft-testkit = { workspace = true }
 tempfile = "3"

@@ -170,8 +170,14 @@ pub fn displays_opened() -> usize {
     OPENED.load(Ordering::Relaxed)
 }
 
-/// The shared display, opened on first use.
+/// The shared display, opened on first use (after [`crate::driver_order`]'s order).
 fn shared() -> Result<Arc<Display>, String> {
+    let _ = crate::driver_order::ready();
+    open_shared()
+}
+
+/// [`shared`] without waiting for the driver order: only for that order itself.
+fn open_shared() -> Result<Arc<Display>, String> {
     let mut shared = SHARED.lock().unwrap_or_else(PoisonError::into_inner);
     if let Some(d) = shared.as_ref() {
         return Ok(d.clone());
@@ -747,9 +753,17 @@ pub fn can_export_surface() -> bool {
 /// Whether this system has a working VA-API driver on a DRM render node (checked once), with the
 /// driver's description, or why not.
 pub fn probe() -> &'static Result<String, String> {
-    static PROBE: OnceLock<Result<String, String>> = OnceLock::new();
+    // the driver order opens the display (through `open_shared_probe`) before CUDA starts
+    let _ = crate::driver_order::ready();
+    open_shared_probe()
+}
+
+static PROBE: OnceLock<Result<String, String>> = OnceLock::new();
+
+/// [`probe`] without waiting for the driver order: only for [`crate::driver_order`] itself.
+pub(crate) fn open_shared_probe() -> &'static Result<String, String> {
     // the display opened to answer is the one sessions share
-    PROBE.get_or_init(|| shared().map(|d| d.vendor().to_string()))
+    PROBE.get_or_init(|| open_shared().map(|d| d.vendor().to_string()))
 }
 
 #[cfg(test)]

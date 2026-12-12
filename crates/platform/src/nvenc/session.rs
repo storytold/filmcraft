@@ -8,6 +8,8 @@ use std::ffi::{CStr, c_void};
 use std::sync::OnceLock;
 
 use super::device::Device;
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+mod gpu_input;
 use super::ffi::{
     AV1_CHROMA_FORMAT_MASK, AV1_CHROMA_FORMAT_SHIFT, AV1_DISABLE_SEQ_HDR, AV1_INPUT_DEPTH_MASK, AV1_INPUT_DEPTH_SHIFT, AV1_OUTPUT_ANNEX_B,
     AV1_OUTPUT_DEPTH_MASK, AV1_OUTPUT_DEPTH_SHIFT, AV1_REPEAT_SEQ_HDR, CreateInstanceFn, Guid, H264_OUTPUT_AUD, H264_REPEAT_SPSPPS, HEVC_CHROMA_FORMAT_MASK,
@@ -81,6 +83,8 @@ fn load() -> Result<Api, String> {
 
 #[cfg(target_os = "linux")]
 fn load() -> Result<Api, String> {
+    // NVIDIA's drivers start in one order per process (crate::driver_order)
+    crate::driver_order::ready()?;
     // SAFETY: runtime-load NVIDIA's driver and use the signatures from nvEncodeAPI.h.
     // The library lives alongside the immutable function table, for the process lifetime.
     unsafe {
@@ -216,6 +220,8 @@ pub enum Submitted {
 struct Slot {
     input: *mut c_void,
     output: *mut c_void,
+    #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+    gpu: Option<gpu_input::GpuSlot>,
 }
 
 /// An initialised encoder with its buffers.
@@ -225,6 +231,8 @@ pub struct Session {
     // Keeps the Direct3D device / retained CUDA context alive through session destruction.
     _device: Device,
     slots: Vec<Slot>,
+    #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+    gpu_transfer: Option<super::gpu::Transfer>,
     size: (u32, u32),
     out_size: u32,
     /// `NV_ENC_BUFFER_FORMAT_*` of the input buffers and pictures, and its bytes per sample.
@@ -298,6 +306,8 @@ impl Session {
             enc,
             _device: device,
             slots: Vec::new(),
+            #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+            gpu_transfer: None,
             size: (0, 0),
             out_size: 0,
             fmt: NV_ENC_BUFFER_FORMAT_NV12,
@@ -542,7 +552,12 @@ impl Session {
                 }
                 return Err(status("creating an output buffer", s, self.enc, self.api));
             }
-            self.slots.push(Slot { input: i.inputBuffer, output: o.bitstreamBuffer });
+            self.slots.push(Slot {
+                input: i.inputBuffer,
+                output: o.bitstreamBuffer,
+                #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+                gpu: None,
+            });
         }
         Ok(())
     }
@@ -579,11 +594,8 @@ impl Session {
     pub fn submit(&mut self, slot: usize, pts: u64, fill: impl FnOnce(Locked<'_>)) -> Result<Submitted, String> {
         let s = self.slots.get(slot).ok_or("no such buffer slot")?;
         let (input, output) = (s.input, s.output);
-        let (lock, unlock, encode) = (
-            self.api.list.nvEncLockInputBuffer.ok_or("no nvEncLockInputBuffer")?,
-            self.api.list.nvEncUnlockInputBuffer.ok_or("no nvEncUnlockInputBuffer")?,
-            self.api.list.nvEncEncodePicture.ok_or("no nvEncEncodePicture")?,
-        );
+        let (lock, unlock) =
+            (self.api.list.nvEncLockInputBuffer.ok_or("no nvEncLockInputBuffer")?, self.api.list.nvEncUnlockInputBuffer.ok_or("no nvEncUnlockInputBuffer")?);
         let (w, h) = self.size;
         // SAFETY: the buffer handle is one this session created. `LockInputBuffer` returns a
         // writable block of `pitch * h * 3 / 2` bytes (NV12 or P010: luma rows then chroma rows, the pitch
@@ -612,6 +624,12 @@ impl Session {
             }
             l.pitch
         };
+        self.submit_input(input, output, pitch, self.fmt, pts)
+    }
+
+    fn submit_input(&mut self, input: *mut c_void, output: *mut c_void, pitch: u32, format: u32, pts: u64) -> Result<Submitted, String> {
+        let encode = self.api.list.nvEncEncodePicture.ok_or("no nvEncEncodePicture")?;
+        let (w, h) = self.size;
         // IDR pictures (every `gop` pictures from the first, in submission = display order) carry the SEI messages
         let idr = !self.sei_array.is_empty() && self.submitted.is_multiple_of(self.gop);
         self.submitted = self.submitted.saturating_add(1);
@@ -632,7 +650,7 @@ impl Session {
             e.inputPitch = pitch;
             e.inputBuffer = input;
             e.outputBitstream = output;
-            e.bufferFmt = self.fmt;
+            e.bufferFmt = format;
             e.pictureStruct = NV_ENC_PIC_STRUCT_FRAME;
             e.inputTimeStamp = pts;
             e.inputDuration = 1;
@@ -669,7 +687,7 @@ impl Session {
         // SAFETY: a zeroed parameter block with its version and a buffer of this session; after a
         // successful lock `bitstreamBufferPtr` addresses `bitstreamSizeInBytes` readable bytes until
         // `UnlockBitstream`, and they are copied before it.
-        unsafe {
+        let picture = unsafe {
             let mut l: NV_ENC_LOCK_BITSTREAM = std::mem::zeroed();
             l.version = NV_ENC_LOCK_BITSTREAM_VER;
             l.outputBitstream = output;
@@ -685,15 +703,20 @@ impl Session {
             if st != NV_ENC_SUCCESS {
                 return Err(status("releasing a bitstream", st, self.enc, self.api));
             }
-            Ok(out)
-        }
+            out
+        };
+        #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+        self.unmap_gpu(slot)?;
+        Ok(picture)
     }
 }
 
 impl Drop for Session {
     fn drop(&mut self) {
+        #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+        let allocations = self.unregister_gpu_inputs();
         // SAFETY: every handle was created by this session and is destroyed once, buffers first.
-        unsafe {
+        let destroyed = unsafe {
             for s in self.slots.drain(..) {
                 if let Some(d) = self.api.list.nvEncDestroyInputBuffer {
                     d(self.enc, s.input);
@@ -702,9 +725,15 @@ impl Drop for Session {
                     d(self.enc, s.output);
                 }
             }
-            if let Some(d) = self.api.list.nvEncDestroyEncoder {
-                d(self.enc);
-            }
-        }
+            self.api.list.nvEncDestroyEncoder.is_some_and(|d| d(self.enc) == NV_ENC_SUCCESS)
+        };
+        #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+        Self::free_gpu_inputs(allocations, destroyed, |address| {
+            // SAFETY: this context owns the allocation, its copy has settled,
+            // and NVENC no longer owns it.
+            unsafe { self._device.free(address) };
+        });
+        #[cfg(not(all(target_os = "linux", target_pointer_width = "64")))]
+        let _ = destroyed;
     }
 }

@@ -421,6 +421,8 @@ fn gpu_hook_scenarios() {
     reuse_scenario();
     gpu_hook_rgba8_direct_bypasses();
     gpu_hook_rgba8_direct_hdr_limiter_and_fallbacks();
+    crate::job::a_resident_picture_reads_back_only_when_the_encoder_declines_it();
+    crate::job::a_frame_the_renderer_already_drew_on_the_cpu_is_not_rendered_again();
     crate::reset_frame_renderers_for_tests();
 }
 

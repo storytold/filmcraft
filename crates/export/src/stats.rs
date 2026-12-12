@@ -6,11 +6,15 @@ use super::Ordering;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct HwEncodeStats {
     pub frames: u64,
+    /// Pictures submitted to the hardware encoder directly from GPU memory.
+    pub resident_frames: u64,
     pub sessions: u64,
     pub declined: u64,
 }
 
 static HW_FRAMES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+static HW_RESIDENT_FRAMES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 static HW_SESSIONS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
@@ -19,7 +23,16 @@ static HW_DECLINED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64:
 /// The hardware encoder counters so far.
 pub fn hw_encode_stats() -> HwEncodeStats {
     use std::sync::atomic::Ordering::Relaxed;
-    HwEncodeStats { frames: HW_FRAMES.load(Relaxed), sessions: HW_SESSIONS.load(Relaxed), declined: HW_DECLINED.load(Relaxed) }
+    HwEncodeStats {
+        frames: HW_FRAMES.load(Relaxed),
+        resident_frames: HW_RESIDENT_FRAMES.load(Relaxed),
+        sessions: HW_SESSIONS.load(Relaxed),
+        declined: HW_DECLINED.load(Relaxed),
+    }
+}
+
+pub(crate) fn note_hw_resident_frame() {
+    HW_RESIDENT_FRAMES.fetch_add(1, Ordering::Relaxed);
 }
 
 /// A hardware encoder encoded a picture.

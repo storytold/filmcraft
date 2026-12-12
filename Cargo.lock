@@ -4248,6 +4248,7 @@ dependencies = [
 name = "filmcraft-platform"
 version = "0.21.1"
 dependencies = [
+ "ash",
  "craft-video",
  "filmcraft-bitstream",
  "filmcraft-codecs",
@@ -4271,7 +4272,9 @@ dependencies = [
  "objc2-core-video",
  "objc2-quartz-core 0.3.2",
  "objc2-video-toolbox",
+ "pollster 1.0.1",
  "tempfile",
+ "wgpu",
  "windows",
 ]
 
