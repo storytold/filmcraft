@@ -1722,6 +1722,68 @@ mod pipeline {
     }
 
     #[test]
+    fn layer_matrix_places_a_mask_where_the_render_applies_it() {
+        // A mask on an effect after Auto Reframe works on the layer, which the cover then scales
+        // into the frame: overlays draw it with `layer_matrix`, and Motion alone puts it elsewhere.
+        // Also with Position moved, where the cover scales about the clip's centre.
+        let r = FrameRate::FPS_24;
+        let frame = |invert: bool, position: Option<Vec2>| {
+            let mut p = Project::new("outline");
+            let mut map = SourceMap::default();
+            let clip = add(&mut p, &mut map, GeneratorSource::new(Generator::Demo(DemoScene::OceanSunset), 64, 36, r, Tick(10 * TICKS_PER_SECOND)));
+            let seq = p.new_sequence("s", SequenceSettings { width: 36, height: 64, frame_rate: r, ..Default::default() }, 1, 0, None);
+            let mut inv = inst("invert");
+            let mut mask = filmcraft_project::Mask::new("m", filmcraft_project::MaskPath::rect(34.0, 14.0, 40.0, 20.0));
+            mask.feather = Param::new(ParamValue::Float(0.0));
+            inv.masks.push(mask);
+            place(&mut p, seq, 0, clip, if invert { vec![inst("auto_reframe"), inv] } else { vec![inst("auto_reframe")] });
+            if let Some(at) = position {
+                let ti = &mut p.sequence_mut(seq).unwrap().video_tracks[0].items[0];
+                ti.effect_mut("motion").unwrap().params.get_mut("position").unwrap().value = ParamValue::Vec2(at);
+            }
+            let img = render_sequence(&p, seq, r.tick_of(12), RenderOptions::default(), &map);
+            let s = p.sequence(seq).unwrap();
+            let it = &s.video_tracks[0].items[0];
+            (img, crate::layer_matrix(&p, s, it, (64, 36), None, it.effect_time_at(r.tick_of(12))))
+        };
+        for position in [None, Some(Vec2::new(12.0, 32.0))] {
+            let ((plain, _), (inverted, m)) = (frame(false, position), frame(true, position));
+            let changed: Vec<(usize, usize)> = (0..64)
+                .flat_map(|y| (0..36).map(move |x| (x, y)))
+                .filter(|&(x, y)| (0..3).any(|c| (plain.get(x, y)[c] - inverted.get(x, y)[c]).abs() > 0.05))
+                .collect();
+            assert!(!changed.is_empty(), "{position:?}: the masked Invert shows");
+            let (x0, x1) = (changed.iter().map(|p| p.0).min().unwrap() as f64, changed.iter().map(|p| p.0).max().unwrap() as f64 + 1.0);
+            let (y0, y1) = (changed.iter().map(|p| p.1).min().unwrap() as f64, changed.iter().map(|p| p.1).max().unwrap() as f64 + 1.0);
+            let centre = m.apply(Vec2::new(37.0, 17.0));
+            assert!(
+                (centre.x - (x0 + x1) / 2.0).abs() < 1.0 && (centre.y - (y0 + y1) / 2.0).abs() < 1.0,
+                "{position:?}: drawn at {centre:?}, applied over x {x0}..{x1}, y {y0}..{y1}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_adjustment_layer_is_placed_by_motion_alone() {
+        // An adjustment layer renders inside its Motion frame, with no cover: a click outside
+        // that frame is not on it, even with Auto Reframe on the sequence's aspect.
+        let r = FrameRate::FPS_24;
+        let mut p = Project::new("adjust");
+        let a = p.add_item("Adjustment Layer", Label::Lavender, ItemKind::AdjustmentLayer { width: 18, height: 32, rate: r, duration: r.tick_of(48) }, None);
+        let seq = p.new_sequence("s", SequenceSettings { width: 36, height: 64, frame_rate: r, ..Default::default() }, 1, 0, None);
+        place(&mut p, seq, 0, a, vec![inst("auto_reframe")]);
+        p.sequence_mut(seq).unwrap().video_tracks[0].items[0].scale_to_frame = false;
+        let s = p.sequence(seq).unwrap();
+        let m = crate::layer_matrix(&p, s, &s.video_tracks[0].items[0], (18, 32), None, Tick::ZERO);
+        let on_layer = |x: f64, y: f64| {
+            let q = m.inverse().unwrap().apply(Vec2::new(x, y));
+            q.x >= 0.0 && q.y >= 0.0 && q.x <= 18.0 && q.y <= 32.0
+        };
+        assert!(on_layer(18.0, 32.0), "the frame's centre is on the layer");
+        assert!(!on_layer(2.0, 2.0), "a corner of the frame, outside the layer's 9..27 x 16..48, is on it");
+    }
+
+    #[test]
     fn auto_reframe_puts_the_subject_where_position_says() {
         // Auto Reframe moves the subject to the clip's centre. With Position 6 px right of the
         // frame's centre, the reframed clip's centre stays 6 px right, as after Fill Frame; the
