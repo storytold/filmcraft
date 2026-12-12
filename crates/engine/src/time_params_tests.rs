@@ -134,6 +134,7 @@ fn a_wrong_time_is_refused_where_another_parameter_picks_the_time() {
 
 /// Frame Hold Options' `sourceTimecode` reads its timecode against the clip, not the sequence: in a
 /// drop-frame sequence, a non-drop clip's 00:01:00:00 (a label drop-frame skips) is a valid hold.
+/// Its time keys keep their form in every mode, also one that does not read them (`in`).
 #[test]
 fn a_source_timecode_is_read_against_the_clip_not_the_sequence() {
     let mut s = Session::default();
@@ -144,16 +145,21 @@ fn a_source_timecode_is_read_against_the_clip_not_the_sequence() {
     assert!(s.execute("playhead.set", json!({"timecode": "00:01:00:00"})).is_err(), "not a drop-frame label");
     // the other time keys keep their form there, and a `timecode` that is not text is refused
     let hold = json!({"clips": [clip.clone()], "holdOn": "sourceTimecode"});
-    let passed: Vec<String> =
-        [json!({"time": 0, "timecode": 5}), json!({"timecode": "00:01:00:00", "frame": "x"}), json!({"timecode": "00:01:00:00", "seconds": "x"})]
-            .into_iter()
-            .filter_map(|extra| {
-                let mut p = hold.clone();
-                p.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
-                (!matches!(s.execute("clip.frameHoldOptions", p), Err(EngineError::BadParams { .. }))).then(|| extra.to_string())
-            })
-            .collect();
+    let passed: Vec<String> = [
+        json!({"time": 0, "timecode": 5}),
+        json!({"timecode": "00:01:00:00", "frame": "x"}),
+        json!({"timecode": "00:01:00:00", "seconds": "x"}),
+        json!({"holdOn": "in", "time": {"seconds": "x"}}),
+    ]
+    .into_iter()
+    .filter_map(|extra| {
+        let mut p = hold.clone();
+        p.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        (!matches!(s.execute("clip.frameHoldOptions", p), Err(EngineError::BadParams { .. }))).then(|| extra.to_string())
+    })
+    .collect();
     assert!(passed.is_empty(), "a time in the wrong form passed: {passed:?}");
+    s.execute("clip.frameHoldOptions", json!({"clips": [clip.clone()], "holdOn": "in", "time": null})).unwrap();
     let r = s.execute("clip.frameHoldOptions", json!({"clips": [clip], "holdOn": "sourceTimecode", "timecode": "00:01:00:00"})).unwrap();
     let rate = s.project.item(crate::ItemId(item.as_u64().unwrap())).unwrap().frame_rate();
     assert_eq!(r["clips"][0]["hold"], json!(rate.tick_of(1800).0));
