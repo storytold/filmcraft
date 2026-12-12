@@ -84,12 +84,13 @@ copy exists (files up to 4 GiB are copied in the background).
 FilmCraft's own decoders (H.264, HEVC, VP9, AV1, ProRes, DNxHR, MJPEG, AAC, Opus…) run in the
 browser unchanged. When the browser has WebCodecs, H.264, HEVC, VP9 and AV1 video in MP4/MOV is
 decoded by the browser's (usually hardware) `VideoDecoder` instead: `webcodecs::reader_opener` is
-registered ahead of the built-in openers and opens such files as a `WcSource`, whose audio and
-media info come from our `Mp4Source`. WebCodecs is asynchronous, so a frame request feeds samples
-to the decoder and returns "pending"; the decoder's output callback converts the `VideoFrame` to
-RGBA (drawn on an `OffscreenCanvas`) into a per-source frame cache, and the retried request finds
-it. Codec support is probed at start-up with `VideoDecoder.isConfigSupported`; any decoder error
-switches that source to our decoder.
+registered ahead of the built-in openers and opens such files as a `WcSource`, whose audio, media
+info and video samples come from our `Mp4Source`, so the browser decodes the same frames our own
+decoder would. WebCodecs is asynchronous, so a frame
+request feeds samples to the decoder and returns "pending"; the decoder's output callback converts
+the `VideoFrame` to RGBA (drawn on an `OffscreenCanvas`) into a per-source frame cache, and the
+retried request finds it. Codec support is probed at start-up with `VideoDecoder.isConfigSupported`;
+any decoder error switches that source to our decoder.
 
 ### Audio
 
