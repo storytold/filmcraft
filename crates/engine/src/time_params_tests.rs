@@ -93,3 +93,46 @@ fn a_wrong_time_is_refused_before_the_command_edits_anything() {
         .collect();
     assert!(left.is_empty(), "{left:?}");
 }
+
+/// A time key is checked also where another parameter picks the time: the `keys` of a track
+/// keyframe, the In mark of a punch-in, and the end a stopped take keeps when its save failed.
+#[test]
+fn a_wrong_time_is_refused_where_another_parameter_picks_the_time() {
+    let mut s = demo();
+    let bad_time = json!({"seconds": 10});
+    let before = s.project.to_json();
+    refused(&mut s, "mixer.setKeyframe", json!({"strip": "A1", "keys": [[0, -6.0]], "time": bad_time}));
+    assert_eq!(s.project.to_json(), before, "mixer.setKeyframe with `keys`");
+
+    let rate = s.sequence_rate();
+    s.execute("markers.markIn", json!({"time": rate.tick_of(24).0})).unwrap();
+    s.execute("markers.markOut", json!({"time": rate.tick_of(48).0})).unwrap();
+    refused(&mut s, "audio.voiceover.start", json!({"track": "A1", "preroll": 0, "time": bad_time}));
+    assert!(!s.voiceover.recording(), "audio.voiceover.start between marks");
+    s.execute("markers.clearIn", json!({})).unwrap();
+    s.execute("markers.clearOut", json!({})).unwrap();
+
+    // a stop whose save fails keeps the take; the retry still reads its time
+    let blocked = crate::media_test_util::tmp_dir("time-params-vo").join("not-a-dir");
+    std::fs::write(&blocked, b"x").unwrap();
+    s.execute("audio.voiceover.start", json!({"track": "A1", "preroll": 0, "time": 0})).unwrap();
+    assert!(s.execute("audio.voiceover.stop", json!({"time": rate.tick_of(24).0, "dir": blocked})).is_err());
+    assert!(s.voiceover.recording());
+    std::fs::remove_file(&blocked).unwrap();
+    refused(&mut s, "audio.voiceover.stop", json!({"time": bad_time, "dir": blocked}));
+    assert!(s.voiceover.recording(), "audio.voiceover.stop retry");
+}
+
+/// Frame Hold Options' `sourceTimecode` reads its timecode against the clip, not the sequence: in a
+/// drop-frame sequence, a non-drop clip's 00:01:00:00 (a label drop-frame skips) is a valid hold.
+#[test]
+fn a_source_timecode_is_read_against_the_clip_not_the_sequence() {
+    let mut s = Session::default();
+    s.execute("file.newSequence", json!({"name": "Drop-frame", "fps": 29.97, "dropFrame": true})).unwrap();
+    let item = s.execute("file.newOfflineFile", json!({"name": "B001", "audio": false, "fps": 29.97, "seconds": 120})).unwrap()["item"].clone();
+    let clip = s.execute("timeline.place", json!({"item": item, "track": "V1", "time": 0})).unwrap()["clips"][0].clone();
+    assert!(s.execute("playhead.set", json!({"timecode": "00:01:00:00"})).is_err(), "not a drop-frame label");
+    let r = s.execute("clip.frameHoldOptions", json!({"clips": [clip], "holdOn": "sourceTimecode", "timecode": "00:01:00:00"})).unwrap();
+    let rate = s.project.item(crate::ItemId(item.as_u64().unwrap())).unwrap().frame_rate();
+    assert_eq!(r["clips"][0]["hold"], json!(rate.tick_of(1800).0));
+}

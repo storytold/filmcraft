@@ -31,7 +31,9 @@ pub(super) fn frame_hold_options(s: &mut Session, p: &Value) -> Result<Value> {
     if str_p(p, "timecode").is_some_and(|t| t.chars().count() > MAX_TIMECODE_LEN) {
         return Err(bad("clip.frameHoldOptions", "timecode is too long"));
     }
-    let seq_t = time_p(s, p, "")?;
+    // `sourceTimecode` reads `timecode` and `time` against the source (below): a timecode valid
+    // there may not be one under the sequence's drop-frame rules
+    let seq_t = if mode == "sourceTimecode" { None } else { time_p(s, p, "")? };
     let tc = str_p(p, "timecode").map(str::to_string);
     let rates: BTreeMap<ClipId, (FrameRate, i64)> = {
         let q = s.active_sequence().ok_or(EngineError::NoSequence)?;
@@ -44,7 +46,10 @@ pub(super) fn frame_hold_options(s: &mut Session, p: &Value) -> Result<Value> {
             })
             .collect()
     };
-    let raw_time = p.get("time").and_then(Value::as_i64).map(Tick);
+    let raw_time = match p.get("time") {
+        None | Some(Value::Null) => None,
+        Some(t) => Some(t.as_i64().map(Tick).ok_or_else(|| bad("clip.frameHoldOptions", "`time` must be integer ticks"))?),
+    };
     let held = s.edit_sequence("Frame Hold Options", |q, _, _| {
         let mut out = Vec::new();
         for c in &clips {

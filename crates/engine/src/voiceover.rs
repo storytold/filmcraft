@@ -352,7 +352,9 @@ fn start(s: &mut Session, p: &Value) -> Result<Value> {
     let (mark_in, mark_out) = (seq.mark_in, seq.mark_out);
     let vo = s.prefs.voice_over.clone();
     let punch = mark_in.is_some() && mark_out.is_some_and(|o| Some(o) > mark_in);
-    let record_start = if punch { mark_in.unwrap_or_default() } else { time_p(s, p, "")?.unwrap_or(s.playhead()) };
+    // read even when the In mark is the start: a time in the wrong form is an error either way
+    let time = time_p(s, p, "")?;
+    let record_start = if punch { mark_in.unwrap_or_default() } else { time.unwrap_or(s.playhead()) };
     if record_start < Tick::ZERO {
         return Err(bad("audio.voiceover.start", "the record point cannot be negative"));
     }
@@ -454,10 +456,9 @@ fn stop(s: &mut Session, p: &Value) -> Result<Value> {
         s.voiceover.captured.clear();
         return Err(bad("audio.voiceover.stop", "the project was replaced; the take was not placed"));
     }
-    let t_stop = match s.voiceover.pending_stop {
-        Some(t) => t,
-        None => time_p(s, p, "")?.unwrap_or(s.playhead()),
-    };
+    // a retry after a failed save keeps the take's end, but a time in the wrong form is still an error
+    let time = time_p(s, p, "")?;
+    let t_stop = s.voiceover.pending_stop.unwrap_or_else(|| time.unwrap_or(s.playhead()));
     let sr = rec.format.sample_rate.max(1) as i64;
     let c0 = rec.capture_start.to_units_floor(sr);
     let r0 = rec.record_start.to_units_floor(sr);

@@ -1007,6 +1007,8 @@ const MAX_SET_KEYS: usize = 1024;
 fn set_kf(s: &mut Session, p: &Value) -> Result<Value> {
     let id = strip_p(s, p, "mixer.setKeyframe")?;
     let lane = lane_p(s, p, id, "mixer.setKeyframe")?;
+    // read even when `keys` gives the times: a time in the wrong form is an error either way
+    let time = time_p(s, p, "")?;
     // `keys`: several keyframes at explicit times (both ends of a dragged segment), in one step
     let keys: Vec<(Tick, f64)> = match p.get("keys") {
         Some(keys) => {
@@ -1026,7 +1028,7 @@ fn set_kf(s: &mut Session, p: &Value) -> Result<Value> {
                 })
                 .collect::<Result<_>>()?
         }
-        None => vec![(time_p(s, p, "")?.unwrap_or(s.playhead()), value_p(p, &lane, "mixer.setKeyframe")?)],
+        None => vec![(time.unwrap_or(s.playhead()), value_p(p, &lane, "mixer.setKeyframe")?)],
     };
     let hold = lane_info(&lane).is_some_and(|i| i.hold);
     let merge = merge_key(s, p);
