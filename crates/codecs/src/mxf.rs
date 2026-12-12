@@ -848,7 +848,14 @@ impl MxfSource {
             drop_frame_timecode: false,
             file_size: Some(bytes.0.len()),
         };
-        info.start_timecode = file.timecode.as_ref().map(|tc| start_frames(tc, info.frame_rate()));
+        // the source timecode names the first presented picture: when the first-key floor skips
+        // pictures, it starts that many frames later than the material
+        let skipped = {
+            let fr = info.frame_rate();
+            let (n, d) = (vskip_secs.0 * fr.num as i128, vskip_secs.1 * fr.den as i128);
+            if n > 0 && d > 0 { ((n + d / 2) / d) as i64 } else { 0 }
+        };
+        info.start_timecode = file.timecode.as_ref().map(|tc| start_frames(tc, info.frame_rate()) + skipped);
         info.drop_frame_timecode = file.timecode.as_ref().is_some_and(|tc| tc.drop_frame) && info.frame_rate().supports_drop_frame();
         Ok(Self {
             info,
@@ -1268,6 +1275,80 @@ mod tests {
         assert_eq!(first_slice_is_idr(&sei_then(0x65)), Some(true));
         assert_eq!(first_slice_is_idr(&sei_then(0x41)), Some(false));
         assert_eq!(first_slice_is_idr(&[0, 0, 0, 1, 0x67, 0x42, 0, 0x1e]), None);
+    }
+
+    /// An AVC MXF at 25 fps with index B flags and no temporal offsets, one 48 kHz 16-bit mono
+    /// sound track and a 10:00:00:00 start timecode. Coded as IDR(0) P(3) B(1) B(2) P(6) B(4)
+    /// B(5); with `open`, the IDR picture is left out and P(3) is stored first as the key picture
+    /// (a non-IDR key: an open GOP whose B(1) and B(2) predict from a picture the file lacks).
+    fn avc_b_mxf(open: bool) -> MxfSource {
+        use craft_media::mxf::{
+            CodedKind, FrameInfo, MxfWriter, PackageIds, Pattern, PictureCoding, PictureDesc, Rational, SoundDesc, StartTimecode, WriterConfig,
+        };
+        use craft_video::h264::{Encoder, EncoderConfig, YuvFrame};
+        let cfg = EncoderConfig { bframes: 2, keyint: 250, scenecut: false, aud: false, threads: 1, ..EncoderConfig::new(128, 64, 25, 1) };
+        let mut enc = Encoder::new(cfg).unwrap();
+        let mut packets = Vec::new();
+        for i in 0..7u8 {
+            let y = vec![16 + i * 20; 128 * 64];
+            let c = vec![128u8; 64 * 32];
+            packets.extend(enc.encode(&YuvFrame { y: &y, u: &c, v: &c, y_stride: 128, uv_stride: 64 }, i as i64).unwrap());
+        }
+        packets.extend(enc.flush());
+        assert_eq!(packets.len(), 7);
+        // the parameter sets of the IDR access unit, for an open file that starts without it
+        let mut params = Vec::new();
+        for nal in filmcraft_bitstream::annexb_nals(&packets[0].data) {
+            if matches!(nal[0] & 0x1F, 7 | 8) {
+                params.extend_from_slice(&[0, 0, 0, 1]);
+                params.extend_from_slice(nal);
+            }
+        }
+        let mut wc = WriterConfig::new(Pattern::Op1a, Rational::new(25, 1), PackageIds::from_seed("avc-b", "avc-b"));
+        wc.picture = Some(PictureDesc::new(PictureCoding::Avc { profile_idc: 100, intra: false }, 128, 64));
+        wc.sound = vec![SoundDesc { sample_rate: 48_000, channels: 1, bits: 16 }];
+        wc.timecode = Some(StartTimecode { frames: 10 * 3600 * 25, rate: Rational::new(25, 1), drop_frame: false });
+        let mut w = MxfWriter::new(std::io::Cursor::new(Vec::new()), wc).unwrap();
+        let skip = usize::from(open);
+        for (i, p) in packets.iter().enumerate().skip(skip) {
+            let key = i == skip;
+            let data = if key && open { [params.as_slice(), &p.data].concat() } else { p.data.clone() };
+            let kind = match p.frame_type {
+                craft_video::h264::FrameType::Idr | craft_video::h264::FrameType::I => CodedKind::Intra,
+                craft_video::h264::FrameType::P => CodedKind::Predicted,
+                craft_video::h264::FrameType::B => CodedKind::Bidirectional,
+            };
+            // no temporal offsets: the stored position stands
+            w.push_picture(&data, FrameInfo { key, kind, display: None }).unwrap();
+            w.push_sound(0, &vec![0u8; 1920 * 2]).unwrap();
+        }
+        let bytes = w.finish().unwrap().into_inner();
+        MxfSource::open(if open { "open.mxf" } else { "idr.mxf" }, bytes.into()).unwrap()
+    }
+
+    #[test]
+    fn avc_floor_moves_picture_sound_and_timecode_together() {
+        // open GOP: B(1) and B(2) present before the key picture P(3) but cannot be decoded, so
+        // presentation starts at the key picture, two frames in, and the sound and the source
+        // timecode start two frames later with it
+        let src = avc_b_mxf(true);
+        let vi = src.vtrack.unwrap();
+        assert!(src.file.tracks[vi].needs_reorder);
+        assert!(!src.file.tracks[vi].temporal_offsets);
+        assert_eq!(src.vpts, [2, 0, 1, 5, 3, 4]);
+        assert_eq!((src.vfirst, src.vcount), (2, 4));
+        assert_eq!(src.vorder[src.vfirst as usize], 0, "the first presented picture is the stored key picture");
+        assert_eq!(src.atracks[0].1, 2 * 1920);
+        assert_eq!(src.aframes, 4 * 1920);
+        assert_eq!(src.info.start_timecode, Some(10 * 3600 * 25 + 2));
+        // an IDR key picture: nothing presents before it, nothing is skipped
+        let src = avc_b_mxf(false);
+        assert_eq!(src.vpts, [0, 3, 1, 2, 6, 4, 5]);
+        assert_eq!((src.vfirst, src.vcount), (0, 7));
+        assert_eq!(src.vorder[0], 0);
+        assert_eq!(src.atracks[0].1, 0);
+        assert_eq!(src.aframes, 7 * 1920);
+        assert_eq!(src.info.start_timecode, Some(10 * 3600 * 25));
     }
 
     #[test]
