@@ -22,6 +22,12 @@ pub enum Format {
     /// where a hardware encoder registers one.
     #[serde(rename = "av1", alias = "Av1")]
     Av1,
+    /// WebM, VP8 video + Opus audio (pure-Rust `craft-video` VP8 + `craft-audio` Opus).
+    /// craft-video's VP8 encoder is WebP's still-picture encoder: it writes key frames only, so
+    /// every exported frame is a key frame and the file is larger than an inter-frame encoder's
+    /// (the Summary says so).
+    #[serde(rename = "vp8", alias = "Vp8")]
+    Vp8,
     /// QuickTime, Apple ProRes 422 (HQ unless the settings pick another flavour) + PCM.
     #[serde(rename = "prores", alias = "ProRes")]
     ProRes,
@@ -88,6 +94,8 @@ impl Format {
             "h264" | "mp4" | "avc" | "m4v" => Format::H264,
             "hevc" | "h265" | "hvc1" | "hev1" | "x265" => Format::Hevc,
             "av1" | "av01" => Format::Av1,
+            // the bare WebM name is VP9's (the container's default codec), not VP8's
+            "vp8" | "webmvp8" => Format::Vp8,
             "prores" | "mov" | "appleprores" => Format::ProRes,
             "dnxhr" | "dnxhd" | "dnx" | "avid" | "aviddnxhr" | "aviddnxhd" | "vc3" => Format::DnxHr,
             "apv" | "apv1" => Format::Apv,
@@ -117,6 +125,7 @@ impl Format {
             Format::H264 => "h264",
             Format::Hevc => "hevc",
             Format::Av1 => "av1",
+            Format::Vp8 => "vp8",
             Format::ProRes => "prores",
             Format::DnxHr => "dnxhr",
             Format::Apv => "apv",
@@ -141,6 +150,7 @@ impl Format {
     pub fn extension(self) -> &'static str {
         match self {
             Format::H264 | Format::Hevc | Format::Av1 => "mp4",
+            Format::Vp8 => "webm",
             Format::ProRes | Format::DnxHr | Format::Apv | Format::Mjpeg => "mov",
             Format::PngSequence => "png",
             Format::TiffSequence => "tif",
@@ -163,6 +173,7 @@ impl Format {
             Format::H264 => "H.264",
             Format::Hevc => "H.265 (HEVC)",
             Format::Av1 => "AV1",
+            Format::Vp8 => "WebM (VP8)",
             Format::ProRes => "Apple ProRes",
             Format::DnxHr => "Avid DNxHR",
             Format::Apv => "APV",
@@ -225,10 +236,11 @@ impl Format {
         }
         self == Format::Av1 || (self.is_h26x() && mux == Multiplexer::Mp4)
     }
-    pub const ALL: [Format; 22] = [
+    pub const ALL: [Format; 23] = [
         Format::H264,
         Format::Hevc,
         Format::Av1,
+        Format::Vp8,
         Format::ProRes,
         Format::DnxHr,
         Format::Apv,
@@ -271,7 +283,7 @@ pub struct ExportSettings {
     /// Output scale (1.0 = sequence frame size).
     pub scale: f32,
     pub include_audio: bool,
-    /// Quality 0–100 for lossy codecs (Motion-JPEG, JPEG sequences).
+    /// Quality 0–100 for lossy codecs (Motion-JPEG, JPEG sequences, VP8).
     pub quality: u8,
     /// Target video bitrate (kbps) for bitrate-driven encoders.
     pub bitrate_kbps: u32,
@@ -526,9 +538,12 @@ impl ExportSettings {
         if self.audio.float && self.audio.bits != 32 {
             return Err(ExportError::Unsupported("floating-point audio is 32-bit: set the sample size to 32".into()));
         }
+        if (self.has_audio() || self.format.is_audio_only()) && self.audio_codec() == AudioCodec::Opus && self.format != Format::Vp8 {
+            return Err(ExportError::Unsupported("Opus audio is only supported in WebM exports".into()));
+        }
         let sample_format = self.audio.sample_format();
         if (self.has_audio() || self.format.is_audio_only())
-            && !matches!(self.audio_codec(), AudioCodec::Aac | AudioCodec::Mp3)
+            && !matches!(self.audio_codec(), AudioCodec::Aac | AudioCodec::Mp3 | AudioCodec::Opus)
             && !self.supports_sample_format(sample_format)
         {
             let codec = if self.audio_codec() == AudioCodec::Flac { "FLAC" } else { self.format.label() };
@@ -542,6 +557,11 @@ impl ExportSettings {
     /// has no Matroska mapping here. Both are found before any file is created.
     fn validate_multiplexer(&self) -> Result<()> {
         if self.multiplexer != Multiplexer::Mkv {
+            return Ok(());
+        }
+        // WebM is Matroska: a leftover Mkv choice on a VP8 preset reads as WebM through
+        // `effective_multiplexer`, so it must not be refused here.
+        if self.format == Format::Vp8 {
             return Ok(());
         }
         if !matches!(self.format, Format::H264 | Format::Hevc | Format::Av1 | Format::ProRes | Format::Mjpeg) {
@@ -615,6 +635,9 @@ impl ExportSettings {
             return Err(ExportError::Unsupported("output frame rate must be positive and at most 1000 fps".into()));
         }
         self.validate_audio_settings()?;
+        if self.has_video() && self.format == Format::Vp8 && self.pixel_aspect.is_some_and(|(n, d)| n.max(1) != d.max(1)) {
+            return Err(ExportError::Unsupported("WebM VP8 export cannot carry a non-square pixel aspect: set the pixel aspect to 1:1".into()));
+        }
         self.validate_multiplexer()?;
         if self.field_order != FieldOrder::Progressive && self.has_video() {
             return Err(ExportError::Unsupported(format!("{} field order: FilmCraft's encoders write progressive frames", self.field_order.label())));

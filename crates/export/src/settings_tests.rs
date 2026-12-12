@@ -1462,7 +1462,7 @@ fn h265_is_a_format_that_needs_a_registered_encoder() {
     }
     assert_eq!(Format::from_name(Format::Hevc.id()), Some(Format::Hevc));
     assert_eq!((Format::Hevc.extension(), Format::Hevc.label()), ("mp4", "H.265 (HEVC)"));
-    assert!(Format::ALL.contains(&Format::Hevc) && Format::ALL.len() == 22);
+    assert!(Format::ALL.contains(&Format::Hevc) && Format::ALL.len() == 23);
     let s: ExportSettings = serde_json::from_value(serde_json::json!({"format": "hevc"})).unwrap();
     assert_eq!(s.format, Format::Hevc);
     assert_eq!(serde_json::to_value(&s).unwrap()["format"], "hevc");
@@ -1996,6 +1996,59 @@ fn unsupported_sample_formats_are_refused() {
         ..Default::default()
     };
     assert!(s.validate().is_ok());
+}
+
+#[test]
+fn webm_vp8_refuses_a_non_square_pixel_aspect() {
+    // WebM VP8 stores square pixels: a PAR the muxer cannot carry would be silently lost.
+    let square = ExportSettings { format: Format::Vp8, pixel_aspect: Some((1, 1)), ..Default::default() };
+    assert!(square.validate().is_ok());
+    let anamorphic = ExportSettings { pixel_aspect: Some((2, 1)), ..square };
+    assert!(anamorphic.validate().unwrap_err().to_string().contains("pixel aspect"));
+}
+
+/// The bare WebM name is VP9's (#5527): VP8 answers only to its own names.
+#[test]
+fn webm_alone_does_not_name_vp8() {
+    assert_eq!(Format::from_name("vp8"), Some(Format::Vp8));
+    assert_eq!(Format::from_name("WebM VP8"), Some(Format::Vp8));
+    assert_eq!(Format::from_name(Format::Vp8.id()), Some(Format::Vp8));
+    assert_eq!(Format::from_name("webm"), None);
+}
+
+#[test]
+fn webm_vp8_summary_says_every_frame_is_a_keyframe() {
+    // craft-video's VP8 encoder is WebP's still-picture encoder, so all-intra is not a choice:
+    // the summary (the Export panel and the automation result) must say so.
+    let s = ExportSettings { format: Format::Vp8, quality: 60, ..Default::default() };
+    let sum = s.summary(320, 180, FrameRate::FPS_24, 48_000, Tick(TICKS_PER_SECOND));
+    assert!(sum.video.contains("quality 60"), "{}", sum.video);
+    assert!(sum.video.contains("every frame a keyframe"), "{}", sum.video);
+    assert_eq!(sum.format, "WebM (VP8)");
+    assert_eq!(sum.audio, "Opus, 320 kbps, 48000 Hz, Stereo");
+    // a quality past the encoder's range shows (and encodes) clamped, not as asked
+    let over = ExportSettings { format: Format::Vp8, quality: 150, ..Default::default() };
+    let sum = over.summary(320, 180, FrameRate::FPS_24, 48_000, Tick(TICKS_PER_SECOND));
+    assert!(sum.video.contains("quality 100"), "{}", sum.video);
+}
+
+/// VP8 derives Opus's 48 kHz and mono/stereo layout in `resolve` (validating first), so a saved
+/// 44.1 kHz / 5.1 setting exports as 48 kHz stereo while the settings themselves keep the values
+/// another format asked for; mono stays mono.
+#[test]
+fn webm_vp8_resolves_to_48khz_stereo_without_rewriting_the_settings() {
+    let mut s =
+        ExportSettings { format: Format::Vp8, audio: AudioSettings { sample_rate: Some(44_100), channels: 6, ..Default::default() }, ..Default::default() };
+    assert!(s.validate().is_ok());
+    let r = s.resolve(320, 180, FrameRate::FPS_24, 48_000);
+    assert_eq!(r.sample_rate, 48_000);
+    assert_eq!(r.channels, 2);
+    assert_eq!((s.audio.sample_rate, s.audio.channels), (Some(44_100), 6), "the saved settings are not narrowed");
+    let sum = s.summary(320, 180, FrameRate::FPS_24, 48_000, Tick(TICKS_PER_SECOND));
+    assert_eq!(sum.audio, "Opus, 320 kbps, 48000 Hz, Stereo");
+    s.audio.channels = 1;
+    assert_eq!(s.resolve(320, 180, FrameRate::FPS_24, 48_000).channels, 1, "mono stays mono");
+    assert!(s.summary(320, 180, FrameRate::FPS_24, 48_000, Tick(TICKS_PER_SECOND)).audio.contains("Mono"));
 }
 
 #[test]

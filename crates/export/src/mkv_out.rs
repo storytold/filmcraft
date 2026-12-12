@@ -132,6 +132,7 @@ fn audio_track_spec(settings: &ExportSettings, sr: u32, channels: u32, encoded: 
         // `validate()` refuses MP3 in Matroska before any file is made; this stays a refusal rather
         // than writing something a player would misread.
         AudioCodec::Mp3 => Err(ExportError::Unsupported("Matroska: MP3 audio is not written as Matroska".into())),
+        AudioCodec::Opus => Err(ExportError::Unsupported("Matroska: Opus audio is not written as Matroska".into())),
     }
 }
 

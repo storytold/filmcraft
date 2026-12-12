@@ -315,7 +315,7 @@ pub(super) fn settings_column(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
             if (s.has_audio()
                 || !s.has_video()
                 || s.format.is_mp4_video()
-                || matches!(s.format, Format::ProRes | Format::DnxHr | Format::Apv | Format::Mjpeg)
+                || matches!(s.format, Format::ProRes | Format::DnxHr | Format::Apv | Format::Mjpeg | Format::Vp8)
                 || s.format.is_mxf())
                 && !s.is_image_sequence()
                 && s.format != Format::Gif
@@ -386,10 +386,11 @@ pub(super) fn settings_column(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
                     |ui| section(ui, open, "effects", tl!("Effects"), |ui| effects_section(ui, s)),
                 );
             }
-            if matches!(s.format, Format::H264 | Format::Hevc | Format::Av1 | Format::ProRes | Format::DnxHr | Format::Apv | Format::Mjpeg) {
+            if matches!(s.format, Format::H264 | Format::Hevc | Format::Av1 | Format::ProRes | Format::DnxHr | Format::Apv | Format::Mjpeg | Format::Vp8) {
                 // Matroska writes only the segment title (the rest need Tags, which the muxer
-                // does not write), so hide the fields it would silently drop.
-                let mkv = s.effective_multiplexer() == Multiplexer::Mkv;
+                // does not write), so hide the fields it would silently drop. WebM is Matroska
+                // too, so VP8 shows the title row only.
+                let mkv = s.effective_multiplexer() == Multiplexer::Mkv || s.format == Format::Vp8;
                 section(ui, &mut ex.open_sections, "metadata", tl!("Metadata"), |ui| {
                     let m = &mut s.metadata;
                     let mut rows = vec![("title", tl!("Title"), &mut m.title)];
@@ -778,7 +779,7 @@ fn video_section(ui: &mut egui::Ui, s: &mut ExportSettings, seq_w: u32, seq_h: u
                 }
             });
         }
-        Format::Mjpeg | Format::JpegSequence => {
+        Format::Vp8 | Format::Mjpeg | Format::JpegSequence => {
             Field::new(tl!("Quality")).show(ui, |ui, _| {
                 let field = NumberField::new(tl!("Quality"), Bind::given(Some(f64::from(s.quality))))
                     .range(1.0..=100.0)
@@ -790,6 +791,13 @@ fn video_section(ui: &mut egui::Ui, s: &mut ExportSettings, seq_w: u32, seq_h: u
                     s.quality = quality as u8;
                 }
             });
+            if s.format == Format::Vp8 {
+                // craft-video's VP8 encoder is WebP's still-picture encoder: it writes key frames only.
+                let hint = tl!("Every frame is a key frame: VP8 encoding here is intra-only, so WebM files are larger than an inter-frame encoder's.");
+                unlabelled(hint).show(ui, |ui, _| {
+                    Text::new(hint).role(TypeRole::Caption).automation_key("export.video.vp8KeyFrames").show(ui);
+                });
+            }
         }
         _ => {}
     }
@@ -829,10 +837,11 @@ fn audio_section(ui: &mut egui::Ui, s: &mut ExportSettings, seq_sr: u32) {
             return;
         }
     }
-    let fixed = audio_only || s.format.is_mxf();
+    let fixed = audio_only || s.format.is_mxf() || s.format == Format::Vp8;
     let cur = match s.audio_codec() {
         AudioCodec::Aac => "AAC",
         AudioCodec::Mp3 => "MP3",
+        AudioCodec::Opus => "Opus",
         AudioCodec::Flac => tl!("FLAC (lossless)"),
         _ => tl!("Uncompressed (PCM)"),
     };
@@ -854,25 +863,37 @@ fn audio_section(ui: &mut egui::Ui, s: &mut ExportSettings, seq_sr: u32) {
         }
     });
     Field::new(tl!("Sample Rate")).show(ui, |ui, _| {
+        // WebM writes Opus at 48 kHz (the export path resamples to it). Show that rate without
+        // writing it into the saved settings: the rate another format asked for must survive a
+        // visit to VP8 (the export derives 48 kHz in `resolve`), and only an explicit pick writes.
+        let webm = s.format == Format::Vp8;
+        let shown_rate = if webm { Some(48_000) } else { s.audio.sample_rate };
         let rates: [Option<u32>; 5] = [None, Some(32_000), Some(44_100), Some(48_000), Some(96_000)];
         let lab = |r: &Option<u32>| r.map(|r| format!("{r} Hz")).unwrap_or_else(|| tlf!("Match Source ({seq_sr} Hz)", seq_sr));
-        let labels: Vec<(String, bool)> = rates.iter().map(|r| (lab(r), true)).collect();
-        if let Some(i) = select_enabled(ui, tl!("Sample Rate"), "export.audio.sampleRate", &lab(&s.audio.sample_rate), &labels, |_| None) {
-            s.audio.sample_rate = rates[i];
+        let offered: &[Option<u32>] = if webm { &rates[3..4] } else { &rates };
+        let labels: Vec<(String, bool)> = offered.iter().map(|r| (lab(r), true)).collect();
+        if let Some(i) = select_enabled(ui, tl!("Sample Rate"), "export.audio.sampleRate", &lab(&shown_rate), &labels, |_| None) {
+            s.audio.sample_rate = offered[i];
         }
     });
     Field::new(tl!("Channels")).show(ui, |ui, _| {
+        // WebM's Opus encoder writes mono or stereo only. Show the effective layout derived from
+        // the saved one (mono stays mono, anything else shows as stereo) without narrowing the
+        // saved settings, so returning to e.g. H.264 keeps a 5.1 choice; an explicit pick writes.
+        let webm = s.format == Format::Vp8;
+        let shown_channels = if webm && s.audio.channels > 1 { 2 } else { s.audio.channels };
         let names = [tl!("Mono"), tl!("Stereo"), "5.1"];
-        let cur = match s.audio.channels {
+        let choices: &[u32] = if webm { &[1, 2] } else { &[1, 2, 6] };
+        let cur = match shown_channels {
             1 => names[0],
             6 => names[2],
             _ => names[1],
         };
-        if let Some(i) = select_enabled(ui, tl!("Channels"), "export.audio.channels", cur, &opts(&names), |_| None) {
-            s.audio.channels = [1, 2, 6][i.min(2)];
+        if let Some(i) = select_enabled(ui, tl!("Channels"), "export.audio.channels", cur, &opts(&names[..choices.len()]), |_| None) {
+            s.audio.channels = choices[i.min(choices.len() - 1)];
         }
     });
-    if matches!(s.audio_codec(), AudioCodec::Aac | AudioCodec::Mp3) {
+    if matches!(s.audio_codec(), AudioCodec::Aac | AudioCodec::Mp3 | AudioCodec::Opus) {
         Field::new(tl!("Audio Bitrate")).show(ui, |ui, _| {
             // MP3 bit rates are Layer III's (16-24 kHz streams stop at 160 kbps)
             let rates: &[u32] = if s.audio_codec() == AudioCodec::Mp3 { &[64, 96, 128, 160, 192, 256, 320] } else { &[128, 160, 192, 256, 320] };

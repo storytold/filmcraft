@@ -63,6 +63,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use craft_media::matroska::{LacingMode, MkvWriter, MuxOptions, TrackKind, TrackSpec};
 use filmcraft_isobmff::{Brand, Mp4Writer, PcmConfig, SampleEntry, TrackConfig, WriteSample, WriterOptions};
 use filmcraft_project::{ItemId, Project};
 use filmcraft_render::SourceProvider;
@@ -83,6 +84,10 @@ use crate::{
 /// their end, form one chunk of each track. Fixed (not the batch size, which follows the core
 /// count) so the file layout is the same on every machine.
 pub const INTERLEAVE: i64 = 16;
+
+/// Opus runs at 48 kHz in a WebM file, in 20 ms frames.
+const OPUS_RATE: u32 = 48_000;
+const OPUS_FRAME_SAMPLES: usize = 960;
 
 /// Most bytes of rendered frames an overlapped export keeps in flight (the batch being encoded and
 /// the one being rendered), see [`overlap_batch`].
@@ -159,6 +164,17 @@ pub enum Step {
     Done(Report),
 }
 
+/// One encoded WebM block waiting for its turn in timestamp order ([`Exporter::flush_webm`]).
+struct WebmPacket {
+    track: usize,
+    pts_ns: i64,
+    key: bool,
+    data: Vec<u8>,
+    duration_ns: Option<u64>,
+    /// `DiscardPadding` for the block (0: none; only the final Opus packet carries any).
+    discard_padding_ns: i64,
+}
+
 /// An export of an encoded-video format, advanced one batch at a time.
 pub struct Exporter {
     pipe: Arc<Pipeline>,
@@ -192,6 +208,18 @@ pub struct Exporter {
     mux: Option<Mp4Writer<Out>>,
     /// MXF exports write through this instead of `mux`.
     mxf: Option<MxfMux>,
+    /// WebM exports write through this muxer (VP8 video + Opus audio).
+    webm: Option<MkvWriter<Out>>,
+    /// Video ticks written to the WebM track so far.
+    webm_video_ticks: u64,
+    /// The Opus encoder of a WebM export, created with its muxer.
+    opus_encoder: Option<Box<craft_audio::opus::Encoder>>,
+    /// Opus samples encoded so far (for their timestamps).
+    opus_sample_pos: u64,
+    /// PCM left over from the last batch: less than one Opus frame.
+    opus_pcm_leftover: Vec<f32>,
+    /// Encoded WebM blocks of this step, written in timestamp order by [`Exporter::flush_webm`].
+    webm_queue: Vec<WebmPacket>,
     /// Matroska exports write through this instead of `mux`.
     mkv: Option<MkvMux>,
     seq: ItemId,
@@ -205,7 +233,16 @@ pub struct Exporter {
 pub fn stepped(format: Format) -> bool {
     matches!(
         format,
-        Format::H264 | Format::Hevc | Format::Av1 | Format::ProRes | Format::DnxHr | Format::Apv | Format::Mjpeg | Format::MxfOp1a | Format::MxfOpAtom
+        Format::H264
+            | Format::Hevc
+            | Format::Av1
+            | Format::ProRes
+            | Format::DnxHr
+            | Format::Apv
+            | Format::Mjpeg
+            | Format::MxfOp1a
+            | Format::MxfOpAtom
+            | Format::Vp8
     )
 }
 
@@ -311,6 +348,9 @@ impl Exporter {
         let pipe = q.settings.color;
         let hdr_out = hdr_output(pipe.working.is_hdr(), settings.sdr, settings.video_format(), crate::hdr_available);
         let mut settings = settings.clone();
+        // The WebM audio track is Opus at 48 kHz, mono or stereo: `resolve` derives that rate and
+        // layout (downmixing a wider mix to stereo) without the saved settings being rewritten, so
+        // no forcing is needed here and a 5.1 / non-48 kHz setting exports instead of being refused.
         settings.signal = match (hdr_out, pipe.working) {
             (true, filmcraft_color::WorkingSpace::Rec2100Pq) => ColorSignal::PQ,
             (true, _) => ColorSignal::HLG,
@@ -370,6 +410,12 @@ impl Exporter {
             queued: Vec::new(),
             mux: None,
             mxf: None,
+            webm: None,
+            webm_video_ticks: 0,
+            opus_encoder: None,
+            opus_sample_pos: 0,
+            opus_pcm_leftover: Vec::new(),
+            webm_queue: Vec::new(),
             mkv: None,
             seq,
             project: project.clone(),
@@ -454,6 +500,24 @@ impl Exporter {
                 None => Ok(()),
             };
         }
+        if self.webm.is_some() {
+            let Some(buf) = planar else { return Ok(()) };
+            if buf.is_empty() {
+                return Ok(());
+            }
+            // Opus takes interleaved samples; the mix is planar.
+            let ch = self.audio.as_ref().map_or(1, |a| a.channels);
+            let frames = buf.iter().map(Vec::len).max().unwrap_or(0);
+            let mut interleaved = Vec::with_capacity(frames * ch);
+            for i in 0..frames {
+                for channel in &buf {
+                    interleaved.push(channel.get(i).copied().unwrap_or(0.0));
+                }
+            }
+            self.opus_pcm_leftover.extend_from_slice(&interleaved);
+            self.encode_opus_frames()?;
+            return Ok(());
+        }
         let (Some(at), Some(buf)) = (self.at, planar) else { return Ok(()) };
         let n = buf.first().map_or(0, Vec::len);
         if n == 0 {
@@ -484,6 +548,19 @@ impl Exporter {
         }
         if let Some(m) = self.mxf.as_mut() {
             return m.write_video(packets);
+        }
+        if self.webm.is_some() {
+            let scale = u128::from(self.venc.timescale().max(1));
+            let ns = |ticks: u64| u128::from(ticks) * 1_000_000_000 / scale;
+            for p in packets {
+                let end = self.webm_video_ticks.saturating_add(u64::from(p.duration));
+                let pts = i64::try_from(ns(self.webm_video_ticks)).map_err(|_| ExportError::Encode("WebM timestamp out of range".into()))?;
+                let duration =
+                    u64::try_from(ns(end).saturating_sub(ns(self.webm_video_ticks))).map_err(|_| ExportError::Encode("WebM duration out of range".into()))?;
+                self.webm_queue.push(WebmPacket { track: 0, pts_ns: pts, key: p.key, data: p.data, duration_ns: Some(duration), discard_padding_ns: 0 });
+                self.webm_video_ticks = end;
+            }
+            return Ok(());
         }
         let mux = self.mux.as_mut().ok_or_else(|| ExportError::Encode("internal: the container writer was not created".into()))?;
         for p in packets {
@@ -534,6 +611,39 @@ impl Exporter {
                 audio: self.audio.as_ref().map(|a| (a.sr, a.channels)),
                 timecode: self.start_timecode()?,
             })?);
+            return Ok(());
+        }
+        if self.settings.format == Format::Vp8 {
+            // WebM: VP8 video and (when the export has audio) Opus, through the Matroska muxer.
+            let file = Out::create(&self.settings)?;
+            let mut tracks = Vec::with_capacity(2);
+            let mut video = TrackSpec::new(TrackKind::Video, "V_VP8");
+            video.video_size = Some((self.pipe.w, self.pipe.h));
+            video.default_duration_ns = Some(frame_duration_ns(self.pipe.rate));
+            tracks.push(video);
+            if let Some(a) = &self.audio {
+                let bitrate_bps = self.settings.audio.bitrate_kbps.clamp(6, 510) * 1000;
+                let enc = craft_audio::opus::Encoder::new(a.channels as u8, bitrate_bps).map_err(|e| ExportError::Encode(format!("opus init: {e}")))?;
+                let mut track = TrackSpec::new(TrackKind::Audio, "A_OPUS");
+                track.codec_private = enc.opus_head();
+                track.default_duration_ns = Some(20_000_000);
+                track.audio = Some((f64::from(OPUS_RATE), a.channels as u64, None));
+                track.codec_delay_ns = u64::from(enc.pre_skip()) * 1_000_000_000 / u64::from(OPUS_RATE);
+                track.seek_pre_roll_ns = 80_000_000;
+                self.opus_encoder = Some(Box::new(enc));
+                tracks.push(track);
+            }
+            let title = if !self.settings.metadata.title.trim().is_empty() { Some(self.settings.metadata.title.trim().to_string()) } else { None };
+            let opts = MuxOptions {
+                doc_type: "webm".to_string(),
+                timestamp_scale: 1_000_000,
+                cluster_duration_ns: 2_000_000_000,
+                lacing: LacingMode::None,
+                max_lace_frames: 1,
+                title,
+                writing_app: "FilmCraft".to_string(),
+            };
+            self.webm = Some(MkvWriter::new(file, tracks, opts).map_err(|e| ExportError::Encode(format!("webm header: {e}")))?);
             return Ok(());
         }
         let file = Out::create(&self.settings)?;
@@ -619,13 +729,17 @@ impl Exporter {
         if filmcraft_media::pending::take() {
             return Ok(Step::Pending);
         }
-        if self.mux.is_none() && self.mxf.is_none() && self.mkv.is_none() {
+        if self.mux.is_none() && self.mxf.is_none() && self.mkv.is_none() && self.webm.is_none() {
             self.open_mux()?;
         }
         let mut tail = std::mem::take(&mut self.queued);
         tail.extend(self.venc.flush()?);
         self.write_video(tail)?;
         self.write_audio(mixed)?;
+        if self.webm.is_some() {
+            self.finish_webm_audio()?;
+            self.flush_webm()?;
+        }
         if let Some(m) = self.mkv.as_mut()
             && let Some(a) = self.aenc.as_mut()
         {
@@ -645,6 +759,11 @@ impl Exporter {
             Some(m) => m.finish(&self.settings)?,
             None => match self.mxf.take() {
                 Some(m) => m.finish(&self.settings)?,
+                None if self.webm.is_some() => {
+                    let m = self.webm.take().ok_or_else(|| ExportError::Encode("internal: the container writer was not created".into()))?;
+                    let out = m.finish().map_err(|e| ExportError::Io(e.to_string()))?;
+                    (out.finish(&self.settings)?, Vec::new())
+                }
                 None => {
                     let mux = self.mux.take().ok_or_else(|| ExportError::Encode("internal: the container writer was not created".into()))?;
                     // Upload services and progressive players need the MP4 metadata before media.
@@ -771,7 +890,7 @@ impl Exporter {
             self.queued.extend(packets);
             if cuts.contains(&(fi + 1)) {
                 timed(Stage::Mux, || -> Result<()> {
-                    if self.mux.is_none() && self.mxf.is_none() && self.mkv.is_none() {
+                    if self.mux.is_none() && self.mxf.is_none() && self.mkv.is_none() && self.webm.is_none() {
                         self.open_mux()?;
                     }
                     let packets = std::mem::take(&mut self.queued);
@@ -781,6 +900,7 @@ impl Exporter {
                 timed(Stage::Audio, || self.write_audio(pcm))?;
             }
         }
+        self.flush_webm()?;
         Ok(Encoded::Done)
     }
 
@@ -798,6 +918,83 @@ impl Exporter {
         }
         Ok(packets)
     }
+
+    /// Encode whole Opus frames from the leftover PCM into the WebM audio track.
+    fn encode_opus_frames(&mut self) -> Result<()> {
+        if self.webm.is_none() {
+            return Ok(());
+        }
+        let ch = self.audio.as_ref().map_or(1, |a| a.channels);
+        let frame_floats = OPUS_FRAME_SAMPLES * ch;
+        let enc = self.opus_encoder.as_mut().ok_or_else(|| ExportError::Encode("internal: the Opus encoder was not created".into()))?;
+        // The muxer adds the track's CodecDelay to every stored timestamp: with the delay taken off
+        // here the first packet lands at 0, and a player adds it back for presentation.
+        let delay_ns = i64::from(enc.pre_skip()) * 1_000_000_000 / i64::from(OPUS_RATE);
+        while self.opus_pcm_leftover.len() >= frame_floats {
+            let packet = enc.encode_float(&self.opus_pcm_leftover[..frame_floats]).map_err(|e| ExportError::Encode(format!("opus encode: {e}")))?;
+            let pts_ns = i64::try_from(u128::from(self.opus_sample_pos) * 1_000_000_000 / u128::from(OPUS_RATE)).unwrap_or(i64::MAX).saturating_sub(delay_ns);
+            self.webm_queue.push(WebmPacket { track: 1, pts_ns, key: true, data: packet, duration_ns: Some(20_000_000), discard_padding_ns: 0 });
+            self.opus_pcm_leftover.drain(..frame_floats);
+            self.opus_sample_pos += OPUS_FRAME_SAMPLES as u64;
+        }
+        Ok(())
+    }
+
+    /// Write this step's WebM blocks in timestamp order: video and audio are encoded in separate
+    /// passes, and a block written after a later one would start a cluster backwards in time.
+    fn flush_webm(&mut self) -> Result<()> {
+        let Some(m) = self.webm.as_mut() else { return Ok(()) };
+        let delay_ns = self.opus_encoder.as_ref().map_or(0, |e| (u64::from(e.pre_skip()) * 1_000_000_000 / u64::from(OPUS_RATE)) as i64);
+        self.webm_queue.sort_by_key(|p| if p.track == 1 { p.pts_ns.saturating_add(delay_ns) } else { p.pts_ns });
+        for p in self.webm_queue.drain(..) {
+            if p.discard_padding_ns != 0 {
+                m.write_frame_with_discard_padding(p.track, p.pts_ns, p.key, &p.data, p.duration_ns, p.discard_padding_ns)
+                    .map_err(|e| ExportError::Io(e.to_string()))?;
+            } else {
+                m.write_frame(p.track, p.pts_ns, p.key, &p.data, p.duration_ns).map_err(|e| ExportError::Io(e.to_string()))?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Push the encoder's lookahead out at the end of a WebM export: the last source samples are
+    /// still inside it, so add `pre_skip` silence and encode every remaining frame.
+    fn finish_webm_audio(&mut self) -> Result<()> {
+        if self.opus_encoder.is_none() {
+            return Ok(());
+        }
+        if self.opus_sample_pos == 0 && self.opus_pcm_leftover.is_empty() {
+            // No audio was written at all (an empty range): there is no tail to push out.
+            return Ok(());
+        }
+        let ch = self.audio.as_ref().map_or(1, |a| a.channels);
+        let pre_skip = match self.opus_encoder.as_ref() {
+            Some(enc) => usize::from(enc.pre_skip()) * ch,
+            None => 0,
+        };
+        self.opus_pcm_leftover.resize(self.opus_pcm_leftover.len() + pre_skip, 0.0);
+        self.encode_opus_frames()?;
+        if !self.opus_pcm_leftover.is_empty() {
+            // The last frame is padded with silence: its block duration says how much of it is
+            // real audio, and its DiscardPadding carries the rest, so a player stops at the
+            // last source sample instead of emitting up to a frame of silence.
+            let real = self.opus_pcm_leftover.len() / ch;
+            self.opus_pcm_leftover.resize(OPUS_FRAME_SAMPLES * ch, 0.0);
+            self.encode_opus_frames()?;
+            if let Some(last) = self.webm_queue.last_mut() {
+                last.duration_ns = Some(real as u64 * 1_000_000_000 / u64::from(OPUS_RATE));
+                last.discard_padding_ns = (OPUS_FRAME_SAMPLES as i64 - real as i64) * 1_000_000_000 / i64::from(OPUS_RATE);
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Nanoseconds per frame of `rate`.
+fn frame_duration_ns(rate: FrameRate) -> u64 {
+    let num = rate.num.max(1) as u64;
+    let den = rate.den.max(1) as u64;
+    (1_000_000_000u128 * u128::from(den) / u128::from(num)) as u64
 }
 
 #[cfg(test)]
@@ -980,5 +1177,227 @@ mod tests {
                 assert!(n == 1 || 2 * n * fb <= budget, "batch {batch}, frame {fb}: {n}");
             }
         }
+    }
+
+    struct NoSources;
+    impl SourceProvider for NoSources {
+        fn source(&self, _: ItemId) -> Option<Arc<dyn filmcraft_media::MediaSource>> {
+            None
+        }
+    }
+
+    /// Decode the Opus track of a WebM file to planar f32 at 48 kHz, the `OpusHead` pre-skip
+    /// trimmed, so sample `n` is source sample `n`.
+    fn decode_webm_audio(bytes: &[u8]) -> Vec<Vec<f32>> {
+        let webm = craft_media::matroska::open(bytes).unwrap();
+        let track = webm.tracks.iter().position(|t| t.kind == craft_media::matroska::TrackKind::Audio).expect("an audio track");
+        let mut dec = craft_audio::opus::Decoder::new(&webm.tracks[track].codec_private).unwrap();
+        dec.set_trim_pre_skip(true);
+        let mut out = vec![Vec::new(); dec.channels()];
+        for i in 0..webm.tracks[track].samples.len() {
+            let packet = webm.read_sample(bytes, track, i).unwrap();
+            for (dst, src) in out.iter_mut().zip(dec.decode(Some(&packet)).unwrap()) {
+                dst.extend(src);
+            }
+        }
+        out
+    }
+
+    /// The `DiscardPadding` (ns) on the last audio packet of a WebM file.
+    fn last_audio_discard_ns(bytes: &[u8]) -> i64 {
+        let webm = craft_media::matroska::open(bytes).unwrap();
+        let track = webm.tracks.iter().position(|t| t.kind == craft_media::matroska::TrackKind::Audio).expect("an audio track");
+        let mut last = None;
+        for packet in craft_media::matroska::Demuxer::from_slice(bytes).unwrap() {
+            let packet = packet.unwrap();
+            if packet.track == track {
+                last = packet.discard_padding_ns;
+            }
+        }
+        last.expect("the last audio packet carries DiscardPadding")
+    }
+
+    /// How many samples a `DiscardPadding` of `ns` nanoseconds trims at 48 kHz.
+    fn discard_samples(ns: i64) -> usize {
+        assert!(ns >= 0, "the final packet's padding is positive, got {ns}");
+        ((ns as u64 * 48_000 + 500_000_000) / 1_000_000_000) as usize
+    }
+
+    /// A three-frame VP8 WebM export end to end, through the stepped exporter.
+    #[test]
+    fn vp8_webm_export_produces_valid_ebml_with_vp8_track() {
+        use filmcraft_project::SequenceSettings;
+        use filmcraft_time::{Tick, TimeRange};
+
+        let mut project = Project::default();
+        let ss = SequenceSettings { width: 64, height: 64, frame_rate: FrameRate::new(24, 1), ..Default::default() };
+        let seq_id = project.new_sequence("seq", ss, 1, 0, None);
+        let project = Arc::new(project);
+
+        let path = std::env::temp_dir().join(format!("filmcraft_vp8_test_{}.webm", std::process::id()));
+        let settings = ExportSettings {
+            format: Format::Vp8,
+            path: path.to_string_lossy().into_owned(),
+            include_audio: false,
+            range: Some(TimeRange::new(Tick::ZERO, FrameRate::new(24, 1).tick_of(3))),
+            ..Default::default()
+        };
+
+        let progress = Progress::default();
+        let report = crate::export(&project, seq_id, &settings, &NoSources, &progress).expect("export vp8");
+        assert!(report.bytes > 0);
+        assert_eq!(report.frames, 3);
+
+        let bytes = std::fs::read(&path).expect("read webm");
+        assert!(bytes.starts_with(&[0x1A, 0x45, 0xDF, 0xA3]), "missing EBML header");
+
+        let file = std::fs::File::open(&path).expect("open webm");
+        let mkv = craft_media::matroska::open(file).expect("demux webm");
+        assert!(mkv.tracks.iter().any(|t| t.codec_id == "V_VP8"), "missing V_VP8 track");
+        let clusters: Vec<u64> = mkv.clusters.iter().map(|c| c.timestamp).collect();
+        assert!(clusters.windows(2).all(|w| w[0] <= w[1]), "clusters go backwards: {clusters:?}");
+
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// The same with audio: both tracks are written.
+    #[test]
+    fn vp8_webm_export_with_audio_produces_vp8_and_opus_tracks() {
+        use filmcraft_project::SequenceSettings;
+        use filmcraft_time::{Tick, TimeRange};
+
+        let mut project = Project::default();
+        let ss = SequenceSettings { width: 64, height: 64, frame_rate: FrameRate::new(24, 1), ..Default::default() };
+        let seq_id = project.new_sequence("seq", ss, 1, 1, None);
+        let project = Arc::new(project);
+
+        let path = std::env::temp_dir().join(format!("filmcraft_vp8_audio_test_{}.webm", std::process::id()));
+        let settings = ExportSettings {
+            format: Format::Vp8,
+            path: path.to_string_lossy().into_owned(),
+            include_audio: true,
+            range: Some(TimeRange::new(Tick::ZERO, FrameRate::new(24, 1).tick_of(3))),
+            ..Default::default()
+        };
+
+        let progress = Progress::default();
+        let report = crate::export(&project, seq_id, &settings, &NoSources, &progress).expect("export vp8 with audio");
+        assert!(report.bytes > 0);
+        assert_eq!(report.frames, 3);
+
+        let file = std::fs::File::open(&path).expect("open webm");
+        let mkv = craft_media::matroska::open(file).expect("demux webm");
+        assert!(mkv.tracks.iter().any(|t| t.codec_id == "V_VP8"), "missing V_VP8 track");
+        assert!(mkv.tracks.iter().any(|t| t.codec_id == "A_OPUS"), "missing A_OPUS track");
+        // Blocks are written in timestamp order and Opus's CodecDelay is taken off the pts: the
+        // first packet is stored at 0 (the demuxer subtracts the delay again).
+        let audio = mkv.tracks.iter().find(|t| t.codec_id == "A_OPUS").expect("A_OPUS track");
+        let delay_ticks = (audio.codec_delay_ns as i64 + 500_000) / 1_000_000;
+        assert_eq!(audio.samples.first().map(|s| s.pts), Some(-delay_ticks), "the first Opus packet starts at 0");
+        assert!(audio.samples.windows(2).all(|w| w[0].pts < w[1].pts), "audio timestamps increase");
+        assert!(audio.samples.last().is_some_and(|s| s.duration < 20), "the padded tail block says how much of it is real audio");
+        let clusters: Vec<u64> = mkv.clusters.iter().map(|c| c.timestamp).collect();
+        assert!(clusters.windows(2).all(|w| w[0] <= w[1]), "clusters go backwards: {clusters:?}");
+
+        // The range ends inside an Opus frame (3 frames at 24 fps is 6000 samples, 240 into
+        // its last frame), and the final packet's DiscardPadding trims exactly the zero
+        // padding after the last source sample.
+        let total_samples = 3 * 48_000 / 24;
+        let bytes = std::fs::read(&path).expect("read webm");
+        let discard_ns = last_audio_discard_ns(&bytes);
+        assert!(discard_ns > 0, "the padded final packet carries DiscardPadding");
+        let decoded = decode_webm_audio(&bytes);
+        for (ch, samples) in decoded.iter().enumerate() {
+            assert_eq!(
+                samples.len() - discard_samples(discard_ns),
+                total_samples,
+                "channel {ch}: audible samples after DiscardPadding: {} decoded - {} discarded != {total_samples} source samples",
+                samples.len(),
+                discard_samples(discard_ns)
+            );
+        }
+
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// A range whose length is an exact Opus frame multiple (12 frames at 24 fps is
+    /// 24000 samples, 25 frames) keeps its tail: the flushed final packet's DiscardPadding
+    /// trims exactly the lookahead zeros after the last source sample.
+    #[test]
+    fn vp8_webm_export_keeps_the_audio_tail_on_an_exact_frame_multiple() {
+        use filmcraft_project::SequenceSettings;
+        use filmcraft_time::{Tick, TimeRange};
+
+        let mut project = Project::default();
+        let ss = SequenceSettings { width: 64, height: 64, frame_rate: FrameRate::new(24, 1), ..Default::default() };
+        let seq_id = project.new_sequence("seq", ss, 1, 1, None);
+        let project = Arc::new(project);
+
+        let path = std::env::temp_dir().join(format!("filmcraft_vp8_exact_test_{}.webm", std::process::id()));
+        let settings = ExportSettings {
+            format: Format::Vp8,
+            path: path.to_string_lossy().into_owned(),
+            include_audio: true,
+            range: Some(TimeRange::new(Tick::ZERO, FrameRate::new(24, 1).tick_of(12))),
+            ..Default::default()
+        };
+
+        let report = crate::export(&project, seq_id, &settings, &NoSources, &Progress::default()).expect("export vp8 exact multiple");
+        assert_eq!(report.frames, 12);
+
+        let total_samples = 12 * 48_000 / 24;
+        assert_eq!(total_samples % OPUS_FRAME_SAMPLES, 0, "the range is an exact Opus frame multiple");
+        let bytes = std::fs::read(&path).expect("read webm");
+        let discard_ns = last_audio_discard_ns(&bytes);
+        assert!(discard_ns > 0, "the flushed final packet carries DiscardPadding");
+        let decoded = decode_webm_audio(&bytes);
+        for (ch, samples) in decoded.iter().enumerate() {
+            assert_eq!(
+                samples.len() - discard_samples(discard_ns),
+                total_samples,
+                "channel {ch}: audible samples after DiscardPadding: {} decoded - {} discarded != {total_samples} source samples",
+                samples.len(),
+                discard_samples(discard_ns)
+            );
+        }
+
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// A saved 5.1 / 44.1 kHz setting exports as stereo Opus at 48 kHz (not refused), and the
+    /// caller's settings keep the values another format asked for.
+    #[test]
+    fn vp8_webm_export_of_51_settings_writes_stereo_48khz_opus() {
+        use filmcraft_project::SequenceSettings;
+        use filmcraft_time::{Tick, TimeRange};
+
+        let mut project = Project::default();
+        let ss = SequenceSettings { width: 64, height: 64, frame_rate: FrameRate::new(24, 1), ..Default::default() };
+        let seq_id = project.new_sequence("seq", ss, 1, 1, None);
+        let project = Arc::new(project);
+
+        let path = std::env::temp_dir().join(format!("filmcraft_vp8_51_test_{}.webm", std::process::id()));
+        let settings = ExportSettings {
+            format: Format::Vp8,
+            path: path.to_string_lossy().into_owned(),
+            include_audio: true,
+            range: Some(TimeRange::new(Tick::ZERO, FrameRate::new(24, 1).tick_of(3))),
+            audio: crate::AudioSettings { sample_rate: Some(44_100), channels: 6, ..Default::default() },
+            ..Default::default()
+        };
+
+        let report = crate::export(&project, seq_id, &settings, &NoSources, &Progress::default()).expect("export vp8 from 5.1 settings");
+        assert_eq!(report.frames, 3);
+        assert_eq!((settings.audio.sample_rate, settings.audio.channels), (Some(44_100), 6), "the saved settings are not narrowed");
+
+        let file = std::fs::File::open(&path).expect("open webm");
+        let mkv = craft_media::matroska::open(file).expect("demux webm");
+        let audio = mkv.tracks.iter().find(|t| t.codec_id == "A_OPUS").expect("A_OPUS track");
+        let info = audio.audio.as_ref().expect("the Opus track describes its audio");
+        assert_eq!(info.channels, 2, "WebM Opus is stereo here");
+        assert_eq!(info.sampling_frequency, 48_000.0, "WebM Opus is 48 kHz");
+        assert!(audio.samples.windows(2).all(|w| w[0].pts < w[1].pts), "audio timestamps increase");
+
+        let _ = std::fs::remove_file(&path);
     }
 }
