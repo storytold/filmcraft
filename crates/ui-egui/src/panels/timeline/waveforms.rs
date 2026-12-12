@@ -491,6 +491,7 @@ mod tests {
                 audio_streams: Vec::new(),
                 container: "mkv".into(),
                 start_timecode: None,
+                drop_frame_timecode: false,
                 file_size: None,
             })
         }
@@ -561,6 +562,7 @@ mod tests {
                 audio_streams: Vec::new(),
                 container: "mkv".into(),
                 start_timecode: None,
+                drop_frame_timecode: false,
                 file_size: None,
             },
             chunks: chunks.clone(),
@@ -629,6 +631,7 @@ mod tests {
             audio_streams: Vec::new(),
             container: "wav".into(),
             start_timecode: None,
+            drop_frame_timecode: false,
             file_size: None,
         };
         let src = PendingOnceDirect { info, pending_first: std::sync::atomic::AtomicBool::new(true) };
