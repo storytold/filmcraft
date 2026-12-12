@@ -17,6 +17,9 @@
 //! sequence. Premiere Pro's OMF export does the same.
 
 pub(crate) use craft_aaf::omf::bento;
+// Keep the strict traversal policy until the shared reader rejects cycles and
+// exhausted budgets instead of returning a partial document.
+mod read;
 pub(crate) mod shared_model;
 
 use filmcraft_project::{ItemId, Project};
@@ -63,9 +66,7 @@ pub fn export(project: &Project, sequence: ItemId, opts: &OmfOptions) -> Result<
 /// structures). Embedded audio is returned as WAV files.
 pub fn import(bytes: &[u8], opts: &ImportOptions) -> Result<(Imported, Vec<ExtractedMedia>, Report)> {
     let mut report = Report::default();
-    let mut shared_report = craft_aaf::Report::default();
-    let doc = craft_aaf::omf::read(bytes, &mut shared_report).map_err(shared_model::error)?;
-    shared_model::merge_report(&mut report, shared_report);
+    let doc = read::read(bytes, &mut report)?;
     let doc = shared_model::from_shared(doc);
     let (imported, extracted) = comp::to_project(doc, opts, &mut report)?;
     let mut imported = imported;
@@ -80,3 +81,6 @@ pub fn sniff(bytes: &[u8]) -> bool {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod traversal_tests;
