@@ -32,8 +32,21 @@ pub(super) fn frame_hold_options(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(bad("clip.frameHoldOptions", "timecode is too long"));
     }
     // `sourceTimecode` reads `timecode` and `time` against the source (below): a timecode valid
-    // there may not be one under the sequence's drop-frame rules
-    let seq_t = if mode == "sourceTimecode" { None } else { time_p(s, p, "")? };
+    // there may not be one under the sequence's drop-frame rules. Its other time keys are still
+    // checked for their form, and its `timecode` must be text.
+    let seq_t = if mode == "sourceTimecode" {
+        let mut others = p.clone();
+        if let Some(o) = others.as_object_mut() {
+            o.remove("timecode");
+        }
+        time_p(s, &others, "")?;
+        if p.get("timecode").is_some_and(|t| !t.is_null() && !t.is_string()) {
+            return Err(bad("clip.frameHoldOptions", "`timecode` must be a timecode like \"01:00:02:00\""));
+        }
+        None
+    } else {
+        time_p(s, p, "")?
+    };
     let tc = str_p(p, "timecode").map(str::to_string);
     let rates: BTreeMap<ClipId, (FrameRate, i64)> = {
         let q = s.active_sequence().ok_or(EngineError::NoSequence)?;
