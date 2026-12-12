@@ -641,7 +641,13 @@ impl AudioFileSource {
             if pkt.track_id() != track.id {
                 continue;
             }
-            let Ok(channels) = dec.decode(&pkt)? else { continue };
+            let channels = match dec.decode(&pkt)? {
+                Ok(channels) => channels,
+                Err(e) => {
+                    log::debug!("skipping undecodable packet: {e:?}");
+                    continue;
+                }
+            };
             if samples.is_empty() {
                 samples = vec![Vec::new(); channels.len()];
             }
@@ -771,7 +777,18 @@ fn decode_adts(bytes: &[u8]) -> Result<Option<(u32, Vec<Vec<f32>>)>> {
         if cfg != asc {
             continue;
         }
-        let decoded = dec.decode(payload, 0).ok().filter(|c| out.is_empty() || c.len() == out.len());
+        let decoded = match dec.decode(payload, 0) {
+            Ok(c) if out.is_empty() || c.len() == out.len() => Some(c),
+            Ok(_) => None,
+            Err(e) => {
+                if out.is_empty() {
+                    log::debug!("skipped undecodable frame, no samples emitted: {e:?}");
+                } else {
+                    log::debug!("replaced undecodable frame with per-channel silence to preserve timing: {e:?}");
+                }
+                None
+            }
+        };
         match decoded {
             Some(c) if out.is_empty() => {
                 last = c.first().map_or(0, Vec::len);

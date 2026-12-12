@@ -975,8 +975,10 @@ impl Mpeg2Decoder {
         d
     }
     fn prime(&mut self) {
-        if !self.header.is_empty() {
-            let _ = self.dec.decode(&self.header, 0);
+        if !self.header.is_empty()
+            && let Err(e) = self.dec.decode(&self.header, 0)
+        {
+            log::debug!("MPEG-2 sequence header priming failed: {e:?}");
         }
     }
 }

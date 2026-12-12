@@ -56,7 +56,10 @@ impl AlphaLayer {
             return None;
         }
         let mut data = vec![0; size as usize];
-        self.src.0.read_at(offset, &mut data).ok()?;
+        if let Err(e) = self.src.0.read_at(offset, &mut data) {
+            log::debug!("alpha addition read at {offset} failed: {e:?}");
+            return None;
+        }
         Some(data)
     }
 }

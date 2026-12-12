@@ -712,8 +712,13 @@ impl MkvSource {
                         i.saturating_sub(1)
                     };
                     for j in from..i {
-                        if let Ok(prev) = self.read(ti, j) {
-                            let _ = d.decode(&prev, 0);
+                        match self.read(ti, j) {
+                            Ok(prev) => {
+                                if let Err(e) = d.decode(&prev, 0) {
+                                    log::debug!("audio priming packet {j} failed: {e:?}");
+                                }
+                            }
+                            Err(e) => log::debug!("audio priming packet {j} unreadable: {e:?}"),
                         }
                     }
                 }

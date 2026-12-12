@@ -297,7 +297,10 @@ fn rtmd_start_timecode(file: &Mp4File, bytes: &crate::Src, rate: FrameRate) -> O
         return None;
     }
     let mut buf = [0u8; RTMD_HEADER_LEN];
-    bytes.read_at(s.offset, &mut buf).ok()?;
+    if let Err(e) = bytes.read_at(s.offset, &mut buf) {
+        log::debug!("rtmd timecode read at {} failed: {e:?}", s.offset);
+        return None;
+    }
     let (h, m, s, f, drop) = rtmd_fields(&buf, rate)?;
     Some((filmcraft_time::fields_to_frames(h, m, s, f, rate, drop), drop))
 }
@@ -551,8 +554,13 @@ impl Mp4Source {
                         i.saturating_sub(1)
                     };
                     for j in from..i {
-                        if let Ok(prev) = self.read(ti, j) {
-                            let _ = d.decode(&prev, 0);
+                        match self.read(ti, j) {
+                            Ok(prev) => {
+                                if let Err(e) = d.decode(&prev, 0) {
+                                    log::debug!("audio priming packet {j} failed: {e:?}");
+                                }
+                            }
+                            Err(e) => log::debug!("audio priming packet {j} unreadable: {e:?}"),
                         }
                     }
                 }
