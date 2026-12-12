@@ -5,7 +5,7 @@ use crate::support::{Drive, builder, driver, start};
 use craft::host::{Picked, ScriptedFiles};
 use craft::window::system::NoWindows;
 use filmcraft_engine::Session;
-use filmcraft_time::{FrameRate, Tick};
+use filmcraft_time::{FrameRate, Tick, TimeDisplay};
 use filmcraft_ui_egui::{
     FilmcraftApp,
     dock::PanelKind,
@@ -196,29 +196,43 @@ fn an_empty_name_still_closes_and_a_second_invoke_keeps_one_dialog() {
 
 #[test]
 fn exported_frame_timecode_matches_each_monitor_and_stays_captured() {
-    for (rate, drop_frame) in [
-        (FrameRate::FPS_24, false),
-        (FrameRate::FPS_25, false),
-        (FrameRate::FPS_23_976, false),
-        (FrameRate::FPS_29_97, false),
-        (FrameRate::FPS_29_97, true),
-        (FrameRate::FPS_59_94, true),
+    for (rate, drop_frame, display) in [
+        (FrameRate::FPS_24, false, TimeDisplay::Timecode),
+        (FrameRate::FPS_25, false, TimeDisplay::Timecode),
+        (FrameRate::FPS_23_976, false, TimeDisplay::Timecode),
+        (FrameRate::FPS_29_97, false, TimeDisplay::Timecode),
+        (FrameRate::FPS_29_97, true, TimeDisplay::Timecode),
+        (FrameRate::FPS_59_94, true, TimeDisplay::Timecode),
+        (FrameRate::FPS_25, false, TimeDisplay::Frames),
+        (FrameRate::FPS_25, false, TimeDisplay::Feet35),
+        (FrameRate::FPS_25, false, TimeDisplay::Feet16),
     ] {
         let mut d = Driver::new();
-        let seq = d.app().session.state.active_sequence.unwrap();
-        let settings = &mut Arc::make_mut(&mut d.app().session.project).sequence_mut(seq).unwrap().settings;
+        let session = &mut d.app().session;
+        let seq = session.state.active_sequence.unwrap();
+        let settings = &mut Arc::make_mut(&mut session.project).sequence_mut(seq).unwrap().settings;
         settings.frame_rate = rate;
         settings.drop_frame = drop_frame;
-        d.app().session.set_playhead(rate.tick_of(rate.timecode_base() * 65 + 4));
-        d.app().session.state.source_playhead = FrameRate::FPS_24.tick_of(67);
+        settings.display = display;
+        if display != TimeDisplay::Timecode {
+            // Keep the source media's 24 fps clock and start the subclip away from zero.
+            let item = session.state.source_item.unwrap();
+            let subclip = session.execute("clip.makeSubclip", json!({"item": item.0, "startFrame": 32, "endFrame": 96})).unwrap()["item"].as_u64().unwrap();
+            session.execute("source.open", json!({"item": subclip})).unwrap();
+        }
+        session.set_playhead(rate.tick_of(rate.timecode_base() * 65 + 4));
+        session.state.source_playhead = FrameRate::FPS_24.tick_of(67);
         d.frames(2);
         for monitor in ["source", "program"] {
             let expected = d.value_of(&format!("{monitor}.timecode"));
             d.click(&format!("{monitor}.transport.exportFrame"));
             let displayed = d.label_of("exportFrame.timecode");
-            assert!(displayed.ends_with(&format!(" {expected}")), "{monitor}, {rate:?}, drop-frame {drop_frame}: {displayed:?} shows {expected:?}");
+            assert!(
+                displayed.ends_with(&format!(" {expected}")),
+                "{monitor}, {rate:?}, {display:?}, drop-frame {drop_frame}: {displayed:?} shows {expected:?}"
+            );
             if monitor == "source" {
-                d.app().session.state.source_playhead = Tick::ZERO;
+                d.app().session.state.source_playhead = FrameRate::FPS_24.tick_of(45);
             } else {
                 d.app().session.set_playhead(Tick::ZERO);
             }
