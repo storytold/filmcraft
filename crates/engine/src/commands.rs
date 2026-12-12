@@ -1119,6 +1119,8 @@ fn import_source(
     record: filmcraft_project::FileRecord,
     bin: Option<filmcraft_project::BinId>,
 ) -> Result<ItemId> {
+    // A file whose picture FilmCraft can't show is not brought in to show only the slate.
+    let src = crate::dolby_vision::showable(src)?;
     let mut info = src.info().clone();
     // the reel the file names (a QuickTime timecode track's source name) is the clip's Tape Name
     let reel = src.reel();

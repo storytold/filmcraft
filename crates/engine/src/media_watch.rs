@@ -15,8 +15,8 @@
 //! the sequence opener, at its rate): the item gets the file's new [`MediaInfo`] (a longer
 //! duration, another frame size), the record of what that open read (the item's record of its
 //! original, [`MediaClip::last_read`]: the file, its stamp and its identity, so a proxy made from
-//! the file before is stale, [`MediaClip::proxy_is_stale`]) and the file's identity, read by its
-//! path just after that open, which relinking compares against; the media pool swaps in the new
+//! the file before is stale, [`MediaClip::proxy_is_stale`]), whose identity, taken from the file
+//! that open held and not from a second look at its path, relinking compares against; the media pool swaps in the new
 //! source (the old one still indexes the file as it was), and the view is refreshed without an
 //! undo step or modifying a clean project ([`Session::bump_view`]): the file changed, not the edit.
 //!
@@ -299,9 +299,8 @@ impl Session {
                     {
                         v.frame_rate = crate::settings::timebase_rate(&self.prefs.media.indeterminate_timebase);
                     }
-                    let identity = crate::relink::identity_of(&*self.services, &file).ok();
                     reads.insert(path.clone(), record.clone());
-                    fresh.push((*id, path.clone(), info, record, identity, src));
+                    fresh.push((*id, path.clone(), info, record, src));
                 }
                 Err(_) => {
                     failed.insert(path.clone());
@@ -314,13 +313,14 @@ impl Session {
         }
         let p = Arc::make_mut(&mut self.project);
         let mut refreshed: Vec<ItemId> = Vec::new();
-        for (id, path, info, record, identity, src) in fresh {
+        for (id, path, info, record, src) in fresh {
             if let Some(m) = p.item_mut(id).and_then(|i| i.as_media_mut()) {
                 m.info = info;
-                m.last_read = Some(record);
-                if identity.is_some() {
-                    m.identity = identity;
+                // from the open above: a file renamed over the path since must not become the one Make Offline may delete (#5863)
+                if record.identity.is_some() {
+                    m.identity = record.identity;
                 }
+                m.last_read = Some(record);
                 self.media.insert_reopened_file(id, &path, src, m.interpret.raw);
                 refreshed.push(id);
             }
