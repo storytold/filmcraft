@@ -98,6 +98,7 @@ craft-prproj = { version = "0.1.0", git = "https://github.com/storytold/craft-li
 craft-asr = { version = "0.1.0", git = "https://github.com/storytold/craft-libs", rev = "5de399617f0be3554e86fcaeb2e19bb18a53a6b3" }
 craft-captions = { version = "0.1.0", git = "https://github.com/storytold/craft-libs", rev = "5de399617f0be3554e86fcaeb2e19bb18a53a6b3" }
 # The HLG → SDR conversion (the BT.2100 OOTF at an SDR display's system gamma) and its reference values.
+craft-color = { version = "0.1.0", git = "https://github.com/storytold/craft-libs", rev = "5de399617f0be3554e86fcaeb2e19bb18a53a6b3" }
 craft-color-transform = { version = "0.1.0", git = "https://github.com/storytold/craft-libs", rev = "5de399617f0be3554e86fcaeb2e19bb18a53a6b3" }
 
 # ui

@@ -3991,6 +3991,7 @@ dependencies = [
 name = "filmcraft-color"
 version = "0.21.1"
 dependencies = [
+ "craft-color",
  "craft-color-transform",
  "proptest",
  "serde",
