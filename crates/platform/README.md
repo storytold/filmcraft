@@ -229,8 +229,8 @@ level 4 High tier, which many hardware decoders refuse; it is now level 4.1 Main
   the NVENC session, which every NVENC export pays too). `register()` also asks it on a thread of its
   own (`nvenc::warm_hevc_probe`), so the first draw of the format list does not wait for it; a
   caller that asks while it runs waits for the same answer. The
-  Hardware encoding toggle governs H.264 only: with H.265 selected NVENC is used whether it is Auto
-  or Off, because nothing else can encode it.
+  Hardware encoding toggle governs H.264 only: with H.265 selected a hardware HEVC encoder is
+  used whether it is Auto or Off, because there is no software HEVC encoder.
 - **What it writes:** HEVC Main, 8-bit 4:2:0, SDR BT.709 limited range (Main 10 HDR: see below) (the VUI says so, with the
   frame rate as `time_scale / num_units_in_tick`), progressive, preset P5 with high-quality tuning,
   constant or one-pass variable bitrate, an IDR at every keyframe distance, one B-frame when the GPU
@@ -252,8 +252,9 @@ level 4 High tier, which many hardware decoders refuse; it is now level 4.1 Main
   sample entry.
 - **Timestamps are the H.264 path's:** dts is the decode index minus the B-frame delay, composition
   offsets are `pts - dts` in frame durations, and the media starts `delay` frames early (edit list).
-- **There is no fallback encoder.** A request NVENC cannot take is counted in
-  `export.hardware.declined` and ends the export with "H.265 export with NVENC: …" and the reason:
+- **There is no fallback encoder.** A request this factory cannot take is counted in
+  `export.hardware.declined` and returned as "H.265 export with NVENC: …" with the reason (the
+  export walk tries the other Windows HEVC encoders behind it, then reports the first failure):
   10-bit on a GPU without it (HDR), interlaced output, two-pass (`ExportSettings::validate` refuses it first), non-square pixels,
   MXF, sizes above 65535, odd sizes, sizes outside the GPU's limits (129×33 to 8192×8192 on the RTX
   5060). On a machine without an HEVC encoder the format is not available and an export fails with
@@ -291,6 +292,27 @@ level 4 High tier, which many hardware decoders refuse; it is now level 4.1 Main
   known from a submission counter (`n % gop == 0`). The sample entry carries `colr` (nclx BT.2020,
   PQ / HLG, limited), and for PQ `mdcv` and `clli`; 8-bit SDR HEVC is unchanged and has no `colr`
   (the VUI carries its description, as in the software H.264 path).
+
+## Hardware H.264 / H.265 / AV1 encoding (Windows, Intel Quick Sync)
+
+`qsv/` implements Intel Quick Sync Video hardware encoding on Windows through Intel hardware
+Media Foundation transforms (`MFTEnumEx` filtered to `MFT_ENUM_HARDWARE_VENDOR_ID_Attribute`
+`0x8086` on a Direct3D 11 device opened on the Intel DXGI adapter):
+
+- **Codecs and profiles:** H.264 8-bit SDR (Baseline / Main / High), HEVC Main (8-bit SDR) and Main
+  10 (10-bit Rec. 2100 PQ / HLG), and AV1 Main (8-bit SDR) and Main 10 (10-bit Rec. 2100 PQ / HLG).
+- **Priority and opt-in:** `register()` registers `qsv::export::factory` before `nvenc::export::factory`
+  so NVENC is tried first on hybrid Intel + NVIDIA systems (`register_encoder` prepends). H.264 is
+  used only when `ExportSettings::hardware_encoding` is `Auto`; unsupported modes (MXF, CRF, CQP,
+  two-pass, all-intra H.264, `High10`, non-square pixels, interlaced output, odd or `> 8192` sizes,
+  unwritable colour signals) decline cleanly.
+- **FFI containment:** `unsafe` is confined to private modules `qsv::device` and `qsv::session`
+  (no Rust callbacks into COM; async MFTs are driven via `MF_TRANSFORM_ASYNC_UNLOCK` and
+  `IMFMediaEventGenerator`). Non-Windows targets report probes unavailable.
+- **Tests:** `cargo test -p filmcraft-platform --test it qsv_export` plus unit tests in
+  `qsv/{mod,session,export}.rs` verify safe probing, declined settings, sequence-header / `avcC` /
+  `hvcC` / `av1C` sample-entry construction, and overlong LEB128 OBU safety on any host; live
+  hardware MFT encode requires an Intel GPU host with Media Foundation QSV encoder drivers.
 
 ## Background job threads (macOS)
 

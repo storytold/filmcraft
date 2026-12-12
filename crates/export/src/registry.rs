@@ -35,6 +35,13 @@ pub type PrepareAhead = std::sync::Arc<dyn Fn(&EncoderFrame) + Send + Sync>;
 pub trait VideoEncoder: Send {
     /// MP4/MOV sample entry (codec config) — may only be complete after the first frame.
     fn sample_entry(&self) -> SampleEntry;
+    /// Whether [`sample_entry`](Self::sample_entry) can describe the stream yet. An export may
+    /// open the container's video track before this is true (a hardware encoder can hold its
+    /// first packet until flush); it replaces the track's sample entry after flushing when it
+    /// was not. Encoders that learn their codec headers from the first encoded packet override it.
+    fn sample_entry_ready(&self) -> bool {
+        true
+    }
     fn timescale(&self) -> u32;
     fn encode(&mut self, frame: &EncoderFrame) -> Result<Vec<EncodedPacket>>;
     fn flush(&mut self) -> Result<Vec<EncodedPacket>>;

@@ -959,6 +959,66 @@ fn the_report_names_the_encoder_and_says_when_hardware_was_not_used() {
     assert!(serde_json::to_value(&r).unwrap().get("encoder").is_none());
 }
 
+/// A video encoder whose sample entry is only complete once it is flushed, as QSV's can be when
+/// it holds its first packet.
+struct DelayedEntryEncoder {
+    ready: bool,
+}
+
+impl VideoEncoder for DelayedEntryEncoder {
+    fn sample_entry(&self) -> SampleEntry {
+        if self.ready {
+            SampleEntry::avc(filmcraft_isobmff::AvcConfig::new(vec![vec![0x67, 0x64, 0x00, 0x28]], vec![vec![0x68, 0xee, 0x3c, 0x80]], 4), 320, 180)
+        } else {
+            SampleEntry::avc(filmcraft_isobmff::AvcConfig::default(), 320, 180)
+        }
+    }
+
+    fn sample_entry_ready(&self) -> bool {
+        self.ready
+    }
+
+    fn timescale(&self) -> u32 {
+        24
+    }
+
+    fn encode(&mut self, _frame: &EncoderFrame<'_>) -> Result<Vec<EncodedPacket>> {
+        Ok(Vec::new())
+    }
+
+    fn flush(&mut self) -> Result<Vec<EncodedPacket>> {
+        self.ready = true;
+        Ok(vec![EncodedPacket { data: vec![0, 0, 0, 1, 0x65, 0x88], key: true, duration: 1, composition_offset: 0 }])
+    }
+
+    fn hardware(&self) -> Option<&'static str> {
+        Some("delayed entry test")
+    }
+}
+
+/// Takes only the export the test marks, so the process-global registry stays harmless to the
+/// other tests running beside it.
+fn delayed_entry_factory(format: Format, _w: u32, _h: u32, _rate: FrameRate, s: &ExportSettings) -> Option<Result<Box<dyn VideoEncoder>>> {
+    (format == Format::H264 && s.path.contains("delayed-entry")).then(|| Ok(Box::new(DelayedEntryEncoder { ready: false }) as Box<dyn VideoEncoder>))
+}
+
+/// The muxer opens before the encoder is flushed, and a hardware encoder may only produce its
+/// first packet (and so its parameter sets) at flush: the track's sample entry is replaced once
+/// they exist instead of being written empty.
+#[test]
+fn a_sample_entry_that_is_only_complete_at_flush_still_opens_a_readable_track() {
+    crate::register_encoder(delayed_entry_factory);
+    let (p, seq, m) = project();
+    let path = tmp("delayed-entry.mp4");
+    let s = ExportSettings { format: Format::H264, path: path.clone(), include_audio: false, ..Default::default() };
+    export(&p, seq, &s, &m, &Progress::default()).unwrap();
+    let bytes = std::fs::read(&path).unwrap();
+    let file = filmcraft_isobmff::open(bytes.as_slice()).unwrap();
+    let vt = file.track_of_kind(filmcraft_isobmff::TrackKind::Video).unwrap();
+    let filmcraft_isobmff::CodecConfig::Avc(avcc) = &file.tracks[vt].entries[0].codec else { panic!("not AVC: {:?}", file.tracks[vt].entries[0].codec) };
+    assert!(!avcc.sps.is_empty() && !avcc.pps.is_empty(), "the track carries the parameter sets the encoder produced only at flush");
+}
+
 /// #4656: the APV encoder for 4:4:4 profiles, driven directly.
 mod apv_chroma {
     use super::*;
