@@ -41,6 +41,7 @@
 	0 fastest, 8 smallest	0 המהיר ביותר, 8 הקטן ביותר
 	1 file	קובץ אחד
 	1 frame ({seconds} s)	פריים אחד ({seconds} שנ׳)
+	1 result · {sources} transcribed · {missing} not transcribed	תוצאה אחת · מקורות עם תמלול: {sources} · ללא תמלול: {missing}
 	1/2	1/2
 	10 Bit Black Point	נקודת שחור 10 סיביות
 	10 Bit White Point	נקודת לבן 10 סיביות
@@ -212,6 +213,8 @@
 	Anti-flicker Filter	מסנן מניעת הבהוב
 	Antialiasing for Best Quality	החלקת קצוות לאיכות מיטבית
 	Any	כלשהו
+	Any Color	כל הצבעים
+	Any Kind	כל הסוגים
 	Appearance	מראה
 	Appearance Mode	מצב מראה
 	Appearance Settings…	הגדרות מראה…
@@ -504,6 +507,7 @@
 	Cancel Dynamic Trim	ביטול קיצוץ דינמי
 	Cancel Queued Export	ביטול ייצוא בתור
 	Cancelled	בוטל
+	Cannot check export destination: {e}	לא ניתן לבדוק את יעד הייצוא: {e}
 	Cannot open {dir}: {e}	לא ניתן לפתוח את {dir}: {e}
 	Capitalisation	אותיות רישיות
 	Caption Export Settings	הגדרות ייצוא כתוביות
@@ -650,6 +654,7 @@
 	Close Panel	סגירת פאנל
 	Close Project	סגירת פרויקט
 	Close Sequence	סגירת רצף
+	Close {name}	סגירת {name}
 	Closed Captions	כתוביות סמויות
 	Codec:	מקודד:
 	Codec: {codec}	מקודד: {codec}
@@ -751,6 +756,7 @@
 	Corner Radius	רדיוס פינה
 	Correction	תיקון
 	Could not check for updates:\n{error}	לא ניתן לבדוק עדכונים:\n{error}
+	Could not open the search result: {error}	לא ניתן היה לפתוח את תוצאת החיפוש: {error}
 	Couldn't open your web browser	לא ניתן היה לפתוח את דפדפן האינטרנט
 	Count	ספירה
 	Countdown Sound Cues	צלילי ספירה לאחור
@@ -908,6 +914,8 @@
 	Demo footage	חומר גלם להדגמה
 	Demo Project	פרויקט הדגמה
 	Demo project	פרויקט הדגמה
+	Demo project hidden	פרויקט ההדגמה הוסתר
+	Demo project hidden for this session only	פרויקט ההדגמה הוסתר למשך ההפעלה הנוכחית בלבד
 	DeNoise	הפחתת רעש (DeNoise)
 	Denoise	הפחתת רעש
 	Depth	עומק
@@ -976,6 +984,7 @@
 	Do not delete cache files automatically	ללא מחיקה אוטומטית של קובצי מטמון
 	Dock Panel	עגן פאנל
 	Docking Action	פעולת עיגון
+	DOCX Document (.docx)	מסמך DOCX (.docx)
 	Does Not Contain	אינו מכיל
 	Don't label speakers	ללא תיוג דוברים
 	Don't Save	לא לשמור
@@ -1142,6 +1151,7 @@
 	Export presets	הגדרות ייצוא קבועות מראש
 	Export Preset…	ייצוא הגדרה קבועה מראש…
 	Export the labels to a preset file…	ייצוא התוויות לקובץ הגדרה קבועה מראש…
+	Export Transcript…	ייצוא תמלול…
 	Export: no file chosen (agents: export.presets.export {path, names})	ייצוא: לא נבחר קובץ (סוכנים: export.presets.export {path, names})
 	Export: no file chosen (agents: shortcuts.export {path})	ייצוא: לא נבחר קובץ (סוכנים: shortcuts.export {path})
 	Exported graphics template to {path}	תבנית הגרפיקה יוצאה אל {path}
@@ -1243,8 +1253,10 @@
 	Final Delay	השהיה סופית
 	Find	חיפוש
 	Find Edges	איתור קצוות
+	Find in	חיפוש ב
 	Find in:	חיפוש ב:
 	Find Next	חיפוש הבא
+	Find spoken words in any transcribed source, including unused clips.	חיפוש מילים שנאמרו בכל מקור שיש לו תמלול, כולל קליפים שאינם בשימוש.
 	Find:	חיפוש:
 	Find…	חיפוש…
 	First commit	הקומיט הראשון
@@ -1262,6 +1274,7 @@
 	Flare Center	מרכז הבהק
 	Flare Color	צבע הבהק
 	Flash	פלאש
+	Flash Cue	אות Flash
 	Flash Cue Marker	סמן אות Flash
 	Flash Cue Point	נקודת ציון Flash
 	Flatten	השטחה
@@ -1336,6 +1349,7 @@
 	Front Only	קדמי בלבד
 	Full	מלא
 	Full screen	מסך מלא
+	Full Screen Program Monitor	מוניטור התוכנית במסך מלא
 	Fuzz	דיסטורשן (Fuzz)
 	Gain	הגבר (Gain)
 	Gamma	גמא
@@ -1495,6 +1509,7 @@
 	Hexagon	משושה
 	Hide All Caption Tracks	הסתרת כל ערוצי הכתוביות
 	Hide Back Face	הסתרת פאה אחורית
+	Hide Demo Project	הסתרת פרויקט ההדגמה
 	Hide FilmCraft	הסתרת FilmCraft
 	Hide Others	הסתרת אחרים
 	High	גבוה
@@ -1552,6 +1567,7 @@
 	Hue vs Hue	גוון מול גוון
 	Hue vs Luma	גוון מול בהירות (Luma)
 	Hue vs Sat	גוון מול רוויה
+	HWPX Document (.hwpx)	מסמך HWPX (.hwpx)
 	I/O Buffer Size	גודל מאגר קלט/פלט
 	Icon	סמל
 	Icon View	תצוגת סמלים
@@ -1599,6 +1615,8 @@
 	Include Handles:	הכללת שוליים (Handles):
 	Include Preview Files	הכללת קובצי תצוגה מקדימה
 	Include Proxies	הכללת קובצי פרוקסי
+	Include speaker names	הכללת שמות הדוברים
+	Include timecodes	הכללת קודי זמן
 	Incoming	נכנס
 	Increase Audio Tracks Height	הגדלת גובה ערוצי שמע
 	Increase Clip Volume	הגברת עוצמת שמע של קליפ
@@ -1642,6 +1660,7 @@
 	Interpret Footage…	פרשנות חומר גלם…
 	Intersect	חיתוך (Intersect)
 	Intro Duration	משך פתיח
+	Invalid duration	משך לא תקין
 	Invalid duration: {error}	משך לא תקין: {error}
 	Inverse Falloff	דעיכה הפוכה
 	Invert	היפוך
@@ -2094,6 +2113,8 @@
 	Name Overlay	שכבת-על של שם
 	Name Size	גודל שם
 	Name:	שם:
+	Names	שמות
+	Names and Comments	שמות והערות
 	Narrow	צר
 	Navigate to End of Segment	ניווט לסוף המקטע
 	Navigate to Next Line	ניווט לשורה הבאה
@@ -2160,11 +2181,13 @@
 	No matching commands	אין פקודות תואמות
 	No matching markers	אין סמנים תואמים
 	No matching text.	לא נמצא טקסט תואם.
+	No matching words.	לא נמצאו מילים תואמות.
 	No model credits were built into this copy.	לא נכללו קרדיטים למודלים בעותק זה.
 	No Motion	ללא תנועה
 	No multi-camera clip at the playhead	אין קליפ מרובה-מצלמות במיקום סמן הניגון
 	No plugins are installed. Changes will take effect the next time you start FilmCraft.	לא מותקנים תוספים. השינויים ייכנסו לתוקף בפעם הבאה שתפעיל את FilmCraft.
 	No presets folder: the app has no data directory	אין תיקיית ערכות: ליישום אין תיקיית נתונים
+	No save dialog is available; run the command with a `path`.	תיבת דו-שיח לשמירה אינה זמינה; יש להפעיל את הפקודה עם `path`.
 	No saved colors	אין צבעים שמורים
 	No saved guide templates.	אין תבניות קווי עזר שמורות.
 	No Scroll	ללא גלילה
@@ -2201,6 +2224,7 @@
 	Notch Width	רוחב חריץ
 	Notes	הערות
 	Notes for this project: to-dos, instructions, frame numbers… Saved with the project.	הערות לפרויקט זה: משימות, הנחיות, מספרי פריימים… נשמרות עם הפרויקט.
+	Nothing exported: another project or sequence opened meanwhile	לא יוצא דבר: בינתיים נפתח פרויקט אחר או רצף אחר
 	Nothing found with that name.	לא נמצא דבר בשם זה.
 	Nothing is assigned to this key	דבר אינו מוקצה למקש זה
 	Nudge Clip Selection Down	הזזת בחירת קליפים למטה
@@ -2383,6 +2407,7 @@
 	Place files dropped onto the Timeline directly on the Timeline	מיקום קבצים שנגררו לציר הזמן ישירות על ציר הזמן
 	Placement	מיקום
 	Placement:	מיקום:
+	Plain Text (.txt)	טקסט פשוט (.txt)
 	Plate	לוח הדהוד (Plate)
 	Plateau Wipe	מחיקת מישור
 	Plateaus	מישורים
@@ -2634,6 +2659,7 @@
 	Remove Fringe	הסרת שולי צבע
 	Remove from Favorites	הסרה מהמועדפים
 	Remove from favorites	הסרה מהמועדפים
+	Remove from Recent Files	הסרה מרשימת הקבצים האחרונים
 	Remove keyframe	הסרת פריים מפתח
 	Remove Media Cache Files	הסרת קובצי מטמון מדיה
 	Remove Pauses	הסרת הפסקות
@@ -2641,6 +2667,7 @@
 	Remove saved color	הסרת צבע שמור
 	Remove Send	הסרת שליחה
 	Remove Unused	הסרת פריטים שאינם בשימוש
+	Remove {name} from Recent Files	הסרת {name} מרשימת הקבצים האחרונים
 	Rename	שינוי שם
 	Rename…	שינוי שם…
 	Render at Maximum Depth	רינדור בעומק מרבי
@@ -2819,19 +2846,28 @@
 	Scratch Disks…	כונני עבודה (Scratch Disks)…
 	Screen	מסך
 	Search	חיפוש
+	Search all source transcripts	חיפוש בכל תמלולי המקורות
 	Search Bin	סל חיפוש
 	Search commands or keys	חיפוש פקודות או מקשים
+	Search could not start: {error}	לא ניתן היה להתחיל בחיפוש: {error}
 	Search effects	חיפוש אפקטים
+	Search failed; the project is unchanged	החיפוש נכשל; הפרויקט לא השתנה
 	Search fields	חיפוש שדות
 	Search in:	חיפוש ב:
+	Search limit reached. Refine your query.	החיפוש הגיע למגבלה. יש למקד את שאילתת החיפוש.
 	Search markers	חיפוש סמנים
 	Search name, notes, author	חיפוש שם, הערות, מחבר
 	Search presets	חיפוש הגדרות קבועות מראש
+	Search results	תוצאות החיפוש
+	Search status	מצב החיפוש
 	Search templates	חיפוש תבניות
+	Search worker stopped	תהליך החיפוש נעצר
 	Search:	חיפוש:
+	Searching…	חיפוש…
 	second(s)	שניות
 	Seconds	שניות
 	seconds	שניות
+	Segmentation	פילוח
 	Segmentation Marker	סמן פילוח
 	Segments	מקטעים
 	Segments:	מקטעים:
@@ -3320,6 +3356,7 @@
 	Time Interpolation	אינטרפולציית זמן
 	Time is outside the supported range	הזמן מחוץ לטווח הנתמך
 	Time Remapping	מיפוי זמן מחדש
+	Time ruler	סרגל זמן
 	Timebase:	בסיס זמן:
 	Timecode	קוד זמן
 	Timecode Conversion	המרת קוד זמן
@@ -3406,13 +3443,18 @@
 	Transcribe Sequence…	תמלל רצף…
 	Transcribe…	תמלל…
 	Transcript	תמלול
+	Transcript Export Settings	הגדרות ייצוא תמלול
 	Transcription	תמלול
 	Transcription preferences	העדפות תמלול
 	Transform	המרה
 	Transformers	שנאים (Transformers)
 	Transience	חדות מעבר (Transience)
+	Transition	מעבר
 	Transition Completion	השלמת מעבר
+	Transition controls	פקדי מעבר
+	Transition settings	הגדרות מעבר
 	Transition Softness	רכות מעבר
+	Transition timeline	ציר זמן של המעבר
 	Transitions	מעברים
 	Transmit Multi-Camera View	שידור תצוגה מרובת-מצלמות
 	Transparency	שקיפות
@@ -3492,6 +3534,8 @@
 	Upper Left	למעלה משמאל
 	Upper Right	למעלה מימין
 	URL	URL
+	Use a query of at most {count} bytes.	אורך שאילתת החיפוש המרבי הוא {count} בתים.
+	Use at most {count} words.	מספר המילים המרבי הוא {count}.
 	Use Color Noise	שימוש ברעש צבעוני
 	Use Default Graphics	שימוש בגרפיקת ברירת המחדל
 	Use Effect Shutter Angle	שימוש בזווית התריס של האפקט
@@ -3714,7 +3758,10 @@
 	{active} (modified)	{active} (שונה)
 	{category} · My Template	{category} · התבנית שלי
 	{codec} · {rate} Hz · {n} channel(s)	{codec} · {rate} Hz · {n} ערוצים
+	{count} matches lie outside their source and are not listed.	התאמות מחוץ לטווח הזמן של המקור שלא נכללו ברשימה: {count}.
+	{count} results · {sources} transcribed · {missing} not transcribed	תוצאות: {count} · מקורות עם תמלול: {sources} · ללא תמלול: {missing}
 	{count} selected	{count} נבחרו
+	{count} words over 8 KB were not searched.	מילים בגודל העולה על 8 KB שלא נכללו בחיפוש: {count}.
 	{first} - Merged	{first} - ממוזג
 	{first} Multicam	{first} מרובה-מצלמות
 	{fps} fps · {n} frames queued	{fps} פריימים/שנייה · {n} פריימים בתור
@@ -3729,6 +3776,7 @@
 	{name} (user)	{name} (משתמש)
 	{name} - Edited	{name} - נערך
 	{name} already exists, so nothing was exported. To replace it, choose it in the save dialog.	{name} כבר קיים, ולכן לא יוצא דבר. כדי להחליף אותו, יש לבחור בו בתיבת השמירה.
+	{name} removed from Recent Files	הפרויקט {name} הוסר מרשימת הקבצים האחרונים
 	{name} Selection.fcproj	{name} Selection.fcproj
 	{n} clip(s) can't find their media. Locate them, search a folder, or leave them offline.	{n} קליפים אינם מוצאים את המדיה שלהם. יש לאתר אותם, לחפש בתיקייה או להשאיר אותם לא מקוונים.
 	{n} clip(s) selected.	{n} קליפים נבחרו.
