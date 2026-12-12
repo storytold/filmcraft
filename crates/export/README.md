@@ -54,7 +54,7 @@ channel to select GIF, toggle alpha and inspect the explanatory label. Set
 ## Which encoder wrote the file (#3952, #4339)
 
 The export result says which encoder wrote the stream, and why a hardware encoder did not.
-Three fields, all absent from the JSON when they are empty:
+Two fields, both absent from the JSON when they are empty:
 
 ```json
 "encoder":    "NVENC"            // the encoder that ran: "NVENC", "VideoToolbox", or "software"
@@ -89,7 +89,6 @@ An image sequence writes stills, and so does every report that is not an export 
 previews, proxies, scene detection): they name no encoder and leave the encoder fields out.
 
 `encoder_name_tests` covers the part main does not: that `VideoEncoder::id` defaults to `software`,
-that the vocabulary is lowercase and space-free, that an empty `Report` serialises without the
-fields, and that `note_hw_encode_declined_by` / `take_hw_encode_decline` belong to one export and
+that an empty `Report` serialises without the fields, and that `note_hw_encode_declined_by` / `take_hw_encode_decline` belong to one export and
 that a later decline replaces an earlier one.
 
