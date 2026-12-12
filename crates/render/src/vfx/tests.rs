@@ -2129,6 +2129,7 @@ mod pipeline {
             audio_streams: Vec::new(),
             container: "test".into(),
             start_timecode: None,
+            drop_frame_timecode: false,
             file_size: None,
         };
         Letterboxed { info, frame }
