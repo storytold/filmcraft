@@ -3111,7 +3111,7 @@ fn undoing_an_edit_after_a_read_landed_over_a_copy_takes_the_read_not_the_copy()
     let mut t = Session::new(files.clone());
     t.execute("file.open", json!({"path": saved})).unwrap();
     reached.recv_timeout(std::time::Duration::from_secs(60)).expect("the open's job is about to read the file");
-    t.execute("media.createProxies", json!({"items": [item.0], "wait": true})).unwrap();
+    job_proxy_current_before_the_read(&mut t, item);
     // the edit to undo, taken while the item records the job's copy: what an undo brings back is
     // this project, copy record and all, and only re-taking the latest read keeps the read that
     // lands later on the item
