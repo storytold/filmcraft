@@ -78,17 +78,31 @@ pub(super) struct ClipIndex {
     ends: HashMap<TrackId, Vec<Tick>>,
 }
 
-// Starts are sorted but ends need not be. A long clip must survive culling
+// Loaded tracks can be out of order. Index only sorted tracks, retaining long overlaps
 // even when a shorter clip that starts after it has already ended.
-fn prefix_ends(items: &[TrackItem]) -> Vec<Tick> {
+fn prefix_ends(items: &[TrackItem]) -> Option<Vec<Tick>> {
+    if !items.is_sorted_by_key(|item| item.start) {
+        return None;
+    }
     let mut latest = Tick(i64::MIN);
-    items
-        .iter()
-        .map(|it| {
-            latest = latest.max(it.end());
-            latest
-        })
-        .collect()
+    Some(
+        items
+            .iter()
+            .map(|it| {
+                latest = latest.max(it.end());
+                latest
+            })
+            .collect(),
+    )
+}
+
+// A gesture can move an off-screen clip into view. With no valid index
+// the caller checks each clip's displayed range, preserving file order.
+fn candidates<'a>(items: &'a [TrackItem], ends: Option<&[Tick]>, visible: TimeRange) -> &'a [TrackItem] {
+    let Some(ends) = ends else { return items };
+    let end = items.partition_point(|it| it.start < visible.end());
+    let start = ends.partition_point(|t| *t <= visible.start).min(end);
+    &items[start..end]
 }
 
 impl ClipIndex {
@@ -116,7 +130,7 @@ impl ClipIndex {
                 audio.insert(it.id.0, AudioSlot { track, item, line: OnceLock::new() });
             }
         }
-        let ends = seq.all_tracks().map(|tr| (tr.id, prefix_ends(&tr.items))).collect();
+        let ends = seq.all_tracks().filter_map(|tr| Some((tr.id, prefix_ends(&tr.items)?))).collect();
         let index = Arc::new(Self { project, sequence, language, show_names, lanes, names: clip_names(app, seq), track_lines, audio, ends });
         *slot = Some(index.clone());
         index
@@ -403,12 +417,9 @@ impl ct::TimelineModel for SequenceModel<'_> {
         if let Some(tr) = self.seq.track(pid) {
             let preview = &self.app.tl.preview;
             let copying = preview.copying();
-            // A gesture can move an off-screen clip into view. Otherwise
-            // items are sorted by start, so the suffix cannot overlap.
             let running = preview.is_running() || copying;
-            let end = if running { tr.items.len() } else { tr.items.partition_point(|it| it.start < visible.end()) };
-            let start = if running { 0 } else { self.storage.index.ends.get(&pid).map_or(0, |ends| ends.partition_point(|t| *t <= visible.start)).min(end) };
-            for it in &tr.items[start..end] {
+            let ends = if running { None } else { self.storage.index.ends.get(&pid).map(Vec::as_slice) };
+            for it in candidates(&tr.items, ends, visible) {
                 if !running && it.end() <= visible.start {
                     continue;
                 }
@@ -660,6 +671,24 @@ mod tests {
     }
 
     #[test]
+    fn stationary_query_keeps_visible_clips_on_unsorted_tracks() {
+        let items = [(60, 10), (80, 10), (0, 40)].map(|(start, duration)| {
+            let mut item = clip(1.0, false);
+            item.start = Tick(start);
+            item.duration = Tick(duration);
+            item
+        });
+        let visible = TimeRange::new(Tick(20), Tick(10));
+        let ends = prefix_ends(&items);
+        let shown = candidates(&items, ends.as_deref(), visible)
+            .iter()
+            .filter(|it| TimeRange::new(it.start, it.duration).overlaps(&visible))
+            .map(|it| it.start)
+            .collect::<Vec<_>>();
+        assert_eq!(shown, [Tick(0)]);
+    }
+
+    #[test]
     fn visible_range_keeps_long_overlaps_and_skips_an_expired_prefix() {
         let mut items = Vec::new();
         for (start, duration) in [(0, 100), (5, 5), (10, 3), (110, 10)] {
@@ -668,7 +697,7 @@ mod tests {
             item.duration = Tick(duration);
             items.push(item);
         }
-        let ends = prefix_ends(&items);
+        let ends = prefix_ends(&items).expect("sorted track");
         assert_eq!(ends.partition_point(|t| *t <= Tick(50)), 0);
         assert_eq!(ends.partition_point(|t| *t <= Tick(100)), 3);
     }
