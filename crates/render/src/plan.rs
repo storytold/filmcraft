@@ -100,6 +100,9 @@ pub enum PlanStep {
         progress: f32,
         scale: f32,
         blend: Blend,
+        /// The transition's length in sequence frames, where it is known: its motion blur is
+        /// then a shutter angle (`transitions::apply_timed`).
+        frames: Option<f32>,
     },
     /// An adjustment layer: `ops` run on the whole canvas of the tracks below, and the result
     /// replaces it (full frame, opacity 100 %, Normal, no masks: anything else plans the frame on
@@ -165,14 +168,22 @@ impl PlanStack {
         self.layers = self.layers.saturating_add(1);
     }
 
-    fn push_transition(&mut self, inputs: [Vec<PlanLayer>; 2], effect: filmcraft_project::EffectInstance, progress: f32, scale: f32, blend: Blend) {
+    fn push_transition(
+        &mut self,
+        inputs: [Vec<PlanLayer>; 2],
+        effect: filmcraft_project::EffectInstance,
+        progress: f32,
+        scale: f32,
+        blend: Blend,
+        frames: Option<f32>,
+    ) {
         let added: usize = inputs.iter().map(Vec::len).sum();
         if self.exhausted || self.layer_count().saturating_add(added) > MAX_PLAN_LAYERS {
             self.exhausted = true;
             return;
         }
         self.layers = self.layers.saturating_add(added);
-        self.steps.push(PlanStep::Transition { inputs, effect, progress, scale, blend });
+        self.steps.push(PlanStep::Transition { inputs, effect, progress, scale, blend, frames });
     }
 
     fn push_adjust(&mut self, ops: Vec<FxOp>) {
@@ -453,7 +464,7 @@ fn push_tracks(sc: Scene, layers: &mut PlanStack) {
                     } else {
                         p
                     };
-                    layers.push_transition(inputs, trn.effect.clone(), progress, opts.scale, blend);
+                    layers.push_transition(inputs, trn.effect.clone(), progress, opts.scale, blend, crate::transition_frames(trn, seq));
                 }
                 "dip_to_black" | "dip_to_white" => {
                     let col = if trn.effect.effect == "dip_to_black" { [0.0, 0.0, 0.0, 1.0] } else { [1.0, 1.0, 1.0, 1.0] };
@@ -711,13 +722,13 @@ pub fn execute_cpu(plan: &FramePlan) -> crate::Image {
             for step in steps {
                 match step {
                     PlanStep::Layers(layers) => execute_layers(&mut canvas, layers),
-                    PlanStep::Transition { inputs, effect, progress, scale, blend } => {
+                    PlanStep::Transition { inputs, effect, progress, scale, blend, frames } => {
                         let [a, b] = inputs.each_ref().map(|layers| {
                             let mut input = crate::Image::new(*width, *height);
                             execute_layers(&mut input, layers);
                             input
                         });
-                        let mixed = crate::transitions::apply_scaled(effect, &a, &b, *progress, *scale);
+                        let mixed = crate::transitions::apply_timed(effect, &a, &b, *progress, *scale, *frames);
                         crate::blend::composite(&mut canvas, &mixed, 1.0, *blend);
                     }
                     PlanStep::Adjust { ops } => {
@@ -817,6 +828,7 @@ mod tests {
             progress: 0.0,
             scale: 1.0,
             blend: Blend::Normal,
+            frames: None,
         }];
         let expected = execute_cpu(&FramePlan::Composite { width: 1, height: 1, steps: steps.clone() });
         let layers = PlanStack { steps, exhausted: false, cpu_only: false, layers: 1 }.into_layers(1, 1).unwrap();

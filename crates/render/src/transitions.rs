@@ -47,6 +47,25 @@ pub fn apply(e: &EffectInstance, a: &Image, b: &Image, p: f32) -> Image {
 /// Render transition `e` at progress `p`; `scale` converts pixel parameters (border width, blur
 /// length, centre) from sequence pixels to working-image pixels (½ for half-resolution playback).
 pub fn apply_scaled(e: &EffectInstance, a: &Image, b: &Image, p: f32, scale: f32) -> Image {
+    apply_timed(e, a, b, p, scale, None)
+}
+
+/// Most motion-blur samples one frame takes.
+pub const MAX_BLUR_SAMPLES: usize = 192;
+
+/// Motion-blur samples for a move of `pixels` while the shutter is open: one a pixel, so the
+/// samples read as one smear and not as copies of the picture.
+pub(crate) fn samples_for(pixels: f32) -> usize {
+    if !pixels.is_finite() {
+        return MAX_BLUR_SAMPLES;
+    }
+    (pixels.max(0.0).ceil() as usize).saturating_add(1).clamp(2, MAX_BLUR_SAMPLES)
+}
+
+/// Render transition `e` at progress `p`, as [`apply_scaled`]. `frames` is the transition's length
+/// in sequence frames: with it, Motion Blur is a shutter angle (50 % = 180°, half a frame) and
+/// the samples follow the distance moved; without it, a share of the transition as before.
+pub fn apply_timed(e: &EffectInstance, a: &Image, b: &Image, p: f32, scale: f32, frames: Option<f32>) -> Image {
     let p = if p.is_finite() { p.clamp(0.0, 1.0) } else { 0.0 };
     if a.w == 0 || a.h == 0 || (a.w, a.h) != (b.w, b.h) {
         return if p < 0.5 { a.clone() } else { b.clone() };
@@ -60,7 +79,7 @@ pub fn apply_scaled(e: &EffectInstance, a: &Image, b: &Image, p: f32, scale: f32
     if let Some(img) = legacy::apply(e, a, b, p) {
         return img;
     }
-    let t = Tx { e, a, b, p, w: a.w, h: a.h, wf: a.w as f32, hf: a.h as f32, scale: if scale.is_finite() && scale > 0.0 { scale } else { 1.0 } };
+    let t = Tx::new(e, a, b, p, scale, frames);
     let id = e.effect.as_str();
     dissolve::apply(id, &t)
         .or_else(|| wipe::apply(id, &t))
@@ -69,6 +88,56 @@ pub fn apply_scaled(e: &EffectInstance, a: &Image, b: &Image, p: f32, scale: f32
         .or_else(|| grunge::apply(id, &t))
         .or_else(|| special::apply(id, &t))
         .unwrap_or_else(|| paint(t.w, t.h, |x, y| mix(t.sa(x, y), t.sb(x, y), p)))
+}
+
+/// Motion blur for a transition that moves the points `at` tracks (their positions in pixels at a
+/// progress): a real shutter with one sample a pixel of their longest path where the length is
+/// known, the share `max` of the transition as before where it is not.
+pub(crate) fn shutter_along(t: &Tx, max: f32, at: impl Fn(f32) -> Vec<(f32, f32)>) -> (f32, usize) {
+    let mb = t.frac("motion_blur").clamp(0.0, 1.0);
+    if mb <= 0.0 {
+        return (0.0, 1);
+    }
+    let Some(frames) = t.frames else {
+        return untimed_shutter(mb, max);
+    };
+    let sh = shutter_time(mb, frames);
+    // the path from shutter open to shutter close, in eight pieces
+    const PIECES: usize = 8;
+    let q = |i: usize| (t.p + (i as f32 / PIECES as f32 - 0.5) * sh).clamp(0.0, 1.0);
+    let mut from = at(q(0));
+    let mut path = vec![0.0f32; from.len()];
+    for i in 1..=PIECES {
+        let to = at(q(i));
+        for ((d, a), b) in path.iter_mut().zip(&from).zip(&to) {
+            *d += (b.0 - a.0).hypot(b.1 - a.1);
+        }
+        from = to;
+    }
+    (sh, samples_for(path.into_iter().fold(0.0, f32::max)))
+}
+
+/// The motion blur a transition takes at `t`: (shutter in progress units, samples).
+pub(crate) fn blur_at(t: &Tx) -> (f32, usize) {
+    match t.e.effect.as_str() {
+        "push" => push_shutter(t.e, t.p, t.frames, t.wf, t.hf),
+        "film_roll" => motion::film_roll_blur(t),
+        "slice" => motion::slice_blur(t),
+        "earthquake" => grunge::earthquake_blur(t),
+        "block_motion" => motion::block_motion_blur(t),
+        // a zoom blur of each picture, not a shutter
+        "motion_camera" => (0.0, 1),
+        _ if t.e.def().is_some_and(|d| d.param("motion_blur").is_some()) => shutter(t, 0.1),
+        _ => (0.0, 1),
+    }
+}
+
+/// The most motion-blur samples a transition of `frames` takes in a `w` × `h` frame, for cost
+/// estimates.
+pub fn peak_blur_samples(e: &EffectInstance, frames: Option<f32>, w: usize, h: usize) -> usize {
+    let blank = Image::new(0, 0);
+    let at = |p: f32| blur_at(&Tx { w, h, wf: w as f32, hf: h as f32, ..Tx::new(e, &blank, &blank, p, 1.0, frames) }).1;
+    [0.1, 0.3, 0.5, 0.7, 0.9].into_iter().map(at).max().unwrap_or(1)
 }
 
 /// Audio crossfade gains (out, in) for progress p.
@@ -94,6 +163,25 @@ pub(crate) struct Tx<'a> {
     pub wf: f32,
     pub hf: f32,
     pub scale: f32,
+    /// The transition's length in sequence frames, where the caller knows it.
+    pub frames: Option<f32>,
+}
+
+impl<'a> Tx<'a> {
+    pub(crate) fn new(e: &'a EffectInstance, a: &'a Image, b: &'a Image, p: f32, scale: f32, frames: Option<f32>) -> Self {
+        Tx {
+            e,
+            a,
+            b,
+            p,
+            w: a.w,
+            h: a.h,
+            wf: a.w as f32,
+            hf: a.h as f32,
+            scale: if scale.is_finite() && scale > 0.0 { scale } else { 1.0 },
+            frames: frames.filter(|f| f.is_finite() && *f > 0.0),
+        }
+    }
 }
 
 impl Tx<'_> {
@@ -421,7 +509,52 @@ pub(crate) fn temporal(x: f32, y: f32, p: f32, shutter: f32, n: usize, f: &(impl
     scale4(acc, 1.0 / n as f32)
 }
 /// Motion-blur settings from the `motion_blur` param: (shutter in progress units, samples).
+///
+/// With the transition's length known the shutter is real time: 100 % is one frame (360°). The
+/// sample count here is for the fastest move the eases make, a frame side at three times the
+/// mean speed; a card scene measures its own corners instead (`motion::scene`).
 pub(crate) fn shutter(t: &Tx, max: f32) -> (f32, usize) {
     let mb = t.frac("motion_blur").clamp(0.0, 1.0);
-    if mb <= 0.0 { (0.0, 1) } else { (max * mb, ((mb * 12.0).ceil() as usize).clamp(2, 12)) }
+    if mb <= 0.0 {
+        return (0.0, 1);
+    }
+    match t.frames {
+        Some(frames) => {
+            let sh = shutter_time(mb, frames);
+            (sh, samples_for(sh * PEAK_SPEED * t.wf.max(t.hf)))
+        }
+        None => untimed_shutter(mb, max),
+    }
+}
+/// Steepest slope of `ease_in_out`.
+const PEAK_SPEED: f32 = 3.0;
+/// The share of a transition of `frames` frames that a shutter of `mb` frames is open for.
+fn shutter_time(mb: f32, frames: f32) -> f32 {
+    (mb / frames).min(1.0)
+}
+/// Shutter and samples where the transition's length is not known: a share of the transition.
+fn untimed_shutter(mb: f32, max: f32) -> (f32, usize) {
+    (max * mb, ((mb * 12.0).ceil() as usize).clamp(2, 12))
+}
+/// Shutter (in progress units) and sample count of Push at progress `p` in a `w`×`h` frame. The
+/// GPU stage draws with these, so both renderers take the same samples.
+pub fn push_shutter(e: &EffectInstance, p: f32, frames: Option<f32>, w: f32, h: f32) -> (f32, usize) {
+    let mb = e.f64_at("motion_blur", Tick::ZERO) as f32;
+    let mb = if mb.is_finite() { (mb / 100.0).clamp(0.0, 1.0) } else { 0.0 };
+    if mb <= 0.0 {
+        return (0.0, 1);
+    }
+    let Some(frames) = frames.filter(|f| f.is_finite() && *f > 0.0) else {
+        return untimed_shutter(mb, 0.12);
+    };
+    let direction = e.param("direction").map(|v| v.value.clone()).or_else(|| e.def().and_then(|d| d.param("direction")).map(|v| v.default.clone()));
+    let travel = match direction {
+        Some(ParamValue::Choice(1 | 3)) => w,
+        _ => h,
+    }
+    .max(1.0);
+    let sh = shutter_time(mb, frames);
+    let p = if p.is_finite() { p.clamp(0.0, 1.0) } else { 0.0 };
+    let (open, mid, close) = (ease_in_out(p - sh / 2.0), ease_in_out(p), ease_in_out(p + sh / 2.0));
+    (sh, samples_for(travel * ((mid - open).abs() + (close - mid).abs())))
 }

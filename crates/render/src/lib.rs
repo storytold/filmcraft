@@ -270,10 +270,11 @@ fn seq_canvas(project: &Project, seq: &Sequence, t: Tick, opts: RenderOptions, s
             let p = tr.progress(t) as f32;
             // Reverse plays the transition backwards (e.g. an iris closing on the outgoing clip)
             // while still going from A to B.
+            let frames = transition_frames(tr, seq);
             let mixed = if tr.reverse {
-                transitions::apply_scaled(&tr.effect, &lb, &la, 1.0 - p, opts.scale)
+                transitions::apply_timed(&tr.effect, &lb, &la, 1.0 - p, opts.scale, frames)
             } else {
-                transitions::apply_scaled(&tr.effect, &la, &lb, p, opts.scale)
+                transitions::apply_timed(&tr.effect, &la, &lb, p, opts.scale, frames)
             };
             blend::composite(canvas.get(), &mixed, 1.0, bl);
             continue;
@@ -334,6 +335,13 @@ fn seq_canvas(project: &Project, seq: &Sequence, t: Tick, opts: RenderOptions, s
         }
     }
     canvas
+}
+
+/// A transition's length in frames of its sequence, for its motion blur's shutter. `None` for a
+/// transition without a length.
+pub(crate) fn transition_frames(tr: &filmcraft_project::Transition, seq: &Sequence) -> Option<f32> {
+    let frames = tr.duration.0 as f64 / filmcraft_time::TICKS_PER_SECOND as f64 * seq.settings.frame_rate.as_f64();
+    (frames.is_finite() && frames > 0.0).then_some(frames as f32)
 }
 
 fn is_adjustment(project: &Project, item: &TrackItem) -> bool {

@@ -60,13 +60,13 @@ fn fs(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
     var direction = vec2(0.0,1.0);
     switch u32(params.style.x) { case 1u: { direction=vec2(-1.0,0.0); } case 2u: { direction=vec2(0.0,-1.0); } case 3u: { direction=vec2(1.0,0.0); } default: {} }
     let travel = max(dot(abs(direction),params.image.xy),1.0);
-    // CPU shutter: 12 taps at full blur, 0.12 timeline fraction exposure.
-    let blur = params.style.y; var count=1u;
-    if blur > 0.0 { count=clamp(u32(ceil(blur*12.0)),2u,12u); }
+    // CPU shutter (`transitions::push_shutter`): `count` samples spread over `shutter` of the
+    // transition, both worked out on the CPU so the two renderers take the same samples.
+    let shutter = params.style.z; let count = max(u32(params.style.w),1u);
     var sum=vec4(0.0);
     for(var s=0u;s<count;s++) {
         var q=p;
-        if count>1u { q=clamp(p+(f32(s)/f32(count-1u)-0.5)*(0.12*blur),0.0,1.0); }
+        if count>1u { q=clamp(p+(f32(s)/f32(count-1u)-0.5)*shutter,0.0,1.0); }
         let e=eased(q);
         let va=card(0u,direction*travel*e,at.xy);
         let vb=card(1u,direction*travel*(e-1.0),at.xy);

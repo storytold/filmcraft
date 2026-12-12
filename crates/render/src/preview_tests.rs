@@ -321,3 +321,123 @@ fn a_subclip_that_is_its_own_parent_does_not_recurse_forever() {
     let s = std::thread::Builder::new().stack_size(256 << 10).spawn(move || video_segments(&p, seq).len()).unwrap().join().unwrap();
     assert_eq!(s, 1);
 }
+
+/// Two clips on V1 that meet at frame 48, with an 18 frame transition over the cut.
+fn with_transition(effect: &str, blur: Option<f64>) -> (Project, ItemId) {
+    let (mut p, matte, ocean, seq) = setup();
+    let a = place(&mut p, seq, 0, ocean, 0, 48);
+    let b = place(&mut p, seq, 0, matte, 48, 48);
+    let r = FrameRate::FPS_24;
+    let mut e = find_effect(effect).unwrap().instance();
+    if let Some(v) = blur {
+        e.params.get_mut("motion_blur").unwrap().value = ParamValue::Float(v);
+    }
+    let tr = filmcraft_project::Transition {
+        id: Default::default(),
+        effect: e,
+        start: r.tick_of(39),
+        duration: r.tick_of(18),
+        from: Some(a),
+        to: Some(b),
+        align: Default::default(),
+        reverse: false,
+    };
+    p.sequence_mut(seq).unwrap().video_tracks[0].transitions.push(tr);
+    (p, seq)
+}
+
+/// One clip with the Transform effect, its own shutter on or off.
+fn with_transform(shutter: bool) -> (Project, ItemId) {
+    let (mut p, _, ocean, seq) = setup();
+    let a = place(&mut p, seq, 0, ocean, 0, 48);
+    add_fx(&mut p, seq, a, "transform");
+    let q = p.sequence_mut(seq).unwrap();
+    let (_, it) = q.find_item_mut(a).unwrap();
+    it.effect_mut("transform").unwrap().params.get_mut("shutter_override").unwrap().value = ParamValue::Bool(shutter);
+    (p, seq)
+}
+
+#[test]
+fn previews_drawn_with_the_old_blur_are_not_reused() {
+    // The hashes these segments get without the shutter blur. Its motion blur was a few copies of the picture, so
+    // a preview file with one of the first two names holds the old look.
+    const PUSH_AT_50: &str = "ce92ca15442955056ed8f924eabd05ae";
+    const TRANSFORM_SHUTTER: &str = "567db25e6016ec9285a6464e78e44a60";
+    const PUSH_AT_0: &str = "8a210f1a684f53fd3546c343690ddf9f";
+    const DISSOLVE: &str = "8a1471b90810e5a44e15f6a4de03593c";
+    const TRANSFORM_PLAIN: &str = "ed4d39d6f6d85057c36b208c4066b169";
+    let hash = |(p, seq): (Project, ItemId), f: i64| by_frame(&video_segments(&p, seq), f);
+    assert_ne!(hash(with_transition("push", Some(50.0)), 45), PUSH_AT_50, "a blurred Push");
+    assert_ne!(hash(with_transform(true), 10), TRANSFORM_SHUTTER, "Transform with its shutter on");
+    assert_eq!(hash(with_transition("push", Some(0.0)), 45), PUSH_AT_0, "a Push without blur draws as before");
+    assert_eq!(hash(with_transition("cross_dissolve", None), 45), DISSOLVE, "a transition without blur draws as before");
+    assert_eq!(hash(with_transform(false), 10), TRANSFORM_PLAIN, "Transform without its shutter draws as before");
+}
+
+#[test]
+fn a_blurred_transition_drawn_on_the_cpu_is_marked_for_rendering() {
+    let seg = |(p, seq): (Project, ItemId)| segment_at(&video_segments(&p, seq), 45).unwrap().clone();
+    // Slide is drawn on the CPU: 18 frames at 1920 px take about 160 samples a pixel (0.4 s a frame).
+    let (sharp, blurred) = (seg(with_transition("slide", Some(0.0))), seg(with_transition("slide", Some(50.0))));
+    assert!(blurred.cost_ms > sharp.cost_ms * 5.0, "blurred {} ms, sharp {} ms", blurred.cost_ms, sharp.cost_ms);
+    assert_eq!(blurred.need, Need::Render);
+    // Push is drawn on the GPU, about 8 ms a frame at the same count: its estimate stays.
+    assert_eq!(seg(with_transition("push", Some(50.0))).cost_ms, seg(with_transition("push", Some(0.0))).cost_ms);
+}
+
+#[test]
+fn a_blurred_push_is_marked_for_rendering_where_the_cpu_draws_it() {
+    let cost = |blur: f64, wide: bool| {
+        let (mut p, seq) = with_transition("push", Some(blur));
+        p.sequence_mut(seq).unwrap().settings.color.wide_gamut = wide;
+        segment_at(&video_segments(&p, seq), 45).unwrap().clone()
+    };
+    let (sharp, blurred) = (cost(0.0, true), cost(50.0, true));
+    assert!(blurred.cost_ms > sharp.cost_ms * 5.0, "a wide-gamut sequence is drawn on the CPU: {} ms, sharp {} ms", blurred.cost_ms, sharp.cost_ms);
+    assert_eq!(blurred.need, Need::Render);
+    assert_eq!(cost(50.0, false).need, Need::Realtime, "the GPU draws this one");
+}
+
+#[test]
+fn a_nest_with_a_blurred_transition_is_marked_for_rendering() {
+    let cost = |blur: f64| {
+        let (mut p, inner) = with_transition("slide", Some(blur));
+        let outer = p.new_sequence("Outer", SequenceSettings { width: 1920, height: 1080, frame_rate: FrameRate::FPS_24, ..Default::default() }, 1, 1, None);
+        place(&mut p, outer, 0, inner, 0, 96);
+        segment_at(&video_segments(&p, outer), 45).unwrap().clone()
+    };
+    let (sharp, blurred) = (cost(0.0), cost(50.0));
+    assert!(blurred.cost_ms > sharp.cost_ms * 5.0, "blurred {} ms, sharp {} ms", blurred.cost_ms, sharp.cost_ms);
+    assert_eq!(blurred.need, Need::Render);
+}
+
+#[test]
+fn a_transition_that_takes_few_blur_samples_is_not_marked_for_them() {
+    let seg = |effect, blur| {
+        let (p, seq) = with_transition(effect, Some(blur));
+        segment_at(&video_segments(&p, seq), 45).unwrap().cost_ms
+    };
+    // Block Motion takes four samples at most and Motion Camera blurs each picture once, whatever the shutter.
+    for effect in ["block_motion", "motion_camera"] {
+        assert_eq!(seg(effect, 50.0), seg(effect, 0.0), "{effect}");
+    }
+}
+
+#[test]
+fn a_fast_transform_with_its_own_shutter_is_marked_for_rendering() {
+    let cost = |shutter: bool, pixels: f64| {
+        let (mut p, seq) = with_transform(shutter);
+        let q = p.sequence_mut(seq).unwrap();
+        let it = &mut q.video_tracks[0].items[0];
+        let (from, to) = (it.effect_time_at(it.start), it.effect_time_at(it.end()));
+        let position = it.effect_mut("transform").unwrap().params.get_mut("position").unwrap();
+        position.put_keyframe(from, ParamValue::Vec2(filmcraft_geom::Vec2::new(0.0, 540.0)));
+        position.put_keyframe(to, ParamValue::Vec2(filmcraft_geom::Vec2::new(pixels, 540.0)));
+        segment_at(&video_segments(&p, seq), 10).unwrap().clone()
+    };
+    // 48 frames with half a frame of shutter: 150 pixels of smear, and 2
+    let (fast, slow, off) = (cost(true, 14_400.0), cost(true, 192.0), cost(false, 14_400.0));
+    assert!(fast.cost_ms > off.cost_ms + 200.0, "fast {} ms, no shutter {} ms", fast.cost_ms, off.cost_ms);
+    assert_eq!(fast.need, Need::Render);
+    assert_eq!(slow.cost_ms, off.cost_ms, "a slow move takes no more samples than the estimate holds");
+}

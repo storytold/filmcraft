@@ -2072,3 +2072,53 @@ fn lengths_past_the_picture_keep_their_fade_and_weighting() {
     let (glint_32, glint_320) = (total(&render("glint", 32.0)), total(&render("glint", 320.0)));
     assert!((glint_32 - glint_320).abs() > 0.01 * glint_32.abs(), "glint weighting follows the requested length: {glint_32} vs {glint_320}");
 }
+
+/// A Transform that slides a 256×32 picture 64 px a frame at 24 fps, at the end of frame 1, and
+/// the picture: a white column one pixel wide on black.
+fn sliding_transform() -> (EffectInstance, Image, FxCtx<'static>) {
+    let mut e = inst("transform");
+    let at = |seconds: f64, x: f64| {
+        let mut k = Keyframe::new(Tick::from_seconds_f64(seconds), ParamValue::Vec2(filmcraft_geom::Vec2::new(x, 16.0)));
+        k.interp = Interpolation::Linear;
+        k
+    };
+    e.params.insert(
+        "position".into(),
+        Param { value: ParamValue::Vec2(filmcraft_geom::Vec2::new(128.0, 16.0)), keyframes: vec![at(0.0, 128.0), at(1.0, 128.0 + 64.0 * 24.0)] },
+    );
+    let mut img = Image::new(256, 32);
+    for y in 0..32 {
+        for x in 0..256 {
+            let v = if x == 64 { 1.0 } else { 0.0 };
+            img.px[(y * 256 + x) * 4..(y * 256 + x) * 4 + 4].copy_from_slice(&[v, v, v, 1.0]);
+        }
+    }
+    let cx = FxCtx { t: Tick::from_seconds_f64(1.0 / 24.0), seconds: 1.0 / 24.0, ..cx() };
+    (e, img, cx)
+}
+
+#[test]
+fn transform_shutter_draws_one_smear() {
+    // 64 px a frame and a 180° shutter: the column smears over 32 px, as one streak.
+    let (mut e, img, cx) = sliding_transform();
+    set(&mut e, "shutter_override", ParamValue::Bool(true));
+    setf(&mut e, "shutter_angle", 180.0);
+    let out = run("transform", &e, &img, &cx);
+    let lit: Vec<usize> = (0..out.w).filter(|&x| out.get(x, 16)[0] > 0.004).collect();
+    let (first, last) = (lit[0], lit[lit.len() - 1]);
+    assert!((31..=35).contains(&(last - first + 1)), "the smear spans {first}..={last}");
+    let inner: Vec<f32> = (first + 2..=last - 2).map(|x| out.get(x, 16)[0]).collect();
+    let mean = inner.iter().sum::<f32>() / inner.len() as f32;
+    let darkest = inner.iter().copied().fold(f32::INFINITY, f32::min);
+    assert!(darkest > mean * 0.5, "gaps inside the smear: darkest {darkest}, mean {mean}");
+}
+
+#[test]
+fn transform_shutter_without_movement_stays_sharp() {
+    let (mut e, img, cx) = sliding_transform();
+    e.params.get_mut("position").unwrap().keyframes.clear();
+    let sharp = run("transform", &e, &img, &cx);
+    set(&mut e, "shutter_override", ParamValue::Bool(true));
+    setf(&mut e, "shutter_angle", 360.0);
+    assert_eq!(run("transform", &e, &img, &cx).px, sharp.px);
+}

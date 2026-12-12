@@ -4,7 +4,7 @@
 use std::f32::consts::{PI, TAU};
 
 use super::wipe::{WipeStyle, field_wipe};
-use super::{Tx, add_light, bell, fbm, hash, mid_mix, mix, paint, shutter, smoothstep, temporal, vnoise};
+use super::{Tx, add_light, bell, fbm, hash, mid_mix, mix, paint, shutter_along, smoothstep, temporal, vnoise};
 use crate::image::Image;
 
 /// Per-pixel A/B mix at weight `k`, both sampled (clamped) at (sx, sy).
@@ -29,6 +29,25 @@ fn split(t: &Tx, x: f32, y: f32, d: f32, k: f32) -> [f32; 4] {
     let r = ab(t, x + d, y, k);
     let b = ab(t, x - d, y, k);
     [r[0], c[1], b[2], c[3].max(r[3]).max(b[3])]
+}
+
+/// Where Earthquake reads the pixel `at` from at progress `q`, in a frame of `size`.
+fn quake((w, h): (f32, f32), s: u32, shake: f32, (x, y): (f32, f32), q: f32) -> (f32, f32) {
+    let rot = 0.04 * shake / w.max(1.0) * 10.0;
+    let e = bell(q);
+    let ox = (vnoise(q * 45.0, 0.5, s) - 0.5) * 2.0 * shake * e;
+    let oy = (vnoise(q * 45.0, 7.5, s + 1) - 0.5) * 2.0 * shake * e;
+    let r = (vnoise(q * 30.0, 3.5, s + 2) - 0.5) * rot * e;
+    let zoom = 1.0 + 0.08 * e;
+    let (sn, cs) = r.sin_cos();
+    let (ux, uy) = ((x - w / 2.0) / zoom, (y - h / 2.0) / zoom);
+    (ux * cs - uy * sn + w / 2.0 - ox, ux * sn + uy * cs + h / 2.0 - oy)
+}
+
+/// Earthquake's blur: the frame's corners shake, turn and zoom the furthest.
+pub(super) fn earthquake_blur(t: &Tx) -> (f32, usize) {
+    let (size, s, shake) = ((t.wf, t.hf), t.seed(), t.px("shake"));
+    shutter_along(t, 0.03, |q| [(0.0, 0.0), (size.0, 0.0), (0.0, size.1), size].map(|at| quake(size, s, shake, at, q)).to_vec())
 }
 
 pub(super) fn apply(id: &str, t: &Tx) -> Option<Image> {
@@ -58,18 +77,10 @@ pub(super) fn apply(id: &str, t: &Tx) -> Option<Image> {
         }
         "earthquake" => {
             let shake = t.px("shake");
-            let (sh, n) = shutter(t, 0.03);
-            let rot = 0.04 * shake / w.max(1.0) * 10.0;
+            let (sh, n) = earthquake_blur(t);
             paint(t.w, t.h, |x, y| {
                 temporal(x, y, p, sh, n, &|x, y, q| {
-                    let e = bell(q);
-                    let ox = (vnoise(q * 45.0, 0.5, s) - 0.5) * 2.0 * shake * e;
-                    let oy = (vnoise(q * 45.0, 7.5, s + 1) - 0.5) * 2.0 * shake * e;
-                    let r = (vnoise(q * 30.0, 3.5, s + 2) - 0.5) * rot * e;
-                    let zoom = 1.0 + 0.08 * e;
-                    let (sn, cs) = r.sin_cos();
-                    let (ux, uy) = ((x - w / 2.0) / zoom, (y - h / 2.0) / zoom);
-                    let (sx, sy) = (ux * cs - uy * sn + w / 2.0 - ox, ux * sn + uy * cs + h / 2.0 - oy);
+                    let (sx, sy) = quake((w, h), s, shake, (x, y), q);
                     ab(t, sx, sy, mid_mix(q))
                 })
             })
