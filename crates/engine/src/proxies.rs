@@ -15,9 +15,9 @@
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use filmcraft_export::{ExportSettings, Format, Progress, Report};
+use filmcraft_export::{AudioSettings, ExportSettings, Format, Progress, Report};
 use filmcraft_media::{MediaKind, SharedSource};
-use filmcraft_project::{FileRecord, IngestAction, ItemId, ItemKind, MediaClip, MediaRef, Project, SequenceSettings, TrackKind};
+use filmcraft_project::{AudioChannels, FileRecord, IngestAction, ItemId, ItemKind, MediaClip, MediaRef, Project, ProjectItem, SequenceSettings, TrackKind};
 use filmcraft_time::{Tick, TimeRange};
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -111,18 +111,21 @@ pub struct JobOutput {
     pub origin: FileRecord,
 }
 
-/// Transcode `range` (whole media when None) of one media clip to `out` with `preset`, blocking.
+/// Transcode `range` (whole media when None) of one media item to `out` with `preset`, blocking.
 /// `progress.total` is the caller's; this adds one per frame to `progress.done`.
+///
+/// The output can be traced back to its source on its own: a movie keeps the source's start
+/// timecode (at the first frame it holds) in a timecode track, with the item's Tape Name as the
+/// reel, and mono and 5.1 sources keep their channels (other counts become stereo).
 pub fn transcode(
-    clip: &MediaClip,
-    name: &str,
+    source: &ProjectItem,
     src: SharedSource,
     range: Option<TimeRange>,
     out: &str,
     preset: &Preset,
     progress: &Progress,
 ) -> std::result::Result<Report, String> {
-    transcode_with_file(clip, name, src, range, Dest { path: out, file: None }, preset, progress)
+    transcode_with_file(source, src, range, Dest { path: out, file: None }, preset, progress)
 }
 
 /// Output path, plus the already-open file to write into when the caller holds one.
@@ -132,8 +135,7 @@ struct Dest<'a> {
 }
 
 fn transcode_with_file(
-    clip: &MediaClip,
-    name: &str,
+    source: &ProjectItem,
     src: SharedSource,
     range: Option<TimeRange>,
     dest: Dest<'_>,
@@ -141,6 +143,7 @@ fn transcode_with_file(
     progress: &Progress,
 ) -> std::result::Result<Report, String> {
     let Dest { path: out, file: output_file } = dest;
+    let (clip, name) = (source.as_media().ok_or_else(|| format!("{}: not a media item", source.name))?, source.name.as_str());
     let info = &clip.info;
     let rate = clip.frame_rate();
     let mut st = SequenceSettings::default();
@@ -151,7 +154,18 @@ fn transcode_with_file(
         st.par = clip.pixel_aspect();
     }
     st.frame_rate = rate;
+    // counted as the source counts its timecode (the export keeps drop-frame only where the rate has it)
+    st.drop_frame = info.drop_frame_timecode;
     st.sample_rate = info.audio().map_or(48_000, |a| a.sample_rate.max(8000));
+    // the channels the export can write as they are: mono, stereo and 5.1
+    let channels = match info.audio().map_or(2, |a| a.channels) {
+        1 => 1,
+        6 => 6,
+        _ => 2,
+    };
+    if channels == 6 {
+        st.audio_master = AudioChannels::Surround51;
+    }
     let mut p = Project::new("transcode");
     let mut c = clip.clone();
     c.offline = false;
@@ -169,11 +183,39 @@ fn transcode_with_file(
     if has_a && let Some(ti) = p.make_track_item(item, TrackKind::Audio, Tick::ZERO, range, rate) {
         placed.push((TrackKind::Audio, ti));
     }
+    // the timecode of the first frame, when the source has one a timecode track can hold. The
+    // source counts it at the file's own rate, which Interpret Footage may have changed, so it is
+    // carried over by time before the range start (at the output rate) is added.
+    let file_rate = info.frame_rate();
+    // a start too large to count as time (the conversion would clamp it to another frame) is out
+    // of range too
+    let start_tc = info
+        .start_timecode
+        .filter(|f| file_rate.frame_at(file_rate.tick_of(*f)) == *f)
+        .map(|f| rate.frame_at(file_rate.tick_of(f)))
+        .and_then(|f| f.checked_add(rate.frame_at(range.start)))
+        .filter(|f| u32::try_from(*f).is_ok());
     let q = p.sequence_mut(seq).ok_or("no sequence")?;
+    q.start_timecode = start_tc.unwrap_or(0);
     for (k, ti) in placed {
         let t = if k == TrackKind::Video { &mut q.video_tracks[0] } else { &mut q.audio_tracks[0] };
         t.items.push(ti);
     }
+    if channels == 6
+        && let Some(t) = q.audio_tracks.first_mut()
+    {
+        t.channels = AudioChannels::Surround51;
+    }
+    // why the source's timecode isn't written, when it has one a timecode track can't hold: a start
+    // out of the track's range, or a rate it can't count (over 255 fps). The proxy is made without
+    // the track, and so without the reel the track would name, rather than not at all. An untimed
+    // source has nothing to report.
+    let tc_dropped = match (info.start_timecode, start_tc) {
+        (None, _) => None,
+        (Some(_), None) => Some("its start is out of a timecode track's range".to_string()),
+        (Some(_), Some(_)) if !filmcraft_export::timecode_track_supported(rate) => Some(format!("a timecode track can't count {} fps", rate.as_f64())),
+        (Some(_), Some(_)) => None,
+    };
     let format = if has_v { preset.format } else { Format::Wav };
     let settings = ExportSettings {
         format,
@@ -185,12 +227,19 @@ fn transcode_with_file(
             as u32,
         part_of_batch: true,
         prores_profile: preset.prores.to_string(),
+        audio: AudioSettings { channels, ..Default::default() },
+        timecode_track: start_tc.is_some() && tc_dropped.is_none(),
+        reel_name: source.metadata.get("Tape Name").cloned().unwrap_or_default(),
         output_file,
         ..Default::default()
     };
     let project = Arc::new(p);
     let provider = move |id: ItemId| (id == item).then(|| src.clone());
-    filmcraft_export::export(&project, seq, &settings, &provider, progress).map_err(|e| e.to_string())
+    let mut report = filmcraft_export::export(&project, seq, &settings, &provider, progress).map_err(|e| e.to_string())?;
+    if let Some(why) = tc_dropped {
+        report.warnings.push(format!("{name}: no timecode or reel written, {why}"));
+    }
+    Ok(report)
 }
 
 /// An output created exclusively while choosing its name. Unless kept after a successful
@@ -387,6 +436,7 @@ fn start_job(s: &mut Session, label: String, work: Vec<(ItemId, ReservedOutput, 
     let mut started_from = Vec::new();
     for (item, output, pr) in work {
         let (clip, path, name) = media_path(&s.project, item).ok_or_else(|| bad("media.createProxies", format!("item {} is not file media", item.0)))?;
+        let source = s.project.item(item).cloned().ok_or_else(|| bad("media.createProxies", format!("no item {}", item.0)))?;
         let src = s.media.full_res_source(&s.project, item, &*s.services).ok_or_else(|| EngineError::Other(format!("{name}: no source")))?;
         if s.media.offline_status(item).is_some() {
             return Err(EngineError::Other(format!("{name} is offline; link it first")));
@@ -394,7 +444,7 @@ fn start_job(s: &mut Session, label: String, work: Vec<(ItemId, ReservedOutput, 
         let source_duration = src.info().duration;
         total += frame_count(&clip, Some(TimeRange { start: Tick::ZERO, duration: source_duration }));
         started_from.push((item, path, clip.info.duration));
-        tasks.push((item, clip, name, output, pr));
+        tasks.push((item, source, name, output, pr));
     }
     let id = s.next_job_id();
     let job = crate::Job::new(id, label, crate::JobKind::Other);
@@ -416,9 +466,10 @@ fn start_job(s: &mut Session, label: String, work: Vec<(ItemId, ReservedOutput, 
     let run = move || {
         let t0 = web_time::Instant::now();
         let mut bytes = 0;
+        let mut warnings = Vec::new();
         let mut err = None;
         let n = tasks.len();
-        for (k, (item, clip, name, mut output, pr)) in tasks.into_iter().enumerate() {
+        for (k, (item, source, name, mut output, pr)) in tasks.into_iter().enumerate() {
             if prog.cancel.load(std::sync::atomic::Ordering::Relaxed) {
                 err = Some("cancelled".to_string());
                 break;
@@ -436,9 +487,10 @@ fn start_job(s: &mut Session, label: String, work: Vec<(ItemId, ReservedOutput, 
             };
             // the length of the file actually transcoded: the stored one may be an older read of it
             let duration = src.info().duration;
-            match transcode_with_file(&clip, &name, src, None, Dest { path: &out, file: output.file() }, pr, &prog) {
+            match transcode_with_file(&source, src, None, Dest { path: &out, file: output.file() }, pr, &prog) {
                 Ok(r) => {
                     bytes += r.bytes;
+                    warnings.extend(r.warnings);
                     output.preserve();
                     outs.lock().unwrap_or_else(|e| e.into_inner()).push(JobOutput { item, path: out, duration, origin });
                 }
@@ -453,9 +505,13 @@ fn start_job(s: &mut Session, label: String, work: Vec<(ItemId, ReservedOutput, 
         let r = match err {
             Some(e) => {
                 *prog.error.lock().unwrap_or_else(|x| x.into_inner()) = Some(e.clone());
+                // the outputs made before the failure or cancel are kept, and so is what they reported
+                *prog.warnings.lock().unwrap_or_else(|x| x.into_inner()) = warnings;
                 Err(e)
             }
-            None => Ok(Report { path: String::new(), frames, seconds: secs, bytes, render_fps: frames as f64 / secs.max(1e-6), ..Default::default() }),
+            None => {
+                Ok(Report { path: String::new(), frames, seconds: secs, bytes, render_fps: frames as f64 / secs.max(1e-6), warnings, ..Default::default() })
+            }
         };
         *prog.status.lock().unwrap_or_else(|e| e.into_inner()) = match &r {
             Ok(_) => format!("Done in {secs:.1}s"),

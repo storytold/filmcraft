@@ -1122,6 +1122,8 @@ fn import_source(
     // A file whose picture FilmCraft can't show is not brought in to show only the slate.
     let src = crate::dolby_vision::showable(src)?;
     let mut info = src.info().clone();
+    // the reel the file names (a QuickTime timecode track's source name) is the clip's Tape Name
+    let reel = src.reel();
     // Settings ▸ Labels ▸ Label Defaults
     let label = s.prefs.labels.for_media(info.kind, info.has_video(), info.has_audio());
     // Settings ▸ Media ▸ Indeterminate Media Timebase: the frame rate stills report
@@ -1133,7 +1135,7 @@ fn import_source(
     let path_s = path.to_string();
     s.media.allow(path);
     let id = s.edit(&format!("Import {name}"), |p, _| {
-        Ok(p.add_item(
+        let id = p.add_item(
             &name,
             label,
             ItemKind::Media(Box::new(MediaClip {
@@ -1150,7 +1152,11 @@ fn import_source(
                 last_read: Some(record),
             })),
             bin,
-        ))
+        );
+        if let (Some(reel), Some(it)) = (reel, p.item_mut(id)) {
+            it.metadata.insert("Tape Name".into(), reel);
+        }
+        Ok(id)
     })?;
     s.note_reads(&[id]);
     s.media.insert_file(id, path, src);
