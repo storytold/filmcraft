@@ -1031,7 +1031,7 @@ fn a_waiting_queue_start_sees_a_running_encode_through_then_the_rest() {
         .unwrap();
     }
     // the first item's encode runs in the background and ends a little later
-    let job = crate::Job { id: 77, label: "Exporting".into(), progress: Default::default(), result: Default::default() };
+    let job = crate::Job::new(77, "Exporting".into(), crate::JobKind::Queue);
     let (result, progress) = (job.result.clone(), job.progress.clone());
     s.jobs.push(job);
     s.export_queue.items[0].status = QueueStatus::Encoding;
@@ -1039,7 +1039,7 @@ fn a_waiting_queue_start_sees_a_running_encode_through_then_the_rest() {
     s.export_queue.running = true;
     let ender = std::thread::spawn(move || {
         std::thread::sleep(std::time::Duration::from_millis(300));
-        let report = filmcraft_export::Report { path: String::new(), frames: 1, seconds: 0.0, bytes: 0, render_fps: 0.0, extra_files: Vec::new() };
+        let report = filmcraft_export::Report { frames: 1, ..Default::default() };
         *result.lock().unwrap() = Some(Ok(report));
         progress.finished.store(true, std::sync::atomic::Ordering::Relaxed);
     });
@@ -1065,12 +1065,12 @@ fn a_waiting_queue_never_returns_with_an_encode_unsettled() {
     )
     .unwrap();
     let base = s.export_queue.items[0].clone();
-    let finished = || Some(Ok(filmcraft_export::Report { path: String::new(), frames: 1, seconds: 0.0, bytes: 0, render_fps: 0.0, extra_files: Vec::new() }));
+    let finished = || Some(Ok(filmcraft_export::Report { frames: 1, ..Default::default() }));
     for delay_us in (0..40u64).map(|k| k * 100) {
         s.jobs.clear();
         s.export_queue.items.clear();
         for k in 0..3001u64 {
-            let job = crate::Job { id: 1000 + k, label: String::new(), progress: Default::default(), result: Default::default() };
+            let job = crate::Job::new(1000 + k, String::new(), crate::JobKind::Queue);
             if k > 0 {
                 *job.result.lock().unwrap() = finished();
             }
