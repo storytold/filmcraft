@@ -3,15 +3,25 @@
 use std::ops::Range;
 use std::sync::{Arc, Weak};
 
-use filmcraft_edit::transcript::{SeqWord, paragraphs, search};
+use filmcraft_edit::transcript::{SeqWord, WordLookup, paragraphs, search};
 use filmcraft_engine::Session;
 use filmcraft_project::{ItemId, Project};
 use filmcraft_time::Tick;
 
 #[derive(Default)]
 pub(crate) struct Content {
-    pub words: Vec<SeqWord>,
     pub paragraphs: Vec<Range<usize>>,
+    word_lookup: WordLookup,
+}
+
+impl Content {
+    pub fn words(&self) -> &[SeqWord] {
+        self.word_lookup.words()
+    }
+
+    pub fn word_at(&self, t: Tick) -> Option<usize> {
+        self.word_lookup.word_at(t)
+    }
 }
 
 #[derive(Default)]
@@ -31,7 +41,8 @@ impl TranscriptCache {
         if !self.project.ptr_eq(&project) || self.view != view {
             let words = filmcraft_engine::transcript::sequence_words(session);
             let paragraphs = paragraphs(&words, Tick::from_seconds_f64(1.5));
-            self.content = Arc::new(Content { words, paragraphs });
+            let word_lookup = WordLookup::new(words);
+            self.content = Arc::new(Content { paragraphs, word_lookup });
             self.project = project;
             self.view = view;
             self.query = None;
@@ -41,11 +52,11 @@ impl TranscriptCache {
 
     pub fn highlights(&mut self, query: &str) -> Arc<Vec<bool>> {
         if self.query.as_deref() != Some(query) {
-            let mut flags = vec![false; self.content.words.len()];
+            let mut flags = vec![false; self.content.words().len()];
             // Search ranges can overlap. Mark their union in linear time rather than checking
             // every match for every word on every redraw.
             let mut marked = 0;
-            for hit in search(&self.content.words, query) {
+            for hit in search(self.content.words(), query) {
                 let start = hit.start.max(marked);
                 if let Some(slice) = flags.get_mut(start..hit.end) {
                     slice.fill(true);
@@ -69,26 +80,36 @@ mod tests {
         let mut s = Session::default();
         s.execute("file.openDemoProject", json!({})).unwrap();
         let clip = s.active_sequence().unwrap().audio_tracks[0].items[0].clone();
-        let transcript = |middle: &str| {
+        let transcript = |middle: &str, middle_end: i64| {
             json!({"words": [
             {"text": "hello", "start": clip.source_in.0, "end": clip.source_in.0 + 100},
-            {"text": middle, "start": clip.source_in.0 + 100, "end": clip.source_in.0 + 200},
+            {"text": middle, "start": clip.source_in.0 + 100, "end": clip.source_in.0 + middle_end},
             {"text": "hello", "start": clip.source_in.0 + 200, "end": clip.source_in.0 + 300}]})
         };
-        s.execute("transcript.set", json!({"item": clip.item.0, "transcript": transcript("hello")})).unwrap();
+        s.execute("transcript.set", json!({"item": clip.item.0, "transcript": transcript("hello", 200)})).unwrap();
         let mut cache = TranscriptCache::default();
         let first = cache.content(&s);
         assert_eq!(&*cache.highlights("hello hello"), &[true, true, true]);
         assert_eq!(&*cache.highlights("missing"), &[false, false, false]);
-        s.set_playhead(Tick(150));
+        let before_edit_end = first.words()[1].end;
+        let during_word = first.words()[1].start + Tick(50);
+        s.set_playhead(during_word);
         assert!(Arc::ptr_eq(&first, &cache.content(&s)));
-        s.execute("transcript.set", json!({"item": clip.item.0, "transcript": transcript("world")})).unwrap();
-        assert_eq!(cache.content(&s).words[1].text, "world");
+        assert_eq!(first.word_at(during_word), Some(1));
+        assert_eq!(first.word_at(before_edit_end), Some(2));
+        s.execute("transcript.set", json!({"item": clip.item.0, "transcript": transcript("world", 140)})).unwrap();
+        let edited = cache.content(&s);
+        assert!(!Arc::ptr_eq(&first, &edited));
+        assert_eq!(edited.words()[1].text, "world");
+        assert_eq!(edited.word_at(during_word), None);
+        assert_eq!(edited.word_at(before_edit_end), Some(2));
         assert_eq!(&*cache.highlights("hello hello"), &[false, false, false]);
         s.undo();
-        assert_eq!(cache.content(&s).words[1].text, "hello");
+        let undone = cache.content(&s);
+        assert_eq!(undone.words()[1].text, "hello");
+        assert_eq!(undone.word_at(during_word), Some(1));
         s.execute("file.openDemoProject", json!({"force": true})).unwrap();
-        assert!(cache.content(&s).words.is_empty());
+        assert!(cache.content(&s).words().is_empty());
         assert!(cache.highlights("hello").is_empty());
     }
 
@@ -101,6 +122,6 @@ mod tests {
         s.state.active_sequence = None;
         let empty = cache.content(&s);
         assert!(!Arc::ptr_eq(&first, &empty));
-        assert!(empty.words.is_empty());
+        assert!(empty.words().is_empty());
     }
 }

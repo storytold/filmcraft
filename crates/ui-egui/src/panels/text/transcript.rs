@@ -51,7 +51,7 @@ pub(super) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: egui::Rect) 
         }
     }
     let content = app.transcript_cache.content(&app.session);
-    let words = &content.words;
+    let words = content.words();
     if words.is_empty() {
         let note = if filmcraft_speech_available(app) {
             tl!("Speech-to-text turns the dialogue into editable text.")
@@ -98,7 +98,7 @@ pub(super) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: egui::Rect) 
             BarItems::new(items).show(ui);
         });
         let highlights = app.transcript_cache.highlights(&app.ui.transcript_search);
-        let current = filmcraft_edit::transcript::word_at(words, app.session.playhead());
+        let current = content.word_at(app.session.playhead());
         let rate = app.session.sequence_rate();
         let df = app.session.active_sequence().is_some_and(|seq| seq.settings.drop_frame);
         // The words sit in a sunken well under the toolbar, as production set them apart from the panel.
