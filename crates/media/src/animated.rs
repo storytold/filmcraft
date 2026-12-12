@@ -259,6 +259,7 @@ impl AnimatedSource {
             audio_streams: Vec::new(),
             container: format.codec().into(),
             start_timecode: None,
+            drop_frame_timecode: false,
             file_size: Some(file_size),
         };
         Some(Self { info, starts, id, format, bytes, raw_indices, cache })
