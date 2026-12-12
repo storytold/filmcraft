@@ -592,6 +592,7 @@ impl MkvSource {
                 // the track played's own, not the first video track's: a file can declare video
                 // tracks that hold no blocks
                 dolby_vision: t.dolby_vision,
+                dolby_vision_switches: false,
             }
         });
         let audio_streams: Vec<AudioStreamInfo> = atracks.iter().filter_map(|&i| file.tracks.get(i)).filter_map(audio_info).collect();

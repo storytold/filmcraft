@@ -171,6 +171,14 @@ pub struct VideoStreamInfo {
     /// ([`DolbyVisionSummary::base_layer`](craft_media::dolby_vision::DolbyVisionSummary::base_layer)).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dolby_vision: Option<craft_media::dolby_vision::DolbyVisionSummary>,
+    /// The video track's samples name more than one sample description, and those name Dolby
+    /// Vision differently: some name a configuration and some none, or the configurations differ
+    /// in profile or in what their base layer shows as. Then no single `dolby_vision` says what
+    /// every frame is, and a source that decodes the track with one description's decoder can't
+    /// show the combination. Sources that read one description per track, and media info saved
+    /// before this was recorded, say `false`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub dolby_vision_switches: bool,
 }
 
 /// Most audio streams a source reports (the count comes from the file: never trusted).

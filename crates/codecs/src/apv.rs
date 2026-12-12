@@ -104,6 +104,7 @@ impl ApvSource {
                 hdr: None,
                 color_assumed: Some(assumed),
                 dolby_vision: None,
+                dolby_vision_switches: false,
             }),
             audio_streams: Vec::new(),
             container: "APV".into(),

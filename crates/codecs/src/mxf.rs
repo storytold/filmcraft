@@ -476,6 +476,7 @@ impl MxfSource {
                 hdr: None,
                 color_assumed: Some(assumed),
                 dolby_vision: None,
+                dolby_vision_switches: false,
             });
         }
         // Audio: all PCM sound tracks of the first track's rate, channels in track order

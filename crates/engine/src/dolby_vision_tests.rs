@@ -5,8 +5,10 @@
 //! frames, so the samples are not real HEVC.
 
 use std::io::Cursor;
+use std::ops::Range;
 use std::path::Path;
 
+use filmcraft_isobmff::boxes::BoxIter;
 use filmcraft_isobmff::{
     Brand, ColorInfo, DolbyVisionConfig, FourCc, FragmentedWriter, HevcConfig, Mp4Writer, PcmConfig, SampleEntry, TrackConfig, WriteSample, WriterOptions,
 };
@@ -360,4 +362,205 @@ fn refused_files_are_still_described_by_file_properties_and_probe() {
         let probed = serde_json::to_value(filmcraft_codecs::open_bytes(name, bytes.into()).unwrap().info()).unwrap();
         assert_eq!(probed["video"]["dolby_vision"]["profile"], 5, "{name}: {probed}");
     }
+}
+
+// --- movies whose video track names more than one sample description ---
+//
+// A track's samples each name one of its sample descriptions, through the `stsc` row of their
+// chunk; what a decoder is made from, and what describes the picture, is that named entry — the
+// first entry can belong to samples that are never decoded. The craft-media writer gives a track
+// one description, so these helpers write an ordinary movie and splice a second description into
+// its video track's `stsd`, re-pointing the `stsc` rows. The writer puts `moov` after `mdat`, so
+// a splice only has to grow the `stsd` and the boxes that hold it: the sample offsets keep
+// pointing where they were.
+
+/// Which sample descriptions a spliced track's samples name: all of them the second one (`All`),
+/// or one sample per description, first sample first (`Both`: the size of the first sample,
+/// where the single chunk splits).
+enum Named {
+    All,
+    Both(usize),
+}
+
+/// The boxes of `kind` among those in `bytes[within]`, each as the start of its header, of its
+/// payload, and its end: file offsets, which stay usable while the bytes are edited.
+fn find_boxes(bytes: &[u8], within: Range<usize>, kind: &[u8; 4]) -> Vec<(usize, usize, usize)> {
+    BoxIter::within(bytes, within)
+        .map(|b| b.expect("the boxes of a written movie are well-formed"))
+        .filter(|b| b.kind.0 == *kind)
+        .map(|b| (b.offset, b.payload_range().start, b.end()))
+        .collect()
+}
+
+/// The first box of `kind` in `bytes[within]`.
+fn find_box(bytes: &[u8], within: Range<usize>, kind: &[u8; 4]) -> (usize, usize, usize) {
+    let found = find_boxes(bytes, within, kind).first().copied();
+    found.unwrap_or_else(|| panic!("a written movie has its '{}' box", String::from_utf8_lossy(kind)))
+}
+
+/// Where the movie's video track keeps its sample tables: the headers of every box a splice in
+/// the `stbl` grows, and the `stsd`, `stsc` and `stco` boxes (header, payload start, end).
+struct Stbl {
+    grow: Vec<usize>,
+    stsd: (usize, usize, usize),
+    stsc: (usize, usize, usize),
+    stco: (usize, usize, usize),
+}
+
+fn video_stbl(bytes: &[u8]) -> Stbl {
+    let moov = find_box(bytes, 0..bytes.len(), b"moov");
+    for trak in find_boxes(bytes, moov.1..moov.2, b"trak") {
+        let mdia = find_box(bytes, trak.1..trak.2, b"mdia");
+        // `hdlr`: version and flags, the predefined word, then the handler's type.
+        let hdlr = find_box(bytes, mdia.1..mdia.2, b"hdlr");
+        if &bytes[hdlr.1 + 8..hdlr.1 + 12] != b"vide" {
+            continue;
+        }
+        let minf = find_box(bytes, mdia.1..mdia.2, b"minf");
+        let stbl = find_box(bytes, minf.1..minf.2, b"stbl");
+        return Stbl {
+            grow: [moov.0, trak.0, mdia.0, minf.0, stbl.0].to_vec(),
+            stsd: find_box(bytes, stbl.1..stbl.2, b"stsd"),
+            stsc: find_box(bytes, stbl.1..stbl.2, b"stsc"),
+            stco: find_box(bytes, stbl.1..stbl.2, b"stco"),
+        };
+    }
+    panic!("the movie has no video track")
+}
+
+/// The sample-entry box `entry` writes: what a one-entry movie of it holds in its `stsd`, lifted
+/// whole (the writer gives a track the entry it is configured with; this is how to get a second
+/// description's bytes from the same types).
+fn entry_bytes(entry: SampleEntry) -> Vec<u8> {
+    let mut w = Mp4Writer::new(Cursor::new(Vec::new()), WriterOptions::new(Brand::Mov)).unwrap();
+    w.add_track(TrackConfig::new(entry, 30)).unwrap();
+    let file = w.finish().unwrap().into_inner();
+    let stbl = video_stbl(&file);
+    file[stbl.stsd.1 + 8..stbl.stsd.2].to_vec()
+}
+
+fn u32_at(bytes: &[u8], at: usize) -> u32 {
+    u32::from_be_bytes(bytes[at..at + 4].try_into().unwrap())
+}
+
+fn put_u32(bytes: &mut [u8], at: usize, value: u32) {
+    bytes[at..at + 4].copy_from_slice(&value.to_be_bytes());
+}
+
+/// Add `by` to the size word of every box whose header starts at a position of `boxes`.
+fn grow(bytes: &mut [u8], boxes: impl IntoIterator<Item = usize>, by: usize) {
+    for at in boxes {
+        let size = u32_at(bytes, at) + u32::try_from(by).unwrap();
+        put_u32(bytes, at, size);
+    }
+}
+
+/// Splice `description` into the movie's video track as its second sample description, and point
+/// the samples at what `named` names. Fields in place first, then the size words, then the
+/// insertions from the highest offset down, so each earlier position still counts what it did.
+fn add_description(movie: &[u8], description: &[u8], named: Named) -> Vec<u8> {
+    let mut bytes = movie.to_vec();
+    let stbl = video_stbl(&bytes);
+    // In the `stsd` payload, version and flags then the count: the first entry box follows.
+    let first_entry = stbl.stsd.1 + 8;
+    let first_end = first_entry + u32_at(&bytes, first_entry) as usize;
+    // An `stsc` row is (first chunk, samples per chunk, sample description), and the `stco`
+    // holds the chunk offsets, both under their counts.
+    let rows = u32_at(&bytes, stbl.stsc.1 + 4) as usize;
+    // the description count grows with the entry
+    let count = u32_at(&bytes, stbl.stsd.1 + 4) + 1;
+    put_u32(&mut bytes, stbl.stsd.1 + 4, count);
+    let mut splices: Vec<(usize, Vec<u8>)> = Vec::new();
+    match &named {
+        Named::All => {
+            for r in 0..rows {
+                put_u32(&mut bytes, stbl.stsc.1 + 8 + 12 * r + 8, 2);
+            }
+        }
+        Named::Both(first_sample) => {
+            assert_eq!(rows, 1, "the movie's video is one chunk of its two samples");
+            assert_eq!(u32_at(&bytes, stbl.stsc.1 + 12), 2);
+            put_u32(&mut bytes, stbl.stsc.1 + 12, 1);
+            // the second chunk: one sample, naming the second description, starting where the
+            // first sample ends
+            put_u32(&mut bytes, stbl.stsc.1 + 4, 2);
+            splices.push((stbl.stsc.2, [2u32.to_be_bytes(), 1u32.to_be_bytes(), 2u32.to_be_bytes()].concat()));
+            let second_chunk = u32_at(&bytes, stbl.stco.1 + 8) as usize + first_sample;
+            put_u32(&mut bytes, stbl.stco.1 + 4, 2);
+            splices.push((stbl.stco.2, (second_chunk as u32).to_be_bytes().to_vec()));
+        }
+    }
+    let split = matches!(named, Named::Both(_));
+    grow(&mut bytes, stbl.grow.iter().copied(), description.len() + usize::from(split) * 16);
+    grow(&mut bytes, [stbl.stsd.0], description.len());
+    if split {
+        grow(&mut bytes, [stbl.stsc.0], 12);
+        grow(&mut bytes, [stbl.stco.0], 4);
+    }
+    splices.push((first_end, description.to_vec()));
+    splices.sort_by_key(|(at, _)| std::cmp::Reverse(*at));
+    for (at, insert) in splices {
+        bytes.splice(at..at, insert);
+    }
+    bytes
+}
+
+#[test]
+fn a_profile_5_description_no_sample_names_does_not_refuse_a_movie_that_shows() {
+    let dir = tmp_dir("dolby-vision-unused-description");
+    // slot 1 declares profile 5 and plays no part: the movie is the 8.4 its samples name.
+    let bytes = add_description(&movie(b"dvh1", dv(5, 0)), &entry_bytes(hevc_entry(b"hvc1", dv(8, 4))), Named::All);
+    let mut s = Session::default();
+    let item = import(&mut s, &write(&dir, "plays-8-4.mov", &bytes)).0;
+    let video = properties(&mut s, item);
+    assert_eq!(video["dolbyVisionLabel"].as_str(), Some("8.4 (HLG base layer)"), "{video}");
+    // The source reports the description the samples name, and no switch between descriptions.
+    let probed = serde_json::to_value(filmcraft_codecs::open_bytes("plays-8-4.mov", bytes.into()).unwrap().info()).unwrap();
+    assert_eq!(probed["video"]["dolby_vision"]["profile"], 8, "{probed}");
+    assert!(probed["video"].get("dolby_vision_switches").is_none(), "{probed}: all samples name one description");
+}
+
+#[test]
+fn a_movie_whose_samples_all_name_a_profile_5_description_is_refused_although_an_earlier_one_shows() {
+    let dir = tmp_dir("dolby-vision-named-profile-5");
+    // slot 1 is a showable 8.4 no sample plays; every sample names slot 2's profile 5.
+    let bytes = add_description(&movie(b"hvc1", dv(8, 4)), &entry_bytes(hevc_entry(b"dvh1", dv(5, 0))), Named::All);
+    let mut s = Session::default();
+    let before = s.project.items.len();
+    let e = s.execute("file.import", json!({"paths": [write(&dir, "plays-5.mov", &bytes)]})).unwrap_err().to_string();
+    assert!(e.contains("Dolby Vision profile 5"), "{e}");
+    assert_eq!(s.project.items.len(), before, "nothing was added");
+}
+
+#[test]
+fn a_movie_whose_samples_switch_dolby_vision_configuration_is_refused_as_unsupported() {
+    let dir = tmp_dir("dolby-vision-switching");
+    // The samples split over an 8.4 description and one that can't show: profile 5, or a profile
+    // 8 whose base layer is none. One configuration cannot speak for both, and one decoder is made
+    // for the track, so the combination is unsupported.
+    for (name, format, other) in [("profile-5", b"dvh1", dv(5, 0)), ("8-0", b"hvc1", dv(8, 0))] {
+        let bytes = add_description(&movie(b"hvc1", dv(8, 4)), &entry_bytes(hevc_entry(format, other)), Named::Both(FRAME.data.len()));
+        let mut s = Session::default();
+        let before = s.project.items.len();
+        let e = s.execute("file.import", json!({"paths": [write(&dir, &format!("{name}.mov"), &bytes)]})).unwrap_err().to_string();
+        assert!(e.contains("Dolby Vision") && e.contains("changes between samples"), "{name}: {e}");
+        assert_eq!(s.project.items.len(), before, "{name}: nothing was added");
+        // Looking at the file still says what it is: the configuration of the description the
+        // decoder is made from, and that the samples switch between descriptions.
+        let probed = serde_json::to_value(filmcraft_codecs::open_bytes("switches.mov", bytes.into()).unwrap().info()).unwrap();
+        assert_eq!(probed["video"]["dolby_vision"]["profile"], 8, "{name}: {probed}");
+        assert_eq!(probed["video"]["dolby_vision_switches"], true, "{name}: {probed}");
+    }
+}
+
+#[test]
+fn a_movie_whose_descriptions_agree_on_dolby_vision_imports_although_its_samples_switch_between_them() {
+    let dir = tmp_dir("dolby-vision-agreeing-descriptions");
+    // Samples switch descriptions, but both describe the same configuration: it still says what
+    // every frame is, so the movie plays as it always did.
+    let bytes = add_description(&movie(b"hvc1", dv(8, 4)), &entry_bytes(hevc_entry(b"dvh1", dv(8, 4))), Named::Both(FRAME.data.len()));
+    let mut s = Session::default();
+    let item = import(&mut s, &write(&dir, "same-profile.mov", &bytes)).0;
+    let video = properties(&mut s, item);
+    assert_eq!(video["dolbyVisionLabel"].as_str(), Some("8.4 (HLG base layer)"), "{video}");
 }

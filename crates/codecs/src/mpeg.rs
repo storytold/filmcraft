@@ -278,6 +278,7 @@ impl MpegSource {
                         hdr: None,
                         color_assumed: None,
                         dolby_vision: None,
+                        dolby_vision_switches: false,
                     });
                     src.setup_audio(file, None);
                 }
@@ -481,6 +482,7 @@ impl MpegSource {
             hdr: None,
             color_assumed: None,
             dolby_vision: None,
+            dolby_vision_switches: false,
         });
         Ok(())
     }
