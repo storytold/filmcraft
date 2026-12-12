@@ -15,12 +15,6 @@ pub(crate) fn host(ctx: &egui::Context) -> craft::ui::shell::WindowDialogs {
     craft::ui::shell::WindowDialogs::of(ctx, &craft::ui::runtime::env::WindowKey::main())
 }
 
-/// The hosted dialogs whose footer stands at the end edge: production laid their buttons out right to left, Cancel
-/// then the accented OK at the window's end edge (Sequence Settings, Add Tracks, Set Transition Duration, Export Frame,
-/// Keyboard Shortcuts), where the root's footer (`appearance::root_env`) stands at the start as production's other
-/// dialogs did.
-const END_FOOTERS: &[&str] = &["sequenceSettings", "addTracks", "transitionDuration", "exportFrame", "shortcuts"];
-
 /// The look of a prompt production drew as one of its small egui windows rather than a message box (the error window,
 /// the failed-link notice): the form dialogs' title bar and footer.
 pub(crate) fn small_window(overrides: &mut craft::ui::runtime::env::Overrides) {
@@ -38,11 +32,6 @@ const SHADED: &[&str] = &["revert", "recovery", "clipMismatch", "markerPropertie
 /// Gives the main window's dialog host the looks of the dialogs that stand apart from the root's.
 fn dialog_looks(ctx: &egui::Context) {
     host(ctx).with(|host| {
-        for key in END_FOOTERS {
-            host.key_env(*key, |values| {
-                values.set(craft::ui::sections::DialogFooterLook::End);
-            });
-        }
         for key in SHADED {
             host.key_env(*key, |values| {
                 values.set(craft::ui::style::ModalBackdrop::Shade(MODAL_SHADE));

@@ -78,8 +78,6 @@ pub fn open(app: &mut FilmcraftApp, ctx: &egui::Context, params: &Value) -> Resu
             .ok_reason(tl!("Enter a name and path").into())
             // Production's Export Frame stood its rows 15 px off the window's edges.
             .shaped(|dialog| dialog.modeless().roomy(true))
-            // Production stood the accented OK then Cancel, at the end edge (`dialogs::END_FOOTERS`).
-            .button_places(0, 1)
             .values(Bind::bound(fields))
     });
     form.set_notes(vec![

@@ -1080,13 +1080,10 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut Ui) -> bool {
     let mut state = std::mem::take(&mut draft.window);
     state.selected = draft.page.clone();
     let mut model = SettingsModel::new(app, ui.ctx().clone(), draft);
-    // Production's Preferences stood Cancel and the accented OK at the end edge, round-ended 82 by 30 buttons, and
-    // dimmed the window behind it (black at 100), where FilmCraft's other dialogs leave it clear.
+    // Preferences inherit the shared footer and button look, retaining their size and shaded backdrop.
     let output = craft::ui::runtime::env::with_env(
         ui,
         |overrides| {
-            overrides.values.set(craft::ui::sections::DialogFooterLook::End);
-            overrides.values.set(craft::ui::sections::DialogButtonLook::Pill);
             overrides.values.set(craft::ui::buttons::DialogButtonSize::new(82.0, 30.0));
             overrides.values.set(craft::ui::style::ModalBackdrop::Shade(PREFERENCES_SHADE));
         },

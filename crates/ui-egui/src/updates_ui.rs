@@ -175,14 +175,8 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
         let status = rt.status_override.as_ref().unwrap_or_else(|| rt.updater.status());
         rt.manual_window_open = result_window_open(rt.manual_window_open, status, rt.check_requested);
         sync_check_dialog(rt);
-        // Production's update dialogs stood their buttons at the end edge, the main one filled.
-        craft::ui::runtime::env::with_env(
-            ui,
-            |overrides| {
-                overrides.values.set(craft::ui::sections::DialogFooterLook::End);
-            },
-            |ui| rt.dialogs.run(ui),
-        );
+        // Update dialogs inherit the application-wide footer.
+        rt.dialogs.run(ui);
         if let Some(result) = rt.dialogs.take::<UpdateCheckDialog>() {
             match result.ok() {
                 Some(CheckChoice::CheckAgain | CheckChoice::CheckNow) => rt.check_requested = true,
