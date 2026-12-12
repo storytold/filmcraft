@@ -62,10 +62,15 @@ struct Uploaded {
     alpha_scale: f32,
     chroma: (u32, u32),
     last_used: u64,
+    /// Memory this upload holds: the pixel buffers kept below and their textures.
+    bytes: u64,
     /// The uploaded pixel buffers, kept alive while cached: the cache key is the buffer address,
     /// and a freed buffer's address can be reused by a different frame (stale texture).
     _pixels: PixelData,
 }
+
+/// Uploads a compositor without an upload budget keeps for reuse.
+const MAX_UPLOADS: usize = 24;
 
 pub struct GpuCompositor {
     device: wgpu::Device,
@@ -109,6 +114,11 @@ pub struct GpuCompositor {
     /// 16-bit Y'CbCr planes upload as they are (`R16Unorm`, [`OPTIONAL_FEATURES`]) instead of
     /// being converted to half floats first.
     raw16: bool,
+    /// Memory the uploads may hold besides those the frame being drawn uses; `None` keeps the
+    /// most recent [`MAX_UPLOADS`] ([`Self::set_upload_budget`]).
+    upload_budget: Option<u64>,
+    /// `clock` when the frame being drawn started: its uploads are never evicted.
+    frame_start: u64,
 }
 
 /// Device features the compositor uses when the adapter has them; request them with
@@ -551,6 +561,8 @@ impl GpuCompositor {
             gpu_adjustments: 0,
             cpu_adjustments: 0,
             uploaded_bytes: 0,
+            upload_budget: None,
+            frame_start: 0,
             raw16: device.features().contains(wgpu::Features::TEXTURE_FORMAT_16BIT_NORM),
         }
     }
@@ -635,6 +647,7 @@ impl GpuCompositor {
                     alpha_scale: 0.0,
                     chroma: (w, h),
                     last_used: self.clock,
+                    bytes: 0,
                     _pixels: f.data.clone(),
                 }
             }
@@ -655,6 +668,7 @@ impl GpuCompositor {
                     alpha_scale: 0.0,
                     chroma: (w, h),
                     last_used: self.clock,
+                    bytes: 0,
                     _pixels: f.data.clone(),
                 }
             }
@@ -673,6 +687,7 @@ impl GpuCompositor {
                     alpha_scale,
                     chroma: (cw, ch),
                     last_used: self.clock,
+                    bytes: 0,
                     _pixels: f.data.clone(),
                 }
             }
@@ -713,24 +728,53 @@ impl GpuCompositor {
                     alpha_scale,
                     chroma: (cw, ch),
                     last_used: self.clock,
+                    bytes: 0,
                     _pixels: f.data.clone(),
                 }
             }
         };
+        let mut up = up;
+        up.bytes = 2 * f.byte_size() as u64;
         self.uploads.insert(key, up);
         self.evict_uploads();
         key
     }
 
-    /// Keep the most recent uploads (enough for several stacked layers + playback lookahead).
+    /// Keep the most recent uploads (enough for several stacked layers + playback lookahead), or
+    /// with an upload budget the most recent ones that fit it: a frame that is drawn once (an
+    /// export's decoded picture) would otherwise stay cached after the frame that used it, and a
+    /// 4K one holds 66 MB (its planes and its textures) in each of the renderers an export has.
+    /// What the frame being drawn uploaded is never evicted.
     fn evict_uploads(&mut self) {
-        if self.uploads.len() > 24 {
+        if let Some(budget) = self.upload_budget {
+            let mut held: u64 = self.uploads.values().map(|u| u.bytes).sum();
+            if held > budget {
+                let mut old: Vec<(u64, (usize, u32, u32))> =
+                    self.uploads.iter().filter(|(_, u)| u.last_used <= self.frame_start).map(|(k, u)| (u.last_used, *k)).collect();
+                old.sort_unstable();
+                for (_, k) in old {
+                    if held <= budget {
+                        break;
+                    }
+                    if let Some(u) = self.uploads.remove(&k) {
+                        held -= u.bytes;
+                    }
+                }
+            }
+            return;
+        }
+        if self.uploads.len() > MAX_UPLOADS {
             let mut v: Vec<(u64, (usize, u32, u32))> = self.uploads.iter().map(|(k, u)| (u.last_used, *k)).collect();
             v.sort_unstable();
-            for (_, k) in v.into_iter().take(self.uploads.len() - 24) {
+            for (_, k) in v.into_iter().take(self.uploads.len() - MAX_UPLOADS) {
                 self.uploads.remove(&k);
             }
         }
+    }
+
+    /// Cap the memory the cached uploads hold besides the current frame's ([`Self::evict_uploads`]).
+    pub fn set_upload_budget(&mut self, bytes: u64) {
+        self.upload_budget = Some(bytes);
     }
 
     /// The source description of an uploaded frame.
@@ -877,6 +921,7 @@ impl GpuCompositor {
     }
 
     fn render_plan(&mut self, plan: &FramePlan, prep: Option<&PreparedPlan>, clear: bool, resolve: bool) -> (wgpu::TextureView, (u32, u32)) {
+        self.frame_start = self.clock;
         let owned;
         let (w, h, layers): (u32, u32, &[PlanLayer]) = match plan {
             FramePlan::Layers { width, height, layers } => (*width as u32, *height as u32, layers.as_slice()),
