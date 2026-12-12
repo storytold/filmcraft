@@ -10,7 +10,7 @@ use crate::FilmcraftApp;
 pub fn stats(app: &FilmcraftApp) -> Value {
     let mut v = filmcraft_engine::perf::stats(&app.session);
     let (shown, dropped) = app.playback.meter.counts();
-    let (images, image_bytes, plans, plan_bytes) = app.frames.cache_entries();
+    let (images, image_bytes, plans, plan_bytes, plan_bytes_by_kind) = app.frames.cache_entries();
     v["playback"] = json!({
         "playing": app.playback.playing,
         "speed": app.playback.speed,
@@ -29,7 +29,19 @@ pub fn stats(app: &FilmcraftApp) -> Value {
     frames["workers"] = json!(app.frames.workers());
     frames["queued"] = json!(app.frames.queue_len());
     frames["renderCostMs"] = json!(app.frames.render_cost() * 1e3);
-    frames["cache"] = json!({"images": images, "imageMB": image_bytes as f64 / 1e6, "plans": plans, "planMB": plan_bytes as f64 / 1e6});
+    // one total hides which shape fills the cache: a whole CPU image at the sequence's size and a
+    // layer stack at the preview scale are counted together, so the split is reported too
+    frames["cache"] = json!({
+        "images": images,
+        "imageMB": image_bytes as f64 / 1e6,
+        "plans": plans,
+        "planMB": plan_bytes as f64 / 1e6,
+        "planMBByKind": {
+            "image": plan_bytes_by_kind[0] as f64 / 1e6,
+            "layers": plan_bytes_by_kind[1] as f64 / 1e6,
+            "composite": plan_bytes_by_kind[2] as f64 / 1e6,
+        },
+    });
     v["frames"] = frames;
     v["gpu"] = app.gpu.as_ref().map_or(Value::Null, |g| {
         json!({

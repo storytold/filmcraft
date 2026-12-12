@@ -435,6 +435,22 @@ impl PlanCache {
     const MAX: usize = 96;
     const BUDGET: usize = 1 << 30;
 
+    /// Bytes the cached plans hold, split by the shape they were planned as: a whole CPU image
+    /// (at the full size of the sequence) and a layer stack (at the preview scale) live in the
+    /// same cache, and one total cannot say which one is filling it.
+    fn bytes_by_kind(&self) -> [usize; 3] {
+        let mut by = [0usize; 3];
+        for (p, _, b) in self.map.values() {
+            let kind = match &p.plan {
+                filmcraft_render::plan::FramePlan::Image(_) => 0,
+                filmcraft_render::plan::FramePlan::Layers { .. } => 1,
+                filmcraft_render::plan::FramePlan::Composite { .. } => 2,
+            };
+            by[kind] += b;
+        }
+        by
+    }
+
     fn get(&mut self, k: &FrameKey) -> Option<Arc<GpuPlan>> {
         self.clock += 1;
         let clock = self.clock;
@@ -950,13 +966,13 @@ impl FrameServer {
     }
 
     /// (cached images, their bytes, cached GPU plans, their bytes).
-    pub fn cache_entries(&self) -> (usize, usize, usize, usize) {
+    pub fn cache_entries(&self) -> (usize, usize, usize, usize, [usize; 3]) {
         let (n, b) = {
             let c = self.shared.done.lock().unwrap_or_else(PoisonError::into_inner);
             (c.map.len(), c.bytes)
         };
         let p = self.shared.plans.lock().unwrap_or_else(PoisonError::into_inner);
-        (n, b, p.map.len(), p.bytes)
+        (n, b, p.map.len(), p.bytes, p.bytes_by_kind())
     }
 
     pub fn get(&self, k: &FrameKey) -> Option<Arc<Rgba>> {
