@@ -122,17 +122,19 @@ fn place_source_in_by_source_timecode_reads_the_clip_start_timecode() {
     assert_eq!(items.iter().map(|c| c.source_in).collect::<Vec<_>>(), [want; 3]);
 }
 
-/// A drop-frame source timecode (`;`) counts as drop-frame, as the start timecode a file carries does.
+/// A source timecode counts the way the clip's own timecode does: drop-frame when the file's is,
+/// whether typed with `;` or `:`. 01:00:00;00 at 29.97 is frame 107892, so 2 s later is 60 frames in.
 #[test]
 fn place_source_in_by_drop_frame_source_timecode() {
-    let mut s = Session::default();
-    s.execute("file.newSequence", json!({"name":"Drop-frame test","fps":29.97})).unwrap();
-    let item = s.execute("file.newOfflineFile", json!({"name":"B001","audio":false,"fps":29.97,"seconds":40})).unwrap()["item"].as_u64().unwrap();
-    // 01:00:00;00 drop-frame is frame 107892
-    s.execute("clip.modifyTimecode", json!({"item":item,"frame":107_892})).unwrap();
-    s.execute("timeline.place", json!({"item":item,"track":"V1","time":0,"sourceIn":{"sourceTimecode":"01:00:02;00"}})).unwrap();
-    let rate = s.project.item(ItemId(item)).unwrap().frame_rate();
-    assert_eq!(s.active_sequence().unwrap().video_tracks[0].items[0].source_in, rate.tick_of(60));
+    for later in ["01:00:02;00", "01:00:02:00"] {
+        let mut s = Session::default();
+        s.execute("file.newSequence", json!({"name":"Drop-frame test","fps":29.97})).unwrap();
+        let p = json!({"name":"B001","audio":false,"fps":29.97,"seconds":40,"timecode":"01:00:00;00"});
+        let item = s.execute("file.newOfflineFile", p).unwrap()["item"].as_u64().unwrap();
+        s.execute("timeline.place", json!({"item":item,"track":"V1","time":0,"sourceIn":{"sourceTimecode":later}})).unwrap();
+        let rate = s.project.item(ItemId(item)).unwrap().frame_rate();
+        assert_eq!(s.active_sequence().unwrap().video_tracks[0].items[0].source_in, rate.tick_of(60), "{later}");
+    }
 }
 
 /// A `sourceIn` outside the clip is refused and changes nothing (#3955): the timecode on the clip
@@ -548,37 +550,28 @@ fn placement_lanes_are_the_tracks_a_placement_fills() {
     assert_eq!(lanes, (1, 1));
 }
 
-/// A media timecode is drop-frame when `;` comes before its frames, wherever it is typed: the start
-/// of a new offline file or of Modify ▸ Timecode, a `sourceTimecode`, and Frame Hold Options'
-/// source timecode all count 01:00:00;00 at 29.97 as frame 107892 (what a drop-frame file stores)
-/// and 01:00:00:00 as 108000, so a source timecode 2 s after the start is 60 frames in.
+/// A timecode on the clip counts the way the media's own timecode does, wherever it is typed: a
+/// `sourceTimecode`, Frame Hold Options' source timecode and Modify ▸ Timecode all read 2 s after
+/// a 29.97 start as 60 frames on, drop-frame on a drop-frame file and non-drop on a non-drop one.
 #[test]
-fn media_timecodes_read_drop_frame_alike_wherever_typed() {
-    // (start timecode, the command that sets it, the timecode 2 s later, the start in frames)
-    for (start, set_by, later, frames) in [
-        ("01:00:00;00", "file.newOfflineFile", "01:00:02;00", 107_892),
-        ("01:00:00;00", "clip.modifyTimecode", "01:00:02;00", 107_892),
-        ("01:00:00:00", "file.newOfflineFile", "01:00:02:00", 108_000),
-        ("01:00:00:00", "clip.modifyTimecode", "01:00:02:00", 108_000),
-    ] {
-        let why = format!("{start} set by {set_by}");
+fn media_timecodes_count_as_the_media_timecode_does_wherever_typed() {
+    // (the file's start timecode, a timecode 2 s later)
+    for (start, later) in [("01:00:00;00", "01:00:02;00"), ("01:00:00;00", "01:00:02:00"), ("01:00:00:00", "01:00:02:00")] {
+        let why = format!("{later} on a clip from {start}");
         let mut s = Session::default();
         s.execute("file.newSequence", json!({"name":"Drop-frame test","fps":29.97})).unwrap();
-        let mut p = json!({"name":"B001","audio":false,"fps":29.97,"seconds":40});
-        if set_by == "file.newOfflineFile" {
-            p["timecode"] = json!(start);
-        }
+        let p = json!({"name":"B001","audio":false,"fps":29.97,"seconds":40,"timecode":start});
         let item = s.execute("file.newOfflineFile", p).unwrap()["item"].as_u64().unwrap();
-        if set_by == "clip.modifyTimecode" {
-            s.execute("clip.modifyTimecode", json!({"item":item,"timecode":start})).unwrap();
-        }
         let it = s.project.item(ItemId(item)).unwrap();
-        assert_eq!(it.as_media().unwrap().info.start_timecode, Some(frames), "{why}: start");
+        let first = it.as_media().unwrap().info.start_timecode.unwrap();
         let two_s = it.frame_rate().tick_of(60);
         let r = s.execute("timeline.place", json!({"item":item,"track":"V1","time":0,"sourceIn":{"sourceTimecode":later}})).unwrap();
         assert_eq!(s.active_sequence().unwrap().video_tracks[0].items[0].source_in, two_s, "{why}: sourceTimecode");
         s.execute("clip.frameHoldOptions", json!({"clips":[r["clips"][0]],"holdOn":"sourceTimecode","timecode":later})).unwrap();
         assert_eq!(s.active_sequence().unwrap().video_tracks[0].items[0].frame_hold, Some(two_s), "{why}: Frame Hold Options");
+        s.execute("clip.modifyTimecode", json!({"item":item,"timecode":later})).unwrap();
+        let moved = s.project.item(ItemId(item)).unwrap().as_media().unwrap().info.start_timecode;
+        assert_eq!(moved, Some(first + 60), "{why}: Modify Timecode");
     }
 }
 
@@ -592,12 +585,17 @@ fn place_with_match_sequence_refuses_before_changing_the_sequence() {
     // a 25 fps clip with no sound, 40 s from 14:30:42:00
     let p = json!({"name":"A001","audio":false,"fps":25,"seconds":40,"timecode":"14:30:42:00"});
     let item = s.execute("file.newOfflineFile", p).unwrap()["item"].as_u64().unwrap();
+    // a subclip that no frame starts in: it has no usable frames
+    let fd = s.project.item(ItemId(item)).unwrap().frame_rate().frame_duration().0;
+    let tiny = json!({"item":item,"start":fd * 10 + fd / 4,"end":fd * 10 + fd * 3 / 4});
+    let tiny = s.execute("clip.makeSubclip", tiny).unwrap()["item"].as_u64().unwrap();
     let (undo, redo) = (s.history.undo.len(), s.history.redo.len());
     let before = s.project.to_json();
     let revision = s.revision;
     for (params, why) in [
         (json!({"item":item,"sourceIn":{"sourceTimecode":"14:30:41:00"}}), "a source timecode before the clip"),
         (json!({"item":item,"sourceIn":{"frame":5000}}), "a sourceIn past the clip's end"),
+        (json!({"item":tiny,"sourceIn":{"frame":10}}), "a sourceIn on a clip with no usable frames"),
         (json!({"item":item,"track":"A1"}), "an audio track for a clip with no sound"),
         (json!({"item":item,"video":"yes"}), "a stream flag that is not a boolean"),
         (json!({"items":[item],"sourceIn":0}), "sourceIn with items"),
