@@ -284,12 +284,16 @@ pub fn plan_frame(project: &Project, seq_id: ItemId, t: Tick, opts: RenderOption
     let Some(seq) = project.sequence(seq_id) else { return FramePlan::Image(crate::Image::new(1, 1)) };
     let (w, h) = output_size(seq, opts.scale);
     if whole_frame_on_cpu(project, seq, t, opts.scale, caps) {
-        return FramePlan::Image(crate::render_sequence(project, seq_id, t, opts, sources));
+        let plan = FramePlan::Image(crate::render_sequence(project, seq_id, t, opts, sources));
+        trace_plan("whole frame on the CPU", &plan, opts.scale);
+        return plan;
     }
     let mut layers = PlanStack::default();
     push_tracks(Scene { project, seq, t, opts, caps, sources, nest: 0 }, &mut layers);
     if layers.exhausted || layers.cpu_only {
-        return FramePlan::Image(crate::render_sequence(project, seq_id, t, opts, sources));
+        let plan = FramePlan::Image(crate::render_sequence(project, seq_id, t, opts, sources));
+        trace_plan(if layers.cpu_only { "a layer is CPU only" } else { "too many layers" }, &plan, opts.scale);
+        return plan;
     }
     if opts.captions {
         for o in crate::caption_overlays(seq, t, w, h) {
@@ -302,9 +306,33 @@ pub fn plan_frame(project: &Project, seq_id: ItemId, t: Tick, opts: RenderOption
         }
     }
     if layers.exhausted {
-        return FramePlan::Image(crate::render_sequence(project, seq_id, t, opts, sources));
+        let plan = FramePlan::Image(crate::render_sequence(project, seq_id, t, opts, sources));
+        trace_plan("captions took the layer budget", &plan, opts.scale);
+        return plan;
     }
-    layers.finish(w, h)
+    let plan = layers.finish(w, h);
+    trace_plan("layered", &plan, opts.scale);
+    plan
+}
+
+/// Prints how and at what size a frame was planned, when `FILMCRAFT_PLAN_TRACE` is set: the
+/// composite timings alone cannot say whether a project takes the layered GPU path at all, and a
+/// whole CPU image per frame looks the same from the outside (a large upload). The first frames
+/// only, so a playback trace stays readable.
+fn trace_plan(why: &str, plan: &FramePlan, scale: f32) {
+    if std::env::var_os("FILMCRAFT_PLAN_TRACE").is_none() {
+        return;
+    }
+    static SEEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    if SEEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed) >= 40 {
+        return;
+    }
+    let (kind, w, h) = match plan {
+        FramePlan::Image(i) => ("image", i.w, i.h),
+        FramePlan::Layers { width, height, .. } => ("layers", *width, *height),
+        FramePlan::Composite { width, height, .. } => ("composite", *width, *height),
+    };
+    eprintln!("plan {kind} {w}x{h} scale {scale}: {why}");
 }
 
 /// Whether [`plan_frame`] hands the frame at `t` back as one CPU image ([`FramePlan::Image`]) for
