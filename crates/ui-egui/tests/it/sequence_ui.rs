@@ -132,26 +132,81 @@ fn marker_navigation_rejects_invalid_drafts_without_moving_or_mutating() {
 #[test]
 fn marker_navigation_keeps_the_original_source_owner_after_source_switch() {
     let mut d = Driver::demo();
+    d.exec("sequence.settings", json!({"videoDisplay":"feet35"}));
     d.exec("source.open", json!({"item":5}));
     d.exec("markers.clearAll", json!({"target":"source"}));
     let first = d.exec("markers.add", json!({"target":"source","time":0}))["marker"].as_u64().unwrap();
     let second = d.exec("markers.add", json!({"target":"source","time":254016000000_i64}))["marker"].as_u64().unwrap();
     let owner = filmcraft_ui_egui::panels::marker_properties::Owner::Source(5);
-    let marker = owner.details(d.app()).unwrap().3.into_iter().find(|m| m.id.0 == first).unwrap();
+    let (_, source_rate, _, markers) = owner.details(d.app()).unwrap();
+    let marker = markers.into_iter().find(|m| m.id.0 == first).unwrap();
     let ctx = d.harness.ctx.clone();
     filmcraft_ui_egui::panels::marker_properties::open_owned(d.app(), &ctx, &marker, owner);
     d.frames(3);
     d.exec("source.open", json!({"item":6}));
     let unrelated = d.app().session.project.item(filmcraft_project::ItemId(6)).unwrap().clone();
     d.set_text("markerProperties.name", "Original source edit");
+    d.set_text("markerProperties.time", "1+01");
     d.click("markerProperties.next");
     let draft = d.app().ui.marker_properties.as_ref().unwrap();
     assert_eq!(draft.owner, owner);
     assert_eq!(draft.marker, second);
-    assert_eq!(owner.details(d.app()).unwrap().3.iter().find(|m| m.id.0 == first).unwrap().name, "Original source edit");
+    let saved = owner.details(d.app()).unwrap().3.into_iter().find(|m| m.id.0 == first).unwrap();
+    assert_eq!(saved.name, "Original source edit");
+    assert_eq!(saved.start, source_rate.tick_of(17));
     assert_eq!(d.app().session.project.item(filmcraft_project::ItemId(6)).unwrap(), &unrelated);
     assert_eq!(d.app().session.state.source_item, Some(filmcraft_project::ItemId(6)));
     d.click("markerProperties.cancel");
+}
+
+#[test]
+fn marker_editor_start_and_duration_follow_the_sequence_display_format() {
+    for (format, start, duration) in
+        [("timecode", "00:00:02:04", "00:00:00:17"), ("frames", "52", "17"), ("feet35", "3+04", "1+01"), ("feet16", "1+12", "0+17")]
+    {
+        let mut d = Driver::demo();
+        d.exec("sequence.settings", json!({"fps":24,"dropFrame":false,"videoDisplay":format}));
+        d.exec("markers.clearAll", json!({}));
+        let id = d.exec("markers.add", json!({"frame":30}))["marker"].as_u64().unwrap();
+        let key = format!("timeline.marker.{id}");
+        let rate = d.app().session.sequence_rate();
+        let before = d.app().session.project.clone();
+        let history = d.app().session.history.undo.len();
+
+        d.double_click(&key);
+        d.set_text("markerProperties.time", start);
+        d.click("markerProperties.range");
+        d.set_text("markerProperties.duration", duration);
+        d.click("markerProperties.apply");
+        assert!(d.app().ui.marker_properties.is_none(), "{format}: valid range saved");
+        let marker = &d.app().session.active_sequence().unwrap().markers[0];
+        assert_eq!((marker.id.0, marker.start, marker.duration), (id, rate.tick_of(52), rate.tick_of(17)), "{format} saves both fields");
+        assert_eq!(d.app().session.history.undo.len(), history + 1);
+
+        d.double_click(&key);
+        assert_eq!(marker_draft_text(&mut d, "time"), start, "{format}: reopened start");
+        assert_eq!(marker_draft_text(&mut d, "duration"), duration, "{format}: reopened duration");
+        if format == "frames" {
+            let saved = d.app().session.project.clone();
+            d.set_text("markerProperties.duration", "0");
+            d.click("markerProperties.apply");
+            assert!(d.app().ui.marker_properties.is_some(), "a checked range refuses zero duration");
+            assert_eq!(d.app().session.project, saved);
+            assert_eq!(d.app().session.history.undo.len(), history + 1);
+            d.click("markerProperties.range");
+            d.click("markerProperties.apply");
+            assert!(d.app().ui.marker_properties.is_none(), "turning Range off saves a point marker");
+            let marker = &d.app().session.active_sequence().unwrap().markers[0];
+            assert_eq!((marker.start, marker.duration), (rate.tick_of(52), filmcraft_time::Tick::ZERO));
+            assert_eq!(d.app().session.history.undo.len(), history + 2);
+            d.exec("edit.undo", json!({}));
+            assert_eq!(d.app().session.project, saved);
+        } else {
+            d.click("markerProperties.cancel");
+        }
+        d.exec("edit.undo", json!({}));
+        assert_eq!(d.app().session.project, before, "one Undo restores the original point marker");
+    }
 }
 
 #[test]
