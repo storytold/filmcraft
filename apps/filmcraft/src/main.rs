@@ -608,7 +608,7 @@ fn app_creator(
         let mut show_home = start == args::Startup::Home;
         // what came with a project that can't be opened isn't for another one
         if !media.is_empty() && open_error.is_none() {
-            let _ = session.execute("file.import", json!({"paths": media}));
+            let _ = session.import_startup_media(&media);
         }
         if recover == Some(true) && !session.recovery_candidates().is_empty() {
             let id = session.recovery_candidates()[0].id.clone();

@@ -94,11 +94,20 @@ fn proxy_jobs_wait_in_line_and_run_in_order() {
     }
     drop(busy);
     let all_done = |s: &Session| jobs.iter().all(|id| s.jobs.iter().any(|j| j.id == *id && j.progress.finished.load(std::sync::atomic::Ordering::Relaxed)));
-    for _ in 0..1200 {
-        if all_done(&s) {
-            break;
-        }
+    // The line is shared by every test in this process, so on a loaded machine these two jobs can
+    // wait behind many others. Fail only when nothing has moved for a minute: neither the line
+    // nor these jobs' own progress.
+    let motion = |s: &Session| {
+        let done: u64 = s.jobs.iter().filter(|j| jobs.contains(&j.id)).map(|j| j.progress.done.load(std::sync::atomic::Ordering::Relaxed)).sum();
+        (crate::media_queue::MEDIA_JOBS.ahead(), done)
+    };
+    let (mut last, mut since) = (motion(&s), std::time::Instant::now());
+    while !all_done(&s) && since.elapsed() < std::time::Duration::from_secs(60) {
         std::thread::sleep(std::time::Duration::from_millis(50));
+        let now = motion(&s);
+        if now != last {
+            (last, since) = (now, std::time::Instant::now());
+        }
     }
     assert!(all_done(&s), "both proxies finish once the line moves");
     s.poll_persistence();
