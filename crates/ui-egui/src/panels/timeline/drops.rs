@@ -308,6 +308,14 @@ pub(crate) fn pump_probes(app: &mut FilmcraftApp, ctx: &egui::Context) {
     } else {
         Vec::new()
     };
+    // A cached probe may describe an older file at the path (re-rendered, or still being written
+    // when last hovered): each file of a drag is probed afresh, once, as the drop imports it anew.
+    app.tl.drag_probed.retain(|p| os_paths.contains(p));
+    for path in &os_paths {
+        if app.tl.drag_probed.insert(path.clone()) {
+            app.session.browser.probes.remove(path);
+        }
+    }
     let mut pending = false;
     for path in &os_paths {
         if filmcraft_engine::media_browser::probe_background(&mut app.session, path).is_none() {

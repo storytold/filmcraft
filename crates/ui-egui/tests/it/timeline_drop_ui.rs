@@ -485,3 +485,20 @@ fn os_file_hover_of_a_known_file_previews_a_fresh_import() {
     let (bands, _) = d.hover_files(v1, &[&path], false);
     assert_eq!(ids(&bands), ["timeline.dropPreview.A1", "timeline.dropPreview.V1"], "{bands:?}");
 }
+
+/// A file re-rendered between two drags previews at its new length, not the first probe's.
+#[test]
+fn os_file_hover_of_a_rerendered_file_previews_its_new_length() {
+    let mut d = Driver::new_sequence();
+    d.ok("ui.set", json!({"timeline": {"pps": 50.0, "scroll": 0.0}}));
+    d.frames(4);
+    let v1 = d.point_on_row("timeline.track.V1.target");
+    let path = movie("preview_rerendered.mov", 24, true);
+    let (bands, _) = d.hover_files(v1, &[&path], false);
+    let short = bands["timeline.dropPreview.V1"][2];
+    let longer = movie("preview_rerendered.mov", 48, true);
+    assert_eq!(longer, path);
+    let (bands, _) = d.hover_files(v1, &[&path], false);
+    let long = bands["timeline.dropPreview.V1"][2];
+    assert!(long > short * 1.5, "the second drag previews the new length: {short} then {long}");
+}
