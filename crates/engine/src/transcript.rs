@@ -1551,6 +1551,7 @@ mod tests {
             audio_streams: vec![filmcraft_media::AudioStreamInfo { sample_rate, channels, codec: "pcm".into(), bits_per_sample: Some(32) }],
             container: "test".into(),
             start_timecode: None,
+            drop_frame_timecode: false,
             file_size: None,
         }
     }
