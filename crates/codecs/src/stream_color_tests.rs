@@ -254,8 +254,11 @@ fn colr_wins_over_the_bitstream() {
     // HLG in colr, PQ in the VUI: HLG
     let hlg = Nclx { primaries: 9, transfer: 18, matrix: 9, full_range: false };
     assert_eq!(mp4_color(sps(), 1920, 1080, Some(hlg)).transfer, Transfer::Hlg);
-    // limited range in colr beats a full-range VUI
-    assert_eq!(mp4_color(avc(h264_sps(80, 45, Some(FULL_ONLY))), 1280, 720, Some(colr)).range, Range::Limited);
+    // limited range in colr beats a VUI that doesn't say full range (the range is the exception: see
+    // `a_full_range_bitstream_beats_a_limited_colr`)
+    let limited = Signal { codes: Some((1, 1, 1)), full_range: false };
+    assert_eq!(mp4_color(avc(h264_sps(80, 45, Some(limited))), 1280, 720, Some(colr.clone())).range, Range::Limited);
+    assert_eq!(mp4_color(avc(h264_sps(80, 45, None)), 1280, 720, Some(colr)).range, Range::Limited);
     // what colr leaves unspecified comes from the VUI
     let partial = Nclx { primaries: 2, transfer: 16, matrix: 2, full_range: false };
     assert_eq!(mp4_color(sps(), 1920, 1080, Some(partial)), mp4_color(sps(), 1920, 1080, None));
@@ -265,6 +268,34 @@ fn colr_wins_over_the_bitstream() {
     // an ICC profile has no code points: the bitstream decides
     let icc = filmcraft_isobmff::ColorInfo::Icc { kind: filmcraft_isobmff::FourCc(*b"prof"), profile: vec![0; 8] };
     assert_eq!(mp4_color(sps(), 1920, 1080, Some(icc)).transfer, Transfer::Pq);
+}
+
+/// #4476: Android phone clips carry an `nclx` box that says limited range and an SPS whose VUI says
+/// full range. The decoders output full-range pictures, and ffmpeg and Premiere show them as such:
+/// the bitstream's full range wins, while the box still decides everything else.
+#[test]
+fn a_full_range_bitstream_beats_a_limited_colr() {
+    use filmcraft_isobmff::ColorInfo::Nclx;
+    let phone = Nclx { primaries: 1, transfer: 1, matrix: 1, full_range: false };
+    let full_709 = Signal { codes: Some((1, 1, 1)), full_range: true };
+    for vui in [FULL_ONLY, full_709] {
+        let c = mp4_color(avc(h264_sps(80, 45, Some(vui))), 1280, 720, Some(phone.clone()));
+        assert_eq!(c, ColorInfo { range: Range::Full, ..ColorInfo::REC709 });
+        let c = mp4_color(hevc(hevc_sps(1920, 1080, Some(vui))), 1920, 1080, Some(phone.clone()));
+        assert_eq!(c, ColorInfo { range: Range::Full, ..ColorInfo::REC709 });
+    }
+    // only the range: a PQ full-range VUI under a BT.709 box is BT.709, full range
+    let pq_full = Signal { codes: Some((9, 16, 9)), full_range: true };
+    let c = mp4_color(hevc(hevc_sps(1920, 1080, Some(pq_full))), 1920, 1080, Some(phone.clone()));
+    assert_eq!(c, ColorInfo { range: Range::Full, ..ColorInfo::REC709 });
+    // the same for an AV1 sequence header that says full range (its color_range is always explicit)
+    let av1_full = av1(av1_sequence_header(1920, 1080, Some((1, 1, 1)), true));
+    assert_eq!(mp4_color(av1_full, 1920, 1080, Some(phone.clone())), ColorInfo { range: Range::Full, ..ColorInfo::REC709 });
+    let av1_limited = av1(av1_sequence_header(1920, 1080, Some((1, 1, 1)), false));
+    assert_eq!(mp4_color(av1_limited, 1920, 1080, Some(phone.clone())).range, Range::Limited);
+    // a box that says full range keeps it whatever the VUI says
+    let full_box = Nclx { primaries: 1, transfer: 1, matrix: 1, full_range: true };
+    assert_eq!(mp4_color(avc(h264_sps(80, 45, None)), 1280, 720, Some(full_box)).range, Range::Full);
 }
 
 #[test]
@@ -292,6 +323,31 @@ fn matroska_without_colour_uses_the_bitstream() {
     let c = src.info().video.as_ref().expect("video").color;
     assert_eq!(ColorSpace::from_info(&c), ColorSpace::Rec2100Pq);
     assert_eq!((c.primaries, c.matrix), (Primaries::Bt2020, Matrix::Bt2020Ncl));
+    assert_eq!(src.info().video.as_ref().expect("video").color_assumed, Some(filmcraft_color::ColorAssumed::default()), "all three from the VUI");
+}
+
+#[test]
+fn mp4_matrix_10_and_primaries_7_keep_their_import_fallbacks() {
+    use filmcraft_color::ColorAssumed;
+    use filmcraft_isobmff::ColorInfo::Nclx;
+
+    // FilmCraft approximates constant-luminance matrix 10 with BT.2020 NCL and skips
+    // primaries 7. Switching straight to craft-color would change both choices.
+    let probe = |vui| {
+        let colr = Nclx { primaries: 7, transfer: 2, matrix: 10, full_range: false };
+        let bytes = mp4(avc(h264_sps(80, 45, vui)), 1280, 720, Some(colr));
+        let src = crate::Mp4Source::open("clip.mp4", bytes).expect("open");
+        let video = src.info().video.as_ref().expect("video");
+        (video.color, video.color_assumed)
+    };
+    // Without a second source only the matrix is known.
+    let defaults = ColorInfo { matrix: Matrix::Bt2020Ncl, ..ColorInfo::REC709 };
+    assert_eq!(probe(None), (defaults, Some(ColorAssumed { matrix: false, ..ColorAssumed::ALL })));
+
+    // The VUI supplies P3-D65, HLG and full range, but its BT.709 matrix loses to the box.
+    let vui = Signal { codes: Some((12, 18, 1)), full_range: true };
+    let resolved = ColorInfo { matrix: Matrix::Bt2020Ncl, transfer: Transfer::Hlg, primaries: Primaries::P3D65, range: Range::Full };
+    assert_eq!(probe(Some(vui)), (resolved, Some(ColorAssumed::default())));
 }
 
 #[test]
@@ -304,6 +360,34 @@ fn resolve_takes_each_field_from_the_first_source_that_knows_it() {
     assert_eq!(resolve(720, 480, &[]), ColorInfo { matrix: Matrix::Bt601, ..ColorInfo::REC709 });
     // code points that don't fit a byte are unspecified, not truncated (0x109 is not 9)
     assert_eq!(ColorCodes::from_wide(0x109, 0x110, 0x109, None), ColorCodes { primaries: 2, transfer: 2, matrix: 2, full_range: None });
+}
+
+/// `probe` prints `video.color_assumed`: which colour values no tag in the file gave. An untagged
+/// file and one tagged BT.709 decode with the same colour, and only this tells them apart.
+#[test]
+fn values_no_tag_gives_are_reported_as_assumed() {
+    use filmcraft_isobmff::ColorInfo::Nclx;
+    let probe = |codec: CodecConfig, colr: Option<filmcraft_isobmff::ColorInfo>| {
+        let src = crate::Mp4Source::open("clip.mp4", mp4(codec, 1280, 720, colr)).expect("open");
+        let v = src.info().video.as_ref().expect("video").color;
+        (v, serde_json::to_value(src.info()).expect("json")["video"]["color_assumed"].clone())
+    };
+    let flags = |matrix: bool, transfer: bool, primaries: bool| serde_json::json!({"matrix": matrix, "transfer": transfer, "primaries": primaries});
+    let unspecified = Signal { codes: Some((2, 2, 2)), full_range: false };
+    let bt709 = Signal { codes: Some((1, 1, 1)), full_range: false };
+    // no VUI, one that says "unspecified", or one with only the range: all three are defaults
+    for vui in [None, Some(unspecified), Some(FULL_ONLY)] {
+        let (color, assumed) = probe(avc(h264_sps(80, 45, vui)), None);
+        assert_eq!((color.matrix, color.transfer, color.primaries), (Matrix::Bt709, Transfer::Bt709, Primaries::Bt709));
+        assert_eq!(assumed, flags(true, true, true));
+    }
+    // BT.709 tagged in the bitstream or in `colr`: the same colour, nothing assumed
+    assert_eq!(probe(avc(h264_sps(80, 45, Some(bt709))), None), (ColorInfo::REC709, flags(false, false, false)));
+    let colr = Nclx { primaries: 1, transfer: 1, matrix: 1, full_range: false };
+    assert_eq!(probe(avc(h264_sps(80, 45, None)), Some(colr)), (ColorInfo::REC709, flags(false, false, false)));
+    // a `colr` box that gives only the transfer: the matrix and primaries are defaults
+    let partial = Nclx { primaries: 2, transfer: 16, matrix: 2, full_range: false };
+    assert_eq!(probe(avc(h264_sps(80, 45, None)), Some(partial)).1, flags(true, false, true));
 }
 
 /// Every truncation and many bit flips of each configuration: never a panic, and the result is

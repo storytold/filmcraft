@@ -6,7 +6,7 @@ use std::process::{Command, Output, Stdio};
 use serde_json::{Value, json};
 
 fn cli(args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_filmcraft-cli")).args(args).output().expect("spawn filmcraft-cli")
+    crate::filmcraft_command().args(args).output().expect("spawn filmcraft-cli")
 }
 
 fn json_out(o: &Output) -> Value {
@@ -23,8 +23,20 @@ fn help_and_usage_errors() {
     assert_eq!(cli(&["frobnicate"]).status.code(), Some(2));
     assert_eq!(cli(&["exec", "file.newBin", "notkv"]).status.code(), Some(2));
     // Invalid --bridge is a usage error (exit 2) for both exec and mcp (#921).
-    assert_eq!(cli(&["--bridge", "0.0.0.0:9876", "exec", "inspect.project"]).status.code(), Some(2));
-    assert_eq!(cli(&["mcp", "--bridge", "0.0.0.0:9876"]).status.code(), Some(2));
+    assert_eq!(cli(&["--bridge", "0.0.0.0:9886", "exec", "inspect.project"]).status.code(), Some(2));
+    assert_eq!(cli(&["mcp", "--bridge", "0.0.0.0:9886"]).status.code(), Some(2));
+}
+
+/// `mcp`'s window options: `--when-closed` takes one of the three choices and only means something
+/// for a session that may use the window; `mcp --bridge` still works for one release and says it
+/// is going away.
+#[test]
+fn mcp_window_options() {
+    assert_eq!(cli(&["mcp", "--when-closed", "later"]).status.code(), Some(2));
+    assert_eq!(cli(&["mcp", "--headless", "--when-closed", "launch"]).status.code(), Some(2));
+    assert_eq!(cli(&["mcp", "--bridge", "127.0.0.1:1", "--headless"]).status.code(), Some(2));
+    let o = crate::filmcraft_command().args(["mcp", "--bridge", "127.0.0.1:1"]).stdin(Stdio::null()).output().expect("spawn filmcraft-cli");
+    assert!(String::from_utf8_lossy(&o.stderr).contains("deprecated"), "{}", String::from_utf8_lossy(&o.stderr));
 }
 
 #[test]
@@ -97,11 +109,19 @@ fn exec_inspect_and_describe() {
     assert_eq!(bad.status.code(), Some(1));
 }
 
+/// A new folder only this user can enter, never one that already existed in the shared temp dir.
+fn private_dir(prefix: &str) -> std::path::PathBuf {
+    let mut b = tempfile::Builder::new();
+    b.prefix(prefix);
+    // tempfile creates with 0777 before the umask, so ask for owner-only
+    #[cfg(unix)]
+    b.permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700));
+    b.tempdir().unwrap().keep()
+}
+
 /// A project in a new folder of its own.
 fn lock_test_project(tag: &str) -> (std::path::PathBuf, String) {
-    let dir = std::env::temp_dir().join(format!("fc-cli-lock-{tag}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = private_dir(&format!("fc-cli-lock-{tag}"));
     let proj = dir.join("p.fcproj").to_str().unwrap().to_string();
     json_out(&cli(&["--demo", "--save-as", &proj, "exec", "file.newBin", "name=start"]));
     (dir, proj)
@@ -117,7 +137,7 @@ fn hold_lock(dir: &std::path::Path, name: &str) -> std::fs::File {
 /// Start a run that has to wait for a lock this process holds; returns once it says it is waiting.
 fn start_waiting_run(args: &[&str]) -> std::process::Child {
     use std::io::BufRead;
-    let mut child = Command::new(env!("CARGO_BIN_EXE_filmcraft-cli")).args(args).stdout(Stdio::null()).stderr(Stdio::piped()).spawn().unwrap();
+    let mut child = crate::filmcraft_command().args(args).stdout(Stdio::null()).stderr(Stdio::piped()).spawn().unwrap();
     let mut line = String::new();
     std::io::BufReader::new(child.stderr.take().unwrap()).read_line(&mut line).unwrap();
     assert!(line.contains("waiting for another run saving"), "{args:?}: {line}");
@@ -131,7 +151,7 @@ fn parallel_saves_keep_every_edit() {
     let names = |writer: usize| (0..300).map(move |i| format!("edit-{writer}-{i}"));
     let mut writers: Vec<_> = (0..4)
         .map(|_| {
-            Command::new(env!("CARGO_BIN_EXE_filmcraft-cli"))
+            crate::filmcraft_command()
                 .args(["--project", &proj, "--save", "run", "-"])
                 .stdin(Stdio::piped())
                 .stdout(Stdio::null())
@@ -178,8 +198,8 @@ fn a_save_in_place_waits_for_the_lock_then_edits_the_latest_project() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// A save through a symlink replaces the link. The runs before and after that must share one lock,
-/// or a run still waiting on the old one could overwrite a later run's save.
+/// Runs through a symlink take the same lock before and after a save, or a run still waiting on
+/// the old one could overwrite a later run's save.
 #[cfg(unix)]
 #[test]
 fn a_symlinked_project_keeps_its_lock_after_a_save() {
@@ -195,6 +215,24 @@ fn a_symlinked_project_keeps_its_lock_after_a_save() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A save through a symlink edits the file the link points to, and the link stays (#4005).
+#[cfg(unix)]
+#[test]
+fn a_save_through_a_symlink_edits_the_file_it_points_to() {
+    let (dir, proj) = lock_test_project("through-link");
+    let link = dir.join("link.fcproj");
+    std::os::unix::fs::symlink("p.fcproj", &link).unwrap();
+    let link = link.to_str().unwrap();
+    json_out(&cli(&["--project", link, "--save", "exec", "file.newBin", "name=via-save"]));
+    json_out(&cli(&["--project", link, "--save-as", link, "exec", "file.newBin", "name=via-save-as"]));
+    assert!(std::fs::symlink_metadata(link).unwrap().file_type().is_symlink(), "the save replaced the link");
+    let tree = json_out(&cli(&["--project", &proj, "inspect", "project"])).to_string();
+    for name in ["via-save", "via-save-as"] {
+        assert!(tree.contains(&format!("\"{name}\"")), "{proj} lost {name}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn runs_that_do_not_save_in_place_ignore_the_lock() {
     let (dir, proj) = lock_test_project("ignore");
@@ -206,7 +244,7 @@ fn runs_that_do_not_save_in_place_ignore_the_lock() {
         &["--project", &proj, "--save-as", &other, "exec", "file.newBin", "name=copy-only"],
     ];
     for args in cases {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_filmcraft-cli")).args(args).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
+        let mut child = crate::filmcraft_command().args(args).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
         let status = loop {
             if let Some(status) = child.try_wait().unwrap() {
@@ -225,33 +263,152 @@ fn runs_that_do_not_save_in_place_ignore_the_lock() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A run through a symlink edits the same file as a run through the real path, or through another
+/// link to it, so it waits while either holds the lock (#4151).
+#[cfg(unix)]
+#[test]
+fn a_save_through_a_symlink_waits_for_a_save_through_the_real_path() {
+    use std::os::unix::fs::symlink;
+    let (dir, _) = lock_test_project("link-and-real");
+    std::fs::create_dir_all(dir.join("links")).unwrap();
+    // fresh links for each run: a save through a link replaces it with a regular file (#4005)
+    let direct = dir.join("links/direct.fcproj");
+    symlink("../p.fcproj", &direct).unwrap();
+    let (first, chained) = (dir.join("links/first.fcproj"), dir.join("chained.fcproj"));
+    symlink("../p.fcproj", &first).unwrap();
+    symlink(&first, &chained).unwrap();
+    for (n, through) in [&direct, &chained].into_iter().enumerate() {
+        // what a run through the real path holds while it edits
+        let held = hold_lock(&dir, "p.fcproj");
+        let name = format!("name=through-link-{n}");
+        let mut child = start_waiting_run(&["--project", through.to_str().unwrap(), "--save", "exec", "file.newBin", &name]);
+        drop(held);
+        assert!(child.wait().unwrap().success(), "{through:?}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A link and its file whose names share their first 200 bytes have one lock file between them,
+/// and the run through the link takes it once instead of waiting on itself.
+#[cfg(unix)]
+#[test]
+fn a_link_sharing_a_lock_file_with_its_file_does_not_wait_on_itself() {
+    let (dir, _) = lock_test_project("long-names");
+    let prefix = "p".repeat(200);
+    let real = dir.join(format!("{prefix}-real.fcproj"));
+    json_out(&cli(&["--demo", "--save-as", real.to_str().unwrap(), "exec", "file.newBin", "name=start"]));
+    let link = dir.join(format!("{prefix}-link.fcproj"));
+    std::os::unix::fs::symlink(real.file_name().unwrap(), &link).unwrap();
+    let mut child = crate::filmcraft_command()
+        .args(["--project", link.to_str().unwrap(), "--save", "exec", "file.newBin", "name=long"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break status;
+        }
+        if std::time::Instant::now() > deadline {
+            let _ = child.kill();
+            panic!("the run is waiting on its own lock");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    };
+    assert!(status.success());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn a_missing_project_gets_no_lock_file_and_keeps_its_error() {
     let (dir, _) = lock_test_project("missing");
     let gone = dir.join("gone.fcproj").to_str().unwrap().to_string();
-    let o = cli(&["--project", &gone, "--save", "exec", "file.newBin", "name=copy-only"]);
-    assert_eq!(o.status.code(), Some(1));
-    assert!(String::from_utf8_lossy(&o.stderr).contains("gone.fcproj"), "{}", String::from_utf8_lossy(&o.stderr));
+    let plain = cli(&["--project", &gone, "inspect", "project"]);
+    assert_eq!(plain.status.code(), Some(1));
+    let other = dir.join("other.fcproj").to_str().unwrap().to_string();
+    // saving in place, saving elsewhere, or not saving: the error is the one opening gives
+    for save in [&["--save"][..], &["--save-as", gone.as_str()], &["--save-as", other.as_str()], &[]] {
+        let args = [&["--project", gone.as_str()][..], save, &["exec", "file.newBin", "name=copy-only"]].concat();
+        let o = cli(&args);
+        assert_eq!(o.status.code(), Some(1), "{save:?}");
+        assert_eq!(String::from_utf8_lossy(&o.stderr), String::from_utf8_lossy(&plain.stderr), "{save:?}");
+    }
     assert!(!dir.join(".gone.fcproj.lock").exists());
+    assert!(!dir.join("other.fcproj").exists());
+    // --project with --bridge stays a usage error.
+    assert_eq!(cli(&["--bridge", "127.0.0.1:1", "--project", &gone, "--save", "exec", "file.newBin", "name=copy-only"]).status.code(), Some(2));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A run that stops at a failed line skips its save, all or nothing, and says so; `--keep-going`
+/// saves the lines that pass. A malformed line is caught before anything runs (#4598).
+#[test]
+fn a_run_that_stops_saves_nothing_and_says_so() {
+    let (dir, proj) = lock_test_project("run-stops");
+    let run = |args: &[&str], script: &str| {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_filmcraft-cli"))
+            .args(["--project", &proj])
+            .args(args)
+            .args(["run", "-"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all(script.as_bytes()).unwrap();
+        let out = child.wait_with_output().unwrap();
+        (out.status.code(), String::from_utf8_lossy(&out.stdout).into_owned(), String::from_utf8_lossy(&out.stderr).into_owned())
+    };
+    let saved = |name: &str| std::fs::read_to_string(&proj).unwrap().contains(&format!("\"{name}\""));
+    let fails = "{\"id\":\"no.such.command\"}\n";
+    let bin = |name: &str| format!("{{\"id\":\"file.newBin\",\"params\":{{\"name\":\"{name}\"}}}}\n");
+
+    let (code, stdout, stderr) = run(&["--save"], &(bin("stopped") + fails));
+    assert_eq!(code, Some(1));
+    assert!(stdout.contains("\"ok\":true"), "{stdout}");
+    assert!(stderr.contains("line 2 failed, so the run stopped before saving to"), "{stderr}");
+    assert!(!saved("stopped"));
+
+    let other = dir.join("other.fcproj").to_str().unwrap().to_string();
+    let (code, _, stderr) = run(&["--save-as", &other], &(bin("stopped-as") + fails));
+    assert_eq!(code, Some(1));
+    assert!(stderr.contains(&format!("stopped before saving to {other}.")), "{stderr}");
+    assert!(!dir.join("other.fcproj").exists());
+    // a line of the script saved the file already: the message mustn't call it unchanged
+    let save_line = format!("{}\n", json!({"id": "file.saveAs", "params": {"path": other}}));
+    let (code, _, stderr) = run(&["--save-as", &other], &(bin("saved-by-a-line") + &save_line + fails));
+    assert_eq!(code, Some(1));
+    assert!(stderr.contains(&format!("stopped before saving to {other}.")) && !stderr.contains("unchanged"), "{stderr}");
+    assert!(std::fs::read_to_string(&other).unwrap().contains("saved-by-a-line"));
+
+    let (code, _, stderr) = run(&["--save", "--keep-going"], &(bin("kept") + fails));
+    assert_eq!(code, Some(1));
+    assert!(!stderr.contains("stopped before saving"), "{stderr}");
+    assert!(saved("kept"));
+
+    let (code, stdout, stderr) = run(&[], &(bin("not-saving") + fails));
+    assert_eq!(code, Some(1));
+    assert!(stdout.contains("\"ok\":false"), "{stdout}");
+    assert!(!stderr.contains("stopped before saving"), "a run that doesn't save has nothing to say about it: {stderr}");
+
+    let (code, stdout, stderr) = run(&["--save", "--keep-going"], &(bin("before-bad-json") + "{not json\n"));
+    assert_eq!(code, Some(2), "{stderr}");
+    assert!(stdout.is_empty(), "a line ran before the malformed one was read: {stdout}");
+    assert!(!saved("before-bad-json"));
     let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn exec_save_as_then_reopen() {
-    let dir = std::env::temp_dir().join(format!("fc-cli-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = private_dir("fc-cli");
     let proj = dir.join("p.fcproj");
     let p = proj.to_str().unwrap();
     json_out(&cli(&["--demo", "exec", "file.newBin", "name=CLI Selects", "--save-as", p]));
     let tree = json_out(&cli(&["--project", p, "inspect", "project"]));
     assert!(tree.to_string().contains("CLI Selects"), "{tree}");
     // `run` from stdin, editing and saving back in place.
-    let mut child = Command::new(env!("CARGO_BIN_EXE_filmcraft-cli"))
-        .args(["--project", p, "--save", "run", "-"])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
+    let mut child = crate::filmcraft_command().args(["--project", p, "--save", "run", "-"]).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
     child.stdin.take().unwrap().write_all(b"# comment\n{\"id\":\"file.newBin\",\"params\":{\"name\":\"Second\"}}\n").unwrap();
     let out = child.wait_with_output().unwrap();
     assert!(out.status.success());
@@ -263,12 +420,7 @@ fn exec_save_as_then_reopen() {
 
 #[test]
 fn run_keep_going_reports_failures() {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_filmcraft-cli"))
-        .args(["--demo", "--keep-going", "run", "-"])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
+    let mut child = crate::filmcraft_command().args(["--demo", "--keep-going", "run", "-"]).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
     child.stdin.take().unwrap().write_all(b"{\"id\":\"no.such\"}\n{\"id\":\"file.newBin\",\"params\":{\"name\":\"x\"}}\n").unwrap();
     let out = child.wait_with_output().unwrap();
     assert_eq!(out.status.code(), Some(1));
@@ -280,8 +432,7 @@ fn run_keep_going_reports_failures() {
 
 #[test]
 fn export_wav_waits_for_job() {
-    let dir = std::env::temp_dir().join(format!("fc-cli-x-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = private_dir("fc-cli-x");
     let out = dir.join("still.wav");
     let o = cli(&["--demo", "export", out.to_str().unwrap()]);
     assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
@@ -292,13 +443,11 @@ fn export_wav_waits_for_job() {
 #[test]
 fn run_waits_for_an_export_on_its_last_line() {
     // #2342: `file.exportMedia` as the last line of a script is written before `run` exits
-    let dir = std::env::temp_dir().join(format!("fc-cli-run-x-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = private_dir("fc-cli-run-x");
     let out = dir.join("last.wav");
     // `"wait": null` waits too: only an explicit `false` doesn't
     let script = json!({"id": "file.exportMedia", "params": {"path": out.to_str().unwrap(), "format": "wav", "wait": null}}).to_string();
-    let mut child =
-        Command::new(env!("CARGO_BIN_EXE_filmcraft-cli")).args(["--demo", "run", "-"]).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+    let mut child = crate::filmcraft_command().args(["--demo", "run", "-"]).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
     child.stdin.take().unwrap().write_all(format!("{script}\n").as_bytes()).unwrap();
     let o = child.wait_with_output().unwrap();
     assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stdout));
@@ -335,8 +484,7 @@ fn run_waits_for_background_jobs() {
 /// from `--data-dir`, `--list-presets`, `--queue`, and a clean failure for an unknown preset.
 #[test]
 fn single_frame_in_out_export_warns_in_json_and_stderr() {
-    let dir = std::env::temp_dir().join(format!("fc-cli-single-frame-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = private_dir("fc-cli-single-frame");
     let project = dir.join("marked.fcproj");
     let script = dir.join("marks.jsonl");
     std::fs::write(&script, "{\"id\":\"markers.markIn\",\"params\":{\"frame\":12}}\n{\"id\":\"markers.markOut\",\"params\":{\"frame\":12}}\n").unwrap();
@@ -360,6 +508,44 @@ fn single_frame_in_out_export_warns_in_json_and_stderr() {
             assert!(stderr.contains("--range entire"), "{stderr}");
         }
         assert!(path.exists());
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// #3952: an H.264 export that asks for hardware encoding and gets the software encoder says so, in
+/// its report and on stderr, whether it runs now or through the queue. No hardware encoder takes a
+/// two-pass export, so this holds on every machine. With hardware encoding Off there is nothing to say.
+#[test]
+fn export_says_when_the_software_encoder_ran_instead_of_hardware() {
+    let dir = std::env::temp_dir().join(format!("fc-cli-hw-fallback-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let auto = r#"{"hardwareEncoding":"auto","bitrateMode":"vbr2Pass"}"#;
+    let off = r#"{"bitrateMode":"vbr2Pass"}"#;
+    for (name, queued, settings, report, warned) in [
+        ("direct.mp4", false, auto, "/result", true),
+        ("queued.mp4", true, auto, "/items/0/result", true),
+        ("direct-off.mp4", false, off, "/result", false),
+        ("queued-off.mp4", true, off, "/items/0/result", false),
+    ] {
+        let path = dir.join(name);
+        let mut args = vec!["--demo", "export", path.to_str().unwrap(), "--format", "h264", "--start", "0", "--end", "0.1", "--scale", "0.25", "--no-audio"];
+        args.extend(["--settings", settings]);
+        if queued {
+            args.push("--queue");
+        }
+        let o = cli(&args);
+        let v = json_out(&o);
+        let r = v.pointer(report).unwrap_or_else(|| panic!("{name}: no report in {v}"));
+        assert_eq!(r["encoder"], "software", "{name}: {v}");
+        let warnings: Vec<&str> = r["warnings"].as_array().map(|w| w.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
+        assert_eq!(warnings.len(), usize::from(warned), "{name}: {v}");
+        let stderr = String::from_utf8_lossy(&o.stderr);
+        for w in warnings {
+            assert!(w.contains("software") && w.ends_with("encoder ran"), "{name}: {w}");
+            assert!(stderr.contains(&format!("filmcraft-cli: warning: {w}")), "{name}: {stderr}");
+        }
+        assert_eq!(stderr.contains("encoder ran"), warned, "{name}: {stderr}");
+        assert!(path.exists(), "{name}");
     }
     std::fs::remove_dir_all(dir).unwrap();
 }
@@ -450,6 +636,29 @@ fn export_with_presets() {
     let written = v["items"][0]["path"].as_str().unwrap().to_string();
     assert!(written.ends_with("queued-apv.mp4.mov"), "{v}");
     assert!(String::from_utf8_lossy(&o.stderr).contains(&format!("exported {written} in ")), "{}", String::from_utf8_lossy(&o.stderr));
+    // an image sequence writes numbered stills: the result and the message name the first and
+    // the last, not the path given (#4009)
+    let stills = dir.join("a.png");
+    let o = cli(&[
+        "--demo",
+        "--data-dir",
+        data_s,
+        "export",
+        stills.to_str().unwrap(),
+        "--format",
+        "png",
+        "--start",
+        "0",
+        "--end",
+        "0.05",
+        "--no-audio",
+        "--scale",
+        "0.125",
+    ]);
+    let v = json_out(&o);
+    let (first, last) = (v["path"].as_str().unwrap().to_string(), v["lastPath"].as_str().unwrap().to_string());
+    assert!(first.ends_with("a000.png") && std::path::Path::new(&first).exists() && std::path::Path::new(&last).exists() && !stills.exists(), "{v}");
+    assert!(String::from_utf8_lossy(&o.stderr).contains(&format!("exported {first} to {last} in ")), "{}", String::from_utf8_lossy(&o.stderr));
     // unknown preset: exit status 1 and a message naming it
     let bad = cli(&["--demo", "--data-dir", data_s, "export", dir.join("x.mp4").to_str().unwrap(), "--preset", "No Such Preset"]);
     assert_eq!(bad.status.code(), Some(1));
@@ -463,7 +672,7 @@ fn export_with_presets() {
 fn closed_stdout_ends_quietly() {
     use std::io::Read;
     for args in [&["commands"][..], &["help"], &["--demo", "commands", "--json"]] {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_filmcraft-cli")).args(args).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+        let mut child = crate::filmcraft_command().args(args).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
         let mut first = [0u8; 10];
         child.stdout.as_mut().unwrap().read_exact(&mut first).unwrap();
         drop(child.stdout.take());
@@ -477,8 +686,7 @@ fn closed_stdout_ends_quietly() {
 /// first write fails for sure. The rest of the script and the save still happen, and the exit status
 /// still reports a failing command.
 fn run_with_closed_stdout(args: &[&str], script: &[u8]) -> Output {
-    let mut child =
-        Command::new(env!("CARGO_BIN_EXE_filmcraft-cli")).args(args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    let mut child = crate::filmcraft_command().args(args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
     drop(child.stdout.take());
     child.stdin.take().unwrap().write_all(script).unwrap();
     child.wait_with_output().unwrap()
@@ -486,8 +694,7 @@ fn run_with_closed_stdout(args: &[&str], script: &[u8]) -> Output {
 
 #[test]
 fn closed_stdout_still_runs_the_script_and_saves() {
-    let dir = std::env::temp_dir().join(format!("fc-cli-pipe-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = private_dir("fc-cli-pipe");
     let proj = dir.join("p.fcproj");
     let p = proj.to_str().unwrap();
     let script = b"{\"id\":\"file.newBin\",\"params\":{\"name\":\"Piped One\"}}\n{\"id\":\"file.newBin\",\"params\":{\"name\":\"Piped Two\"}}\n";
@@ -511,9 +718,7 @@ fn closed_stdout_still_runs_the_script_and_saves() {
 /// writes nothing, instead of silently rendering frame 0 at full scale.
 #[test]
 fn render_rejects_bad_numbers() {
-    let dir = std::env::temp_dir().join(format!("fc-cli-render-nan-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = private_dir("fc-cli-render-nan");
     let still = dir.join("s.png").to_str().unwrap().to_string();
     for (opt, bad) in
         [("--seconds", "1s"), ("--seconds", "1,5"), ("--seconds", "abc"), ("--seconds", "NaN"), ("--seconds", "inf"), ("--scale", "xyz"), ("--scale", "NaN")]
@@ -533,9 +738,7 @@ fn render_rejects_bad_numbers() {
 /// placeholder frames; then it still warns.
 #[test]
 fn export_with_missing_media_fails_unless_allowed() {
-    let dir = std::env::temp_dir().join(format!("fc-cli-1054-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = private_dir("fc-cli-1054");
     let f = |n: &str| dir.join(n).to_str().unwrap().to_string();
     let (still, proj) = (f("still.png"), f("p.fcproj"));
     let o = cli(&["--demo", "render", "--seconds", "1", "--scale", "0.1", "--out", &still]);

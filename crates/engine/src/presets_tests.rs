@@ -97,6 +97,122 @@ fn keyframe_modes_retime_onto_the_target() {
 }
 
 #[test]
+fn apply_effect_replaces_that_effect_in_place() {
+    let (mut s, clips) = demo();
+    let (a, b) = (clips[0], clips[2]);
+    s.state.selection = vec![a];
+    s.execute("effects.apply", json!({"effect": "gaussian_blur"})).unwrap();
+    s.execute("effects.setParam", json!({"clip": a.0, "effect": "gaussian_blur", "param": "blurriness", "value": 35.0})).unwrap();
+    let ai = item(&s, a).effects.iter().position(|e| e.effect == "gaussian_blur").unwrap();
+    s.execute("presets.save", json!({"clip": a.0, "name": "soft blur", "keyframes": "none", "effects": [ai]})).unwrap();
+
+    s.state.selection = vec![b];
+    s.execute("effects.apply", json!({"effect": "gaussian_blur"})).unwrap();
+    let bi = item(&s, b).effects.iter().position(|e| e.effect == "gaussian_blur").unwrap();
+    s.execute("effects.toggleEnabled", json!({"clip": b.0, "index": bi})).unwrap();
+    let before = item(&s, b);
+    assert!(!before.effects[bi].enabled);
+
+    s.execute("presets.applyEffect", json!({"clip": b.0, "index": bi, "preset": "soft blur"})).unwrap();
+    let after = item(&s, b);
+    assert_eq!(after.effects.len(), before.effects.len(), "the effect is configured, not duplicated");
+    assert_eq!(after.effects[bi].effect, "gaussian_blur", "same row");
+    assert!(!after.effects[bi].enabled, "the row keeps its enabled state");
+    assert_eq!(after.effects[bi].param("blurriness").unwrap().value, ParamValue::Float(35.0));
+
+    s.undo();
+    let undone = item(&s, b);
+    assert_eq!(undone.effects.len(), before.effects.len(), "apply is one undo step");
+    assert_ne!(undone.effects[bi].param("blurriness").unwrap().value, ParamValue::Float(35.0));
+}
+
+#[test]
+fn apply_effect_keeps_keyframes_outside_the_presets_span() {
+    let (mut s, clips) = demo();
+    let (a, b) = (clips[0], clips[2]);
+    s.state.selection = vec![a];
+    s.execute("effects.apply", json!({"effect": "gaussian_blur"})).unwrap();
+    let ia = item(&s, a);
+    let k1 = ia.start + secs(0.5);
+    let k2 = ia.end() - secs(1.0);
+    s.execute("effects.toggleAnimation", json!({"clip": a.0, "effect": "gaussian_blur", "param": "blurriness", "time": k1.0})).unwrap();
+    s.execute("effects.setParam", json!({"clip": a.0, "effect": "gaussian_blur", "param": "blurriness", "value": 20.0, "time": k1.0})).unwrap();
+    s.execute("effects.setParam", json!({"clip": a.0, "effect": "gaussian_blur", "param": "blurriness", "value": 0.0, "time": k2.0})).unwrap();
+    let ai = item(&s, a).effects.iter().position(|e| e.effect == "gaussian_blur").unwrap();
+    s.execute("presets.save", json!({"clip": a.0, "name": "soft blur", "keyframes": "anchorIn", "effects": [ai]})).unwrap();
+
+    s.state.selection = vec![b];
+    s.execute("effects.apply", json!({"effect": "gaussian_blur"})).unwrap();
+    let ib = item(&s, b);
+    let early = ib.start + secs(0.1);
+    let bi = ib.effects.iter().position(|e| e.effect == "gaussian_blur").unwrap();
+    s.execute("effects.toggleAnimation", json!({"clip": b.0, "effect": "gaussian_blur", "param": "blurriness", "time": early.0})).unwrap();
+    s.execute("effects.setParam", json!({"clip": b.0, "effect": "gaussian_blur", "param": "blurriness", "value": 5.0, "time": early.0})).unwrap();
+
+    s.execute("presets.applyEffect", json!({"clip": b.0, "index": bi, "preset": "soft blur"})).unwrap();
+    let after = item(&s, b);
+    let keyframes = &after.effects[bi].param("blurriness").unwrap().keyframes;
+    assert!(
+        keyframes.iter().any(|k| k.value == ParamValue::Float(5.0)),
+        "the keyframe before the preset's span was dropped: {:?}",
+        keyframes.iter().map(|k| (k.time, k.value.clone())).collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn apply_effect_adds_the_other_effects_of_the_preset_once() {
+    let (mut s, clips) = demo();
+    let (a, b) = (clips[0], clips[1]);
+    s.state.selection = vec![a];
+    s.execute("effects.apply", json!({"effect": "gaussian_blur"})).unwrap();
+    s.execute("effects.apply", json!({"effect": "brightness_contrast"})).unwrap();
+    s.execute("effects.setParam", json!({"clip": a.0, "effect": "gaussian_blur", "param": "blurriness", "value": 12.0})).unwrap();
+    let ia = item(&s, a);
+    let blur = ia.effects.iter().position(|e| e.effect == "gaussian_blur").unwrap();
+    let bc = ia.effects.iter().position(|e| e.effect == "brightness_contrast").unwrap();
+    s.execute("presets.save", json!({"clip": a.0, "name": "blur and contrast", "keyframes": "none", "effects": [blur, bc]})).unwrap();
+
+    s.state.selection = vec![b];
+    s.execute("effects.apply", json!({"effect": "gaussian_blur"})).unwrap();
+    let bi = item(&s, b).effects.iter().position(|e| e.effect == "gaussian_blur").unwrap();
+    let r = s.execute("presets.applyEffect", json!({"clip": b.0, "index": bi, "preset": "blur and contrast"})).unwrap();
+    assert_eq!(r["applied"], 1);
+    assert_eq!(r["added"], 1);
+    let it = item(&s, b);
+    assert_eq!(it.effects.iter().filter(|e| e.effect == "gaussian_blur").count(), 1);
+    assert_eq!(it.effects.iter().filter(|e| e.effect == "brightness_contrast").count(), 1);
+    assert_eq!(it.effects[bi].param("blurriness").unwrap().value, ParamValue::Float(12.0));
+    // the extra effect goes at the end of the stack, as `effects.apply` does
+    let bc = it.effects.iter().position(|e| e.effect == "brightness_contrast").unwrap();
+    assert_eq!(bc, it.effects.len() - 1);
+    s.undo();
+    let undone = item(&s, b);
+    assert_eq!(undone.effects.len(), 2 + 2, "one undo step removed both the replacement and the added effect");
+}
+
+#[test]
+fn apply_effect_refuses_a_preset_without_that_effect() {
+    let (mut s, clips) = demo();
+    let b = clips[1];
+    s.state.selection = vec![b];
+    s.execute("effects.apply", json!({"effect": "gaussian_blur"})).unwrap();
+    let bi = item(&s, b).effects.iter().position(|e| e.effect == "gaussian_blur").unwrap();
+    let before = item(&s, b);
+    // Fade In only carries opacity
+    let e = s.execute("presets.applyEffect", json!({"clip": b.0, "index": bi, "preset": "Fade In"})).unwrap_err();
+    assert!(e.to_string().contains("Fade In"), "{e}");
+    let after = item(&s, b);
+    assert_eq!(after.effects.len(), before.effects.len());
+    assert_eq!(after.effects[bi].effect, "gaussian_blur");
+    assert!(!after.effect("opacity").unwrap().param("opacity").unwrap().is_animated(), "nothing was applied");
+    // hostile parameters: a missing effect index and an unknown preset are errors, not panics
+    assert!(s.execute("presets.applyEffect", json!({"clip": b.0, "index": 999, "preset": "Fade In"})).is_err());
+    assert!(s.execute("presets.applyEffect", json!({"clip": b.0, "index": bi, "preset": "nope"})).is_err());
+    assert!(s.execute("presets.applyEffect", json!({"clip": 9999, "index": 0, "preset": "Fade In"})).is_err());
+    assert!(s.execute("presets.applyEffect", json!({"preset": "Fade In"})).is_err());
+}
+
+#[test]
 fn save_without_keyframes_keeps_the_value_at_the_playhead() {
     let (mut s, clips) = demo();
     let a = clips[0];
@@ -256,4 +372,332 @@ fn export_and_import_go_through_host_services() {
     assert_eq!(r["imported"], json!(["Fade In"]));
     assert_eq!(s2.presets.user.len(), 1);
     assert!(s2.execute("presets.import", json!({"path": "/exports/missing.prfpset"})).is_err());
+}
+
+const SAMPLE_PRFPSET_XML: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<PremiereData Version="3">
+	<Tree ObjectID="1">
+		<RootBin ObjectRef="2"/>
+	</Tree>
+	<BinTreeItem ObjectID="2">
+		<Items Version="1">
+			<Item Index="0" ObjectRef="3"/>
+		</Items>
+		<TreeItemBase Version="4">
+			<Name>Root</Name>
+		</TreeItemBase>
+	</BinTreeItem>
+	<TreeItem ObjectID="3">
+		<TreeItemBase Version="4">
+			<Name>Sample Black and White</Name>
+			<Data ObjectRef="4"/>
+		</TreeItemBase>
+	</TreeItem>
+	<FilterPresetItem ObjectID="4">
+		<FilterPresets Version="1">
+			<FilterPreset ObjectRef="5"/>
+		</FilterPresets>
+	</FilterPresetItem>
+	<FilterPreset ObjectID="5">
+		<FilterMatchName>ae.adbe black and white</FilterMatchName>
+		<Component ObjectRef="6"/>
+	</FilterPreset>
+	<VideoFilterComponent ObjectID="6">
+		<Component Version="6">
+		</Component>
+	</VideoFilterComponent>
+</PremiereData>"#;
+
+#[test]
+fn file_import_detects_and_integrates_prfpset() {
+    let fs = Arc::new(MemFs::default());
+    let mut s = Session::new(fs.clone());
+    s.execute("file.openDemoProject", json!({})).unwrap();
+
+    let path = "/presets/sample.prfpset";
+    fs.write_file(path, SAMPLE_PRFPSET_XML.as_bytes()).unwrap();
+
+    let r = s.execute("file.import", json!({"paths": [path]})).unwrap();
+    assert!(r["presets"].as_array().is_some(), "presets array in file.import output");
+    let imported = r["presets"].as_array().unwrap();
+    assert_eq!(imported.len(), 1);
+    assert_eq!(imported[0], "Sample Black and White");
+
+    let clips: Vec<ClipId> = s.active_sequence().unwrap().video_tracks[0].items.iter().map(|i| i.id).collect();
+    let app_res = s.execute("presets.apply", json!({"preset": "Sample Black and White", "clips": [clips[0].0]})).unwrap();
+    assert_eq!(app_res["applied"], 1);
+
+    let it = item(&s, clips[0]);
+    assert!(it.effect("black_white").is_some());
+
+    let img = s.render_program(0.25).expect("render program with preset applied");
+    assert!(!img.px.is_empty());
+}
+
+#[test]
+fn parse_prfpset_extracts_presets_cleanly() {
+    let parsed = crate::presets::parse_file_detailed(SAMPLE_PRFPSET_XML.as_bytes()).expect("parse sample prfpset");
+    assert_eq!(parsed.presets.len(), 1);
+    assert_eq!(parsed.presets[0].name, "Sample Black and White");
+    assert_eq!(parsed.presets[0].effects.len(), 1);
+    assert_eq!(parsed.presets[0].effects[0].effect, "black_white");
+}
+
+#[test]
+fn mixed_supported_and_unsupported_preset_reports_warning() {
+    let xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+<PremiereData Version="3">
+	<Tree ObjectID="1">
+		<RootBin ObjectRef="2"/>
+	</Tree>
+	<BinTreeItem ObjectID="2">
+		<Items Version="1">
+			<Item Index="0" ObjectRef="3"/>
+		</Items>
+		<TreeItemBase Version="4">
+			<Name>Root</Name>
+		</TreeItemBase>
+	</BinTreeItem>
+	<TreeItem ObjectID="3">
+		<TreeItemBase Version="4">
+			<Name>Mixed Preset</Name>
+			<Data ObjectRef="4"/>
+		</TreeItemBase>
+	</TreeItem>
+	<FilterPresetItem ObjectID="4">
+		<FilterPresets Version="1">
+			<FilterPreset ObjectRef="5"/>
+			<FilterPreset ObjectRef="7"/>
+		</FilterPresets>
+	</FilterPresetItem>
+	<FilterPreset ObjectID="5">
+		<FilterMatchName>ae.adbe black and white</FilterMatchName>
+		<Component ObjectRef="6"/>
+	</FilterPreset>
+	<VideoFilterComponent ObjectID="6">
+		<Component Version="6">
+		</Component>
+	</VideoFilterComponent>
+	<FilterPreset ObjectID="7">
+		<FilterMatchName>AE.ThirdParty.UnsupportedWarp</FilterMatchName>
+		<Component ObjectRef="8"/>
+	</FilterPreset>
+	<VideoFilterComponent ObjectID="8">
+		<Component Version="6">
+		</Component>
+	</VideoFilterComponent>
+</PremiereData>"#;
+    let parsed = crate::presets::parse_file_detailed(xml.as_bytes()).expect("parse mixed prfpset");
+    assert_eq!(parsed.presets.len(), 1);
+    assert_eq!(parsed.presets[0].name, "Mixed Preset");
+    assert_eq!(parsed.presets[0].effects.len(), 1);
+    assert_eq!(parsed.presets[0].effects[0].effect, "black_white");
+    assert!(
+        parsed.warnings.iter().any(|w| w.contains("effects not supported by FilmCraft") && w.contains("AE.ThirdParty.UnsupportedWarp")),
+        "expected warning for unsupported effect in mixed preset, got: {:?}",
+        parsed.warnings
+    );
+}
+
+#[test]
+fn unreadable_user_presets_are_backed_up_with_unique_names() {
+    let dir = std::env::temp_dir().join(format!("filmcraft-presets-backup-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let main_file = dir.join("effect-presets.json");
+    let unreadable_0 = dir.join("effect-presets.json.unreadable");
+    let unreadable_1 = dir.join("effect-presets.json.unreadable.1");
+
+    // Existing first backup
+    std::fs::write(&unreadable_0, b"original-backup").unwrap();
+    // A broken main file
+    std::fs::write(&main_file, b"corrupt-data-1").unwrap();
+
+    let mut lib = crate::presets::PresetLibrary::default();
+    lib.set_dir(&dir);
+
+    // Original backup was not overwritten
+    assert_eq!(std::fs::read(&unreadable_0).unwrap(), b"original-backup");
+    // New backup was stored at .1
+    assert_eq!(std::fs::read(&unreadable_1).unwrap(), b"corrupt-data-1");
+    assert!(!main_file.exists());
+
+    // Another failure should roll to .2
+    std::fs::write(&main_file, b"corrupt-data-2").unwrap();
+    let mut lib2 = crate::presets::PresetLibrary::default();
+    lib2.set_dir(&dir);
+
+    let unreadable_2 = dir.join("effect-presets.json.unreadable.2");
+    assert_eq!(std::fs::read(&unreadable_2).unwrap(), b"corrupt-data-2");
+    assert_eq!(std::fs::read(&unreadable_0).unwrap(), b"original-backup");
+    assert_eq!(std::fs::read(&unreadable_1).unwrap(), b"corrupt-data-1");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn bypassed_parameterless_effect_remains_disabled_on_import() {
+    let xml = SAMPLE_PRFPSET_XML.replace("<Component Version=\"6\">", "<Component Version=\"6\"><Bypass>true</Bypass>");
+    let parsed = crate::presets::parse_file_detailed(xml.as_bytes()).expect("parse sample prfpset");
+    assert_eq!(parsed.presets.len(), 1);
+    assert_eq!(parsed.presets[0].effects.len(), 1);
+    assert_eq!(parsed.presets[0].effects[0].effect, "black_white");
+    assert!(!parsed.presets[0].effects[0].enabled, "bypassed parameterless effect should be disabled");
+}
+
+#[test]
+fn import_collision_picks_suffixed_filename() {
+    let dir = std::env::temp_dir().join(format!("filmcraft-import-collision-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let mut s = Session::default();
+    s.presets.set_dir(&dir);
+
+    let lib_dir = s.presets.library_dir().unwrap();
+    let existing_dest = lib_dir.join("Sample.prfpset");
+    std::fs::write(&existing_dest, b"existing-pack-bytes").unwrap();
+
+    let src = dir.parent().unwrap().join(format!("sample-src-{}.prfpset", std::process::id()));
+    std::fs::write(&src, SAMPLE_PRFPSET_XML.as_bytes()).unwrap();
+
+    // Rename src to Sample.prfpset in its temp location so its fname is Sample.prfpset
+    let src_named = dir.parent().unwrap().join(format!("test-src-dir-{}", std::process::id()));
+    let _ = std::fs::create_dir_all(&src_named);
+    let src_file = src_named.join("Sample.prfpset");
+    std::fs::write(&src_file, SAMPLE_PRFPSET_XML.as_bytes()).unwrap();
+
+    let res = s.execute("presets.import", json!({"path": src_file.to_str().unwrap()})).unwrap();
+    assert!(res["imported"].as_array().is_some());
+
+    // The original file was NOT overwritten
+    assert_eq!(std::fs::read(&existing_dest).unwrap(), b"existing-pack-bytes");
+
+    // The new file was created with suffix (2)
+    let suffixed = lib_dir.join("Sample (2).prfpset");
+    assert!(suffixed.exists(), "Sample (2).prfpset should have been created");
+
+    let _ = std::fs::remove_file(&src);
+    let _ = std::fs::remove_dir_all(&src_named);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A missing pin target of a layer the clip keeps must stay unused when a preset adds layers.
+#[test]
+fn applying_a_preset_does_not_reuse_a_missing_pin_target_of_an_untouched_layer() {
+    let (mut s, clips) = demo();
+    let (a, b) = (clips[0], clips[1]);
+    let set_layer = |s: &mut Session, clip: ClipId, effect: &str, uid: u64, pin: Option<u64>| {
+        let sid = s.state.active_sequence.unwrap();
+        let it = Arc::make_mut(&mut s.project).sequence_mut(sid).unwrap().find_item_mut(clip).unwrap().1;
+        let e = it.effects.iter_mut().find(|e| e.effect == effect).unwrap();
+        e.layer = Some(Box::new(filmcraft_project::graphic_design::LayerExtra {
+            uid,
+            pin: pin.map(|uid| filmcraft_project::graphic_design::Pin { to: filmcraft_project::graphic_design::PinTarget::Layer(uid), ..Default::default() }),
+            ..Default::default()
+        }));
+    };
+    // a preset with a blur and an extra layer
+    s.state.selection = vec![a];
+    s.execute("effects.apply", json!({"effect": "gaussian_blur"})).unwrap();
+    s.execute("effects.apply", json!({"effect": "brightness_contrast"})).unwrap();
+    let ia = item(&s, a);
+    let blur = ia.effects.iter().position(|e| e.effect == "gaussian_blur").unwrap();
+    let bc = ia.effects.iter().position(|e| e.effect == "brightness_contrast").unwrap();
+    set_layer(&mut s, a, "gaussian_blur", 10, None);
+    set_layer(&mut s, a, "brightness_contrast", 20, None);
+    s.execute("presets.save", json!({"clip": a.0, "name": "two layers", "keyframes": "none", "effects": [blur, bc]})).unwrap();
+
+    // the clip keeps a tint pinned to a parent that is no longer there
+    s.state.selection = vec![b];
+    s.execute("effects.apply", json!({"effect": "gaussian_blur"})).unwrap();
+    s.execute("effects.apply", json!({"effect": "tint"})).unwrap();
+    set_layer(&mut s, b, "gaussian_blur", 2, None);
+    set_layer(&mut s, b, "tint", 3, Some(1));
+    let bi = item(&s, b).effects.iter().position(|e| e.effect == "gaussian_blur").unwrap();
+    s.execute("presets.applyEffect", json!({"clip": b.0, "index": bi, "preset": "two layers"})).unwrap();
+
+    let it = item(&s, b);
+    let tint = it.effects.iter().find(|e| e.effect == "tint").unwrap();
+    assert_eq!(tint.layer.as_ref().unwrap().pin.as_ref().unwrap().to, filmcraft_project::graphic_design::PinTarget::Layer(1));
+    let added = it.effects.iter().find(|e| e.effect == "brightness_contrast").unwrap();
+    assert_ne!(added.layer.as_ref().unwrap().uid, 1, "the added layer reuses the missing parent's UID");
+}
+
+/// A preset that omits `layer` keeps the clicked layer's UID, so pins and template controls that
+/// target it still resolve.
+#[test]
+fn applying_a_preset_without_layer_keeps_the_clicked_uid() {
+    let (mut s, clips) = demo();
+    let (a, b) = (clips[0], clips[1]);
+    s.state.selection = vec![a];
+    s.execute("effects.apply", json!({"effect": "tint"})).unwrap();
+    let ai = item(&s, a).effects.iter().position(|e| e.effect == "tint").unwrap();
+    s.execute("presets.save", json!({"clip": a.0, "name": "plain tint", "keyframes": "none", "effects": [ai]})).unwrap();
+
+    s.state.selection = vec![b];
+    s.execute("effects.apply", json!({"effect": "tint"})).unwrap();
+    let bi = item(&s, b).effects.iter().position(|e| e.effect == "tint").unwrap();
+    {
+        let sid = s.state.active_sequence.unwrap();
+        let it = Arc::make_mut(&mut s.project).sequence_mut(sid).unwrap().find_item_mut(b).unwrap().1;
+        it.effects[bi].layer = Some(Box::new(filmcraft_project::graphic_design::LayerExtra { uid: 2, ..Default::default() }));
+    }
+    s.execute("presets.applyEffect", json!({"clip": b.0, "index": bi, "preset": "plain tint"})).unwrap();
+
+    let it = item(&s, b);
+    let tint = it.effects.iter().find(|e| e.effect == "tint").unwrap();
+    assert_eq!(tint.layer.as_ref().map(|layer| layer.uid), Some(2), "the clicked layer's UID is lost");
+}
+
+fn set_test_layer(s: &mut Session, clip: ClipId, effect: &str, uid: u64) {
+    let sid = s.state.active_sequence.unwrap();
+    let it = Arc::make_mut(&mut s.project).sequence_mut(sid).unwrap().find_item_mut(clip).unwrap().1;
+    let e = it.effects.iter_mut().find(|e| e.effect == effect).unwrap();
+    e.layer = Some(Box::new(filmcraft_project::graphic_design::LayerExtra { uid, ..Default::default() }));
+}
+
+/// With no clicked UID to retain, an incoming UID that already belongs to another layer of the
+/// clip must be replaced, not reused.
+#[test]
+fn applying_a_preset_reassigns_a_colliding_incoming_uid() {
+    let (mut s, clips) = demo();
+    let (a, b) = (clips[0], clips[1]);
+    s.state.selection = vec![a];
+    s.execute("effects.apply", json!({"effect": "tint"})).unwrap();
+    let ai = item(&s, a).effects.iter().position(|e| e.effect == "tint").unwrap();
+    set_test_layer(&mut s, a, "tint", 1);
+    s.execute("presets.save", json!({"clip": a.0, "name": "uid one", "keyframes": "none", "effects": [ai]})).unwrap();
+
+    s.state.selection = vec![b];
+    s.execute("effects.apply", json!({"effect": "gaussian_blur"})).unwrap();
+    s.execute("effects.apply", json!({"effect": "tint"})).unwrap();
+    set_test_layer(&mut s, b, "gaussian_blur", 1);
+    let bi = item(&s, b).effects.iter().position(|e| e.effect == "tint").unwrap();
+    s.execute("presets.applyEffect", json!({"clip": b.0, "index": bi, "preset": "uid one"})).unwrap();
+
+    let it = item(&s, b);
+    assert_eq!(it.effects.iter().find(|e| e.effect == "gaussian_blur").unwrap().layer.as_ref().map(|l| l.uid), Some(1));
+    assert_eq!(it.effects.iter().find(|e| e.effect == "tint").unwrap().layer.as_ref().map(|l| l.uid), Some(2), "the replacement reused the other layer's UID");
+}
+
+/// Two source layers with the same UID make a pin ambiguous: refuse the preset before editing.
+#[test]
+fn applying_a_preset_with_repeated_layer_uids_is_refused() {
+    let (mut s, clips) = demo();
+    let (a, b) = (clips[0], clips[1]);
+    s.state.selection = vec![a];
+    s.execute("effects.apply", json!({"effect": "tint"})).unwrap();
+    let ai = item(&s, a).effects.iter().position(|e| e.effect == "tint").unwrap();
+    set_test_layer(&mut s, a, "tint", 5);
+    s.execute("presets.save", json!({"clip": a.0, "name": "duplicate", "keyframes": "none", "effects": [ai, ai]})).unwrap();
+
+    s.state.selection = vec![b];
+    s.execute("effects.apply", json!({"effect": "tint"})).unwrap();
+    let bi = item(&s, b).effects.iter().position(|e| e.effect == "tint").unwrap();
+    set_test_layer(&mut s, b, "tint", 3);
+    let err = s.execute("presets.applyEffect", json!({"clip": b.0, "index": bi, "preset": "duplicate"})).unwrap_err().to_string();
+    assert!(err.contains("repeats a layer UID"), "{err}");
+    assert_eq!(item(&s, b).effects.iter().find(|e| e.effect == "tint").unwrap().layer.as_ref().map(|l| l.uid), Some(3), "a refused preset changed the clip");
 }

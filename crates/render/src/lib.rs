@@ -20,6 +20,7 @@ pub mod gpufx;
 pub mod graphic_clip;
 pub mod graphics;
 pub mod image;
+pub mod lumetri_cube;
 pub mod lumetri_presets;
 pub mod luts;
 pub mod mask;
@@ -30,6 +31,7 @@ pub mod plan;
 pub mod preview;
 pub mod remix;
 pub mod scene;
+mod stretch;
 pub mod track;
 pub mod transitions;
 pub mod vfx;
@@ -60,6 +62,10 @@ impl<F: Fn(ItemId) -> Option<SharedSource> + Sync> SourceProvider for F {
 /// nothing and are silent, which also ends a sequence that contains itself (only a damaged project
 /// has one: the editor refuses the edit).
 pub const MAX_NEST_DEPTH: u32 = 8;
+
+/// Largest factor effect sizes (blur radii, median windows…) are scaled up by for a layer decoded
+/// larger than its stored media size. Real layers are decoded at or below the source size.
+pub(crate) const MAX_EFFECT_PX_SCALE: f32 = 16.0;
 
 #[derive(Clone, Copy, Debug)]
 pub struct RenderOptions {
@@ -344,6 +350,7 @@ fn adjustment_layer(project: &Project, seq: &Sequence, item: &TrackItem, t: Tick
     let cx = effects::FxCtx {
         t: mt,
         px_scale: opts.scale,
+        mask_scale: opts.scale,
         seconds: (t - item.start).seconds(),
         timecode: tc,
         clip_name: &item.name,
@@ -352,8 +359,17 @@ fn adjustment_layer(project: &Project, seq: &Sequence, item: &TrackItem, t: Tick
         frame_rate: seq.settings.frame_rate.as_f64(),
         working: seq.settings.color.working,
     };
+    let ss = &seq.settings;
     for e in item.effects.iter().filter(|e| e.def().is_some_and(|d| !d.intrinsic)) {
-        mask::apply_effect(&mut adj, e, &cx);
+        // no `env` here: a burn-in's Feet + Frames / Frames format comes as the sequence time in
+        // the `timecode` string
+        match vfx::film_time_format(e) {
+            Some(display) => {
+                let own = format_time(t, ss.frame_rate, ss.drop_frame, display, ss.sample_rate as i64);
+                mask::apply_effect(&mut adj, e, &effects::FxCtx { timecode: &own, ..cx });
+            }
+            None => mask::apply_effect(&mut adj, e, &cx),
+        }
     }
     let (op, bl) = opacity_blend(item, mt);
     // Adjustment layer opacity (and opacity masks, in sequence pixels) weigh adjusted against original.
@@ -378,23 +394,32 @@ fn adjustment_layer(project: &Project, seq: &Sequence, item: &TrackItem, t: Tick
 /// Coverage of an adjustment layer's (Motion-transformed) frame in output pixels, or `None` when
 /// it covers the whole output.
 fn adjustment_region(seq: &Sequence, item: &TrackItem, project: &Project, mt: Tick, scale: f32, w: usize, h: usize) -> Option<Image> {
+    let (fw, fh, m) = adjustment_frame(seq, item, project, mt, scale);
+    if covers_output(fw, fh, &m, w, h) {
+        return None;
+    }
+    Some(Image::filled(fw, fh, [1.0; 4]).transformed(w, h, &m))
+}
+
+/// Whether an adjustment layer's (Motion-transformed) frame covers the whole `w`×`h` output
+/// ([`adjustment_region`] is `None`), without building its coverage.
+pub(crate) fn adjustment_covers_output(seq: &Sequence, item: &TrackItem, project: &Project, mt: Tick, scale: f32, w: usize, h: usize) -> bool {
+    let (fw, fh, m) = adjustment_frame(seq, item, project, mt, scale);
+    covers_output(fw, fh, &m, w, h)
+}
+
+/// An adjustment layer's frame size at `scale` and its Motion map into output pixels.
+fn adjustment_frame(seq: &Sequence, item: &TrackItem, project: &Project, mt: Tick, scale: f32) -> (usize, usize, Affine) {
     let size = source_size(project, item.item).unwrap_or((seq.settings.width, seq.settings.height));
     let motion = motion_matrix(seq, item, size, source_par(project, item.item), mt);
     let s = scale as f64;
     let (fw, fh) = (((size.0 as f64 * s).round() as usize).max(1), ((size.1 as f64 * s).round() as usize).max(1));
     let m = Affine::scale(s, s).then_apply(&motion).then_apply(&Affine::scale(1.0 / s, 1.0 / s));
-    let full = fw == w
-        && fh == h
-        && (m.a - 1.0).abs() < 1e-9
-        && (m.d - 1.0).abs() < 1e-9
-        && m.b.abs() < 1e-12
-        && m.c.abs() < 1e-12
-        && m.e.abs() < 1e-9
-        && m.f.abs() < 1e-9;
-    if full {
-        return None;
-    }
-    Some(Image::filled(fw, fh, [1.0; 4]).transformed(w, h, &m))
+    (fw, fh, m)
+}
+
+fn covers_output(fw: usize, fh: usize, m: &Affine, w: usize, h: usize) -> bool {
+    fw == w && fh == h && (m.a - 1.0).abs() < 1e-9 && (m.d - 1.0).abs() < 1e-9 && m.b.abs() < 1e-12 && m.c.abs() < 1e-12 && m.e.abs() < 1e-9 && m.f.abs() < 1e-9
 }
 
 /// Rendered captions of the visible caption tracks at `t` for a `w`×`h` output.
@@ -487,6 +512,48 @@ pub fn motion_matrix(seq: &Sequence, item: &TrackItem, src: (u32, u32), src_par:
     ))
 }
 
+/// Where a render with effects places the clip's own pixels: [`motion_matrix`], with Auto Reframe's
+/// cover on the sequence's aspect ([`reframe_cover`]). Source pixels to sequence pixels. Overlays
+/// drawn on those pixels (mask outlines, Corner Pin's corners) and clicks on the picture use it;
+/// Motion's own box keeps [`motion_matrix`]. An adjustment layer's frame renders through Motion
+/// alone, with no cover.
+pub fn layer_matrix(project: &Project, seq: &Sequence, item: &TrackItem, src: (u32, u32), src_par: Option<(u32, u32)>, mt: Tick) -> Affine {
+    let motion = motion_matrix(seq, item, src, src_par, mt);
+    if is_adjustment(project, item) { motion } else { reframe_cover(seq, item, src, motion) }
+}
+
+/// The placement of a clip whose Auto Reframe follows the sequence's aspect
+/// ([`vfx::reframes_to_sequence`]), for rendering with effects: `motion` ([`motion_matrix`]) scaled
+/// up about the source's centre, just enough for the picture to cover the whole frame and never
+/// below Motion's own scale. The effect puts the subject at that centre, so it lands where
+/// Position puts it, as after Fill Frame. Every frame corner is mapped back into the source, so
+/// Rotation, Position, a non-uniform Scale and pixel aspects are all counted. The effect then picks
+/// the window that shows. Other clips, and a frame centre off the picture, keep `motion`.
+pub(crate) fn reframe_cover(seq: &Sequence, item: &TrackItem, src: (u32, u32), motion: Affine) -> Affine {
+    if !vfx::reframes_to_sequence(item) {
+        return motion;
+    }
+    let Some(inv) = motion.inverse() else { return motion };
+    let (sw, sh) = (seq.settings.width as f64, seq.settings.height as f64);
+    let (w, h) = (src.0 as f64, src.1 as f64);
+    let c = inv.apply(Vec2::new(sw / 2.0, sh / 2.0));
+    if !(c.x > 0.0 && c.x < w && c.y > 0.0 && c.y < h) {
+        return motion;
+    }
+    // scaled by k about the centre m, a corner mapped back to q lands at m + (q − m) / k: inside
+    // the source when k is at least the share of the half width (or height) it needs
+    let m = Vec2::new(w / 2.0, h / 2.0);
+    let mut k: f64 = 1.0;
+    for corner in [Vec2::new(0.0, 0.0), Vec2::new(sw, 0.0), Vec2::new(0.0, sh), Vec2::new(sw, sh)] {
+        let q = inv.apply(corner);
+        k = k.max((q.x - m.x).abs() / m.x).max((q.y - m.y).abs() / m.y);
+    }
+    if !k.is_finite() || k <= 1.0 {
+        return motion;
+    }
+    motion.then_apply(&Affine::translate(m.x, m.y).then_apply(&Affine::scale(k, k)).then_apply(&Affine::translate(-m.x, -m.y)))
+}
+
 /// Render one track item's layer at timeline time `t` into a canvas-sized image.
 /// Returns (layer, opacity, blend).
 pub(crate) fn item_layer(
@@ -536,6 +603,7 @@ pub(crate) fn item_layer_ex(
     let mt = item.effect_time_at(t);
     let src_size = source_size(project, item.item)?;
     let motion = motion_matrix(seq, item, src_size, source_par(project, item.item), mt);
+    let motion = if opts.effects { reframe_cover(seq, item, src_size, motion) } else { motion };
     // How many output pixels one source pixel covers → request a reduced frame when possible.
     let lin = ((motion.a * motion.a + motion.b * motion.b).sqrt()).max((motion.c * motion.c + motion.d * motion.d).sqrt());
     let want = (lin * opts.scale as f64).clamp(1.0 / 64.0, 1.0) as f32;
@@ -559,7 +627,7 @@ pub(crate) fn item_layer_ex(
         let px_scale = lw as f32 / src_size.0.max(1) as f32;
         let m =
             Affine::scale(opts.scale as f64, opts.scale as f64).then_apply(&motion).then_apply(&Affine::scale(1.0 / px_scale as f64, 1.0 / px_scale as f64));
-        if (lw, lh) == (w, h) && identity_placement(&m) && interpolation_blend(item, t, src.info().frame_rate()).is_none() {
+        if (lw, lh) == (w, h) && identity_placement(&m) && media_interpolation(item, t, &src, seq.settings.frame_rate).is_none() {
             let cs = colorman::source_space(project, item.item, &frame);
             if !colorman::needs_management(&seq.settings.color, cs, &frame) {
                 let (op, bl) = opacity_blend(item, mt);
@@ -576,11 +644,16 @@ pub(crate) fn item_layer_ex(
     let px_scale = layer.w as f32 / src_size.0.max(1) as f32;
     // layer px → source px → sequence px → output px
     let m = Affine::scale(opts.scale as f64, opts.scale as f64).then_apply(&motion).then_apply(&Affine::scale(1.0 / px_scale as f64, 1.0 / px_scale as f64));
+    // Effect sizes scale with the picture actually decoded over the width the project stored for the
+    // media; a stored width far off the file's (a damaged or crafted project) must not blow them up.
+    let mask_scale = px_scale;
+    let px_scale = px_scale.min(MAX_EFFECT_PX_SCALE);
     if opts.effects {
         let env = vfx::ItemEnv { project, seq, item, t, opts, sources, want, layer_size: (layer.w, layer.h), layer_to_output: m, tc };
         let cx = effects::FxCtx {
             t: mt,
             px_scale,
+            mask_scale,
             seconds: (t - item.start).seconds(),
             timecode: tc,
             clip_name: &item.name,
@@ -596,18 +669,27 @@ pub(crate) fn item_layer_ex(
             mask::apply_effect(&mut layer, e, &cx);
         }
     }
-    mask::apply_opacity_masks(&mut layer, item, mt, px_scale);
+    mask::apply_opacity_masks(&mut layer, item, mt, mask_scale);
     let placed = if layer.w == w && layer.h == h && identity_placement(&m) { layer } else { layer.transformed(w, h, &m) };
     let (op, bl) = opacity_blend(item, mt);
     Some(Layer::Full { image: placed, opacity: op, blend: bl, opaque: false })
 }
 
 /// The layer of a plain media frame (see [`item_layer_ex`]): only the part with alpha when the frame
-/// has an alpha plane, the whole picture otherwise (opaque when it has no alpha at all).
+/// has an alpha plane, the whole picture otherwise (opaque when it has no alpha at all, or when its
+/// alpha is opaque everywhere).
 fn plain_layer(frame: &Arc<VideoFrame>, n: usize, opacity: f32, blend: Blend) -> Layer {
     match frame.alpha_region(n) {
         Some(r) => {
             let (r, px) = frame.to_linear_f32_region(n, None, r);
+            // An RGB PNG or a JPEG decodes to RGBA8 with alpha 255 everywhere: the whole picture,
+            // every pixel opaque. Like a frame with no alpha, it becomes the canvas when it is the
+            // bottom layer, instead of being mixed over a zero-filled one (another 33 MB a frame at
+            // 1080p, for every frame an export renders at once).
+            let (w, h) = frame.decimated_size(n);
+            if (r.x, r.y, r.w, r.h) == (0, 0, w, h) && px.as_chunks::<4>().0.iter().all(|p| p[3] == 1.0) {
+                return Layer::Full { image: Image { w: r.w, h: r.h, px }, opacity, blend, opaque: true };
+            }
             Layer::Region { image: Image { w: r.w, h: r.h, px }, x: r.x, y: r.y, opacity, blend }
         }
         None if matches!(frame.data, PixelData::Yuv8 { alpha: None, .. }) => Layer::Frame { frame: Arc::clone(frame), n, opacity, blend },
@@ -654,7 +736,7 @@ struct MediaFrame<'a> {
 fn media_image(project: &Project, seq: &Sequence, item: &TrackItem, t: Tick, mf: MediaFrame<'_>, want: f32) -> Image {
     let MediaFrame { src, frame, n } = mf;
     let img = colorman::decode(project, item.item, frame, n, &seq.settings.color);
-    match interpolation_blend(item, t, src.info().frame_rate()) {
+    match media_interpolation(item, t, src, seq.settings.frame_rate) {
         Some((next_time, wgt)) => match src.video_frame(FrameRequest { time: next_time, scale: want }) {
             Ok(f2) if f2.width == frame.width && f2.height == frame.height => {
                 let b = colorman::decode(project, item.item, &f2, n, &seq.settings.color);
@@ -704,6 +786,7 @@ pub(crate) fn base_layer(
             }
         }
         ItemKind::AdjustmentLayer { .. } => return None,
+        ItemKind::Script(_) => return None,
         ItemKind::Graphic { .. } => {
             // standard effects work on the graphic at source resolution, then Motion places it
             let (gw, gh) = (((src_size.0 as f32 * want).ceil() as usize).max(1), ((src_size.1 as f32 * want).ceil() as usize).max(1));
@@ -730,15 +813,17 @@ pub fn render_clip(
     item_layer(project, seq, item, t, opts, sources, &tc).map(|(img, _, _)| img)
 }
 
-/// Frame Blending / Optical Flow on a speed-changed clip: the later source frame to mix in and
-/// its weight (0..1) at timeline `t`, or None when the exact media time falls on a source frame
-/// (or the clip plays at 100 %, is frame-held, or uses Frame Sampling). Frame Blending cross-fades
-/// the two frames; Optical Flow synthesises the in-between frame from their motion ([`flow`]).
-pub fn interpolation_blend(item: &TrackItem, t: Tick, src_rate: filmcraft_time::FrameRate) -> Option<(Tick, f32)> {
+/// Frame Blending / Optical Flow on a speed-changed clip, or on media whose frame rate differs from
+/// the sequence's (24 fps on 29.97 at 100 %): the later source frame to mix in and its weight
+/// (0..1) at timeline `t`, or None when the exact media time falls on a source frame (or the clip
+/// plays at 100 % at the sequence's rate, is frame-held, or uses Frame Sampling), or when the later
+/// frame lies past the clip's source out. Frame Blending cross-fades the two frames; Optical Flow
+/// synthesises the in-between frame from their motion ([`flow`]).
+pub fn interpolation_blend(item: &TrackItem, t: Tick, src_rate: filmcraft_time::FrameRate, seq_rate: filmcraft_time::FrameRate) -> Option<(Tick, f32)> {
     if item.time_interpolation == filmcraft_project::TimeInterpolation::FrameSampling || item.frame_hold.is_some() {
         return None;
     }
-    if (item.speed.abs() - 1.0).abs() < 1e-9 {
+    if (item.speed.abs() - 1.0).abs() < 1e-9 && src_rate.frame_duration() == seq_rate.frame_duration() {
         return None;
     }
     let mt = item.source_time_at(t);
@@ -752,8 +837,24 @@ pub fn interpolation_blend(item: &TrackItem, t: Tick, src_rate: filmcraft_time::
     if frac <= 1e-6 {
         return None;
     }
+    // the later frame must be part of the clip: from its source out on, the media was trimmed
+    // away. A reversed clip starts just before its source out and a forward one can end there;
+    // both show their last frame alone.
+    let next = src_rate.tick_of(f + 1);
+    if next >= item.source_out() {
+        return None;
+    }
     // the mix depends only on the media position, so reversed clips blend the same pair
-    Some((src_rate.tick_of(f + 1), frac.clamp(0.0, 1.0) as f32))
+    Some((next, frac.clamp(0.0, 1.0) as f32))
+}
+
+/// [`interpolation_blend`] for a clip showing `src`. A still image has one picture (it reports
+/// 29.97 fps whatever the sequence), so it never needs an in-between frame.
+pub(crate) fn media_interpolation(item: &TrackItem, t: Tick, src: &SharedSource, seq_rate: filmcraft_time::FrameRate) -> Option<(Tick, f32)> {
+    if src.info().kind == filmcraft_media::MediaKind::Still {
+        return None;
+    }
+    interpolation_blend(item, t, src.info().frame_rate(), seq_rate)
 }
 
 /// Largest power-of-two box decimation that keeps at least `target_w` pixels of width.
