@@ -3,11 +3,13 @@
 //! files brought in by File ▸ Import… or a drop list theirs in the same dialog. Driven by
 //! automation id through the control channel.
 
+use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::mpsc::channel;
 
 use crate::support::{Drive, builder, driver, save_snapshot, start, with_snapshots};
-use craft::host::{Picked, ScriptedFiles};
+use craft::host::{Picked, ScriptedFiles, Wake};
+use craft::platform::open::{FileIntake, IntakeSender};
 use craft::window::system::NoWindows;
 use filmcraft_engine::Session;
 use filmcraft_ui_egui::{
@@ -17,7 +19,7 @@ use filmcraft_ui_egui::{
 use serde_json::json;
 
 driver! {
-    Driver { files: Arc<ScriptedFiles> }
+    Driver { os: IntakeSender, files: Arc<ScriptedFiles> }
 }
 
 impl Driver {
@@ -25,12 +27,13 @@ impl Driver {
         let (tx, rx) = channel();
         let files = Arc::new(ScriptedFiles::held());
         let host_files = files.clone();
-        let app = FilmcraftApp::new(session, &egui::Context::default()).with_control(rx);
+        let (intake, os) = FileIntake::new(Wake::new(|| {}));
+        let app = FilmcraftApp::new(session, &egui::Context::default()).with_control(rx).with_os_requests(Rc::new(intake));
         let harness = with_snapshots(builder()).build_eframe(move |cc| {
             framework::install_headless_with(&cc.egui_ctx, Arc::new(NoWindows), HostServices { files: host_files, ..HostServices::headless() });
             app
         });
-        start(Driver { harness, tx, files })
+        start(Driver { harness, tx, os, files })
     }
 
     /// File ▸ Import ▸ Captions…, answering the open panel with `path`.
@@ -216,6 +219,25 @@ fn caption_files_imported_or_dropped_list_what_was_skipped() {
     }
     d.close_warnings("two files with the same name");
 
+    // the same name, but the other file is clean: the warnings still say which file they are about
+    let c = dir.path().join("c");
+    std::fs::create_dir_all(&c).unwrap();
+    let c_en = c.join("en.srt");
+    std::fs::write(&c_en, "1\n00:00:01,000 --> 00:00:02,000\nHello\n").unwrap();
+    d.import_media(&[&a_en, &c_en]);
+    let named: Vec<String> = a_warnings.iter().map(|w| format!("{a_name}: {w}")).collect();
+    assert_eq!(d.warnings(), named, "a/en.srt's warnings, named apart from the clean c/en.srt");
+    d.close_warnings("the same name, one file clean");
+
+    // two OS opens with warnings, taken in one pass: the second batch's warnings join the first's
+    d.os.open(vec![talk.clone()]);
+    d.os.open(vec![late.clone()]);
+    d.frames(3);
+    let listed = d.warnings();
+    let named: Vec<String> = talk_warnings.iter().map(|w| format!("talk.srt: {w}")).chain(late_warnings.iter().map(|w| format!("late.srt: {w}"))).collect();
+    assert_eq!(listed, named, "both batches' warnings, each after its file's name");
+    d.close_warnings("two batches");
+
     // a preset file's report sits in `documents` too, with warnings of its own: not caption ones
     let preset = dir.path().join("mixed.prfpset");
     std::fs::write(&preset, MIXED_PRESET).unwrap();
@@ -230,7 +252,7 @@ fn caption_files_imported_or_dropped_list_what_was_skipped() {
     // a file read as it is: no dialog, by either way in
     d.import_media(&[&clean]);
     d.drop_file(&clean);
-    assert_eq!(d.tracks(), 9, "{} caption tracks", d.tracks());
+    assert_eq!(d.tracks(), 13, "{} caption tracks", d.tracks());
     assert!(d.warning_ids().is_empty() && d.warnings().is_empty(), "no warnings, no dialog");
 }
 
