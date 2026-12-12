@@ -541,7 +541,7 @@ impl Preferences {
         let bytes = match fs::read(path) {
             Ok(b) => b,
             Err(e) => {
-                log_io("read preferences", Err::<(), _>(e));
+                log_io_err("read preferences", &e);
                 return Self::default();
             }
         };
@@ -618,11 +618,15 @@ pub fn default_data_dir() -> Option<PathBuf> {
     env("XDG_DATA_HOME").map(|d| d.join("filmcraft")).or_else(|| env("HOME").map(|h| h.join(".local/share/filmcraft")))
 }
 
-fn log_io<T>(what: &str, r: io::Result<T>) {
-    if let Err(e) = r
-        && e.kind() != io::ErrorKind::NotFound
-    {
+fn log_io_err(what: &str, e: &io::Error) {
+    if e.kind() != io::ErrorKind::NotFound {
         log::warn!("{what} failed: {:?}", e.kind());
+    }
+}
+
+fn log_io<T>(what: &str, r: io::Result<T>) {
+    if let Err(e) = r {
+        log_io_err(what, &e);
     }
 }
 
@@ -630,7 +634,7 @@ fn read_meta(path: &Path) -> Option<JournalMeta> {
     let bytes = match fs::read(path) {
         Ok(b) => b,
         Err(e) => {
-            log_io("read journal meta", Err::<(), _>(e));
+            log_io_err("read journal meta", &e);
             return None;
         }
     };
