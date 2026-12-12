@@ -456,6 +456,8 @@ pub struct GpuState {
     pub size: (u32, u32),
     /// Composite time of the last frame (ms).
     pub last_ms: f32,
+    /// Time the last frame spent handing the composited texture to egui (ms).
+    pub present_ms: f32,
     /// Set by the device's uncaptured-error handler: the GPU path failed (validation, lost
     /// device, out of memory). The app then drops it and composites on the CPU.
     pub broken: std::sync::Arc<std::sync::atomic::AtomicBool>,

@@ -39,6 +39,10 @@ pub fn stats(app: &FilmcraftApp) -> Value {
             "adjustments": g.compositor.gpu_adjustments,
             "cpuAdjustments": g.compositor.cpu_adjustments,
             "submitMs": g.last_ms,
+            "presentMs": g.present_ms,
+            "uploadMs": g.compositor.split_ms[0],
+            "recordMs": g.compositor.split_ms[1],
+            "queueMs": g.compositor.split_ms[2],
         })
     });
     // the Program monitor's picture against what is due: how far a drag or a scrub is ahead of it

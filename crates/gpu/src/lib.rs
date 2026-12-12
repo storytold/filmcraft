@@ -106,6 +106,13 @@ pub struct GpuCompositor {
     pub cpu_adjustments: u64,
     /// Total bytes uploaded (stats).
     pub uploaded_bytes: u64,
+    /// Milliseconds of the last composite in three parts — building and uploading the layer
+    /// textures, recording the passes, and the queue submit — so a slow monitor frame can be
+    /// attributed instead of guessed at (stats, see [`Self::composite_prepared`]).
+    pub split_ms: [f32; 3],
+    /// Set while [`Self::composite_prepared`] measures; the parts accumulate across the passes a
+    /// composite makes (its canvas and the steps drawn over it).
+    measuring: bool,
     /// 16-bit Y'CbCr planes upload as they are (`R16Unorm`, [`OPTIONAL_FEATURES`]) instead of
     /// being converted to half floats first.
     raw16: bool,
@@ -551,6 +558,8 @@ impl GpuCompositor {
             gpu_adjustments: 0,
             cpu_adjustments: 0,
             uploaded_bytes: 0,
+            split_ms: [0.0; 3],
+            measuring: false,
             raw16: device.features().contains(wgpu::Features::TEXTURE_FORMAT_16BIT_NORM),
         }
     }
@@ -873,7 +882,11 @@ impl GpuCompositor {
     /// [`composite`](Self::composite) with texel conversions already done by [`prepare`] (the
     /// result is identical; only the upload work on this thread differs).
     pub fn composite_prepared(&mut self, plan: &FramePlan, prep: Option<&PreparedPlan>) -> (wgpu::TextureView, (u32, u32)) {
-        self.render_plan(plan, prep, true, true)
+        self.split_ms = [0.0; 3];
+        self.measuring = true;
+        let out = self.render_plan(plan, prep, true, true);
+        self.measuring = false;
+        out
     }
 
     fn render_plan(&mut self, plan: &FramePlan, prep: Option<&PreparedPlan>, clear: bool, resolve: bool) -> (wgpu::TextureView, (u32, u32)) {
@@ -898,6 +911,7 @@ impl GpuCompositor {
             FramePlan::Composite { width, height, steps } => return self.composite_steps(*width, *height, steps, prep, resolve),
         };
         let (w, h) = (w.max(1), h.max(1));
+        let t0 = std::time::Instant::now();
         let accum_view = Self::target(&self.device, &mut self.accum, w, h, ACCUM_FORMAT, wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::COPY_DST);
         let backdrop_view = if layers.iter().any(|l| l.blend.reads_destination()) {
             Some(Self::target(&self.device, &mut self.backdrop, w, h, ACCUM_FORMAT, wgpu::TextureUsages::COPY_DST))
@@ -931,6 +945,7 @@ impl GpuCompositor {
                 self.upload(&l.frame, p)
             })
             .collect();
+        let t_up = t0.elapsed();
         // (bind group, None for a fixed-function layer or Some(region of the accumulator to copy
         // into the backdrop) for a layer that reads the destination; Some(None): off the output)
         let mut bind_groups = Vec::with_capacity(layers.len());
@@ -1093,7 +1108,15 @@ impl GpuCompositor {
             pass.set_bind_group(0, &final_bg, &[]);
             pass.draw(0..3, 0..1);
         }
-        self.queue.submit([enc.finish()]);
+        let cmd = enc.finish();
+        let t_rec = t0.elapsed();
+        self.queue.submit([cmd]);
+        if self.measuring {
+            let t_sub = t0.elapsed();
+            self.split_ms[0] += t_up.as_secs_f32() * 1e3;
+            self.split_ms[1] += (t_rec - t_up).as_secs_f32() * 1e3;
+            self.split_ms[2] += (t_sub - t_rec).as_secs_f32() * 1e3;
+        }
         (if resolve { out_view } else { accum_view }, (w, h))
     }
 
