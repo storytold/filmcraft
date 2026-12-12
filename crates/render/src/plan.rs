@@ -8,12 +8,14 @@
 //! clip's working image before Motion places it, in the CPU's order (effects → Motion → Opacity /
 //! blend). Anything the shaders don't cover yet — other standard effects, masks, adjustment
 //! layers other than [`PlanStep::Adjust`]'s, nested sequences, transitions other than dissolves,
-//! dips and Push — is rendered on the CPU for that layer (or the whole frame) and handed over as a
+//! dips, Push, Lens Blur, Blur Dissolve, Flare, Zoom Blur, Directional Blur, Cross Zoom, Whip, Radial Blur and Earthquake — is rendered on the CPU for that layer (or the whole frame) and handed over as a
 //! pre-composited image, so the GPU path is always exact with respect to the CPU reference.
 //!
-//! A Push transition is planned as ordered [`PlanStep`] operations on isolated clip inputs: each
-//! side is drawn into its own image, the two are pushed together, and the result is composited (Normal) over
-//! the canvas of the lower tracks, which is preserved for the blends above it. An adjustment layer
+//! A Push, Lens Blur, Blur Dissolve, Flare, Zoom Blur, Directional Blur, Cross Zoom, Whip, Radial Blur or Earthquake transition is planned as ordered [`PlanStep`] operations on isolated clip inputs: each
+//! side is drawn into its own image, the two are pushed together, and the result is composited over
+//! the canvas of the lower tracks, which is preserved for the blends above it — Normal between two
+//! clips, and the one participating clip's blend mode when the transition fades from or to nothing
+//! (as the CPU reference does: such a clip still darkens the tracks below with Multiply). An adjustment layer
 //! is a [`PlanStep::Adjust`] on the canvas of the tracks below it. [`execute_cpu`] runs the same
 //! steps on the CPU and is the reference.
 
@@ -93,7 +95,9 @@ pub enum FramePlan {
 #[derive(Clone)]
 pub enum PlanStep {
     Layers(Vec<PlanLayer>),
-    /// Inputs are isolated clip canvases; the transition result composites over lower tracks.
+    /// Inputs are isolated clip canvases (each clip's own opacity folded into them); the transition
+    /// result is composited over the lower tracks at full opacity with `blend`: Normal between two
+    /// clips, the one participating clip's mode for a transition from or to nothing.
     Transition {
         inputs: [Vec<PlanLayer>; 2],
         effect: filmcraft_project::EffectInstance,
@@ -249,11 +253,131 @@ fn simple_transition(id: &str) -> bool {
     matches!(id, "cross_dissolve" | "dip_to_black" | "dip_to_white")
 }
 
-/// Transitions the GPU compositor draws from two isolated clip textures.
-pub fn gpu_transition(id: &str) -> bool {
-    matches!(id, "push" | "halftone_wipe")
+/// Whether the GPU compositor draws the transition `effect` (at render `scale`): the simple
+/// dissolves, Push, Halftone Wipe, and Lens Blur when its radius is a finite number the GPU path reproduces
+/// (a non-finite radius would be clamped by the CPU — same math, but keep the honest fallback),
+/// Blur Dissolve when its blur is finite — a real blur the device cannot run (no effect stage)
+/// is still the honest fallback — Flare when the angle, amount and colour channels are finite,
+/// Zoom Blur / Directional Blur / Cross Zoom when their parameters are finite (see below), Whip (the shader reproduces the CPU's sigmoid ease + bell-curve
+/// line blur exactly, so any finite parameter the CPU accepts is reproduced too) and Radial Blur /
+/// Earthquake when their parameters are finite (the same honest fallback as Lens Blur's radius).
+///
+/// `progress` is the frame's effective progress (after Reverse): Blur Dissolve needs the effect
+/// stage only while a side it still blends is blurred past the CPU's 0.3 skip.
+pub fn gpu_transition(effect: &filmcraft_project::EffectInstance, progress: f32, scale: f32, has_fx: bool) -> bool {
+    let id = effect.effect.as_str();
+    if simple_transition(id) || id == "push" || id == "halftone_wipe" {
+        return true;
+    }
+    if id == "blur_dissolve" {
+        // The GPU composites each side, blurs it with the same separable 3-box-pass Gaussian the
+        // plain effects run (the box radii for `sa` / `sb`, skipped below 0.3 exactly as the CPU
+        // skips the blur), and lerps by `k` in the same transition pass; a non-finite blur would
+        // be clamped to 0.0 by the CPU (same math, but keep the honest fallback).
+        let v = effect.f64_at("blur", filmcraft_time::Tick::ZERO) as f32;
+        if !v.is_finite() {
+            return false;
+        }
+        let scale = if scale.is_finite() && scale > 0.0 { scale } else { 1.0 };
+        let sigma = v.max(0.0) * scale * 0.5;
+        if !sigma.is_finite() {
+            return false;
+        }
+        // the CPU's side sigmas and lerp factor at this progress (transitions/dissolve.rs): a
+        // side is blurred only while it takes part in the blend and its sigma passes 0.3
+        let p = if progress.is_finite() { progress.clamp(0.0, 1.0) } else { 0.0 };
+        let k = crate::transitions::smoothstep(0.25, 0.75, p);
+        let sa = sigma * crate::transitions::smoothstep(0.0, 0.6, p);
+        let sb = sigma * (1.0 - crate::transitions::smoothstep(0.4, 1.0, p));
+        let blurs = (k < 1.0 && sa > 0.3) || (k > 0.0 && sb > 0.3);
+        // A blur the device cannot run (no effect stage) is not a GPU frame.
+        return has_fx || !blurs;
+    }
+    if id == "lens_blur" {
+        let v = effect.f64_at("radius", filmcraft_time::Tick::ZERO) as f32;
+        if !v.is_finite() {
+            return false;
+        }
+        let scale = if scale.is_finite() && scale > 0.0 { scale } else { 1.0 };
+        return v.max(0.0).is_finite() && (v.max(0.0) * scale).is_finite();
+    }
+    if id == "flare" {
+        // Flare has no pixel-size parameter, so `scale` cannot affect it; the GPU path reproduces
+        // it exactly when angle and amount are finite and the color has finite channels (the CPU
+        // silently turns NaN into 0.0 or NaN pixels, so those stay on the CPU).
+        let angle = effect.f64_at("angle", filmcraft_time::Tick::ZERO) as f32;
+        let amount = effect.f64_at("amount", filmcraft_time::Tick::ZERO) as f32;
+        if !angle.is_finite() || !amount.is_finite() {
+            return false;
+        }
+        let color = effect.param("color").map(|p| p.value.clone()).or_else(|| effect.def().and_then(|d| d.param("color")).map(|p| p.default.clone()));
+        if let Some(filmcraft_project::ParamValue::Color(c)) = color
+            && !c.iter().all(|v| v.is_finite())
+        {
+            return false;
+        }
+        return true;
+    }
+    if id == "zoom_blur" {
+        let v = effect.f64_at("strength", filmcraft_time::Tick::ZERO) as f32;
+        if !v.is_finite() {
+            return false;
+        }
+        // The centre is handled exactly as the CPU does (frame centre for non-finite components or
+        // a missing/unknown centre) and the scale is normalized exactly as the CPU does.
+        return (v / 100.0).is_finite();
+    }
+    if id == "directional_blur_transition" {
+        // The shader reproduces the CPU exactly (angle precomputed in Rust, the tap count clamped to
+        // the fixed 40-tap bound); only a non-finite blur length stays on the CPU.
+        let v = effect.f64_at("blur", filmcraft_time::Tick::ZERO) as f32;
+        if !v.is_finite() {
+            return false;
+        }
+        let scale = if scale.is_finite() && scale > 0.0 { scale } else { 1.0 };
+        return (v.max(0.0) * scale).is_finite();
+    }
+    if id == "cross_zoom" {
+        let v = effect.f64_at("strength", filmcraft_time::Tick::ZERO) as f32;
+        if !v.is_finite() {
+            return false;
+        }
+        // The centre falls back to the frame centre exactly as the CPU does for a missing or
+        // non-finite component, so no other parameter range is excluded.
+        let scale = if scale.is_finite() && scale > 0.0 { scale } else { 1.0 };
+        return (v / 100.0).is_finite() && scale.is_finite();
+    }
+    if id == "whip" {
+        return true;
+    }
+    if id == "earthquake" {
+        // The GPU pass reproduces the CPU exactly, so any finite shake / motion_blur / seed the
+        // CPU would clamp (shake/motion_blur/seed are non-finite-checked the same way) is kept;
+        // non-finite values fall back so the numbers stay honest.
+        let shake = effect.f64_at("shake", filmcraft_time::Tick::ZERO) as f32;
+        let seed_raw = effect.f64_at("seed", filmcraft_time::Tick::ZERO);
+        let motion_blur = effect.f64_at("motion_blur", filmcraft_time::Tick::ZERO) as f32;
+        if !shake.is_finite() || !seed_raw.is_finite() || !motion_blur.is_finite() {
+            return false;
+        }
+        // `seed` is packed into an f32 uniform and converted with `u32(...)` in WGSL; stay below
+        // 2^24 where f32 represents every integer exactly so the shader selects the same seed as
+        // the CPU.
+        if seed_raw < 0.0 || seed_raw >= 16_777_216.0 {
+            return false;
+        }
+        let scale = if scale.is_finite() && scale > 0.0 { scale } else { 1.0 };
+        return shake.max(0.0).is_finite() && (shake.max(0.0) * scale).is_finite();
+    }
+    if id == "radial_blur" {
+        // The CPU clamps a non-finite angle to 0; the GPU path would do the same, but keep the
+        // honest fallback (as with Lens Blur's radius). The center is NaN for frame-centre,
+        // which both paths handle identically.
+        let v = effect.f64_at("angle", filmcraft_time::Tick::ZERO) as f32;
+        return v.is_finite();
+    }
+    false
 }
-
 /// The standard effects of a media clip if the GPU can draw it (any blend mode, no opacity masks,
 /// every enabled standard effect unmasked and with a GPU implementation; empty without effects or
 /// with effects off). None: the clip is rendered on the CPU.
@@ -365,6 +489,12 @@ fn adjustment_ops(project: &Project, seq: &Sequence, it: &TrackItem, t: Tick, sc
         .collect()
 }
 
+/// The progress a transition step at `t` is drawn at: Reverse plays it from B back to A.
+fn effective_progress(trn: &filmcraft_project::Transition, t: Tick) -> f32 {
+    let p = trn.progress(t) as f32;
+    if trn.reverse { 1.0 - p } else { p }
+}
+
 /// Whether the frame of `seq` at `t` and render `scale` can be planned as layers for a device that
 /// runs `caps`: no adjustment layer it can't run ([`adjustment_ops`]) and no transition the
 /// compositor cannot mix itself is showing (a transition into or out of an adjustment layer counts,
@@ -376,7 +506,7 @@ pub(crate) fn layered_at(project: &Project, seq: &Sequence, t: Tick, scale: f32,
             continue;
         }
         if let Some(trn) = tr.transitions.iter().find(|x| x.range().contains(t)) {
-            if !simple_transition(&trn.effect.effect) && !gpu_transition(&trn.effect.effect) {
+            if !gpu_transition(&trn.effect, effective_progress(trn, t), scale, caps.adjust_side > 0) {
                 return false;
             }
             if [trn.from, trn.to].into_iter().flatten().filter_map(|c| tr.item(c)).any(adjustment) {
@@ -422,7 +552,17 @@ fn push_tracks(sc: Scene, layers: &mut PlanStack) {
             let a = trn.from.and_then(|id| tr.item(id)).filter(|i| i.enabled);
             let b = trn.to.and_then(|id| tr.item(id)).filter(|i| i.enabled);
             match trn.effect.effect.as_str() {
-                id if gpu_transition(id) => {
+                "push"
+                | "halftone_wipe"
+                | "lens_blur"
+                | "blur_dissolve"
+                | "flare"
+                | "zoom_blur"
+                | "directional_blur_transition"
+                | "cross_zoom"
+                | "whip"
+                | "radial_blur"
+                | "earthquake" => {
                     let mut inputs = [Vec::new(), Vec::new()];
                     let mut present = [None, None];
                     for ((slot, present_side), item) in inputs.iter_mut().zip(&mut present).zip([a, b]) {
@@ -438,21 +578,17 @@ fn push_tracks(sc: Scene, layers: &mut PlanStack) {
                             *slot = input_layers;
                         }
                     }
-                    // A one-sided Halftone Wipe retains the visible clip's blend over lower tracks.
-                    let blend = if id == "halftone_wipe" {
-                        match present {
-                            [Some(item), None] | [None, Some(item)] => crate::opacity_blend(item, item.effect_time_at(t)).1,
-                            _ => Blend::Normal,
-                        }
-                    } else {
-                        Blend::Normal
+                    // A transition from or to nothing keeps the one participating clip's blend
+                    // mode (the CPU reference composites its result that way); two clips mix
+                    // Normal.
+                    let blend = match present {
+                        [Some(item), None] | [None, Some(item)] => crate::opacity_blend(item, item.effect_time_at(t)).1,
+                        _ => Blend::Normal,
                     };
-                    let progress = if trn.reverse {
+                    if trn.reverse {
                         inputs.swap(0, 1);
-                        1.0 - p
-                    } else {
-                        p
-                    };
+                    }
+                    let progress = effective_progress(trn, t);
                     layers.push_transition(inputs, trn.effect.clone(), progress, opts.scale, blend);
                 }
                 "dip_to_black" | "dip_to_white" => {
@@ -500,10 +636,28 @@ fn nest_is_plain(project: &Project, seq: &Sequence, nested: &Sequence, ft: Tick,
         && (nested.settings.width, nested.settings.height) == (seq.settings.width, seq.settings.height)
         && layered_at(project, nested, ft, scale, caps)
         && !nested.video_tracks.iter().any(|tr| tr.enabled && tr.item_at(ft).is_some_and(|i| i.enabled && is_adjustment(project, i)))
-        && !nested.video_tracks.iter().any(|tr| tr.enabled && tr.transitions.iter().any(|t| t.range().contains(ft) && !simple_transition(&t.effect.effect)))
+        && !nested.video_tracks.iter().any(|tr| {
+            tr.enabled
+                && tr.transitions.iter().any(|t| t.range().contains(ft) && !gpu_transition(&t.effect, effective_progress(t, ft), scale, caps.adjust_side > 0))
+        })
         && nested.video_tracks.iter().filter(|tr| tr.enabled).all(|tr| {
-            tr.transitions.iter().any(|x| x.range().contains(ft))
-                || tr.item_at(ft).filter(|i| i.enabled).is_none_or(|i| crate::opacity_blend(i, i.effect_time_at(ft)).1 == Blend::Normal)
+            let normal = |i: &filmcraft_project::TrackItem| crate::opacity_blend(i, i.effect_time_at(ft)).1 == Blend::Normal;
+            match tr.transitions.iter().find(|x| x.range().contains(ft)) {
+                // two clips mix and composite Normal; a transition from or to nothing keeps its one
+                // clip's mode, which flattened would blend with the parent's tracks instead of the
+                // nest's own (the CPU renders the nest alone first): plain only when that clip is Normal
+                // the endpoints `push_tracks` mixes: resolved on the track and enabled
+                Some(x) => {
+                    let a = x.from.and_then(|id| tr.item(id)).filter(|i| i.enabled);
+                    let b = x.to.and_then(|id| tr.item(id)).filter(|i| i.enabled);
+                    match (a, b) {
+                        (Some(_), Some(_)) => true,
+                        (Some(i), None) | (None, Some(i)) => normal(i),
+                        (None, None) => false,
+                    }
+                }
+                None => tr.item_at(ft).filter(|i| i.enabled).is_none_or(normal),
+            }
         })
 }
 

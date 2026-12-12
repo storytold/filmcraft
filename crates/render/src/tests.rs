@@ -4,6 +4,23 @@ use filmcraft_media::{DemoScene, Generator, MediaSource};
 use filmcraft_project::{Label, MediaClip, MediaRef, SequenceSettings, TrackKind};
 use filmcraft_time::{FrameRate, TICKS_PER_SECOND, TimeRange};
 
+/// The largest per-channel difference of two pixel buffers: infinite when their lengths differ or
+/// any difference is not finite (`f32::max` would skip a NaN), so a tolerance check fails on it.
+fn max_px_diff(a: &[f32], b: &[f32]) -> f32 {
+    if a.len() != b.len() {
+        return f32::INFINITY;
+    }
+    let mut max = 0.0f32;
+    for (x, y) in a.iter().zip(b) {
+        let d = (x - y).abs();
+        if !d.is_finite() {
+            return f32::INFINITY;
+        }
+        max = max.max(d);
+    }
+    max
+}
+
 fn setup() -> (Project, ItemId, ItemId, ItemId, SourceMap) {
     let mut p = Project::new("r");
     let mut map = SourceMap::default();
@@ -267,6 +284,764 @@ fn push_plan_preserves_reference_track_order_and_reverse() {
             }
         }
     }
+}
+
+#[test]
+fn cross_zoom_plan_matches_reference_at_progress_fractions() {
+    let (mut p, red, ocean, seq, map) = setup();
+    place(&mut p, seq, 0, ocean, 0, 48);
+    let a = place(&mut p, seq, 1, red, 0, 24);
+    let b = place(&mut p, seq, 1, ocean, 24, 24);
+    let rate = FrameRate::FPS_24;
+    p.sequence_mut(seq).unwrap().video_tracks[1].transitions.push(filmcraft_project::Transition {
+        id: filmcraft_project::TransitionId(997),
+        effect: filmcraft_project::find_effect("cross_zoom").unwrap().instance(),
+        start: rate.tick_of(18),
+        duration: rate.tick_of(12),
+        from: Some(a),
+        to: Some(b),
+        align: Default::default(),
+        reverse: false,
+    });
+    let start = rate.tick_of(18);
+    let duration = rate.tick_of(12);
+    let opts = RenderOptions::default();
+    for progress in [0.1, 0.5, 0.9] {
+        let t = filmcraft_time::Tick(start.0 + (duration.0 as f64 * progress) as i64);
+        assert!(!plan::is_cpu_frame(&p, seq, t, opts, plan::DeviceCaps::ALL), "progress {progress}");
+        let plan = plan::plan_frame(&p, seq, t, opts, plan::DeviceCaps::ALL, &map);
+        assert!(matches!(plan, plan::FramePlan::Composite { .. }), "progress {progress}: expected a GPU composite, got a CPU image");
+        let got = plan::execute_cpu(&plan);
+        let reference = render_sequence(&p, seq, t, opts, &map);
+        assert_eq!((got.w, got.h), (reference.w, reference.h), "progress {progress}");
+        let max = max_px_diff(&got.px, &reference.px);
+        assert!(max < 1e-5, "progress {progress}: max diff {max}");
+    }
+}
+
+#[test]
+fn lens_blur_plan_matches_reference_at_progress_fractions() {
+    let (mut p, red, ocean, seq, map) = setup();
+    place(&mut p, seq, 0, ocean, 0, 48);
+    let a = place(&mut p, seq, 1, red, 0, 24);
+    let b = place(&mut p, seq, 1, ocean, 24, 24);
+    let rate = FrameRate::FPS_24;
+    p.sequence_mut(seq).unwrap().video_tracks[1].transitions.push(filmcraft_project::Transition {
+        id: filmcraft_project::TransitionId(997),
+        effect: filmcraft_project::find_effect("lens_blur").unwrap().instance(),
+        start: rate.tick_of(18),
+        duration: rate.tick_of(12),
+        from: Some(a),
+        to: Some(b),
+        align: Default::default(),
+        reverse: false,
+    });
+    let start = rate.tick_of(18);
+    let duration = rate.tick_of(12);
+    let opts = RenderOptions::default();
+    for progress in [0.1, 0.5, 0.9] {
+        let t = filmcraft_time::Tick(start.0 + (duration.0 as f64 * progress) as i64);
+        assert!(!plan::is_cpu_frame(&p, seq, t, opts, plan::DeviceCaps::ALL), "progress {progress}");
+        let plan = plan::plan_frame(&p, seq, t, opts, plan::DeviceCaps::ALL, &map);
+        assert!(matches!(plan, plan::FramePlan::Composite { .. }), "progress {progress}: expected a GPU composite, got a CPU image");
+        let got = plan::execute_cpu(&plan);
+        let reference = render_sequence(&p, seq, t, opts, &map);
+        assert_eq!((got.w, got.h), (reference.w, reference.h), "progress {progress}");
+        let max = max_px_diff(&got.px, &reference.px);
+        assert!(max < 1e-5, "progress {progress}: max diff {max}");
+    }
+}
+
+#[test]
+fn free_edge_lens_blur_plan_keeps_the_clip_blend_mode_over_another_track() {
+    let (mut p, red, ocean, seq, map) = setup();
+    // a visible lower track the upper clip has to darken, and a Multiply clip fading from nothing
+    place(&mut p, seq, 0, ocean, 0, 48);
+    let a = place(&mut p, seq, 1, red, 0, 48);
+    let rate = FrameRate::FPS_24;
+    let s = p.sequence_mut(seq).unwrap();
+    let (_, it) = s.find_item_mut(a).unwrap();
+    it.effect_mut("opacity").unwrap().param_mut("blend").unwrap().value = ParamValue::Choice(Blend::Multiply.index());
+    s.video_tracks[1].transitions.push(filmcraft_project::Transition {
+        id: filmcraft_project::TransitionId(997),
+        effect: filmcraft_project::find_effect("lens_blur").unwrap().instance(),
+        start: rate.tick_of(18),
+        duration: rate.tick_of(12),
+        from: Some(a),
+        to: None,
+        align: Default::default(),
+        reverse: false,
+    });
+    let start = rate.tick_of(18);
+    let duration = rate.tick_of(12);
+    let opts = RenderOptions::default();
+    for progress in [0.1, 0.5, 0.9] {
+        let t = filmcraft_time::Tick(start.0 + (duration.0 as f64 * progress) as i64);
+        assert!(!plan::is_cpu_frame(&p, seq, t, opts, plan::DeviceCaps::ALL), "progress {progress}");
+        let plan = plan::plan_frame(&p, seq, t, opts, plan::DeviceCaps::ALL, &map);
+        let plan::FramePlan::Composite { steps, .. } = &plan else { panic!("progress {progress}: expected a GPU composite, got a CPU image") };
+        let blend = steps
+            .iter()
+            .find_map(|s| match s {
+                plan::PlanStep::Transition { blend, .. } => Some(*blend),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("progress {progress}: no transition step"));
+        // the single participating clip's mode, not Normal: Normal would draw over the ocean
+        // instead of darkening it
+        assert_eq!(blend, Blend::Multiply, "progress {progress}");
+        let got = plan::execute_cpu(&plan);
+        let reference = render_sequence(&p, seq, t, opts, &map);
+        assert_eq!((got.w, got.h), (reference.w, reference.h), "progress {progress}");
+        let max = max_px_diff(&got.px, &reference.px);
+        assert!(max < 1e-5, "progress {progress}: max diff {max}");
+    }
+}
+
+#[test]
+fn nested_free_edge_multiply_transition_does_not_blend_with_the_parent() {
+    let (mut p, red, ocean, seq, map) = setup();
+    let rate = FrameRate::FPS_24;
+    // the nest: a Multiply clip fading to nothing with Lens Blur, alone on its track
+    let inner = p.new_sequence("inner", SequenceSettings { width: 320, height: 180, frame_rate: rate, ..Default::default() }, 1, 0, None);
+    let a = place(&mut p, inner, 0, red, 0, 48);
+    let s = p.sequence_mut(inner).unwrap();
+    let (_, it) = s.find_item_mut(a).unwrap();
+    it.effect_mut("opacity").unwrap().param_mut("blend").unwrap().value = ParamValue::Choice(Blend::Multiply.index());
+    s.video_tracks[0].transitions.push(filmcraft_project::Transition {
+        id: filmcraft_project::TransitionId(996),
+        effect: filmcraft_project::find_effect("lens_blur").unwrap().instance(),
+        start: rate.tick_of(18),
+        duration: rate.tick_of(12),
+        from: Some(a),
+        to: None,
+        align: Default::default(),
+        reverse: false,
+    });
+    // the parent: a visible lower track under the nested clip (Normal)
+    place(&mut p, seq, 0, ocean, 0, 48);
+    place(&mut p, seq, 1, inner, 0, 48);
+    let opts = RenderOptions::default();
+    for progress in [0.1, 0.5, 0.9] {
+        let t = filmcraft_time::Tick(rate.tick_of(18).0 + (rate.tick_of(12).0 as f64 * progress) as i64);
+        let plan = plan::plan_frame(&p, seq, t, opts, plan::DeviceCaps::ALL, &map);
+        let got = plan::execute_cpu(&plan);
+        let reference = render_sequence(&p, seq, t, opts, &map);
+        assert_eq!((got.w, got.h), (reference.w, reference.h), "progress {progress}");
+        // the nest is drawn alone and composited Normal: the ocean under it is covered, not multiplied
+        let max = max_px_diff(&got.px, &reference.px);
+        assert!(max < 1e-5, "progress {progress}: max diff {max}");
+    }
+}
+
+#[test]
+fn nested_two_sided_transition_with_a_disabled_clip_keeps_the_other_clips_mode_isolated() {
+    let (mut p, red, ocean, seq, map) = setup();
+    let rate = FrameRate::FPS_24;
+    // the nest: a Multiply clip, then a disabled clip, joined by a two-sided Lens Blur
+    let inner = p.new_sequence("inner", SequenceSettings { width: 320, height: 180, frame_rate: rate, ..Default::default() }, 1, 0, None);
+    let a = place(&mut p, inner, 0, red, 0, 24);
+    let b = place(&mut p, inner, 0, ocean, 24, 24);
+    let s = p.sequence_mut(inner).unwrap();
+    s.find_item_mut(a).unwrap().1.effect_mut("opacity").unwrap().param_mut("blend").unwrap().value = ParamValue::Choice(Blend::Multiply.index());
+    s.find_item_mut(b).unwrap().1.enabled = false;
+    s.video_tracks[0].transitions.push(filmcraft_project::Transition {
+        id: filmcraft_project::TransitionId(995),
+        effect: filmcraft_project::find_effect("lens_blur").unwrap().instance(),
+        start: rate.tick_of(18),
+        duration: rate.tick_of(12),
+        from: Some(a),
+        to: Some(b),
+        align: Default::default(),
+        reverse: false,
+    });
+    place(&mut p, seq, 0, ocean, 0, 48);
+    place(&mut p, seq, 1, inner, 0, 48);
+    let opts = RenderOptions::default();
+    for progress in [0.1, 0.5, 0.9] {
+        let t = filmcraft_time::Tick(rate.tick_of(18).0 + (rate.tick_of(12).0 as f64 * progress) as i64);
+        let plan = plan::plan_frame(&p, seq, t, opts, plan::DeviceCaps::ALL, &map);
+        let got = plan::execute_cpu(&plan);
+        let reference = render_sequence(&p, seq, t, opts, &map);
+        assert_eq!((got.w, got.h), (reference.w, reference.h), "progress {progress}");
+        let max = max_px_diff(&got.px, &reference.px);
+        assert!(max < 1e-5, "progress {progress}: max diff {max}");
+    }
+}
+
+#[test]
+fn directional_blur_plan_matches_reference_at_progress_fractions() {
+    let (mut p, red, ocean, seq, map) = setup();
+    place(&mut p, seq, 0, ocean, 0, 48);
+    let a = place(&mut p, seq, 1, red, 0, 24);
+    let b = place(&mut p, seq, 1, ocean, 24, 24);
+    let rate = FrameRate::FPS_24;
+    p.sequence_mut(seq).unwrap().video_tracks[1].transitions.push(filmcraft_project::Transition {
+        id: filmcraft_project::TransitionId(997),
+        effect: filmcraft_project::find_effect("directional_blur_transition").unwrap().instance(),
+        start: rate.tick_of(18),
+        duration: rate.tick_of(12),
+        from: Some(a),
+        to: Some(b),
+        align: Default::default(),
+        reverse: false,
+    });
+    let start = rate.tick_of(18);
+    let duration = rate.tick_of(12);
+    let opts = RenderOptions::default();
+    for progress in [0.1, 0.5, 0.9] {
+        let t = filmcraft_time::Tick(start.0 + (duration.0 as f64 * progress) as i64);
+        assert!(!plan::is_cpu_frame(&p, seq, t, opts, plan::DeviceCaps::ALL), "progress {progress}");
+        let plan = plan::plan_frame(&p, seq, t, opts, plan::DeviceCaps::ALL, &map);
+        assert!(matches!(plan, plan::FramePlan::Composite { .. }), "progress {progress}: expected a GPU composite, got a CPU image");
+        let got = plan::execute_cpu(&plan);
+        let reference = render_sequence(&p, seq, t, opts, &map);
+        assert_eq!((got.w, got.h), (reference.w, reference.h), "progress {progress}");
+        let max = max_px_diff(&got.px, &reference.px);
+        assert!(max < 1e-5, "progress {progress}: max diff {max}");
+    }
+}
+
+#[test]
+fn blur_dissolve_plan_matches_reference_at_progress_fractions() {
+    let (mut p, red, ocean, seq, map) = setup();
+    place(&mut p, seq, 0, ocean, 0, 48);
+    let a = place(&mut p, seq, 1, red, 0, 24);
+    let b = place(&mut p, seq, 1, ocean, 24, 24);
+    let rate = FrameRate::FPS_24;
+    // The default 40 px blur (sigma 20) is planned on the GPU: the two sides carry the same
+    // Gaussian passes the CPU runs (sa / sb), the shader just lerps.
+    let effect = filmcraft_project::find_effect("blur_dissolve").unwrap().instance();
+    p.sequence_mut(seq).unwrap().video_tracks[1].transitions.push(filmcraft_project::Transition {
+        id: filmcraft_project::TransitionId(998),
+        effect,
+        start: rate.tick_of(18),
+        duration: rate.tick_of(12),
+        from: Some(a),
+        to: Some(b),
+        align: Default::default(),
+        reverse: false,
+    });
+    let start = rate.tick_of(18);
+    let duration = rate.tick_of(12);
+    let opts = RenderOptions::default();
+    for progress in [0.1, 0.5, 0.9] {
+        let t = filmcraft_time::Tick(start.0 + (duration.0 as f64 * progress) as i64);
+        assert!(!plan::is_cpu_frame(&p, seq, t, opts, plan::DeviceCaps::ALL), "progress {progress}");
+        let plan = plan::plan_frame(&p, seq, t, opts, plan::DeviceCaps::ALL, &map);
+        assert!(matches!(plan, plan::FramePlan::Composite { .. }), "progress {progress}: expected a GPU composite, got a CPU image");
+        let got = plan::execute_cpu(&plan);
+        let reference = render_sequence(&p, seq, t, opts, &map);
+        assert_eq!((got.w, got.h), (reference.w, reference.h), "progress {progress}");
+        let max = max_px_diff(&got.px, &reference.px);
+        assert!(max < 1e-5, "progress {progress}: max diff {max}");
+    }
+}
+
+#[test]
+fn blur_dissolve_with_a_real_blur_stays_on_the_cpu_without_an_effect_stage() {
+    // The default 40 px blur (sigma 20) plans on the GPU only on a device that runs the effect
+    // stage; without one the honest fallback is a CPU frame, which is what the planner says.
+    let (mut p, red, ocean, seq, _map) = setup();
+    place(&mut p, seq, 0, ocean, 0, 48);
+    let a = place(&mut p, seq, 1, red, 0, 24);
+    let b = place(&mut p, seq, 1, ocean, 24, 24);
+    let rate = FrameRate::FPS_24;
+    let effect = filmcraft_project::find_effect("blur_dissolve").unwrap().instance();
+    p.sequence_mut(seq).unwrap().video_tracks[1].transitions.push(filmcraft_project::Transition {
+        id: filmcraft_project::TransitionId(997),
+        effect,
+        start: rate.tick_of(18),
+        duration: rate.tick_of(12),
+        from: Some(a),
+        to: Some(b),
+        align: Default::default(),
+        reverse: false,
+    });
+    let t = rate.tick_of(24);
+    let opts = RenderOptions::default();
+    assert!(!plan::is_cpu_frame(&p, seq, t, opts, plan::DeviceCaps::ALL), "an effect-stage device plans blur_dissolve");
+    assert!(plan::is_cpu_frame(&p, seq, t, opts, plan::DeviceCaps::NONE), "no effect stage: blur_dissolve stays a CPU frame");
+    let plan = plan::plan_frame(&p, seq, t, opts, plan::DeviceCaps::NONE, &SourceMap::default());
+    assert!(matches!(plan, plan::FramePlan::Image(_)), "expected a CPU image without an effect stage");
+}
+
+/// At the first frame of a Blur Dissolve only one side is blended and its sigma is 0 (or the
+/// other side is not blended at all), so no blur runs: a device without the effect stage still
+/// plans it on the GPU, forward and reversed. The midpoint stays a CPU frame there.
+#[test]
+fn blur_dissolve_without_an_active_blur_plans_on_the_gpu_without_an_effect_stage() {
+    for reverse in [false, true] {
+        let (mut p, red, ocean, seq, _map) = setup();
+        place(&mut p, seq, 0, ocean, 0, 48);
+        let a = place(&mut p, seq, 1, red, 0, 24);
+        let b = place(&mut p, seq, 1, ocean, 24, 24);
+        let rate = FrameRate::FPS_24;
+        let effect = filmcraft_project::find_effect("blur_dissolve").unwrap().instance();
+        p.sequence_mut(seq).unwrap().video_tracks[1].transitions.push(filmcraft_project::Transition {
+            id: filmcraft_project::TransitionId(996),
+            effect,
+            start: rate.tick_of(18),
+            duration: rate.tick_of(12),
+            from: Some(a),
+            to: Some(b),
+            align: Default::default(),
+            reverse,
+        });
+        let opts = RenderOptions::default();
+        assert!(!plan::is_cpu_frame(&p, seq, rate.tick_of(18), opts, plan::DeviceCaps::NONE), "reverse={reverse}: no blur at the first frame");
+        assert!(plan::is_cpu_frame(&p, seq, rate.tick_of(24), opts, plan::DeviceCaps::NONE), "reverse={reverse}: the midpoint blurs");
+    }
+}
+
+#[test]
+fn blur_dissolve_with_a_non_finite_blur_stays_on_the_cpu() {
+    let (mut p, red, ocean, seq, map) = setup();
+    place(&mut p, seq, 0, ocean, 0, 48);
+    let a = place(&mut p, seq, 1, red, 0, 24);
+    let b = place(&mut p, seq, 1, ocean, 24, 24);
+    let rate = FrameRate::FPS_24;
+    // A non-finite blur would be clamped to 0.0 by the CPU as well; the honest fallback stays.
+    let mut effect = filmcraft_project::find_effect("blur_dissolve").unwrap().instance();
+    effect.param_mut("blur").unwrap().value = filmcraft_project::ParamValue::Float(f64::NAN);
+    p.sequence_mut(seq).unwrap().video_tracks[1].transitions.push(filmcraft_project::Transition {
+        id: filmcraft_project::TransitionId(999),
+        effect,
+        start: rate.tick_of(18),
+        duration: rate.tick_of(12),
+        from: Some(a),
+        to: Some(b),
+        align: Default::default(),
+        reverse: false,
+    });
+    let t = rate.tick_of(24);
+    let opts = RenderOptions::default();
+    assert!(plan::is_cpu_frame(&p, seq, t, opts, plan::DeviceCaps::ALL), "non-finite blur: stays a CPU frame");
+    let plan = plan::plan_frame(&p, seq, t, opts, plan::DeviceCaps::ALL, &map);
+    assert!(matches!(plan, plan::FramePlan::Image(_)), "expected a CPU image, got a GPU plan");
+}
+
+#[test]
+fn flare_plan_matches_reference_at_progress_fractions() {
+    let (mut p, red, ocean, seq, map) = setup();
+    place(&mut p, seq, 0, ocean, 0, 48);
+    let a = place(&mut p, seq, 1, red, 0, 24);
+    let b = place(&mut p, seq, 1, ocean, 24, 24);
+    let rate = FrameRate::FPS_24;
+    p.sequence_mut(seq).unwrap().video_tracks[1].transitions.push(filmcraft_project::Transition {
+        id: filmcraft_project::TransitionId(997),
+        effect: filmcraft_project::find_effect("flare").unwrap().instance(),
+        start: rate.tick_of(18),
+        duration: rate.tick_of(12),
+        from: Some(a),
+        to: Some(b),
+        align: Default::default(),
+        reverse: false,
+    });
+    let start = rate.tick_of(18);
+    let duration = rate.tick_of(12);
+    let opts = RenderOptions::default();
+    for progress in [0.1, 0.5, 0.9] {
+        let t = filmcraft_time::Tick(start.0 + (duration.0 as f64 * progress) as i64);
+        assert!(!plan::is_cpu_frame(&p, seq, t, opts, plan::DeviceCaps::ALL), "progress {progress}");
+        let plan = plan::plan_frame(&p, seq, t, opts, plan::DeviceCaps::ALL, &map);
+        assert!(matches!(plan, plan::FramePlan::Composite { .. }), "progress {progress}: expected a GPU composite, got a CPU image");
+        let got = plan::execute_cpu(&plan);
+        let reference = render_sequence(&p, seq, t, opts, &map);
+        assert_eq!((got.w, got.h), (reference.w, reference.h), "progress {progress}");
+        let max = max_px_diff(&got.px, &reference.px);
+        assert!(max < 1e-5, "progress {progress}: max diff {max}");
+    }
+}
+
+#[test]
+fn flare_plan_stays_cpu_with_non_finite_amount() {
+    let (mut p, red, ocean, seq, map) = setup();
+    place(&mut p, seq, 0, ocean, 0, 48);
+    let a = place(&mut p, seq, 1, red, 0, 24);
+    let b = place(&mut p, seq, 1, ocean, 24, 24);
+    let rate = FrameRate::FPS_24;
+    let mut effect = filmcraft_project::find_effect("flare").unwrap().instance();
+    if let Some(pm) = effect.param_mut("amount") {
+        pm.value = filmcraft_project::ParamValue::Float(f64::NAN);
+    }
+    p.sequence_mut(seq).unwrap().video_tracks[1].transitions.push(filmcraft_project::Transition {
+        id: filmcraft_project::TransitionId(998),
+        effect,
+        start: rate.tick_of(18),
+        duration: rate.tick_of(12),
+        from: Some(a),
+        to: Some(b),
+        align: Default::default(),
+        reverse: false,
+    });
+    let t = rate.tick_of(24);
+    let opts = RenderOptions::default();
+    assert!(plan::is_cpu_frame(&p, seq, t, opts, plan::DeviceCaps::ALL), "non-finite amount: stays a CPU frame");
+    let plan = plan::plan_frame(&p, seq, t, opts, plan::DeviceCaps::ALL, &map);
+    assert!(matches!(plan, plan::FramePlan::Image(_)), "expected a CPU image, got a GPU plan");
+}
+
+#[test]
+fn zoom_blur_plan_matches_reference_at_progress_fractions() {
+    let (mut p, red, ocean, seq, map) = setup();
+    place(&mut p, seq, 0, ocean, 0, 48);
+    let a = place(&mut p, seq, 1, red, 0, 24);
+    let b = place(&mut p, seq, 1, ocean, 24, 24);
+    let rate = FrameRate::FPS_24;
+    p.sequence_mut(seq).unwrap().video_tracks[1].transitions.push(filmcraft_project::Transition {
+        id: filmcraft_project::TransitionId(997),
+        effect: filmcraft_project::find_effect("zoom_blur").unwrap().instance(),
+        start: rate.tick_of(18),
+        duration: rate.tick_of(12),
+        from: Some(a),
+        to: Some(b),
+        align: Default::default(),
+        reverse: false,
+    });
+    let start = rate.tick_of(18);
+    let duration = rate.tick_of(12);
+    let opts = RenderOptions::default();
+    for progress in [0.1, 0.5, 0.9] {
+        let t = filmcraft_time::Tick(start.0 + (duration.0 as f64 * progress) as i64);
+        assert!(!plan::is_cpu_frame(&p, seq, t, opts, plan::DeviceCaps::ALL), "progress {progress}");
+        let plan = plan::plan_frame(&p, seq, t, opts, plan::DeviceCaps::ALL, &map);
+        assert!(matches!(plan, plan::FramePlan::Composite { .. }), "progress {progress}: expected a GPU composite, got a CPU image");
+        let got = plan::execute_cpu(&plan);
+        let reference = render_sequence(&p, seq, t, opts, &map);
+        assert_eq!((got.w, got.h), (reference.w, reference.h), "progress {progress}");
+        let max = max_px_diff(&got.px, &reference.px);
+        assert!(max < 1e-5, "progress {progress}: max diff {max}");
+    }
+}
+
+#[test]
+fn whip_plan_matches_reference_at_progress_fractions() {
+    let (mut p, red, ocean, seq, map) = setup();
+    place(&mut p, seq, 0, ocean, 0, 48);
+    let a = place(&mut p, seq, 1, red, 0, 24);
+    let b = place(&mut p, seq, 1, ocean, 24, 24);
+    let rate = FrameRate::FPS_24;
+    p.sequence_mut(seq).unwrap().video_tracks[1].transitions.push(filmcraft_project::Transition {
+        id: filmcraft_project::TransitionId(998),
+        effect: filmcraft_project::find_effect("whip").unwrap().instance(),
+        start: rate.tick_of(18),
+        duration: rate.tick_of(12),
+        from: Some(a),
+        to: Some(b),
+        align: Default::default(),
+        reverse: false,
+    });
+    let start = rate.tick_of(18);
+    let duration = rate.tick_of(12);
+    let opts = RenderOptions::default();
+    for progress in [0.1, 0.5, 0.9] {
+        let t = filmcraft_time::Tick(start.0 + (duration.0 as f64 * progress) as i64);
+        assert!(!plan::is_cpu_frame(&p, seq, t, opts, plan::DeviceCaps::ALL), "progress {progress}");
+        let plan = plan::plan_frame(&p, seq, t, opts, plan::DeviceCaps::ALL, &map);
+        assert!(matches!(plan, plan::FramePlan::Composite { .. }), "progress {progress}: expected a GPU composite, got a CPU image");
+        let got = plan::execute_cpu(&plan);
+        let reference = render_sequence(&p, seq, t, opts, &map);
+        assert_eq!((got.w, got.h), (reference.w, reference.h), "progress {progress}");
+        let max = max_px_diff(&got.px, &reference.px);
+        assert!(max < 1e-5, "progress {progress}: max diff {max}");
+    }
+}
+
+#[test]
+fn whip_plan_matches_reference_reversed() {
+    let (mut p, red, ocean, seq, map) = setup();
+    place(&mut p, seq, 0, ocean, 0, 48);
+    let a = place(&mut p, seq, 1, red, 0, 24);
+    let b = place(&mut p, seq, 1, ocean, 24, 24);
+    let rate = FrameRate::FPS_24;
+    p.sequence_mut(seq).unwrap().video_tracks[1].transitions.push(filmcraft_project::Transition {
+        id: filmcraft_project::TransitionId(999),
+        effect: filmcraft_project::find_effect("whip").unwrap().instance(),
+        start: rate.tick_of(18),
+        duration: rate.tick_of(12),
+        from: Some(a),
+        to: Some(b),
+        align: Default::default(),
+        reverse: true,
+    });
+    let start = rate.tick_of(18);
+    let duration = rate.tick_of(12);
+    let opts = RenderOptions::default();
+    for progress in [0.1, 0.5, 0.9] {
+        let t = filmcraft_time::Tick(start.0 + (duration.0 as f64 * progress) as i64);
+        assert!(!plan::is_cpu_frame(&p, seq, t, opts, plan::DeviceCaps::ALL), "progress {progress}");
+        let plan = plan::plan_frame(&p, seq, t, opts, plan::DeviceCaps::ALL, &map);
+        assert!(matches!(plan, plan::FramePlan::Composite { .. }), "progress {progress}: expected a GPU composite, got a CPU image");
+        let got = plan::execute_cpu(&plan);
+        let reference = render_sequence(&p, seq, t, opts, &map);
+        let max = max_px_diff(&got.px, &reference.px);
+        assert!(max < 1e-5, "progress {progress}: max diff {max}");
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Whip shader mirror: the transition.wgsl whip() logic transcribed to plain Rust, so the test can
+// pin the exact maths the shader runs against the CPU reference. Line for line: sigmoid ease,
+// bell envelope, len threshold, tap count rule, tap positions, one composite evaluation per corner
+// of the four texels each tap samples, manual bilinear interpolation of the pushed image.
+
+/// Unit direction for a `direction` choice (tx.dir()'s mapping).
+fn whip_dir(choice: u32) -> (f32, f32) {
+    match choice {
+        0 => (0.0, 1.0),
+        1 => (-1.0, 0.0),
+        2 => (0.0, -1.0),
+        _ => (1.0, 0.0),
+    }
+}
+
+fn sigmoid(u: f32) -> f32 {
+    1.0 / (1.0 + (-(u - 0.5) * 14.0).exp())
+}
+
+fn bell(p: f32) -> f32 {
+    let t = 4.0 * p * (1.0 - p);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// One card of the pushed frame (flat card, translate by `offset`); the coverage and bilinear
+/// clamp are the CPU's.
+fn whip_card(img: &Image, offset: (f32, f32), x: f32, y: f32) -> [f32; 4] {
+    let (w, h) = (img.w as f32, img.h as f32);
+    let lx = x - offset.0;
+    let ly = y - offset.1;
+    let edge = lx.min(w - lx).min(ly).min(h - ly);
+    let cov = (edge + 0.5).clamp(0.0, 1.0);
+    if cov <= 0.0 {
+        return [0.0; 4];
+    }
+    let c = img.sample_bilinear_clamped(lx, ly);
+    [c[0] * cov, c[1] * cov, c[2] * cov, c[3] * cov]
+}
+
+/// Everything the two card layers of one whip frame share (the pushed image's inputs).
+struct WhipFrame<'a> {
+    a: &'a Image,
+    b: &'a Image,
+    direction: (f32, f32),
+    travel: f32,
+    e: f32,
+}
+
+/// The pushed image at a screen point: B over A, exactly as `scene()`/`composite()` fold the two
+/// card layers (equal depth, stable order A then B).
+fn whip_pushed(frame: &WhipFrame<'_>, x: f32, y: f32) -> [f32; 4] {
+    let va = whip_card(frame.a, (frame.direction.0 * frame.travel * frame.e, frame.direction.1 * frame.travel * frame.e), x, y);
+    let vb = whip_card(frame.b, (frame.direction.0 * frame.travel * (frame.e - 1.0), frame.direction.1 * frame.travel * (frame.e - 1.0)), x, y);
+    let mut out = [0.0; 4];
+    for k in 0..4 {
+        out[k] = vb[k] + va[k] * (1.0 - vb[3]);
+    }
+    out
+}
+
+/// `sample_bilinear_clamped` on the pushed image at an arbitrary point: the four texel-centre
+/// composites bilinearly interpolated, exactly as the CPU stores the pushed image and samples it.
+fn whip_pushed_sampled(frame: &WhipFrame<'_>, w: usize, h: usize, sx: f32, sy: f32) -> [f32; 4] {
+    let (wf, hf) = (w as f32, h as f32);
+    let fx = (sx - 0.5).clamp(0.0, wf - 1.0);
+    let fy = (sy - 0.5).clamp(0.0, hf - 1.0);
+    let x0 = fx.floor() as usize;
+    let y0 = fy.floor() as usize;
+    let x1 = (x0 + 1).min(w - 1);
+    let y1 = (y0 + 1).min(h - 1);
+    let tx = fx - x0 as f32;
+    let ty = fy - y0 as f32;
+    let v00 = whip_pushed(frame, x0 as f32 + 0.5, y0 as f32 + 0.5);
+    let v01 = whip_pushed(frame, x1 as f32 + 0.5, y0 as f32 + 0.5);
+    let v10 = whip_pushed(frame, x0 as f32 + 0.5, y1 as f32 + 0.5);
+    let v11 = whip_pushed(frame, x1 as f32 + 0.5, y1 as f32 + 0.5);
+    let mut out = [0.0; 4];
+    for k in 0..4 {
+        let top = v00[k] + (v01[k] - v00[k]) * tx;
+        let bot = v10[k] + (v11[k] - v10[k]) * tx;
+        out[k] = top + (bot - top) * ty;
+    }
+    out
+}
+
+/// The WGSL `whip()` in one line-per-line Rust mirror.
+fn whip_shader_mirror_at(a: &Image, b: &Image, direction: (f32, f32), blur_frac: f32, p: f32, x: f32, y: f32) -> [f32; 4] {
+    let w = a.w as f32;
+    let h = a.h as f32;
+    let travel = (direction.0.abs() * w + direction.1.abs() * h).max(1.0);
+    let e = (sigmoid(p) - sigmoid(0.0)) / (sigmoid(1.0) - sigmoid(0.0));
+    let len = blur_frac * bell(p) * travel * 0.18;
+    let frame = WhipFrame { a, b, direction, travel, e };
+    if len < 0.75 {
+        return whip_pushed(&frame, x, y);
+    }
+    let n = ((len * 2.0).abs() * 0.5).ceil() as usize;
+    let n = n.clamp(1, 40);
+    if n <= 1 {
+        return whip_pushed(&frame, x, y);
+    }
+    let dx = direction.0 * len;
+    let dy = direction.1 * len;
+    if dx.abs() + dy.abs() < 0.5 {
+        return whip_pushed(&frame, x, y);
+    }
+    let mut acc = [0.0; 4];
+    for i in 0..n {
+        let t = i as f32 / (n - 1) as f32 * 2.0 - 1.0;
+        let s = whip_pushed_sampled(&frame, a.w, a.h, x + dx * t, y + dy * t);
+        for k in 0..4 {
+            acc[k] += s[k];
+        }
+    }
+    let inv = 1.0 / n as f32;
+    [acc[0] * inv, acc[1] * inv, acc[2] * inv, acc[3] * inv]
+}
+
+fn whip_shader_mirror(a: &Image, b: &Image, direction: (f32, f32), blur_frac: f32, p: f32) -> Image {
+    let mut out = Image::new(a.w, a.h);
+    for y in 0..a.h {
+        for x in 0..a.w {
+            let c = whip_shader_mirror_at(a, b, direction, blur_frac, p, x as f32 + 0.5, y as f32 + 0.5);
+            let i = (y * a.w + x) * 4;
+            out.px[i..i + 4].copy_from_slice(&c);
+        }
+    }
+    out
+}
+
+#[test]
+fn whip_shader_mirror_matches_cpu_at_several_progress() {
+    // A small textured pair (gradients + blocky noise, so bilinear and the blur path move).
+    let (w, h) = (24usize, 16usize);
+    let mut a = Image::new(w, h);
+    let mut b = Image::new(w, h);
+    for y in 0..h {
+        for x in 0..w {
+            let i = (y * w + x) * 4;
+            let u = x as f32 / w as f32;
+            let v = y as f32 / h as f32;
+            a.px[i..i + 4].copy_from_slice(&[u, v, (u + v) * 0.5, 1.0]);
+            b.px[i..i + 4].copy_from_slice(&[(1.0 - u) * (1.0 - v), u * v, ((x * 7 + y * 13) % 5) as f32 / 4.0, 0.9]);
+        }
+    }
+    for &p in &[0.0_f32, 0.1, 0.25, 0.5, 0.75, 0.9, 1.0] {
+        for choice in [0u32, 1, 2, 3] {
+            let direction = whip_dir(choice);
+            let mut e = filmcraft_project::find_effect("whip").unwrap().instance();
+            e.params.insert("direction".to_string(), filmcraft_project::Param::new(filmcraft_project::ParamValue::Choice(choice)));
+            // The CPU path re-clamps p and reads blur (default 80%); the mirror mirrors the same.
+            let cpu = crate::transitions::apply(&e, &a, &b, p);
+            let p = p.clamp(0.0, 1.0);
+            let blur_frac = 0.8;
+            let mine = whip_shader_mirror(&a, &b, direction, blur_frac, p);
+            assert_eq!((cpu.w, cpu.h), (mine.w, mine.h), "progress {p} choice {choice}");
+            let max = max_px_diff(&cpu.px, &mine.px);
+            assert!(max < 1e-4, "progress {p} choice {choice}: max diff {max}");
+        }
+    }
+}
+
+#[test]
+fn radial_blur_plan_matches_reference_at_progress_fractions() {
+    let (mut p, red, ocean, seq, map) = setup();
+    place(&mut p, seq, 0, ocean, 0, 48);
+    let a = place(&mut p, seq, 1, red, 0, 24);
+    let b = place(&mut p, seq, 1, ocean, 24, 24);
+    let rate = FrameRate::FPS_24;
+    p.sequence_mut(seq).unwrap().video_tracks[1].transitions.push(filmcraft_project::Transition {
+        id: filmcraft_project::TransitionId(1000),
+        effect: filmcraft_project::find_effect("radial_blur").unwrap().instance(),
+        start: rate.tick_of(18),
+        duration: rate.tick_of(12),
+        from: Some(a),
+        to: Some(b),
+        align: Default::default(),
+        reverse: false,
+    });
+    let start = rate.tick_of(18);
+    let duration = rate.tick_of(12);
+    let opts = RenderOptions::default();
+    for progress in [0.1, 0.5, 0.9] {
+        let t = filmcraft_time::Tick(start.0 + (duration.0 as f64 * progress) as i64);
+        assert!(!plan::is_cpu_frame(&p, seq, t, opts, plan::DeviceCaps::ALL), "progress {progress}");
+        let plan = plan::plan_frame(&p, seq, t, opts, plan::DeviceCaps::ALL, &map);
+        assert!(matches!(plan, plan::FramePlan::Composite { .. }), "progress {progress}: expected a GPU composite, got a CPU image");
+        let got = plan::execute_cpu(&plan);
+        let reference = render_sequence(&p, seq, t, opts, &map);
+        assert_eq!((got.w, got.h), (reference.w, reference.h), "progress {progress}");
+        let max = max_px_diff(&got.px, &reference.px);
+        assert!(max < 1e-5, "progress {progress}: max diff {max}");
+    }
+}
+
+#[test]
+fn radial_blur_with_non_finite_angle_stays_on_the_cpu() {
+    let (mut p, red, ocean, seq, _map) = setup();
+    place(&mut p, seq, 0, ocean, 0, 48);
+    let a = place(&mut p, seq, 1, red, 0, 24);
+    let b = place(&mut p, seq, 1, ocean, 24, 24);
+    let rate = FrameRate::FPS_24;
+    let mut effect = filmcraft_project::find_effect("radial_blur").unwrap().instance();
+    effect.params.get_mut("angle").unwrap().value = filmcraft_project::ParamValue::Float(f64::NAN);
+    p.sequence_mut(seq).unwrap().video_tracks[1].transitions.push(filmcraft_project::Transition {
+        id: filmcraft_project::TransitionId(1001),
+        effect,
+        start: rate.tick_of(18),
+        duration: rate.tick_of(12),
+        from: Some(a),
+        to: Some(b),
+        align: Default::default(),
+        reverse: false,
+    });
+    let t = rate.tick_of(22);
+    let opts = RenderOptions::default();
+    assert!(plan::is_cpu_frame(&p, seq, t, opts, plan::DeviceCaps::ALL), "non-finite angle stays on the CPU");
+}
+
+#[test]
+fn earthquake_plan_matches_reference_at_progress_fractions() {
+    let (mut p, red, ocean, seq, map) = setup();
+    place(&mut p, seq, 0, ocean, 0, 48);
+    let a = place(&mut p, seq, 1, red, 0, 24);
+    let b = place(&mut p, seq, 1, ocean, 24, 24);
+    let rate = FrameRate::FPS_24;
+    p.sequence_mut(seq).unwrap().video_tracks[1].transitions.push(filmcraft_project::Transition {
+        id: filmcraft_project::TransitionId(998),
+        effect: filmcraft_project::find_effect("earthquake").unwrap().instance(),
+        start: rate.tick_of(18),
+        duration: rate.tick_of(12),
+        from: Some(a),
+        to: Some(b),
+        align: Default::default(),
+        reverse: false,
+    });
+    let start = rate.tick_of(18);
+    let duration = rate.tick_of(12);
+    let opts = RenderOptions::default();
+    for progress in [0.1, 0.5, 0.9] {
+        let t = filmcraft_time::Tick(start.0 + (duration.0 as f64 * progress) as i64);
+        assert!(!plan::is_cpu_frame(&p, seq, t, opts, plan::DeviceCaps::ALL), "progress {progress}");
+        let plan = plan::plan_frame(&p, seq, t, opts, plan::DeviceCaps::ALL, &map);
+        assert!(matches!(plan, plan::FramePlan::Composite { .. }), "progress {progress}: expected a GPU composite, got a CPU image");
+        let got = plan::execute_cpu(&plan);
+        let reference = render_sequence(&p, seq, t, opts, &map);
+        assert_eq!((got.w, got.h), (reference.w, reference.h), "progress {progress}");
+        let max = max_px_diff(&got.px, &reference.px);
+        assert!(max < 1e-5, "progress {progress}: max diff {max}");
+    }
+}
+
+#[test]
+fn earthquake_gpu_gate_rejects_seeds_at_or_above_f32_exact_integer_limit() {
+    let mut e = filmcraft_project::find_effect("earthquake").unwrap().instance();
+    e.params.get_mut("seed").unwrap().value = filmcraft_project::ParamValue::Float(16_777_215.0);
+    assert!(plan::gpu_transition(&e, 0.5, 1.0, true), "2^24 - 1 is exact in f32");
+    e.params.get_mut("seed").unwrap().value = filmcraft_project::ParamValue::Float(16_777_216.0);
+    assert!(!plan::gpu_transition(&e, 0.5, 1.0, true), "2^24 and above fall back to CPU");
+    e.params.get_mut("seed").unwrap().value = filmcraft_project::ParamValue::Float(16_777_217.0);
+    assert!(!plan::gpu_transition(&e, 0.5, 1.0, true), "2^24 + 1 is not exact in f32");
 }
 
 #[test]

@@ -97,6 +97,18 @@ pub struct GpuCompositor {
     transition_inputs: [Option<(wgpu::Texture, wgpu::TextureView, (u32, u32))>; 2],
     /// A transition with a non-Normal blend is drawn here before blending over the canvas.
     transition_result: Option<(wgpu::Texture, wgpu::TextureView, (u32, u32))>,
+    /// A Blur Dissolve side after its blur (full precision): one per side, so blurring side B
+    /// cannot overwrite side A's result (the effect stage reuses its working textures). Released
+    /// at the outer frame boundary when the frame did not use them.
+    transition_blurred: [Option<(wgpu::Texture, wgpu::TextureView, (u32, u32))>; 2],
+    /// Sides whose Blur Dissolve scratch slot the current frame used (reset at the outer frame
+    /// boundary, so the unused slots are dropped then — the effect stage's usage pattern).
+    blurred_used: [bool; 2],
+    /// Whether the current frame drew a transition result into [`Self::transition_result`]
+    /// (released at the outer frame boundary like the Blur Dissolve slots when it did not).
+    result_used: bool,
+    /// Open frames (a composite nests `render_plan` calls); only the outermost one releases.
+    blurred_frames: u32,
     pub gpu_transitions: u64,
     pub cpu_transitions: u64,
     /// Adjustment layers ([`PlanStep::Adjust`]) run by the effect stage, and frames with one that
@@ -347,6 +359,15 @@ fn fs_export(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
 }
 ";
 
+/// Whether the transition pass draws this Transition step: an effect it has a shader for, with
+/// the parameters the planner accepts ([`filmcraft_render::plan::gpu_transition`]). The simple
+/// dissolves are planned as layers, never as a Transition step, so the pass has no shader for
+/// them; a caller-supplied step of one goes to the CPU.
+fn transition_pass_draws(effect: &filmcraft_project::EffectInstance, progress: f32, scale: f32, has_fx: bool) -> bool {
+    !matches!(effect.effect.as_str(), "cross_dissolve" | "dip_to_black" | "dip_to_white")
+        && filmcraft_render::plan::gpu_transition(effect, progress, scale, has_fx)
+}
+
 impl GpuCompositor {
     pub fn new(device: &wgpu::Device, queue: &wgpu::Queue) -> Self {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -546,6 +567,10 @@ impl GpuCompositor {
             transition: transition::TransitionStage::new(device),
             transition_inputs: [None, None],
             transition_result: None,
+            transition_blurred: [None, None],
+            blurred_used: [false, false],
+            result_used: false,
+            blurred_frames: 0,
             gpu_transitions: 0,
             cpu_transitions: 0,
             gpu_adjustments: 0,
@@ -876,7 +901,33 @@ impl GpuCompositor {
         self.render_plan(plan, prep, true, true)
     }
 
+    /// One composited frame. The Blur Dissolve scratch slots and the isolated transition result
+    /// are the only large, lazily created textures outside the effect stage's pool: track which
+    /// ones the frame used and drop the others at the outer frame boundary (the effect stage's
+    /// pattern).
     fn render_plan(&mut self, plan: &FramePlan, prep: Option<&PreparedPlan>, clear: bool, resolve: bool) -> (wgpu::TextureView, (u32, u32)) {
+        let outer = self.blurred_frames == 0;
+        if outer {
+            self.blurred_used = [false, false];
+            self.result_used = false;
+        }
+        self.blurred_frames = self.blurred_frames.saturating_add(1);
+        let out = self.render_plan_body(plan, prep, clear, resolve);
+        self.blurred_frames = self.blurred_frames.saturating_sub(1);
+        if outer {
+            for (side, used) in self.blurred_used.iter().enumerate() {
+                if !*used {
+                    self.transition_blurred[side] = None;
+                }
+            }
+            if !self.result_used {
+                self.transition_result = None;
+            }
+        }
+        out
+    }
+
+    fn render_plan_body(&mut self, plan: &FramePlan, prep: Option<&PreparedPlan>, clear: bool, resolve: bool) -> (wgpu::TextureView, (u32, u32)) {
         let owned;
         let (w, h, layers): (u32, u32, &[PlanLayer]) = match plan {
             FramePlan::Layers { width, height, layers } => (*width as u32, *height as u32, layers.as_slice()),
@@ -1109,7 +1160,10 @@ impl GpuCompositor {
             let plan = FramePlan::Composite { width, height, steps: steps.to_vec() };
             c.render_plan(&FramePlan::Image(filmcraft_render::plan::execute_cpu(&plan)), None, true, resolve)
         };
-        if steps.iter().any(|s| matches!(s, PlanStep::Transition { effect, .. } if !filmcraft_render::plan::gpu_transition(&effect.effect))) {
+        if steps
+            .iter()
+            .any(|s| matches!(s, PlanStep::Transition { effect, progress, scale, .. } if !transition_pass_draws(effect, *progress, *scale, self.fx.is_some())))
+        {
             self.cpu_transitions += 1;
             return cpu(self);
         }
@@ -1137,6 +1191,17 @@ impl GpuCompositor {
                     self.render_plan(&FramePlan::Layers { width, height, layers: layers.clone() }, p, false, false);
                 }
                 PlanStep::Transition { inputs, effect, progress, scale, blend } => {
+                    // Blur Dissolve blurs each side with the same Gaussian passes the effects
+                    // stage runs (the box radii for the side blur, skipped below 0.3 exactly as
+                    // the CPU's `blurred`), then the shader lerps the blurred sides by k.
+                    let side_sigmas = if effect.effect == "blur_dissolve" {
+                        let (sa, sb, k) = transition::blur_dissolve_sides(effect, *progress, *scale);
+                        // a side only takes part in the blend while the lerp still has it in it
+                        // (the CPU blurs it only then — `blur_dissolve` skips side A at k >= 1.0)
+                        Some([(sa, k < 1.0), (sb, k > 0.0)])
+                    } else {
+                        None
+                    };
                     let mut views = [self.dummy.clone(), self.dummy.clone()];
                     for (index, layers) in inputs.iter().enumerate() {
                         let p = children.as_mut().and_then(Iterator::next);
@@ -1145,14 +1210,39 @@ impl GpuCompositor {
                         let (view, _) = self.render_plan(&FramePlan::Layers { width, height, layers: layers.clone() }, p, true, false);
                         std::mem::swap(&mut self.accum, &mut self.transition_inputs[index]);
                         views[index] = view;
+                        if let Some(sigmas) = side_sigmas {
+                            let (sigma, gate) = sigmas[index];
+                            if gate && sigma.is_finite() && sigma > 0.3 {
+                                let (rx, ry) = (transition::gaussian_radii(width as u32, sigma), transition::gaussian_radii(height as u32, sigma));
+                                let ops = vec![filmcraft_render::gpufx::FxOp::Gaussian { rx, ry, repeat: true }];
+                                match self.blur_view(index, &views[index], (width as u32, height as u32), ops) {
+                                    Some(blurred) => views[index] = blurred,
+                                    // a side the GPU cannot blur must not be drawn unblurred
+                                    None => {
+                                        if let Some(f) = self.fx.as_mut() {
+                                            f.end_frame();
+                                        }
+                                        self.cpu_transitions += 1;
+                                        return cpu(self);
+                                    }
+                                }
+                            }
+                        }
                     }
                     let result = if *blend == Blend::Normal {
                         None
                     } else {
+                        self.result_used = true;
                         Some(Self::target(&self.device, &mut self.transition_result, dims.0, dims.1, ACCUM_FORMAT, wgpu::TextureUsages::empty()))
                     };
                     let target = result.as_ref().map_or((&canvas, wgpu::LoadOp::Load), |view| (view, wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)));
-                    self.transition.draw((&self.device, &self.queue), target, [&views[0], &views[1]], dims, effect, (*progress, *scale));
+                    self.transition.draw(
+                        (&self.device, &self.queue),
+                        target,
+                        [&views[0], &views[1]],
+                        dims,
+                        &transition::TransitionDraw { effect, progress: *progress, scale: *scale },
+                    );
                     if let Some(result) = result {
                         self.blend_transition_result(&canvas, &result, dims, *blend);
                     }
@@ -1280,6 +1370,54 @@ impl GpuCompositor {
         }
         self.queue.submit([enc.finish()]);
         Some(())
+    }
+
+    /// Blur a composited transition side (`view`, a `w`×`h` linear premultiplied RGBA image) with
+    /// the effects stage, exactly as the CPU blurs both sides of a Blur Dissolve: the `ops` run
+    /// on the working image (the same box passes as the Gaussian effect) and the result is drawn
+    /// as a full-precision view to sample. None when the device has no effect stage or the image
+    /// does not fit in a working texture (the caller then falls back to the CPU).
+    fn blur_view(&mut self, side: usize, view: &wgpu::TextureView, (w, h): (u32, u32), ops: Vec<filmcraft_render::gpufx::FxOp>) -> Option<wgpu::TextureView> {
+        let rgba = SrcInfo {
+            kind: 1,
+            code_scale: 1.0,
+            code_levels: 1.0,
+            alpha: 0.0,
+            chroma: (w, h),
+            size: (w, h),
+            color: filmcraft_color::ColorInfo::SRGB_FULL,
+            input: None,
+        };
+        let identity = filmcraft_geom::Affine::IDENTITY;
+        let mut su = Self::uniforms(&rgba, &identity, 1.0, Blend::Normal, (w, h));
+        // (the effect source draw's integer decimation: the side is the working image)
+        su[26] = 1.0;
+        let sbuf = self.uniform_buffer(&su);
+        let sbg = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("transition-blur-source"),
+            layout: &self.layer_bgl,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: sbuf.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(view) },
+                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&self.dummy) },
+                wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&self.dummy) },
+                wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(&self.dummy) },
+            ],
+        });
+        let lfx = filmcraft_render::plan::LayerFx { size: (w, h), decimation: 1, turns: 0, ops };
+        let job = self.fx.as_mut()?.job(&self.device, &self.queue, &lfx, sbg, &self.dummy)?;
+        let mut enc = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("transition-blur") });
+        self.fx.as_ref()?.record(&mut enc, &job);
+        // keep the result in this side's own texture: the next side's blur reuses the stage's
+        // working textures
+        let out = Self::target(&self.device, &mut self.transition_blurred[side], w, h, fx::FX_FORMAT, wgpu::TextureUsages::COPY_DST);
+        // the frame used the slot: keep it resident until the outer frame boundary releases
+        // the slots it does not use
+        self.blurred_used[side] = true;
+        let dst = &self.transition_blurred[side].as_ref()?.0;
+        enc.copy_texture_to_texture(job.result_texture.as_image_copy(), dst.as_image_copy(), wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 });
+        self.queue.submit([enc.finish()]);
+        Some(out)
     }
 
     /// Export rendering: `plan` composited into the linear float accumulator and read back as
