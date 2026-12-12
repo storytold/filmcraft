@@ -57,7 +57,7 @@ struct MkvAudio {
 pub struct MkvSource {
     info: MediaInfo,
     bytes: crate::Src,
-    file: MkvFile,
+    file: Arc<MkvFile>,
     vtrack: Option<usize>,
     /// Video codec as an ISO-BMFF sample entry (for the decoder factories).
     ventry: Option<SampleEntry>,
@@ -626,13 +626,8 @@ impl MkvSource {
             let state = Mutex::new(AudioState { decoder: None, packets: HashMap::new(), order: Vec::new(), last_decoded: None, bytes: 0 });
             audios.push(MkvAudio { track: i, state, starts, preroll });
         }
-        // WebM transparency: VP8 / VP9 alpha in each block's BlockAdditional (ID 1)
-        let alpha = vtrack.and_then(|i| file.tracks.get(i)).filter(|t| {
-            matches!(t.codec, Codec::Vp8 | Codec::Vp9 { .. })
-                && t.video.as_ref().is_some_and(|v| v.alpha_mode != 0)
-                && t.samples.iter().any(|s| s.addition.is_some())
-        });
-        let alpha = alpha.map(|t| Arc::new(crate::webm_alpha::AlphaLayer::new(bytes.clone(), t.samples.iter().map(|s| (s.pts, s.addition)))));
+        let file = Arc::new(file);
+        let alpha = vtrack.and_then(|i| crate::webm_alpha::AlphaLayer::new(bytes.clone(), file.clone(), i)).map(Arc::new);
         let snap = vtrack.zip(info.video.as_ref()).is_some_and(|(i, v)| {
             let t = &file.tracks[i];
             let (n, d) = tb(t);
