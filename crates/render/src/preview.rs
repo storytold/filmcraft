@@ -549,13 +549,20 @@ fn transform_load(project: &Project, it: &TrackItem, e: &filmcraft_project::Effe
         crate::vfx::distort::transform_samples(&frame, e, &cx)
     };
     let even = (0..=8).map(|i| it.start + Tick((it.duration.0 as f64 * f64::from(i) / 8.0) as i64));
-    let n = even.chain(keyframe_frames(it, e, seq.settings.frame_rate)).map(samples).max().unwrap_or(1);
+    let rate = seq.settings.frame_rate;
+    let frames = frame_ceil(rate, it.start)..frame_ceil(rate, it.end());
+    let n = even.chain(keyframe_frames(it, [e], rate, &frames)).map(samples).max().unwrap_or(1);
     (n as f64 / 7.0).max(1.0)
 }
 
-/// The frames of a clip on both sides of each keyframe of `e`, and the one in the middle between two keyframes, where
-/// an eased move is fastest. At most [`MOST_KEYFRAME_FRAMES`], spread over them all.
-fn keyframe_frames(it: &TrackItem, e: &filmcraft_project::EffectInstance, rate: FrameRate) -> Vec<Tick> {
+/// The frames of a clip, of those in `within`, on both sides of each keyframe of `effects`, and the one in the middle
+/// between two keyframes, where an eased move is fastest. At most `MOST_KEYFRAME_FRAMES`, spread over them all.
+fn keyframe_frames<'a>(
+    it: &TrackItem,
+    effects: impl IntoIterator<Item = &'a filmcraft_project::EffectInstance>,
+    rate: FrameRate,
+    within: &std::ops::Range<i64>,
+) -> Vec<Tick> {
     const MOST_KEYFRAME_FRAMES: usize = 256;
     let speed = it.speed.abs();
     // the other way round of `TrackItem::effect_time_at`; a held clip shows one time of its effects
@@ -567,7 +574,7 @@ fn keyframe_frames(it: &TrackItem, e: &filmcraft_project::EffectInstance, rate: 
         if it.reverse { it.end() - rel } else { it.start + rel }
     };
     let mut frames = std::collections::BTreeSet::new();
-    for param in e.params.values() {
+    for param in effects.into_iter().flat_map(|e| e.params.values()) {
         let keys: Vec<Tick> = param.keyframes.iter().map(|k| shown(k.time)).collect();
         for &at in &keys {
             let frame = rate.frame_at(at);
@@ -575,9 +582,9 @@ fn keyframe_frames(it: &TrackItem, e: &filmcraft_project::EffectInstance, rate: 
         }
         frames.extend(keys.windows(2).map(|w| rate.frame_at(Tick(w[0].0 / 2 + w[1].0 / 2))));
     }
-    let frames: Vec<Tick> = frames.into_iter().map(|f| rate.tick_of(f)).filter(|t| (it.start..it.end()).contains(t)).collect();
+    frames.retain(|f| within.contains(f));
     let every = frames.len().div_ceil(MOST_KEYFRAME_FRAMES).max(1);
-    frames.into_iter().step_by(every).collect()
+    frames.into_iter().step_by(every).map(|f| rate.tick_of(f)).collect()
 }
 
 fn cpu_layer(project: &Project, it: &TrackItem) -> bool {
@@ -610,11 +617,17 @@ fn blur_load(x: &Transition, seq: &Sequence, on_cpu: bool) -> f64 {
 fn estimate_cost(project: &Project, seq: &Sequence, layers: &[Layer], frames: std::ops::Range<i64>) -> f64 {
     let px = (seq.settings.width as f64 * seq.settings.height as f64) / HD_PIXELS;
     // an HDR or wide-gamut sequence is composited on the CPU, and so is a frame with one layer the GPU cannot draw
-    // (`plan::plan_frame`). That can change within a segment, with a keyframe on another layer. Only a blurred Push
-    // costs more for it.
-    let layered = |frame: i64| crate::plan::layered_at(project, seq, seq.settings.frame_rate.tick_of(frame), 1.0, crate::plan::DeviceCaps::ALL);
+    // (`plan::plan_frame`). A segment has the same layers from end to end, so one frame tells that, but an adjustment
+    // layer can change within it, with its keyframes. Only a blurred Push costs more for it.
+    let rate = seq.settings.frame_rate;
+    let layered = || crate::plan::layered_at(project, seq, rate.tick_of(frames.start), 1.0, crate::plan::DeviceCaps::ALL);
+    let stays = |it: &TrackItem| {
+        let keyed = it.effects.iter().any(|e| e.params.values().any(|p| !p.keyframes.is_empty()));
+        let ends = [frames.start, frames.end - 1].map(|f| rate.tick_of(f));
+        !keyed || ends.into_iter().chain(keyframe_frames(it, &it.effects, rate, &frames)).all(|t| crate::plan::adjusts_on_gpu(project, seq, it, t))
+    };
     let push = layers.iter().any(|l| matches!(l, Layer::Transition(_, x, ..) if x.effect.effect == "push" && x.effect.f64_at("motion_blur", Tick::ZERO) > 0.0));
-    let on_cpu = push && (!seq.settings.color.is_plain() || !frames.clone().all(layered));
+    let on_cpu = push && (!seq.settings.color.is_plain() || !layered() || layers.iter().any(|l| matches!(l, Layer::Item(_, it) if !stays(it))));
     let mut total = 0.0;
     for l in layers {
         total += match l {

@@ -439,6 +439,27 @@ fn a_blurred_push_is_marked_for_rendering_when_the_cpu_takes_over_during_it() {
     assert!(blurred.cost_ms > sharp.cost_ms + 200.0, "{} ms, sharp {} ms", blurred.cost_ms, sharp.cost_ms);
 }
 
+/// The GPU draws all of the blurred Push but the one frame in which the layer over it is not opaque.
+#[test]
+fn a_blurred_push_under_an_adjustment_that_dips_for_one_frame_is_marked_for_rendering() {
+    let cost = |dip: f64| {
+        let (mut p, seq) = with_transition("push", Some(50.0));
+        let r = FrameRate::FPS_24;
+        let kind = ItemKind::AdjustmentLayer { width: 1920, height: 1080, rate: r, duration: r.tick_of(96) };
+        let layer = p.add_item("Adjustment Layer", Label::Iris, kind, None);
+        let id = place(&mut p, seq, 1, layer, 0, 96);
+        let (_, it) = p.sequence_mut(seq).unwrap().find_item_mut(id).unwrap();
+        let keys = [(42, 100.0), (43, dip), (44, 100.0)].map(|(f, v)| (it.effect_time_at(r.tick_of(f)), v));
+        let opacity = it.effect_mut("opacity").unwrap().params.get_mut("opacity").unwrap();
+        for (at, v) in keys {
+            opacity.put_keyframe(at, ParamValue::Float(v));
+        }
+        segment_at(&video_segments(&p, seq), 45).unwrap().cost_ms
+    };
+    let (dips, opaque) = (cost(50.0), cost(100.0));
+    assert!(dips > opaque + 200.0, "{dips} ms, opaque throughout {opaque} ms");
+}
+
 #[test]
 fn a_nest_with_a_blurred_transition_is_marked_for_rendering() {
     let cost = |blur: f64| {

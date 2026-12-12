@@ -376,6 +376,12 @@ fn adjustment_ops(project: &Project, seq: &Sequence, it: &TrackItem, t: Tick, sc
         .collect()
 }
 
+/// Whether a device with every capability draws the clip `it` of `seq` at `t` as a layer, as far as the clip itself
+/// decides it: an adjustment layer can need the CPU at some times and not at others ([`adjustment_ops`]).
+pub(crate) fn adjusts_on_gpu(project: &Project, seq: &Sequence, it: &TrackItem, t: Tick) -> bool {
+    !is_adjustment(project, it) || adjustment_ops(project, seq, it, t, 1.0, DeviceCaps::ALL).is_some()
+}
+
 /// Whether the frame of `seq` at `t` and render `scale` can be planned as layers for a device that
 /// runs `caps`: no adjustment layer it can't run ([`adjustment_ops`]) and no transition the
 /// compositor cannot mix itself is showing (a transition into or out of an adjustment layer counts,
