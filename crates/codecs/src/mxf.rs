@@ -404,6 +404,8 @@ pub fn mpeg2_presentation_order<H: AsRef<[u8]>>(heads: impl IntoIterator<Item = 
             structure,
             gop_header: au.gop.is_some(),
             second_field: false,
+            // a frame picture, or a sample that holds both fields of a frame
+            whole_frame: structure == 3 || au.pictures.len() > 1,
         };
         if structure != 3 {
             fields += 1;
@@ -449,7 +451,7 @@ pub fn mpeg2_presentation_order<H: AsRef<[u8]>>(heads: impl IntoIterator<Item = 
             unwrapped
         };
         let share = taken.entry(key).or_insert(0);
-        *share += if p.structure == 3 { 2 } else { 1 };
+        *share += if p.whole_frame { 2 } else { 1 };
         if *share > 2 {
             return None;
         }
@@ -475,6 +477,8 @@ struct StoredPicture {
     structure: u8,
     gop_header: bool,
     second_field: bool,
+    /// The sample holds a whole frame: a frame picture or both fields of one.
+    whole_frame: bool,
 }
 
 impl StoredPicture {
@@ -1238,6 +1242,15 @@ mod tests {
         // stored I(0) P(1024) B(1)..B(1023) with no GOP header: the P picture's reference wraps to
         // the I picture's, so the B pictures cannot be placed and the track keeps stored order
         let heads = [(0u16, 1u8), (0, 2)].into_iter().chain((1..1024).map(|r| (r, 3))).map(|(r, t)| mpeg2_head(None, r, t));
+        assert_eq!(mpeg2_presentation_order(heads), None);
+    }
+
+    #[test]
+    fn whole_field_pairs_whose_references_wrap_keep_stored_order() {
+        // each sample holds both fields of a frame: stored I(0) P(1024) B(1)..B(1023) with no GOP
+        // header, so the P pair wraps onto the I pair's reference and the track keeps stored order
+        let pair = |r, t| [mpeg2_field_head(r, t, 1), mpeg2_field_head(r, t, 2)].concat();
+        let heads = [(0u16, 1u8), (0, 2)].into_iter().chain((1..1024).map(|r| (r, 3))).map(|(r, t)| pair(r, t));
         assert_eq!(mpeg2_presentation_order(heads), None);
     }
 
