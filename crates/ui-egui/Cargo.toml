@@ -17,6 +17,7 @@ craft = { workspace = true, features = [
     "automation",
     "platform",
     "platform-clipboard",
+    "platform-diagnostics",
     "window",
     "theme-store",
     "font-manager",
