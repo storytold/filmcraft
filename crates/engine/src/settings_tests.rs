@@ -226,6 +226,23 @@ fn prefs_persist_through_the_data_directory() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Audio during scrubbing goes off once for a file from before it was off by default; turned on after that, it stays on.
+#[test]
+fn an_older_files_scrub_audio_goes_off_once() {
+    let dir = tmp_dir("prefs-scrub-audio");
+    let path = dir.join("preferences.json");
+    let older = json!({"version": 2, "audio": {"scrubAudio": true, "minimumTimeMs": 40}});
+    std::fs::write(&path, older.to_string()).unwrap();
+    let mut s = Session::default();
+    s.start_autosave(crate::autosave::AutosaveConfig::new(&dir)).unwrap();
+    assert!(!s.prefs.audio.scrub_audio);
+    assert_eq!(s.prefs.audio.minimum_time_ms, 40, "the other settings are kept");
+    s.execute("audio.toggleScrubbing", json!({})).unwrap();
+    s.shutdown();
+    assert!(Preferences::load(&path).audio.scrub_audio, "the user's own choice is kept");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn v1_preferences_migrate_and_bad_values_are_repaired() {
     let dir = tmp_dir("prefs-migrate");

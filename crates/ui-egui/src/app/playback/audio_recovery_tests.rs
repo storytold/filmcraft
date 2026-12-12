@@ -494,9 +494,9 @@ fn playback_gives_the_scrub_device_back_before_it_opens_its_stream() {
     app.scrub_out = Some(Box::new(RecordingScrubOut(log.clone())));
     app.audio = Some(Box::new(LoggedDevice(log.events.clone())));
     // A scrub: the playhead moves under a held button, and a grain plays on the scrub output.
-    app.scrub_tick(0.0, true);
+    app.scrub_tick(0.0, true, false);
     app.session.set_playhead(filmcraft_time::Tick::from_seconds_f64(2.0));
-    assert!(app.scrub_tick(0.02, true), "the scrub stream is open");
+    assert!(app.scrub_tick(0.02, true, false), "the scrub stream is open");
     app.play(1.0);
     app.end_preroll(0.0);
     let events = log.events.lock().unwrap().clone();
