@@ -105,7 +105,7 @@ pub(crate) fn param_row(app: &mut FilmcraftApp, b: &mut RowsBuild, at: ParamAt<'
     let pkey = mask.map_or_else(|| pd.id.to_owned(), |m| format!("mask{m}.{}", pd.id));
     let graph = graph_key(clip, idx, &pkey);
     let graphable = is_graphable(&param.value);
-    let enabled = mask.is_some() || !super::keys::uniform_scale_ignores(it, e, pd.id, mt);
+    let enabled = mask.is_some() || !super::keys::uniform_scale_ignores(app.session.active_sequence(), it, e, pd.id, mt);
     let animated = param.is_animated();
     let open = app.ui.expanded_fx.contains(&graph);
     let navigator = (pd.animatable && animated)

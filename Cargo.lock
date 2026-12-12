@@ -4297,6 +4297,7 @@ dependencies = [
  "filmcraft-audio-dsp",
  "filmcraft-captions",
  "filmcraft-color",
+ "filmcraft-edit",
  "filmcraft-frame",
  "filmcraft-geom",
  "filmcraft-media",

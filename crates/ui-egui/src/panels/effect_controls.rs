@@ -81,12 +81,13 @@ pub(crate) fn select_all_keyframes(app: &mut FilmcraftApp) -> bool {
     }
     let mut keys = Vec::new();
     let ph = app.session.playhead();
+    let seq = app.session.active_sequence();
     for (clip, it, _) in selected_clips(app) {
         let mt = effect_time_now(&it, ph);
         for (effect, e) in it.effects.iter().enumerate() {
             let key = |param: &str, mask, time| KeyframeRef { clip: clip.0, effect, param: param.to_string(), mask, time };
             // not a disabled row's (Scale Width while Uniform Scale is on)
-            for (param, p) in e.params.iter().filter(|(param, _)| !keys::uniform_scale_ignores(&it, e, param, mt)) {
+            for (param, p) in e.params.iter().filter(|(param, _)| !keys::uniform_scale_ignores(seq, &it, e, param, mt)) {
                 keys.extend(p.keyframes.iter().map(|kf| key(param, None, kf.time)));
             }
             for (m, mask) in e.masks.iter().enumerate() {
@@ -927,7 +928,7 @@ mod uniform_scale_tests {
             for (case, it) in variants(idx) {
                 let e = &it.effects[idx];
                 let render = render_ignores_scale_width(&seq, &it, idx, mt);
-                assert_eq!(keys::uniform_scale_ignores(&it, e, "scale_width", mt), render, "{} ({case})", e.effect);
+                assert_eq!(keys::uniform_scale_ignores(None, &it, e, "scale_width", mt), render, "{} ({case})", e.effect);
             }
         }
         // the render ignores Motion's Scale Width by its stored value, a graphic layer's by the keyframe
@@ -935,7 +936,7 @@ mod uniform_scale_tests {
         assert!(!render_ignores_scale_width(&seq, &variants(layer)[0].1, layer, mt));
         // Transform (`gpufx`, `vfx::distort`): the stored value, missing or non-boolean = off
         for ((case, it), render) in variants(transform).into_iter().zip([true, false, false]) {
-            assert_eq!(keys::uniform_scale_ignores(&it, &it.effects[transform], "scale_width", mt), render, "transform ({case})");
+            assert_eq!(keys::uniform_scale_ignores(None, &it, &it.effects[transform], "scale_width", mt), render, "transform ({case})");
         }
     }
 }

@@ -25,7 +25,7 @@ use filmcraft_project::gtemplate::{
     layer_uid,
 };
 use filmcraft_project::{ClipId, EffectInstance, ItemId, ItemKind, Label, ParamValue, Project, TrackItem};
-use filmcraft_render::graphic_clip::{item_layer_specs, layer_bounds};
+use filmcraft_render::graphic_clip::{item_layer_specs_in_span, layer_bounds, responsive_through_span};
 use filmcraft_time::Tick;
 use serde_json::{Value, json};
 
@@ -757,7 +757,8 @@ fn pin_layer(s: &mut Session, p: &Value) -> Result<Value> {
     if let Some(m) = rest.graphic.as_mut() {
         m.roll.mode = RollMode::Off;
     }
-    let shown = item_layer_specs(&rest, mt, size);
+    let span = s.active_sequence().and_then(|seq| responsive_through_span(seq, &it));
+    let shown = item_layer_specs_in_span(&rest, mt, size, span);
     let bounds_of = |e: usize| shown.iter().find(|(x, _)| *x == e).map(|(_, sp)| layer_bounds(sp));
     let own = bounds_of(ei).ok_or_else(|| bad("graphics.pin", "bad layer"))?;
     let pin = match target {

@@ -348,7 +348,7 @@ impl CanvasTool for SelectionTool {
                     // from where the layer is now: playback or an edit may have moved it since the press
                     let Some(now) = self.scene.layers.iter().find(|x| x.clip == layer.clip && x.layer == layer.layer) else { return };
                     let p = now.spec.transform.position;
-                    ("graphics.set", json!({"clip": layer.clip.0, "layer": layer.layer, "props": {"position": [p.x + delta.x, p.y + delta.y]}}))
+                    ("graphics.setCanvasPosition", json!({"clip": layer.clip.0, "layer": layer.layer, "position": [p.x + delta.x, p.y + delta.y]}))
                 };
                 self.actions.push(Action::Run(command.into(), params));
             }

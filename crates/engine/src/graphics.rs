@@ -12,7 +12,7 @@ use filmcraft_project::graphic::{
     self, LayerContent, SHAPE_OPTS, ensure_layer_uids, eval_layer, layer_display_name, layer_indices, new_shape_layer, new_text_layer,
 };
 use filmcraft_project::{ClipId, EffectInstance, ItemId, ItemKind, Label, Param, ParamValue, Sequence, TrackKind};
-use filmcraft_render::graphic_clip::{item_layer_specs, layer_local_bounds, layer_quad, text_layout};
+use filmcraft_render::graphic_clip::{graphic_time, item_layer_specs_in_span, layer_local_bounds, layer_quad, responsive_through_span, text_layout};
 use filmcraft_time::{Tick, TimeRange};
 use serde_json::{Value, json};
 
@@ -311,17 +311,23 @@ pub(crate) fn set_props_keyed(
     merge: Option<&str>,
     keyframe: bool,
 ) -> Result<Vec<(String, usize)>> {
-    set_props_on(s, &[(clip, eidx)], props, tl, label, merge, keyframe)
+    set_props_on(s, &[(clip, eidx)], props, PropertyTime::Timeline(tl), label, merge, keyframe)
+}
+
+#[derive(Clone, Copy)]
+enum PropertyTime {
+    Timeline(Tick),
+    Layer(Tick),
 }
 
 /// [`set_props_keyed`] on several layers (each a clip and the effect index of one of its layers)
-/// as one undo step: every layer gets the same values, each at its own clip's media time, and an
+/// as one undo step: every layer gets the same values, at its resolved time, and an
 /// error on any of them changes none (#4625). Returns the first layer's keyframe counts.
 fn set_props_on(
     s: &mut Session,
     targets: &[(ClipId, usize)],
     props: &serde_json::Map<String, Value>,
-    tl: Tick,
+    time: PropertyTime,
     label: &str,
     merge: Option<&str>,
     keyframe: bool,
@@ -331,7 +337,10 @@ fn set_props_on(
     s.edit_sequence_as(label, merge, |q, _, _| {
         for (i, &(clip, eidx)) in targets.iter().enumerate() {
             let (_, it) = q.find_item_mut(clip).ok_or(filmcraft_edit::EditError::NoItem(clip))?;
-            let mt = it.source_time_at(tl.clamp(it.start, it.end() - Tick(1)));
+            let mt = match time {
+                PropertyTime::Timeline(tl) => it.source_time_at(tl.clamp(it.start, it.end() - Tick(1))),
+                PropertyTime::Layer(mt) => mt,
+            };
             let e = it.effects.get_mut(eidx).ok_or_else(|| bad("graphics.set", "no such layer"))?;
             let c = apply_props(e, &props, mt, keyframe)?;
             if i == 0 {
@@ -341,6 +350,28 @@ fn set_props_on(
         Ok(())
     })?;
     Ok(counts)
+}
+
+/// Set the Position shown by the Selection tool. An isolated piece keeps its design clock
+/// during this edit. A shared through-edit span can change when the pieces' effects diverge,
+/// so it keeps the existing write behavior until that timing has its own edit contract.
+fn set_canvas_position(s: &mut Session, p: &Value) -> Result<Value> {
+    const ID: &str = "graphics.setCanvasPosition";
+    let clip = target_clip(s, p).ok_or_else(|| bad(ID, "no graphic clip"))?;
+    let (_, effect) = layer_effect_index(s, clip, p)?;
+    let position = vec2_p(p, "position").filter(|v| v.x.is_finite() && v.y.is_finite()).ok_or_else(|| bad(ID, "need `position`: [x,y]"))?;
+    let seq = s.active_sequence().ok_or(EngineError::NoSequence)?;
+    let (_, item) = seq.find_item(clip).ok_or_else(|| bad(ID, "no such clip"))?;
+    let tl = s.playhead();
+    let time = if responsive_through_span(seq, item).is_none() {
+        let mt = item.source_time_at(tl.clamp(item.start, item.end() - Tick(1)));
+        PropertyTime::Layer(graphic_time(item, mt).0)
+    } else {
+        PropertyTime::Timeline(tl)
+    };
+    let props = serde_json::Map::from_iter([("position".into(), json!([position.x, position.y]))]);
+    set_props_on(s, &[(clip, effect)], &props, time, "Change Graphic Property", None, false)?;
+    Ok(Value::Null)
 }
 
 /// Turn a text layer into point text (no box; the lines the box wrapped become real lines) or
@@ -433,7 +464,7 @@ fn list_layers(s: &Session, clip: ClipId) -> Result<Value> {
     };
     let ph = s.playhead();
     let mt = it.source_time_at(ph.clamp(it.start, it.end() - Tick(1)));
-    let shown = item_layer_specs(it, mt, size);
+    let shown = item_layer_specs_in_span(it, mt, size, responsive_through_span(seq, it));
     let layers: Vec<Value> = layer_indices(&it.effects)
         .iter()
         .enumerate()
@@ -501,7 +532,7 @@ fn layer_boxes(s: &Session, clip: ClipId, layers: &[usize]) -> Result<(Vec<(usiz
     };
     let mt = it.source_time_at(s.playhead().clamp(it.start, it.end() - Tick(1)));
     let idx = layer_indices(&it.effects);
-    let shown = item_layer_specs(it, mt, size);
+    let shown = item_layer_specs_in_span(it, mt, size, responsive_through_span(seq, it));
     let mut out = Vec::new();
     for &l in layers {
         let ei = *idx.get(l).ok_or_else(|| bad("graphics.align", format!("no layer {l}")))?;
@@ -1149,7 +1180,7 @@ pub fn commands() -> Vec<CommandSpec> {
                     s.history.merge_key = None;
                 }
                 let keyframe = bool_p(p, "keyframe").unwrap_or(false);
-                let counts = set_props_on(s, &targets, &props, tl, "Change Graphic Property", merge.as_deref(), keyframe)?;
+                let counts = set_props_on(s, &targets, &props, PropertyTime::Timeline(tl), "Change Graphic Property", merge.as_deref(), keyframe)?;
                 // unchanged for a call without `keyframe`: nothing to report
                 if keyframe {
                     Ok(json!({"keyframes": counts.into_iter().map(|(k, n)| (k, json!(n))).collect::<serde_json::Map<_, _>>()}))
@@ -1157,6 +1188,15 @@ pub fn commands() -> Vec<CommandSpec> {
                     Ok(Value::Null)
                 }
             },
+        ),
+        spec(
+            "graphics.setCanvasPosition",
+            "Set Canvas Layer Position",
+            &[],
+            None,
+            r#"{"clip":id?,"layer":n|name?,"position":[x,y] (canvas pixels; an animated standalone graphic writes at its displayed layer time)}"#,
+            has_graphic,
+            set_canvas_position,
         ),
         spec(
             "graphics.setTextType",

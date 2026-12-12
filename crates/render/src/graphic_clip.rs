@@ -14,10 +14,10 @@ use std::sync::{Arc, Mutex, OnceLock};
 use filmcraft_geom::{Affine, Vec2};
 use filmcraft_project::graphic::{LayerContent, LayerSpec, LinearGradient, ShapeProps, Stroke, StrokeStyle, TextProps, eval_layer};
 use filmcraft_project::graphic_design::{GraphicMeta, PinNode, remap_time, resolve_pins, roll_offset};
-use filmcraft_project::{EffectInstance, TrackItem};
+use filmcraft_project::{EffectInstance, Sequence, TrackItem};
 use filmcraft_text::raster::{Xform, apply, fill_into, xform_scale};
 use filmcraft_text::{Align, Caps, Layout, Mask, ParagraphStyle, StrokeKind, StyleRun, TextStyle, layout_rich, mask, render};
-use filmcraft_time::Tick;
+use filmcraft_time::{Tick, TimeRange};
 use rayon::prelude::*;
 
 use crate::graphics::{premul_linear, premul_linear_lerp};
@@ -658,13 +658,59 @@ pub fn graphic_specs(effects: &[EffectInstance], t: Tick, canvas: (u32, u32)) ->
     v
 }
 
+/// Shared source domain for an unmodified, forward 1× responsive graphic across through edits.
+/// A standalone clip or a boundary with a transition keeps its own domain.
+pub fn responsive_through_span(seq: &Sequence, item: &TrackItem) -> Option<TimeRange> {
+    if !item.graphic.as_deref().is_some_and(GraphicMeta::has_responsive_time) || !forward_graphic(item) {
+        return None;
+    }
+    let (track, index) = seq.video_tracks.iter().find_map(|track| {
+        let index = track.items.partition_point(|piece| piece.start < item.start);
+        track.items.get(index).filter(|piece| piece.id == item.id).map(|_| (track, index))
+    })?;
+    let pieces = &track.items;
+    let continues = |left: &TrackItem, right: &TrackItem| {
+        forward_graphic(left)
+            && forward_graphic(right)
+            && left.end() == right.start
+            && left.source_out() == right.source_in
+            && left.graphic == right.graphic
+            && filmcraft_edit::through::is_through_edit(left, right)
+            && !track.transitions.iter().any(|tr| tr.start <= right.start && right.start <= tr.end())
+    };
+    let mut first = index;
+    let mut last = index;
+    while first > 0 && continues(&pieces[first - 1], &pieces[first]) {
+        first -= 1;
+    }
+    while pieces.get(last + 1).is_some_and(|next| continues(&pieces[last], next)) {
+        last += 1;
+    }
+    (first != last).then(|| TimeRange::new(pieces[first].source_in, pieces[last].end() - pieces[first].start))
+}
+
+fn forward_graphic(item: &TrackItem) -> bool {
+    item.speed == 1.0
+        && !item.reverse
+        && item.frame_hold.is_none()
+        && !item.effect("time_remap").is_some_and(|e| e.enabled && e.param("speed").is_some_and(|p| p.is_animated()))
+}
+
 /// The media time at which a graphic clip's layers are read at media time `mt` (Responsive Design
 /// – Time), and the clip-relative time and clip length (media time) for rolls.
 pub fn graphic_time(item: &TrackItem, mt: Tick) -> (Tick, Tick, Tick) {
+    graphic_time_in_span(item, mt, None)
+}
+
+/// Applies the through-edit span to layer keyframes while rolls still use the selected piece.
+pub fn graphic_time_in_span(item: &TrackItem, mt: Tick, span: Option<TimeRange>) -> (Tick, Tick, Tick) {
     let u = mt - item.source_in;
     let d = Tick((item.duration.0 as f64 * item.speed.abs().max(1e-9)).round() as i64);
     let t = match item.graphic.as_deref() {
-        Some(m) if m.has_responsive_time() => remap_time(m, u, d),
+        Some(m) if m.has_responsive_time() => {
+            let (relative, duration) = span.map_or((u, d), |range| (mt - range.start, range.duration));
+            remap_time(m, relative, duration)
+        }
         _ => mt,
     };
     (t, u, d)
@@ -692,7 +738,12 @@ fn content_bounds(specs: &[LayerSpec]) -> Option<[f64; 4]> {
 /// with Responsive Design – Time, pins and the roll / crawl offset applied. Includes hidden
 /// layers (their `enabled` is false).
 pub fn item_layer_specs(item: &TrackItem, mt: Tick, canvas: (u32, u32)) -> Vec<(usize, LayerSpec)> {
-    let (t, u, d) = graphic_time(item, mt);
+    item_layer_specs_in_span(item, mt, canvas, None)
+}
+
+/// Evaluates the shown layers using the same responsive span as sequence rendering.
+pub fn item_layer_specs_in_span(item: &TrackItem, mt: Tick, canvas: (u32, u32), span: Option<TimeRange>) -> Vec<(usize, LayerSpec)> {
+    let (t, u, d) = graphic_time_in_span(item, mt, span);
     let mut idx = Vec::new();
     let mut specs = Vec::new();
     for (i, e) in item.effects.iter().enumerate() {
@@ -725,7 +776,11 @@ pub fn apply_roll(meta: &GraphicMeta, specs: &mut [LayerSpec], u: Tick, d: Tick,
 /// Draw all layers of a graphic clip at media time `mt` onto `out`; `m` maps graphic canvas
 /// pixels to `out` pixels.
 pub fn render_graphic(item: &TrackItem, mt: Tick, canvas: (u32, u32), m: &Affine, out: &mut Image) {
-    let specs: Vec<LayerSpec> = item_layer_specs(item, mt, canvas).into_iter().map(|(_, s)| s).collect();
+    render_graphic_in_span(item, mt, canvas, m, out, None);
+}
+
+pub(crate) fn render_graphic_in_span(item: &TrackItem, mt: Tick, canvas: (u32, u32), m: &Affine, out: &mut Image, span: Option<TimeRange>) {
+    let specs: Vec<LayerSpec> = item_layer_specs_in_span(item, mt, canvas, span).into_iter().map(|(_, s)| s).collect();
     draw_specs(&specs, m, out);
 }
 
@@ -745,8 +800,22 @@ fn draw_specs(specs: &[LayerSpec], m: &Affine, out: &mut Image) {
 
 /// All layers composed into one tight image (for the GPU plan): `(image, x, y)` in output pixels.
 pub fn render_graphic_tight(item: &TrackItem, mt: Tick, canvas: (u32, u32), m: &Affine, w: usize, h: usize) -> Option<(Image, i32, i32)> {
-    let rasters: Vec<Arc<LayerRaster>> =
-        item_layer_specs(item, mt, canvas).iter().filter_map(|(_, spec)| raster_layer_cached(spec, &xform(&m.then_apply(&layer_matrix(spec))), w, h)).collect();
+    render_graphic_tight_in_span(item, mt, canvas, m, w, h, None)
+}
+
+pub(crate) fn render_graphic_tight_in_span(
+    item: &TrackItem,
+    mt: Tick,
+    canvas: (u32, u32),
+    m: &Affine,
+    w: usize,
+    h: usize,
+    span: Option<TimeRange>,
+) -> Option<(Image, i32, i32)> {
+    let rasters: Vec<Arc<LayerRaster>> = item_layer_specs_in_span(item, mt, canvas, span)
+        .iter()
+        .filter_map(|(_, spec)| raster_layer_cached(spec, &xform(&m.then_apply(&layer_matrix(spec))), w, h))
+        .collect();
     let x0 = rasters.iter().map(|r| r.x).min()?.max(0);
     let y0 = rasters.iter().map(|r| r.y).min()?.max(0);
     let x1 = rasters.iter().map(|r| r.x + r.img.w as i32).max()?.min(w as i32);

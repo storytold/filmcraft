@@ -7,7 +7,7 @@ use craft::timeline::ui::{KeyEvents, KeyframeId, KeyframeInterpolation, Keyframe
 use craft::ui::contract::{Props as _, Show as _, ShowContainer as _};
 use craft::ui::display::Divider;
 use craft::ui::menu::{Menu, MenuItem};
-use filmcraft_project::{ClipId, EffectInstance, Interpolation, Param, TrackItem};
+use filmcraft_project::{ClipId, EffectInstance, Interpolation, Param, Sequence, TrackItem};
 use filmcraft_time::Tick;
 use serde_json::json;
 
@@ -88,8 +88,8 @@ fn keyframe_exists(it: &TrackItem, k: &KeyframeRef) -> bool {
     param.is_some_and(|p| p.keyframes.iter().any(|kf| kf.time == k.time))
 }
 
-fn keyframe_disabled(it: &TrackItem, k: &KeyframeRef, ph: Tick) -> bool {
-    k.mask.is_none() && it.effects.get(k.effect).is_some_and(|e| uniform_scale_ignores(it, e, &k.param, super::effect_time_now(it, ph)))
+fn keyframe_disabled(seq: &Sequence, it: &TrackItem, k: &KeyframeRef, ph: Tick) -> bool {
+    k.mask.is_none() && it.effects.get(k.effect).is_some_and(|e| uniform_scale_ignores(Some(seq), it, e, &k.param, super::effect_time_now(it, ph)))
 }
 
 /// Removes keys that no longer exist or cannot be selected on the displayed clips.
@@ -104,7 +104,7 @@ pub(crate) fn prune(app: &mut FilmcraftApp, clips: &[ClipId]) {
         .keyframe_selection
         .iter()
         .filter(|k| {
-            clips.contains(&ClipId(k.clip)) && seq.find_item(ClipId(k.clip)).is_some_and(|(_, it)| keyframe_exists(it, k) && !keyframe_disabled(it, k, ph))
+            clips.contains(&ClipId(k.clip)) && seq.find_item(ClipId(k.clip)).is_some_and(|(_, it)| keyframe_exists(it, k) && !keyframe_disabled(seq, it, k, ph))
         })
         .cloned()
         .collect();
@@ -210,13 +210,14 @@ pub(crate) fn key_menu(app: &mut FilmcraftApp, ui: &mut egui::Ui, opener: &egui:
 /// Motion reads the stored value and defaults to on; Transform reads the stored value and
 /// defaults to off. Graphic layers evaluate keyframes at graphic time and use the definition's
 /// default when the parameter is missing.
-pub(crate) fn uniform_scale_ignores(it: &TrackItem, e: &EffectInstance, param: &str, mt: Tick) -> bool {
+pub(crate) fn uniform_scale_ignores(seq: Option<&Sequence>, it: &TrackItem, e: &EffectInstance, param: &str, mt: Tick) -> bool {
     if param != "scale_width" {
         return false;
     }
     let uniform = e.param("uniform_scale");
     if filmcraft_project::graphic::is_layer(e) {
-        let t = filmcraft_render::graphic_clip::graphic_time(it, mt).0;
+        let span = seq.and_then(|seq| filmcraft_render::graphic_clip::responsive_through_span(seq, it));
+        let t = filmcraft_render::graphic_clip::graphic_time_in_span(it, mt, span).0;
         let value = match uniform {
             Some(p) => Some(p.value_at(t)),
             None => e.def().and_then(|d| d.param("uniform_scale")).map(|d| d.default.clone()),
