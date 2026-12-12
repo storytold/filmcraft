@@ -191,6 +191,43 @@ fn a_format_shows_its_own_video_and_audio_rows() {
     }
 }
 
+/// A saved 5.1 preset switched to AV1 WebM: the Channels field shows the stereo the export
+/// writes, and starting the export without touching it succeeds instead of refusing the stored
+/// 5.1 behind the stereo display.
+#[test]
+fn webm_av1_exports_a_saved_51_preset_as_the_stereo_it_shows() {
+    use filmcraft_engine::export::Format;
+    let mut d = Driver::new("webm-av1-channels");
+    d.ok("ui.set", json!({"mode": "export"}));
+    d.frames(2);
+    // a saved preset from a format that carries 5.1
+    d.exec("export.presets.save", json!({"name": "Review 5.1", "settings": {"audio": {"channels": 6, "sampleRate": 44100}}}));
+    d.ok("ui.set", json!({"export": {"preset": "Review 5.1"}}));
+    // switch it to AV1 WebM, with a small, short export
+    d.ok("ui.set", json!({"export": {"settings": {"format": "webm-av1", "frameSize": [64, 64]}}}));
+    let loc = d.dir.to_string_lossy().to_string();
+    d.ok("ui.set", json!({"export": {"location": loc, "fileName": "av1-51", "range": "custom", "customStart": 0.0, "customEnd": 0.1}}));
+    d.frames(3);
+    assert_eq!(d.app().ui.export.settings.format, Format::WebmAv1);
+    assert_eq!(d.app().ui.export.settings.audio.channels, 6, "the preset's 5.1 stays in the settings");
+    // what the panel says is what WebM writes: stereo, in the field and the summary
+    let shown = d.find_element("export.audio.channels").expect("the channels control")["value"].as_str().unwrap_or_default().to_string();
+    assert!(shown.contains("Stereo"), "{shown:?}");
+    let summary = d.ok("ui.elements", json!({"prefix": "export.summary.audio"}));
+    let summary = summary[0]["label"].as_str().unwrap_or_default().to_string();
+    assert!(summary.contains("Stereo") && !summary.contains("5.1"), "{summary}");
+    // start the export without touching Channels
+    d.click("export.button");
+    d.wait_until("the export", |d| {
+        !d.app().session.jobs.is_empty() && d.app().session.jobs.iter().all(|j| j.progress.finished.load(std::sync::atomic::Ordering::Relaxed))
+    });
+    let job = d.app().session.jobs.last().expect("the export job");
+    let result = job.result.lock().unwrap_or_else(|e| e.into_inner()).clone().expect("the export finished");
+    assert!(result.is_ok(), "the shown stereo is what the export writes: {:?}", result.err());
+    assert!(Path::new(&d.path("av1-51.webm")).exists(), "the WebM was written");
+    assert_eq!(d.app().ui.export.settings.audio.channels, 6, "the saved 5.1 survives the export");
+}
+
 #[test]
 fn preset_manager_search_favourite_save_apply() {
     let mut d = Driver::new("manager");

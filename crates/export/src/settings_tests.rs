@@ -1462,7 +1462,7 @@ fn h265_is_a_format_that_needs_a_registered_encoder() {
     }
     assert_eq!(Format::from_name(Format::Hevc.id()), Some(Format::Hevc));
     assert_eq!((Format::Hevc.extension(), Format::Hevc.label()), ("mp4", "H.265 (HEVC)"));
-    assert!(Format::ALL.contains(&Format::Hevc) && Format::ALL.len() == 22);
+    assert!(Format::ALL.contains(&Format::Hevc) && Format::ALL.len() == 23);
     let s: ExportSettings = serde_json::from_value(serde_json::json!({"format": "hevc"})).unwrap();
     assert_eq!(s.format, Format::Hevc);
     assert_eq!(serde_json::to_value(&s).unwrap()["format"], "hevc");
@@ -1996,6 +1996,93 @@ fn unsupported_sample_formats_are_refused() {
         ..Default::default()
     };
     assert!(s.validate().is_ok());
+}
+
+#[test]
+fn webm_av1_refuses_a_non_square_pixel_aspect() {
+    // WebM AV1 stores square pixels: a PAR the muxer cannot carry would be silently lost.
+    let square = ExportSettings { format: Format::WebmAv1, pixel_aspect: Some((1, 1)), ..Default::default() };
+    assert!(square.validate().is_ok());
+    let anamorphic = ExportSettings { pixel_aspect: Some((2, 1)), ..square };
+    assert!(anamorphic.validate().unwrap_err().to_string().contains("pixel aspect"));
+}
+
+#[test]
+fn webm_av1_is_not_named_by_the_bare_webm_name() {
+    // The bare name `webm` belongs to the VP9 WebM format, not this AV1 one: only the qualified
+    // names select it, and its stable id round-trips through `from_name`.
+    assert_eq!(Format::from_name("webm"), None);
+    assert_eq!(Format::from_name(".webm"), None);
+    assert_eq!(Format::from_name("webmav1"), Some(Format::WebmAv1));
+    assert_eq!(Format::from_name("av1webm"), Some(Format::WebmAv1));
+    assert_eq!(Format::from_name(Format::WebmAv1.id()), Some(Format::WebmAv1));
+}
+
+#[test]
+fn opus_audio_is_only_accepted_in_webm() {
+    // WebM writes Opus whatever the stored codec says.
+    for codec in [AudioCodec::Auto, AudioCodec::Opus] {
+        let s = ExportSettings { format: Format::WebmAv1, audio: AudioSettings { codec, ..Default::default() }, ..Default::default() };
+        let checked = s.validate();
+        assert!(checked.is_ok(), "{codec:?}: {}", checked.unwrap_err());
+    }
+    // Other containers have no Opus encoder: the file would get PCM (or AAC) under an Opus summary.
+    for format in [Format::ProRes, Format::H264, Format::Wav] {
+        let s = ExportSettings { format, audio: AudioSettings { codec: AudioCodec::Opus, ..Default::default() }, ..Default::default() };
+        let e = s.validate().unwrap_err().to_string();
+        assert!(e.contains("Opus") && e.contains("WebM"), "{format:?}: {e}");
+    }
+}
+
+#[test]
+fn webm_summary_names_the_software_av1_encoder_and_opus_audio() {
+    let s = ExportSettings { format: Format::WebmAv1, ..Default::default() };
+    let summary = s.summary(1920, 1080, FrameRate::FPS_25, 48_000, Tick(TICKS_PER_SECOND));
+    assert!(summary.video.contains("AV1") && summary.video.contains("software encoder"), "{}", summary.video);
+    assert!(!summary.video.contains("hardware"), "{}", summary.video);
+    assert!(summary.audio.starts_with("Opus"), "{}", summary.audio);
+}
+
+#[test]
+fn webm_av1_derives_stereo_for_a_saved_51_choice_without_rewriting_it() {
+    // WebM's Opus track is mono or stereo: resolve() derives the layout the panel shows and the
+    // export writes (5.1 is downmixed to stereo by the audio path), so a saved 5.1 preset exports
+    // instead of being refused, and the saved choice survives for another format.
+    let saved =
+        ExportSettings { format: Format::WebmAv1, audio: AudioSettings { channels: 6, sample_rate: Some(44_100), ..Default::default() }, ..Default::default() };
+    assert!(saved.validate().is_ok());
+    let r = saved.resolve(1920, 1080, FrameRate::FPS_25, 48_000);
+    assert_eq!((r.channels, r.sample_rate), (2, 48_000), "WebM writes stereo Opus at 48 kHz");
+    assert_eq!((saved.audio.channels, saved.audio.sample_rate), (6, Some(44_100)), "resolve leaves the saved settings alone");
+    // mono stays mono; a rate and layout another format asked for are kept there
+    let channels = |channels| {
+        ExportSettings { format: Format::WebmAv1, audio: AudioSettings { channels, ..Default::default() }, ..Default::default() }
+            .resolve(1920, 1080, FrameRate::FPS_25, 48_000)
+            .channels
+    };
+    assert_eq!(channels(1), 1);
+    assert_eq!(channels(3), 2);
+    let prores =
+        ExportSettings { format: Format::ProRes, audio: AudioSettings { channels: 6, sample_rate: Some(44_100), ..Default::default() }, ..Default::default() };
+    let r = prores.resolve(1920, 1080, FrameRate::FPS_25, 48_000);
+    assert_eq!((r.channels, r.sample_rate), (6, 44_100));
+    // the summary names the stereo actually written, not the stored 5.1
+    let summary = saved.summary(1920, 1080, FrameRate::FPS_25, 48_000, Tick(TICKS_PER_SECOND));
+    assert!(summary.audio.contains("Stereo") && !summary.audio.contains("5.1"), "{}", summary.audio);
+}
+
+#[test]
+fn webm_summary_shows_average_target_not_max_bitrate() {
+    let s = ExportSettings {
+        format: Format::WebmAv1,
+        bitrate_mode: BitrateMode::Vbr1Pass,
+        bitrate_kbps: 8_000,
+        max_bitrate_kbps: Some(9_000),
+        ..Default::default()
+    };
+    let summary = s.summary(1920, 1080, FrameRate::FPS_25, 48_000, Tick(TICKS_PER_SECOND));
+    assert!(summary.video.contains("average target 8.00 Mbps"), "{}", summary.video);
+    assert!(!summary.video.contains("9.00 Mbps"), "{}", summary.video);
 }
 
 #[test]

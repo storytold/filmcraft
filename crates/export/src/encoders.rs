@@ -37,6 +37,72 @@ pub(crate) fn mjpeg_factory(format: Format, w: u32, h: u32, rate: FrameRate, s: 
     (format == Format::Mjpeg).then(|| Ok(Box::new(MjpegEncoder { w: w as u16, h: h as u16, quality: s.quality.clamp(1, 100), rate }) as Box<dyn VideoEncoder>))
 }
 
+/// AV1 4:2:0 8-bit via `craft-video`, for the WebM muxer (which writes its own track, not an MP4
+/// entry).
+struct Av1WebmEncoder {
+    enc: craft_video::av1::Encoder,
+    w: u32,
+    h: u32,
+    rate: FrameRate,
+}
+
+impl VideoEncoder for Av1WebmEncoder {
+    fn sample_entry(&self) -> SampleEntry {
+        // WebM describes the track with `TrackSpec` (`V_AV1`) and the av1C as CodecPrivate.
+        SampleEntry::avc(filmcraft_isobmff::AvcConfig::new(vec![], vec![], 4), self.w as u16, self.h as u16)
+    }
+    fn timescale(&self) -> u32 {
+        self.rate.num as u32
+    }
+    fn encode(&mut self, f: &EncoderFrame) -> Result<Vec<EncodedPacket>> {
+        let (mut y8, mut u8p, mut v8p) = (Vec::new(), Vec::new(), Vec::new());
+        let (wu, hu) = (f.width as usize, f.height as usize);
+        rgba_to_yuv420_8(f.rgba, wu, hu, &mut y8, &mut u8p, &mut v8p);
+        let y: Vec<u16> = y8.into_iter().map(u16::from).collect();
+        let u: Vec<u16> = u8p.into_iter().map(u16::from).collect();
+        let v: Vec<u16> = v8p.into_iter().map(u16::from).collect();
+        let frame = craft_video::av1::Frame { y: &y, u: &u, v: &v, y_stride: wu, uv_stride: wu.div_ceil(2) };
+        let pkt = self.enc.encode(&frame).map_err(|e| ExportError::Encode(format!("av1 encode: {e}")))?;
+        Ok(vec![EncodedPacket { data: pkt.data, key: pkt.keyframe, duration: self.rate.den as u32, composition_offset: 0 }])
+    }
+    fn flush(&mut self) -> Result<Vec<EncodedPacket>> {
+        Ok(Vec::new())
+    }
+    fn codec_private(&self) -> Option<Vec<u8>> {
+        Some(self.enc.av1c())
+    }
+}
+
+/// The AV1 quantizer index (`base_q_idx`, 1–255, lower is better) for FilmCraft's CRF (0–51,
+/// 0 is best): four index steps per CRF point, so the whole scale is used. Index 0 is outside
+/// the encoder's range, so the best CRF asks for 1.
+fn av1_qindex(crf: f32) -> u8 {
+    let crf = if crf.is_finite() { crf.max(0.0) } else { DEFAULT_CRF };
+    (crf * 4.0).round().clamp(1.0, 255.0) as u8
+}
+
+pub(crate) fn av1_webm_factory(format: Format, w: u32, h: u32, rate: FrameRate, s: &ExportSettings) -> Option<Result<Box<dyn VideoEncoder>>> {
+    if format != Format::WebmAv1 {
+        return None;
+    }
+    let mut cfg = craft_video::av1::EncoderConfig::new(w, h, rate.num.max(1) as u32, rate.den.max(1) as u32);
+    cfg.bit_depth = 8;
+    if let Some(kd) = s.keyframe_distance.filter(|&k| k > 0) {
+        cfg.keyint = kd;
+    }
+    cfg.rate = match s.bitrate_mode {
+        BitrateMode::Cbr | BitrateMode::Vbr1Pass => craft_video::av1::RateControl::Bitrate { kbps: s.bitrate_kbps.max(50) },
+        BitrateMode::Crf => craft_video::av1::RateControl::ConstantQ(av1_qindex(s.crf)),
+        BitrateMode::Vbr2Pass => return Some(Err(ExportError::Unsupported("WebM (AV1) does not support 2-pass VBR".into()))),
+        BitrateMode::Cqp => return Some(Err(ExportError::Unsupported("WebM (AV1) does not support CQP".into()))),
+    };
+    Some(
+        craft_video::av1::Encoder::new(cfg)
+            .map(|enc| Box::new(Av1WebmEncoder { enc, w, h, rate }) as Box<dyn VideoEncoder>)
+            .map_err(|e| ExportError::Encode(format!("av1 init: {e}"))),
+    )
+}
+
 /// AAC-LC (our encoder), 320 kbps stereo by default.
 struct AacEncoder {
     enc: craft_audio::aac::Encoder,
@@ -582,5 +648,26 @@ mod mjpeg_adapter_tests {
                 assert!(encoder.flush().unwrap().is_empty());
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod av1_webm_tests {
+    use super::*;
+
+    #[test]
+    fn a_higher_crf_asks_for_a_higher_av1_quantizer() {
+        // AV1's quantizer index is 1-255, so CRF 0 (the best) still asks for 1.
+        assert_eq!(av1_qindex(0.0), 1);
+        // CRF is scaled onto the whole index range, not passed through: the top CRF is coarse.
+        assert!(av1_qindex(51.0) > 128, "CRF 51 asks for {}", av1_qindex(51.0));
+        let mut last = av1_qindex(0.0);
+        for crf in [1.0, 10.0, 23.0, 35.0, 51.0] {
+            let q = av1_qindex(crf);
+            assert!(q > last, "CRF {crf} asks for {q}, not above {last}");
+            last = q;
+        }
+        // a hand-edited NaN is the default, not a panic or index 0
+        assert_eq!(av1_qindex(f32::NAN), av1_qindex(DEFAULT_CRF));
     }
 }

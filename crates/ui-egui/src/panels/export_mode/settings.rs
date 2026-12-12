@@ -315,7 +315,7 @@ pub(super) fn settings_column(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
             if (s.has_audio()
                 || !s.has_video()
                 || s.format.is_mp4_video()
-                || matches!(s.format, Format::ProRes | Format::DnxHr | Format::Apv | Format::Mjpeg)
+                || matches!(s.format, Format::ProRes | Format::DnxHr | Format::Apv | Format::Mjpeg | Format::WebmAv1)
                 || s.format.is_mxf())
                 && !s.is_image_sequence()
                 && s.format != Format::Gif
@@ -829,10 +829,11 @@ fn audio_section(ui: &mut egui::Ui, s: &mut ExportSettings, seq_sr: u32) {
             return;
         }
     }
-    let fixed = audio_only || s.format.is_mxf();
+    let fixed = audio_only || s.format.is_mxf() || s.format == Format::WebmAv1;
     let cur = match s.audio_codec() {
         AudioCodec::Aac => "AAC",
         AudioCodec::Mp3 => "MP3",
+        AudioCodec::Opus => "Opus",
         AudioCodec::Flac => tl!("FLAC (lossless)"),
         _ => tl!("Uncompressed (PCM)"),
     };
@@ -854,25 +855,37 @@ fn audio_section(ui: &mut egui::Ui, s: &mut ExportSettings, seq_sr: u32) {
         }
     });
     Field::new(tl!("Sample Rate")).show(ui, |ui, _| {
-        let rates: [Option<u32>; 5] = [None, Some(32_000), Some(44_100), Some(48_000), Some(96_000)];
-        let lab = |r: &Option<u32>| r.map(|r| format!("{r} Hz")).unwrap_or_else(|| tlf!("Match Source ({seq_sr} Hz)", seq_sr));
-        let labels: Vec<(String, bool)> = rates.iter().map(|r| (lab(r), true)).collect();
-        if let Some(i) = select_enabled(ui, tl!("Sample Rate"), "export.audio.sampleRate", &lab(&s.audio.sample_rate), &labels, |_| None) {
-            s.audio.sample_rate = rates[i];
+        if s.format == Format::WebmAv1 {
+            readout(ui, "48000 Hz");
+        } else {
+            let rates: [Option<u32>; 5] = [None, Some(32_000), Some(44_100), Some(48_000), Some(96_000)];
+            let lab = |r: &Option<u32>| r.map(|r| format!("{r} Hz")).unwrap_or_else(|| tlf!("Match Source ({seq_sr} Hz)", seq_sr));
+            let labels: Vec<(String, bool)> = rates.iter().map(|r| (lab(r), true)).collect();
+            if let Some(i) = select_enabled(ui, tl!("Sample Rate"), "export.audio.sampleRate", &lab(&s.audio.sample_rate), &labels, |_| None) {
+                s.audio.sample_rate = rates[i];
+            }
         }
     });
     Field::new(tl!("Channels")).show(ui, |ui, _| {
-        let names = [tl!("Mono"), tl!("Stereo"), "5.1"];
-        let cur = match s.audio.channels {
+        // WebM Opus is mono/stereo only (the export derives that in `resolve`, downmixing a wider
+        // mix): a saved 5.1 choice is shown as the stereo it is exported as, without rewriting it
+        // until the user picks a channel count.
+        let webm = s.format == Format::WebmAv1;
+        let shown_channels = if webm && s.audio.channels > 1 { 2 } else { s.audio.channels };
+        let names: &[&str] = if webm { &[tl!("Mono"), tl!("Stereo")] } else { &[tl!("Mono"), tl!("Stereo"), "5.1"] };
+        let cur = match shown_channels {
             1 => names[0],
             6 => names[2],
             _ => names[1],
         };
-        if let Some(i) = select_enabled(ui, tl!("Channels"), "export.audio.channels", cur, &opts(&names), |_| None) {
-            s.audio.channels = [1, 2, 6][i.min(2)];
+        if let Some(i) = select_enabled(ui, tl!("Channels"), "export.audio.channels", cur, &opts(names), |_| None) {
+            let choices: &[u32] = if webm { &[1, 2] } else { &[1, 2, 6] };
+            if let Some(&channels) = choices.get(i) {
+                s.audio.channels = channels;
+            }
         }
     });
-    if matches!(s.audio_codec(), AudioCodec::Aac | AudioCodec::Mp3) {
+    if matches!(s.audio_codec(), AudioCodec::Aac | AudioCodec::Mp3 | AudioCodec::Opus) {
         Field::new(tl!("Audio Bitrate")).show(ui, |ui, _| {
             // MP3 bit rates are Layer III's (16-24 kHz streams stop at 160 kbps)
             let rates: &[u32] = if s.audio_codec() == AudioCodec::Mp3 { &[64, 96, 128, 160, 192, 256, 320] } else { &[128, 160, 192, 256, 320] };
