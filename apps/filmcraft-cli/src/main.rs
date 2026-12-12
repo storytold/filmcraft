@@ -150,20 +150,14 @@ fn usage(msg: impl std::fmt::Display) -> ! {
     std::process::exit(2)
 }
 
-/// Read a file off the runtime thread: `cli` is async because MCP, bridge calls and control
+/// Read a UTF-8 text file off the runtime thread: `cli` is async because MCP, bridge calls and control
 /// commands await, so a blocking `std::fs` read would stall every other task on that thread.
-async fn read_file(path: impl Into<std::path::PathBuf>) -> std::io::Result<Vec<u8>> {
-    let path = path.into();
-    tokio::task::spawn_blocking(move || std::fs::read(path)).await.map_err(std::io::Error::other)?
-}
-
-/// `read_file` for UTF-8 text.
 async fn read_text(path: impl Into<std::path::PathBuf>) -> std::io::Result<String> {
     let path = path.into();
     tokio::task::spawn_blocking(move || std::fs::read_to_string(path)).await.map_err(std::io::Error::other)?
 }
 
-/// Write a file off the runtime thread; see `read_file`.
+/// Write a file off the runtime thread; see `read_text`.
 async fn write_file(path: impl Into<std::path::PathBuf>, data: Vec<u8>) -> std::io::Result<()> {
     let path = path.into();
     tokio::task::spawn_blocking(move || std::fs::write(path, data)).await.map_err(std::io::Error::other)?
@@ -381,7 +375,12 @@ async fn cli_probe(a: &Args) {
 async fn cli_bench_decode(a: &Args) {
     let path = a.pos(1).unwrap_or_else(|| usage("bench-decode <media>"));
     let n: i64 = a.opt("--frames").and_then(|v| v.parse().ok()).unwrap_or(120);
-    let src = filmcraft_codecs::open_bytes(path, read_file(path).await.unwrap_or_else(|e| fail(e)).into()).unwrap_or_else(|e| fail(e));
+    // Open through a file-backed reader like the engine does (index now, samples on demand). Reading the
+    // whole file into memory made this command's resident size the size of the media file: a 60 GB
+    // camera file filled swap inside a few frames.
+    let reader = filmcraft_media::reader::FileReader::open(std::path::Path::new(path)).unwrap_or_else(|e| fail(format!("{path}: {e}")));
+    let name = std::path::Path::new(path).file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| path.to_string());
+    let src = filmcraft_media::reader::open_reader_within(&name, std::sync::Arc::new(reader), &filmcraft_codecs::reader_openers(), &[], 0).unwrap_or_else(|e| fail(e));
     let rate = src.info().frame_rate();
     let t0 = std::time::Instant::now();
     for f in 0..n {
