@@ -26,10 +26,11 @@ pub const GRAIN_S: f64 = 0.08;
 const RAMP_S: f64 = 0.004;
 /// How long the stream stays open after the last move once the button is up.
 const LINGER_S: f64 = 0.25;
-/// How long, in seconds, a [`ScrubOut`] keeps its stream open after the last [`play`](ScrubOut::play).
+/// How long, in seconds, a [`ScrubOut`] keeps its stream open after the last command it is sent: a
+/// [`play`](ScrubOut::play), or the [`stop`](ScrubOut::stop) the UI sends once the button is up.
 pub const KEEP_S: u64 = 5;
-/// How long an open stream goes without another `play` while it is moved: well under [`KEEP_S`], so a long drag or
-/// one that falls silent in between never meets a stream that has closed.
+/// How long an open stream goes without another `play` while it is moved: well under [`KEEP_S`], so a long drag never
+/// meets a stream that has closed. After a longer silence the stream may have closed, and the next grain plays again.
 const REFRESH_S: f64 = KEEP_S as f64 / 2.0;
 
 /// The scrub grain's output, separate from playback's.
@@ -41,7 +42,8 @@ const REFRESH_S: f64 = KEEP_S as f64 / 2.0;
 pub trait ScrubOut {
     /// The rate the grain is mixed at, known without opening the stream.
     fn sample_rate(&self) -> u32;
-    /// Play `fill`, opening the output if needed, for [`KEEP_S`] seconds or until the next one. Returns at once.
+    /// Play `fill`, opening the output if needed, until the next one; the stream closes [`KEEP_S`] seconds after the
+    /// last command it gets. Returns at once.
     fn play(&mut self, fill: Box<dyn FnMut(&mut [f32], usize) + Send>);
     /// The device may be given back; the output closes when its own linger ends.
     fn stop(&mut self);
@@ -91,6 +93,8 @@ pub struct ScrubAudio {
     last_tick: Option<Tick>,
     last_source: Option<(ItemId, Tick)>,
     last_move: f64,
+    /// A grain of the Source clip that did not decode, for the status line.
+    failure: Arc<Mutex<Option<String>>>,
 }
 
 impl ScrubAudio {
@@ -134,6 +138,9 @@ impl FilmcraftApp {
             }
             return false;
         }
+        if let Some(error) = self.scrub.failure.lock().unwrap_or_else(PoisonError::into_inner).take() {
+            self.ui.status = error;
+        }
         let on = self.session.prefs.audio.scrub_audio || hold;
         if !on {
             // An output still opening must not play it late.
@@ -149,8 +156,8 @@ impl FilmcraftApp {
         {
             self.scrub_grain(Sound::Source(item), at, now);
         }
-        // Letting go of the hold key leaves the stream open, silent, until the button is up: it may come down again, and
-        // opening a device is slow.
+        // Letting go of the hold key sends nothing, so the stream stays open, silent, for up to KEEP_S (the output's
+        // own timeout) and the next move after that opens it again; it is stopped here once the button is up.
         if self.scrub.open && !down && now - self.scrub.last_move >= LINGER_S {
             if let Some(out) = self.scrub_out.as_mut() {
                 out.stop();
@@ -187,8 +194,16 @@ impl FilmcraftApp {
         let mix: Box<dyn FnMut(i64, &mut [f32], usize) + Send> = match sound {
             Sound::Sequence(id) => Box::new(crate::playback_mix(&self.session, id, sr)),
             Sound::Source(id) => {
-                let Some(mix) = crate::source_playback::scrub_mix(&self.session, id, sr) else { return };
-                mix
+                let failure = self.scrub.failure.clone();
+                let failed = move |e: String| *failure.lock().unwrap_or_else(PoisonError::into_inner) = Some(e);
+                match crate::source_playback::scrub_mix(&self.session, id, sr, failed) {
+                    Ok(Some(mix)) => mix,
+                    Ok(None) => return,
+                    Err(e) => {
+                        self.ui.status = e;
+                        return;
+                    }
+                }
             }
         };
         self.scrub.grain = Arc::new(Mutex::new(grain));
@@ -428,10 +443,14 @@ mod tests {
         app.scrub_tick(0.04, true, false);
         assert_eq!(loudness(&fill), 0.0, "the key is up before the output plays");
 
-        let mut under_way = Grain { cursor: 0, left: 3000, total: 4000 };
+        let before = Grain { cursor: 0, left: 3000, total: 4000 };
+        let mut under_way = before;
         under_way.end(200);
+        assert!(under_way.left < before.left, "a grain being heard fades out sooner");
+        assert_eq!(before.total - before.left, under_way.total - under_way.left, "what was heard stays heard");
+        let ended = under_way;
         under_way.end(200);
-        assert_eq!((under_way.left, under_way.total), (200, 1200), "a grain being heard fades out");
+        assert_eq!(under_way, ended, "a second end changes nothing");
     }
 
     /// The Source playhead plays the clip in the Source monitor, whatever the sequence plays where it stands.

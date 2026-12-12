@@ -58,16 +58,28 @@ fn media_mix(
     })
 }
 
-/// The sound a scrub of the Source monitor plays, of its item `item` at rate `sr`: `None` when it has none.
-pub(crate) fn scrub_mix(session: &Session, item: ItemId, sr: u32) -> Option<Box<dyn FnMut(i64, &mut [f32], usize) + Send>> {
-    let view = source_view(session, item)?;
-    match &session.project.item(view.media)?.kind {
-        ItemKind::Media(media) if media.info.has_audio() && !media.offline => {
-            let mix = media_mix(session, view.media, media, view.end.to_units_floor(i64::from(sr)), sr, |e| log::debug!("scrub: {e}"))?;
-            Some(Box::new(mix))
+/// The sound a scrub of the Source monitor plays, of its item `item` at rate `sr`: `Ok(None)` when it has none, and
+/// the reason in `Err` when the clip is offline or its file is not there. `failed` is told when a grain does not decode.
+pub(crate) fn scrub_mix(
+    session: &Session,
+    item: ItemId,
+    sr: u32,
+    failed: impl Fn(String) + Send + 'static,
+) -> Result<Option<Box<dyn FnMut(i64, &mut [f32], usize) + Send>>, String> {
+    let Some(view) = source_view(session, item) else { return Ok(None) };
+    let Some(pi) = session.project.item(view.media) else { return Ok(None) };
+    match &pi.kind {
+        ItemKind::Media(media) if media.info.has_audio() => {
+            if media.offline {
+                return Err("Source media is offline: use Link Media first".into());
+            }
+            let failed = move |e: String| failed(format!("Source audio decoding failed: {e}"));
+            let mix = media_mix(session, view.media, media, view.end.to_units_floor(i64::from(sr)), sr, failed)
+                .ok_or("Source audio is unavailable: check Link Media")?;
+            Ok(Some(Box::new(mix)))
         }
-        ItemKind::Sequence(_) => Some(Box::new(crate::playback_mix(session, view.media, sr))),
-        _ => None,
+        ItemKind::Sequence(_) => Ok(Some(Box::new(crate::playback_mix(session, view.media, sr)))),
+        _ => Ok(None),
     }
 }
 
@@ -142,6 +154,7 @@ impl FilmcraftApp {
         let end = stop.unwrap_or(if looping { range.end() } else { view.end });
         self.stop();
         self.stop_source();
+        self.release_scrub_output();
         let mut time = start.unwrap_or(self.session.state.source_playhead);
         // forward from the end (or before a looped range) starts over; backward runs from where it is
         if start.is_none() && speed > 0.0 && (time < first || time >= view.rate.snap(Tick(end.0.saturating_sub(view.rate.frame_duration().0))).max(first)) {
