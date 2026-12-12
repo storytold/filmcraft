@@ -42,6 +42,8 @@ pub type PeakKey = (ItemId, usize);
 /// Session state of the Timeline.
 #[derive(Default)]
 pub struct TlState {
+    /// The active sequence's clip metadata and lazily sampled volume lines.
+    clip_index: std::cell::RefCell<Option<std::sync::Arc<model::ClipIndex>>>,
     /// The cached waveform peaks.
     pub peaks: waveforms::PeakCache,
     /// The Duplicate Frame Markers.
@@ -70,6 +72,7 @@ impl TlState {
     /// Forget cached waveform peaks, duplicate markers and wanted thumbnails: they are keyed by item id, and ids repeat
     /// across projects (opening another project would otherwise show the old project's).
     pub fn reset_media_caches(&mut self) {
+        *self.clip_index.get_mut() = None;
         self.peaks.clear();
         self.duplicates.clear();
         self.thumbs.clear();
