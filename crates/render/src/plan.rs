@@ -551,7 +551,8 @@ fn push_item(sc: Scene, item: &TrackItem, extra_opacity: f32, blend: Option<Blen
         // Inside the nested sequence the angle's clip is composited onto an empty canvas, where
         // every mode but Dissolve is Normal; the multicam clip's own mode then applies to it.
         if let Some(inner) = tr.item_at(ft).filter(|i| i.enabled) {
-            push_item(Scene { seq: nested, t: ft, nest: nest + 1, ..sc }, inner, extra_opacity * op, Some(bl), out);
+            let inner = crate::transitions::with_motion_handles(tr, inner, nested.frame_rate());
+            push_item(Scene { seq: nested, t: ft, nest: nest + 1, ..sc }, &inner, extra_opacity * op, Some(bl), out);
         }
         return true;
     }

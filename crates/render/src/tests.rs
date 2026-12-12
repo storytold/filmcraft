@@ -239,6 +239,12 @@ fn echo_samples_the_same_transform_curve_throughout_a_dissolve() {
         reverse: false,
     });
 
+    // The plan can draw a camera angle directly before the dissolve begins.
+    let outer = p.new_sequence("multicam", p.sequence(seq).unwrap().settings.clone(), 1, 0, None);
+    let camera = place(&mut p, outer, 0, seq, 0, 48);
+    p.sequence_mut(outer).unwrap().video_tracks[0].item_mut(camera).unwrap().multicam =
+        Some(filmcraft_project::multicam::MulticamSel { enabled: true, angle: 0 });
+
     // Sample the handle across both the start of the dissolve and the last keyed frame.
     for (lead, frames) in [(20, [35, 36]), (5, [46, 47])] {
         let item = p.sequence_mut(seq).unwrap().video_tracks[0].item_mut(id).unwrap();
@@ -249,7 +255,8 @@ fn echo_samples_the_same_transform_curve_throughout_a_dissolve() {
             let opts = RenderOptions::default();
             let plan = plan::plan_frame(&p, seq, t, opts, plan::DeviceCaps::ALL, &map);
             let reference = render_sequence(&p, seq, t, opts, &map);
-            for (path, image) in [("reference", reference), ("planned", plan::execute_cpu(&plan))] {
+            let multicam = plan::plan_frame(&p, outer, t, opts, plan::DeviceCaps::ALL, &map);
+            for (path, image) in [("reference", reference), ("planned", plan::execute_cpu(&plan)), ("multicam", plan::execute_cpu(&multicam))] {
                 let edge = (0..image.w).find(|&x| image.get(x, 90)[3] > 0.05);
                 assert_eq!(edge, Some(expected), "{path} echo at frame {frame}");
             }
