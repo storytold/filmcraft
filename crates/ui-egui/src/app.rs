@@ -50,6 +50,7 @@ impl FilmcraftApp {
             fired: Vec::new(),
             edit_marks: Default::default(),
             line_grabs: Default::default(),
+            shown_only: Vec::new(),
             corner_drag: None,
             holds: Default::default(),
             pending_relink: None,

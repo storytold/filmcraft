@@ -1,0 +1,40 @@
+//! The track header switches under a real pointer press, plain and with a modifier held.
+
+use serde_json::{Value, json};
+
+use crate::support::{Drive, Launch, builder, demo_session};
+
+crate::support::driver!(Driver);
+
+impl Driver {
+    /// Presses the middle of the switch `id`.
+    fn press_switch(&mut self, id: &str, modifiers: Value) {
+        let [x, y, w, h] = self.expect_rect(id);
+        self.ok("ui.click", json!({"x": x + w / 2.0, "y": y + h / 2.0, "modifiers": modifiers}));
+        self.frames(4);
+    }
+
+    /// The mute of every audio track, as ones and noughts.
+    fn mutes(&mut self) -> String {
+        let tracks = &self.app().session.active_sequence().unwrap().audio_tracks;
+        tracks.iter().map(|track| if track.muted { '1' } else { '0' }).collect()
+    }
+}
+
+#[test]
+fn an_alt_click_on_a_mute_leaves_only_that_track_audible_and_a_second_one_puts_the_mutes_back() {
+    let mut d = Driver::open(demo_session(), builder());
+    // a header of one line: on one of two, Mute takes no clicks yet (#6039)
+    d.app().ui.timeline.audio_track_h = 32.0;
+    d.frames(5);
+    d.press_switch("timeline.track.A1.muted", json!({}));
+    let before = d.mutes();
+    assert!(before.starts_with("10"), "premise: A1 is muted: {before}");
+
+    d.press_switch("timeline.track.A2.muted", json!({"alt": true}));
+    let heard = d.mutes();
+    assert_eq!(heard.matches('0').count(), 1, "only the clicked track is heard: {heard}");
+    assert_eq!(heard.chars().nth(1), Some('0'), "{heard}");
+    d.press_switch("timeline.track.A2.muted", json!({"alt": true}));
+    assert_eq!(d.mutes(), before, "A1 is muted again");
+}
