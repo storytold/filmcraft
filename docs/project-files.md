@@ -244,6 +244,31 @@ history chain, envelope and required item payloads must still be readable. Unrel
 and items can be missing. This command leaves the damaged folder available for further
 recovery. Keep a separate backup for loss of the underlying volume.
 
+### Earlier versions
+
+Every save keeps the version it replaces. To stop them piling up, a folder has a limit on its bin
+backups. A save makes one of each bin it changes: the bin as it was before. A save that changes no
+bin, only project settings for example, makes one of the root bin. The default limits are 2,000
+backups of all bins together and 2,000 of any one bin. `set_retention_policy` changes them or turns
+cleanup off.
+
+`clean_up` (or `project_folder clean-up FOLDER`) brings a folder past a limit down to 90% of
+it. It retires the oldest versions, and deletes the records that only they use. A version that
+backs up several bins stays while any of them is within its own limit, so another of them can
+keep more than that. `history` leaves retired versions out, and `rescue` and `restore-copy`
+refuse them. These always stay, and don't count:
+
+- the live version, and those kept with `keep_version`
+- the cuts that moved sequences can be recovered from
+- what a move that is only half saved relies on (`TransferSave::pending_sources`)
+
+`recovery-retention.json` in the folder holds the limits and which versions are retired. It is
+written before any record is deleted, so a cleanup that was interrupted can be finished by the
+next. One runs beside an editor: it takes the writer lock for moments at a time, and a save waits
+up to a second for that. If the live version is damaged, or a version that should stay has records
+missing, nothing is deleted, as an older version may be the only whole one. Manifests of retired
+versions stay in the folder.
+
 ## Saving is atomic
 
 Every write of a project file, auto-save, recovery snapshot or preferences file goes through
@@ -265,21 +290,32 @@ Atomic writes keep the file whole, but they don't merge: of two sessions that op
 the one that saves last replaces what the other saved. `filmcraft-cli --save` runs take turns on a lock
 to avoid that ([agents.md](agents.md)); the desktop app and `mcp` sessions don't.
 
+A save through a symbolic link follows it. The file the link points to is replaced, with the temp file
+in that file's folder, and the link stays as it was. A link to a file that doesn't exist is an error,
+and nothing is written.
+
 ## Commands
 
 | Id | Menu | |
 |---|---|---|
+| `file.newProject {name?, path?, force?}` | File ▸ New ▸ Project… (⌥⌘N) | start an empty project; with `path`, saved there as a new file it is named after |
 | `file.save {path?}` | File ▸ Save (⌘S) | write to the project's path (or `path`) |
 | `file.saveAs {path}` | File ▸ Save As… (⇧⌘S) | write and adopt the new path |
 | `file.saveCopy {path}` | File ▸ Save a Copy… (⌥⌘S) | write a copy; the project keeps its path and unsaved state |
 | `file.revert` | File ▸ Revert | reload the last saved version, discarding changes |
 | `file.open {path}` | File ▸ Open Project… (⌘O) | returns `{schemaVersion, migrated}` |
 
+In the UI, New Project (File ▸ New ▸ Project… and Home's card) opens a window that asks for a name and a folder,
+and Create saves the project there. It starts in the folder the last project was created in, or in Documents, and
+never replaces a file. In the web app, it asks only for a name and the project starts unsaved. Importing media with
+no project open starts an unsaved one too.
+
 In the UI, Save / Save As / Save a Copy without a `path` show a file dialog.
 Open Project… shows one too. In the desktop app, when the current project has unsaved changes, it
 then asks *"Save changes to 'X' before closing?"* with **Cancel**, **Don't Save** and **Save**, and
-the chosen project opens after Save or Don't Save. File ▸ Open Recent, and Home's Recent list and its
-New Project and Demo project cards, ask the same way.
+the chosen project opens after Save or Don't Save. File ▸ Open Recent and Home's Recent list ask the
+same way. So do New Project's Create, where **Cancel** goes back to its window, and Demo Project, from File ▸ New,
+Home's card and the empty Timeline. A script's `engine.execute` isn't asked: see the copy below.
 
 ## Auto Save
 
@@ -592,6 +628,11 @@ The presets use our own encoders:
 Proxies go to `<media folder>/Proxies/<name>_Proxy.<ext>`, or to the chosen folder. Job progress is
 in `jobs.list`. `Session::poll_persistence`, which the app calls every frame, attaches finished
 proxies.
+
+A proxy can be traced to its source without the project. When the source has a start timecode,
+the proxy has a timecode track that starts at the same timecode (drop-frame when the source's
+is), with the clip's Tape Name as its reel. Mono, stereo and 5.1 sources keep their channels; other channel counts become stereo. Ingest
+transcodes and Project Manager transcodes do the same.
 
 With proxies enabled, monitors, thumbnails and playback read the proxy. The proxy source reports
 the original's size. The compositor derives its pixel scale from the frame it gets, so Motion and

@@ -47,8 +47,15 @@ log = { workspace = true }
 roxmltree = { workspace = true }
 chrono = { workspace = true }
 craft-docpath = { workspace = true }
+craft-docx = { workspace = true }
+craft-wordmodel = { workspace = true }
+craft-xml = { workspace = true }
+craft-zip = { workspace = true }
 web-time = "1"
 image = { version = "0.25", default-features = false, features = ["png", "gif"] }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+dirs = "7"
 
 [dev-dependencies]
 filmcraft-testkit = { workspace = true }

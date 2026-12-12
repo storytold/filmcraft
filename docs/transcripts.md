@@ -54,13 +54,15 @@ the control channel and MCP agents can do the same.
 | `transcript.set` | Store a transcript you bring (JSON: `language`, `speakers`, `words` with `text`/`start`/`end`/`speaker`); it is sorted and made well formed. |
 | `transcript.delete` | Remove transcripts. |
 | `transcript.inspect` | The sequence transcript: words (index, text, sequence times, speaker, clip), paragraphs, speakers, the word at the playhead. |
-| `transcript.search` | Word-index ranges matching a phrase (case and punctuation ignored; the last word may be a prefix). |
+| `transcript.search` | Word-index ranges matching a phrase (case and punctuation ignored). `scope`: `sequence` (default; the last word may be a prefix) or `project`, which searches every source's transcript for whole words (see below). `limit` (1–500) caps the matches in both scopes: the project scope defaults to 100, the sequence scope to no cap; `incomplete` says the cap cut matches off. |
+| `transcript.openSearchResult` | Open a project search result's source in the Source monitor at its words. Changes no marks and adds no undo step. |
 | `transcript.select` | Mark In/Out around words `from..=to` (frame-snapped outward) and move the playhead there. |
 | `transcript.extract` / `transcript.lift` | Extract (ripple) or lift the words' frames on the targeted tracks. |
 | `transcript.renameSpeaker` | Rename a speaker by name (every transcript) or by index in one `item`. |
 | `transcript.removeFillers` | Ripple-delete filler words (`fillers`, default um/uh/erm/…; phrases such as "you know" allowed). |
 | `transcript.removePauses` | Ripple-delete pauses longer than `minSeconds`, keeping `keepSeconds` of air on both sides. |
 | `transcript.createCaptions` | Lay the words out as captions on a new caption track (`maxChars`, `lines`, `minSeconds`, `maxSeconds`, `gapFrames`). |
+| `transcript.export` | Write the sequence transcript to `path` as a script to read, edit or print: the sequence's name, then a paragraph per speaker turn or pause (`paragraphGapSeconds`, default 1.5). `format` is `txt`, `docx` or `hwpx` (default: from the file extension, else `txt`); `timecodes` (default off) and `speakers` (default on) label each paragraph. `replace: false` refuses to write over a file. In the app: File ▸ Export ▸ Export Transcript…, or the button in the Transcript tab. |
 | `transcript.models` / `transcript.downloadModel` | List the speech models (size, licence, installed) / download one. |
 
 ## Speech recognition
@@ -155,6 +157,35 @@ reference `.txt`) are in `target/fixtures/speech/`; it reports the word error ra
 prints SKIPPED. Measured on 2026-10-01: `whisper-tiny`, English, 12.2 % WER over 797 words of
 the local speech samples (LibriSpeech read speech and dialogue clips) (about 9.5 minutes for the run in a release build on an
 Apple-silicon laptop CPU).
+
+## Search all project sources
+
+Open **Text → Search** and type a phrase. Results include transcribed sources that are not used in
+any sequence, with clip name, source In/Out timecodes and surrounding words. Click a result to open
+its source at the matching passage; searching and opening results do not change project marks or
+undo history. Search uses Unicode lowercase and ignores punctuation at word edges, matching whole
+word phrases. It does not transcribe missing sources automatically; the result summary reports
+transcribed and untranscribed audio-source counts. By keyboard, Tab from the query field into
+the results, move with the arrow keys, and press Enter to open one; moving through the results
+opens none of them.
+
+`transcript.search {"scope":"project","query":"hello world","limit":100}` returns `matches` (`item`,
+`name`, `from`, `to`, `start`, `end`, `text`, `context`), source counts, `scannedWords`,
+`skippedWords` (words over 8 KB, which are not searched), `outOfRangeMatches` (matches whose times
+fall outside their source, which are not listed) and `incomplete` (the search stopped at a limit or
+was cancelled). Times are source ticks; `end` is exclusive; a match on a zero-length word has
+`start` equal to `end` and opens at that time. Without `scope` the search is the sequence
+search, as before; any `scope` other than `sequence` or `project` (including `null` or a number) is
+refused. Project queries accept up to 1024 bytes / 32 words and 1–500 results; work is capped at
+100,000 project items and one million words. The panel asks for a narrower query when a result
+is incomplete, and says separately how many words were skipped or matches left out. `transcript.openSearchResult {"item":id,"from":word,"to":word}` validates the current
+transcript and seeks the Source monitor, snapping its playhead to the source frame rate; it refuses
+a source that is gone and, with a different message, a source that has no transcript.
+
+On desktop, typing is debounced and search runs on a cancellable snapshot worker. Project edits,
+undo and project replacement invalidate results; playhead movement does not repeat the search.
+The browser build has no worker thread yet, so it reads at most 20,000 words per frame and
+a newer query drops an unfinished search; only the latest query's result is shown.
 
 ## Limits
 
