@@ -72,3 +72,24 @@ fn community_links_everywhere() {
     }
     d.snapshot("home");
 }
+
+#[test]
+fn system_info_copies_a_report_for_bug_filing() {
+    let mut d = Driver::demo();
+    let menu = d.ok("ui.menu.list", json!({}));
+    assert!(menu.as_array().unwrap().iter().any(|row| row["id"] == "help.systemInfo"));
+    let response = d.ok("engine.execute", json!({"command": "help.systemInfo", "params": {}}));
+    assert_eq!(response["dialog"], "systemInfo");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while d.ids("systemInfo.copy").is_empty() {
+        assert!(std::time::Instant::now() < deadline, "the system report never became ready");
+        std::thread::yield_now();
+        d.frames(1);
+    }
+    d.click("systemInfo.copy");
+    let copied = craft::ui::runtime::commands::ClipboardHandle::of(&d.harness.ctx).read_text().unwrap().unwrap();
+    assert!(copied.starts_with("FilmCraft "));
+    assert!(copied.contains(std::env::consts::ARCH));
+    assert!(copied.contains("Operating system:"));
+    assert!(copied.contains("Preview compositor: CPU"));
+}

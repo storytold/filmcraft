@@ -103,6 +103,10 @@ pub(crate) fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, param
             request_open(ctx, OpenRequest::Reveal(path));
             json!({"path": s})
         })),
+        "help.systemInfo" => {
+            crate::panels::info_dialogs::open_system_info(app, ctx);
+            Some(Ok(json!({"dialog": "systemInfo"})))
+        }
         "help.systemCompatibilityReport" => {
             let report = system_report(app);
             crate::panels::info_dialogs::open_report(app, ctx);

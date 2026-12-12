@@ -1,11 +1,18 @@
 //! The information dialogs: properties, source settings and reports.
 
+use std::sync::{Arc, Mutex, PoisonError};
+
 use craft::behavior::IconId;
+use craft::platform::diagnostics;
+#[cfg(not(target_arch = "wasm32"))]
+use craft::platform::diagnostics::RuntimeDiagnostics;
+use craft::ui::buttons::Button;
 use craft::ui::contract::{Bind, Props as _, Show as _, ShowContainer as _};
 use craft::ui::display::{Icon, Shade, Text};
 use craft::ui::layout_components::Row;
 use craft::ui::patterns::form_dialogs::{DialogFields, HostedParamDialog, Param, ParamDialog, ParamResult};
 use craft::ui::primitives::IconSpec;
+use craft::ui::runtime::commands::{ClipItem, ClipboardHandle};
 use serde_json::{Value, json};
 
 use super::command_forms::{self, Accepted, FormOwner};
@@ -139,4 +146,68 @@ pub(crate) fn open_report(app: &mut FilmcraftApp, ctx: &egui::Context) {
         rows.push(Param::content_line(key, format!("{label}: {}", items.join(", "))).full_width());
     }
     open_read_only(app, ctx, "help.systemCompatibilityReport", rows);
+}
+
+/// Collect an allowlisted snapshot on demand. Project data stays outside the copied report.
+pub(crate) fn open_system_info(app: &mut FilmcraftApp, ctx: &egui::Context) {
+    let adapter = app.gpu.as_ref().filter(|gpu| !gpu.broken.load(std::sync::atomic::Ordering::Relaxed)).map(|gpu| gpu.render_state.adapter.get_info());
+    let platform = if cfg!(target_arch = "wasm32") { "Web" } else { std::env::consts::OS };
+    let mut summary =
+        format!("FilmCraft {}\nOperating system: {platform}\nBuild architecture: {}", crate::os_window::display_version(), std::env::consts::ARCH,);
+    if let Some(info) = adapter {
+        summary.push_str(&format!("\nGPU: {}\nGraphics backend: {:?}", info.name, info.backend));
+        for (label, value) in [("GPU driver", info.driver), ("GPU driver details", info.driver_info)] {
+            if !value.trim().is_empty() {
+                summary.push_str(&format!("\n{label}: {value}"));
+            }
+        }
+    } else {
+        summary.push_str("\nPreview compositor: CPU");
+    }
+    let native = Arc::new(Mutex::new(None::<String>));
+    #[cfg(not(target_arch = "wasm32"))]
+    if diagnostics::available() {
+        let output = Arc::clone(&native);
+        let wake = ctx.clone();
+        let _ = std::thread::Builder::new()
+            .name("filmcraft-system-info".into())
+            .spawn(move || {
+                let mut details = String::new();
+                if let Some(info) = diagnostics::collect(RuntimeDiagnostics::default()) {
+                    details = format!("\nOS name: {}", info.os);
+                    for (label, value) in [("OS version", info.os_version), ("Kernel or OS build", info.kernel_version), ("CPU", info.cpu_model)] {
+                        if let Some(value) = value {
+                            details.push_str(&format!("\n{label}: {value}"));
+                        }
+                    }
+                }
+                *output.lock().unwrap_or_else(PoisonError::into_inner) = Some(details);
+                wake.request_repaint();
+            })
+            .map_err(|_| {
+                *native.lock().unwrap_or_else(PoisonError::into_inner) = Some(String::new());
+            });
+    }
+    if !diagnostics::available() {
+        *native.lock().unwrap_or_else(PoisonError::into_inner) = Some(String::new());
+    }
+    let rows = vec![
+        Param::custom("summary", "", move |ui, _, _| {
+            ui.vertical(|ui| {
+                let details = native.lock().unwrap_or_else(PoisonError::into_inner);
+                if let Some(details) = details.as_ref() {
+                    let text = format!("{summary}{details}");
+                    Text::new(text.clone()).show(ui);
+                    if Button::new(tl!("Copy")).automation_key("systemInfo.copy").show(ui).clicked() {
+                        ClipboardHandle::of(ui.ctx()).put(&[ClipItem::Text(text.into())]);
+                    }
+                } else {
+                    Text::new(tl!("Collecting system information…")).show(ui);
+                }
+            })
+            .response
+        })
+        .full_width(),
+    ];
+    open_read_only(app, ctx, "help.systemInfo", rows);
 }
