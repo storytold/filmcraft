@@ -363,6 +363,8 @@ impl Mp4Source {
                 // file lists: a fragmented file can declare tracks whose samples never come
                 dolby_vision: entry.video.as_ref().and_then(|v| v.dolby_vision.as_ref()).map(filmcraft_isobmff::DolbyVisionConfig::summary),
                 dolby_vision_switches,
+                // the `fiel` box; ProRes and DNx say it themselves in their first frame header, below
+                field_order: vp.field_info.and_then(|f| crate::video::quicktime_field_order(f.fields, f.detail)),
             };
             if rotation % 2 == 1 {
                 (info.width, info.height) = (info.height, info.width);
@@ -381,6 +383,14 @@ impl Mp4Source {
                     };
                     info.pixel_format = format!("{sub} {}-bit", h.bit_depth);
                     info.has_alpha = h.alpha;
+                    info.field_order = match (h.interlaced, h.field) {
+                        (false, _) => Some(filmcraft_media::FieldOrder::Progressive),
+                        // a field-coded frame starts with the field it lists first
+                        (true, craft_video::dnx::FieldCode::Field1) => Some(filmcraft_media::FieldOrder::UpperFirst),
+                        (true, craft_video::dnx::FieldCode::Field2) => Some(filmcraft_media::FieldOrder::LowerFirst),
+                        // an interlaced frame coded as one unit: the header doesn't say which field is first
+                        (true, craft_video::dnx::FieldCode::Frame) => info.field_order,
+                    };
                 }
             }
             if matches!(entry.codec, CodecConfig::ProRes { .. }) {
@@ -390,6 +400,11 @@ impl Mp4Source {
                     filmcraft_media::reader::read_range(&*bytes.0, s0.offset, s0.size as usize).ok().and_then(|d| craft_video::prores::probe(&d).ok())
                 {
                     info.has_alpha = h.alpha != craft_video::prores::AlphaType::None;
+                    info.field_order = Some(match h.interlace {
+                        craft_video::prores::Interlace::Progressive => filmcraft_media::FieldOrder::Progressive,
+                        craft_video::prores::Interlace::TopFieldFirst => filmcraft_media::FieldOrder::UpperFirst,
+                        craft_video::prores::Interlace::BottomFieldFirst => filmcraft_media::FieldOrder::LowerFirst,
+                    });
                     let sub = match h.chroma {
                         craft_video::prores::ChromaFormat::Yuv422 => "4:2:2 10-bit",
                         craft_video::prores::ChromaFormat::Yuv444 => "4:4:4 12-bit",

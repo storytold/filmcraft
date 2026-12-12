@@ -145,6 +145,37 @@ pub enum MediaKind {
     Synthetic,
 }
 
+/// How a video stream is scanned, as the file declares it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum FieldOrder {
+    /// Whole frames, one instant each.
+    Progressive,
+    /// Interlaced: the field on the even rows (the upper one) comes first in time.
+    UpperFirst,
+    /// Interlaced: the field on the odd rows (the lower one) comes first in time.
+    LowerFirst,
+}
+
+impl FieldOrder {
+    /// The English label shown to the user.
+    pub fn label(self) -> &'static str {
+        match self {
+            FieldOrder::Progressive => "Progressive",
+            FieldOrder::UpperFirst => "Upper First",
+            FieldOrder::LowerFirst => "Lower First",
+        }
+    }
+    /// The name automation uses (`progressive`, `upperFirst`, `lowerFirst`).
+    pub fn name(self) -> &'static str {
+        match self {
+            FieldOrder::Progressive => "progressive",
+            FieldOrder::UpperFirst => "upperFirst",
+            FieldOrder::LowerFirst => "lowerFirst",
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct VideoStreamInfo {
     pub width: u32,
@@ -180,6 +211,10 @@ pub struct VideoStreamInfo {
     /// before this was recorded, say `false`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub dolby_vision_switches: bool,
+    /// How the stream is scanned, as the file declares it; `None` where the reader doesn't know
+    /// (and for media info saved before this was recorded).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub field_order: Option<FieldOrder>,
 }
 
 /// Most audio streams a source reports (the count comes from the file: never trusted).
@@ -509,6 +544,34 @@ mod importable_tests {
         let mut edge = vec![vec![0.0; 1]];
         resample_window_into(&[vec![1.0]], 1, 1, 1, 2, &mut edge);
         assert_eq!(edge, vec![vec![0.5]]);
+    }
+
+    #[test]
+    fn media_info_saved_without_a_field_order_loads_as_unknown() {
+        let mut video = VideoStreamInfo {
+            width: 720,
+            height: 576,
+            frame_rate: FrameRate::FPS_25,
+            par: (1, 1),
+            codec: "MPEG-2 Video".into(),
+            pixel_format: String::new(),
+            color: filmcraft_color::ColorInfo::REC709,
+            has_alpha: false,
+            bitrate: None,
+            hdr: None,
+            color_assumed: None,
+            dolby_vision: None,
+            dolby_vision_switches: false,
+            field_order: None,
+        };
+        let json = serde_json::to_value(&video).unwrap();
+        // an unknown scan isn't written, so a project saved before the field existed reads the same
+        assert!(json.get("fieldOrder").is_none() && json.get("field_order").is_none());
+        let back: VideoStreamInfo = serde_json::from_value(json).unwrap();
+        assert_eq!(back.field_order, None);
+        video.field_order = Some(FieldOrder::LowerFirst);
+        let back: VideoStreamInfo = serde_json::from_value(serde_json::to_value(&video).unwrap()).unwrap();
+        assert_eq!(back.field_order, Some(FieldOrder::LowerFirst));
     }
 }
 

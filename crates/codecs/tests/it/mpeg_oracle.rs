@@ -407,6 +407,25 @@ fn transport_stream_mpeg2_and_mp2() {
     println!("ts_mpeg2_mp2: MP2 audio max error {e:.2e}");
 }
 
+/// The structured scan agrees with the description the media info shows, for an interlaced stream
+/// (which field the encoder puts first depends on the ffmpeg that made the fixture).
+#[test]
+fn transport_stream_field_order_matches_its_description() {
+    use filmcraft_media::FieldOrder;
+    let ff = filmcraft_testkit::require_ffmpeg!();
+    let f = make(&ff, "ts_mpeg2_mp2.ts");
+    let v = open(&f).info().video.clone().unwrap();
+    let expected = if v.pixel_format.contains("upper field first") {
+        FieldOrder::UpperFirst
+    } else if v.pixel_format.contains("lower field first") {
+        FieldOrder::LowerFirst
+    } else {
+        FieldOrder::Progressive
+    };
+    assert_ne!(expected, FieldOrder::Progressive, "the fixture is interlaced: {}", v.pixel_format);
+    assert_eq!(v.field_order, Some(expected));
+}
+
 #[test]
 fn transport_stream_h264_and_aac() {
     let ff = filmcraft_testkit::require_ffmpeg!();

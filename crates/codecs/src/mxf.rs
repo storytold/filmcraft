@@ -435,6 +435,7 @@ impl MxfSource {
                 _ => "",
             };
             let mut pixel_format = if p.component_depth > 0 && !chroma.is_empty() { format!("YUV {chroma} {}-bit", p.component_depth) } else { String::new() };
+            let mut field_order = None;
             if let Some((info, au, header)) = &mpeg {
                 let fo = au.pictures.first().and_then(|(ph, pce)| {
                     let pce = pce.as_ref()?;
@@ -446,6 +447,7 @@ impl MxfSource {
                     })
                 });
                 pixel_format = crate::video::mpeg2_pixel_format(info, fo);
+                field_order = Some(crate::video::mpeg2_field_order(fo));
                 mpeg2_header = header.clone();
             }
             // CinemaDNG (developed: `dng` is set exactly when the probe succeeded)
@@ -477,6 +479,7 @@ impl MxfSource {
                 color_assumed: Some(assumed),
                 dolby_vision: None,
                 dolby_vision_switches: false,
+                field_order,
             });
         }
         // Audio: all PCM sound tracks of the first track's rate, channels in track order

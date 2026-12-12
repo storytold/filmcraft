@@ -279,6 +279,7 @@ impl MpegSource {
                         color_assumed: None,
                         dolby_vision: None,
                         dolby_vision_switches: false,
+                        field_order: None,
                     });
                     src.setup_audio(file, None);
                 }
@@ -403,6 +404,7 @@ impl MpegSource {
         let n = v.order.len();
         let (width, height, par, codec, pixel_format, mut color);
         let rate;
+        let mut field_order = None;
         color = filmcraft_color::ColorInfo::REC709;
         match v.kind {
             VKind::Mpeg2 => {
@@ -427,6 +429,7 @@ impl MpegSource {
                 par = info.sar;
                 codec = info.codec_name();
                 pixel_format = crate::video::mpeg2_pixel_format(&info, fo);
+                field_order = Some(crate::video::mpeg2_field_order(fo));
                 rate = info.frame_rate.map(|(n, d)| FrameRate::new(n as i64, d as i64));
                 seq_header = Some(header);
             }
@@ -483,6 +486,7 @@ impl MpegSource {
             color_assumed: None,
             dolby_vision: None,
             dolby_vision_switches: false,
+            field_order,
         });
         Ok(())
     }

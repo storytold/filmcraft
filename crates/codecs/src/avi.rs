@@ -450,6 +450,7 @@ impl AviSource {
                 color_assumed: Some(crate::stream_color::assumed(&[])),
                 dolby_vision: None,
                 dolby_vision_switches: false,
+                field_order: None,
             });
             vcodec = codec;
         }

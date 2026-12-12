@@ -316,6 +316,7 @@ fn mpeg2_long_gop_decodes() {
     let v = src.info().video.as_ref().unwrap();
     assert!(v.codec.starts_with("MPEG-2 Video (Main@"), "{}", v.codec);
     assert_eq!(v.pixel_format, "YUV 4:2:0 8-bit, progressive");
+    assert_eq!(v.field_order, Some(filmcraft_media::FieldOrder::Progressive));
     // temporal offsets: ffmpeg's MPEG-2 index carries them
     let t = &src.file().tracks[src.file().track_of_kind(craft_media::mxf::TrackKind::Picture).unwrap()];
     assert!(t.temporal_offsets);
