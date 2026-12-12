@@ -2003,7 +2003,7 @@ dependencies = [
 [[package]]
 name = "craft-jpeg"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=6b698538768a486e173342082ac29b39ea747bcf#6b698538768a486e173342082ac29b39ea747bcf"
+source = "git+https://github.com/storytold/craft-libs?rev=51ae85bca957f42456c7759bb5f61da2787aabb4#51ae85bca957f42456c7759bb5f61da2787aabb4"
 dependencies = [
  "thiserror 2.0.21",
 ]
@@ -2011,7 +2011,7 @@ dependencies = [
 [[package]]
 name = "craft-jpeg"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=f9bc79a98c309c908380f4b75015384ba6ccc324#f9bc79a98c309c908380f4b75015384ba6ccc324"
+source = "git+https://github.com/storytold/craft-libs?rev=6b698538768a486e173342082ac29b39ea747bcf#6b698538768a486e173342082ac29b39ea747bcf"
 dependencies = [
  "thiserror 2.0.21",
 ]
@@ -2253,7 +2253,7 @@ dependencies = [
 [[package]]
 name = "craft-png"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=6b698538768a486e173342082ac29b39ea747bcf#6b698538768a486e173342082ac29b39ea747bcf"
+source = "git+https://github.com/storytold/craft-libs?rev=51ae85bca957f42456c7759bb5f61da2787aabb4#51ae85bca957f42456c7759bb5f61da2787aabb4"
 dependencies = [
  "png 0.18.1",
  "thiserror 2.0.21",
@@ -2262,7 +2262,7 @@ dependencies = [
 [[package]]
 name = "craft-png"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=f9bc79a98c309c908380f4b75015384ba6ccc324#f9bc79a98c309c908380f4b75015384ba6ccc324"
+source = "git+https://github.com/storytold/craft-libs?rev=6b698538768a486e173342082ac29b39ea747bcf#6b698538768a486e173342082ac29b39ea747bcf"
 dependencies = [
  "png 0.18.1",
  "thiserror 2.0.21",
@@ -3981,7 +3981,7 @@ name = "filmcraft-codecs"
 version = "0.21.1"
 dependencies = [
  "craft-audio",
- "craft-jpeg 0.1.0 (git+https://github.com/storytold/craft-libs?rev=f9bc79a98c309c908380f4b75015384ba6ccc324)",
+ "craft-jpeg 0.1.0 (git+https://github.com/storytold/craft-libs?rev=51ae85bca957f42456c7759bb5f61da2787aabb4)",
  "craft-media",
  "craft-video",
  "craft-y4m",
@@ -4092,9 +4092,9 @@ dependencies = [
  "craft-audio",
  "craft-dpx",
  "craft-exr",
- "craft-jpeg 0.1.0 (git+https://github.com/storytold/craft-libs?rev=f9bc79a98c309c908380f4b75015384ba6ccc324)",
+ "craft-jpeg 0.1.0 (git+https://github.com/storytold/craft-libs?rev=51ae85bca957f42456c7759bb5f61da2787aabb4)",
  "craft-media",
- "craft-png 0.1.0 (git+https://github.com/storytold/craft-libs?rev=f9bc79a98c309c908380f4b75015384ba6ccc324)",
+ "craft-png 0.1.0 (git+https://github.com/storytold/craft-libs?rev=51ae85bca957f42456c7759bb5f61da2787aabb4)",
  "craft-tga",
  "craft-tiff",
  "craft-video",
