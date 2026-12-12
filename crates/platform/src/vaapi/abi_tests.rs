@@ -476,3 +476,79 @@ fn drm_prime_export_matches_the_header() {
     assert_eq!(offset_of!(VADRMPRIMESurfaceDescriptor, num_layers), 80, "descriptor.num_layers");
     assert_eq!(offset_of!(VADRMPRIMESurfaceDescriptor, layers), 84, "descriptor.layers");
 }
+
+/// The VP8 constants and the bool-coder context (`va_dec_vp8.h`, `va.h`), printed by a C program
+/// compiled against libva's MIT-licensed headers (as the layouts above).
+#[test]
+fn vp8_constants_match_the_header() {
+    assert_eq!(VAProfileVP8Version0_3, 14, "VAProfileVP8Version0_3");
+    assert_eq!(VAProbabilityBufferType, 13, "VAProbabilityBufferType");
+
+    assert_eq!((size_of::<VABoolCoderContextVPX>(), align_of::<VABoolCoderContextVPX>()), (3, 1), "VABoolCoderContextVPX");
+    assert_eq!(offset_of!(VABoolCoderContextVPX, range), 0, "VABoolCoderContextVPX.range");
+    assert_eq!(offset_of!(VABoolCoderContextVPX, value), 1, "VABoolCoderContextVPX.value");
+    assert_eq!(offset_of!(VABoolCoderContextVPX, count), 2, "VABoolCoderContextVPX.count");
+}
+
+/// Every field of the VP8 picture parameter buffer at the C compiler's offset.
+#[test]
+fn vapictureparameterbuffer_vp8_layout_matches_the_header() {
+    assert_eq!((size_of::<VAPictureParameterBufferVP8>(), align_of::<VAPictureParameterBufferVP8>()), (112, 4), "VAPictureParameterBufferVP8");
+    assert_eq!(offset_of!(VAPictureParameterBufferVP8, frame_width), 0, "VAPictureParameterBufferVP8.frame_width");
+    assert_eq!(offset_of!(VAPictureParameterBufferVP8, frame_height), 4, "VAPictureParameterBufferVP8.frame_height");
+    assert_eq!(offset_of!(VAPictureParameterBufferVP8, last_ref_frame), 8, "VAPictureParameterBufferVP8.last_ref_frame");
+    assert_eq!(offset_of!(VAPictureParameterBufferVP8, golden_ref_frame), 12, "VAPictureParameterBufferVP8.golden_ref_frame");
+    assert_eq!(offset_of!(VAPictureParameterBufferVP8, alt_ref_frame), 16, "VAPictureParameterBufferVP8.alt_ref_frame");
+    assert_eq!(offset_of!(VAPictureParameterBufferVP8, out_of_loop_frame), 20, "VAPictureParameterBufferVP8.out_of_loop_frame");
+    assert_eq!(offset_of!(VAPictureParameterBufferVP8, pic_fields), 24, "VAPictureParameterBufferVP8.pic_fields");
+    assert_eq!(offset_of!(VAPictureParameterBufferVP8, mb_segment_tree_probs), 28, "VAPictureParameterBufferVP8.mb_segment_tree_probs");
+    assert_eq!(offset_of!(VAPictureParameterBufferVP8, loop_filter_level), 31, "VAPictureParameterBufferVP8.loop_filter_level");
+    assert_eq!(offset_of!(VAPictureParameterBufferVP8, loop_filter_deltas_ref_frame), 35, "VAPictureParameterBufferVP8.loop_filter_deltas_ref_frame");
+    assert_eq!(offset_of!(VAPictureParameterBufferVP8, loop_filter_deltas_mode), 39, "VAPictureParameterBufferVP8.loop_filter_deltas_mode");
+    assert_eq!(offset_of!(VAPictureParameterBufferVP8, prob_skip_false), 43, "VAPictureParameterBufferVP8.prob_skip_false");
+    assert_eq!(offset_of!(VAPictureParameterBufferVP8, prob_intra), 44, "VAPictureParameterBufferVP8.prob_intra");
+    assert_eq!(offset_of!(VAPictureParameterBufferVP8, prob_last), 45, "VAPictureParameterBufferVP8.prob_last");
+    assert_eq!(offset_of!(VAPictureParameterBufferVP8, prob_gf), 46, "VAPictureParameterBufferVP8.prob_gf");
+    assert_eq!(offset_of!(VAPictureParameterBufferVP8, y_mode_probs), 47, "VAPictureParameterBufferVP8.y_mode_probs");
+    assert_eq!(offset_of!(VAPictureParameterBufferVP8, uv_mode_probs), 51, "VAPictureParameterBufferVP8.uv_mode_probs");
+    assert_eq!(offset_of!(VAPictureParameterBufferVP8, mv_probs), 54, "VAPictureParameterBufferVP8.mv_probs");
+    assert_eq!(offset_of!(VAPictureParameterBufferVP8, bool_coder_ctx), 92, "VAPictureParameterBufferVP8.bool_coder_ctx");
+    assert_eq!(offset_of!(VAPictureParameterBufferVP8, va_reserved), 96, "VAPictureParameterBufferVP8.va_reserved");
+}
+
+#[test]
+fn vp8_matrix_probability_and_slice_layouts_match_the_header() {
+    assert_eq!((size_of::<VAIQMatrixBufferVP8>(), align_of::<VAIQMatrixBufferVP8>()), (64, 4), "VAIQMatrixBufferVP8");
+    assert_eq!(offset_of!(VAIQMatrixBufferVP8, quantization_index), 0, "VAIQMatrixBufferVP8.quantization_index");
+    assert_eq!(offset_of!(VAIQMatrixBufferVP8, va_reserved), 48, "VAIQMatrixBufferVP8.va_reserved");
+
+    assert_eq!((size_of::<VAProbabilityDataBufferVP8>(), align_of::<VAProbabilityDataBufferVP8>()), (1072, 4), "VAProbabilityDataBufferVP8");
+    assert_eq!(offset_of!(VAProbabilityDataBufferVP8, dct_coeff_probs), 0, "VAProbabilityDataBufferVP8.dct_coeff_probs");
+    assert_eq!(offset_of!(VAProbabilityDataBufferVP8, va_reserved), 1056, "VAProbabilityDataBufferVP8.va_reserved");
+
+    assert_eq!((size_of::<VASliceParameterBufferVP8>(), align_of::<VASliceParameterBufferVP8>()), (72, 4), "VASliceParameterBufferVP8");
+    assert_eq!(offset_of!(VASliceParameterBufferVP8, slice_data_size), 0, "VASliceParameterBufferVP8.slice_data_size");
+    assert_eq!(offset_of!(VASliceParameterBufferVP8, slice_data_offset), 4, "VASliceParameterBufferVP8.slice_data_offset");
+    assert_eq!(offset_of!(VASliceParameterBufferVP8, slice_data_flag), 8, "VASliceParameterBufferVP8.slice_data_flag");
+    assert_eq!(offset_of!(VASliceParameterBufferVP8, macroblock_offset), 12, "VASliceParameterBufferVP8.macroblock_offset");
+    assert_eq!(offset_of!(VASliceParameterBufferVP8, num_of_partitions), 16, "VASliceParameterBufferVP8.num_of_partitions");
+    assert_eq!(offset_of!(VASliceParameterBufferVP8, partition_size), 20, "VASliceParameterBufferVP8.partition_size");
+    assert_eq!(offset_of!(VASliceParameterBufferVP8, va_reserved), 56, "VASliceParameterBufferVP8.va_reserved");
+}
+
+#[test]
+fn vp8_picture_bit_fields_match_the_header() {
+    assert_eq!(1u32 << vp8_pic_bits::KEY_FRAME, 0x1, "pic_fields.key_frame");
+    assert_eq!(1u32 << vp8_pic_bits::VERSION, 0x2, "pic_fields.version");
+    assert_eq!(1u32 << vp8_pic_bits::SEGMENTATION_ENABLED, 0x10, "pic_fields.segmentation_enabled");
+    assert_eq!(1u32 << vp8_pic_bits::UPDATE_MB_SEGMENTATION_MAP, 0x20, "pic_fields.update_mb_segmentation_map");
+    assert_eq!(1u32 << vp8_pic_bits::UPDATE_SEGMENT_FEATURE_DATA, 0x40, "pic_fields.update_segment_feature_data");
+    assert_eq!(1u32 << vp8_pic_bits::FILTER_TYPE, 0x80, "pic_fields.filter_type");
+    assert_eq!(1u32 << vp8_pic_bits::SHARPNESS_LEVEL, 0x100, "pic_fields.sharpness_level");
+    assert_eq!(1u32 << vp8_pic_bits::LOOP_FILTER_ADJ_ENABLE, 0x800, "pic_fields.loop_filter_adj_enable");
+    assert_eq!(1u32 << vp8_pic_bits::MODE_REF_LF_DELTA_UPDATE, 0x1000, "pic_fields.mode_ref_lf_delta_update");
+    assert_eq!(1u32 << vp8_pic_bits::SIGN_BIAS_GOLDEN, 0x2000, "pic_fields.sign_bias_golden");
+    assert_eq!(1u32 << vp8_pic_bits::SIGN_BIAS_ALTERNATE, 0x4000, "pic_fields.sign_bias_alternate");
+    assert_eq!(1u32 << vp8_pic_bits::MB_NO_COEFF_SKIP, 0x8000, "pic_fields.mb_no_coeff_skip");
+    assert_eq!(1u32 << vp8_pic_bits::LOOP_FILTER_DISABLE, 0x10000, "pic_fields.loop_filter_disable");
+}

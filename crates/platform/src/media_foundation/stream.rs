@@ -1,14 +1,17 @@
 //! What differs between the codecs the Windows decoder takes: which streams the GPU's DXVA decoders
 //! can do, how the decoder MFT is asked for them, and how a container sample becomes the MFT's
 //! input. H.264 / HEVC (`avcC` / `hvcC`) go in as Annex B; VP9 frames and AV1 temporal units go in
-//! as they are in the container. Safe code, with the unit tests of what is declined.
+//! as they are in the container. VP8 has no Windows decoder here and is declined. Safe code, with
+//! the unit tests of what is declined.
 
 use filmcraft_codecs::hw::{FrameCodec, FrameStreamInfo, NalCodec, NalStreamInfo, StreamInfo};
 use windows::Win32::Graphics::Direct3D11::{
     D3D11_DECODER_PROFILE_AV1_VLD_PROFILE0, D3D11_DECODER_PROFILE_H264_VLD_NOFGT, D3D11_DECODER_PROFILE_HEVC_VLD_MAIN, D3D11_DECODER_PROFILE_HEVC_VLD_MAIN10,
     D3D11_DECODER_PROFILE_VP9_VLD_10BIT_PROFILE2, D3D11_DECODER_PROFILE_VP9_VLD_PROFILE0,
 };
-use windows::Win32::Media::MediaFoundation::{MF_MT_MPEG2_PROFILE, MFVideoFormat_AV1, MFVideoFormat_H264, MFVideoFormat_HEVC, MFVideoFormat_VP90};
+use windows::Win32::Media::MediaFoundation::{
+    MF_MT_MPEG2_PROFILE, MFVideoFormat_AV1, MFVideoFormat_H264, MFVideoFormat_HEVC, MFVideoFormat_VP80, MFVideoFormat_VP90,
+};
 use windows::core::GUID;
 
 use super::gpu::SurfaceFormat;
@@ -24,7 +27,7 @@ pub const MAX_SIDE: u32 = 8192;
 pub enum Stream {
     /// H.264 / HEVC.
     Nal(NalStreamInfo),
-    /// VP9 / AV1.
+    /// VP8 / VP9 / AV1.
     Frame(FrameStreamInfo),
 }
 
@@ -86,7 +89,8 @@ pub fn plan_nal(info: &NalStreamInfo) -> Result<Plan, String> {
 }
 
 /// What the decoder needs for a VP9 / AV1 stream, or why it is declined: 4:2:0 only, 8-bit
-/// (NV12) or 10-bit (P010), the profiles DXVA lists (VP9 profile 0 and 2, AV1 main profile).
+/// (NV12) or 10-bit (P010), the profiles DXVA lists (VP9 profile 0 and 2, AV1 main profile). VP8
+/// is declined: Media Foundation has no VP8 decoder here.
 pub fn plan_frame(info: &FrameStreamInfo) -> Result<Plan, String> {
     let (w, h) = info.size;
     if w == 0 || h == 0 || w > MAX_SIDE || h > MAX_SIDE {
@@ -102,6 +106,7 @@ pub fn plan_frame(info: &FrameStreamInfo) -> Result<Plan, String> {
         (FrameCodec::Av1, 0, 8) => (SurfaceFormat::Nv12, D3D11_DECODER_PROFILE_AV1_VLD_PROFILE0),
         (FrameCodec::Av1, 0, 10) => (SurfaceFormat::P010, D3D11_DECODER_PROFILE_AV1_VLD_PROFILE0),
         (FrameCodec::Av1, p, b) => return Err(format!("AV1 profile {p} at {b} bits")),
+        (FrameCodec::Vp8, _, _) => return Err("VP8 is not taken".into()),
     };
     Ok(Plan { format, profile, size: info.size })
 }
@@ -126,8 +131,11 @@ impl Stream {
         match self {
             Self::Nal(i) if i.codec == NalCodec::H264 => "Media Foundation H.264",
             Self::Nal(_) => "Media Foundation HEVC",
-            Self::Frame(i) if i.codec == FrameCodec::Vp9 => "Media Foundation VP9",
-            Self::Frame(_) => "Media Foundation AV1",
+            Self::Frame(i) => match i.codec {
+                FrameCodec::Vp8 => "Media Foundation VP8",
+                FrameCodec::Vp9 => "Media Foundation VP9",
+                FrameCodec::Av1 => "Media Foundation AV1",
+            },
         }
     }
 
@@ -167,6 +175,7 @@ impl Stream {
                     format,
                     attrs: Vec::new(),
                 },
+                FrameCodec::Vp8 => Spec { subtype: MFVideoFormat_VP80, label: "VP8", missing: "", size: info.size, format, attrs: Vec::new() },
             },
         }
     }
@@ -314,6 +323,15 @@ mod tests {
         let c = plan_frame(&frame(FrameCodec::Av1, 0, 8, (1, 1))).unwrap();
         assert_eq!((c.format, c.profile), (SurfaceFormat::Nv12, D3D11_DECODER_PROFILE_AV1_VLD_PROFILE0));
         assert_eq!(plan_frame(&frame(FrameCodec::Av1, 0, 10, (1, 1))).unwrap().format, SurfaceFormat::P010);
+    }
+
+    #[test]
+    fn vp8_is_declined_and_never_taken_for_vp9_or_named_av1() {
+        let info = frame(FrameCodec::Vp8, 0, 8, (1, 1));
+        assert!(plan_frame(&info).is_err(), "Media Foundation has no VP8 decoder");
+        let stream = Stream::Frame(info);
+        assert_eq!(stream.name(), "Media Foundation VP8");
+        assert_eq!(stream.spec(SurfaceFormat::Nv12).subtype, MFVideoFormat_VP80);
     }
 
     #[test]
