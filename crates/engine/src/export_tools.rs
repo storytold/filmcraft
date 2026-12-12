@@ -783,6 +783,7 @@ fn item_json(s: &Session, it: &QueueItem) -> Value {
         "status": it.status,
         "progress": progress,
         "etaSeconds": job.filter(|_| it.status == QueueStatus::Encoding).and_then(|j| j.progress.eta()).map(|d| d.as_secs_f64()),
+        "renderFps": job.filter(|_| it.status == QueueStatus::Encoding).and_then(|j| j.progress.render_fps()),
         "statusText": status_text,
         "job": it.job,
         "error": it.error,
@@ -1007,7 +1008,9 @@ impl QueueClaims {
 
 fn queue_add(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "export.queue.add";
-    let (preset, settings) = settings_from_params(s, p, cmd)?;
+    let (preset, mut settings) = settings_from_params(s, p, cmd)?;
+    // Queue items each own a progress counter, even when several exports are queued together.
+    settings.part_of_batch = false;
     let seqs: Vec<ItemId> = match p.get("sequences").and_then(Value::as_array) {
         Some(a) => a.iter().filter_map(Value::as_u64).map(ItemId).collect(),
         None => vec![sequence_param(s, p, cmd)?],

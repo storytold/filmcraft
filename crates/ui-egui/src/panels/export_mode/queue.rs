@@ -49,7 +49,9 @@ pub(super) fn queue_column(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
             };
             let file = std::path::Path::new(it["path"].as_str().unwrap_or("")).file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
             let preset = it["preset"].as_str().filter(|s| !s.is_empty()).unwrap_or(CUSTOM);
-            RenderQueueItem::new(RenderItemId::new(id), it["sequenceName"].as_str().unwrap_or(""), file, crate::i18n::t(preset), status)
+            let mut detail = crate::i18n::t(preset).to_string();
+            detail.push_str(&crate::jobs::render_speed_suffix(it["renderFps"].as_f64()));
+            RenderQueueItem::new(RenderItemId::new(id), it["sequenceName"].as_str().unwrap_or(""), file, detail, status)
         })
         .collect();
     let n = items.len();

@@ -156,6 +156,44 @@ fn a_control_change_that_takes_constant_qp_away_leaves_a_mode_the_export_takes()
 }
 
 #[test]
+fn live_render_speed_is_available_to_accessibility() {
+    use egui_kittest::kittest::{By, Queryable as _};
+    use filmcraft_engine::{Job, JobKind, export_tools::QueueStatus};
+    use std::sync::atomic::Ordering;
+    use std::time::Duration;
+
+    let mut d = Driver::new("live-fps");
+    d.ok("ui.set", json!({"mode": "export"}));
+    d.exec("export.queue.add", json!({"preset": "Match Source – Adaptive Low Bitrate", "path": d.path("rate.mp4"), "settings": {"partOfBatch": true}}));
+    assert!(!d.app().session.export_queue.items[0].settings.part_of_batch);
+    let job = Job::new(901, "Exporting".into(), JobKind::Queue);
+    job.progress.track_video_frames(1000);
+    let start = web_time::Instant::now() + Duration::from_secs(60);
+    for i in 0..=50u64 {
+        job.progress.done.store(i * 5, Ordering::Relaxed);
+        job.progress.eta_at(start + Duration::from_millis(i * 100));
+    }
+    d.app().session.jobs.push(job);
+    d.app().session.export_queue.items[0].status = QueueStatus::Encoding;
+    d.app().session.export_queue.items[0].job = Some(901);
+    d.frames(4);
+
+    let elements = d.ok("ui.elements", json!({"prefix": "status.job"}));
+    assert!(elements.as_array().unwrap().iter().any(|item| item["label"].as_str().is_some_and(|label| label.contains("50.0 fps"))), "{elements}");
+
+    d.app().ui.show_status_bar = false;
+    d.frames(4);
+    assert_eq!(d.queue()[0]["renderFps"].as_f64(), Some(50.0));
+    let queue_rate = By::new().predicate(|node| [node.label(), node.value(), node.description()].into_iter().flatten().any(|text| text.contains("50.0 fps")));
+    assert!(d.harness.query_all(queue_rate).next().is_some());
+
+    d.ok("ui.set", json!({"mode": "edit"}));
+    d.ok("ui.menu.invoke", json!({"id": "window.panel.Progress"}));
+    d.frames(4);
+    assert!(d.label("progress.item.901").contains("50.0 fps"));
+}
+
+#[test]
 fn a_format_shows_its_own_video_and_audio_rows() {
     let mut d = Driver::new("format-rows");
     for (format, shown, hidden) in [
