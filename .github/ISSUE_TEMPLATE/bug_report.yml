@@ -7,19 +7,15 @@ body:
       value: |
         Please report one problem per issue and search existing issues first.
         For security vulnerabilities, follow [SECURITY.md](https://github.com/storytold/filmcraft/blob/main/SECURITY.md) instead of posting sensitive details here.
-  - type: input
-    id: version
-    attributes:
-      label: FilmCraft version or commit
-      description: Copy the version from Help > About FilmCraft, or give the commit if built from source.
-      placeholder: "0.8.0"
-    validations:
-      required: true
-  - type: input
+  - type: textarea
     id: environment
     attributes:
-      label: Operating system and architecture
-      placeholder: "Windows 11 x64, macOS 15 Apple silicon, Ubuntu 24.04 x86_64, or browser and version"
+      label: FilmCraft version and system information
+      description: |
+        In FilmCraft, choose Help > System Info, click Copy, and paste the report here.
+        If FilmCraft cannot start or you are reporting a browser bug, enter the FilmCraft version or commit if known,
+        your operating system and exact version, and the browser and version for web reports.
+      placeholder: "FilmCraft 0.21.1, Windows 11 24H2 (x64)"
     validations:
       required: true
   - type: dropdown
