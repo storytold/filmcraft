@@ -129,3 +129,56 @@ fn native_horizontal_wheel_scrolls_time_under_both_preferences() {
         assert_eq!(d.view().1, 160.);
     }
 }
+
+#[test]
+fn shift_wheel_is_scoped_to_the_native_timeline_window() {
+    let mut d = Driver::demo();
+    let events = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let input_events = events.clone();
+    let opened = std::sync::Arc::new(std::sync::Mutex::new(None));
+    let record = opened.clone();
+    egui::Context::set_immediate_viewport_renderer(move |ctx, mut viewport| {
+        let size = viewport.builder.inner_size.unwrap_or(egui::vec2(900., 600.));
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
+        let info = egui::ViewportInfo { inner_rect: Some(screen), focused: Some(true), ..Default::default() };
+        let id = viewport.ids.this;
+        *record.lock().unwrap() = Some((id, info.clone()));
+        let input = egui::RawInput {
+            viewport_id: id,
+            viewports: std::iter::once((id, info)).collect(),
+            screen_rect: Some(screen),
+            events: std::mem::take(&mut *input_events.lock().unwrap()),
+            ..Default::default()
+        };
+        ctx.run_ui(input, |ui| (viewport.viewport_ui_cb)(ui)).textures_delta.clear();
+    });
+    d.harness.ctx.set_embed_viewports(false);
+    d.harness.input_mut().viewports.entry(egui::ViewportId::ROOT).or_default().outer_rect =
+        Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600., 1000.)));
+    d.ok("ui.menu.invoke", json!({"id":"window.floatPanel","params":{"panel":"Timeline","rect":[0,0,900,600]}}));
+    d.frames(4);
+    let (id, info) = opened.lock().unwrap().clone().expect("native window opened");
+    d.harness.input_mut().viewports.insert(id, info);
+    d.set_view(2., 160.);
+    let row = d.app().tl.rows.iter().find(|r| r.kind == craft::timeline::TrackKind::Video && r.visible.is_positive()).unwrap();
+    let pos = egui::pos2(row.lane_left - 10., row.visible.center().y);
+    let before = d.app().ui.timeline.video_track_h;
+    let view = d.view();
+    let turn = [
+        egui::Event::PointerMoved(pos),
+        egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0., 40.),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Unknown,
+            modifiers: egui::Modifiers::SHIFT,
+        },
+    ];
+    d.harness.input_mut().events.extend(turn.clone());
+    d.frames(2);
+    assert_eq!(d.app().ui.timeline.video_track_h, before);
+    events.lock().unwrap().extend(turn);
+    d.frames(3);
+    assert_eq!(d.app().ui.timeline.video_track_h, before + 12.);
+    assert_eq!(d.view(), view);
+}
