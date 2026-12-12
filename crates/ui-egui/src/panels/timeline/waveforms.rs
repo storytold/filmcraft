@@ -90,7 +90,7 @@ pub struct PeakCache {
     /// Media keys whose scan failed (a missing stream, a corrupt packet): settled until
     /// `forget` so a permanently failing source is not rescanned every pass.
     failed: HashSet<PeakKey>,
-    lane: Lane<PeakKey, Option<Made>>,
+    lane: Lane<PeakKey, PeakJobResult>,
 }
 
 impl PeakCache {
@@ -158,7 +158,11 @@ impl PeakCache {
         let wake = ctx.map(Repaint::of);
         queue.submit(key, Priority::VISIBLE, move |_| {
             let _wake = wake;
-            source_peaks(&*src, stream, dur).map(|list| Made { list, from: None })
+            match source_peaks_outcome(&*src, stream, dur) {
+                ScanResult::Made(list) => PeakJobResult::Made(Made { list, from: None }),
+                ScanResult::Retry => PeakJobResult::Retry,
+                ScanResult::Failed => PeakJobResult::Failed,
+            }
         });
         None
     }
@@ -192,14 +196,17 @@ impl PeakCache {
         let wake = ctx.map(Repaint::of);
         queue.submit(key, Priority::VISIBLE, move |_| {
             let _wake = wake;
-            let seq = project.sequence(item)?;
+            let Some(seq) = project.sequence(item) else { return PeakJobResult::Failed };
             let sr = seq.settings.sample_rate.max(1);
             let samples = seq.duration().to_units_floor(i64::from(sr)).max(0);
             let list = grid_peaks(sr, samples, |start, n| {
                 let buf = filmcraft_render::audio::mix_sequence(&project, seq, start, n, &provider);
                 buf.channels.into_iter().next()
-            })?;
-            Some(Made { list, from: Some(content) })
+            });
+            match list {
+                Some(list) => PeakJobResult::Made(Made { list, from: Some(content) }),
+                None => PeakJobResult::Failed,
+            }
         });
         have
     }
@@ -217,12 +224,25 @@ pub(super) fn pump_peaks(app: &mut FilmcraftApp, ctx: &egui::Context) {
     }
 }
 
-/// Puts a finished peak job's list on show. A job that made nothing settles its key in
-/// `failed` so the media path does not resubmit it every pass; a success clears it.
-fn take(shown: &mut HashMap<PeakKey, Peaks>, made_from: &mut HashMap<ItemId, u64>, failed: &mut HashSet<PeakKey>, key: PeakKey, made: Option<Made>) {
-    let Some(made) = made else {
-        failed.insert(key);
-        return;
+/// What a peak job ended with: peaks to cache, a retryable read that must not settle
+/// (media data still loading; retry when it has arrived), or a settled failure.
+enum PeakJobResult {
+    Made(Made),
+    Retry,
+    Failed,
+}
+
+/// Puts a finished peak job's list on show. A job that made nothing retryable leaves the
+/// key unsettled (it is resubmitted as data arrives); a permanent failure settles its key
+/// in `failed` so the media path does not resubmit it every pass; a success clears it.
+fn take(shown: &mut HashMap<PeakKey, Peaks>, made_from: &mut HashMap<ItemId, u64>, failed: &mut HashSet<PeakKey>, key: PeakKey, made: PeakJobResult) {
+    let made = match made {
+        PeakJobResult::Retry => return,
+        PeakJobResult::Failed => {
+            failed.insert(key);
+            return;
+        }
+        PeakJobResult::Made(made) => made,
     };
     failed.remove(&key);
     let max = made.list.iter().fold(0f32, |m, (a, b)| m.max(a.abs()).max(b.abs()));
@@ -338,10 +358,22 @@ fn grid_peaks(sr: u32, samples: i64, mut read: impl FnMut(i64, usize) -> Option<
     Some(out)
 }
 
+/// How a source-peak scan ended.
+pub(super) enum ScanResult {
+    Made(Vec<(f32, f32)>),
+    /// A read deferred because media data is still loading (`pending`): retry once it
+    /// has arrived; do not settle the key.
+    Retry,
+    /// A read failed permanently: settle the key; do not cache the incomplete prefix.
+    Failed,
+}
+
 /// Min/max peaks (one per 256 samples at 48 kHz) of audio stream `stream` of `src`, `dur` long.
-/// `None` when a read fails before the duration is covered: the peaks made so far are an
-/// incomplete prefix and must not be cached as the whole waveform (the next request retries).
-pub(super) fn source_peaks(src: &dyn filmcraft_media::MediaSource, stream: usize, dur: Tick) -> Option<Vec<(f32, f32)>> {
+/// The outcome classification: the peaks made so far are an
+/// incomplete prefix either way: `Retry` when a read deferred because data is still
+/// loading, `Failed` when it failed for any other reason. `filmcraft_media::pending`
+/// bookkeeping from earlier scans on this thread is ignored; only this scan's reads count.
+pub(super) fn source_peaks_outcome(src: &dyn filmcraft_media::MediaSource, stream: usize, dur: Tick) -> ScanResult {
     let sr = 48_000u32;
     // clamp in i64 before narrowing, and saturate so the limit itself fits a 32-bit usize
     let total = dur.to_units_floor(sr as i64).max(0).min(MAX_PEAKS.saturating_mul(256) as i64) as usize;
@@ -358,11 +390,13 @@ pub(super) fn source_peaks(src: &dyn filmcraft_media::MediaSource, stream: usize
                     out.push((lo, hi));
                 }
             }
-            Err(_) => return None,
+            Err(_) => {
+                return if filmcraft_media::pending::is_set() { ScanResult::Retry } else { ScanResult::Failed };
+            }
         }
         s += n;
     }
-    Some(out)
+    ScanResult::Made(out)
 }
 
 /// Waveform peaks of audio stream `stream` of `item` (a clip's `audio_stream`), submitting the job that makes them when
@@ -384,7 +418,11 @@ mod tests {
     fn a_source_claiming_an_absurd_duration_does_not_size_the_peak_buffer() {
         // a color matte has no audio, so the read stops at once; the duration is what must not allocate
         let src = GeneratorSource::new(Generator::ColorMatte { color: [0.0; 4] }, 16, 16, FrameRate::FPS_24, Tick(i64::MAX / 8));
-        assert!(source_peaks(&src, 0, Tick(i64::MAX / 8)).map_or(0, |p| p.len()) <= MAX_PEAKS);
+        let len = match source_peaks_outcome(&src, 0, Tick(i64::MAX / 8)) {
+            ScanResult::Made(list) => list.len(),
+            _ => 0,
+        };
+        assert!(len <= MAX_PEAKS);
     }
 
     /// A source whose audio streams are different constants (0.1 for stream 0, 0.5 for stream 1).
@@ -422,12 +460,18 @@ mod tests {
             file_size: None,
         };
         let src = TwoStreams(info);
-        let first = source_peaks(&src, 0, Tick(TICKS_PER_SECOND)).expect("stream 0 reads");
-        let second = source_peaks(&src, 1, Tick(TICKS_PER_SECOND)).expect("stream 1 reads");
+        let first = match source_peaks_outcome(&src, 0, Tick(TICKS_PER_SECOND)) {
+            ScanResult::Made(list) => list,
+            _ => panic!("stream 0 reads"),
+        };
+        let second = match source_peaks_outcome(&src, 1, Tick(TICKS_PER_SECOND)) {
+            ScanResult::Made(list) => list,
+            _ => panic!("stream 1 reads"),
+        };
         assert!(!first.is_empty() && first.len() == second.len());
         assert!(first.iter().all(|&(_, hi)| (hi - 0.1).abs() < 1e-6), "stream 0 is the quiet one");
         assert!(second.iter().all(|&(_, hi)| (hi - 0.5).abs() < 1e-6), "stream 1 is its own audio, not stream 0 again");
-        assert!(source_peaks(&src, 2, Tick(TICKS_PER_SECOND)).is_none(), "a missing stream has no peaks");
+        assert!(matches!(source_peaks_outcome(&src, 2, Tick(TICKS_PER_SECOND)), ScanResult::Failed), "a missing stream has no peaks");
     }
 
     /// A source that fails part-way (a bad packet after the first 4-second chunk): the peaks
@@ -468,49 +512,8 @@ mod tests {
     #[test]
     fn a_read_failure_part_way_is_not_a_complete_waveform() {
         let src = FailsAfterFirstChunk;
-        assert!(source_peaks(&src, 0, Tick(8 * TICKS_PER_SECOND)).is_none(), "the prefix must not pass as the whole waveform");
-        assert!(source_peaks(&src, 0, Tick(TICKS_PER_SECOND)).is_some(), "a fully covered span still reads");
-    }
-
-    /// Forgetting an item's peaks (Generate Audio Waveform) also drops a result that finished but was not taken yet,
-    /// so the next pump does not put the old peaks back; other items' results still arrive.
-    #[test]
-    fn forget_drops_a_finished_result_not_yet_taken() {
-        let ctx = egui::Context::default();
-        // jobs run as they are submitted, so both have finished before the forget
-        craft::host::Host::builder(craft::host::AppInfo { id: "filmcraft", name: "FilmCraft", version: "0" })
-            .jobs(Arc::new(craft::host::InlineJobs))
-            .install(&ctx);
-        let mut cache = PeakCache::default();
-        let (old, other) = ((ItemId(7), 0), (ItemId(8), 0));
-        {
-            let queue = cache.lane.ready(&ctx).expect("a queue on the context's host");
-            for key in [old, other] {
-                queue.submit(key, Priority::VISIBLE, |_| Some(Made { list: vec![(-0.5, 0.5)], from: None }));
-            }
-        }
-        cache.forget(old.0);
-        let PeakCache { shown, made_from, failed, lane, .. } = &mut cache;
-        if let Some(queue) = lane.existing() {
-            while let Some(done) = queue.try_recv() {
-                take(shown, made_from, failed, done.key, done.result);
-            }
-        }
-        assert!(cache.get(old).is_none(), "the forgotten item's finished result is gone");
-        assert!(cache.get(other).is_some(), "another item's result is kept");
-    }
-
-    /// A failed scan settles its key (no resubmission churn) until a success clears it.
-    #[test]
-    fn a_failed_scan_settles_until_a_success_clears_it() {
-        let (mut shown, mut made_from, mut failed) = (HashMap::new(), HashMap::new(), HashSet::new());
-        let key = (ItemId(9), 0);
-        take(&mut shown, &mut made_from, &mut failed, key, None);
-        assert!(failed.contains(&key), "the failure is recorded");
-        assert!(!shown.contains_key(&key), "nothing is put on show");
-        take(&mut shown, &mut made_from, &mut failed, key, Some(Made { list: vec![(-0.5, 0.5)], from: None }));
-        assert!(!failed.contains(&key), "a success clears the settlement");
-        assert!(shown.contains_key(&key), "the made peaks are on show");
+        assert!(matches!(source_peaks_outcome(&src, 0, Tick(8 * TICKS_PER_SECOND)), ScanResult::Failed), "the prefix must not pass as the whole waveform");
+        assert!(matches!(source_peaks_outcome(&src, 0, Tick(TICKS_PER_SECOND)), ScanResult::Made(_)), "a fully covered span still reads");
     }
 
     /// A source counting its chunk reads and failing after the first: repeated requests
@@ -570,7 +573,11 @@ mod tests {
                 continue;
             }
             let job_src = src.clone();
-            cache.lane.ready(&ctx).unwrap().submit(key, Priority::VISIBLE, move |_| source_peaks(&*job_src, 0, dur).map(|list| Made { list, from: None }));
+            cache.lane.ready(&ctx).unwrap().submit(key, Priority::VISIBLE, move |_| match source_peaks_outcome(&*job_src, 0, dur) {
+                ScanResult::Made(list) => PeakJobResult::Made(Made { list, from: None }),
+                ScanResult::Retry => PeakJobResult::Retry,
+                ScanResult::Failed => PeakJobResult::Failed,
+            });
             let PeakCache { shown, made_from, failed, lane, .. } = &mut cache;
             let queue = lane.existing().unwrap();
             while let Some(done) = queue.try_recv() {
@@ -581,6 +588,110 @@ mod tests {
         assert!(cache.get(key).is_none());
         cache.forget(ItemId(9));
         assert!(!cache.scan_settled(key), "regeneration clears the settlement");
+    }
+
+    /// A source that defers its first read once because the bytes are still arriving
+    /// (`pending::would_block`) and succeeds afterwards: the scan must retry without
+    /// anything being settled, and once data has arrived produce a complete waveform.
+    struct PendingOnceDirect {
+        info: filmcraft_media::MediaInfo,
+        pending_first: std::sync::atomic::AtomicBool,
+    }
+
+    impl filmcraft_media::MediaSource for PendingOnceDirect {
+        fn info(&self) -> &filmcraft_media::MediaInfo {
+            &self.info
+        }
+        fn video_frame(&self, _req: filmcraft_media::FrameRequest) -> filmcraft_media::Result<Arc<filmcraft_frame::VideoFrame>> {
+            Err(filmcraft_media::MediaError::NoStream("video"))
+        }
+        fn audio(&self, _start: i64, frames: usize, sample_rate: u32) -> filmcraft_media::Result<filmcraft_frame::AudioBuffer> {
+            Ok(filmcraft_frame::AudioBuffer { sample_rate, channels: vec![vec![0.25; frames]] })
+        }
+        fn audio_stream(&self, _stream: usize, _start: i64, _frames: usize, _sample_rate: u32) -> filmcraft_media::Result<filmcraft_frame::AudioBuffer> {
+            if self.pending_first.swap(false, std::sync::atomic::Ordering::SeqCst) {
+                // mark + WouldBlock + error, as `filmcraft_media::pending::would_block` produces
+                let _err = filmcraft_media::pending::would_block();
+                return Err(filmcraft_media::MediaError::Io("media data is still loading".into()));
+            }
+            self.audio(0, _frames, _sample_rate)
+        }
+    }
+
+    #[test]
+    fn a_pending_once_read_retries_and_completes_without_settling() {
+        let info = filmcraft_media::MediaInfo {
+            name: "web.wav".into(),
+            kind: filmcraft_media::MediaKind::AudioOnly,
+            duration: Tick(TICKS_PER_SECOND),
+            video: None,
+            audio_streams: Vec::new(),
+            container: "wav".into(),
+            start_timecode: None,
+            file_size: None,
+        };
+        let src = PendingOnceDirect { info, pending_first: std::sync::atomic::AtomicBool::new(true) };
+        let dur = Tick(TICKS_PER_SECOND);
+        // first attempt: pending on the first read -> Retry, nothing settled, nothing made
+        assert!(matches!(source_peaks_outcome(&src, 0, dur), ScanResult::Retry));
+        let (mut shown, mut made_from, mut failed) = (HashMap::new(), HashMap::new(), HashSet::new());
+        let key = (ItemId(11), 0);
+        take(&mut shown, &mut made_from, &mut failed, key, PeakJobResult::Retry);
+        assert!(!failed.contains(&key), "a pending read must not settle");
+        assert!(!shown.contains_key(&key), "no partial waveform");
+        // next attempt, after the data arrived: complete waveform, no manual retry
+        match source_peaks_outcome(&src, 0, dur) {
+            ScanResult::Made(list) => {
+                assert!(!list.is_empty());
+                take(&mut shown, &mut made_from, &mut failed, key, PeakJobResult::Made(Made { list, from: None }));
+                assert!(shown.contains_key(&key), "a pending-then-served read produces a complete waveform");
+                assert!(!failed.contains(&key));
+            }
+            _ => panic!("second attempt completes"),
+        }
+    }
+
+    /// A permanently failed scan settles its key (no resubmission churn) until a success clears it.
+    #[test]
+    fn a_failed_scan_settles_until_a_success_clears_it() {
+        let (mut shown, mut made_from, mut failed) = (HashMap::new(), HashMap::new(), HashSet::new());
+        let key = (ItemId(9), 0);
+        take(&mut shown, &mut made_from, &mut failed, key, PeakJobResult::Failed);
+        assert!(failed.contains(&key), "the failure is recorded");
+        assert!(!shown.contains_key(&key), "nothing is put on show");
+        take(&mut shown, &mut made_from, &mut failed, key, PeakJobResult::Retry);
+        assert!(failed.contains(&key), "a retryable read leaves an existing settlement as it was");
+        take(&mut shown, &mut made_from, &mut failed, key, PeakJobResult::Made(Made { list: vec![(-0.5, 0.5)], from: None }));
+        assert!(!failed.contains(&key), "a success clears the settlement");
+        assert!(shown.contains_key(&key), "the made peaks are on show");
+    }
+
+    /// Forgetting an item's peaks (Generate Audio Waveform) also drops a result that finished but was not taken yet,
+    /// so the next pump does not put the old peaks back; other items' results still arrive.
+    #[test]
+    fn forget_drops_a_finished_result_not_yet_taken() {
+        let ctx = egui::Context::default();
+        // jobs run as they are submitted, so both have finished before the forget
+        craft::host::Host::builder(craft::host::AppInfo { id: "filmcraft", name: "FilmCraft", version: "0" })
+            .jobs(Arc::new(craft::host::InlineJobs))
+            .install(&ctx);
+        let mut cache = PeakCache::default();
+        let (old, other) = ((ItemId(7), 0), (ItemId(8), 0));
+        {
+            let queue = cache.lane.ready(&ctx).expect("a queue on the context's host");
+            for key in [old, other] {
+                queue.submit(key, Priority::VISIBLE, |_| PeakJobResult::Made(Made { list: vec![(-0.5, 0.5)], from: None }));
+            }
+        }
+        cache.forget(old.0);
+        let PeakCache { shown, made_from, failed, lane, .. } = &mut cache;
+        if let Some(queue) = lane.existing() {
+            while let Some(done) = queue.try_recv() {
+                take(shown, made_from, failed, done.key, done.result);
+            }
+        }
+        assert!(cache.get(old).is_none(), "the forgotten item's finished result is gone");
+        assert!(cache.get(other).is_some(), "another item's result is kept");
     }
 
     /// A nested sequence's peaks sit on the 48 kHz grid the painter reads at any rate: a click a minute in lands in
