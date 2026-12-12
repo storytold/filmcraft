@@ -447,6 +447,29 @@ fn a_sequence_too_deeply_nested_to_preview_is_not_reported_up_to_date() {
     job_ok(&s, &v);
     let v = s.execute("sequence.renderInToOut", json!({"wait": true})).unwrap();
     assert_eq!(v["skipped"], 0, "{v}");
+
+    // Add one uncached previewable segment and expand In/Out to also reach the refused nest.
+    let mut p = (*s.project).clone();
+    let green = crate::demo::add_generator(
+        &mut p,
+        &s.media,
+        GeneratorSource::new(Generator::ColorMatte { color: [0.1, 0.8, 0.4, 1.0] }, 64, 36, r, Tick(10 * TICKS_PER_SECOND)),
+        "New segment",
+        Label::Iris,
+        None,
+    );
+    let new_tail = p.make_track_item(green, TrackKind::Video, r.tick_of(40), TimeRange::new(Tick::ZERO, r.tick_of(10)), r).unwrap();
+    let q = p.sequence_mut(below).unwrap();
+    q.video_tracks[0].items.push(new_tail);
+    q.mark_in = Some(Tick::ZERO);
+    q.mark_out = Some(r.tick_of(49));
+    s.project = Arc::new(p);
+    let v = s.execute("sequence.renderInToOut", json!({"wait": true})).unwrap();
+    assert!(v["segments"].as_u64().unwrap() > 0, "{v}");
+    assert!(v["skipped"].as_u64().unwrap() > 0, "{v}");
+    job_ok(&s, &v);
+    let status = s.jobs.last().unwrap().to_json()["status"].as_str().unwrap().to_string();
+    assert!(status.contains("skipped") && status.contains("nested"), "{status}");
     let _ = std::fs::remove_dir_all(s.previews.dir().unwrap());
 }
 

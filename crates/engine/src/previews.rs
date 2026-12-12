@@ -653,23 +653,23 @@ pub fn render(s: &mut Session, mode: RenderMode, p: &Value) -> Result<Value> {
             todo.push(Todo { seg: g.clone(), off, len: end - off });
         }
     }
-    if todo.is_empty() {
-        // segments a nest budget left uncacheable are not "up to date": say they cannot be previewed
-        let skipped = segs
-            .iter()
-            .filter(|g| {
-                !g.cacheable
-                    && mode.renders(g.need)
-                    && match mode {
-                        // only segments the request reaches, as for the queued work above
-                        RenderMode::EffectsInToOut | RenderMode::InToOut => {
-                            let (a, b) = rel_range(g, rate, &range);
-                            a < b
-                        }
-                        RenderMode::Selection => g.clips.iter().any(|c| selection.contains(c)),
+    // segments a nest budget left uncacheable are not "up to date": say they cannot be previewed
+    let skipped = segs
+        .iter()
+        .filter(|g| {
+            !g.cacheable
+                && mode.renders(g.need)
+                && match mode {
+                    // only segments the request reaches, as for the queued work above
+                    RenderMode::EffectsInToOut | RenderMode::InToOut => {
+                        let (a, b) = rel_range(g, rate, &range);
+                        a < b
                     }
-            })
-            .count();
+                    RenderMode::Selection => g.clips.iter().any(|c| selection.contains(c)),
+                }
+        })
+        .count();
+    if todo.is_empty() {
         s.toast(if skipped > 0 {
             format!("Nothing to render: {skipped} segment{} too deeply nested to be previewed", if skipped == 1 { " is" } else { "s are" })
         } else if mode == RenderMode::EffectsInToOut {
@@ -756,8 +756,7 @@ pub fn render(s: &mut Session, mode: RenderMode, p: &Value) -> Result<Value> {
         if let Err(e) = &r {
             *prog.error.lock().unwrap_or_else(|x| x.into_inner()) = Some(e.clone());
         }
-        *prog.status.lock().unwrap_or_else(|e| e.into_inner()) =
-            if r.is_ok() { format!("Rendered {done_frames} frames in {secs:.1}s") } else { "Render stopped".into() };
+        *prog.status.lock().unwrap_or_else(|e| e.into_inner()) = preview_completion(r.is_ok(), format!("Rendered {done_frames} frames in {secs:.1}s"), skipped);
         prog.finished.store(true, Ordering::Relaxed);
         *res.lock().unwrap_or_else(|x| x.into_inner()) = Some(r);
     };
@@ -770,7 +769,7 @@ pub fn render(s: &mut Session, mode: RenderMode, p: &Value) -> Result<Value> {
     } else {
         std::thread::Builder::new().name("filmcraft-render-previews".into()).spawn(run).map_err(|e| EngineError::Other(e.to_string()))?;
     }
-    Ok(json!({"job": id, "segments": nseg, "frames": frames}))
+    Ok(json!({"job": id, "segments": nseg, "frames": frames, "skipped": skipped}))
 }
 
 /// Render Audio: mix the audio segments in In/Out (or the whole sequence) to float WAV previews.
@@ -783,9 +782,8 @@ pub fn render_audio(s: &mut Session, p: &Value) -> Result<Value> {
     let in_range = |g: &&AudioSegment| g.first_sample < b && a < g.first_sample + g.samples;
     let all = store.audio_segments(&s.project, seq);
     let todo: Vec<AudioSegment> = all.iter().filter(in_range).filter(|g| g.cacheable && !store.has_audio(&g.hash)).cloned().collect();
+    let skipped = all.iter().filter(in_range).filter(|g| !g.cacheable).count();
     if todo.is_empty() {
-        // segments a nest budget left uncacheable are not "up to date": say they cannot be previewed
-        let skipped = all.iter().filter(in_range).filter(|g| !g.cacheable).count();
         s.toast(if skipped > 0 {
             format!("Nothing to render: {skipped} audio segment{} too deeply nested to be previewed", if skipped == 1 { " is" } else { "s are" })
         } else {
@@ -883,7 +881,7 @@ pub fn render_audio(s: &mut Session, p: &Value) -> Result<Value> {
             *prog.error.lock().unwrap_or_else(|x| x.into_inner()) = Some(e.clone());
         }
         *prog.status.lock().unwrap_or_else(|e| e.into_inner()) =
-            if r.is_ok() { format!("Rendered audio for {nseg} segment(s) in {secs:.1}s") } else { "Render stopped".into() };
+            preview_completion(r.is_ok(), format!("Rendered audio for {nseg} segment(s) in {secs:.1}s"), skipped);
         prog.finished.store(true, Ordering::Relaxed);
         *res.lock().unwrap_or_else(|x| x.into_inner()) = Some(r);
     };
@@ -894,7 +892,17 @@ pub fn render_audio(s: &mut Session, p: &Value) -> Result<Value> {
     } else {
         std::thread::Builder::new().name("filmcraft-render-audio".into()).spawn(run).map_err(|e| EngineError::Other(e.to_string()))?;
     }
-    Ok(json!({"job": id, "segments": nseg, "samples": total}))
+    Ok(json!({"job": id, "segments": nseg, "samples": total, "skipped": skipped}))
+}
+
+fn preview_completion(ok: bool, rendered: String, skipped: usize) -> String {
+    if !ok {
+        "Render stopped".into()
+    } else if skipped == 0 {
+        rendered
+    } else {
+        format!("{rendered}; skipped {skipped} deeply nested segment{}", if skipped == 1 { "" } else { "s" })
+    }
 }
 
 /// The header of a 32-bit float stereo WAV (WAVE_FORMAT_IEEE_FLOAT) of `frames` frames, from
