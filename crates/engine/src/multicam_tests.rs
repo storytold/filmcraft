@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use filmcraft_media::DemoScene;
-use filmcraft_project::{ItemId, Marker, MarkerId, MarkerKind, MulticamAudio, Sequence, TrackItem};
+use filmcraft_project::{ClipId, ItemId, Marker, MarkerId, MarkerKind, MulticamAudio, Sequence, TrackItem};
 use filmcraft_time::{FrameRate, TICKS_PER_SECOND, Tick};
 use serde_json::{Value, json};
 
@@ -819,11 +819,7 @@ fn video_only_recording_preserves_the_rendered_audio_fades() {
     for edge in ["in", "out"] {
         s.execute("sequence.applyAudioTransition", json!({"clip": clip, "edge": edge, "frames": 40})).unwrap();
     }
-    let mix = |s: &Session| {
-        let provider = s.media.provider(s.project.clone(), s.services.clone());
-        filmcraft_render::audio::mix_sequence(&s.project, s.active_sequence().unwrap(), 0, 4 * 48_000, &provider).channels
-    };
-    let before = mix(&s);
+    let before = multicam_fade_mix(&s);
     assert!(before[0].iter().any(|sample| sample.abs() > 1e-3));
     s.execute("multicam.audioFollowsVideo", json!({"enabled": true})).unwrap();
     s.execute("multicam.recordStart", json!({"frame": 0})).unwrap();
@@ -831,7 +827,7 @@ fn video_only_recording_preserves_the_rendered_audio_fades() {
         s.execute("multicam.cut", json!({"frame": frame, "camera": camera, "videoOnly": true})).unwrap();
     }
     s.execute("multicam.recordStop", json!({"frame": 84})).unwrap();
-    let after = mix(&s);
+    let after = multicam_fade_mix(&s);
     for (a, b) in before.iter().flatten().zip(after.iter().flatten()) {
         assert!((a - b).abs() < 1e-5, "a picture-only cut changed a faded sample: {a} vs {b}");
     }
@@ -844,6 +840,11 @@ fn video_only_recording_preserves_the_rendered_audio_fades() {
         assert_eq!(picture.range(), sound.range());
         assert!(picture.link.is_some() && picture.link == sound.link);
     }
+
+    assert_multicam_fades_survive_timing_edits(&mut s, &after);
+
+    let seq = s.active_sequence().unwrap();
+    let audio = &seq.audio_tracks[0];
     let fade = audio.transitions[0].id.0;
     let middle = audio.item_at(seq.settings.frame_rate.tick_of(30)).unwrap().id.0;
     for frames in [6, 40] {
@@ -852,13 +853,66 @@ fn video_only_recording_preserves_the_rendered_audio_fades() {
         assert_eq!(seq.audio_tracks[0].transitions[0].duration, seq.settings.frame_rate.tick_of(frames));
     }
     s.execute("clip.audioGain", json!({"clips": [middle], "mode": "set", "db": -6.0})).unwrap();
-    let adjusted = mix(&s);
+    let adjusted = multicam_fade_mix(&s);
     let window = 60_000..62_000; // frame 30, inside both the middle piece and the fade-in
     let gain = 10.0_f32.powf(-6.0 / 20.0);
     assert!(before[0][window.clone()].iter().any(|v| v.abs() > 1e-3));
     for (old, new) in before[0][window.clone()].iter().zip(&adjusted[0][window]) {
         assert!((new - old * gain).abs() < 1e-5, "the fade must follow the audio piece under the playhead");
     }
+}
+
+fn multicam_fade_mix(s: &Session) -> Vec<Vec<f32>> {
+    let provider = s.media.provider(s.project.clone(), s.services.clone());
+    filmcraft_render::audio::mix_sequence(&s.project, s.active_sequence().unwrap(), 0, 4 * 48_000, &provider).channels
+}
+
+/// The 40-frame fades are a continuity control for Roll, Rate Stretch and Undo.
+fn assert_multicam_fades_survive_timing_edits(s: &mut Session, after: &[Vec<f32>]) {
+    let seq = s.active_sequence().unwrap();
+    let audio = &seq.audio_tracks[0];
+    let rate = seq.settings.frame_rate;
+    assert_eq!(audio.items[1].start, rate.tick_of(12));
+    assert_eq!(audio.items[2].start, rate.tick_of(24));
+    let first = audio.items[0].id.0;
+    let fade_in = audio.transitions[0].id.0;
+    let rolls = [0, audio.items.len() - 2].map(|i| {
+        let left = &audio.items[i];
+        let right = &audio.items[i + 1];
+        (left.id.0, right.id.0, right.start + rate.tick_of(3))
+    });
+    let transitions = audio.transitions.clone();
+    let before_edits = s.project.clone();
+    for (left, right, new_cut) in rolls {
+        let result = s.execute("timeline.roll", json!({"left": left, "right": right, "deltaFrames": 3, "followLinks": false})).unwrap();
+        assert_eq!(result["delta"], rate.tick_of(3).0);
+        let rolled = &s.active_sequence().unwrap().audio_tracks[0];
+        assert_eq!(rolled.item(ClipId(right)).unwrap().start, new_cut);
+        assert_eq!(rolled.transitions, transitions, "an internal roll keeps both 40-frame fades");
+        for (expected, actual) in after.iter().flatten().zip(multicam_fade_mix(s).iter().flatten()) {
+            assert!((expected - actual).abs() < 1e-5, "the internal roll must preserve the gain ramp");
+        }
+        s.execute("edit.undo", json!({})).unwrap();
+        assert_eq!(s.project, before_edits, "one Undo restores the cut and its fades");
+    }
+
+    s.execute("timeline.rateStretch", json!({"clip": first, "edge": "out", "deltaFrames": -3, "linked": false})).unwrap();
+    let stretched = &s.active_sequence().unwrap().audio_tracks[0];
+    let transition = &stretched.transitions[0];
+    assert_eq!(transition.id.0, fade_in);
+    assert_eq!(transition.duration, rate.tick_of(40), "keep the requested fade for a later extension");
+    assert_eq!(stretched.multicam_fade_span(transition).unwrap().end(), rate.tick_of(9));
+    let clipped = multicam_fade_mix(s);
+    s.execute("sequence.removeTransition", json!({"transitions": [fade_in]})).unwrap();
+    let dry = multicam_fade_mix(s);
+    let inside = 6 * 2000..7 * 2000;
+    assert!(clipped[0][inside.clone()].iter().zip(&dry[0][inside]).any(|(wet, dry)| (wet - dry).abs() > 1e-3));
+    let beyond_gap = 12 * 2000..24 * 2000;
+    assert!(dry[0][beyond_gap.clone()].iter().any(|sample| sample.abs() > 1e-3));
+    assert_eq!(clipped[0][beyond_gap.clone()], dry[0][beyond_gap], "the requested fade stops at the break in continuity");
+    s.execute("edit.undo", json!({})).unwrap();
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(s.project, before_edits);
 }
 
 #[test]
