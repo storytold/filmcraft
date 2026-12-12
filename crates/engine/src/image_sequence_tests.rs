@@ -429,12 +429,21 @@ fn a_frame_replaced_as_the_sequence_opens_matches_the_recorded_identity() {
     let m = s.project.item(id).unwrap().as_media().unwrap().clone();
     let read = crate::relink::identity_of_bytes(&std::fs::read(&paths[0]).unwrap());
     let (from, to) = (paths[1].clone(), paths[0].clone());
+    let renamed_red = match image::open(&paths[1]).unwrap().to_rgba8().get_pixel(0, 0) {
+        image::Rgba([red, ..]) => *red,
+    };
+    let read_red = match image::load_from_memory(&std::fs::read(&paths[0]).unwrap()).unwrap().to_rgba8().get_pixel(0, 0) {
+        image::Rgba([red, ..]) => *red,
+    };
     crate::media_pool::AFTER_SEQUENCE_READ.with(|hook| *hook.borrow_mut() = Some(Box::new(move || std::fs::rename(from, to).unwrap())));
     let (src, record) = s.media.open_recorded(&m, &paths[0], "shot", &*s.services, crate::media_pool::Identify::Required).unwrap();
     assert_eq!(record.identity, Some(read));
     let frame = src.video_frame(FrameRequest::full(src.info().frame_rate().tick_of(0))).unwrap();
     match &frame.data {
-        filmcraft_frame::PixelData::Rgba8(p) => assert_eq!(p[0], 10, "the frame that was read, not the one renamed over it"),
+        filmcraft_frame::PixelData::Rgba8(p) => {
+            assert_ne!(read_red, renamed_red, "the two frames differ");
+            assert_eq!(p[0], read_red, "the frame that was read, not the one renamed over it");
+        }
         _ => panic!("rgba frames"),
     }
 }

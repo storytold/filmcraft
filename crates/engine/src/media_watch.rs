@@ -15,8 +15,8 @@
 //! the sequence opener, at its rate): the item gets the file's new [`MediaInfo`] (a longer
 //! duration, another frame size), the record of what that open read (the item's record of its
 //! original, [`MediaClip::last_read`]: the file, its stamp and its identity, so a proxy made from
-//! the file before is stale, [`MediaClip::proxy_is_stale`]) and the file's identity, read by its
-//! path just after that open, which relinking compares against; the media pool swaps in the new
+//! the file before is stale, [`MediaClip::proxy_is_stale`]), whose identity, taken from the file
+//! that open held and not from a second look at its path, relinking compares against; the media pool swaps in the new
 //! source (the old one still indexes the file as it was), and the view is refreshed without an
 //! undo step or modifying a clean project ([`Session::bump_view`]): the file changed, not the edit.
 //!

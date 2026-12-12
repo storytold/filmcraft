@@ -125,10 +125,17 @@ impl Input {
         Ok(FileRecord { file: self.file.clone(), stamp, identity })
     }
 
-    /// All of these bytes.
-    fn whole(&self) -> Result<Vec<u8>, MediaError> {
+    /// All of these bytes, refusing a file longer than `max` or than memory addresses.
+    fn whole(&self, max: u64) -> Result<Vec<u8>, MediaError> {
         match &self.bytes {
-            Bytes::Reader(r) => filmcraft_media::reader::read_range(&**r, 0, usize::try_from(r.len()).unwrap_or(usize::MAX)).map_err(io_error),
+            Bytes::Reader(r) => {
+                let len = r.len();
+                if len > max {
+                    return Err(MediaError::Io(format!("{}: {len} bytes is too large to read whole", self.file)));
+                }
+                let n = usize::try_from(len).map_err(|_| MediaError::Io(format!("{}: {len} bytes is too large to read whole", self.file)))?;
+                filmcraft_media::reader::read_range(&**r, 0, n).map_err(io_error)
+            }
             Bytes::Whole(b) => Ok(b.to_vec()),
         }
     }
@@ -271,6 +278,9 @@ impl Default for MediaPool {
     }
 }
 
+/// The largest file read whole for a host with no lasting file access (the bound of the web host's whole reads).
+const WHOLE_READ_MAX: u64 = 256 << 20;
+
 /// Largest file [`MediaPool::probe_file`] reads whole when no streaming reader takes it (WAV,
 /// MP3 and other byte-opened formats, or an unsupported container).
 pub const PROBE_WHOLE_FILE_MAX: u64 = 64 * 1024 * 1024;
@@ -333,9 +343,14 @@ fn image_sequence_source(first: &str, services: &dyn Services, rate: ImageSequen
         // the source's first load is the first frame, as it opens; every later one reads the file
         Some(read) => {
             let read = Mutex::new(Some(read));
-            Arc::new(move |p: &str| match read.lock().unwrap_or_else(PoisonError::into_inner).take() {
-                Some(bytes) => Ok(bytes),
-                None => loader(p),
+            let file = first.to_string();
+            Arc::new(move |p: &str| {
+                // only the file the bytes were read from gets them; another listed for the first frame is read
+                let taken = if p == file { read.lock().unwrap_or_else(PoisonError::into_inner).take() } else { None };
+                match taken {
+                    Some(bytes) => Ok(bytes),
+                    None => loader(p),
+                }
             })
         }
         None => loader,
@@ -885,7 +900,9 @@ impl MediaPool {
         if m.info.kind == filmcraft_media::MediaKind::ImageSequence {
             // the first frame is decoded from the read the record is of, so the two describe the same bytes (#5863)
             let input = Input::open(file, services)?;
-            let (record, first) = (input.record(identify)?, input.whole()?);
+            // a host without lasting file access (the web) reads its files whole, within its limit
+            let max = if services.file_loader().is_none() { WHOLE_READ_MAX } else { u64::MAX };
+            let (record, first) = (input.record(identify)?, input.whole(max)?);
             #[cfg(test)]
             run_seam(&AFTER_SEQUENCE_READ);
             return Ok((image_sequence_source(file, services, sequence_rate(m), name, Some(first))?, record));
