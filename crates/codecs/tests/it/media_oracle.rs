@@ -147,6 +147,14 @@ fn still_matches(ff: &Path, ext: &str, pix_fmt: &str, extra: &[&str], tol: u8) {
         let wide = ffmpeg_out(ff, &["-i", f.to_str().unwrap(), "-f", "rawvideo", "-pix_fmt", "rgba64le", "-"]);
         wide.as_chunks::<2>().0.iter().map(|c| ((u32::from(u16::from_le_bytes(*c)) * 255 + 32767) / 65535) as u8).collect()
     };
+    // ffmpeg widens a 5-bit channel by repeating its top bits; craft-tga scales it as c * 255 / 31,
+    // as Pillow does, so the expected colour is ffmpeg's 5-bit value scaled that way.
+    let want: Vec<u8> = if pix_fmt == "rgb555le" {
+        let scale = |v: u8| (u16::from(v >> 3) * 255 / 31) as u8;
+        want.as_chunks::<4>().0.iter().flat_map(|p| [scale(p[0]), scale(p[1]), scale(p[2]), p[3]]).collect()
+    } else {
+        want
+    };
     assert_eq!(ours.len(), want.len(), "{name}");
     let d = ours.iter().zip(&want).map(|(a, b)| a.abs_diff(*b)).max().unwrap();
     assert!(d <= tol, "{name}: differs by {d}");
