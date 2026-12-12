@@ -244,6 +244,12 @@ fn tile_frame(app: &FilmcraftApp, it: &TrackItem, rate: filmcraft_time::FrameRat
         .unwrap_or((it.item, at))
 }
 
+// A reversed In trim changes the duration while keeping source_in fixed. A move
+// preserves duration, and an Out trim preserves start.
+fn leading_trim_tile(it: &TrackItem, stored: &TrackItem, offset: Tick) -> bool {
+    offset == Tick::ZERO && it.start != stored.start && it.duration != stored.duration
+}
+
 /// Video thumbnails under the name band: the head frame, head and tail, or frames side by side across the clip (Show
 /// Video Thumbnails in the wrench menu).
 fn thumbnails(
@@ -281,7 +287,7 @@ fn thumbnails(
         for (x, w, offset) in tiles {
             let (item, at) = tile_frame(app, it, rate, offset);
             let key = (item, at, THUMBNAIL_WIDTH);
-            let texture = if offset == Tick::ZERO && it.start != stored.start && it.source_in != stored.source_in {
+            let texture = if leading_trim_tile(it, stored, offset) {
                 let (source, time) = tile_frame(app, stored, rate, Tick::ZERO);
                 app.tl.thumbs.trim_head(cx.painter.ctx(), key, (source, time, THUMBNAIL_WIDTH))
             } else {
@@ -381,6 +387,29 @@ pub(super) fn paint(app: &FilmcraftApp, cx: &ContentPainterCx<'_>, face: &ClipFa
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn trim_head_reversed_in_only() {
+        let mut session = filmcraft_engine::Session::default();
+        session.execute("file.openDemoProject", json!({})).unwrap();
+        let seq = session.active_sequence().unwrap();
+        let frame = seq.settings.frame_rate.frame_duration();
+        let mut stored = seq.video_tracks[0].items[0].clone();
+        stored.reverse = true;
+        let mut preview = stored.clone();
+        filmcraft_edit::move_edge(&mut preview, filmcraft_edit::Edge::In, frame, true);
+        assert_eq!(preview.source_in, stored.source_in);
+        assert_ne!(preview.source_time_at(preview.start), stored.source_time_at(stored.start));
+        assert!(leading_trim_tile(&preview, &stored, Tick::ZERO));
+        assert!(!leading_trim_tile(&preview, &stored, frame));
+        assert!(!leading_trim_tile(&preview, &preview, Tick::ZERO));
+        let mut moved = stored.clone();
+        moved.start += frame;
+        assert!(!leading_trim_tile(&moved, &stored, Tick::ZERO));
+        let mut out = stored.clone();
+        filmcraft_edit::move_edge(&mut out, filmcraft_edit::Edge::Out, -frame, true);
+        assert!(!leading_trim_tile(&out, &stored, Tick::ZERO));
+    }
+
     #[test]
     fn trim_head_requests_only_the_original_until_release() {
         let ctx = egui::Context::default();
