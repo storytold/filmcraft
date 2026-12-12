@@ -159,9 +159,9 @@ struct Shared {
     plans: Mutex<PlanCache>,
     /// Running jobs: key, cancel flag, prefetch, view.
     in_flight: Mutex<Vec<(FrameKey, Arc<std::sync::atomic::AtomicBool>, bool, u32)>>,
-    /// Per-job timings, collected while profiling is on (benchmarks, `ui.inspect`).
+    /// Per-job timings, collected while profiling is on (benchmarks, `ui.jobRecords`).
     profiling: AtomicBool,
-    records: Mutex<Vec<JobRecord>>,
+    records: Mutex<Records>,
     /// Running estimate (s) of the per-frame work of playback jobs that is not fetching source
     /// frames: compositing, CPU effects. Frames cannot be ready sooner than this after they are
     /// started, and the workers can finish at most `workers / cost` of them per second.
@@ -250,6 +250,38 @@ impl FrameStats {
             "renderMs": {"mean": self.render_ms / n, "p50": pct(&|r| r.1, 0.5), "p95": pct(&|r| r.1, 0.95)},
             "jobMsMean": self.job_ms / n,
         })
+    }
+}
+
+/// The per-job records of the current profiling window.
+///
+/// A window is opened by `set_profiling(true)` and drained by `take_records`. The number matters:
+/// a job that started while an earlier window was open finishes after the drain and would
+/// otherwise append its timing to the new measurement, which it is not part of (vangel76 on
+/// #5380). Each job remembers the window it started in and only lands in that one.
+#[derive(Default)]
+struct Records {
+    /// Bumped when a window is opened; a job records the number it started under.
+    window: u64,
+    rows: Vec<JobRecord>,
+}
+
+impl Records {
+    /// Open a new window. What the previous one collected stays for `drain`: a caller that opens a
+    /// window and then drains gets the earlier records back and a clean buffer for the next read.
+    fn open(&mut self) {
+        self.window = self.window.wrapping_add(1);
+    }
+
+    /// The record of a finished job, if the window it started in is still the open one.
+    fn push(&mut self, window: u64, rec: JobRecord) {
+        if window == self.window {
+            self.rows.push(rec);
+        }
+    }
+
+    fn drain(&mut self) -> Vec<JobRecord> {
+        std::mem::take(&mut self.rows)
     }
 }
 
@@ -402,6 +434,22 @@ struct PlanCache {
 impl PlanCache {
     const MAX: usize = 96;
     const BUDGET: usize = 1 << 30;
+
+    /// Bytes the cached plans hold, split by the shape they were planned as: a whole CPU image
+    /// (at the full size of the sequence) and a layer stack (at the preview scale) live in the
+    /// same cache, and one total cannot say which one is filling it.
+    fn bytes_by_kind(&self) -> [usize; 3] {
+        let mut by = [0usize; 3];
+        for (p, _, b) in self.map.values() {
+            let kind = match &p.plan {
+                filmcraft_render::plan::FramePlan::Image(_) => 0,
+                filmcraft_render::plan::FramePlan::Layers { .. } => 1,
+                filmcraft_render::plan::FramePlan::Composite { .. } => 2,
+            };
+            by[kind] += b;
+        }
+        by
+    }
 
     fn get(&mut self, k: &FrameKey) -> Option<Arc<GpuPlan>> {
         self.clock += 1;
@@ -723,6 +771,19 @@ pub fn source_cannot_keep_up(source_cost: f64, fps: f64) -> bool {
     source_cost * fps > 1.0
 }
 
+/// Whether a worker cannot both decode and render the sequence's frame rate: `source_cost` plus
+/// `render_cost` over a frame interval.
+///
+/// Two workers overlap the stages — one renders the previous picture while the other decodes the
+/// next — so each of them only has to be quick enough for its own half. One worker cannot: a job
+/// that has started decoding a frame it will not finish before the playhead moves on is work that
+/// has already been paid for, and cancelling it throws that work away along with the picture. Such a
+/// job is therefore left to finish and shown late (the look-back path, #2696) instead of being
+/// cancelled, while nothing new is started for frames already behind: the pace is still the clock's.
+pub fn occupancy_cannot_keep_up(source_cost: f64, render_cost: f64, fps: f64) -> bool {
+    (source_cost + render_cost) * fps > 1.0
+}
+
 /// The most frames [`FrameServer::plan_lookback`] reaches back: a second at 240 fps. The monitors
 /// probe each frame in that range, so a hostile frame rate (zero frame duration: infinite fps)
 /// must not turn it into an endless loop.
@@ -809,7 +870,7 @@ impl FrameServer {
             plans: Mutex::new(PlanCache::default()),
             in_flight: Mutex::new(Vec::new()),
             profiling: AtomicBool::new(false),
-            records: Mutex::new(Vec::new()),
+            records: Mutex::new(Records::default()),
             render_cost: Mutex::new(0.0),
             workers: workers.max(1),
             stats: Mutex::new(FrameStats::default()),
@@ -834,9 +895,16 @@ impl FrameServer {
         Self { shared, pool, services, previews, repaint }
     }
 
-    /// The default number of frame workers for this machine.
+    /// The default number of frame workers for this machine: one.
+    ///
+    /// A source decodes in one stream, and the hardware block behind 4:2:2 HEVC on an integrated
+    /// GPU is one engine too, so a second worker asking for a picture near the first does not add
+    /// throughput — it makes the decoder start over from a sync sample. Measured on a 6K 4:2:2 clip
+    /// played at Full: 127–145 pictures shown in 6 s with one worker, 100 with two, 38 with six.
+    /// `FILMCRAFT_FRAME_WORKERS` overrides it, for machines and clips where the decoder is not the
+    /// one bottleneck.
     pub fn default_workers() -> usize {
-        std::thread::available_parallelism().map(|n| n.get().clamp(2, 6)).unwrap_or(3)
+        std::env::var("FILMCRAFT_FRAME_WORKERS").ok().and_then(|v| v.parse::<usize>().ok()).map(|n| n.max(1)).unwrap_or(1)
     }
 
     pub fn set_context(&self, ctx: &egui::Context) {
@@ -859,12 +927,32 @@ impl FrameServer {
     }
 
     /// Collect a [`JobRecord`] per finished job (benchmarks); `take_records` drains them.
-    pub fn set_profiling(&self, on: bool) {
+    ///
+    /// Turning it on opens a new window: a job still running records into the window it started
+    /// in, not this one, and the records the previous window collected come back here — drained
+    /// under the same lock that opens the window, so a record of the new one cannot be handed back
+    /// as if it belonged to the old measurement.
+    #[must_use = "the records of the previous window"]
+    pub fn set_profiling(&self, on: bool) -> Vec<JobRecord> {
+        let previous = if on {
+            let mut rows = self.shared.records.lock().unwrap_or_else(PoisonError::into_inner);
+            let previous = rows.drain();
+            rows.open();
+            previous
+        } else {
+            Vec::new()
+        };
         self.shared.profiling.store(on, Ordering::Relaxed);
+        previous
+    }
+
+    /// Whether per-job records are being collected ([`Self::set_profiling`]).
+    pub fn profiling_enabled(&self) -> bool {
+        self.shared.profiling.load(Ordering::Relaxed)
     }
 
     pub fn take_records(&self) -> Vec<JobRecord> {
-        std::mem::take(&mut *self.shared.records.lock().unwrap_or_else(PoisonError::into_inner))
+        self.shared.records.lock().unwrap_or_else(PoisonError::into_inner).drain()
     }
 
     /// Cumulative job statistics (`perf.stats`).
@@ -878,13 +966,13 @@ impl FrameServer {
     }
 
     /// (cached images, their bytes, cached GPU plans, their bytes).
-    pub fn cache_entries(&self) -> (usize, usize, usize, usize) {
+    pub fn cache_entries(&self) -> (usize, usize, usize, usize, [usize; 3]) {
         let (n, b) = {
             let c = self.shared.done.lock().unwrap_or_else(PoisonError::into_inner);
             (c.map.len(), c.bytes)
         };
         let p = self.shared.plans.lock().unwrap_or_else(PoisonError::into_inner);
-        (n, b, p.map.len(), p.bytes)
+        (n, b, p.map.len(), p.bytes, p.bytes_by_kind())
     }
 
     pub fn get(&self, k: &FrameKey) -> Option<Arc<Rgba>> {
@@ -1047,7 +1135,14 @@ impl FrameServer {
         let dir = if speed < 0.0 { -1 } else { 1 };
         let step = speed.abs().max(1.0) as i64;
         let fps = rate.as_f64() * speed.abs().max(1.0) / step as f64;
-        let (lead, stride) = if preroll { (1, 1) } else { playback_plan(self.render_cost(), fps, self.shared.workers) };
+        let render_cost = self.render_cost();
+        let (lead, stride) = if preroll { (1, 1) } else { playback_plan(render_cost, fps, self.shared.workers) };
+        // During preroll the clock has not started: only the frames that gate start, not a
+        // prefetch run that walks the rest of a LongGOP and evicts the playhead pictures.
+        // the frames the monitor shows per second: below 1x that is fewer than the frame rate
+        let shown_fps = rate.as_f64() * speed.abs() / step as f64;
+        let source_cost = self.source_cost(key.target);
+        let source_bound = !preroll && source_cannot_keep_up(source_cost, shown_fps);
         if lead <= 1 {
             // the frame due now; once the clock runs, the frames before it are late
             self.request_job(FrameRequest {
@@ -1062,11 +1157,6 @@ impl FrameServer {
                 shown: true,
             });
         }
-        // During preroll the clock has not started: only the frames that gate start, not a
-        // prefetch run that walks the rest of a LongGOP and evicts the playhead pictures.
-        // the frames the monitor shows per second: below 1x that is fewer than the frame rate
-        let shown_fps = rate.as_f64() * speed.abs() / step as f64;
-        let source_bound = !preroll && source_cannot_keep_up(self.source_cost(key.target), shown_fps);
         let ahead = if preroll {
             (PREROLL_FRAMES - 1).max(0)
         } else if source_bound {
@@ -1099,7 +1189,11 @@ impl FrameServer {
         // Preroll keeps exactly the frames `preroll_ready` waits for, or it could never be ready.
         let waiting = preroll.then_some(preroll_step(speed));
         self.shared.done.lock().unwrap_or_else(PoisonError::into_inner).play(key, dir, span, waiting);
-        let behind = if source_bound { self.plan_lookback(key.target, rate.as_f64()) } else { 0 };
+        // One worker also cannot overlap decoding with rendering, so a frame whose two stages
+        // together overrun the interval is cancelled before it can be shown. Its work is already
+        // paid for: let it finish and show late, as the source-bound path does (#2696).
+        let one_worker_bound = self.shared.workers <= 1 && !preroll && occupancy_cannot_keep_up(source_cost, render_cost, shown_fps);
+        let behind = if source_bound || one_worker_bound { self.plan_lookback(key.target, rate.as_f64()) } else { 0 };
         let wanted = |k: &FrameKey, behind| keeps_playback_job(k.frame - cur, dir, span, behind);
         // Queued jobs of an older revision are dropped, but one already rendering a frame still
         // ahead is left to finish (#1673): a value dragged during playback asks for a new
@@ -1406,6 +1500,13 @@ fn run_job(sh: &Shared, job: &Job, pool: &Arc<MediaPool>, services: &Arc<dyn Ser
     }
 
     let profiling = sh.profiling.load(Ordering::Relaxed);
+    // the window this job belongs to, read once: a job that outlives its window must not add its
+    // timing to the next one (vangel76 on #5380)
+    let window = if profiling {
+        sh.records.lock().unwrap_or_else(PoisonError::into_inner).window
+    } else {
+        0
+    };
     let (started, cpu0) = (Instant::now(), if profiling { thread_cpu_time().unwrap_or_default() } else { Duration::ZERO });
     SOURCE_TIME.with(|s| s.set((Duration::ZERO, Duration::ZERO)));
     SLOWEST_SOURCE.with(|s| s.set(None));
@@ -1487,7 +1588,7 @@ fn run_job(sh: &Shared, job: &Job, pool: &Arc<MediaPool>, services: &Arc<dyn Ser
             preview,
             cancelled,
         };
-        sh.records.lock().unwrap_or_else(PoisonError::into_inner).push(rec);
+        sh.records.lock().unwrap_or_else(PoisonError::into_inner).push(window, rec);
     }
     !loading
 }
@@ -1590,8 +1691,9 @@ fn same_view(a: (&FrameKey, u32), b: (&FrameKey, u32)) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        FrameKey, Lookback, PlaybackMeter, SOURCE_BOUND_AHEAD, SampleOrigin, Target, current_source_samples, keeps_playback_job, lookback_frames,
-        playback_plan, playback_span, prefetch_depth, recent_keys, source_cannot_keep_up,
+        FrameKey, Lookback, PlaybackMeter, SOURCE_BOUND_AHEAD, SampleOrigin, Target, background_work, current_source_samples,
+        keeps_playback_job, lookback_frames, occupancy_cannot_keep_up, playback_plan, playback_span, prefetch_depth,
+        recent_keys, same_view, source_cannot_keep_up,
     };
     use filmcraft_project::ItemId;
 
@@ -2007,6 +2109,20 @@ mod tests {
     }
 
     #[test]
+    fn one_worker_cannot_overlap_decoding_with_rendering() {
+        // CodeRabbit on #5380: 24 fps gives 41.67 ms per frame; 31.25 ms of source work plus
+        // 31.25 ms of rendering is 62.5 ms of one worker's time, so the frame it started cannot be
+        // finished before the playhead passes it. Neither half alone is over the interval, so
+        // `source_cannot_keep_up` is false and only this check keeps the job alive to be shown.
+        assert!(occupancy_cannot_keep_up(0.03125, 0.03125, 24.0));
+        assert!(!source_cannot_keep_up(0.03125, 24.0));
+        // the 6K 4:2:2 case measured for the worker change: 27 ms decode, 0.1 ms render at 25 fps
+        assert!(!occupancy_cannot_keep_up(0.027, 0.0001, 25.0));
+        // two workers overlap the stages, so neither half has to fit the whole interval
+        assert!(!occupancy_cannot_keep_up(0.020, 0.010, 25.0));
+    }
+
+    #[test]
     fn playback_plan_skips_frames_only_when_workers_cannot_keep_up() {
         // decode-only / light frames: every frame from the playhead on
         let light = playback_plan(0.15, 24.0, 6);
@@ -2261,5 +2377,39 @@ mod tests {
             matches!(&all.plan, FramePlan::Composite { steps, .. } if steps.iter().any(|st| matches!(st, PlanStep::Adjust { .. }))),
             "an effect stage: the adjustment layer is a step of the plan"
         );
+    }
+
+    /// A job that started while an earlier window was open finishes after the drain: its timing
+    /// must not be counted in the new measurement (vangel76 on #5380).
+    #[test]
+    fn a_job_that_outlives_its_profiling_window_does_not_join_the_next_one() {
+        let rec = |frame: i64| super::JobRecord {
+            key: FrameKey { target: Target::Item(filmcraft_project::ItemId(1)), frame, size: 500, revision: 0, draft: false },
+            prio: 0,
+            queued: web_time::Instant::now(),
+            started: web_time::Instant::now(),
+            finished: web_time::Instant::now(),
+            cpu: std::time::Duration::ZERO,
+            source_wall: std::time::Duration::ZERO,
+            source_cpu: std::time::Duration::ZERO,
+            preview: false,
+            cancelled: false,
+        };
+        let mut rows = super::Records::default();
+        rows.open();
+        let first = rows.window;
+        // the next enable request opens the next window; a drain still returns the previous one
+        rows.open();
+        assert!(rows.drain().is_empty(), "nothing was collected in the first window");
+        // a job that started in the first window finishes now: it belongs there, and that window is
+        // closed, so it is not reported as part of the new one
+        rows.push(first, rec(1));
+        assert!(rows.drain().is_empty(), "a stale job does not appear in the new window");
+        // a job of the open window does
+        let current = rows.window;
+        rows.push(current, rec(2));
+        let got = rows.drain();
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].key.frame, 2);
     }
 }

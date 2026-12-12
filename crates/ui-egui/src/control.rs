@@ -706,6 +706,38 @@ pub fn handle(app: &mut FilmcraftApp, ctx: &egui::Context, req: &ControlRequest)
             }
             ok(json!({"playing": app.playback.playing, "playhead": app.session.playhead().0}))
         }
+        "ui.jobRecords" => {
+            // Turn the per-job timing collection on or off and return what it has collected so
+            // far: each frame job as queue wait / source wait / render, in ms. `enable: true`
+            // opens the next window, so the records drained here are the previous one's, and a job
+            // that started in it and is still running is not counted in the new measurement.
+            // Opening a window returns what the previous one collected; a plain read drains the
+            // open one. Doing both through `set_profiling` keeps the records of the new window out
+            // of the previous window's answer.
+            let mut collected = match p.get("enable").and_then(Value::as_bool) {
+                Some(on) => app.frames.set_profiling(on),
+                None => Vec::new(),
+            };
+            collected.extend(app.frames.take_records());
+            let rows: Vec<Value> = collected
+                .into_iter()
+                .map(|r| {
+                    let wall = r.finished.duration_since(r.started);
+                    json!({
+                        "frame": r.key.frame,
+                        "target": format!("{:?}", r.key.target),
+                        "queuedMs": r.started.duration_since(r.queued).as_secs_f64() * 1e3,
+                        "sourceMs": r.source_wall.as_secs_f64() * 1e3,
+                        "renderMs": wall.saturating_sub(r.source_wall).as_secs_f64() * 1e3,
+                        "wallMs": wall.as_secs_f64() * 1e3,
+                        "cpuMs": r.cpu.as_secs_f64() * 1e3,
+                        "preview": r.preview,
+                        "cancelled": r.cancelled,
+                    })
+                })
+                .collect();
+            ok(json!({ "records": rows, "profiling": app.frames.profiling_enabled() }))
+        }
         "ui.screenshot" => match screenshot_params(app, ctx, p) {
             Ok((params, viewport)) => Reply::screenshot(NEXT_SCREENSHOT.fetch_add(1, Ordering::Relaxed), params, viewport),
             Err(e) => err(e),
