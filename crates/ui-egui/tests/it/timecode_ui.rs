@@ -150,6 +150,27 @@ fn the_program_and_source_timecodes_move_their_own_playheads() {
 }
 
 #[test]
+fn active_timecode_stays_with_the_focused_source_when_it_is_empty() {
+    let mut d = Driver::with_source();
+    d.ok("engine.execute", json!({"command": "window.floatPanel", "params": {"panel": "Timecode", "rect": [630, 100, 250, 220]}}));
+    d.set_frame(30);
+
+    // Focus Source while its timecode control is available, then empty it without changing focus.
+    d.ok("ui.click", json!({"id": "source.timecode"}));
+    d.ok("ui.key", json!({"key": "Escape"}));
+    d.harness.state_mut().session.state.source_item = None;
+    d.frames(2);
+    assert_eq!(d.label("timecode.row.0"), "--:--:--:--");
+
+    d.ok("ui.click", json!({"id": "program.timecode"}));
+    d.ok("ui.key", json!({"key": "Escape"}));
+    d.frames(2);
+    let program = d.label("program.timecode");
+    assert!(!program.is_empty() && program != "--:--:--:--");
+    assert_eq!(d.label("timecode.row.0"), program);
+}
+
+#[test]
 fn compact_floating_monitor_timecodes_keep_drag_typing_escape_and_caret_routing() {
     let mut d = Driver::with_source();
     d.harness.ctx.set_pixels_per_point(2.0);
