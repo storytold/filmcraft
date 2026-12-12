@@ -8,10 +8,10 @@ use egui::Rect;
 use egui::vec2;
 use filmcraft_project::{ClipId, EffectInstance, ParamDef, ParamValue, TrackItem, TrackKind};
 use filmcraft_time::Tick;
-use serde_json::json;
+use serde_json::{Value, json};
 
 use crate::FilmcraftApp;
-use crate::state::KeyframeRef;
+use crate::state::{KeyframeClipboardEntry, KeyframeRef};
 
 pub(crate) mod graphs;
 pub(crate) mod keys;
@@ -101,6 +101,86 @@ pub(crate) fn select_all_keyframes(app: &mut FilmcraftApp) -> bool {
     }
     app.ui.keyframe_selection = keys;
     true
+}
+
+/// Copy selected Effect Controls keys to their own clipboard. This intentionally runs before the
+/// Timeline's Edit ▸ Copy path so Ctrl/Cmd-C never also captures the selected graphic clip.
+pub(crate) fn copy_keyframes(app: &mut FilmcraftApp) -> bool {
+    if app.ui.focused != crate::dock::PanelKind::EffectControls || app.ui.keyframe_selection.is_empty() {
+        return false;
+    }
+    let Some(sequence) = app.session.active_sequence() else { return false };
+    let mut saved = Vec::new();
+    for reference in &app.ui.keyframe_selection {
+        let Some((_, item)) = sequence.find_item(ClipId(reference.clip)) else { continue };
+        let Some(effect) = item.effects.get(reference.effect) else { continue };
+        let param = match reference.mask {
+            Some(mask) => effect.masks.get(mask).and_then(|mask| mask.param(&reference.param)),
+            None => effect.params.get(&reference.param),
+        };
+        let Some(keyframe) = param.and_then(|param| param.keyframes.iter().find(|key| key.time == reference.time)).cloned() else { continue };
+        let occurrence = item.effects[..reference.effect].iter().filter(|candidate| candidate.effect == effect.effect).count();
+        saved.push((
+            timeline_time_of(item, reference.time),
+            KeyframeClipboardEntry {
+                effect: effect.effect.clone(),
+                effect_occurrence: occurrence,
+                param: reference.param.clone(),
+                mask: reference.mask,
+                offset: Tick::ZERO,
+                keyframe,
+            },
+        ));
+    }
+    let Some(origin) = saved.iter().map(|(time, _)| *time).min() else { return false };
+    app.ui.keyframe_clipboard = saved
+        .into_iter()
+        .map(|(time, mut entry)| {
+            entry.offset = time - origin;
+            entry
+        })
+        .collect();
+    app.ui.status = format!("Copied {} keyframe{}", app.ui.keyframe_clipboard.len(), if app.ui.keyframe_clipboard.len() == 1 { "" } else { "s" });
+    true
+}
+
+/// Paste only copied keyframes onto the selected clip at the playhead. Matching by effect id and
+/// its occurrence makes text-layer keys land on the corresponding text layer, rather than on a
+/// whole duplicated timeline clip.
+pub(crate) fn paste_keyframes(app: &mut FilmcraftApp) -> Option<Result<Value, String>> {
+    // Copy begins in Effect Controls, but the usual destination workflow is to click a different
+    // graphic block in the Timeline and then paste. Keep the dedicated keyframe clipboard active
+    // across that focus change so Ctrl/Cmd-V cannot fall through to clip duplication.
+    if app.ui.keyframe_clipboard.is_empty() {
+        return None;
+    }
+    let Some((clip, item, _)) = selected_clips(app).into_iter().next() else {
+        return Some(Err("select the destination clip before pasting keyframes".into()));
+    };
+    let playhead = app.session.playhead();
+    let mut keys = Vec::new();
+    for entry in &app.ui.keyframe_clipboard {
+        let effect = item.effects.iter().enumerate().filter(|(_, effect)| effect.effect == entry.effect).nth(entry.effect_occurrence).map(|(index, _)| index);
+        let Some(effect) = effect else { return Some(Err(format!("the destination clip has no matching {} effect", entry.effect))) };
+        let at = playhead + entry.offset;
+        if at < item.start || at >= item.end() {
+            return Some(Err("pasted keyframes must fit within the destination clip".into()));
+        }
+        let mut keyframe = entry.keyframe.clone();
+        keyframe.time = item.moving_source_time_at(at);
+        keys.push(json!({"effect": effect, "param": entry.param, "mask": entry.mask, "keyframe": keyframe}));
+    }
+    let result = app.session.execute("effects.pasteKeyframes", json!({"clip": clip.0, "keyframes": keys})).map_err(|error| error.to_string());
+    match &result {
+        Ok(value) => {
+            if let Ok(selection) = serde_json::from_value(value["keyframes"].clone()) {
+                app.ui.keyframe_selection = selection;
+            }
+            app.ui.status = format!("Pasted {} keyframe{}", app.ui.keyframe_selection.len(), if app.ui.keyframe_selection.len() == 1 { "" } else { "s" });
+        }
+        Err(error) => app.ui.status = error.clone(),
+    }
+    Some(result)
 }
 
 /// The selected clip (video first) and the audio linked to it when that audio is selected or
@@ -316,10 +396,10 @@ fn show_body(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, clips: &[(Cl
             let overlay = Overlay::default();
             let strip = TimelineView::new(tl!("Effect Controls"), Bind::bound(&mut view), format, end)
                 .strip()
+                .fit_origin(start)
                 .follow(FollowMode::None, false, lane_playhead)
                 .header_extent(list)
                 .overlay(&overlay);
-            let mut lanes_rect = Rect::NOTHING;
             strip.show(ui, |ui, _| {
                 let rtl = ui.layout().prefer_right_to_left();
                 let top = TopStrip::new(list).show(ui, |ui, _| {
@@ -341,8 +421,15 @@ fn show_body(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, clips: &[(Cl
                         let ruler = ruler.show(ui);
                         for event in &ruler.playhead.events {
                             if let Some(time) = event.value() {
+                                // A ruler click picks the destination for a keyframe paste. It is also a press in
+                                // this panel, so Ctrl/Cmd-V must not fall through to the Timeline clipboard.
+                                app.ui.focused = crate::dock::PanelKind::EffectControls;
                                 app.stop_for_scrub();
-                                app.session.set_playhead(*time);
+                                // A held ruler scrub keeps sending positions after the pointer leaves the lane.
+                                // Effect Controls represents this clip only, so its playhead stops at the clip's
+                                // edges instead of wandering into sequence time where the selected item does not
+                                // exist.
+                                app.session.set_playhead((*time).clamp(start, end));
                             }
                         }
                         ClipLane::new(&info).tool(None).fill(ClipFill::Neutral).size(ControlSize::Sm).show(ui);
@@ -356,12 +443,19 @@ fn show_body(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, clips: &[(Cl
                     lanes.min.x += list;
                 }
                 overlay.panes(lanes, lanes.left());
-                lanes_rect = lanes;
             });
             // A keyframe drag is measured in points, so the lanes keep still under a press: a scroll at their edge or a
             // zoom would leave the keyframe behind the pointer.
             let still = ui.input(|i| i.pointer.any_down());
             let lanes_view = if still { Bind::given(view) } else { Bind::bound(&mut view) };
+            // The header strip above and the PropertyRows body occupy distinct surfaces. The
+            // latter is the actual one containing the blue playhead and keyframe diamonds.
+            let mut property_lanes_rect = ui.available_rect_before_wrap();
+            if ui.layout().prefer_right_to_left() {
+                property_lanes_rect.max.x -= list;
+            } else {
+                property_lanes_rect.min.x += list;
+            }
             let output = PropertyRows::new(tl!("Effect properties"), &infos, &selection, Bind::bound(&mut drag), lanes_view, format, end)
                 .playhead(lane_playhead)
                 .list_width(list)
@@ -416,9 +510,55 @@ fn show_body(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, clips: &[(Cl
                         break;
                     }
                 });
-            keyframes.set(Some(Keyframes { area, shown, view, lanes: lanes_rect, playhead: lane_playhead }));
+            // The blue playhead crosses the lanes visually, so it must be draggable there as well
+            // as in the ruler. Keep this as raw pointer state rather than a lane-wide widget: the
+            // property rows still own their keyframe diamonds, marquee, and scrolling.
+            let playhead_drag_id = ui.scope_id().with("effectControls.playheadDrag");
+            let mut dragging_playhead = ui.data(|data| data.get_temp::<bool>(playhead_drag_id)).unwrap_or(false);
+            let began_on_playhead = !dragging_playhead
+                && ui.input(|input| {
+                    input.pointer.primary_down()
+                        && input.pointer.press_origin().is_some_and(|origin| {
+                            property_lanes_rect.contains(origin) && (origin.x - view.x_of(playhead, property_lanes_rect.left())).abs() <= 6.0
+                        })
+                });
+            if began_on_playhead {
+                ui.data_mut(|data| data.insert_temp(playhead_drag_id, true));
+                dragging_playhead = true;
+            }
+            if dragging_playhead {
+                if let Some(pointer) = ui.input(|input| input.pointer.primary_down().then(|| input.pointer.interact_pos()).flatten()) {
+                    app.ui.focused = crate::dock::PanelKind::EffectControls;
+                    app.stop_for_scrub();
+                    app.session.set_playhead(view.time_at(pointer.x, property_lanes_rect.left()).clamp(start, end));
+                }
+                if ui.input(|input| input.pointer.primary_released()) {
+                    ui.data_mut(|data| data.remove_temp::<bool>(playhead_drag_id));
+                }
+            }
+
+            // The empty part of a keyframe lane is the natural paste target: after selecting a
+            // different Graphic in the Timeline, a single click here chooses the destination
+            // time for Ctrl/Cmd-V. Read the completed click from the input stream instead of
+            // registering another interactive widget over the lanes: TimelineView owns the
+            // blue playhead and keyframe drags, and an overlay would steal those gestures.
+            let lane_paste_target =
+                ui.input(|input| input.pointer.button_clicked(egui::PointerButton::Primary).then(|| input.pointer.interact_pos()).flatten());
+            if let Some(pointer) = lane_paste_target.filter(|pointer| property_lanes_rect.contains(*pointer)) {
+                app.ui.focused = crate::dock::PanelKind::EffectControls;
+                app.stop_for_scrub();
+                let time = view.time_at(pointer.x, property_lanes_rect.left()).clamp(start, end);
+                app.session.set_playhead(time);
+            }
+            keyframes.set(Some(Keyframes { area, shown, view, lanes: property_lanes_rect, playhead: lane_playhead }));
             if let Some(width) = output.list_width.as_ref().and_then(|event| event.value()) {
                 app.ui.effect_controls_split = list_width(*width, rect.width());
+            }
+            if output.keys.select.is_some() || output.keys.clicked.is_some() || output.keys.double_clicked.is_some() || output.keys.context.is_some() {
+                // Selecting a diamond is a press in Effect Controls even when its row itself did not receive a row
+                // event. That makes the next Ctrl/Cmd-C use the keyframe clipboard rather than the Timeline's clip
+                // clipboard.
+                app.ui.focused = crate::dock::PanelKind::EffectControls;
             }
             for ((clip, item, _), build) in clips.iter().zip(&builds) {
                 rows::handle_events(app, ui, *clip, item, &output, build);
@@ -493,6 +633,43 @@ fn ui_harness(
 #[cfg(test)]
 mod lane_tests {
     use super::*;
+
+    #[test]
+    fn pastes_keyframes_onto_a_different_graphic_selected_in_the_timeline() {
+        let mut session = filmcraft_engine::Session::default();
+        session.execute("file.openDemoProject", json!({})).unwrap();
+        let source = ClipId(session.execute("graphics.newText", json!({"text": "One", "time": 0, "seconds": 1})).unwrap()["clip"].as_u64().unwrap());
+        session.execute("graphics.set", json!({"clip": source.0, "layer": 0, "keyframe": true, "time": 0, "props": {"position": [200, 300]}})).unwrap();
+        let destination = ClipId(
+            session
+                .execute(
+                    "graphics.newText",
+                    json!({"text": "Three", "time": Tick::from_seconds_f64(3.0).0, "seconds": 1, "newClip": true}),
+                )
+                .unwrap()["clip"]
+                .as_u64()
+                .unwrap(),
+        );
+        let source_effect =
+            session.active_sequence().unwrap().find_item(source).unwrap().1.effects.iter().position(|effect| effect.effect == "graphic_text").unwrap();
+        session.execute("timeline.select", json!({"clips": [source.0]})).unwrap();
+        let mut app = FilmcraftApp::new(session, &egui::Context::default());
+        app.ui.focused = crate::dock::PanelKind::EffectControls;
+        app.ui.keyframe_selection = vec![KeyframeRef { clip: source.0, effect: source_effect, param: "position".into(), mask: None, time: Tick::ZERO }];
+        assert!(copy_keyframes(&mut app));
+
+        // This is the ordinary editing flow: select Graphic 3 on the Timeline, then paste the
+        // keyframes copied from Graphic 1. Focus is deliberately no longer Effect Controls.
+        let destination_start = app.session.active_sequence().unwrap().find_item(destination).unwrap().1.start;
+        app.session.execute("timeline.select", json!({"clips": [destination.0]})).unwrap();
+        app.session.execute("playhead.set", json!({"time": destination_start.0})).unwrap();
+        app.ui.focused = crate::dock::PanelKind::Timeline;
+        paste_keyframes(&mut app).expect("the dedicated clipboard handles paste").unwrap();
+
+        let (_, item) = app.session.active_sequence().unwrap().find_item(destination).unwrap();
+        let effect = item.effects.iter().find(|effect| effect.effect == "graphic_text").unwrap();
+        assert!(effect.params["position"].keyframes.iter().any(|key| key.time == item.moving_source_time_at(destination_start)));
+    }
 
     /// A damaged clip still draws the ruler and the Properties panel.
     #[test]
