@@ -696,7 +696,10 @@ read. A file read so again before the first read lands (an import that finds it 
 awaits only the newer read: the older lands nowhere, whichever finishes first. A proxy job's own
 copy of the file, opened after the read was asked for, is that read when it read the file the stat
 names, at its stamp: it lands as the read would, and the job's proxy is checked against it, so a job
-that finishes first attaches its proxy. The path then still awaits the read asked for
+that finishes first attaches its proxy. A read asked for between the moment the job counts and the
+copy's open counts as asked after the copy, and then the copy never stands in for it, even if it
+opened that very file: the job says the clip changed and the proxy it wrote stays on disk
+unattached, which is the safe side and on purpose. The path then still awaits the read asked for
 last: one that read another file than the copy did, or a file whose order against the copy can't
 be known (another identity at the copy's own stamp), replaces the copy's record, and the proxy is
 out of date again rather than current for a file FilmCraft hasn't read. A read anew that can't read
