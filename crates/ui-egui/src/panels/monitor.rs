@@ -99,7 +99,7 @@ fn prepare_picture(app: &mut FilmcraftApp, ctx: &egui::Context, which: Which, mv
     };
     // Draft decoding (opt-in): only while playing at 1/2 resolution or lower.
     let draft = crate::frames::draft_playback(
-        playing || (editing && !use_gpu && mv.cpu_preview == craft_preview_policy::Mode::Performance),
+        playing,
         scale,
         app.session.prefs.playback.draft_decode && (use_gpu || mv.cpu_preview != craft_preview_policy::Mode::Accuracy),
     );

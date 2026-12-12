@@ -512,30 +512,28 @@ pub fn timeline(o: &Opts) -> Vec<Value> {
             let mut scroll = if view.ends_with("late scroll") { 800.0 } else { 0.0 };
             let mut visible = 0;
             let mut drag = None;
-            if dense {
-                let elements = ui.call("ui.elements", json!({"prefix":"timeline.clip."}));
-                for element in elements["result"].as_array().expect("registered timeline elements") {
-                    let Some(id) = element["id"].as_str().and_then(|s| s.strip_prefix("timeline.clip.")).and_then(|s| s.parse::<u64>().ok()) else { continue };
-                    visible += 1;
-                    if view == "clip drag" && drag.is_none() {
-                        let [x, y, w, h] = [0, 1, 2, 3].map(|i| element["rect"][i].as_f64().unwrap() as f32);
-                        if w > 80.0 && h > 18.0 && x > 5.0 && x + w < 1800.0 && y > 100.0 && y + h < 1050.0 {
-                            drag = Some((filmcraft_project::ClipId(id), egui::pos2(x + 0.4 * w, y + h * 0.4)));
-                        }
+            let elements = ui.call("ui.elements", json!({"prefix":"timeline.clip."}));
+            for element in elements["result"].as_array().expect("registered timeline elements") {
+                let Some(id) = element["id"].as_str().and_then(|s| s.strip_prefix("timeline.clip.")).and_then(|s| s.parse::<u64>().ok()) else { continue };
+                visible += 1;
+                if view == "clip drag" && drag.is_none() {
+                    let [x, y, w, h] = [0, 1, 2, 3].map(|i| element["rect"][i].as_f64().unwrap() as f32);
+                    if w > 80.0 && h > 18.0 && x > 5.0 && x + w < 1800.0 && y > 100.0 && y + h < 1050.0 {
+                        drag = Some((filmcraft_project::ClipId(id), egui::pos2(x + 0.4 * w, y + h * 0.4)));
                     }
                 }
-                if view == "clip drag" {
-                    let (_, pos) = drag.expect("visible clip for pointer drag");
-                    ui.harness.hover_at(pos);
-                    ui.frame();
-                    ui.harness.input_mut().events.push(egui::Event::PointerButton {
-                        pos,
-                        button: egui::PointerButton::Primary,
-                        pressed: true,
-                        modifiers: Default::default(),
-                    });
-                    ui.frame();
-                }
+            }
+            if view == "clip drag" {
+                let (_, pos) = drag.expect("visible clip for pointer drag");
+                ui.harness.hover_at(pos);
+                ui.frame();
+                ui.harness.input_mut().events.push(egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: Default::default(),
+                });
+                ui.frame();
             }
             for i in 0..frames {
                 let x = 300.0 + (i as f32 * 13.0) % 1500.0;

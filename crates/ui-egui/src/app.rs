@@ -506,8 +506,10 @@ impl FilmcraftApp {
         // Only the web renders queued frames in the UI pass (`pump`): poll for them there. Native
         // workers wake the UI when a frame is done, so a backlog (thumbnails after launch, slow
         // effects) doesn't run empty passes at 60 Hz beside them (#1142, #1606).
-        if cfg!(target_arch = "wasm32") && self.frames.queue_len() > 0 {
-            ctx.request_repaint_after(std::time::Duration::from_millis(16));
+        if cfg!(target_arch = "wasm32")
+            && let Some(delay) = self.frames.pump_delay()
+        {
+            ctx.request_repaint_after(delay);
         }
         // Answers the input waiters and issues the screenshots of the pass.
         self.control_after_pass(&ctx);

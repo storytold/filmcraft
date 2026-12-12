@@ -977,9 +977,21 @@ impl FrameServer {
 
     /// [`FrameServer::request`] for a picture shown next to the frame on screen at a lower `prio`
     /// (the Program Monitor's comparison reference, the Reference monitor): the cache keeps it
-    /// like the frame on screen, and asking for it replaces nothing.
+    /// like the frame on screen. It is independent of foreground replacement,
+    /// even when the primary monitor re-requests a cached frame.
     pub fn request_shown(&self, key: FrameKey, time: Tick, scale: f32, project: &Arc<Project>, prio: u32) {
-        self.request_job(FrameRequest { key, time, scale, project, priority: prio, prefetch: false, scrub: false, catch_up: None, view: 0, shown: true });
+        self.request_job(FrameRequest {
+            key,
+            time,
+            scale,
+            project,
+            priority: prio,
+            prefetch: false,
+            scrub: false,
+            catch_up: None,
+            view: SHARED_VIEW,
+            shown: true,
+        });
     }
 
     /// [`FrameServer::request`] at `prio` 0 for one of several pictures of the same target and
@@ -1278,6 +1290,21 @@ impl FrameServer {
         None
     }
 
+    /// On the web only the UI pass drains the queue. Sleep until the thumbnail
+    /// deadline if every queued job is deferred, but keep polling loading media.
+    pub(crate) fn pump_delay(&self) -> Option<Duration> {
+        let q = self.shared.queue.lock().unwrap_or_else(PoisonError::into_inner);
+        if q.is_empty() {
+            return None;
+        }
+        if q.iter().all(is_background)
+            && let Some(delay) = self.thumbnail_wait()
+        {
+            return Some(delay);
+        }
+        Some(Duration::from_millis(16))
+    }
+
     /// Without worker threads (wasm32): run queued jobs on the calling (UI) thread, highest
     /// priority first, until `budget` has passed (at least one job). Jobs whose media is still
     /// loading go back to the queue. Returns the number of jobs finished. A no-op with workers.
@@ -1291,14 +1318,8 @@ impl FrameServer {
         loop {
             let job = {
                 let mut q = self.shared.queue.lock().unwrap_or_else(PoisonError::into_inner);
-                if q.is_empty() {
-                    break;
-                }
-                let best = q.iter().enumerate().min_by_key(|(i, j)| (j.prio, *i)).map(|(i, _)| i).unwrap_or(0);
-                match q.remove(best) {
-                    Some(job) => job,
-                    None => break,
-                }
+                let Some(job) = take_ready_job(&mut q, None, self.thumbnail_wait().is_some()) else { break };
+                job
             };
             claim_job(&self.shared, &job);
             if run_job(&self.shared, &job, &self.pool, &self.services, &self.previews) {
@@ -1423,12 +1444,13 @@ fn thumbnail_wait(sh: &Shared) -> Option<Duration> {
 
 /// All removals take place under the queue lock. Filter before choosing the
 /// highest priority job so an occupied thumbnail slot never hides playback.
-#[cfg(not(target_arch = "wasm32"))]
-fn take_ready_job(queue: &mut VecDeque<Job>, busy: &AtomicBool, defer: bool) -> Option<Job> {
-    let occupied = defer || busy.load(Ordering::Acquire);
+fn take_ready_job(queue: &mut VecDeque<Job>, busy: Option<&AtomicBool>, defer: bool) -> Option<Job> {
+    let occupied = defer || busy.is_some_and(|slot| slot.load(Ordering::Acquire));
     let (index, _) = queue.iter().enumerate().filter(|(_, job)| !occupied || !is_background(job)).min_by_key(|(index, job)| (job.prio, *index))?;
     let job = queue.remove(index)?;
-    if is_background(&job) {
+    if let Some(busy) = busy
+        && is_background(&job)
+    {
         busy.store(true, Ordering::Release);
     }
     Some(job)
@@ -1444,7 +1466,7 @@ fn worker(sh: Arc<Shared>, pool: Arc<MediaPool>, services: Arc<dyn Services>, pr
                     return;
                 }
                 let wait = if q.is_empty() { None } else { thumbnail_wait(&sh) };
-                if let Some(job) = take_ready_job(&mut q, &sh.thumbnail_busy, wait.is_some()) {
+                if let Some(job) = take_ready_job(&mut q, Some(&sh.thumbnail_busy), wait.is_some()) {
                     claim_job(&sh, &job);
                     sh.taken.fetch_add(1, Ordering::AcqRel);
                     break job;
@@ -1765,6 +1787,41 @@ mod tests {
         assert!(fs.shared.queue.lock().unwrap().iter().any(|j| j.key == current), "asking for the reference dropped the current frame's job");
         fs.shared.done.lock().unwrap().insert(reference, Arc::new(Rgba { w: 1, h: 1, px: vec![0; budget * 2] }));
         assert!(fs.get(&reference).is_some(), "the comparison reference was evicted before it was shown");
+    }
+
+    #[test]
+    fn primary_cache_hit_does_not_cancel_comparison_reference() {
+        use super::{FrameServer, Rgba};
+        use filmcraft_time::Tick;
+        use std::sync::{Arc, atomic::Ordering};
+        let s = filmcraft_engine::Session::default();
+        let fs = FrameServer::new(s.media.clone(), s.services.clone(), s.previews.clone(), 0);
+        let key = |frame| FrameKey { target: Target::Item(ItemId(1)), frame, size: 1000, revision: 0, draft: false };
+        fs.request_shown(key(10), Tick::ZERO, 1.0, &s.project, 1);
+        let reference = fs.shared.queue.lock().unwrap().pop_front().unwrap();
+        super::claim_job(&fs.shared, &reference);
+        fs.shared.done.lock().unwrap().insert(key(30), Arc::new(Rgba { w: 1, h: 1, px: vec![0; 4] }));
+        fs.request(key(30), Tick::ZERO, 1.0, &s.project, 0);
+        assert!(!reference.cancel.load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn web_pump_waits_for_deferred_thumbnails_but_serves_foreground_jobs() {
+        use super::{FrameServer, take_ready_job};
+        use filmcraft_time::Tick;
+        let s = filmcraft_engine::Session::default();
+        let fs = FrameServer::new(s.media.clone(), s.services.clone(), s.previews.clone(), 0);
+        let key = |frame| FrameKey { target: Target::Item(ItemId(1)), frame, size: 1000, revision: 0, draft: false };
+        assert!(fs.pump_delay().is_none());
+        fs.request(key(1), Tick::ZERO, 1.0, &s.project, 50);
+        fs.defer_thumbnails();
+        assert!(fs.pump_delay().is_some());
+        let next = |defer| take_ready_job(&mut fs.shared.queue.lock().unwrap(), None, defer).map(|job| job.key);
+        assert!(next(true).is_none());
+        fs.request(key(2), Tick::ZERO, 1.0, &s.project, 0);
+        assert_eq!(next(true), Some(key(2)));
+        assert_eq!(next(false), Some(key(1)));
+        assert!(fs.pump_delay().is_none());
     }
 
     #[test]
@@ -2386,16 +2443,16 @@ mod tests {
         };
         let busy = AtomicBool::new(false);
         let mut q = VecDeque::from([make(1, 50), make(2, 50)]);
-        assert!(take_ready_job(&mut q, &busy, true).is_none());
+        assert!(take_ready_job(&mut q, Some(&busy), true).is_none());
         q.push_back(make(4, 0));
-        assert_eq!(take_ready_job(&mut q, &busy, true).unwrap().key.target, Target::Item(ItemId(4)));
-        assert_eq!(take_ready_job(&mut q, &busy, false).unwrap().key.target, Target::Item(ItemId(1)));
-        assert!(take_ready_job(&mut q, &busy, false).is_none());
+        assert_eq!(take_ready_job(&mut q, Some(&busy), true).unwrap().key.target, Target::Item(ItemId(4)));
+        assert_eq!(take_ready_job(&mut q, Some(&busy), false).unwrap().key.target, Target::Item(ItemId(1)));
+        assert!(take_ready_job(&mut q, Some(&busy), false).is_none());
         q.push_back(make(3, 0));
-        assert_eq!(take_ready_job(&mut q, &busy, false).unwrap().key.target, Target::Item(ItemId(3)));
-        assert!(take_ready_job(&mut q, &busy, false).is_none());
+        assert_eq!(take_ready_job(&mut q, Some(&busy), false).unwrap().key.target, Target::Item(ItemId(3)));
+        assert!(take_ready_job(&mut q, Some(&busy), false).is_none());
         busy.store(false, Ordering::Release);
-        assert_eq!(take_ready_job(&mut q, &busy, false).unwrap().key.target, Target::Item(ItemId(2)));
+        assert_eq!(take_ready_job(&mut q, Some(&busy), false).unwrap().key.target, Target::Item(ItemId(2)));
         assert!(q.is_empty());
     }
 

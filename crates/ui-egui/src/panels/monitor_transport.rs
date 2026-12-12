@@ -140,7 +140,7 @@ fn transport(props: &mut TransportProps<'_>, ui: &mut egui::Ui) {
     if let Some(button) = output.pressed
         && let Some((_, id)) = entries.iter().find(|(b, _)| *b == button)
     {
-        props.events.send(TransportEvent::Pressed(*id));
+        props.events.send(TransportEvent::Pressed(id));
     }
 }
 
@@ -212,11 +212,8 @@ mod tests {
         ctx.enable_accesskit();
         let mut pressed = Vec::new();
         let mut frame = |saved: &[String], events: Vec<egui::Event>| {
-            let input = egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 100.0))),
-                events,
-                ..Default::default()
-            };
+            let input =
+                egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 100.0))), events, ..Default::default() };
             let output = ctx.run_ui(input, |ui| {
                 let mut sent = Vec::new();
                 let props = TransportProps {
@@ -239,9 +236,9 @@ mod tests {
             let tree = output.platform_output.accesskit_update.unwrap();
             tree.nodes.iter().find_map(|(_, node)| {
                 let bounds = node.bounds()?;
-                node.label()?.starts_with(crate::i18n::t("Toggle Proxies")).then(|| {
-                    egui::pos2(((bounds.x0 + bounds.x1) * 0.5) as f32, ((bounds.y0 + bounds.y1) * 0.5) as f32)
-                })
+                node.label()?
+                    .starts_with(crate::i18n::t("Toggle Proxies"))
+                    .then(|| egui::pos2(((bounds.x0 + bounds.x1) * 0.5) as f32, ((bounds.y0 + bounds.y1) * 0.5) as f32))
             })
         };
         let saved = crate::state::MonitorView::default().transport_hidden;
