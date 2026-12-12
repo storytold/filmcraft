@@ -1,5 +1,5 @@
 //! Developer-only CLI over `filmcraft_format::project_folder`. See docs/project-files.md.
-use filmcraft_format::project_folder::{checkout, history, move_backups, pack, publish, rescue, restore_copy, save, unpack};
+use filmcraft_format::project_folder::{checkout, clean_up, history, move_backups, pack, publish, rescue, restore_copy, save, unpack};
 use std::{
     io::{self, Write},
     path::Path,
@@ -34,6 +34,12 @@ fn run() -> io::Result<()> {
         return history(Path::new(folder), |number, hash| writeln!(out, "{number} {hash}"));
     }
     if let [command, folder] = args.as_slice()
+        && command == "clean-up"
+    {
+        let deleted = clean_up(Path::new(folder))?;
+        return writeln!(io::stdout().lock(), "{deleted}");
+    }
+    if let [command, folder] = args.as_slice()
         && command == "move-backups"
     {
         let mut out = io::stdout().lock();
@@ -56,7 +62,7 @@ fn run() -> io::Result<()> {
     }
     Err(io::Error::new(
         io::ErrorKind::InvalidInput,
-        "usage: project_folder pack SOURCE.fcproj NEW_FOLDER | unpack FOLDER NEW_FILE.fcproj | checkout FOLDER NEW_FILE.fcproj | save FOLDER BASE_REVISION EDITED.fcproj | history FOLDER | move-backups FOLDER | restore-copy FOLDER BASE_REVISION HISTORICAL_REVISION SEQUENCE_ID | rescue FOLDER REVISION SEQUENCE_ID NEW_FILE.fcproj",
+        "usage: project_folder pack SOURCE.fcproj NEW_FOLDER | unpack FOLDER NEW_FILE.fcproj | checkout FOLDER NEW_FILE.fcproj | save FOLDER BASE_REVISION EDITED.fcproj | history FOLDER | move-backups FOLDER | clean-up FOLDER | restore-copy FOLDER BASE_REVISION HISTORICAL_REVISION SEQUENCE_ID | rescue FOLDER REVISION SEQUENCE_ID NEW_FILE.fcproj",
     ))
 }
 

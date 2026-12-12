@@ -418,6 +418,10 @@ fn handle_ui_set(app: &mut FilmcraftApp, ctx: &egui::Context, p: &Value) -> Resu
     if let Some(q) = s("effectsSearch") {
         app.ui.effects_search = q.to_string();
     }
+    // Text ▸ Search: the project-wide transcript query (`ui.inspect` → `ui.project_transcript_query`)
+    if let Some(q) = s("projectTranscriptQuery") {
+        app.ui.project_transcript_query = q.to_string();
+    }
     // Effect Controls keyframe selection (`[{clip, effect, param, mask?, time}]`), replaced;
     // references to missing keyframes are dropped by the panel
     if let Some(v) = p.get("keyframeSelection") {
@@ -459,6 +463,10 @@ fn handle_ui_set(app: &mut FilmcraftApp, ctx: &egui::Context, p: &Value) -> Resu
             let query = query.as_str().ok_or("`gfxTemplates.query`: expected a string")?;
             app.ui.gfx_templates.browser.filter = query.to_owned();
         }
+    }
+    // the Transcript Export Settings dialog's remembered choices (`panels::transcript_export`), merged
+    if let Some(patch) = p.get("transcriptExport") {
+        crate::panels::transcript_export::set_from_control(app, patch)?;
     }
     // the Type tool's text session (`panels::graphics::session`)
     if let Some(v) = p.get("gfxEdit") {
@@ -728,7 +736,7 @@ pub fn handle(app: &mut FilmcraftApp, ctx: &egui::Context, req: &ControlRequest)
 }
 
 /// Merge `patch` into `v` (objects recursively; other values replace).
-fn merge(v: &mut Value, patch: &Value) {
+pub(crate) fn merge(v: &mut Value, patch: &Value) {
     match (v, patch) {
         (Value::Object(o), Value::Object(p)) => {
             for (k, pv) in p {

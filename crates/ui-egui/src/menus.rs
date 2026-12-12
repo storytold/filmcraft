@@ -659,7 +659,9 @@ pub(crate) fn runs_without_project(id: &str) -> bool {
         "view.resetInterfaceZoom",
         "labels.",
     ];
-    FILE.contains(&id) || matches!(id, "mode.home" | "command.list" | "state.inspect" | "fonts.list") || PREFIXES.iter().any(|p| id.starts_with(p))
+    FILE.contains(&id)
+        || matches!(id, "mode.home" | "home.hideDemoProject" | "command.list" | "state.inspect" | "fonts.list")
+        || PREFIXES.iter().any(|p| id.starts_with(p))
 }
 
 fn route(
@@ -692,6 +694,7 @@ fn route_command(
     pasted: Option<craft::ui::runtime::commands::ClipContent>,
 ) -> Result<Value, String> {
     app.ui.script.sync_project(&app.session.project_instance, &app.session.state.script_tabs);
+    app.ui.project_panel.sync_project(&app.session.project_instance);
     if let Some(command) = export_preview_command(app, id, &params) {
         return crate::panels::export_mode::preview_command(app, command, &params);
     }
@@ -896,9 +899,14 @@ fn route_command(
         // the engine's counters plus playback, frame workers and UI timings
         return Ok(crate::perf::stats(app));
     }
-    // Close Project's and Quit's Save Project prompts are confirmations: `engine.execute` still gets them
-    if let Some(r) = crate::panels::save_prompts::route(app, ctx, id, &params) {
+    // Close Project's and Quit's Save Project prompts are confirmations: `engine.execute` still gets them. Demo
+    // Project's is only for the interface.
+    if let Some(r) = crate::panels::save_prompts::route(app, ctx, id, &params, menu) {
         return r;
+    }
+    // New Project's form asks for what a script passes.
+    if menu && id == "file.newProject" && params.as_object().is_none_or(|p| p.is_empty()) {
+        return crate::panels::new_project::open(app, ctx);
     }
     if let Some(r) = crate::panels::menu_commands::route(app, ctx, id, &params, menu) {
         if let Err(e) = &r {
@@ -1201,6 +1209,12 @@ fn route_command(
         "captions.export" if menu && params.get("path").is_none() => {
             filmcraft_engine::find_command(id).map_or(Ok(()), |c| (c.enabled)(&app.session))?;
             return crate::panels::caption_export::open(app, ctx, &params);
+        }
+        // File ▸ Export ▸ Export Transcript… (and the Transcript tab's button) opens the transcript export settings;
+        // with a path it exports directly.
+        "transcript.export" if menu && params.get("path").is_none() => {
+            filmcraft_engine::find_command(id).map_or(Ok(()), |c| (c.enabled)(&app.session))?;
+            return crate::panels::transcript_export::open(app, ctx, &params);
         }
         // File ▸ Export ▸ Media… opens the Export mode, like ⌘M (#382); with a path it exports directly.
         "file.exportMedia" if menu && params.get("path").is_none() => {

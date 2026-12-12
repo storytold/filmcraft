@@ -53,7 +53,12 @@ impl Word {
 /// Lower-case `s` and trim punctuation and symbols from both ends (apostrophes inside a word stay:
 /// `"Don't!"` → `"don't"`).
 pub fn normalize_word(s: &str) -> String {
-    s.trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase()
+    trim_word(s).to_lowercase()
+}
+
+/// `s` without the punctuation and symbols at both ends.
+pub fn trim_word(s: &str) -> &str {
+    s.trim_matches(|c: char| !c.is_alphanumeric())
 }
 
 /// A speaker label.

@@ -88,13 +88,14 @@ pub struct MkvSource {
 ///
 /// `channels` is the stream's channel count, as [`MkvSource::audio_packet`] decodes PCM with it.
 ///
-/// Fails only while a FLAC frame header or the start of a Vorbis packet is still being fetched (a
-/// `WouldBlock` read, see [`filmcraft_media::pending`]), so that opening fails and is retried.
+/// Packet I/O errors on the Opus and first-packet sizing paths fail the open. Fails also while a
+/// FLAC frame header or the start of a Vorbis packet is still being fetched (a `WouldBlock` read,
+/// see [`filmcraft_media::pending`]), so that opening fails and is retried.
 fn audio_starts(file: &MkvFile, bytes: &crate::Src, ti: usize, rate: i64, channels: u32) -> crate::Result<Vec<i64>> {
     use crate::audio::{FixedFrames, PacketTime, contiguous_starts, fixed_packet_samples};
     let Some(t) = file.tracks.get(ti) else { return Ok(Vec::new()) };
     if let Some(h) = opus_head(&t.codec) {
-        return Ok(opus_starts(file, bytes, ti, &h, rate));
+        return opus_starts(file, bytes, ti, &h, rate);
     }
     let at = stamp_to_samples(t, rate, codec_delay_samples(t, rate));
     if let Codec::Pcm { bits, .. } = t.codec {
@@ -155,13 +156,22 @@ fn audio_starts(file: &MkvFile, bytes: &crate::Src, ti: usize, rate: i64, channe
         vorbis_first_packet(&mut packets, t.codec_delay_ns > 0);
         return Ok(contiguous_starts(packets, stamp_tolerance(t, rate)));
     }
-    let first = || file.read_sample(bytes, ti, 0).unwrap_or_default();
+    // An empty track has no first sample: no frame size to read from it. A failed read is not
+    // hidden: an I/O error fails the whole open (the caller cannot open without this stream),
+    // while an empty or unsupported track falls back to its timestamps.
+    let first = || -> crate::Result<Vec<u8>> {
+        match file.read_sample(bytes, ti, 0) {
+            Ok(v) => Ok(v),
+            Err(filmcraft_matroska::Error::NoSuchSample(0) | filmcraft_matroska::Error::Unsupported(_)) => Ok(Vec::new()),
+            Err(e) => Err(CodecError::Container(e.to_string())),
+        }
+    };
     let out_rate = u32::try_from(rate).unwrap_or(0);
     let frame = match &t.codec {
         Codec::Aac { asc } => fixed_packet_samples(FixedFrames::Aac(asc), &[], out_rate),
-        Codec::Mp3 | Codec::Mp2 | Codec::Mp1 => fixed_packet_samples(FixedFrames::MpegAudio, &first(), out_rate),
-        Codec::Ac3 => fixed_packet_samples(FixedFrames::Ac3, &first(), out_rate),
-        Codec::Eac3 => fixed_packet_samples(FixedFrames::Eac3, &first(), out_rate),
+        Codec::Mp3 | Codec::Mp2 | Codec::Mp1 => fixed_packet_samples(FixedFrames::MpegAudio, &first()?, out_rate),
+        Codec::Ac3 => fixed_packet_samples(FixedFrames::Ac3, &first()?, out_rate),
+        Codec::Eac3 => fixed_packet_samples(FixedFrames::Eac3, &first()?, out_rate),
         _ => None,
     };
     let Some(frame) = frame else {
@@ -215,16 +225,25 @@ fn vorbis_first_packet(packets: &mut [crate::audio::PacketTime], delayed: bool) 
 /// Starts are accumulated from each packet's TOC duration, resynchronising to the timestamp only
 /// across real gaps (more than two ticks off). Pre-skip is the exact `CodecDelay` (or the header's
 /// pre-skip when it is absent).
-fn opus_starts(file: &MkvFile, bytes: &crate::Src, ti: usize, head: &craft_audio::opus::OpusHead, rate: i64) -> Vec<i64> {
-    let Some(t) = file.tracks.get(ti) else { return Vec::new() };
+fn opus_starts(file: &MkvFile, bytes: &crate::Src, ti: usize, head: &craft_audio::opus::OpusHead, rate: i64) -> crate::Result<Vec<i64>> {
+    let Some(t) = file.tracks.get(ti) else { return Ok(Vec::new()) };
     let skip = if t.codec_delay_ns > 0 { codec_delay_samples(t, rate) } else { head.pre_skip as i64 };
     let at = stamp_to_samples(t, rate, skip);
-    let packets = t.samples.iter().enumerate().map(|(i, s)| crate::audio::PacketTime {
-        stamp: at(s.pts),
-        stamped: own_stamp(s),
-        samples: file.read_sample(bytes, ti, i).ok().and_then(|p| crate::audio::opus_packet_samples(&p)).map(|k| k as i64),
-    });
-    crate::audio::contiguous_starts(packets, stamp_tolerance(t, rate))
+    let mut start = crate::audio::contiguous_start(stamp_tolerance(t, rate));
+    t.samples
+        .iter()
+        .enumerate()
+        .map(|(i, s)| {
+            let samples = match file.read_sample(bytes, ti, i) {
+                Ok(p) => crate::audio::opus_packet_samples(&p).map(|k| k as i64),
+                // A compressed or encrypted audio track cannot be read; its timestamps still say
+                // where packets start, and a valid video track must still open.
+                Err(filmcraft_matroska::Error::Unsupported(_)) => None,
+                Err(e) => return Err(CodecError::Container(e.to_string())),
+            };
+            Ok(start(crate::audio::PacketTime { stamp: at(s.pts), stamped: own_stamp(s), samples }))
+        })
+        .collect()
 }
 
 /// A block timestamp (with the demuxer's rounded `CodecDelay` taken off) as a position in sample
@@ -581,32 +600,28 @@ impl MkvSource {
             audio_streams,
             container: if file.is_webm() { "WebM".into() } else { "Matroska".into() },
             start_timecode: None,
+            drop_frame_timecode: false,
             file_size: Some(bytes.0.len()),
         };
         // `info.audio_streams[k]` was made from `atracks[k]`, so the two stay index-aligned
-        let audios: Vec<MkvAudio> = atracks
-            .iter()
-            .zip(&info.audio_streams)
-            .filter_map(|(&i, ainfo)| {
-                let t = file.tracks.get(i)?;
-                let rate = ainfo.sample_rate as i64;
-                // a FLAC frame header or the start of a Vorbis packet still being fetched fails the
-                // open, to be retried
-                let starts = match audio_starts(&file, &bytes, i, rate, ainfo.channels) {
-                    Ok(starts) => starts,
-                    Err(e) => return Some(Err(e)),
-                };
-                let preroll = match t.codec {
-                    Codec::Opus { .. } => {
-                        let container = (t.seek_pre_roll_ns as u128 * rate as u128).div_ceil(1_000_000_000) as i64;
-                        container.max(crate::audio::OPUS_PRE_ROLL as i64 * rate / 48_000)
-                    }
-                    _ => 0,
-                };
-                let state = Mutex::new(AudioState { decoder: None, packets: HashMap::new(), order: Vec::new(), last_decoded: None, bytes: 0 });
-                Some(Ok(MkvAudio { track: i, state, starts, preroll }))
-            })
-            .collect::<crate::Result<_>>()?;
+        let mut audios = Vec::new();
+        for (&i, ainfo) in atracks.iter().zip(&info.audio_streams) {
+            let Some(t) = file.tracks.get(i) else { continue };
+            let rate = ainfo.sample_rate as i64;
+            // a FLAC frame header or the start of a Vorbis packet still being fetched fails the
+            // open, to be retried; any other `audio_starts` error (Opus packet or first-packet
+            // sizing read) likewise fails the open
+            let starts = audio_starts(&file, &bytes, i, rate, ainfo.channels)?;
+            let preroll = match t.codec {
+                Codec::Opus { .. } => {
+                    let container = (t.seek_pre_roll_ns as u128 * rate as u128).div_ceil(1_000_000_000) as i64;
+                    container.max(crate::audio::OPUS_PRE_ROLL as i64 * rate / 48_000)
+                }
+                _ => 0,
+            };
+            let state = Mutex::new(AudioState { decoder: None, packets: HashMap::new(), order: Vec::new(), last_decoded: None, bytes: 0 });
+            audios.push(MkvAudio { track: i, state, starts, preroll });
+        }
         // WebM transparency: VP8 / VP9 alpha in each block's BlockAdditional (ID 1)
         let alpha = vtrack.and_then(|i| file.tracks.get(i)).filter(|t| {
             matches!(t.codec, Codec::Vp8 | Codec::Vp9 { .. })
@@ -950,9 +965,64 @@ mod origin_tests {
 
 #[cfg(test)]
 mod vp9_feature_compat_tests {
+    use std::sync::Arc;
+
     #[test]
     fn codec_private_keeps_defaults_after_a_truncated_feature() {
         let config = super::vp9_config(&[1, 1, 2, 3, 1, 10, 4, 2, 9], None);
         assert_eq!((config.profile, config.level, config.bit_depth, config.chroma_subsampling), (2, 0, 10, 0));
+    }
+
+    /// A Matroska file of one audio track with one sample, and the offset of that sample's data.
+    fn audio_mkv(codec: &str, head: &[u8], data: &[u8]) -> (Arc<[u8]>, u64) {
+        use std::io;
+
+        use craft_media::matroska::{MkvWriter, MuxOptions, TrackKind, TrackSpec};
+
+        let mut track = TrackSpec::new(TrackKind::Audio, codec);
+        track.codec_private = head.to_vec();
+        track.audio = Some((48_000.0, 1, None));
+        let mut w = MkvWriter::new(io::Cursor::new(Vec::new()), vec![track], MuxOptions::default()).unwrap();
+        w.write_frame(0, 0, true, data, Some(10_000_000)).unwrap();
+        let bytes: Arc<[u8]> = w.finish().unwrap().into_inner().into();
+        let offset = filmcraft_matroska::open(&bytes[..]).unwrap().tracks[0].samples[0].offset;
+        (bytes, offset)
+    }
+
+    /// Reads `data`, failing a read that starts at `fail_on`.
+    struct FailingReader {
+        data: Arc<[u8]>,
+        fail_on: Option<u64>,
+    }
+    impl filmcraft_media::ByteReader for FailingReader {
+        fn len(&self) -> u64 {
+            self.data.len() as u64
+        }
+        fn read_at(&self, off: u64, buf: &mut [u8]) -> std::io::Result<()> {
+            if self.fail_on == Some(off) {
+                return Err(std::io::Error::other("injected read failure"));
+            }
+            let s = usize::try_from(off).map_err(|_| std::io::Error::from(std::io::ErrorKind::UnexpectedEof))?;
+            let slice = self.data.get(s..s + buf.len()).ok_or_else(|| std::io::Error::from(std::io::ErrorKind::UnexpectedEof))?;
+            buf.copy_from_slice(slice);
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn opus_open_propagates_packet_read_error() {
+        let (bytes, packet) = audio_mkv("A_OPUS", b"OpusHead\x01\x01\x00\x00\x80\xbb\x00\x00\x00\x00\x00", &[0x00, 0x00]);
+        let failing = Arc::new(FailingReader { data: bytes, fail_on: Some(packet) });
+        let err = super::MkvSource::open_reader("fail.webm", failing).err().expect("open must fail when the Opus packet read fails");
+        assert!(matches!(err, crate::CodecError::Container(_)), "expected Container error, got {err:?}");
+    }
+
+    #[test]
+    fn mp3_open_propagates_first_packet_read_error() {
+        // A valid MPEG-1 Layer III header (128 kbit/s, 44.1 kHz): a frame size is asked of it.
+        let (bytes, packet) = audio_mkv("A_MPEG/L3", &[], &[0xFF, 0xFB, 0x90, 0x64, 0, 0, 0, 0]);
+        let failing = Arc::new(FailingReader { data: bytes, fail_on: Some(packet) });
+        let err = super::MkvSource::open_reader("fail.mkv", failing).err().expect("open must fail when the MP3 packet read fails");
+        assert!(matches!(err, crate::CodecError::Container(_)), "expected Container error, got {err:?}");
     }
 }

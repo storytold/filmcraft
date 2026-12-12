@@ -1114,14 +1114,28 @@ fn posterize_time_and_echo_read_other_frames() {
     assert!(close(img.get(40, 4)[0], 0.5, 1e-5), "echo bar {:?}", img.get(40, 4));
 }
 
+/// The stabilizer analysis cache is process-global; these tests clear and fill it, so they must not
+/// run at the same time or one test's `clear` would empty another test's cache mid-render.
+fn stabilizer_test_lock() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    LOCK.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 #[test]
 fn warp_stabilizer_removes_camera_jitter() {
+    let _guard = stabilizer_test_lock();
     let (w, h) = (192, 128);
     let mk = |now: f64| ClipEnv { w, h, fps: 24.0, secs: 1.0, now, key: 0xC0FFEE, seq: (w as u32, h as u32), pic: shaky };
     let mut e = inst("warp_stabilizer");
     set(&mut e, "result", ParamValue::Choice(1)); // No Motion
     set(&mut e, "framing", ParamValue::Choice(0)); // Stabilize Only
+    set(&mut e, "stabilize", ParamValue::Bool(true));
     clear_stabilizer_cache();
+    // the Stabilize button analyses the clip; rendering then reads the cache
+    let env0 = mk(0.0);
+    let method = filmcraft_project::TrackMethod::PositionScaleRotation;
+    let path = stabilizer_path(&env0, 0.0, method, false).unwrap();
+    e.analysis = Some(path.to_analysis(env0.clip_key(), method, false));
     let frames: Vec<(Image, Image)> = [3usize, 9, 15, 21]
         .iter()
         .map(|&f| {
@@ -1157,8 +1171,138 @@ fn warp_stabilizer_removes_camera_jitter() {
     let mut st = env.render(9.0 / 24.0, 1.0);
     crate::effects::apply(&mut st, &e, &FxCtx { seconds: 9.0 / 24.0, env: Some(&env), ..cx() });
     assert!(st.px.as_chunks::<4>().0.iter().all(|p| p[3] > 0.99), "auto-scale leaves no border");
-    // the path cache is reused
-    assert!(stabilizer_path(&env, 0.0, filmcraft_project::TrackMethod::Position, false).is_some());
+    // rendering alone never analyses: the project's analysis is all it reads
+    assert!(cached_stabilizer_path(&env, method, false).is_some());
+}
+
+#[test]
+fn warp_stabilizer_only_reads_the_analysis_stored_in_the_effect() {
+    let _guard = stabilizer_test_lock();
+    let (w, h) = (96, 64);
+    let mk = |now: f64| ClipEnv { w, h, fps: 24.0, secs: 1.0, now, key: 0x5A17_AB1E, seq: (w as u32, h as u32), pic: shaky };
+    let method = filmcraft_project::TrackMethod::PositionScaleRotation;
+    clear_stabilizer_cache();
+    // the flag is on but nothing was analysed: the picture is unchanged and no analysis starts
+    let mut e = inst("warp_stabilizer");
+    set(&mut e, "stabilize", ParamValue::Bool(true));
+    let env = mk(0.2);
+    let raw = env.render(0.2, 1.0);
+    let mut img = raw.clone();
+    crate::effects::apply(&mut img, &e, &FxCtx { seconds: 0.2, env: Some(&env), ..cx() });
+    assert_eq!(img.px, raw.px, "rendering must not analyse or warp without an analysis");
+    assert!(cached_stabilizer_path(&env, method, false).is_none());
+    // an analysis in memory is not enough: an undone Stabilize leaves it behind but the effect has
+    // none, so the picture stays as it is
+    let path = stabilizer_path(&env, 0.0, method, false).unwrap();
+    let mut img = raw.clone();
+    crate::effects::apply(&mut img, &e, &FxCtx { seconds: 0.2, env: Some(&env), ..cx() });
+    assert_eq!(img.px, raw.px, "the process-wide cache must not stabilise an effect without an analysis");
+    // the effect's own analysis stabilises
+    e.analysis = Some(path.to_analysis(env.clip_key(), method, false));
+    let mut img = raw.clone();
+    crate::effects::apply(&mut img, &e, &FxCtx { seconds: 0.2, env: Some(&env), ..cx() });
+    assert_ne!(img.px, raw.px, "a stored analysis is applied");
+    // without the Stabilize flag the effect leaves the picture alone, even with the analysis
+    set(&mut e, "stabilize", ParamValue::Bool(false));
+    let mut img = raw.clone();
+    crate::effects::apply(&mut img, &e, &FxCtx { seconds: 0.2, env: Some(&env), ..cx() });
+    assert_eq!(img.px, raw.px);
+}
+
+/// A new analysis replaces the cached one for the same clip key: the footage under a clip can be
+/// replaced without changing the key, and Stabilize must look at the new picture.
+#[test]
+fn stabilizing_again_analyses_the_clip_again_instead_of_reusing_the_cache() {
+    fn calm(x: f64, y: f64, _t: f64) -> [f32; 3] {
+        texture(x, y)
+    }
+    let _guard = stabilizer_test_lock();
+    let (w, h) = (96, 64);
+    let method = filmcraft_project::TrackMethod::PositionScaleRotation;
+    let old = ClipEnv { w, h, fps: 24.0, secs: 1.0, now: 0.0, key: 0xFEED, seq: (w as u32, h as u32), pic: shaky };
+    let new = ClipEnv { pic: calm, ..ClipEnv { w, h, fps: 24.0, secs: 1.0, now: 0.0, key: 0xFEED, seq: (w as u32, h as u32), pic: shaky } };
+    clear_stabilizer_cache();
+    let first = stabilizer_path(&old, 0.0, method, false).unwrap();
+    let second = stabilizer_path(&new, 0.0, method, false).unwrap();
+    let motion = |p: &StabilizerPath| p.steps.iter().map(|a| a.e.abs() + a.f.abs()).sum::<f64>();
+    assert!(motion(&first) > motion(&second) * 2.0, "the second analysis saw the new picture ({} vs {})", motion(&first), motion(&second));
+}
+
+/// A stored analysis is untrusted (project files, imported timelines): one that is too long,
+/// holds absurd motion, or was taken at another frame rate must be ignored, not applied or hang.
+#[test]
+fn warp_stabilizer_ignores_hostile_stored_analyses() {
+    let _guard = stabilizer_test_lock();
+    let (w, h) = (96, 64);
+    let mk = |now: f64| ClipEnv { w, h, fps: 24.0, secs: 1.0, now, key: 0xBAD5, seq: (w as u32, h as u32), pic: shaky };
+    let method = filmcraft_project::TrackMethod::PositionScaleRotation;
+    let env = mk(0.2);
+    clear_stabilizer_cache();
+    let good = stabilizer_path(&env, 0.0, method, false).unwrap().to_analysis(env.clip_key(), method, false);
+    let mut e = inst("warp_stabilizer");
+    set(&mut e, "stabilize", ParamValue::Bool(true));
+    let raw = env.render(0.2, 1.0);
+    let renders = |a: &filmcraft_project::effect::StabilizerAnalysis| {
+        let mut e = e.clone();
+        e.analysis = Some(a.clone());
+        let mut img = raw.clone();
+        crate::effects::apply(&mut img, &e, &FxCtx { seconds: 0.2, env: Some(&env), ..cx() });
+        img.px != raw.px
+    };
+    assert!(renders(&good), "the untouched analysis is used");
+    let n = good.steps.len();
+    let pack = |steps: Vec<[f32; 4]>| filmcraft_project::effect::pack_steps(&steps);
+    let unpacked = filmcraft_project::effect::unpack_steps(&good.steps).unwrap();
+    assert_eq!(unpacked.len() + 1, 24, "a second at 24 fps is 24 frames");
+    let mut oversized = good.clone();
+    oversized.steps = pack(vec![[0.0; 4]; 30_000]);
+    assert!(!renders(&oversized), "more steps than the analysis cap");
+    let mut wrong_length = good.clone();
+    wrong_length.steps = pack(vec![[0.0; 4]; n / 4]);
+    assert!(!renders(&wrong_length), "a different frame count than the clip has");
+    let mut huge = good.clone();
+    let mut v = unpacked.clone();
+    v[3][0] = 1.0e9;
+    huge.steps = pack(v);
+    assert!(!renders(&huge), "a translation of a billion pixels");
+    let mut spun = good.clone();
+    let mut v = unpacked.clone();
+    v[3][3] = 20.0;
+    spun.steps = pack(v);
+    assert!(!renders(&spun), "a scale of e^20");
+    // the same analysis in a sequence at another frame rate: not served from what the first render decoded
+    let at_30 = ClipEnv { fps: 30.0, ..mk(0.2) };
+    let raw30 = at_30.render(0.2, 1.0);
+    let mut e30 = e.clone();
+    e30.analysis = Some(good.clone());
+    let mut img = raw30.clone();
+    crate::effects::apply(&mut img, &e30, &FxCtx { seconds: 0.2, env: Some(&at_30), ..cx() });
+    assert_eq!(img.px, raw30.px, "an analysis taken at 24 fps is not used at 30 fps, even after it was used at 24");
+    let mut other_rate = good.clone();
+    other_rate.fps = 30.0;
+    assert!(!renders(&other_rate), "taken at another frame rate than the sequence's");
+    let mut long_text = good.clone();
+    long_text.steps = "A".repeat(10_000_000);
+    assert!(!renders(&long_text), "a step list far longer than any analysis");
+}
+
+/// The key of a clip is its source range: moving the clip on the timeline keeps its analysis.
+#[test]
+fn clip_key_ignores_the_timeline_position_but_not_the_source_range() {
+    let item: TrackItem = serde_json::from_value(serde_json::json!({
+        "id": 1, "item": 7, "name": "m", "label": "Violet", "start": 0, "duration": Tick::from_seconds_f64(2.0).0, "source_in": 0,
+        "speed": 1.0, "enabled": true, "effects": []
+    }))
+    .expect("track item");
+    let mut moved = item.clone();
+    moved.start = Tick::from_seconds_f64(30.0);
+    assert_eq!(clip_key(&item), clip_key(&moved), "moving a clip keeps its analysis");
+    let mut trimmed = item.clone();
+    trimmed.source_in = Tick::from_seconds_f64(1.0);
+    assert_ne!(clip_key(&item), clip_key(&trimmed), "a different in-point is a different source range");
+    let mut slower = item.clone();
+    slower.speed = 0.5;
+    assert_ne!(clip_key(&item), clip_key(&slower));
 }
 
 /// #1381: the stabilizer's analysis kept the pyramid of every frame of the clip until all steps
@@ -1263,6 +1407,48 @@ mod stabilizer_analysis {
 }
 
 #[test]
+fn warp_stabilizer_uses_the_analysis_saved_in_the_project() {
+    let _guard = stabilizer_test_lock();
+    let (w, h) = (192, 128);
+    let mk = |now: f64, key: u64| ClipEnv { w, h, fps: 24.0, secs: 1.0, now, key, seq: (w as u32, h as u32), pic: shaky };
+    let method = filmcraft_project::TrackMethod::PositionScaleRotation;
+    let fresh = mk(0.0, 0x5EED);
+    clear_stabilizer_cache();
+    let path = stabilizer_path(&fresh, 0.0, method, false).unwrap();
+    let mut e = inst("warp_stabilizer");
+    set(&mut e, "result", ParamValue::Choice(1)); // No Motion
+    set(&mut e, "framing", ParamValue::Choice(0)); // Stabilize Only
+    set(&mut e, "stabilize", ParamValue::Bool(true));
+    e.analysis = Some(path.to_analysis(fresh.clip_key(), method, false));
+    // a reopened project has no in-memory cache: only the analysis saved with the effect remains
+    clear_stabilizer_cache();
+    assert!(cached_stabilizer_path(&fresh, method, false).is_none());
+    let now = 9.0 / 24.0;
+    let env = mk(now, fresh.key);
+    let raw = env.render(now, 1.0);
+    let mut st = raw.clone();
+    crate::effects::apply(&mut st, &e, &FxCtx { seconds: now, env: Some(&env), ..cx() });
+    assert_ne!(st.px, raw.px, "the saved analysis stabilises the clip after reopening the project");
+    // a clip that moved or was trimmed no longer matches the saved analysis and stays untouched
+    clear_stabilizer_cache();
+    let moved = mk(now, fresh.key + 1);
+    let raw = moved.render(now, 1.0);
+    let mut img = raw.clone();
+    crate::effects::apply(&mut img, &e, &FxCtx { seconds: now, env: Some(&moved), ..cx() });
+    assert_eq!(img.px, raw.px, "a stored analysis is ignored once the clip key changed");
+    // a damaged analysis is ignored rather than applied
+    clear_stabilizer_cache();
+    if let Some(a) = e.analysis.as_mut() {
+        a.steps = "not base64!!".to_string();
+    }
+    let env = mk(now, fresh.key);
+    let raw = env.render(now, 1.0);
+    let mut img = raw.clone();
+    crate::effects::apply(&mut img, &e, &FxCtx { seconds: now, env: Some(&env), ..cx() });
+    assert_eq!(img.px, raw.px, "a damaged saved analysis is ignored");
+}
+
+#[test]
 fn auto_reframe_follows_the_subject() {
     fn subject(x: f64, y: f64, _t: f64) -> [f32; 3] {
         // a textured blob on the right third of a flat frame
@@ -1282,6 +1468,114 @@ fn auto_reframe_follows_the_subject() {
     let mut img = raw.clone();
     crate::effects::apply(&mut img, &inst("auto_reframe"), &FxCtx { seconds: 0.5, env: Some(&env), ..cx() });
     assert_eq!(img.px, raw.px);
+}
+
+/// Auto Reframe with a mask over the whole of a 160 x 90 layer (the mask itself is applied by the
+/// compositor; here it only marks the effect as masked).
+fn masked_reframe() -> EffectInstance {
+    let mut ar = inst("auto_reframe");
+    ar.masks.push(filmcraft_project::Mask::new("m", filmcraft_project::MaskPath::rect(0.0, 0.0, 160.0, 90.0)));
+    ar
+}
+
+/// The 160 x 90 layer of `pic`, 1:1 in a 90 x 160 frame, after `ar`.
+fn reframed_in_band(pic: fn(f64, f64, f64) -> [f32; 3], key: u64, ar: &EffectInstance) -> Image {
+    let env = ClipEnv { w: 160, h: 90, fps: 24.0, secs: 1.0, now: 0.5, key, seq: (90, 160), pic };
+    let mut img = env.render(0.5, 1.0);
+    crate::effects::apply(&mut img, ar, &FxCtx { seconds: 0.5, env: Some(&env), ..cx() });
+    img
+}
+
+/// Pixels brighter than 0.5.
+fn bright(img: &Image) -> usize {
+    (0..img.h).flat_map(|y| (0..img.w).map(move |x| (x, y))).filter(|&(x, y)| img.get(x, y)[0] > 0.5).count()
+}
+
+#[test]
+fn a_masked_auto_reframe_zooms_inside_a_layer_smaller_than_the_frame() {
+    // The cover skips a masked Auto Reframe on the sequence's aspect, so the effect zooms inside
+    // the layer, to the frame's height: 160 / 90. An unmasked one whose cover is declined (the
+    // frame's centre off the picture) keeps Reframe Zoom's own 100 %.
+    fn disc(x: f64, y: f64, _t: f64) -> [f32; 3] {
+        if (x - 110.0).hypot(y - 45.0) < 10.0 { [0.8; 3] } else { [0.2; 3] }
+    }
+    let width = |img: &Image| (0..160).filter(|&x| img.get(x, 45)[0] > 0.5).count();
+    let masked = width(&reframed_in_band(disc, 0xBEF1, &masked_reframe()));
+    assert!(masked > 30, "the disc, 20 px wide, is {masked} px wide");
+    let unmasked = width(&reframed_in_band(disc, 0xBEF2, &inst("auto_reframe")));
+    assert!((19..=21).contains(&unmasked), "unmasked, the disc is {unmasked} px wide");
+}
+
+#[test]
+fn a_masked_auto_reframe_follows_the_subject_up_and_down_too() {
+    // near the top of the layer: the window moves up to it, so it stays in view
+    fn high(x: f64, y: f64, _t: f64) -> [f32; 3] {
+        if (x - 80.0).hypot(y - 10.0) < 4.0 { [0.8; 3] } else { [0.2; 3] }
+    }
+    let img = reframed_in_band(high, 0xBEF3, &masked_reframe());
+    assert!(bright(&img) > 0, "the disc left the layer");
+}
+
+/// A [`ClipEnv`] placed in the frame by `at` instead of at its top left.
+struct Placed {
+    clip: ClipEnv,
+    at: Affine,
+}
+impl FxEnv for Placed {
+    fn frame(&self, dt: f64, upto: &EffectInstance) -> Option<Image> {
+        self.clip.frame(dt, upto)
+    }
+    fn source_frame(&self, dt: f64, scale: f32) -> Option<Image> {
+        self.clip.source_frame(dt, scale)
+    }
+    fn track(&self, index: usize) -> Option<Image> {
+        self.clip.track(index)
+    }
+    fn layer_to_output(&self) -> Affine {
+        self.at
+    }
+    fn clip_seconds(&self) -> f64 {
+        self.clip.clip_seconds()
+    }
+    fn clip_offset(&self) -> f64 {
+        self.clip.clip_offset()
+    }
+    fn frame_rate(&self) -> f64 {
+        self.clip.frame_rate()
+    }
+    fn media_timecode(&self) -> String {
+        self.clip.media_timecode()
+    }
+    fn file_name(&self) -> String {
+        self.clip.file_name()
+    }
+    fn sequence_name(&self) -> String {
+        self.clip.sequence_name()
+    }
+    fn sequence_size(&self) -> (u32, u32) {
+        self.clip.sequence_size()
+    }
+    fn source_size(&self) -> (u32, u32) {
+        self.clip.source_size()
+    }
+    fn clip_key(&self) -> u64 {
+        self.clip.clip_key()
+    }
+}
+
+#[test]
+fn a_masked_auto_reframe_keeps_the_subject_in_the_part_of_the_layer_that_shows() {
+    // A 160 x 90 layer moved down a 90 x 160 frame (its point (80, 45) at (45, 179)): only its
+    // rows 0 to 26 show, and a subject near its top must stay in them.
+    fn high(x: f64, y: f64, _t: f64) -> [f32; 3] {
+        if (x - 80.0).hypot(y - 20.0) < 4.0 { [0.8; 3] } else { [0.2; 3] }
+    }
+    let env =
+        Placed { clip: ClipEnv { w: 160, h: 90, fps: 24.0, secs: 1.0, now: 0.5, key: 0xBEF4, seq: (90, 160), pic: high }, at: Affine::translate(-35.0, 134.0) };
+    let mut img = env.clip.render(0.5, 1.0);
+    crate::effects::apply(&mut img, &masked_reframe(), &FxCtx { seconds: 0.5, env: Some(&env), ..cx() });
+    let shown = (0..26).flat_map(|y| (35..125).map(move |x| (x, y))).filter(|&(x, y)| img.get(x, y)[0] > 0.5).count();
+    assert!(shown > 0, "the disc is out of the rows that show");
 }
 
 // ------------------------------------------------------------------ through the compositor
@@ -1309,7 +1603,9 @@ mod pipeline {
                 markers: vec![],
                 offline: false,
                 proxy: None,
+                proxy_made_from: None,
                 identity: None,
+                last_read: None,
             })),
             None,
         );
@@ -1367,6 +1663,189 @@ mod pipeline {
         place(&mut p2, seq2, 0, ocean2, vec![echo]);
         let e = render_sequence(&p2, seq2, r.tick_of(30), RenderOptions::default(), &map2);
         assert!(e.px.iter().all(|v| v.is_finite()));
+    }
+
+    /// How the 16:9 clip of the Auto Reframe tests sits in a 9:16 sequence.
+    #[derive(Clone, Copy)]
+    struct Setup {
+        reframe: bool,
+        aspect: u32,
+        masked: bool,
+        scale_to_frame: bool,
+        scale: f64,
+        rotation: f64,
+        effects: bool,
+    }
+    impl Default for Setup {
+        fn default() -> Self {
+            Setup { reframe: true, aspect: 0, masked: false, scale_to_frame: false, scale: 100.0, rotation: 0.0, effects: true }
+        }
+    }
+
+    /// A 64 x 36 clip in a 36 x 64 sequence, with Auto Reframe as `s` sets it, at frame 12.
+    fn reframed(s: Setup) -> Image {
+        let r = FrameRate::FPS_24;
+        let mut p = Project::new("reframe");
+        let mut map = SourceMap::default();
+        let clip = add(&mut p, &mut map, GeneratorSource::new(Generator::Demo(DemoScene::OceanSunset), 64, 36, r, Tick(10 * TICKS_PER_SECOND)));
+        let seq = p.new_sequence("s", SequenceSettings { width: 36, height: 64, frame_rate: r, ..Default::default() }, 1, 0, None);
+        let mut ar = inst("auto_reframe");
+        set(&mut ar, "aspect", ParamValue::Choice(s.aspect));
+        if s.masked {
+            ar.masks.push(filmcraft_project::Mask::new("m", filmcraft_project::MaskPath::rect(0.0, 0.0, 32.0, 36.0)));
+        }
+        place(&mut p, seq, 0, clip, if s.reframe { vec![ar] } else { vec![] });
+        let ti = &mut p.sequence_mut(seq).unwrap().video_tracks[0].items[0];
+        ti.scale_to_frame = s.scale_to_frame;
+        let motion = ti.effect_mut("motion").unwrap();
+        motion.params.get_mut("scale").unwrap().value = ParamValue::Float(s.scale);
+        motion.params.get_mut("rotation").unwrap().value = ParamValue::Float(s.rotation);
+        render_sequence(&p, seq, r.tick_of(12), RenderOptions { effects: s.effects, ..RenderOptions::default() }, &map)
+    }
+
+    #[test]
+    fn auto_reframe_on_the_sequence_fills_a_frame_of_another_aspect() {
+        // A 16:9 clip in a 9:16 sequence, Auto Reframe on the sequence's aspect (its default). At
+        // Motion's defaults the clip stayed a band (rows 14 to 49), the zoom kept inside its own
+        // picture; after Fill Frame the zoom applied twice.
+        let plain = reframed(Setup::default());
+        for y in [2, 61] {
+            assert!((0..36).all(|x| plain.get(x, y)[3] > 0.99), "row {y} is not covered");
+        }
+        // Scale to Frame Size, Fill Frame (64 / 36 = 177.8 %) and Fill Frame with the 9:16 aspect
+        // chosen by hand show the same window
+        let fill = 64.0 / 36.0 * 100.0;
+        for (s2f, scale, aspect) in [(true, 100.0, 0), (false, fill, 0), (false, fill, 1)] {
+            let d = max_diff(&reframed(Setup { scale_to_frame: s2f, scale, aspect, ..Setup::default() }), &plain);
+            assert!(d < 1e-3, "scale to frame {s2f}, scale {scale}, aspect {aspect}: {d}");
+        }
+    }
+
+    #[test]
+    fn layer_matrix_places_a_mask_where_the_render_applies_it() {
+        // A mask on an effect after Auto Reframe works on the layer, which the cover then scales
+        // into the frame: overlays draw it with `layer_matrix`, and Motion alone puts it elsewhere.
+        // Also with Position moved, where the cover scales about the clip's centre.
+        let r = FrameRate::FPS_24;
+        let frame = |invert: bool, position: Option<Vec2>| {
+            let mut p = Project::new("outline");
+            let mut map = SourceMap::default();
+            let clip = add(&mut p, &mut map, GeneratorSource::new(Generator::Demo(DemoScene::OceanSunset), 64, 36, r, Tick(10 * TICKS_PER_SECOND)));
+            let seq = p.new_sequence("s", SequenceSettings { width: 36, height: 64, frame_rate: r, ..Default::default() }, 1, 0, None);
+            let mut inv = inst("invert");
+            let mut mask = filmcraft_project::Mask::new("m", filmcraft_project::MaskPath::rect(34.0, 14.0, 40.0, 20.0));
+            mask.feather = Param::new(ParamValue::Float(0.0));
+            inv.masks.push(mask);
+            place(&mut p, seq, 0, clip, if invert { vec![inst("auto_reframe"), inv] } else { vec![inst("auto_reframe")] });
+            if let Some(at) = position {
+                let ti = &mut p.sequence_mut(seq).unwrap().video_tracks[0].items[0];
+                ti.effect_mut("motion").unwrap().params.get_mut("position").unwrap().value = ParamValue::Vec2(at);
+            }
+            let img = render_sequence(&p, seq, r.tick_of(12), RenderOptions::default(), &map);
+            let s = p.sequence(seq).unwrap();
+            let it = &s.video_tracks[0].items[0];
+            (img, crate::layer_matrix(&p, s, it, (64, 36), None, it.effect_time_at(r.tick_of(12))))
+        };
+        for position in [None, Some(Vec2::new(12.0, 32.0))] {
+            let ((plain, _), (inverted, m)) = (frame(false, position), frame(true, position));
+            let changed: Vec<(usize, usize)> = (0..64)
+                .flat_map(|y| (0..36).map(move |x| (x, y)))
+                .filter(|&(x, y)| (0..3).any(|c| (plain.get(x, y)[c] - inverted.get(x, y)[c]).abs() > 0.05))
+                .collect();
+            assert!(!changed.is_empty(), "{position:?}: the masked Invert shows");
+            let (x0, x1) = (changed.iter().map(|p| p.0).min().unwrap() as f64, changed.iter().map(|p| p.0).max().unwrap() as f64 + 1.0);
+            let (y0, y1) = (changed.iter().map(|p| p.1).min().unwrap() as f64, changed.iter().map(|p| p.1).max().unwrap() as f64 + 1.0);
+            let centre = m.apply(Vec2::new(37.0, 17.0));
+            assert!(
+                (centre.x - (x0 + x1) / 2.0).abs() < 1.0 && (centre.y - (y0 + y1) / 2.0).abs() < 1.0,
+                "{position:?}: drawn at {centre:?}, applied over x {x0}..{x1}, y {y0}..{y1}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_adjustment_layer_is_placed_by_motion_alone() {
+        // An adjustment layer renders inside its Motion frame, with no cover: a click outside
+        // that frame is not on it, even with Auto Reframe on the sequence's aspect.
+        let r = FrameRate::FPS_24;
+        let mut p = Project::new("adjust");
+        let a = p.add_item("Adjustment Layer", Label::Lavender, ItemKind::AdjustmentLayer { width: 18, height: 32, rate: r, duration: r.tick_of(48) }, None);
+        let seq = p.new_sequence("s", SequenceSettings { width: 36, height: 64, frame_rate: r, ..Default::default() }, 1, 0, None);
+        place(&mut p, seq, 0, a, vec![inst("auto_reframe")]);
+        p.sequence_mut(seq).unwrap().video_tracks[0].items[0].scale_to_frame = false;
+        let s = p.sequence(seq).unwrap();
+        let m = crate::layer_matrix(&p, s, &s.video_tracks[0].items[0], (18, 32), None, Tick::ZERO);
+        let on_layer = |x: f64, y: f64| {
+            let q = m.inverse().unwrap().apply(Vec2::new(x, y));
+            q.x >= 0.0 && q.y >= 0.0 && q.x <= 18.0 && q.y <= 32.0
+        };
+        assert!(on_layer(18.0, 32.0), "the frame's centre is on the layer");
+        assert!(!on_layer(2.0, 2.0), "a corner of the frame, outside the layer's 9..27 x 16..48, is on it");
+    }
+
+    #[test]
+    fn auto_reframe_puts_the_subject_where_position_says() {
+        // Auto Reframe moves the subject to the clip's centre. With Position 6 px right of the
+        // frame's centre, the reframed clip's centre stays 6 px right, as after Fill Frame; the
+        // zoom was about the point under the frame's centre, which moved it 6 x 1.78 px.
+        let r = FrameRate::FPS_24;
+        let mut p = Project::new("reframe");
+        let mut map = SourceMap::default();
+        let clip = add(&mut p, &mut map, GeneratorSource::new(Generator::Demo(DemoScene::OceanSunset), 64, 36, r, Tick(10 * TICKS_PER_SECOND)));
+        let seq = p.new_sequence("s", SequenceSettings { width: 36, height: 64, frame_rate: r, ..Default::default() }, 1, 0, None);
+        place(&mut p, seq, 0, clip, vec![inst("auto_reframe")]);
+        let ti = &mut p.sequence_mut(seq).unwrap().video_tracks[0].items[0];
+        ti.effect_mut("motion").unwrap().params.get_mut("position").unwrap().value = ParamValue::Vec2(Vec2::new(24.0, 32.0));
+        let s = p.sequence(seq).unwrap();
+        let it = &s.video_tracks[0].items[0];
+        let motion = crate::motion_matrix(s, it, (64, 36), None, it.source_in);
+        let cover = crate::reframe_cover(s, it, (64, 36), motion);
+        let centre = cover.apply(Vec2::new(32.0, 18.0));
+        assert!((centre.x - 24.0).abs() < 1e-6 && (centre.y - 32.0).abs() < 1e-6, "the clip's centre is at {centre:?}");
+        // and the picture still covers the frame
+        let inv = cover.inverse().unwrap();
+        for corner in [Vec2::new(0.0, 0.0), Vec2::new(36.0, 0.0), Vec2::new(0.0, 64.0), Vec2::new(36.0, 64.0)] {
+            let q = inv.apply(corner);
+            assert!((-1e-6..=64.0 + 1e-6).contains(&q.x) && (-1e-6..=36.0 + 1e-6).contains(&q.y), "corner {corner:?} maps to {q:?}");
+        }
+    }
+
+    #[test]
+    fn auto_reframe_zooms_the_layer_only_as_far_as_the_frame_needs() {
+        enum Want {
+            /// every pixel three in from the frame's edges is picture
+            Covered,
+            /// the frame Motion alone gives, without Auto Reframe
+            AsWithout,
+            /// rows 2 and 61 stay off the clip, as at Motion's defaults
+            Band,
+        }
+        let rows = [
+            ("a quarter turn covers the frame by itself", Setup { rotation: 90.0, ..Setup::default() }, Want::AsWithout),
+            ("at 45 degrees the corners are covered too", Setup { rotation: 45.0, ..Setup::default() }, Want::Covered),
+            ("with effects off, Motion's framing stays", Setup { effects: false, ..Setup::default() }, Want::AsWithout),
+            ("a masked Auto Reframe doesn't zoom the whole layer", Setup { masked: true, ..Setup::default() }, Want::Band),
+        ];
+        for (name, setup, want) in rows {
+            let img = reframed(setup);
+            match want {
+                Want::Covered => {
+                    let edges = (3..33).flat_map(|x| [(x, 3), (x, 60)]).chain((3..61).flat_map(|y| [(3, y), (32, y)]));
+                    for (x, y) in edges {
+                        assert!(img.get(x, y)[3] > 0.99, "{name}: ({x}, {y}) is not covered");
+                    }
+                }
+                Want::AsWithout => {
+                    let d = max_diff(&img, &reframed(Setup { reframe: false, ..setup }));
+                    assert!(d < 1e-4, "{name}: {d}");
+                }
+                Want::Band => {
+                    for y in [2, 61] {
+                        assert!((0..36).all(|x| img.get(x, y)[3] < 0.01), "{name}: row {y} is covered");
+                    }
+                }
+            }
+        }
     }
 }
 

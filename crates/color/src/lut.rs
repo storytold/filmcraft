@@ -684,6 +684,29 @@ mod tests {
     }
 
     #[test]
+    fn combined_cube_keeps_stage_domains_through_export() {
+        // The per-channel domain belongs to the shaper. Its output feeds a
+        // red/blue swap with a separate 0..2 input range.
+        let text = concat!(
+            "LUT_1D_SIZE 3\nDOMAIN_MAX 1 2 4\nLUT_3D_SIZE 2\nLUT_3D_INPUT_RANGE 0 2\n",
+            "0 0 0\n0.5 0.5 0.5\n2 2 2\n",
+            "0 0 0\n0 0 1\n0 1 0\n0 1 1\n1 0 0\n1 0 1\n1 1 0\n1 1 1\n",
+        );
+        let lut = Lut::parse_cube(text).unwrap();
+        let cube = Lut::parse_cube(&lut.to_cube()).unwrap();
+        let baked = Lut::parse_3dl(&lut.to_3dl().unwrap()).unwrap();
+
+        // The first sample reaches [1.25, 0.5, 0.125] after the shaper.
+        // Both samples fall on nodes of the baked grid, leaving only 12-bit rounding.
+        for (input, expected) in [([0.75, 1.0, 0.5], [0.0625, 0.25, 0.625]), ([1.0, 0.0, 1.0], [0.125, 0.0, 1.0])] {
+            assert_eq!(lut.apply(input), expected);
+            assert_eq!(cube.apply(input), expected);
+            let actual = baked.apply(input);
+            assert!((0..3).all(|i| (actual[i] - expected[i]).abs() <= 0.5 / 4095.0 + 1e-6), "{input:?}: {actual:?}");
+        }
+    }
+
+    #[test]
     fn cube_shaper_per_channel_domain_round_trips() {
         let mut text = String::from("LUT_1D_SIZE 2\nLUT_3D_SIZE 2\nDOMAIN_MAX 1 2 3\n");
         for _ in 0..10 {
