@@ -196,8 +196,9 @@ struct State {
     /// Next sample (decode order) to feed, and the sync sample the current run started from.
     next: usize,
     start: usize,
-    /// Highest pts the running decoder has output since it started (pictures leave in pts order).
-    out_max: i64,
+    /// Highest pts output or deliberately skipped in this run. A missed picture at or
+    /// below this watermark cannot be assumed to be waiting in the decoder.
+    resolved_max: i64,
     /// Decoded frames by presentation pts (bounded).
     frames: BTreeMap<i64, Arc<VideoFrame>>,
     /// The cached frames that were decoded in draft mode: served to draft requests only.
@@ -692,7 +693,7 @@ impl GopCache {
                 spare: Vec::new(),
                 next: usize::MAX,
                 start: 0,
-                out_max: i64::MIN,
+                resolved_max: i64::MIN,
                 frames: BTreeMap::new(),
                 drafts: Default::default(),
                 raw: Default::default(),
@@ -849,13 +850,13 @@ impl GopCache {
         f
     }
 
-    /// Store decoder output (in presentation order) and advance `out_max`. Returns the stored
+    /// Store decoder output (in presentation order) and advance `resolved_max`. Returns the stored
     /// frame nearest at or before `want_pts`, which the caller keeps even when the cache evicts it.
     fn store_output(&self, st: &mut State, out: Vec<crate::video::DecodedFrame>, want_pts: i64) -> Option<Taken> {
         count_frames(&out);
         let mut nearest: Option<Taken> = None;
         for d in out {
-            st.out_max = st.out_max.max(d.pts);
+            st.resolved_max = st.resolved_max.max(d.pts);
             let pts = d.pts;
             let t = self.store(st, pts, d.frame, d.draft);
             if pts <= want_pts && nearest.as_ref().is_none_or(|n| pts > n.pts) {
@@ -981,7 +982,7 @@ impl GopCache {
         // Decoding on through a short stretch into the next GOP is cheaper than a restart, and
         // playback wants those frames anyway.
         let near = st.next <= key && key - st.next <= CONTINUE_THROUGH;
-        let continuing = running && (st.next > key || near) && (i >= st.next || (st.start <= i && want_pts > st.out_max));
+        let continuing = running && (st.next > key || near) && (i >= st.next || (st.start <= i && want_pts > st.resolved_max));
         if !continuing {
             SEEKS.fetch_add(1, Ordering::Relaxed);
             key = random_access_at_or_before(s, key, |data| st.decoder.as_ref().and_then(|d| d.is_random_access(data)))?;
@@ -990,7 +991,7 @@ impl GopCache {
             }
             st.next = key;
             st.start = key;
-            st.out_max = i64::MIN;
+            st.resolved_max = i64::MIN;
         }
         let limit = (i.max(st.next) + 64).min(n);
         let late = late_before.unwrap_or(i64::MIN).min(want_pts);
@@ -1009,13 +1010,17 @@ impl GopCache {
         };
         while st.next < limit {
             if filmcraft_media::cancel::cancelled() {
-                // The decoder state stays consistent (`next`, `out_max`): a later request continues.
+                // The decoder state stays consistent (`next`, `resolved_max`): a later request continues.
                 return Err(CodecError::Cancelled);
             }
             let k = st.next;
             let data = s.read(k)?;
             if k != i && s.pts(k) < late && st.decoder.as_ref().is_some_and(|d| d.is_disposable(&data)) {
                 st.next += 1;
+                // A cancelled seek may be followed by a request for this very picture
+                // before delayed output catches up. It was never fed, so a cache miss
+                // needs a restart even if the decoder has not output anything yet.
+                st.resolved_max = st.resolved_max.max(s.pts(k));
                 SKIPPED.fetch_add(1, Ordering::Relaxed);
                 continue;
             }
