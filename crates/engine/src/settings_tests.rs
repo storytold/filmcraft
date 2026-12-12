@@ -264,7 +264,7 @@ fn v1_preferences_migrate_and_bad_values_are_repaired() {
     assert_eq!(p.playback.step_many_frames, 5, "new key gets its default");
     assert_eq!((p.trim.large_trim_offset, p.trim.playhead_determines_loop), (12, true));
     assert!(p.media.enable_proxies);
-    assert_eq!(p.media.default_media_scaling, "none");
+    assert_eq!(p.media.default_media_scaling, "fitOversized");
     assert_eq!(p.guides.templates[0].name, "T");
     assert_eq!(p.timeline, settings::TimelinePrefs::default());
     assert_eq!(p.labels.colors.len(), 16);
@@ -495,28 +495,35 @@ fn default_media_scaling() {
     let dir = tmp_dir("prefs-scaling");
     let mut s = demo();
     let (w, h) = s.active_sequence().map(|q| (q.settings.width, q.settings.height)).unwrap();
-    let big = import_png(&mut s, &dir, "big.png", w * 2, h * 2);
-    let place = |s: &mut Session| {
+    let big = import_png(&mut s, &dir, "big.png", w * 2, w);
+    let place = |s: &mut Session, item: ItemId| {
         let end = s.active_sequence().unwrap().duration();
-        let r = s.execute("timeline.place", json!({"item": big.0, "track": "V1", "time": end.0})).unwrap();
+        let r = s.execute("timeline.place", json!({"item": item.0, "track": "V1", "time": end.0})).unwrap();
         let c = filmcraft_project::ClipId(r["clips"][0].as_u64().unwrap());
         s.active_sequence().unwrap().find_item(c).unwrap().1.clone()
     };
-    let none = place(&mut s);
+    let fitted = place(&mut s, big);
+    assert!(!fitted.scale_to_frame);
+    assert_eq!(fitted.effect("motion").unwrap().params["scale"].value, ParamValue::Float(50.0));
+    let small = import_png(&mut s, &dir, "small.png", w / 2, h / 2);
+    let tall = import_png(&mut s, &dir, "tall.png", w / 2, h * 2);
+    for (item, percent) in [(small, 100.0), (tall, 50.0)] {
+        let clip = place(&mut s, item);
+        assert_eq!(clip.effect("motion").unwrap().params["scale"].value, ParamValue::Float(percent));
+    }
+    set(&mut s, "media.defaultMediaScaling", json!("none"));
+    let none = place(&mut s, big);
     assert!(!none.scale_to_frame);
     assert_eq!(none.effect("motion").unwrap().params["scale"].value, ParamValue::Float(100.0));
     set(&mut s, "media.defaultMediaScaling", json!("scaleToFrameSize"));
-    assert!(place(&mut s).scale_to_frame);
+    assert!(place(&mut s, big).scale_to_frame);
     set(&mut s, "media.defaultMediaScaling", json!("setToFrameSize"));
-    let set_to = place(&mut s);
+    let set_to = place(&mut s, big);
     assert!(!set_to.scale_to_frame);
     assert_eq!(set_to.effect("motion").unwrap().params["scale"].value, ParamValue::Float(50.0));
     // media already at frame size is left alone
     let fit = import_png(&mut s, &dir, "fit.png", w, h);
-    let end = s.active_sequence().unwrap().duration();
-    let r = s.execute("timeline.place", json!({"item": fit.0, "track": "V1", "time": end.0})).unwrap();
-    let c = filmcraft_project::ClipId(r["clips"][0].as_u64().unwrap());
-    let it = s.active_sequence().unwrap().find_item(c).unwrap().1.clone();
+    let it = place(&mut s, fit);
     assert_eq!(it.effect("motion").unwrap().params["scale"].value, ParamValue::Float(100.0));
     let _ = std::fs::remove_dir_all(&dir);
 }
