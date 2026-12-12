@@ -106,6 +106,11 @@ pub struct GpuCompositor {
     pub cpu_adjustments: u64,
     /// Total bytes uploaded (stats).
     pub uploaded_bytes: u64,
+    /// Planes created and written since the start, and the time in each half (stats).
+    pub plane_create_ms: f32,
+    pub plane_write_ms: f32,
+    pub plane_bytes: u64,
+    plane_calls: u32,
     /// Milliseconds of the last composite in three parts — building and uploading the layer
     /// textures, recording the passes, and the queue submit — so a slow monitor frame can be
     /// attributed instead of guessed at (stats, see [`Self::composite_prepared`]).
@@ -558,6 +563,10 @@ impl GpuCompositor {
             gpu_adjustments: 0,
             cpu_adjustments: 0,
             uploaded_bytes: 0,
+            plane_create_ms: 0.0,
+            plane_write_ms: 0.0,
+            plane_bytes: 0,
+            plane_calls: 0,
             split_ms: [0.0; 3],
             measuring: false,
             raw16: device.features().contains(wgpu::Features::TEXTURE_FORMAT_16BIT_NORM),
@@ -597,6 +606,7 @@ impl GpuCompositor {
     }
 
     fn plane_texture(&mut self, w: u32, h: u32, format: wgpu::TextureFormat, bytes: &[u8], bpp: u32) -> wgpu::TextureView {
+        let t0 = std::time::Instant::now();
         let t = self.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("filmcraft-plane"),
             size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
@@ -607,13 +617,29 @@ impl GpuCompositor {
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
         });
+        let t1 = std::time::Instant::now();
         self.queue.write_texture(
             wgpu::TexelCopyTextureInfo { texture: &t, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
             bytes,
             wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(w * bpp), rows_per_image: Some(h) },
             wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
         );
+        let t2 = std::time::Instant::now();
         self.uploaded_bytes += bytes.len() as u64;
+        self.plane_create_ms += (t1 - t0).as_secs_f32() * 1e3;
+        self.plane_write_ms += (t2 - t1).as_secs_f32() * 1e3;
+        self.plane_bytes += bytes.len() as u64;
+        // `FILMCRAFT_UPLOAD_TRACE=1` prints the two halves of a plane upload for the first frames:
+        // a texture created per frame is not free, and the numbers tell it apart from the copy.
+        if self.plane_calls < 12 && std::env::var_os("FILMCRAFT_UPLOAD_TRACE").is_some() {
+            self.plane_calls += 1;
+            eprintln!(
+                "plane {w}x{h} {format:?} {} КБ: create {:.2} мс, write {:.2} мс",
+                bytes.len() / 1024,
+                (t1 - t0).as_secs_f32() * 1e3,
+                (t2 - t1).as_secs_f32() * 1e3
+            );
+        }
         t.create_view(&Default::default())
     }
 
