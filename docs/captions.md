@@ -31,7 +31,8 @@ new caption track to the open sequence (a sequence is created when none is open)
 snapped to the sequence's frames. `File ▸ Import ▸ Captions…` imports one caption file; when the import
 skipped or changed part of it (stray text, a cue that ends before it starts), a dialog lists
 `captions.import`'s `warnings` until Close. Caption files brought in by `File ▸ Import` or a drop
-open the same dialog; with several such files, each warning starts with its file's name. There
+open the same dialog; with several such files, each warning starts with its file's name (with as
+many of its folders as it takes to tell two files of the same name apart, `a/en.srt`). There
 `file.import` reports each caption file under `documents`, with its `path` and `warnings`. `File ▸ Export ▸ Captions…` (and **Export captions…** in the Text
 panel) opens Caption Export Settings: pick the File Format (SRT, WebVTT, SCC, MCC, EBU STL, TTML or
 DFXP; the last choice is offered next time) and, when the sequence has more than one caption track,

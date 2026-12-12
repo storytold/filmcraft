@@ -197,7 +197,11 @@ fn caption_files_imported_or_dropped_list_what_was_skipped() {
     std::fs::create_dir_all(&b).unwrap();
     let (a_en, b_en) = (a.join("en.srt"), b.join("en.srt"));
     std::fs::write(&a_en, "1\n00:00:02,000 --> 00:00:01,000\nBackwards\n\n2\n00:00:03,000 --> 00:00:04,000\nKept\n").unwrap();
-    std::fs::write(&b_en, "1\n00:00:02,000 --> 00:00:01,000\nBackwards\n\n2\n00:00:06,000 --> 00:00:05,000\nAlso backwards\n\n3\n00:00:07,000 --> 00:00:08,000\nKept\n").unwrap();
+    std::fs::write(
+        &b_en,
+        "1\n00:00:02,000 --> 00:00:01,000\nBackwards\n\n2\n00:00:06,000 --> 00:00:05,000\nAlso backwards\n\n3\n00:00:07,000 --> 00:00:08,000\nKept\n",
+    )
+    .unwrap();
     let (a_warnings, b_warnings) = (engine(&a_en), engine(&b_en));
     assert!(!a_warnings.is_empty() && a_warnings.len() != b_warnings.len(), "different counts: {a_warnings:?} {b_warnings:?}");
     d.import_media(&[&a_en, &b_en]);
