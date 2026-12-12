@@ -165,6 +165,7 @@ fn with_no_recent_projects_the_page_says_so() {
 #[test]
 fn recent_projects_list_their_details_and_open_on_a_click() {
     let mut d = Driver::demo();
+    crate::support::allow_host_error_text(&d.harness.ctx);
     let (dir, a, b, gone) = projects(&mut d, "details");
     d.home();
     assert!(!d.has("home.recent.empty"));

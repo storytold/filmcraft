@@ -752,7 +752,7 @@ fn dragging_a_project_file_from_the_media_browser_leaves_the_project_alone() {
 fn media_browser_navigation_import_and_columns() {
     let dir = media_dir("nav");
     let d0 = dir.to_string_lossy().to_string();
-    let mut d = Driver::with(Session::default());
+    let mut d = Driver::with(crate::support::in_browser_dir(Session::default(), &dir));
     d.ok("ui.panel.show", json!({"panel": "MediaBrowser"}));
     d.ok("ui.set", json!({"focused": "MediaBrowser"}));
     d.ok("ui.menu.invoke", json!({"id": "window.maximizeFrame"}));
@@ -842,7 +842,7 @@ fn media_browser_column_dragged_past_the_header_is_still_saved() {
     let prefs_path = dir.join("preferences.json");
     let mut session = Session::default();
     session.prefs_path = Some(prefs_path.clone());
-    let mut d = Driver::with(session);
+    let mut d = Driver::with(crate::support::in_browser_dir(session, &dir));
     d.ok("ui.panel.show", json!({"panel": "MediaBrowser"}));
     d.ok("ui.set", json!({"focused": "MediaBrowser"}));
     d.ok("ui.menu.invoke", json!({"id": "window.maximizeFrame"}));
@@ -1465,7 +1465,7 @@ fn a_dragged_icon_size_is_written_to_preferences() {
 fn a_dragged_media_browser_thumbnail_size_is_written_to_preferences() {
     let dir = media_dir("thumbnail-size");
     let (session, path) = session_saving_prefs("thumbnail-size", false);
-    let mut d = Driver::with(session);
+    let mut d = Driver::with(crate::support::in_browser_dir(session, &dir));
     d.ok("ui.panel.show", json!({"panel": "MediaBrowser"}));
     d.ok("ui.set", json!({"focused": "MediaBrowser"}));
     d.ok("ui.menu.invoke", json!({"id": "window.maximizeFrame"}));
