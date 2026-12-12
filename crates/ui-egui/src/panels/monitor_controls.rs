@@ -107,6 +107,12 @@ fn settings(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which) {
                 }
             });
         }
+        Menu::submenu_row(ui, tl!("CPU Preview"), |ui, _| {
+            for mode in craft_preview_policy::Mode::ALL {
+                let key = format!("cpuPreview.{}", mode.label());
+                view_row(app, ui, which, &key, crate::i18n::t(mode.label()), view.cpu_preview == mode, false);
+            }
+        });
         view_row(app, ui, which, "highQualityPlayback", tl!("High Quality Playback"), view.high_quality, true);
         Divider::horizontal().show(ui);
         view_row(app, ui, which, "showRulers", tl!("Show Rulers"), view.show_rulers, true);

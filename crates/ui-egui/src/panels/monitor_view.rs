@@ -35,7 +35,8 @@ use crate::state::{CenterGridPattern, DisplayMode, Guide, MonitorChoice, Monitor
 /// Magnification levels (View ▸ Magnification and the monitor zoom menu).
 pub const ZOOMS: [(&str, f32); 10] =
     [("10", 0.1), ("25", 0.25), ("50", 0.5), ("75", 0.75), ("100", 1.0), ("150", 1.5), ("200", 2.0), ("400", 4.0), ("800", 8.0), ("1600", 16.0)];
-pub(crate) const RES_NAMES: [(&str, PlaybackRes); 5] = [
+pub(crate) const RES_NAMES: [(&str, PlaybackRes); 6] = [
+    ("auto", PlaybackRes::Auto),
     ("full", PlaybackRes::Full),
     ("half", PlaybackRes::Half),
     ("quarter", PlaybackRes::Quarter),
@@ -133,6 +134,12 @@ pub(crate) fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, param
     let rest = id.strip_prefix("view.")?;
     let w = which_of(app, params);
     let pfx = prefix(w);
+    if let Some(name) = rest.strip_prefix("cpuPreview.") {
+        let mode = craft_preview_policy::Mode::ALL.into_iter().find(|mode| mode.label() == name)?;
+        view_mut(app, w).cpu_preview = mode;
+        ctx.request_repaint();
+        return Some(Ok(json!({"monitor": pfx, "cpuPreview": name})));
+    }
     if let Some(r) = rest.strip_prefix("playbackRes.") {
         let (_, res) = RES_NAMES.iter().find(|(n, _)| *n == r)?;
         view_mut(app, w).res = *res;

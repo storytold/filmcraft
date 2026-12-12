@@ -2294,6 +2294,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "craft-preview-policy"
+version = "0.1.0"
+source = "git+https://github.com/storytold/craft-libs?rev=4961fd3da583bd989c5408cbe76962698b401915#4961fd3da583bd989c5408cbe76962698b401915"
+dependencies = [
+ "serde",
+]
+
+[[package]]
 name = "craft-psd"
 version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=5de399617f0be3554e86fcaeb2e19bb18a53a6b3#5de399617f0be3554e86fcaeb2e19bb18a53a6b3"
@@ -4387,6 +4395,7 @@ dependencies = [
  "craft",
  "craft-asr",
  "craft-behavior",
+ "craft-preview-policy",
  "craft-ui",
  "display-info",
  "eframe",

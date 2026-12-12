@@ -410,6 +410,14 @@ fn handle_ui_set(app: &mut FilmcraftApp, ctx: &egui::Context, p: &Value) -> Resu
         app.ui.focused = f;
         app.dock_focus = Some(f);
     }
+    if let Some(name) = s("cpuPreview") {
+        let mode = craft_preview_policy::Mode::ALL
+            .into_iter()
+            .find(|mode| mode.label().eq_ignore_ascii_case(name))
+            .ok_or_else(|| format!("unknown CPU preview mode `{name}`"))?;
+        app.ui.program.cpu_preview = mode;
+        app.ui.source.cpu_preview = mode;
+    }
     if let Some(r) = s("playbackRes") {
         app.ui.program.res =
             PlaybackRes::ALL.into_iter().find(|x| x.label().eq_ignore_ascii_case(r) || format!("{x:?}").eq_ignore_ascii_case(r)).unwrap_or(app.ui.program.res);
@@ -800,6 +808,8 @@ pub fn inspect(app: &FilmcraftApp, ctx: &egui::Context) -> Value {
         "window": [size.x, size.y],
         "pixelsPerPoint": ctx.pixels_per_point(),
         "fps": app.fps,
+        "frameNumber": ctx.cumulative_frame_nr(),
+        "passNumber": ctx.cumulative_pass_nr(),
         "keyboardFocus": keyboard_focus(ctx),
         "input": {"mode": if app.control_input_only { "controlOnly" } else { "interactive" },
             "nativeWindowFocused": app.native_window_focused, "effectiveWindowFocused": ctx.input(|input| input.focused)},

@@ -93,3 +93,22 @@ fn the_source_monitor_follows_its_paused_resolution_too() {
     assert!(full_w as f64 > shown_w, "Full renders more pixels than the monitor shows: {full_w} vs {shown_w}");
     assert_eq!((half_w, half_h), (full_w / 2, full_h / 2), "1/2 renders half of Full's width and height");
 }
+
+#[test]
+fn cpu_performance_auto_refines_on_pause_and_keeps_manual_resolution() {
+    use craft_preview_policy::Mode;
+    use filmcraft_ui_egui::state::PlaybackRes;
+    let mut d = Driver::demo();
+    let w = d.harness.state().session.active_sequence().unwrap().settings.width as usize;
+    let monitor = &mut d.harness.state_mut().ui.program;
+    monitor.cpu_preview = Mode::Performance;
+    monitor.res = PlaybackRes::Auto;
+    monitor.paused_res = PlaybackRes::Full;
+    d.ok("ui.menu.invoke", json!({"id": "playback.toggle", "params": {"monitor": "program"}}));
+    assert_eq!(d.program_size(250).0, w / 4);
+    d.ok("ui.menu.invoke", json!({"id": "playback.toggle", "params": {"monitor": "program"}}));
+    assert_eq!(d.program_size(1000).0, w);
+    d.harness.state_mut().ui.program.res = PlaybackRes::Half;
+    d.ok("ui.menu.invoke", json!({"id": "playback.toggle", "params": {"monitor": "program"}}));
+    assert_eq!(d.program_size(500).0, w / 2);
+}

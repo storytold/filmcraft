@@ -11,6 +11,7 @@ rust-version = "1.95"
 repository = "https://github.com/storytold/filmcraft"
 
 [workspace.dependencies]
+craft-preview-policy = { git = "https://github.com/storytold/craft-libs", rev = "4961fd3da583bd989c5408cbe76962698b401915" }
 craft-psd = { version = "0.1.0", git = "https://github.com/storytold/craft-libs", rev = "5de399617f0be3554e86fcaeb2e19bb18a53a6b3" }
 # Shared bounded classic TIFF directory traversal.
 craft-tiff = { version = "0.1.0", git = "https://github.com/storytold/craft-libs", rev = "5de399617f0be3554e86fcaeb2e19bb18a53a6b3" }
