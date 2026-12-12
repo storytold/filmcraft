@@ -367,7 +367,8 @@ impl Mp4Source {
             // configurations differ in profile or in what their base layer shows as) no one
             // configuration says what every frame is, and the source makes one decoder per track:
             // say so. Descriptions that agree on those describe each other's frames well enough
-            // and play as they always did.
+            // and play as they always did. Samples the file was cut short of don't count: none of
+            // them is ever decoded.
             let dolby_vision_switches = t.has_mixed_descriptions() && {
                 // what the clip's information and the refusal read from a configuration
                 let configuration = |e: &filmcraft_isobmff::SampleEntry| {
@@ -380,8 +381,9 @@ impl Mp4Source {
                 // A sample whose index names no entry (0, or past the last) is read from the first
                 // entry, as decoded_entry() resolves it: a sample left unnamed here would hide a
                 // switch behind it.
+                let held = held.get(i).and_then(|&n| t.samples.get(..n)).unwrap_or_default();
                 let mut named =
-                    t.samples.iter().filter_map(|s| s.description_index.checked_sub(1).and_then(|i| configurations.get(i as usize)).or(configurations.first()));
+                    held.iter().filter_map(|s| s.description_index.checked_sub(1).and_then(|i| configurations.get(i as usize)).or(configurations.first()));
                 named.next().is_some_and(|first| named.any(|c| c != first))
             };
             let mut info = VideoStreamInfo {
@@ -537,6 +539,11 @@ impl Mp4Source {
             video_cut_order,
             reel,
         })
+    }
+
+    /// The track of the file whose video this source plays, if any.
+    pub fn video_track(&self) -> Option<usize> {
+        self.vtrack
     }
 
     fn read(&self, track: usize, i: usize) -> crate::Result<Vec<u8>> {

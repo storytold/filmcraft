@@ -1388,7 +1388,7 @@ fn a_generated_proxy_records_what_its_job_encoded_even_when_the_original_is_gone
     let item = items[0];
     s.execute("media.refreshChanged", json!({})).unwrap();
     // what the job read and wrote
-    let copy = s.media.open_copy(&s.project, item, &*s.services).unwrap();
+    let copy = s.media.open_copy(&s.project, item, &*s.services, s.media.last_change()).unwrap();
     make_movie(&out, DemoScene::Plasma, W / 4, H / 4, 12);
     std::fs::rename(&a, a.with_extension("away")).unwrap();
     std::sync::Arc::make_mut(&mut s.project).item_mut(item).unwrap().as_media_mut().unwrap().last_read = None;
@@ -1408,7 +1408,7 @@ fn output_of(item: ItemId, out: &Path, (copy, origin): (filmcraft_media::SharedS
 
 /// `out`, a job's output on `item`, encoded from a copy of the item's file as it is now.
 fn job_output(s: &Session, item: ItemId, out: &Path) -> crate::proxies::JobOutput {
-    output_of(item, out, s.media.open_copy(&s.project, item, &*s.services).unwrap())
+    output_of(item, out, s.media.open_copy(&s.project, item, &*s.services, s.media.last_change()).unwrap())
 }
 
 /// Queue `outputs` of a finished job on `item`, for the next poll to apply as `on_done`, by a job
@@ -1560,7 +1560,7 @@ fn a_copy_records_the_file_it_opened_whatever_its_path_names_before_or_after() {
         let (a_width, b_width) = (file_width(&s, &a.to_string_lossy()), file_width(&s, &b.to_string_lossy()));
         let identity = |path: &Path| crate::relink::identity_of(&*s.services, &path.to_string_lossy()).unwrap();
         let (a_identity, b_identity) = (identity(&a), identity(&b));
-        let copy = s.media.open_copy(&s.project, item, &services).unwrap();
+        let copy = s.media.open_copy(&s.project, item, &services, s.media.last_change()).unwrap();
         let (read, recorded) = (copy.0.info().video.as_ref().unwrap().width, copy.1.identity);
         let (expected, expected_identity) = if swapped_after_the_open { (a_width, a_identity) } else { (b_width, b_identity) };
         assert_eq!((read, recorded), (expected, Some(expected_identity)), "the swap after the open: {swapped_after_the_open}");
@@ -1592,7 +1592,7 @@ fn a_file_renamed_over_by_one_that_wont_open_is_not_read_through_its_old_source(
 #[test]
 fn a_copy_written_to_disk_alone_is_not_refused_when_its_original_changed() {
     let Proxied { mut s, item, root, a, b, .. } = proxied("proxy-disk-only");
-    let copy = s.media.open_copy(&s.project, item, &*s.services).unwrap();
+    let copy = s.media.open_copy(&s.project, item, &*s.services, s.media.last_change()).unwrap();
     rename_over(&a, &std::fs::read(&b).unwrap());
     assert_eq!(s.execute("media.refreshChanged", json!({})).unwrap()["refreshed"], json!([item.0]));
     let out = root.join("a_Proxy.mov");
@@ -1980,7 +1980,7 @@ fn a_copy_through_a_link_retargeted_at_its_open_records_the_file_it_opened() {
                 *services.after.lock().unwrap() = Some(to(&b));
             }
         }
-        let copy = s.media.open_copy(&s.project, item, &services).unwrap();
+        let copy = s.media.open_copy(&s.project, item, &services, s.media.last_change()).unwrap();
         assert!(services.before.lock().unwrap().is_none() && services.after.lock().unwrap().is_none(), "the link was retargeted at the open");
         let opened = if retargeted == Retargeted::FromNoFile { media_file(&s, item) } else { crate::doc_path::spelled_out(&a.to_string_lossy()) };
         assert_eq!(copy.1.file, opened, "the record names the file the copy opened, as it named it ({retargeted:?})");

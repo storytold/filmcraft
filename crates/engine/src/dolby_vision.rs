@@ -1,9 +1,11 @@
 //! A movie's Dolby Vision configuration in FilmCraft. FilmCraft decodes a Dolby Vision stream's
 //! base layer and does not apply the Dolby Vision metadata, so it can't show a stream whose base
 //! layer needs that metadata to show ([`refusal`]): its picture would play with wrong colours.
-//! Import and relink refuse such a file ([`showable`]). A clip that already has one shows the
-//! unreadable slate and says why instead of its picture, while its sound still plays, as for a
-//! picture FilmCraft can't decode ([`crate::media_pool`]). The clip's information shows the
+//! Importing the file itself or relinking to it refuses such a file ([`showable`]). A timeline
+//! document keeps the clip linked and reports the file as offline, as a saved project opened
+//! again does ([`crate::interchange`]). A clip that already has one shows the unreadable slate
+//! and says why instead of its picture, while its sound still plays, as for a picture FilmCraft
+//! can't decode ([`crate::media_pool`]). The clip's information shows the
 //! configuration under [`CAPTION`], as craft-media labels it
 //! ([`DolbyVisionSummary::label`](craft_media::dolby_vision::DolbyVisionSummary::label)). A track
 //! whose samples switch between sample descriptions that describe Dolby Vision differently is a

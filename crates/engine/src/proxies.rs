@@ -462,6 +462,7 @@ fn start_job(s: &mut Session, label: String, work: Vec<(ItemId, ReservedOutput, 
         crate::media_queue::MEDIA_JOBS.ticket()
     };
     let (pool, project, services) = (s.media.clone(), s.project.clone(), s.services.clone());
+    let as_of = pool.last_change();
     let waiting = job.progress.clone();
     let run = move || {
         let t0 = web_time::Instant::now();
@@ -478,7 +479,7 @@ fn start_job(s: &mut Session, label: String, work: Vec<(ItemId, ReservedOutput, 
             let out = output.path().to_string_lossy().into_owned();
             // its own copy of the file, opened here rather than on the main thread, so the
             // monitors keep their decoder; with the file it reads, which the output is made from
-            let (src, origin) = match pool.open_copy(&project, item, &*services) {
+            let (src, origin) = match pool.open_copy(&project, item, &*services, as_of) {
                 Ok(opened) => opened,
                 Err(e) => {
                     err = Some(format!("{name}: {e}"));
