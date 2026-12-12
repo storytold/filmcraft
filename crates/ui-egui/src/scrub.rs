@@ -106,6 +106,11 @@ impl ScrubAudio {
     pub(crate) fn device_stopped(&mut self) {
         self.open = false;
     }
+
+    /// Ends the current grain: an output still opening must not play it late.
+    pub(crate) fn end_grain(&self) {
+        self.grain.lock().unwrap_or_else(PoisonError::into_inner).end(self.ramp);
+    }
 }
 
 impl FilmcraftApp {
@@ -143,8 +148,7 @@ impl FilmcraftApp {
         }
         let on = self.session.prefs.audio.scrub_audio || hold;
         if !on {
-            // An output still opening must not play it late.
-            self.scrub.grain.lock().unwrap_or_else(PoisonError::into_inner).end(self.scrub.ramp);
+            self.scrub.end_grain();
         } else if down && prev.is_some_and(|p| p != ph) {
             if let Some(sequence) = self.session.state.active_sequence {
                 self.scrub_grain(Sound::Sequence(sequence), ph, now);
@@ -190,7 +194,7 @@ impl FilmcraftApp {
             return;
         }
         // The device can still call the previous mixer, even if this source has no audio.
-        self.scrub.grain.lock().unwrap_or_else(PoisonError::into_inner).end(self.scrub.ramp);
+        self.scrub.end_grain();
         let mix: Box<dyn FnMut(i64, &mut [f32], usize) + Send> = match sound {
             Sound::Sequence(id) => Box::new(crate::playback_mix(&self.session, id, sr)),
             Sound::Source(id) => {
@@ -510,6 +514,47 @@ mod tests {
             assert!(app.scrub_tick(now + 0.02, true, true));
         }
         assert_eq!(loudness(&fill), 0.0, "a late device callback must be silent on the video-only clip");
+    }
+
+    /// An output whose device opens only as it is released: the first callback runs then, and its samples are kept.
+    struct OpensOnRelease {
+        fill: Option<Fill>,
+        heard: Arc<Mutex<Vec<f32>>>,
+    }
+
+    impl ScrubOut for OpensOnRelease {
+        fn sample_rate(&self) -> u32 {
+            48_000
+        }
+        fn play(&mut self, fill: Fill) {
+            self.fill = Some(fill);
+        }
+        fn stop(&mut self) {}
+        fn release(&mut self) {
+            if let Some(mut fill) = self.fill.take() {
+                self.heard.lock().unwrap().extend(run(&mut fill, 4096));
+            }
+        }
+    }
+
+    /// Source playback started while the scrub output is still opening: the grain it was to play must not sound over it.
+    #[test]
+    fn a_cold_callback_during_release_is_silent_under_source_playback() {
+        let (mut app, playback) = app(false);
+        let heard = Arc::new(Mutex::new(Vec::new()));
+        app.scrub_out = Some(Box::new(OpensOnRelease { fill: None, heard: heard.clone() }));
+        let clip = app.session.project.items.values().find(|i| i.as_media().is_some_and(|m| m.info.has_audio())).unwrap().id;
+        app.session.execute("source.open", serde_json::json!({"item": clip.0})).unwrap();
+        app.scrub_tick(0.0, true, true);
+        app.session.execute("source.setPlayhead", serde_json::json!({"time": Tick::from_seconds_f64(1.0).0})).unwrap();
+        assert!(app.scrub_tick(0.02, true, true), "a grain waits for the output to open");
+
+        app.toggle_source_play().unwrap();
+        let heard = heard.lock().unwrap();
+        assert!(!heard.is_empty(), "the delayed callback ran during the release");
+        assert!(heard.iter().all(|s| *s == 0.0), "the pending grain was ended before the release");
+        assert!(playback.lock().unwrap().is_some(), "Source playback has its own stream");
+        app.stop_source();
     }
 
     /// An output that counts how often it is told to play.
