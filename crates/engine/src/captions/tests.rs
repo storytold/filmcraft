@@ -713,6 +713,39 @@ fn every_frame_mcc_sidecar_of_a_range_pads_the_exported_frames_with_master_time_
     assert_eq!(read(&padded), caption, "padding keeps the caption's time codes");
 }
 
+/// A caption at the In point of a ranged MCC sidecar with a packet on every frame: the file has no
+/// frames before the range to load it in, so it shows from about its start frame (painted on), not
+/// once a load of two characters a frame is done. The sparse sidecar loads it before the range.
+#[test]
+fn every_frame_mcc_sidecar_shows_a_caption_at_the_in_point_from_its_start() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut s, _) = timecoded_sequence(29.97, 107_892, 25.0); // 01:00:00;00, a caption after the range
+    let rate = filmcraft_captions::mcc::RATE;
+    let (in_frame, out_frame) = (300, 600); // 01:00:10;00 up to 01:00:20;00
+    s.execute("playhead.set", json!({"frame": in_frame})).unwrap();
+    s.execute("captions.add", json!({"text": "A caption at the In point, long enough to load", "durationSeconds": 3.0})).unwrap();
+    let export = |s: &mut Session, name: &str, every_frame: bool| {
+        let out = dir.path().join(format!("{name}.wav")).to_string_lossy().to_string();
+        let p = json!({"format": "wav", "path": out, "wait": true, "range": "custom", "startTime": rate.tick_of(in_frame).0,
+            "endTime": rate.tick_of(out_frame).0, "captionSidecar": "mcc", "captionSidecarEveryFrame": every_frame});
+        s.execute("file.exportMedia", p).unwrap();
+        std::fs::read(dir.path().join(format!("{name}.mcc"))).unwrap()
+    };
+    let sparse = export(&mut s, "sparse", false);
+    let padded = export(&mut s, "padded", true);
+    let shown = |b: &[u8]| {
+        let cues = filmcraft_captions::parse(b, filmcraft_captions::Format::Mcc).unwrap().cues;
+        assert_eq!(cues.len(), 1, "{cues:?}");
+        rate.frame_at(cues[0].start)
+    };
+    let master_in = 107_892 + in_frame;
+    assert_eq!(shown(&sparse), master_in, "the sparse sidecar loads it before the range");
+    let load = master_in - mcc_label_frames(&sparse)[0];
+    assert_eq!(mcc_label_frames(&padded)[0], master_in, "no packet before the range");
+    let late = shown(&padded) - master_in;
+    assert!((0..load / 4).contains(&late), "shown {late} frames after the In point; a load takes {load}");
+}
+
 #[test]
 fn caption_track_styles_copy_paste_and_saved_presets_are_undoable_and_persisted() {
     let dir = std::env::temp_dir().join(format!("fc-caption-style-presets-{}", std::process::id()));

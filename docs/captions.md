@@ -55,9 +55,10 @@ sidecar does the same over the frames it exports with `"captionSidecarEveryFrame
 the export's frame rate) and are refused otherwise, and they cover at most 24 hours. On the desktop
 the file is written as it is made, not held in memory; in the browser it is built in memory.
 A ranged sidecar has packets only on the exported frames, so a caption that starts at the first
-exported frame, or less than its loading time after it, can only load there and shows once loaded
-(CEA-608 loads two characters a frame, so up to about a second late); a sparse sidecar loads it in
-the frames before the range instead.
+exported frame, or less than its loading time after it, has no frames before it to load in
+(CEA-608 loads two characters a frame). The first caption is then painted on from its start frame
+instead, so its text shows a few frames after that frame rather than up to about a second late; a
+sparse sidecar loads it in the frames before the range.
 
 Details of each format and the SCC encoder are in craft-libs' [`crates/captions/README.md`](https://github.com/storytold/craft-libs/blob/main/crates/captions/README.md); FilmCraft's side (track mapping, burn-in) is in [`crates/captions/README.md`](../crates/captions/README.md).
 
