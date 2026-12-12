@@ -96,11 +96,55 @@ pub fn h264_disposable(sample: &[u8], length_size: usize) -> bool {
 pub(crate) fn h264_random_access<'a>(mut nals: impl Iterator<Item = &'a [u8]>) -> bool {
     nals.any(|n| match n.first().map(|h| h & 0x1f) {
         Some(5) => true,
-        // a real SEI is far shorter; crafted ones with millions of 0xFF size bytes overflow the
-        // parser's cursor on wasm32
-        Some(6) => craft_media::mpegts::sei_has_recovery_point(&n[..n.len().min(1 << 20)]),
+        Some(6) => sei_has_recovery_point(n),
         _ => false,
     })
+}
+
+/// Whether an H.264 SEI NAL (`nal` is the NAL header byte and the payload) holds a recovery point
+/// message (payloadType 6, H.264 D.1.7) with recovery_frame_cnt 0. The whole NAL is read, so a
+/// recovery point after a large user-data message still counts. The cursor moves by checked
+/// steps: a size that runs past the end ends the walk, where craft-media's
+/// `mpegts::sei_has_recovery_point` lets a crafted size wrap its cursor on wasm32 and loop.
+fn sei_has_recovery_point(nal: &[u8]) -> bool {
+    // undo emulation prevention so that payload sizes are in RBSP bytes
+    let mut b = Vec::with_capacity(nal.len());
+    let mut zeros = 0;
+    for &x in nal.iter().skip(1) {
+        if zeros >= 2 && x == 3 {
+            zeros = 0;
+            continue;
+        }
+        zeros = if x == 0 { zeros + 1 } else { 0 };
+        b.push(x);
+    }
+    // payloadType / payloadSize: bytes of 0xFF followed by the last byte; `None` past the end
+    let read = |i: &mut usize| -> Option<usize> {
+        let mut v = 0usize;
+        loop {
+            let x = *b.get(*i)?;
+            *i += 1;
+            v = v.checked_add(x as usize)?;
+            if x != 0xFF {
+                return Some(v);
+            }
+        }
+    };
+    let mut i = 0;
+    // each message takes at least two bytes, so the walk ends at the end of the NAL
+    while b.len().saturating_sub(i) >= 2 {
+        let (Some(ty), Some(size)) = (read(&mut i), read(&mut i)) else { return false };
+        // recovery_frame_cnt is ue(v): a leading 1 bit is the value 0, i.e. decoding from here is
+        // correct at once. A count above 0 (gradual intra refresh) is not a safe seek point.
+        if ty == 6 && b.get(i).is_some_and(|x| x & 0x80 != 0) {
+            return true;
+        }
+        match i.checked_add(size) {
+            Some(next) if next <= b.len() => i = next,
+            _ => return false,
+        }
+    }
+    false
 }
 
 /// Whether an HEVC access unit (its NAL units) is a random-access point: an IRAP picture
@@ -1112,6 +1156,54 @@ pub fn mpeg2_factory(e: &SampleEntry) -> Option<Result<Box<dyn VideoDecoder>>> {
             Some(Ok(Box::new(Mpeg2Decoder::new(header)) as Box<dyn VideoDecoder>))
         }
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod sei_tests {
+    use super::sei_has_recovery_point;
+
+    /// An SEI NAL: header byte 0x06, then each `(type, payload)` message with its 0xFF-coded size.
+    fn sei(messages: &[(usize, Vec<u8>)]) -> Vec<u8> {
+        let mut n = vec![0x06];
+        for (ty, payload) in messages {
+            for mut v in [*ty, payload.len()] {
+                while v >= 0xFF {
+                    n.push(0xFF);
+                    v -= 0xFF;
+                }
+                n.push(v as u8);
+            }
+            n.extend(payload);
+        }
+        n.push(0x80);
+        n
+    }
+
+    #[test]
+    fn recovery_point_reads_as_before() {
+        assert!(sei_has_recovery_point(&sei(&[(6, vec![0x80])])));
+        // recovery_frame_cnt above 0 is gradual refresh, not a seek point
+        assert!(!sei_has_recovery_point(&sei(&[(6, vec![0x40])])));
+        assert!(!sei_has_recovery_point(&sei(&[(5, vec![0x80; 20])])));
+    }
+
+    #[test]
+    fn recovery_point_after_a_large_user_data_message_counts() {
+        // 2 MiB of user data (no zero bytes, so no emulation prevention) before the recovery point
+        let big = vec![0x11; 2 << 20];
+        assert!(sei_has_recovery_point(&sei(&[(5, big), (6, vec![0x80])])));
+    }
+
+    #[test]
+    fn a_size_past_the_end_ends_the_walk() {
+        // millions of 0xFF size bytes: the size runs far past the NAL, and the walk stops there
+        let mut n = vec![0x06, 0x05];
+        n.extend(std::iter::repeat_n(0xFF, 3 << 20));
+        n.extend([0x00, 0x06, 0x01, 0x80]);
+        assert!(!sei_has_recovery_point(&n));
+        assert!(!sei_has_recovery_point(&[0x06]));
+        assert!(!sei_has_recovery_point(&[0x06, 0xFF, 0xFF]));
     }
 }
 
