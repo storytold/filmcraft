@@ -187,6 +187,27 @@ fn av1(obus: Vec<u8>) -> CodecConfig {
     CodecConfig::Av1(Av1Config { high_bitdepth: true, chroma_subsampling_x: true, chroma_subsampling_y: true, config_obus: obus, ..Default::default() })
 }
 
+/// An MP4 of one `entry` track holding the one sample `data`.
+fn one_sample_mp4(entry: SampleEntry, data: &[u8]) -> Arc<[u8]> {
+    let mut mux = Mp4Writer::new(Cursor::new(Vec::new()), WriterOptions::new(Brand::Mp4)).expect("writer");
+    let t = mux.add_track(TrackConfig::new(entry, 30)).expect("track");
+    mux.write_sample(t, WriteSample { data, duration: 1, composition_offset: 0, is_sync: true }).expect("sample");
+    mux.finish().expect("finish").into_inner().into()
+}
+
+/// A Matroska file of one 30 fps HEVC track with the configuration `hvcc`, which `set` completes,
+/// holding the one frame `data`.
+fn one_frame_mkv(hvcc: Vec<u8>, size: (u32, u32), data: &[u8], set: impl FnOnce(&mut TrackSpec)) -> Arc<[u8]> {
+    let mut spec = TrackSpec::new(TrackKind::Video, "V_MPEGH/ISO/HEVC");
+    spec.codec_private = hvcc;
+    spec.video_size = Some(size);
+    spec.default_duration_ns = Some(33_333_333);
+    set(&mut spec);
+    let mut w = MkvWriter::new(Cursor::new(Vec::new()), vec![spec], MuxOptions::default()).expect("writer");
+    w.write_frame(0, 0, true, data, None).expect("frame");
+    w.finish().expect("finish").into_inner().into()
+}
+
 /// A one-sample MP4 with `codec` (the sample is never decoded) and, when given, a `colr` box.
 fn mp4(codec: CodecConfig, w: u16, h: u16, colr: Option<filmcraft_isobmff::ColorInfo>) -> Arc<[u8]> {
     let mut entry = match codec {
@@ -197,10 +218,7 @@ fn mp4(codec: CodecConfig, w: u16, h: u16, colr: Option<filmcraft_isobmff::Color
     if let Some(v) = entry.video.as_mut() {
         v.color = colr;
     }
-    let mut mux = Mp4Writer::new(Cursor::new(Vec::new()), WriterOptions::new(Brand::Mp4)).expect("writer");
-    let t = mux.add_track(TrackConfig::new(entry, 30)).expect("track");
-    mux.write_sample(t, WriteSample { data: &[0, 0, 0, 1, 0x65], duration: 1, composition_offset: 0, is_sync: true }).expect("sample");
-    mux.finish().expect("finish").into_inner().into()
+    one_sample_mp4(entry, &[0, 0, 0, 1, 0x65])
 }
 
 fn mp4_color(codec: CodecConfig, w: u16, h: u16, colr: Option<filmcraft_isobmff::ColorInfo>) -> ColorInfo {
@@ -312,18 +330,76 @@ fn av1_sequence_header_colour() {
 #[test]
 fn matroska_without_colour_uses_the_bitstream() {
     let CodecConfig::Hevc(hvcc) = hevc(hevc_sps(1920, 1080, Some(PQ_2020))) else { panic!("an hvcC") };
-    let mut spec = TrackSpec::new(TrackKind::Video, "V_MPEGH/ISO/HEVC");
-    spec.codec_private = hvcc.to_bytes();
-    spec.video_size = Some((1920, 1080));
-    spec.default_duration_ns = Some(33_333_333);
-    let mut w = MkvWriter::new(Cursor::new(Vec::new()), vec![spec], MuxOptions::default()).expect("writer");
-    w.write_frame(0, 0, true, &[0, 0, 0, 1, 0x26], None).expect("frame");
-    let b: Arc<[u8]> = w.finish().expect("finish").into_inner().into();
+    let b = one_frame_mkv(hvcc.to_bytes(), (1920, 1080), &[0, 0, 0, 1, 0x26], |_| {});
     let src = crate::MkvSource::open("clip.mkv", b).expect("open");
     let c = src.info().video.as_ref().expect("video").color;
     assert_eq!(ColorSpace::from_info(&c), ColorSpace::Rec2100Pq);
     assert_eq!((c.primaries, c.matrix), (Primaries::Bt2020, Matrix::Bt2020Ncl));
     assert_eq!(src.info().video.as_ref().expect("video").color_assumed, Some(filmcraft_color::ColorAssumed::default()), "all three from the VUI");
+}
+
+/// A Dolby Vision movie's record names its base layer, which is the picture FilmCraft shows. It gives
+/// the colour that neither the container nor the stream states, to the decoded frames as to the
+/// stream's information: an iPhone recording (8.4) that lost its tags is HLG, not Rec. 709. What
+/// either of them states still wins, and a record with an SDR base layer changes nothing.
+#[test]
+fn a_dolby_vision_base_layer_colours_what_nothing_else_states() {
+    use craft_video::hevc::{Encoder, EncoderConfig, Frame, Profile};
+    use filmcraft_color::ColorAssumed;
+    use filmcraft_isobmff::{ColorInfo::Nclx, DolbyVisionConfig};
+    use filmcraft_matroska::{BlockAdditionMapping, Color};
+    use filmcraft_media::FrameRequest;
+
+    const W: usize = 64;
+    const H: usize = 48;
+    // A real picture whose stream states the transfer `transfer`, or with 2 no colour at all.
+    let stream = |transfer: u8| {
+        let mut config = EncoderConfig::new(W as u32, H as u32, 30, 1);
+        config.profile = Profile::Main10;
+        (config.colour_primaries, config.transfer_characteristics, config.matrix_coeffs) = if transfer == 2 { (2, 2, 2) } else { (9, transfer, 9) };
+        let mut encoder = Encoder::new(config).expect("encoder");
+        let (y, uv) = (vec![500u16; W * H], vec![512u16; W * H / 4]);
+        let packet = encoder.encode(&Frame { y: &y, u: &uv, v: &uv, y_stride: W, uv_stride: W / 2 }).expect("frame");
+        (encoder.hvcc(), packet.data)
+    };
+    // The same movie in both containers, whose colour element, if any, states the transfer
+    // `container` and nothing else (2: not even that).
+    let movies = |(hvcc, data): &(Vec<u8>, Vec<u8>), id: u8, container: Option<u16>| -> [(&str, filmcraft_media::SharedSource); 2] {
+        let record = DolbyVisionConfig::new(8, 4, true, false, true, id).expect("fits");
+        let mkv = one_frame_mkv(hvcc.clone(), (W as u32, H as u32), data, |spec| {
+            spec.block_addition_mappings = vec![BlockAdditionMapping::dolby_vision(&record)];
+            spec.color = container.map(|t| Color { transfer_characteristics: Some(t.into()), ..Default::default() });
+        });
+        let mut entry = SampleEntry::hevc(HevcConfig::parse(hvcc).expect("hvcC"), W as u16, H as u16);
+        let video = entry.video.as_mut().expect("a picture entry");
+        video.color = container.map(|transfer| Nclx { primaries: 2, transfer, matrix: 2, full_range: false });
+        video.dolby_vision = Some(record);
+        let mp4 = one_sample_mp4(entry, data);
+        [("mkv", Arc::new(crate::MkvSource::open("clip.mkv", mkv).expect("open"))), ("mp4", Arc::new(crate::Mp4Source::open("clip.mp4", mp4).expect("open")))]
+    };
+    let hdr = |transfer| ColorInfo { matrix: Matrix::Bt2020Ncl, transfer, primaries: Primaries::Bt2020, range: Range::Limited };
+    let sd = ColorInfo { matrix: Matrix::Bt601, ..ColorInfo::REC709 };
+    let untagged = stream(2);
+    for (id, container, color, assumed) in [
+        (4, None, hdr(Transfer::Hlg), ColorAssumed::default()),
+        (1, None, hdr(Transfer::Pq), ColorAssumed::default()),
+        (6, None, hdr(Transfer::Pq), ColorAssumed::default()),
+        (2, None, sd, ColorAssumed::ALL),
+        (4, Some(2), hdr(Transfer::Hlg), ColorAssumed::default()),
+        (4, Some(16), hdr(Transfer::Pq), ColorAssumed::default()),
+    ] {
+        for (name, source) in movies(&untagged, id, container) {
+            let video = source.info().video.clone().expect("video");
+            assert_eq!((video.color, video.color_assumed), (color, Some(assumed)), "{name}, base layer {id}, container {container:?}");
+            let frame = source.video_frame(FrameRequest::full(filmcraft_time::Tick(0))).expect("frame");
+            assert_eq!(frame.color, color, "{name}, base layer {id}, container {container:?}");
+        }
+    }
+    // The stream says PQ, whatever the record names.
+    for (name, source) in movies(&stream(16), 4, None) {
+        assert_eq!(source.info().video.as_ref().expect("video").color, hdr(Transfer::Pq), "{name}");
+        assert_eq!(source.video_frame(FrameRequest::full(filmcraft_time::Tick(0))).expect("frame").color, hdr(Transfer::Pq), "{name}");
+    }
 }
 
 #[test]

@@ -17,6 +17,7 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
+use craft_media::dolby_vision::DolbyVisionSummary;
 use filmcraft_color::{ColorInfo, Matrix, Transfer};
 use filmcraft_frame::{AudioBuffer, VideoFrame};
 use filmcraft_isobmff::{AvcConfig, CodecConfig, FourCc, HevcConfig, PcmConfig, SampleEntry, VpcConfig};
@@ -447,9 +448,16 @@ fn hdr_metadata(c: &filmcraft_matroska::Color) -> Option<filmcraft_color::HdrMet
 
 /// Colour of a video track: the `Colour` element wins; what it leaves unspecified, or all of it
 /// when there is none, comes from the stream's own description (the SPS VUI in an `avcC` /
-/// `hvcC`, the sequence header in an `av1C`); the rest defaults by frame size, as the second value
-/// says. The flag says whether `Colour` signals anything that overrides the decoder.
-fn color_of(v: &filmcraft_matroska::VideoInfo, w: u32, h: u32, stream: Option<ColorCodes>) -> (ColorInfo, filmcraft_color::ColorAssumed, bool) {
+/// `hvcC`, the sequence header in an `av1C`), then from the base layer that the Dolby Vision record
+/// `dolby_vision` names; the rest defaults by frame size, as the second value says. The flag says
+/// whether `Colour` or the record signals anything that overrides the decoder.
+fn color_of(
+    v: &filmcraft_matroska::VideoInfo,
+    w: u32,
+    h: u32,
+    stream: Option<ColorCodes>,
+    dolby_vision: Option<DolbyVisionSummary>,
+) -> (ColorInfo, filmcraft_color::ColorAssumed, bool) {
     // H.273 code points; `Range`: 1 broadcast (limited), 2 full, 0 / 3 not signalled here
     let code = |c: Option<u64>| c.unwrap_or(2);
     let container = v.color.as_ref().map(|col| {
@@ -461,7 +469,8 @@ fn color_of(v: &filmcraft_matroska::VideoInfo, w: u32, h: u32, stream: Option<Co
         ColorCodes::from_wide(code(col.primaries), code(col.transfer_characteristics), code(col.matrix_coefficients), range)
     });
     let explicit = container.is_some_and(|c| Matrix::from_code(c.matrix).is_some() || Transfer::from_code(c.transfer).is_some() || c.full_range == Some(true));
-    let sources: Vec<ColorCodes> = [container, stream].into_iter().flatten().collect();
+    let mut sources: Vec<ColorCodes> = [container, stream].into_iter().flatten().collect();
+    let explicit = crate::stream_color::add_base_layer(&mut sources, dolby_vision) || explicit;
     (crate::stream_color::resolve(w, h, &sources), crate::stream_color::assumed(&sources), explicit)
 }
 
@@ -570,7 +579,8 @@ impl MkvSource {
                 }
             };
             ventry = sample_entry(&t.codec, &t.codec_private, t.video.as_ref(), w as u16, h as u16);
-            let (color, assumed, explicit) = color_of(&v, w, h, ventry.as_ref().and_then(|e| crate::stream_color::from_codec_config(&e.codec)));
+            let stream = ventry.as_ref().and_then(|e| crate::stream_color::from_codec_config(&e.codec));
+            let (color, assumed, explicit) = color_of(&v, w, h, stream, t.dolby_vision);
             if explicit {
                 explicit_color = Some(color);
             }

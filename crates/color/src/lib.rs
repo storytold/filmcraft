@@ -133,10 +133,10 @@ impl HdrMetadata {
 }
 
 /// Which values of a stream's [`ColorInfo`] FilmCraft assumed, because none of the tags it reads
-/// them from (a container colour box, the colour description of the codec configuration) gives
-/// one it knows: the matrix is then the default for the frame size, and the transfer and
-/// primaries are BT.709. Range is not listed: the bitstreams define a range they don't signal as
-/// limited.
+/// them from (a container colour box, the colour description of the codec configuration, the base
+/// layer a Dolby Vision record names) gives one it knows: the matrix is then the default for the
+/// frame size, and the transfer and primaries are BT.709. Range is not listed: the bitstreams
+/// define a range they don't signal as limited.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct ColorAssumed {
     pub matrix: bool,

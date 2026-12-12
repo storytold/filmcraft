@@ -4,8 +4,10 @@
 //!
 //! ffmpeg writes MP4 without a `colr` box unless asked (`-movflags +write_colr`), so for most
 //! files the bitstream is the only place their colour is described. [`resolve`] merges it with
-//! what the container signals, which wins.
+//! what the container signals, which wins. Where neither says, a Dolby Vision record still names
+//! the base layer ([`base_layer_color`]).
 
+use craft_media::dolby_vision::{BaseLayer, DolbyVisionSummary};
 use filmcraft_color::{ColorAssumed, ColorInfo, Matrix, Range, Transfer};
 use filmcraft_isobmff::{AvcConfig, CodecConfig, HevcConfig};
 
@@ -81,11 +83,32 @@ fn av1(config_obus: &[u8]) -> Option<ColorCodes> {
     Some(ColorCodes { primaries: c.color_primaries, transfer: c.transfer_characteristics, matrix: c.matrix_coefficients, full_range: Some(c.color_range) })
 }
 
+/// The colour of the base layer that a Dolby Vision record names, which is the picture FilmCraft
+/// shows: BT.2020 with HLG or PQ. `None` for an SDR base layer, which the defaults describe, and
+/// for one the record doesn't name.
+pub fn base_layer_color(record: DolbyVisionSummary) -> Option<ColorCodes> {
+    let transfer = match record.base_layer() {
+        BaseLayer::Hlg => 18,
+        BaseLayer::Hdr10 | BaseLayer::UltraHdBlurayHdr => 16,
+        _ => return None,
+    };
+    Some(ColorCodes { primaries: 9, transfer, matrix: 9, full_range: None })
+}
+
+/// Adds the base layer's colour after `sources` when they leave a value unsaid, and returns whether
+/// it did. A decoder never sees the Dolby Vision record, so its frames then need the stream's
+/// resolved colour in place of their own.
+pub fn add_base_layer(sources: &mut Vec<ColorCodes>, record: Option<DolbyVisionSummary>) -> bool {
+    let added = record.and_then(base_layer_color).filter(|_| assumed(sources) != ColorAssumed::default());
+    sources.extend(added);
+    added.is_some()
+}
+
 /// Colour from the code points a file signals, most authoritative first (the container's colour
-/// box, then the bitstream's): the matrix, transfer, primaries and range each come from the first
-/// source that signals a value we know. What no source signals keeps the defaults: the matrix by
-/// frame size ([`filmcraft_frame::default_matrix`]: BT.601 for SD, BT.709 otherwise), BT.709
-/// transfer and primaries, limited range.
+/// box, then the bitstream's, then a Dolby Vision record's): the matrix, transfer, primaries and
+/// range each come from the first source that signals a value we know. What no source signals keeps
+/// the defaults: the matrix by frame size ([`filmcraft_frame::default_matrix`]: BT.601 for SD,
+/// BT.709 otherwise), BT.709 transfer and primaries, limited range.
 pub fn resolve(width: u32, height: u32, sources: &[ColorCodes]) -> ColorInfo {
     let mut c = ColorInfo { matrix: filmcraft_frame::default_matrix(width, height), ..ColorInfo::REC709 };
     if let Some(m) = sources.iter().find_map(|s| Matrix::from_code(s.matrix)) {

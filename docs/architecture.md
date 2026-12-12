@@ -586,7 +586,8 @@ with different vertex counts hold). Feather, Opacity and Expansion are ordinary 
 ### 5.4 Colour management
 
 ```text
-frame (Y'CbCr/RGB + metadata) ─► source colour space: Interpret Footage override, else VUI/colr/MKV Colour
+frame (Y'CbCr/RGB + metadata) ─► source colour space: Interpret Footage override, else colr/MKV Colour, VUI,
+     or the base layer a Dolby Vision record names
   ─► decode table (sRGB/BT.709, PQ, HLG scene light, camera log) ─► HLG OOTF (γ = 1.2 into HDR,
      or the SDR display's ≈ 0.846 straight to SDR light — the `hlgSdr` choice)
   ─► BT.2446 A (HLG into SDR, Auto Tone Map Media, broadcast choice) ─► 3×3 to working gamut
@@ -600,8 +601,9 @@ frame (Y'CbCr/RGB + metadata) ─► source colour space: Interpret Footage over
   Rec. 2100 HLG, wide gamut, auto tone map) and `Interpretation::color_space` (per media item;
   `None` = from metadata). Commands: `sequence.colorSettings`, `clip.interpretFootage`,
   `color.spaces`, `media.colorInfo`. Where no tag in a file gives the matrix, transfer or
-  primaries, the metadata holds a default (BT.709 transfer and primaries, the matrix by frame
-  size); `media.colorInfo`'s `assumed` and `probe`'s `video.color_assumed` say which.
+  primaries, a Dolby Vision record does when its base layer is HDR (`codecs::base_layer_color`);
+  else the metadata holds a default (BT.709 transfer and primaries, the matrix by frame size), and
+  `media.colorInfo`'s `assumed` and `probe`'s `video.color_assumed` say which.
 - **Maths** in `filmcraft-color` (`transform`, `log`, `spaces`; formulas and sources in
   [crates/color/README.md](../crates/color/README.md)), with the HLG OOTF and its system gamma
   from craft-libs' `craft_color_transform::hlg`; the renderer side is `render::colorman`.
