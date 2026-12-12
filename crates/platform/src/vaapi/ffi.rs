@@ -70,7 +70,28 @@ pub const VAProfileH264High: VAProfile = 7;
 pub const VAProfileH264ConstrainedBaseline: VAProfile = 13;
 pub const VAProfileHEVCMain: VAProfile = 17;
 pub const VAProfileHEVCMain10: VAProfile = 18;
+pub const VAProfileVP9Profile0: VAProfile = 19;
+pub const VAProfileVP9Profile1: VAProfile = 20;
+pub const VAProfileVP9Profile2: VAProfile = 21;
+pub const VAProfileVP9Profile3: VAProfile = 22;
 pub const VAEntrypointVLD: VAEntrypoint = 1;
+
+/// Pack boolean / small fields low bit first: `(value, width)` pairs.
+pub fn pack_bits(fields: &[(u32, u32)]) -> u32 {
+    let mut v = 0u32;
+    let mut at = 0u32;
+    for &(x, w) in fields {
+        if w == 0 {
+            continue;
+        }
+        if w > 32 - at {
+            break;
+        }
+        v |= (x & ((1u64 << w) - 1) as u32) << at;
+        at += w;
+    }
+    v
+}
 
 pub const VAConfigAttribRTFormat: VAConfigAttribType = 0;
 pub const VA_RT_FORMAT_YUV420: c_uint = 0x0000_0001;
@@ -408,6 +429,53 @@ pub struct VAIQMatrixBufferHEVC {
     pub va_reserved: [u32; VA_PADDING_LOW],
 }
 
+/// libva 2.23.0 `va_dec_vp9.h`: `VADecPictureParameterBufferVP9`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct VAPictureParameterBufferVP9 {
+    pub frame_width: u16,
+    pub frame_height: u16,
+    pub reference_frames: [VASurfaceID; 8],
+    pub pic_fields: u32,
+    pub filter_level: u8,
+    pub sharpness_level: u8,
+    pub log2_tile_rows: u8,
+    pub log2_tile_columns: u8,
+    pub frame_header_length_in_bytes: u8,
+    pub first_partition_size: u16,
+    pub mb_segment_tree_probs: [u8; 7],
+    pub segment_pred_probs: [u8; 3],
+    pub profile: u8,
+    pub bit_depth: u8,
+    pub va_reserved: [u32; VA_PADDING_MEDIUM],
+}
+
+/// libva 2.23.0 `va_dec_vp9.h`: `VASegmentParameterVP9`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct VASegmentParameterVP9 {
+    pub segment_flags: u16,
+    pub filter_level: [[u8; 2]; 4],
+    pub luma_ac_quant_scale: i16,
+    pub luma_dc_quant_scale: i16,
+    pub chroma_ac_quant_scale: i16,
+    pub chroma_dc_quant_scale: i16,
+    pub va_reserved: [u32; VA_PADDING_LOW],
+}
+
+/// libva 2.23.0 `va_dec_vp9.h`: `VASliceParameterBufferVP9`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct VASliceParameterBufferVP9 {
+    pub slice_data_size: u32,
+    pub slice_data_offset: u32,
+    pub slice_data_flag: u32,
+    pub seg_param: [VASegmentParameterVP9; 8],
+    pub va_reserved: [u32; VA_PADDING_LOW],
+}
+
+/// `VAImageFormat`:
+/// Based on va/va.h.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct VAImageFormat {

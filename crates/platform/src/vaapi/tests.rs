@@ -20,7 +20,7 @@ use super::h264::Front;
 use crate::biplanar::{self, Biplanar, Geometry};
 
 /// Records what it is asked to do and checks it; "decodes" nothing.
-struct Recorder {
+pub struct Recorder {
     ids: Vec<ffi::VASurfaceID>,
     decoded: Vec<bool>,
     pictures: usize,
@@ -122,6 +122,16 @@ impl Accel for Recorder {
                 assert!(list[n..].iter().all(|p| !valid(p)), "nothing past the active entries");
                 assert!(list[..n].iter().all(|p| ref_ids.contains(&p.picture_id)), "list entries are reference frames");
             }
+        }
+        self.decoded[target] = true;
+        self.pictures += 1;
+        Ok(())
+    }
+
+    fn decode_vp9(&mut self, target: usize, _pic: &ffi::VAPictureParameterBufferVP9, slices: &[(ffi::VASliceParameterBufferVP9, &[u8])]) -> Result<(), String> {
+        assert!(!slices.is_empty());
+        for (_s, data) in slices {
+            assert!(!data.is_empty());
         }
         self.decoded[target] = true;
         self.pictures += 1;
@@ -378,4 +388,20 @@ fn hevc_damaged_samples_are_errors() {
         }
         let _ = f.flush();
     }
+}
+
+/// The VP9 front end through the Recorder: a key frame decodes into a surface and
+/// refreshes every slot, then a show-existing frame reads that slot back without
+/// another hardware decode.
+#[test]
+fn vp9_front_decodes_a_keyframe_then_show_existing_reads_its_slot() {
+    let mut front = super::vp9::Front::new(Recorder::new(8), 0, (320, 184), 8, &[]).unwrap();
+    let shown = front.decode(&super::vp9::tests::keyframe_sample(), 0).unwrap();
+    assert!(shown.is_empty(), "the synthetic key frame is not shown");
+    assert_eq!(front.accel().pictures, 1, "one hardware picture decoded");
+    // show_existing_frame=1, frame_to_show_map_idx=0: bits 10 | profile 00 | 1 | 000.
+    let out = front.decode(&[0x88], 42).unwrap();
+    assert_eq!(out.len(), 1, "the referenced slot's picture comes back");
+    assert_eq!(out[0].pts, 42);
+    assert_eq!(front.accel().pictures, 1, "show-existing reads back, it does not decode again");
 }

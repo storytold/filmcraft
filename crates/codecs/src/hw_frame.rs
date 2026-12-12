@@ -249,6 +249,25 @@ impl FrameStreamInfo {
         }
     }
 
+    /// Fill a VP9 description from a key frame's own uncompressed header: a WebM may omit
+    /// `CodecPrivate`, and the sample entry then carries Profile 0 / 8-bit defaults for a Profile
+    /// 2 / 10-bit stream. The key frame is authoritative. Returns whether `sample` was such a key
+    /// frame (AV1 has no equivalent here: its sequence header comes from `av1C` or in band).
+    pub fn absorb_keyframe(&mut self, sample: &[u8]) -> bool {
+        if self.codec != FrameCodec::Vp9 {
+            return false;
+        }
+        let Some(k) = craft_video::vp9::decode::keyframe_info(sample) else {
+            return false;
+        };
+        self.profile = k.profile;
+        self.bit_depth = k.bit_depth;
+        self.subsampling = (u8::from(k.subsampling_x), u8::from(k.subsampling_y));
+        self.size = (k.width, k.height);
+        self.color = Some(vp9_color(k.width, k.height, k.color.color_space, k.color.full_range, self.transfer, self.primaries));
+        true
+    }
+
     /// Whether `sample` declares parameters the hardware session was not set up for: an AV1
     /// sequence header whose picture format (profile, size, colour configuration) differs from
     /// `av1C`'s, a VP9 key frame of another size, bit depth or chroma format. The decoder then
@@ -303,5 +322,27 @@ mod tests {
         assert!(i.parameters_changed(&[0x0a, 0x02, 0xe0, 0x00]));
         // no sequence header in the sample: nothing changed
         assert!(!i.parameters_changed(&[0x12, 0x00]));
+    }
+
+    /// A minimal VP9 key frame uncompressed header (Profile 0, 8-bit, 320x184, lossless, one
+    /// tile) declaring a one-byte compressed header: the complete header
+    /// `vp9::decode::keyframe_info` reads (the compressed byte itself is not part of it).
+    const VP9_KEYFRAME: [u8; 14] = [0x82, 0x49, 0x83, 0x42, 0x00, 0x13, 0xF0, 0x0B, 0x72, 0x00, 0x00, 0x00, 0x00, 0x01];
+
+    #[test]
+    fn a_vp9_key_frame_replaces_defaulted_entry_metadata() {
+        // What a Matroska sample entry says when `CodecPrivate` is missing (or wrong).
+        let mut i = FrameStreamInfo::for_tests(FrameCodec::Vp9, 2, 10, (1, 1), (1920, 1080));
+        assert!(i.absorb_keyframe(&VP9_KEYFRAME));
+        assert_eq!((i.profile, i.bit_depth, i.size), (0, 8, (320, 184)), "the key frame's own header wins");
+        assert!(i.color.is_some(), "the key frame also gives the colour");
+    }
+
+    #[test]
+    fn a_vp9_inter_frame_changes_nothing() {
+        let mut i = FrameStreamInfo::for_tests(FrameCodec::Vp9, 2, 10, (1, 1), (1920, 1080));
+        // An inter frame (frame_type = 1) carries no stream parameters.
+        assert!(!i.absorb_keyframe(&[0x86, 0x49, 0x83, 0x42]));
+        assert_eq!((i.profile, i.bit_depth, i.size), (2, 10, (1920, 1080)));
     }
 }
