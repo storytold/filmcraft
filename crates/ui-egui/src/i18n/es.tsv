@@ -741,6 +741,7 @@
 	Camera Angle Metadata	Metadatos de ángulo de cámara
 	Move source clips to Processed Clips bin	Mover los clips de origen a la bandeja Clips procesados
 	Synchronized {n} clip group(s)	{n} grupo(s) de clips sincronizado(s)
+	Synchronized {n} clip group(s). {skipped} clip(s) left in place because their audio did not match.	{n} grupo(s) de clips sincronizado(s). {skipped} clip(s) no se movieron porque su audio no coincidía.
 	Merged clip created	Clip combinado creado
 	Multi-camera source sequence with {n} camera(s)	Secuencia de origen multicámara con {n} cámara(s)
 	No multi-camera clip at the playhead	No hay ningún clip multicámara en el cabezal

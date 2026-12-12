@@ -9,7 +9,7 @@ use craft::ui::menu::Menu;
 use super::FilmcraftApp;
 use super::model::{KEYFRAMES, track_label};
 use crate::i18n::{I18N, lang};
-use filmcraft_project::{ClipId, MarkerId, Sequence, TrackId, TrackItem};
+use filmcraft_project::{ClipId, MarkerId, Sequence, TrackId, TrackItem, TransitionId};
 use filmcraft_time::Tick;
 use serde_json::json;
 
@@ -34,6 +34,8 @@ pub enum MenuTarget {
     Clip(Option<ClipId>),
     /// A cut between two clips.
     EditPoint(EditPointTarget),
+    /// A transition: the popup of its settings.
+    Transition(TransitionId),
     /// A selected gap (`gap_selection` of the session).
     Gap,
     /// The ruler, away from a marker.
@@ -110,6 +112,10 @@ fn context_target(app: &mut FilmcraftApp, track: Option<TrackId>, target: Option
             }
             Some(MenuTarget::EditPoint(point))
         }
+        ContextTarget::Transition(id) => {
+            app.session.execute("timeline.select", json!({"transitions": [id]})).ok()?;
+            Some(MenuTarget::Transition(TransitionId(*id)))
+        }
         ContextTarget::Gap { track, at, .. } => {
             // A gap menu opens only on a bounded gap: past the last clip there is none (#648).
             app.session.execute("timeline.selectGap", json!({"track": track.0, "time": at.0})).ok()?;
@@ -144,6 +150,12 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, response: &egui::Response
     let Some(target) = app.tl.menus.target.clone() else { return };
     let anchor = app.tl.menus.anchor.clone();
     let mut open = app.tl.menus.open;
+    if let MenuTarget::Transition(id) = target {
+        if !crate::panels::transition_controls::popup(app, ui, id, &anchor) {
+            app.tl.menus = TimelineMenus::default();
+        }
+        return;
+    }
     let nodes = if open { nodes_for(app, &target) } else { Vec::new() };
     let keyframes = match target {
         MenuTarget::Keyframes { track } => Some(track),
@@ -173,7 +185,7 @@ fn nodes_for(app: &FilmcraftApp, target: &MenuTarget) -> Vec<Node> {
         MenuTarget::Ruler => ruler_nodes(app),
         MenuTarget::Marker(marker) => marker_nodes(app, *marker),
         MenuTarget::Track(track) => track_menu(app, *track),
-        MenuTarget::Keyframes { .. } => Vec::new(),
+        MenuTarget::Keyframes { .. } | MenuTarget::Transition(_) => Vec::new(),
         MenuTarget::Key { line, at } => key_nodes(app, *line, *at),
     }
 }

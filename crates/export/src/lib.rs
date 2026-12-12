@@ -19,6 +19,7 @@ mod aac_out;
 mod audio_out;
 mod job;
 mod mix_store;
+mod mkv_out;
 mod mp3_out;
 mod mxf_out;
 mod pace;
@@ -29,9 +30,9 @@ mod raster;
 pub mod settings;
 pub mod still;
 pub use audio_out::LoudnessReport;
-pub use job::{Exporter, Step, stepped};
+pub use job::{Exporter, Step, stepped, timecode_track_supported};
 pub use mxf_out::opatom_audio_paths;
-pub use pcm::{image_sequence_path, write_aiff, write_wav};
+pub use pcm::{PcmContainer, encode, header, image_sequence_path, write_aiff, write_wav};
 pub use pipeline::limit_rgba8;
 pub use presets::{ExportPreset, builtin_presets};
 pub use settings::*;
@@ -108,6 +109,9 @@ pub struct Progress {
     pub finished: AtomicBool,
     pub status: Mutex<String>,
     pub error: Mutex<Option<String>>,
+    /// What a job that failed or was cancelled still has to report about the work it finished
+    /// first (a finished job reports in its [`Report`]).
+    pub warnings: Mutex<Vec<String>>,
     /// What loudness normalization measured (when it ran).
     pub loudness: Mutex<Option<LoudnessReport>>,
     /// Readings of `done` over time, for [`Progress::eta`].
@@ -192,3 +196,6 @@ mod determinism_tests;
 
 #[cfg(test)]
 mod hdr_tests;
+
+#[cfg(test)]
+mod ten_bit_tests;

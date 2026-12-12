@@ -16,7 +16,9 @@ pub(crate) fn add_generator_clip(p: &mut Project, name: &str, src: &GeneratorSou
             markers: vec![],
             offline: false,
             proxy: None,
+            proxy_made_from: None,
             identity: None,
+            last_read: None,
         })),
         None,
     )
@@ -205,6 +207,52 @@ fn projects_without_caption_tracks_load() {
     }
     let q = Project::from_json(&v.to_string()).unwrap();
     assert!(q.sequence(seq).unwrap().caption_tracks.is_empty());
+}
+
+/// A project saved by a build that recorded neither what a proxy was made from nor what was last
+/// read of the file loads with nothing recorded, and saving it again writes it as it was read.
+#[test]
+fn a_proxy_saved_without_what_it_was_made_from_saves_unchanged() {
+    let (mut p, clip, _) = demo_project();
+    let m = p.item_mut(clip).unwrap().as_media_mut().unwrap();
+    m.media = MediaRef::File { path: "a.mov".into() };
+    let identity = Some(MediaIdentity { size: 1, fingerprint: 1 });
+    m.last_read = Some(FileRecord { file: "a.mov".into(), stamp: Some(FileStamp { size: 1, modified: 1 }), identity });
+    m.identity = identity;
+    let origin = m.last_read.clone();
+    m.attach_proxy(MediaRef::File { path: "a_Proxy.mov".into() }, origin);
+    let mut old: serde_json::Value = serde_json::from_str(&p.to_json()).unwrap();
+    let media = old["items"].as_object_mut().unwrap().values_mut().find_map(|it| it["kind"].get_mut("Media")).unwrap();
+    for field in ["proxy_made_from", "last_read"] {
+        assert!(media.as_object_mut().unwrap().remove(field).is_some(), "{field}: a field an older build doesn't write");
+    }
+    let q = Project::from_json(&old.to_string()).unwrap();
+    let m = q.item(clip).unwrap().as_media().unwrap();
+    assert!(m.proxy.is_some() && m.proxy_made_from.is_none() && m.last_read.is_none(), "the proxy, with nothing recorded beside it");
+    assert_eq!(serde_json::from_str::<serde_json::Value>(&q.to_json()).unwrap(), old, "saved again unchanged");
+}
+
+/// A file's stamp tells apart every two times a file system can hold, before 1970 and past the
+/// 64 bits of nanoseconds that end in 2554 included, and a saved one loads as the time it was.
+/// One saved as unsigned hex nanoseconds loads as that same time.
+#[test]
+fn a_file_stamp_keeps_every_time_apart_through_a_save() {
+    use std::time::{Duration, UNIX_EPOCH};
+    let ns = Duration::from_nanos(1);
+    let far = UNIX_EPOCH + Duration::from_secs(19_000_000_000);
+    let before = UNIX_EPOCH - Duration::from_secs(1);
+    let times = [before - ns, before, UNIX_EPOCH - ns, UNIX_EPOCH, UNIX_EPOCH + ns, far, far + ns];
+    let stamps: Vec<FileStamp> = times.iter().map(|t| FileStamp::new(7, *t)).collect();
+    for (i, a) in stamps.iter().enumerate() {
+        for b in &stamps[i + 1..] {
+            assert_ne!(a, b, "two times read as one");
+        }
+        let saved = serde_json::to_string(a).unwrap();
+        assert_eq!(serde_json::from_str::<FileStamp>(&saved).unwrap(), *a, "{saved} loads as another time");
+    }
+    let nanos = 0x17f0_c0de_1234_5678_u64;
+    let unsigned = format!(r#"{{"size":7,"modified":"{nanos:016x}"}}"#);
+    assert_eq!(serde_json::from_str::<FileStamp>(&unsigned).unwrap(), FileStamp::new(7, UNIX_EPOCH + Duration::from_nanos(nanos)));
 }
 
 #[test]

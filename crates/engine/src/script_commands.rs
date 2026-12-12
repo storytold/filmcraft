@@ -1154,7 +1154,9 @@ mod tests {
                 markers: Vec::new(),
                 offline: false,
                 proxy: None,
+                proxy_made_from: None,
                 identity: Some(MediaIdentity { size: 10, fingerprint }),
+                last_read: None,
             })),
             None,
         )
