@@ -96,19 +96,26 @@ fn a_wrong_time_is_refused_before_the_command_edits_anything() {
 
 /// A time key is checked also where another parameter picks the time: the `keys` of a track
 /// keyframe, the In mark of a punch-in, and the end a stopped take keeps when its save failed.
+/// Every case is tried, and the ones that let a wrong time through are listed.
 #[test]
 fn a_wrong_time_is_refused_where_another_parameter_picks_the_time() {
     let mut s = demo();
     let bad_time = json!({"seconds": 10});
-    let before = s.project.to_json();
-    refused(&mut s, "mixer.setKeyframe", json!({"strip": "A1", "keys": [[0, -6.0]], "time": bad_time}));
-    assert_eq!(s.project.to_json(), before, "mixer.setKeyframe with `keys`");
-
     let rate = s.sequence_rate();
+    let is_refused = |s: &mut Session, cmd: &str, p: Value| matches!(s.execute(cmd, p), Err(EngineError::BadParams { cmd: c, .. }) if c == cmd);
+    let mut passed = Vec::new();
+
+    let before = s.project.to_json();
+    if !is_refused(&mut s, "mixer.setKeyframe", json!({"strip": "A1", "keys": [[0, -6.0]], "time": bad_time})) || s.project.to_json() != before {
+        passed.push("mixer.setKeyframe with `keys`");
+    }
+
     s.execute("markers.markIn", json!({"time": rate.tick_of(24).0})).unwrap();
     s.execute("markers.markOut", json!({"time": rate.tick_of(48).0})).unwrap();
-    refused(&mut s, "audio.voiceover.start", json!({"track": "A1", "preroll": 0, "time": bad_time}));
-    assert!(!s.voiceover.recording(), "audio.voiceover.start between marks");
+    if !is_refused(&mut s, "audio.voiceover.start", json!({"track": "A1", "preroll": 0, "time": bad_time})) || s.voiceover.recording() {
+        passed.push("audio.voiceover.start between In and Out marks");
+        s.execute("audio.voiceover.stop", json!({"discard": true})).unwrap();
+    }
     s.execute("markers.clearIn", json!({})).unwrap();
     s.execute("markers.clearOut", json!({})).unwrap();
 
@@ -119,8 +126,10 @@ fn a_wrong_time_is_refused_where_another_parameter_picks_the_time() {
     assert!(s.execute("audio.voiceover.stop", json!({"time": rate.tick_of(24).0, "dir": blocked})).is_err());
     assert!(s.voiceover.recording());
     std::fs::remove_file(&blocked).unwrap();
-    refused(&mut s, "audio.voiceover.stop", json!({"time": bad_time, "dir": blocked}));
-    assert!(s.voiceover.recording(), "audio.voiceover.stop retry");
+    if !is_refused(&mut s, "audio.voiceover.stop", json!({"time": bad_time, "dir": blocked})) || !s.voiceover.recording() {
+        passed.push("audio.voiceover.stop retried after a failed save");
+    }
+    assert!(passed.is_empty(), "a time in the wrong form passed: {passed:?}");
 }
 
 /// Frame Hold Options' `sourceTimecode` reads its timecode against the clip, not the sequence: in a
