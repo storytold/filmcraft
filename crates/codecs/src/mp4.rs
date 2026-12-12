@@ -378,7 +378,11 @@ impl Mp4Source {
                     })
                 };
                 let configurations: Vec<_> = t.entries.iter().map(configuration).collect();
-                let mut named = t.samples.iter().filter_map(|s| s.description_index.checked_sub(1).and_then(|i| configurations.get(i as usize)));
+                // A sample whose index names no entry (0, or past the last) is read from the first
+                // entry, as decoded_entry() resolves it: a sample left unnamed here would hide a
+                // switch behind it.
+                let mut named =
+                    t.samples.iter().filter_map(|s| s.description_index.checked_sub(1).and_then(|i| configurations.get(i as usize)).or(configurations.first()));
                 named.next().is_some_and(|first| named.any(|c| c != first))
             };
             let mut info = VideoStreamInfo {

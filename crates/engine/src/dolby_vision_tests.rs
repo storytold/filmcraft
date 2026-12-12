@@ -376,10 +376,12 @@ fn refused_files_are_still_described_by_file_properties_and_probe() {
 
 /// Which sample descriptions a spliced track's samples name: all of them the second one (`All`),
 /// or one sample per description, first sample first (`Both`: the size of the first sample,
-/// where the single chunk splits).
+/// where the single chunk splits), or that split with the first sample naming no description at
+/// all (`UnnamedFirst`): indices are 1-based, so a writer never names 0 — a damaged file can.
 enum Named {
     All,
     Both(usize),
+    UnnamedFirst(usize),
 }
 
 /// The boxes of `kind` among those in `bytes[within]`, each as the start of its header, of its
@@ -477,10 +479,14 @@ fn add_description(movie: &[u8], description: &[u8], named: Named) -> Vec<u8> {
                 put_u32(&mut bytes, stbl.stsc.1 + 8 + 12 * r + 8, 2);
             }
         }
-        Named::Both(first_sample) => {
+        Named::Both(first_sample) | Named::UnnamedFirst(first_sample) => {
             assert_eq!(rows, 1, "the movie's video is one chunk of its two samples");
             assert_eq!(u32_at(&bytes, stbl.stsc.1 + 12), 2);
             put_u32(&mut bytes, stbl.stsc.1 + 12, 1);
+            if matches!(named, Named::UnnamedFirst(_)) {
+                // the first sample's row names no description: 0, below the first index of 1
+                put_u32(&mut bytes, stbl.stsc.1 + 16, 0);
+            }
             // the second chunk: one sample, naming the second description, starting where the
             // first sample ends
             put_u32(&mut bytes, stbl.stsc.1 + 4, 2);
@@ -490,7 +496,7 @@ fn add_description(movie: &[u8], description: &[u8], named: Named) -> Vec<u8> {
             splices.push((stbl.stco.2, (second_chunk as u32).to_be_bytes().to_vec()));
         }
     }
-    let split = matches!(named, Named::Both(_));
+    let split = matches!(named, Named::Both(_) | Named::UnnamedFirst(_));
     grow(&mut bytes, stbl.grow.iter().copied(), description.len() + usize::from(split) * 16);
     grow(&mut bytes, [stbl.stsd.0], description.len());
     if split {
@@ -536,10 +542,16 @@ fn a_movie_whose_samples_all_name_a_profile_5_description_is_refused_although_an
 fn a_movie_whose_samples_switch_dolby_vision_configuration_is_refused_as_unsupported() {
     let dir = tmp_dir("dolby-vision-switching");
     // The samples split over an 8.4 description and one that can't show: profile 5, or a profile
-    // 8 whose base layer is none. One configuration cannot speak for both, and one decoder is made
-    // for the track, so the combination is unsupported.
-    for (name, format, other) in [("profile-5", b"dvh1", dv(5, 0)), ("8-0", b"hvc1", dv(8, 0))] {
-        let bytes = add_description(&movie(b"hvc1", dv(8, 4)), &entry_bytes(hevc_entry(format, other)), Named::Both(FRAME.data.len()));
+    // 8 whose base layer is none, or the first sample names no description — read as the decoder
+    // reads it, that sample is the first description's 8.4 — while the second names profile 5.
+    // One configuration cannot speak for both, and one decoder is made for the track, so the
+    // combination is unsupported.
+    for (name, format, other, named) in [
+        ("profile-5", b"dvh1", dv(5, 0), Named::Both(FRAME.data.len())),
+        ("8-0", b"hvc1", dv(8, 0), Named::Both(FRAME.data.len())),
+        ("unnamed-first-sample", b"dvh1", dv(5, 0), Named::UnnamedFirst(FRAME.data.len())),
+    ] {
+        let bytes = add_description(&movie(b"hvc1", dv(8, 4)), &entry_bytes(hevc_entry(format, other)), named);
         let mut s = Session::default();
         let before = s.project.items.len();
         let e = s.execute("file.import", json!({"paths": [write(&dir, &format!("{name}.mov"), &bytes)]})).unwrap_err().to_string();
