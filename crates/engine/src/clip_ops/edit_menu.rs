@@ -95,7 +95,11 @@ pub(super) fn remove_unused(s: &mut Session, _: &Value) -> Result<Value> {
 pub(super) fn consolidate_duplicates(s: &mut Session, _: &Value) -> Result<Value> {
     let mut groups: BTreeMap<String, Vec<ItemId>> = BTreeMap::new();
     for it in s.project.items.values() {
-        if let ItemKind::Media(m) = &it.kind {
+        // A linked composition shows its own link's picture: two of them share a generator and a
+        // length while their first renders are pending, and are still different compositions.
+        if let ItemKind::Media(m) = &it.kind
+            && !s.project.project_links.contains_key(&it.id)
+        {
             let generator_rate = if matches!(&m.media, MediaRef::Generator(filmcraft_media::Generator::CountingLeader)) {
                 m.info.video.as_ref().map(|v| v.frame_rate)
             } else {

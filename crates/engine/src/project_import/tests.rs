@@ -416,3 +416,79 @@ fn a_media_browser_drag_with_a_folder_imports_its_media_without_merging_its_proj
     assert_eq!(target.project.item(imported[0]).unwrap().name, "clip.wav");
     assert!(target.project.sequences().next().is_none());
 }
+
+fn composition_link(path: &str) -> filmcraft_project::project_link::ProjectLink {
+    filmcraft_project::project_link::ProjectLink {
+        version: 1,
+        provider: "effectcraft".into(),
+        project_path: path.into(),
+        object: "comp-1".into(),
+        object_name: "Title".into(),
+        revision: "saved-revision".into(),
+        cache_generation: 7,
+        baked: false,
+    }
+}
+
+#[test]
+fn native_import_preserves_linked_composition_identity_paths_and_history() {
+    let temp = tempfile::tempdir().unwrap();
+    let source_dir = temp.path().join("source");
+    let target_dir = temp.path().join("destination");
+    std::fs::create_dir(&source_dir).unwrap();
+    std::fs::create_dir(&target_dir).unwrap();
+    let source_path = source_dir.join("Source.fcproj");
+    let target_path = target_dir.join("Target.fcproj");
+    let mut source = Project::new("Source");
+    let source_id = source.add_item("Linked title", Label::Iris, file_media("cache.wav"), None);
+    let link = composition_link("title.ecproj");
+    source.project_links.insert(source_id, link.clone());
+    std::fs::write(&source_path, filmcraft_format::encode(&source, false)).unwrap();
+
+    let mut target = Session::default();
+    let existing = target.edit("Existing asset", |p, _| Ok(p.add_item("Existing", Label::Iris, file_media("existing.wav"), None))).unwrap();
+    assert_eq!(existing, source_id, "source and destination ids intentionally collide");
+    target.execute("file.saveAs", json!({"path":target_path})).unwrap();
+    let original = target.project.clone();
+    let report = target.execute("file.import", json!({"path":source_path})).unwrap();
+    let imported = result_ids(&report["documents"][0]["items"])[0];
+    assert_ne!(imported, existing);
+    assert!(!target.project.project_links.contains_key(&existing));
+    let expected =
+        filmcraft_project::project_link::ProjectLink { project_path: crate::doc_path::resolve(&link.project_path, Some(&source_path)).unwrap(), ..link };
+    assert_eq!(target.project.project_links.get(&imported), Some(&expected));
+    assert_eq!(target.media.follow(&expected.project_path).as_deref(), Ok(expected.project_path.as_str()));
+
+    target.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(*target.project, *original);
+    target.execute("edit.redo", json!({})).unwrap();
+    assert_eq!(target.project.project_links.get(&imported), Some(&expected));
+    target.execute("file.save", json!({})).unwrap();
+    target.execute("file.open", json!({"path":target_path})).unwrap();
+    assert_eq!(target.project.project_links.get(&imported), Some(&expected));
+    assert_eq!(target.media.follow(&expected.project_path).as_deref(), Ok(expected.project_path.as_str()));
+}
+
+#[test]
+fn native_import_rejects_a_link_with_conflicting_path_provenance() {
+    let temp = tempfile::tempdir().unwrap();
+    let source_path = temp.path().join("Source.fcproj");
+    let path = "https://example.invalid/title.ecproj";
+    let mut source = Project::new("Source");
+    let source_id = source.add_item("Linked title", Label::Iris, file_media("cache.wav"), None);
+    source.project_links.insert(source_id, composition_link(path));
+    std::fs::write(&source_path, filmcraft_format::encode(&source, false)).unwrap();
+    let mut target = Session::default();
+    target
+        .edit("Existing link", |p, _| {
+            let id = p.add_item("Existing", Label::Iris, file_media("existing.wav"), None);
+            p.project_links.insert(id, composition_link(path));
+            Ok(())
+        })
+        .unwrap();
+    let original = target.project.clone();
+    let error = target.execute("file.import", json!({"path":source_path})).unwrap_err().to_string();
+    assert!(error.contains("different access context"), "{error}");
+    assert_eq!(*target.project, *original);
+    assert_eq!(target.media.follow(path).as_deref(), Ok(path));
+}

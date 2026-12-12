@@ -90,9 +90,9 @@ impl BinModel<ProjectKey> for FilmBins<'_> {
             ProjectKey::Item(id) => {
                 let Some(source) = project.item(ItemId(*id)) else { return };
                 item.name.clone_from(&source.name);
-                item.icon = Some(item_icon(&source.kind));
+                item.icon = Some(project_item_icon(self.app, source));
                 let labels = &self.app.session.prefs.labels;
-                item.label_color = Some(super::labels::rgba(labels, source.label, source.custom_label_color));
+                item.label_color = Some(project_item_color(self.app, source));
                 item.label_name = Some(super::labels::name(labels, source.label, source.custom_label_color));
                 let badge = media_badge(self.app, source);
                 if badge.offline {
@@ -125,14 +125,17 @@ impl BinModel<ProjectKey> for FilmBins<'_> {
                     item.badges.push(proxy.shape(BadgeShape::Tag).emphasis(emphasis).keyed("proxy"));
                 }
                 let sequence = matches!(source.kind, ItemKind::Sequence(_));
+                let composition = super::project_links::linked_color(self.app, source.id).is_some();
                 for (present, glyph, name) in [
                     (source.has_audio(), "audio", tl!("Audio")),
-                    (source.has_video() && !sequence, "film", tl!("Video")),
+                    (source.has_video() && !sequence && !composition, "film", tl!("Video")),
                     (sequence, "sequence", tl!("Sequence")),
+                    (composition, "filmcraft.effectcraftComposition", tl!("EffectCraft composition")),
                 ] {
                     // Production's media badges: the glyph in a light accent blue on the dark chip.
                     if present {
-                        item.tile_badges.push(TileBadge::new(BadgeSlot::EndBottom, BadgeKind::Glyph(IconId::new(glyph)), Tone::Accent, Some(name.into())));
+                        let badge = TileBadge::new(BadgeSlot::EndBottom, BadgeKind::Glyph(IconId::new(glyph)), Tone::Accent, Some(name.into()));
+                        item.tile_badges.push(if glyph == "filmcraft.effectcraftComposition" { badge.keyed("compositionIcon") } else { badge });
                     }
                 }
                 let duration = source.duration();
@@ -183,7 +186,7 @@ impl BinModel<ProjectKey> for FilmBins<'_> {
     fn cell_swatch(&self, key: &ProjectKey, column: &ColumnKey) -> Option<Srgba> {
         let ProjectKey::Item(id) = key else { return None };
         let item = self.app.session.project.item(ItemId(*id))?;
-        (column.as_str() == Some("Label")).then(|| super::labels::rgba(&self.app.session.prefs.labels, item.label, item.custom_label_color))
+        (column.as_str() == Some("Label")).then(|| project_item_color(self.app, item))
     }
 
     fn is_bin(&self, key: &ProjectKey) -> bool {
@@ -238,6 +241,20 @@ pub fn item_icon(k: &ItemKind) -> IconId {
         ItemKind::Script(_) => "captions",
         ItemKind::AdjustmentLayer { .. } | ItemKind::Graphic { .. } => "adjustment_layer",
     })
+}
+
+/// Linked compositions retain their source application's composition identity in the bin.
+pub fn project_item_icon(app: &FilmcraftApp, it: &filmcraft_project::ProjectItem) -> IconId {
+    if crate::panels::project_links::linked_color(app, it.id).is_some() { super::project_links::composition_icon() } else { item_icon(&it.kind) }
+}
+
+fn project_item_color(app: &FilmcraftApp, it: &filmcraft_project::ProjectItem) -> Srgba {
+    if let Some(color) = super::project_links::linked_color(app, it.id) {
+        let [r, g, b, _] = color.to_array();
+        Srgba::rgb(f32::from(r) / 255.0, f32::from(g) / 255.0, f32::from(b) / 255.0)
+    } else {
+        super::labels::rgba(&app.session.prefs.labels, it.label, it.custom_label_color)
+    }
 }
 
 /// Offline / proxy state of a project item for the badges.

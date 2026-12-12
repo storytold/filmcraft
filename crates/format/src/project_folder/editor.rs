@@ -341,8 +341,15 @@ impl RecordWriter {
 
     /// Rewrite the records of `prior`, stored in an older schema, in this build's.
     fn upgrade(&mut self, prior: &Manifest) -> io::Result<Manifest> {
-        let document = read_records(&self.folder, prior)?.into_document().map_err(invalid)?;
-        let records = ProjectRecords::split(&serde_json::to_vec(&document)?).map_err(invalid)?;
+        let stored = read_records(&self.folder, prior)?;
+        let version = crate::detect_version(&stored.envelope).map_err(invalid)?;
+        let mut document = stored.into_document().map_err(invalid)?;
+        document["schema_version"] = version.into();
+        let mut document = crate::migrate_with(crate::MIGRATIONS, document, version).map_err(invalid)?;
+        // The shared record layout only knows its own version tag; stamp ours on the records after the split.
+        document["schema_version"] = craft_fcproj_format::SCHEMA_VERSION.into();
+        let mut records = ProjectRecords::split(&serde_json::to_vec(&document)?).map_err(invalid)?;
+        records.envelope["schema_version"] = SCHEMA_VERSION.into();
         let mut bytes = 0;
         let upgraded = materialize(&self.folder, records, |path, data| {
             if !revisions::has_member(path)? {
@@ -670,6 +677,7 @@ pub(super) fn metadata(project: &Project, saved_media_paths: BTreeMap<ItemId, Sa
         source_graphics,
         narrations,
         notes,
+        project_links,
         saved_media_paths: _,
     } = project;
     Project {
@@ -686,6 +694,7 @@ pub(super) fn metadata(project: &Project, saved_media_paths: BTreeMap<ItemId, Sa
         source_graphics: source_graphics.clone(),
         narrations: narrations.clone(),
         notes: notes.clone(),
+        project_links: project_links.clone(),
         saved_media_paths,
     }
 }

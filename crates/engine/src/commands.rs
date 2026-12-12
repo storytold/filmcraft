@@ -1106,6 +1106,14 @@ fn import_image_sequence_at_rate(
     Ok((id, frames.len(), missing))
 }
 
+/// Dispatch saved EffectCraft projects before ordinary media and image-sequence probing.
+fn import_effectcraft_file(s: &mut Session, path: &str, bin: Option<filmcraft_project::BinId>) -> Option<Result<Value>> {
+    std::path::Path::new(path)
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("ecproj"))
+        .then(|| crate::project_links::import(s, &json!({"path":path,"bin":bin.map(|b| b.0)})))
+}
+
 /// Settings ▸ Media ▸ Import image sequences: a single numbered still with later frames beside it.
 fn detect_image_sequence(s: &Session, path: &str) -> bool {
     filmcraft_media::sequence::Numbered::parse(path).is_some() && crate::media_pool::image_sequence_frames(path, &*s.services).is_ok_and(|f| f.len() > 1)
@@ -1188,6 +1196,18 @@ fn import_paths(
     let as_sequence = p.get("imageSequence").and_then(Value::as_bool).unwrap_or(false);
     let detect = !as_sequence && s.prefs.media.import_image_sequences && paths.len() == 1;
     for path in paths {
+        // A saved EffectCraft project links its compositions instead of importing a file.
+        match import_effectcraft_file(s, &path, bin) {
+            Some(Ok(v)) => {
+                ids.extend(v["items"].as_array().into_iter().flatten().filter_map(Value::as_u64));
+                continue;
+            }
+            Some(Err(e)) => {
+                errors.push(format!("{path}: {e}; use File > Import EffectCraft Composition…"));
+                continue;
+            }
+            None => {}
+        }
         // A project file merges natively, even when the Media Browser asks for image sequences.
         if crate::project_import::is_project_file(&path) {
             match crate::project_import::import(s, &path, bin) {
@@ -2432,6 +2452,10 @@ fn build() -> Vec<CommandSpec> {
                         let nid = p.add_item(&format!("{} Copy", it.name), it.label, kind, bin);
                         if let Some(copy) = p.item_mut(nid) {
                             copy.custom_label_color = it.custom_label_color;
+                        }
+                        // A copy of a linked composition stays linked, so it refreshes and is checked at export.
+                        if let Some(link) = p.project_links.get(&id).cloned() {
+                            p.project_links.insert(nid, link);
                         }
                         out.push(nid);
                     }
@@ -4345,6 +4369,7 @@ fn build() -> Vec<CommandSpec> {
                 }
                 for i in &gone {
                     pr.items.remove(i);
+                    pr.project_links.remove(i);
                     pr.root.remove_item(*i);
                 }
                 let invalid_take_sources: std::collections::HashSet<ItemId> = pr
@@ -4480,6 +4505,7 @@ fn build() -> Vec<CommandSpec> {
     v.extend(crate::graphic_templates::commands());
     v.extend(crate::shortcuts::commands());
     v.extend(crate::relink::commands());
+    v.extend(crate::project_links::commands());
     v.extend(crate::proxies::commands());
     v.extend(crate::project_manager::commands());
     v.extend(crate::masks::commands());

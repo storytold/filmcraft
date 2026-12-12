@@ -391,6 +391,13 @@ Redistribution and use in source and binary forms, with or without modification,
 
 THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
+EffectCraft composition icon (assets/icons/effectcraft-composition.svg)
+---------------------------------------------------------------------
+Copyright (c) 2026 ArtCraft Team and the EffectCraft contributors.
+Source: EffectCraft eb5108786b90bf994a6abe4e6c0b2614c6aeaa29, Icon::Comp.
+Converted from the existing three-rectangle drawing to SVG for the shared icon registry.
+Used under the MIT License (LICENSE-MIT); upstream also offers Apache-2.0.
+
 Audio uses CPAL 0.18.2, adapted by Storytold from RustAudio/cpal under the
 Apache License, Version 2.0 (see LICENSE-APACHE). FreeBSD also uses pulseaudio 0.3.2 (MIT), https://github.com/colinmarc/pulseaudio-rs.
 

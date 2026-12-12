@@ -185,6 +185,7 @@ pub(super) fn is_removable(p: &Project, id: ItemId) -> bool {
 pub(super) fn remove_items(p: &mut Project, ids: &[ItemId]) {
     for i in ids {
         p.items.remove(i);
+        p.project_links.remove(i);
         p.root.remove_item(*i);
     }
 }

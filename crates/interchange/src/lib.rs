@@ -691,6 +691,10 @@ pub fn merge_into(target: &mut Project, fragment: Imported, bin: Option<BinId>) 
         let id = ids.item(target, old);
         target.narrations.insert(id, narration);
     }
+    for (old, link) in frag.project_links {
+        let id = ids.item(target, old);
+        target.project_links.insert(id, link);
+    }
     for (old, mut graphic) in frag.source_graphics {
         let id = ids.item(target, old);
         ids.effects(target, &mut graphic.layers);

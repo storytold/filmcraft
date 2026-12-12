@@ -51,6 +51,7 @@ pub mod presets;
 pub mod project;
 pub mod project_dialogs;
 pub(crate) mod project_forms;
+pub mod project_links;
 pub(crate) mod project_settings;
 pub mod project_views;
 pub(crate) mod recovery;

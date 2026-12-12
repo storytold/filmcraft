@@ -297,6 +297,24 @@ pub(super) fn paint(app: &FilmcraftApp, cx: &ContentPainterCx<'_>, face: &ClipFa
     let w = body.width();
     let rate = seq.settings.frame_rate;
     cx.clipped(visible, |cx| {
+        let sx = cx.style_cx();
+        let tokens = &sx.tokens;
+        let linked_name_fill = super::super::project_links::linked_color(app, it.item).map(|color| {
+            let fill = if it.enabled { color } else { Color32::from_rgb(color.r() / 2, color.g() / 2, color.b() / 2) };
+            // Keep the brand body; the shared lane's name ink needs contrast on its narrower band.
+            // Leave a little headroom for the conversion back to 8-bit display colours.
+            let name_fill: Color32 = if it.enabled {
+                craft::ui::style::rgba_color(craft::theme::ensure_contrast(
+                    fill.into(),
+                    tokens.color.text.on_strong,
+                    craft::theme::text_contrast_min(sx.contrast()) + 0.1,
+                ))
+            } else {
+                fill
+            };
+            cx.data_shapes([Shape::rect_filled(body, 0.0, fill), Shape::rect_filled(face.name_band, 0.0, name_fill)]);
+            name_fill
+        });
         if tr.kind == TrackKind::Video && app.ui.timeline.show_thumbnails && w > 20.0 && it.enabled {
             thumbnails(app, cx, face, it, rate, visible);
         }
@@ -307,13 +325,11 @@ pub(super) fn paint(app: &FilmcraftApp, cx: &ContentPainterCx<'_>, face: &ClipFa
         {
             waveforms::paint(cx, face, visible, it, peaks, app.ui.extras.dynamic_waveforms);
         }
-        let sx = cx.style_cx();
-        let tokens = &sx.tokens;
         // fx badge at the end of the name band: the warning tone for standard effects, quieter for changed intrinsics
         if (it.has_standard_effects() || it.has_modified_intrinsics()) && w > 40.0 {
             // The badge stands on the clip's label fill, as the lane paints it.
             let palette = super::label_palette(app).0;
-            let fill = palette[usize::from(info.label.unwrap_or_default().0) % palette.len()];
+            let fill = linked_name_fill.unwrap_or(palette[usize::from(info.label.unwrap_or_default().0) % palette.len()]);
             let tone = fx_badge_ink(tokens, it.has_standard_effects(), fill.into(), sx.contrast());
             let room = Rect::from_min_max(face.name_band.min, pos2(face.name_band.max.x - tokens.space.pad.control, face.name_band.max.y));
             cx.with_draw(|draw| {

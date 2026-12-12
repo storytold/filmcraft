@@ -15,6 +15,14 @@ use serde_json::{Value, json};
 
 driver!(Driver);
 
+/// The tessellator uses glyph vertices (which a painter may recolor), not the original layout job.
+fn painted_ink(text: &egui::epaint::TextShape) -> egui::Color32 {
+    text.override_text_color.unwrap_or_else(|| {
+        let color = text.galley.rows.iter().flat_map(|row| &row.visuals.mesh.vertices).next().expect("nonempty text has glyph vertices").color;
+        if color == egui::Color32::PLACEHOLDER { text.fallback_color } else { color }
+    })
+}
+
 impl Driver {
     fn with(session: Session) -> Self {
         Self::open(session, with_snapshots(builder()))
@@ -60,6 +68,14 @@ impl Driver {
     fn value(&mut self, id: &str) -> String {
         let v = self.ok("ui.elements", json!({"prefix": id}));
         v.as_array().unwrap().iter().find(|e| e["id"] == json!(id)).and_then(|e| e["value"].as_str().map(str::to_string)).unwrap_or_default()
+    }
+
+    fn capture_linked(&mut self, name: &str) {
+        self.snapshot(name, None);
+        if let Some(dir) = crate::support::snapshot_dir() {
+            let tree = self.ok("ui.accessTree", json!({}));
+            std::fs::write(dir.join(format!("{name}.access.json")), serde_json::to_vec_pretty(&tree).unwrap()).unwrap();
+        }
     }
 
     fn ui_panels(&mut self) -> Value {
@@ -753,6 +769,212 @@ fn a_preset_folder_keeps_its_own_key() {
     assert!(!d.has("effects.folder.Presets/Wedding"));
     d.click("effects.presetFolder.Presets/Wedding");
     assert!(d.ids("effects.preset.").iter().any(|id| id.ends_with("Warm Glow")), "{:?}", d.ids("effects.preset."));
+}
+
+#[test]
+fn linked_projects_dialog_is_automatable_and_unconfigured_import_fails() {
+    // The renderer-authorization test must not browse the contributor's real home directory.
+    struct NoFiles;
+    impl filmcraft_engine::Services for NoFiles {
+        fn read_file(&self, _: &str) -> std::io::Result<Vec<u8>> {
+            Err(std::io::ErrorKind::NotFound.into())
+        }
+        fn write_file(&self, _: &str, _: &[u8]) -> std::io::Result<()> {
+            Err(std::io::ErrorKind::PermissionDenied.into())
+        }
+    }
+    let mut d = Driver::with(Session::new(Arc::new(NoFiles)));
+    filmcraft_ui_egui::panels::project_links::open(&d.harness.ctx);
+    d.frames(3);
+    d.capture_linked("linked-projects-open");
+    for id in [
+        "linkedProjects.renderer",
+        "linkedProjects.enable",
+        "linkedProjects.path",
+        "linkedProjects.inspect",
+        "linkedProjects.import",
+        "linkedProjects.folderPath",
+        "linkedProjects.go",
+        "linkedProjects.up",
+        "linkedProjects.close",
+    ] {
+        assert!(d.has(id), "missing {id}");
+    }
+    d.click("linkedProjects.inspect");
+    assert!(d.app().session.project_links.adapters.is_empty());
+    assert!(d.app().session.project.project_links.is_empty());
+    let import = d.ok("ui.elements", json!({"prefix":"linkedProjects.import"}));
+    assert_eq!(import.as_array().unwrap().iter().find(|e| e["id"] == "linkedProjects.import").unwrap()["enabled"], false);
+    d.snapshot("linked-projects-dialog", None);
+    if let Some(dir) = crate::support::snapshot_dir() {
+        let tree = d.ok("ui.accessTree", json!({}));
+        std::fs::write(dir.join("linked-projects-dialog.access.json"), serde_json::to_vec_pretty(&tree).unwrap()).unwrap();
+    }
+}
+
+#[test]
+fn dynamic_link_import_uses_a_styled_modal_and_cancels_without_importing() {
+    use filmcraft_engine::Services;
+    use filmcraft_engine::media_browser::DirEntry;
+    use filmcraft_engine::project_links::{Object, ProjectAdapter};
+    use filmcraft_project::project_link::ProjectLink;
+
+    struct Files;
+    impl Services for Files {
+        fn read_file(&self, _: &str) -> std::io::Result<Vec<u8>> {
+            Err(std::io::ErrorKind::NotFound.into())
+        }
+        fn write_file(&self, _: &str, _: &[u8]) -> std::io::Result<()> {
+            Err(std::io::ErrorKind::PermissionDenied.into())
+        }
+        fn home_dir(&self) -> Option<String> {
+            Some("/projects".into())
+        }
+        fn list_entries(&self, path: &str) -> Option<std::io::Result<Vec<DirEntry>>> {
+            Some(Ok(match path {
+                "/projects" => {
+                    vec![DirEntry { name: "Graphics".into(), is_dir: true, ..Default::default() }, DirEntry { name: "notes.txt".into(), ..Default::default() }]
+                }
+                "/projects/Graphics" => vec![DirEntry { name: "title.ecproj".into(), ..Default::default() }],
+                _ => vec![],
+            }))
+        }
+    }
+    struct Comps;
+    impl ProjectAdapter for Comps {
+        fn id(&self) -> &'static str {
+            "effectcraft"
+        }
+        fn objects(&self, _: &dyn Services, path: &str) -> Result<Vec<Object>, String> {
+            assert_eq!(path, "/projects/Graphics/title.ecproj");
+            Ok(vec![Object {
+                id: "1".into(),
+                name: "Lower third".into(),
+                width: 1920,
+                height: 1080,
+                rate: filmcraft_time::FrameRate::FPS_24,
+                duration: filmcraft_time::Tick::ZERO,
+            }])
+        }
+        fn revision(&self, _: &dyn Services, _: &ProjectLink) -> Result<String, String> {
+            Ok("test".into())
+        }
+        fn render(&self, _: &ProjectLink, _: &std::path::Path, _: &filmcraft_export::Progress) -> Result<(), String> {
+            Err("not used".into())
+        }
+    }
+    let mut session = Session::new(Arc::new(Files));
+    session.project_links.adapters.insert("effectcraft".into(), Arc::new(Comps));
+    assert!(session.execute("linkedProject.manage", json!({})).is_err(), "frontend-only actions must not report success through engine execution");
+    let mut d = Driver::with(session);
+    let menu = d.ok("ui.menu.list", json!({}));
+    let entry = menu.as_array().unwrap().iter().find(|e| e["id"] == "linkedProject.manage").unwrap();
+    assert_eq!(entry["path"], json!(["File"]));
+    assert_eq!(entry["label"], "Import EffectCraft Composition…");
+    d.ok("ui.menu.invoke", json!({"id":"linkedProject.manage"}));
+    d.frames(4);
+    d.capture_linked("linked-projects-browser");
+    let sidebar = d.expect_rect("linkedProjects.place.0");
+    assert!(sidebar[2] > 40.0 && sidebar[3] > 12.0, "the Folders sidebar must be visible: {sidebar:?}");
+    assert_eq!(d.label("linkedProjects.file.0"), "Graphics");
+    assert!(!d.has("linkedProjects.file.1"), "unrelated file types should not clutter the picker");
+    d.click("linkedProjects.file.0");
+    d.frames(5);
+    assert_eq!(d.label("linkedProjects.file.0"), "title.ecproj");
+    d.click("linkedProjects.file.0");
+    assert_eq!(d.label("linkedProjects.object.1"), "Lower third");
+    let title = crate::support::painted_texts(&d.harness).into_iter().find(|text| text.galley.text() == "Import EffectCraft Composition").unwrap();
+    let painted_ink = painted_ink(&title);
+    let ink = craft::ui::runtime::env::Env::of_root(&d.harness.ctx).tokens.color.text.normal;
+    assert_eq!(painted_ink, craft::ui::style::rgba_color(ink), "the shared header uses the selected theme's text ink");
+    let elements = d.ok("ui.elements", json!({"prefix":"linkedProjects.close"}));
+    let rect = &elements[0]["rect"];
+    assert!(rect[0].as_f64().unwrap() > 400.0, "modal should open in the center rather than top left");
+    assert!(d.app().session.project.project_links.is_empty());
+    d.snapshot("dynamic-link-import-modal", None);
+    if let Some(dir) = crate::support::snapshot_dir() {
+        let tree = d.ok("ui.accessTree", json!({}));
+        std::fs::write(dir.join("dynamic-link-import-modal.access.json"), serde_json::to_vec_pretty(&tree).unwrap()).unwrap();
+    }
+    d.click("linkedProjects.up");
+    assert!(!d.has("linkedProjects.object.1"), "changing folders must clear the old composition selection");
+    d.click("linkedProjects.close");
+    assert!(!d.has("linkedProjects.import"));
+    assert!(d.app().session.project.project_links.is_empty());
+}
+
+/// Linked compositions keep the source identity visible without hiding names on the shared lane.
+#[test]
+fn linked_composition_names_and_icons_remain_readable_in_both_themes() {
+    use filmcraft_project::project_link::ProjectLink;
+
+    let mut session = demo_session();
+    let clip = session.active_sequence().unwrap().video_tracks[0].items[0].clone();
+    let item = clip.item;
+    let item_name = session.project.item(item).unwrap().name.clone();
+    let clip_name = if clip.name.is_empty() { item_name.clone() } else { clip.name.clone() };
+    let bin = session
+        .project
+        .root
+        .children
+        .iter()
+        .find_map(|entry| match entry {
+            filmcraft_project::BinEntry::Bin(bin) if bin.name == "Footage" => Some(bin.id.0),
+            _ => None,
+        })
+        .unwrap();
+    Arc::make_mut(&mut session.project).project_links.insert(
+        item,
+        ProjectLink {
+            version: 1,
+            provider: "effectcraft".into(),
+            project_path: "title.ecproj".into(),
+            object: "1".into(),
+            object_name: "Linked title".into(),
+            revision: String::new(),
+            cache_generation: 0,
+            baked: false,
+        },
+    );
+    let mut d = Driver::with(session);
+    d.exec("project.view.set", json!({"view":"list"}));
+    d.ok("ui.menu.invoke", json!({"id":"projectPanel.openBin","params":{"bin":bin,"how":"inPlace"}}));
+    d.frames(4);
+    assert!(d.row_icon(&format!("project.item.{}", item.0)).is_some(), "the composition has a Project-row icon");
+    for theme in ["dark", "light"] {
+        d.ok("ui.set", json!({"theme":theme}));
+        d.frames(4);
+        let bounds = crate::support::f32x4(d.expect_rect(&format!("timeline.clip.{}", clip.id.0)));
+        let bounds = egui::Rect::from_min_size(egui::pos2(bounds[0], bounds[1]), egui::vec2(bounds[2], bounds[3]));
+        let text = crate::support::painted_texts(&d.harness)
+            .into_iter()
+            .find(|text| text.galley.text() == clip_name && bounds.contains(text.pos + text.galley.size() / 2.0))
+            .expect("the shared timeline still paints the linked clip's name");
+        let point = text.pos + text.galley.size() / 2.0;
+        fn backgrounds(shape: &egui::Shape, clip: egui::Rect, point: egui::Pos2, out: &mut Vec<(f32, egui::Color32)>) {
+            match shape {
+                egui::Shape::Rect(rect) if rect.fill.a() == 255 && clip.contains(point) && rect.rect.contains(point) => out.push((rect.rect.area(), rect.fill)),
+                egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| backgrounds(shape, clip, point, out)),
+                _ => {}
+            }
+        }
+        let mut fills = Vec::new();
+        for shape in &d.harness.output().shapes {
+            backgrounds(&shape.shape, shape.clip_rect, point, &mut fills);
+        }
+        // Painter order matters: a larger later fill can cover a smaller earlier name band.
+        let fill = fills.last().expect("the clip name has an opaque background").1;
+        let ink = painted_ink(&text);
+        d.snapshot(&format!("linked-composition-{theme}"), None);
+        if let Some(dir) = crate::support::snapshot_dir() {
+            let tree = d.ok("ui.accessTree", json!({}));
+            std::fs::write(dir.join(format!("linked-composition-{theme}.access.json")), serde_json::to_vec_pretty(&tree).unwrap()).unwrap();
+        }
+        let ratio = craft::theme::contrast_ratio(ink.into(), fill.into());
+        eprintln!("{theme}: linked caption at {point:?}, ink {ink:?}, fill {fill:?}, contrast {ratio}");
+        assert!(ratio >= 4.5 - 0.001, "{theme}: linked name {ink:?} on {fill:?} has contrast {ratio}, below 4.5");
+        assert!(d.label(&format!("project.item.{}", item.0)).contains(&item_name), "Project identity stays accessible");
+    }
 }
 
 /// #3669: opening a clip in the Source monitor must also focus it, so Space plays that clip.
