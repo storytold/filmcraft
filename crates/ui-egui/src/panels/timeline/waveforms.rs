@@ -453,6 +453,7 @@ mod tests {
             audio_streams: Vec::new(),
             container: "mkv".into(),
             start_timecode: None,
+            drop_frame_timecode: false,
             file_size: None,
         };
         // 10 s at 48 kHz is three read chunks: the first succeeds, the second fails
