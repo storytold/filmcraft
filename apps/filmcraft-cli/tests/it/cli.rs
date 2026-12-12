@@ -40,6 +40,18 @@ fn mcp_window_options() {
 }
 
 #[test]
+fn mcp_bridge_rejects_backend_options() {
+    for option in ["--project", "--demo", "--data-dir"] {
+        let mut args = vec!["mcp", "--bridge", "127.0.0.1:1", option];
+        if option != "--demo" {
+            args.push("unused");
+        }
+        let output = cli(&args);
+        assert_eq!(output.status.code(), Some(2), "{args:?}: {}", String::from_utf8_lossy(&output.stderr));
+    }
+}
+
+#[test]
 fn version_after_global_options() {
     let want = format!("filmcraft-cli {}\n", env!("CARGO_PKG_VERSION"));
     for args in [&["--version"][..], &["-V"], &["version"], &["--demo", "--version"], &["--compact", "-V"], &["--demo", "version"]] {

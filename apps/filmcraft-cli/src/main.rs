@@ -624,6 +624,9 @@ async fn cli_mcp(a: &Args) {
     // A session with a project of its own (--project, --demo) works without a window, as --headless does.
     let headless = a.flag("--headless") || a.opt("--project").is_some() || a.flag("--demo");
     let server = if let Some(addr) = a.opt("--bridge") {
+        if a.opt("--project").is_some() || a.flag("--demo") || a.opt("--data-dir").is_some() {
+            usage("mcp: --bridge cannot be combined with --project, --demo, or --data-dir");
+        }
         if a.flag("--headless") || when_closed.is_some() {
             usage("mcp: --bridge drives one app started with --control; it takes neither --headless nor --when-closed");
         }
