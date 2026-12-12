@@ -608,6 +608,9 @@ impl VideoSamples for Mp4Video<'_> {
 }
 
 impl MediaSource for Mp4Source {
+    fn release_cached(&self) {
+        self.video.release_now();
+    }
     fn info(&self) -> &MediaInfo {
         &self.info
     }

@@ -782,6 +782,9 @@ impl VideoSamples for MkvVideo<'_> {
 }
 
 impl MediaSource for MkvSource {
+    fn release_cached(&self) {
+        self.video.release_now();
+    }
     fn info(&self) -> &MediaInfo {
         &self.info
     }

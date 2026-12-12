@@ -1041,7 +1041,7 @@ fn release_idle_empties_idle_caches_and_leaves_one_in_use_alone() {
     // a cache another thread holds (it is decoding) keeps its frames and decoder
     let busy = c[2].shared.state.lock().unwrap();
     let held_bytes = busy.bytes;
-    pool.release_idle();
+    pool.release_idle(Duration::ZERO);
     assert_eq!(busy.bytes, held_bytes);
     assert!(busy.decoder.is_some() && !busy.frames.is_empty());
     drop(busy);
@@ -1056,10 +1056,35 @@ fn release_idle_empties_idle_caches_and_leaves_one_in_use_alone() {
     assert_eq!(index_of(&c[0].frame(&s[0], 20_000).expect("frame")), 20);
     assert_eq!(pool.bytes.load(Ordering::Relaxed), held_bytes + c[0].shared.state.lock().unwrap().bytes);
     // the cache that was in use is idle now: nothing is left, and a second release is harmless
-    pool.release_idle();
-    pool.release_idle();
+    pool.release_idle(Duration::ZERO);
+    pool.release_idle(Duration::ZERO);
     assert_eq!(pool.bytes.load(Ordering::Relaxed), 0);
     assert_eq!(pool.decoders.load(Ordering::Relaxed), 0);
+}
+
+/// A sweep that judged only by the cache lock would take the decoder of a source playback or an
+/// export is still reading from: both hold the lock for the decode, then composite or encode the
+/// frame with the lock released. Age is the rule (vangel76 on #5377).
+#[test]
+fn release_idle_leaves_a_source_asked_for_moments_ago_alone() {
+    let pool = Arc::new(Pool::new(MAX_LIVE_DECODERS, IDLE, FRAME_BUDGET).tiered(RECENT, HARD_DECODERS));
+    let s = samples(300, 250, 3, false);
+    let c = GopCache::in_pool(None, pool.clone());
+    assert_eq!(index_of(&c.frame(&s, 10_000).expect("frame")), 10);
+    let bytes = pool.bytes.load(Ordering::Relaxed);
+    assert!(bytes > 0);
+
+    // asked for just now: still in use, whatever it is doing with the frame it got
+    pool.release_idle(RECENT);
+    assert_eq!(pool.bytes.load(Ordering::Relaxed), bytes, "the frames stay");
+    assert_eq!(pool.decoders.load(Ordering::Relaxed), 1, "and so does the decoder");
+
+    // a source the caller knows is gone does not have to wait for the age rule
+    c.release_now();
+    assert_eq!(pool.bytes.load(Ordering::Relaxed), 0);
+    assert_eq!(pool.decoders.load(Ordering::Relaxed), 0);
+    // and asking again decodes from the sync sample rather than failing
+    assert_eq!(index_of(&c.frame(&s, 20_000).expect("frame")), 20);
 }
 
 #[test]
