@@ -7,9 +7,9 @@
 
 use std::sync::mpsc::channel;
 
-use crate::support::{Drive, build, builder, demo_session, driver, start, with_snapshots};
+use crate::support::{Drive, build, builder, demo_session, driver, save_snapshot, start, with_snapshots};
 use egui_kittest::kittest::Queryable as _;
-use filmcraft_ui_egui::FilmcraftApp;
+use filmcraft_ui_egui::{FilmcraftApp, playback_mix};
 use serde_json::{Value, json};
 
 driver!(Driver);
@@ -161,17 +161,22 @@ fn audio_gain_dialog_normalizes_the_selection() {
     assert!(d.ok("ui.inspect", json!({}))["dialogs"].as_array().is_some_and(Vec::is_empty), "dialog closed");
 }
 
-/// #1062: after Stop, the meter must finish its release without pointer events, then let the
-/// window sleep. Run only frames requested by egui; forcing frames would hide the original bug.
+/// #1062: after Stop, the meter must request repaints while it releases, then let the window sleep.
 #[test]
 fn paused_meters_repaint_without_input_and_settle_after_release() {
+    const STEP: f32 = 0.1;
     for workspace in ["Editing", "Audio"] {
-        let mut d = Driver::demo_with_step_dt(Some(0.1));
+        let mut d = Driver::demo_with_step_dt(Some(STEP));
         d.ok("ui.set", json!({"workspace": workspace}));
+        // The app has already aligned its host clock to egui. Move egui ahead of wall time for
+        // this replay, then let kittest advance it by STEP on every frame, including run().
+        let ahead = d.harness.ctx.input(|i| i.time) + 10_000.0;
+        d.harness.input_mut().time = Some(ahead);
+        d.frames(1);
+        d.harness.input_mut().time = None;
         d.ok("ui.playback", json!({"action": "play"}));
         d.frames(10);
-        // Premise: the playback thread has fed the meters. Under a loaded full test run its first samples can arrive
-        // after the tenth frame, so wait for them (up to 40 more frames) instead of assuming ten are enough.
+        // The headless app gets meter samples from the loudness mix after preroll.
         for _ in 0..40 {
             if d.harness.state().meters.values().flatten().any(|meter| meter.level > -90.0) {
                 break;
@@ -181,11 +186,28 @@ fn paused_meters_repaint_without_input_and_settle_after_release() {
         assert!(d.harness.state().meters.values().flatten().any(|meter| meter.level > -90.0), "{workspace}: the demo must feed the meters");
         d.ok("ui.playback", json!({"action": "stop"}));
         assert!(!d.harness.state().playback.playing);
-        d.snapshot(&format!("meters-{workspace}-paused-start"), None);
-        // A slow release after Stop reads as audio still playing: silent within 0.4 s.
-        for _ in 0..4 {
+        let stopped_at = d.harness.ctx.input(|i| i.time);
+        save_snapshot(&mut d, 0, &format!("meters-{workspace}-paused-start.png"));
+        for _ in 0..3 {
             d.harness.step();
+            if d.harness.state().meters.values().flatten().any(|meter| meter.level > -90.0 || meter.peak > -90.0) {
+                assert_eq!(d.harness.output().viewport_output[&egui::ViewportId::ROOT].repaint_delay, std::time::Duration::ZERO);
+            }
         }
+        if workspace == "Audio" {
+            // Publish one last real mix block with no device or worker race. The paused meter
+            // must drain these peaks without letting them restart either bar.
+            let session = &d.harness.state().session;
+            let seq = session.state.active_sequence.expect("demo sequence");
+            let rate = session.active_sequence().expect("demo sequence settings").settings.sample_rate;
+            let mut block = [0.0; 2048];
+            playback_mix(session, seq, rate)(i64::from(rate / 2), &mut block, 2);
+            assert!(block.iter().any(|sample| sample.abs() > 1e-4), "the late mix block must be audible");
+        }
+        d.harness.step();
+        let elapsed = d.harness.ctx.input(|i| i.time) - stopped_at;
+        assert!((elapsed - 0.4).abs() < 1e-6, "{workspace}: expected 0.4 s of virtual time, got {elapsed}");
+        assert!(d.harness.state().session.previews.live.take_meters().is_empty(), "{workspace}: paused meters must drain pending peaks");
         let meters = &d.harness.state().meters;
         assert!(meters.values().flatten().all(|meter| meter.level <= -90.0 && meter.peak <= -90.0), "{workspace}: still falling 0.4 s after Stop");
         // Harness::run follows immediate repaint requests, adding no mouse or keyboard input.
