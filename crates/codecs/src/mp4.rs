@@ -363,7 +363,8 @@ impl Mp4Source {
             // A rate that rounds to zero (one sample per huge duration) can't be divided by.
             let rate = nominal_rate(t.timescale, &t.samples).unwrap_or_default();
             let (assumed, explicit);
-            // `playable` gives a track with a first sample that the file holds
+            // `playable` gives a track with a first sample; a damaged table (see `samples_held`)
+            // can still run it past the file, which reads empty and so states no colour
             let first_sample = || {
                 let s0 = &t.samples[0];
                 filmcraft_media::reader::read_range(&*bytes.0, s0.offset, s0.size as usize)
