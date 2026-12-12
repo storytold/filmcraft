@@ -585,3 +585,25 @@ fn a_pick_through_the_native_file_service_is_answered() {
     assert_eq!(d.app().session.project.items.len(), before + 1, "and the picked file imported");
     assert!(d.app().session.project.items.values().any(|item| item.name == "tone.wav"));
 }
+
+#[test]
+fn file_menu_image_sequence_import_uses_the_shown_bin() {
+    let dir = tempfile::tempdir().unwrap();
+    for n in 1..=3 {
+        image::RgbaImage::from_pixel(16, 9, image::Rgba([n * 40, 0, 0, 255])).save(dir.path().join(format!("plate_{n:03}.png"))).unwrap();
+    }
+    let mut d = Driver::new();
+    let bin = d.exec("file.newBin", json!({"name": "Frames"}))["bin"].as_u64().unwrap();
+    d.ok("ui.menu.invoke", json!({"id": "projectPanel.openBin", "params": {"bin": bin, "how": "inPlace"}}));
+    let requests = d.files.requests().len();
+    let before = d.app().session.project.items.len();
+    d.ok("ui.menu.invoke", json!({"id": "file.importImageSequence", "params": {}}));
+    d.wait_until("image sequence picker", |d| d.files.requests().len() > requests);
+    d.answer(Picked::Paths(vec![dir.path().join("plate_001.png")]));
+    d.wait_until("image sequence imported", |d| d.app().session.project.items.len() > before);
+    let project = &d.app().session.project;
+    let [filmcraft_project::BinEntry::Item(id)] = project.root.find_bin(filmcraft_project::BinId(bin)).unwrap().children.as_slice() else {
+        panic!("the imported image sequence belongs to the shown bin");
+    };
+    assert_eq!(project.item(*id).unwrap().as_media().unwrap().info.kind, filmcraft_media::MediaKind::ImageSequence);
+}

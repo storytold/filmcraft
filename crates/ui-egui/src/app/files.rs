@@ -139,9 +139,12 @@ impl FilmcraftApp {
             }
             // File or Project panel ▸ Import Image Sequence: choose the first numbered still.
             "file.importImageSequence" => {
-                let params = json!({"bin": params.get("bin")});
+                let bin = params.get("bin").cloned();
                 let request = PickRequest::open("import").filter(tl!("Media"), filmcraft_media::STILL_EXTENSIONS);
-                self.pick(request, move |app, picked| run_on_first(app, &picked, "file.importImageSequence", params))
+                self.pick(request, move |app, picked| {
+                    let bin = bin.unwrap_or_else(|| json!(app.import_bin().0));
+                    run_on_first(app, &picked, "file.importImageSequence", json!({"bin": bin}));
+                })
             }
             "file.saveAs" | "file.save" | "file.saveCopy" => {
                 let suggested =
