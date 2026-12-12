@@ -643,7 +643,6 @@ impl Exporter {
         let q = self.project.sequence(self.seq).ok_or(ExportError::NoSequence)?;
         let start = self.pipe.rate.frame_at(q.settings.frame_rate.tick_of(q.start_timecode)).saturating_add(self.f0);
         Ok((start, q.settings.drop_frame))
-
     }
 
     /// Create the muxer and its tracks (after the first batch was encoded).
