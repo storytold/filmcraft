@@ -182,6 +182,8 @@ impl FilmcraftApp {
             self.scrub.last_move = now;
             return;
         }
+        // The device can still call the previous mixer, even if this source has no audio.
+        self.scrub.grain.lock().unwrap_or_else(PoisonError::into_inner).end(self.scrub.ramp);
         let mix: Box<dyn FnMut(i64, &mut [f32], usize) + Send> = match sound {
             Sound::Sequence(id) => Box::new(crate::playback_mix(&self.session, id, sr)),
             Sound::Source(id) => {
@@ -189,8 +191,6 @@ impl FilmcraftApp {
                 mix
             }
         };
-        // The device may still call the previous mixer until its worker installs the new callback.
-        self.scrub.grain.lock().unwrap_or_else(PoisonError::into_inner).end(self.scrub.ramp);
         self.scrub.grain = Arc::new(Mutex::new(grain));
         self.scrub.ramp = ((RAMP_S * sr as f64) as i64).max(1);
         self.scrub.last_move = now;
@@ -474,6 +474,23 @@ mod tests {
         // The device can still call the previous mixer before its worker installs the replacement.
         assert!(run(&mut program, 4800).iter().all(|s| *s == 0.0), "the pending Program grain was cancelled");
         assert!(loudness(&fill) > 0.0, "the Source callback still has its grain");
+    }
+
+    #[test]
+    fn scrubbing_a_video_only_clip_ends_the_pending_grain() {
+        let (mut app, fill) = app(false);
+        let items = &app.session.project.items;
+        let audible = items.values().find(|i| i.as_media().is_some_and(|m| m.info.has_audio())).unwrap().id;
+        let silent = items.values().find(|i| i.id != audible && i.as_media().is_some_and(|m| m.info.has_video())).unwrap().id;
+        Arc::make_mut(&mut app.session.project).item_mut(silent).unwrap().as_media_mut().unwrap().info.audio_streams.clear();
+        for (i, item) in [audible, silent].into_iter().enumerate() {
+            app.session.execute("source.open", serde_json::json!({"item": item.0})).unwrap();
+            let now = i as f64 * 0.1;
+            app.scrub_tick(now, true, true);
+            app.session.execute("source.setPlayhead", serde_json::json!({"time": Tick::from_seconds_f64(1.0).0})).unwrap();
+            assert!(app.scrub_tick(now + 0.02, true, true));
+        }
+        assert_eq!(loudness(&fill), 0.0, "a late device callback must be silent on the video-only clip");
     }
 
     /// An output that counts how often it is told to play.
