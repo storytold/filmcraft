@@ -6,7 +6,7 @@
 //! (Breakout to Mono, Extract Audio) and Replace With Clip.
 //!
 //! Every command mutates through `Session::edit` / `edit_sequence`, so it is one undo step.
-//! [`apply_layout`] places these commands (and a few existing ones) in Premiere's menu order.
+//! `apply_layout` places these commands (and a few existing ones) in Premiere's menu order.
 
 use std::collections::{BTreeMap, BTreeSet};
 

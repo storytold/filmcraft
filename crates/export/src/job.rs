@@ -70,12 +70,13 @@ use filmcraft_time::FrameRate;
 use rayon::prelude::*;
 
 use crate::audio_out::AudioOut;
+use crate::mkv_out::{EncodedAudio, MkvMux};
 use crate::mxf_out::{MxfMux, MxfSetup};
 use crate::pipeline::Pipeline;
-use crate::settings::{AudioCodec, BitrateMode};
+use crate::settings::{AudioCodec, BitrateMode, HardwareEncoding};
 use crate::{
     AudioEncoder, ColorSignal, EncodedPacket, EncoderFactory, EncoderFrame, ExportError, ExportSettings, Format, H264Pass, Out, PrepareAhead, Progress, Report,
-    Result, Stage, VideoEncoder, audio_factories, export_range, frame_span, note_stage, timed, video_factories,
+    Result, Stage, VideoEncoder, audio_factories, export_range, frame_span, note_stage, take_hw_encode_decline, timed, video_factories,
 };
 
 /// Output frames per interleaved group: the video packets of these frames, then the audio up to
@@ -87,12 +88,18 @@ pub const INTERLEAVE: i64 = 16;
 /// the one being rendered), see [`overlap_batch`].
 pub const IN_FLIGHT_BUDGET: u64 = 1 << 29;
 
-/// One rendered picture: straight RGBA8, or for HDR exports the encoded R'G'B' floats.
+/// One rendered picture: straight RGBA8, or the encoded R'G'B' floats ([`Pipeline::frame`]).
 type Frame = (Vec<u8>, Vec<f32>);
 
-/// Bytes of one [`Frame`] of a `w` x `h` export (RGBA8, or three f32 per pixel for HDR).
-pub(crate) fn frame_bytes(w: u32, h: u32, hdr: bool) -> u64 {
-    u64::from(w).saturating_mul(u64::from(h)).saturating_mul(if hdr { 12 } else { 4 })
+/// Bytes of one [`Frame`] of a `w` x `h` export: RGBA8 (4 per pixel), three f32 per pixel for float
+/// frames, or both (16) for a float frame that also keeps its RGBA8 ([`Pipeline::keeps_rgba_with_floats`]).
+pub(crate) fn frame_bytes(w: u32, h: u32, float: bool, keeps_rgba: bool) -> u64 {
+    let per_pixel = match (float, keeps_rgba) {
+        (false, _) => 4,
+        (true, false) => 12,
+        (true, true) => 16,
+    };
+    u64::from(w).saturating_mul(u64::from(h)).saturating_mul(per_pixel)
 }
 
 /// Frames per batch when two batches are in flight: `batch` (what a sequential export would use),
@@ -126,7 +133,7 @@ fn render_batch(pipe: &Pipeline, f: i64, end: i64, sources: &dyn SourceProvider,
             }
             if let Some(prepare) = prepare {
                 let index = u64::try_from(fi - f0).unwrap_or(u64::MAX);
-                prepare(&EncoderFrame { width: pipe.w, height: pipe.h, rgba: &frame.0, hdr: pipe.hdr_out.then_some(frame.1.as_slice()), index });
+                prepare(&EncoderFrame { width: pipe.w, height: pipe.h, rgba: &frame.0, hdr: pipe.float_frames.then_some(frame.1.as_slice()), index });
             }
             frame
         })
@@ -177,12 +184,16 @@ pub struct Exporter {
     measured: bool,
     /// The first pass of a two-pass encode is running.
     first_pass: bool,
+    /// For the report: the software encoder ran where a hardware one was asked for ([`software_fallback`]).
+    warnings: Vec<String>,
     /// Encoded video packets not written yet (the current [`INTERLEAVE`] group).
     queued: Vec<EncodedPacket>,
     /// Created after the first group was encoded (encoders may finalise their codec config then).
     mux: Option<Mp4Writer<Out>>,
     /// MXF exports write through this instead of `mux`.
     mxf: Option<MxfMux>,
+    /// Matroska exports write through this instead of `mux`.
+    mkv: Option<MkvMux>,
     seq: ItemId,
     project: Arc<Project>,
     vt: usize,
@@ -198,23 +209,62 @@ pub fn stepped(format: Format) -> bool {
     )
 }
 
+/// The sample description of a timecode track at `rate` (QuickTime File Format `tmcd`: flag 1
+/// drop frame, flag 2 wraps at 24 hours), carrying `reel` as its source name. `None` for a rate
+/// it can't describe.
+/// Whether a QuickTime timecode track can count frames at `rate`: its frames-per-second field is
+/// one byte, so rates above 255 fps have none.
+pub fn timecode_track_supported(rate: FrameRate) -> bool {
+    timecode_config(rate, false, "").is_some()
+}
+
+fn timecode_config(rate: FrameRate, drop_frame: bool, reel: &str) -> Option<filmcraft_isobmff::TimecodeConfig> {
+    let rate = rate.sane();
+    Some(filmcraft_isobmff::TimecodeConfig {
+        flags: u32::from(drop_frame) | 2,
+        timescale: u32::try_from(rate.num).ok().filter(|n| *n > 0)?,
+        frame_duration: u32::try_from(rate.den).ok().filter(|d| *d > 0)?,
+        frames_per_second: u8::try_from(rate.timecode_base()).ok()?,
+        start_frame: None,
+        name: (!reel.is_empty()).then(|| reel.to_string()),
+    })
+}
+
 /// Whether an export is HDR: an HDR working space, SDR not asked for, and a format whose encoder
-/// writes HDR (`hdr_available` says so for H.265, which has no built-in encoder).
+/// writes HDR (`hdr_available` says so for H.265 and AV1, which have no built-in encoder).
 pub(crate) fn hdr_output(working_hdr: bool, sdr: bool, format: Format, hdr_available: impl Fn(Format) -> bool) -> bool {
     working_hdr
         && !sdr
         && match format {
             Format::H264 | Format::ProRes | Format::DnxHr | Format::Apv => true,
-            Format::Hevc => hdr_available(Format::Hevc),
+            Format::Hevc | Format::Av1 => hdr_available(format),
             _ => false,
         }
 }
 
-fn make_venc(settings: &ExportSettings, w: u32, h: u32, rate: FrameRate) -> Result<Box<dyn VideoEncoder>> {
+fn make_venc(settings: &ExportSettings, w: u32, h: u32, rate: FrameRate) -> Result<(Box<dyn VideoEncoder>, Option<String>)> {
     pick_encoder(&video_factories().read().unwrap_or_else(|e| e.into_inner()).clone(), settings.video_format(), w, h, rate, settings)
 }
 
-/// Pick the encoder for an export: the first registered factory that takes it.
+/// What the report says when FilmCraft's own encoder runs where a hardware one was asked for (H.264
+/// with Hardware encoding Auto) or declined the export (`declined`: which one and why). `None` when
+/// a hardware encoder runs, or none was asked for.
+fn software_fallback(settings: &ExportSettings, venc: &dyn VideoEncoder, declined: Option<String>) -> Option<String> {
+    if venc.hardware().is_some() {
+        return None;
+    }
+    let format = settings.video_format();
+    match declined {
+        Some(why) => Some(format!("hardware encoding declined ({why}); the software {} encoder ran", format.label())),
+        None if format == Format::H264 && settings.hardware_encoding == HardwareEncoding::Auto => {
+            Some("hardware encoding is Auto, but no hardware H.264 encoder is available here; the software encoder ran".into())
+        }
+        None => None,
+    }
+}
+
+/// Pick the encoder for an export: the first registered factory that takes it, and which hardware
+/// encoder declined the export before it and why, if one did ([`crate::note_hw_encode_declined_by`]).
 ///
 /// A factory answers in one of three ways: it takes the export (`Some(Ok(..))`), it is not its
 /// job (`None`), or it is its job and it failed (`Some(Err(..))`). **A failure must not stop the
@@ -222,11 +272,20 @@ fn make_venc(settings: &ExportSettings, w: u32, h: u32, rate: FrameRate) -> Resu
 /// otherwise the software encoder"), and for H.265 there is no software encoder at all, so the
 /// next factory may be the only one that can take the export. When no factory takes it, the
 /// first failure is what the user is told — the same message as before.
-fn pick_encoder(factories: &[EncoderFactory], format: Format, w: u32, h: u32, rate: FrameRate, settings: &ExportSettings) -> Result<Box<dyn VideoEncoder>> {
+fn pick_encoder(
+    factories: &[EncoderFactory],
+    format: Format,
+    w: u32,
+    h: u32,
+    rate: FrameRate,
+    settings: &ExportSettings,
+) -> Result<(Box<dyn VideoEncoder>, Option<String>)> {
+    // a reason left on this thread by an earlier request is not this export's
+    let _ = take_hw_encode_decline();
     let mut first_failure: Option<ExportError> = None;
     for fac in factories {
         match fac(format, w, h, rate, settings) {
-            Some(Ok(enc)) => return Ok(enc),
+            Some(Ok(enc)) => return Ok((enc, take_hw_encode_decline())),
             Some(Err(e)) if first_failure.is_none() => first_failure = Some(e),
             Some(Err(_)) => {}
             None => {}
@@ -273,8 +332,13 @@ impl Exporter {
             progress.total.store(nframes * if two_pass { 2 } else { 1 }, Ordering::Relaxed);
             progress.set_status(format!("Exporting {} frames ({})", nframes, settings.format.label()));
         }
-        let venc = make_venc(&settings, pipe.w, pipe.h, pipe.rate)?;
-        let brand = if settings.format.is_mp4_with(settings.multiplexer) { Brand::Mp4 } else { Brand::Mov };
+        let (venc, declined) = make_venc(&settings, pipe.w, pipe.h, pipe.rate)?;
+        log::info!("{} export: {} encoder", settings.video_format().label(), venc.hardware().unwrap_or("software"));
+        let warnings: Vec<String> = software_fallback(&settings, venc.as_ref(), declined).into_iter().collect();
+        for w in &warnings {
+            log::warn!("{w}");
+        }
+        let brand = if settings.format.is_mp4_with(settings.effective_multiplexer()) { Brand::Mp4 } else { Brand::Mov };
         let audio = if settings.has_audio() { Some(AudioOut::new(project.clone(), seq, &settings, range)?) } else { None };
         let aenc: Option<Box<dyn AudioEncoder>> = match (&audio, settings.audio_codec()) {
             (Some(a), AudioCodec::Aac) => {
@@ -302,9 +366,11 @@ impl Exporter {
             audio,
             measured,
             first_pass: two_pass,
+            warnings,
             queued: Vec::new(),
             mux: None,
             mxf: None,
+            mkv: None,
             seq,
             project: project.clone(),
             vt: 0,
@@ -359,7 +425,11 @@ impl Exporter {
     /// Frames in the next batch, bounded before Rayon can steal nested frame tasks.
     fn batch_len(&self) -> i64 {
         let batch = self.pipe.render_batch_limit(self.batch);
-        if self.overlapping() { overlap_batch(batch, frame_bytes(self.pipe.w, self.pipe.h, self.pipe.hdr_out), self.budget) } else { batch }
+        if self.overlapping() {
+            overlap_batch(batch, frame_bytes(self.pipe.w, self.pipe.h, self.pipe.float_frames, self.pipe.keeps_rgba_with_floats()), self.budget)
+        } else {
+            batch
+        }
     }
 
     fn sample_at_frame(&self, f: i64, sr: u32) -> i64 {
@@ -367,6 +437,17 @@ impl Exporter {
     }
 
     fn write_audio(&mut self, planar: Option<Vec<Vec<f32>>>) -> Result<()> {
+        if let Some(m) = self.mkv.as_mut() {
+            let Some(buf) = planar else { return Ok(()) };
+            return match self.aenc.as_mut() {
+                Some(enc) => {
+                    let n = enc.frame_size();
+                    let aus: Vec<(Vec<u8>, u32)> = enc.encode(&buf)?.into_iter().map(|au| (au, n)).collect();
+                    m.write_encoded_audio(&aus)
+                }
+                None => m.write_audio(&buf),
+            };
+        }
         if let Some(m) = self.mxf.as_mut() {
             return match planar {
                 Some(buf) => m.write_audio(&buf),
@@ -398,6 +479,9 @@ impl Exporter {
     }
 
     fn write_video(&mut self, packets: Vec<EncodedPacket>) -> Result<()> {
+        if let Some(m) = self.mkv.as_mut() {
+            return m.write_video(packets);
+        }
         if let Some(m) = self.mxf.as_mut() {
             return m.write_video(packets);
         }
@@ -409,13 +493,37 @@ impl Exporter {
         Ok(())
     }
 
+    /// Start timecode of the first exported frame, at the output rate, and whether the sequence
+    /// counts it drop-frame.
+    fn start_timecode(&self) -> Result<(i64, bool)> {
+        let q = self.project.sequence(self.seq).ok_or(ExportError::NoSequence)?;
+        let start = self.pipe.rate.frame_at(q.settings.frame_rate.tick_of(q.start_timecode)).saturating_add(self.f0);
+        Ok((start, q.settings.drop_frame))
+    }
+
     /// Create the muxer and its tracks (after the first batch was encoded).
     fn open_mux(&mut self) -> Result<()> {
+        if self.settings.effective_multiplexer() == crate::Multiplexer::Mkv {
+            let name = self.project.item(self.seq).map(|i| i.name.clone()).unwrap_or_default();
+            let audio_entry = self.aenc.as_ref().map(|a| a.sample_entry());
+            let encoded = match (self.aenc.as_deref(), audio_entry.as_ref()) {
+                (Some(enc), Some(entry)) => Some(EncodedAudio { entry, frame_size: enc.frame_size(), priming: enc.priming() }),
+                _ => None,
+            };
+            self.mkv = Some(MkvMux::new(
+                &self.settings,
+                &name,
+                self.pipe.w,
+                self.pipe.h,
+                self.pipe.rate,
+                &self.venc.sample_entry(),
+                self.audio.as_ref().map(|a| (a.sr, a.channels as u32)),
+                encoded,
+                self.venc.media_start().unwrap_or(0),
+            )?);
+            return Ok(());
+        }
         if self.settings.format.is_mxf() {
-            let q = self.project.sequence(self.seq).ok_or(ExportError::NoSequence)?;
-            // start timecode of the first exported frame, at the output rate
-            let seq_rate = q.settings.frame_rate;
-            let start = self.pipe.rate.frame_at(seq_rate.tick_of(q.start_timecode)) + self.f0;
             let name = self.project.item(self.seq).map(|i| i.name.clone()).unwrap_or_default();
             self.mxf = Some(MxfMux::new(MxfSetup {
                 settings: &self.settings,
@@ -424,7 +532,7 @@ impl Exporter {
                 height: self.pipe.h,
                 rate: self.pipe.rate,
                 audio: self.audio.as_ref().map(|a| (a.sr, a.channels)),
-                timecode: (start, q.settings.drop_frame),
+                timecode: self.start_timecode()?,
             })?);
             return Ok(());
         }
@@ -435,6 +543,14 @@ impl Exporter {
         let mut vcfg = TrackConfig::new(self.venc.sample_entry(), self.venc.timescale());
         vcfg.media_start = self.venc.media_start();
         self.vt = mux.add_track(vcfg).map_err(|e| ExportError::Io(e.to_string()))?;
+        if self.settings.timecode_track {
+            let (start, drop) = self.start_timecode()?;
+            let rate = self.pipe.rate;
+            let tc = timecode_config(rate, drop && rate.supports_drop_frame(), &self.settings.reel_name)
+                .ok_or_else(|| ExportError::Unsupported(format!("a timecode track can't describe {}/{} fps", rate.num, rate.den)))?;
+            let start = u32::try_from(start).map_err(|_| ExportError::Unsupported(format!("start timecode frame {start} doesn't fit a timecode track")))?;
+            mux.add_timecode_track(self.vt, tc, start).map_err(|e| ExportError::Io(e.to_string()))?;
+        }
         self.at = match (&self.audio, &self.aenc) {
             (None, _) => None,
             (Some(a), Some(enc)) => {
@@ -492,7 +608,8 @@ impl Exporter {
             let _ = self.venc.flush()?;
             let stats = self.venc.pass_stats().ok_or_else(|| ExportError::Encode("two-pass statistics missing".into()))?;
             self.settings.h264_pass = H264Pass::Second(stats);
-            self.venc = make_venc(&self.settings, self.pipe.w, self.pipe.h, self.pipe.rate)?;
+            // the same request as the analysis pass's: a hardware encoder declines it again, already reported
+            self.venc = make_venc(&self.settings, self.pipe.w, self.pipe.h, self.pipe.rate)?.0;
             self.first_pass = false;
             self.next = self.f0;
             return Ok(Step::Progress);
@@ -502,13 +619,19 @@ impl Exporter {
         if filmcraft_media::pending::take() {
             return Ok(Step::Pending);
         }
-        if self.mux.is_none() && self.mxf.is_none() {
+        if self.mux.is_none() && self.mxf.is_none() && self.mkv.is_none() {
             self.open_mux()?;
         }
         let mut tail = std::mem::take(&mut self.queued);
         tail.extend(self.venc.flush()?);
         self.write_video(tail)?;
         self.write_audio(mixed)?;
+        if let Some(m) = self.mkv.as_mut()
+            && let Some(a) = self.aenc.as_mut()
+        {
+            let aus = a.flush_timed()?;
+            m.write_encoded_audio(&aus)?;
+        }
         if let (Some(at), Some(a)) = (self.at, self.aenc.as_mut()) {
             let mux = self.mux.as_mut().ok_or_else(|| ExportError::Encode("internal: the container writer was not created".into()))?;
             for (au, duration) in a.flush_timed()? {
@@ -518,15 +641,18 @@ impl Exporter {
                 mux.set_sample_entry(at, entry).map_err(|e| ExportError::Io(e.to_string()))?;
             }
         }
-        let (bytes, extra_files) = match self.mxf.take() {
+        let (bytes, extra_files) = match self.mkv.take() {
             Some(m) => m.finish(&self.settings)?,
-            None => {
-                let mux = self.mux.take().ok_or_else(|| ExportError::Encode("internal: the container writer was not created".into()))?;
-                // Upload services and progressive players need the MP4 metadata before media.
-                // The muxer relocates data in bounded chunks and adjusts every sample offset.
-                let w = if self.brand == Brand::Mp4 { mux.finish_faststart() } else { mux.finish() }.map_err(|e| ExportError::Io(e.to_string()))?;
-                (w.finish(&self.settings)?, Vec::new())
-            }
+            None => match self.mxf.take() {
+                Some(m) => m.finish(&self.settings)?,
+                None => {
+                    let mux = self.mux.take().ok_or_else(|| ExportError::Encode("internal: the container writer was not created".into()))?;
+                    // Upload services and progressive players need the MP4 metadata before media.
+                    // The muxer relocates data in bounded chunks and adjusts every sample offset.
+                    let w = if self.brand == Brand::Mp4 { mux.finish_faststart() } else { mux.finish() }.map_err(|e| ExportError::Io(e.to_string()))?;
+                    (w.finish(&self.settings)?, Vec::new())
+                }
+            },
         };
         note_stage(Stage::Finish, finishing.elapsed());
         let secs = self.t0.elapsed().as_secs_f64();
@@ -542,6 +668,8 @@ impl Exporter {
             bytes,
             render_fps: nframes as f64 / secs.max(1e-6),
             extra_files,
+            encoder: Some(self.venc.hardware().unwrap_or("software").to_string()),
+            warnings: std::mem::take(&mut self.warnings),
         }))
     }
 
@@ -643,7 +771,7 @@ impl Exporter {
             self.queued.extend(packets);
             if cuts.contains(&(fi + 1)) {
                 timed(Stage::Mux, || -> Result<()> {
-                    if self.mux.is_none() && self.mxf.is_none() {
+                    if self.mux.is_none() && self.mxf.is_none() && self.mkv.is_none() {
                         self.open_mux()?;
                     }
                     let packets = std::mem::take(&mut self.queued);
@@ -663,7 +791,7 @@ impl Exporter {
                 width: self.pipe.w,
                 height: self.pipe.h,
                 rgba,
-                hdr: self.pipe.hdr_out.then_some(hdr.as_slice()),
+                hdr: self.pipe.float_frames.then_some(hdr.as_slice()),
                 index: (f - self.f0) as u64 + k as u64,
             };
             packets.extend(self.venc.encode(&fr)?);
@@ -696,11 +824,22 @@ mod tests {
     }
 
     fn takes(_: Format, _: u32, _: u32, _: FrameRate, _: &ExportSettings) -> Option<Result<Box<dyn VideoEncoder>>> {
-        Some(Ok(Box::new(Dummy)))
+        Some(Ok(Box::new(Dummy(None))))
     }
 
-    /// An encoder that writes nothing; the walk only needs something that can be handed back.
-    struct Dummy;
+    fn takes_in_hardware(_: Format, _: u32, _: u32, _: FrameRate, _: &ExportSettings) -> Option<Result<Box<dyn VideoEncoder>>> {
+        Some(Ok(Box::new(Dummy(Some("NVENC")))))
+    }
+
+    /// A hardware encoder that does not take the export, as NVENC declines a two-pass one.
+    fn declines(_: Format, _: u32, _: u32, _: FrameRate, _: &ExportSettings) -> Option<Result<Box<dyn VideoEncoder>>> {
+        crate::note_hw_encode_declined_by("NVENC", "two-pass VBR");
+        None
+    }
+
+    /// An encoder that writes nothing; the walk only needs something that can be handed back. It
+    /// says it is the hardware encoder it names, if any.
+    struct Dummy(Option<&'static str>);
 
     impl VideoEncoder for Dummy {
         fn sample_entry(&self) -> SampleEntry {
@@ -715,11 +854,22 @@ mod tests {
         fn flush(&mut self) -> Result<Vec<EncodedPacket>> {
             Ok(Vec::new())
         }
+        fn hardware(&self) -> Option<&'static str> {
+            self.0
+        }
+    }
+
+    /// The encoder a walk took, and the decline it reported.
+    fn taken(r: Result<(Box<dyn VideoEncoder>, Option<String>)>) -> (Box<dyn VideoEncoder>, Option<String>) {
+        match r {
+            Ok(t) => t,
+            Err(e) => panic!("the walk took no encoder: {e}"),
+        }
     }
 
     /// The error of a walk that took no encoder. `Box<dyn VideoEncoder>` is not `Debug`, so this
     /// is not `expect_err`.
-    fn error_of(r: Result<Box<dyn VideoEncoder>>) -> ExportError {
+    fn error_of(r: Result<(Box<dyn VideoEncoder>, Option<String>)>) -> ExportError {
         match r {
             Ok(_) => panic!("the walk took an encoder"),
             Err(e) => e,
@@ -750,27 +900,71 @@ mod tests {
         assert!(e.to_string().contains("encoder not available yet"), "{e}");
     }
 
+    /// NVENC declined a two-pass H.264 export with Hardware encoding Auto and the software encoder
+    /// took it: the export said nothing, so its file read as NVENC's. Now the walk hands back the
+    /// reason, once, and the report says the software encoder ran and why.
+    #[test]
+    fn a_hardware_encoder_that_declines_is_reported_with_its_reason() {
+        let auto = ExportSettings { format: Format::H264, hardware_encoding: HardwareEncoding::Auto, ..Default::default() };
+        let (venc, declined) = taken(pick_encoder(&[factory(declines), factory(takes)], Format::H264, 64, 64, FrameRate::FPS_24, &auto));
+        assert_eq!(venc.hardware(), None, "the software encoder took it");
+        assert_eq!(declined.as_deref(), Some("NVENC: two-pass VBR"));
+        let warning = software_fallback(&auto, venc.as_ref(), declined);
+        assert_eq!(warning.as_deref(), Some("hardware encoding declined (NVENC: two-pass VBR); the software H.264 encoder ran"));
+        // the reason belonged to that walk: the next one starts without it
+        let (venc, declined) = taken(pick_encoder(&[factory(takes)], Format::H264, 64, 64, FrameRate::FPS_24, &auto));
+        assert_eq!(declined, None);
+        // and with no hardware encoder at all (no driver), Auto still says the software encoder ran
+        let warning = software_fallback(&auto, venc.as_ref(), declined);
+        assert_eq!(warning.as_deref(), Some("hardware encoding is Auto, but no hardware H.264 encoder is available here; the software encoder ran"));
+    }
+
+    /// A hardware encoder that runs, or an export that asked for none, has nothing to warn about.
+    #[test]
+    fn no_warning_when_hardware_runs_or_was_not_asked_for() {
+        let auto = ExportSettings { format: Format::H264, hardware_encoding: HardwareEncoding::Auto, ..Default::default() };
+        let (venc, declined) = taken(pick_encoder(&[factory(takes_in_hardware), factory(takes)], Format::H264, 64, 64, FrameRate::FPS_24, &auto));
+        assert_eq!(venc.hardware(), Some("NVENC"));
+        assert_eq!(software_fallback(&auto, venc.as_ref(), declined), None);
+        // Hardware encoding Off (the default), or Auto on a format no hardware encoder takes
+        let (venc, _) = taken(pick_encoder(&[factory(takes)], Format::H264, 64, 64, FrameRate::FPS_24, &auto));
+        let off = ExportSettings { format: Format::H264, ..Default::default() };
+        let prores = ExportSettings { format: Format::ProRes, hardware_encoding: HardwareEncoding::Auto, ..Default::default() };
+        assert_eq!(software_fallback(&off, venc.as_ref(), None), None);
+        assert_eq!(software_fallback(&prores, venc.as_ref(), None), None);
+    }
+
     #[test]
     fn frame_bytes_by_format() {
-        assert_eq!(frame_bytes(1920, 1080, false), 1920 * 1080 * 4);
-        assert_eq!(frame_bytes(3840, 2160, true), 3840 * 2160 * 12);
-        assert_eq!(frame_bytes(u32::MAX, u32::MAX, true), u64::MAX, "saturates");
-        assert_eq!(frame_bytes(0, 1080, false), 0);
+        // (what, width, height, float frames, RGBA8 kept next to the floats, bytes)
+        let cases: [(&str, u32, u32, bool, bool, u64); 6] = [
+            ("RGBA8", 1920, 1080, false, false, 1920 * 1080 * 4),
+            ("RGBA8 ignores the RGBA8 flag", 1920, 1080, false, true, 1920 * 1080 * 4),
+            ("floats", 3840, 2160, true, false, 3840 * 2160 * 12),
+            ("floats and RGBA8 for alpha", 1920, 1080, true, true, 1920 * 1080 * 16),
+            ("saturates", u32::MAX, u32::MAX, true, true, u64::MAX),
+            ("empty", 0, 1080, false, false, 0),
+        ];
+        for (what, w, h, float, rgba, bytes) in cases {
+            assert_eq!(frame_bytes(w, h, float, rgba), bytes, "{what}");
+        }
     }
 
     #[test]
     fn the_overlap_batch_fits_the_memory_budget() {
         let budget = IN_FLIGHT_BUDGET;
         // 1080p keeps the full 16 frames, 4K SDR (33 MB a frame) 8 + 8 in flight (2 x 8 x 33 MB = 512 MiB)
-        assert_eq!(overlap_batch(16, frame_bytes(1920, 1080, false), budget), 16);
-        assert_eq!(overlap_batch(16, frame_bytes(3840, 2160, false), budget), 8);
-        // 4K HDR (100 MB a frame): 256 MiB per batch is 2 frames, not 16
-        let hdr4k = frame_bytes(3840, 2160, true);
-        let n = overlap_batch(16, hdr4k, budget);
-        assert_eq!(n, 2);
-        assert!(2 * n as u64 * hdr4k <= budget);
+        assert_eq!(overlap_batch(16, frame_bytes(1920, 1080, false, false), budget), 16);
+        assert_eq!(overlap_batch(16, frame_bytes(3840, 2160, false, false), budget), 8);
+        // 4K HDR (100 MB a frame): 256 MiB per batch is 2 frames, not 16; 1080p ProRes 4444 with alpha
+        // (floats and RGBA8, 33 MB a frame) 8, not the 10 the floats alone would allow
+        for (what, bytes, frames) in [("4K HDR", frame_bytes(3840, 2160, true, false), 2), ("1080p alpha", frame_bytes(1920, 1080, true, true), 8)] {
+            let n = overlap_batch(16, bytes, budget);
+            assert_eq!(n, frames, "{what}");
+            assert!(2 * n as u64 * bytes <= budget, "{what}");
+        }
         // 8K HDR: one frame at a time, even though two do not fit (never fewer than one)
-        assert_eq!(overlap_batch(16, frame_bytes(7680, 4320, true), budget), 1);
+        assert_eq!(overlap_batch(16, frame_bytes(7680, 4320, true, false), budget), 1);
         // a smaller batch (web: 1) is never raised, a degenerate one is one frame
         assert_eq!(overlap_batch(1, 4, budget), 1);
         assert_eq!(overlap_batch(0, 4, budget), 1);

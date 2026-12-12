@@ -63,6 +63,10 @@ impl<F: Fn(ItemId) -> Option<SharedSource> + Sync> SourceProvider for F {
 /// has one: the editor refuses the edit).
 pub const MAX_NEST_DEPTH: u32 = 8;
 
+/// Largest factor effect sizes (blur radii, median windows…) are scaled up by for a layer decoded
+/// larger than its stored media size. Real layers are decoded at or below the source size.
+pub(crate) const MAX_EFFECT_PX_SCALE: f32 = 16.0;
+
 #[derive(Clone, Copy, Debug)]
 pub struct RenderOptions {
     /// Output scale relative to the sequence frame size (1.0 = full, 0.5 = ½ resolution…).
@@ -346,6 +350,7 @@ fn adjustment_layer(project: &Project, seq: &Sequence, item: &TrackItem, t: Tick
     let cx = effects::FxCtx {
         t: mt,
         px_scale: opts.scale,
+        mask_scale: opts.scale,
         seconds: (t - item.start).seconds(),
         timecode: tc,
         clip_name: &item.name,
@@ -507,6 +512,48 @@ pub fn motion_matrix(seq: &Sequence, item: &TrackItem, src: (u32, u32), src_par:
     ))
 }
 
+/// Where a render with effects places the clip's own pixels: [`motion_matrix`], with Auto Reframe's
+/// cover on the sequence's aspect ([`reframe_cover`]). Source pixels to sequence pixels. Overlays
+/// drawn on those pixels (mask outlines, Corner Pin's corners) and clicks on the picture use it;
+/// Motion's own box keeps [`motion_matrix`]. An adjustment layer's frame renders through Motion
+/// alone, with no cover.
+pub fn layer_matrix(project: &Project, seq: &Sequence, item: &TrackItem, src: (u32, u32), src_par: Option<(u32, u32)>, mt: Tick) -> Affine {
+    let motion = motion_matrix(seq, item, src, src_par, mt);
+    if is_adjustment(project, item) { motion } else { reframe_cover(seq, item, src, motion) }
+}
+
+/// The placement of a clip whose Auto Reframe follows the sequence's aspect
+/// ([`vfx::reframes_to_sequence`]), for rendering with effects: `motion` ([`motion_matrix`]) scaled
+/// up about the source's centre, just enough for the picture to cover the whole frame and never
+/// below Motion's own scale. The effect puts the subject at that centre, so it lands where
+/// Position puts it, as after Fill Frame. Every frame corner is mapped back into the source, so
+/// Rotation, Position, a non-uniform Scale and pixel aspects are all counted. The effect then picks
+/// the window that shows. Other clips, and a frame centre off the picture, keep `motion`.
+pub(crate) fn reframe_cover(seq: &Sequence, item: &TrackItem, src: (u32, u32), motion: Affine) -> Affine {
+    if !vfx::reframes_to_sequence(item) {
+        return motion;
+    }
+    let Some(inv) = motion.inverse() else { return motion };
+    let (sw, sh) = (seq.settings.width as f64, seq.settings.height as f64);
+    let (w, h) = (src.0 as f64, src.1 as f64);
+    let c = inv.apply(Vec2::new(sw / 2.0, sh / 2.0));
+    if !(c.x > 0.0 && c.x < w && c.y > 0.0 && c.y < h) {
+        return motion;
+    }
+    // scaled by k about the centre m, a corner mapped back to q lands at m + (q − m) / k: inside
+    // the source when k is at least the share of the half width (or height) it needs
+    let m = Vec2::new(w / 2.0, h / 2.0);
+    let mut k: f64 = 1.0;
+    for corner in [Vec2::new(0.0, 0.0), Vec2::new(sw, 0.0), Vec2::new(0.0, sh), Vec2::new(sw, sh)] {
+        let q = inv.apply(corner);
+        k = k.max((q.x - m.x).abs() / m.x).max((q.y - m.y).abs() / m.y);
+    }
+    if !k.is_finite() || k <= 1.0 {
+        return motion;
+    }
+    motion.then_apply(&Affine::translate(m.x, m.y).then_apply(&Affine::scale(k, k)).then_apply(&Affine::translate(-m.x, -m.y)))
+}
+
 /// Render one track item's layer at timeline time `t` into a canvas-sized image.
 /// Returns (layer, opacity, blend).
 pub(crate) fn item_layer(
@@ -556,6 +603,7 @@ pub(crate) fn item_layer_ex(
     let mt = item.effect_time_at(t);
     let src_size = source_size(project, item.item)?;
     let motion = motion_matrix(seq, item, src_size, source_par(project, item.item), mt);
+    let motion = if opts.effects { reframe_cover(seq, item, src_size, motion) } else { motion };
     // How many output pixels one source pixel covers → request a reduced frame when possible.
     let lin = ((motion.a * motion.a + motion.b * motion.b).sqrt()).max((motion.c * motion.c + motion.d * motion.d).sqrt());
     let want = (lin * opts.scale as f64).clamp(1.0 / 64.0, 1.0) as f32;
@@ -596,11 +644,16 @@ pub(crate) fn item_layer_ex(
     let px_scale = layer.w as f32 / src_size.0.max(1) as f32;
     // layer px → source px → sequence px → output px
     let m = Affine::scale(opts.scale as f64, opts.scale as f64).then_apply(&motion).then_apply(&Affine::scale(1.0 / px_scale as f64, 1.0 / px_scale as f64));
+    // Effect sizes scale with the picture actually decoded over the width the project stored for the
+    // media; a stored width far off the file's (a damaged or crafted project) must not blow them up.
+    let mask_scale = px_scale;
+    let px_scale = px_scale.min(MAX_EFFECT_PX_SCALE);
     if opts.effects {
         let env = vfx::ItemEnv { project, seq, item, t, opts, sources, want, layer_size: (layer.w, layer.h), layer_to_output: m, tc };
         let cx = effects::FxCtx {
             t: mt,
             px_scale,
+            mask_scale,
             seconds: (t - item.start).seconds(),
             timecode: tc,
             clip_name: &item.name,
@@ -616,7 +669,7 @@ pub(crate) fn item_layer_ex(
             mask::apply_effect(&mut layer, e, &cx);
         }
     }
-    mask::apply_opacity_masks(&mut layer, item, mt, px_scale);
+    mask::apply_opacity_masks(&mut layer, item, mt, mask_scale);
     let placed = if layer.w == w && layer.h == h && identity_placement(&m) { layer } else { layer.transformed(w, h, &m) };
     let (op, bl) = opacity_blend(item, mt);
     Some(Layer::Full { image: placed, opacity: op, blend: bl, opaque: false })
@@ -733,6 +786,7 @@ pub(crate) fn base_layer(
             }
         }
         ItemKind::AdjustmentLayer { .. } => return None,
+        ItemKind::Script(_) => return None,
         ItemKind::Graphic { .. } => {
             // standard effects work on the graphic at source resolution, then Motion places it
             let (gw, gh) = (((src_size.0 as f32 * want).ceil() as usize).max(1), ((src_size.1 as f32 * want).ceil() as usize).max(1));
