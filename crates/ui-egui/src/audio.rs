@@ -25,12 +25,86 @@ pub(crate) fn shuttle_mix_rate(device_rate: u32, speed: f64) -> Option<u32> {
     Some(rate as u32)
 }
 
+/// How far ahead of the audio playhead (seconds) to pre-open upcoming clip sources on a background
+/// thread so cold MP3/MOV/WAV opens never drain the mix-ahead ring buffer at a cut.
+#[cfg(not(target_arch = "wasm32"))]
+const PREWARM_LOOKAHEAD_S: f64 = 4.0;
+
+#[cfg(not(target_arch = "wasm32"))]
+struct WarmReq {
+    item: filmcraft_project::ItemId,
+    stream: usize,
+    start_sample: i64,
+    sample_rate: u32,
+}
+
+/// Pre-opens upcoming audio clip sources on a dedicated thread sharing the session's `MediaPool`,
+/// stopping automatically when dropped at the end of playback.
+#[cfg(not(target_arch = "wasm32"))]
+struct AudioPrewarmer {
+    tx: std::sync::mpsc::Sender<WarmReq>,
+    sent: std::collections::HashSet<(filmcraft_project::ItemId, usize)>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl AudioPrewarmer {
+    fn spawn(provider: filmcraft_engine::media_pool::PoolProvider) -> Option<Self> {
+        let (tx, rx) = std::sync::mpsc::channel::<WarmReq>();
+        std::thread::Builder::new()
+            .name("filmcraft-audio-warm".into())
+            .spawn(move || {
+                use filmcraft_render::SourceProvider;
+                while let Ok(req) = rx.recv() {
+                    if let Some(src) = provider.source(req.item)
+                        && src.info().has_audio()
+                    {
+                        let _ = src.audio_stream(req.stream, req.start_sample, 256, req.sample_rate);
+                    }
+                }
+            })
+            .ok()?;
+        Some(Self { tx, sent: std::collections::HashSet::new() })
+    }
+
+    fn warm_upcoming(&mut self, seq: &filmcraft_project::Sequence, cursor_samples: i64, sr: u32) {
+        if sr == 0 {
+            return;
+        }
+        let now = filmcraft_time::Tick::from_units(cursor_samples.max(0), sr as i64);
+        let horizon = now + filmcraft_time::Tick::from_seconds_f64(PREWARM_LOOKAHEAD_S);
+        let any_solo = seq.audio_tracks.iter().any(|t| t.solo);
+        for tr in &seq.audio_tracks {
+            if tr.muted || (any_solo && !tr.solo) {
+                continue;
+            }
+            for it in &tr.items {
+                if !it.enabled || it.end() <= now || it.start > horizon {
+                    continue;
+                }
+                let key = (it.item, it.audio_stream);
+                if self.sent.insert(key) {
+                    let start_sample = it.source_in.to_units_floor(sr as i64).max(0);
+                    let _ = self.tx.send(WarmReq { item: it.item, stream: it.audio_stream, start_sample, sample_rate: sr });
+                }
+            }
+        }
+    }
+}
+
 /// The program mix that playback plays: `mix(device_frame, interleaved, channels)` renders the
 /// active sequence at device rate `sr` from `device_frame`, with the live project snapshot (edits
 /// made while playing are heard), Output Mapping, the 5.1 mixdown and voice-over cues.
 pub fn playback_mix(session: &Session, seq_id: filmcraft_project::ItemId, sr: u32) -> impl FnMut(i64, &mut [f32], usize) + Send + 'static {
     let project = session.project.clone();
     let provider = session.media.provider(project.clone(), session.services.clone());
+    #[cfg(not(target_arch = "wasm32"))]
+    let mut prewarmer = AudioPrewarmer::spawn(session.media.provider(project.clone(), session.services.clone()));
+    #[cfg(not(target_arch = "wasm32"))]
+    if let (Some(w), Some(seq)) = (prewarmer.as_mut(), project.sequence(seq_id)) {
+        let seq_sr = seq.settings.sample_rate;
+        let ph = session.playhead().to_units_floor(seq_sr as i64);
+        w.warm_upcoming(seq, ph, seq_sr);
+    }
     let previews = session.previews.clone();
     // Settings ▸ Audio Hardware ▸ Output Mapping
     let map = [session.prefs.audio_hardware.map_left, session.prefs.audio_hardware.map_right];
@@ -48,6 +122,11 @@ pub fn playback_mix(session: &Session, seq_id: filmcraft_project::ItemId, sr: u3
         };
         let n = buf.len() / ch.max(1);
         let seq_sr = seq.settings.sample_rate;
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(w) = prewarmer.as_mut() {
+            let seq_cursor = if seq_sr == sr || sr == 0 { cursor } else { (cursor as f64 * seq_sr as f64 / sr as f64).floor() as i64 };
+            w.warm_upcoming(seq, seq_cursor, seq_sr);
+        }
         // a 5.1 Mix plays as six channels (L, R, C, LFE, Ls, Rs) on a device with at least six
         use filmcraft_audio_dsp::channels::Layout;
         let layout = if ch >= 6 && seq.settings.audio_master == filmcraft_project::AudioChannels::Surround51 { Layout::Surround51 } else { Layout::Stereo };
