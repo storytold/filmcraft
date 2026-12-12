@@ -12,7 +12,7 @@ use filmcraft_time::Tick;
 use serde_json::json;
 
 use crate::Session;
-use crate::media_test_util::{frame_rgba, make_movie, psnr, session_with, tmp_dir};
+use crate::media_test_util::{frame_rgba, make_movie, make_movie_at, psnr, session_with, tmp_dir};
 
 const W: u32 = 320;
 const H: u32 = 180;
@@ -724,9 +724,11 @@ fn a_trimmed_transcode_starts_at_its_first_frame_and_an_untimed_one_has_no_track
     let _ = std::fs::remove_dir_all(&root);
 }
 
-/// A source timecode a timecode track can't hold, a start out of its range or a rate over 255 fps,
-/// still gets the proxy, without the track and with a warning that says so, instead of no proxy or
-/// a silent loss. A start the track holds is written, and an untimed source has nothing to report.
+/// A timecode the proxy can't hold — a start out of a track's range or a rate over 255 fps — still
+/// gets the proxy, without the track and with a warning that says so, instead of no proxy or a
+/// silent loss. A start the track holds is written, and an untimed source has nothing to report.
+/// The starts here are ones Modify Timecode set: what an opened file counts its frames from comes
+/// from the file itself, and a file can't record a start a timecode track can't hold.
 #[test]
 fn a_timecode_the_proxy_cant_hold_is_reported_and_an_untimed_source_is_quiet() {
     use filmcraft_media::generators::GeneratorSource;
@@ -735,7 +737,7 @@ fn a_timecode_the_proxy_cant_hold_is_reported_and_an_untimed_source_is_quiet() {
     use filmcraft_time::FrameRate;
     let root = temp_root("proxy-timecode-held");
     let preset = crate::proxies::preset("prores_proxy_quarter").unwrap();
-    // (rate, the source's start timecode, written, reported)
+    // (rate, the start Modify Timecode set, written, reported)
     let cases = [
         (FrameRate::new(300, 1), Some(300 * 60), false, true),
         (FrameRate::FPS_25, Some(4_294_967_300), false, true),
@@ -762,6 +764,10 @@ fn a_timecode_the_proxy_cant_hold_is_reported_and_an_untimed_source_is_quiet() {
         };
         let mut p = Project::new("timed");
         let item = p.add_item("timed", Label::Iris, ItemKind::Media(Box::new(clip)), None);
+        if start.is_some() {
+            // Modify Timecode leaves the file's own start ("none": this source has none) beside the user's
+            p.item_mut(item).unwrap().metadata.insert(crate::clip_ops::FILE_TC.to_string(), "none".into());
+        }
         let source = p.item(item).unwrap().clone();
         let out = root.join(format!("timed{k}.mov"));
         let report = crate::proxies::transcode(&source, std::sync::Arc::new(src), None, &out.to_string_lossy(), preset, &Default::default())
@@ -2808,6 +2814,69 @@ fn a_read_anew_of_a_file_replaced_after_a_jobs_copy_still_lands() {
     release.send(()).unwrap();
     reads_landed(&mut t);
     assert!(t.project.item(item).unwrap().as_media().unwrap().proxy_is_stale());
+}
+
+/// A saved project's original was replaced, while nobody was looking, by another movie of the
+/// same length and rate with another start timecode, and the read its open asks for is held on
+/// its way. The proxy job's copy reads the replacement and stands in for that read; the proxy it
+/// attaches carries the replacement's start, not the one the project saved, because the pictures
+/// it encodes come from the file the copy opened. The held read, when it lands, read that same
+/// replacement and leaves the proxy current.
+#[test]
+fn a_proxy_made_while_a_replacements_read_is_held_carries_the_replacements_start() {
+    use filmcraft_time::FrameRate;
+    let root = temp_root("proxy-replacement-start");
+    let (a, b, px) = (root.join("a.mxf"), root.join("b.mxf"), root.join("proxy.mp4"));
+    // two movies of one length and rate, one start apiece
+    let (saved_start, new_start) = (((14 * 60 + 30) * 60 + 42) * 25, ((19 * 60 + 5) * 60 + 33) * 25);
+    make_mxf(&a, FrameRate::FPS_25, saved_start, false, 1);
+    make_mxf(&b, FrameRate::FPS_25, new_start, false, 1);
+    make_movie_at(&px, DemoScene::Plasma, W / 4, H / 4, FrameRate::FPS_25, 12, 0);
+    let (mut s, items, _) = session_with(&[&a]);
+    let item = items[0];
+    assert_eq!(s.project.item(item).unwrap().as_media().unwrap().info.start_timecode, Some(saved_start), "the project saves the original's start");
+    s.execute("media.attachProxies", json!({"item": item.0, "path": px.to_string_lossy()})).unwrap();
+    let saved = root.join("p.fcproj").to_string_lossy().into_owned();
+    s.execute("file.saveAs", json!({"path": saved})).unwrap();
+    // the path names the other movie now, at a newer stamp: the open reads it anew, and that read
+    // is held while the proxy job opens its own copy of it
+    std::fs::rename(&b, &a).unwrap();
+    let later = std::time::SystemTime::now() + std::time::Duration::from_secs(2);
+    std::fs::File::options().write(true).open(&a).unwrap().set_modified(later).unwrap();
+    let files = std::sync::Arc::new(TestFiles::default());
+    let (release, reached) = files.hold_next_reader(false);
+    let mut t = Session::new(files.clone());
+    t.execute("file.open", json!({"path": saved})).unwrap();
+    reached.recv_timeout(std::time::Duration::from_secs(60)).expect("the open is about to read the replacement");
+    job_proxy_current_before_the_read(&mut t, item);
+    // the proxy the job attached was made from the copy that read the replacement, and says so
+    let out = match &t.project.item(item).unwrap().as_media().unwrap().proxy {
+        Some(MediaRef::File { path }) => path.clone(),
+        other => panic!("the job's proxy is attached: {other:?}"),
+    };
+    let info = filmcraft_codecs::open_bytes(&out, std::fs::read(&out).unwrap().into()).unwrap().info().clone();
+    assert_eq!(info.start_timecode, Some(new_start), "the proxy carries the replacement's start, not the one the project saved");
+    release.send(()).unwrap();
+    reads_landed(&mut t);
+    assert!(!t.project.item(item).unwrap().as_media().unwrap().proxy_is_stale(), "the read told the same replacement the copy did: the proxy stays current");
+}
+
+/// A start set with Modify Timecode wins over the file's own in what the proxy carries: the copy
+/// may open a file counting its frames from elsewhere, but the user's start is what the proxy
+/// names — counted at the rate Modify counted it at, the clip's own.
+#[test]
+fn a_proxy_of_a_clip_whose_start_modify_timecode_set_carries_that_start() {
+    use filmcraft_time::FrameRate;
+    let root = temp_root("proxy-modified-start");
+    let a = root.join("a.mxf");
+    make_mxf(&a, FrameRate::FPS_25, 100, false, 1);
+    let (mut s, items, _) = session_with(&[&a]);
+    let item = items[0];
+    s.execute("clip.modifyTimecode", json!({"item": item.0, "timecode": "01:02:03:04"})).unwrap();
+    let r = s.execute("media.createProxies", json!({"items": [item.0], "wait": true})).unwrap();
+    let out = r["outputs"][0]["path"].as_str().unwrap_or_else(|| panic!("{r}")).to_string();
+    let info = filmcraft_codecs::open_bytes(&out, std::fs::read(&out).unwrap().into()).unwrap().info().clone();
+    assert_eq!(info.start_timecode, Some(((60 + 2) * 60 * 25) + (3 * 25) + 4), "the proxy carries the start the user set, not the file's own frame 100");
 }
 
 /// A proxy job's own copy lands as the read anew the open asked for, then the original is

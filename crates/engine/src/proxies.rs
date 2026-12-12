@@ -150,6 +150,13 @@ fn transcode_with_file(
     let (clip, name) = (source.as_media().ok_or_else(|| format!("{}: not a media item", source.name))?, source.name.as_str());
     let info = &clip.info;
     let rate = clip.frame_rate();
+    // whose start the timecode track names: a start set with Modify Timecode (the item's `FILE_TC`
+    // says one was set, the file's own stashed beside it) is the clip's own, counted at the clip's
+    // rate with the flag Modify counted it by; else the opened file's own start counts, at that
+    // file's rate: the pictures and the length come from that file, and a saved clip's original
+    // may since have been replaced by another movie of the same length and rate, its own start
+    let modified = source.metadata.contains_key(crate::clip_ops::FILE_TC);
+    let (tci, tc_start) = if modified { (info, info.start_timecode) } else { (src.info(), src.info().start_timecode) };
     let mut st = SequenceSettings::default();
     if let Some(v) = &info.video {
         st.width = v.width;
@@ -158,8 +165,8 @@ fn transcode_with_file(
         st.par = clip.pixel_aspect();
     }
     st.frame_rate = rate;
-    // counted as the source counts its timecode (the export keeps drop-frame only where the rate has it)
-    st.drop_frame = info.drop_frame_timecode;
+    // counted as its source counts its timecode (the export keeps drop-frame only where the rate has it)
+    st.drop_frame = tci.drop_frame_timecode;
     st.sample_rate = info.audio().map_or(48_000, |a| a.sample_rate.max(8000));
     // the channels the export can write as they are: mono, stereo and 5.1
     let channels = match info.audio().map_or(2, |a| a.channels) {
@@ -188,13 +195,13 @@ fn transcode_with_file(
         placed.push((TrackKind::Audio, ti));
     }
     // the timecode of the first frame, when the source has one a timecode track can hold. The
-    // source counts it at the file's own rate, which Interpret Footage may have changed, so it is
-    // carried over by time before the range start (at the output rate) is added.
-    let file_rate = info.frame_rate();
+    // count is carried over by time from the rate it was counted at — Modify's start at the
+    // clip's, the file's own at the opened file's, which Interpret Footage may have changed for
+    // the pictures — before the range start (at the output rate) is added.
+    let file_rate = if modified { rate } else { tci.frame_rate() };
     // a start too large to count as time (the conversion would clamp it to another frame) is out
     // of range too
-    let start_tc = info
-        .start_timecode
+    let start_tc = tc_start
         .filter(|f| file_rate.frame_at(file_rate.tick_of(*f)) == *f)
         .map(|f| rate.frame_at(file_rate.tick_of(f)))
         .and_then(|f| f.checked_add(rate.frame_at(range.start)))
@@ -214,7 +221,7 @@ fn transcode_with_file(
     // out of the track's range, or a rate it can't count (over 255 fps). The proxy is made without
     // the track, and so without the reel the track would name, rather than not at all. An untimed
     // source has nothing to report.
-    let tc_dropped = match (info.start_timecode, start_tc) {
+    let tc_dropped = match (tc_start, start_tc) {
         (None, _) => None,
         (Some(_), None) => Some("its start is out of a timecode track's range".to_string()),
         (Some(_), Some(_)) if !filmcraft_export::timecode_track_supported(rate) => Some(format!("a timecode track can't count {} fps", rate.as_f64())),
