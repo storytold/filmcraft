@@ -436,3 +436,63 @@ fn os_file_hover_previews_both_video_and_audio_tracks_with_probed_duration() {
     assert_eq!(ids(&bands), ["timeline.dropPreview.A1"], "a WAV fills A1 only: {bands:?}");
     assert!(bands["timeline.dropPreview.A1"][2] < widths[0], "the tone's half second is shorter than the movie: {bands:?}");
 }
+
+/// With Import image sequences on, a lone numbered still previews at the length of the sequence it
+/// imports as.
+#[test]
+fn os_file_hover_of_a_numbered_still_previews_the_image_sequence_it_imports() {
+    let mut d = Driver::new_sequence();
+    d.ok("ui.set", json!({"timeline": {"pps": 50.0, "scroll": 0.0}}));
+    d.frames(4);
+    let v1 = d.point_on_row("timeline.track.V1.target");
+    let frames: Vec<PathBuf> = (1..=12).map(|n| still(&format!("preview_seq_{n:04}.png"))).collect();
+    let first = frames[0].as_path();
+
+    let (bands, _) = d.hover_files(v1, &[first], false);
+    let as_still = bands["timeline.dropPreview.V1"][2];
+
+    d.app().session.prefs.media.import_image_sequences = true;
+    // the sequence's size differs from the Timeline's, which would ask before placing
+    d.app().session.prefs.timeline.clip_mismatch_warning = false;
+    d.harness.input_mut().hovered_files = vec![egui::HoveredFile { path: Some(first.to_path_buf()), mime: String::new() }];
+    let mut width = as_still;
+    for _ in 0..5_000 {
+        d.frames(1);
+        if let Some(r) = d.element_rect("timeline.dropPreview.V1") {
+            width = r[2];
+        }
+        if width < as_still - 1.0 {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    assert!(width < as_still - 1.0, "twelve frames are shorter than a still: {width} against {as_still}");
+
+    d.harness.input_mut().hovered_files.clear();
+    d.drop_files(v1, &[first.to_path_buf()]);
+    let q = d.app().session.active_sequence().unwrap();
+    let clip = q.video_tracks[0].items.first().expect("the sequence is placed");
+    let placed = (clip.end() - clip.start).seconds() as f32 * 50.0;
+    assert!((placed - width as f32).abs() < 2.0, "the preview is as long as the clip placed: {width} against {placed}");
+}
+
+/// An OS drop imports a file anew, so the settings of an item already made from it do not shape the
+/// preview.
+#[test]
+fn os_file_hover_of_a_known_file_previews_a_fresh_import() {
+    let mut d = Driver::new_sequence();
+    d.ok("ui.set", json!({"timeline": {"pps": 50.0, "scroll": 0.0}}));
+    d.frames(4);
+    let v1 = d.point_on_row("timeline.track.V1.target");
+    let path = movie("preview_known_av.mov", 24, true);
+    let key = path.to_string_lossy().to_string();
+    d.exec("mediaBrowser.import", json!({"paths": [key]}));
+    let session = &mut d.app().session;
+    let item = filmcraft_engine::media_browser::item_for_path(session, &key).expect("imported");
+    let media = std::sync::Arc::make_mut(&mut session.project).item_mut(item).and_then(|i| i.as_media_mut()).unwrap();
+    media.interpret.audio_channels =
+        Some(filmcraft_engine::project::AudioChannelMap { format: filmcraft_engine::project::AudioChannels::Mono, clips: vec![vec![0], vec![0]] });
+
+    let (bands, _) = d.hover_files(v1, &[&path], false);
+    assert_eq!(ids(&bands), ["timeline.dropPreview.A1", "timeline.dropPreview.V1"], "{bands:?}");
+}

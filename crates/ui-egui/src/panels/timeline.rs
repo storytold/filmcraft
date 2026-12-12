@@ -60,6 +60,8 @@ pub struct TlState {
     pub zones: Option<craft::timeline::EdgeZones>,
     /// The sequence the cached rows, axis and zones lay out.
     pub laid_out: Option<ItemId>,
+    /// The image sequence length of the numbered still being dragged.
+    pub(crate) sequence_probe: Option<drops::SequenceProbe>,
 }
 
 impl TlState {

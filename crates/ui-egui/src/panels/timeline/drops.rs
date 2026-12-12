@@ -2,7 +2,7 @@
 //! type, the command a release runs, and the empty state's drop target.
 
 use std::any::Any;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use craft::behavior::DropOperation;
 use craft::timeline::ui::{DropBand, DropHover, DropPreview, TimelineDrop};
@@ -252,29 +252,81 @@ pub(crate) fn rule(app: &FilmcraftApp) -> impl Fn(&DropHover<'_, DragPayload>) -
             DragPayload::Effect(effect) => effect_preview(app, seq, &spot, effect),
             DragPayload::Files(paths) if !paths.is_empty() => {
                 let paths: Vec<String> = paths.iter().map(|p| p.to_string_lossy().to_string()).collect();
-                Some(files_preview(app, seq, &spot, &paths))
+                Some(files_preview(app, seq, &spot, &paths, true))
             }
             _ => None,
         }
     }
 }
 
-/// Start non-blocking media probes for OS files currently hovering over the window so the Timeline
-/// drop preview knows their video/audio streams and durations without stalling the UI thread.
-pub(crate) fn pump_probes(app: &mut FilmcraftApp, ctx: &egui::Context) {
-    if !app.session.prefs.timeline.drop_import_to_timeline {
-        return;
-    }
-    let paths: Vec<String> = ctx.input(|i| i.raw.hovered_files.iter().filter_map(|f| f.path.as_ref().map(|p| p.to_string_lossy().into_owned())).collect());
-    let mut pending = false;
-    for path in paths {
-        if filmcraft_engine::media_browser::item_for_path(&app.session, &path).is_some() {
-            continue;
+/// The length of the movie a dragged numbered still would import as (Settings ▸ Media ▸ Import
+/// image sequences), found on a background thread.
+pub(crate) struct SequenceProbe {
+    path: String,
+    /// Unset while the thread runs; `None`: the file imports as a single still.
+    length: Arc<OnceLock<Option<Tick>>>,
+}
+
+impl SequenceProbe {
+    fn start(app: &FilmcraftApp, path: String) -> Self {
+        let length = Arc::new(OnceLock::new());
+        let (services, slot, first) = (app.session.services.clone(), length.clone(), path.clone());
+        let rate = filmcraft_engine::settings::timebase_rate(&app.session.prefs.media.indeterminate_timebase);
+        let find = move || {
+            let found = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                filmcraft_engine::media_pool::image_sequence_frames(&first, &*services).ok().filter(|f| f.len() > 1)?;
+                filmcraft_engine::media_pool::open_image_sequence(&first, &*services, rate, &first).ok().map(|src| src.info().duration)
+            }));
+            let _ = slot.set(found.ok().flatten());
+        };
+        if cfg!(target_arch = "wasm32") {
+            find();
+        } else if std::thread::Builder::new().name("filmcraft-drop-sequence".into()).spawn(find).is_err() {
+            let _ = length.set(None);
         }
-        if filmcraft_engine::media_browser::probe_background(&mut app.session, &path).is_none() {
+        SequenceProbe { path, length }
+    }
+}
+
+/// The one file a drag would import by itself, which `file.import` may take for an image sequence:
+/// the only OS file, or the only Media Browser file not yet in the project.
+fn lone_import(app: &FilmcraftApp, os_paths: &[String], browser_paths: &[String]) -> Option<String> {
+    let mut fresh: Vec<&String> = os_paths.iter().collect();
+    fresh.extend(browser_paths.iter().filter(|p| filmcraft_engine::media_browser::item_for_path(&app.session, p).is_none()));
+    match fresh.as_slice() {
+        [one] => Some((*one).clone()),
+        _ => None,
+    }
+}
+
+/// Start non-blocking probes for the files being dragged, so the Timeline drop preview knows their
+/// video/audio streams and durations without stalling the UI thread.
+pub(crate) fn pump_probes(app: &mut FilmcraftApp, ctx: &egui::Context) {
+    // OS files are always imported anew, so those already in the project are probed too
+    let os_paths: Vec<String> = if app.session.prefs.timeline.drop_import_to_timeline {
+        ctx.input(|i| i.raw.hovered_files.iter().filter_map(|f| f.path.as_ref().map(|p| p.to_string_lossy().into_owned())).collect())
+    } else {
+        Vec::new()
+    };
+    let mut pending = false;
+    for path in &os_paths {
+        if filmcraft_engine::media_browser::probe_background(&mut app.session, path).is_none() {
             pending = true;
         }
     }
+    let browser_paths: Vec<String> = match craft::ui::runtime::drag::active::<DragPayload>(ctx).as_deref() {
+        Some(DragPayload::Files(paths)) => paths.iter().map(|p| p.to_string_lossy().into_owned()).collect(),
+        _ => Vec::new(),
+    };
+    let lone = lone_import(app, &os_paths, &browser_paths)
+        .filter(|p| app.session.prefs.media.import_image_sequences && filmcraft_media::sequence::Numbered::parse(p).is_some());
+    // kept only while its file is dragged: the next drag sees the folder as it is then
+    app.tl.sequence_probe = match (lone, app.tl.sequence_probe.take()) {
+        (Some(path), Some(probe)) if probe.path == path => Some(probe),
+        (Some(path), _) => Some(SequenceProbe::start(app, path)),
+        (None, _) => None,
+    };
+    pending |= app.tl.sequence_probe.as_ref().is_some_and(|p| p.length.get().is_none());
     if pending {
         ctx.request_repaint_after(crate::panels::media_browser::PROBE_POLL);
     }
@@ -286,14 +338,21 @@ fn files_dest(seq: &Sequence, spot: &Spot) -> Option<Dest> {
     Some(Dest::Row { kind: track.kind, index, id: track.id.0 })
 }
 
-/// The `(video, audio)` lane counts and the duration of the file at `path` as a drop places it. A
-/// file already in the project counts as its item does; any other by its probe, else by its extension
-/// (a probe still running, or one that failed, as `timeline.place` imports such files anyway).
-fn file_lanes_and_duration(app: &FilmcraftApp, seq: &Sequence, path: &str) -> Option<((usize, usize), Tick)> {
-    if let Some(item) = filmcraft_engine::media_browser::item_for_path(&app.session, path) {
+/// The `(video, audio)` lane counts and the duration of the file at `path` as a drop places it. With
+/// `reuse_known` (a Media Browser drag) a file already in the project counts as its item does. Any
+/// other is imported: it counts as the image sequence it starts, else by its probe, else by its
+/// extension (a probe still running, or one that failed, as `timeline.place` imports such files
+/// anyway).
+fn file_lanes_and_duration(app: &FilmcraftApp, seq: &Sequence, path: &str, reuse_known: bool) -> Option<((usize, usize), Tick)> {
+    if reuse_known && let Some(item) = filmcraft_engine::media_browser::item_for_path(&app.session, path) {
         let (dur, range) = spans(app, seq, item, None);
         let lanes = app.session.placement_lanes(item, range, true, true);
         return (lanes != (0, 0)).then_some((lanes, dur));
+    }
+    if let Some(probe) = app.tl.sequence_probe.as_ref().filter(|p| p.path == path)
+        && let Some(&Some(length)) = probe.length.get()
+    {
+        return Some(((1, 0), length));
     }
     let still = app.session.prefs.timeline.still_duration(seq.settings.frame_rate);
     if let Some(Some(info)) = app.session.browser.probes.get(path) {
@@ -316,7 +375,7 @@ fn file_lanes_and_duration(app: &FilmcraftApp, seq: &Sequence, path: &str) -> Op
 /// Preview every video and audio track each hovered file will fill, sized to its probed duration
 /// and laid out end to end as `timeline.place` places them; falls back to a placeholder for
 /// folders or unrecognized files.
-fn files_preview(app: &FilmcraftApp, seq: &Sequence, spot: &Spot, paths: &[String]) -> DropPreview {
+fn files_preview(app: &FilmcraftApp, seq: &Sequence, spot: &Spot, paths: &[String], reuse_known: bool) -> DropPreview {
     let Some(dest) = files_dest(seq, spot) else {
         return files_placeholder(seq, spot, paths.len());
     };
@@ -324,7 +383,7 @@ fn files_preview(app: &FilmcraftApp, seq: &Sequence, spot: &Spot, paths: &[Strin
     let mut cursor = spot.at;
     let mut all_bands = Vec::new();
     for (file, path) in paths.iter().enumerate() {
-        let Some((lanes, dur)) = file_lanes_and_duration(app, seq, path) else {
+        let Some((lanes, dur)) = file_lanes_and_duration(app, seq, path, reuse_known) else {
             continue;
         };
         // `timeline.place` snaps each clip's start and end to the frame grid, and the next file
@@ -362,7 +421,7 @@ pub(crate) fn files_rule(app: &FilmcraftApp) -> impl Fn(&DropHover<'_, OsFiles>)
             return None;
         }
         let seq = app.session.active_sequence()?;
-        Some(files_preview(app, seq, &Spot::of_hover(hover), &paths))
+        Some(files_preview(app, seq, &Spot::of_hover(hover), &paths, false))
     }
 }
 
