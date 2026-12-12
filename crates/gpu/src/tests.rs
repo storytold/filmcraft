@@ -999,3 +999,74 @@ fn output_readback_retires_after_failed_wait_and_recovers() {
     assert!(compositor.map_output_with_wait((u32::MAX, u32::MAX, 256), wait_mapped).is_none());
     assert_recovers(&mut compositor);
 }
+
+/// Wonder Glow at exactly 0% intensity must leave pixels unchanged, even with a radius large
+/// enough to exercise the blur at nonzero intensity (compile-checked in the sandbox; the test
+/// needs a GPU adapter).
+#[test]
+fn gpu_wonder_glow_zero_intensity_leaves_pixels_unchanged() {
+    let Some((dev, q)) = device() else {
+        eprintln!("no GPU adapter; skipping");
+        return;
+    };
+    use filmcraft_project::{ParamValue, find_effect};
+    use filmcraft_render::effects::FxCtx;
+    use filmcraft_render::gpufx::FxOp;
+    use filmcraft_render::plan::LayerFx;
+    use filmcraft_time::Tick;
+
+    fn half(v: f32) -> f32 {
+        super::blend_tests::f16_to_f32(f32_to_f16(v))
+    }
+    fn cx() -> FxCtx<'static> {
+        FxCtx {
+            t: Tick::ZERO,
+            px_scale: 1.0,
+            mask_scale: 1.0,
+            seconds: 0.0,
+            timecode: "",
+            clip_name: "",
+            project: None,
+            env: None,
+            frame_rate: 24.0,
+            working: filmcraft_color::WorkingSpace::Rec709,
+        }
+    }
+    fn effect(intensity: f64) -> filmcraft_project::EffectInstance {
+        let mut e = find_effect("wonder_glow").unwrap().instance();
+        for (k, v) in [
+            ("threshold", ParamValue::Float(40.0)),
+            ("radius", ParamValue::Float(500.0)),
+            ("intensity", ParamValue::Float(intensity)),
+            ("saturation", ParamValue::Float(120.0)),
+        ] {
+            e.params.get_mut(k).unwrap().value = v;
+        }
+        e
+    }
+
+    let mut c = GpuCompositor::new(&dev, &q);
+    assert!(c.fx.is_some(), "the effect stage did not build on this device");
+    let (w, h) = (67u32, 41u32);
+    let mut px = Vec::with_capacity((w * h * 4) as usize);
+    for y in 0..h {
+        for x in 0..w {
+            let fx = x as f32 / (w - 1) as f32;
+            let fy = y as f32 / (h - 1) as f32;
+            px.extend_from_slice(&[half(0.1 + 0.8 * fx), half(0.1 + 0.8 * fy), half(0.5 + 0.5 * (fx * fy)), 1.0]);
+        }
+    }
+    let frame = VideoFrame::rgba_f32(w, h, px.clone());
+
+    // The large radius exercises the blur at nonzero intensity.
+    let op = FxOp::eval(&effect(80.0), &cx(), w as usize, h as usize).unwrap();
+    assert!(op.gpu_ok(), "wonder_glow not GPU-capable");
+    let (_, _, gpu) = c.effect_image(&frame, &LayerFx { size: (w, h), decimation: 1, turns: 0, ops: vec![op] }).expect("effect image");
+    assert!(gpu.iter().zip(&px).any(|(a, b)| (a - b).abs() > 1e-3), "nonzero intensity with a large radius must change the pixels");
+
+    // Zero intensity returns the input bit for bit.
+    let op = FxOp::eval(&effect(0.0), &cx(), w as usize, h as usize).unwrap();
+    assert!(op.gpu_ok(), "wonder_glow not GPU-capable");
+    let (_, _, gpu) = c.effect_image(&frame, &LayerFx { size: (w, h), decimation: 1, turns: 0, ops: vec![op] }).expect("effect image");
+    assert_eq!(gpu, px, "zero intensity must leave the pixels unchanged");
+}
