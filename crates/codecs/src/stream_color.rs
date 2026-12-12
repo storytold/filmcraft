@@ -1,6 +1,7 @@
 //! The colour description a video stream carries in its own bitstream, for containers that don't
 //! repeat it: the H.264 / HEVC sequence parameter set's VUI (from `avcC` / `hvcC`) and the AV1
-//! sequence header's `color_config` (from `av1C`), read with the decoders' own parsers.
+//! sequence header's `color_config` (from `av1C`), read with the decoders' own parsers. A movie
+//! can keep these in its samples alone; [`stated_by_stream`] reads them there.
 //!
 //! ffmpeg writes MP4 without a `colr` box unless asked (`-movflags +write_colr`), so for most
 //! files the bitstream is the only place their colour is described. [`resolve`] merges it with
@@ -69,8 +70,12 @@ fn avc_sps<'a>(nals: impl IntoIterator<Item = &'a [u8]>) -> Option<ColorCodes> {
 }
 
 fn hevc(c: &HevcConfig) -> Option<ColorCodes> {
+    hevc_sps(c.arrays.iter().flat_map(|a| a.nalus.iter().map(Vec::as_slice)))
+}
+
+fn hevc_sps<'a>(nals: impl IntoIterator<Item = &'a [u8]>) -> Option<ColorCodes> {
     // two-byte NAL header: nal_unit_type 33 is an SPS (whatever array the record files it under)
-    let nal = c.arrays.iter().flat_map(|a| &a.nalus).find(|n| n.first().is_some_and(|h| (h >> 1) & 0x3f == 33))?;
+    let nal = nals.into_iter().find(|n| n.first().is_some_and(|h| (h >> 1) & 0x3f == 33))?;
     let sps = craft_video::hevc::decode::params::Sps::parse(&filmcraft_bitstream::unescape_rbsp(nal.get(2..)?)).ok()?;
     let v = sps.vui?;
     Some(ColorCodes { primaries: v.colour_primaries, transfer: v.transfer_characteristics, matrix: v.matrix_coefficients, full_range: Some(v.full_range) })
@@ -81,6 +86,42 @@ fn av1(config_obus: &[u8]) -> Option<ColorCodes> {
     let (_, payload) = crate::hw_frame::obus(config_obus).into_iter().find(|(t, _)| *t == 1)?;
     let c = craft_video::av1::decode::SequenceHeader::parse(payload).ok()?.color;
     Some(ColorCodes { primaries: c.color_primaries, transfer: c.transfer_characteristics, matrix: c.matrix_coefficients, full_range: Some(c.color_range) })
+}
+
+/// The colour the stream states for itself: `config`, what the track's description says, or where
+/// that says nothing, what the first sample says. An H.264, HEVC or AV1 track can keep its
+/// parameter sets in its samples alone, where the decoder finds them.
+///
+/// The sample is read only where the Dolby Vision `record` would give the colour otherwise, so no
+/// other file reads picture data when it opens. One still being fetched (`WouldBlock`) is an error:
+/// the open fails and is tried again once the bytes are there, instead of keeping the record's
+/// colour over what the stream says. One that can't be read says nothing.
+pub fn stated_by_stream(
+    codec: &CodecConfig,
+    config: Option<ColorCodes>,
+    record: Option<DolbyVisionSummary>,
+    first_sample: impl FnOnce() -> std::io::Result<Vec<u8>>,
+) -> crate::Result<Option<ColorCodes>> {
+    let in_band = matches!(codec, CodecConfig::Avc(_) | CodecConfig::Hevc(_) | CodecConfig::Av1(_));
+    if config.is_some() || !in_band || record.and_then(base_layer_color).is_none() {
+        return Ok(config);
+    }
+    match first_sample() {
+        Ok(sample) => Ok(from_first_sample(codec, &sample)),
+        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => Err(crate::CodecError::Container(e.to_string())),
+        Err(_) => Ok(None),
+    }
+}
+
+/// The colour of the first SPS in an H.264 or HEVC sample, split as the decoder splits it, or of
+/// the first sequence header in an AV1 one.
+fn from_first_sample(codec: &CodecConfig, sample: &[u8]) -> Option<ColorCodes> {
+    match codec {
+        CodecConfig::Avc(c) => avc_sps(filmcraft_bitstream::length_prefixed_nals(sample, c.length_size as usize).ok()?),
+        CodecConfig::Hevc(c) => hevc_sps(filmcraft_bitstream::length_prefixed_nals(sample, c.length_size as usize).ok()?),
+        CodecConfig::Av1(_) => av1(sample),
+        _ => None,
+    }
 }
 
 /// The colour of the base layer that a Dolby Vision record names, which is the picture FilmCraft

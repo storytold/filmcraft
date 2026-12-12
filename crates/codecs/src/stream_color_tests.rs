@@ -12,7 +12,7 @@ use filmcraft_isobmff::{Av1Config, AvcConfig, Brand, CodecConfig, HevcConfig, He
 use filmcraft_matroska::{MkvWriter, MuxOptions, TrackKind, TrackSpec};
 use filmcraft_media::MediaSource;
 
-use crate::stream_color::{ColorCodes, from_codec_config, resolve};
+use crate::stream_color::{ColorCodes, from_codec_config, resolve, stated_by_stream};
 
 /// The video signal description of a VUI: (colour_primaries, transfer_characteristics,
 /// matrix_coefficients) when `colour_description_present_flag` is set, and the range flag.
@@ -338,68 +338,138 @@ fn matroska_without_colour_uses_the_bitstream() {
     assert_eq!(src.info().video.as_ref().expect("video").color_assumed, Some(filmcraft_color::ColorAssumed::default()), "all three from the VUI");
 }
 
+/// A real picture of [`PICTURE`]'s size as (`hvcC`, sample). Its SPS states the transfer `transfer`
+/// and the range, or with 2 no colour. It is in the `hvcC`, or with `in_band` in the sample alone,
+/// as a `hev1` or `dvhe` movie can have it.
+fn picture(transfer: u8, full_range: bool, in_band: bool) -> (Vec<u8>, Vec<u8>) {
+    use craft_video::hevc::{Encoder, EncoderConfig, Frame, Profile};
+    let (w, h) = (PICTURE.0 as usize, PICTURE.1 as usize);
+    let mut config = EncoderConfig::new(PICTURE.0.into(), PICTURE.1.into(), 30, 1);
+    config.profile = Profile::Main10;
+    config.full_range = full_range;
+    (config.colour_primaries, config.transfer_characteristics, config.matrix_coeffs) = if transfer == 2 { (2, 2, 2) } else { (9, transfer, 9) };
+    let mut encoder = Encoder::new(config).expect("encoder");
+    let (y, uv) = (vec![500u16; w * h], vec![512u16; w * h / 4]);
+    let packet = encoder.encode(&Frame { y: &y, u: &uv, v: &uv, y_stride: w, uv_stride: w / 2 }).expect("frame");
+    if !in_band {
+        return (encoder.hvcc(), packet.data);
+    }
+    let mut hvcc = HevcConfig::parse(&encoder.hvcc()).expect("hvcC");
+    hvcc.arrays.clear();
+    let mut sample = Vec::new();
+    for set in encoder.parameter_sets() {
+        sample.extend((set.len() as u32).to_be_bytes());
+        sample.extend(set);
+    }
+    sample.extend(packet.data);
+    (hvcc.to_bytes(), sample)
+}
+
+const PICTURE: (u16, u16) = (64, 48);
+
+/// The same one-picture movie in both containers, with a Dolby Vision 8 record of base layer `id`.
+/// The container's colour element, if any, states the transfer `container` and nothing else (2:
+/// not even that).
+fn dolby_vision_movies((hvcc, data): &(Vec<u8>, Vec<u8>), id: u8, container: Option<u16>) -> [(&'static str, Arc<[u8]>); 2] {
+    use filmcraft_isobmff::{ColorInfo::Nclx, DolbyVisionConfig};
+    use filmcraft_matroska::{BlockAdditionMapping, Color};
+    let record = DolbyVisionConfig::new(8, 4, true, false, true, id).expect("fits");
+    let mkv = one_frame_mkv(hvcc.clone(), (PICTURE.0.into(), PICTURE.1.into()), data, |spec| {
+        spec.block_addition_mappings = vec![BlockAdditionMapping::dolby_vision(&record)];
+        spec.color = container.map(|t| Color { transfer_characteristics: Some(t.into()), ..Default::default() });
+    });
+    let mut entry = SampleEntry::hevc(HevcConfig::parse(hvcc).expect("hvcC"), PICTURE.0, PICTURE.1);
+    let video = entry.video.as_mut().expect("a picture entry");
+    video.color = container.map(|transfer| Nclx { primaries: 2, transfer, matrix: 2, full_range: false });
+    video.dolby_vision = Some(record);
+    [("clip.mkv", mkv), ("clip.mp4", one_sample_mp4(entry, data))]
+}
+
+/// BT.2020 in limited range with the transfer `transfer`, as an HDR base layer is.
+fn hdr(transfer: Transfer) -> ColorInfo {
+    ColorInfo { matrix: Matrix::Bt2020Ncl, transfer, primaries: Primaries::Bt2020, range: Range::Limited }
+}
+
 /// A Dolby Vision movie's record names its base layer, which is the picture FilmCraft shows. It gives
 /// the colour that neither the container nor the stream states, to the decoded frames as to the
 /// stream's information: an iPhone recording (8.4) that lost its tags is HLG, not Rec. 709. What
 /// either of them states still wins, and a record with an SDR base layer changes nothing.
 #[test]
 fn a_dolby_vision_base_layer_colours_what_nothing_else_states() {
-    use craft_video::hevc::{Encoder, EncoderConfig, Frame, Profile};
     use filmcraft_color::ColorAssumed;
-    use filmcraft_isobmff::{ColorInfo::Nclx, DolbyVisionConfig};
-    use filmcraft_matroska::{BlockAdditionMapping, Color};
     use filmcraft_media::FrameRequest;
 
-    const W: usize = 64;
-    const H: usize = 48;
-    // A real picture whose stream states the transfer `transfer`, or with 2 no colour at all.
-    let stream = |transfer: u8| {
-        let mut config = EncoderConfig::new(W as u32, H as u32, 30, 1);
-        config.profile = Profile::Main10;
-        (config.colour_primaries, config.transfer_characteristics, config.matrix_coeffs) = if transfer == 2 { (2, 2, 2) } else { (9, transfer, 9) };
-        let mut encoder = Encoder::new(config).expect("encoder");
-        let (y, uv) = (vec![500u16; W * H], vec![512u16; W * H / 4]);
-        let packet = encoder.encode(&Frame { y: &y, u: &uv, v: &uv, y_stride: W, uv_stride: W / 2 }).expect("frame");
-        (encoder.hvcc(), packet.data)
-    };
-    // The same movie in both containers, whose colour element, if any, states the transfer
-    // `container` and nothing else (2: not even that).
-    let movies = |(hvcc, data): &(Vec<u8>, Vec<u8>), id: u8, container: Option<u16>| -> [(&str, filmcraft_media::SharedSource); 2] {
-        let record = DolbyVisionConfig::new(8, 4, true, false, true, id).expect("fits");
-        let mkv = one_frame_mkv(hvcc.clone(), (W as u32, H as u32), data, |spec| {
-            spec.block_addition_mappings = vec![BlockAdditionMapping::dolby_vision(&record)];
-            spec.color = container.map(|t| Color { transfer_characteristics: Some(t.into()), ..Default::default() });
-        });
-        let mut entry = SampleEntry::hevc(HevcConfig::parse(hvcc).expect("hvcC"), W as u16, H as u16);
-        let video = entry.video.as_mut().expect("a picture entry");
-        video.color = container.map(|transfer| Nclx { primaries: 2, transfer, matrix: 2, full_range: false });
-        video.dolby_vision = Some(record);
-        let mp4 = one_sample_mp4(entry, data);
-        [("mkv", Arc::new(crate::MkvSource::open("clip.mkv", mkv).expect("open"))), ("mp4", Arc::new(crate::Mp4Source::open("clip.mp4", mp4).expect("open")))]
-    };
-    let hdr = |transfer| ColorInfo { matrix: Matrix::Bt2020Ncl, transfer, primaries: Primaries::Bt2020, range: Range::Limited };
     let sd = ColorInfo { matrix: Matrix::Bt601, ..ColorInfo::REC709 };
-    let untagged = stream(2);
-    for (id, container, color, assumed) in [
-        (4, None, hdr(Transfer::Hlg), ColorAssumed::default()),
-        (1, None, hdr(Transfer::Pq), ColorAssumed::default()),
-        (6, None, hdr(Transfer::Pq), ColorAssumed::default()),
-        (2, None, sd, ColorAssumed::ALL),
-        (4, Some(2), hdr(Transfer::Hlg), ColorAssumed::default()),
-        (4, Some(16), hdr(Transfer::Pq), ColorAssumed::default()),
+    let full = ColorInfo { range: Range::Full, ..hdr(Transfer::Pq) };
+    let (stated, unstated) = (ColorAssumed::default(), ColorAssumed::ALL);
+    for (what, movie, id, container, color, assumed) in [
+        ("nothing states a colour", picture(2, false, false), 4, None, hdr(Transfer::Hlg), stated),
+        ("nothing states a colour, a PQ base layer", picture(2, false, false), 1, None, hdr(Transfer::Pq), stated),
+        ("nothing states a colour, base layer 6", picture(2, false, false), 6, None, hdr(Transfer::Pq), stated),
+        ("nothing states a colour, an SDR base layer", picture(2, false, false), 2, None, sd, unstated),
+        ("the container states no transfer", picture(2, false, false), 4, Some(2), hdr(Transfer::Hlg), stated),
+        ("the container states PQ", picture(2, false, false), 4, Some(16), hdr(Transfer::Pq), stated),
+        ("the stream states PQ", picture(16, false, false), 4, None, hdr(Transfer::Pq), stated),
+        ("the sample's SPS states nothing", picture(2, false, true), 4, None, hdr(Transfer::Hlg), stated),
+        ("the sample's SPS states PQ", picture(16, false, true), 4, None, hdr(Transfer::Pq), stated),
+        ("the sample's SPS states full range", picture(16, true, true), 4, None, full, stated),
+        ("the sample's SPS states full range, the container limited", picture(16, true, true), 4, Some(2), full, stated),
     ] {
-        for (name, source) in movies(&untagged, id, container) {
+        for (name, bytes) in dolby_vision_movies(&movie, id, container) {
+            let source = crate::open_bytes(name, bytes).expect("open");
             let video = source.info().video.clone().expect("video");
-            assert_eq!((video.color, video.color_assumed), (color, Some(assumed)), "{name}, base layer {id}, container {container:?}");
+            assert_eq!((video.color, video.color_assumed), (color, Some(assumed)), "{name}: {what}");
             let frame = source.video_frame(FrameRequest::full(filmcraft_time::Tick(0))).expect("frame");
-            assert_eq!(frame.color, color, "{name}, base layer {id}, container {container:?}");
+            assert_eq!(frame.color, color, "{name}: {what}: the decoded frame");
         }
     }
-    // The stream says PQ, whatever the record names.
-    for (name, source) in movies(&stream(16), 4, None) {
+}
+
+/// A first picture still being fetched fails the open, which the media pool and the web import
+/// retry once the bytes are there, instead of opening with the record's colour over the stream's.
+#[test]
+fn a_first_picture_being_fetched_fails_the_open() {
+    use filmcraft_media::{pending, reader::open_reader};
+    let movie = picture(16, false, true);
+    for (name, bytes) in dolby_vision_movies(&movie, 4, None) {
+        let at = bytes.windows(movie.1.len()).position(|w| w == movie.1).expect("the picture is in the file") as u64;
+        let reader = Arc::new(crate::tests::FetchingOnce::new(bytes, at));
+        let _ = pending::take();
+        assert!(open_reader(name, reader.clone(), &crate::reader_openers(), &[]).is_err(), "{name}: opened while its first picture was being fetched");
+        assert!(pending::take(), "{name}: the deferred read is left for the caller to retry");
+        let source = open_reader(name, reader, &crate::reader_openers(), &[]).expect("open");
         assert_eq!(source.info().video.as_ref().expect("video").color, hdr(Transfer::Pq), "{name}");
-        assert_eq!(source.video_frame(FrameRequest::full(filmcraft_time::Tick(0))).expect("frame").color, hdr(Transfer::Pq), "{name}");
     }
+}
+
+/// Only a track whose Dolby Vision record would give a colour that its description doesn't state has
+/// its first sample read. Here that is an AV1 track, whose sequence header can be in the sample.
+#[test]
+fn the_first_sample_is_read_only_where_the_record_would_give_the_colour() {
+    use filmcraft_isobmff::DolbyVisionConfig;
+
+    let header = av1_sequence_header(64, 64, Some((9, 16, 9)), false);
+    // a temporal delimiter, then the sequence header
+    let sample = [&[(2 << 3) | 2, 0], header.as_slice()].concat();
+    let (silent, says_pq) = (av1(Vec::new()), av1(header));
+    let record = |id| DolbyVisionConfig::new(8, 4, true, false, true, id).expect("fits").summary();
+    let pq = Some(ColorCodes { primaries: 9, transfer: 16, matrix: 9, full_range: Some(false) });
+    for (what, codec, record, read, stated) in [
+        ("an HLG base layer and a silent description", &silent, Some(record(4)), true, pq),
+        ("a description that says it", &says_pq, Some(record(4)), false, pq),
+        ("an SDR base layer", &silent, Some(record(2)), false, None),
+        ("no record", &silent, None, false, None),
+    ] {
+        let mut was_read = false;
+        let first_sample = || {
+            was_read = true;
+            Ok(sample.clone())
+        };
+        let got = stated_by_stream(codec, from_codec_config(codec), record, first_sample).expect("the sample is there");
+        assert_eq!((got, was_read), (stated, read), "{what}");
+    }
+    let unreadable = || Err(std::io::Error::other("a damaged file"));
+    assert_eq!(stated_by_stream(&silent, None, Some(record(4)), unreadable).expect("not a pending read"), None, "a sample that can't be read says nothing");
 }
 
 #[test]
