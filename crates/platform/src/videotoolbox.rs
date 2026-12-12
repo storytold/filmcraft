@@ -25,8 +25,8 @@ use filmcraft_codecs::{CodecError, DecodedFrame, Result, VideoDecoder};
 use filmcraft_frame::{Chroma, PixelData, VideoFrame, pool};
 use objc2_core_foundation::{CFBoolean, CFDictionary, CFNumber, CFRetained, CFString, CFType};
 use objc2_core_media::{
-    CMBlockBuffer, CMFormatDescription, CMSampleBuffer, CMSampleTimingInfo, CMTime, CMTimeFlags, CMVideoFormatDescriptionCreateFromH264ParameterSets,
-    CMVideoFormatDescriptionCreateFromHEVCParameterSets, kCMBlockBufferAssureMemoryNowFlag,
+    CMBlockBuffer, CMFormatDescription, CMSampleBuffer, CMSampleTimingInfo, CMTime, CMTimeFlags, CMVideoFormatDescriptionCreate,
+    CMVideoFormatDescriptionCreateFromH264ParameterSets, CMVideoFormatDescriptionCreateFromHEVCParameterSets, kCMBlockBufferAssureMemoryNowFlag,
 };
 use objc2_core_video::{
     CVImageBuffer, CVPixelBufferGetBaseAddressOfPlane, CVPixelBufferGetBytesPerRowOfPlane, CVPixelBufferGetHeight, CVPixelBufferGetHeightOfPlane,
@@ -287,7 +287,11 @@ fn layout(info: &NalStreamInfo) -> std::result::Result<Layout, String> {
 
 impl Session {
     fn new(info: &NalStreamInfo, layout: Layout) -> std::result::Result<Session, String> {
-        let format = format_description(info)?;
+        Self::with_format(format_description(info)?, layout)
+    }
+
+    /// A hardware-required session for a stream described by `format`.
+    fn with_format(format: CFRetained<CMFormatDescription>, layout: Layout) -> std::result::Result<Session, String> {
         // SAFETY: reading an immutable framework constant.
         let key: &CFString = unsafe { kVTVideoDecoderSpecification_RequireHardwareAcceleratedVideoDecoder };
         let spec = CFDictionary::<CFString, CFType>::from_slices(&[key], &[CFBoolean::new(true).as_ref()]);
@@ -578,6 +582,123 @@ impl VideoDecoder for VtDecoder {
 
     fn is_disposable(&self, sample: &[u8]) -> bool {
         self.info.is_disposable(sample)
+    }
+}
+
+/// The ProRes 422 flavours VideoToolbox decodes in hardware: Proxy, LT, 422 and HQ.
+const PRORES_422: [[u8; 4]; 4] = [*b"apco", *b"apcs", *b"apcn", *b"apch"];
+
+/// Whether VideoToolbox reports a hardware decoder for the ProRes flavour `fourcc` (`apcn`...).
+pub fn prores_hardware_available(fourcc: [u8; 4]) -> bool {
+    PRORES_422.contains(&fourcc)
+        // SAFETY: a pure query with no pointer arguments.
+        && unsafe { objc2_video_toolbox::VTIsHardwareDecodeSupported(u32::from_be_bytes(fourcc)) }
+}
+
+/// ProRes 422 decoded by the media engine's hardware decoder, picture for picture what
+/// [`filmcraft_codecs::video::ProResDecoder`] returns (10-bit planar 4:2:2, the colour description
+/// of the frame header). Every ProRes frame stands alone, so a sample VideoToolbox does not take
+/// (a frame that is not 4:2:2 without alpha and fields, a session that will not open, a failed
+/// decode) is decoded by the software decoder in its place, and after
+/// [`PRORES_FAILURES_BEFORE_SOFTWARE`] failures in a row the session is not tried again.
+pub struct VtProResDecoder {
+    fourcc: [u8; 4],
+    /// The session and the picture size it was made for; `None` before the first sample and when
+    /// the size changed.
+    session: Option<(Session, (u32, u32))>,
+    failures: u32,
+    /// Hardware is no longer tried: every sample goes to the software decoder.
+    software_only: bool,
+    software: Box<dyn VideoDecoder>,
+}
+
+/// Consecutive samples VideoToolbox may fail before a decoder stays on the software path.
+const PRORES_FAILURES_BEFORE_SOFTWARE: u32 = 3;
+
+impl VtProResDecoder {
+    /// A decoder for the flavour `fourcc`, or why VideoToolbox does not take it.
+    pub fn new(fourcc: [u8; 4], software: Box<dyn VideoDecoder>) -> std::result::Result<Self, String> {
+        if !prores_hardware_available(fourcc) {
+            return Err("no hardware ProRes decoder".into());
+        }
+        Ok(Self { fourcc, session: None, failures: 0, software_only: false, software })
+    }
+
+    fn session_for(&mut self, size: (u32, u32), color: filmcraft_color::ColorInfo) -> std::result::Result<&Session, String> {
+        if self.session.as_ref().is_none_or(|(_, s)| *s != size) {
+            let (w, h) = size;
+            if w == 0 || h == 0 || w > 8192 || h > 8192 {
+                return Err(format!("picture size {w}x{h}"));
+            }
+            let mut out: *const CMFormatDescription = std::ptr::null();
+            // SAFETY: a plain query-free constructor; `out` is a valid pointer for the result.
+            let status = unsafe { CMVideoFormatDescriptionCreate(None, u32::from_be_bytes(self.fourcc), w as i32, h as i32, None, NonNull::from(&mut out)) };
+            let fd =
+                NonNull::new(out as *mut CMFormatDescription).filter(|_| status == 0).ok_or_else(|| format!("ProRes format description failed ({status})"))?;
+            // SAFETY: a "Create" function returns the description retained (+1).
+            let format = unsafe { CFRetained::from_raw(fd) };
+            // VideoToolbox pads the buffer to whole macroblocks: the picture is cropped out of it.
+            let coded = (w.next_multiple_of(16), h.next_multiple_of(16));
+            let layout = Layout { pixel_format: P210_VIDEO, coded, crop: (0, 0, w, h), chroma: Chroma::C422, bits: 10, color, par: (1, 1) };
+            self.session = Some((Session::with_format(format, layout)?, size));
+            filmcraft_codecs::hw::note_hw_session();
+        }
+        self.session.as_ref().map(|(s, _)| s).ok_or_else(|| "no VideoToolbox session".to_string())
+    }
+
+    fn hardware(&mut self, sample: &[u8], pts: i64) -> std::result::Result<DecodedFrame, String> {
+        let header = filmcraft_codecs::video::prores_422_header(sample).ok_or("not a progressive 4:2:2 frame without alpha")?;
+        let session = self.session_for((header.width, header.height), header.color)?;
+        session.submit(sample, pts)?;
+        session.wait();
+        let mut frame = None;
+        for o in session.take() {
+            match o {
+                Output::Frame(f) => frame = Some(f),
+                Output::Failed(e) => return Err(e),
+            }
+        }
+        frame.ok_or_else(|| "VideoToolbox returned no picture".to_string())
+    }
+}
+
+impl VideoDecoder for VtProResDecoder {
+    fn decode(&mut self, sample: &[u8], pts: i64) -> Result<Vec<DecodedFrame>> {
+        if !self.software_only {
+            match self.hardware(sample, pts) {
+                Ok(frame) => {
+                    self.failures = 0;
+                    filmcraft_codecs::hw::note_hw_frames(1);
+                    return Ok(vec![frame]);
+                }
+                Err(why) => {
+                    self.failures += 1;
+                    self.session = None;
+                    if self.failures >= PRORES_FAILURES_BEFORE_SOFTWARE {
+                        log::warn!("VideoToolbox ProRes decoding stopped for this stream: {why}");
+                        self.software_only = true;
+                        filmcraft_codecs::hw::note_hw_fallback();
+                    }
+                }
+            }
+        }
+        self.software.decode(sample, pts)
+    }
+
+    fn flush(&mut self) -> Vec<DecodedFrame> {
+        Vec::new()
+    }
+
+    fn reset(&mut self) {
+        self.software.reset();
+    }
+
+    fn name(&self) -> &str {
+        "VideoToolbox ProRes"
+    }
+
+    fn intra_only(&self) -> bool {
+        true
     }
 }
 

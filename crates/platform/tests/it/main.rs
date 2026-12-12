@@ -10,3 +10,4 @@ mod nvenc_hevc_main10;
 mod nvenc_hevc_probe;
 mod nvenc_rgba_input;
 mod videotoolbox;
+mod videotoolbox_prores;

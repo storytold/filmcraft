@@ -92,6 +92,7 @@ pub fn register() -> Availability {
     #[cfg(target_os = "macos")]
     {
         filmcraft_codecs::register_video_decoder(videotoolbox_factory);
+        filmcraft_codecs::register_video_decoder(videotoolbox_prores_factory);
         filmcraft_export::register_encoder(hardware_encode::videotoolbox_encoder_factory);
         filmcraft_export::register_background_thread_start(|| {
             // a thread the system refuses to lower runs at the default priority, as before ADR 0002
@@ -256,6 +257,25 @@ pub fn videotoolbox_factory(entry: &filmcraft_isobmff::SampleEntry) -> Option<fi
         Ok(vt) => Some(Ok(Box::new(HybridDecoder::new(Box::new(vt), entry.clone(), info)))),
         Err(why) => {
             log::info!("hardware decoding declined for {} video: {why}", entry.codec.name());
+            filmcraft_codecs::hw::note_hw_declined();
+            None
+        }
+    }
+}
+
+/// The VideoToolbox ProRes factory: [`videotoolbox::VtProResDecoder`] for the ProRes 422 flavours
+/// the media engine decodes (it hands a frame it cannot take to the software decoder), `None`
+/// for the rest.
+#[cfg(target_os = "macos")]
+pub fn videotoolbox_prores_factory(entry: &filmcraft_isobmff::SampleEntry) -> Option<filmcraft_codecs::Result<Box<dyn filmcraft_codecs::VideoDecoder>>> {
+    if !filmcraft_codecs::hw::hardware_decoding() {
+        return None;
+    }
+    let filmcraft_isobmff::CodecConfig::ProRes { fourcc } = &entry.codec else { return None };
+    match videotoolbox::VtProResDecoder::new(fourcc.0, Box::new(filmcraft_codecs::video::ProResDecoder)) {
+        Ok(vt) => Some(Ok(Box::new(vt))),
+        Err(why) => {
+            log::info!("hardware decoding declined for ProRes video: {why}");
             filmcraft_codecs::hw::note_hw_declined();
             None
         }
