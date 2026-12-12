@@ -140,6 +140,13 @@ fn aac_to_wav_order(channel_config: u8) -> Option<&'static [usize]> {
     })
 }
 
+/// The number of channels AudioSpecificConfig `asc` decodes to, counting the elements of a program
+/// config element when the channel configuration is 0. `None` if it can't be read or names none.
+pub(crate) fn aac_channels(asc: &[u8]) -> Option<u32> {
+    let n = craft_audio::aac::AudioSpecificConfig::parse(asc).ok()?.channels();
+    u32::try_from(n).ok().filter(|&n| n > 0)
+}
+
 /// [`aac_to_wav_order`] for a stream's configuration. Configuration 0 takes the speakers its
 /// program config element spells out (`craft_audio::aac::speaker_config`), so a PCE carried in an
 /// MP4 `esds` or in LATM's `StreamMuxConfig` in the shape of 5.1 is reordered like configuration 6;
@@ -452,19 +459,21 @@ pub struct PacketTime {
 /// stamp overwrote the end of one packet and left a hole of silence after another, a click every
 /// few packets: crackling throughout playback and export (#236).
 pub fn contiguous_starts(packets: impl IntoIterator<Item = PacketTime>, tolerance: i64) -> Vec<i64> {
+    packets.into_iter().map(contiguous_start(tolerance)).collect()
+}
+
+/// Track the predicted start across packets without collecting their timing records.
+pub(crate) fn contiguous_start(tolerance: i64) -> impl FnMut(PacketTime) -> i64 {
     let tolerance = tolerance.max(0).unsigned_abs();
     let mut next: Option<i64> = None;
-    packets
-        .into_iter()
-        .map(|p| {
-            let start = match next {
-                Some(n) if !p.stamped || n.abs_diff(p.stamp) <= tolerance => n,
-                _ => p.stamp,
-            };
-            next = p.samples.and_then(|k| start.checked_add(k));
-            start
-        })
-        .collect()
+    move |p| {
+        let start = match next {
+            Some(n) if !p.stamped || n.abs_diff(p.stamp) <= tolerance => n,
+            _ => p.stamp,
+        };
+        next = p.samples.and_then(|k| start.checked_add(k));
+        start
+    }
 }
 
 /// Whether AC-3 and E-AC-3 audio decode (our ATSC A/52 decoder).
@@ -577,6 +586,7 @@ impl AudioFileSource {
                 }],
                 container: ext.to_uppercase(),
                 start_timecode: None,
+                drop_frame_timecode: false,
                 file_size: Some(bytes.len() as u64),
             };
             return Ok(Self { info, rate, samples });
@@ -593,6 +603,7 @@ impl AudioFileSource {
                 audio_streams: vec![AudioStreamInfo { sample_rate: rate, channels: samples.len() as u32, codec: format!("MP{layer}"), bits_per_sample: None }],
                 container: ext.to_uppercase(),
                 start_timecode: None,
+                drop_frame_timecode: false,
                 file_size: Some(bytes.len() as u64),
             };
             return Ok(Self { info, rate, samples });
@@ -608,6 +619,7 @@ impl AudioFileSource {
                 audio_streams: vec![AudioStreamInfo { sample_rate: rate, channels: samples.len() as u32, codec: "AAC".into(), bits_per_sample: None }],
                 container: "ADTS".into(),
                 start_timecode: None,
+                drop_frame_timecode: false,
                 file_size: Some(bytes.len() as u64),
             };
             return Ok(Self { info, rate, samples });
@@ -658,6 +670,7 @@ impl AudioFileSource {
             }],
             container: ext.to_uppercase(),
             start_timecode: None,
+            drop_frame_timecode: false,
             file_size: Some(bytes.len() as u64),
         };
         Ok(Self { info, rate, samples })

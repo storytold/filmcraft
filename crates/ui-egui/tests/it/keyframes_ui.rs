@@ -434,3 +434,162 @@ fn keyframe_menu_clear_deletes_only_the_clicked_keyframe_of_a_selection() {
     assert_eq!((scale.len(), position), (1, 1), "2 of 3 keyframes remain: {scale:?}");
     assert!(!scale.contains(&time), "the right-clicked Scale keyframe is the one deleted");
 }
+
+const ZOOM_BAR: &str = "effectControls.zoomBar";
+
+impl Driver {
+    /// Drags the zoom bar's `end` handle (0 the left one, 1 the right one) to `share` of the track.
+    fn drag_zoom_handle(&mut self, end: f64, share: f64) {
+        let (thumb, track) = (self.rect(ZOOM_BAR), self.rect("effectControls.zoomBar.track"));
+        let (x, y) = (thumb[0] + 2.0 + (thumb[2] - 4.0) * end, thumb[1] + thumb[3] / 2.0);
+        self.ok("ui.drag", json!({"from": {"x": x, "y": y}, "to": {"x": track[0] + track[2] * share, "y": y}, "steps": 8}));
+        self.frames(4);
+    }
+    /// The x of the keyframe `id` in its lane.
+    fn key_x(&mut self, id: &str) -> f32 {
+        center(self.rect(id)).x
+    }
+    /// How far into its track the zoom bar's thumb starts and ends, 0 to 1.
+    fn zoomed(&mut self) -> (f64, f64) {
+        let (thumb, track) = (self.rect(ZOOM_BAR), self.rect("effectControls.zoomBar.track"));
+        ((thumb[0] - track[0]) / track[2], (thumb[0] + thumb[2] - track[0]) / track[2])
+    }
+}
+
+/// The demo clip with a Scale keyframe at each of `seconds`, and their ids.
+fn scale_keys(seconds: &[f64]) -> (Driver, Clip, Vec<String>) {
+    let (mut d, clip) = Driver::demo();
+    let specs: Vec<_> = seconds.iter().map(|s| ("scale", *s)).collect();
+    let keys = lane_keys(&mut d, &clip, &specs);
+    let ids: Vec<_> = keys.iter().map(|key| key_id(&mut d, key)).collect();
+    d.reveal(&ids[0]);
+    (d, clip, ids)
+}
+
+/// #645: the zoom bar under the keyframes zooms, scrolls and jumps as the Timeline's does, and the ruler keeps to it.
+#[test]
+fn the_zoom_bar_zooms_and_scrolls_the_keyframes() {
+    let (mut d, _, ids) = scale_keys(&[1.0, 1.2]);
+    d.seek(0.0);
+    let (first, gap) = (d.key_x(&ids[0]), d.key_x(&ids[1]) - d.key_x(&ids[0]));
+    assert_eq!(d.zoomed(), (0.0, 1.0), "a newly selected clip shows its whole length");
+    d.drag_zoom_handle(1.0, 0.4);
+    let (zoomed, wide) = (d.key_x(&ids[0]), d.key_x(&ids[1]) - d.key_x(&ids[0]));
+    assert!(wide > gap * 2.0, "the keyframes stand further apart: {gap} to {wide}");
+    d.shot("effect-controls-zoomed");
+
+    // the ruler shows the times the lanes do
+    let ruler = d.rect("effectControls.ruler");
+    d.ok("ui.click", json!({"x": zoomed, "y": ruler[1] + 4.0}));
+    d.frames(3);
+    let (at, frame) = (d.playhead(), d.harness.state().session.sequence_rate().frame_duration().0);
+    assert!((at - Tick::from_seconds_f64(1.0).0).abs() <= frame, "the ruler over the keyframe is at its time: {at}");
+
+    let thumb = d.rect(ZOOM_BAR);
+    let y = thumb[1] + thumb[3] / 2.0;
+    d.ok("ui.drag", json!({"from": {"x": thumb[0] + thumb[2] / 2.0, "y": y}, "to": {"x": thumb[0] + thumb[2] * 0.6, "y": y}, "steps": 8}));
+    d.frames(4);
+    assert!(d.key_x(&ids[0]) < zoomed, "dragged right, later times come into view");
+    assert!((d.key_x(&ids[1]) - d.key_x(&ids[0]) - wide).abs() < 1.0, "at the same zoom");
+    let (start, _) = d.zoomed();
+    let track = d.rect("effectControls.zoomBar.track");
+    d.ok("ui.click", json!({"x": track[0] + track[2] * 0.95, "y": y}));
+    d.frames(4);
+    assert!(d.zoomed().0 > start, "a click beside the thumb jumps");
+
+    // Alt and the wheel zoom about the pointer, and leave the rows where they are
+    let lane = d.rect("effectControls.motion.scale.lane");
+    let (from, zoom) = (lane[1], d.zoomed());
+    d.ok("ui.scroll", json!({"x": lane[0] + lane[2] / 2.0, "y": lane[1] + lane[3] / 2.0, "dy": 60.0, "modifiers": {"alt": true}}));
+    d.frames(10);
+    let zoomed = d.zoomed();
+    assert!(zoomed.0 > zoom.0 && zoomed.1 < zoom.1, "{zoom:?} to {zoomed:?}");
+    assert_eq!(d.rect("effectControls.motion.scale.lane")[1], from);
+
+    // back out to the whole clip, which is as far as it goes
+    d.drag_zoom_handle(1.0, 1.2);
+    d.drag_zoom_handle(0.0, -0.2);
+    assert_eq!(d.zoomed(), (0.0, 1.0));
+    assert!((d.key_x(&ids[0]) - first).abs() < 1.0);
+}
+
+/// #1533: with the keyframe area in use, Zoom In and Zoom Out zoom it, about the playhead, and leave the Timeline alone.
+#[test]
+fn zoom_in_and_out_zoom_the_keyframes_about_the_playhead() {
+    let (mut d, _, ids) = scale_keys(&[1.0, 2.0]);
+    let ruler = d.rect("effectControls.ruler");
+    let x = d.key_x(&ids[0]);
+    d.ok("ui.click", json!({"x": x, "y": ruler[1] + 4.0}));
+    d.frames(3);
+    let timeline = |d: &mut Driver| d.ok("ui.inspect", json!({}))["ui"]["timeline"].clone();
+    let before = timeline(&mut d);
+    for _ in 0..3 {
+        d.ok("ui.key", json!({"key": "="}));
+        d.frames(3);
+    }
+    assert!(d.zoomed().1 - d.zoomed().0 < 0.5, "zoomed in: {:?}", d.zoomed());
+    assert!((d.key_x(&ids[0]) - x).abs() < 3.0, "the keyframe at the playhead stays where it was");
+    assert_eq!(timeline(&mut d), before);
+
+    // the playhead outside the clip: about the middle of what shows, which neither key changes
+    d.seek(20.0);
+    let middle = |d: &mut Driver| d.zoomed().0 + d.zoomed().1;
+    let (from, zoomed) = (middle(&mut d), d.zoomed());
+    d.ok("ui.key", json!({"key": "="}));
+    d.frames(3);
+    assert!(d.zoomed().1 - d.zoomed().0 < zoomed.1 - zoomed.0);
+    assert!((middle(&mut d) - from).abs() < 0.05, "{from} to {}", middle(&mut d));
+    for _ in 0..8 {
+        d.ok("ui.key", json!({"key": "-"}));
+        d.frames(3);
+    }
+    assert_eq!(d.zoomed(), (0.0, 1.0));
+}
+
+/// A playhead outside the clip leaves the keyframes in view: showing it would scroll them out.
+#[test]
+fn the_keyframes_stay_while_the_playhead_is_outside_the_clip() {
+    let (mut d, _, ids) = scale_keys(&[1.0, 2.0]);
+    let whole = d.key_x(&ids[0]);
+    d.seek(20.0);
+    assert!((d.key_x(&ids[0]) - whole).abs() < 1.0);
+    d.drag_zoom_handle(1.0, 0.6);
+    let zoomed = d.key_x(&ids[0]);
+    d.seek(21.0);
+    assert!((d.key_x(&ids[0]) - zoomed).abs() < 1.0);
+    assert!(zoomed > whole);
+}
+
+/// Zoomed in, a dragged keyframe keeps under the pointer up to the lane's edge, and a drag covers less time.
+#[test]
+fn a_keyframe_drags_at_the_zoom() {
+    let (mut d, clip, ids) = scale_keys(&[1.0, 1.1]);
+    d.drag_zoom_handle(1.0, 0.4);
+    let (lane, before) = (d.rect("effectControls.motion.scale.lane"), d.scale(&clip).0);
+    let from = center(d.rect(&ids[1]));
+    let to = egui::pos2((lane[0] + lane[2]) as f32 - 4.0, from.y);
+    let zoom = d.zoomed();
+    d.press_drag(from, to, egui::Modifiers::NONE);
+    d.frames(20);
+    assert_eq!(d.zoomed(), zoom, "the view keeps still under the drag");
+    d.release(to, egui::Modifiers::NONE);
+    let after = d.scale(&clip).0;
+    assert_eq!(after[0], before[0]);
+    let shown = Tick(d.harness.state().session.active_sequence().unwrap().find_item(ClipId(clip.id)).unwrap().1.duration.0);
+    let moved = f64::from(to.x - from.x) / lane[2] * (zoom.1 - zoom.0) * shown.seconds();
+    let frame = d.harness.state().session.sequence_rate().frame_duration().seconds();
+    assert!((Tick(after[1] - before[1]).seconds() - moved).abs() <= frame, "moved by {moved} s: {before:?} to {after:?}");
+    assert_eq!(d.harness.state().ui.key_drag, Tick::ZERO);
+}
+
+/// Another clip starts on its whole length; the zoom is the first clip's.
+#[test]
+fn a_zoom_belongs_to_its_clip() {
+    let (mut d, clip, _) = scale_keys(&[1.0]);
+    d.drag_zoom_handle(1.0, 0.4);
+    let other = d.exec("sequence.inspect", json!({}))["video"][0]["items"][1]["clip"].as_u64().unwrap();
+    d.exec("timeline.select", json!({"clips": [other]}));
+    assert_eq!(d.zoomed(), (0.0, 1.0));
+    d.exec("timeline.select", json!({"clips": [clip.id]}));
+    assert!(d.zoomed().1 < 0.6, "the first clip keeps its zoom: {:?}", d.zoomed());
+}

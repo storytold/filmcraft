@@ -224,11 +224,15 @@ fn prepare_picture(app: &mut FilmcraftApp, ctx: &egui::Context, which: Which, mv
     // render previews are opaque, so the grid and Display Mode ▸ Alpha take live renders
     let live = grid || display == DisplayMode::Alpha;
     let cpu_target = target;
+    let caps_of = |g: &crate::GpuState| filmcraft_render::plan::DeviceCaps {
+        resident_nv12: g.resident_nv12.as_ref().is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Relaxed)),
+        ..g.compositor.caps()
+    };
     let white_bits = crate::frames::hdr_graphics_white_key(app.session.prefs.color.hdr_graphics_white_nits());
     let target = match (hdr_headroom.filter(|_| use_hdr), app.gpu.as_ref().filter(|_| use_gpu), target) {
-        (Some(_), Some(g), Target::Sequence(s)) => Target::SequencePlanHdr(s, g.compositor.caps(), white_bits),
+        (Some(_), Some(g), Target::Sequence(s)) => Target::SequencePlanHdr(s, caps_of(g), white_bits),
         (Some(_), _, Target::Item(i)) => Target::ItemHdr(i, white_bits),
-        (None, Some(g), Target::Sequence(s)) => Target::SequencePlan(s, g.compositor.caps()),
+        (None, Some(g), Target::Sequence(s)) => Target::SequencePlan(s, caps_of(g)),
         (_, None, Target::Sequence(s)) if live => Target::SequenceLive(s),
         (_, _, t) => t,
     };
@@ -481,8 +485,12 @@ fn picture_canvas(app: &mut FilmcraftApp, ui: &mut egui::Ui, picture: PicturePas
             }
             // the motion path's keyframe squares, registered for automation once the picture is painted
             let mut path_keys: Vec<(Rect, String)> = Vec::new();
+            // The picture's rectangle on screen, captured from the same quad that paints it: the
+            // grid follows the letterbox, zoom and pan instead of marking the viewport's thirds.
+            let mut picture_rect = None;
             let paint = AppPaint::new(|painter: &craft::ui::primitives::ContentPainterCx<'_>, view: craft::behavior::CanvasView| {
                 let rect = Rect::from_points(&view.quad(doc));
+                picture_rect = Some(rect);
                 if cinema {
                     painter.painter.rect_filled(view.rect, 0.0, egui::Color32::BLACK);
                 }
@@ -525,6 +533,10 @@ fn picture_canvas(app: &mut FilmcraftApp, ui: &mut egui::Ui, picture: PicturePas
             }
             if mv.safe_margins && !reference && !cinema {
                 SafeMargins::new(tl!("Safe Margins")).cross().show_at(ui, body.rect);
+            }
+            if mv.center_grid && !reference && !cinema {
+                let rect = picture_rect.unwrap_or(body.rect);
+                crate::panels::monitor_view::center_grid(ui.painter(), rect, mv.center_grid_pattern);
             }
             if !reference && !cinema && mv.display != DisplayMode::Composite && mv.display != DisplayMode::Comparison {
                 let label = match mv.display {
@@ -629,6 +641,7 @@ fn shown_view(saved: &crate::state::MonitorView, cinema: bool) -> crate::state::
         mv.display = DisplayMode::Composite;
         mv.multicam = false;
         mv.safe_margins = false;
+        mv.center_grid = false;
         mv.transparency_grid = false;
         mv.zoom = None;
         mv.show_rulers = false;
@@ -778,7 +791,10 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, which: Which)
                 }
             })
             .show_at(ui, rect, |ui, body| {
-                picture_content(&mut app.borrow_mut(), ui, body.rect, &data);
+                // The picture stands clear of the timecode row under it.
+                let mut area = body.rect;
+                area.max.y -= craft::ui::runtime::env::Env::of(ui).tokens.tokens().space.gap.row.min(area.height());
+                picture_content(&mut app.borrow_mut(), ui, area, &data);
             });
     }
 }

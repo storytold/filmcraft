@@ -78,6 +78,7 @@ impl FilmcraftApp {
                     last_ms: 0.0,
                     broken,
                     max_texture,
+                    resident_nv12: None,
                 });
             }
             _ => log::error!("GPU compositor failed to initialise; compositing on the CPU"),
@@ -116,6 +117,13 @@ impl FilmcraftApp {
     /// Current display SDR reference white level in cd/m², when reported by the OS/wgpu surface.
     pub fn hdr_sdr_white_nits(&self) -> Option<f32> {
         self.surface_hdr.as_ref().and_then(SurfaceHdrInfo::sdr_white_nits)
+    }
+
+    /// The desktop's hardware decoder can publish NV12 on the monitor's device.
+    pub fn set_resident_nv12(&mut self, enabled: std::sync::Arc<std::sync::atomic::AtomicBool>) {
+        if let Some(gpu) = &mut self.gpu {
+            gpu.resident_nv12 = Some(enabled);
+        }
     }
 
     /// Drop the GPU compositor after a GPU error; the monitors composite on the CPU from then on.
