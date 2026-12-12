@@ -3908,7 +3908,13 @@ fn build() -> Vec<CommandSpec> {
                 }
                 Ok(applied)
             })?;
-            Ok(json!({"applied": applied}))
+            let mut out = json!({"applied": applied});
+            // Deinterlace works on the decoded source frame: say what it does for each clip (rule 15)
+            if def.id == filmcraft_render::deinterlace::EFFECT_ID {
+                let status: Vec<Value> = clips.iter().filter_map(|c| crate::clip_ops::deinterlace_status(s, *c)).collect();
+                out["status"] = json!(status);
+            }
+            Ok(out)
         }),
         cmd!("effects.remove", "Remove Effect", [], None, r#"{"clip":id,"index":n}"#, has_seq, |s, p| {
             let c = clip_p(p, "clip").ok_or_else(|| bad("effects.remove", "need `clip`"))?;
@@ -4112,7 +4118,31 @@ fn build() -> Vec<CommandSpec> {
                     crate::stabilizer::cancel(s, c, idx);
                 }
                 // 0 keyframes: the value is static (`time` was not used)
-                Ok(json!({"keyframes": keyframes, "param": pid, "value": value}))
+                let mut out = json!({"keyframes": keyframes, "param": pid, "value": value});
+                // Deinterlace works on the decoded source frame: say what it does for the clip (rule 15)
+                let is_deinterlace = s.active_sequence().and_then(|q| q.find_item(c)).is_some_and(|(_, it)| match &eff {
+                    Value::Number(n) => {
+                        n.as_u64().and_then(|i| it.effects.get(i as usize)).is_some_and(|e| e.effect == filmcraft_render::deinterlace::EFFECT_ID)
+                    }
+                    Value::String(id) => id == filmcraft_render::deinterlace::EFFECT_ID,
+                    _ => false,
+                });
+                if is_deinterlace && let Some(status) = crate::clip_ops::deinterlace_status(s, c) {
+                    out["notes"] = status["notes"].clone();
+                    out["status"] = status;
+                    // Motion Threshold is stored whatever the method, but only Motion Adaptive reads it
+                    let unused = pid == "threshold"
+                        && s.active_sequence().and_then(|q| q.find_item(c)).is_some_and(|(_, it)| {
+                            it.effects
+                                .iter()
+                                .find(|e| e.enabled && e.effect == filmcraft_render::deinterlace::EFFECT_ID)
+                                .is_some_and(|e| !filmcraft_render::deinterlace::shows_param(e, "threshold"))
+                        });
+                    if unused && let Some(notes) = out["notes"].as_array_mut() {
+                        notes.push(json!("Motion Threshold applies to Motion Adaptive only."));
+                    }
+                }
+                Ok(out)
             }
         ),
         cmd!(

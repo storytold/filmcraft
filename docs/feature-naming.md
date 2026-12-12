@@ -42,6 +42,12 @@ them, and their old/new-name aliases are gone because the label is the name agai
 - All 16 shipped locale catalogs include the selected effect names, grading/scopes/preset labels, add-to-clip button and color-management settings note. The locale regression checks parsing, unique keys and absence of retired display marks in translated entries. Additional guards scan the actual built-in interface names and translated output, while retaining English fallback and excluding compatibility identifiers and user text. A feature label must also read differently from every other label in its catalog (German and Russian had both read "Color Grading" and "Color Correction" the same way).
 - Existing license, source and author records are preserved. Internal filenames and golden scene ids are not renamed.
 
+## New feature names
+
+| Date | Display label | Stable key | Why this name | Trademark-register check (naming rule 4) |
+| --- | --- | --- | --- | --- |
+| 2026-12-12 | Deinterlace (methods Line Doubling, Field Blend, Edge Interpolation, Motion Adaptive; Field Order, Output) | `deinterlace` | A descriptive technical term for what the effect does, in ordinary words; the method names describe how each one works. No other product's feature name is used. | **Not done.** No USPTO, EUIPO or WIPO search was made for this name or the method labels. A person should do it before a release, and record the result here. |
+
 ## Remaining validation gates
 
 1. Run `cargo xtask ci` on the integrated head, including project lookup/serialization, panel aliases, shortcut import, folder-state and i18n regressions. Focused harnesses do not replace the aggregate gate.

@@ -52,6 +52,9 @@ fn video_effects() -> Vec<&'static filmcraft_project::EffectDef> {
     effect_defs().iter().filter(|d| d.kind == EffectKind::Video && !d.intrinsic && !filmcraft_project::graphic::is_layer_id(d.id)).collect()
 }
 
+/// FilmCraft's own effects in the current folders: not part of Premiere 26's 93.
+const FILMCRAFT_OWN: &[&str] = &["deinterlace"];
+
 #[test]
 fn effects_list_reports_folders_and_badges() {
     let mut s = demo();
@@ -65,9 +68,22 @@ fn effects_list_reports_folders_and_badges() {
     assert_eq!(find("crop")["category"], json!(["Legacy", "Video Effects"]));
     assert_eq!(find("luma_key")["badges"], json!({"accelerated": true, "float32": true, "yuv": true}));
     assert_eq!(find("lens_flare")["folder"], "Lights & Glows");
-    let n =
-        arr.iter().filter(|e| e["kind"] == "Video" && e["category"][0] == "Video Effects" && e["folder"] != "Obsolete" && e["folder"] != Value::Null).count();
+    let n = arr
+        .iter()
+        .filter(|e| {
+            e["kind"] == "Video"
+                && e["category"][0] == "Video Effects"
+                && e["folder"] != "Obsolete"
+                && e["folder"] != Value::Null
+                && !FILMCRAFT_OWN.iter().any(|own| e["id"] == *own)
+        })
+        .count();
     assert_eq!(n, 93, "Premiere 26's current Video Effects");
+    // FilmCraft's own effect sits in a current folder, counted apart from Premiere's
+    for id in FILMCRAFT_OWN {
+        assert_eq!(find(id)["category"], json!(["Video Effects", "Video"]), "{id}");
+        assert_eq!(find(id)["badges"]["accelerated"], false, "{id} runs on the CPU");
+    }
 }
 
 #[test]
@@ -291,6 +307,45 @@ fn warp_stabilizer_is_button_driven_and_parameter_changes_stop_it() {
     // not a Warp Stabilizer effect
     s.execute("effects.apply", json!({"clips": [clip], "effect": "gaussian_blur"})).unwrap();
     assert!(s.execute("effects.stabilize", json!({"clip": clip, "effect": "gaussian_blur", "wait": true})).is_err());
+}
+
+/// Rule 15: Deinterlace says what it does and doesn't do, in the results of the commands that change it.
+#[test]
+fn deinterlace_commands_report_what_the_stage_does() {
+    let mut s = demo();
+    let clip = first_v1_clip(&s);
+    let r = s.execute("effects.apply", json!({"clips": [clip], "effect": "Deinterlace"})).unwrap();
+    let status = &r["status"][0];
+    assert_eq!(status["active"], true);
+    assert_eq!(status["source"], "effect");
+    // the demo media is progressive or silent about its scan: the order is a guess, and says so
+    assert_eq!(status["fieldOrderAssumed"], true);
+    assert!(status["notes"].as_array().unwrap().iter().any(|n| n.as_str().is_some_and(|n| n.contains("assumed"))));
+
+    let notes = |r: &Value| r["notes"].as_array().unwrap().iter().filter_map(|n| n.as_str().map(str::to_owned)).collect::<Vec<_>>();
+    let no_effect = |r: &Value| notes(r).iter().any(|n| n.contains("Field Rate has no effect"));
+    let r = s.execute("effects.setParam", json!({"clip": clip, "effect": "deinterlace", "param": "output", "value": "Field Rate"})).unwrap();
+    assert!(no_effect(&r), "{:?}", notes(&r));
+    // a sequence running faster than the clip shows both fields
+    let seq = s.state.active_sequence.unwrap();
+    std::sync::Arc::make_mut(&mut s.project).sequence_mut(seq).unwrap().settings.frame_rate = filmcraft_time::FrameRate::new(240, 1);
+    let r = s.execute("effects.setParam", json!({"clip": clip, "effect": "deinterlace", "param": "mode", "value": "Edge Interpolation"})).unwrap();
+    assert!(!no_effect(&r), "{:?}", notes(&r));
+    // Motion Threshold only counts for Motion Adaptive, and setting it otherwise says so
+    let unused = |r: &Value| notes(r).iter().any(|n| n.contains("Motion Threshold applies to Motion Adaptive only"));
+    let r = s.execute("effects.setParam", json!({"clip": clip, "effect": "deinterlace", "param": "threshold", "value": 5.0})).unwrap();
+    assert!(unused(&r), "{:?}", notes(&r));
+    s.execute("effects.setParam", json!({"clip": clip, "effect": "deinterlace", "param": "mode", "value": "Motion Adaptive"})).unwrap();
+    let r = s.execute("effects.setParam", json!({"clip": clip, "effect": "deinterlace", "param": "threshold", "value": 5.0})).unwrap();
+    assert!(!unused(&r), "{:?}", notes(&r));
+    // other effects carry no such notes
+    let r = s.execute("effects.setParam", json!({"clip": clip, "effect": "motion", "param": "rotation", "value": 5.0})).unwrap();
+    assert!(r.get("status").is_none());
+
+    // Field Options: the same status, and Flicker Removal's honest note
+    s.execute("timeline.select", json!({"clips": [clip]})).unwrap();
+    let r = s.execute("clip.fieldOptions", json!({"processing": "flickerRemoval"})).unwrap();
+    assert!(notes(&json!({"notes": r["status"][0]["notes"]})).iter().any(|n| n.contains("Flicker Removal is not applied")));
 }
 
 /// Rule 15: Field Options says what the deinterlacing source stage does for the clip, and that

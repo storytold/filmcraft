@@ -271,6 +271,10 @@ fn gpu_chain<'a>(project: &Project, item: &'a TrackItem, opts: RenderOptions) ->
         if !e.enabled {
             continue;
         }
+        // Deinterlace runs on the decoded source frame, before the effect stage: nothing to draw here
+        if e.effect == crate::deinterlace::EFFECT_ID {
+            continue;
+        }
         let masked = e.masks.iter().any(|m| m.mode != filmcraft_project::MaskMode::None);
         if masked || !crate::gpufx::GPU_EFFECTS.contains(&e.effect.as_str()) {
             return None;
@@ -598,7 +602,7 @@ fn push_item(sc: Scene, item: &TrackItem, extra_opacity: f32, blend: Option<Blen
     if let Some(chain) = gpu_chain(project, item, opts) {
         // A deinterlaced clip is read at full resolution: a proxy has half the rows, and its fields are
         // gone. With the original missing the monitors show the proxy as it is, without the stage.
-        let Some((src, stage)) = crate::clip_source(project, item, sources) else { return false };
+        let Some((src, stage)) = crate::clip_source(project, seq, item, t, sources) else { return false };
         let Some(size) = crate::source_size(project, item.item) else { return false };
         let motion = motion_matrix(seq, item, size, crate::source_par(project, item.item), mt);
         let lin = ((motion.a * motion.a + motion.b * motion.b).sqrt()).max((motion.c * motion.c + motion.d * motion.d).sqrt());

@@ -209,6 +209,14 @@ fn field_blend_has_no_comb_and_mixes_both_fields() {
 }
 
 #[test]
+fn field_rate_alternates_fields() {
+    let f = interlaced(W, H, 10, 6);
+    let at = |m: Method, phase: f64| deinterlace(&f, None, None, settings(m, field_at_phase(Field::Upper, phase)));
+    assert_ne!(luma(&at(Method::LineDoubling, 0.25)), luma(&at(Method::LineDoubling, 0.75)));
+    assert_eq!(luma(&at(Method::FieldBlend, 0.25)), luma(&at(Method::FieldBlend, 0.75)));
+}
+
+#[test]
 fn hostile_sizes_and_formats() {
     for method in ALL {
         let s = settings(method, Field::Upper);
@@ -438,4 +446,22 @@ fn motion_adaptive_rebuilds_chroma_that_moves_while_luma_is_still() {
     let still = chroma_only_motion(10, 0);
     let out = deinterlace(&still, None, None, settings(Method::MotionAdaptive, Field::Upper));
     assert_eq!(cb_plane(&out), cb_plane(&still));
+}
+
+/// A new Deinterlace starts at Edge Interpolation with Motion Threshold hidden; the row shows while
+/// Motion Adaptive is chosen (at its default threshold) and hides again with another method.
+#[test]
+fn motion_threshold_shows_only_with_motion_adaptive() {
+    let mut e = filmcraft_project::find_effect(EFFECT_ID).unwrap().instance();
+    assert_eq!(Params::of_effect(&e).method, Method::EdgeInterpolation);
+    assert!(!shows_param(&e, "threshold"));
+    assert!(shows_param(&e, "mode") && shows_param(&e, "field_order") && shows_param(&e, "output"));
+    let choose = |e: &mut EffectInstance, m: u32| e.params.get_mut("mode").unwrap().value = filmcraft_project::ParamValue::Choice(m);
+    choose(&mut e, 3);
+    assert!(shows_param(&e, "threshold"));
+    assert_eq!(Params::of_effect(&e).threshold, 10.0, "Motion Adaptive starts at the default threshold");
+    for m in [0, 1, 2] {
+        choose(&mut e, m);
+        assert!(!shows_param(&e, "threshold"), "method {m}");
+    }
 }

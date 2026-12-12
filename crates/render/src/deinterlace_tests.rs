@@ -1,5 +1,6 @@
 //! The deinterlacing source stage inside the renderer, driven by Field Options ▸ Always
-//! Deinterlace: before decimation, and with the field order of the media.
+//! Deinterlace, and the Deinterlace effect: before decimation, wherever the effect sits in the stack,
+//! and with the field order of the media.
 
 use super::*;
 use filmcraft_frame::Chroma;
@@ -85,6 +86,18 @@ fn setup_sized(order: Option<FieldOrder>, w: usize, h: usize) -> (Project, ItemI
     let clip = ti.id;
     p.sequence_mut(seq).unwrap().video_tracks[0].items.push(ti);
     (p, seq, clip, map)
+}
+
+fn effect(p: &mut Project, seq: ItemId, clip: filmcraft_project::ClipId, id: &str, set: &[(&str, u32)]) {
+    let mut e = filmcraft_project::find_effect(id).unwrap().instance();
+    for (k, v) in set {
+        e.params.get_mut(*k).unwrap().value = filmcraft_project::ParamValue::Choice(*v);
+    }
+    p.sequence_mut(seq).unwrap().find_item_mut(clip).unwrap().1.effects.push(e);
+}
+
+fn set_enabled(p: &mut Project, seq: ItemId, clip: filmcraft_project::ClipId, id: &str, on: bool) {
+    item(p, seq, clip).effect_mut(id).unwrap().enabled = on;
 }
 
 fn item(p: &mut Project, seq: ItemId, clip: filmcraft_project::ClipId) -> &mut TrackItem {
@@ -447,17 +460,79 @@ fn a_project_without_a_recorded_order_follows_the_file() {
     // the stage settles its order when it reads the file
     assert_eq!(render(&p, seq, 1.0, &lower_map).px, render(&lower, lseq, 1.0, &lower_map).px, "the picture is deinterlaced as Lower First");
     let opened = lower_map.0.values().next().unwrap().info().clone();
-    let st = deinterlace::status(&p, &it, Some(&opened));
+    let st = deinterlace::status(&p, p.sequence(seq).unwrap(), &it, Some(&opened));
     assert_eq!((st.field_order, st.assumed), (deinterlace::Field::Lower, false));
     assert_eq!(st.notes, [deinterlace::Note::OrderFromMedia(deinterlace::Field::Lower)]);
     // not opened: the status says it is a guess
-    assert!(deinterlace::status(&p, &it, None).assumed);
+    assert!(deinterlace::status(&p, p.sequence(seq).unwrap(), &it, None).assumed);
     // a recorded order wins over what the file reports, and nothing needs to be opened
     let (mut upper, useq, uclip, upper_map) = setup(Some(UpperFirst));
     always_deinterlace(&mut upper, useq, uclip, false);
     let it = clip_item(&upper, useq, uclip);
     assert!(!deinterlace::needs_opened_info(&upper, &it));
     assert_eq!(render(&upper, useq, 1.0, &lower_map).px, render(&upper, useq, 1.0, &upper_map).px);
-    let st = deinterlace::status(&upper, &it, Some(&opened));
+    let st = deinterlace::status(&upper, upper.sequence(useq).unwrap(), &it, Some(&opened));
     assert_eq!(st.field_order, deinterlace::Field::Upper);
+}
+
+#[test]
+fn effect_position_in_the_chain_does_not_matter() {
+    let (mut p, seq, clip, map) = setup(Some(FieldOrder::UpperFirst));
+    effect(&mut p, seq, clip, "deinterlace", &[]);
+    effect(&mut p, seq, clip, "invert", &[]);
+    let first = render(&p, seq, 1.0, &map);
+    item(&mut p, seq, clip).effects.reverse();
+    let second = render(&p, seq, 1.0, &map);
+    assert_eq!(first.px, second.px);
+}
+
+/// An explicit field order is not turned around by Reverse Field Dominance, which only flips Auto.
+#[test]
+fn explicit_field_order_ignores_reverse_dominance() {
+    let (mut p, seq, clip, map) = setup(Some(FieldOrder::UpperFirst));
+    effect(&mut p, seq, clip, "deinterlace", &[("mode", 0)]);
+    let upper = render(&p, seq, 1.0, &map);
+    item(&mut p, seq, clip).field_options = Some(FieldOptions { reverse_field_dominance: true, processing: FieldProcessing::None });
+    let reversed = render(&p, seq, 1.0, &map);
+    assert_ne!(upper.px, reversed.px, "Auto follows the media, reversed");
+    // the same as asking for Lower First outright
+    let (mut q, qseq, qclip, qmap) = setup(Some(FieldOrder::UpperFirst));
+    effect(&mut q, qseq, qclip, "deinterlace", &[("mode", 0), ("field_order", 2)]);
+    assert_eq!(render(&q, qseq, 1.0, &qmap).px, reversed.px);
+    // an explicit order is not turned around
+    item(&mut q, qseq, qclip).field_options = Some(FieldOptions { reverse_field_dominance: true, processing: FieldProcessing::None });
+    assert_eq!(render(&q, qseq, 1.0, &qmap).px, reversed.px);
+}
+
+#[test]
+fn disabled_deinterlace_does_nothing() {
+    let (mut p, seq, clip, map) = setup(Some(FieldOrder::UpperFirst));
+    // a disabled effect of another kind: the same path through the renderer, nothing applied
+    effect(&mut p, seq, clip, "invert", &[]);
+    set_enabled(&mut p, seq, clip, "invert", false);
+    let plain = render(&p, seq, 1.0, &map);
+    effect(&mut p, seq, clip, "deinterlace", &[]);
+    set_enabled(&mut p, seq, clip, "deinterlace", false);
+    assert_eq!(render(&p, seq, 1.0, &map).px, plain.px);
+    set_enabled(&mut p, seq, clip, "deinterlace", true);
+    assert_ne!(render(&p, seq, 1.0, &map).px, plain.px, "enabled, it does something");
+}
+
+#[test]
+fn field_rate_note_follows_the_sequence_rate() {
+    use deinterlace::Note;
+    let (mut p, seq, clip, _map) = setup(Some(FieldOrder::UpperFirst));
+    effect(&mut p, seq, clip, "deinterlace", &[("output", 1)]);
+    let notes = |p: &Project| {
+        let s = p.sequence(seq).unwrap();
+        deinterlace::status(p, s, &s.find_item(clip).unwrap().1.clone()).notes
+    };
+    assert!(notes(&p).contains(&Note::FieldRateSequenceRate), "24 fps over 24 fps media");
+    // a sequence running twice as fast shows both fields
+    p.sequence_mut(seq).unwrap().settings.frame_rate = FrameRate::new(48, 1);
+    assert!(!notes(&p).contains(&Note::FieldRateSequenceRate));
+    // slow motion does too, at the media's own rate
+    p.sequence_mut(seq).unwrap().settings.frame_rate = FrameRate::FPS_24;
+    item(&mut p, seq, clip).speed = 0.5;
+    assert!(!notes(&p).contains(&Note::FieldRateSequenceRate));
 }

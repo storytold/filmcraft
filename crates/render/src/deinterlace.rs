@@ -1,5 +1,5 @@
-//! Deinterlacing of decoded frames: the source stage behind Clip ▸ Field Options ▸ Always
-//! Deinterlace.
+//! Deinterlacing of decoded frames: the source stage behind the Deinterlace effect and Clip ▸ Field
+//! Options ▸ Always Deinterlace.
 //!
 //! The stage works on the decoded [`VideoFrame`], plane by plane, before colour management, box
 //! decimation and the GPU upload: that is the only place where the rows of the two fields are still
@@ -31,9 +31,12 @@ use std::sync::Arc;
 
 use filmcraft_frame::{Chroma, PixelData, VideoFrame};
 use filmcraft_media::{FieldOrder, FrameRequest, MediaInfo, Result as MediaResult, SharedSource};
-use filmcraft_project::{FieldProcessing, ItemKind, Project, TrackItem};
-use filmcraft_time::Tick;
+use filmcraft_project::{EffectInstance, FieldProcessing, ItemKind, Project, Sequence, TimeInterpolation, TrackItem};
+use filmcraft_time::{FrameRate, Tick};
 use rayon::prelude::*;
+
+/// The Deinterlace effect's id.
+pub const EFFECT_ID: &str = "deinterlace";
 
 // ---------------------------------------------------------------------------------------------
 // parameters
@@ -45,6 +48,17 @@ pub enum Method {
     FieldBlend,
     EdgeInterpolation,
     MotionAdaptive,
+}
+
+impl Method {
+    fn from_choice(i: u32) -> Self {
+        match i {
+            0 => Method::LineDoubling,
+            1 => Method::FieldBlend,
+            2 => Method::EdgeInterpolation,
+            _ => Method::MotionAdaptive,
+        }
+    }
 }
 
 /// One of the two fields of a frame.
@@ -99,7 +113,9 @@ pub struct Settings {
 /// Where a clip's deinterlacing comes from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Origin {
-    /// Clip ▸ Field Options ▸ Always Deinterlace.
+    /// An enabled Deinterlace effect on the clip (the first one).
+    Effect,
+    /// Clip ▸ Field Options ▸ Always Deinterlace, with the effect's default settings.
     FieldOptions,
 }
 
@@ -111,18 +127,54 @@ pub struct Params {
     pub order: Option<Field>,
     pub method: Method,
     pub threshold: f32,
+    /// Output ▸ Field Rate.
+    pub field_rate: bool,
 }
 
 impl Params {
-    /// The settings of Field Options ▸ Always Deinterlace: Motion Adaptive at its default threshold,
-    /// the field order of the media (Auto), frame rate.
-    pub const FIELD_OPTIONS: Params = Params { origin: Origin::FieldOptions, order: None, method: Method::MotionAdaptive, threshold: 10.0 };
+    /// The settings of Field Options ▸ Always Deinterlace: Motion Adaptive at its default threshold
+    /// (the effect itself starts at Edge Interpolation).
+    pub const FIELD_OPTIONS: Params = Params { origin: Origin::FieldOptions, order: None, method: Method::MotionAdaptive, threshold: 10.0, field_rate: false };
+
+    fn of_effect(e: &EffectInstance) -> Params {
+        let choice = |id: &str| match e.param(id).map(|p| &p.value) {
+            Some(filmcraft_project::ParamValue::Choice(c)) => *c,
+            _ => e
+                .def()
+                .and_then(|d| d.param(id))
+                .and_then(|p| if let filmcraft_project::ParamValue::Choice(c) = &p.default { Some(*c) } else { None })
+                .unwrap_or(0),
+        };
+        let threshold = e.f64_at("threshold", Tick::ZERO);
+        Params {
+            origin: Origin::Effect,
+            order: match choice("field_order") {
+                1 => Some(Field::Upper),
+                2 => Some(Field::Lower),
+                _ => None,
+            },
+            method: Method::from_choice(choice("mode")),
+            threshold: if threshold.is_finite() { threshold.clamp(0.0, 100.0) as f32 } else { 10.0 },
+            field_rate: choice("output") == 1,
+        }
+    }
 }
 
-/// The deinterlacing a clip asks for: Always Deinterlace in Field Options. `None`: the clip is shown
-/// as decoded.
+/// The deinterlacing a clip asks for: its first enabled Deinterlace effect, else Always Deinterlace
+/// in Field Options (the effect's settings win when both are set, and the frame is deinterlaced
+/// once). `None`: the clip is shown as decoded.
 pub fn params_of(item: &TrackItem) -> Option<Params> {
-    item.field_options.filter(|f| f.processing == FieldProcessing::AlwaysDeinterlace).map(|_| Params::FIELD_OPTIONS)
+    item.effects
+        .iter()
+        .find(|e| e.enabled && e.effect == EFFECT_ID)
+        .map(Params::of_effect)
+        .or_else(|| item.field_options.filter(|f| f.processing == FieldProcessing::AlwaysDeinterlace).map(|_| Params::FIELD_OPTIONS))
+}
+
+/// Whether Effect Controls shows parameter `id` of Deinterlace instance `e`: Motion Threshold only
+/// counts for Motion Adaptive, so it is hidden with the other methods (its value is kept).
+pub fn shows_param(e: &EffectInstance, id: &str) -> bool {
+    id != "threshold" || Params::of_effect(e).method == Method::MotionAdaptive
 }
 
 /// The dominant (first in time) field and whether it was guessed. An explicit order wins; Auto takes
@@ -157,6 +209,12 @@ pub fn needs_opened_info(project: &Project, item: &TrackItem) -> bool {
     params_of(item).is_some_and(|p| p.order.is_none()) && shows_media(project, item) && recorded_order(project, item).is_none()
 }
 
+/// Which field Field Rate keeps at `phase`, the position (0..1) of the exact media time inside its
+/// media frame: the dominant one in the first half, the other in the second.
+pub fn field_at_phase(dominant: Field, phase: f64) -> Field {
+    if phase >= 0.5 { dominant.other() } else { dominant }
+}
+
 /// A frame's deinterlacing ready to run. The field order is settled when a frame is fetched, from
 /// the opened source (see [`media_order`]).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -168,6 +226,8 @@ pub struct Stage {
     reverse_dominance: bool,
     /// The order the project records for the media.
     recorded: Option<FieldOrder>,
+    /// Field Rate: where the shown time falls inside its media frame; `None` keeps the dominant field.
+    phase: Option<f64>,
 }
 
 impl Stage {
@@ -176,23 +236,27 @@ impl Stage {
     }
     /// The settings for a source that reports `opened`.
     pub fn settings(&self, opened: Option<&MediaInfo>) -> Settings {
-        let (keep, _) = dominant_field(self.order, media_order(self.recorded, opened), self.reverse_dominance);
+        let (dominant, _) = dominant_field(self.order, media_order(self.recorded, opened), self.reverse_dominance);
+        let keep = self.phase.map_or(dominant, |phase| field_at_phase(dominant, phase));
         Settings { method: self.method, keep, threshold: self.threshold }
     }
 }
 
-/// The stage of `item`, if its deinterlacing applies to a media frame.
-pub fn stage_for(project: &Project, item: &TrackItem) -> Option<Stage> {
+/// The stage of `item` at timeline time `t`, shown from media `src_rate`; `interpolating`: Frame
+/// Blending or Optical Flow mixes two frames at `t`, so Field Rate stays Frame Rate.
+pub fn stage_for(project: &Project, item: &TrackItem, t: Tick, src_rate: FrameRate, interpolating: bool) -> Option<Stage> {
     let p = params_of(item)?;
     if !shows_media(project, item) {
         return None;
     }
+    let phase = (p.field_rate && !interpolating).then(|| media_phase(item, t, src_rate));
     Some(Stage {
         method: p.method,
         threshold: p.threshold,
         order: p.order,
         reverse_dominance: item.field_options.is_some_and(|f| f.reverse_field_dominance),
         recorded: recorded_order(project, item),
+        phase,
     })
 }
 
@@ -201,6 +265,18 @@ pub fn stage_for(project: &Project, item: &TrackItem) -> Option<Stage> {
 pub fn shows_media(project: &Project, item: &TrackItem) -> bool {
     project.item(item.item).is_some_and(|p| matches!(p.kind, ItemKind::Media(_) | ItemKind::Subclip { .. }))
         && project.resolve_media(item.item).is_some_and(|(_, m, _)| m.info.video.is_some())
+}
+
+/// Where the exact media time shown at `t` falls inside its media frame, 0 (the frame's start) up to
+/// 1 (the next frame's start). A frame hold shows one time, so one phase.
+pub fn media_phase(item: &TrackItem, t: Tick, src_rate: FrameRate) -> f64 {
+    if src_rate.frame_duration().0 <= 0 {
+        return 0.0;
+    }
+    let ft = item.source_time_at(t);
+    let f = src_rate.frame_at(ft);
+    let (f0, f1) = (src_rate.tick_of(f), src_rate.tick_of(f + 1));
+    ((ft - f0).0 as f64 / (f1 - f0).0.max(1) as f64).clamp(0.0, 1.0)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -257,6 +333,8 @@ fn neighbours(src: &SharedSource, time: Tick) -> (Option<Arc<VideoFrame>>, Optio
 /// Something worth telling the user about a clip's deinterlacing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Note {
+    /// The effect works on the clip's source frames, wherever it sits in the stack.
+    BeforeOtherEffects,
     /// The clip isn't a video clip: nested sequences, graphics and adjustment layers are untouched.
     VideoClipsOnly,
     /// The order was read from the media.
@@ -268,6 +346,16 @@ pub enum Note {
     /// The media says it is progressive, so it has no field order: Upper First (or Lower First,
     /// reversed) is a guess.
     OrderProgressive(Field),
+    /// Field Rate shows the same as Frame Rate: the sequence doesn't run faster than the clip.
+    FieldRateSequenceRate,
+    /// Field Rate shows the same as Frame Rate: a frame hold shows one time.
+    FieldRateFrameHold,
+    /// Field Rate shows the same as Frame Rate: Frame Blending or Optical Flow mixes whole frames.
+    FieldRateInterpolation,
+    /// Field Rate shows the same as Frame Rate: Field Blend already has both fields in every row.
+    FieldRateFieldBlend,
+    /// Field Options ▸ Always Deinterlace is set as well: the effect's settings are used.
+    FieldOptionsToo,
     /// Field Options ▸ Flicker Removal is stored but nothing applies it yet.
     FlickerRemovalNotApplied,
     /// The original is missing, so the monitors show the clip's proxy as it is.
@@ -278,6 +366,7 @@ impl Note {
     /// The note in English (the key the interface translates).
     pub fn text(self) -> String {
         match self {
+            Note::BeforeOtherEffects => "Works on the clip's source frames, before other effects.".into(),
             Note::VideoClipsOnly => "Deinterlace works on video clips only.".into(),
             Note::OrderFromMedia(f) => format!("Field order: {} (from the media).", f.label()),
             Note::OrderFromMediaReversed { media, used } => {
@@ -285,6 +374,11 @@ impl Note {
             }
             Note::OrderAssumed(f) => format!("Field order: {} (assumed: the media does not say).", f.label()),
             Note::OrderProgressive(f) => format!("Field order: {} (the media says it is progressive).", f.label()),
+            Note::FieldRateSequenceRate => "Field Rate has no effect: the sequence frame rate is not above the clip's.".into(),
+            Note::FieldRateFrameHold => "Field Rate has no effect: a frame hold shows one moment.".into(),
+            Note::FieldRateInterpolation => "Field Rate has no effect: Frame Blending and Optical Flow mix whole frames, so it shows Frame Rate.".into(),
+            Note::FieldRateFieldBlend => "Field Rate has no effect: Field Blend already mixes both fields.".into(),
+            Note::FieldOptionsToo => "Clip \u{25B8} Field Options also deinterlaces this clip; the effect's settings are used.".into(),
             Note::FlickerRemovalNotApplied => "Flicker Removal is not applied yet.".into(),
             Note::ProxyShownOriginalMissing => {
                 "Not deinterlaced in the monitors: the original media is missing or unreadable, so its proxy is shown as it is. Export needs the original."
@@ -318,22 +412,29 @@ impl Status {
     }
 }
 
-/// The status of `item`'s deinterlacing.
+/// The status of `item`'s deinterlacing in `seq`.
 ///
 /// `opened` is the info of the opened original, for a project that records no field order (see
 /// [`needs_opened_info`]); `None` where the file wasn't opened.
-pub fn status(project: &Project, item: &TrackItem, opened: Option<&MediaInfo>) -> Status {
+pub fn status(project: &Project, seq: &Sequence, item: &TrackItem, opened: Option<&MediaInfo>) -> Status {
+    let effect = item.effects.iter().find(|e| e.enabled && e.effect == EFFECT_ID);
+    let options = item.field_options.filter(|f| f.processing == FieldProcessing::AlwaysDeinterlace);
     let mut notes = Vec::new();
     if item.field_options.is_some_and(|f| f.processing == FieldProcessing::FlickerRemoval) {
         notes.push(Note::FlickerRemovalNotApplied);
     }
-    let Some(p) = params_of(item) else {
+    let p = params_of(item);
+    let Some(p) = p else {
         return Status { active: false, origin: None, field_order: Field::Upper, assumed: false, bypassed: false, notes };
     };
+    if effect.is_some() {
+        notes.insert(0, Note::BeforeOtherEffects);
+    }
     if !shows_media(project, item) {
         notes.push(Note::VideoClipsOnly);
         return Status { active: false, origin: Some(p.origin), field_order: Field::Upper, assumed: false, bypassed: false, notes };
     }
+    let media_info = project.resolve_media(item.item).map(|(_, m, _)| &m.info);
     let media = media_order(recorded_order(project, item), opened);
     let (field_order, assumed) = dominant_field(p.order, media, item.field_options.is_some_and(|f| f.reverse_field_dominance));
     if p.order.is_none() {
@@ -345,6 +446,25 @@ pub fn status(project: &Project, item: &TrackItem, opened: Option<&MediaInfo>) -
             (true, Some(FieldOrder::Progressive)) => Note::OrderProgressive(field_order),
             (true, _) => Note::OrderAssumed(field_order),
         });
+    }
+    if effect.is_some() && options.is_some() {
+        notes.push(Note::FieldOptionsToo);
+    }
+    if p.field_rate
+        && let Some(media_rate) = media_info.map(|i| i.frame_rate())
+    {
+        let blends = item.time_interpolation != TimeInterpolation::FrameSampling && (item.speed.abs() - 1.0).abs() >= 1e-9
+            || item.time_interpolation != TimeInterpolation::FrameSampling && media_rate.frame_duration() != seq.settings.frame_rate.frame_duration();
+        if item.frame_hold.is_some() {
+            notes.push(Note::FieldRateFrameHold);
+        } else if blends {
+            notes.push(Note::FieldRateInterpolation);
+        } else if p.method == Method::FieldBlend {
+            notes.push(Note::FieldRateFieldBlend);
+        } else if seq.settings.frame_rate.as_f64() <= item.speed.abs() * media_rate.as_f64() + 1e-9 {
+            // a sequence frame then spans a whole media frame or more: every one lands in the same half
+            notes.push(Note::FieldRateSequenceRate);
+        }
     }
     Status { active: true, origin: Some(p.origin), field_order, assumed, bypassed: false, notes }
 }
