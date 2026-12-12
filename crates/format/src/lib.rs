@@ -473,13 +473,16 @@ mod tests {
         use filmcraft_project::{ItemId, SequenceSettings, SequenceView};
         let mut p = Project::new("Tabs");
         let seq = p.new_sequence("Sequence 01", SequenceSettings::default(), 1, 1, None);
-        let view = ProjectView {
+        let mut view = ProjectView {
             script_tabs: Default::default(),
             open_sequences: vec![seq],
             active_sequence: Some(seq),
             sequences: [(seq, SequenceView { pps: 80.0, scroll: 1.5, v_scroll: 0.0, a_scroll: 4.0, video_track_h: 60.0, audio_track_h: 56.0 })].into(),
+            pending_fits: Default::default(),
             playheads: [(seq, filmcraft_time::Tick(3 * filmcraft_time::TICKS_PER_SECOND))].into(),
-        };
+            timeline_ui: Default::default(),
+          };
+          view.timeline_ui.inverted_controls = true;
         for pretty in [true, false] {
             let l = decode(&encode_with_view(&p, Some(&view), pretty)).unwrap();
             assert_eq!((l.view.as_ref(), &l.project), (Some(&view), &p));
