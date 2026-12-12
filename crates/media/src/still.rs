@@ -70,12 +70,8 @@ pub fn decode_raster(name: &str, bytes: &[u8]) -> Result<Raster> {
         return ycbcr_tiff::decode(name, bytes);
     }
     if pcraft::sniff(name, bytes) {
-        return decode_image(name, &pcraft::full_composite(name, bytes)?);
+        return pcraft::decode(name, bytes);
     }
-    decode_image(name, bytes)
-}
-
-fn decode_image(name: &str, bytes: &[u8]) -> Result<Raster> {
     check_pixel_count(name, bytes)?;
     let orientation = exif_orientation(bytes);
     let mut img = image::load_from_memory(bytes).map_err(|e| MediaError::Decode(format!("{name}: {e}")))?;
