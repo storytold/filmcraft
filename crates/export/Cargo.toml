@@ -11,12 +11,18 @@ workspace = true
 
 [dependencies]
 craft-audio = { workspace = true }
+craft-jpeg = { git = "https://github.com/storytold/craft-libs", rev = "51ae85bca957f42456c7759bb5f61da2787aabb4" }
+craft-exr = { workspace = true }
+craft-png = { git = "https://github.com/storytold/craft-libs", rev = "51ae85bca957f42456c7759bb5f61da2787aabb4" }
+craft-tga = { workspace = true }
+craft-tiff = { workspace = true, features = ["plain-rgba16"] }
+craft-dpx = { workspace = true }
 craft-video = { workspace = true }
 filmcraft-time = { workspace = true }
 filmcraft-frame = { workspace = true }
 filmcraft-color = { workspace = true }
 filmcraft-media = { workspace = true }
-craft-media = { workspace = true, features = ["mxf"] }
+craft-media = { workspace = true, features = ["mxf", "matroska"] }
 filmcraft-codecs = { workspace = true }
 filmcraft-project = { workspace = true }
 filmcraft-render = { workspace = true }
@@ -24,7 +30,6 @@ filmcraft-audio-dsp = { workspace = true }
 filmcraft-geom = { workspace = true }
 filmcraft-text = { workspace = true }
 filmcraft-isobmff = { workspace = true }
-filmcraft-dnx = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
@@ -34,4 +39,5 @@ web-time = "1"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "tiff", "bmp"] }
 
 [dev-dependencies]
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 filmcraft-testkit = { workspace = true }

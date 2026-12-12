@@ -3,7 +3,7 @@
 //!
 //! The encoder runs on the GPU's NVENC engine through the driver's `nvEncodeAPI64.dll` on Windows
 //! (on a Direct3D 11 device) or `libnvidia-encode.so.1` on Linux (on the CUDA driver's primary
-//! context, `libcuda.so.1`) (API 12.1, [`ffi`]; no CUDA toolkit, no SDK to install): pictures go in as NV12 input buffers, the Annex B output
+//! context, `libcuda.so.1`) (API 12.1, `ffi`; no CUDA toolkit, no SDK to install): pictures go in as NV12 input buffers, the Annex B output
 //! comes back as length-prefixed samples with the parameter sets split out for the `avcC` (H.264)
 //! or the `hvcC` (HEVC, see [`hevc`]). One session, ring and NV12 path serves both codecs; the
 //! codec only chooses the GUIDs, the codec configuration and how NAL units are told apart.
@@ -28,6 +28,7 @@
 //! declines what NVENC cannot do (no NVIDIA GPU or driver, sizes, HDR, two-pass, MXF...) and the
 //! software encoder takes over. A declined HEVC export is an error that says why.
 
+pub mod av1;
 #[allow(unsafe_code)]
 pub(crate) mod device;
 pub mod export;
@@ -42,12 +43,12 @@ mod abi_tests;
 
 use std::collections::VecDeque;
 
-use filmcraft_isobmff::HevcConfig;
+use filmcraft_isobmff::{Av1Config, HevcConfig};
 
 pub use self::session::{Caps, Codec, Params, Sei, Signal};
 use self::session::{Locked, Session, Submitted};
 
-/// H.264 profile (`profile_idc` 66 / 77 / 100), or HEVC Main (8-bit 4:2:0) / Main 10 (10-bit 4:2:0).
+/// H.264 profile (`profile_idc` 66 / 77 / 100), or HEVC / AV1 Main (8-bit 4:2:0) / Main 10 (10-bit 4:2:0).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Profile {
     Baseline,
@@ -57,6 +58,10 @@ pub enum Profile {
     HevcMain,
     /// H.265 Main 10: 10-bit 4:2:0 (P010 input), for HDR (PQ / HLG) and 10-bit SDR.
     HevcMain10,
+    /// AV1 Main (8-bit 4:2:0).
+    Av1Main,
+    /// AV1 Main 10 (10-bit 4:2:0, P010 input).
+    Av1Main10,
 }
 
 impl Profile {
@@ -64,6 +69,7 @@ impl Profile {
     pub fn codec(self) -> Codec {
         match self {
             Profile::HevcMain | Profile::HevcMain10 => Codec::Hevc,
+            Profile::Av1Main | Profile::Av1Main10 => Codec::Av1,
             _ => Codec::H264,
         }
     }
@@ -79,6 +85,11 @@ pub struct Config {
     pub bitrate_kbps: u32,
     pub max_bitrate_kbps: u32,
     pub cbr: bool,
+    pub cqp: bool,
+    pub qp: u32,
+    pub multipass: bool,
+    pub spatial_aq: bool,
+    pub lookahead: Option<u32>,
     /// Frames between IDR pictures.
     pub keyint: u32,
     pub profile: Profile,
@@ -88,6 +99,29 @@ pub struct Config {
     pub sar: Option<(u32, u32)>,
     /// Allow one B-frame between references when the encoder and the profile support it.
     pub bframes: bool,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            width: 1920,
+            height: 1080,
+            fps: (30, 1),
+            bitrate_kbps: 8000,
+            max_bitrate_kbps: 12000,
+            cbr: false,
+            cqp: false,
+            qp: 23,
+            multipass: false,
+            spatial_aq: false,
+            lookahead: None,
+            keyint: 30,
+            profile: Profile::High,
+            level: None,
+            sar: None,
+            bframes: false,
+        }
+    }
 }
 
 /// One encoded picture in decoding order.
@@ -103,16 +137,19 @@ pub struct Packet {
 /// Pictures in flight: input / output buffer pairs.
 const RING: usize = 8;
 
-/// An NVENC encoder (H.264, or HEVC when the profile is [`Profile::HevcMain`] or [`Profile::HevcMain10`]).
+/// An NVENC encoder (H.264, or HEVC when the profile is [`Profile::HevcMain`] or [`Profile::HevcMain10`], or AV1).
 pub struct Nvenc {
     session: Session,
     codec: Codec,
-    /// Empty for H.264.
+    /// Empty for H.264 / AV1.
     vps: Vec<u8>,
     sps: Vec<u8>,
     pps: Vec<u8>,
     /// The `hvcC` record (HEVC only), built from the parameter sets the encoder wrote.
     hvcc: Option<HevcConfig>,
+    /// The `av1C` record (AV1 only), built from the parameter sets the encoder wrote.
+    av1c: Option<Av1Config>,
+    av1_metadata: Vec<u8>,
     /// Frames the output is delayed by reordering (0 or 1).
     delay: u32,
     free: Vec<usize>,
@@ -132,13 +169,70 @@ pub type NvencH264 = Nvenc;
 
 /// Whether this system has an NVIDIA GPU with a driver that has NVENC.
 pub fn available() -> bool {
-    Session::open().is_ok()
+    static AVAILABLE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *AVAILABLE.get_or_init(|| Session::open().is_ok())
+}
+
+/// How long a failed probe is remembered before it is tried again.
+///
+/// A probe that fails is often failing for a moment rather than for ever: the driver may still be
+/// starting, or the encoder may have been held by another API at the time. A failure cached for the
+/// rest of the process hides the format for the rest of the session - and on an NVIDIA driver,
+/// where Media Foundation's encoder and NVENC are the same GPU encoder behind two APIs, a
+/// transient failure is exactly what that looks like.
+const PROBE_RETRY: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// The answer to a hardware-encoder probe, and when it was given.
+///
+/// A "yes" is kept for good: the encoder is there. A "no" is kept only for [`PROBE_RETRY`] from
+/// the moment it was given, so a transient failure does not hide the format for the rest of the
+/// process. One probe at a time: a
+/// caller that asks while another is probing waits for the same answer, as it did with the
+/// `OnceLock` this replaces.
+struct ProbeAnswer {
+    answer: std::sync::Mutex<Option<(bool, std::time::Instant)>>,
+    /// How long a failure is remembered.
+    retry: std::time::Duration,
+}
+
+impl ProbeAnswer {
+    const fn new() -> Self {
+        Self { answer: std::sync::Mutex::new(None), retry: PROBE_RETRY }
+    }
+
+    /// A probe that remembers a failure for no time at all, for the tests.
+    #[cfg(test)]
+    const fn with_no_retry() -> Self {
+        Self { answer: std::sync::Mutex::new(None), retry: std::time::Duration::ZERO }
+    }
+
+    /// The answer, asking `probe` when there is none to give or the last one has gone stale.
+    fn get(&self, probe: impl FnOnce() -> bool) -> bool {
+        let mut g = self.answer.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let now = std::time::Instant::now();
+        if let Some((yes, at)) = *g
+            && (yes || now.duration_since(at) < self.retry)
+        {
+            return yes;
+        }
+        let answer = probe();
+        // The window starts when the probe ANSWERED, not when it was asked. A probe that took
+        // longer than the window is then remembered for a full window after it was given, instead
+        // of being stale the moment it is written.
+        *g = Some((answer, std::time::Instant::now()));
+        answer
+    }
+
+    /// Whether an answer has been given (diagnostics and tests).
+    fn answered(&self) -> bool {
+        self.answer.lock().unwrap_or_else(std::sync::PoisonError::into_inner).is_some()
+    }
 }
 
 /// Whether this system's NVENC can encode HEVC: a session opened and an HEVC encoder created for a
 /// small picture, once (the answer is kept). What makes the H.265 export format available.
 pub fn hevc_available() -> bool {
-    *HEVC_AVAILABLE.get_or_init(|| {
+    HEVC_AVAILABLE.get(|| {
         let probe = Config {
             width: 640,
             height: 360,
@@ -151,6 +245,11 @@ pub fn hevc_available() -> bool {
             level: None,
             sar: None,
             bframes: false,
+            cqp: false,
+            qp: 23,
+            multipass: false,
+            spatial_aq: false,
+            lookahead: None,
         };
         let result = Nvenc::new(&probe);
         if let Err(why) = &result {
@@ -161,7 +260,7 @@ pub fn hevc_available() -> bool {
 }
 
 /// The answer of [`hevc_available`], once asked.
-static HEVC_AVAILABLE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+static HEVC_AVAILABLE: ProbeAnswer = ProbeAnswer::new();
 
 /// Ask [`hevc_available`] on a thread of its own (once, however often this is called), so the
 /// first draw of Export's format list does not wait for the probe session. Whoever asks while it
@@ -188,7 +287,7 @@ pub fn warm_hevc_probe() {
 /// opened for a small picture, once (the answer is kept). What makes HDR H.265 exports possible:
 /// `filmcraft_export::hdr_available(Format::Hevc)`.
 pub fn hevc_hdr_available() -> bool {
-    *HEVC_HDR_AVAILABLE.get_or_init(|| {
+    HEVC_HDR_AVAILABLE.get(|| {
         if !hevc_available() {
             return false;
         }
@@ -204,6 +303,11 @@ pub fn hevc_hdr_available() -> bool {
             level: None,
             sar: None,
             bframes: false,
+            cqp: false,
+            qp: 23,
+            multipass: false,
+            spatial_aq: false,
+            lookahead: None,
         };
         let result = Nvenc::with_signal(&probe, &Signal::default());
         if let Err(why) = &result {
@@ -214,16 +318,115 @@ pub fn hevc_hdr_available() -> bool {
 }
 
 /// The answer of [`hevc_hdr_available`], once asked.
-static HEVC_HDR_AVAILABLE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+static HEVC_HDR_AVAILABLE: ProbeAnswer = ProbeAnswer::new();
 
 /// Whether [`hevc_hdr_available`] has its answer yet (diagnostics and tests).
 pub fn hevc_hdr_probed() -> bool {
-    HEVC_HDR_AVAILABLE.get().is_some()
+    HEVC_HDR_AVAILABLE.answered()
 }
 
 /// Whether [`hevc_available`] has its answer yet (diagnostics and tests).
 pub fn hevc_probed() -> bool {
-    HEVC_AVAILABLE.get().is_some()
+    HEVC_AVAILABLE.answered()
+}
+
+/// Whether this system's NVENC can encode AV1: a session opened and an AV1 encoder created for a
+/// small picture, once (the answer is kept). What makes the AV1 export format available.
+pub fn av1_available() -> bool {
+    *AV1_AVAILABLE.get_or_init(|| {
+        let probe = Config {
+            width: 640,
+            height: 360,
+            fps: (30, 1),
+            bitrate_kbps: 2000,
+            max_bitrate_kbps: 3000,
+            cbr: false,
+            keyint: 30,
+            profile: Profile::Av1Main,
+            level: None,
+            sar: None,
+            bframes: false,
+            cqp: false,
+            qp: 23,
+            multipass: false,
+            spatial_aq: false,
+            lookahead: None,
+        };
+        let result = Nvenc::new(&probe);
+        if let Err(why) = &result {
+            log::info!("no hardware AV1 encoder: {why}");
+        }
+        result.is_ok()
+    })
+}
+
+/// The answer of [`av1_available`], once asked.
+static AV1_AVAILABLE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+
+/// Ask [`av1_available`] on a thread of its own (once, however often this is called), so the
+/// first draw of Export's format list does not wait for the probe session.
+pub fn warm_av1_probe() {
+    static STARTED: std::sync::Once = std::sync::Once::new();
+    STARTED.call_once(|| {
+        let spawned = std::thread::Builder::new().name("nvenc-av1-probe".into()).spawn(|| {
+            if std::panic::catch_unwind(av1_available).is_err() {
+                log::warn!("the hardware AV1 probe panicked; the format list will ask again");
+            }
+            if std::panic::catch_unwind(av1_hdr_available).is_err() {
+                log::warn!("the hardware AV1 Main 10 probe panicked; the export will ask again");
+            }
+        });
+        if let Err(e) = spawned {
+            log::info!("hardware AV1 probe thread not started: {e}");
+        }
+    });
+}
+
+/// Whether this system's NVENC can encode AV1 Main 10 (10-bit): AV1 works and a Main 10 session
+/// opened for a small picture, once (the answer is kept). What makes HDR AV1 exports possible:
+/// `filmcraft_export::hdr_available(Format::Av1)`.
+pub fn av1_hdr_available() -> bool {
+    *AV1_HDR_AVAILABLE.get_or_init(|| {
+        if !av1_available() {
+            return false;
+        }
+        let probe = Config {
+            width: 640,
+            height: 360,
+            fps: (30, 1),
+            bitrate_kbps: 2000,
+            max_bitrate_kbps: 3000,
+            cbr: false,
+            keyint: 30,
+            profile: Profile::Av1Main10,
+            level: None,
+            sar: None,
+            bframes: false,
+            cqp: false,
+            qp: 23,
+            multipass: false,
+            spatial_aq: false,
+            lookahead: None,
+        };
+        let result = Nvenc::with_signal(&probe, &Signal::default());
+        if let Err(why) = &result {
+            log::info!("no hardware AV1 Main 10 encoder: {why}");
+        }
+        result.is_ok()
+    })
+}
+
+/// The answer of [`av1_hdr_available`], once asked.
+static AV1_HDR_AVAILABLE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+
+/// Whether [`av1_hdr_available`] has its answer yet (diagnostics and tests).
+pub fn av1_hdr_probed() -> bool {
+    AV1_HDR_AVAILABLE.get().is_some()
+}
+
+/// Whether [`av1_available`] has its answer yet (diagnostics and tests).
+pub fn av1_probed() -> bool {
+    AV1_AVAILABLE.get().is_some()
 }
 
 impl Nvenc {
@@ -242,7 +445,7 @@ impl Nvenc {
     /// Open an 8-bit encoder that takes straight RGBA8 pictures ([`Nvenc::encode_rgba`]) and converts
     /// them to 4:2:0 on the GPU, or say why not (Main 10, or a driver that refuses RGB input).
     pub fn with_rgba_input(cfg: &Config, signal: &Signal) -> Result<Self, String> {
-        if cfg.profile == Profile::HevcMain10 {
+        if cfg.profile == Profile::HevcMain10 || cfg.profile == Profile::Av1Main10 {
             return Err("RGBA input is 8-bit only".into());
         }
         Self::open(cfg, signal, true)
@@ -257,6 +460,9 @@ impl Nvenc {
             return Err("frame rate".into());
         }
         let codec = cfg.profile.codec();
+        if codec == Codec::Av1 && !cfg!(target_os = "windows") {
+            return Err("AV1 NVENC encoding is only supported on Windows".into());
+        }
         if codec == Codec::H264 && *signal != Signal::default() {
             return Err("H.264 here is BT.709 without SEI messages".into());
         }
@@ -268,6 +474,7 @@ impl Nvenc {
                 let max_kbps = if cfg.cbr { cfg.bitrate_kbps } else { cfg.max_bitrate_kbps.max(cfg.bitrate_kbps) };
                 hevc::main_tier_level(w, h, cfg.fps, max_kbps).and_then(hevc::level_code)
             }
+            (Codec::Av1, _) => None,
             (_, l) => l,
         };
         let mut session = Session::open()?;
@@ -276,12 +483,22 @@ impl Nvenc {
         if w < caps.min_size.0 || h < caps.min_size.1 || w > caps.max_size.0 || h > caps.max_size.1 {
             return Err(format!("{w}x{h} is outside NVENC's {}x{} - {}x{}", caps.min_size.0, caps.min_size.1, caps.max_size.0, caps.max_size.1));
         }
-        // NVENC wants a GOP longer than the B-frame pattern: HEVC with a keyframe every one or two
+        // NVENC wants a GOP longer than the B-frame pattern: HEVC/AV1 with a keyframe every one or two
         // pictures is simply written without B-frames (H.264 keeps declining those, to the software encoder)
         let room_for_bframes = codec == Codec::H264 || cfg.keyint > 2;
         let bframes = u32::from(cfg.bframes && cfg.profile != Profile::Baseline && caps.max_bframes >= 1 && room_for_bframes);
-        let ten_bit = cfg.profile == Profile::HevcMain10;
-        let params = Params {
+        let max_lookahead = 31u32.saturating_sub(bframes);
+        let lookahead = if caps.lookahead {
+            cfg.lookahead.filter(|&la| la > 0).map(|la| la.clamp(1, max_lookahead))
+        } else {
+            if cfg.lookahead.is_some_and(|la| la > 0) {
+                log::info!("NVENC GPU does not support lookahead for {codec:?}; continuing without lookahead");
+            }
+            None
+        };
+        let ten_bit = cfg.profile == Profile::HevcMain10 || cfg.profile == Profile::Av1Main10;
+        let av1_metadata = if codec == Codec::Av1 { av1::hdr_metadata(signal)? } else { Vec::new() };
+        let mut params = Params {
             codec,
             width: w,
             height: h,
@@ -289,10 +506,15 @@ impl Nvenc {
             bitrate: cfg.bitrate_kbps.max(1),
             max_bitrate: cfg.max_bitrate_kbps,
             cbr: cfg.cbr,
+            cqp: cfg.cqp,
+            qp: cfg.qp,
+            multipass: cfg.multipass,
+            spatial_aq: cfg.spatial_aq,
+            lookahead,
             gop: cfg.keyint.max(1),
             profile: match cfg.profile {
                 Profile::Baseline => 0,
-                Profile::Main | Profile::HevcMain | Profile::HevcMain10 => 1,
+                Profile::Main | Profile::HevcMain | Profile::HevcMain10 | Profile::Av1Main | Profile::Av1Main10 => 1,
                 Profile::High => 2,
             },
             ten_bit,
@@ -302,18 +524,32 @@ impl Nvenc {
             sar: cfg.sar,
             bframes,
         };
-        session.initialize(&params, RING)?;
+        if codec == Codec::Av1 {
+            params.signal.sei.clear();
+        }
+        let ring = if let Some(la) = lookahead
+            && !cfg.cqp
+        {
+            (la as usize + 8).max(RING)
+        } else {
+            RING
+        };
+        session.initialize(&params, ring)?;
         let params = session.sequence_params()?;
-        let (vps, sps, pps, hvcc) = match codec {
+        let (vps, sps, pps, hvcc, av1c) = match codec {
             Codec::H264 => {
                 let (sps, pps) = split_parameter_sets(&params)?;
-                (Vec::new(), sps, pps, None)
+                (Vec::new(), sps, pps, None, None)
             }
             Codec::Hevc => {
                 let (vps, sps, pps) = split_hevc_parameter_sets(&params)?;
                 // validated now: a stream whose parameter sets we cannot describe is a declined export
                 let record = hevc::hevc_config(&vps, &sps, &pps, (w, h), if ten_bit { 10 } else { 8 })?;
-                (vps, sps, pps, Some(record))
+                (vps, sps, pps, Some(record), None)
+            }
+            Codec::Av1 => {
+                let record = av1::av1_config(&params, ten_bit)?;
+                (Vec::new(), Vec::new(), Vec::new(), None, Some(record))
             }
         };
         let slots = session.slots();
@@ -324,6 +560,8 @@ impl Nvenc {
             sps,
             pps,
             hvcc,
+            av1c,
+            av1_metadata,
             delay: bframes,
             free: (0..slots).rev().collect(),
             pending: VecDeque::new(),
@@ -345,14 +583,19 @@ impl Nvenc {
         (&self.sps, &self.pps)
     }
 
-    /// The video parameter set (HEVC; empty for H.264).
+    /// The video parameter set (HEVC; empty for H.264 and AV1).
     pub fn vps(&self) -> &[u8] {
         &self.vps
     }
 
-    /// The `hvcC` record of an HEVC stream (`None` for H.264).
+    /// The `hvcC` record of an HEVC stream (`None` for H.264 and AV1).
     pub fn hevc_config(&self) -> Option<&HevcConfig> {
         self.hvcc.as_ref()
+    }
+
+    /// The `av1C` record of an AV1 stream (`None` for H.264 and HEVC).
+    pub fn av1_config(&self) -> Option<&Av1Config> {
+        self.av1c.as_ref()
     }
 
     /// Frames the decoding time runs behind the presentation time (B-frame reordering).
@@ -463,11 +706,16 @@ impl Nvenc {
         let r = self.session.read(slot);
         self.free.push(slot);
         let o = r?;
-        let data = annex_b_to_length_prefixed_for(self.codec, &o.data)?;
+        let key = o.pic_type == ffi::NV_ENC_PIC_TYPE_IDR;
+        let data = match self.codec {
+            Codec::Av1 if key && !self.av1_metadata.is_empty() => av1::insert_metadata(&o.data, &self.av1_metadata)?,
+            Codec::Av1 => o.data,
+            Codec::H264 | Codec::Hevc => annex_b_to_length_prefixed_for(self.codec, &o.data)?,
+        };
         let k = self.emitted;
         self.emitted = self.emitted.saturating_add(1);
         let pts = i64::try_from(o.pts).unwrap_or(i64::MAX);
-        Ok(Packet { data, key: o.pic_type == ffi::NV_ENC_PIC_TYPE_IDR, pts, dts: k.saturating_sub(i64::from(self.delay)) })
+        Ok(Packet { data, key, pts, dts: k.saturating_sub(i64::from(self.delay)) })
     }
 }
 
@@ -542,8 +790,8 @@ fn fill_p010(l: Locked<'_>, y: &[u16], u: &[u16], v: &[u16], w: usize, h: usize)
 
 /// Why this GPU's encoder cannot take `cfg` (beyond its size limits), or `Ok`: Main 10 needs 10-bit support.
 fn check_caps(caps: &Caps, cfg: &Config) -> Result<(), String> {
-    if cfg.profile == Profile::HevcMain10 && !caps.ten_bit {
-        return Err("this GPU's encoder has no 10-bit (HEVC Main 10) support".into());
+    if (cfg.profile == Profile::HevcMain10 || cfg.profile == Profile::Av1Main10) && !caps.ten_bit {
+        return Err("this GPU's encoder has no 10-bit (Main 10) support".into());
     }
     Ok(())
 }
@@ -589,6 +837,8 @@ pub fn nal_type(codec: Codec, nal: &[u8]) -> Option<u8> {
             [b, _, ..] => Some((b >> 1) & 0x3f),
             _ => None,
         },
+        // AV1 uses OBUs, not NAL units.
+        Codec::Av1 => None,
     }
 }
 
@@ -603,6 +853,7 @@ pub fn annex_b_to_length_prefixed_for(codec: Codec, data: &[u8]) -> Result<Vec<u
     let mut out = Vec::with_capacity(data.len());
     for n in nals {
         let dropped = match (codec, nal_type(codec, n)) {
+            (Codec::Av1, _) => false,
             (_, None) => true,
             (Codec::H264, Some(t)) => matches!(t, 7..=9),
             (Codec::Hevc, Some(t)) => matches!(t, 32..=37),
@@ -739,8 +990,9 @@ mod tests {
             level: None,
             sar: None,
             bframes: false,
+            ..Default::default()
         };
-        let caps = |ten_bit| Caps { ten_bit, max_bframes: 2, min_size: (130, 128), max_size: (8192, 8192) };
+        let caps = |ten_bit| Caps { ten_bit, lookahead: true, max_bframes: 2, min_size: (130, 128), max_size: (8192, 8192) };
         assert!(check_caps(&caps(true), &cfg(Profile::HevcMain10)).is_ok());
         let e = check_caps(&caps(false), &cfg(Profile::HevcMain10)).unwrap_err();
         assert!(e.contains("10-bit"), "{e}");
@@ -840,5 +1092,113 @@ mod tests {
         for p in [Profile::Baseline, Profile::Main, Profile::High] {
             assert_eq!(p.codec(), Codec::H264);
         }
+    }
+
+    /// The retry window starts when the probe ANSWERED, not when it was asked: a probe that took
+    /// longer than the window is remembered for a full window after it was given, instead of
+    /// being stale the moment it is written.
+    ///
+    /// The check compares the timestamps rather than the clock: the probe says when it was asked
+    /// and when it had answered, and the answer must be remembered from the second of those.
+    #[test]
+    fn the_retry_window_starts_when_the_probe_answered() {
+        let answer = ProbeAnswer { answer: std::sync::Mutex::new(None), retry: std::time::Duration::from_secs(60) };
+        let mut asked_at = None;
+        let mut answered_at = None;
+        assert!(!answer.get(|| {
+            let asked = std::time::Instant::now();
+            asked_at = Some(asked);
+            // The probe runs long enough that the clock has certainly ticked by the time it
+            // answers, so "asked at" and "answered at" are certainly two different instants.
+            // Without that the two can be the same instant, and the check below would pass
+            // even with the old stamp - the assertion would be testing the clock rather than
+            // the rule, which is what this test exists to prevent.
+            let mut answered = asked;
+            while answered == asked {
+                answered = std::time::Instant::now();
+            }
+            answered_at = Some(answered);
+            false
+        }));
+        let asked = asked_at.expect("the probe ran");
+        let answered = answered_at.expect("the probe ran");
+        let stored = answer.answer.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let at = stored.expect("the failure is remembered").1;
+        assert!(
+            at >= answered,
+            "the window starts when the probe answered, not when it was asked: the answer is remembered from {at:?}, \
+             but the probe only answered at {answered:?} (it was asked at {asked:?})"
+        );
+    }
+
+    /// A probe that succeeded is not asked again; one that failed is, so that a transient failure
+    /// does not hide the format for the rest of the process.
+    #[test]
+    fn a_successful_probe_is_kept_and_a_failed_one_is_tried_again() {
+        let answer = ProbeAnswer::with_no_retry();
+        let mut calls = 0;
+        assert!(answer.get(|| {
+            calls += 1;
+            true
+        }));
+        assert!(answer.get(|| {
+            calls += 1;
+            true
+        }));
+        assert_eq!(calls, 1, "a successful probe is not asked again");
+        assert!(answer.answered());
+
+        let answer = ProbeAnswer::with_no_retry();
+        let mut calls = 0;
+        assert!(!answer.get(|| {
+            calls += 1;
+            false
+        }));
+        assert!(!answer.get(|| {
+            calls += 1;
+            false
+        }));
+        assert_eq!(calls, 2, "a failed probe is tried again");
+    }
+
+    /// The same, with the window the production code uses rather than none: a failure is asked
+    /// again once the window has passed. The test above uses a zero window, so it cannot see this.
+    ///
+    /// Neither half of this depends on the wall clock. The "inside the window" half uses the
+    /// window the production code uses (60 s), which no scheduling delay can cross, and the "after
+    /// the window" half starts from an answer that is already stale. A window short enough for a
+    /// thread preemption to cross - or a sleep to reach it - would test the clock rather than the
+    /// rule, and would pass on an idle machine and fail on a loaded one.
+    #[test]
+    fn a_failed_probe_is_asked_again_after_the_window() {
+        // Inside the window the failure is remembered, and the probe is not asked again.
+        let answer = ProbeAnswer { answer: std::sync::Mutex::new(None), retry: std::time::Duration::from_secs(60) };
+        let mut calls = 0;
+        assert!(!answer.get(|| {
+            calls += 1;
+            false
+        }));
+        assert!(!answer.get(|| {
+            calls += 1;
+            false
+        }));
+        assert_eq!(calls, 1, "a failure is remembered for the window");
+
+        // After the window the probe is asked again. The answer is already older than the
+        // window, so this does not depend on how long the machine takes to get here.
+        let now = std::time::Instant::now();
+        let (at, retry) = match now.checked_sub(std::time::Duration::from_secs(61)) {
+            Some(old) => (old, std::time::Duration::from_secs(60)),
+            // The clock has less than a minute of history - a machine that booted seconds ago.
+            // A zero window makes any answer stale, which is the same case.
+            None => (now, std::time::Duration::ZERO),
+        };
+        let answer = ProbeAnswer { answer: std::sync::Mutex::new(Some((false, at))), retry };
+        let mut calls = 0;
+        assert!(!answer.get(|| {
+            calls += 1;
+            false
+        }));
+        assert_eq!(calls, 1, "a failed probe is asked again after the window");
     }
 }

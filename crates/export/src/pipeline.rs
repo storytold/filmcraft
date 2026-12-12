@@ -1,7 +1,8 @@
 //! The per-frame picture pipeline shared by every export format: render the sequence at the
 //! output frame rate, fit it into the output frame (scale to fit / fill / stretch, pixel aspect),
 //! apply the Export effects (image, name and timecode overlays, video limiter) and convert to the
-//! encoder's input (straight sRGB RGBA8, or encoded R'G'B' floats for HDR).
+//! encoder's input (straight sRGB RGBA8, or encoded R'G'B' floats for HDR and for SDR encoders that
+//! code more than 8 bits).
 
 use std::io::Cursor;
 use std::sync::Arc;
@@ -13,7 +14,7 @@ use filmcraft_time::FrameRate;
 use rayon::prelude::*;
 
 use crate::settings::{ExportEffects, Placement, Scaling, TextOverlay};
-use crate::{ExportError, ExportSettings, FrameRenderer, GpuRendering, Result, build_frame_renderer, note_gpu_fallback, note_gpu_frame};
+use crate::{ExportError, ExportSettings, FrameRenderer, GpuRendering, Result, keep_idle_renderers, note_gpu_fallback, note_gpu_frame, take_frame_renderer};
 
 /// Image overlays originate outside the project and are expanded to f32 working images. This
 /// admits ordinary 4K artwork while keeping both source decode and resampling bounded.
@@ -142,6 +143,8 @@ pub(crate) struct Pipeline {
     geom: Geometry,
     opts: RenderOptions,
     pub hdr_out: bool,
+    /// Frames are encoded R'G'B' floats: HDR, and SDR for an encoder that codes more than 8 bits.
+    pub float_frames: bool,
     /// Keep straight alpha in the RGBA8 output instead of flattening over black.
     alpha: bool,
     out_tf: Option<filmcraft_color::OutputTransform>,
@@ -152,6 +155,10 @@ pub(crate) struct Pipeline {
     /// Free the pool's float images when the export ends: a standalone export, not one part of a
     /// batch (`ExportSettings::part_of_batch`).
     trim_pool: bool,
+    /// Nothing is done to the picture after rendering (SDR, no alpha, rendered at the output size
+    /// with nothing to fit, no overlay): the renderers hand over the final 8-bit frame
+    /// ([`FrameRenderer::render_rgba8`]).
+    rgba8_direct: bool,
 }
 
 impl Drop for Pipeline {
@@ -165,7 +172,16 @@ impl Drop for Pipeline {
     /// without this a long-lived process holds gigabytes after every export. Caches in use by
     /// another thread (a monitor) are left alone.
     fn drop(&mut self) {
+        // A part of a larger job hands its working renderers to the next part (building them is
+        // most of a short part's setup); a standalone export frees them with the rest.
+        if let Some(pool) = self.renderer.take()
+            && !self.trim_pool
+            && !pool.failed.load(std::sync::atomic::Ordering::SeqCst)
+        {
+            keep_idle_renderers(std::mem::take(&mut *pool.renderers.lock().unwrap_or_else(std::sync::PoisonError::into_inner)));
+        }
         if self.trim_pool {
+            crate::release_idle_renderers();
             filmcraft_frame::pool::trim_f32();
             filmcraft_codecs::release_idle();
             filmcraft_frame::pool::trim_planes();
@@ -179,6 +195,12 @@ impl Pipeline {
     /// With at most one active batch and no more tasks than the initial renderer capacity,
     /// every stolen frame can acquire a renderer without waiting for an ancestor to return it.
     /// Keep the immutable capacity even after a failed renderer retires the pool.
+    /// Whether [`Pipeline::frame`] returns the RGBA8 picture next to the floats: an SDR float frame
+    /// with alpha keeps it for the alpha channel (HDR frames carry none).
+    pub(crate) fn keeps_rgba_with_floats(&self) -> bool {
+        self.float_frames && !self.hdr_out && self.alpha
+    }
+
     pub(crate) fn render_batch_limit(&self, requested: i64) -> i64 {
         let requested = requested.max(1);
         self.renderer.as_ref().map_or(requested, |pool| requested.min(i64::try_from(pool.capacity).unwrap_or(i64::MAX)))
@@ -217,7 +239,7 @@ impl Pipeline {
             let count = rayon::current_num_threads().clamp(2, 4);
             let mut list = Vec::with_capacity(count);
             for _ in 0..count {
-                if let Some(r) = build_frame_renderer() {
+                if let Some(r) = take_frame_renderer() {
                     list.push(r);
                 } else {
                     break;
@@ -225,6 +247,18 @@ impl Pipeline {
             }
             RendererPool::new(list)
         };
+        // what `finish` would do to a rendered frame besides encoding it to 8-bit over black: nothing
+        // (an encoder that codes more than 8 bits needs the float picture, not the renderer's RGBA8)
+        let float_frames = hdr_out || settings.encodes_above_8_bit();
+        let name_overlay = effects.name_overlay.enabled && !effects.name_overlay.text.trim().is_empty();
+        let rgba8_direct = !float_frames
+            && !settings.keeps_alpha()
+            && overlay.is_none()
+            && !name_overlay
+            && !effects.timecode_overlay.enabled
+            && geom.offset == (0, 0)
+            && (w, h) == (r.width, r.height)
+            && geom.content.is_none_or(|c| c == (w as usize, h as usize));
         Ok(Pipeline {
             renderer,
             seq_rate: q.settings.frame_rate,
@@ -239,15 +273,18 @@ impl Pipeline {
             geom,
             opts,
             hdr_out,
+            float_frames,
             alpha: settings.keeps_alpha(),
             out_tf,
             effects,
             overlay,
+            rgba8_direct,
         })
     }
 
-    /// Output frame `f` as straight sRGB RGBA8 at the output size, or for HDR exports the encoded
-    /// R'G'B' floats (3 per pixel).
+    /// Output frame `f` as straight sRGB RGBA8 at the output size, or the encoded R'G'B' floats
+    /// (3 per pixel) for HDR exports and SDR exports to an encoder that codes more than 8 bits. With
+    /// alpha, an SDR float frame also carries the RGBA8 picture, for its alpha.
     pub fn frame(&self, f: i64, sources: &dyn SourceProvider) -> (Vec<u8>, Vec<f32>) {
         let t = self.rate.tick_of(f);
         // The registered GPU renderer goes first; `None` (no adapter, a plan the GPU cannot
@@ -257,6 +294,31 @@ impl Pipeline {
         // inside the pool, as many frames at a time as there are renderers instead of one per
         // export thread.
         let pool = self.renderer.as_ref().filter(|pool| !filmcraft_render::plan::is_cpu_frame(&self.project, self.seq, t, self.opts, pool.caps));
+        if self.rgba8_direct
+            && let Some(pool) = pool
+        {
+            // Nothing is done to this export's picture after rendering: the renderer hands over
+            // the final 8-bit frame instead of a float one for the CPU to convert.
+            let asked = web_time::Instant::now();
+            let got = pool
+                .with(|r| {
+                    crate::note_lock_wait(asked.elapsed());
+                    r.render_rgba8(&self.project, self.seq, t, self.opts, sources)
+                })
+                .flatten();
+            let (w, h) = (self.w as usize, self.h as usize);
+            if let Some((_, _, mut rgba)) = got.filter(|(gw, gh, px)| (*gw, *gh) == (w, h) && px.len() == w.saturating_mul(h).saturating_mul(4)) {
+                note_gpu_frame();
+                let lim = &self.effects.video_limiter;
+                if lim.enabled {
+                    limit_rgba8(&mut rgba, lim.min_percent, lim.max_percent);
+                }
+                return (rgba, Vec::new());
+            }
+            // a frame the renderer did not draw (a transition, an error): the CPU reference renders it
+            note_gpu_fallback();
+            return self.finish(filmcraft_render::render_sequence(&self.project, self.seq, t, self.opts, sources), t);
+        }
         let gpu = match pool {
             Some(pool) => {
                 let asked = web_time::Instant::now();
@@ -280,6 +342,12 @@ impl Pipeline {
                 filmcraft_render::render_sequence(&self.project, self.seq, t, self.opts, sources)
             }
         };
+        self.finish(img, t)
+    }
+
+    /// The rest of [`frame`](Self::frame) for a rendered picture: fitted into the output frame,
+    /// overlaid and encoded.
+    fn finish(&self, img: Image, t: filmcraft_time::Tick) -> (Vec<u8>, Vec<f32>) {
         let mut img = self.place(img);
         self.overlays(&mut img, t);
         let lim = &self.effects.video_limiter;
@@ -296,6 +364,16 @@ impl Pipeline {
             // the float image is not needed any more: its buffer serves the next frame's layers
             filmcraft_frame::pool::recycle_f32(img.px);
             return (Vec::new(), out);
+        }
+        if self.float_frames {
+            let mut out = srgb_floats(&img, self.alpha);
+            if lim.enabled {
+                limit_f32(&mut out, lim.min_percent, lim.max_percent);
+            }
+            let rgba = if self.alpha { img.to_rgba8() } else { Vec::new() };
+            // the float image is not needed any more: its buffer serves the next frame's layers
+            filmcraft_frame::pool::recycle_f32(img.px);
+            return (rgba, out);
         }
         let mut rgba = if self.alpha { img.to_rgba8() } else { img.over_black_rgba8() };
         // the float image is not needed any more: its buffer serves the next frame's layers
@@ -503,6 +581,27 @@ fn resample_axis(src: &Image, n: usize, horizontal: bool) -> Image {
                 }
             }
             row[x * 4..x * 4 + 4].copy_from_slice(&acc);
+        }
+    });
+    out
+}
+
+/// The float counterpart of [`Image::over_black_rgba8`], or with `straight` of [`Image::to_rgba8`]:
+/// sRGB-encoded R'G'B' (3 per pixel, 0..1) of a premultiplied linear image. NaN counts as 0.
+pub(crate) fn srgb_floats(img: &Image, straight: bool) -> Vec<f32> {
+    if img.w == 0 || img.h == 0 {
+        return Vec::new();
+    }
+    let encode = |v: f32| if v > 0.0 { filmcraft_color::linear_to_srgb(v.min(1.0)) } else { 0.0 };
+    let mut out = vec![0f32; img.w * img.h * 3];
+    out.par_chunks_mut(img.w * 3).zip(img.px.par_chunks(img.w * 4)).for_each(|(o, s)| {
+        for (o, p) in o.as_chunks_mut::<3>().0.iter_mut().zip(s.as_chunks::<4>().0) {
+            let k = match straight {
+                false => 1.0,
+                true if p[3] > 0.0 => 1.0 / p[3].min(1.0),
+                true => 0.0,
+            };
+            *o = [encode(p[0] * k), encode(p[1] * k), encode(p[2] * k)];
         }
     });
     out

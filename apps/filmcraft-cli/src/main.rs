@@ -62,7 +62,7 @@ fn stdout_failed(e: std::io::Error) {
 }
 
 const HELP: &str = "\
-filmcraft-cli: drive FilmCraft from the shell (headless engine, or the live app with --bridge)
+filmcraft-cli: drive FilmCraft from the shell (headless engine, or the open app)
 
 USAGE
   filmcraft-cli [OPTIONS] <SUBCOMMAND> [ARGS]
@@ -76,7 +76,7 @@ SUBCOMMANDS
   commands [filter] [--json]    list commands (id, label, shortcut, params)
   describe <id>                 one command as JSON (menu, shortcut, params, enabled now)
   inspect [project|sequence]    project tree or active sequence as JSON (default: both)
-  import <file>...              import media into the project
+  import <file>...              import media or FilmCraft projects into the current project
   export <out> [--preset name] [--format f] [--range r] [--start s --end s] [--settings json]
          [--gpu-rendering auto|off]
          [--scale f] [--quality 0-100] [--no-audio] [--queue] [--allow-offline]
@@ -98,7 +98,14 @@ SUBCOMMANDS
                                 media info as JSON, with MXF / Ogg / BWF details; with
                                 --image-sequence <media> is the first numbered still of a sequence
   bench-decode <media> [--frames N]
-  mcp                           MCP server on stdio (headless, or --bridge to the live app)
+  mcp [--headless] [--when-closed launch|headless|error]
+                                MCP server on stdio. While agents may use FilmCraft (Settings ›
+                                AI Integrations), each tool call goes to the open window (found by
+                                itself: no port or token to configure); otherwise, and
+                                with --headless, --project or --demo, to a session without a window.
+                                While FilmCraft is closed, Settings › AI Integrations › When FilmCraft
+                                Is Closed decides (--when-closed overrides it): open it, work without
+                                a window, or report an error. `mcp --bridge` is deprecated
   help                          this text
   --version                     print the version
 
@@ -108,10 +115,14 @@ OPTIONS
   --save                        save the project back to --project when done; runs saving one
                                 project take turns, so each edits what the last one saved
   --save-as <p.fcproj>          save the project to this path when done
-  --bridge <127.0.0.1:PORT>     send commands to the running app (`filmcraft --control PORT`)
+  --bridge <127.0.0.1:PORT>     send commands to the running app (`filmcraft --control PORT`);
+                                needs FILMCRAFT_CONTROL_TOKEN, 64 hex characters, the same value
+                                as the app's (see
+                                https://github.com/storytold/filmcraft/blob/main/docs/control-protocol.md)
   --data-dir <dir>              FilmCraft data directory for user export presets (headless;
                                 default: the app's data directory)
-  --keep-going                  `run`: report failing lines and continue
+  --keep-going                  `run`: report failing lines and continue; without it a run stops
+                                at the first failure and skips --save / --save-as
   --compact                     one-line JSON output
 
 VALUES
@@ -277,6 +288,17 @@ impl filmcraft_export::FrameRenderer for GpuFrameRenderer {
     fn caps(&self) -> filmcraft_render::plan::DeviceCaps {
         self.0.caps()
     }
+
+    fn render_rgba8(
+        &mut self,
+        project: &filmcraft_project::Project,
+        seq: filmcraft_project::ItemId,
+        t: filmcraft_time::Tick,
+        opts: filmcraft_render::RenderOptions,
+        sources: &dyn filmcraft_render::SourceProvider,
+    ) -> Option<(usize, usize, Vec<u8>)> {
+        self.0.render_rgba8(project, seq, t, opts, sources)
+    }
 }
 
 fn register_gpu_frame_renderer() {
@@ -304,9 +326,20 @@ async fn main() {
     }
 }
 
+/// The desktop app's private Launcher protocol. The CLI is never started with it, so refuse it
+/// before parsing (both token and `=` forms) instead of reporting an unknown option.
+fn desktop_launch_profile_argument(arg: &str) -> bool {
+    ["--launch-profile", "--profile-root"].iter().any(|flag| arg == *flag || arg.strip_prefix(flag).is_some_and(|rest| rest.starts_with('=')))
+}
+
 async fn cli() {
+    let raw: Vec<String> = std::env::args_os().skip(1).map(|a| a.to_string_lossy().into_owned()).collect();
+    if let Some(found) = raw.iter().find(|arg| desktop_launch_profile_argument(arg)) {
+        eprintln!("filmcraft-cli: {found} belongs to the FilmCraft desktop app's Launcher profile; the CLI has no launch profile");
+        std::process::exit(2);
+    }
     // `std::env::args` panics on an argument that is not Unicode (a Linux file name in Latin-1)
-    let a = Args::parse(std::env::args_os().skip(1).map(|a| a.to_string_lossy().into_owned()));
+    let a = Args::parse(raw);
     // `--help` anywhere (`filmcraft-cli --help`, `filmcraft-cli export --help`) prints the reference:
     // the parser takes it as a flag option, so it never reaches the subcommand match.
     if a.flag("--help") {
@@ -403,6 +436,17 @@ async fn cli_exec(a: &Args) {
     b.finish(a).await;
 }
 
+/// The file `--save` or `--save-as` would write, as the user named it, if the run saves at all.
+/// A run that stops at a failed line skips that save, all or nothing, and says so (#4598). It
+/// doesn't claim the file is unchanged: a line of the script may have saved it already.
+fn save_target(a: &Args) -> Option<String> {
+    match (a.opt("--save-as"), a.flag("--save")) {
+        (Some(path), _) => Some(path.to_string()),
+        (None, true) => Some(a.opt("--project").unwrap_or("the project file").to_string()),
+        (None, false) => None,
+    }
+}
+
 async fn cli_run(a: &Args) {
     let script = a.pos(1).unwrap_or_else(|| usage("run <script.jsonl | ->"));
     let text = if script == "-" {
@@ -410,18 +454,28 @@ async fn cli_run(a: &Args) {
     } else {
         read_text(script).await.unwrap_or_else(|e| fail(format!("{script}: {e}")))
     };
+    // Every line is read before any runs, so a malformed one is a usage error with nothing run.
+    let mut steps = Vec::new();
+    for (n, line) in text.lines().enumerate().filter(|(_, l)| !l.trim().is_empty() && !l.trim_start().starts_with('#')) {
+        let mut v: Value = serde_json::from_str(line).unwrap_or_else(|e| usage(format!("line {}: {e}", n + 1)));
+        let id = v["id"].as_str().map(str::to_string).unwrap_or_else(|| usage(format!("line {}: missing \"id\"", n + 1)));
+        steps.push((n + 1, id, v.get_mut("params").map(Value::take).unwrap_or(json!({}))));
+    }
     let _lock = project_lock::for_save(a);
     let mut b = Backend::open(a);
     let mut failed = 0;
-    for (n, line) in text.lines().enumerate().filter(|(_, l)| !l.trim().is_empty() && !l.trim_start().starts_with('#')) {
-        let v: Value = serde_json::from_str(line).unwrap_or_else(|e| usage(format!("line {}: {e}", n + 1)));
-        let id = v["id"].as_str().unwrap_or_else(|| usage(format!("line {}: missing \"id\"", n + 1)));
-        match b.exec(id, v.get("params").cloned().unwrap_or(json!({}))).await {
-            Ok(r) => outln!("{}", json!({"line": n + 1, "id": id, "ok": true, "result": r})),
+    for (line, id, params) in steps {
+        match b.exec(&id, params).await {
+            Ok(r) => outln!("{}", json!({"line": line, "id": id, "ok": true, "result": r})),
             Err(e) => {
-                outln!("{}", json!({"line": n + 1, "id": id, "ok": false, "error": e}));
+                outln!("{}", json!({"line": line, "id": id, "ok": false, "error": e}));
                 failed += 1;
                 if !a.flag("--keep-going") {
+                    if let Some(target) = save_target(a) {
+                        diag(format_args!(
+                            "filmcraft-cli: line {line} failed, so the run stopped before saving to {target}. Run with --keep-going to save the lines that pass."
+                        ));
+                    }
                     std::process::exit(1);
                 }
             }
@@ -524,6 +578,11 @@ async fn cli_export(a: &Args) {
             for warning in export_warnings(&v) {
                 diag(format_args!("filmcraft-cli: warning: {warning}"));
             }
+            // what the caption sidecar could not hold as it is (STL, SCC and MCC character sets and rows)
+            let sidecar = &v["captionSidecar"];
+            for warning in sidecar["warnings"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+                diag(format_args!("filmcraft-cli: warning: {}: {warning}", sidecar["path"].as_str().unwrap_or_default()));
+            }
             check_offline(a, &offline_media(&v), &format!("export: {written}"));
             diag(format_args!("exported {written} in {:.1}s", t0.elapsed().as_secs_f64()));
         }
@@ -551,19 +610,64 @@ async fn cli_render(a: &Args) {
 }
 
 async fn cli_mcp(a: &Args) {
-    if let Some(opt) = a.unknown_opt(&["--bridge", "--project", "--demo", "--data-dir"]) {
+    use filmcraft_automation::live;
+    if let Some(opt) = a.unknown_opt(&["--bridge", "--project", "--demo", "--data-dir", "--headless", "--when-closed"]) {
         usage(format!("unknown mcp option `{opt}`"));
     }
-    let server = match a.opt("--bridge") {
-        Some(addr) => filmcraft_automation::FilmcraftMcp::bridge(addr).unwrap_or_else(|e| usage(e)),
-        None => match Backend::open(a) {
+    let when_closed = match (a.flag("--when-closed"), a.opt("--when-closed")) {
+        (false, _) => None,
+        (true, Some(name)) => {
+            Some(live::WhenAppClosed::parse(name).unwrap_or_else(|| usage(format!("--when-closed takes launch, headless or error, not `{name}`"))))
+        }
+        (true, None) => usage("--when-closed takes launch, headless or error"),
+    };
+    // A session with a project of its own (--project, --demo) works without a window, as --headless does.
+    let headless = a.flag("--headless") || a.opt("--project").is_some() || a.flag("--demo");
+    let server = if let Some(addr) = a.opt("--bridge") {
+        if a.flag("--headless") || when_closed.is_some() {
+            usage("mcp: --bridge drives one app started with --control; it takes neither --headless nor --when-closed");
+        }
+        diag(format_args!(
+            "filmcraft-cli: `mcp --bridge` is deprecated and goes away in the next release: turn on agents in FilmCraft's Settings › AI Integrations and run plain `filmcraft-cli mcp`, which finds the open window by itself"
+        ));
+        filmcraft_automation::FilmcraftMcp::bridge(addr).unwrap_or_else(|e| usage(e))
+    } else if !headless {
+        filmcraft_automation::FilmcraftMcp::live(live_config(a, when_closed))
+    } else {
+        if when_closed.is_some() {
+            usage("mcp: --when-closed decides what happens while FilmCraft is closed; this session works without a window (--headless, --project or --demo)");
+        }
+        match Backend::open(a) {
             Backend::Local(s) => filmcraft_automation::FilmcraftMcp::headless(*s),
             Backend::Bridge(_) => usage("mcp: use --bridge ADDR to drive a running app"),
-        },
+        }
     };
     if let Err(e) = server.serve_stdio().await {
         fail(format!("mcp: {e}"));
     }
+}
+
+/// Plain `mcp`: the app's data folder (its connection file, token and settings), the closed-app
+/// override, the app beside this CLI to start, and the headless session for calls without the window.
+fn live_config(a: &Args, when_closed: Option<filmcraft_automation::live::WhenAppClosed>) -> filmcraft_automation::live::LiveConfig {
+    use filmcraft_automation::live;
+    let data_dir = a
+        .opt("--data-dir")
+        .map(std::path::PathBuf::from)
+        .or_else(filmcraft_engine::autosave::default_data_dir)
+        .unwrap_or_else(|| fail("mcp: can't find FilmCraft's data folder (no home folder); pass --data-dir"));
+    let presets = data_dir.clone();
+    let mut config = live::LiveConfig::new(
+        data_dir,
+        Box::new(move || {
+            let mut s = Session::default();
+            s.export_presets.set_dir(&presets);
+            Ok(s)
+        }),
+    );
+    config.when_closed = when_closed;
+    config.launch = std::env::current_exe().ok().and_then(|exe| live::launcher(&exe));
+    config
 }
 
 /// The files an export wrote, from its result: `path` of a direct export, or each queued item's
@@ -806,5 +910,20 @@ mod format_tests {
         assert_eq!(super::format_for("out/clip.MXF"), Some("mxf-op1a"));
         assert_eq!(super::format_for("a.mov"), Some("prores"));
         assert_eq!(super::format_for("noext"), None);
+    }
+}
+
+#[cfg(test)]
+mod launch_profile_tests {
+    use super::desktop_launch_profile_argument;
+
+    #[test]
+    fn the_desktop_launcher_protocol_is_refused_in_both_forms() {
+        for arg in ["--launch-profile", "--launch-profile=nightly-v1", "--profile-root", "--profile-root=/tmp/nightly"] {
+            assert!(desktop_launch_profile_argument(arg), "{arg}");
+        }
+        for arg in ["--version", "-V", "--data-dir", "--profile", "--launch", "profile-root"] {
+            assert!(!desktop_launch_profile_argument(arg), "{arg}");
+        }
     }
 }

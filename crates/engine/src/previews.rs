@@ -32,7 +32,7 @@ use std::sync::{Arc, Mutex, RwLock};
 
 use filmcraft_frame::{AudioBuffer, VideoFrame};
 use filmcraft_media::{FrameRequest, SharedSource};
-use filmcraft_project::{ItemId, Project};
+use filmcraft_project::{ItemId, Project, marked_end};
 use filmcraft_render::preview::{AudioSegment, Need, Segment, segment_at, video_segments};
 use filmcraft_time::{FrameRate, Tick, TimeRange};
 use serde::Serialize;
@@ -619,9 +619,8 @@ pub fn dir_for_project(project_path: &str) -> PathBuf {
 fn in_out(s: &Session) -> Result<(ItemId, TimeRange)> {
     let id = s.state.active_sequence.ok_or(EngineError::NoSequence)?;
     let q = s.project.sequence(id).ok_or(EngineError::NoSequence)?;
-    let fd = q.settings.frame_rate.frame_duration();
     let a = q.mark_in.unwrap_or(Tick::ZERO);
-    let b = q.mark_out.map(|o| o + fd).unwrap_or(q.duration());
+    let b = marked_end(q.mark_out, q.settings.frame_rate).unwrap_or(q.duration());
     Ok((id, TimeRange::from_bounds(a, b.max(a))))
 }
 
@@ -665,12 +664,7 @@ pub fn render(s: &mut Session, mode: RenderMode, p: &Value) -> Result<Value> {
     std::fs::create_dir_all(&dir).map_err(|e| EngineError::Other(format!("preview folder {}: {e}", dir.display())))?;
     let frames: i64 = todo.iter().map(|t| t.len).fold(0, i64::saturating_add);
     let id = s.jobs.len() as u64 + 1;
-    let job = crate::Job {
-        id,
-        label: format!("Rendering {} preview segment{}", todo.len(), if todo.len() == 1 { "" } else { "s" }),
-        progress: Default::default(),
-        result: Default::default(),
-    };
+    let job = crate::Job::new(id, format!("Rendering {} preview segment{}", todo.len(), if todo.len() == 1 { "" } else { "s" }), crate::JobKind::Preview);
     job.progress.total.store(frames.max(1) as u64, Ordering::Relaxed);
     let project = s.project.clone();
     // Previews are cached by content and reused with proxies on or off: always full resolution,
@@ -742,6 +736,7 @@ pub fn render(s: &mut Session, mode: RenderMode, p: &Value) -> Result<Value> {
         prog.finished.store(true, Ordering::Relaxed);
         *res.lock().unwrap_or_else(|x| x.into_inner()) = Some(r);
     };
+    let run = move || filmcraft_export::on_own_threads(0, run);
     let run = crate::export_tools::guard_job(job.progress.clone(), job.result.clone(), run);
     s.jobs.push(job);
     let wait = p.get("wait").and_then(Value::as_bool).unwrap_or(false);
@@ -773,7 +768,7 @@ pub fn render_audio(s: &mut Session, p: &Value) -> Result<Value> {
     std::fs::create_dir_all(&dir).map_err(|e| EngineError::Other(format!("preview folder {}: {e}", dir.display())))?;
     let total: i64 = todo.iter().map(|g| g.samples).sum();
     let id = s.jobs.len() as u64 + 1;
-    let job = crate::Job { id, label: "Rendering audio previews".into(), progress: Default::default(), result: Default::default() };
+    let job = crate::Job::new(id, "Rendering audio previews".into(), crate::JobKind::AudioPreview);
     job.progress.total.store(total.max(1) as u64, Ordering::Relaxed);
     let project = s.project.clone();
     let provider = s.media.full_res_provider(project.clone(), s.services.clone()).own_sources();
@@ -801,17 +796,20 @@ pub fn render_audio(s: &mut Session, p: &Value) -> Result<Value> {
                 file.write_all(&header)?;
                 let mut pos = g.first_sample;
                 let mut chunk = Vec::new();
+                let mut floats: Vec<f32> = Vec::new();
                 while pos < g.first_sample + g.samples {
                     if prog.cancel.load(Ordering::Relaxed) {
                         return Ok(None);
                     }
                     let n = (g.first_sample + g.samples - pos).min(sr) as usize;
                     let buf = filmcraft_render::audio::mix_sequence(&project, q, pos, n, &provider);
-                    chunk.clear();
+                    floats.clear();
                     for i in 0..n {
-                        chunk.extend_from_slice(&buf.channels[0][i].to_le_bytes());
-                        chunk.extend_from_slice(&buf.channels[buf.channels.len().min(2) - 1][i].to_le_bytes());
+                        floats.push(buf.channels[0][i]);
+                        floats.push(buf.channels[buf.channels.len().min(2) - 1][i]);
                     }
+                    chunk.clear();
+                    filmcraft_export::encode(filmcraft_export::PcmContainer::Wav, &floats, filmcraft_export::SampleFormat::Float32, &mut chunk);
                     file.write_all(&chunk)?;
                     pos += n as i64;
                     prog.done.fetch_add(n as u64, Ordering::Relaxed);
@@ -867,35 +865,23 @@ pub fn render_audio(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"job": id, "segments": nseg, "samples": total}))
 }
 
-/// The 44-byte header of a 32-bit float stereo WAV (WAVE_FORMAT_IEEE_FLOAT) of `frames` frames, or
-/// None when its data would not fit the format's 32-bit sizes.
-pub(crate) fn wav_header_f32(frames: u64, rate: u32) -> Option<[u8; 44]> {
-    let data_len = u32::try_from(frames.checked_mul(8)?).ok().filter(|&n| n <= u32::MAX - 36)?;
-    let mut v = [0u8; 44];
-    v[0..4].copy_from_slice(b"RIFF");
-    v[4..8].copy_from_slice(&(36 + data_len).to_le_bytes());
-    v[8..16].copy_from_slice(b"WAVEfmt ");
-    v[16..20].copy_from_slice(&16u32.to_le_bytes());
-    v[20..22].copy_from_slice(&3u16.to_le_bytes()); // IEEE float
-    v[22..24].copy_from_slice(&2u16.to_le_bytes());
-    v[24..28].copy_from_slice(&rate.to_le_bytes());
-    v[28..32].copy_from_slice(&rate.wrapping_mul(8).to_le_bytes());
-    v[32..34].copy_from_slice(&8u16.to_le_bytes());
-    v[34..36].copy_from_slice(&32u16.to_le_bytes());
-    v[36..40].copy_from_slice(b"data");
-    v[40..44].copy_from_slice(&data_len.to_le_bytes());
-    Some(v)
+/// The header of a 32-bit float stereo WAV (WAVE_FORMAT_IEEE_FLOAT) of `frames` frames, from
+/// the shared PCM writer (`craft-audio`'s `pcm_export`, via `filmcraft-export`), so a streamed
+/// preview and a whole-file one are the same bytes: the canonical float header (with `fact`
+/// chunk). None when the writer refuses (a zero rate, or a size even RF64 cannot hold) and
+/// when the file would need RF64: a preview segment past 4 GiB is refused here as it was by
+/// the hand-written header, rather than streaming hours of audio into an intermediate file.
+pub(crate) fn wav_header_f32(frames: u64, rate: u32) -> Option<Vec<u8>> {
+    filmcraft_export::header(filmcraft_export::PcmContainer::Wav, 2, rate, filmcraft_export::SampleFormat::Float32, frames)
+        .ok()
+        .filter(|h| !h.starts_with(b"RF64"))
 }
 
-/// 32-bit float stereo WAV (WAVE_FORMAT_IEEE_FLOAT) from interleaved samples.
+/// 32-bit float stereo WAV (WAVE_FORMAT_IEEE_FLOAT) from interleaved samples, through the
+/// shared PCM writer. Empty when the writer refuses (a zero rate, an odd sample count that
+/// makes no whole stereo frame, or a size even RF64 cannot hold).
 pub fn write_wav_f32(interleaved: &[f32], rate: u32) -> Vec<u8> {
-    let frames = (interleaved.len() / 2) as u64;
-    let mut v = wav_header_f32(frames, rate).map(|h| h.to_vec()).unwrap_or_default();
-    v.reserve(interleaved.len() * 4);
-    for s in interleaved {
-        v.extend_from_slice(&s.to_le_bytes());
-    }
-    v
+    filmcraft_export::write_wav(interleaved, 2, rate, filmcraft_export::SampleFormat::Float32).unwrap_or_default()
 }
 
 /// Read the interleaved stereo samples of a file written by [`write_wav_f32`].
