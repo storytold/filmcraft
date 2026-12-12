@@ -150,6 +150,7 @@ pub fn caption_properties(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect)
     use craft::ui::form::{Field, FieldGroup};
     use craft::ui::layout_components::Stack;
     use craft::ui::patterns::panels::Inspector;
+    use craft::ui::primitives::SubmitKey;
     use craft::ui::style::TypeRole;
     use craft::ui::text::TextField;
 
@@ -169,11 +170,20 @@ pub fn caption_properties(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect)
             Field::new(tl!("Text")).layout(FieldLayout::Above).show(ui, |ui, _| {
                 let out = TextField::new(tl!("Text"), Bind::given(c.text.clone()))
                     .lines(3)
+                    .submits()
+                    .submit_key(SubmitKey::Enter)
                     .sizing(Sizing::FillWidth)
                     .automation_key("properties.caption.text")
                     // Escape leaves the field keeping the typed text, as the caption's text always did
                     .escape_keeps()
                     .show(ui);
+                if out.submitted {
+                    out.response.ctx.memory_mut(|m| {
+                        if let Some(focused) = m.focused() {
+                            m.surrender_focus(focused);
+                        }
+                    });
+                }
                 for event in &out.events {
                     if let EditEvent::Commit { after, .. } | EditEvent::Set { after, .. } = event
                         && *after != c.text

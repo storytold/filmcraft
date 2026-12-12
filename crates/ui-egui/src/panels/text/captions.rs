@@ -201,6 +201,8 @@ pub(super) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
                     let field = TextField::new(tl!("Caption text"), Bind::given(original.clone()))
                         .lines(1)
                         .max_lines(8)
+                        .submits()
+                        .submit_key(craft::ui::primitives::SubmitKey::Enter)
                         .look(FieldLook::Inline)
                         .automation_key(format!("text.captions.{}.text", c.id.0));
                     let mut row = ListRow::new(c.text.clone())
@@ -211,6 +213,13 @@ pub(super) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
                         .label_field(field, move |out| {
                             if out.response.gained_focus() && !selected {
                                 actions.borrow_mut().push(("captions.select".into(), json!({"captions": [caption.0]})));
+                            }
+                            if out.submitted {
+                                out.response.ctx.memory_mut(|m| {
+                                    if let Some(focused) = m.focused() {
+                                        m.surrender_focus(focused);
+                                    }
+                                });
                             }
                             for event in &out.events {
                                 if let EditEvent::Commit { after, .. } | EditEvent::Set { after, .. } = event
