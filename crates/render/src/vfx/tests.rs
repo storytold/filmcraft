@@ -2208,4 +2208,6 @@ fn transform_shutter_sees_a_flash_far_shorter_than_a_frame() {
     assert!(lit < 0.2, "the picture shows at full opacity: {lit}");
     let aside = flash("position", [128.0, 160.0, 128.0].map(|x| ParamValue::Vec2(filmcraft_geom::Vec2::new(x, 16.0))));
     assert!(aside > 0.8, "the picture is drawn where it is only for that moment: {aside}");
+    let nudged = flash("position", [128.0, 128.49, 128.0].map(|x| ParamValue::Vec2(filmcraft_geom::Vec2::new(x, 16.0))));
+    assert!(nudged > 0.8, "the same for less than half a pixel: {nudged}");
 }

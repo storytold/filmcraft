@@ -365,6 +365,7 @@ fn previews_drawn_with_the_old_blur_are_not_reused() {
     const TRANSFORM_SHUTTER: &str = "567db25e6016ec9285a6464e78e44a60";
     const PUSH_AT_0: &str = "8a210f1a684f53fd3546c343690ddf9f";
     const DISSOLVE: &str = "8a1471b90810e5a44e15f6a4de03593c";
+    const TRANSFORM_SHUTTER_OFF: &str = "dd921118f17039810b9bf56c90cd06ef";
     const TRANSFORM_PLAIN: &str = "ed4d39d6f6d85057c36b208c4066b169";
     let hash = |(p, seq): (Project, ItemId), f: i64| by_frame(&video_segments(&p, seq), f);
     assert_ne!(hash(with_transition("push", Some(50.0)), 45), PUSH_AT_50, "a blurred Push");
@@ -372,6 +373,13 @@ fn previews_drawn_with_the_old_blur_are_not_reused() {
     assert_eq!(hash(with_transition("push", Some(0.0)), 45), PUSH_AT_0, "a Push without blur draws as before");
     assert_eq!(hash(with_transition("cross_dissolve", None), 45), DISSOLVE, "a transition without blur draws as before");
     assert_eq!(hash(with_transform(false), 10), TRANSFORM_PLAIN, "Transform without its shutter draws as before");
+    // an effect that is switched off is not drawn: its hash says only that it is off
+    let switched_off = |shutter: bool| {
+        let (mut p, seq) = with_transform(shutter);
+        p.sequence_mut(seq).unwrap().video_tracks[0].items[0].effect_mut("transform").unwrap().enabled = false;
+        (p, seq)
+    };
+    assert_eq!(hash(switched_off(true), 10), TRANSFORM_SHUTTER_OFF, "a switched off Transform draws as before");
 }
 
 #[test]

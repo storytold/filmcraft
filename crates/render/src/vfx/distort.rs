@@ -283,8 +283,8 @@ fn transform_at(im: &Image, e: &EffectInstance, cx: &FxCtx, k: f64) -> Placed {
 /// way a corner goes while the shutter is open, at the speed of its fastest part, so the samples read as one smear. A
 /// picture that only changes its opacity takes a few, and one that does not change takes one.
 pub(crate) fn transform_samples(im: &Image, e: &EffectInstance, cx: &FxCtx) -> usize {
-    /// Samples that average a changing opacity.
-    const OPACITY_SAMPLES: usize = 7;
+    /// Samples that average a changing opacity, or a move too short to tell its speed.
+    const FEWEST: usize = 7;
     const PIECES: usize = crate::transitions::SHUTTER_PIECES;
     if !bv(e, "shutter_override") || fv(e, "shutter_angle", cx) <= 0.5 {
         return 1;
@@ -292,8 +292,8 @@ pub(crate) fn transform_samples(im: &Image, e: &EffectInstance, cx: &FxCtx) -> u
     let (w, h) = (im.w as f64, im.h as f64);
     let corners = [Vec2::new(0.0, 0.0), Vec2::new(w, 0.0), Vec2::new(0.0, h), Vec2::new(w, h)];
     let distance = |a: Vec2, b: Vec2| (b.x - a.x).hypot(b.y - a.y);
-    /// In a piece shorter than this share of the shutter, a move under `LEAST` pixels can be rounding: it is measured
-    /// with the piece after it.
+    /// In a piece shorter than this share of the shutter, a move under `LEAST` pixels can be rounding, and says nothing
+    /// of the speed: it is measured with the piece after it.
     const SHORT: f64 = 1.0 / 512.0;
     const LEAST: f64 = 0.5;
     // even steps, and the keyframes between them: a move that comes back between two steps shows only there
@@ -306,23 +306,24 @@ pub(crate) fn transform_samples(im: &Image, e: &EffectInstance, cx: &FxCtx) -> u
     let at = |k: f64| transform_at(im, e, cx, k);
     let (mut from, mut since) = (at(times[0]), times[0]);
     // pixels a whole shutter at the speed of the fastest piece, which are not all as long
-    let (mut travel, mut fades) = (0.0f64, false);
+    let (mut travel, mut varies) = (0.0f64, false);
     for &k in &times[1..] {
         let to = at(k);
         let turn = (to.rotation - from.rotation).to_radians().abs();
         // along the arc: after a whole turn the corner is back where it was
         let arc = |c: Vec2| turn * distance(to.m.apply(to.anchor), to.m.apply(c));
         let moved = corners.iter().map(|&c| distance(from.m.apply(c), to.m.apply(c)).max(arc(c))).fold(0.0, f64::max);
-        fades |= (to.opacity - from.opacity).abs() > 1e-4;
+        varies |= (to.opacity - from.opacity).abs() > 1e-4;
         let length = k - since;
         if length < SHORT && moved < LEAST {
+            varies |= moved > 1e-3;
             continue;
         }
         travel = travel.max(moved / length);
         (from, since) = (to, k);
     }
     let moving = if travel < 1e-3 { 1 } else { crate::transitions::samples_for(travel as f32) };
-    if fades { moving.max(OPACITY_SAMPLES) } else { moving }
+    if varies { moving.max(FEWEST) } else { moving }
 }
 
 /// Transform: affine place, with optional shutter-angle motion blur when the override is on.

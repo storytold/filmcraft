@@ -398,7 +398,7 @@ fn transform_shutter(it: &TrackItem) -> bool {
 }
 
 fn draws_transform_shutter(e: &filmcraft_project::EffectInstance) -> bool {
-    e.effect == "transform" && matches!(e.param("shutter_override").map(|p| &p.value), Some(filmcraft_project::ParamValue::Bool(true)))
+    e.enabled && e.effect == "transform" && matches!(e.param("shutter_override").map(|p| &p.value), Some(filmcraft_project::ParamValue::Bool(true)))
 }
 
 // ---------------------------------------------------------------- cost
