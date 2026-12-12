@@ -86,6 +86,7 @@ Premiere ships 10 interface languages. Measured from our catalogs (3,593 strings
 |---|---|---|
 | English | full | 100% |
 | Simplified Chinese | partial (whole interface; engine errors English) | 99.6% |
+| Traditional Chinese | partial |  |
 | Spanish | partial (whole interface) | 99.9% |
 | Hindi | partial (whole interface; native review welcome) | ~100% |
 | Arabic | none (no RTL interface) | 0% |

@@ -59,6 +59,7 @@ const LANGUAGES: &[(&str, &str)] = &[
     ("ja", "Japanese"),
     ("ko", "Korean"),
     ("zh", "Chinese"),
+    ("zh-tw","Traditional Chinese"),
     ("ru", "Russian"),
     ("hi", "Hindi"),
 ];
