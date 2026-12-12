@@ -483,6 +483,29 @@ fn a_fast_transform_with_its_own_shutter_is_marked_for_rendering() {
     assert_eq!(slow.cost_ms, off.cost_ms, "a slow move takes no more samples than the estimate holds");
 }
 
+/// Only the frames at its keyframes show a move that is over in a few frames.
+#[test]
+fn a_transform_that_moves_for_two_frames_is_marked_for_them() {
+    // (speed, reversed) of the clip
+    for (speed, reverse) in [(1.0, false), (2.0, false), (1.0, true)] {
+        let cost = |aside: f64| {
+            let (mut p, seq) = with_transform(true);
+            let it = &mut p.sequence_mut(seq).unwrap().video_tracks[0].items[0];
+            (it.speed, it.reverse) = (speed, reverse);
+            let frame = |f: i64| it.effect_time_at(it.start + FrameRate::FPS_24.tick_of(f));
+            let keys = [(frame(1), 960.0), (frame(2), aside), (frame(3), 960.0)];
+            let position = it.effect_mut("transform").unwrap().params.get_mut("position").unwrap();
+            for (at, x) in keys {
+                position.put_keyframe(at, ParamValue::Vec2(filmcraft_geom::Vec2::new(x, 540.0)));
+            }
+            segment_at(&video_segments(&p, seq), 10).unwrap().cost_ms
+        };
+        // 640 pixels a frame and half a frame of shutter: 320 pixels of smear
+        let (moves, still) = (cost(1600.0), cost(960.0));
+        assert!(moves > still + 200.0, "speed {speed}, reversed {reverse}: {moves} ms, standing still {still} ms");
+    }
+}
+
 #[test]
 fn a_transform_on_a_small_picture_is_measured_at_its_own_size() {
     let cost = |width: u32, height: u32| {

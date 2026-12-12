@@ -514,7 +514,7 @@ fn item_fx_cost(project: &Project, it: &TrackItem, px: f64, seq: &Sequence) -> f
 }
 
 /// How many times the seven blur samples its estimate covers a Transform with its own shutter takes, at the fastest
-/// of a few times in its clip. 1 for every other effect.
+/// of a few times in its clip and of the frames at its keyframes. 1 for every other effect.
 fn transform_load(project: &Project, it: &TrackItem, e: &filmcraft_project::EffectInstance, seq: &Sequence) -> f64 {
     if !draws_transform_shutter(e) {
         return 1.0;
@@ -522,8 +522,7 @@ fn transform_load(project: &Project, it: &TrackItem, e: &filmcraft_project::Effe
     let adjustment = project.item(it.item).is_some_and(|p| matches!(p.kind, ItemKind::AdjustmentLayer { .. }));
     let own = if adjustment { None } else { crate::source_size(project, it.item) };
     let size = own.unwrap_or((seq.settings.width, seq.settings.height));
-    let samples = |share: f64| {
-        let at = it.start + Tick((it.duration.0 as f64 * share) as i64);
+    let samples = |at: Tick| {
         let t = it.effect_time_at(at);
         // the effect runs on the clip's own picture, before Motion, read smaller where Motion shrinks it
         let scale = if own.is_some() {
@@ -549,8 +548,36 @@ fn transform_load(project: &Project, it: &TrackItem, e: &filmcraft_project::Effe
         };
         crate::vfx::distort::transform_samples(&frame, e, &cx)
     };
-    let n = (0..=8).map(|i| samples(f64::from(i) / 8.0)).max().unwrap_or(1);
+    let even = (0..=8).map(|i| it.start + Tick((it.duration.0 as f64 * f64::from(i) / 8.0) as i64));
+    let n = even.chain(keyframe_frames(it, e, seq.settings.frame_rate)).map(samples).max().unwrap_or(1);
     (n as f64 / 7.0).max(1.0)
+}
+
+/// The frames of a clip on both sides of each keyframe of `e`, and the one in the middle between two keyframes, where
+/// an eased move is fastest. At most [`MOST_KEYFRAME_FRAMES`], spread over them all.
+fn keyframe_frames(it: &TrackItem, e: &filmcraft_project::EffectInstance, rate: FrameRate) -> Vec<Tick> {
+    const MOST_KEYFRAME_FRAMES: usize = 256;
+    let speed = it.speed.abs();
+    // the other way round of `TrackItem::effect_time_at`; a held clip shows one time of its effects
+    if speed == 0.0 || (it.frame_hold.is_some() && it.hold_filters) {
+        return Vec::new();
+    }
+    let shown = |media: Tick| {
+        let rel = Tick(((media - it.source_in).0 as f64 / speed).round() as i64);
+        if it.reverse { it.end() - rel } else { it.start + rel }
+    };
+    let mut frames = std::collections::BTreeSet::new();
+    for param in e.params.values() {
+        let keys: Vec<Tick> = param.keyframes.iter().map(|k| shown(k.time)).collect();
+        for &at in &keys {
+            let frame = rate.frame_at(at);
+            frames.extend([frame, frame + 1]);
+        }
+        frames.extend(keys.windows(2).map(|w| rate.frame_at(Tick(w[0].0 / 2 + w[1].0 / 2))));
+    }
+    let frames: Vec<Tick> = frames.into_iter().map(|f| rate.tick_of(f)).filter(|t| (it.start..it.end()).contains(t)).collect();
+    let every = frames.len().div_ceil(MOST_KEYFRAME_FRAMES).max(1);
+    frames.into_iter().step_by(every).collect()
 }
 
 fn cpu_layer(project: &Project, it: &TrackItem) -> bool {

@@ -2171,3 +2171,19 @@ fn transform_shutter_without_movement_stays_sharp() {
     setf(&mut e, "shutter_angle", 360.0);
     assert_eq!(run("transform", &e, &img, &cx).px, sharp.px);
 }
+
+#[test]
+fn transform_shutter_takes_the_samples_of_its_speed_however_its_keyframes_cut_it() {
+    // 64 px a frame and a 360° shutter: 64 px of smear at an even speed.
+    let (mut e, img, cx) = sliding_transform();
+    set(&mut e, "shutter_override", ParamValue::Bool(true));
+    setf(&mut e, "shutter_angle", 360.0);
+    assert_eq!(distort::transform_samples(&img, &e, &cx), 65);
+    // keyframes of another value, 64 a shutter: the pieces between them are shorter, the speed is the same
+    let opacity = (0..=96).map(|i| Keyframe::new(Tick::from_seconds_f64(f64::from(i) / (64.0 * 24.0)), ParamValue::Float(100.0)));
+    e.params.insert("opacity".into(), Param { value: ParamValue::Float(100.0), keyframes: opacity.collect() });
+    assert_eq!(distort::transform_samples(&img, &e, &cx), 65);
+    // and none of them makes a picture that stands still take more than one
+    e.params.get_mut("position").unwrap().keyframes.clear();
+    assert_eq!(distort::transform_samples(&img, &e, &cx), 1);
+}

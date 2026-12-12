@@ -292,27 +292,31 @@ pub(crate) fn transform_samples(im: &Image, e: &EffectInstance, cx: &FxCtx) -> u
     let (w, h) = (im.w as f64, im.h as f64);
     let corners = [Vec2::new(0.0, 0.0), Vec2::new(w, 0.0), Vec2::new(0.0, h), Vec2::new(w, h)];
     let distance = |a: Vec2, b: Vec2| (b.x - a.x).hypot(b.y - a.y);
+    /// The shortest piece of a shutter measured: keyframes nearer each other than this are one.
+    const SHORTEST: f64 = 1.0 / 512.0;
     // even steps, and the keyframes between them: a move that comes back between two steps shows only there
     let mut times: Vec<f64> = (0..=PIECES).map(|i| i as f64 / PIECES as f64 - 0.5).collect();
     let span = transform_span(e, cx);
     let keys = e.params.values().flat_map(|p| &p.keyframes).map(|k| (k.time - cx.t).seconds() / span);
     times.extend(keys.filter(|k| (-0.5..0.5).contains(k)));
     times.sort_by(f64::total_cmp);
+    times.dedup_by(|next, kept| *next - *kept < SHORTEST);
     let at = |k: f64| transform_at(im, e, cx, k);
     let mut from = at(times[0]);
-    let (mut fastest, mut fades) = (0.0f64, false);
-    for &k in &times[1..] {
-        let to = at(k);
+    // pixels a whole shutter at the speed of the fastest piece, which are not all as long
+    let (mut travel, mut fades) = (0.0f64, false);
+    for step in times.windows(2) {
+        let to = at(step[1]);
+        let length = step[1] - step[0];
         let turn = (to.rotation - from.rotation).to_radians().abs();
         for c in corners {
             // along the arc: after a whole turn the corner is back where it was
             let arc = turn * distance(to.m.apply(to.anchor), to.m.apply(c));
-            fastest = fastest.max(distance(from.m.apply(c), to.m.apply(c))).max(arc);
+            travel = travel.max(distance(from.m.apply(c), to.m.apply(c)).max(arc) / length);
         }
         fades |= (to.opacity - from.opacity).abs() > 1e-4;
         from = to;
     }
-    let travel = fastest * PIECES as f64;
     let moving = if travel < 1e-3 { 1 } else { crate::transitions::samples_for(travel as f32) };
     if fades { moving.max(OPACITY_SAMPLES) } else { moving }
 }
