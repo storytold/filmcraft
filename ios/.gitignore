@@ -1,0 +1,4 @@
+build/
+*.xcodeproj/
+FilmCraftPad/Support/Info.plist
+FilmCraftPad/Support/FilmCraftPad.entitlements
