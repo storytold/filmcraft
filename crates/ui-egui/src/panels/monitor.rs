@@ -53,6 +53,29 @@ struct FrameRequest {
     compare: bool,
 }
 
+/// How far back the monitor may show a picture while its exact frame is not ready: a second while
+/// playing, so a source that falls behind still moves the picture
+/// ([`crate::frames::playback_lookback`]); paused, the measured latency (a scrub).
+fn look_back(app: &FilmcraftApp, playing: bool, target: Target, rate: filmcraft_time::FrameRate) -> i64 {
+    if playing { crate::frames::playback_lookback(rate.as_f64()) } else { app.frames.plan_lookback(target, rate.as_f64()) }
+}
+
+/// High frame rates: decode the start of playback while paused on `key`, at the resolution and
+/// draft setting playback uses (Playback Resolution may differ from Paused Resolution), at the
+/// resolution's fraction of the frame size as [`prepare_picture`] renders it.
+fn prefetch_playback_start(
+    app: &FilmcraftApp,
+    mv: &crate::state::MonitorView,
+    key: FrameKey,
+    rate: filmcraft_time::FrameRate,
+    project: &std::sync::Arc<filmcraft_project::Project>,
+) {
+    let play_scale = quantize_scale(mv.effective_res(true).scale());
+    let play_draft = crate::frames::draft_playback(true, play_scale, app.session.prefs.playback.draft_decode);
+    let play_key = FrameKey { size: (play_scale * 1000.0) as u32, draft: play_draft, ..key };
+    app.frames.prefetch_paused(key, play_key, rate, play_scale, project);
+}
+
 struct PreparedPicture {
     shown: Option<egui::TextureId>,
     reference: Option<egui::TextureId>,
@@ -97,10 +120,11 @@ fn prepare_picture(app: &mut FilmcraftApp, ctx: &egui::Context, which: Which, mv
         let preroll = which == Which::Program && app.playback.preroll.is_some();
         app.frames.schedule_playback(key, rate, scale, &project, speed, preroll);
         if preroll {
-            app.playback.preroll_ready = app.frames.preroll_ready(key, app.playback.speed, rate.frame_at(duration) - 1);
+            app.playback.preroll_ready = app.frames.preroll_ready(key, rate, app.playback.speed, rate.frame_at(duration) - 1);
         }
     } else {
         app.frames.request(key, rate.tick_of(frame), scale, &project, 0);
+        prefetch_playback_start(app, mv, key, rate, &project);
     }
     let asked = asked_before(app, prefix, key, playing);
     let tex_name = if channel {
@@ -112,7 +136,7 @@ fn prepare_picture(app: &mut FilmcraftApp, ctx: &egui::Context, which: Which, mv
     };
     // behind the playhead in the play direction: in reverse playback the pictures still
     // finishing (kept running by `schedule_playback`) are above it
-    let back = crate::frames::Lookback { frames: app.frames.plan_lookback(key.target, rate.as_f64()), dir: dir.unwrap_or(1) };
+    let back = crate::frames::Lookback { frames: look_back(app, playing, key.target, rate), dir: dir.unwrap_or(1) };
     let (shown, on_screen) = if use_gpu {
         let found = app
             .frames

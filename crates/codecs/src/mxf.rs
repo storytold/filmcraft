@@ -632,7 +632,7 @@ impl MediaSource for MxfSource {
             return self.dng_frame(ti, dng, self.vfirst + f, filmcraft_media::raw::scale_level(req.scale));
         }
         let late = filmcraft_media::cancel::catch_up().map(|m| self.vfirst + rate.frame_at(req.time - m));
-        let frame = self.video.frame_late(&MxfVideo { src: self, track: ti }, self.vfirst + f, late)?;
+        let frame = self.video.frame_late(&MxfVideo { src: self, track: ti }, self.vfirst + f, late, None)?;
         Ok(frame)
     }
 

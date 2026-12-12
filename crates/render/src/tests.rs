@@ -606,6 +606,61 @@ fn a_still_image_needs_no_in_between_frame() {
 }
 
 #[test]
+fn playback_names_the_later_picture_of_a_blended_previous_frame_as_shown() {
+    // A 29.97 source on 23.976 at 100 % blends each frame with the next source picture. The
+    // request for that later picture comes after the earlier one's, so the playback hint must name
+    // it as shown: the decoder then never keeps it back while decoding on for the next frame.
+    let (mut p, red, _, _, _) = setup();
+    let rate = FrameRate::FPS_23_976;
+    let mut it = p.make_track_item(red, TrackKind::Video, Tick::ZERO, TimeRange::new(Tick::ZERO, rate.tick_of(48)), rate).unwrap();
+    let movie: SharedSource =
+        Arc::new(GeneratorSource::new(Generator::ColorMatte { color: [1.0; 4] }, 4, 4, FrameRate::FPS_29_97, Tick(10 * TICKS_PER_SECOND)));
+    let (prev, t) = (rate.tick_of(1), rate.tick_of(2));
+    let hint =
+        |it: &filmcraft_project::TrackItem| filmcraft_media::cancel::with_playback_previous(Some((t, prev)), || previous_shown_media(it, t, &movie, rate));
+    let floor = video_source_time(&it, prev, FrameRate::FPS_29_97);
+    for mode in [filmcraft_project::TimeInterpolation::FrameBlending, filmcraft_project::TimeInterpolation::OpticalFlow] {
+        it.time_interpolation = mode;
+        let (next, _) = media_interpolation(&it, prev, &movie, rate).expect("the previous frame blends");
+        assert!(next > floor);
+        assert_eq!(hint(&it), Some(next), "{mode:?}: the later picture of the previous pair");
+    }
+    it.time_interpolation = filmcraft_project::TimeInterpolation::FrameSampling;
+    assert_eq!(hint(&it), Some(floor), "Frame Sampling shows the earlier picture only");
+    // no hint outside playback, or for another frame than the one being rendered
+    assert_eq!(previous_shown_media(&it, t, &movie, rate), None);
+    assert_eq!(filmcraft_media::cancel::with_playback_previous(Some((rate.tick_of(3), prev)), || previous_shown_media(&it, t, &movie, rate)), None);
+}
+
+#[test]
+fn a_reversed_clip_gets_no_playback_hint() {
+    // Played forward on the timeline, a reversed clip runs backward through its media: the frame
+    // shown before `t` is a later picture. Naming it as shown would make the decoder keep back
+    // the pictures before it, which are the ones this clip shows next.
+    let (mut p, red, _, _, _) = setup();
+    let rate = FrameRate::FPS_23_976;
+    let mut it = p.make_track_item(red, TrackKind::Video, Tick::ZERO, TimeRange::new(Tick::ZERO, rate.tick_of(48)), rate).unwrap();
+    let movie: SharedSource =
+        Arc::new(GeneratorSource::new(Generator::ColorMatte { color: [1.0; 4] }, 4, 4, FrameRate::FPS_23_976, Tick(10 * TICKS_PER_SECOND)));
+    let (prev, t) = (rate.tick_of(10), rate.tick_of(11));
+    let hint =
+        |it: &filmcraft_project::TrackItem| filmcraft_media::cancel::with_playback_previous(Some((t, prev)), || previous_shown_media(it, t, &movie, rate));
+    // forward: the earlier picture is named
+    let shown = hint(&it).expect("a forward clip gets the hint");
+    assert!(shown < video_source_time(&it, t, FrameRate::FPS_23_976));
+    it.reverse = true;
+    assert!(video_source_time(&it, prev, FrameRate::FPS_23_976) > video_source_time(&it, t, FrameRate::FPS_23_976), "the previous frame is later media");
+    for mode in [
+        filmcraft_project::TimeInterpolation::FrameSampling,
+        filmcraft_project::TimeInterpolation::FrameBlending,
+        filmcraft_project::TimeInterpolation::OpticalFlow,
+    ] {
+        it.time_interpolation = mode;
+        assert_eq!(hint(&it), None, "{mode:?}: a reversed clip has no picture shown before in its media");
+    }
+}
+
+#[test]
 fn in_between_frames_stay_inside_the_source_range() {
     // the later frame of a Frame Blending / Optical Flow pair never comes from the clip's source
     // out on: a reversed clip starts just before it, and a forward one can end next to it (#3948)

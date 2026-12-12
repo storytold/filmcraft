@@ -15,7 +15,7 @@ use std::sync::OnceLock;
 use windows::Win32::Foundation::HMODULE;
 use windows::Win32::Graphics::Direct3D11::ID3D11Device;
 use windows::Win32::Media::MediaFoundation::{
-    IMFActivate, IMFDXGIDeviceManager, IMFMediaBuffer, IMFMediaType, IMFSample, IMFTransform, MF_E_NO_MORE_TYPES, MF_E_NOTACCEPTING,
+    CODECAPI_AVLowLatencyMode, IMFActivate, IMFDXGIDeviceManager, IMFMediaBuffer, IMFMediaType, IMFSample, IMFTransform, MF_E_NO_MORE_TYPES, MF_E_NOTACCEPTING,
     MF_E_TRANSFORM_NEED_MORE_INPUT, MF_E_TRANSFORM_STREAM_CHANGE, MF_MT_FRAME_SIZE, MF_MT_INTERLACE_MODE, MF_MT_MAJOR_TYPE, MF_MT_MINIMUM_DISPLAY_APERTURE,
     MF_MT_SUBTYPE, MF_SA_D3D11_AWARE, MF_TRANSFORM_ASYNC, MF_VERSION, MFMediaType_Video, MFT_CATEGORY_VIDEO_DECODER, MFT_ENUM_FLAG, MFT_ENUM_FLAG_ASYNCMFT,
     MFT_ENUM_FLAG_HARDWARE, MFT_ENUM_FLAG_SORTANDFILTER, MFT_ENUM_FLAG_SYNCMFT, MFT_FRIENDLY_NAME_Attribute, MFT_MESSAGE_COMMAND_DRAIN,
@@ -208,6 +208,10 @@ pub struct Spec {
     pub format: SurfaceFormat,
     /// Extra input type attributes (profile, sequence header...).
     pub attrs: Vec<(GUID, Attr)>,
+    /// The stream never reorders pictures (H.264 `max_num_reorder_frames` / HEVC
+    /// `sps_max_num_reorder_pics` of 0): the decoder may run in its low-latency mode
+    /// (`CODECAPI_AVLowLatencyMode`), handing each picture out as soon as it is decoded.
+    pub low_latency: bool,
 }
 
 /// A Direct3D-aware decoder MFT, configured for one stream.
@@ -259,6 +263,16 @@ impl Mft {
             transform
                 .ProcessMessage(MFT_MESSAGE_SET_D3D_MANAGER, gpu.manager_param())
                 .map_err(|e| format!("{name}: refused the Direct3D device manager: {e}"))?;
+            // Low-latency mode hands each picture out as soon as it is decoded instead of holding
+            // pictures back for reordering, and keeps the GPU's decode engine busy: with the
+            // readback ring, 720p 960 fps H.264 decoded at 1125 pictures/s instead of 980 (the
+            // engine was idle a quarter of the time). Only for streams that never reorder, whose
+            // output order it cannot change.
+            if spec.low_latency
+                && let Err(e) = attrs.SetUINT32(&CODECAPI_AVLowLatencyMode, 1)
+            {
+                log::debug!("{name}: no low-latency mode: {e}");
+            }
         }
         let mft = Mft { transform, format, name };
         let input = api.media_type()?;

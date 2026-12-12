@@ -41,6 +41,9 @@ pub struct HybridDecoder {
     emitted: BTreeSet<i64>,
     /// Pictures the hardware had decoded but not returned when it failed.
     carry: BTreeMap<i64, DecodedFrame>,
+    /// Pictures the hardware kept back because nobody shows them ([`VideoDecoder::set_hidden`]),
+    /// not yet reported through [`VideoDecoder::take_hidden`].
+    hidden: Vec<i64>,
 }
 
 impl HybridDecoder {
@@ -59,6 +62,7 @@ impl HybridDecoder {
             last_irap: 0,
             emitted: BTreeSet::new(),
             carry: BTreeMap::new(),
+            hidden: Vec::new(),
         }
     }
 
@@ -91,6 +95,15 @@ impl HybridDecoder {
             return;
         }
         log.push((sample.to_vec(), pts));
+    }
+
+    /// Take what the hardware kept back: it counts as returned (a software replay after a failure
+    /// must not hand it out), and is reported as kept back.
+    fn note_hidden(&mut self) {
+        let Some(hw) = self.hw.as_mut() else { return };
+        let hidden = hw.take_hidden();
+        self.emitted.extend(hidden.iter().copied());
+        self.hidden.extend(hidden);
     }
 
     fn note_emitted(&mut self, out: &[DecodedFrame]) {
@@ -150,7 +163,11 @@ impl HybridDecoder {
         let Some(mut hw) = self.hw.take() else { return Err(err) };
         log::warn!("{} failed ({err}); continuing with the software decoder", hw.name());
         filmcraft_codecs::hw::note_hw_fallback();
-        for f in hw.flush() {
+        let flushed = hw.flush();
+        let kept_back = hw.take_hidden();
+        self.emitted.extend(kept_back.iter().copied());
+        self.hidden.extend(kept_back);
+        for f in flushed {
             if !self.emitted.contains(&f.pts) {
                 self.carry.insert(f.pts, f);
             }
@@ -207,6 +224,7 @@ impl VideoDecoder for HybridDecoder {
             Ok(out) => {
                 filmcraft_codecs::hw::note_hw_frames(out.len());
                 self.note_emitted(&out);
+                self.note_hidden();
                 Ok(out)
             }
             Err(e) => self.fall_back(e),
@@ -218,6 +236,7 @@ impl VideoDecoder for HybridDecoder {
             let out = hw.flush();
             filmcraft_codecs::hw::note_hw_frames(out.len());
             self.note_emitted(&out);
+            self.note_hidden();
             return out;
         }
         let frames = self.sw.as_mut().map(|d| d.flush()).unwrap_or_default();
@@ -238,6 +257,7 @@ impl VideoDecoder for HybridDecoder {
         self.last_irap = 0;
         self.emitted.clear();
         self.carry.clear();
+        self.hidden.clear();
     }
 
     fn name(&self) -> &str {
@@ -261,6 +281,17 @@ impl VideoDecoder for HybridDecoder {
         if let Some(sw) = self.sw.as_mut() {
             sw.set_draft(on);
         }
+    }
+
+    fn set_hidden(&mut self, hidden: Option<filmcraft_codecs::Hidden>) {
+        // the software decoder returns every picture (its output costs no copy from the GPU)
+        if let Some(hw) = self.hw.as_mut() {
+            hw.set_hidden(hidden);
+        }
+    }
+
+    fn take_hidden(&mut self) -> Vec<i64> {
+        std::mem::take(&mut self.hidden)
     }
 }
 

@@ -144,6 +144,10 @@ struct Job {
     /// need (`filmcraft_media::cancel::with_catch_up`).
     catch_up: Option<Tick>,
     time: Tick,
+    /// While playing forward: the time of the frame playback shows right before this one, so the
+    /// source pictures between the two need not be handed out
+    /// (`filmcraft_media::cancel::with_playback_previous`).
+    previous: Option<Tick>,
     /// Output scale relative to the target's frame size.
     scale: f32,
     project: Arc<Project>,
@@ -166,6 +170,8 @@ struct Shared {
     /// frames: compositing, CPU effects. Frames cannot be ready sooner than this after they are
     /// started, and the workers can finish at most `workers / cost` of them per second.
     render_cost: Mutex<f64>,
+    /// The decoders' recent time per sample ([`source_bound`]).
+    pace: Mutex<DecoderPace>,
     workers: usize,
     /// Always-on counters for `perf.stats`.
     stats: Mutex<FrameStats>,
@@ -389,6 +395,44 @@ impl GpuPlan {
         let frames = self.plan.source_bytes();
         frames + self.prepared.bytes()
     }
+
+    /// [`Self::bytes`] of the same frame rendered at `area` times this plan's output area. What
+    /// the CPU rendered at the output size scales with it: its finished image (a fallback, e.g. a
+    /// wide-gamut sequence) with its prepared texels, and its layers (graphics, effects, caption
+    /// overlays), which are linear float RGBA ([`PixelData::RgbaF32`], the compositor's working
+    /// format). The pictures of sources (Y'CbCr planes, 8-bit RGBA stills) stay at their decoded
+    /// size, whatever their dimensions. A float source picture (an EXR still) cannot be told from
+    /// a CPU render and keeps its size at any resolution, so a float layer grows with the area
+    /// but never shrinks below what it holds: an estimate too large asks for fewer frames, one
+    /// too small could ask for more than the cache keeps.
+    fn bytes_at(&self, area: f64) -> usize {
+        use filmcraft_frame::PixelData;
+        use filmcraft_render::plan::{FramePlan, PlanLayer, PlanStep};
+        let scaled = |b: usize| (b as f64 * area).ceil() as usize;
+        let layers = |ls: &[PlanLayer]| -> usize {
+            ls.iter()
+                .map(|l| {
+                    let b = l.frame.byte_size();
+                    if matches!(l.frame.data, PixelData::RgbaF32(_)) { b.max(scaled(b)) } else { b }
+                })
+                .sum()
+        };
+        match &self.plan {
+            FramePlan::Image(img) => scaled(img.px.len() * size_of::<f32>() + self.prepared.bytes()),
+            FramePlan::Layers { layers: ls, .. } => layers(ls) + self.prepared.bytes(),
+            FramePlan::Composite { steps, .. } => {
+                let frames: usize = steps
+                    .iter()
+                    .map(|s| match s {
+                        PlanStep::Layers(ls) => layers(ls),
+                        PlanStep::Transition { inputs, .. } => inputs.iter().map(|ls| layers(ls)).sum(),
+                        PlanStep::Adjust { .. } => 0,
+                    })
+                    .sum();
+                frames + self.prepared.bytes()
+            }
+        }
+    }
 }
 
 /// Finished plans, bounded by count and bytes (oldest use evicted first).
@@ -397,11 +441,29 @@ struct PlanCache {
     map: HashMap<FrameKey, (Arc<GpuPlan>, u64, usize)>,
     clock: u64,
     bytes: usize,
+    /// Plans playback wants kept ([`Self::want`]); 0 until it says.
+    wanted: usize,
 }
 
 impl PlanCache {
-    const MAX: usize = 96;
+    /// Plans kept at most at ordinary frame rates, besides [`Self::BUDGET`].
+    const BASE: usize = 96;
+    /// The most plans kept whatever playback wants.
+    const CEILING: usize = 512;
     const BUDGET: usize = 1 << 30;
+
+    /// Plans kept at most: [`Self::BASE`], or what playback wants up to [`Self::CEILING`].
+    fn max(&self) -> usize {
+        self.wanted.clamp(Self::BASE, Self::CEILING)
+    }
+
+    /// Keep at least `frames` plans: what playback asks for ahead plus its start buffer. 96 held
+    /// a tenth of a second at 960 fps (the start buffer was never complete and frames prefetched
+    /// ahead were evicted before they were shown), while a fixed larger count held seconds of
+    /// pictures at 30 fps that the decoders then had to make room for.
+    fn want(&mut self, frames: usize) {
+        self.wanted = frames;
+    }
 
     fn get(&mut self, k: &FrameKey) -> Option<Arc<GpuPlan>> {
         self.clock += 1;
@@ -419,11 +481,12 @@ impl PlanCache {
         if let Some((_, _, old)) = self.map.insert(k, (Arc::new(p), self.clock, b)) {
             self.bytes -= old;
         }
-        if self.map.len() > Self::MAX || self.bytes > Self::BUDGET {
+        let max = self.max();
+        if self.map.len() > max || self.bytes > Self::BUDGET {
             let mut v: Vec<(u64, FrameKey, usize)> = self.map.iter().map(|(k, v)| (v.1, *k, v.2)).collect();
             v.sort_unstable_by_key(|x| x.0);
             for (_, k, b) in v {
-                if self.map.len() <= Self::MAX && self.bytes <= Self::BUDGET {
+                if self.map.len() <= max && self.bytes <= Self::BUDGET {
                     break;
                 }
                 self.map.remove(&k);
@@ -461,8 +524,9 @@ struct Playing {
     at: FrameKey,
     dir: i64,
     ahead: i64,
-    /// Waiting to start: the frame step to the next of the [`preroll_frames`] playback waits for.
-    preroll: Option<i64>,
+    /// Waiting to start: the frame step to the next of the [`preroll_frames`] playback waits for,
+    /// and how many it waits for.
+    preroll: Option<(i64, i64)>,
     when: Instant,
 }
 
@@ -481,8 +545,8 @@ impl Playing {
     /// rendered, and the monitor shows those ([`FrameServer::recent`]): they take the places frames
     /// of the revision due leave free.
     fn kept<'a>(&self, keys: impl Iterator<Item = &'a FrameKey>) -> Vec<FrameKey> {
-        if let Some(step) = self.preroll {
-            return keys.filter(|k| self.lag(k) == Some(0) && preroll_frames(self.at.frame, step).any(|f| f == k.frame)).copied().collect();
+        if let Some((step, count)) = self.preroll {
+            return keys.filter(|k| self.lag(k) == Some(0) && preroll_frames(self.at.frame, step, count).any(|f| f == k.frame)).copied().collect();
         }
         // (frames past the playhead, revisions back, frame)
         let mut behind: Option<(i64, u64, FrameKey)> = None;
@@ -595,9 +659,9 @@ impl Cache {
     }
 
     /// Note the monitor showing `at` as playing in the direction `dir`, wanting frames up to
-    /// `ahead` frames past it, or waiting to start for those `preroll` apart; frames it no longer
-    /// keeps go back under the budget.
-    fn play(&mut self, at: FrameKey, dir: i64, ahead: i64, preroll: Option<i64>) {
+    /// `ahead` frames past it, or waiting to start for `preroll` (step, count) frames; frames it no
+    /// longer keeps go back under the budget.
+    fn play(&mut self, at: FrameKey, dir: i64, ahead: i64, preroll: Option<(i64, i64)>) {
         self.playing.retain(|p| !(p.at.target == at.target && p.at.size == at.size));
         self.playing.push_front(Playing { at, dir, ahead, preroll, when: Instant::now() });
         self.playing.truncate(PLAYING_MONITORS);
@@ -633,6 +697,8 @@ struct FrameRequest<'a> {
     priority: u32,
     prefetch: bool,
     catch_up: Option<Tick>,
+    /// See [`Job::previous`].
+    previous: Option<Tick>,
     /// The picture it is for ([`FrameServer::request_in_view`]); 0 for everything else.
     view: u32,
     /// Shown on screen once it arrives, so the cache keeps it ([`Cache::on_screen`]).
@@ -651,15 +717,68 @@ pub fn prefetch_depth(speed: f64) -> i64 {
 /// when the clock starts are dropped to keep to it.
 pub const PREROLL_FRAMES: i64 = 6;
 
+/// Seconds of frames ready before playback starts its clock, and decoded ahead of a paused
+/// playhead, when that is more than [`PREROLL_FRAMES`] (high frame rates). Six frames are 6 ms
+/// at 960 fps, and in the first second after Play a hardware decoder whose GPU is still clocking
+/// up from idle made about 810 pictures a second: the picture ran up to 0.15 s behind.
+pub const START_BUFFER_S: f64 = 0.2;
+
+/// The most frames [`start_buffer_frames`] asks for.
+pub const MAX_START_BUFFER: i64 = 240;
+
+/// Frames [`FrameServer::preroll_ready`] waits for and [`FrameServer::prefetch_paused`] decodes
+/// ahead at `fps` shown frames a second: [`START_BUFFER_S`] of them, at least [`PREROLL_FRAMES`],
+/// at most [`MAX_START_BUFFER`].
+pub fn start_buffer_frames(fps: f64) -> i64 {
+    let frames = (fps * START_BUFFER_S).ceil();
+    if !frames.is_finite() {
+        return PREROLL_FRAMES;
+    }
+    PREROLL_FRAMES.max(frames.min(MAX_START_BUFFER as f64) as i64)
+}
+
+/// [`start_buffer_frames`] for frames of `frame_bytes` in a cache that keeps `budget` bytes: at
+/// most what half of it holds (the rest keeps the frames shown and asked for ahead), at least
+/// [`PREROLL_FRAMES`]. A start buffer the cache cannot hold at once is never complete: its first
+/// frames are evicted while the last decode, and every start waited for the preroll timeout.
+pub fn start_frames_within(fps: f64, frame_bytes: usize, budget: usize) -> i64 {
+    let want = start_buffer_frames(fps);
+    if frame_bytes == 0 {
+        return want;
+    }
+    want.min(i64::try_from(budget / 2 / frame_bytes).unwrap_or(i64::MAX)).max(PREROLL_FRAMES)
+}
+
+/// What [`FrameServer::request_ahead`] asks for: from `key` (a sequence at `rate`, rendered at
+/// `scale`), the frames `lead + i * stride` frames away, `step` timeline frames each, in direction
+/// `dir` (`spacing`); `ahead` of them that are not ready, scanning at most `scan`. `grace`: the
+/// look-back before the playhead within which pictures are not late, when catching up applies
+/// (forward play with the clock running).
+struct Ahead<'a> {
+    key: FrameKey,
+    rate: filmcraft_time::FrameRate,
+    scale: f32,
+    project: &'a Arc<Project>,
+    spacing: (i64, i64, i64, i64),
+    grace: Option<Tick>,
+    ahead: i64,
+    scan: i64,
+}
+
+/// Queue priority of the frames decoded ahead of a paused playhead: after anything the monitors
+/// or playback ask for.
+const PAUSED_PREFETCH_PRIORITY: u32 = 1000;
+
 /// Frames from one of the [`preroll_frames`] to the next at `speed`, negative in reverse: the
 /// frames playback shows.
 fn preroll_step(speed: f64) -> i64 {
     (speed.abs().max(1.0) as i64) * if speed < 0.0 { -1 } else { 1 }
 }
 
-/// The frames playback from `frame` waits for, `step` apart ([`PREROLL_FRAMES`]).
-fn preroll_frames(frame: i64, step: i64) -> impl Iterator<Item = i64> {
-    (0..PREROLL_FRAMES).map(move |i| frame + i * step)
+/// The frames playback from `frame` waits for: `count` of them ([`FrameServer::start_frames`]),
+/// `step` apart.
+fn preroll_frames(frame: i64, step: i64, count: i64) -> impl Iterator<Item = i64> {
+    (0..count).map(move |i| frame + i * step)
 }
 
 /// Seconds before a scrubbed-to frame whose frames a seek still decodes in full (see
@@ -723,10 +842,87 @@ pub fn source_cannot_keep_up(source_cost: f64, fps: f64) -> bool {
     source_cost * fps > 1.0
 }
 
-/// The most frames [`FrameServer::plan_lookback`] reaches back: a second at 240 fps. The monitors
-/// probe each frame in that range, so a hostile frame rate (zero frame duration: infinite fps)
-/// must not turn it into an endless loop.
-pub const MAX_LOOKBACK: i64 = 240;
+/// Whether playback is bound by its source ([`SOURCE_BOUND_AHEAD`]): a job waits longer for its
+/// source picture than a frame lasts (`job_cost`, see [`FrameServer::source_estimate`]) *and* the
+/// decoders' own time per sample (`sample_cost`, measured over the last moments of decoding) does
+/// not say they keep up.
+///
+/// A job's wait is not the decoder's pace: a sequential or pipelined decoder (a long-GOP stream at
+/// 960 fps, the Windows hardware decoder's readback ring) answers one request only after decoding
+/// the pictures before it, which the next jobs then find decoded. Treating that wait as the cost of
+/// a frame put a decoder that keeps up into the short source-bound queue, whose jobs then all came
+/// in late. Without a measured pace (`None`) the job cost decides alone.
+pub fn source_bound(job_cost: f64, sample_cost: Option<f64>, fps: f64) -> bool {
+    // the decoders must keep up with a margin: at the limit, any hiccup is never caught up
+    const MARGIN: f64 = 1.05;
+    source_cannot_keep_up(job_cost, fps) && !sample_cost.is_some_and(|c| !source_cannot_keep_up(c * MARGIN, fps))
+}
+
+/// Seconds of frames playback keeps asked for beyond one picture's latency while the source keeps
+/// up: a hiccup (another process, a slow read) uses them up instead of putting the decoder behind
+/// the playhead. Matters at high frame rates, where the decoder has little spare capacity to
+/// catch up with, and a stream of reference pictures has nothing it could skip.
+pub const PLAYBACK_BUFFER_S: f64 = 0.06;
+
+/// The most frames playback asks for ahead of the playhead.
+pub const MAX_AHEAD: i64 = 120;
+
+/// Frames queued ahead of the playhead while playing and not source-bound: the fixed
+/// [`prefetch_depth`], or a picture's `latency` (s) plus [`PLAYBACK_BUFFER_S`] in frames at `fps`
+/// when that is more (high frame rates), at most [`MAX_AHEAD`].
+pub fn playback_ahead(speed: f64, fps: f64, latency: Option<f64>) -> i64 {
+    let base = prefetch_depth(speed);
+    let frames = (latency.unwrap_or(0.0).max(0.0) + PLAYBACK_BUFFER_S) * fps;
+    if !frames.is_finite() {
+        return base;
+    }
+    base.max(frames.ceil().min(MAX_AHEAD as f64) as i64)
+}
+
+/// The decoders' mean time per sample (s) over a recent window ([`DecoderPace::update`]).
+#[derive(Default)]
+struct DecoderPace {
+    /// Start of the window: when, and the decode counters then (samples, ns).
+    since: Option<(Instant, (u64, u64))>,
+    /// The last window's result and when it ended.
+    last: Option<(Instant, f64)>,
+}
+
+impl DecoderPace {
+    /// Shortest window measured.
+    const WINDOW: std::time::Duration = std::time::Duration::from_millis(250);
+    /// A result older than this says nothing about the playback now (another clip, idle time).
+    const FRESH: std::time::Duration = std::time::Duration::from_secs(1);
+    /// Fewest samples a window needs for a result.
+    const MIN_SAMPLES: u64 = 8;
+
+    /// Advance the window with the counters `now` (samples decoded, ns spent decoding:
+    /// [`filmcraft_engine::perf::decoder_time`]); the current per-sample time if fresh.
+    /// A window longer than [`Self::FRESH`] spans a pause (nothing updated it): it starts over
+    /// without a result, so samples decoded before the pause do not pass for the pace now.
+    fn update(&mut self, at: Instant, now: (u64, u64)) -> Option<f64> {
+        match self.since {
+            Some((t0, _)) if at.duration_since(t0) > Self::FRESH => self.since = Some((at, now)),
+            Some((t0, s0)) if at.duration_since(t0) >= Self::WINDOW => {
+                let (samples, ns) = (now.0.saturating_sub(s0.0), now.1.saturating_sub(s0.1));
+                if samples >= Self::MIN_SAMPLES {
+                    self.last = Some((at, ns as f64 / 1e9 / samples as f64));
+                }
+                self.since = Some((at, now));
+            }
+            Some(_) => {}
+            None => self.since = Some((at, now)),
+        }
+        self.last.filter(|(t, _)| at.duration_since(*t) <= Self::FRESH).map(|(_, c)| c)
+    }
+}
+
+/// The most frames [`FrameServer::plan_lookback`] reaches back: a second of frames up to 1000 fps
+/// (960 fps footage on its own timeline: at 240 a decoder a quarter of a second behind left the
+/// monitor nothing to show, and the picture froze until the next keyframe). The monitors probe
+/// each frame in that range, so a hostile frame rate (zero frame duration: infinite fps) must not
+/// turn it into an endless loop.
+pub const MAX_LOOKBACK: i64 = 1000;
 
 /// Where a monitor may look for a picture while the exact frame is not ready: up to `frames`
 /// frames *behind* the playhead in the play direction `dir` (frames already passed: earlier ones
@@ -749,6 +945,18 @@ impl Lookback {
         let dir = if self.dir < 0 { -1 } else { 1 };
         (1..=self.frames.clamp(0, MAX_LOOKBACK)).map(move |d| frame.saturating_sub(d * dir))
     }
+}
+
+/// How far behind the playhead a *playing* monitor shows a picture, in frames: a second at `fps`
+/// (at most [`MAX_LOOKBACK`]). Not the measured latency ([`lookback_frames`]): at the start of
+/// playback there are hardly any measurements, and a source that falls behind (a decoder warming
+/// up, a stretch it cannot decode in real time) outran the few frames the estimate gave, so every
+/// picture it finished was too old to show and the picture froze until the next keyframe. With a
+/// second the picture keeps moving a little behind the playhead instead; a source that keeps up
+/// is not affected (the exact frame is ready).
+pub fn playback_lookback(fps: f64) -> i64 {
+    let fps = if fps.is_finite() { fps.clamp(2.0, MAX_LOOKBACK as f64) } else { MAX_LOOKBACK as f64 };
+    fps.ceil() as i64
 }
 
 /// [`FrameServer::plan_lookback`] for a measured picture `latency` (s; None before any job ran)
@@ -811,6 +1019,7 @@ impl FrameServer {
             profiling: AtomicBool::new(false),
             records: Mutex::new(Vec::new()),
             render_cost: Mutex::new(0.0),
+            pace: Mutex::new(DecoderPace::default()),
             workers: workers.max(1),
             stats: Mutex::new(FrameStats::default()),
             raw16: AtomicBool::new(false),
@@ -944,14 +1153,25 @@ impl FrameServer {
     /// non-reference pictures, while nearby frames stay decoded (and cached) for scrubbing back.
     pub fn request(&self, key: FrameKey, time: Tick, scale: f32, project: &Arc<Project>, prio: u32) {
         let late = (prio == 0).then(|| Tick::from_seconds_f64(SCRUB_KEEP_S));
-        self.request_job(FrameRequest { key, time, scale, project, priority: prio, prefetch: false, catch_up: late, view: 0, shown: prio == 0 });
+        self.request_job(FrameRequest {
+            key,
+            time,
+            scale,
+            project,
+            priority: prio,
+            prefetch: false,
+            catch_up: late,
+            previous: None,
+            view: 0,
+            shown: prio == 0,
+        });
     }
 
     /// [`FrameServer::request`] for a picture shown next to the frame on screen at a lower `prio`
     /// (the Program Monitor's comparison reference, the Reference monitor): the cache keeps it
     /// like the frame on screen, and asking for it replaces nothing.
     pub fn request_shown(&self, key: FrameKey, time: Tick, scale: f32, project: &Arc<Project>, prio: u32) {
-        self.request_job(FrameRequest { key, time, scale, project, priority: prio, prefetch: false, catch_up: None, view: 0, shown: true });
+        self.request_job(FrameRequest { key, time, scale, project, priority: prio, prefetch: false, catch_up: None, previous: None, view: 0, shown: true });
     }
 
     /// [`FrameServer::request`] at `prio` 0 for one of several pictures of the same target and
@@ -963,11 +1183,11 @@ impl FrameServer {
     pub fn request_in_view(&self, key: FrameKey, time: Tick, scale: f32, project: &Arc<Project>, view: u32) {
         let view = view.min(SHARED_VIEW - 1);
         let catch_up = Some(Tick::from_seconds_f64(SCRUB_KEEP_S));
-        self.request_job(FrameRequest { key, time, scale, project, priority: 0, prefetch: false, catch_up, view, shown: true });
+        self.request_job(FrameRequest { key, time, scale, project, priority: 0, prefetch: false, catch_up, previous: None, view, shown: true });
     }
 
     fn request_job(&self, request: FrameRequest<'_>) {
-        let FrameRequest { key, time, scale, project, priority: prio, prefetch, catch_up, view, shown } = request;
+        let FrameRequest { key, time, scale, project, priority: prio, prefetch, catch_up, previous, view, shown } = request;
         let hit = || self.shared.stats.lock().unwrap_or_else(PoisonError::into_inner).request_hits += 1;
         let cached = {
             let mut c = self.shared.done.lock().unwrap_or_else(PoisonError::into_inner);
@@ -1008,6 +1228,9 @@ impl FrameServer {
                 (Some(a), Some(b)) => Some(a.min(b)),
                 (a, b) => a.or(b),
             };
+            // pictures are only kept back when every request for the frame agrees they are not
+            // shown: the nearer previous frame of the two, none when one is not playback
+            j.previous = j.previous.zip(previous).map(|(a, b)| a.max(b));
             drop(q);
             hit();
             return;
@@ -1031,7 +1254,19 @@ impl FrameServer {
                 }
             }
         }
-        q.push_back(Job { key, queued: Instant::now(), cancel: Default::default(), prefetch, catch_up, time, scale, project: project.clone(), prio, view });
+        q.push_back(Job {
+            key,
+            queued: Instant::now(),
+            cancel: Default::default(),
+            prefetch,
+            catch_up,
+            time,
+            previous,
+            scale,
+            project: project.clone(),
+            prio,
+            view,
+        });
         drop(q);
         self.shared.cv.notify_one();
     }
@@ -1048,8 +1283,19 @@ impl FrameServer {
         let step = speed.abs().max(1.0) as i64;
         let fps = rate.as_f64() * speed.abs().max(1.0) / step as f64;
         let (lead, stride) = if preroll { (1, 1) } else { playback_plan(self.render_cost(), fps, self.shared.workers) };
+        // the frame shown right before frame `f` while playing forward: the plan's spacing back
+        // (the source pictures in between are not shown; reverse play decodes forward to each frame
+        // anyway, so it says nothing)
+        let previous = |f: i64| (dir > 0).then(|| f - stride * step).filter(|p| *p >= 0).map(|p| rate.tick_of(p));
+        // How far behind the playhead a picture is still worth showing: the monitor's look-back. A
+        // decoder that falls behind (a stream it cannot decode in real time, or the first moments of
+        // playback) reads back and finishes the pictures within it, so the monitor keeps moving a
+        // little behind the playhead instead of freezing on the last picture until the decoder is
+        // ahead again. Older pictures are late: they are decoded but not read back.
+        let look = playback_lookback(rate.as_f64());
+        let grace = rate.tick_of(look.max(0)) - rate.tick_of(0);
         if lead <= 1 {
-            // the frame due now; once the clock runs, the frames before it are late
+            // the frame due now; once the clock runs, the frames before the look-back are late
             self.request_job(FrameRequest {
                 key,
                 time: rate.tick_of(key.frame),
@@ -1057,7 +1303,8 @@ impl FrameServer {
                 project,
                 priority: 0,
                 prefetch: false,
-                catch_up: (!preroll && dir > 0).then_some(Tick::ZERO),
+                catch_up: (!preroll && dir > 0).then_some(grace),
+                previous: previous(key.frame),
                 view: 0,
                 shown: true,
             });
@@ -1066,40 +1313,43 @@ impl FrameServer {
         // prefetch run that walks the rest of a LongGOP and evicts the playhead pictures.
         // the frames the monitor shows per second: below 1x that is fewer than the frame rate
         let shown_fps = rate.as_f64() * speed.abs() / step as f64;
-        let source_bound = !preroll && source_cannot_keep_up(self.source_cost(key.target), shown_fps);
+        let estimate = self.source_estimate_now(key.target);
+        let sample_cost = self.shared.pace.lock().unwrap_or_else(PoisonError::into_inner).update(Instant::now(), filmcraft_engine::perf::decoder_time());
+        let source_bound = !preroll && source_bound(estimate.map_or(0.0, |(cost, _)| cost), sample_cost, shown_fps);
+        let buffer = self.start_frames(&key, shown_fps);
         let ahead = if preroll {
-            (PREROLL_FRAMES - 1).max(0)
+            (buffer - 1).max(0)
         } else if source_bound {
             SOURCE_BOUND_AHEAD
         } else {
-            prefetch_depth(speed)
+            playback_ahead(speed, shown_fps, estimate.map(|(_, latency)| latency))
         };
-        for i in 0..ahead {
-            let f = key.frame + (lead + i * stride) * dir * step;
-            if f >= 0 {
-                // forward play: frames before the playhead are late (reverse play skips nothing)
-                let late = (!preroll && dir > 0).then(|| rate.tick_of(f) - rate.tick_of(key.frame));
-                self.request_job(FrameRequest {
-                    key: FrameKey { frame: f, ..key },
-                    time: rate.tick_of(f),
-                    scale,
-                    project,
-                    priority: i as u32 + 1,
-                    prefetch: true,
-                    catch_up: late,
-                    view: 0,
-                    shown: false,
-                });
-            }
+        if matches!(key.target, Target::SequencePlan(..)) {
+            self.shared.plans.lock().unwrap_or_else(PoisonError::into_inner).want(usize::try_from(ahead.saturating_add(buffer.saturating_mul(2))).unwrap_or(0));
         }
+        let furthest = self.request_ahead(Ahead {
+            key,
+            rate,
+            scale,
+            project,
+            spacing: (lead, stride, step, dir),
+            grace: (!preroll && dir > 0).then_some(grace),
+            ahead,
+            scan: ahead.saturating_add(buffer),
+        });
         let (target, rev, cur) = (key.target, key.revision, key.frame);
-        let span = playback_span(lead, ahead, stride, step, source_bound);
+        // the jobs kept reach as far as the frames asked for
+        let span = playback_span(lead, ahead, stride, step, source_bound).max(furthest.saturating_add(1));
+        // A running job whose frame the playhead passed finishes while within the look-back (its
+        // picture is the newest the monitor can show), unless rendering is what cannot keep up
+        // (CPU effects: finishing it would delay the frames to come).
+        let late_ok = source_bound || (!preroll && (lead, stride) == (1, 1));
+        let behind = if late_ok { look } else { 0 };
         // Frames rendered ahead stay cached until the playhead reaches them, even past the budget
         // (a frame larger than it, #5670): with `lead` > 1 none of them was asked for as shown.
         // Preroll keeps exactly the frames `preroll_ready` waits for, or it could never be ready.
-        let waiting = preroll.then_some(preroll_step(speed));
+        let waiting = preroll.then_some((preroll_step(speed), buffer));
         self.shared.done.lock().unwrap_or_else(PoisonError::into_inner).play(key, dir, span, waiting);
-        let behind = if source_bound { self.plan_lookback(key.target, rate.as_f64()) } else { 0 };
         let wanted = |k: &FrameKey, behind| keeps_playback_job(k.frame - cur, dir, span, behind);
         // Queued jobs of an older revision are dropped, but one already rendering a frame still
         // ahead is left to finish (#1673): a value dragged during playback asks for a new
@@ -1110,10 +1360,145 @@ impl FrameServer {
         );
     }
 
-    /// Whether playback can start at `key`: the next [`PREROLL_FRAMES`] frames (up to `last`)
-    /// are ready.
-    pub fn preroll_ready(&self, key: FrameKey, speed: f64, last: i64) -> bool {
-        preroll_frames(key.frame, preroll_step(speed)).filter(|f| *f >= 0 && *f <= last).all(|f| self.is_ready(&FrameKey { frame: f, ..key }))
+    /// Ask for the frames playback wants ahead of `a.key`, `a.ahead` of them, skipping the ones
+    /// already ready (the start buffer, frames decoded ahead): the decoder is asked for the next
+    /// ones it has not made, so it works from the first moment of playback instead of idling
+    /// until the playhead nears the end of what is ready (and then starting with its GPU clocked
+    /// down). The scan reaches at most `a.scan` frames: at 30 fps the frames ahead are always ready,
+    /// and an unbounded one ran seconds ahead of the playhead. Returns how far ahead (in frames) the
+    /// furthest frame asked for is.
+    fn request_ahead(&self, a: Ahead<'_>) -> i64 {
+        let (lead, stride, step, dir) = a.spacing;
+        let (mut asked, mut furthest, mut i) = (0i64, 0i64, 0i64);
+        while asked < a.ahead && i < a.scan {
+            let off = lead + i * stride;
+            let f = a.key.frame + off * dir * step;
+            if f < 0 {
+                break;
+            }
+            let k = FrameKey { frame: f, ..a.key };
+            if !self.is_ready(&k) {
+                // forward play: frames before the playhead's look-back are late (reverse play skips
+                // nothing), and the frame shown before `f` is the plan's spacing back
+                let late = a.grace.map(|g| a.rate.tick_of(f) - a.rate.tick_of(a.key.frame) + g);
+                let previous = (dir > 0).then(|| f - stride * step).filter(|p| *p >= 0).map(|p| a.rate.tick_of(p));
+                self.request_job(FrameRequest {
+                    key: k,
+                    time: a.rate.tick_of(f),
+                    scale: a.scale,
+                    project: a.project,
+                    priority: i as u32 + 1,
+                    prefetch: true,
+                    catch_up: late,
+                    previous,
+                    view: 0,
+                    shown: false,
+                });
+                asked += 1;
+                furthest = off * step;
+            }
+            i += 1;
+        }
+        furthest
+    }
+
+    /// The start buffer for frames like `key` at `fps` shown frames a second
+    /// ([`start_frames_within`] its cache), sized by `key`'s own frame once that is cached;
+    /// [`PREROLL_FRAMES`] until then. [`Self::preroll_ready`], [`Self::prefetch_paused`] and
+    /// preroll's requests all use it, so the frames prefetched are the frames waited for.
+    fn start_frames(&self, key: &FrameKey, fps: f64) -> i64 {
+        self.cached_bytes(key).map_or(PREROLL_FRAMES, |(bytes, budget)| start_frames_within(fps, bytes, budget))
+    }
+
+    /// The bytes `key`'s cached frame takes, and the budget of the cache it is in; `None` while it
+    /// is not cached.
+    fn cached_bytes(&self, key: &FrameKey) -> Option<(usize, usize)> {
+        match key.target {
+            Target::SequencePlan(..) => self.shared.plans.lock().unwrap_or_else(PoisonError::into_inner).map.get(key).map(|(_, _, b)| (*b, PlanCache::BUDGET)),
+            _ => {
+                let c = self.shared.done.lock().unwrap_or_else(PoisonError::into_inner);
+                // the image cache evicts down to 80 % of its budget once over it
+                c.map.get(key).map(|(v, _)| (v.px.len(), c.budget / 10 * 8))
+            }
+        }
+    }
+
+    /// How many of playback's first frames (`key`, at `fps`) a paused monitor showing `shown`
+    /// decodes ahead: [`start_buffer_frames`], at most what half the cache holds and possibly
+    /// none. Its frames are not protected from eviction, so a count that does not fit would be
+    /// evicted as it is decoded and asked for again on every refresh. Until `key`'s frame is
+    /// cached, its size is estimated from `shown`'s: a CPU image is rendered at the output size,
+    /// so it scales with the resolution; a GPU plan scales only its output-sized parts
+    /// ([`GpuPlan::bytes_at`]): it keeps its sources' pictures at their decoded size whatever
+    /// the resolution (only draft playback shrinks them, and the paused plan is not a draft).
+    fn paused_prefetch_frames(&self, shown: &FrameKey, key: &FrameKey, fps: f64) -> i64 {
+        let ratio = f64::from(key.size) / f64::from(shown.size.max(1));
+        let area = ratio * ratio;
+        let sized = self.cached_bytes(key).or_else(|| match key.target {
+            Target::SequencePlan(..) => {
+                let g = self.shared.plans.lock().unwrap_or_else(PoisonError::into_inner);
+                g.map.get(shown).map(|(p, _, _)| (p.bytes_at(area), PlanCache::BUDGET))
+            }
+            _ => {
+                let (bytes, budget) = self.cached_bytes(shown)?;
+                Some(((bytes as f64 * area).ceil() as usize, budget))
+            }
+        });
+        let Some((bytes, budget)) = sized else { return 0 };
+        start_buffer_frames(fps).min(i64::try_from(budget / 2 / bytes.max(1)).unwrap_or(i64::MAX))
+    }
+
+    /// Whether playback can start at `key` (a sequence at `rate`): the next
+    /// [`Self::start_frames`] frames (up to `last`) are ready.
+    pub fn preroll_ready(&self, key: FrameKey, rate: filmcraft_time::FrameRate, speed: f64, last: i64) -> bool {
+        let step = preroll_step(speed);
+        let frames = self.start_frames(&key, rate.as_f64() * speed.abs() / step.abs() as f64);
+        preroll_frames(key.frame, step, frames).filter(|f| *f >= 0 && *f <= last).all(|f| self.is_ready(&FrameKey { frame: f, ..key }))
+    }
+
+    /// While paused on `shown` (a sequence at `rate`), once its frame is ready: decode the first
+    /// [`Self::paused_prefetch_frames`] frames playback will ask for (`key`: the same frame at the
+    /// playback resolution, `scale`) at low priority, so Play starts on decoded frames (and the GPU
+    /// has clocked up) instead of on a decoder starting cold. Queued frames of this view outside
+    /// that range (the playhead moved) are dropped. Nothing at ordinary frame rates, whose start
+    /// buffer is [`PREROLL_FRAMES`].
+    pub fn prefetch_paused(&self, shown: FrameKey, key: FrameKey, rate: filmcraft_time::FrameRate, scale: f32, project: &Arc<Project>) {
+        if start_buffer_frames(rate.as_f64()) <= PREROLL_FRAMES || !self.is_ready(&shown) {
+            return;
+        }
+        let n = self.paused_prefetch_frames(&shown, &key, rate.as_f64());
+        if matches!(key.target, Target::SequencePlan(..)) {
+            // only GPU plans count against the plan cache: a CPU monitor's prefetch must not
+            // lower what a playing GPU monitor keeps
+            self.shared.plans.lock().unwrap_or_else(PoisonError::into_inner).want(usize::try_from(n.saturating_mul(2)).unwrap_or(0));
+        }
+        for i in 0..n {
+            let frame = key.frame.saturating_add(i);
+            self.request_job(FrameRequest {
+                key: FrameKey { frame, ..key },
+                time: rate.tick_of(frame),
+                scale,
+                project,
+                priority: PAUSED_PREFETCH_PRIORITY.saturating_add(i as u32),
+                prefetch: true,
+                catch_up: None,
+                previous: None,
+                view: 0,
+                shown: false,
+            });
+        }
+        self.drop_paused_prefetch(key.target, key.frame..key.frame.saturating_add(n));
+    }
+
+    /// Drop the queued jobs of [`Self::prefetch_paused`] for `target` outside `keep` (the
+    /// playhead moved). Only its own jobs: one another request shares (a monitor's frame, a
+    /// comparison view's reference) took that request's priority and is not prefetch any more.
+    fn drop_paused_prefetch(&self, target: Target, keep: std::ops::Range<i64>) {
+        self.shared
+            .queue
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .retain(|j| !(j.prefetch && j.prio >= PAUSED_PREFETCH_PRIORITY && j.key.target == target) || keep.contains(&j.key.frame));
     }
 
     /// The estimate playback paces on, from the recent frame jobs' source phase (ms, oldest
@@ -1147,11 +1532,6 @@ impl FrameServer {
         let (recent, origins): (Vec<(f32, f32)>, Vec<SampleOrigin>) = (st.recent.iter().copied().collect(), st.recent_origins.iter().copied().collect());
         drop(st);
         Self::source_estimate(&current_source_samples(&recent, &origins, target))
-    }
-
-    /// The current per-frame source cost estimate (s) of `target`, see [`playback_plan`].
-    fn source_cost(&self, target: Target) -> f64 {
-        self.source_estimate_now(target).map_or(0.0, |(cost, _)| cost)
     }
 
     /// How far behind the playhead a plan may be and still be worth showing, in frames: the measured
@@ -1416,26 +1796,28 @@ fn run_job(sh: &Shared, job: &Job, pool: &Arc<MediaPool>, services: &Arc<dyn Ser
     let _ = filmcraft_media::pending::take();
     let mut loading = false;
     let preview = filmcraft_media::cancel::with_cancel(&job.cancel, || {
-        filmcraft_media::cancel::with_catch_up(job.catch_up, || {
-            filmcraft_media::cancel::with_draft(job.key.draft, || {
-                filmcraft_media::cancel::with_background(is_background(job), || {
-                    if let Target::SequencePlan(seq, caps) = job.key.target {
-                        let (plan, pv) = plan_job(job, seq, caps, pool, services, previews);
-                        loading = filmcraft_media::pending::take();
-                        if !job.cancel.load(Ordering::Relaxed) && !loading {
-                            // Convert texels for upload here, not on the UI thread when the frame is shown.
-                            let prepared = filmcraft_gpu::prepare_with(&plan, sh.raw16.load(Ordering::Relaxed));
-                            sh.plans.lock().unwrap_or_else(PoisonError::into_inner).insert(job.key, GpuPlan { plan, prepared });
+        filmcraft_media::cancel::with_playback_previous(job.previous.map(|p| (job.time, p)), || {
+            filmcraft_media::cancel::with_catch_up(job.catch_up, || {
+                filmcraft_media::cancel::with_draft(job.key.draft, || {
+                    filmcraft_media::cancel::with_background(is_background(job), || {
+                        if let Target::SequencePlan(seq, caps) = job.key.target {
+                            let (plan, pv) = plan_job(job, seq, caps, pool, services, previews);
+                            loading = filmcraft_media::pending::take();
+                            if !job.cancel.load(Ordering::Relaxed) && !loading {
+                                // Convert texels for upload here, not on the UI thread when the frame is shown.
+                                let prepared = filmcraft_gpu::prepare_with(&plan, sh.raw16.load(Ordering::Relaxed));
+                                sh.plans.lock().unwrap_or_else(PoisonError::into_inner).insert(job.key, GpuPlan { plan, prepared });
+                            }
+                            pv
+                        } else {
+                            let (img, pv) = render_job(job, pool, services, previews);
+                            loading = filmcraft_media::pending::take();
+                            if !job.cancel.load(Ordering::Relaxed) && !loading {
+                                sh.done.lock().unwrap_or_else(PoisonError::into_inner).insert(job.key, Arc::new(img));
+                            }
+                            pv
                         }
-                        pv
-                    } else {
-                        let (img, pv) = render_job(job, pool, services, previews);
-                        loading = filmcraft_media::pending::take();
-                        if !job.cancel.load(Ordering::Relaxed) && !loading {
-                            sh.done.lock().unwrap_or_else(PoisonError::into_inner).insert(job.key, Arc::new(img));
-                        }
-                        pv
-                    }
+                    })
                 })
             })
         })
@@ -1735,7 +2117,10 @@ mod tests {
             for k in &asked {
                 finish(*k);
             }
-            assert!(fs.preroll_ready(key(100), speed, 1000), "at {speed}x, preroll's frames were evicted as they were cached, so playback never became ready");
+            assert!(
+                fs.preroll_ready(key(100), FrameRate::FPS_24, speed, 1000),
+                "at {speed}x, preroll's frames were evicted as they were cached, so playback never became ready"
+            );
         }
     }
 
@@ -2023,6 +2408,334 @@ mod tests {
     }
 
     #[test]
+    fn a_decoder_that_keeps_up_is_not_source_bound_however_long_a_job_waits() {
+        use super::source_bound;
+        // 960 fps: a job waits 4 ms for its picture (the decoder hands it out after the pictures
+        // before it), but the decoder takes 0.85 ms a sample: it keeps up
+        assert!(!source_bound(0.004, Some(0.000_85), 960.0));
+        // within 5 % of its limit (1 ms a sample, 0.96 s of decoding a second) there is no
+        // margin left: source-bound
+        assert!(source_bound(0.004, Some(0.001), 960.0));
+        // no measured pace: the job cost decides, as before
+        assert!(source_bound(0.004, None, 960.0));
+        // a slow decoder at an ordinary rate stays source-bound, a fast one never was
+        assert!(source_bound(0.030, Some(0.030), 50.0));
+        assert!(!source_bound(0.012, None, 50.0));
+    }
+
+    #[test]
+    fn playback_asks_ahead_by_latency_at_high_frame_rates() {
+        use super::{MAX_AHEAD, playback_ahead};
+        // ordinary rates keep the fixed depth: nothing changes there
+        assert_eq!(playback_ahead(1.0, 30.0, Some(0.010)), prefetch_depth(1.0));
+        assert_eq!(playback_ahead(1.0, 60.0, None), prefetch_depth(1.0));
+        // a high rate asks further ahead, and further still when a picture takes longer
+        let at_960 = playback_ahead(1.0, 960.0, Some(0.010));
+        assert!(at_960 > prefetch_depth(1.0));
+        assert!(playback_ahead(1.0, 960.0, Some(0.020)) > at_960);
+        // bounded, also for absurd rates and latencies
+        for (fps, latency) in [(960.0, Some(5.0)), (f64::INFINITY, Some(0.01)), (1e9, None), (960.0, Some(f64::INFINITY))] {
+            assert!((prefetch_depth(1.0)..=MAX_AHEAD).contains(&playback_ahead(1.0, fps, latency)), "{fps} {latency:?}");
+        }
+        // an unusable latency counts as none
+        for latency in [f64::NAN, -1.0] {
+            assert_eq!(playback_ahead(1.0, 960.0, Some(latency)), playback_ahead(1.0, 960.0, None));
+        }
+    }
+
+    #[test]
+    fn decoder_pace_is_measured_over_a_window_and_goes_stale() {
+        use super::DecoderPace;
+        use std::time::{Duration, Instant};
+        let at = |decoded: u64, ms: u64| (decoded, ms * 1_000_000);
+        let t0 = Instant::now();
+        let mut p = DecoderPace::default();
+        assert_eq!(p.update(t0, at(0, 0)), None);
+        // too short a window: nothing yet
+        assert_eq!(p.update(t0 + Duration::from_millis(100), at(100, 90)), None);
+        // 300 samples in 270 ms of decoding: 0.9 ms a sample
+        let c = p.update(t0 + Duration::from_millis(300), at(300, 270)).expect("a measurement");
+        assert!((c - 0.0009).abs() < 1e-9, "{c}");
+        // a window with too few samples keeps the last result while it is fresh
+        assert_eq!(p.update(t0 + Duration::from_millis(600), at(302, 272)), Some(c));
+        // and drops it once it is old
+        assert_eq!(p.update(t0 + Duration::from_millis(1500), at(303, 273)), None);
+    }
+
+    #[test]
+    fn a_paused_prefetch_drops_only_its_own_jobs() {
+        use super::{FrameKey, FrameRequest, FrameServer, PAUSED_PREFETCH_PRIORITY};
+        use std::sync::Arc;
+        let s = filmcraft_engine::Session::default();
+        let server = FrameServer::new(s.media.clone(), s.services.clone(), s.previews.clone(), 1);
+        // the worker stops before taking a job: it checks this under the queue lock, which every
+        // request below takes after it is set, so the jobs stay queued
+        server.shared.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        let project = Arc::new(filmcraft_project::Project::new("Frames"));
+        let target = Target::Sequence(ItemId(7));
+        let ask = |frame: i64, priority: u32, prefetch: bool, view: u32| {
+            server.request_job(FrameRequest {
+                key: FrameKey { target, frame, size: 500, revision: 0, draft: false },
+                time: filmcraft_time::Tick::ZERO,
+                scale: 0.5,
+                project: &project,
+                priority,
+                prefetch,
+                catch_up: None,
+                previous: None,
+                view,
+                shown: false,
+            });
+        };
+        // the paused prefetch's frames from 400, then a comparison view's reference frame 100 of
+        // the same sequence, and frame 410 asked for by both
+        for f in 400..420 {
+            ask(f, PAUSED_PREFETCH_PRIORITY + (f - 400) as u32, true, 0);
+        }
+        ask(100, 0, false, 1);
+        ask(410, 0, false, 1);
+        // the playhead moved to 500: the prefetch's frames before it go
+        server.drop_paused_prefetch(target, 500..520);
+        let queued: Vec<i64> = server.shared.queue.lock().unwrap().iter().map(|j| j.key.frame).collect();
+        assert!(queued.contains(&100), "another request's frame stays: {queued:?}");
+        assert!(queued.contains(&410), "a frame another request shares stays: {queued:?}");
+        assert_eq!(queued.len(), 2, "the prefetch's own frames go: {queued:?}");
+    }
+
+    #[test]
+    fn the_start_buffer_fits_half_its_cache() {
+        use super::{PREROLL_FRAMES, start_buffer_frames, start_frames_within};
+        let budget = 768 << 20;
+        // small frames: the whole start buffer
+        assert_eq!(start_frames_within(960.0, 1 << 20, budget), start_buffer_frames(960.0));
+        // 1080p RGBA: fewer frames, and those fit in half the cache
+        let hd = 1920 * 1080 * 4;
+        let n = start_frames_within(960.0, hd, budget);
+        assert!(n < start_buffer_frames(960.0) && n as usize * hd <= budget / 2, "{n}");
+        // larger frames never get more; frames too large for the buffer keep the preroll frames
+        assert!(start_frames_within(960.0, hd * 2, budget) <= n);
+        assert_eq!(start_frames_within(960.0, budget, budget), PREROLL_FRAMES);
+        // ordinary rates are unchanged
+        assert_eq!(start_frames_within(30.0, hd, budget), start_buffer_frames(30.0));
+    }
+
+    #[test]
+    fn the_paused_prefetch_decodes_the_frames_preroll_waits_for_and_they_fit() {
+        use super::{FrameKey, FrameServer, Rgba, start_buffer_frames, start_frames_within};
+        use std::sync::Arc;
+        let s = filmcraft_engine::Session::default();
+        let server = FrameServer::new(s.media.clone(), s.services.clone(), s.previews.clone(), 1);
+        // the jobs stay queued (see a_paused_prefetch_drops_only_its_own_jobs)
+        server.shared.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        let budget = 16 << 20;
+        server.set_cache_budget(budget);
+        let project = Arc::new(filmcraft_project::Project::new("Frames"));
+        let rate = filmcraft_time::FrameRate { num: 960, den: 1 };
+        let target = Target::Sequence(ItemId(7));
+        let shown = FrameKey { target, frame: 500, size: 250, revision: 0, draft: false };
+        let key = FrameKey { size: 500, ..shown };
+        let bytes = 256 << 10;
+        let put = |k: FrameKey, len: usize| server.shared.done.lock().unwrap().insert(k, Arc::new(Rgba { w: 1, h: len / 4, px: vec![0; len] }));
+        // paused: the monitor's frame and the playback-resolution frame at the playhead are cached
+        put(shown, 4);
+        put(key, bytes);
+        server.prefetch_paused(shown, key, rate, 0.5, &project);
+        let n = start_frames_within(960.0, bytes, budget / 10 * 8);
+        assert!(n < start_buffer_frames(960.0), "this frame size limits the buffer: {n}");
+        let mut queued: Vec<i64> = server.shared.queue.lock().unwrap().iter().map(|j| j.key.frame).collect();
+        queued.sort_unstable();
+        assert_eq!(queued, (501..500 + n).collect::<Vec<_>>(), "the prefetch asks for the start buffer that fits");
+        assert!(!server.preroll_ready(key, rate, 1.0, i64::MAX));
+        // once they are decoded, preroll has every frame it waits for: none was evicted
+        for f in queued {
+            put(FrameKey { frame: f, ..key }, bytes);
+        }
+        assert!(server.preroll_ready(key, rate, 1.0, i64::MAX), "playback starts on the prefetched frames");
+    }
+
+    #[test]
+    fn a_paused_prefetch_asks_only_for_frames_its_cache_can_keep() {
+        use super::{FrameKey, FrameServer, Rgba};
+        use std::sync::Arc;
+        let rate = filmcraft_time::FrameRate { num: 960, den: 1 };
+        let target = Target::Sequence(ItemId(7));
+        // paused at a quarter of the playback resolution: a playback frame is 16 times the shown one
+        let shown = FrameKey { target, frame: 500, size: 250, revision: 0, draft: false };
+        let key = FrameKey { size: 1000, ..shown };
+        let queued = |shown_bytes: usize| {
+            let s = filmcraft_engine::Session::default();
+            let server = FrameServer::new(s.media.clone(), s.services.clone(), s.previews.clone(), 1);
+            server.shared.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+            server.set_cache_budget(16 << 20);
+            let project = Arc::new(filmcraft_project::Project::new("Frames"));
+            server.shared.done.lock().unwrap().insert(shown, Arc::new(Rgba { w: 1, h: shown_bytes / 4, px: vec![0; shown_bytes] }));
+            server.prefetch_paused(shown, key, rate, 1.0, &project);
+            let n = server.shared.queue.lock().unwrap().len();
+            drop(server);
+            n
+        };
+        // 1 MiB shown, 16 MiB a playback frame: not one fits half the cache, so none is asked for
+        // (it would be evicted as it is decoded, and asked for again on every refresh)
+        assert_eq!(queued(1 << 20), 0);
+        // 64 KiB shown, 1 MiB a playback frame: as many as half the cache (12.8 MiB of 16) holds
+        let n = queued(64 << 10);
+        assert!(n > 0 && n << 20 <= (16 << 20) / 10 * 8 / 2, "{n}");
+    }
+
+    #[test]
+    fn a_gpu_plans_size_does_not_scale_with_the_output_resolution() {
+        use super::{FrameKey, FrameServer, GpuPlan};
+        use filmcraft_render::plan::{DeviceCaps, FramePlan, PlanLayer};
+        use std::sync::Arc;
+        let s = filmcraft_engine::Session::default();
+        let server = FrameServer::new(s.media.clone(), s.services.clone(), s.previews.clone(), 1);
+        server.shared.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        let project = Arc::new(filmcraft_project::Project::new("Frames"));
+        // paused at Quarter resolution, playback at Full: a plan keeps its source's full-size
+        // picture either way (40 MiB here), only its layer's matrix scales
+        let target = Target::SequencePlan(ItemId(7), DeviceCaps::NONE);
+        let shown = FrameKey { target, frame: 500, size: 250, revision: 0, draft: false };
+        let key = FrameKey { size: 1000, ..shown };
+        let frame = Arc::new(filmcraft_frame::VideoFrame::rgba8(2560, 4096, vec![0; 2560 * 4096 * 4]));
+        let layer = PlanLayer::new(frame, filmcraft_geom::Affine::IDENTITY, 1.0, filmcraft_render::Blend::Normal);
+        let plan = GpuPlan { plan: FramePlan::Layers { width: 640, height: 1024, layers: vec![layer] }, prepared: Default::default() };
+        server.shared.plans.lock().unwrap().insert(shown, plan);
+        server.prefetch_paused(shown, key, filmcraft_time::FrameRate { num: 960, den: 1 }, 1.0, &project);
+        // a dozen such plans fit half the plan cache; scaled by the resolution (16 times) none would
+        let n = server.shared.queue.lock().unwrap().len();
+        assert!(n > 0 && n * (40 << 20) <= super::PlanCache::BUDGET / 2, "{n}");
+    }
+
+    #[test]
+    fn a_gpu_plans_output_sized_image_scales_with_the_output_resolution() {
+        use super::{FrameKey, FrameServer, GpuPlan};
+        use filmcraft_render::plan::{DeviceCaps, FramePlan};
+        use std::sync::Arc;
+        let s = filmcraft_engine::Session::default();
+        let server = FrameServer::new(s.media.clone(), s.services.clone(), s.previews.clone(), 1);
+        server.shared.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        let project = Arc::new(filmcraft_project::Project::new("Frames"));
+        // A wide-gamut sequence's plan is the CPU's finished image, rendered at the output size:
+        // 40 MiB at Quarter is 640 MiB at Full, more than half the plan cache holds
+        let target = Target::SequencePlan(ItemId(7), DeviceCaps::NONE);
+        let shown = FrameKey { target, frame: 500, size: 250, revision: 0, draft: false };
+        let key = FrameKey { size: 1000, ..shown };
+        let (w, h) = (1024, 2560);
+        let image = filmcraft_render::Image { w, h, px: vec![0.0; w * h * 4] };
+        server.shared.plans.lock().unwrap().insert(shown, GpuPlan { plan: FramePlan::Image(image), prepared: Default::default() });
+        server.prefetch_paused(shown, key, filmcraft_time::FrameRate { num: 960, den: 1 }, 1.0, &project);
+        assert_eq!(server.shared.queue.lock().unwrap().len(), 0, "a plan that does not fit is not prefetched (it would evict itself)");
+    }
+
+    #[test]
+    fn a_decoded_picture_the_size_of_the_output_does_not_scale_with_it() {
+        use super::{FrameKey, FrameServer, GpuPlan, PlanCache, start_buffer_frames};
+        use filmcraft_render::plan::{DeviceCaps, FramePlan, PlanLayer};
+        use std::sync::Arc;
+        let s = filmcraft_engine::Session::default();
+        let server = FrameServer::new(s.media.clone(), s.services.clone(), s.previews.clone(), 1);
+        server.shared.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        let project = Arc::new(filmcraft_project::Project::new("Frames"));
+        // an 8192x8192 sequence paused at Quarter (2048x2048) showing a decoded 2048x2048
+        // picture: the same picture at Full playback, so its plan keeps its size
+        let target = Target::SequencePlan(ItemId(7), DeviceCaps::NONE);
+        let shown = FrameKey { target, frame: 500, size: 250, revision: 0, draft: false };
+        let key = FrameKey { size: 1000, ..shown };
+        let bytes = 2048 * 2048 * 4;
+        let frame = Arc::new(filmcraft_frame::VideoFrame::rgba8(2048, 2048, vec![0; bytes]));
+        let layer = PlanLayer::new(frame, filmcraft_geom::Affine::IDENTITY, 1.0, filmcraft_render::Blend::Normal);
+        let plan = GpuPlan { plan: FramePlan::Layers { width: 2048, height: 2048, layers: vec![layer] }, prepared: Default::default() };
+        server.shared.plans.lock().unwrap().insert(shown, plan);
+        server.prefetch_paused(shown, key, filmcraft_time::FrameRate { num: 960, den: 1 }, 1.0, &project);
+        let n = server.shared.queue.lock().unwrap().len() as i64;
+        assert_eq!(n, start_buffer_frames(960.0).min((PlanCache::BUDGET / 2 / bytes) as i64), "sized as the plan is");
+    }
+
+    #[test]
+    fn a_float_source_picture_is_not_estimated_below_its_size() {
+        use super::{FrameKey, FrameServer, GpuPlan, PlanCache, start_buffer_frames};
+        use filmcraft_render::plan::{DeviceCaps, FramePlan, PlanLayer};
+        use std::sync::Arc;
+        let s = filmcraft_engine::Session::default();
+        let server = FrameServer::new(s.media.clone(), s.services.clone(), s.previews.clone(), 1);
+        server.shared.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        let project = Arc::new(filmcraft_project::Project::new("Frames"));
+        // paused at Full, playback at Half: a float EXR still keeps its decoded size (64 MiB) at
+        // any resolution, so the estimate must not shrink it to a quarter
+        let target = Target::SequencePlan(ItemId(7), DeviceCaps::NONE);
+        let shown = FrameKey { target, frame: 500, size: 1000, revision: 0, draft: false };
+        let key = FrameKey { size: 500, ..shown };
+        let (w, h) = (2048u32, 2048u32);
+        let frame = Arc::new(filmcraft_frame::VideoFrame::rgba_f32(w, h, vec![0.0; (w * h * 4) as usize]));
+        let bytes = frame.byte_size();
+        let layer = PlanLayer::new(frame, filmcraft_geom::Affine::IDENTITY, 1.0, filmcraft_render::Blend::Normal);
+        let plan = GpuPlan { plan: FramePlan::Layers { width: 4096, height: 4096, layers: vec![layer] }, prepared: Default::default() };
+        server.shared.plans.lock().unwrap().insert(shown, plan);
+        server.prefetch_paused(shown, key, filmcraft_time::FrameRate { num: 960, den: 1 }, 0.5, &project);
+        let n = server.shared.queue.lock().unwrap().len() as i64;
+        assert_eq!(n, start_buffer_frames(960.0).min((PlanCache::BUDGET / 2 / bytes) as i64), "no more frames than fit at the picture's own size");
+    }
+
+    #[test]
+    fn a_cpu_monitors_paused_prefetch_leaves_the_gpu_plan_count_alone() {
+        use super::{FrameKey, FrameServer, Rgba};
+        use std::sync::Arc;
+        let s = filmcraft_engine::Session::default();
+        let server = FrameServer::new(s.media.clone(), s.services.clone(), s.previews.clone(), 1);
+        server.shared.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        let project = Arc::new(filmcraft_project::Project::new("Frames"));
+        // a GPU monitor playing at 960 fps wants many plans
+        server.shared.plans.lock().unwrap().want(450);
+        // a paused CPU monitor at 60 fps prefetches its own frames
+        let shown = FrameKey { target: Target::Item(ItemId(3)), frame: 10, size: 500, revision: 0, draft: false };
+        server.shared.done.lock().unwrap().insert(shown, Arc::new(Rgba { w: 1, h: 1, px: vec![0; 4] }));
+        server.prefetch_paused(shown, shown, filmcraft_time::FrameRate { num: 60, den: 1 }, 0.5, &project);
+        assert!(!server.shared.queue.lock().unwrap().is_empty(), "the CPU monitor's prefetch ran");
+        assert_eq!(server.shared.plans.lock().unwrap().wanted, 450, "the GPU plan count stays the playing monitor's");
+    }
+
+    #[test]
+    fn a_decoder_pace_window_across_a_pause_is_not_a_measurement() {
+        use super::DecoderPace;
+        use std::time::{Duration, Instant};
+        let at = |decoded: u64, ms: u64| (decoded, ms * 1_000_000);
+        let t0 = Instant::now();
+        let mut p = DecoderPace::default();
+        assert_eq!(p.update(t0, at(0, 0)), None);
+        // samples decoded just after the window began, then ten seconds without an update (paused)
+        let resumed = t0 + Duration::from_secs(10);
+        assert_eq!(p.update(resumed, at(50, 500)), None, "the samples before the pause are not the pace now");
+        // the window started over at the resume: the playback after it is measured
+        let c = p.update(resumed + Duration::from_millis(300), at(350, 770)).expect("a measurement");
+        assert!((c - 0.0009).abs() < 1e-9, "{c}");
+    }
+
+    #[test]
+    fn the_start_buffer_grows_with_the_frame_rate_and_stays_bounded() {
+        use super::{MAX_START_BUFFER, PREROLL_FRAMES, start_buffer_frames};
+        // ordinary rates keep the six preroll frames: nothing changes there
+        for fps in [23.976, 30.0] {
+            assert_eq!(start_buffer_frames(fps), PREROLL_FRAMES, "{fps}");
+        }
+        // a high rate buffers more frames than that
+        assert!(start_buffer_frames(960.0) > PREROLL_FRAMES);
+        for fps in [f64::INFINITY, f64::NAN, -5.0, 0.0, 1e9] {
+            assert!((PREROLL_FRAMES..=MAX_START_BUFFER).contains(&start_buffer_frames(fps)), "{fps}");
+        }
+    }
+
+    #[test]
+    fn a_playing_monitor_looks_back_a_second_at_any_frame_rate() {
+        use super::{MAX_LOOKBACK, playback_lookback};
+        // a second of frames: more frames at a higher rate, whatever the measured latency
+        assert!(playback_lookback(960.0) > playback_lookback(30.0));
+        assert!(playback_lookback(960.0) > 240, "more than the old 240-frame cap at 960 fps");
+        for fps in [f64::INFINITY, f64::NAN, -5.0, 0.0, 1e9] {
+            assert!((2..=MAX_LOOKBACK).contains(&playback_lookback(fps)), "{fps}");
+        }
+    }
+
+    #[test]
     fn lookback_is_bounded_for_any_frame_rate() {
         assert_eq!(lookback_frames(None, 50.0), 6);
         // 0.8 s of picture latency at 50 fps: 40 frames; at most a second
@@ -2185,6 +2898,7 @@ mod tests {
             prefetch: false,
             catch_up: None,
             time: filmcraft_time::Tick::ZERO,
+            previous: None,
             scale: 0.1,
             project: Arc::new(filmcraft_project::Project::new("Frames")),
             prio: 0,
