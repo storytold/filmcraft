@@ -252,8 +252,10 @@ fn detect(s: &mut Session, p: &Value) -> Result<Value> {
                 })
             }
         };
-        *lock(&res) = Some(r);
+        // `finished` first, as mask tracking and proxies do: `jobs.list` reports a job finished once
+        // its result is in, and a command sent after that must find the job finished in `poll` (#4145)
         prog.finished.store(true, Ordering::Relaxed);
+        *lock(&res) = Some(r);
     };
     let run = crate::export_tools::guard_job(job.progress.clone(), job.result.clone(), run);
     s.jobs.push(job);
