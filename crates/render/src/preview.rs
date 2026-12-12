@@ -200,7 +200,7 @@ pub fn video_segments(project: &Project, seq_id: ItemId) -> Vec<Segment> {
         if absolute {
             h.json(&("absolute", fa));
         }
-        let cost_ms = estimate_cost(project, seq, &layers, t);
+        let cost_ms = estimate_cost(project, seq, &layers, fa..fb);
         let budget = rate.frame_duration().seconds() * 1000.0 * REALTIME_BUDGET;
         let need = if cost_ms > budget {
             Need::Render
@@ -579,11 +579,15 @@ fn blur_load(x: &Transition, seq: &Sequence, on_cpu: bool) -> f64 {
     (n as f64 / 6.0).max(1.0)
 }
 
-fn estimate_cost(project: &Project, seq: &Sequence, layers: &[Layer], t: Tick) -> f64 {
+/// The cost of a frame of the segment that covers the sequence's `frames`.
+fn estimate_cost(project: &Project, seq: &Sequence, layers: &[Layer], frames: std::ops::Range<i64>) -> f64 {
     let px = (seq.settings.width as f64 * seq.settings.height as f64) / HD_PIXELS;
     // an HDR or wide-gamut sequence is composited on the CPU, and so is a frame with one layer the GPU cannot draw
-    // (`plan::plan_frame`)
-    let on_cpu = !seq.settings.color.is_plain() || !crate::plan::layered_at(project, seq, t, 1.0, crate::plan::DeviceCaps::ALL);
+    // (`plan::plan_frame`). That can change within a segment, with a keyframe on another layer. Only a blurred Push
+    // costs more for it.
+    let layered = |frame: i64| crate::plan::layered_at(project, seq, seq.settings.frame_rate.tick_of(frame), 1.0, crate::plan::DeviceCaps::ALL);
+    let push = layers.iter().any(|l| matches!(l, Layer::Transition(_, x, ..) if x.effect.effect == "push" && x.effect.f64_at("motion_blur", Tick::ZERO) > 0.0));
+    let on_cpu = push && (!seq.settings.color.is_plain() || !frames.clone().all(layered));
     let mut total = 0.0;
     for l in layers {
         total += match l {

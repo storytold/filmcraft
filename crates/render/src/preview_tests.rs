@@ -420,6 +420,26 @@ fn a_blurred_push_is_marked_for_rendering_under_a_transition_the_cpu_draws() {
 }
 
 #[test]
+fn a_blurred_push_is_marked_for_rendering_when_the_cpu_takes_over_during_it() {
+    let cost = |blur: f64| {
+        let (mut p, seq) = with_transition("push", Some(blur));
+        let r = FrameRate::FPS_24;
+        let kind = ItemKind::AdjustmentLayer { width: 1920, height: 1080, rate: r, duration: r.tick_of(96) };
+        let layer = p.add_item("Adjustment Layer", Label::Iris, kind, None);
+        let id = place(&mut p, seq, 1, layer, 0, 96);
+        // opaque, which the GPU draws, when the segment of frames 39 to 48 begins, and no longer when it ends
+        let (_, it) = p.sequence_mut(seq).unwrap().find_item_mut(id).unwrap();
+        let (full, half) = (it.effect_time_at(r.tick_of(41)), it.effect_time_at(r.tick_of(46)));
+        let opacity = it.effect_mut("opacity").unwrap().params.get_mut("opacity").unwrap();
+        opacity.put_keyframe(full, ParamValue::Float(100.0));
+        opacity.put_keyframe(half, ParamValue::Float(50.0));
+        segment_at(&video_segments(&p, seq), 45).unwrap().clone()
+    };
+    let (sharp, blurred) = (cost(0.0), cost(50.0));
+    assert!(blurred.cost_ms > sharp.cost_ms + 200.0, "{} ms, sharp {} ms", blurred.cost_ms, sharp.cost_ms);
+}
+
+#[test]
 fn a_nest_with_a_blurred_transition_is_marked_for_rendering() {
     let cost = |blur: f64| {
         let (mut p, inner) = with_transition("slide", Some(blur));

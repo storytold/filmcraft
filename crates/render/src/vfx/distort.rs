@@ -292,11 +292,17 @@ pub(crate) fn transform_samples(im: &Image, e: &EffectInstance, cx: &FxCtx) -> u
     let (w, h) = (im.w as f64, im.h as f64);
     let corners = [Vec2::new(0.0, 0.0), Vec2::new(w, 0.0), Vec2::new(0.0, h), Vec2::new(w, h)];
     let distance = |a: Vec2, b: Vec2| (b.x - a.x).hypot(b.y - a.y);
-    let at = |i: usize| transform_at(im, e, cx, i as f64 / PIECES as f64 - 0.5);
-    let mut from = at(0);
+    // even steps, and the keyframes between them: a move that comes back between two steps shows only there
+    let mut times: Vec<f64> = (0..=PIECES).map(|i| i as f64 / PIECES as f64 - 0.5).collect();
+    let span = transform_span(e, cx);
+    let keys = e.params.values().flat_map(|p| &p.keyframes).map(|k| (k.time - cx.t).seconds() / span);
+    times.extend(keys.filter(|k| (-0.5..0.5).contains(k)));
+    times.sort_by(f64::total_cmp);
+    let at = |k: f64| transform_at(im, e, cx, k);
+    let mut from = at(times[0]);
     let (mut fastest, mut fades) = (0.0f64, false);
-    for i in 1..=PIECES {
-        let to = at(i);
+    for &k in &times[1..] {
+        let to = at(k);
         let turn = (to.rotation - from.rotation).to_radians().abs();
         for c in corners {
             // along the arc: after a whole turn the corner is back where it was

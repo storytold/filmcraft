@@ -2139,6 +2139,23 @@ fn transform_shutter_blurs_whole_turns() {
 }
 
 #[test]
+fn transform_shutter_sees_a_move_between_its_probes() {
+    // The picture jumps 32 px aside and back within an eighth of the shutter.
+    let (mut e, img, cx) = sliding_transform();
+    set(&mut e, "shutter_override", ParamValue::Bool(true));
+    setf(&mut e, "shutter_angle", 360.0);
+    let key = |seconds: f64, x: f64| {
+        let mut k = Keyframe::new(Tick::from_seconds_f64(seconds), ParamValue::Vec2(filmcraft_geom::Vec2::new(x, 16.0)));
+        k.interp = Interpolation::Linear;
+        k
+    };
+    e.params.get_mut("position").unwrap().keyframes = vec![key(5.0 / 192.0, 128.0), key(1.0 / 36.0, 160.0), key(1.0 / 32.0, 128.0)];
+    let out = run("transform", &e, &img, &cx);
+    let aside: f32 = (70..96).map(|x| out.get(x, 16)[0]).sum();
+    assert!(aside > 0.05, "the move aside leaves a trace: {aside}");
+}
+
+#[test]
 fn transform_shutter_averages_a_changing_opacity() {
     let (e, img, cx) = held_transform("opacity", [0.0, 100.0, 0.0]);
     let lit = run("transform", &e, &img, &cx).get(64, 16)[0];
