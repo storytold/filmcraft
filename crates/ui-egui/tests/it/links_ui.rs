@@ -93,7 +93,13 @@ fn system_info_copies_a_report_for_bug_filing() {
     let copied = craft::ui::runtime::commands::ClipboardHandle::of(&d.harness.ctx).read_text().unwrap().unwrap();
     assert!(copied.starts_with("FilmCraft "));
     assert!(copied.contains(std::env::consts::ARCH));
-    assert!(copied.contains(std::env::consts::OS), "{copied}");
     // One fact per line, and the report says what it is: never a bare value.
     assert!(copied.lines().count() >= 4 && copied.lines().skip(1).all(|line| line.contains(": ")), "{copied}");
+    // The command's report and the dialog's copy are one report, and it names the operating system once.
+    assert_eq!(copied, response["report"].as_str().expect("the command answers with the report"));
+    // On desktop the worker's snapshot is in it: the system's own name for itself, which the build's constants lack.
+    if let Some(system) = craft::platform::diagnostics::collect(Default::default()) {
+        assert!(copied.contains(&system.os), "{copied}");
+    }
+    assert_eq!(copied.matches("Operating system:").count(), 1, "{copied}");
 }

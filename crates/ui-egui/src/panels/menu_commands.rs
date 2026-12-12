@@ -104,8 +104,9 @@ pub(crate) fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, param
             json!({"path": s})
         })),
         "help.systemInfo" => {
-            crate::panels::info_dialogs::open_system_info(app, ctx);
-            Some(Ok(json!({"dialog": "systemInfo"})))
+            // A command from a script or agent gets the whole report back; a menu click leaves the collecting to the worker.
+            let report = crate::panels::info_dialogs::open_system_info(app, ctx, !dialogs);
+            Some(Ok(json!({"dialog": "systemInfo", "report": report})))
         }
         "help.systemCompatibilityReport" => {
             let report = system_report(app);
