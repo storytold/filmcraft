@@ -119,8 +119,13 @@ pub fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, params: &Val
         Ok(v) => v,
         Err(e) => return Some(Err(e)),
     };
-    if want_dialog && let Some(items) = params.get("items") {
-        values["items"] = items.clone();
+    if want_dialog {
+        if let Some(items) = params.get("items") {
+            values["items"] = items.clone();
+        }
+        if let Some(item) = params.get("item") {
+            values["item"] = item.clone();
+        }
     }
     let (title, key, ok) = meta(cmd)?;
     let mut fields = DialogFields::new();
@@ -454,9 +459,9 @@ fn params_for(cmd: &str, info: &Value, fields: &DialogFields) -> Vec<Param> {
         }
         "transcript.generate" => {
             let models = [
-                ("whisper-tiny", "Whisper tiny (fastest)"),
-                ("whisper-base", "Whisper base (balanced)"),
-                ("whisper-small", "Whisper small (most accurate)"),
+                ("whisper-tiny", tl!("Whisper tiny (fastest)")),
+                ("whisper-base", tl!("Whisper base (balanced)")),
+                ("whisper-small", tl!("Whisper small (most accurate)")),
             ];
             vec![
                 choice("language", tl!("Language"), WHISPER_LANGS, false),

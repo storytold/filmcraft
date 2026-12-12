@@ -617,6 +617,7 @@ fn targets_resolve_nested_sequences_and_still_selection_falls_back() {
     let r = s.execute("transcript.generate", json!({})).unwrap();
     let ids: Vec<u64> = r["items"].as_array().unwrap().iter().filter_map(|v| v["item"].as_u64()).collect();
     assert_eq!(ids, vec![item.0], "nested sequence media was transcribed: {r}");
+    assert!(!crate::transcript::sequence_words(&s).is_empty(), "outer sequence sees nested leaf transcript words");
 
     // Selecting a still / non-audio item in the Project panel falls back to the active sequence's audio.
     let matte = s.execute("file.newColorMatte", json!({"name": "Still", "color": "#112233", "seconds": 2.0})).unwrap()["item"].as_u64().unwrap();

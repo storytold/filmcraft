@@ -73,7 +73,7 @@ pub fn to_asr(t: Transcript) -> asr::Transcript {
 /// subclip's media item, where `transcript.generate` and `transcript.set` store it.
 pub fn sequence_words(s: &Session) -> Vec<SeqWord> {
     match s.active_sequence() {
-        Some(q) => tx::sequence_words(q, &s.project.transcripts, |item| media_item(s, item)),
+        Some(q) => tx::sequence_words_with_nested(q, &s.project.transcripts, |item| media_item(s, item), |item| s.project.sequence(item)),
         None => Vec::new(),
     }
 }

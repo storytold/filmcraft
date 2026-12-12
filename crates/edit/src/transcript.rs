@@ -66,6 +66,34 @@ fn ticks(t: f64) -> Tick {
 /// transcript of a track item's item (`Project::resolve_media`: a subclip's media item); an item it
 /// can't resolve keeps its own id.
 pub fn sequence_words(seq: &Sequence, transcripts: &Transcripts, media_of: impl Fn(ItemId) -> Option<ItemId>) -> Vec<SeqWord> {
+    sequence_words_with_nested(seq, transcripts, media_of, |_| None)
+}
+
+/// Like [`sequence_words`], also traversing nested sequences resolved via `sequence_of` and
+/// mapping their timeline-time words into the outer sequence.
+pub fn sequence_words_with_nested<'a>(
+    seq: &'a Sequence,
+    transcripts: &'a Transcripts,
+    media_of: impl Fn(ItemId) -> Option<ItemId>,
+    sequence_of: impl Fn(ItemId) -> Option<&'a Sequence>,
+) -> Vec<SeqWord> {
+    let mut seen = Vec::new();
+    sequence_words_inner(seq, transcripts, &media_of, &sequence_of, &mut seen)
+}
+
+fn sequence_words_inner<'a>(
+    seq: &'a Sequence,
+    transcripts: &'a Transcripts,
+    media_of: &dyn Fn(ItemId) -> Option<ItemId>,
+    sequence_of: &dyn Fn(ItemId) -> Option<&'a Sequence>,
+    seen: &mut Vec<*const Sequence>,
+) -> Vec<SeqWord> {
+    let seq_ptr = std::ptr::from_ref(seq);
+    if seen.contains(&seq_ptr) {
+        return Vec::new();
+    }
+    seen.push(seq_ptr);
+
     let mut out: Vec<SeqWord> = Vec::new();
     // timeline ranges already served by a higher track's transcribed clips
     let mut claimed = Coverage::default();
@@ -75,34 +103,52 @@ pub fn sequence_words(seq: &Sequence, transcripts: &Transcripts, media_of: impl 
             if !it.enabled || it.reverse || it.frame_hold.is_some() || it.speed <= 0.0 {
                 continue;
             }
-            let media = media_of(it.item).unwrap_or(it.item);
-            let Some(tr) = transcripts.get(&media) else { continue };
-            mine.push(it.range());
             let speed = it.speed;
             let media_end = it.source_in + ticks(it.duration.0 as f64 * speed);
             let to_tl = |m: Tick| it.start + ticks((m - it.source_in).0 as f64 / speed);
-            for wi in tr.words_in(TimeRange::from_bounds(it.source_in, media_end.max(it.source_in))) {
-                let w = &tr.words[wi];
-                let (a, b) = (to_tl(w.start), to_tl(w.end.max(w.start)));
+            let mut push_word = |text: String, start: Tick, end: Tick, item: ItemId, index: usize, speaker: Option<String>, confidence: f32| {
+                let (a, b) = (to_tl(start), to_tl(end.max(start)));
                 let mid = Tick(a.0 + (b.0 - a.0) / 2);
                 if mid < it.start || mid >= it.end() || claimed.contains(mid) {
-                    continue;
+                    return;
                 }
                 out.push(SeqWord {
-                    text: w.text.clone(),
+                    text,
                     start: a.max(it.start),
                     end: b.min(it.end()).max(a.max(it.start)),
                     clip: it.id,
-                    item: media,
-                    index: wi,
+                    item,
+                    index,
                     track: ti,
-                    speaker: tr.speaker_name(w),
-                    confidence: w.confidence,
+                    speaker,
+                    confidence,
                 });
+            };
+
+            let media = media_of(it.item).unwrap_or(it.item);
+            if let Some(tr) = transcripts.get(&media) {
+                mine.push(it.range());
+                for wi in tr.words_in(TimeRange::from_bounds(it.source_in, media_end.max(it.source_in))) {
+                    let w = &tr.words[wi];
+                    push_word(w.text.clone(), w.start, w.end, media, wi, tr.speaker_name(w), w.confidence);
+                }
+            } else if let Some(nested) = sequence_of(it.item) {
+                let nested_words = sequence_words_inner(nested, transcripts, media_of, sequence_of, seen);
+                if !nested_words.is_empty() {
+                    mine.push(it.range());
+                    let src_end = media_end.max(it.source_in);
+                    for w in nested_words {
+                        if w.end <= it.source_in || w.start >= src_end {
+                            continue;
+                        }
+                        push_word(w.text, w.start, w.end, w.item, w.index, w.speaker, w.confidence);
+                    }
+                }
             }
         }
         claimed.add(mine);
     }
+    seen.pop();
     out.sort_by_key(|w| (w.start, w.track));
     out
 }
