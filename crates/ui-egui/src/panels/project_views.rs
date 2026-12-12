@@ -358,15 +358,18 @@ pub(crate) fn items_in_view(app: &FilmcraftApp, panel: Panel) -> Vec<ItemId> {
 // ------------------------------------------------------------------------------------ thumbnails
 
 /// The items' pictures for the bin's thumbnails: the poster frame (or 30% in), or the hover-scrubbed
-/// frame, decoded by the frame server. A frame not decoded yet asks for it and shows the kind glyph;
-/// its revision changes when it lands, so the picture follows.
+/// frame, decoded by the frame server. When the exact requested frame is not decoded yet, it queues
+/// the decode and holds the nearest already-cached frame for the same item and revision (falling
+/// back to the kind glyph only before any frame of the item has decoded), so hover-scrubbing never
+/// blanks the footage behind the placeholder icon.
 pub(crate) struct FilmThumbs<'a> {
     pub app: &'a FilmcraftApp,
 }
 
 impl FilmThumbs<'_> {
-    /// The frame `key` shows at `side` pixels, its time and the decode scale.
-    fn frame(&self, key: &ProjectKey, side: u32) -> Option<(FrameKey, Tick, f32)> {
+    /// The frame `key` wants at `side` pixels, its time, the decode scale, and whether it comes
+    /// from an active hover scrub.
+    fn frame(&self, key: &ProjectKey, side: u32) -> Option<(FrameKey, Tick, f32, bool)> {
         let ProjectKey::Item(id) = key else { return None };
         let item = self.app.session.project.item(ItemId(*id))?;
         let source_width = match &item.kind {
@@ -379,26 +382,38 @@ impl FilmThumbs<'_> {
         let rate = item.frame_rate();
         let frame = rate.frame_at(quantize(time));
         let key = FrameKey { target: Target::Item(item.id), frame, size: side, revision: self.app.item_revision(item.id), draft: false };
-        Some((key, rate.tick_of(frame), side as f32 / source_width.max(1) as f32))
+        Some((key, rate.tick_of(frame), side as f32 / source_width.max(1) as f32, hovered.is_some()))
+    }
+
+    /// The exact frame if cached, else queues its decode and returns the nearest cached frame for
+    /// the same item and revision.
+    fn resolve(&self, key: &ProjectKey, side: u32) -> Option<(FrameKey, std::sync::Arc<crate::frames::Rgba>)> {
+        let (wanted, time, scale, scrubbing) = self.frame(key, side)?;
+        if let Some(image) = self.app.frames.get(&wanted) {
+            self.app.frames.drop_queued_scrub_thumbs(wanted.target, wanted.size);
+            return Some((wanted, image));
+        }
+        if scrubbing {
+            self.app.frames.request_scrub_thumb(wanted, time, scale, &self.app.session.project);
+        } else {
+            self.app.frames.request(wanted, time, scale, &self.app.session.project, 50);
+        }
+        self.app.frames.nearest_cached(wanted)
     }
 }
 
 impl ThumbSource<ProjectKey> for FilmThumbs<'_> {
     fn revision(&self, key: &ProjectKey, request: &ThumbRequest) -> Revision {
-        match self.frame(key, request.side) {
-            Some((frame, ..)) => Revision::of(&(frame, self.app.frames.get(&frame).is_some())),
+        match self.resolve(key, request.side) {
+            Some((shown, _)) => Revision::of(&shown),
             None => Revision::of(&()),
         }
     }
 
     fn render(&self, key: &ProjectKey, request: &ThumbRequest) -> ThumbRender {
-        let Some((frame, time, scale)) = self.frame(key, request.side) else { return ThumbRender::Blank };
-        match self.app.frames.get(&frame) {
-            Some(image) => ThumbRender::Ready(image.color_image(false)),
-            None => {
-                self.app.frames.request(frame, time, scale, &self.app.session.project, 50);
-                ThumbRender::Blank
-            }
+        match self.resolve(key, request.side) {
+            Some((_, image)) => ThumbRender::Ready(image.color_image(false)),
+            None => ThumbRender::Blank,
         }
     }
 }
@@ -717,6 +732,60 @@ mod badge_tests {
         assert!(matches!(status(media), TileStatus::Offline(Some(_))), "the missing media shows its badge: {:?}", status(media));
         for id in [subclip, nested] {
             assert_eq!(format!("{:?}", status(id)), format!("{:?}", status(media)), "subclip {id:?}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod thumb_tests {
+    use super::*;
+    use crate::panels::project::Hover;
+    use filmcraft_time::TICKS_PER_SECOND;
+    use std::sync::Arc;
+
+    /// Hover-scrubbing an item whose poster frame has decoded must keep returning a picture
+    /// (never `ThumbRender::Blank`) while the newly scrubbed frame is still decoding, and switch
+    /// to the scrubbed frame once it lands.
+    #[test]
+    fn hover_scrub_holds_cached_picture_while_new_frame_decodes() {
+        let mut session = filmcraft_engine::Session::default();
+        let item_id = ItemId(session.execute("file.newBarsAndTone", json!({"seconds": 10})).unwrap()["item"].as_u64().unwrap());
+        let ctx = egui::Context::default();
+        let frames = Arc::new(crate::frames::FrameServer::new(session.media.clone(), session.services.clone(), session.previews.clone(), 0));
+        let mut app = FilmcraftApp::with_frames(session, frames, &ctx);
+        let key = ProjectKey::Item(item_id.0);
+        let req = ThumbRequest::for_cell(160.0, 1.0);
+        let solid = |r: u8, g: u8| Arc::new(crate::frames::Rgba { w: 2, h: 2, px: [r, g, 0, 255].repeat(4) });
+
+        // Before any frame decodes, the tile falls back to the placeholder glyph.
+        assert!(matches!(FilmThumbs { app: &app }.render(&key, &req), ThumbRender::Blank));
+
+        // Seed the resting poster frame (30% of 10s = 3.0s).
+        let (poster_key, ..) = FilmThumbs { app: &app }.frame(&key, req.side).unwrap();
+        app.frames.seed_cached(poster_key, solid(200, 10));
+        let rev_poster = FilmThumbs { app: &app }.revision(&key, &req);
+        match (FilmThumbs { app: &app }).render(&key, &req) {
+            ThumbRender::Ready(img) => assert_eq!(img.pixels[0].r(), 200),
+            _ => panic!("expected cached poster frame"),
+        }
+
+        // Scrub to an uncached position (8.0s): must keep showing the poster frame instead of Blank.
+        let scrub_t = Tick(8 * TICKS_PER_SECOND);
+        app.ui.project_panel.hover = Some(Hover { item: item_id.0, time: scrub_t.0, frame: 1 });
+        let (scrub_key, ..) = FilmThumbs { app: &app }.frame(&key, req.side).unwrap();
+        assert_ne!(scrub_key.frame, poster_key.frame);
+        assert_eq!(FilmThumbs { app: &app }.revision(&key, &req), rev_poster);
+        match (FilmThumbs { app: &app }).render(&key, &req) {
+            ThumbRender::Ready(img) => assert_eq!(img.pixels[0].r(), 200, "must hold poster frame while scrubbing"),
+            _ => panic!("hover-scrubbing over an uncached frame must not return ThumbRender::Blank"),
+        }
+
+        // Once the scrubbed frame finishes decoding, revision changes and render returns it.
+        app.frames.seed_cached(scrub_key, solid(10, 220));
+        assert_ne!(FilmThumbs { app: &app }.revision(&key, &req), rev_poster);
+        match (FilmThumbs { app: &app }).render(&key, &req) {
+            ThumbRender::Ready(img) => assert_eq!(img.pixels[0].g(), 220),
+            _ => panic!("expected decoded scrub frame"),
         }
     }
 }

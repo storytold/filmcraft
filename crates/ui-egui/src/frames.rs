@@ -150,6 +150,9 @@ struct Job {
     prio: u32,
     /// The picture slot it is for ([`FrameServer::request_in_view`]).
     view: u32,
+    /// Queued by hover-scrubbing a thumbnail: newer hover positions for the same `(target, size)`
+    /// supersede older queued ones without touching resting or monitor jobs.
+    scrub_thumb: bool,
 }
 
 struct Shared {
@@ -637,6 +640,8 @@ struct FrameRequest<'a> {
     view: u32,
     /// Shown on screen once it arrives, so the cache keeps it ([`Cache::on_screen`]).
     shown: bool,
+    /// Queued by hover-scrubbing a thumbnail ([`FrameServer::request_scrub_thumb`]).
+    scrub_thumb: bool,
 }
 
 /// Frames queued ahead of the playhead while playing (and how far ahead a queued job may be
@@ -897,6 +902,37 @@ impl FrameServer {
         })
     }
 
+    /// The exact cached frame for `key`, else the closest already-cached frame for the same
+    /// `(target, revision, draft)` in either direction (preferring the same `size`, then smallest
+    /// frame distance, then most recently used). Used so hover-scrubbed thumbnails hold real
+    /// footage while a newly scrubbed frame decodes instead of flashing blank.
+    pub fn nearest_cached(&self, key: FrameKey) -> Option<(FrameKey, Arc<Rgba>)> {
+        let mut c = self.shared.done.lock().unwrap_or_else(PoisonError::into_inner);
+        let next_clock = c.clock + 1;
+        if let Some((v, s)) = c.map.get_mut(&key) {
+            *s = next_clock;
+            let img = v.clone();
+            c.clock = next_clock;
+            return Some((key, img));
+        }
+        let best_key = c
+            .map
+            .iter()
+            .filter(|(k, _)| k.target == key.target && k.revision == key.revision && k.draft == key.draft)
+            .min_by_key(|(k, (_, stamp))| (k.size != key.size, k.frame.abs_diff(key.frame), std::cmp::Reverse(*stamp)))
+            .map(|(k, _)| *k)?;
+        c.clock = next_clock;
+        c.map.get_mut(&best_key).map(|(v, s)| {
+            *s = next_clock;
+            (best_key, v.clone())
+        })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn seed_cached(&self, key: FrameKey, image: Arc<Rgba>) {
+        self.shared.done.lock().unwrap_or_else(PoisonError::into_inner).insert(key, image);
+    }
+
     pub fn get_plan(&self, k: &FrameKey) -> Option<Arc<GpuPlan>> {
         self.shared.plans.lock().unwrap_or_else(PoisonError::into_inner).get(k)
     }
@@ -944,14 +980,63 @@ impl FrameServer {
     /// non-reference pictures, while nearby frames stay decoded (and cached) for scrubbing back.
     pub fn request(&self, key: FrameKey, time: Tick, scale: f32, project: &Arc<Project>, prio: u32) {
         let late = (prio == 0).then(|| Tick::from_seconds_f64(SCRUB_KEEP_S));
-        self.request_job(FrameRequest { key, time, scale, project, priority: prio, prefetch: false, catch_up: late, view: 0, shown: prio == 0 });
+        self.request_job(FrameRequest {
+            key,
+            time,
+            scale,
+            project,
+            priority: prio,
+            prefetch: false,
+            catch_up: late,
+            view: 0,
+            shown: prio == 0,
+            scrub_thumb: false,
+        });
+    }
+
+    /// [`FrameServer::request`] for a hover-scrubbed bin/browser thumbnail: runs at background
+    /// priority so decoders stay small, and drops any older queued hover-scrub job for the same
+    /// `(target, size)` so sweeping across a clip does not pile up abandoned positions ahead of
+    /// the cursor. In-flight decodes are left to finish so frames keep updating while scrubbing.
+    pub fn request_scrub_thumb(&self, key: FrameKey, time: Tick, scale: f32, project: &Arc<Project>) {
+        self.request_job(FrameRequest {
+            key,
+            time,
+            scale,
+            project,
+            priority: BACKGROUND_PRIO,
+            prefetch: false,
+            catch_up: None,
+            view: 0,
+            shown: false,
+            scrub_thumb: true,
+        });
+    }
+
+    /// Drop any queued hover-scrub jobs for `(target, size)` (for example when scrubbing lands on
+    /// an already-cached frame or leaves hover back to the cached poster frame).
+    pub fn drop_queued_scrub_thumbs(&self, target: Target, size: u32) {
+        let mut q = self.shared.queue.lock().unwrap_or_else(PoisonError::into_inner);
+        if q.is_empty() {
+            return;
+        }
+        self.prune_queued_scrub_thumbs_locked(&mut q, target, size, None);
+    }
+
+    fn prune_queued_scrub_thumbs_locked(&self, q: &mut VecDeque<Job>, target: Target, size: u32, keep: Option<FrameKey>) {
+        let waiting = q.len();
+        q.retain(|j| !(j.scrub_thumb && j.key.target == target && j.key.size == size && keep != Some(j.key)));
+        let dropped = waiting.saturating_sub(q.len()) as u64;
+        if dropped > 0 {
+            self.shared.stats.lock().unwrap_or_else(PoisonError::into_inner).replaced += dropped;
+        }
     }
 
     /// [`FrameServer::request`] for a picture shown next to the frame on screen at a lower `prio`
     /// (the Program Monitor's comparison reference, the Reference monitor): the cache keeps it
     /// like the frame on screen, and asking for it replaces nothing.
     pub fn request_shown(&self, key: FrameKey, time: Tick, scale: f32, project: &Arc<Project>, prio: u32) {
-        self.request_job(FrameRequest { key, time, scale, project, priority: prio, prefetch: false, catch_up: None, view: 0, shown: true });
+        self.request_job(FrameRequest { key, time, scale, project, priority: prio, prefetch: false, catch_up: None, view: 0, shown: true, scrub_thumb: false });
     }
 
     /// [`FrameServer::request`] at `prio` 0 for one of several pictures of the same target and
@@ -963,11 +1048,11 @@ impl FrameServer {
     pub fn request_in_view(&self, key: FrameKey, time: Tick, scale: f32, project: &Arc<Project>, view: u32) {
         let view = view.min(SHARED_VIEW - 1);
         let catch_up = Some(Tick::from_seconds_f64(SCRUB_KEEP_S));
-        self.request_job(FrameRequest { key, time, scale, project, priority: 0, prefetch: false, catch_up, view, shown: true });
+        self.request_job(FrameRequest { key, time, scale, project, priority: 0, prefetch: false, catch_up, view, shown: true, scrub_thumb: false });
     }
 
     fn request_job(&self, request: FrameRequest<'_>) {
-        let FrameRequest { key, time, scale, project, priority: prio, prefetch, catch_up, view, shown } = request;
+        let FrameRequest { key, time, scale, project, priority: prio, prefetch, catch_up, view, shown, scrub_thumb } = request;
         let hit = || self.shared.stats.lock().unwrap_or_else(PoisonError::into_inner).request_hits += 1;
         let cached = {
             let mut c = self.shared.done.lock().unwrap_or_else(PoisonError::into_inner);
@@ -978,6 +1063,9 @@ impl FrameServer {
             c.map.contains_key(&key)
         };
         if cached || self.shared.plans.lock().unwrap_or_else(PoisonError::into_inner).map.contains_key(&key) {
+            if scrub_thumb {
+                self.drop_queued_scrub_thumbs(key.target, key.size);
+            }
             hit();
             return;
         }
@@ -995,6 +1083,9 @@ impl FrameServer {
             // only prefetch, so stopping playback must not cancel it
             *running_prefetch &= prefetch;
             share(v);
+            if scrub_thumb {
+                self.drop_queued_scrub_thumbs(key.target, key.size);
+            }
             hit();
             return;
         }
@@ -1003,11 +1094,15 @@ impl FrameServer {
             share(&mut j.view);
             j.prio = j.prio.min(prio);
             j.prefetch &= prefetch;
+            j.scrub_thumb &= scrub_thumb;
             // the playhead only moves on: the newest (smallest) margin
             j.catch_up = match (j.catch_up, catch_up) {
                 (Some(a), Some(b)) => Some(a.min(b)),
                 (a, b) => a.or(b),
             };
+            if scrub_thumb {
+                self.prune_queued_scrub_thumbs_locked(&mut q, key.target, key.size, Some(key));
+            }
             drop(q);
             hit();
             return;
@@ -1030,8 +1125,22 @@ impl FrameServer {
                     c.store(true, Ordering::Relaxed);
                 }
             }
+        } else if scrub_thumb {
+            self.prune_queued_scrub_thumbs_locked(&mut q, key.target, key.size, None);
         }
-        q.push_back(Job { key, queued: Instant::now(), cancel: Default::default(), prefetch, catch_up, time, scale, project: project.clone(), prio, view });
+        q.push_back(Job {
+            key,
+            queued: Instant::now(),
+            cancel: Default::default(),
+            prefetch,
+            catch_up,
+            time,
+            scale,
+            project: project.clone(),
+            prio,
+            view,
+            scrub_thumb,
+        });
         drop(q);
         self.shared.cv.notify_one();
     }
@@ -1060,6 +1169,7 @@ impl FrameServer {
                 catch_up: (!preroll && dir > 0).then_some(Tick::ZERO),
                 view: 0,
                 shown: true,
+                scrub_thumb: false,
             });
         }
         // During preroll the clock has not started: only the frames that gate start, not a
@@ -1089,6 +1199,7 @@ impl FrameServer {
                     catch_up: late,
                     view: 0,
                     shown: false,
+                    scrub_thumb: false,
                 });
             }
         }
@@ -2169,6 +2280,87 @@ mod tests {
         assert_eq!(project.strong_count(), 0, "a queued job still holds its project");
     }
 
+    #[test]
+    fn nearest_cached_picks_closest_frame_and_skips_stale_revisions() {
+        use super::{FrameKey, FrameServer, Rgba};
+        use std::sync::Arc;
+
+        let s = filmcraft_engine::Session::default();
+        let server = FrameServer::new(s.media.clone(), s.services.clone(), s.previews.clone(), 0);
+        let mk = |r: u8| Arc::new(Rgba { w: 1, h: 1, px: vec![r, 0, 0, 255] });
+        let target = Target::Item(ItemId(7));
+        let f10 = FrameKey { target, frame: 10, size: 160, revision: 1, draft: false };
+        let f50 = FrameKey { target, frame: 50, size: 160, revision: 1, draft: false };
+        let f20_other_size = FrameKey { target, frame: 20, size: 320, revision: 1, draft: false };
+        let f25_old_rev = FrameKey { target, frame: 25, size: 160, revision: 0, draft: false };
+        server.seed_cached(f10, mk(10));
+        server.seed_cached(f50, mk(50));
+        server.seed_cached(f20_other_size, mk(20));
+        server.seed_cached(f25_old_rev, mk(25));
+
+        // Exact hit wins.
+        let (k, img) = server.nearest_cached(f10).expect("exact");
+        assert_eq!((k, img.px[0]), (f10, 10));
+
+        // Miss between 10 and 50 picks the closer same-size frame (even over a closer different size).
+        let probe = FrameKey { target, frame: 24, size: 160, revision: 1, draft: false };
+        let (k, img) = server.nearest_cached(probe).expect("nearest same size");
+        assert_eq!((k, img.px[0]), (f10, 10));
+
+        // Miss closer to 50 looks forward as well as backward.
+        let probe_hi = FrameKey { target, frame: 40, size: 160, revision: 1, draft: false };
+        let (k, img) = server.nearest_cached(probe_hi).expect("nearest forward");
+        assert_eq!((k, img.px[0]), (f50, 50));
+
+        // A new size with no matching size falls back to another cached size of the same revision.
+        let probe_zoom = FrameKey { target, frame: 22, size: 256, revision: 1, draft: false };
+        let (k, _) = server.nearest_cached(probe_zoom).expect("fallback other size");
+        assert_eq!(k, f20_other_size);
+
+        // Stale revisions are never returned when a newer revision is requested.
+        let probe_new_rev = FrameKey { target, frame: 25, size: 160, revision: 2, draft: false };
+        assert!(server.nearest_cached(probe_new_rev).is_none());
+    }
+
+    #[test]
+    fn request_scrub_thumb_replaces_only_queued_scrub_jobs_for_same_slot() {
+        use super::{FrameKey, FrameServer};
+        use std::sync::Arc;
+        use std::sync::atomic::Ordering;
+
+        let s = filmcraft_engine::Session::default();
+        let server = FrameServer::new(s.media.clone(), s.services.clone(), s.previews.clone(), 0);
+        server.shared.stop.store(true, Ordering::Relaxed);
+        let p = Arc::new(filmcraft_project::Project::new("Frames"));
+        let resting = FrameKey { target: Target::Item(ItemId(1)), frame: 5, size: 160, revision: 0, draft: false };
+        let scrub_a = FrameKey { target: Target::Item(ItemId(1)), frame: 10, size: 160, revision: 0, draft: false };
+        let scrub_b = FrameKey { target: Target::Item(ItemId(1)), frame: 40, size: 160, revision: 0, draft: false };
+        let other_item = FrameKey { target: Target::Item(ItemId(2)), frame: 20, size: 160, revision: 0, draft: false };
+
+        server.request(resting, filmcraft_time::Tick::ZERO, 0.25, &p, 50);
+        server.request_scrub_thumb(scrub_a, filmcraft_time::Tick::ZERO, 0.25, &p);
+        server.request_scrub_thumb(other_item, filmcraft_time::Tick::ZERO, 0.25, &p);
+        server.request_scrub_thumb(scrub_b, filmcraft_time::Tick::ZERO, 0.25, &p);
+
+        let queued: Vec<FrameKey> = server.shared.queue.lock().unwrap().iter().map(|j| j.key).collect();
+        assert!(queued.contains(&resting), "resting thumbnail job should remain queued");
+        assert!(queued.contains(&other_item), "another item's scrub job should remain queued");
+        assert!(queued.contains(&scrub_b), "newest scrub job should be queued");
+        assert!(!queued.contains(&scrub_a), "superseded scrub job should be dropped");
+        assert_eq!(server.stats().replaced, 1);
+
+        // Requesting an already-cached scrub frame drops obsolete queued scrub jobs too,
+        // while keeping resting thumbnails and other items intact.
+        let cached_frame = FrameKey { target: Target::Item(ItemId(1)), frame: 15, size: 160, revision: 0, draft: false };
+        server.seed_cached(cached_frame, Arc::new(super::Rgba { w: 1, h: 1, px: vec![1, 2, 3, 255] }));
+        server.request_scrub_thumb(cached_frame, filmcraft_time::Tick::ZERO, 0.25, &p);
+        let queued: Vec<FrameKey> = server.shared.queue.lock().unwrap().iter().map(|j| j.key).collect();
+        assert!(queued.contains(&resting), "resting thumbnail job should remain queued on cache hit");
+        assert!(queued.contains(&other_item), "another item's scrub job should remain queued on cache hit");
+        assert!(!queued.contains(&scrub_b), "stale queued scrub job should be dropped on cache hit");
+        assert_eq!(server.stats().replaced, 2);
+    }
+
     /// A job a worker took from the queue before the server was dropped runs cancelled.
     #[test]
     fn a_job_started_after_the_drop_is_cancelled() {
@@ -2189,6 +2381,7 @@ mod tests {
             project: Arc::new(filmcraft_project::Project::new("Frames")),
             prio: 0,
             view: 0,
+            scrub_thumb: false,
         };
         // what `Drop` sets before it cancels the jobs in flight
         server.shared.stop.store(true, Ordering::Relaxed);
