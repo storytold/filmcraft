@@ -1,6 +1,6 @@
 # Where FilmCraft falls short of Premiere Pro
 
-> **Last reviewed:** 2026-10-12 · **Last updated:** 2026-12-11 · **Change:** minor (G3: H.264 High 10 / High 4:2:2 decode in software, so G3 is now interlaced and 4:4:4 camera media; previously minor: G14: Hindi catalog; NVENC H.265 encode on Linux) · **Target:** Adobe Premiere Pro 2026 (26.5.2)
+> **Last reviewed:** 2026-10-12 · **Last updated:** 2026-12-11 · **Change:** minor (G5: VP8 hardware decode on Windows listed; G3: H.264 High 10 / High 4:2:2 decode in software, so G3 is now interlaced and 4:4:4 camera media; previously minor: G14: Hindi catalog; NVENC H.265 encode on Linux) · **Target:** Adobe Premiere Pro 2026 (26.5.2)
 
 > **Naming update (2026-11-08):** First-party feature labels now follow the selected ArtCraft naming scheme in [PR #1880](https://github.com/storytold/filmcraft/pull/1880). Capabilities, estimates and parity scores were not re-measured.
 
@@ -137,7 +137,7 @@ platforms** G4, G9, G17; **performance** G16; **ecosystem** G11; **measurement**
 ## G5. Hardware acceleration is partial
 
 - **Have:** hardware decode on macOS (VideoToolbox H.264 / HEVC), Windows (Media Foundation /
-  D3D11: H.264, HEVC, VP9, AV1) and Linux (VA-API and NVDEC: H.264, HEVC); hardware encode
+  D3D11: H.264, HEVC, VP8, VP9, AV1) and Linux (VA-API and NVDEC: H.264, HEVC); hardware encode
   VideoToolbox H.264 / HEVC 8-bit, NVENC H.264 (Windows, Linux) and HEVC incl. Main 10 HDR
   (Windows and Linux), and AV1 Main 8-bit / Main 10 HDR (Windows only); GPU compositing, blend modes, 34 effect ids incl. Color Grading basic / creative / vignette,
   GPU export rendering (#421).
@@ -422,3 +422,4 @@ platforms** G4, G9, G17; **performance** G16; **ecosystem** G11; **measurement**
 | 2026-12-05 | minor | G19 closed: speech-to-text on in release builds, with a model download notice and the licence check (from #2507) |
 | 2026-12-07 | minor | G3: HEVC Main 4:2:2 10 decodes in software since storytold/craft-libs#1087, so the gap is H.264 High 10 / High 4:2:2 only (storytold/craft-libs#1567 in review); estimate 30–50 h to 15–25 h |
 | 2026-12-09 | minor | G3: H.264 High 10 and High 4:2:2 (4:2:0 and 4:2:2, 8 to 10 bits) decode in software (storytold/craft-libs#7041, #5761); left: interlaced, 4:4:4 and lossless H.264 and HEVC 4:4:4; renamed from "10-bit and 4:2:2 camera media needs hardware" (links updated); the 15–25 h estimate is spent and what is left is not estimated yet |
+| 2026-12-09 | minor | G5: VP8 hardware decode on Windows (Media Foundation) listed |

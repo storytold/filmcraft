@@ -12,7 +12,8 @@ use std::time::Duration;
 
 use common::*;
 use filmcraft_codecs::VideoDecoder;
-use filmcraft_codecs::hw::NalStreamInfo;
+use filmcraft_codecs::hw::{FrameStreamInfo, NalStreamInfo};
+use filmcraft_isobmff::{CodecConfig, FourCc, SampleEntry};
 use filmcraft_platform::HybridDecoder;
 use filmcraft_platform::media_foundation::MfDecoder;
 
@@ -108,8 +109,8 @@ fn bit_exact_with_the_software_decoders() {
     }
 }
 
-/// The small parity fixtures: H.264 High, HEVC Main (open GOP) and Main 10, VP9 profiles 0 / 2 and
-/// AV1 8- / 10-bit (640x360, B-frames or hidden reference frames, two GOPs or more).
+/// The small parity fixtures: H.264 High, HEVC Main (open GOP) and Main 10, VP9 profiles 0 / 2,
+/// AV1 8- / 10-bit and VP8 (640x360, B-frames or hidden reference frames, two GOPs or more).
 fn small_streams(ff: &std::path::Path) -> Vec<(String, Stream)> {
     let mut out = Vec::new();
     for (name, _) in FIXTURES {
@@ -122,7 +123,74 @@ fn small_streams(ff: &std::path::Path) -> Vec<(String, Stream)> {
             out.push((format!("{codec} 640x360"), read_stream(&path)));
         }
     }
+    out.push(("vp8 640x360".to_string(), vp8_fixture(ff)));
     out
+}
+
+/// VP8 packets from an IVF file made by ffmpeg's libvpx encoder, in the `vp08` sample entry an
+/// MP4 carries: the MP4 muxer has no VP8 entry, so it cannot mux this fixture itself. A fixture
+/// error fails the test.
+fn vp8_fixture(ff: &std::path::Path) -> Stream {
+    let name = "mf_vp8.ivf";
+    let src = "testsrc2=s=640x360:r=24:d=3,noise=alls=12:allf=t";
+    let args = [
+        "-f",
+        "lavfi",
+        "-i",
+        src,
+        "-c:v",
+        "libvpx",
+        "-pix_fmt",
+        "yuv420p",
+        "-g",
+        "24",
+        "-auto-alt-ref",
+        "0",
+        "-lag-in-frames",
+        "0",
+        "-b:v",
+        "800k",
+        "-deadline",
+        "realtime",
+        "-f",
+        "ivf",
+    ];
+    let path = fixture(ff, name, &args).unwrap_or_else(|| panic!("{name}: ffmpeg could not encode VP8 (libvpx) from {src}"));
+    let ivf = std::fs::read(&path).unwrap_or_else(|e| panic!("{name}: {e}"));
+    vp8_stream(name, &ivf)
+}
+
+/// The VP8 frames of an IVF file as the `vp08` stream an MP4 would carry: the IVF header's size
+/// for the sample entry, each frame's IVF timestamp as its pts, and key frames from the VP8 frame
+/// tag (RFC 6386 9.1). Hidden (altref) frames are not samples of their own, so the fixture
+/// encoder must not make any.
+fn vp8_stream(name: &str, ivf: &[u8]) -> Stream {
+    assert!(ivf.len() >= 32 && &ivf[..4] == b"DKIF", "{name}: not an IVF file");
+    assert_eq!(&ivf[8..12], b"VP80", "{name}: the IVF codec is not VP8");
+    let width = u16::from_le_bytes([ivf[12], ivf[13]]);
+    let height = u16::from_le_bytes([ivf[14], ivf[15]]);
+    let entry = SampleEntry::video(FourCc(*b"vp08"), CodecConfig::Unknown { fourcc: FourCc(*b"vp08"), raw: Vec::new() }, width, height);
+    let info = FrameStreamInfo::from_entry(&entry).expect("a vp08 entry is a VP8 stream").expect("VP8 has no configuration record to reject");
+    let mut samples = Vec::new();
+    let mut sync = Vec::new();
+    let mut at = 32;
+    while at < ivf.len() {
+        assert!(at + 12 <= ivf.len(), "{name}: truncated IVF frame header");
+        let size = u32::from_le_bytes(ivf[at..at + 4].try_into().unwrap()) as usize;
+        let pts = i64::from_le_bytes(ivf[at + 4..at + 12].try_into().unwrap());
+        let end = at + 12 + size;
+        assert!(end <= ivf.len(), "{name}: truncated IVF frame");
+        let frame = &ivf[at + 12..end];
+        assert!(!frame.is_empty(), "{name}: empty IVF frame");
+        assert!(frame[0] & 0x10 != 0, "{name}: hidden VP8 frame (altref); the fixture must have none");
+        assert!(pts >= 0, "{name}: IVF timestamp {pts} of frame {}", samples.len());
+        assert!(samples.last().is_none_or(|(_, last)| pts > *last), "{name}: IVF timestamps do not increase");
+        sync.push(info.is_random_access(frame));
+        samples.push((frame.to_vec(), pts));
+        at = end;
+    }
+    assert!(!samples.is_empty(), "{name}: no IVF frames");
+    Stream { entry, samples, sync }
 }
 
 /// 1920x1080 and 3840x2160 with B-frames and two GOPs: H.264 High, HEVC Main (open GOP) and

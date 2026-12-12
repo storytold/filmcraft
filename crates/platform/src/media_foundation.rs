@@ -1,4 +1,4 @@
-//! Media Foundation / Direct3D 11 (Windows) hardware H.264 / HEVC decoding.
+//! Media Foundation / Direct3D 11 (Windows) hardware H.264 / HEVC / VP8 / VP9 / AV1 decoding.
 //!
 //! The decoder is a Direct3D-aware decoder MFT (Microsoft's H.264 decoder, the HEVC Video
 //! Extensions' decoder, or a vendor's synchronous hardware MFT) driven at the level of single
@@ -35,7 +35,7 @@ mod stream;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use filmcraft_codecs::hw::{NalCodec, StreamInfo};
+use filmcraft_codecs::hw::{FrameCodec, NalCodec, StreamInfo};
 use filmcraft_codecs::{CodecError, DecodedFrame, Result, VideoDecoder};
 
 use self::gpu::{Gpu, Readback, SurfaceFormat};
@@ -48,8 +48,50 @@ const MAX_IN_FLIGHT: usize = 64;
 /// Upper bound on the outputs taken per call: a misbehaving MFT cannot make a decode call loop.
 const MAX_OUTPUTS_PER_CALL: usize = 4096;
 
+/// Whether submitting `sample` will produce a picture: VP8's show_frame bit is bit 4 of the frame
+/// tag, and a hidden frame (alt-ref) updates the references but is never output. Every other codec
+/// outputs one picture per submitted access unit.
+fn expects_picture(stream: &Stream, sample: &[u8]) -> bool {
+    !matches!(stream, Stream::Frame(info) if info.codec == FrameCodec::Vp8) || sample.first().is_none_or(|tag| tag & 0x10 != 0)
+}
+
+/// The presentation times of submitted access units whose picture has not come out yet.
+#[derive(Default)]
+struct InFlight(Vec<i64>);
+
+impl InFlight {
+    /// Account for an access unit the decoder accepted. Hidden pictures are not awaited, so a run
+    /// of them cannot hit the bound; a decoder that really keeps pictures back still does.
+    fn submitted(&mut self, pts: i64, expects_picture: bool) -> std::result::Result<(), String> {
+        if expects_picture {
+            self.0.push(pts);
+        }
+        // a decoder holds back a DPB's worth of pictures at most
+        if self.0.len() > MAX_IN_FLIGHT {
+            return Err(format!("the decoder holds {} pictures back", self.0.len()));
+        }
+        Ok(())
+    }
+
+    /// The submitted presentation time an output stamped `t` belongs to.
+    fn take(&mut self, t: i64) -> i64 {
+        if let Some(i) = self.0.iter().position(|&p| p == t) {
+            return self.0.swap_remove(i);
+        }
+        // the MFT restamped it: pictures come out in presentation order, so the earliest
+        match self.0.iter().enumerate().min_by_key(|(_, p)| **p).map(|(i, _)| i) {
+            Some(i) => self.0.swap_remove(i),
+            None => t,
+        }
+    }
+
+    fn clear(&mut self) {
+        self.0.clear();
+    }
+}
+
 /// The stream description of a sample entry this backend could take (`avcC` / `hvcC` / `vpcC` /
-/// `av1C`), or `None` for other codecs and unreadable configuration records.
+/// `av1C`, or a `vp08` entry), or `None` for other codecs and unreadable configuration records.
 pub fn stream_info(entry: &filmcraft_isobmff::SampleEntry) -> Option<StreamInfo> {
     use filmcraft_codecs::hw::{FrameStreamInfo, NalStreamInfo};
     match NalStreamInfo::from_entry(entry) {
@@ -73,9 +115,13 @@ pub fn capabilities() -> String {
         Err(e) => return format!("no Media Foundation / Direct3D 11 video device: {e}"),
     };
     let mut out = format!("adapter: {}\n", gpu.name());
-    for (name, subtype) in
-        [("H.264", mf::MFVideoFormat_H264), ("HEVC", mf::MFVideoFormat_HEVC), ("VP9", mf::MFVideoFormat_VP90), ("AV1", mf::MFVideoFormat_AV1)]
-    {
+    for (name, subtype) in [
+        ("H.264", mf::MFVideoFormat_H264),
+        ("HEVC", mf::MFVideoFormat_HEVC),
+        ("VP8", mf::MFVideoFormat_VP80),
+        ("VP9", mf::MFVideoFormat_VP90),
+        ("AV1", mf::MFVideoFormat_AV1),
+    ] {
         let list = mft::describe(api, subtype);
         out += &format!("{name} decoder MFTs: {}\n", if list.is_empty() { "none".into() } else { list.join("; ") });
     }
@@ -84,6 +130,7 @@ pub fn capabilities() -> String {
         ("H.264 VLD", d3d::D3D11_DECODER_PROFILE_H264_VLD_NOFGT),
         ("HEVC Main", d3d::D3D11_DECODER_PROFILE_HEVC_VLD_MAIN),
         ("HEVC Main 10", d3d::D3D11_DECODER_PROFILE_HEVC_VLD_MAIN10),
+        ("VP8", d3d::D3D11_DECODER_PROFILE_VP8_VLD),
         ("VP9 profile 0", d3d::D3D11_DECODER_PROFILE_VP9_VLD_PROFILE0),
         ("VP9 profile 2 (10-bit)", d3d::D3D11_DECODER_PROFILE_VP9_VLD_10BIT_PROFILE2),
         ("AV1 profile 0", d3d::D3D11_DECODER_PROFILE_AV1_VLD_PROFILE0),
@@ -120,16 +167,17 @@ pub struct MfDecoder {
     /// `None` only after a failed reset: made again on the next sample.
     mft: Option<Mft>,
     readback: Readback,
-    /// Presentation times of submitted access units whose picture has not come out yet.
-    in_flight: Vec<i64>,
+    /// Submitted access units whose picture has not come out yet.
+    in_flight: InFlight,
     /// The next sample must carry the parameter sets (first of a run, after a reset or flush).
     need_headers: bool,
     /// The run started at a CRA / BLA picture: its RASL pictures are not decodable and are left
     /// out (as the software decoder does).
     skip_rasl: bool,
     first: bool,
-    /// The size the MFT declares for its pictures was checked against the stream's (VP9 / AV1: the
-    /// picture size is in the bitstream, and a decoder that disagrees would show padding or crop).
+    /// The size the MFT declares for its pictures was checked against the stream's (VP8 / VP9 /
+    /// AV1: the picture size is in the bitstream, and a decoder that disagrees would show padding
+    /// or crop).
     size_checked: bool,
     /// [`VideoDecoder::flush`] drained the MFT, which then behaves as at the end of a stream: it
     /// only restarts at an IDR picture, the references of the run are gone.
@@ -164,7 +212,7 @@ impl MfDecoder {
             gpu,
             mft: Some(mft),
             readback: Readback::default(),
-            in_flight: Vec::new(),
+            in_flight: InFlight::default(),
             need_headers: true,
             skip_rasl: false,
             first: true,
@@ -191,19 +239,7 @@ impl MfDecoder {
         self.mft.as_ref().map_or("", Mft::name)
     }
 
-    /// The submitted presentation time an output stamped `t` belongs to.
-    fn take_pts(&mut self, t: i64) -> i64 {
-        if let Some(i) = self.in_flight.iter().position(|&p| p == t) {
-            return self.in_flight.swap_remove(i);
-        }
-        // the MFT restamped it: pictures come out in presentation order, so the earliest
-        match self.in_flight.iter().enumerate().min_by_key(|(_, p)| **p).map(|(i, _)| i) {
-            Some(i) => self.in_flight.swap_remove(i),
-            None => t,
-        }
-    }
-
-    /// A VP9 / AV1 decoder must output the picture size the bitstream declares (H.264 / HEVC
+    /// A VP8 / VP9 / AV1 decoder must output the picture size the bitstream declares (H.264 / HEVC
     /// decoders report coded or cropped sizes, which the cropping handles).
     fn check_size(&mut self) -> std::result::Result<(), String> {
         self.size_checked = true;
@@ -236,7 +272,7 @@ impl MfDecoder {
                     self.timings.frames += 1;
                     self.timings.convert += convert;
                     self.timings.readback += t0.elapsed().saturating_sub(convert);
-                    let pts = self.take_pts(t);
+                    let pts = self.in_flight.take(t);
                     out.push(DecodedFrame { pts, frame, draft: false });
                 }
             }
@@ -244,18 +280,14 @@ impl MfDecoder {
         Err("the decoder keeps producing output".into())
     }
 
-    fn feed(&mut self, annex_b: &[u8], pts: i64) -> std::result::Result<Vec<DecodedFrame>, String> {
+    fn feed(&mut self, annex_b: &[u8], pts: i64, expects_picture: bool) -> std::result::Result<Vec<DecodedFrame>, String> {
         let mut out = Vec::new();
         for attempt in 0..2 {
             let Some(mft) = self.mft.as_ref() else { return Err("no decoder".into()) };
             if mft.input(self.api, annex_b, pts)? {
-                self.in_flight.push(pts);
+                self.in_flight.submitted(pts, expects_picture)?;
                 self.need_headers = false;
                 self.collect(&mut out)?;
-                // a decoder holds back a DPB's worth of pictures at most
-                if self.in_flight.len() > MAX_IN_FLIGHT {
-                    return Err(format!("the decoder holds {} pictures back", self.in_flight.len()));
-                }
                 return Ok(out);
             }
             // full: take what it has ready, then offer the sample again
@@ -310,7 +342,8 @@ impl VideoDecoder for MfDecoder {
             self.need_headers = true;
         }
         let (t0, spent) = (Instant::now(), self.timings.readback + self.timings.convert);
-        let r = self.feed(&annex_b, pts).map_err(|e| {
+        let expects_picture = expects_picture(&self.stream, sample);
+        let r = self.feed(&annex_b, pts, expects_picture).map_err(|e| {
             self.gpu.note_failure();
             CodecError::Decode(e)
         });
@@ -365,5 +398,41 @@ impl Drop for MfDecoder {
     fn drop(&mut self) {
         // the decoder MFT is released on whichever thread drops the decoder: it needs COM
         let _ = gpu::ensure_com();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use filmcraft_codecs::hw::FrameStreamInfo;
+
+    fn frame(codec: FrameCodec) -> Stream {
+        Stream::Frame(FrameStreamInfo::for_tests(codec, 0, 8, (1, 1), (640, 360)))
+    }
+
+    /// VP8's frame tag: bit 4 is show_frame. A hidden (alt-ref) frame updates references but no
+    /// picture comes out, so it must not be awaited: a long run of them would otherwise hit
+    /// MAX_IN_FLIGHT and fail the stream.
+    #[test]
+    fn hidden_vp8_frames_are_not_awaited() {
+        let vp8 = frame(FrameCodec::Vp8);
+        let hidden = [0x00];
+        let shown = [0x10];
+        assert!(!expects_picture(&vp8, &hidden));
+        assert!(expects_picture(&vp8, &shown));
+        // only VP8 has hidden frames: every sample of the other codecs is a picture
+        assert!(expects_picture(&frame(FrameCodec::Vp9), &hidden));
+        assert!(expects_picture(&frame(FrameCodec::Av1), &hidden));
+
+        let mut in_flight = InFlight::default();
+        for pts in 0..(MAX_IN_FLIGHT as i64 * 4) {
+            in_flight.submitted(pts, expects_picture(&vp8, &hidden)).unwrap();
+        }
+        assert!(in_flight.0.is_empty(), "hidden frames were awaited");
+        // shown frames are awaited, and the bound still catches a decoder that keeps them
+        for pts in 0..MAX_IN_FLIGHT as i64 {
+            in_flight.submitted(pts, expects_picture(&vp8, &shown)).unwrap();
+        }
+        assert!(in_flight.submitted(MAX_IN_FLIGHT as i64, true).is_err());
     }
 }

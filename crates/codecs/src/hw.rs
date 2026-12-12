@@ -200,6 +200,9 @@ impl StreamInfo {
     pub fn is_disposable(&self, sample: &[u8]) -> bool {
         match self {
             Self::Nal(i) => i.is_disposable(sample),
+            // A VP8 frame's disposability depends on the decoder's reference and entropy state
+            // (`craft_video::vp8::Decoder::is_disposable`): never claim it from the sample alone.
+            // Following up with a stateful check is a separate change; VP9 / AV1 have none.
             Self::Frame(_) => false,
         }
     }

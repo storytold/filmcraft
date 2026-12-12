@@ -1,6 +1,6 @@
 # Hardware parity
 
-> **Last reviewed:** 2026-10-10 · **Last updated:** 2026-12-09 · **Change:** minor (H.264 10-bit / 4:2:2: where the hardware declines it, software decodes progressive High 10 / High 4:2:2) · **Target:** Adobe Premiere Pro 2026 (26.5.2)
+> **Last reviewed:** 2026-10-10 · **Last updated:** 2026-12-09 · **Change:** minor (VP8 hardware decode on Windows listed; H.264 10-bit / 4:2:2: where the hardware declines it, software decodes progressive High 10 / High 4:2:2) · **Target:** Adobe Premiere Pro 2026 (26.5.2)
 
 > **Naming update (2026-11-08):** First-party feature labels now follow the selected ArtCraft naming scheme in [PR #1880](https://github.com/storytold/filmcraft/pull/1880). Capabilities, estimates and parity scores were not re-measured.
 
@@ -22,6 +22,7 @@ release notes (Premiere does not run on Linux).
 | H.264 10-bit / 4:2:2 | Apple silicon | **yes** where the chip decodes it | Intel; NVIDIA Blackwell (MXF too) | no (declined; software decodes progressive High 10 / High 4:2:2, interlaced and 4:4:4 fail, [G3](gaps.md#g3-interlaced-and-444-camera-media-needs-hardware)) | no (software decodes progressive High 10 / High 4:2:2) |
 | HEVC Main / Main 10 4:2:0 | yes | **yes** | yes | **yes** | **yes** (NVDEC 8/10; VA-API Main / Main 10) |
 | HEVC 4:2:2 10-bit | Apple silicon | **yes** where supported | Intel; NVIDIA Blackwell | no | no |
+| VP8 | — | software | — | **yes** | software |
 | VP9 profile 0 / 2 | — | software | — | **yes** | software (VA-API VP9 not yet) |
 | AV1 main 8 / 10 | — | software | yes | **yes** | software |
 | ProRes | Apple silicon (M1 Pro / Max and later) | software (fast: 318 fps) | software | software | software |
@@ -89,6 +90,7 @@ one encoder ~4–8 h ([target-app-parity.md](target-app-parity.md#calibration)).
 
 | Date | Change | Summary |
 |---|---|---|
+| 2026-12-09 | minor | VP8 hardware decode on Windows (Media Foundation) listed |
 | 2026-12-09 | minor | H.264 10-bit / 4:2:2: where the hardware declines it, software decodes progressive High 10 / High 4:2:2 (storytold/craft-libs#7041, #5761); interlaced and 4:4:4 still fail ([G3](gaps.md#g3-interlaced-and-444-camera-media-needs-hardware)) |
 | 2026-10-24 | minor | VA-API read-back through vaDeriveImage |
 | 2026-10-23 | minor | Adjustment layers row: full-frame, opaque, Normal ones with GPU effects run on the GPU compositor |
