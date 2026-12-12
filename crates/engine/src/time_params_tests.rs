@@ -142,7 +142,6 @@ fn a_source_timecode_is_read_against_the_clip_not_the_sequence() {
     s.execute("sequence.settings", json!({"dropFrame": true})).unwrap();
     let item = s.execute("file.newOfflineFile", json!({"name": "B001", "audio": false, "fps": 29.97, "seconds": 120})).unwrap()["item"].clone();
     let clip = s.execute("timeline.place", json!({"item": item, "track": "V1", "time": 0})).unwrap()["clips"][0].clone();
-    assert!(s.execute("playhead.set", json!({"timecode": "00:01:00:00"})).is_err(), "not a drop-frame label");
     // the other time keys keep their form there, and a `timecode` that is not text is refused
     let hold = json!({"clips": [clip.clone()], "holdOn": "sourceTimecode"});
     let passed: Vec<String> = [
@@ -160,6 +159,7 @@ fn a_source_timecode_is_read_against_the_clip_not_the_sequence() {
     .collect();
     assert!(passed.is_empty(), "a time in the wrong form passed: {passed:?}");
     s.execute("clip.frameHoldOptions", json!({"clips": [clip.clone()], "holdOn": "in", "time": null})).unwrap();
+    assert!(s.execute("playhead.set", json!({"timecode": "00:01:00:00"})).is_err(), "not a drop-frame label");
     let r = s.execute("clip.frameHoldOptions", json!({"clips": [clip], "holdOn": "sourceTimecode", "timecode": "00:01:00:00"})).unwrap();
     let rate = s.project.item(crate::ItemId(item.as_u64().unwrap())).unwrap().frame_rate();
     assert_eq!(r["clips"][0]["hold"], json!(rate.tick_of(1800).0));
