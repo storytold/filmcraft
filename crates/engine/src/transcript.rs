@@ -115,24 +115,41 @@ fn ids_p(p: &Value, k: &str) -> Option<Vec<ItemId>> {
     p.get(k).and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_u64).map(ItemId).collect())
 }
 
-/// Items to transcribe: `items` / `item`, else the Project panel selection, else the media of the
-/// active sequence's enabled audio clips. Subclips resolve to their media; duplicates are removed.
-fn targets(s: &Session, p: &Value) -> Vec<ItemId> {
-    let mut raw = ids_p(p, "items").or_else(|| u64_p(p, "item").map(|i| vec![ItemId(i)])).unwrap_or_default();
-    if raw.is_empty() {
-        raw = s.state.project_selection.clone();
+fn push_media_target(s: &Session, id: ItemId, out: &mut Vec<ItemId>) {
+    if let Some(m) = media_item(s, id) {
+        if !out.contains(&m) {
+            out.push(m);
+        }
+    } else if let Some(q) = s.project.sequence(id) {
+        for it in q.audio_tracks.iter().flat_map(|t| t.items.iter()).filter(|it| it.enabled) {
+            if let Some(m) = media_item(s, it.item)
+                && !out.contains(&m)
+            {
+                out.push(m);
+            }
+        }
     }
-    if raw.is_empty()
+}
+
+/// Items to transcribe: `items` / `item`, else the Project panel selection, else the media of the
+/// active sequence's enabled audio clips. Subclips and sequences resolve to their audio-clip media;
+/// duplicates are removed.
+fn targets(s: &Session, p: &Value) -> Vec<ItemId> {
+    let mut out = Vec::new();
+    if let Some(explicit) = ids_p(p, "items").or_else(|| u64_p(p, "item").map(|i| vec![ItemId(i)])) {
+        for i in explicit {
+            push_media_target(s, i, &mut out);
+        }
+        return out;
+    }
+    for i in &s.state.project_selection {
+        push_media_target(s, *i, &mut out);
+    }
+    if out.is_empty()
         && let Some(q) = s.active_sequence()
     {
-        raw = q.audio_tracks.iter().flat_map(|t| t.items.iter()).filter(|it| it.enabled).map(|it| it.item).collect();
-    }
-    let mut out = Vec::new();
-    for i in raw {
-        if let Some(m) = media_item(s, i)
-            && !out.contains(&m)
-        {
-            out.push(m);
+        for it in q.audio_tracks.iter().flat_map(|t| t.items.iter()).filter(|it| it.enabled) {
+            push_media_target(s, it.item, &mut out);
         }
     }
     out
