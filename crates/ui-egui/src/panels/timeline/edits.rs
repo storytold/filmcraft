@@ -397,7 +397,8 @@ fn transition(app: &mut FilmcraftApp, event: &EditEvent<TransitionEdit>) {
 #[derive(Clone, Copy, PartialEq)]
 struct Shown {
     track: u64,
-    value: bool,
+    /// `None` for a submix, which only counts for its solo.
+    value: Option<bool>,
     /// Always off for a video track.
     solo: bool,
 }
@@ -415,8 +416,8 @@ pub(crate) struct ShownOnly {
 /// seen or heard): only `track` on, and when it is already the only one, every track back to what it was before, or
 /// all on when that is not known.
 fn show_only(app: &mut FilmcraftApp, key: &'static str, now: &[Shown], track: u64, on: bool) -> Vec<Shown> {
-    // another track's solo silences this one, whatever the mutes say
-    let only = |shown: u64| now.iter().all(|t| (t.value == on) == (t.track == shown) && (!t.solo || t.track == shown));
+    // the solo of another track or of a submix silences this one, whatever the mutes say
+    let only = |shown: u64| now.iter().all(|t| t.value.is_none_or(|value| (value == on) == (t.track == shown)) && (!t.solo || t.track == shown));
     let sequence = app.session.state.active_sequence;
     let project = app.session.project_instance.clone();
     let same_tracks = |kept: &ShownOnly| {
@@ -432,14 +433,14 @@ fn show_only(app: &mut FilmcraftApp, key: &'static str, now: &[Shown], track: u6
     if only(track) {
         return match before {
             Some(before) if before != now => before,
-            _ => now.iter().map(|t| Shown { value: on, solo: false, ..*t }).collect(),
+            _ => now.iter().map(|t| Shown { value: t.value.map(|_| on), solo: false, ..*t }).collect(),
         };
     }
     // from one track to the next, the state before the first click is the one to go back to
     let before = before.unwrap_or_else(|| now.to_vec());
     app.shown_only.retain(|kept| std::sync::Arc::ptr_eq(&kept.project, &project) && !(kept.sequence == sequence && kept.key == key && kept.track == track));
     app.shown_only.push(ShownOnly { project, sequence, key, track, before });
-    now.iter().map(|t| Shown { value: (t.track == track) == on, solo: t.solo && t.track == track, ..*t }).collect()
+    now.iter().map(|t| Shown { value: t.value.map(|_| (t.track == track) == on), solo: t.solo && t.track == track, ..*t }).collect()
 }
 
 fn switch_track(app: &mut FilmcraftApp, track: craft::timeline::TrackId, switch: TrackSwitch, value: bool, exclusive: bool) {
@@ -465,27 +466,30 @@ fn switch_track(app: &mut FilmcraftApp, track: craft::timeline::TrackId, switch:
     };
     let kind = seq.track(TrackId(track.0)).map(|t| t.kind);
     let same_kind: Vec<&filmcraft_project::Track> = seq.all_tracks().filter(|t| Some(t.kind) == kind).collect();
-    // (track, switch, value) for everything this click changes
-    let changes: Vec<(u64, &str, bool)> = match switch {
-        _ if !exclusive => vec![(track.0, key, value)],
+    // the command and its parameters for everything this click changes
+    let set = |id: u64, value: bool| (command, json!({"track": id, key: value}));
+    let changes: Vec<(&str, Value)> = match switch {
+        _ if !exclusive => vec![set(track.0, value)],
         // Not the click's value: on a mute that would mute the track that was clicked.
         TrackSwitch::Enabled | TrackSwitch::Muted => {
             let mute = matches!(switch, TrackSwitch::Muted);
-            let now: Vec<Shown> =
-                same_kind.iter().map(|t| Shown { track: t.id.0, value: if mute { t.muted } else { t.enabled }, solo: mute && t.solo }).collect();
+            let tracks = same_kind.iter().map(|t| Shown { track: t.id.0, value: Some(if mute { t.muted } else { t.enabled }), solo: mute && t.solo });
+            let submixes = seq.submix_tracks.iter().filter(|_| mute).map(|t| Shown { track: t.id.0, value: None, solo: t.solo });
+            let now: Vec<Shown> = tracks.chain(submixes).collect();
             let then = show_only(app, key, &now, track.0, !mute);
             let changed = now.iter().zip(&then).flat_map(|(was, is)| {
-                let value = (was.value != is.value).then_some((is.track, key, is.value));
-                value.into_iter().chain((was.solo != is.solo).then_some((is.track, "solo", is.solo)))
+                let value = is.value.filter(|_| was.value != is.value).map(|value| set(is.track, value));
+                // the mixer's command, as a submix is no track of the Timeline
+                value.into_iter().chain((was.solo != is.solo).then(|| ("mixer.setStrip", json!({"strip": is.track, "solo": is.solo}))))
             });
             changed.collect()
         }
         // this track takes the value and every other track of its kind the opposite
-        _ => same_kind.iter().map(|t| (t.id.0, key, if t.id.0 == track.0 { value } else { !value })).collect(),
+        _ => same_kind.iter().map(|t| set(t.id.0, if t.id.0 == track.0 { value } else { !value })).collect(),
     };
     let grouped = app.session.edit_group("Track Settings", |session| {
-        for (id, key, value) in changes {
-            session.execute(command, json!({"track": id, key: value}))?;
+        for (command, params) in changes {
+            session.execute(command, params)?;
         }
         Ok(())
     });
@@ -788,6 +792,28 @@ mod switch_tests {
 
         switch_track(&mut app, a2, TrackSwitch::Muted, true, true);
         assert_eq!((switches(&app), solos(&app)), before, "the second click puts the solo back too");
+    }
+
+    /// A soloed submix silences the tracks that do not feed it. It has no mute to change in the Timeline.
+    #[test]
+    fn alt_on_a_mute_is_heard_past_a_submixs_solo() {
+        let mut app = demo();
+        let (a1, a2) = (audio(&app, 0), audio(&app, 1));
+        app.session.execute("mixer.addSubmix", json!({})).unwrap();
+        app.session.execute("mixer.setStrip", json!({"strip": "S1", "solo": true, "muted": true})).unwrap();
+        app.session.execute("mixer.setStrip", json!({"strip": a1.0, "output": "S1"})).unwrap();
+        let submix = |app: &FilmcraftApp| app.session.active_sequence().unwrap().submix_tracks.iter().map(|t| (t.solo, t.muted)).collect::<Vec<_>>();
+        assert_eq!(submix(&app), [(true, true)], "premise");
+        let before = switches(&app);
+        let steps = app.session.history.undo.len();
+
+        switch_track(&mut app, a2, TrackSwitch::Muted, true, true);
+        assert!(switches(&app).1.iter().enumerate().all(|(i, muted)| *muted == (i != 1)), "only A2 is unmuted");
+        assert_eq!(submix(&app), [(false, true)], "the submix is not soloed over it, and keeps its own mute");
+        assert_eq!(app.session.history.undo.len(), steps + 1, "one undo step");
+
+        switch_track(&mut app, a2, TrackSwitch::Muted, true, true);
+        assert_eq!((switches(&app), submix(&app)), (before, vec![(true, true)]), "the second click puts its solo back");
     }
 
     #[test]
