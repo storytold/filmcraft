@@ -158,7 +158,7 @@ impl VaEncoder {
         }
         let mut cfg = cfg;
         if !cfg.profile.hevc() {
-            let Some(required) = h264_level_idc(w, h, cfg.fps_num, cfg.fps_den, seq_peak_bps(&cfg)) else {
+            let Some(required) = h264_level_idc(w, h, cfg.fps_num, cfg.fps_den, seq_peak_bps(&cfg), cfg.profile == Profile::H264High) else {
                 return Err(format!("{w}x{h} at {} fps exceeds the H.264 level 6.2 limits", cfg.fps_num));
             };
             // A level below what the stream needs is raised (the ExportSettings contract);
@@ -691,8 +691,9 @@ fn seq_peak_bps(cfg: &Config) -> u32 {
 }
 
 /// The lowest H.264 level (`level_idc`) whose macroblock, macroblock-rate and bitrate limits
-/// (Main-profile table) take this picture at this frame rate and peak bitrate; 5.2 beyond.
-fn h264_level_idc(w: u32, h: u32, fps_num: u32, fps_den: u32, peak_bps: u32) -> Option<u8> {
+/// take this picture at this frame rate and peak bitrate; 5.2 beyond. The bitrate column is
+/// the Main-profile Table A-1 column; High profile multiplies it by 1.25.
+fn h264_level_idc(w: u32, h: u32, fps_num: u32, fps_den: u32, peak_bps: u32, high_profile: bool) -> Option<u8> {
     // (level_idc, MaxFS in macroblocks, MaxMBPS in macroblocks/s, MaxBR in kbit/s).
     // MaxBR is the Main-profile column of Table A-1 (the same values craft-video's
     // `pick_level` uses); the inference must not invent a higher minimum than the
@@ -700,9 +701,9 @@ fn h264_level_idc(w: u32, h: u32, fps_num: u32, fps_den: u32, peak_bps: u32) -> 
     const LEVELS: [(u8, u64, u64, u64); 17] = [
         (10, 99, 1_485, 64),
         (11, 396, 1_485, 192),
-        (20, 396, 14_850, 1_536),
-        (21, 792, 19_800, 3_456),
-        (22, 1_620, 20_250, 6_912),
+        (20, 396, 14_850, 2_000),
+        (21, 792, 19_800, 4_000),
+        (22, 1_620, 20_250, 4_000),
         (30, 1_620, 40_500, 10_000),
         (31, 3_600, 108_000, 14_000),
         (32, 5_120, 216_000, 20_000),
@@ -719,8 +720,9 @@ fn h264_level_idc(w: u32, h: u32, fps_num: u32, fps_den: u32, peak_bps: u32) -> 
     let fs = (u64::from(w).div_ceil(16) * u64::from(h).div_ceil(16)).max(1);
     let mbps = fs.saturating_mul(u64::from(fps_num)).div_ceil(u64::from(fps_den.max(1)));
     let br = u64::from(peak_bps).div_ceil(1000);
+    let br_factor: u64 = if high_profile { 5 } else { 4 };
     for &(idc, max_fs, max_mbps, max_br) in &LEVELS {
-        if fs <= max_fs && mbps <= max_mbps && br <= max_br {
+        if fs <= max_fs && mbps <= max_mbps && br * 4 <= max_br * br_factor {
             return Some(idc);
         }
     }
@@ -996,9 +998,10 @@ impl VaEncoder {
     fn h264_level(&self) -> u8 {
         // `new` refused a picture no level fits (when no level was asked for), so the
         // inferred fallback here is unreachable for encoders `new` accepted.
-        self.cfg
-            .level
-            .unwrap_or_else(|| h264_level_idc(self.cfg.width, self.cfg.height, self.cfg.fps_num, self.cfg.fps_den, seq_peak_bps(&self.cfg)).unwrap_or(52))
+        self.cfg.level.unwrap_or_else(|| {
+            h264_level_idc(self.cfg.width, self.cfg.height, self.cfg.fps_num, self.cfg.fps_den, seq_peak_bps(&self.cfg), self.cfg.profile == Profile::H264High)
+                .unwrap_or(52)
+        })
     }
 
     /// (macroblock width, macroblock height, crop right in samples, crop bottom) for the size.
@@ -1364,11 +1367,14 @@ mod tests {
 
     #[test]
     fn levels_fit_the_picture() {
-        assert_eq!(h264_level_idc(640, 360, 30, 1, 2_000_000), Some(30));
-        assert_eq!(h264_level_idc(1920, 1080, 30, 1, 8_000_000), Some(40));
-        assert_eq!(h264_level_idc(1920, 1080, 30, 1, 40_000_000), Some(41), "Level 4.1 takes 40 Mbit/s (Table A-1)");
-        assert_eq!(h264_level_idc(3840, 2160, 30, 1, 60_000_000), Some(51));
-        assert_eq!(h264_level_idc(3840, 2160, 60, 1, 150_000_000), Some(52));
-        assert_eq!(h264_level_idc(7680, 4320, 60, 1, 150_000_000), None, "8K exceeds every level's frame-size limit");
+        assert_eq!(h264_level_idc(640, 360, 30, 1, 2_000_000, false), Some(30));
+        assert_eq!(h264_level_idc(1920, 1080, 30, 1, 8_000_000, false), Some(40));
+        assert_eq!(h264_level_idc(1920, 1080, 30, 1, 40_000_000, false), Some(41), "Level 4.1 takes 40 Mbit/s (Table A-1)");
+        assert_eq!(h264_level_idc(1920, 1080, 30, 1, 60_000_000, true), Some(41), "High profile multiplies MaxBR by 1.25");
+        assert_eq!(h264_level_idc(1920, 1080, 30, 1, 60_000_000, false), Some(50), "Main at 60 Mbit/s needs 5.0");
+        assert_eq!(h264_level_idc(352, 288, 30, 1, 5_000_000, false), Some(30), "Level 2.2 Main MaxBR is 4000 kbit/s (Table A-1)");
+        assert_eq!(h264_level_idc(3840, 2160, 30, 1, 60_000_000, false), Some(51));
+        assert_eq!(h264_level_idc(3840, 2160, 60, 1, 150_000_000, false), Some(52));
+        assert_eq!(h264_level_idc(7680, 4320, 60, 1, 150_000_000, false), None, "8K exceeds every level's frame-size limit");
     }
 }
