@@ -1007,8 +1007,16 @@ fn project_settings_general(s: &mut Session, p: &Value) -> Result<Value> {
     if let Some(a) = pair_p(p, "actionSafe") {
         st.action_safe = a;
     }
-    if st != s.project.settings {
-        s.edit("Project Settings", |pr, _| {
+    // The timeline and monitors read the sequence format. An older project may already
+    // store the requested format at project level while its sequence still shows timecode.
+    let update_display = str_p(p, "videoDisplay").is_some()
+        && TimeDisplay::VIDEO.contains(&st.video_display)
+        && s.active_sequence().is_some_and(|q| q.settings.display != st.video_display);
+    if st != s.project.settings || update_display {
+        s.edit("Project Settings", |pr, state| {
+            if update_display && let Some(q) = state.active_sequence.and_then(|id| pr.sequence_mut(id)) {
+                q.settings.display = st.video_display;
+            }
             pr.settings = st;
             Ok(())
         })?;
