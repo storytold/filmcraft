@@ -61,20 +61,34 @@ fn preview_item(
     Some((proj, id, dur, rate, w))
 }
 
-pub(super) fn draw_preview(app: &mut FilmcraftApp, painter: &egui::Painter, ctx: &egui::Context, e: &Entry, r: Rect, frac: f32) -> bool {
+pub(super) fn draw_preview(app: &mut FilmcraftApp, painter: &egui::Painter, ctx: &egui::Context, e: &Entry, r: Rect, frac: f32, scrubbing: bool) -> bool {
     let Some((proj, id, dur, rate, src_w)) = preview_item(app, ctx, e) else { return false };
     let t = filmcraft_time::Tick((dur.0 as f64 * frac as f64) as i64);
     let frame = rate.frame_at(crate::panels::project::quantize(t));
     let width = craft::ui::primitives::textures::ThumbRequest::for_cell(r.width(), ctx.pixels_per_point()).side;
     let rev = if proj.item(id).is_some() && id.0 < PREVIEW_BASE { app.item_revision(id) } else { 0 };
     let key = FrameKey { target: Target::Item(id), frame, size: width, revision: rev, draft: false };
-    let name = format!("mbthumb-{}-{}-{}", id.0, frame, width);
+    let name = format!("mbthumb-{}-{}", id.0, width);
     let tex = if let Some(img) = app.frames.get(&key) {
+        app.frames.drop_queued_scrub_thumbs(key.target, key.size);
         let tid = app.texture_for(ctx, &name, key, &img);
         Some((tid, vec2(img.w as f32, img.h as f32)))
     } else {
-        app.frames.request(key, rate.tick_of(frame), width as f32 / src_w.max(1) as f32, &proj, 40);
-        app.texture_existing(&name)
+        let time = rate.tick_of(frame);
+        let scale = width as f32 / src_w.max(1) as f32;
+        if scrubbing {
+            app.frames.request_scrub_thumb(key, time, scale, &proj);
+        } else {
+            app.frames.request(key, time, scale, &proj, 40);
+        }
+        if let Some((near_key, img)) = app.frames.nearest_cached(key) {
+            let tid = app.texture_for(ctx, &name, near_key, &img);
+            Some((tid, vec2(img.w as f32, img.h as f32)))
+        } else if app.texture_key(&name).is_some_and(|k| k.revision == rev) {
+            app.texture_existing(&name)
+        } else {
+            None
+        }
     };
     match tex {
         Some((tid, sz)) => {
@@ -182,12 +196,12 @@ fn thumbnails(app: &mut FilmcraftApp, ui: &mut egui::Ui, entries: &[Entry]) {
             let hue = DataColor::new(egui::Color32::from(crate::panels::labels::FOLDER));
             return tile.folder().hue(hue).icon_zoom(zoom as f32 * craft::browse::ui::bin::FOLDER_ZOOM);
         }
-        let fraction = match &scrubbed {
+        let (fraction, is_scrubbing) = match &scrubbed {
             Some((held, fraction)) if held == path => {
                 tile = tile.scrub(*fraction);
-                *fraction
+                (*fraction, true)
             }
-            _ => RESTING_FRACTION,
+            _ => (RESTING_FRACTION, false),
         };
         let icon = match entry.kind {
             "audio" => "audio",
@@ -208,7 +222,7 @@ fn thumbnails(app: &mut FilmcraftApp, ui: &mut egui::Ui, entries: &[Entry]) {
             let ctx = ctx.clone();
             tile = tile.thumb(ThumbAspect::new(16, 9), move |cx, rect| {
                 let mut app = app.borrow_mut();
-                if !draw_preview(&mut app, &cx.painter, &ctx, entry, rect, fraction) {
+                if !draw_preview(&mut app, &cx.painter, &ctx, entry, rect, fraction, is_scrubbing) {
                     let icon_rect = Rect::from_center_size(rect.center(), egui::Vec2::splat(icon_size));
                     cx.with_draw(|draw| draw.icon(icon_rect, &IconSpec::svg(IconId::new(icon))));
                 }
@@ -398,5 +412,63 @@ fn entry_menu(app: &mut FilmcraftApp, ui: &mut egui::Ui, response: &egui::Respon
         }
         Some("reveal") => request_open(&ctx, OpenRequest::Reveal(entry.path.clone().into())),
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use filmcraft_project::{ItemKind, MediaRef};
+    use filmcraft_time::Tick;
+    use serde_json::json;
+    use std::sync::Arc;
+
+    /// Hover-scrubbing a Media Browser thumbnail to an uncached frame keeps drawing the cached
+    /// frame instead of returning `false` (which paints the placeholder film icon).
+    #[test]
+    fn draw_preview_holds_cached_frame_while_scrubbing() {
+        let mut session = filmcraft_engine::Session::default();
+        let path = "/nonexistent/mb-hover-scrub-test.mp4".to_string();
+        let item_id = ItemId(session.execute("file.newBarsAndTone", json!({"seconds": 10})).unwrap()["item"].as_u64().unwrap());
+        let (dur, rate) = {
+            let it = session.project.item(item_id).unwrap();
+            (it.duration(), it.frame_rate())
+        };
+        if let Some(ItemKind::Media(m)) = Arc::make_mut(&mut session.project).item_mut(item_id).map(|i| &mut i.kind) {
+            m.media = MediaRef::File { path: path.clone() };
+        }
+
+        let ctx = egui::Context::default();
+        let frames = Arc::new(crate::frames::FrameServer::new(session.media.clone(), session.services.clone(), session.previews.clone(), 0));
+        let mut app = FilmcraftApp::with_frames(session, frames, &ctx);
+        let entry = Entry { path, name: "Clip.mp4".into(), is_dir: false, kind: "video", size: Some(0), modified: None, numbered: false };
+        let rect = Rect::from_min_size(pos2(0.0, 0.0), vec2(160.0, 90.0));
+        let width = craft::ui::primitives::textures::ThumbRequest::for_cell(rect.width(), ctx.pixels_per_point()).side;
+        let rest_frame = rate.frame_at(crate::panels::project::quantize(Tick((dur.0 as f64 * RESTING_FRACTION as f64) as i64)));
+        let rest_key = FrameKey { target: Target::Item(item_id), frame: rest_frame, size: width, revision: app.item_revision(item_id), draft: false };
+        app.frames.seed_cached(rest_key, Arc::new(crate::frames::Rgba { w: 2, h: 2, px: [200, 10, 0, 255].repeat(4) }));
+
+        let mut drew_rest = false;
+        let mut drew_scrub = false;
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let painter = ui.painter();
+            drew_rest = draw_preview(&mut app, painter, &ctx, &entry, rect, RESTING_FRACTION, false);
+            drew_scrub = draw_preview(&mut app, painter, &ctx, &entry, rect, 0.8, true);
+        });
+        out.textures_delta.clear();
+        assert!(drew_rest, "resting frame should draw");
+        assert!(drew_scrub, "scrubbing to an uncached frame must still draw the held frame instead of the film icon");
+        let tex_name = format!("mbthumb-{}-{}", item_id.0, width);
+        assert_eq!(app.texture_key(&tex_name), Some(rest_key), "tile holds resting frame while scrub decodes");
+
+        // Once the scrubbed frame lands in cache, draw_preview uploads it into the same tile texture.
+        let scrub_frame = rate.frame_at(crate::panels::project::quantize(Tick((dur.0 as f64 * 0.8) as i64)));
+        let scrub_key = FrameKey { frame: scrub_frame, ..rest_key };
+        app.frames.seed_cached(scrub_key, Arc::new(crate::frames::Rgba { w: 2, h: 2, px: [10, 220, 0, 255].repeat(4) }));
+        let mut out2 = ctx.run_ui(egui::RawInput::default(), |ui| {
+            assert!(draw_preview(&mut app, ui.painter(), &ctx, &entry, rect, 0.8, true));
+        });
+        out2.textures_delta.clear();
+        assert_eq!(app.texture_key(&tex_name), Some(scrub_key));
     }
 }
