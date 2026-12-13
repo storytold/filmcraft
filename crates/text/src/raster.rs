@@ -17,8 +17,10 @@ const FLATTEN_TOL: f32 = 1.0 / 32.0;
 /// Most chords one curve may be split into. The tolerance decides the count; this cap only bounds
 /// the work a hostile path (huge or out-of-frame coordinates) can demand. It is far above what an
 /// on-screen curve needs: at 1024 chords a quadratic stays within `FLATTEN_TOL` for a second
-/// difference up to 131 000 px and a cubic up to 43 000 px. Lower caps (the previous 64 and 96)
-/// silently broke the tolerance on large curves, which is the artefact in #4791.
+/// difference up to 131 000 px and a cubic up to 43 000 px. The previous caps (64 and 96) bound only
+/// for second differences above about 2000 and 3000 px, so they did not cause #4791; its cause was
+/// the coarser chord formulas. With the finer formula, though, caps that low would bind on large
+/// curves (about 512 px for a quadratic at 64 chords), so the cap stays high.
 const MAX_CHORDS: usize = 1024;
 
 /// A 2×3 affine transform `[a, b, c, d, e, f]`: (x, y) → (a x + c y + e, b x + d y + f).
