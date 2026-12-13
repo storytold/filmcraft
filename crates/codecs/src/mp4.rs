@@ -212,64 +212,6 @@ fn clean_aperture(c: CleanAperture, (w, h): (u32, u32)) -> Option<Region> {
     (!r.is_full(w as usize, h as usize)).then_some(r)
 }
 
-/// Colour of a video sample entry. The `colr` box (`nclx` / `nclc`) wins, except that a bitstream
-/// signalling full range beats a box saying limited (#4476). What the box leaves unspecified, or
-/// all of it when there is none (ffmpeg writes MP4 without `colr` by default), comes from the
-/// stream's own description: `vpcC` / `apvC`, or the SPS VUI in `avcC` / `hvcC`
-/// and the sequence header in `av1C` (or in the first sample, read with `first_sample`:
-/// [`crate::stream_color::stated_by_stream`]), then from the base layer a Dolby Vision record names.
-/// The rest defaults by frame size, and the second value says which values did. The flag says
-/// whether the colour overrides the decoder's: the box or the record gave some of it.
-fn color_from(
-    entry: &filmcraft_isobmff::SampleEntry,
-    w: u32,
-    h: u32,
-    first_sample_size: u64,
-    first_sample: impl FnOnce() -> std::io::Result<Vec<u8>>,
-) -> crate::Result<(ColorInfo, filmcraft_color::ColorAssumed, bool)> {
-    use crate::stream_color::ColorCodes;
-    use filmcraft_isobmff::ColorInfo as Colr;
-    let colr = match entry.video.as_ref().and_then(|v| v.color.as_ref()) {
-        Some(Colr::Nclx { primaries, transfer, matrix, full_range }) => {
-            Some(ColorCodes::from_wide((*primaries).into(), (*transfer).into(), (*matrix).into(), Some(*full_range)))
-        }
-        // QuickTime `nclc` has no range flag
-        Some(Colr::Nclc { primaries, transfer, matrix }) => Some(ColorCodes::from_wide((*primaries).into(), (*transfer).into(), (*matrix).into(), None)),
-        // an ICC profile, or no `colr`: no code points
-        _ => None,
-    };
-    let stream = match &entry.codec {
-        CodecConfig::Vp9(v) => Some(ColorCodes {
-            primaries: v.colour_primaries,
-            transfer: v.transfer_characteristics,
-            matrix: v.matrix_coefficients,
-            full_range: Some(v.full_range),
-        }),
-        CodecConfig::Apv(a) if a.color_description_present => Some(ColorCodes {
-            primaries: a.color_primaries,
-            transfer: a.transfer_characteristics,
-            matrix: a.matrix_coefficients,
-            full_range: Some(a.full_range),
-        }),
-        CodecConfig::Apv(_) => None,
-        codec => crate::stream_color::from_codec_config(codec),
-    };
-    // A bitstream that says full range wins over a `colr` box that says limited (#4476): the decoders
-    // output what the bitstream signals, and ffmpeg and Premiere Pro show such files as full range.
-    // Some Android phones write this combination (`nclx` limited, VUI full range); taking the box's range
-    // stretched their pictures a second time and crushed everything below code 16. A VUI can only
-    // say full range when it signals the range at all (`video_signal_type_present_flag`).
-    let record = entry.video.as_ref().and_then(|v| v.dolby_vision.as_ref()).map(filmcraft_isobmff::DolbyVisionConfig::summary);
-    let stream = crate::stream_color::stated_by_stream(&entry.codec, colr, stream, record, first_sample_size, first_sample)?;
-    let colr = match (colr, stream) {
-        (Some(c), Some(s)) if c.full_range == Some(false) && s.full_range == Some(true) => Some(ColorCodes { full_range: None, ..c }),
-        (c, _) => c,
-    };
-    let mut sources: Vec<ColorCodes> = [colr, stream].into_iter().flatten().collect();
-    let explicit = crate::stream_color::add_base_layer(&mut sources, record) || colr.is_some();
-    Ok((crate::stream_color::resolve(w, h, &sources), crate::stream_color::assumed(&sources), explicit))
-}
-
 /// First bytes of a Sony `rtmd` sample needed for the start-timecode block (`frames` is last).
 const RTMD_HEADER_LEN: usize = 0x12;
 
@@ -371,7 +313,7 @@ impl Mp4Source {
                 let s0 = &t.samples[0];
                 filmcraft_media::reader::read_range(&*bytes.0, s0.offset, s0.size as usize)
             };
-            (color, assumed, explicit) = match color_from(entry, w, h, first_sample_size, first_sample) {
+            (color, assumed, explicit) = match crate::stream_color::from_track(entry, w, h, first_sample_size, first_sample) {
                 Ok(c) => c,
                 Err(e) => return Some(Err(e)),
             };
