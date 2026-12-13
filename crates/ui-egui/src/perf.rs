@@ -34,6 +34,7 @@ pub fn stats(app: &FilmcraftApp) -> Value {
     v["gpu"] = app.gpu.as_ref().map_or(Value::Null, |g| {
         json!({
             "uploadedBytes": g.compositor.uploaded_bytes,
+            "residentNv12Layers": g.compositor.resident_layers,
             "transitions": g.compositor.gpu_transitions,
             "cpuTransitions": g.compositor.cpu_transitions,
             "adjustments": g.compositor.gpu_adjustments,

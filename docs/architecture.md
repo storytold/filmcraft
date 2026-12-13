@@ -241,7 +241,8 @@ file ──► codecs (MP4/MOV, MKV, audio)        demux + decode, GOP-aware see
   reads the original, as it does when the proxy is missing or won't open. Every read is also kept
   as the latest at the path its item names, beside the watcher's stamp of that path
   (`Session::media_stamps`); every item on the path takes a read of the watcher's at once, a
-  read anew once its job finishes (`Session::poll_reads`), and any read at a history change
+  read anew once it lands, the newest asked for at the path or a proxy job's own copy of the same
+  file opened since (`Session::land_reads`), and any read at a history change
   (`Session::take_latest_reads`): what was read of a file is a fact
   about the file, not an edit. An item whose record changes so lets go of the source opened under
   the old one. Export
@@ -601,7 +602,12 @@ frame (Y'CbCr/RGB + metadata) ─► source colour space: Interpret Footage over
   `None` = from metadata). Commands: `sequence.colorSettings`, `clip.interpretFootage`,
   `color.spaces`, `media.colorInfo`. Where no tag in a file gives the matrix, transfer or
   primaries, the metadata holds a default (BT.709 transfer and primaries, the matrix by frame
-  size); `media.colorInfo`'s `assumed` and `probe`'s `video.color_assumed` say which.
+  size). Where the reader tracks the source of each value, `media.colorInfo`'s `assumed`
+  and `probe`'s `video.color_assumed` flag defaults and approximations. FilmCraft reads
+  matrix code 10 (BT.2020 constant luminance) as BT.2020 non-constant luminance and
+  marks that approximation as assumed. Code 9 specifies it explicitly and leaves the
+  flag clear. The MPEG transport stream reader reports neither flag for H.264 or HEVC.
+  Both fields are `null` for those streams, even with code 10.
 - **Maths** in `filmcraft-color` (`transform`, `log`, `spaces`; formulas and sources in
   [crates/color/README.md](../crates/color/README.md)), with the HLG OOTF and its system gamma
   from craft-libs' `craft_color_transform::hlg`; the renderer side is `render::colorman`.
@@ -653,7 +659,12 @@ frame (Y'CbCr/RGB + metadata) ─► source colour space: Interpret Footage over
 - **Monitors / display colour management.** The monitors are SDR (sRGB-encoded RGBA8 textures):
   HDR sequences are shown tone mapped. macOS EDR (extended-range `CAMetalLayer` output) is not
   wired up: HDR values above SDR white are never sent to the display. Dolby Vision per-frame
-  metadata is not processed, so HLG SDR conversion need not match QuickTime HDR playback.
+  metadata is not processed, so HLG SDR conversion need not match QuickTime HDR playback. A Dolby
+  Vision MP4, MOV or Matroska file plays as its base layer. One whose base layer needs that
+  metadata to show (profile 5) is refused at import and relink, and as a proxy; a clip that already
+  has such a file shows the unreadable slate in place of its picture, says why, and keeps its sound
+  (`filmcraft_engine::dolby_vision`). The clip's information names the configuration, e.g.
+  `Dolby Vision: 8.4 (HLG base layer)`.
   The scopes of an HDR sequence show the
   working-space values (waveform in cd/m² on a PQ scale, BT.2020 vectorscope). The Video Scopes
   panel computes its signal and images on the UI's scope worker (`crates/ui-egui/src/scope_worker.rs`),
