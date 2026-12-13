@@ -6,7 +6,7 @@
 use std::io::Cursor;
 use std::sync::Arc;
 
-use filmcraft_bitstream::{BitWriter, escape_rbsp};
+use filmcraft_bitstream::{BitWriter, escape_rbsp, unescape_rbsp};
 use filmcraft_color::{ColorInfo, ColorSpace, Matrix, Primaries, Range, Transfer};
 use filmcraft_isobmff::{Av1Config, AvcConfig, Brand, CodecConfig, HevcConfig, HevcNalArray, Mp4Writer, SampleEntry, TrackConfig, WriteSample, WriterOptions};
 use filmcraft_matroska::{MkvWriter, MuxOptions, TrackKind, TrackSpec};
@@ -167,6 +167,20 @@ fn av1_sequence_header(width: u32, height: u32, codes: Option<(u8, u8, u8)>, ful
     obu
 }
 
+/// The parameter set `nal` with the id 0 that is at its bit `at` made a 1.
+fn with_one_at(nal: &[u8], at: usize) -> Vec<u8> {
+    let bytes = unescape_rbsp(nal);
+    let bit = |i: usize| bytes[i / 8] & (0x80 >> (i % 8)) != 0;
+    assert!(bit(at), "a 0 is the one bit 1");
+    let stop = (0..bytes.len() * 8).rfind(|&i| bit(i)).expect("a stop bit");
+    let mut w = BitWriter::new();
+    (0..at).for_each(|i| w.write_bit(bit(i)));
+    w.write_ue(1);
+    (at + 1..stop).for_each(|i| w.write_bit(bit(i)));
+    w.rbsp_trailing();
+    escape_rbsp(&w.finish())
+}
+
 fn avc(sps: Vec<u8>) -> CodecConfig {
     CodecConfig::Avc(AvcConfig::new(vec![sps], vec![vec![0x68, 0xCE, 0x38, 0x80]], 4))
 }
@@ -178,7 +192,9 @@ fn hevc(sps: Vec<u8>) -> CodecConfig {
         bit_depth_luma: 10,
         bit_depth_chroma: 10,
         length_size: 4,
-        arrays: vec![HevcNalArray { completeness: true, nal_type: 33, nalus: vec![sps] }],
+        arrays: [(33, sps), (34, vec![34 << 1, 1, 0xC0, 0x71, 0x80, 0x12])]
+            .map(|(nal_type, set)| HevcNalArray { completeness: true, nal_type, nalus: vec![set] })
+            .into(),
         ..Default::default()
     })
 }
@@ -410,6 +426,18 @@ fn a_dolby_vision_base_layer_colours_what_nothing_else_states() {
     let full = ColorInfo { range: Range::Full, ..hdr(Transfer::Pq) };
     let (stated, unstated) = (ColorAssumed::default(), ColorAssumed::ALL);
     let transfer = |transfer| Some(ColorCodes { primaries: 2, transfer, matrix: 2, full_range: None });
+    // the picture, with an SPS of the id 1 that states PQ before it, and with `named` a PPS that names it
+    let adds_an_sps = |named: bool| {
+        let (hvcc, data) = picture(2, false, false);
+        let set = |hvcc: &[u8], kind| {
+            let sets = HevcConfig::parse(hvcc).expect("hvcC").arrays;
+            sets.into_iter().find(|a| a.nal_type == kind).expect("the set").nalus.remove(0)
+        };
+        let sps = with_one_at(&set(&picture(16, false, false).0, 33), 16 + 104);
+        let pps = named.then(|| with_one_at(&set(&hvcc, 34), 16 + 1));
+        let units = std::iter::once(sps).chain(pps).flat_map(|set| [&(set.len() as u32).to_be_bytes()[..], &set].concat());
+        (hvcc, units.chain(data).collect())
+    };
     for (what, movie, id, container, color, assumed) in [
         ("nothing states a colour", picture(2, false, false), 4, None, hdr(Transfer::Hlg), stated),
         ("nothing states a colour, a PQ base layer", picture(2, false, false), 1, None, hdr(Transfer::Pq), stated),
@@ -421,6 +449,8 @@ fn a_dolby_vision_base_layer_colours_what_nothing_else_states() {
         ("the sample's SPS states nothing", picture(2, false, true), 4, None, hdr(Transfer::Hlg), stated),
         ("the sample's SPS states PQ", picture(16, false, true), 4, None, hdr(Transfer::Pq), stated),
         ("the sample's SPS states PQ, the description's nothing", (picture(2, false, false).0, picture(16, false, true).1), 4, None, hdr(Transfer::Pq), stated),
+        ("the sample has an SPS that states PQ and its picture doesn't use", adds_an_sps(false), 4, None, hdr(Transfer::Hlg), stated),
+        ("the sample has an SPS that states PQ and its picture uses", adds_an_sps(true), 4, None, hdr(Transfer::Pq), stated),
         ("the sample's SPS states full range", picture(16, true, true), 4, None, full, stated),
         ("the sample's SPS states full range, the container limited", picture(16, true, true), 4, transfer(2), full, stated),
     ] {
@@ -512,6 +542,59 @@ fn the_first_sample_is_read_only_where_the_record_would_give_the_colour() {
             panic!("{name}: the open waited for a picture it doesn't need");
         };
         assert_eq!(source.info().video.as_ref().expect("video").color, ColorInfo::REC709, "{name}: the container's colour");
+    }
+}
+
+/// A decoder keeps the parameter sets by id, and a slice names its picture's. So the sample's SPS
+/// states the picture's colour only when its slice leads there, and the description's still does
+/// when it leads to that one.
+#[test]
+fn a_first_sample_answers_with_the_sps_its_slice_names() {
+    let record = filmcraft_isobmff::DolbyVisionConfig::new(8, 4, true, false, true, 4).expect("fits").summary();
+    let codes = |transfer| ColorCodes { primaries: 9, transfer, matrix: 9, full_range: Some(false) };
+    let bt2020 = Some(Signal { codes: Some((9, 2, 9)), full_range: false });
+    let pps_of = |codec: &CodecConfig| match codec {
+        CodecConfig::Avc(c) => c.pps[0].clone(),
+        CodecConfig::Hevc(c) => c.arrays[1].nalus[0].clone(),
+        _ => panic!("H.264 or HEVC"),
+    };
+    let (h264_pq, hevc_pq) = (h264_sps(4, 3, Some(PQ_2020)), hevc_sps(64, 48, Some(PQ_2020)));
+    // `id_at`: the bit of an SPS's id. Then the header of another layer's SPS, and a slice's header
+    // and what comes before its PPS's id: a random access picture's has one flag more in HEVC
+    for (what, description, pq, id_at, another_layers, header, before) in [
+        ("H.264", avc(h264_sps(4, 3, bt2020)), &h264_pq, 8 + 24, vec![0x6f], vec![0x41], (0b1000_1000, 8)),
+        ("H.264 IDR", avc(h264_sps(4, 3, bt2020)), &h264_pq, 8 + 24, vec![0x6f], vec![0x65], (0b1000_1000, 8)),
+        ("HEVC", hevc(hevc_sps(64, 48, bt2020)), &hevc_pq, 16 + 104, vec![33 << 1, 1 << 3 | 1], vec![1 << 1, 1], (0b1, 1)),
+        ("HEVC BLA", hevc(hevc_sps(64, 48, bt2020)), &hevc_pq, 16 + 104, vec![33 << 1 | 1, 1], vec![16 << 1, 1], (0b10, 2)),
+        ("HEVC IDR", hevc(hevc_sps(64, 48, bt2020)), &hevc_pq, 16 + 104, vec![33 << 1, 1 << 3 | 1], vec![20 << 1, 1], (0b10, 2)),
+    ] {
+        let slice = |pps_id| {
+            let mut w = BitWriter::new();
+            w.write_bits(before.0, before.1);
+            w.write_ue(pps_id);
+            w.rbsp_trailing();
+            [header.as_slice(), &w.finish()].concat()
+        };
+        let pq = || pq.clone();
+        let added = || with_one_at(&pq(), id_at);
+        let another_layers = [another_layers.as_slice(), &pq()[header.len()..]].concat();
+        // its own id and its SPS's
+        let pps = || with_one_at(&with_one_at(&pps_of(&description), 8 * header.len() + 1), 8 * header.len());
+        let config = from_codec_config(&description);
+        assert_eq!(config, Some(codes(2)), "{what}: the description");
+        for (case, units, stated) in [
+            ("an SPS in place of the description's", vec![pq(), slice(0)], codes(16)),
+            ("an SPS beside the description's", vec![added(), slice(0)], codes(2)),
+            ("an SPS and the PPS that names it", vec![added(), pps(), slice(1)], codes(16)),
+            ("the same, and a slice with the description's PPS", vec![added(), pps(), slice(0)], codes(2)),
+            ("an SPS after the picture's first slice", vec![slice(0), pq()], codes(2)),
+            ("another layer's SPS", vec![another_layers, slice(0)], codes(2)),
+            ("a slice whose PPS is nowhere", vec![pq(), slice(5)], codes(2)),
+        ] {
+            let sample: Vec<u8> = units.iter().flat_map(|unit| [&(unit.len() as u32).to_be_bytes()[..], unit].concat()).collect();
+            let got = stated_by_stream(&description, None, config, Some(record), sample.len() as u64, || Ok(sample)).expect("the sample is there");
+            assert_eq!(got, Some(stated), "{what}: {case}");
+        }
     }
 }
 

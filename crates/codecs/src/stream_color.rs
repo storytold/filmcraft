@@ -9,6 +9,7 @@
 //! the base layer ([`base_layer_color`]).
 
 use craft_media::dolby_vision::{BaseLayer, DolbyVisionSummary};
+use filmcraft_bitstream::BitReader;
 use filmcraft_color::{ColorAssumed, ColorInfo, Matrix, Range, Transfer};
 use filmcraft_isobmff::{AvcConfig, CodecConfig, HevcConfig};
 
@@ -47,8 +48,8 @@ impl ColorCodes {
 /// codecs, an SPS without VUI, and a configuration that is truncated or corrupt.
 pub fn from_codec_config(codec: &CodecConfig) -> Option<ColorCodes> {
     match codec {
-        CodecConfig::Avc(c) => avc(c),
-        CodecConfig::Hevc(c) => hevc(c),
+        CodecConfig::Avc(c) => first_sps_color(avc_sets(c).filter_map(avc_unit)),
+        CodecConfig::Hevc(c) => first_sps_color(hevc_sets(c).filter_map(hevc_unit)),
         CodecConfig::Av1(c) => av1(&c.config_obus),
         // VP8 has no colour signalling: its one colour space is BT.601 YUV, studio swing (RFC 6386 9.2)
         CodecConfig::Unknown { fourcc, .. } if fourcc.0 == *b"vp08" => Some(ColorCodes { primaries: 2, transfer: 2, matrix: 6, full_range: Some(false) }),
@@ -56,34 +57,125 @@ pub fn from_codec_config(codec: &CodecConfig) -> Option<ColorCodes> {
     }
 }
 
-fn avc(c: &AvcConfig) -> Option<ColorCodes> {
-    avc_sps(c.sps.iter().map(Vec::as_slice))
+fn avc_sets(c: &AvcConfig) -> impl Iterator<Item = &[u8]> {
+    c.sps.iter().chain(&c.pps).map(Vec::as_slice)
+}
+
+fn hevc_sets(c: &HevcConfig) -> impl Iterator<Item = &[u8]> {
+    c.arrays.iter().flat_map(|a| &a.nalus).map(Vec::as_slice)
 }
 
 /// The colour the first SPS in an H.264 Annex B access unit signals (in-band parameter sets, as
 /// MXF carries them): `None` when the unit has no SPS, or its SPS has no VUI.
 pub fn from_avc_access_unit(au: &[u8]) -> Option<ColorCodes> {
-    avc_sps(filmcraft_bitstream::annexb_nals(au))
+    first_sps_color(filmcraft_bitstream::annexb_nals(au).into_iter().filter_map(avc_unit))
 }
 
-fn avc_sps<'a>(nals: impl IntoIterator<Item = &'a [u8]>) -> Option<ColorCodes> {
-    // NAL header byte: nal_unit_type 7 is an SPS
-    let nal = nals.into_iter().find(|n| n.first().is_some_and(|h| h & 0x1f == 7))?;
-    let sps = craft_video::h264::decode::params::Sps::parse(&filmcraft_bitstream::unescape_rbsp(nal.get(1..)?)).ok()?;
-    let v = sps.vui?;
-    Some(ColorCodes { primaries: v.colour_primaries, transfer: v.transfer_characteristics, matrix: v.matrix_coefficients, full_range: Some(v.full_range) })
+/// What leads from a picture to its colour, as an H.264 or HEVC NAL unit states it.
+enum Unit {
+    Sps { id: u32, color: Option<ColorCodes> },
+    Pps { id: u32, sps_id: u32 },
+    Slice { pps_id: u32 },
 }
 
-fn hevc(c: &HevcConfig) -> Option<ColorCodes> {
-    hevc_sps(c.arrays.iter().flat_map(|a| a.nalus.iter().map(Vec::as_slice)))
+/// `None` for a unit that leads nowhere and for a damaged one.
+fn avc_unit(nal: &[u8]) -> Option<Unit> {
+    let (header, rest) = nal.split_first()?;
+    // nal_unit_type
+    match header & 0x1f {
+        7 => {
+            let sps = craft_video::h264::decode::params::Sps::parse(&filmcraft_bitstream::unescape_rbsp(rest)).ok()?;
+            let color = sps.vui.map(|v| ColorCodes {
+                primaries: v.colour_primaries,
+                transfer: v.transfer_characteristics,
+                matrix: v.matrix_coefficients,
+                full_range: Some(v.full_range),
+            });
+            Some(Unit::Sps { id: sps.id, color })
+        }
+        8 => pps(rest),
+        1 | 5 => {
+            let start = rbsp_start(rest);
+            let mut r = BitReader::new(&start);
+            let _first_mb_in_slice = r.read_ue().ok()?;
+            let _slice_type = r.read_ue().ok()?;
+            Some(Unit::Slice { pps_id: r.read_ue().ok()? })
+        }
+        _ => None,
+    }
 }
 
-fn hevc_sps<'a>(nals: impl IntoIterator<Item = &'a [u8]>) -> Option<ColorCodes> {
-    // two-byte NAL header: nal_unit_type 33 is an SPS (whatever array the record files it under)
-    let nal = nals.into_iter().find(|n| n.first().is_some_and(|h| (h >> 1) & 0x3f == 33))?;
-    let sps = craft_video::hevc::decode::params::Sps::parse(&filmcraft_bitstream::unescape_rbsp(nal.get(2..)?)).ok()?;
-    let v = sps.vui?;
-    Some(ColorCodes { primaries: v.colour_primaries, transfer: v.transfer_characteristics, matrix: v.matrix_coefficients, full_range: Some(v.full_range) })
+/// As [`avc_unit`], for HEVC.
+fn hevc_unit(nal: &[u8]) -> Option<Unit> {
+    let (&[high, low], rest) = nal.split_first_chunk()?;
+    // nuh_layer_id: the decoder skips what isn't the base layer's, as a spatial video's other eye
+    if (high & 1, low >> 3) != (0, 0) {
+        return None;
+    }
+    // nal_unit_type
+    match (high >> 1) & 0x3f {
+        33 => {
+            let sps = craft_video::hevc::decode::params::Sps::parse(&filmcraft_bitstream::unescape_rbsp(rest)).ok()?;
+            let color = sps.vui.map(|v| ColorCodes {
+                primaries: v.colour_primaries,
+                transfer: v.transfer_characteristics,
+                matrix: v.matrix_coefficients,
+                full_range: Some(v.full_range),
+            });
+            Some(Unit::Sps { id: sps.id, color })
+        }
+        34 => pps(rest),
+        kind @ (0..=9 | 16..=21) => {
+            let start = rbsp_start(rest);
+            let mut r = BitReader::new(&start);
+            let _first_slice_segment_in_pic = r.read_flag().ok()?;
+            // a random access picture also has no_output_of_prior_pics_flag
+            if kind >= 16 {
+                r.read_flag().ok()?;
+            }
+            Some(Unit::Slice { pps_id: r.read_ue().ok()? })
+        }
+        _ => None,
+    }
+}
+
+/// A PPS starts with its own id and its SPS's, in H.264 and HEVC.
+fn pps(payload: &[u8]) -> Option<Unit> {
+    let start = rbsp_start(payload);
+    let mut r = BitReader::new(&start);
+    Some(Unit::Pps { id: r.read_ue().ok()?, sps_id: r.read_ue().ok()? })
+}
+
+/// Enough of a unit's payload for the ids it starts with, so that a large slice isn't copied.
+fn rbsp_start(payload: &[u8]) -> Vec<u8> {
+    filmcraft_bitstream::unescape_rbsp(payload.get(..32).unwrap_or(payload))
+}
+
+fn first_sps_color(mut units: impl Iterator<Item = Unit>) -> Option<ColorCodes> {
+    units.find_map(|unit| if let Unit::Sps { color, .. } = unit { Some(color) } else { None })?
+}
+
+/// The colour of the SPS that the first picture among these units decodes with. A decoder keeps the
+/// parameter sets by id, each in place of the one before it; a slice names its PPS, and that names
+/// the SPS. Where the units end before a slice, the last SPS is the best guess.
+fn first_picture_color(units: impl Iterator<Item = Unit>) -> Option<ColorCodes> {
+    // the codecs have no more ids than these
+    let (mut sps_colors, mut pps_sps_ids) = ([None; 32], [None; 256]);
+    let mut last = None;
+    for unit in units {
+        match unit {
+            Unit::Sps { id, color } => {
+                *sps_colors.get_mut(id as usize)? = color;
+                last = color;
+            }
+            Unit::Pps { id, sps_id } => *pps_sps_ids.get_mut(id as usize)? = Some(sps_id),
+            Unit::Slice { pps_id } => {
+                let sps_id: u32 = (*pps_sps_ids.get(pps_id as usize)?)?;
+                return *sps_colors.get(sps_id as usize)?;
+            }
+        }
+    }
+    last
 }
 
 fn av1(config_obus: &[u8]) -> Option<ColorCodes> {
@@ -132,12 +224,13 @@ pub fn stated_by_stream(
     }
 }
 
-/// The colour of the first SPS in an H.264 or HEVC sample, or of the first sequence header in an AV1
-/// one.
+/// The colour of the SPS that the picture of an H.264 or HEVC sample decodes with, which can be the
+/// description's, or of the first sequence header in an AV1 sample.
 fn from_first_sample(codec: &CodecConfig, sample: &[u8]) -> Option<ColorCodes> {
+    let nals = |length_size: u8| crate::video::nals(sample, length_size as usize);
     match codec {
-        CodecConfig::Avc(c) => avc_sps(crate::video::nals(sample, c.length_size as usize)),
-        CodecConfig::Hevc(c) => hevc_sps(crate::video::nals(sample, c.length_size as usize)),
+        CodecConfig::Avc(c) => first_picture_color(avc_sets(c).chain(nals(c.length_size)).filter_map(avc_unit)),
+        CodecConfig::Hevc(c) => first_picture_color(hevc_sets(c).chain(nals(c.length_size)).filter_map(hevc_unit)),
         CodecConfig::Av1(_) => av1(sample),
         _ => None,
     }
