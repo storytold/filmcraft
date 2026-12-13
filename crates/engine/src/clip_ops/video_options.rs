@@ -174,9 +174,7 @@ pub fn deinterlace_instance_notes(s: &Session, item: &TrackItem, effect_index: u
 /// original, the notes are those without the media's field order.
 pub fn deinterlace_instance_notes_cached(s: &Session, item: &TrackItem, effect_index: usize) -> Vec<filmcraft_render::deinterlace::Note> {
     // the pool caches an original under the media an item resolves to (a subclip's parent)
-    let opened = filmcraft_render::deinterlace::needs_opened_info(&s.project, item)
-        .then(|| s.project.resolve_media(item.item).and_then(|(media, _, _)| s.media.cached(media)))
-        .flatten();
+    let opened = filmcraft_render::deinterlace::needs_opened_info(&s.project, item).then(|| s.media.cached_original(&s.project, item.item)).flatten();
     instance_notes_with(s, item, effect_index, opened)
 }
 

@@ -76,6 +76,11 @@ struct CachedSource {
     reopened_for: Option<RawSettings>,
 }
 
+/// Whether `cached` is the source the media with binding `key` ([`media_key`]) resolves to.
+fn bound_to(cached: &CachedSource, key: &str) -> bool {
+    cached.key.is_empty() || cached.key == key
+}
+
 /// A file as the host gives it to read: a random-access reader over the open file, or its bytes
 /// read whole (a host without readers). Its path is resolved once, before the open
 /// ([`crate::doc_path::spelled_out`]), and the file opened is the file its record names, so a
@@ -707,6 +712,16 @@ impl MediaPool {
         self.proxies.write().unwrap_or_else(PoisonError::into_inner).clear();
     }
 
+    /// The original already open for `item`, only if it is the one the item's current media binds to
+    /// (a relink, then an undo, can leave the replacement file's source cached). Never opens a file
+    /// and never returns a proxy.
+    pub fn cached_original(&self, p: &Project, item: ItemId) -> Option<SharedSource> {
+        let (item, m, _) = p.resolve_media(item)?;
+        let key = media_key(m);
+        let sources = self.sources.read().unwrap_or_else(PoisonError::into_inner);
+        sources.cached.get(&item).filter(|cached| bound_to(cached, &key)).map(|cached| cached.source.clone())
+    }
+
     pub fn cached(&self, item: ItemId) -> Option<SharedSource> {
         self.sources.read().unwrap_or_else(PoisonError::into_inner).cached.get(&item).map(|cached| cached.source.clone())
     }
@@ -876,7 +891,7 @@ impl MediaPool {
             let (seen, reopened_file) = {
                 let sources = self.sources.read().unwrap_or_else(PoisonError::into_inner);
                 let reopened_file = match sources.cached.get(&item) {
-                    Some(cached) if cached.key.is_empty() || cached.key == key => return Some(cached.source.clone()),
+                    Some(cached) if bound_to(cached, &key) => return Some(cached.source.clone()),
                     Some(cached)
                         if cached.reopened_for.is_some()
                             && cached.reopened_for == m.interpret.raw
@@ -1581,6 +1596,37 @@ mod tests {
         fn reader(&self, _path: &str) -> Option<std::io::Result<filmcraft_media::SharedReader>> {
             Some(Ok(Arc::new(filmcraft_media::reader::MemReader(self.0.clone()))))
         }
+    }
+
+    #[test]
+    fn cached_original_only_for_the_current_binding() {
+        let pool = MediaPool::default();
+        let mut project = Project::new("bound");
+        let item = crate::demo::add_generator(
+            &mut project,
+            &pool,
+            filmcraft_media::generators::GeneratorSource::new(
+                filmcraft_media::generators::Generator::BarsAndTone,
+                64,
+                36,
+                filmcraft_time::FrameRate::FPS_23_976,
+                filmcraft_time::Tick(1000),
+            ),
+            "A",
+            filmcraft_project::Label::Iris,
+            None,
+        );
+        let own = pool.cached(item).expect("cached under its own key");
+        assert!(Arc::ptr_eq(&pool.cached_original(&project, item).expect("same binding"), &own));
+        // another file's source cached under the item (a relink, then an undo)
+        pool.insert_keyed(item, "file:/other.mov".to_string(), own.clone());
+        assert!(pool.cached_original(&project, item).is_none());
+        let key = media_key(match &project.item(item).unwrap().kind {
+            ItemKind::Media(m) => m,
+            _ => panic!(),
+        });
+        pool.insert_keyed(item, key, own.clone());
+        assert!(pool.cached_original(&project, item).is_some());
     }
 
     #[test]

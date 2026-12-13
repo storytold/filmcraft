@@ -525,3 +525,29 @@ fn deinterlace_notes_for_the_effect_controls_open_nothing() {
     assert_eq!(cached, crate::clip_ops::deinterlace_instance_notes(&s, &item, at));
     assert!(cached.contains(&Note::OrderFromMedia(Field::Lower)), "{cached:?}");
 }
+
+/// After a relink and an undo, the original cached for the item can be the replacement file's: its
+/// field order is not the restored file's, so the notes must not use it.
+#[test]
+fn deinterlace_notes_ignore_a_source_cached_for_another_binding() {
+    use filmcraft_media::FieldOrder;
+    use filmcraft_render::deinterlace::Note;
+    let mut s = demo();
+    let clip = first_v1_clip(&s);
+    s.execute("effects.apply", json!({"clips": [clip], "effect": "Deinterlace"})).unwrap();
+    let item = s.active_sequence().unwrap().video_tracks[0].items[0].clone();
+    let at = item.effects.iter().position(|e| e.effect == "deinterlace").expect("the effect");
+    let original = s.media.full_res_source(&s.project, item.item, &*s.services).unwrap();
+    let mut info = original.info().clone();
+    info.video.as_mut().unwrap().field_order = Some(FieldOrder::LowerFirst);
+    let lower: filmcraft_media::SharedSource = std::sync::Arc::new(Reporting(info, original));
+    let has_order = |s: &Session| crate::clip_ops::deinterlace_instance_notes_cached(s, &item, at).iter().any(|n| matches!(n, Note::OrderFromMedia(_)));
+    s.media.insert_keyed(item.item, "file:/another.mov".to_string(), lower.clone());
+    assert!(!has_order(&s), "the notes took the field order of a source bound to another file");
+    let key = match &s.project.item(item.item).map(|i| &i.kind) {
+        Some(filmcraft_project::ItemKind::Media(m)) => crate::media_pool::media_key(m),
+        _ => panic!("media item"),
+    };
+    s.media.insert_keyed(item.item, key, lower);
+    assert!(has_order(&s));
+}
