@@ -288,11 +288,10 @@ impl VideoDecoder for MfDecoder {
         if let Stream::Nal(info) = &self.stream
             && info.codec == NalCodec::Hevc
         {
-            let types = info.nal_types(sample);
-            if types.iter().any(|t| (16..=23).contains(t)) {
+            if info.nal_types(sample).any(|t| (16..=23).contains(&t)) {
                 // CRA / BLA starting a run: its RASL pictures reference pictures we never decoded.
-                self.skip_rasl = self.first && types.iter().any(|t| (16..=21).contains(t) && !(19..=20).contains(t));
-            } else if self.skip_rasl && types.iter().any(|t| matches!(t, 8 | 9)) {
+                self.skip_rasl = self.first && info.nal_types(sample).any(|t| (16..=21).contains(&t) && !(19..=20).contains(&t));
+            } else if self.skip_rasl && info.nal_types(sample).any(|t| matches!(t, 8 | 9)) {
                 self.first = false;
                 return Ok(Vec::new());
             }

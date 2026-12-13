@@ -522,12 +522,11 @@ impl VideoDecoder for VtDecoder {
             return Err(CodecError::Decode("VideoToolbox session failed (test hook)".into()));
         }
         if self.info.codec == NalCodec::Hevc {
-            let types = self.info.nal_types(sample);
-            let irap = types.iter().any(|t| (16..=23).contains(t));
+            let irap = self.info.nal_types(sample).any(|t| (16..=23).contains(&t));
             if irap {
                 // CRA / BLA starting a run: its RASL pictures reference pictures we never decoded.
-                self.skip_rasl = self.first && types.iter().any(|t| (16..=21).contains(t) && !(19..=20).contains(t));
-            } else if self.skip_rasl && types.iter().any(|t| matches!(t, 8 | 9)) {
+                self.skip_rasl = self.first && self.info.nal_types(sample).any(|t| (16..=21).contains(&t) && !(19..=20).contains(&t));
+            } else if self.skip_rasl && self.info.nal_types(sample).any(|t| matches!(t, 8 | 9)) {
                 self.first = false;
                 return Ok(Vec::new());
             }

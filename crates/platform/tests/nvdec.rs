@@ -72,7 +72,7 @@ fn bit_exact_with_the_software_decoder() {
             sw.reset();
             let mut a = decode_all(hw.as_mut(), &s.samples[k..end]);
             let mut b = decode_all(sw.as_mut(), &s.samples[k..end]);
-            if info.codec == NalCodec::H264 && !info.nal_types(&s.samples[k].0).contains(&5) {
+            if info.codec == NalCodec::H264 && !info.nal_types(&s.samples[k].0).any(|t| t == 5) {
                 let start = s.samples[k].1;
                 a.retain(|f| f.pts >= start);
                 b.retain(|f| f.pts >= start);

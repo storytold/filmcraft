@@ -173,7 +173,7 @@ impl StreamInfo {
     /// An HEVC CRA restarts nothing by itself (its RASL pictures need the previous restart point).
     pub fn keeps_previous_restart(&self, sample: &[u8]) -> bool {
         match self {
-            Self::Nal(i) => i.codec == NalCodec::Hevc && i.nal_types(sample).contains(&21),
+            Self::Nal(i) => i.codec == NalCodec::Hevc && i.nal_types(sample).any(|t| t == 21),
             Self::Frame(_) => false,
         }
     }
@@ -185,7 +185,7 @@ impl StreamInfo {
             Self::Nal(i) => {
                 let configured: HashSet<&[u8]> = i.parameter_sets.iter().map(|p| without_trailing_zeros(p)).collect();
                 let mut checked = HashSet::new();
-                i.nals(sample).into_iter().any(|n| {
+                i.nals(sample).any(|n| {
                     let n = without_trailing_zeros(n);
                     n.first().is_some_and(|&h| i.is_parameter_set(i.nal_type(h))) && checked.insert(n) && !configured.contains(n)
                 })
@@ -355,27 +355,16 @@ impl NalStreamInfo {
         })
     }
 
-    /// NAL unit types of a sample (stops at the first malformed length prefix).
-    pub fn nal_types(&self, sample: &[u8]) -> Vec<u8> {
-        self.nals(sample).into_iter().filter_map(|n| n.first().map(|&h| self.nal_type(h))).collect()
+    /// The NAL unit types of a sample's non-empty units, one at a time, as [`Self::nals`] walks them.
+    pub fn nal_types(&self, sample: &[u8]) -> impl Iterator<Item = u8> {
+        self.nals(sample).filter_map(|n| n.first().map(|&h| self.nal_type(h)))
     }
 
-    /// The NAL units of a length-prefixed sample (stops at the first malformed length prefix).
-    pub fn nals<'a>(&self, sample: &'a [u8]) -> Vec<&'a [u8]> {
-        let ls = self.length_size;
-        let mut out = Vec::new();
-        let mut pos = 0usize;
-        while let Some(pre) = sample.get(pos..pos.saturating_add(ls)) {
-            if !(1..=4).contains(&ls) {
-                break;
-            }
-            let len = pre.iter().fold(0usize, |a, &b| (a << 8) | b as usize);
-            pos += ls;
-            let Some(n) = sample.get(pos..pos.saturating_add(len)) else { break };
-            pos += len;
-            out.push(n);
-        }
-        out
+    /// The NAL units of a length-prefixed sample, one at a time: empty ones too, up to the first that
+    /// is cut short, and none for a length size outside 1 to 4. Nothing is listed, because a damaged
+    /// sample's empty units would make a list many times the sample's size.
+    pub fn nals<'a>(&self, sample: &'a [u8]) -> impl Iterator<Item = &'a [u8]> {
+        crate::video::nals(sample, self.length_size)
     }
 
     /// The NAL unit type in a NAL header byte.
@@ -398,7 +387,7 @@ impl NalStreamInfo {
     /// Whether decoding can restart at `sample` with no earlier state: an IDR access unit (H.264)
     /// or an IRAP one (HEVC IDR / CRA / BLA).
     pub fn is_irap(&self, sample: &[u8]) -> bool {
-        self.nal_types(sample).iter().any(|&t| match self.codec {
+        self.nal_types(sample).any(|t| match self.codec {
             NalCodec::H264 => t == 5,
             NalCodec::Hevc => (16..=23).contains(&t),
         })
@@ -473,9 +462,66 @@ mod tests {
         let info = hevc_info(Vec::new());
         // CRA (21) then a length that runs past the end
         let s = [0, 0, 0, 2, 21 << 1, 1, 0xff, 0xff, 0xff, 0xff, 1];
-        assert_eq!(info.nal_types(&s), vec![21]);
+        assert_eq!(info.nal_types(&s).collect::<Vec<_>>(), vec![21]);
         assert!(info.is_irap(&s));
         assert!(!info.is_irap(&[0, 0, 0, 2, 1 << 1, 1]));
+    }
+
+    /// `NalStreamInfo::nals` as it was when it listed every unit, kept only as the oracle the walk
+    /// is compared against.
+    fn listed(sample: &[u8], ls: usize) -> Vec<&[u8]> {
+        let mut out = Vec::new();
+        let mut pos = 0usize;
+        while let Some(pre) = sample.get(pos..pos.saturating_add(ls)) {
+            if !(1..=4).contains(&ls) {
+                break;
+            }
+            let len = pre.iter().fold(0usize, |a, &b| (a << 8) | b as usize);
+            pos += ls;
+            let Some(n) = sample.get(pos..pos.saturating_add(len)) else { break };
+            pos += len;
+            out.push(n);
+        }
+        out
+    }
+
+    #[test]
+    fn walked_units_are_the_listed_ones() {
+        // Every sample of up to 6 of these bytes, so that empty, whole and cut-short units and
+        // prefixes all come up for each length size, then every cut of a sample whose last unit is
+        // longer than a 1-byte length can say.
+        const BYTES: [u8; 5] = [0, 1, 2, 3, 0xff];
+        let n = BYTES.len();
+        let short = (0..=6u32).flat_map(|len| (0..n.pow(len)).map(move |k| (0..len).map(|d| BYTES[k / n.pow(d) % n]).collect::<Vec<u8>>()));
+        let cuts = (2..=4).flat_map(|ls: usize| {
+            let mut framed = Vec::new();
+            for unit in [&[][..], &[0x26, 1], &[2; 300]] {
+                framed.extend_from_slice(&unit.len().to_be_bytes()[size_of::<usize>() - ls..]);
+                framed.extend_from_slice(unit);
+            }
+            (0..=framed.len()).map(move |end| framed[..end].to_vec())
+        });
+        let mut checked = 0;
+        for sample in short.chain(cuts) {
+            for ls in 0..=5 {
+                let info = NalStreamInfo { length_size: ls, ..hevc_info(Vec::new()) };
+                assert_eq!(info.nals(&sample).collect::<Vec<_>>(), listed(&sample, ls), "{sample:?}, {ls}-byte lengths");
+                checked += 1;
+            }
+        }
+        assert!(checked > n.pow(6), "the samples were generated");
+    }
+
+    /// With 1-byte lengths a damaged sample of zeros is one empty unit per byte.
+    #[test]
+    fn units_are_walked_one_at_a_time() {
+        let zeros = vec![0u8; 1 << 22];
+        let info = NalStreamInfo { length_size: 1, ..hevc_info(Vec::new()) };
+        let mut walk = info.nals(&zeros);
+        assert_eq!(walk.next(), Some(&[][..]));
+        // a list of the units would know how many are left
+        assert!(walk.size_hint().0 < zeros.len() - 1, "the units ahead were counted: {:?}", walk.size_hint());
+        assert_eq!(info.nal_types(&zeros).next(), None, "an empty unit has no type");
     }
 
     #[test]

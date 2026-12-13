@@ -79,7 +79,7 @@ fn drained_decoder_restarts_only_at_idr(name: &str, s: &Stream) {
     use filmcraft_codecs::hw::{NalCodec, StreamInfo};
     let info = filmcraft_platform::media_foundation::stream_info(&s.entry).unwrap();
     let is_idr = |i: usize| match &info {
-        StreamInfo::Nal(n) => n.nal_types(&s.samples[i].0).iter().any(|&t| if n.codec == NalCodec::H264 { t == 5 } else { matches!(t, 19 | 20) }),
+        StreamInfo::Nal(n) => n.nal_types(&s.samples[i].0).any(|t| if n.codec == NalCodec::H264 { t == 5 } else { matches!(t, 19 | 20) }),
         StreamInfo::Frame(f) => f.is_random_access(&s.samples[i].0),
     };
     let Ok(mut mf) = MfDecoder::new(info.clone()) else { return };

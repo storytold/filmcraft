@@ -275,7 +275,7 @@ impl Stream {
     /// Whether the decoder can start (again) at `sample` after a drain: an IDR picture, a key frame.
     pub fn is_restart(&self, sample: &[u8]) -> bool {
         match self {
-            Self::Nal(info) => info.nal_types(sample).iter().any(|&t| match info.codec {
+            Self::Nal(info) => info.nal_types(sample).any(|t| match info.codec {
                 NalCodec::H264 => t == 5,
                 NalCodec::Hevc => matches!(t, 19 | 20),
             }),
