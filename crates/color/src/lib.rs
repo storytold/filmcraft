@@ -52,7 +52,8 @@ impl HdrMetadata {
 }
 
 /// Fields supplied by defaults or approximations. For matrix code 10, FilmCraft
-/// uses BT.2020 non-constant luminance as an approximation. Missing fields use
+/// uses BT.2020 non-constant luminance as an approximation. Missing fields, which
+/// neither a tag nor the base layer a Dolby Vision record names supplies, use
 /// the frame-size matrix and BT.709 transfer and primaries. The bitstreams
 /// define a range they don't signal as limited.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
