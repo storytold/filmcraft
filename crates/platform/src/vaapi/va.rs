@@ -776,14 +776,25 @@ pub struct EncSession {
 
 impl EncSession {
     /// An encoder for `profile` at `rc` (a `VA_RC_*` value) and `bits`-bit 4:2:0, on the first
-    /// display whose driver takes it, with `size` pictures.
+    /// display whose driver takes it, with `size` pictures. Each attempt opens a fresh
+    /// display handle on the node (the cached [`all_displays`] list only supplies node
+    /// order): session teardown runs encoder cleanup on this session's own display,
+    /// never on the shared display the decoder uses.
     pub fn new(profile: ffi::VAProfile, rc: u32, bits: u32, size: (u32, u32)) -> Result<Self, String> {
         let (rt_format, _, _) = formats(bits)?;
         let mut why = "no VA-API display".to_string();
-        for display in all_displays() {
-            match Self::on(display.clone(), profile, rc, rt_format, bits, size) {
+        for listed in all_displays() {
+            let node = listed.node;
+            let display = match Display::open_node(node) {
+                Ok(d) => Arc::new(d),
+                Err(e) => {
+                    why = format!("/dev/dri/renderD{node}: {e}");
+                    continue;
+                }
+            };
+            match Self::on(display, profile, rc, rt_format, bits, size) {
                 Ok(s) => return Ok(s),
-                Err(e) => why = format!("/dev/dri/renderD{}: {e}", display.node),
+                Err(e) => why = format!("/dev/dri/renderD{node}: {e}"),
             }
         }
         Err(why)
@@ -1411,6 +1422,22 @@ mod tests {
             assert!(read_segments(missing).is_err(), "a missing buffer with nonzero size is rejected");
             let _ = &mut missing;
         }
+    }
+
+    /// `EncSession::new` never lands on the shared decoder display: its teardown cleanup
+    /// runs on its own handle. Skips without a driver that encodes H.264.
+    #[test]
+    fn enc_session_new_uses_its_own_display() {
+        if probe().is_err() {
+            eprintln!("no VA-API driver, skipping");
+            return;
+        }
+        let Ok(session) = EncSession::new(ffi::VAProfileH264Main, ffi::VA_RC_CQP, 8, (320, 240)) else {
+            eprintln!("no H.264 encode session here, skipping");
+            return;
+        };
+        let shared = shared().expect("probe opened the shared display");
+        assert!(!Arc::ptr_eq(&session.display, &shared), "encoder session must not sit on the shared decoder display");
     }
 
     /// The DMABUF export describes a decoded surface's planes and hands over its objects: the first
