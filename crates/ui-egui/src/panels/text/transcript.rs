@@ -133,13 +133,16 @@ pub(super) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: egui::Rect) 
     let selected = selection(app);
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect).id_salt("text-transcript"));
     if app.session.active_sequence().is_none() {
-        context_menu(app, &mut child, rect, 0);
         crate::panels::empty_state(tl!("Open a sequence to see its transcript")).show(&mut child);
         return;
     }
     let content = app.transcript_cache.content(&app.session);
     let words = &content.words;
-    context_menu(app, &mut child, rect, words.len());
+    // The right-click area covers the panel; with no words it would take the pointer from the empty state's
+    // Transcribe button.
+    if !words.is_empty() {
+        context_menu(app, &mut child, rect, words.len());
+    }
     if words.is_empty() {
         let note = if filmcraft_speech_available(app) {
             tl!("Speech-to-text turns the dialogue into editable text.")

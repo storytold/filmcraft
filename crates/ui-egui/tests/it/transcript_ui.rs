@@ -271,3 +271,35 @@ fn transcript_words_take_keyboard_focus_and_select_all_by_keyboard() {
     }
     assert!(copied, "Copy then copies every selected word");
 }
+
+/// The right-click area over the transcript stays off the empty state: a pointer click on its Transcribe button runs
+/// Transcribe as clicking the button by id does (in this build without speech-to-text, the status says why it can't).
+#[test]
+fn empty_state_transcribe_takes_a_pointer_click() {
+    let status_after = |by_pointer: bool| {
+        let mut d = Driver::demo();
+        d.ok("ui.set", json!({"workspace": "Captions and Graphics", "speechAvailable": true}));
+        d.frames(2);
+        d.ok("ui.click", json!({"id": "text.tab.Transcript"}));
+        d.frames(3);
+        if by_pointer {
+            let els = d.ok("ui.elements", json!({"prefix": "text.transcript.generate"}));
+            let button = els.as_array().unwrap().iter().find(|e| e["id"] == "text.transcript.generate").expect("the Transcribe button").clone();
+            let r: Vec<f32> = button["rect"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap() as f32).collect();
+            let at = egui::pos2(r[0] + r[2] / 2.0, r[1] + r[3] / 2.0);
+            let push = |d: &mut Driver, e: egui::Event| d.parts().0.input_mut().events.push(e);
+            push(&mut d, egui::Event::PointerMoved(at));
+            d.frames(1);
+            push(&mut d, egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() });
+            d.frames(1);
+            push(&mut d, egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() });
+        } else {
+            d.ok("ui.click", json!({"id": "text.transcript.generate"}));
+        }
+        d.frames(3);
+        d.app().ui.status.clone()
+    };
+    let by_id = status_after(false);
+    assert!(by_id.contains("transcript.generate"), "Transcribe by id runs the command: {by_id:?}");
+    assert_eq!(status_after(true), by_id, "a pointer click on Transcribe runs it as the click by id does");
+}
