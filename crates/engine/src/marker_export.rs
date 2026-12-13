@@ -363,6 +363,16 @@ fn render_thumbnails(times: &[Tick], key: MemoKey, mut render: impl FnMut(Tick) 
     Ok(out)
 }
 
+/// The size a `w` x `h` picture with pixels `par` times as wide as tall is shown at. A size over
+/// [`MAX_SHOWN`] in either direction is scaled down by one factor for both, keeping the aspect.
+fn shown_size(w: usize, h: usize, par: f64) -> (u32, u32) {
+    let par = if par.is_finite() && par > 0.0 { par } else { 1.0 };
+    let (w, h) = (w as f64 * par, h as f64);
+    let fit = (f64::from(MAX_SHOWN) / w.max(h).max(1.0)).min(1.0);
+    let side = |v: f64| (v * fit).round().clamp(1.0, f64::from(MAX_SHOWN)) as u32;
+    (side(w), side(h))
+}
+
 /// The program frame at `t` as a PNG, shown `par` times as wide as it is stored.
 fn thumbnail(s: &Session, sequence: ItemId, t: Tick, scale: f32, par: f64, provider: &dyn filmcraft_render::SourceProvider) -> Result<Thumb> {
     // On the web a frame can still be decoding: report it rather than embed a blank picture,
@@ -377,9 +387,7 @@ fn thumbnail(s: &Session, sequence: ItemId, t: Tick, scale: f32, par: f64, provi
         return Ok(Thumb::Ready(None));
     }
     let png = filmcraft_export::still::encode(&img, filmcraft_export::still::StillFormat::Png, 8).map_err(|e| EngineError::Other(e.to_string()))?;
-    // shown sizes stay small whatever a hostile pixel aspect asks for
-    let height = u32::try_from(img.h).unwrap_or(u32::MAX).min(MAX_SHOWN);
-    let width = (img.w as f64 * par).round().clamp(1.0, f64::from(MAX_SHOWN)) as u32;
+    let (width, height) = shown_size(img.w, img.h, par);
     Ok(Thumb::Ready(Some(Shot { uri: format!("data:image/png;base64,{}", filmcraft_project::gtemplate::base64_encode(&png)), width, height })))
 }
 
@@ -809,6 +817,17 @@ mod tests {
         let html = written(&files);
         let (pw, ph) = png_size(data_uris(&html)[0]);
         assert!(html.contains(&format!("width=\"{pw}\" height=\"{ph}\"")));
+    }
+
+    #[test]
+    fn shown_sizes_keep_the_aspect_when_they_are_limited() {
+        assert_eq!(shown_size(160, 90, 1.0), (160, 90), "within the limit: unchanged");
+        assert_eq!(shown_size(120, 90, 4.0 / 3.0), (160, 90));
+        assert_eq!(shown_size(64, 8192, 1.0), (32, MAX_SHOWN), "a tall picture keeps its shape");
+        assert_eq!(shown_size(100, 10, 1000.0), (MAX_SHOWN, 1), "a hostile pixel aspect too");
+        assert_eq!(shown_size(100, 50, f64::NAN), (100, 50));
+        assert_eq!(shown_size(100, 50, -2.0), (100, 50));
+        assert_eq!(shown_size(0, 0, 1.0), (1, 1));
     }
 
     /// On the web frames decode after the call that asked for them, and the decoder keeps 40: an
