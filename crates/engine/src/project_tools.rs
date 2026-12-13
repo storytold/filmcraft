@@ -11,7 +11,7 @@
 //! | `file.exportSelectionProject` | File ▸ Export ▸ Selection as FilmCraft Project… |
 //! | `file.exportAle` | File ▸ Export ▸ Avid Log Exchange… |
 //! | `file.mediaPropertiesFile` / `file.mediaProperties` | File ▸ Get Media File Properties for ▸ File… / Selection… (⇧⌘H) |
-//! | `file.projectSettings.general` / `.scratchDisks` | File ▸ Project Settings ▸ General… / Scratch Disks… |
+//! | `file.projectSettings.general` / `.scratchDisks` | File ▸ Project Settings ▸ General… / Scratch Disks… (a video `videoDisplay` in General also sets the active sequence's display, in the same undo step) |
 //! | `edit.find` / `edit.findNext` | Edit ▸ Find… (⌘F) / Find Next; scope `markers` goes through every marker of the project (`crate::marker_find`) |
 //! | `edit.editOriginal` | Edit ▸ Edit Original (⌘E): the frontend opens the files (regular files with a media extension only) |
 //! | `file.reveal` | Project panel ▸ Reveal in Finder / Show in Explorer: the frontend reveals the media file |
@@ -150,7 +150,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             "General…",
             &["File", "Project Settings"],
             None,
-            r#"{"renderer":"gpu|software"?,"videoDisplay":"timecode|feet35|feet16|frames"?,"audioDisplay":"samples|milliseconds"?,"captureFormat":"DV|HDV"?,"titleSafe":[h,v]?,"actionSafe":[h,v]?}"#,
+            r#"{"renderer":"gpu|software"?,"videoDisplay":"timecode|feet35|feet16|frames"? (a video format also sets the active sequence's display in the same undo step),"audioDisplay":"samples|milliseconds"?,"captureFormat":"DV|HDV"?,"titleSafe":[h,v]?,"actionSafe":[h,v]?}"#,
             always,
             project_settings_general,
         ),
@@ -1007,8 +1007,16 @@ fn project_settings_general(s: &mut Session, p: &Value) -> Result<Value> {
     if let Some(a) = pair_p(p, "actionSafe") {
         st.action_safe = a;
     }
-    if st != s.project.settings {
-        s.edit("Project Settings", |pr, _| {
+    // The timeline and monitors read the sequence format. An older project may already
+    // store the requested format at project level while its sequence still shows timecode.
+    let update_display = str_p(p, "videoDisplay").is_some()
+        && TimeDisplay::VIDEO.contains(&st.video_display)
+        && s.active_sequence().is_some_and(|q| q.settings.display != st.video_display);
+    if st != s.project.settings || update_display {
+        s.edit("Project Settings", |pr, state| {
+            if update_display && let Some(q) = state.active_sequence.and_then(|id| pr.sequence_mut(id)) {
+                q.settings.display = st.video_display;
+            }
             pr.settings = st;
             Ok(())
         })?;
