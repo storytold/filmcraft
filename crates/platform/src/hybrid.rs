@@ -47,6 +47,11 @@ pub struct HybridDecoder {
     /// Whether the baseline was deferred at all, so `reset` can re-arm `vp9_baseline_pending`
     /// for the next run instead of comparing its first key frame against the previous run's.
     vp9_baseline_deferred: bool,
+    /// The most recent in-band parameter sets the hardware decoder accepted, when they
+    /// differ from the configured ones: a software replay seeds itself with these first,
+    /// so pictures decode with the parameters hardware used (e.g. the PPS `init_qp`),
+    /// even when the sample that carried them has left the replay log.
+    active_sets: Vec<Vec<u8>>,
 }
 
 impl HybridDecoder {
@@ -71,6 +76,7 @@ impl HybridDecoder {
             last_irap: 0,
             emitted: BTreeSet::new(),
             carry: BTreeMap::new(),
+            active_sets: Vec::new(),
         }
     }
 
@@ -149,6 +155,28 @@ impl HybridDecoder {
         self.info.parameters_changed(sample) || (self.vp9_baseline_deferred && matches!(&self.info, StreamInfo::Frame(i) if i.vp9_color_changed(sample)))
     }
 
+    /// A length-prefixed sample carrying only the active parameter sets, when they differ
+    /// from the configured ones and the stream is length-prefixed NAL units.
+    fn active_seed(&self) -> Option<Vec<u8>> {
+        let StreamInfo::Nal(info) = &self.info else { return None };
+        if self.active_sets.is_empty() || !(1..=4).contains(&info.length_size) {
+            return None;
+        }
+        fn trimmed(b: &[u8]) -> &[u8] {
+            let end = b.iter().rposition(|&x| x != 0).map_or(0, |i| i + 1);
+            b.get(..end).unwrap_or_default()
+        }
+        if !self.active_sets.iter().any(|s| !info.parameter_sets.iter().any(|c| trimmed(c) == trimmed(s))) {
+            return None;
+        }
+        let mut seed = Vec::new();
+        for set in &self.active_sets {
+            seed.extend_from_slice(&(set.len() as u32).to_be_bytes()[4 - info.length_size..]);
+            seed.extend_from_slice(set);
+        }
+        Some(seed)
+    }
+
     /// Software output after a fallback: pictures already returned are dropped, carried hardware
     /// pictures are merged in presentation order (a software picture replaces the carried one with
     /// the same pts).
@@ -205,6 +233,19 @@ impl HybridDecoder {
             return Err(CodecError::Decode(format!("{err} (continuing in software after the next seek)")));
         };
         let mut frames = Vec::new();
+        // Seed the software decoder with the parameter sets hardware last accepted, when
+        // they differ from the configured ones it was built from: the sample that carried
+        // them may have left the replay log at an IDR reset, and pictures after it (the
+        // failing IDR included) must decode with the same sets hardware used.
+        if let Some(seed) = self.active_seed() {
+            let pts = log.first().map(|&(_, p)| p).unwrap_or(0);
+            if let Some(sw) = self.sw.as_mut() {
+                match sw.decode(&seed, pts) {
+                    Ok(out) => Self::retain_replay(&mut frames, out)?,
+                    Err(e) => log::warn!("seeding the software fallback with the active parameter sets: {e}"),
+                }
+            }
+        }
         let mut rejected = None;
         let last = log.len().saturating_sub(1);
         for (i, (s, p)) in log.iter().enumerate() {
@@ -259,6 +300,10 @@ impl VideoDecoder for HybridDecoder {
         if self.parameter_sets_changed(sample) {
             return self.fall_back(CodecError::Decode("in-band parameter sets differ from the sample entry".into()));
         }
+        let sets = self.info.parameter_sets_in(sample);
+        if !sets.is_empty() {
+            self.active_sets = sets;
+        }
         let Some(hw) = self.hw.as_mut() else {
             return Err(CodecError::Decode("no decoder".into()));
         };
@@ -302,6 +347,7 @@ impl VideoDecoder for HybridDecoder {
         // run against them would fall back to software for the rest of the run.
         self.vp9_baseline_pending =
             self.vp9_baseline_deferred && matches!(&self.info, StreamInfo::Frame(i) if i.codec == filmcraft_codecs::hw::FrameCodec::Vp9);
+        self.active_sets.clear();
     }
 
     fn name(&self) -> &str {
