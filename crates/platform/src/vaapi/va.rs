@@ -1132,8 +1132,12 @@ unsafe fn read_segments(head: *const ffi::VACodedBufferSegment) -> Result<Vec<u8
         // Read at most up to `buf + size`: whether a driver counts `size` from the buffer
         // start or from the first data byte, the read stays inside the segment. (Drivers
         // measured so far report bit_offset 0 for our byte-aligned headers, where the two
-        // readings agree.)
-        let size = (seg_ref.size as usize).saturating_sub(skip);
+        // readings agree.) An offset past the segment end is a corrupt segment, not an
+        // empty one: reject it rather than return a shorter bitstream as success.
+        if skip > seg_ref.size as usize {
+            return Err(format!("coded segment offset {} past its size {}", seg_ref.bit_offset, seg_ref.size));
+        }
+        let size = seg_ref.size as usize - skip;
         if size > 0 {
             if seg_ref.buf.is_null() {
                 return Err("coded segment has no buffer".into());
@@ -1248,6 +1252,8 @@ mod tests {
             assert_eq!(read_segments(head).unwrap(), vec![9, 8, 7, 1, 2], "bytes from buf + bit_offset/8 up to buf + size, segments concatenated");
             let odd = seg(&[1, 2, 3], 3, 4, 0, null);
             assert!(read_segments(odd).is_err(), "a non-byte-aligned offset is rejected");
+            let past = seg(&[1], 1, 16, 0, null);
+            assert!(read_segments(past).is_err(), "an offset past the segment size is rejected, not skipped");
             let bad = seg(&[1], 1, 0, ffi::VA_CODED_BUF_STATUS_FRAME_SIZE_OVERFLOW, null);
             assert!(read_segments(bad).is_err(), "an overflow status is rejected");
             let mut missing = seg(&[1, 2], 2, 0, 0, null);
