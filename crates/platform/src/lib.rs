@@ -287,7 +287,9 @@ pub fn videotoolbox_factory(entry: &filmcraft_isobmff::SampleEntry) -> Option<fi
     match videotoolbox::VtDecoder::new(info.clone()) {
         // VideoToolbox builds its VP9 session from the first key frame, so the hybrid takes
         // that key frame as the parameter baseline; entry-based backends keep the entry's.
-        Ok(vt) => Some(Ok(Box::new(HybridDecoder::new(Box::new(vt), entry.clone(), info).defer_vp9_baseline()))),
+        Ok(vt) => Some(Ok(Box::new(
+            HybridDecoder::new(Box::new(vt), entry.clone(), info).defer_vp9_baseline().guard_reorder(true),
+        ))),
         Err(why) => {
             log::info!("hardware decoding declined for {} video: {why}", entry.codec.name());
             filmcraft_codecs::hw::note_hw_declined_because("VideoToolbox", entry, &why);
