@@ -1717,6 +1717,11 @@ impl Session {
         self.media.source_for(&self.project, item, &*self.services)
     }
 
+    /// [`Self::source`], with the identity of the file supplying its audio, from that one lookup.
+    pub fn source_and_audio_path(&self, item: ItemId) -> Option<(filmcraft_media::SharedSource, String)> {
+        self.media.source_and_audio_path(&self.project, item, &*self.services)
+    }
+
     /// Render the active sequence at the playhead in its working colour space (HDR values kept;
     /// for scopes and analysis).
     pub fn render_program_working(&self, scale: f32) -> Option<filmcraft_render::Image> {
