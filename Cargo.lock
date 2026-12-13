@@ -4443,6 +4443,7 @@ name = "filmcraft-text"
 version = "0.21.1"
 dependencies = [
  "craft",
+ "craft-fonts-build",
  "filmcraft-color",
  "harfrust 0.12.0",
  "skrifa 0.44.0",
@@ -4548,6 +4549,7 @@ dependencies = [
  "filmcraft-frame",
  "filmcraft-isobmff",
  "filmcraft-media",
+ "filmcraft-text",
  "filmcraft-time",
  "filmcraft-ui-egui",
  "js-sys",
@@ -11221,8 +11223,10 @@ checksum = "e450f9b2ed1dff33c94c12589a87338689467b9c4f5d8a5710bd09a847d2c8a7"
 name = "xtask"
 version = "0.21.1"
 dependencies = [
+ "craft-fonts-build",
  "filmcraft-testkit",
  "serde_json",
+ "tempfile",
 ]
 
 [[package]]

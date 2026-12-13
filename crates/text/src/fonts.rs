@@ -34,30 +34,56 @@ pub struct CraftFont {
     pub bytes: &'static [u8],
 }
 
+pub use craft_fonts_build::ServedFace;
+
 include!(concat!(env!("OUT_DIR"), "/craft_fonts.rs"));
+
+/// The craft-fonts faces the web build's interface font stack fetches on demand from `fonts/ui/`
+/// when text needs them (empty unless built with `CRAFT_FONTS_DIR`).
+#[cfg(target_arch = "wasm32")]
+pub static SERVED_FONTS: &[ServedFace] = include!(concat!(env!("OUT_DIR"), "/craft_fonts_served.rs"));
+
+#[cfg(test)]
+#[path = "../build/served_faces.rs"]
+mod served_faces_rules;
 
 #[cfg(test)]
 mod craft_wasm_tests {
     use super::*;
 
-    /// The web build embeds the UI font, Noto Sans Thai and Noto Sans Devanagari, so those names
-    /// draw in a browser that has neither script (#3374, the Devanagari follow-up of #3702).
+    /// The web build embeds BIZ UDPGothic Regular and serves Devanagari, any other Indic faces,
+    /// and the other small script fallbacks on demand under `fonts/ui/`.
     /// Skipped without craft-fonts.
     #[test]
-    fn web_build_embeds_the_ui_font_and_the_script_fallbacks() {
+    fn web_build_embeds_the_ui_font_and_serves_script_fallbacks() {
         if CRAFT_FONTS.is_empty() {
             eprintln!("skipped: built without craft-fonts");
             return;
         }
         assert!(CRAFT_WASM_FACES.contains(&("BIZ UDPGothic", "Regular")), "{CRAFT_WASM_FACES:?}");
-        assert!(CRAFT_WASM_FACES.contains(&("Noto Sans Thai", "Regular")), "{CRAFT_WASM_FACES:?}");
-        assert!(CRAFT_WASM_FACES.contains(&("Noto Sans Devanagari", "Regular")), "{CRAFT_WASM_FACES:?}");
-        // every listed face is a real craft-fonts entry, and the script tag is the one install selects
         for (family, style) in CRAFT_WASM_FACES {
             assert!(CRAFT_FONTS.iter().any(|f| f.family == *family && f.style == *style), "{family} {style}");
         }
-        assert!(CRAFT_FONTS.iter().any(|f| f.family == "Noto Sans Thai" && f.scripts.contains(&"Thai")));
-        assert!(CRAFT_FONTS.iter().any(|f| f.family == "Noto Sans Devanagari" && f.scripts.contains(&"Deva")));
+        assert!(CRAFT_WASM_SERVED_FACES.contains(&("Noto Sans Devanagari", "Regular")), "{CRAFT_WASM_SERVED_FACES:?}");
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            for (family, style) in CRAFT_WASM_SERVED_FACES {
+                assert!(CRAFT_FONTS.iter().any(|f| f.family == *family && f.style == *style), "{family} {style}");
+            }
+            assert!(CRAFT_FONTS.iter().any(|f| f.family == "Noto Sans Devanagari" && f.scripts.contains(&"Deva")));
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            for (family, style) in CRAFT_WASM_SERVED_FACES {
+                assert!(SERVED_FONTS.iter().any(|f| f.family == *family && f.style == *style), "{family} {style}");
+            }
+            assert!(SERVED_FONTS.iter().any(|f| f.family == "Noto Sans Devanagari" && f.scripts.contains(&"Deva")));
+        }
+        for font in CRAFT_FONTS {
+            let expected = served_faces_rules::is_served_face(font.family, font.style, font.scripts);
+            let actual = CRAFT_WASM_SERVED_FACES.contains(&(font.family, font.style));
+            assert_eq!(actual, expected, "{} {}", font.family, font.style);
+        }
     }
 }
 

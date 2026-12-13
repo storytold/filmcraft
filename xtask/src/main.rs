@@ -24,6 +24,7 @@
 mod ico;
 mod parity;
 mod version;
+mod web_fonts;
 
 use std::process::{Command, ExitCode};
 
@@ -327,6 +328,7 @@ fn web(args: &[String]) -> Result<(), String> {
             std::fs::copy(e.path(), dist.join(&name)).map_err(|e| format!("{name}: {e}"))?;
         }
     }
+    web_fonts::stage(&root(), &dist)?;
     let size = |p: &std::path::Path| std::fs::metadata(p).map(|m| m.len()).unwrap_or(0);
     let total: u64 = std::fs::read_dir(&dist).map_err(|e| e.to_string())?.flatten().map(|e| size(&e.path())).sum();
     println!("web: {} ({:.1} MB wasm, {:.1} MB total)", dist.display(), size(&bg) as f64 / 1e6, total as f64 / 1e6);
@@ -394,6 +396,9 @@ fn serve_dir(dir: &std::path::Path, port: u16) -> Result<(), String> {
                 "svg" => "image/svg+xml",
                 "png" => "image/png",
                 "json" => "application/json",
+                "ttf" => "font/ttf",
+                "otf" => "font/otf",
+                "txt" => "text/plain; charset=utf-8",
                 "mp4" => "video/mp4",
                 "webm" => "video/webm",
                 _ => "application/octet-stream",

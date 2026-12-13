@@ -17,7 +17,7 @@ use craft::ui::choice::ChoiceLook;
 use craft::ui::contract::{FormControls, HeadCaptionColon, UncaptionedRows};
 use craft::ui::controls::disclosure::DropdownArrow;
 use craft::ui::dialog::{DialogHeaderLook, DialogTitleAlign, PromptLook, RevertAnswerLook, SaveQuestionLook};
-use craft::ui::fonts::{EmbeddedFace, Family, FontRef, I18nScripts, SEMIBOLD, UiFonts};
+use craft::ui::fonts::{EmbeddedFace, Family, FontFetcher, FontRef, I18nScripts, SEMIBOLD, ServedFace, UiFonts};
 use craft::ui::list::{ChosenOption, CommandHighlight};
 use craft::ui::menu::{ContextMenuShortcuts, MenuIcons, ValueMark};
 use craft::ui::patterns::form_dialogs::FormLook;
@@ -323,13 +323,24 @@ pub fn accent(highlight: &str) -> Option<Rgba> {
 #[derive(Clone)]
 pub struct FontSource {
     craft: &'static [EmbeddedFace],
+    served: &'static [ServedFace],
     system: Option<Arc<dyn egui::FontProvider>>,
+    fetcher: Option<Arc<dyn FontFetcher>>,
 }
 
 impl Default for FontSource {
-    /// The faces this build embedded and the system's own fallback faces.
+    /// The faces this build embedded, the web build's served fallback faces, and the system's own
+    /// fallback faces.
     fn default() -> Self {
-        Self { craft: CRAFT_FACES.as_slice(), system: None }
+        Self {
+            craft: CRAFT_FACES.as_slice(),
+            #[cfg(target_arch = "wasm32")]
+            served: filmcraft_text::fonts::SERVED_FONTS,
+            #[cfg(not(target_arch = "wasm32"))]
+            served: &[],
+            system: None,
+            fetcher: None,
+        }
     }
 }
 
@@ -337,17 +348,29 @@ impl FontSource {
     /// A source of the craft faces `craft` whose system fallback faces come from `system`: a
     /// machine with other fonts installed.
     pub fn with(craft: &'static [EmbeddedFace], system: Arc<dyn egui::FontProvider>) -> Self {
-        Self { craft, system: Some(system) }
+        Self { craft, served: &[], system: Some(system), fetcher: None }
+    }
+
+    /// Attach a fetcher for served fallback faces (`served_faces`).
+    pub fn with_fetcher(mut self, fetcher: Arc<dyn FontFetcher>) -> Self {
+        self.fetcher = Some(fetcher);
+        self
     }
 
     /// The interface fonts for the interface language `ui_language` (a saved code such as
     /// `pt-br`): Inter leads the proportional, medium and semibold families, JetBrains Mono the
-    /// monospace one, then the source's craft faces, ordered for every offered language, then the
-    /// source's system faces. The default source reads an installed face for a script no other
-    /// face has (Devanagari in a Hindi file name on a build without craft-fonts) the first time
-    /// one of its characters is drawn.
+    /// monospace one, then the source's craft faces (and on web builds, served fallback faces),
+    /// ordered for every offered language, then the source's system faces. The default source reads
+    /// an installed face for a script no other face has (Devanagari in a Hindi file name on a
+    /// build without craft-fonts) the first time one of its characters is drawn.
     pub fn fonts<'a>(&self, scripts: &'a I18nScripts, ui_language: &str) -> UiFonts<'a> {
-        let fonts = fonts_with(scripts, ui_language, self.craft);
+        let mut fonts = fonts_with(scripts, ui_language, self.craft);
+        if !self.served.is_empty() {
+            fonts = fonts.served_faces(self.served);
+        }
+        if let Some(fetcher) = &self.fetcher {
+            fonts = fonts.fetcher(Arc::clone(fetcher));
+        }
         match &self.system {
             Some(system) => fonts.system_provider(Arc::clone(system)),
             None => with_installed_faces(fonts),
@@ -654,8 +677,76 @@ mod tests {
         fonts_with(&I18nScripts, "en", &[]).install(&without);
         assert!(!undrawn(&without, HINDI).is_empty(), "Hindi draws without an installed face");
         let ctx = egui::Context::default();
-        FontSource { craft: &[], system: None }.fonts(&I18nScripts, "en").install(&ctx);
+        FontSource { craft: &[], served: &[], system: None, fetcher: None }.fonts(&I18nScripts, "en").install(&ctx);
         let undrawn = undrawn(&ctx, HINDI);
+        assert!(undrawn.is_empty(), "undrawn: {undrawn:?}");
+    }
+
+    /// Hindi text ("नमस्ते दुनिया") resolves through `UiFonts::served_faces` and renders across
+    /// every text family once the fetcher delivers the Devanagari face, with no system fallback.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn hindi_resolves_and_renders_via_served_faces() {
+        use craft::ui::fonts::{FetchDone, FetchWake, FontCandidates as _, SystemCandidates};
+        use std::sync::Mutex;
+
+        const HINDI: &str = "नमस्ते दुनिया";
+        const URL: &str = "fonts/ui/noto-sans-devanagari/NotoSansDevanagari-Regular.ttf";
+        /// Coverage descriptor covering every Unicode scalar (as used in craft-ui's served-face tests).
+        const ALL_COVERAGE: &[u8] = &[0, 0xFF, 0xFF, 0x43];
+
+        let bytes: Vec<u8> = if let Some(face) = CRAFT_FACES.iter().find(|f| f.scripts.contains(&"Deva")) {
+            face.bytes.to_vec()
+        } else {
+            let Some(path) = SystemCandidates.files("Deva", None).into_iter().find(|p| filmcraft_text::fonts::file_covers_text(p, "न")) else {
+                eprintln!("skipped: no craft-fonts or system Devanagari font");
+                return;
+            };
+            std::fs::read(path).expect("read Devanagari system font")
+        };
+
+        let served: &'static [ServedFace] = Box::leak(Box::new([ServedFace {
+            family: "Noto Sans Devanagari",
+            style: "Regular",
+            scripts: &["Deva"],
+            index: 0,
+            url: URL,
+            size: bytes.len() as u64,
+            integrity: "",
+            coverage: ALL_COVERAGE,
+        }]));
+
+        struct FakeFetcher {
+            bytes: Vec<u8>,
+            requested: Mutex<Vec<&'static str>>,
+        }
+        impl FontFetcher for FakeFetcher {
+            fn fetch(&self, url: &'static str, _integrity: &'static str, done: FetchDone) {
+                self.requested.lock().expect("lock requested").push(url);
+                done(Ok(self.bytes.clone()));
+            }
+            fn now(&self) -> f64 {
+                0.0
+            }
+            fn after(&self, _seconds: f64, wake: FetchWake) {
+                wake();
+            }
+        }
+
+        let no_system: Arc<dyn egui::FontProvider> = Arc::new(|_: &egui::FallbackRequest<'_>| -> Option<egui::FontInsert> { None });
+        let fetcher = Arc::new(FakeFetcher { bytes, requested: Mutex::new(Vec::new()) });
+        let source = FontSource { craft: &[], served, system: Some(no_system), fetcher: Some(Arc::clone(&fetcher) as Arc<dyn FontFetcher>) };
+
+        // First verify the stack maps Hindi characters to the served Devanagari face.
+        let stack = source.fonts(&I18nScripts, "en").stack();
+        let downloads = stack.downloads_for(&FontRef::proportional(), 'न');
+        assert!(downloads.iter().any(|f| f.url == URL), "expected {URL} in {downloads:?}");
+
+        // Then verify installing with the fetcher downloads and renders all of "नमस्ते दुनिया".
+        let ctx = egui::Context::default();
+        source.fonts(&I18nScripts, "en").install(&ctx);
+        let undrawn = undrawn(&ctx, HINDI);
+        assert!(fetcher.requested.lock().expect("lock requested").contains(&URL), "expected {URL} to be fetched");
         assert!(undrawn.is_empty(), "undrawn: {undrawn:?}");
     }
 

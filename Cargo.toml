@@ -66,6 +66,7 @@ craft-dpx = { version = "0.1.0", git = "https://github.com/storytold/craft-libs"
 # Shared YUV4MPEG2 parser and frame index.
 craft-fcproj-format = { version = "0.1.0", git = "https://github.com/storytold/craft-libs", rev = "03d4c55bfed1fda498b6ed42949feb09b8062f17" }
 craft-font-catalog = { version = "0.1.0", git = "https://github.com/storytold/craft-libs", rev = "03d4c55bfed1fda498b6ed42949feb09b8062f17", default-features = false }
+craft-fonts-build = { version = "0.1.0", git = "https://github.com/storytold/craft-libs", rev = "03d4c55bfed1fda498b6ed42949feb09b8062f17" }
 craft-y4m = { version = "0.1.0", git = "https://github.com/storytold/craft-libs", rev = "03d4c55bfed1fda498b6ed42949feb09b8062f17" }
 # Shared lossless JPEG decoding for DNG.
 craft-raw = { version = "0.1.0", git = "https://github.com/storytold/craft-libs", rev = "03d4c55bfed1fda498b6ed42949feb09b8062f17", default-features = false }
