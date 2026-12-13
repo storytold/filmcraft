@@ -471,3 +471,5 @@ pub struct GpuState {
     pub max_texture: u32,
     pub resident_nv12: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
 }
+#[cfg(test)]
+mod i18n_catalogs;
