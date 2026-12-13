@@ -6,9 +6,9 @@
 //! the font stack.
 
 use std::cell::RefCell;
-use std::collections::HashSet;
 
 use craft::ui::fonts::{FetchDone, FetchWake, FontFetcher};
+use filmcraft_text::fonts::FetchRetry;
 use wasm_bindgen::JsCast as _;
 use wasm_bindgen::closure::Closure;
 use wasm_bindgen_futures::JsFuture;
@@ -17,31 +17,41 @@ use wasm_bindgen_futures::JsFuture;
 const FETCH_TIMEOUT_MS: i32 = 120_000;
 
 thread_local! {
-    /// Served faces already requested or loaded by the document font hook (one request per face).
-    static DOC_REQUESTED: RefCell<HashSet<(&'static str, &'static str)>> = RefCell::new(HashSet::new());
+    /// Per-face retry/dedup state for served faces requested by document/title text.
+    static DOC_RETRY: RefCell<FetchRetry<(&'static str, &'static str)>> = RefCell::new(FetchRetry::default());
+}
+
+fn now_secs() -> f64 {
+    craft::platform::clock::monotonic_ms() / 1000.0
 }
 
 /// Install a hook so document/title text (`filmcraft_text::fonts::fallback_for`) also triggers
 /// on-demand downloads of matching `SERVED_FONTS` faces, even when the UI itself never draws that
-/// script (for example, a Hindi title in an English UI).
+/// script (for example, a Hindi or Thai title in an English UI). Failed fetches retry with backoff
+/// while keeping in-flight requests deduplicated.
 pub fn install_document_font_hook(ctx: egui::Context) {
     filmcraft_text::fonts::set_missing_char_hook(move |c| {
         let Some(face) = filmcraft_text::fonts::SERVED_FONTS.iter().find(|f| f.covers(c)) else {
             return;
         };
         let key = (face.url, face.integrity);
-        if !DOC_REQUESTED.with(|set| set.borrow_mut().insert(key)) {
+        if !DOC_RETRY.with(|retry| retry.borrow_mut().begin(key, now_secs())) {
             return;
         }
         let ctx = ctx.clone();
         wasm_bindgen_futures::spawn_local(async move {
             match fetch_bytes(face.url, face.integrity, FETCH_TIMEOUT_MS).await {
                 Ok(bytes) => {
+                    DOC_RETRY.with(|retry| retry.borrow_mut().finish_ok(key));
                     register_document_font(&bytes);
                     ctx.request_repaint();
                 }
                 Err(e) => {
-                    log::warn!("web document font fetch failed for {}: {e}", face.url);
+                    let delay = DOC_RETRY.with(|retry| retry.borrow_mut().finish_err(key, now_secs()));
+                    log::warn!("web document font fetch failed for {} (retrying in {delay}s): {e}", face.url);
+                    let ms = (delay * 1000.0).ceil().clamp(0.0, f64::from(i32::MAX)) as i32;
+                    crate::fs::sleep(ms).await;
+                    ctx.request_repaint();
                 }
             }
         });
@@ -58,7 +68,10 @@ impl FontFetcher for BrowserFetcher {
             match &result {
                 // Also register fetched bytes in the text engine's font database so titles/captions
                 // can fall back to them once loaded by the UI.
-                Ok(bytes) => register_document_font(bytes),
+                Ok(bytes) => {
+                    DOC_RETRY.with(|retry| retry.borrow_mut().finish_ok((url, integrity)));
+                    register_document_font(bytes);
+                }
                 Err(e) => log::warn!("web UI font fetch failed for {url}: {e}"),
             }
             done(result);
@@ -66,7 +79,7 @@ impl FontFetcher for BrowserFetcher {
     }
 
     fn now(&self) -> f64 {
-        craft::platform::clock::monotonic_ms() / 1000.0
+        now_secs()
     }
 
     fn after(&self, seconds: f64, wake: FetchWake) {

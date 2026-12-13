@@ -682,56 +682,46 @@ mod tests {
         assert!(undrawn.is_empty(), "undrawn: {undrawn:?}");
     }
 
-    /// Hindi text ("नमस्ते दुनिया") resolves through `UiFonts::served_faces` and renders across
-    /// every text family once the fetcher delivers the Devanagari face, with no system fallback.
+    /// Hindi ("नमस्ते दुनिया") and Thai ("สวัสดี") resolve through `UiFonts::served_faces`, keep
+    /// in-flight fetches deduplicated, retry after an initial fetch failure once backoff elapses,
+    /// and render across every text family without reload or system fallback.
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
-    fn hindi_resolves_and_renders_via_served_faces() {
+    fn hindi_and_thai_resolve_and_recover_via_served_faces() {
         use craft::ui::fonts::{FetchDone, FetchWake, FontCandidates as _, SystemCandidates};
         use std::sync::Mutex;
 
-        const HINDI: &str = "नमस्ते दुनिया";
-        const URL: &str = "fonts/ui/noto-sans-devanagari/NotoSansDevanagari-Regular.ttf";
         /// Coverage descriptor covering every Unicode scalar (as used in craft-ui's served-face tests).
         const ALL_COVERAGE: &[u8] = &[0, 0xFF, 0xFF, 0x43];
 
-        let bytes: Vec<u8> = if let Some(face) = CRAFT_FACES.iter().find(|f| f.scripts.contains(&"Deva")) {
-            face.bytes.to_vec()
-        } else {
-            let Some(bytes) = SystemCandidates
-                .files("Deva", None)
-                .into_iter()
-                .filter_map(|p| std::fs::read(p).ok())
-                .find(|b| filmcraft_text::fonts::bytes_cover_text(b, HINDI))
-            else {
-                eprintln!("skipped: no craft-fonts or system Devanagari font covering test text");
-                return;
-            };
-            bytes
-        };
-
-        let served: &'static [ServedFace] = Box::leak(Box::new([ServedFace {
-            family: "Noto Sans Devanagari",
-            style: "Regular",
-            scripts: &["Deva"],
-            index: 0,
-            url: URL,
-            size: bytes.len() as u64,
-            integrity: "",
-            coverage: ALL_COVERAGE,
-        }]));
-
         struct FakeFetcher {
             bytes: Vec<u8>,
+            now: Mutex<f64>,
             requested: Mutex<Vec<&'static str>>,
             pending: Mutex<Vec<FetchDone>>,
+            wakes: Mutex<Vec<FetchWake>>,
         }
         impl FakeFetcher {
+            fn fail_all(&self) {
+                let pending = std::mem::take(&mut *self.pending.lock().expect("lock pending"));
+                for done in pending {
+                    done(Err("HTTP 503".into()));
+                }
+            }
             fn deliver_all(&self) {
                 let pending = std::mem::take(&mut *self.pending.lock().expect("lock pending"));
                 for done in pending {
                     done(Ok(self.bytes.clone()));
                 }
+            }
+            fn fire_wakes(&self) {
+                let wakes = std::mem::take(&mut *self.wakes.lock().expect("lock wakes"));
+                for wake in wakes {
+                    wake();
+                }
+            }
+            fn request_count(&self, url: &str) -> usize {
+                self.requested.lock().expect("lock requested").iter().filter(|u| **u == url).count()
             }
         }
         impl FontFetcher for FakeFetcher {
@@ -742,31 +732,81 @@ mod tests {
                 self.pending.lock().expect("lock pending").push(done);
             }
             fn now(&self) -> f64 {
-                0.0
+                *self.now.lock().expect("lock now")
             }
             fn after(&self, _seconds: f64, wake: FetchWake) {
-                wake();
+                self.wakes.lock().expect("lock wakes").push(wake);
             }
         }
 
-        let no_system: Arc<dyn egui::FontProvider> = Arc::new(|_: &egui::FallbackRequest<'_>| -> Option<egui::FontInsert> { None });
-        let fetcher = Arc::new(FakeFetcher { bytes, requested: Mutex::new(Vec::new()), pending: Mutex::new(Vec::new()) });
-        let source = FontSource { craft: &[], served, system: Some(no_system), fetcher: Some(Arc::clone(&fetcher) as Arc<dyn FontFetcher>) };
+        let cases = [
+            ("Noto Sans Devanagari", "Deva", "fonts/ui/noto-sans-devanagari/NotoSansDevanagari-Regular.ttf", "नमस्ते दुनिया", 'न'),
+            ("Noto Sans Thai", "Thai", "fonts/ui/noto-sans-thai/NotoSansThai.ttf", "สวัสดี", 'ส'),
+        ];
 
-        // First verify the stack maps Hindi characters to the served Devanagari face.
-        let stack = source.fonts(&I18nScripts, "en").stack();
-        let downloads = stack.downloads_for(&FontRef::proportional(), 'न');
-        assert!(downloads.iter().any(|f| f.url == URL), "expected {URL} in {downloads:?}");
+        for (family, script, url, text, probe) in cases {
+            let bytes: Vec<u8> = if let Some(face) = CRAFT_FACES.iter().find(|f| f.scripts.contains(&script)) {
+                face.bytes.to_vec()
+            } else {
+                let Some(bytes) = SystemCandidates
+                    .files(script, None)
+                    .into_iter()
+                    .filter_map(|p| std::fs::read(p).ok())
+                    .find(|b| filmcraft_text::fonts::bytes_cover_text(b, text))
+                else {
+                    eprintln!("skipped {script}: no craft-fonts or system font covering {text}");
+                    continue;
+                };
+                bytes
+            };
 
-        // Then verify installing with the fetcher queues the download and renders all of
-        // "नमस्ते दुनिया" once delivered between frames.
-        let ctx = egui::Context::default();
-        source.fonts(&I18nScripts, "en").install(&ctx);
-        let _ = undrawn(&ctx, HINDI);
-        assert!(fetcher.requested.lock().expect("lock requested").contains(&URL), "expected {URL} to be fetched");
-        fetcher.deliver_all();
-        let undrawn = undrawn(&ctx, HINDI);
-        assert!(undrawn.is_empty(), "undrawn: {undrawn:?}");
+            let served: &'static [ServedFace] = Box::leak(Box::new([ServedFace {
+                family,
+                style: "Regular",
+                scripts: Box::leak(Box::new([script])),
+                index: 0,
+                url,
+                size: bytes.len() as u64,
+                integrity: "",
+                coverage: ALL_COVERAGE,
+            }]));
+
+            let no_system: Arc<dyn egui::FontProvider> = Arc::new(|_: &egui::FallbackRequest<'_>| -> Option<egui::FontInsert> { None });
+            let fetcher = Arc::new(FakeFetcher {
+                bytes,
+                now: Mutex::new(0.0),
+                requested: Mutex::new(Vec::new()),
+                pending: Mutex::new(Vec::new()),
+                wakes: Mutex::new(Vec::new()),
+            });
+            let source = FontSource { craft: &[], served, system: Some(no_system), fetcher: Some(Arc::clone(&fetcher) as Arc<dyn FontFetcher>) };
+
+            let stack = source.fonts(&I18nScripts, "en").stack();
+            let downloads = stack.downloads_for(&FontRef::proportional(), probe);
+            assert!(downloads.iter().any(|f| f.url == url), "{script}: expected {url} in {downloads:?}");
+
+            let ctx = egui::Context::default();
+            source.fonts(&I18nScripts, "en").install(&ctx);
+
+            // First render queues one deduplicated fetch; while in flight it is not re-requested.
+            assert!(!undrawn(&ctx, text).is_empty(), "{script}: expected missing glyphs before fetch");
+            assert_eq!(fetcher.request_count(url), 1, "{script}: expected single in-flight request");
+
+            // Fail the first fetch; before backoff elapses no retry fires.
+            fetcher.fail_all();
+            *fetcher.now.lock().expect("lock now") = 1.0;
+            assert!(!undrawn(&ctx, text).is_empty(), "{script}: expected missing glyphs after failed fetch");
+            assert_eq!(fetcher.request_count(url), 1, "{script}: must not retry before backoff elapses");
+
+            // Advance past backoff, fire scheduled wake, retry succeeds, and text recovers without reload.
+            *fetcher.now.lock().expect("lock now") = 2.0;
+            fetcher.fire_wakes();
+            let _ = undrawn(&ctx, text);
+            assert_eq!(fetcher.request_count(url), 2, "{script}: expected retry after backoff");
+            fetcher.deliver_all();
+            let missing = undrawn(&ctx, text);
+            assert!(missing.is_empty(), "{script}: undrawn after retry: {missing:?}");
+        }
     }
 
     #[test]

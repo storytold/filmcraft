@@ -455,6 +455,66 @@ pub fn set_missing_char_hook(hook: impl Fn(char) + Send + Sync + 'static) {
     let _ = missing_char_hook().set(Box::new(hook));
 }
 
+/// Per-face retry state with exponential backoff for on-demand font fetches.
+/// Keeps requests deduplicated while in flight, suppresses re-fetching once loaded,
+/// and retries failed faces after `2s, 4s, 8s, ...` capped at `600s`.
+#[derive(Debug)]
+pub struct FetchRetry<K> {
+    states: std::collections::HashMap<K, FetchState>,
+}
+
+#[derive(Debug, Clone, Copy)]
+enum FetchState {
+    InFlight,
+    Loaded,
+    Failed { attempts: u32, retry_at: f64 },
+}
+
+impl<K> Default for FetchRetry<K> {
+    fn default() -> Self {
+        Self { states: std::collections::HashMap::new() }
+    }
+}
+
+impl<K: Eq + std::hash::Hash> FetchRetry<K> {
+    /// Initial retry delay after a failed fetch (seconds).
+    pub const RETRY_FIRST_SECS: f64 = 2.0;
+    /// Maximum retry delay after repeated failures (seconds).
+    pub const RETRY_MAX_SECS: f64 = 600.0;
+    const MAX_DOUBLINGS: u32 = 16;
+
+    /// Returns `true` and marks `key` as in flight if it should be fetched at time `now` (seconds).
+    /// Returns `false` if already in flight, already loaded, or waiting for its retry backoff.
+    pub fn begin(&mut self, key: K, now: f64) -> bool {
+        match self.states.get(&key) {
+            Some(FetchState::InFlight | FetchState::Loaded) => false,
+            Some(FetchState::Failed { retry_at, .. }) if now < *retry_at => false,
+            _ => {
+                self.states.insert(key, FetchState::InFlight);
+                true
+            }
+        }
+    }
+
+    /// Mark `key` as successfully loaded so it is not requested again.
+    pub fn finish_ok(&mut self, key: K) {
+        self.states.insert(key, FetchState::Loaded);
+    }
+
+    /// Record a failed fetch for `key` at time `now` (seconds) and return the backoff delay before
+    /// the next retry is allowed.
+    pub fn finish_err(&mut self, key: K, now: f64) -> f64 {
+        let attempts = match self.states.get(&key) {
+            Some(FetchState::Failed { attempts, .. }) => attempts.saturating_add(1),
+            _ => 1,
+        };
+        let exp = i32::try_from(attempts.saturating_sub(1).min(Self::MAX_DOUBLINGS)).unwrap_or(0);
+        let delay = (Self::RETRY_FIRST_SECS * 2f64.powi(exp)).min(Self::RETRY_MAX_SECS);
+        self.states.insert(key, FetchState::Failed { attempts, retry_at: now + delay });
+        delay
+    }
+}
+
 /// Whether any face in the font file bytes covers every character of `text`.
 pub fn bytes_cover_text(bytes: &[u8], text: &str) -> bool {
     for index in 0..64u32 {
@@ -803,5 +863,38 @@ mod tests {
         assert!(f.data().is_some());
         assert!(f.bytes.get().is_some());
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn fetch_retry_deduplicates_in_flight_and_backs_off_after_failure() {
+        let mut retry = FetchRetry::default();
+        let hindi = "fonts/ui/noto-sans-devanagari/NotoSansDevanagari-Regular.ttf";
+        let thai = "fonts/ui/noto-sans-thai/NotoSansThai.ttf";
+
+        // Deduplicated while in flight.
+        assert!(retry.begin(hindi, 0.0));
+        assert!(!retry.begin(hindi, 0.5));
+        assert!(retry.begin(thai, 0.5));
+        assert!(!retry.begin(thai, 0.6));
+
+        // First failure waits 2s before retry.
+        assert_eq!(retry.finish_err(hindi, 1.0), 2.0);
+        assert!(!retry.begin(hindi, 2.9));
+        assert!(retry.begin(hindi, 3.0));
+        assert!(!retry.begin(hindi, 3.1));
+
+        // Recovery succeeds and prevents further fetches.
+        retry.finish_ok(hindi);
+        assert!(!retry.begin(hindi, 100.0));
+
+        // Thai backs off cleanly (2s, 4s, ... capped at 600s) then recovers.
+        assert_eq!(retry.finish_err(thai, 1.0), 2.0);
+        assert!(!retry.begin(thai, 2.5));
+        assert!(retry.begin(thai, 3.0));
+        assert_eq!(retry.finish_err(thai, 3.0), 4.0);
+        assert!(!retry.begin(thai, 6.9));
+        assert!(retry.begin(thai, 7.0));
+        retry.finish_ok(thai);
+        assert!(!retry.begin(thai, 1000.0));
     }
 }
