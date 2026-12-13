@@ -105,6 +105,8 @@ fn the_hdr_probe_registry_follows_its_probes() {
     fn probe() -> bool {
         HERE.load(Ordering::SeqCst)
     }
+    // Serialised with the other probe tests; the guard clears HERE on exit, even a panic's.
+    let _probes = crate::registry::ProbeTestGuard::hold(&[&HERE]);
     // a format nothing registered a probe for is never HDR; registering twice is harmless
     assert!(!hdr_available(Format::ProRes));
     register_hdr_probe(Format::ProRes, probe);
@@ -113,8 +115,6 @@ fn the_hdr_probe_registry_follows_its_probes() {
     HERE.store(true, Ordering::SeqCst);
     assert!(hdr_available(Format::ProRes));
     assert!(!hdr_available(Format::DnxHr), "probes are per format");
-    HERE.store(false, Ordering::SeqCst);
-    assert!(!hdr_available(Format::ProRes));
 }
 
 #[test]

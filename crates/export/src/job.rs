@@ -970,6 +970,8 @@ mod tests {
         fn probe() -> bool {
             HERE.load(Ordering::SeqCst)
         }
+        // Serialised with the other probe tests; the guard clears HERE on exit, even a panic's.
+        let _probes = crate::registry::ProbeTestGuard::hold(&[&HERE]);
         crate::register_format_probe(Format::Av1, probe);
         let av1 = ExportSettings { format: Format::Av1, bitrate_kbps: 4000, ..Default::default() };
         let summary = |s: &ExportSettings| s.summary(1440, 1080, FrameRate::FPS_24, 48_000, FrameRate::FPS_24.tick_of(1)).video;
@@ -999,7 +1001,6 @@ mod tests {
             assert!(text.contains("software encoder") && !text.contains("hardware encoder"), "{text}");
             assert!(!s.av1_uses_hardware());
         }
-        HERE.store(false, Ordering::SeqCst);
     }
 
     #[test]

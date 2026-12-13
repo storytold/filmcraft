@@ -1422,6 +1422,9 @@ fn a_time_left_reads_like_a_clock() {
 
 #[test]
 fn av1_is_an_mp4_format_with_builtin_encoder() {
+    // Reads process-wide AV1 probes (the summary's encoder, CQP's refusal): serialised with the
+    // tests that register or drive them (no flags of its own).
+    let _probes = crate::registry::ProbeTestGuard::hold(&[]);
     for name in ["av1", "AV1", "av01"] {
         assert_eq!(Format::from_name(name), Some(Format::Av1), "{name}");
     }
@@ -1489,6 +1492,8 @@ fn hdr_av1_validation_uses_the_effective_encoder_not_machine_capability() {
     fn hdr_probe() -> bool {
         HDR.load(Ordering::SeqCst)
     }
+    // Serialised with the other probe tests; the guard clears both flags on exit, even a panic's.
+    let _probes = crate::registry::ProbeTestGuard::hold(&[&HARDWARE, &HDR]);
     register_format_probe(Format::Av1, hardware_probe);
     register_hdr_probe(Format::Av1, hdr_probe);
     HARDWARE.store(true, Ordering::SeqCst);
@@ -1548,9 +1553,6 @@ fn hdr_av1_validation_uses_the_effective_encoder_not_machine_capability() {
     assert!(sdr_crf.validate().is_ok(), "{:?}", sdr_crf.validate().err());
     let offered = sdr_crf.summary(1440, 1080, FrameRate::FPS_24, 48_000, FrameRate::FPS_24.tick_of(1)).video;
     assert!(offered.contains("AV1 Main (software encoder)") && offered.contains("CRF"), "{offered}");
-
-    HARDWARE.store(false, Ordering::SeqCst);
-    HDR.store(false, Ordering::SeqCst);
 }
 
 /// A software AV1 export is a real MP4 stream, not just muxed packets: every sample decodes
@@ -1647,6 +1649,8 @@ fn h265_is_a_format_that_needs_a_registered_encoder() {
     fn probe() -> bool {
         HERE.load(Ordering::SeqCst)
     }
+    // Serialised with the other probe tests; the guard clears HERE on exit, even a panic's.
+    let _probes = crate::registry::ProbeTestGuard::hold(&[&HERE]);
     assert!(!available(Format::Hevc), "nothing registered an encoder for it");
     // and an export says so, honestly
     let (p, seq, m) = matte([0.0, 0.0, 1.0, 1.0], 160, 90, None);
@@ -1658,8 +1662,6 @@ fn h265_is_a_format_that_needs_a_registered_encoder() {
     assert!(!available(Format::Hevc));
     HERE.store(true, Ordering::SeqCst);
     assert!(available(Format::Hevc));
-    HERE.store(false, Ordering::SeqCst);
-    assert!(!available(Format::Hevc));
 }
 
 #[test]
@@ -2405,6 +2407,8 @@ fn a_leftover_multiplexer_does_not_steer_other_formats() {
 
 #[test]
 fn cqp_validation_rejection_and_summary() {
+    // Serialised with the other probe tests (no flags of its own: the probes below always say yes).
+    let _probes = crate::registry::ProbeTestGuard::hold(&[]);
     // 1. "cqp" round-trips through serde
     let json_str = r#"{"bitrateMode":"cqp","qp":28,"multipass":true,"spatialAq":true,"lookahead":16}"#;
     let s: ExportSettings = serde_json::from_str(json_str).expect("deserialize cqp settings");
@@ -2449,6 +2453,45 @@ fn cqp_validation_rejection_and_summary() {
     assert!(s_hevc.validate().is_ok(), "H.265 CQP should validate with HardwareEncoding::Off (panel hides the toggle)");
     let summary_hevc = s_hevc.summary(1920, 1080, FrameRate::FPS_25, 48_000, Tick(10 * TICKS_PER_SECOND));
     assert!(summary_hevc.video.contains("QP 30"), "{}", summary_hevc.video);
+}
+
+/// CQP is offered only where the hardware AV1 encoder is the one that runs: a probe saying the
+/// machine has AV1 hardware and takes CQP is not enough when non-square pixels send the export
+/// to the software encoder, which has no CQP.
+#[test]
+fn cqp_av1_validation_follows_the_effective_encoder() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static HARDWARE: AtomicBool = AtomicBool::new(false);
+    static CQP: AtomicBool = AtomicBool::new(false);
+    fn hardware_probe() -> bool {
+        HARDWARE.load(Ordering::SeqCst)
+    }
+    fn cqp_probe() -> bool {
+        CQP.load(Ordering::SeqCst)
+    }
+    // Serialised with the other probe tests; the guard clears both flags on exit, even a panic's.
+    let _probes = crate::registry::ProbeTestGuard::hold(&[&HARDWARE, &CQP]);
+    register_format_probe(Format::Av1, hardware_probe);
+    register_cqp_probe(Format::Av1, cqp_probe);
+    HARDWARE.store(true, Ordering::SeqCst);
+    CQP.store(true, Ordering::SeqCst);
+
+    // Square pixels on a machine with AV1 hardware and CQP: the hardware encoder runs.
+    let square = ExportSettings { format: Format::Av1, bitrate_mode: BitrateMode::Cqp, ..Default::default() };
+    assert!(square.av1_uses_hardware());
+    assert!(square.validate().is_ok(), "{:?}", square.validate().err());
+    let offered = square.summary(1440, 1080, FrameRate::FPS_24, 48_000, FrameRate::FPS_24.tick_of(1)).video;
+    assert!(offered.contains("hardware encoder"), "{offered}");
+
+    // 4:3 pixels are the software encoder's: validation rejects CQP before `make_venc` could,
+    // and the summary names the software encoder, never the hardware one.
+    let non_square = ExportSettings { pixel_aspect: Some((4, 3)), ..square.clone() };
+    assert!(!non_square.av1_uses_hardware());
+    let e = non_square.validate().unwrap_err();
+    assert!(e.to_string().contains("does not support CQP"), "{e}");
+    assert!(e.to_string().contains("non-square"), "{e}");
+    let offered = non_square.summary(1440, 1080, FrameRate::FPS_24, 48_000, FrameRate::FPS_24.tick_of(1)).video;
+    assert!(offered.contains("software encoder") && !offered.contains("hardware encoder"), "{offered}");
 }
 
 #[cfg(unix)]

@@ -592,7 +592,18 @@ impl ExportSettings {
             }
         }
         if self.bitrate_mode == BitrateMode::Cqp {
-            if (self.format == Format::H264 && self.hardware_encoding == HardwareEncoding::Off) || !crate::cqp_available(self.format) {
+            // CQP is the hardware encoder's mode: the machine's probe must say its encoder takes
+            // CQP, and for AV1 the settings must reach that hardware encoder too. Non-square
+            // pixels are the software encoder's, and the software AV1 encoder has no CQP.
+            if self.format == Format::Av1 && crate::hardware_available(Format::Av1) && self.pixel_aspect.is_some_and(|(n, d)| n != d) {
+                return Err(ExportError::Unsupported(
+                    "AV1 export with non-square pixels uses the software encoder, which does not support CQP: choose CBR, VBR or CRF, or square pixels".into(),
+                ));
+            }
+            if (self.format == Format::H264 && self.hardware_encoding == HardwareEncoding::Off)
+                || !crate::cqp_available(self.format)
+                || (self.format == Format::Av1 && !self.av1_uses_hardware())
+            {
                 return Err(ExportError::Unsupported(format!(
                     "{} export does not support CQP (constant quantizer) without an active hardware encoder: choose CBR or VBR",
                     self.format.label()
