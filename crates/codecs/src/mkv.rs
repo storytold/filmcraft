@@ -595,7 +595,7 @@ impl MkvSource {
             };
             ventry = sample_entry(&t.codec, &t.codec_private, t.video.as_ref(), w as u16, h as u16);
             // as the decoder gets it: lacing split, stripped headers put back
-            let first_sample_size = t.samples.first().map_or(0, |s| u64::from(s.size));
+            let first_sample_size = t.sample_size(0).unwrap_or(0);
             let first_sample = || {
                 file.read_sample(&bytes, i, 0).map_err(|e| match e {
                     filmcraft_matroska::Error::Io(e) => e,

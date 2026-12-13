@@ -534,6 +534,36 @@ fn a_first_sample_over_the_size_limit_is_never_read() {
     assert_eq!(read(MAX_SAMPLE_BYTES), (pq, true), "one the size of the limit is read");
 }
 
+/// A Matroska track can leave the bytes that all its samples begin with out of the file. The sample
+/// read has them, so they count towards the limit.
+#[test]
+fn bytes_left_out_of_the_file_count_towards_the_size_limit() {
+    let (hvcc, sample) = picture(16, false, true);
+    let (left_out, stored) = sample.split_at(4);
+    // ContentEncodings > ContentEncoding > ContentCompression > ContentCompAlgo 3, ContentCompSettings
+    let comp = [&[0x42, 0x54, 0x81, 3, 0x42, 0x55, 0x84][..], left_out].concat();
+    let encoding = [&[0x62, 0x40, 0x80 | (comp.len() as u8 + 3), 0x50, 0x34, 0x80 | comp.len() as u8][..], &comp].concat();
+    let color = |stored: &[u8]| {
+        let record = filmcraft_isobmff::DolbyVisionConfig::new(8, 4, true, false, true, 4).expect("fits");
+        let name = "n".repeat(encoding.len());
+        let movie = one_frame_mkv(hvcc.clone(), (PICTURE.0.into(), PICTURE.1.into()), stored, |spec| {
+            spec.block_addition_mappings = vec![filmcraft_matroska::BlockAdditionMapping::dolby_vision(&record)];
+            spec.name = Some(name.clone());
+        });
+        // the writer has no such element: it takes the place of a track name as long
+        let mut movie = movie.to_vec();
+        let at = movie.windows(name.len()).position(|w| w == name.as_bytes()).expect("the name");
+        assert_eq!(movie[at - 3..at], [0x53, 0x6e, 0x80 | name.len() as u8], "a Name element");
+        movie[at - 3..at - 1].copy_from_slice(&[0x6d, 0x80]);
+        movie[at..at + name.len()].copy_from_slice(&encoding);
+        crate::open_bytes("clip.mkv", movie.into()).expect("open").info().video.clone().expect("video").color
+    };
+    assert_eq!(color(stored), hdr(Transfer::Pq), "the sample is read whole: its SPS states PQ");
+    let mut filled = stored.to_vec();
+    filled.resize(MAX_SAMPLE_BYTES as usize, 0);
+    assert_eq!(color(&filled), hdr(Transfer::Hlg), "over the limit by the bytes left out: the record states HLG");
+}
+
 /// A first sample says its colour whatever it holds around the header: empty units before it, and
 /// after it one that is cut short, as in a file still being written.
 #[test]
