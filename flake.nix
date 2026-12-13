@@ -1,3 +1,12 @@
+# FilmCraft flake: package, overlay, app, dev shell and checks for Linux (x86_64, aarch64).
+#
+# Where tests run: not in `nix build` — `doCheck` is off because the suite needs corpora and a GPU the
+# Nix sandbox cannot provide. The real gate is `cargo xtask ci` (CI and local); the Nix check only
+# evaluates the flake (`nix flake check --no-build --all-systems`, .github/workflows/nix.yml) and,
+# when built, compiles the package and checks the formatting.
+#
+# flake.lock: bumped with `nix flake update` by whoever updates it (nixpkgs; `nix flake update
+# craft-fonts` after the `craft-fonts-ref` in release.yml changes). Nothing bumps it automatically.
 {
   description = "FilmCraft — video editor, a free alternative to Premiere Pro, in pure Rust";
 
@@ -11,7 +20,7 @@
     # scripts have no glyphs. Pinned to the revision the release workflow uses — bump deliberately
     # (`nix flake update craft-fonts`).
     craft-fonts = {
-      url = "github:storytold/craft-fonts/abb83316d96aa59c1cf64784289e378fe9fa5695";
+      url = "github:storytold/craft-fonts/b076417b5880bd4154bd22f00695b1d28c6bea83";
       flake = false;
     };
   };
@@ -28,7 +37,6 @@
       systems = [
         "x86_64-linux"
         "aarch64-linux"
-        "aarch64-darwin"
       ];
 
       # The AppStream metadata carries a release date. The flake source's own commit date is

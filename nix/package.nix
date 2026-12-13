@@ -5,7 +5,8 @@
 #
 # Kept in step with the release workflow (.github/workflows/release.yml) and packaging/:
 #   * `Cargo.lock` drives the dependencies (`cargoLock`), so there is no vendorHash to bump. The
-#     git sources (storytold/craft-libs) are fetched at the revision the lock file pins;
+#     git sources (storytold/craft-libs) are fetched at the revision the lock file
+#     pins (`allowBuiltinFetchGit`);
 #   * the desktop file, hicolor icons, MIME types and AppStream metadata are the same files the
 #     .deb/.rpm ship (packaging/linux/), so `apt` and NixOS users see one identical FilmCraft;
 #   * `CRAFT_FONTS_DIR` embeds the fonts from storytold/craft-fonts (the `craft-fonts` flake input, pinned to
@@ -41,6 +42,10 @@
   libxrandr,
   vulkan-loader,
   libglvnd,
+  # Hardware video decoding: crates/platform/src/vaapi opens libva.so.2 and libva-drm.so.2 with dlopen().
+  # (The VA-API drivers themselves come from the system: on NixOS `hardware.graphics` exports
+  # LIBVA_DRIVERS_PATH.)
+  libva,
   # rfd opens libdbus-1 at run time to reach the xdg-desktop-portal file chooser (Open/Save dialogs).
   dbus,
   # Audio: cpal links ALSA, which reaches PipeWire/PulseAudio through the ALSA plug-ins.
@@ -70,7 +75,8 @@ let
 
   # Libraries the binaries open at run time with dlopen(): nothing links them, so no RPATH points at
   # them. winit loads libwayland-client, libxkbcommon(-x11) and the X11 libraries; wgpu loads the
-  # Vulkan loader or libEGL (libglvnd); rfd loads libdbus-1 for the file chooser portal. NixOS patches the loader to find the drivers in
+  # Vulkan loader or libEGL (libglvnd); rfd loads libdbus-1 for the file chooser portal; the VA-API decoder
+  # loads libva and libva-drm. NixOS patches the loader to find the drivers in
   # /run/opengl-driver. The wrapper below points LD_LIBRARY_PATH here.
   runtimeLibs = lib.optionals isLinux [
     libxkbcommon
@@ -82,6 +88,7 @@ let
     libxrandr
     vulkan-loader
     libglvnd
+    libva
     dbus
   ];
 
@@ -101,7 +108,12 @@ rustPlatform.buildRustPackage {
     # The Nix files are not part of the build: editing them must not rebuild any Rust.
     filter =
       path: _type:
-      !(builtins.elem (baseNameOf path) [
+      let
+        # Relative to the source root, so only the top-level Nix files are dropped (a future
+        # `crates/…/nix/` directory stays in the build).
+        rel = lib.removePrefix "${toString root}/" (toString path);
+      in
+      !(builtins.elem rel [
         "flake.nix"
         "flake.lock"
         "nix"
@@ -159,6 +171,7 @@ rustPlatform.buildRustPackage {
     # Desktop integration: byte-for-byte the files the .deb/.rpm/.AppImage install.
     install -Dm644 packaging/linux/${appId}.desktop $out/share/applications/${appId}.desktop
     install -Dm644 packaging/linux/${appId}.mime.xml $out/share/mime/packages/${appId}.xml
+    mkdir -p $out/share/icons
     cp -r assets/app-icon/hicolor $out/share/icons/
     install -d $out/share/metainfo
     substitute packaging/linux/${appId}.metainfo.xml.in \
@@ -209,7 +222,7 @@ rustPlatform.buildRustPackage {
       asl20
     ];
     sourceProvenance = with lib.sourceTypes; [ fromSource ];
-    platforms = lib.platforms.linux ++ lib.platforms.darwin;
+    platforms = lib.platforms.linux;
     # `nix run` and the desktop entry both start the GUI.
     mainProgram = "filmcraft";
   };
