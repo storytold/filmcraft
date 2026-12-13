@@ -45,6 +45,7 @@ mod palette;
 pub mod panels;
 pub mod paste_media;
 pub mod perf;
+pub mod premiere;
 pub mod presets;
 pub mod previews;
 pub mod prfpset;
@@ -696,6 +697,8 @@ pub struct Session {
     pub log: panels::EventLog,
     /// Media Browser navigation (directory, back / forward history, selected files).
     pub browser: media_browser::BrowserState,
+    /// Expanded Premiere XML + bindings when a `.prproj` is open for native Save (not import).
+    pub premiere_native: Option<std::sync::Arc<premiere::NativeOpen>>,
     /// Nesting depth of [`Session::execute`] (commands that run other commands).
     exec_depth: u32,
     /// Id of the outermost command [`Session::execute`] is running, stored with each undo step
@@ -846,6 +849,7 @@ impl Session {
             memory_probe: None,
             log: Default::default(),
             browser: Default::default(),
+            premiere_native: None,
             exec_depth: 0,
             command_origin: None,
             media_stamps: Default::default(),
@@ -925,7 +929,7 @@ impl Session {
             return;
         }
         if dirty {
-            p.send_dirty(self.project.clone(), self.media.clone(), self.revision, self.path.clone());
+            p.send_dirty(self.project.clone(), self.media.clone(), self.revision, self.path.clone(), self.premiere_native.clone());
         } else {
             p.send_clean();
         }
@@ -1845,6 +1849,8 @@ mod par_tests;
 mod paste_media_tests;
 #[cfg(test)]
 mod place_items_tests;
+#[cfg(test)]
+mod premiere_native_tests;
 #[cfg(test)]
 mod presets_tests;
 #[cfg(test)]

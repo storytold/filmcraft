@@ -39,7 +39,13 @@ mod otio;
 
 mod common;
 mod comp;
+pub mod premiere_native;
 mod timeline_model;
+
+/// Ergonomic path for native `.prproj` open/save helpers.
+pub mod premiere {
+    pub use crate::premiere_native::*;
+}
 pub use craft_audio::essence_pcm as wav;
 #[cfg(test)]
 mod xml;
