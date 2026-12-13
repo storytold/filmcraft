@@ -1395,7 +1395,7 @@ source = "git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed
 dependencies = [
  "craft-audio",
  "craft-automation",
- "craft-behavior",
+ "craft-behavior 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
  "craft-browse",
  "craft-color-ui",
  "craft-control",
@@ -1403,32 +1403,32 @@ dependencies = [
  "craft-develop-model",
  "craft-dialogs",
  "craft-draw",
- "craft-font-catalog",
+ "craft-font-catalog 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
  "craft-font-manager",
  "craft-gpu",
- "craft-host",
- "craft-i18n",
+ "craft-host 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
+ "craft-i18n 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
  "craft-imaging",
  "craft-jsonrpc",
- "craft-keymap",
+ "craft-keymap 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
  "craft-menu",
  "craft-nightly",
  "craft-pages",
- "craft-platform",
+ "craft-platform 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
  "craft-print",
- "craft-quit",
+ "craft-quit 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
  "craft-review",
- "craft-settings",
+ "craft-settings 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
  "craft-table",
  "craft-text",
- "craft-theme",
+ "craft-theme 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
  "craft-theme-store",
  "craft-timeline",
- "craft-ui",
+ "craft-ui 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
  "craft-update",
  "craft-web-api",
  "craft-web-host",
- "craft-window",
+ "craft-window 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
  "egui",
  "toml",
 ]
@@ -1467,6 +1467,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "craft-appkit"
+version = "0.1.0"
+source = "git+https://github.com/RaincloudTheDragon/craft-libs?rev=f2d91aebbf0461f8de598fa59dcb1fa169750118#f2d91aebbf0461f8de598fa59dcb1fa169750118"
+dependencies = [
+ "block2 0.6.2",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "objc2-core-graphics",
+ "objc2-foundation 0.3.2",
+]
+
+[[package]]
 name = "craft-asr"
 version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17#03d4c55bfed1fda498b6ed42949feb09b8062f17"
@@ -1492,15 +1504,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "craft-atomic"
+version = "0.1.0"
+source = "git+https://github.com/RaincloudTheDragon/craft-libs?rev=f2d91aebbf0461f8de598fa59dcb1fa169750118#f2d91aebbf0461f8de598fa59dcb1fa169750118"
+dependencies = [
+ "rustix 1.1.6",
+ "winapi-util",
+]
+
+[[package]]
 name = "craft-audio"
 version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17#03d4c55bfed1fda498b6ed42949feb09b8062f17"
 dependencies = [
- "craft-behavior",
+ "craft-behavior 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
  "craft-media",
- "craft-theme",
- "craft-ui",
- "craft-xml",
+ "craft-theme 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
+ "craft-ui 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
+ "craft-xml 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
  "egui",
  "log",
  "rayon",
@@ -1514,13 +1535,13 @@ version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17#03d4c55bfed1fda498b6ed42949feb09b8062f17"
 dependencies = [
  "base64 0.23.1",
- "craft-behavior",
+ "craft-behavior 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
  "craft-control",
- "craft-host",
- "craft-keymap",
- "craft-platform",
- "craft-theme",
- "craft-ui",
+ "craft-host 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
+ "craft-keymap 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
+ "craft-platform 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
+ "craft-theme 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
+ "craft-ui 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
  "egui",
  "getrandom 0.3.4",
  "hmac 0.12.1",
@@ -1540,12 +1561,31 @@ source = "git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed
 dependencies = [
  "accesskit",
  "bitflags 2.13.2",
- "craft-host",
- "craft-i18n",
- "craft-keymap",
- "craft-theme",
- "craft-tracked",
- "craft-ui-macros",
+ "craft-host 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
+ "craft-i18n 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
+ "craft-keymap 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
+ "craft-theme 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
+ "craft-tracked 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
+ "craft-ui-macros 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
+ "emath",
+ "kurbo",
+ "serde",
+ "smallvec",
+]
+
+[[package]]
+name = "craft-behavior"
+version = "0.1.0"
+source = "git+https://github.com/RaincloudTheDragon/craft-libs?rev=f2d91aebbf0461f8de598fa59dcb1fa169750118#f2d91aebbf0461f8de598fa59dcb1fa169750118"
+dependencies = [
+ "accesskit",
+ "bitflags 2.13.2",
+ "craft-host 0.1.0 (git+https://github.com/RaincloudTheDragon/craft-libs?rev=f2d91aebbf0461f8de598fa59dcb1fa169750118)",
+ "craft-i18n 0.1.0 (git+https://github.com/RaincloudTheDragon/craft-libs?rev=f2d91aebbf0461f8de598fa59dcb1fa169750118)",
+ "craft-keymap 0.1.0 (git+https://github.com/RaincloudTheDragon/craft-libs?rev=f2d91aebbf0461f8de598fa59dcb1fa169750118)",
+ "craft-theme 0.1.0 (git+https://github.com/RaincloudTheDragon/craft-libs?rev=f2d91aebbf0461f8de598fa59dcb1fa169750118)",
+ "craft-tracked 0.1.0 (git+https://github.com/RaincloudTheDragon/craft-libs?rev=f2d91aebbf0461f8de598fa59dcb1fa169750118)",
+ "craft-ui-macros 0.1.0 (git+https://github.com/RaincloudTheDragon/craft-libs?rev=f2d91aebbf0461f8de598fa59dcb1fa169750118)",
  "emath",
  "kurbo",
  "serde",
@@ -1557,15 +1597,15 @@ name = "craft-browse"
 version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17#03d4c55bfed1fda498b6ed42949feb09b8062f17"
 dependencies = [
- "craft-behavior",
- "craft-docpath",
- "craft-host",
- "craft-i18n",
- "craft-keymap",
- "craft-platform",
- "craft-settings",
- "craft-theme",
- "craft-ui",
+ "craft-behavior 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
+ "craft-docpath 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
+ "craft-host 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
+ "craft-i18n 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
+ "craft-keymap 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
+ "craft-platform 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
+ "craft-settings 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
+ "craft-theme 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
+ "craft-ui 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
  "egui",
  "kurbo",
  "serde",
@@ -1577,7 +1617,7 @@ version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17#03d4c55bfed1fda498b6ed42949feb09b8062f17"
 dependencies = [
  "craft-timeline",
- "craft-xml",
+ "craft-xml 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
  "thiserror 2.0.21",
 ]
 
@@ -1595,6 +1635,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "craft-cloud-ui"
+version = "0.1.0"
+source = "git+https://github.com/RaincloudTheDragon/craft-libs?rev=f2d91aebbf0461f8de598fa59dcb1fa169750118#f2d91aebbf0461f8de598fa59dcb1fa169750118"
+dependencies = [
+ "egui",
+]
+
+[[package]]
 name = "craft-cms"
 version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17#03d4c55bfed1fda498b6ed42949feb09b8062f17"
@@ -1607,6 +1655,11 @@ dependencies = [
 name = "craft-codepage"
 version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17#03d4c55bfed1fda498b6ed42949feb09b8062f17"
+
+[[package]]
+name = "craft-codepage"
+version = "0.1.0"
+source = "git+https://github.com/RaincloudTheDragon/craft-libs?rev=f2d91aebbf0461f8de598fa59dcb1fa169750118#f2d91aebbf0461f8de598fa59dcb1fa169750118"
 
 [[package]]
 name = "craft-color"
@@ -1631,16 +1684,16 @@ name = "craft-color-ui"
 version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17#03d4c55bfed1fda498b6ed42949feb09b8062f17"
 dependencies = [
- "craft-behavior",
+ "craft-behavior 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
  "craft-cms",
- "craft-host",
- "craft-i18n",
- "craft-keymap",
- "craft-platform",
- "craft-settings",
- "craft-theme",
- "craft-ui",
- "craft-window",
+ "craft-host 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
+ "craft-i18n 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
+ "craft-keymap 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
+ "craft-platform 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
+ "craft-settings 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
+ "craft-theme 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
+ "craft-ui 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
+ "craft-window 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
  "egui",
  "serde",
  "serde_json",
@@ -1652,10 +1705,10 @@ version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17#03d4c55bfed1fda498b6ed42949feb09b8062f17"
 dependencies = [
  "craft-ai-agents",
- "craft-atomic",
+ "craft-atomic 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
  "craft-control-protocol",
  "craft-flags",
- "craft-platform",
+ "craft-platform 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
  "dirs",
  "log",
  "serde",
@@ -1706,14 +1759,14 @@ version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17#03d4c55bfed1fda498b6ed42949feb09b8062f17"
 dependencies = [
  "block2 0.6.2",
- "craft-appkit",
- "craft-atomic",
- "craft-behavior",
+ "craft-appkit 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
+ "craft-atomic 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
+ "craft-behavior 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
  "craft-browse",
- "craft-host",
- "craft-i18n",
- "craft-platform",
- "craft-ui",
+ "craft-host 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
+ "craft-i18n 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
+ "craft-platform 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
+ "craft-ui 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
  "egui",
  "futures-lite",
  "log",
@@ -1749,6 +1802,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "craft-docpath"
+version = "0.1.0"
+source = "git+https://github.com/RaincloudTheDragon/craft-libs?rev=f2d91aebbf0461f8de598fa59dcb1fa169750118#f2d91aebbf0461f8de598fa59dcb1fa169750118"
+dependencies = [
+ "serde",
+]
+
+[[package]]
 name = "craft-docx"
 version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17#03d4c55bfed1fda498b6ed42949feb09b8062f17"
@@ -1760,7 +1821,7 @@ dependencies = [
  "craft-offcrypto",
  "craft-opc",
  "craft-wordmodel",
- "craft-xml",
+ "craft-xml 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
  "log",
  "quick-xml 0.41.0",
  "thiserror 2.0.21",
@@ -1781,14 +1842,14 @@ name = "craft-draw"
 version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17#03d4c55bfed1fda498b6ed42949feb09b8062f17"
 dependencies = [
- "craft-behavior",
+ "craft-behavior 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
  "craft-color-ui",
- "craft-host",
- "craft-i18n",
- "craft-keymap",
- "craft-settings",
- "craft-theme",
- "craft-ui",
+ "craft-host 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
+ "craft-i18n 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
+ "craft-keymap 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
+ "craft-settings 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
+ "craft-theme 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
+ "craft-ui 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
  "egui",
  "kurbo",
  "serde",
@@ -1801,7 +1862,7 @@ version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17#03d4c55bfed1fda498b6ed42949feb09b8062f17"
 dependencies = [
  "chrono",
- "craft-xml",
+ "craft-xml 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
  "kurbo",
  "log",
  "serde",
@@ -1845,7 +1906,7 @@ name = "craft-flags"
 version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17#03d4c55bfed1fda498b6ed42949feb09b8062f17"
 dependencies = [
- "craft-atomic",
+ "craft-atomic 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
  "dirs",
  "toml_edit",
 ]
@@ -1867,18 +1928,32 @@ dependencies = [
 ]
 
 [[package]]
+name = "craft-font-catalog"
+version = "0.1.0"
+source = "git+https://github.com/RaincloudTheDragon/craft-libs?rev=f2d91aebbf0461f8de598fa59dcb1fa169750118#f2d91aebbf0461f8de598fa59dcb1fa169750118"
+dependencies = [
+ "harfrust 0.13.3",
+ "kurbo",
+ "skrifa 0.47.0",
+ "thiserror 2.0.21",
+ "unicode-bidi",
+ "unicode-segmentation",
+ "windows-registry",
+]
+
+[[package]]
 name = "craft-font-manager"
 version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17#03d4c55bfed1fda498b6ed42949feb09b8062f17"
 dependencies = [
- "craft-behavior",
- "craft-font-catalog",
+ "craft-behavior 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
+ "craft-font-catalog 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
  "craft-font-store",
- "craft-fonts-build",
- "craft-host",
- "craft-i18n",
- "craft-theme",
- "craft-ui",
+ "craft-fonts-build 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
+ "craft-host 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
+ "craft-i18n 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
+ "craft-theme 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
+ "craft-ui 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
  "egui",
  "log",
  "serde",
@@ -1901,8 +1976,8 @@ version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17#03d4c55bfed1fda498b6ed42949feb09b8062f17"
 dependencies = [
  "cap-primitives",
- "craft-atomic",
- "craft-font-catalog",
+ "craft-atomic 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
+ "craft-font-catalog 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
  "craft-font-os-windows",
  "flate2",
  "log",
@@ -1922,6 +1997,11 @@ dependencies = [
 name = "craft-fonts-build"
 version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17#03d4c55bfed1fda498b6ed42949feb09b8062f17"
+
+[[package]]
+name = "craft-fonts-build"
+version = "0.1.0"
+source = "git+https://github.com/RaincloudTheDragon/craft-libs?rev=f2d91aebbf0461f8de598fa59dcb1fa169750118#f2d91aebbf0461f8de598fa59dcb1fa169750118"
 
 [[package]]
 name = "craft-frame"
@@ -1944,11 +2024,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "craft-geom"
+version = "0.1.0"
+source = "git+https://github.com/RaincloudTheDragon/craft-libs?rev=f2d91aebbf0461f8de598fa59dcb1fa169750118#f2d91aebbf0461f8de598fa59dcb1fa169750118"
+dependencies = [
+ "kurbo",
+ "serde",
+]
+
+[[package]]
 name = "craft-gpu"
 version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17#03d4c55bfed1fda498b6ed42949feb09b8062f17"
 dependencies = [
- "craft-atomic",
+ "craft-atomic 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
  "eframe",
  "egui-wgpu",
  "log",
@@ -1973,7 +2062,7 @@ version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17#03d4c55bfed1fda498b6ed42949feb09b8062f17"
 dependencies = [
  "bitflags 2.13.2",
- "craft-i18n",
+ "craft-i18n 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
  "egui",
  "serde",
  "toml",
@@ -1982,9 +2071,52 @@ dependencies = [
 ]
 
 [[package]]
+name = "craft-host"
+version = "0.1.0"
+source = "git+https://github.com/RaincloudTheDragon/craft-libs?rev=f2d91aebbf0461f8de598fa59dcb1fa169750118#f2d91aebbf0461f8de598fa59dcb1fa169750118"
+dependencies = [
+ "bitflags 2.13.2",
+ "craft-i18n 0.1.0 (git+https://github.com/RaincloudTheDragon/craft-libs?rev=f2d91aebbf0461f8de598fa59dcb1fa169750118)",
+ "egui",
+ "serde",
+ "toml",
+ "web-time",
+]
+
+[[package]]
 name = "craft-i18n"
 version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17#03d4c55bfed1fda498b6ed42949feb09b8062f17"
+dependencies = [
+ "brotli",
+ "brotli-decompressor",
+ "chrono",
+ "fixed_decimal",
+ "icu_calendar",
+ "icu_collator",
+ "icu_datetime",
+ "icu_decimal",
+ "icu_locale_core",
+ "icu_locale_fallback",
+ "icu_normalizer",
+ "icu_plurals",
+ "icu_properties",
+ "icu_provider",
+ "icu_provider_adapters",
+ "icu_provider_blob",
+ "icu_time",
+ "log",
+ "objc2-foundation 0.3.2",
+ "sys-locale",
+ "unicode-bidi",
+ "windows-registry",
+ "writeable",
+]
+
+[[package]]
+name = "craft-i18n"
+version = "0.1.0"
+source = "git+https://github.com/RaincloudTheDragon/craft-libs?rev=f2d91aebbf0461f8de598fa59dcb1fa169750118#f2d91aebbf0461f8de598fa59dcb1fa169750118"
 dependencies = [
  "brotli",
  "brotli-decompressor",
@@ -2044,16 +2176,16 @@ name = "craft-imaging"
 version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17#03d4c55bfed1fda498b6ed42949feb09b8062f17"
 dependencies = [
- "craft-behavior",
+ "craft-behavior 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
  "craft-color",
  "craft-color-ui",
  "craft-develop-model",
- "craft-host",
- "craft-i18n",
- "craft-keymap",
+ "craft-host 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
+ "craft-i18n 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
+ "craft-keymap 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
  "craft-naming",
- "craft-theme",
- "craft-ui",
+ "craft-theme 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
+ "craft-ui 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
  "egui",
  "kurbo",
  "serde",
@@ -2082,11 +2214,26 @@ name = "craft-keymap"
 version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17#03d4c55bfed1fda498b6ed42949feb09b8062f17"
 dependencies = [
- "craft-host",
- "craft-i18n",
- "craft-tracked",
- "craft-ui-macros",
- "craft-xml",
+ "craft-host 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
+ "craft-i18n 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
+ "craft-tracked 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
+ "craft-ui-macros 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
+ "craft-xml 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
+ "egui",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "craft-keymap"
+version = "0.1.0"
+source = "git+https://github.com/RaincloudTheDragon/craft-libs?rev=f2d91aebbf0461f8de598fa59dcb1fa169750118#f2d91aebbf0461f8de598fa59dcb1fa169750118"
+dependencies = [
+ "craft-host 0.1.0 (git+https://github.com/RaincloudTheDragon/craft-libs?rev=f2d91aebbf0461f8de598fa59dcb1fa169750118)",
+ "craft-i18n 0.1.0 (git+https://github.com/RaincloudTheDragon/craft-libs?rev=f2d91aebbf0461f8de598fa59dcb1fa169750118)",
+ "craft-tracked 0.1.0 (git+https://github.com/RaincloudTheDragon/craft-libs?rev=f2d91aebbf0461f8de598fa59dcb1fa169750118)",
+ "craft-ui-macros 0.1.0 (git+https://github.com/RaincloudTheDragon/craft-libs?rev=f2d91aebbf0461f8de598fa59dcb1fa169750118)",
+ "craft-xml 0.1.0 (git+https://github.com/RaincloudTheDragon/craft-libs?rev=f2d91aebbf0461f8de598fa59dcb1fa169750118)",
  "egui",
  "serde",
  "serde_json",
@@ -2097,7 +2244,7 @@ name = "craft-math"
 version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17#03d4c55bfed1fda498b6ed42949feb09b8062f17"
 dependencies = [
- "craft-xml",
+ "craft-xml 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
  "roxmltree",
  "serde",
 ]
@@ -2132,14 +2279,14 @@ name = "craft-menu"
 version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17#03d4c55bfed1fda498b6ed42949feb09b8062f17"
 dependencies = [
- "craft-behavior",
- "craft-host",
- "craft-i18n",
- "craft-keymap",
- "craft-quit",
- "craft-theme",
- "craft-ui",
- "craft-window",
+ "craft-behavior 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
+ "craft-host 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
+ "craft-i18n 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
+ "craft-keymap 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
+ "craft-quit 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
+ "craft-theme 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
+ "craft-ui 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
+ "craft-window 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
  "egui",
  "serde",
  "serde_json",
@@ -2182,7 +2329,7 @@ dependencies = [
  "aes 0.9.4",
  "base64 0.23.1",
  "craft-cfb",
- "craft-xml",
+ "craft-xml 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
  "getrandom 0.3.4",
  "hmac 0.13.0",
  "sha1",
@@ -2196,7 +2343,7 @@ name = "craft-opc"
 version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17#03d4c55bfed1fda498b6ed42949feb09b8062f17"
 dependencies = [
- "craft-xml",
+ "craft-xml 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
  "craft-zip",
  "log",
  "thiserror 2.0.21",
@@ -2207,11 +2354,11 @@ name = "craft-pages"
 version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17#03d4c55bfed1fda498b6ed42949feb09b8062f17"
 dependencies = [
- "craft-behavior",
- "craft-keymap",
+ "craft-behavior 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
+ "craft-keymap 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
  "craft-text",
- "craft-theme",
- "craft-ui",
+ "craft-theme 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
+ "craft-ui 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
  "egui",
  "kurbo",
  "serde",
@@ -2223,7 +2370,18 @@ name = "craft-pathops"
 version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17#03d4c55bfed1fda498b6ed42949feb09b8062f17"
 dependencies = [
- "craft-geom",
+ "craft-geom 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
+ "kurbo",
+ "linesweeper",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "craft-pathops"
+version = "0.1.0"
+source = "git+https://github.com/RaincloudTheDragon/craft-libs?rev=f2d91aebbf0461f8de598fa59dcb1fa169750118#f2d91aebbf0461f8de598fa59dcb1fa169750118"
+dependencies = [
+ "craft-geom 0.1.0 (git+https://github.com/RaincloudTheDragon/craft-libs?rev=f2d91aebbf0461f8de598fa59dcb1fa169750118)",
  "kurbo",
  "linesweeper",
  "thiserror 2.0.21",
@@ -2261,6 +2419,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "craft-pdf"
+version = "0.1.0"
+source = "git+https://github.com/RaincloudTheDragon/craft-libs?rev=f2d91aebbf0461f8de598fa59dcb1fa169750118#f2d91aebbf0461f8de598fa59dcb1fa169750118"
+dependencies = [
+ "serde",
+]
+
+[[package]]
 name = "craft-platform"
 version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17#03d4c55bfed1fda498b6ed42949feb09b8062f17"
@@ -2270,15 +2436,15 @@ dependencies = [
  "async-io",
  "async-process",
  "clipboard-win",
- "craft-appkit",
- "craft-atomic",
- "craft-docpath",
- "craft-host",
- "craft-i18n",
+ "craft-appkit 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
+ "craft-atomic 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
+ "craft-docpath 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
+ "craft-host 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
+ "craft-i18n 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
  "craft-png",
- "craft-theme",
+ "craft-theme 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
  "craft-wayland",
- "craft-win32",
+ "craft-win32 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
  "fmv-macos-events",
  "futures-lite",
  "getrandom 0.3.4",
@@ -2309,6 +2475,42 @@ dependencies = [
 ]
 
 [[package]]
+name = "craft-platform"
+version = "0.1.0"
+source = "git+https://github.com/RaincloudTheDragon/craft-libs?rev=f2d91aebbf0461f8de598fa59dcb1fa169750118#f2d91aebbf0461f8de598fa59dcb1fa169750118"
+dependencies = [
+ "async-channel",
+ "async-io",
+ "async-process",
+ "craft-appkit 0.1.0 (git+https://github.com/RaincloudTheDragon/craft-libs?rev=f2d91aebbf0461f8de598fa59dcb1fa169750118)",
+ "craft-atomic 0.1.0 (git+https://github.com/RaincloudTheDragon/craft-libs?rev=f2d91aebbf0461f8de598fa59dcb1fa169750118)",
+ "craft-docpath 0.1.0 (git+https://github.com/RaincloudTheDragon/craft-libs?rev=f2d91aebbf0461f8de598fa59dcb1fa169750118)",
+ "craft-host 0.1.0 (git+https://github.com/RaincloudTheDragon/craft-libs?rev=f2d91aebbf0461f8de598fa59dcb1fa169750118)",
+ "craft-i18n 0.1.0 (git+https://github.com/RaincloudTheDragon/craft-libs?rev=f2d91aebbf0461f8de598fa59dcb1fa169750118)",
+ "craft-theme 0.1.0 (git+https://github.com/RaincloudTheDragon/craft-libs?rev=f2d91aebbf0461f8de598fa59dcb1fa169750118)",
+ "futures-lite",
+ "js-sys",
+ "log",
+ "notify",
+ "objc2-app-kit 0.3.2",
+ "objc2-core-foundation",
+ "objc2-core-graphics",
+ "rfd",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "sysinfo",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
+ "web-time",
+ "windows",
+ "x11rb",
+ "xcap",
+ "zbus",
+]
+
+[[package]]
 name = "craft-plist"
 version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17#03d4c55bfed1fda498b6ed42949feb09b8062f17"
@@ -2330,13 +2532,13 @@ name = "craft-print"
 version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17#03d4c55bfed1fda498b6ed42949feb09b8062f17"
 dependencies = [
- "craft-behavior",
- "craft-host",
+ "craft-behavior 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
+ "craft-host 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
  "craft-jpeg",
- "craft-pdf",
+ "craft-pdf 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
  "craft-plist",
- "craft-theme",
- "craft-ui",
+ "craft-theme 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
+ "craft-ui 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
  "craft-winprint-gdi",
  "egui",
  "js-sys",
@@ -2356,7 +2558,7 @@ dependencies = [
 [[package]]
 name = "craft-prproj"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17#03d4c55bfed1fda498b6ed42949feb09b8062f17"
+source = "git+https://github.com/RaincloudTheDragon/craft-libs?rev=f2d91aebbf0461f8de598fa59dcb1fa169750118#f2d91aebbf0461f8de598fa59dcb1fa169750118"
 dependencies = [
  "base64 0.23.1",
  "craft-timeline",
@@ -2392,6 +2594,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "craft-quit"
+version = "0.1.0"
+source = "git+https://github.com/RaincloudTheDragon/craft-libs?rev=f2d91aebbf0461f8de598fa59dcb1fa169750118#f2d91aebbf0461f8de598fa59dcb1fa169750118"
+dependencies = [
+ "dispatch2",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "wasm-bindgen",
+ "web-sys",
+]
+
+[[package]]
 name = "craft-raw"
 version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17#03d4c55bfed1fda498b6ed42949feb09b8062f17"
@@ -2411,13 +2625,13 @@ version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17#03d4c55bfed1fda498b6ed42949feb09b8062f17"
 dependencies = [
  "base64 0.23.1",
- "craft-behavior",
- "craft-host",
- "craft-i18n",
- "craft-keymap",
+ "craft-behavior 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
+ "craft-host 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
+ "craft-i18n 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
+ "craft-keymap 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
  "craft-pages",
- "craft-theme",
- "craft-ui",
+ "craft-theme 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
+ "craft-ui 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
  "egui",
  "image",
  "kurbo",
@@ -2429,8 +2643,25 @@ name = "craft-settings"
 version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17#03d4c55bfed1fda498b6ed42949feb09b8062f17"
 dependencies = [
- "craft-atomic",
- "craft-host",
+ "craft-atomic 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
+ "craft-host 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
+ "dirs",
+ "log",
+ "serde",
+ "serde_json",
+ "toml",
+ "toml_edit",
+ "web-sys",
+ "web-time",
+]
+
+[[package]]
+name = "craft-settings"
+version = "0.1.0"
+source = "git+https://github.com/RaincloudTheDragon/craft-libs?rev=f2d91aebbf0461f8de598fa59dcb1fa169750118#f2d91aebbf0461f8de598fa59dcb1fa169750118"
+dependencies = [
+ "craft-atomic 0.1.0 (git+https://github.com/RaincloudTheDragon/craft-libs?rev=f2d91aebbf0461f8de598fa59dcb1fa169750118)",
+ "craft-host 0.1.0 (git+https://github.com/RaincloudTheDragon/craft-libs?rev=f2d91aebbf0461f8de598fa59dcb1fa169750118)",
  "dirs",
  "log",
  "serde",
@@ -2462,9 +2693,26 @@ name = "craft-svg"
 version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17#03d4c55bfed1fda498b6ed42949feb09b8062f17"
 dependencies = [
- "craft-geom",
- "craft-pathops",
- "craft-xml",
+ "craft-geom 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
+ "craft-pathops 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
+ "craft-xml 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
+ "flate2",
+ "kurbo",
+ "quick-xml 0.41.0",
+ "resvg",
+ "roxmltree",
+ "thiserror 2.0.21",
+ "usvg",
+]
+
+[[package]]
+name = "craft-svg"
+version = "0.1.0"
+source = "git+https://github.com/RaincloudTheDragon/craft-libs?rev=f2d91aebbf0461f8de598fa59dcb1fa169750118#f2d91aebbf0461f8de598fa59dcb1fa169750118"
+dependencies = [
+ "craft-geom 0.1.0 (git+https://github.com/RaincloudTheDragon/craft-libs?rev=f2d91aebbf0461f8de598fa59dcb1fa169750118)",
+ "craft-pathops 0.1.0 (git+https://github.com/RaincloudTheDragon/craft-libs?rev=f2d91aebbf0461f8de598fa59dcb1fa169750118)",
+ "craft-xml 0.1.0 (git+https://github.com/RaincloudTheDragon/craft-libs?rev=f2d91aebbf0461f8de598fa59dcb1fa169750118)",
  "flate2",
  "kurbo",
  "quick-xml 0.41.0",
@@ -2479,10 +2727,10 @@ name = "craft-table"
 version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17#03d4c55bfed1fda498b6ed42949feb09b8062f17"
 dependencies = [
- "craft-behavior",
- "craft-keymap",
- "craft-theme",
- "craft-ui",
+ "craft-behavior 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
+ "craft-keymap 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
+ "craft-theme 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
+ "craft-ui 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
  "egui",
 ]
 
@@ -2491,11 +2739,11 @@ name = "craft-text"
 version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17#03d4c55bfed1fda498b6ed42949feb09b8062f17"
 dependencies = [
- "craft-behavior",
- "craft-host",
- "craft-keymap",
- "craft-theme",
- "craft-ui",
+ "craft-behavior 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
+ "craft-host 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
+ "craft-keymap 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
+ "craft-theme 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
+ "craft-ui 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
  "egui",
  "miniz_oxide 0.8.9",
  "serde",
@@ -2515,6 +2763,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "craft-texture"
+version = "0.1.0"
+source = "git+https://github.com/RaincloudTheDragon/craft-libs?rev=f2d91aebbf0461f8de598fa59dcb1fa169750118#f2d91aebbf0461f8de598fa59dcb1fa169750118"
+dependencies = [
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "craft-tga"
 version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17#03d4c55bfed1fda498b6ed42949feb09b8062f17"
@@ -2528,8 +2784,23 @@ version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17#03d4c55bfed1fda498b6ed42949feb09b8062f17"
 dependencies = [
  "bitflags 2.13.2",
- "craft-tracked",
- "craft-ui-macros",
+ "craft-tracked 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
+ "craft-ui-macros 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
+ "ecolor",
+ "log",
+ "serde",
+ "serde_json",
+ "smallvec",
+]
+
+[[package]]
+name = "craft-theme"
+version = "0.1.0"
+source = "git+https://github.com/RaincloudTheDragon/craft-libs?rev=f2d91aebbf0461f8de598fa59dcb1fa169750118#f2d91aebbf0461f8de598fa59dcb1fa169750118"
+dependencies = [
+ "bitflags 2.13.2",
+ "craft-tracked 0.1.0 (git+https://github.com/RaincloudTheDragon/craft-libs?rev=f2d91aebbf0461f8de598fa59dcb1fa169750118)",
+ "craft-ui-macros 0.1.0 (git+https://github.com/RaincloudTheDragon/craft-libs?rev=f2d91aebbf0461f8de598fa59dcb1fa169750118)",
  "ecolor",
  "log",
  "serde",
@@ -2542,10 +2813,10 @@ name = "craft-theme-store"
 version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17#03d4c55bfed1fda498b6ed42949feb09b8062f17"
 dependencies = [
- "craft-atomic",
- "craft-behavior",
- "craft-theme",
- "craft-ui",
+ "craft-atomic 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
+ "craft-behavior 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
+ "craft-theme 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
+ "craft-ui 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
  "dirs",
  "egui",
  "serde",
@@ -2565,7 +2836,7 @@ dependencies = [
 [[package]]
 name = "craft-time"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17#03d4c55bfed1fda498b6ed42949feb09b8062f17"
+source = "git+https://github.com/RaincloudTheDragon/craft-libs?rev=f2d91aebbf0461f8de598fa59dcb1fa169750118#f2d91aebbf0461f8de598fa59dcb1fa169750118"
 dependencies = [
  "serde",
  "thiserror 2.0.21",
@@ -2574,14 +2845,14 @@ dependencies = [
 [[package]]
 name = "craft-timeline"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17#03d4c55bfed1fda498b6ed42949feb09b8062f17"
+source = "git+https://github.com/RaincloudTheDragon/craft-libs?rev=f2d91aebbf0461f8de598fa59dcb1fa169750118#f2d91aebbf0461f8de598fa59dcb1fa169750118"
 dependencies = [
- "craft-behavior",
- "craft-keymap",
- "craft-theme",
+ "craft-behavior 0.1.0 (git+https://github.com/RaincloudTheDragon/craft-libs?rev=f2d91aebbf0461f8de598fa59dcb1fa169750118)",
+ "craft-keymap 0.1.0 (git+https://github.com/RaincloudTheDragon/craft-libs?rev=f2d91aebbf0461f8de598fa59dcb1fa169750118)",
+ "craft-theme 0.1.0 (git+https://github.com/RaincloudTheDragon/craft-libs?rev=f2d91aebbf0461f8de598fa59dcb1fa169750118)",
  "craft-time",
- "craft-ui",
- "craft-xml",
+ "craft-ui 0.1.0 (git+https://github.com/RaincloudTheDragon/craft-libs?rev=f2d91aebbf0461f8de598fa59dcb1fa169750118)",
+ "craft-xml 0.1.0 (git+https://github.com/RaincloudTheDragon/craft-libs?rev=f2d91aebbf0461f8de598fa59dcb1fa169750118)",
  "egui",
  "serde",
  "serde_json",
@@ -2594,17 +2865,36 @@ version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17#03d4c55bfed1fda498b6ed42949feb09b8062f17"
 
 [[package]]
+name = "craft-tracked"
+version = "0.1.0"
+source = "git+https://github.com/RaincloudTheDragon/craft-libs?rev=f2d91aebbf0461f8de598fa59dcb1fa169750118#f2d91aebbf0461f8de598fa59dcb1fa169750118"
+
+[[package]]
 name = "craft-ui"
 version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17#03d4c55bfed1fda498b6ed42949feb09b8062f17"
 dependencies = [
- "craft-cloud-ui",
- "craft-ui-canvas",
- "craft-ui-contract",
- "craft-ui-panels",
- "craft-ui-patterns",
- "craft-ui-shell",
- "craft-ui-widgets",
+ "craft-cloud-ui 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
+ "craft-ui-canvas 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
+ "craft-ui-contract 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
+ "craft-ui-panels 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
+ "craft-ui-patterns 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
+ "craft-ui-shell 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
+ "craft-ui-widgets 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
+]
+
+[[package]]
+name = "craft-ui"
+version = "0.1.0"
+source = "git+https://github.com/RaincloudTheDragon/craft-libs?rev=f2d91aebbf0461f8de598fa59dcb1fa169750118#f2d91aebbf0461f8de598fa59dcb1fa169750118"
+dependencies = [
+ "craft-cloud-ui 0.1.0 (git+https://github.com/RaincloudTheDragon/craft-libs?rev=f2d91aebbf0461f8de598fa59dcb1fa169750118)",
+ "craft-ui-canvas 0.1.0 (git+https://github.com/RaincloudTheDragon/craft-libs?rev=f2d91aebbf0461f8de598fa59dcb1fa169750118)",
+ "craft-ui-contract 0.1.0 (git+https://github.com/RaincloudTheDragon/craft-libs?rev=f2d91aebbf0461f8de598fa59dcb1fa169750118)",
+ "craft-ui-panels 0.1.0 (git+https://github.com/RaincloudTheDragon/craft-libs?rev=f2d91aebbf0461f8de598fa59dcb1fa169750118)",
+ "craft-ui-patterns 0.1.0 (git+https://github.com/RaincloudTheDragon/craft-libs?rev=f2d91aebbf0461f8de598fa59dcb1fa169750118)",
+ "craft-ui-shell 0.1.0 (git+https://github.com/RaincloudTheDragon/craft-libs?rev=f2d91aebbf0461f8de598fa59dcb1fa169750118)",
+ "craft-ui-widgets 0.1.0 (git+https://github.com/RaincloudTheDragon/craft-libs?rev=f2d91aebbf0461f8de598fa59dcb1fa169750118)",
 ]
 
 [[package]]
@@ -2612,14 +2902,31 @@ name = "craft-ui-canvas"
 version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17#03d4c55bfed1fda498b6ed42949feb09b8062f17"
 dependencies = [
- "craft-behavior",
- "craft-font-catalog",
- "craft-i18n",
- "craft-keymap",
- "craft-texture",
- "craft-theme",
- "craft-ui-macros",
- "craft-ui-panels",
+ "craft-behavior 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
+ "craft-font-catalog 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
+ "craft-i18n 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
+ "craft-keymap 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
+ "craft-texture 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
+ "craft-theme 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
+ "craft-ui-macros 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
+ "craft-ui-panels 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
+ "egui",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "craft-ui-canvas"
+version = "0.1.0"
+source = "git+https://github.com/RaincloudTheDragon/craft-libs?rev=f2d91aebbf0461f8de598fa59dcb1fa169750118#f2d91aebbf0461f8de598fa59dcb1fa169750118"
+dependencies = [
+ "craft-behavior 0.1.0 (git+https://github.com/RaincloudTheDragon/craft-libs?rev=f2d91aebbf0461f8de598fa59dcb1fa169750118)",
+ "craft-i18n 0.1.0 (git+https://github.com/RaincloudTheDragon/craft-libs?rev=f2d91aebbf0461f8de598fa59dcb1fa169750118)",
+ "craft-keymap 0.1.0 (git+https://github.com/RaincloudTheDragon/craft-libs?rev=f2d91aebbf0461f8de598fa59dcb1fa169750118)",
+ "craft-texture 0.1.0 (git+https://github.com/RaincloudTheDragon/craft-libs?rev=f2d91aebbf0461f8de598fa59dcb1fa169750118)",
+ "craft-theme 0.1.0 (git+https://github.com/RaincloudTheDragon/craft-libs?rev=f2d91aebbf0461f8de598fa59dcb1fa169750118)",
+ "craft-ui-macros 0.1.0 (git+https://github.com/RaincloudTheDragon/craft-libs?rev=f2d91aebbf0461f8de598fa59dcb1fa169750118)",
+ "craft-ui-panels 0.1.0 (git+https://github.com/RaincloudTheDragon/craft-libs?rev=f2d91aebbf0461f8de598fa59dcb1fa169750118)",
  "egui",
  "serde",
  "serde_json",
@@ -2631,21 +2938,63 @@ version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17#03d4c55bfed1fda498b6ed42949feb09b8062f17"
 dependencies = [
  "accesskit",
- "craft-behavior",
- "craft-codepage",
- "craft-font-catalog",
- "craft-fonts-build",
- "craft-host",
- "craft-i18n",
- "craft-keymap",
- "craft-platform",
- "craft-quit",
- "craft-settings",
- "craft-svg",
- "craft-theme",
- "craft-tracked",
- "craft-ui-macros",
- "craft-window",
+ "craft-behavior 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
+ "craft-codepage 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
+ "craft-font-catalog 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
+ "craft-fonts-build 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
+ "craft-host 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
+ "craft-i18n 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
+ "craft-keymap 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
+ "craft-platform 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
+ "craft-quit 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
+ "craft-settings 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
+ "craft-svg 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
+ "craft-theme 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
+ "craft-tracked 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
+ "craft-ui-macros 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
+ "craft-window 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
+ "egui",
+ "epaint_default_fonts",
+ "flate2",
+ "inventory",
+ "log",
+ "scoped-tls",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "siphasher",
+ "skrifa 0.44.0",
+ "smallvec",
+ "toml",
+ "typeid",
+ "unicode-bidi",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
+ "web-time",
+]
+
+[[package]]
+name = "craft-ui-contract"
+version = "0.1.0"
+source = "git+https://github.com/RaincloudTheDragon/craft-libs?rev=f2d91aebbf0461f8de598fa59dcb1fa169750118#f2d91aebbf0461f8de598fa59dcb1fa169750118"
+dependencies = [
+ "accesskit",
+ "craft-behavior 0.1.0 (git+https://github.com/RaincloudTheDragon/craft-libs?rev=f2d91aebbf0461f8de598fa59dcb1fa169750118)",
+ "craft-codepage 0.1.0 (git+https://github.com/RaincloudTheDragon/craft-libs?rev=f2d91aebbf0461f8de598fa59dcb1fa169750118)",
+ "craft-font-catalog 0.1.0 (git+https://github.com/RaincloudTheDragon/craft-libs?rev=f2d91aebbf0461f8de598fa59dcb1fa169750118)",
+ "craft-fonts-build 0.1.0 (git+https://github.com/RaincloudTheDragon/craft-libs?rev=f2d91aebbf0461f8de598fa59dcb1fa169750118)",
+ "craft-host 0.1.0 (git+https://github.com/RaincloudTheDragon/craft-libs?rev=f2d91aebbf0461f8de598fa59dcb1fa169750118)",
+ "craft-i18n 0.1.0 (git+https://github.com/RaincloudTheDragon/craft-libs?rev=f2d91aebbf0461f8de598fa59dcb1fa169750118)",
+ "craft-keymap 0.1.0 (git+https://github.com/RaincloudTheDragon/craft-libs?rev=f2d91aebbf0461f8de598fa59dcb1fa169750118)",
+ "craft-platform 0.1.0 (git+https://github.com/RaincloudTheDragon/craft-libs?rev=f2d91aebbf0461f8de598fa59dcb1fa169750118)",
+ "craft-quit 0.1.0 (git+https://github.com/RaincloudTheDragon/craft-libs?rev=f2d91aebbf0461f8de598fa59dcb1fa169750118)",
+ "craft-settings 0.1.0 (git+https://github.com/RaincloudTheDragon/craft-libs?rev=f2d91aebbf0461f8de598fa59dcb1fa169750118)",
+ "craft-svg 0.1.0 (git+https://github.com/RaincloudTheDragon/craft-libs?rev=f2d91aebbf0461f8de598fa59dcb1fa169750118)",
+ "craft-theme 0.1.0 (git+https://github.com/RaincloudTheDragon/craft-libs?rev=f2d91aebbf0461f8de598fa59dcb1fa169750118)",
+ "craft-tracked 0.1.0 (git+https://github.com/RaincloudTheDragon/craft-libs?rev=f2d91aebbf0461f8de598fa59dcb1fa169750118)",
+ "craft-ui-macros 0.1.0 (git+https://github.com/RaincloudTheDragon/craft-libs?rev=f2d91aebbf0461f8de598fa59dcb1fa169750118)",
+ "craft-window 0.1.0 (git+https://github.com/RaincloudTheDragon/craft-libs?rev=f2d91aebbf0461f8de598fa59dcb1fa169750118)",
  "egui",
  "epaint_default_fonts",
  "flate2",
@@ -2679,18 +3028,47 @@ dependencies = [
 ]
 
 [[package]]
+name = "craft-ui-macros"
+version = "0.1.0"
+source = "git+https://github.com/RaincloudTheDragon/craft-libs?rev=f2d91aebbf0461f8de598fa59dcb1fa169750118#f2d91aebbf0461f8de598fa59dcb1fa169750118"
+dependencies = [
+ "proc-macro-crate",
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
+
+[[package]]
 name = "craft-ui-panels"
 version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17#03d4c55bfed1fda498b6ed42949feb09b8062f17"
 dependencies = [
- "craft-behavior",
- "craft-host",
- "craft-i18n",
- "craft-keymap",
- "craft-quit",
- "craft-theme",
- "craft-ui-macros",
- "craft-ui-widgets",
+ "craft-behavior 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
+ "craft-host 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
+ "craft-i18n 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
+ "craft-keymap 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
+ "craft-quit 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
+ "craft-theme 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
+ "craft-ui-macros 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
+ "craft-ui-widgets 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
+ "egui",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "craft-ui-panels"
+version = "0.1.0"
+source = "git+https://github.com/RaincloudTheDragon/craft-libs?rev=f2d91aebbf0461f8de598fa59dcb1fa169750118#f2d91aebbf0461f8de598fa59dcb1fa169750118"
+dependencies = [
+ "craft-behavior 0.1.0 (git+https://github.com/RaincloudTheDragon/craft-libs?rev=f2d91aebbf0461f8de598fa59dcb1fa169750118)",
+ "craft-host 0.1.0 (git+https://github.com/RaincloudTheDragon/craft-libs?rev=f2d91aebbf0461f8de598fa59dcb1fa169750118)",
+ "craft-i18n 0.1.0 (git+https://github.com/RaincloudTheDragon/craft-libs?rev=f2d91aebbf0461f8de598fa59dcb1fa169750118)",
+ "craft-keymap 0.1.0 (git+https://github.com/RaincloudTheDragon/craft-libs?rev=f2d91aebbf0461f8de598fa59dcb1fa169750118)",
+ "craft-quit 0.1.0 (git+https://github.com/RaincloudTheDragon/craft-libs?rev=f2d91aebbf0461f8de598fa59dcb1fa169750118)",
+ "craft-theme 0.1.0 (git+https://github.com/RaincloudTheDragon/craft-libs?rev=f2d91aebbf0461f8de598fa59dcb1fa169750118)",
+ "craft-ui-macros 0.1.0 (git+https://github.com/RaincloudTheDragon/craft-libs?rev=f2d91aebbf0461f8de598fa59dcb1fa169750118)",
+ "craft-ui-widgets 0.1.0 (git+https://github.com/RaincloudTheDragon/craft-libs?rev=f2d91aebbf0461f8de598fa59dcb1fa169750118)",
  "egui",
  "serde",
  "serde_json",
@@ -2701,15 +3079,37 @@ name = "craft-ui-patterns"
 version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17#03d4c55bfed1fda498b6ed42949feb09b8062f17"
 dependencies = [
- "craft-behavior",
- "craft-host",
- "craft-i18n",
- "craft-keymap",
- "craft-pdf",
- "craft-platform",
- "craft-theme",
- "craft-ui-macros",
- "craft-ui-panels",
+ "craft-behavior 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
+ "craft-host 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
+ "craft-i18n 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
+ "craft-keymap 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
+ "craft-pdf 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
+ "craft-platform 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
+ "craft-theme 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
+ "craft-ui-macros 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
+ "craft-ui-panels 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
+ "egui",
+ "serde",
+ "serde_json",
+ "toml",
+ "toml_edit",
+ "zeroize",
+]
+
+[[package]]
+name = "craft-ui-patterns"
+version = "0.1.0"
+source = "git+https://github.com/RaincloudTheDragon/craft-libs?rev=f2d91aebbf0461f8de598fa59dcb1fa169750118#f2d91aebbf0461f8de598fa59dcb1fa169750118"
+dependencies = [
+ "craft-behavior 0.1.0 (git+https://github.com/RaincloudTheDragon/craft-libs?rev=f2d91aebbf0461f8de598fa59dcb1fa169750118)",
+ "craft-host 0.1.0 (git+https://github.com/RaincloudTheDragon/craft-libs?rev=f2d91aebbf0461f8de598fa59dcb1fa169750118)",
+ "craft-i18n 0.1.0 (git+https://github.com/RaincloudTheDragon/craft-libs?rev=f2d91aebbf0461f8de598fa59dcb1fa169750118)",
+ "craft-keymap 0.1.0 (git+https://github.com/RaincloudTheDragon/craft-libs?rev=f2d91aebbf0461f8de598fa59dcb1fa169750118)",
+ "craft-pdf 0.1.0 (git+https://github.com/RaincloudTheDragon/craft-libs?rev=f2d91aebbf0461f8de598fa59dcb1fa169750118)",
+ "craft-platform 0.1.0 (git+https://github.com/RaincloudTheDragon/craft-libs?rev=f2d91aebbf0461f8de598fa59dcb1fa169750118)",
+ "craft-theme 0.1.0 (git+https://github.com/RaincloudTheDragon/craft-libs?rev=f2d91aebbf0461f8de598fa59dcb1fa169750118)",
+ "craft-ui-macros 0.1.0 (git+https://github.com/RaincloudTheDragon/craft-libs?rev=f2d91aebbf0461f8de598fa59dcb1fa169750118)",
+ "craft-ui-panels 0.1.0 (git+https://github.com/RaincloudTheDragon/craft-libs?rev=f2d91aebbf0461f8de598fa59dcb1fa169750118)",
  "egui",
  "serde",
  "serde_json",
@@ -2723,15 +3123,15 @@ name = "craft-ui-shell"
 version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17#03d4c55bfed1fda498b6ed42949feb09b8062f17"
 dependencies = [
- "craft-behavior",
- "craft-host",
- "craft-i18n",
- "craft-platform",
- "craft-svg",
- "craft-theme",
- "craft-ui-macros",
- "craft-ui-panels",
- "craft-window",
+ "craft-behavior 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
+ "craft-host 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
+ "craft-i18n 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
+ "craft-platform 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
+ "craft-svg 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
+ "craft-theme 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
+ "craft-ui-macros 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
+ "craft-ui-panels 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
+ "craft-window 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
  "eframe",
  "egui",
  "log",
@@ -2742,18 +3142,58 @@ dependencies = [
 ]
 
 [[package]]
+name = "craft-ui-shell"
+version = "0.1.0"
+source = "git+https://github.com/RaincloudTheDragon/craft-libs?rev=f2d91aebbf0461f8de598fa59dcb1fa169750118#f2d91aebbf0461f8de598fa59dcb1fa169750118"
+dependencies = [
+ "craft-behavior 0.1.0 (git+https://github.com/RaincloudTheDragon/craft-libs?rev=f2d91aebbf0461f8de598fa59dcb1fa169750118)",
+ "craft-host 0.1.0 (git+https://github.com/RaincloudTheDragon/craft-libs?rev=f2d91aebbf0461f8de598fa59dcb1fa169750118)",
+ "craft-i18n 0.1.0 (git+https://github.com/RaincloudTheDragon/craft-libs?rev=f2d91aebbf0461f8de598fa59dcb1fa169750118)",
+ "craft-platform 0.1.0 (git+https://github.com/RaincloudTheDragon/craft-libs?rev=f2d91aebbf0461f8de598fa59dcb1fa169750118)",
+ "craft-svg 0.1.0 (git+https://github.com/RaincloudTheDragon/craft-libs?rev=f2d91aebbf0461f8de598fa59dcb1fa169750118)",
+ "craft-theme 0.1.0 (git+https://github.com/RaincloudTheDragon/craft-libs?rev=f2d91aebbf0461f8de598fa59dcb1fa169750118)",
+ "craft-ui-macros 0.1.0 (git+https://github.com/RaincloudTheDragon/craft-libs?rev=f2d91aebbf0461f8de598fa59dcb1fa169750118)",
+ "craft-ui-panels 0.1.0 (git+https://github.com/RaincloudTheDragon/craft-libs?rev=f2d91aebbf0461f8de598fa59dcb1fa169750118)",
+ "craft-window 0.1.0 (git+https://github.com/RaincloudTheDragon/craft-libs?rev=f2d91aebbf0461f8de598fa59dcb1fa169750118)",
+ "egui",
+ "raw-window-handle",
+ "serde",
+ "web-time",
+]
+
+[[package]]
 name = "craft-ui-widgets"
 version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17#03d4c55bfed1fda498b6ed42949feb09b8062f17"
 dependencies = [
- "craft-behavior",
- "craft-host",
- "craft-i18n",
- "craft-keymap",
- "craft-svg",
- "craft-theme",
- "craft-ui-contract",
- "craft-ui-macros",
+ "craft-behavior 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
+ "craft-host 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
+ "craft-i18n 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
+ "craft-keymap 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
+ "craft-svg 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
+ "craft-theme 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
+ "craft-ui-contract 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
+ "craft-ui-macros 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
+ "egui",
+ "log",
+ "serde",
+ "smallvec",
+ "unicode-segmentation",
+]
+
+[[package]]
+name = "craft-ui-widgets"
+version = "0.1.0"
+source = "git+https://github.com/RaincloudTheDragon/craft-libs?rev=f2d91aebbf0461f8de598fa59dcb1fa169750118#f2d91aebbf0461f8de598fa59dcb1fa169750118"
+dependencies = [
+ "craft-behavior 0.1.0 (git+https://github.com/RaincloudTheDragon/craft-libs?rev=f2d91aebbf0461f8de598fa59dcb1fa169750118)",
+ "craft-host 0.1.0 (git+https://github.com/RaincloudTheDragon/craft-libs?rev=f2d91aebbf0461f8de598fa59dcb1fa169750118)",
+ "craft-i18n 0.1.0 (git+https://github.com/RaincloudTheDragon/craft-libs?rev=f2d91aebbf0461f8de598fa59dcb1fa169750118)",
+ "craft-keymap 0.1.0 (git+https://github.com/RaincloudTheDragon/craft-libs?rev=f2d91aebbf0461f8de598fa59dcb1fa169750118)",
+ "craft-svg 0.1.0 (git+https://github.com/RaincloudTheDragon/craft-libs?rev=f2d91aebbf0461f8de598fa59dcb1fa169750118)",
+ "craft-theme 0.1.0 (git+https://github.com/RaincloudTheDragon/craft-libs?rev=f2d91aebbf0461f8de598fa59dcb1fa169750118)",
+ "craft-ui-contract 0.1.0 (git+https://github.com/RaincloudTheDragon/craft-libs?rev=f2d91aebbf0461f8de598fa59dcb1fa169750118)",
+ "craft-ui-macros 0.1.0 (git+https://github.com/RaincloudTheDragon/craft-libs?rev=f2d91aebbf0461f8de598fa59dcb1fa169750118)",
  "egui",
  "log",
  "serde",
@@ -2768,9 +3208,9 @@ source = "git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed
 dependencies = [
  "base64 0.22.1",
  "chrono",
- "craft-host",
- "craft-theme",
- "craft-ui",
+ "craft-host 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
+ "craft-theme 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
+ "craft-ui 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
  "dunce",
  "ed25519-dalek 3.0.0",
  "egui",
@@ -2843,8 +3283,8 @@ name = "craft-web-host"
 version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17#03d4c55bfed1fda498b6ed42949feb09b8062f17"
 dependencies = [
- "craft-host",
- "craft-platform",
+ "craft-host 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
+ "craft-platform 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-sys",
@@ -2860,16 +3300,49 @@ dependencies = [
 ]
 
 [[package]]
+name = "craft-win32"
+version = "0.1.0"
+source = "git+https://github.com/RaincloudTheDragon/craft-libs?rev=f2d91aebbf0461f8de598fa59dcb1fa169750118#f2d91aebbf0461f8de598fa59dcb1fa169750118"
+dependencies = [
+ "windows-sys 0.61.2",
+ "winsafe",
+]
+
+[[package]]
 name = "craft-window"
 version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17#03d4c55bfed1fda498b6ed42949feb09b8062f17"
 dependencies = [
- "craft-appkit",
- "craft-atomic",
- "craft-behavior",
- "craft-host",
- "craft-settings",
- "craft-win32",
+ "craft-appkit 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
+ "craft-atomic 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
+ "craft-behavior 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
+ "craft-host 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
+ "craft-settings 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
+ "craft-win32 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
+ "egui",
+ "muda",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "objc2-foundation 0.3.2",
+ "raw-window-handle",
+ "serde",
+ "serde_json",
+ "wayland-client",
+ "winsafe",
+ "x11rb",
+]
+
+[[package]]
+name = "craft-window"
+version = "0.1.0"
+source = "git+https://github.com/RaincloudTheDragon/craft-libs?rev=f2d91aebbf0461f8de598fa59dcb1fa169750118#f2d91aebbf0461f8de598fa59dcb1fa169750118"
+dependencies = [
+ "craft-appkit 0.1.0 (git+https://github.com/RaincloudTheDragon/craft-libs?rev=f2d91aebbf0461f8de598fa59dcb1fa169750118)",
+ "craft-atomic 0.1.0 (git+https://github.com/RaincloudTheDragon/craft-libs?rev=f2d91aebbf0461f8de598fa59dcb1fa169750118)",
+ "craft-behavior 0.1.0 (git+https://github.com/RaincloudTheDragon/craft-libs?rev=f2d91aebbf0461f8de598fa59dcb1fa169750118)",
+ "craft-host 0.1.0 (git+https://github.com/RaincloudTheDragon/craft-libs?rev=f2d91aebbf0461f8de598fa59dcb1fa169750118)",
+ "craft-settings 0.1.0 (git+https://github.com/RaincloudTheDragon/craft-libs?rev=f2d91aebbf0461f8de598fa59dcb1fa169750118)",
+ "craft-win32 0.1.0 (git+https://github.com/RaincloudTheDragon/craft-libs?rev=f2d91aebbf0461f8de598fa59dcb1fa169750118)",
  "egui",
  "muda",
  "objc2 0.6.5",
@@ -2909,6 +3382,16 @@ dependencies = [
 name = "craft-xml"
 version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17#03d4c55bfed1fda498b6ed42949feb09b8062f17"
+dependencies = [
+ "quick-xml 0.41.0",
+ "serde",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "craft-xml"
+version = "0.1.0"
+source = "git+https://github.com/RaincloudTheDragon/craft-libs?rev=f2d91aebbf0461f8de598fa59dcb1fa169750118#f2d91aebbf0461f8de598fa59dcb1fa169750118"
 dependencies = [
  "quick-xml 0.41.0",
  "serde",
@@ -4129,11 +4612,11 @@ dependencies = [
  "chrono",
  "craft",
  "craft-asr",
- "craft-docpath",
+ "craft-docpath 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
  "craft-docx",
  "craft-media",
  "craft-wordmodel",
- "craft-xml",
+ "craft-xml 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
  "craft-zip",
  "dirs",
  "filmcraft-audio-dsp",
@@ -4208,7 +4691,7 @@ name = "filmcraft-format"
 version = "0.21.1"
 dependencies = [
  "chrono",
- "craft-docpath",
+ "craft-docpath 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
  "craft-fcproj-format",
  "filmcraft-media",
  "filmcraft-project",
@@ -4291,7 +4774,6 @@ dependencies = [
  "filmcraft-media",
  "filmcraft-project",
  "filmcraft-time",
- "flate2",
  "proptest",
  "roxmltree",
  "serde",
@@ -4496,8 +4978,8 @@ dependencies = [
  "cpu-time",
  "craft",
  "craft-asr",
- "craft-behavior",
- "craft-ui",
+ "craft-behavior 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
+ "craft-ui 0.1.0 (git+https://github.com/storytold/craft-libs?rev=03d4c55bfed1fda498b6ed42949feb09b8062f17)",
  "display-info",
  "eframe",
  "egui",

@@ -1,32 +1,30 @@
-//! Native `.prproj` open/save: keep the expanded Premiere XML for round-trip, patch mapped fields, gzip on write.
-//! The FilmCraft project comes from `craft-prproj`; this module retains XML and ObjectID bindings for Save.
+//! Native `.prproj` open/save: FilmCraft bindings and save policy on top of `craft-prproj` expand/patch/encode.
+//! The FilmCraft project comes from `craft-prproj`; this module maps FilmCraft ids and decides which fields to patch.
 //! Clean-room from user-owned / hand-written XML. MIT OR Apache-2.0.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::io::Write;
 
+use craft_prproj::{FieldPatch, ObjectKey};
 use filmcraft_project::{ClipId, ItemId, ItemKind, MediaRef, Project};
 use filmcraft_time::Tick;
-use flate2::Compression;
-use flate2::write::GzEncoder;
 use roxmltree::Node;
 use serde::{Deserialize, Serialize};
 
 use crate::{Error, Level, Report, Result};
 
-/// Expanded XML size bound (same order as `craft_prproj::MAX_DOCUMENT_BYTES`).
-pub const MAX_DOCUMENT_BYTES: usize = 512 * 1024 * 1024;
+/// Expanded XML size bound (same as `craft_prproj::MAX_DOCUMENT_BYTES`).
+pub const MAX_DOCUMENT_BYTES: usize = craft_prproj::MAX_DOCUMENT_BYTES;
 
 fn warning(report: &mut Report, message: impl Into<String>) {
     report.push(Level::Warning, message);
 }
 
-/// Expanded Premiere XML kept for open/save. Unmodeled siblings stay in the text across patches.
-#[derive(Clone, Debug)]
-pub struct NativeSource {
-    /// UTF-8 PremiereData document (never gzip here).
-    pub xml: String,
+fn pr(e: craft_prproj::Error) -> Error {
+    Error::Other(e.to_string())
 }
+
+/// Expanded Premiere XML kept for open/save.
+pub type NativeSource = craft_prproj::Source;
 
 /// FilmCraft timing recorded at import / after a successful native Save.
 /// Premiere can keep an independent OutPoint; FilmCraft only stores source-in + duration + speed.
@@ -58,33 +56,23 @@ pub struct NativeBindings {
 
 /// Gunzip or accept plain XML with the same bounds as `craft-prproj` read.
 pub fn expand(bytes: &[u8]) -> Result<NativeSource> {
-    let xml = expand_xml(bytes)?;
-    Ok(NativeSource { xml })
+    craft_prproj::expand(bytes).map_err(pr)
 }
 
 /// Gzip (or plain) bytes for a `.prproj` file from the expanded source.
 pub fn encode(source: &NativeSource, gzip: bool) -> Result<Vec<u8>> {
-    if source.xml.len() > MAX_DOCUMENT_BYTES {
-        return Err(Error::Other("project exceeds 512 MiB limit".into()));
-    }
-    if !gzip {
-        return Ok(source.xml.as_bytes().to_vec());
-    }
-    let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
-    encoder.write_all(source.xml.as_bytes()).map_err(|e| Error::Other(format!("gzip: {e}")))?;
-    encoder.finish().map_err(|e| Error::Other(format!("gzip: {e}")))
+    craft_prproj::encode(source, gzip).map_err(pr)
 }
 
 /// Patch mapped timeline and media fields from `project` into `source`. Unmapped Premiere data is left alone and listed in `report`.
 pub fn sync_from_project(source: &mut NativeSource, bindings: &NativeBindings, project: &Project, report: &mut Report) -> Result<()> {
     // One parse + object index for the whole Save; patches applied high-to-low so offsets stay valid.
-    let doc = roxmltree::Document::parse(&source.xml).map_err(|e| Error::Other(e.to_string()))?;
+    let doc = roxmltree::Document::parse(source.xml()).map_err(|e| Error::Other(e.to_string()))?;
     let objects = index_xml_objects(&doc);
     let clips = index_project_clips(project);
     let conflicting_clips = conflicting_shared_clip_oids(bindings, &clips);
     let mut warned_shared = BTreeSet::<String>::new();
-    // Deduped by byte range: last queued value for a range wins (agreeing shared clips write the same text).
-    let mut patches: BTreeMap<(usize, usize), String> = BTreeMap::new();
+    let mut pending: Vec<(ObjectKey, String, &'static str, String)> = Vec::new();
 
     for (clip_id, object_id) in &bindings.track_items {
         let Some(clip) = clips.get(clip_id).copied() else {
@@ -92,8 +80,8 @@ pub fn sync_from_project(source: &mut NativeSource, bindings: &NativeBindings, p
             continue;
         };
         let end = clip.start + clip.duration;
-        queue_field_patch(&source.xml, &objects, "ObjectID", object_id, "Start", &clip.start.0.to_string(), &mut patches)?;
-        queue_field_patch(&source.xml, &objects, "ObjectID", object_id, "End", &end.0.to_string(), &mut patches)?;
+        pending.push((ObjectKey::Id, object_id.clone(), "Start", clip.start.0.to_string()));
+        pending.push((ObjectKey::Id, object_id.clone(), "End", end.0.to_string()));
         if let Some(clip_oid) = bindings.clips.get(clip_id) {
             if conflicting_clips.contains(clip_oid) {
                 if warned_shared.insert(clip_oid.clone()) {
@@ -110,8 +98,8 @@ pub fn sync_from_project(source: &mut NativeSource, bindings: &NativeBindings, p
                 continue;
             }
             let source_out = source_out_ticks(clip);
-            queue_field_patch(&source.xml, &objects, "ObjectID", clip_oid, "InPoint", &clip.source_in.0.to_string(), &mut patches)?;
-            queue_field_patch(&source.xml, &objects, "ObjectID", clip_oid, "OutPoint", &source_out.0.to_string(), &mut patches)?;
+            pending.push((ObjectKey::Id, clip_oid.clone(), "InPoint", clip.source_in.0.to_string()));
+            pending.push((ObjectKey::Id, clip_oid.clone(), "OutPoint", source_out.0.to_string()));
         }
     }
     for (item_id, media_uids) in &bindings.media {
@@ -129,7 +117,7 @@ pub fn sync_from_project(source: &mut NativeSource, bindings: &NativeBindings, p
         }
         for media_uid in media_uids {
             let field = if object_has_child(&objects, "ObjectUID", media_uid, "ActualMediaFilePath") { "ActualMediaFilePath" } else { "FilePath" };
-            queue_field_patch(&source.xml, &objects, "ObjectUID", media_uid, field, path, &mut patches)?;
+            pending.push((ObjectKey::Uid, media_uid.clone(), field, path.clone()));
         }
     }
     for (item_id, seq_uid) in &bindings.sequences {
@@ -138,7 +126,7 @@ pub fn sync_from_project(source: &mut NativeSource, bindings: &NativeBindings, p
             continue;
         };
         let Some(seq) = project.sequence(*item_id) else { continue };
-        queue_field_patch(&source.xml, &objects, "ObjectUID", seq_uid, "Name", &item.name, &mut patches)?;
+        pending.push((ObjectKey::Uid, seq_uid.clone(), "Name", item.name.clone()));
         if seq.settings.width != 0 && seq.settings.height != 0 {
             warning(
                 report,
@@ -165,7 +153,8 @@ pub fn sync_from_project(source: &mut NativeSource, bindings: &NativeBindings, p
             }
         }
     }
-    let patched = apply_patches_descending(&mut source.xml, patches);
+    let patches: Vec<FieldPatch<'_>> = pending.iter().map(|(object, id, field, value)| FieldPatch { object: *object, id, field, value }).collect();
+    let patched = craft_prproj::apply_patches(source, &patches).map_err(pr)?;
     warning(
         report,
         format!("Premiere project save updated {patched} mapped field(s); effects, transitions, bins and other unmapped Premiere data were left as opened"),
@@ -178,37 +167,7 @@ pub fn retains_unknown_elements(bytes: &[u8], names: &[&str]) -> Result<bool> {
     let source = expand(bytes)?;
     let encoded = encode(&source, true)?;
     let again = expand(&encoded)?;
-    Ok(names.iter().all(|name| again.xml.contains(&format!("<{name}"))))
-}
-
-fn expand_xml(bytes: &[u8]) -> Result<String> {
-    let (limit, message) = input_limit(bytes);
-    if bytes.len() > limit {
-        return Err(Error::Other(message.into()));
-    }
-    let expanded = if bytes.starts_with(&[0x1f, 0x8b]) {
-        let mut expanded = Vec::new();
-        use std::io::Read;
-        flate2::read::MultiGzDecoder::new(bytes)
-            .take(MAX_DOCUMENT_BYTES as u64 + 1)
-            .read_to_end(&mut expanded)
-            .map_err(|e| Error::Other(format!("gzip: {e}")))?;
-        if expanded.len() > MAX_DOCUMENT_BYTES {
-            return Err(Error::Other("expanded project exceeds 512 MiB limit".into()));
-        }
-        expanded
-    } else {
-        bytes.to_vec()
-    };
-    String::from_utf8(expanded).map_err(|e| Error::Other(e.to_string()))
-}
-
-fn input_limit(header: &[u8]) -> (usize, &'static str) {
-    if header.starts_with(&[0x1f, 0x8b]) {
-        (64 * 1024 * 1024, "compressed project exceeds 64 MiB input limit")
-    } else {
-        (MAX_DOCUMENT_BYTES, "project exceeds 512 MiB input limit")
-    }
+    Ok(names.iter().all(|name| again.xml().contains(&format!("<{name}"))))
 }
 
 fn index_project_clips(project: &Project) -> BTreeMap<ClipId, &filmcraft_project::TrackItem> {
@@ -256,42 +215,6 @@ fn object_has_child(objects: &XmlObjects<'_, '_>, attr: &str, id: &str, field: &
     object_node(objects, attr, id).is_some_and(|object| object.descendants().any(|n| n.is_element() && n.tag_name().name() == field))
 }
 
-fn queue_field_patch(
-    xml: &str,
-    objects: &XmlObjects<'_, '_>,
-    attr: &str,
-    id: &str,
-    field: &str,
-    value: &str,
-    patches: &mut BTreeMap<(usize, usize), String>,
-) -> Result<()> {
-    let Some(object) = object_node(objects, attr, id) else { return Ok(()) };
-    let Some(node) = object.descendants().find(|n| n.is_element() && n.tag_name().name() == field) else {
-        return Ok(());
-    };
-    if let Some((range, replacement)) = text_patch(xml, node, value)? {
-        patches.insert((range.start, range.end), replacement);
-    }
-    Ok(())
-}
-
-/// Apply collected text replacements from high offset to low so earlier edits do not shift later ranges.
-fn apply_patches_descending(xml: &mut String, patches: BTreeMap<(usize, usize), String>) -> usize {
-    let mut list: Vec<_> = patches.into_iter().map(|((start, end), text)| (start..end, text)).collect();
-    list.sort_by(|a, b| b.0.start.cmp(&a.0.start).then(b.0.end.cmp(&a.0.end)));
-    let mut applied = 0usize;
-    let mut next_safe = usize::MAX;
-    for (range, replacement) in list {
-        if range.end > next_safe {
-            continue;
-        }
-        next_safe = range.start;
-        xml.replace_range(range, &replacement);
-        applied += 1;
-    }
-    applied
-}
-
 fn source_out_ticks(clip: &filmcraft_project::TrackItem) -> Tick {
     let span = (clip.duration.0 as f64 * clip.speed.abs()).round() as i64;
     Tick(clip.source_in.0.saturating_add(span.max(0)))
@@ -326,79 +249,6 @@ fn shared_clip_labels(bindings: &NativeBindings, clips: &BTreeMap<ClipId, &filmc
         }
     }
     names
-}
-
-/// Replace the text of the first descendant element named `field` under the object with `attr`=`id`.
-#[cfg(test)]
-fn set_field(xml: &mut String, attr: &str, id: &str, field: &str, value: &str) -> Result<bool> {
-    let doc = roxmltree::Document::parse(xml).map_err(|e| Error::Other(e.to_string()))?;
-    let objects = index_xml_objects(&doc);
-    let mut patches = BTreeMap::new();
-    queue_field_patch(xml, &objects, attr, id, field, value, &mut patches)?;
-    Ok(apply_patches_descending(xml, patches) > 0)
-}
-
-/// Compute a replacement for an element's text without mutating `xml` yet.
-fn text_patch(xml: &str, node: Node<'_, '_>, value: &str) -> Result<Option<(std::ops::Range<usize>, String)>> {
-    let range = node.range();
-    let slice = &xml[range.clone()];
-    let name = node.tag_name().name();
-    let open_end = open_tag_end(slice, name)?;
-    let close = format!("</{name}>");
-    let escaped = escape_text(value);
-    let Some(close_at) = slice.rfind(&close) else {
-        // Self-closing: keep attributes from the original open tag (`<Name vendorFlag="keep"/>`).
-        let open = &slice[..open_end];
-        let open_prefix = open.trim_end_matches('>').trim_end_matches('/').trim_end();
-        return Ok(Some((range, format!("{open_prefix}>{escaped}</{name}>"))));
-    };
-    if close_at < open_end {
-        return Err(Error::Other(format!("malformed <{name}>")));
-    }
-    let from = range.start + open_end;
-    let to = range.start + close_at;
-    if xml[from..to] == *escaped {
-        return Ok(None);
-    }
-    Ok(Some((from..to, escaped)))
-}
-
-/// Index just past the opening tag's `>`, ignoring `>` inside quoted attribute values (`hint="a>b"`).
-fn open_tag_end(slice: &str, name: &str) -> Result<usize> {
-    let bytes = slice.as_bytes();
-    let mut i = 0usize;
-    while i < bytes.len() && bytes[i] != b'<' {
-        i += 1;
-    }
-    if i >= bytes.len() {
-        return Err(Error::Other(format!("malformed <{name}>")));
-    }
-    let mut quote: Option<u8> = None;
-    while i < bytes.len() {
-        let b = bytes[i];
-        match quote {
-            Some(q) if b == q => quote = None,
-            Some(_) => {}
-            None if b == b'"' || b == b'\'' => quote = Some(b),
-            None if b == b'>' => return Ok(i + 1),
-            _ => {}
-        }
-        i += 1;
-    }
-    Err(Error::Other(format!("malformed <{name}>")))
-}
-
-fn escape_text(s: &str) -> String {
-    let mut o = String::with_capacity(s.len());
-    for c in s.chars() {
-        match c {
-            '&' => o.push_str("&amp;"),
-            '<' => o.push_str("&lt;"),
-            '>' => o.push_str("&gt;"),
-            c => o.push(c),
-        }
-    }
-    o
 }
 
 /// Record FilmCraft ↔ Premiere ids while building the import.
@@ -447,7 +297,7 @@ impl NativeBindings {
 
 /// Resolve a ClipTrackItem ObjectID to its VideoClip/AudioClip ObjectID via SubClip → Clip.
 pub fn clip_object_id_from_xml(source: &NativeSource, track_item_object_id: &str) -> Option<String> {
-    let doc = roxmltree::Document::parse(&source.xml).ok()?;
+    let doc = roxmltree::Document::parse(source.xml()).ok()?;
     let objects = index_xml_objects(&doc);
     let item = object_node(&objects, "ObjectID", track_item_object_id)?;
     let sub_ref = item.descendants().find(|n| n.is_element() && n.tag_name().name() == "SubClip").and_then(|n| n.attribute("ObjectRef"))?;
@@ -458,7 +308,7 @@ pub fn clip_object_id_from_xml(source: &NativeSource, track_item_object_id: &str
 /// Expand bytes and build save bindings from a `craft-prproj` document beside the FilmCraft project from the same open.
 pub fn bindings_for_bytes(bytes: &[u8], project: &Project, base_dir: Option<&str>) -> Result<(NativeSource, NativeBindings)> {
     let source = expand(bytes)?;
-    let mut report = craft_timeline::Report::default();
+    let mut report = craft_prproj::Report::default();
     let document = craft_prproj::read(bytes, base_dir, &mut report).map_err(|e| Error::Other(e.to_string()))?;
     let bindings = bindings_from_open(&document, project, &source)?;
     Ok((source, bindings))
@@ -468,7 +318,7 @@ pub fn bindings_for_bytes(bytes: &[u8], project: &Project, base_dir: Option<&str
 /// Matches Premiere sequences to FilmCraft sequence items by name (first unused match wins).
 pub fn bindings_from_open(document: &craft_prproj::Document, project: &Project, source: &NativeSource) -> Result<NativeBindings> {
     let mut bindings = NativeBindings::default();
-    let xml = roxmltree::Document::parse(&source.xml).map_err(|e| Error::Other(e.to_string()))?;
+    let xml = roxmltree::Document::parse(source.xml()).map_err(|e| Error::Other(e.to_string()))?;
     let objects = index_xml_objects(&xml);
     let mut used = BTreeSet::<ItemId>::new();
     for pr_seq in &document.sequences {
@@ -566,37 +416,6 @@ mod tests {
     }
 
     #[test]
-    fn patch_start_end_and_media_path_keeps_unknown_siblings() {
-        let mut source = expand(fixture().as_bytes()).unwrap();
-        assert!(set_field(&mut source.xml, "ObjectID", "one", "Start", "100").unwrap());
-        assert!(set_field(&mut source.xml, "ObjectID", "one", "End", "200").unwrap());
-        assert!(set_field(&mut source.xml, "ObjectUID", "media-one", "FilePath", "relocated.mov").unwrap());
-        assert!(source.xml.contains("<Start>100</Start>") && source.xml.contains("<End>200</End>"));
-        assert!(source.xml.contains("<FilePath>relocated.mov</FilePath>"));
-        assert!(source.xml.contains("OrphanCustom") && source.xml.contains("unmodeled"));
-        assert_eq!(clip_object_id_from_xml(&source, "one").as_deref(), Some("clip-one"));
-    }
-
-    #[test]
-    fn text_patch_ignores_greater_than_inside_quoted_attributes() {
-        // A naive find('>') would cut at hint="a>b" and leave an unterminated attribute.
-        let xml = r#"<PremiereData><Sequence ObjectUID="s"><Name hint="a>b">Parent</Name></Sequence></PremiereData>"#;
-        let mut source = NativeSource { xml: xml.into() };
-        assert!(set_field(&mut source.xml, "ObjectUID", "s", "Name", "Renamed").unwrap());
-        assert!(source.xml.contains(r#"<Name hint="a>b">Renamed</Name>"#), "{}", source.xml);
-        assert!(roxmltree::Document::parse(&source.xml).is_ok(), "patched XML must still parse");
-        assert_eq!(open_tag_end(r#"<Name hint='x>y'>T</Name>"#, "Name").unwrap(), r#"<Name hint='x>y'>"#.len());
-    }
-
-    #[test]
-    fn text_patch_keeps_attributes_when_expanding_self_closing_fields() {
-        let xml = r#"<PremiereData><Sequence ObjectUID="s"><Name vendorFlag="keep"/></Sequence></PremiereData>"#;
-        let mut source = NativeSource { xml: xml.into() };
-        assert!(set_field(&mut source.xml, "ObjectUID", "s", "Name", "Renamed").unwrap());
-        assert!(source.xml.contains(r#"<Name vendorFlag="keep">Renamed</Name>"#), "{}", source.xml);
-    }
-
-    #[test]
     fn open_bindings_sync_clip_start_through_encode() {
         use crate::{Format, ImportOptions};
         let bytes = fixture().as_bytes();
@@ -616,7 +435,7 @@ mod tests {
         let seq2 = imported2.project.sequence(imported2.sequences[0]).unwrap();
         assert_eq!(seq2.video_tracks[0].items[0].start, Tick(50));
         assert_eq!(seq2.video_tracks[0].items[0].duration, Tick(150));
-        assert!(source.xml.contains("OrphanCustom"));
+        assert!(source.xml().contains("OrphanCustom"));
     }
 
     #[test]
@@ -632,7 +451,7 @@ mod tests {
         let mut source = expand(fixture().as_bytes()).unwrap();
         let mut report = Report::default();
         sync_from_project(&mut source, &bindings, &project, &mut report).unwrap();
-        assert!(source.xml.contains("<Name>Renamed</Name>"), "{}", source.xml);
-        assert!(source.xml.contains("OrphanCustom"));
+        assert!(source.xml().contains("<Name>Renamed</Name>"), "{}", source.xml());
+        assert!(source.xml().contains("OrphanCustom"));
     }
 }

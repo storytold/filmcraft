@@ -754,7 +754,7 @@ pub fn load_native_sidecar(dir: &Path) -> Option<std::sync::Arc<crate::premiere:
     let env_bytes = filmcraft_media::reader::read_regular_file_bounded(&json_path, filmcraft_format::MAX_PROJECT_BYTES).ok()?;
     let envelope: NativeJournalEnvelope = serde_json::from_slice(&env_bytes).ok()?;
     Some(std::sync::Arc::new(crate::premiere::NativeOpen {
-        source: filmcraft_interchange::premiere::NativeSource { xml },
+        source: filmcraft_interchange::premiere::NativeSource::from_xml(xml),
         bindings: envelope.bindings,
         gzip: envelope.gzip,
     }))
@@ -766,12 +766,12 @@ fn remove_native_sidecar(dir: &Path) {
 }
 
 fn write_native_sidecar(dir: &Path, native: &crate::premiere::NativeOpen) -> io::Result<()> {
-    if native.source.xml.len() > filmcraft_interchange::premiere::MAX_DOCUMENT_BYTES {
+    if native.source.xml().len() > filmcraft_interchange::premiere::MAX_DOCUMENT_BYTES {
         return Err(io::Error::new(io::ErrorKind::InvalidData, "Premiere XML exceeds 512 MiB limit"));
     }
     let envelope = NativeJournalEnvelope { gzip: native.gzip, bindings: native.bindings.clone() };
     let json = serde_json::to_vec_pretty(&envelope).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-    filmcraft_format::atomic_write(&dir.join(NATIVE_XML), native.source.xml.as_bytes())?;
+    filmcraft_format::atomic_write(&dir.join(NATIVE_XML), native.source.xml().as_bytes())?;
     filmcraft_format::atomic_write(&dir.join(NATIVE_JSON), &json)?;
     Ok(())
 }

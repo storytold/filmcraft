@@ -221,3 +221,10 @@ set_env = { RUST_MIN_STACK = "8388608" }
 
 # BEGIN port-kit framework patch
 # END port-kit framework patch
+
+# Temporary: craft-prproj write API cherry-picked onto the current workspace pin (03d4c55) so types unify.
+# Remove after storytold/craft-libs#8599 merges and a workspace-wide rev bump (own PR).
+[patch."https://github.com/storytold/craft-libs"]
+craft-prproj = { git = "https://github.com/RaincloudTheDragon/craft-libs", rev = "f2d91aebbf0461f8de598fa59dcb1fa169750118" }
+craft-timeline = { git = "https://github.com/RaincloudTheDragon/craft-libs", rev = "f2d91aebbf0461f8de598fa59dcb1fa169750118" }
+craft-time = { git = "https://github.com/RaincloudTheDragon/craft-libs", rev = "f2d91aebbf0461f8de598fa59dcb1fa169750118" }
