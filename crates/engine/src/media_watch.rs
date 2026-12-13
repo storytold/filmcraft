@@ -55,6 +55,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
+use filmcraft_media::{MediaError, MediaInfo};
 use filmcraft_project::{FileRecord, ItemId, ItemKind, MediaClip, MediaRef, Project};
 use serde_json::{Value, json};
 
@@ -84,15 +85,46 @@ impl MediaPath {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Observation {
-    first: Stamp,
-    sequence: Option<ImageSequenceObservation>,
+enum SequenceLook {
+    Missing,
+    Unavailable(Option<Stamp>),
+    Observed(ImageSequenceObservation, Option<Stamp>),
+}
+
+impl SequenceLook {
+    fn proves(self, record: &FileRecord) -> bool {
+        matches!(self, Self::Observed(sequence, first) if first == record.stamp && sequence.complete_stamp() == record.sequence_stamp)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct SequenceCheck {
+    look: SequenceLook,
+    read_requests: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Observation {
+    File(Stamp),
+    Sequence(SequenceCheck),
 }
 
 impl Observation {
-    fn sequence_stamp(self) -> Option<filmcraft_project::ImageSequenceStamp> {
-        self.sequence.and_then(ImageSequenceObservation::complete_stamp)
+    fn first_stamp(self) -> Option<Stamp> {
+        match self {
+            Self::File(stamp) => Some(stamp),
+            Self::Sequence(check) => match check.look {
+                SequenceLook::Observed(_, first) | SequenceLook::Unavailable(first) => first,
+                SequenceLook::Missing => None,
+            },
+        }
     }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct InstalledSequence {
+    slots: ImageSequenceObservation,
+    info: MediaInfo,
 }
 
 /// What FilmCraft last saw of a media file, by the path its items name ([`Session::media_stamps`]).
@@ -100,7 +132,11 @@ impl Observation {
 pub struct Seen {
     /// The stamp the watcher last took as seen (a change only made-offline media could read is
     /// not), kept while an item names the path: a change is told from it.
-    stamp: Option<Observation>,
+    stamp: Option<Stamp>,
+    /// The latest look in this document, including a failed enumeration. No look is None.
+    sequence_check: Option<SequenceCheck>,
+    /// Observations paired with installed per-item source info. A proxy read cannot advance these.
+    installed_sequences: HashMap<ItemId, InstalledSequence>,
     /// The latest read of the file at the path, whole: every read of an item's file puts its
     /// record here as well as in the item. Kept while the project is open, whether or not an item
     /// names the path now, as its history can bring back any path.
@@ -113,6 +149,7 @@ type Observations = Vec<(MediaPath, Option<Observation>)>;
 pub struct MediaScan {
     observations: Arc<Mutex<Option<Observations>>>,
     skip_sequences: bool,
+    document_epoch: u64,
 }
 
 #[cfg(test)]
@@ -331,18 +368,24 @@ fn media_files(p: &Project, pool: &MediaPool) -> BTreeMap<MediaPath, String> {
 }
 
 /// Take the same observations for synchronous and background scans.
-fn observe_media(p: &Project, pool: &MediaPool, services: &dyn Services) -> Observations {
+fn observe_media(p: &Project, pool: &MediaPool, services: &dyn Services, requests: &AtomicU64) -> Observations {
     media_files(p, pool)
         .into_iter()
         .map(|(path, file)| {
-            let observed = stamp(services, &file).map(|first| {
-                let sequence = if path.sequence {
-                    image_sequence_frames(&file, services).ok().and_then(|frames| observe_image_sequence(&frames, Some(first), services))
-                } else {
-                    None
+            let observed = if path.sequence {
+                let first = services.file_stamp(&file);
+                let missing = first.as_ref().is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound);
+                let first = first.ok().flatten();
+                let look = match image_sequence_frames(&file, services) {
+                    Ok(frames) => observe_image_sequence(&frames, first, services)
+                        .map_or(SequenceLook::Unavailable(first), |sequence| SequenceLook::Observed(sequence, first)),
+                    Err(MediaError::Offline(_)) if missing => SequenceLook::Missing,
+                    Err(_) => SequenceLook::Unavailable(first),
                 };
-                Observation { first, sequence }
-            });
+                Some(Observation::Sequence(SequenceCheck { look, read_requests: requests.load(Ordering::Acquire) }))
+            } else {
+                stamp(services, &file).map(Observation::File)
+            };
             (path, observed)
         })
         .collect()
@@ -356,7 +399,7 @@ pub fn has_media_files(p: &Project) -> bool {
 
 /// `media.refreshChanged`: stamp the project's media files now and read the changed ones again.
 pub(crate) fn refresh_changed(s: &mut Session, _: &Value) -> Result<Value> {
-    let now = observe_media(&s.project, &s.media, &*s.services);
+    let now = observe_media(&s.project, &s.media, &*s.services, &s.pending_reads.asked);
     if let Some(scan) = &mut s.media_scan {
         // An older worker can still supply its file observations, but must not replace the
         // sequence baseline taken here. Its partial state cannot be recovered from a FileRecord.
@@ -366,11 +409,12 @@ pub(crate) fn refresh_changed(s: &mut Session, _: &Value) -> Result<Value> {
 }
 
 impl Session {
-    /// Seed the first look from a sequence import. A second item using the same path cannot
-    /// advance the baseline before the watcher refreshes any older source on that path.
-    pub(crate) fn note_sequence_observation(&mut self, item: ItemId, first: Stamp, sequence: ImageSequenceObservation) {
-        if let Some(path) = self.project.item(item).and_then(|item| item.as_media()).and_then(MediaPath::of) {
-            self.media_stamps.entry(path).or_default().stamp.get_or_insert(Observation { first, sequence: Some(sequence) });
+    /// Associate the imported source's observation with this item's installed info.
+    pub(crate) fn note_sequence_observation(&mut self, item: ItemId, slots: ImageSequenceObservation) {
+        if let Some(m) = self.project.item(item).and_then(|item| item.as_media())
+            && let Some(path) = MediaPath::of(m)
+        {
+            self.media_stamps.entry(path).or_default().installed_sequences.insert(item, InstalledSequence { slots, info: m.info.clone() });
         }
     }
 
@@ -383,12 +427,13 @@ impl Session {
         let (project, pool, services) = (self.project.clone(), self.media.clone(), self.services.clone());
         let observations: Arc<Mutex<Option<Observations>>> = Arc::default();
         let out = observations.clone();
+        let requests = self.pending_reads.asked.clone();
         let spawned = std::thread::Builder::new().name("media-watch".into()).spawn(move || {
-            let stamps = observe_media(&project, &pool, &*services);
+            let stamps = observe_media(&project, &pool, &*services, &requests);
             *out.lock().unwrap_or_else(PoisonError::into_inner) = Some(stamps);
         });
         if spawned.is_ok() {
-            self.media_scan = Some(MediaScan { observations, skip_sequences: false });
+            self.media_scan = Some(MediaScan { observations, skip_sequences: false, document_epoch: self.document_epoch });
         }
     }
 
@@ -396,7 +441,7 @@ impl Session {
     pub fn poll_media_scan(&mut self) -> Option<Result<Value>> {
         let scan = self.media_scan.as_ref()?;
         let mut stamps = scan.observations.lock().unwrap_or_else(PoisonError::into_inner).take()?;
-        if scan.skip_sequences {
+        if scan.skip_sequences || scan.document_epoch != self.document_epoch {
             stamps.retain(|(path, _)| !path.sequence);
         }
         self.media_scan = None;
@@ -419,19 +464,47 @@ impl Session {
         // What each item on a path records of its file: a read made for one item (an import, a
         // link) is the latest at the path, but another item on the file still records its own.
         let mut recorded: HashMap<MediaPath, Vec<&FileRecord>> = HashMap::new();
-        for m in self.project.items.values().filter_map(|it| it.as_media()) {
+        let mut sequences: HashMap<MediaPath, Vec<(ItemId, &MediaClip)>> = HashMap::new();
+        for (id, m) in self.project.items.iter().filter_map(|(&id, it)| Some((id, it.as_media()?))) {
             if let Some(path) = MediaPath::of(m) {
                 *used.entry(path.clone()).or_default() |= !m.offline;
-                if !m.offline
-                    && let Some(read) = &m.last_read
-                {
-                    recorded.entry(path).or_default().push(read);
+                if !m.offline {
+                    if path.sequence {
+                        sequences.entry(path).or_default().push((id, m));
+                    } else if let Some(read) = &m.last_read {
+                        recorded.entry(path).or_default().push(read);
+                    }
                 }
             }
         }
         let mut changed = BTreeMap::new();
-        for (path, stamp) in now {
+        for (path, observation) in now {
             let mut seen = before.remove(&path).unwrap_or_default();
+            let stamp = match observation {
+                Some(Observation::Sequence(check)) => {
+                    let look = check.look;
+                    if let Some(items) = sequences.get(&path) {
+                        seen.installed_sequences.retain(|id, _| self.project.items.contains_key(id));
+                        if items.iter().any(|(id, media)| match look {
+                            SequenceLook::Observed(slots, _) => {
+                                !seen.installed_sequences.get(id).is_some_and(|installed| installed.slots == slots && installed.info == media.info)
+                                    || media.last_read.as_ref().is_some_and(|read| read.sequence_stamp != slots.complete_stamp())
+                            }
+                            SequenceLook::Unavailable(_) => media.last_read.as_ref().is_some_and(|read| read.sequence_stamp.is_some()),
+                            SequenceLook::Missing => false,
+                        }) {
+                            changed.insert(path.clone(), Observation::Sequence(check));
+                        }
+                        if matches!(look, SequenceLook::Unavailable(_)) {
+                            seen.installed_sequences.clear();
+                        }
+                        seen.sequence_check = Some(check);
+                    }
+                    None
+                }
+                Some(Observation::File(stamp)) => Some(stamp),
+                None => None,
+            };
             match (seen.stamp, stamp) {
                 // Not there right now (an app saving by delete and rename): keep the last stamp.
                 (_, None) => {}
@@ -448,16 +521,11 @@ impl Session {
                     // change. The item a read was made for records it, and a history change gives
                     // every item the latest read at its path. A record of another file (a moved
                     // project's) isn't compared, so such a path's first look only remembers it.
-                    let sequence_stamp = new.sequence_stamp();
                     let behind = seen.read.as_ref().is_some_and(|latest| {
-                        recorded.get(&path).is_some_and(|reads| {
-                            reads.iter().any(|r| {
-                                r.file == latest.file && (r.stamp.is_some_and(|s| s != new.first) || (path.sequence && r.sequence_stamp != sequence_stamp))
-                            })
-                        })
+                        recorded.get(&path).is_some_and(|reads| reads.iter().any(|r| r.file == latest.file && r.stamp.is_some_and(|s| s != new)))
                     });
                     if last.is_some_and(|l| l != new) || behind {
-                        changed.insert(path.clone(), new);
+                        changed.insert(path.clone(), Observation::File(new));
                     }
                     seen.stamp = Some(new);
                 }
@@ -471,7 +539,7 @@ impl Session {
         // time by the next look, a change made meanwhile would only be remembered, and never read.
         // A path no item uses keeps only its read.
         for (path, seen) in before {
-            let seen = if used.contains_key(&path) { seen } else { Seen { stamp: None, read: seen.read } };
+            let seen = if used.contains_key(&path) { seen } else { Seen { read: seen.read, ..Default::default() } };
             if seen != Seen::default() {
                 self.media_stamps.insert(path, seen);
             }
@@ -480,6 +548,7 @@ impl Session {
             return Ok(json!({"refreshed": []}));
         }
         let mut fresh = Vec::new();
+        let read_requests = self.pending_reads.asked.load(Ordering::Acquire);
         // the read of each changed path: the record of an open that passed as media, or, for a
         // file that won't open, the stamp it was seen with and no identity
         let mut reads: BTreeMap<MediaPath, FileRecord> = BTreeMap::new();
@@ -494,8 +563,8 @@ impl Session {
             let Ok(file) = self.media.follow(&path.path) else { continue };
             // Opened as the pool opens the item (a sequence as a sequence, at its rate), so the
             // info is what a new import would get, and the record is what that open read.
-            match self.media.open_recorded(m, &file, &it.name, &*self.services, Identify::IfReadable) {
-                Ok((src, record)) => {
+            match self.media.open_recorded_with_observation(m, &file, &it.name, &*self.services, Identify::IfReadable) {
+                Ok((src, record, sequence)) => {
                     let mut info = src.info().clone();
                     if info.kind == filmcraft_media::MediaKind::Still
                         && let Some(v) = info.video.as_mut()
@@ -503,19 +572,19 @@ impl Session {
                         v.frame_rate = crate::settings::timebase_rate(&self.prefs.media.indeterminate_timebase);
                     }
                     reads.insert(path.clone(), record.clone());
-                    fresh.push((*id, path.path, info, record, src));
+                    fresh.push((*id, path, info, record, src, sequence));
                 }
                 Err(_) => {
                     failed.insert(path.clone());
-                    reads.insert(
-                        path,
-                        FileRecord {
-                            file: crate::doc_path::spelled_out(&file),
-                            stamp: Some(observed.first),
-                            identity: None,
-                            sequence_stamp: observed.sequence_stamp(),
-                        },
-                    );
+                    let record = FileRecord { file: crate::doc_path::spelled_out(&file), stamp: observed.first_stamp(), identity: None, sequence_stamp: None };
+                    if path.sequence {
+                        // The source did not open. A successful earlier scan alone cannot
+                        // reconfirm a proxy or become the baseline of that source.
+                        let seen = self.media_stamps.entry(path.clone()).or_default();
+                        seen.sequence_check = Some(SequenceCheck { look: SequenceLook::Unavailable(record.stamp), read_requests });
+                        seen.installed_sequences.clear();
+                    }
+                    reads.insert(path, record);
                 }
             }
         }
@@ -524,15 +593,23 @@ impl Session {
         }
         let p = Arc::make_mut(&mut self.project);
         let mut refreshed: Vec<ItemId> = Vec::new();
-        for (id, path, info, record, src) in fresh {
+        for (id, path, info, record, src, sequence) in fresh {
             if let Some(m) = p.item_mut(id).and_then(|i| i.as_media_mut()) {
+                if let Some(slots) = sequence {
+                    let seen = self.media_stamps.entry(path.clone()).or_default();
+                    // The actual successful open can be newer than the scan that triggered it.
+                    if !failed.contains(&path) {
+                        seen.sequence_check = Some(SequenceCheck { look: SequenceLook::Observed(slots, record.stamp), read_requests });
+                    }
+                    seen.installed_sequences.insert(id, InstalledSequence { slots, info: info.clone() });
+                }
                 m.info = info;
                 // from the open above: a file renamed over the path since must not become the one Make Offline may delete (#5863)
                 if record.identity.is_some() {
                     m.identity = record.identity;
                 }
                 m.last_read = Some(record);
-                self.media.insert_reopened_file(id, &path, src, m.interpret.raw);
+                self.media.insert_reopened_file(id, &path.path, src, m.interpret.raw);
                 *self.media_revisions.entry(id).or_default() += 1;
                 refreshed.push(id);
             }
@@ -636,15 +713,16 @@ impl Session {
         // each path's landed read, with the record of its file it replaces
         let mut landed: HashMap<MediaPath, (FileRecord, FileRecord)> = HashMap::new();
         for (path, mut read, made) in reads {
-            // A read already in flight can finish after the first look finds a partial sequence.
-            // Its older complete stamp cannot make a proxy current until a complete look returns.
+            // A delayed verification cannot supply complete proof contradicted by a newer
+            // look. Until the first look, the normal awaited-read rules still apply.
             if path.sequence
+                && read.sequence_stamp.is_some()
+                && let Made::Asked(asked) = made
                 && self
                     .media_stamps
                     .get(&path)
-                    .and_then(|seen| seen.stamp)
-                    .and_then(|seen| seen.sequence)
-                    .is_some_and(|sequence| sequence.complete_stamp().is_none())
+                    .and_then(|seen| seen.sequence_check)
+                    .is_some_and(|check| check.read_requests >= asked && !check.look.proves(&read))
             {
                 read.sequence_stamp = None;
             }
@@ -754,7 +832,10 @@ impl Session {
     /// of its records.
     pub(crate) fn forget_reads(&mut self) {
         self.pending_reads.awaited.clear();
-        self.media_stamps.retain(|_, seen| {
+        self.media_stamps.retain(|path, seen| {
+            if path.sequence {
+                return false;
+            }
             seen.read = None;
             seen.stamp.is_some()
         });

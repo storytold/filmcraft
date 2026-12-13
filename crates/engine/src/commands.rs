@@ -1117,10 +1117,9 @@ fn import_image_sequence_at_rate(
     let frame_count = frames.len();
     let (src, record, sequence) =
         crate::media_pool::open_observed_image_sequence(path, frames, &*s.services, rate, &name, crate::media_pool::Identify::Required)?;
-    let first = record.stamp;
     let id = import_source(s, path, name, src, record, bin)?;
-    if let (Some(first), Some(sequence)) = (first, sequence) {
-        s.note_sequence_observation(id, first, sequence);
+    if let Some(sequence) = sequence {
+        s.note_sequence_observation(id, sequence);
     }
     Ok((id, frame_count, missing))
 }

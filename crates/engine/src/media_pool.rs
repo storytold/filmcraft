@@ -1010,12 +1010,24 @@ impl MediaPool {
         services: &dyn Services,
         identify: Identify,
     ) -> Result<(SharedSource, FileRecord), MediaError> {
+        let (source, record, _) = self.open_recorded_with_observation(m, file, name, services, identify)?;
+        Ok((source, record))
+    }
+
+    /// Open a source for the watcher, retaining the slots that produced its media info.
+    pub(crate) fn open_recorded_with_observation(
+        &self,
+        m: &MediaClip,
+        file: &str,
+        name: &str,
+        services: &dyn Services,
+        identify: Identify,
+    ) -> Result<(SharedSource, FileRecord, Option<ImageSequenceObservation>), MediaError> {
         if m.info.kind == filmcraft_media::MediaKind::ImageSequence {
-            let frames = image_sequence_frames(file, services)?;
-            let (source, record, _) = open_observed_image_sequence(file, frames, services, sequence_rate(m), name, identify)?;
-            return Ok((source, record));
+            return open_observed_image_sequence(file, image_sequence_frames(file, services)?, services, sequence_rate(m), name, identify);
         }
-        self.open_file_recorded(file, services, identify)
+        let (source, record) = self.open_file_recorded(file, services, identify)?;
+        Ok((source, record, None))
     }
 
     /// The last change any item's source saw. A job takes it with its copy of the project: what the

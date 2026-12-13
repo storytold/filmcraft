@@ -257,6 +257,18 @@ fn a_later_sequence_frame_change_refreshes_the_original_and_stales_its_saved_pro
 struct UnstampedFrame {
     path: String,
     unstamped: AtomicBool,
+    untimed: bool,
+    listing_fails: AtomicBool,
+}
+
+impl UnstampedFrame {
+    fn new(path: &str, unstamped: bool) -> Self {
+        Self { path: path.to_owned(), unstamped: AtomicBool::new(unstamped), untimed: false, listing_fails: AtomicBool::new(false) }
+    }
+
+    fn withholds_stamp(&self, path: &str) -> bool {
+        Path::new(path) == Path::new(&self.path) && self.unstamped.load(Ordering::Relaxed)
+    }
 }
 
 impl Services for UnstampedFrame {
@@ -273,17 +285,30 @@ impl Services for UnstampedFrame {
     }
 
     fn file_stamp(&self, path: &str) -> std::io::Result<Option<filmcraft_project::FileStamp>> {
-        if Path::new(path) == Path::new(&self.path) && self.unstamped.load(Ordering::Relaxed) {
+        if self.withholds_stamp(path) {
+            if self.untimed {
+                FsServices.file_size(path)?;
+                return Ok(None);
+            }
             return Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, "synthetic unavailable frame stamp"));
         }
         FsServices.file_stamp(path)
     }
 
     fn reader(&self, path: &str) -> Option<std::io::Result<filmcraft_media::SharedReader>> {
+        if self.untimed && self.withholds_stamp(path) {
+            return Some(FsServices.read_file(path).map(|bytes| {
+                let reader: filmcraft_media::SharedReader = Arc::new(filmcraft_media::reader::MemReader(bytes.into()));
+                reader
+            }));
+        }
         FsServices.reader(path)
     }
 
     fn list_dir(&self, path: &str) -> Option<std::io::Result<Vec<String>>> {
+        if self.listing_fails.load(Ordering::Relaxed) {
+            return Some(Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, "synthetic unavailable listing")));
+        }
         FsServices.list_dir(path)
     }
 
@@ -306,7 +331,7 @@ fn a_sequence_with_unreadable_metadata_refreshes_readable_frames() {
     let saved_origin = crate::media_pool::read_sequence_record(&paths[0], &FsServices).unwrap();
     assert!(saved_origin.sequence_stamp.is_some());
 
-    let services = Arc::new(UnstampedFrame { path: paths[1].clone(), unstamped: AtomicBool::new(true) });
+    let services = Arc::new(UnstampedFrame::new(&paths[1], true));
     let mut s = Session::new(services.clone());
     s.execute("prefs.set", json!({"key": "media.enableProxies", "value": true})).unwrap();
     let item = item_of(&s.execute("file.import", json!({"paths": [paths[0]], "imageSequence": true})).unwrap());
@@ -357,20 +382,14 @@ fn an_older_background_scan_cannot_replace_the_refreshed_partial_sequence_baseli
     let dir = tempfile::tempdir().unwrap();
     let paths = write_frames(dir.path(), "shot_", &[1, 2, 3], "bmp");
     write_stamped_frame(&paths[2], 30, 20);
-    let services = Arc::new(UnstampedFrame { path: paths[1].clone(), unstamped: AtomicBool::new(true) });
+    let services = Arc::new(UnstampedFrame::new(&paths[1], true));
     let mut s = Session::new(services);
     let item = item_of(&s.execute("file.import", json!({"paths": [paths[0]], "imageSequence": true})).unwrap());
     let refresh = |s: &mut Session| s.execute("media.refreshChanged", json!({})).unwrap()["refreshed"].clone();
     assert_eq!(refresh(&mut s), json!([]));
 
     write_stamped_frame(&paths[2], 120, 30);
-    s.start_media_scan();
-    let scan = s.media_scan.as_ref().expect("background scan started");
-    let start = std::time::Instant::now();
-    while !scan.is_ready() {
-        assert!(start.elapsed() < Duration::from_secs(10), "background scan did not finish");
-        std::thread::yield_now();
-    }
+    finish_scan_without_installing(&mut s);
 
     write_stamped_frame(&paths[2], 130, 40);
     assert_eq!(refresh(&mut s), json!([item.0]));
@@ -387,7 +406,7 @@ fn an_older_background_scan_cannot_replace_the_refreshed_partial_sequence_baseli
 fn reopening_a_sequence_does_not_accept_older_proxy_proof_after_a_partial_look() {
     let dir = tempfile::tempdir().unwrap();
     let paths = write_frames(dir.path(), "shot_", &[1, 2, 3], "bmp");
-    let services = Arc::new(UnstampedFrame { path: paths[1].clone(), unstamped: AtomicBool::new(false) });
+    let services = Arc::new(UnstampedFrame::new(&paths[1], false));
     let mut s = Session::new(services.clone());
     s.execute("prefs.set", json!({"key": "media.enableProxies", "value": true})).unwrap();
     let item = item_of(&s.execute("file.import", json!({"paths": [paths[0]], "imageSequence": true})).unwrap());
@@ -409,9 +428,9 @@ fn reopening_a_sequence_does_not_accept_older_proxy_proof_after_a_partial_look()
     let path = crate::media_watch::MediaPath::of(reopened.project.item(item).unwrap().as_media().unwrap()).unwrap();
 
     services.unstamped.store(true, Ordering::Relaxed);
-    // Take a watcher look before polling any jobs. Then deliver the complete record the
-    // background read could have captured before the stamp error appeared.
-    assert_eq!(crate::media_watch::refresh_changed(&mut reopened, &json!({})).unwrap()["refreshed"], json!([]));
+    // Reconcile installed source info before polling any jobs, then deliver the complete
+    // record the background read could have captured before the stamp error appeared.
+    assert_eq!(refresh_without_polling_reads(&mut reopened), json!([item.0]));
     reopened.land_reads(vec![(path, origin.clone(), crate::media_watch::Made::Asked(asked))]);
     let media = reopened.project.item(item).unwrap().as_media().unwrap();
     assert_eq!(media.proxy_made_from.as_ref(), Some(&origin), "saved complete provenance is preserved");
@@ -420,6 +439,201 @@ fn reopening_a_sequence_does_not_accept_older_proxy_proof_after_a_partial_look()
     assert_eq!(red_at(&reopened, item, 0), 10);
     crate::proxies_tests::reads_landed(&mut reopened);
     assert_eq!(reopened.execute("media.refreshChanged", json!({})).unwrap()["refreshed"], json!([]));
+}
+
+fn finish_scan_without_installing(s: &mut Session) {
+    s.start_media_scan();
+    let scan = s.media_scan.as_ref().expect("background scan started");
+    let start = std::time::Instant::now();
+    while !scan.is_ready() {
+        assert!(start.elapsed() < Duration::from_secs(10), "background scan did not finish");
+        std::thread::yield_now();
+    }
+}
+
+/// Take a manual look without Session::execute first polling the verification result.
+fn refresh_without_polling_reads(s: &mut Session) -> Value {
+    crate::media_watch::refresh_changed(s, &json!({})).unwrap()["refreshed"].clone()
+}
+
+fn save_proxied_sequence(s: &mut Session, first: &str, document: &Path) -> (ItemId, filmcraft_project::FileRecord) {
+    s.execute("prefs.set", json!({"key": "media.enableProxies", "value": true})).unwrap();
+    let item = item_of(&s.execute("file.importImageSequence", json!({"path": first, "fps": 25})).unwrap());
+    let media = Arc::make_mut(&mut s.project).item_mut(item).unwrap().as_media_mut().unwrap();
+    let origin = media.last_read.clone().unwrap();
+    assert!(origin.sequence_stamp.is_some());
+    let proxy_path = document.with_file_name("proxy.png");
+    write_stamped_frame(proxy_path.to_str().unwrap(), 70, 5);
+    let proxy = filmcraft_project::MediaRef::File { path: proxy_path.to_string_lossy().into_owned() };
+    media.attach_proxy(proxy, Some(origin.clone()));
+    assert_eq!(red_at(s, item, 0), 70);
+    s.execute("file.saveAs", json!({"path": document})).unwrap();
+    (item, origin)
+}
+
+#[test]
+fn a_grown_sequence_reopens_at_its_new_duration_in_either_verification_order() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = write_frames(dir.path(), "shot_", &[1, 2, 3], "bmp");
+    let document = dir.path().join("three-frames.fcproj");
+    let mut s = demo();
+    let (item, origin) = save_proxied_sequence(&mut s, &paths[0], &document);
+    let media = |s: &Session| s.project.item(item).unwrap().as_media().unwrap().clone();
+    let rate = FrameRate::FPS_25;
+    assert_eq!(media(&s).info.duration, rate.tick_of(3));
+
+    write_frames(dir.path(), "shot_", &[4], "bmp");
+    let four_frames = crate::media_pool::read_sequence_record(&paths[0], &FsServices).unwrap();
+    assert_ne!(origin.sequence_stamp, four_frames.sequence_stamp);
+    // A prior session could save the newer verification record with the old installed info.
+    let mixed = dir.path().join("mixed.fcproj");
+    Arc::make_mut(&mut s.project).item_mut(item).unwrap().as_media_mut().unwrap().last_read = Some(four_frames.clone());
+    s.execute("file.saveAs", json!({"path": mixed})).unwrap();
+
+    for (document, verify_first) in [(&document, true), (&document, false), (&mixed, true)] {
+        let mut reopened = Session::default();
+        reopened.execute("prefs.set", json!({"key": "media.enableProxies", "value": true})).unwrap();
+        reopened.execute("file.open", json!({"path": document})).unwrap();
+        assert_eq!(media(&reopened).info.duration, rate.tick_of(3));
+        if verify_first {
+            crate::proxies_tests::reads_landed(&mut reopened);
+            assert_eq!(media(&reopened).last_read.as_ref(), Some(&four_frames));
+            assert_eq!(media(&reopened).info.duration, rate.tick_of(3), "verification installs no source info");
+        }
+        assert_eq!(refresh_without_polling_reads(&mut reopened), json!([item.0]), "{document:?}, verify first: {verify_first}");
+        crate::proxies_tests::reads_landed(&mut reopened);
+        assert_eq!(media(&reopened).info.duration, rate.tick_of(4));
+        assert_eq!(media(&reopened).proxy_made_from.as_ref(), Some(&origin));
+        assert!(media(&reopened).proxy_is_stale(), "the proxy still represents only three frames");
+        assert_eq!(red_at(&reopened, item, 3), 40, "show the new original frame");
+        let end = reopened.active_sequence().unwrap().duration();
+        let r = reopened.execute("timeline.place", json!({"item": item.0, "track": "V1", "time": end.0})).unwrap();
+        let clip = ClipId(r["clips"][0].as_u64().unwrap());
+        let duration = reopened.active_sequence().unwrap().find_item(clip).unwrap().1.duration;
+        assert_eq!(duration, reopened.sequence_rate().snap_nearest(rate.tick_of(4)));
+        assert_ne!(duration, reopened.sequence_rate().snap_nearest(rate.tick_of(3)));
+        assert_eq!(refresh_without_polling_reads(&mut reopened), json!([]));
+    }
+}
+
+#[test]
+fn the_first_watch_reconciles_a_cached_partial_sequence_after_verification() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = write_frames(dir.path(), "shot_", &[1, 2, 3], "bmp");
+    let document = dir.path().join("partial.fcproj");
+    let (item, _) = save_proxied_sequence(&mut Session::default(), &paths[0], &document);
+    let services = Arc::new(UnstampedFrame::new(&paths[1], true));
+    let mut reopened = Session::new(services);
+    reopened.execute("file.open", json!({"path": document})).unwrap();
+    crate::proxies_tests::reads_landed(&mut reopened);
+    let stamp = |s: &Session| s.project.item(item).unwrap().as_media().unwrap().last_read.as_ref().unwrap().sequence_stamp;
+    assert!(stamp(&reopened).is_none());
+    assert_eq!(red_at(&reopened, item, 2), 30);
+    write_stamped_frame(&paths[2], 200, 20);
+    assert_eq!(refresh_without_polling_reads(&mut reopened), json!([item.0]));
+    assert_eq!(red_at(&reopened, item, 2), 200);
+    assert!(stamp(&reopened).is_none());
+    assert_eq!(refresh_without_polling_reads(&mut reopened), json!([]));
+}
+
+#[test]
+fn a_partial_refresh_uses_the_slots_of_the_source_it_actually_opened() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = write_frames(dir.path(), "shot_", &[1, 2, 3], "bmp");
+    write_stamped_frame(&paths[2], 30, 20);
+    let mut s = Session::new(Arc::new(UnstampedFrame::new(&paths[1], true)));
+    let item = item_of(&s.execute("file.importImageSequence", json!({"path": paths[0]})).unwrap());
+    write_stamped_frame(&paths[2], 120, 30);
+    finish_scan_without_installing(&mut s); // The scan observes B.
+    write_stamped_frame(&paths[2], 130, 40); // The triggered open observes and displays C.
+    assert_eq!(s.poll_media_scan().unwrap().unwrap()["refreshed"], json!([item.0]));
+    assert_eq!(red_at(&s, item, 2), 130);
+    write_stamped_frame(&paths[2], 120, 30);
+    assert_eq!(refresh_without_polling_reads(&mut s), json!([item.0]), "returning to B changes the installed C");
+    assert_eq!(red_at(&s, item, 2), 120);
+    assert_eq!(refresh_without_polling_reads(&mut s), json!([]));
+}
+
+#[test]
+fn a_present_untimed_first_frame_does_not_hide_later_edits() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = write_frames(dir.path(), "shot_", &[1, 2, 3], "bmp");
+    let services = Arc::new(UnstampedFrame { untimed: true, ..UnstampedFrame::new(&paths[0], true) });
+    let mut s = Session::new(services.clone());
+    let item = item_of(&s.execute("file.importImageSequence", json!({"path": paths[0]})).unwrap());
+    let record = |s: &Session| s.project.item(item).unwrap().as_media().unwrap().last_read.clone().unwrap();
+    assert!(record(&s).stamp.is_none() && record(&s).sequence_stamp.is_none());
+    assert_eq!(refresh_without_polling_reads(&mut s), json!([]), "the import observed an untimed first slot");
+    assert_eq!(red_at(&s, item, 2), 30);
+    write_stamped_frame(&paths[2], 200, 20);
+    assert_eq!(refresh_without_polling_reads(&mut s), json!([item.0]));
+    assert_eq!(red_at(&s, item, 2), 200);
+    assert!(record(&s).sequence_stamp.is_none());
+    std::fs::remove_file(&paths[0]).unwrap();
+    assert_eq!(refresh_without_polling_reads(&mut s), json!([]), "an absent first frame cannot open a sequence");
+    write_stamped_frame(&paths[0], 10, 30);
+    services.unstamped.store(false, Ordering::Relaxed);
+    assert_eq!(refresh_without_polling_reads(&mut s), json!([item.0]));
+    assert!(record(&s).sequence_stamp.is_some());
+    assert_eq!(refresh_without_polling_reads(&mut s), json!([]));
+}
+
+#[test]
+fn a_failed_sequence_listing_blocks_delayed_proxy_proof_until_recovery() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = write_frames(dir.path(), "shot_", &[1, 2, 3], "bmp");
+    let document = dir.path().join("listing.fcproj");
+    let (item, origin) = save_proxied_sequence(&mut Session::default(), &paths[0], &document);
+    let services = Arc::new(UnstampedFrame::new(&paths[1], false));
+    for verify_first in [true, false] {
+        let mut reopened = Session::new(services.clone());
+        reopened.execute("prefs.set", json!({"key": "media.enableProxies", "value": true})).unwrap();
+        reopened.execute("file.open", json!({"path": document})).unwrap();
+        let proxy_is_stale = |s: &Session| s.project.item(item).unwrap().as_media().unwrap().proxy_is_stale();
+        let path = crate::media_watch::MediaPath::of(reopened.project.item(item).unwrap().as_media().unwrap()).unwrap();
+        let asked = reopened.pending_reads.asked.load(Ordering::Acquire);
+        if verify_first {
+            crate::proxies_tests::reads_landed(&mut reopened);
+            assert!(!proxy_is_stale(&reopened), "normal verification can land before any watcher look");
+            assert_eq!(red_at(&reopened, item, 0), 70);
+        }
+        services.listing_fails.store(true, Ordering::Relaxed);
+        assert_eq!(refresh_without_polling_reads(&mut reopened), json!([]));
+        if !verify_first {
+            reopened.land_reads(vec![(path, origin.clone(), crate::media_watch::Made::Asked(asked))]);
+        }
+        assert!(proxy_is_stale(&reopened));
+        assert_eq!(refresh_without_polling_reads(&mut reopened), json!([]));
+        crate::proxies_tests::reads_landed(&mut reopened);
+        assert!(proxy_is_stale(&reopened));
+        services.listing_fails.store(false, Ordering::Relaxed);
+        if !verify_first {
+            reopened.read_anew(&[item]);
+            crate::proxies_tests::reads_landed(&mut reopened);
+            assert!(!proxy_is_stale(&reopened), "a new verification can succeed after the listing recovers");
+        }
+        assert_eq!(refresh_without_polling_reads(&mut reopened), json!([item.0]));
+        assert!(!proxy_is_stale(&reopened));
+        assert_eq!(red_at(&reopened, item, 0), 70);
+        assert_eq!(refresh_without_polling_reads(&mut reopened), json!([]));
+    }
+}
+
+#[test]
+fn a_second_import_cannot_advance_another_items_installed_sequence() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = write_frames(dir.path(), "shot_", &[1, 2, 3], "bmp");
+    let mut s = Session::default();
+    let first = item_of(&s.execute("file.importImageSequence", json!({"path": paths[0], "fps": 25})).unwrap());
+    write_frames(dir.path(), "shot_", &[4], "bmp");
+    let second = item_of(&s.execute("file.importImageSequence", json!({"path": paths[0], "fps": 30})).unwrap());
+    let info = |s: &Session, id| s.project.item(id).unwrap().as_media().unwrap().info.clone();
+    assert_eq!(info(&s, first).duration, FrameRate::FPS_25.tick_of(3));
+    assert_eq!(info(&s, second).duration, FrameRate::FPS_30.tick_of(4));
+    assert_eq!(refresh_without_polling_reads(&mut s), json!([first.0, second.0]));
+    assert_eq!(info(&s, first).duration, FrameRate::FPS_25.tick_of(4));
+    assert_eq!(info(&s, second).duration, FrameRate::FPS_30.tick_of(4));
+    assert_eq!(refresh_without_polling_reads(&mut s), json!([]));
 }
 
 #[test]
