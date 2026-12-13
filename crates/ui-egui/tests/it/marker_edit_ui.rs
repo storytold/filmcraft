@@ -67,7 +67,7 @@ fn opening_another_project_closes_edit_marker_without_an_error() {
     let id = d.setup();
     d.double_click_marker(id);
     assert!(d.harness.state().ui.marker_properties.is_some(), "the double click opened Edit Marker");
-    d.exec("file.openDemoProject", json!({}));
+    d.exec("file.openDemoProject", json!({"force": true}));
     d.frames(4);
     assert!(d.harness.state().ui.marker_properties.is_none(), "the dialog went with its project");
     let status = d.harness.state().ui.status.to_string();

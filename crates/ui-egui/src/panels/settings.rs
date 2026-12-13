@@ -18,7 +18,7 @@ use craft::theme::{Mode, ModeChoice, Rgba, Srgba, ThemeId};
 use craft::theme_store::SelectionChange;
 use craft::theme_store::ui::AppearancePage;
 use craft::ui::buttons::Button;
-use craft::ui::choice::Swatch;
+use craft::ui::choice::{Checkbox, Swatch};
 use craft::ui::contract::{Bind, Entry, FieldLayout, Props as _, Show as _, ShowContainer as _};
 use craft::ui::display::Text;
 use craft::ui::layout_components::Grid;
@@ -56,6 +56,9 @@ pub struct SettingsDraft {
     /// `mediaCache.info` while the Media Cache page is shown.
     #[serde(default)]
     pub cache_info: Value,
+    /// The chosen speech model's state on disk while the Media Analysis page is shown (G19).
+    #[serde(default)]
+    pub speech_model_info: Value,
     /// Audio devices reported by the platform (Audio Hardware page).
     #[serde(default)]
     pub devices: Option<AudioDevices>,
@@ -248,7 +251,7 @@ fn choice_text(v: &Value) -> String {
     }
 }
 
-fn mb(bytes: u64) -> String {
+pub(crate) fn mb(bytes: u64) -> String {
     if bytes >= 1 << 30 { format!("{:.1} GB", bytes as f64 / (1u64 << 30) as f64) } else { format!("{:.1} MB", bytes as f64 / (1u64 << 20) as f64) }
 }
 
@@ -665,6 +668,65 @@ impl<'a> SettingsModel<'a> {
         false
     }
 
+    /// The chosen speech model on this computer, with a way to remove it (G19).
+    fn speech_model_info(&mut self, ui: &mut Ui) -> bool {
+        let id = choice_text(get(&self.draft.values, "mediaAnalysis.whisperModel"));
+        let busy = filmcraft_engine::transcript::downloading(&id);
+        let generation = filmcraft_engine::transcript::models_generation();
+        let info = &mut self.draft.speech_model_info;
+        // look again when the choice changes, a download of it starts, or the models on disk changed (a download ended or
+        // a model was removed, here or by automation)
+        if info["model"].as_str() != Some(id.as_str()) || info["busy"].as_bool() != Some(busy) || info["generation"].as_u64() != Some(generation) {
+            *info = match (filmcraft_engine::transcript::model_status(&id), filmcraft_engine::transcript::model_leftovers(&id)) {
+                (Some((m, _, complete)), Some((bytes, any))) => {
+                    json!({"model": id, "name": m.name, "bytes": bytes, "any": any, "complete": complete, "busy": busy, "generation": generation})
+                }
+                _ => json!({"model": id, "busy": busy, "generation": generation}),
+            };
+        }
+        let Some(name) = info["name"].as_str().map(str::to_string) else { return false };
+        // everything Remove would delete, partial downloads included
+        let bytes = info["bytes"].as_u64().unwrap_or(0);
+        let any = info["any"].as_bool() == Some(true);
+        let text = match (any, info["complete"].as_bool() == Some(true)) {
+            (false, _) => tlf!("{model} is not downloaded. Transcribe asks before downloading it.", model = name),
+            (true, true) => tlf!("{model} is downloaded ({size}).", model = name, size = mb(bytes)),
+            (true, false) => tlf!("Part of {model} is downloaded ({size}).", model = name, size = mb(bytes)),
+        };
+        text_line(ui, &text);
+        if !any {
+            return false;
+        }
+        // two steps: the files take a new download to get back
+        let confirming = info["confirm"].as_bool() == Some(true);
+        let (mut remove, mut keep) = (false, false);
+        craft::ui::form::Field::new(UiLabel::from(tl!("Downloaded speech model").to_string())).show(ui, |ui, _| {
+            craft::ui::layout_components::Row::new().show(ui, |ui, _| {
+                let label = if confirming { tlf!("Remove {model}, {size}", model = name, size = mb(bytes)) } else { tl!("Remove…").to_string() };
+                remove = Button::new(UiLabel::from(label)).enabled(!busy).automation_key("settings.mediaAnalysis.removeSpeechModel").show(ui).clicked();
+                if confirming {
+                    keep = Button::new(UiLabel::from(tl!("Keep").to_string())).automation_key("settings.mediaAnalysis.keepSpeechModel").show(ui).clicked();
+                }
+            });
+        });
+        if remove && !confirming {
+            self.draft.speech_model_info["confirm"] = json!(true);
+        } else if remove {
+            self.draft.message = match self.app.session.execute("transcript.removeModel", json!({"model": id})) {
+                Ok(v) => tlf!("Removed {model}, {size}.", model = name, size = mb(v["bytes"].as_u64().unwrap_or(0))),
+                Err(e) => e.to_string(),
+            };
+            self.draft.speech_model_info = Value::Null;
+        } else if keep {
+            self.draft.speech_model_info["confirm"] = json!(false);
+        }
+        if !self.draft.message.is_empty() {
+            let message = self.draft.message.clone();
+            text_line(ui, &message);
+        }
+        false
+    }
+
     fn info(&mut self, ui: &mut Ui, name: &str) {
         match name {
             "memoryInfo" => {
@@ -768,6 +830,7 @@ impl PreferencesModel for SettingsModel<'_> {
             "labelPresets" => self.label_presets(ui),
             "appearanceModes" => self.appearance(ui),
             "agents" => self.agents_page(ui),
+            "speechModelInfo" => self.speech_model_info(ui),
             "memoryInfo" | "mediaCacheInfo" | "outputMapping" | "autoSaveStatus" => {
                 self.info(ui, key);
                 false
@@ -826,6 +889,8 @@ impl PreferencesDraft for SettingsModel<'_> {
     fn differs(&self) -> bool {
         let mut changes = Map::new();
         diff("", &self.app.session.prefs.to_value(), &self.draft.values, &mut changes);
+        // OK never writes the hidden-card flag (see `save`), so a difference in it is not a change to save.
+        changes.remove("general.hideDemoProject");
         !changes.is_empty() || !self.draft.selection.is_empty() || self.draft.save_pending
     }
 
@@ -851,39 +916,72 @@ impl PreferencesDraft for SettingsModel<'_> {
 }
 
 impl SettingsModel<'_> {
-    /// Settings ▸ AI Integrations: the shared Agents page (`craft::automation::ui::agents`) over the
-    /// `integrations` section of the draft. OK saves them with [`apply_agent_settings`]; a change control
-    /// input made is marked, and OK puts it back ([`person_only_agent_settings`]).
+    /// Settings ▸ AI Integrations: without the suite's `AI-MCP` flag FilmCraft's own consent
+    /// (`integrations.connectAgents`), then the shared Agents page (`craft::automation::ui::agents`)
+    /// over the `integrations` section of the draft. OK saves them with [`apply_agent_settings`]; a
+    /// change control input made is marked, and OK puts it back ([`person_only_agent_settings`]).
     #[cfg(not(target_arch = "wasm32"))]
     fn agents_page(&mut self, ui: &mut Ui) -> bool {
-        if !self.app.agents.mcp_flag() {
-            // FilmCraft had no agent consent of its own before the launcher's switch, so without the flag
-            // there is nothing to set here.
+        let mcp_flag = self.app.agents.mcp_flag();
+        let status = self.app.agents.status();
+        let mut changed = false;
+        if !self.app.agents.can_take_agents() {
+            // A Nightly launch runs no agent link: offering the switch would connect nothing.
             text_line(
                 ui,
                 tl!(
-                    "AI apps reach the open FilmCraft window once ArtCraft Launcher › Settings › AI agents is available on this computer. Until then they work with FilmCraft without a window."
+                    "This Nightly window can't take AI agents. Use the stable FilmCraft for them, or plain filmcraft-cli mcp --headless, which works without a window."
                 ),
             );
-            return false;
+        } else if !mcp_flag {
+            // Without the flag FilmCraft's own consent lets agents in (`integrations.connectAgents`, off by
+            // default, as PhotoCraft's); the shared page below then shows Allow Agent Control and Control
+            // Port. This checkbox, a line on what it does and where the link stands come first.
+            let key = "integrations.connectAgents";
+            let on = get(&self.draft.values, key).as_bool().unwrap_or(false);
+            if let Some(on) =
+                Checkbox::new(Bind::given(on)).label(tl!("Let AI agents use this window")).automation_key(format!("settings.{key}")).show(ui).value().copied()
+            {
+                put(&mut self.draft.values, key, json!(on));
+                changed = true;
+            }
+            text_line(
+                ui,
+                tl!(
+                    "AI apps on this computer can then open, edit and save projects in this window through plain filmcraft-cli mcp, which finds the window by itself."
+                ),
+            );
+            let words = craft::ui::runtime::env::Env::of(ui).words::<craft::automation::ui::agents::AgentsWords>();
+            if status.launch_flags {
+                text_line(ui, words.managed.as_str());
+            } else if let Some(problem) = &status.problem {
+                text_line(ui, &words.problem(problem, "FilmCraft"));
+            } else if let Some(port) = status.port {
+                text_line(ui, &words.listening.fill(&[("port", &port.to_string())]));
+            }
         }
         let mut draft = craft::ui::patterns::preferences::SettingsDraft::default();
         if let Err(e) = draft.replace(&json!({ AGENTS: self.draft.values[AGENTS].clone() })) {
             text_line(ui, &e.to_string());
-            return false;
+            return changed;
         }
-        let status = self.app.agents.status();
-        let out = craft::automation::ui::agents::AgentsPage::new(AGENTS, &mut draft, &status).mcp_flag(true).show(ui);
-        if !out.changed {
-            return false;
+        let out = craft::automation::ui::agents::AgentsPage::new(AGENTS, &mut draft, &status).mcp_flag(mcp_flag).show(ui);
+        if out.changed
+            && let Some(values) = draft.to::<Value>()
+        {
+            // The shared page knows only the framework's keys: FilmCraft's `connectAgents` stays as set.
+            let connect = self.draft.values[AGENTS].get("connectAgents").cloned();
+            self.draft.values[AGENTS] = values[AGENTS].clone();
+            if let (Some(connect), Some(section)) = (connect, self.draft.values[AGENTS].as_object_mut()) {
+                section.insert("connectAgents".into(), connect);
+            }
+            changed = true;
         }
-        let Some(values) = draft.to::<Value>() else { return false };
-        self.draft.values[AGENTS] = values[AGENTS].clone();
         // Typed, picked or reset by control input (`ui.click`, `ui.type`, `ui.key`): an agent's change.
-        if self.app.synthetic_pass {
+        if changed && self.app.synthetic_pass {
             self.draft.agents_by_control = true;
         }
-        true
+        changed
     }
 
     #[cfg(target_arch = "wasm32")]
@@ -903,8 +1001,9 @@ fn save(app: &mut FilmcraftApp, d: &mut SettingsDraft) -> Result<(), String> {
     let mut changes = Map::new();
     diff("", &app.session.prefs.to_value(), &d.values, &mut changes);
     // The saved theme selection is the theme store's, kept current while the dialog is open: the
-    // draft's copy is the one from when it opened.
-    changes.retain(|key, _| !settings::is_last_suite_key(key));
+    // draft's copy is the one from when it opened. So is its copy of Home's hidden Demo project card, which no page
+    // shows: the trash can on the card (`home.hideDemoProject`), `prefs.set` and a reset of all settings change it.
+    changes.retain(|key, _| !settings::is_last_suite_key(key) && key != "general.hideDemoProject");
     person_only_agent_settings(app, d, &mut changes)?;
     let saved = apply_agent_settings(app, &d.values, &mut changes).and_then(|()| {
         if !changes.is_empty() {
@@ -1000,16 +1099,14 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut Ui) -> bool {
                 .show(ui, &mut model)
         },
     );
-    let (closed, page, pick) = (output.closed.is_some(), output.page, output.pick_color);
     let mut draft = model.draft;
+    // A sidebar click changes the selection for the next pass. output.page still names the page drawn this pass.
+    draft.page.clone_from(&state.selected);
     draft.window = state;
-    if let Some(page) = page {
-        draft.page = page;
-    }
-    if let Some(request) = pick {
+    if let Some(request) = output.pick_color {
         draft.picking = Some(ColorPick::new(request));
     }
-    if closed {
+    if output.closed.is_some() {
         return false;
     }
     app.ui.settings = Some(draft);
@@ -1022,6 +1119,32 @@ mod tests {
 
     fn app() -> FilmcraftApp {
         FilmcraftApp::new(filmcraft_engine::Session::default(), &egui::Context::default())
+    }
+
+    /// An agent can't let itself in: a request over the agent link or `--control` (both run through
+    /// `control::handle`) that sets Let AI agents use this window or the Control Port, by command or in
+    /// the open dialog, is refused, and nothing changes.
+    #[test]
+    fn an_agent_request_cannot_turn_its_own_consent_on() {
+        let mut app = app();
+        let ctx = egui::Context::default();
+        let before = app.session.prefs.integrations.clone();
+        for params in [
+            json!({"command": "prefs.set", "params": {"values": {"integrations.connectAgents": true}}}),
+            json!({"command": "prefs.set", "params": {"key": "integrations.connectAgents", "value": true}}),
+            json!({"command": "prefs.set", "params": {"values": {"integrations": {"connectAgents": true, "controlPort": 9886}}}}),
+            json!({"command": "prefs.reset", "params": {"category": "integrations"}}),
+        ] {
+            let (req, _reply) = crate::control::ControlRequest::new("engine.execute", params.clone());
+            let craft::automation::Reply::Done(reply) = crate::control::handle(&mut app, &ctx, &req) else { panic!("{params}: no reply") };
+            assert_eq!(reply["ok"], json!(false), "{params}: {reply}");
+        }
+        open(&mut app, "integrations").unwrap();
+        assert!(patch(&mut app, &json!({"values": {"integrations.connectAgents": true}})).is_err());
+        assert!(patch(&mut app, &json!({"values": {"integrations.controlPort": 9886}})).is_err());
+        assert_eq!(get(&app.ui.settings.as_ref().unwrap().values, "integrations.connectAgents"), &json!(false));
+        assert_eq!(app.session.prefs.integrations, before, "consent and port unchanged");
+        assert!(!app.agents.allowed(&app.session.prefs.integrations));
     }
 
     /// Control input (an agent's `ui.click` / `ui.type`) can't change Settings › AI Integrations: the

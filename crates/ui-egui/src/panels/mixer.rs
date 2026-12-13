@@ -304,29 +304,31 @@ fn inserts(app: &mut FilmcraftApp, ui: &mut egui::Ui, cx: &mut Ctx<'_>, id: Trac
         let slot_key = format!("{key}.fx.{slot}");
         let name = effect
             .map(|effect| format!("{}{}", if effect.post_fader { "> " } else { "" }, effect.def().map(|def| def.name).unwrap_or(&effect.effect)))
-            .unwrap_or_else(|| format!("Effect slot {}", slot + 1));
+            .unwrap_or_else(|| tlf!("Effect slot {n}", n = slot + 1));
         // A bypassed effect stays in its slot and usable: its name reads in the faint ink (production's grey slot
         // text), and its description says why, so the ink is not the only signal.
         let mut slot_face = slot_button(name, effect.is_none(), slot_key.clone());
         if effect.is_some_and(|effect| !effect.enabled) {
-            slot_face = slot_face.ink(craft::ui::style::TextInk::Dimmed).description("Bypassed");
+            slot_face = slot_face.ink(craft::ui::style::TextInk::Dimmed).description(tl!("Bypassed"));
         }
         let opener = slot_face.show(ui);
         if opener.clicks >= 2 && effect.is_some_and(|effect| super::audio_fx_editor::can_edit_insert(&effect.effect)) {
             super::audio_fx_editor::open(app, ui.ctx(), super::audio_fx_editor::FxTarget::Insert { strip: id.0, slot });
         }
-        Menu::new("Effect slot").opened_by(&opener.response, Trigger::Click).show(ui, |ui, _| {
+        Menu::new(tl!("Effect slot")).opened_by(&opener.response, Trigger::Click).show(ui, |ui, _| {
             if let Some(effect) = effect {
-                if super::audio_fx_editor::can_edit_insert(&effect.effect) && MenuItem::new("Edit…").automation_key(format!("{slot_key}.edit")).show(ui).ran {
+                if super::audio_fx_editor::can_edit_insert(&effect.effect)
+                    && MenuItem::new(tl!("Edit…")).automation_key(format!("{slot_key}.edit")).show(ui).ran
+                {
                     super::audio_fx_editor::open(app, ui.ctx(), super::audio_fx_editor::FxTarget::Insert { strip: id.0, slot });
                 }
-                if MenuItem::new("Bypass").check(!effect.enabled).automation_key(format!("{slot_key}.bypass")).show(ui).ran {
+                if MenuItem::new(tl!("Bypass")).check(!effect.enabled).automation_key(format!("{slot_key}.bypass")).show(ui).ran {
                     cx.cmd("mixer.setInsert", json!({"strip": id.0, "slot": slot, "enabled": !effect.enabled}));
                 }
-                if MenuItem::new("Post-Fader").check(effect.post_fader).automation_key(format!("{slot_key}.postFader")).show(ui).ran {
+                if MenuItem::new(tl!("Post-Fader")).check(effect.post_fader).automation_key(format!("{slot_key}.postFader")).show(ui).ran {
                     cx.cmd("mixer.setInsert", json!({"strip": id.0, "slot": slot, "postFader": !effect.post_fader}));
                 }
-                if MenuItem::new("Remove Effect").automation_key(format!("{slot_key}.remove")).show(ui).ran {
+                if MenuItem::new(tl!("Remove Effect")).automation_key(format!("{slot_key}.remove")).show(ui).ran {
                     cx.cmd("mixer.removeInsert", json!({"strip": id.0, "slot": slot}));
                 }
             } else if slot == tr.effects.len() {
@@ -353,7 +355,7 @@ fn inserts(app: &mut FilmcraftApp, ui: &mut egui::Ui, cx: &mut Ctx<'_>, id: Trac
                     }
                 }
             } else {
-                MenuItem::new("Fill the slots above first").enabled(false).show(ui);
+                MenuItem::new(tl!("Fill the slots above first")).enabled(false).show(ui);
             }
         });
     }
@@ -372,8 +374,8 @@ fn sends(ui: &mut egui::Ui, cx: &mut Ctx<'_>, id: TrackId, tr: &Track, key: &str
         let send = tr.mixer.sends.get(slot);
         let slot_key = format!("{key}.send.{slot}");
         let name = send
-            .map(|send| format!("{}{} {}", if send.pre_fader { "pre " } else { "" }, strip_label(seq, send.target), db_text(send.level_db)))
-            .unwrap_or_else(|| format!("Send slot {}", slot + 1));
+            .map(|send| format!("{}{} {}", if send.pre_fader { tl!("pre ") } else { "" }, strip_label(seq, send.target), db_text(send.level_db)))
+            .unwrap_or_else(|| tlf!("Send slot {n}", n = slot + 1));
         let opener = slot_button(name, send.is_none(), slot_key.clone()).show(ui);
         Menu::new(tl!("Send slot")).opened_by(&opener.response, Trigger::Click).show(ui, |ui, _| {
             if let Some(send) = send {
@@ -408,13 +410,13 @@ fn sends(ui: &mut egui::Ui, cx: &mut Ctx<'_>, id: TrackId, tr: &Track, key: &str
                     }
                 }
                 if seq.submix_tracks.iter().all(|submix| submix.id != id)
-                    && MenuItem::new("New Submix").automation_key(format!("{slot_key}.newSubmix")).show(ui).ran
+                    && MenuItem::new(tl!("New Submix")).automation_key(format!("{slot_key}.newSubmix")).show(ui).ran
                 {
                     cx.cmd("mixer.addSubmix", json!({}));
                     cx.cmd("mixer.addSend", json!({"strip": id.0, "target": format!("S{}", seq.submix_tracks.len() + 1)}));
                 }
             } else {
-                MenuItem::new("Fill the slots above first").enabled(false).show(ui);
+                MenuItem::new(tl!("Fill the slots above first")).enabled(false).show(ui);
             }
         });
     }

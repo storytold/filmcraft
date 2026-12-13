@@ -178,6 +178,13 @@ pub struct Sequence {
     pub split: SplitMarks,
 }
 
+/// Where the span an Out mark closes ends. An Out mark is the start of the last frame the span
+/// keeps, so the span ends one frame of `rate` after it. `None` without an Out mark: the span then
+/// runs to the end of whatever is marked, which only the caller knows.
+pub fn marked_end(mark_out: Option<Tick>, rate: FrameRate) -> Option<Tick> {
+    mark_out.map(|out| out + rate.frame_duration())
+}
+
 /// Split edit points: separate video and audio In/Out points (Markers ▸ Mark Split). `None` means
 /// the channel uses the ordinary In/Out point.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -212,6 +219,14 @@ impl Sequence {
     pub fn duration(&self) -> Tick {
         let media = self.video_tracks.iter().chain(&self.audio_tracks).map(Track::end).max().unwrap_or(Tick::ZERO);
         media.max(self.caption_tracks.iter().map(CaptionTrack::end).max().unwrap_or(Tick::ZERO))
+    }
+    /// Where an export from `start` with no Out point ends: the last video or audio item, so
+    /// captions running past the media don't add black frames (#1543). When no media ends after
+    /// `start` (a sequence of only captions, or an In point in the captions past the media), it
+    /// ends with the captions instead.
+    pub fn export_end(&self, start: Tick) -> Tick {
+        let media = self.video_tracks.iter().chain(&self.audio_tracks).map(Track::end).max().unwrap_or(Tick::ZERO);
+        if media > start { media } else { self.duration() }
     }
     pub fn caption_track(&self, id: TrackId) -> Option<&CaptionTrack> {
         self.caption_tracks.iter().find(|t| t.id == id)
@@ -301,6 +316,23 @@ impl Sequence {
             cam.video_track.iter_mut().chain(&mut cam.audio_tracks).for_each(track);
         }
     }
+    /// Visit every id [`Self::reassign_ids`] replaces. A clip link or group number repeats.
+    pub fn visit_ids(&self, mut visit: impl FnMut(u64)) {
+        self.markers.iter().for_each(|m| visit(m.id.0));
+        for t in self.all_tracks().chain(&self.submix_tracks) {
+            visit(t.id.0);
+            for c in &t.items {
+                visit(c.id.0);
+                c.link.into_iter().chain(c.group).for_each(&mut visit);
+                c.markers.iter().for_each(|m| visit(m.id.0));
+            }
+            t.transitions.iter().for_each(|tr| visit(tr.id.0));
+        }
+        for t in &self.caption_tracks {
+            visit(t.id.0);
+            t.captions.iter().for_each(|c| visit(c.id.0));
+        }
+    }
     pub fn track(&self, id: TrackId) -> Option<&Track> {
         self.all_tracks().find(|t| t.id == id)
     }
@@ -361,7 +393,7 @@ impl Sequence {
 /// end all stay within `Tick::MIN..=Tick::MAX`, leaving headroom for later edit math. Negative
 /// positions remain supported; the sign of the duration is a structural rule (track items and
 /// captions require a positive one in their own invariant checks), not a bound.
-pub(crate) fn bounded_time_range(start: Tick, duration: Tick) -> bool {
+pub fn bounded_time_range(start: Tick, duration: Tick) -> bool {
     let within = |t: i64| (Tick::MIN.0..=Tick::MAX.0).contains(&t);
     within(start.0) && within(duration.0) && start.0.checked_add(duration.0).is_some_and(within)
 }

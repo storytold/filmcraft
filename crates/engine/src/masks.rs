@@ -156,21 +156,12 @@ fn effect_index(effects: &[EffectInstance], v: Option<&Value>, sel: Option<MaskS
     }
 }
 
-/// Clip pixel size of a track item's source.
+/// Clip pixel size of a track item's source ([`filmcraft_project::Project::source_size`], a subclip
+/// its media's through any chain of subclips); the sequence's frame when it shows no picture.
 fn source_size(s: &Session, clip: ClipId) -> (f64, f64) {
     let seq = s.active_sequence();
     let it = seq.and_then(|q| q.find_item(clip)).map(|(_, i)| i);
-    let dims = it.and_then(|i| s.project.item(i.item)).and_then(|pi| match &pi.kind {
-        filmcraft_project::ItemKind::Media(m) => m.info.video.as_ref().map(|v| (v.width, v.height)),
-        filmcraft_project::ItemKind::Sequence(q) => Some((q.settings.width, q.settings.height)),
-        filmcraft_project::ItemKind::AdjustmentLayer { width, height, .. } | filmcraft_project::ItemKind::Graphic { width, height, .. } => {
-            Some((*width, *height))
-        }
-        filmcraft_project::ItemKind::Subclip { parent, .. } => {
-            s.project.item(*parent).and_then(|pp| pp.as_media()).and_then(|m| m.info.video.as_ref()).map(|v| (v.width, v.height))
-        }
-        filmcraft_project::ItemKind::Script(_) => None,
-    });
+    let dims = it.and_then(|i| s.project.source_size(i.item));
     let (w, h) = dims.or_else(|| seq.map(|q| (q.settings.width, q.settings.height))).unwrap_or((1920, 1080));
     (w as f64, h as f64)
 }
@@ -641,7 +632,8 @@ fn track(s: &mut Session, p: &Value) -> Result<Value> {
         "backward" => true,
         d => return Err(bad("masks.track", format!("direction `{d}`: forward or backward"))),
     };
-    let rate = s.project.item(it.item).map(|i| i.frame_rate()).unwrap_or(seq.settings.frame_rate);
+    // tracking steps through the media's frames: a subclip's are those of the media its chain ends in
+    let rate = s.project.item_rate(it.item);
     let fd = rate.frame_duration();
     let ph = time_p(s, p, "").unwrap_or(s.playhead());
     let mt0 = it.source_time_at(ph.clamp(it.start, it.end() - Tick(1)));

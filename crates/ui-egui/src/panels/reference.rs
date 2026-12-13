@@ -106,7 +106,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
                         let scale = quantize_scale((pic.width() * ppp / w).clamp(1.0 / 32.0, 1.0));
                         let key = FrameKey { target: Target::Sequence(seq_id), frame, size: (scale * 1000.0) as u32, revision, draft: false };
                         let project = app.session.project.clone();
-                        app.frames.request(key, tick, scale, &project, 3);
+                        app.frames.request_shown(key, tick, scale, &project, 3);
                         match app.frames.get(&key) {
                             Some(img) => Some((app.texture_for(&ctx, "reference-monitor", key, &img), vec2(w, h))),
                             None => app.texture_existing("reference-monitor"),

@@ -2,8 +2,8 @@
 
 use std::sync::Arc;
 
+use craft_asr::transcribe::FixedTranscriber;
 use filmcraft_project::{ItemKind, MarkerKind, Transcript, Word};
-use filmcraft_speech::FixedTranscriber;
 use filmcraft_time::Tick;
 use serde_json::json;
 
@@ -202,7 +202,7 @@ fn transcribe_sequence_runs_transcript_generate_on_its_audio() {
     let mut s = demo();
     let mut t = Transcript { language: "en".into(), ..Default::default() };
     t.words.push(Word::new("Hello", Tick::from_seconds_f64(0.1), Tick::from_seconds_f64(0.4)));
-    s.transcriber = Some(Arc::new(FixedTranscriber { transcript: t, id: "fixed".into() }));
+    s.transcriber = Some(Arc::new(FixedTranscriber { transcript: crate::transcript::to_asr(t), id: "fixed".into() }));
     // a project selection must not change what Transcribe Sequence transcribes
     let music = s.project.items.values().find(|i| i.name == "Ambient_Score.wav").unwrap().id;
     s.execute("project.select", json!({"items": [music.0]})).unwrap();

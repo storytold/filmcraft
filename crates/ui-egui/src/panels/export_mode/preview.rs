@@ -1,5 +1,6 @@
-use super::{CUSTOM, ExportUi, FilmcraftApp, FrameKey, Scaling, Target, Tick, Value, export_params, format_bytes, is_export_busy, json, output_path};
+use super::{CUSTOM, ExportUi, FilmcraftApp, FrameKey, Scaling, Target, Tick, Value, are_settings_locked, export_params, format_bytes, json, output_path};
 use egui::{Rect, vec2};
+use filmcraft_project::marked_end;
 
 // ---------------------------------------------------------------------------------------------
 // right: preview, range, summary, buttons
@@ -145,7 +146,7 @@ pub(super) fn preview_column(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq_id: 
         app.playback.preroll_ready = true;
         None
     };
-    let busy = is_export_busy(app);
+    let locked = are_settings_locked(app);
     let queue_active = app.session.export_queue.is_active();
     // The export the button cancels: the click acts on the job its label was drawn for, not one looked up again.
     let running = crate::jobs::running_export(app).map(|job| std::sync::Arc::clone(&job.progress));
@@ -175,7 +176,7 @@ pub(super) fn preview_column(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq_id: 
                         &Button::new(tl!("Send to Queue"))
                             .variant(craft::ui::buttons::PILL_OUTLINE)
                             .least_width(LeastWidth::Points(122))
-                            .enabled(!busy)
+                            .enabled(!locked)
                             .automation_key("export.sendToQueue")
                             .show(ui),
                     ));
@@ -191,7 +192,7 @@ pub(super) fn preview_column(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq_id: 
             });
         })
         .show(ui, |ui, _| {
-            preview_details(&mut app.borrow_mut(), ui, &q, texture, video, busy);
+            preview_details(&mut app.borrow_mut(), ui, &q, texture, video, locked);
         });
     let app = app.into_inner();
     if go.get() {
@@ -207,7 +208,7 @@ pub(super) fn preview_column(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq_id: 
             }
         }
     }
-    if send.get() {
+    if send.get() && !locked {
         let mut p = export_params(app);
         if app.ui.export.preset != CUSTOM {
             p["preset"] = json!(app.ui.export.preset);
@@ -226,7 +227,7 @@ fn preview_details(
     q: &filmcraft_engine::project::Sequence,
     texture: Option<egui::TextureId>,
     video: bool,
-    busy: bool,
+    locked: bool,
 ) {
     use craft::behavior::ColumnWidth;
     use craft::theme::variant::Tone;
@@ -277,7 +278,7 @@ fn preview_details(
     // The range's length follows its select on the same row, as production's.
     Row::new().wrap(true).show(ui, |ui, _| {
         Text::new(tl!("Range")).show(ui);
-        if let Some(i) = Select::new(tl!("Range"), Bind::given(current), &entries).enabled(!busy).automation_key("export.range").show(ui).value().copied() {
+        if let Some(i) = Select::new(tl!("Range"), Bind::given(current), &entries).enabled(!locked).automation_key("export.range").show(ui).value().copied() {
             ex.range = RANGES[i].0.into();
         }
         if ex.range == "custom" {
@@ -286,14 +287,14 @@ fn preview_details(
                 .range(0.0..=86_400.0)
                 .unit("s")
                 .fixed_decimals(2)
-                .enabled(!busy)
+                .enabled(!locked)
                 .automation_key("export.range.start")
                 .show(ui);
             NumberField::new(tl!("End"), Bind::bound(&mut end))
                 .range(0.0..=86_400.0)
                 .unit("s")
                 .fixed_decimals(2)
-                .enabled(!busy)
+                .enabled(!locked)
                 .automation_key("export.range.end")
                 .show(ui);
             // An emptied field keeps the last time.
@@ -327,7 +328,7 @@ fn preview_details(
         Row::new().show(ui, |ui, _| {
             Text::new(tl!("Scaling")).show(ui);
             if let Some(i) =
-                Select::new(tl!("Scaling"), Bind::given(current), &entries).enabled(!busy).automation_key("export.scaling").show(ui).value().copied()
+                Select::new(tl!("Scaling"), Bind::given(current), &entries).enabled(!locked).automation_key("export.scaling").show(ui).value().copied()
             {
                 ex.settings.scaling = options[i].0;
             }
@@ -363,11 +364,12 @@ fn preview_details(
 /// The export range in sequence ticks (for the summary).
 fn range_ticks(ex: &ExportUi, q: &filmcraft_engine::project::Sequence) -> (Tick, Tick) {
     let fd = q.settings.frame_rate.frame_duration();
-    let end = q.duration().max(fd);
+    // the same ends as `filmcraft_export::export_range` and the engine's `range: "entire"`
+    let end = q.export_end(Tick::ZERO).max(fd);
     match ex.range.as_str() {
         "inOut" => {
             let a = q.mark_in.unwrap_or(Tick::ZERO);
-            (a, q.mark_out.map(|o| o + fd).unwrap_or(end).max(a + fd))
+            (a, marked_end(q.mark_out, q.settings.frame_rate).unwrap_or_else(|| q.export_end(a)).max(a + fd))
         }
         "workArea" => q.work_area.map(|w| (w.start, w.end())).unwrap_or((Tick::ZERO, end)),
         "custom" => (Tick::from_seconds_f64(ex.custom_start.max(0.0)), Tick::from_seconds_f64(ex.custom_end.max(ex.custom_start + 0.001))),
@@ -391,9 +393,27 @@ mod preview_tests {
         app
     }
 
+    /// The summary shows the range the export renders: a caption past the last clip doesn't
+    /// lengthen it (#1543), for Entire Sequence and for In/Out without an Out point.
+    #[test]
+    fn the_summary_range_ends_where_the_export_does() {
+        let mut app = app();
+        let seq = app.session.state.active_sequence.unwrap();
+        let media_end = app.session.active_sequence().unwrap().duration();
+        app.session.execute("captions.add", json!({"seconds": media_end.seconds() - 0.5, "durationSeconds": 2.0, "text": "Past the end"})).unwrap();
+        assert!(app.session.active_sequence().unwrap().duration() > media_end);
+        for (range, params) in [("entire", json!({"range": "entire"})), ("inOut", json!({}))] {
+            app.ui.export.range = range.into();
+            let q = app.session.project.sequence(seq).unwrap().clone();
+            let resolved = app.session.execute("export.resolve", json!({"preset": "PNG Sequence", "range": params.get("range")})).unwrap();
+            let end = resolved["range"]["start"].as_i64().unwrap() + resolved["range"]["duration"].as_i64().unwrap();
+            assert_eq!(range_ticks(&app.ui.export, &q).1, Tick(end), "{range}");
+        }
+    }
+
     #[test]
     fn export_preview_commands_are_rejected_outside_export_mode() {
-        for mode in [Mode::Edit, Mode::Import] {
+        for mode in [Mode::Edit, Mode::Import, Mode::Home] {
             let mut app = app();
             app.ui.mode = mode;
             let ctx = egui::Context::default();

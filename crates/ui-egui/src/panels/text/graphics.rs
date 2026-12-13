@@ -12,7 +12,7 @@ use craft::ui::list::{LeadColumn, List, ListRow, RowEvent};
 use craft::ui::style::SurfaceKind;
 use craft::ui::text::{FieldLook, TextField};
 use filmcraft_project::ClipId;
-use filmcraft_time::{Tick, TimeDisplay, format_time};
+use filmcraft_time::{Tick, format_time};
 use serde_json::{Value, json};
 
 use crate::FilmcraftApp;
@@ -79,6 +79,7 @@ pub(super) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: egui::Rect) 
     let entries = graphic_texts(seq, app.session.playhead());
     let rate = seq.settings.frame_rate;
     let df = seq.settings.drop_frame;
+    let display = seq.settings.display;
     let selected_clips = &app.session.state.selection;
     let selected_layers = &app.session.state.graphic_layers;
     let selected: Vec<_> =
@@ -118,7 +119,7 @@ pub(super) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: egui::Rect) 
                             let Some(g) = by_key.get(key).copied() else { return ListRow::spacer() };
                             let key_text = format!("text.graphics.{}.{}", g.clip.0, g.layer);
                             let label = g.name.as_ref().map_or_else(|| g.track.clone(), |name| format!("{} · {name}", g.track));
-                            let time = format_time(g.start, rate, df, TimeDisplay::Timecode, 48_000);
+                            let time = format_time(g.start, rate, df, display, 48_000);
                             let field = TextField::new(tl!("Graphic text"), Bind::given(g.text.clone()))
                                 .lines(1)
                                 .max_lines(8)

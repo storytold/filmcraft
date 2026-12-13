@@ -195,11 +195,13 @@ pub struct Preferences {
     pub project_panel: crate::project_panel::ProjectPanelPrefs,
     /// Media Browser: Favorites, recent directories, file types, view, columns.
     pub media_browser: crate::media_browser::MediaBrowserPrefs,
-    /// Settings ▸ AI Integrations: the control port agents connect on while the ArtCraft Launcher's
-    /// switch lets them in, the folders they open from and save to, and what `filmcraft-cli mcp`
-    /// does while the app is closed. Only the person changes them: `prefs.set` and `prefs.reset`
-    /// refuse this section ([`crate::Session::set_agent_settings`] is the dialog's way in).
-    pub integrations: craft::control::agents::AgentSettings,
+    /// Settings ▸ AI Integrations: whether agents may connect without the suite's `AI-MCP` flag
+    /// ([`Integrations::connect_agents`]; with the flag the ArtCraft Launcher's switch decides), the
+    /// control port they connect on, the folders they open from and save to, and what
+    /// `filmcraft-cli mcp` does while the app is closed. Only the person changes them: `prefs.set`
+    /// and `prefs.reset` refuse this section ([`crate::Session::set_agent_settings`] is the dialog's
+    /// way in).
+    pub integrations: Integrations,
 }
 
 impl Default for Preferences {
@@ -229,6 +231,35 @@ impl Default for Preferences {
             media_browser: Default::default(),
             integrations: Default::default(),
         }
+    }
+}
+
+/// Settings ▸ AI Integrations: the framework's agent settings, saved flat in the `integrations`
+/// section (`allowAgentControl`, `controlPort`, `readRoot`, `writeRoot`, `whenAppClosed`), and
+/// FilmCraft's own consent, `connectAgents`, as PhotoCraft saves them.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Integrations {
+    #[serde(flatten)]
+    pub agents: craft::control::agents::AgentSettings,
+    /// Without the suite's `AI-MCP` flag, agents may connect: the desktop app serves its agent link
+    /// on loopback for plain `filmcraft-cli mcp`, and starts or stops it at once when this changes.
+    /// Off by default, also in a file saved before it existed (a saved Control Port alone doesn't
+    /// turn it on); the `legacy` consent of `craft::control::agents::agents_allowed`. With the flag
+    /// the ArtCraft Launcher's switch decides instead.
+    pub connect_agents: bool,
+}
+
+impl std::ops::Deref for Integrations {
+    type Target = craft::control::agents::AgentSettings;
+    fn deref(&self) -> &Self::Target {
+        &self.agents
+    }
+}
+
+impl std::ops::DerefMut for Integrations {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.agents
     }
 }
 
@@ -265,7 +296,7 @@ pub struct MediaPrefs {
     pub timecode: String,
     /// "Frame Count": `startAt0` | `startAt1` | `timecodeConversion`.
     pub frame_count: String,
-    /// "Default Media Scaling": `none` | `scaleToFrameSize` | `setToFrameSize`.
+    /// "Default Media Scaling": `fitOversized` | `none` | `scaleToFrameSize` | `setToFrameSize`.
     pub default_media_scaling: String,
     pub write_xmp_id: bool,
     pub validate_content_credentials: bool,
@@ -295,7 +326,7 @@ impl Default for MediaPrefs {
             indeterminate_timebase: "29.97df".into(),
             timecode: "useMediaSource".into(),
             frame_count: "startAt0".into(),
-            default_media_scaling: "none".into(),
+            default_media_scaling: "fitOversized".into(),
             write_xmp_id: false,
             validate_content_credentials: true,
             write_clip_markers_to_xmp: false,
@@ -377,7 +408,7 @@ impl Default for AudioPrefs {
             switch_to_touch_after_write: true,
             mixdown_type: "frontRear".into(),
             sum_to_mono_in_source: true,
-            scrub_audio: true,
+            scrub_audio: false,
             maintain_pitch_shuttling: true,
             mute_input_during_recording: false,
             generate_waveforms_on_import: true,
@@ -437,7 +468,10 @@ impl Preferences {
     pub fn from_value(mut v: Value) -> Self {
         settings::migrate(&mut v);
         settings::sanitize(&mut v, &Self::default().to_value());
-        let mut p: Preferences = serde_json::from_value(v).unwrap_or_default();
+        let mut p: Preferences = serde_json::from_value(v).unwrap_or_else(|e| {
+            log::warn!("parse preferences failed: schema mismatch ({:?}), using defaults", e.classify());
+            Preferences::default()
+        });
         p.clamp();
         p
     }
@@ -504,7 +538,20 @@ impl Preferences {
     }
 
     pub fn load(path: &Path) -> Self {
-        fs::read(path).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok()).map(Self::from_value).unwrap_or_default()
+        let bytes = match fs::read(path) {
+            Ok(b) => b,
+            Err(e) => {
+                log_io("read preferences", Err::<(), _>(e));
+                return Self::default();
+            }
+        };
+        match serde_json::from_slice::<Value>(&bytes) {
+            Ok(v) => Self::from_value(v),
+            Err(e) => {
+                log::warn!("parse preferences failed: {:?}, using defaults", e.classify());
+                Self::default()
+            }
+        }
     }
 
     pub fn save(&self, path: &Path) -> io::Result<()> {
@@ -569,6 +616,31 @@ pub fn default_data_dir() -> Option<PathBuf> {
         return env("APPDATA").map(|h| h.join("FilmCraft"));
     }
     env("XDG_DATA_HOME").map(|d| d.join("filmcraft")).or_else(|| env("HOME").map(|h| h.join(".local/share/filmcraft")))
+}
+
+fn log_io<T>(what: &str, r: io::Result<T>) {
+    if let Err(e) = r
+        && e.kind() != io::ErrorKind::NotFound
+    {
+        log::warn!("{what} failed: {:?}", e.kind());
+    }
+}
+
+fn read_meta(path: &Path) -> Option<JournalMeta> {
+    let bytes = match fs::read(path) {
+        Ok(b) => b,
+        Err(e) => {
+            log_io("read journal meta", Err::<(), _>(e));
+            return None;
+        }
+    };
+    match serde_json::from_slice(&bytes) {
+        Ok(m) => Some(m),
+        Err(e) => {
+            log::warn!("parse journal meta failed: {:?}", e.classify());
+            None
+        }
+    }
 }
 
 pub fn unix_now() -> i64 {
@@ -638,12 +710,12 @@ pub fn scan_candidates(data_dir: &Path, skip: Option<&Path>) -> Vec<RecoveryCand
         let snap = dir.join(SNAPSHOT);
         if !snap.is_file() {
             // Empty leftover dirs (clean exit, or a crash before the first snapshot).
-            let _ = fs::remove_dir_all(&dir);
+            log_io("remove empty recovery dir", fs::remove_dir_all(&dir));
             continue;
         }
         // Keep the snapshot even when session.json is missing or unreadable: the project
         // is still recoverable. Meta fields fall back to defaults.
-        let meta = fs::read(dir.join(META)).ok().and_then(|b| serde_json::from_slice::<JournalMeta>(&b).ok()).unwrap_or_default();
+        let meta = read_meta(&dir.join(META)).unwrap_or_default();
         out.push(RecoveryCandidate { id: e.file_name().to_string_lossy().into_owned(), dir, meta });
     }
     out.sort_by(|a, b| b.meta.saved_unix.cmp(&a.meta.saved_unix).then(b.id.cmp(&a.id)));
@@ -928,12 +1000,16 @@ impl Persistence {
         let snap = self.session_dir.join(SNAPSHOT);
         self.lock.take();
         if snap.is_file() {
-            if let Some(mut m) = fs::read(self.session_dir.join(META)).ok().and_then(|b| serde_json::from_slice::<JournalMeta>(&b).ok()) {
+            let meta_path = self.session_dir.join(META);
+            if let Some(mut m) = read_meta(&meta_path) {
                 m.clean_exit = true;
-                let _ = filmcraft_format::atomic_write(&self.session_dir.join(META), &serde_json::to_vec_pretty(&m).unwrap_or_default());
+                match serde_json::to_vec_pretty(&m) {
+                    Ok(b) => log_io("mark clean exit", filmcraft_format::atomic_write(&meta_path, &b)),
+                    Err(e) => log::warn!("serialise journal meta failed: {:?}", e.classify()),
+                }
             }
         } else {
-            let _ = fs::remove_dir_all(&self.session_dir);
+            log_io("remove session dir", fs::remove_dir_all(&self.session_dir));
         }
     }
 
@@ -1122,8 +1198,10 @@ impl Worker {
     }
 
     fn clear_journal(&mut self) {
-        let _ = fs::remove_file(self.session_dir.join(META));
-        let _ = fs::remove_file(self.session_dir.join(SNAPSHOT));
+        for name in [META, SNAPSHOT] {
+            let path = self.session_dir.join(name);
+            log_io("remove journal file", fs::remove_file(&path));
+        }
         self.journaled = 0;
     }
 

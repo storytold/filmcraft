@@ -15,10 +15,11 @@ pub const UPDATE_APP: craft::update::app::App = craft::update::app::App {
     ..craft::update::suite::FILMCRAFT
 };
 
-/// Raises a deliberate fault for the crash-recovery tests.
-#[expect(clippy::panic, reason = "a deliberate fault for the crash-recovery tests")]
+/// Raises the deliberate fault of `ui.debug.injectPanic` (`panic_next_frame`), which checks that the UI pass's
+/// `catch_unwind` keeps the session: it unwinds with `what` as its payload, which the error window shows, without
+/// going through the panic hook (it is no crash to log). Nothing else calls it.
 pub(crate) fn injected_fault(what: &str) -> ! {
-    panic!("{what}")
+    std::panic::resume_unwind(Box::new(what.to_owned()))
 }
 
 /// A literal UI string in the language the interface is drawn in (`i18n::I18N`). Only literals: the
@@ -225,12 +226,19 @@ pub struct FilmcraftApp {
     pub(crate) corner_drag: Option<Vec<craft::draw::ui::corner::CornerTarget>>,
     /// What a capture holds in place of the live values.
     pub holds: control_holds::CaptureHolds,
-    /// The relink command and its params of a web Locate pick; never saved.
+    /// The relink command and its params of a web Locate pick while it is open; never saved.
     pub(crate) pending_relink: Option<(String, serde_json::Value)>,
+    /// The relink of a web Locate pick that was answered, with the handle key of the file that answered it: only that
+    /// file relinks on its way through the intake, so a drop meanwhile still imports; never saved.
+    pub(crate) relink_pick: Option<(u64, String, serde_json::Value)>,
     /// The browser files File ▸ Import picked on their way through the intake (by handle key), with
     /// the bin each goes into: they are imported, a project into the current one, where a dropped
     /// file in the same or another batch opens; never saved.
     pub(crate) pending_import: Vec<(u64, filmcraft_project::BinId)>,
+    /// While no project is open, the document epoch of the empty project the session holds in its place (at launch on
+    /// Home, and after Close Project). New, Open, the demo or adding media to it opens a project. See
+    /// [`FilmcraftApp::project_open`].
+    pub(crate) no_project: Option<u64>,
     /// Whether the startup recovery offer is still to be shown.
     pub(crate) offer_recovery: bool,
     /// The control channel the automation interface serves.
@@ -245,14 +253,18 @@ pub struct FilmcraftApp {
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) file_panels: Option<craft::dialogs::service::FilePanels>,
     /// The menu bar the framework draws, rebuilt when the commands change.
-    #[allow(dead_code)]
     pub(crate) menu_bar: craft::ui::contract::Tracked<craft::menu::MenuBar>,
     /// The native menu on platforms that have one.
-    #[allow(dead_code)]
     pub native_menu: Option<craft::menu::NativeMenu>,
     /// The intake of OS open requests, set by the web `start` (`None` by default).
-    #[allow(dead_code)]
     pub(crate) intake: Option<craft::platform::open::IntakeSender>,
+    /// What the OS asks of the desktop app from outside (macOS: files opened from Finder, the Dock's Quit), read every
+    /// logic pass.
+    pub(crate) os_requests: Option<std::rc::Rc<craft::platform::open::FileIntake>>,
+    /// The files of each request to open some, waiting for the save prompt's answer.
+    pub(crate) os_files: std::collections::VecDeque<Vec<std::path::PathBuf>>,
+    /// The last frame of a Quit the OS asked for: the one its close request arrives in.
+    pub(crate) quit_frame: Option<u64>,
     /// Where the app colour editor gets its system panel from.
     pub color_panel: widgets::color_picker::ColorPanelSource,
     /// The one app-held system colour panel the app colour editor lends to its picker.
@@ -266,15 +278,15 @@ pub struct FilmcraftApp {
     /// The open hosted forms.
     pub(crate) forms: panels::command_forms::OpenForms,
     /// The mask pen in progress.
-    #[allow(dead_code)]
     pub(crate) mask_pen: Option<panels::masks::MaskPen>,
     /// The armed eyedropper.
     pub(crate) eyedropper: panels::eyedropper::EyedropperSession,
     /// The graphics tools' state.
-    #[allow(dead_code)]
     pub(crate) graphics_tools: panels::graphics::GraphicsTools,
     /// The suite's theme store.
     pub(crate) theme: craft::theme_store::SuiteClient,
+    /// The command catalog last handed to the runtime and its `menus::catalog_generation`: rebuilt only when that moves.
+    pub(crate) catalog_cache: Option<(u64, craft::ui::runtime::commands::AppCatalog)>,
     /// The app-scope command states handed to the runtime; rewritten only when they differ, so the
     /// runtime sees one revision while nothing changes.
     pub(crate) command_states: craft::ui::contract::Tracked<craft::ui::runtime::commands::CommandStates>,
@@ -300,6 +312,7 @@ pub struct FilmcraftApp {
     /// Audio during scrubbing (#211).
     pub scrub: scrub::ScrubAudio,
     pub dialog: Option<Dialog>,
+    pub(crate) system_info: Option<panels::info_dialogs::SystemInfo>,
     pub(crate) updates_rt: updates_ui::Runtime,
     /// The native file dialog the host is showing ([`Self::pick`]).
     native_dialog: Option<native_dialogs::PendingDialog>,
@@ -396,6 +409,9 @@ pub struct FilmcraftApp {
     /// A plain notice the host posts (Nightly session health), shown above the status bar
     /// until dismissed (see [`notices`]). Not a modal: a Launcher start has nobody to dismiss one.
     pub notice: Option<notices::Notice>,
+    /// The card that tells the keys taken out of the saved shortcut sets, while one is posted (see
+    /// [`panels::shortcuts`]), with how many of the pending keys it names.
+    pub(crate) shortcuts_notice: Option<(craft::ui::runtime::toast::ToastId, usize)>,
     /// Fault injection for robustness tests: the next UI pass panics.
     #[doc(hidden)]
     pub panic_next_frame: bool,
@@ -417,6 +433,8 @@ pub struct FilmcraftApp {
     pub tl: panels::timeline::TlState,
     /// The audio meters' levels per strip.
     pub meters: std::collections::HashMap<u64, Vec<craft::audio::ui::meter::ChannelLevel>>,
+    /// Text ▸ Search: the project-wide transcript search running for the current query.
+    pub(crate) media_search: panels::text::search::Search,
     pub(crate) transcript_cache: panels::transcript_cache::TranscriptCache,
     /// GPU compositor (when running on wgpu): device state + compositor + the egui texture it feeds.
     pub gpu: Option<GpuState>,
@@ -426,6 +444,8 @@ pub struct FilmcraftApp {
     steady_texts: panels::SteadyTexts,
     /// Settings last applied to the UI (theme, tooltips, frame cache, audio device).
     applied_prefs: Option<filmcraft_engine::autosave::Preferences>,
+    /// A Hindi preference write failed after changing the in-memory value. Consumed on application.
+    hindi_pref_save_error: Option<String>,
     /// Settings ▸ Appearance ▸ UI Scale last applied, with the system scale it was applied for.
     applied_ui_scale: Option<(Option<f32>, f32)>,
     workspace_restored: bool,
@@ -449,4 +469,5 @@ pub struct GpuState {
     pub broken: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// Largest texture side the device accepts.
     pub max_texture: u32,
+    pub resident_nv12: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
 }

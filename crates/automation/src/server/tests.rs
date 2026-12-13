@@ -510,7 +510,7 @@ use crate::live::LiveConfig;
 
 /// A live session over the data folder `dir`, with the launcher's switch given by `allowed` and no
 /// app to start.
-fn live(dir: &std::path::Path, allowed: fn() -> bool) -> FilmcraftMcp {
+fn live(dir: &std::path::Path, allowed: fn(&filmcraft_engine::autosave::Integrations) -> bool) -> FilmcraftMcp {
     let mut config = LiveConfig::new(dir.to_path_buf(), Box::new(|| Ok(Session::default())));
     config.allowed = allowed;
     config.default_folder = Some(dir.join("Agents"));
@@ -542,7 +542,7 @@ async fn live_calls_go_to_the_open_window_while_the_switch_allows() {
     let dir = tempfile::tempdir().unwrap();
     let (addr, seen) = agent_server(TOKEN).await;
     publish(dir.path(), &addr);
-    let m = live(dir.path(), || true);
+    let m = live(dir.path(), |_| true);
     let r = m.ui_inspect().await.unwrap();
     assert_ne!(r.is_error, Some(true), "{r:?}");
     assert!(seen.lock().await.iter().any(|line| line["method"] == "ui.inspect"));
@@ -554,7 +554,7 @@ async fn live_calls_go_to_the_open_window_while_the_switch_allows() {
 async fn live_without_the_switch_works_without_a_window() {
     let dir = tempfile::tempdir().unwrap();
     save_agent_settings(dir.path(), json!({"whenAppClosed": "error"}));
-    let m = live(dir.path(), || false);
+    let m = live(dir.path(), |_| false);
     assert!(m.run("command.list", json!({})).await.unwrap().is_array());
     let r = m.ui_inspect().await.unwrap();
     assert_eq!(r.is_error, Some(true));
@@ -570,11 +570,11 @@ async fn live_with_the_app_closed_follows_the_saved_choice() {
     publish(dir.path(), &gone);
 
     save_agent_settings(dir.path(), json!({"whenAppClosed": "error"}));
-    let err = live(dir.path(), || true).run("command.list", json!({})).await.unwrap_err().to_string();
+    let err = live(dir.path(), |_| true).run("command.list", json!({})).await.unwrap_err().to_string();
     assert!(err.contains("FilmCraft"), "{err}");
 
     save_agent_settings(dir.path(), json!({"whenAppClosed": "headless"}));
-    assert!(live(dir.path(), || true).run("command.list", json!({})).await.unwrap().is_array());
+    assert!(live(dir.path(), |_| true).run("command.list", json!({})).await.unwrap().is_array());
 }
 
 /// `agent_folders` tells the folders the window gives agents (the person's, else the default
@@ -584,7 +584,7 @@ async fn agent_folders_names_the_saved_folders_and_that_they_are_not_enforced() 
     let dir = tempfile::tempdir().unwrap();
     let mine = dir.path().join("mine");
     save_agent_settings(dir.path(), json!({"readRoot": mine.to_string_lossy()}));
-    let m = live(dir.path(), || true);
+    let m = live(dir.path(), |_| true);
     let r = m.agent_folders().await.unwrap();
     let text = r.content[0].as_text().unwrap().text.clone();
     let v: Value = serde_json::from_str(&text).unwrap();
