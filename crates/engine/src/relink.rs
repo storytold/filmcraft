@@ -281,7 +281,7 @@ pub fn check_candidate(s: &Session, item: ItemId, path: &str, o: &MatchOptions) 
         }
     };
     if c.problems.is_empty() {
-        match s.media.open_input(path, input) {
+        match s.media.open_input(path, input).and_then(crate::dolby_vision::showable) {
             Ok(src) => {
                 let info = src.info().clone();
                 let fd = m.info.frame_rate().frame_duration();
@@ -554,10 +554,13 @@ pub fn relink(s: &mut Session, p: &Value) -> Result<Value> {
     if c.source.is_none() {
         // Forced past a failed check: the file was never opened for its properties, so do it now
         // and let the item take the new file's own info instead of keeping the old file's, and
-        // what that open read as its record.
-        let Ok((src, record)) = s.media.open_file_recorded(&path, &*s.services, crate::media_pool::Identify::IfReadable) else {
-            return Err(EngineError::Other(format!("{path} can't be opened")));
-        };
+        // what that open read as its record. A file FilmCraft can't show is refused as the check
+        // refuses it, saying why.
+        let (src, record) = s
+            .media
+            .open_file_recorded(&path, &*s.services, crate::media_pool::Identify::IfReadable)
+            .and_then(|(src, record)| Ok((crate::dolby_vision::showable(src)?, record)))
+            .map_err(|e| EngineError::Other(format!("{path} can't be opened: {e}")))?;
         c.info = Some(src.info().clone());
         c.source = Some(src);
         c.record = Some(record);
@@ -958,9 +961,12 @@ fn offline_all(s: &mut Session, _: &Value) -> Result<Value> {
     Ok(json!({"offline": s.offline.missing.iter().map(|i| i.0).collect::<Vec<_>>()}))
 }
 
-/// After a project opens: find missing files and ask for them. Returns how many items miss a
-/// file (`missingMedia`): a proxy out of date is no missing file, and one whose original is being
-/// read anew is out of date only until the read lands.
+/// After a project opens: find missing files and ask for them. Returns `file.open`'s
+/// `missingMedia`: how many items `media.findMissing` lists ([`refresh`]), whatever their status
+/// (`missing`, `offline` for media made offline on purpose, `proxyMissing`), except those listed
+/// only for a proxy out of date (`proxyStale`): that is no file missing, and one whose original is
+/// being read anew is out of date only until the read lands. The prompt and its message count only
+/// the `missing` ones.
 pub fn on_open(s: &mut Session) -> usize {
     let list = refresh(s);
     let refused: Vec<String> =
