@@ -274,6 +274,35 @@ fn export_selection_project_of_a_bin_exports_its_contents() {
 }
 
 #[test]
+fn project_display_reapplies_to_only_the_active_sequence_and_roundtrips() {
+    use filmcraft_time::TimeDisplay;
+
+    let mut s = Session::default();
+    let general = "file.projectSettings.general";
+    // Recreate a project saved with Frames but a timeline still showing timecode.
+    s.execute(general, json!({"videoDisplay": "Frames"})).unwrap();
+    s.execute("file.newSequence", json!({"name":"Other"})).unwrap();
+    let other = s.state.active_sequence.unwrap();
+    s.execute("sequence.settings", json!({"videoDisplay":"feet35"})).unwrap();
+    s.execute("file.newSequence", json!({"name":"Main"})).unwrap();
+    let active = s.state.active_sequence.unwrap();
+    s.execute("sequence.settings", json!({"videoDisplay":"timecode"})).unwrap();
+    s.execute(general, json!({"titleSafe":[15,12]})).unwrap();
+    assert_eq!(s.active_sequence().unwrap().settings.display, TimeDisplay::Timecode);
+    s.execute(general, json!({"videoDisplay":"Frames"})).unwrap();
+    assert_eq!(s.active_sequence().unwrap().settings.display, TimeDisplay::Frames);
+
+    let dir = tmp_dir("project-display");
+    let path = dir.join("Display.fcproj").to_string_lossy().into_owned();
+    s.execute("file.saveAs", json!({"path": path})).unwrap();
+    let mut reopened = Session::default();
+    reopened.execute("file.open", json!({"path": path})).unwrap();
+    assert_eq!(reopened.project.sequence(active).unwrap().settings.display, TimeDisplay::Frames);
+    assert_eq!(reopened.project.sequence(other).unwrap().settings.display, TimeDisplay::Feet35);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn media_properties_settings_and_scratch_disks() {
     let dir = tmp_dir("props");
     let path = dir.join("clip.mp4");
