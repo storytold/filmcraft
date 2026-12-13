@@ -27,7 +27,7 @@ use craft::ui::fonts::I18nScripts;
 /// (Latin, Cyrillic, Devanagari, then CJK names). The saved code (`general.interfaceLanguage`, `UiState::language`)
 /// and the name shown in its own language; Edit ▸ Language and Settings ▸ Interface Language both
 /// list this table.
-pub const LANGUAGES: [(&str, &str); 18] = [
+pub const LANGUAGES: [(&str, &str); 19] = [
     ("en", "English"),
     ("id", "Bahasa Indonesia"),
     ("bs", "Bosanski"),
@@ -51,7 +51,7 @@ pub const LANGUAGES: [(&str, &str); 18] = [
 
 /// The catalogs, one per offered language other than English, as the app's column of craft-i18n's
 /// embedded catalogs (no shared catalog yet).
-pub static EMBEDDED: [(&str, &str, &str); 17] = [
+pub static EMBEDDED: [(&str, &str, &str); 18] = [
     ("bs", "", include_str!("i18n/bs.tsv")),
     ("cs", "", include_str!("i18n/cs.tsv")),
     ("de", "", include_str!("i18n/de.tsv")),
