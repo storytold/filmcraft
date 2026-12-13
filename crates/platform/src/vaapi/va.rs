@@ -49,10 +49,8 @@ struct Api {
     render_picture: ffi::vaRenderPicture,
     end_picture: ffi::vaEndPicture,
     sync_surface: ffi::vaSyncSurface,
-    /// Waits for a coded buffer; optional (older libva), then `query_surface_status` is polled.
+    /// Waits for a coded buffer; optional (older libva).
     sync_buffer: Option<ffi::vaSyncBuffer>,
-    /// Bounded fallback wait when `vaSyncBuffer` is unimplemented; optional.
-    query_surface_status: Option<ffi::vaQuerySurfaceStatus>,
     create_image: ffi::vaCreateImage,
     destroy_image: ffi::vaDestroyImage,
     get_image: ffi::vaGetImage,
@@ -116,7 +114,6 @@ fn load() -> Result<Api, String> {
         end_picture: sym!(va, vaEndPicture),
         sync_surface: sym!(va, vaSyncSurface),
         sync_buffer: sym_opt!(va, vaSyncBuffer),
-        query_surface_status: sym_opt!(va, vaQuerySurfaceStatus),
         create_image: sym!(va, vaCreateImage),
         destroy_image: sym!(va, vaDestroyImage),
         get_image: sym!(va, vaGetImage),
@@ -1130,51 +1127,30 @@ impl EncSession {
         self.display.check(st, "vaPutImage")
     }
 
-    /// Wait until the encoding into `coded` (of the picture begun on `surface`) is complete.
-    /// The wait is bounded and retried: a driver that never finishes a picture must not hang
-    /// the export (or the application) forever.
-    pub fn sync_coded(&self, coded: ffi::VABufferID, surface: VASurfaceID) -> Result<(), String> {
+    /// Wait until the encoding into `coded` is complete. The wait polls `vaSyncBuffer` with
+    /// a zero timeout: that is the form Mesa's implementation accepts (finite nonzero
+    /// timeouts return `VA_STATUS_ERROR_UNIMPLEMENTED` there, and its surface-status query
+    /// reports rendering until feedback is collected, which only a sync or a map does).
+    /// Polling is bounded, so a driver that never finishes a picture cannot hang the export
+    /// (or the application) forever; a driver without the call declines the node instead.
+    pub fn sync_coded(&self, coded: ffi::VABufferID, _surface: VASurfaceID) -> Result<(), String> {
         let api = self.display.api;
-        if let Some(sync) = api.sync_buffer {
-            let mut unimplemented = false;
-            for _ in 0..30 {
-                // SAFETY: `coded` is a live coded buffer of this context.
-                let st = unsafe { sync(self.display.dpy, coded, 100_000_000) };
-                if st == ffi::VA_STATUS_ERROR_TIMEDOUT {
-                    continue;
-                }
-                if st == ffi::VA_STATUS_ERROR_UNIMPLEMENTED {
-                    // The driver offers the symbol but not the call: fall through to the
-                    // surface sync below, as when the symbol is missing entirely.
-                    unimplemented = true;
+        let Some(sync) = api.sync_buffer else {
+            return Err("vaSyncBuffer missing: cannot wait boundedly for the encoding".into());
+        };
+        for attempt in 0..3000 {
+            // SAFETY: `coded` is a live coded buffer of this context.
+            let st = unsafe { sync(self.display.dpy, coded, 0) };
+            if st == ffi::VA_STATUS_ERROR_TIMEDOUT {
+                if attempt == 2999 {
                     break;
                 }
-                return self.display.check(st, "vaSyncBuffer");
+                std::thread::sleep(std::time::Duration::from_millis(1));
+                continue;
             }
-            if !unimplemented {
-                return Err("vaSyncBuffer: timed out waiting for the encoding".into());
-            }
+            return self.display.check(st, "vaSyncBuffer");
         }
-        // `vaSyncSurface` waits without any bound, so it is not used here: poll the surface
-        // status instead, and decline the node when even that is unavailable rather than
-        // risk hanging the export (or the application) on a stalled picture.
-        let Some(query) = api.query_surface_status else {
-            return Err("vaSyncBuffer unimplemented and vaQuerySurfaceStatus missing: cannot wait boundedly for the encoding".into());
-        };
-        for _ in 0..30 {
-            let mut status: ffi::VASurfaceStatus = 0;
-            // SAFETY: `surface` is one of this session's surfaces; `status` is a live output.
-            let st = unsafe { query(self.display.dpy, surface, &mut status) };
-            if st == ffi::VA_STATUS_ERROR_UNIMPLEMENTED {
-                return Err("vaQuerySurfaceStatus unimplemented: cannot wait boundedly for the encoding".into());
-            }
-            self.display.check(st, "vaQuerySurfaceStatus")?;
-            if status != ffi::VA_SURFACE_RENDERING {
-                return Ok(());
-            }
-            std::thread::sleep(std::time::Duration::from_millis(100));
-        }
-        Err("vaQuerySurfaceStatus: timed out waiting for the encoding".into())
+        Err("vaSyncBuffer: timed out waiting for the encoding".into())
     }
 
     /// The coded bitstream of `coded` (after [`sync_coded`](Self::sync_coded)) as Annex B
@@ -1244,7 +1220,11 @@ unsafe fn read_segments(head: *const ffi::VACodedBufferSegment) -> Result<Vec<u8
             return Err(format!("coded segment starts at bit {} (not byte-aligned)", seg_ref.bit_offset));
         }
         let skip = (seg_ref.bit_offset / 8) as usize;
-        let size = seg_ref.size as usize;
+        // Read at most up to `buf + size`: whether a driver counts `size` from the buffer
+        // start or from the first data byte, the read stays inside the segment. (Drivers
+        // measured so far report bit_offset 0 for our byte-aligned headers, where the two
+        // readings agree.)
+        let size = (seg_ref.size as usize).saturating_sub(skip);
         if size > 0 {
             if seg_ref.buf.is_null() {
                 return Err("coded segment has no buffer".into());
@@ -1380,8 +1360,8 @@ mod tests {
     }
 
     /// `read_segments` over synthetic segments: pins the `size`/`bit_offset` semantics
-    /// (data is `size` bytes at `buf + bit_offset/8` for byte-aligned offsets; other
-    /// offsets, bad statuses and missing buffers are errors, not misreads).
+    /// (bytes are read from `buf + bit_offset/8` up to `buf + size` for byte-aligned
+    /// offsets; other offsets, bad statuses and missing buffers are errors, not misreads).
     #[test]
     fn read_segments_honours_offset_status_and_buffer() {
         fn seg(data: &[u8], size: u32, bit_offset: u32, status: u32, next: *mut ffi::VACodedBufferSegment) -> *mut ffi::VACodedBufferSegment {
@@ -1402,7 +1382,7 @@ mod tests {
         unsafe {
             let tail = seg(&[0xEE, 1, 2, 3], 3, 8, 0, null);
             let head = seg(&[9, 8, 7], 3, 0, 0, tail);
-            assert_eq!(read_segments(head).unwrap(), vec![9, 8, 7, 1, 2, 3], "size bytes at buf + bit_offset/8, segments concatenated");
+            assert_eq!(read_segments(head).unwrap(), vec![9, 8, 7, 1, 2], "bytes from buf + bit_offset/8 up to buf + size, segments concatenated");
             let odd = seg(&[1, 2, 3], 3, 4, 0, null);
             assert!(read_segments(odd).is_err(), "a non-byte-aligned offset is rejected");
             let bad = seg(&[1], 1, 0, ffi::VA_CODED_BUF_STATUS_FRAME_SIZE_OVERFLOW, null);

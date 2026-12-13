@@ -684,24 +684,27 @@ fn seq_peak_bps(cfg: &Config) -> u32 {
 /// (Main-profile table) take this picture at this frame rate and peak bitrate; 5.2 beyond.
 fn h264_level_idc(w: u32, h: u32, fps_num: u32, fps_den: u32, peak_bps: u32) -> Option<u8> {
     // (level_idc, MaxFS in macroblocks, MaxMBPS in macroblocks/s, MaxBR in kbit/s).
+    // MaxBR is the Main-profile column of Table A-1 (the same values craft-video's
+    // `pick_level` uses); the inference must not invent a higher minimum than the
+    // stream needs, or it would override an explicit level that already fits.
     const LEVELS: [(u8, u64, u64, u64); 17] = [
         (10, 99, 1_485, 64),
-        (11, 396, 1_485, 128),
-        (20, 396, 14_850, 192),
-        (21, 792, 19_800, 384),
-        (22, 1_620, 20_250, 768),
-        (30, 1_620, 40_500, 1_536),
-        (31, 3_600, 108_000, 3_456),
-        (32, 5_120, 216_000, 6_912),
-        (40, 8_192, 245_760, 12_288),
-        (41, 8_192, 245_760, 24_576),
-        (42, 8_704, 522_240, 24_576),
-        (50, 22_080, 589_824, 49_152),
-        (51, 36_864, 983_040, 98_304),
-        (52, 36_864, 2_073_600, 196_608),
-        (60, 36_864, 4_177_920, 196_608),
-        (61, 36_864, 8_355_840, 196_608),
-        (62, 36_864, 16_711_680, 196_608),
+        (11, 396, 1_485, 192),
+        (20, 396, 14_850, 1_536),
+        (21, 792, 19_800, 3_456),
+        (22, 1_620, 20_250, 6_912),
+        (30, 1_620, 40_500, 10_000),
+        (31, 3_600, 108_000, 14_000),
+        (32, 5_120, 216_000, 20_000),
+        (40, 8_192, 245_760, 20_000),
+        (41, 8_192, 245_760, 50_000),
+        (42, 8_704, 522_240, 50_000),
+        (50, 22_080, 589_824, 135_000),
+        (51, 36_864, 983_040, 240_000),
+        (52, 36_864, 2_073_600, 240_000),
+        (60, 36_864, 4_177_920, 240_000),
+        (61, 36_864, 8_355_840, 480_000),
+        (62, 36_864, 16_711_680, 800_000),
     ];
     let fs = (u64::from(w).div_ceil(16) * u64::from(h).div_ceil(16)).max(1);
     let mbps = fs.saturating_mul(u64::from(fps_num)).div_ceil(u64::from(fps_den.max(1)));
@@ -819,9 +822,12 @@ fn packet_from_annexb(data: &[u8], hevc: bool, sets: &mut ParamSets) -> Result<V
 /// Main / Main 10 stream that was asked for (the NVENC backend's builder, same check).
 fn build_hevc_config(sets: &ParamSets, size: (u32, u32), bits: u32) -> Result<HevcConfig, String> {
     // The drivers signal a decoded picture buffer of one (see `raise_sps_dpb`): correct the
-    // stored SPS so hardware decoders other than the encoder's own driver can read the stream.
+    // stored SPS so hardware decoders other than the encoder's own driver can read the stream,
+    // and lift the stored VPS with it so each SPS sub-layer stays within its VPS bound.
     let sps = crate::nvenc::hevc::raise_sps_dpb(&sets.sps);
-    crate::nvenc::hevc::hevc_config(&sets.vps, &sps, &sets.pps, size, bits as u8).map_err(|e| format!("the driver's HEVC parameter sets were refused: {e}"))
+    let floor = crate::nvenc::hevc::sps_dpb_values(&sps).and_then(|v| v.into_iter().max()).unwrap_or(4).max(4);
+    let vps = crate::nvenc::hevc::raise_vps_dpb(&sets.vps, floor);
+    crate::nvenc::hevc::hevc_config(&vps, &sps, &sets.pps, size, bits as u8).map_err(|e| format!("the driver's HEVC parameter sets were refused: {e}"))
 }
 
 /// Whether an encoder of `profile` at `rc` opens on this machine and encodes one gray
@@ -1348,8 +1354,9 @@ mod tests {
 
     #[test]
     fn levels_fit_the_picture() {
-        assert_eq!(h264_level_idc(640, 360, 30, 1, 2_000_000), Some(31));
+        assert_eq!(h264_level_idc(640, 360, 30, 1, 2_000_000), Some(30));
         assert_eq!(h264_level_idc(1920, 1080, 30, 1, 8_000_000), Some(40));
+        assert_eq!(h264_level_idc(1920, 1080, 30, 1, 40_000_000), Some(41), "Level 4.1 takes 40 Mbit/s (Table A-1)");
         assert_eq!(h264_level_idc(3840, 2160, 30, 1, 60_000_000), Some(51));
         assert_eq!(h264_level_idc(3840, 2160, 60, 1, 150_000_000), Some(52));
         assert_eq!(h264_level_idc(7680, 4320, 60, 1, 150_000_000), None, "8K exceeds every level's frame-size limit");
