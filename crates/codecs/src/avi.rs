@@ -124,7 +124,7 @@ fn body_of(r: &dyn filmcraft_media::reader::ByteReader, (id, data, size): Chunk,
 /// space writers reserve are skipped, not read. A read still being fetched (`WouldBlock`) is the
 /// error, so that the open is tried again once the bytes are there instead of keeping square
 /// pixels; any other failed read means there is no header.
-fn video_properties(r: &dyn filmcraft_media::reader::ByteReader, stream: usize) -> std::io::Result<Option<Vec<u8>>> {
+fn video_properties(r: &dyn filmcraft_media::reader::ByteReader, stream: usize) -> crate::Result<Option<Vec<u8>>> {
     let find = || -> std::io::Result<Option<Vec<u8>>> {
         let hdrl = find_chunk(r, 0, r.len(), |c| match body_of(r, c, b"RIFF", b"AVI ")? {
             Some((from, to)) => find_chunk(r, from, to, |c| body_of(r, c, b"LIST", b"hdrl")),
@@ -145,10 +145,7 @@ fn video_properties(r: &dyn filmcraft_media::reader::ByteReader, stream: usize) 
             filmcraft_media::reader::read_range(r, data, usize::try_from(size.min(VPRP_BYTES)).unwrap_or(0)).map(Some)
         })
     };
-    match find() {
-        Err(e) if e.kind() != std::io::ErrorKind::WouldBlock => Ok(None),
-        found => found,
-    }
+    crate::unless_fetching(find()).map(Option::flatten)
 }
 
 /// The pixel aspect a video properties header declares (OpenDML AVI File Format Extensions 1.02,
@@ -432,7 +429,7 @@ impl AviSource {
             };
             let bitrate = (secs > 0.0).then(|| (vs.chunks.iter().map(|c| u64::from(c.size)).sum::<u64>() as f64 * 8.0 / secs) as u64);
             let vprp = match vstream {
-                Some(i) => video_properties(&*bytes.0, i).map_err(|e| CodecError::Container(e.to_string()))?,
+                Some(i) => video_properties(&*bytes.0, i)?,
                 None => None,
             };
             let par = vprp.and_then(|p| vprp_par(&p, w, h)).unwrap_or((1, 1));
