@@ -200,10 +200,10 @@ fn clip(app: &mut FilmcraftApp, event: &EditEvent<ClipEdit>) {
                     .filter_map(|c| {
                         let (tid, it) = seq.find_item(ClipId(*c))?;
                         let landing = to.get(c).copied().flatten().unwrap_or(tid);
-                        // A partner that stays where it is: placing it again would drop the transitions at its edges.
-                        let stays = landing == tid && delta == Tick::ZERO && !named.contains(&ClipId(*c));
+                        // A clip that stays where it is: placing it again would drop the transitions at its edges.
+                        let stays = landing == tid && delta == Tick::ZERO;
                         // An insert would open a gap on its track for it too, unless the track is sync-locked: there the
-                        // gap opens anyway, and the partner is placed to stay in sync.
+                        // gap opens anyway, and the clip is placed to stay in sync.
                         let pushed = insert && seq.track(tid).is_some_and(|t| t.sync_lock);
                         if stays && !*new_track && !copy && !pushed {
                             return None;
@@ -700,6 +700,56 @@ mod move_tests {
         drag_up(&mut app, video, false);
         assert_eq!(place(&app, video).0, 1, "the video goes up");
         assert_eq!(sound(&app), before, "the sound has no track to go to and is left alone");
+    }
+
+    /// The clip under the pointer is no exception: a group clip on the top video track keeps it on its own track, and
+    /// only its sound has one to go to.
+    #[test]
+    fn a_dragged_clip_its_group_holds_in_place_keeps_its_transition() {
+        let (mut app, video, audio) = demo();
+        app.session
+            .edit_group("Set up", |session| {
+                session.edit_sequence("Set up", |seq, _, _| {
+                    let high = ClipId(seq.all_tracks().flat_map(|t| &t.items).map(|i| i.id.0).max().unwrap() + 1);
+                    seq.video_tracks.truncate(2);
+                    let low = seq.video_tracks[0].items.iter_mut().find(|i| i.id == video).unwrap();
+                    low.group = Some(7);
+                    let after = filmcraft_project::TrackItem { id: high, start: low.end(), link: None, ..low.clone() };
+                    seq.video_tracks[1].items = vec![after];
+                    seq.video_tracks[1].transitions.clear();
+                    Ok(())
+                })
+            })
+            .unwrap();
+        app.session.execute("sequence.applyVideoTransition", json!({"clip": video.0})).unwrap();
+        let pictures = |app: &FilmcraftApp| app.session.active_sequence().unwrap().video_tracks.clone();
+        let before = pictures(&app);
+        assert!(!before[0].transitions.is_empty(), "premise: the dragged clip has a transition");
+        drag_up(&mut app, video, false);
+        assert_eq!(place(&app, audio).0, 1, "the sound goes to the next track");
+        assert!(pictures(&app) == before, "the pictures have no track to go to and are left alone");
+    }
+
+    /// Nor is a clip of the selection: the sound of a selected pair with one audio track stays on it.
+    #[test]
+    fn a_selected_clip_that_stays_where_it_is_keeps_its_crossfade() {
+        let (mut app, video, audio) = demo();
+        app.session.execute("sequence.applyAudioTransition", json!({"clip": audio.0})).unwrap();
+        app.session
+            .edit_sequence("Set up", |seq, _, _| {
+                seq.audio_tracks.truncate(1);
+                Ok(())
+            })
+            .unwrap();
+        app.session.execute("timeline.select", json!({"clips": [video.0, audio.0]})).unwrap();
+        let sound = |app: &FilmcraftApp| app.session.active_sequence().unwrap().audio_tracks[0].clone();
+        let before = sound(&app);
+        assert!(!before.transitions.is_empty(), "premise: the sound has a crossfade");
+        let clips = vec![WidgetClip(video.0), WidgetClip(audio.0)];
+        let edit = ClipEdit::Move { clips, delta: Tick::ZERO, track_delta: 1, new_track: false, copy: false, insert: false };
+        clip(&mut app, &EditEvent::commit(GestureId::new(1), Mixed::Same(edit.clone()), edit));
+        assert_eq!(place(&app, video).0, 1, "the video goes up");
+        assert!(sound(&app) == before, "the sound has no track to go to and is left alone");
     }
 
     /// An insert opens a gap on the tracks it places clips on and on the sync-locked ones: a partner that stays is
