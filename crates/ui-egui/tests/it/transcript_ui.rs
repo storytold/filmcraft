@@ -255,24 +255,54 @@ fn transcript_corrects_one_picked_word() {
     assert!(d.ids("text.transcript.correct").is_empty());
 }
 
-/// Identify Speakers is on the Transcript toolbar (or its More menu), and runs.
+/// Wait (bounded) until no transcription or speaker labelling runs, drawing frames so a finished job is stored.
+fn wait_for_speakers(d: &mut Driver) {
+    for _ in 0..400 {
+        d.frames(1);
+        if filmcraft_engine::transcript::running_job(&d.app().session).is_none() {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    panic!("the speaker labelling did not finish");
+}
+
+fn undo_labels(d: &mut Driver) -> Vec<String> {
+    let r = d.ok("engine.execute", json!({"command": "history.list", "params": {}}));
+    r["undo"].as_array().unwrap().iter().map(|e| e.as_str().map_or_else(|| e["label"].as_str().unwrap_or_default().to_string(), str::to_string)).collect()
+}
+
+/// Identify Speakers is on the Transcript toolbar, runs as a background job, and stores its labels as one undo
+/// step; the words stay.
 #[test]
 fn transcript_toolbar_identifies_speakers() {
     let mut d = Driver::demo();
     show_transcript_with_words(&mut d);
     let ids = d.ids("text.transcript.");
     assert!(ids.iter().any(|id| id == "text.transcript.identifySpeakers"), "the toolbar offers Identify Speakers: {ids:?}");
+    let before = undo_labels(&mut d);
     d.ok("ui.click", json!({"id": "text.transcript.identifySpeakers"}));
-    // it runs in the background; the frames store its result when it finishes
-    for _ in 0..200 {
-        d.frames(1);
-        if filmcraft_engine::transcript::running_job(&d.app().session).is_none() {
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
-    assert!(filmcraft_engine::transcript::running_job(&d.app().session).is_none(), "the speaker labelling finished");
-    let after = d.ok("engine.execute", json!({"command": "transcript.inspect", "params": {}}));
-    let texts: Vec<&str> = after["words"].as_array().unwrap().iter().filter_map(|w| w["text"].as_str()).collect();
+    wait_for_speakers(&mut d);
+    let after = undo_labels(&mut d);
+    assert_eq!(after.len(), before.len() + 1, "one undo step: {after:?}");
+    assert_eq!(after.last().map(String::as_str), Some("Identify Speakers"), "{after:?}");
+    let job = d.app().session.jobs.iter().rev().find(|j| j.label.starts_with("Identify Speakers")).map(|j| j.progress.error.lock().unwrap().clone());
+    assert_eq!(job, Some(None), "a job that succeeded");
+    let words = d.ok("engine.execute", json!({"command": "transcript.inspect", "params": {}}));
+    let texts: Vec<&str> = words["words"].as_array().unwrap().iter().filter_map(|w| w["text"].as_str()).collect();
     assert_eq!(texts, ["Hello", "world."], "the words stay");
+}
+
+/// Sequence ▸ Transcript ▸ Identify Speakers runs in the background like Transcribe, so a long recording never
+/// holds the interface; scripts keep waiting unless they ask otherwise.
+#[test]
+fn identify_speakers_from_the_menu_runs_in_the_background() {
+    let mut d = Driver::demo();
+    show_transcript_with_words(&mut d);
+    let r = d.ok("ui.menu.invoke", json!({"id": "transcript.identifySpeakers"}));
+    assert!(r["job"].as_u64().is_some(), "the menu starts a job: {r}");
+    wait_for_speakers(&mut d);
+    assert_eq!(undo_labels(&mut d).last().map(String::as_str), Some("Identify Speakers"));
+    let r = d.ok("engine.execute", json!({"command": "transcript.identifySpeakers", "params": {}}));
+    assert!(r.get("job").is_none() && r["items"].is_array(), "a script waits for the result: {r}");
 }
