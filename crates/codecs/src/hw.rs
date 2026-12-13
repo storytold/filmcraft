@@ -274,6 +274,18 @@ impl StreamInfo {
         }
     }
 
+    /// The parameter-set NAL units carried by `sample`, as owned copies in the same form
+    /// the configured sets are stored; empty for non-NAL streams and set-free samples. A
+    /// decoder that accepts a sample semantically (see [`StreamInfo::parameters_changed`])
+    /// can adopt these as the active sets, so a later software replay starts from the
+    /// parameters the hardware decoder actually used.
+    pub fn parameter_sets_in(&self, sample: &[u8]) -> Vec<Vec<u8>> {
+        match self {
+            Self::Nal(i) => i.parameter_sets_in(sample),
+            Self::Frame(_) => Vec::new(),
+        }
+    }
+
     /// As the software decoder's [`crate::VideoDecoder::is_random_access`].
     pub fn is_random_access(&self, sample: &[u8]) -> Option<bool> {
         match self {
@@ -324,6 +336,14 @@ impl NalStreamInfo {
     /// field decoding depends on. Byte equality is only the fast path: capture muxers repeat
     /// the SPS in band with a fuller VUI (or a different level) than the sample entry kept, and
     /// that alone must not retire hardware decoding for the whole stream.
+    pub fn parameter_sets_in(&self, sample: &[u8]) -> Vec<Vec<u8>> {
+        self.nals(sample)
+            .into_iter()
+            .filter(|n| n.first().is_some_and(|&h| self.is_parameter_set(self.nal_type(h))))
+            .map(|n| without_trailing_zeros(n).to_vec())
+            .collect()
+    }
+
     fn parameters_changed(&self, sample: &[u8]) -> bool {
         let configured: HashSet<&[u8]> = self.parameter_sets.iter().map(|p| without_trailing_zeros(p)).collect();
         // Split the sample once, and (for H.264) build the SPS tables once: a sample with
@@ -391,18 +411,23 @@ impl NalStreamInfo {
                     let crop = s.crop_rect();
                     (vui_color(crop.2, crop.3, vui.colour_primaries, vui.matrix_coefficients, vui.transfer_characteristics, vui.full_range), sar_par(vui.sar))
                 };
-                // The signalled reorder depth paces picture release, so two depths that are
-                // both signalled must agree; an absent bitstream restriction signals nothing
-                // (the shortened container SPS of a capture), and the driver reads the
-                // in-band SPS itself.
-                let reorder = |s: &H264Sps| s.vui.as_ref().and_then(|v| v.bitstream_restriction.as_ref()).map(|br| br.max_num_reorder_frames);
+                // Reorder depth paces picture release in decoders that keep the configured
+                // stream info, so two depths that are both signalled must agree. An absent
+                // bitstream restriction signals nothing (the shortened container SPS of a
+                // capture derives reorder 0 where its fuller in-band twin signals 4, and
+                // VA-API recomputes from the active SPS and decodes it correctly). The DPB
+                // depth is derived on both sides (level, reference count, restriction), so
+                // it must not grow in band: that is the level-change case, and a hardware
+                // session sized from the configured SPS would under-allocate.
+                let signalled = |s: &H264Sps| s.vui.as_ref().and_then(|v| v.bitstream_restriction.as_ref()).map(|br| br.max_num_reorder_frames);
                 self.sets_of_type(7).filter_map(&parse_sps).any(|c| {
                     c.id == inband.id
                         && appearance(&c) == appearance(&inband)
-                        && match (reorder(&c), reorder(&inband)) {
+                        && match (signalled(&c), signalled(&inband)) {
                             (Some(a), Some(b)) => a == b,
                             _ => true,
                         }
+                        && inband.max_dpb_frames() <= c.max_dpb_frames()
                         && fields_eq!(
                             c,
                             inband,
@@ -1004,6 +1029,7 @@ mod tests {
             let mut sample = (nal.len() as u32).to_be_bytes().to_vec();
             sample.extend_from_slice(nal);
             assert!(!info.parameters_changed(&sample), "the Replay in-band {name} is not a change");
+            assert_eq!(info.parameter_sets_in(&sample), vec![nal.clone()], "the in-band {name} is an active set");
         }
     }
 
