@@ -270,6 +270,35 @@ fn colr_wins_over_the_bitstream() {
     assert_eq!(mp4_color(sps(), 1920, 1080, Some(icc)).transfer, Transfer::Pq);
 }
 
+/// The sample entry's `colr` box is a hint for decoders that take container colour: it must not
+/// change the bitstream's colour, which VideoToolbox picks its output pixel format (full or video
+/// range) from.
+#[test]
+fn entry_colour_is_a_hint_over_the_bitstream() {
+    use filmcraft_isobmff::ColorInfo::Nclx;
+
+    let info = |sps: Vec<u8>, colr: filmcraft_isobmff::ColorInfo| {
+        let CodecConfig::Avc(c) = avc(sps) else { unreachable!() };
+        let mut entry = SampleEntry::avc(c, 1280, 720);
+        entry.video.as_mut().expect("video").color = Some(colr);
+        let info = crate::hw::NalStreamInfo::from_entry(&entry).expect("H.264 / HEVC").expect("readable");
+        (info.color, info.color_assumed, info.hint_color.expect("the entry's colour"))
+    };
+
+    // nclx: BT.709, full range; VUI: PQ BT.2020, limited range
+    let (color, assumed, (hint, hint_assumed)) = info(h264_sps(80, 45, Some(PQ_2020)), Nclx { primaries: 1, transfer: 1, matrix: 1, full_range: true });
+    assert_eq!(color, ColorInfo { matrix: Matrix::Bt2020Ncl, transfer: Transfer::Pq, primaries: Primaries::Bt2020, range: Range::Limited });
+    assert_eq!(assumed, filmcraft_color::ColorAssumed::default());
+    assert_eq!(hint, ColorInfo { range: Range::Full, ..ColorInfo::REC709 });
+    assert_eq!(hint_assumed, filmcraft_color::ColorAssumed::default());
+
+    // the other way, with the #4476 exception: a full-range VUI beats a limited-range nclx even
+    // in the hint, while the bitstream's colour (VideoToolbox's range) is unchanged either way
+    let (color, _, (hint, _)) = info(h264_sps(80, 45, Some(FULL_ONLY)), Nclx { primaries: 1, transfer: 1, matrix: 1, full_range: false });
+    assert_eq!(color.range, Range::Full);
+    assert_eq!(hint.range, Range::Full);
+}
+
 /// #4476: Android phone clips carry an `nclx` box that says limited range and an SPS whose VUI says
 /// full range. The decoders output full-range pictures, and ffmpeg and Premiere show them as such:
 /// the bitstream's full range wins, while the box still decides everything else.
