@@ -229,6 +229,61 @@ fn remove_unused_and_consolidate_duplicates() {
 }
 
 #[test]
+fn consolidate_duplicates_preserves_distinct_start_and_drop_frame_timecodes() {
+    let mut s = Session::default();
+    s.execute("file.newProject", json!({"name": "Duplicate timecode"})).unwrap();
+    s.execute("file.newSequence", json!({"name": "Edit", "fps": 29.97, "video": 1, "audio": 1})).unwrap();
+    let make_offline = |s: &mut Session, timecode: Option<&str>| {
+        let r = s.execute("file.newOfflineFile", json!({"fileName": "Timecode.mov", "seconds": 1, "audio": false, "timecode": timecode})).unwrap();
+        ItemId(r["item"].as_u64().unwrap())
+    };
+    let original = make_offline(&mut s, None);
+    let duplicate = |s: &mut Session| {
+        s.execute("project.select", json!({"items": [original.0]})).unwrap();
+        ItemId(s.execute("edit.duplicate", json!({})).unwrap()["items"][0].as_u64().unwrap())
+    };
+    let zero = duplicate(&mut s);
+    s.execute("clip.modifyTimecode", json!({"item": zero.0, "frame": 0})).unwrap();
+    let drop = make_offline(&mut s, Some("00;00;00;00"));
+    let shifted = duplicate(&mut s);
+    s.execute("clip.modifyTimecode", json!({"item": shifted.0, "frame": 1800})).unwrap();
+    let matching = duplicate(&mut s);
+    s.execute("clip.modifyTimecode", json!({"item": matching.0, "frame": 1800, "tapeName": "Another reel"})).unwrap();
+
+    let place = |s: &mut Session, item: ItemId, seconds: f64| {
+        s.execute("timeline.place", json!({"item": item.0, "track": "V1", "seconds": seconds})).unwrap()["clips"][0].as_u64().unwrap()
+    };
+    let shifted_clip = place(&mut s, shifted, 0.0);
+    let matching_clip = place(&mut s, matching, 2.0);
+    let timing = |s: &Session, item| {
+        let info = &s.project.item(item).unwrap().as_media().unwrap().info;
+        (info.start_timecode, info.drop_frame_timecode)
+    };
+    let distinct = [(original, (None, false)), (zero, (Some(0), false)), (drop, (Some(0), true)), (shifted, (Some(1800), false))];
+    for (item, expected) in distinct {
+        assert_eq!(timing(&s, item), expected);
+    }
+    assert_eq!(timing(&s, matching), timing(&s, shifted));
+    let undo_count = s.history.undo.len();
+
+    let consolidated = s.execute("edit.consolidateDuplicates", json!({})).unwrap();
+    assert_eq!(consolidated["removed"], json!([matching.0]));
+    assert_eq!(consolidated["kept"], json!([shifted.0]), "the oldest matching item survives");
+    assert!(s.project.item(matching).is_none());
+    for (item, expected) in distinct {
+        assert_eq!(timing(&s, item), expected);
+    }
+    assert_eq!(clip(&s, shifted_clip).item, shifted);
+    assert_eq!(clip(&s, matching_clip).item, shifted);
+    assert_eq!(s.history.undo.len(), undo_count + 1);
+
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(timing(&s, matching), (Some(1800), false));
+    assert_eq!(clip(&s, shifted_clip).item, shifted);
+    assert_eq!(clip(&s, matching_clip).item, matching);
+}
+
+#[test]
 fn script_take_sources_survive_remove_unused_and_duplicate_consolidation() {
     let mut s = demo();
     let bars = item_named(&s, "Bars and Tone");
