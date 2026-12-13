@@ -593,3 +593,32 @@ fn an_interlaced_crop_keeps_the_fields_in_step() {
         assert!(r.y + r.h <= 486);
     }
 }
+
+/// A first frame header still being fetched fails the open, which the media pool and the web import
+/// retry once the bytes are there, instead of opening with no field order (and the pool keeping it).
+#[test]
+fn a_frame_header_being_fetched_fails_the_open() {
+    use filmcraft_media::FieldOrder;
+    let Some(movie) = crate::tests::fixture(
+        "interlaced_bff_prores.mov",
+        &["-f", "lavfi", "-i", "testsrc2=size=64x48:rate=25:duration=0.2", "-c:v", "prores_ks", "-profile:v", "2", "-flags", "+ildct+ilme", "-top", "0"],
+    ) else {
+        return;
+    };
+    // without its `fiel` box the order can only come from the frame header
+    let mut bytes = movie.to_vec();
+    for at in bytes.windows(4).enumerate().filter(|(_, w)| *w == b"fiel").map(|(i, _)| i).collect::<Vec<_>>() {
+        bytes[at..at + 4].copy_from_slice(b"xiel");
+    }
+    let bytes: Arc<[u8]> = bytes.into();
+    let order = |s: &Mp4Source| s.info().video.as_ref().expect("video").field_order;
+    assert_eq!(order(&Mp4Source::open("i.mov", bytes.clone()).expect("open")), Some(FieldOrder::LowerFirst), "the frame header's order");
+    // a ProRes frame is its size, then `icpf`
+    let at = bytes.windows(4).position(|w| w == b"icpf").expect("a ProRes frame") - 4;
+    let reader = Arc::new(crate::tests::FetchingOnce::new(bytes, at as u64));
+    let _ = filmcraft_media::pending::take();
+    assert!(Mp4Source::open_reader("i.mov", reader.clone()).is_err(), "opened while its first frame header was being fetched");
+    assert!(filmcraft_media::pending::take(), "the deferred read is left for the caller to retry");
+    let source = Mp4Source::open_reader("i.mov", reader).expect("open");
+    assert_eq!(order(&source), Some(FieldOrder::LowerFirst));
+}

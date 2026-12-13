@@ -13,7 +13,7 @@ pub(crate) fn ffmpeg() -> Option<&'static str> {
     ["/opt/homebrew/bin/ffmpeg", "/usr/local/bin/ffmpeg", "/usr/bin/ffmpeg"].into_iter().find(|p| std::path::Path::new(p).exists())
 }
 
-fn fixture(name: &str, args: &[&str]) -> Option<Arc<[u8]>> {
+pub(crate) fn fixture(name: &str, args: &[&str]) -> Option<Arc<[u8]>> {
     let ff = ffmpeg().or_else(|| {
         eprintln!("ffmpeg not found; skipping");
         None

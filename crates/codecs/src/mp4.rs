@@ -390,8 +390,14 @@ impl Mp4Source {
             if matches!(entry.codec, CodecConfig::Dnx { .. }) {
                 // the sample entry doesn't say which VC-3 compression ID it is: read the first frame header
                 let s0 = &t.samples[0];
-                if let Some(h) = filmcraft_media::reader::read_range(&*bytes.0, s0.offset, s0.size as usize).ok().and_then(|d| craft_video::dnx::probe(&d).ok())
-                {
+                // a header still being fetched (`WouldBlock`) fails the open, so that it is opened again once the
+                // bytes are there, instead of keeping no field order
+                let head = match filmcraft_media::reader::read_range(&*bytes.0, s0.offset, s0.size as usize) {
+                    Ok(d) => craft_video::dnx::probe(&d).ok(),
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => return Some(Err(CodecError::Container(e.to_string()))),
+                    Err(_) => None,
+                };
+                if let Some(h) = head {
                     info.codec = craft_video::dnx::cid_name(h.cid);
                     let sub = match h.chroma {
                         craft_video::dnx::ChromaFormat::Yuv420 => "YUV 4:2:0",
@@ -416,9 +422,14 @@ impl Mp4Source {
             if matches!(entry.codec, CodecConfig::ProRes { .. }) {
                 // a 4444 fourcc doesn't mean the frames carry alpha (alpha_channel_type does): read the first frame header
                 let s0 = &t.samples[0];
-                if let Some(h) =
-                    filmcraft_media::reader::read_range(&*bytes.0, s0.offset, s0.size as usize).ok().and_then(|d| craft_video::prores::probe(&d).ok())
-                {
+                // a header still being fetched (`WouldBlock`) fails the open, so that it is opened again once the
+                // bytes are there, instead of keeping no field order
+                let head = match filmcraft_media::reader::read_range(&*bytes.0, s0.offset, s0.size as usize) {
+                    Ok(d) => craft_video::prores::probe(&d).ok(),
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => return Some(Err(CodecError::Container(e.to_string()))),
+                    Err(_) => None,
+                };
+                if let Some(h) = head {
                     info.has_alpha = h.alpha != craft_video::prores::AlphaType::None;
                     // a usable `fiel` box wins over the frame header
                     if info.field_order.is_none() {
