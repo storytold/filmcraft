@@ -1,11 +1,11 @@
 <p align="center">
-  <img src="assets/app-icon/filmcraft-1024.png" width="160" height="160" alt="FilmCraft icon: an engraved owl on a purple tile">
+  <img src="assets/app-icon/filmcraft-1024.png" width="160" height="160" alt="FilmCraft's owl icon: an engraved owl on a purple tile">
 </p>
 
-<h1 align="center">FilmCraft for iPad</h1>
+<h1 align="center">SlopCraft</h1>
 
 <p align="center">
-  <b>An experimental iPadOS port of FilmCraft, the open-source video editor written in Rust.</b><br>
+  <b>An experimental iPad video editor: FilmCraft's open-source Rust engine, ported to iPadOS with a lot of AI-written slop.</b><br>
   Native SwiftUI interface with the iPadOS 26 glass design, on top of FilmCraft's unchanged editing engine.
 </p>
 
@@ -13,17 +13,31 @@
   <img alt="License: MIT OR Apache-2.0" src="https://img.shields.io/badge/license-MIT%20%7C%20Apache--2.0-8b5cf6?style=flat-square">
   <img alt="iPadOS 26" src="https://img.shields.io/badge/iPadOS-26-6a3fd6?style=flat-square&logo=apple&logoColor=white">
   <img alt="M1 or newer iPad Pro" src="https://img.shields.io/badge/iPad%20Pro-M1%20and%20newer-8b5cf6?style=flat-square">
-  <img alt="Status: early preview" src="https://img.shields.io/badge/status-early%20preview-6a3fd6?style=flat-square">
+  <img alt="Status: slop" src="https://img.shields.io/badge/status-slop-6a3fd6?style=flat-square">
 </p>
 
 ---
 
-This is an unofficial fork. It is based on [FilmCraft](https://github.com/storytold/filmcraft) by the
-ArtCraft team, and is not made, endorsed or supported by them. The desktop app, its documentation and
-the engine's full feature list live in the original repository.
+SlopCraft is an unofficial fork. It is based on [FilmCraft](https://github.com/storytold/filmcraft)
+by the ArtCraft team, and is not made, endorsed or supported by them. Please don't report SlopCraft
+bugs to FilmCraft. The desktop app, its documentation and the engine's full feature list live in the
+original repository.
 
-> **Status: early preview.** It builds, installs and runs on an M1 iPad Pro 12.9". Plenty is still
-> untested on real projects, so expect bugs, and keep backups of anything you open with it.
+## About the slop
+
+The name is honest. This port was written in about a day, almost entirely by an AI (Claude), steered
+from a phone.
+
+- The Swift app was written before it was ever compiled. It first built on a real Mac afterwards, and
+  errors were fixed as they turned up.
+- The Rust side (`apps/filmcraft-ios` and the small engine changes) has tests and passes the
+  project's lint checks. The Swift app has no tests.
+- Nobody has reviewed the code line by line.
+- It builds, installs and runs on an M1 iPad Pro 12.9". Most features haven't been tried on a real
+  project yet.
+
+Expect bugs, and keep backups of anything you open with it. The engine underneath is FilmCraft's,
+which is the part that actually knows how to edit video.
 
 ## What it does
 
@@ -122,9 +136,9 @@ iPad. A hot iPad or a memory warning steps it down until things recover.
      three sideloaded apps):
      ```sh
      xcodebuild -project FilmCraftPad.xcodeproj -target FilmCraftPad -sdk iphoneos -configuration Debug CODE_SIGNING_ALLOWED=NO build
-     rm -rf Payload ~/Desktop/FilmCraft.ipa && mkdir Payload
+     rm -rf Payload ~/Desktop/SlopCraft.ipa && mkdir Payload
      cp -R build/Debug-iphoneos/FilmCraftPad.app Payload/
-     zip -qry ~/Desktop/FilmCraft.ipa Payload && rm -rf Payload
+     zip -qry ~/Desktop/SlopCraft.ipa Payload && rm -rf Payload
      ```
 
 The first build compiles the whole engine and can take 20 minutes or more on an older Mac. After you
@@ -165,7 +179,7 @@ its automation interface use.
 
 ## License and credits
 
-FilmCraft and this port are licensed under either of [MIT](LICENSE-MIT) or
+FilmCraft and SlopCraft are licensed under either of [MIT](LICENSE-MIT) or
 [Apache-2.0](LICENSE-APACHE), at your option. Third-party notices are in [NOTICE](NOTICE) and
 [ATTRIBUTION.md](ATTRIBUTION.md).
 

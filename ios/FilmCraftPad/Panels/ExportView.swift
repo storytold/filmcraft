@@ -85,7 +85,7 @@ struct ExportView: View {
                     }
                     Toggle("Hardware Encoding", isOn: $hardware)
                 } footer: {
-                    Text("Exports render from the original media at full quality, even while you edit with proxies. Files go to FilmCraft › Exports in the Files app.")
+                    Text("Exports render from the original media at full quality, even while you edit with proxies. Files go to SlopCraft › Exports in the Files app.")
                 }
                 if let job = started, let j = model.poll.jobs.first(where: { $0.id == job }) {
                     Section("Progress") {

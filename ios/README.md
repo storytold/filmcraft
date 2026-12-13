@@ -1,4 +1,4 @@
-# FilmCraft for iPad
+# SlopCraft (the iPad app)
 
 A native SwiftUI app for iPad Pro (M1 and newer, iPadOS 26) on top of the FilmCraft engine. The
 Rust engine (`apps/filmcraft-ios`, a static library behind a C ABI) does the editing, decoding,

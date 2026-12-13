@@ -1,4 +1,4 @@
-# XcodeGen spec for the FilmCraft iPad app: `brew install xcodegen && xcodegen` in this folder.
+# XcodeGen spec for SlopCraft, the iPad app: `brew install xcodegen && xcodegen` in this folder.
 name: FilmCraftPad
 options:
   bundleIdPrefix: ai.storyteller
@@ -20,7 +20,7 @@ targets:
     info:
       path: FilmCraftPad/Support/Info.plist
       properties:
-        CFBundleDisplayName: FilmCraft
+        CFBundleDisplayName: SlopCraft
         CFBundleShortVersionString: "0.1.0"
         CFBundleVersion: "1"
         UILaunchScreen: {}
@@ -33,8 +33,8 @@ targets:
           - UIInterfaceOrientationPortraitUpsideDown
         UIFileSharingEnabled: true
         LSSupportsOpeningDocumentsInPlace: true
-        NSPhotoLibraryUsageDescription: FilmCraft imports the videos you pick.
-        NSPhotoLibraryAddUsageDescription: FilmCraft saves exports to your library when you ask.
+        NSPhotoLibraryUsageDescription: SlopCraft imports the videos you pick.
+        NSPhotoLibraryAddUsageDescription: SlopCraft saves exports to your library when you ask.
         BGTaskSchedulerPermittedIdentifiers:
           - $(PRODUCT_BUNDLE_IDENTIFIER).export.*
     entitlements:

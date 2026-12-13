@@ -43,7 +43,7 @@ struct EditorView: View {
             }
             .padding(6)
             .toolbar { toolbar }
-            .navigationTitle(model.poll.name.isEmpty ? "FilmCraft" : model.poll.name + (model.poll.dirty ? " •" : ""))
+            .navigationTitle(model.poll.name.isEmpty ? "SlopCraft" : model.poll.name + (model.poll.dirty ? " •" : ""))
             .navigationBarTitleDisplayMode(.inline)
         }
         .overlay(alignment: .top) { banner }

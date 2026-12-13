@@ -22,14 +22,14 @@ struct HomeView: View {
                     }
                     if model.poll.recovery > 0 {
                         HStack {
-                            Label("FilmCraft closed with unsaved work.", systemImage: "lifepreserver").foregroundStyle(.orange)
+                            Label("SlopCraft closed with unsaved work.", systemImage: "lifepreserver").foregroundStyle(.orange)
                             Button("Recover") { model.recover() }.buttonStyle(.glass)
                             Button("Discard", role: .destructive) { model.run("file.discardRecovery", ["all": true]) }
                         }
                     }
                     Text("Projects").font(.title2.bold())
                     if files.isEmpty {
-                        ContentUnavailableView("No Projects Yet", systemImage: "film.stack", description: Text("Projects live in FilmCraft › Projects in the Files app."))
+                        ContentUnavailableView("No Projects Yet", systemImage: "film.stack", description: Text("Projects live in SlopCraft › Projects in the Files app."))
                     } else {
                         LazyVGrid(columns: [GridItem(.adaptive(minimum: 220), spacing: 16)], spacing: 16) {
                             ForEach(files, id: \.self) { url in
@@ -49,7 +49,7 @@ struct HomeView: View {
                 }
                 .padding(24)
             }
-            .navigationTitle("FilmCraft")
+            .navigationTitle("SlopCraft")
             .toolbar {
                 ToolbarItem(placement: .primaryAction) {
                     Button { model.settingsSheet = true } label: { Label("Settings", systemImage: "gearshape") }

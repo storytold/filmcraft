@@ -12,7 +12,7 @@ struct FilmCraftPadApp: App {
                 if let model {
                     RootView().environment(model)
                 } else if let failure {
-                    ContentUnavailableView("FilmCraft could not start", systemImage: "exclamationmark.triangle", description: Text(failure))
+                    ContentUnavailableView("SlopCraft could not start", systemImage: "exclamationmark.triangle", description: Text(failure))
                 } else {
                     ProgressView()
                 }
