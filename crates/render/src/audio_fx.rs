@@ -482,6 +482,41 @@ mod tests {
     }
 
     #[test]
+    fn zero_compressor_times_reach_the_processor_across_block_sizes() {
+        use filmcraft_project::ParamValue;
+        for id in ["multiband_compressor", "tube_compressor"] {
+            let mut inst = filmcraft_project::find_effect(id).unwrap().instance();
+            let mut times = Vec::new();
+            for p in &inst.def().unwrap().params {
+                if p.id != "lim_release" && (p.id.ends_with("attack") || p.id.ends_with("release")) {
+                    let ParamKind::Float { min, max, soft_min, soft_max, .. } = p.kind else { panic!("{}", p.id) };
+                    let typed = 0.0_f64.clamp(min, max);
+                    assert_eq!(typed.clamp(soft_min, soft_max), 0.0, "{id}.{}", p.id);
+                    inst.param_mut(p.id).unwrap().value = ParamValue::Float(typed);
+                    times.push(p.id);
+                }
+            }
+            for rate in [44100, 96000] {
+                let process = |block| {
+                    let mut fx = configured(&inst, Tick::ZERO, rate).unwrap();
+                    for &time in &times {
+                        assert_eq!(fx.param(time), Some(0.0), "{id}.{time}");
+                    }
+                    let mut samples = vec![0.01; 4096];
+                    samples[100..2100].fill(0.9);
+                    let mut right = samples.clone();
+                    for (l, r) in samples.chunks_mut(block).zip(right.chunks_mut(block)) {
+                        fx.process(&mut [l, r]);
+                    }
+                    assert!(samples.iter().all(|x| x.is_finite()));
+                    samples
+                };
+                assert_eq!(process(4096), process(37));
+            }
+        }
+    }
+
+    #[test]
     fn editor_curves_follow_project_parameters() {
         let def = filmcraft_project::find_effect("graphic_eq").unwrap();
         let mut inst = def.instance();
