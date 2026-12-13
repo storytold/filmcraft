@@ -1187,40 +1187,119 @@ unsafe fn read_segments(head: *const ffi::VACodedBufferSegment) -> Result<Vec<u8
     Err("coded buffer segment list is too long".into())
 }
 
+/// A dropped session's remains, destroyed off the caller's path (see `Drop for EncSession`).
+struct DeferredTeardown {
+    display: Arc<Display>,
+    buffers: Vec<ffi::VABufferID>,
+    context: ffi::VAContextID,
+    surfaces: Vec<VASurfaceID>,
+    config: ffi::VAConfigID,
+    image: Option<VAImage>,
+    rgba_image: Option<VAImage>,
+}
+
+/// Teardowns queued for the cleanup worker. Ownership stays here until a worker thread
+/// runs them, so a failed thread spawn retains them for the next attempt instead of
+/// dropping the IDs.
+static DEFERRED_TEARDOWNS: std::sync::Mutex<Vec<DeferredTeardown>> = std::sync::Mutex::new(Vec::new());
+static DEFERRED_TEARDOWNS_CV: std::sync::Condvar = std::sync::Condvar::new();
+static CLEANUP_WORKER_STARTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn run_teardown(mut item: DeferredTeardown) {
+    let (api, dpy) = (item.display.api, item.display.dpy);
+    // SAFETY: each object was made on this display by the dropped session and is destroyed
+    // once, here; the display `Arc` keeps the display initialised until they are gone.
+    unsafe {
+        for id in &item.buffers {
+            if *id != ffi::VA_INVALID_ID {
+                (api.destroy_buffer)(dpy, *id);
+            }
+        }
+        if let Some(image) = item.image.take() {
+            (api.destroy_image)(dpy, image.image_id);
+        }
+        if let Some(image) = item.rgba_image.take() {
+            (api.destroy_image)(dpy, image.image_id);
+        }
+        if item.context != ffi::VA_INVALID_ID {
+            (api.destroy_context)(dpy, item.context);
+        }
+        if !item.surfaces.is_empty() {
+            let n = c_int::try_from(item.surfaces.len()).unwrap_or(0);
+            (api.destroy_surfaces)(dpy, item.surfaces.as_mut_ptr(), n);
+        }
+        if item.config != ffi::VA_INVALID_ID {
+            (api.destroy_config)(dpy, item.config);
+        }
+    }
+}
+
+/// Queue a teardown for the cleanup worker, starting the worker if needed. Bounded: a
+/// mutex push, a notify, and at most one spawn attempt. If the spawn fails the item stays
+/// queued (ownership retained) and the next deferral retries.
+fn defer_teardown(item: DeferredTeardown) {
+    {
+        let mut queue = DEFERRED_TEARDOWNS.lock().unwrap_or_else(|e| e.into_inner());
+        queue.push(item);
+    }
+    DEFERRED_TEARDOWNS_CV.notify_one();
+    if !CLEANUP_WORKER_STARTED.swap(true, std::sync::atomic::Ordering::SeqCst)
+        && std::thread::Builder::new()
+            .name("vaapi-buffer-cleanup".into())
+            .spawn(|| {
+                loop {
+                    let item = {
+                        let mut queue = DEFERRED_TEARDOWNS.lock().unwrap_or_else(|e| e.into_inner());
+                        loop {
+                            if !queue.is_empty() {
+                                break queue.remove(0);
+                            }
+                            queue = DEFERRED_TEARDOWNS_CV.wait(queue).unwrap_or_else(|e| e.into_inner());
+                        }
+                    };
+                    run_teardown(item);
+                }
+            })
+            .is_err()
+    {
+        CLEANUP_WORKER_STARTED.store(false, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
 impl Drop for EncSession {
     fn drop(&mut self) {
+        let pending: Vec<ffi::VABufferID> = match self.pending_destroy.lock() {
+            Ok(mut pending) => pending.drain(..).collect(),
+            Err(_) => Vec::new(),
+        };
+        if !pending.is_empty() {
+            // Unsynchronised work may still be outstanding: destroying the coded buffers,
+            // the context or the surfaces can block untimed in the driver's feedback
+            // collection (and on the driver mutex the cleanup itself needs), and Drop must
+            // return boundedly — a trial encode dropping its encoder must not hang node
+            // selection. Hand the whole teardown to the cleanup worker instead.
+            defer_teardown(DeferredTeardown {
+                display: self.display.clone(),
+                buffers: pending,
+                context: std::mem::replace(&mut self.context, ffi::VA_INVALID_ID),
+                surfaces: std::mem::take(&mut self.surfaces),
+                config: std::mem::replace(&mut self.config, ffi::VA_INVALID_ID),
+                image: self.image.take(),
+                rgba_image: self.rgba_image.take(),
+            });
+            return;
+        }
         let (api, dpy) = (self.display.api, self.display.dpy);
         // SAFETY: each object below was made on this display and is destroyed once, by this
         // session only; the display itself is terminated when its last user lets it go.
+        // No coded buffer is outstanding (pending is empty), so no encode feedback is
+        // pending for the context destruction to collect.
         unsafe {
             if let Some(image) = self.image.take() {
                 (api.destroy_image)(dpy, image.image_id);
             }
             if let Some(image) = self.rgba_image.take() {
                 (api.destroy_image)(dpy, image.image_id);
-            }
-            // Retained coded buffers are destroyed on a detached thread, off the caller's
-            // path: destroying a pending coded buffer can block untimed in the driver's
-            // feedback collection, and Drop must return boundedly (a trial encode dropping
-            // its encoder must not hang node selection). The thread holds an `Arc` clone
-            // of the display, so it stays initialised until the destroys are done; if the
-            // thread cannot spawn, the buffers are left to driver teardown (the export
-            // already failed on those paths).
-            if let Ok(mut pending) = self.pending_destroy.lock()
-                && !pending.is_empty()
-            {
-                let ids: Vec<ffi::VABufferID> = pending.drain(..).collect();
-                let display = self.display.clone();
-                let _spawned = std::thread::Builder::new().name("vaapi-buffer-cleanup".into()).spawn(move || {
-                    for id in ids {
-                        if id != ffi::VA_INVALID_ID {
-                            // SAFETY: the buffers were made on this display by the dropped
-                            // session and are destroyed once, here; the Arc keeps the
-                            // display alive until they are gone.
-                            (display.api.destroy_buffer)(display.dpy, id);
-                        }
-                    }
-                });
             }
             if self.context != ffi::VA_INVALID_ID {
                 (api.destroy_context)(dpy, self.context);
