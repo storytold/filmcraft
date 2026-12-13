@@ -136,7 +136,25 @@ pub fn render_caption(c: &Caption, style: &CaptionStyle, w: usize, h: usize) -> 
     }
     let scale = h as f32 / 1080.0;
     let px = (style.size.clamp(4.0, MAX_CAPTION_SIZE_1080) * scale).clamp(4.0f32.min(h as f32), h as f32);
-    let max_w = w as f32 * 0.9;
+    // automatic padding: 0.3 × size left and right, none above or below; set padding scales with
+    // the frame like the size (hostile values are clamped)
+    let (pad_x, pad_y) = match style.background_padding {
+        Some([x, y]) => {
+            let px_at = |v: f32| if v.is_finite() { (v.clamp(0.0, 500.0) * scale).round() } else { 0.0 };
+            (px_at(x), px_at(y))
+        }
+        None => ((px * 0.3).round(), 0.0),
+    };
+    let (line_override, align_override) = vtt_overrides(&c.settings);
+    let align = align_override.unwrap_or(style.align);
+    let side = w as f32 * 0.05;
+    // lines wrap at 90 % of the frame; with padding set, a left- or right-aligned line, which starts
+    // at the side inset, also leaves room for both pads, so a wide pad can't push it off the edge.
+    // The automatic padding wraps where it always did.
+    let max_w = match (style.background_padding, align) {
+        (Some(_), CaptionAlign::Left | CaptionAlign::Right) => (w as f32 * 0.9).min((w as f32 - side - 2.0 * pad_x).max(1.0)),
+        _ => w as f32 * 0.9,
+    };
     let ts = caption_style(&style.font, &style.font_style, px);
     let mut lines: Vec<String> = Vec::new();
     // (speaker names are metadata; like Premiere, they are not burned in)
@@ -150,18 +168,7 @@ pub fn render_caption(c: &Caption, style: &CaptionStyle, w: usize, h: usize) -> 
     let vm = filmcraft_text::fonts::face(filmcraft_text::resolve(&ts.family, &ts.style).face).metrics(px);
     let (asc, desc) = (vm.ascent, vm.descent);
     let lh = px * style.line_spacing.clamp(0.8, 4.0);
-    // automatic padding: 0.3 × size left and right, none above or below; set padding scales with
-    // the frame like the size (hostile values are clamped)
-    let (pad_x, pad_y) = match style.background_padding {
-        Some([x, y]) => {
-            let px_at = |v: f32| if v.is_finite() { (v.clamp(0.0, 500.0) * scale).round() } else { 0.0 };
-            (px_at(x), px_at(y))
-        }
-        None => ((px * 0.3).round(), 0.0),
-    };
     let block_h = lh * lines.len() as f32;
-    let (line_override, align_override) = vtt_overrides(&c.settings);
-    let align = align_override.unwrap_or(style.align);
     let margin = style.margin.clamp(0.0, 0.45) * h as f32;
     let top = match (line_override, style.anchor) {
         (Some(f), _) => (f * h as f32).min(h as f32 - block_h),
@@ -172,7 +179,6 @@ pub fn render_caption(c: &Caption, style: &CaptionStyle, w: usize, h: usize) -> 
     }
     .max(0.0)
     .round();
-    let side = w as f32 * 0.05;
     let widths: Vec<f32> = lines.iter().map(|l| filmcraft_text::measure(l, &ts)).collect();
     let xs: Vec<f32> = widths
         .iter()
@@ -691,6 +697,25 @@ mod tests {
             (o.y..o.y + o.h as i32).find(|&y| (o.x..o.x + o.w as i32).any(|x| alpha(&o, x, y) > 0.5)).unwrap()
         };
         assert_eq!(first_text_row(100.0), first_text_row(0.0), "rows: pad 100 {} vs pad 0 {}", first_text_row(100.0), first_text_row(0.0));
+    }
+
+    #[test]
+    fn wide_custom_padding_wraps_left_and_right_lines_inside_the_frame() {
+        // a line that fits 90 % of a portrait frame with the automatic padding no longer fits once a
+        // wide Pad X pushes it in from the side inset: left- and right-aligned lines wrap instead of
+        // running off the edge
+        let text = "Hi Hi Hi Hi Hi Hi Hi Hi";
+        for align in [CaptionAlign::Left, CaptionAlign::Right] {
+            let auto = CaptionStyle { align, ..Default::default() };
+            let padded = CaptionStyle { align, background_padding: Some([100.0, 10.0]), ..Default::default() };
+            let lh = (auto.size * 1920.0 / 1080.0 * auto.line_spacing) as usize;
+            let auto_text = render_caption(&cap(text), &auto, 1080, 1920).unwrap();
+            let one_line = render_caption(&cap("Hi"), &padded, 1080, 1920).unwrap();
+            let wrapped = render_caption(&cap(text), &padded, 1080, 1920).unwrap();
+            assert!(auto_text.h < lh * 2, "{align:?}: one line with the automatic padding ({} px)", auto_text.h);
+            assert!(wrapped.h + 2 >= one_line.h + lh, "{align:?}: two lines with Pad X 100 ({} px, one line {} px)", wrapped.h, one_line.h);
+            assert!(wrapped.x >= 0 && wrapped.x as usize + wrapped.w < 1080, "{align:?}: the box ends inside the frame");
+        }
     }
 
     #[test]
