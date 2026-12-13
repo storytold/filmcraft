@@ -37,6 +37,9 @@ struct BinsView: View {
     @Environment(AppModel.self) private var model
     @State private var binPath: [Int] = []
     @State private var importMode: ImportMode?
+    // separate from importMode: SwiftUI clears the presentation before it calls the completion
+    @State private var importerShown = false
+    @State private var photosShown = false
     @State private var photoItems: [PhotosPickerItem] = []
     @State private var selecting = false
     @State private var selected: Set<Int> = []
@@ -94,10 +97,8 @@ struct BinsView: View {
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
                 Menu {
-                    Button { importMode = .media } label: { Label("From Files…", systemImage: "folder") }
-                    PhotosPicker(selection: $photoItems, matching: .any(of: [.videos, .images])) {
-                        Label("From Photos…", systemImage: "photo.on.rectangle")
-                    }
+                    Button { present(.media) } label: { Label("From Files…", systemImage: "folder") }
+                    Button { photosShown = true } label: { Label("From Photos…", systemImage: "photo.on.rectangle") }
                     // imported projects point at the Mac's paths; match offline clips by file name in Media
                     Button {
                         let folder = model.mediaFolder.path
@@ -136,13 +137,11 @@ struct BinsView: View {
                 }
             }
         }
-        .fileImporter(isPresented: Binding(get: { importMode != nil }, set: { if !$0 { importMode = nil } }),
+        .fileImporter(isPresented: $importerShown,
                       allowedContentTypes: importMode?.types ?? [.movie],
                       allowsMultipleSelection: importMode == .media) { result in
-            let mode = importMode
-            importMode = nil
             guard case .success(let urls) = result else { return }
-            switch mode {
+            switch importMode {
             case .media:
                 model.importFiles(urls)
             case .proxy(let item):
@@ -155,6 +154,7 @@ struct BinsView: View {
                 break
             }
         }
+        .photosPicker(isPresented: $photosShown, selection: $photoItems, matching: .any(of: [.videos, .images]))
         .onChange(of: photoItems) { _, items in
             guard !items.isEmpty else { return }
             let picked = items
@@ -245,14 +245,19 @@ struct BinsView: View {
                     Button(preset.1) { model.createProxies([item.id], preset: preset.0) }
                 }
             } label: { Label("Create Proxy", systemImage: "p.square") }
-            Button { importMode = .proxy(item.id) } label: { Label("Attach Proxy…", systemImage: "link") }
+            Button { present(.proxy(item.id)) } label: { Label("Attach Proxy…", systemImage: "link") }
             if m.hasProxy {
                 Button { model.run("media.detachProxies", ["items": [item.id]]) } label: { Label("Detach Proxy", systemImage: "link.badge.plus") }
-                Button { importMode = .fullRes(item.id) } label: { Label("Reconnect Full Resolution…", systemImage: "arrow.triangle.2.circlepath") }
+                Button { present(.fullRes(item.id)) } label: { Label("Reconnect Full Resolution…", systemImage: "arrow.triangle.2.circlepath") }
             }
         }
         Divider()
         Button(role: .destructive) { model.run("project.delete", ["items": [item.id]]) } label: { Label("Delete", systemImage: "trash") }
+    }
+
+    private func present(_ mode: ImportMode) {
+        importMode = mode
+        importerShown = true
     }
 
     private var proxyPresets: [(String, String)] {
