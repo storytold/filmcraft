@@ -84,10 +84,12 @@ pub(crate) fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str) -> Op
 }
 
 fn context_menu(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: egui::Rect, word_count: usize) {
-    let response = ui.interact(rect, ui.scope_id().with("transcript-context-menu"), egui::Sense::click());
-    if response.secondary_clicked()
-        && let Some(index) = word_at_pointer(ui.ctx(), word_count)
-    {
+    // The area only anchors the menu: it senses no clicks, so the toolbar and buttons over the transcript keep the
+    // pointer, and a right click on a word (read from the input) opens the menu.
+    let response = ui.interact(rect, ui.scope_id().with("transcript-context-menu"), egui::Sense::hover());
+    let right_clicked = ui.rect_contains_pointer(rect) && ui.input(|input| input.pointer.secondary_clicked());
+    let word = if right_clicked { word_at_pointer(ui.ctx(), word_count) } else { None };
+    if let Some(index) = word {
         let in_selection = has_selection(app, word_count) && app.ui.transcript_sel.is_some_and(|(a, b)| index >= a.min(b) && index <= a.max(b));
         if !in_selection {
             app.ui.transcript_sel = Some((index, index));
@@ -97,7 +99,7 @@ fn context_menu(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: egui::Rect, wor
     if ui.rect_contains_pointer(rect) && ui.input(|input| input.pointer.primary_clicked() || input.pointer.secondary_clicked()) {
         app.ui.focused = PanelKind::Text;
     }
-    let popup = egui::Popup::context_menu(&response);
+    let popup = egui::Popup::menu(&response).open_memory(word.map(|_| egui::SetOpenCommand::Bool(true))).at_pointer_fixed();
     let can_copy = has_selection(app, word_count);
     popup.show(|ui| {
         let copy = ui.add_enabled(can_copy, egui::Button::new(tl!("Copy")));
@@ -125,9 +127,11 @@ fn context_menu(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: egui::Rect, wor
 fn word_at_pointer(ctx: &egui::Context, word_count: usize) -> Option<usize> {
     let pointer = ctx.input(|input| input.pointer.interact_pos())?;
     let tree = WindowHost::of(ctx).access_tree_view(egui::ViewportId::ROOT)?;
-    (0..word_count).find(|index| {
-        let key = format!("text.transcript.word.{index}");
-        tree.find_key(&key).into_iter().any(|node| tree.bounds_of(node).is_some_and(|rect| rect.contains(pointer)))
+    // One pass over the tree: looking each word up walked the whole tree once per word, so a right click on a long
+    // transcript took seconds.
+    tree.keys().into_iter().find_map(|node| {
+        let index = tree.key_of(node)?.strip_prefix("text.transcript.word.")?.parse::<usize>().ok().filter(|i| *i < word_count)?;
+        tree.bounds_of(node).filter(|rect| rect.contains(pointer)).map(|_| index)
     })
 }
 

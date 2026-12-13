@@ -398,3 +398,30 @@ fn transcript_export_without_a_path_errors_for_agents_and_opens_the_dialog_from_
     let opened = d.ok("ui.menu.invoke", json!({"id": "transcript.export", "params": {}}));
     assert_eq!(opened["dialog"], "transcriptExport", "the menu command opens the export dialog: {opened}");
 }
+
+/// With words shown, the right-click area under the transcript leaves the toolbar the pointer: a pointer click on
+/// Export runs it as clicking it by id does.
+#[test]
+fn transcript_toolbar_takes_a_pointer_click_over_words() {
+    let dialogs_after = |by_pointer: bool| {
+        let mut d = transcript_with_words(&["Hello", "there", "This", "works"]);
+        let id = "text.transcript.export";
+        if by_pointer {
+            let el = d.elements(id).into_iter().find(|e| e["id"] == id).expect("the Export tool");
+            let r: Vec<f32> = el["rect"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap() as f32).collect();
+            let at = egui::pos2(r[0] + r[2] / 2.0, r[1] + r[3] / 2.0);
+            let push = |d: &mut Driver, e: egui::Event| d.parts().0.input_mut().events.push(e);
+            push(&mut d, egui::Event::PointerMoved(at));
+            d.frames(1);
+            push(&mut d, egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() });
+            d.frames(1);
+            push(&mut d, egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() });
+        } else {
+            d.ok("ui.click", json!({"id": id}));
+        }
+        d.frames(3);
+        d.ok("ui.inspect", json!({}))["dialogs"].as_array().unwrap().iter().filter_map(|dialog| dialog["key"].as_str().map(str::to_owned)).collect::<Vec<_>>()
+    };
+    assert_eq!(dialogs_after(false), ["transcriptExport"], "Export by id opens its dialog");
+    assert_eq!(dialogs_after(true), ["transcriptExport"], "a pointer click on Export opens the dialog as the click by id does");
+}
