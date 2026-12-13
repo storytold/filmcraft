@@ -643,6 +643,45 @@ fn hostile_parameters_are_bounded() {
 }
 
 #[test]
+fn lumetri_curves_gate() {
+    let (w, h) = (40usize, 24usize);
+    // curves run on the GPU's curves pass (identity and empty curves carry no table)
+    let e = effect("lumetri", &[("curve_luma", ParamValue::Curve(vec![[0.0, 0.1], [1.0, 0.9]]))]);
+    let op = FxOp::eval(&e, &cx(Tick::ZERO, 1.0), w, h);
+    assert!(matches!(&op, Some(o @ FxOp::Lumetri { curves: Some(_), .. }) if o.gpu_ok()), "{op:?}");
+    let e = effect("lumetri", &[("hue_vs_sat", ParamValue::Curve(vec![[0.5, 0.5]]))]);
+    let op = FxOp::eval(&e, &cx(Tick::ZERO, 1.0), w, h);
+    assert!(matches!(&op, Some(o @ FxOp::Lumetri { curves: Some(_), .. }) if o.gpu_ok()), "{op:?}");
+    let e = effect("lumetri", &[("curve_red", ParamValue::Curve(vec![[0.0, 0.0], [1.0, 1.0]])), ("hue_vs_hue", ParamValue::Curve(vec![]))]);
+    let op = FxOp::eval(&e, &cx(Tick::ZERO, 1.0), w, h);
+    assert!(matches!(&op, Some(o @ FxOp::Lumetri { curves: None, .. }) if o.gpu_ok()), "{op:?}");
+    // Curves off: none
+    let e = effect("lumetri", &[("curves_on", ParamValue::Bool(false)), ("curve_luma", ParamValue::Curve(vec![[0.0, 0.1], [1.0, 0.9]]))]);
+    let op = FxOp::eval(&e, &cx(Tick::ZERO, 1.0), w, h);
+    assert!(matches!(&op, Some(o @ FxOp::Lumetri { curves: None, .. }) if o.gpu_ok()), "{op:?}");
+    // tables the curves pass does not take: non-finite entries, a wrong length; a bad signal
+    let e = effect("lumetri", &[("curve_luma", ParamValue::Curve(vec![[0.0, 0.1], [1.0, 0.9]]))]);
+    let Some(FxOp::Lumetri { curves: Some(k), .. }) = FxOp::eval(&e, &cx(Tick::ZERO, 1.0), w, h) else { panic!("no curves") };
+    assert!(k.gpu_ok());
+    let mut bad = k.clone();
+    let mut t = vec![0.5f32; filmcraft_render::effects::CURVE_TABLE_SIZE];
+    t[7] = f32::NAN;
+    bad.tables[0] = Some(t.into());
+    assert!(!bad.gpu_ok());
+    let mut short = k.clone();
+    short.tables[2] = Some(vec![0.5f32; 16].into());
+    assert!(!short.gpu_ok());
+    let mut sig = k.clone();
+    sig.grade = filmcraft_color::GradeSpace::Pq { white: 203.0, norm: f32::NAN };
+    assert!(!sig.gpu_ok());
+    // the CPU reference copes with what it refuses
+    let mut img = filmcraft_render::Image::filled(w, h, [0.3, 0.2, 0.1, 1.0]);
+    for k in [&bad, &short] {
+        img.map_rgb(|c, _, _| k.apply(c));
+    }
+}
+
+#[test]
 fn lumetri_unsupported_sections_fall_back() {
     let (w, h) = (40usize, 24usize);
     // sharpen > 0 with an input LUT: the LUT runs on the GPU, Sharpen does not
@@ -685,41 +724,6 @@ fn lumetri_unsupported_sections_fall_back() {
     let e = effect("lumetri", &[("look", ch(1))]);
     let op = FxOp::eval(&e, &cx(Tick::ZERO, 1.0), w, h);
     assert!(op.as_ref().is_some_and(|o| !o.gpu_ok()));
-
-    // curves run on the GPU's curves pass (identity and empty curves carry no table)
-    let e = effect("lumetri", &[("curve_luma", ParamValue::Curve(vec![[0.0, 0.1], [1.0, 0.9]]))]);
-    let op = FxOp::eval(&e, &cx(Tick::ZERO, 1.0), w, h);
-    assert!(matches!(&op, Some(o @ FxOp::Lumetri { curves: Some(_), .. }) if o.gpu_ok()), "{op:?}");
-    let e = effect("lumetri", &[("hue_vs_sat", ParamValue::Curve(vec![[0.5, 0.5]]))]);
-    let op = FxOp::eval(&e, &cx(Tick::ZERO, 1.0), w, h);
-    assert!(matches!(&op, Some(o @ FxOp::Lumetri { curves: Some(_), .. }) if o.gpu_ok()), "{op:?}");
-    let e = effect("lumetri", &[("curve_red", ParamValue::Curve(vec![[0.0, 0.0], [1.0, 1.0]])), ("hue_vs_hue", ParamValue::Curve(vec![]))]);
-    let op = FxOp::eval(&e, &cx(Tick::ZERO, 1.0), w, h);
-    assert!(matches!(&op, Some(o @ FxOp::Lumetri { curves: None, .. }) if o.gpu_ok()), "{op:?}");
-    // Curves off: none
-    let e = effect("lumetri", &[("curves_on", ParamValue::Bool(false)), ("curve_luma", ParamValue::Curve(vec![[0.0, 0.1], [1.0, 0.9]]))]);
-    let op = FxOp::eval(&e, &cx(Tick::ZERO, 1.0), w, h);
-    assert!(matches!(&op, Some(o @ FxOp::Lumetri { curves: None, .. }) if o.gpu_ok()), "{op:?}");
-    // tables the curves pass does not take: non-finite entries, a wrong length; a bad signal
-    let e = effect("lumetri", &[("curve_luma", ParamValue::Curve(vec![[0.0, 0.1], [1.0, 0.9]]))]);
-    let Some(FxOp::Lumetri { curves: Some(k), .. }) = FxOp::eval(&e, &cx(Tick::ZERO, 1.0), w, h) else { panic!("no curves") };
-    assert!(k.gpu_ok());
-    let mut bad = k.clone();
-    let mut t = vec![0.5f32; filmcraft_render::effects::CURVE_TABLE_SIZE];
-    t[7] = f32::NAN;
-    bad.tables[0] = Some(t.into());
-    assert!(!bad.gpu_ok());
-    let mut short = k.clone();
-    short.tables[2] = Some(vec![0.5f32; 16].into());
-    assert!(!short.gpu_ok());
-    let mut sig = k.clone();
-    sig.grade = filmcraft_color::GradeSpace::Pq { white: 203.0, norm: f32::NAN };
-    assert!(!sig.gpu_ok());
-    // the CPU reference copes with what it refuses
-    let mut img = filmcraft_render::Image::filled(w, h, [0.3, 0.2, 0.1, 1.0]);
-    for k in [&bad, &short] {
-        img.map_rgb(|c, _, _| k.apply(c));
-    }
 
     // wheel offset
     let e = effect("lumetri", &[("wheel_shadows", pt(0.5, 0.0))]);
