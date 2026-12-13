@@ -1140,21 +1140,21 @@ impl EncSession {
     }
 
     /// Wait until the encoding into `coded` is complete, collecting the driver's
-    /// feedback. Finite `vaSyncBuffer` timeouts are tried first (bounded, and the form
-    /// Mesa 24.3+ and iHD accept). Mesa up to 24.2 has no finite completion signal:
-    /// zero timeouts report `TIMEDOUT` before any completion check, finite nonzero
-    /// timeouts return `UNIMPLEMENTED`, and mapping a coded buffer does not collect
-    /// encoder feedback there (`coded_size` stays zero, so a map looks like an empty
-    /// encode). On `UNIMPLEMENTED` the only feedback-collecting completion left is the
-    /// infinite-timeout sync, which waits only for this picture to finish; it is used
-    /// solely on that path. A driver without `vaSyncBuffer` declines the node rather
-    /// than risk an unbounded surface sync.
+    /// feedback, with a finite bound. Finite `vaSyncBuffer` timeouts are the bounded
+    /// completion path (Mesa 24.3+ and iHD accept them). Mesa up to 24.2 has no finite
+    /// completion signal at all: zero timeouts report `TIMEDOUT` before any completion
+    /// check, finite nonzero timeouts return `UNIMPLEMENTED`, and mapping a coded
+    /// buffer does not collect encoder feedback there (`coded_size` stays zero, so a
+    /// map looks like an empty encode). The only completion that version offers is an
+    /// unbounded wait, so a driver answering `UNIMPLEMENTED` here is declined (the
+    /// caller falls back to the next node or the software encoder) rather than risk
+    /// hanging an export or a probe on a stalled picture. A driver without
+    /// `vaSyncBuffer` declines the same way.
     pub fn sync_coded(&self, coded: ffi::VABufferID, _surface: VASurfaceID) -> Result<(), String> {
         let api = self.display.api;
         let Some(sync) = api.sync_buffer else {
-            return Err("vaSyncBuffer missing: cannot wait for the encoding".into());
+            return Err("vaSyncBuffer missing: cannot wait boundedly for the encoding".into());
         };
-        let mut unimplemented = false;
         for _ in 0..30 {
             // SAFETY: `coded` is a live coded buffer of this context.
             let st = unsafe { sync(self.display.dpy, coded, 100_000_000) };
@@ -1162,17 +1162,11 @@ impl EncSession {
                 continue;
             }
             if st == ffi::VA_STATUS_ERROR_UNIMPLEMENTED {
-                unimplemented = true;
-                break;
+                return Err("vaSyncBuffer finite timeouts unimplemented: this driver offers no bounded completion, declining it".into());
             }
             return self.display.check(st, "vaSyncBuffer");
         }
-        if !unimplemented {
-            return Err("vaSyncBuffer: timed out waiting for the encoding".into());
-        }
-        // SAFETY: `coded` is a live coded buffer of this context.
-        let st = unsafe { sync(self.display.dpy, coded, ffi::VA_SYNC_BUFFER_TIMEOUT) };
-        self.display.check(st, "vaSyncBuffer")
+        Err("vaSyncBuffer: timed out waiting for the encoding".into())
     }
 
     /// Retain a coded buffer whose encoding did not synchronise, for destruction after a
@@ -1296,15 +1290,28 @@ impl Drop for EncSession {
             if let Some(image) = self.rgba_image.take() {
                 (api.destroy_image)(dpy, image.image_id);
             }
-            // Retained coded buffers first: their encodes finished (or the export already
-            // failed), and destroying them here keeps the client's destroy obligation even
-            // if no later picture ever synchronised.
-            if let Ok(mut pending) = self.pending_destroy.lock() {
-                for id in pending.drain(..) {
-                    if id != ffi::VA_INVALID_ID {
-                        (api.destroy_buffer)(dpy, id);
+            // Retained coded buffers are destroyed on a detached thread, off the caller's
+            // path: destroying a pending coded buffer can block untimed in the driver's
+            // feedback collection, and Drop must return boundedly (a trial encode dropping
+            // its encoder must not hang node selection). The thread holds an `Arc` clone
+            // of the display, so it stays initialised until the destroys are done; if the
+            // thread cannot spawn, the buffers are left to driver teardown (the export
+            // already failed on those paths).
+            if let Ok(mut pending) = self.pending_destroy.lock()
+                && !pending.is_empty()
+            {
+                let ids: Vec<ffi::VABufferID> = pending.drain(..).collect();
+                let display = self.display.clone();
+                let _spawned = std::thread::Builder::new().name("vaapi-buffer-cleanup".into()).spawn(move || {
+                    for id in ids {
+                        if id != ffi::VA_INVALID_ID {
+                            // SAFETY: the buffers were made on this display by the dropped
+                            // session and are destroyed once, here; the Arc keeps the
+                            // display alive until they are gone.
+                            (display.api.destroy_buffer)(display.dpy, id);
+                        }
                     }
-                }
+                });
             }
             if self.context != ffi::VA_INVALID_ID {
                 (api.destroy_context)(dpy, self.context);
