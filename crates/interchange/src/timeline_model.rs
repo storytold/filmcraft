@@ -1660,14 +1660,14 @@ mod tests {
         assert_eq!((new_clip.start, new_clip.duration, new_clip.source_in), (old_clip.start, old_clip.duration, old_clip.source_in));
     }
     #[test]
-    fn shared_fcp7_reader_matches_legacy_plain_clip_timing() {
+    fn fcp7_import_preserves_plain_clip_timing() {
         let doc = r#"<xmeml version="4"><sequence id="s"><name>S</name><rate><timebase>24</timebase></rate><media><video><track><clipitem id="c"><name>A</name><start>0</start><end>48</end><in>12</in><out>60</out><file id="f"><name>a.mov</name><pathurl>file:///tmp/a.mov</pathurl><media><video/></media></file></clipitem></track></video></media></sequence></xmeml>"#;
-        let opts = crate::ImportOptions::default();
-        let old = crate::fcp7::import(doc, &opts, &mut crate::Report::default()).unwrap();
-        let new = import_fcp7(doc, &opts, &mut crate::Report::default()).unwrap();
-        let old_clip = &old.project.sequence(old.sequences[0]).unwrap().video_tracks[0].items[0];
-        let new_clip = &new.project.sequence(new.sequences[0]).unwrap().video_tracks[0].items[0];
-        assert_eq!((new_clip.start, new_clip.duration, new_clip.source_in), (old_clip.start, old_clip.duration, old_clip.source_in));
+        let imported = import_fcp7(doc, &crate::ImportOptions::default(), &mut crate::Report::default()).unwrap();
+        let clip = &imported.project.sequence(imported.sequences[0]).unwrap().video_tracks[0].items[0];
+        let rate = filmcraft_time::FrameRate::FPS_24;
+        assert_eq!(clip.start, Tick::ZERO);
+        assert_eq!(clip.duration, rate.tick_of(48));
+        assert_eq!(clip.source_in, rate.tick_of(12));
     }
     #[test]
     fn exported_metadata_keeps_legacy_settings_and_media_info() {
