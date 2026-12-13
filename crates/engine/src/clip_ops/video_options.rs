@@ -162,7 +162,11 @@ pub(super) fn insert_frame_hold_segment(s: &mut Session, p: &Value) -> Result<Va
 pub fn deinterlace_status(s: &Session, clip: ClipId) -> Option<Value> {
     let q = s.active_sequence()?;
     let (_, item) = q.find_item(clip)?;
-    let st = filmcraft_render::deinterlace::status(&s.project, item);
+    // A project saved before field orders were recorded has none: the file is asked, and only then
+    // (never when the project opens).
+    let opened =
+        filmcraft_render::deinterlace::needs_opened_info(&s.project, item).then(|| s.media.full_res_source(&s.project, item.item, &*s.services)).flatten();
+    let st = filmcraft_render::deinterlace::status(&s.project, item, opened.as_ref().map(|o| o.info()));
     Some(json!({
         "clip": clip.0,
         "active": st.active,

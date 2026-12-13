@@ -318,3 +318,41 @@ fn field_options_report_what_the_stage_does() {
     assert_eq!(r["status"][0]["active"], false);
     assert!(notes(&r).is_empty(), "{:?}", notes(&r));
 }
+
+/// A project saved before field orders were recorded has none; the file still says it. The status
+/// asks the file (and only for Auto with nothing recorded), so the order isn't guessed.
+#[test]
+fn field_options_status_asks_the_file_when_the_project_records_no_order() {
+    use filmcraft_media::{FieldOrder, FrameRequest, MediaInfo, MediaSource, SharedSource};
+    struct Reporting(MediaInfo, SharedSource);
+    impl MediaSource for Reporting {
+        fn info(&self) -> &MediaInfo {
+            &self.0
+        }
+        fn video_frame(&self, req: FrameRequest) -> filmcraft_media::Result<std::sync::Arc<filmcraft_frame::VideoFrame>> {
+            self.1.video_frame(req)
+        }
+        fn audio(&self, start: i64, frames: usize, rate: u32) -> filmcraft_media::Result<filmcraft_frame::AudioBuffer> {
+            self.1.audio(start, frames, rate)
+        }
+    }
+    let mut s = demo();
+    let clip = first_v1_clip(&s);
+    s.execute("timeline.select", json!({"clips": [clip]})).unwrap();
+    let item = s.active_sequence().unwrap().video_tracks[0].items[0].item;
+    let original = s.media.full_res_source(&s.project, item, &*s.services).unwrap();
+    let mut info = original.info().clone();
+    info.video.as_mut().unwrap().field_order = Some(FieldOrder::LowerFirst);
+    s.media.insert(item, std::sync::Arc::new(Reporting(info, original)));
+    let order = |r: &Value| (r["status"][0]["fieldOrder"].as_str().unwrap().to_owned(), r["status"][0]["fieldOrderAssumed"].as_bool().unwrap());
+
+    let r = s.execute("clip.fieldOptions", json!({"processing": "alwaysDeinterlace"})).unwrap();
+    assert_eq!(order(&r), ("Lower First".to_owned(), false), "the file's order, not a guess: {r}");
+    // what the project records wins over the file
+    let Some(filmcraft_project::ItemKind::Media(m)) = std::sync::Arc::make_mut(&mut s.project).item_mut(item).map(|i| &mut i.kind) else {
+        panic!("a media clip")
+    };
+    m.info.video.as_mut().unwrap().field_order = Some(FieldOrder::UpperFirst);
+    let r = s.execute("clip.fieldOptions", json!({"processing": "alwaysDeinterlace", "reverseFieldDominance": false})).unwrap();
+    assert_eq!(order(&r), ("Upper First".to_owned(), false));
+}

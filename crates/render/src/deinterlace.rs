@@ -29,7 +29,7 @@
 use std::sync::Arc;
 
 use filmcraft_frame::{Chroma, PixelData, VideoFrame};
-use filmcraft_media::{FieldOrder, FrameRequest, Result as MediaResult, SharedSource};
+use filmcraft_media::{FieldOrder, FrameRequest, MediaInfo, Result as MediaResult, SharedSource};
 use filmcraft_project::{FieldProcessing, ItemKind, Project, TrackItem};
 use filmcraft_time::Tick;
 use rayon::prelude::*;
@@ -138,10 +138,46 @@ pub fn dominant_field(order: Option<Field>, media: Option<FieldOrder>, reverse_d
     (if reverse_dominance { field.other() } else { field }, assumed)
 }
 
-/// A frame's deinterlacing ready to run.
+/// The field order of a clip's media: the one the project records, else the one the opened source
+/// reports. Projects saved before the order was recorded have none, and the file still knows it.
+/// The stage and the status both use this, so they cannot disagree.
+pub fn media_order(recorded: Option<FieldOrder>, opened: Option<&MediaInfo>) -> Option<FieldOrder> {
+    recorded.or_else(|| opened.and_then(|i| i.video.as_ref()).and_then(|v| v.field_order))
+}
+
+/// The field order the project records for `item`'s media.
+fn recorded_order(project: &Project, item: &TrackItem) -> Option<FieldOrder> {
+    project.resolve_media(item.item).and_then(|(_, m, _)| m.info.video.as_ref()).and_then(|v| v.field_order)
+}
+
+/// Whether [`status`] needs the opened source's info to tell the media's order: the order is Auto
+/// and the project records none. Only then is it worth opening the file to ask.
+pub fn needs_opened_info(project: &Project, item: &TrackItem) -> bool {
+    params_of(item).is_some_and(|p| p.order.is_none()) && shows_media(project, item) && recorded_order(project, item).is_none()
+}
+
+/// A frame's deinterlacing ready to run. The field order is settled when a frame is fetched, from
+/// the opened source (see [`media_order`]).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Stage {
-    pub settings: Settings,
+    method: Method,
+    threshold: f32,
+    /// The chosen field order; `None` is Auto.
+    order: Option<Field>,
+    reverse_dominance: bool,
+    /// The order the project records for the media.
+    recorded: Option<FieldOrder>,
+}
+
+impl Stage {
+    pub fn method(&self) -> Method {
+        self.method
+    }
+    /// The settings for a source that reports `opened`.
+    pub fn settings(&self, opened: Option<&MediaInfo>) -> Settings {
+        let (keep, _) = dominant_field(self.order, media_order(self.recorded, opened), self.reverse_dominance);
+        Settings { method: self.method, keep, threshold: self.threshold }
+    }
 }
 
 /// The stage of `item`, if its deinterlacing applies to a media frame.
@@ -150,9 +186,13 @@ pub fn stage_for(project: &Project, item: &TrackItem) -> Option<Stage> {
     if !shows_media(project, item) {
         return None;
     }
-    let media = project.resolve_media(item.item).and_then(|(_, m, _)| m.info.video.as_ref()).and_then(|v| v.field_order);
-    let (keep, _) = dominant_field(p.order, media, item.field_options.is_some_and(|f| f.reverse_field_dominance));
-    Some(Stage { settings: Settings { method: p.method, keep, threshold: p.threshold } })
+    Some(Stage {
+        method: p.method,
+        threshold: p.threshold,
+        order: p.order,
+        reverse_dominance: item.field_options.is_some_and(|f| f.reverse_field_dominance),
+        recorded: recorded_order(project, item),
+    })
 }
 
 /// Whether `item` shows a media frame (a clip or a subclip whose media has video), the only kind a
@@ -174,8 +214,9 @@ pub fn shows_media(project: &Project, item: &TrackItem) -> bool {
 pub fn fetch_unturned(src: &SharedSource, time: Tick, want: f32, stage: Option<&Stage>) -> MediaResult<(Arc<VideoFrame>, u8)> {
     let Some(stage) = stage else { return src.video_frame_unturned(FrameRequest { time, scale: want }) };
     let (cur, turns) = src.video_frame_unturned(FrameRequest { time, scale: 1.0 })?;
-    let (prev, next) = if stage.settings.method == Method::MotionAdaptive { neighbours(src, time) } else { (None, None) };
-    Ok((Arc::new(deinterlace(&cur, prev.as_deref(), next.as_deref(), stage.settings)), turns))
+    let settings = stage.settings(Some(src.info()));
+    let (prev, next) = if settings.method == Method::MotionAdaptive { neighbours(src, time) } else { (None, None) };
+    Ok((Arc::new(deinterlace(&cur, prev.as_deref(), next.as_deref(), settings)), turns))
 }
 
 /// [`fetch_unturned`] with the display rotation applied: the upright frame.
@@ -196,7 +237,9 @@ fn neighbours(src: &SharedSource, time: Tick) -> (Option<Arc<VideoFrame>>, Optio
     let f = rate.frame_at(time);
     let get = |frame: i64| -> Option<Arc<VideoFrame>> {
         let at = rate.tick_of(frame);
-        (frame >= 0 && at < info.duration).then(|| src.video_frame_unturned(FrameRequest { time: at, scale: 1.0 }).ok()).flatten().map(|(f, _)| f)
+        // a neighbour that can't be read only costs the frame its motion test: the monitors must not count it
+        let read = || filmcraft_media::optional::read(|| src.video_frame_unturned(FrameRequest { time: at, scale: 1.0 }));
+        (frame >= 0 && at < info.duration).then(|| read().ok()).flatten().map(|(f, _)| f)
     };
     (get(f - 1), get(f + 1))
 }
@@ -211,6 +254,8 @@ pub enum Note {
     VideoClipsOnly,
     /// The order was read from the media.
     OrderFromMedia(Field),
+    /// The order is the media's turned around by Reverse Field Dominance.
+    OrderFromMediaReversed { media: Field, used: Field },
     /// The media doesn't say: Upper First (or Lower First, reversed) is a guess.
     OrderAssumed(Field),
     /// The media says it is progressive, so it has no field order: Upper First (or Lower First,
@@ -226,6 +271,9 @@ impl Note {
         match self {
             Note::VideoClipsOnly => "Deinterlace works on video clips only.".into(),
             Note::OrderFromMedia(f) => format!("Field order: {} (from the media).", f.label()),
+            Note::OrderFromMediaReversed { media, used } => {
+                format!("Field order: {} (Reverse Field Dominance; the media says {}).", used.label(), media.label())
+            }
             Note::OrderAssumed(f) => format!("Field order: {} (assumed: the media does not say).", f.label()),
             Note::OrderProgressive(f) => format!("Field order: {} (the media says it is progressive).", f.label()),
             Note::FlickerRemovalNotApplied => "Flicker Removal is not applied yet.".into(),
@@ -247,7 +295,10 @@ pub struct Status {
 }
 
 /// The status of `item`'s deinterlacing.
-pub fn status(project: &Project, item: &TrackItem) -> Status {
+///
+/// `opened` is the info of the opened original, for a project that records no field order (see
+/// [`needs_opened_info`]); `None` where the file wasn't opened.
+pub fn status(project: &Project, item: &TrackItem, opened: Option<&MediaInfo>) -> Status {
     let mut notes = Vec::new();
     if item.field_options.is_some_and(|f| f.processing == FieldProcessing::FlickerRemoval) {
         notes.push(Note::FlickerRemovalNotApplied);
@@ -259,10 +310,13 @@ pub fn status(project: &Project, item: &TrackItem) -> Status {
         notes.push(Note::VideoClipsOnly);
         return Status { active: false, origin: Some(p.origin), field_order: Field::Upper, assumed: false, notes };
     }
-    let media = project.resolve_media(item.item).and_then(|(_, m, _)| m.info.video.as_ref()).and_then(|v| v.field_order);
+    let media = media_order(recorded_order(project, item), opened);
     let (field_order, assumed) = dominant_field(p.order, media, item.field_options.is_some_and(|f| f.reverse_field_dominance));
     if p.order.is_none() {
         notes.push(match (assumed, media) {
+            (false, Some(m)) if Field::of_media(m).is_some_and(|f| f != field_order) => {
+                Note::OrderFromMediaReversed { media: field_order.other(), used: field_order }
+            }
             (false, _) => Note::OrderFromMedia(field_order),
             (true, Some(FieldOrder::Progressive)) => Note::OrderProgressive(field_order),
             (true, _) => Note::OrderAssumed(field_order),

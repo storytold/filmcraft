@@ -1373,7 +1373,12 @@ impl MediaSource for UnsupportedAsSlate {
         self.inner.info()
     }
     fn video_frame(&self, req: FrameRequest) -> filmcraft_media::Result<Arc<VideoFrame>> {
-        match self.decode(|| self.inner.video_frame(req)) {
+        let r = self.decode(|| self.inner.video_frame(req));
+        // an optional read (a deinterlacer's neighbour) handles its failure itself: no record, no slate
+        if filmcraft_media::optional::is_active() {
+            return r;
+        }
+        match r {
             Err(MediaError::Unsupported(why)) => {
                 self.record_unreadable(why);
                 self.slate.video_frame(req)
@@ -1382,10 +1387,10 @@ impl MediaSource for UnsupportedAsSlate {
         }
     }
     /// The inner source's unturned frame; an unsupported one goes through [`Self::video_frame`]
-    /// (the slate, upright).
+    /// (the slate, upright), except in an optional read, which gets the error.
     fn video_frame_unturned(&self, req: FrameRequest) -> filmcraft_media::Result<(Arc<VideoFrame>, u8)> {
         match self.decode(|| self.inner.video_frame_unturned(req)) {
-            Err(MediaError::Unsupported(_)) => self.video_frame(req).map(|f| (f, 0)),
+            Err(MediaError::Unsupported(_)) if !filmcraft_media::optional::is_active() => self.video_frame(req).map(|f| (f, 0)),
             r => r,
         }
     }
@@ -1419,7 +1424,9 @@ pub const DAMAGED_AFTER: u32 = 3;
 /// See [`MediaPool::monitor_source`]. Counts `Decode` / `Io` failures per item; a successful frame
 /// resets the count. Data still on its way (the web build's pending reads, see
 /// [`filmcraft_media::pending`]) neither counts nor resets, and cancellation, absent video and
-/// unsupported frames (already the slate, #762) pass through.
+/// unsupported frames (already the slate, #762) pass through. So do optional reads
+/// ([`filmcraft_media::optional`]), whose failure the caller handles itself: they neither count,
+/// reset nor show the slate.
 struct DamagedAsSlate {
     inner: SharedSource,
     slate: SlateSource,
@@ -1433,6 +1440,9 @@ impl MediaSource for DamagedAsSlate {
     }
     fn video_frame(&self, req: FrameRequest) -> filmcraft_media::Result<Arc<VideoFrame>> {
         let r = self.inner.video_frame(req);
+        if filmcraft_media::optional::is_active() {
+            return r;
+        }
         let mut failures = self.failures.lock().unwrap_or_else(PoisonError::into_inner);
         match r {
             Ok(f) => {
@@ -1454,7 +1464,11 @@ impl MediaSource for DamagedAsSlate {
     /// The inner source's unturned frame. A success resets the failure count; a failure goes
     /// through [`Self::video_frame`], which counts it and draws the slate once the file is damaged.
     fn video_frame_unturned(&self, req: FrameRequest) -> filmcraft_media::Result<(Arc<VideoFrame>, u8)> {
-        match self.inner.video_frame_unturned(req) {
+        let r = self.inner.video_frame_unturned(req);
+        if filmcraft_media::optional::is_active() {
+            return r;
+        }
+        match r {
             Ok(f) => {
                 self.failures.lock().unwrap_or_else(PoisonError::into_inner).remove(&self.item);
                 Ok(f)
@@ -1813,6 +1827,57 @@ mod tests {
                 assert!(frame(&mon).is_err());
             }
         }
+    }
+
+    /// Optional reads (a deinterlacer's neighbouring frames) handle their failure themselves: they
+    /// neither count towards damage, nor reset the count, nor become the slate.
+    #[test]
+    fn optional_reads_do_not_count_as_damage() {
+        let (pool, item, src) = flaky();
+        let name = src.info().name.clone();
+        let mon = pool.monitor_source(item, src.clone());
+        let optional = || {
+            filmcraft_media::optional::read(|| {
+                let a = frame(&mon);
+                let b = mon.video_frame_unturned(FrameRequest { time: filmcraft_time::Tick(0), scale: 1.0 }).map(|(f, _)| f);
+                (a, b)
+            })
+        };
+        src.set(DAMAGED);
+        // two failures shown, optional ones in between: the third shown failure is still only the third
+        assert!(frame(&mon).is_err());
+        for _ in 0..DAMAGED_AFTER * 2 {
+            let (a, b) = optional();
+            assert!(matches!(a, Err(MediaError::Decode(_))) && matches!(b, Err(MediaError::Decode(_))), "an optional read gets the error, not the slate");
+        }
+        assert!(frame(&mon).is_err());
+        assert!(is_slate(&frame(&mon), &name), "only the shown frames counted");
+        // and a successful optional read does not clear the count
+        src.set(OK);
+        let (a, b) = optional();
+        assert!(a.is_ok() && b.is_ok());
+        src.set(DAMAGED);
+        assert!(is_slate(&frame(&mon), &name), "the optional success did not reset the count");
+    }
+
+    /// A neighbour the decoder doesn't support is an error for the deinterlacer to go without, not a
+    /// slate to use as a reference frame, and it leaves no record on the item.
+    #[test]
+    fn an_unsupported_optional_read_records_nothing() {
+        let info = GeneratorSource::new(filmcraft_media::Generator::ColorMatte { color: [0.0; 4] }, 16, 8, Default::default(), filmcraft_time::Tick(100))
+            .info()
+            .clone();
+        let pool = MediaPool::default();
+        let item = ItemId(1);
+        pool.insert_file(item, "/media/cam/a.mov", Arc::new(PartlyDecodable(info)));
+        let src = pool.cached(item).unwrap();
+        let at = |t| FrameRequest { time: filmcraft_time::Tick(t), scale: 1.0 };
+        let (a, b) = filmcraft_media::optional::read(|| (src.video_frame(at(2)), src.video_frame_unturned(at(2)).map(|(f, _)| f)));
+        assert!(matches!(a, Err(MediaError::Unsupported(_))) && matches!(b, Err(MediaError::Unsupported(_))));
+        assert!(pool.offline_status(item).is_none(), "nothing recorded");
+        // the same frame, shown, is the slate and does record
+        assert!(src.video_frame(at(2)).is_ok());
+        assert!(pool.offline_status(item).is_some());
     }
 
     /// Pictures still on their way (the web build's pending reads) never count as damage.

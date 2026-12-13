@@ -260,17 +260,25 @@ fn the_order_note_says_why_the_order_is_a_guess() {
         }))
     };
     let r = filmcraft_time::FrameRate::FPS_24;
-    let mut notes = |order| {
+    let mut notes = |order, reverse| {
         let id = p.add_item("m", filmcraft_project::Label::Iris, media(order), None);
         let mut ti =
             p.make_track_item(id, filmcraft_project::TrackKind::Video, Tick::ZERO, filmcraft_time::TimeRange::new(Tick::ZERO, r.tick_of(4)), r).unwrap();
-        ti.field_options = Some(filmcraft_project::FieldOptions { reverse_field_dominance: false, processing: FieldProcessing::AlwaysDeinterlace });
-        status(&p, &ti).notes
+        ti.field_options = Some(filmcraft_project::FieldOptions { reverse_field_dominance: reverse, processing: FieldProcessing::AlwaysDeinterlace });
+        status(&p, &ti, None).notes
     };
-    assert_eq!(notes(Some(UpperFirst)), [Note::OrderFromMedia(Field::Upper)]);
-    assert_eq!(notes(Some(Progressive)), [Note::OrderProgressive(Field::Upper)]);
-    assert_eq!(notes(None), [Note::OrderAssumed(Field::Upper)]);
+    assert_eq!(notes(Some(UpperFirst), false), [Note::OrderFromMedia(Field::Upper)]);
+    assert_eq!(notes(Some(Progressive), false), [Note::OrderProgressive(Field::Upper)]);
+    assert_eq!(notes(None, false), [Note::OrderAssumed(Field::Upper)]);
     assert!(!Note::OrderProgressive(Field::Upper).text().contains("does not say"));
+    // Reverse Field Dominance turns the media's order around, and the note says so instead of "from the media"
+    assert_eq!(notes(Some(UpperFirst), true), [Note::OrderFromMediaReversed { media: Field::Upper, used: Field::Lower }]);
+    assert_eq!(
+        Note::OrderFromMediaReversed { media: Field::Upper, used: Field::Lower }.text(),
+        "Field order: Lower First (Reverse Field Dominance; the media says Upper First)."
+    );
+    // a guess turned around is still a guess
+    assert_eq!(notes(None, true), [Note::OrderAssumed(Field::Lower)]);
 }
 
 /// A 4:4:4 frame (with alpha) of constant colour whose alpha has a bar at `x0` in the even rows and

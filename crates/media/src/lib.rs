@@ -15,6 +15,7 @@ pub mod cancel;
 pub mod digits;
 pub mod dpx;
 pub mod generators;
+pub mod optional;
 pub mod pending;
 pub mod raw;
 pub mod reader;

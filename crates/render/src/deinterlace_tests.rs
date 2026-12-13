@@ -214,14 +214,43 @@ fn a_clip_whose_media_has_no_video_gets_no_stage() {
     always_deinterlace(&mut p, seq, clip, false);
     let clip_item = |p: &Project| p.sequence(seq).unwrap().find_item(clip).unwrap().1.clone();
     assert!(deinterlace::stage_for(&p, &clip_item(&p)).is_some());
-    assert!(!deinterlace::status(&p, &clip_item(&p)).notes.contains(&deinterlace::Note::VideoClipsOnly));
+    assert!(!deinterlace::status(&p, &clip_item(&p), None).notes.contains(&deinterlace::Note::VideoClipsOnly));
     // the video clip relinked to audio-only media
     let media = clip_item(&p).item;
     let Some(ItemKind::Media(m)) = p.item_mut(media).map(|i| &mut i.kind) else { panic!("a media clip") };
     m.info.video = None;
     let it = clip_item(&p);
     assert!(deinterlace::stage_for(&p, &it).is_none());
-    let st = deinterlace::status(&p, &it);
+    let st = deinterlace::status(&p, &it, None);
     assert!(!st.active);
     assert_eq!(st.notes, [deinterlace::Note::VideoClipsOnly]);
+}
+
+#[test]
+fn a_project_without_a_recorded_order_follows_the_file() {
+    use filmcraft_media::FieldOrder::{LowerFirst, UpperFirst};
+    let clip_item = |p: &Project, seq, clip| p.sequence(seq).unwrap().find_item(clip).unwrap().1.clone();
+    // the project records no order; the file reports Lower First
+    let (mut p, seq, clip, _) = setup(None);
+    let (mut lower, lseq, lclip, lower_map) = setup(Some(LowerFirst));
+    always_deinterlace(&mut p, seq, clip, false);
+    always_deinterlace(&mut lower, lseq, lclip, false);
+    let it = clip_item(&p, seq, clip);
+    assert!(deinterlace::needs_opened_info(&p, &it));
+    // the stage settles its order when it reads the file
+    assert_eq!(render(&p, seq, 1.0, &lower_map).px, render(&lower, lseq, 1.0, &lower_map).px, "the picture is deinterlaced as Lower First");
+    let opened = lower_map.0.values().next().unwrap().info().clone();
+    let st = deinterlace::status(&p, &it, Some(&opened));
+    assert_eq!((st.field_order, st.assumed), (deinterlace::Field::Lower, false));
+    assert_eq!(st.notes, [deinterlace::Note::OrderFromMedia(deinterlace::Field::Lower)]);
+    // not opened: the status says it is a guess
+    assert!(deinterlace::status(&p, &it, None).assumed);
+    // a recorded order wins over what the file reports, and nothing needs to be opened
+    let (mut upper, useq, uclip, upper_map) = setup(Some(UpperFirst));
+    always_deinterlace(&mut upper, useq, uclip, false);
+    let it = clip_item(&upper, useq, uclip);
+    assert!(!deinterlace::needs_opened_info(&upper, &it));
+    assert_eq!(render(&upper, useq, 1.0, &lower_map).px, render(&upper, useq, 1.0, &upper_map).px);
+    let st = deinterlace::status(&upper, &it, Some(&opened));
+    assert_eq!(st.field_order, deinterlace::Field::Upper);
 }
