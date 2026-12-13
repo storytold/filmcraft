@@ -114,19 +114,29 @@ impl VolumesDrag {
         let levels = items().flat_map(|it| levels_at(it, session.playhead(), seq.settings.frame_rate).into_iter().map(|l| (it.id, l))).collect();
         Some(VolumesDrag { id, from, levels })
     }
+
+    /// What the levels change by (dB) with the pointer at `to` dB: the same for all, so it ends where the first of them
+    /// reaches an end of the range. One that is there from the start stays there and does not hold the others.
+    pub(crate) fn change(&self, to: f64) -> f64 {
+        let (floor, top) = (*FADER_RANGE.start(), *FADER_RANGE.end());
+        let levels = || self.levels.iter().map(|(_, (_, level))| *level);
+        let down = levels().filter(|l| *l > floor).map(|l| floor - l).fold(floor - top, f64::max);
+        let up = levels().filter(|l| *l < top).map(|l| top - l).fold(top - floor, f64::min);
+        (to - self.from).clamp(down, up)
+    }
 }
 
 /// The levels of `it` that a Shift drag moves with the playhead at `playhead`: the keyframe on the playhead's frame, or
-/// the two around it (one where the clip has none on the other side). A clip the playhead is not on moves as a whole,
-/// with all its keyframes, and so does one that has none.
+/// the two around it (one where the clip has none on the other side), also one trimmed off the clip, which still shapes
+/// the line there. A clip the playhead is not on moves as a whole, with all its keyframes, and so does one that has none.
 fn levels_at(it: &TrackItem, playhead: Tick, rate: FrameRate) -> Vec<Level> {
     let Some(param) = level(it) else { return Vec::new() };
     let db = |value: &ParamValue| value.as_f64().unwrap_or(0.0);
     if param.keyframes.is_empty() {
         return vec![(None, db(&param.value))];
     }
-    let mut keys: Vec<(Tick, Level)> = shown_keys(it).map(|(t, k)| (t, (Some(k.time), db(&k.value)))).collect();
-    if keys.is_empty() || !it.range().contains(playhead) {
+    let mut keys: Vec<(Tick, Level)> = param.keyframes.iter().map(|k| (timeline_time(it, k.time), (Some(k.time), db(&k.value)))).collect();
+    if !it.range().contains(playhead) {
         return param.keyframes.iter().map(|k| (Some(k.time), db(&k.value))).collect();
     }
     keys.sort_by_key(|(t, _)| *t);

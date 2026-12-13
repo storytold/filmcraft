@@ -319,3 +319,39 @@ fn a_shift_drag_moves_the_keyframes_at_the_playhead() {
     assert!(after[1][1].1 < before[1][1].1 - 1.0 && after[0][1].1 < before[0][1].1 - 1.0, "{before:?} to {after:?}");
     assert_eq!(times(&after), times(&before));
 }
+
+/// The clips keep their distance in decibels: they all stop where the loudest reaches the top of the range, and one
+/// that is already at the bottom does not hold the others up there.
+#[test]
+fn a_shift_drag_stops_all_clips_where_one_reaches_the_end_of_the_range() {
+    let (mut d, clips) = Driver::three_clips();
+    let set = |d: &mut Driver, clip: u64, db: f64| {
+        d.exec("effects.setParam", json!({"clip": clip, "effect": "volume", "param": "level", "value": db}));
+    };
+    set(&mut d, clips[1], 14.0);
+    d.shift_drag(clips[0], 0.75, 14.0);
+    assert_eq!(clips.map(|c| d.level(c).0), [1.0, 15.0, 1.0]);
+    d.exec("edit.undo", json!({}));
+
+    set(&mut d, clips[1], -96.0);
+    d.shift_drag(clips[0], 0.75, -10.0);
+    let [dragged, silent, other] = clips.map(|c| d.level(c).0);
+    assert!(dragged < -1.0 && dragged == other && silent == -96.0, "{dragged} {silent} {other}");
+}
+
+/// A keyframe trimmed off the clip still shapes its line, so beside the playhead it moves too: the level there changes
+/// by as much as the other clips'.
+#[test]
+fn a_shift_drag_moves_a_trimmed_off_keyframe_beside_the_playhead() {
+    let (mut d, clips) = Driver::three_clips();
+    d.keys(clips[0], &[(0.5, 0.0), (1.0, 0.0), (3.0, -6.0)]);
+    d.exec("timeline.trim", json!({"clip": clips[0], "edge": "out", "delta": -ticks(1.5)}));
+    d.frames(2);
+    let keys = |d: &Driver| d.level(clips[0]).1.iter().map(|k| k.1).collect::<Vec<_>>();
+    let (before, still) = (keys(&d), d.level(clips[1]).0);
+    assert_eq!(before.len(), 3, "premise: the keyframe is kept");
+    d.shift_drag(clips[1], 0.75, -10.0);
+    let by = d.level(clips[1]).0 - still;
+    let moved: Vec<f64> = keys(&d).iter().zip(&before).map(|(a, b)| a - b).collect();
+    assert!(by < -1.0 && moved.iter().zip([0.0, by, by]).all(|(a, b)| (a - b).abs() < 1e-6), "{moved:?}, the other clip by {by}");
+}

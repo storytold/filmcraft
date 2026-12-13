@@ -175,7 +175,7 @@ impl LineGesture {
         };
         // several clips moved together each keep a level of their own: the tip reads what they all change by
         let change = |drag: &VolumesDrag, p: f32| {
-            let db = FADER_SCALE.value_at(&FADER_RANGE, f64::from(p)) - drag.from;
+            let db = drag.change(FADER_SCALE.value_at(&FADER_RANGE, f64::from(p)));
             tlf!("{db} dB", db = format!("{db:+.2}"))
         };
         LineGesture {
