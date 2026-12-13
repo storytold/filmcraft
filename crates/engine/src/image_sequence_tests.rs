@@ -3,7 +3,7 @@
 
 use std::path::Path;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, SystemTime};
 
 use filmcraft_media::{FrameRequest, MediaKind};
@@ -259,11 +259,18 @@ struct UnstampedFrame {
     unstamped: AtomicBool,
     untimed: bool,
     listing_fails: AtomicBool,
+    source_opens: AtomicUsize,
 }
 
 impl UnstampedFrame {
     fn new(path: &str, unstamped: bool) -> Self {
-        Self { path: path.to_owned(), unstamped: AtomicBool::new(unstamped), untimed: false, listing_fails: AtomicBool::new(false) }
+        Self {
+            path: path.to_owned(),
+            unstamped: AtomicBool::new(unstamped),
+            untimed: false,
+            listing_fails: AtomicBool::new(false),
+            source_opens: AtomicUsize::new(0),
+        }
     }
 
     fn withholds_stamp(&self, path: &str) -> bool {
@@ -296,6 +303,9 @@ impl Services for UnstampedFrame {
     }
 
     fn reader(&self, path: &str) -> Option<std::io::Result<filmcraft_media::SharedReader>> {
+        if Path::new(path).file_name() == Path::new(&self.path).file_name() {
+            self.source_opens.fetch_add(1, Ordering::Relaxed);
+        }
         if self.untimed && self.withholds_stamp(path) {
             return Some(FsServices.read_file(path).map(|bytes| {
                 let reader: filmcraft_media::SharedReader = Arc::new(filmcraft_media::reader::MemReader(bytes.into()));
@@ -634,6 +644,86 @@ fn a_second_import_cannot_advance_another_items_installed_sequence() {
     assert_eq!(info(&s, first).duration, FrameRate::FPS_25.tick_of(4));
     assert_eq!(info(&s, second).duration, FrameRate::FPS_30.tick_of(4));
     assert_eq!(refresh_without_polling_reads(&mut s), json!([]));
+}
+
+#[test]
+fn an_unchanged_sequence_watch_preserves_the_user_start_timecode() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = write_frames(dir.path(), "timecode_", &[1, 2, 3], "bmp");
+    let mut s = Session::default();
+    let item = item_of(&s.execute("file.importImageSequence", json!({"path": paths[0]})).unwrap());
+    let info = |s: &Session| s.project.item(item).unwrap().as_media().unwrap().info.clone();
+    assert!(info(&s).start_timecode.is_none(), "the source has no timecode");
+    s.execute("clip.modifyTimecode", json!({"item": item.0, "frame": 100})).unwrap();
+    let revision = s.revision;
+
+    finish_scan_without_installing(&mut s);
+    assert_eq!(s.poll_media_scan().unwrap().unwrap()["refreshed"], json!([]));
+    assert_eq!(refresh_without_polling_reads(&mut s), json!([]));
+    assert_eq!(s.revision, revision, "no-op looks did not install a source or repaint");
+    assert_eq!(info(&s).start_timecode, Some(100));
+
+    write_stamped_frame(&paths[2], 200, 20);
+    assert_eq!(refresh_without_polling_reads(&mut s), json!([item.0]));
+    assert_eq!(red_at(&s, item, 2), 200, "a real edit still installs a source");
+    assert!(info(&s).start_timecode.is_none(), "an actual reread takes the file's timecode as before");
+}
+
+#[test]
+fn an_unchanged_failed_sequence_is_retried_only_on_request_or_new_metadata() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = write_frames(dir.path(), "corrupt_", &[1, 2], "bmp");
+    let services = Arc::new(UnstampedFrame::new(&paths[0], false));
+    let mut s = Session::new(services.clone());
+    let (item, _) = save_proxied_sequence(&mut s, &paths[0], &dir.path().join("broken.fcproj"));
+    let media = |s: &Session| s.project.item(item).unwrap().as_media().unwrap().clone();
+    let opens = || services.source_opens.load(Ordering::Relaxed);
+    let auto = |s: &mut Session| {
+        finish_scan_without_installing(s);
+        s.poll_media_scan().unwrap().unwrap()["refreshed"].clone()
+    };
+    let unproven = |s: &Session| {
+        let clip = media(s);
+        assert!(clip.proxy_is_stale());
+        assert!(clip.last_read.as_ref().unwrap().current_sequence_stamp().is_none());
+    };
+    assert!(!media(&s).proxy_is_stale());
+    let original_opens = opens();
+    std::fs::write(&paths[0], b"corrupt BMP bytes").unwrap();
+    assert_eq!(auto(&mut s), json!([]));
+    assert_eq!(opens(), original_opens + 1, "try a changed sequence once");
+    unproven(&s);
+
+    let revision = s.revision;
+    for _ in 0..2 {
+        assert_eq!(auto(&mut s), json!([]));
+        assert_eq!(opens(), original_opens + 1, "unchanged scans did not even open the reader");
+        assert_eq!(s.revision, revision, "unchanged failure did not repaint");
+        unproven(&s);
+    }
+
+    let metadata_only = crate::media_pool::read_sequence_record(&paths[0], &*services).unwrap();
+    assert!(metadata_only.current_sequence_stamp().is_some(), "a metadata read alone does not test decoding");
+    s.read_anew(&[item]);
+    crate::proxies_tests::reads_landed(&mut s);
+    unproven(&s);
+
+    let before_retry = opens();
+    assert_eq!(refresh_without_polling_reads(&mut s), json!([]));
+    assert_eq!(opens(), before_retry + 1, "an explicit refresh attempts the same failed observation");
+    unproven(&s);
+    assert_eq!(auto(&mut s), json!([]));
+    assert_eq!(opens(), before_retry + 1, "automatic suppression resumes after the manual failure");
+
+    write_stamped_frame(&paths[0], 150, 40);
+    assert_eq!(auto(&mut s), json!([item.0]));
+    assert_eq!(opens(), before_retry + 2, "changed metadata permits recovery without a manual refresh");
+    assert!(media(&s).last_read.unwrap().current_sequence_stamp().is_some());
+    assert!(media(&s).proxy_is_stale(), "the recovered original contains different pixels");
+    assert_eq!(red_at(&s, item, 0), 150);
+    let before_noop = opens();
+    assert_eq!(auto(&mut s), json!([]));
+    assert_eq!(opens(), before_noop);
 }
 
 /// A case-sensitive listing backed by two actual BMPs even on a case-insensitive host.
