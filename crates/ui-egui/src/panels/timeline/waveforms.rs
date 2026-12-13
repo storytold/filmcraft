@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use craft::host::queue::{JobQueue, Priority, QueueOptions};
@@ -66,16 +66,91 @@ impl<K: Clone + Eq + std::hash::Hash + Send + 'static, R: Send + 'static> Lane<K
 }
 
 /// One cached peak list with the largest peak in it, found once when the list arrives: scanning the whole list per clip
-/// per frame cost more than drawing.
+/// per frame cost more than drawing. `identity` is the media source the list was scanned from (None for a nested
+/// sequence's mix, whose `made_from` content key binds it instead).
 pub(super) struct Peaks {
     list: Arc<Vec<(f32, f32)>>,
     max: f32,
+    identity: Option<ScanIdentity>,
 }
 
 /// What a peak job made. `from` is the content key of a nested sequence's sound the list was mixed from.
 struct Made {
     list: Vec<(f32, f32)>,
     from: Option<u64>,
+    identity: Option<ScanIdentity>,
+}
+
+/// The effective source a waveform scan reads: the file supplying its audio (from the one lookup that opened the
+/// source, so a proxy that opened late is never paired with the original's samples), the pool's picture key (its
+/// generation and the clip's content, which move when the pool replaces a source or the item is relinked), and the
+/// item's records of its file and proxy. A relink to another file changes it even at the same duration and size, so
+/// a scan deferred on the old file never resumes into the new one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ScanIdentity {
+    audio: String,
+    picture: u64,
+    root: ItemId,
+    media: String,
+    offline: bool,
+    identity: Option<filmcraft_project::MediaIdentity>,
+    last_read: Option<filmcraft_project::FileRecord>,
+    proxy: Option<String>,
+    proxy_made_from: Option<filmcraft_project::FileRecord>,
+    duration: i64,
+    file_size: Option<u64>,
+}
+
+impl ScanIdentity {
+    #[cfg(test)]
+    fn for_test(audio: &str) -> Self {
+        ScanIdentity {
+            audio: audio.into(),
+            picture: 0,
+            root: ItemId(0),
+            media: format!("File {{ path: {audio:?} }}"),
+            offline: false,
+            identity: None,
+            last_read: None,
+            proxy: None,
+            proxy_made_from: None,
+            duration: 0,
+            file_size: None,
+        }
+    }
+}
+
+/// [`ScanIdentity`] of `item`, whose audio the lookup that opened its source named `audio`.
+fn scan_identity(app: &FilmcraftApp, item: ItemId, audio: String) -> ScanIdentity {
+    let picture = app.session.media.picture_key(&app.session.project, item).unwrap_or(0);
+    match app.session.project.resolve_media(item) {
+        Some((root, m, _)) => ScanIdentity {
+            audio,
+            picture,
+            root,
+            media: format!("{:?}", m.media),
+            offline: m.offline,
+            identity: m.identity,
+            last_read: m.last_read.clone(),
+            proxy: m.proxy.as_ref().map(|p| format!("{p:?}")),
+            proxy_made_from: m.proxy_made_from.clone(),
+            duration: m.info.duration.0,
+            file_size: m.info.file_size,
+        },
+        None => ScanIdentity {
+            audio,
+            picture,
+            root: item,
+            media: String::new(),
+            offline: false,
+            identity: None,
+            last_read: None,
+            proxy: None,
+            proxy_made_from: None,
+            duration: 0,
+            file_size: None,
+        },
+    }
 }
 
 /// The cached waveform peaks of the Timeline's clips.
@@ -87,14 +162,17 @@ pub struct PeakCache {
     /// The content key of each nested sequence's sound, with the session revision it was worked out for: working it
     /// out walks the whole sequence, so it is kept until the revision changes.
     seen: Mutex<HashMap<ItemId, (u64, u64)>>,
-    /// Media keys whose scan failed (a missing stream, a corrupt packet): settled until
-    /// `forget` so a permanently failing source is not rescanned every pass.
-    failed: HashSet<PeakKey>,
-    /// Media keys whose scan deferred because data is still loading: the peaks made so
-    /// far and the next unread sample, retained privately so the retry resumes there
-    /// instead of restarting at sample zero (which, past the reader's cache, may never
-    /// complete). Never shown; dropped on completion, failure, or `forget`.
-    partial: HashMap<PeakKey, (usize, Vec<(f32, f32)>)>,
+    /// Media keys whose scan failed (a missing stream, a corrupt packet) and the source it
+    /// failed on: settled for that source until `forget` so a permanently failing source is
+    /// not rescanned every pass, without settling the item for a source it was relinked to.
+    failed: HashMap<PeakKey, Option<ScanIdentity>>,
+    /// Media keys whose scan deferred because data is still loading: the source deferred on,
+    /// the peaks made so far and the next unread sample, retained privately so the retry
+    /// resumes there instead of restarting at sample zero (which, past the reader's cache,
+    /// may never complete). Never shown; dropped on completion, failure, `forget`, or when
+    /// the item's effective source changes (a relink must not splice the old prefix onto the
+    /// new file).
+    partial: HashMap<PeakKey, (ScanIdentity, usize, Vec<(f32, f32)>)>,
     lane: Lane<PeakKey, PeakJobResult>,
 }
 
@@ -104,10 +182,11 @@ impl PeakCache {
         self.shown.get(&key).map(|p| p.list.clone())
     }
 
-    /// Whether a media scan for `key` failed and settled: no further job is submitted
-    /// for it until `forget` (the user's regeneration) clears the settlement.
-    fn scan_settled(&self, key: PeakKey) -> bool {
-        self.failed.contains(&key)
+    /// Whether a media scan for `key` failed and settled on this source: no further job is
+    /// submitted for it until `forget` (the user's regeneration) clears the settlement, or
+    /// the item's effective source changes.
+    fn scan_settled(&self, key: PeakKey, identity: &ScanIdentity) -> bool {
+        self.failed.get(&key).is_some_and(|bound| bound.as_ref() == Some(identity))
     }
 
     /// Drops one item's peaks, and the jobs still making them: those waiting or running, and those that finished but
@@ -127,7 +206,7 @@ impl PeakCache {
         seen.get_mut().unwrap_or_else(|e| e.into_inner()).remove(&item);
         // Jobs drained above may have recorded failures for other items; this item's own
         // failure settles are dropped so Generate Audio Waveform retries it.
-        failed.retain(|key| key.0 != item);
+        failed.retain(|key, _| key.0 != item);
         partial.retain(|key, _| key.0 != item);
     }
 
@@ -148,27 +227,37 @@ impl PeakCache {
             return self.request_sequence(app, ctx, item);
         }
         let key = (item, stream);
-        if let Some(p) = self.shown.get(&key) {
+        // The source and the identity of the file supplying its audio, from one lookup: shown
+        // peaks, a settlement and a retained prefix bind to it, so relinking the item to
+        // another file (same duration and size, say) shows none of the old file's peaks and
+        // resumes no scan into the new file. A queued job's result is likewise bound when it
+        // is taken, and validated here on the next pass if a relink raced it.
+        // No source: try again on a later pass instead of leaving the item pending forever.
+        let Some((src, audio)) = app.session.source_and_audio_path(item) else {
+            return self.shown.get(&key);
+        };
+        let identity = scan_identity(app, item, audio);
+        if let Some(p) = self.shown.get(&key)
+            && p.identity.as_ref() == Some(&identity)
+        {
             return Some(p);
         }
-        if self.scan_settled(key) {
+        if self.scan_settled(key, &identity) {
             return None;
         }
         let queue = self.lane.existing()?;
         if queue.contains(&key) {
             return None;
         }
-        // No source: try again on a later pass instead of leaving the item pending forever.
-        let src = app.session.source(item)?;
         let dur = src.info().duration;
         let wake = ctx.map(Repaint::of);
-        let resume = self.partial.get(&key).cloned();
+        let resume = retained_resume(&self.partial, key, &identity);
         queue.submit(key, Priority::VISIBLE, move |_| {
             let _wake = wake;
             match source_peaks_outcome_from(&*src, stream, dur, resume) {
-                ScanResult::Made(list) => PeakJobResult::Made(Made { list, from: None }),
-                ScanResult::Retry { peaks, next } => PeakJobResult::Retry { peaks, next },
-                ScanResult::Failed => PeakJobResult::Failed,
+                ScanResult::Made(list) => PeakJobResult::Made(Made { list, from: None, identity: Some(identity.clone()) }),
+                ScanResult::Retry { peaks, next } => PeakJobResult::Retry { identity, peaks, next },
+                ScanResult::Failed => PeakJobResult::Failed { identity: Some(identity) },
             }
         });
         None
@@ -203,7 +292,7 @@ impl PeakCache {
         let wake = ctx.map(Repaint::of);
         queue.submit(key, Priority::VISIBLE, move |_| {
             let _wake = wake;
-            let Some(seq) = project.sequence(item) else { return PeakJobResult::Failed };
+            let Some(seq) = project.sequence(item) else { return PeakJobResult::Failed { identity: None } };
             let sr = seq.settings.sample_rate.max(1);
             let samples = seq.duration().to_units_floor(i64::from(sr)).max(0);
             let list = grid_peaks(sr, samples, |start, n| {
@@ -211,8 +300,8 @@ impl PeakCache {
                 buf.channels.into_iter().next()
             });
             match list {
-                Some(list) => PeakJobResult::Made(Made { list, from: Some(content) }),
-                None => PeakJobResult::Failed,
+                Some(list) => PeakJobResult::Made(Made { list, from: Some(content), identity: None }),
+                None => PeakJobResult::Failed { identity: None },
             }
         });
         have
@@ -232,34 +321,48 @@ pub(super) fn pump_peaks(app: &mut FilmcraftApp, ctx: &egui::Context) {
 }
 
 /// What a peak job ended with: peaks to cache; a retryable read that must not settle
-/// (media data still loading — retry when it has arrived), carrying the peaks made so
-/// far and the next unread sample so the retry resumes there; or a settled failure.
+/// (media data still loading — retry when it has arrived), carrying the source it deferred
+/// on, the peaks made so far and the next unread sample so the retry resumes there; or a
+/// settled failure on the source it failed on. A nested sequence's job carries no source
+/// identity (`None`): its content key binds it instead.
 enum PeakJobResult {
     Made(Made),
-    Retry { peaks: Vec<(f32, f32)>, next: usize },
-    Failed,
+    Retry { identity: ScanIdentity, peaks: Vec<(f32, f32)>, next: usize },
+    Failed { identity: Option<ScanIdentity> },
+}
+
+/// The retained progress of `key` to resume a scan on `identity` from: only a prefix made
+/// from that very source. A prefix from another (the item was relinked since) is not resumed.
+fn retained_resume(
+    partial: &HashMap<PeakKey, (ScanIdentity, usize, Vec<(f32, f32)>)>,
+    key: PeakKey,
+    identity: &ScanIdentity,
+) -> Option<(usize, Vec<(f32, f32)>)> {
+    partial.get(&key).filter(|(bound, _, _)| bound == identity).map(|(_, next, peaks)| (*next, peaks.clone()))
 }
 
 /// Puts a finished peak job's list on show. A retryable job leaves the key unsettled and
-/// retains its progress privately in `partial` (never shown); a permanent failure settles
-/// its key in `failed` so the media path does not resubmit it every pass; a success
-/// clears both the settlement and any retained progress.
+/// retains its progress privately in `partial` (never shown), bound to the source it deferred
+/// on; a permanent failure settles its key for that source in `failed` so the media path
+/// does not resubmit it every pass; a success clears both the settlement and any retained
+/// progress. A result queued before a relink keeps its old identity here: the next request
+/// for the item validates it against the current source and rescans rather than showing it.
 fn take(
     shown: &mut HashMap<PeakKey, Peaks>,
     made_from: &mut HashMap<ItemId, u64>,
-    failed: &mut HashSet<PeakKey>,
-    partial: &mut HashMap<PeakKey, (usize, Vec<(f32, f32)>)>,
+    failed: &mut HashMap<PeakKey, Option<ScanIdentity>>,
+    partial: &mut HashMap<PeakKey, (ScanIdentity, usize, Vec<(f32, f32)>)>,
     key: PeakKey,
     made: PeakJobResult,
 ) {
     let made = match made {
-        PeakJobResult::Retry { peaks, next } => {
-            partial.insert(key, (next, peaks));
+        PeakJobResult::Retry { identity, peaks, next } => {
+            partial.insert(key, (identity, next, peaks));
             return;
         }
-        PeakJobResult::Failed => {
+        PeakJobResult::Failed { identity } => {
             partial.remove(&key);
-            failed.insert(key);
+            failed.insert(key, identity);
             return;
         }
         PeakJobResult::Made(made) => made,
@@ -267,7 +370,7 @@ fn take(
     failed.remove(&key);
     partial.remove(&key);
     let max = made.list.iter().fold(0f32, |m, (a, b)| m.max(a.abs()).max(b.abs()));
-    shown.insert(key, Peaks { list: Arc::new(made.list), max });
+    shown.insert(key, Peaks { list: Arc::new(made.list), max, identity: made.identity });
     if let Some(from) = made.from {
         made_from.insert(key.0, from);
     }
@@ -610,17 +713,19 @@ mod tests {
         });
         let mut cache = PeakCache::default();
         let key = (ItemId(9), 0);
+        let identity = ScanIdentity::for_test("bad.mkv");
         let dur = Tick(8 * TICKS_PER_SECOND);
         // three requests, as three repaints would make: only the first scans
         for _ in 0..3 {
-            if cache.scan_settled(key) {
+            if cache.scan_settled(key, &identity) {
                 continue;
             }
             let job_src = src.clone();
+            let job_identity = identity.clone();
             cache.lane.ready(&ctx).unwrap().submit(key, Priority::VISIBLE, move |_| match source_peaks_outcome(&*job_src, 0, dur) {
-                ScanResult::Made(list) => PeakJobResult::Made(Made { list, from: None }),
-                ScanResult::Retry { peaks, next } => PeakJobResult::Retry { peaks, next },
-                ScanResult::Failed => PeakJobResult::Failed,
+                ScanResult::Made(list) => PeakJobResult::Made(Made { list, from: None, identity: Some(job_identity.clone()) }),
+                ScanResult::Retry { peaks, next } => PeakJobResult::Retry { identity: job_identity, peaks, next },
+                ScanResult::Failed => PeakJobResult::Failed { identity: Some(job_identity) },
             });
             let PeakCache { shown, made_from, failed, partial, lane, .. } = &mut cache;
             let queue = lane.existing().unwrap();
@@ -631,7 +736,7 @@ mod tests {
         assert_eq!(chunks.load(std::sync::atomic::Ordering::SeqCst), 2, "one scan (two chunks), then settled: no rescan loop, no partial waveform cached");
         assert!(cache.get(key).is_none());
         cache.forget(ItemId(9));
-        assert!(!cache.scan_settled(key), "regeneration clears the settlement");
+        assert!(!cache.scan_settled(key, &identity), "regeneration clears the settlement");
     }
 
     /// A source that defers its first read once because the bytes are still arriving
@@ -682,19 +787,20 @@ mod tests {
             ScanResult::Retry { peaks, next } => (peaks, next),
             _ => panic!("first attempt defers"),
         };
-        let (mut shown, mut made_from, mut failed, mut partial) = (HashMap::new(), HashMap::new(), HashSet::new(), HashMap::new());
+        let (mut shown, mut made_from, mut failed, mut partial) = (HashMap::new(), HashMap::new(), HashMap::new(), HashMap::new());
         let key = (ItemId(11), 0);
-        take(&mut shown, &mut made_from, &mut failed, &mut partial, key, PeakJobResult::Retry { peaks, next });
-        assert!(!failed.contains(&key), "a pending read must not settle");
+        let identity = ScanIdentity::for_test("web.wav");
+        take(&mut shown, &mut made_from, &mut failed, &mut partial, key, PeakJobResult::Retry { identity: identity.clone(), peaks, next });
+        assert!(!failed.contains_key(&key), "a pending read must not settle");
         assert!(!shown.contains_key(&key), "no partial waveform");
         assert!(partial.contains_key(&key), "the (empty) progress is retained privately");
         // next attempt, after the data arrived: complete waveform, no manual retry
         match source_peaks_outcome(&src, 0, dur) {
             ScanResult::Made(list) => {
                 assert!(!list.is_empty());
-                take(&mut shown, &mut made_from, &mut failed, &mut partial, key, PeakJobResult::Made(Made { list, from: None }));
+                take(&mut shown, &mut made_from, &mut failed, &mut partial, key, PeakJobResult::Made(Made { list, from: None, identity: Some(identity) }));
                 assert!(shown.contains_key(&key), "a pending-then-served read produces a complete waveform");
-                assert!(!failed.contains(&key));
+                assert!(!failed.contains_key(&key));
                 assert!(!partial.contains_key(&key), "completion drops the retained progress");
             }
             _ => panic!("second attempt completes"),
@@ -704,15 +810,23 @@ mod tests {
     /// A permanently failed scan settles its key (no resubmission churn) until a success clears it.
     #[test]
     fn a_failed_scan_settles_until_a_success_clears_it() {
-        let (mut shown, mut made_from, mut failed, mut partial) = (HashMap::new(), HashMap::new(), HashSet::new(), HashMap::new());
+        let (mut shown, mut made_from, mut failed, mut partial) = (HashMap::new(), HashMap::new(), HashMap::new(), HashMap::new());
         let key = (ItemId(9), 0);
-        take(&mut shown, &mut made_from, &mut failed, &mut partial, key, PeakJobResult::Failed);
-        assert!(failed.contains(&key), "the failure is recorded");
+        let identity = ScanIdentity::for_test("bad.mkv");
+        take(&mut shown, &mut made_from, &mut failed, &mut partial, key, PeakJobResult::Failed { identity: Some(identity.clone()) });
+        assert!(failed.contains_key(&key), "the failure is recorded");
         assert!(!shown.contains_key(&key), "nothing is put on show");
-        take(&mut shown, &mut made_from, &mut failed, &mut partial, key, PeakJobResult::Retry { peaks: vec![], next: 0 });
-        assert!(failed.contains(&key), "a retryable read leaves an existing settlement as it was");
-        take(&mut shown, &mut made_from, &mut failed, &mut partial, key, PeakJobResult::Made(Made { list: vec![(-0.5, 0.5)], from: None }));
-        assert!(!failed.contains(&key), "a success clears the settlement");
+        take(&mut shown, &mut made_from, &mut failed, &mut partial, key, PeakJobResult::Retry { identity: identity.clone(), peaks: vec![], next: 0 });
+        assert!(failed.contains_key(&key), "a retryable read leaves an existing settlement as it was");
+        take(
+            &mut shown,
+            &mut made_from,
+            &mut failed,
+            &mut partial,
+            key,
+            PeakJobResult::Made(Made { list: vec![(-0.5, 0.5)], from: None, identity: Some(identity) }),
+        );
+        assert!(!failed.contains_key(&key), "a success clears the settlement");
         assert!(shown.contains_key(&key), "the made peaks are on show");
     }
 
@@ -730,7 +844,7 @@ mod tests {
         {
             let queue = cache.lane.ready(&ctx).expect("a queue on the context's host");
             for key in [old, other] {
-                queue.submit(key, Priority::VISIBLE, |_| PeakJobResult::Made(Made { list: vec![(-0.5, 0.5)], from: None }));
+                queue.submit(key, Priority::VISIBLE, |_| PeakJobResult::Made(Made { list: vec![(-0.5, 0.5)], from: None, identity: None }));
             }
         }
         cache.forget(old.0);
@@ -777,6 +891,7 @@ mod tests {
         info: filmcraft_media::MediaInfo,
         chunks: Arc<std::sync::atomic::AtomicUsize>,
         deferred: std::sync::atomic::AtomicBool,
+        level: f32,
     }
 
     impl filmcraft_media::MediaSource for PendingAtSecondChunk {
@@ -792,7 +907,7 @@ mod tests {
                 let _err = filmcraft_media::pending::would_block();
                 return Err(filmcraft_media::MediaError::Io("media data is still loading".into()));
             }
-            Ok(filmcraft_frame::AudioBuffer { sample_rate, channels: vec![vec![0.25; frames]] })
+            Ok(filmcraft_frame::AudioBuffer { sample_rate, channels: vec![vec![self.level; frames]] })
         }
         fn audio_stream(&self, _stream: usize, start: i64, frames: usize, sample_rate: u32) -> filmcraft_media::Result<filmcraft_frame::AudioBuffer> {
             self.audio(start, frames, sample_rate)
@@ -820,21 +935,24 @@ mod tests {
             },
             chunks: chunks.clone(),
             deferred: std::sync::atomic::AtomicBool::new(true),
+            level: 0.25,
         });
         let mut cache = PeakCache::default();
         let key = (ItemId(10), 0);
+        let identity = ScanIdentity::for_test("web.wav");
         let dur = Tick(8 * TICKS_PER_SECOND);
         // requests as repaints would make them: the first defers at chunk 2, the next resumes and completes
         for _ in 0..3 {
-            if cache.scan_settled(key) || cache.get(key).is_some() {
+            if cache.scan_settled(key, &identity) || cache.get(key).is_some() {
                 continue;
             }
-            let resume = cache.partial.get(&key).cloned();
+            let resume = retained_resume(&cache.partial, key, &identity);
             let job_src = src.clone();
+            let job_identity = identity.clone();
             cache.lane.ready(&ctx).unwrap().submit(key, Priority::VISIBLE, move |_| match source_peaks_outcome_from(&*job_src, 0, dur, resume) {
-                ScanResult::Made(list) => PeakJobResult::Made(Made { list, from: None }),
-                ScanResult::Retry { peaks, next } => PeakJobResult::Retry { peaks, next },
-                ScanResult::Failed => PeakJobResult::Failed,
+                ScanResult::Made(list) => PeakJobResult::Made(Made { list, from: None, identity: Some(job_identity.clone()) }),
+                ScanResult::Retry { peaks, next } => PeakJobResult::Retry { identity: job_identity, peaks, next },
+                ScanResult::Failed => PeakJobResult::Failed { identity: Some(job_identity) },
             });
             let PeakCache { shown, made_from, failed, partial, lane, .. } = &mut cache;
             let queue = lane.existing().unwrap();
@@ -846,7 +964,70 @@ mod tests {
         assert_eq!(chunks.load(std::sync::atomic::Ordering::SeqCst), 3, "the retry resumes at chunk 2 instead of rescanning from sample zero");
         let peaks = cache.get(key).expect("a complete waveform after the deferral resolves");
         assert_eq!(peaks.len(), 8 * 48_000 / 256, "the whole span, nothing lost");
-        assert!(!cache.scan_settled(key));
+        assert!(!cache.scan_settled(key, &identity));
+        assert!(!cache.partial.contains_key(&key), "completion drops the retained progress");
+    }
+
+    /// A scan deferred on one file, then the same item relinked to another file (same duration
+    /// and size): the retry must not resume the old file's retained prefix into the new file.
+    /// The finished peaks come only from the new source, read from sample zero.
+    #[test]
+    fn a_deferred_scan_relinked_to_another_source_restarts_on_the_new_source() {
+        let ctx = egui::Context::default();
+        craft::host::Host::builder(craft::host::AppInfo { id: "filmcraft", name: "FilmCraft", version: "0" })
+            .jobs(Arc::new(craft::host::InlineJobs))
+            .install(&ctx);
+        let info = |name: &str| filmcraft_media::MediaInfo {
+            name: name.into(),
+            kind: filmcraft_media::MediaKind::AudioOnly,
+            duration: Tick(8 * TICKS_PER_SECOND),
+            video: None,
+            audio_streams: Vec::new(),
+            container: "wav".into(),
+            start_timecode: None,
+            drop_frame_timecode: false,
+            file_size: None,
+        };
+        let old_chunks = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let old_src = Arc::new(PendingAtSecondChunk {
+            info: info("old.wav"),
+            chunks: old_chunks.clone(),
+            deferred: std::sync::atomic::AtomicBool::new(true),
+            level: 0.25,
+        });
+        let new_chunks = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let new_src = Arc::new(PendingAtSecondChunk {
+            info: info("new.wav"),
+            chunks: new_chunks.clone(),
+            deferred: std::sync::atomic::AtomicBool::new(false),
+            level: 0.75,
+        });
+        let old_identity = ScanIdentity::for_test("old.wav");
+        let new_identity = ScanIdentity::for_test("new.wav");
+        let mut cache = PeakCache::default();
+        let key = (ItemId(12), 0);
+        let dur = Tick(8 * TICKS_PER_SECOND);
+        // the item as successive passes see it: first on the old file, then relinked to the new one
+        for (job_src, identity) in [(old_src.clone(), old_identity.clone()), (new_src.clone(), new_identity.clone())] {
+            let resume = retained_resume(&cache.partial, key, &identity);
+            let job_identity = identity.clone();
+            cache.lane.ready(&ctx).unwrap().submit(key, Priority::VISIBLE, move |_| match source_peaks_outcome_from(&*job_src, 0, dur, resume) {
+                ScanResult::Made(list) => PeakJobResult::Made(Made { list, from: None, identity: Some(job_identity.clone()) }),
+                ScanResult::Retry { peaks, next } => PeakJobResult::Retry { identity: job_identity, peaks, next },
+                ScanResult::Failed => PeakJobResult::Failed { identity: Some(job_identity) },
+            });
+            let PeakCache { shown, made_from, failed, partial, lane, .. } = &mut cache;
+            let queue = lane.existing().unwrap();
+            while let Some(done) = queue.try_recv() {
+                take(shown, made_from, failed, partial, done.key, done.result);
+            }
+        }
+        assert_eq!(old_chunks.load(std::sync::atomic::Ordering::SeqCst), 2, "the old file was read up to its deferral, then left");
+        assert_eq!(new_chunks.load(std::sync::atomic::Ordering::SeqCst), 2, "the new file was read from sample zero, both chunks");
+        let peaks = cache.get(key).expect("a complete waveform from the relinked source");
+        assert_eq!(peaks.len(), 8 * 48_000 / 256, "the whole span");
+        assert!(peaks.iter().all(|&(_, hi)| hi == 0.75), "every peak is the new source's, none of the old file's retained prefix (0.25)");
+        assert_eq!(cache.shown.get(&key).and_then(|p| p.identity.as_ref()), Some(&new_identity), "the shown peaks bind to the new source");
         assert!(!cache.partial.contains_key(&key), "completion drops the retained progress");
     }
 
