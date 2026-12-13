@@ -232,10 +232,10 @@ impl PeakCache {
         // another file (same duration and size, say) shows none of the old file's peaks and
         // resumes no scan into the new file. A queued job's result is likewise bound when it
         // is taken, and validated here on the next pass if a relink raced it.
-        // No source: try again on a later pass instead of leaving the item pending forever.
-        let Some((src, audio)) = app.session.source_and_audio_path(item) else {
-            return self.shown.get(&key);
-        };
+        // No source: show nothing, though the peaks cached for the old source stay cached (a
+        // relink to an unavailable source must not leave the previous file's waveform on
+        // screen), and try again on a later pass instead of leaving the item pending forever.
+        let (src, audio) = app.session.source_and_audio_path(item)?;
         let identity = scan_identity(app, item, audio);
         if let Some(p) = self.shown.get(&key)
             && p.identity.as_ref() == Some(&identity)
@@ -1057,5 +1057,60 @@ mod tests {
         let clip = project.sequence_mut(seq_id).and_then(|q| q.audio_tracks.iter_mut().flat_map(|t| &mut t.items).next()).expect("the demo has an audio clip");
         clip.start += Tick(TICKS_PER_SECOND);
         assert_ne!(sequence_audio_key(&project, seq_id), before, "moving a sound is a new sound");
+    }
+
+    /// An item relinked to an unavailable source (a subclip whose parent is gone) hides the
+    /// waveform cached for its old source instead of showing it again; relinking it to another
+    /// source scans afresh, and only the new waveform appears.
+    #[test]
+    fn relinking_to_an_unavailable_source_hides_the_cached_waveform() {
+        use filmcraft_project::{ItemKind, Label};
+        use filmcraft_time::TimeRange;
+        let ctx = egui::Context::default();
+        // jobs run as they are submitted, so a pass's scan has finished before the next pump
+        craft::host::Host::builder(craft::host::AppInfo { id: "filmcraft", name: "FilmCraft", version: "0" })
+            .jobs(Arc::new(craft::host::InlineJobs))
+            .install(&ctx);
+        let mut session = filmcraft_engine::Session::default();
+        session.execute("file.openDemoProject", serde_json::json!({})).unwrap();
+        let media = |s: &filmcraft_engine::Session, name: &str| s.project.items.values().find(|i| i.name == name).map(|i| i.id);
+        let (first, second) =
+            (media(&session, "Bars and Tone").expect("the demo's tone"), media(&session, "Universal Counting Leader").expect("the demo's leader"));
+        let sub = Arc::make_mut(&mut session.project).add_item(
+            "relinked",
+            Label::Lavender,
+            ItemKind::Subclip { parent: first, range: TimeRange::new(Tick::ZERO, Tick(TICKS_PER_SECOND)), restrict_trims: false },
+            None,
+        );
+        let mut app = FilmcraftApp::new(session, &ctx);
+        let key = (sub, 0);
+
+        // one pass as the Timeline runs it: the pump builds the queue, the painter asks, the next pump takes the result
+        pump_peaks(&mut app, &ctx);
+        assert!(app.tl.peaks.request(&app, Some(&ctx), sub, 0).is_none(), "the first ask submits the scan");
+        pump_peaks(&mut app, &ctx);
+        let before = app.tl.peaks.get(key).expect("the subclip's waveform is cached");
+
+        // Relink it to an unavailable source: its parent is gone, so the source lookup gives None.
+        // The old waveform must be hidden, though it stays cached for the source it was made from.
+        {
+            let project = Arc::make_mut(&mut app.session.project);
+            let ItemKind::Subclip { parent, .. } = &mut project.item_mut(sub).unwrap().kind else { panic!("still a subclip") };
+            *parent = ItemId(999_999);
+        }
+        assert!(app.session.source_and_audio_path(sub).is_none(), "a subclip of a missing source resolves to nothing");
+        assert!(app.tl.peaks.request(&app, Some(&ctx), sub, 0).is_none(), "an unavailable source shows no waveform");
+        assert_eq!(app.tl.peaks.get(key).as_deref(), Some(before.as_ref()), "the old peaks stay cached, only hidden");
+
+        // Relink it to another source: the next ask scans that one, and only its waveform appears.
+        {
+            let project = Arc::make_mut(&mut app.session.project);
+            let ItemKind::Subclip { parent, .. } = &mut project.item_mut(sub).unwrap().kind else { panic!("still a subclip") };
+            *parent = second;
+        }
+        assert!(app.tl.peaks.request(&app, Some(&ctx), sub, 0).is_none(), "the new source is scanned, not the old shown");
+        pump_peaks(&mut app, &ctx);
+        let after = app.tl.peaks.request(&app, Some(&ctx), sub, 0).expect("the new source's waveform shows");
+        assert_ne!(after.as_ref(), before.as_ref(), "the waveform on show is the new source's");
     }
 }
