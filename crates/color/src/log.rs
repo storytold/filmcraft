@@ -69,8 +69,27 @@ impl LogCurve {
         }
     }
 
-    /// Position in [`LogCurve::ALL`]: the shader's log-curve code is `4 + index()`
-    /// (`composite.wgsl`, `log_decode`).
+    /// The curve's code in the colour shader's `log_decode` (`composite.wgsl`), which is a fixed
+    /// table, not a position: the shader dispatches on these numbers and a reordered [`Self::ALL`]
+    /// must not silently pick another camera's curve. Keep this in step with `log_decode` and with
+    /// [`Self::decode`] — the three are one table in three places.
+    pub fn shader_code(self) -> u32 {
+        match self {
+            LogCurve::SLog3 => 0,
+            LogCurve::VLog => 1,
+            LogCurve::CLog2 => 2,
+            LogCurve::CLog3 => 3,
+            LogCurve::LogC3 => 4,
+            LogCurve::LogC4 => 5,
+            LogCurve::AppleLog => 6,
+            LogCurve::DLog => 7,
+            LogCurve::FLog => 8,
+            LogCurve::FLog2 => 9,
+        }
+    }
+
+    /// Position in [`LogCurve::ALL`], which is the order the menus and tables are built in. The
+    /// shader does not use it: see [`Self::shader_code`].
     pub fn index(self) -> u32 {
         LogCurve::ALL.iter().position(|c| *c == self).unwrap_or(0) as u32
     }
@@ -327,6 +346,34 @@ fn fujifilm_decode(k: &Fujifilm, y: f64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The shader's `log_decode` is a switch on these numbers (`composite.wgsl`), so they are an
+    /// interface: each curve keeps its code when [`LogCurve::ALL`] is reordered, and a new curve
+    /// has to be given one here, in the shader and in the table above at the same time.
+    #[test]
+    fn shader_codes_are_a_fixed_table() {
+        let expected = [
+            (LogCurve::SLog3, 0u32, "slog3_decode"),
+            (LogCurve::VLog, 1, "vlog_decode"),
+            (LogCurve::CLog2, 2, "clog2_decode"),
+            (LogCurve::CLog3, 3, "clog3_decode"),
+            (LogCurve::LogC3, 4, "logc3_decode"),
+            (LogCurve::LogC4, 5, "logc4_decode"),
+            (LogCurve::AppleLog, 6, "apple_log_decode"),
+            (LogCurve::DLog, 7, "dlog_decode"),
+            (LogCurve::FLog, 8, "fLog_decode"),
+            (LogCurve::FLog2, 9, "fLog2_decode"),
+        ];
+        for (curve, code, shader_fn) in expected {
+            assert_eq!(curve.shader_code(), code, "{curve:?}");
+            let _ = shader_fn; // the function name here is what `log_decode` has to call
+        }
+        let mut codes: Vec<u32> = LogCurve::ALL.iter().map(|c| c.shader_code()).collect();
+        codes.sort_unstable();
+        codes.dedup();
+        assert_eq!(codes.len(), LogCurve::ALL.len(), "two curves share a shader code");
+        assert_eq!(expected.len(), LogCurve::ALL.len(), "a curve has no shader code");
+    }
 
     #[test]
     fn roundtrip_every_curve() {

@@ -429,14 +429,14 @@ pub enum GpuCurve {
 
 impl GpuCurve {
     /// The shader's curve code (`composite.wgsl`, `u.q0.y`): 0 sRGB, 1 linear, 2 PQ, 3 HLG,
-    /// 4 + [`LogCurve::index`] for a log curve.
+    /// 4 + [`LogCurve::shader_code`] for a log curve.
     pub fn code(self) -> f32 {
         match self {
             GpuCurve::Sdr => 0.0,
             GpuCurve::Linear => 1.0,
             GpuCurve::Pq => 2.0,
             GpuCurve::Hlg => 3.0,
-            GpuCurve::Log(c) => 4.0 + c.index() as f32,
+            GpuCurve::Log(c) => 4.0 + c.shader_code() as f32,
         }
     }
 }

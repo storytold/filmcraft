@@ -111,7 +111,8 @@ fn pq1_inv(y: f32) -> f32 {
 
 // ---- camera log curves (`filmcraft_color::log`): each function is the CPU's `LogCurve::decode`
 // on the curve-domain signal `y`, which `managed` gets from the decoder value through
-// `u.q6.xy`. Curve codes are `4 + LogCurve::index()` (`GpuCurve::code()`).
+// `u.q6.xy`. Curve codes are `4 + LogCurve::shader_code()` (`GpuCurve::code()`): a fixed table,
+// not a position in `LogCurve::ALL` — a reordered list must not select another camera's curve.
 
 fn slog3_decode(y: f32) -> f32 {
     if y >= 171.2102946929 / 1023.0 { return pow(10.0, (y * 1023.0 - 420.0) / 261.5) * 0.19 - 0.01; }
