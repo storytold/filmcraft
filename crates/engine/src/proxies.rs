@@ -157,12 +157,22 @@ fn transcode_with_file(
     let by_hand = source.metadata.contains_key(crate::clip_ops::FILE_TC) && info.start_timecode != src.info().start_timecode;
     let (timed, timed_rate) = if by_hand { (info, rate) } else { (src.info(), src.info().frame_rate()) };
     let (file_start, drop_frame) = (timed.start_timecode, timed.drop_frame_timecode);
+    // The transcode's clip is described by the opened file's info, as its pictures and its
+    // timecode are: the stored info may be of a file that another has replaced since. It keeps the
+    // clip's interpretation and the start chosen above. From here on `info` is its info, so no
+    // setting below can read the stored one.
+    let mut c = clip.clone();
+    c.info = src.info().clone();
+    (c.info.start_timecode, c.info.drop_frame_timecode) = (file_start, drop_frame);
+    c.offline = false;
+    c.detach_proxy();
+    let info = &c.info;
     let mut st = SequenceSettings::default();
     if let Some(v) = &info.video {
         st.width = v.width;
         st.height = v.height;
         // pixels in = pixels out: the sequence has the clip's pixel aspect, so nothing is stretched
-        st.par = clip.pixel_aspect();
+        st.par = c.pixel_aspect();
     }
     st.frame_rate = rate;
     // counted as the source counts its timecode (the export keeps drop-frame only where the rate has it)
@@ -177,13 +187,12 @@ fn transcode_with_file(
     if channels == 6 {
         st.audio_master = AudioChannels::Surround51;
     }
-    let mut p = Project::new("transcode");
-    let mut c = clip.clone();
-    c.offline = false;
-    c.detach_proxy();
-    let item = p.add_item(name, filmcraft_project::Label::Iris, ItemKind::Media(Box::new(c)), None);
     let has_v = info.video.is_some();
     let has_a = info.has_audio();
+    let bitrate_kbps =
+        ((info.video.as_ref().map_or(1920 * 1080, |v| v.width * v.height) as f64 * (preset.scale * preset.scale) as f64) / 200.0).max(800.0) as u32;
+    let mut p = Project::new("transcode");
+    let item = p.add_item(name, filmcraft_project::Label::Iris, ItemKind::Media(Box::new(c)), None);
     let seq = p.new_sequence("transcode", st, usize::from(has_v), usize::from(has_a), None);
     // the opened source's length, not the project's stored one: a project can claim any duration
     let range = range.unwrap_or(TimeRange { start: Tick::ZERO, duration: src.info().duration });
@@ -232,8 +241,7 @@ fn transcode_with_file(
         scale: preset.scale,
         include_audio: has_a,
         quality: 85,
-        bitrate_kbps: ((info.video.as_ref().map_or(1920 * 1080, |v| v.width * v.height) as f64 * (preset.scale * preset.scale) as f64) / 200.0).max(800.0)
-            as u32,
+        bitrate_kbps,
         part_of_batch: true,
         prores_profile: preset.prores.to_string(),
         audio: AudioSettings { channels, ..Default::default() },

@@ -824,6 +824,63 @@ fn generated_proxy_attaches_when_the_stored_duration_is_too_long() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// What Create Proxies makes of `item` at half size: the proxy's frame size, its sound (channels
+/// and sample rate) if it has any, and the picture of its middle frame.
+fn proxy_made(s: &mut Session, item: ItemId) -> ((u32, u32), Option<(u32, u32)>, Vec<u8>) {
+    let r = s.execute("media.createProxies", json!({"items": [item.0], "preset": "prores_proxy_half", "wait": true})).unwrap();
+    let out = r["outputs"][0]["path"].as_str().unwrap_or_else(|| panic!("{r}")).to_string();
+    let proxy = filmcraft_codecs::open_bytes(&out, std::fs::read(&out).unwrap().into()).unwrap();
+    let info = proxy.info();
+    let v = info.video.as_ref().unwrap_or_else(|| panic!("{out}: the proxy has no picture"));
+    let frame = proxy.video_frame(FrameRequest { time: v.frame_rate.tick_of(6), scale: 1.0 }).unwrap();
+    ((v.width, v.height), info.audio().map(|a| (a.channels, a.sample_rate)), frame.to_rgba8())
+}
+
+/// A project can store another description of a file than the file it reads: a file replaced
+/// while its project was closed is read anew when the project opens, and that read records the
+/// file but keeps what the project stored of it. A proxy is made from the file it encodes, as the
+/// proxy of a project that describes the file truly is: at its size, with its pictures unstretched
+/// and with its sound. A pixel aspect set in Interpret Footage still decides the frame the
+/// pictures are made in, so they are as unstretched as without it.
+#[test]
+fn a_proxy_is_made_from_its_file_whatever_the_project_stores_of_it() {
+    use filmcraft_time::FrameRate;
+    let root = temp_root("proxy-stored-info");
+    let a = root.join("a.mxf");
+    // square pixels, 5.1 sound
+    make_mxf(&a, FrameRate::FPS_25, 0, false, 6);
+    let (mut s, items, _) = session_with(&[&a]);
+    let item = items[0];
+    let truly = proxy_made(&mut s, item);
+    assert_eq!(truly.1.map(|(channels, _)| channels), Some(6), "the premise: a proxy of a truly described file keeps its 5.1 sound");
+    let file = s.project.item(item).unwrap().as_media().unwrap().clone();
+    // what a project can store of a file that another has replaced since
+    let stored: [(&str, fn(&mut filmcraft_project::MediaClip)); 3] = [
+        ("another size, pixel aspect and sound", |m| {
+            let v = m.info.video.as_mut().unwrap();
+            (v.width, v.height, v.par) = (2 * v.width, 2 * v.height, (4, 3));
+            let a = &mut m.info.audio_streams[0];
+            (a.channels, a.sample_rate) = (2, 44_100);
+        }),
+        ("no sound", |m| m.info.audio_streams.clear()),
+        ("another pixel aspect, and one set in Interpret Footage", |m| {
+            m.info.video.as_mut().unwrap().par = (3, 2);
+            m.interpret.par = Some((4, 3));
+        }),
+    ];
+    for (name, store) in stored {
+        let mut p = (*s.project).clone();
+        let m = p.item_mut(item).and_then(|i| i.as_media_mut()).unwrap();
+        (m.info, m.interpret) = (file.info.clone(), file.interpret.clone());
+        store(m);
+        s.project = std::sync::Arc::new(p);
+        let (size, sound, picture) = proxy_made(&mut s, item);
+        assert_eq!((size, sound), (truly.0, truly.1), "{name}: the proxy's size and sound are its file's");
+        let q = psnr(&picture, &truly.2);
+        assert!(q > 40.0, "{name}: the proxy's pictures are its file's, unstretched: {q:.1} dB");
+    }
+}
+
 /// An output made from a file the item no longer is (another length stored, or the file written
 /// over and read again while the job ran) is not applied.
 #[test]
