@@ -34,6 +34,7 @@ pub(crate) fn open(app: &mut FilmcraftApp, ctx: &egui::Context, menu_id: &str) -
     let mut general = app.session.execute("file.projectSettings.general", json!({})).map_err(|e| e.to_string())?;
     // Show the same choice as Sequence Settings, including after a sequence-only change.
     let document_epoch = app.session.document_epoch;
+    let revision = app.session.revision;
     let sequence = app.session.state.active_sequence;
     let (original_display, formats) = match app.session.active_sequence() {
         Some(seq) => (seq.settings.display, TimeDisplay::VIDEO.as_slice()),
@@ -170,13 +171,15 @@ pub(crate) fn open(app: &mut FilmcraftApp, ctx: &egui::Context, menu_id: &str) -
             .shaped(command_forms::width(command_forms::MENU_DIALOG))
     })
     .tab(tab);
-    command_forms::open(app, ctx, form, Box::new(ProjectSettingsForm { ingest: original_ingest, original_display, document_epoch, sequence }))
+    command_forms::open(app, ctx, form, Box::new(ProjectSettingsForm { ingest: original_ingest, original_display, document_epoch, revision, sequence }))
 }
 
 struct ProjectSettingsForm {
     ingest: Value,
     original_display: TimeDisplay,
     document_epoch: u64,
+    /// The session's edit count when the dialog opened.
+    revision: u64,
     sequence: Option<filmcraft_engine::project::ItemId>,
 }
 
@@ -191,6 +194,11 @@ impl FormOwner for ProjectSettingsForm {
         let display_changed = self.original_display.label() != text("videoDisplay");
         if display_changed && self.sequence != app.session.state.active_sequence {
             return Accepted::Refused(tl!("The active sequence changed. Cancel and open Project Settings again.").into());
+        }
+        // Undo restores the sequence ID counter, so a new sequence can reuse the ID of one that was undone. Any edit
+        // or history step since the dialog opened may have done that: the shown display belongs to the old sequence.
+        if display_changed && self.revision != app.session.revision {
+            return Accepted::Refused(tl!("The project changed. Cancel and open Project Settings again.").into());
         }
         let path = |key| fields.text(key).filter(|s| !s.is_empty());
         let mut ingest = self.ingest.clone();

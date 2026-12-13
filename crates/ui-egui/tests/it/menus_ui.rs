@@ -357,6 +357,23 @@ fn project_display_rejects_a_reused_sequence_id_in_a_new_project() {
 }
 
 #[test]
+fn project_display_rejects_a_reused_sequence_id_after_undo() {
+    let mut d = Driver::new();
+    d.exec("file.newSequence", json!({"name":"X"}));
+    let first = d.app().session.state.active_sequence.expect("first sequence");
+    d.menu("file.projectSettings.general");
+    d.ok("ui.dialog.set", json!({"dialog":"top", "field":"videoDisplay", "value":"Frames"}));
+    d.exec("edit.undo", json!({}));
+    d.exec("file.newSequence", json!({"name":"Y"}));
+    let second = d.app().session.state.active_sequence.expect("second sequence");
+    assert_eq!(first, second, "undo gives the next sequence the ID back");
+    let before = d.app().session.project.clone();
+    d.click("projectSettings.ok");
+    assert!(d.dialog_open());
+    assert_eq!(*d.app().session.project, *before);
+}
+
+#[test]
 fn project_settings_dialog() {
     let mut d = Driver::new();
     assert_eq!(d.menu("file.projectSettings.scratchDisks")["dialog"], "projectSettings");
