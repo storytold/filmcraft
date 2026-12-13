@@ -698,7 +698,7 @@ mod tests {
         let bytes: Vec<u8> = if let Some(face) = CRAFT_FACES.iter().find(|f| f.scripts.contains(&"Deva")) {
             face.bytes.to_vec()
         } else {
-            let Some(path) = SystemCandidates.files("Deva", None).into_iter().find(|p| filmcraft_text::fonts::file_covers_text(p, "न")) else {
+            let Some(path) = SystemCandidates.files("Deva", None).into_iter().next() else {
                 eprintln!("skipped: no craft-fonts or system Devanagari font");
                 return;
             };
