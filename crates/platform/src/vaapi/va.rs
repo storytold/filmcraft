@@ -1127,30 +1127,42 @@ impl EncSession {
         self.display.check(st, "vaPutImage")
     }
 
-    /// Wait until the encoding into `coded` is complete. The wait polls `vaSyncBuffer` with
-    /// a zero timeout: that is the form Mesa's implementation accepts (finite nonzero
-    /// timeouts return `VA_STATUS_ERROR_UNIMPLEMENTED` there, and its surface-status query
-    /// reports rendering until feedback is collected, which only a sync or a map does).
-    /// Polling is bounded, so a driver that never finishes a picture cannot hang the export
-    /// (or the application) forever; a driver without the call declines the node instead.
+    /// Wait until the encoding into `coded` is complete. First choice is polling
+    /// `vaSyncBuffer` with a zero timeout (bounded): that form observes completion and
+    /// collects feedback on Mesa 24.3+ and on iHD. Mesa up to 24.2 offers no finite
+    /// completion signal at all there — zero timeouts always report `TIMEDOUT` before
+    /// any completion check and finite nonzero timeouts return `UNIMPLEMENTED` — so
+    /// when the poll does not succeed, completion is observed through the buffer map
+    /// instead, which collects the feedback (the same map `read_coded` performs right
+    /// after) and waits only for the driver to finish the picture. A driver without
+    /// `vaSyncBuffer` declines the node rather than risk an unbounded surface sync.
     pub fn sync_coded(&self, coded: ffi::VABufferID, _surface: VASurfaceID) -> Result<(), String> {
         let api = self.display.api;
         let Some(sync) = api.sync_buffer else {
-            return Err("vaSyncBuffer missing: cannot wait boundedly for the encoding".into());
+            return Err("vaSyncBuffer missing: cannot wait for the encoding".into());
         };
-        for attempt in 0..3000 {
+        for attempt in 0..50 {
             // SAFETY: `coded` is a live coded buffer of this context.
             let st = unsafe { sync(self.display.dpy, coded, 0) };
             if st == ffi::VA_STATUS_ERROR_TIMEDOUT {
-                if attempt == 2999 {
+                if attempt == 49 {
                     break;
                 }
                 std::thread::sleep(std::time::Duration::from_millis(1));
                 continue;
             }
+            if st == ffi::VA_STATUS_ERROR_UNIMPLEMENTED {
+                break;
+            }
             return self.display.check(st, "vaSyncBuffer");
         }
-        Err("vaSyncBuffer: timed out waiting for the encoding".into())
+        let mut ptr: *mut c_void = std::ptr::null_mut();
+        // SAFETY: `coded` is a live coded buffer of this context; `ptr` is a live output.
+        let st = unsafe { (api.map_buffer)(self.display.dpy, coded, &mut ptr) };
+        self.display.check(st, "vaMapBuffer")?;
+        // SAFETY: the buffer was mapped above.
+        let st = unsafe { (api.unmap_buffer)(self.display.dpy, coded) };
+        self.display.check(st, "vaUnmapBuffer")
     }
 
     /// The coded bitstream of `coded` (after [`sync_coded`](Self::sync_coded)) as Annex B
