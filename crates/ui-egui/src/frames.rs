@@ -375,6 +375,11 @@ impl filmcraft_render::SourceProvider for JobProvider {
         let s = self.inner.pool.monitor_source(item, self.inner.source(item)?);
         Some(Arc::new(TimedSource(s, item)))
     }
+    /// The original, never a proxy (a deinterlaced clip reads it), shown and timed like [`Self::source`].
+    fn full_res_source(&self, item: ItemId) -> Option<filmcraft_media::SharedSource> {
+        let s = self.inner.pool.monitor_source(item, self.inner.full_res_source(item)?);
+        Some(Arc::new(TimedSource(s, item)))
+    }
 }
 
 /// A GPU frame plan with its layers' texel conversions already done (off the UI thread).

@@ -229,6 +229,119 @@ fn reverse_field_dominance_turns_only_auto_around() {
     assert!(dominant_field(None, None, false).1);
 }
 
+#[test]
+fn the_order_note_says_why_the_order_is_a_guess() {
+    use filmcraft_media::FieldOrder::{Progressive, UpperFirst};
+    let mut p = Project::new("n");
+    let media = |order| {
+        let g = filmcraft_media::generators::GeneratorSource::new(
+            filmcraft_media::Generator::ColorMatte { color: [0.0, 0.0, 0.0, 1.0] },
+            16,
+            16,
+            filmcraft_time::FrameRate::FPS_24,
+            Tick(filmcraft_time::TICKS_PER_SECOND),
+        );
+        let mut info = filmcraft_media::MediaSource::info(&g).clone();
+        if let Some(v) = info.video.as_mut() {
+            v.field_order = order;
+        }
+        ItemKind::Media(Box::new(filmcraft_project::MediaClip {
+            media: filmcraft_project::MediaRef::Generator(g.generator.clone()),
+            info,
+            interpret: Default::default(),
+            mark_in: None,
+            mark_out: None,
+            markers: vec![],
+            offline: false,
+            proxy: None,
+            proxy_made_from: None,
+            identity: None,
+            last_read: None,
+        }))
+    };
+    let r = filmcraft_time::FrameRate::FPS_24;
+    let mut notes = |order| {
+        let id = p.add_item("m", filmcraft_project::Label::Iris, media(order), None);
+        let mut ti =
+            p.make_track_item(id, filmcraft_project::TrackKind::Video, Tick::ZERO, filmcraft_time::TimeRange::new(Tick::ZERO, r.tick_of(4)), r).unwrap();
+        ti.field_options = Some(filmcraft_project::FieldOptions { reverse_field_dominance: false, processing: FieldProcessing::AlwaysDeinterlace });
+        status(&p, &ti).notes
+    };
+    assert_eq!(notes(Some(UpperFirst)), [Note::OrderFromMedia(Field::Upper)]);
+    assert_eq!(notes(Some(Progressive)), [Note::OrderProgressive(Field::Upper)]);
+    assert_eq!(notes(None), [Note::OrderAssumed(Field::Upper)]);
+    assert!(!Note::OrderProgressive(Field::Upper).text().contains("does not say"));
+}
+
+/// A 4:4:4 frame (with alpha) of constant colour whose alpha has a bar at `x0` in the even rows and
+/// at `x0 + k` in the odd rows: a matte that moves while the picture under it is still.
+fn matte_motion_yuv(x0: usize, k: usize) -> VideoFrame {
+    let n = W * H;
+    let alpha = (0..n)
+        .map(|i| {
+            let (x, y) = (i % W, i / W);
+            let bar = if y.is_multiple_of(2) { x0 } else { x0 + k };
+            if (bar..bar + 3).contains(&x) { 255 } else { 0 }
+        })
+        .collect();
+    VideoFrame {
+        width: W as u32,
+        height: H as u32,
+        data: PixelData::Yuv8 {
+            planes: [Arc::new(vec![90; n]), Arc::new(vec![100; n]), Arc::new(vec![128; n])],
+            chroma: Chroma::C444,
+            alpha: Some(Arc::new(alpha)),
+        },
+        color: filmcraft_color::ColorInfo::REC709,
+        par: (1, 1),
+        pts: Tick::ZERO,
+    }
+}
+
+/// The same matte in a packed RGBA frame (8-bit).
+fn matte_motion_rgba(x0: usize, k: usize) -> VideoFrame {
+    let yuv = matte_motion_yuv(x0, k);
+    let PixelData::Yuv8 { alpha: Some(a), .. } = &yuv.data else { unreachable!() };
+    let px = a.iter().flat_map(|&a| [90u8, 100, 128, a]).collect();
+    VideoFrame { data: PixelData::Rgba8(Arc::new(px)), ..yuv }
+}
+
+fn alpha_of(f: &VideoFrame) -> Vec<f32> {
+    match &f.data {
+        PixelData::Yuv8 { alpha: Some(a), .. } => a.iter().map(|&v| f32::from(v)).collect(),
+        PixelData::Rgba8(d) => d.chunks(4).map(|p| f32::from(p[3])).collect(),
+        _ => panic!("no alpha"),
+    }
+}
+
+/// Mean comb of the alpha channel over the middle rows.
+fn alpha_comb(f: &VideoFrame) -> f32 {
+    let alpha = alpha_of(f);
+    let mut sum = 0.0;
+    for y in 1..H - 1 {
+        for x in 0..W {
+            let (a, c, b) = (alpha[(y - 1) * W + x], alpha[y * W + x], alpha[(y + 1) * W + x]);
+            sum += (c - (a + b) / 2.0).abs();
+        }
+    }
+    sum / ((H - 2) * W) as f32
+}
+
+#[test]
+fn motion_adaptive_rebuilds_a_moving_matte_over_still_colour() {
+    for (name, make) in [("Y'CbCr with alpha", matte_motion_yuv as fn(usize, usize) -> VideoFrame), ("RGBA", matte_motion_rgba)] {
+        let f = make(10, 6);
+        let before = alpha_comb(&f);
+        assert!(before > 10.0, "{name}: the synthetic matte combs: {before}");
+        let out = deinterlace(&f, None, None, settings(Method::MotionAdaptive, Field::Upper));
+        assert!(alpha_comb(&out) < before * 0.5, "{name}: {} against {before}", alpha_comb(&out));
+        // with the matte still nothing is rebuilt
+        let still = make(10, 0);
+        let out = deinterlace(&still, None, None, settings(Method::MotionAdaptive, Field::Upper));
+        assert_eq!(alpha_of(&out), alpha_of(&still), "{name}: a still frame is kept");
+    }
+}
+
 /// A 4:4:4 frame with constant luma and Cr whose Cb has a bar at `x0` in the even rows and at
 /// `x0 + k` in the odd rows (a coloured edge that moves with no luma change).
 fn chroma_only_motion(x0: usize, k: usize) -> VideoFrame {

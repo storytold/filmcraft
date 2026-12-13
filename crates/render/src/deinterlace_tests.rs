@@ -207,3 +207,21 @@ fn deinterlaced_clips_read_the_original_not_the_proxy() {
     // with one, the picture is the original's, deinterlaced
     assert_eq!(at(&p, &provider).px, at(&p, &provider.full).px);
 }
+
+#[test]
+fn a_clip_whose_media_has_no_video_gets_no_stage() {
+    let (mut p, seq, clip, _map) = setup(Some(FieldOrder::UpperFirst));
+    always_deinterlace(&mut p, seq, clip, false);
+    let clip_item = |p: &Project| p.sequence(seq).unwrap().find_item(clip).unwrap().1.clone();
+    assert!(deinterlace::stage_for(&p, &clip_item(&p)).is_some());
+    assert!(!deinterlace::status(&p, &clip_item(&p)).notes.contains(&deinterlace::Note::VideoClipsOnly));
+    // the video clip relinked to audio-only media
+    let media = clip_item(&p).item;
+    let Some(ItemKind::Media(m)) = p.item_mut(media).map(|i| &mut i.kind) else { panic!("a media clip") };
+    m.info.video = None;
+    let it = clip_item(&p);
+    assert!(deinterlace::stage_for(&p, &it).is_none());
+    let st = deinterlace::status(&p, &it);
+    assert!(!st.active);
+    assert_eq!(st.notes, [deinterlace::Note::VideoClipsOnly]);
+}

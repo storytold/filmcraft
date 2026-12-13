@@ -155,9 +155,11 @@ pub fn stage_for(project: &Project, item: &TrackItem) -> Option<Stage> {
     Some(Stage { settings: Settings { method: p.method, keep, threshold: p.threshold } })
 }
 
-/// Whether `item` shows a media frame (a clip or a subclip), the only kind a source stage reaches.
+/// Whether `item` shows a media frame (a clip or a subclip whose media has video), the only kind a
+/// source stage reaches: a video clip relinked to audio-only media has no frame to deinterlace.
 pub fn shows_media(project: &Project, item: &TrackItem) -> bool {
     project.item(item.item).is_some_and(|p| matches!(p.kind, ItemKind::Media(_) | ItemKind::Subclip { .. }))
+        && project.resolve_media(item.item).is_some_and(|(_, m, _)| m.info.video.is_some())
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -211,6 +213,9 @@ pub enum Note {
     OrderFromMedia(Field),
     /// The media doesn't say: Upper First (or Lower First, reversed) is a guess.
     OrderAssumed(Field),
+    /// The media says it is progressive, so it has no field order: Upper First (or Lower First,
+    /// reversed) is a guess.
+    OrderProgressive(Field),
     /// Field Options ▸ Flicker Removal is stored but nothing applies it yet.
     FlickerRemovalNotApplied,
 }
@@ -222,6 +227,7 @@ impl Note {
             Note::VideoClipsOnly => "Deinterlace works on video clips only.".into(),
             Note::OrderFromMedia(f) => format!("Field order: {} (from the media).", f.label()),
             Note::OrderAssumed(f) => format!("Field order: {} (assumed: the media does not say).", f.label()),
+            Note::OrderProgressive(f) => format!("Field order: {} (the media says it is progressive).", f.label()),
             Note::FlickerRemovalNotApplied => "Flicker Removal is not applied yet.".into(),
         }
     }
@@ -256,7 +262,11 @@ pub fn status(project: &Project, item: &TrackItem) -> Status {
     let media = project.resolve_media(item.item).and_then(|(_, m, _)| m.info.video.as_ref()).and_then(|v| v.field_order);
     let (field_order, assumed) = dominant_field(p.order, media, item.field_options.is_some_and(|f| f.reverse_field_dominance));
     if p.order.is_none() {
-        notes.push(if assumed { Note::OrderAssumed(field_order) } else { Note::OrderFromMedia(field_order) });
+        notes.push(match (assumed, media) {
+            (false, _) => Note::OrderFromMedia(field_order),
+            (true, Some(FieldOrder::Progressive)) => Note::OrderProgressive(field_order),
+            (true, _) => Note::OrderAssumed(field_order),
+        });
     }
     Status { active: true, origin: Some(p.origin), field_order, assumed, notes }
 }
@@ -537,17 +547,51 @@ pub fn deinterlace(cur: &VideoFrame, prev: Option<&VideoFrame>, next: Option<&Vi
                 Some(PixelData::Yuv8 { planes, chroma: c, .. }) if c == chroma => Some(planes.clone()),
                 _ => None,
             };
-            yuv(YuvIn { planes: planes.clone(), alpha: alpha.clone(), prev: pick(prev), next: pick(next) }, (w, h), chroma.shifts(), 255.0, settings)
-                .map(|(planes, alpha)| PixelData::Yuv8 { planes, chroma: *chroma, alpha })
+            let pick_alpha = |f: Option<&VideoFrame>| match f.map(|f| &f.data) {
+                Some(PixelData::Yuv8 { chroma: c, alpha, .. }) if c == chroma => alpha.clone(),
+                _ => None,
+            };
+            yuv(
+                YuvIn {
+                    planes: planes.clone(),
+                    alpha: alpha.clone(),
+                    prev: pick(prev),
+                    next: pick(next),
+                    prev_alpha: pick_alpha(prev),
+                    next_alpha: pick_alpha(next),
+                },
+                (w, h),
+                chroma.shifts(),
+                255.0,
+                settings,
+            )
+            .map(|(planes, alpha)| PixelData::Yuv8 { planes, chroma: *chroma, alpha })
         }
         PixelData::Yuv16 { planes, chroma, bits, alpha } => {
             let pick = |f: Option<&VideoFrame>| match f.map(|f| &f.data) {
                 Some(PixelData::Yuv16 { planes, chroma: c, bits: b, .. }) if c == chroma && b == bits => Some(planes.clone()),
                 _ => None,
             };
+            let pick_alpha = |f: Option<&VideoFrame>| match f.map(|f| &f.data) {
+                Some(PixelData::Yuv16 { chroma: c, bits: b, alpha, .. }) if c == chroma && b == bits => alpha.clone(),
+                _ => None,
+            };
             let max = ((1u64 << (*bits).clamp(1, 16)) - 1) as f32;
-            yuv(YuvIn { planes: planes.clone(), alpha: alpha.clone(), prev: pick(prev), next: pick(next) }, (w, h), chroma.shifts(), max, settings)
-                .map(|(planes, alpha)| PixelData::Yuv16 { planes, chroma: *chroma, bits: *bits, alpha })
+            yuv(
+                YuvIn {
+                    planes: planes.clone(),
+                    alpha: alpha.clone(),
+                    prev: pick(prev),
+                    next: pick(next),
+                    prev_alpha: pick_alpha(prev),
+                    next_alpha: pick_alpha(next),
+                },
+                (w, h),
+                chroma.shifts(),
+                max,
+                settings,
+            )
+            .map(|(planes, alpha)| PixelData::Yuv16 { planes, chroma: *chroma, bits: *bits, alpha })
         }
         // A picture resident on the device (the GPU planner asks for none while a stage runs): its
         // planes downloaded, 8-bit 4:2:0; one that can't be downloaded is left as decoded
@@ -557,8 +601,14 @@ pub fn deinterlace(cur: &VideoFrame, prev: Option<&VideoFrame>, next: Option<&Vi
                 Some(PixelData::Nv12(s)) => s.download().ok(),
                 _ => None,
             };
-            yuv(YuvIn { planes, alpha: None, prev: pick(prev), next: pick(next) }, (w, h), Chroma::C420.shifts(), 255.0, settings)
-                .map(|(planes, alpha)| PixelData::Yuv8 { planes, chroma: Chroma::C420, alpha })
+            yuv(
+                YuvIn { planes, alpha: None, prev: pick(prev), next: pick(next), prev_alpha: None, next_alpha: None },
+                (w, h),
+                Chroma::C420.shifts(),
+                255.0,
+                settings,
+            )
+            .map(|(planes, alpha)| PixelData::Yuv8 { planes, chroma: Chroma::C420, alpha })
         }),
         PixelData::Rgba8(d) => {
             let pick = |f: Option<&VideoFrame>| match f.map(|f| &f.data) {
@@ -610,7 +660,10 @@ fn packed<T: Sample>(cur: &Arc<Vec<T>>, prev: Option<Arc<Vec<T>>>, next: Option<
     }
     let planes = Planes { cur: cur.as_slice(), prev: sized(&prev, g), next: sized(&next, g) };
     let mode = mode_of(s.method);
-    let alpha = (mode == Mode::Adaptive).then(|| weights(&motion_map(&planes, g, s.keep), s.threshold));
+    // the motion counts alpha too: a matte that moves over a still colour is rebuilt, while the edge
+    // direction still follows the colour alone
+    let measured = Geo { cost_ch: 4, ..g };
+    let alpha = (mode == Mode::Adaptive).then(|| weights(&motion_map(&planes, measured, s.keep), s.threshold));
     Some(rebuild(&planes, g, mode, s.keep, alpha.as_deref()))
 }
 
@@ -623,10 +676,13 @@ struct YuvIn<T> {
     alpha: Option<Arc<Vec<T>>>,
     prev: Option<[Arc<Vec<T>>; 3]>,
     next: Option<[Arc<Vec<T>>; 3]>,
+    prev_alpha: Option<Arc<Vec<T>>>,
+    next_alpha: Option<Arc<Vec<T>>>,
 }
 
 /// A planar Y'CbCr picture: luma and alpha at full size, chroma at its own. The motion is measured
-/// on luma and shared with the chroma planes at their positions, which add their own.
+/// on luma and shared with the chroma planes at their positions, which add their own; alpha takes
+/// the larger of luma's and its own.
 fn yuv<T: Sample>(input: YuvIn<T>, (w, h): (usize, usize), shifts: (u32, u32), max: f32, s: Settings) -> Option<YuvOut<T>> {
     let (cw, ch) = (w.div_ceil(1 << shifts.0), h.div_ceil(1 << shifts.1));
     let luma = Geo { w, h, ch: 1, cost_ch: 1, reach: 2, max };
@@ -637,7 +693,7 @@ fn yuv<T: Sample>(input: YuvIn<T>, (w, h): (usize, usize), shifts: (u32, u32), m
     }
     let plane = |i: usize| Planes { cur: input.planes[i].as_slice(), prev: sized_plane(&input.prev, i, geos[i]), next: sized_plane(&input.next, i, geos[i]) };
     let mode = mode_of(s.method);
-    let (luma_weights, chroma_weights) = if mode == Mode::Adaptive {
+    let (luma_weights, chroma_weights, alpha_weights) = if mode == Mode::Adaptive {
         let motion = motion_map(&plane(0), luma, s.keep);
         // A chroma sample moves where the luma around it moves, or where the chroma planes themselves
         // do: a coloured edge can move with no luminance step (the larger of Cb and Cr counts).
@@ -647,9 +703,17 @@ fn yuv<T: Sample>(input: YuvIn<T>, (w, h): (usize, usize), shifts: (u32, u32), m
                 *m = m.max(own);
             }
         }
-        (Some(weights(&motion, s.threshold)), Some(weights(&shared, s.threshold)))
+        // alpha moves where the luma does, or where the matte itself does
+        let mut with_alpha = motion.clone();
+        if let Some(a) = &input.alpha {
+            let p = Planes { cur: a.as_slice(), prev: sized(&input.prev_alpha, luma), next: sized(&input.next_alpha, luma) };
+            for (m, own) in with_alpha.iter_mut().zip(motion_map(&p, luma, s.keep)) {
+                *m = m.max(own);
+            }
+        }
+        (Some(weights(&motion, s.threshold)), Some(weights(&shared, s.threshold)), Some(weights(&with_alpha, s.threshold)))
     } else {
-        (None, None)
+        (None, None, None)
     };
     let out = [
         Arc::new(rebuild(&plane(0), luma, mode, s.keep, luma_weights.as_deref())),
@@ -658,7 +722,7 @@ fn yuv<T: Sample>(input: YuvIn<T>, (w, h): (usize, usize), shifts: (u32, u32), m
     ];
     let alpha = input.alpha.as_ref().map(|a| {
         let p = Planes { cur: a.as_slice(), prev: None, next: None };
-        Arc::new(rebuild(&p, luma, mode, s.keep, luma_weights.as_deref()))
+        Arc::new(rebuild(&p, luma, mode, s.keep, alpha_weights.as_deref()))
     });
     Some((out, alpha))
 }
