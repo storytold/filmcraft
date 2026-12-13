@@ -42,6 +42,11 @@ pub type PeakKey = (ItemId, usize);
 /// Session state of the Timeline.
 #[derive(Default)]
 pub struct TlState {
+    /// Retain only the last sequence's render spans, without keeping the project alive.
+    bar_project: std::sync::Weak<filmcraft_project::Project>,
+    bar: craft_preview_policy::snapshot::Snapshot<(ItemId, u64), filmcraft_engine::previews::BarSpan>,
+    /// The active sequence's clip metadata and lazily sampled volume lines.
+    clip_index: std::cell::RefCell<Option<std::sync::Arc<model::ClipIndex>>>,
     /// The cached waveform peaks.
     pub peaks: waveforms::PeakCache,
     /// The Duplicate Frame Markers.
@@ -60,12 +65,18 @@ pub struct TlState {
     pub zones: Option<craft::timeline::EdgeZones>,
     /// The sequence the cached rows, axis and zones lay out.
     pub laid_out: Option<ItemId>,
+    /// The image sequence length of the numbered still being dragged.
+    pub(crate) sequence_probe: Option<drops::SequenceProbe>,
+    /// The OS files of the current drag whose older probe was dropped, so each is probed anew.
+    pub(crate) drag_probed: std::collections::BTreeSet<String>,
 }
 
 impl TlState {
     /// Forget cached waveform peaks, duplicate markers and wanted thumbnails: they are keyed by item id, and ids repeat
     /// across projects (opening another project would otherwise show the old project's).
     pub fn reset_media_caches(&mut self) {
+        self.bar.clear();
+        *self.clip_index.get_mut() = None;
         self.peaks.clear();
         self.duplicates.clear();
         self.thumbs.clear();
@@ -75,6 +86,89 @@ impl TlState {
     /// they hold the old one's tracks and time mapping until the Timeline is shown again.
     pub fn lays_out(&self, sequence: Option<ItemId>) -> bool {
         sequence.is_some() && self.laid_out == sequence
+    }
+}
+
+/// Each native viewport begins its own pass. Claim header gestures in the viewport
+/// that drew the rows, before the framework routes them to the scrolling panes.
+#[derive(Default)]
+pub(crate) struct HeaderWheel {
+    last: Option<(egui::ViewportId, u64, egui::LayerId, ItemId)>,
+    headers: Vec<(Rect, craft::timeline::TrackKind)>,
+    pointer: Option<egui::Pos2>,
+    pending: Vec<(craft::timeline::TrackKind, f32)>,
+}
+
+impl egui::Plugin for HeaderWheel {
+    fn debug_name(&self) -> &'static str {
+        "filmcraft.timeline.header_wheel"
+    }
+
+    fn on_begin_pass(&mut self, ui: &mut egui::Ui) {
+        use egui::{Event, MouseWheelUnit};
+        let ctx = ui.ctx();
+        let Some((viewport, frame, layer, _)) = self.last else { return };
+        if viewport != ctx.viewport_id() {
+            return;
+        }
+        self.pending.clear();
+        if frame + 1 != ctx.cumulative_frame_nr()
+            || !ctx.input(|i| i.focused && i.raw.events.iter().any(|e| matches!(e, Event::MouseWheel { modifiers, .. } if modifiers.shift_only())))
+        {
+            return;
+        }
+        let mut pointer = self.pointer;
+        let mut events = ctx.input_mut(|i| std::mem::take(&mut i.raw.events));
+        events.retain(|event| {
+            let (unit, delta) = match event {
+                Event::PointerMoved(p) => {
+                    pointer = Some(*p);
+                    return true;
+                }
+                Event::PointerGone => {
+                    pointer = None;
+                    return true;
+                }
+                Event::MouseWheel { unit, delta, modifiers, .. } if modifiers.shift_only() => (*unit, *delta),
+                _ => return true,
+            };
+
+            let Some(p) = pointer.filter(|p| ctx.layer_id_at(*p) == Some(layer)) else { return true };
+            let Some(&(_, kind)) = self.headers.iter().find(|(r, _)| r.contains(p)) else { return true };
+            // Some devices deliver Shift + a vertical wheel as a horizontal delta.
+            let amount = if delta.y != 0.0 { delta.y } else { delta.x };
+            let lines = match unit {
+                MouseWheelUnit::Point => amount / 40.0,
+                MouseWheelUnit::Line => amount,
+                MouseWheelUnit::Page => amount * 5.0,
+            };
+            if !lines.is_finite() || lines == 0.0 {
+                return true;
+            }
+
+            self.pending.push((kind, lines));
+            false
+        });
+        ctx.input_mut(|i| i.raw.events = events);
+    }
+}
+
+impl HeaderWheel {
+    fn apply(&mut self, app: &mut FilmcraftApp, ctx: &egui::Context, seq: ItemId) {
+        use super::keyboard::{HEIGHT_STEP, MAX_TRACK_H, MIN_TRACK_H};
+        if !self.last.is_some_and(|(v, _, _, id)| v == ctx.viewport_id() && id == seq) || app.control_input_only {
+            return;
+        }
+        for (kind, lines) in self.pending.drain(..) {
+            let view = &mut app.ui.timeline;
+            let height = match kind {
+                craft::timeline::TrackKind::Video => &mut view.video_track_h,
+                craft::timeline::TrackKind::Audio => &mut view.audio_track_h,
+                _ => continue,
+            };
+            *height = (*height + HEIGHT_STEP * lines).clamp(MIN_TRACK_H, MAX_TRACK_H);
+            ctx.request_repaint();
+        }
     }
 }
 
@@ -129,9 +223,20 @@ fn work_area_tip(seq: &Sequence) -> String {
 /// The render bar under the ruler: the engine's render state of each stretch of `seq` (or the one a control hold
 /// set), green for a rendered preview, yellow for one that should play in real time and red for one that needs
 /// rendering. A stretch that plays natively draws nothing.
-fn render_bar(app: &FilmcraftApp, seq: ItemId) -> Vec<RenderSpan> {
+fn render_bar(app: &mut FilmcraftApp, seq: ItemId) -> Vec<RenderSpan> {
     use filmcraft_engine::previews::BarState;
-    let bar = app.holds.render_bar.clone().unwrap_or_else(|| app.session.previews.bar(&app.session.project, seq));
+    let project = &app.session.project;
+    let owner = std::sync::Arc::downgrade(project);
+    if !app.tl.bar_project.ptr_eq(&owner) {
+        app.tl.bar.clear();
+        app.tl.bar_project = owner;
+    }
+    let previews = &app.session.previews;
+    let revision = previews.generation.load(std::sync::atomic::Ordering::Acquire);
+    let bar = match &app.holds.render_bar {
+        Some(held) => std::sync::Arc::from(held.as_slice()),
+        None => app.tl.bar.read((seq, revision), || previews.bar(project, seq)),
+    };
     bar.iter()
         .filter_map(|span| {
             let (state, tooltip) = match span.state {
@@ -150,6 +255,7 @@ fn render_bar(app: &FilmcraftApp, seq: ItemId) -> Vec<RenderSpan> {
 pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     let ctx = ui.ctx().clone();
     clips::pump(app, &ctx);
+    drops::pump_probes(app, &ctx);
     // The project snapshot is an `Arc` clone: the sequence stays readable while commands mutate the session.
     let project = app.session.project.clone();
     app.tl.preview.keep_for(app.session.state.active_sequence);
@@ -157,9 +263,12 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
         ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| empty::show(app, ui));
         return;
     };
+    let wheel_input = ctx.plugin_or_default::<HeaderWheel>();
+    wheel_input.lock().apply(app, &ctx, seq_id);
     refit_after_first_clip(&mut app.ui.timeline, seq.duration().seconds() <= 0.0);
     let tip = app.tl.preview.tip();
     let palette = label_palette(app);
+    let render_bar = render_bar(app, seq_id);
     let storage = model::Storage::new(app, seq);
     let (output, (view, v_scroll, a_scroll)) = {
         let shared: &FilmcraftApp = app;
@@ -176,7 +285,6 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
         let mut split = UiSplitMarks::default();
         (split.video_in, split.video_out) = (seq.split.video_in, seq.split.video_out);
         (split.audio_in, split.audio_out) = (seq.split.audio_in, seq.split.audio_out);
-        let render_bar = render_bar(shared, seq_id);
         let nest_on = !shared.session.state.sequences_as_clips;
         // A sequence with no saved view is fitted when it is first shown.
         let fit = tv.fit_requested;
@@ -230,6 +338,20 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
             tv.fit_empty = (seq.duration().seconds() <= 0.0).then_some(tv.time.points_per_second);
         }
         app.ui.timeline.fit_requested = false;
+        let mut wheel = wheel_input.lock();
+        wheel.pending.clear();
+        wheel.last = (!app.control_input_only).then_some((ctx.viewport_id(), ctx.cumulative_frame_nr(), ui.layer_id(), seq_id));
+        wheel.pointer = ctx.pointer_hover_pos();
+        wheel.headers.clear();
+        let clip = rect.intersect(ui.clip_rect());
+        wheel.headers.extend(output.rows.iter().filter_map(|row| {
+            if !matches!(row.kind, craft::timeline::TrackKind::Video | craft::timeline::TrackKind::Audio) {
+                return None;
+            }
+            let mut header = row.visible.intersect(clip);
+            header.max.x = header.max.x.min(row.lane_left);
+            header.is_positive().then_some((header, row.kind))
+        }));
         app.tl.rows = output.rows;
         app.tl.axis = output.axis;
         app.tl.zones = Some(output.zones);
@@ -243,5 +365,8 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
         app.ui.status = craft::ui::runtime::env::Env::of(ui).words::<craft::timeline::ui::TimecodeWords>().message(error);
     }
     edits::apply(app, &ctx, output.edits);
+    if let Some(time) = output.toolbar.as_ref().and_then(|toolbar| menus::time_field(ui, response.rect, toolbar)) {
+        super::time_display::menu(app, ui, &time, "timeline.timecode");
+    }
     menus::show(app, ui, &response);
 }

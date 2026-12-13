@@ -3,7 +3,7 @@
 //! - **CMX 3600 EDL** (`.edl`) with the common comment extensions (`* FROM CLIP NAME:`,
 //!   `* SOURCE FILE:`, `* LOC:`), `M2` speed lines, dissolves, wipes, key events, audio channels and
 //!   drop-frame timecode ([`edl`]);
-//! - **Final Cut Pro 7 XML** (`xmeml` v4/v5, the dialect Premiere Pro reads and writes) (`fcp7`);
+//! - **Final Cut Pro 7 XML** (`xmeml` v4/v5, the dialect Premiere Pro reads and writes) ([`craft_timeline::fcp7`]);
 //! - **FCPXML** 1.9–1.11 (`fcpxml`);
 //! - **OpenTimelineIO** JSON (`.otio`) (`otio`);
 //! - **AAF** (`.aaf`, Edit Protocol, structured storage) ([`aaf`]);
@@ -29,9 +29,6 @@ pub mod aaf;
 pub mod ale;
 pub mod edl;
 pub mod essence;
-#[cfg(test)]
-#[allow(dead_code, reason = "Legacy parser fixtures retained for their regression tests")]
-mod fcp7;
 #[cfg(test)]
 #[allow(dead_code, reason = "Legacy parser fixtures retained for their regression tests")]
 mod fcpxml;

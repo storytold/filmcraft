@@ -519,6 +519,8 @@ fn commands_that_open_dialogs_can_be_bound() {
         "file.saveAsTemplate",
         "markers.addFlashCue",
         "file.newColorMatte",
+        // a note in its parameter text must keep every top-level piece optional or defaulted
+        "file.projectSettings.general",
         // media_dialogs::route, minus the ones that relink a file picked in a native dialog
         // (media.attachProxies, media.reconnectFullRes) and media.linkMedia (a dialog the app
         // opens but does not edit the project, so it is not a bindable action)

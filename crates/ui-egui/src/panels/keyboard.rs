@@ -144,9 +144,9 @@ pub const COMMANDS: &[UiCommand] = &[
 /// FilmCraft's documentation (Help ▸ FilmCraft Help…, F1).
 pub const HELP_URL: &str = "https://github.com/storytold/filmcraft/tree/main/docs";
 
-const HEIGHT_STEP: f32 = 12.0;
-const MIN_TRACK_H: f32 = 24.0;
-const MAX_TRACK_H: f32 = 240.0;
+pub(super) const HEIGHT_STEP: f32 = 12.0;
+pub(super) const MIN_TRACK_H: f32 = 24.0;
+pub(super) const MAX_TRACK_H: f32 = 240.0;
 
 /// Run a keyboard UI command; None when `id` is not one of them.
 pub fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, params: &Value) -> Option<Result<Value, String>> {
@@ -848,7 +848,7 @@ fn text_panel(app: &mut FilmcraftApp, op: &str) -> Result<Value, String> {
     }
     let selected = crate::panels::text::transcript::selection(app);
     let content = app.transcript_cache.content(&app.session);
-    let (words, paras) = (&content.words, &content.paragraphs);
+    let (words, paras) = (content.words(), &content.paragraphs);
     if words.is_empty() {
         return Err("the sequence has no transcript".into());
     }
@@ -856,7 +856,7 @@ fn text_panel(app: &mut FilmcraftApp, op: &str) -> Result<Value, String> {
     let para_of = |i: usize| paras.iter().position(|p| p.contains(&i)).unwrap_or(0);
     // a selection left over from a longer transcript (e.g. after `transcript.extract` over the control channel) counts as none, as when drawing
     let (anchor, cur) = selected.filter(|(a, b)| *a < n && *b < n).unwrap_or_else(|| {
-        let i = filmcraft_edit::transcript::word_at(words, app.session.playhead()).unwrap_or(0);
+        let i = content.word_at(app.session.playhead()).unwrap_or(0);
         (i, i)
     });
     let line = |i: usize, d: i64| -> usize {

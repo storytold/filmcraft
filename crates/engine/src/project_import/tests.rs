@@ -386,6 +386,7 @@ fn file_media(path: &str) -> ItemKind {
             audio_streams: vec![],
             container: "wav".into(),
             start_timecode: None,
+            drop_frame_timecode: false,
             file_size: None,
         },
         interpret: Default::default(),

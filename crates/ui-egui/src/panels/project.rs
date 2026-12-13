@@ -1563,6 +1563,7 @@ mod tests {
                     audio_streams: Vec::new(),
                     container: "mov".into(),
                     start_timecode: None,
+                    drop_frame_timecode: false,
                     file_size: Some(*bytes),
                 };
                 let clip = filmcraft_project::MediaClip {

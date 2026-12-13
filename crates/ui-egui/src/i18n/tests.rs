@@ -339,6 +339,8 @@ fn dynamic_names() -> Vec<String> {
     crate::panels::timeline::CLIP_MENU.iter().flat_map(|g| g.iter()).for_each(|(l, _)| push(&mut out, l));
     crate::panels::timeline::EDIT_POINT_TYPES.iter().for_each(|(l, ..)| push(&mut out, l));
     crate::panels::project::NEW_ITEMS.iter().for_each(|(l, _)| push(&mut out, l));
+    #[cfg(not(target_arch = "wasm32"))]
+    crate::updates_ui::update_texts().into_iter().for_each(|t| push(&mut out, t));
     // section headers keyed by their English name (collapsed state), translated when drawn
     let sections = [
         // Color Grading
@@ -445,10 +447,15 @@ fn dynamic_names() -> Vec<String> {
     let _ = s.execute("file.openDemoProject", serde_json::json!({}));
     for it in s.project.items.values() {
         push(&mut out, it.type_label());
-        for f in filmcraft_engine::panels::metadata_fields(&s.project, it.id) {
+        for f in filmcraft_engine::panels::metadata_fields(&s.project, it.id, String::from) {
             push(&mut out, f.section);
             push(&mut out, &f.name);
         }
+    }
+    // a clip's Dolby Vision caption, and every base layer name its label can show
+    push(&mut out, filmcraft_engine::dolby_vision::CAPTION);
+    for name in filmcraft_engine::dolby_vision::BaseLayer::NAMES {
+        push(&mut out, name);
     }
     out
 }

@@ -4,7 +4,7 @@
 //! counters; and what NVENC declines (an error that says why, counted, never a crash). Its own test
 //! binary: the encoder registry and the counters are process-wide. Skips without an NVIDIA GPU with
 //! an HEVC encoder.
-#![cfg(target_os = "windows")]
+#![cfg(any(target_os = "windows", all(target_os = "linux", target_pointer_width = "64")))]
 
 use std::path::Path;
 use std::process::Command;
@@ -119,7 +119,7 @@ fn hevc_exports_play_everywhere() {
     // AMD AMF encodes HEVC too (#880): the format is offered when either can
     assert_eq!(
         filmcraft_export::available(Format::Hevc),
-        hevc_available() || filmcraft_platform::amf::hevc_available(),
+        hevc_available() || crate::common::amf_hevc_available(),
         "the format is available iff NVENC or AMF can encode HEVC"
     );
     if !hevc_available() {
@@ -294,7 +294,7 @@ fn interlaced_output_is_refused_before_any_encoder_is_asked() {
     assert!(export(&p, seq, &s, &m, &Progress::default()).is_err());
     assert_eq!(delta(before), (0, 0, 0));
 
-    if !hevc_available() && !filmcraft_platform::amf::hevc_available() {
+    if !hevc_available() && !crate::common::amf_hevc_available() {
         // no HEVC encoder: the export's own "encoder not available" error, nothing written, no panic
         let err = export(&p, seq, &hevc(tmp("none.mp4")), &m, &Progress::default()).expect_err("no encoder").to_string();
         assert!(err.contains("encoder not available"), "{err}");
