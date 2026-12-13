@@ -315,6 +315,8 @@ fn deinterlace_commands_report_what_the_stage_does() {
     let mut s = demo();
     let clip = first_v1_clip(&s);
     let r = s.execute("effects.apply", json!({"clips": [clip], "effect": "Deinterlace"})).unwrap();
+    // the first instance is the one in use: it carries the status's notes, not "not used"
+    assert!(!r["applied"][0]["notes"].as_array().unwrap().iter().any(|n| *n == json!(filmcraft_render::deinterlace::Note::NotUsed.text())));
     let status = &r["status"][0];
     assert_eq!(status["active"], true);
     assert_eq!(status["source"], "effect");
@@ -344,7 +346,9 @@ fn deinterlace_commands_report_what_the_stage_does() {
 
     // two instances: the first enabled one is used, and the second says it is not
     s.execute("effects.setParam", json!({"clip": clip, "effect": "deinterlace", "param": "mode", "value": "Edge Interpolation"})).unwrap();
-    s.execute("effects.apply", json!({"clips": [clip], "effect": "Deinterlace"})).unwrap();
+    let r = s.execute("effects.apply", json!({"clips": [clip], "effect": "Deinterlace"})).unwrap();
+    // the apply answer says it too: the new instance is not the one in use
+    assert_eq!(r["applied"][0]["notes"], json!([filmcraft_render::deinterlace::Note::NotUsed.text()]));
     let at: Vec<usize> = s
         .active_sequence()
         .unwrap()
@@ -435,4 +439,27 @@ fn field_options_status_asks_the_file_when_the_project_records_no_order() {
     m.info.video.as_mut().unwrap().field_order = Some(FieldOrder::UpperFirst);
     let r = s.execute("clip.fieldOptions", json!({"processing": "alwaysDeinterlace", "reverseFieldDominance": false})).unwrap();
     assert_eq!(order(&r), ("Upper First".to_owned(), false));
+}
+
+#[test]
+fn a_mask_cannot_be_added_to_deinterlace() {
+    let mut s = demo();
+    let clip = first_v1_clip(&s);
+    s.execute("effects.apply", json!({"clips": [clip], "effect": "Deinterlace"})).unwrap();
+    let masks = |s: &Session| {
+        s.active_sequence()
+            .unwrap()
+            .find_item(filmcraft_project::ClipId(clip))
+            .unwrap()
+            .1
+            .effects
+            .iter()
+            .find(|e| e.effect == "deinterlace")
+            .unwrap()
+            .masks
+            .len()
+    };
+    let err = s.execute("masks.add", json!({"clip": clip, "effect": "deinterlace", "shape": "ellipse"})).unwrap_err();
+    assert!(err.to_string().contains("Deinterlace has no masks"), "{err}");
+    assert_eq!(masks(&s), 0, "no mask was added");
 }

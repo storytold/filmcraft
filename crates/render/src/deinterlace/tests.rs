@@ -277,6 +277,7 @@ fn reverse_field_dominance_turns_only_auto_around() {
 fn the_order_note_says_why_the_order_is_a_guess() {
     use filmcraft_media::FieldOrder::{Progressive, UpperFirst};
     let mut p = Project::new("n");
+    let seq = p.new_sequence("s", filmcraft_project::SequenceSettings::default(), 1, 0, None);
     let media = |order| {
         let g = filmcraft_media::generators::GeneratorSource::new(
             filmcraft_media::Generator::ColorMatte { color: [0.0, 0.0, 0.0, 1.0] },
@@ -309,7 +310,7 @@ fn the_order_note_says_why_the_order_is_a_guess() {
         let mut ti =
             p.make_track_item(id, filmcraft_project::TrackKind::Video, Tick::ZERO, filmcraft_time::TimeRange::new(Tick::ZERO, r.tick_of(4)), r).unwrap();
         ti.field_options = Some(filmcraft_project::FieldOptions { reverse_field_dominance: reverse, processing: FieldProcessing::AlwaysDeinterlace });
-        status(&p, &ti, None).notes
+        status(&p, p.sequence(seq).unwrap(), &ti, None).notes
     };
     assert_eq!(notes(Some(UpperFirst), false), [Note::OrderFromMedia(Field::Upper)]);
     assert_eq!(notes(Some(Progressive), false), [Note::OrderProgressive(Field::Upper)]);

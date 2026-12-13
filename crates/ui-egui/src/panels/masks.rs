@@ -341,7 +341,11 @@ pub(crate) fn pen_events(app: &mut FilmcraftApp) {
 /// Whether an effect instance takes masks (video effects and Opacity; not Motion or graphic layers).
 pub fn maskable(e: &EffectInstance) -> bool {
     let Some(d) = e.def() else { return false };
-    d.kind == filmcraft_project::EffectKind::Video && (!d.intrinsic || e.effect == "opacity") && !filmcraft_project::graphic::is_layer(e)
+    // Deinterlace works on the clip's whole source frame: there is nothing to mask
+    d.kind == filmcraft_project::EffectKind::Video
+        && (!d.intrinsic || e.effect == "opacity")
+        && !filmcraft_project::graphic::is_layer(e)
+        && e.effect != filmcraft_render::deinterlace::EFFECT_ID
 }
 
 /// Adds the mask creation, group and parameter rows of an effect.

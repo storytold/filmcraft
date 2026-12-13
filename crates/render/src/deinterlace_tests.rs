@@ -448,15 +448,15 @@ fn a_clip_whose_media_has_no_video_gets_no_stage() {
     let (mut p, seq, clip, _map) = setup(Some(FieldOrder::UpperFirst));
     always_deinterlace(&mut p, seq, clip, false);
     let clip_item = |p: &Project| p.sequence(seq).unwrap().find_item(clip).unwrap().1.clone();
-    assert!(deinterlace::stage_for(&p, &clip_item(&p)).is_some());
-    assert!(!deinterlace::status(&p, &clip_item(&p), None).notes.contains(&deinterlace::Note::VideoClipsOnly));
+    assert!(deinterlace::stage_for(&p, &clip_item(&p), Tick::ZERO, FrameRate::FPS_24, FrameRate::FPS_24).is_some());
+    assert!(!deinterlace::status(&p, p.sequence(seq).unwrap(), &clip_item(&p), None).notes.contains(&deinterlace::Note::VideoClipsOnly));
     // the video clip relinked to audio-only media
     let media = clip_item(&p).item;
     let Some(ItemKind::Media(m)) = p.item_mut(media).map(|i| &mut i.kind) else { panic!("a media clip") };
     m.info.video = None;
     let it = clip_item(&p);
-    assert!(deinterlace::stage_for(&p, &it).is_none());
-    let st = deinterlace::status(&p, &it, None);
+    assert!(deinterlace::stage_for(&p, &it, Tick::ZERO, FrameRate::FPS_24, FrameRate::FPS_24).is_none());
+    let st = deinterlace::status(&p, p.sequence(seq).unwrap(), &it, None);
     assert!(!st.active);
     assert_eq!(st.notes, [deinterlace::Note::VideoClipsOnly]);
 }

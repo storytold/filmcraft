@@ -178,6 +178,7 @@ fn note_text(note: filmcraft_render::deinterlace::Note) -> String {
         Note::VideoClipsOnly => tl!("Deinterlace works on video clips only.").to_string(),
         Note::OrderFromMedia(f) => tlf!("Field order: {order} (from the media).", order = order(f)),
         Note::OrderAssumed(f) => tlf!("Field order: {order} (assumed: the media does not say).", order = order(f)),
+        Note::OrderProgressive(f) => tlf!("Field order: {order} (the media says it is progressive).", order = order(f)),
         Note::FieldRateSequenceRate => tl!("Field Rate has no effect: the sequence frame rate is not above the clip's.").to_string(),
         Note::FieldRateFrameHold => tl!("Field Rate has no effect: a frame hold shows one moment.").to_string(),
         Note::FieldRateInterpolation => tl!("Field Rate has no effect: Frame Blending and Optical Flow mix whole frames, so it shows Frame Rate.").to_string(),

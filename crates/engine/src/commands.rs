@@ -3908,12 +3908,24 @@ fn build() -> Vec<CommandSpec> {
                 }
                 Ok(applied)
             })?;
-            let mut out = json!({"applied": applied});
+            let mut applied = applied;
+            let mut out = json!({});
             // Deinterlace works on the decoded source frame: say what it does for each clip (rule 15)
             if def.id == filmcraft_render::deinterlace::EFFECT_ID {
                 let status: Vec<Value> = clips.iter().filter_map(|c| crate::clip_ops::deinterlace_status(s, *c)).collect();
+                // what each new instance does: a second enabled one is not used
+                if let Some(q) = s.active_sequence() {
+                    for entry in &mut applied {
+                        let found = entry["clip"].as_u64().zip(entry["index"].as_u64()).and_then(|(c, i)| Some((q.find_item(ClipId(c))?.1, i as usize)));
+                        if let Some((it, i)) = found {
+                            let notes: Vec<String> = filmcraft_render::deinterlace::instance_notes(&s.project, q, it, i).iter().map(|n| n.text()).collect();
+                            entry["notes"] = json!(notes);
+                        }
+                    }
+                }
                 out["status"] = json!(status);
             }
+            out["applied"] = json!(applied);
             Ok(out)
         }),
         cmd!("effects.remove", "Remove Effect", [], None, r#"{"clip":id,"index":n}"#, has_seq, |s, p| {
