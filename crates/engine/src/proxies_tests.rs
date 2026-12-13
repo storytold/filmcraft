@@ -1019,7 +1019,7 @@ fn jobs_finished(s: &Session, of: impl Fn(&crate::Job) -> bool) {
 
 /// Wait for the jobs reading anew the files a project opened (or an import found again) to finish,
 /// and land their reads, as the app does between frames.
-fn reads_landed(s: &mut Session) {
+pub(super) fn reads_landed(s: &mut Session) {
     jobs_finished(s, |_| true);
     s.poll_persistence();
     assert!(s.pending_reads.is_empty(), "the reads landed");
@@ -3058,7 +3058,7 @@ fn two_copies_of_a_path_landing_together_both_reach_its_items() {
     let stat = recorded(&t).expect("the item records the stat until a read lands");
     let copy = |fingerprint| filmcraft_project::FileRecord { identity: Some(filmcraft_project::MediaIdentity { size: 1, fingerprint }), ..stat.clone() };
     let opened = t.pending_reads.asked.load(std::sync::atomic::Ordering::Acquire);
-    let path = a.to_string_lossy().into_owned();
+    let path = crate::media_watch::MediaPath::file(a.to_string_lossy());
     t.land_reads(vec![(path.clone(), copy(1), crate::media_watch::Made::Since(opened)), (path, copy(2), crate::media_watch::Made::Since(opened))]);
     assert_eq!(recorded(&t), Some(copy(2)), "the item takes the later copy, not the stat's record");
     release.send(()).unwrap();

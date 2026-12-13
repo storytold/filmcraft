@@ -217,7 +217,7 @@ fn a_proxy_saved_without_what_it_was_made_from_saves_unchanged() {
     let m = p.item_mut(clip).unwrap().as_media_mut().unwrap();
     m.media = MediaRef::File { path: "a.mov".into() };
     let identity = Some(MediaIdentity { size: 1, fingerprint: 1 });
-    m.last_read = Some(FileRecord { file: "a.mov".into(), stamp: Some(FileStamp { size: 1, modified: 1 }), identity });
+    m.last_read = Some(FileRecord { file: "a.mov".into(), stamp: Some(FileStamp { size: 1, modified: 1 }), identity, sequence_stamp: None });
     m.identity = identity;
     let origin = m.last_read.clone();
     m.attach_proxy(MediaRef::File { path: "a_Proxy.mov".into() }, origin);

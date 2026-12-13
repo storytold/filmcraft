@@ -602,7 +602,10 @@ pub fn poll(s: &mut Session) {
         if pj.on_done == OnDone::AttachProxies {
             let copies = outs
                 .iter()
-                .filter_map(|o| Some((media_path(&s.project, o.item)?.1, o.origin.clone(), crate::media_watch::Made::Since(o.reads_opened))))
+                .filter_map(|o| {
+                    let (media, _, _) = media_path(&s.project, o.item)?;
+                    Some((crate::media_watch::MediaPath::of(&media)?, o.origin.clone(), crate::media_watch::Made::Since(o.reads_opened)))
+                })
                 .collect();
             s.land_reads(copies);
         }
@@ -616,7 +619,9 @@ pub fn poll(s: &mut Session) {
             // read can yet tell of a newer file than any copy at the path stood in for. Such
             // outputs are refused whole, past what the records alone would say.
             OnDone::ReplaceMedia => outs.into_iter().partition(|o| {
-                media_path(&s.project, o.item).is_none_or(|(_, path, _)| !s.pending_reads.awaits(&path))
+                media_path(&s.project, o.item)
+                    .and_then(|(media, _, _)| crate::media_watch::MediaPath::of(&media))
+                    .is_none_or(|path| !s.pending_reads.awaits(&path))
                     && unchanged_since_start(&s.project, o, &pj.started_from)
             }),
         };
@@ -647,7 +652,10 @@ pub fn poll(s: &mut Session) {
 pub(crate) fn unchanged_since_start(p: &Project, out: &JobOutput, started: &[(ItemId, String, Tick)]) -> bool {
     let Some((_, path, dur)) = started.iter().find(|(i, ..)| *i == out.item) else { return true };
     let Some((clip, now, _)) = media_path(p, out.item) else { return false };
-    now == *path && clip.info.duration == *dur && clip.original().is_some_and(|record| out.origin.describes(&record))
+    now == *path
+        && clip.info.duration == *dur
+        && (clip.info.kind != filmcraft_media::MediaKind::ImageSequence || out.origin.sequence_stamp.is_some())
+        && clip.original().is_some_and(|record| out.origin.describes(&record))
 }
 
 /// Check a proxy file against its clip: duration within one frame, same frame rate.

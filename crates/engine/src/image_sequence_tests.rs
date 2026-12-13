@@ -169,6 +169,87 @@ fn a_sequence_whose_first_frame_changes_on_disk_is_read_again_as_a_sequence() {
     assert_ne!(red_at(&s, item, 0), red, "the source reads the changed frame");
 }
 
+/// Only the later frame's stamp changes. The first frame, file count, total bytes and most
+/// recent timestamp all stay the same, as does the record of a still using the first frame.
+#[test]
+fn a_later_sequence_frame_change_refreshes_the_original_and_stales_its_saved_proxy() {
+    use std::time::{Duration, SystemTime};
+
+    let dir = tempfile::tempdir().unwrap();
+    let paths = write_frames(dir.path(), "shot_", &[1, 2, 3], "bmp");
+    let modified = |path| std::fs::metadata(path).unwrap().modified().unwrap();
+    let set_modified = |path, seconds| {
+        let mtime = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000 + seconds);
+        std::fs::File::options().write(true).open(path).unwrap().set_modified(mtime).unwrap();
+    };
+    set_modified(paths[0].as_str(), 40);
+    set_modified(paths[1].as_str(), 10);
+    set_modified(paths[2].as_str(), 20);
+    let before_len = std::fs::metadata(&paths[2]).unwrap().len();
+    let before_modified = modified(paths[2].as_str());
+    let proxy = dir.path().join("proxy.png");
+    image::RgbaImage::from_pixel(32, 18, image::Rgba([70, 99, 7, 255])).save(&proxy).unwrap();
+
+    let mut s = Session::default();
+    s.execute("prefs.set", json!({"key": "media.importImageSequences", "value": false})).unwrap();
+    s.execute("prefs.set", json!({"key": "media.enableProxies", "value": true})).unwrap();
+    let item = item_of(&s.execute("file.import", json!({"paths": [paths[0]], "imageSequence": true, "fps": 30})).unwrap());
+    let still = item_of(&s.execute("file.import", json!({"paths": [paths[0]]})).unwrap());
+    let media = |s: &Session, id| s.project.item(id).unwrap().as_media().unwrap().clone();
+    let initial = media(&s, item);
+    let still_record = media(&s, still).last_read.unwrap();
+    assert!(still_record.sequence_stamp.is_none());
+    assert_eq!(red_at(&s, item, 2), 30, "warm the original's later frame");
+    let (_, origin) = s.media.open_copy(&s.project, item, &*s.services, s.media.last_change()).unwrap();
+    assert_eq!(initial.last_read.as_ref(), Some(&origin));
+    assert!(origin.sequence_stamp.is_some(), "the proxy job records the whole sequence observation");
+    let proxy_ref = filmcraft_project::MediaRef::File { path: proxy.to_string_lossy().into_owned() };
+    let mut legacy = initial.clone();
+    let mut first_only = origin.clone();
+    first_only.sequence_stamp = None;
+    legacy.last_read = Some(first_only.clone());
+    legacy.attach_proxy(proxy_ref.clone(), Some(first_only));
+    assert!(legacy.proxy_is_stale(), "older first-frame records cannot prove a sequence proxy current");
+    std::sync::Arc::make_mut(&mut s.project).item_mut(item).unwrap().as_media_mut().unwrap().attach_proxy(proxy_ref, Some(origin.clone()));
+    assert!(s.media.use_proxies());
+    assert!(!media(&s, item).proxy_is_stale());
+    assert_eq!(red_at(&s, item, 0), 70, "the proxy supplies a distinct picture");
+    assert_eq!(s.execute("media.refreshChanged", json!({})).unwrap()["refreshed"], json!([]));
+
+    let saved = dir.path().join("before-replacement.fcproj");
+    s.execute("file.saveAs", json!({"path": saved})).unwrap();
+    image::RgbaImage::from_pixel(32, 18, image::Rgba([200, 99, 7, 255])).save(&paths[2]).unwrap();
+    set_modified(paths[2].as_str(), 30);
+    assert_eq!(std::fs::metadata(&paths[2]).unwrap().len(), before_len);
+    assert!(before_modified < modified(paths[2].as_str()));
+    assert!(modified(paths[2].as_str()) < modified(paths[0].as_str()));
+
+    assert_eq!(s.execute("media.refreshChanged", json!({})).unwrap()["refreshed"], json!([item.0]));
+    assert_eq!(s.execute("media.refreshChanged", json!({})).unwrap()["refreshed"], json!([]));
+    let refreshed = media(&s, item);
+    assert_eq!((refreshed.info.frame_rate(), refreshed.info.duration), (initial.info.frame_rate(), initial.info.duration));
+    assert_eq!(refreshed.identity, initial.identity, "the first-frame content identity is unchanged");
+    let newer = refreshed.last_read.as_ref().unwrap();
+    assert_ne!(newer.sequence_stamp, origin.sequence_stamp);
+    assert_eq!(media(&s, still).last_read.as_ref(), Some(&still_record));
+    assert!(refreshed.proxy_is_stale());
+    assert_eq!(red_at(&s, item, 2), 200, "playback with proxies enabled reads the replaced original frame");
+
+    // The saved copy predates the replacement. Reopening checks recorded proxy provenance
+    // independently of the watcher and persists the same observation of the current original.
+    let mut reopened = Session::default();
+    reopened.execute("prefs.set", json!({"key": "media.enableProxies", "value": true})).unwrap();
+    reopened.execute("file.open", json!({"path": saved})).unwrap();
+    crate::proxies_tests::reads_landed(&mut reopened);
+    let restored = media(&reopened, item);
+    assert_eq!((restored.info.frame_rate(), restored.info.duration), (initial.info.frame_rate(), initial.info.duration));
+    assert_eq!(restored.last_read.as_ref(), Some(newer));
+    assert_eq!(restored.proxy_made_from.as_ref(), Some(&origin));
+    assert_eq!(media(&reopened, still).last_read.as_ref(), Some(&still_record));
+    assert!(restored.proxy_is_stale());
+    assert_eq!(red_at(&reopened, item, 2), 200);
+}
+
 #[test]
 fn invalid_image_sequence_rate_fails_before_replace() {
     let mut s = demo();

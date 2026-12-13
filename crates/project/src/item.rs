@@ -131,6 +131,11 @@ impl FileStamp {
     }
 }
 
+/// Ordered size and modification-time fingerprint of an image sequence's frame slots.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct ImageSequenceStamp(#[serde(with = "hex")] pub u64);
+
 /// What one read of a media file found: which file it was, its stamp and its identity, all three
 /// from that read. A part the read couldn't take is unknown, never one kept from another read. An
 /// item's record of its original ([`MediaClip::last_read`]) and the original its proxy was made
@@ -149,6 +154,10 @@ pub struct FileRecord {
     /// file wouldn't open).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub identity: Option<MediaIdentity>,
+    /// An image sequence's frame slots at the time its first frame was read. Absent for a
+    /// single file, an older record, or when any present frame could not be stamped.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sequence_stamp: Option<ImageSequenceStamp>,
 }
 
 impl FileRecord {
@@ -160,14 +169,15 @@ impl FileRecord {
     /// - **another stamp**, whatever the identities say: an identity reads only the first and last
     ///   MiB, so a file written over in the middle keeps it, and a copy, a hard link or a moved
     ///   file carries that edit along under another name;
-    /// - **an identity unknown** on either side.
+    /// - **an identity unknown** on either side;
+    /// - **a differing sequence observation**, even when its first frame stayed the same.
     ///
     /// So a copy that didn't keep its modification time (`cp` without `-p`) is no proof either. The
     /// file's name plays no part: a link or a move changes it, not the bytes.
     pub fn describes(&self, now: &FileRecord) -> bool {
         let same_identity = matches!((self.identity, now.identity), (Some(then), Some(now)) if then == now);
         let written_over = matches!((self.stamp, now.stamp), (Some(then), Some(now)) if then != now);
-        same_identity && !written_over
+        same_identity && !written_over && self.sequence_stamp == now.sequence_stamp
     }
 }
 
@@ -231,16 +241,20 @@ impl MediaClip {
             return Some(Cow::Borrowed(read));
         }
         let MediaRef::File { path } = &self.media else { return None };
-        Some(Cow::Owned(FileRecord { file: path.clone(), stamp: None, identity: self.identity }))
+        Some(Cow::Owned(FileRecord { file: path.clone(), stamp: None, identity: self.identity, sequence_stamp: None }))
     }
     /// Whether the attached proxy is stale: the records don't prove it was made from the file the
     /// item records now ([`FileRecord::describes`]), so its pictures may not be the ones export
-    /// renders. Decided from the project alone; nothing is read. A proxy attached by an older
-    /// build records nothing it was made from, and is never stale: it plays as it did in the build
-    /// that attached it.
+    /// renders. Decided from the project alone; nothing is read. An older proxy without any
+    /// provenance stays usable for a single file. A sequence needs proof of all its frame slots,
+    /// so a sequence proxy recorded with only the first frame is stale.
     pub fn proxy_is_stale(&self) -> bool {
-        let (Some(_), Some(origin)) = (&self.proxy, &self.proxy_made_from) else { return false };
-        !self.original().is_some_and(|now| origin.describes(&now))
+        if self.proxy.is_none() {
+            return false;
+        }
+        let is_sequence = self.info.kind == filmcraft_media::MediaKind::ImageSequence;
+        let Some(origin) = &self.proxy_made_from else { return is_sequence };
+        (is_sequence && origin.sequence_stamp.is_none()) || !self.original().is_some_and(|now| origin.describes(&now))
     }
     /// Attach `proxy`, made from `origin` (None: not known).
     pub fn attach_proxy(&mut self, proxy: MediaRef, origin: Option<FileRecord>) {
