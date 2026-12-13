@@ -150,7 +150,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             "General…",
             &["File", "Project Settings"],
             None,
-            r#"{"renderer":"gpu|software"?,"videoDisplay":"timecode|feet35|feet16|frames"? (a video format also sets the active sequence's display, in the same undo step),"audioDisplay":"samples|milliseconds"?,"captureFormat":"DV|HDV"?,"titleSafe":[h,v]?,"actionSafe":[h,v]?}"#,
+            r#"{"renderer":"gpu|software"?,"videoDisplay":"timecode|feet35|feet16|frames"? (a video format also sets the active sequence's display in the same undo step),"audioDisplay":"samples|milliseconds"?,"captureFormat":"DV|HDV"?,"titleSafe":[h,v]?,"actionSafe":[h,v]?}"#,
             always,
             project_settings_general,
         ),
