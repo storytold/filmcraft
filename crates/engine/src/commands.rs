@@ -1828,6 +1828,7 @@ fn build() -> Vec<CommandSpec> {
         cmd!("file.openDemoProject", "Demo Project", ["File", "New"], None, r#"{"force":bool?}"#, always, |s, p| {
             let snapshot = snapshot_if_dirty(s, bool_p(p, "force").unwrap_or(false))?;
             let (p, seq) = crate::demo::demo_project(&s.media);
+            s.premiere_native = None;
             s.project = std::sync::Arc::new(p);
             s.project_instance = std::sync::Arc::new(());
             s.document_epoch = s.document_epoch.wrapping_add(1);
@@ -5664,12 +5665,15 @@ fn project_name_for(path: &str) -> Option<String> {
     (!stem.is_empty()).then_some(stem)
 }
 
-fn name_project(p: &mut filmcraft_project::Project, name: String) {
+pub(crate) fn name_project(p: &mut filmcraft_project::Project, name: String) {
     p.root.name.clone_from(&name);
     p.name = name;
 }
 
 fn write_project(s: &mut Session, path: &str, adopt: bool) -> Result<Value> {
+    if is_premiere_project_path(path) {
+        return crate::premiere::save_document(s, path, adopt);
+    }
     let t0 = web_time::Instant::now();
     // Save As renames the project after its new file (not an edit: no undo step, not dirty).
     let mut renamed_from = None;
@@ -5710,6 +5714,8 @@ fn write_project(s: &mut Session, path: &str, adopt: bool) -> Result<Value> {
         return Err(e);
     }
     if adopt {
+        // Clear only after the `.fcproj` write succeeds so a failed Save As still leaves native Save working.
+        s.premiere_native = None;
         s.path = Some(path.to_string());
         s.previews_follow_path();
         s.note_recent_project();
@@ -5717,6 +5723,10 @@ fn write_project(s: &mut Session, path: &str, adopt: bool) -> Result<Value> {
         s.loaded_schema = filmcraft_format::SCHEMA_VERSION;
     }
     Ok(json!({"path": path, "bytes": bytes.len(), "ms": t0.elapsed().as_secs_f64() * 1000.0, "backup": backup}))
+}
+
+fn is_premiere_project_path(path: &str) -> bool {
+    crate::premiere::is_project(path)
 }
 
 /// The folder the file `path` is in, as [`Services::list_dir`](crate::Services::list_dir) takes it.
@@ -5761,6 +5771,7 @@ fn new_project(s: &mut Session, p: &Value) -> Result<Value> {
         install_project(s, project, path.clone(), true);
         s.note_recent_project();
     } else {
+        s.premiere_native = None;
         s.project = std::sync::Arc::new(project);
         s.project_instance = std::sync::Arc::new(());
         s.document_epoch = s.document_epoch.wrapping_add(1);
@@ -5785,6 +5796,8 @@ fn schema_backup_path(path: &str, schema: u32) -> String {
 
 /// Make `proj` the session's project (fresh history, media pool and editor state).
 pub(crate) fn install_project(s: &mut Session, mut proj: filmcraft_project::Project, path: Option<String>, clean: bool) {
+    // Callers that open a Premiere project re-attach `premiere_native` after this.
+    s.premiere_native = None;
     // analyses of the project that was open must not outlive it
     filmcraft_render::vfx::clear_stabilizer_cache();
     // Stored paths become the files they name at load; what cannot be followed keeps its stored
@@ -5831,6 +5844,12 @@ pub(crate) fn install_project(s: &mut Session, mut proj: filmcraft_project::Proj
 }
 
 fn open_project(s: &mut Session, path: &str, discard: bool) -> Result<Value> {
+    if is_premiere_project_path(path) {
+        let _snapshot = snapshot_if_dirty(s, discard)?;
+        let opened = crate::premiere::open_document(s, path)?;
+        crate::masks::discard_jobs(s);
+        return Ok(opened);
+    }
     let loaded = crate::project_import::read(&*s.services, path)?;
     let (from, migrated) = (loaded.schema_version, loaded.migrated());
     // after the target is read, so rotating the versions cannot remove what is being opened (#3621)
@@ -5867,6 +5886,14 @@ fn recover(s: &mut Session, id: Option<&str>) -> Result<Value> {
     let saved_at = per.local_time(c.meta.saved_unix);
     let loaded = crate::autosave::load_candidate(&c).map_err(EngineError::Other)?;
     install_project(s, loaded.project, c.meta.project_path.clone(), false);
+    // Re-attach the Premiere sidecar when the journal kept one; otherwise a `.prproj` path cannot Save natively.
+    let mut native_warning = None;
+    if let Some(native) = crate::autosave::load_native_sidecar(&c.dir) {
+        s.premiere_native = Some(native);
+    } else if c.meta.has_native || c.meta.project_path.as_deref().is_some_and(is_premiere_project_path) {
+        s.path = None;
+        native_warning = Some("Recovered Premiere project has no native sidecar; use Save As to a .fcproj, or reopen the .prproj".to_string());
+    }
     if let Some(seq) = s.state.active_sequence {
         s.events.push(crate::Event::OpenSequence(seq));
     }
@@ -5888,8 +5915,19 @@ fn recover(s: &mut Session, id: Option<&str>) -> Result<Value> {
         ))
     })?;
     per.candidates.remove(idx);
+    if let Some(w) = &native_warning {
+        s.toast(w.clone());
+    }
     s.toast(format!("Recovered unsaved changes to {} from {saved_at}", c.meta.project_name));
-    Ok(json!({"id": c.id, "name": c.meta.project_name, "path": c.meta.project_path, "savedAt": saved_at, "revision": c.meta.revision}))
+    Ok(json!({
+        "id": c.id,
+        "name": c.meta.project_name,
+        "path": s.path,
+        "savedAt": saved_at,
+        "revision": c.meta.revision,
+        "native": s.premiere_native.is_some(),
+        "nativeWarning": native_warning,
+    }))
 }
 
 /// Before a dirty project is replaced, write it to the auto-save versions synchronously (also when it was
