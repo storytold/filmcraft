@@ -707,6 +707,13 @@ impl MediaSource for Mp4Source {
     }
 }
 
+/// The first `max` bytes of sample `s`: all of it when it is shorter, and no more than the file
+/// holds. For the probes at open, which parse only the start of a sample: a damaged `stsz` can give
+/// a sample up to 4 GiB, so each probe bounds the read by what it parses.
+fn sample_head(bytes: &crate::Src, s: &Sample, max: usize) -> std::io::Result<Vec<u8>> {
+    filmcraft_media::reader::read_range(&*bytes.0, s.offset, (s.size as usize).min(max))
+}
+
 /// Channel layout and sample rate metadata for AC-3 / E-AC-3 in ISO-BMFF. The sample-entry channel
 /// count is required to be two, but the real layout is in `dac3` / `dec3` (ETSI TS 102 366 Annex F).
 /// Without a usable descriptor, a primary syncframe header is a safe fallback.
@@ -741,11 +748,7 @@ fn audio_stream_info(t: &filmcraft_isobmff::Track, bytes: &crate::Src) -> Option
             {
                 // HE-AAC plays at twice the core rate the AudioSpecificConfig starts with
                 // an AAC access unit is at most 6144 bits per channel: a hostile `stsz` can't make us read more
-                let units = t
-                    .samples
-                    .iter()
-                    .take(8)
-                    .filter_map(|x| filmcraft_media::reader::read_range(&*bytes.0, x.offset, (x.size as usize).min(MAX_AAC_PROBE_UNIT)).ok());
+                let units = t.samples.iter().take(8).filter_map(|x| sample_head(bytes, x, MAX_AAC_PROBE_UNIT).ok());
                 let units: Vec<Vec<u8>> = units.collect();
                 match crate::audio::aac_output_rate(&a.asc, units.iter().map(Vec::as_slice)) {
                     Some(r) => r,
@@ -777,7 +780,7 @@ fn audio_stream_info(t: &filmcraft_isobmff::Track, bytes: &crate::Src) -> Option
     let codec = match &entry.codec {
         // these entries name no layer (ffmpeg stores MP2 as `mp4a` + 0x6B): the first frame does
         CodecConfig::Mp3 => {
-            let head = t.samples.first().and_then(|s| filmcraft_media::reader::read_range(&*bytes.0, s.offset, (s.size as usize).min(4)).ok());
+            let head = t.samples.first().and_then(|s| sample_head(bytes, s, 4).ok());
             match head.as_deref().and_then(crate::audio::mpeg_audio_layer) {
                 Some(1 | 2) => "MPEG Audio".into(),
                 _ => codec_label(&entry.codec),
