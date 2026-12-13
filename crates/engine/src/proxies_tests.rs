@@ -3204,3 +3204,61 @@ fn media_properties_file_reports_a_deferred_open_as_still_loading() {
     assert!(!filmcraft_media::pending::take(), "a refusal is no deferral");
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// Always Deinterlace reads the original; when the pool has recorded the original missing, the monitors
+/// show the clip's current proxy as it is (the stage is bypassed, and the clip says so), not the
+/// missing slate. Export and previews keep to the original.
+#[test]
+fn always_deinterlace_shows_the_proxy_when_the_original_is_missing() {
+    use filmcraft_render::{SourceProvider, StageSource};
+    let Proxied { mut s, item, root, a, proxy, .. } = proxied("deinterlace-proxy-missing");
+    let clip = s.active_sequence().unwrap().video_tracks[0].items[0].id.0;
+    let field_options = |s: &mut Session, processing: &str| s.execute("clip.fieldOptions", json!({"clips": [clip], "processing": processing})).unwrap();
+    field_options(&mut s, "alwaysDeinterlace");
+    let monitor = |s: &Session| s.media.provider(s.project.clone(), s.services.clone());
+    // what the source is: its kind, and the width of the pictures it gives
+    let width = |source: Option<StageSource>| {
+        let picture = |src: SharedSource| src.video_frame(FrameRequest { time: Tick::ZERO, scale: 1.0 }).unwrap().width;
+        match source {
+            Some(StageSource::Original(src)) => ("original", picture(src)),
+            Some(StageSource::Bypassed(src)) => ("bypassed", picture(src)),
+            None => ("none", 0),
+        }
+    };
+
+    // the original is there: the stage reads it, whatever the proxy
+    assert_eq!(width(monitor(&s).stage_source(item)), ("original", W), "original first");
+    assert_eq!(s.execute("clip.fieldOptions", json!({"clips": [clip], "processing": "alwaysDeinterlace"})).unwrap()["status"][0]["bypassed"], json!(false));
+
+    // the project opened again with its original missing, as when its drive is disconnected
+    let saved = root.join("p.fcproj").to_string_lossy().into_owned();
+    s.execute("file.saveAs", json!({"path": saved})).unwrap();
+    std::fs::rename(&a, root.join("away.mov")).unwrap();
+    s.execute("file.open", json!({"path": saved})).unwrap();
+    s.execute("media.toggleProxies", json!({"enabled": true})).unwrap();
+    let original = width(monitor(&s).full_res_source(item).map(StageSource::Original));
+    assert_eq!(original.0, "original");
+    assert_eq!(
+        s.media.offline_status(item).map(|status| status.reason),
+        Some(filmcraft_render::offline::OfflineReason::Missing),
+        "setup: the pool recorded the original missing"
+    );
+
+    let proxy_width = file_width(&s, &proxy);
+    assert_ne!(proxy_width, W, "setup: the proxy has its own size");
+    assert_eq!(width(monitor(&s).stage_source(item)), ("bypassed", proxy_width), "the proxy, not the slate");
+    let shown = frame_rgba(&mut s, 5, 1.0);
+    field_options(&mut s, "none");
+    assert_eq!(shown, frame_rgba(&mut s, 5, 1.0), "the proxy as it is: the same as without the stage");
+    field_options(&mut s, "alwaysDeinterlace");
+
+    // exports and previews read the original only: its slate, at the original's size
+    let export = s.media.full_res_provider(s.project.clone(), s.services.clone());
+    assert_eq!(width(export.stage_source(item)), ("original", W));
+    assert!(export.stage_source(item).is_some_and(|source| matches!(source, StageSource::Original(src) if src.is_offline_slate())), "the slate");
+
+    let status = s.execute("clip.fieldOptions", json!({"clips": [clip], "processing": "alwaysDeinterlace"})).unwrap();
+    assert_eq!(status["status"][0]["bypassed"], json!(true), "{status}");
+    let notes = status["status"][0]["notes"].as_array().unwrap();
+    assert!(notes.iter().any(|n| n.as_str().is_some_and(|n| n.contains("proxy is shown as it is"))), "{notes:?}");
+}

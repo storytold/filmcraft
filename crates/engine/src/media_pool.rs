@@ -724,6 +724,21 @@ impl MediaPool {
         self.use_proxies.store(on, Ordering::Relaxed);
     }
 
+    /// The proxy the monitors show in place of `item`'s original when the original can't be read (the
+    /// pool recorded it missing or unreadable) and the item has a current proxy with proxies on.
+    /// `open`: open the proxy if it isn't open yet; without it only a proxy already open counts
+    /// (for notes that never open a file).
+    pub fn proxy_standing_in(&self, p: &Project, item: ItemId, services: &dyn Services, open: bool) -> Option<SharedSource> {
+        let (root, m, _) = p.resolve_media(item)?;
+        self.offline_status(root)?;
+        let path = proxy_in_use(m, self.use_proxies())?;
+        if open {
+            return self.proxy_source(root, path, m, services);
+        }
+        let proxies = self.proxies.read().unwrap_or_else(PoisonError::into_inner);
+        proxies.get(&root).filter(|(key, ..)| *key == format!("proxy:{path}")).map(|(_, src, _)| src.clone())
+    }
+
     /// `src` (item `item`) as the monitors show it: once [`DAMAGED_AFTER`] of its video frames in a
     /// row fail to decode or read (a damaged file), its failing frames show the unreadable slate
     /// instead of nothing, until a frame decodes again (#626, follow-up to #762). Only for preview:
@@ -1206,6 +1221,19 @@ impl filmcraft_render::SourceProvider for PoolProvider {
     }
     fn full_res_source(&self, item: ItemId) -> Option<SharedSource> {
         self.source_at(item, true)
+    }
+    /// The original first: it is resolved before anything else is asked, which records it missing or
+    /// unreadable when it is. Only then, and only for the monitors, its current proxy stands in for it,
+    /// as it is: an original that resolves to a slate is a source like any other, so `None` is not
+    /// the sign. Exports, previews and jobs read the original only.
+    fn stage_source(&self, item: ItemId) -> Option<filmcraft_render::StageSource> {
+        let original = self.source_at(item, true)?;
+        if !self.full_res
+            && let Some(proxy) = self.pool.proxy_standing_in(&self.project, item, &*self.services, true)
+        {
+            return Some(filmcraft_render::StageSource::Bypassed(proxy));
+        }
+        Some(filmcraft_render::StageSource::Original(original))
     }
 }
 

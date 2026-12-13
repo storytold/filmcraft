@@ -56,6 +56,31 @@ pub trait SourceProvider: Sync {
     fn full_res_source(&self, item: ItemId) -> Option<SharedSource> {
         self.source(item)
     }
+    /// What a clip that a deinterlacing stage works on is read from (see [`StageSource`]). Providers
+    /// without proxies need not override it.
+    fn stage_source(&self, item: ItemId) -> Option<StageSource> {
+        self.full_res_source(item).map(StageSource::Original)
+    }
+}
+
+/// What a clip whose frames a deinterlacing stage works on is read from.
+pub enum StageSource {
+    /// The original at full resolution: the stage runs.
+    Original(SharedSource),
+    /// The original can't be read and the monitors show its proxy instead, as it is: the stage is
+    /// bypassed (a proxy's fields are gone).
+    Bypassed(SharedSource),
+}
+
+/// The source a clip's frames come from and the stage that runs on them (`None`: none, or bypassed).
+pub(crate) fn clip_source(project: &Project, item: &TrackItem, sources: &dyn SourceProvider) -> Option<(SharedSource, Option<deinterlace::Stage>)> {
+    match deinterlace::stage_for(project, item) {
+        None => Some((sources.source(item.item)?, None)),
+        Some(stage) => match sources.stage_source(item.item)? {
+            StageSource::Original(src) => Some((src, Some(stage))),
+            StageSource::Bypassed(src) => Some((src, None)),
+        },
+    }
 }
 
 impl<F: Fn(ItemId) -> Option<SharedSource> + Sync> SourceProvider for F {
@@ -628,7 +653,7 @@ pub(crate) fn item_layer_ex(
         && !item.effect("opacity").is_some_and(|e| e.enabled && !e.masks.is_empty());
     let mut fetched = None;
     if allow_region && plain_media {
-        let (src, frame, n) = media_frame(project, item, t, sources, want, src_size)?;
+        let (src, frame, n, stage) = media_frame(project, item, t, sources, want, src_size)?;
         let (lw, lh) = frame.decimated_size(n);
         let px_scale = lw as f32 / src_size.0.max(1) as f32;
         let m =
@@ -641,10 +666,10 @@ pub(crate) fn item_layer_ex(
             }
         }
         // anything else takes the general path below, with the frame already fetched
-        fetched = Some((src, frame, n));
+        fetched = Some((src, frame, n, stage));
     }
     let mut layer = match fetched {
-        Some((src, frame, n)) => media_image(project, seq, item, t, MediaFrame { src: &src, frame: &frame, n }, want),
+        Some((src, frame, n, stage)) => media_image(project, seq, item, t, MediaFrame { src: &src, frame: &frame, n, stage }, want),
         None => base_layer(project, seq, item, t, opts, sources, want)?,
     };
     let px_scale = layer.w as f32 / src_size.0.max(1) as f32;
@@ -707,22 +732,18 @@ fn plain_layer(frame: &Arc<VideoFrame>, n: usize, opacity: f32, blend: Blend) ->
     }
 }
 
-/// The source frame of a media clip at timeline `t` (at `want` of its size, or full size when the
-/// clip is deinterlaced by Field Options), and the decimation to convert it with.
-fn media_frame(
-    project: &Project,
-    item: &TrackItem,
-    t: Tick,
-    sources: &dyn SourceProvider,
-    want: f32,
-    src_size: (u32, u32),
-) -> Option<(SharedSource, Arc<VideoFrame>, usize)> {
-    // A deinterlaced clip is read at full resolution: a proxy has half the rows, and its fields are gone
-    let stage = deinterlace::stage_for(project, item);
-    let src = if stage.is_some() { sources.full_res_source(item.item)? } else { sources.source(item.item)? };
+/// A media clip's source frame at timeline `t` (at `want` of its size, or full size when the clip is
+/// deinterlaced by Field Options), with the source and the stage that made it, and the decimation to
+/// convert it with.
+type SourceFrame = (SharedSource, Arc<VideoFrame>, usize, Option<deinterlace::Stage>);
+
+fn media_frame(project: &Project, item: &TrackItem, t: Tick, sources: &dyn SourceProvider, want: f32, src_size: (u32, u32)) -> Option<SourceFrame> {
+    // A deinterlaced clip is read at full resolution: a proxy has half the rows, and its fields are
+    // gone. With the original missing the monitors show the proxy as it is, without the stage.
+    let (src, stage) = clip_source(project, item, sources)?;
     let frame = deinterlace::fetch(&src, video_source_time(item, t, src.info().frame_rate()), want, stage.as_ref()).ok()?;
     let n = decimation(frame.width as f32, src_size.0 as f32 * want);
-    Some((src, frame, n))
+    Some((src, frame, n, stage))
 }
 
 /// The media time to ask a source for the video frame a clip shows at timeline `t`. A reversed
@@ -744,15 +765,17 @@ struct MediaFrame<'a> {
     src: &'a SharedSource,
     frame: &'a VideoFrame,
     n: usize,
+    /// The stage the frame was made with: the next frame of an interpolated pair gets it too.
+    stage: Option<deinterlace::Stage>,
 }
 
 /// The linear image of a media clip's `frame`, colour managed, and blended (or, with Optical Flow,
 /// motion interpolated) with the next frame when the clip's speed asks for it.
 fn media_image(project: &Project, seq: &Sequence, item: &TrackItem, t: Tick, mf: MediaFrame<'_>, want: f32) -> Image {
-    let MediaFrame { src, frame, n } = mf;
+    let MediaFrame { src, frame, n, stage } = mf;
     let img = colorman::decode(project, item.item, frame, n, &seq.settings.color);
     match media_interpolation(item, t, src, seq.settings.frame_rate) {
-        Some((next_time, wgt)) => match deinterlace::fetch(src, next_time, want, deinterlace::stage_for(project, item).as_ref()) {
+        Some((next_time, wgt)) => match deinterlace::fetch(src, next_time, want, stage.as_ref()) {
             Ok(f2) if f2.width == frame.width && f2.height == frame.height => {
                 let b = colorman::decode(project, item.item, &f2, n, &seq.settings.color);
                 if item.time_interpolation == filmcraft_project::TimeInterpolation::OpticalFlow { flow::interpolate(&img, &b, wgt) } else { img.lerp(&b, wgt) }
@@ -781,8 +804,8 @@ pub(crate) fn base_layer(
     let pi = project.item(item.item)?;
     Some(match &pi.kind {
         ItemKind::Media(_) | ItemKind::Subclip { .. } => {
-            let (src, frame, n) = media_frame(project, item, t, sources, want, src_size)?;
-            media_image(project, seq, item, t, MediaFrame { src: &src, frame: &frame, n }, want)
+            let (src, frame, n, stage) = media_frame(project, item, t, sources, want, src_size)?;
+            media_image(project, seq, item, t, MediaFrame { src: &src, frame: &frame, n, stage }, want)
         }
         ItemKind::Sequence(nested) => {
             let sub = RenderOptions { scale: want, effects: opts.effects, depth: opts.depth + 1, captions: false, working_output: true };

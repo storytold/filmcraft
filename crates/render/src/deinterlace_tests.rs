@@ -208,6 +208,44 @@ fn deinterlaced_clips_read_the_original_not_the_proxy() {
     assert_eq!(at(&p, &provider).px, at(&p, &provider.full).px);
 }
 
+/// The original is missing: the provider hands the clip's proxy over to be shown as it is.
+struct MissingOriginal {
+    proxy: SharedSource,
+}
+
+impl SourceProvider for MissingOriginal {
+    fn source(&self, _item: ItemId) -> Option<SharedSource> {
+        Some(self.proxy.clone())
+    }
+    fn full_res_source(&self, _item: ItemId) -> Option<SharedSource> {
+        None
+    }
+    fn stage_source(&self, _item: ItemId) -> Option<StageSource> {
+        Some(StageSource::Bypassed(self.proxy.clone()))
+    }
+}
+
+#[test]
+fn a_bypassed_stage_shows_the_proxy_as_it_is() {
+    let (mut p, seq, clip, map) = setup(Some(FieldOrder::UpperFirst));
+    let (item, info) = map.0.iter().next().map(|(item, src)| (*item, src.info().clone())).unwrap();
+    // a proxy that combs, so that running the stage on it would show
+    let proxy: SharedSource = Arc::new(Interlaced { info });
+    let as_is = SourceMap(std::iter::once((item, proxy.clone())).collect());
+    let provider = MissingOriginal { proxy };
+    let render_at = |p: &Project, provider: &dyn SourceProvider| render_sequence(p, seq, Tick(1000), RenderOptions::default(), provider);
+    let plan_at = |p: &Project, provider: &dyn SourceProvider| {
+        plan::execute_cpu(&plan::plan_frame(p, seq, Tick(1000), RenderOptions::default(), plan::DeviceCaps::ALL, provider))
+    };
+    let (plain, plain_plan) = (render_at(&p, &as_is), plan_at(&p, &as_is));
+    always_deinterlace(&mut p, seq, clip, false);
+    assert_ne!(render_at(&p, &as_is).px, plain.px, "setup: the stage changes the combed proxy where the original is there");
+    assert_ne!(plan_at(&p, &as_is).px, plain_plan.px, "setup: and in the frame plan");
+    // the original missing, its proxy shown: no stage, in the render and in the plan
+    assert_eq!(render_at(&p, &provider).px, plain.px, "the proxy as it is");
+    assert_eq!(plan_at(&p, &provider).px, plain_plan.px, "the proxy as it is, in the frame plan");
+}
+
 #[test]
 fn a_clip_whose_media_has_no_video_gets_no_stage() {
     let (mut p, seq, clip, _map) = setup(Some(FieldOrder::UpperFirst));

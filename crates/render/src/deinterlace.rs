@@ -263,6 +263,8 @@ pub enum Note {
     OrderProgressive(Field),
     /// Field Options ▸ Flicker Removal is stored but nothing applies it yet.
     FlickerRemovalNotApplied,
+    /// The original is missing, so the monitors show the clip's proxy as it is.
+    ProxyShownOriginalMissing,
 }
 
 impl Note {
@@ -277,6 +279,9 @@ impl Note {
             Note::OrderAssumed(f) => format!("Field order: {} (assumed: the media does not say).", f.label()),
             Note::OrderProgressive(f) => format!("Field order: {} (the media says it is progressive).", f.label()),
             Note::FlickerRemovalNotApplied => "Flicker Removal is not applied yet.".into(),
+            Note::ProxyShownOriginalMissing => {
+                "Not deinterlaced in the monitors: the original media is missing, so its proxy is shown as it is. Export reads the original.".into()
+            }
         }
     }
 }
@@ -291,7 +296,18 @@ pub struct Status {
     pub field_order: Field,
     /// The order is a guess: the media is progressive or doesn't say.
     pub assumed: bool,
+    /// The monitors show the clip's proxy as it is, the original being missing: the stage doesn't run
+    /// there ([`Self::bypassed_for_proxy`]). Export still reads the original.
+    pub bypassed: bool,
     pub notes: Vec<Note>,
+}
+
+impl Status {
+    /// Says that the monitors show the proxy of a clip whose original is missing, without the stage.
+    pub fn bypassed_for_proxy(&mut self) {
+        self.bypassed = true;
+        self.notes.push(Note::ProxyShownOriginalMissing);
+    }
 }
 
 /// The status of `item`'s deinterlacing.
@@ -304,11 +320,11 @@ pub fn status(project: &Project, item: &TrackItem, opened: Option<&MediaInfo>) -
         notes.push(Note::FlickerRemovalNotApplied);
     }
     let Some(p) = params_of(item) else {
-        return Status { active: false, origin: None, field_order: Field::Upper, assumed: false, notes };
+        return Status { active: false, origin: None, field_order: Field::Upper, assumed: false, bypassed: false, notes };
     };
     if !shows_media(project, item) {
         notes.push(Note::VideoClipsOnly);
-        return Status { active: false, origin: Some(p.origin), field_order: Field::Upper, assumed: false, notes };
+        return Status { active: false, origin: Some(p.origin), field_order: Field::Upper, assumed: false, bypassed: false, notes };
     }
     let media = media_order(recorded_order(project, item), opened);
     let (field_order, assumed) = dominant_field(p.order, media, item.field_options.is_some_and(|f| f.reverse_field_dominance));
@@ -322,7 +338,7 @@ pub fn status(project: &Project, item: &TrackItem, opened: Option<&MediaInfo>) -
             (true, _) => Note::OrderAssumed(field_order),
         });
     }
-    Status { active: true, origin: Some(p.origin), field_order, assumed, notes }
+    Status { active: true, origin: Some(p.origin), field_order, assumed, bypassed: false, notes }
 }
 
 // ---------------------------------------------------------------------------------------------

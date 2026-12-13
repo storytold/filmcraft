@@ -380,6 +380,15 @@ impl filmcraft_render::SourceProvider for JobProvider {
         let s = self.inner.pool.monitor_source(item, self.inner.full_res_source(item)?);
         Some(Arc::new(TimedSource(s, item)))
     }
+    /// The original, or its proxy as it is when the original is missing (a deinterlaced clip), shown and
+    /// timed like [`Self::source`].
+    fn stage_source(&self, item: ItemId) -> Option<filmcraft_render::StageSource> {
+        let show = |s: filmcraft_media::SharedSource| -> filmcraft_media::SharedSource { Arc::new(TimedSource(self.inner.pool.monitor_source(item, s), item)) };
+        Some(match self.inner.stage_source(item)? {
+            filmcraft_render::StageSource::Original(s) => filmcraft_render::StageSource::Original(show(s)),
+            filmcraft_render::StageSource::Bypassed(s) => filmcraft_render::StageSource::Bypassed(show(s)),
+        })
+    }
 }
 
 /// A GPU frame plan with its layers' texel conversions already done (off the UI thread).

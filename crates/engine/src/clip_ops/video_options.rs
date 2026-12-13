@@ -166,10 +166,15 @@ pub fn deinterlace_status(s: &Session, clip: ClipId) -> Option<Value> {
     // (never when the project opens).
     let opened =
         filmcraft_render::deinterlace::needs_opened_info(&s.project, item).then(|| s.media.full_res_source(&s.project, item.item, &*s.services)).flatten();
-    let st = filmcraft_render::deinterlace::status(&s.project, item, opened.as_ref().map(|o| o.info()));
+    let mut st = filmcraft_render::deinterlace::status(&s.project, item, opened.as_ref().map(|o| o.info()));
+    // the original is missing and its proxy is what the monitors show: the stage doesn't run there
+    if st.active && s.media.proxy_standing_in(&s.project, item.item, &*s.services, true).is_some() {
+        st.bypassed_for_proxy();
+    }
     Some(json!({
         "clip": clip.0,
         "active": st.active,
+        "bypassed": st.bypassed,
         "source": st.origin.map(|o| match o {
             filmcraft_render::deinterlace::Origin::FieldOptions => "fieldOptions",
         }),
