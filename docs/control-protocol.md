@@ -164,6 +164,13 @@ proxies (`media.createProxies`, `media.attachProxies`, `media.toggleProxies`, `p
 (`project.ingestSettings`) and the Project Manager (`file.projectManager`, `pm.*`).
 
 **Moving clips**: `timeline.move {moves: [{clip, track, time}], insert?, linked?, captions?}` → `{moved: [clip ids]}`.
+Send the move through the control channel’s `engine.execute` method with `timeline.move` as the command.
+For example, to move clip 12 to frame 48 on V2:
+
+```json
+{"id": 2, "method": "engine.execute", "params": {"command": "timeline.move", "params": {"moves": [{"clip": 12, "track": "V2", "time": {"frame": 48}}]}}}
+```
+
 `time` is ticks or a time object at the sequence rate (`{"seconds": 2}`, `{"frame": 48}`, `{"timecode": "00:00:02:00"}`),
 and an entry without a `clip`, `track` or `time` is refused by its index. With Linked Selection on (the default; `linked` overrides the toggle for one call) the linked
 partners of a listed clip that are not listed themselves move by the same time offset and stay on
