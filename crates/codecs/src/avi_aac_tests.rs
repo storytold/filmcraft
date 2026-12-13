@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use craft_media::avi::{AudioSpec, AudioTiming, AviWriter, MuxOptions, StreamSpec, WaveFormat};
 use filmcraft_media::MediaSource;
+use filmcraft_time::Tick;
 
 use crate::AviSource;
 use crate::audio_timing_tests::{aac, continuous};
@@ -111,6 +112,21 @@ fn a_packet_waits_for_the_packet_before_it_being_fetched() {
     assert!(filmcraft_media::pending::take(), "the fetch is left for the caller to retry");
     assert_eq!(read(&src, 6).unwrap(), read(&whole, 6).unwrap(), "the decoder follows on from the last packet decoded");
     assert_eq!(read(&src, 20).unwrap(), read(&whole, 20).unwrap(), "primed with the packet before");
+}
+
+/// An AAC stream lasts as long as its access units, a lone one included: 1024 samples each, 2048
+/// at HE-AAC's output rate.
+#[test]
+fn an_aac_stream_lasts_as_long_as_its_access_units() {
+    let (asc, units) = aac(48_000);
+    for n in [1, 3] {
+        let src = avi(0xFF, 48_000, 2, &asc, &units[..n]);
+        assert_eq!(src.info().duration, Tick::from_rational(1024 * n as i64, 1, 48_000), "access units: {n}");
+    }
+    let he = [0x2B, 0x92, 0x08, 0x00];
+    let (_, units) = aac(22_050);
+    let src = avi(0xFF, 22_050, 2, &he, &units[..1]);
+    assert_eq!(src.info().duration, Tick::from_rational(2048, 1, 44_100), "one HE-AAC access unit");
 }
 
 /// HE-AAC plays at its output rate, twice its core's, each access unit 2048 samples there.

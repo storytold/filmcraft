@@ -618,7 +618,12 @@ impl AviSource {
             .zip(&audio_streams)
             .filter_map(|(a, i)| {
                 let last = a.starts.last()?;
-                let tail = a.starts.len().checked_sub(2).and_then(|k| a.starts.get(k)).map_or(0, |p| last - p);
+                let tail = match &a.codec {
+                    // every access unit is as long, the last too, even when it is the only one
+                    ACodec::Aac { frame, .. } => *frame,
+                    // otherwise the last packet is taken to last as long as the one before it
+                    _ => a.starts.len().checked_sub(2).and_then(|k| a.starts.get(k)).map_or(0, |p| last - p),
+                };
                 Some(Tick::from_rational(last + tail, 1, i64::from(i.sample_rate)))
             })
             .max()
