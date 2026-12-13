@@ -2839,9 +2839,7 @@ fn a_proxy_made_while_a_replacements_read_is_held_carries_the_replacements_start
             s.execute("media.refreshChanged", json!({})).unwrap();
         }
         if note_kept {
-            let mut p = (*s.project).clone();
-            p.item_mut(item).unwrap().metadata.insert(crate::clip_ops::FILE_TC.to_string(), saved_start.to_string());
-            s.project = std::sync::Arc::new(p);
+            keep_an_older_note(&mut s, item, saved_start);
         }
         assert_eq!(s.project.item(item).unwrap().as_media().unwrap().info.start_timecode, Some(saved_start), "{what}: the project saves the original's start");
         s.execute("media.attachProxies", json!({"item": item.0, "path": px.to_string_lossy()})).unwrap();
@@ -2873,6 +2871,13 @@ fn a_proxy_made_while_a_replacements_read_is_held_carries_the_replacements_start
     }
 }
 
+/// Leaves `item` as an older version did whose Modify Timecode kept `start`, the own start of a file
+/// that was then read anew or replaced with another.
+fn keep_an_older_note(s: &mut Session, item: ItemId, start: i64) {
+    let p = std::sync::Arc::make_mut(&mut s.project);
+    p.item_mut(item).unwrap().metadata.insert(crate::clip_ops::FILE_TC.to_string(), start.to_string());
+}
+
 /// Dates the file at `path` `secs` seconds from now, as a later write of it would.
 fn date_later(path: &std::path::Path, secs: u64) {
     let later = std::time::SystemTime::now() + std::time::Duration::from_secs(secs);
@@ -2881,7 +2886,8 @@ fn date_later(path: &std::path::Path, secs: u64) {
 
 /// A proxy carries the start Modify Timecode set, counted at the rate the footage is interpreted
 /// at, as it was typed. Once the file is read anew, which puts the file's own start back, a proxy
-/// carries that one, counted at the file's rate and carried over to the footage's.
+/// carries that one, counted at the file's rate and carried over to the footage's. So it does where
+/// an older version still keeps the start of a file it was linked to before.
 #[test]
 fn a_proxy_carries_a_start_modify_timecode_set_until_the_file_is_read_anew() {
     use filmcraft_time::FrameRate;
@@ -2901,6 +2907,9 @@ fn a_proxy_carries_a_start_modify_timecode_set_until_the_file_is_read_anew() {
     s.execute("media.refreshChanged", json!({})).unwrap();
     assert_eq!(s.project.item(item).unwrap().as_media().unwrap().info.start_timecode, Some(86_400), "the file's own start is back");
     assert_eq!(made_proxys_start(&mut s, item), Some(90_000), "one hour, the file's own start, at 25 fps");
+
+    keep_an_older_note(&mut s, item, 100);
+    assert_eq!(made_proxys_start(&mut s, item), Some(90_000), "the same, with a start kept of another file");
 }
 
 /// A command that makes a master clip of another gives it the start Modify Timecode set on that one.
@@ -2936,11 +2945,13 @@ fn made_proxys_start(s: &mut Session, item: ItemId) -> Option<i64> {
 }
 
 /// Modify Timecode's reset brings back the start of the file it was set on. Once that file is read
-/// anew or another is linked, the item has that file's own start, and a reset leaves it alone.
+/// anew or another is linked, the item has that file's own start, and a reset leaves it alone. So it
+/// does on a duplicate, and in a project of an older version, which still keeps the first file's.
+/// Only where the file can't be read is what was kept all there is.
 #[test]
 fn a_modify_timecode_reset_never_brings_back_the_start_of_a_file_since_replaced() {
     use filmcraft_time::FrameRate;
-    for linked in [false, true] {
+    for (linked, older_version) in [(false, false), (true, false), (true, true)] {
         let root = temp_root("modified-start-replaced");
         let (a, b) = (root.join("a.mxf"), root.join("b.mxf"));
         make_mxf(&a, FrameRate::FPS_25, 100, false, 1);
@@ -2955,10 +2966,22 @@ fn a_modify_timecode_reset_never_brings_back_the_start_of_a_file_since_replaced(
             date_later(&a, 2);
             s.execute("media.refreshChanged", json!({})).unwrap();
         }
-        let start = |s: &Session| s.project.item(item).unwrap().as_media().unwrap().info.start_timecode;
-        assert_eq!(start(&s), Some(300), "linked {linked}: the new file's own start");
+        if older_version {
+            keep_an_older_note(&mut s, item, 100);
+        }
+        s.execute("project.select", json!({"items": [item.0]})).unwrap();
+        let made = s.execute("edit.duplicate", json!({})).unwrap()["items"][0].as_u64().unwrap();
+        for id in [item, ItemId(made)] {
+            let start = |s: &Session| s.project.item(id).unwrap().as_media().unwrap().info.start_timecode;
+            assert_eq!(start(&s), Some(300), "linked {linked}, older {older_version}: the new file's own start");
+            s.execute("clip.modifyTimecode", json!({"item": id.0, "reset": true})).unwrap();
+            assert_eq!(start(&s), Some(300), "linked {linked}, older {older_version}: after a reset");
+        }
+
+        s.execute("clip.modifyTimecode", json!({"item": item.0, "timecode": "01:02:03:04"})).unwrap();
+        std::fs::remove_file(if linked { &b } else { &a }).unwrap();
         s.execute("clip.modifyTimecode", json!({"item": item.0, "reset": true})).unwrap();
-        assert_eq!(start(&s), Some(300), "linked {linked}: after a reset");
+        assert_eq!(s.project.item(item).unwrap().as_media().unwrap().info.start_timecode, Some(300), "linked {linked}, older {older_version}: offline");
     }
 }
 

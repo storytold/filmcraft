@@ -217,7 +217,8 @@ pub(super) fn audio_channels(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 /// The metadata field in which Modify Timecode keeps the file's own start while the item has the one
-/// the user set ("none": the file has none).
+/// the user set ("none": the file has none). A project saved by an older version can still hold it
+/// after a read anew or a relink, so what it says may be of a file the item no longer uses.
 pub(crate) const FILE_TC: &str = "File Timecode";
 
 /// Gives `it` what a file says that was read anew or linked. Its start is then that file's own, so
@@ -238,11 +239,11 @@ pub(crate) fn copy_file_tc(p: &mut Project, from: ItemId, copy: ItemId) {
     }
 }
 
-/// Whether the start `it` has is one the user set with Modify Timecode. A project saved by an older
-/// version can still hold [`FILE_TC`] after a read anew put the file's own start back.
-pub(crate) fn start_set_by_hand(it: &ProjectItem) -> bool {
+/// Whether the start `it` has is one the user set with Modify Timecode, where its file's own is
+/// `file_start`. It isn't one that [`FILE_TC`] or the file says too.
+pub(crate) fn start_set_by_hand(it: &ProjectItem, file_start: Option<i64>) -> bool {
     let start = it.as_media().and_then(|m| m.info.start_timecode);
-    it.metadata.get(FILE_TC).is_some_and(|own| own.parse().ok() != start)
+    start != file_start && it.metadata.get(FILE_TC).is_some_and(|own| own.parse().ok() != start)
 }
 
 pub(super) fn modify_timecode(s: &mut Session, p: &Value) -> Result<Value> {
@@ -266,15 +267,18 @@ pub(super) fn modify_timecode(s: &mut Session, p: &Value) -> Result<Value> {
     if frame.is_some_and(|f| f < 0) {
         return Err(bad("clip.modifyTimecode", "timecode must not be negative"));
     }
+    // The file says its own start; what was kept of it is for one that can't be opened.
+    let opened = if reset { s.media.open_copy(&s.project, item, &*s.services, s.media.last_change()).ok() } else { None };
+    let file_start = opened.map(|(src, _)| src.info().start_timecode);
     let r = s.edit("Modify Timecode", |pr, _| {
         let it = pr.item_mut(item).ok_or_else(|| bad("clip.modifyTimecode", "no such item"))?;
         let cur = it.as_media().and_then(|m| m.info.start_timecode);
         if reset {
-            // back to the file's own timecode ("none" = the file had none)
-            if let Some(orig) = it.metadata.remove(FILE_TC)
+            let kept = it.metadata.remove(FILE_TC).map(|own| own.parse().ok());
+            if let Some(own) = file_start.or(kept)
                 && let Some(m) = it.as_media_mut()
             {
-                m.info.start_timecode = orig.parse::<i64>().ok();
+                m.info.start_timecode = own;
             }
         } else if let Some(f) = frame {
             it.metadata.entry(FILE_TC.to_string()).or_insert_with(|| cur.map(|c| c.to_string()).unwrap_or_else(|| "none".into()));

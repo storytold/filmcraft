@@ -153,7 +153,8 @@ fn transcode_with_file(
     // The timecode is the opened file's, as the pictures are: the stored one may be of a file that
     // another has replaced since. A start set with Modify Timecode stays, counted at the clip's
     // rate, as it was typed.
-    let (timed, timed_rate) = if crate::clip_ops::start_set_by_hand(source) { (info, rate) } else { (src.info(), src.info().frame_rate()) };
+    let by_hand = crate::clip_ops::start_set_by_hand(source, src.info().start_timecode);
+    let (timed, timed_rate) = if by_hand { (info, rate) } else { (src.info(), src.info().frame_rate()) };
     let (file_start, drop_frame) = (timed.start_timecode, timed.drop_frame_timecode);
     let mut st = SequenceSettings::default();
     if let Some(v) = &info.video {
