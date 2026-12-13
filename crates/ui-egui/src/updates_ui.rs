@@ -355,12 +355,12 @@ mod tests {
     #[test]
     #[cfg(not(target_arch = "wasm32"))]
     fn translate_follows_the_interface_language() {
+        let _english = crate::i18n::English::hold();
         crate::i18n::set_lang(&egui::Context::default(), crate::i18n::code_lang("de").unwrap());
         assert_eq!(translate("{panel} — coming in a later milestone", &[("panel", "Titel")]), "Titel – kommt in einem späteren Meilenstein");
         let missing = "The update could not be installed: {reason}";
         assert_eq!(translate(missing, &[("reason", "disk full")]), "The update could not be installed: disk full");
         assert!(update_texts().contains(&"Check for Updates…"));
-        crate::i18n::set_lang(&egui::Context::default(), craft::i18n::Lang::EN);
     }
 
     /// The check result dialog's title and its up-to-date message in French come from the rows the
@@ -368,6 +368,7 @@ mod tests {
     #[test]
     #[cfg(not(target_arch = "wasm32"))]
     fn up_to_date_dialog_is_french() {
+        let _english = crate::i18n::English::hold();
         fn texts(shape: &egui::Shape, out: &mut Vec<String>) {
             match shape {
                 egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| texts(shape, out)),
@@ -391,7 +392,6 @@ mod tests {
             shown = Vec::new();
             output.shapes.iter().for_each(|clipped| texts(&clipped.shape, &mut shown));
         }
-        crate::i18n::set_lang(&egui::Context::default(), craft::i18n::Lang::EN);
         assert!(shown.iter().any(|text| text == "Rechercher les mises à jour"), "title in French: {shown:?}");
         assert!(
             shown.iter().any(|text| text.contains("est actuellement la version la plus récente disponible") && text.contains("1.2.3")),
@@ -404,6 +404,7 @@ mod tests {
     #[test]
     #[cfg(not(target_arch = "wasm32"))]
     fn open_check_dialog_follows_a_language_change() {
+        let _english = crate::i18n::English::hold();
         let ctx = egui::Context::default();
         let mut rt = Runtime { manual_window_open: true, status_override: Some(Status::UpToDate), ..Runtime::default() };
         crate::i18n::set_lang(&ctx, crate::i18n::code_lang("fr").unwrap());
@@ -411,7 +412,6 @@ mod tests {
         let french = rt.words_generation;
         crate::i18n::set_lang(&ctx, crate::i18n::code_lang("de").unwrap());
         sync_check_dialog(&mut rt);
-        crate::i18n::set_lang(&ctx, craft::i18n::Lang::EN);
         assert_ne!(rt.words_generation, french, "the words were resolved again");
         assert!(rt.dialogs.get::<UpdateCheckDialog>().is_some(), "same dialog stays open");
     }
