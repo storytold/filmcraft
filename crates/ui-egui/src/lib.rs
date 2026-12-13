@@ -428,6 +428,8 @@ pub struct FilmcraftApp {
     /// the panels have drawn, so they are imported next frame.
     window_files: Vec<craft::ui::runtime::drag::OsFile>,
     timeline_view_last: Option<filmcraft_engine::project::SequenceView>,
+    /// The Timeline's setup as it is in its file (see `keep_timeline_setup`); `None` before it is read.
+    timeline_setup: Option<state::TimelineSetup>,
     pub fps: f32,
     last_time: f64,
     pub tl: panels::timeline::TlState,

@@ -301,6 +301,39 @@ fn the_layout_in_use_at_close_comes_back_without_saving() {
     let _ = std::fs::remove_dir_all(&data);
 }
 
+/// The Timeline comes back after a restart as the user set it up: the line between video and audio, the headers'
+/// width, the track heights a new sequence opens with, and what the wrench menu shows.
+#[test]
+fn the_timeline_comes_back_as_it_was_set_up() {
+    let data = data_dir("timeline");
+    let mut d = Driver::launch(&data);
+    d.ok("ui.set", json!({"timeline": {"videoTrackHeight": 44.0, "audioTrackHeight": 88.0}}));
+    {
+        let tv = &mut d.app().ui.timeline;
+        (tv.split, tv.header_w, tv.show_thumbnails, tv.show_waveforms) = (0.25, 240.0, false, false);
+    }
+    d.frames(3);
+    drop(d);
+
+    let mut d = Driver::launch(&data);
+    d.frames(3);
+    let tv = &d.app().ui.timeline;
+    assert_eq!((tv.split, tv.header_w, tv.show_thumbnails, tv.show_waveforms, tv.show_video_names), (0.25, 240.0, false, false, true));
+    assert_eq!((tv.video_track_h, tv.audio_track_h), (44.0, 88.0));
+    drop(d);
+
+    // a damaged or edited file never gives a Timeline that cannot be used
+    for text in ["not json", r#"{"split": 7.0, "headerWidth": -3.0, "videoTrackHeight": 1e9, "audioTrackHeight": null}"#, r#"{"split": "x"}"#] {
+        std::fs::write(data.join("timeline.json"), text).unwrap();
+        let mut d = Driver::launch(&data);
+        d.frames(3);
+        let tv = &d.app().ui.timeline;
+        assert!((0.0..=1.0).contains(&tv.split) && (100.0..=1000.0).contains(&tv.header_w), "{text}: {} {}", tv.split, tv.header_w);
+        assert!((8.0..=600.0).contains(&tv.video_track_h) && (8.0..=600.0).contains(&tv.audio_track_h), "{text}");
+    }
+    let _ = std::fs::remove_dir_all(&data);
+}
+
 /// A window closed before its first frame has not brought the workspace back yet: what the last
 /// launch remembered stays, not the default workspace's layout.
 #[test]
