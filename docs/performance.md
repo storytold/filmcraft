@@ -1113,7 +1113,7 @@ Reported on Windows: the Timeline playhead felt laggy and jumped on every click 
 empty sequence too. The Timeline UI is not the cost (~3 ms a pass, below); the stalls were audio
 device opens on the UI thread.
 
-`ScrubAudio` plays a grain while the playhead moves with a button held (default on,
+`ScrubAudio` plays a grain while the playhead moves with a button held (on by default then,
 `audio.scrubAudio`), and `scrub_playhead` called `app.stop()` on every press. The press path runs
 twice in one drag, so the stream the first grain had just opened was torn down two frames later and
 opened again. `CpalOut::config` also listed `supported_output_configs()` on every open, even when
