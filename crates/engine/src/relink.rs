@@ -281,7 +281,7 @@ pub fn check_candidate(s: &Session, item: ItemId, path: &str, o: &MatchOptions) 
         }
     };
     if c.problems.is_empty() {
-        match s.media.open_input(path, input) {
+        match s.media.open_input(path, input).and_then(crate::dolby_vision::showable) {
             Ok(src) => {
                 let info = src.info().clone();
                 let fd = m.info.frame_rate().frame_duration();
@@ -554,10 +554,13 @@ pub fn relink(s: &mut Session, p: &Value) -> Result<Value> {
     if c.source.is_none() {
         // Forced past a failed check: the file was never opened for its properties, so do it now
         // and let the item take the new file's own info instead of keeping the old file's, and
-        // what that open read as its record.
-        let Ok((src, record)) = s.media.open_file_recorded(&path, &*s.services, crate::media_pool::Identify::IfReadable) else {
-            return Err(EngineError::Other(format!("{path} can't be opened")));
-        };
+        // what that open read as its record. A file FilmCraft can't show is refused as the check
+        // refuses it, saying why.
+        let (src, record) = s
+            .media
+            .open_file_recorded(&path, &*s.services, crate::media_pool::Identify::IfReadable)
+            .and_then(|(src, record)| Ok((crate::dolby_vision::showable(src)?, record)))
+            .map_err(|e| EngineError::Other(format!("{path} can't be opened: {e}")))?;
         c.info = Some(src.info().clone());
         c.source = Some(src);
         c.record = Some(record);

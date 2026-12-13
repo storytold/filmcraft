@@ -462,6 +462,7 @@ fn start_job(s: &mut Session, label: String, work: Vec<(ItemId, ReservedOutput, 
         crate::media_queue::MEDIA_JOBS.ticket()
     };
     let (pool, project, services) = (s.media.clone(), s.project.clone(), s.services.clone());
+    let as_of = pool.last_change();
     let waiting = job.progress.clone();
     let run = move || {
         let t0 = web_time::Instant::now();
@@ -478,7 +479,7 @@ fn start_job(s: &mut Session, label: String, work: Vec<(ItemId, ReservedOutput, 
             let out = output.path().to_string_lossy().into_owned();
             // its own copy of the file, opened here rather than on the main thread, so the
             // monitors keep their decoder; with the file it reads, which the output is made from
-            let (src, origin) = match pool.open_copy(&project, item, &*services) {
+            let (src, origin) = match pool.open_copy(&project, item, &*services, as_of) {
                 Ok(opened) => opened,
                 Err(e) => {
                     err = Some(format!("{name}: {e}"));
@@ -604,7 +605,7 @@ pub(crate) fn unchanged_since_start(p: &Project, out: &JobOutput, started: &[(It
 /// `source_duration`: the length a generated proxy has (the opened source's), when known; otherwise the clip's stored duration.
 fn check_proxy(s: &Session, item: ItemId, path: &str, source_duration: Option<Tick>) -> Result<()> {
     let (clip, _, name) = media_path(&s.project, item).ok_or_else(|| bad("media.attachProxies", format!("item {} is not file media", item.0)))?;
-    let src = s.media.open_file(path, &*s.services).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
+    let src = s.media.open_file(path, &*s.services).and_then(crate::dolby_vision::showable).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
     let pi = src.info();
     let fd = clip.info.frame_rate().frame_duration();
     let expected = source_duration.unwrap_or(clip.info.duration);

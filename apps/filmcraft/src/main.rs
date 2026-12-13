@@ -341,8 +341,13 @@ fn main() -> eframe::Result {
     let started = loop {
         let mut options = native_options(launch.control.port.is_some());
         // Before eframe creates the wgpu instance (e.g. no OpenGL on Windows, see graphics.rs).
+        let mode = lock_graphics(&graphics).mode();
         if let eframe::egui_wgpu::WgpuSetup::CreateNew(setup) = &mut options.wgpu_options.wgpu_setup {
-            apply_graphics(setup, lock_graphics(&graphics).mode());
+            apply_graphics(setup, mode);
+        }
+        #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+        if mode == Mode::Default {
+            graphics::enable_nvdec_vulkan(&mut options);
         }
         let app_created = Arc::new(AtomicBool::new(false));
         let creator = app_creator(launch.clone(), graphics.clone(), Arc::clone(&app_created), session_notice.clone(), os_requests.clone());
@@ -658,7 +663,13 @@ fn app_creator(
         if let Some(rs) = cc.wgpu_render_state.clone()
             && std::env::var_os("FILMCRAFT_CPU_COMPOSITE").is_none()
         {
+            #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+            let resident_nv12 = filmcraft_platform::nvdec::vulkan::install(&rs.device, &rs.queue);
             app.set_wgpu(rs);
+            #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+            if let Some(enabled) = resident_nv12 {
+                app.set_resident_nv12(enabled);
+            }
         }
         // Keep device selection available even when the default device is unavailable.
         // Settings ▸ Audio Hardware is applied on the first frame (`apply_prefs`).
