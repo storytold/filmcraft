@@ -692,6 +692,93 @@ mod tests {
         assert_eq!(after.ptl.level_idc, before.ptl.level_idc);
     }
 
+    /// An independent, test-local walk of the VPS sub-layer DPB fields, written from the
+    /// syntax (reserved 16 bits, PTL, ordering flag) rather than reusing the production
+    /// walker under test.
+    fn independent_vps_dpb(rbsp: &[u8]) -> Option<Vec<u32>> {
+        struct R<'a> {
+            data: &'a [u8],
+            pos: usize,
+        }
+        impl R<'_> {
+            fn bit(&mut self) -> Option<u32> {
+                let b = (self.data.get(self.pos / 8)? >> (7 - self.pos % 8)) & 1;
+                self.pos += 1;
+                Some(u32::from(b))
+            }
+            fn skip(&mut self, n: usize) -> Option<()> {
+                for _ in 0..n {
+                    self.bit()?;
+                }
+                Some(())
+            }
+            fn ue(&mut self) -> Option<u32> {
+                let mut zeros = 0usize;
+                while self.bit()? == 0 {
+                    zeros += 1;
+                    if zeros > 31 {
+                        return None;
+                    }
+                }
+                let mut v = 1u32;
+                for _ in 0..zeros {
+                    v = (v << 1) | self.bit()?;
+                }
+                Some(v - 1)
+            }
+        }
+        let mut r = R { data: rbsp, pos: 0 };
+        r.skip(4 + 2 + 6)?; // vps id, base-layer reserved, max_layers_minus1
+        let mut max_sub = 0usize;
+        for _ in 0..3 {
+            max_sub = (max_sub << 1) | r.bit()? as usize;
+        }
+        r.bit()?; // vps_temporal_id_nesting_flag
+        r.skip(16)?; // vps_reserved_0xffff_16bits
+        r.skip(96)?; // general PTL: 2+1+5+32 + 4 + 44 constraint bits + level 8
+        let (mut profile_present, mut level_present) = (Vec::new(), Vec::new());
+        for _ in 0..max_sub {
+            profile_present.push(r.bit()?);
+            level_present.push(r.bit()?);
+        }
+        for i in (0..max_sub).rev() {
+            if profile_present[i] == 1 {
+                r.skip(2)?;
+            }
+            if level_present[i] == 1 {
+                r.skip(8)?;
+            }
+        }
+        let all = r.bit()? == 1;
+        let mut values = Vec::new();
+        for _ in (if all { 0 } else { max_sub })..=max_sub {
+            values.push(r.ue()?);
+            r.ue()?;
+            r.ue()?;
+        }
+        Some(values)
+    }
+
+    #[test]
+    fn raised_vps_dpb_matches_independent_walk_and_sps() {
+        // The raised VPS read back by an independent walker (not the production one),
+        // paired with the raised SPS read by the strict parser.
+        let sps = raise_sps_dpb(&unhex(SPS));
+        let sps_count = Sps::parse(&filmcraft_bitstream::unescape_rbsp(sps.get(2..).unwrap())).unwrap().max_dec_pic_buffering;
+        let floor = sps_dpb_values(&sps).and_then(|v| v.into_iter().max()).unwrap_or(4).max(4);
+        for fixture in [VPS, "40010c01ffff016000000300b000000300000300b72c0c000003000400000300f3a0"] {
+            let vps = unhex(fixture);
+            let raised = raise_vps_dpb(&vps, floor);
+            let values = independent_vps_dpb(&filmcraft_bitstream::unescape_rbsp(raised.get(2..).unwrap())).expect("raised VPS walks independently");
+            assert!(
+                !values.is_empty() && values.iter().all(|&v| v + 1 >= sps_count),
+                "independent walk: every VPS DPB covers the raised SPS ({values:?} vs {sps_count})"
+            );
+        }
+        let replay = unhex("40010c01ffff016000000300b000000300000300b72c0c000003000400000300f3a0");
+        assert_eq!(independent_vps_dpb(&filmcraft_bitstream::unescape_rbsp(replay.get(2..).unwrap())), Some(vec![1]), "independent walk reads the signalled 1");
+    }
+
     #[test]
     fn raised_vps_dpb_on_a_low_buffering_vps() {
         // A VPS signalling DPB 1 (ffmpeg trace_headers on this Replay VPS:
