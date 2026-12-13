@@ -572,15 +572,24 @@ fn rtmd_fields_reject_drop_frame_skipped_labels() {
 }
 
 #[test]
-fn a_crop_starting_on_an_odd_row_swaps_the_fields() {
+fn an_interlaced_crop_keeps_the_fields_in_step() {
     use filmcraft_media::FieldOrder::{LowerFirst, Progressive, UpperFirst};
     // 720x486 with a centred 480-row aperture starts at row 3
-    assert_eq!(field_order_after_crop(UpperFirst, 3, false), LowerFirst);
-    assert_eq!(field_order_after_crop(LowerFirst, 3, false), UpperFirst);
-    // an even start keeps the order
-    assert_eq!(field_order_after_crop(UpperFirst, 2, false), UpperFirst);
-    // 4:2:0: the crop moves up to row 2, an even row, so nothing swaps
-    assert_eq!(field_order_after_crop(UpperFirst, 3, true), UpperFirst);
-    // no scan to swap
-    assert_eq!(field_order_after_crop(Progressive, 3, false), Progressive);
+    let at = |y| Region { x: 0, y, w: 720, h: 480 };
+    // 4:2:2: an even row keeps the fields
+    assert_eq!(field_aligned_crop(at(3), Some(UpperFirst), false).y, 2);
+    assert_eq!(field_aligned_crop(at(3), Some(LowerFirst), false).y, 2);
+    // 4:2:0: a whole chroma field row, so a multiple of 4
+    assert_eq!(field_aligned_crop(at(3), Some(UpperFirst), true).y, 0);
+    assert_eq!(field_aligned_crop(at(2), Some(UpperFirst), true).y, 0);
+    assert_eq!(field_aligned_crop(at(4), Some(UpperFirst), true).y, 4);
+    // no interlacing known: the crop is as given
+    assert_eq!(field_aligned_crop(at(3), Some(Progressive), false), at(3));
+    assert_eq!(field_aligned_crop(at(3), None, true), at(3));
+    // the size stays and the region stays inside the 486-row picture
+    for (order, sub) in [(UpperFirst, false), (LowerFirst, true)] {
+        let r = field_aligned_crop(at(3), Some(order), sub);
+        assert_eq!((r.x, r.w, r.h), (0, 720, 480));
+        assert!(r.y + r.h <= 486);
+    }
 }

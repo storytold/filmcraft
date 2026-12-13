@@ -166,15 +166,6 @@ impl FieldOrder {
             FieldOrder::LowerFirst => "Lower First",
         }
     }
-    /// The order of the same picture with its rows shifted by one: the upper and lower fields trade
-    /// places; a progressive picture stays as it is.
-    pub fn swapped(self) -> FieldOrder {
-        match self {
-            FieldOrder::Progressive => FieldOrder::Progressive,
-            FieldOrder::UpperFirst => FieldOrder::LowerFirst,
-            FieldOrder::LowerFirst => FieldOrder::UpperFirst,
-        }
-    }
     /// The name automation uses (`progressive`, `upperFirst`, `lowerFirst`).
     pub fn name(self) -> &'static str {
         match self {
