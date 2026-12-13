@@ -432,7 +432,51 @@ pub(crate) fn raise_sps_dpb(nal: &[u8]) -> Vec<u8> {
     const MIN_DPB_MINUS1: u32 = 4;
     let Some(rbsp) = nal.get(2..).map(filmcraft_bitstream::unescape_rbsp) else { return nal.to_vec() };
     let Some(spans) = sps_dpb_spans(&rbsp) else { return nal.to_vec() };
-    if spans.iter().all(|&(_, _, v)| v >= MIN_DPB_MINUS1) {
+    raise_dpb_spans(nal, &rbsp, &spans, MIN_DPB_MINUS1)
+}
+
+/// The `vps_max_dec_pic_buffering_minus1[i]` values of a VPS RBSP, walked like the SPS ones.
+fn vps_dpb_spans(rbsp: &[u8]) -> Option<Vec<(usize, usize, u32)>> {
+    let mut r = Walker { data: rbsp, pos: 0 };
+    r.bits(4)?;
+    r.bits(2)?;
+    r.bits(6)?;
+    let max_sub = r.bits(3)? as usize;
+    r.bit()?;
+    walk_ptl(&mut r, max_sub)?;
+    let all = r.flag()?;
+    let mut spans = Vec::new();
+    for _ in (if all { 0 } else { max_sub })..=max_sub {
+        let start = r.pos;
+        let value = r.ue()?;
+        spans.push((start, r.pos - start, value));
+        r.ue()?;
+        r.ue()?;
+    }
+    Some(spans)
+}
+
+/// The VPS NAL unit with every `vps_max_dec_pic_buffering_minus1` raised to at least
+/// `floor_minus1`, so the stored pair stays legal (`sps_max_dec_pic_buffering_minus1[i]`
+/// must not exceed the VPS value for the same sub-layer) after [`raise_sps_dpb`] lifts the
+/// SPS. A VPS the walker cannot read is returned unchanged.
+pub(crate) fn raise_vps_dpb(nal: &[u8], floor_minus1: u32) -> Vec<u8> {
+    let Some(rbsp) = nal.get(2..).map(filmcraft_bitstream::unescape_rbsp) else { return nal.to_vec() };
+    let Some(spans) = vps_dpb_spans(&rbsp) else { return nal.to_vec() };
+    raise_dpb_spans(nal, &rbsp, &spans, floor_minus1)
+}
+
+/// The `sps_max_dec_pic_buffering_minus1` values a (raised) SPS signals, per walked
+/// sub-layer; `None` when the walker cannot read the SPS.
+pub(crate) fn sps_dpb_values(nal: &[u8]) -> Option<Vec<u32>> {
+    let rbsp = nal.get(2..).map(filmcraft_bitstream::unescape_rbsp)?;
+    sps_dpb_spans(&rbsp).map(|spans| spans.into_iter().map(|(_, _, v)| v).collect())
+}
+
+/// Splice `floor_minus1` ue(v) codes over the span values below it, repacking the RBSP
+/// through its trailing stop bit so a non-byte-aligned rewrite stays aligned.
+fn raise_dpb_spans(nal: &[u8], rbsp: &[u8], spans: &[(usize, usize, u32)], floor_minus1: u32) -> Vec<u8> {
+    if spans.iter().all(|&(_, _, v)| v >= floor_minus1) {
         return nal.to_vec();
     }
     let mut bits: Vec<bool> = (0..rbsp.len() * 8).map(|i| rbsp[i / 8] >> (7 - i % 8) & 1 == 1).collect();
@@ -440,11 +484,11 @@ pub(crate) fn raise_sps_dpb(nal: &[u8]) -> Vec<u8> {
     // that is not a whole byte still re-aligns the RBSP correctly.
     let Some(last) = bits.iter().rposition(|&b| b) else { return nal.to_vec() };
     bits.truncate(last + 1);
-    for (start, len, value) in spans.into_iter().rev() {
-        if value >= MIN_DPB_MINUS1 {
+    for &(start, len, value) in spans.iter().rev() {
+        if value >= floor_minus1 {
             continue;
         }
-        let code = format!("{:b}", MIN_DPB_MINUS1 + 1);
+        let code = format!("{:b}", floor_minus1 + 1);
         let mut ue = vec![false; code.len() - 1];
         ue.extend(code.bytes().map(|b| b == b'1'));
         bits.splice(start..start + len, ue);
@@ -614,6 +658,27 @@ mod tests {
         assert_eq!(parsed.max_dec_pic_buffering, 5);
         assert_eq!((parsed.width, parsed.height), (1280, 720));
         assert_eq!(parsed.st_rps, before.st_rps, "fields after the rewrite are unchanged");
+    }
+
+    #[test]
+    fn raised_vps_dpb_covers_the_raised_sps() {
+        // The stored pair must stay legal: sps_max_dec_pic_buffering_minus1[i] may not
+        // exceed vps_max_dec_pic_buffering_minus1[i]. Raising the SPS alone (to 4) under
+        // an unchanged VPS that signals 0 would break that bound on every sub-layer.
+        let vps = unhex(VPS);
+        let sps = unhex(SPS);
+        let raised_sps = raise_sps_dpb(&sps);
+        let floor = sps_dpb_values(&raised_sps).and_then(|v| v.into_iter().max()).unwrap_or(4).max(4);
+        let raised_vps = raise_vps_dpb(&vps, floor);
+        let vps_rbsp = filmcraft_bitstream::unescape_rbsp(raised_vps.get(2..).unwrap());
+        let vspans = vps_dpb_spans(&vps_rbsp).expect("raised VPS walks");
+        let sps_rbsp = filmcraft_bitstream::unescape_rbsp(raised_sps.get(2..).unwrap());
+        let sspans = sps_dpb_spans(&sps_rbsp).expect("raised SPS walks");
+        assert!(!vspans.is_empty() && !sspans.is_empty());
+        for &(_, _, sv) in &sspans {
+            assert!(vspans.iter().all(|&(_, _, vv)| sv <= vv), "every raised SPS DPB value within the raised VPS bound");
+        }
+        assert_eq!(raise_vps_dpb(&raised_vps, floor), raised_vps, "raising again changes nothing");
     }
 
     use super::*;
