@@ -539,7 +539,11 @@ fn the_effect_controls_playhead_stops_at_the_clip_start() {
 /// overlay that consumes the native blue-playhead drag in that same lane.
 #[test]
 fn clicking_a_keyframe_lane_sets_the_paste_time_without_blocking_playhead_drag() {
-    let (mut d, _, _) = scale_keys(&[1.0, 2.0]);
+    let (mut d, _, ids) = scale_keys(&[1.0, 2.0]);
+    let key = d.rect(&ids[0]);
+    d.ok("ui.click", json!({"x": key[0] + key[2] / 2.0, "y": key[1] + key[3] / 2.0}));
+    d.frames(3);
+    assert!(!d.harness.state().ui.keyframe_selection.is_empty());
     let lane = d.rect("effectControls.motion.scale.lane");
     let y = (lane[1] + lane[3] * 0.5) as f32;
     let right = egui::pos2((lane[0] + lane[2] * 0.7) as f32, y);
@@ -547,11 +551,42 @@ fn clicking_a_keyframe_lane_sets_the_paste_time_without_blocking_playhead_drag()
     d.frames(3);
     let at_right = d.playhead();
     assert!(at_right > 0, "an empty lane click selects a nonzero keyframe paste time");
+    assert!(d.harness.state().ui.keyframe_selection.is_empty(), "the empty lane clears the selected key and still sets the paste time");
 
     let left = egui::pos2((lane[0] + lane[2] * 0.35) as f32, y);
     d.press_drag(right, left, egui::Modifiers::NONE);
     assert!(d.playhead() < at_right, "the lane's native blue playhead still drags after a paste-target click");
     d.release(left, egui::Modifiers::NONE);
+}
+
+/// Graph keys and handles own their gestures even when they line up with the blue playhead.
+#[test]
+fn dragging_a_graph_key_overlapping_the_playhead_does_not_scrub() {
+    let (mut d, clip, ids) = scale_keys(&[1.0, 2.0]);
+    let at = d.seek(1.0);
+    let effect = d
+        .harness
+        .state()
+        .session
+        .active_sequence()
+        .unwrap()
+        .find_item(ClipId(clip.id))
+        .unwrap()
+        .1
+        .effects
+        .iter()
+        .position(|effect| effect.effect == "motion")
+        .unwrap();
+    d.harness.state_mut().ui.expanded_fx.push(format!("graph:{}:{effect}:scale", clip.id));
+    d.frames(4);
+    let id = ids[0].replacen("effectControls.motion.scale.keyframe.", "effectControls.scale.graph.keyframe.", 1);
+    d.reveal(&id);
+    let from = center(d.rect(&id));
+    let to = from + egui::vec2(36.0, -12.0);
+    d.press_drag(from, to, egui::Modifiers::NONE);
+    assert_eq!(d.playhead(), at, "dragging the overlapping graph key leaves the playhead parked");
+    d.release(to, egui::Modifiers::NONE);
+    assert_eq!(d.playhead(), at);
 }
 
 /// A diamond has pointer priority over the blue playhead when both occupy the same x coordinate:

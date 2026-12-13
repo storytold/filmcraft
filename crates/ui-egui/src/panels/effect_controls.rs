@@ -467,6 +467,7 @@ fn show_body(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, clips: &[(Cl
             } else {
                 property_lanes_rect.min.x += list;
             }
+            let mut graph_pointer_event = false;
             let output = PropertyRows::new(tl!("Effect properties"), &infos, &selection, Bind::bound(&mut drag), lanes_view, format, end)
                 .playhead(lane_playhead)
                 .list_width(list)
@@ -513,7 +514,7 @@ fn show_body(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, clips: &[(Cl
                                     }
                                 } else if let rows::RowContent::Detail { speed, .. } = content {
                                     let at = ParamAt { clip: *clip, it: item, idx: *effect, e, mask: *mask, pd };
-                                    graphs::show(app, ui, cell, at, *speed);
+                                    graph_pointer_event |= graphs::show(app, ui, cell, at, *speed);
                                 }
                             }
                             _ => {}
@@ -521,8 +522,9 @@ fn show_body(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, clips: &[(Cl
                         break;
                     }
                 });
+            let key_selection_event = output.keys.select.as_ref().is_some_and(|change| !matches!(change, craft::behavior::SelectionChange::Clear));
             let key_pointer_event = output.keys.delta.is_some()
-                || output.keys.select.is_some()
+                || key_selection_event
                 || output.keys.clicked.is_some()
                 || output.keys.double_clicked.is_some()
                 || output.keys.context.is_some();
@@ -533,6 +535,7 @@ fn show_body(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, clips: &[(Cl
             let mut dragging_playhead = ui.data(|data| data.get_temp::<bool>(playhead_drag_id)).unwrap_or(false);
             let began_on_playhead = !dragging_playhead
                 && !key_pointer_event
+                && !graph_pointer_event
                 && ui.input(|input| {
                     input.pointer.primary_down()
                         && input.pointer.press_origin().is_some_and(|origin| {
@@ -563,7 +566,7 @@ fn show_body(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, clips: &[(Cl
             // blue playhead and keyframe drags, and an overlay would steal those gestures.
             let lane_paste_target =
                 ui.input(|input| input.pointer.button_clicked(egui::PointerButton::Primary).then(|| input.pointer.interact_pos()).flatten());
-            if let Some(pointer) = lane_paste_target.filter(|pointer| !key_pointer_event && property_lanes_rect.contains(*pointer)) {
+            if let Some(pointer) = lane_paste_target.filter(|pointer| !key_pointer_event && !graph_pointer_event && property_lanes_rect.contains(*pointer)) {
                 app.ui.focused = crate::dock::PanelKind::EffectControls;
                 app.stop_for_scrub();
                 let time = view.time_at(pointer.x, property_lanes_rect.left()).clamp(start, end);
