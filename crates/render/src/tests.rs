@@ -1,7 +1,7 @@
 use super::*;
 use filmcraft_media::generators::GeneratorSource;
 use filmcraft_media::{DemoScene, Generator, MediaSource};
-use filmcraft_project::{Label, MediaClip, MediaRef, SequenceSettings, TrackKind};
+use filmcraft_project::{Interpolation, Label, MediaClip, MediaRef, SequenceSettings, TrackKind};
 use filmcraft_time::{FrameRate, TICKS_PER_SECOND, TimeRange};
 
 fn setup() -> (Project, ItemId, ItemId, ItemId, SourceMap) {
@@ -368,6 +368,21 @@ fn audio_fx_limiter_passes_negative_input_boost_as_attenuation() {
     let out = mix(&p, seq, &map, 24_000, 48_000);
     let peak = out.iter().fold(0f32, |m, s| m.max(s.abs()));
     assert!(peak < dry_peak * 0.6 && peak > dry_peak * 0.4, "peak {peak} vs dry {dry_peak}");
+}
+
+#[test]
+fn audio_fx_limiter_applies_keyframed_upper_boost_values() {
+    let (mut p, seq, map) = tone_with(&[("amplify", &[("gain", -20.0)]), ("hard_limiter", &[("max", 0.0)])]);
+    let boost = p.sequence_mut(seq).unwrap().audio_tracks[0].items[0].effect_mut("hard_limiter").unwrap().param_mut("boost").unwrap();
+    boost.put_keyframe(Tick::ZERO, ParamValue::Float(24.0));
+    boost.put_keyframe(Tick(2 * TICKS_PER_SECOND), ParamValue::Float(30.0));
+    boost.keyframes[0].interp = Interpolation::Hold;
+
+    let out = mix(&p, seq, &map, 0, 192_000);
+    let peak = |samples: &[f32]| samples.iter().fold(0f32, |m, s| m.max(s.abs()));
+    let at_24_db = peak(&out[48_000..96_000]);
+    let at_30_db = peak(&out[120_000..168_000]);
+    assert!(at_30_db > at_24_db * 1.8 && at_30_db < at_24_db * 2.2, "24 dB peak {at_24_db}, 30 dB peak {at_30_db}");
 }
 
 #[test]
