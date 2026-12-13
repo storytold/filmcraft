@@ -914,6 +914,12 @@ pub fn info_json(name: &str, path: Option<&str>, info: &filmcraft_media::MediaIn
             "pixelAspectRatio": format!("{}:{}", vs.par.0, vs.par.1), "pixelFormat": vs.pixel_format, "alpha": vs.has_alpha,
             "bitrate": vs.bitrate, "color": format!("{:?} / {:?} / {:?}", vs.color.primaries, vs.color.transfer, vs.color.matrix),
         });
+        // The configuration, from which a dialog builds its translated label, and craft-media's
+        // English label of it, as `frameRate` and `frameRateLabel`.
+        if let Some(dv) = &vs.dolby_vision {
+            v["video"]["dolbyVision"] = json!(dv);
+            v["video"]["dolbyVisionLabel"] = json!(dv.label(String::from));
+        }
     }
     if let Some(a) = info.audio() {
         v["audio"] = json!({"codec": a.codec, "sampleRate": a.sample_rate, "channels": a.channels, "bitsPerSample": a.bits_per_sample});

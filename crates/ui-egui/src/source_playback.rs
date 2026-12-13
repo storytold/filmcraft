@@ -78,7 +78,7 @@ pub(crate) fn scrub_mix(
                 .ok_or("Source audio is unavailable: check Link Media")?;
             Ok(Some(Box::new(mix)))
         }
-        ItemKind::Sequence(_) => Ok(Some(Box::new(crate::playback_mix(session, view.media, sr)))),
+        ItemKind::Sequence(_) => Ok(Some(Box::new(crate::audio::scrub_mix(session, view.media, sr)))),
         _ => Ok(None),
     }
 }
