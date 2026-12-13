@@ -39,18 +39,17 @@ matches its original. The View menu and the Proxies tab switch between proxies a
 clips can get a proxy, have one attached or detached, or be reconnected to their full-resolution
 file. Export always renders from the originals.
 
-## Music videos
+## Multicam and tools
 
-- **Multi-camera by sound:** select the camera clips and the song in the bin, choose Multicam. The
-  song is the sync reference and the soundtrack; the cameras' own sound is muted. In the Multicam
-  workspace tap a camera (or press 1–9) while playing to record cuts.
-- **Sync by sound:** select clips in the timeline, Music Video › Sync Selected Clips by Sound.
-- **Beat markers:** select the song clip, Music Video › Beat markers (every beat, every other beat,
-  every bar). Then select shots in the bin and Cut Bin Selection to Markers: each shot lands on a
-  beat and the song stays untouched.
-- **Adjustment layers:** Music Video › Adjustment Layer over Selection puts one on a new top track
-  over the selected clips; grade it in the Color workspace to grade everything under it.
-- **Stabilize:** Music Video › Stabilize Selection analyzes and smooths shaky shots.
+- **Multicam:** select the camera clips in the bin and choose Multicam; they are synced by sound. An
+  optional main audio clip becomes the sync reference, and the cameras' own sound is muted. In the
+  Multicam workspace tap a camera (or press 1–9) while playing to record cuts.
+- **Sync by sound:** select clips in the timeline, Tools › Sync Selected Clips by Sound.
+- **Beat markers:** select an audio clip, Tools › Beat markers (every beat, every other beat, every
+  bar). Then select shots in the bin and Cut Bin Selection to Markers.
+- **Adjustment layers:** Tools › Adjustment Layer over Selection puts one on a new top track over the
+  selected clips; grade it in the Color workspace to grade everything under it.
+- **Stabilize:** Tools › Stabilize Selection analyzes and smooths shaky shots.
 - Speed changes with optical flow, reverse and frame hold are in the clip's context menu.
 
 ## Layout

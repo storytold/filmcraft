@@ -57,7 +57,7 @@ struct MulticamView: View {
                 ContentUnavailableView {
                     Label("No Multi-Camera Clip", systemImage: "square.grid.2x2")
                 } description: {
-                    Text("Select camera clips and a song in the bin, then choose Multicam to sync them by sound.")
+                    Text("Select camera clips in the bin, then choose Multicam to sync them by sound.")
                 } actions: {
                     Button("Create Multi-Camera…") { model.multicamSheet = true }.buttonStyle(.glassProminent)
                 }
@@ -169,19 +169,19 @@ struct CreateMulticamSheet: View {
         NavigationStack {
             Form {
                 Section {
-                    TextField("Name", text: $name, prompt: Text("Music Video Multicam"))
+                    TextField("Name", text: $name, prompt: Text("Multicam"))
                     Picker("Sync by", selection: $method) {
                         Text("Sound").tag("audio")
                         Text("Timecode").tag("timecode")
                         Text("In points").tag("in")
                         Text("Clip markers").tag("marker")
                     }
-                    Picker("Song (soundtrack)", selection: $song) {
+                    Picker("Main audio (optional)", selection: $song) {
                         Text("None: use camera sound").tag(Int?.none)
                         ForEach(clips.filter { $0.media?.hasAudio == true }) { Text($0.name).tag(Int?.some($0.id)) }
                     }
                 } footer: {
-                    Text("With a song, every camera is synced to it and the cameras' own sound is muted, so cuts never jump the music.")
+                    Text("With a main audio clip, every camera is synced to it and the cameras' own sound is muted.")
                 }
                 Section("Cameras") {
                     ForEach(clips.filter { $0.media?.hasVideo == true }) { item in
@@ -223,7 +223,7 @@ struct MusicVideoMenu: View {
         Menu {
             Button { model.multicamSheet = true } label: { Label("Create Multi-Camera…", systemImage: "square.grid.2x2") }
             Button { model.syncSelectionBySound() } label: { Label("Sync Selected Clips by Sound", systemImage: "waveform") }
-            Section("Beat markers on the selected song") {
+            Section("Beat markers on the selected audio clip") {
                 Button("Every Beat") { model.addBeatMarkers(every: 1) }
                 Button("Every Other Beat") { model.addBeatMarkers(every: 2) }
                 Button("Every Bar (4 beats)") { model.addBeatMarkers(every: 4) }
@@ -233,7 +233,7 @@ struct MusicVideoMenu: View {
             Button { model.applyEffect("warp_stabilizer") } label: { Label("Stabilize Selection", systemImage: "camera.metering.center.weighted") }
             Button { model.addAdjustmentLayer() } label: { Label("Adjustment Layer over Selection", systemImage: "slider.horizontal.3") }
         } label: {
-            Label("Music Video", systemImage: "music.note.tv")
+            Label("Tools", systemImage: "wrench.and.screwdriver")
         }
     }
 }

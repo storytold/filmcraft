@@ -54,6 +54,7 @@ interface, a Metal frame pipeline and audio playback.
 
 **Effects, color and sound**
 - Effect browser and Effect Controls with keyframes
+- Adjustment layers, stabilization, speed changes with optical flow, reverse and frame hold
 - Color grading: basic correction, creative looks, curves, color wheels, a secondary and a vignette,
   with waveform, parade, vectorscope and histogram scopes
 - Track mixer with fader, pan, mute and solo, live meters and loudness (LUFS) readings
@@ -62,14 +63,10 @@ interface, a Metal frame pipeline and audio playback.
 - Text titles and graphic templates
 - Caption tracks, with import and export as SRT, WebVTT, TTML or SCC
 
-**Music videos**
-- Multi-camera editing: pick the camera clips and the song, and they are synced by sound with the
-  song as the soundtrack. Tap a camera, or press 1–9, while it plays to cut.
-- Sync selected clips by sound
-- Beat markers: put a marker on every beat, every other beat or every bar of a song, then cut a bin
-  selection onto them
-- Adjustment layers over a selection, stabilization, speed changes with optical flow, reverse and
-  frame hold
+**Multicam**
+- Multi-camera editing: pick the camera clips and they are synced by sound, timecode, in points or
+  markers. Tap a camera, or press 1–9, while it plays to cut.
+- Sync selected timeline clips by sound
 
 **Proxies**
 - Made automatically on import for footage bigger than the iPad plays smoothly, with hardware
@@ -164,7 +161,7 @@ changes to the shared code.
 | Path | Change |
 |---|---|
 | `crates/platform/` | VideoToolbox hardware decoding and encoding are turned on for iPadOS, not only macOS |
-| `crates/engine/src/remix.rs` | New command `markers.addBeats`: puts unnamed markers on a song's beats in one undo step, using the beat tracking FilmCraft already had for Remix. With tests. |
+| `crates/engine/src/remix.rs` | New command `markers.addBeats`: puts unnamed markers on an audio clip's beats in one undo step, using the beat tracking FilmCraft already had for Remix. With tests. |
 | `crates/engine/src/proxies.rs` | Proxies can be encoded with hardware H.264 |
 | `xtask/`, `docs/architecture.md` | The new library is added to the dependency-layer check and the architecture notes |
 
