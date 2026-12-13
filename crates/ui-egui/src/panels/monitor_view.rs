@@ -452,6 +452,9 @@ pub fn checked(app: &FilmcraftApp, id: &str) -> Option<bool> {
     let rest = id.strip_prefix("view.")?;
     let w = which_of(app, &Value::Null);
     let v = view(app, w);
+    if let Some(r) = rest.strip_prefix("cpuPreview.") {
+        return CPU_PREVIEW_NAMES.iter().find(|(n, _)| *n == r).map(|(_, x)| *x == v.cpu_preview);
+    }
     if let Some(r) = rest.strip_prefix("playbackRes.") {
         return RES_NAMES.iter().find(|(n, _)| *n == r).map(|(_, x)| *x == v.res);
     }
