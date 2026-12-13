@@ -166,7 +166,7 @@ fn deinterlace_opened(s: &Session, item: &TrackItem) -> Option<filmcraft_media::
 /// The notes to show for the Deinterlace instance `effect_index` of `item` in the active sequence
 /// ([`filmcraft_render::deinterlace::instance_notes`], with the opened original when it is needed).
 pub fn deinterlace_instance_notes(s: &Session, item: &TrackItem, effect_index: usize) -> Vec<filmcraft_render::deinterlace::Note> {
-    instance_notes_with(s, item, effect_index, deinterlace_opened(s, item))
+    instance_notes_with(s, item, effect_index, deinterlace_opened(s, item), true)
 }
 
 /// [`deinterlace_instance_notes`] from an original that is already open: never opens a file, for the
@@ -175,7 +175,8 @@ pub fn deinterlace_instance_notes(s: &Session, item: &TrackItem, effect_index: u
 pub fn deinterlace_instance_notes_cached(s: &Session, item: &TrackItem, effect_index: usize) -> Vec<filmcraft_render::deinterlace::Note> {
     // the pool caches an original under the media an item resolves to (a subclip's parent)
     let opened = filmcraft_render::deinterlace::needs_opened_info(&s.project, item).then(|| s.media.cached_original(&s.project, item.item)).flatten();
-    instance_notes_with(s, item, effect_index, opened)
+    // only a proxy that is already open can be said to stand in: the notes never open a file
+    instance_notes_with(s, item, effect_index, opened, false)
 }
 
 fn instance_notes_with(
@@ -183,9 +184,12 @@ fn instance_notes_with(
     item: &TrackItem,
     effect_index: usize,
     opened: Option<filmcraft_media::SharedSource>,
+    open_proxy: bool,
 ) -> Vec<filmcraft_render::deinterlace::Note> {
     let Some(q) = s.active_sequence() else { return Vec::new() };
-    filmcraft_render::deinterlace::instance_notes(&s.project, q, item, effect_index, opened.as_ref().map(|o| o.info()))
+    // the original is missing and its proxy is what the monitors show: the stage doesn't run there
+    let proxy_shown = s.media.proxy_standing_in(&s.project, item.item, &*s.services, open_proxy).is_some();
+    filmcraft_render::deinterlace::instance_notes(&s.project, q, item, effect_index, opened.as_ref().map(|o| o.info()), proxy_shown)
 }
 
 /// What the deinterlacing source stage does for `clip` in the active sequence, for the results of the

@@ -3275,3 +3275,34 @@ fn always_deinterlace_shows_the_proxy_when_the_original_is_missing() {
     let notes = status["status"][0]["notes"].as_array().unwrap();
     assert!(notes.iter().any(|n| n.as_str().is_some_and(|n| n.contains("proxy is shown as it is"))), "{notes:?}");
 }
+
+/// The Deinterlace effect's notes say, as Field Options' status does, that the monitors show the
+/// proxy of a clip whose original is missing, both for commands and for the Effect Controls (which
+/// never open a file: they only know of a proxy that is already open).
+#[test]
+fn deinterlace_effect_notes_say_the_proxy_is_shown_when_the_original_is_missing() {
+    use filmcraft_render::{SourceProvider, StageSource};
+    let note = filmcraft_render::deinterlace::Note::ProxyShownOriginalMissing;
+    let Proxied { mut s, item, root, a, .. } = proxied("deinterlace-effect-proxy-missing");
+    let clip = s.active_sequence().unwrap().video_tracks[0].items[0].id.0;
+    s.execute("effects.apply", json!({"clips": [clip], "effect": "Deinterlace"})).unwrap();
+    let saved = root.join("p.fcproj").to_string_lossy().into_owned();
+    s.execute("file.saveAs", json!({"path": saved})).unwrap();
+    std::fs::rename(&a, root.join("away.mov")).unwrap();
+    s.execute("file.open", json!({"path": saved})).unwrap();
+    s.execute("media.toggleProxies", json!({"enabled": true})).unwrap();
+    let notes = |s: &Session| {
+        let track_item = s.active_sequence().unwrap().video_tracks[0].items[0].clone();
+        let at = track_item.effects.iter().position(|e| e.effect == "deinterlace").expect("the effect");
+        (crate::clip_ops::deinterlace_instance_notes(s, &track_item, at), crate::clip_ops::deinterlace_instance_notes_cached(s, &track_item, at))
+    };
+    // nothing has read the original yet: the pool doesn't know that it is missing
+    let (asked, cached) = notes(&s);
+    assert!(!asked.contains(&note) && !cached.contains(&note), "{asked:?} {cached:?}");
+
+    let monitor = s.media.provider(s.project.clone(), s.services.clone());
+    assert!(matches!(monitor.stage_source(item), Some(StageSource::Bypassed(_))), "the monitors show the proxy");
+    let (asked, cached) = notes(&s);
+    assert!(asked.contains(&note), "{asked:?}");
+    assert!(cached.contains(&note), "the proxy is open now: {cached:?}");
+}

@@ -486,12 +486,17 @@ pub fn status(project: &Project, seq: &Sequence, item: &TrackItem, opened: Optio
 
 /// The notes to show for the Deinterlace instance at `effect_index` of `item`: the status's for the
 /// instance that is used (the first enabled one, see [`params_of`]), [`Note::NotUsed`] for any other
-/// enabled one, none for a disabled instance or another effect. `opened` as for [`status`].
-pub fn instance_notes(project: &Project, seq: &Sequence, item: &TrackItem, effect_index: usize, opened: Option<&MediaInfo>) -> Vec<Note> {
+/// enabled one, none for a disabled instance or another effect. `opened` as for [`status`];
+/// `proxy_shown`: the monitors show the clip's proxy as it is, its original being missing.
+pub fn instance_notes(project: &Project, seq: &Sequence, item: &TrackItem, effect_index: usize, opened: Option<&MediaInfo>, proxy_shown: bool) -> Vec<Note> {
     match item.effects.get(effect_index) {
         Some(e) if e.enabled && e.effect == EFFECT_ID => {
             if item.effects.iter().position(|e| e.enabled && e.effect == EFFECT_ID) == Some(effect_index) {
-                status(project, seq, item, opened).notes
+                let mut st = status(project, seq, item, opened);
+                if proxy_shown && st.active {
+                    st.bypassed_for_proxy();
+                }
+                st.notes
             } else {
                 vec![Note::NotUsed]
             }
