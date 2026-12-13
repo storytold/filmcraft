@@ -259,3 +259,168 @@ fn a_sample_software_rejects_during_the_replay_loses_no_pictures() {
     }
     assert_eq!(checked, nal, "every NAL fixture has a damaged-sample case");
 }
+
+/// The HEVC PPS with `init_qp` raised by one (bit splice at the se(v) code), so the
+/// in-band PPS decodes differently from the configured one while remaining decodable.
+fn bump_init_qp(pps: &[u8]) -> Option<Vec<u8>> {
+    fn unescape(rbsp: &[u8]) -> Vec<u8> {
+        let mut out = Vec::with_capacity(rbsp.len());
+        let mut i = 0;
+        while i < rbsp.len() {
+            if rbsp.get(i..i + 3) == Some(&[0, 0, 3]) {
+                out.extend_from_slice(&[0, 0]);
+                i += 3;
+            } else {
+                out.push(rbsp[i]);
+                i += 1;
+            }
+        }
+        out
+    }
+    fn escape(rbsp: &[u8]) -> Vec<u8> {
+        let mut out = Vec::with_capacity(rbsp.len() + 4);
+        let mut zeros = 0;
+        for &b in rbsp {
+            if zeros >= 2 && b <= 3 {
+                out.push(3);
+                zeros = 0;
+            }
+            out.push(b);
+            zeros = if b == 0 { zeros + 1 } else { 0 };
+        }
+        out
+    }
+    struct Bits<'a> {
+        data: &'a [u8],
+        pos: usize,
+    }
+    impl Bits<'_> {
+        fn bit(&mut self) -> Option<u32> {
+            let b = (self.data.get(self.pos / 8)? >> (7 - self.pos % 8)) & 1;
+            self.pos += 1;
+            Some(u32::from(b))
+        }
+        fn skip(&mut self, n: usize) -> Option<()> {
+            for _ in 0..n {
+                self.bit()?;
+            }
+            Some(())
+        }
+        fn ue(&mut self) -> Option<u32> {
+            let mut zeros = 0usize;
+            while self.bit()? == 0 {
+                zeros += 1;
+                if zeros > 31 {
+                    return None;
+                }
+            }
+            let mut v = 1u32;
+            for _ in 0..zeros {
+                v = (v << 1) | self.bit()?;
+            }
+            Some(v - 1)
+        }
+        fn se(&mut self) -> Option<i64> {
+            let k = self.ue()? as i64;
+            Some(if k % 2 == 1 { (k + 1) / 2 } else { -k / 2 })
+        }
+    }
+    let rbsp = unescape(pps.get(2..)?);
+    let mut r = Bits { data: &rbsp, pos: 0 };
+    r.ue()?; // pps_pic_parameter_set_id
+    r.ue()?; // pps_seq_parameter_set_id
+    r.bit()?; // dependent_slice_segments_enabled_flag
+    r.bit()?; // output_flag_present_flag
+    r.skip(3)?; // num_extra_slice_header_bits
+    r.bit()?; // sign_data_hiding_enabled_flag
+    r.bit()?; // cabac_init_present_flag
+    r.ue()?; // num_ref_idx_l0_default_active_minus1
+    r.ue()?; // num_ref_idx_l1_default_active_minus1
+    let start = r.pos;
+    let value = r.se()? + 1; // init_qp_minus26, raised by one
+    let len = r.pos - start;
+    let k2 = if value > 0 {
+        2 * value - 1
+    } else if value < 0 {
+        -2 * value
+    } else {
+        0
+    } as u32;
+    let code = format!("{:b}", k2 + 1);
+    let mut ue = vec![false; code.len() - 1];
+    ue.extend(code.bytes().map(|b| b == b'1'));
+    let mut bits: Vec<bool> = (0..rbsp.len() * 8).map(|i| rbsp[i / 8] >> (7 - i % 8) & 1 == 1).collect();
+    bits.splice(start..start + len, ue);
+    let mut packed = vec![0u8; bits.len().div_ceil(8)];
+    for (i, &b) in bits.iter().enumerate() {
+        if b {
+            packed[i / 8] |= 1 << (7 - i % 8);
+        }
+    }
+    let mut out = pps[..2].to_vec();
+    out.extend(escape(&packed));
+    Some(out)
+}
+
+#[test]
+fn cra_pruning_keeps_the_snapshot_for_fallback_replay() {
+    let ff = filmcraft_testkit::require_ffmpeg!();
+    let Some(path) = named(&ff, "hevc_main.mp4") else { return };
+    let s = read_stream(&path);
+    let info = NalStreamInfo::from_entry(&s.entry).unwrap().unwrap();
+    let cras: Vec<usize> = s.samples.iter().enumerate().filter(|(_, (x, _))| info.nal_types(x).contains(&21)).map(|(i, _)| i).collect();
+    if cras.len() < 2 {
+        eprintln!("hevc_main fixture has {} CRA samples, skipping", cras.len());
+        return;
+    }
+    let set_of = |ty: u8| info.parameter_sets.iter().find(|n| info.nal_type(n[0]) == ty).cloned();
+    let (vps, sps, pps) = (set_of(32).expect("fixture VPS"), set_of(33).expect("fixture SPS"), set_of(34).expect("fixture PPS"));
+    let bumped_pps = bump_init_qp(&pps).expect("fixture PPS init_qp can be raised");
+    let prefix = |n: &[u8], out: &mut Vec<u8>| {
+        out.extend_from_slice(&(n.len() as u32).to_be_bytes()[4 - info.length_size..]);
+        out.extend_from_slice(n);
+    };
+    let strip_sets = |sample: &[u8]| {
+        let mut out = Vec::new();
+        for nal in info.nals(sample) {
+            if !info.is_parameter_set(info.nal_type(nal[0])) {
+                prefix(nal, &mut out);
+            }
+        }
+        out
+    };
+    // The Replay shape: the container PPS (here the entry's, with init_qp raised) differs
+    // from the PPS the slices were encoded with (the original, carried in band on the
+    // first IDR). Hardware accepts it semantically and decodes with the in-band PPS; the
+    // CRAs carry no sets, so after the second CRA prunes the replay log to the first CRA,
+    // only the promoted boundary snapshot still holds the original PPS for a software
+    // replay.
+    let mut entry2 = s.entry.clone();
+    if let filmcraft_isobmff::CodecConfig::Hevc(cfg) = &mut entry2.codec {
+        for array in &mut cfg.arrays {
+            if array.nal_type == 34 {
+                array.nalus = vec![bumped_pps.clone()];
+            }
+        }
+    }
+    let info2 = NalStreamInfo::from_entry(&entry2).unwrap().unwrap();
+    let mut crafted: Vec<(Vec<u8>, i64)> = s.samples.clone();
+    let mut first = Vec::new();
+    for set in [&vps, &sps, &pps] {
+        prefix(set, &mut first);
+    }
+    first.extend_from_slice(&strip_sets(&s.samples[0].0));
+    crafted[0].0 = first;
+    for &c in &cras {
+        crafted[c].0 = strip_sets(&crafted[c].0.clone());
+    }
+    let reference = decode_all(filmcraft_codecs::software_video_decoder(&entry2).unwrap().as_mut(), &crafted);
+    // Hardware (the stand-in, decoding with the in-band PPS as real hardware does) fails
+    // shortly after the second CRA: the replay log was pruned to the first CRA, whose
+    // snapshot must carry the original PPS.
+    let inner = filmcraft_codecs::software_video_decoder(&entry2).unwrap();
+    let mut d = HybridDecoder::new(Box::new(Failing { inner, fail_after: cras[1] + 2, fed: 0 }), entry2, info2);
+    let out = decode_all(&mut d, &crafted);
+    assert!(!d.is_hardware(), "fell back after the second CRA");
+    assert_same("CRA snapshot seeding", &out, &reference);
+}
