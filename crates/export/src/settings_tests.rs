@@ -1591,6 +1591,20 @@ fn av1_export_decodes_every_frame_with_the_source_luma() {
             let got = pic.planes[0][(row * w + x) as usize];
             assert!(got.abs_diff(want.into()) <= 6, "frame {i} luma at {x},{row}: {got} vs source {want}");
         }
+        // The whole decoded luma plane against the source plane the encoder was fed: a PSNR
+        // floor over every pixel, not only the sampled points above.
+        assert_eq!(pic.planes[0].len(), y.len(), "frame {i} luma plane size");
+        let mse = pic.planes[0]
+            .iter()
+            .zip(&y)
+            .map(|(got, want)| {
+                let d = f64::from(*got) - f64::from(*want);
+                d * d
+            })
+            .sum::<f64>()
+            / y.len() as f64;
+        let psnr = if mse == 0.0 { f64::INFINITY } else { 10.0 * (255.0 * 255.0 / mse).log10() };
+        assert!(psnr >= 30.0, "frame {i} luma PSNR {psnr:.2} dB is below the 30 dB floor (mse {mse:.3})");
     }
 }
 
