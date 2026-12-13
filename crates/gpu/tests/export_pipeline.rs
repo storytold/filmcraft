@@ -67,7 +67,9 @@ fn project_with(width: u32, height: u32, adjusted: bool) -> (Arc<filmcraft_proje
             markers: vec![],
             offline: false,
             proxy: None,
+            proxy_made_from: None,
             identity: None,
+            last_read: None,
         })),
         None,
     );
@@ -122,7 +124,9 @@ fn project_with_push_transition(width: u32, height: u32) -> (Arc<filmcraft_proje
                 markers: vec![],
                 offline: false,
                 proxy: None,
+                proxy_made_from: None,
                 identity: None,
+                last_read: None,
             })),
             None,
         );

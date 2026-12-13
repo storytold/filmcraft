@@ -1,10 +1,13 @@
 //! Save decisions before replacing or closing the current project.
 
+use std::sync::Arc;
+
 use craft::host::{PickRequest, Picked};
 use craft::quit::{CloseAnswer, CloseGuard, CloseScope, GuardStep};
 use craft::ui::dialog::{DialogId, HostedUnsavedChangesDialog, UnsavedChangesDialog};
 use serde_json::{Value, json};
 
+use crate::panels::new_project;
 use crate::{FilmcraftApp, state::Mode};
 
 /// The operation waiting for the decision.
@@ -25,8 +28,10 @@ pub(crate) enum After {
     },
     /// Restore the saved project.
     Revert,
-    /// Start the project a Home card's command starts: `file.newProject` or `file.openDemoProject`.
+    /// Start the project this command starts: `file.openDemoProject`.
     Start(&'static str),
+    /// Create the project the New Project form asked for.
+    Create(Arc<new_project::Request>),
 }
 
 /// The decision and its pending operation.
@@ -44,7 +49,7 @@ fn scope_of(after: &After) -> CloseScope {
     match after {
         After::Quit => CloseScope::Quit,
         After::Revert => CloseScope::Revert,
-        After::Close | After::Open { .. } | After::Start(_) => CloseScope::Close,
+        After::Close | After::Open { .. } | After::Start(_) | After::Create(_) => CloseScope::Close,
     }
 }
 
@@ -65,6 +70,7 @@ fn open(app: &mut FilmcraftApp, ctx: &egui::Context, after: After, guard: CloseG
         After::Open { .. } => "openProject",
         After::Revert => "revert",
         After::Start(command) => command.trim_start_matches("file."),
+        After::Create(_) => "newProject.save",
     };
     let mut dialog = UnsavedChangesDialog::new(scope, &name).automation_key(key);
     if scope != CloseScope::Revert {
@@ -88,8 +94,8 @@ fn open(app: &mut FilmcraftApp, ctx: &egui::Context, after: After, guard: CloseG
     app.save_prompt = Some(SavePrompt { guard, after, id, saved: false });
 }
 
-/// Routes commands that require a save decision.
-pub(crate) fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, params: &Value) -> Option<Result<Value, String>> {
+/// Routes commands that require a save decision. `menu`: the command comes from the interface, not `engine.execute`.
+pub(crate) fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, params: &Value, menu: bool) -> Option<Result<Value, String>> {
     if id == "file.open" {
         return params.get("path").and_then(Value::as_str).and_then(|path| ask_before_open(app, ctx, path, false, Vec::new()));
     }
@@ -107,6 +113,11 @@ pub(crate) fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, param
             }
             ask(app, ctx, After::Revert);
             Some(Ok(json!({"dialog": "revert"})))
+        }
+        // A script is not asked: the engine keeps a copy of the changes or refuses.
+        "file.openDemoProject" if menu => {
+            ask(app, ctx, After::Start("file.openDemoProject"));
+            Some(Ok(json!({"dialog": "openDemoProject"})))
         }
         _ => None,
     }
@@ -128,13 +139,14 @@ pub(crate) fn ask_before_open(
     Some(Ok(json!({"dialog": "openProject"})))
 }
 
-/// Asks before a Home card's `command` starts a project in place of a dirty one, or returns `None` when it is clean.
-pub(crate) fn ask_before_start(app: &mut FilmcraftApp, ctx: &egui::Context, command: &'static str) -> Option<Result<Value, String>> {
-    if !app.session.is_dirty() {
-        return None;
-    }
-    ask(app, ctx, After::Start(command));
-    Some(Ok(json!({"dialog": command.trim_start_matches("file.")})))
+/// Asks before `request`'s project replaces a dirty one.
+pub(crate) fn ask_before_create(app: &mut FilmcraftApp, ctx: &egui::Context, request: Arc<new_project::Request>) {
+    ask(app, ctx, After::Create(request));
+}
+
+/// Whether a save prompt still holds `request`.
+pub(crate) fn waiting_to_create(app: &FilmcraftApp, request: &Arc<new_project::Request>) -> bool {
+    app.save_prompt.as_ref().is_some_and(|prompt| matches!(&prompt.after, After::Create(held) if Arc::ptr_eq(held, request)))
 }
 
 /// Holds a window close until the save decision is answered.
@@ -175,6 +187,7 @@ fn finish(app: &mut FilmcraftApp, ctx: &egui::Context, after: After, discard: bo
         After::Open { path, .. } => app.session.execute("file.open", json!({"path": path, "force": discard})),
         After::Revert => return,
         After::Start(command) => app.session.execute(command, json!({"force": discard})),
+        After::Create(request) => request.create(app, discard),
     };
     match (result, after) {
         (Ok(_), After::Close) => app.show_home_without_project(),
@@ -182,14 +195,15 @@ fn finish(app: &mut FilmcraftApp, ctx: &egui::Context, after: After, discard: bo
             if edit_after_open {
                 app.ui.mode = Mode::Edit;
             }
-            // the Project panel may still show a bin of the project that was open
-            let root = app.session.project.root.id;
-            app.import_paths_into(ctx, media, root);
+            app.import_paths(ctx, media);
         }
         // From Home, the editor shows the project.
         (Ok(_), After::Start(_)) if app.ui.mode == Mode::Home => app.ui.mode = Mode::Edit,
+        (Ok(_), After::Create(request)) => request.finish(app, Ok(())),
         (Ok(_), _) => {}
         (Err(filmcraft_engine::EngineError::UnsavedChanges(_)), after) => ask(app, ctx, after),
+        // The form is open behind the prompt and shows why.
+        (Err(e), After::Create(request)) => request.finish(app, Err(e.to_string())),
         (Err(e), _) => app.ui.status = e.to_string(),
     }
 }
@@ -344,10 +358,10 @@ mod tests {
         let path = dir.path().join("other.fcproj").to_string_lossy().into_owned();
         filmcraft_engine::Session::default().execute("file.saveAs", json!({"path": path})).unwrap();
         let all = [
-            After::Start("file.newProject"),
             After::Start("file.openDemoProject"),
             After::Close,
             After::Open { path, edit_after_open: false, media: Vec::new() },
+            After::Create(Arc::new(new_project::Request::unsaved("Next"))),
         ];
         for after in all.clone() {
             let mut app = saved_with_a_mask_key_to_come();
@@ -371,7 +385,7 @@ mod tests {
     fn every_command_with_a_save_prompt_can_be_bound() {
         super::super::clip_dialogs::tests::assert_dialog_commands_bindable(
             "save prompts",
-            |id| matches!(id, "file.closeProject" | "file.closeAllProjects" | "file.open" | "file.revert"),
+            |id| matches!(id, "file.closeProject" | "file.closeAllProjects" | "file.open" | "file.revert" | "file.openDemoProject"),
             &[],
         );
     }

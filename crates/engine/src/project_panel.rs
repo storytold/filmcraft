@@ -351,6 +351,11 @@ pub fn usage(p: &Project, id: ItemId) -> (usize, usize) {
     (v, a)
 }
 
+/// The Proxy column's words for a media item with no proxy, with one, and with a stale one
+/// ([`filmcraft_project::MediaClip::proxy_is_stale`]), in English: the Project panel translates
+/// them, and its proxy badge shows the stale words too, so the column and the badge agree.
+pub const PROXY_WORDS: [&str; 3] = ["None", "Attached", "Out of date"];
+
 /// The text and sort key of one List view cell.
 pub fn cell(p: &Project, it: &ProjectItem, column: &str) -> (String, SortKey) {
     if let Some(key) = filmcraft_project::find::metadata_key(column) {
@@ -360,7 +365,9 @@ pub fn cell(p: &Project, it: &ProjectItem, column: &str) -> (String, SortKey) {
     }
     let media = media_of(p, it);
     let rate = p.item_rate(it.id);
-    let tc = |t: Tick| format_time(t, rate, false, TimeDisplay::Timecode, 48000);
+    // media timecode in the file's own count: drop-frame when it is
+    let df = media.is_some_and(|m| m.info.drop_frame_timecode);
+    let tc = |t: Tick| format_time(t, rate, df, TimeDisplay::Timecode, 48000);
     let time = |t: Option<Tick>| match t {
         Some(t) => (tc(t), SortKey::Num(t.0 as f64)),
         None => (String::new(), SortKey::Num(f64::MIN)),
@@ -444,11 +451,15 @@ pub fn cell(p: &Project, it: &ProjectItem, column: &str) -> (String, SortKey) {
             Some(_) => "Online".into(),
             None => String::new(),
         }),
-        "Proxy" => text(match media {
-            Some(m) if m.proxy.is_some() => "Attached".into(),
-            Some(_) => "None".into(),
-            None => String::new(),
-        }),
+        "Proxy" => {
+            let [none, attached, out_of_date] = PROXY_WORDS;
+            text(match media {
+                Some(m) if m.proxy_is_stale() => out_of_date.into(),
+                Some(m) if m.proxy.is_some() => attached.into(),
+                Some(_) => none.into(),
+                None => String::new(),
+            })
+        }
         "File Path" => text(match media.map(|m| &m.media) {
             Some(MediaRef::File { path }) => path.clone(),
             _ => String::new(),

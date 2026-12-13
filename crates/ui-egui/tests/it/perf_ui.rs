@@ -185,6 +185,9 @@ fn a_newer_revision_keeps_the_frame_being_rendered() {
 #[test]
 fn queued_frames_do_not_poll_the_ui() {
     let mut d = Driver::demo();
+    // Wait for the server the app started with: replacing it cancels its running jobs, and
+    // their workers wake the UI as they finish, which would zero the delay this test reads.
+    wait_for("the startup frame jobs", Duration::from_millis(5), || d.harness.state().frames.pending_jobs() == 0);
     // a frame server with no workers keeps its queue: what a slow backlog looks like to the UI
     let (pool, services, previews) = {
         let s = &d.harness.state().session;
@@ -194,12 +197,22 @@ fn queued_frames_do_not_poll_the_ui() {
     d.exec("playhead.set", json!({"frame": 7}));
     d.frames(3);
     assert!(d.harness.state().frames.queue_len() > 0, "frames are queued");
-    // with nothing else going on the UI goes idle (no repaint asked for) instead of polling
-    let idle = (0..5).any(|_| {
+    // With nothing else going on the UI goes idle (no repaint asked for) instead of polling.
+    // Other background work of the harness (waveform peaks, thumbnails) can still wake it once,
+    // so ask for three idle passes in a row: a UI polling for its queued frames never gets one.
+    let mut idle = 0;
+    for _ in 0..50 {
         d.frames(1);
-        d.harness.output().viewport_output[&egui::ViewportId::ROOT].repaint_delay > std::time::Duration::from_secs(1)
-    });
-    assert!(idle, "the UI kept repainting while frames were queued");
+        if d.harness.output().viewport_output[&egui::ViewportId::ROOT].repaint_delay > std::time::Duration::from_secs(1) {
+            idle += 1;
+            if idle == 3 {
+                break;
+            }
+        } else {
+            idle = 0;
+        }
+    }
+    assert!(idle == 3, "the UI kept repainting while frames were queued");
 }
 
 /// #2438 review: when another project's media pool replaces the session's, the frame server is

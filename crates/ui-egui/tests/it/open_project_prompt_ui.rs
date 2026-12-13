@@ -1,6 +1,7 @@
 //! Headless UI tests of File ▸ Open Project, File ▸ Open Recent and Home's Recent list with unsaved
 //! changes: once the project to open is chosen, the Save Project prompt asks Cancel / Don't Save /
-//! Save before it opens. Home's New Project and Demo cards ask it before they replace the project.
+//! Save before it opens. Demo Project asks it before it replaces the project, from Home's card, File ▸ New and the
+//! empty Timeline; New Project's window asks it too (`new_project_ui`).
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -434,98 +435,167 @@ fn home_open_project_follows_a_file_that_opens_after_the_dialog_closes() {
 }
 
 #[test]
-fn home_s_new_project_and_demo_cards_ask_to_save_first() {
-    for command in ["newProject", "openDemoProject"] {
-        let card = format!("home.file.{command}");
-        let mut d = Driver::demo();
-        let (dir, current, _) = projects(&mut d, command);
-        let clip = d.edit();
-        let epoch = d.app().session.document_epoch;
-        d.click("header.home");
-        // Cancel keeps the project and the page.
-        d.click(&card);
-        assert!(d.prompt_keyed(command), "the card asks");
-        d.confirm("cancel");
-        assert!(!d.prompt_keyed(command));
-        assert_eq!((d.app().session.document_epoch, d.app().ui.mode, d.path()), (epoch, Mode::Home, Some(current.clone())));
-        assert!(d.app().session.is_dirty());
-        assert_eq!(d.label(clip), Label::Yellow);
-        // Save writes the change, then the card's project opens in the editor.
-        d.click(&card);
-        d.confirm("save");
-        assert!(!d.prompt_keyed(command));
-        assert_ne!(d.app().session.document_epoch, epoch);
-        assert_eq!((d.app().ui.mode, d.path()), (Mode::Edit, None));
-        assert_eq!(d.app().session.demo_open(), command == "openDemoProject");
-        d.exec("file.open", json!({"path": current}));
-        assert_eq!(d.label(clip), Label::Yellow, "the change was saved");
-        // Don't Save drops it.
-        d.exec("file.newBin", json!({"name": "Dropped"}));
-        let saved = std::fs::read(&current).unwrap();
-        d.click("header.home");
-        d.click(&card);
-        d.confirm("dontSave");
-        assert_eq!((d.app().ui.mode, d.path()), (Mode::Edit, None));
-        assert!(!d.app().session.is_dirty());
-        assert_eq!(std::fs::read(&current).unwrap(), saved, "the file is as it was");
-        assert!(!d.app().ui.status.contains("Kept the unsaved changes"), "no word of the copy kept as a precaution");
-        // With nothing to save, nothing asks.
-        d.exec("file.open", json!({"path": current}));
-        let epoch = d.app().session.document_epoch;
-        d.click("header.home");
-        d.click(&card);
-        assert!(!d.prompt_keyed(command));
-        assert_ne!(d.app().session.document_epoch, epoch);
-        assert_eq!(d.app().ui.mode, Mode::Edit);
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-}
-
-#[test]
-fn a_never_saved_project_is_saved_before_home_starts_a_new_one() {
+fn home_s_demo_card_asks_to_save_first() {
+    let card = "home.file.openDemoProject";
     let mut d = Driver::demo();
-    let (dir, _, _) = projects(&mut d, "newUnsaved");
-    d.app().session.path = None;
+    let (dir, current, _) = projects(&mut d, "homeDemo");
     let clip = d.edit();
     let epoch = d.app().session.document_epoch;
     d.click("header.home");
-    // A cancelled Save dialog keeps the prompt and the project.
-    d.click("home.file.newProject");
-    d.confirm("save");
-    d.answer(Picked::Cancelled);
-    assert!(d.prompt_keyed("newProject"));
-    assert_eq!((d.app().session.document_epoch, d.app().ui.mode), (epoch, Mode::Home));
-    let saved = dir.join("first.fcproj");
-    d.confirm("save");
-    d.answer(Picked::Saved { path: saved.clone(), file_type: None });
-    assert!(!d.prompt_keyed("newProject"));
-    assert_eq!((d.path(), d.app().ui.mode), (None, Mode::Edit));
-    assert_eq!(d.app().session.project.sequences().count(), 0, "the new project is empty");
-    d.exec("file.open", json!({"path": saved.to_string_lossy()}));
+    // Cancel keeps the project and the page.
+    d.click(card);
+    assert!(d.prompt_keyed("openDemoProject"), "the card asks");
+    d.confirm("cancel");
+    assert!(!d.prompt_keyed("openDemoProject"));
+    assert_eq!((d.app().session.document_epoch, d.app().ui.mode, d.path()), (epoch, Mode::Home, Some(current.clone())));
+    assert!(d.app().session.is_dirty());
     assert_eq!(d.label(clip), Label::Yellow);
+    // Save writes the change, then the demo opens in the editor.
+    d.click(card);
+    d.confirm("save");
+    assert!(!d.prompt_keyed("openDemoProject"));
+    assert_ne!(d.app().session.document_epoch, epoch);
+    assert_eq!((d.app().ui.mode, d.path()), (Mode::Edit, None));
+    assert!(d.app().session.demo_open());
+    d.exec("file.open", json!({"path": current}));
+    assert_eq!(d.label(clip), Label::Yellow, "the change was saved");
+    // Don't Save drops it.
+    d.exec("file.newBin", json!({"name": "Dropped"}));
+    let saved = std::fs::read(&current).unwrap();
+    d.click("header.home");
+    d.click(card);
+    d.confirm("dontSave");
+    assert_eq!((d.app().ui.mode, d.path()), (Mode::Edit, None));
+    assert!(!d.app().session.is_dirty());
+    assert_eq!(std::fs::read(&current).unwrap(), saved, "the file is as it was");
+    assert!(!d.app().ui.status.contains("Kept the unsaved changes"), "no word of the copy kept as a precaution");
+    // With nothing to save, nothing asks.
+    d.exec("file.open", json!({"path": current}));
+    let epoch = d.app().session.document_epoch;
+    d.click("header.home");
+    d.click(card);
+    assert!(!d.prompt_keyed("openDemoProject"));
+    assert_ne!(d.app().session.document_epoch, epoch);
+    assert_eq!(d.app().ui.mode, Mode::Edit);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn home_s_don_t_save_goes_on_when_no_copy_of_the_changes_can_be_kept() {
+    let mut d = Driver::demo();
+    // Never saved, with no auto-save folder: the engine refuses to replace it unless told to discard its changes.
+    assert!(d.app().session.path.is_none() && d.app().session.persistence.is_none());
+    d.exec("file.newProject", json!({"name": "Unsaved"}));
+    d.exec("file.newBin", json!({"name": "Edited"}));
+    let epoch = d.app().session.document_epoch;
+    let refused = d.app().session.execute("file.openDemoProject", json!({})).unwrap_err().to_string();
+    assert!(refused.contains("unsaved changes"), "{refused}");
+    d.click("header.home");
+    d.click("home.file.openDemoProject");
+    assert!(d.prompt_keyed("openDemoProject"));
+    assert_eq!(d.app().session.document_epoch, epoch, "nothing is replaced before an answer");
+    d.confirm("dontSave");
+    assert!(!d.prompt_keyed("openDemoProject"));
+    let status = d.app().ui.status.clone();
+    assert_ne!(d.app().session.document_epoch, epoch, "{status}");
+    assert_eq!(d.app().ui.mode, Mode::Edit);
+    assert!(!d.app().session.is_dirty());
+}
+
+#[test]
+fn file_new_demo_project_asks_to_save_before_it_replaces_the_project() {
+    let id = "file.openDemoProject";
+    let mut d = Driver::demo();
+    let (dir, current, _) = projects(&mut d, "fileNew");
+    let clip = d.edit();
+    let epoch = d.app().session.document_epoch;
+    // Cancel keeps the project and its change.
+    assert_eq!(d.menu(id)["dialog"], "openDemoProject");
+    assert!(d.prompt_keyed("openDemoProject"), "the menu asks");
+    assert_eq!(d.app().session.document_epoch, epoch, "nothing is replaced before an answer");
+    d.confirm("cancel");
+    assert!(!d.prompt_keyed("openDemoProject"));
+    assert_eq!((d.app().session.document_epoch, d.path()), (epoch, Some(current.clone())));
+    assert!(d.app().session.is_dirty());
+    assert_eq!(d.label(clip), Label::Yellow);
+    // Save writes the change, then the demo replaces it.
+    d.menu(id);
+    d.confirm("save");
+    assert!(!d.prompt_keyed("openDemoProject"));
+    assert_ne!(d.app().session.document_epoch, epoch);
+    assert!(d.path().is_none() && d.app().session.demo_open());
+    d.exec("file.open", json!({"path": current}));
+    assert_eq!(d.label(clip), Label::Yellow, "the change was saved");
+    // Don't Save drops it.
+    d.exec("file.newBin", json!({"name": "Dropped"}));
+    let saved = std::fs::read(&current).unwrap();
+    d.menu(id);
+    d.confirm("dontSave");
+    assert!(d.path().is_none() && !d.app().session.is_dirty());
+    assert_eq!(std::fs::read(&current).unwrap(), saved, "the file is as it was");
+    // With nothing to save, nothing asks.
+    d.exec("file.open", json!({"path": current}));
+    let epoch = d.app().session.document_epoch;
+    d.menu(id);
+    assert!(!d.prompt_keyed("openDemoProject"));
+    assert_ne!(d.app().session.document_epoch, epoch);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_empty_timeline_s_demo_button_asks_to_save() {
+    let mut d = Driver::demo();
+    let (dir, _, _) = projects(&mut d, "emptyTimeline");
+    d.exec("file.newProject", json!({"name": "Mine"}));
+    // Unsaved work, and no sequence yet.
+    d.exec("file.newBin", json!({"name": "Footage"}));
+    d.frames(3);
+    let epoch = d.app().session.document_epoch;
+    d.click("timeline.openDemo");
+    assert!(d.prompt_keyed("openDemoProject"));
+    d.confirm("cancel");
+    assert_eq!((d.app().session.document_epoch, d.app().session.project.name.as_str()), (epoch, "Mine"));
+    d.click("timeline.openDemo");
+    d.confirm("dontSave");
+    assert!(d.app().session.demo_open());
+    // With nothing to save, nothing asks.
+    d.exec("file.newProject", json!({"name": "Clean"}));
+    d.frames(3);
+    d.click("timeline.openDemo");
+    assert!(!d.prompt_keyed("openDemoProject"));
+    assert!(d.app().session.demo_open());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_script_s_new_project_is_not_asked_to_save() {
     for command in ["newProject", "openDemoProject"] {
-        let mut d = Driver::demo();
-        // Never saved, with no auto-save folder: the engine refuses to replace it unless told to discard its changes.
-        assert!(d.app().session.path.is_none() && d.app().session.persistence.is_none());
-        d.exec("file.newProject", json!({"name": "Unsaved"}));
-        d.exec("file.newBin", json!({"name": "Edited"}));
-        let epoch = d.app().session.document_epoch;
-        let refused = d.app().session.execute(&format!("file.{command}"), json!({})).unwrap_err().to_string();
-        assert!(refused.contains("unsaved changes"), "{refused}");
-        d.click("header.home");
-        d.click(&format!("home.file.{command}"));
-        assert!(d.prompt_keyed(command));
-        assert_eq!(d.app().session.document_epoch, epoch, "nothing is replaced before an answer");
-        d.confirm("dontSave");
-        assert!(!d.prompt_keyed(command));
-        let status = d.app().ui.status.clone();
-        assert_ne!(d.app().session.document_epoch, epoch, "{command}: {status}");
-        assert_eq!(d.app().ui.mode, Mode::Edit);
-        assert!(!d.app().session.is_dirty());
+        for params in [json!({}), json!({"force": true})] {
+            let mut d = Driver::demo();
+            let (dir, _, _) = projects(&mut d, &format!("script-{command}-{}", params == json!({})));
+            d.edit();
+            let epoch = d.app().session.document_epoch;
+            // The engine keeps a copy next to the project.
+            let answer = d.exec(&format!("file.{command}"), params.clone());
+            d.frames(3);
+            assert!(!d.prompt_keyed(command));
+            assert_ne!(d.app().session.document_epoch, epoch);
+            assert!(answer["snapshot"].is_string(), "{command}: {answer}");
+            let _ = std::fs::remove_dir_all(&dir);
+        }
     }
+}
+
+#[test]
+fn the_prompt_closes_when_a_script_replaces_the_project() {
+    let mut d = Driver::demo();
+    d.edit();
+    d.menu("file.openDemoProject");
+    assert!(d.prompt_keyed("openDemoProject"));
+    d.exec("file.newProject", json!({"name": "Replacement", "force": true}));
+    d.exec("file.newBin", json!({"name": "Kept"}));
+    d.frames(3);
+    assert!(!d.prompt_keyed("openDemoProject"), "it asked about the project that is gone");
+    assert!(d.app().session.is_dirty());
+    assert_eq!(d.app().session.project.name, "Replacement");
 }
