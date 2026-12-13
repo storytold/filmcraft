@@ -140,9 +140,12 @@ pub fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, params: &Val
                     Picked::Paths(_) if app.session.document_epoch != epoch => app.ui.status = tl!("Nothing attached: another project opened meanwhile").into(),
                     Picked::Paths(paths) => {
                         let paths: Vec<String> = paths.iter().map(|p| p.to_string_lossy().into_owned()).collect();
-                        if let Err(e) = app.session.execute("media.attachProxies", json!({"items": items, "paths": paths, "byName": true})) {
-                            app.ui.status = e.to_string();
-                        }
+                        // a proxy header still being fetched (the browser) is retried once it is there
+                        app.execute_when_loaded("media.attachProxies", json!({"items": items, "paths": paths, "byName": true}), |app, r| {
+                            if let Err(e) = r {
+                                app.ui.status = e;
+                            }
+                        });
                     }
                     // a failure's own message is already in the status bar (`finish_pick`)
                     Picked::Cancelled | Picked::Failed(_) | Picked::Unavailable(_) => {}
@@ -171,10 +174,13 @@ pub fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, params: &Val
                         }
                         Picked::Paths(paths) => {
                             app.pending_relink = None;
-                            if let Some(path) = paths.first()
-                                && let Err(e) = app.session.execute(&command, json!({"item": item.0, "path": path.to_string_lossy()}))
-                            {
-                                app.ui.status = e.to_string();
+                            if let Some(path) = paths.first() {
+                                // a proxy header still being fetched (the browser) is retried once it is there
+                                app.execute_when_loaded(&command, json!({"item": item.0, "path": path.to_string_lossy()}), |app, r| {
+                                    if let Err(e) = r {
+                                        app.ui.status = e;
+                                    }
+                                });
                             }
                         }
                         _ => app.pending_relink = None,

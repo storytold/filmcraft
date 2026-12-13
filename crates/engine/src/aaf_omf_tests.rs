@@ -131,6 +131,46 @@ fn embedded_aaf_and_omf_import_leave_existing_media_files_intact() {
     }
 }
 
+/// The `.wav` files under `dir` (the audio is written in a folder beside the document), by name.
+fn wavs(dir: &std::path::Path) -> Vec<String> {
+    let mut names = Vec::new();
+    for entry in std::fs::read_dir(dir).unwrap().filter_map(|e| e.ok()) {
+        let path = entry.path();
+        if path.is_dir() {
+            names.extend(wavs(&path));
+        } else if path.extension().is_some_and(|e| e == "wav") {
+            names.push(entry.file_name().to_string_lossy().into_owned());
+        }
+    }
+    names.sort();
+    names
+}
+
+/// A document with embedded audio and a media file whose bytes are still loading (the browser) fails
+/// the import before it writes the audio: imported again once they are there, the audio is written
+/// once, under its own name and not as a numbered copy of the first attempt's.
+#[test]
+fn embedded_audio_is_not_written_while_linked_media_is_loading() {
+    let (mut s, _items, seq, dir) = setup("embedded-media-loading");
+    let path = dir.join("cut.aaf");
+    s.execute("file.exportAaf", json!({"path": path.to_string_lossy(), "audio": "embedded", "sequence": seq.0})).unwrap();
+    assert!(wavs(&dir).is_empty(), "setup: no audio file yet");
+    s.services = Arc::new(crate::relink_tests::OpenLoadingOnce::new(".mov"));
+
+    let _ = filmcraft_media::pending::take();
+    let first = s.execute("file.import", json!({"paths": [path.to_string_lossy()]}));
+    assert!(filmcraft_media::pending::take(), "the media's read was still loading: {first:?}");
+    let error = first.expect_err("the import waits for the media").to_string();
+    assert!(error.contains("still loading"), "{error}");
+    assert!(wavs(&dir).is_empty(), "no audio written while the import waits");
+
+    s.execute("file.import", json!({"paths": [path.to_string_lossy()]})).unwrap();
+    let written = wavs(&dir);
+    assert!(!written.is_empty(), "the audio is written once the import goes through");
+    assert!(written.iter().all(|n| !n.contains(" (2)")), "not as copies of an earlier attempt's: {written:?}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 #[test]
 fn aaf_separate_aiff_breakout_and_linked() {
     let (mut s, items, seq, dir) = setup("aaf-separate");

@@ -146,6 +146,22 @@ impl Input {
     }
 }
 
+/// The error of a read still being fetched (the web build).
+pub const STILL_LOADING: &str = "media data is still loading";
+
+/// Runs `f` (an open or a read of media) and says whether one of its own reads was deferred
+/// (`filmcraft_media::pending`): the bytes are still being fetched. When one was, the pending flag
+/// stays set, so whoever retries sees it. A flag set before `f` is put back either way.
+pub(crate) fn deferring<T>(f: impl FnOnce() -> T) -> (T, bool) {
+    let earlier = filmcraft_media::pending::take();
+    let r = f();
+    let deferred = filmcraft_media::pending::is_set();
+    if earlier && !deferred {
+        filmcraft_media::pending::mark();
+    }
+    (r, deferred)
+}
+
 /// What the file at `path` is now, from one open of it ([`Input::record`]).
 pub(crate) fn read_record(path: &str, services: &dyn Services, identify: Identify) -> Result<FileRecord, MediaError> {
     Input::open(path, services)?.record(identify)

@@ -1,6 +1,6 @@
 //! Interchange documents (CMX 3600 EDL, FCP7 XML, FCPXML, OTIO, AAF, OMF) ↔ the session's project.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use serde_json::{Value, json};
 
@@ -24,6 +24,14 @@ pub fn detect(path: &str, bytes: &[u8]) -> Option<Format> {
 
 fn report_json(r: &filmcraft_interchange::Report) -> Vec<String> {
     r.entries.iter().map(|e| if e.count > 1 { format!("{} (×{})", e.message, e.count) } else { e.message.clone() }).collect()
+}
+
+/// What opening one of a document's media files came to, before the import changes anything.
+enum Opened {
+    File(filmcraft_media::SharedSource, filmcraft_project::FileRecord),
+    /// The stored path can't be followed to a file (why).
+    NotFollowed(String),
+    Unopened,
 }
 
 fn is_file_media(item: &filmcraft_project::ProjectItem) -> bool {
@@ -56,6 +64,10 @@ fn write_embedded_audio(s: &Session, path: &str, wav: &[u8]) -> Result<String> {
 /// that exists on disk, as one undo step. Returns the new sequences. The document's items go
 /// into `bin` (the Project panel's current bin, as for media files); the root when it is `None`
 /// or no longer exists.
+///
+/// A media file whose bytes are still being fetched (the web build) fails the import before anything
+/// is written or changed, with the pending flag set: the caller imports it again once they are there
+/// (`file.import` from the browser does).
 pub fn import(s: &mut Session, path: &str, bytes: &[u8], format: Format, bin: Option<BinId>) -> Result<Value> {
     let p = std::path::Path::new(path);
     // A relative document is taken from the working directory, as `doc_path::resolve` takes it.
@@ -67,26 +79,19 @@ pub fn import(s: &mut Session, path: &str, bytes: &[u8], format: Format, bin: Op
         name: p.file_stem().map(|n| n.to_string_lossy().to_string()),
         ..Default::default()
     };
-    let (mut fragment, report) = match format {
-        // AAF / OMF may embed audio: write it next to the document (the media items point there)
+    let (mut fragment, extracted, report) = match format {
+        // AAF / OMF may embed audio: it is written next to the document (the media items point
+        // there) once the document's other media is known to open
         Format::Aaf | Format::Omf => {
             let r = if format == Format::Aaf { filmcraft_interchange::aaf::import(bytes, &opts) } else { filmcraft_interchange::omf::import(bytes, &opts) };
             let (mut fragment, extracted, report) = r.map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
             crate::doc_path::absolutize(&mut fragment.project, Some(path), crate::doc_path::FindMedia::of(s));
-            for m in extracted {
-                let media = fragment
-                    .project
-                    .item_mut(m.item)
-                    .and_then(|item| item.as_media_mut())
-                    .ok_or_else(|| EngineError::Other(format!("{}: embedded audio has no media item", m.path)))?;
-                let written_path = write_embedded_audio(s, &m.path, &m.wav)?;
-                if written_path != m.path {
-                    media.media = MediaRef::File { path: written_path };
-                }
-            }
-            (fragment, report)
+            (fragment, extracted, report)
         }
-        _ => filmcraft_interchange::import_with(bytes, format, &opts).map_err(|e| EngineError::Other(format!("{path}: {e}")))?,
+        _ => {
+            let (fragment, report) = filmcraft_interchange::import_with(bytes, format, &opts).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
+            (fragment, Vec::new(), report)
+        }
     };
     for item in fragment.project.items.values() {
         if let ItemKind::Sequence(sequence) = &item.kind {
@@ -94,6 +99,49 @@ pub fn import(s: &mut Session, path: &str, bytes: &[u8], format: Format, bin: Op
         }
     }
     crate::doc_path::absolutize(&mut fragment.project, Some(path), crate::doc_path::FindMedia::of(s));
+    // Open the document's media before anything is written or changed: a file whose bytes are still
+    // being fetched fails the whole import, which the caller repeats once they are there. The
+    // sequence is then imported once, and its source timecode is rebased on the file's header as
+    // for a file that was there at once.
+    let mut opened: HashMap<String, Opened> = HashMap::new();
+    let mut paths = Vec::new();
+    for (id, item) in &fragment.project.items {
+        if let ItemKind::Media(m) = &item.kind
+            && let MediaRef::File { path: mpath } = &m.media
+            && !extracted.iter().any(|e| e.item == *id)
+            && !paths.contains(mpath)
+        {
+            paths.push(mpath.clone());
+        }
+    }
+    s.media.add_stored_paths(paths.iter().cloned(), Some(path));
+    for mpath in paths {
+        let outcome = match s.media.follow(&mpath) {
+            Ok(file) => {
+                // Only a file that won't open is offline: one whose identity is still loading (the
+                // browser) is linked all the same, its identity unknown until the file is next read.
+                let (r, deferred) = crate::media_pool::deferring(|| s.media.open_file_recorded(&file, &*s.services, crate::media_pool::Identify::IfReadable));
+                match r {
+                    Ok((src, record)) => Opened::File(src, record),
+                    Err(_) if deferred => return Err(EngineError::Other(format!("{mpath}: {}", crate::media_pool::STILL_LOADING))),
+                    Err(_) => Opened::Unopened,
+                }
+            }
+            Err(why) => Opened::NotFollowed(why.to_string()),
+        };
+        opened.insert(mpath, outcome);
+    }
+    for m in extracted {
+        let media = fragment
+            .project
+            .item_mut(m.item)
+            .and_then(|item| item.as_media_mut())
+            .ok_or_else(|| EngineError::Other(format!("{}: embedded audio has no media item", m.path)))?;
+        let written_path = write_embedded_audio(s, &m.path, &m.wav)?;
+        if written_path != m.path {
+            media.media = MediaRef::File { path: written_path };
+        }
+    }
     let before: std::collections::HashSet<ItemId> = s.project.items.keys().copied().collect();
     let name = opts.name.clone().unwrap_or_else(|| format.name().to_string());
     let (media, services) = (s.media.clone(), s.services.clone());
@@ -113,26 +161,39 @@ pub fn import(s: &mut Session, path: &str, bytes: &[u8], format: Format, bin: Op
                 _ => None,
             })
             .collect();
-        // The document's media paths are opened as stored paths of the document.
-        media.add_stored_paths(new_media.iter().map(|(_, p)| p.clone()), Some(path));
+        // The document's media was opened above; the embedded audio only now exists, so it opens here.
+        media.add_stored_paths(new_media.iter().map(|(_, p)| p.clone()).filter(|p| !opened.contains_key(p)), Some(path));
         let mut linked = BTreeMap::new();
         let mut offline = Vec::new();
-        // Link media: probe each new file-backed item that exists, through the host's reader as a
-        // direct import does (only the container index is read now, not the whole file: #461).
+        // Link media: each new file-backed item that opened, through the host's reader as a direct
+        // import does (only the container index is read now, not the whole file: #461).
         for (id, mpath) in new_media {
-            let file = match media.follow(&mpath) {
-                Ok(file) => file,
-                Err(why) => {
+            let (src, record) = match opened.get(&mpath) {
+                Some(Opened::File(src, record)) => (src.clone(), record.clone()),
+                Some(Opened::NotFollowed(why)) => {
                     log::warn!("{mpath} is not opened: {why}");
                     offline.push(mpath);
                     continue;
                 }
-            };
-            // Only a file that won't open is offline: one whose identity is still loading (the
-            // browser) is linked all the same, its identity unknown until the file is next read.
-            let Ok((src, record)) = media.open_file_recorded(&file, &*services, crate::media_pool::Identify::IfReadable) else {
-                offline.push(mpath);
-                continue;
+                Some(Opened::Unopened) => {
+                    offline.push(mpath);
+                    continue;
+                }
+                None => {
+                    let file = match media.follow(&mpath) {
+                        Ok(file) => file,
+                        Err(why) => {
+                            log::warn!("{mpath} is not opened: {why}");
+                            offline.push(mpath);
+                            continue;
+                        }
+                    };
+                    let Ok(pair) = media.open_file_recorded(&file, &*services, crate::media_pool::Identify::IfReadable) else {
+                        offline.push(mpath);
+                        continue;
+                    };
+                    pair
+                }
             };
             let info = src.info().clone();
             let rebase = (format == Format::Edl).then_some(info.start_timecode).flatten();

@@ -316,6 +316,8 @@ pub struct FilmcraftApp {
     pub(crate) updates_rt: updates_ui::Runtime,
     /// The native file dialog the host is showing ([`Self::pick`]).
     native_dialog: Option<native_dialogs::PendingDialog>,
+    /// Commands whose media was still loading, run again each frame ([`Self::execute_when_loaded`]).
+    loading_retries: Vec<app::loading_retry::LoadingRetry>,
     /// Named textures (monitors, thumbnails) with the key they show.
     textures: HashMap<String, (FrameKey, TextureHandle)>,
     /// The UI pass each thumbnail texture was last used in: thumbnails beyond

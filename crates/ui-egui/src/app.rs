@@ -10,6 +10,7 @@ mod frame;
 mod gpu;
 mod input;
 mod keys;
+pub(crate) mod loading_retry;
 mod playback;
 mod prefs;
 mod textures;
@@ -102,6 +103,7 @@ impl FilmcraftApp {
             system_info: None,
             updates_rt: Default::default(),
             native_dialog: None,
+            loading_retries: Vec::new(),
             textures: HashMap::new(),
             thumb_used: HashMap::new(),
             #[cfg(not(target_arch = "wasm32"))]
@@ -427,6 +429,8 @@ impl FilmcraftApp {
         panels::voiceover::step(self);
         self.theme.sync();
         appearance::save_accepted(self);
+        // commands whose media was still loading run again, before the control channel's turn
+        self.poll_loading_retries(ctx);
         self.drain_control(ctx);
         self.handle_shortcuts(ctx);
         self.logic_background(ctx, now);

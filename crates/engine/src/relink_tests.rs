@@ -819,6 +819,90 @@ fn edl_media_whose_identity_is_still_loading_is_linked() {
     assert_eq!(m.last_read.as_ref().map(|read| read.identity), Some(None), "in its record too");
 }
 
+/// The file system, whose first read of a file with the extension `.0` is still loading (the
+/// browser fetching it): the read says so, and the next ones are served.
+pub(crate) struct OpenLoadingOnce(pub(crate) &'static str, std::sync::Arc<std::sync::atomic::AtomicBool>, bool);
+
+impl OpenLoadingOnce {
+    pub(crate) fn new(extension: &'static str) -> Self {
+        Self(extension, std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)), false)
+    }
+
+    /// [`Self::new`], whose deferred read fails with an error of its own words: only the pending flag
+    /// says the bytes are being fetched.
+    pub(crate) fn worded(extension: &'static str) -> Self {
+        Self(extension, std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)), true)
+    }
+}
+
+impl crate::Services for OpenLoadingOnce {
+    fn read_file(&self, path: &str) -> std::io::Result<Vec<u8>> {
+        crate::FsServices.read_file(path)
+    }
+    fn write_file(&self, path: &str, data: &[u8]) -> std::io::Result<()> {
+        crate::FsServices.write_file(path, data)
+    }
+    fn write_file_new(&self, path: &str, data: &[u8]) -> std::io::Result<()> {
+        crate::FsServices.write_file_new(path, data)
+    }
+    fn reader(&self, path: &str) -> Option<std::io::Result<filmcraft_media::SharedReader>> {
+        let opened = crate::FsServices.reader(path)?;
+        let loading = path.ends_with(self.0).then(|| self.1.clone());
+        Some(opened.map(|r| std::sync::Arc::new(DeferFirst(r, loading, self.2)) as filmcraft_media::SharedReader))
+    }
+}
+
+struct DeferFirst(filmcraft_media::SharedReader, Option<std::sync::Arc<std::sync::atomic::AtomicBool>>, bool);
+
+impl filmcraft_media::ByteReader for DeferFirst {
+    fn len(&self) -> u64 {
+        self.0.len()
+    }
+    fn read_at(&self, offset: u64, buf: &mut [u8]) -> std::io::Result<()> {
+        if self.1.as_ref().is_some_and(|loading| loading.swap(false, std::sync::atomic::Ordering::SeqCst)) {
+            if self.2 {
+                filmcraft_media::pending::mark();
+                return Err(std::io::Error::other("range not cached yet"));
+            }
+            return Err(filmcraft_media::pending::would_block());
+        }
+        self.0.read_at(offset, buf)
+    }
+    fn modified(&self) -> Option<std::time::SystemTime> {
+        self.0.modified()
+    }
+}
+
+/// An EDL whose media file is still loading when it is imported (the browser) is not imported, or
+/// linked offline: the import fails before it changes anything, with the pending flag set. Imported
+/// again once the bytes are there, it links the file and puts the clip where the file's own time
+/// says, once.
+#[test]
+fn edl_media_still_loading_is_imported_once_it_has_loaded() {
+    let root = tempfile::tempdir().unwrap();
+    let media = root.path().join("Media");
+    edl_media(&media, 1, 24, FrameRate::FPS_24);
+    let edl = "TITLE: CUT\nFCM: NON-DROP FRAME\n\n001  A001     V     C        01:00:01:00 01:00:01:12 01:00:00:00 01:00:00:12\n* FROM CLIP NAME: A001.mxf\n";
+    std::fs::write(media.join("cut.edl"), edl).unwrap();
+    let mut s = Session { services: std::sync::Arc::new(OpenLoadingOnce::new(".mxf")), ..Session::default() };
+    let params = json!({"paths": [media.join("cut.edl").to_string_lossy()]});
+    let (items, sequences) = (s.project.items.len(), s.project.sequences().count());
+
+    let _ = filmcraft_media::pending::take();
+    let first = s.execute("file.import", params.clone());
+    assert!(filmcraft_media::pending::take(), "the header's read was still loading: {first:?}");
+    let error = first.expect_err("the import waits for the file").to_string();
+    assert!(error.contains("still loading"), "{error}");
+    assert_eq!(s.project.items.len(), items, "nothing imported yet");
+    assert!(s.history.undo.is_empty(), "nor an undo step");
+
+    let r = s.execute("file.import", params).unwrap();
+    let document = &r["documents"][0];
+    assert_eq!((&document["linkedMedia"], &document["offlineMedia"]), (&json!(1), &json!([])), "{r}");
+    assert_eq!(first_clip(&s).1, FrameRate::FPS_24.tick_of(24), "one second into the file, as when its header is there at once");
+    assert_eq!(s.project.sequences().count(), sequences + 1, "imported once");
+}
+
 /// An interchange import's read of a media file is the latest at its path too: the list imported
 /// again once its file was written over, a history change makes the proxy of the clip imported
 /// before stale.

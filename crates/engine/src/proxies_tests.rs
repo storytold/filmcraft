@@ -3142,3 +3142,65 @@ fn undoing_an_edit_after_a_read_landed_over_a_copy_takes_the_read_not_the_copy()
     );
     assert!(m.proxy_is_stale(), "the undo leaves the read's file current, not the copy's");
 }
+
+/// A proxy whose header is still being fetched (the browser) is not attached and not refused for
+/// good: the command says it is still loading, whatever words the reader's own error uses, and leaves
+/// the pending flag set, so its caller runs it again once the bytes are there. A file that is not
+/// media is refused as before.
+#[test]
+fn attaching_a_proxy_still_loading_says_so() {
+    let root = tmp_dir("proxy-still-loading");
+    let (a, proxy) = (root.join("a.mov"), root.join("proxy.mxf"));
+    make_movie(&a, DemoScene::OceanSunset, W, H, 12);
+    make_movie_at(&proxy, DemoScene::OceanSunset, W / 2, H / 2, filmcraft_time::FrameRate::FPS_24, 12, 0);
+    let (mut s, items, _) = session_with(&[&a]);
+    s.services = std::sync::Arc::new(crate::relink_tests::OpenLoadingOnce::worded(".mxf"));
+    let params = json!({"item": items[0].0, "path": proxy.to_string_lossy()});
+
+    let _ = filmcraft_media::pending::take();
+    let first = s.execute("media.attachProxies", params.clone());
+    assert!(filmcraft_media::pending::take(), "the proxy's read was still loading: {first:?}");
+    let error = first.expect_err("not attached yet").to_string();
+    assert!(error.contains("still loading"), "{error}");
+    assert_eq!(s.project.item(items[0]).unwrap().as_media().unwrap().proxy, None);
+
+    s.execute("media.attachProxies", params).unwrap();
+    assert!(s.project.item(items[0]).unwrap().as_media().unwrap().proxy.is_some(), "attached once it has loaded");
+    assert!(!filmcraft_media::pending::take(), "nothing was left loading");
+
+    let not_media = root.join("notes.txt");
+    std::fs::write(&not_media, b"not media").unwrap();
+    let refused = s.execute("media.attachProxies", json!({"item": items[0].0, "path": not_media.to_string_lossy()})).expect_err("not a proxy").to_string();
+    assert!(!refused.contains("still loading"), "{refused}");
+    assert!(!filmcraft_media::pending::take(), "a refusal is no deferral");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// `file.mediaPropertiesFile` of a file whose header is still being fetched (the browser) says so,
+/// whatever words the reader's own error uses, and leaves the pending flag set, where its caller can
+/// run it again; once the bytes are there it answers.
+#[test]
+fn media_properties_file_reports_a_deferred_open_as_still_loading() {
+    let root = tmp_dir("properties-still-loading");
+    let a = root.join("a.mxf");
+    make_movie_at(&a, DemoScene::OceanSunset, W, H, filmcraft_time::FrameRate::FPS_24, 12, 0);
+    let mut s = Session { services: std::sync::Arc::new(crate::relink_tests::OpenLoadingOnce::worded(".mxf")), ..Session::default() };
+    let params = json!({"path": a.to_string_lossy()});
+
+    let _ = filmcraft_media::pending::take();
+    let first = s.execute("file.mediaPropertiesFile", params.clone());
+    assert!(filmcraft_media::pending::take(), "the header's read was still loading: {first:?}");
+    let error = first.expect_err("no answer yet").to_string();
+    assert!(error.contains("still loading"), "{error}");
+
+    let info = s.execute("file.mediaPropertiesFile", params).unwrap();
+    assert_eq!(info["video"]["width"], json!(W), "{info}");
+    assert!(!filmcraft_media::pending::take());
+
+    let not_media = root.join("notes.txt");
+    std::fs::write(&not_media, b"not media").unwrap();
+    let refused = s.execute("file.mediaPropertiesFile", json!({"path": not_media.to_string_lossy()})).expect_err("not media").to_string();
+    assert!(!refused.contains("still loading"), "{refused}");
+    assert!(!filmcraft_media::pending::take(), "a refusal is no deferral");
+    let _ = std::fs::remove_dir_all(&root);
+}
