@@ -1590,4 +1590,31 @@ fn fades_at_both_ends_of_a_clip_never_cross() {
     s.execute("edit.redo", json!({})).unwrap();
     s.execute("timeline.trim", json!({"clip": clip, "edge": "out", "delta": -rate.tick_of(30).0})).unwrap();
     assert_eq!(fades(&s), [(0, 5), (5, 10)]);
+
+    // a single frame has nothing to share: both fades stay, and are apart again once the clip is longer
+    s.execute("timeline.trim", json!({"clip": clip, "edge": "out", "delta": -rate.tick_of(9).0})).unwrap();
+    assert_eq!(fades(&s), [(0, 1), (0, 1)]);
+    s.execute("timeline.trim", json!({"clip": clip, "edge": "out", "delta": rate.tick_of(9).0})).unwrap();
+    assert_eq!(fades(&s), [(0, 1), (9, 10)]);
+}
+
+/// Fades that cross on a locked track, as an older project can have them, stay as they are when something else is edited.
+#[test]
+fn crossing_fades_on_a_locked_track_are_left_alone() {
+    let mut s = Session::default();
+    s.execute("file.openDemoProject", json!({})).unwrap();
+    let seq = s.state.active_sequence.unwrap();
+    let rate = s.active_sequence().unwrap().settings.frame_rate;
+    let clip = s.active_sequence().unwrap().audio_tracks[0].items[0].clone();
+    let frames = rate.frame_at(clip.duration);
+    for edge in ["in", "out"] {
+        s.execute("sequence.applyAudioTransition", json!({"clip": clip.id.0, "edge": edge, "frames": 5})).unwrap();
+    }
+    let track = &mut std::sync::Arc::make_mut(&mut s.project).sequence_mut(seq).unwrap().audio_tracks[0];
+    track.locked = true;
+    let fade_in = track.transitions.iter_mut().find(|x| x.to == Some(clip.id)).unwrap();
+    fade_in.duration = rate.tick_of(frames - 2);
+    let before = track.transitions.clone();
+    s.execute("sequence.applyVideoTransition", json!({"clip": s.active_sequence().unwrap().video_tracks[0].items[0].id.0, "edge": "in", "frames": 5})).unwrap();
+    assert_eq!(s.active_sequence().unwrap().audio_tracks[0].transitions, before);
 }

@@ -1255,8 +1255,9 @@ impl Session {
     /// Every edit passes through here too: a transition whose clip the edit removed, or whose two
     /// clips it moved apart, goes away (`filmcraft_edit::remove_orphan_transitions`), whichever
     /// command made the edit; two that it left crossing on one clip share that clip
-    /// (`filmcraft_edit::transitions::keep_apart`). Sequences the edit did not touch are left as
-    /// they are (the edit cloned only what it changed, so this costs nothing for them).
+    /// (`filmcraft_edit::transitions::keep_apart`), unless its track is locked. Sequences the edit
+    /// did not touch are left as they are (the edit cloned only what it changed, so this costs
+    /// nothing for them).
     fn tidy_transitions(&self, edited: &mut Project) {
         for (id, it) in &mut edited.items {
             let filmcraft_project::ItemKind::Sequence(q) = &mut it.kind else { continue };
@@ -1266,7 +1267,9 @@ impl Session {
             let frame = q.settings.frame_rate.sane().frame_duration();
             for t in Arc::make_mut(q).all_tracks_mut() {
                 filmcraft_edit::remove_orphan_transitions(t);
-                filmcraft_edit::transitions::keep_apart(t, frame);
+                if !t.locked {
+                    filmcraft_edit::transitions::keep_apart(t, frame);
+                }
             }
         }
     }
