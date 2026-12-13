@@ -502,3 +502,84 @@ fn speed_up_with_ripple_on_two_selected_clips_is_refused_when_a_later_clip_would
         assert_eq!(*s.project, *before, "reversed: {reversed}: a refused edit changes nothing");
     }
 }
+
+/// [`unlinked_clips`] with Sync Lock set on every track as `sync_lock`.
+fn unlinked_clips_sync(s: &mut Session, clips: &[(&str, i64, i64)], sync_lock: bool) -> Vec<ClipId> {
+    let c = unlinked_clips(s, clips);
+    for track in ["V1", "V2", "A1"] {
+        s.execute("timeline.setTrack", json!({"track": track, "syncLock": sync_lock})).unwrap();
+    }
+    c
+}
+
+/// Selected clips at 0–100 on V1 and A1 with no link change in separate groups, and each group
+/// ripples its own later material. Each group also rippled the sequence markers, so with
+/// Sync Lock off a marker at 120 went to 320 while the later clips moved once, to 220. A marker
+/// moves as far as the later clips, whichever clip comes first.
+#[test]
+fn speed_with_ripple_on_two_unlinked_tracks_moves_markers_with_the_later_clips() {
+    for (speed, sync_lock) in [(50, false), (50, true), (200, false)] {
+        for reversed in [false, true] {
+            let mut s = Session::default();
+            let c = unlinked_clips_sync(&mut s, &[("V1", 0, 100), ("A1", 0, 100), ("V1", 120, 140), ("A1", 120, 140)], sync_lock);
+            s.state.ripple_sequence_markers = true;
+            let rate = s.sequence_rate();
+            let f = |n: i64| rate.tick_of(n);
+            s.execute("markers.add", json!({"time": f(120).0, "name": "late"})).unwrap();
+            let order: Vec<u64> = if reversed { vec![c[1].0, c[0].0] } else { vec![c[0].0, c[1].0] };
+            let label = format!("speed {speed}, Sync Lock {sync_lock}, reversed {reversed}");
+            s.execute("clip.speedDuration", json!({"clips": order, "speed": speed, "ripple": true})).unwrap();
+            let q = s.active_sequence().unwrap();
+            q.check().unwrap();
+            let marker = q.markers.iter().find(|m| m.name == "late").map(|m| m.start);
+            let (v, a) = (range(&s, c[2]).0, range(&s, c[3]).0);
+            assert_eq!(v, a, "{label}: the later clips stay in sync");
+            assert_eq!(marker, Some(v), "{label}: the marker moves as far as the later clips");
+            if !sync_lock {
+                let expect = if speed == 50 { f(220) } else { f(70) };
+                assert_eq!(v, expect, "{label}: each later clip follows its own clip's new end");
+            }
+        }
+    }
+}
+
+/// Selected clips of different lengths on V1 and A1 with no link, slowed down with Sync Lock off:
+/// V1's later clip moves 100 frames and A1's 50. A marker over V1's later clip moved 150 frames,
+/// once per group; it moves as far as the farther clip, as a split edit's markers do.
+#[test]
+fn slow_down_with_ripple_on_two_unlinked_tracks_moves_markers_as_far_as_the_farther_clip() {
+    for reversed in [false, true] {
+        let mut s = Session::default();
+        let c = unlinked_clips_sync(&mut s, &[("V1", 0, 100), ("A1", 0, 50), ("V1", 120, 140), ("A1", 60, 80)], false);
+        s.state.ripple_sequence_markers = true;
+        let rate = s.sequence_rate();
+        let f = |n: i64| rate.tick_of(n);
+        s.execute("markers.add", json!({"time": f(120).0, "name": "late"})).unwrap();
+        let order: Vec<u64> = if reversed { vec![c[1].0, c[0].0] } else { vec![c[0].0, c[1].0] };
+        s.execute("clip.speedDuration", json!({"clips": order, "speed": 50, "ripple": true})).unwrap();
+        let q = s.active_sequence().unwrap();
+        q.check().unwrap();
+        let marker = q.markers.iter().find(|m| m.name == "late").map(|m| m.start);
+        assert_eq!((range(&s, c[2]).0, range(&s, c[3]).0), (f(220), f(110)), "reversed {reversed}: each later clip follows its own clip");
+        assert_eq!(marker, Some(f(220)), "reversed {reversed}: the marker moves as far as the farther clip");
+    }
+}
+
+/// Two selected clips on one track slowed down with ripple: each moves the material after it, so a
+/// marker after both moves by both changes, as the last clip does.
+#[test]
+fn slow_down_with_ripple_on_two_clips_of_one_track_moves_a_later_marker_by_both() {
+    for sync_lock in [false, true] {
+        let mut s = Session::default();
+        let c = unlinked_clips_sync(&mut s, &[("V1", 0, 100), ("V1", 100, 200), ("V1", 220, 240)], sync_lock);
+        s.state.ripple_sequence_markers = true;
+        let rate = s.sequence_rate();
+        let f = |n: i64| rate.tick_of(n);
+        s.execute("markers.add", json!({"time": f(220).0, "name": "late"})).unwrap();
+        s.execute("clip.speedDuration", json!({"clips": [c[0].0, c[1].0], "speed": 50, "ripple": true})).unwrap();
+        let q = s.active_sequence().unwrap();
+        let marker = q.markers.iter().find(|m| m.name == "late").map(|m| m.start);
+        assert_eq!(range(&s, c[2]).0, f(420), "Sync Lock {sync_lock}: the last clip moves by both changes");
+        assert_eq!(marker, Some(f(420)), "Sync Lock {sync_lock}: the marker moves with it");
+    }
+}

@@ -1193,13 +1193,23 @@ pub fn set_speed(seq: &mut Sequence, clip: ClipId, speed: f64, reverse: bool, ri
 /// when a sync-locked track with no member has a clip in the stretch it closes, as a ripple trim
 /// does. Nothing changes when the edit fails.
 pub fn set_speed_group(seq: &mut Sequence, clips: &[ClipId], speed: f64, reverse: bool, ripple: bool, ctx: &mut EditCtx) -> Result<()> {
-    set_speed_group_in(seq, clips, clips, speed, reverse, ripple, ctx)
+    set_speed_group_in(seq, clips, clips, speed, reverse, ripple, ctx).map(|_| ())
+}
+
+/// The later material a [`set_speed_group_in`] ripple moved: from `from` by `shift`, on `tracks`.
+/// A member's own track moves from that member's old end, which is never before `from`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SpeedRipple {
+    pub from: Tick,
+    pub shift: Tick,
+    pub tracks: Vec<TrackId>,
 }
 
 /// [`set_speed_group`] for one group of a command that changes speed on every clip of `selection`,
 /// group by group. A selected clip in the stretch a speed-up closes on a sync-locked track takes
 /// its own speed in its own group, so it is not in the way unless a later clip on its track would
-/// move onto or past it.
+/// move onto or past it. Returns the ripple the edit made, if any, so the caller can move the
+/// sequence markers with the later clips once every group has changed.
 pub fn set_speed_group_in(
     seq: &mut Sequence,
     clips: &[ClipId],
@@ -1208,7 +1218,7 @@ pub fn set_speed_group_in(
     reverse: bool,
     ripple: bool,
     ctx: &mut EditCtx,
-) -> Result<()> {
+) -> Result<Option<SpeedRipple>> {
     if !(speed.is_finite() && speed > 0.0) {
         return Err(EditError::Other("speed must be positive".into()));
     }
@@ -1252,6 +1262,7 @@ pub fn set_speed_group_in(
     let shift = origins.iter().map(|o| o.2).max().unwrap_or_default();
     // the members' own linked partners are the caller's to change or leave, as in a ripple trim
     let own_links: Vec<u64> = clips.iter().filter_map(|c| seq.find_item(*c).and_then(|(_, i)| i.link)).collect();
+    let mut moved = Vec::new();
     if ripple && shift != Tick::ZERO {
         for tr in work.all_tracks_mut() {
             if tr.locked {
@@ -1282,6 +1293,7 @@ pub fn set_speed_group_in(
                 }
             }
             let from = member.unwrap_or(main_from);
+            moved.push(tr.id);
             for i in &mut tr.items {
                 if !clips.contains(&i.id) && i.start >= from {
                     // later clips must still end on the representable timeline
@@ -1297,7 +1309,7 @@ pub fn set_speed_group_in(
     }
     work.check().map_err(EditError::Other)?;
     *seq = work;
-    Ok(())
+    Ok((ripple && shift != Tick::ZERO).then_some(SpeedRipple { from: main_from, shift, tracks: moved }))
 }
 
 /// Add a transition at the cut between `from` and `to` (or at a single clip edge).

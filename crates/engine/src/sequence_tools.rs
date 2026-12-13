@@ -1113,6 +1113,42 @@ pub fn ripple_markers(markers: &mut Vec<Marker>, from: Tick, shift: Tick) {
     markers.sort_by_key(|m| m.start);
 }
 
+/// Move sequence markers after ripples made one after another in one edit, each moving the later
+/// material on its own tracks. A marker follows each track's ripples in order, as that track's
+/// later clips do, and goes as far as the track that moves it farthest: ripples on one track add
+/// up, and ripples at one place on separate tracks move it once. A marker in the span a speed-up
+/// removes on a track is deleted, as [`ripple_markers`] deletes it. With one ripple this is
+/// [`ripple_markers`].
+pub fn ripple_markers_by_track(markers: &mut Vec<Marker>, ripples: &[edit::SpeedRipple]) {
+    let mut tracks: Vec<TrackId> = Vec::new();
+    for t in ripples.iter().flat_map(|r| &r.tracks) {
+        if !tracks.contains(t) {
+            tracks.push(*t);
+        }
+    }
+    markers.retain_mut(|m| {
+        let mut farthest = Tick::ZERO;
+        for t in &tracks {
+            let mut at = m.start;
+            for r in ripples.iter().filter(|r| r.tracks.contains(t)) {
+                if r.shift < Tick::ZERO && at >= r.from + r.shift && at < r.from {
+                    return false;
+                }
+                if at >= r.from {
+                    at += r.shift;
+                }
+            }
+            let moved = at - m.start;
+            if moved.0.abs() > farthest.0.abs() {
+                farthest = moved;
+            }
+        }
+        m.start += farthest;
+        true
+    });
+    markers.sort_by_key(|m| m.start);
+}
+
 struct MarkerInput<'a> {
     cmd: &'a str,
     label: &'a str,

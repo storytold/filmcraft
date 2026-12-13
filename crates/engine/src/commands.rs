@@ -2478,30 +2478,21 @@ fn build() -> Vec<CommandSpec> {
                             None => groups.push(vec![*c]),
                         }
                     }
+                    let mut ripples = Vec::new();
                     for group in &groups {
                         let unlocked: Vec<ClipId> =
                             group.iter().copied().filter(|c| q.find_item(*c).is_some_and(|(t, _)| q.track(t).is_some_and(|tr| !tr.locked))).collect();
                         if unlocked.is_empty() {
                             return Err(edit::EditError::Locked.into());
                         }
-                        // where the later material starts and how far it moves: set_speed_group ripples
-                        // the later clips by the greatest signed change in a member's length (on a
-                        // speed-up, the smallest shrink), so no member is overlapped
-                        let lens = |q: &filmcraft_project::Sequence| -> Vec<Tick> {
-                            unlocked.iter().filter_map(|c| q.find_item(*c).map(|(_, i)| i.duration)).collect()
-                        };
-                        // the earliest old end of a member, whichever clip of the pair was picked, as
-                        // set_speed_group uses for sync-locked tracks
-                        let from = unlocked.iter().filter_map(|c| q.find_item(*c)).map(|(_, i)| i.end()).min();
-                        let before = lens(q);
-                        edit::set_speed_group_in(q, &unlocked, &sel, speed, reverse, ripple, ctx)?;
-                        if ripple
-                            && st.ripple_sequence_markers
-                            && let Some(from) = from
-                            && let Some(shift) = lens(q).iter().zip(&before).map(|(a, b)| *a - *b).max()
-                        {
-                            crate::sequence_tools::ripple_markers(&mut q.markers, from, shift);
+                        if let Some(r) = edit::set_speed_group_in(q, &unlocked, &sel, speed, reverse, ripple, ctx)? {
+                            ripples.push(r);
                         }
+                    }
+                    // groups on separate tracks ripple separately, so the markers move once, after
+                    // every group, as far as the later clips
+                    if ripple && st.ripple_sequence_markers {
+                        crate::sequence_tools::ripple_markers_by_track(&mut q.markers, &ripples);
                     }
                     for c in &sel {
                         // a linked partner on a locked track keeps its speed (above) and how its sound
