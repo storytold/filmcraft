@@ -464,6 +464,7 @@ mod tests {
             cache: dir.path().join("Media Cache"),
             path: path.to_string_lossy().into_owned(),
             read_as: filmcraft_engine::Services::file_stamp(&filmcraft_engine::FsServices, &path.to_string_lossy()).unwrap().unwrap(),
+            identity: None,
             stream: 0,
             duration: 48,
         };

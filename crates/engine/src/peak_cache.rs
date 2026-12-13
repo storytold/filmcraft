@@ -51,6 +51,8 @@ pub struct Request {
     /// The stamp of the file whose sound is read; a file that has changed since is not cached until
     /// the project reads it again, as its open source still has the old sound.
     pub read_as: FileStamp,
+    /// Its content identity, where the item's record of that read has one: another file can have the same stamp.
+    pub identity: Option<MediaIdentity>,
     pub stream: usize,
     pub duration: i64,
 }
@@ -65,6 +67,9 @@ impl Request {
             return None;
         }
         let identity = crate::relink::identity_of_reader(&*file).ok()?;
+        if self.identity.is_some_and(|read| read != identity) {
+            return None;
+        }
         Some(Key { identity, stamp, stream: self.stream, duration: self.duration })
     }
 }
@@ -84,7 +89,8 @@ impl Session {
         let path = self.media.audio_source_path(&self.project, item, &*self.services)?;
         // a source an import or a link put in the pool comes with the item's record of its read
         let read_as = self.media.opened_stamp(root, source)?.or_else(|| media.last_read.as_ref()?.stamp)?;
-        Some(Request { cache, path, read_as, stream, duration: media.duration().0 })
+        let identity = media.last_read.as_ref().filter(|read| read.stamp == Some(read_as)).and_then(|read| read.identity);
+        Some(Request { cache, path, read_as, identity, stream, duration: media.duration().0 })
     }
 }
 
@@ -143,7 +149,7 @@ mod tests {
         let path = dir.join("voice.wav");
         std::fs::write(&path, bytes).unwrap();
         let path = path.to_string_lossy().into_owned();
-        Request { cache: dir.join("Media Cache"), read_as: stamp(&path), path, stream: 0, duration: 48 }
+        Request { cache: dir.join("Media Cache"), read_as: stamp(&path), identity: None, path, stream: 0, duration: 48 }
     }
 
     fn stamp(path: &str) -> FileStamp {
@@ -275,6 +281,30 @@ mod tests {
         let reopened = s.source(item).unwrap();
         assert!(s.peak_request(item, 0, &reopened).is_some_and(|r| r.key(&*s.services).is_some()));
         assert_eq!(s.peak_request(item, 0, &source), None, "the old source's sound is not the new file's");
+    }
+
+    /// Another recording of the same size, with the modification time of the one it replaces (`cp -p`, a restored
+    /// backup), never gets the old sound's peaks: the item's record knows the content it read.
+    #[test]
+    fn a_replacement_of_the_same_size_and_time_has_no_key() {
+        use serde_json::json;
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = Session { prefs_path: Some(dir.path().join("data").join("preferences.json")), ..Session::default() };
+        let path = dir.path().join("tone.wav");
+        let spelled = path.to_string_lossy().into_owned();
+        std::fs::write(&path, crate::voiceover::write_wav_f32(&[0.25; 4_800], 48_000)).unwrap();
+        let item = ItemId(s.execute("file.import", json!({"paths": [spelled]})).unwrap()["items"][0].as_u64().unwrap());
+        let source = s.source(item).unwrap();
+        let before = stamp(&spelled);
+        assert!(s.peak_request(item, 0, &source).is_some_and(|r| r.key(&*s.services).is_some()), "the file it read");
+
+        let other = dir.path().join("other.wav");
+        std::fs::write(&other, crate::voiceover::write_wav_f32(&[0.5; 4_800], 48_000)).unwrap();
+        let time = std::fs::metadata(&path).unwrap().modified().unwrap();
+        std::fs::File::options().write(true).open(&other).unwrap().set_modified(time).unwrap();
+        std::fs::rename(&other, &path).unwrap();
+        assert_eq!(stamp(&spelled), before, "the premise: the stamp does not tell the two files apart");
+        assert_eq!(s.peak_request(item, 0, &source).and_then(|r| r.key(&*s.services)), None);
     }
 
     /// Media Cache ▸ Delete… removes the waveforms with everything else.
