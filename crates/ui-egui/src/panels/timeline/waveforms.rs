@@ -260,7 +260,7 @@ pub(super) fn paint(cx: &ContentPainterCx<'_>, face: &ClipFace, visible: Rect, i
 /// Display gain for a clip's waveform: clip gain and, if requested, up to +12 dB of source boost.
 pub(super) fn waveform_display_gain(source_peak: f32, clip_gain_db: f64, boost_quiet: bool) -> f32 {
     const MAX_BOOST: f32 = 3.981_072; // +12 dB
-    let boost = if boost_quiet { (1.0 / source_peak.max(1e-9)).min(MAX_BOOST) } else { 1.0 };
+    let boost = if boost_quiet { (1.0 / source_peak.max(1e-9)).clamp(1.0, MAX_BOOST) } else { 1.0 };
     filmcraft_render::audio::db_to_gain(clip_gain_db) * boost
 }
 
@@ -382,6 +382,19 @@ mod tests {
         near(height(quiet, quiet, -6.0, true, true), 36.0 / 48.0);
         near(height(quiet, quiet * 0.5, 0.0, false, false), quiet * 0.5);
         near(height(0.0, 0.0, 0.0, true, true), 0.0);
+        near(height(0.0, 0.0, 0.0, false, true), 0.0);
+
+        // A sub-full-scale column exposes attenuation that a saturated column would hide.
+        let half_db = 20.0 * 0.5_f32.log10();
+        let attenuated_half = 0.5 * 10.0_f32.powf(-6.0 / 20.0);
+        for (dynamic, half, attenuated) in [(false, 0.5, attenuated_half), (true, (48.0 + half_db) / 48.0, (42.0 + half_db) / 48.0)] {
+            for source_peak in [1.0, 2.0] {
+                near(height(source_peak, 0.5, 0.0, dynamic, false), half);
+                near(height(source_peak, 0.5, 0.0, dynamic, true), half);
+                near(height(source_peak, 0.5, -6.0, dynamic, false), attenuated);
+                near(height(source_peak, 0.5, -6.0, dynamic, true), attenuated);
+            }
+        }
     }
 
     #[test]
