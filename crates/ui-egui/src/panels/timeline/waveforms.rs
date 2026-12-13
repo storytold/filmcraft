@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use craft::host::queue::{JobQueue, Priority, QueueOptions};
@@ -7,6 +7,7 @@ use craft::timeline::ui::ClipFace;
 use craft::ui::primitives::ContentPainterCx;
 use egui::{Align2, Color32, FontId, Rect, Shape, pos2, vec2};
 
+use filmcraft_engine::peak_cache;
 use filmcraft_project::TrackItem;
 use filmcraft_time::Tick;
 
@@ -88,6 +89,8 @@ pub struct PeakCache {
     /// out walks the whole sequence, so it is kept until the revision changes.
     seen: Mutex<HashMap<ItemId, (u64, u64)>>,
     lane: Lane<PeakKey, Option<Made>>,
+    /// The items whose sound is read again whatever the media cache holds (Generate Audio Waveform).
+    anew: HashSet<ItemId>,
 }
 
 impl PeakCache {
@@ -97,9 +100,11 @@ impl PeakCache {
     }
 
     /// Drops one item's peaks, and the jobs still making them: those waiting or running, and those that finished but
-    /// were not taken yet, which the next pump would otherwise put back on show.
+    /// were not taken yet, which the next pump would otherwise put back on show. Its peaks are then made from its
+    /// sound, not from the media cache.
     pub fn forget(&mut self, item: ItemId) {
-        let PeakCache { shown, made_from, seen, lane } = self;
+        let PeakCache { shown, made_from, seen, lane, anew } = self;
+        anew.insert(item);
         if let Some(queue) = lane.existing() {
             queue.reprioritize(|key, priority| (key.0 != item).then_some(priority));
             while let Some(done) = queue.try_recv() {
@@ -141,9 +146,12 @@ impl PeakCache {
         let src = app.session.source(item)?;
         let dur = src.info().duration;
         let wake = ctx.map(Repaint::of);
+        // the offline slate's silence is not the file's sound
+        let request = if src.is_offline_slate() { None } else { app.session.peak_request(item, stream) };
+        let (reuse, services) = (!self.anew.contains(&item), app.session.services.clone());
         queue.submit(key, Priority::VISIBLE, move |_| {
             let _wake = wake;
-            Some(Made { list: source_peaks(&*src, stream, dur), from: None })
+            Some(Made { list: cached_peaks(request.as_ref(), reuse, &*services, || source_peaks(&*src, stream, dur)), from: None })
         });
         None
     }
@@ -319,8 +327,9 @@ fn grid_peaks(sr: u32, samples: i64, mut read: impl FnMut(i64, usize) -> Option<
     Some(out)
 }
 
-/// Min/max peaks (one per 256 samples at 48 kHz) of audio stream `stream` of `src`, `dur` long.
-pub(super) fn source_peaks(src: &dyn filmcraft_media::MediaSource, stream: usize, dur: Tick) -> Vec<(f32, f32)> {
+/// Min/max peaks (one per 256 samples at 48 kHz) of audio stream `stream` of `src`, `dur` long, and whether the
+/// sound was read to its end.
+fn source_peaks(src: &dyn filmcraft_media::MediaSource, stream: usize, dur: Tick) -> (Vec<(f32, f32)>, bool) {
     let sr = 48_000u32;
     // clamp in i64 before narrowing, and saturate so the limit itself fits a 32-bit usize
     let total = dur.to_units_floor(sr as i64).max(0).min(MAX_PEAKS.saturating_mul(256) as i64) as usize;
@@ -337,11 +346,37 @@ pub(super) fn source_peaks(src: &dyn filmcraft_media::MediaSource, stream: usize
                     out.push((lo, hi));
                 }
             }
-            Err(_) => break,
+            Err(_) => return (out, false),
         }
         s += n;
     }
-    out
+    (out, true)
+}
+
+/// The peaks of a file's sound: those the media cache holds for `request` (unless `reuse` is off), else those `read`
+/// makes, which are put in the cache when the sound was read whole and the file did not change meanwhile.
+fn cached_peaks(
+    request: Option<&peak_cache::Request>,
+    reuse: bool,
+    services: &dyn filmcraft_engine::Services,
+    read: impl FnOnce() -> (Vec<(f32, f32)>, bool),
+) -> Vec<(f32, f32)> {
+    let key = request.and_then(|request| request.key(services));
+    if reuse
+        && let (Some(request), Some(key)) = (request, &key)
+        && let Some(list) = peak_cache::load(&request.cache, key)
+    {
+        return list;
+    }
+    let (list, whole) = read();
+    if whole
+        && let (Some(request), Some(key)) = (request, key)
+        && request.key(services).as_ref() == Some(&key)
+        && let Err(e) = peak_cache::store(&request.cache, &key, &list)
+    {
+        log::warn!("waveform cache: {}: {e}", request.cache.display());
+    }
+    list
 }
 
 /// Waveform peaks of audio stream `stream` of `item` (a clip's `audio_stream`), submitting the job that makes them when
@@ -363,7 +398,7 @@ mod tests {
     fn a_source_claiming_an_absurd_duration_does_not_size_the_peak_buffer() {
         // a color matte has no audio, so the read stops at once; the duration is what must not allocate
         let src = GeneratorSource::new(Generator::ColorMatte { color: [0.0; 4] }, 16, 16, FrameRate::FPS_24, Tick(i64::MAX / 8));
-        assert!(source_peaks(&src, 0, Tick(i64::MAX / 8)).len() <= MAX_PEAKS);
+        assert!(source_peaks(&src, 0, Tick(i64::MAX / 8)).0.len() <= MAX_PEAKS);
     }
 
     /// A source whose audio streams are different constants (0.1 for stream 0, 0.5 for stream 1).
@@ -402,12 +437,44 @@ mod tests {
             file_size: None,
         };
         let src = TwoStreams(info);
-        let first = source_peaks(&src, 0, Tick(TICKS_PER_SECOND));
-        let second = source_peaks(&src, 1, Tick(TICKS_PER_SECOND));
+        let (first, whole) = source_peaks(&src, 0, Tick(TICKS_PER_SECOND));
+        assert!(whole);
+        let (second, _) = source_peaks(&src, 1, Tick(TICKS_PER_SECOND));
         assert!(!first.is_empty() && first.len() == second.len());
         assert!(first.iter().all(|&(_, hi)| (hi - 0.1).abs() < 1e-6), "stream 0 is the quiet one");
         assert!(second.iter().all(|&(_, hi)| (hi - 0.5).abs() < 1e-6), "stream 1 is its own audio, not stream 0 again");
-        assert!(source_peaks(&src, 2, Tick(TICKS_PER_SECOND)).is_empty(), "a missing stream has no peaks");
+        assert_eq!(source_peaks(&src, 2, Tick(TICKS_PER_SECOND)), (Vec::new(), false), "a missing stream has no peaks, and was not read whole");
+    }
+
+    /// A file's peaks are read from the media cache, and its sound only when they are not there, when the file changed
+    /// or when Generate Audio Waveform asks for them anew; a read that broke off is not kept.
+    #[test]
+    fn a_files_peaks_are_read_from_the_media_cache() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("voice.wav");
+        std::fs::write(&path, b"a recording").unwrap();
+        let request = filmcraft_engine::peak_cache::Request {
+            cache: dir.path().join("Media Cache"),
+            path: path.to_string_lossy().into_owned(),
+            read_as: None,
+            stream: 0,
+            duration: 48,
+        };
+        let peaks = |reuse: bool, level: f32, whole: bool| {
+            let mut decoded = false;
+            let list = cached_peaks(Some(&request), reuse, &filmcraft_engine::FsServices, || {
+                decoded = true;
+                (vec![(-level, level)], whole)
+            });
+            (list, decoded)
+        };
+        assert_eq!(peaks(true, 0.1, false), (vec![(-0.1, 0.1)], true), "nothing is cached yet");
+        assert_eq!(peaks(true, 0.2, true), (vec![(-0.2, 0.2)], true), "the read that broke off was not kept");
+        assert_eq!(peaks(true, 0.3, true), (vec![(-0.2, 0.2)], false), "the cached peaks, without decoding");
+        assert_eq!(peaks(false, 0.4, true), (vec![(-0.4, 0.4)], true), "Generate Audio Waveform reads the sound again");
+        assert_eq!(peaks(true, 0.5, true), (vec![(-0.4, 0.4)], false), "and puts what it read in the cache");
+        std::fs::write(&path, b"another recording").unwrap();
+        assert_eq!(peaks(true, 0.6, true), (vec![(-0.6, 0.6)], true), "the file changed");
     }
 
     /// Forgetting an item's peaks (Generate Audio Waveform) also drops a result that finished but was not taken yet,
