@@ -198,6 +198,128 @@ fn paste_attributes_with_scaled_keyframes_and_remove_attributes() {
     assert_eq!(f64_param(&clip(&s, aud[3].id.0), "volume", "level"), -3.0);
 }
 
+/// Two clips of V1, the first turned, scaled with keyframes and blended, copied; the second selected.
+fn copied_look(s: &mut Session) -> (TrackItem, TrackItem) {
+    let (a, b) = (v1(s)[0].id.0, v1(s)[2].id.0);
+    for (effect, param, value) in [
+        ("motion", "position", json!([100.0, 200.0])),
+        ("motion", "rotation", json!(30.0)),
+        ("opacity", "opacity", json!(40.0)),
+        ("opacity", "blend", json!(2)),
+    ] {
+        s.execute("effects.setParam", json!({"clip": a, "effect": effect, "param": param, "value": value})).unwrap();
+    }
+    s.execute("masks.add", json!({"clip": a, "effect": "opacity", "shape": "ellipse"})).unwrap();
+    let (seq, from) = (s.state.active_sequence.unwrap(), clip(s, a));
+    let mut p = (*s.project).clone();
+    let scale = p.sequence_mut(seq).unwrap().find_item_mut(ClipId(a)).unwrap().1.effect_mut("motion").unwrap().param_mut("scale").unwrap();
+    scale.put_keyframe(from.source_in, filmcraft_project::ParamValue::Float(100.0));
+    scale.put_keyframe(from.source_out(), filmcraft_project::ParamValue::Float(200.0));
+    s.project = std::sync::Arc::new(p);
+    select(s, &[a]);
+    s.execute("edit.copy", json!({})).unwrap();
+    select(s, &[b]);
+    (clip(s, a), clip(s, b))
+}
+
+/// Motion and Opacity also take a list of their parameters: only those are pasted or removed.
+#[test]
+fn paste_and_remove_attributes_take_single_parameters() {
+    let mut s = demo();
+    let (a, b) = copied_look(&mut s);
+    let only = |motion: serde_json::Value, opacity: serde_json::Value| json!({"motion": motion, "opacity": opacity, "effects": false});
+
+    s.execute("edit.pasteAttributes", only(json!(["scale"]), json!(["blend"]))).unwrap();
+    let got = clip(&s, b.id.0);
+    let param = |it: &TrackItem, effect: &str, id: &str| it.effect(effect).unwrap().param(id).unwrap().clone();
+    assert_eq!(param(&got, "motion", "scale").keyframes.len(), 2);
+    assert_eq!(param(&got, "motion", "scale").keyframes[1].time, got.source_out(), "fitted to the clip");
+    assert_eq!(param(&got, "opacity", "blend"), param(&a, "opacity", "blend"));
+    for (effect, id) in [("motion", "position"), ("motion", "rotation"), ("opacity", "opacity")] {
+        assert_eq!(param(&got, effect, id), param(&b, effect, id), "{effect} {id} left alone");
+    }
+    assert!(got.effect("opacity").unwrap().masks.is_empty(), "the masks were not asked for");
+
+    s.execute("edit.pasteAttributes", only(json!(["position"]), json!(["masks"]))).unwrap();
+    let got = clip(&s, b.id.0);
+    assert_eq!(param(&got, "motion", "position"), param(&a, "motion", "position"));
+    assert_eq!(got.effect("opacity").unwrap().masks.len(), 1);
+    assert_eq!(f64_param(&got, "opacity", "opacity"), 100.0);
+
+    s.execute("edit.removeAttributes", only(json!(["position"]), json!(["masks"]))).unwrap();
+    let got = clip(&s, b.id.0);
+    assert_eq!(param(&got, "motion", "position"), param(&b, "motion", "position"));
+    assert_eq!(param(&got, "motion", "scale").keyframes.len(), 2, "scale was not asked for");
+    assert!(got.effect("opacity").unwrap().masks.is_empty());
+
+    let before = clip(&s, b.id.0);
+    for id in ["edit.pasteAttributes", "edit.removeAttributes"] {
+        let e = s.execute(id, only(json!(["postion"]), json!(false))).unwrap_err().to_string();
+        assert!(e.contains("postion"), "names the parameter it does not know: {e}");
+    }
+    assert_eq!(clip(&s, b.id.0), before);
+}
+
+/// The label and the markers of the copied clip are pasted only when asked for.
+#[test]
+fn paste_attributes_takes_the_label_and_markers_when_asked() {
+    let mut s = demo();
+    let (a, b) = (v1(&s)[0].id.0, v1(&s)[2].id.0);
+    select(&mut s, &[a]);
+    s.execute("edit.label.rose", json!({})).unwrap();
+    let (seq, from) = (s.state.active_sequence.unwrap(), clip(&s, a));
+    let mut p = (*s.project).clone();
+    let id = filmcraft_project::MarkerId(p.alloc_id());
+    p.sequence_mut(seq).unwrap().find_item_mut(ClipId(a)).unwrap().1.markers.push(filmcraft_project::Marker {
+        url: String::new(),
+        author: String::new(),
+        custom_color: None,
+        id,
+        start: from.source_in + Tick(TICKS_PER_SECOND),
+        duration: Tick(0),
+        name: "Beat".into(),
+        comment: String::new(),
+        kind: Default::default(),
+        color: Label::Rose,
+    });
+    s.project = std::sync::Arc::new(p);
+    s.execute("edit.copy", json!({})).unwrap();
+    select(&mut s, &[b]);
+    let before = clip(&s, b);
+    s.execute("edit.pasteAttributes", json!({})).unwrap();
+    assert_eq!((clip(&s, b).label, clip(&s, b).markers.len()), (before.label, 0), "off unless asked");
+    for _ in 0..2 {
+        s.execute("edit.pasteAttributes", json!({"label": true, "markers": true, "effects": false, "scaleTimes": false})).unwrap();
+        let got = clip(&s, b);
+        assert_eq!(got.label, Label::Rose);
+        assert_eq!(got.markers.len(), 1, "pasting again does not double them");
+        assert_eq!(got.markers[0].start, got.source_in + Tick(TICKS_PER_SECOND), "at the same distance from the clip's start");
+        assert_ne!(got.markers[0].id, id, "a marker of its own");
+    }
+    s.execute("edit.removeAttributes", json!({})).unwrap();
+    assert_eq!(clip(&s, b).markers.len(), 1, "off unless asked");
+    s.execute("edit.removeAttributes", json!({"markers": true})).unwrap();
+    assert!(clip(&s, b).markers.is_empty());
+}
+
+/// The attributes chosen for a copied clip last until the next copy or cut.
+#[test]
+fn a_copy_forgets_the_attributes_chosen_for_the_last_one() {
+    let mut s = demo();
+    let (a, b) = (v1(&s)[0].id.0, v1(&s)[2].id.0);
+    for id in ["edit.copy", "edit.cut"] {
+        select(&mut s, &[a]);
+        s.execute("edit.copy", json!({})).unwrap();
+        s.state.attribute_choice = Some(json!({"motion": ["scale"]}));
+        select(&mut s, &[b]);
+        s.execute("edit.pasteAttributes", json!({"motion": ["scale"]})).unwrap();
+        assert!(s.state.attribute_choice.is_some(), "a paste keeps it");
+        select(&mut s, &[a]);
+        s.execute(id, json!({})).unwrap();
+        assert_eq!(s.state.attribute_choice, None, "{id}");
+    }
+}
+
 #[test]
 fn remove_unused_and_consolidate_duplicates() {
     let mut s = demo();

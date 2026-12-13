@@ -8,7 +8,7 @@ use craft::host::{Files, Picked, ScriptedFiles};
 
 use crate::support::{Drive, Launch, driver};
 use egui::accesskit::Role;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 use filmcraft_engine::project::{ItemKind, Label};
 use serde_json::{Value, json};
 
@@ -146,6 +146,105 @@ fn paste_attributes(d: &mut Driver, f: &Forms, menu: &str, key: &str) {
     assert_eq!(pasted.effect("motion").unwrap().param("rotation").unwrap().value.as_f64(), Some(45.0));
     assert_eq!(pasted.effect("opacity").unwrap().param("opacity").unwrap().value.as_f64(), Some(100.0));
     assert!(pasted.effect("gaussian_blur").is_none());
+}
+
+/// Copy V1's first clip, turned and at half scale, and select the third, with Paste Attributes open on it.
+fn open_paste_attributes(d: &mut Driver) -> (u64, u64) {
+    let (source, target) = (d.v1(0).id.0, d.v1(2).id.0);
+    d.exec("effects.setParam", json!({"clip": source, "effect": "motion", "param": "rotation", "value": 45.0}));
+    d.exec("effects.setParam", json!({"clip": source, "effect": "motion", "param": "scale", "value": 50.0}));
+    copy_and_open(d, source, target);
+    (source, target)
+}
+
+fn copy_and_open(d: &mut Driver, source: u64, target: u64) {
+    d.exec("timeline.select", json!({"clips": [source]}));
+    d.exec("edit.copy", json!({}));
+    d.exec("timeline.select", json!({"clips": [target]}));
+    d.menu("edit.pasteAttributes");
+    assert!(d.dialog_open("pasteAttributes"));
+}
+
+fn motion(d: &mut Driver, param: &str) -> f64 {
+    d.v1(2).effect("motion").unwrap().param(param).unwrap().value.as_f64().unwrap()
+}
+
+/// What the check box of the category `key` shows: `None` while only some of its attributes are ticked.
+fn category(d: &mut Driver, label: &str) -> Option<bool> {
+    use egui::accesskit::Toggled;
+    match d.harness.get_by_role_and_label(Role::CheckBox, label).accesskit_node().toggled().expect("a check box") {
+        Toggled::True => Some(true),
+        Toggled::False => Some(false),
+        Toggled::Mixed => None,
+    }
+}
+
+#[test]
+fn a_category_ticks_all_its_attributes_and_shows_when_only_some_are() {
+    const VIDEO: [&str; 8] = ["position", "scale", "rotation", "anchor", "antiFlicker", "opacity", "blend", "timeRemapping"];
+    let mut d = Driver::demo();
+    open_paste_attributes(&mut d);
+    let ticks = |d: &mut Driver| {
+        let fields = d.dialog_fields("pasteAttributes");
+        VIDEO.map(|key| fields[key].as_bool().unwrap_or_else(|| panic!("no {key} in {fields}")))
+    };
+    assert_eq!((ticks(&mut d), category(&mut d, "Video")), ([true; 8], Some(true)));
+    d.click("pasteAttributes.category.video");
+    assert_eq!((ticks(&mut d), category(&mut d, "Video")), ([false; 8], Some(false)));
+    d.click("pasteAttributes.scale");
+    assert_eq!(category(&mut d, "Video"), None, "some are ticked");
+    d.click("pasteAttributes.category.video");
+    assert_eq!((ticks(&mut d), category(&mut d, "Video")), ([true; 8], Some(true)), "a click on a mixed category ticks the rest");
+    // an agent sets a category as it sets one attribute
+    d.ok("ui.dialog.set", json!({"dialog": "top", "field": "category.video", "value": false}));
+    d.ok("ui.dialog.set", json!({"dialog": "top", "field": "scale", "value": true}));
+    d.frames(2);
+    assert_eq!(category(&mut d, "Video"), None);
+    d.ok("ui.dialog.confirm", json!({"dialog": "top"}));
+    d.frames(3);
+    assert_eq!((motion(&mut d, "scale"), motion(&mut d, "rotation")), (50.0, 0.0), "only Scale was pasted");
+}
+
+#[test]
+fn paste_attributes_lists_only_what_was_copied() {
+    let mut d = Driver::demo();
+    open_paste_attributes(&mut d);
+    let fields = d.dialog_fields("pasteAttributes");
+    assert!(fields.get("opacityMasks").is_none() && fields.get("markers").is_none(), "the clip has no masks and no markers: {fields}");
+    assert_eq!(fields["label"], false, "the label is left alone unless asked for");
+    d.ok("ui.dialog.cancel", json!({"dialog": "top"}));
+    d.frames(3);
+
+    d.exec("sequence.linkedSelection", json!({"on": false}));
+    let sounds = d.app().session.active_sequence().unwrap().audio_tracks[0].items.clone();
+    copy_and_open(&mut d, sounds[0].id.0, sounds[1].id.0);
+    let fields = d.dialog_fields("pasteAttributes");
+    assert!(fields.get("volume").is_some() && fields.get("position").is_none(), "{fields}");
+    assert!(d.harness.query_by_role_and_label(Role::CheckBox, "Video").is_none(), "no picture was copied");
+}
+
+#[test]
+fn paste_attributes_stays_away_until_the_next_copy() {
+    let mut d = Driver::demo();
+    let (source, target) = open_paste_attributes(&mut d);
+    let skip = json!({"dialog": "top", "fields": [{"field": "scale", "value": false}, {"field": "skipUntilCopy", "value": true}]});
+    d.ok("ui.dialog.set", skip.clone());
+    d.ok("ui.dialog.cancel", json!({"dialog": "top"}));
+    d.frames(3);
+    d.menu("edit.pasteAttributes");
+    assert!(d.dialog_open("pasteAttributes"), "Cancel keeps nothing");
+
+    d.ok("ui.dialog.set", skip);
+    d.ok("ui.dialog.confirm", json!({"dialog": "top"}));
+    d.frames(3);
+    assert_eq!((motion(&mut d, "scale"), motion(&mut d, "rotation")), (100.0, 45.0));
+    d.exec("effects.setParam", json!({"clip": target, "effect": "motion", "param": "rotation", "value": 0.0}));
+    d.menu("edit.pasteAttributes");
+    assert!(!d.dialog_open("pasteAttributes"), "the window stays away");
+    assert_eq!((motion(&mut d, "scale"), motion(&mut d, "rotation")), (100.0, 45.0), "pasted with the same ticks");
+
+    copy_and_open(&mut d, source, target);
+    assert_eq!(d.dialog_fields("pasteAttributes")["scale"], true, "a new copy starts afresh");
 }
 
 fn new_offline_file(d: &mut Driver, _: &Forms, menu: &str, key: &str) {
