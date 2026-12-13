@@ -92,6 +92,27 @@ fn adts_frames_are_found_past_a_bad_first_chunk() {
     }
 }
 
+/// A read that starts at a packet whose packet before is still being fetched fails and leaves the
+/// fetch for the caller to retry, without disturbing the decoder: the packets after the last one
+/// decoded still follow on from it. Once the bytes are there the read plays primed with that
+/// packet, as a file read whole does, not the unprimed start the failed read would have made.
+#[test]
+fn a_packet_waits_for_the_packet_before_it_being_fetched() {
+    let (asc, units) = aac(48_000);
+    let bytes = avi_bytes(0xFF, 48_000, 2, &asc, &units);
+    let whole = AviSource::open("whole.avi", bytes.clone()).unwrap();
+    let read = |src: &AviSource, at: i64| src.audio(at * 1024, 1024, 48_000).map(|b| b.channels);
+    let file = craft_media::avi::open(&crate::Src(Arc::new(filmcraft_media::reader::MemReader(bytes.clone())))).unwrap();
+    let reader = Arc::new(FetchingOnce::new(bytes, file.streams[0].chunks[19].offset));
+    let src = AviSource::open_reader("fetching.avi", reader).unwrap();
+    assert_eq!(read(&src, 4).unwrap(), read(&whole, 4).unwrap());
+    let _ = filmcraft_media::pending::take();
+    assert!(read(&src, 20).is_err(), "the packet before is still being fetched");
+    assert!(filmcraft_media::pending::take(), "the fetch is left for the caller to retry");
+    assert_eq!(read(&src, 6).unwrap(), read(&whole, 6).unwrap(), "the decoder follows on from the last packet decoded");
+    assert_eq!(read(&src, 20).unwrap(), read(&whole, 20).unwrap(), "primed with the packet before");
+}
+
 /// HE-AAC plays at its output rate, twice its core's, each access unit 2048 samples there.
 #[test]
 fn he_aac_plays_at_its_output_rate() {

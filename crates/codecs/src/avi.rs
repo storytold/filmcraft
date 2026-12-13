@@ -153,6 +153,12 @@ fn video_properties(r: &dyn filmcraft_media::reader::ByteReader, stream: usize) 
     }
 }
 
+/// Whether a failed read is of bytes still being fetched (`WouldBlock`): nothing made without them
+/// is kept, and the read is tried again once they are there.
+fn deferred(e: &craft_media::avi::Error) -> bool {
+    matches!(e, craft_media::avi::Error::Io(e) if e.kind() == std::io::ErrorKind::WouldBlock)
+}
+
 /// The pixel aspect a video properties header declares (OpenDML AVI File Format Extensions 1.02,
 /// `VideoPropHeader`): `dwFrameAspectRatio` (bytes 20..24) is the frame's display width : height
 /// as two 16-bit halves, width in the high one (`0x00040003` is 4:3), for a frame of
@@ -270,7 +276,7 @@ fn aac_codec(file: &AviFile, bytes: &crate::Src, s: usize, st: &Stream, config: 
         match file.read_chunk_range(bytes, s, k, 0, (c.size as usize).min(crate::audio::MAX_AAC_PROBE_UNIT)) {
             Ok(u) => units.push(u),
             // a read still being fetched fails the open, which is tried again once the bytes are there
-            Err(craft_media::avi::Error::Io(e)) if e.kind() == std::io::ErrorKind::WouldBlock => return Err(CodecError::Container(e.to_string())),
+            Err(e) if deferred(&e) => return Err(CodecError::Container(e.to_string())),
             Err(_) => {}
         }
     }
@@ -638,20 +644,16 @@ impl AviSource {
         self.file.read_chunk(&self.bytes, stream, chunk).map_err(|e| CodecError::Container(e.to_string()))
     }
 
-    /// The bytes of audio packet `k`.
-    fn packet(&self, a: &AviAudio, k: usize) -> crate::Result<Vec<u8>> {
+    /// The bytes of audio packet `k`; a read still being fetched fails as [`deferred`].
+    fn packet(&self, a: &AviAudio, k: usize) -> std::result::Result<Vec<u8>, craft_media::avi::Error> {
         let (from, to) = (
-            a.first.get(k).copied().ok_or_else(|| CodecError::Container("audio packet out of range".into()))?,
+            a.first.get(k).copied().ok_or_else(|| craft_media::avi::Error::Invalid("audio packet out of range".into()))?,
             a.first.get(k + 1).copied().unwrap_or(a.pieces.len()),
         );
         let mut out = Vec::new();
         for &(c, off, len) in a.pieces.get(from..to).unwrap_or_default() {
             // only the piece: a packet that is a small part of one big chunk must not read the whole chunk
-            let piece = self
-                .file
-                .read_chunk_range(&self.bytes, a.stream, c, off, len)
-                .map_err(|_| CodecError::Container("audio chunk shorter than its index".into()))?;
-            out.extend_from_slice(&piece);
+            out.extend_from_slice(&self.file.read_chunk_range(&self.bytes, a.stream, c, off, len)?);
         }
         Ok(out)
     }
@@ -660,7 +662,7 @@ impl AviSource {
         if let Some(p) = st.packets.get(&i) {
             return Ok(p.clone());
         }
-        let data = self.packet(a, i)?;
+        let data = self.packet(a, i).map_err(|e| CodecError::Container(e.to_string()))?;
         let decoded = match &a.codec {
             ACodec::Pcm(cfg) => decode_pcm(&data, cfg),
             ACodec::Unsupported(name) => return Err(CodecError::Unsupported(name.clone())),
@@ -672,8 +674,14 @@ impl AviSource {
                 // non-sequential access: reset and prime with the packet before (MPEG audio's bit
                 // reservoir, the overlap of AAC's transform)
                 if st.last_decoded.is_none_or(|l| l + 1 != i) {
+                    // read before the reset: a packet before still being fetched fails this one
+                    // too, as decoding without it would cache a wrong start; a damaged one is passed over
+                    let prev = match i.checked_sub(1).map(|j| self.packet(a, j)) {
+                        Some(Err(e)) if deferred(&e) => return Err(CodecError::Container(e.to_string())),
+                        prev => prev.and_then(|r| r.ok()),
+                    };
                     d.reset();
-                    if let Some(prev) = i.checked_sub(1).and_then(|j| self.packet(a, j).ok()) {
+                    if let Some(prev) = prev {
                         let _ = codec.decode(d, &prev, 0);
                     }
                 }
