@@ -1268,50 +1268,26 @@ fn defer_teardown(item: DeferredTeardown) {
 
 impl Drop for EncSession {
     fn drop(&mut self) {
+        // The whole teardown goes to the cleanup worker, always: even with nothing
+        // pending, destroying the context can collect outstanding feedback or wait on
+        // the driver mutex a concurrent cleanup holds, and Drop must return boundedly
+        // (a trial encode dropping its encoder must not hang node selection, and an
+        // export session dropped while an earlier cleanup runs must not wait on it).
+        // The worker destroys in order — buffers, images, context, surfaces, config —
+        // holding an `Arc` clone of the display until done.
         let pending: Vec<ffi::VABufferID> = match self.pending_destroy.lock() {
             Ok(mut pending) => pending.drain(..).collect(),
             Err(_) => Vec::new(),
         };
-        if !pending.is_empty() {
-            // Unsynchronised work may still be outstanding: destroying the coded buffers,
-            // the context or the surfaces can block untimed in the driver's feedback
-            // collection (and on the driver mutex the cleanup itself needs), and Drop must
-            // return boundedly — a trial encode dropping its encoder must not hang node
-            // selection. Hand the whole teardown to the cleanup worker instead.
-            defer_teardown(DeferredTeardown {
-                display: self.display.clone(),
-                buffers: pending,
-                context: std::mem::replace(&mut self.context, ffi::VA_INVALID_ID),
-                surfaces: std::mem::take(&mut self.surfaces),
-                config: std::mem::replace(&mut self.config, ffi::VA_INVALID_ID),
-                image: self.image.take(),
-                rgba_image: self.rgba_image.take(),
-            });
-            return;
-        }
-        let (api, dpy) = (self.display.api, self.display.dpy);
-        // SAFETY: each object below was made on this display and is destroyed once, by this
-        // session only; the display itself is terminated when its last user lets it go.
-        // No coded buffer is outstanding (pending is empty), so no encode feedback is
-        // pending for the context destruction to collect.
-        unsafe {
-            if let Some(image) = self.image.take() {
-                (api.destroy_image)(dpy, image.image_id);
-            }
-            if let Some(image) = self.rgba_image.take() {
-                (api.destroy_image)(dpy, image.image_id);
-            }
-            if self.context != ffi::VA_INVALID_ID {
-                (api.destroy_context)(dpy, self.context);
-            }
-            if !self.surfaces.is_empty() {
-                let n = c_int::try_from(self.surfaces.len()).unwrap_or(0);
-                (api.destroy_surfaces)(dpy, self.surfaces.as_mut_ptr(), n);
-            }
-            if self.config != ffi::VA_INVALID_ID {
-                (api.destroy_config)(dpy, self.config);
-            }
-        }
+        defer_teardown(DeferredTeardown {
+            display: self.display.clone(),
+            buffers: pending,
+            context: std::mem::replace(&mut self.context, ffi::VA_INVALID_ID),
+            surfaces: std::mem::take(&mut self.surfaces),
+            config: std::mem::replace(&mut self.config, ffi::VA_INVALID_ID),
+            image: self.image.take(),
+            rgba_image: self.rgba_image.take(),
+        });
     }
 }
 
