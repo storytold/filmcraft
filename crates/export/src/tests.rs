@@ -143,6 +143,64 @@ fn an_export_replaces_its_destination_only_once_complete() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A destination the export may not write refuses it before anything is rendered, as opening it in
+/// place did (#2793): a rename needs only the folder's permission, so without the check a staged
+/// export replaced a read-only file, and a locked one failed only after the whole render.
+#[cfg(unix)]
+#[test]
+fn a_read_only_destination_refuses_the_export_before_rendering() {
+    use std::os::unix::fs::PermissionsExt;
+    let (p, seq, m) = project();
+    let dir = std::path::PathBuf::from(tmp("read-only-2793"));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("out.mov").to_string_lossy().to_string();
+    std::fs::write(&path, b"earlier export").unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o444)).unwrap();
+    if std::fs::OpenOptions::new().write(true).open(&path).is_ok() {
+        // running as root: file permissions don't hold, so there is nothing to refuse
+        let _ = std::fs::remove_dir_all(&dir);
+        return;
+    }
+    let mut s = ExportSettings { format: Format::Mjpeg, path: path.clone(), scale: 0.25, ..Default::default() };
+    s.range = Some(TimeRange::new(Tick::ZERO, FrameRate::FPS_24.tick_of(24)));
+    let rendered = std::sync::atomic::AtomicBool::new(false);
+    let watched = |item| {
+        rendered.store(true, Ordering::Relaxed);
+        m.source(item)
+    };
+    let r = export(&p, seq, &s, &watched, &Progress::default());
+    assert!(matches!(&r, Err(ExportError::Io(e)) if e.contains(&path)), "the export was not refused: {r:?}");
+    assert!(!rendered.load(Ordering::Relaxed), "the export rendered before it was refused");
+    assert!(std::fs::read(&path).unwrap() == b"earlier export", "the read-only file was replaced");
+    let files: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().to_string()).collect();
+    assert_eq!(files, ["out.mov"], "the refused export left a staging file");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// An export to a link replaces the file the link leads to and keeps the link, as writing through
+/// it did before exports were staged (#2793).
+#[cfg(unix)]
+#[test]
+fn an_export_to_a_link_replaces_the_file_it_leads_to() {
+    let (p, seq, m) = project();
+    let dir = std::path::PathBuf::from(tmp("link-2793"));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("renders")).unwrap();
+    let target = dir.join("renders").join("final.wav");
+    std::fs::write(&target, b"earlier export").unwrap();
+    let link = dir.join("out.wav");
+    std::os::unix::fs::symlink(&target, &link).unwrap();
+    let mut s = ExportSettings { format: Format::Wav, path: link.to_string_lossy().to_string(), ..Default::default() };
+    s.range = Some(TimeRange::new(Tick::ZERO, FrameRate::FPS_24.tick_of(24)));
+    export(&p, seq, &s, &m, &Progress::default()).unwrap();
+    assert!(std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink(), "the link became a regular file");
+    assert!(std::fs::read(&target).unwrap() != b"earlier export", "the file the link leads to was not replaced");
+    let names = |d: &std::path::Path| std::fs::read_dir(d).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().to_string()).collect::<Vec<_>>();
+    assert_eq!(names(&dir.join("renders")), ["final.wav"], "a staging file was left beside the target");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn wav_png_gif() {
     let (p, seq, m) = project();

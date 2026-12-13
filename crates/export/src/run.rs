@@ -116,7 +116,7 @@ fn background_pool(threads: usize) -> Option<rayon::ThreadPool> {
 /// once it is complete, so a failed or cancelled export leaves any earlier file at that path as it
 /// was (#2793).
 pub fn export(project: &Arc<Project>, seq: ItemId, settings: &ExportSettings, sources: &dyn SourceProvider, progress: &Progress) -> Result<Report> {
-    let Some((staged, file)) = reserve_staging(settings)? else { return export_pooled(project, seq, settings, sources, progress) };
+    let Some((staged, file, destination)) = reserve_staging(settings)? else { return export_pooled(project, seq, settings, sources, progress) };
     // declared before `staging`, so the reserved file is closed before the guard removes it
     let mut guard = StagingGuard { path: staged.clone(), progress, armed: true };
     let mut staging = settings.clone();
@@ -128,7 +128,7 @@ pub fn export(project: &Arc<Project>, seq: ItemId, settings: &ExportSettings, so
     // the reserved file is closed before it is renamed or removed (Windows can't rename it open)
     drop(staging);
     let mut report = result?;
-    let renamed = std::fs::rename(&staged, &settings.path);
+    let renamed = std::fs::rename(&staged, &destination);
     // a failed rename keeps the finished file the error points to
     guard.armed = false;
     if let Err(e) = renamed {
@@ -161,9 +161,15 @@ impl Drop for StagingGuard<'_> {
 /// Reserve the file an export to one file on disk is rendered to before it takes the destination's
 /// name: a new hidden file next to it, with the same extension (the AAC writer chooses ADTS by it),
 /// created exclusively so two exports to one destination never share it and no other file is
-/// truncated. None when the output goes to a sink or an already reserved file, or is several files
-/// (image sequences, MXF OP-Atom).
-fn reserve_staging(settings: &ExportSettings) -> Result<Option<(String, std::fs::File)>> {
+/// truncated. Returns it with the path it is renamed to. None when the output goes to a sink or an
+/// already reserved file, or is several files (image sequences, MXF OP-Atom).
+///
+/// A rename needs only the folder's permission, so an existing destination is first opened for
+/// writing, without truncating it: a read-only or locked file refuses the export before anything is
+/// rendered, as opening it in place did. A destination that is a link is replaced where it leads,
+/// as writing through the link did, so the link stays a link; a link that leads nowhere yet is
+/// written through in place.
+fn reserve_staging(settings: &ExportSettings) -> Result<Option<(String, std::fs::File, std::path::PathBuf)>> {
     if cfg!(target_arch = "wasm32")
         || settings.sink.is_some()
         || settings.output_file.is_some()
@@ -172,7 +178,19 @@ fn reserve_staging(settings: &ExportSettings) -> Result<Option<(String, std::fs:
     {
         return Ok(None);
     }
-    let path = std::path::Path::new(&settings.path);
+    let destination = match std::fs::symlink_metadata(&settings.path) {
+        Ok(meta) if meta.file_type().is_symlink() => match std::fs::canonicalize(&settings.path) {
+            Ok(target) => target,
+            Err(_) => return Ok(None),
+        },
+        _ => std::path::PathBuf::from(&settings.path),
+    };
+    match std::fs::OpenOptions::new().write(true).open(&destination) {
+        Ok(_) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(ExportError::Io(format!("{}: {e}", settings.path))),
+    }
+    let path = destination.as_path();
     let Some(name) = path.file_name().and_then(|n| n.to_str()) else { return Ok(None) };
     let (stem, ext) = match name.rsplit_once('.') {
         Some((stem, ext)) if !stem.is_empty() => (stem, format!(".{ext}")),
@@ -182,7 +200,7 @@ fn reserve_staging(settings: &ExportSettings) -> Result<Option<(String, std::fs:
         let tag = if n == 0 { String::new() } else { n.to_string() };
         let staged = path.with_file_name(format!(".{stem}.part{tag}{ext}")).to_string_lossy().into_owned();
         match std::fs::OpenOptions::new().read(true).write(true).create_new(true).open(&staged) {
-            Ok(file) => return Ok(Some((staged, file))),
+            Ok(file) => return Ok(Some((staged, file, path.to_path_buf()))),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
             Err(e) => return Err(ExportError::Io(format!("{staged}: {e}"))),
         }
