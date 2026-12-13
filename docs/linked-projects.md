@@ -44,11 +44,11 @@ linkedProject.status    {"wait": bool = false}
 linkedProject.refresh   {"wait": bool = false}
 linkedProject.cancel    {}
 linkedProject.relink    {"item":42,"path":"/new/path/title.ecproj","object":"1"}
-linkedProject.bake      {"item":42,"path":"/new/path/title-baked.mov"}
+linkedProject.bake      {"item":42,"path":"/new/path/title-baked.mov","wait":bool=false}
 linkedProject.bake      {"item":42,"restore":true}
 ```
 
-`"wait": true` on `status` (or `refresh`) blocks until no render is running, for scripts and
+`"wait": true` on `status` (or `refresh`) blocks until no render is running and every link has been checked, for scripts and
 `filmcraft-cli run`, which have no frame loop to poll for it: run `import`, then `status` with
 `wait`, then `file.exportMedia`. It gives up with an error after fifteen minutes.
 
@@ -122,9 +122,12 @@ the authorized adapters without hashing project files.
   require explicit Refresh. No dependency-server protocol is claimed.
 - Project input: 16 MiB, 100,000 items; up to 256 compositions and 16 megapixels per frame, dimensions 1..16384; positive duration up to one hour;
   nonzero bounded frame-rate components and at most 240 fps.
-- Bake currently supports EffectCraft `.mov` output up to 128 MiB. Larger copies need a streaming,
-  background host file-copy service. Baking writes a durable ordinary file; restoring keeps the
-  original descriptor. Packaging/collecting linked dependencies is not implemented.
+- Bake streams the render to a new `.mov` on a worker thread, whatever its size, and never
+  replaces an existing file; the item switches to the new file when the copy has finished. The
+  command returns at once with `"baking": true`; `"wait": true` waits and fails if the copy did.
+  Hosts without a streaming copy (the browser) still copy through memory, up to 128 MiB. Baking
+  writes a durable ordinary file; restoring keeps the original descriptor. Packaging/collecting
+  linked dependencies is not implemented.
 - Renderer location is entered manually and enabled each session. Automatic discovery, persistent
   trusted configuration, file pickers, richer progress and platform installation handling remain.
 - Native process hosts only. Web cannot render links; use baked media. Flatpak needs an approved

@@ -278,7 +278,24 @@ pub struct Runtime {
     last_scan: Option<web_time::Instant>,
     /// Last descriptor inspected, including baked/offline entries; never persisted.
     scan_after: Option<ItemId>,
+    /// Links looked at by polls so far, so a script that waits can tell when it has seen them all.
+    scanned: usize,
     paused: bool,
+    /// The bake that is copying a render to its new file, if any.
+    bake: Option<Baking>,
+    /// Why the last bake failed, for a caller that waited for it; taken when reported.
+    bake_failure: Option<String>,
+}
+
+type BakeSlot = Arc<Mutex<Option<std::io::Result<u64>>>>;
+
+/// A render being copied to the destination of a bake. The link is as it was when the copy
+/// started, so a copy that finishes after an undo or relink is left alone.
+struct Baking {
+    item: ItemId,
+    before: ProjectLink,
+    destination: String,
+    result: BakeSlot,
 }
 
 impl Drop for Runtime {
@@ -420,54 +437,112 @@ fn selected(s: &Session, p: &Value) -> Result<ItemId> {
 
 fn bake(s: &mut Session, p: &Value) -> Result<Value> {
     let id = selected(s, p)?;
-    let restore = p.get("restore").and_then(Value::as_bool).unwrap_or(false);
-    let mut destination = None;
-    if !restore {
-        let link = s.project.project_links.get(&id).ok_or_else(|| bad("linkedProject.bake", "missing link"))?;
-        if link.revision.is_empty() || !s.project.item(id).and_then(|i| i.as_media()).is_some_and(|m| matches!(m.media, MediaRef::File { .. })) {
-            return Err(bad("linkedProject.bake", "wait for a successful render before baking"));
-        }
-        let target = str_p(p, "path").ok_or_else(|| bad("linkedProject.bake", "choose a new .mov destination for the baked file"))?;
-        if !Path::new(target).extension().is_some_and(|e| e.eq_ignore_ascii_case("mov")) {
-            return Err(bad("linkedProject.bake", "destination must end in .mov"));
-        }
-        let source = s
-            .project
-            .item(id)
-            .and_then(|i| i.as_media())
-            .and_then(|m| match &m.media {
-                MediaRef::File { path } => Some(path.clone()),
-                _ => None,
-            })
-            .ok_or_else(|| bad("linkedProject.bake", "no rendered source"))?;
-        let source = s.media.follow(&source).map_err(|e| EngineError::Other(e.to_string()))?;
-        if s.services.file_size(&source).map_err(|e| EngineError::Other(e.to_string()))? > 128 * 1024 * 1024 {
-            return Err(bad("linkedProject.bake", "prototype bake is limited to 128 MiB"));
-        }
-        let bytes = s.services.read_range(&source, 0, 128 * 1024 * 1024 + 1).map_err(|e| EngineError::Other(e.to_string()))?;
-        if bytes.len() > 128 * 1024 * 1024 {
-            return Err(bad("linkedProject.bake", "cache exceeds bake limit"));
-        }
-        s.services.write_file_new(target, &bytes).map_err(|e| EngineError::Other(format!("bake: {e}")))?;
-        destination = Some(target.to_string());
+    if !p.get("restore").and_then(Value::as_bool).unwrap_or(false) {
+        return start_bake(s, p, id);
     }
-    s.edit(if restore { "Restore Project Link" } else { "Bake Project Link" }, |pr, _| {
+    s.edit("Restore Project Link", |pr, _| {
         if let Some(link) = pr.project_links.get_mut(&id) {
-            link.baked = !restore;
-        }
-        if let Some(path) = &destination
-            && let Some(m) = pr.item_mut(id).and_then(|i| i.as_media_mut())
-        {
-            m.media = MediaRef::File { path: path.clone() };
+            link.baked = false;
         }
         Ok(())
     })?;
     s.project_links.last_scan = None;
     s.media.remove(id);
-    if let Some(path) = destination {
-        s.media.allow(&path);
+    Ok(json!({"item":id.0,"baked":false}))
+}
+
+/// Copy the render of `id` to a new file, off the calling thread: a render can be gigabytes.
+/// [`poll`] applies the bake when the copy is done, and `"wait": true` waits for that.
+fn start_bake(s: &mut Session, p: &Value, id: ItemId) -> Result<Value> {
+    const COMMAND: &str = "linkedProject.bake";
+    if s.project_links.bake.is_some() {
+        return Err(bad(COMMAND, "a bake is already copying a render; wait for it to finish"));
     }
-    Ok(json!({"item":id.0,"baked":!restore}))
+    let link = s.project.project_links.get(&id).ok_or_else(|| bad(COMMAND, "missing link"))?.clone();
+    if link.revision.is_empty() || !s.project.item(id).and_then(|i| i.as_media()).is_some_and(|m| matches!(m.media, MediaRef::File { .. })) {
+        return Err(bad(COMMAND, "wait for a successful render before baking"));
+    }
+    let target = str_p(p, "path").ok_or_else(|| bad(COMMAND, "choose a new .mov destination for the baked file"))?.to_string();
+    if !Path::new(&target).extension().is_some_and(|e| e.eq_ignore_ascii_case("mov")) {
+        return Err(bad(COMMAND, "destination must end in .mov"));
+    }
+    let source = s
+        .project
+        .item(id)
+        .and_then(|i| i.as_media())
+        .and_then(|m| match &m.media {
+            MediaRef::File { path } => Some(path.clone()),
+            _ => None,
+        })
+        .ok_or_else(|| bad(COMMAND, "no rendered source"))?;
+    let source = s.media.follow(&source).map_err(|e| EngineError::Other(e.to_string()))?;
+    let result = BakeSlot::default();
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let (out, services, to) = (result.clone(), s.services.clone(), target.clone());
+        std::thread::Builder::new()
+            .name("project-bake".into())
+            .spawn(move || *out.lock().unwrap_or_else(PoisonError::into_inner) = Some(services.copy_file_new(&source, &to)))
+            .map_err(|e| EngineError::Other(format!("bake: could not start the copy: {e}")))?;
+    }
+    // The browser has no threads: its host copies a small file here and now.
+    #[cfg(target_arch = "wasm32")]
+    {
+        *result.lock().unwrap_or_else(PoisonError::into_inner) = Some(s.services.copy_file_new(&source, &target));
+    }
+    s.project_links.status.insert(id, Status { state: "baking".into(), message: format!("Copying the render to {target}") });
+    s.project_links.bake_failure = None;
+    s.project_links.bake = Some(Baking { item: id, before: link, destination: target, result });
+    poll(s);
+    if p.get("wait").and_then(Value::as_bool).unwrap_or(false) {
+        wait_idle(s, COMMAND)?;
+        if let Some(failure) = s.project_links.bake_failure.take() {
+            return Err(EngineError::Other(failure));
+        }
+    }
+    Ok(json!({"item":id.0,"baked":s.project.project_links.get(&id).is_some_and(|l| l.baked),"baking":s.project_links.bake.is_some()}))
+}
+
+/// Apply a bake whose copy has finished: the item then plays the new file. Nothing is changed when
+/// the copy failed, or when the link was undone or relinked meanwhile (the new file stays).
+fn finish_bake(s: &mut Session) {
+    let Some(done) = s.project_links.bake.as_ref().and_then(|b| b.result.lock().unwrap_or_else(PoisonError::into_inner).take()) else {
+        return;
+    };
+    let Some(Baking { item, before, destination, .. }) = s.project_links.bake.take() else {
+        return;
+    };
+    let failure = match done {
+        Err(e) => Some(format!("bake: {e}")),
+        Ok(_) if s.project.project_links.get(&item) != Some(&before) || s.project.item(item).and_then(|i| i.as_media()).is_none() => {
+            Some(format!("bake: the link changed while its render was copied, so the item was left as it is; the copy is at {destination}"))
+        }
+        Ok(_) => {
+            let applied = s.edit("Bake Project Link", |pr, _| {
+                if let Some(link) = pr.project_links.get_mut(&item) {
+                    link.baked = true;
+                }
+                if let Some(m) = pr.item_mut(item).and_then(|i| i.as_media_mut()) {
+                    m.media = MediaRef::File { path: destination.clone() };
+                }
+                Ok(())
+            });
+            applied.err().map(|e| format!("bake: {e}"))
+        }
+    };
+    s.project_links.last_scan = None;
+    match failure {
+        None => {
+            s.media.remove(item);
+            s.media.allow(&destination);
+            s.project_links.status.insert(item, Status { state: "ready".into(), message: format!("Baked to {destination}") });
+        }
+        Some(message) => {
+            s.project_links.status.insert(item, Status { state: "error".into(), message: message.clone() });
+            s.error_toast("project link", message.clone());
+            s.project_links.bake_failure = Some(message);
+        }
+    }
 }
 
 fn relink(s: &mut Session, p: &Value) -> Result<Value> {
@@ -494,6 +569,7 @@ fn relink(s: &mut Session, p: &Value) -> Result<Value> {
 
 /// Host calls this with other background job polling. At most one render runs per session.
 pub fn poll(s: &mut Session) {
+    finish_bake(s);
     if let Some((slot, _)) = &s.project_links.worker {
         let outputs = slot.lock().unwrap_or_else(PoisonError::into_inner).take();
         if let Some(outputs) = outputs {
@@ -564,6 +640,7 @@ pub fn poll(s: &mut Session) {
     let wrap = after.into_iter().flat_map(|id| links.range(..=id));
     for (id, link) in first.chain(wrap).take(MAX_LINKS) {
         s.project_links.scan_after = Some(*id);
+        s.project_links.scanned = s.project_links.scanned.saturating_add(1);
         if link.baked || s.project.item(*id).and_then(|i| i.as_media()).is_none_or(|m| m.offline) {
             continue;
         }
@@ -726,24 +803,33 @@ macro_rules! query {
     };
 }
 
-/// Poll until no linked render is running. A script has no frame loop to poll for it, so without
-/// this `filmcraft-cli run` leaves before the first render finishes and the next export is refused.
+/// Poll until no linked render or bake is running and every link has been looked at once. A script
+/// has no frame loop to poll for them, so without this `filmcraft-cli run` leaves before the first
+/// render finishes and the next export is refused. A poll looks at a bounded batch of links, and
+/// a batch of baked or offline ones starts no worker, so "nothing is running" alone is not "done".
 /// Native hosts only: the web build never renders a link.
 fn wait_idle(s: &mut Session, command: &str) -> Result<()> {
     #[cfg(not(target_arch = "wasm32"))]
     {
-        // Scan now, not at the next five-second tick.
+        // Scan now, not at the next five-second tick, and count from the first link to the last.
         s.project_links.last_scan = None;
+        s.project_links.scanned = 0;
+        let total = s.project.project_links.len();
         let deadline = web_time::Instant::now() + Duration::from_secs(15 * 60);
         loop {
             poll(s);
-            if s.project_links.worker.is_none() {
-                return Ok(());
+            if s.project_links.worker.is_none() && s.project_links.bake.is_none() {
+                if s.project_links.paused || s.project_links.scanned >= total {
+                    return Ok(());
+                }
+                // The next batch, now.
+                s.project_links.last_scan = None;
+            } else {
+                std::thread::sleep(Duration::from_millis(20));
             }
             if web_time::Instant::now() > deadline {
                 return Err(bad(command, "linked renders did not finish within 15 minutes"));
             }
-            std::thread::sleep(Duration::from_millis(20));
         }
     }
     #[cfg(target_arch = "wasm32")]
@@ -759,7 +845,7 @@ pub fn commands() -> Vec<CommandSpec> {
         query!("linkedProject.inspect", "Inspect Linked Project", r#"{"path":str,"provider":str=effectcraft}"#, inspect),
         cmd!("linkedProject.import", "Import Linked Project", [], None, r#"{"path":str,"provider":str=effectcraft,"object":str?,"bin":id?}"#, always, import),
         cmd!("linkedProject.relink", "Relink Project", [], None, r#"{"item":id,"path":str,"object":str?}"#, always, relink),
-        cmd!("linkedProject.bake", "Bake / Restore Project Link", [], None, r#"{"item":id,"path":str?,"restore":bool=false}"#, always, bake),
+        cmd!("linkedProject.bake", "Bake / Restore Project Link", [], None, r#"{"item":id,"path":str?,"restore":bool=false,"wait":bool=false}"#, always, bake),
         cmd!("linkedProject.refresh", "Refresh Linked Projects", [], None, r#"{"wait":bool=false}"#, always, |s, p| {
             s.edit("Refresh Linked Projects", |pr, _| {
                 for l in pr.project_links.values_mut().filter(|l| !l.baked) {
@@ -867,6 +953,31 @@ mod tests {
         }
     }
 
+    /// More links than a poll looks at: the first `MAX_LINKS` are baked or offline (nothing to
+    /// start), the rest are active. Returns the skipped and the active ones.
+    fn crowded(s: &mut Session, seed: ItemId) -> (Vec<ItemId>, Vec<ItemId>) {
+        let kind = s.project.item(seed).unwrap().kind.clone();
+        let template = s.project.project_links[&seed].clone();
+        let mut skipped = Vec::new();
+        let mut active = Vec::new();
+        // Native project imports can assemble more descriptors than the direct-import cap.
+        // Inactive early IDs must neither starve later links nor make a scan unbounded.
+        let project = Arc::make_mut(&mut s.project);
+        for index in 0..MAX_LINKS * 2 + 3 {
+            let id = if index == 0 { seed } else { project.add_item("Linked", Label::Iris, kind.clone(), None) };
+            let mut link = template.clone();
+            if index < MAX_LINKS {
+                link.baked = index % 2 == 0;
+                project.item_mut(id).unwrap().as_media_mut().unwrap().offline = index % 2 != 0;
+                skipped.push(id);
+            } else {
+                active.push(id);
+            }
+            project.project_links.insert(id, link);
+        }
+        (skipped, active)
+    }
+
     fn item(s: &mut Session, path: &str) -> ItemId {
         let r = s.execute("linkedProject.import", json!({"provider":"synthetic","path":path})).unwrap();
         ItemId(r["items"][0].as_u64().unwrap())
@@ -891,31 +1002,63 @@ mod tests {
     }
 
     #[test]
+    fn waiting_looks_at_every_link_even_when_a_whole_batch_starts_no_worker() {
+        let (mut s, _mock, path) = setup();
+        let seed = item(&mut s, &path);
+        finish(&mut s);
+        s.project_links.status.clear();
+        let (skipped, active) = crowded(&mut s, seed);
+        s.project_links.scan_after = None;
+        wait_idle(&mut s, "linkedProject.status").unwrap();
+        assert!(
+            active.iter().all(|id| s.project_links.status.get(id).is_some_and(|status| status.state == "ready")),
+            "one wait refreshes the links behind a batch that has nothing to start"
+        );
+        assert!(skipped.iter().all(|id| !s.project_links.status.contains_key(id)), "baked and offline links stay untouched");
+    }
+
+    #[test]
+    fn bake_copies_a_render_above_the_old_limit_never_overwrites_and_restores() {
+        let (mut s, _mock, path) = setup();
+        let id = item(&mut s, &path);
+        finish(&mut s);
+        let dir = Path::new(&path).parent().unwrap().to_path_buf();
+        let render = dir.join(format!("big-{id:?}.mov", id = id.0));
+        // Sparse, and over the 128 MiB the first version of Bake refused.
+        let size = 129 * 1024 * 1024;
+        std::fs::File::create(&render).unwrap().set_len(size).unwrap();
+        let render_path = render.to_string_lossy().into_owned();
+        s.media.allow(&render_path);
+        Arc::make_mut(&mut s.project).item_mut(id).unwrap().as_media_mut().unwrap().media = MediaRef::File { path: render_path };
+        let baked = dir.join(format!("baked-{}.mov", id.0));
+        s.execute("linkedProject.bake", json!({"item":id,"path":baked,"wait":true})).unwrap();
+        let media_path = |s: &Session| match &s.project.item(id).unwrap().as_media().unwrap().media {
+            MediaRef::File { path } => path.clone(),
+            other => panic!("{other:?}"),
+        };
+        assert!(s.project.project_links[&id].baked);
+        assert_eq!(std::fs::metadata(&baked).unwrap().len(), size, "all of it was copied");
+        assert_eq!(media_path(&s), baked.to_string_lossy());
+        let reopened = filmcraft_format::decode(&filmcraft_format::encode(&s.project, false)).unwrap();
+        assert!(reopened.project.project_links[&id].baked, "a reopened project is still baked");
+        assert_eq!(reopened.project.project_links, s.project.project_links);
+        assert!(s.execute("linkedProject.bake", json!({"item":id,"path":baked,"wait":true})).is_err(), "bake never overwrites a file");
+        assert_eq!(std::fs::metadata(&baked).unwrap().len(), size, "the file that was there is as it was");
+        s.execute("linkedProject.bake", json!({"item":id,"restore":true})).unwrap();
+        finish(&mut s);
+        assert!(!s.project.project_links[&id].baked);
+        let _ = std::fs::remove_file(&render);
+        let _ = std::fs::remove_file(&baked);
+    }
+
+    #[test]
     fn polling_reaches_links_after_skipped_prefix_and_wraps_after_items_are_removed() {
         let (mut s, mock, path) = setup();
         let seed = item(&mut s, &path);
         // Import starts a worker immediately; finish it before assembling the imported fixture.
         finish(&mut s);
         s.project_links.status.clear();
-        let kind = s.project.item(seed).unwrap().kind.clone();
-        let template = s.project.project_links[&seed].clone();
-        let mut skipped = Vec::new();
-        let mut active = Vec::new();
-        // Native project imports can assemble more descriptors than the direct-import cap.
-        // Inactive early IDs must neither starve later links nor make a scan unbounded.
-        let project = Arc::make_mut(&mut s.project);
-        for index in 0..MAX_LINKS * 2 + 3 {
-            let id = if index == 0 { seed } else { project.add_item("Linked", Label::Iris, kind.clone(), None) };
-            let mut link = template.clone();
-            if index < MAX_LINKS {
-                link.baked = index % 2 == 0;
-                project.item_mut(id).unwrap().as_media_mut().unwrap().offline = index % 2 != 0;
-                skipped.push(id);
-            } else {
-                active.push(id);
-            }
-            project.project_links.insert(id, link);
-        }
+        let (skipped, active) = crowded(&mut s, seed);
         for _ in 0..3 {
             let before = s.project_links.status.len();
             s.project_links.last_scan = None;
@@ -1388,9 +1531,12 @@ mod tests {
         pr.sequence_mut(seq).unwrap().video_tracks[0].items[0].item = direct_id;
         s.project = Arc::new(pr);
         assert_eq!(after, crate::media_test_util::frame_rgba(&mut s, 14, 1.0).2, "linked and direct ProRes frames must match");
-        s.execute("linkedProject.bake", json!({"item":id,"path":root.join("baked.mov")})).unwrap();
+        s.execute("linkedProject.bake", json!({"item":id,"path":root.join("baked.mov"),"wait":true})).unwrap();
         assert!(s.project.project_links[&id].baked);
-        assert!(s.execute("linkedProject.bake", json!({"item":id,"path":root.join("baked.mov")})).is_err(), "bake must never overwrite an existing file");
+        assert!(
+            s.execute("linkedProject.bake", json!({"item":id,"path":root.join("baked.mov"),"wait":true})).is_err(),
+            "bake must never overwrite an existing file"
+        );
         s.execute("linkedProject.bake", json!({"item":id,"restore":true})).unwrap();
         finish(&mut s);
         assert!(!s.project.project_links[&id].baked);

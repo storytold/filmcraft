@@ -60,7 +60,7 @@ pub mod project_folder;
 use filmcraft_project::{Project, ProjectView};
 use serde_json::Value;
 
-pub use atomic::{atomic_write, atomic_write_new, atomic_write_no_follow};
+pub use atomic::{atomic_copy_new, atomic_write, atomic_write_new, atomic_write_no_follow};
 
 pub use craft_fcproj_format::{FORMAT_ID, FormatError, Migration, OLDEST_SCHEMA, detect_version, migrate_with};
 
