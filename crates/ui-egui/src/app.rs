@@ -66,6 +66,9 @@ impl FilmcraftApp {
             menu_bar: Default::default(),
             native_menu: None,
             intake: None,
+            os_requests: None,
+            os_files: Default::default(),
+            quit_frame: None,
             color_panel: Default::default(),
             color_panel_slot: None,
             hosted_color_panel: Default::default(),
@@ -96,6 +99,7 @@ impl FilmcraftApp {
             scrub_sequence: None,
             scrub: Default::default(),
             dialog: None,
+            system_info: None,
             updates_rt: Default::default(),
             native_dialog: None,
             textures: HashMap::new(),
@@ -133,6 +137,7 @@ impl FilmcraftApp {
             ui_error: None,
             graphics_notice: None,
             notice: None,
+            shortcuts_notice: None,
             panic_next_frame: false,
             quit_confirmed: false,
             fonts_ready: false,
@@ -144,6 +149,7 @@ impl FilmcraftApp {
             last_time: 0.0,
             tl: Default::default(),
             meters: Default::default(),
+            media_search: Default::default(),
             transcript_cache: Default::default(),
             gpu: None,
             watched_render: None,
@@ -216,6 +222,12 @@ impl FilmcraftApp {
     /// Forward browser picks and drops to the window's file intake.
     pub fn with_intake(mut self, sender: craft::platform::open::IntakeSender) -> Self {
         self.intake = Some(sender);
+        self
+    }
+
+    /// Act on what the OS asks of the app from outside: files to open and Quit.
+    pub fn with_os_requests(mut self, intake: std::rc::Rc<craft::platform::open::FileIntake>) -> Self {
+        self.os_requests = Some(intake);
         self
     }
 
@@ -409,6 +421,13 @@ impl FilmcraftApp {
         self.ui_clock = self.ui_clock.max(ctx.input(|i| i.time));
         // a native file dialog's answer first, so the panels draw what it chose (#260)
         self.poll_native_dialog(ctx);
+        // A monitor sets its scrub flag only while it paints a picture. Drop it once the drag has
+        // ended, so a monitor that stopped painting (hidden, no picture) cannot hold thumbnails back.
+        if !ctx.input(|i| i.pointer.primary_down()) {
+            for monitor in &mut self.ui.monitors {
+                monitor.editing_picture = false;
+            }
+        }
         self.logic_theme(ctx);
         let (now, dt) = self.logic_clock(ctx);
         panels::meters::step(self, ctx, dt);
@@ -419,6 +438,7 @@ impl FilmcraftApp {
         self.handle_shortcuts(ctx);
         self.logic_background(ctx, now);
         self.logic_session_events();
+        self.logic_os_requests(ctx);
         self.advance_playback(ctx);
         // Help's example plays in its private monitor while that shows in Source.
         if panels::script::with_example_monitor(self, |preview| preview.advance_source_playback(ctx)).is_none() {
@@ -456,6 +476,7 @@ impl FilmcraftApp {
             self.apply_prefs(&ctx);
             self.sync_timeline_view();
             self.ui.script.sync_project(&self.session.project_instance, &self.session.state.script_tabs);
+            self.ui.project_panel.sync_project(&self.session.project_instance);
             panels::metadata::follow_selection(self, &ctx);
             self.handle_drops(&ctx);
             menu_model::sync(self, &ctx);
@@ -492,8 +513,10 @@ impl FilmcraftApp {
         // Only the web renders queued frames in the UI pass (`pump`): poll for them there. Native
         // workers wake the UI when a frame is done, so a backlog (thumbnails after launch, slow
         // effects) doesn't run empty passes at 60 Hz beside them (#1142, #1606).
-        if cfg!(target_arch = "wasm32") && self.frames.queue_len() > 0 {
-            ctx.request_repaint_after(std::time::Duration::from_millis(16));
+        if cfg!(target_arch = "wasm32")
+            && let Some(delay) = self.frames.pump_delay()
+        {
+            ctx.request_repaint_after(delay);
         }
         // Answers the input waiters and issues the screenshots of the pass.
         self.control_after_pass(&ctx);

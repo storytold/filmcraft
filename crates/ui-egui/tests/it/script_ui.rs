@@ -26,7 +26,7 @@ impl Driver {
         let mut session = Session::default();
         session.execute("file.openDemoProject", json!({})).expect("demo project");
         let snapshots = std::env::var_os("FILMCRAFT_UI_SNAPSHOT_DIR").map(std::path::PathBuf::from);
-        let mut builder = Harness::builder().with_size(size).with_step_dt(1.0 / 60.0).with_max_steps(10_000);
+        let mut builder = crate::support::harness().with_size(size).with_step_dt(1.0 / 60.0).with_max_steps(10_000);
         if snapshots.is_some() {
             builder = builder.wgpu();
         }

@@ -139,16 +139,16 @@ pub(crate) fn locate(app: &FilmcraftApp, clip: u64, edge: Option<&str>) -> Optio
         return None;
     }
     let axis = app.tl.axis.as_ref()?;
-    // 2 points inside the edge, as production answered
-    let inset = 2.0;
     let seq = app.session.active_sequence()?;
     let (tid, it) = seq.find_item(ClipId(clip))?;
     let row = app.tl.rows.iter().find(|r| r.track.0 == tid.0)?;
-    let left = row.lane_left;
+    let left = axis.x_of(it.start, row.lane_left);
+    let right = axis.x_of(it.end(), row.lane_left);
+    let inset = 2.0_f32.min((right - left) * 0.25);
     let x = match edge {
-        Some("in") => axis.x_of(it.start, left) + inset,
-        Some("out") => axis.x_of(it.end(), left) - inset,
-        _ => (axis.x_of(it.start, left) + axis.x_of(it.end(), left)) / 2.0,
+        Some("in" | "In") => left + inset,
+        Some("out" | "Out") => right - inset,
+        _ => (left + right) / 2.0,
     };
     Some((x, row.rect.center().y))
 }

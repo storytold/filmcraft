@@ -717,6 +717,7 @@
 	Camera Angle Metadata	Metadata för kameravinkel
 	Move source clips to Processed Clips bin	Flytta källklipp till binen Bearbetade klipp
 	Synchronized {n} clip group(s)	Synkroniserade {n} klippgrupp(er)
+	Synchronized {n} clip group(s). {skipped} clip(s) left in place because their audio did not match.	Synkroniserade {n} klippgrupp(er). {skipped} klipp ligger kvar eftersom deras ljud inte matchade.
 	Merged clip created	Sammanslaget klipp skapat
 	Multi-camera source sequence with {n} camera(s)	Flerkamerakällsekvens med {n} kamera/kameror
 	No multi-camera clip at the playhead	Inget flerkameraklipp vid spelmarkören
