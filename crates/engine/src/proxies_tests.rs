@@ -12,7 +12,7 @@ use filmcraft_time::Tick;
 use serde_json::json;
 
 use crate::Session;
-use crate::media_test_util::{frame_rgba, make_movie, make_movie_at, psnr, session_with, tmp_dir};
+use crate::media_test_util::{FetchingFirst, frame_rgba, make_movie, make_movie_at, psnr, session_with, tmp_dir};
 
 const W: u32 = 320;
 const H: u32 = 180;
@@ -2982,6 +2982,37 @@ fn a_modify_timecode_reset_never_brings_back_the_start_of_a_file_since_replaced(
         std::fs::remove_file(if linked { &b } else { &a }).unwrap();
         s.execute("clip.modifyTimecode", json!({"item": item.0, "reset": true})).unwrap();
         assert_eq!(s.project.item(item).unwrap().as_media().unwrap().info.start_timecode, Some(300), "linked {linked}, older {older_version}: offline");
+    }
+}
+
+/// A reset while the host is still fetching the file's bytes (the browser) changes nothing and says
+/// so: what was kept may be another file's start, and the file is there to ask in a moment. It
+/// leaves no mark for the next read to be taken for one still loading, and keeps another's.
+#[test]
+fn a_modify_timecode_reset_waits_for_a_file_still_being_fetched() {
+    use filmcraft_media::pending;
+    use filmcraft_time::FrameRate;
+    let root = temp_root("reset-still-fetching");
+    let a = root.join("a.mxf");
+    make_mxf(&a, FrameRate::FPS_25, 1234, false, 1);
+    let (mut s, items, _) = session_with(&[&a]);
+    let item = items[0];
+    let reset = json!({"item": item.0, "reset": true});
+    for earlier in [false, true] {
+        s.execute("clip.modifyTimecode", json!({"item": item.0, "frame": 500})).unwrap();
+        keep_an_older_note(&mut s, item, 100);
+        s.services = std::sync::Arc::new(FetchingFirst(std::fs::read(&a).unwrap().into(), Default::default()));
+        let before = s.project.item(item).unwrap().clone();
+        if earlier {
+            pending::mark();
+        }
+        let e = s.execute("clip.modifyTimecode", reset.clone()).unwrap_err().to_string();
+        assert!(e.contains("still loading"), "{e}");
+        assert_eq!(s.project.item(item).unwrap(), &before, "nothing changed");
+        assert_eq!(pending::take(), earlier, "only another read's mark is left");
+
+        s.execute("clip.modifyTimecode", reset.clone()).unwrap();
+        assert_eq!(s.project.item(item).unwrap().as_media().unwrap().info.start_timecode, Some(1234), "the file's own start, once it is there");
     }
 }
 

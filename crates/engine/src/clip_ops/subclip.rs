@@ -267,9 +267,18 @@ pub(super) fn modify_timecode(s: &mut Session, p: &Value) -> Result<Value> {
     if frame.is_some_and(|f| f < 0) {
         return Err(bad("clip.modifyTimecode", "timecode must not be negative"));
     }
-    // The file says its own start; what was kept of it is for one that can't be opened.
-    let opened = if reset { s.media.open_copy(&s.project, item, &*s.services, s.media.last_change()).ok() } else { None };
-    let file_start = opened.map(|(src, _)| src.info().start_timecode);
+    // The file says its own start; what was kept of it is for one that can't be opened. One the host
+    // is still fetching (the browser) can be in a moment, and what was kept may be another file's.
+    let file_start = if reset {
+        let _earlier = crate::transcript::KeepEarlierDeferral(filmcraft_media::pending::take());
+        let opened = s.media.open_copy(&s.project, item, &*s.services, s.media.last_change());
+        if filmcraft_media::pending::take() {
+            return Err(EngineError::Other("the clip's file is still loading; reset its timecode again in a moment".into()));
+        }
+        opened.ok().map(|(src, _)| src.info().start_timecode)
+    } else {
+        None
+    };
     let r = s.edit("Modify Timecode", |pr, _| {
         let it = pr.item_mut(item).ok_or_else(|| bad("clip.modifyTimecode", "no such item"))?;
         let cur = it.as_media().and_then(|m| m.info.start_timecode);

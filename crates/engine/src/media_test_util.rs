@@ -133,6 +133,25 @@ pub fn frame_rgba(s: &mut Session, frame: i64, scale: f32) -> (usize, usize, Vec
     (img.w, img.h, img.over_black_rgba8())
 }
 
+/// A host whose first reader is still fetching the file (the browser's `BlobReader`): it marks
+/// the read pending, then reads the file.
+pub struct FetchingFirst(pub Arc<[u8]>, pub std::sync::atomic::AtomicBool);
+impl crate::Services for FetchingFirst {
+    fn read_file(&self, path: &str) -> std::io::Result<Vec<u8>> {
+        Err(std::io::Error::other(format!("{path}: read whole")))
+    }
+    fn write_file(&self, _path: &str, _data: &[u8]) -> std::io::Result<()> {
+        Ok(())
+    }
+    fn reader(&self, _path: &str) -> Option<std::io::Result<filmcraft_media::SharedReader>> {
+        if !self.1.swap(true, std::sync::atomic::Ordering::Relaxed) {
+            filmcraft_media::pending::mark();
+            return Some(Err(filmcraft_media::pending::would_block()));
+        }
+        Some(Ok(Arc::new(filmcraft_media::reader::MemReader(self.0.clone()))))
+    }
+}
+
 pub fn psnr(a: &[u8], b: &[u8]) -> f64 {
     assert_eq!(a.len(), b.len());
     let mut se = 0.0;
