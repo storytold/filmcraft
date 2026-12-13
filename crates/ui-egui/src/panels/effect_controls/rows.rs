@@ -166,7 +166,7 @@ fn deinterlace_notes(app: &FilmcraftApp, it: &TrackItem, idx: usize) -> Vec<film
 }
 
 /// A note of Deinterlace's status, translated.
-fn note_text(note: filmcraft_render::deinterlace::Note) -> String {
+pub(super) fn note_text(note: filmcraft_render::deinterlace::Note) -> String {
     use filmcraft_render::deinterlace::Note;
     let order = |f: filmcraft_render::deinterlace::Field| match f {
         filmcraft_render::deinterlace::Field::Upper => tl!("Upper First"),

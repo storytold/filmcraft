@@ -411,6 +411,15 @@ fn show_body(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, clips: &[(Cl
                                     graphs::show(app, ui, cell, at, *speed);
                                 }
                             }
+                            rows::RowContent::Note { note, .. } if matches!(cell, Cell::Content) => {
+                                // the name column cuts a long note: the whole explanation is the button's name and tooltip
+                                let text = rows::note_text(*note);
+                                IconButton::new(IconId::new("info"))
+                                    .label(text.clone())
+                                    .tooltip(text)
+                                    .automation_key(format!("effectControls.deinterlace.noteInfo.{}", key.0))
+                                    .show(ui);
+                            }
                             _ => {}
                         }
                         break;
