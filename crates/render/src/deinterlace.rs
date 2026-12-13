@@ -510,8 +510,9 @@ fn rebuild<T: Sample>(planes: &Planes<'_, T>, g: Geo, mode: Mode, keep: Field, a
 }
 
 /// Motion at every sample of the missing rows, as a share of the format's full scale (0 on kept
-/// rows): the larger of the change between the previous and the next frame and the comb of the
-/// current one. Without a previous or a next frame only the comb counts.
+/// rows): with the frames before and after, the change of the missing row across them, its
+/// distance from their mean, and the change of the kept rows above and below against those
+/// frames; without them, the comb of the current frame.
 fn motion_map<T: Sample>(planes: &Planes<'_, T>, g: Geo, keep: Field) -> Vec<f32> {
     let mut m = vec![0.0f32; g.w * g.h];
     if g.w == 0 || g.h == 0 {
@@ -531,9 +532,21 @@ fn motion_map<T: Sample>(planes: &Planes<'_, T>, g: Geo, keep: Field) -> Vec<f32
             for c in 0..g.cost_ch {
                 let i = x * g.ch + c;
                 let (up, down, here) = (a[i].get(), b[i].get(), src[i].get());
-                let comb = ((here - (up + down) / 2.0).abs() - (up - down).abs()).max(0.0);
-                let change = pn.map_or(0.0, |(p, n)| (p[y * rl + i].get() - n[y * rl + i].get()).abs());
-                best = best.max(comb.max(change));
+                let m = match pn {
+                    // same-field evidence across frames: the missing row in the frames before and after, and the
+                    // kept rows above and below against theirs in those frames. A line that is the same in all
+                    // three pictures is still, however it looks against its neighbours in the picture.
+                    Some((p, n)) => {
+                        let (pv, nv) = (p[y * rl + i].get(), n[y * rl + i].get());
+                        let ((pa, pb), (na, nb)) = (neighbours_of(p, g, y), neighbours_of(n, g, y));
+                        let kept_p = (pa[i].get() - up).abs().max((pb[i].get() - down).abs());
+                        let kept_n = (na[i].get() - up).abs().max((nb[i].get() - down).abs());
+                        (pv - nv).abs().max((here - (pv + nv) / 2.0).abs()).max(kept_p).max(kept_n)
+                    }
+                    // no temporal evidence: the spatial comb
+                    None => ((here - (up + down) / 2.0).abs() - (up - down).abs()).max(0.0),
+                };
+                best = best.max(m);
             }
             *o = best * scale;
         }

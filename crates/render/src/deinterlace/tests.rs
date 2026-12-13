@@ -114,6 +114,31 @@ fn motion_adaptive_keeps_static_areas_intact() {
     let rows = |f: &VideoFrame, a: usize, b: usize| luma(f)[a * W..b * W].to_vec();
     assert_eq!(rows(&out, H / 2 + 2, H - 2), rows(&mixed, H / 2 + 2, H - 2));
     assert_ne!(rows(&out, 2, H / 2 - 2), rows(&mixed, 2, H / 2 - 2));
+
+    // a moving bar with a still one-row line beside it, both neighbours read: the line is kept (its
+    // row is the same in all three pictures), the bar is rebuilt
+    let line = |mut f: VideoFrame| {
+        if let PixelData::Yuv8 { planes, .. } = &mut f.data {
+            Arc::make_mut(&mut planes[0])[5 * W + 30..5 * W + 44].fill(220);
+        }
+        f
+    };
+    let (p, c, n) = (line(interlaced(W, H, 4, 6)), line(interlaced(W, H, 10, 6)), line(interlaced(W, H, 16, 6)));
+    let out = deinterlace(&c, Some(&p), Some(&n), settings(Method::MotionAdaptive, Field::Upper));
+    assert_eq!(&luma(&out)[5 * W + 30..5 * W + 44], &[220u8; 14][..], "the still line is kept");
+    assert_ne!(luma(&out)[2 * W..(H / 2 - 2) * W], luma(&c)[2 * W..(H / 2 - 2) * W], "the moving bar is rebuilt");
+}
+
+/// Motion that only the kept field shows is motion: the missing row is the same in the frames before
+/// and after and in this one, but the rows around it are not, so the line is rebuilt, not woven.
+#[test]
+fn motion_adaptive_rebuilds_a_row_that_only_the_kept_field_shows_moving() {
+    let (p, c, n) = (interlaced(W, H, 0, 6), interlaced(W, H, 10, 6), interlaced(W, H, 20, 6));
+    // setup: at x = 11 the missing (odd) rows read 30 in all three pictures, the kept (even) rows 230 in this one
+    assert_eq!((luma(&p)[7 * W + 11], luma(&c)[7 * W + 11], luma(&n)[7 * W + 11]), (30, 30, 30));
+    assert_eq!((luma(&c)[6 * W + 11], luma(&c)[8 * W + 11]), (230, 230));
+    let out = deinterlace(&c, Some(&p), Some(&n), settings(Method::MotionAdaptive, Field::Upper));
+    assert!(luma(&out)[7 * W + 11] > 100, "rebuilt from the rows around it: {}", luma(&out)[7 * W + 11]);
 }
 
 #[test]
