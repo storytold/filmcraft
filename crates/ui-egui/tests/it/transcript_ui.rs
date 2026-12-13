@@ -224,3 +224,55 @@ fn transcript_export_without_a_path_errors_for_agents_and_opens_the_dialog_from_
     let opened = d.ok("ui.menu.invoke", json!({"id": "transcript.export", "params": {}}));
     assert_eq!(opened["dialog"], "transcriptExport", "the menu command opens the export dialog: {opened}");
 }
+
+/// One picked word can be corrected in the toolbar's Correct word field: Enter stores the new
+/// spelling, the word keeps its timing, and it is one undo step.
+#[test]
+fn transcript_corrects_one_picked_word() {
+    let mut d = Driver::demo();
+    show_transcript_with_words(&mut d);
+    assert!(d.ids("text.transcript.correct").is_empty(), "no word picked, no correction field");
+    let before = d.ok("engine.execute", json!({"command": "transcript.inspect", "params": {}}));
+    d.ok("ui.click", json!({"id": "text.transcript.word.1"}));
+    d.frames(3);
+    assert_eq!(d.ids("text.transcript.correct"), vec!["text.transcript.correct".to_string()], "one picked word offers the correction field");
+    let undo = d.ok("engine.execute", json!({"command": "history.list", "params": {}}))["undo"].as_array().unwrap().len();
+    d.ok("ui.click", json!({"id": "text.transcript.correct"}));
+    d.ok("ui.key", json!({"key": "A", "command": true}));
+    d.ok("ui.type", json!({"text": "world!"}));
+    d.ok("ui.key", json!({"key": "Enter"}));
+    d.frames(3);
+    let after = d.ok("engine.execute", json!({"command": "transcript.inspect", "params": {}}));
+    assert_eq!(after["words"][1]["text"], "world!");
+    assert_eq!(after["words"][1]["start"], before["words"][1]["start"], "the word keeps its timing");
+    assert_eq!(after["words"][0]["text"], "Hello");
+    let undo_after = d.ok("engine.execute", json!({"command": "history.list", "params": {}}))["undo"].as_array().unwrap().len();
+    assert_eq!(undo_after, undo + 1, "one undo step");
+    // two picked words: nothing to correct
+    d.ok("ui.click", json!({"id": "text.transcript.word.0"}));
+    d.ok("ui.click", json!({"id": "text.transcript.word.1", "shift": true}));
+    d.frames(3);
+    assert!(d.ids("text.transcript.correct").is_empty());
+}
+
+/// Identify Speakers is on the Transcript toolbar (or its More menu), and runs.
+#[test]
+fn transcript_toolbar_identifies_speakers() {
+    let mut d = Driver::demo();
+    show_transcript_with_words(&mut d);
+    let ids = d.ids("text.transcript.");
+    assert!(ids.iter().any(|id| id == "text.transcript.identifySpeakers"), "the toolbar offers Identify Speakers: {ids:?}");
+    d.ok("ui.click", json!({"id": "text.transcript.identifySpeakers"}));
+    // it runs in the background; the frames store its result when it finishes
+    for _ in 0..200 {
+        d.frames(1);
+        if filmcraft_engine::transcript::running_job(&d.app().session).is_none() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(filmcraft_engine::transcript::running_job(&d.app().session).is_none(), "the speaker labelling finished");
+    let after = d.ok("engine.execute", json!({"command": "transcript.inspect", "params": {}}));
+    let texts: Vec<&str> = after["words"].as_array().unwrap().iter().filter_map(|w| w["text"].as_str()).collect();
+    assert_eq!(texts, ["Hello", "world."], "the words stay");
+}

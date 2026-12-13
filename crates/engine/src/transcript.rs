@@ -28,6 +28,8 @@ use filmcraft_time::{TICKS_PER_SECOND, Tick, TimeRange};
 use crate::commands::{CommandSpec, always, bad, bool_p, f64_p, has_seq, str_p, u64_p};
 use crate::{EngineError, Result, Session};
 
+mod speakers;
+
 type Run = fn(&mut Session, &Value) -> Result<Value>;
 type Enabled = fn(&Session) -> std::result::Result<(), String>;
 
@@ -932,7 +934,7 @@ fn generate(s: &mut Session, p: &Value) -> Result<Value> {
     // everything came from the cache: nothing to recognise, so no model and no job
     if work.is_empty() {
         let items = report(&done);
-        apply_transcripts(s, done, &done_bases)?;
+        apply_transcripts(s, done, &done_bases, "Transcribe")?;
         return Ok(json!({"items": items, "skipped": skipped, "cached": cached, "errors": unreadable}));
     }
     // the model is checked (not loaded) only when something needs recognising
@@ -959,7 +961,7 @@ fn generate(s: &mut Session, p: &Value) -> Result<Value> {
             return Err(nothing(&unreadable));
         }
         let items = report(&done);
-        apply_transcripts(s, done, &done_bases)?;
+        apply_transcripts(s, done, &done_bases, "Transcribe")?;
         return Ok(json!({"items": items, "skipped": skipped, "cached": cached, "errors": unreadable}));
     }
     // in the background (the app): progress and Cancel; `poll` stores the result
@@ -971,7 +973,17 @@ fn generate(s: &mut Session, p: &Value) -> Result<Value> {
     let id = job.id;
     let reused = !done.is_empty();
     let stage = Arc::new(std::sync::Mutex::new(None));
-    s.transcribe_jobs.push(PendingTranscribe { stage: stage.clone(), job: id, epoch: s.document_epoch, results, bases: done_bases, cached: done, cache, keys });
+    s.transcribe_jobs.push(PendingTranscribe {
+        stage: stage.clone(),
+        job: id,
+        epoch: s.document_epoch,
+        results,
+        bases: done_bases,
+        cached: done,
+        cache,
+        keys,
+        label: "Transcribe",
+    });
     crate::narration::spawn(s, job, false, "filmcraft-transcribe", move || {
         let t0 = web_time::Instant::now();
         // the model loads here, in the job: a failure ends the job with its reason
@@ -1121,9 +1133,16 @@ pub struct PendingTranscribe {
     /// The media cache folder the recognised transcripts go to, and their keys.
     cache: Option<std::path::PathBuf>,
     keys: Vec<(ItemId, crate::transcript_cache::Key)>,
+    /// What it does, for its undo step and messages: "Transcribe" or "Identify Speakers".
+    label: &'static str,
 }
 
 impl PendingTranscribe {
+    /// What it does: "Transcribe" or "Identify Speakers".
+    pub fn label(&self) -> &'static str {
+        self.label
+    }
+
     /// Source name and recogniser step for the UI, kept separate for translation.
     /// No source has started while the model loads.
     pub fn stage(&self) -> Option<(String, String)> {
@@ -1196,13 +1215,13 @@ fn run_transcription(
 
 /// Store transcripts as one undo step. Items deleted or changed since the transcription started
 /// are left out (their count is returned); with none left there is no undo step.
-fn apply_transcripts(s: &mut Session, done: Vec<Recognised>, bases: &[(ItemId, Basis)]) -> Result<usize> {
+fn apply_transcripts(s: &mut Session, done: Vec<Recognised>, bases: &[(ItemId, Basis)], label: &str) -> Result<usize> {
     let total = done.len();
     let mut keep: Vec<_> = done.into_iter().filter(|d| unchanged(s, d.item, bases)).collect();
     let left_out = total - keep.len();
     if !keep.is_empty() {
         let stores: Vec<_> = keep.iter_mut().flat_map(|d| std::mem::take(&mut d.stores)).collect();
-        s.edit("Transcribe", move |pr, _| {
+        s.edit(label, move |pr, _| {
             for d in keep {
                 pr.transcripts.insert(d.item, Arc::new(d.transcript));
             }
@@ -1245,25 +1264,30 @@ pub fn poll(s: &mut Session) {
         }
         if pj.epoch != s.document_epoch {
             job_outcome(s, pj.job, "nothing was stored: another project was opened meanwhile");
-            s.error_toast("transcript.generate", "Transcribe: another project was opened meanwhile; nothing was changed");
+            s.error_toast(command_of(pj.label), format!("{}: another project was opened meanwhile; nothing was changed", pj.label));
             continue;
         }
         store_in_cache(s, pj.cache.as_deref(), &pj.keys, &fresh);
         let mut done = pj.cached;
         done.extend(fresh);
         let total = done.len();
-        match apply_transcripts(s, done, &pj.bases) {
+        match apply_transcripts(s, done, &pj.bases, pj.label) {
             Ok(0) => {}
             Ok(n) => {
                 job_outcome(s, pj.job, &format!("stored for {} clip(s); {n} deleted or changed meanwhile were left as they are", total - n));
-                s.toast(format!("Transcribe: {n} clip(s) were deleted or changed meanwhile (new footage or another transcript) and were left as they are"));
+                s.toast(format!("{}: {n} clip(s) were deleted or changed meanwhile (new footage or another transcript) and were left as they are", pj.label));
             }
             Err(e) => {
                 job_outcome(s, pj.job, &format!("nothing was stored: {e}"));
-                s.error_toast("transcript.generate", format!("Transcribe: {e}"));
+                s.error_toast(command_of(pj.label), format!("{}: {e}", pj.label));
             }
         }
     }
+}
+
+/// The command behind a background job's label, for its error toast.
+fn command_of(label: &str) -> &'static str {
+    if label == "Identify Speakers" { "transcript.identifySpeakers" } else { "transcript.generate" }
 }
 
 /// Add what happened to a finished job's results to its outcome (`jobs.list`, Progress).
@@ -1345,7 +1369,7 @@ fn delete(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 fn word_json(i: usize, w: &SeqWord) -> Value {
-    json!({"i": i, "text": w.text, "start": w.start.0, "end": w.end.0, "speaker": w.speaker, "clip": w.clip.0, "item": w.item.0, "confidence": w.confidence})
+    json!({"i": i, "index": w.index, "text": w.text, "start": w.start.0, "end": w.end.0, "speaker": w.speaker, "clip": w.clip.0, "item": w.item.0, "confidence": w.confidence})
 }
 
 fn inspect(s: &mut Session, p: &Value) -> Result<Value> {
@@ -1442,12 +1466,17 @@ fn extract_or_lift(s: &mut Session, p: &Value, extract: bool) -> Result<Value> {
 }
 
 fn rename_speaker(s: &mut Session, p: &Value) -> Result<Value> {
-    let name = str_p(p, "name").map(str::trim).filter(|n| !n.is_empty()).ok_or_else(|| bad("transcript.renameSpeaker", "`name` is required"))?.to_string();
-    let item = u64_p(p, "item").map(ItemId).and_then(|i| media_item(s, i));
+    let name = speakers::speaker_name(p, "transcript.renameSpeaker")?;
+    // an `item` that is not a media item is an error, not every transcript
+    let item = match p.get("item") {
+        None | Some(Value::Null) => None,
+        Some(_) => Some(u64_p(p, "item").map(ItemId).and_then(|i| media_item(s, i)).ok_or_else(|| bad("transcript.renameSpeaker", "no such media item"))?),
+    };
+    let expected = str_p(p, "expected");
     // `speaker`: the current name (every transcript), or an index (needs `item`)
     let (old_name, index) = match p.get("speaker") {
         Some(Value::String(n)) => (Some(n.clone()), None),
-        Some(v) if v.is_u64() => (None, v.as_u64().map(|n| n as usize)),
+        Some(v) if v.is_u64() => (None, v.as_u64().and_then(|n| usize::try_from(n).ok())),
         _ => return Err(bad("transcript.renameSpeaker", "`speaker` (name, or index with `item`) is required")),
     };
     if index.is_some() && item.is_none() {
@@ -1468,6 +1497,9 @@ fn rename_speaker(s: &mut Session, p: &Value) -> Result<Value> {
         let tt = Arc::make_mut(t);
         for (k, sp) in tt.speakers.iter_mut().enumerate() {
             if old_name.as_ref().is_some_and(|o| *o == sp.name) || index == Some(k) {
+                if expected.is_some_and(|e| e != sp.name) {
+                    return Err(bad("transcript.renameSpeaker", "the speaker has changed since it was read: read the transcript again"));
+                }
                 sp.name = name.clone();
                 n += 1;
             }
@@ -1792,6 +1824,33 @@ pub fn commands() -> Vec<CommandSpec> {
             set,
             true,
         ),
+        spec(
+            "transcript.correctWord",
+            "Correct Transcript Word",
+            &[],
+            r#"{"item":id,"index":n (the word's index in the item's transcript),"text":str (one word),"expected":str? (the word as read)}"#,
+            has_transcripts,
+            speakers::correct_word,
+            true,
+        ),
+        spec(
+            "transcript.assignSpeaker",
+            "Assign Speaker",
+            &[],
+            r#"{"item":id,"indices":[n] (1 to 10000),"speaker":n|null? | "name":str?,"expected":[{"index":n,"text":str}]?}"#,
+            has_transcripts,
+            speakers::assign_speaker,
+            true,
+        ),
+        spec(
+            "transcript.identifySpeakers",
+            "Identify Speakers",
+            &["Sequence", "Transcript"],
+            r#"{"items":[id]?,"maxSpeakers":1..32=6,"wait":bool=true}"#,
+            has_transcripts,
+            speakers::identify,
+            true,
+        ),
         spec("transcript.delete", "Delete Transcript", &["Sequence", "Transcript"], r#"{"items":[id]?}"#, has_transcripts, delete, true),
         spec("transcript.inspect", "Inspect Transcript", &[], r#"{"paragraphGapSeconds":f?}"#, always, inspect, false),
         spec("transcript.search", "Search Transcript", &[], r#"{"query":str,"scope":"sequence|project"?,"limit":1..500?}"#, always, search, false),
@@ -1814,7 +1873,7 @@ pub fn commands() -> Vec<CommandSpec> {
             "transcript.renameSpeaker",
             "Rename Speaker…",
             &[],
-            r#"{"speaker":"Speaker 1"|index,"name":str,"item":id?}"#,
+            r#"{"speaker":"Speaker 1"|index,"name":str,"item":id?,"expected":str? (the speaker's name as read)}"#,
             has_transcripts,
             rename_speaker,
             true,
