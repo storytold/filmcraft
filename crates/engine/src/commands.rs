@@ -3350,6 +3350,15 @@ fn build() -> Vec<CommandSpec> {
             has_seq,
             crate::marker_export::export
         ),
+        cmd!(
+            "markers.exportHtml",
+            "Export Markers as HTML…",
+            ["Markers"],
+            None,
+            r#"{"path":str,"thumbnails":bool?,"thumbnailWidth":u64?} (all markers in the active sequence; thumbnails on by default, 160 px wide, 16 to 320)"#,
+            has_seq,
+            crate::marker_export::export_html
+        ),
         cmd!("markers.clearAll", "Clear Markers", ["Markers"], Some("Cmd+Alt+Shift+M"), r#"{"target":"program|source"}"#, always, |s, p| {
             if let Some(v) = crate::source_monitor::route(s, "markers.clearAll", p)? {
                 return Ok(v);
