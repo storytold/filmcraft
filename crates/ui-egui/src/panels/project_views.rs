@@ -584,6 +584,7 @@ pub(crate) fn background_nodes(prefix: &str, bin: Option<u64>) -> Vec<Node> {
         row("clip.automateToSequence", json!({}), "Automate to Sequence…", k("automateToSequence")),
         // a floating bin's own Import goes to that bin; the root's to the default
         row("file.import", bin.map_or_else(|| json!({}), |bin| json!({"bin": bin})), "Import…", k("import")),
+        row("file.importImageSequence", json!({"bin": bin}), "Import Image Sequence…", k("importImageSequence")),
         Node::submenu(I18N.t(lang(), "New Item").to_string(), new_item_nodes(prefix, bin)).keyed(k("newItem")),
     ]
 }
