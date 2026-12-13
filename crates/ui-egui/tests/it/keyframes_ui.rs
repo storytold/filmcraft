@@ -261,11 +261,21 @@ fn selected_keyframes_move_together_and_undo_as_one_edit() {
         assert_eq!(new.param, old.param);
     }
     assert_eq!(d.harness.state().session.history.undo.len(), undo + 1);
+    let moved = selected.clone();
     let after = serde_json::to_value(&d.harness.state().session.project).unwrap();
     d.exec("edit.undo", json!({}));
+    d.frames(3);
+    assert_eq!(d.harness.state().ui.keyframe_selection, keys);
     assert_eq!(serde_json::to_value(&d.harness.state().session.project).unwrap(), before);
     d.exec("edit.redo", json!({}));
+    d.frames(3);
+    assert_eq!(d.harness.state().ui.keyframe_selection, moved);
     assert_eq!(serde_json::to_value(&d.harness.state().session.project).unwrap(), after);
+
+    d.app().ui.keyframe_selection.clear();
+    d.exec("edit.undo", json!({}));
+    d.frames(3);
+    assert!(d.harness.state().ui.keyframe_selection.is_empty(), "undo respects a later deselection");
 }
 
 /// Alt-drag duplicates the selected keyframes as in Premiere: the originals stay, the drop

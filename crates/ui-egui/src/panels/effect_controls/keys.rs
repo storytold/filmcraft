@@ -1,13 +1,14 @@
 //! Keyframe identities, selection and commands for Effect Controls.
 
 use std::hash::{Hash, Hasher};
+use std::sync::{Arc, Weak};
 
 use craft::behavior::{EditEvent, Selection, SelectionChange};
 use craft::timeline::ui::{KeyEvents, KeyframeId, KeyframeInterpolation, KeyframeMark};
 use craft::ui::contract::{Props as _, Show as _, ShowContainer as _};
 use craft::ui::display::Divider;
 use craft::ui::menu::{Menu, MenuItem};
-use filmcraft_project::{ClipId, EffectInstance, Interpolation, Param, TrackItem};
+use filmcraft_project::{ClipId, EffectInstance, Interpolation, Param, Project, TrackItem};
 use filmcraft_time::Tick;
 use serde_json::json;
 
@@ -92,8 +93,47 @@ fn keyframe_disabled(it: &TrackItem, k: &KeyframeRef, ph: Tick) -> bool {
     k.mask.is_none() && it.effects.get(k.effect).is_some_and(|e| uniform_scale_ignores(it, e, &k.param, super::effect_time_now(it, ph)))
 }
 
+// A key's time is part of its identity. Keep both sets of references for each move,
+// without keeping the project snapshots alive or writing selection into the project.
+#[derive(Default)]
+pub(crate) struct KeyMoves {
+    revision: u64,
+    steps: Vec<KeyMove>,
+}
+
+struct KeyMove {
+    before: Weak<Project>,
+    after: Weak<Project>,
+    original: Vec<KeyframeRef>,
+    moved: Vec<KeyframeRef>,
+}
+
+impl KeyMoves {
+    fn restore(&mut self, session: &filmcraft_engine::Session, selected: &mut Vec<KeyframeRef>) {
+        if self.revision == session.revision {
+            return;
+        }
+        self.revision = session.revision;
+        self.steps.retain(|m| m.before.strong_count() > 0 && m.after.strong_count() > 0);
+        let current = Arc::as_ptr(&session.project);
+        // Match both ends of the history step and the unchanged selection. In particular,
+        // undoing a different edit or clearing the selection must not reselect keys.
+        for m in self.steps.iter().rev() {
+            if current == m.before.as_ptr() && session.history.redo.last().is_some_and(|s| Arc::as_ptr(&s.1) == m.after.as_ptr()) && *selected == m.moved {
+                selected.clone_from(&m.original);
+                break;
+            }
+            if current == m.after.as_ptr() && session.history.undo.last().is_some_and(|s| Arc::as_ptr(&s.1) == m.before.as_ptr()) && *selected == m.original {
+                selected.clone_from(&m.moved);
+                break;
+            }
+        }
+    }
+}
+
 /// Removes keys that no longer exist or cannot be selected on the displayed clips.
 pub(crate) fn prune(app: &mut FilmcraftApp, clips: &[ClipId]) {
+    app.key_moves.restore(&app.session, &mut app.ui.keyframe_selection);
     let ph = app.session.playhead();
     let Some(seq) = app.session.active_sequence() else {
         app.ui.keyframe_selection.clear();
@@ -153,12 +193,24 @@ pub(crate) fn apply(app: &mut FilmcraftApp, keys: &KeyEvents, refs: &[KeyframeRe
         let mut params = json!({"keyframes": app.ui.keyframe_selection, "delta": after.0});
         // Keyboard nudges (Set) always move: only a drag commit copies, so Alt held for a
         // nudge does not duplicate keys.
-        if copy && is_commit {
+        let duplicate = copy && is_commit;
+        if duplicate {
             params["copy"] = json!(true);
         }
         match app.session.execute("effects.moveKeyframes", params) {
             Ok(result) => {
-                if let Ok(selection) = serde_json::from_value(result["keyframes"].clone()) {
+                if let Ok(selection) = serde_json::from_value::<Vec<KeyframeRef>>(result["keyframes"].clone()) {
+                    if !duplicate
+                        && selection != app.ui.keyframe_selection
+                        && let Some(step) = app.session.history.undo.last()
+                    {
+                        app.key_moves.steps.push(KeyMove {
+                            before: Arc::downgrade(&step.1),
+                            after: Arc::downgrade(&app.session.project),
+                            original: std::mem::take(&mut app.ui.keyframe_selection),
+                            moved: selection.clone(),
+                        });
+                    }
                     app.ui.keyframe_selection = selection;
                 }
             }
