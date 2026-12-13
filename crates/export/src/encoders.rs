@@ -75,9 +75,11 @@ impl VideoEncoder for Av1WebmEncoder {
 
 /// The AV1 quantizer index (`base_q_idx`, 1–255, lower is better) for FilmCraft's CRF (0–51,
 /// 0 is best): four index steps per CRF point, so the whole scale is used. Index 0 is outside
-/// the encoder's range, so the best CRF asks for 1.
+/// the encoder's range, so the best CRF asks for 1. This is the same mapping the software AV1
+/// factory uses (#1182, `av1_factory` in this module); when both land, that factory should call
+/// this helper instead of inlining the formula, so there is one mapping to keep in step.
 fn av1_qindex(crf: f32) -> u8 {
-    let crf = if crf.is_finite() { crf.max(0.0) } else { DEFAULT_CRF };
+    let crf = if crf.is_finite() { crf } else { DEFAULT_CRF };
     (crf * 4.0).round().clamp(1.0, 255.0) as u8
 }
 
@@ -667,7 +669,54 @@ mod av1_webm_tests {
             assert!(q > last, "CRF {crf} asks for {q}, not above {last}");
             last = q;
         }
-        // a hand-edited NaN is the default, not a panic or index 0
+        // Every integer CRF in FilmCraft's 0-51 range asks for a coarser quantizer than the
+        // one below it, and the default is well inside the index range (not passed through).
+        let mut last = av1_qindex(0.0);
+        for crf in 1..=51 {
+            let q = av1_qindex(crf as f32);
+            assert!(q > last, "CRF {crf} asks for {q}, not above {last}");
+            last = q;
+        }
+        assert!(av1_qindex(DEFAULT_CRF) > av1_qindex(0.0) && av1_qindex(DEFAULT_CRF) < av1_qindex(51.0));
+        // Out-of-range and non-finite CRFs clamp to the quantizer's valid range (a hand-edited
+        // NaN is the default, not a panic or index 0), exactly as the #1182 software AV1 factory.
+        assert_eq!(av1_qindex(-10.0), 1);
+        assert_eq!(av1_qindex(1_000.0), 255);
         assert_eq!(av1_qindex(f32::NAN), av1_qindex(DEFAULT_CRF));
+        assert_eq!(av1_qindex(f32::INFINITY), av1_qindex(DEFAULT_CRF));
+        assert_eq!(av1_qindex(f32::NEG_INFINITY), av1_qindex(DEFAULT_CRF));
+    }
+
+    #[test]
+    fn a_higher_crf_encodes_smaller_webm_av1_frames() {
+        // A deterministic high-frequency picture: coarse quantization has detail to drop, so
+        // the encoded size must fall as CRF rises if the factory really feeds the mapped
+        // quantizer to the encoder. (The test above pins the scale itself; this pins that the
+        // factory's encoder is the one receiving it.)
+        let (w, h) = (64u32, 64u32);
+        let mut rgba = vec![0u8; (w * h * 4) as usize];
+        for y in 0..h {
+            for x in 0..w {
+                let i = ((y * w + x) * 4) as usize;
+                rgba[i] = ((x * 31 + y * 17) % 251) as u8;
+                rgba[i + 1] = ((x * 13 + y * 41) % 241) as u8;
+                rgba[i + 2] = ((x * 7 + y * 3) % 231) as u8;
+                rgba[i + 3] = 255;
+            }
+        }
+        let size_at = |crf: f32| {
+            let settings = ExportSettings { bitrate_mode: BitrateMode::Crf, crf, keyframe_distance: Some(1), ..Default::default() };
+            let mut encoder = av1_webm_factory(Format::WebmAv1, w, h, FrameRate::FPS_24, &settings).unwrap().unwrap();
+            let mut total = 0usize;
+            for index in 0..3 {
+                let packets = encoder.encode(&EncoderFrame { width: w, height: h, rgba: &rgba, hdr: None, index }).unwrap();
+                total += packets.iter().map(|p| p.data.len()).sum::<usize>();
+            }
+            total += encoder.flush().unwrap().iter().map(|p| p.data.len()).sum::<usize>();
+            total
+        };
+        let (best, middle, worst) = (size_at(0.0), size_at(DEFAULT_CRF), size_at(51.0));
+        assert!(middle < best, "default CRF encodes {middle} bytes, not below CRF 0's {best}");
+        assert!(worst < middle, "CRF 51 encodes {worst} bytes, not below the default's {middle}");
     }
 }
