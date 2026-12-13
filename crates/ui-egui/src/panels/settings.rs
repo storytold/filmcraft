@@ -1099,16 +1099,14 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut Ui) -> bool {
                 .show(ui, &mut model)
         },
     );
-    let (closed, page, pick) = (output.closed.is_some(), output.page, output.pick_color);
     let mut draft = model.draft;
+    // A sidebar click changes the selection for the next pass. output.page still names the page drawn this pass.
+    draft.page.clone_from(&state.selected);
     draft.window = state;
-    if let Some(page) = page {
-        draft.page = page;
-    }
-    if let Some(request) = pick {
+    if let Some(request) = output.pick_color {
         draft.picking = Some(ColorPick::new(request));
     }
-    if closed {
+    if output.closed.is_some() {
         return false;
     }
     app.ui.settings = Some(draft);

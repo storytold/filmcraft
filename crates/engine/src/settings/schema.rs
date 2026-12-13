@@ -192,7 +192,8 @@ const TIMECODE: &[(&str, &str)] = &[("useMediaSource", "Use Media Source"), ("ge
 
 const FRAME_COUNT: &[(&str, &str)] = &[("startAt0", "Start at 0"), ("startAt1", "Start at 1"), ("timecodeConversion", "Timecode Conversion")];
 
-const SCALING: &[(&str, &str)] = &[("none", "None"), ("scaleToFrameSize", "Scale to frame size"), ("setToFrameSize", "Set to frame size")];
+const SCALING: &[(&str, &str)] =
+    &[("fitOversized", "Fit oversized media"), ("none", "None"), ("scaleToFrameSize", "Scale to frame size"), ("setToFrameSize", "Set to frame size")];
 
 /// Settings ▸ Media ▸ Find media ([`crate::doc_path::FindMedia`]).
 const FIND_MEDIA: &[(&str, &str)] = &[("relativeFirst", "Relative to the project first"), ("savedLocationFirst", "At its saved location first")];
@@ -757,6 +758,14 @@ pub fn migrate(v: &mut Value) {
         // (filled in from defaults by serde). The v1 "Auto Save" dialog wrote integer seconds for
         // pre/postroll; v2 stores them as reals, which serde reads either way.
         m.insert("version".into(), json!(2));
+    }
+    if ver < 3 {
+        // Audio during scrubbing was on by default, and every file holds every setting, so an "on" in an older one
+        // says nothing about what its user chose: it goes off once, and stays as they set it after that.
+        if let Some(audio) = m.get_mut("audio").and_then(Value::as_object_mut) {
+            audio.remove("scrubAudio");
+        }
+        m.insert("version".into(), json!(3));
     }
     // Files from before appearance modes had one Color Theme: keep showing it, as a fixed Dark or
     // Light mode, instead of switching established users to another theme or to Auto.
