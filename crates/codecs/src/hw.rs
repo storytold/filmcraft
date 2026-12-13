@@ -286,6 +286,15 @@ impl StreamInfo {
         }
     }
 
+    /// The (NAL type, id) a parameter set answers to, for retaining sets by identity;
+    /// `None` for non-parameter NAL units and non-NAL streams.
+    pub fn parameter_set_key(&self, nal: &[u8]) -> Option<(u8, u32)> {
+        match self {
+            Self::Nal(i) => i.parameter_set_key(nal),
+            Self::Frame(_) => None,
+        }
+    }
+
     /// As the software decoder's [`crate::VideoDecoder::is_random_access`].
     pub fn is_random_access(&self, sample: &[u8]) -> Option<bool> {
         match self {
@@ -342,6 +351,37 @@ impl NalStreamInfo {
             .filter(|n| n.first().is_some_and(|&h| self.is_parameter_set(self.nal_type(h))))
             .map(|n| without_trailing_zeros(n).to_vec())
             .collect()
+    }
+
+    pub fn parameter_set_key(&self, nal: &[u8]) -> Option<(u8, u32)> {
+        type H264Pps = craft_video::h264::decode::params::Pps;
+        type H264Sps = craft_video::h264::decode::params::Sps;
+        type HevcPps = craft_video::hevc::decode::params::Pps;
+        type HevcSps = craft_video::hevc::decode::params::Sps;
+        type HevcVps = craft_video::hevc::decode::params::Vps;
+        let ty = self.nal_type(*nal.first()?);
+        if !self.is_parameter_set(ty) {
+            return None;
+        }
+        let id = match (self.codec, ty) {
+            (NalCodec::H264, 7) => param_rbsp(nal, 1).and_then(|r| H264Sps::parse(&r).ok())?.id,
+            (NalCodec::H264, 8) => {
+                // A PPS parses against the configured SPS table.
+                let mut table: Vec<Option<H264Sps>> = vec![None; 32];
+                for n in self.sets_of_type(7) {
+                    if let Some(s) = param_rbsp(n, 1).and_then(|r| H264Sps::parse(&r).ok()) {
+                        let at = s.id as usize;
+                        table[at] = Some(s);
+                    }
+                }
+                param_rbsp(nal, 1).and_then(|r| H264Pps::parse(&r, &table).ok())?.id
+            }
+            (NalCodec::Hevc, 32) => u32::from(param_rbsp(nal, 2).and_then(|r| HevcVps::parse(&r).ok())?.id),
+            (NalCodec::Hevc, 33) => param_rbsp(nal, 2).and_then(|r| HevcSps::parse(&r).ok())?.id,
+            (NalCodec::Hevc, 34) => param_rbsp(nal, 2).and_then(|r| HevcPps::parse(&r).ok())?.id,
+            _ => return None,
+        };
+        Some((ty, id))
     }
 
     fn parameters_changed(&self, sample: &[u8]) -> bool {
@@ -1030,6 +1070,7 @@ mod tests {
             sample.extend_from_slice(nal);
             assert!(!info.parameters_changed(&sample), "the Replay in-band {name} is not a change");
             assert_eq!(info.parameter_sets_in(&sample), vec![nal.clone()], "the in-band {name} is an active set");
+            assert_eq!(info.parameter_set_key(nal), Some((if name == "SPS" { 33 } else { 34 }, 0)), "the in-band {name} key");
         }
     }
 
@@ -1072,6 +1113,23 @@ mod tests {
         let mut sample = (changed.len() as u32).to_be_bytes().to_vec();
         sample.extend_from_slice(&changed);
         assert!(info.parameters_changed(&sample), "entropy coding mode is a change");
+    }
+
+    #[test]
+    fn many_equivalent_pps_variants_are_each_checked() {
+        // Byte-distinct PPSs that parse to the configured PPS (trailing-bit differences in
+        // the last byte): every variant is checked against the configured set, so none of
+        // them counts as a change and the loop does not stop early.
+        let pps = vec![0x44, 0x01, 0xe0, 0xf7, 0xc0, 0x4c, 0x90];
+        let info = StreamInfo::Nal(hevc_info(vec![pps.clone()]));
+        let mut sample = Vec::new();
+        for i in 1..16u8 {
+            let mut variant = pps.clone();
+            *variant.last_mut().unwrap() |= i;
+            sample.extend_from_slice(&(variant.len() as u32).to_be_bytes());
+            sample.extend_from_slice(&variant);
+        }
+        assert!(!info.parameters_changed(&sample), "trailing-bit PPS variants parse to the configured PPS");
     }
 
     #[test]
