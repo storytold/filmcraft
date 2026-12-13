@@ -5,6 +5,95 @@
 //! craft-i18n at runtime. That lets its parser skip an invalid provider row and still reach a valid
 //! local fallback row with the same decoded context and source. Output retains original rows.
 
+use std::{fmt::Write as _, fs, path::Path};
+
+pub(super) const APP_LOCALES: &[(&str, &str)] = &[
+    ("bs", "bs"),
+    ("cs", "cs"),
+    ("de", "de"),
+    ("es", "es"),
+    ("fr", "fr"),
+    ("hi", "hi"),
+    ("id", "id"),
+    ("it", "it"),
+    ("ja", "ja"),
+    ("ko", "ko"),
+    ("pl", "pl"),
+    ("pt-br", "pt-br"),
+    ("ru", "ru"),
+    ("sv", "sv"),
+    ("tr", "tr"),
+    ("uk", "uk"),
+    ("zh-cn", "zh-hans"),
+];
+
+/// Generate embedded catalogs from an optional provider and the unchanged app-local fallback.
+pub(super) fn generate_catalogs(local: &Path, provider: Option<&Path>, mut rerun_if_changed: impl FnMut(&Path)) -> Result<String, String> {
+    if let Some(provider) = provider {
+        validate_provider_root(provider, &mut rerun_if_changed)?;
+    }
+
+    let mut output = format!("pub static EMBEDDED: [(&str, &str, &str); {}] = [\n", APP_LOCALES.len());
+    for &(locale, provider_locale) in APP_LOCALES {
+        let local_path = local.join(format!("{locale}.tsv"));
+        rerun_if_changed(&local_path);
+        if let Some(provider) = provider {
+            let local_catalog = fs::read_to_string(&local_path).map_err(|error| format!("{}: {error}", local_path.display()))?;
+            let locale_dir = provider.join("locales").join(provider_locale);
+            let common = read_optional_catalog(&locale_dir.join("common.tsv"), &mut rerun_if_changed)?;
+            let provider_app = read_optional_catalog(&locale_dir.join("filmcraft.tsv"), &mut rerun_if_changed)?;
+            let app = merge_app_catalogs(&provider_app, &local_catalog)?;
+            let _ = writeln!(output, "    ({locale:?}, {common:?}, {app:?}),");
+        } else {
+            let _ = writeln!(output, "    ({locale:?}, \"\", include_str!(concat!(env!(\"CARGO_MANIFEST_DIR\"), \"/src/i18n/{locale}.tsv\"))),");
+        }
+    }
+    output.push_str("];\n");
+    Ok(output)
+}
+
+/// Required builds reject a missing provider before generating catalogs.
+pub(super) fn generate_required_catalogs(local: &Path, provider: &Path, rerun_if_changed: impl FnMut(&Path)) -> Result<String, String> {
+    generate_catalogs(local, Some(provider), rerun_if_changed)
+}
+
+fn validate_provider_root(provider: &Path, rerun_if_changed: &mut impl FnMut(&Path)) -> Result<(), String> {
+    let locales = provider.join("locales");
+    if !provider.is_absolute() || !locales.is_dir() {
+        return Err(format!("{} is not an absolute craft-i18n checkout with a locales directory", provider.display()));
+    }
+    rerun_if_changed(&locales);
+
+    for entry in fs::read_dir(&locales).map_err(|error| format!("{}: {error}", locales.display()))? {
+        let entry = entry.map_err(|error| format!("{}: {error}", locales.display()))?;
+        let locale = entry.path();
+        if !entry.file_type().map_err(|error| format!("{}: {error}", locale.display()))?.is_dir() {
+            continue;
+        }
+        rerun_if_changed(&locale);
+        for name in ["common.tsv", "filmcraft.tsv"] {
+            let catalog = locale.join(name);
+            rerun_if_changed(&catalog);
+            match fs::metadata(&catalog) {
+                Ok(metadata) if metadata.is_file() => return Ok(()),
+                Ok(_) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(format!("{}: {error}", catalog.display())),
+            }
+        }
+    }
+    Err(format!("{} contains no common.tsv or filmcraft.tsv catalog under locales", provider.display()))
+}
+
+fn read_optional_catalog(path: &Path, rerun_if_changed: &mut impl FnMut(&Path)) -> Result<String, String> {
+    rerun_if_changed(path);
+    match fs::read_to_string(path) {
+        Ok(catalog) => Ok(catalog),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
+        Err(error) => Err(format!("{}: {error}", path.display())),
+    }
+}
+
 /// Provider rows precede unchanged local rows; runtime lookup selects the first valid matching row.
 pub(super) fn merge_app_catalogs(provider: &str, local: &str) -> Result<String, String> {
     let provider_rows = rows(provider)?;
@@ -64,7 +153,15 @@ fn unescape(text: &str) -> Result<String, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::merge_app_catalogs;
+    use std::{fs, path::Path};
+
+    use super::{APP_LOCALES, generate_catalogs, generate_required_catalogs, merge_app_catalogs};
+
+    fn local_fixture(root: &Path) {
+        for &(locale, _) in APP_LOCALES {
+            fs::write(root.join(format!("{locale}.tsv")), format!("\tLocal {locale}\tLocal fallback\n")).unwrap();
+        }
+    }
 
     #[test]
     fn provider_rows_precede_local_fallback_without_rewriting_payloads() {
@@ -102,5 +199,46 @@ mod tests {
         assert_eq!(i18n.t(lang, "Close"), "Local close");
         assert_eq!(i18n.t(lang, "Common only"), "Commun seulement");
         assert_eq!(i18n.t(lang, "Missing row"), "Missing row");
+    }
+
+    #[test]
+    fn required_provider_rejects_empty_locales_tree() {
+        let temp = tempfile::tempdir().unwrap();
+        let local = temp.path().join("app");
+        fs::create_dir(&local).unwrap();
+        local_fixture(&local);
+        let provider = temp.path().join("provider");
+        fs::create_dir_all(provider.join("locales")).unwrap();
+
+        let error = generate_required_catalogs(&local, &provider, |_| {}).unwrap_err();
+
+        assert!(error.contains("no common.tsv or filmcraft.tsv catalog under locales"), "{error}");
+    }
+
+    #[test]
+    fn provider_witness_is_shared_across_locales_and_missing_app_catalog_falls_back() {
+        let temp = tempfile::tempdir().unwrap();
+        let local = temp.path().join("app");
+        fs::create_dir(&local).unwrap();
+        local_fixture(&local);
+        let provider = temp.path().join("provider");
+        let german = provider.join("locales/de");
+        fs::create_dir_all(&german).unwrap();
+        fs::write(german.join("filmcraft.tsv"), "\tLocal de\tProvider translation\n").unwrap();
+
+        let catalogs = generate_required_catalogs(&local, &provider, |_| {}).unwrap();
+
+        assert!(catalogs.contains("(\"de\", \"\", \"\\tLocal de\\tProvider translation\\n\\tLocal de\\tLocal fallback\\n\"),"));
+        assert!(catalogs.contains("(\"fr\", \"\", \"\\tLocal fr\\tLocal fallback\\n\"),"), "missing French provider files retain local fallback");
+    }
+
+    #[test]
+    fn absent_optional_provider_keeps_local_include_fallback() {
+        let local = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/i18n");
+
+        let catalogs = generate_catalogs(&local, None, |_| {}).unwrap();
+
+        assert!(catalogs.contains("(\"bs\", \"\", include_str!(concat!(env!(\"CARGO_MANIFEST_DIR\"), \"/src/i18n/bs.tsv\"))),"));
+        assert!(catalogs.contains("(\"zh-cn\", \"\", include_str!(concat!(env!(\"CARGO_MANIFEST_DIR\"), \"/src/i18n/zh-cn.tsv\"))),"));
     }
 }

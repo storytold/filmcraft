@@ -31,11 +31,21 @@ fn main() {
     let i18n_out = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap_or_default()).join("i18n_catalogs.rs");
     let provider = std::env::var_os("CRAFT_I18N_DIR");
     let required = std::env::var("CRAFT_I18N_REQUIRED").is_ok_and(|value| value == "1");
-    if provider.is_none() && required {
-        println!("cargo::error=CRAFT_I18N_REQUIRED=1 but CRAFT_I18N_DIR is unset");
-        std::process::exit(1);
-    }
-    match generate_catalogs(provider.as_deref()) {
+    let local = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/i18n");
+    let provider = provider.as_deref().map(std::path::Path::new);
+    let mut rerun_if_changed = |path: &std::path::Path| println!("cargo::rerun-if-changed={}", path.display());
+    let catalogs = if required {
+        match provider {
+            Some(provider) => i18n_catalogs::generate_required_catalogs(&local, provider, &mut rerun_if_changed),
+            None => {
+                println!("cargo::error=CRAFT_I18N_REQUIRED=1 but CRAFT_I18N_DIR is unset");
+                std::process::exit(1);
+            }
+        }
+    } else {
+        i18n_catalogs::generate_catalogs(&local, provider, &mut rerun_if_changed)
+    };
+    match catalogs {
         Ok(catalogs) => {
             if let Err(e) = std::fs::write(&i18n_out, catalogs) {
                 println!("cargo::warning=writing {}: {e}", i18n_out.display());
@@ -47,7 +57,7 @@ fn main() {
                 std::process::exit(1);
             }
             println!("cargo::warning=translation catalogs: {e}; using app-local catalogs");
-            match generate_catalogs(None) {
+            match i18n_catalogs::generate_catalogs(&local, None, &mut rerun_if_changed) {
                 Ok(catalogs) => {
                     if let Err(error) = std::fs::write(&i18n_out, catalogs) {
                         println!("cargo::warning=writing {}: {error}", i18n_out.display());
@@ -56,63 +66,6 @@ fn main() {
                 Err(error) => println!("cargo::warning=app-local translation catalogs: {error}"),
             }
         }
-    }
-}
-
-const APP_LOCALES: &[(&str, &str)] = &[
-    ("bs", "bs"),
-    ("cs", "cs"),
-    ("de", "de"),
-    ("es", "es"),
-    ("fr", "fr"),
-    ("hi", "hi"),
-    ("id", "id"),
-    ("it", "it"),
-    ("ja", "ja"),
-    ("ko", "ko"),
-    ("pl", "pl"),
-    ("pt-br", "pt-br"),
-    ("ru", "ru"),
-    ("sv", "sv"),
-    ("tr", "tr"),
-    ("uk", "uk"),
-    ("zh-cn", "zh-hans"),
-];
-
-fn generate_catalogs(provider: Option<&std::ffi::OsStr>) -> Result<String, String> {
-    let local = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/i18n");
-    let provider = provider.map(std::path::Path::new);
-    if let Some(provider) = provider {
-        if !provider.is_absolute() || !provider.join("locales").is_dir() {
-            return Err(format!("{} is not an absolute craft-i18n checkout with a locales directory", provider.display()));
-        }
-        println!("cargo::rerun-if-changed={}", provider.join("locales").display());
-    }
-    let mut output = String::from("pub static EMBEDDED: [(&str, &str, &str); 17] = [\n");
-    for &(locale, provider_locale) in APP_LOCALES {
-        let local_path = local.join(format!("{locale}.tsv"));
-        println!("cargo::rerun-if-changed={}", local_path.display());
-        if let Some(provider) = provider {
-            let local_catalog = std::fs::read_to_string(&local_path).map_err(|error| format!("{}: {error}", local_path.display()))?;
-            let locale_dir = provider.join("locales").join(provider_locale);
-            let common = read_optional_catalog(&locale_dir.join("common.tsv"))?;
-            let provider_app = read_optional_catalog(&locale_dir.join("filmcraft.tsv"))?;
-            let app = i18n_catalogs::merge_app_catalogs(&provider_app, &local_catalog)?;
-            let _ = writeln!(output, "    ({locale:?}, {common:?}, {app:?}),");
-        } else {
-            let _ = writeln!(output, "    ({locale:?}, \"\", include_str!(concat!(env!(\"CARGO_MANIFEST_DIR\"), \"/src/i18n/{locale}.tsv\"))),");
-        }
-    }
-    output.push_str("];\n");
-    Ok(output)
-}
-
-fn read_optional_catalog(path: &std::path::Path) -> Result<String, String> {
-    println!("cargo::rerun-if-changed={}", path.display());
-    match std::fs::read_to_string(path) {
-        Ok(catalog) => Ok(catalog),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
-        Err(error) => Err(format!("{}: {error}", path.display())),
     }
 }
 
