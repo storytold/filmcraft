@@ -26,7 +26,7 @@ pub mod transitions;
 
 use std::collections::{HashMap, HashSet};
 
-use filmcraft_project::{ClipId, ItemId, Sequence, Track, TrackId, TrackItem, Transition, TransitionAlign, TransitionId};
+use filmcraft_project::{ClipId, ItemId, Sequence, Track, TrackId, TrackItem, Transition, TransitionId};
 use filmcraft_time::{Tick, TimeRange};
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -256,11 +256,7 @@ fn keep_within_clips(tr: &mut Transition, (lo, cut, hi): (Tick, Tick, Tick), fra
     }
     tr.duration = tr.duration.min(hi - lo);
     tr.start = tr.start.clamp(lo, hi - tr.duration);
-    tr.align = match transitions::alignment(tr, cut, frame) {
-        transitions::Alignment::Start => TransitionAlign::StartAtCut,
-        transitions::Alignment::End => TransitionAlign::EndAtCut,
-        transitions::Alignment::Center | transitions::Alignment::Custom => TransitionAlign::CenterAtCut,
-    };
+    tr.align = transitions::stored_alignment(tr, cut, frame);
 }
 
 /// Keep a clip's one-sided transitions (a fade in from nothing, a fade out to nothing) on its edges
@@ -1350,8 +1346,10 @@ pub fn set_speed_group(seq: &mut Sequence, clips: &[ClipId], speed: f64, reverse
     Ok(())
 }
 
-/// Add a transition at the cut between `from` and `to` (or at a single clip edge).
+/// Add a transition at the cut between `from` and `to` (or at a single clip edge). One at the other end of a clip it
+/// joins gives way where they would cross ([`transitions::fit`] plans a span that leaves both some room).
 pub fn add_transition(seq: &mut Sequence, track: TrackId, mut tr: Transition, ctx: &mut EditCtx) -> Result<TransitionId> {
+    let frame = seq.settings.frame_rate.sane().frame_duration();
     let t = seq.track_mut(track).ok_or(EditError::NoTrack(track))?;
     if t.locked {
         return Err(EditError::Locked);
@@ -1359,6 +1357,7 @@ pub fn add_transition(seq: &mut Sequence, track: TrackId, mut tr: Transition, ct
     tr.id = TransitionId(ctx.alloc());
     // Replace an existing transition at the same place.
     t.transitions.retain(|x| !(x.range().overlaps(&tr.range()) && (x.from == tr.from || x.to == tr.to)));
+    transitions::make_room(t, &tr, frame);
     let id = tr.id;
     t.transitions.push(tr);
     t.sort();

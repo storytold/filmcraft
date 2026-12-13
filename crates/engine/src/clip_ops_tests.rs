@@ -1559,3 +1559,35 @@ fn insert_frame_hold_segment_seconds_is_a_length_not_a_time() {
     assert_eq!(seg.start, t, "the segment starts at the playhead");
     assert_eq!(seg.duration, rate.snap_nearest(Tick(TICKS_PER_SECOND)), "and lasts the `seconds` asked for");
 }
+
+/// Fades applied to both ends of a clip too short for them share it, as the drop preview shows, and a trim that makes
+/// the clip shorter keeps them apart.
+#[test]
+fn fades_at_both_ends_of_a_clip_never_cross() {
+    let mut s = Session::default();
+    s.execute("file.openDemoProject", json!({})).unwrap();
+    s.execute("edit.selectAll", json!({})).unwrap();
+    let item = s.active_sequence().unwrap().audio_tracks[0].items[0].item.0;
+    s.execute("edit.clear", json!({})).unwrap();
+    let rate = s.active_sequence().unwrap().settings.frame_rate;
+    let place = json!({"item": item, "track": "A1", "time": 0, "sourceIn": 0, "duration": rate.tick_of(40).0, "video": false});
+    s.execute("timeline.place", place).unwrap();
+    let clip = s.active_sequence().unwrap().audio_tracks[0].items[0].id.0;
+    let fades = |s: &Session| -> Vec<(i64, i64)> {
+        let t = &s.active_sequence().unwrap().audio_tracks[0];
+        let mut f: Vec<_> = t.transitions.iter().map(|x| (rate.frame_at(x.start), rate.frame_at(x.end()))).collect();
+        f.sort_unstable();
+        f
+    };
+    s.execute("sequence.applyAudioTransition", json!({"clip": clip, "edge": "in", "frames": 30})).unwrap();
+    let out = json!({"clip": clip, "edge": "out", "frames": 30});
+    let (_, shown) = crate::commands::preview_transition(&s, &out, filmcraft_project::TrackKind::Audio).unwrap();
+    s.execute("sequence.applyAudioTransition", out).unwrap();
+    assert_eq!(fades(&s), [(0, 20), (20, 40)]);
+    assert_eq!(rate.frame_at(shown.start), 20, "the drop shows what it makes");
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(fades(&s), [(0, 30)], "one undo step");
+    s.execute("edit.redo", json!({})).unwrap();
+    s.execute("timeline.trim", json!({"clip": clip, "edge": "out", "delta": -rate.tick_of(30).0})).unwrap();
+    assert_eq!(fades(&s), [(0, 5), (5, 10)]);
+}

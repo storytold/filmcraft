@@ -1,5 +1,5 @@
 use super::*;
-use filmcraft_project::{Caption, CaptionFormat, CaptionTrack, Label, Project, SequenceSettings, TrackKind};
+use filmcraft_project::{Caption, CaptionFormat, CaptionTrack, Label, Project, SequenceSettings, TrackKind, TransitionAlign};
 use filmcraft_time::FrameRate;
 use proptest::prelude::*;
 

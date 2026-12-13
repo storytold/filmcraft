@@ -5557,6 +5557,7 @@ pub fn preview_transition(s: &Session, p: &Value, kind: TrackKind) -> Result<(Tr
         (cut - dur, TransitionAlign::EndAtCut)
     };
     let tr = Transition { id: TransitionId(0), effect: instance, start: rate.snap(start), duration: dur, from, to, align, reverse };
+    let tr = q.track(track).map_or(tr.clone(), |on| edit::transitions::fit(on, &tr, rate.sane().frame_duration()));
     Ok((track, tr))
 }
 
