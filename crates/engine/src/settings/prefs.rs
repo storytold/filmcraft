@@ -394,6 +394,8 @@ pub struct TimelinePrefs {
     /// Sequence ▸ Selection Follows Playhead: moving the playhead selects the clips under it on
     /// targeted tracks (#3089: persisted, so it survives a restart like the sibling toggles).
     pub selection_follows_playhead: bool,
+    /// View ▸ Boost Quiet Audio Waveforms: raise quiet source peaks for display.
+    pub boost_quiet_waveforms: bool,
 }
 
 impl Default for TimelinePrefs {
@@ -422,6 +424,7 @@ impl Default for TimelinePrefs {
             add_tracks_automatically: true,
             drop_import_to_timeline: true,
             selection_follows_playhead: false,
+            boost_quiet_waveforms: false,
         }
     }
 }
