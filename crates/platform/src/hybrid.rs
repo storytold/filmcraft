@@ -49,6 +49,9 @@ pub struct HybridDecoder {
     /// parameters hardware used at the restart (e.g. the PPS `init_qp`), and a set that
     /// arrives after the restart cannot reach back into the replayed pictures.
     seed_sets: Vec<Vec<u8>>,
+    /// The snapshot taken at the most recent CRA boundary, promoted to `seed_sets` when
+    /// a later CRA prunes the log up to that boundary.
+    cra_seed_sets: Vec<Vec<u8>>,
     /// Fall back instead of accepting an in-band SPS whose reorder depth exceeds the
     /// configured one (backends that emit in decoding order and pace release by the
     /// configured depth, such as VideoToolbox).
@@ -73,6 +76,7 @@ impl HybridDecoder {
             carry: BTreeMap::new(),
             active_sets: Vec::new(),
             seed_sets: Vec::new(),
+            cra_seed_sets: Vec::new(),
             guard_reorder: false,
         }
     }
@@ -98,6 +102,12 @@ impl HybridDecoder {
                 Some(log) if cra => {
                     log.drain(..self.last_irap.min(log.len()));
                     self.log_bytes = log.iter().map(|s| s.0.len()).sum();
+                    // The retained CRA becomes the replay start: promote the snapshot
+                    // taken at its boundary, then snapshot this CRA's boundary for the
+                    // next prune. (Not the latest active sets: those may include updates
+                    // that arrived after the retained CRA.)
+                    self.seed_sets = std::mem::take(&mut self.cra_seed_sets);
+                    self.cra_seed_sets = self.active_sets.clone();
                 }
                 _ => {
                     self.log = Some(Vec::new());
@@ -105,6 +115,7 @@ impl HybridDecoder {
                     // Snapshot the sets active at this restart point (this sample's own
                     // sets are in the log and need no seed).
                     self.seed_sets = self.active_sets.clone();
+                    self.cra_seed_sets = self.active_sets.clone();
                 }
             }
             self.last_irap = self.log.as_ref().map_or(0, Vec::len);
@@ -148,11 +159,24 @@ impl HybridDecoder {
     /// survives a later SPS-only sample).
     fn adopt(active: &mut Vec<Vec<u8>>, fresh: Vec<Vec<u8>>, info: &StreamInfo) {
         for set in fresh {
-            let key = info.parameter_set_key(&set);
-            if key.is_some() {
-                active.retain(|old| info.parameter_set_key(old) != key);
+            match info.parameter_set_key(&set) {
+                Some(key) => {
+                    active.retain(|old| info.parameter_set_key(old) != Some(key));
+                    active.push(set);
+                }
+                None => {
+                    // Unkeyed sets (H.264 SPS extensions): skip byte-identical repeats and
+                    // keep only the latest per NAL type, so the collection cannot grow
+                    // without bound on a long decode.
+                    if active.contains(&set) {
+                        continue;
+                    }
+                    if let Some(kind) = info.nal_kind(&set) {
+                        active.retain(|old| info.nal_kind(old) != Some(kind));
+                    }
+                    active.push(set);
+                }
             }
-            active.push(set);
         }
     }
 
@@ -319,8 +343,17 @@ impl VideoDecoder for HybridDecoder {
         self.last_irap = 0;
         self.emitted.clear();
         self.carry.clear();
-        self.active_sets.clear();
-        self.seed_sets.clear();
+        // The tracker follows the backend's own reset policy: a backend that keeps its
+        // in-band sets across a seek (VA-API) keeps the tracker in step with them; one
+        // that rebuilds from the configured sets (VideoToolbox) clears it.
+        if self.hw.as_ref().is_some_and(|hw| hw.parameter_sets_survive_reset()) {
+            self.seed_sets = self.active_sets.clone();
+            self.cra_seed_sets = self.seed_sets.clone();
+        } else {
+            self.active_sets.clear();
+            self.seed_sets.clear();
+            self.cra_seed_sets.clear();
+        }
     }
 
     fn name(&self) -> &str {
@@ -389,7 +422,12 @@ mod tests {
         HybridDecoder::adopt(&mut active, vec![sps0.clone(), pps0.clone()], &info);
         // An SPS-only sample replaces the SPS but must not forget the PPS.
         HybridDecoder::adopt(&mut active, vec![sps0_new.clone()], &info);
-        assert_eq!(active, vec![pps0, sps0_new]);
+        assert_eq!(active, vec![pps0.clone(), sps0_new]);
+        // A layer-1 PPS (header byte 1 = 0x09) has a different key and must not evict
+        // the retained layer-0 PPS.
+        let pps0_layer1 = unhex("4409e077c089");
+        HybridDecoder::adopt(&mut active, vec![pps0_layer1.clone()], &info);
+        assert!(active.contains(&pps0) && active.contains(&pps0_layer1), "both layers retained: {active:02x?}");
     }
 
     #[test]
