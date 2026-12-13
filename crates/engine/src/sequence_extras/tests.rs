@@ -127,8 +127,8 @@ fn apply_video_transition_goes_to_the_selection_not_the_playhead() {
 #[test]
 fn apply_video_transition_to_many_clips_undoes_in_one_step_with_a_full_history() {
     // #4825: once the undo history was at its limit, each transition pushed out the oldest step,
-    // so the steps were never collapsed: ⌘Z removed one transition at a time and the state from
-    // before ⌘D was lost
+    // so the steps were never collapsed and ⌘Z removed one transition at a time. The state from
+    // before ⌘D was lost only with more edges than the history limit.
     let mut s = demo();
     while s.history.undo.len() < s.history.limit {
         s.edit("Filler", |_, _| Ok(())).unwrap();

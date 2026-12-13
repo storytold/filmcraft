@@ -188,7 +188,8 @@ fn clip_edges(q: &Sequence, clips: &[ClipId]) -> Vec<(TrackKind, ClipId, &'stati
 fn apply_at_edges(s: &mut Session, edges: Vec<(TrackKind, ClipId, &'static str)>, settings: &Value, label: &str) -> Result<Value> {
     // Plan every edge against the current sequence, then commit them in one `edit_sequence` so a
     // large selection keeps only one pre-action project snapshot instead of one per edge (#4825).
-    // A failed edge is reported rather than rolling back the others.
+    // A failed edge is skipped and does not roll back the others; an error is returned only when
+    // no transition could be applied.
     let mut planned = Vec::new();
     let mut errors = Vec::new();
     for (kind, clip, edge) in edges {
