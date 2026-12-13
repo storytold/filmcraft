@@ -37,7 +37,7 @@ pub mod video;
 mod webm_alpha;
 pub mod y4m;
 
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, OnceLock, RwLock};
 
 pub use apv::ApvSource;
 pub use audio::AudioFileSource;
@@ -109,8 +109,25 @@ pub fn video_decoder_registered(f: VideoDecoderFactory) -> bool {
     factories().read().unwrap_or_else(|e| e.into_inner()).iter().any(|x| std::ptr::fn_addr_eq(*x, f))
 }
 
+static DECODER_INIT: OnceLock<fn()> = OnceLock::new();
+
+/// Install a platform initializer before decoding any video. The initializer serializes its own
+/// work and must be safe to call repeatedly. The first initializer remains in use.
+pub fn register_video_decoder_init(init: fn()) {
+    let installed = *DECODER_INIT.get_or_init(|| init);
+    if !std::ptr::fn_addr_eq(installed, init) {
+        log::warn!("a different hardware decoder initializer is already registered");
+    }
+}
+
 /// Create a decoder for a sample entry.
 pub fn make_video_decoder(entry: &filmcraft_isobmff::SampleEntry) -> Result<Box<dyn VideoDecoder>> {
+    if hw::hardware_decoding()
+        && let Some(init) = DECODER_INIT.get()
+    {
+        // Registration takes the factory write lock, so it must finish before lookup.
+        init();
+    }
     let g = factories().read().unwrap_or_else(|e| e.into_inner());
     for f in g.iter() {
         if let Some(r) = f(entry) {

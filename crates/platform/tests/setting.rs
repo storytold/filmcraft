@@ -9,13 +9,28 @@ use common::*;
 use filmcraft_media::FrameRequest;
 
 #[test]
-fn off_uses_the_software_decoder() {
+fn deferred_registration_preserves_software_and_hardware_decoding() {
+    filmcraft_platform::register_deferred();
+    filmcraft_platform::register_deferred();
+    assert_eq!(filmcraft_platform::decoder_availability(), None);
+
+    let jpeg = filmcraft_isobmff::SampleEntry::jpeg(16, 16);
+    filmcraft_codecs::hw::set_hardware_decoding(false);
+    assert!(filmcraft_codecs::make_video_decoder(&jpeg).is_ok());
+    assert_eq!(filmcraft_platform::decoder_availability(), None, "Off leaves hardware undiscovered");
+
+    filmcraft_codecs::hw::set_hardware_decoding(true);
+    std::thread::scope(|scope| {
+        let first = scope.spawn(|| filmcraft_codecs::make_video_decoder(&jpeg).is_ok());
+        assert!(filmcraft_codecs::make_video_decoder(&jpeg).is_ok());
+        assert!(first.join().unwrap());
+    });
+    let available = filmcraft_platform::decoder_availability().expect("first video decoder discovers the hardware backend");
+    assert_eq!(filmcraft_platform::register(), available, "eager registration reuses the discovery result");
+
     let ff = filmcraft_testkit::require_ffmpeg!();
     let Some(path) = named(&ff, "hevc_main.mp4") else { return };
     let s = read_stream(&path);
-    let available = filmcraft_platform::register();
-    assert_eq!(filmcraft_platform::register(), available, "registering twice is harmless");
-
     filmcraft_codecs::hw::set_hardware_decoding(false);
     let d = filmcraft_codecs::make_video_decoder(&s.entry).unwrap();
     assert_eq!(d.name(), "FilmCraft HEVC");

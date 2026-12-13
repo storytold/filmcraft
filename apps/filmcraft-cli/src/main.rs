@@ -312,8 +312,13 @@ fn register_gpu_frame_renderer() {
     });
 }
 
-fn register_hardware_decoders() -> filmcraft_platform::Availability {
-    filmcraft_platform::register()
+fn register_media(cmd: &str) {
+    if cmd == "mcp" {
+        filmcraft_platform::register_deferred();
+    } else {
+        filmcraft_platform::register();
+    }
+    register_gpu_frame_renderer();
 }
 
 /// `path` made absolute against the working directory, as the project stores it. Unlike
@@ -356,9 +361,8 @@ async fn cli() {
         outln!("filmcraft-cli {}", env!("CARGO_PKG_VERSION"));
         return;
     }
-    register_hardware_decoders();
-    register_gpu_frame_renderer();
     let Some(cmd) = a.pos(0) else { usage("missing subcommand") };
+    register_media(cmd);
     match cmd {
         "help" | "-h" => out!("{HELP}"),
         "version" => outln!("filmcraft-cli {}", env!("CARGO_PKG_VERSION")),
@@ -789,15 +793,17 @@ mod format_tests {
         assert_eq!(super::render_at_playhead(&s, 0.5).unwrap().0.w, 8);
     }
 
-    /// The CLI (and MCP / headless runs, which share its entry point) registers the hardware
-    /// decoders at start-up.
     #[test]
-    fn startup_registers_the_hardware_decoders() {
-        let hardware = super::register_hardware_decoders();
-        // always on macOS and Windows; on Linux when a VA-API driver or NVIDIA's driver (NVDEC) is there
-        let expected = cfg!(any(target_os = "macos", target_os = "windows"))
-            || (cfg!(target_os = "linux") && matches!(hardware, filmcraft_platform::Availability::Available(_)));
-        assert_eq!(filmcraft_platform::registered(), expected, "{hardware:?}");
+    fn idle_mcp_leaves_hardware_decoder_discovery_until_needed() {
+        super::register_media("mcp");
+        let _server = filmcraft_automation::FilmcraftMcp::headless(filmcraft_engine::Session::default());
+        assert_eq!(filmcraft_platform::decoder_availability(), None);
+        assert!(!filmcraft_platform::registered());
+
+        // Explicit video diagnostics still use ordinary eager CLI startup.
+        super::register_media("bench-decode");
+        let hardware = filmcraft_platform::decoder_availability().unwrap();
+        assert_eq!(filmcraft_platform::registered(), matches!(hardware, filmcraft_platform::Availability::Available(_)), "{hardware:?}");
     }
 
     #[test]
