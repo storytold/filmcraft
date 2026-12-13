@@ -142,7 +142,7 @@ impl FilmcraftApp {
 
     /// Keeps the Timeline as the user set it up ([`state::TimelineSetup`]) across restarts: reads its file before the
     /// first frame, and writes it after a change, once the pointer that drags the change is up.
-    pub(super) fn keep_timeline_setup(&mut self, pointer_down: bool) {
+    pub(super) fn keep_timeline_setup(&mut self, pointer_down: bool, closing: bool) {
         let Some(path) = self.session.prefs_path.as_ref().and_then(|p| p.parent()).map(|d| d.join(state::TimelineSetup::FILE)) else { return };
         if self.timeline_setup.is_none() {
             let saved = state::TimelineSetup::load(&path);
@@ -151,10 +151,13 @@ impl FilmcraftApp {
             return;
         }
         let now = state::TimelineSetup::of(&self.ui.timeline, &self.ui.extras);
-        if pointer_down || self.timeline_setup.as_ref() == Some(&now) {
+        let retry = closing && self.timeline_setup_unsaved;
+        if pointer_down || (self.timeline_setup.as_ref() == Some(&now) && !retry) {
             return;
         }
-        if let Err(e) = now.save(&path) {
+        let saved = now.save(&path);
+        self.timeline_setup_unsaved = saved.is_err();
+        if let Err(e) = saved {
             self.ui.status = format!("saving the Timeline's setup: {e}");
         }
         self.timeline_setup = Some(now);

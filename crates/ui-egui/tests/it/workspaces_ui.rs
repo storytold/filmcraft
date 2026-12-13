@@ -334,6 +334,28 @@ fn the_timeline_comes_back_as_it_was_set_up() {
     let _ = std::fs::remove_dir_all(&data);
 }
 
+/// A setup that could not be written is not written again in every frame, but once more when the app closes.
+#[test]
+fn a_timeline_setup_that_could_not_be_saved_is_saved_at_exit() {
+    let data = data_dir("timeline-retry");
+    let mut d = Driver::launch(&data);
+    d.frames(2);
+    let (file, in_the_way) = (data.join("timeline.json"), data.join("timeline.json.tmp"));
+    std::fs::create_dir_all(&in_the_way).unwrap();
+    d.app().ui.timeline.split = 0.25;
+    d.frames(3);
+    assert!(!file.exists(), "premise: it can't be written");
+    std::fs::remove_dir(&in_the_way).unwrap();
+    d.frames(3);
+    assert!(!file.exists(), "nothing changed since, so no frame tries again");
+    eframe::App::on_exit(d.app());
+    drop(d);
+    let mut d = Driver::launch(&data);
+    d.frames(2);
+    assert_eq!(d.app().ui.timeline.split, 0.25);
+    let _ = std::fs::remove_dir_all(&data);
+}
+
 /// A window closed before its first frame has not brought the workspace back yet: what the last
 /// launch remembered stays, not the default workspace's layout.
 #[test]
