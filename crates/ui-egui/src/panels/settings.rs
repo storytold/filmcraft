@@ -1091,12 +1091,13 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut Ui) -> bool {
             overrides.values.set(craft::ui::style::ModalBackdrop::Shade(PREFERENCES_SHADE));
         },
         |ui| {
-            PreferencesWindow::new(Bind::bound(&mut state))
-                .layout(PreferencesLayout::ClassicFooter)
-                .embedded()
-                .help(help_url())
-                .automation_key("settings")
-                .show(ui, &mut model)
+            let mut window = PreferencesWindow::new(Bind::bound(&mut state)).layout(PreferencesLayout::ClassicFooter);
+            // On macOS Preferences is an app-modal window of its own, as the platform's settings windows are; elsewhere
+            // it stays a layer over the main window.
+            if !cfg!(target_os = "macos") {
+                window = window.embedded();
+            }
+            window.help(help_url()).automation_key("settings").show(ui, &mut model)
         },
     );
     let mut draft = model.draft;
