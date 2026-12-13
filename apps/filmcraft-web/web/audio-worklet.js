@@ -26,18 +26,15 @@ class FilmcraftOutput extends AudioWorkletProcessor {
   process(_inputs, outputs) {
     const out = outputs[0];
     const left = out[0];
-    const right = out[1];
-    const mono = !right;
+    const right = out[1] || out[0];
     const n = left.length;
     let i = 0;
     while (i < n && this.queue.length) {
       const b = this.queue[0];
       const k = Math.min(b.length / 2 - this.offset, n - i);
       for (let j = 0; j < k; j++) {
-        const l = b[2 * (this.offset + j)];
-        const r = b[2 * (this.offset + j) + 1];
-        left[i + j] = mono ? (l + r) * 0.5 : l;
-        if (!mono) right[i + j] = r;
+        left[i + j] = b[2 * (this.offset + j)];
+        right[i + j] = b[2 * (this.offset + j) + 1];
       }
       i += k;
       this.offset += k;
@@ -50,7 +47,7 @@ class FilmcraftOutput extends AudioWorkletProcessor {
     this.played += i;
     for (; i < n; i++) {
       left[i] = 0;
-      if (!mono) right[i] = 0;
+      right[i] = 0;
     }
     if (++this.quanta % 4 === 0) {
       this.port.postMessage({ gen: this.gen, played: this.played, time: currentTime });
