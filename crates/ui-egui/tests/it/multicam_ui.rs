@@ -137,6 +137,7 @@ fn create_multicam_dialog_view_and_live_switching() {
     d.click("program.multicam.angle.1");
     // live switching: play, press 2 then 4, stop → one undo step with the recorded cuts
     let undo_before = d.app().session.history.undo.len();
+    d.app().audio = Some(super::playback_clock_ui::stepped_audio(2_000)); // one 24 fps frame per poll
     d.ok("ui.playback", json!({"action": "play"}));
     d.until("recording", |d| d.app().session.mcrec.active());
     // what the transport was doing at each step, for a failure's message
@@ -210,6 +211,7 @@ fn a_stalled_frame_keeps_a_live_switching_pass_one_undo_step() {
     d.ok("ui.menu.invoke", json!({"id": "multicam.toggleView"}));
     d.frames(2);
     let undo_before = d.app().session.history.undo.len();
+    d.app().audio = Some(super::playback_clock_ui::stepped_audio(2_000)); // one 24 fps frame per poll
     d.ok("ui.playback", json!({"action": "play"}));
     d.until("recording", |d| d.app().session.mcrec.active());
     d.until("playhead past 0.3 s", |d| d.app().session.playhead() > FrameRate::FPS_24.tick_of(7));
