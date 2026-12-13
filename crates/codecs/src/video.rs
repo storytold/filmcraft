@@ -22,6 +22,12 @@ pub trait VideoDecoder: Send {
     fn flush(&mut self) -> Vec<DecodedFrame>;
     /// Forget all state (called after seeking to a sync sample).
     fn reset(&mut self);
+    /// Whether parameter sets accepted in band survive `reset` in this decoder's own
+    /// state (a hybrid tracker retaining them for a later software replay should then
+    /// retain them too; a decoder that rebuilds from the configured sets should not).
+    fn parameter_sets_survive_reset(&self) -> bool {
+        false
+    }
     fn name(&self) -> &str;
     /// Every picture is coded independently (no reordering, no references), so frames can be
     /// decoded in any order and in parallel by separate decoder instances.
