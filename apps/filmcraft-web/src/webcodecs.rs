@@ -24,6 +24,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
+use filmcraft_codecs::MAX_SAMPLE_BYTES;
 use filmcraft_frame::{AudioBuffer, VideoFrame};
 use filmcraft_isobmff::{CodecConfig, Mp4File};
 use filmcraft_media::{FrameRequest, MediaError, MediaInfo, MediaSource, SharedReader, SharedSource};
@@ -55,9 +56,6 @@ const CACHE_FRAMES: usize = 40;
 const MAX_QUEUE: u32 = 24;
 /// A session that delivered nothing for this long may be restarted by another request.
 const STALE_MS: f64 = 2000.0;
-/// Largest compressed sample handed to the decoder. An 8K intra frame at a high bit rate is a few
-/// megabytes; a larger `stsz` entry is damage, not a picture, and must not drive the allocation.
-const MAX_SAMPLE_BYTES: u64 = 64 << 20;
 
 /// Bytes of the sample at `offset`..`offset + size` in a source of `len` bytes: refused before any
 /// buffer is allocated when the sample lies outside the source or exceeds [`MAX_SAMPLE_BYTES`].

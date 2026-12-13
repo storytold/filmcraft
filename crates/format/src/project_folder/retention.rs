@@ -8,8 +8,7 @@
 //! It is safe beside an editor that saves. Choosing what to delete takes no lock. The writer lock
 //! is held for moments, and whatever was saved since then keeps its records.
 use super::revisions::{self, Revision};
-use super::{MANIFEST_LIMIT, Manifest, ROOT, check_manifest, digest, invalid, read_member, read_payload, recovery};
-use crate::MAX_PROJECT_BYTES;
+use super::{MANIFEST_LIMIT, Manifest, ROOT, check_manifest, digest, invalid, read_member, read_records, recovery};
 use filmcraft_project::{Bin, BinEntry, Project};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
@@ -218,7 +217,8 @@ impl Plan {
     /// The cleanup of a folder with the catalog `catalog`, unless nothing is due.
     fn new(folder: &Path, catalog: &Catalog) -> io::Result<Option<Self>> {
         let bytes = read_member(&folder.join(ROOT), MANIFEST_LIMIT)?;
-        let Some(head) = manifest(&bytes)?.revision.filter(|head| catalog.due(head)) else { return Ok(None) };
+        let live = manifest(&bytes)?;
+        let Some(head) = live.revision.as_ref().filter(|head| catalog.due(head)) else { return Ok(None) };
         let mut chosen = Chosen::new(catalog.policy);
         // A version is named only by ones saved after it, so those to keep are known when they
         // come up.
@@ -256,16 +256,11 @@ impl Plan {
         for hash in snapshots.difference(&visited) {
             collect(&mut used, &recovery::move_backup(folder, hash)?);
         }
-        // An older version may be the only whole one, unless the live one is. Its records are
-        // read; those of the others, which can be gigabytes, only have to be there.
-        // No more of them than opening the project reads, however often the manifest names one.
-        let mut budget = MAX_PROJECT_BYTES;
-        for hash in manifest(&bytes)?.hashes() {
-            read_payload(folder, hash, &mut budget).map_err(|e| match e.kind() {
-                io::ErrorKind::InvalidData => invalid(format!("the project has a damaged record: {hash}: {e}")),
-                _ => e,
-            })?;
-        }
+        // An older version may be the only usable one. Check the assembled project
+        // just as opening does, even when every payload still matches its digest.
+        read_records(folder, &live)
+            .and_then(|records| super::decode_at(folder, records, &folder.join(ROOT)))
+            .map_err(|e| invalid(format!("the project has a damaged record: {e}")))?;
         let is_there = |hash: &String| fs::symlink_metadata(folder.join(hash)).is_ok_and(|m| m.is_file() && m.len() > 0);
         if used.iter().chain(&visited).chain(&snapshots).any(|hash| !is_there(hash) && *hash != digest(&bytes)) {
             return Err(invalid("a version to keep is missing records"));
