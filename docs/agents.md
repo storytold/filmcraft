@@ -424,9 +424,13 @@ Name, Start, End, Duration (frames), Kind, Color (with a swatch), Comment, Autho
 same order and with the same timecodes as the CSV. Marker text is HTML-escaped (line breaks become
 `<br>`) and URLs are shown as text, not links. With `thumbnails` (on by default) each row starts
 with the program frame at the marker's start, `thumbnailWidth` pixels wide (default 160, 16 to
-320), embedded as a PNG `data:` URI; thumbnails stop after 200 markers or 32 MiB of page. The result
-is `{path, markers, thumbnails, bytes}`. Like the CSV it leaves the project and undo history
-untouched, and text is bounded at 16 MiB after escaping.
+320), embedded as a PNG `data:` URI and shown at the sequence's pixel aspect, as the Program
+monitor shows it; thumbnails stop after 200 markers or 32 MiB of page. In the web build a frame can
+still be decoding: the export then fails with "still loading" and keeps the thumbnails it made, so
+running it again goes on from there. The result is `{path, markers, thumbnails, bytes}`. Like the
+CSV it is not journaled and leaves the project, undo history and a dynamic trim in progress
+untouched, and text (the sequence name in the title and heading included) is bounded at 16 MiB
+after escaping.
 
 ## 3. Verifying UI work
 

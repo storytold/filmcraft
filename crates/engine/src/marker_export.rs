@@ -21,6 +21,8 @@ const MAX_HTML_BYTES: usize = 64 * 1024 * 1024;
 const MAX_THUMBNAILS: usize = 200;
 const DEFAULT_THUMBNAIL_WIDTH: u64 = 160;
 const MAX_THUMBNAIL_WIDTH: u64 = 320;
+/// The largest size a thumbnail is shown at, in either direction.
+const MAX_SHOWN: u32 = 4096;
 
 fn label_name(s: &Session, color: Label) -> &str {
     s.prefs.labels.colors.get(&crate::settings::label_id(color)).map(|c| c.name.trim()).filter(|n| !n.is_empty()).unwrap_or(color.name())
@@ -63,7 +65,9 @@ fn path_p<'a>(p: &'a Value, cmd: &str) -> Result<&'a str> {
 /// The active sequence's markers sorted by start then id, every field checked. `expansion` is how
 /// many output bytes one byte of marker text can become once escaped (2 for CSV quoting, 6 for
 /// HTML entities); the worst case is bounded by [`MAX_BYTES`] before anything is sorted or built.
-fn collect(s: &Session, cmd: &str, expansion: usize) -> Result<Report> {
+/// `header_names` is how many more times the sequence name is written outside the rows (the HTML
+/// title and heading), charged even when there are no markers.
+fn collect(s: &Session, cmd: &str, expansion: usize, header_names: usize) -> Result<Report> {
     let sequence = s.state.active_sequence.ok_or(EngineError::NoSequence)?;
     let seq = s.active_sequence().ok_or(EngineError::NoSequence)?;
     seq.settings.validate().map_err(|e| bad(cmd, e))?;
@@ -73,7 +77,13 @@ fn collect(s: &Session, cmd: &str, expansion: usize) -> Result<Report> {
     }
     // Bound the worst-case escaped output before sorting or allocating it. 1024 covers numeric,
     // timecode and enum fields; arbitrary text grows by `expansion` at most.
-    let mut bound = 512usize;
+    let mut bound = name
+        .len()
+        .checked_mul(expansion)
+        .and_then(|n| n.checked_mul(header_names))
+        .and_then(|n| n.checked_add(512))
+        .filter(|n| *n <= MAX_BYTES)
+        .ok_or_else(|| bad(cmd, "marker report exceeds the 16 MiB limit"))?;
     for m in &seq.markers {
         let row = name
             .len()
@@ -122,7 +132,7 @@ fn collect(s: &Session, cmd: &str, expansion: usize) -> Result<Report> {
 
 pub(crate) fn export(s: &mut Session, p: &Value) -> Result<Value> {
     let path = path_p(p, CMD)?;
-    let report = collect(s, CMD, 2)?;
+    let report = collect(s, CMD, 2, 0)?;
     let mut csv = String::from(
         "Sequence,Marker ID,Name,Comment,Kind,Color,Start Timecode,End Timecode,Duration Frames,Start Ticks,Duration Ticks,Frame Rate,Author,URL\r\n",
     );
@@ -180,7 +190,7 @@ pub(crate) fn export_html(s: &mut Session, p: &Value) -> Result<Value> {
         None => DEFAULT_THUMBNAIL_WIDTH,
         Some(v) => v.as_u64().filter(|w| (16..=MAX_THUMBNAIL_WIDTH).contains(w)).ok_or_else(|| bad(HTML_CMD, "thumbnailWidth must be 16 to 320 pixels"))?,
     };
-    let report = collect(s, HTML_CMD, 6)?;
+    let report = collect(s, HTML_CMD, 6, 2)?;
     let mut html = String::new();
     html.push_str("<!DOCTYPE html>\n<html>\n<head>\n<meta charset=\"utf-8\">\n<title>");
     push_escaped(&mut html, &report.name);
@@ -209,22 +219,18 @@ pub(crate) fn export_html(s: &mut Session, p: &Value) -> Result<Value> {
         html.push_str("</th>");
     }
     html.push_str("</tr></thead>\n<tbody>\n");
-    let mut drawn = 0usize;
-    let provider = thumbnails.then(|| s.media.provider(s.project.clone(), s.services.clone()));
-    let scale = (width as f32 / s.active_sequence().map_or(1920, |q| q.settings.width).max(1) as f32).min(1.0);
+    let shots = if thumbnails { thumbnails_for(s, &report, width)? } else { Vec::new() };
+    let drawn = shots.iter().flatten().count();
     for (i, r) in report.rows.iter().enumerate() {
         html.push_str("<tr>");
-        if let Some(provider) = &provider {
+        if thumbnails {
             html.push_str("<td>");
-            // within the thumbnail budget and while the page stays under its size cap
-            if i < MAX_THUMBNAILS
-                && html.len() < MAX_HTML_BYTES / 2
-                && let Some(uri) = thumbnail(s, report.sequence, r.start, scale, provider)?
-            {
+            if let Some(Some(shot)) = shots.get(i) {
                 html.push_str("<img alt=\"\" src=\"");
-                html.push_str(&uri);
-                html.push_str("\">");
-                drawn += 1;
+                html.push_str(&shot.uri);
+                // the picture's display size: non-square pixels are drawn at their aspect, as the
+                // Program monitor shows them
+                html.push_str(&format!("\" width=\"{}\" height=\"{}\">", shot.width, shot.height));
             }
             html.push_str("</td>");
         }
@@ -256,21 +262,125 @@ pub(crate) fn export_html(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"path": path, "markers": report.rows.len(), "thumbnails": drawn, "bytes": html.len()}))
 }
 
-/// The program frame at `t` as a PNG `data:` URI, `None` when nothing could be rendered there.
-fn thumbnail(s: &Session, sequence: ItemId, t: Tick, scale: f32, provider: &dyn filmcraft_render::SourceProvider) -> Result<Option<String>> {
+/// A marker thumbnail: a PNG `data:` URI and the size to show it at.
+#[derive(Clone, Debug, PartialEq)]
+struct Shot {
+    uri: String,
+    width: u32,
+    height: u32,
+}
+
+/// One thumbnail render: a picture (`None`: nothing to draw there), or a frame still decoding.
+enum Thumb {
+    Ready(Option<Shot>),
+    Pending,
+}
+
+/// What the thumbnails of an export were rendered from: the project, its revision, the sequence
+/// and the scale. Thumbnails kept from an earlier attempt are reused only for the same key. The
+/// project is held weakly: its allocation stays, so another project can never take its address.
+#[derive(Clone)]
+struct MemoKey {
+    project: std::sync::Weak<filmcraft_project::Project>,
+    revision: u64,
+    sequence: u64,
+    scale: u32,
+}
+
+impl PartialEq for MemoKey {
+    fn eq(&self, o: &Self) -> bool {
+        self.project.ptr_eq(&o.project) && (self.revision, self.sequence, self.scale) == (o.revision, o.sequence, o.scale)
+    }
+}
+
+/// Thumbnails an export rendered before it stopped for frames still decoding (the web build),
+/// kept for the next attempt so it goes on from there instead of from the first marker.
+struct Memo {
+    key: MemoKey,
+    shots: Vec<(Tick, Option<Shot>)>,
+}
+
+static MEMO: std::sync::Mutex<Option<Memo>> = std::sync::Mutex::new(None);
+
+/// At most this many frames are left decoding by one attempt: fewer than the web decoder keeps
+/// (40), so all of them are still there for the next attempt.
+const MAX_PENDING: usize = 32;
+
+/// The thumbnails of `report`'s rows (the first [`MAX_THUMBNAILS`], and while they stay under half
+/// of [`MAX_HTML_BYTES`]; later rows get none).
+fn thumbnails_for(s: &Session, report: &Report, width: u64) -> Result<Vec<Option<Shot>>> {
+    let (seq_width, par) = s.active_sequence().map_or((1920, 1.0), |q| (q.settings.width, filmcraft_project::par_ratio(q.settings.par)));
+    let par = if par.is_finite() && par > 0.0 { par } else { 1.0 };
+    // the picture is rendered at its storage size and shown `par` times as wide: render it so
+    // that it shows `width` wide, never above the sequence's own size
+    let scale = ((width as f64 / par) / f64::from(seq_width.max(1))).min(1.0) as f32;
+    let provider = s.media.provider(s.project.clone(), s.services.clone());
+    let key = MemoKey { project: std::sync::Arc::downgrade(&s.project), revision: s.revision, sequence: report.sequence.0, scale: scale.to_bits() };
+    let times: Vec<Tick> = report.rows.iter().map(|r| r.start).collect();
+    render_thumbnails(&times, key, |t| thumbnail(s, report.sequence, t, scale, par, &provider))
+}
+
+/// Render the thumbnail of each of `times` with `render`, reusing those an earlier attempt with the
+/// same `key` kept. A frame still decoding does not stop the attempt at once: up to
+/// [`MAX_PENDING`] are requested, the rendered ones are kept, and the attempt then fails so that
+/// the next one finds those frames decoded.
+fn render_thumbnails(times: &[Tick], key: MemoKey, mut render: impl FnMut(Tick) -> Result<Thumb>) -> Result<Vec<Option<Shot>>> {
+    // only this export's own thumbnails: another project's stay for it
+    let mut memo = {
+        let mut kept = MEMO.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if kept.as_ref().is_some_and(|m| m.key == key) { kept.take().map(|m| m.shots).unwrap_or_default() } else { Vec::new() }
+    };
+    let mut out = Vec::with_capacity(times.len().min(MAX_THUMBNAILS));
+    let (mut bytes, mut pending) = (0usize, 0usize);
+    for &t in times.iter().take(MAX_THUMBNAILS) {
+        if bytes >= MAX_HTML_BYTES / 2 {
+            break;
+        }
+        let shot = match memo.iter().find(|(at, _)| *at == t) {
+            Some((_, shot)) => shot.clone(),
+            None => match render(t)? {
+                Thumb::Ready(shot) => {
+                    memo.push((t, shot.clone()));
+                    shot
+                }
+                Thumb::Pending => {
+                    pending += 1;
+                    if pending >= MAX_PENDING {
+                        break;
+                    }
+                    out.push(None);
+                    continue;
+                }
+            },
+        };
+        bytes = bytes.saturating_add(shot.as_ref().map_or(0, |s| s.uri.len()));
+        out.push(shot);
+    }
+    if pending > 0 {
+        *MEMO.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Memo { key, shots: memo });
+        return Err(EngineError::Other("marker thumbnails are still loading; export the markers again in a moment".into()));
+    }
+    Ok(out)
+}
+
+/// The program frame at `t` as a PNG, shown `par` times as wide as it is stored.
+fn thumbnail(s: &Session, sequence: ItemId, t: Tick, scale: f32, par: f64, provider: &dyn filmcraft_render::SourceProvider) -> Result<Thumb> {
     // On the web a frame can still be decoding: report it rather than embed a blank picture,
     // as Export Frame does (#228).
     let _ = filmcraft_media::pending::take();
     let opts = filmcraft_render::RenderOptions { scale, captions: true, ..Default::default() };
     let img = filmcraft_render::render_sequence(&s.project, sequence, t, opts, provider);
     if filmcraft_media::pending::take() {
-        return Err(EngineError::Other("a marker thumbnail is still loading; export the markers again in a moment".into()));
+        return Ok(Thumb::Pending);
     }
     if img.w == 0 || img.h == 0 {
-        return Ok(None);
+        return Ok(Thumb::Ready(None));
     }
     let png = filmcraft_export::still::encode(&img, filmcraft_export::still::StillFormat::Png, 8).map_err(|e| EngineError::Other(e.to_string()))?;
-    Ok(Some(format!("data:image/png;base64,{}", filmcraft_project::gtemplate::base64_encode(&png))))
+    // shown sizes stay small whatever a hostile pixel aspect asks for
+    let height = u32::try_from(img.h).unwrap_or(u32::MAX).min(MAX_SHOWN);
+    let width = (img.w as f64 * par).round().clamp(1.0, f64::from(MAX_SHOWN)) as u32;
+    Ok(Thumb::Ready(Some(Shot { uri: format!("data:image/png;base64,{}", filmcraft_project::gtemplate::base64_encode(&png)), width, height })))
 }
 
 /// Append `text` with the five HTML-significant characters escaped, and line breaks as `<br>`.
@@ -657,6 +767,107 @@ mod tests {
         assert_eq!(spec.label, "Export Markers as HTML…");
         assert!(spec.params.contains("thumbnailWidth"));
         assert!(matches!(Session::default().execute(HTML_CMD, json!({"path": "none.html"})), Err(EngineError::Disabled(..))));
+    }
+
+    #[test]
+    fn html_sequence_name_counts_in_the_text_budget() {
+        let files = Arc::new(Files::default());
+        let mut s = session(files.clone());
+        // no markers: the name alone is written twice (title and heading), escaped sixfold
+        let seq = s.state.active_sequence.unwrap();
+        Arc::make_mut(&mut s.project).item_mut(seq).unwrap().name = "\"".repeat(1_500_000);
+        assert!(s.execute(CMD, json!({"path": "empty.csv"})).is_ok(), "the CSV writes no row, so no name");
+        assert!(s.execute(HTML_CMD, json!({"path": "name.html"})).unwrap_err().to_string().contains("16 MiB"));
+        assert_eq!(files.writes.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn html_thumbnails_show_non_square_pixels_at_their_aspect() {
+        let files = Arc::new(Files::default());
+        let mut s = html_session(files.clone());
+        let rate = FrameRate::FPS_24;
+        set_markers(&mut s, vec![marker(100, rate.tick_of(12), Tick::ZERO, "A")]);
+        s.edit_sequence("Anamorphic", |q, _, _| {
+            q.settings.par = (4, 3);
+            Ok(())
+        })
+        .unwrap();
+        s.execute(HTML_CMD, json!({"path": "par.html"})).unwrap();
+        let html = written(&files);
+        let uri = data_uris(&html)[0];
+        let (pw, ph) = png_size(uri);
+        // stored 4:3 narrower, shown 160 wide at the program monitor's aspect
+        assert!((i64::from(pw) - 120).abs() <= 1, "{pw}x{ph}");
+        assert!(html.contains(&format!("width=\"{}\" height=\"{ph}\"", (f64::from(pw) * 4.0 / 3.0).round() as u32)), "{}", &html[html.len() - 600..]);
+        // square pixels: shown at the stored size
+        s.edit_sequence("Square", |q, _, _| {
+            q.settings.par = (1, 1);
+            Ok(())
+        })
+        .unwrap();
+        s.execute(HTML_CMD, json!({"path": "square.html"})).unwrap();
+        let html = written(&files);
+        let (pw, ph) = png_size(data_uris(&html)[0]);
+        assert!(html.contains(&format!("width=\"{pw}\" height=\"{ph}\"")));
+    }
+
+    /// On the web frames decode after the call that asked for them, and the decoder keeps 40: an
+    /// export over more distinct frames than that still finishes, each attempt going on from the
+    /// last instead of starting again at the first marker.
+    #[test]
+    fn thumbnails_still_loading_go_on_from_where_the_last_attempt_stopped() {
+        let project = Arc::new(filmcraft_project::Project::new("p"));
+        let key = MemoKey { project: Arc::downgrade(&project), revision: 7, sequence: 1, scale: 1.0f32.to_bits() };
+        let times: Vec<Tick> = (0..150).map(|i| Tick(i * 1000)).collect();
+        // what the decoder holds: the frames asked for in the attempt before (at most 40)
+        let mut decoded: Vec<Tick> = Vec::new();
+        let mut renders = 0usize;
+        let mut attempts = 0;
+        let out = loop {
+            attempts += 1;
+            assert!(attempts <= 10, "the export never finished");
+            let mut asked = Vec::new();
+            let r = render_thumbnails(&times, key.clone(), |t| {
+                if decoded.contains(&t) {
+                    renders += 1;
+                    Ok(Thumb::Ready(Some(Shot { uri: format!("data:{}", t.0), width: 1, height: 1 })))
+                } else {
+                    asked.push(t);
+                    Ok(Thumb::Pending)
+                }
+            });
+            assert!(asked.len() <= MAX_PENDING, "an attempt leaves at most {MAX_PENDING} frames decoding");
+            decoded = asked;
+            decoded.truncate(40);
+            match r {
+                Ok(out) => break out,
+                Err(e) => assert!(e.to_string().contains("still loading"), "{e}"),
+            }
+        };
+        assert_eq!(out.len(), times.len().min(MAX_THUMBNAILS));
+        assert!(out.iter().zip(&times).all(|(shot, t)| shot.as_ref().is_some_and(|s| s.uri == format!("data:{}", t.0))));
+        assert_eq!(renders, times.len(), "each frame is rendered once, then kept");
+        // another project's export does not take them
+        let other = Arc::new(filmcraft_project::Project::new("q"));
+        let other_key = MemoKey { project: Arc::downgrade(&other), ..key.clone() };
+        assert!(render_thumbnails(&times[..1], other_key, |_| Ok(Thumb::Pending)).is_err());
+        assert!(render_thumbnails(&times[..1], key, |_| Ok(Thumb::Ready(None))).unwrap() == vec![None], "a finished export kept nothing");
+    }
+
+    /// Writing a report is not an edit: it is not journaled, so it never commits a dynamic trim
+    /// in progress (or ends a held multicam pass), even when its parameters are refused.
+    #[test]
+    fn marker_reports_are_not_journaled() {
+        for id in [CMD, HTML_CMD] {
+            let spec = crate::commands::command_specs().iter().find(|c| c.id == id).unwrap();
+            assert!(!spec.journal, "{id}");
+        }
+        let files = Arc::new(Files::default());
+        let mut s = session(files);
+        let journal = s.journal.len();
+        s.execute(HTML_CMD, json!({"path": "a.html", "thumbnails": false})).unwrap();
+        assert!(s.execute(HTML_CMD, json!({"path": ""})).is_err());
+        assert_eq!(s.journal.len(), journal);
     }
 
     #[test]
