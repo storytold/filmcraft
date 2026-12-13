@@ -464,6 +464,7 @@ pub fn checked(app: &FilmcraftApp, id: &str) -> Option<bool> {
         "showTransportControls" => Some(v.show_transport),
         "lockGuides" => Some(v.lock_guides),
         "snapInProgramMonitor" => Some(app.ui.program.snap),
+        "fullScreenProgram" => Some(app.ui.fullscreen_program),
         _ => None,
     }
 }

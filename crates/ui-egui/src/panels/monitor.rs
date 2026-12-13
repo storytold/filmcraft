@@ -82,7 +82,13 @@ fn prepare_picture(app: &mut FilmcraftApp, ctx: &egui::Context, which: Which, mv
     let live = grid || display == DisplayMode::Alpha;
     let cpu_target = target;
     let target = match (app.gpu.as_ref().filter(|_| use_gpu), target) {
-        (Some(g), Target::Sequence(s)) => Target::SequencePlan(s, g.compositor.caps()),
+        (Some(g), Target::Sequence(s)) => {
+            let caps = filmcraft_render::plan::DeviceCaps {
+                resident_nv12: g.resident_nv12.as_ref().is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Relaxed)),
+                ..g.compositor.caps()
+            };
+            Target::SequencePlan(s, caps)
+        }
         (None, Target::Sequence(s)) if live => Target::SequenceLive(s),
         (_, t) => t,
     };
@@ -637,7 +643,10 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, which: Which)
                 }
             })
             .show_at(ui, rect, |ui, body| {
-                picture_content(&mut app.borrow_mut(), ui, body.rect, &data);
+                // The picture stands clear of the timecode row under it.
+                let mut area = body.rect;
+                area.max.y -= craft::ui::runtime::env::Env::of(ui).tokens.tokens().space.gap.row.min(area.height());
+                picture_content(&mut app.borrow_mut(), ui, area, &data);
             });
     }
 }

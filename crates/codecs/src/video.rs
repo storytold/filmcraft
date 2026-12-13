@@ -148,7 +148,7 @@ pub fn vui_color(width: u32, height: u32, primaries: u8, matrix: u8, transfer: u
     if let Some(p) = primaries_from_code(primaries) {
         color.primaries = p;
     }
-    if let Some(m) = filmcraft_color::Matrix::from_code(matrix) {
+    if let Some(m) = crate::stream_color::matrix_from_code(matrix) {
         color.matrix = m;
     }
     if let Some(t) = filmcraft_color::Transfer::from_code(transfer) {
@@ -508,15 +508,8 @@ pub struct Vp9Decoder {
 
 /// Colour primaries from an ISO/IEC 23091-2 code.
 pub(crate) fn primaries_from_code(c: u8) -> Option<filmcraft_color::Primaries> {
-    use filmcraft_color::Primaries;
-    match c {
-        1 => Some(Primaries::Bt709),
-        5 => Some(Primaries::Bt601_625),
-        6 => Some(Primaries::Bt601_525),
-        9 => Some(Primaries::Bt2020),
-        12 => Some(Primaries::P3D65),
-        _ => None,
-    }
+    // FilmCraft has historically let the next source supply primaries for code 7.
+    if c == 7 { None } else { filmcraft_color::Primaries::from_code(c) }
 }
 
 impl Vp9Decoder {
@@ -780,11 +773,14 @@ impl VideoDecoder for ProResDecoder {
         // A header that leaves the matrix unspecified gets the one the stream info assumes for
         // the frame's size (BT.601 for SD), as H.264, HEVC, MPEG-2 and APV frames do.
         let mut color = filmcraft_color::ColorInfo { matrix: filmcraft_frame::default_matrix(f.width, f.height), ..filmcraft_color::ColorInfo::REC709 };
-        if let Some(m) = filmcraft_color::Matrix::from_code(f.color.matrix) {
+        if let Some(m) = crate::stream_color::matrix_from_code(f.color.matrix) {
             color.matrix = m;
         }
         if let Some(t) = filmcraft_color::Transfer::from_code(f.color.transfer) {
             color.transfer = t;
+        }
+        if let Some(p) = primaries_from_code(f.color.primaries) {
+            color.primaries = p;
         }
         let frame = VideoFrame {
             width: f.width,
@@ -831,7 +827,7 @@ pub fn apv_to_video_frame(f: craft_video::apv::Frame) -> VideoFrame {
         }
     };
     let mut color = filmcraft_color::ColorInfo { matrix: filmcraft_frame::default_matrix(f.width, f.height), ..filmcraft_color::ColorInfo::REC709 };
-    if let Some(m) = filmcraft_color::Matrix::from_code(f.color.matrix) {
+    if let Some(m) = crate::stream_color::matrix_from_code(f.color.matrix) {
         color.matrix = m;
     }
     if let Some(t) = filmcraft_color::Transfer::from_code(f.color.transfer) {
@@ -997,7 +993,7 @@ pub fn mpeg2_to_video_frame(p: craft_video::mpeg2::Picture) -> VideoFrame {
         color.primaries = if info.height == 576 || info.height == 608 { filmcraft_color::Primaries::Bt601_625 } else { filmcraft_color::Primaries::Bt601_525 };
     }
     if let Some((prim, transfer, matrix)) = info.colour {
-        if let Some(m) = filmcraft_color::Matrix::from_code(matrix) {
+        if let Some(m) = crate::stream_color::matrix_from_code(matrix) {
             color.matrix = m;
         }
         if let Some(t) = filmcraft_color::Transfer::from_code(transfer) {
@@ -1340,11 +1336,29 @@ mod prores_color_tests {
     /// One black ProRes 422 HQ frame of `w`×`h` whose header signals the matrix `matrix` (ITU-T
     /// H.273 code point; 2 is unspecified) and leaves primaries and transfer unspecified.
     fn frame(w: u32, h: u32, matrix: u8) -> Vec<u8> {
-        use craft_video::prores::{ChromaFormat, ColorInfo, Encoder, EncoderConfig, Frame, Profile};
+        frame_with(w, h, craft_video::prores::ColorInfo { primaries: 2, transfer: 2, matrix })
+    }
+
+    /// One black ProRes 422 HQ frame of `w`×`h` whose header signals `color`.
+    fn frame_with(w: u32, h: u32, color: craft_video::prores::ColorInfo) -> Vec<u8> {
+        use craft_video::prores::{ChromaFormat, Encoder, EncoderConfig, Frame, Profile};
         let picture = Frame::new(w, h, ChromaFormat::Yuv422, 10, false).expect("valid ProRes test frame");
         let mut cfg = EncoderConfig::new(Profile::Hq, w, h);
-        cfg.color = ColorInfo { primaries: 2, transfer: 2, matrix };
+        cfg.color = color;
         Encoder::with_config(cfg).encode(&picture).expect("encode")
+    }
+
+    /// The primaries a frame header states reach the frame (#5882): without a container colour
+    /// tag they are all the renderer has to tell BT.2020 or P3 D65 SDR from Rec. 709.
+    #[test]
+    fn stated_primaries_are_kept() {
+        use craft_video::prores::ColorInfo;
+        use filmcraft_color::Primaries;
+        for (primaries, want) in [(9, Primaries::Bt2020), (12, Primaries::P3D65), (1, Primaries::Bt709), (2, Primaries::Bt709)] {
+            let decoded = ProResDecoder.decode(&frame_with(1280, 720, ColorInfo { primaries, transfer: 1, matrix: 1 }), 0).expect("decode");
+            let color = decoded.first().map(|d| d.frame.color).expect("one frame");
+            assert_eq!(color.primaries, want, "primaries code {primaries}");
+        }
     }
 
     /// A frame header that leaves the matrix unspecified (ffmpeg's `prores_ks` without colour

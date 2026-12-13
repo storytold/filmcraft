@@ -438,6 +438,7 @@ mod tests {
                     audio_streams: vec![],
                     container: String::new(),
                     start_timecode: None,
+                    drop_frame_timecode: false,
                     file_size: None,
                 },
                 interpret: Default::default(),
@@ -484,6 +485,7 @@ mod tests {
             audio_streams: vec![],
             container: String::new(),
             start_timecode: None,
+            drop_frame_timecode: false,
             file_size: None,
         };
         let id = p.add_item(

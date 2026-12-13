@@ -61,6 +61,7 @@ pub(crate) fn windows(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     if open == Some(false) {
         app.dialog = None;
     }
+    super::info_dialogs::show_system_info(app, ui);
     crate::links::show_failed(app, ui);
     super::caption_import::show_warnings(app, ui);
     super::caption_export::show_warnings(app, ui);

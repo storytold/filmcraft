@@ -315,3 +315,23 @@ fn in_to_out_is_planned_for_the_media_it_transcribes() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A Project panel selection with no media in it (the sequence itself, selected to open it) is not
+/// something to transcribe, so `transcript.generate` reads the open sequence as it does with
+/// nothing selected, and `transcript.plan` plans the same items.
+#[test]
+fn a_selected_sequence_transcribes_the_open_sequence() {
+    let dir = tmp_dir("selected-sequence");
+    let (mut s, shown) = session(&dir);
+    s.transcriber = None;
+    let seq = s.execute("file.newSequenceFromClip", json!({"items": [shown.0]})).unwrap()["sequence"].as_u64().unwrap();
+    s.transcriber = Some(Arc::new(Ears));
+    s.state.project_selection = vec![ItemId(seq)];
+
+    let items = |r: &Value| r["items"].as_array().unwrap().iter().map(|i| i["item"].as_u64().unwrap()).collect::<Vec<_>>();
+    let plan = s.execute("transcript.plan", json!({})).unwrap();
+    let made = generate(&mut s, json!({}));
+    assert_eq!(items(&plan), [shown.0], "the open sequence's media: {plan}");
+    assert_eq!(items(&plan), items(&made), "planned and transcribed");
+    let _ = std::fs::remove_dir_all(&dir);
+}

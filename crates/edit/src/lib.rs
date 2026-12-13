@@ -826,6 +826,51 @@ fn captions_follow_ripple(seq: &mut Sequence, edge: Edge, cut: Tick, shift: Tick
     }
 }
 
+/// Sync-locked captions after a ripple speed change of the clips that spanned `start..old_end` and
+/// are now `delta` longer (`spans`, one per member of a linked group): a speed change plays all of
+/// a clip's material, faster or slower, so the captions over it are retimed with it (none is cut),
+/// and the captions after the clips move by `shift` with the later clips. A caption across a
+/// clip's end keeps its end with the later clips.
+fn captions_follow_speed(seq: &mut Sequence, spans: &[(Tick, Tick, Tick)], shift: Tick) {
+    if spans.iter().all(|s| s.2 == Tick::ZERO) && shift == Tick::ZERO {
+        return;
+    }
+    let last = spans.iter().map(|s| s.1).max().unwrap_or_default();
+    // one clip's retiming: the times before it stay, the times after it move with its end until
+    // the last clip of the group ends, and with the later clips after that. `end`: `t` ends a
+    // caption, so a caption that ends with a clip ends with its new end.
+    let own = |&(s, e, d): &(Tick, Tick, Tick), t: Tick, end: bool| {
+        if t < s || (end && t == s) {
+            t
+        } else if t < e || (end && t == e) {
+            let old_len = (e - s).0 as i128;
+            s + Tick(((t - s).0 as i128 * (old_len + d.0 as i128) / old_len) as i64)
+        } else if t < last || (end && t == last) {
+            t + d
+        } else {
+            t + shift
+        }
+    };
+    // each retiming is monotonic (`shift` is the largest change), and so are their largest and
+    // smallest: the captions keep their order, do not overlap, and do not depend on the order of
+    // the group. A group that got longer takes the time that moves furthest out, one that got
+    // shorter the one that moves furthest in.
+    let map = |t: Tick, end: bool| {
+        let all = spans.iter().map(|sp| own(sp, t, end));
+        if shift > Tick::ZERO { all.max() } else { all.min() }.unwrap_or(t)
+    };
+    for ct in seq.caption_tracks.iter_mut().filter(|c| !c.locked && c.sync_lock) {
+        for c in &mut ct.captions {
+            let (ns, ne) = (map(c.start, false), map(c.end(), true));
+            c.start = ns;
+            c.duration = ne - ns;
+        }
+        // a caption retimed to less than one tick at an extreme speed has nothing left to show
+        ct.captions.retain(|c| c.duration > Tick::ZERO);
+        ct.sort();
+    }
+}
+
 /// Trim one edge of an item (Selection-tool edge drag = Regular; Ripple tool = Ripple).
 /// Linked partners should be trimmed by the caller with the same delta.
 pub fn trim(seq: &mut Sequence, clip: ClipId, edge: Edge, mode: TrimMode, delta: Tick, ctx: &mut EditCtx) -> Result<Tick> {
@@ -1289,6 +1334,13 @@ pub fn set_speed_group(seq: &mut Sequence, clips: &[ClipId], speed: f64, reverse
             }
             tr.sort();
         }
+    }
+    if ripple {
+        let mut spans = Vec::with_capacity(origins.len());
+        for (clip, &(_, old_end, delta)) in clips.iter().zip(&origins) {
+            spans.push((work.find_item(*clip).ok_or(EditError::NoItem(*clip))?.1.start, old_end, delta));
+        }
+        captions_follow_speed(&mut work, &spans, shift);
     }
     if ripple {
         transitions_follow_cuts(seq, &mut work);

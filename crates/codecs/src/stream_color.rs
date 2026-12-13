@@ -7,7 +7,7 @@
 //! what the container signals, which wins.
 
 use filmcraft_color::{ColorAssumed, ColorInfo, Matrix, Range, Transfer};
-use filmcraft_isobmff::{AvcConfig, CodecConfig, HevcConfig};
+use filmcraft_isobmff::{AvcConfig, CodecConfig, HevcConfig, SampleEntry};
 
 use crate::video::primaries_from_code;
 
@@ -49,8 +49,18 @@ pub fn from_codec_config(codec: &CodecConfig) -> Option<ColorCodes> {
 }
 
 fn avc(c: &AvcConfig) -> Option<ColorCodes> {
+    avc_sps(c.sps.iter().map(Vec::as_slice))
+}
+
+/// The colour the first SPS in an H.264 Annex B access unit signals (in-band parameter sets, as
+/// MXF carries them): `None` when the unit has no SPS, or its SPS has no VUI.
+pub fn from_avc_access_unit(au: &[u8]) -> Option<ColorCodes> {
+    avc_sps(filmcraft_bitstream::annexb_nals(au))
+}
+
+fn avc_sps<'a>(nals: impl IntoIterator<Item = &'a [u8]>) -> Option<ColorCodes> {
     // NAL header byte: nal_unit_type 7 is an SPS
-    let nal = c.sps.iter().find(|n| n.first().is_some_and(|h| h & 0x1f == 7))?;
+    let nal = nals.into_iter().find(|n| n.first().is_some_and(|h| h & 0x1f == 7))?;
     let sps = craft_video::h264::decode::params::Sps::parse(&filmcraft_bitstream::unescape_rbsp(nal.get(1..)?)).ok()?;
     let v = sps.vui?;
     Some(ColorCodes { primaries: v.colour_primaries, transfer: v.transfer_characteristics, matrix: v.matrix_coefficients, full_range: Some(v.full_range) })
@@ -71,6 +81,62 @@ fn av1(config_obus: &[u8]) -> Option<ColorCodes> {
     Some(ColorCodes { primaries: c.color_primaries, transfer: c.transfer_characteristics, matrix: c.matrix_coefficients, full_range: Some(c.color_range) })
 }
 
+/// The colour a video sample entry describes: its `colr` box first, except that a bitstream
+/// signalling full range beats a box saying limited (#4476), then the stream's own description
+/// (`vpcC` / `apvC`, the SPS VUI in `avcC` / `hvcC`, the sequence header in `av1C`), resolved by
+/// [`resolve`], and which values that left as defaults ([`assumed`]). `w`x`h` is the displayed
+/// picture size.
+pub fn from_entry(entry: &SampleEntry, w: u32, h: u32) -> (ColorInfo, ColorAssumed) {
+    use filmcraft_isobmff::ColorInfo as Colr;
+    let colr = match entry.video.as_ref().and_then(|v| v.color.as_ref()) {
+        Some(Colr::Nclx { primaries, transfer, matrix, full_range }) => {
+            Some(ColorCodes::from_wide((*primaries).into(), (*transfer).into(), (*matrix).into(), Some(*full_range)))
+        }
+        // QuickTime `nclc` has no range flag
+        Some(Colr::Nclc { primaries, transfer, matrix }) => Some(ColorCodes::from_wide((*primaries).into(), (*transfer).into(), (*matrix).into(), None)),
+        // an ICC profile, or no `colr`: no code points
+        _ => None,
+    };
+    let stream = match &entry.codec {
+        CodecConfig::Vp9(v) => Some(ColorCodes {
+            primaries: v.colour_primaries,
+            transfer: v.transfer_characteristics,
+            matrix: v.matrix_coefficients,
+            full_range: Some(v.full_range),
+        }),
+        CodecConfig::Apv(a) if a.color_description_present => Some(ColorCodes {
+            primaries: a.color_primaries,
+            transfer: a.transfer_characteristics,
+            matrix: a.matrix_coefficients,
+            full_range: Some(a.full_range),
+        }),
+        CodecConfig::Apv(_) => None,
+        codec => from_codec_config(codec),
+    };
+    // A bitstream that says full range wins over a `colr` box that says limited (#4476): the
+    // decoders output what the bitstream signals. Some Android phones write this combination
+    // (`nclx` limited, VUI full range); taking the box's range stretched their pictures a second
+    // time and crushed everything below code 16. A VUI can only say full range when it signals
+    // the range at all (`video_signal_type_present_flag`).
+    let colr = match (colr, stream) {
+        (Some(c), Some(s)) if c.full_range == Some(false) && s.full_range == Some(true) => Some(ColorCodes { full_range: None, ..c }),
+        (c, _) => c,
+    };
+    let sources: Vec<ColorCodes> = [colr, stream].into_iter().flatten().collect();
+    (resolve(w, h, &sources), assumed(&sources))
+}
+
+/// Match the decoder's BT.2020 approximation for constant luminance.
+pub(crate) fn matrix_from_code(code: u8) -> Option<Matrix> {
+    if code == 10 { Some(Matrix::Bt2020Ncl) } else { Matrix::from_code(code) }
+}
+
+// Resolve the value and its provenance together. A lower-priority exact tag
+// cannot make an approximation selected from the container exact.
+fn selected_matrix(sources: &[ColorCodes]) -> Option<(Matrix, bool)> {
+    sources.iter().find_map(|s| matrix_from_code(s.matrix).map(|matrix| (matrix, s.matrix == 10)))
+}
+
 /// Colour from the code points a file signals, most authoritative first (the container's colour
 /// box, then the bitstream's): the matrix, transfer, primaries and range each come from the first
 /// source that signals a value we know. What no source signals keeps the defaults: the matrix by
@@ -78,7 +144,7 @@ fn av1(config_obus: &[u8]) -> Option<ColorCodes> {
 /// transfer and primaries, limited range.
 pub fn resolve(width: u32, height: u32, sources: &[ColorCodes]) -> ColorInfo {
     let mut c = ColorInfo { matrix: filmcraft_frame::default_matrix(width, height), ..ColorInfo::REC709 };
-    if let Some(m) = sources.iter().find_map(|s| Matrix::from_code(s.matrix)) {
+    if let Some((m, _)) = selected_matrix(sources) {
         c.matrix = m;
     }
     if let Some(t) = sources.iter().find_map(|s| Transfer::from_code(s.transfer)) {
@@ -93,11 +159,10 @@ pub fn resolve(width: u32, height: u32, sources: &[ColorCodes]) -> ColorInfo {
     c
 }
 
-/// Which values [`resolve`] takes from its defaults for `sources`: those no source signals with a
-/// code point FilmCraft knows.
+/// Which fields are defaults or approximations in the resolved colour.
 pub fn assumed(sources: &[ColorCodes]) -> ColorAssumed {
     ColorAssumed {
-        matrix: !sources.iter().any(|s| Matrix::from_code(s.matrix).is_some()),
+        matrix: selected_matrix(sources).is_none_or(|(_, approximate)| approximate),
         transfer: !sources.iter().any(|s| Transfer::from_code(s.transfer).is_some()),
         primaries: !sources.iter().any(|s| primaries_from_code(s.primaries).is_some()),
     }
