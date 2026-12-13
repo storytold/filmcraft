@@ -298,8 +298,13 @@ impl VaEncoder {
         let rendered = begun.and_then(|()| self.session.render(&mut buffers));
         // A begun picture is always ended, so the context stays usable.
         let ended = if begun_ok { self.session.end() } else { Ok(()) };
+        // No buffer is destroyed on this thread: an untimed driver destroy here could
+        // block in feedback collection or on the driver mutex a cleanup holds, past
+        // every bound the trial promises. All of this picture's buffers are retained
+        // and handed to the cleanup worker (after a successful sync below, or at
+        // teardown) instead.
         for id in &buffers {
-            self.session.destroy_buffer(*id);
+            self.session.defer_destroy(*id);
         }
         // The coded buffer is destroyed only after a successful sync: destroying a
         // still-pending coded buffer can block untimed in the driver's feedback
@@ -312,11 +317,9 @@ impl VaEncoder {
             Ok(()) => self.session.read_coded(coded),
             Err(e) => Err(e.clone()),
         };
+        self.session.defer_destroy(coded);
         if synced.is_ok() {
-            self.session.destroy_buffer(coded);
-            self.session.drain_pending_destroy();
-        } else {
-            self.session.defer_destroy(coded);
+            self.session.queue_pending_destroy();
         }
         let annexb = result?;
         let packet = packet_from_annexb(&annexb, self.cfg.profile.hevc(), &mut self.sets)?;
