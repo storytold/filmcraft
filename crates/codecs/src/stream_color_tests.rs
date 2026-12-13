@@ -420,6 +420,7 @@ fn a_dolby_vision_base_layer_colours_what_nothing_else_states() {
         ("the stream states PQ", picture(16, false, false), 4, None, hdr(Transfer::Pq), stated),
         ("the sample's SPS states nothing", picture(2, false, true), 4, None, hdr(Transfer::Hlg), stated),
         ("the sample's SPS states PQ", picture(16, false, true), 4, None, hdr(Transfer::Pq), stated),
+        ("the sample's SPS states PQ, the description's nothing", (picture(2, false, false).0, picture(16, false, true).1), 4, None, hdr(Transfer::Pq), stated),
         ("the sample's SPS states full range", picture(16, true, true), 4, None, full, stated),
         ("the sample's SPS states full range, the container limited", picture(16, true, true), 4, transfer(2), full, stated),
     ] {
@@ -456,10 +457,11 @@ fn a_first_picture_being_fetched_fails_the_open() {
     }
 }
 
-/// Only a track whose Dolby Vision record would give a colour that neither its container nor its
-/// description states has its first sample read. Here that is an AV1 track, whose sequence header
-/// can be in the sample. So a movie whose container states its colour opens while its first picture
-/// is still being fetched.
+/// Only a track whose Dolby Vision record would give a value that neither its container nor its
+/// description states has its first sample read. What the sample says then replaces what the
+/// description says, as it does for the decoder. Here that is an AV1 track, whose sequence header can
+/// be in the sample. So a movie whose container states its colour opens while its first picture is
+/// still being fetched.
 #[test]
 fn the_first_sample_is_read_only_where_the_record_would_give_the_colour() {
     use filmcraft_isobmff::DolbyVisionConfig;
@@ -469,16 +471,19 @@ fn the_first_sample_is_read_only_where_the_record_would_give_the_colour() {
     let sample = [&[(2 << 3) | 2, 0], header.as_slice()].concat();
     let (silent, says_pq) = (av1(Vec::new()), av1(header));
     let says_range = av1(av1_sequence_header(64, 64, None, true));
+    let says_no_transfer = av1(av1_sequence_header(64, 64, Some((9, 2, 9)), false));
     let range = Some(ColorCodes { primaries: 2, transfer: 2, matrix: 2, full_range: Some(true) });
     let record = |id| DolbyVisionConfig::new(8, 4, true, false, true, id).expect("fits").summary();
     let pq = Some(ColorCodes { primaries: 9, transfer: 16, matrix: 9, full_range: Some(false) });
+    let no_transfer = Some(ColorCodes { primaries: 9, transfer: 2, matrix: 9, full_range: Some(false) });
     let bt709 = ColorCodes { primaries: 1, transfer: 1, matrix: 1, full_range: Some(false) };
     let constant_luminance = ColorCodes { primaries: 9, transfer: 18, matrix: 10, full_range: None };
     let one_value_left = ColorCodes { primaries: 2, transfer: 16, matrix: 2, full_range: None };
     for (what, container, codec, record, read, stated) in [
         ("an HLG base layer and a silent description", None, &silent, Some(record(4)), true, pq),
         ("a description that says it", None, &says_pq, Some(record(4)), false, pq),
-        ("a description that says only the range", None, &says_range, Some(record(4)), false, range),
+        ("a description that says only the range", None, &says_range, Some(record(4)), true, pq),
+        ("a container and a description that say it between them", Some(one_value_left), &says_no_transfer, Some(record(4)), false, no_transfer),
         ("a container that says it", Some(bt709), &silent, Some(record(4)), false, None),
         ("a container that says it, the matrix one FilmCraft approximates", Some(constant_luminance), &silent, Some(record(4)), false, None),
         ("a container that leaves one value unsaid", Some(one_value_left), &silent, Some(record(4)), true, pq),
@@ -493,12 +498,13 @@ fn the_first_sample_is_read_only_where_the_record_would_give_the_colour() {
         let got = stated_by_stream(codec, container, from_codec_config(codec), record, sample.len() as u64, first_sample).expect("the sample is there");
         assert_eq!((got, was_read), (stated, read), "{what}");
     }
-    let unreadable = || Err(std::io::Error::other("a damaged file"));
-    assert_eq!(
-        stated_by_stream(&silent, None, None, Some(record(4)), sample.len() as u64, unreadable).expect("not a pending read"),
-        None,
-        "a sample that can't be read says nothing"
-    );
+    for (codec, stated) in [(&silent, None), (&says_range, range)] {
+        let stated_with = |sample: std::io::Result<Vec<u8>>| stated_by_stream(codec, None, from_codec_config(codec), Some(record(4)), 2, || sample);
+        let unreadable = stated_with(Err(std::io::Error::other("a damaged file")));
+        assert_eq!(unreadable.expect("not a pending read"), stated, "a sample that can't be read says nothing");
+        let without_header = stated_with(Ok(sample[..2].to_vec()));
+        assert_eq!(without_header.expect("the sample is there"), stated, "nor does one without a sequence header");
+    }
     let movie = picture(16, false, true);
     for (name, bytes) in dolby_vision_movies(&movie, 4, Some(bt709)) {
         let reader = first_picture_fetched_once(bytes, &movie.1);

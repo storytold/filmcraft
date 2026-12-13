@@ -102,16 +102,16 @@ fn selected_matrix(sources: &[ColorCodes]) -> Option<(Matrix, bool)> {
     sources.iter().find_map(|s| matrix_from_code(s.matrix).map(|matrix| (matrix, s.matrix == 10)))
 }
 
-/// The colour the stream states for itself: `config`, what the track's description says, or where
-/// that says nothing, what the first sample says. An H.264, HEVC or AV1 track can keep its
-/// parameter sets in its samples alone, where the decoder finds them.
+/// The colour the stream states for itself: what the first sample says, or where that says nothing or
+/// isn't read, `config`, what the track's description says. An H.264, HEVC or AV1 track can keep its
+/// parameter sets in its samples, and the decoder takes those over the description's.
 ///
-/// The sample is read only where the Dolby Vision `record` would otherwise give a colour that the
-/// `container` leaves unsaid, so no other file reads picture data when it opens. One still being
-/// fetched (`WouldBlock`) is an error: the open fails and is tried again once the bytes are there,
-/// instead of keeping the record's colour over what the stream says. One that can't be read says
-/// nothing, and neither does one whose `first_sample_size` is over [`MAX_SAMPLE_BYTES`]: it isn't
-/// read.
+/// The sample is read only where the Dolby Vision `record` would otherwise give a value that neither
+/// the `container` nor `config` states, so no other file reads picture data when it opens. One still
+/// being fetched (`WouldBlock`) is an error: the open fails and is tried again once the bytes are
+/// there, instead of keeping the record's colour over what the stream says. One that can't be read
+/// says nothing, and neither does one whose `first_sample_size` is over [`MAX_SAMPLE_BYTES`]: it
+/// isn't read.
 pub fn stated_by_stream(
     codec: &CodecConfig,
     container: Option<ColorCodes>,
@@ -121,13 +121,14 @@ pub fn stated_by_stream(
     first_sample: impl FnOnce() -> std::io::Result<Vec<u8>>,
 ) -> crate::Result<Option<ColorCodes>> {
     let in_band = matches!(codec, CodecConfig::Avc(_) | CodecConfig::Hevc(_) | CodecConfig::Av1(_));
-    if config.is_some() || !in_band || added_by_record(record, container.as_slice()).is_none() || first_sample_size > MAX_SAMPLE_BYTES {
+    let stated: Vec<ColorCodes> = [container, config].into_iter().flatten().collect();
+    if !in_band || added_by_record(record, &stated).is_none() || first_sample_size > MAX_SAMPLE_BYTES {
         return Ok(config);
     }
     match first_sample() {
-        Ok(sample) => Ok(from_first_sample(codec, &sample)),
+        Ok(sample) => Ok(from_first_sample(codec, &sample).or(config)),
         Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => Err(crate::CodecError::Container(e.to_string())),
-        Err(_) => Ok(None),
+        Err(_) => Ok(config),
     }
 }
 
