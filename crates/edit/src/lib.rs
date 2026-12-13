@@ -616,6 +616,27 @@ pub fn unlink_lone_copies(placed: &mut [(TrackId, TrackItem)]) {
     }
 }
 
+/// Clear the link of each clip of `placed` that no other clip of `placed` still in `seq` carries,
+/// and return the clips of `placed` still in `seq`, in order. Two placements on one track at one
+/// time overwrite each other (a pair pasted into a sequence with fewer tracks falls back to one
+/// track), so a link that [`unlink_lone_copies`] counted twice before placement can lose its
+/// other member.
+pub fn unlink_lone_placed(seq: &mut Sequence, placed: &[ClipId]) -> Vec<ClipId> {
+    let alive: Vec<ClipId> = placed.iter().copied().filter(|c| seq.find_item(*c).is_some()).collect();
+    let mut counts: HashMap<u64, usize> = HashMap::new();
+    for l in alive.iter().filter_map(|c| seq.find_item(*c).and_then(|(_, it)| it.link)) {
+        *counts.entry(l).or_default() += 1;
+    }
+    for c in &alive {
+        if let Some((_, it)) = seq.find_item_mut(*c)
+            && it.link.is_some_and(|l| counts.get(&l).copied().unwrap_or(0) < 2)
+        {
+            it.link = None;
+        }
+    }
+    alive
+}
+
 /// Copy items to (track, time) with overwrite or insert semantics, leaving the originals where
 /// they are (Option-drag). `moves`: (item, destination track, start of the copy). The copies get
 /// new ids; copies of linked clips are linked to each other, not to the originals, and the
@@ -654,6 +675,8 @@ pub fn copy_items(seq: &mut Sequence, moves: &[(ClipId, TrackId, Tick)], insert_
     // a copy whose linked partner is not copied is not linked
     unlink_lone_copies(&mut placed);
     let out = if insert_mode { insert(&mut work, placed, ctx)? } else { overwrite(&mut work, placed, ctx)? };
+    // a copy that another copy overwrote leaves its partner with nothing to follow
+    unlink_lone_placed(&mut work, &out);
     for (dest, mut tr) in carried {
         tr.id = TransitionId(ctx.alloc());
         tr.from = tr.from.and_then(|c| ids.get(&c).copied());

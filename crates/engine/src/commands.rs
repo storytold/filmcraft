@@ -545,7 +545,8 @@ fn move_clips(s: &mut Session, p: &Value) -> Result<Value> {
         s.edit_sequence(label, |q, ctx, st| {
             let destinations = prepare(q, ctx)?;
             let ids = edit::copy_items(q, &destinations, ins, ctx)?;
-            st.selection = ids.clone();
+            // a copy that another copy overwrote is not in the sequence to select
+            st.selection = ids.iter().copied().filter(|c| q.find_item(*c).is_some()).collect();
             st.transition_selection.clear();
             Ok(ids)
         })?
@@ -4427,6 +4428,8 @@ fn paste(s: &mut Session, insert: bool) -> Result<Value> {
         edit::unlink_lone_copies(&mut placements);
         let end = placements.iter().map(|p| p.1.end()).max().unwrap_or(at);
         let ids = if insert { edit::insert(q, placements, ctx)? } else { edit::overwrite(q, placements, ctx)? };
+        // clips pasted onto one track overwrite each other, so a survivor can lose its partner
+        let ids = edit::unlink_lone_placed(q, &ids);
         // the copied transitions go onto the pasted clips, on the track those clips landed on
         for (_, _, x) in &transitions {
             let from = x.from.and_then(|c| new_ids.get(&c).copied());
