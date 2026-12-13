@@ -3918,7 +3918,7 @@ fn build() -> Vec<CommandSpec> {
                     for entry in &mut applied {
                         let found = entry["clip"].as_u64().zip(entry["index"].as_u64()).and_then(|(c, i)| Some((q.find_item(ClipId(c))?.1, i as usize)));
                         if let Some((it, i)) = found {
-                            let notes: Vec<String> = filmcraft_render::deinterlace::instance_notes(&s.project, q, it, i).iter().map(|n| n.text()).collect();
+                            let notes: Vec<String> = crate::clip_ops::deinterlace_instance_notes(s, it, i).iter().map(|n| n.text()).collect();
                             entry["notes"] = json!(notes);
                         }
                     }
@@ -4143,14 +4143,14 @@ fn build() -> Vec<CommandSpec> {
                 });
                 if let Some(i) = deinterlace_at
                     && let Some(status) = crate::clip_ops::deinterlace_status(s, c)
-                    && let Some((q, it)) = s.active_sequence().and_then(|q| q.find_item(c).map(|(_, it)| (q, it)))
+                    && let Some(it) = s.active_sequence().and_then(|q| q.find_item(c).map(|(_, it)| it))
                 {
-                    use filmcraft_render::deinterlace::{EFFECT_ID, instance_notes, shows_param};
+                    use filmcraft_render::deinterlace::{EFFECT_ID, shows_param};
                     let first_enabled = it.effects.iter().position(|e| e.enabled && e.effect == EFFECT_ID);
                     // an enabled instance that another one precedes is not used: say so instead of what the clip does
                     let unused_instance = it.effects[i].enabled && first_enabled != Some(i);
                     out["notes"] = if unused_instance {
-                        json!(instance_notes(&s.project, q, it, i).iter().map(|n| n.text()).collect::<Vec<_>>())
+                        json!(crate::clip_ops::deinterlace_instance_notes(s, it, i).iter().map(|n| n.text()).collect::<Vec<_>>())
                     } else {
                         status["notes"].clone()
                     };

@@ -156,17 +156,27 @@ pub(super) fn insert_frame_hold_segment(s: &mut Session, p: &Value) -> Result<Va
     Ok(json!({"clip": id.0, "duration": dur.0}))
 }
 
+/// The original `item` reads, when the status can't tell its field order without it: the order is
+/// Auto and the project records none (a project saved before orders were recorded). Never asked for
+/// otherwise, and never when the project opens.
+fn deinterlace_opened(s: &Session, item: &TrackItem) -> Option<filmcraft_media::SharedSource> {
+    filmcraft_render::deinterlace::needs_opened_info(&s.project, item).then(|| s.media.full_res_source(&s.project, item.item, &*s.services)).flatten()
+}
+
+/// The notes to show for the Deinterlace instance `effect_index` of `item` in the active sequence
+/// ([`filmcraft_render::deinterlace::instance_notes`], with the opened original when it is needed).
+pub fn deinterlace_instance_notes(s: &Session, item: &TrackItem, effect_index: usize) -> Vec<filmcraft_render::deinterlace::Note> {
+    let Some(q) = s.active_sequence() else { return Vec::new() };
+    filmcraft_render::deinterlace::instance_notes(&s.project, q, item, effect_index, deinterlace_opened(s, item).as_ref().map(|o| o.info()))
+}
+
 /// What the deinterlacing source stage does for `clip` in the active sequence, for the results of the
 /// commands that change it and for the Effect Controls: whether it runs, where it comes from, the
 /// field order it uses (and whether that is a guess) and notes on what it can't do.
 pub fn deinterlace_status(s: &Session, clip: ClipId) -> Option<Value> {
     let q = s.active_sequence()?;
     let (_, item) = q.find_item(clip)?;
-    // A project saved before field orders were recorded has none: the file is asked, and only then
-    // (never when the project opens).
-    let opened =
-        filmcraft_render::deinterlace::needs_opened_info(&s.project, item).then(|| s.media.full_res_source(&s.project, item.item, &*s.services)).flatten();
-    let mut st = filmcraft_render::deinterlace::status(&s.project, q, item, opened.as_ref().map(|o| o.info()));
+    let mut st = filmcraft_render::deinterlace::status(&s.project, q, item, deinterlace_opened(s, item).as_ref().map(|o| o.info()));
     // the original is missing and its proxy is what the monitors show: the stage doesn't run there
     if st.active && s.media.proxy_standing_in(&s.project, item.item, &*s.services, true).is_some() {
         st.bypassed_for_proxy();

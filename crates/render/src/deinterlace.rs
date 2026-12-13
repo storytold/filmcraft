@@ -486,12 +486,12 @@ pub fn status(project: &Project, seq: &Sequence, item: &TrackItem, opened: Optio
 
 /// The notes to show for the Deinterlace instance at `effect_index` of `item`: the status's for the
 /// instance that is used (the first enabled one, see [`params_of`]), [`Note::NotUsed`] for any other
-/// enabled one, none for a disabled instance or another effect.
-pub fn instance_notes(project: &Project, seq: &Sequence, item: &TrackItem, effect_index: usize) -> Vec<Note> {
+/// enabled one, none for a disabled instance or another effect. `opened` as for [`status`].
+pub fn instance_notes(project: &Project, seq: &Sequence, item: &TrackItem, effect_index: usize, opened: Option<&MediaInfo>) -> Vec<Note> {
     match item.effects.get(effect_index) {
         Some(e) if e.enabled && e.effect == EFFECT_ID => {
             if item.effects.iter().position(|e| e.enabled && e.effect == EFFECT_ID) == Some(effect_index) {
-                status(project, seq, item).notes
+                status(project, seq, item, opened).notes
             } else {
                 vec![Note::NotUsed]
             }

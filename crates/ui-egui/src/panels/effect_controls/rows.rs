@@ -162,8 +162,7 @@ pub(crate) fn graph_key(clip: ClipId, idx: usize, pid: &str) -> String {
 /// What the Deinterlace instance `idx` of the clip `it` does (not nothing, so the user is told rather
 /// than left to guess).
 fn deinterlace_notes(app: &FilmcraftApp, it: &TrackItem, idx: usize) -> Vec<filmcraft_render::deinterlace::Note> {
-    let Some(seq) = app.session.active_sequence() else { return Vec::new() };
-    filmcraft_render::deinterlace::instance_notes(&app.session.project, seq, it, idx)
+    filmcraft_engine::clip_ops::deinterlace_instance_notes(&app.session, it, idx)
 }
 
 /// A note of Deinterlace's status, translated.
@@ -177,6 +176,9 @@ fn note_text(note: filmcraft_render::deinterlace::Note) -> String {
         Note::BeforeOtherEffects => tl!("Works on the clip's source frames, before other effects.").to_string(),
         Note::VideoClipsOnly => tl!("Deinterlace works on video clips only.").to_string(),
         Note::OrderFromMedia(f) => tlf!("Field order: {order} (from the media).", order = order(f)),
+        Note::OrderFromMediaReversed { media, used } => {
+            tlf!("Field order: {used} (Reverse Field Dominance; the media says {media}).", used = order(used), media = order(media))
+        }
         Note::OrderAssumed(f) => tlf!("Field order: {order} (assumed: the media does not say).", order = order(f)),
         Note::OrderProgressive(f) => tlf!("Field order: {order} (the media says it is progressive).", order = order(f)),
         Note::FieldRateSequenceRate => tl!("Field Rate has no effect: the sequence frame rate is not above the clip's.").to_string(),

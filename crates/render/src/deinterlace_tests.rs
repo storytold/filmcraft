@@ -540,7 +540,7 @@ fn field_rate_note_follows_the_sequence_rate() {
     effect(&mut p, seq, clip, "deinterlace", &[("output", 1)]);
     let notes = |p: &Project| {
         let s = p.sequence(seq).unwrap();
-        deinterlace::status(p, s, &s.find_item(clip).unwrap().1.clone()).notes
+        deinterlace::status(p, s, &s.find_item(clip).unwrap().1.clone(), None).notes
     };
     assert!(notes(&p).contains(&Note::FieldRateSequenceRate), "24 fps over 24 fps media");
     // a sequence running twice as fast shows both fields
@@ -603,7 +603,7 @@ fn only_the_first_enabled_deinterlace_effect_is_used() {
     let at: Vec<usize> = item(&mut p, seq, clip).effects.iter().enumerate().filter(|(_, e)| e.effect == "deinterlace").map(|(i, _)| i).collect();
     let notes = |p: &Project, i: usize| {
         let s = p.sequence(seq).unwrap();
-        deinterlace::instance_notes(p, s, s.find_item(clip).unwrap().1, i)
+        deinterlace::instance_notes(p, s, s.find_item(clip).unwrap().1, i, None)
     };
     assert!(notes(&p, at[0]).iter().any(|n| matches!(n, Note::OrderFromMedia(_))), "the first reports what the clip does");
     assert_eq!(notes(&p, at[1]), vec![Note::NotUsed]);
