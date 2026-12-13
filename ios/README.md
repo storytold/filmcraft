@@ -7,24 +7,8 @@ Metal and sound through AVAudioEngine.
 
 ## Build on a Mac
 
-Needs Xcode 26, Rust (rustup) and XcodeGen.
-
-1. Install the tools:
-   ```sh
-   curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
-   rustup target add aarch64-apple-ios aarch64-apple-ios-sim
-   brew install xcodegen
-   ```
-2. Generate the Xcode project:
-   ```sh
-   cd ios
-   xcodegen
-   open FilmCraftPad.xcodeproj
-   ```
-3. In Xcode, select the FilmCraftPad target, then Signing & Capabilities, and pick your team.
-4. Build and run on your iPad. The first build compiles the engine (several minutes); the
-   pre-build phase runs `scripts/build-rust.sh`, which builds `libfilmcraft_ios.a` for the device
-   or the simulator.
+The steps are in the main [README](../README.md#build-it). The Xcode pre-build phase runs
+`scripts/build-rust.sh`, which builds `libfilmcraft_ios.a` for the device or the simulator.
 
 Free Personal Teams can't use the extended virtual addressing capability, so the project leaves
 it out. If Xcode also refuses `increased-memory-limit`, remove that line from `project.yml` and run
