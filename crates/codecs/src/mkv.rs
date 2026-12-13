@@ -17,6 +17,7 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
+use craft_media::dolby_vision::DolbyVisionSummary;
 use filmcraft_color::{ColorInfo, Transfer};
 use filmcraft_frame::{AudioBuffer, VideoFrame};
 use filmcraft_isobmff::{AvcConfig, CodecConfig, FourCc, HevcConfig, PcmConfig, SampleEntry, VpcConfig};
@@ -447,9 +448,19 @@ fn hdr_metadata(c: &filmcraft_matroska::Color) -> Option<filmcraft_color::HdrMet
 
 /// Colour of a video track: the `Colour` element wins; what it leaves unspecified, or all of it
 /// when there is none, comes from the stream's own description (the SPS VUI in an `avcC` /
-/// `hvcC`, the sequence header in an `av1C`); the rest defaults by frame size, as the second value
-/// says. The flag says whether `Colour` signals anything that overrides the decoder.
-fn color_of(v: &filmcraft_matroska::VideoInfo, w: u32, h: u32, stream: Option<ColorCodes>) -> (ColorInfo, filmcraft_color::ColorAssumed, bool) {
+/// `hvcC`, the sequence header in an `av1C`, or either in the first block, read with `first_sample`:
+/// [`crate::stream_color::stated_by_stream`]), then from the base layer that the Dolby Vision record
+/// `dolby_vision` names; the rest defaults by frame size, as the second value says. The flag says
+/// whether `Colour` or the record signals anything that overrides the decoder.
+fn color_of(
+    v: &filmcraft_matroska::VideoInfo,
+    w: u32,
+    h: u32,
+    entry: Option<&filmcraft_isobmff::SampleEntry>,
+    dolby_vision: Option<DolbyVisionSummary>,
+    first_sample_size: u64,
+    first_sample: impl FnOnce() -> std::io::Result<Vec<u8>>,
+) -> crate::Result<(ColorInfo, filmcraft_color::ColorAssumed, bool)> {
     // H.273 code points; `Range`: 1 broadcast (limited), 2 full, 0 / 3 not signalled here
     let code = |c: Option<u64>| c.unwrap_or(2);
     let container = v.color.as_ref().map(|col| {
@@ -462,8 +473,20 @@ fn color_of(v: &filmcraft_matroska::VideoInfo, w: u32, h: u32, stream: Option<Co
     });
     let explicit = container
         .is_some_and(|c| crate::stream_color::matrix_from_code(c.matrix).is_some() || Transfer::from_code(c.transfer).is_some() || c.full_range == Some(true));
-    let sources: Vec<ColorCodes> = [container, stream].into_iter().flatten().collect();
-    (crate::stream_color::resolve(w, h, &sources), crate::stream_color::assumed(&sources), explicit)
+    let stream = match entry.map(|e| &e.codec) {
+        Some(codec) => crate::stream_color::stated_by_stream(
+            codec,
+            container,
+            crate::stream_color::from_codec_config(codec),
+            dolby_vision,
+            first_sample_size,
+            first_sample,
+        )?,
+        None => None,
+    };
+    let mut sources: Vec<ColorCodes> = [container, stream].into_iter().flatten().collect();
+    let explicit = crate::stream_color::add_base_layer(&mut sources, dolby_vision) || explicit;
+    Ok((crate::stream_color::resolve(w, h, &sources), crate::stream_color::assumed(&sources), explicit))
 }
 
 fn codec_label(c: &Codec) -> String {
@@ -552,7 +575,7 @@ impl MkvSource {
         let mut ventry = None;
         // display rotation from the track's Projection (portrait phone video is stored landscape)
         let rotation = vtrack.and_then(|i| file.tracks[i].video.as_ref()).and_then(|v| v.display_rotation()).unwrap_or(0);
-        let video = vtrack.map(|i| {
+        let video = vtrack.map(|i| -> crate::Result<VideoStreamInfo> {
             let t = &file.tracks[i];
             let v = t.video.clone().unwrap_or_default();
             let (w, h) = (v.pixel_width, v.pixel_height);
@@ -571,14 +594,22 @@ impl MkvSource {
                 }
             };
             ventry = sample_entry(&t.codec, &t.codec_private, t.video.as_ref(), w as u16, h as u16);
-            let (color, assumed, explicit) = color_of(&v, w, h, ventry.as_ref().and_then(|e| crate::stream_color::from_codec_config(&e.codec)));
+            // as the decoder gets it: lacing split, stripped headers put back
+            let first_sample_size = t.sample_size(0).unwrap_or(0);
+            let first_sample = || {
+                file.read_sample(&bytes, i, 0).map_err(|e| match e {
+                    filmcraft_matroska::Error::Io(e) => e,
+                    e => std::io::Error::other(e.to_string()),
+                })
+            };
+            let (color, assumed, explicit) = color_of(&v, w, h, ventry.as_ref(), t.dolby_vision, first_sample_size, first_sample)?;
             if explicit {
                 explicit_color = Some(color);
             }
             let secs = duration.seconds();
             let bitrate = (secs > 0.0).then(|| (t.samples.iter().map(|s| s.size as u64).sum::<u64>() as f64 * 8.0 / secs) as u64);
             let ((w, h), par) = if rotation % 2 == 1 { ((h, w), (v.pixel_aspect().1, v.pixel_aspect().0)) } else { ((w, h), v.pixel_aspect()) };
-            VideoStreamInfo {
+            Ok(VideoStreamInfo {
                 width: w,
                 height: h,
                 frame_rate: rate,
@@ -594,8 +625,9 @@ impl MkvSource {
                 // tracks that hold no blocks
                 dolby_vision: t.dolby_vision,
                 dolby_vision_switches: false,
-            }
+            })
         });
+        let video = video.transpose()?;
         let audio_streams: Vec<AudioStreamInfo> = atracks.iter().filter_map(|&i| file.tracks.get(i)).filter_map(audio_info).collect();
         let info = MediaInfo {
             name: name.to_string(),

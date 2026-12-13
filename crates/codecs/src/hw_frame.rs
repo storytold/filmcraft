@@ -54,17 +54,18 @@ pub struct FrameStreamInfo {
     primaries: Option<Primaries>,
 }
 
-/// The OBUs of a low-overhead AV1 sample: `(type, payload)`, stopping at the first malformed one.
-pub(crate) fn obus(data: &[u8]) -> Vec<(u8, &[u8])> {
-    let mut out = Vec::new();
+/// The OBUs of a low-overhead AV1 sample one at a time, `(type, payload)`, up to the first malformed
+/// one. A list of them could be many times a damaged sample's size.
+fn obus(data: &[u8]) -> impl Iterator<Item = (u8, &[u8])> {
     let mut pos = 0usize;
-    while let Some(&h) = data.get(pos) {
+    std::iter::from_fn(move || {
+        let h = *data.get(pos)?;
         let (obu_type, ext, has_size) = ((h >> 3) & 0xf, h & 4 != 0, h & 2 != 0);
         let mut p = pos + 1 + usize::from(ext);
         let size = if has_size {
             let (mut v, mut shift, mut n) = (0usize, 0u32, 0usize);
             loop {
-                let Some(&b) = data.get(p + n) else { return out };
+                let b = *data.get(p + n)?;
                 v |= usize::from(b & 0x7f).checked_shl(shift).unwrap_or(0);
                 n += 1;
                 if b & 0x80 == 0 || n >= 8 {
@@ -77,11 +78,15 @@ pub(crate) fn obus(data: &[u8]) -> Vec<(u8, &[u8])> {
         } else {
             data.len().saturating_sub(p)
         };
-        let Some(payload) = data.get(p..p.saturating_add(size)) else { return out };
-        out.push((obu_type, payload));
+        let payload = data.get(p..p.saturating_add(size))?;
         pos = p + size;
-    }
-    out
+        Some((obu_type, payload))
+    })
+}
+
+/// The payload of the first sequence header OBU (type 1) in `data`.
+pub(crate) fn sequence_header(data: &[u8]) -> Option<&[u8]> {
+    obus(data).find(|(t, _)| *t == 1).map(|(_, p)| p)
 }
 
 /// What an AV1 sequence header fixes about the pictures: profile, maximum size and the colour
@@ -186,8 +191,7 @@ impl FrameStreamInfo {
     }
 
     fn from_av1(c: &filmcraft_isobmff::Av1Config, entry_size: (u32, u32)) -> Result<Self> {
-        let seq =
-            obus(&c.config_obus).into_iter().find(|(t, _)| *t == 1).map(|(_, p)| p).ok_or_else(|| CodecError::Decode("av1C has no sequence header".into()))?;
+        let seq = sequence_header(&c.config_obus).ok_or_else(|| CodecError::Decode("av1C has no sequence header".into()))?;
         let h = craft_video::av1::decode::SequenceHeader::parse(seq).map_err(|e| CodecError::Decode(e.to_string()))?;
         let size = (h.max_frame_width, h.max_frame_height);
         if entry_size != (0, 0) && entry_size != size {
@@ -218,7 +222,7 @@ impl FrameStreamInfo {
 
     /// Whether `sample` has a sequence header OBU of its own (AV1).
     pub fn carries_sequence_header(&self, sample: &[u8]) -> bool {
-        self.codec == FrameCodec::Av1 && obus(sample).iter().any(|(t, _)| *t == 1)
+        self.codec == FrameCodec::Av1 && sequence_header(sample).is_some()
     }
 
     /// A description made by hand (tests of what a backend declines).
@@ -264,7 +268,7 @@ impl FrameStreamInfo {
                 })
             }
             FrameCodec::Av1 => {
-                let seq = obus(sample).into_iter().find(|(t, _)| *t == 1).map(|(_, p)| p)?;
+                let seq = sequence_header(sample)?;
                 let h = craft_video::av1::decode::SequenceHeader::parse(seq).ok()?;
                 let cc = &h.color;
                 let size = (h.max_frame_width, h.max_frame_height);
@@ -283,7 +287,7 @@ impl FrameStreamInfo {
             // Only what the picture format depends on counts: encoders such as SVT-AV1 put a
             // provisional sequence header in `av1C` whose coding tool flags (CDEF, restoration,
             // warped motion…) differ from the in-band one, and decoders follow the in-band one.
-            FrameCodec::Av1 => obus(sample).into_iter().any(|(t, p)| t == 1 && self.sequence_header.as_deref().is_none_or(|s| av1_format(s) != av1_format(p))),
+            FrameCodec::Av1 => obus(sample).any(|(t, p)| t == 1 && self.sequence_header.as_deref().is_none_or(|s| av1_format(s) != av1_format(p))),
             FrameCodec::Vp9 => {
                 self.picture_params(sample).is_some_and(|p| p.size != self.size || p.bit_depth != self.bit_depth || p.subsampling != self.subsampling)
             }
