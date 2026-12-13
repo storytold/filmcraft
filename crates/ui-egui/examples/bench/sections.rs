@@ -410,6 +410,8 @@ impl Ui {
             let _ = self.harness.ctx.tessellate(out.shapes.clone(), out.pixels_per_point);
         }
         let cost = cpu.zip(process_cpu_time()).map(|(a, b)| ms(b.saturating_sub(a)));
+        // RawInput retains explicit time across steps. Resume the harness clock after warm-up.
+        self.harness.input_mut().time = None;
         self.harness.ctx.set_request_repaint_callback(|_| {});
         let final_stats = self.harness.state().frames.stats();
         json!({"jobs":final_stats.jobs-initial.jobs,"queued":final_stats.request_misses-initial.request_misses,"source_ms":final_stats.source_ms-initial.source_ms,"elapsed_ms":ms(start.elapsed()),"frames":frames,"immediate":immediate,"process_cpu_ms":cost})
