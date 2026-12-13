@@ -294,11 +294,44 @@ fn finished_title_style_survives_moving_the_playhead_earlier() {
 }
 
 #[test]
+fn switching_sequence_tabs_remembers_the_last_selected_title() {
+    let mut s = Session::default();
+    let main = filmcraft_project::ItemId(
+        s.execute("file.newSequence", json!({"name": "Titles", "fps": 24, "width": 1920, "height": 1080, "video": 1, "audio": 1})).unwrap()["sequence"]
+            .as_u64()
+            .unwrap(),
+    );
+    let first = s.execute("graphics.newText", json!({"text": "First", "size": 100, "seconds": 5})).unwrap();
+    let first = ClipId(first["clip"].as_u64().unwrap());
+    s.execute("graphics.selectLayer", json!({"clip": first.0, "layers": [0]})).unwrap();
+    s.execute("edit.deselectAll", json!({})).unwrap();
+
+    let other = filmcraft_project::ItemId(
+        s.execute("file.newSequence", json!({"name": "Other", "fps": 24, "width": 1920, "height": 1080, "video": 1, "audio": 1})).unwrap()["sequence"]
+            .as_u64()
+            .unwrap(),
+    );
+    s.execute("sequence.open", json!({"item": main.0})).unwrap();
+    let second = s.execute("graphics.newText", json!({"text": "Latest", "size": 156, "time": Tick::from_seconds_f64(20.0).0, "seconds": 5})).unwrap();
+    let second = ClipId(second["clip"].as_u64().unwrap());
+    s.execute("graphics.selectLayer", json!({"clip": second.0, "layers": [0]})).unwrap();
+    s.execute("playhead.set", json!({"time": Tick::from_seconds_f64(22.0).0})).unwrap();
+
+    s.execute("sequence.open", json!({"item": other.0})).unwrap();
+    s.execute("sequence.open", json!({"item": main.0})).unwrap();
+    let fresh = s.execute("graphics.newText", json!({"text": "Fresh", "newClip": true})).unwrap();
+    let fresh = ClipId(fresh["clip"].as_u64().unwrap());
+    let LayerContent::Text(text) = &layers(&s, fresh)[0].content else { panic!() };
+    assert_eq!(text.size, 156.0, "the title selected before switching tabs is the remembered style");
+}
+
+#[test]
 fn whole_title_character_style_becomes_the_next_titles_base_style() {
     let mut s = Session::default();
     s.execute("file.newSequence", json!({"name": "Titles", "fps": 24, "width": 1920, "height": 1080, "video": 1, "audio": 1})).unwrap();
     let first = s.execute("graphics.newText", json!({"text": "Source", "seconds": 5})).unwrap();
     let source = ClipId(first["clip"].as_u64().unwrap());
+    s.execute("graphics.set", json!({"clip": source.0, "props": {"fill_kind": "linear gradient"}})).unwrap();
     s.execute("graphics.setCharStyle", json!({"clip": source.0, "style": {"color": "#ff0000", "size": 156}})).unwrap();
     s.execute("edit.deselectAll", json!({})).unwrap();
 
@@ -308,6 +341,7 @@ fn whole_title_character_style_becomes_the_next_titles_base_style() {
     let effect = item.effects.iter().find(|effect| effect.effect == "graphic_text").unwrap();
     assert_eq!(effect.params["size"].value, filmcraft_project::ParamValue::Float(156.0));
     assert_eq!(effect.params["fill_color"].value, filmcraft_project::ParamValue::Color([1.0, 0.0, 0.0, 1.0]));
+    assert_eq!(effect.params["fill_kind"].value, filmcraft_project::ParamValue::Choice(0));
     assert!(effect.layer.as_deref().is_none_or(|layer| layer.runs.is_empty()), "the source character ranges are not copied");
 }
 

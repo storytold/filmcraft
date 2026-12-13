@@ -207,7 +207,10 @@ fn promote_uniform_char_style(from: &EffectInstance, into: &mut EffectInstance) 
     set("font", font.map(ParamValue::Text));
     set("font_style", font_style.map(ParamValue::Text));
     set("size", size.map(|v| ParamValue::Float(v as f64)));
-    set("fill_color", fill.map(ParamValue::Color));
+    if let Some(fill) = fill {
+        set("fill_color", Some(ParamValue::Color(fill)));
+        set("fill_kind", Some(ParamValue::Choice(0)));
+    }
     set("stroke", stroke.map(ParamValue::Bool));
     set("stroke_color", stroke_color.map(ParamValue::Color));
     set("stroke2_color", stroke2_color.map(ParamValue::Color));
