@@ -51,6 +51,11 @@ pub use image::Image;
 /// Resolves project items to media sources (the engine owns the media pool).
 pub trait SourceProvider: Sync {
     fn source(&self, item: ItemId) -> Option<SharedSource>;
+    /// The item's source at full resolution, never a proxy: what a stage that works on the real
+    /// rows (deinterlacing) reads. Providers with no proxies need not override it.
+    fn full_res_source(&self, item: ItemId) -> Option<SharedSource> {
+        self.source(item)
+    }
 }
 
 impl<F: Fn(ItemId) -> Option<SharedSource> + Sync> SourceProvider for F {
@@ -712,8 +717,9 @@ fn media_frame(
     want: f32,
     src_size: (u32, u32),
 ) -> Option<(SharedSource, Arc<VideoFrame>, usize)> {
-    let src = sources.source(item.item)?;
+    // A deinterlaced clip is read at full resolution: a proxy has half the rows, and its fields are gone
     let stage = deinterlace::stage_for(project, item);
+    let src = if stage.is_some() { sources.full_res_source(item.item)? } else { sources.source(item.item)? };
     let frame = deinterlace::fetch(&src, video_source_time(item, t, src.info().frame_rate()), want, stage.as_ref()).ok()?;
     let n = decimation(frame.width as f32, src_size.0 as f32 * want);
     Some((src, frame, n))

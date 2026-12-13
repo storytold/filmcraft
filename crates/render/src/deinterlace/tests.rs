@@ -228,3 +228,57 @@ fn reverse_field_dominance_turns_only_auto_around() {
     assert!(dominant_field(None, Some(Progressive), false).1);
     assert!(dominant_field(None, None, false).1);
 }
+
+/// A 4:4:4 frame with constant luma and Cr whose Cb has a bar at `x0` in the even rows and at
+/// `x0 + k` in the odd rows (a coloured edge that moves with no luma change).
+fn chroma_only_motion(x0: usize, k: usize) -> VideoFrame {
+    let n = W * H;
+    let cb: Vec<u8> = (0..n)
+        .map(|i| {
+            let (x, y) = (i % W, i / W);
+            let bar = if y.is_multiple_of(2) { x0 } else { x0 + k };
+            if (bar..bar + 3).contains(&x) { 230 } else { 100 }
+        })
+        .collect();
+    VideoFrame {
+        width: W as u32,
+        height: H as u32,
+        data: PixelData::Yuv8 { planes: [Arc::new(vec![90; n]), Arc::new(cb), Arc::new(vec![128; n])], chroma: Chroma::C444, alpha: None },
+        color: filmcraft_color::ColorInfo::REC709,
+        par: (1, 1),
+        pts: Tick::ZERO,
+    }
+}
+
+fn cb_plane(f: &VideoFrame) -> &[u8] {
+    match &f.data {
+        PixelData::Yuv8 { planes, .. } => planes[1].as_slice(),
+        _ => &[],
+    }
+}
+
+fn cb_comb(f: &VideoFrame) -> f32 {
+    let l = cb_plane(f);
+    let mut sum = 0.0;
+    for y in 1..H - 1 {
+        for x in 0..W {
+            let (a, c, b) = (f32::from(l[(y - 1) * W + x]), f32::from(l[y * W + x]), f32::from(l[(y + 1) * W + x]));
+            sum += (c - (a + b) / 2.0).abs();
+        }
+    }
+    sum / ((H - 2) * W) as f32
+}
+
+#[test]
+fn motion_adaptive_rebuilds_chroma_that_moves_while_luma_is_still() {
+    let f = chroma_only_motion(10, 6);
+    let before = cb_comb(&f);
+    assert!(before > 10.0, "the synthetic frame combs in Cb: {before}");
+    let out = deinterlace(&f, None, None, settings(Method::MotionAdaptive, Field::Upper));
+    // luma is still everywhere, yet the moving Cb is no longer left woven
+    assert!(cb_comb(&out) < before * 0.5, "{} against {before}", cb_comb(&out));
+    // with luma and chroma both still nothing is rebuilt
+    let still = chroma_only_motion(10, 0);
+    let out = deinterlace(&still, None, None, settings(Method::MotionAdaptive, Field::Upper));
+    assert_eq!(cb_plane(&out), cb_plane(&still));
+}

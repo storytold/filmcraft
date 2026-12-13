@@ -1177,16 +1177,16 @@ impl PoolProvider {
             })
             .collect()
     }
-}
 
-impl filmcraft_render::SourceProvider for PoolProvider {
-    fn source(&self, item: ItemId) -> Option<SharedSource> {
+    /// The source of `item`: the proxy when proxies are on, unless `full` asks for the original
+    /// (or this provider is a full-resolution one). Records the item as used, as every reader does.
+    fn source_at(&self, item: ItemId, full: bool) -> Option<SharedSource> {
         let media = self.project.resolve_media(item).map(|(media, _, _)| media);
         let own = media.and_then(|media| self.own_copy(media));
         let shared = own.is_none();
         let src = match own {
             Some(copy) => Some(copy.source),
-            None if self.full_res => self.pool.full_res_source(&self.project, item, &*self.services),
+            None if self.full_res || full => self.pool.full_res_source(&self.project, item, &*self.services),
             None => self.pool.source_for(&self.project, item, &*self.services),
         };
         if let (Some(used), Some(media)) = (&self.used, media) {
@@ -1197,6 +1197,15 @@ impl filmcraft_render::SourceProvider for PoolProvider {
             }
         }
         src
+    }
+}
+
+impl filmcraft_render::SourceProvider for PoolProvider {
+    fn source(&self, item: ItemId) -> Option<SharedSource> {
+        self.source_at(item, false)
+    }
+    fn full_res_source(&self, item: ItemId) -> Option<SharedSource> {
+        self.source_at(item, true)
     }
 }
 

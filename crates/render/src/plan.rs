@@ -596,7 +596,9 @@ fn push_item(sc: Scene, item: &TrackItem, extra_opacity: f32, blend: Option<Blen
         return true;
     }
     if let Some(chain) = gpu_chain(project, item, opts) {
-        let Some(src) = sources.source(item.item) else { return false };
+        // A deinterlaced clip is read at full resolution: a proxy has half the rows, and its fields are gone
+        let stage = crate::deinterlace::stage_for(project, item);
+        let Some(src) = (if stage.is_some() { sources.full_res_source(item.item) } else { sources.source(item.item) }) else { return false };
         let Some(size) = crate::source_size(project, item.item) else { return false };
         let motion = motion_matrix(seq, item, size, crate::source_par(project, item.item), mt);
         let lin = ((motion.a * motion.a + motion.b * motion.b).sqrt()).max((motion.c * motion.c + motion.d * motion.d).sqrt());
@@ -604,7 +606,6 @@ fn push_item(sc: Scene, item: &TrackItem, extra_opacity: f32, blend: Option<Blen
         let time = crate::video_source_time(item, t, src.info().frame_rate());
         // The GPU turns the frame as decoded, the container's display rotation folded into the
         // layer's matrix or its effect stage: turning a 4K frame on the CPU is too slow to play (#3467).
-        let stage = crate::deinterlace::stage_for(project, item);
         // Deinterlacing reads the picture's planes on the CPU: a picture resident on the device only without it
         let resident = caps.resident_nv12 && !filmcraft_media::cancel::draft() && stage.is_none();
         let request = FrameRequest { time, scale: want };

@@ -150,3 +150,60 @@ fn reverse_field_dominance_flips_auto() {
     always_deinterlace(&mut q, qseq, qclip, false);
     assert_eq!(render(&q, qseq, 1.0, &qmap).px, reversed.px);
 }
+
+/// A proxy: half the size, flat grey, with none of the original's fields.
+struct Proxy {
+    info: filmcraft_media::MediaInfo,
+}
+
+impl MediaSource for Proxy {
+    fn info(&self) -> &filmcraft_media::MediaInfo {
+        &self.info
+    }
+    fn video_frame(&self, _req: FrameRequest) -> filmcraft_media::Result<Arc<VideoFrame>> {
+        let (w, h) = (W / 2, H / 2);
+        Ok(Arc::new(VideoFrame {
+            width: w as u32,
+            height: h as u32,
+            data: PixelData::Yuv8 {
+                planes: [Arc::new(vec![128; w * h]), Arc::new(vec![128; w * h / 4]), Arc::new(vec![128; w * h / 4])],
+                chroma: Chroma::C420,
+                alpha: None,
+            },
+            color: filmcraft_color::ColorInfo::REC709,
+            par: (1, 1),
+            pts: Tick::ZERO,
+        }))
+    }
+    fn audio(&self, _start: i64, _frames: usize, _rate: u32) -> filmcraft_media::Result<filmcraft_frame::AudioBuffer> {
+        Err(filmcraft_media::MediaError::NoStream("audio"))
+    }
+}
+
+/// Proxies on: `source` is the proxy, `full_res_source` the original.
+struct WithProxies {
+    full: SourceMap,
+    proxy: SharedSource,
+}
+
+impl SourceProvider for WithProxies {
+    fn source(&self, _item: ItemId) -> Option<SharedSource> {
+        Some(self.proxy.clone())
+    }
+    fn full_res_source(&self, item: ItemId) -> Option<SharedSource> {
+        self.full.source(item)
+    }
+}
+
+#[test]
+fn deinterlaced_clips_read_the_original_not_the_proxy() {
+    let (mut p, seq, clip, map) = setup(Some(FieldOrder::UpperFirst));
+    let info = map.0.values().next().unwrap().info().clone();
+    let provider = WithProxies { full: map, proxy: Arc::new(Proxy { info }) };
+    let at = |p: &Project, provider: &dyn SourceProvider| render_sequence(p, seq, Tick(1000), RenderOptions::default(), provider);
+    // without a stage the clip reads what `source` gives: the proxy
+    assert_ne!(at(&p, &provider).px, at(&p, &provider.full).px);
+    always_deinterlace(&mut p, seq, clip, false);
+    // with one, the picture is the original's, deinterlaced
+    assert_eq!(at(&p, &provider).px, at(&p, &provider.full).px);
+}

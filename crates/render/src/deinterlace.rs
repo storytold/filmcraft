@@ -22,7 +22,9 @@
 //!   the frame is kept (weave); where it moves, that field belongs to another instant and the sample
 //!   is rebuilt as in Edge Interpolation. The motion of a missing sample is the larger of the change
 //!   between the previous and the next frame at that row and the comb of the current frame
-//!   (distance from the row's vertical neighbours' mean, less their own difference).
+//!   (distance from the row's vertical neighbours' mean, less their own difference). A chroma
+//!   sample also takes the motion measured on the chroma planes themselves, so a coloured edge that
+//!   moves without a change of luma is rebuilt too.
 
 use std::sync::Arc;
 
@@ -481,13 +483,12 @@ fn weight(m: f32, s: f32) -> f32 {
     if s <= 0.0 { 1.0 } else { ((m - s) / s).clamp(0.0, 1.0) }
 }
 
-/// The weights of a plane that is the luma plane shrunk by the shifts `(sx, sy)`: each sample takes
+/// The motion of a plane that is the luma plane shrunk by the shifts `(sx, sy)`: each sample takes
 /// the mean motion of the luma samples it covers (on the rows of its own field when the rows are
-/// halved), then the weight of that.
-fn weights(motion: &[f32], luma: (usize, usize), plane: (usize, usize), shifts: (u32, u32), threshold: f32) -> Vec<f32> {
+/// halved).
+fn resampled_motion(motion: &[f32], luma: (usize, usize), plane: (usize, usize), shifts: (u32, u32)) -> Vec<f32> {
     let (w, h) = luma;
     let (pw, ph) = plane;
-    let s = threshold / 100.0;
     let mut out = vec![0.0f32; pw * ph];
     if pw == 0 || ph == 0 || w == 0 || h == 0 {
         return out;
@@ -509,10 +510,16 @@ fn weights(motion: &[f32], luma: (usize, usize), plane: (usize, usize), shifts: 
                     n += 1;
                 }
             }
-            *o = if n == 0 { 0.0 } else { weight(sum / n as f32, s) };
+            *o = if n == 0 { 0.0 } else { sum / n as f32 };
         }
     });
     out
+}
+
+/// The weight of each sample for its motion and the threshold (percent).
+fn weights(motion: &[f32], threshold: f32) -> Vec<f32> {
+    let s = threshold / 100.0;
+    motion.iter().map(|&m| weight(m, s)).collect()
 }
 
 /// Deinterlace `cur` as `settings` say. `prev` and `next` are the frames before and after it in the
@@ -603,7 +610,7 @@ fn packed<T: Sample>(cur: &Arc<Vec<T>>, prev: Option<Arc<Vec<T>>>, next: Option<
     }
     let planes = Planes { cur: cur.as_slice(), prev: sized(&prev, g), next: sized(&next, g) };
     let mode = mode_of(s.method);
-    let alpha = (mode == Mode::Adaptive).then(|| weights(&motion_map(&planes, g, s.keep), (w, h), (w, h), (0, 0), s.threshold));
+    let alpha = (mode == Mode::Adaptive).then(|| weights(&motion_map(&planes, g, s.keep), s.threshold));
     Some(rebuild(&planes, g, mode, s.keep, alpha.as_deref()))
 }
 
@@ -619,7 +626,7 @@ struct YuvIn<T> {
 }
 
 /// A planar Y'CbCr picture: luma and alpha at full size, chroma at its own. The motion is measured
-/// on luma and shared with the planes at their positions.
+/// on luma and shared with the chroma planes at their positions, which add their own.
 fn yuv<T: Sample>(input: YuvIn<T>, (w, h): (usize, usize), shifts: (u32, u32), max: f32, s: Settings) -> Option<YuvOut<T>> {
     let (cw, ch) = (w.div_ceil(1 << shifts.0), h.div_ceil(1 << shifts.1));
     let luma = Geo { w, h, ch: 1, cost_ch: 1, reach: 2, max };
@@ -632,7 +639,15 @@ fn yuv<T: Sample>(input: YuvIn<T>, (w, h): (usize, usize), shifts: (u32, u32), m
     let mode = mode_of(s.method);
     let (luma_weights, chroma_weights) = if mode == Mode::Adaptive {
         let motion = motion_map(&plane(0), luma, s.keep);
-        (Some(weights(&motion, (w, h), (w, h), (0, 0), s.threshold)), Some(weights(&motion, (w, h), (cw, ch), shifts, s.threshold)))
+        // A chroma sample moves where the luma around it moves, or where the chroma planes themselves
+        // do: a coloured edge can move with no luminance step (the larger of Cb and Cr counts).
+        let mut shared = resampled_motion(&motion, (w, h), (cw, ch), shifts);
+        for i in [1, 2] {
+            for (m, own) in shared.iter_mut().zip(motion_map(&plane(i), chroma, s.keep)) {
+                *m = m.max(own);
+            }
+        }
+        (Some(weights(&motion, s.threshold)), Some(weights(&shared, s.threshold)))
     } else {
         (None, None)
     };
