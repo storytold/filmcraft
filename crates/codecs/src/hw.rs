@@ -225,6 +225,10 @@ macro_rules! fields_eq {
     };
 }
 
+/// H.264 SPS tables by id, for PPS parsing: (configured sets only, configured sets with the
+/// sample's own SPSs over them). Built once per `parameters_changed` call.
+type H264SpsTables = (Vec<Option<craft_video::h264::decode::params::Sps>>, Vec<Option<craft_video::h264::decode::params::Sps>>);
+
 impl NalStreamInfo {
     /// Whether `sample` carries a parameter set that differs from the configured ones in a
     /// field decoding depends on. Byte equality is only the fast path: capture muxers repeat
@@ -232,24 +236,45 @@ impl NalStreamInfo {
     /// that alone must not retire hardware decoding for the whole stream.
     fn parameters_changed(&self, sample: &[u8]) -> bool {
         let configured: HashSet<&[u8]> = self.parameter_sets.iter().map(|p| without_trailing_zeros(p)).collect();
-        // Split the sample once: a sample with many byte-distinct PPS NALs must not rescan
-        // (and re-split) the whole sample for each of them.
+        // Split the sample once, and (for H.264) build the SPS tables once: a sample with
+        // many byte-distinct PPS NALs must not rescan the sample or rebuild the tables for
+        // each of them.
         let nals: Vec<&[u8]> = self.nals(sample).into_iter().map(without_trailing_zeros).collect();
+        let tables = (self.codec == NalCodec::H264).then(|| self.h264_sps_tables(&nals));
         let mut checked = HashSet::new();
         nals.iter().copied().any(|n| {
             n.first().is_some_and(|&h| self.is_parameter_set(self.nal_type(h)))
                 && checked.insert(n)
                 && !configured.contains(n)
-                && !self.same_parameters(n, &nals)
+                && !self.same_parameters(n, tables.as_ref())
         })
+    }
+
+    /// The SPS tables an H.264 PPS parses against: the configured sets alone, and the
+    /// configured sets with the sample's own SPSs over them (for the in-band PPS).
+    fn h264_sps_tables(&self, sample_nals: &[&[u8]]) -> H264SpsTables {
+        type H264Sps = craft_video::h264::decode::params::Sps;
+        let parse_sps = |n: &[u8]| param_rbsp(n, 1).and_then(|r| H264Sps::parse(&r).ok());
+        let table = |extra: &[&[u8]]| -> Vec<Option<H264Sps>> {
+            let mut table: Vec<Option<H264Sps>> = vec![None; 32];
+            for n in self.sets_of_type(7).chain(extra.iter().copied()) {
+                if let Some(s) = parse_sps(n) {
+                    let id = s.id as usize;
+                    table[id] = Some(s);
+                }
+            }
+            table
+        };
+        let inband_sps: Vec<&[u8]> = sample_nals.iter().copied().filter(|n| n.first().is_some_and(|&h| h & 0x1f == 7)).collect();
+        (table(&[]), table(&inband_sps))
     }
 
     /// Whether the in-band set `nal` (not byte-equal to any configured set) parses to the same
     /// decoding-relevant parameters as the configured set of the same kind and id. Anything
     /// unparsable counts as changed, so doubt keeps the software fallback.
-    fn same_parameters(&self, nal: &[u8], sample_nals: &[&[u8]]) -> bool {
+    fn same_parameters(&self, nal: &[u8], tables: Option<&H264SpsTables>) -> bool {
         match self.codec {
-            NalCodec::H264 => self.same_h264_parameters(nal, sample_nals),
+            NalCodec::H264 => self.same_h264_parameters(nal, tables),
             NalCodec::Hevc => self.same_hevc_parameters(nal),
         }
     }
@@ -259,7 +284,7 @@ impl NalStreamInfo {
         self.parameter_sets.iter().map(|n| without_trailing_zeros(n)).filter(move |n| n.first().is_some_and(|&h| nal_type_of(codec, h) == ty))
     }
 
-    fn same_h264_parameters(&self, nal: &[u8], sample_nals: &[&[u8]]) -> bool {
+    fn same_h264_parameters(&self, nal: &[u8], tables: Option<&H264SpsTables>) -> bool {
         type H264Sps = craft_video::h264::decode::params::Sps;
         type H264Pps = craft_video::h264::decode::params::Pps;
         let parse_sps = |n: &[u8]| param_rbsp(n, 1).and_then(|r| H264Sps::parse(&r).ok());
@@ -320,22 +345,12 @@ impl NalStreamInfo {
             }
             Some(8) => {
                 // A PPS parses against its SPS table: the configured one for the configured
-                // sets, and the sample's own SPSs over it for the in-band one.
-                let table = |extra: &[&[u8]]| -> Vec<Option<H264Sps>> {
-                    let mut table: Vec<Option<H264Sps>> = vec![None; 32];
-                    for n in self.sets_of_type(7).chain(extra.iter().copied()) {
-                        if let Some(s) = parse_sps(n) {
-                            let id = s.id as usize;
-                            table[id] = Some(s);
-                        }
-                    }
-                    table
-                };
-                let inband_sps: Vec<&[u8]> = sample_nals.iter().copied().filter(|n| n.first().is_some_and(|&h| h & 0x1f == 7)).collect();
+                // sets, and the sample's own SPSs over it for the in-band one. `tables`
+                // carries both, built once for the whole sample.
+                let Some((configured_table, inband_table)) = tables else { return false };
                 let parse_pps = |n: &[u8], spss: &[Option<H264Sps>]| param_rbsp(n, 1).and_then(|r| H264Pps::parse(&r, spss).ok());
-                let (configured_table, inband_table) = (table(&[]), table(&inband_sps));
-                let Some(inband) = parse_pps(nal, &inband_table) else { return false };
-                self.sets_of_type(8).filter_map(|n| parse_pps(n, &configured_table)).any(|c| {
+                let Some(inband) = parse_pps(nal, inband_table) else { return false };
+                self.sets_of_type(8).filter_map(|n| parse_pps(n, configured_table)).any(|c| {
                     c.id == inband.id
                         && fields_eq!(
                             c,
@@ -849,6 +864,47 @@ mod tests {
             sample.extend_from_slice(nal);
             assert!(!info.parameters_changed(&sample), "the Replay in-band {name} is not a change");
         }
+    }
+
+    #[test]
+    fn many_distinct_pps_variants_do_not_rescan_the_sample() {
+        // Many byte-distinct PPS NALs in one sample: each is checked against the SPS
+        // tables built once for the call (the sample split and the tables must not be
+        // rebuilt per variant). These variants carry trailing junk the parser rejects,
+        // so the sample counts as changed.
+        let configured_sps: Vec<u8> = vec![0x67, 0x4d, 0x04, 0x2a, 0xe8, 0xa0, 0x3c, 0x01, 0x13, 0xf2, 0xc0, 0x3c, 0x22, 0x11, 0x96];
+        let pps: Vec<u8> = vec![0x68, 0xce, 0x3c, 0x80];
+        let info = StreamInfo::Nal(NalStreamInfo {
+            codec: NalCodec::H264,
+            length_size: 4,
+            highest_tid: None,
+            parameter_sets: vec![configured_sps, pps.clone()],
+            coded: (1920, 1080),
+            crop: (0, 0, 1920, 1080),
+            chroma_format_idc: 1,
+            bit_depth_luma: 8,
+            bit_depth_chroma: 8,
+            interlaced: false,
+            profile_idc: 77,
+            color: filmcraft_color::ColorInfo::REC709,
+            color_assumed: filmcraft_color::ColorAssumed::default(),
+            hint_color: None,
+            par: (1, 1),
+            reorder: 0,
+        });
+        let mut sample = Vec::new();
+        for i in 1..200u32 {
+            let mut variant = pps.clone();
+            variant.extend_from_slice(&i.to_be_bytes());
+            sample.extend_from_slice(&(variant.len() as u32).to_be_bytes());
+            sample.extend_from_slice(&variant);
+        }
+        assert!(info.parameters_changed(&sample), "unparsable PPS variants count as changed");
+        let mut changed = pps.clone();
+        changed[1] = 0xee;
+        let mut sample = (changed.len() as u32).to_be_bytes().to_vec();
+        sample.extend_from_slice(&changed);
+        assert!(info.parameters_changed(&sample), "entropy coding mode is a change");
     }
 
     #[test]
