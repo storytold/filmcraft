@@ -8,6 +8,7 @@
 use crate::support::{Drive, Launch, builder, demo_session, driver, reveal_in_panel, save_shot, shots_dir, with_shots};
 use egui::accesskit::Role;
 use egui_kittest::kittest::Queryable;
+use filmcraft_engine::project::{ClipId, ParamValue};
 use serde_json::{Value, json};
 
 driver!(Driver);
@@ -28,6 +29,61 @@ impl Driver {
     fn shot(&mut self, name: &str) {
         save_shot(self, 8, &format!("{name}.png"));
     }
+}
+
+#[test]
+fn selection_drag_moves_a_responsive_layer_at_its_displayed_keyframe_time() {
+    let mut d = Driver::demo();
+    d.exec("file.newSequence", json!({"fps": 25, "width": 320, "height": 180, "video": 1, "audio": 0}));
+    d.ok("ui.set", json!({"workspace": "Captions and Graphics", "tool": "Selection"}));
+    let clip = d.exec("graphics.newShape", json!({"shape": "rectangle", "size": [64, 48], "seconds": 4, "time": 0}))["clip"].as_u64().unwrap();
+    let listed = d.exec("graphics.list", json!({"clip": clip}));
+    let effect = listed["layers"][0]["effectIndex"].as_u64().unwrap();
+    let rate = d.harness.state().session.sequence_rate();
+    let raw = rate.tick_of(40);
+    let design = rate.tick_of(55);
+    for (frame, x) in [(0, 80), (40, 100), (50, 200)] {
+        d.exec(
+            "effects.setParam",
+            json!({"clip": clip, "effect": effect, "param": "position", "time": rate.tick_of(frame).0, "value": [x, 90], "keyframe": true, "interp": "hold"}),
+        );
+    }
+    d.exec("graphics.setResponsiveTime", json!({"clip": clip, "introFrames": 25, "outroFrames": 25}));
+    d.exec("timeline.trim", json!({"clip": clip, "edge": "out", "mode": "regular", "deltaFrames": -25}));
+    d.exec("playhead.set", json!({"time": raw.0}));
+    d.exec("graphics.selectLayer", json!({"clip": clip, "layers": [0]}));
+    d.frames(3);
+
+    let keyframes = |d: &Driver| {
+        let session = &d.harness.state().session;
+        let item = session.active_sequence().unwrap().find_item(ClipId(clip)).unwrap().1;
+        item.effects[effect as usize].param("position").unwrap().keyframes.clone()
+    };
+    let shown_x = |d: &mut Driver| d.exec("graphics.list", json!({"clip": clip}))["layers"][0]["position"][0].as_f64().unwrap();
+    let before = keyframes(&d);
+    assert_eq!(before[1].time, raw);
+    assert_eq!(shown_x(&mut d), 200.0, "the trimmed clip shows design frame 55 at timeline frame 40");
+    let undo_len = d.exec("history.list", json!({}))["undo"].as_array().unwrap().len();
+    let picture = d.rect("program.picture");
+    let layer = d.rect(&format!("program.layer.{clip}.0"));
+    let (x, y) = (layer[0] + layer[2] * 0.25, layer[1] + layer[3] * 0.25);
+    let dx = 20.0 * picture[2] / 320.0;
+    d.ok("ui.drag", json!({"from": {"x": x, "y": y}, "to": {"x": x + dx, "y": y}, "steps": 6, "modifiers": {"command": true}}));
+
+    let shown = shown_x(&mut d);
+    assert!((shown - 220.0).abs() < 0.5, "the displayed layer should move right by 20 canvas pixels: {shown}");
+    let mut after = keyframes(&d);
+    let added = after.pop().expect("the drag added a Position key");
+    assert_eq!(added.time, design);
+    assert_eq!(added.value.as_vec2().unwrap().x, shown);
+    assert_eq!(after, before, "the raw-time key and the other existing keys stay intact");
+    assert_eq!(d.exec("history.list", json!({}))["undo"].as_array().unwrap().len(), undo_len + 1);
+
+    d.exec("edit.undo", json!({}));
+    assert_eq!(keyframes(&d), before);
+    d.exec("graphics.set", json!({"clip": clip, "layer": 0, "time": raw.0, "props": {"position": [120, 90]}}));
+    assert_eq!(keyframes(&d)[1].value, ParamValue::Vec2(filmcraft_geom::Vec2::new(120.0, 90.0)));
+    assert_eq!(shown_x(&mut d), 200.0, "the public setter still writes the raw-time key");
 }
 
 /// The Layers section heads the Properties panel as every other property section does: its title is set at the

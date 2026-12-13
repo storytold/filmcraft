@@ -168,7 +168,7 @@ pub fn video_segments(project: &Project, seq_id: ItemId) -> Vec<Segment> {
             match l {
                 Layer::Item(ti, it) => {
                     h.json(&("item", ti));
-                    hash_item(&mut h, project, it, t, TrackKind::Video, 0);
+                    hash_video_item(&mut h, project, seq, it, t, 0);
                     absolute |= prints_time(it);
                     clips.push(it.id);
                 }
@@ -182,7 +182,7 @@ pub fn video_segments(project: &Project, seq_id: ItemId) -> Vec<Segment> {
                     for side in [a, b] {
                         match side {
                             Some(it) => {
-                                hash_item(&mut h, project, it, t, TrackKind::Video, 0);
+                                hash_video_item(&mut h, project, seq, it, t, 0);
                                 absolute |= prints_time(it);
                                 clips.push(it.id);
                             }
@@ -302,6 +302,14 @@ fn prints_time(it: &TrackItem) -> bool {
     it.effects.iter().any(|e| e.enabled && e.effect == "timecode")
 }
 
+fn hash_video_item(h: &mut Fnv128, project: &Project, seq: &Sequence, it: &TrackItem, origin: Tick, depth: u32) {
+    // The neighbouring pieces can change this clip's pixels without changing the clip itself.
+    if let Some(span) = crate::graphic_clip::responsive_through_span(seq, it) {
+        h.json(&("responsive-through-span", span));
+    }
+    hash_item(h, project, it, origin, TrackKind::Video, depth);
+}
+
 /// Hash a clip and its source as heard (`kind` Audio) or seen (`kind` Video): a nested sequence
 /// contributes only the tracks of that kind, so editing its picture keeps its sound's previews.
 fn hash_item(h: &mut Fnv128, project: &Project, it: &TrackItem, origin: Tick, kind: TrackKind, depth: u32) {
@@ -366,7 +374,7 @@ fn hash_source(h: &mut Fnv128, project: &Project, id: ItemId, kind: TrackKind, d
             for (ti, tr) in s.video_tracks.iter().enumerate() {
                 h.json(&("track", ti, tr.enabled, tr.items.len()));
                 for it in &tr.items {
-                    hash_item(h, project, it, Tick::ZERO, kind, depth + 1);
+                    hash_video_item(h, project, s, it, Tick::ZERO, depth + 1);
                 }
                 for x in &tr.transitions {
                     let mut xc = x.clone();
