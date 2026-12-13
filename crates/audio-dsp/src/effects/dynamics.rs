@@ -266,7 +266,9 @@ pub struct Limiter {
     delay: Vec<Vec<f32>>,
     wpos: usize,
     gains: Vec<LimiterGain>,
-    peaks: Vec<f32>,
+    // Per-channel detector peaks, then their gain envelopes for the current sample.
+    levels: Vec<f32>,
+    link_mix: Smoothed,
     /// After the ramp shortens: the longer windows the sliding minimum keeps, each until the
     /// requests made with it have aged out (window, until sample), so a request already in it
     /// stays until its peak has left the delay line.
@@ -408,7 +410,8 @@ impl Limiter {
             interp: vec![Interpolator::default(); channels],
             delay: vec![vec![0.0; dlen]; channels],
             wpos: 0,
-            peaks: vec![0.0; channels],
+            levels: vec![0.0; channels],
+            link_mix: Smoothed::with_ms(1.0, sample_rate, 5.0),
             gains: (0..channels).map(|_| LimiterGain::new(look)).collect(),
             holds: Vec::new(),
             t: 0,
@@ -435,6 +438,10 @@ impl Limiter {
         self.ceiling = db_to_gain(self.pv.v("ceiling"));
         self.rel = coef(self.pv.v("release"), self.sr);
         self.true_peak = self.pv.on("true_peak");
+        self.link_mix.set(if self.pv.on("link") { 1.0 } else { 0.0 });
+        if snap || self.t == 0 {
+            self.link_mix.snap();
+        }
         // The moving average is as long as the look-ahead, and gain requests wait for the rest
         // of the delay line first. Resized to the new ramp without losing anything: the requests
         // waiting in the lag ring stay (the oldest ones a shorter ring cannot hold are released
@@ -476,6 +483,7 @@ impl AudioEffect for Limiter {
     }
     fn reset(&mut self) {
         self.in_gain.snap();
+        self.link_mix.snap();
         self.interp.iter_mut().for_each(Interpolator::reset);
         self.delay.iter_mut().for_each(|d| d.iter_mut().for_each(|v| *v = 0.0));
         self.wpos = 0;
@@ -504,19 +512,19 @@ impl AudioEffect for Limiter {
                 self.delay[ch][self.wpos] = x;
                 let aligned = self.delay[ch][det_pos].abs();
                 let tp = if self.true_peak { self.interp[ch].push_peak(&self.bank, x) } else { 0.0 };
-                self.peaks[ch] = aligned.max(tp);
-                det = det.max(self.peaks[ch]);
+                self.levels[ch] = aligned.max(tp);
+                det = det.max(self.levels[ch]);
             }
+            // Keep pending reductions across mode changes. Blend toward the most restrictive
+            // gain so a running switch never increases a channel above its own envelope.
             let mut reduction = 1.0_f32;
-            if linked {
-                // The most restrictive gain also protects peaks still in flight on relinking.
-                for gain in &mut self.gains[..nch] {
-                    reduction = reduction.min(gain.tick(det, self.ceiling, self.rel, self.t, held));
-                }
+            for (level, gain) in self.levels[..nch].iter_mut().zip(&mut self.gains) {
+                *level = gain.tick(if linked { det } else { *level }, self.ceiling, self.rel, self.t, held);
+                reduction = reduction.min(*level);
             }
+            let mix = self.link_mix.tick();
             for ch in 0..nch {
-                let g = if linked { reduction } else { self.gains[ch].tick(self.peaks[ch], self.ceiling, self.rel, self.t, held) };
-                reduction = reduction.min(g);
+                let g = if mix == 1.0 { reduction } else { self.levels[ch] + mix * (reduction - self.levels[ch]) };
                 let y = self.delay[ch][out_pos] * g;
                 channels[ch][i] = y.clamp(-self.ceiling, self.ceiling);
             }
@@ -537,6 +545,31 @@ mod tests {
     use crate::testutil::*;
 
     const SR: f32 = 48000.0;
+
+    #[test]
+    fn relinking_a_running_limiter_ramps_the_quieter_channel() {
+        let mut fx = Limiter::new(SR, 2);
+        assert!(fx.set_param("true_peak", 0.0));
+        assert!(fx.set_param("link", 0.0));
+        fx.reset();
+        let n = fx.latency() * 2;
+        let (mut left, mut right) = (vec![2.0; n], vec![0.1; n]);
+        fx.process(&mut [&mut left, &mut right]);
+        let before = right[n - 1];
+        assert_eq!(before, 0.1);
+
+        assert!(fx.set_param("link", 1.0));
+        left.fill(2.0);
+        right.fill(0.1);
+        fx.process(&mut [&mut left, &mut right]);
+        let after = right[n - 1];
+        assert!(after < before);
+        assert!((after / 0.1 - left[n - 1] / 2.0).abs() < 1e-5);
+        assert!(left.iter().all(|&v| v <= fx.ceiling));
+        let jump = (before - after) / 10.0;
+        assert!((right[0] - before).abs() < jump);
+        assert!(right.windows(2).all(|w| (w[1] - w[0]).abs() < jump));
+    }
 
     #[test]
     fn unlinked_limiter_matches_two_mono_limiters_without_moving_the_peak() {
