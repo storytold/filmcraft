@@ -261,6 +261,7 @@ fn a_late_save_answer_finishes_the_newest_prompt_and_only_for_its_project() {
             dir.path().join("late.fcproj")
         };
         let mut d = Driver::new();
+        crate::support::allow_host_error_text(&d.harness.ctx);
         d.dirty();
         d.ok("ui.menu.invoke", json!({"id": "file.closeProject"}));
         d.frames(2);
