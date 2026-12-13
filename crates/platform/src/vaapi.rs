@@ -428,6 +428,12 @@ mod linux {
             }
         }
 
+        fn parameter_sets_survive_reset(&self) -> bool {
+            // Both sessions keep their SPS/PPS tables across a seek (only the DPB and
+            // POC state reset), so a hybrid tracker retaining in-band sets stays in step.
+            true
+        }
+
         fn name(&self) -> &str {
             &self.name
         }
