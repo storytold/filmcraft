@@ -49,8 +49,10 @@ struct Api {
     render_picture: ffi::vaRenderPicture,
     end_picture: ffi::vaEndPicture,
     sync_surface: ffi::vaSyncSurface,
-    /// Waits for a coded buffer; optional (older libva), then `sync_surface` waits instead.
+    /// Waits for a coded buffer; optional (older libva), then `query_surface_status` is polled.
     sync_buffer: Option<ffi::vaSyncBuffer>,
+    /// Bounded fallback wait when `vaSyncBuffer` is unimplemented; optional.
+    query_surface_status: Option<ffi::vaQuerySurfaceStatus>,
     create_image: ffi::vaCreateImage,
     destroy_image: ffi::vaDestroyImage,
     get_image: ffi::vaGetImage,
@@ -114,6 +116,7 @@ fn load() -> Result<Api, String> {
         end_picture: sym!(va, vaEndPicture),
         sync_surface: sym!(va, vaSyncSurface),
         sync_buffer: sym_opt!(va, vaSyncBuffer),
+        query_surface_status: sym_opt!(va, vaQuerySurfaceStatus),
         create_image: sym!(va, vaCreateImage),
         destroy_image: sym!(va, vaDestroyImage),
         get_image: sym!(va, vaGetImage),
@@ -1061,9 +1064,26 @@ impl EncSession {
                 return Err("vaSyncBuffer: timed out waiting for the encoding".into());
             }
         }
-        // SAFETY: `surface` is one of this session's surfaces.
-        let st = unsafe { (api.sync_surface)(self.display.dpy, surface) };
-        self.display.check(st, "vaSyncSurface")
+        // `vaSyncSurface` waits without any bound, so it is not used here: poll the surface
+        // status instead, and decline the node when even that is unavailable rather than
+        // risk hanging the export (or the application) on a stalled picture.
+        let Some(query) = api.query_surface_status else {
+            return Err("vaSyncBuffer unimplemented and vaQuerySurfaceStatus missing: cannot wait boundedly for the encoding".into());
+        };
+        for _ in 0..30 {
+            let mut status: ffi::VASurfaceStatus = 0;
+            // SAFETY: `surface` is one of this session's surfaces; `status` is a live output.
+            let st = unsafe { query(self.display.dpy, surface, &mut status) };
+            if st == ffi::VA_STATUS_ERROR_UNIMPLEMENTED {
+                return Err("vaQuerySurfaceStatus unimplemented: cannot wait boundedly for the encoding".into());
+            }
+            self.display.check(st, "vaQuerySurfaceStatus")?;
+            if status != ffi::VA_SURFACE_RENDERING {
+                return Ok(());
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        Err("vaQuerySurfaceStatus: timed out waiting for the encoding".into())
     }
 
     /// The coded bitstream of `coded` (after [`sync_coded`](Self::sync_coded)) as Annex B

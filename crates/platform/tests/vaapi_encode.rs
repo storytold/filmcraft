@@ -61,10 +61,14 @@ fn project(working: WorkingSpace) -> (Arc<Project>, filmcraft_project::ItemId, S
     (Arc::new(p), seq, m)
 }
 
-fn tmp(name: &str) -> String {
-    let d = std::env::temp_dir().join(format!("fc-vaapi-enc-{}", std::process::id()));
-    std::fs::create_dir_all(&d).unwrap();
-    d.join(name).to_string_lossy().to_string()
+/// A path inside a private (owner-only) temporary directory. The caller keeps the
+/// `TempDir` binding alive until the file has been encoded, decoded and read back:
+/// a predictable shared directory could be pre-created by another user with planted
+/// symlinks, which the writes below would then follow.
+fn tmp(name: &str) -> (tempfile::TempDir, String) {
+    let d = tempfile::tempdir().unwrap();
+    let p = d.path().join(name);
+    (d, p.to_string_lossy().to_string())
 }
 
 fn decode(path: &str) -> Vec<Arc<filmcraft_frame::VideoFrame>> {
@@ -153,7 +157,7 @@ fn hevc_exports_through_vaapi() {
     let ffprobe = filmcraft_testkit::ffprobe_or_skip("vaapi hevc export");
     let ffmpeg = filmcraft_testkit::ffmpeg_or_skip("vaapi hevc export");
     let (p, seq, m) = project(ColorPipeline::REC709.working);
-    let path = tmp("out-hevc.mp4");
+    let (_dir, path) = tmp("out-hevc.mp4");
     let s = ExportSettings {
         format: Format::Hevc,
         path: path.clone(),
@@ -194,7 +198,7 @@ fn h264_exports_through_vaapi_when_hardware_is_asked() {
     let ffprobe = filmcraft_testkit::ffprobe_or_skip("vaapi h264 export");
     let ffmpeg = filmcraft_testkit::ffmpeg_or_skip("vaapi h264 export");
     let (p, seq, m) = project(ColorPipeline::REC709.working);
-    let path = tmp("out-h264.mp4");
+    let (_dir, path) = tmp("out-h264.mp4");
     let s = ExportSettings {
         format: Format::H264,
         path: path.clone(),
@@ -242,7 +246,7 @@ fn hdr_sequences_export_as_main_10_through_vaapi() {
     let ffprobe = filmcraft_testkit::ffprobe_or_skip("vaapi hevc hdr export");
     let ffmpeg = filmcraft_testkit::ffmpeg_or_skip("vaapi hevc hdr export");
     let (p, seq, m) = project(WorkingSpace::Rec2100Pq);
-    let path = tmp("out-hevc10.mp4");
+    let (_dir, path) = tmp("out-hevc10.mp4");
     let s = ExportSettings {
         format: Format::Hevc,
         path: path.clone(),
@@ -339,9 +343,9 @@ fn colours_survive_vaapi_hevc_encoding() {
             annexb.extend_from_slice(&rest[4..4 + n]);
             rest = &rest[4 + n..];
         }
-        let h265 = tmp(&format!("colours-{w}x{h}-{rc:?}.h265"));
+        let (_h265_dir, h265) = tmp(&format!("colours-{w}x{h}-{rc:?}.h265"));
         std::fs::write(&h265, &annexb).unwrap();
-        let raw = tmp(&format!("colours-{w}x{h}-{rc:?}.rgb"));
+        let (_raw_dir, raw) = tmp(&format!("colours-{w}x{h}-{rc:?}.rgb"));
         let out = Command::new(ffmpeg).args(["-v", "error", "-i", &h265, "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgb24", &raw]).output().unwrap();
         assert!(out.status.success(), "ffmpeg: {}", String::from_utf8_lossy(&out.stderr));
         let rgb = std::fs::read(&raw).unwrap();
@@ -420,9 +424,9 @@ fn colours_survive_vaapi_rgba_pictures() {
             annexb.extend_from_slice(&rest[4..4 + n]);
             rest = &rest[4 + n..];
         }
-        let h265 = tmp(&format!("rgba-colours-{w}x{h}-{rc:?}.h265"));
+        let (_h265_dir, h265) = tmp(&format!("rgba-colours-{w}x{h}-{rc:?}.h265"));
         std::fs::write(&h265, &annexb).unwrap();
-        let raw = tmp(&format!("rgba-colours-{w}x{h}-{rc:?}.rgb"));
+        let (_raw_dir, raw) = tmp(&format!("rgba-colours-{w}x{h}-{rc:?}.rgb"));
         let out = Command::new(ffmpeg).args(["-v", "error", "-i", &h265, "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgb24", &raw]).output().unwrap();
         assert!(out.status.success(), "ffmpeg: {}", String::from_utf8_lossy(&out.stderr));
         let rgb = std::fs::read(&raw).unwrap();

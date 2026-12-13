@@ -167,57 +167,22 @@ fn walk_st_rps(r: &mut Walker<'_>) -> Option<()> {
     for idx in 0..num_st {
         let inter = if idx > 0 { r.flag()? } else { false };
         if inter {
-            let sign = r.flag()?;
-            let abs = r.ue()? as i32 + 1;
-            let delta_rps = if sign { -abs } else { abs };
-            let (rs0, rs1) = sets.last()?.clone();
-            let n = rs0.len() + rs1.len();
-            let (mut used, mut use_delta) = (Vec::new(), Vec::new());
-            for _ in 0..=n {
-                let u = r.flag()?;
-                used.push(u);
-                use_delta.push(if u { true } else { r.flag()? });
-            }
-            let (mut s0, mut s1) = (Vec::new(), Vec::new());
-            for (j, &d) in rs1.iter().enumerate().rev() {
-                if d + delta_rps < 0 && use_delta[rs0.len() + j] {
-                    s0.push(d + delta_rps);
-                }
-            }
-            if delta_rps < 0 && use_delta[n] {
-                s0.push(delta_rps);
-            }
-            for (j, &d) in rs0.iter().enumerate() {
-                if d + delta_rps < 0 && use_delta[j] {
-                    s0.push(d + delta_rps);
-                }
-            }
-            for (j, &d) in rs0.iter().enumerate().rev() {
-                if d + delta_rps > 0 && use_delta[j] {
-                    s1.push(d + delta_rps);
-                }
-            }
-            if delta_rps > 0 && use_delta[n] {
-                s1.push(delta_rps);
-            }
-            for (j, &d) in rs1.iter().enumerate() {
-                if d + delta_rps > 0 && use_delta[rs0.len() + j] {
-                    s1.push(d + delta_rps);
-                }
-            }
-            sets.push((s0, s1));
+            sets.push(walk_st_rps_predicted(r, &sets)?);
         } else {
             let (nneg, npos) = (r.ue()?, r.ue()?);
             let (mut s0, mut s1) = (Vec::new(), Vec::new());
             let mut poc = 0i32;
             for _ in 0..nneg {
-                poc -= r.ue()? as i32 + 1;
+                // A ue(v) near u32::MAX must not overflow the signed POC arithmetic.
+                let d = i32::try_from(r.ue()?).ok()?.checked_add(1)?;
+                poc = poc.checked_sub(d)?;
                 s0.push(poc);
                 r.flag()?;
             }
             poc = 0;
             for _ in 0..npos {
-                poc += r.ue()? as i32 + 1;
+                let d = i32::try_from(r.ue()?).ok()?.checked_add(1)?;
+                poc = poc.checked_add(d)?;
                 s1.push(poc);
                 r.flag()?;
             }
@@ -225,6 +190,53 @@ fn walk_st_rps(r: &mut Walker<'_>) -> Option<()> {
         }
     }
     Some(())
+}
+
+/// One predicted set (`inter_ref_pic_set_prediction_flag`): the previous set's DeltaPoc
+/// lists shifted by `delta_rps`, keeping the entries the used/use_delta flags select.
+fn walk_st_rps_predicted(r: &mut Walker<'_>, sets: &[(Vec<i32>, Vec<i32>)]) -> Option<(Vec<i32>, Vec<i32>)> {
+    let sign = r.flag()?;
+    // A ue(v) near u32::MAX must not overflow the signed POC arithmetic.
+    let abs = i32::try_from(r.ue()?).ok()?.checked_add(1)?;
+    let delta_rps = if sign { -abs } else { abs };
+    let (rs0, rs1) = sets.last()?.clone();
+    let n = rs0.len() + rs1.len();
+    let (mut used, mut use_delta) = (Vec::new(), Vec::new());
+    for _ in 0..=n {
+        let u = r.flag()?;
+        used.push(u);
+        use_delta.push(if u { true } else { r.flag()? });
+    }
+    let shifted0: Vec<i32> = rs0.iter().map(|&d| d.checked_add(delta_rps)).collect::<Option<Vec<_>>>()?;
+    let shifted1: Vec<i32> = rs1.iter().map(|&d| d.checked_add(delta_rps)).collect::<Option<Vec<_>>>()?;
+    let (mut s0, mut s1) = (Vec::new(), Vec::new());
+    for (j, &d) in shifted1.iter().enumerate().rev() {
+        if d < 0 && use_delta[rs0.len() + j] {
+            s0.push(d);
+        }
+    }
+    if delta_rps < 0 && use_delta[n] {
+        s0.push(delta_rps);
+    }
+    for (j, &d) in shifted0.iter().enumerate() {
+        if d < 0 && use_delta[j] {
+            s0.push(d);
+        }
+    }
+    for (j, &d) in shifted0.iter().enumerate().rev() {
+        if d > 0 && use_delta[j] {
+            s1.push(d);
+        }
+    }
+    if delta_rps > 0 && use_delta[n] {
+        s1.push(delta_rps);
+    }
+    for (j, &d) in shifted1.iter().enumerate() {
+        if d > 0 && use_delta[rs0.len() + j] {
+            s1.push(d);
+        }
+    }
+    Some((s0, s1))
 }
 
 /// Skip the VUI syntax to its end.
