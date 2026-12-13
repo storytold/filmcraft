@@ -4,7 +4,8 @@ use super::{
     AudioChannelMap, AudioChannels, ClipId, EngineError, ItemId, ItemKind, Label, Result, Session, Tick, TimeRange, Value, bad, bool_p, item_p, json,
     parse_timecode, str_p,
 };
-use filmcraft_project::marked_end;
+use filmcraft_media::MediaInfo;
+use filmcraft_project::{Project, ProjectItem, marked_end};
 
 // ---------------------------------------------------------------------------------------------
 // Clip: subclips, Modify
@@ -111,18 +112,19 @@ pub(super) fn edit_subclip(s: &mut Session, p: &Value) -> Result<Value> {
     let restrict = bool_p(p, "restrictTrims").unwrap_or(restrict_trims);
     let convert = bool_p(p, "convertToMaster").unwrap_or(false);
     // Convert to Master clones the media the chain of subclips ends in, not only the parent
-    let parent_media = s.project.resolve_media(parent).map(|(_, m, _)| m.clone());
+    let parent_media = s.project.resolve_media(parent).map(|(id, m, _)| (id, m.clone()));
     s.edit("Edit Subclip", |pr, _| {
         let it = pr.item_mut(item).ok_or_else(|| bad("clip.editSubclip", "no such item"))?;
         if convert {
             // a master clip of the whole media, marked with the subclip's range; the parent's
             // markers inside that range come along (they were the subclip's inherited markers)
-            let mut m = parent_media.ok_or_else(|| bad("clip.editSubclip", "the subclip's media is gone"))?;
+            let (media, mut m) = parent_media.ok_or_else(|| bad("clip.editSubclip", "the subclip's media is gone"))?;
             let fd = m.frame_rate().frame_duration();
             m.mark_in = Some(a);
             m.mark_out = Some((b - fd).max(a));
             m.markers.retain(|k| k.start >= a && k.start < b);
             it.kind = ItemKind::Media(Box::new(m));
+            copy_file_tc(pr, media, item);
         } else {
             it.kind = ItemKind::Subclip { parent, range: TimeRange::from_bounds(a, b), restrict_trims: restrict };
         }
@@ -214,9 +216,34 @@ pub(super) fn audio_channels(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"items": out}))
 }
 
-/// The metadata field in which Modify Timecode keeps the file's own start beside the one the user
-/// set, for its reset and for what must tell the two apart (a proxy's timecode track).
+/// The metadata field in which Modify Timecode keeps the file's own start while the item has the one
+/// the user set ("none": the file has none).
 pub(crate) const FILE_TC: &str = "File Timecode";
+
+/// Gives `it` what a file says that was read anew or linked. Its start is then that file's own, so
+/// what Modify Timecode kept of the file before goes.
+pub(crate) fn take_file_info(it: &mut ProjectItem, info: MediaInfo) {
+    it.metadata.remove(FILE_TC);
+    if let Some(m) = it.as_media_mut() {
+        m.info = info;
+    }
+}
+
+/// Gives `copy`, which has the start of `from`, what Modify Timecode kept beside it: without that the
+/// start would pass for the file's own, and there would be nothing to reset it to.
+pub(crate) fn copy_file_tc(p: &mut Project, from: ItemId, copy: ItemId) {
+    let own = p.item(from).and_then(|it| it.metadata.get(FILE_TC)).cloned();
+    if let (Some(own), Some(it)) = (own, p.item_mut(copy)) {
+        it.metadata.insert(FILE_TC.into(), own);
+    }
+}
+
+/// Whether the start `it` has is one the user set with Modify Timecode. A project saved by an older
+/// version can still hold [`FILE_TC`] after a read anew put the file's own start back.
+pub(crate) fn start_set_by_hand(it: &ProjectItem) -> bool {
+    let start = it.as_media().and_then(|m| m.info.start_timecode);
+    it.metadata.get(FILE_TC).is_some_and(|own| own.parse().ok() != start)
+}
 
 pub(super) fn modify_timecode(s: &mut Session, p: &Value) -> Result<Value> {
     let item = item_p(p, "item")

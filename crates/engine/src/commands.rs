@@ -2447,6 +2447,7 @@ fn build() -> Vec<CommandSpec> {
                         if let Some(copy) = p.item_mut(nid) {
                             copy.custom_label_color = it.custom_label_color;
                         }
+                        crate::clip_ops::copy_file_tc(p, id, nid);
                         out.push(nid);
                     }
                 }
