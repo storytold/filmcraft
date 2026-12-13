@@ -127,7 +127,11 @@ fn interpret_footage_pixel_aspect_wins_over_the_file_and_undoes() {
     assert_eq!(media(&s).interpret.color_space, None);
     s.execute("file.newSequenceFromClip", json!({"items": [item.0]})).unwrap();
     assert_eq!(s.active_sequence().unwrap().settings.par, (2, 1));
-    // a 2:1 picture 144 wide shows 288 wide: wider than the 192-wide square frame at 100 %
+    // Fit the interpreted display width, even though the stored 144 pixels would fit.
+    let fitted = overwrite_into_square_hd(&mut s, item);
+    assert!((motion_scale(&s, fitted) - 100.0 * 192.0 / 288.0).abs() < 1e-9);
+    // With scaling off the picture starts wider than the frame until manually fitted.
+    s.prefs.media.default_media_scaling = "none".into();
     let clip = overwrite_into_square_hd(&mut s, item);
     assert_eq!(motion_scale(&s, clip), 100.0);
     s.execute("playhead.set", json!({"seconds": 0.5})).unwrap();

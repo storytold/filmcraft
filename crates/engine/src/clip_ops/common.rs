@@ -33,6 +33,11 @@ pub struct SourceView {
 }
 
 impl SourceView {
+    /// Whether `t` is on the time ruler: a media time the Source monitor shows a frame at.
+    pub fn contains(&self, t: Tick) -> bool {
+        t >= self.start && t < self.end
+    }
+
     /// The marked Source span. Unset marks mean the beginning/end of the source; Out is inclusive.
     pub fn selected_range(&self) -> TimeRange {
         if self.start.0 < 0 || self.end <= self.start {

@@ -220,6 +220,9 @@ impl Format {
     }
     /// Whether the file is MPEG-4 rather than QuickTime for `mux`.
     pub fn is_mp4_with(self, mux: Multiplexer) -> bool {
+        if mux == Multiplexer::Mkv {
+            return false;
+        }
         self == Format::Av1 || (self.is_h26x() && mux == Multiplexer::Mp4)
     }
     pub const ALL: [Format; 22] = [
@@ -374,6 +377,13 @@ pub struct ExportSettings {
     pub caption_sidecar: Option<String>,
     pub effects: ExportEffects,
     pub metadata: ExportMetadata,
+    /// QuickTime and MP4 movies: write a timecode track (`tmcd`) that starts at the sequence's
+    /// Start Time, as MXF files always do. Off unless asked for.
+    #[serde(default)]
+    pub timecode_track: bool,
+    /// Reel (tape) name stored in that timecode track; empty for none.
+    #[serde(default)]
+    pub reel_name: String,
     /// Two-pass state (set by the exporter).
     #[serde(skip)]
     pub h264_pass: H264Pass,
@@ -487,6 +497,8 @@ impl Default for ExportSettings {
             caption_sidecar: None,
             effects: ExportEffects::default(),
             metadata: ExportMetadata::default(),
+            timecode_track: false,
+            reel_name: String::new(),
             h264_pass: H264Pass::Single,
             signal: ColorSignal::default(),
             sink: None,
@@ -521,6 +533,25 @@ impl ExportSettings {
         {
             let codec = if self.audio_codec() == AudioCodec::Flac { "FLAC" } else { self.format.label() };
             return Err(ExportError::Unsupported(format!("{codec} audio has no {} samples: choose 16, 24 or 32 bit", sample_format.label())));
+        }
+        Ok(())
+    }
+
+    /// Matroska carries the video codecs FilmCraft writes for it, and AAC, FLAC or PCM audio. A
+    /// Matroska request on any other format is refused (not turned into another container); MP3
+    /// has no Matroska mapping here. Both are found before any file is created.
+    fn validate_multiplexer(&self) -> Result<()> {
+        if self.multiplexer != Multiplexer::Mkv {
+            return Ok(());
+        }
+        if !matches!(self.format, Format::H264 | Format::Hevc | Format::Av1 | Format::ProRes | Format::Mjpeg) {
+            return Err(ExportError::Unsupported(format!(
+                "{} cannot be written in Matroska: choose H.264, H.265, AV1, ProRes or Motion JPEG",
+                self.format.label()
+            )));
+        }
+        if self.has_audio() && !matches!(self.audio_codec(), AudioCodec::Aac | AudioCodec::Flac | AudioCodec::Pcm) {
+            return Err(ExportError::Unsupported("MP3 audio cannot be written in Matroska: choose AAC, FLAC or PCM".into()));
         }
         Ok(())
     }
@@ -584,6 +615,7 @@ impl ExportSettings {
             return Err(ExportError::Unsupported("output frame rate must be positive and at most 1000 fps".into()));
         }
         self.validate_audio_settings()?;
+        self.validate_multiplexer()?;
         if self.field_order != FieldOrder::Progressive && self.has_video() {
             return Err(ExportError::Unsupported(format!("{} field order: FilmCraft's encoders write progressive frames", self.field_order.label())));
         }

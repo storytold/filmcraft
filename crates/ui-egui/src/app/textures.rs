@@ -263,6 +263,13 @@ mod tests {
     }
 
     const RED: [u8; 4] = [255, 0, 0, 255];
+    const BLUE: [u8; 4] = [0, 0, 255, 255];
+
+    /// The picture media `item`'s pool source holds at its first frame, as a view decodes it.
+    fn picture_of(app: &FilmcraftApp, item: ItemId) -> Vec<u8> {
+        let src = app.session.media.source_for(&app.session.project, item, &*app.session.services).expect("the item has a source");
+        src.video_frame(filmcraft_media::FrameRequest { time: Tick::ZERO, scale: 1.0 }).expect("the first frame").to_rgba8()
+    }
 
     /// A save that changes only a row in the middle of an uncompressed still of over 2 MiB keeps the
     /// file's size and its first and last MiB, all its recorded identity sees. The watcher reads
@@ -312,9 +319,8 @@ mod tests {
     }
 
     /// The native file system without a random-access reader, so a file opens from its bytes read
-    /// whole and its source keeps the save it read. What is `armed` runs at the next file size it
-    /// is asked for: in the watcher's read of a changed file, after the file is opened and before
-    /// its identity is read.
+    /// whole and its source keeps the save it read. What is `armed` runs after the next whole read:
+    /// the watcher's open of a changed file.
     #[derive(Default)]
     struct SaveDuringRead {
         armed: Mutex<Option<Box<dyn FnOnce() + Send>>>,
@@ -322,16 +328,17 @@ mod tests {
 
     impl Services for SaveDuringRead {
         fn read_file(&self, path: &str) -> std::io::Result<Vec<u8>> {
-            FsServices.read_file(path)
+            let bytes = FsServices.read_file(path);
+            let armed = self.armed.lock().unwrap().take();
+            if let Some(save) = armed {
+                save();
+            }
+            bytes
         }
         fn write_file(&self, path: &str, data: &[u8]) -> std::io::Result<()> {
             FsServices.write_file(path, data)
         }
         fn file_size(&self, path: &str) -> std::io::Result<u64> {
-            let armed = self.armed.lock().unwrap().take();
-            if let Some(save) = armed {
-                save();
-            }
             FsServices.file_size(path)
         }
         fn read_range(&self, path: &str, offset: u64, len: usize) -> std::io::Result<Vec<u8>> {
@@ -339,19 +346,22 @@ mod tests {
         }
     }
 
-    /// Another app saves the still again while the watcher reads its first save: after the file
-    /// is opened and before its identity is read. The pool's new source holds the first save's
-    /// pictures, so the second save must still reach the cached pictures of the media and of every
-    /// subclip over it when the watcher next looks.
+    /// Another app saves the still again right after the watcher opens its first save. The pool's
+    /// new source holds the first save's pictures and the item its identity, so the second save
+    /// must still reach the cached pictures of the media and of every subclip over it when the
+    /// watcher next looks.
     #[test]
     fn a_save_during_the_watchers_read_reaches_the_frames_at_its_next_look() {
         let services = Arc::new(SaveDuringRead::default());
         let (mut app, items, _dir) = chain_over(Session::new(services.clone()), "still.png", &image::RgbaImage::new(16, 9));
         save_over_the_still(&mut app, items, &plain(RED));
         let still = file_of(&app, items[0]);
+        let first_save = std::fs::read(&still).unwrap();
         *services.armed.lock().unwrap() = Some(Box::new(move || save_over(&still, &plain([0, 0, 255, 255]))));
         assert_read_again(&mut app, &items[..1]);
         assert!(services.armed.lock().unwrap().is_none(), "the premise: the second save came during that read");
+        let identity = app.session.project.item(items[0]).and_then(|i| i.as_media()).and_then(|m| m.identity);
+        assert_eq!(identity, Some(filmcraft_engine::relink::identity_of_bytes(&first_save)), "the identity is of the file the watcher opened");
         let first = revisions(&app, items);
         assert_read_again(&mut app, &items[..1]);
         let kept = items_where(items, first, revisions(&app, items), false);
@@ -371,5 +381,216 @@ mod tests {
         assert!(app.session.undo().is_some(), "the new bin is taken back");
         let back = items_where(items, old, revisions(&app, items), false);
         assert!(back.is_empty(), "of [media, subclip, nested] = {items:?}: the old file's pictures after the undo {back:?}");
+    }
+
+    /// The watcher writes a read file's details into its clip without an undo step, so undoing an
+    /// edit made before the read brings back the old file's details: here its picture size, which
+    /// a thumbnail's scale is worked out from, as an HDR file's peak brightness, which the
+    /// renderer tone maps with, comes back the same way. Frames decoded with the new details must
+    /// then not stand in for frames of the old ones.
+    #[test]
+    fn an_undo_that_brings_back_a_read_files_old_details_does_not_keep_the_frames_decoded_with_its_new_ones() {
+        let (mut app, items, _dir) = subclip_chain();
+        let size =
+            |app: &FilmcraftApp| app.session.project.item(items[0]).and_then(|i| i.as_media()).and_then(|m| m.info.video.as_ref()).map(|v| (v.width, v.height));
+        let old = size(&app);
+        app.session.execute("file.newBin", json!({"name": "Before the save"})).unwrap();
+        save_over_the_still(&mut app, items, &image::RgbaImage::new(32, 18));
+        assert_read_again(&mut app, &items[..1]);
+        let (new, read) = (size(&app), revisions(&app, items));
+        assert!(app.session.undo().is_some(), "the new bin is taken back");
+        assert!(new != old && size(&app) == old, "the premise: the undo brings back the old file's picture size");
+        let kept = items_where(items, read, revisions(&app, items), false);
+        assert!(kept.is_empty(), "of [media, subclip, nested] = {items:?}: keep the frames decoded with the new file's details {kept:?}");
+    }
+
+    /// Convert to Master makes a subclip media of its own, a copy of its media's clip, whose file
+    /// the pool opens anew for it. The subclip over it then reads that source, so neither may take
+    /// back the key of the media's pictures from before its file was read again, or they show the
+    /// old file's frames; nor after the undo, when they read the media's source again.
+    #[test]
+    fn a_subclip_converted_to_master_does_not_bring_back_a_read_files_old_frames_to_itself_or_the_subclip_over_it() {
+        let (mut app, items, _dir) = subclip_chain();
+        let old = revisions(&app, items);
+        save_over_the_still(&mut app, items, &plain(RED));
+        assert_read_again(&mut app, &items[..1]);
+        app.session.execute("clip.editSubclip", json!({"item": items[1].0, "convertToMaster": true})).unwrap();
+        assert!(app.session.project.item(items[1]).and_then(|i| i.as_media()).is_some(), "the premise: the subclip is media now");
+        let converted = items_where(items, old, revisions(&app, items), false);
+        assert!(app.session.undo().is_some(), "the conversion is taken back");
+        let undone = items_where(items, old, revisions(&app, items), false);
+        assert!(
+            converted.is_empty() && undone.is_empty(),
+            "of [media, subclip, nested] = {items:?}: the old file's pictures after the conversion {converted:?}, after its undo {undone:?}"
+        );
+    }
+
+    /// Opens the source of each of `items` as the views do when they show it.
+    fn show(app: &FilmcraftApp, items: impl IntoIterator<Item = ItemId>) {
+        for item in items {
+            assert!(app.session.media.source_for(&app.session.project, item, &*app.session.services).is_some(), "{item:?} has a source");
+        }
+    }
+
+    /// Deleting media lets go of its source, and the watcher stops looking at a file no item uses.
+    /// Undo brings the items back and the pool opens the file anew, as it is now, so their
+    /// pictures must not take back their keys from before the delete, or they show the old file's
+    /// frames. That fresh source holds what the file says now, not what it said before the delete.
+    /// That open itself changes nothing the items show: the keys must stay through it, or
+    /// every item the pool opens is decoded twice when it is shown.
+    #[test]
+    fn deleted_media_brought_back_by_undo_reads_its_file_anew_under_keys_of_its_own_that_the_open_keeps() {
+        let (mut app, items, _dir) = subclip_chain();
+        let still = file_of(&app, items[0]);
+        show(&app, items);
+        let shown = revisions(&app, items);
+        app.session.execute("project.delete", json!({"items": items.map(|i| i.0)})).unwrap();
+        assert!(items.iter().all(|i| app.session.project.item(*i).is_none()), "the premise: the chain is gone");
+        save_over(&still, &plain(RED));
+        assert!(app.session.undo().is_some(), "the delete is taken back");
+        let back = revisions(&app, items);
+        show(&app, items);
+        let (old, moved, picture) =
+            (items_where(items, shown, back, false), items_where(items, back, revisions(&app, items), true), picture_of(&app, items[0]));
+        assert!(
+            old.is_empty() && moved.is_empty() && picture == plain(RED).into_raw(),
+            "of [media, subclip, nested] = {items:?}: the old file's pictures after the undo {old:?}; moved at the open {moved:?}; the read-anew \
+             source does not decode the red file: {picture:?}"
+        );
+    }
+
+    /// The watcher does not look at the file of media made offline, which can change meanwhile.
+    /// Once the media is back online, here by undo, the pool opens its file anew, as it is now, so
+    /// its pictures and those of every subclip over it must not take back their keys from before
+    /// it went offline, or they show the old file's frames.
+    #[test]
+    fn media_back_online_after_its_file_changed_offline_does_not_bring_back_the_old_files_frames() {
+        let (mut app, items, _dir) = subclip_chain();
+        let still = file_of(&app, items[0]);
+        show(&app, items);
+        let online = revisions(&app, items);
+        app.session.execute("media.makeOffline", json!({"items": [items[0].0]})).unwrap();
+        show(&app, items);
+        let made_offline = app.session.media.offline_status(items[0]).is_some_and(|s| s.reason == filmcraft_render::offline::OfflineReason::MadeOffline);
+        assert!(made_offline, "the premise: the views show the slate of media made offline");
+        save_over(&still, &plain(RED));
+        assert!(app.session.undo().is_some(), "Make Offline is taken back");
+        let old = items_where(items, online, revisions(&app, items), false);
+        assert!(old.is_empty(), "of [media, subclip, nested] = {items:?}: the old file's pictures back online {old:?}");
+    }
+
+    /// Making media offline moves its pictures and those of every subclip over it off their keys
+    /// at once, before any view asks for the slate and whether any ever will, so no undo can hand
+    /// back the online frames. Caching the first slate is then an open like any other, keeping the
+    /// generation: advancing it afterwards too would leave the drawing the views asked for under
+    /// the key it no longer has, and ask every monitor for one render more than it needs.
+    #[test]
+    fn made_offline_media_moves_its_pictures_at_once_and_its_first_slate_keeps_the_key_it_asked_under() {
+        let (mut app, items, _dir) = subclip_chain();
+        show(&app, items);
+        let online = revisions(&app, items);
+        app.session.execute("media.makeOffline", json!({"items": [items[0].0]})).unwrap();
+        let offline = revisions(&app, items);
+        let at_home = items_where(items, online, offline, false);
+        assert!(at_home.is_empty(), "of [media, subclip, nested] = {items:?}: the online pictures stand for the slate {at_home:?}");
+        show(&app, items);
+        let moved = items_where(items, offline, revisions(&app, items), true);
+        assert!(moved.is_empty(), "of [media, subclip, nested] = {items:?}: the first slate moved the keys it was asked under {moved:?}");
+    }
+
+    /// Undoing Make Offline when no view drew the slate meanwhile: the pool may still hold the
+    /// source it opened before the media went offline, and the watcher need not have looked at
+    /// the file, which a second app may have replaced unseen. The pictures after the undo may
+    /// therefore not be keyed as they were before the offline state, and the source the undo
+    /// opens must be the file as it is now: a new key that decodes the old file's frames still
+    /// shows them.
+    #[test]
+    fn undoing_a_make_offline_nobody_saw_reopens_the_changed_file_not_the_source_held_from_before() {
+        let (mut app, items, _dir) = subclip_chain();
+        let still = file_of(&app, items[0]);
+        show(&app, items);
+        let online = revisions(&app, items);
+        app.session.execute("media.makeOffline", json!({"items": [items[0].0]})).unwrap();
+        save_over(&still, &plain(RED));
+        assert!(app.session.undo().is_some(), "the offline state is taken back");
+        let back = revisions(&app, items);
+        let (same, picture) = (items_where(items, online, back, false), picture_of(&app, items[0]));
+        assert!(
+            same.is_empty() && picture == plain(RED).into_raw(),
+            "of [media, subclip, nested] = {items:?}: the pictures from before the offline state stand after the undo {same:?}; what the opened \
+             source decodes is not the red file: {picture:?}"
+        );
+    }
+
+    /// History applies and takes back the offline state, and every offline stretch in between may
+    /// see the file swapped unseen: each move of the flag, the command's and the history's, must
+    /// let go of the source the pool holds, so every showing back online opens the file as it is
+    /// now, under keys no frame decoded earlier may match.
+    #[test]
+    fn every_trip_of_history_over_make_offline_reads_the_file_as_it_is_now() {
+        let (mut app, items, _dir) = subclip_chain();
+        let still = file_of(&app, items[0]);
+        show(&app, items);
+        app.session.execute("media.makeOffline", json!({"items": [items[0].0]})).unwrap();
+        save_over(&still, &plain(RED));
+        assert!(app.session.undo().is_some(), "the offline state is taken back");
+        show(&app, items);
+        let red = revisions(&app, items);
+        assert_eq!(picture_of(&app, items[0]), plain(RED).into_raw(), "the first undo opens the red file");
+        assert!(app.session.redo().is_some(), "the offline state is applied again");
+        save_over(&still, &plain(BLUE));
+        assert!(app.session.undo().is_some(), "the offline state is taken back again");
+        show(&app, items);
+        let (kept, picture) = (items_where(items, red, revisions(&app, items), false), picture_of(&app, items[0]));
+        assert!(
+            kept.is_empty() && picture == plain(BLUE).into_raw(),
+            "of [media, subclip, nested] = {items:?}: the red file's pictures stand after the second undo {kept:?}; the second undo decodes \
+             {picture:?} instead of the blue file"
+        );
+    }
+
+    /// A history change lets go only of the media whose offline flag it moves. Undoing Convert to
+    /// Master over media made offline turns the converted item, offline media of its own, back
+    /// into a subclip of that media, whose flag the undo leaves as it was: the media's slate must
+    /// keep its key, or it and the slate of every subclip over it are drawn again for nothing.
+    #[test]
+    fn undoing_a_conversion_to_master_over_offline_media_keeps_the_slate_of_the_media_it_came_from() {
+        let (mut app, items, _dir) = subclip_chain();
+        app.session.execute("media.makeOffline", json!({"items": [items[0].0]})).unwrap();
+        app.session.execute("clip.editSubclip", json!({"item": items[1].0, "convertToMaster": true})).unwrap();
+        let converted = app.session.project.item(items[1]).and_then(|i| i.as_media()).is_some_and(|m| m.offline);
+        assert!(converted, "the premise: the subclip is offline media of its own");
+        let before = app.item_revision(items[0]);
+        assert!(app.session.undo().is_some(), "the conversion is taken back");
+        assert_eq!(app.item_revision(items[0]), before, "the slate of the media whose flag stayed offline is keyed anew");
+    }
+
+    /// Opening a project starts the pool again: every item then reads one generation, which tells
+    /// apart only the sources of one item. Two media items on one file with equal clips each open
+    /// it when first shown, so each source holds the file as it was then. The views key frames on
+    /// the item they show, and an undo hands that item's id to the next new item: a subclip of the
+    /// other media then reads the other source under the same id. Its pictures must not take the
+    /// key of the frames read from the first source, or they show the file as it was before.
+    #[test]
+    fn a_subclip_given_an_undone_subclips_id_over_other_media_on_its_file_keeps_none_of_its_frames() {
+        let (mut app, items, _dir) = subclip_chain();
+        let still = file_of(&app, items[0]);
+        let imported = app.session.execute("file.import", json!({"paths": [still.to_string_lossy()]})).unwrap();
+        let other = ItemId(imported["items"][0].as_u64().unwrap());
+        let clip = |app: &FilmcraftApp, item: ItemId| app.session.project.resolve_media(item).unwrap().1.clone();
+        assert!(other != items[0] && clip(&app, other) == clip(&app, items[0]), "the premise: other media on the same file, with the same clip");
+        app.session.media.clear();
+        let subclip_of = |app: &mut FilmcraftApp, media: ItemId| {
+            ItemId(app.session.execute("clip.makeSubclip", json!({"item": media.0})).unwrap()["item"].as_u64().unwrap())
+        };
+        let first = subclip_of(&mut app, items[0]);
+        show(&app, [first]);
+        let shown = app.item_revision(first);
+        save_over(&still, &plain(RED));
+        assert!(app.session.undo().is_some(), "the subclip is taken back");
+        let second = subclip_of(&mut app, other);
+        assert_eq!(second, first, "the premise: the new subclip has the undone one's id");
+        show(&app, [second]);
+        assert_ne!(app.item_revision(second), shown, "the subclip over the other media keeps the frames read from the first media's source");
     }
 }

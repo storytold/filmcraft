@@ -3,8 +3,10 @@
 use std::path::PathBuf;
 use std::process::Command;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use filmcraft_media::FrameRequest;
+use filmcraft_media::reader::{ByteReader, MemReader};
 use filmcraft_time::{TICKS_PER_SECOND, Tick};
 
 pub(crate) fn ffmpeg() -> Option<&'static str> {
@@ -317,6 +319,32 @@ fn matroska_reordered_video_without_default_duration_keeps_its_rate() {
 pub(crate) fn fixture_path(name: &str, args: &[&str]) -> Option<PathBuf> {
     fixture(name, args)?;
     Some(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/fixtures/codecs").join(name))
+}
+
+/// A reader that fails the first read starting at `at` with `WouldBlock`, marking it pending, and
+/// serves it afterwards: the web build's Blob reads while a chunk is being fetched.
+pub(crate) struct FetchingOnce {
+    bytes: Arc<[u8]>,
+    at: u64,
+    fetched: AtomicBool,
+}
+
+impl FetchingOnce {
+    pub(crate) fn new(bytes: Arc<[u8]>, at: u64) -> Self {
+        Self { bytes, at, fetched: AtomicBool::new(false) }
+    }
+}
+
+impl ByteReader for FetchingOnce {
+    fn len(&self) -> u64 {
+        self.bytes.len() as u64
+    }
+    fn read_at(&self, offset: u64, buf: &mut [u8]) -> std::io::Result<()> {
+        if offset == self.at && !self.fetched.swap(true, Ordering::Relaxed) {
+            return Err(filmcraft_media::pending::would_block());
+        }
+        MemReader(self.bytes.clone()).read_at(offset, buf)
+    }
 }
 
 /// ffmpeg's decode of `src` as raw planar video (the oracle).
@@ -900,5 +928,49 @@ fn mp4_colour_comes_from_the_sps_without_colr() {
     sd.extend(["-c:v", "libx264", "-pix_fmt", "yuv420p", "-x264-params", "colorprim=smpte170m:transfer=smpte170m:colormatrix=smpte170m"]);
     if let Some(s) = src("h264_sd601_no_colr.mp4", &sd) {
         assert_eq!(color(&s).primaries, Primaries::Bt601_525);
+    }
+}
+
+/// The reel is the name of the timecode track the start timecode comes from, without padding.
+/// A file without one, or with an empty name, has none, a name on a later timecode track isn't
+/// used, and a damaged name is cut short.
+#[test]
+fn mov_timecode_track_names_the_reel() {
+    use filmcraft_isobmff::{AvcConfig, Brand, Mp4Writer, SampleEntry, TimecodeConfig, TrackConfig, WriteSample, WriterOptions};
+    use filmcraft_media::MediaSource;
+    // one timecode track per (name, start frame), in file order
+    let mov = |tracks: &[(Option<&str>, u32)]| -> Arc<[u8]> {
+        let mut w = Mp4Writer::new(std::io::Cursor::new(Vec::new()), WriterOptions::new(Brand::Mov)).unwrap();
+        let entry = SampleEntry::avc(AvcConfig::new(vec![vec![0x67, 0x64, 0, 0x1F]], vec![vec![0x68]], 4), 64, 64);
+        let v = w.add_track(TrackConfig::new(entry, 25)).unwrap();
+        for (name, start) in tracks {
+            let tc = TimecodeConfig { timescale: 25, frame_duration: 1, frames_per_second: 25, name: name.map(str::to_string), ..Default::default() };
+            w.add_timecode_track(v, tc, *start).unwrap();
+        }
+        for i in 0..5u8 {
+            w.write_sample(v, WriteSample { data: &[0, 0, 0, 1, 0x65, i], duration: 1, composition_offset: 0, is_sync: i == 0 }).unwrap();
+        }
+        w.finish().unwrap().into_inner().into()
+    };
+    let long = "R".repeat(1000);
+    let cut = "R".repeat(255);
+    let accents = "é".repeat(300);
+    let accents_cut = "é".repeat(255);
+    let cases: [(&[(Option<&str>, u32)], Option<&str>); 9] = [
+        (&[(Some("A001"), 1_306_050)], Some("A001")),
+        (&[(Some("  B002\0\0"), 1_306_050)], Some("B002")),
+        (&[(Some("A\tB\r\nC"), 1_306_050)], Some("A B C")),
+        (&[(Some("  \0\0"), 1_306_050)], None),
+        (&[(Some(&accents), 1_306_050)], Some(&accents_cut)),
+        (&[(Some(""), 1_306_050)], None),
+        (&[(None, 1_306_050)], None),
+        (&[(None, 1_306_050), (Some("B002"), 90_000)], None),
+        (&[(Some(&long), 1_306_050)], Some(&cut)),
+    ];
+    for (tracks, want) in cases {
+        let src = crate::Mp4Source::open("clip.mov", mov(tracks)).unwrap();
+        let first = tracks.first().map(|t| t.0.map(|n| n.chars().take(12).collect::<String>()));
+        assert_eq!(src.info().start_timecode, Some(1_306_050), "{first:?}");
+        assert_eq!(src.reel().as_deref(), want, "{first:?}");
     }
 }
