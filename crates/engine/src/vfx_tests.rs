@@ -309,6 +309,34 @@ fn warp_stabilizer_is_button_driven_and_parameter_changes_stop_it() {
     assert!(s.execute("effects.stabilize", json!({"clip": clip, "effect": "gaussian_blur", "wait": true})).is_err());
 }
 
+/// A parameter the renderer never reads keyframes of can't get keys from `effects.toggleAnimation` or
+/// `effects.addKeyframe` either, as `effects.setParam` refuses them; animatable parameters still can.
+#[test]
+fn keyframe_commands_refuse_a_parameter_that_cannot_be_animated() {
+    use filmcraft_project::ClipId;
+    let mut s = demo();
+    let clip = first_v1_clip(&s);
+    s.execute("effects.apply", json!({"clips": [clip], "effect": "Deinterlace"})).unwrap();
+    s.execute("effects.apply", json!({"clips": [clip], "effect": "gaussian_blur"})).unwrap();
+    let keys = |s: &Session, effect: &str, param: &str| {
+        s.active_sequence().unwrap().find_item(ClipId(clip)).unwrap().1.effect(effect).unwrap().params[param].keyframes.len()
+    };
+    for cmd in ["effects.toggleAnimation", "effects.addKeyframe"] {
+        let err = s.execute(cmd, json!({"clip": clip, "effect": "deinterlace", "param": "threshold"})).unwrap_err();
+        assert!(err.to_string().contains("cannot be animated"), "{cmd}: {err}");
+        assert_eq!(keys(&s, "deinterlace", "threshold"), 0, "{cmd}");
+    }
+    // a static edit still works
+    s.execute("effects.setParam", json!({"clip": clip, "effect": "deinterlace", "param": "threshold", "value": 7.0})).unwrap();
+    // an animatable parameter of another effect still gets its keys, and loses them again
+    s.execute("effects.toggleAnimation", json!({"clip": clip, "effect": "gaussian_blur", "param": "blurriness"})).unwrap();
+    assert_eq!(keys(&s, "gaussian_blur", "blurriness"), 1);
+    s.execute("effects.toggleAnimation", json!({"clip": clip, "effect": "gaussian_blur", "param": "blurriness"})).unwrap();
+    assert_eq!(keys(&s, "gaussian_blur", "blurriness"), 0);
+    s.execute("effects.addKeyframe", json!({"clip": clip, "effect": "gaussian_blur", "param": "blurriness"})).unwrap();
+    assert_eq!(keys(&s, "gaussian_blur", "blurriness"), 1);
+}
+
 /// Rule 15: Deinterlace says what it does and doesn't do, in the results of the commands that change it.
 #[test]
 fn deinterlace_commands_report_what_the_stage_does() {

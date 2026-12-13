@@ -4197,7 +4197,13 @@ fn build() -> Vec<CommandSpec> {
                     {
                         e.params.insert(pid.clone(), filmcraft_project::Param::new(d.default.clone()));
                     }
+                    // a parameter that can't be animated gets no keyframes, as `effects.setParam` refuses them
+                    // (a mask's own parameters have no definition); stray keys it already has can still go
+                    let animatable = u64_p(p, "mask").is_some() || e.def().and_then(|d| d.param(&pid)).is_none_or(|d| d.animatable);
                     let prm = crate::masks::target_param(e, p, &pid).ok_or_else(|| bad("effects.toggleAnimation", "no such param"))?;
+                    if !animatable && prm.keyframes.is_empty() {
+                        return Err(bad("effects.toggleAnimation", format!("`{pid}` cannot be animated")));
+                    }
                     prm.toggle_animation(mt);
                     if let Some(interp) = interp
                         && let Some(key) = prm.keyframes.first_mut()
@@ -4668,9 +4674,15 @@ fn keyframe_op(s: &mut Session, p: &Value, op: &str) -> Result<Value> {
         } else {
             None
         };
+        // whether the parameter may be animated, as `effects.setParam` checks it (a mask's own parameters have no definition)
+        let animatable = u64_p(p, "mask").is_some() || e.def().and_then(|d| d.param(&pid)).is_none_or(|d| d.animatable);
         let prm = crate::masks::target_param(e, p, &pid).ok_or_else(|| bad("keyframe", "no such param"))?;
         match op {
             "add" => {
+                // a parameter that can't be animated gets no new keyframe; one already there can still be removed
+                if !animatable && !prm.keyframes.iter().any(|k| k.time == mt_now) {
+                    return Err(bad("keyframe", format!("`{pid}` cannot be animated")));
+                }
                 // toggle: remove if a keyframe sits at the playhead, else add
                 let added = !prm.remove_keyframe_at(mt_now);
                 if added {
