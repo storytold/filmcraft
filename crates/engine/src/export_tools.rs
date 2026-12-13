@@ -593,7 +593,7 @@ pub fn spawn_export(
     if wait || cfg!(target_arch = "wasm32") {
         run();
     } else {
-        std::thread::Builder::new().name("filmcraft-export".into()).spawn(run).map_err(|e| EngineError::Other(e.to_string()))?;
+        spawn_job(s, id, "filmcraft-export", run)?;
     }
     Ok((id, sidecar))
 }

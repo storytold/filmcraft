@@ -5,11 +5,18 @@
 use std::sync::atomic::Ordering;
 
 use filmcraft_media::DemoScene;
+use filmcraft_time::Tick;
 use serde_json::{Value, json};
 
 use crate::Session;
 use crate::export_tools::REFUSE_NEXT_SPAWN;
 use crate::media_test_util::{make_movie, session_with, tmp_dir};
+
+fn demo() -> Session {
+    let mut s = Session::default();
+    s.execute("file.openDemoProject", json!({})).unwrap();
+    s
+}
 
 /// Run `cmd` with the next job thread refused. The command fails, and the one job it listed is
 /// over, failed with the reason the command gave; the job as `jobs.list` gives it.
@@ -27,6 +34,79 @@ fn refused(s: &mut Session, cmd: &str, params: Value) -> Value {
     // what the header reads
     assert!(s.jobs[before].progress.finished.load(Ordering::Relaxed), "{job}");
     job
+}
+
+#[test]
+fn a_proxy_job_whose_thread_is_refused_fails_and_attaches_nothing() {
+    let root = tmp_dir("spawn-refused-proxies");
+    let a = root.join("a.mov");
+    make_movie(&a, DemoScene::Aurora, 64, 36, 6);
+    let (mut s, items, _) = session_with(&[&a]);
+    refused(&mut s, "media.createProxies", json!({"items": [items[0].0]}));
+    crate::proxies::poll(&mut s);
+    assert!(s.media_jobs.is_empty(), "the job left the pending list");
+    assert_eq!(s.project.item(items[0]).unwrap().as_media().unwrap().proxy, None, "nothing was attached");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn an_export_whose_thread_is_refused_fails() {
+    let mut s = demo();
+    let root = tmp_dir("spawn-refused-export");
+    refused(&mut s, "file.exportMedia", json!({"path": root.join("out.mov").to_string_lossy(), "format": "mjpeg"}));
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_preview_render_whose_thread_is_refused_fails() {
+    let mut s = demo();
+    let root = tmp_dir("spawn-refused-previews");
+    s.previews.set_dir(Some(root.clone()));
+    refused(&mut s, "sequence.renderInToOut", json!({}));
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn an_audio_preview_render_whose_thread_is_refused_fails() {
+    let mut s = demo();
+    let root = tmp_dir("spawn-refused-audio-previews");
+    s.previews.set_dir(Some(root.clone()));
+    refused(&mut s, "sequence.renderAudio", json!({}));
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_project_manager_job_whose_thread_is_refused_fails() {
+    let mut s = demo();
+    let root = tmp_dir("spawn-refused-project-manager");
+    refused(&mut s, "file.projectManager", json!({"destination": root.join("Collected").to_string_lossy()}));
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn scene_detection_whose_thread_is_refused_fails_and_applies_nothing() {
+    let mut s = demo();
+    let clip = s.active_sequence().unwrap().video_tracks[0].items[0].id;
+    s.execute("timeline.select", json!({"clips": [clip.0]})).unwrap();
+    let undo = s.history.undo.len();
+    refused(&mut s, "clip.sceneEditDetection", json!({}));
+    crate::scene_detect::poll(&mut s);
+    assert!(s.scene_jobs.is_empty(), "the job left the pending list");
+    assert_eq!(s.history.undo.len(), undo, "nothing was applied");
+}
+
+#[test]
+fn mask_tracking_whose_thread_is_refused_fails_and_writes_no_keyframe() {
+    let mut s = demo();
+    let it = s.active_sequence().unwrap().video_tracks[0].items[0].clone();
+    s.set_playhead(it.start + Tick(it.duration.0 / 2));
+    s.state.selection = vec![it.id];
+    s.execute("masks.add", json!({"effect": "opacity", "shape": "ellipse"})).unwrap();
+    let undo = s.history.undo.len();
+    refused(&mut s, "masks.track", json!({"direction": "forward"}));
+    crate::masks::poll(&mut s);
+    assert!(s.mask_jobs.is_empty(), "the job left the pending list");
+    assert_eq!(s.history.undo.len(), undo, "no keyframe was written");
 }
 
 /// Text to speech, as the other jobs `narration::spawn` starts (voice and speech-model downloads,
