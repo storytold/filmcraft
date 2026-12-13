@@ -8,6 +8,7 @@
 //! | `clip.remix.properties` | Clip ▸ Remix ▸ Remix Properties… | without parameters returns the settings; with `duration`/`seconds`/`frame`/`timecode`, `segments`, `variations` re-plans |
 //! | `clip.remix.revert` | Clip ▸ Remix ▸ Revert Remix | restores the clip as it was before the remix |
 //! | `clip.remix` | — | agents: enable (if needed) and remix `clip` (default: the selected audio clip) to a target |
+//! | `markers.addBeats` | — | agents and the iPad app: an unnamed sequence marker on every `every`-th beat of a music clip, so Automate to Sequence at unnumbered markers cuts shots to the music |
 //!
 //! The remix keeps the clip's start and source In, plays the intro from the beginning and ends on
 //! the source's end; only the duration changes. The clip's linked partners are not changed. When
@@ -22,7 +23,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use filmcraft_audio_dsp::remix::{self as dsp, Analysis, Params};
-use filmcraft_project::{ClipId, ItemId, TrackKind};
+use filmcraft_project::{ClipId, ItemId, Label, Marker, MarkerId, MarkerKind, TrackKind};
 use filmcraft_render::remix::{Remix, TickPiece};
 use filmcraft_time::Tick;
 use serde_json::{Value, json};
@@ -99,12 +100,17 @@ fn duration_p(s: &Session, p: &Value) -> Option<Tick> {
 
 /// Analysis of `[source_in, source_in + dur)` of the clip's media at the sequence rate (cached).
 fn analysis(s: &Session, item: ItemId, source_in: Tick, dur: Tick) -> Result<Arc<Analysis>> {
+    analysis_for(s, item, source_in, dur, "cannot remix")
+}
+
+/// [`analysis`], with errors that start with `refused` (what could not be done).
+fn analysis_for(s: &Session, item: ItemId, source_in: Tick, dur: Tick, refused: &str) -> Result<Arc<Analysis>> {
     let sr = s.active_sequence().map(|q| q.settings.sample_rate).unwrap_or(48_000).max(1);
     let m0 = source_in.to_units_floor(sr as i64);
     let len = (source_in + dur).to_units_floor(sr as i64) - m0;
     let max = i64::try_from(u64::from(sr).saturating_mul(dsp::MAX_ANALYSIS_SECONDS)).unwrap_or(i64::MAX);
     if !(0..=max).contains(&len) {
-        return Err(EngineError::Other(format!("cannot remix: audio is longer than {} minutes", dsp::MAX_ANALYSIS_SECONDS / 60)));
+        return Err(EngineError::Other(format!("{refused}: audio is longer than {} minutes", dsp::MAX_ANALYSIS_SECONDS / 60)));
     }
     let key = (item.0, m0, len, sr);
     if let Some((_, a)) = cache().lock().unwrap_or_else(|e| e.into_inner()).iter().find(|(k, _)| *k == key) {
@@ -114,7 +120,7 @@ fn analysis(s: &Session, item: ItemId, source_in: Tick, dur: Tick) -> Result<Arc
     let src = filmcraft_render::SourceProvider::source(&provider, item).ok_or_else(|| EngineError::Other("the clip's media is offline".into()))?;
     let buf = src.audio(m0, len as usize, sr).map_err(|e| EngineError::Other(format!("reading the clip's audio: {e}")))?;
     let refs: Vec<&[f32]> = buf.channels.iter().map(Vec::as_slice).collect();
-    let a = Arc::new(dsp::analyze(&refs, sr).map_err(|e| EngineError::Other(format!("cannot remix: {e}")))?);
+    let a = Arc::new(dsp::analyze(&refs, sr).map_err(|e| EngineError::Other(format!("{refused}: {e}")))?);
     let mut c = cache().lock().unwrap_or_else(|e| e.into_inner());
     c.push((key, a.clone()));
     if c.len() > 8 {
@@ -258,6 +264,93 @@ pub fn remixed_clips(s: &Session) -> HashMap<ClipId, Remix> {
     out
 }
 
+/// Most markers one `markers.addBeats` adds: a beat every 0.25 s for the longest analysis.
+const MAX_BEAT_MARKERS: usize = 4 * dsp::MAX_ANALYSIS_SECONDS as usize;
+
+/// A clip `markers.addBeats` can find the beats of: media with sound on an audio track.
+fn check_music_clip(s: &Session, c: ClipId) -> std::result::Result<(), String> {
+    let seq = s.active_sequence().ok_or("no sequence is open")?;
+    let (t, it) = seq.find_item(c).ok_or("no such clip")?;
+    if seq.track(t).is_none_or(|t| t.kind != TrackKind::Audio) {
+        return Err("beats are found in clips on audio tracks".into());
+    }
+    let item = s.project.item(it.item).ok_or("the clip has no media")?;
+    if !matches!(item.kind, filmcraft_project::ItemKind::Media(_)) || !item.has_audio() {
+        return Err("the clip has no sound to find beats in".into());
+    }
+    Ok(())
+}
+
+/// `markers.addBeats`: an unnamed comment marker in the active sequence on every `every`-th beat of
+/// a music clip (`clip`, default the selected audio clip), starting `offset` beats in. Beats where
+/// the sequence already has a marker on the same frame are skipped, so a second run adds nothing.
+/// The markers have no name, so Automate to Sequence at unnumbered markers cuts the selected shots
+/// to the music. One undo step.
+fn add_beat_markers(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "markers.addBeats";
+    let c = match u64_p(p, "clip") {
+        Some(c) => ClipId(c),
+        None => selected_audio(s).ok_or_else(|| bad(CMD, "select a music clip on an audio track or pass `clip`"))?,
+    };
+    check_music_clip(s, c).map_err(|e| bad(CMD, e))?;
+    let every = u64_p(p, "every").unwrap_or(1).clamp(1, 64) as usize;
+    let offset = u64_p(p, "offset").unwrap_or(0) as usize;
+    let (color, custom_color) = crate::commands::marker_color_p(p, CMD)?.unwrap_or((Label::Cerulean, None));
+    let seq = s.active_sequence().ok_or(EngineError::NoSequence)?;
+    let rate = seq.settings.frame_rate;
+    let sr = i64::from(seq.settings.sample_rate.max(1));
+    let (_, it) = seq.find_item(c).ok_or_else(|| bad(CMD, "no such clip"))?;
+    if Remix::of(it).is_some() {
+        return Err(bad(CMD, "the clip is remixed: revert the remix to find its beats"));
+    }
+    if it.reverse {
+        return Err(bad(CMD, "the clip plays in reverse: beats are found in clips that play forward"));
+    }
+    let speed = if it.speed.is_finite() && it.speed > 0.0 { it.speed } else { 1.0 };
+    let (item, source_in, start, end) = (it.item, it.source_in, it.start, it.end());
+    let source_len = Tick((it.duration.0 as f64 * speed).round() as i64);
+    let taken: std::collections::HashSet<i64> = seq.markers.iter().map(|m| rate.frame_at(m.start)).collect();
+    let a = analysis_for(s, item, source_in, source_len, "cannot find the beats")?;
+    let mut times: Vec<(usize, Tick)> = Vec::new();
+    let mut frames = std::collections::HashSet::new();
+    for (n, b) in a.beats.iter().enumerate().skip(offset).step_by(every) {
+        let t = rate.snap(start + Tick((Tick::from_units(*b, sr).0 as f64 / speed).round() as i64));
+        let f = rate.frame_at(t);
+        if t >= start && t < end && !taken.contains(&f) && frames.insert(f) {
+            times.push((n + 1, t));
+        }
+        if times.len() >= MAX_BEAT_MARKERS {
+            break;
+        }
+    }
+    let report = |ids: Vec<u64>| json!({"clip": c.0, "markers": ids, "bpm": a.bpm, "beats": a.beats.len()});
+    if times.is_empty() {
+        return Ok(report(Vec::new()));
+    }
+    let ids = s.edit_sequence("Add Markers on Beats", |q, ctx, _| {
+        let mut ids = Vec::with_capacity(times.len());
+        for (n, t) in &times {
+            let id = MarkerId(ctx.alloc());
+            ids.push(id.0);
+            q.markers.push(Marker {
+                url: String::new(),
+                author: String::new(),
+                custom_color,
+                id,
+                start: *t,
+                duration: Tick::ZERO,
+                name: String::new(),
+                comment: format!("Beat {n}"),
+                kind: MarkerKind::Comment,
+                color,
+            });
+        }
+        q.markers.sort_by_key(|m| m.start);
+        Ok(ids)
+    })?;
+    Ok(report(ids))
+}
+
 pub fn commands() -> Vec<CommandSpec> {
     const PARAMS: &str = r#"{"clip":id?,"duration":ticks?,"seconds":f64?,"frame":n?,"timecode":str?,"segments":0..100?,"variations":0..100?}"#;
     vec![
@@ -302,6 +395,17 @@ pub fn commands() -> Vec<CommandSpec> {
             params: PARAMS,
             enabled: has_seq,
             run: |s, p| remix(s, p, "clip.remix", "Remix"),
+            journal: true,
+            named: crate::commands::NamedKeys::NONE,
+        },
+        CommandSpec {
+            id: "markers.addBeats",
+            label: "Add Markers on Beats",
+            menu: &[],
+            shortcut: None,
+            params: r#"{"clip":id? (default: the selected audio clip),"every":n=1 (4: once a bar in 4/4),"offset":n=0 (beats to skip first),"color":label_or_hex?="cerulean"}"#,
+            enabled: has_seq,
+            run: add_beat_markers,
             journal: true,
             named: crate::commands::NamedKeys::NONE,
         },

@@ -1,0 +1,61 @@
+# XcodeGen spec for SlopCraft, the iPad app: `brew install xcodegen && xcodegen` in this folder.
+name: FilmCraftPad
+options:
+  bundleIdPrefix: ai.storyteller
+  deploymentTarget:
+    iOS: "26.0"
+  createIntermediateGroups: true
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    TARGETED_DEVICE_FAMILY: "2"
+    ENABLE_USER_SCRIPT_SANDBOXING: NO
+    DEVELOPMENT_TEAM: ""
+targets:
+  FilmCraftPad:
+    type: application
+    platform: iOS
+    sources:
+      - path: FilmCraftPad
+    info:
+      path: FilmCraftPad/Support/Info.plist
+      properties:
+        CFBundleDisplayName: SlopCraft
+        CFBundleShortVersionString: "0.1.0"
+        CFBundleVersion: "1"
+        UILaunchScreen: {}
+        UIRequiresFullScreen: false
+        UIApplicationSupportsMultipleScenes: false
+        UISupportedInterfaceOrientations~ipad:
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationPortraitUpsideDown
+        UIFileSharingEnabled: true
+        LSSupportsOpeningDocumentsInPlace: true
+        NSPhotoLibraryUsageDescription: SlopCraft imports the videos you pick.
+        NSPhotoLibraryAddUsageDescription: SlopCraft saves exports to your library when you ask.
+        BGTaskSchedulerPermittedIdentifiers:
+          - $(PRODUCT_BUNDLE_IDENTIFIER).export.*
+    entitlements:
+      path: FilmCraftPad/Support/FilmCraftPad.entitlements
+      properties:
+        com.apple.developer.kernel.increased-memory-limit: true
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: ai.storyteller.filmcraftpad
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        SWIFT_OBJC_BRIDGING_HEADER: FilmCraftPad/Support/FilmCraftPad-Bridging-Header.h
+        HEADER_SEARCH_PATHS: $(SRCROOT)/../apps/filmcraft-ios/include
+        "LIBRARY_SEARCH_PATHS[sdk=iphoneos*]": $(SRCROOT)/build/rust/aarch64-apple-ios/$(RUST_PROFILE)
+        "LIBRARY_SEARCH_PATHS[sdk=iphonesimulator*]": $(SRCROOT)/build/rust/aarch64-apple-ios-sim/$(RUST_PROFILE)
+        RUST_PROFILE: debug
+        OTHER_LDFLAGS: -lfilmcraft_ios -lobjc -liconv -framework VideoToolbox -framework CoreMedia -framework CoreVideo -framework CoreAudio -framework QuartzCore -framework CoreGraphics -framework Metal -framework CoreText -framework CoreFoundation -framework Foundation
+        ENABLE_BITCODE: NO
+      configs:
+        Release:
+          RUST_PROFILE: release
+    preBuildScripts:
+      - name: Build Rust engine
+        script: "\"$SRCROOT/scripts/build-rust.sh\""
+        basedOnDependencyAnalysis: false

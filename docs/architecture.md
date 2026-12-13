@@ -22,7 +22,7 @@ Design principles:
 ## 1. Layers
 
 ```text
- L6  apps/filmcraft · apps/filmcraft-cli · apps/filmcraft-web
+ L6  apps/filmcraft · apps/filmcraft-cli · apps/filmcraft-web · apps/filmcraft-ios
  L5  ui-egui · automation · platform
  L4  engine
  L3  render · gpu · export · golden (test-only)
@@ -73,6 +73,7 @@ and `filmcraft-cli`.
 | `filmcraft` | L6 | desktop binary: eframe/wgpu window, cpal audio output, file dialogs, native macOS menu, TCP control server |
 | `filmcraft-cli` | L6 | headless CLI: `exec`, `run`, `inspect`, `describe`, `commands`, `import`, `export`, `render`, `probe`, `mcp`; `--bridge` targets the running app |
 | `filmcraft-web` | L6 | the browser app (wasm32): eframe web runner on WebGPU/WebGL2, Blob-backed services, OPFS recovery, WebAudio, WebCodecs, `window.filmcraft` API ([web.md](web.md)) |
+| `filmcraft-ios` | L6 | the iPad app's engine library (staticlib): device profiles by memory and chip, frame server and playback clock, Metal-ready RGBA8 frames, scopes, waveform peaks, a C ABI for the SwiftUI app in `ios/` ([ios/README.md](../ios/README.md)) |
 
 ### What `cargo xtask layers` enforces
 

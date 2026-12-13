@@ -4308,6 +4308,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "filmcraft-ios"
+version = "0.21.1"
+dependencies = [
+ "filmcraft-audio-dsp",
+ "filmcraft-codecs",
+ "filmcraft-engine",
+ "filmcraft-export",
+ "filmcraft-frame",
+ "filmcraft-geom",
+ "filmcraft-gpu",
+ "filmcraft-media",
+ "filmcraft-platform",
+ "filmcraft-project",
+ "filmcraft-render",
+ "filmcraft-scopes",
+ "filmcraft-time",
+ "log",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "wgpu",
+]
+
+[[package]]
 name = "filmcraft-isobmff"
 version = "0.21.1"
 dependencies = [
