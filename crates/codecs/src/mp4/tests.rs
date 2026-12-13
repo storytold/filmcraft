@@ -576,19 +576,19 @@ fn an_interlaced_crop_keeps_the_fields_in_step() {
     use filmcraft_media::FieldOrder::{LowerFirst, Progressive, UpperFirst};
     // 720x486 with a centred 480-row aperture starts at row 3
     let at = |y| Region { x: 0, y, w: 720, h: 480 };
-    // 4:2:2: an even row keeps the fields
-    assert_eq!(field_aligned_crop(at(3), Some(UpperFirst), false).y, 2);
-    assert_eq!(field_aligned_crop(at(3), Some(LowerFirst), false).y, 2);
-    // 4:2:0: a whole chroma field row, so a multiple of 4
-    assert_eq!(field_aligned_crop(at(3), Some(UpperFirst), true).y, 0);
-    assert_eq!(field_aligned_crop(at(2), Some(UpperFirst), true).y, 0);
-    assert_eq!(field_aligned_crop(at(4), Some(UpperFirst), true).y, 4);
+    // a multiple of 4 whatever the chroma format: even for the luma fields, a whole chroma field row at 4:2:0
+    for order in [UpperFirst, LowerFirst] {
+        assert_eq!(field_aligned_crop(at(3), Some(order)).y, 0);
+        assert_eq!(field_aligned_crop(at(2), Some(order)).y, 0);
+        assert_eq!(field_aligned_crop(at(4), Some(order)).y, 4);
+        assert_eq!(field_aligned_crop(at(8), Some(order)).y, 8);
+    }
     // no interlacing known: the crop is as given
-    assert_eq!(field_aligned_crop(at(3), Some(Progressive), false), at(3));
-    assert_eq!(field_aligned_crop(at(3), None, true), at(3));
+    assert_eq!(field_aligned_crop(at(3), Some(Progressive)), at(3));
+    assert_eq!(field_aligned_crop(at(3), None), at(3));
     // the size stays and the region stays inside the 486-row picture
-    for (order, sub) in [(UpperFirst, false), (LowerFirst, true)] {
-        let r = field_aligned_crop(at(3), Some(order), sub);
+    for order in [UpperFirst, LowerFirst] {
+        let r = field_aligned_crop(at(3), Some(order));
         assert_eq!((r.x, r.w, r.h), (0, 720, 480));
         assert!(r.y + r.h <= 486);
     }

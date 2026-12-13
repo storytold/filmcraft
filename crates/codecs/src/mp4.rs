@@ -214,17 +214,19 @@ fn clean_aperture(c: CleanAperture, (w, h): (u32, u32)) -> Option<Region> {
 
 /// The clean aperture of interlaced media moved up onto the field grid: a start on an odd row would
 /// put the other field on the even rows, and on a chroma-subsampled picture a start that isn't a
-/// whole chroma row would shift the chroma against the luma, so the fields would disagree. Moving
-/// the corner up (never down) keeps it inside the picture; the size stays. Progressive and unknown
-/// media are cut as they are. `vertically_subsampled`: 4:2:0, where a chroma row is two luma rows
-/// and a chroma field is one chroma row, so the start is a multiple of 4.
-fn field_aligned_crop(r: Region, order: Option<filmcraft_media::FieldOrder>, vertically_subsampled: bool) -> Region {
+/// whole chroma field row would shift the chroma against the luma, so the fields would disagree.
+/// The start goes down to a multiple of 4 whatever the chroma format: that is even, which keeps the
+/// luma parity, and at 4:2:0 a chroma row is two luma rows and a chroma field is one chroma row, so
+/// it keeps the chroma parity too. At 4:2:2 and 4:4:4 it may move the picture two rows more than
+/// needed. The format isn't consulted because its label is empty for some codecs (MPEG-2 in MOV).
+/// Moving the corner up (never down) keeps it inside the picture; the size stays. Progressive and
+/// unknown media are cut as they are.
+fn field_aligned_crop(r: Region, order: Option<filmcraft_media::FieldOrder>) -> Region {
     use filmcraft_media::FieldOrder::{LowerFirst, UpperFirst};
     if !matches!(order, Some(UpperFirst | LowerFirst)) {
         return r;
     }
-    let step = if vertically_subsampled { 4 } else { 2 };
-    Region { y: r.y - r.y % step, ..r }
+    Region { y: r.y - r.y % 4, ..r }
 }
 
 /// First bytes of a Sony `rtmd` sample needed for the start-timecode block (`frames` is last).
@@ -434,9 +436,9 @@ impl Mp4Source {
                 }
             }
             // Interlaced media is cut on the field grid, so luma and chroma keep their fields and the
-            // order read above stays true. The headers above have named the chroma by now (DNx 4:2:0,
-            // ProRes 4:2:2 / 4:4:4); the cache below gets the region as moved.
-            aperture = aperture.map(|r| field_aligned_crop(r, info.field_order, info.pixel_format.contains("4:2:0")));
+            // order read above stays true. The chroma format isn't needed for that; the cache below
+            // gets the region as moved.
+            aperture = aperture.map(|r| field_aligned_crop(r, info.field_order));
             Some(Ok(info))
         });
         let video = video.transpose()?;
