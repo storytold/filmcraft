@@ -1681,6 +1681,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "craft-dds"
+version = "0.1.0"
+source = "git+https://github.com/storytold/craft-libs?rev=f1ae750aa7124907fc6a84412735114f83b2a135#f1ae750aa7124907fc6a84412735114f83b2a135"
+dependencies = [
+ "rayon",
+]
+
+[[package]]
 name = "craft-develop-model"
 version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=f1ae750aa7124907fc6a84412735114f83b2a135#f1ae750aa7124907fc6a84412735114f83b2a135"
@@ -1716,6 +1724,20 @@ dependencies = [
  "rfd",
  "serde_json",
  "zbus",
+]
+
+[[package]]
+name = "craft-doc"
+version = "0.1.0"
+source = "git+https://github.com/storytold/craft-libs?rev=f1ae750aa7124907fc6a84412735114f83b2a135#f1ae750aa7124907fc6a84412735114f83b2a135"
+dependencies = [
+ "craft-ecproj-format",
+ "craft-pcraft-format",
+ "craft-vectorcraft-format",
+ "flate2",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -1783,6 +1805,16 @@ dependencies = [
  "kurbo",
  "log",
  "serde",
+]
+
+[[package]]
+name = "craft-ecproj-format"
+version = "0.1.0"
+source = "git+https://github.com/storytold/craft-libs?rev=f1ae750aa7124907fc6a84412735114f83b2a135#f1ae750aa7124907fc6a84412735114f83b2a135"
+dependencies = [
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -1980,6 +2012,34 @@ dependencies = [
 ]
 
 [[package]]
+name = "craft-image-codecs"
+version = "0.1.0"
+source = "git+https://github.com/storytold/craft-libs?rev=f1ae750aa7124907fc6a84412735114f83b2a135#f1ae750aa7124907fc6a84412735114f83b2a135"
+dependencies = [
+ "bytemuck",
+ "craft-cms",
+ "craft-color",
+ "craft-color-transform",
+ "craft-dds",
+ "craft-jpeg",
+ "craft-metadata",
+ "craft-tiff",
+ "crc32fast",
+ "flate2",
+ "half",
+ "image",
+ "jpeg-encoder",
+ "png 0.18.1",
+ "rayon",
+ "serde_json",
+ "sha2 0.10.9",
+ "thiserror 2.0.21",
+ "tiff",
+ "zune-core",
+ "zune-jpeg",
+]
+
+[[package]]
 name = "craft-imaging"
 version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=f1ae750aa7124907fc6a84412735114f83b2a135#f1ae750aa7124907fc6a84412735114f83b2a135"
@@ -2166,6 +2226,17 @@ dependencies = [
  "craft-geom",
  "kurbo",
  "linesweeper",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "craft-pcraft-format"
+version = "0.1.0"
+source = "git+https://github.com/storytold/craft-libs?rev=f1ae750aa7124907fc6a84412735114f83b2a135#f1ae750aa7124907fc6a84412735114f83b2a135"
+dependencies = [
+ "flate2",
+ "serde",
+ "serde_json",
  "thiserror 2.0.21",
 ]
 
@@ -2720,6 +2791,17 @@ dependencies = [
  "winreg",
  "winsafe",
  "zip",
+]
+
+[[package]]
+name = "craft-vectorcraft-format"
+version = "0.1.0"
+source = "git+https://github.com/storytold/craft-libs?rev=f1ae750aa7124907fc6a84412735114f83b2a135#f1ae750aa7124907fc6a84412735114f83b2a135"
+dependencies = [
+ "flate2",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -4240,15 +4322,19 @@ name = "filmcraft-media"
 version = "0.21.1"
 dependencies = [
  "craft-audio",
+ "craft-cms",
+ "craft-doc",
  "craft-dpx",
  "craft-exr",
  "craft-hdr",
+ "craft-image-codecs",
  "craft-media",
  "craft-media-source",
  "craft-psd",
  "craft-sniff",
  "craft-tga",
  "craft-tiff",
+ "craft-zip",
  "exr",
  "filmcraft-color",
  "filmcraft-dng",
@@ -5624,6 +5710,7 @@ dependencies = [
  "moxcms",
  "num-traits",
  "png 0.18.1",
+ "qoi",
  "tiff",
  "zune-core",
  "zune-jpeg",
@@ -5843,6 +5930,12 @@ dependencies = [
  "getrandom 0.4.3",
  "libc",
 ]
+
+[[package]]
+name = "jpeg-encoder"
+version = "0.7.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a0370574b86f7eca156b9f298392b5e69a23f8c86f3f865add60bbc2e79467a6"
 
 [[package]]
 name = "js-sys"
@@ -7759,6 +7852,15 @@ name = "pxfm"
 version = "0.1.30"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d55d956fa96f5ec02be2e13af0e20391a5aa83d6a074e3ad368959d0fab299ea"
+
+[[package]]
+name = "qoi"
+version = "0.4.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7f6d64c71eb498fe9eae14ce4ec935c555749aef511cca85b5568910d6e48001"
+dependencies = [
+ "bytemuck",
+]
 
 [[package]]
 name = "quick-error"

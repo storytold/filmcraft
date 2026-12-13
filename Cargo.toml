@@ -73,6 +73,9 @@ craft-raw = { version = "0.1.0", git = "https://github.com/storytold/craft-libs"
 craft-hdr = { version = "0.1.0", git = "https://github.com/storytold/craft-libs", rev = "f1ae750aa7124907fc6a84412735114f83b2a135" }
 craft-tga = { version = "0.1.0", git = "https://github.com/storytold/craft-libs", rev = "f1ae750aa7124907fc6a84412735114f83b2a135" }
 craft-sniff = { version = "0.1.0", git = "https://github.com/storytold/craft-libs", rev = "f1ae750aa7124907fc6a84412735114f83b2a135" }
+craft-doc = { version = "0.1.0", git = "https://github.com/storytold/craft-libs", rev = "f1ae750aa7124907fc6a84412735114f83b2a135" }
+craft-cms = { version = "0.1.0", git = "https://github.com/storytold/craft-libs", rev = "f1ae750aa7124907fc6a84412735114f83b2a135" }
+craft-image-codecs = { version = "0.1.0", git = "https://github.com/storytold/craft-libs", rev = "f1ae750aa7124907fc6a84412735114f83b2a135", default-features = false }
 # Shared OMF Bento container; its object model stays in FilmCraft.
 craft-aaf = { version = "0.1.0", git = "https://github.com/storytold/craft-libs", rev = "f1ae750aa7124907fc6a84412735114f83b2a135" }
 craft-cfb = { version = "0.1.0", git = "https://github.com/storytold/craft-libs", rev = "f1ae750aa7124907fc6a84412735114f83b2a135" }
