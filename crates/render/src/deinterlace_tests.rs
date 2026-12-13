@@ -151,6 +151,49 @@ fn reverse_field_dominance_flips_auto() {
     assert_eq!(render(&q, qseq, 1.0, &qmap).px, reversed.px);
 }
 
+/// An [`Interlaced`] source whose frames other than the first are still loading (a web reader that has not
+/// fetched them yet): they defer and fail. With `current_too` the first one defers as well.
+struct Loading {
+    inner: Interlaced,
+    current_too: bool,
+}
+
+impl MediaSource for Loading {
+    fn info(&self) -> &filmcraft_media::MediaInfo {
+        self.inner.info()
+    }
+    fn video_frame(&self, req: FrameRequest) -> filmcraft_media::Result<Arc<VideoFrame>> {
+        let first = self.inner.info.frame_rate().frame_at(req.time) == 0;
+        if first && !self.current_too {
+            return self.inner.video_frame(req);
+        }
+        let _ = filmcraft_media::pending::would_block();
+        Err(filmcraft_media::MediaError::Io("loading".into()))
+    }
+    fn audio(&self, start: i64, frames: usize, rate: u32) -> filmcraft_media::Result<filmcraft_frame::AudioBuffer> {
+        self.inner.audio(start, frames, rate)
+    }
+}
+
+#[test]
+fn a_neighbour_still_loading_leaves_the_frame_ready() {
+    let (mut p, seq, clip, mut map) = setup(Some(FieldOrder::UpperFirst));
+    let (item, info) = map.0.iter().next().map(|(item, src)| (*item, src.info().clone())).unwrap();
+    let plain = render(&p, seq, 1.0, &map);
+    always_deinterlace(&mut p, seq, clip, false);
+    let _ = filmcraft_media::pending::take();
+
+    map.0.insert(item, Arc::new(Loading { inner: Interlaced { info: info.clone() }, current_too: false }) as SharedSource);
+    let img = render(&p, seq, 1.0, &map);
+    assert!(comb(&img) < comb(&plain) * 0.5, "the current frame is shown deinterlaced without its neighbours");
+    assert!(!filmcraft_media::pending::take(), "a neighbour still loading does not make the frame loading");
+
+    // the current frame loading is the frame's own: that deferral stays
+    map.0.insert(item, Arc::new(Loading { inner: Interlaced { info }, current_too: true }) as SharedSource);
+    let _ = render(&p, seq, 1.0, &map);
+    assert!(filmcraft_media::pending::take(), "the current frame's deferral is kept");
+}
+
 /// A proxy: half the size, flat grey, with none of the original's fields.
 struct Proxy {
     info: filmcraft_media::MediaInfo,
