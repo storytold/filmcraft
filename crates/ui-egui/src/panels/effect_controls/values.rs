@@ -35,6 +35,8 @@ pub(crate) enum ParamTarget {
     Transition {
         /// The transition.
         id: TransitionId,
+        /// What its automation keys begin with.
+        key: &'static str,
     },
 }
 
@@ -60,7 +62,8 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, target: &ParamTarg
     };
     let key = match (&effect, target) {
         (Some((effect, _)), _) => format!("effectControls.{effect}.{pkey}"),
-        _ => format!("effectControls.transition.param.{}", pd.id),
+        (None, ParamTarget::Transition { key, .. }) => format!("{key}.param.{}", pd.id),
+        _ => format!("effectControls.{pkey}"),
     };
     let label = crate::i18n::t(pd.label).to_owned();
     let text_key = match target {
@@ -262,7 +265,7 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, target: &ParamTarg
 fn apply(app: &mut FilmcraftApp, target: &ParamTarget, param: &str, events: EditEvents<Value>, before: Value) {
     let (command, key) = match target {
         ParamTarget::Effect { clip, idx, .. } => ("effects.setParam", format!("param:{}:{idx}:{param}", clip.0)),
-        ParamTarget::Transition { id } => ("sequence.setTransition", format!("transition:{}", id.0)),
+        ParamTarget::Transition { id, .. } => ("sequence.setTransition", format!("transition:{}", id.0)),
     };
     for event in events {
         let value = event.value().cloned().unwrap_or_else(|| before.clone());
@@ -274,7 +277,7 @@ fn apply(app: &mut FilmcraftApp, target: &ParamTarget, param: &str, events: Edit
                 }
                 p
             }
-            ParamTarget::Transition { id } => json!({"transition": id.0, "params": {(param): value}}),
+            ParamTarget::Transition { id, .. } => json!({"transition": id.0, "params": {(param): value}}),
         };
         if let Err(err) = crate::value_edit::run(app, &event, command, params, &key) {
             app.ui.status = err;

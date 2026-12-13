@@ -191,6 +191,10 @@ claude mcp add filmcraft -- /Applications/FilmCraft.app/Contents/MacOS/filmcraft
 Typical loop: `project_inspect` / `sequence_inspect` → get ids → `command_run` → `render_frame` or
 `ui_screenshot` → look at the result → `edit.undo` if it's wrong.
 
+On a long sequence, read one stretch at a time: `command_run` `sequence.inspect` with `from` / `to`
+(ticks, or `{"seconds": n}`, `{"frame": n}`, `{"timecode": "…"}`) lists only the clips, transitions
+and markers that touch that window; every track is still listed.
+
 ### Conventions
 
 The server follows a few conventions that make it predictable for agents. They are not
@@ -378,12 +382,15 @@ before any runs, so a malformed line is a usage error (exit 2) with nothing run.
 Runs that save over the project they opened take turns, so parallel scripts don't lose edits. Each
 holds an OS lock on `.<name>.lock` next to the project from before it reads the file until it exits;
 the next one says so on stderr, waits, and then edits what the first one saved. A run through a
-symbolic link also takes the lock next to the file the link points to, so it takes turns with runs
-through the real path or another link too. A crash releases the lock, and the empty file left behind
+symbolic link takes the lock next to the file the link points to instead, so it takes turns with
+runs through the real path or another link too. A crash releases the lock, and the empty file left behind
 is harmless. Only these CLI runs take the lock: the desktop app,
 `mcp`, and a `file.save` line in a script run without `--save` don't. OS locks can also be unreliable
-over network shares and synced folders. If the lock can't be taken, the run warns on stderr and
-saves anyway.
+over network shares and synced folders. A lock file another user made, which this user can't
+write, is locked through a read-only handle, so their runs still take turns. A lock file the run
+can't open or create, for any reason, stops it before it reads the project, with exit 1 and nothing
+saved. If the file opens but the file system won't lock it (one without locks), the run warns on
+stderr and saves anyway.
 
 Media that is offline when it is needed (the file is missing, was made offline, or can't be read)
 renders as the "media not found" placeholder. `export` and `render` then name each such item on
@@ -579,3 +586,43 @@ includes a SystemPanel row where available. The `<prefix>.native` button opens t
 `<prefix>.hex` edits the opaque color. Live changes affect the draft until its owning dialog
 applies them. Inline value wells use `ColorPopover`, with alpha only for values that carry it,
 such as gradient stops.
+
+### Finding markers across the project
+
+`markers.find {text?, in?, caseSensitive?, color?, kind?}` lists the markers of every sequence,
+every media item and every clip on a timeline, not only the open sequence or source. `text`
+matches the name or the comment (`in:"all"`, the default), or only one of them
+(`in:"name"`, `in:"comment"`); it ignores case unless `caseSensitive` is true. `color` takes a
+preset name or `#RRGGBB`: a preset matches markers of that preset without a custom colour, and a
+hex value matches that exact custom colour. `kind` is `comment`, `chapter`, `segmentation`,
+`webLink` or `flashCue`, the same names each result's `kind` uses. Every filter given must match, and no filter lists every marker of the
+project. Results come in Project panel order; a sequence lists its own markers, then those of
+its clips. A subclip shows its media's markers, so they are listed once, under the media item.
+
+Each result has `marker`, `start` and `duration` (ticks), `name`, `comment`, `kind`, `color`,
+`author`, `url`, `ownerName`, `clipName` for a clip's marker, and `owner` in the form
+`markers.goTo` takes. `markers.edit` and `markers.delete` take the sequence and source forms;
+they don't edit a clip's markers yet.
+
+| Marker | `owner` | `start` is |
+|---|---|---|
+| sequence marker | `{"target":"program","sequence":id}` | sequence time |
+| clip marker of a media item | `{"target":"source","item":id}` | media time |
+| marker of one clip on a timeline | `{"target":"clip","sequence":id,"clip":id}` | the clip's media time |
+
+`markers.goTo {...owner, marker}` opens the owner and puts the playhead on the marker's start:
+a sequence marker opens its sequence in the Timeline, and a media item's marker opens the item
+in the Source monitor. A clip's marker opens the sequence at the frame where the clip shows the
+marker's media frame; when the clip's In or Out point has trimmed that frame away, the command
+fails and says so.
+
+Edit ▸ Find… has a Markers scope (`edit.find {scope:"markers", text, in, caseSensitive, color, kind}`)
+over the same search. Find goes to the first match and Find Next to the next one, opening each
+marker's sequence or source in turn. A match that can't be shown (a clip's marker trimmed out of
+the clip) reports why, and the next Find Next moves past it. A colour or kind alone is enough to
+search. The scope searches for one text that the name or comment contains: it refuses a second
+non-empty row and any operator but `contains`. In the dialog, `find.scope.markers` chooses the
+scope, `find.markerIn.<all|name|comment>` the field, `find.markerColor` the colour (the presets, the
+project palette, then up to 64 more custom colours that markers use outside the palette) and
+`find.markerKind` the kind; `find.row.0.text` and `find.caseSensitive` are shared with the other
+scopes.

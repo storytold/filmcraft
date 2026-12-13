@@ -71,6 +71,7 @@ pub mod timeline_automation;
 pub mod timeline_volume;
 pub mod tools;
 pub(crate) mod track_dialogs;
+pub mod transcript_export;
 pub mod transform_handles;
 pub mod transition_controls;
 pub mod trim_monitor;

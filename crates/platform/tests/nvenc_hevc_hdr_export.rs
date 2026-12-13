@@ -5,7 +5,7 @@
 //! our importer reads back as PQ / HLG, 10-bit; whose pixels follow a ProRes HDR export of the same
 //! sequence. SDR stays Main 8-bit BT.709, `settings.sdr` forces it. Its own test binary: the encoder
 //! registry and the counters are process-wide. Skips (SKIPPED) only without a 10-bit HEVC encoder.
-#![cfg(target_os = "windows")]
+#![cfg(any(target_os = "windows", all(target_os = "linux", target_pointer_width = "64")))]
 
 use std::path::Path;
 use std::process::Command;
@@ -149,7 +149,11 @@ fn hdr_sequences_export_as_main_10() {
     let _one = SERIAL.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     filmcraft_platform::register();
     // The global registry also includes AMD AMF; NVENC-specific checks still skip below without NVENC.
+    // AMF is Windows-only; on Linux the registry's HDR HEVC probe is NVENC's alone.
+    #[cfg(target_os = "windows")]
     assert_eq!(filmcraft_export::hdr_available(Format::Hevc), hevc_hdr_available() || filmcraft_platform::amf::hevc_hdr_available());
+    #[cfg(not(target_os = "windows"))]
+    assert_eq!(filmcraft_export::hdr_available(Format::Hevc), hevc_hdr_available());
     if !hevc_hdr_available() {
         eprintln!("SKIPPED: no NVENC HEVC Main 10 here (hevc: {})", hevc_available());
         return;

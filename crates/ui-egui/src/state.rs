@@ -140,6 +140,7 @@ impl Tool {
 /// Playback resolution (Premiere's Full / 1/2 / 1/4 / 1/8 / 1/16).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PlaybackRes {
+    Auto,
     Full,
     #[default]
     Half,
@@ -149,10 +150,11 @@ pub enum PlaybackRes {
 }
 
 impl PlaybackRes {
-    pub const ALL: [PlaybackRes; 5] = [PlaybackRes::Full, PlaybackRes::Half, PlaybackRes::Quarter, PlaybackRes::Eighth, PlaybackRes::Sixteenth];
+    pub const ALL: [PlaybackRes; 6] =
+        [PlaybackRes::Auto, PlaybackRes::Full, PlaybackRes::Half, PlaybackRes::Quarter, PlaybackRes::Eighth, PlaybackRes::Sixteenth];
     pub fn scale(self) -> f32 {
         match self {
-            PlaybackRes::Full => 1.0,
+            PlaybackRes::Auto | PlaybackRes::Full => 1.0,
             PlaybackRes::Half => 0.5,
             PlaybackRes::Quarter => 0.25,
             PlaybackRes::Eighth => 0.125,
@@ -161,6 +163,7 @@ impl PlaybackRes {
     }
     pub fn label(self) -> &'static str {
         match self {
+            PlaybackRes::Auto => "Auto",
             PlaybackRes::Full => "Full",
             PlaybackRes::Half => "1/2",
             PlaybackRes::Quarter => "1/4",
@@ -319,6 +322,7 @@ pub struct MonitorView {
     pub paused_res: PlaybackRes,
     /// High Quality Playback: play at the paused resolution when it is higher.
     pub high_quality: bool,
+    pub cpu_preview: craft_preview_policy::Mode,
     /// Magnification: None = Fit, else the zoom factor (1.0 = 100%: one frame pixel per screen pixel).
     pub zoom: Option<f32>,
     /// Pan offset of a magnified picture from the centre (points).
@@ -356,6 +360,7 @@ impl Default for MonitorView {
             res: PlaybackRes::Half,
             paused_res: PlaybackRes::Full,
             high_quality: false,
+            cpu_preview: Default::default(),
             zoom: None,
             pan: [0.0, 0.0],
             time_zoom: None,
@@ -395,6 +400,8 @@ impl MonitorView {
 /// progress and the Source drag tool. Never saved (`MonitorView` keeps the saved fields).
 #[derive(Clone, Debug, Default)]
 pub struct MonitorRuntime {
+    pub(crate) last_picture: Option<(i64, u64)>,
+    pub(crate) editing_picture: bool,
     /// The picture's zoom and pan.
     pub view: craft::ui::dialog::FullWindowView,
     /// The In/Out range drag in progress.
@@ -639,7 +646,7 @@ pub struct UiState {
     /// Export mode: settings, preset, destination, range, the Preset Manager and Quick Export.
     #[serde(default)]
     pub export: crate::panels::export_mode::ExportUi,
-    /// Text panel: active tab ("Transcript" / "Captions" / "Graphics").
+    /// Text panel: active tab ("Transcript" / "Captions" / "Graphics" / "Search").
     #[serde(default = "captions_tab")]
     pub text_tab: String,
     /// Script panel: selected document, lined rows, take and in-progress text edits.
@@ -683,6 +690,9 @@ pub struct UiState {
     /// Text panel ▸ Transcript: search text.
     #[serde(default)]
     pub transcript_search: String,
+    /// Text panel ▸ Search: the project-wide source transcript query.
+    #[serde(default)]
+    pub project_transcript_query: String,
     /// Preferences ▸ Playback: play the rendered range when a preview render finishes.
     #[serde(default = "yes")]
     pub play_after_render: bool,
@@ -708,6 +718,9 @@ pub struct UiState {
     /// first the next time.
     #[serde(default)]
     pub caption_export_format: Option<String>,
+    /// Transcript export dialog's remembered choices.
+    #[serde(default)]
+    pub transcript_export: TranscriptExportChoice,
     /// On-monitor text editing (Type tool / double-click on a text layer).
     #[serde(default)]
     pub gfx_edit: Option<GfxEdit>,
@@ -860,6 +873,7 @@ impl Default for UiState {
             caption_followed: None,
             graphics_search: String::new(),
             transcript_search: String::new(),
+            project_transcript_query: String::new(),
             play_after_render: true,
             mixer_fx_open: false,
             mixer_hidden: Vec::new(),
@@ -868,6 +882,7 @@ impl Default for UiState {
             clip_mixer_keyframes: Vec::new(),
             settings: None,
             caption_export_format: None,
+            transcript_export: TranscriptExportChoice::default(),
             gfx_edit: None,
             multicam_record: true,
             monitors: Default::default(),
@@ -1256,5 +1271,20 @@ pub struct DeleteTracksDraft {
 impl Default for DeleteTracksDraft {
     fn default() -> Self {
         Self { video: false, video_target: "empty".into(), audio: false, audio_target: "empty".into(), captions: false, captions_target: "empty".into() }
+    }
+}
+
+/// The transcript export dialog's last format and label choices.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TranscriptExportChoice {
+    pub format: Option<String>,
+    pub timecodes: bool,
+    pub speakers: bool,
+}
+
+impl Default for TranscriptExportChoice {
+    fn default() -> Self {
+        Self { format: None, timecodes: false, speakers: true }
     }
 }

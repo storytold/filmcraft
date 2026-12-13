@@ -204,6 +204,33 @@ fn import_image_sequence_from_the_file_menu_and_media_browser() {
 }
 
 #[test]
+fn find_dialog_goes_to_a_marker_in_another_sequence() {
+    let mut d = Driver::new();
+    let first = d.app().session.state.active_sequence.unwrap();
+    d.exec("file.newSequence", json!({"name": "Second"}));
+    let second = d.app().session.state.active_sequence.unwrap();
+    assert_ne!(first, second);
+    let marker =
+        d.exec("markers.add", json!({"frame": 50, "name": "Needle drop", "comment": "licensed track", "color": "Cerulean"}))["marker"].as_u64().unwrap();
+    d.exec("sequence.open", json!({"item": first.0}));
+    d.menu("edit.find");
+    d.click("find.scope.markers");
+    for id in
+        ["find.row.0.text", "find.markerIn.all", "find.markerIn.name", "find.markerIn.comment", "find.markerColor", "find.markerKind", "find.caseSensitive"]
+    {
+        assert!(d.has(id), "{id}");
+    }
+    d.click("find.markerIn.comment");
+    d.ok("ui.dialog.set", json!({"dialog": "top", "fields": [{"field": "row.0.text", "value": "LICENSED"}]}));
+    d.click("find.ok");
+    let s = &d.app().session;
+    let start = s.project.sequence(second).unwrap().markers.iter().find(|m| m.id.0 == marker).unwrap().start;
+    assert_eq!(s.state.active_sequence, Some(second), "the marker's sequence opens");
+    assert_eq!(s.playhead(), start, "with the playhead on the marker");
+    assert!(d.dialog_open(), "Find stays open for Find Next");
+}
+
+#[test]
 fn find_dialog_and_search_bins() {
     let mut d = Driver::new();
     d.ok("ui.set", json!({"focused": "Project"}));
@@ -279,6 +306,71 @@ fn find_dialog_and_search_bins() {
     d.click("project.binMenu.deleteSearchBin");
     d.frames(2);
     assert!(d.app().session.project.search_bins.is_empty(), "Delete Search Bin removes it");
+}
+
+#[test]
+fn project_settings_video_display_updates_the_timeline() {
+    let mut d = Driver::new();
+    let before = d.find_element("timeline.timecode").unwrap()["value"].clone();
+    let session = &d.app().session;
+    let frame = session.sequence_rate().frame_at(session.playhead());
+    d.menu("file.projectSettings.general");
+    d.ok("ui.dialog.set", json!({"dialog":"top", "field":"videoDisplay", "value":"Frames"}));
+    d.click("projectSettings.ok");
+    assert_eq!(d.find_element("timeline.timecode").unwrap()["value"], frame.to_string());
+    d.exec("edit.undo", json!({}));
+    d.frames(3);
+    assert_eq!(d.find_element("timeline.timecode").unwrap()["value"], before);
+    assert_eq!(d.app().session.project.settings.video_display, filmcraft_time::TimeDisplay::Timecode);
+}
+
+#[test]
+fn project_display_does_not_follow_a_switch_to_another_sequence() {
+    let mut d = Driver::new();
+    d.exec("sequence.settings", json!({"videoDisplay":"frames"}));
+    d.menu("file.projectSettings.general");
+    assert_eq!(d.dialogs()[0]["fields"]["videoDisplay"], "Frames");
+    d.ok("ui.dialog.set", json!({"dialog":"top", "field":"videoDisplay", "value":"Feet + Frames 35mm"}));
+    d.exec("file.newSequence", json!({"name":"Other"}));
+    let before = d.app().session.project.clone();
+    d.click("projectSettings.ok");
+    assert!(d.dialog_open());
+    assert_eq!(*d.app().session.project, *before);
+}
+
+#[test]
+fn project_display_rejects_a_reused_sequence_id_in_a_new_project() {
+    let mut d = Driver::new();
+    let replace = |d: &mut Driver| {
+        d.exec("file.newProject", json!({"force":true}));
+        d.exec("file.newSequence", json!({"name":"First"}));
+        d.app().session.state.active_sequence.expect("first sequence")
+    };
+    let original = replace(&mut d);
+    d.menu("file.projectSettings.general");
+    d.ok("ui.dialog.set", json!({"dialog":"top", "field":"videoDisplay", "value":"Frames"}));
+    assert_eq!(replace(&mut d), original);
+    let before = d.app().session.project.clone();
+    d.click("projectSettings.ok");
+    assert_eq!(*d.app().session.project, *before);
+    assert!(d.dialog_open());
+}
+
+#[test]
+fn project_display_rejects_a_reused_sequence_id_after_undo() {
+    let mut d = Driver::new();
+    d.exec("file.newSequence", json!({"name":"X"}));
+    let first = d.app().session.state.active_sequence.expect("first sequence");
+    d.menu("file.projectSettings.general");
+    d.ok("ui.dialog.set", json!({"dialog":"top", "field":"videoDisplay", "value":"Frames"}));
+    d.exec("edit.undo", json!({}));
+    d.exec("file.newSequence", json!({"name":"Y"}));
+    let second = d.app().session.state.active_sequence.expect("second sequence");
+    assert_eq!(first, second, "undo gives the next sequence the ID back");
+    let before = d.app().session.project.clone();
+    d.click("projectSettings.ok");
+    assert!(d.dialog_open());
+    assert_eq!(*d.app().session.project, *before);
 }
 
 #[test]
@@ -618,4 +710,31 @@ fn the_export_tab_and_progress_button_stop_playback() {
         assert_eq!(d.app().ui.mode, filmcraft_ui_egui::state::Mode::Export, "{control} enters Export");
         assert!(!d.app().playback.playing && !d.app().source_playback.clock.playing, "{control} stopped playback");
     }
+}
+
+/// In a translated interface, Find's marker Color list names the preset colours as the marker menu
+/// does, while the colour it searches for stays the stable name the command takes.
+#[test]
+fn find_dialog_marker_colors_are_translated_and_search_by_their_stable_name() {
+    use filmcraft_ui_egui::i18n::{I18N, code_lang};
+    let mut d = Driver::new();
+    let german = code_lang("de").unwrap_or_else(|| panic!("de is offered"));
+    let cerulean = I18N.t(german, "Cerulean").to_owned();
+    assert_ne!(cerulean, "Cerulean", "the test needs a colour the German catalog translates");
+    let marker = d.exec("markers.add", json!({"frame": 40, "name": "Pickup", "color": "Cerulean"}))["marker"].as_u64().unwrap();
+    d.exec("markers.add", json!({"frame": 10, "name": "Pickup", "color": "Rose"}));
+    d.exec("prefs.set", json!({"key": "general.interfaceLanguage", "value": "de"}));
+    d.menu("edit.find");
+    d.click("find.scope.markers");
+    d.click("find.markerColor");
+    d.frames(2);
+    let option = d.ok("ui.elements", json!({"prefix": "find.markerColor.Cerulean"}));
+    assert_eq!(option[0]["label"], json!(cerulean), "translated, as in the marker menu: {option}");
+    d.click("find.markerColor.Cerulean");
+    d.ok("ui.dialog.set", json!({"dialog": "top", "fields": [{"field": "row.0.text", "value": "Pickup"}]}));
+    d.click("find.ok");
+    let s = &d.app().session;
+    let seq = s.state.active_sequence.unwrap();
+    let start = s.project.sequence(seq).unwrap().markers.iter().find(|m| m.id.0 == marker).unwrap().start;
+    assert_eq!(s.playhead(), start, "the Cerulean marker is found, not the Rose one before it");
 }

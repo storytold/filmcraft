@@ -104,16 +104,43 @@ impl FilmcraftApp {
         let frame = rate.frame_at(t);
         let key = FrameKey { target: Target::Item(item), frame, size: width, revision: rev, draft: false };
         let name = format!("thumb-{}-{}-{}", item.0, frame, width);
+        // The texture may outlive the decoded image. Reusing the exact upload
+        // avoids scheduling another decode after eviction from the frame cache.
+        if self.texture_key(&name) == Some(key) {
+            self.thumb_touched(ctx, &name);
+            return self.texture_existing(&name);
+        }
+        // Keep decode and upload work out of a live scrub. The release
+        // event repaints and requests only the final visible set of tiles.
+        if Arc::ptr_eq(&project, &self.session.project)
+            && self.ui.monitors.iter().any(|monitor| monitor.editing_picture)
+            && ctx.input(|i| i.pointer.primary_down() && i.pointer.is_decidedly_dragging())
+        {
+            return self.thumbnail_stale(ctx, &name);
+        }
         if let Some(img) = self.frames.get(&key) {
             let id = self.texture_for(ctx, &name, key, &img);
             self.thumb_touched(ctx, &name);
             return Some((id, egui::vec2(img.w as f32, img.h as f32)));
         }
         let scale = width as f32 / src_w.max(1) as f32;
+        if let Some(wait) = self.frames.thumbnail_wait() {
+            // Cache hits still paint during motion. Fetch only the tiles that
+            // remain visible once scrolling or zooming has stopped. A tile keeps
+            // the picture it already has meanwhile.
+            ctx.request_repaint_after(wait);
+            return self.thumbnail_stale(ctx, &name);
+        }
         self.frames.request(key, rate.tick_of(frame), scale, &project, 50);
-        let shown = self.texture_existing(&name);
+        self.thumbnail_stale(ctx, &name)
+    }
+
+    /// The picture a thumbnail tile already has under `name`, possibly of an older frame key,
+    /// marked as used in this pass.
+    fn thumbnail_stale(&mut self, ctx: &egui::Context, name: &str) -> Option<(egui::TextureId, egui::Vec2)> {
+        let shown = self.texture_existing(name);
         if shown.is_some() {
-            self.thumb_touched(ctx, &name);
+            self.thumb_touched(ctx, name);
         }
         shown
     }
@@ -319,9 +346,8 @@ mod tests {
     }
 
     /// The native file system without a random-access reader, so a file opens from its bytes read
-    /// whole and its source keeps the save it read. What is `armed` runs at the next file size it
-    /// is asked for: in the watcher's read of a changed file, after the file is opened and before
-    /// its identity is read.
+    /// whole and its source keeps the save it read. What is `armed` runs after the next whole read:
+    /// the watcher's open of a changed file.
     #[derive(Default)]
     struct SaveDuringRead {
         armed: Mutex<Option<Box<dyn FnOnce() + Send>>>,
@@ -329,16 +355,17 @@ mod tests {
 
     impl Services for SaveDuringRead {
         fn read_file(&self, path: &str) -> std::io::Result<Vec<u8>> {
-            FsServices.read_file(path)
+            let bytes = FsServices.read_file(path);
+            let armed = self.armed.lock().unwrap().take();
+            if let Some(save) = armed {
+                save();
+            }
+            bytes
         }
         fn write_file(&self, path: &str, data: &[u8]) -> std::io::Result<()> {
             FsServices.write_file(path, data)
         }
         fn file_size(&self, path: &str) -> std::io::Result<u64> {
-            let armed = self.armed.lock().unwrap().take();
-            if let Some(save) = armed {
-                save();
-            }
             FsServices.file_size(path)
         }
         fn read_range(&self, path: &str, offset: u64, len: usize) -> std::io::Result<Vec<u8>> {
@@ -346,19 +373,22 @@ mod tests {
         }
     }
 
-    /// Another app saves the still again while the watcher reads its first save: after the file
-    /// is opened and before its identity is read. The pool's new source holds the first save's
-    /// pictures, so the second save must still reach the cached pictures of the media and of every
-    /// subclip over it when the watcher next looks.
+    /// Another app saves the still again right after the watcher opens its first save. The pool's
+    /// new source holds the first save's pictures and the item its identity, so the second save
+    /// must still reach the cached pictures of the media and of every subclip over it when the
+    /// watcher next looks.
     #[test]
     fn a_save_during_the_watchers_read_reaches_the_frames_at_its_next_look() {
         let services = Arc::new(SaveDuringRead::default());
         let (mut app, items, _dir) = chain_over(Session::new(services.clone()), "still.png", &image::RgbaImage::new(16, 9));
         save_over_the_still(&mut app, items, &plain(RED));
         let still = file_of(&app, items[0]);
+        let first_save = std::fs::read(&still).unwrap();
         *services.armed.lock().unwrap() = Some(Box::new(move || save_over(&still, &plain([0, 0, 255, 255]))));
         assert_read_again(&mut app, &items[..1]);
         assert!(services.armed.lock().unwrap().is_none(), "the premise: the second save came during that read");
+        let identity = app.session.project.item(items[0]).and_then(|i| i.as_media()).and_then(|m| m.identity);
+        assert_eq!(identity, Some(filmcraft_engine::relink::identity_of_bytes(&first_save)), "the identity is of the file the watcher opened");
         let first = revisions(&app, items);
         assert_read_again(&mut app, &items[..1]);
         let kept = items_where(items, first, revisions(&app, items), false);

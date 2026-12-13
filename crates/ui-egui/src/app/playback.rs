@@ -179,8 +179,11 @@ impl FilmcraftApp {
     /// Give the scrub output's device back before playback opens its own stream (#2633). The scrub
     /// stream lingers for a few seconds after the last grain, and a device that takes one stream
     /// at a time (a raw ALSA `hw:` device, an exclusive-mode output) would refuse playback's.
-    fn release_scrub_output(&mut self) {
+    /// A stream still opening can outlast the release's wait, so its grain ends first: its first
+    /// callback must not sound over playback.
+    pub(crate) fn release_scrub_output(&mut self) {
         if let Some(out) = self.scrub_out.as_mut() {
+            self.scrub.end_grain();
             out.release();
             self.scrub.device_stopped();
         }
@@ -284,7 +287,11 @@ impl FilmcraftApp {
             if self.playback.preroll_ready || now - since >= self.session.prefs.playback.start_wait() {
                 self.end_preroll(now);
             } else {
-                ctx.request_repaint();
+                // Native frame workers wake egui. Keep only a timeout wake
+                // while the first picture is pending. Web workers need a pump.
+                let remaining = (self.session.prefs.playback.start_wait() - (now - since)).clamp(0.0, 0.1);
+                let wait = if cfg!(target_arch = "wasm32") { remaining.min(0.016) } else { remaining };
+                ctx.request_repaint_after(std::time::Duration::from_secs_f64(wait));
                 return;
             }
         }

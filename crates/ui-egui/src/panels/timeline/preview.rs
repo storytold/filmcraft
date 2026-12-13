@@ -123,6 +123,12 @@ impl Preview {
         self.clip.tip.clone().or_else(|| self.line.as_ref().and_then(|l| l.tip.clone()))
     }
 
+    /// Lines affected by a gesture belong to that pass alone. The same id
+    /// can have both a replacement item and a new span.
+    pub(super) fn changed_clips(&self) -> impl Iterator<Item = ClipId> + '_ {
+        self.clip.items.keys().chain(self.clip.spans.keys()).copied()
+    }
+
     /// The previewed clip `clip`.
     pub(crate) fn item(&self, clip: ClipId) -> Option<&TrackItem> {
         self.clip.items.get(&clip)
