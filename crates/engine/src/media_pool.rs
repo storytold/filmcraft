@@ -74,6 +74,8 @@ struct CachedSource {
     key: String,
     source: SharedSource,
     reopened_for: Option<RawSettings>,
+    /// The stamp of the file this source reads, where the pool opened it itself.
+    stamp: Option<FileStamp>,
 }
 
 /// A file as the host gives it to read: a random-access reader over the open file, or its bytes
@@ -119,15 +121,23 @@ impl Input {
     /// its path, which may name another file by now; bytes handed over whole have none), and the
     /// identity of these bytes, read through this input and nothing else.
     pub(crate) fn record(&self, identify: Identify) -> Result<FileRecord, MediaError> {
-        let (stamp, identity) = match &self.bytes {
-            Bytes::Reader(r) => (r.modified().map(|t| FileStamp::new(r.len(), t)), crate::relink::identity_of_reader(&**r)),
-            Bytes::Whole(b) => (None, Ok(crate::relink::identity_of_bytes(b))),
+        let identity = match &self.bytes {
+            Bytes::Reader(r) => crate::relink::identity_of_reader(&**r),
+            Bytes::Whole(b) => Ok(crate::relink::identity_of_bytes(b)),
         };
         let identity = match identify {
             Identify::Required => Some(identity.map_err(io_error)?),
             Identify::IfReadable => identity.ok(),
         };
-        Ok(FileRecord { file: self.file.clone(), stamp, identity })
+        Ok(FileRecord { file: self.file.clone(), stamp: self.stamp(), identity })
+    }
+
+    /// The stamp of the file held open; bytes handed over whole have none.
+    fn stamp(&self) -> Option<FileStamp> {
+        match &self.bytes {
+            Bytes::Reader(r) => r.modified().map(|t| FileStamp::new(r.len(), t)),
+            Bytes::Whole(_) => None,
+        }
     }
 
     /// All of these bytes, refusing a file longer than `max` or than memory addresses.
@@ -418,7 +428,7 @@ impl MediaPool {
 
     /// Cache a source for an item under its [`media_key`].
     pub fn insert_keyed(&self, item: ItemId, key: String, src: SharedSource) {
-        self.replace(item, Some(CachedSource { key, source: src, reopened_for: None }), OfflineChange::Keep, None);
+        self.replace(item, Some(CachedSource { key, source: src, reopened_for: None, stamp: None }), OfflineChange::Keep, None);
     }
 
     /// Cache a source opened from `path` for an item.
@@ -487,7 +497,7 @@ impl MediaPool {
 
     fn cache_file(&self, item: ItemId, path: &str, src: SharedSource, reopened_for: Option<RawSettings>) {
         let (source, state, offline) = self.unsupported_as_slate(item, path, src);
-        self.replace(item, Some(CachedSource { key: format!("file:{path}"), source, reopened_for }), offline, Some(&state.bound));
+        self.replace(item, Some(CachedSource { key: format!("file:{path}"), source, reopened_for, stamp: None }), offline, Some(&state.bound));
     }
 
     /// Change what the pool holds for `item` from outside an open: its cached source (`None`
@@ -857,6 +867,7 @@ impl MediaPool {
                 };
                 (sources.generation(item), reopened_file)
             };
+            let mut stamp = None;
             let (src, offline): (SharedSource, OfflineChange) = match &m.media {
                 MediaRef::Generator(g) => {
                     let v = m.info.video.as_ref();
@@ -875,7 +886,12 @@ impl MediaPool {
                     // back (an undo's `let_go` moves the generation, and the file the brought-
                     // back media opens is cached next) caches nothing over that newer source and
                     // simply serves its slate.
-                    self.commit_slate(item, seen, CachedSource { key, source: slate.clone(), reopened_for: None }, OfflineChange::Set(made_offline));
+                    self.commit_slate(
+                        item,
+                        seen,
+                        CachedSource { key, source: slate.clone(), reopened_for: None, stamp: None },
+                        OfflineChange::Set(made_offline),
+                    );
                     return Some(slate);
                 }
                 // Develop the refreshed or relinked file on first use. A numbered sequence still
@@ -889,7 +905,8 @@ impl MediaPool {
                     (developed, OfflineChange::Clear)
                 }
                 MediaRef::File { path } => match self.follow_media(path).and_then(|file| self.open_media_file(m, &file, &it.name, services)) {
-                    Ok(s) => {
+                    Ok((s, read)) => {
+                        stamp = read;
                         let (source, state, offline) = self.unsupported_as_slate(item, path, with_item_raw_settings(s, m, path));
                         // The open binds to the generation it read: `commit` below caches its source
                         // only while that generation holds, so while the pool keeps the source, its
@@ -911,19 +928,27 @@ impl MediaPool {
                     }
                 },
             };
-            if self.commit(item, seen, CachedSource { key: key.clone(), source: src.clone(), reopened_for: None }, offline) {
+            if self.commit(item, seen, CachedSource { key: key.clone(), source: src.clone(), reopened_for: None, stamp }, offline) {
                 return Some(src);
             }
         }
     }
 
-    /// Open `file`, the file of media `m` (named `name`), as the pool reads it.
-    fn open_media_file(&self, m: &MediaClip, file: &str, name: &str, services: &dyn Services) -> Result<SharedSource, MediaError> {
+    /// Open `file`, the file of media `m` (named `name`), as the pool reads it, with the stamp of the file opened
+    /// (unknown for an image sequence, which reads many).
+    fn open_media_file(&self, m: &MediaClip, file: &str, name: &str, services: &dyn Services) -> Result<(SharedSource, Option<FileStamp>), MediaError> {
         if m.info.kind == filmcraft_media::MediaKind::ImageSequence {
-            open_image_sequence_with_rate(file, services, sequence_rate(m), name)
-        } else {
-            self.open_file(file, services)
+            return Ok((open_image_sequence_with_rate(file, services, sequence_rate(m), name)?, None));
         }
+        let input = Input::open(file, services)?;
+        let stamp = input.stamp();
+        Ok((self.open_input(file, input)?, stamp))
+    }
+
+    /// The stamp of the file `item`'s source reads, where the pool opened that source itself: what it plays, whatever
+    /// is at the path by now.
+    pub(crate) fn opened_stamp(&self, item: ItemId) -> Option<FileStamp> {
+        self.sources.read().unwrap_or_else(PoisonError::into_inner).cached.get(&item)?.stamp
     }
 
     /// [`Self::open_media_file`], and what the opened source reads ([`Input::record`]): the file

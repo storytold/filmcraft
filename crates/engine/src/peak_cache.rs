@@ -75,16 +75,14 @@ impl Session {
     /// a proxy).
     pub fn peak_request(&self, item: ItemId, stream: usize) -> Option<Request> {
         let cache = self.media_cache_dir()?;
-        let (_, media, _) = self.project.resolve_media(item)?;
-        let MediaRef::File { path: named } = &media.media else { return None };
+        let (root, media, _) = self.project.resolve_media(item)?;
+        let MediaRef::File { .. } = &media.media else { return None };
         if media.offline || (self.media.use_proxies() && media.proxy.is_some() && !media.proxy_is_stale()) {
             return None;
         }
         let path = self.media.audio_source_path(&self.project, item, &*self.services)?;
-        // a project from an older build does not say what it read: the watcher's last look at the file, else one now
-        let recorded = media.last_read.as_ref().and_then(|read| read.stamp);
-        let seen = || self.media_stamps.get(named).and_then(|seen| seen.stamp);
-        let read_as = recorded.or_else(seen).or_else(|| self.services.file_stamp(&path).ok().flatten())?;
+        // a source an import or a link put in the pool comes with the item's record of its read
+        let read_as = self.media.opened_stamp(root).or_else(|| media.last_read.as_ref()?.stamp)?;
         Some(Request { cache, path, read_as, stream, duration: media.duration().0 })
     }
 }
@@ -248,10 +246,10 @@ mod tests {
         assert_eq!(s.peak_request(item, 0), None, "offline media plays silence");
     }
 
-    /// An item of an older project has no record of its file's read: the file as it is when its sound is asked for counts,
-    /// so one replaced before the sound is read never gets the old sound's peaks.
+    /// An item of an older project has no record of its file's read, but its open source knows the file it reads: one put
+    /// in its place never gets the old sound's peaks, whether before or after they are asked for.
     #[test]
-    fn a_file_replaced_under_an_item_with_no_record_has_no_key() {
+    fn a_file_replaced_under_an_open_source_has_no_key() {
         use serde_json::json;
         let dir = tempfile::tempdir().unwrap();
         let mut s = Session { prefs_path: Some(dir.path().join("data").join("preferences.json")), ..Session::default() };
@@ -259,11 +257,16 @@ mod tests {
         std::fs::write(&path, crate::voiceover::write_wav_f32(&[0.25; 4_800], 48_000)).unwrap();
         let item = ItemId(s.execute("file.import", json!({"paths": [path.to_string_lossy()]})).unwrap()["items"][0].as_u64().unwrap());
         std::sync::Arc::make_mut(&mut s.project).item_mut(item).unwrap().as_media_mut().unwrap().last_read = None;
-        s.media_stamps.clear();
+        s.media.remove(item);
+        let _source = s.source(item).unwrap();
         let request = s.peak_request(item, 0).expect("it can be cached all the same");
         assert!(request.key(&*s.services).is_some());
-        std::fs::write(&path, crate::voiceover::write_wav_f32(&[0.5; 9_600], 48_000)).unwrap();
-        assert_eq!(request.key(&*s.services), None);
+
+        let other = dir.path().join("other.wav");
+        std::fs::write(&other, crate::voiceover::write_wav_f32(&[0.5; 9_600], 48_000)).unwrap();
+        std::fs::rename(&other, &path).unwrap();
+        assert_eq!(request.key(&*s.services), None, "replaced before the sound is read");
+        assert_eq!(s.peak_request(item, 0).and_then(|r| r.key(&*s.services)), None, "replaced before the peaks are asked for");
     }
 
     /// Media Cache ▸ Delete… removes the waveforms with everything else.
