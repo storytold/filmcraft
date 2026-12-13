@@ -263,10 +263,12 @@ file ──► codecs (MP4/MOV, MKV, audio)        demux + decode, GOP-aware see
   every frame of the GOP. Sequential playback reuses the decoder. Decoders implement
   `codecs::VideoDecoder`. `register_video_decoder` puts a factory in front of the built-in ones, so a
   hardware decoder can take precedence. The GOP cache never holds its lock while decoding.
-- **Hardware decoding.** The apps (desktop, CLI / headless MCP, bench) call
-  `filmcraft_platform::register()` at startup, which on macOS registers a VideoToolbox factory for
-  `avcC` / `hvcC` streams (8 / 10-bit, 4:2:0 and 4:2:2; elsewhere it does nothing), and on Windows a
-  Media Foundation one (below). The factory
+- **Hardware decoding.** The desktop app and ordinary CLI commands call
+  `filmcraft_platform::register()` at startup. MCP defers platform decoder discovery
+  until the first decoder request with hardware decoding enabled. Discovery runs before factory
+  selection, even if a software decoder handles that request. On macOS, discovery registers a
+  VideoToolbox factory for `avcC` / `hvcC` streams (8 / 10-bit, 4:2:0 and 4:2:2). On Windows,
+  it registers Media Foundation (below). The factory
   declines (our decoder is used) when Settings ▸ Playback ▸ Hardware decoding is Off
   (`codecs::hw::set_hardware_decoding`, applied by the engine whenever preferences change), for
   formats it does not take, and when the OS cannot create a *hardware* session for the stream.
@@ -282,7 +284,8 @@ file ──► codecs (MP4/MOV, MKV, audio)        demux + decode, GOP-aware see
   restart point and continues in software for that instance; it is logged and counted. A source
   already open keeps its decoder when the setting changes, until it is reopened. `perf.stats`
   `decode.hardware` reports hardware vs software frames, sessions, declines and fallbacks, and the
-  registered `backend`.
+  registered `backend`. A null backend can mean discovery is still pending or that discovery
+  found no backend.
   On Windows the decoder (`platform::media_foundation`) is a Direct3D-aware decoder MFT driven at
   the level of single access units (no Source Reader: the demuxer above already delivers the
   samples): the `avcC` / `hvcC` sample becomes Annex B, the MFT is given the process's Direct3D 11

@@ -40,7 +40,7 @@ pub fn decode_json() -> Value {
         // hardware decoders created, streams handed to software up front, mid-stream fallbacks.
         "hardware": {
             "enabled": filmcraft_codecs::hw::hardware_decoding(),
-            // the OS decoder backend registered at startup (null where there is none)
+            // null before deferred discovery or when no OS decoder backend was registered
             "backend": filmcraft_codecs::hw::hw_backend(),
             "frames": hw.frames,
             "softwareFrames": g.frames.saturating_sub(hw.frames),
