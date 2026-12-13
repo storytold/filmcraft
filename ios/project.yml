@@ -41,7 +41,6 @@ targets:
       path: FilmCraftPad/Support/FilmCraftPad.entitlements
       properties:
         com.apple.developer.kernel.increased-memory-limit: true
-        com.apple.developer.kernel.extended-virtual-addressing: true
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: ai.storyteller.filmcraftpad

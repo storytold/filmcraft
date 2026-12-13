@@ -26,8 +26,8 @@ Needs Xcode 26, Rust (rustup) and XcodeGen.
    pre-build phase runs `scripts/build-rust.sh`, which builds `libfilmcraft_ios.a` for the device
    or the simulator.
 
-With a free Personal Team, Xcode may refuse the two memory entitlements
-(`increased-memory-limit`, `extended-virtual-addressing`). Remove them from `project.yml` and run
+Free Personal Teams can't use the extended virtual addressing capability, so the project leaves
+it out. If Xcode also refuses `increased-memory-limit`, remove that line from `project.yml` and run
 `xcodegen` again: the app still runs, with the smaller memory budget iPadOS then gives it.
 
 ## What adapts to the iPad
