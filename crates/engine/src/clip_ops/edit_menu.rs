@@ -324,10 +324,13 @@ pub(super) fn paste_attributes(s: &mut Session, p: &Value) -> Result<Value> {
             }
             if sel.markers {
                 let at = retimed(src, &before, scale);
+                // what the clip has already, so a second paste does not double them
+                let had = dst.markers.clone();
                 for m in &src.markers {
                     let start = at(m.start);
-                    if !dst.markers.iter().any(|x| x.start == start && x.name == m.name) {
-                        dst.markers.push(Marker { id: MarkerId(ctx.alloc()), start, duration: at(m.start + m.duration) - start, ..m.clone() });
+                    let pasted = Marker { start, duration: at(m.start + m.duration) - start, ..m.clone() };
+                    if !had.iter().any(|x| Marker { id: pasted.id, ..x.clone() } == pasted) {
+                        dst.markers.push(Marker { id: MarkerId(ctx.alloc()), ..pasted });
                     }
                 }
                 dst.markers.sort_by_key(|m| m.start);

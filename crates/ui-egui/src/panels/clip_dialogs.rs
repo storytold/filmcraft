@@ -529,7 +529,10 @@ impl FormOwner for Owner {
         match app.session.execute(&self.command, params.clone()) {
             Ok(_) => {
                 result.remember(ctx);
-                if self.command == attributes_dialog::PASTE && attributes_dialog::keeps_choice(&result.fields) {
+                if self.command == attributes_dialog::PASTE
+                    && attributes_dialog::keeps_choice(&result.fields)
+                    && self.info["copied"] == attributes_dialog::copied(&app.session.state)
+                {
                     app.session.state.attribute_choice = Some(params);
                 }
                 Accepted::Close

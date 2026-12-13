@@ -302,6 +302,39 @@ fn paste_attributes_takes_the_label_and_markers_when_asked() {
     assert!(clip(&s, b).markers.is_empty());
 }
 
+/// Markers at one place that differ in anything are all pasted, and a second paste adds none of them again.
+#[test]
+fn paste_attributes_keeps_markers_that_share_a_name_and_a_time() {
+    let mut s = demo();
+    let (a, b) = (v1(&s)[0].id.0, v1(&s)[2].id.0);
+    let (seq, from) = (s.state.active_sequence.unwrap(), clip(&s, a));
+    let mut p = (*s.project).clone();
+    for comment in ["first take", "second take"] {
+        let id = filmcraft_project::MarkerId(p.alloc_id());
+        p.sequence_mut(seq).unwrap().find_item_mut(ClipId(a)).unwrap().1.markers.push(filmcraft_project::Marker {
+            url: String::new(),
+            author: String::new(),
+            custom_color: None,
+            id,
+            start: from.source_in,
+            duration: Tick(0),
+            name: String::new(),
+            comment: comment.into(),
+            kind: Default::default(),
+            color: Label::Rose,
+        });
+    }
+    s.project = std::sync::Arc::new(p);
+    select(&mut s, &[a]);
+    s.execute("edit.copy", json!({})).unwrap();
+    select(&mut s, &[b]);
+    for _ in 0..2 {
+        s.execute("edit.pasteAttributes", json!({"markers": true, "effects": false})).unwrap();
+        let comments: Vec<String> = clip(&s, b).markers.iter().map(|m| m.comment.clone()).collect();
+        assert_eq!(comments, ["first take", "second take"]);
+    }
+}
+
 /// The attributes chosen for a copied clip last until the next copy or cut.
 #[test]
 fn a_copy_forgets_the_attributes_chosen_for_the_last_one() {
