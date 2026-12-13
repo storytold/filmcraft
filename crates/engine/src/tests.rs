@@ -268,6 +268,16 @@ fn a_display_format_change_keeps_the_render_revision() {
     assert!(resized > render, "format and frame size in one edit");
     assert!(s.undo().is_some());
     assert!(s.render_revision() > resized, "undoing it changes the picture back");
+    let before_redo = s.render_revision();
+    s.redo().unwrap();
+    assert!(s.render_revision() > before_redo, "redoing the resize also changes the picture");
+
+    s.execute("sequence.settings", json!({"videoDisplay": "frames"})).unwrap();
+    let id = s.state.active_sequence.unwrap();
+    std::sync::Arc::make_mut(&mut s.project).sequence_mut(id).unwrap().settings.width = 640;
+    let changed = s.render_revision();
+    s.undo().unwrap();
+    assert!(s.render_revision() > changed, "the live snapshot changed since the format edit");
 }
 
 #[test]

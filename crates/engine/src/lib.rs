@@ -326,12 +326,25 @@ impl Services for FsServices {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct UndoMark(Option<usize>);
 
+/// The exact live snapshot paired with a display-only edit, without retaining the project.
+#[derive(Clone, Debug)]
+pub struct DisplayPeer(std::sync::Weak<Project>);
+
+impl PartialEq for DisplayPeer {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.ptr_eq(&other.0)
+    }
+}
+
+/// Label, project snapshot, originating command, and the matching other snapshot for a display-only step.
+pub type HistoryStep = (String, Arc<Project>, Option<String>, Option<DisplayPeer>);
+
 /// What [`Session::roll_back`] returns to.
 struct Checkpoint {
     project: Arc<Project>,
     state: EditorState,
     undo: usize,
-    redo: Vec<(String, Arc<Project>, Option<String>)>,
+    redo: Vec<HistoryStep>,
 }
 
 /// Undo history of whole-project snapshots. Each step is its label, the project before (undo) or
@@ -339,8 +352,8 @@ struct Checkpoint {
 /// [`Session::execute`]); the History panel draws that command's icon.
 #[derive(Clone, Default)]
 pub struct History {
-    pub undo: Vec<(String, Arc<Project>, Option<String>)>,
-    pub redo: Vec<(String, Arc<Project>, Option<String>)>,
+    pub undo: Vec<HistoryStep>,
+    pub redo: Vec<HistoryStep>,
     /// Labels of all applied states, oldest first (History panel).
     pub limit: usize,
     /// Key of the last [`Session::edit_merged`] step: a continuous gesture (a fader drag) with the
@@ -733,30 +746,6 @@ impl Default for Session {
     fn default() -> Self {
         Self::new(Arc::new(FsServices))
     }
-}
-
-/// Whether `b` is `a` with nothing changed but the time display format of one or more sequences.
-/// Most edits change no format and are told apart by the first pass alone; only a format change
-/// pays for the full comparison, which copies no sequence's tracks.
-fn only_time_display_differs(a: &Project, b: &Project) -> bool {
-    use filmcraft_project::{ItemKind, ProjectItem};
-    let other_format = |x: &ProjectItem, y: &ProjectItem| {
-        x.id == y.id && matches!((x.as_sequence(), y.as_sequence()), (Some(p), Some(q)) if p.settings.display != q.settings.display)
-    };
-    if a.items.len() != b.items.len() || !a.items.values().zip(b.items.values()).any(|(x, y)| other_format(x, y)) {
-        return false;
-    }
-    // `a` with `b`'s sequence in the place of each one that differs in no more than its format
-    // (an `Arc` clone), so one comparison covers the rest of the project
-    let mut same = a.clone();
-    for (x, y) in same.items.values_mut().zip(b.items.values()) {
-        if let (ItemKind::Sequence(p), ItemKind::Sequence(q)) = (&mut x.kind, &y.kind)
-            && p.differs_only_in_time_display(q)
-        {
-            *p = q.clone();
-        }
-    }
-    same == *b
 }
 
 impl Session {
@@ -1203,24 +1192,33 @@ impl Session {
 
     /// Apply an undoable project edit. The closure gets a mutable copy; on error nothing changes.
     pub fn edit<R>(&mut self, label: &str, f: impl FnOnce(&mut Project, &mut EditorState) -> Result<R>) -> Result<R> {
+        self.edit_with_display_flag(label, |p, st| Ok((f(p, st)?, false)))
+    }
+
+    fn edit_with_display_flag<R>(&mut self, label: &str, f: impl FnOnce(&mut Project, &mut EditorState) -> Result<(R, bool)>) -> Result<R> {
         let mut p = (*self.project).clone();
         let mut st = self.state.clone();
-        let r = f(&mut p, &mut st)?;
+        let (r, display_only) = f(&mut p, &mut st)?;
         self.refuse_self_nesting(&p)?;
-        self.drop_orphan_transitions(&mut p);
+        // A counter change cannot orphan a transition. Keep the snapshot otherwise identical.
+        if !display_only {
+            self.drop_orphan_transitions(&mut p);
+        }
         let old = std::mem::replace(&mut self.project, Arc::new(p));
         // in `one_undo_step`, only the project from before its first edit is kept
         if self.history.one_step_from.is_none_or(|n| self.history.undo.len() <= n) {
-            self.history.undo.push((label.to_string(), old.clone(), self.command_origin.clone()));
+            self.history.undo.push((label.to_string(), old, self.command_origin.clone(), display_only.then(|| DisplayPeer(Arc::downgrade(&self.project)))));
             if self.history.undo.len() > self.history.limit {
                 self.history.undo.remove(0);
             }
+        } else if let Some(step) = self.history.undo.last_mut() {
+            step.3 = None; // The step includes several edits.
         }
         self.history.redo.clear();
         self.history.merge_key = None;
         self.state = st;
         self.drop_stale_gap();
-        self.bump_from(&old);
+        self.bump_edit(display_only);
         Ok(r)
     }
 
@@ -1259,7 +1257,7 @@ impl Session {
         match (r, first) {
             (Ok(Ok(v)), Some((first, origin))) => {
                 self.history.undo.truncate(undo);
-                self.history.undo.push((label.to_string(), first, origin));
+                self.history.undo.push((label.to_string(), first, origin, None));
                 if self.history.undo.len() > limit {
                     self.history.undo.remove(0);
                 }
@@ -1348,7 +1346,7 @@ impl Session {
         let mut earliest = None;
         let mut n = 0;
         while self.undo_mark() != mark {
-            let Some((_, prev, _)) = self.history.undo.pop() else { break };
+            let Some((_, prev, _, _)) = self.history.undo.pop() else { break };
             earliest = Some(prev);
             n += 1;
         }
@@ -1415,28 +1413,34 @@ impl Session {
 
     pub fn undo(&mut self) -> Option<String> {
         self.close_held_pass();
-        let (label, prev, origin) = self.history.undo.pop()?;
-        self.history.merge_key = None;
-        let cur = std::mem::replace(&mut self.project, prev);
-        self.take_latest_reads();
-        self.fix_media_after_history_change(origin.as_deref(), &cur);
-        self.history.redo.push((label.clone(), cur.clone(), origin));
-        self.fix_state();
-        self.bump_from(&cur);
+        let step = self.history.undo.pop()?;
+        let inverse = self.restore_history_step(step);
+        let label = inverse.0.clone();
+        self.history.redo.push(inverse);
         Some(label)
     }
 
     pub fn redo(&mut self) -> Option<String> {
         self.close_held_pass();
-        let (label, next, origin) = self.history.redo.pop()?;
+        let step = self.history.redo.pop()?;
+        let inverse = self.restore_history_step(step);
+        let label = inverse.0.clone();
+        self.history.undo.push(inverse);
+        Some(label)
+    }
+
+    fn restore_history_step(&mut self, (label, snapshot, origin, display_peer): HistoryStep) -> HistoryStep {
         self.history.merge_key = None;
-        let cur = std::mem::replace(&mut self.project, next);
+        let cur = std::mem::replace(&mut self.project, snapshot);
+        // A display-only step can reuse frames while both snapshots still match. A newer media
+        // read or an edit outside the history may have replaced either of them.
+        let restored = display_peer.filter(|peer| peer.0.as_ptr() == Arc::as_ptr(&cur)).map(|_| DisplayPeer(Arc::downgrade(&self.project)));
         self.take_latest_reads();
         self.fix_media_after_history_change(origin.as_deref(), &cur);
-        self.history.undo.push((label.clone(), cur.clone(), origin));
+        let restored = restored.filter(|peer| peer.0.as_ptr() == Arc::as_ptr(&self.project));
         self.fix_state();
-        self.bump_from(&cur);
-        Some(label)
+        self.bump_edit(restored.is_some());
+        (label, cur, origin, restored)
     }
 
     fn fix_media_after_history_change(&mut self, origin: Option<&str>, previous: &Project) {
@@ -1515,10 +1519,8 @@ impl Session {
         self.events.push(Event::ProjectChanged { revision: self.revision });
     }
 
-    /// [`Session::bump`] after an edit, undo or redo that replaced `before`: a change of nothing but
-    /// a sequence's time display format leaves [`Session::render_revision`] where it was.
-    fn bump_from(&mut self, before: &Project) {
-        if only_time_display_differs(before, &self.project) {
+    fn bump_edit(&mut self, display_only: bool) {
+        if display_only {
             self.display_only_revisions += 1;
         }
         self.bump();
