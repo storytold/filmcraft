@@ -98,7 +98,7 @@ pub(super) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: egui::Rect) 
             }
             crate::panels::speech_model::show(app, ui);
         });
-        if app.transcript_cache.content(&app.session).words.is_empty() {
+        if app.transcript_cache.content(&app.session).words().is_empty() {
             return;
         }
     }
