@@ -878,6 +878,13 @@ impl EncSession {
         Err(why)
     }
 
+    /// An encoder session on one given display (the node loop in `VaEncoder::new` tries each
+    /// display in turn and keeps the first that encodes a trial picture).
+    pub(crate) fn new_on_display(display: Arc<Display>, profile: ffi::VAProfile, rc: u32, bits: u32, size: (u32, u32)) -> Result<Self, String> {
+        let (rt_format, _, _) = formats(bits)?;
+        Self::on(display, profile, rc, rt_format, bits, size)
+    }
+
     fn on(display: Arc<Display>, profile: ffi::VAProfile, rc: u32, rt_format: c_uint, bits: u32, size: (u32, u32)) -> Result<Self, String> {
         let api = display.api;
         let dpy = display.dpy;
@@ -969,13 +976,14 @@ impl EncSession {
         self.value_buffer(ty, value)
     }
 
-    /// A buffer of `ty` holding the `len` bytes at `data` (a parameter struct behind a
-    /// codec-choice enum, whose concrete type the caller picked).
-    ///
-    /// # Safety
-    /// `data` must point to `len` readable bytes for the call.
-    pub unsafe fn raw_buffer(&self, ty: ffi::VABufferType, data: *const c_void, len: usize) -> Result<ffi::VABufferID, String> {
-        self.buffer(ty, data, len)
+    /// The H.264 sequence-parameter buffer for this session's context.
+    pub(crate) fn sequence_buffer_h264(&self, value: &ffi::VAEncSequenceParameterBufferH264) -> Result<ffi::VABufferID, String> {
+        self.param_buffer(ffi::VAEncSequenceParameterBufferType, value)
+    }
+
+    /// The HEVC sequence-parameter buffer for this session's context.
+    pub(crate) fn sequence_buffer_hevc(&self, value: &ffi::VAEncSequenceParameterBufferHEVC) -> Result<ffi::VABufferID, String> {
+        self.param_buffer(ffi::VAEncSequenceParameterBufferType, value)
     }
 
     /// Destroy a buffer this session made, once.
@@ -1025,9 +1033,20 @@ impl EncSession {
     /// (`width * sample_bytes` used) and the interleaved chroma rows likewise, `sample_bytes`
     /// 1 (NV12) or 2 (P010). Goes through an image and `vaPutImage`, as the decoder's fill does.
     pub fn write(&mut self, luma: &[u8], luma_stride: usize, chroma: &[u8], chroma_stride: usize, sample_bytes: usize) -> Result<(), String> {
-        let image = self.image()?;
         let (w, h) = self.size;
+        let expected = match self.bits {
+            8 => 1,
+            10 => 2,
+            bits => return Err(format!("{bits}-bit pictures are not encoded through VA-API")),
+        };
+        if sample_bytes != expected {
+            return Err(format!("sample stride is {sample_bytes} bytes but this session encodes {}-bit samples", self.bits));
+        }
         let used = usize::try_from(w).ok().and_then(|w| w.checked_mul(sample_bytes)).ok_or("picture size overflows")?;
+        if luma_stride < used || chroma_stride < used {
+            return Err("row stride smaller than the picture width".into());
+        }
+        let image = self.image()?;
         let api = self.display.api;
         let mut ptr: *mut c_void = std::ptr::null_mut();
         // SAFETY: `image.buf` is the data buffer of an image made on this display; `ptr` is a live output.
@@ -1114,19 +1133,28 @@ impl EncSession {
     pub fn sync_coded(&self, coded: ffi::VABufferID, surface: VASurfaceID) -> Result<(), String> {
         let api = self.display.api;
         if let Some(sync) = api.sync_buffer {
+            let mut unimplemented = false;
             for _ in 0..30 {
                 // SAFETY: `coded` is a live coded buffer of this context.
                 let st = unsafe { sync(self.display.dpy, coded, 100_000_000) };
-                if st != ffi::VA_STATUS_ERROR_TIMEDOUT {
-                    return self.display.check(st, "vaSyncBuffer");
+                if st == ffi::VA_STATUS_ERROR_TIMEDOUT {
+                    continue;
                 }
+                if st == ffi::VA_STATUS_ERROR_UNIMPLEMENTED {
+                    // The driver offers the symbol but not the call: fall through to the
+                    // surface sync below, as when the symbol is missing entirely.
+                    unimplemented = true;
+                    break;
+                }
+                return self.display.check(st, "vaSyncBuffer");
             }
-            Err("vaSyncBuffer: timed out waiting for the encoding".into())
-        } else {
-            // SAFETY: `surface` is one of this session's surfaces.
-            let st = unsafe { (api.sync_surface)(self.display.dpy, surface) };
-            self.display.check(st, "vaSyncSurface")
+            if !unimplemented {
+                return Err("vaSyncBuffer: timed out waiting for the encoding".into());
+            }
         }
+        // SAFETY: `surface` is one of this session's surfaces.
+        let st = unsafe { (api.sync_surface)(self.display.dpy, surface) };
+        self.display.check(st, "vaSyncSurface")
     }
 
     /// The coded bitstream of `coded` (after [`sync_coded`](Self::sync_coded)) as Annex B

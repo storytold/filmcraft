@@ -356,8 +356,17 @@ impl NalStreamInfo {
                 let Some(inband) = parse_sps(nal) else { return false };
                 // Constraint flags, level and the VUI signal the stream; they do not change
                 // how its slices decode, so they are not compared.
+                // The VUI also signals colour and aspect, which the stream info (and so the
+                // hardware decoder's output) carries: a change there is a changed stream
+                // even though no slice decodes differently.
+                let appearance = |s: &H264Sps| {
+                    let vui = s.vui.clone().unwrap_or_default();
+                    let crop = s.crop_rect();
+                    (vui_color(crop.2, crop.3, vui.colour_primaries, vui.matrix_coefficients, vui.transfer_characteristics, vui.full_range), sar_par(vui.sar))
+                };
                 self.sets_of_type(7).filter_map(&parse_sps).any(|c| {
                     c.id == inband.id
+                        && appearance(&c) == appearance(&inband)
                         && fields_eq!(
                             c,
                             inband,
@@ -461,10 +470,17 @@ impl NalStreamInfo {
             Some(33) => {
                 let parse = |n: &[u8]| param_rbsp(n, 2).and_then(|r| HevcSps::parse(&r).ok());
                 let Some(inband) = parse(nal) else { return false };
+                // The VUI signals the stream and is not compared as a whole, but its colour
+                // and aspect values are carried by the stream info, so they count (see the
+                // H.264 SPS above); the PTL counts only by profile (see the VPS above).
+                let appearance = |s: &HevcSps| {
+                    let vui = s.vui.clone().unwrap_or_default();
+                    let crop = s.crop_rect();
+                    (vui_color(crop.2, crop.3, vui.colour_primaries, vui.matrix_coefficients, vui.transfer_characteristics, vui.full_range), sar_par(vui.sar))
+                };
                 self.sets_of_type(33).filter_map(&parse).any(|c| {
-                    // The VUI signals the stream and is not compared; the PTL counts only by
-                    // profile (see the VPS above).
                     c.id == inband.id
+                        && appearance(&c) == appearance(&inband)
                         && c.ptl.profile_space == inband.ptl.profile_space
                         && c.ptl.profile_idc == inband.ptl.profile_idc
                         && fields_eq!(

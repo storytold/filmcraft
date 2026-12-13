@@ -61,6 +61,8 @@ pub type VAMessageCallback = Option<unsafe extern "C" fn(user_context: *mut c_vo
 pub const VA_STATUS_SUCCESS: VAStatus = 0;
 /// `VA_STATUS_ERROR_TIMEDOUT`: a bounded wait expired and the operation is still running (`va.h`).
 pub const VA_STATUS_ERROR_TIMEDOUT: VAStatus = 0x0000_0026;
+/// `VA_STATUS_ERROR_UNIMPLEMENTED`: the driver does not implement the call (`va.h`).
+pub const VA_STATUS_ERROR_UNIMPLEMENTED: VAStatus = 0x0000_0014;
 pub const VA_STATUS_ERROR_UNSUPPORTED_PROFILE: VAStatus = 0x0c;
 pub const VA_STATUS_ERROR_UNSUPPORTED_ENTRYPOINT: VAStatus = 0x0d;
 pub const VA_STATUS_ERROR_UNSUPPORTED_RT_FORMAT: VAStatus = 0x0e;

@@ -126,6 +126,9 @@ impl VideoEncoder for VaapiEncoder {
                 // Planes converted ahead on a render thread when there is one; this picture
                 // converts here when there was none (or it arrived without one).
                 let prepared = self.ready.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&f.index);
+                // A prepared entry for another picture size is not this picture's planes:
+                // convert here instead, as the software encoder does with a mismatched entry.
+                let prepared = prepared.filter(|(y, u, v)| y.len() == w * h && u.len() == w * h / 4 && v.len() == w * h / 4);
                 let (y, u, v) = match prepared {
                     Some((y, u, v)) => (y, u, v),
                     None => {
@@ -164,6 +167,10 @@ impl VideoEncoder for VaapiEncoder {
     fn flush(&mut self) -> Result<Vec<EncodedPacket>> {
         // No B-frames and every picture read back synchronously: nothing is outstanding.
         Ok(Vec::new())
+    }
+
+    fn id(&self) -> &'static str {
+        "vaapi"
     }
 
     fn hardware(&self) -> Option<&'static str> {
@@ -247,6 +254,9 @@ fn config(format: Format, w: u32, h: u32, rate: FrameRate, s: &ExportSettings) -
         },
         keyint: s.keyframe_distance.filter(|&k| k > 0).unwrap_or_else(|| (f64::from(num) / f64::from(den) * 2.0).round().max(1.0) as u32),
         pixel_aspect: s.pixel_aspect,
+        // An explicitly chosen H.264 level is forwarded (the NVENC factory does the same);
+        // HEVC levels here are derived from the picture, so the setting does not apply.
+        level: if hevc { None } else { s.h264_level },
     })
 }
 

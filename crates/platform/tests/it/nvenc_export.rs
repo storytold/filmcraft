@@ -112,21 +112,32 @@ fn hardware_export_matches_the_software_export() {
     let before = hw_encode_stats();
     let report = export(&p, seq, &settings(hw_path.clone(), HardwareEncoding::Auto), &m, &Progress::default()).unwrap();
     let after = hw_encode_stats();
+    // Declines are counted per factory asked: NVENC and (on 64-bit Linux) VA-API behind it.
+    #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+    let declines_per_ask = 2u64;
+    #[cfg(not(all(target_os = "linux", target_pointer_width = "64")))]
+    let declines_per_ask = 1u64;
     if after.sessions == before.sessions {
-        assert_eq!(after.declined - before.declined, 1, "Auto attempted hardware and reported the fallback");
+        assert_eq!(after.declined - before.declined, declines_per_ask, "Auto attempted hardware and reported the fallback");
         assert_eq!(after.frames, before.frames);
         assert_eq!(std::fs::read(&soft_path).unwrap(), std::fs::read(&hw_path).unwrap(), "fallback preserves software determinism");
         assert_eq!(report.encoder.as_deref(), Some("software"), "the software encoder wrote the file");
-        eprintln!("no NVENC here: byte-identical software fallback verified");
+        eprintln!("no hardware encoder here: byte-identical software fallback verified");
         return;
     }
     assert_eq!(report.frames, 72);
-    assert_eq!(after.frames - before.frames, 72, "every picture went through NVENC");
-    // the result names the encoder that wrote the file, so a hardware-written file is not
-    // mistaken for a software-written one (#4339)
-    assert_eq!(report.encoder.as_deref(), Some("NVENC"));
-    assert_eq!(report.encoder_id, "nvenc", "the stable identifier");
-    assert!(!report.warnings.iter().any(|w| w.contains("declined")), "nothing declined the hardware encoder");
+    assert_eq!(after.frames - before.frames, 72, "every picture went through the hardware encoder");
+    // The result names the encoder that wrote the file, so a hardware-written file is not
+    // mistaken for a software-written one (#4339): NVENC where it exists, behind it VA-API.
+    let expected_name = match report.encoder_id.as_str() {
+        "nvenc" => "NVENC",
+        "vaapi" => "VA-API",
+        other => panic!("unexpected hardware encoder id {other}"),
+    };
+    assert_eq!(report.encoder.as_deref(), Some(expected_name), "the display name matches the stable identifier");
+    if expected_name == "NVENC" {
+        assert!(!report.warnings.iter().any(|w| w.contains("declined")), "nothing declined the hardware encoder");
+    }
 
     let (soft, hard) = (decode(&soft_path), decode(&hw_path));
     assert_eq!((soft.len(), hard.len()), (72, 72), "frame counts");
