@@ -19,6 +19,7 @@ mod aac_out;
 mod audio_out;
 mod job;
 mod mix_store;
+mod mkv_out;
 mod mp3_out;
 mod mxf_out;
 mod pace;
@@ -29,9 +30,9 @@ mod raster;
 pub mod settings;
 pub mod still;
 pub use audio_out::LoudnessReport;
-pub use job::{Exporter, Step, stepped};
+pub use job::{Exporter, Step, stepped, timecode_track_supported};
 pub use mxf_out::opatom_audio_paths;
-pub use pcm::{image_sequence_path, write_aiff, write_wav};
+pub use pcm::{PcmContainer, encode, header, image_sequence_path, write_aiff, write_wav};
 pub use pipeline::limit_rgba8;
 pub use presets::{ExportPreset, builtin_presets};
 pub use settings::*;
@@ -68,8 +69,8 @@ pub use output::{OutputSink, path_is_file};
 pub(crate) use registry::reset_frame_renderers_for_tests;
 pub use registry::{
     AudioEncoder, AudioEncoderFactory, EncodedPacket, EncoderFactory, EncoderFrame, FrameRenderer, FrameRendererFactory, PrepareAhead, VideoEncoder, available,
-    encoder_registered, frame_renderer_registered, hdr_available, idle_renderer_count, register_audio_encoder, register_background_thread_start,
-    register_encoder, register_format_probe, register_frame_renderer, register_hdr_probe, release_idle_renderers,
+    cqp_available, encoder_registered, frame_renderer_registered, hdr_available, idle_renderer_count, register_audio_encoder, register_background_thread_start,
+    register_cqp_probe, register_encoder, register_format_probe, register_frame_renderer, register_hdr_probe, release_idle_renderers,
 };
 use registry::{audio_factories, video_factories};
 pub(crate) use registry::{keep_idle_renderers, take_frame_renderer};
@@ -108,10 +109,15 @@ pub struct Progress {
     pub finished: AtomicBool,
     pub status: Mutex<String>,
     pub error: Mutex<Option<String>>,
+    /// What a job that failed or was cancelled still has to report about the work it finished
+    /// first (a finished job reports in its [`Report`]).
+    pub warnings: Mutex<Vec<String>>,
     /// What loudness normalization measured (when it ran).
     pub loudness: Mutex<Option<LoudnessReport>>,
     /// Readings of `done` over time, for [`Progress::eta`].
     pace: Mutex<pace::Pace>,
+    /// A time left that `Progress::eta` reports as is, for a stand-in job held for a capture.
+    held_eta: Mutex<Option<std::time::Duration>>,
 }
 
 impl Progress {
@@ -120,15 +126,19 @@ impl Progress {
         self.done.load(Ordering::Relaxed) as f32 / t as f32
     }
 
-    /// The estimated time left, from the job's speed over the last 15 seconds. Each call is also a
-    /// reading of that speed, so ask regularly (the UI does on every frame it draws the job).
-    /// `None` until a second of readings shows progress, and once the job is done or finished.
+    /// The estimated time left, from the job's speed over the last 15 seconds or a capture hold.
+    /// Each call without a hold is also a reading of that speed, so ask regularly (the UI does on
+    /// every frame it draws the job). Without a hold, `None` until a second of readings shows
+    /// progress or once the job is done; `None` once the job is finished.
     pub fn eta(&self) -> Option<std::time::Duration> {
         self.eta_at(web_time::Instant::now())
     }
 
     /// [`Progress::eta`] at a given time (tests, and hosts with a clock of their own).
     pub fn eta_at(&self, now: web_time::Instant) -> Option<std::time::Duration> {
+        if let Some(held) = *self.held_eta.lock().unwrap_or_else(PoisonError::into_inner) {
+            return (!self.finished.load(Ordering::Relaxed)).then_some(held);
+        }
         let (done, total) = (self.done.load(Ordering::Relaxed), self.total.load(Ordering::Relaxed));
         let mut pace = self.pace.lock().unwrap_or_else(PoisonError::into_inner);
         pace.observe(now, done);
@@ -137,6 +147,13 @@ impl Progress {
         }
         pace.eta(total - done)
     }
+
+    /// Holds the time left of a job that a capture sets (`ui.debug.job {etaSeconds}`), not for
+    /// production jobs. `None` measures again. The held value ends with the job.
+    pub fn hold_eta(&self, eta: Option<std::time::Duration>) {
+        *self.held_eta.lock().unwrap_or_else(PoisonError::into_inner) = eta;
+    }
+
     fn set_status(&self, s: impl Into<String>) {
         *self.status.lock().unwrap_or_else(PoisonError::into_inner) = s.into();
     }
@@ -150,12 +167,18 @@ pub struct Report {
     pub bytes: u64,
     pub render_fps: f64,
     /// Further files written besides `path` (MXF OP-Atom audio files).
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub extra_files: Vec<String>,
     /// The video encoder that ran: the hardware encoder's name ("NVENC", "VideoToolbox"), or
     /// "software" for FilmCraft's own. `None` for exports without one (audio, image sequences, GIF).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub encoder: Option<String>,
+    /// A stable identifier of the encoder that wrote the stream: "software", "nvenc",
+    /// "videotoolbox", "media_foundation". A consumer compares this; `encoder` is the
+    /// readable text. An image sequence, and every report that is not an export, leaves it
+    /// empty.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub encoder_id: String,
     /// What the user should know about how the export ran: hardware encoding asked for, but the
     /// software encoder ran instead (and why, when the hardware encoder said).
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -164,6 +187,9 @@ pub struct Report {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod encoder_name_tests;
 
 #[cfg(test)]
 mod settings_tests;
@@ -179,3 +205,6 @@ mod determinism_tests;
 
 #[cfg(test)]
 mod hdr_tests;
+
+#[cfg(test)]
+mod ten_bit_tests;

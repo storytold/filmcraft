@@ -12,12 +12,11 @@ pub(crate) struct Dropdown<'a> {
     width: Option<f32>,
     height: Option<f32>,
     truncate: bool,
-    corners: Option<egui::CornerRadius>,
 }
 
 impl<'a> Dropdown<'a> {
     pub(crate) fn from_id_salt(salt: impl AsIdSalt) -> Self {
-        Self { salt: IdSalt::new(salt), selected: Atoms::default(), width: None, height: None, truncate: false, corners: None }
+        Self { salt: IdSalt::new(salt), selected: Atoms::default(), width: None, height: None, truncate: false }
     }
 
     pub(crate) fn selected_text(mut self, text: impl IntoAtoms<'a>) -> Self {
@@ -40,12 +39,6 @@ impl<'a> Dropdown<'a> {
         self
     }
 
-    /// Join the field to an adjacent control using the supplied corners.
-    pub(crate) fn joined(mut self, corners: egui::CornerRadius) -> Self {
-        self.corners = Some(corners);
-        self
-    }
-
     pub(crate) fn show_ui<R>(mut self, ui: &mut Ui, body: impl FnOnce(&mut Ui) -> R) -> InnerResponse<Option<R>> {
         let name = self.selected.text().map(String::from).unwrap_or_default();
         let rtl = ui.style().right_to_left;
@@ -63,12 +56,7 @@ impl<'a> Dropdown<'a> {
         if self.truncate {
             button = button.truncate();
         }
-        let response = ui
-            .push_id(self.salt, |ui| match self.corners {
-                Some(corners) => ui.add_sized(egui::vec2(width, 24.0), button.corner_radius(corners).truncate()),
-                None => ui.add(button),
-            })
-            .inner;
+        let response = ui.push_id(self.salt, |ui| ui.add(button)).inner;
         response.widget_info(|| {
             let mut info = WidgetInfo::new(Role::ComboBox);
             info.enabled = ui.is_enabled();
