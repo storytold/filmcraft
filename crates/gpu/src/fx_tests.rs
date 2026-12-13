@@ -100,6 +100,26 @@ fn compare(cpu: &[f32], gpu: &[f32]) -> (f32, f64) {
     (worst, flips as f64 / cpu.len() as f64)
 }
 
+/// How many values differ by more than `EXACT * 10` and by more than f32 rounding explains.
+///
+/// The PQ encode raises to the power 78.84, so its f32 result is a few 1e-6 off on the CPU and on
+/// the GPU alike, and steep curves multiply that (the `extreme` case about 330 times: against an
+/// f64 reference the CPU and the GPU are equally far off at its worst pixel, in opposite
+/// directions). `apply` (the CPU op) is therefore run again with the colour channels of the source
+/// nudged by 2^-12, the rounding error the half-float source already carries; a value may differ
+/// by as much as those nudges move it.
+fn beyond_rounding(src: &[f32], cpu: &[f32], gpu: &[f32], apply: impl Fn(&[f32]) -> Vec<f32>) -> usize {
+    let mut bound = vec![EXACT * 10.0; cpu.len()];
+    for signs in 0..8u32 {
+        let nudge = |k: usize| if signs >> k & 1 == 1 { 1.0 + 2f32.powi(-12) } else { 1.0 - 2f32.powi(-12) };
+        let nudged: Vec<f32> = src.iter().enumerate().map(|(i, v)| if i % 4 < 3 { v * nudge(i % 4) } else { *v }).collect();
+        for ((b, c), n) in bound.iter_mut().zip(cpu).zip(apply(&nudged)) {
+            *b = b.max((n - c).abs() / (1.0 + c.abs()));
+        }
+    }
+    cpu.iter().zip(gpu).zip(&bound).filter(|((c, g), b)| (*c - *g).abs() / (1.0 + c.abs()) > **b).count()
+}
+
 /// Effect cases: (effect id, parameters, whether a threshold may flip pixels).
 fn cases() -> Vec<(&'static str, Vec<(&'static str, ParamValue)>, bool)> {
     vec![
@@ -941,13 +961,18 @@ fn lumetri_curves_match_cpu() {
             let op = FxOp::eval(&effect("lumetri", &params), &cxc, w as usize, h as usize).expect("lumetri op");
             assert!(matches!(op, FxOp::Lumetri { curves: Some(_), .. }), "{name}: no curves");
             assert!(op.gpu_ok(), "{working:?} {name}: not GPU-capable");
-            let mut cpu = filmcraft_render::Image { w: w as usize, h: h as usize, px: px.clone() };
-            op.apply(&mut cpu);
-            let (_, _, gpu) = c.effect_image(&frame, &LayerFx { size: (w, h), decimation: 1, ops: vec![op] }).expect("effect image");
+            let curves = |px: &[f32]| {
+                let mut img = filmcraft_render::Image { w: w as usize, h: h as usize, px: px.to_vec() };
+                op.apply(&mut img);
+                img
+            };
+            let cpu = curves(&px);
+            let (_, _, gpu) = c.effect_image(&frame, &LayerFx { size: (w, h), decimation: 1, ops: vec![op.clone()] }).expect("effect image");
             let (worst, flips) = compare(&cpu.px, &gpu);
             eprintln!("{working:?} {name}: max rel diff {worst:.2e}, {:.3}% flipped", flips * 100.0);
-            if worst > EXACT * 10.0 || flips > 0.0 {
-                failures.push(format!("{working:?} {name}: {worst:.2e}, flips {flips:.4}"));
+            let unexplained = if worst > EXACT * 10.0 { beyond_rounding(&px, &cpu.px, &gpu, |p| curves(p).px) } else { 0 };
+            if unexplained > 0 || flips > 0.0 {
+                failures.push(format!("{working:?} {name}: {worst:.2e}, {unexplained} values beyond rounding, flips {flips:.4}"));
             }
         }
     }
