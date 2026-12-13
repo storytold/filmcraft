@@ -81,7 +81,7 @@ const APP_LOCALES: &[(&str, &str)] = &[
 
 fn generate_catalogs(provider: Option<&std::ffi::OsStr>) -> Result<String, String> {
     let local = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/i18n");
-    let provider = provider.map(|path| std::path::Path::new(path));
+    let provider = provider.map(std::path::Path::new);
     if let Some(provider) = provider {
         if !provider.is_absolute() || !provider.join("locales").is_dir() {
             return Err(format!("{} is not an absolute craft-i18n checkout with a locales directory", provider.display()));
