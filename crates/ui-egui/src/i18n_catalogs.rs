@@ -32,7 +32,7 @@ fn rows(text: &str) -> Result<Vec<&str>, String> {
         if source.is_empty() || translation.is_empty() {
             return Err(format!("line {}: source and translation must be non-empty", index + 1));
         }
-        if line.chars().any(|character| character != '\t' && character.is_control()) {
+        if line.chars().any(|character| character != '\t' && (character.is_control() || character == '\u{feff}')) {
             return Err(format!("line {}: control character outside a TSV separator", index + 1));
         }
         unescape(context).map_err(|error| format!("line {} context: {error}", index + 1))?;
@@ -85,6 +85,8 @@ mod tests {
     #[test]
     fn runtime_keeps_common_and_english_fallbacks_and_skips_invalid_rows() {
         assert!(merge_app_catalogs("\tBad\trow\\q\n", "\tClose\tLocal close\n").is_err());
+        assert!(merge_app_catalogs("\u{feff}\tOpen\tProvider open\n", "").is_ok(), "a leading BOM is accepted");
+        assert!(merge_app_catalogs("\tOpen\tProvider\u{feff} open\n", "").is_err(), "an interior BOM is rejected");
 
         let app = merge_app_catalogs(
             "\tOpen\tProvider open\n\tOpen\\nrecent\tProvider\\tlabel\n\tSave {name}\tEnregistrer\n",
@@ -95,7 +97,7 @@ mod tests {
         assert!(problems.is_empty(), "{problems:#?}");
         let lang = i18n.from_code("fr").expect("French is embedded");
         assert_eq!(i18n.t(lang, "Open"), "Provider open");
-        assert_eq!(i18n.t(lang, "Open\nrecent"), "Provider\\tlabel");
+        assert_eq!(i18n.t(lang, "Open\nrecent"), "Provider\tlabel");
         assert_eq!(i18n.t(lang, "Save {name}"), "Enregistrer {name}");
         assert_eq!(i18n.t(lang, "Close"), "Local close");
         assert_eq!(i18n.t(lang, "Common only"), "Commun seulement");
