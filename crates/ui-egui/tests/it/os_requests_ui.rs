@@ -192,6 +192,7 @@ fn a_project_from_the_os_that_fails_to_open_keeps_the_open_project() {
     let missing = dir.path().join("Gone.fcproj");
     for bad in [&broken, &missing] {
         let mut d = Driver::new(demo_session());
+        crate::support::allow_host_error_text(&d.harness.ctx);
         d.os_open(&[bad, &wav]);
         assert_eq!(d.path(), None);
         assert!(!d.app().ui.status.is_empty(), "the status line says why");
