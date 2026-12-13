@@ -610,7 +610,7 @@ impl ct::TimelineModel for SequenceModel<'_> {
                 let carried = carried_move(self.app, self.seq, &named, *delta, *track_delta, *copy);
                 let ids: Vec<ClipId> = carried.clips.iter().map(|(c, _)| *c).collect();
                 let all = filmcraft_engine::commands::with_links(&self.app.session, &ids);
-                !carried.collides && !all.iter().any(|c| home_locked(*c)) && !carried.clips.iter().any(|(_, to)| to.is_some_and(locked))
+                !all.iter().any(|c| home_locked(*c)) && !carried.clips.iter().any(|(_, to)| to.is_some_and(locked)) && !carried.collides(self.seq)
             }
             ClipEdit::Trim { clip, linked, .. } => {
                 let ids = if *linked { filmcraft_engine::commands::with_links(&self.app.session, &[ClipId(clip.0)]) } else { vec![ClipId(clip.0)] };

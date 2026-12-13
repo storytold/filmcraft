@@ -69,8 +69,24 @@ pub(super) struct CarriedMove {
     pub clips: Vec<(ClipId, Option<TrackId>)>,
     /// The time offset of all of them.
     pub delta: Tick,
-    /// Two of the clips would land on top of each other: the drop would delete one.
-    pub collides: bool,
+    /// Partners of the named clips go too, which the widget did not limit the move by.
+    partners: bool,
+}
+
+impl CarriedMove {
+    /// Whether two of the clips would land on top of each other: the drop would delete one. The clips the widget
+    /// names keep clear of each other by its own limits, so only a move that takes partners is checked.
+    pub(super) fn collides(&self, seq: &Sequence) -> bool {
+        let span = |&(clip, to): &(ClipId, Option<TrackId>)| seq.find_item(clip).and_then(|(_, it)| Some((to?.0, it.start, it.end())));
+        self.partners && overlap(self.clips.iter().filter_map(span).collect())
+    }
+}
+
+/// Whether two of `spans` (track, start, end) overlap on one track. Where no span reaches past the start of the next
+/// one on its track, none reaches a later one, so each is compared with its neighbour alone.
+fn overlap(mut spans: Vec<(u64, Tick, Tick)>) -> bool {
+    spans.sort_unstable();
+    spans.array_windows().any(|[a, b]| a.0 == b.0 && b.1 < a.2)
 }
 
 /// The move of the clips a drag names, by `delta` and `track_delta` rows.
@@ -89,7 +105,7 @@ pub(super) fn carried_move(app: &FilmcraftApp, seq: &Sequence, named: &[ClipId],
     };
     if partners.is_empty() {
         let clips = named.iter().map(|&c| (c, land(c, track_delta))).collect();
-        return CarriedMove { clips, delta, collides: false };
+        return CarriedMove { clips, delta, partners: false };
     }
     // (clip, whether it is on a video track, its row, the rows there are)
     let place = |c: ClipId| {
@@ -108,10 +124,8 @@ pub(super) fn carried_move(app: &FilmcraftApp, seq: &Sequence, named: &[ClipId],
     let (video_rows, audio_rows) = (rows(true), rows(false));
     let clips: Vec<(ClipId, Option<TrackId>)> =
         places.iter().map(|&(c, at)| (c, land(c, if at.is_some_and(|(video, ..)| video) { video_rows } else { audio_rows }))).collect();
-    let spans: Vec<(TrackId, Tick, Tick)> = clips.iter().filter_map(|&(c, to)| seq.find_item(c).and_then(|(_, it)| Some((to?, it.start, it.end())))).collect();
-    let first = spans.iter().map(|s| s.1).min().unwrap_or(Tick::ZERO);
-    let collides = spans.iter().enumerate().any(|(i, a)| spans[..i].iter().any(|b| a.0 == b.0 && a.1 < b.2 && b.1 < a.2));
-    CarriedMove { clips, delta: delta.max(-first), collides }
+    let first = clips.iter().filter(|(_, to)| to.is_some()).filter_map(|(c, _)| seq.find_item(*c)).map(|(_, it)| it.start).min().unwrap_or(Tick::ZERO);
+    CarriedMove { clips, delta: delta.max(-first), partners: true }
 }
 
 /// The app's id of a framework clip id: both wrap the same number.
@@ -423,6 +437,25 @@ mod tests {
 
     fn update(app: &FilmcraftApp, edit: ClipEdit) -> Preview {
         Preview::default().next(app, &[TimelineEdit::Clip(EditEvent::update(GestureId::new(1), edit))])
+    }
+
+    /// A group of two thousand clips, end to end on two tracks and in no order, lands clear of itself. One more clip is
+    /// found wherever it overlaps one of them, and not on another track or right after the last.
+    #[test]
+    fn a_large_group_lands_on_itself_only_where_two_clips_of_a_track_overlap() {
+        const CLIPS: i64 = 1000;
+        const LONG: i64 = 10;
+        let clip = |track: u64, at: i64, long: i64| (track, Tick(at), Tick(at + long));
+        // 7 and CLIPS share no factor, so each place comes once, out of order
+        let group: Vec<_> = (0..CLIPS).map(|i| i * 7 % CLIPS * LONG).flat_map(|at| [clip(1, at, LONG), clip(2, at, LONG)]).collect();
+        let overlaps_with = |one| overlap(group.iter().copied().chain([one]).collect());
+        assert!(!overlap(group.clone()), "clips that touch, and the same times on two tracks");
+        let middle = CLIPS / 2 * LONG;
+        for (at, long) in [(middle, LONG), (middle + 1, 1), (middle - 1, 2), (middle, 3 * LONG)] {
+            assert!(overlaps_with(clip(1, at, long)), "{long} ticks from {at}");
+            assert!(!overlaps_with(clip(3, at, long)), "{long} ticks from {at} on a track of its own");
+        }
+        assert!(!overlaps_with(clip(2, CLIPS * LONG, LONG)), "right after the last clip");
     }
 
     #[test]
