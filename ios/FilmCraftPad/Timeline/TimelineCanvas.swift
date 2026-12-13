@@ -586,7 +586,7 @@ final class TimelineCanvas: UIView, UIGestureRecognizerDelegate, UIContextMenuIn
         }
     }
 
-    func gestureRecognizerShouldBegin(_ g: UIGestureRecognizer) -> Bool { true }
+    override func gestureRecognizerShouldBegin(_ g: UIGestureRecognizer) -> Bool { true }
 
     @objc private func onPan(_ g: UIPanGestureRecognizer) {
         guard let model else { return }
@@ -828,7 +828,7 @@ struct TimelineHost: UIViewRepresentable {
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
-    final class Coordinator: NSObject {
+    @MainActor final class Coordinator: NSObject {
         weak var canvas: TimelineCanvas?
         var link: CADisplayLink?
         weak var model: AppModel?
