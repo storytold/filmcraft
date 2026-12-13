@@ -349,6 +349,28 @@ fn audio_fx_limiter_holds_ceiling() {
 }
 
 #[test]
+fn audio_fx_limiter_accepts_full_ceiling_and_negative_boost_ranges() {
+    // The project exposes −30 dB for both the minimum ceiling and input attenuation.
+    let (p, seq, map) = tone_with(&[("amplify", &[("gain", 30.0)]), ("hard_limiter", &[("max", -30.0), ("boost", -6.0)])]);
+    let out = mix(&p, seq, &map, 24_000, 48_000);
+    let peak = out.iter().fold(0f32, |m, s| m.max(s.abs()));
+    let ceiling = 10f32.powf(-30.0 / 20.0);
+    assert!(peak <= ceiling * 1.01 && peak > ceiling * 0.7, "peak {peak} vs ceiling {ceiling}");
+}
+
+#[test]
+fn audio_fx_limiter_passes_negative_input_boost_as_attenuation() {
+    let (dry_project, dry_seq, dry_map) = tone_with(&[]);
+    let dry = mix(&dry_project, dry_seq, &dry_map, 24_000, 48_000);
+    let dry_peak = dry.iter().fold(0f32, |m, s| m.max(s.abs()));
+
+    let (p, seq, map) = tone_with(&[("hard_limiter", &[("max", 0.0), ("boost", -6.0)])]);
+    let out = mix(&p, seq, &map, 24_000, 48_000);
+    let peak = out.iter().fold(0f32, |m, s| m.max(s.abs()));
+    assert!(peak < dry_peak * 0.6 && peak > dry_peak * 0.4, "peak {peak} vs dry {dry_peak}");
+}
+
+#[test]
 fn audio_fx_chain_is_continuous_and_random_access_matches() {
     let (p, seq, map) = tone_with(&[("delay", &[("delay", 0.05), ("feedback", 50.0), ("mix", 50.0)])]);
     let start = 48_000;
