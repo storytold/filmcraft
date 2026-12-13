@@ -13,7 +13,6 @@
 
 /// Hardware encoding through VA-API (Linux, 64-bit, like NVENC): H.264 and HEVC.
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
-#[allow(unsafe_code)]
 pub mod encode;
 pub mod ffi;
 pub mod h264;

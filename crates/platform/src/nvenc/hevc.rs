@@ -136,8 +136,12 @@ fn walk_ptl(r: &mut Walker<'_>, max_sub: usize) -> Option<()> {
         sub_profile[i] = r.flag()?;
         sub_level[i] = r.flag()?;
     }
-    for _ in max_sub..8 {
-        r.bits(2)?;
+    // reserved_zero_2bits pairs fill up to eight sub-layers, but only when there is at
+    // least one sub-layer: with max_sub == 0 the syntax has no reserved loop at all.
+    if max_sub > 0 {
+        for _ in max_sub..8 {
+            r.bits(2)?;
+        }
     }
     for i in 0..max_sub {
         if sub_profile.get(i).copied().unwrap_or(false) {
@@ -356,7 +360,7 @@ fn sps_extension_position(rbsp: &[u8]) -> Option<usize> {
 fn parse_sps_missing_extension_flag(rbsp: &[u8]) -> Option<Sps> {
     let pos = sps_extension_position(rbsp)?;
     let total = rbsp.len() * 8;
-    if total - pos > 8 || rbsp[pos / 8] >> (7 - pos % 8) & 1 == 0 {
+    if pos >= total || total - pos > 8 || rbsp[pos / 8] >> (7 - pos % 8) & 1 == 0 {
         return None;
     }
     if (pos + 1..total).any(|i| rbsp[i / 8] >> (7 - i % 8) & 1 == 1) {
@@ -420,6 +424,10 @@ pub(crate) fn raise_sps_dpb(nal: &[u8]) -> Vec<u8> {
         return nal.to_vec();
     }
     let mut bits: Vec<bool> = (0..rbsp.len() * 8).map(|i| rbsp[i / 8] >> (7 - i % 8) & 1 == 1).collect();
+    // Discard the old byte padding: keep only through the trailing stop bit, so a splice
+    // that is not a whole byte still re-aligns the RBSP correctly.
+    let Some(last) = bits.iter().rposition(|&b| b) else { return nal.to_vec() };
+    bits.truncate(last + 1);
     for (start, len, value) in spans.into_iter().rev() {
         if value >= MIN_DPB_MINUS1 {
             continue;
@@ -561,6 +569,39 @@ mod tests {
         assert_eq!(parsed.max_dec_pic_buffering, 5);
         assert_eq!((parsed.width, parsed.height), (1280, 720));
         assert_eq!(raise_sps_dpb(&raised), raised, "raising again changes nothing");
+    }
+
+    #[test]
+    fn raised_dpb_handles_a_non_byte_aligned_rewrite() {
+        // The SPS above with only its second DPB field lowered back to 0: raising it again
+        // inserts four bits, not a whole byte, so the trailing bits must be rebuilt through
+        // the stop bit for the SPS to stay byte-aligned and parse identically after it.
+        let sps: Vec<u8> = vec![
+            0x42, 0x01, 0x03, 0x01, 0x60, 0x00, 0x00, 0x03, 0x00, 0x90, 0x00, 0x00, 0x03, 0x00, 0x00, 0x03, 0x00, 0x7b, 0x00, 0x00, 0xa0, 0x02, 0x80, 0x80,
+            0x2d, 0x16, 0x5f, 0xf2, 0x48, 0x52, 0xa2, 0x5c, 0x60, 0x20, 0x20, 0x00, 0x00, 0x03, 0x00, 0x20, 0x00, 0x00, 0x03, 0x03, 0x01,
+        ];
+        let raised = raise_sps_dpb(&sps);
+        let raised_rbsp = filmcraft_bitstream::unescape_rbsp(raised.get(2..).unwrap());
+        let spans = sps_dpb_spans(&raised_rbsp).expect("raised SPS spans");
+        let (start, len, _) = spans[1];
+        let mut bits: Vec<bool> = (0..raised_rbsp.len() * 8).map(|i| raised_rbsp[i / 8] >> (7 - i % 8) & 1 == 1).collect();
+        bits.splice(start..start + len, [true]);
+        let mut packed = vec![0u8; bits.len().div_ceil(8)];
+        for (i, &b) in bits.iter().enumerate() {
+            if b {
+                packed[i / 8] |= 1 << (7 - i % 8);
+            }
+        }
+        let mut fixture = sps[..2].to_vec();
+        fixture.extend(escape_rbsp(&packed));
+        let before = Sps::parse(&filmcraft_bitstream::unescape_rbsp(fixture.get(2..).unwrap())).expect("fixture parses");
+        // The parser reports the highest sub-layer's value, which is the field lowered here.
+        assert_eq!(before.max_dec_pic_buffering, 1, "the second field is lowered in the fixture");
+        let again = raise_sps_dpb(&fixture);
+        let parsed = Sps::parse(&filmcraft_bitstream::unescape_rbsp(again.get(2..).unwrap())).expect("re-raised SPS parses");
+        assert_eq!(parsed.max_dec_pic_buffering, 5);
+        assert_eq!((parsed.width, parsed.height), (1280, 720));
+        assert_eq!(parsed.st_rps, before.st_rps, "fields after the rewrite are unchanged");
     }
 
     use super::*;

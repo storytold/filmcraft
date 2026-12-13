@@ -79,6 +79,122 @@ fn failures_anywhere_continue_with_the_software_output() {
     }
 }
 
+/// The SPS with `max_num_ref_frames` raised by one or two (same-length ue(v) bit flip):
+/// decoding-relevant, so the semantic comparison sees a changed stream, while the software
+/// decoder still decodes it to the same pictures.
+fn bump_ref_frames(sps: &[u8]) -> Option<Vec<u8>> {
+    fn unescape(rbsp: &[u8]) -> Vec<u8> {
+        let mut out = Vec::with_capacity(rbsp.len());
+        let mut i = 0;
+        while i < rbsp.len() {
+            if rbsp.get(i..i + 3) == Some(&[0, 0, 3]) {
+                out.extend_from_slice(&[0, 0]);
+                i += 3;
+            } else {
+                out.push(rbsp[i]);
+                i += 1;
+            }
+        }
+        out
+    }
+    fn escape(rbsp: &[u8]) -> Vec<u8> {
+        let mut out = Vec::with_capacity(rbsp.len() + 4);
+        let mut zeros = 0;
+        for &b in rbsp {
+            if zeros >= 2 && b <= 3 {
+                out.push(3);
+                zeros = 0;
+            }
+            out.push(b);
+            zeros = if b == 0 { zeros + 1 } else { 0 };
+        }
+        out
+    }
+    struct Bits<'a> {
+        data: &'a [u8],
+        pos: usize,
+    }
+    impl Bits<'_> {
+        fn bit(&mut self) -> Option<u32> {
+            let b = (self.data.get(self.pos / 8)? >> (7 - self.pos % 8)) & 1;
+            self.pos += 1;
+            Some(u32::from(b))
+        }
+        fn ue(&mut self) -> Option<u32> {
+            let mut zeros = 0usize;
+            while self.bit()? == 0 {
+                zeros += 1;
+                if zeros > 31 {
+                    return None;
+                }
+            }
+            let mut v = 1u32;
+            for _ in 0..zeros {
+                v = (v << 1) | self.bit()?;
+            }
+            Some(v - 1)
+        }
+        fn se(&mut self) -> Option<()> {
+            if self.ue()? > 0 {
+                self.bit()?;
+            }
+            Some(())
+        }
+    }
+    let rbsp = unescape(sps.get(1..)?);
+    let profile = *rbsp.first()?;
+    let mut r = Bits { data: &rbsp, pos: 24 };
+    r.ue()?; // sps_id
+    if [100, 110, 122, 244, 44, 83, 86, 118, 128, 138, 139, 134, 135].contains(&profile) {
+        let chroma = r.ue()?;
+        if chroma == 3 {
+            r.bit()?;
+        }
+        r.ue()?;
+        r.ue()?;
+        r.bit()?;
+        if r.bit()? == 1 {
+            return None; // scaling matrices: not worth walking for a test
+        }
+    }
+    r.ue()?; // log2_max_frame_num_minus4
+    match r.ue()? {
+        0 => {
+            r.ue()?;
+        }
+        1 => {
+            r.bit()?;
+            r.se()?;
+            r.se()?;
+            let n = r.ue()?;
+            for _ in 0..n {
+                r.se()?;
+            }
+        }
+        _ => {}
+    }
+    let start = r.pos;
+    let value = r.ue()?; // max_num_ref_frames
+    let len = r.pos - start;
+    if len < 2 {
+        return None;
+    }
+    // Raise the value without changing the code length: flip the last bit when it raises
+    // (odd value), else the bit above it (even value's code ends in 01).
+    let flip = if value % 2 == 1 { r.pos - 1 } else { r.pos - 2 };
+    let mut bits: Vec<bool> = (0..rbsp.len() * 8).map(|i| rbsp[i / 8] >> (7 - i % 8) & 1 == 1).collect();
+    bits[flip] = !bits[flip];
+    let mut packed = vec![0u8; bits.len().div_ceil(8)];
+    for (i, &b) in bits.iter().enumerate() {
+        if b {
+            packed[i / 8] |= 1 << (7 - i % 8);
+        }
+    }
+    let mut out = sps[..1].to_vec();
+    out.extend(escape(&packed));
+    Some(out)
+}
+
 #[test]
 fn changed_in_band_parameter_sets_switch_to_software() {
     let ff = filmcraft_testkit::require_ffmpeg!();
@@ -98,10 +214,18 @@ fn changed_in_band_parameter_sets_switch_to_software() {
     let out = decode_all(&mut d, &same);
     assert!(d.is_hardware());
     assert_same("repeated SPS", &out, &decode_all(filmcraft_codecs::software_video_decoder(&s.entry).unwrap().as_mut(), &same));
-    // a different SPS (same values, another nal_ref_idc: a trailing zero byte is not a change) at
-    // the second sync sample: software
-    let mut changed_sps = sps.clone();
-    changed_sps[0] ^= 0x40;
+    // The same SPS with another nal_ref_idc in its header byte is the same parameter set
+    // (the comparison is by decoding-relevant fields, and the header byte is not one):
+    // still hardware.
+    let mut ref_changed_sps = sps.clone();
+    ref_changed_sps[0] ^= 0x40;
+    let ref_changed: Vec<_> = s.samples.iter().zip(&s.sync).map(|((x, p), &k)| if k { (with_sps(&ref_changed_sps, x), *p) } else { (x.clone(), *p) }).collect();
+    let mut d = hybrid(&s, usize::MAX);
+    decode_all(&mut d, &ref_changed);
+    assert!(d.is_hardware(), "nal_ref_idc alone is not a change");
+    // A different SPS (more reference frames: decodable, but a changed stream) at the
+    // second sync sample: software.
+    let changed_sps = bump_ref_frames(&sps).expect("the fixture SPS ref count can be raised");
     let k = (1..s.samples.len()).find(|&i| s.sync[i]).unwrap();
     let changed: Vec<_> = s.samples.iter().enumerate().map(|(i, (x, p))| (if i == k { with_sps(&changed_sps, x) } else { x.clone() }, *p)).collect();
     let mut d = hybrid(&s, usize::MAX);

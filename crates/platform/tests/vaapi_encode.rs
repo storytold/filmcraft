@@ -318,6 +318,7 @@ fn colours_survive_vaapi_hevc_encoding() {
             profile: Profile::HevcMain,
             keyint: 48,
             pixel_aspect: None,
+            level: None,
         };
         let mut enc = VaEncoder::new(cfg).unwrap();
         eprintln!("vendor: {}", enc.vendor());
@@ -400,6 +401,7 @@ fn colours_survive_vaapi_rgba_pictures() {
             profile: Profile::HevcMain,
             keyint: 48,
             pixel_aspect: None,
+            level: None,
         };
         let mut enc = VaEncoder::new(cfg).unwrap();
         eprintln!("vendor: {}", enc.vendor());

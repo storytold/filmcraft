@@ -588,6 +588,13 @@ fn vaenc_hevc_misc_and_coded_layouts_match_the_headers() {
     assert_eq!(offset_of!(VAEncMiscParameterRateControl, rc_flags), 24);
     assert_eq!(offset_of!(VAEncMiscParameterRateControl, icq_quality_factor), 28);
     assert_eq!(offset_of!(VAEncMiscParameterRateControl, va_reserved), 44);
+}
+
+/// `VACodedBufferSegment` carries pointers, so its size and `buf`/`next` offsets are
+/// pointer-width sized; the field order is the headers' on both widths.
+#[cfg(target_pointer_width = "64")]
+#[test]
+fn va_coded_buffer_segment_layout_is_64bit() {
     assert_eq!((size_of::<VACodedBufferSegment>(), align_of::<VACodedBufferSegment>()), (48, 8), "VACodedBufferSegment");
     assert_eq!(offset_of!(VACodedBufferSegment, size), 0);
     assert_eq!(offset_of!(VACodedBufferSegment, bit_offset), 4);

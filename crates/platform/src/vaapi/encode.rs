@@ -17,10 +17,12 @@
 
 pub mod export;
 
+use std::sync::Arc;
+
 use filmcraft_isobmff::HevcConfig;
 
 use super::ffi::{self, VABufferID, VAPictureH264, VAPictureHEVC, VASurfaceID};
-use super::va::EncSession;
+use super::va::{Display, EncSession, all_displays};
 
 /// The H.264 or HEVC profile to encode.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -90,6 +92,9 @@ pub struct Config {
     pub keyint: u32,
     /// Sample aspect ratio (`None` or square: 1:1).
     pub pixel_aspect: Option<(u32, u32)>,
+    /// Explicit H.264 level (`level_idc`, e.g. 41 for 4.1); `None` infers the lowest level
+    /// that fits the picture, frame rate and peak bitrate.
+    pub level: Option<u8>,
 }
 
 impl Default for Config {
@@ -106,6 +111,7 @@ impl Default for Config {
             profile: Profile::H264High,
             keyint: 60,
             pixel_aspect: None,
+            level: None,
         }
     }
 }
@@ -150,27 +156,75 @@ impl VaEncoder {
         if cfg.fps_num == 0 || cfg.fps_den == 0 {
             return Err("frame rate".into());
         }
+        if !cfg.profile.hevc() && cfg.level.is_none() && h264_level_idc(w, h, cfg.fps_num, cfg.fps_den, seq_peak_bps(&cfg)).is_none() {
+            return Err(format!("{w}x{h} at {} fps exceeds the H.264 level 6.2 limits", cfg.fps_num));
+        }
         let cfg = Config { qp: cfg.qp.min(51), keyint: cfg.keyint.max(1), ..cfg };
-        let mut session = EncSession::new(cfg.profile.va_profile(), cfg.rc.va_value(), cfg.profile.bits(), (w, h))?;
-        let cfg = if cfg.rc != RcMode::Cqp && session.vendor().contains("Intel") {
-            // Intel's media driver corrupts sample values in CBR/VBR encode (measured on HEVC:
-            // solid gray encodes to magenta, primaries shift; CQP is exact at both sizes, and
-            // Mesa radeonsi is correct in every mode). Encode Intel in CQP at the requested QP
-            // instead: bitrate targeting is lost, the picture is not.
-            match EncSession::new(cfg.profile.va_profile(), RcMode::Cqp.va_value(), cfg.profile.bits(), (w, h)) {
-                Ok(cqp) => {
-                    session = cqp;
-                    Config { rc: RcMode::Cqp, ..cfg }
-                }
+        // Try each render node in turn, and keep the first that creates a session *and*
+        // encodes a trial picture: a driver that opens a context it cannot encode on must
+        // not shadow a later node that can.
+        let mut why = "no VA-API display".to_string();
+        for display in all_displays() {
+            let mut session = match EncSession::new_on_display(display.clone(), cfg.profile.va_profile(), cfg.rc.va_value(), cfg.profile.bits(), (w, h)) {
+                Ok(s) => s,
                 Err(e) => {
-                    log::warn!("VA-API: Intel CQP fallback session failed ({e}); keeping {:?} mode", cfg.rc);
-                    cfg
+                    why = format!("/dev/dri/renderD{}: {e}", display.node());
+                    continue;
+                }
+            };
+            let mut node_cfg = cfg.clone();
+            if node_cfg.rc != RcMode::Cqp && session.vendor().contains("Intel") {
+                // Intel's media driver corrupts sample values in CBR/VBR encode (measured on HEVC:
+                // solid gray encodes to magenta, primaries shift; CQP is exact at both sizes, and
+                // Mesa radeonsi is correct in every mode). Encode Intel in CQP at the requested QP
+                // instead: bitrate targeting is lost, the picture is not. If that session cannot
+                // be made, this node is unusable rather than silently corrupting colours.
+                match EncSession::new_on_display(display.clone(), node_cfg.profile.va_profile(), RcMode::Cqp.va_value(), node_cfg.profile.bits(), (w, h)) {
+                    Ok(cqp) => {
+                        session = cqp;
+                        node_cfg.rc = RcMode::Cqp;
+                    }
+                    Err(e) => {
+                        why = format!("/dev/dri/renderD{}: Intel CQP session: {e}", display.node());
+                        continue;
+                    }
                 }
             }
-        } else {
-            cfg
+            if !Self::trial_encodes(display, &node_cfg) {
+                why = format!("/dev/dri/renderD{}: cannot encode a trial picture", display.node());
+                continue;
+            }
+            return Ok(Self { session, cfg: node_cfg, frame: 0, since_idr: 0, prev: None, recon_next: 0, sets: ParamSets::default(), hevc_config: None });
+        }
+        Err(why)
+    }
+
+    /// Whether a minimal encoder for `cfg` on `display` encodes one small picture: the
+    /// per-node trial behind [`new`](Self::new)'s node selection.
+    fn trial_encodes(display: &Arc<Display>, cfg: &Config) -> bool {
+        // 320x240, not a token size: some drivers refuse tiny encode surfaces.
+        let (w, h) = (320u32, 240u32);
+        let Ok(session) = EncSession::new_on_display(display.clone(), cfg.profile.va_profile(), cfg.rc.va_value(), cfg.profile.bits(), (w, h)) else {
+            return false;
         };
-        Ok(Self { session, cfg, frame: 0, since_idr: 0, prev: None, recon_next: 0, sets: ParamSets::default(), hevc_config: None })
+        let mut trial = Self {
+            session,
+            cfg: Config { width: w, height: h, ..cfg.clone() },
+            frame: 0,
+            since_idr: 0,
+            prev: None,
+            recon_next: 0,
+            sets: ParamSets::default(),
+            hevc_config: None,
+        };
+        if cfg.profile.bits() == 8 {
+            let rgba = vec![128u8; (w * h * 4) as usize];
+            trial.encode_rgba(&rgba, (w * 4) as usize).map(|(d, _)| !d.is_empty()).unwrap_or(false)
+        } else {
+            let luma = vec![0u8; (w * h * 2) as usize];
+            let chroma = vec![0u8; (w * h * 2 / 2) as usize];
+            trial.encode_biplanar(&luma, (w * 2) as usize, &chroma, (w * 2) as usize, 2).map(|(d, _)| !d.is_empty()).unwrap_or(false)
+        }
     }
 
     pub fn vendor(&self) -> &str {
@@ -236,9 +290,8 @@ impl VaEncoder {
         for id in &buffers {
             self.session.destroy_buffer(*id);
         }
-        rendered?;
-        ended?;
-        let result = self.session.sync_coded(coded, input).and_then(|()| self.session.read_coded(coded));
+        // The coded buffer is destroyed on every path past its creation, error or not.
+        let result = rendered.and(ended).and_then(|()| self.session.sync_coded(coded, input)).and_then(|()| self.session.read_coded(coded));
         self.session.destroy_buffer(coded);
         let annexb = result?;
         let packet = packet_from_annexb(&annexb, self.cfg.profile.hevc(), &mut self.sets)?;
@@ -273,9 +326,10 @@ impl VaEncoder {
     /// every picture as an IDR); then the slice parameters.
     fn fill_buffers(&self, coded: VABufferID, recon: VASurfaceID, idr: bool, since: u32, buffers: &mut Vec<VABufferID>) -> Result<(), String> {
         if self.frame == 0 {
-            let seq = self.sequence_params();
-            // SAFETY: `seq.as_ptr()` points to the live struct behind the enum, `seq.len()` bytes.
-            let buf = unsafe { self.session.raw_buffer(ffi::VAEncSequenceParameterBufferType, seq.as_ptr(), seq.len()) }?;
+            let buf = match self.sequence_params() {
+                SeqParams::H264(s) => self.session.sequence_buffer_h264(&s)?,
+                SeqParams::Hevc(s) => self.session.sequence_buffer_hevc(&s)?,
+            };
             buffers.push(buf);
             let rc = rc_misc_buffer(&self.cfg);
             let buf = self.session.data_buffer(ffi::VAEncMiscParameterBufferType, &rc)?;
@@ -294,19 +348,28 @@ impl VaEncoder {
                 }
             }
         }
-        let (pic, slice) = if self.cfg.profile.hevc() {
+        // Each buffer joins `buffers` (the cleanup list) as soon as it exists, so a failure
+        // part-way through leaves nothing untracked; submission order is kept by holding the
+        // slice parameters back until after the packed slice header.
+        if self.cfg.profile.hevc() {
             let pic = self.hevc_pic_params(coded, recon, idr, since);
-            let slice = self.hevc_slice_params(idr);
-            (self.session.param_buffer(ffi::VAEncPictureParameterBufferType, &pic)?, self.session.param_buffer(ffi::VAEncSliceParameterBufferType, &slice)?)
+            buffers.push(self.session.param_buffer(ffi::VAEncPictureParameterBufferType, &pic)?);
+            let slice = self.session.param_buffer(ffi::VAEncSliceParameterBufferType, &self.hevc_slice_params(idr))?;
+            if let Err(e) = self.push_packed(buffers, ffi::VAEncPackedHeaderSlice, &self.hevc_slice_header(idr, since)) {
+                buffers.push(slice);
+                return Err(e);
+            }
+            buffers.push(slice);
         } else {
             let pic = self.h264_pic_params(coded, recon, idr, since);
-            let slice = self.h264_slice_params(idr, since);
-            (self.session.param_buffer(ffi::VAEncPictureParameterBufferType, &pic)?, self.session.param_buffer(ffi::VAEncSliceParameterBufferType, &slice)?)
-        };
-        buffers.push(pic);
-        let slice_header = if self.cfg.profile.hevc() { self.hevc_slice_header(idr, since) } else { self.h264_slice_header(idr, since) };
-        self.push_packed(buffers, ffi::VAEncPackedHeaderSlice, &slice_header)?;
-        buffers.push(slice);
+            buffers.push(self.session.param_buffer(ffi::VAEncPictureParameterBufferType, &pic)?);
+            let slice = self.session.param_buffer(ffi::VAEncSliceParameterBufferType, &self.h264_slice_params(idr, since))?;
+            if let Err(e) = self.push_packed(buffers, ffi::VAEncPackedHeaderSlice, &self.h264_slice_header(idr, since)) {
+                buffers.push(slice);
+                return Err(e);
+            }
+            buffers.push(slice);
+        }
         Ok(())
     }
 
@@ -320,22 +383,6 @@ impl VaEncoder {
 enum SeqParams {
     H264(Box<ffi::VAEncSequenceParameterBufferH264>),
     Hevc(ffi::VAEncSequenceParameterBufferHEVC),
-}
-
-impl SeqParams {
-    fn as_ptr(&self) -> *const std::ffi::c_void {
-        match self {
-            SeqParams::H264(s) => (s.as_ref() as *const ffi::VAEncSequenceParameterBufferH264).cast(),
-            SeqParams::Hevc(s) => (s as *const ffi::VAEncSequenceParameterBufferHEVC).cast(),
-        }
-    }
-
-    fn len(&self) -> usize {
-        match self {
-            SeqParams::H264(s) => std::mem::size_of_val(s.as_ref()),
-            SeqParams::Hevc(s) => std::mem::size_of_val(s),
-        }
-    }
 }
 
 impl VaEncoder {
@@ -362,7 +409,7 @@ impl VaEncoder {
         };
         ffi::VAEncSequenceParameterBufferH264 {
             seq_parameter_set_id: 0,
-            level_idc: h264_level_idc(w, h, self.cfg.fps_num, self.cfg.fps_den, seq_peak_bps(&self.cfg)),
+            level_idc: self.h264_level(),
             intra_period: self.cfg.keyint,
             intra_idr_period: self.cfg.keyint,
             ip_period: 1,
@@ -394,7 +441,7 @@ impl VaEncoder {
             sar_width: sar_w,
             sar_height: sar_h,
             num_units_in_tick: self.cfg.fps_den,
-            time_scale: self.cfg.fps_num,
+            time_scale: h264_time_scale(self.cfg.fps_num),
             va_reserved: [0; ffi::VA_PADDING_LOW],
         }
     }
@@ -629,7 +676,7 @@ fn seq_peak_bps(cfg: &Config) -> u32 {
 
 /// The lowest H.264 level (`level_idc`) whose macroblock, macroblock-rate and bitrate limits
 /// (Main-profile table) take this picture at this frame rate and peak bitrate; 5.2 beyond.
-fn h264_level_idc(w: u32, h: u32, fps_num: u32, fps_den: u32, peak_bps: u32) -> u8 {
+fn h264_level_idc(w: u32, h: u32, fps_num: u32, fps_den: u32, peak_bps: u32) -> Option<u8> {
     // (level_idc, MaxFS in macroblocks, MaxMBPS in macroblocks/s, MaxBR in kbit/s).
     const LEVELS: [(u8, u64, u64, u64); 17] = [
         (10, 99, 1_485, 64),
@@ -655,10 +702,16 @@ fn h264_level_idc(w: u32, h: u32, fps_num: u32, fps_den: u32, peak_bps: u32) -> 
     let br = u64::from(peak_bps).div_ceil(1000);
     for &(idc, max_fs, max_mbps, max_br) in &LEVELS {
         if fs <= max_fs && mbps <= max_mbps && br <= max_br {
-            return idc;
+            return Some(idc);
         }
     }
-    52
+    None
+}
+
+/// The H.264 VUI clock rate for `fps_num`/`fps_den`: `time_scale` counts half-frame ticks
+/// (the H.264 convention), so it is twice the frame rate numerator.
+fn h264_time_scale(fps_num: u32) -> u32 {
+    fps_num.checked_mul(2).unwrap_or(fps_num)
 }
 
 /// Coded-buffer size for one picture: a luma-sized buffer at least, capped.
@@ -741,7 +794,12 @@ fn packet_from_annexb(data: &[u8], hevc: bool, sets: &mut ParamSets) -> Result<V
                 let len = u32::try_from(nal.len()).map_err(|_| "NAL unit too large".to_string())?;
                 out.extend_from_slice(&len.to_be_bytes());
                 out.extend_from_slice(nal);
-                slices += 1;
+                // Only VCL units make this a picture: SEI and filler ride along in a
+                // picture's packet but must not let an empty buffer pass as one.
+                let vcl = if hevc { ty <= 21 } else { ty == 1 || ty == 5 };
+                if vcl {
+                    slices += 1;
+                }
             }
         }
     }
@@ -913,8 +971,12 @@ impl VaEncoder {
         }
     }
 
-    fn h264_level(&self) -> u64 {
-        u64::from(h264_level_idc(self.cfg.width, self.cfg.height, self.cfg.fps_num, self.cfg.fps_den, seq_peak_bps(&self.cfg)))
+    fn h264_level(&self) -> u8 {
+        // `new` refused a picture no level fits (when no level was asked for), so the
+        // inferred fallback here is unreachable for encoders `new` accepted.
+        self.cfg
+            .level
+            .unwrap_or_else(|| h264_level_idc(self.cfg.width, self.cfg.height, self.cfg.fps_num, self.cfg.fps_den, seq_peak_bps(&self.cfg)).unwrap_or(52))
     }
 
     /// (macroblock width, macroblock height, crop right in samples, crop bottom) for the size.
@@ -936,7 +998,7 @@ impl VaEncoder {
         let mut bw = BitWriter::new();
         bw.u(self.h264_profile_idc(), 8);
         bw.u(0, 8);
-        bw.u(self.h264_level(), 8);
+        bw.u(u64::from(self.h264_level()), 8);
         bw.ue(0);
         if high {
             bw.ue(1);
@@ -975,7 +1037,7 @@ impl VaEncoder {
         bw.bit(false);
         bw.bit(true);
         bw.u(u64::from(self.cfg.fps_den), 32);
-        bw.u(u64::from(self.cfg.fps_num), 32);
+        bw.u(u64::from(h264_time_scale(self.cfg.fps_num)), 32);
         bw.bit(true);
         bw.bit(false);
         bw.bit(false);
@@ -1273,13 +1335,17 @@ mod tests {
         assert_eq!(packet_from_annexb(&aud, false, &mut sets2).unwrap(), [0, 0, 0, 2, 0x65, 1]);
         assert!(packet_from_annexb(&[], false, &mut ParamSets::default()).is_err());
         assert!(packet_from_annexb(&[1, 2, 3], true, &mut ParamSets::default()).is_err());
+        // An SEI alone is not a picture, even though SEI rides along in a real packet.
+        let sei_only = [0, 0, 0, 1, 0x06, 0x05, 0x01, 0x02];
+        assert!(packet_from_annexb(&sei_only, false, &mut ParamSets::default()).is_err());
     }
 
     #[test]
     fn levels_fit_the_picture() {
-        assert_eq!(h264_level_idc(640, 360, 30, 1, 2_000_000), 31);
-        assert_eq!(h264_level_idc(1920, 1080, 30, 1, 8_000_000), 40);
-        assert_eq!(h264_level_idc(3840, 2160, 30, 1, 60_000_000), 51);
-        assert_eq!(h264_level_idc(7680, 4320, 60, 1, 300_000_000), 52);
+        assert_eq!(h264_level_idc(640, 360, 30, 1, 2_000_000), Some(31));
+        assert_eq!(h264_level_idc(1920, 1080, 30, 1, 8_000_000), Some(40));
+        assert_eq!(h264_level_idc(3840, 2160, 30, 1, 60_000_000), Some(51));
+        assert_eq!(h264_level_idc(3840, 2160, 60, 1, 150_000_000), Some(52));
+        assert_eq!(h264_level_idc(7680, 4320, 60, 1, 150_000_000), None, "8K exceeds every level's frame-size limit");
     }
 }
