@@ -5,6 +5,9 @@
 //! SHA-256 Subresource Integrity value; failed fetches are logged and retried with backoff by
 //! the font stack.
 
+use std::cell::RefCell;
+use std::collections::HashSet;
+
 use craft::ui::fonts::{FetchDone, FetchWake, FontFetcher};
 use wasm_bindgen::JsCast as _;
 use wasm_bindgen::closure::Closure;
@@ -12,6 +15,38 @@ use wasm_bindgen_futures::JsFuture;
 
 /// Per-face download timeout (ms).
 const FETCH_TIMEOUT_MS: i32 = 120_000;
+
+thread_local! {
+    /// Served faces already requested or loaded by the document font hook (one request per face).
+    static DOC_REQUESTED: RefCell<HashSet<(&'static str, &'static str)>> = RefCell::new(HashSet::new());
+}
+
+/// Install a hook so document/title text (`filmcraft_text::fonts::fallback_for`) also triggers
+/// on-demand downloads of matching `SERVED_FONTS` faces, even when the UI itself never draws that
+/// script (for example, a Hindi title in an English UI).
+pub fn install_document_font_hook(ctx: egui::Context) {
+    filmcraft_text::fonts::set_missing_char_hook(move |c| {
+        let Some(face) = filmcraft_text::fonts::SERVED_FONTS.iter().find(|f| f.covers(c)) else {
+            return;
+        };
+        let key = (face.url, face.integrity);
+        if !DOC_REQUESTED.with(|set| set.borrow_mut().insert(key)) {
+            return;
+        }
+        let ctx = ctx.clone();
+        wasm_bindgen_futures::spawn_local(async move {
+            match fetch_bytes(face.url, face.integrity, FETCH_TIMEOUT_MS).await {
+                Ok(bytes) => {
+                    register_document_font(&bytes);
+                    ctx.request_repaint();
+                }
+                Err(e) => {
+                    log::warn!("web document font fetch failed for {}: {e}", face.url);
+                }
+            }
+        });
+    });
+}
 
 /// Fetches served UI font faces using the browser's `fetch` API with Subresource Integrity.
 pub struct BrowserFetcher;

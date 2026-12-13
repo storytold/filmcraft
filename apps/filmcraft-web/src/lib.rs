@@ -227,6 +227,7 @@ pub async fn start(canvas_id: String) -> Result<(), JsValue> {
                     bridge.install();
                 }
                 webcodecs::install();
+                fonts::install_document_font_hook(ctx.clone());
                 let mut session = Session::new(Arc::new(fs::WebServices));
                 let mut toast = None;
                 if let Some((name, bytes)) = recovered {

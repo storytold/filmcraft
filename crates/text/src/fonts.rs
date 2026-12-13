@@ -433,6 +433,40 @@ fn push(db: &mut Db, info: FaceInfo) -> FaceId {
     id
 }
 
+static GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Monotonic counter incremented whenever new font faces are added to the database.
+/// Layout and raster caches include this in their keys so newly registered fonts take effect.
+pub fn generation() -> u64 {
+    GENERATION.load(std::sync::atomic::Ordering::Acquire)
+}
+
+/// Callback invoked when [`fallback_for`] finds no registered face covering a character.
+type MissingCharHook = Box<dyn Fn(char) + Send + Sync>;
+
+fn missing_char_hook() -> &'static OnceLock<MissingCharHook> {
+    static HOOK: OnceLock<MissingCharHook> = OnceLock::new();
+    &HOOK
+}
+
+/// Register a callback invoked when [`fallback_for`] finds no registered face covering a character
+/// (used by the web build to trigger on-demand downloads of served fallback fonts).
+pub fn set_missing_char_hook(hook: impl Fn(char) + Send + Sync + 'static) {
+    let _ = missing_char_hook().set(Box::new(hook));
+}
+
+/// Whether any face in the font file bytes covers every character of `text`.
+pub fn bytes_cover_text(bytes: &[u8], text: &str) -> bool {
+    for index in 0..64u32 {
+        let Ok(font) = FontRef::from_index(bytes, index) else { break };
+        let charmap = font.charmap();
+        if text.chars().all(|c| charmap.map(c).is_some_and(|g| g.to_u32() != 0)) {
+            return true;
+        }
+    }
+    false
+}
+
 /// Add faces from a source (skipping family+style pairs already present). Returns how many were
 /// added.
 pub fn add_source(src: &dyn FontSource) -> usize {
@@ -446,6 +480,9 @@ pub fn add_source(src: &dyn FontSource) -> usize {
             n += 1;
         }
     }
+    if n > 0 {
+        GENERATION.fetch_add(1, std::sync::atomic::Ordering::Release);
+    }
     n
 }
 
@@ -454,7 +491,11 @@ pub fn add_font_data(data: Vec<u8>) -> Vec<FaceId> {
     let data = Arc::new(data);
     let names = read_faces_bytes(&data);
     let mut d = db().write().unwrap_or_else(PoisonError::into_inner);
-    names.into_iter().map(|n| push(&mut d, info_from(n, FaceData::Shared(data.clone()), "user"))).collect()
+    let ids: Vec<FaceId> = names.into_iter().map(|n| push(&mut d, info_from(n, FaceData::Shared(data.clone()), "user"))).collect();
+    if !ids.is_empty() {
+        GENERATION.fetch_add(1, std::sync::atomic::Ordering::Release);
+    }
+    ids
 }
 
 /// Scan the system font folders once (native only; a no-op on wasm). Returns the number of faces
@@ -617,6 +658,9 @@ pub fn fallback_for(c: char, prefer: FaceId) -> FaceId {
         if f.has_char(c) {
             return f.id;
         }
+    }
+    if let Some(hook) = missing_char_hook().get() {
+        hook(c);
     }
     prefer
 }

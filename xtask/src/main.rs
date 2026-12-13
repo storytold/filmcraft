@@ -330,12 +330,29 @@ fn web(args: &[String]) -> Result<(), String> {
     }
     web_fonts::stage(&root(), &dist)?;
     let size = |p: &std::path::Path| std::fs::metadata(p).map(|m| m.len()).unwrap_or(0);
-    let total: u64 = std::fs::read_dir(&dist).map_err(|e| e.to_string())?.flatten().map(|e| size(&e.path())).sum();
+    let total = dir_size(&dist);
     println!("web: {} ({:.1} MB wasm, {:.1} MB total)", dist.display(), size(&bg) as f64 / 1e6, total as f64 / 1e6);
     if let Some(port) = serve {
         serve_dir(&dist, port)?;
     }
     Ok(())
+}
+
+/// Recursively sum the sizes of all regular files under `dir` (including nested `fonts/ui/`).
+fn dir_size(dir: &std::path::Path) -> u64 {
+    std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| {
+            let path = entry.path();
+            match std::fs::metadata(&path) {
+                Ok(meta) if meta.is_dir() => dir_size(&path),
+                Ok(meta) if meta.is_file() => meta.len(),
+                _ => 0,
+            }
+        })
+        .sum()
 }
 
 /// A tiny static file server for the web build (localhost only). Sends the cross-origin

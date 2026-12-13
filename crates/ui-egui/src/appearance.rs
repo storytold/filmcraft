@@ -698,11 +698,16 @@ mod tests {
         let bytes: Vec<u8> = if let Some(face) = CRAFT_FACES.iter().find(|f| f.scripts.contains(&"Deva")) {
             face.bytes.to_vec()
         } else {
-            let Some(path) = SystemCandidates.files("Deva", None).into_iter().next() else {
-                eprintln!("skipped: no craft-fonts or system Devanagari font");
+            let Some(bytes) = SystemCandidates
+                .files("Deva", None)
+                .into_iter()
+                .filter_map(|p| std::fs::read(p).ok())
+                .find(|b| filmcraft_text::fonts::bytes_cover_text(b, HINDI))
+            else {
+                eprintln!("skipped: no craft-fonts or system Devanagari font covering test text");
                 return;
             };
-            std::fs::read(path).expect("read Devanagari system font")
+            bytes
         };
 
         let served: &'static [ServedFace] = Box::leak(Box::new([ServedFace {
