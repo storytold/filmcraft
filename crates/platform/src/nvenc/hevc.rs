@@ -443,6 +443,7 @@ fn vps_dpb_spans(rbsp: &[u8]) -> Option<Vec<(usize, usize, u32)>> {
     r.bits(6)?;
     let max_sub = r.bits(3)? as usize;
     r.bit()?;
+    r.bits(16)?; // vps_reserved_0xffff_16bits, between the nesting flag and the PTL
     walk_ptl(&mut r, max_sub)?;
     let all = r.flag()?;
     let mut spans = Vec::new();
@@ -679,6 +680,16 @@ mod tests {
             assert!(vspans.iter().all(|&(_, _, vv)| sv <= vv), "every raised SPS DPB value within the raised VPS bound");
         }
         assert_eq!(raise_vps_dpb(&raised_vps, floor), raised_vps, "raising again changes nothing");
+        // Independent check with the strict parser (not the walker under test): the PTL
+        // the rewrite splices around is intact, and the walker's spans are the real ones
+        // (it must not merely agree with itself at wrong offsets).
+        let before = craft_video::hevc::decode::params::Vps::parse(&filmcraft_bitstream::unescape_rbsp(vps.get(2..).unwrap())).expect("fixture VPS parses");
+        let after = craft_video::hevc::decode::params::Vps::parse(&vps_rbsp).expect("raised VPS parses");
+        assert_eq!(after.id, before.id);
+        assert_eq!(after.max_sub_layers_minus1, before.max_sub_layers_minus1);
+        assert_eq!(after.ptl.profile_space, before.ptl.profile_space);
+        assert_eq!(after.ptl.profile_idc, before.ptl.profile_idc);
+        assert_eq!(after.ptl.level_idc, before.ptl.level_idc);
     }
 
     use super::*;

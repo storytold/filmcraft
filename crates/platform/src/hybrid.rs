@@ -47,11 +47,14 @@ pub struct HybridDecoder {
     /// Whether the baseline was deferred at all, so `reset` can re-arm `vp9_baseline_pending`
     /// for the next run instead of comparing its first key frame against the previous run's.
     vp9_baseline_deferred: bool,
-    /// The most recent in-band parameter sets the hardware decoder accepted, when they
-    /// differ from the configured ones: a software replay seeds itself with these first,
-    /// so pictures decode with the parameters hardware used (e.g. the PPS `init_qp`),
-    /// even when the sample that carried them has left the replay log.
+    /// The most recent in-band parameter sets the hardware decoder accepted, retained by
+    /// (type, id): a sample carrying only an SPS must not forget the PPS accepted earlier.
     active_sets: Vec<Vec<u8>>,
+    /// `active_sets` as of the current replay restart point, snapshotted when the log
+    /// resets: a software replay seeds itself with these, so pictures decode with the
+    /// parameters hardware used at the restart (e.g. the PPS `init_qp`), and a set that
+    /// arrives after the restart cannot reach back into the replayed pictures.
+    seed_sets: Vec<Vec<u8>>,
 }
 
 impl HybridDecoder {
@@ -77,6 +80,7 @@ impl HybridDecoder {
             emitted: BTreeSet::new(),
             carry: BTreeMap::new(),
             active_sets: Vec::new(),
+            seed_sets: Vec::new(),
         }
     }
 
@@ -111,6 +115,9 @@ impl HybridDecoder {
                 _ => {
                     self.log = Some(Vec::new());
                     self.log_bytes = 0;
+                    // Snapshot the sets active at this restart point (this sample's own
+                    // sets are in the log and need no seed).
+                    self.seed_sets = self.active_sets.clone();
                 }
             }
             self.last_irap = self.log.as_ref().map_or(0, Vec::len);
@@ -155,22 +162,36 @@ impl HybridDecoder {
         self.info.parameters_changed(sample) || (self.vp9_baseline_deferred && matches!(&self.info, StreamInfo::Frame(i) if i.vp9_color_changed(sample)))
     }
 
-    /// A length-prefixed sample carrying only the active parameter sets, when they differ
-    /// from the configured ones and the stream is length-prefixed NAL units.
+    /// Retain freshly accepted parameter sets by (type, id): each new set replaces the
+    /// retained set with the same key and leaves the others (a PPS accepted earlier
+    /// survives a later SPS-only sample).
+    fn adopt(active: &mut Vec<Vec<u8>>, fresh: Vec<Vec<u8>>, info: &StreamInfo) {
+        for set in fresh {
+            let key = info.parameter_set_key(&set);
+            if key.is_some() {
+                active.retain(|old| info.parameter_set_key(old) != key);
+            }
+            active.push(set);
+        }
+    }
+
+    /// A length-prefixed sample carrying only the parameter sets snapshotted at the
+    /// replay restart point, when they differ from the configured ones and the stream
+    /// is length-prefixed NAL units.
     fn active_seed(&self) -> Option<Vec<u8>> {
         let StreamInfo::Nal(info) = &self.info else { return None };
-        if self.active_sets.is_empty() || !(1..=4).contains(&info.length_size) {
+        if self.seed_sets.is_empty() || !(1..=4).contains(&info.length_size) {
             return None;
         }
         fn trimmed(b: &[u8]) -> &[u8] {
             let end = b.iter().rposition(|&x| x != 0).map_or(0, |i| i + 1);
             b.get(..end).unwrap_or_default()
         }
-        if !self.active_sets.iter().any(|s| !info.parameter_sets.iter().any(|c| trimmed(c) == trimmed(s))) {
+        if !self.seed_sets.iter().any(|s| !info.parameter_sets.iter().any(|c| trimmed(c) == trimmed(s))) {
             return None;
         }
         let mut seed = Vec::new();
-        for set in &self.active_sets {
+        for set in &self.seed_sets {
             seed.extend_from_slice(&(set.len() as u32).to_be_bytes()[4 - info.length_size..]);
             seed.extend_from_slice(set);
         }
@@ -302,7 +323,7 @@ impl VideoDecoder for HybridDecoder {
         }
         let sets = self.info.parameter_sets_in(sample);
         if !sets.is_empty() {
-            self.active_sets = sets;
+            Self::adopt(&mut self.active_sets, sets, &self.info);
         }
         let Some(hw) = self.hw.as_mut() else {
             return Err(CodecError::Decode("no decoder".into()));
@@ -348,6 +369,7 @@ impl VideoDecoder for HybridDecoder {
         self.vp9_baseline_pending =
             self.vp9_baseline_deferred && matches!(&self.info, StreamInfo::Frame(i) if i.codec == filmcraft_codecs::hw::FrameCodec::Vp9);
         self.active_sets.clear();
+        self.seed_sets.clear();
     }
 
     fn name(&self) -> &str {
@@ -382,6 +404,39 @@ mod tests {
 
     fn frame(pts: i64) -> DecodedFrame {
         DecodedFrame { pts, frame: VideoFrame::rgba8(1, 1, vec![0, 0, 0, 255]), draft: false }
+    }
+
+    #[test]
+    fn adopt_retains_sets_by_type_and_id() {
+        use filmcraft_codecs::hw::{NalCodec, NalStreamInfo};
+        let info = StreamInfo::Nal(NalStreamInfo {
+            codec: NalCodec::Hevc,
+            length_size: 4,
+            highest_tid: None,
+            parameter_sets: Vec::new(),
+            coded: (16, 16),
+            crop: (0, 0, 16, 16),
+            chroma_format_idc: 1,
+            bit_depth_luma: 8,
+            bit_depth_chroma: 8,
+            interlaced: false,
+            profile_idc: 1,
+            color: filmcraft_color::ColorInfo::REC709,
+            par: (1, 1),
+            reorder: 0,
+        });
+        fn unhex(h: &str) -> Vec<u8> {
+            (0..h.len()).step_by(2).map(|i| u8::from_str_radix(&h[i..i + 2], 16).unwrap()).collect()
+        }
+        // Real Replay SPS/PPS (both id 0); the cfg SPS is a different encoding of SPS id 0.
+        let sps0 = unhex("420101016000000300b000000300000300b7a001402005a1624b924295a26a02020208000003000800000301e620");
+        let sps0_new = unhex("420101016000000300b000000300000300b7a001402005a1624b924da26a02020208000003000800000301e6be100820");
+        let pps0 = unhex("4401e077c089");
+        let mut active = Vec::new();
+        HybridDecoder::adopt(&mut active, vec![sps0.clone(), pps0.clone()], &info);
+        // An SPS-only sample replaces the SPS but must not forget the PPS.
+        HybridDecoder::adopt(&mut active, vec![sps0_new.clone()], &info);
+        assert_eq!(active, vec![pps0, sps0_new]);
     }
 
     #[test]
