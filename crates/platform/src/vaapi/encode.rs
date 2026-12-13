@@ -299,8 +299,9 @@ impl VaEncoder {
         // The coded buffer is destroyed only after a successful sync: destroying a
         // still-pending coded buffer can block untimed in the driver's feedback
         // collection (Mesa's destroy path), past the bound sync_coded promises, and its
-        // safety contract requires a synchronised encoding. On the error paths the
-        // buffer is left to the context teardown — the export has failed either way.
+        // safety contract requires a synchronised encoding. On the error paths the buffer
+        // is retained for destruction after a later picture synchronises (or at session
+        // teardown) instead of being leaked to the context destroy.
         let synced = rendered.and(ended).and_then(|()| self.session.sync_coded(coded, input));
         let result = match &synced {
             Ok(()) => self.session.read_coded(coded),
@@ -308,6 +309,9 @@ impl VaEncoder {
         };
         if synced.is_ok() {
             self.session.destroy_buffer(coded);
+            self.session.drain_pending_destroy();
+        } else {
+            self.session.defer_destroy(coded);
         }
         let annexb = result?;
         let packet = packet_from_annexb(&annexb, self.cfg.profile.hevc(), &mut self.sets)?;
