@@ -4120,25 +4120,35 @@ fn build() -> Vec<CommandSpec> {
                 // 0 keyframes: the value is static (`time` was not used)
                 let mut out = json!({"keyframes": keyframes, "param": pid, "value": value});
                 // Deinterlace works on the decoded source frame: say what it does for the clip (rule 15)
-                let is_deinterlace = s.active_sequence().and_then(|q| q.find_item(c)).is_some_and(|(_, it)| match &eff {
-                    Value::Number(n) => {
-                        n.as_u64().and_then(|i| it.effects.get(i as usize)).is_some_and(|e| e.effect == filmcraft_render::deinterlace::EFFECT_ID)
-                    }
-                    Value::String(id) => id == filmcraft_render::deinterlace::EFFECT_ID,
-                    _ => false,
+                // the instance the edit named, found as the edit found it
+                let deinterlace_at = s.active_sequence().and_then(|q| q.find_item(c)).and_then(|(_, it)| {
+                    let i = match &eff {
+                        Value::Number(n) => n.as_u64().unwrap_or(0) as usize,
+                        Value::String(id) => it.effects.iter().position(|e| &e.effect == id)?,
+                        _ => return None,
+                    };
+                    it.effects.get(i).is_some_and(|e| e.effect == filmcraft_render::deinterlace::EFFECT_ID).then_some(i)
                 });
-                if is_deinterlace && let Some(status) = crate::clip_ops::deinterlace_status(s, c) {
-                    out["notes"] = status["notes"].clone();
+                if let Some(i) = deinterlace_at
+                    && let Some(status) = crate::clip_ops::deinterlace_status(s, c)
+                    && let Some((q, it)) = s.active_sequence().and_then(|q| q.find_item(c).map(|(_, it)| (q, it)))
+                {
+                    use filmcraft_render::deinterlace::{EFFECT_ID, instance_notes, shows_param};
+                    let first_enabled = it.effects.iter().position(|e| e.enabled && e.effect == EFFECT_ID);
+                    // an enabled instance that another one precedes is not used: say so instead of what the clip does
+                    let unused_instance = it.effects[i].enabled && first_enabled != Some(i);
+                    out["notes"] = if unused_instance {
+                        json!(instance_notes(&s.project, q, it, i).iter().map(|n| n.text()).collect::<Vec<_>>())
+                    } else {
+                        status["notes"].clone()
+                    };
                     out["status"] = status;
                     // Motion Threshold is stored whatever the method, but only Motion Adaptive reads it
-                    let unused = pid == "threshold"
-                        && s.active_sequence().and_then(|q| q.find_item(c)).is_some_and(|(_, it)| {
-                            it.effects
-                                .iter()
-                                .find(|e| e.enabled && e.effect == filmcraft_render::deinterlace::EFFECT_ID)
-                                .is_some_and(|e| !filmcraft_render::deinterlace::shows_param(e, "threshold"))
-                        });
-                    if unused && let Some(notes) = out["notes"].as_array_mut() {
+                    if pid == "threshold"
+                        && first_enabled == Some(i)
+                        && !shows_param(&it.effects[i], "threshold")
+                        && let Some(notes) = out["notes"].as_array_mut()
+                    {
                         notes.push(json!("Motion Threshold applies to Motion Adaptive only."));
                     }
                 }

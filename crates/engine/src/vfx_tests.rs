@@ -342,6 +342,31 @@ fn deinterlace_commands_report_what_the_stage_does() {
     let r = s.execute("effects.setParam", json!({"clip": clip, "effect": "motion", "param": "rotation", "value": 5.0})).unwrap();
     assert!(r.get("status").is_none());
 
+    // two instances: the first enabled one is used, and the second says it is not
+    s.execute("effects.setParam", json!({"clip": clip, "effect": "deinterlace", "param": "mode", "value": "Edge Interpolation"})).unwrap();
+    s.execute("effects.apply", json!({"clips": [clip], "effect": "Deinterlace"})).unwrap();
+    let at: Vec<usize> = s
+        .active_sequence()
+        .unwrap()
+        .find_item(filmcraft_project::ClipId(clip))
+        .unwrap()
+        .1
+        .effects
+        .iter()
+        .enumerate()
+        .filter(|(_, e)| e.effect == "deinterlace")
+        .map(|(i, _)| i)
+        .collect();
+    assert_eq!(at.len(), 2, "a second instance was added");
+    let second = at[1];
+    s.execute("effects.setParam", json!({"clip": clip, "effect": second, "param": "mode", "value": "Motion Adaptive"})).unwrap();
+    let r = s.execute("effects.setParam", json!({"clip": clip, "effect": second, "param": "threshold", "value": 5.0})).unwrap();
+    assert_eq!(notes(&r), vec![filmcraft_render::deinterlace::Note::NotUsed.text()], "{:?}", notes(&r));
+    assert!(!unused(&r), "the threshold note is about the instance in use");
+    // the first, in use at Edge Interpolation, still gets the threshold note
+    let r = s.execute("effects.setParam", json!({"clip": clip, "effect": at[0], "param": "threshold", "value": 5.0})).unwrap();
+    assert!(unused(&r), "{:?}", notes(&r));
+
     // Field Options: the same status, and Flicker Removal's honest note
     s.execute("timeline.select", json!({"clips": [clip]})).unwrap();
     let r = s.execute("clip.fieldOptions", json!({"processing": "flickerRemoval"})).unwrap();

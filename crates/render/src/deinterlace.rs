@@ -242,14 +242,14 @@ impl Stage {
     }
 }
 
-/// The stage of `item` at timeline time `t`, shown from media `src_rate`; `interpolating`: Frame
-/// Blending or Optical Flow mixes two frames at `t`, so Field Rate stays Frame Rate.
-pub fn stage_for(project: &Project, item: &TrackItem, t: Tick, src_rate: FrameRate, interpolating: bool) -> Option<Stage> {
+/// The stage of `item` at timeline time `t`, shown from media `src_rate` in a sequence running at
+/// `seq_rate`. Field Rate alternates the fields only where [`field_rate_blocked`] says nothing stops it.
+pub fn stage_for(project: &Project, item: &TrackItem, t: Tick, src_rate: FrameRate, seq_rate: FrameRate) -> Option<Stage> {
     let p = params_of(item)?;
     if !shows_media(project, item) {
         return None;
     }
-    let phase = (p.field_rate && !interpolating).then(|| media_phase(item, t, src_rate));
+    let phase = (p.field_rate && field_rate_blocked(item, p.method, src_rate, seq_rate).is_none()).then(|| media_phase(item, t, src_rate));
     Some(Stage {
         method: p.method,
         threshold: p.threshold,
@@ -258,6 +258,28 @@ pub fn stage_for(project: &Project, item: &TrackItem, t: Tick, src_rate: FrameRa
         recorded: recorded_order(project, item),
         phase,
     })
+}
+
+/// Why Output ▸ Field Rate shows the same as Frame Rate for `item`, if it does: a frame hold shows
+/// one time; Frame Blending and Optical Flow mix whole frames when the speed or the rate differs
+/// from the sequence's; Field Blend has both fields in every row already; and a sequence that does
+/// not run faster than the clip puts every frame in the same half of a media frame. This decides
+/// both what the stage does and what the notes say.
+pub fn field_rate_blocked(item: &TrackItem, method: Method, media_rate: FrameRate, seq_rate: FrameRate) -> Option<Note> {
+    let blends = item.time_interpolation != TimeInterpolation::FrameSampling
+        && ((item.speed.abs() - 1.0).abs() >= 1e-9 || media_rate.frame_duration() != seq_rate.frame_duration());
+    if item.frame_hold.is_some() {
+        Some(Note::FieldRateFrameHold)
+    } else if blends {
+        Some(Note::FieldRateInterpolation)
+    } else if method == Method::FieldBlend {
+        Some(Note::FieldRateFieldBlend)
+    } else if seq_rate.as_f64() <= item.speed.abs() * media_rate.as_f64() + 1e-9 {
+        // a sequence frame then spans a whole media frame or more: every one lands in the same half
+        Some(Note::FieldRateSequenceRate)
+    } else {
+        None
+    }
 }
 
 /// Whether `item` shows a media frame (a clip or a subclip whose media has video), the only kind a
@@ -356,6 +378,8 @@ pub enum Note {
     FieldRateFieldBlend,
     /// Field Options ▸ Always Deinterlace is set as well: the effect's settings are used.
     FieldOptionsToo,
+    /// Another enabled Deinterlace effect comes first on the clip: this one is not used.
+    NotUsed,
     /// Field Options ▸ Flicker Removal is stored but nothing applies it yet.
     FlickerRemovalNotApplied,
     /// The original is missing, so the monitors show the clip's proxy as it is.
@@ -379,6 +403,7 @@ impl Note {
             Note::FieldRateInterpolation => "Field Rate has no effect: Frame Blending and Optical Flow mix whole frames, so it shows Frame Rate.".into(),
             Note::FieldRateFieldBlend => "Field Rate has no effect: Field Blend already mixes both fields.".into(),
             Note::FieldOptionsToo => "Clip \u{25B8} Field Options also deinterlaces this clip; the effect's settings are used.".into(),
+            Note::NotUsed => "Only the first enabled Deinterlace effect on a clip is used; this one has no effect.".into(),
             Note::FlickerRemovalNotApplied => "Flicker Removal is not applied yet.".into(),
             Note::ProxyShownOriginalMissing => {
                 "Not deinterlaced in the monitors: the original media is missing or unreadable, so its proxy is shown as it is. Export needs the original."
@@ -452,21 +477,27 @@ pub fn status(project: &Project, seq: &Sequence, item: &TrackItem, opened: Optio
     }
     if p.field_rate
         && let Some(media_rate) = media_info.map(|i| i.frame_rate())
+        && let Some(note) = field_rate_blocked(item, p.method, media_rate, seq.settings.frame_rate)
     {
-        let blends = item.time_interpolation != TimeInterpolation::FrameSampling && (item.speed.abs() - 1.0).abs() >= 1e-9
-            || item.time_interpolation != TimeInterpolation::FrameSampling && media_rate.frame_duration() != seq.settings.frame_rate.frame_duration();
-        if item.frame_hold.is_some() {
-            notes.push(Note::FieldRateFrameHold);
-        } else if blends {
-            notes.push(Note::FieldRateInterpolation);
-        } else if p.method == Method::FieldBlend {
-            notes.push(Note::FieldRateFieldBlend);
-        } else if seq.settings.frame_rate.as_f64() <= item.speed.abs() * media_rate.as_f64() + 1e-9 {
-            // a sequence frame then spans a whole media frame or more: every one lands in the same half
-            notes.push(Note::FieldRateSequenceRate);
-        }
+        notes.push(note);
     }
     Status { active: true, origin: Some(p.origin), field_order, assumed, bypassed: false, notes }
+}
+
+/// The notes to show for the Deinterlace instance at `effect_index` of `item`: the status's for the
+/// instance that is used (the first enabled one, see [`params_of`]), [`Note::NotUsed`] for any other
+/// enabled one, none for a disabled instance or another effect.
+pub fn instance_notes(project: &Project, seq: &Sequence, item: &TrackItem, effect_index: usize) -> Vec<Note> {
+    match item.effects.get(effect_index) {
+        Some(e) if e.enabled && e.effect == EFFECT_ID => {
+            if item.effects.iter().position(|e| e.enabled && e.effect == EFFECT_ID) == Some(effect_index) {
+                status(project, seq, item).notes
+            } else {
+                vec![Note::NotUsed]
+            }
+        }
+        _ => Vec::new(),
+    }
 }
 
 // ---------------------------------------------------------------------------------------------

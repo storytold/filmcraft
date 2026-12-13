@@ -88,7 +88,7 @@ pub(crate) fn effect_rows(app: &mut FilmcraftApp, b: &mut RowsBuild, clip: ClipI
             b.lanes.push(LaneKeys::default());
         }
         if e.effect == filmcraft_render::deinterlace::EFFECT_ID {
-            for note in deinterlace_notes(app, it) {
+            for note in deinterlace_notes(app, it, idx) {
                 let content = RowContent::Note { effect: idx, note };
                 let info = PropertyRowInfo::new(row_key(clip, &content), RowKind::Plain, note_text(note)).depth(1);
                 b.infos.push(info.automation_key(format!("effectControls.{}.note", e.effect)));
@@ -159,10 +159,11 @@ pub(crate) fn graph_key(clip: ClipId, idx: usize, pid: &str) -> String {
     format!("graph:{}:{idx}:{pid}", clip.0)
 }
 
-/// What Deinterlace does for the clip `it` (not nothing, so the user is told rather than left to guess).
-fn deinterlace_notes(app: &FilmcraftApp, it: &TrackItem) -> Vec<filmcraft_render::deinterlace::Note> {
+/// What the Deinterlace instance `idx` of the clip `it` does (not nothing, so the user is told rather
+/// than left to guess).
+fn deinterlace_notes(app: &FilmcraftApp, it: &TrackItem, idx: usize) -> Vec<filmcraft_render::deinterlace::Note> {
     let Some(seq) = app.session.active_sequence() else { return Vec::new() };
-    filmcraft_render::deinterlace::status(&app.session.project, seq, it).notes
+    filmcraft_render::deinterlace::instance_notes(&app.session.project, seq, it, idx)
 }
 
 /// A note of Deinterlace's status, translated.
@@ -182,6 +183,7 @@ fn note_text(note: filmcraft_render::deinterlace::Note) -> String {
         Note::FieldRateInterpolation => tl!("Field Rate has no effect: Frame Blending and Optical Flow mix whole frames, so it shows Frame Rate.").to_string(),
         Note::FieldRateFieldBlend => tl!("Field Rate has no effect: Field Blend already mixes both fields.").to_string(),
         Note::FieldOptionsToo => tl!("Clip ▸ Field Options also deinterlaces this clip; the effect's settings are used.").to_string(),
+        Note::NotUsed => tl!("Only the first enabled Deinterlace effect on a clip is used; this one has no effect.").to_string(),
         Note::FlickerRemovalNotApplied => tl!("Flicker Removal is not applied yet.").to_string(),
         Note::ProxyShownOriginalMissing => {
             tl!("Not deinterlaced in the monitors: the original media is missing, so its proxy is shown as it is. Export reads the original.").to_string()

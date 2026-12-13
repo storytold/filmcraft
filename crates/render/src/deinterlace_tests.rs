@@ -47,14 +47,29 @@ impl MediaSource for Interlaced {
 }
 
 fn setup(order: Option<FieldOrder>) -> (Project, ItemId, filmcraft_project::ClipId, SourceMap) {
-    setup_sized(order, W, H)
+    setup_at(order, FrameRate::FPS_24, FrameRate::FPS_24)
+}
+
+/// [`setup`] with the media and the sequence at their own rates; the clip lasts 48 sequence frames.
+fn setup_at(order: Option<FieldOrder>, media_rate: FrameRate, seq_rate: FrameRate) -> (Project, ItemId, filmcraft_project::ClipId, SourceMap) {
+    setup_full(order, media_rate, seq_rate, W, H)
 }
 
 /// [`setup`] for media (and a sequence) of `w`×`h`.
 fn setup_sized(order: Option<FieldOrder>, w: usize, h: usize) -> (Project, ItemId, filmcraft_project::ClipId, SourceMap) {
+    setup_full(order, FrameRate::FPS_24, FrameRate::FPS_24, w, h)
+}
+
+fn setup_full(
+    order: Option<FieldOrder>,
+    media_rate: FrameRate,
+    seq_rate: FrameRate,
+    w: usize,
+    h: usize,
+) -> (Project, ItemId, filmcraft_project::ClipId, SourceMap) {
     let mut p = Project::new("d");
     let mut map = SourceMap::default();
-    let g = GeneratorSource::new(Generator::ColorMatte { color: [0.0, 0.0, 0.0, 1.0] }, w as u32, h as u32, FrameRate::FPS_24, Tick(10 * TICKS_PER_SECOND));
+    let g = GeneratorSource::new(Generator::ColorMatte { color: [0.0, 0.0, 0.0, 1.0] }, w as u32, h as u32, media_rate, Tick(10 * TICKS_PER_SECOND));
     let mut info = g.info().clone();
     if let Some(v) = info.video.as_mut() {
         v.field_order = order;
@@ -79,8 +94,8 @@ fn setup_sized(order: Option<FieldOrder>, w: usize, h: usize) -> (Project, ItemI
         None,
     );
     map.0.insert(media, Arc::new(Interlaced { info }) as SharedSource);
-    let seq = p.new_sequence("s", SequenceSettings { width: w as u32, height: h as u32, frame_rate: FrameRate::FPS_24, ..Default::default() }, 1, 0, None);
-    let r = FrameRate::FPS_24;
+    let seq = p.new_sequence("s", SequenceSettings { width: w as u32, height: h as u32, frame_rate: seq_rate, ..Default::default() }, 1, 0, None);
+    let r = seq_rate;
     let mut ti = p.make_track_item(media, TrackKind::Video, Tick::ZERO, TimeRange::new(Tick::ZERO, r.tick_of(48)), r).unwrap();
     ti.scale_to_frame = true;
     let clip = ti.id;
@@ -535,4 +550,68 @@ fn field_rate_note_follows_the_sequence_rate() {
     p.sequence_mut(seq).unwrap().settings.frame_rate = FrameRate::FPS_24;
     item(&mut p, seq, clip).speed = 0.5;
     assert!(!notes(&p).contains(&Note::FieldRateSequenceRate));
+}
+
+/// The frame at sequence frame `n`.
+fn render_at(p: &Project, seq: ItemId, n: i64, map: &SourceMap) -> Image {
+    let rate = p.sequence(seq).unwrap().settings.frame_rate;
+    render_sequence(p, seq, rate.tick_of(n), RenderOptions::default(), map)
+}
+
+/// Field Rate and Frame Rate on the same clip, rendered at sequence frame `n`.
+fn field_and_frame_rate(media: FrameRate, seq_rate: FrameRate, interpolation: filmcraft_project::TimeInterpolation, n: i64) -> (Image, Image) {
+    let render_with = |output: u32| {
+        let (mut p, seq, clip, map) = setup_at(Some(FieldOrder::UpperFirst), media, seq_rate);
+        effect(&mut p, seq, clip, "deinterlace", &[("mode", 2), ("output", output)]);
+        item(&mut p, seq, clip).time_interpolation = interpolation;
+        render_at(&p, seq, n, &map)
+    };
+    (render_with(1), render_with(0))
+}
+
+/// A sequence that does not run faster than the clip puts each of its frames at the start of a media
+/// frame or in the same half of it: Field Rate shows what Frame Rate does, wherever the exact time falls.
+#[test]
+fn field_rate_follows_frame_rate_where_the_sequence_is_not_faster() {
+    let media = FrameRate::new(30, 1);
+    let (p, seq, clip, _map) = setup_at(Some(FieldOrder::UpperFirst), media, FrameRate::FPS_24);
+    let n = 2;
+    let t = FrameRate::FPS_24.tick_of(n);
+    assert!(deinterlace::media_phase(p.sequence(seq).unwrap().find_item(clip).unwrap().1, t, media) >= 0.5, "the second half of a media frame");
+    let (field, frame) = field_and_frame_rate(media, FrameRate::FPS_24, filmcraft_project::TimeInterpolation::FrameSampling, n);
+    assert_eq!(field.px, frame.px);
+    // where the sequence does run faster, the second half shows the other field
+    let (field, frame) = field_and_frame_rate(FrameRate::FPS_24, FrameRate::new(48, 1), filmcraft_project::TimeInterpolation::FrameSampling, 1);
+    assert_ne!(field.px, frame.px);
+}
+
+/// Frame Blending mixes whole frames wherever the rates differ, also at the last frame of the trim,
+/// where there is no next frame to mix: Field Rate stays Frame Rate throughout.
+#[test]
+fn field_rate_follows_frame_rate_under_frame_blending_at_the_trims_last_frame() {
+    let (field, frame) = field_and_frame_rate(FrameRate::FPS_24, FrameRate::new(48, 1), filmcraft_project::TimeInterpolation::FrameBlending, 47);
+    assert_eq!(field.px, frame.px);
+}
+
+#[test]
+fn only_the_first_enabled_deinterlace_effect_is_used() {
+    use deinterlace::Note;
+    let (mut p, seq, clip, _map) = setup(Some(FieldOrder::UpperFirst));
+    effect(&mut p, seq, clip, "deinterlace", &[]);
+    effect(&mut p, seq, clip, "deinterlace", &[("mode", 0)]);
+    effect(&mut p, seq, clip, "invert", &[]);
+    let at: Vec<usize> = item(&mut p, seq, clip).effects.iter().enumerate().filter(|(_, e)| e.effect == "deinterlace").map(|(i, _)| i).collect();
+    let notes = |p: &Project, i: usize| {
+        let s = p.sequence(seq).unwrap();
+        deinterlace::instance_notes(p, s, s.find_item(clip).unwrap().1, i)
+    };
+    assert!(notes(&p, at[0]).iter().any(|n| matches!(n, Note::OrderFromMedia(_))), "the first reports what the clip does");
+    assert_eq!(notes(&p, at[1]), vec![Note::NotUsed]);
+    assert!(notes(&p, at[1] + 1).is_empty(), "another effect has none");
+    // with the first disabled, the second is the one used
+    item(&mut p, seq, clip).effects[at[0]].enabled = false;
+    assert!(notes(&p, at[0]).is_empty(), "a disabled instance has none");
+    assert!(notes(&p, at[1]).iter().any(|n| matches!(n, Note::OrderFromMedia(_))));
+    // out of range
+    assert!(notes(&p, 99).is_empty());
 }

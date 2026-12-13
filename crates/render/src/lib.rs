@@ -724,10 +724,7 @@ fn plain_layer(frame: &Arc<VideoFrame>, n: usize, opacity: f32, blend: Blend) ->
 /// The deinterlacing stage of a media clip at timeline `t` (its Deinterlace effect or Field Options),
 /// whatever `RenderOptions::effects` says: it belongs to the source frame, as the analyses see it.
 fn source_stage(project: &Project, seq: &Sequence, item: &TrackItem, t: Tick, src: &SharedSource) -> Option<deinterlace::Stage> {
-    deinterlace::params_of(item)?;
-    let rate = src.info().frame_rate();
-    let interpolating = media_interpolation(item, t, src, seq.settings.frame_rate).is_some();
-    deinterlace::stage_for(project, item, t, rate, interpolating)
+    deinterlace::stage_for(project, item, t, src.info().frame_rate(), seq.settings.frame_rate)
 }
 
 /// The source a clip's frames come from and the stage that runs on them (`None`: none, or bypassed).
