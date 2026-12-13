@@ -53,6 +53,7 @@ pub(crate) fn mapping(id: &str) -> Option<Mapping> {
                 d.set_param("input_gain", f(e, "boost", t).max(0.0));
                 d.set_param("release", f(e, "release", t));
                 set_if_changed(d, "lookahead", f(e, "lookahead", t)); // #905
+                set_if_changed(d, "link", f(e, "link", t));
             },
         },
         "delay" => Mapping {
@@ -478,6 +479,28 @@ mod tests {
                     k => panic!("{pid}.{}: unsupported kind {k:?}", p.id),
                 }
             }
+        }
+    }
+
+    #[test]
+    fn hard_limiter_link_controls_the_quiet_channel() {
+        let clip = filmcraft_project::find_effect("hard_limiter").unwrap().instance();
+        for link in [None, Some(false), Some(true)] {
+            let mut e = clip.clone();
+            if let Some(linked) = link {
+                e.param_mut("link").unwrap().value = filmcraft_project::ParamValue::Bool(linked);
+            } else {
+                e.params.remove("link");
+            }
+            let mut fx = configured(&e, Tick::ZERO, 48000).unwrap();
+            let delay = fx.latency();
+            let mut left = vec![0.0; delay * 3];
+            let mut right = vec![0.1; left.len()];
+            left[delay] = 2.0;
+            fx.process(&mut [&mut left, &mut right]);
+            assert!(left[delay * 2] > 0.0 && left[delay * 2] <= 1.0);
+            let gain = if link == Some(false) { 1.0 } else { left[delay * 2] / 2.0 };
+            assert!((right[delay * 2] - 0.1 * gain).abs() < 1e-5);
         }
     }
 
