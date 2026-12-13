@@ -164,6 +164,20 @@ pub struct Seen {
     pub read: Option<FileRecord>,
 }
 
+impl Seen {
+    /// Whether the installed source info or proxy proof needs a new sequence open.
+    fn sequence_needs_reopen(&self, look: SequenceLook, items: &[(ItemId, &MediaClip)]) -> bool {
+        items.iter().any(|(id, media)| match look {
+            SequenceLook::Observed(slots, _) => {
+                !self.installed_sequences.get(id).is_some_and(|installed| installed.matches(slots, &media.info))
+                    || media.last_read.as_ref().is_some_and(|read| read.sequence_stamp.is_some() || read.sequence_stamp_v2 != slots.complete_stamp())
+            }
+            SequenceLook::Unavailable(_) => media.last_read.as_ref().is_some_and(|read| read.current_sequence_stamp().is_some()),
+            SequenceLook::Missing => false,
+        })
+    }
+}
+
 type Observations = Vec<(MediaPath, Option<Observation>)>;
 
 /// Stamps of the project's media files taken on a worker thread.
@@ -524,17 +538,7 @@ impl Session {
                             }
                         } else {
                             seen.failed_sequence = None;
-                            if items.iter().any(|(id, media)| match look {
-                                SequenceLook::Observed(slots, _) => {
-                                    !seen.installed_sequences.get(id).is_some_and(|installed| installed.matches(slots, &media.info))
-                                        || media
-                                            .last_read
-                                            .as_ref()
-                                            .is_some_and(|read| read.sequence_stamp.is_some() || read.sequence_stamp_v2 != slots.complete_stamp())
-                                }
-                                SequenceLook::Unavailable(_) => media.last_read.as_ref().is_some_and(|read| read.current_sequence_stamp().is_some()),
-                                SequenceLook::Missing => false,
-                            }) {
+                            if seen.sequence_needs_reopen(look, items) {
                                 changed.insert(path.clone(), Observation::Sequence(check));
                             }
                             if matches!(look, SequenceLook::Unavailable(_)) {
