@@ -678,6 +678,15 @@ pub struct Session {
     /// Reads of files the pool opens anew, and what each path awaits until one lands
     /// ([`Session::read_anew`]).
     pub(crate) pending_reads: media_watch::PendingReads,
+    /// Background transcriptions whose transcripts are stored when they finish.
+    pub transcribe_jobs: Vec<transcript::PendingTranscribe>,
+    /// How many times each media item's file was reread at the same path (`media.refreshChanged`),
+    /// so a background transcription can tell its audio was replaced while it ran.
+    pub(crate) media_revisions: std::collections::HashMap<ItemId, u64>,
+    /// How many times each item's transcript changed (set, replaced, deleted, undone or redone),
+    /// so a background transcription can tell its item's transcript was touched while it ran even
+    /// when it ended as it began.
+    pub(crate) transcript_revisions: std::collections::HashMap<ItemId, u64>,
     /// Effect presets (built-in + the user's, persisted in the data directory).
     pub presets: presets::PresetLibrary,
     /// User-saved caption track styles, persisted in the data directory.
@@ -839,6 +848,9 @@ impl Session {
             scene_jobs: Vec::new(),
             stabilizer_jobs: Vec::new(),
             pending_reads: Default::default(),
+            transcribe_jobs: Vec::new(),
+            media_revisions: Default::default(),
+            transcript_revisions: Default::default(),
             presets: Default::default(),
             caption_style_presets: Default::default(),
             caption_style_clipboard: None,
@@ -945,6 +957,7 @@ impl Session {
         scene_detect::poll(self);
         stabilizer::poll(self);
         self.poll_reads();
+        transcript::poll(self);
         export_tools::pump_queue(self, false);
         panels::log_jobs(self);
         let Some(p) = self.persistence.as_mut() else { return };
@@ -1074,6 +1087,11 @@ impl Session {
         // and the reads a project opened started, so its proxies are read once proved current
         if self.exec_depth == 0 && !self.pending_reads.is_empty() {
             self.poll_reads();
+        }
+        // and finished background transcriptions, except before `jobs.cancel`: a Cancel that reaches
+        // the session before a transcription's result is stored wins, so the next poll stores nothing
+        if self.exec_depth == 0 && !self.transcribe_jobs.is_empty() && id != "jobs.cancel" {
+            transcript::poll(self);
         }
         let journal = spec.journal && !commands::reports_only(id, &params);
         if self.exec_depth == 0 && journal && self.trim_play.active() {
@@ -1282,6 +1300,7 @@ impl Session {
             self.drop_orphan_transitions(&mut p);
         }
         let old = std::mem::replace(&mut self.project, Arc::new(p));
+        self.note_transcript_changes(&old);
         // in `one_undo_step`, only the project from before its first edit is kept
         if self.history.one_step_from.is_none_or(|n| self.history.undo.len() <= n) {
             self.history.undo.push((label.to_string(), old, self.command_origin.clone(), display_only.then(|| DisplayPeer(Arc::downgrade(&self.project)))));
@@ -1313,7 +1332,8 @@ impl Session {
         let r = f(&mut p, &mut st)?;
         self.refuse_self_nesting(&p)?;
         self.drop_orphan_transitions(&mut p);
-        self.project = Arc::new(p);
+        let before = std::mem::replace(&mut self.project, Arc::new(p));
+        self.note_transcript_changes(&before);
         self.state = st;
         self.drop_stale_gap();
         self.bump();
@@ -1400,6 +1420,7 @@ impl Session {
         self.history.redo = to.redo;
         self.history.merge_key = None;
         let previous = std::mem::replace(&mut self.project, to.project);
+        self.note_transcript_changes(&previous);
         self.take_latest_reads();
         self.fix_media_after_history_change(None, &previous);
         self.state = to.state;
@@ -1429,6 +1450,7 @@ impl Session {
         }
         if let Some(prev) = earliest {
             let cur = std::mem::replace(&mut self.project, prev);
+            self.note_transcript_changes(&cur);
             self.take_latest_reads();
             self.fix_media_after_history_change(None, &cur);
             self.history.merge_key = None;
@@ -1509,6 +1531,7 @@ impl Session {
     fn restore_history_step(&mut self, (label, snapshot, origin, display_peer): HistoryStep) -> HistoryStep {
         self.history.merge_key = None;
         let cur = std::mem::replace(&mut self.project, snapshot);
+        self.note_transcript_changes(&cur);
         // A display-only step can reuse frames while both snapshots still match. A newer media
         // read or an edit outside the history may have replaced either of them.
         let restored = display_peer.filter(|peer| peer.0.as_ptr() == Arc::as_ptr(&cur)).map(|_| DisplayPeer(Arc::downgrade(&self.project)));
@@ -1518,6 +1541,21 @@ impl Session {
         self.fix_state();
         self.bump_edit(restored.is_some());
         (label, cur, origin, restored)
+    }
+
+    /// Count a change for every item whose transcript differs between `before` and the current
+    /// project ([`Session::transcript_revisions`]).
+    fn note_transcript_changes(&mut self, before: &Project) {
+        let (old, new) = (&before.transcripts, &self.project.transcripts);
+        let changed: Vec<ItemId> = old
+            .iter()
+            .filter(|(id, t)| new.get(id).is_none_or(|n| !Arc::ptr_eq(t, n)))
+            .map(|(id, _)| *id)
+            .chain(new.keys().filter(|id| !old.contains_key(id)).copied())
+            .collect();
+        for id in changed {
+            *self.transcript_revisions.entry(id).or_default() += 1;
+        }
     }
 
     fn fix_media_after_history_change(&mut self, origin: Option<&str>, previous: &Project) {
