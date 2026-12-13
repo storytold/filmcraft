@@ -107,10 +107,11 @@ fn settings(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which) {
                 }
             });
         }
-        Menu::submenu_row(ui, tl!("CPU Preview"), |ui, _| {
-            for mode in craft_preview_policy::Mode::ALL {
-                let key = format!("cpuPreview.{}", mode.label());
-                view_row(app, ui, which, &key, crate::i18n::t(mode.label()), view.cpu_preview == mode, false);
+        // keyed as the resolution submenus are, so the control channel opens it by name
+        let head = format!("{}.settings.cpuPreview", monitor_view::prefix(which));
+        Menu::submenu_row_keyed(ui, tl!("CPU Preview"), head, true, None, |ui, _| {
+            for (key, mode) in monitor_view::CPU_PREVIEW_NAMES {
+                view_row(app, ui, which, &format!("cpuPreview.{key}"), crate::i18n::t(mode.label()), view.cpu_preview == mode, false);
             }
         });
         view_row(app, ui, which, "highQualityPlayback", tl!("High Quality Playback"), view.high_quality, true);

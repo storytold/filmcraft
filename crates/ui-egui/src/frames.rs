@@ -668,9 +668,11 @@ fn preroll_frames(frame: i64, step: i64) -> impl Iterator<Item = i64> {
     (0..PREROLL_FRAMES).map(move |i| frame + i * step)
 }
 
-/// Keep the same nearby pictures on forward and reverse scrubs. A drag
-/// can reverse before the previous seek is displayed. The previous request
-/// alone does not establish which frames the user will need on release.
+/// Seconds of media behind the requested frame that a seek keeps decoding as it catches up, and
+/// the point further back than which frames are skipped while seeking. Keeping the same nearby
+/// pictures on forward and reverse scrubs matters because a drag can reverse before the previous
+/// seek is displayed. The previous request alone does not establish which frames the user will
+/// need on release.
 pub const SCRUB_KEEP_S: f64 = 2.0;
 
 /// How many revisions behind the project a playing monitor's picture may be while the frame due
@@ -956,7 +958,10 @@ impl FrameServer {
         }
     }
 
-    /// Queue a job unless it is cached, queued or in flight.
+    /// Queue a job unless it is cached, queued or in flight. A frame on screen (`prio` 0) that
+    /// is cached or already coming still replaces its view's older request: waiting jobs of the
+    /// view are dropped and running ones for other frames are cancelled, so the newest position
+    /// wins (a shared job, asked for by two views, is left alone).
     ///
     /// A frame on screen (`prio` 0) allows the decoder to skip disposable
     /// pictures on the way from a keyframe, keeping more while scrubbing back.
@@ -2050,7 +2055,7 @@ mod tests {
             let job = queue.front().unwrap();
             assert_eq!(job.key, key(frame));
             assert_eq!(job.time, rate.tick_of(frame));
-            assert_eq!(job.catch_up, Some(Tick::from_seconds_f64(2.0)));
+            assert_eq!(job.catch_up, Some(Tick::from_seconds_f64(super::SCRUB_KEEP_S)));
         }
     }
 

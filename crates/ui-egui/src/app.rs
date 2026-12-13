@@ -421,6 +421,13 @@ impl FilmcraftApp {
         self.ui_clock = self.ui_clock.max(ctx.input(|i| i.time));
         // a native file dialog's answer first, so the panels draw what it chose (#260)
         self.poll_native_dialog(ctx);
+        // A monitor sets its scrub flag only while it paints a picture. Drop it once the drag has
+        // ended, so a monitor that stopped painting (hidden, no picture) cannot hold thumbnails back.
+        if !ctx.input(|i| i.pointer.primary_down()) {
+            for monitor in &mut self.ui.monitors {
+                monitor.editing_picture = false;
+            }
+        }
         self.logic_theme(ctx);
         let (now, dt) = self.logic_clock(ctx);
         panels::meters::step(self, ctx, dt);

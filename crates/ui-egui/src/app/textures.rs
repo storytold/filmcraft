@@ -116,7 +116,7 @@ impl FilmcraftApp {
             && self.ui.monitors.iter().any(|monitor| monitor.editing_picture)
             && ctx.input(|i| i.pointer.primary_down() && i.pointer.is_decidedly_dragging())
         {
-            return None;
+            return self.thumbnail_stale(ctx, &name);
         }
         if let Some(img) = self.frames.get(&key) {
             let id = self.texture_for(ctx, &name, key, &img);
@@ -126,14 +126,21 @@ impl FilmcraftApp {
         let scale = width as f32 / src_w.max(1) as f32;
         if let Some(wait) = self.frames.thumbnail_wait() {
             // Cache hits still paint during motion. Fetch only the tiles that
-            // remain visible once scrolling or zooming has stopped.
+            // remain visible once scrolling or zooming has stopped. A tile keeps
+            // the picture it already has meanwhile.
             ctx.request_repaint_after(wait);
-            return None;
+            return self.thumbnail_stale(ctx, &name);
         }
         self.frames.request(key, rate.tick_of(frame), scale, &project, 50);
-        let shown = self.texture_existing(&name);
+        self.thumbnail_stale(ctx, &name)
+    }
+
+    /// The picture a thumbnail tile already has under `name`, possibly of an older frame key,
+    /// marked as used in this pass.
+    fn thumbnail_stale(&mut self, ctx: &egui::Context, name: &str) -> Option<(egui::TextureId, egui::Vec2)> {
+        let shown = self.texture_existing(name);
         if shown.is_some() {
-            self.thumb_touched(ctx, &name);
+            self.thumb_touched(ctx, name);
         }
         shown
     }

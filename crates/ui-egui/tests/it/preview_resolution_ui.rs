@@ -105,7 +105,10 @@ fn cpu_performance_auto_refines_on_pause_and_keeps_manual_resolution() {
     monitor.res = PlaybackRes::Auto;
     monitor.paused_res = PlaybackRes::Full;
     d.ok("ui.menu.invoke", json!({"id": "playback.toggle", "params": {"monitor": "program"}}));
-    assert_eq!(d.program_size(250).0, w / 4);
+    let limit = Mode::Performance.scale_limit(true, true, false);
+    let playing_w = d.program_size(250).0;
+    assert!(playing_w < w, "Performance first plays smaller than the paused scale");
+    assert_eq!(playing_w, (w as f64 * limit) as usize, "playing renders at the policy's scale limit, no smaller");
     d.ok("ui.menu.invoke", json!({"id": "playback.toggle", "params": {"monitor": "program"}}));
     assert_eq!(d.program_size(1000).0, w);
     d.harness.state_mut().ui.program.res = PlaybackRes::Half;

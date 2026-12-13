@@ -44,6 +44,21 @@ pub(crate) const RES_NAMES: [(&str, PlaybackRes); 6] = [
     ("sixteenth", PlaybackRes::Sixteenth),
 ];
 
+/// CPU Preview modes by their stable automation keys (`view.cpuPreview.<key>`).
+pub(crate) const CPU_PREVIEW_NAMES: [(&str, craft_preview_policy::Mode); 3] = [
+    ("adaptive", craft_preview_policy::Mode::Adaptive),
+    ("performance", craft_preview_policy::Mode::Performance),
+    ("accuracy", craft_preview_policy::Mode::Accuracy),
+];
+
+/// The CPU Preview mode a name picks: its automation key, its label or its variant name, in any case.
+pub(crate) fn cpu_preview_named(name: &str) -> Option<craft_preview_policy::Mode> {
+    CPU_PREVIEW_NAMES
+        .iter()
+        .find(|(key, mode)| key.eq_ignore_ascii_case(name) || mode.label().eq_ignore_ascii_case(name) || format!("{mode:?}").eq_ignore_ascii_case(name))
+        .map(|(_, mode)| *mode)
+}
+
 const DISPLAY_NAMES: [(&str, DisplayMode); 8] = [
     ("composite", DisplayMode::Composite),
     ("alpha", DisplayMode::Alpha),
@@ -135,8 +150,8 @@ pub(crate) fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, param
     let w = which_of(app, params);
     let pfx = prefix(w);
     if let Some(name) = rest.strip_prefix("cpuPreview.") {
-        let mode = craft_preview_policy::Mode::ALL.into_iter().find(|mode| mode.label() == name)?;
-        view_mut(app, w).cpu_preview = mode;
+        let (_, mode) = CPU_PREVIEW_NAMES.iter().find(|(key, _)| *key == name)?;
+        view_mut(app, w).cpu_preview = *mode;
         ctx.request_repaint();
         return Some(Ok(json!({"monitor": pfx, "cpuPreview": name})));
     }

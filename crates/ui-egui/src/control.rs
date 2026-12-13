@@ -12,7 +12,7 @@
 //!   `{id, label, path, shortcut, enabled, checked?, params?}`
 //! - `ui.inspect`: UI state, keyboard focus and the open dialogs
 //! - `ui.elements {prefix?}`: the keyed nodes of the window's access tree, `{id, rect, label}`
-//! - `ui.set {tool?, workspace?, mode?, theme?, focused?, playbackRes?, timeline?:{pps,scroll}, …}`;
+//! - `ui.set {tool?, workspace?, mode?, theme?, focused?, playbackRes?, cpuPreview?, timeline?:{pps,scroll}, …}`;
 //!   the hold keys go to `control_holds::set`
 //! - `ui.panel.show {panel}` / `ui.panel.close {panel}`, `ui.docking`, `perf.stats`
 //! - `ui.click`, `ui.move`, `ui.wheel`, `ui.key`, `ui.release`, `ui.type`, `ui.ime`, `ui.drop`,
@@ -411,12 +411,7 @@ fn handle_ui_set(app: &mut FilmcraftApp, ctx: &egui::Context, p: &Value) -> Resu
         app.dock_focus = Some(f);
     }
     if let Some(name) = s("cpuPreview") {
-        let mode = craft_preview_policy::Mode::ALL
-            .into_iter()
-            .find(|mode| mode.label().eq_ignore_ascii_case(name))
-            .ok_or_else(|| format!("unknown CPU preview mode `{name}`"))?;
-        app.ui.program.cpu_preview = mode;
-        app.ui.source.cpu_preview = mode;
+        app.ui.program.cpu_preview = crate::panels::monitor_view::cpu_preview_named(name).ok_or_else(|| format!("unknown CPU preview mode `{name}`"))?;
     }
     if let Some(r) = s("playbackRes") {
         app.ui.program.res =
