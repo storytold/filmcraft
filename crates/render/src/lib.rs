@@ -512,6 +512,16 @@ pub fn motion_matrix(seq: &Sequence, item: &TrackItem, src: (u32, u32), src_par:
     ))
 }
 
+/// Where a render with effects places the clip's own pixels: [`motion_matrix`], with Auto Reframe's
+/// cover on the sequence's aspect ([`reframe_cover`]). Source pixels to sequence pixels. Overlays
+/// drawn on those pixels (mask outlines, Corner Pin's corners) and clicks on the picture use it;
+/// Motion's own box keeps [`motion_matrix`]. An adjustment layer's frame renders through Motion
+/// alone, with no cover.
+pub fn layer_matrix(project: &Project, seq: &Sequence, item: &TrackItem, src: (u32, u32), src_par: Option<(u32, u32)>, mt: Tick) -> Affine {
+    let motion = motion_matrix(seq, item, src, src_par, mt);
+    if is_adjustment(project, item) { motion } else { reframe_cover(seq, item, src, motion) }
+}
+
 /// The placement of a clip whose Auto Reframe follows the sequence's aspect
 /// ([`vfx::reframes_to_sequence`]), for rendering with effects: `motion` ([`motion_matrix`]) scaled
 /// up about the source's centre, just enough for the picture to cover the whole frame and never

@@ -118,24 +118,28 @@ fn ids_p(p: &Value, k: &str) -> Option<Vec<ItemId>> {
 /// Items to transcribe: `items` / `item`, else the Project panel selection, else the media of the
 /// active sequence's enabled audio clips. Subclips resolve to their media; duplicates are removed.
 fn targets(s: &Session, p: &Value) -> Vec<ItemId> {
-    let mut raw = ids_p(p, "items").or_else(|| u64_p(p, "item").map(|i| vec![ItemId(i)])).unwrap_or_default();
-    if raw.is_empty() {
-        raw = s.state.project_selection.clone();
-    }
-    if raw.is_empty()
-        && let Some(q) = s.active_sequence()
-    {
-        raw = q.audio_tracks.iter().flat_map(|t| t.items.iter()).filter(|it| it.enabled).map(|it| it.item).collect();
-    }
-    let mut out = Vec::new();
-    for i in raw {
-        if let Some(m) = media_item(s, i)
-            && !out.contains(&m)
-        {
-            out.push(m);
+    let media = |raw: Vec<ItemId>| {
+        let mut out = Vec::new();
+        for i in raw {
+            if let Some(m) = media_item(s, i)
+                && !out.contains(&m)
+            {
+                out.push(m);
+            }
         }
+        out
+    };
+    if let Some(asked) = ids_p(p, "items").or_else(|| u64_p(p, "item").map(|i| vec![ItemId(i)])).filter(|asked| !asked.is_empty()) {
+        return media(asked);
     }
-    out
+    // a selection with no media in it (the sequence, selected to open it) reads the open sequence, as no selection does
+    let selected = media(s.state.project_selection.clone());
+    if !selected.is_empty() {
+        return selected;
+    }
+    s.active_sequence()
+        .map(|q| media(q.audio_tracks.iter().flat_map(|t| t.items.iter()).filter(|it| it.enabled).map(|it| it.item).collect()))
+        .unwrap_or_default()
 }
 
 /// The longest media item `transcript.generate` reads. 6 hours of mono 16 kHz audio is about

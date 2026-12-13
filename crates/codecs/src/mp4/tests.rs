@@ -158,6 +158,27 @@ fn a_file_cut_before_the_part_it_plays_fails_to_open() {
     assert!(s.info().duration > Tick::ZERO);
 }
 
+/// A file cut short can lose every picture of its first video track and hold the next one's. The
+/// source plays the next one, and names it, so that a reader that decodes the file's video itself
+/// (the browser's) decodes the same track.
+#[test]
+fn a_cut_file_plays_and_names_the_first_video_track_it_holds_pictures_of() {
+    let frame = craft_video::prores::Frame::new(64, 32, craft_video::prores::ChromaFormat::Yuv422, 10, false).expect("valid ProRes test frame");
+    let data = craft_video::prores::Encoder::new(craft_video::prores::Profile::Hq, 64, 32).encode(&frame).expect("encode");
+    let mut mux = Mp4Writer::new(std::io::Cursor::new(Vec::new()), WriterOptions::new(Brand::Mov)).expect("writer");
+    let [lost, held] = [0, 1].map(|_| mux.add_track(TrackConfig::new(SampleEntry::prores(FourCc(*b"apch"), 64, 32), 25)).expect("track"));
+    for track in [held, lost] {
+        mux.write_sample(track, WriteSample { data: &data, duration: 1, composition_offset: 0, is_sync: true }).expect("sample");
+    }
+    let whole: Vec<u8> = mux.finish_faststart().expect("finish").into_inner();
+    let open = |bytes: &[u8]| Mp4Source::open("two.mov", bytes.into()).expect("open");
+    let source = open(&whole);
+    assert_eq!(source.video_track(), Some(0), "the whole file");
+    let cut = open(&whole[..source.file.tracks[0].samples[0].offset as usize + 1]);
+    assert_eq!(cut.video_track(), Some(1), "cut inside the first track's only picture");
+    cut.video_frame(FrameRequest::full(Tick::ZERO)).expect("the second track's picture");
+}
+
 /// #714: a video track without an edit list whose pictures carry a composition delay (B-frame
 /// style, as x264 writes them with no `elst`) starts at its first picture. Media time zero
 /// repeated picture 0 for the length of the delay and the last pictures never showed.
