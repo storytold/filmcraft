@@ -14,7 +14,8 @@ pub(crate) fn ffmpeg() -> Option<&'static str> {
 }
 
 /// The crate's fixture folder, which its integration tests share. `None` without ffmpeg: every
-/// fixture here is made with it, so a test that can't run skips before the folder is created.
+/// test that uses it needs ffmpeg to finish, so one that can't run skips before the folder is
+/// created.
 fn dir() -> Option<PathBuf> {
     ffmpeg()?;
     Some(filmcraft_testkit::fixtures_dir("codecs"))
