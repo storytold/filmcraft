@@ -1259,6 +1259,27 @@ fn ctrl_x_cuts_clips() {
     assert!(d.app().session.active_sequence().unwrap().find_item(first.id).is_none(), "the cut clip leaves the timeline");
 }
 
+/// The width field and footer stay the same distance apart as the aspect ratio changes.
+#[test]
+fn sequence_settings_hold_width_while_editing_dimensions() {
+    let mut d = Driver::demo();
+    d.ok("ui.menu.invoke", json!({"id": "sequence.settings"}));
+    d.frames(10);
+    let span = |d: &mut Driver| {
+        let left = keyed(d, "sequenceSettings.width")["rect"][0].as_f64().unwrap();
+        let right = keyed(d, "sequenceSettings.cancel")["rect"][0].as_f64().unwrap();
+        right - left
+    };
+    let initial = span(&mut d);
+    for (field, value) in [("width", 1), ("width", 1234), ("height", 1), ("height", 720), ("width", 1280)] {
+        d.ok("ui.dialog.set", json!({"dialog":"top", "field":field, "value":value}));
+        d.frames(5);
+        let current = span(&mut d);
+        assert!((current - initial).abs() <= 1.0, "{field}={value}: {initial} to {current}");
+    }
+    d.click("sequenceSettings.cancel");
+}
+
 /// OK applies the dialog in one undo step: a new timebase (29.97 starts on drop-frame timecode), a
 /// smaller frame with the clips' Motion scaled to match, and Maximum Render Quality.
 #[test]

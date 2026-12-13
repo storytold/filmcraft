@@ -18,6 +18,7 @@ pub mod color;
 pub mod commands;
 pub mod demo;
 pub mod doc_path;
+pub mod dolby_vision;
 pub mod essential_sound;
 pub mod export_tools;
 pub mod graphic_templates;
@@ -215,6 +216,21 @@ pub trait Services: Send + Sync {
     /// default reads the whole file.
     fn file_size(&self, path: &str) -> std::io::Result<u64> {
         self.read_file(path).map(|b| b.len() as u64)
+    }
+    /// A file's size and modification time, from a look that reads none of its content (an error
+    /// when it is missing). `None` where the host keeps no modification times: in the browser a
+    /// file only says it is there, so a look at it can never show it unchanged. The default looks
+    /// at the file system's own record of the file natively.
+    fn file_stamp(&self, path: &str) -> std::io::Result<Option<filmcraft_project::FileStamp>> {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let meta = std::fs::metadata(path)?;
+            Ok(meta.modified().ok().map(|t| filmcraft_project::FileStamp::new(meta.len(), t)))
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            self.file_size(path).map(|_| None)
+        }
     }
     /// Up to `len` bytes of a file starting at `offset` (fewer at the end of the file).
     fn read_range(&self, path: &str, offset: u64, len: usize) -> std::io::Result<Vec<u8>> {
@@ -643,9 +659,9 @@ pub struct Session {
     pub scene_jobs: Vec<scene_detect::PendingScene>,
     /// Warp Stabilizer analyses still running (the effect's Stabilize button).
     pub stabilizer_jobs: Vec<stabilizer::PendingStabilizer>,
-    /// Reads of files the pool opens anew that land when their job finishes
+    /// Reads of files the pool opens anew, and what each path awaits until one lands
     /// ([`Session::read_anew`]).
-    pub(crate) pending_reads: Vec<media_watch::PendingReads>,
+    pub(crate) pending_reads: media_watch::PendingReads,
     /// Effect presets (built-in + the user's, persisted in the data directory).
     pub presets: presets::PresetLibrary,
     /// User-saved caption track styles, persisted in the data directory.
@@ -805,7 +821,7 @@ impl Session {
             mask_jobs: Vec::new(),
             scene_jobs: Vec::new(),
             stabilizer_jobs: Vec::new(),
-            pending_reads: Vec::new(),
+            pending_reads: Default::default(),
             presets: Default::default(),
             caption_style_presets: Default::default(),
             caption_style_clipboard: None,
@@ -998,6 +1014,21 @@ impl Session {
     /// `file.openDemoProject`, and Save As has not given it a file (from then on it is that file's project).
     pub fn demo_open(&self) -> bool {
         self.demo_epoch == Some(self.document_epoch) && self.path.is_none()
+    }
+
+    /// Import the files a launch was asked to open (`filmcraft clip.mp4`). Opening a file just to look at
+    /// it is not an edit: a fresh project (the demo or an empty one, with no file of its own) that was
+    /// clean stays clean, so closing the window right away does not ask to save. A project opened from a
+    /// file, or one with unsaved changes, stays modified: the import is not on disk.
+    pub fn import_startup_media(&mut self, paths: &[String]) -> Result<Value> {
+        let clean = !self.is_dirty() && self.path.is_none();
+        let r = self.execute("file.import", serde_json::json!({ "paths": paths }))?;
+        if clean {
+            self.saved_revision = self.revision;
+            // the import told the auto-save worker the project changed: tell it the project is clean again
+            self.sync_persistence();
+        }
+        Ok(r)
     }
 
     pub fn is_dirty(&self) -> bool {
@@ -1713,6 +1744,8 @@ mod clip_mismatch_tests;
 mod clip_ops_tests;
 #[cfg(test)]
 mod color_tests;
+#[cfg(test)]
+mod dolby_vision_tests;
 #[cfg(test)]
 mod essential_sound_tests;
 #[cfg(test)]
