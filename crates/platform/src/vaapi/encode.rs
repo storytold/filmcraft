@@ -156,8 +156,14 @@ impl VaEncoder {
         if cfg.fps_num == 0 || cfg.fps_den == 0 {
             return Err("frame rate".into());
         }
-        if !cfg.profile.hevc() && cfg.level.is_none() && h264_level_idc(w, h, cfg.fps_num, cfg.fps_den, seq_peak_bps(&cfg)).is_none() {
-            return Err(format!("{w}x{h} at {} fps exceeds the H.264 level 6.2 limits", cfg.fps_num));
+        let mut cfg = cfg;
+        if !cfg.profile.hevc() {
+            let Some(required) = h264_level_idc(w, h, cfg.fps_num, cfg.fps_den, seq_peak_bps(&cfg)) else {
+                return Err(format!("{w}x{h} at {} fps exceeds the H.264 level 6.2 limits", cfg.fps_num));
+            };
+            // A level below what the stream needs is raised (the ExportSettings contract);
+            // an explicit level above the minimum stands.
+            cfg.level = Some(cfg.level.unwrap_or(0).max(required));
         }
         let cfg = Config { qp: cfg.qp.min(51), keyint: cfg.keyint.max(1), ..cfg };
         // Try each render node in turn, and keep the first that creates a session *and*
