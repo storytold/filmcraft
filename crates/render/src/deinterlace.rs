@@ -703,15 +703,17 @@ fn yuv<T: Sample>(input: YuvIn<T>, (w, h): (usize, usize), shifts: (u32, u32), m
                 *m = m.max(own);
             }
         }
-        // alpha moves where the luma does, or where the matte itself does
-        let mut with_alpha = motion.clone();
-        if let Some(a) = &input.alpha {
+        // alpha moves where the luma does, or where the matte itself does; a frame without alpha
+        // builds neither the map nor the weights
+        let alpha_weights = input.alpha.as_ref().map(|a| {
             let p = Planes { cur: a.as_slice(), prev: sized(&input.prev_alpha, luma), next: sized(&input.next_alpha, luma) };
+            let mut with_alpha = motion.clone();
             for (m, own) in with_alpha.iter_mut().zip(motion_map(&p, luma, s.keep)) {
                 *m = m.max(own);
             }
-        }
-        (Some(weights(&motion, s.threshold)), Some(weights(&shared, s.threshold)), Some(weights(&with_alpha, s.threshold)))
+            weights(&with_alpha, s.threshold)
+        });
+        (Some(weights(&motion, s.threshold)), Some(weights(&shared, s.threshold)), alpha_weights)
     } else {
         (None, None, None)
     };
