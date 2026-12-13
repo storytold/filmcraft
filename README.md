@@ -132,14 +132,33 @@ change `ios/project.yml` or pull new code, run `xcodegen` again.
 
 More detail, including signing notes for free Apple IDs, is in [ios/README.md](ios/README.md).
 
-## How it's put together
+## What this fork changes
+
+Everything FilmCraft already had stays as it was. This fork adds the iPad app and makes a few small
+changes to the shared code.
+
+**New**
 
 | Path | What |
 |---|---|
-| `apps/filmcraft-ios/` | Rust static library: the engine behind a C ABI (`include/filmcraft_ios.h`), device profiles, frame server, playback clock and mixer, scopes and waveforms |
-| `ios/FilmCraftPad/` | The SwiftUI app: bins, monitors (Metal), timeline (UIKit canvas), panels, export |
-| `crates/platform/` | VideoToolbox hardware decoding and encoding, now also on iPadOS |
-| `crates/engine/` | FilmCraft's engine, plus one new command: `markers.addBeats` |
+| `apps/filmcraft-ios/` | Rust static library: the engine behind a C ABI (`include/filmcraft_ios.h`), device profiles, frame server, playback clock and mixer, scopes and waveforms. It has its own tests. |
+| `ios/FilmCraftPad/` | The SwiftUI app: bins, monitors (Metal), timeline (UIKit canvas), effect, color, audio, titles and multicam panels, proxies and export |
+| `ios/project.yml`, `ios/scripts/build-rust.sh` | XcodeGen project and the script Xcode runs to build the engine |
+
+**Changed in FilmCraft's own code**
+
+| Path | Change |
+|---|---|
+| `crates/platform/` | VideoToolbox hardware decoding and encoding are turned on for iPadOS, not only macOS |
+| `crates/engine/src/remix.rs` | New command `markers.addBeats`: puts unnamed markers on a song's beats in one undo step, using the beat tracking FilmCraft already had for Remix. With tests. |
+| `crates/engine/src/proxies.rs` | Proxies can be encoded with hardware H.264 |
+| `xtask/`, `docs/architecture.md` | The new library is added to the dependency-layer check and the architecture notes |
+
+**Fixed after the first build on a real iPad**
+- Signing with a free Apple ID (one memory capability it can't use was removed)
+- Swift compile errors in the timeline
+- Importing from Files and Photos did nothing
+- Imported projects can be relinked to media copied onto the iPad
 
 Everything the app does goes through FilmCraft's engine commands, the same ones the desktop app and
 its automation interface use.
