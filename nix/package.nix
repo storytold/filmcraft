@@ -137,6 +137,18 @@ rustPlatform.buildRustPackage {
 
   doCheck = false;
 
+  # Cargo.toml `[patch]`es that nothing uses (listed as `[[patch.unused]]` in Cargo.lock, e.g. the
+  # egui demo crates) are not vendored by `cargoLock`, so cargo would fail to resolve them offline.
+  # Drop them from the build copy of Cargo.toml and Cargo.lock; the used packages are unchanged.
+  preBuild = ''
+    names=$(awk '/^\[\[patch.unused\]\]/ { u = 1; next } u && /^name = / { gsub(/"/, "", $3); print $3; u = 0 }' Cargo.lock)
+    for n in $names; do
+      sed -i "/^$n = { git = /d" Cargo.toml
+    done
+    awk 'BEGIN { RS = ""; ORS = "\n\n" } !/^\[\[patch.unused\]\]/' Cargo.lock > Cargo.lock.new
+    mv Cargo.lock.new Cargo.lock
+  '';
+
   strictDeps = true;
 
   nativeBuildInputs = [
