@@ -253,7 +253,15 @@ fn transcribe(d: &mut Driver, _: &Forms, menu: &str, key: &str) {
     assert!(d.dialog_open(key));
     d.ok("ui.dialog.set", json!({"dialog": "top", "field": "language", "value": "auto"}));
     d.ok("ui.dialog.confirm", json!({"dialog": "top"}));
-    d.frames(3);
+    // the app transcribes in the background (#2517): its result is stored when the job finishes
+    for _ in 0..400 {
+        d.frames(1);
+        if filmcraft_engine::transcript::running_job(&d.app().session).is_none() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    d.frames(1);
     assert!(d.app().session.project.transcripts.len() > before_transcripts);
     let observed = languages.lock().unwrap();
     assert!(!observed.is_empty() && observed.iter().all(|language| language.as_deref() == Some("fr")));

@@ -287,7 +287,7 @@ impl Mp4Source {
         let rotation = vtrack.and_then(|i| file.tracks[i].display_rotation()).unwrap_or(0);
         // the clean aperture ('clap') cut from every frame, before the rotation
         let mut aperture = None;
-        let video = vtrack.and_then(|i| {
+        let video = vtrack.and_then(|i| -> Option<crate::Result<VideoStreamInfo>> {
             let t = &file.tracks[i];
             // The description the track's samples name for their decoder, not the first in the
             // file: a track can carry a description its samples never use, and the first entry
@@ -305,13 +305,19 @@ impl Mp4Source {
             let (w, h) = aperture.map_or((w, h), |r| (r.w as u32, r.h as u32));
             // A rate that rounds to zero (one sample per huge duration) can't be divided by.
             let rate = nominal_rate(t.timescale, &t.samples).unwrap_or_default();
-            let assumed;
-            (color, assumed) = crate::stream_color::from_entry(entry, w, h);
-            if entry
-                .video
-                .as_ref()
-                .is_some_and(|v| matches!(v.color, Some(filmcraft_isobmff::ColorInfo::Nclx { .. } | filmcraft_isobmff::ColorInfo::Nclc { .. })))
-            {
+            let (assumed, explicit);
+            // `playable` gives a track with a first sample; a damaged table (see `samples_held`)
+            // can still run it past the file, which reads empty and so states no colour
+            let first_sample_size = u64::from(t.samples[0].size);
+            let first_sample = || {
+                let s0 = &t.samples[0];
+                filmcraft_media::reader::read_range(&*bytes.0, s0.offset, s0.size as usize)
+            };
+            (color, assumed, explicit) = match crate::stream_color::from_track(entry, w, h, first_sample_size, first_sample) {
+                Ok(c) => c,
+                Err(e) => return Some(Err(e)),
+            };
+            if explicit {
                 explicit_color = Some(color);
             }
             let bitrate = (t.samples.iter().map(|s| s.size as u64).sum::<u64>() * 8 * t.timescale as u64).checked_div(t.duration);
@@ -391,8 +397,9 @@ impl Mp4Source {
                     info.pixel_format = format!("{} {sub}", if info.has_alpha { "YUVA" } else { "YUV" });
                 }
             }
-            Some(info)
+            Some(Ok(info))
         });
+        let video = video.transpose()?;
         // one entry per playable audio track (`playable` guarantees a sample description); a track
         // that somehow has none is dropped so `audio_streams` and `audios` stay index-aligned
         let (atracks, audio_streams): (Vec<usize>, Vec<AudioStreamInfo>) =

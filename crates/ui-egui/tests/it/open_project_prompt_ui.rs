@@ -132,6 +132,7 @@ fn open_project_save_saves_the_changes_then_opens_the_chosen_project() {
 #[test]
 fn open_project_failed_save_keeps_the_prompt_and_chosen_project() {
     let mut d = Driver::demo();
+    crate::support::allow_host_error_text(&d.harness.ctx);
     let (dir, _, other) = projects(&mut d, "failedSave");
     let folder = dir.join("current-folder");
     std::fs::create_dir(&folder).unwrap();
@@ -159,6 +160,7 @@ fn open_project_failed_save_keeps_the_prompt_and_chosen_project() {
 fn close_project_and_quit_failed_save_keep_the_prompt() {
     for (command, prompt) in [("file.closeProject", "closeProject"), ("app.quit", "quit")] {
         let mut d = Driver::demo();
+        crate::support::allow_host_error_text(&d.harness.ctx);
         let (dir, _, _) = projects(&mut d, prompt);
         let folder = dir.join("current-folder");
         std::fs::create_dir(&folder).unwrap();
@@ -254,6 +256,7 @@ fn open_project_asks_when_the_open_dialog_answers_in_a_later_frame() {
 #[test]
 fn open_project_save_waits_for_a_save_dialog_answered_later() {
     let mut d = Driver::demo();
+    crate::support::allow_host_error_text(&d.harness.ctx);
     let (dir, _, other) = projects(&mut d, "saveLater");
     d.app().session.path = None;
     let clip = d.edit();
