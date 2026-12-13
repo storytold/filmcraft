@@ -447,7 +447,9 @@ impl MxfSource {
                     })
                 });
                 pixel_format = crate::video::mpeg2_pixel_format(info, fo);
-                field_order = Some(crate::video::mpeg2_field_order(fo));
+                // only a picture with a coding extension declares its scan
+                let declared = au.pictures.first().is_some_and(|(_, pce)| pce.is_some());
+                field_order = declared.then(|| crate::video::mpeg2_field_order(fo));
                 mpeg2_header = header.clone();
             }
             // CinemaDNG (developed: `dng` is set exactly when the probe succeeded)

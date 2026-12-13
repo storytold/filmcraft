@@ -1044,13 +1044,15 @@ pub fn quicktime_field_order(fields: u8, detail: u8) -> Option<filmcraft_media::
     }
 }
 
-/// The scan of a Matroska video track (`FlagInterlaced`: 1 interlaced, 2 progressive; `FieldOrder`:
-/// 0 progressive, 1 top first, 6 bottom first). Anything else is `None`.
+/// The scan of a Matroska video track (`FlagInterlaced`: 1 interlaced, 2 progressive; `FieldOrder`,
+/// read only for an interlaced track: 0 progressive, 1 top first, 6 bottom first). Anything else,
+/// including the orders that depend on how the fields were stored (9, 14), is `None`.
 pub fn matroska_field_order(flag_interlaced: u64, field_order: Option<u64>) -> Option<filmcraft_media::FieldOrder> {
-    match (field_order, flag_interlaced) {
-        (Some(0), _) | (None, 2) => Some(filmcraft_media::FieldOrder::Progressive),
-        (Some(1), _) => Some(filmcraft_media::FieldOrder::UpperFirst),
-        (Some(6), _) => Some(filmcraft_media::FieldOrder::LowerFirst),
+    match (flag_interlaced, field_order) {
+        (2, _) => Some(filmcraft_media::FieldOrder::Progressive),
+        (1, Some(0)) => Some(filmcraft_media::FieldOrder::Progressive),
+        (1, Some(1)) => Some(filmcraft_media::FieldOrder::UpperFirst),
+        (1, Some(6)) => Some(filmcraft_media::FieldOrder::LowerFirst),
         _ => None,
     }
 }
@@ -1549,8 +1551,11 @@ mod field_order_tests {
         assert_eq!(quicktime_field_order(2, 6), Some(LowerFirst));
         // anything the box doesn't pin down stays unknown rather than guessed
         assert_eq!(quicktime_field_order(2, 0), None);
-        // Matroska: FieldOrder when given, else FlagInterlaced says progressive or nothing
+        // Matroska: FlagInterlaced 2 is progressive whatever FieldOrder says; FieldOrder counts only when interlaced
         assert_eq!(matroska_field_order(1, Some(1)), Some(UpperFirst));
+        assert_eq!(matroska_field_order(2, Some(1)), Some(Progressive));
+        assert_eq!(matroska_field_order(0, Some(1)), None);
+        assert_eq!(matroska_field_order(1, Some(9)), None);
         assert_eq!(matroska_field_order(1, Some(6)), Some(LowerFirst));
         assert_eq!(matroska_field_order(2, None), Some(Progressive));
         assert_eq!(matroska_field_order(1, None), None);

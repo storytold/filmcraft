@@ -423,13 +423,17 @@ impl MpegSource {
                         break;
                     }
                 }
-                let fo = fo.unwrap_or_else(|| d.flush().first().and_then(|p| p.field_order()));
+                // `decoded`: whether any picture came out; without one the scan is unknown, not progressive
+                let (decoded, fo) = match fo {
+                    Some(fo) => (true, fo),
+                    None => d.flush().first().map_or((false, None), |p| (true, p.field_order())),
+                };
                 width = info.width;
                 height = info.height;
                 par = info.sar;
                 codec = info.codec_name();
                 pixel_format = crate::video::mpeg2_pixel_format(&info, fo);
-                field_order = Some(crate::video::mpeg2_field_order(fo));
+                field_order = decoded.then(|| crate::video::mpeg2_field_order(fo));
                 rate = info.frame_rate.map(|(n, d)| FrameRate::new(n as i64, d as i64));
                 seq_header = Some(header);
             }

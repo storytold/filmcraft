@@ -212,6 +212,14 @@ fn clean_aperture(c: CleanAperture, (w, h): (u32, u32)) -> Option<Region> {
     (!r.is_full(w as usize, h as usize)).then_some(r)
 }
 
+/// The field order of a picture cut from `crop_y` down: a start on an odd row puts the other field
+/// on the even rows. [`VideoFrame::cropped`] moves the corner up onto the chroma grid first
+/// (`vertically_subsampled`: 4:2:0), and it is that row that counts.
+fn field_order_after_crop(order: filmcraft_media::FieldOrder, crop_y: usize, vertically_subsampled: bool) -> filmcraft_media::FieldOrder {
+    let start = if vertically_subsampled { crop_y & !1 } else { crop_y };
+    if start % 2 == 1 { order.swapped() } else { order }
+}
+
 /// First bytes of a Sony `rtmd` sample needed for the start-timecode block (`frames` is last).
 const RTMD_HEADER_LEN: usize = 0x12;
 
@@ -383,14 +391,17 @@ impl Mp4Source {
                     };
                     info.pixel_format = format!("{sub} {}-bit", h.bit_depth);
                     info.has_alpha = h.alpha;
-                    info.field_order = match (h.interlaced, h.field) {
-                        (false, _) => Some(filmcraft_media::FieldOrder::Progressive),
-                        // a field-coded frame starts with the field it lists first
-                        (true, craft_video::dnx::FieldCode::Field1) => Some(filmcraft_media::FieldOrder::UpperFirst),
-                        (true, craft_video::dnx::FieldCode::Field2) => Some(filmcraft_media::FieldOrder::LowerFirst),
-                        // an interlaced frame coded as one unit: the header doesn't say which field is first
-                        (true, craft_video::dnx::FieldCode::Frame) => info.field_order,
-                    };
+                    // a usable `fiel` box wins over the frame header
+                    if info.field_order.is_none() {
+                        info.field_order = match (h.interlaced, h.field) {
+                            (false, _) => Some(filmcraft_media::FieldOrder::Progressive),
+                            // a field-coded frame starts with the field it lists first
+                            (true, craft_video::dnx::FieldCode::Field1) => Some(filmcraft_media::FieldOrder::UpperFirst),
+                            (true, craft_video::dnx::FieldCode::Field2) => Some(filmcraft_media::FieldOrder::LowerFirst),
+                            // an interlaced frame coded as one unit: the header doesn't say which field is first
+                            (true, craft_video::dnx::FieldCode::Frame) => None,
+                        };
+                    }
                 }
             }
             if matches!(entry.codec, CodecConfig::ProRes { .. }) {
@@ -400,17 +411,25 @@ impl Mp4Source {
                     filmcraft_media::reader::read_range(&*bytes.0, s0.offset, s0.size as usize).ok().and_then(|d| craft_video::prores::probe(&d).ok())
                 {
                     info.has_alpha = h.alpha != craft_video::prores::AlphaType::None;
-                    info.field_order = Some(match h.interlace {
-                        craft_video::prores::Interlace::Progressive => filmcraft_media::FieldOrder::Progressive,
-                        craft_video::prores::Interlace::TopFieldFirst => filmcraft_media::FieldOrder::UpperFirst,
-                        craft_video::prores::Interlace::BottomFieldFirst => filmcraft_media::FieldOrder::LowerFirst,
-                    });
+                    // a usable `fiel` box wins over the frame header
+                    if info.field_order.is_none() {
+                        info.field_order = Some(match h.interlace {
+                            craft_video::prores::Interlace::Progressive => filmcraft_media::FieldOrder::Progressive,
+                            craft_video::prores::Interlace::TopFieldFirst => filmcraft_media::FieldOrder::UpperFirst,
+                            craft_video::prores::Interlace::BottomFieldFirst => filmcraft_media::FieldOrder::LowerFirst,
+                        });
+                    }
                     let sub = match h.chroma {
                         craft_video::prores::ChromaFormat::Yuv422 => "4:2:2 10-bit",
                         craft_video::prores::ChromaFormat::Yuv444 => "4:4:4 12-bit",
                     };
                     info.pixel_format = format!("{} {sub}", if info.has_alpha { "YUVA" } else { "YUV" });
                 }
+            }
+            // A crop that starts on an odd row moves the picture's rows by one, which swaps the fields.
+            // The headers above have named the chroma by now (DNx 4:2:0, ProRes 4:2:2 / 4:4:4).
+            if let (Some(order), Some(r)) = (info.field_order, aperture) {
+                info.field_order = Some(field_order_after_crop(order, r.y, info.pixel_format.contains("4:2:0")));
             }
             Some(Ok(info))
         });

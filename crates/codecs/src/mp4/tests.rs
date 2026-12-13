@@ -570,3 +570,17 @@ fn rtmd_fields_reject_drop_frame_skipped_labels() {
     assert_eq!(df30(1, 0, 0), None);
     assert_eq!(df30(1, 0, 2), Some((0, 1, 0, 2, true)));
 }
+
+#[test]
+fn a_crop_starting_on_an_odd_row_swaps_the_fields() {
+    use filmcraft_media::FieldOrder::{LowerFirst, Progressive, UpperFirst};
+    // 720x486 with a centred 480-row aperture starts at row 3
+    assert_eq!(field_order_after_crop(UpperFirst, 3, false), LowerFirst);
+    assert_eq!(field_order_after_crop(LowerFirst, 3, false), UpperFirst);
+    // an even start keeps the order
+    assert_eq!(field_order_after_crop(UpperFirst, 2, false), UpperFirst);
+    // 4:2:0: the crop moves up to row 2, an even row, so nothing swaps
+    assert_eq!(field_order_after_crop(UpperFirst, 3, true), UpperFirst);
+    // no scan to swap
+    assert_eq!(field_order_after_crop(Progressive, 3, false), Progressive);
+}
