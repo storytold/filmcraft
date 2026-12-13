@@ -1,4 +1,6 @@
-//! The Program monitor's eyedropper: it samples the half-scale, effect-off frame.
+//! The Program monitor's eyedropper: it samples the half-scale, effect-off frame. Armed for Color
+//! Grading's HSL Secondary key, a click runs `lumetri.hslKey` at the clicked point instead, which
+//! reads the clip the way the key does (its frame here has HSL Secondary off, for the ring).
 
 use craft::color_ui::ui::{EyedropperOptions, EyedropperTool, SampleSize};
 use craft::theme::Srgba;
@@ -9,7 +11,7 @@ use std::sync::{Arc, Mutex};
 
 use crate::FilmcraftApp;
 use crate::frames::{FrameKey, Rgba, Target};
-use crate::state::Eyedropper;
+use crate::state::{Eyedropper, EyedropperFills};
 
 const EYEDROPPER_SCALE: f32 = 0.5;
 /// The frame server view of the sampling frame: a picture of its own, so its request and the Program monitor's frame
@@ -24,6 +26,8 @@ pub struct EyedropperSession {
     missing: Arc<AtomicBool>,
     /// A click that came before its frame was ready: the point and the frame it waits for.
     waiting: Arc<Mutex<Option<([f64; 2], FrameKey)>>>,
+    /// The last point sampled (0..1 across and down the frame): an HSL key pick runs there.
+    point: Arc<Mutex<Option<[f64; 2]>>>,
     /// The effect-off project of the sampling frame asked for, kept while that frame is not ready.
     snapshot: Option<(FrameKey, Arc<filmcraft_project::Project>)>,
     /// The armed clip's effects when the tool was armed: a pick writes only while they are the same, so an effect
@@ -51,6 +55,10 @@ pub fn arm(app: &mut FilmcraftApp, target: Eyedropper) {
     let frame = Arc::clone(&session.frame);
     let missing = Arc::clone(&session.missing);
     let waiting = Arc::clone(&session.waiting);
+    let picked = Arc::clone(&session.point);
+    // A key pick runs at the clicked point (`lumetri.hslKey` reads the clip itself), so it does not wait for the
+    // sampling frame, which only colours the ring.
+    let key_pick = matches!(target.fills, EyedropperFills::HslKey(_));
     let mut options = EyedropperOptions::default();
     options.size = SampleSize::Avg5;
     options.show_ring = true;
@@ -64,7 +72,13 @@ pub fn arm(app: &mut FilmcraftApp, target: Eyedropper) {
             if !point[0].is_finite() || !point[1].is_finite() || point[0] < 0.0 || point[1] < 0.0 || point[0] >= frame.width || point[1] >= frame.height {
                 return None;
             }
+            if let Ok(mut picked) = picked.lock() {
+                *picked = Some([point[0] / frame.width, point[1] / frame.height]);
+            }
             let Some(image) = frame.image.as_ref() else {
+                if key_pick {
+                    return Some(Srgba::rgb(0.5, 0.5, 0.5));
+                }
                 // the frame is still being made: the click waits for it (`prepare` completes it)
                 if let Ok(mut waiting) = waiting.lock() {
                     *waiting = Some(([point[0] / frame.width, point[1] / frame.height], frame.key));
@@ -134,7 +148,15 @@ pub fn prepare(app: &mut FilmcraftApp) {
                     .and_then(|q| q.find_item_mut(filmcraft_project::ClipId(armed.clip)))
                     .and_then(|(_, item)| item.effects.get_mut(armed.effect))
                 {
-                    effect.enabled = false;
+                    if matches!(armed.fills, EyedropperFills::HslKey(_)) {
+                        // the key reads the clip with this Color Grading's grade up to HSL Secondary
+                        if let Some(on) = effect.params.get_mut("hsl_on") {
+                            on.value = filmcraft_project::ParamValue::Bool(false);
+                            on.keyframes.clear();
+                        }
+                    } else {
+                        effect.enabled = false;
+                    }
                 }
                 let project = Arc::new(project);
                 app.eyedropper.snapshot = Some((key, Arc::clone(&project)));
@@ -159,7 +181,7 @@ pub fn prepare(app: &mut FilmcraftApp) {
         match sample_rgb(image, (u as f32, v as f32)) {
             Some(rgb) => {
                 app.ui.eyedropper = None;
-                apply(app, &armed, eyedropper_value(rgb));
+                apply(app, &armed, eyedropper_value(rgb), [u, v]);
                 app.eyedropper = EyedropperSession::default();
                 return;
             }
@@ -193,7 +215,8 @@ pub fn finish(app: &mut FilmcraftApp) {
         if let Some(armed) = app.ui.eyedropper.take() {
             let color = pick.color;
             let rgb = [color.r, color.g, color.b].map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8);
-            apply(app, &armed, eyedropper_value(rgb));
+            let point = app.eyedropper.point.lock().ok().and_then(|p| *p).unwrap_or([0.5, 0.5]);
+            apply(app, &armed, eyedropper_value(rgb), point);
         }
         app.eyedropper = EyedropperSession::default();
     } else if app.eyedropper.missing.swap(false, Ordering::Relaxed) {
@@ -201,17 +224,24 @@ pub fn finish(app: &mut FilmcraftApp) {
     }
 }
 
-/// Write the picked `value` to the armed parameter, while the armed clip still has the effects it had when armed.
-fn apply(app: &mut FilmcraftApp, armed: &Eyedropper, value: [f32; 4]) {
+/// Write the picked `value` to the armed parameter (or, armed for an HSL Secondary key, key the colour at `point`,
+/// 0..1 across and down the frame), while the armed clip still has the effects it had when armed.
+fn apply(app: &mut FilmcraftApp, armed: &Eyedropper, value: [f32; 4], point: [f64; 2]) {
     if app.eyedropper.effects.as_ref().is_some_and(|known| Some(known) != effects_of(app, armed.clip).as_ref()) {
         app.ui.status = tl!("Eyedropper: the clip's effects changed; arm it again").to_string();
         return;
     }
-    let mut params = json!({"clip": armed.clip, "effect": armed.effect, "param": armed.param, "value": value});
-    if let Some(mask) = armed.mask {
-        params["mask"] = json!(mask);
-    }
-    if let Err(error) = app.session.execute("effects.setParam", params) {
+    let result = match &armed.fills {
+        EyedropperFills::HslKey(mode) => app.session.execute("lumetri.hslKey", json!({"clip": armed.clip, "mode": mode.id(), "x": point[0], "y": point[1]})),
+        EyedropperFills::Param { param, mask } => {
+            let mut params = json!({"clip": armed.clip, "effect": armed.effect, "param": param, "value": value});
+            if let Some(mask) = mask {
+                params["mask"] = json!(mask);
+            }
+            app.session.execute("effects.setParam", params)
+        }
+    };
+    if let Err(error) = result {
         app.ui.status = error.to_string();
     }
 }
@@ -260,7 +290,7 @@ mod tests {
 
     #[test]
     fn sampling_keys_differ_for_every_revision_and_effect() {
-        let armed = |effect| crate::state::Eyedropper { clip: 7, effect, param: "color".into(), mask: None };
+        let armed = |effect| crate::state::Eyedropper { clip: 7, effect, fills: crate::state::EyedropperFills::Param { param: "color".into(), mask: None } };
         let seq = filmcraft_project::ItemId(3);
         // an XOR of the revision and the effect index made these two the same key
         assert_ne!(sampling_key(seq, 10, 40, &armed(0)), sampling_key(seq, 10, 41, &armed(1)));
@@ -276,7 +306,7 @@ mod tests {
         let s = filmcraft_engine::Session::default();
         let frames = FrameServer::new(s.media.clone(), s.services.clone(), s.previews.clone(), 0);
         let seq = filmcraft_project::ItemId(3);
-        let armed = crate::state::Eyedropper { clip: 7, effect: 2, param: "color".into(), mask: None };
+        let armed = crate::state::Eyedropper { clip: 7, effect: 2, fills: crate::state::EyedropperFills::Param { param: "color".into(), mask: None } };
         let program = FrameKey { target: Target::Sequence(seq), frame: 10, size: 500, revision: 40, draft: false };
         frames.request(program, Tick::ZERO, 0.5, &s.project, 0);
         frames.request_in_view(sampling_key(seq, 10, 40, &armed), Tick::ZERO, 0.5, &s.project, SAMPLING_VIEW);
