@@ -433,8 +433,12 @@ mod tests {
         thumbs.shown.insert(old, Some(picture));
         for frame in 1..=120 {
             let key = (ItemId(1), Tick(frame), THUMBNAIL_WIDTH);
-            assert_eq!(thumbs.trim_head(&ctx, key, old), Some(picture));
+            // Repeated requests in one pass share a tile. The next pass must request it again.
+            for _ in 0..2 {
+                assert_eq!(thumbs.trim_head(&ctx, key, old), Some(picture));
+            }
             assert_eq!(thumbs.wanted.take(), vec![old]);
+            thumbs.seen.get_mut().clear(); // Mirror pump at the pass boundary.
         }
         let committed = (ItemId(1), Tick(120), THUMBNAIL_WIDTH);
         assert_eq!(thumbs.want(&ctx, committed), None);
