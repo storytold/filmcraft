@@ -273,12 +273,13 @@ fn selected_matrix(sources: &[ColorCodes]) -> Option<(Matrix, bool)> {
 /// read or leads to no parameter set. An H.264, HEVC or AV1 track can keep its parameter sets in its
 /// samples, and the decoder takes those over the description's.
 ///
-/// The sample is read only where the Dolby Vision `record` would otherwise give a value that neither
-/// the `container` nor `config` states, so no other file reads picture data when it opens. One still
-/// being fetched (`WouldBlock`) is an error: the open fails and is tried again once the bytes are
-/// there, instead of keeping the record's colour over what the stream says. One that can't be read
-/// says nothing, and neither does one whose `first_sample_size` is over [`MAX_SAMPLE_BYTES`]: it
-/// isn't read.
+/// The sample is read only where it can state what nothing else does: where the description holds no
+/// parameter set and the `container` leaves some of the colour unsaid, or where the Dolby Vision
+/// `record` would otherwise give a value that neither the `container` nor `config` states. So no
+/// other file reads picture data when it opens. One still being fetched (`WouldBlock`) is an error:
+/// the open fails and is tried again once the bytes are there, instead of keeping a colour the
+/// stream doesn't state. One that can't be read says nothing, and neither does one whose
+/// `first_sample_size` is over [`MAX_SAMPLE_BYTES`]: it isn't read.
 pub fn stated_by_stream(
     codec: &CodecConfig,
     container: Option<ColorCodes>,
@@ -289,7 +290,11 @@ pub fn stated_by_stream(
 ) -> crate::Result<Option<ColorCodes>> {
     let in_band = matches!(codec, CodecConfig::Avc(_) | CodecConfig::Hevc(_) | CodecConfig::Av1(_));
     let stated: Vec<ColorCodes> = [container, config].into_iter().flatten().collect();
-    if !in_band || added_by_record(record, &stated).is_none() || first_sample_size > MAX_SAMPLE_BYTES {
+    // where the description holds no parameter set, the sample's are the one place left to state the
+    // range as well
+    let unsaid = leave_unsaid(&stated) || stated.iter().all(|s| s.full_range.is_none());
+    let wanted = added_by_record(record, &stated).is_some() || (unsaid && !holds_parameter_set(codec));
+    if !in_band || !wanted || first_sample_size > MAX_SAMPLE_BYTES {
         return Ok(config);
     }
     match first_sample() {
@@ -312,6 +317,19 @@ fn from_first_sample(codec: &CodecConfig, sample: &[u8]) -> Option<Option<ColorC
     }
 }
 
+/// Whether an H.264, HEVC or AV1 description holds a parameter set the decoder can read: an SPS,
+/// which can state no colour, or a sequence header. Where it holds none, the pictures decode with
+/// the ones in the samples. Other codecs keep everything in their description.
+fn holds_parameter_set(codec: &CodecConfig) -> bool {
+    let sps = |unit| matches!(unit, Unit::Sps { .. });
+    match codec {
+        CodecConfig::Avc(c) => avc_sets(c).filter_map(avc_unit).any(sps),
+        CodecConfig::Hevc(c) => hevc_sets(c).filter_map(hevc_unit).any(sps),
+        CodecConfig::Av1(c) => av1(&c.config_obus).is_some(),
+        _ => true,
+    }
+}
+
 /// The colour of the base layer that a Dolby Vision record names, which is the picture FilmCraft
 /// shows: BT.2020 with HLG or PQ. `None` for an SDR base layer, which the defaults describe, and
 /// for one the record doesn't name.
@@ -324,12 +342,16 @@ pub fn base_layer_color(record: DolbyVisionSummary) -> Option<ColorCodes> {
     Some(ColorCodes { primaries: 9, transfer, matrix: 9, full_range: None })
 }
 
-/// The base layer's colour where `sources` leave a value for the `record` to state. A matrix FilmCraft
-/// approximates counts as assumed, but the sources do state it.
+/// The base layer's colour where `sources` leave a value for the `record` to state.
 fn added_by_record(record: Option<DolbyVisionSummary>, sources: &[ColorCodes]) -> Option<ColorCodes> {
+    record.and_then(base_layer_color).filter(|_| leave_unsaid(sources))
+}
+
+/// Whether `sources` leave the matrix, the transfer or the primaries unsaid. A matrix FilmCraft
+/// approximates counts as assumed, but the sources do state it.
+fn leave_unsaid(sources: &[ColorCodes]) -> bool {
     let assumed = assumed(sources);
-    let unsaid = selected_matrix(sources).is_none() || assumed.transfer || assumed.primaries;
-    record.and_then(base_layer_color).filter(|_| unsaid)
+    selected_matrix(sources).is_none() || assumed.transfer || assumed.primaries
 }
 
 /// Adds the base layer's colour after `sources` when they leave a value unsaid, and returns whether
