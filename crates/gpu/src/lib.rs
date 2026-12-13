@@ -606,7 +606,7 @@ impl GpuCompositor {
     }
 
     fn plane_texture(&mut self, w: u32, h: u32, format: wgpu::TextureFormat, bytes: &[u8], bpp: u32) -> wgpu::TextureView {
-        let t0 = std::time::Instant::now();
+        let t0 = web_time::Instant::now();
         let t = self.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("filmcraft-plane"),
             size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
@@ -617,14 +617,14 @@ impl GpuCompositor {
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
         });
-        let t1 = std::time::Instant::now();
+        let t1 = web_time::Instant::now();
         self.queue.write_texture(
             wgpu::TexelCopyTextureInfo { texture: &t, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
             bytes,
             wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(w * bpp), rows_per_image: Some(h) },
             wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
         );
-        let t2 = std::time::Instant::now();
+        let t2 = web_time::Instant::now();
         self.uploaded_bytes += bytes.len() as u64;
         self.plane_create_ms += (t1 - t0).as_secs_f32() * 1e3;
         self.plane_write_ms += (t2 - t1).as_secs_f32() * 1e3;
@@ -961,7 +961,7 @@ impl GpuCompositor {
             FramePlan::Composite { width, height, steps } => return self.composite_steps(*width, *height, steps, prep, resolve),
         };
         let (w, h) = (w.max(1), h.max(1));
-        let t0 = std::time::Instant::now();
+        let t0 = web_time::Instant::now();
         let accum_view = Self::target(&self.device, &mut self.accum, w, h, ACCUM_FORMAT, wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::COPY_DST);
         let backdrop_view = if layers.iter().any(|l| l.blend.reads_destination()) {
             Some(Self::target(&self.device, &mut self.backdrop, w, h, ACCUM_FORMAT, wgpu::TextureUsages::COPY_DST))
@@ -1360,7 +1360,7 @@ impl GpuCompositor {
     /// (`plan_frame` composites only the transitions and adjustment layers the device draws);
     /// None on a failed read-back.
     pub fn render_export_prepared(&mut self, plan: &FramePlan, prep: Option<&PreparedPlan>) -> Option<(u32, u32, Vec<f32>)> {
-        let t = std::time::Instant::now();
+        let t = web_time::Instant::now();
         self.render_plan(plan, prep, true, false);
         let mut enc = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("filmcraft-composite-export") });
         let size = self.copy_accumulator(&mut enc)?;
@@ -1483,7 +1483,7 @@ impl GpuCompositor {
         if w == 0 || h == 0 {
             return None;
         }
-        let t = std::time::Instant::now();
+        let t = web_time::Instant::now();
         // A failed map may already be unmapped; public unmap would report another error.
         // Own the staging buffer for this attempt and cache it again only after success.
         // Otherwise drop it so the next copy creates fresh storage instead of reusing it.
@@ -1495,7 +1495,7 @@ impl GpuCompositor {
         });
         wait(&self.device, &rx)?;
         export_renderer::timing::add_map_wait(t.elapsed());
-        let t = std::time::Instant::now();
+        let t = web_time::Instant::now();
         let (width, row) = (w as usize, row as usize);
         let mut out = filmcraft_frame::pool::take_f32_overwritten(width.checked_mul(h as usize)?.checked_mul(4)?);
         let data = slice.get_mapped_range().ok()?;
@@ -1521,7 +1521,7 @@ impl GpuCompositor {
     ///
     /// [`render_export_prepared`]: Self::render_export_prepared
     pub fn render_export_rgba8_prepared(&mut self, plan: &FramePlan, prep: Option<&PreparedPlan>) -> Option<(u32, u32, Vec<u8>)> {
-        let t = std::time::Instant::now();
+        let t = web_time::Instant::now();
         self.render_plan(plan, prep, true, false);
         let mut enc = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("filmcraft-composite-export-rgba8") });
         self.resolve_export_rgba8(&mut enc)?;
@@ -1604,7 +1604,7 @@ impl GpuCompositor {
         if w == 0 || h == 0 {
             return None;
         }
-        let t = std::time::Instant::now();
+        let t = web_time::Instant::now();
         let (buf, capacity) = self.output_readback_buf.take()?;
         let slice = buf.slice(..);
         let (tx, rx) = std::sync::mpsc::channel();
@@ -1613,7 +1613,7 @@ impl GpuCompositor {
         });
         wait(&self.device, &rx)?;
         export_renderer::timing::add_map_wait(t.elapsed());
-        let t = std::time::Instant::now();
+        let t = web_time::Instant::now();
         let (width, row) = ((w as usize).checked_mul(4)?, row as usize);
         let mut out = Vec::with_capacity(width.checked_mul(h as usize)?);
         let data = slice.get_mapped_range().ok()?;

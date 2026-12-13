@@ -21,6 +21,7 @@ bytemuck = "1"
 log = { workspace = true }
 pollster = "1"
 rayon = { workspace = true }
+web-time = "1"
 
 [dev-dependencies]
 pollster = "1"
