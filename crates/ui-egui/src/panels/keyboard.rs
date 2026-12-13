@@ -848,7 +848,7 @@ fn text_panel(app: &mut FilmcraftApp, op: &str) -> Result<Value, String> {
     }
     let selected = crate::panels::text::transcript::selection(app);
     let content = app.transcript_cache.content(&app.session);
-    let (words, paras) = (&content.words, &content.paragraphs);
+    let (words, paras) = (content.words(), &content.paragraphs);
     if words.is_empty() {
         return Err("the sequence has no transcript".into());
     }
@@ -856,7 +856,7 @@ fn text_panel(app: &mut FilmcraftApp, op: &str) -> Result<Value, String> {
     let para_of = |i: usize| paras.iter().position(|p| p.contains(&i)).unwrap_or(0);
     // a selection left over from a longer transcript (e.g. after `transcript.extract` over the control channel) counts as none, as when drawing
     let (anchor, cur) = selected.filter(|(a, b)| *a < n && *b < n).unwrap_or_else(|| {
-        let i = filmcraft_edit::transcript::word_at(words, app.session.playhead()).unwrap_or(0);
+        let i = content.word_at(app.session.playhead()).unwrap_or(0);
         (i, i)
     });
     let line = |i: usize, d: i64| -> usize {
