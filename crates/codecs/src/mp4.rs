@@ -366,9 +366,9 @@ impl Mp4Source {
                 info.par = (info.par.1, info.par.0);
             }
             // A first frame over the size limit isn't read, as for its colour: a size that big in a
-            // table is damage, not a picture (see MAX_SAMPLE_BYTES). What is read is small enough
-            // for the web reader to hold whole, so its being fetched is a wait that ends, and the
-            // frame keeps the entry's defaults.
+            // table is damage, not a picture (see MAX_SAMPLE_BYTES), and the entry's defaults stay.
+            // One within it is small enough for the web reader to hold whole, so waiting while it is
+            // fetched ends.
             let first_frame = || if first_sample_size > crate::MAX_SAMPLE_BYTES { Ok(None) } else { crate::unless_fetching(first_sample()) };
             if matches!(entry.codec, CodecConfig::Dnx { .. }) {
                 // the sample entry doesn't say which VC-3 compression ID it is: read the first frame header
