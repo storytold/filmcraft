@@ -246,13 +246,18 @@ fn paste_attributes_stays_away_until_the_next_copy() {
     copy_and_open(&mut d, source, target);
     assert_eq!(d.dialog_fields("pasteAttributes")["scale"], true, "a new copy starts afresh");
 
-    // another clip copied while the window is open, as an agent can: what is ticked there was not chosen for it
-    d.ok("ui.dialog.set", json!({"dialog": "top", "field": "skipUntilCopy", "value": true}));
-    d.exec("timeline.select", json!({"clips": [target]}));
-    d.exec("edit.copy", json!({}));
-    d.ok("ui.dialog.confirm", json!({"dialog": "top"}));
+    // a copy made while the window is open, as an agent can, even of the same clip: the ticks were not chosen for it
+    d.ok("ui.dialog.cancel", json!({"dialog": "top"}));
     d.frames(3);
-    assert_eq!(d.app().session.state.attribute_choice, None);
+    for copied in [target, source] {
+        copy_and_open(&mut d, source, target);
+        d.ok("ui.dialog.set", json!({"dialog": "top", "field": "skipUntilCopy", "value": true}));
+        d.exec("timeline.select", json!({"clips": [copied]}));
+        d.exec("edit.copy", json!({}));
+        d.ok("ui.dialog.confirm", json!({"dialog": "top"}));
+        d.frames(3);
+        assert_eq!(d.app().session.state.attribute_choice, None, "copied {copied}");
+    }
 }
 
 fn new_offline_file(d: &mut Driver, _: &Forms, menu: &str, key: &str) {

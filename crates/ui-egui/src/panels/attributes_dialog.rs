@@ -95,7 +95,7 @@ pub(super) fn defaults(app: &FilmcraftApp, command: &str) -> (Value, Value) {
         fields.insert("label".into(), json!(false));
         fields.insert("keyframes".into(), json!("maintain"));
         fields.insert(SKIP.into(), json!(false));
-        info["copied"] = copied(&s.state);
+        info["copies"] = json!(s.state.clipboard_copies);
         info["from"] = json!(clips.first().map(|(_, it)| it.name.as_str()).unwrap_or_default());
         // a clip and its linked sound are one clip
         let mut named: Vec<&TrackItem> = Vec::new();
@@ -110,11 +110,6 @@ pub(super) fn defaults(app: &FilmcraftApp, command: &str) -> (Value, Value) {
         };
     }
     (Value::Object(fields), info)
-}
-
-/// Which clips are copied, to tell a copy made while the window is open.
-pub(super) fn copied(state: &EditorState) -> Value {
-    json!(state.clipboard.iter().map(|c| c.2.id.0).collect::<Vec<_>>())
 }
 
 /// The copied clips the command pastes from: the first picture and the first sound.

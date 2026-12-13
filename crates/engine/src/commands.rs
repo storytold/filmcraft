@@ -4846,6 +4846,7 @@ fn set_clipboard(st: &mut crate::EditorState, (clips, markers): Clipboard) {
     st.clipboard_markers = markers;
     st.clipboard_transitions.clear();
     st.caption_clipboard.clear();
+    st.clipboard_copies += 1;
     st.attribute_choice = None;
 }
 
