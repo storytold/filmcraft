@@ -24,6 +24,7 @@ const VALUED: &[&str] = &[
     "--settings",
     "--gpu-rendering",
     "--when-closed",
+    "--memory-limit",
 ];
 
 #[derive(Debug, Default)]

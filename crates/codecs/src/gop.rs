@@ -191,6 +191,106 @@ fn decode_start(s: &dyn VideoSamples, i: usize) -> usize {
 // no output must not grow the history without bound.
 const SKIP_HISTORY: usize = 128;
 
+/// Bytes a live decoder is accounted for in the process's memory budget
+/// ([`filmcraft_frame::memory`]): a 4K frame-threaded decoder's reference pictures, a hardware
+/// session's pixel buffers. A decoder is made under a grant of this size and gives it back when
+/// it is dropped, so the decoders of a process (one per source per frame worker, plus the spares
+/// the intra path keeps) can never outgrow their share of the limit.
+#[cfg(not(test))]
+const DECODER_BYTES: u64 = 192 << 20;
+#[cfg(test)]
+const DECODER_BYTES: u64 = 1 << 20;
+
+/// A decoder and the memory-budget grant it was made under.
+struct Budgeted {
+    inner: Box<dyn VideoDecoder>,
+    _grant: Option<filmcraft_frame::memory::Grant>,
+}
+
+impl VideoDecoder for Budgeted {
+    fn decode(&mut self, sample: &[u8], pts: i64) -> crate::Result<Vec<crate::video::DecodedFrame>> {
+        self.inner.decode(sample, pts)
+    }
+    fn flush(&mut self) -> Vec<crate::video::DecodedFrame> {
+        self.inner.flush()
+    }
+    fn reset(&mut self) {
+        self.inner.reset();
+    }
+    fn name(&self) -> &str {
+        self.inner.name()
+    }
+    fn intra_only(&self) -> bool {
+        self.inner.intra_only()
+    }
+    fn is_random_access(&self, sample: &[u8]) -> Option<bool> {
+        self.inner.is_random_access(sample)
+    }
+    fn is_disposable(&self, sample: &[u8]) -> bool {
+        self.inner.is_disposable(sample)
+    }
+    fn set_draft(&mut self, on: bool) {
+        self.inner.set_draft(on);
+    }
+    fn thread_limited(&self) -> bool {
+        self.inner.thread_limited()
+    }
+}
+
+/// The room for one more decoder, waited for here and never under a cache's lock: a thread that
+/// waits holding a cache lock cannot be asked to give its cache's decoders back, and two such
+/// threads wait on each other. Idle decoders are given back first ([`reclaim_decoders`] runs
+/// inside the wait).
+fn decoder_grant(max_wait: Option<Duration>) -> crate::Result<filmcraft_frame::memory::Grant> {
+    use filmcraft_frame::memory::{self, Class};
+    match max_wait {
+        Some(w) => memory::acquire_within(Class::Decoders, "video decoder", DECODER_BYTES, w),
+        None => memory::acquire(Class::Decoders, "video decoder", DECODER_BYTES),
+    }
+    .map_err(|e| CodecError::Decode(e.to_string()))
+}
+
+/// A decoder for `s` holding `grant` (made with [`decoder_grant`]).
+fn make_decoder_with(s: &dyn VideoSamples, grant: filmcraft_frame::memory::Grant) -> crate::Result<Box<dyn VideoDecoder>> {
+    let inner = s.make_decoder()?;
+    Ok(Box::new(Budgeted { inner, _grant: Some(grant) }))
+}
+
+/// A decoder for `s` under a memory grant it waits for (call with no cache lock held).
+fn make_decoder(s: &dyn VideoSamples, max_wait: Option<Duration>) -> crate::Result<Box<dyn VideoDecoder>> {
+    make_decoder_with(s, decoder_grant(max_wait)?)
+}
+
+/// A decoder for `s` under a grant that must be had NOW, for a caller that holds a cache's lock:
+/// `pre` (taken before the lock) if there is one, else room that is there already or that giving
+/// idle decoders back makes; never a wait.
+fn make_decoder_now(s: &dyn VideoSamples, pre: Option<filmcraft_frame::memory::Grant>) -> crate::Result<Box<dyn VideoDecoder>> {
+    use filmcraft_frame::memory::{self, Class};
+    let grant = match pre {
+        Some(g) => g,
+        None => memory::try_acquire(Class::Decoders, DECODER_BYTES)
+            .or_else(|| {
+                drop(Pool::global().reclaim());
+                memory::try_acquire(Class::Decoders, DECODER_BYTES)
+            })
+            .ok_or_else(|| CodecError::Decode("no room for another video decoder within the memory limit".into()))?,
+    };
+    let inner = s.make_decoder()?;
+    // The decoder an intra stream's cache keeps as its primary is only asked what the stream is;
+    // the frames are decoded by the spares ([`GopCache::intra_frame`]), each with a grant of its
+    // own, so the primary holds no room.
+    let grant = (!inner.intra_only()).then_some(grant);
+    Ok(Box::new(Budgeted { inner, _grant: grant }))
+}
+
+/// Give decoders back when the memory budget asks: every cache's spare intra decoders, and the
+/// decoder of each cache nobody has asked for lately.
+fn reclaim_decoders(class: filmcraft_frame::memory::Class, _bytes: u64) {
+    if class == filmcraft_frame::memory::Class::Decoders {
+        drop(Pool::global().reclaim());
+    }
+}
+
 struct State {
     decoder: Option<Box<dyn VideoDecoder>>,
     /// The decoder only produces intra pictures: frames decode independently and in parallel.
@@ -334,6 +434,14 @@ const RECENT: Duration = Duration::from_millis(500);
 /// layers plus the clips just left behind).
 const HARD_DECODERS: usize = 8;
 
+/// Idle intra decoders one cache keeps for its next parallel request (each is accounted for
+/// under [`DECODER_BYTES`], and is given back when another cache needs the room).
+const MAX_SPARE_DECODERS: usize = 4;
+
+/// A nested request (see [`GopCache::frame`]) already holds a decoder when it asks for another, so
+/// it waits only this long for room before it is refused instead of waiting on itself.
+const NESTED_DECODER_WAIT: Duration = Duration::from_secs(20);
+
 /// Base decoded frames all caches may hold together before idle ones give theirs up. Each cache also
 /// has its own budget, which alone let every clip on a timeline keep hundreds of MB of frames
 /// nobody was looking at.
@@ -362,6 +470,19 @@ pub fn clamp_frame_budgets(bytes: usize) -> (usize, usize) {
 /// so `CACHE_BUDGET` / `cache_budget_val` only diverges from 384 MiB when called with `< 1 GiB`.
 pub fn set_frame_budget(bytes: usize) {
     let (pool, per_cache) = clamp_frame_budgets(bytes);
+    let _guard = BUDGET_UPDATE.lock().unwrap_or_else(|e| e.into_inner());
+    GLOBAL_BUDGET.store(pool, Ordering::Relaxed);
+    CACHE_BUDGET.store(per_cache, Ordering::Relaxed);
+    let global = Pool::global();
+    global.budget_val.store(pool, Ordering::Relaxed);
+    global.cache_budget_val.store(per_cache, Ordering::Relaxed);
+}
+
+/// Set the decoded-frame budget from the process's memory limit: unlike [`set_frame_budget`] there
+/// is no floor, because a limit lower than the floor must lower the cache with it.
+pub fn limit_frame_budget(bytes: usize) {
+    let pool = bytes.max(16 << 20);
+    let per_cache = (((pool as u64).saturating_mul(3) / 8).min(384 << 20) as usize).max(8 << 20);
     let _guard = BUDGET_UPDATE.lock().unwrap_or_else(|e| e.into_inner());
     GLOBAL_BUDGET.store(pool, Ordering::Relaxed);
     CACHE_BUDGET.store(per_cache, Ordering::Relaxed);
@@ -443,9 +564,28 @@ impl Pool {
         POOL.get_or_init(|| {
             let p = Pool::new(MAX_LIVE_DECODERS, IDLE, active_frame_budget()).tiered(RECENT, HARD_DECODERS);
             p.cache_budget_val.store(CACHE_BUDGET.load(Ordering::Relaxed), Ordering::Relaxed);
+            filmcraft_frame::memory::register_reclaimer(reclaim_decoders);
             Arc::new(p)
         })
         .clone()
+    }
+
+    /// Take the spare decoders of every cache, and the decoder of each cache idle for `recent`.
+    /// Caches in use (locked) are left alone. The caller drops them with no cache lock held.
+    #[must_use = "drop the released decoders with no cache lock held"]
+    fn reclaim(&self) -> Vec<Box<dyn VideoDecoder>> {
+        let all: Vec<Arc<Shared>> = self.caches.lock().unwrap_or_else(PoisonError::into_inner).iter().filter_map(Weak::upgrade).collect();
+        let mut released = Vec::new();
+        for c in all {
+            if let Some(mut st) = try_state(&c) {
+                if st.last_used.elapsed() >= self.recent {
+                    released.extend(st.release_decoder(self));
+                } else {
+                    released.append(&mut st.spare);
+                }
+            }
+        }
+        released
     }
 
     fn register(&self, c: &Arc<Shared>) {
@@ -965,6 +1105,14 @@ impl GopCache {
         r
     }
 
+    /// Whether a request now may have to make a decoder: the cache has none (nor an idle intra
+    /// one to take), or the one it has was made for thumbnails and a monitor wants a full one.
+    fn wants_decoder(&self, background: bool) -> bool {
+        let st = self.shared.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let none = st.decoder.is_none();
+        none || (!background && st.decoder.as_ref().is_some_and(|d| d.thread_limited()))
+    }
+
     /// The cached or decoded frame for [`Self::frame_late`] and [`Self::frame_late_unturned`], raw
     /// when it still waits for [`Self::finish`]. The cache's lock is released when this returns.
     fn frame_late_locked(&self, s: &dyn VideoSamples, target: i64, late_before: Option<i64>) -> crate::Result<Taken> {
@@ -976,10 +1124,14 @@ impl GopCache {
             return self.private_frame(s, i, want_pts, n);
         }
         let draft = filmcraft_media::cancel::draft();
+        let background_now = filmcraft_media::cancel::background();
         // Idle caches' decoders released below. Declared before the lock guard, so it is dropped
         // after the guard on every return path: dropping a decoder can block (a hardware session
         // waits for its frames in flight) and must not hold this cache's lock.
         let mut released: Vec<Box<dyn VideoDecoder>> = Vec::new();
+        // The room for the decoder this request may need is waited for BEFORE the lock (see
+        // [`decoder_grant`]); a request that finds a decoder or a cached frame drops it again.
+        let pre = if self.wants_decoder(background_now) { Some(decoder_grant(None)?) } else { None };
         let mut st = self.shared.state.lock().unwrap_or_else(PoisonError::into_inner);
         let _decoding = DecodingGuard::enter(me);
         st.last_used = Instant::now();
@@ -1002,7 +1154,7 @@ impl GopCache {
             released.extend(st.release_decoder(&self.shared.pool));
         }
         if st.decoder.is_none() {
-            let d = s.make_decoder()?;
+            let d = make_decoder_now(s, pre)?;
             st.intra = d.intra_only();
             st.decoder = Some(d);
             st.next = usize::MAX;
@@ -1107,7 +1259,7 @@ impl GopCache {
     /// A nested request (see [`Self::frame`]): decode from the sync sample with a fresh decoder,
     /// without touching the shared state.
     fn private_frame(&self, s: &dyn VideoSamples, i: usize, want_pts: i64, n: usize) -> crate::Result<Taken> {
-        let mut d = s.make_decoder()?;
+        let mut d = make_decoder(s, Some(NESTED_DECODER_WAIT))?;
         let mut next = usize::MAX;
         let out = Self::decode_to(s, d.as_mut(), &mut next, i, want_pts, n)?;
         let picture = out.into_iter().filter(|p| p.pts <= want_pts).max_by_key(|p| p.pts).ok_or_else(|| CodecError::Decode("frame not produced".into()))?;
@@ -1173,7 +1325,7 @@ impl GopCache {
         drop(st);
         let mut dec = match spare {
             Some(d) => d,
-            None => s.make_decoder()?,
+            None => make_decoder(s, None)?,
         };
         let res = s.read(i).and_then(|data| {
             DECODED.fetch_add(1, Ordering::Relaxed);
@@ -1181,7 +1333,7 @@ impl GopCache {
         });
         let res = res.inspect(|out| count_frames(out));
         let mut st = self.shared.state.lock().unwrap_or_else(PoisonError::into_inner);
-        if st.spare.len() < 16 {
+        if st.spare.len() < MAX_SPARE_DECODERS {
             st.spare.push(dec);
         }
         // cached raw: the request that takes a frame crops and turns it off the lock, or leaves

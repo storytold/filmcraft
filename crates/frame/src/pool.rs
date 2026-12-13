@@ -21,6 +21,18 @@ use crate::{PixelData, VideoFrame};
 /// Bytes of idle buffers kept per sample type; a buffer that does not fit is freed.
 const MAX_BYTES: usize = 192 << 20;
 
+/// [`MAX_BYTES`], lowered to a share of the process's memory limit ([`crate::memory`]).
+fn max_bytes() -> usize {
+    let share = usize::try_from(crate::memory::pool() / 32).unwrap_or(usize::MAX);
+    MAX_BYTES.min(share)
+}
+
+/// [`F32_MAX_BYTES`], lowered to a share of the process's memory limit.
+fn f32_max_bytes() -> usize {
+    let share = usize::try_from(crate::memory::pool() / 16).unwrap_or(usize::MAX);
+    F32_MAX_BYTES.min(share)
+}
+
 /// Smaller buffers are not worth keeping (the allocator recycles those well).
 const MIN_BYTES: usize = 64 << 10;
 
@@ -88,7 +100,7 @@ fn take<T>(shelf: &Mutex<Shelf<T>>, len: usize) -> Vec<T> {
 fn give<T>(shelf: &Mutex<Shelf<T>>, plane: Arc<Vec<T>>) {
     // a plane something else still shows (a monitor, a GPU upload in flight) is theirs
     if let Ok(b) = Arc::try_unwrap(plane) {
-        shelf.lock().unwrap_or_else(PoisonError::into_inner).give(b, MAX_BYTES);
+        shelf.lock().unwrap_or_else(PoisonError::into_inner).give(b, max_bytes());
     }
 }
 
@@ -124,7 +136,7 @@ pub fn recycle_f32(buf: Vec<f32>) {
     }
     let mut idle = F32.lock().unwrap_or_else(PoisonError::into_inner);
     let held: usize = idle.iter().map(|b| b.len().saturating_mul(4)).sum();
-    if held.saturating_add(bytes) <= F32_MAX_BYTES {
+    if held.saturating_add(bytes) <= f32_max_bytes() {
         idle.push(buf);
     }
 }

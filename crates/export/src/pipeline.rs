@@ -189,7 +189,33 @@ impl Drop for Pipeline {
     }
 }
 
+/// Bytes one frame being drawn holds at once: its decoded sources, the working-format
+/// intermediates of its layers and effects, and the read-back. Measured on 4K ProRes cuts, four
+/// frames at a time held 2.9 GB more than one (about 0.5 GB each at 3840x2160, 60 bytes a pixel)
+/// on the GPU; the CPU renderer holds float pictures for every layer, twice that. HDR output keeps
+/// float working pictures, half as much again.
+pub(crate) fn frame_working_bytes(w: u32, h: u32, hdr: bool, gpu: bool) -> u64 {
+    let per_pixel: u64 = if gpu { 64 } else { 128 };
+    let per_pixel = if hdr { per_pixel * 3 / 2 } else { per_pixel };
+    u64::from(w).saturating_mul(u64::from(h)).saturating_mul(per_pixel)
+}
+
+/// How many frames of this size may be drawn at once inside the process's memory limit
+/// ([`filmcraft_frame::memory`]): its frame share over what one holds, never below one.
+pub(crate) fn frames_that_fit(w: u32, h: u32, hdr: bool, gpu: bool) -> i64 {
+    frames_in(filmcraft_frame::memory::class_budget(filmcraft_frame::memory::Class::Frames), w, h, hdr, gpu)
+}
+
+/// [`frames_that_fit`] in `budget` bytes.
+pub(crate) fn frames_in(budget: u64, w: u32, h: u32, hdr: bool, gpu: bool) -> i64 {
+    i64::try_from(budget / frame_working_bytes(w, h, hdr, gpu).max(1)).unwrap_or(i64::MAX).max(1)
+}
+
 impl Pipeline {
+    /// Whether frames are drawn through a GPU renderer pool (their working memory differs).
+    pub(crate) fn has_gpu_renderer(&self) -> bool {
+        self.renderer.is_some()
+    }
     /// Bound outer frame tasks before spawning them, not inside a Rayon job. A renderer can
     /// invoke nested parallel decoding/conversion; those joins may steal another frame task.
     /// With at most one active batch and no more tasks than the initial renderer capacity,
@@ -202,7 +228,7 @@ impl Pipeline {
     }
 
     pub(crate) fn render_batch_limit(&self, requested: i64) -> i64 {
-        let requested = requested.max(1);
+        let requested = requested.min(frames_that_fit(self.w, self.h, self.hdr_out, self.renderer.is_some())).max(1);
         self.renderer.as_ref().map_or(requested, |pool| requested.min(i64::try_from(pool.capacity).unwrap_or(i64::MAX)))
     }
 
@@ -236,7 +262,8 @@ impl Pipeline {
         } else {
             // Four renderers: as fast as one per worker (measured on 16 threads, where more only
             // contend for memory bandwidth in the read-back), with a quarter of the GPU memory.
-            let count = rayon::current_num_threads().clamp(2, 4);
+            let fit = usize::try_from(frames_that_fit(w, h, hdr_out, true)).unwrap_or(usize::MAX);
+            let count = rayon::current_num_threads().clamp(2, 4).min(fit);
             let mut list = Vec::with_capacity(count);
             for _ in 0..count {
                 if let Some(r) = take_frame_renderer() {
@@ -648,6 +675,23 @@ fn limit_px(c: &mut [f32; 3], lo: f32, hi: f32) {
 #[cfg(test)]
 mod overlay_budget_tests {
     use super::*;
+
+    #[test]
+    fn the_frames_drawn_at_once_follow_the_memory_they_may_hold() {
+        let (w, h) = (3840, 2160);
+        // 4K on the GPU holds about half a gigabyte a frame
+        assert_eq!(frame_working_bytes(w, h, false, true), u64::from(w) * u64::from(h) * 64);
+        assert_eq!(frames_in(2 << 30, w, h, false, true), 4);
+        // the CPU renderer holds float pictures for every layer: half as many
+        assert_eq!(frames_in(2 << 30, w, h, false, false), 2);
+        // HDR output keeps float working pictures
+        assert!(frames_in(2 << 30, w, h, true, true) < 4);
+        // a budget below one frame still draws one, never none
+        assert_eq!(frames_in(1 << 20, w, h, false, true), 1);
+        assert_eq!(frames_in(0, w, h, false, true), 1);
+        // a small picture is not held back
+        assert!(frames_in(2 << 30, 640, 360, false, true) >= 16);
+    }
 
     #[test]
     fn overlay_pixel_budget_is_checked_without_overflow() {

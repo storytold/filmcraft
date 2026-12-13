@@ -38,6 +38,9 @@ mod annexb;
 mod biplanar;
 pub mod display_color;
 #[cfg(target_os = "macos")]
+#[allow(unsafe_code)]
+pub mod footprint;
+#[cfg(target_os = "macos")]
 pub mod hardware_encode;
 pub mod hybrid;
 #[cfg(target_os = "windows")]
@@ -81,7 +84,9 @@ pub fn register() -> Availability {
             let budget = memory::default_frame_budget_for_ram(total_bytes);
             let gib = total_bytes as f64 / (1024.0 * 1024.0 * 1024.0);
             log::info!("System RAM: {:.1} GiB, configured GOP frame budget: {} MB", gib, budget >> 20);
-            filmcraft_codecs::set_frame_budget(budget);
+            // never above the process's memory limit's share (`filmcraft_frame::memory`)
+            let share = usize::try_from(filmcraft_frame::memory::cache_budget()).unwrap_or(usize::MAX);
+            filmcraft_codecs::limit_frame_budget(budget.min(share));
         }
     });
 

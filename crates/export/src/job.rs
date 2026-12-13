@@ -88,6 +88,12 @@ pub const INTERLEAVE: i64 = 16;
 /// the one being rendered), see [`overlap_batch`].
 pub const IN_FLIGHT_BUDGET: u64 = 1 << 29;
 
+/// [`IN_FLIGHT_BUDGET`], lowered to the process's memory limit's share for rendered batches
+/// ([`filmcraft_frame::memory::batch_budget`]).
+pub(crate) fn in_flight_budget() -> u64 {
+    IN_FLIGHT_BUDGET.min(filmcraft_frame::memory::batch_budget())
+}
+
 /// One rendered picture: straight RGBA8, or the encoded R'G'B' floats ([`Pipeline::frame`]).
 type Frame = (Vec<u8>, Vec<f32>);
 
@@ -122,7 +128,18 @@ struct Ahead {
 /// must be rendered again.
 /// `prepare` (the encoder's [`VideoEncoder::prepare_ahead`]) then works on each frame, numbered
 /// from `f0` like [`EncoderFrame::index`].
-fn render_batch(pipe: &Pipeline, f: i64, end: i64, sources: &dyn SourceProvider, prepare: Option<&PrepareAhead>, f0: i64) -> Option<Vec<Frame>> {
+fn render_batch(pipe: &Pipeline, f: i64, end: i64, sources: &dyn SourceProvider, prepare: Option<&PrepareAhead>, f0: i64) -> Result<Option<Vec<Frame>>> {
+    // The frames drawn at once hold their working memory under one grant of the process's memory
+    // budget: the batch is already cut to what fits ([`Pipeline::render_batch_limit`]), so this
+    // waits only for another export of the same process, and is refused rather than grown past
+    // the limit.
+    let drawn = u64::try_from(end.saturating_sub(f).max(1)).unwrap_or(1);
+    let _working = filmcraft_frame::memory::acquire(
+        filmcraft_frame::memory::Class::Frames,
+        "export frames",
+        drawn.saturating_mul(crate::pipeline::frame_working_bytes(pipe.w, pipe.h, pipe.hdr_out, pipe.has_gpu_renderer())),
+    )
+    .map_err(|e| ExportError::Encode(e.to_string()))?;
     let pending = AtomicBool::new(false);
     let frames: Vec<Frame> = (f..end)
         .into_par_iter()
@@ -138,7 +155,7 @@ fn render_batch(pipe: &Pipeline, f: i64, end: i64, sources: &dyn SourceProvider,
             frame
         })
         .collect();
-    (!pending.load(Ordering::Relaxed)).then_some(frames)
+    Ok((!pending.load(Ordering::Relaxed)).then_some(frames))
 }
 
 /// What encoding a batch came to.
@@ -357,7 +374,7 @@ impl Exporter {
             next: f0,
             batch: rayon::current_num_threads().clamp(2, 16) as i64,
             overlap: true,
-            budget: IN_FLIGHT_BUDGET,
+            budget: in_flight_budget(),
             ahead: None,
             overlapped_steps: 0,
             brand,
@@ -690,7 +707,7 @@ impl Exporter {
             _ => {
                 let (f, end) = (self.next, self.next.saturating_add(self.batch_len()).min(self.f1));
                 let pipe = &self.pipe;
-                match timed(Stage::Render, || render_batch(pipe, f, end, sources, prepare.as_ref(), f0)) {
+                match timed(Stage::Render, || render_batch(pipe, f, end, sources, prepare.as_ref(), f0))? {
                     Some(frames) => (f, frames),
                     None => return Ok(Step::Pending),
                 }
@@ -714,7 +731,7 @@ impl Exporter {
             };
         };
         let pipe = self.pipe.clone();
-        let mut slot: Option<std::thread::Result<Option<Vec<Frame>>>> = None;
+        let mut slot: Option<std::thread::Result<Result<Option<Vec<Frame>>>>> = None;
         let mut encode_done: Option<web_time::Instant> = None;
         let encoded = rayon::in_place_scope(|s| {
             s.spawn(|_| {
@@ -735,9 +752,10 @@ impl Exporter {
                 progress.done.fetch_add((end - f) as u64, Ordering::Relaxed);
                 self.next = end;
                 match slot {
-                    Some(Ok(Some(frames))) => self.ahead = Some(Ahead { first: a, frames }),
+                    Some(Ok(Ok(Some(frames)))) => self.ahead = Some(Ahead { first: a, frames }),
                     // a source was not ready: the next step renders this batch again
-                    Some(Ok(None)) | None => {}
+                    Some(Ok(Ok(None))) | None => {}
+                    Some(Ok(Err(refused))) => return Err(refused),
                     Some(Err(_)) => return Err(ExportError::Encode("internal error while rendering a frame (the panic was logged by the panic hook)".into())),
                 }
                 Ok(Step::Progress)
