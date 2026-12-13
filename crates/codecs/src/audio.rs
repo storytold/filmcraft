@@ -244,6 +244,12 @@ impl PacketDecoder {
         self.inner = Inner::Aac { dec: Box::new(dec), asc: asc.to_vec() };
         Ok(())
     }
+    /// Decode one ADTS frame ([`adts_split`]) with the configuration its header names.
+    pub fn decode_adts(&mut self, frame: &[u8], ts: u64) -> Result<Vec<Vec<f32>>> {
+        let (asc, payload) = adts_split(frame).ok_or_else(|| CodecError::Decode("bad ADTS frame".into()))?;
+        self.ensure_aac(&asc)?;
+        self.decode(payload, ts)
+    }
     /// AC-3 and E-AC-3 (ATSC A/52, Annex E).
     pub fn ac3() -> Result<Self> {
         Ok(Self { inner: Inner::Ac3(Box::new(craft_audio::ac3::Decoder::new())), channels: 0 })
@@ -383,6 +389,9 @@ pub fn mpeg_audio_layer(frame: &[u8]) -> Option<u8> {
 pub fn aac_output_rate<'a>(asc: &[u8], first_units: impl IntoIterator<Item = &'a [u8]>) -> Option<u32> {
     craft_audio::aac::output_rate(asc, first_units)
 }
+
+/// Most bytes read from one AAC access unit when probing for HE-AAC at open (8 channels × 6144 bits).
+pub(crate) const MAX_AAC_PROBE_UNIT: usize = 8 * 6144 / 8;
 
 /// Whether [`PacketDecoder::aac`] decodes the SBR high band of an AAC core at `core` Hz to play
 /// it at `rate` (HE-AAC).

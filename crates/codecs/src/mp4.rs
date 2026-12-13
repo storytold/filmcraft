@@ -13,13 +13,10 @@ use filmcraft_isobmff::{ByteSource, CleanAperture, CodecConfig, Mp4File, Sample,
 use filmcraft_media::{AudioStreamInfo, FrameRequest, MediaError, MediaInfo, MediaKind, MediaSource, SharedSource, VideoStreamInfo};
 use filmcraft_time::{FrameRate, Tick};
 
-use crate::audio::{PacketDecoder, decode_pcm};
+use crate::audio::{MAX_AAC_PROBE_UNIT, PacketDecoder, decode_pcm};
 use crate::gop::{GopCache, VideoSamples};
 use crate::video::VideoDecoder;
 use crate::{CodecError, make_video_decoder};
-
-/// Most bytes read from one AAC access unit when probing for HE-AAC at open (8 channels × 6144 bits).
-const MAX_AAC_PROBE_UNIT: usize = 8 * 6144 / 8;
 
 struct DecodedAudioPacket {
     samples: Vec<Vec<f32>>,
