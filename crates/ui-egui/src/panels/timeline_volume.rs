@@ -30,6 +30,13 @@ pub fn gain_at(it: &TrackItem, t: Tick) -> f32 {
     }
 }
 
+/// Evaluate unanimated gain once per visible waveform. For animated
+/// volume, preserve source-time mapping, interpolation and bypass rules.
+pub(super) fn waveform_gain(it: &TrackItem) -> impl Fn(Tick) -> f32 + '_ {
+    let constant = level(it).is_none_or(|p| p.keyframes.is_empty()).then(|| gain_at(it, it.start));
+    move |t| constant.unwrap_or_else(|| gain_at(it, t))
+}
+
 /// Timeline time of media time `m`, the inverse of [`TrackItem::moving_source_time_at`].
 fn timeline_time(it: &TrackItem, m: Tick) -> Tick {
     let rel = if it.reverse { it.source_out().0.saturating_sub(1).saturating_sub(m.0) } else { m.0.saturating_sub(it.source_in.0) };
@@ -57,10 +64,19 @@ fn shown_keys(it: &TrackItem) -> impl Iterator<Item = (Tick, &filmcraft_project:
 /// keyframes otherwise. The keys sit at the timeline times their media times play at; keys trimmed off the clip are
 /// not shown. `None` for a clip without a Volume effect.
 pub(super) fn clip_line(it: &TrackItem) -> Option<LineData> {
-    level(it)?;
+    let param = level(it)?;
     let end = Tick(it.start.0.saturating_add(it.duration.0.max(0)));
+    // Two endpoints exactly describe a constant level. Check the source
+    // curve, since keys outside the trim can still shape the visible line.
+    if param.keyframes.is_empty() {
+        let y = position(level_at(it, it.start));
+        let mut points = vec![(it.start, y)];
+        if end != it.start {
+            points.push((end, y));
+        }
+        return Some(LineData { points, keys: Vec::new(), name: None, key: format!("timeline.clip.{}.volume", it.id.0) });
+    }
     let keys: Vec<ValueKey> = shown_keys(it).map(|(t, k)| ValueKey::new(t, position(k.value.as_f64().unwrap_or(0.0)))).collect();
-    // a level that is not animated has no keys: the clip's two ends make its flat line
     let mut anchors = vec![it.start, end];
     anchors.extend(keys.iter().map(|k| k.at));
     let points = sampled(anchors, |t| position(level_at(it, t)));
@@ -121,6 +137,22 @@ mod tests {
     }
 
     #[test]
+    fn a_flat_volume_uses_two_points_but_trimmed_curves_keep_their_shape() {
+        let mut it = clip(1.0, false);
+        let line = clip_line(&it).unwrap();
+        assert_eq!(line.points, vec![(it.start, position(0.0)), (it.end(), position(0.0))]);
+        let param = it.effect_mut("volume").unwrap().param_mut("level").unwrap();
+        param.put_keyframe(Tick(0), filmcraft_project::ParamValue::Float(-12.0));
+        param.put_keyframe(Tick(5000), filmcraft_project::ParamValue::Float(0.0));
+        let curve = clip_line(&it).unwrap();
+        assert!(curve.keys.is_empty());
+        assert!(curve.points.len() > 2);
+        for (t, y) in curve.points {
+            assert_eq!(y, position(level_at(&it, t)));
+        }
+    }
+
+    #[test]
     fn damaged_keyframe_times_do_not_panic() {
         for (speed, reverse) in [(1.0, false), (1e-12, true), (f64::NAN, false), (-3.0, true)] {
             let mut it = clip(speed, reverse);
@@ -151,8 +183,24 @@ mod tests {
     }
 
     #[test]
+    fn sampled_waveform_matches_animated_volume_at_each_position() {
+        for reverse in [false, true] {
+            let mut it = clip(1.0, reverse);
+            let level = it.effect_mut("volume").unwrap().param_mut("level").unwrap();
+            level.put_keyframe(Tick(500), filmcraft_project::ParamValue::Float(-18.0));
+            level.put_keyframe(Tick(3500), filmcraft_project::ParamValue::Float(0.0));
+            let sample = waveform_gain(&it);
+            assert_ne!(sample(Tick(1000)), sample(Tick(4999)));
+            for time in [1000, 1500, 3000, 4999] {
+                assert_eq!(sample(Tick(time)), gain_at(&it, Tick(time)));
+            }
+        }
+    }
+
+    #[test]
     fn the_waveform_gain_is_the_volume_that_plays() {
         let mut it = clip(1.0, false);
+        assert_eq!(waveform_gain(&it)(Tick(2_000)), gain_at(&it, Tick(2_000)));
         assert_eq!(gain_at(&it, Tick(2_000)), 1.0);
         let e = it.effect_mut("volume").unwrap();
         e.param_mut("level").unwrap().value = filmcraft_project::ParamValue::Float(-6.0);

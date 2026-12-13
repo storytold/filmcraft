@@ -504,7 +504,7 @@ fn custom_color_dialogs_do_not_follow_a_different_project_or_saved_ui_state() {
     d.right_marker(marker, false);
     d.click("timeline.markerMenu.properties");
     d.click("markerProperties.addColor");
-    d.exec("file.openDemoProject", json!({}));
+    d.exec("file.openDemoProject", json!({"force": true}));
     d.frames(2);
     assert!(d.app().ui.marker_properties.is_none());
     assert!(!dialog_open(&d, "markerColor"));
@@ -518,7 +518,7 @@ fn custom_color_dialogs_do_not_follow_a_different_project_or_saved_ui_state() {
     let saved_ui = serde_json::to_value(&d.app().ui).unwrap();
     assert!(saved_ui.get("custom_label_color").is_none());
     assert!(saved_ui.get("marker_properties").is_none());
-    d.exec("file.openDemoProject", json!({}));
+    d.exec("file.openDemoProject", json!({"force": true}));
     d.frames(2);
     assert!(!dialog_open(&d, "labelColor"));
     assert!(d.app().session.project.custom_colors.is_empty());
@@ -802,7 +802,7 @@ fn native_marker_color_preview_cancel_and_undo_preserve_project_ownership() {
     d.click("timeline.markerMenu.properties");
     d.click("markerProperties.addColor");
     d.frames(3); // the editor opens the system panel itself, as production's did
-    d.exec("file.openDemoProject", json!({}));
+    d.exec("file.openDemoProject", json!({"force": true}));
     d.frames(3);
     assert_eq!(probe.drops.get(), 4, "switching projects releases the native picker");
     assert!(d.app().ui.marker_properties.is_none());
@@ -1257,6 +1257,27 @@ fn ctrl_x_cuts_clips() {
     d.clipboard_shortcut(egui::Event::Cut, egui::Modifiers::COMMAND);
     assert!(!d.app().session.state.clipboard.is_empty());
     assert!(d.app().session.active_sequence().unwrap().find_item(first.id).is_none(), "the cut clip leaves the timeline");
+}
+
+/// The width field and footer stay the same distance apart as the aspect ratio changes.
+#[test]
+fn sequence_settings_hold_width_while_editing_dimensions() {
+    let mut d = Driver::demo();
+    d.ok("ui.menu.invoke", json!({"id": "sequence.settings"}));
+    d.frames(10);
+    let span = |d: &mut Driver| {
+        let left = keyed(d, "sequenceSettings.width")["rect"][0].as_f64().unwrap();
+        let right = keyed(d, "sequenceSettings.cancel")["rect"][0].as_f64().unwrap();
+        right - left
+    };
+    let initial = span(&mut d);
+    for (field, value) in [("width", 1), ("width", 1234), ("height", 1), ("height", 720), ("width", 1280)] {
+        d.ok("ui.dialog.set", json!({"dialog":"top", "field":field, "value":value}));
+        d.frames(5);
+        let current = span(&mut d);
+        assert!((current - initial).abs() <= 1.0, "{field}={value}: {initial} to {current}");
+    }
+    d.click("sequenceSettings.cancel");
 }
 
 /// OK applies the dialog in one undo step: a new timebase (29.97 starts on drop-frame timecode), a

@@ -1,11 +1,13 @@
-//! The Text panel: Transcript / Captions / Graphics tabs. The Graphics tab lists the text of every
+//! The Text panel: Transcript / Captions / Graphics / Search tabs. The Graphics tab lists the text of every
 //! text layer in the sequence's graphics (#1487), with a search; clicking an entry goes to its clip
 //! and selects the layer, and the text edits in place (`graphics.set`). The Captions tab lists the caption
 //! segments of a caption track with editable in/out timecodes and text, a toolbar (add, split,
 //! merge, delete), track choice and the track style. Every edit dispatches a `captions.*` engine
 //! command; every widget registers an automation id (`text.*`). The Transcript tab shows the
 //! sequence transcript as speaker paragraphs of clickable words (click, Shift+click to extend);
-//! the selection marks In/Out and can be extracted or lifted (`transcript.*` commands).
+//! the selection marks In/Out and can be extracted or lifted (`transcript.*` commands). The Search
+//! tab finds spoken words in every transcribed source of the project, used in a sequence or not, and
+//! opens a result in the Source monitor (`transcript.search` with `scope: project`).
 
 use egui::Rect;
 use filmcraft_time::{TimeDisplay, format_time};
@@ -15,15 +17,22 @@ use crate::FilmcraftApp;
 
 mod captions;
 mod graphics;
+pub(crate) mod search;
 pub(crate) mod transcript;
 
 /// The Text panel's engine commands that take a range or a file, which no key can bind: the transcript strip's
-/// Extract and Lift and the Captions tab's Import Captions.
-pub(crate) const PANEL_COMMANDS: &[&str] = &["transcript.extract", "transcript.lift", "captions.import"];
+/// Extract, Lift and Export Transcript and the Captions tab's Import Captions.
+pub(crate) const PANEL_COMMANDS: &[&str] = &["transcript.extract", "transcript.lift", "captions.import", "transcript.export"];
 
 /// The transcript strip's commands and their glyphs, as production drew the strip.
-pub(crate) const TRANSCRIPT_GLYPHS: &[(&str, &str)] =
-    &[("transcript.extract", "razor"), ("transcript.lift", "trash"), ("transcript.removeFillers", "link"), ("transcript.createCaptions", "captions")];
+pub(crate) const TRANSCRIPT_GLYPHS: &[(&str, &str)] = &[
+    ("transcript.extract", "razor"),
+    ("transcript.lift", "trash"),
+    ("transcript.removeFillers", "link"),
+    ("transcript.removePauses", "pause"),
+    ("transcript.createCaptions", "captions"),
+    ("transcript.export", "export"),
+];
 
 /// The Captions tab's tool commands and their glyphs, as production drew its tool row.
 pub(crate) const CAPTION_GLYPHS: &[(&str, &str)] =
@@ -34,6 +43,7 @@ enum TextTab {
     Transcript,
     Captions,
     Graphics,
+    Search,
 }
 
 impl TextTab {
@@ -42,20 +52,22 @@ impl TextTab {
             Self::Transcript => "Transcript",
             Self::Captions => "Captions",
             Self::Graphics => "Graphics",
+            Self::Search => "Search",
         }
     }
 }
 
-/// The tab a saved name stands for; anything but Transcript and Captions is Graphics.
+/// The tab a saved name stands for; anything but Transcript, Captions and Search is Graphics.
 fn tab_of(name: &str) -> TextTab {
     match name {
         "Transcript" => TextTab::Transcript,
         "Captions" => TextTab::Captions,
+        "Search" => TextTab::Search,
         _ => TextTab::Graphics,
     }
 }
 
-const TEXT_TABS: [TextTab; 3] = [TextTab::Transcript, TextTab::Captions, TextTab::Graphics];
+const TEXT_TABS: [TextTab; 4] = [TextTab::Transcript, TextTab::Captions, TextTab::Graphics, TextTab::Search];
 
 struct TextTabs;
 
@@ -98,6 +110,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
                             TextTab::Transcript => tl!("Transcript"),
                             TextTab::Captions => tl!("Captions"),
                             TextTab::Graphics => tl!("Graphics"),
+                            TextTab::Search => tl!("Search"),
                         };
                         Tab::new(label.to_string()).automation_key(format!("text.tab.{}", tab.name()))
                     })
@@ -116,6 +129,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
             TextTab::Captions => captions::show(app, ui, body),
             TextTab::Transcript => transcript::show(app, ui, body),
             TextTab::Graphics => graphics::show(app, ui, body),
+            TextTab::Search => search::show(app, ui, body),
         }
     });
 }

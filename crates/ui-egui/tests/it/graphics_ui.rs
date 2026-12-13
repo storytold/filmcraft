@@ -624,7 +624,7 @@ fn a_text_property_change_applies_to_every_selected_text_clip() {
     // Font: picking a family in the drop-down sets it on every selected text clip. The drop-down
     // lists the framework's font catalog once its scan is done; the family is one it lists that
     // titles can draw as well (`filmcraft_text`), so it holds on any machine's fonts and with or
-    // without the craft-fonts build input, whose families only `filmcraft_text` has.
+    // without the craft-fonts build input.
     let catalog = craft::font_catalog::Catalog::global();
     d.wait_until("the font catalog's scan", |_| catalog.is_ready());
     let drawn: Vec<String> = filmcraft_text::picker_families().into_iter().map(|(f, _)| f).collect();

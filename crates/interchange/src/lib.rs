@@ -112,9 +112,13 @@ pub enum Format {
     Aaf,
     /// OMF Interchange 2.0 (Bento container).
     Omf,
+    /// Premiere Pro project (`.prproj`: gzip-compressed XML), read through `craft-prproj`. Found by
+    /// its extension. Import only: it is not in [`Format::ALL`], and [`export`] refuses it.
+    Prproj,
 }
 
 impl Format {
+    /// The formats FilmCraft both imports and exports. [`Format::Prproj`] is import only.
     pub const ALL: [Format; 6] = [Format::Edl, Format::Fcp7Xml, Format::Fcpxml, Format::Otio, Format::Aaf, Format::Omf];
 
     pub fn name(self) -> &'static str {
@@ -125,6 +129,7 @@ impl Format {
             Format::Otio => "OpenTimelineIO",
             Format::Aaf => "AAF",
             Format::Omf => "OMF",
+            Format::Prproj => "Premiere Pro project",
         }
     }
 
@@ -137,6 +142,7 @@ impl Format {
             Format::Otio => "otio",
             Format::Aaf => "aaf",
             Format::Omf => "omf",
+            Format::Prproj => "prproj",
         }
     }
 
@@ -150,6 +156,7 @@ impl Format {
             "otio" => Some(Format::Otio),
             "aaf" => Some(Format::Aaf),
             "omf" | "omfi" => Some(Format::Omf),
+            "prproj" => Some(Format::Prproj),
             _ => None,
         }
     }
@@ -157,6 +164,11 @@ impl Format {
 
 /// Sniff the format of a document from its bytes, using the file extension as a hint.
 pub fn detect(bytes: &[u8], extension: Option<&str>) -> Option<Format> {
+    // Premiere saves gzip-compressed XML that nothing else here reads, so the name decides; a damaged
+    // file then gets the Premiere reader's parse error, not "unsupported".
+    if extension.and_then(Format::from_extension) == Some(Format::Prproj) {
+        return Some(Format::Prproj);
+    }
     if aaf::sniff(bytes) {
         return Some(Format::Aaf);
     }
@@ -333,6 +345,13 @@ pub fn import_with(bytes: &[u8], format: Format, opts: &ImportOptions) -> Result
         }
         return Ok((imported, report));
     }
+    if format == Format::Prproj {
+        // gzip or plain XML: `craft-prproj` takes the bytes as they are on disk.
+        let mut report = Report::default();
+        let mut imported = timeline_model::import_prproj(bytes, opts, &mut report)?;
+        finish_import(&mut imported, &mut report)?;
+        return Ok((imported, report));
+    }
     let text = decode_text(bytes);
     let mut report = Report::default();
     let imported = match format {
@@ -341,10 +360,98 @@ pub fn import_with(bytes: &[u8], format: Format, opts: &ImportOptions) -> Result
         Format::Fcpxml => timeline_model::import_fcpxml(&text, opts, &mut report)?,
         Format::Otio => timeline_model::import_otio(&text, opts, &mut report)?,
         Format::Aaf | Format::Omf => return Err(Error::Other("AAF / OMF are binary documents".into())),
+        Format::Prproj => return Err(Error::Other("Premiere Pro projects are binary documents".into())),
     };
     let mut imported = imported;
-    bound_start_timecodes(&mut imported, &mut report);
+    finish_import(&mut imported, &mut report)?;
     Ok((imported, report))
+}
+
+/// The last step of every import ([`import_with`], [`aaf::import`], [`omf::import`]): bound what
+/// the frame arithmetic can't hold ([`bound_start_timecodes`]), then keep every sequence within the
+/// time range a saved project can be opened with ([`bound_sequence_times`]).
+pub(crate) fn finish_import(imported: &mut Imported, report: &mut Report) -> Result<()> {
+    bound_start_timecodes(imported, report);
+    bound_sequence_times(imported, report)
+}
+
+/// Project load refuses a sequence that fails `Sequence::check_bounds`, so an imported clip past
+/// the supported time range (an FCPXML `offset` of 10 000 000 s) was saved into a project that no
+/// longer opened (#2786). Repaired here, with a warning, as other out-of-range values are: marks
+/// and a work area outside the range are cleared, a clip, transition or caption that runs past it
+/// is shortened to end there, and one that starts outside it is left out (with the transitions into
+/// and out of it). A sequence that still fails the check (its settings: the host decides about
+/// those) refuses the import.
+pub(crate) fn bound_sequence_times(imported: &mut Imported, report: &mut Report) -> Result<()> {
+    use filmcraft_project::bounded_time_range as bounded;
+    // Shortened to end at Tick::MAX if it starts inside the range; None to leave it out.
+    let fit = |start: Tick, duration: Tick| -> Option<Tick> {
+        if bounded(start, duration) {
+            Some(duration)
+        } else if bounded(start, Tick::ZERO) && duration > Tick::ZERO {
+            let room = Tick(Tick::MAX.0.saturating_sub(start.0));
+            (room > Tick::ZERO).then_some(room)
+        } else {
+            None
+        }
+    };
+    for item in imported.project.items.values_mut() {
+        let name = item.name.clone();
+        let Some(seq) = item.as_sequence_mut() else { continue };
+        let mut changed = 0usize;
+        for mark in [&mut seq.mark_in, &mut seq.mark_out] {
+            if mark.is_some_and(|t| !bounded(t, Tick::ZERO)) {
+                *mark = None;
+                changed += 1;
+            }
+        }
+        if seq.work_area.is_some_and(|r| !bounded(r.start, r.duration)) {
+            seq.work_area = None;
+            changed += 1;
+        }
+        for track in seq.all_tracks_mut() {
+            let before = track.items.len() + track.transitions.len();
+            track.items.retain_mut(|it| match fit(it.start, it.duration) {
+                Some(d) => {
+                    changed += usize::from(d != it.duration);
+                    it.duration = d;
+                    true
+                }
+                None => false,
+            });
+            // A transition into or out of a clip left out goes with it.
+            let kept: std::collections::HashSet<ClipId> = track.items.iter().map(|it| it.id).collect();
+            track.transitions.retain(|t| t.from.is_none_or(|c| kept.contains(&c)) && t.to.is_none_or(|c| kept.contains(&c)));
+            track.transitions.retain_mut(|t| match fit(t.start, t.duration) {
+                Some(d) => {
+                    changed += usize::from(d != t.duration);
+                    t.duration = d;
+                    true
+                }
+                None => false,
+            });
+            changed += before.saturating_sub(track.items.len() + track.transitions.len());
+        }
+        for track in &mut seq.caption_tracks {
+            let before = track.captions.len();
+            track.captions.retain_mut(|c| match fit(c.start, c.duration) {
+                Some(d) => {
+                    changed += usize::from(d != c.duration);
+                    c.duration = d;
+                    true
+                }
+                None => false,
+            });
+            changed += before.saturating_sub(track.captions.len());
+        }
+        if changed > 0 {
+            report.warn(format!("sequence \"{name}\": {changed} item(s) beyond the supported time range were shortened or left out"));
+        }
+        if seq.settings.validate().is_ok() {
+            seq.check_bounds().map_err(|e| Error::Other(format!("sequence \"{name}\" cannot be imported: {e}")))?;
+        }
+    }
+    Ok(())
 }
 
 /// Start timecodes beyond this many frames (about 100 hours at the highest accepted rate) are not
@@ -495,6 +602,7 @@ pub fn export(project: &Project, sequence: ItemId, format: Format, opts: &Export
         Format::Fcpxml => timeline_model::export_fcpxml(project, sequence, opts, &mut report)?,
         Format::Otio => timeline_model::export_otio(project, sequence, opts, &mut report)?,
         Format::Aaf | Format::Omf => return Err(Error::Other("AAF / OMF are binary documents".into())),
+        Format::Prproj => return Err(Error::Other("Premiere Pro projects are read, not written".into())),
     };
     Ok((text.into_bytes(), report))
 }
@@ -770,5 +878,69 @@ mod report_tests {
         r.push_n(Level::Info, "skipped", 3);
         r.push_n(Level::Info, "skipped", u32::MAX);
         assert_eq!((r.entries.len(), r.entries[0].count), (1, u32::MAX));
+    }
+}
+
+#[cfg(test)]
+mod sequence_time_tests {
+    use super::*;
+    use filmcraft_project::{Caption, CaptionFormat, CaptionTrack};
+    use filmcraft_time::TimeRange;
+
+    const TWO_CUTS: &str = "TITLE: Bounds
+FCM: NON-DROP FRAME
+
+001  A001     V     C        00:00:00:00 00:00:04:00 01:00:00:00 01:00:04:00
+002  A002     V     C        00:00:00:00 00:00:04:00 01:00:04:00 01:00:08:00
+";
+
+    fn caption(id: u64, start: Tick, duration: Tick) -> Caption {
+        Caption { id: ClipId(id), start, duration, text: "c".into(), speaker: None, cue_id: None, settings: String::new() }
+    }
+
+    /// The repairs besides leaving out a clip that starts past the range (the FCPXML integration
+    /// test): a clip or caption that runs past `Tick::MAX` ends there, one that starts at
+    /// `Tick::MAX` has no room and is left out, and out-of-range marks and work area are cleared.
+    #[test]
+    fn items_past_the_range_are_shortened_or_left_out_and_marks_cleared() {
+        let (mut imp, _) = import(TWO_CUTS.as_bytes(), Format::Edl, None).unwrap();
+        let id = imp.sequences[0];
+        let room = Tick(10);
+        let s = imp.project.sequence_mut(id).unwrap();
+        let clips = &mut s.video_tracks[0].items;
+        assert_eq!(clips.len(), 2);
+        clips[0].start = Tick(Tick::MAX.0 - room.0);
+        clips[1].start = Tick::MAX;
+        let mut captions = CaptionTrack::new(TrackId(9_000), "C".into(), CaptionFormat::Subtitle);
+        captions.captions = vec![caption(9_001, Tick(Tick::MAX.0 - room.0), Tick(100)), caption(9_002, Tick(0), Tick(100))];
+        s.caption_tracks.push(captions);
+        s.mark_in = Some(Tick(Tick::MIN.0.saturating_sub(1)));
+        s.mark_out = Some(Tick(5));
+        s.work_area = Some(TimeRange::new(Tick::MAX, Tick(1)));
+        assert!(s.check_bounds().is_err());
+
+        let mut report = Report::default();
+        bound_sequence_times(&mut imp, &mut report).unwrap();
+        let s = imp.project.sequence(id).unwrap();
+        assert_eq!(s.check_bounds(), Ok(()));
+        let clips = &s.video_tracks[0].items;
+        assert_eq!(clips.len(), 1, "the clip at Tick::MAX has no room");
+        assert_eq!((clips[0].start, clips[0].duration), (Tick(Tick::MAX.0 - room.0), room));
+        let kept: Vec<(Tick, Tick)> = s.caption_tracks[0].captions.iter().map(|c| (c.start, c.duration)).collect();
+        assert_eq!(kept, [(Tick(Tick::MAX.0 - room.0), room), (Tick(0), Tick(100))]);
+        assert_eq!((s.mark_in, s.mark_out, s.work_area), (None, Some(Tick(5)), None));
+        // Two marks/work area cleared, one clip left out, one clip and one caption shortened.
+        assert!(report.mentions("5 item(s) beyond the supported time range"), "{report}");
+    }
+
+    /// A sequence already within the range is left as it is, with no warning.
+    #[test]
+    fn sequences_within_the_range_are_unchanged() {
+        let (mut imp, _) = import(TWO_CUTS.as_bytes(), Format::Edl, None).unwrap();
+        let before = imp.project.sequence(imp.sequences[0]).cloned();
+        let mut report = Report::default();
+        bound_sequence_times(&mut imp, &mut report).unwrap();
+        assert_eq!(imp.project.sequence(imp.sequences[0]).cloned(), before);
+        assert!(!report.mentions("beyond the supported time range"), "{report}");
     }
 }

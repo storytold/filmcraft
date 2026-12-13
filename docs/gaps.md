@@ -1,6 +1,6 @@
 # Where FilmCraft falls short of Premiere Pro
 
-> **Last reviewed:** 2026-10-12 · **Last updated:** 2026-12-05 · **Change:** minor (G4: start-up fallbacks and pull-request CI brought up to date) · **Target:** Adobe Premiere Pro 2026 (26.5.2)
+> **Last reviewed:** 2026-10-12 · **Last updated:** 2026-12-11 · **Change:** minor (G3: H.264 High 10 / High 4:2:2 decode in software, so G3 is now interlaced and 4:4:4 camera media; previously minor: G14: Hindi catalog; NVENC H.265 encode on Linux) · **Target:** Adobe Premiere Pro 2026 (26.5.2)
 
 > **Naming update (2026-11-08):** First-party feature labels now follow the selected ArtCraft naming scheme in [PR #1880](https://github.com/storytold/filmcraft/pull/1880). Capabilities, estimates and parity scores were not re-measured.
 
@@ -9,7 +9,7 @@ work. This is the work list: agents should prefer it over adding checklist items
 [target-app-parity.md](target-app-parity.md); estimates are Opus 5.5 agent-hours, calibrated there.
 When you close or shrink a gap, update its entry, its parity doc and the revision history.
 
-Summary by kind: **feature gaps** G1, G2, G12, G13, G18, G19; **UI / UX** G8; **file formats**
+Summary by kind: **feature gaps** G1, G2, G12, G13, G18; **UI / UX** G8; **file formats**
 G2, G10, G13, G15; **codecs** G3, G10; **hardware** G5; **localization** G14; **stability and
 platforms** G4, G9, G17; **performance** G16; **ecosystem** G11; **measurement** G1, G6, G7;
 **web** G20.
@@ -18,7 +18,7 @@ platforms** G4, G9, G17; **performance** G16; **ecosystem** G11; **measurement**
 |---|---|---|---|---|
 | G1 | Nothing compares our output with Premiere's | measurement | no, but every ready number depends on it | 40–70 h |
 | G2 | Premiere's `.prproj` cannot be opened | file format | **yes** | 60–120 h |
-| G3 | 10-bit and 4:2:2 camera media needs hardware | codec | yes | 30–50 h |
+| G3 | Interlaced and 4:4:4 camera media needs hardware | codec | yes | not estimated yet |
 | G4 | Crashes at start-up, and no macOS test CI on pull requests | stability | yes | 40–80 h |
 | G5 | Hardware acceleration is partial | hardware | partly | 120–200 h |
 | G6 | No real-world media corpus or workflow acceptance tests | measurement | yes | 40–70 h |
@@ -34,7 +34,7 @@ platforms** G4, G9, G17; **performance** G16; **ecosystem** G11; **measurement**
 | G16 | Performance reports on 0.5.0 | performance | partly | 30–60 h |
 | G17 | Audio device and playback reliability | stability | partly | 20–40 h |
 | G18 | Effects depth: approximations and missing behaviour | feature | no | 60–110 h |
-| G19 | Speech to text off in release builds | feature, AI | no | 5–10 h |
+| G19 | ~~Speech to text off in release builds~~ (closed: on in releases, download notice) | feature, AI | no | 0 h |
 | G20 | The web app shell | platforms | no | 40–80 h |
 
 ## G1. Nothing compares our output with Premiere's
@@ -54,9 +54,14 @@ platforms** G4, G9, G17; **performance** G16; **ecosystem** G11; **measurement**
 
 ## G2. Premiere's `.prproj` cannot be opened
 
-- **Missing:** import of Premiere project files. `grep -ri prproj crates apps` finds nothing.
-  Today an editor must export FCP7 XML, AAF or OTIO from Premiere first, losing bins, effects and
-  most metadata; there is no "Selection as Premiere Project" export either.
+- **Have:** import through File ▸ Import, the Media Browser and `file.import`, on craft-libs'
+  `craft-prproj`: sequences, bins, media, subclips, clips with speed and links, nested sequences,
+  transitions, markers with their colours, Motion, audio levels and basic Color Grading. What an
+  import leaves out, it reports.
+  A folder import leaves Premiere projects out, so a job's auto-saves don't all import.
+- **Missing:** File ▸ Open; captions, graphics' layers, Opacity and blend modes, and effects
+  `craft-prproj` doesn't read; saving a `.prproj` ("Selection as Premiere Project"); measurement
+  against real projects (G6).
 - **Impact:** the beta bar requires opening the target's main format; every switching editor's
   existing work is behind this.
 - **Approach:** `.prproj` is gzip-compressed XML. Clean-room from projects we author ourselves in
@@ -65,19 +70,31 @@ platforms** G4, G9, G17; **performance** G16; **ecosystem** G11; **measurement**
   Opacity, Color Grading basic, Volume). Report what was not imported. Export later. **60–120 h.**
   Doc: [file-format-parity.md](file-format-parity.md).
 
-## G3. 10-bit and 4:2:2 camera media needs hardware
+## G3. Interlaced and 4:4:4 camera media needs hardware
 
-- **Missing:** our H.264 decoder is 8-bit 4:2:0 only (craft-libs `crates/video/src/h264/decode/README.md`: no High 10, High
-  4:2:2, 4:4:4, lossless, interlaced field / MBAFF); HEVC has no 4:2:2 / RExt. Most mirrorless and
-  cinema cameras record exactly these (Sony XAVC S-I / XAVC HS 4:2:2 10-bit, Panasonic, Canon
-  XF-AVC, Fujifilm).
-- **Evidence:** #626 (Panasonic Lumix 4K 10-bit 4:2:2 MOV). On macOS VideoToolbox decodes 10-bit
-  4:2:2 H.264 / HEVC on chips that support it; Windows Media Foundation and Linux decline them, and
-  there is no software fallback, so the clip fails. Premiere decodes them everywhere (and in
-  hardware on Apple silicon, Intel and NVIDIA Blackwell).
-- **Impact:** camera originals from most current cameras do not open on Windows or Linux.
-- **Estimate:** H.264 High 10 + High 4:2:2 (chroma geometry, deblocking, transforms) 15–25 h;
-  HEVC Main 4:2:2 10 (RExt subset) 15–25 h. Doc: [codec-parity.md](codec-parity.md).
+- **Have:** HEVC Main 4:2:2 10 in software on every platform (craft-libs
+  `crates/video/src/hevc/decode/README.md`, storytold/craft-libs#1087): 8-, 10- and 12-bit 4:2:2,
+  bit-exact against ffmpeg on the 8- and 10-bit libx265 fixtures and a Fujifilm X-S20 clip (12-bit
+  has no fixture yet). FilmCraft opens these as YUV 4:2:2 10-bit from MP4 and MKV. H.264 High 10
+  and High 4:2:2 in software on every platform (storytold/craft-libs#7041, #5761): 4:2:0 and 4:2:2
+  at 8 to 10 bits, CABAC and CAVLC, from MP4 / MOV, Matroska, MPEG-TS / PS, AVI and MXF. Equal to
+  ffmpeg's decode on 18 libx264 files in MP4, MOV, Matroska, MPEG-TS, MXF and AVI
+  (`crates/codecs/tests/it/h264_high_oracle.rs`; MPEG-PS is not in that test).
+- **Missing:** our H.264 decoder still refuses interlaced coding (field pictures, MBAFF), 4:4:4,
+  monochrome, more than 10 bits and lossless (craft-libs `crates/video/src/h264/decode/README.md`),
+  so interlaced camera modes still need hardware. HEVC 4:4:4 and the other range extension tools
+  are still refused. Most mirrorless and cinema cameras can record H.264 10-bit or 4:2:2 (Sony
+  XAVC S-I, Panasonic, Canon XF-AVC, Fujifilm); their progressive H.264 and HEVC 4:2:2 10-bit
+  modes now decode.
+- **Evidence:** #626 (Panasonic Lumix 4K 10-bit 4:2:2 MOV), fixed in software by #5761. #4834 and
+  #2578 (Sony XAVC S 4:2:2 10-bit), #1439 (S-Log3 4:2:2 10-bit) and #5621 (Canon AVC-Intra 4:2:2
+  in MXF) report the same formats; they are not yet checked with those cameras' files. A stream
+  in a format we still refuse opens only where a hardware decoder takes it and shows the
+  unreadable slate elsewhere. Premiere decodes them everywhere.
+- **Impact:** interlaced and 4:4:4 H.264 and HEVC 4:4:4 camera originals do not open where the
+  hardware declines them.
+- **Estimate:** H.264 High 10 + High 4:2:2 is done (storytold/craft-libs#7041, #5761). What is
+  left (interlaced H.264, 4:4:4) is not estimated yet. Doc: [codec-parity.md](codec-parity.md).
 
 ## G4. Crashes at start-up, and no macOS test CI on pull requests
 
@@ -100,9 +117,10 @@ platforms** G4, G9, G17; **performance** G16; **ecosystem** G11; **measurement**
   looked up at run time (#673, #661). Pull-request CI: `cargo xtask ci` on Linux for every pull
   request (`ci.yml`), clippy and the tests of the crates with Windows-only code on Windows for pull
   requests that touch them (`ci-windows.yml`, #4649), and with the `full-ci` label the unsigned
-  Nightly built and checked on all three platforms (`nightly-build.yml`).
-- **Missing:** a launch that never fails; tests on macOS for pull requests, and on Windows beyond
-  the crates with Windows-only code.
+  Nightly built and checked on all three platforms (`nightly-build.yml`) and the tests of the crates
+  with macOS-only code on macOS (`ci-macos.yml`, #5543), which `main` also runs after merges.
+- **Missing:** a launch that never fails; tests on macOS for pull requests without the label, and on
+  Windows beyond the crates with Windows-only code.
 - **Evidence:** open reports: Windows 11 does not run or fails after setup (#380, #582), Intel HD
   graphics (#2205), crash on new project + import (#439), "it just keeps crashing" (#687); the
   Windows start-up reports date from before the fallbacks above, and several are waiting on their
@@ -121,12 +139,12 @@ platforms** G4, G9, G17; **performance** G16; **ecosystem** G11; **measurement**
 - **Have:** hardware decode on macOS (VideoToolbox H.264 / HEVC), Windows (Media Foundation /
   D3D11: H.264, HEVC, VP9, AV1) and Linux (VA-API and NVDEC: H.264, HEVC); hardware encode
   VideoToolbox H.264 / HEVC 8-bit, NVENC H.264 (Windows, Linux) and HEVC incl. Main 10 HDR
-  (Windows), and AV1 Main 8-bit / Main 10 HDR (Windows only); GPU compositing, blend modes, 34 effect ids incl. Color Grading basic / creative / vignette,
+  (Windows and Linux), and AV1 Main 8-bit / Main 10 HDR (Windows only); GPU compositing, blend modes, 34 effect ids incl. Color Grading basic / creative / vignette,
   GPU export rendering (#421).
 - **Missing:** zero-copy decoded frames into wgpu (every frame is read back to the CPU and
   re-uploaded); VideoToolbox Main 10 / HDR HEVC encode and B-frames; ProRes hardware decode /
   encode on Apple silicon; Intel Quick Sync and AMD AMF encoders (and their 4:2:2 decode);
-  VA-API VP9 / AV1 and VA-API encode; HEVC encode on Linux; ~48 of Premiere's
+  VA-API VP9 / AV1 and VA-API encode; ~48 of Premiere's
   ~82 accelerated effects (keys, masks, Color Grading curves / wheels / HSL, distortions, transitions);
   external video I/O (DeckLink / AJA, Mercury Transmit), control surfaces (EUCON / Mackie);
   a CPU fallback adapter renders everything on the CPU (#632).
@@ -172,7 +190,7 @@ platforms** G4, G9, G17; **performance** G16; **ecosystem** G11; **measurement**
 ## G8. UI fidelity: monitor handles, Effect Controls, docking
 
 - **Missing:** on-screen transform handles for Motion / Transform in the Program monitor (#639);
-  Effect Controls keyframe zoom bar, draggable divider, row lines (#640–#645); panel docking
+  Effect Controls draggable divider, row lines (#640–#643); panel docking
   rearrangement (#493); filmstrip thumbnails (#614);
   Freeform bins and middle-mouse pan (#579);
   Program monitor Button Editor (+) (#431); keyframe curves for Position (#448); transition
@@ -244,7 +262,8 @@ platforms** G4, G9, G17; **performance** G16; **ecosystem** G11; **measurement**
 - **Missing:** Object Mask (Premiere 26.0, #406, #694), Generative Extend (needs a large video
   model; not reachable locally), media-intelligence search, caption translation, model-based
   Enhance Speech, Auto Reframe beyond heuristics, auto colour, Auto-Tag Audio Types.
-- **Have:** local Whisper transcription (off in releases, G19), Kokoro-82M text-to-speech
+- **Have:** project-wide source transcript phrase search with context and source-time navigation (Text → Search;
+  `docs/transcripts.md`), local Whisper transcription (in releases since G19), Kokoro-82M text-to-speech
   narration (#278), scene edit detection, colour match.
 - **Needs:** openly licensed models we can ship. **150–300 h.**
 
@@ -273,16 +292,16 @@ platforms** G4, G9, G17; **performance** G16; **ecosystem** G11; **measurement**
   [export README](../crates/export/README.md). No readiness estimate changes.
 - **Estimate:** 60–110 h. Doc: [file-format-parity.md](file-format-parity.md).
 
-## G14. Localization: 3 of the 12 key languages missing (Hindi, Arabic, Vietnamese)
+## G14. Localization: 2 of the 12 key languages missing (Arabic, Vietnamese)
 
 - **Have:** Spanish, Japanese, Simplified Chinese, French (#498, #804), Portuguese (Brazil) (#859,
   #866), Indonesian (#867, #878), Korean (#508), Italian, German (#630), Russian, Czech, Polish,
-  Swedish, Turkish and Bosnian catalogs cover the whole interface (about 99–100% of the cataloged
+  Swedish, Turkish, Bosnian and Hindi catalogs cover the whole interface (about 99–100% of the cataloged
   strings); Ukrainian is menus only (~10%).
-- **Missing:** Hindi, Arabic (no RTL interface layout or catalog; the interface has Arabic and Hebrew
+- **Missing:** Arabic (no RTL interface layout or catalog; the interface has Arabic and Hebrew
   fallback fonts and shows captions in reading order, but other names and fields keep egui's
   left-to-right run order; Arabic titles reported broken, #395),
-  Vietnamese (no catalog on main). These three are the languages with no catalog at all, which
+  Vietnamese (no catalog on main). These two are the languages with no catalog at all, which
   is what the heading counts. Engine errors,
   CLI and MCP stay English. Apart from the German menus (#630), no language has a recorded
   native-speaker review.
@@ -360,11 +379,23 @@ platforms** G4, G9, G17; **performance** G16; **ecosystem** G11; **measurement**
   them moves them all in one undo step (#3150).
 - **Estimate:** 60–110 h.
 
-## G19. Speech to text off in release builds
+## G19. Speech to text off in release builds (closed)
 
-- **Missing:** the `whisper` feature is off by default and in releases, so Transcribe Sequence,
-  text-based editing and auto captions need a source build.
-- **Estimate:** 5–10 h (model download UX, licence check).
+- **Done:** `whisper` is a default feature of the `filmcraft` and `filmcraft-cli` apps, so
+  release builds transcribe. Transcribe without the model asks first (size, source, licence, the
+  audio stays local), downloads it as a cancellable background job and then transcribes. Settings
+  ▸ Media Analysis & Transcription removes a downloaded model. The licences are disclosed, not
+  cleared: see [transcripts.md](transcripts.md#models).
+- **Limits:** the release configuration was only built on macOS arm64 (riscv64, FreeBSD and
+  Windows-ARM now compile candle too). Measured on an Apple M1 Ultra (clean
+  `cargo build --release -p filmcraft -p filmcraft-cli`, #2507, with FilmCraft's own engine before
+  craft-asr): Whisper added about 7 s (4%) to the build, 2.8 MB (5.5%) to `filmcraft` and 2.8 MB
+  (7.5%) to `filmcraft-cli`. craft-asr also builds `tokenizers` with Oniguruma (C); not
+  remeasured. The
+  transcription itself runs on the UI thread until the background-job change (#2517) lands. The
+  catalogue and the guarded downloader are craft-asr's; the licence labels stay a FilmCraft table
+  until craft-asr carries them.
+- **Estimate:** 0 h.
 
 ## G20. The web app shell
 
@@ -375,6 +406,8 @@ platforms** G4, G9, G17; **performance** G16; **ecosystem** G11; **measurement**
 
 | Date | Change | Summary |
 |---|---|---|
+| 2026-12-09 | minor | G2: Premiere projects import (`craft-prproj`); opening and saving them, and most effects, are left |
+| 2026-12-09 | minor | G14: Hindi catalog (#5745) covers the whole interface; two key languages have no catalog (Arabic, Vietnamese) |
 | 2026-10-30 | minor | G14: three key languages have no catalog (Hindi, Arabic, Vietnamese); Korean, Italian, German and Russian are near-complete; Ukrainian is menus only; G13 GIF transparency retained |
 | 2026-10-12 | minor | Removed shipped items: AVI import (#598), FLAC in MP4 (#603), multicam paging, deselect on empty space (#683), Project marquee (#578), image-sequence downloads in Chrome (#378), slow interchange import (#461) |
 | 2026-10-10 | major | Created from ROADMAP.md's "Where we are lacking" (2026-10-05); re-ranked against Premiere 26.5.2 and the 188 open issues; added `.prproj`, 10-bit / 4:2:2 camera decode, launch crashes and missing PR CI, localization, delivery formats |
@@ -386,3 +419,6 @@ platforms** G4, G9, G17; **performance** G16; **ecosystem** G11; **measurement**
 | 2026-11-09 | minor | G10: uncompressed and PackBits YCbCr TIFF stills turn upright by their Orientation tag |
 | 2026-10-24 | minor | G16: Program playback on a source slower than real time drops frames instead of freezing (#2696) |
 | 2026-12-05 | minor | G4: start-up fallbacks since 10-12 (#2139, #4616, #4617, #673) and pull-request CI on Linux (`ci.yml`) and Windows (#4649); what is left: tests on macOS for pull requests, Windows tests beyond the crates with Windows-only code, and the crash-report triage pass; estimate unchanged |
+| 2026-12-05 | minor | G19 closed: speech-to-text on in release builds, with a model download notice and the licence check (from #2507) |
+| 2026-12-07 | minor | G3: HEVC Main 4:2:2 10 decodes in software since storytold/craft-libs#1087, so the gap is H.264 High 10 / High 4:2:2 only (storytold/craft-libs#1567 in review); estimate 30–50 h to 15–25 h |
+| 2026-12-09 | minor | G3: H.264 High 10 and High 4:2:2 (4:2:0 and 4:2:2, 8 to 10 bits) decode in software (storytold/craft-libs#7041, #5761); left: interlaced, 4:4:4 and lossless H.264 and HEVC 4:4:4; renamed from "10-bit and 4:2:2 camera media needs hardware" (links updated); the 15–25 h estimate is spent and what is left is not estimated yet |

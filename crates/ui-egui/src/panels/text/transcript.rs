@@ -42,6 +42,14 @@ pub(super) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: egui::Rect) 
         crate::panels::empty_state(tl!("Open a sequence to see its transcript")).show(&mut child);
         return;
     }
+    // Transcribe without the speech model asked to download it (G19): the notice stands above the transcript, in place
+    // of the invitation to transcribe while there is none
+    if app.ui.speech_download.is_some() {
+        Stack::new().pad(Pad::Regular).fill_width().show(&mut child, |ui, _| crate::panels::speech_model::show(app, ui));
+        if app.transcript_cache.content(&app.session).words.is_empty() {
+            return;
+        }
+    }
     let content = app.transcript_cache.content(&app.session);
     let words = &content.words;
     if words.is_empty() {
@@ -75,7 +83,9 @@ pub(super) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: egui::Rect) 
                 ("extract", "transcript.extract", true),
                 ("lift", "transcript.lift", true),
                 ("removeFillers", "transcript.removeFillers", false),
+                ("removePauses", "transcript.removePauses", false),
                 ("createCaptions", "transcript.createCaptions", false),
+                ("export", "transcript.export", false),
             ]
             .into_iter()
             .map(|(part, command, needs_range)| {

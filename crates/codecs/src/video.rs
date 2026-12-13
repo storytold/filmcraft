@@ -148,7 +148,7 @@ pub fn vui_color(width: u32, height: u32, primaries: u8, matrix: u8, transfer: u
     if let Some(p) = primaries_from_code(primaries) {
         color.primaries = p;
     }
-    if let Some(m) = filmcraft_color::Matrix::from_code(matrix) {
+    if let Some(m) = crate::stream_color::matrix_from_code(matrix) {
         color.matrix = m;
     }
     if let Some(t) = filmcraft_color::Transfer::from_code(transfer) {
@@ -232,7 +232,7 @@ pub fn mjpeg_factory(e: &SampleEntry) -> Option<Result<Box<dyn VideoDecoder>>> {
     matches!(e.codec, CodecConfig::Jpeg { .. }).then(|| Ok(Box::new(MjpegDecoder) as Box<dyn VideoDecoder>))
 }
 
-/// Our pure-Rust H.264 decoder (frame-threaded).
+/// Our pure-Rust H.264 decoder (4:2:0 and 4:2:2, 8 to 10 bits; frame-threaded).
 pub struct H264Decoder {
     avcc: Vec<u8>,
     dec: craft_video::h264::decode::Decoder,
@@ -269,30 +269,62 @@ impl H264Decoder {
         let threads = Self::threads_now();
         Self { avcc: Vec::new(), dec: craft_video::h264::decode::Decoder::with_threads(threads), length_size: 0, draft: false, threads }
     }
-    fn convert(p: craft_video::h264::decode::Picture) -> DecodedFrame {
+    /// A decoded picture as a frame: 8-bit pictures as [`PixelData::Yuv8`], deeper ones as
+    /// [`PixelData::Yuv16`] at the larger of the luma and chroma depths (a plane coded shallower
+    /// is scaled up to it), 4:2:0 or 4:2:2 as coded.
+    ///
+    /// [`PixelData::Yuv8`]: filmcraft_frame::PixelData::Yuv8
+    /// [`PixelData::Yuv16`]: filmcraft_frame::PixelData::Yuv16
+    fn convert(p: craft_video::h264::decode::DecodedPicture) -> Result<DecodedFrame> {
+        use craft_video::h264::decode::{ChromaFormat, Plane};
         use std::sync::Arc;
-        let draft = p.draft;
+        let chroma = match p.chroma {
+            ChromaFormat::C420 => filmcraft_frame::Chroma::C420,
+            ChromaFormat::C422 => filmcraft_frame::Chroma::C422,
+            other => return Err(CodecError::Unsupported(format!("H.264: chroma format {other:?}"))),
+        };
         let (w, h) = (p.width as usize, p.height as usize);
         let (cw, ch) = (p.chroma_width as usize, p.chroma_height as usize);
-        let y = tight_plane(p.y, p.y_stride, w, h);
-        let u = tight_plane(p.u, p.uv_stride, cw, ch);
-        let v = tight_plane(p.v, p.uv_stride, cw, ch);
+        let (ys, uvs) = (p.y_stride, p.uv_stride);
+        let data = match (p.y, p.u, p.v) {
+            (Plane::U8(y), Plane::U8(u), Plane::U8(v)) => filmcraft_frame::PixelData::Yuv8 {
+                planes: [Arc::new(tight_plane(y, ys, w, h)), Arc::new(tight_plane(u, uvs, cw, ch)), Arc::new(tight_plane(v, uvs, cw, ch))],
+                chroma,
+                alpha: None,
+            },
+            (y, u, v) => {
+                let bits = p.bit_depth.max(p.bit_depth_chroma);
+                let wide = |pl: Plane, depth: u32| -> Result<Vec<u16>> {
+                    let up = bits.saturating_sub(depth);
+                    match pl {
+                        Plane::U16(v) if up == 0 => Ok(v),
+                        Plane::U16(v) => Ok(v.into_iter().map(|s| s << up).collect()),
+                        Plane::U8(v) => Ok(v.into_iter().map(|s| u16::from(s) << up).collect()),
+                        _ => Err(CodecError::Unsupported("H.264: picture sample type".into())),
+                    }
+                };
+                let (luma, chroma_depth) = (p.bit_depth, p.bit_depth_chroma);
+                filmcraft_frame::PixelData::Yuv16 {
+                    planes: [
+                        Arc::new(tight_plane(wide(y, luma)?, ys, w, h)),
+                        Arc::new(tight_plane(wide(u, chroma_depth)?, uvs, cw, ch)),
+                        Arc::new(tight_plane(wide(v, chroma_depth)?, uvs, cw, ch)),
+                    ],
+                    chroma,
+                    bits,
+                    alpha: None,
+                }
+            }
+        };
         let color = vui_color(p.width, p.height, p.color.primaries, p.color.matrix, p.color.transfer, p.color.full_range);
         let par = sar_par(p.sar);
-        let frame = VideoFrame {
-            width: p.width,
-            height: p.height,
-            data: filmcraft_frame::PixelData::Yuv8 { planes: [Arc::new(y), Arc::new(u), Arc::new(v)], chroma: filmcraft_frame::Chroma::C420, alpha: None },
-            color,
-            par,
-            pts: filmcraft_time::Tick::ZERO,
-        };
-        DecodedFrame { pts: p.pts, frame, draft }
+        let frame = VideoFrame { width: p.width, height: p.height, data, color, par, pts: filmcraft_time::Tick::ZERO };
+        Ok(DecodedFrame { pts: p.pts, frame, draft: p.draft })
     }
 }
 
-/// An H.264 decoder error as a [`CodecError`]: a feature the decoder does not implement (High
-/// 4:2:2, field pictures...) is [`CodecError::Unsupported`], so the media pool shows the
+/// An H.264 decoder error as a [`CodecError`]: a feature the decoder does not implement (4:4:4,
+/// monochrome, more than 10 bits...) is [`CodecError::Unsupported`], so the media pool shows the
 /// unreadable slate instead of a black picture (#626); anything else is a decode error.
 fn h264_error(e: craft_video::h264::decode::Error) -> CodecError {
     match e {
@@ -303,11 +335,11 @@ fn h264_error(e: craft_video::h264::decode::Error) -> CodecError {
 
 impl VideoDecoder for H264Decoder {
     fn decode(&mut self, sample: &[u8], pts: i64) -> Result<Vec<DecodedFrame>> {
-        let pics = self.dec.decode(sample, pts).map_err(h264_error)?;
-        Ok(pics.into_iter().map(Self::convert).collect())
+        let pics = self.dec.decode_pictures(sample, pts).map_err(h264_error)?;
+        pics.into_iter().map(Self::convert).collect()
     }
     fn flush(&mut self) -> Vec<DecodedFrame> {
-        self.dec.flush().into_iter().map(Self::convert).collect()
+        self.dec.flush_pictures().into_iter().filter_map(|p| Self::convert(p).ok()).collect()
     }
     fn reset(&mut self) {
         self.dec.reset();
@@ -476,15 +508,8 @@ pub struct Vp9Decoder {
 
 /// Colour primaries from an ISO/IEC 23091-2 code.
 pub(crate) fn primaries_from_code(c: u8) -> Option<filmcraft_color::Primaries> {
-    use filmcraft_color::Primaries;
-    match c {
-        1 => Some(Primaries::Bt709),
-        5 => Some(Primaries::Bt601_625),
-        6 => Some(Primaries::Bt601_525),
-        9 => Some(Primaries::Bt2020),
-        12 => Some(Primaries::P3D65),
-        _ => None,
-    }
+    // FilmCraft has historically let the next source supply primaries for code 7.
+    if c == 7 { None } else { filmcraft_color::Primaries::from_code(c) }
 }
 
 impl Vp9Decoder {
@@ -745,12 +770,17 @@ impl VideoDecoder for ProResDecoder {
             craft_video::prores::ChromaFormat::Yuv422 => filmcraft_frame::Chroma::C422,
             craft_video::prores::ChromaFormat::Yuv444 => filmcraft_frame::Chroma::C444,
         };
-        let mut color = filmcraft_color::ColorInfo::REC709;
-        if let Some(m) = filmcraft_color::Matrix::from_code(f.color.matrix) {
+        // A header that leaves the matrix unspecified gets the one the stream info assumes for
+        // the frame's size (BT.601 for SD), as H.264, HEVC, MPEG-2 and APV frames do.
+        let mut color = filmcraft_color::ColorInfo { matrix: filmcraft_frame::default_matrix(f.width, f.height), ..filmcraft_color::ColorInfo::REC709 };
+        if let Some(m) = crate::stream_color::matrix_from_code(f.color.matrix) {
             color.matrix = m;
         }
         if let Some(t) = filmcraft_color::Transfer::from_code(f.color.transfer) {
             color.transfer = t;
+        }
+        if let Some(p) = primaries_from_code(f.color.primaries) {
+            color.primaries = p;
         }
         let frame = VideoFrame {
             width: f.width,
@@ -797,7 +827,7 @@ pub fn apv_to_video_frame(f: craft_video::apv::Frame) -> VideoFrame {
         }
     };
     let mut color = filmcraft_color::ColorInfo { matrix: filmcraft_frame::default_matrix(f.width, f.height), ..filmcraft_color::ColorInfo::REC709 };
-    if let Some(m) = filmcraft_color::Matrix::from_code(f.color.matrix) {
+    if let Some(m) = crate::stream_color::matrix_from_code(f.color.matrix) {
         color.matrix = m;
     }
     if let Some(t) = filmcraft_color::Transfer::from_code(f.color.transfer) {
@@ -963,7 +993,7 @@ pub fn mpeg2_to_video_frame(p: craft_video::mpeg2::Picture) -> VideoFrame {
         color.primaries = if info.height == 576 || info.height == 608 { filmcraft_color::Primaries::Bt601_625 } else { filmcraft_color::Primaries::Bt601_525 };
     }
     if let Some((prim, transfer, matrix)) = info.colour {
-        if let Some(m) = filmcraft_color::Matrix::from_code(matrix) {
+        if let Some(m) = crate::stream_color::matrix_from_code(matrix) {
             color.matrix = m;
         }
         if let Some(t) = filmcraft_color::Transfer::from_code(transfer) {
@@ -1295,6 +1325,61 @@ mod prores_resource_tests {
         // 1,120,000,000 bytes is beyond the old ceiling and must fail before allocation.
         let too_large = header(14_000, 10_000);
         assert!(matches!(decode_prores_frame(&too_large), Err(craft_video::prores::Error::Invalid("frame dimensions exceed the decoder memory limit"))));
+    }
+}
+
+#[cfg(test)]
+mod prores_color_tests {
+    use super::*;
+    use filmcraft_color::Matrix;
+
+    /// One black ProRes 422 HQ frame of `w`×`h` whose header signals the matrix `matrix` (ITU-T
+    /// H.273 code point; 2 is unspecified) and leaves primaries and transfer unspecified.
+    fn frame(w: u32, h: u32, matrix: u8) -> Vec<u8> {
+        frame_with(w, h, craft_video::prores::ColorInfo { primaries: 2, transfer: 2, matrix })
+    }
+
+    /// One black ProRes 422 HQ frame of `w`×`h` whose header signals `color`.
+    fn frame_with(w: u32, h: u32, color: craft_video::prores::ColorInfo) -> Vec<u8> {
+        use craft_video::prores::{ChromaFormat, Encoder, EncoderConfig, Frame, Profile};
+        let picture = Frame::new(w, h, ChromaFormat::Yuv422, 10, false).expect("valid ProRes test frame");
+        let mut cfg = EncoderConfig::new(Profile::Hq, w, h);
+        cfg.color = color;
+        Encoder::with_config(cfg).encode(&picture).expect("encode")
+    }
+
+    /// The primaries a frame header states reach the frame (#5882): without a container colour
+    /// tag they are all the renderer has to tell BT.2020 or P3 D65 SDR from Rec. 709.
+    #[test]
+    fn stated_primaries_are_kept() {
+        use craft_video::prores::ColorInfo;
+        use filmcraft_color::Primaries;
+        for (primaries, want) in [(9, Primaries::Bt2020), (12, Primaries::P3D65), (1, Primaries::Bt709), (2, Primaries::Bt709)] {
+            let decoded = ProResDecoder.decode(&frame_with(1280, 720, ColorInfo { primaries, transfer: 1, matrix: 1 }), 0).expect("decode");
+            let color = decoded.first().map(|d| d.frame.color).expect("one frame");
+            assert_eq!(color.primaries, want, "primaries code {primaries}");
+        }
+    }
+
+    /// A frame header that leaves the matrix unspecified (ffmpeg's `prores_ks` without colour
+    /// options) gets the matrix the stream info assumes for the frame's size, so an SD frame is
+    /// BT.601 like its stream (#5709). A matrix the header states is kept at any size.
+    #[test]
+    fn unspecified_matrix_follows_the_frame_size() {
+        for (w, h, code, want) in [
+            (720, 480, 2, Matrix::Bt601),
+            (720, 576, 2, Matrix::Bt601),
+            (1280, 720, 2, Matrix::Bt709),
+            (720, 480, 1, Matrix::Bt709),
+            (1280, 720, 6, Matrix::Bt601),
+        ] {
+            let decoded = ProResDecoder.decode(&frame(w, h, code), 0).expect("decode");
+            let color = decoded.first().map(|d| d.frame.color).expect("one frame");
+            assert_eq!(color.matrix, want, "{w}x{h}, matrix code {code}");
+            if code == 2 {
+                assert_eq!(color.matrix, crate::stream_color::resolve(w, h, &[]).matrix, "{w}x{h}: the frame agrees with the stream info");
+            }
+        }
     }
 }
 
