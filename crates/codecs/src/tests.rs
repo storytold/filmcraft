@@ -13,9 +13,11 @@ pub(crate) fn ffmpeg() -> Option<&'static str> {
     ["/opt/homebrew/bin/ffmpeg", "/usr/local/bin/ffmpeg", "/usr/bin/ffmpeg"].into_iter().find(|p| std::path::Path::new(p).exists())
 }
 
-/// The crate's fixture folder, which its integration tests share.
-fn dir() -> PathBuf {
-    filmcraft_testkit::fixtures_dir("codecs")
+/// The crate's fixture folder, which its integration tests share. `None` without ffmpeg: every
+/// fixture here is made with it, so a test that can't run skips before the folder is created.
+fn dir() -> Option<PathBuf> {
+    ffmpeg()?;
+    Some(filmcraft_testkit::fixtures_dir("codecs"))
 }
 
 fn fixture(name: &str, args: &[&str]) -> Option<Arc<[u8]>> {
@@ -29,8 +31,9 @@ const FAILING_FIXTURE: [&str; 6] = ["-f", "lavfi", "-i", "testsrc=s=100x100:d=1"
 /// whole file, never part of one.
 #[test]
 fn a_fixture_is_never_seen_half_made() {
+    let Some(dir) = dir() else { return };
     let name = format!("half_made_probe_{}.wav", std::process::id());
-    let out = dir().join(&name);
+    let out = dir.join(&name);
     let _ = std::fs::remove_file(&out);
     let making = AtomicBool::new(true);
     let (made, seen) = std::thread::scope(|s| {
@@ -59,24 +62,20 @@ fn a_fixture_is_never_seen_half_made() {
 /// When ffmpeg fails the test skips, and nothing is left for a later run to take for the fixture.
 #[test]
 fn a_failed_fixture_leaves_no_file() {
+    let Some(dir) = dir() else { return };
     let stem = format!("failed_probe_{}", std::process::id());
     assert!(fixture(&format!("{stem}.avi"), &FAILING_FIXTURE).is_none());
-    let left: Vec<_> = std::fs::read_dir(dir())
-        .expect("fixture folder")
-        .filter_map(|e| Some(e.ok()?.file_name()))
-        .filter(|n| n.to_string_lossy().starts_with(&stem))
-        .collect();
+    let left: Vec<_> =
+        std::fs::read_dir(dir).expect("fixture folder").filter_map(|e| Some(e.ok()?.file_name())).filter(|n| n.to_string_lossy().starts_with(&stem)).collect();
     assert!(left.is_empty(), "left {left:?}");
 }
 
 /// A whole fixture already in the folder is read as it is, without running ffmpeg again.
 #[test]
 fn a_whole_fixture_is_read_as_it_is() {
-    if ffmpeg().is_none() {
-        return;
-    }
+    let Some(dir) = dir() else { return };
     let name = format!("kept_probe_{}.avi", std::process::id());
-    let out = dir().join(&name);
+    let out = dir.join(&name);
     std::fs::write(&out, b"made by an earlier run").expect("write");
     // ffmpeg would fail on these, so only the file in the folder can answer.
     let got = fixture(&name, &FAILING_FIXTURE);
@@ -376,7 +375,7 @@ pub(crate) fn fixture_path(name: &str, args: &[&str]) -> Option<PathBuf> {
     };
     // Tests in other processes may want the same fixture at once, so ffmpeg writes a file of its
     // own that is published whole.
-    filmcraft_testkit::fixtures::generate_with_ffmpeg(Path::new(ff), &dir().join(name), args)
+    filmcraft_testkit::fixtures::generate_with_ffmpeg(Path::new(ff), &dir()?.join(name), args)
 }
 
 /// A reader that fails the first read starting at `at` with `WouldBlock`, marking it pending, and
@@ -425,7 +424,7 @@ pub(crate) fn yuv_bytes(f: &filmcraft_frame::VideoFrame) -> Vec<u8> {
 /// Random access into a VP9 file: frames requested out of order (seeks back and forth across key
 /// frames, then sequential playback) are sample-exact against ffmpeg's decode.
 fn check_vp9_seeks(name: &str, container: &str, pix_fmt: &str, extra: &[&str], frames: usize) {
-    let dir = dir();
+    let Some(dir) = dir() else { return };
     let log = dir.join(format!("{name}.passlog")).to_string_lossy().into_owned();
     let mut args = vec!["-f", "lavfi", "-i", "testsrc2=s=352x288:r=25,noise=alls=8:allf=t", "-frames:v"];
     let n = frames.to_string();
@@ -625,7 +624,7 @@ fn vp9_webm_alpha_layer_matches_libvpx() {
 #[test]
 fn vp8_webm_random_access_matches_libvpx() {
     let frames = 150usize;
-    let dir = dir();
+    let Some(dir) = dir() else { return };
     let path = dir.join("vp8_hidden_altref.webm");
     if !path.exists() {
         let Some(y4m) =
@@ -804,7 +803,7 @@ fn mkv_vp9_rgb() {
 /// interleaved f32 at 48 kHz: the reference for our Opus path.
 fn opus_reference(name: &str) -> Option<Vec<f32>> {
     let ff = ffmpeg()?;
-    let dir = dir();
+    let dir = dir()?;
     let out = dir.join(format!("{name}.ref.f32"));
     let st = Command::new(ff)
         .args(["-y", "-v", "error", "-c:a", "libopus", "-i"])
