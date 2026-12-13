@@ -262,12 +262,6 @@ pub(crate) fn on_frame(rate: FrameRate, t: Tick) -> bool {
     rate.tick_of(rate.frame_at(t)) == t
 }
 
-/// FCP7-style `(timebase, ntsc)` for a rate.
-#[cfg(test)]
-pub(crate) fn timebase(rate: FrameRate) -> (i64, bool) {
-    (rate.timecode_base(), rate.is_ntsc())
-}
-
 /// Highest rate (per second) an importer accepts. OTIO audio uses sample rates (192000 and more) as
 /// time bases, so this is far above any video rate and still far below where frame arithmetic
 /// overflows: a rate near `i64::MAX` made `frame_at` clamp to `i64::MAX`, and the `+ 1` after it overflowed.
@@ -643,16 +637,6 @@ pub(crate) fn scaled(d: Tick, speed: f64) -> Tick {
     if s == s.round() && s < 1e6 { Tick(d.0.saturating_mul(s as i64)) } else { Tick((d.0 as f64 * s).round() as i64) }
 }
 
-/// Timeline duration of a source duration at `speed`.
-#[cfg(test)]
-pub(crate) fn unscaled(d: Tick, speed: f64) -> Tick {
-    let s = speed.abs();
-    if s == 0.0 {
-        return d;
-    }
-    if s == 1.0 { d } else { Tick((d.0 as f64 / s).round() as i64) }
-}
-
 /// Overwrite `item` onto `track` (EDL record semantics): whatever was under it is trimmed/split.
 /// A reversed clip plays from its source out down to `source_in`, so its left piece keeps the high
 /// end of the source and its right piece the low end.
@@ -767,12 +751,6 @@ pub(crate) fn transition_effect(name: &str, audio: bool, report: &mut Report) ->
 /// not change the file).
 pub(crate) fn transition_name(e: &EffectInstance) -> String {
     e.def().map(|d| filmcraft_project::interchange_name(d).to_string()).unwrap_or_else(|| e.effect.clone())
-}
-
-/// Label from a document label name (Premiere label names; FCP7 names like "Good Take" ignored).
-#[cfg(test)]
-pub(crate) fn label_from(s: &str) -> Option<Label> {
-    Label::from_name(s.trim())
 }
 
 /// dB ↔ linear gain.

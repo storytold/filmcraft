@@ -254,6 +254,12 @@ pub(super) fn settings_column(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
                     .automation_key("export.fileName")
                     .show(ui);
             });
+            let name = super::output_file_name(ex);
+            if name.rsplit_once('.').is_some_and(|(stem, _)| stem != ex.file_name) {
+                unlabelled(tl!("Export filename")).show(ui, |ui, _| {
+                    Text::new(tlf!("Will save as {name}", name)).show(ui);
+                });
+            }
             Field::new(tl!("Location")).show(ui, |ui, _| {
                 let result = PathRow::new(tl!("Location"), Bind::given(ex.location.clone()))
                     .button("…")

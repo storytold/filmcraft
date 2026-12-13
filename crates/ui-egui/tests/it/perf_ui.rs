@@ -289,11 +289,12 @@ fn program_monitor_plays_on_while_a_value_is_dragged() {
     d.exec("effects.apply", json!({"clips": [clip], "effect": "crop"}));
     d.exec("playhead.set", json!({"seconds": 1.0}));
     let at_rest = d.settled();
+    d.app().audio = Some(super::playback_clock_ui::stepped_audio(800)); // match the 60 Hz drag
     d.harness.state_mut().play(1.0);
     let mut frames = std::collections::BTreeSet::new();
     let mut newest = at_rest.revision;
-    // Drag until five frames have shown, for up to ~10 s: on a busy CI runner the workers can take
-    // longer than a second and a half to finish frames. A picture held for the whole drag still fails.
+    // Drag for up to ten seconds of playback. Keep yielding to the real frame workers
+    // between changes, even when the host is slower than the simulated transport.
     for i in 0..600 {
         // one change and one UI pass, as a mouse move while dragging the value
         d.exec("effects.setParam", json!({"clip": clip, "effect": "crop", "param": "left", "value": (i % 30) as f64}));
