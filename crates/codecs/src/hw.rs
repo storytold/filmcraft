@@ -286,6 +286,17 @@ impl StreamInfo {
         }
     }
 
+    /// Whether an in-band H.264 SPS needs a deeper reorder buffer than the configured
+    /// stream info carries (`reorder`). Backends that emit pictures in decoding order
+    /// and pace release by the configured depth (VideoToolbox) must not accept such a
+    /// sample; backends that recompute from the active SPS (VA-API) may.
+    pub fn reorder_grew(&self, sample: &[u8]) -> bool {
+        match self {
+            Self::Nal(i) => i.reorder_grew(sample),
+            Self::Frame(_) => false,
+        }
+    }
+
     /// The (NAL type, id) a parameter set answers to, for retaining sets by identity;
     /// `None` for non-parameter NAL units and non-NAL streams.
     pub fn parameter_set_key(&self, nal: &[u8]) -> Option<(u8, u32)> {
@@ -351,6 +362,17 @@ impl NalStreamInfo {
             .filter(|n| n.first().is_some_and(|&h| self.is_parameter_set(self.nal_type(h))))
             .map(|n| without_trailing_zeros(n).to_vec())
             .collect()
+    }
+
+    pub fn reorder_grew(&self, sample: &[u8]) -> bool {
+        if self.codec != NalCodec::H264 {
+            return false;
+        }
+        type H264Sps = craft_video::h264::decode::params::Sps;
+        self.nals(sample).into_iter().any(|n| {
+            n.first().is_some_and(|&h| self.nal_type(h) == 7)
+                && param_rbsp(n, 1).and_then(|r| H264Sps::parse(&r).ok()).is_some_and(|s| s.max_num_reorder_frames().min(s.max_dpb_frames()) > self.reorder)
+        })
     }
 
     pub fn parameter_set_key(&self, nal: &[u8]) -> Option<(u8, u32)> {
@@ -1045,6 +1067,8 @@ mod tests {
             v
         };
         assert!(!info.parameters_changed(&sample(&inband_sps)), "the fuller in-band VUI is not a change");
+        assert!(info.reorder_grew(&sample(&inband_sps)), "the in-band SPS signals reorder 4 over the configured derived 0");
+        assert!(!info.reorder_grew(&sample(&configured_sps)), "the configured SPS grows nothing");
         assert!(!info.parameters_changed(&sample(&pps)), "the same PPS");
         let mut level = inband_sps.clone();
         level[3] = 0x1e;
