@@ -93,6 +93,23 @@ mod tests {
         assert!(spare(&many) <= spare(&[1, 0x41]), "{} bytes spare after {} units", spare(&many), 1 << 16);
     }
 
+    /// 32 MiB of zeros with 1-byte lengths: as many empty units as bytes.
+    const ZERO_SAMPLE: usize = 1 << 25;
+
+    /// Run alone by `a_zero_sample_is_refused_in_little_memory`, which measures its memory.
+    #[test]
+    #[ignore = "run alone by a_zero_sample_is_refused_in_little_memory, which measures its memory"]
+    fn refuse_a_zero_sample() {
+        assert!(to_annex_b(&info(1, NalCodec::Hevc), &vec![0u8; ZERO_SAMPLE], true).is_err());
+    }
+
+    /// A malformed sample is refused without listing its units: it costs little beyond holding it.
+    #[test]
+    fn a_zero_sample_is_refused_in_little_memory() {
+        let Some(peak) = filmcraft_testkit::memory::peak_of_test_alone("annexb::tests::refuse_a_zero_sample") else { return };
+        assert!(peak < 2 * ZERO_SAMPLE as u64, "refusing a {ZERO_SAMPLE} byte sample peaked at {peak} bytes");
+    }
+
     #[test]
     fn malformed_samples_are_errors() {
         let i = info(4, NalCodec::H264);

@@ -524,6 +524,29 @@ mod tests {
         assert_eq!(info.nal_types(&zeros).next(), None, "an empty unit has no type");
     }
 
+    /// 32 MiB of zeros with 1-byte lengths: as many empty units as bytes.
+    const ZERO_SAMPLE: usize = 1 << 25;
+
+    /// Every lookup walks a zero-filled sample's empty units. Run alone by
+    /// `a_zero_sample_is_walked_in_little_memory`, which measures its memory.
+    #[test]
+    #[ignore = "run alone by a_zero_sample_is_walked_in_little_memory, which measures its memory"]
+    fn walk_a_zero_sample() {
+        let zeros = vec![0u8; ZERO_SAMPLE];
+        let nal = NalStreamInfo { length_size: 1, ..hevc_info(Vec::new()) };
+        assert_eq!(nal.nals(&zeros).count(), ZERO_SAMPLE);
+        assert_eq!(nal.nal_types(&zeros).count(), 0, "an empty unit has no type");
+        let info = StreamInfo::Nal(nal);
+        assert!(!info.is_irap(&zeros) && !info.keeps_previous_restart(&zeros) && !info.parameters_changed(&zeros));
+    }
+
+    /// The lookups keep nothing per unit: walking the sample costs little beyond holding it.
+    #[test]
+    fn a_zero_sample_is_walked_in_little_memory() {
+        let Some(peak) = filmcraft_testkit::memory::peak_of_test_alone("hw::tests::walk_a_zero_sample") else { return };
+        assert!(peak < 2 * ZERO_SAMPLE as u64, "walking a {ZERO_SAMPLE} byte sample peaked at {peak} bytes");
+    }
+
     #[test]
     fn parameter_sets_compare_without_trailing_zero_bytes() {
         // the hvcC PPS of an ffmpeg-muxed file and the in-band one of its first sample (#1483)
