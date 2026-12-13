@@ -3255,6 +3255,7 @@
 	Synchronize Clips	सिंक करें क्लिप्स
 	Synchronize Point	सिंक करें पॉइंट
 	Synchronized {n} clip group(s)	{n} क्लिप ग्रुप सिंक हुए
+	Synchronized {n} clip group(s). {skipped} clip(s) left in place because their audio did not match.	{n} क्लिप ग्रुप सिंक हुए। {skipped} क्लिप अपनी जगह रहीं, क्योंकि उनका ऑडियो मेल नहीं खाया।
 	Synchronize…	सिंक करें…
 	Synthetic	सिंथेटिक
 	System Compatibility Report	सिस्टम संगतता रिपोर्ट

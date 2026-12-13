@@ -214,9 +214,7 @@ pub fn toggle_type(s: &mut Session) -> Result<Value> {
 
 /// Trim every selected edit point by `delta` (edit point movement; positive = later).
 fn trim_all(s: &mut Session, delta: Tick) -> Result<Value> {
-    let n0 = s.history.undo.len();
-    let applied = trim_all_raw(s, &|_, _| Some(delta))?;
-    crate::clip_ops::collapse_history(s, n0, "Trim by Frames");
+    let applied = s.one_undo_step("Trim by Frames", |s| trim_all_raw(s, &|_, _| Some(delta)))?;
     let first = applied.first().and_then(Value::as_i64).map(Tick).unwrap_or_default();
     add_shift(s, first);
     Ok(json!({"applied": applied}))
@@ -288,9 +286,7 @@ pub fn nudge(s: &mut Session, p: &Value) -> Result<Value> {
 /// `trim.extendToPlayhead`: move each selected edit point to the playhead.
 pub fn extend_to_playhead(s: &mut Session) -> Result<Value> {
     let ph = s.playhead();
-    let n0 = s.history.undo.len();
-    let applied = trim_all_raw(s, &|seq, e| edit_time(seq, e).map(|t| ph - t))?;
-    crate::clip_ops::collapse_history(s, n0, "Extend Edit to Playhead");
+    let applied = s.one_undo_step("Extend Edit to Playhead", |s| trim_all_raw(s, &|seq, e| edit_time(seq, e).map(|t| ph - t)))?;
     let first = applied.first().and_then(Value::as_i64).map(Tick).unwrap_or_default();
     add_shift(s, first);
     Ok(json!({"applied": applied}))
@@ -363,7 +359,8 @@ pub(crate) fn side_json(s: &Session, seq: &Sequence, clip: ClipId, outgoing: boo
     let tracks = seq.tracks(track.kind);
     let idx = tracks.iter().position(|x| x.id == tid).unwrap_or(0) + 1;
     let track_name = format!("{}{idx}", if track.kind == TrackKind::Video { "V" } else { "A" });
-    let item_rate = s.project.item(it.item).map(|i| i.frame_rate()).unwrap_or(rate);
+    // a subclip's frames are those of the media its chain of subclips ends in
+    let item_rate = s.project.item_rate(it.item);
     Some(json!({
         "clip": it.id.0, "item": it.item.0, "name": it.name, "track": track_name, "video": track.kind == TrackKind::Video,
         "time": t.0, "mediaTime": media_time.0, "mediaFrame": item_rate.frame_at(media_time),
@@ -406,8 +403,11 @@ pub fn monitor_info(s: &Session) -> Value {
 /// `trim.applyDefaultTransition` (Apply Default Transitions to Selection, Trim Monitor button): the
 /// default video/audio transition at every selected edit point.
 pub fn apply_default_transitions(s: &mut Session) -> Result<Value> {
+    s.one_undo_step("Apply Default Transitions", apply_transitions)
+}
+
+fn apply_transitions(s: &mut Session) -> Result<Value> {
     let pts = s.state.edit_points.clone();
-    let n0 = s.history.undo.len();
     let mut ids = Vec::new();
     for ep in &pts {
         let seq = s.active_sequence().ok_or(EngineError::NoSequence)?;
@@ -421,7 +421,6 @@ pub fn apply_default_transitions(s: &mut Session) -> Result<Value> {
     if ids.is_empty() {
         return Err(EngineError::Other("no transition could be applied at the selected edit points".into()));
     }
-    crate::clip_ops::collapse_history(s, n0, "Apply Default Transitions");
     Ok(json!({"transitions": ids}))
 }
 

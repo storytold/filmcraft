@@ -178,14 +178,41 @@ pub(crate) fn effect_menu(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: ClipI
     let Some(def) = effect.def() else { return };
     let mut save = false;
     let mut clear = false;
+    let mut reset = false;
+    let mut apply_preset: Option<String> = None;
+    let fx_id = effect.effect.clone();
+    let presets: Vec<String> = app.session.presets.all().into_iter().filter(|p| p.effects.iter().any(|x| x.effect == fx_id)).map(|p| p.name).collect();
     Menu::context(crate::i18n::t(def.name).to_owned(), &out.items.response).show(ui, |ui, _| {
         save = MenuItem::new(tl!("Save Preset…")).automation_key(format!("effectControls.effect.{}.savePreset", effect.effect)).show(ui).ran;
+        // Presets that configure this effect: choosing one replaces this instance's settings in
+        // place instead of adding a duplicate effect below it.
+        Menu::submenu_row_keyed(ui, tl!("Apply Preset"), format!("effectControls.effect.{fx_id}.applyPreset"), true, None, |ui, _| {
+            if presets.is_empty() {
+                let _ = MenuItem::new(tl!("No Presets for This Effect")).show(ui);
+            }
+            for name in &presets {
+                let item = MenuItem::new(crate::i18n::t(name).to_owned()).automation_key(format!("effectControls.effect.{fx_id}.applyPreset.{name}"));
+                if item.show(ui).ran {
+                    apply_preset = Some(name.clone());
+                }
+            }
+        });
+        reset = MenuItem::new(tl!("Reset Effect")).automation_key(format!("effectControls.effect.{}.resetEffect", effect.effect)).show(ui).ran;
         if !def.intrinsic {
+            ui.separator();
             clear = MenuItem::new(tl!("Clear")).show(ui).ran;
         }
     });
     if save {
         crate::panels::presets::open_save(app, ui.ctx(), clip.0, vec![*idx], def.name);
+    }
+    if let Some(name) = apply_preset
+        && let Err(err) = app.session.execute("presets.applyEffect", json!({"clip": clip.0, "index": idx, "preset": name}))
+    {
+        app.ui.status = err.to_string();
+    }
+    if reset && let Err(err) = app.session.execute("effects.reset", json!({"clip": clip.0, "index": idx})) {
+        app.ui.status = err.to_string();
     }
     if clear && let Err(err) = app.session.execute("effects.remove", json!({"clip": clip.0, "index": idx})) {
         app.ui.status = err.to_string();

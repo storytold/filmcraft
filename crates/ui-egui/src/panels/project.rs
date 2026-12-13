@@ -137,6 +137,20 @@ pub struct ProjectPanelUi {
     /// selection and `selected_bin`.
     selection: Selection<ProjectKey>,
     menu: Option<HeldMenu>,
+    /// The project all this is of.
+    project: Option<std::sync::Arc<()>>,
+}
+
+impl ProjectPanelUi {
+    /// The panels start afresh when another project opens: it may number its bins and items as the one before did, so
+    /// a bin shown or selected in that one would pass for one of its own.
+    pub(crate) fn sync_project(&mut self, project: &std::sync::Arc<()>) {
+        if self.project.as_ref().is_some_and(|previous| !std::sync::Arc::ptr_eq(previous, project)) {
+            // a bin panel still docked keeps its number until the dock closes it
+            *self = Self { next_bin: self.next_bin, ..Self::default() };
+        }
+        self.project = Some(project.clone());
+    }
 }
 
 pub type Actions = Vec<(String, Value)>;
@@ -1058,7 +1072,7 @@ fn apply_events(
                 actions.push(("project.delete".into(), json!({"items": ids_of(&keys)})));
             }
             BinEvent::Scrub { key: ProjectKey::Item(id), fraction, .. } => {
-                if let Some(time) = app.session.project.item(ItemId(id)).and_then(|it| crate::panels::project_views::hover_time(it, fraction)) {
+                if let Some(time) = crate::panels::project_views::hover_time(&app.session.project, ItemId(id), fraction) {
                     app.ui.project_panel.hover = Some(Hover { item: id, time: time.0, frame: ctx.cumulative_frame_nr() });
                 }
             }
@@ -1549,6 +1563,7 @@ mod tests {
                     audio_streams: Vec::new(),
                     container: "mov".into(),
                     start_timecode: None,
+                    drop_frame_timecode: false,
                     file_size: Some(*bytes),
                 };
                 let clip = filmcraft_project::MediaClip {
@@ -1560,7 +1575,9 @@ mod tests {
                     markers: vec![],
                     offline: false,
                     proxy: None,
+                    proxy_made_from: None,
                     identity: None,
+                    last_read: None,
                 };
                 project.add_item(name, filmcraft_project::Label::Iris, filmcraft_project::ItemKind::Media(Box::new(clip)), None)
             })

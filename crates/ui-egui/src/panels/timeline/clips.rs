@@ -52,6 +52,7 @@ type ThumbKey = (ItemId, Tick, u32);
 #[derive(Default)]
 pub struct ThumbWants {
     wanted: RefCell<Vec<ThumbKey>>,
+    seen: RefCell<std::collections::HashSet<ThumbKey>>,
     /// What the last pump found for each tile wanted before it: the texture, or `None` while the frame is decoded
     /// (the frame server repaints when it arrives).
     shown: HashMap<ThumbKey, Option<egui::TextureId>>,
@@ -63,12 +64,18 @@ impl ThumbWants {
         *self = ThumbWants::default();
     }
 
+    /// Move the existing head tile with the edge. Asking for each intermediate source frame
+    /// would compete with interactive playback. After release the ordinary path requests the
+    /// committed frame. Never hold a picture across a change of source or camera.
+    fn trim_head(&self, ctx: &egui::Context, key: ThumbKey, original: ThumbKey) -> Option<egui::TextureId> {
+        self.want(ctx, if key.0 == original.0 { original } else { key })
+    }
+
     /// Notes that this pass shows tile `key`, and gives its texture once a pump has uploaded it. A tile no pump has
     /// seen yet asks for another pass, so the pump can fetch it.
     fn want(&self, ctx: &egui::Context, key: ThumbKey) -> Option<egui::TextureId> {
-        let mut wanted = self.wanted.borrow_mut();
-        if !wanted.contains(&key) {
-            wanted.push(key);
+        if self.seen.borrow_mut().insert(key) {
+            self.wanted.borrow_mut().push(key);
         }
         match self.shown.get(&key) {
             Some(texture) => *texture,
@@ -140,15 +147,19 @@ impl DuplicateCache {
 
 /// Takes the finished peak and duplicate jobs, and uploads the frames the painter wanted in the passes since the last
 /// pump (each upload marks the texture used, so the least used thumbnails are freed past `MAX_THUMB_TEXTURES`); once
-/// per pass before the Timeline is shown. It reads no input, so a second pass of a frame takes the wants of the first.
+/// per pass before the Timeline is shown. A second pass of a frame takes the wants of the first.
 pub(crate) fn pump(app: &mut FilmcraftApp, ctx: &egui::Context) {
     waveforms::pump_peaks(app, ctx);
-    let wanted = app.tl.thumbs.wanted.take();
-    let mut shown = HashMap::with_capacity(wanted.len());
-    for key in wanted {
+    app.tl.thumbs.seen.get_mut().clear();
+    let mut wanted = app.tl.thumbs.wanted.take();
+    let mut shown = std::mem::take(&mut app.tl.thumbs.shown);
+    shown.clear();
+    shown.reserve(wanted.len());
+    for key in wanted.drain(..) {
         let texture = app.thumbnail(ctx, key.0, key.1, key.2).map(|(texture, _)| texture);
         shown.insert(key, texture);
     }
+    *app.tl.thumbs.wanted.get_mut() = wanted;
     app.tl.thumbs.shown = shown;
     let cache = &mut app.tl.duplicates;
     if let Some(queue) = cache.lane.ready(ctx) {
@@ -237,9 +248,23 @@ fn tile_frame(app: &FilmcraftApp, it: &TrackItem, rate: filmcraft_time::FrameRat
         .unwrap_or((it.item, at))
 }
 
+// A reversed In trim changes the duration while keeping source_in fixed. A move
+// preserves duration, and an Out trim preserves start.
+fn leading_trim_tile(it: &TrackItem, stored: &TrackItem, offset: Tick) -> bool {
+    offset == Tick::ZERO && it.start != stored.start && it.duration != stored.duration
+}
+
 /// Video thumbnails under the name band: the head frame, head and tail, or frames side by side across the clip (Show
 /// Video Thumbnails in the wrench menu).
-fn thumbnails(app: &FilmcraftApp, cx: &ContentPainterCx<'_>, face: &ClipFace, it: &TrackItem, rate: filmcraft_time::FrameRate, visible: Rect) {
+fn thumbnails(
+    app: &FilmcraftApp,
+    cx: &ContentPainterCx<'_>,
+    face: &ClipFace,
+    it: &TrackItem,
+    stored: &TrackItem,
+    rate: filmcraft_time::FrameRate,
+    visible: Rect,
+) {
     let body = face.picture;
     let th = Rect::from_min_max(pos2(body.min.x + 1.0, body.min.y), pos2(body.max.x - 1.0, body.max.y - 1.0));
     if th.width() <= 0.0 || th.height() <= 0.0 {
@@ -265,7 +290,14 @@ fn thumbnails(app: &FilmcraftApp, cx: &ContentPainterCx<'_>, face: &ClipFace, it
     cx.clipped(th.intersect(visible), |cx| {
         for (x, w, offset) in tiles {
             let (item, at) = tile_frame(app, it, rate, offset);
-            if let Some(texture) = app.tl.thumbs.want(cx.painter.ctx(), (item, at, THUMBNAIL_WIDTH)) {
+            let key = (item, at, THUMBNAIL_WIDTH);
+            let texture = if leading_trim_tile(it, stored, offset) {
+                let (source, time) = tile_frame(app, stored, rate, Tick::ZERO);
+                app.tl.thumbs.trim_head(cx.painter.ctx(), key, (source, time, THUMBNAIL_WIDTH))
+            } else {
+                app.tl.thumbs.want(cx.painter.ctx(), key)
+            };
+            if let Some(texture) = texture {
                 cx.picture(texture, Rect::from_min_size(pos2(x, th.min.y), vec2(w, th.height())), Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), 0.0);
             }
         }
@@ -289,8 +321,18 @@ fn fx_badge_ink(tokens: &craft::theme::Tokens, standard: bool, fill: craft::them
 pub(super) fn paint(app: &FilmcraftApp, cx: &ContentPainterCx<'_>, face: &ClipFace, visible: Rect, info: &ClipInfo<'_>) {
     let Some(seq) = app.session.active_sequence() else { return };
     let id = ClipId(info.id.0);
-    let Some((track, stored)) = seq.find_item(id) else { return };
-    let Some(tr) = seq.track(track) else { return };
+    // The lane already supplies the track and start. A live trim or move
+    // can change either, so verify identity and fall back for such gestures.
+    let located = seq.track(filmcraft_project::TrackId(info.track.0)).and_then(|tr| {
+        let i = tr.items.partition_point(|it| it.start < info.range.start);
+        tr.items.get(i).filter(|it| it.id == id).map(|it| (tr, it))
+    });
+    let Some((tr, stored)) = located.or_else(|| {
+        let (track, it) = seq.find_item(id)?;
+        Some((seq.track(track)?, it))
+    }) else {
+        return;
+    };
     let previewed = app.tl.preview.item(id);
     let it = previewed.unwrap_or(stored);
     let body = face.name_band.union(face.picture);
@@ -298,7 +340,7 @@ pub(super) fn paint(app: &FilmcraftApp, cx: &ContentPainterCx<'_>, face: &ClipFa
     let rate = seq.settings.frame_rate;
     cx.clipped(visible, |cx| {
         if tr.kind == TrackKind::Video && app.ui.timeline.show_thumbnails && w > 20.0 && it.enabled {
-            thumbnails(app, cx, face, it, rate, visible);
+            thumbnails(app, cx, face, it, stored, rate, visible);
         }
         if tr.kind == TrackKind::Audio
             && app.ui.timeline.show_waveforms
@@ -359,6 +401,55 @@ pub(super) fn paint(app: &FilmcraftApp, cx: &ContentPainterCx<'_>, face: &ClipFa
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn trim_head_reversed_in_only() {
+        let mut session = filmcraft_engine::Session::default();
+        session.execute("file.openDemoProject", json!({})).unwrap();
+        let seq = session.active_sequence().unwrap();
+        let frame = seq.settings.frame_rate.frame_duration();
+        let mut stored = seq.video_tracks[0].items[0].clone();
+        stored.reverse = true;
+        let mut preview = stored.clone();
+        filmcraft_edit::move_edge(&mut preview, filmcraft_edit::Edge::In, frame, true);
+        assert_eq!(preview.source_in, stored.source_in);
+        assert_ne!(preview.source_time_at(preview.start), stored.source_time_at(stored.start));
+        assert!(leading_trim_tile(&preview, &stored, Tick::ZERO));
+        assert!(!leading_trim_tile(&preview, &stored, frame));
+        assert!(!leading_trim_tile(&preview, &preview, Tick::ZERO));
+        let mut moved = stored.clone();
+        moved.start += frame;
+        assert!(!leading_trim_tile(&moved, &stored, Tick::ZERO));
+        let mut out = stored.clone();
+        filmcraft_edit::move_edge(&mut out, filmcraft_edit::Edge::Out, -frame, true);
+        assert!(!leading_trim_tile(&out, &stored, Tick::ZERO));
+    }
+
+    #[test]
+    fn trim_head_requests_only_the_original_until_release() {
+        let ctx = egui::Context::default();
+        let mut thumbs = ThumbWants::default();
+        let old = (ItemId(1), Tick::ZERO, THUMBNAIL_WIDTH);
+        let picture = egui::TextureId::Managed(1);
+        thumbs.shown.insert(old, Some(picture));
+        for frame in 1..=120 {
+            let key = (ItemId(1), Tick(frame), THUMBNAIL_WIDTH);
+            // Repeated requests in one pass share a tile. The next pass must request it again.
+            for _ in 0..2 {
+                assert_eq!(thumbs.trim_head(&ctx, key, old), Some(picture));
+            }
+            assert_eq!(thumbs.wanted.take(), vec![old]);
+            thumbs.seen.get_mut().clear(); // Mirror pump at the pass boundary.
+        }
+        let committed = (ItemId(1), Tick(120), THUMBNAIL_WIDTH);
+        assert_eq!(thumbs.want(&ctx, committed), None);
+        assert_eq!(thumbs.wanted.take(), vec![committed]);
+        let other = (ItemId(2), Tick(1), THUMBNAIL_WIDTH);
+        assert_eq!(thumbs.trim_head(&ctx, other, old), None);
+        assert_eq!(thumbs.wanted.take(), vec![other]);
+        thumbs.clear();
+        assert_eq!(thumbs.trim_head(&ctx, committed, old), None);
+    }
+
     use super::*;
     use filmcraft_project::Sequence;
     use filmcraft_time::TICKS_PER_SECOND;

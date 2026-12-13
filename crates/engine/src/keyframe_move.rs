@@ -46,6 +46,7 @@ pub(crate) fn move_many(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(bad(COMMAND, "keyframe count must be between 1 and 4096"));
     }
     let requested = p.get("delta").and_then(Value::as_i64).ok_or_else(|| bad(COMMAND, "need an integer timeline delta"))?;
+    let copy = p.get("copy").and_then(Value::as_bool).unwrap_or(false);
     let mut keys: Vec<Key> = serde_json::from_value(Value::Array(raw.clone())).map_err(|_| bad(COMMAND, "invalid keyframe reference"))?;
     let mut unique = HashSet::new();
     let mut saved = Vec::with_capacity(keys.len());
@@ -93,14 +94,20 @@ pub(crate) fn move_many(s: &mut Session, p: &Value) -> Result<Value> {
         key.time = k.time;
         lanes.entry((key.clip, key.effect, key.mask, key.param.clone())).or_default().push((from, k));
     }
-    s.edit_sequence("Move Keyframes", |sequence, _, _| {
+    let action = if copy { "Copy Keyframes" } else { "Move Keyframes" };
+    s.edit_sequence(action, |sequence, _, _| {
         for (lane, moved) in lanes {
             let param = param_mut(sequence, &lane, COMMAND)?;
-            let from: HashSet<_> = moved.iter().map(|(t, _)| *t).collect();
             let to: HashSet<_> = moved.iter().map(|(_, k)| k.time).collect();
-            // Remove all originals before inserting any destination: selected keys can move into
-            // each other's old positions without overwriting a key still waiting to be moved.
-            param.keyframes.retain(|k| !from.contains(&k.time) && !to.contains(&k.time));
+            if copy {
+                // When copying, keep originals intact and overwrite any colliding keyframes at destination.
+                param.keyframes.retain(|k| !to.contains(&k.time));
+            } else {
+                let from: HashSet<_> = moved.iter().map(|(t, _)| *t).collect();
+                // Remove all originals before inserting any destination: selected keys can move into
+                // each other's old positions without overwriting a key still waiting to be moved.
+                param.keyframes.retain(|k| !from.contains(&k.time) && !to.contains(&k.time));
+            }
             param.keyframes.extend(moved.into_iter().map(|(_, k)| k));
             param.keyframes.sort_by_key(|k| k.time);
         }
@@ -315,5 +322,34 @@ mod tests {
                 assert_eq!(diff, delta.0 * 2 * if reverse { -1 } else { 1 });
             }
         }
+    }
+
+    #[test]
+    fn copy_keyframes_preserves_originals_and_creates_duplicates() {
+        let (mut s, keys) = fixture();
+        let clip = ClipId(keys[0]["clip"].as_u64().unwrap());
+        let before_it = s.active_sequence().unwrap().find_item(clip).unwrap().1.clone();
+        let scale_before = before_it.effect("motion").unwrap().param("scale").unwrap().keyframes.clone();
+        assert_eq!(scale_before.len(), 2);
+
+        let delta = Tick::from_seconds_f64(0.2);
+        let result = s.execute(COMMAND, json!({"keyframes": keys[..2], "delta": delta.0, "copy": true})).unwrap();
+        assert_eq!(result["delta"], delta.0);
+
+        let after_it = s.active_sequence().unwrap().find_item(clip).unwrap().1.clone();
+        let scale_after = after_it.effect("motion").unwrap().param("scale").unwrap().keyframes.clone();
+        assert_eq!(scale_after.len(), 4, "both originals and copied keyframes are present");
+
+        for orig in &scale_before {
+            assert!(scale_after.iter().any(|k| k.time == orig.time && k.value == orig.value));
+        }
+        for orig in &scale_before {
+            assert!(scale_after.iter().any(|k| k.time == orig.time + delta && k.value == orig.value));
+        }
+
+        s.execute("edit.undo", json!({})).unwrap();
+        let undone_it = s.active_sequence().unwrap().find_item(clip).unwrap().1.clone();
+        let scale_undone = undone_it.effect("motion").unwrap().param("scale").unwrap().keyframes.clone();
+        assert_eq!(scale_undone, scale_before);
     }
 }

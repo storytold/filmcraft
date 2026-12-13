@@ -204,6 +204,33 @@ fn import_image_sequence_from_the_file_menu_and_media_browser() {
 }
 
 #[test]
+fn find_dialog_goes_to_a_marker_in_another_sequence() {
+    let mut d = Driver::new();
+    let first = d.app().session.state.active_sequence.unwrap();
+    d.exec("file.newSequence", json!({"name": "Second"}));
+    let second = d.app().session.state.active_sequence.unwrap();
+    assert_ne!(first, second);
+    let marker =
+        d.exec("markers.add", json!({"frame": 50, "name": "Needle drop", "comment": "licensed track", "color": "Cerulean"}))["marker"].as_u64().unwrap();
+    d.exec("sequence.open", json!({"item": first.0}));
+    d.menu("edit.find");
+    d.click("find.scope.markers");
+    for id in
+        ["find.row.0.text", "find.markerIn.all", "find.markerIn.name", "find.markerIn.comment", "find.markerColor", "find.markerKind", "find.caseSensitive"]
+    {
+        assert!(d.has(id), "{id}");
+    }
+    d.click("find.markerIn.comment");
+    d.ok("ui.dialog.set", json!({"dialog": "top", "fields": [{"field": "row.0.text", "value": "LICENSED"}]}));
+    d.click("find.ok");
+    let s = &d.app().session;
+    let start = s.project.sequence(second).unwrap().markers.iter().find(|m| m.id.0 == marker).unwrap().start;
+    assert_eq!(s.state.active_sequence, Some(second), "the marker's sequence opens");
+    assert_eq!(s.playhead(), start, "with the playhead on the marker");
+    assert!(d.dialog_open(), "Find stays open for Find Next");
+}
+
+#[test]
 fn find_dialog_and_search_bins() {
     let mut d = Driver::new();
     d.ok("ui.set", json!({"focused": "Project"}));
@@ -547,6 +574,7 @@ fn saving_the_project_says_where_in_the_status_bar() {
 /// bar's start, and the document title shows in the gap between the menus and the end controls.
 /// A mode tab strip that fills the row pushed the menus toward the end and left the title no room.
 #[test]
+#[cfg_attr(target_os = "macos", ignore = "macOS shows the menus in the system menu bar, not in the window")]
 fn the_menus_follow_the_mode_tabs_and_the_title_sits_between_them_and_the_end() {
     use crate::support::egui_rect;
     let mut d = Driver::new();
@@ -617,4 +645,31 @@ fn the_export_tab_and_progress_button_stop_playback() {
         assert_eq!(d.app().ui.mode, filmcraft_ui_egui::state::Mode::Export, "{control} enters Export");
         assert!(!d.app().playback.playing && !d.app().source_playback.clock.playing, "{control} stopped playback");
     }
+}
+
+/// In a translated interface, Find's marker Color list names the preset colours as the marker menu
+/// does, while the colour it searches for stays the stable name the command takes.
+#[test]
+fn find_dialog_marker_colors_are_translated_and_search_by_their_stable_name() {
+    use filmcraft_ui_egui::i18n::{I18N, code_lang};
+    let mut d = Driver::new();
+    let german = code_lang("de").unwrap_or_else(|| panic!("de is offered"));
+    let cerulean = I18N.t(german, "Cerulean").to_owned();
+    assert_ne!(cerulean, "Cerulean", "the test needs a colour the German catalog translates");
+    let marker = d.exec("markers.add", json!({"frame": 40, "name": "Pickup", "color": "Cerulean"}))["marker"].as_u64().unwrap();
+    d.exec("markers.add", json!({"frame": 10, "name": "Pickup", "color": "Rose"}));
+    d.exec("prefs.set", json!({"key": "general.interfaceLanguage", "value": "de"}));
+    d.menu("edit.find");
+    d.click("find.scope.markers");
+    d.click("find.markerColor");
+    d.frames(2);
+    let option = d.ok("ui.elements", json!({"prefix": "find.markerColor.Cerulean"}));
+    assert_eq!(option[0]["label"], json!(cerulean), "translated, as in the marker menu: {option}");
+    d.click("find.markerColor.Cerulean");
+    d.ok("ui.dialog.set", json!({"dialog": "top", "fields": [{"field": "row.0.text", "value": "Pickup"}]}));
+    d.click("find.ok");
+    let s = &d.app().session;
+    let seq = s.state.active_sequence.unwrap();
+    let start = s.project.sequence(seq).unwrap().markers.iter().find(|m| m.id.0 == marker).unwrap().start;
+    assert_eq!(s.playhead(), start, "the Cerulean marker is found, not the Rose one before it");
 }
