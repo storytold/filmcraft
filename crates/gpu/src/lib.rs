@@ -104,6 +104,12 @@ pub struct GpuCompositor {
     /// the effect stage declining it. Planning with this device's caps keeps the second at zero.
     pub gpu_adjustments: u64,
     pub cpu_adjustments: u64,
+    /// Reused source textures and actual plane writes (one frame can have several planes).
+    pub upload_hits: u64,
+    pub plane_uploads: u64,
+    // Completed staging transfers, excluding row padding and CPU format conversion.
+    readbacks: std::sync::atomic::AtomicU64,
+    readback_bytes: std::sync::atomic::AtomicU64,
     /// Total bytes uploaded (stats).
     pub uploaded_bytes: u64,
     /// Layers drawn straight from a decoder's device-resident NV12 planes (stats).
@@ -560,6 +566,10 @@ impl GpuCompositor {
             cpu_transitions: 0,
             gpu_adjustments: 0,
             cpu_adjustments: 0,
+            upload_hits: 0,
+            plane_uploads: 0,
+            readbacks: Default::default(),
+            readback_bytes: Default::default(),
             uploaded_bytes: 0,
             resident_layers: 0,
             raw16: device.features().contains(wgpu::Features::TEXTURE_FORMAT_16BIT_NORM),
@@ -615,8 +625,21 @@ impl GpuCompositor {
             wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(w * bpp), rows_per_image: Some(h) },
             wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
         );
+        self.plane_uploads += 1;
         self.uploaded_bytes += bytes.len() as u64;
         t.create_view(&Default::default())
+    }
+
+    /// Completed compositor readbacks and their unpadded GPU payload in bytes.
+    pub fn readback_stats(&self) -> (u64, u64) {
+        use std::sync::atomic::Ordering::Relaxed;
+        (self.readbacks.load(Relaxed), self.readback_bytes.load(Relaxed))
+    }
+
+    fn note_readback(&self, width: u32, height: u32, pixel_bytes: u64) {
+        use std::sync::atomic::Ordering::Relaxed;
+        self.readbacks.fetch_add(1, Relaxed);
+        self.readback_bytes.fetch_add(u64::from(width) * u64::from(height) * pixel_bytes, Relaxed);
     }
 
     /// Upload (or reuse) the textures of a frame, using `prep` when it was converted beforehand.
@@ -631,6 +654,7 @@ impl GpuCompositor {
         let key = (id, f.width, f.height);
         self.clock += 1;
         if let Some(u) = self.uploads.get_mut(&key) {
+            self.upload_hits += 1;
             u.last_used = self.clock;
             return key;
         }
@@ -1393,6 +1417,7 @@ impl GpuCompositor {
         }
         drop(data);
         buf.unmap();
+        self.note_readback(w, h, 16);
         Some((w, h, out))
     }
 
@@ -1471,6 +1496,7 @@ impl GpuCompositor {
             return None;
         }
         buf.unmap();
+        self.note_readback(w, h, 8);
         self.accum_readback_buf = Some((buf, capacity));
         export_renderer::timing::add_convert(t.elapsed());
         Some((w, h, out))
@@ -1594,6 +1620,7 @@ impl GpuCompositor {
             return None;
         }
         buf.unmap();
+        self.note_readback(w, h, 4);
         self.output_readback_buf = Some((buf, capacity));
         export_renderer::timing::add_convert(t.elapsed());
         Some((w, h, out))
@@ -1629,6 +1656,7 @@ impl GpuCompositor {
         }
         drop(data);
         buf.unmap();
+        self.note_readback(*w, *h, 4);
         Some((*w, *h, out))
     }
 }
