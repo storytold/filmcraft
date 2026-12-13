@@ -43,6 +43,8 @@ impl TransitionStage {
         Self { pipeline, layout, uniform }
     }
 
+    /// Draws the transition and reports how long recording and queue submission took, in
+    /// milliseconds: the caller's split keeps the two apart, and a transition's commands are its own.
     pub fn draw(
         &self,
         (device, queue): (&wgpu::Device, &wgpu::Queue),
@@ -51,7 +53,7 @@ impl TransitionStage {
         size: (u32, u32),
         effect: &EffectInstance,
         (progress, scale): (f32, f32),
-    ) {
+    ) -> (f32, f32) {
         let progress = if progress.is_finite() { progress.clamp(0.0, 1.0) } else { 0.0 };
         let values = if effect.effect == "halftone_wipe" {
             let HalftoneWipe { spacing, radius, edge_half_width } = HalftoneWipe::new(effect, progress, scale);
@@ -67,6 +69,7 @@ impl TransitionStage {
             [size.0 as f32, size.1 as f32, progress, 0.0, direction as f32, blur, 0.0, 0.0]
         };
         // Each draw submits before the next write, so queue order protects the shared buffer.
+        let t0 = web_time::Instant::now();
         queue.write_buffer(&self.uniform, 0, bytemuck::cast_slice(&values.map(f32::to_le_bytes)));
         let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("transition"),
@@ -84,6 +87,10 @@ impl TransitionStage {
             pass.set_bind_group(0, &bind, &[]);
             pass.draw(0..3, 0..1);
         }
-        queue.submit([encoder.finish()]);
+        let cmd = encoder.finish();
+        let t1 = web_time::Instant::now();
+        queue.submit([cmd]);
+        let t2 = web_time::Instant::now();
+        ((t1 - t0).as_secs_f32() * 1e3, (t2 - t1).as_secs_f32() * 1e3)
     }
 }

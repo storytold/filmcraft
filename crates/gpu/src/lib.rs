@@ -1225,7 +1225,14 @@ impl GpuCompositor {
                         Some(Self::target(&self.device, &mut self.transition_result, dims.0, dims.1, ACCUM_FORMAT, wgpu::TextureUsages::empty()))
                     };
                     let target = result.as_ref().map_or((&canvas, wgpu::LoadOp::Load), |view| (view, wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)));
-                    self.transition.draw((&self.device, &self.queue), target, [&views[0], &views[1]], dims, effect, (*progress, *scale));
+                    // a transition records and submits commands of its own, outside the layer draws
+                    // the split measures above: it reports the two halves, and each goes where the
+                    // rest of that half goes
+                    let (record_ms, submit_ms) = self.transition.draw((&self.device, &self.queue), target, [&views[0], &views[1]], dims, effect, (*progress, *scale));
+                    if self.measuring {
+                        self.split_ms[1] += record_ms;
+                        self.split_ms[2] += submit_ms;
+                    }
                     if let Some(result) = result {
                         self.blend_transition_result(&canvas, &result, dims, *blend);
                     }
@@ -1254,6 +1261,7 @@ impl GpuCompositor {
 
     /// Blend the already-rendered, linear premultiplied transition as one full-frame layer.
     fn blend_transition_result(&mut self, canvas: &wgpu::TextureView, result: &wgpu::TextureView, (w, h): (u32, u32), blend: Blend) {
+        let t0 = web_time::Instant::now();
         let rgba = SrcInfo {
             kind: 1,
             code_scale: 1.0,
@@ -1288,7 +1296,14 @@ impl GpuCompositor {
             pass.set_bind_group(0, &bind, &[]);
             pass.draw(0..6, 0..1);
         }
-        self.queue.submit([enc.finish()]);
+        let cmd = enc.finish();
+        let t1 = web_time::Instant::now();
+        self.queue.submit([cmd]);
+        let t2 = web_time::Instant::now();
+        if self.measuring {
+            self.split_ms[1] += (t1 - t0).as_secs_f32() * 1e3;
+            self.split_ms[2] += (t2 - t1).as_secs_f32() * 1e3;
+        }
     }
 
     /// What this device runs, for planning its frames ([`filmcraft_render::plan::plan_frame`]):
@@ -1302,6 +1317,7 @@ impl GpuCompositor {
     /// run there, and the result replaces the accumulator. None when the stage can't run them
     /// (nothing is drawn then).
     fn adjust(&mut self, canvas: &wgpu::TextureView, (w, h): (u32, u32), ops: &[filmcraft_render::gpufx::FxOp]) -> Option<()> {
+        let t0 = web_time::Instant::now();
         let rgba = SrcInfo {
             kind: 1,
             code_scale: 1.0,
@@ -1351,7 +1367,14 @@ impl GpuCompositor {
             pass.set_bind_group(0, &bg, &[]);
             pass.draw(0..6, 0..1);
         }
-        self.queue.submit([enc.finish()]);
+        let cmd = enc.finish();
+        let t1 = web_time::Instant::now();
+        self.queue.submit([cmd]);
+        let t2 = web_time::Instant::now();
+        if self.measuring {
+            self.split_ms[1] += (t1 - t0).as_secs_f32() * 1e3;
+            self.split_ms[2] += (t2 - t1).as_secs_f32() * 1e3;
+        }
         Some(())
     }
 
