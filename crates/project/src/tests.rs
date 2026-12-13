@@ -238,10 +238,11 @@ fn a_proxy_saved_without_what_it_was_made_from_saves_unchanged() {
 #[test]
 fn a_file_stamp_keeps_every_time_apart_through_a_save() {
     use std::time::{Duration, UNIX_EPOCH};
-    let ns = Duration::from_nanos(1);
+    // Windows SystemTime counts 100 ns ticks, so adding 1 ns would repeat the same input.
+    let tick = Duration::from_nanos(if cfg!(windows) { 100 } else { 1 });
     let far = UNIX_EPOCH + Duration::from_secs(19_000_000_000);
     let before = UNIX_EPOCH - Duration::from_secs(1);
-    let times = [before - ns, before, UNIX_EPOCH - ns, UNIX_EPOCH, UNIX_EPOCH + ns, far, far + ns];
+    let times = [before - tick, before, UNIX_EPOCH - tick, UNIX_EPOCH, UNIX_EPOCH + tick, far, far + tick];
     let stamps: Vec<FileStamp> = times.iter().map(|t| FileStamp::new(7, *t)).collect();
     for (i, a) in stamps.iter().enumerate() {
         for b in &stamps[i + 1..] {
@@ -252,7 +253,7 @@ fn a_file_stamp_keeps_every_time_apart_through_a_save() {
     }
     let nanos = 0x17f0_c0de_1234_5678_u64;
     let unsigned = format!(r#"{{"size":7,"modified":"{nanos:016x}"}}"#);
-    assert_eq!(serde_json::from_str::<FileStamp>(&unsigned).unwrap(), FileStamp::new(7, UNIX_EPOCH + Duration::from_nanos(nanos)));
+    assert_eq!(serde_json::from_str::<FileStamp>(&unsigned).unwrap(), FileStamp { size: 7, modified: i128::from(nanos) });
 }
 
 #[test]

@@ -349,7 +349,10 @@ fn validate_export_inner(
         let followed = followed_link(media, link).map_err(EngineError::Other)?;
         let revision = adapter.revision(services, &followed).map_err(|e| EngineError::Other(format!("Linked object {}: {e}", link.object_name)))?;
         if revision != link.revision {
-            return Err(EngineError::Other(format!("Linked object {} has changed: wait for background refresh before exporting", link.object_name)));
+            return Err(EngineError::Other(format!(
+                "Linked object {} has changed. Wait for refresh before exporting. For a queued export, remove the old entry and requeue after refresh.",
+                link.object_name
+            )));
         }
         let Some(MediaRef::File { path }) = project.item(*id).and_then(|i| i.as_media()).map(|m| &m.media) else {
             return Err(EngineError::Other(format!("Linked object {} has no render cache; refresh before exporting", link.object_name)));
@@ -482,7 +485,11 @@ fn start_bake(s: &mut Session, p: &Value, id: ItemId) -> Result<Value> {
         let (out, services, to) = (result.clone(), s.services.clone(), target.clone());
         std::thread::Builder::new()
             .name("project-bake".into())
-            .spawn(move || *out.lock().unwrap_or_else(PoisonError::into_inner) = Some(services.copy_file_new(&source, &to)))
+            .spawn(move || {
+                let copied = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| services.copy_file_new(&source, &to)))
+                    .unwrap_or_else(|_| Err(std::io::Error::other("linked-project copy worker failed")));
+                *out.lock().unwrap_or_else(PoisonError::into_inner) = Some(copied);
+            })
             .map_err(|e| EngineError::Other(format!("bake: could not start the copy: {e}")))?;
     }
     // The browser has no threads: its host copies a small file here and now.
@@ -589,9 +596,13 @@ pub fn poll(s: &mut Session) {
                         s.media.allow(&path);
                         match s.media.open_file(&path, &*s.services) {
                             Ok(src) => {
+                                let source_changed = revision != before.revision || !same_file;
                                 let pr = Arc::make_mut(&mut s.project);
                                 if let Some(m) = pr.item_mut(id).and_then(|i| i.as_media_mut()) {
                                     m.info = src.info().clone();
+                                    if source_changed {
+                                        m.detach_proxy();
+                                    }
                                     m.media = MediaRef::File { path: path.clone() };
                                     m.offline = false;
                                 }
@@ -603,7 +614,11 @@ pub fn poll(s: &mut Session) {
                                 // The render's path and revision are saved in the project, so this is a
                                 // change to save (no undo step), not a view-only one: a project closed
                                 // after the render finished must not reopen on the old picture.
-                                s.bump();
+                                if source_changed {
+                                    s.bump();
+                                } else {
+                                    s.bump_view();
+                                }
                                 s.project_links.status.insert(id, Status { state: "ready".into(), message: "Updated from saved project".into() });
                             }
                             Err(e) => {
@@ -1337,6 +1352,24 @@ mod tests {
     }
 
     #[test]
+    fn duplicated_links_stay_distinct_and_unused_links_are_removed() {
+        let (mut s, _mock, path) = setup();
+        let id = item(&mut s, &path);
+        s.state.project_selection = vec![id];
+        s.execute("edit.duplicate", json!({})).unwrap();
+        let copy = s.state.project_selection[0];
+        assert_ne!(copy, id);
+        assert_eq!(s.project.project_links[&copy], s.project.project_links[&id]);
+        sequence_using(&mut s, id);
+        s.execute("edit.consolidateDuplicates", json!({})).unwrap();
+        assert!(s.project.item(copy).is_some());
+        s.execute("edit.removeUnused", json!({})).unwrap();
+        assert!(s.project.item(copy).is_none());
+        assert!(!s.project.project_links.contains_key(&copy));
+        assert!(s.project.project_links.contains_key(&id));
+    }
+
+    #[test]
     fn generic_adapter_updates_same_item_preserves_edits_and_survives_roundtrip() {
         let (mut s, mock, path) = setup();
         let id = item(&mut s, &path);
@@ -1345,11 +1378,15 @@ mod tests {
         let before = s.project.item(id).unwrap().as_media().unwrap().clone();
         assert!(matches!(before.media, MediaRef::File { .. }));
         let undo = s.history.undo.len();
+        Arc::make_mut(&mut s.project).item_mut(id).unwrap().as_media_mut().unwrap().proxy = Some(MediaRef::File { path: "old.mov".into() });
+        s.saved_revision = s.revision;
         mock.revision.store(50, Ordering::Relaxed);
         s.project_links.last_scan = None;
         finish(&mut s);
         let after = s.project.item(id).unwrap().as_media().unwrap();
         assert_ne!(before.media, after.media);
+        assert!(after.proxy.is_none());
+        assert!(s.is_dirty());
         assert_eq!(before.mark_in, after.mark_in);
         assert_eq!(s.history.undo.len(), undo);
         assert_eq!(mock.renders.load(Ordering::Relaxed), 2);
@@ -1377,7 +1414,7 @@ mod tests {
         assert!(validate_export(&s, &s.project, seq).is_err());
         mock.fail.store(false, Ordering::Relaxed);
         mock.revision.store(99, Ordering::Relaxed);
-        assert!(validate_export(&s, &s.project, seq).is_err(), "changed saved project cannot export the old picture");
+        assert!(validate_export(&s, &s.project, seq).unwrap_err().to_string().contains("requeue"));
         s.project_links.last_scan = None;
         finish(&mut s);
         validate_export(&s, &s.project, seq).unwrap();

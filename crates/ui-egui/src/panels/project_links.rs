@@ -44,7 +44,7 @@ pub(super) fn export_notice(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     let adapters = &app.session.project_links.adapters;
     // The first linked composition `seq` uses whose renderer this session has not enabled.
     let missing = |project: &filmcraft_project::Project, seq| {
-        if project.project_links.is_empty() {
+        if !project.project_links.values().any(|link| !link.baked && !adapters.contains_key(&link.provider)) {
             return None;
         }
         let used = filmcraft_engine::project_tools::closure(project, &[seq]);
