@@ -46,9 +46,14 @@ impl MediaSource for Interlaced {
 }
 
 fn setup(order: Option<FieldOrder>) -> (Project, ItemId, filmcraft_project::ClipId, SourceMap) {
+    setup_sized(order, W, H)
+}
+
+/// [`setup`] for media (and a sequence) of `w`×`h`.
+fn setup_sized(order: Option<FieldOrder>, w: usize, h: usize) -> (Project, ItemId, filmcraft_project::ClipId, SourceMap) {
     let mut p = Project::new("d");
     let mut map = SourceMap::default();
-    let g = GeneratorSource::new(Generator::ColorMatte { color: [0.0, 0.0, 0.0, 1.0] }, W as u32, H as u32, FrameRate::FPS_24, Tick(10 * TICKS_PER_SECOND));
+    let g = GeneratorSource::new(Generator::ColorMatte { color: [0.0, 0.0, 0.0, 1.0] }, w as u32, h as u32, FrameRate::FPS_24, Tick(10 * TICKS_PER_SECOND));
     let mut info = g.info().clone();
     if let Some(v) = info.video.as_mut() {
         v.field_order = order;
@@ -73,7 +78,7 @@ fn setup(order: Option<FieldOrder>) -> (Project, ItemId, filmcraft_project::Clip
         None,
     );
     map.0.insert(media, Arc::new(Interlaced { info }) as SharedSource);
-    let seq = p.new_sequence("s", SequenceSettings { width: W as u32, height: H as u32, frame_rate: FrameRate::FPS_24, ..Default::default() }, 1, 0, None);
+    let seq = p.new_sequence("s", SequenceSettings { width: w as u32, height: h as u32, frame_rate: FrameRate::FPS_24, ..Default::default() }, 1, 0, None);
     let r = FrameRate::FPS_24;
     let mut ti = p.make_track_item(media, TrackKind::Video, Tick::ZERO, TimeRange::new(Tick::ZERO, r.tick_of(48)), r).unwrap();
     ti.scale_to_frame = true;
@@ -192,6 +197,127 @@ fn a_neighbour_still_loading_leaves_the_frame_ready() {
     map.0.insert(item, Arc::new(Loading { inner: Interlaced { info }, current_too: true }) as SharedSource);
     let _ = render(&p, seq, 1.0, &map);
     assert!(filmcraft_media::pending::take(), "the current frame's deferral is kept");
+}
+
+/// A source with its pictures stored `turns` quarter turns away from upright, like a phone clip's display matrix:
+/// `picture` gives the stored luma of a frame (`W`×`H`). `video_frame_unturned` leaves the turn to the caller
+/// inside [`filmcraft_media::coded::read`] and hands over the turned picture, no turns left, outside it: what a
+/// cropping GopCache and WebCodecs did. `coded_reads` records, for each such read, whether it was coded.
+struct Turned {
+    info: filmcraft_media::MediaInfo,
+    turns: u8,
+    picture: fn(usize) -> Vec<u8>,
+    coded_reads: Arc<std::sync::Mutex<Vec<bool>>>,
+}
+
+impl Turned {
+    fn stored(&self, frame: usize) -> VideoFrame {
+        let y = (self.picture)(frame);
+        VideoFrame {
+            width: W as u32,
+            height: H as u32,
+            data: PixelData::Yuv8 { planes: [Arc::new(y), Arc::new(vec![128; W * H / 4]), Arc::new(vec![128; W * H / 4])], chroma: Chroma::C420, alpha: None },
+            color: filmcraft_color::ColorInfo::REC709,
+            par: (1, 1),
+            pts: Tick::ZERO,
+        }
+    }
+    fn frame_of(&self, time: Tick) -> usize {
+        self.info.frame_rate().frame_at(time).max(0) as usize
+    }
+}
+
+impl MediaSource for Turned {
+    fn info(&self) -> &filmcraft_media::MediaInfo {
+        &self.info
+    }
+    fn video_frame(&self, req: FrameRequest) -> filmcraft_media::Result<Arc<VideoFrame>> {
+        Ok(Arc::new(self.stored(self.frame_of(req.time)).rotated(self.turns)))
+    }
+    fn video_frame_unturned(&self, req: FrameRequest) -> filmcraft_media::Result<(Arc<VideoFrame>, u8)> {
+        let coded = filmcraft_media::coded::is_active();
+        self.coded_reads.lock().unwrap().push(coded);
+        let stored = self.stored(self.frame_of(req.time));
+        Ok(if coded { (Arc::new(stored), self.turns) } else { (Arc::new(stored.rotated(self.turns)), 0) })
+    }
+    fn audio(&self, _start: i64, _frames: usize, _rate: u32) -> filmcraft_media::Result<filmcraft_frame::AudioBuffer> {
+        Err(filmcraft_media::MediaError::NoStream("audio"))
+    }
+}
+
+/// The picture of [`Interlaced`] with its bars `shift` columns to the right.
+fn bars(shift: usize) -> Vec<u8> {
+    (0..W * H)
+        .map(|i| {
+            let at = if (i / W).is_multiple_of(2) { FIRST } else { SECOND } + shift;
+            if (at..at + BAR).contains(&(i % W)) { 220 } else { 40 }
+        })
+        .collect()
+}
+
+fn interlaced_rows(_frame: usize) -> Vec<u8> {
+    bars(0)
+}
+
+/// A still, progressive picture of alternating bright and dark rows.
+fn alternating_rows(_frame: usize) -> Vec<u8> {
+    (0..W * H).map(|i| if (i / W).is_multiple_of(2) { 220 } else { 40 }).collect()
+}
+
+/// [`interlaced_rows`] with the bars moving 4 columns a frame.
+fn moving_interlaced_rows(frame: usize) -> Vec<u8> {
+    bars(frame * 4)
+}
+
+/// `setup_sized` for a [`Turned`] source: the sequence and the media info are the displayed (turned) size.
+fn setup_turned(
+    turns: u8,
+    picture: fn(usize) -> Vec<u8>,
+    order: Option<FieldOrder>,
+) -> (Project, ItemId, filmcraft_project::ClipId, SourceMap, Arc<std::sync::Mutex<Vec<bool>>>) {
+    let (w, h) = if turns % 2 == 1 { (H, W) } else { (W, H) };
+    let (mut p, seq, clip, mut map) = setup_sized(order, w, h);
+    let (item, info) = map.0.iter().next().map(|(item, src)| (*item, src.info().clone())).unwrap();
+    let coded_reads = Arc::new(std::sync::Mutex::new(Vec::new()));
+    map.0.insert(item, Arc::new(Turned { info, turns, picture, coded_reads: coded_reads.clone() }) as SharedSource);
+    always_deinterlace(&mut p, seq, clip, false);
+    (p, seq, clip, map, coded_reads)
+}
+
+/// The luma of the output at `(x, y)`.
+fn luma(img: &Image, x: usize, y: usize) -> f32 {
+    img.get(x, y)[0]
+}
+
+#[test]
+fn the_stage_splits_the_coded_rows_and_turns_afterwards() {
+    // (a) turned 180 degrees: the stored even rows are the upper field, the displayed odd ones. Upper First keeps
+    // the stored upper field, so the bar ends up where that field has it, mirrored, and not where the other has it
+    let (p, seq, _, map, _) = setup_turned(2, interlaced_rows, Some(FieldOrder::UpperFirst));
+    let img = render(&p, seq, 1.0, &map);
+    let (kept, dropped) = (W - FIRST - BAR / 2, W - SECOND - BAR / 2);
+    for y in [img.h / 2, img.h / 2 + 1] {
+        assert!(luma(&img, kept, y) > luma(&img, dropped, y) + 0.3, "row {y}: the stored upper field's bar is kept, mirrored");
+    }
+
+    // (b) turned 90 degrees, progressive rows of alternating brightness: rebuilt along the stored rows, the picture
+    // is uniform; along the displayed rows nothing would be rebuilt and the stripes would stay
+    let (mut q, qseq, qclip, qmap, _) = setup_turned(1, alternating_rows, Some(FieldOrder::UpperFirst));
+    let stripes = |img: &Image| {
+        let row: Vec<f32> = (10..img.w - 10).map(|x| luma(img, x, img.h / 2)).collect();
+        row.iter().cloned().fold(f32::MIN, f32::max) - row.iter().cloned().fold(f32::MAX, f32::min)
+    };
+    item(&mut q, qseq, qclip).field_options = None;
+    let plain = render(&q, qseq, 1.0, &qmap);
+    assert!(stripes(&plain) > 0.3, "setup: the turned picture shows stripes across the columns");
+    always_deinterlace(&mut q, qseq, qclip, false);
+    assert!(stripes(&render(&q, qseq, 1.0, &qmap)) < 0.05, "the stripes are removed");
+
+    // (c) every read of the stage, the neighbours too, is a coded one
+    let (r, rseq, _, rmap, reads) = setup_turned(1, moving_interlaced_rows, Some(FieldOrder::UpperFirst));
+    let _ = render_sequence(&r, rseq, FrameRate::FPS_24.tick_of(5), RenderOptions::default(), &rmap);
+    let reads = reads.lock().unwrap();
+    assert!(reads.len() >= 3 && reads.iter().all(|&coded| coded), "the frame and its neighbours were read as coded: {reads:?}");
 }
 
 /// A proxy: half the size, flat grey, with none of the original's fields.

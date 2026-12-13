@@ -941,9 +941,13 @@ impl GopCache {
     /// [`Self::frame_late`] leaving the display rotation to the caller: the frame comes with the
     /// clockwise quarter turns still to apply (0 when it is already upright). The GPU compositor
     /// folds them into the layer's placement for free, where turning a 4K frame on the CPU at
-    /// every frame of playback is too slow (#3467).
+    /// every frame of playback is too slow (#3467). Inside [`filmcraft_media::coded::read`] the
+    /// frame is always as coded (cropped, not turned), with the rotation as its turns.
     pub fn frame_late_unturned(&self, s: &dyn VideoSamples, target: i64, late_before: Option<i64>) -> crate::Result<(Arc<VideoFrame>, u8)> {
         let r = self.frame_late_locked(s, target, late_before).and_then(|t| {
+            if self.rotation != 0 && filmcraft_media::coded::is_active() {
+                return self.coded(t, s, target).map(|frame| (frame, self.rotation));
+            }
             let wants_gpu = filmcraft_frame::wants_resident_nv12();
             if self.crop.is_none() && wants_gpu {
                 return Ok((t.frame, if t.raw { self.rotation } else { 0 }));
@@ -963,6 +967,30 @@ impl GopCache {
         });
         self.after_request();
         r
+    }
+
+    /// `t`'s picture for [`filmcraft_media::coded`]: the container's clean aperture cut, its display rotation left to
+    /// the caller. A raw frame is cropped only; a finished one (cropped and turned already, e.g. by an upright request
+    /// before) is turned back, which is exact (4:2:2 turned a quarter came back as 4:4:4, its rows intact). Nothing is
+    /// stored: the cache keeps raw or finished frames only.
+    fn coded(&self, t: Taken, s: &dyn VideoSamples, target: i64) -> crate::Result<Arc<VideoFrame>> {
+        let back = |f: &VideoFrame| Arc::new(f.rotated((4 - self.rotation) % 4));
+        let cpu = if matches!(t.frame.data, filmcraft_frame::PixelData::Nv12(_)) {
+            match t.frame.cpu_pixels() {
+                Ok(f) => f,
+                // the recovered frame is a finished one
+                Err(err) => return self.recover_cpu(&t, s, target, &err).map(|f| back(&f)),
+            }
+        } else {
+            VideoFrame::clone(&t.frame)
+        };
+        if !t.raw {
+            return Ok(back(&cpu));
+        }
+        Ok(Arc::new(match self.crop {
+            Some(r) => cpu.cropped(r),
+            None => cpu,
+        }))
     }
 
     /// The cached or decoded frame for [`Self::frame_late`] and [`Self::frame_late_unturned`], raw

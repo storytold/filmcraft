@@ -12,6 +12,7 @@
 pub mod animated;
 pub mod cache;
 pub mod cancel;
+pub mod coded;
 pub mod digits;
 pub mod dpx;
 pub mod generators;
@@ -303,7 +304,8 @@ pub trait MediaSource: Send + Sync {
     fn video_frame(&self, req: FrameRequest) -> Result<Arc<VideoFrame>>;
     /// Like [`video_frame`](Self::video_frame), but a source may leave the container's display
     /// rotation to the caller: the frame comes with the clockwise quarter turns still to apply
-    /// to it (0: upright, as `video_frame` returns it).
+    /// to it (0: upright, as `video_frame` returns it). Inside [`coded::read`] the frame is in coded
+    /// orientation (cropped, not turned) and the turns are all of the display rotation; see [`coded`].
     fn video_frame_unturned(&self, req: FrameRequest) -> Result<(Arc<VideoFrame>, u8)> {
         self.video_frame(req).map(|f| (f, 0))
     }

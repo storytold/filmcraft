@@ -1010,6 +1010,34 @@ fn crop_and_rotation_compose_on_raw_frames() {
     assert!((0..2).all(|x| (0..2).all(|y| px(&f, x, y) == [255; 4])));
 }
 
+/// A deinterlacer splits the rows as coded: inside `coded::read` a frame comes cropped but not turned, with all of
+/// the rotation as its turns, whether it is decoded for the request, taken raw from the cache, or already finished
+/// there by an upright request (a thumbnail), with a crop or without.
+#[test]
+fn coded_reads_are_cropped_but_not_turned() {
+    for turns in 1u8..4 {
+        for (picture, crop, size) in [((6, 2), Some(Region { x: 0, y: 0, w: 4, h: 2 }), (4, 2)), ((3, 2), None, (3, 2))] {
+            let s = Wide(samples(30, 30, 0, false), picture.0, picture.1);
+            let c = GopCache::new(None).with_crop(crop).with_rotation(turns);
+            // frame 2 is finished in the cache by an upright request; frame 4 stays raw and is decoded for the coded one
+            let _ = c.frame(&s, 2_000).expect("frame");
+            for i in [4usize, 2] {
+                let (f, t) = filmcraft_media::coded::read(|| c.frame_late_unturned(&s, i as i64 * 1000, None)).expect("frame");
+                assert_eq!(((f.width, f.height), t), (size, turns), "turns {turns} crop {crop:?} frame {i}");
+                // as stored: the marked pixel stays top left
+                assert_eq!(px(&f, 0, 0), [i as u8, 0, 0, 255], "turns {turns} crop {crop:?} frame {i}");
+                // once turned, it is the upright read
+                let upright = c.frame(&s, i as i64 * 1000).expect("frame");
+                assert_eq!(f.rotated(t).to_rgba8(), upright.to_rgba8(), "turns {turns} crop {crop:?} frame {i}");
+            }
+            if crop.is_some() {
+                // outside the scope the cropped frame is upright, as before
+                assert_eq!(c.frame_late_unturned(&s, 4_000, None).expect("frame").1, 0, "turns {turns}");
+            }
+        }
+    }
+}
+
 /// #3467: a raw frame decoded as a draft is still a draft once finished, and no exact request is
 /// served it.
 #[test]

@@ -3,7 +3,8 @@
 //!
 //! The stage works on the decoded [`VideoFrame`], plane by plane, before colour management, box
 //! decimation and the GPU upload: that is the only place where the rows of the two fields are still
-//! told apart (later the picture is scaled, rotated, converted to RGB and decimated). Rows are
+//! told apart (the picture is read as coded, before the container's display rotation; later it is
+//! scaled, rotated, converted to RGB and decimated). Rows are
 //! numbered from 0; the *upper* field is the even rows, the *lower* field the odd rows, in every plane
 //! (interlaced 4:2:0 chroma alternates between the fields by row too).
 //!
@@ -205,18 +206,22 @@ pub fn shows_media(project: &Project, item: &TrackItem) -> bool {
 // ---------------------------------------------------------------------------------------------
 // fetching
 
-/// The frame of `src` at `time` for a clip with `stage`: deinterlaced, as decoded (the container's
-/// display rotation still to apply: the quarter turns come back with it). Without a stage it is the
+/// The frame of `src` at `time` for a clip with `stage`: deinterlaced, its rows as coded
+/// ([`filmcraft_media::coded`]: the clean aperture cut, the display rotation not applied, so the fields
+/// are the file's), with the quarter turns still to apply: they come back with it. Without a stage it is the
 /// source's frame at `want` of its size. With one the frame is asked at full size, so the rows are
 /// the real ones, and the caller's decimation brings it down afterwards.
 ///
 /// Motion Adaptive also reads the frames before and after `time` from the same source.
 pub fn fetch_unturned(src: &SharedSource, time: Tick, want: f32, stage: Option<&Stage>) -> MediaResult<(Arc<VideoFrame>, u8)> {
     let Some(stage) = stage else { return src.video_frame_unturned(FrameRequest { time, scale: want }) };
-    let (cur, turns) = src.video_frame_unturned(FrameRequest { time, scale: 1.0 })?;
-    let settings = stage.settings(Some(src.info()));
-    let (prev, next) = if settings.method == Method::MotionAdaptive { neighbours(src, time) } else { (None, None) };
-    Ok((Arc::new(deinterlace(&cur, prev.as_deref(), next.as_deref(), settings)), turns))
+    // all of the reads, the neighbours too: a turned neighbour would not fit the current frame
+    filmcraft_media::coded::read(|| {
+        let (cur, turns) = src.video_frame_unturned(FrameRequest { time, scale: 1.0 })?;
+        let settings = stage.settings(Some(src.info()));
+        let (prev, next) = if settings.method == Method::MotionAdaptive { neighbours(src, time) } else { (None, None) };
+        Ok((Arc::new(deinterlace(&cur, prev.as_deref(), next.as_deref(), settings)), turns))
+    })
 }
 
 /// [`fetch_unturned`] with the display rotation applied: the upright frame.
