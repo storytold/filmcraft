@@ -160,7 +160,8 @@ pub struct VideoStreamInfo {
     /// HDR static metadata (mastering display, content light level) when the file carries it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hdr: Option<filmcraft_color::HdrMetadata>,
-    /// Which values of `color` are FilmCraft's defaults rather than read from the file. `None`
+    /// Which values of `color` FilmCraft defaulted or approximated. Matrix code 10
+    /// is flagged because FilmCraft treats it as BT.2020 non-constant luminance. `None`
     /// where the source doesn't say: stills, generated media, MPEG program and transport streams,
     /// and media info saved before this was recorded.
     #[serde(default, skip_serializing_if = "Option::is_none")]

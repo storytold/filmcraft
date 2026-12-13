@@ -610,7 +610,8 @@ pub(crate) fn guard_job(
         if std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)).is_err() {
             let msg = "internal error (see the crash log); the job was stopped".to_string();
             *progress.error.lock().unwrap_or_else(|x| x.into_inner()) = Some(msg.clone());
-            progress.finished.store(true, Ordering::Relaxed);
+            // Release, as where a media job marks itself finished
+            progress.finished.store(true, Ordering::Release);
             *result.lock().unwrap_or_else(|x| x.into_inner()) = Some(Err(msg));
         }
         // the parts of a job (preview segments, proxies) share the renderers they kept; the job
