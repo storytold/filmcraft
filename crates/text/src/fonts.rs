@@ -465,7 +465,7 @@ pub struct FetchRetry<K> {
 
 #[derive(Debug, Clone, Copy)]
 enum FetchState {
-    InFlight,
+    InFlight { attempts: u32 },
     Loaded,
     Failed { attempts: u32, retry_at: f64 },
 }
@@ -486,14 +486,14 @@ impl<K: Eq + std::hash::Hash> FetchRetry<K> {
     /// Returns `true` and marks `key` as in flight if it should be fetched at time `now` (seconds).
     /// Returns `false` if already in flight, already loaded, or waiting for its retry backoff.
     pub fn begin(&mut self, key: K, now: f64) -> bool {
-        match self.states.get(&key) {
-            Some(FetchState::InFlight | FetchState::Loaded) => false,
-            Some(FetchState::Failed { retry_at, .. }) if now < *retry_at => false,
-            _ => {
-                self.states.insert(key, FetchState::InFlight);
-                true
-            }
-        }
+        let attempts = match self.states.get(&key) {
+            Some(FetchState::InFlight { .. } | FetchState::Loaded) => return false,
+            Some(FetchState::Failed { retry_at, .. }) if now < *retry_at => return false,
+            Some(FetchState::Failed { attempts, .. }) => *attempts,
+            None => 0,
+        };
+        self.states.insert(key, FetchState::InFlight { attempts });
+        true
     }
 
     /// Mark `key` as successfully loaded so it is not requested again.
@@ -504,10 +504,11 @@ impl<K: Eq + std::hash::Hash> FetchRetry<K> {
     /// Record a failed fetch for `key` at time `now` (seconds) and return the backoff delay before
     /// the next retry is allowed.
     pub fn finish_err(&mut self, key: K, now: f64) -> f64 {
-        let attempts = match self.states.get(&key) {
-            Some(FetchState::Failed { attempts, .. }) => attempts.saturating_add(1),
-            _ => 1,
+        let prev = match self.states.get(&key) {
+            Some(FetchState::InFlight { attempts } | FetchState::Failed { attempts, .. }) => *attempts,
+            _ => 0,
         };
+        let attempts = prev.saturating_add(1);
         let exp = i32::try_from(attempts.saturating_sub(1).min(Self::MAX_DOUBLINGS)).unwrap_or(0);
         let delay = (Self::RETRY_FIRST_SECS * 2f64.powi(exp)).min(Self::RETRY_MAX_SECS);
         self.states.insert(key, FetchState::Failed { attempts, retry_at: now + delay });
