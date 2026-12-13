@@ -945,10 +945,11 @@ impl MediaPool {
         Ok((self.open_input(file, input)?, stamp))
     }
 
-    /// The stamp of the file `item`'s source reads, where the pool opened that source itself: what it plays, whatever
-    /// is at the path by now.
-    pub(crate) fn opened_stamp(&self, item: ItemId) -> Option<FileStamp> {
-        self.sources.read().unwrap_or_else(PoisonError::into_inner).cached.get(&item)?.stamp
+    /// The stamp of the file that `source`, the pool's source of `item`, reads: what it plays, whatever is at the path
+    /// by now. `None` once the pool holds another source of the item, `Some(None)` for a source it did not open itself.
+    pub(crate) fn opened_stamp(&self, item: ItemId, source: &SharedSource) -> Option<Option<FileStamp>> {
+        let sources = self.sources.read().unwrap_or_else(PoisonError::into_inner);
+        sources.cached.get(&item).filter(|cached| Arc::ptr_eq(&cached.source, source)).map(|cached| cached.stamp)
     }
 
     /// [`Self::open_media_file`], and what the opened source reads ([`Input::record`]): the file

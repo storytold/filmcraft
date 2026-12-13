@@ -17,6 +17,7 @@
 
 use std::path::{Path, PathBuf};
 
+use filmcraft_media::SharedSource;
 use filmcraft_project::{FileStamp, ItemId, MediaIdentity, MediaRef};
 use serde::{Deserialize, Serialize};
 
@@ -72,8 +73,8 @@ impl Session {
     /// Where the peaks of audio stream `stream` of `item` may be cached: `None` without a media
     /// cache folder, for a file without a modification time, and for an item whose sound is not read
     /// from its own original file (a generator, a nested sequence, offline media, or one that plays
-    /// a proxy).
-    pub fn peak_request(&self, item: ItemId, stream: usize) -> Option<Request> {
+    /// a proxy). `source` is the item's source the sound is read from.
+    pub fn peak_request(&self, item: ItemId, stream: usize, source: &SharedSource) -> Option<Request> {
         let cache = self.media_cache_dir()?;
         let (root, media, _) = self.project.resolve_media(item)?;
         let MediaRef::File { .. } = &media.media else { return None };
@@ -82,7 +83,7 @@ impl Session {
         }
         let path = self.media.audio_source_path(&self.project, item, &*self.services)?;
         // a source an import or a link put in the pool comes with the item's record of its read
-        let read_as = self.media.opened_stamp(root).or_else(|| media.last_read.as_ref()?.stamp)?;
+        let read_as = self.media.opened_stamp(root, source)?.or_else(|| media.last_read.as_ref()?.stamp)?;
         Some(Request { cache, path, read_as, stream, duration: media.duration().0 })
     }
 }
@@ -237,13 +238,14 @@ mod tests {
         let path = dir.path().join("tone.wav");
         std::fs::write(&path, crate::voiceover::write_wav_f32(&[0.25; 4_800], 48_000)).unwrap();
         let item = ItemId(s.execute("file.import", json!({"paths": [path.to_string_lossy()]})).unwrap()["items"][0].as_u64().unwrap());
-        assert_eq!(s.peak_request(item, 0), None, "a session without a data folder has no cache");
+        let source = s.source(item).unwrap();
+        assert_eq!(s.peak_request(item, 0, &source), None, "a session without a data folder has no cache");
         s.prefs_path = Some(dir.path().join("data").join("preferences.json"));
-        let request = s.peak_request(item, 0).expect("an imported sound file");
+        let request = s.peak_request(item, 0, &source).expect("an imported sound file");
         assert!(request.key(&*s.services).is_some(), "the file is as the project read it: {request:?}");
         assert!(request.cache.starts_with(dir.path()));
         std::sync::Arc::make_mut(&mut s.project).item_mut(item).unwrap().as_media_mut().unwrap().offline = true;
-        assert_eq!(s.peak_request(item, 0), None, "offline media plays silence");
+        assert_eq!(s.peak_request(item, 0, &source), None, "offline media plays silence");
     }
 
     /// An item of an older project has no record of its file's read, but its open source knows the file it reads: one put
@@ -258,15 +260,21 @@ mod tests {
         let item = ItemId(s.execute("file.import", json!({"paths": [path.to_string_lossy()]})).unwrap()["items"][0].as_u64().unwrap());
         std::sync::Arc::make_mut(&mut s.project).item_mut(item).unwrap().as_media_mut().unwrap().last_read = None;
         s.media.remove(item);
-        let _source = s.source(item).unwrap();
-        let request = s.peak_request(item, 0).expect("it can be cached all the same");
+        let source = s.source(item).unwrap();
+        let request = s.peak_request(item, 0, &source).expect("it can be cached all the same");
         assert!(request.key(&*s.services).is_some());
 
         let other = dir.path().join("other.wav");
         std::fs::write(&other, crate::voiceover::write_wav_f32(&[0.5; 9_600], 48_000)).unwrap();
         std::fs::rename(&other, &path).unwrap();
         assert_eq!(request.key(&*s.services), None, "replaced before the sound is read");
-        assert_eq!(s.peak_request(item, 0).and_then(|r| r.key(&*s.services)), None, "replaced before the peaks are asked for");
+        assert_eq!(s.peak_request(item, 0, &source).and_then(|r| r.key(&*s.services)), None, "replaced before the peaks are asked for");
+
+        // the pool opens the new file, as a frame worker can, while the old source is still being read
+        s.media.remove(item);
+        let reopened = s.source(item).unwrap();
+        assert!(s.peak_request(item, 0, &reopened).is_some_and(|r| r.key(&*s.services).is_some()));
+        assert_eq!(s.peak_request(item, 0, &source), None, "the old source's sound is not the new file's");
     }
 
     /// Media Cache ▸ Delete… removes the waveforms with everything else.

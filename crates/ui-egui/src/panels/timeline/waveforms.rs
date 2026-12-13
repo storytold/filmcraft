@@ -147,7 +147,7 @@ impl PeakCache {
         let dur = src.info().duration;
         let wake = ctx.map(Repaint::of);
         // the offline slate's silence is not the file's sound
-        let request = if src.is_offline_slate() { None } else { app.session.peak_request(item, stream) };
+        let request = if src.is_offline_slate() { None } else { app.session.peak_request(item, stream, &src) };
         let (reuse, services) = (!self.anew.contains(&item), app.session.services.clone());
         queue.submit(key, Priority::VISIBLE, move |_| {
             let _wake = wake;
