@@ -33,6 +33,7 @@ pub(crate) fn open(app: &mut FilmcraftApp, ctx: &egui::Context, menu_id: &str) -
     let settings = app.session.project.settings.clone();
     let mut general = app.session.execute("file.projectSettings.general", json!({})).map_err(|e| e.to_string())?;
     // Show the same choice as Sequence Settings, including after a sequence-only change.
+    let document_epoch = app.session.document_epoch;
     let sequence = app.session.state.active_sequence;
     let (original_display, formats) = match app.session.active_sequence() {
         Some(seq) => (seq.settings.display, TimeDisplay::VIDEO.as_slice()),
@@ -169,17 +170,22 @@ pub(crate) fn open(app: &mut FilmcraftApp, ctx: &egui::Context, menu_id: &str) -
             .shaped(command_forms::width(command_forms::MENU_DIALOG))
     })
     .tab(tab);
-    command_forms::open(app, ctx, form, Box::new(ProjectSettingsForm { ingest: original_ingest, original_display, sequence }))
+    command_forms::open(app, ctx, form, Box::new(ProjectSettingsForm { ingest: original_ingest, original_display, document_epoch, sequence }))
 }
 
 struct ProjectSettingsForm {
     ingest: Value,
     original_display: TimeDisplay,
+    document_epoch: u64,
     sequence: Option<filmcraft_engine::project::ItemId>,
 }
 
 impl FormOwner for ProjectSettingsForm {
     fn accept(&mut self, app: &mut FilmcraftApp, _: &egui::Context, result: &ParamResult) -> Accepted {
+        // Sequence IDs can repeat across projects. Refuse before writing any settings.
+        if self.document_epoch != app.session.document_epoch {
+            return Accepted::Refused(tl!("The project changed. Cancel and open Project Settings again.").into());
+        }
         let fields = &result.fields;
         let text = |key| fields.text(key).unwrap_or_default();
         let display_changed = self.original_display.label() != text("videoDisplay");

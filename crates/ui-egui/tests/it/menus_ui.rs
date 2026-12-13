@@ -339,6 +339,24 @@ fn project_display_does_not_follow_a_switch_to_another_sequence() {
 }
 
 #[test]
+fn project_display_rejects_a_reused_sequence_id_in_a_new_project() {
+    let mut d = Driver::new();
+    let replace = |d: &mut Driver| {
+        d.exec("file.newProject", json!({"force":true}));
+        d.exec("file.newSequence", json!({"name":"First"}));
+        d.app().session.state.active_sequence.expect("first sequence")
+    };
+    let original = replace(&mut d);
+    d.menu("file.projectSettings.general");
+    d.ok("ui.dialog.set", json!({"dialog":"top", "field":"videoDisplay", "value":"Frames"}));
+    assert_eq!(replace(&mut d), original);
+    let before = d.app().session.project.clone();
+    d.click("projectSettings.ok");
+    assert_eq!(*d.app().session.project, *before);
+    assert!(d.dialog_open());
+}
+
+#[test]
 fn project_settings_dialog() {
     let mut d = Driver::new();
     assert_eq!(d.menu("file.projectSettings.scratchDisks")["dialog"], "projectSettings");
