@@ -46,6 +46,21 @@ struct FileStamp {
 }
 
 impl FileStamp {
+    // SMB can deliver the final write timestamps just after a file is copied.
+    // Accept a new stamp only after checking the content again under a stable stamp.
+    fn confirm_open(&mut self, folder: &Path, hash: &str, remaining: &mut u64) -> io::Result<()> {
+        let path = folder.join(hash);
+        let current = Self::read(&path)?;
+        if *self != current {
+            super::read_payload(folder, hash, remaining)?;
+            if Self::read(&path)? != current {
+                return Err(invalid("project records changed during open"));
+            }
+            *self = current;
+        }
+        Ok(())
+    }
+
     fn read(path: &Path) -> io::Result<Self> {
         let metadata = fs::symlink_metadata(path)?;
         if !metadata.is_file() {
@@ -124,8 +139,12 @@ impl FolderSnapshot {
             files.insert(hash.clone(), FileStamp::read(&folder.join(hash))?);
         }
         let (_, loaded) = decode_at(folder, read_records(folder, &manifest)?, &path)?;
-        if files.iter().any(|(hash, stamp)| FileStamp::read(&folder.join(hash)).ok() != Some(*stamp)) {
-            return Err(invalid("project records changed during open"));
+        let mut remaining = MAX_PROJECT_BYTES;
+        for (hash, stamp) in &mut files {
+            stamp.confirm_open(folder, hash, &mut remaining)?;
+        }
+        if remaining != MAX_PROJECT_BYTES && read_member(&path, MANIFEST_LIMIT)? != bytes {
+            return Err(invalid("project revision changed during open"));
         }
         let saved_media_paths = loaded.project.saved_media_paths.clone();
         Ok((Self { revision: digest(&bytes), files, schema: loaded.schema_version, saved_media_paths, manifest: path }, loaded))
@@ -745,5 +764,32 @@ mod tests {
         let added = [copy(1, 10, 11), copy(2, 5, 10), copy(1, 20, 21), copy(1, 11, 12), copy(2, 10, 22), copy(1, 21, 22)];
         let expected = [copy(1, 5, 12), copy(1, 6, 22), copy(2, 5, 22)];
         assert_eq!(surviving_copies(&stored, &added, &bins.into()), expected);
+    }
+}
+
+#[cfg(test)]
+mod open_tests {
+    use super::*;
+
+    #[test]
+    fn recheck_changed_stamp_accepts_identical_bytes_and_refuses_damage() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = b"record";
+        let hash = digest(data);
+        let path = dir.path().join(&hash);
+        fs::write(&path, data).unwrap();
+        let mut stamp = FileStamp::read(&path).unwrap();
+        let mut remaining = 2 * data.len() as u64;
+        stamp.confirm_open(dir.path(), &hash, &mut remaining).unwrap();
+        assert_eq!(remaining, 2 * data.len() as u64);
+        stamp.modified = SystemTime::UNIX_EPOCH;
+        stamp.confirm_open(dir.path(), &hash, &mut remaining).unwrap();
+        assert_eq!(remaining, data.len() as u64);
+        assert!(stamp == FileStamp::read(&path).unwrap());
+        fs::write(&path, b"broken").unwrap();
+        stamp.modified = SystemTime::UNIX_EPOCH;
+        assert!(stamp.confirm_open(dir.path(), &hash, &mut remaining).is_err());
+        fs::remove_file(&path).unwrap();
+        assert!(stamp.confirm_open(dir.path(), &hash, &mut remaining).is_err());
     }
 }
