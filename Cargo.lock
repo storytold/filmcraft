@@ -4501,6 +4501,7 @@ dependencies = [
 name = "filmcraft-ui-egui"
 version = "0.21.1"
 dependencies = [
+ "craft-i18n",
  "cpu-time",
  "craft",
  "craft-asr",

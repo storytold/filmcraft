@@ -10,6 +10,7 @@
 
 use std::fmt::Write as _;
 
+use craft_i18n::catalog::{escape, parse};
 use serde_json::Value;
 
 fn main() {
@@ -22,6 +23,98 @@ fn main() {
     if let Err(e) = std::fs::write(&out, generate(&json, &people)) {
         println!("cargo::warning=writing {}: {e}", out.display());
     }
+
+    println!("cargo::rerun-if-env-changed=CRAFT_I18N_DIR");
+    let i18n_out = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap_or_default()).join("i18n_catalogs.rs");
+    match generate_catalogs(std::env::var_os("CRAFT_I18N_DIR").as_deref()) {
+        Ok(catalogs) => {
+            if let Err(e) = std::fs::write(&i18n_out, catalogs) {
+                println!("cargo::warning=writing {}: {e}", i18n_out.display());
+            }
+        }
+        Err(e) => {
+            println!("cargo::warning=translation catalogs: {e}; using app-local catalogs");
+            match generate_catalogs(None) {
+                Ok(catalogs) => {
+                    if let Err(error) = std::fs::write(&i18n_out, catalogs) {
+                        println!("cargo::warning=writing {}: {error}", i18n_out.display());
+                    }
+                }
+                Err(error) => println!("cargo::warning=app-local translation catalogs: {error}"),
+            }
+        }
+    }
+}
+
+const APP_LOCALES: &[(&str, &str)] = &[
+    ("bs", "bs"),
+    ("cs", "cs"),
+    ("de", "de"),
+    ("es", "es"),
+    ("fr", "fr"),
+    ("hi", "hi"),
+    ("id", "id"),
+    ("it", "it"),
+    ("ja", "ja"),
+    ("ko", "ko"),
+    ("pl", "pl"),
+    ("pt-br", "pt-br"),
+    ("ru", "ru"),
+    ("sv", "sv"),
+    ("tr", "tr"),
+    ("uk", "uk"),
+    ("zh-cn", "zh-hans"),
+];
+
+fn generate_catalogs(provider: Option<&std::ffi::OsStr>) -> Result<String, String> {
+    let local = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/i18n");
+    let provider = provider.map(|path| std::path::Path::new(path));
+    let mut output = String::from("pub static EMBEDDED: [(&str, &str, &str); 17] = [\n");
+    for &(locale, provider_locale) in APP_LOCALES {
+        let local_path = local.join(format!("{locale}.tsv"));
+        println!("cargo::rerun-if-changed={}", local_path.display());
+        if let Some(provider) = provider {
+            let local_catalog = std::fs::read_to_string(&local_path).map_err(|error| format!("{}: {error}", local_path.display()))?;
+            let locale_dir = provider.join("locales").join(provider_locale);
+            let common = read_optional_catalog(&locale_dir.join("common.tsv"))?;
+            let provider_app = read_optional_catalog(&locale_dir.join("filmcraft.tsv"))?;
+            let app = merge_app_catalogs(locale, &provider_app, &local_catalog)?;
+            let _ = writeln!(output, "    ({locale:?}, {common:?}, {app:?}),");
+        } else {
+            let _ = writeln!(output, "    ({locale:?}, \"\", include_str!(concat!(env!(\"CARGO_MANIFEST_DIR\"), \"/src/i18n/{locale}.tsv\"))),");
+        }
+    }
+    output.push_str("];\n");
+    Ok(output)
+}
+
+fn read_optional_catalog(path: &std::path::Path) -> Result<String, String> {
+    println!("cargo::rerun-if-changed={}", path.display());
+    match std::fs::read_to_string(path) {
+        Ok(catalog) => Ok(catalog),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
+        Err(error) => Err(format!("{}: {error}", path.display())),
+    }
+}
+
+/// Provider app rows win; existing local rows remain an offline and incremental-coverage fallback.
+fn merge_app_catalogs(locale: &str, provider: &str, local: &str) -> Result<String, String> {
+    use std::collections::HashSet;
+
+    let forms = craft_i18n::plural_forms(locale);
+    let (provider_rows, provider_problems) = parse(provider, forms);
+    let (local_rows, local_problems) = parse(local, forms);
+    if !provider_problems.is_empty() || !local_problems.is_empty() {
+        return Err(format!("{locale}: invalid catalog rows: {provider_problems:?}; {local_problems:?}"));
+    }
+    let mut seen = HashSet::new();
+    let mut output = String::new();
+    for row in provider_rows.into_iter().chain(local_rows) {
+        if seen.insert((row.context.clone(), row.source.clone())) {
+            let _ = writeln!(output, "{}\t{}\t{}", escape(&row.context), escape(&row.source), escape(&row.translation));
+        }
+    }
+    Ok(output)
 }
 
 fn read<T>(path: &std::path::Path, fallback: &str, parse: impl Fn(&str) -> Result<T, String>) -> Option<T> {
@@ -99,4 +192,36 @@ fn generate(json: &Value, people: &toml::Table) -> String {
     }
     let _ = writeln!(o, "];");
     o
+}
+
+#[cfg(test)]
+mod i18n_tests {
+    use super::merge_app_catalogs;
+    use craft_i18n::catalog::parse;
+
+    #[test]
+    fn provider_app_rows_win_while_local_rows_fill_gaps() {
+        let provider = "\tOpen\tProvider open\n\tSave {name}\tProvider save {name}\n";
+        let local = "\tOpen\tLocal open\n\tClose\tLocal close\n\tSave {name}\tLocal save {name}\n";
+        let merged = merge_app_catalogs("fr", provider, local).expect("synthetic catalogs are valid");
+        let (rows, problems) = parse(&merged, craft_i18n::plural_forms("fr"));
+
+        assert!(problems.is_empty(), "{problems:#?}");
+        assert_eq!(rows.iter().find(|row| row.source == "Open").map(|row| row.translation.as_str()), Some("Provider open"));
+        assert_eq!(rows.iter().find(|row| row.source == "Close").map(|row| row.translation.as_str()), Some("Local close"));
+        assert_eq!(rows.iter().find(|row| row.source == "Save {name}").map(|row| row.translation.as_str()), Some("Provider save {name}"));
+
+        let (i18n, problems) = craft_i18n::I18n::from_owned([("fr".into(), "\tOpen\tCommon open\n\tCommon only\tCommun seulement\n".into(), merged)], &["fr"]);
+        assert!(problems.is_empty(), "{problems:#?}");
+        let lang = i18n.from_code("fr").expect("French is embedded");
+        assert_eq!(i18n.t(lang, "Open"), "Provider open");
+        assert_eq!(i18n.t(lang, "Common only"), "Commun seulement");
+        assert_eq!(i18n.t(lang, "Missing row"), "Missing row");
+    }
+
+    #[test]
+    fn malformed_provider_rows_do_not_silently_disable_local_catalogs() {
+        let result = merge_app_catalogs("fr", "\tSave {name}\tEnregistrer\n", "\tClose\tFermer\n");
+        assert!(result.is_err(), "a provider placeholder mismatch must fail catalog composition");
+    }
 }

@@ -94,6 +94,7 @@ tempfile = "3"
 
 # build.rs bakes contributors/contributors.json into the binary (About ▸ Contributors).
 [build-dependencies]
+craft-i18n = { version = "0.1.0", git = "https://github.com/storytold/craft-libs", rev = "96d844229469f2d40ee567162f3179991e3bcd5c" }
 serde_json = { workspace = true }
 toml = "1"
 
