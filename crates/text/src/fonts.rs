@@ -898,4 +898,35 @@ mod tests {
         retry.finish_ok(thai);
         assert!(!retry.begin(thai, 1000.0));
     }
+
+    #[test]
+    fn adding_a_font_source_bumps_generation_and_invalidates_layout_cache() {
+        let before = generation();
+        let style = crate::TextStyle { family: "Inter".into(), size: 24.0, ..Default::default() };
+        let para = crate::ParagraphStyle::default();
+        let first = crate::layout("नमस्ते दुनिया", &style, &para);
+
+        // Register a unique face name so `add_source` adds an entry and bumps `generation()`.
+        let unique = format!("TestGenBump-{}", std::process::id());
+        struct OneFace(String);
+        impl FontSource for OneFace {
+            fn faces(&self) -> Vec<FaceInfo> {
+                vec![FaceInfo {
+                    family: self.0.clone(),
+                    style: "Regular".into(),
+                    weight: 400,
+                    italic: false,
+                    index: 0,
+                    data: FaceData::Static(INTER_REGULAR),
+                    origin: "test",
+                }]
+            }
+        }
+        assert_eq!(add_source(&OneFace(unique)), 1);
+        assert!(generation() > before, "expected generation to bump after add_source");
+
+        // The unchanged text produces a fresh Arc<Layout> instead of reusing the pre-registration entry.
+        let second = crate::layout("नमस्ते दुनिया", &style, &para);
+        assert!(!Arc::ptr_eq(&first, &second), "expected layout cache miss after font registration");
+    }
 }

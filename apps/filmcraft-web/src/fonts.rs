@@ -27,8 +27,9 @@ fn now_secs() -> f64 {
 
 /// Install a hook so document/title text (`filmcraft_text::fonts::fallback_for`) also triggers
 /// on-demand downloads of matching `SERVED_FONTS` faces, even when the UI itself never draws that
-/// script (for example, a Hindi or Thai title in an English UI). Failed fetches retry with backoff
-/// while keeping in-flight requests deduplicated.
+/// script (for example, a Hindi or Thai title in an English UI). Failed fetches retry directly
+/// after backoff while keeping in-flight requests deduplicated, so an unchanged title whose layout
+/// is already cached still recovers without an edit, UI font request, or reload.
 pub fn install_document_font_hook(ctx: egui::Context) {
     filmcraft_text::fonts::set_missing_char_hook(move |c| {
         let Some(face) = filmcraft_text::fonts::SERVED_FONTS.iter().find(|f| f.covers(c)) else {
@@ -40,18 +41,25 @@ pub fn install_document_font_hook(ctx: egui::Context) {
         }
         let ctx = ctx.clone();
         wasm_bindgen_futures::spawn_local(async move {
-            match fetch_bytes(face.url, face.integrity, FETCH_TIMEOUT_MS).await {
-                Ok(bytes) => {
-                    DOC_RETRY.with(|retry| retry.borrow_mut().finish_ok(key));
-                    register_document_font(&bytes);
-                    ctx.request_repaint();
-                }
-                Err(e) => {
-                    let delay = DOC_RETRY.with(|retry| retry.borrow_mut().finish_err(key, now_secs()));
-                    log::warn!("web document font fetch failed for {} (retrying in {delay}s): {e}", face.url);
-                    let ms = (delay * 1000.0).ceil().clamp(0.0, f64::from(i32::MAX)) as i32;
-                    crate::fs::sleep(ms).await;
-                    ctx.request_repaint();
+            loop {
+                match fetch_bytes(face.url, face.integrity, FETCH_TIMEOUT_MS).await {
+                    Ok(bytes) => {
+                        DOC_RETRY.with(|retry| retry.borrow_mut().finish_ok(key));
+                        register_document_font(&bytes);
+                        ctx.request_repaint();
+                        return;
+                    }
+                    Err(e) => {
+                        let delay = DOC_RETRY.with(|retry| retry.borrow_mut().finish_err(key, now_secs()));
+                        log::warn!("web document font fetch failed for {} (retrying in {delay}s): {e}", face.url);
+                        let ms = (delay * 1000.0).ceil().clamp(0.0, f64::from(i32::MAX)) as i32;
+                        crate::fs::sleep(ms).await;
+                        // Retry directly under the same dedup/backoff rules instead of waiting for a
+                        // cached title to call `fallback_for` again. Exits if another fetch loaded it.
+                        if !DOC_RETRY.with(|retry| retry.borrow_mut().begin(key, now_secs())) {
+                            return;
+                        }
+                    }
                 }
             }
         });
