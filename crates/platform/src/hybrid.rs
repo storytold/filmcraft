@@ -55,6 +55,10 @@ pub struct HybridDecoder {
     /// parameters hardware used at the restart (e.g. the PPS `init_qp`), and a set that
     /// arrives after the restart cannot reach back into the replayed pictures.
     seed_sets: Vec<Vec<u8>>,
+    /// Fall back instead of accepting an in-band SPS whose reorder depth exceeds the
+    /// configured one (backends that emit in decoding order and pace release by the
+    /// configured depth, such as VideoToolbox).
+    guard_reorder: bool,
 }
 
 impl HybridDecoder {
@@ -81,6 +85,7 @@ impl HybridDecoder {
             carry: BTreeMap::new(),
             active_sets: Vec::new(),
             seed_sets: Vec::new(),
+            guard_reorder: false,
         }
     }
 
@@ -94,6 +99,13 @@ impl HybridDecoder {
     pub fn defer_vp9_baseline(mut self) -> Self {
         self.vp9_baseline_pending = matches!(&self.info, StreamInfo::Frame(i) if i.codec == filmcraft_codecs::hw::FrameCodec::Vp9);
         self.vp9_baseline_deferred = self.vp9_baseline_pending;
+        self
+    }
+
+    /// Guard the reorder depth (see the field): on for VideoToolbox, whose pictures
+    /// arrive in decoding order and are released by the configured depth.
+    pub fn guard_reorder(mut self, on: bool) -> Self {
+        self.guard_reorder = on;
         self
     }
 
@@ -320,6 +332,9 @@ impl VideoDecoder for HybridDecoder {
         }
         if self.parameter_sets_changed(sample) {
             return self.fall_back(CodecError::Decode("in-band parameter sets differ from the sample entry".into()));
+        }
+        if self.guard_reorder && self.info.reorder_grew(sample) {
+            return self.fall_back(CodecError::Decode("in-band reorder depth exceeds the configured depth".into()));
         }
         let sets = self.info.parameter_sets_in(sample);
         if !sets.is_empty() {
