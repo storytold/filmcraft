@@ -32,6 +32,9 @@ pub struct HybridDecoder {
     entry: SampleEntry,
     info: StreamInfo,
     draft: bool,
+    /// The preview scale the request last asked for, kept here so the software decoder made by a
+    /// fallback is told the same level the hardware one had.
+    scale: u8,
     /// Samples (and pts) since the last restart point; `None` once the bound was passed.
     log: Option<Vec<(Vec<u8>, i64)>>,
     log_bytes: usize,
@@ -54,6 +57,7 @@ impl HybridDecoder {
             entry,
             info,
             draft: false,
+            scale: 0,
             log: Some(Vec::new()),
             log_bytes: 0,
             last_irap: 0,
@@ -158,6 +162,7 @@ impl HybridDecoder {
         drop(hw);
         let mut sw = filmcraft_codecs::software_video_decoder(&self.entry).map_err(|e| CodecError::Decode(format!("{err}; no software decoder: {e}")))?;
         sw.set_draft(self.draft);
+        sw.set_scale(self.scale);
         self.sw = Some(sw);
         let Some(log) = self.log.take() else {
             // Too far from a restart point to replay: the next seek restarts in software.
@@ -238,6 +243,19 @@ impl VideoDecoder for HybridDecoder {
         self.last_irap = 0;
         self.emitted.clear();
         self.carry.clear();
+    }
+
+    /// The scale reaches both decoders, so a fall back to software does not lose it: one that
+    /// cannot decode or unpack smaller ignores it, and the software HEVC/4:2:2 paths unpack at the
+    /// level themselves.
+    fn set_scale(&mut self, level: u8) {
+        self.scale = level;
+        if let Some(hw) = self.hw.as_mut() {
+            hw.set_scale(level);
+        }
+        if let Some(sw) = self.sw.as_mut() {
+            sw.set_scale(level);
+        }
     }
 
     fn name(&self) -> &str {

@@ -76,6 +76,10 @@ pub struct OneVplDecoder {
     /// The decoder has to be initialised again even though the session is still set up: a flush
     /// left it drained, and only `MFXVideoDECODE_Init` (or a reset) puts it back.
     needs_init: bool,
+    /// The scale level the unpacked frames are made at (0 = full size). The decoder cannot decode
+    /// smaller — no hardware decoder scales — so this only decides how much of each picture
+    /// [`y210`] reads (see [`to_frame_at_level`](y210::to_frame_at_level)).
+    level: u8,
 }
 
 impl OneVplDecoder {
@@ -86,7 +90,7 @@ impl OneVplDecoder {
             return Err(format!("{}-bit {} HEVC", info.bit_depth_luma, info.chroma_format_idc));
         }
         let session = Session::open()?;
-        Ok(Self { session, info, need_headers: true, started: false, broken: false, needs_init: false })
+        Ok(Self { session, info, need_headers: true, started: false, broken: false, needs_init: false, level: 0 })
     }
 
     /// Read the stream header from `annex_b` and initialise the decoder for Y210 output.
@@ -116,7 +120,8 @@ impl VideoDecoder for OneVplDecoder {
             self.start(&annex_b)?;
         }
         let info = &self.info;
-        let frames = match self.session.decode_au(&annex_b, pts as u64, |f| convert(info, f)) {
+        let level = self.level;
+        let frames = match self.session.decode_au(&annex_b, pts as u64, |f| convert(info, f, level)) {
             Ok(frames) => frames,
             Err(why) => {
                 // A driver that stopped answering does not come back in this session: remember that,
@@ -135,7 +140,8 @@ impl VideoDecoder for OneVplDecoder {
             return Vec::new();
         }
         let info = &self.info;
-        let frames = self.session.flush(|f| convert(info, f));
+        let level = self.level;
+        let frames = self.session.flush(|f| convert(info, f, level));
         // what follows a flush is a new run: the decoder is given the parameter sets again, and it
         // was left drained, so a decode without a reset has to initialise it again
         self.need_headers = true;
@@ -166,8 +172,8 @@ impl VideoDecoder for OneVplDecoder {
     }
 }
 
-/// One mapped Y210 picture as the planar frame the rest of FilmCraft uses.
-fn convert(info: &NalStreamInfo, f: &Frame<'_>) -> std::result::Result<DecodedFrame, String> {
-    let frame: VideoFrame = y210::to_frame(f.plane, f.pitch, f.rows, f.crop, info.color, info.par)?;
+/// One mapped Y210 picture as the planar frame the rest of FilmCraft uses, unpacked at `level`.
+fn convert(info: &NalStreamInfo, f: &Frame<'_>, level: u8) -> std::result::Result<DecodedFrame, String> {
+    let frame: VideoFrame = y210::to_frame_at_level(f.plane, f.pitch, f.rows, f.crop, level, info.color, info.par)?;
     Ok(DecodedFrame { pts: f.pts as i64, frame, draft: false })
 }

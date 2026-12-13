@@ -45,6 +45,11 @@ pub trait VideoDecoder: Send {
     /// shortcuts that only change pictures nothing references, which come out flagged
     /// [`DecodedFrame::draft`]. Decoders without such a mode ignore it.
     fn set_draft(&mut self, _on: bool) {}
+    /// The scale level (see `filmcraft_media::raw::scale_level`) the frames decoded from now on are
+    /// unpacked at: 0 is full size, 1 is 1/2, up to 4 for 1/16. Decoders that cannot decide the
+    /// size before unpacking (those that hand over the decoder's own picture) ignore it. A caller
+    /// that changes it must drop the frames it kept from another level: they are another size.
+    fn set_scale(&mut self, _level: u8) {}
     /// Made with fewer worker threads than a decoder for playback gets, because it was made for
     /// background work ([`filmcraft_media::cancel::with_background`]). A request for a monitor
     /// replaces such a decoder.
