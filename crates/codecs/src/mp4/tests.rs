@@ -532,9 +532,9 @@ fn a_dnx_or_prores_first_frame_being_fetched_fails_the_open() {
     }
 }
 
-/// The web reader for a file of `bytes` followed by more than the size limit, which reads as zeros.
-/// The first frame, at `at`, is always still being fetched, as one too large for the reader to hold
-/// whole is.
+/// A reader for a file of `bytes` padded past the size limit, which reads as zeros: its first frame
+/// at `at` is inside the file and its bytes never arrive, so an open that waited for them would
+/// never be served.
 struct NeverFetched {
     bytes: Arc<[u8]>,
     at: u64,
