@@ -5,6 +5,28 @@ use serde_json::{Value, json};
 
 use crate::Session;
 
+/// Free what idle sources hold — their decoded frames, their decoders and the plane buffers of
+/// evicted pictures — and say how much that was (`perf.releaseIdle`).
+///
+/// The frame budget only trims caches that have been idle while another cache asks for pictures, so
+/// after a project opens (every clip decoded for its thumbnail) the process can sit on gigabytes of
+/// full-resolution 6K frames and decoder surfaces that nothing will ask for until the playhead
+/// reaches that clip. This is the answer to "is it a leak or a retainer": whatever the numbers drop
+/// by was held, not lost.
+pub fn release_idle() -> Value {
+    let cache_before = filmcraft_codecs::cached_bytes();
+    let decoders_before = filmcraft_codecs::live_decoders();
+    filmcraft_codecs::release_idle();
+    filmcraft_frame::pool::trim_planes();
+    filmcraft_frame::pool::trim_f32();
+    json!({
+        "cacheBeforeMb": cache_before as f64 / 1e6,
+        "cacheAfterMb": filmcraft_codecs::cached_bytes() as f64 / 1e6,
+        "decodersBefore": decoders_before,
+        "decodersAfter": filmcraft_codecs::live_decoders(),
+    })
+}
+
 /// Decoder / GOP-cache counters since the process started (they only grow: diff two readings to
 /// measure an interval).
 pub fn decode_json() -> Value {

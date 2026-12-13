@@ -453,6 +453,14 @@ const PLAYING_MONITORS: usize = 3;
 /// stopped (paused, or closed), and the frames kept for it go back under the budget.
 const PLAYING_STALE: Duration = Duration::from_secs(1);
 
+/// How long a frame worker waits with an empty queue before it gives the idle sources their memory
+/// back (`filmcraft_engine::perf::release_idle`). Long enough that scrubbing back and forth, a paused
+/// playhead and a slow clip change never pay for it; short enough that an app left alone after
+/// playback returns its decoders' surfaces instead of holding them for the session. One 6K 4:2:2
+/// decoder holds about 1.5 GB of D3D11 surfaces, and the four a timeline keeps warm were 5.9 GB of
+/// system memory that only went back when the next frame was asked for.
+const IDLE_RELEASE: Duration = Duration::from_secs(5);
+
 /// A playing monitor's frames that the cache keeps. Once its clock runs, [`PLAYING_KEPT`] of those
 /// around `at` (the frame due now), at most `ahead` frames past it in the play direction `dir`;
 /// while playback waits to start, the frames it waits for (`preroll`).
@@ -1358,6 +1366,7 @@ fn worker(
     repaint: Arc<Mutex<Option<Box<dyn Fn() + Send + Sync>>>>,
 ) {
     loop {
+        // None: nothing was asked for in IDLE_RELEASE, see below
         let job = {
             let mut q = sh.queue.lock().unwrap_or_else(PoisonError::into_inner);
             loop {
@@ -1369,11 +1378,24 @@ fn worker(
                     let best = q.iter().enumerate().min_by_key(|(i, j)| (j.prio, *i)).map(|(i, _)| i).unwrap_or(0);
                     if let Some(job) = q.remove(best) {
                         sh.taken.fetch_add(1, Ordering::AcqRel);
-                        break job;
+                        break Some(job);
                     }
                 }
-                q = sh.cv.wait(q).unwrap_or_else(PoisonError::into_inner);
+                let (unlocked, waited) = sh.cv.wait_timeout(q, IDLE_RELEASE).unwrap_or_else(PoisonError::into_inner);
+                q = unlocked;
+                if waited.timed_out() && q.is_empty() {
+                    break None;
+                }
             }
+        };
+        let Some(job) = job else {
+            // Nothing has been watched for IDLE_RELEASE. A source nobody is watching keeps up to
+            // `FRAME_CACHE_CEILING` of decoded frames and its decoder, and one 6K 4:2:2 decoder
+            // holds about 1.5 GB of D3D11 surfaces (four of them were 5.9 GB, released only when a
+            // frame was asked for next). Give them back, with the frame plane pools; asking for
+            // that frame again costs a decode from its sync sample.
+            filmcraft_engine::perf::release_idle();
+            continue;
         };
         // A panic while decoding or rendering one frame (bad media, a decoder bug) must not take
         // the worker down with it: a dead worker leaves its frame "in flight" forever and the
