@@ -588,14 +588,16 @@ fn a_first_sample_answers_with_the_sps_its_slice_names() {
         _ => panic!("H.264 or HEVC"),
     };
     let (h264_pq, hevc_pq) = (h264_sps(4, 3, Some(PQ_2020)), hevc_sps(64, 48, Some(PQ_2020)));
-    // `id_at`: the bit of an SPS's id. Then the header of another layer's SPS, and a slice's header
-    // and what comes before its PPS's id: a random access picture's has one flag more in HEVC
-    for (what, description, pq, id_at, another_layers, header, before) in [
-        ("H.264", avc(h264_sps(4, 3, bt2020)), &h264_pq, 8 + 24, vec![0x6f], vec![0x41], (0b1000_1000, 8)),
-        ("H.264 IDR", avc(h264_sps(4, 3, bt2020)), &h264_pq, 8 + 24, vec![0x6f], vec![0x65], (0b1000_1000, 8)),
-        ("HEVC", hevc(hevc_sps(64, 48, bt2020)), &hevc_pq, 16 + 104, vec![33 << 1, 1 << 3 | 1], vec![1 << 1, 1], (0b1, 1)),
-        ("HEVC BLA", hevc(hevc_sps(64, 48, bt2020)), &hevc_pq, 16 + 104, vec![33 << 1 | 1, 1], vec![16 << 1, 1], (0b10, 2)),
-        ("HEVC IDR", hevc(hevc_sps(64, 48, bt2020)), &hevc_pq, 16 + 104, vec![33 << 1, 1 << 3 | 1], vec![20 << 1, 1], (0b10, 2)),
+    let (h264_bare, hevc_bare) = (h264_sps(4, 3, None), hevc_sps(64, 48, None));
+    // `bare`: an SPS with no VUI. `id_at`: the bit of an SPS's id. Then the header of another layer's
+    // SPS, and a slice's header and what comes before its PPS's id: a random access picture's has one
+    // flag more in HEVC
+    for (what, description, pq, bare, id_at, another_layers, header, before) in [
+        ("H.264", avc(h264_sps(4, 3, bt2020)), &h264_pq, &h264_bare, 8 + 24, vec![0x6f], vec![0x41], (0b1000_1000, 8)),
+        ("H.264 IDR", avc(h264_sps(4, 3, bt2020)), &h264_pq, &h264_bare, 8 + 24, vec![0x6f], vec![0x65], (0b1000_1000, 8)),
+        ("HEVC", hevc(hevc_sps(64, 48, bt2020)), &hevc_pq, &hevc_bare, 16 + 104, vec![33 << 1, 1 << 3 | 1], vec![1 << 1, 1], (0b1, 1)),
+        ("HEVC BLA", hevc(hevc_sps(64, 48, bt2020)), &hevc_pq, &hevc_bare, 16 + 104, vec![33 << 1 | 1, 1], vec![16 << 1, 1], (0b10, 2)),
+        ("HEVC IDR", hevc(hevc_sps(64, 48, bt2020)), &hevc_pq, &hevc_bare, 16 + 104, vec![33 << 1, 1 << 3 | 1], vec![20 << 1, 1], (0b10, 2)),
     ] {
         let slice = |pps_id| {
             let mut w = BitWriter::new();
@@ -612,17 +614,19 @@ fn a_first_sample_answers_with_the_sps_its_slice_names() {
         let config = from_codec_config(&description);
         assert_eq!(config, Some(codes(2)), "{what}: the description");
         for (case, units, stated) in [
-            ("an SPS in place of the description's", vec![pq(), slice(0)], codes(16)),
-            ("an SPS beside the description's", vec![added(), slice(0)], codes(2)),
-            ("an SPS and the PPS that names it", vec![added(), pps(), slice(1)], codes(16)),
-            ("the same, and a slice with the description's PPS", vec![added(), pps(), slice(0)], codes(2)),
-            ("an SPS after the picture's first slice", vec![slice(0), pq()], codes(2)),
-            ("another layer's SPS", vec![another_layers, slice(0)], codes(2)),
-            ("a slice whose PPS is nowhere", vec![pq(), slice(5)], codes(2)),
+            ("an SPS in place of the description's", vec![pq(), slice(0)], Some(codes(16))),
+            // the description's colour is gone with its SPS
+            ("an SPS without colour in place of the description's", vec![bare.clone(), slice(0)], None),
+            ("an SPS beside the description's", vec![added(), slice(0)], Some(codes(2))),
+            ("an SPS and the PPS that names it", vec![added(), pps(), slice(1)], Some(codes(16))),
+            ("the same, and a slice with the description's PPS", vec![added(), pps(), slice(0)], Some(codes(2))),
+            ("an SPS after the picture's first slice", vec![slice(0), pq()], Some(codes(2))),
+            ("another layer's SPS", vec![another_layers, slice(0)], Some(codes(2))),
+            ("a slice whose PPS is nowhere", vec![pq(), slice(5)], Some(codes(2))),
         ] {
             let sample: Vec<u8> = units.iter().flat_map(|unit| [&(unit.len() as u32).to_be_bytes()[..], unit].concat()).collect();
             let got = stated_by_stream(&description, None, config, Some(record), sample.len() as u64, || Ok(sample)).expect("the sample is there");
-            assert_eq!(got, Some(stated), "{what}: {case}");
+            assert_eq!(got, stated, "{what}: {case}");
         }
     }
 }

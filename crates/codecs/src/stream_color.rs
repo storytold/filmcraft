@@ -155,18 +155,19 @@ fn first_sps_color(mut units: impl Iterator<Item = Unit>) -> Option<ColorCodes> 
     units.find_map(|unit| if let Unit::Sps { color, .. } = unit { Some(color) } else { None })?
 }
 
-/// The colour of the SPS that the first picture among these units decodes with. A decoder keeps the
-/// parameter sets by id, each in place of the one before it; a slice names its PPS, and that names
-/// the SPS. Where the units end before a slice, the last SPS is the best guess.
-fn first_picture_color(units: impl Iterator<Item = Unit>) -> Option<ColorCodes> {
+/// The colour of the SPS that the first picture among these units decodes with, `Some(None)` where
+/// that SPS states none, and `None` where the units lead to no SPS. A decoder keeps the parameter sets
+/// by id, each in place of the one before it; a slice names its PPS, and that names the SPS. Where the
+/// units end before a slice, the last SPS is the best guess.
+fn first_picture_color(units: impl Iterator<Item = Unit>) -> Option<Option<ColorCodes>> {
     // the codecs have no more ids than these
     let (mut sps_colors, mut pps_sps_ids) = ([None; 32], [None; 256]);
     let mut last = None;
     for unit in units {
         match unit {
             Unit::Sps { id, color } => {
-                *sps_colors.get_mut(id as usize)? = color;
-                last = color;
+                *sps_colors.get_mut(id as usize)? = Some(color);
+                last = Some(color);
             }
             Unit::Pps { id, sps_id } => *pps_sps_ids.get_mut(id as usize)? = Some(sps_id),
             Unit::Slice { pps_id } => {
@@ -267,9 +268,10 @@ fn selected_matrix(sources: &[ColorCodes]) -> Option<(Matrix, bool)> {
     sources.iter().find_map(|s| matrix_from_code(s.matrix).map(|matrix| (matrix, s.matrix == 10)))
 }
 
-/// The colour the stream states for itself: what the first sample says, or where that says nothing or
-/// isn't read, `config`, what the track's description says. An H.264, HEVC or AV1 track can keep its
-/// parameter sets in its samples, and the decoder takes those over the description's.
+/// The colour the stream states for itself: what the parameter set that the first sample decodes with
+/// says, which can be nothing, or `config`, what the track's description says, where the sample isn't
+/// read or leads to no parameter set. An H.264, HEVC or AV1 track can keep its parameter sets in its
+/// samples, and the decoder takes those over the description's.
 ///
 /// The sample is read only where the Dolby Vision `record` would otherwise give a value that neither
 /// the `container` nor `config` states, so no other file reads picture data when it opens. One still
@@ -291,20 +293,21 @@ pub fn stated_by_stream(
         return Ok(config);
     }
     match first_sample() {
-        Ok(sample) => Ok(from_first_sample(codec, &sample).or(config)),
+        Ok(sample) => Ok(from_first_sample(codec, &sample).unwrap_or(config)),
         Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => Err(crate::CodecError::Container(e.to_string())),
         Err(_) => Ok(config),
     }
 }
 
 /// The colour of the SPS that the picture of an H.264 or HEVC sample decodes with, which can be the
-/// description's, or of the first sequence header in an AV1 sample.
-fn from_first_sample(codec: &CodecConfig, sample: &[u8]) -> Option<ColorCodes> {
+/// description's, or of the first sequence header in an AV1 sample, as [`first_picture_color`] has it.
+fn from_first_sample(codec: &CodecConfig, sample: &[u8]) -> Option<Option<ColorCodes>> {
     let nals = |length_size: u8| crate::video::nals(sample, length_size as usize);
     match codec {
         CodecConfig::Avc(c) => first_picture_color(avc_sets(c).chain(nals(c.length_size)).filter_map(avc_unit)),
         CodecConfig::Hevc(c) => first_picture_color(hevc_sets(c).chain(nals(c.length_size)).filter_map(hevc_unit)),
-        CodecConfig::Av1(_) => av1(sample),
+        // a sequence header always states its colour, if only as unspecified
+        CodecConfig::Av1(_) => av1(sample).map(Some),
         _ => None,
     }
 }
