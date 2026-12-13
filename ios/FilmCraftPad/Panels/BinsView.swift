@@ -98,6 +98,15 @@ struct BinsView: View {
                     PhotosPicker(selection: $photoItems, matching: .any(of: [.videos, .images])) {
                         Label("From Photos…", systemImage: "photo.on.rectangle")
                     }
+                    // imported projects point at the Mac's paths; match offline clips by file name in Media
+                    Button {
+                        let folder = model.mediaFolder.path
+                        Task {
+                            if let r = await model.background("Relinking…", { try $0.execute("media.autoRelink", ["folder": folder]) }) {
+                                model.show("Relinked \(r["relinked"].array.count); \(r["remaining"].array.count) still offline")
+                            }
+                        }
+                    } label: { Label("Relink Offline Media", systemImage: "link") }
                 } label: {
                     Label("Import", systemImage: "square.and.arrow.down")
                 }
