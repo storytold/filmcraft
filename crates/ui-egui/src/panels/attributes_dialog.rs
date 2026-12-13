@@ -7,7 +7,7 @@ use craft::ui::contract::{Bind, Props as _, Show as _, ShowContainer as _};
 use craft::ui::layout::GridFit;
 use craft::ui::layout_components::{Grid, Stack};
 use craft::ui::patterns::form_dialogs::{DialogFields, Param, ParamKind};
-use filmcraft_engine::EditorState;
+use filmcraft_engine::{EditorState, Session};
 use filmcraft_project::{TrackItem, TrackKind};
 use serde_json::{Map, Value, json};
 
@@ -95,7 +95,7 @@ pub(super) fn defaults(app: &FilmcraftApp, command: &str) -> (Value, Value) {
         fields.insert("label".into(), json!(false));
         fields.insert("keyframes".into(), json!("maintain"));
         fields.insert(SKIP.into(), json!(false));
-        info["copies"] = json!(s.state.clipboard_copies);
+        info["copied"] = copied(s);
         info["from"] = json!(clips.first().map(|(_, it)| it.name.as_str()).unwrap_or_default());
         // a clip and its linked sound are one clip
         let mut named: Vec<&TrackItem> = Vec::new();
@@ -110,6 +110,11 @@ pub(super) fn defaults(app: &FilmcraftApp, command: &str) -> (Value, Value) {
         };
     }
     (Value::Object(fields), info)
+}
+
+/// Which copy is on the clipboard, to tell one made while the window is open. Each project counts its own.
+pub(super) fn copied(s: &Session) -> Value {
+    json!([s.document_epoch, s.state.clipboard_copies])
 }
 
 /// The copied clips the command pastes from: the first picture and the first sound.

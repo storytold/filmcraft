@@ -531,7 +531,7 @@ impl FormOwner for Owner {
                 result.remember(ctx);
                 if self.command == attributes_dialog::PASTE
                     && attributes_dialog::keeps_choice(&result.fields)
-                    && self.info["copies"] == app.session.state.clipboard_copies
+                    && self.info["copied"] == attributes_dialog::copied(&app.session)
                 {
                     app.session.state.attribute_choice = Some(params);
                 }

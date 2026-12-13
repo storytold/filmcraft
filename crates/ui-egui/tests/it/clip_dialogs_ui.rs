@@ -258,6 +258,22 @@ fn paste_attributes_stays_away_until_the_next_copy() {
         d.frames(3);
         assert_eq!(d.app().session.state.attribute_choice, None, "copied {copied}");
     }
+
+    // another project opened under the window, as an agent can, starts counting copies anew: the same count there is
+    // not the same copy
+    copy_and_open(&mut d, source, target);
+    let copies = d.app().session.state.clipboard_copies;
+    d.ok("ui.dialog.set", json!({"dialog": "top", "field": "skipUntilCopy", "value": true}));
+    d.exec("file.openDemoProject", json!({"force": true}));
+    d.exec("timeline.select", json!({"clips": [source]}));
+    for _ in 0..copies {
+        d.exec("edit.copy", json!({}));
+    }
+    d.exec("timeline.select", json!({"clips": [target]}));
+    assert_eq!(d.app().session.state.clipboard_copies, copies);
+    d.ok("ui.dialog.confirm", json!({"dialog": "top"}));
+    d.frames(3);
+    assert_eq!(d.app().session.state.attribute_choice, None, "copied in another project");
 }
 
 fn new_offline_file(d: &mut Driver, _: &Forms, menu: &str, key: &str) {
