@@ -395,7 +395,7 @@ pub(crate) const MAX_AAC_PROBE_UNIT: usize = 8 * 6144 / 8;
 
 /// Whether [`PacketDecoder::aac`] decodes the SBR high band of an AAC core at `core` Hz to play
 /// it at `rate` (HE-AAC).
-fn decodes_sbr(core: u32, rate: u32) -> bool {
+pub(crate) fn decodes_sbr(core: u32, rate: u32) -> bool {
     core.checked_mul(2) == Some(rate)
 }
 

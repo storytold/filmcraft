@@ -137,6 +137,33 @@ fn mp2_and_ac3_audio() {
     }
 }
 
+/// AAC (ffmpeg's encoder; HE-AAC from AudioToolbox's, where ffmpeg has it) plays the tone exactly
+/// as the same stream copied into MP4 plays, from the start and from the middle of a fresh source.
+/// The read from the middle is the read from the start there, within the noise substitution the
+/// decoder draws afresh after a seek.
+#[test]
+fn aac_plays_as_the_same_stream_in_mp4() {
+    for (name, audio, label, channels) in [
+        ("avi_aac.avi", &["-c:a", "aac"][..], "AAC", 1),
+        ("avi_he_aac.avi", &["-ac", "2", "-c:a", "aac_at", "-profile:a", "4", "-b:a", "48k"][..], "HE-AAC", 2),
+    ] {
+        let Some((path, src)) = avi(name, &["-c:v", "mjpeg"], audio) else { continue };
+        let a = &src.info().audio_streams[0];
+        assert_eq!((a.codec.as_str(), a.sample_rate, a.channels), (label, 48_000, channels), "{name}");
+        let from = path.to_string_lossy().into_owned();
+        let Some(m4a) = fixture_path(&format!("{name}.m4a"), &["-i", &from, "-map", "0:a", "-c:a", "copy", "-f", "mp4"]) else { continue };
+        let open = |p: &Path| crate::open_bytes(&p.to_string_lossy(), std::fs::read(p).unwrap().into()).unwrap();
+        let whole = src.audio(0, 96_000, 48_000).unwrap().channels;
+        assert!(whole == open(&m4a).audio(0, 96_000, 48_000).unwrap().channels, "{name}: the AVI's sound differs from the MP4's");
+        let tone = (whole[0][24_000..72_000].iter().map(|v| v * v).sum::<f32>() / 48_000.0).sqrt();
+        assert!(tone > 0.05, "{name}: tone {tone}");
+        let mid = open(&path).audio(50_000, 4_800, 48_000).unwrap().channels;
+        assert!(mid == open(&m4a).audio(50_000, 4_800, 48_000).unwrap().channels, "{name}: the AVI's middle differs from the MP4's");
+        let worst = mid.iter().zip(&whole).flat_map(|(m, w)| m.iter().zip(&w[50_000..54_800]).map(|(x, y)| (x - y).abs())).fold(0.0, f32::max);
+        assert!(worst < 1e-3, "{name}: a read from the middle is {worst} from the read from the start");
+    }
+}
+
 /// Dropped frames are stored as empty chunks: their slot shows the picture before.
 #[test]
 fn drop_frames_hold_the_previous_picture() {
