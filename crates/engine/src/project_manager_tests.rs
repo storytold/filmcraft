@@ -143,3 +143,28 @@ fn nested_subclip_keeps_its_whole_parent_chain_used() {
     assert!(used.contains(&outer) && used.contains(&inner) && used.contains(&items[0]), "{used:?}");
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[test]
+fn collect_files_reports_why_it_leaves_an_image_sequence_proxy_behind() {
+    let root = tempfile::tempdir().unwrap();
+    let first = root.path().join("shot_0001.bmp");
+    let second = root.path().join("shot_0002.bmp");
+    let proxy = root.path().join("proxy.bmp");
+    for (path, red) in [(&first, 10), (&second, 20), (&proxy, 30)] {
+        image::RgbaImage::from_pixel(32, 18, image::Rgba([red, 0, 0, 255])).save(path).unwrap();
+    }
+    let mut s = Session::default();
+    s.execute("file.newSequence", json!({})).unwrap();
+    let imported = s.execute("file.importImageSequence", json!({"path": first})).unwrap();
+    s.execute("media.attachProxies", json!({"item": imported["items"][0], "path": proxy, "force": true})).unwrap();
+
+    let dest = root.path().join("Collected");
+    let r = s.execute("file.projectManager", json!({"destination": dest, "excludeUnused": false, "includeProxies": true, "wait": true})).unwrap();
+    let jobs = s.execute("jobs.list", json!({})).unwrap();
+    let job = jobs.as_array().unwrap().iter().find(|job| job["id"] == r["job"]).unwrap();
+    assert!(job["result"].get("error").is_none(), "{job}");
+    assert_eq!(job["result"]["warnings"], json!(["1 proxy file left behind: Collect Files copies only the first frame of an image sequence"]));
+    assert!(dest.join(first.file_name().unwrap()).is_file());
+    assert!(!dest.join(second.file_name().unwrap()).exists());
+    assert!(!dest.join("Proxies").exists());
+}

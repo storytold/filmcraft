@@ -32,6 +32,30 @@ use serde_json::{Value, json};
 
 use crate::FilmcraftApp;
 
+/// Status shown after Attach Proxies when a sequence's attachment cannot be used for playback.
+pub fn proxy_attachment_status(result: &Value) -> Option<String> {
+    let stale = result.get("stale")?.as_array()?;
+    stale
+        .iter()
+        .any(|row| row["reason"].as_str() == Some(filmcraft_engine::proxies::SEQUENCE_PROXY_PROOF_UNAVAILABLE))
+        .then(|| {
+            tl!("Some sequence proxies were attached but cannot play back. Make the original frames available, then reattach where FilmCraft can read their modification times.")
+                .to_string()
+        })
+}
+
+fn execute_proxy_pick(app: &mut FilmcraftApp, command: &str, params: Value) {
+    match app.session.execute(command, params) {
+        Ok(result) if command == "media.attachProxies" => {
+            if let Some(status) = proxy_attachment_status(&result) {
+                app.ui.status = status;
+            }
+        }
+        Ok(_) => {}
+        Err(e) => app.ui.status = e.to_string(),
+    }
+}
+
 fn mb(b: u64) -> String {
     if b >= 1 << 30 { format!("{:.2} GB", b as f64 / (1u64 << 30) as f64) } else { format!("{:.1} MB", b as f64 / (1u64 << 20) as f64) }
 }
@@ -140,9 +164,7 @@ pub fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, params: &Val
                     Picked::Paths(_) if app.session.document_epoch != epoch => app.ui.status = tl!("Nothing attached: another project opened meanwhile").into(),
                     Picked::Paths(paths) => {
                         let paths: Vec<String> = paths.iter().map(|p| p.to_string_lossy().into_owned()).collect();
-                        if let Err(e) = app.session.execute("media.attachProxies", json!({"items": items, "paths": paths, "byName": true})) {
-                            app.ui.status = e.to_string();
-                        }
+                        execute_proxy_pick(app, "media.attachProxies", json!({"items": items, "paths": paths, "byName": true}));
                     }
                     // a failure's own message is already in the status bar (`finish_pick`)
                     Picked::Cancelled | Picked::Failed(_) | Picked::Unavailable(_) => {}
@@ -171,10 +193,8 @@ pub fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, params: &Val
                         }
                         Picked::Paths(paths) => {
                             app.pending_relink = None;
-                            if let Some(path) = paths.first()
-                                && let Err(e) = app.session.execute(&command, json!({"item": item.0, "path": path.to_string_lossy()}))
-                            {
-                                app.ui.status = e.to_string();
+                            if let Some(path) = paths.first() {
+                                execute_proxy_pick(app, &command, json!({"item": item.0, "path": path.to_string_lossy()}));
                             }
                         }
                         _ => app.pending_relink = None,

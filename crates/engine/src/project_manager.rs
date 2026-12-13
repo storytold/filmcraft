@@ -81,7 +81,7 @@ struct Work {
     /// The read of the original that listed a proxy which records what it was made from
     /// ([`read_before_copy`]); the job takes the proxy along only while the file stays that read.
     pre: Option<FileRecord>,
-    /// Why a proxy made from the original was not listed, where the job's result says so.
+    /// Why the attached proxy is left behind, when the job's result should explain it.
     unlisted: Option<&'static str>,
 }
 
@@ -96,14 +96,14 @@ fn untimed(read: &FileRecord) -> Option<&'static str> {
 /// What Collect Files reads of `m`'s original at `file` before it lists the proxy, from the disk
 /// rather than the project's last read of it: `Ok(None)` for a proxy that records nothing it was
 /// made from, which goes as it is; `Ok(Some(read))` where the read is the file the proxy was made
-/// from, with its time known; otherwise the proxy stays behind, `Err(Some(why))` where it was made
-/// from that file but the read can't prove a copy unchanged ([`untimed`]), and `Err(None)` where
-/// it wasn't, or the file can't be read.
+/// from, with its time known; otherwise the proxy stays behind. `Err(Some(why))` explains why
+/// Collect Files can't carry a sequence proxy or prove an unchanged copy ([`untimed`]).
+/// `Err(None)` means the proxy was made from a different file or the file can't be read.
 fn read_before_copy(m: &MediaClip, file: &str, services: &dyn crate::Services) -> std::result::Result<Option<FileRecord>, Option<&'static str>> {
     // Collect Files copies only the first frame. It cannot carry a proxy for the entire
     // sequence, even if an older attachment has no recorded origin.
     if m.info.kind == MediaKind::ImageSequence {
-        return Err(None);
+        return Err(Some("Collect Files copies only the first frame of an image sequence"));
     }
     let Some(origin) = &m.proxy_made_from else { return Ok(None) };
     let pre = crate::media_pool::read_record(file, services, Identify::IfReadable).map_err(|_| None)?;

@@ -3142,3 +3142,47 @@ fn undoing_an_edit_after_a_read_landed_over_a_copy_takes_the_read_not_the_copy()
     );
     assert!(m.proxy_is_stale(), "the undo leaves the read's file current, not the copy's");
 }
+
+#[test]
+fn attach_proxies_reports_only_sequences_without_current_frame_proof() {
+    let root = tempfile::tempdir().unwrap();
+    let first = root.path().join("shot_0001.bmp");
+    let second = root.path().join("shot_0002.bmp");
+    for (path, red) in [(&first, 10), (&second, 20)] {
+        image::RgbaImage::from_pixel(32, 18, image::Rgba([red, 0, 0, 255])).save(path).unwrap();
+    }
+    let original = root.path().join("clip.mov");
+    let sequence_proxy = root.path().join("shot_0001_Proxy.mov");
+    let ordinary_proxy = root.path().join("clip_Proxy.mov");
+    make_movie(&original, DemoScene::Aurora, 64, 36, 2);
+    std::fs::copy(&original, &sequence_proxy).unwrap();
+    std::fs::copy(&original, &ordinary_proxy).unwrap();
+
+    let mut s = Session::default();
+    s.execute("prefs.set", json!({"key": "media.enableProxies", "value": true})).unwrap();
+    let sequence = s.execute("file.importImageSequence", json!({"path": first, "fps": 24})).unwrap()["items"][0].as_u64().map(ItemId).unwrap();
+    let ordinary = s.execute("file.import", json!({"paths": [original]})).unwrap()["items"][0].as_u64().map(ItemId).unwrap();
+    let media = |s: &Session, item| s.project.item(item).unwrap().as_media().unwrap().clone();
+    let sequence_row = json!({"item": sequence.0, "path": sequence_proxy});
+    let ordinary_row = json!({"item": ordinary.0, "path": ordinary_proxy});
+    let stale_row = json!({"item": sequence.0, "path": sequence_proxy, "reason": "sequenceProofUnavailable"});
+
+    assert!(media(&s, sequence).last_read.as_ref().and_then(FileRecord::current_sequence_stamp).is_some());
+    let checked = s.execute("media.attachProxies", sequence_row.clone()).unwrap();
+    assert_eq!(checked, json!({"attached": [sequence_row]}));
+    assert!(!media(&s, sequence).proxy_is_stale());
+    assert_eq!(monitor_width(&s, sequence), 64);
+
+    let clip = std::sync::Arc::make_mut(&mut s.project).item_mut(sequence).unwrap().as_media_mut().unwrap();
+    clip.last_read.as_mut().unwrap().sequence_stamp_v2 = None;
+    let batch =
+        s.execute("media.attachProxies", json!({"items": [sequence.0, ordinary.0], "paths": [ordinary_proxy, sequence_proxy], "byName": true})).unwrap();
+    assert_eq!(batch, json!({"attached": [sequence_row, ordinary_row], "stale": [stale_row]}));
+    assert!(media(&s, sequence).proxy_is_stale());
+    assert!(media(&s, sequence).proxy_made_from.is_none());
+    assert!(!media(&s, ordinary).proxy_is_stale());
+    assert_eq!(monitor_width(&s, sequence), 32);
+
+    let forced = s.execute("media.attachProxies", json!({"item": sequence.0, "path": sequence_proxy, "force": true})).unwrap();
+    assert_eq!(forced, json!({"attached": [sequence_row], "stale": [stale_row]}));
+}

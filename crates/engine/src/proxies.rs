@@ -691,10 +691,14 @@ pub fn attach(s: &mut Session, pairs: &[(ItemId, String)], force: bool) -> Resul
     attach_checked(s, &pairs.iter().map(|(i, p)| (*i, p.as_str(), None)).collect::<Vec<_>>(), force)
 }
 
+/// Attach Proxies disposition for a sequence without a current record of its original frames.
+pub const SEQUENCE_PROXY_PROOF_UNAVAILABLE: &str = "sequenceProofUnavailable";
+
 /// [`attach`] of `proxies`: each item, the proxy's file, and the job output it is when a job made
 /// it. A generated proxy is checked against the length of the copy it was encoded from, in place of
 /// the stored duration, and records what that copy read; one attached by hand records its item's
-/// record of its original. A sequence without current proof can be attached but stays stale.
+/// record of its original. A sequence without current proof can be attached but stays stale,
+/// so the response lists it in both `attached` and `stale`.
 fn attach_checked(s: &mut Session, proxies: &[(ItemId, &str, Option<&JobOutput>)], force: bool) -> Result<Value> {
     if !force {
         for (i, p, made) in proxies {
@@ -703,12 +707,17 @@ fn attach_checked(s: &mut Session, proxies: &[(ItemId, &str, Option<&JobOutput>)
     }
     // A proxy stands in for a file, so `force` does not attach one to an item that has none: the
     // same refusal the check makes. Every item is checked before anything is attached.
+    let mut stale = Vec::new();
     let origins = proxies
         .iter()
-        .map(|(i, _, made)| {
+        .map(|(i, path, made)| {
             let (clip, ..) = media_path(&s.project, *i).ok_or_else(|| bad("media.attachProxies", format!("item {} is not file media", i.0)))?;
             let origin = made.map_or_else(|| clip.original().map(std::borrow::Cow::into_owned), |o| Some(o.origin.clone()));
-            Ok(origin.filter(|record| clip.info.kind != filmcraft_media::MediaKind::ImageSequence || record.current_sequence_stamp().is_some()))
+            if clip.info.kind == MediaKind::ImageSequence && origin.as_ref().and_then(FileRecord::current_sequence_stamp).is_none() {
+                stale.push(json!({"item": i.0, "path": path, "reason": SEQUENCE_PROXY_PROOF_UNAVAILABLE}));
+                return Ok(None);
+            }
+            Ok(origin)
         })
         .collect::<Result<Vec<_>>>()?;
     s.edit("Attach Proxies", |proj, _| {
@@ -719,7 +728,11 @@ fn attach_checked(s: &mut Session, proxies: &[(ItemId, &str, Option<&JobOutput>)
         }
         Ok(())
     })?;
-    Ok(json!({"attached": proxies.iter().map(|(i, p, _)| json!({"item": i.0, "path": p})).collect::<Vec<_>>()}))
+    let mut result = json!({"attached": proxies.iter().map(|(i, p, _)| json!({"item": i.0, "path": p})).collect::<Vec<_>>()});
+    if !stale.is_empty() {
+        result["stale"] = json!(stale);
+    }
+    Ok(result)
 }
 
 fn replace_media(s: &mut Session, outs: &[JobOutput]) -> Result<()> {
