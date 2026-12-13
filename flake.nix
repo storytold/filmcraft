@@ -115,7 +115,7 @@
         pkgs: system: {
           filmcraft = self.packages.${system}.filmcraft;
 
-          # `nix fmt` formats the flake; this keeps it formatted.
+          # `nix fmt` (nixfmt-tree: nixfmt on every .nix file) formats the flake; this is the same nixfmt as a check.
           formatting = pkgs.runCommand "filmcraft-nix-formatting" { nativeBuildInputs = [ pkgs.nixfmt ]; } ''
             nixfmt --check ${./flake.nix} ${./nix}
             touch $out
@@ -123,6 +123,6 @@
         }
       );
 
-      formatter = forAllSystems (pkgs: _: pkgs.nixfmt);
+      formatter = forAllSystems (pkgs: _: pkgs.nixfmt-tree);
     };
 }
