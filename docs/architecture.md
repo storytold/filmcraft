@@ -264,10 +264,12 @@ file ──► codecs (MP4/MOV, MKV, audio)        demux + decode, GOP-aware see
   `codecs::VideoDecoder`. `register_video_decoder` puts a factory in front of the built-in ones, so a
   hardware decoder can take precedence. The GOP cache never holds its lock while decoding.
 - **Hardware decoding.** The desktop app and ordinary CLI commands call
-  `filmcraft_platform::register()` at startup. MCP defers platform decoder discovery
-  until the first decoder request with hardware decoding enabled. Discovery runs before factory
-  selection, even if a software decoder handles that request. On macOS, discovery registers a
-  VideoToolbox factory for `avcC` / `hvcC` streams (8 / 10-bit, 4:2:0 and 4:2:2). On Windows,
+  `filmcraft_platform::register()` at startup. In MCP, the first request through
+  `codecs::make_video_decoder` with hardware decoding enabled starts discovery before looking up
+  registered factories, even if a software factory handles the request. The MPEG-TS H.264 reader
+  constructs its software decoder directly with `H264Decoder::annexb()`, without starting discovery.
+  On macOS, discovery registers a VideoToolbox factory for `avcC` / `hvcC` streams (8 / 10-bit,
+  4:2:0 and 4:2:2). On Windows,
   it registers Media Foundation (below). The factory
   declines (our decoder is used) when Settings ▸ Playback ▸ Hardware decoding is Off
   (`codecs::hw::set_hardware_decoding`, applied by the engine whenever preferences change), for
