@@ -692,6 +692,27 @@ mod tests {
         assert_eq!(after.ptl.level_idc, before.ptl.level_idc);
     }
 
+    #[test]
+    fn raised_vps_dpb_on_a_low_buffering_vps() {
+        // A VPS signalling DPB 1 (ffmpeg trace_headers on this Replay VPS:
+        // vps_max_dec_pic_buffering_minus1[0] = 1 at RBSP bit 129). The walker must find
+        // that field where the syntax puts it (after the reserved 16 bits and the PTL):
+        // at the old misaligned offsets it read garbage and left the value unchanged.
+        let vps = unhex("40010c01ffff016000000300b000000300000300b72c0c000003000400000300f3a0");
+        let rbsp = filmcraft_bitstream::unescape_rbsp(vps.get(2..).unwrap());
+        let values = |rbsp: &[u8]| vps_dpb_spans(rbsp).map(|s| s.into_iter().map(|(_, _, v)| v).collect::<Vec<u32>>());
+        assert_eq!(values(&rbsp), Some(vec![1]), "the walker finds the signalled DPB value");
+        let raised = raise_vps_dpb(&vps, 4);
+        let raised_rbsp = filmcraft_bitstream::unescape_rbsp(raised.get(2..).unwrap());
+        assert_eq!(values(&raised_rbsp), Some(vec![4]), "the rewrite raises it to 4 at the same field");
+        let before = craft_video::hevc::decode::params::Vps::parse(&rbsp).expect("fixture parses");
+        let after = craft_video::hevc::decode::params::Vps::parse(&raised_rbsp).expect("raised parses");
+        assert_eq!(
+            (after.id, after.max_sub_layers_minus1, after.ptl.profile_idc, after.ptl.level_idc),
+            (before.id, before.max_sub_layers_minus1, before.ptl.profile_idc, before.ptl.level_idc)
+        );
+    }
+
     use super::*;
 
     // The parameter sets NVENC wrote for a 1280x720, 24 fps, B-frame HEVC Main stream (RTX 5060, driver
