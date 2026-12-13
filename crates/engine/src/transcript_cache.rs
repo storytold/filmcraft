@@ -45,7 +45,7 @@ pub struct Key {
     pub identity: MediaIdentity,
     /// The media item's duration in ticks: the length of audio that was transcribed.
     pub duration: i64,
-    /// The recogniser's model id ([`filmcraft_speech::Transcriber::id`]).
+    /// The recogniser's model id ([`craft_asr::transcribe::Transcriber::id`]).
     pub model: String,
     /// The language asked for; `None` = auto-detect.
     pub language: Option<String>,

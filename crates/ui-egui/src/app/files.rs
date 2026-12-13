@@ -68,9 +68,10 @@ fn import_picked(app: &mut FilmcraftApp, picked: Picked, bin: Option<Value>) {
 }
 
 /// Runs `command` with the first picked path as `path`, sending an error to the status line.
-fn run_on_first(app: &mut FilmcraftApp, picked: &Picked, command: &str) {
+fn run_on_first(app: &mut FilmcraftApp, picked: &Picked, command: &str, mut params: Value) {
     let Some(path) = picked_paths(picked).into_iter().next() else { return };
-    let r = app.session.execute(command, json!({"path": path})).map_err(|e| e.to_string());
+    params["path"] = json!(path);
+    let r = app.session.execute(command, params).map_err(|e| e.to_string());
     report(app, r);
 }
 
@@ -81,7 +82,7 @@ impl FilmcraftApp {
     /// save path (its file service saves through `Files::save`). There the file is written at once to
     /// `dir` in the in-memory file table, under the suggested name, and the web app hands each file
     /// written there to the browser's download or the hosting page, once.
-    fn pick_save(
+    pub(crate) fn pick_save(
         &mut self,
         ctx: &egui::Context,
         request: PickRequest,
@@ -122,7 +123,8 @@ impl FilmcraftApp {
                     .iter()
                     .chain(filmcraft_media::AUDIO_EXTENSIONS)
                     .chain(filmcraft_media::STILL_EXTENSIONS)
-                    .chain(&["srt", "vtt", "scc", "edl", "xml", "fcpxml", "otio", "aaf", "omf", "prfpset", "fcproj"])
+                    .chain(&filmcraft_engine::interchange::EXTENSIONS)
+                    .chain(&["srt", "vtt", "scc", "prfpset", "fcproj"])
                     .copied()
                     .collect();
                 let bin = params.get("bin").cloned();
@@ -135,10 +137,11 @@ impl FilmcraftApp {
                     move |app, handles| import_handles(app, handles, handle_bin),
                 )
             }
-            // File ▸ Import with Image Sequence: choose the first numbered still
+            // File or Project panel ▸ Import Image Sequence: choose the first numbered still.
             "file.importImageSequence" => {
+                let params = json!({"bin": params.get("bin")});
                 let request = PickRequest::open("import").filter(tl!("Media"), filmcraft_media::STILL_EXTENSIONS);
-                self.pick(request, |app, picked| run_on_first(app, &picked, "file.importImageSequence"))
+                self.pick(request, move |app, picked| run_on_first(app, &picked, "file.importImageSequence", params))
             }
             "file.saveAs" | "file.save" | "file.saveCopy" => {
                 let suggested =
@@ -165,7 +168,7 @@ impl FilmcraftApp {
                     request,
                     move |app, picked| {
                         let Some(path) = picked_paths(&picked).into_iter().next() else { return };
-                        let r = match panels::save_prompts::ask_before_open(app, &ctx, &path, false) {
+                        let r = match panels::save_prompts::ask_before_open(app, &ctx, &path, false, Vec::new()) {
                             Some(asked) => asked,
                             None => app.session.execute("file.open", json!({"path": path})).map_err(|e| e.to_string()),
                         };
@@ -178,11 +181,16 @@ impl FilmcraftApp {
             "graphics.newFromFile" => {
                 let exts: Vec<&str> = filmcraft_media::STILL_EXTENSIONS.iter().chain(filmcraft_media::VIDEO_EXTENSIONS).copied().collect();
                 let request = PickRequest::open("import").filter(tl!("Media"), &exts);
-                self.pick(request, |app, picked| run_on_first(app, &picked, "graphics.newFromFile"))
+                self.pick(request, |app, picked| run_on_first(app, &picked, "graphics.newFromFile", json!({})))
             }
             "captions.import" => {
                 let request = PickRequest::open("captions").filter(tl!("Captions"), &["srt", "vtt", "scc", "mcc", "stl", "ttml", "dfxp", "xml"]);
-                self.pick(request, |app, picked| run_on_first(app, &picked, "captions.import"))
+                self.pick(request, |app, picked| {
+                    if let Some(path) = picked_paths(&picked).into_iter().next() {
+                        let r = panels::caption_import::import(app, &path);
+                        report(app, r);
+                    }
+                })
             }
             _ => match EXPORT_SAVE_DIALOGS.iter().find(|(c, ..)| *c == id) {
                 Some(&(_, filter, ext)) => self.export_save_dialog(ctx, id, filter, ext, params),

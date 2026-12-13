@@ -38,7 +38,7 @@ pub(crate) fn start_pen(app: &mut FilmcraftApp, clip: ClipId, effect: usize) {
     app.ui.status = tl!("Click in the Program monitor to place mask points (drag for curves); click the first point or press Enter to close").into();
 }
 
-/// Clip pixels to Program document points for the clip's Motion at `time`: square-pixel document coordinates
+/// Clip pixels to Program document points where the render places them at `time` (Motion, and Auto Reframe's cover): square-pixel document coordinates
 /// (frame width × pixel aspect, as `graphics::visible_layers` takes them). `None` without a frame, or while the
 /// Motion collapses the clip, which then takes no edits.
 fn clip_to_doc(app: &FilmcraftApp, item: &TrackItem, time: Tick) -> Option<craft::behavior::kurbo::Affine> {
@@ -52,9 +52,20 @@ fn clip_to_doc(app: &FilmcraftApp, item: &TrackItem, time: Tick) -> Option<craft
     }
     let seq = app.session.active_sequence()?;
     let size = filmcraft_render::source_size(&app.session.project, item.item).unwrap_or(frame);
-    let m = filmcraft_render::motion_matrix(seq, item, size, filmcraft_render::source_par(&app.session.project, item.item), time);
+    let m = filmcraft_render::layer_matrix(&app.session.project, seq, item, size, filmcraft_render::source_par(&app.session.project, item.item), time);
     m.inverse()?;
     Some(Affine::scale_non_uniform(par, 1.0) * Affine::new([m.a, m.b, m.c, m.d, m.e, m.f]))
+}
+
+/// The clip as the pen's new mask leaves it: `masks.add` gives `effect` an Add mask, and once Auto
+/// Reframe itself is masked the render no longer applies its cover, so the drawn path goes into
+/// clip pixels through that placement.
+fn with_new_mask(item: &TrackItem, effect: usize) -> TrackItem {
+    let mut item = item.clone();
+    if let Some(e) = item.effects.get_mut(effect) {
+        e.masks.push(filmcraft_project::Mask::new("", MaskPath::rect(0.0, 0.0, 1.0, 1.0)));
+    }
+    item
 }
 
 fn point(v: Vec2) -> craft::behavior::kurbo::Point {
@@ -301,7 +312,7 @@ pub(crate) fn pen_events(app: &mut FilmcraftApp) {
                 let Some(drawn) = committed.take().filter(|path| path.closed) else { continue };
                 // the pen draws in document points; the mask keeps clip pixels
                 let time = crate::panels::effect_controls::effect_time_now(&item, app.session.playhead());
-                let Some(to_clip) = clip_to_doc(app, &item, time).map(|to_doc| to_doc.inverse()) else {
+                let Some(to_clip) = clip_to_doc(app, &with_new_mask(&item, effect), time).map(|to_doc| to_doc.inverse()) else {
                     app.ui.status = tl!("The mask could not be placed on the clip").into();
                     continue;
                 };
@@ -562,5 +573,39 @@ pub fn path_value(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: ClipId, effec
         Text::new(format!("{d}/{n}")).shade(Shade::Muted).show(ui);
         // the job's counters change off the UI thread; nothing else wakes the frame to show them
         ui.ctx().request_repaint();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::with_new_mask;
+    use filmcraft_geom::Vec2;
+    use filmcraft_project::{ItemKind, Label, Mask, MaskPath, Project, SequenceSettings, TrackKind, find_effect};
+    use filmcraft_time::{FrameRate, Tick, TimeRange};
+
+    #[test]
+    fn the_pen_draws_a_first_mask_on_auto_reframe_where_it_shows() {
+        // A 64 x 36 clip in a 36 x 64 sequence with Auto Reframe on the sequence's aspect: the
+        // render covers the frame with it until Auto Reframe gets a mask. A vertex the pen puts on
+        // Auto Reframe's first mask must show where it was drawn once the mask is there.
+        let r = FrameRate::FPS_24;
+        let mut p = Project::new("pen");
+        let clip = p.add_item("c", Label::Iris, ItemKind::Graphic { width: 64, height: 36, rate: r }, None);
+        let seq = p.new_sequence("s", SequenceSettings { width: 36, height: 64, frame_rate: r, ..Default::default() }, 1, 0, None);
+        let Some(mut item) = p.make_track_item(clip, TrackKind::Video, Tick::ZERO, TimeRange::new(Tick::ZERO, r.tick_of(24)), r) else {
+            panic!("no track item")
+        };
+        let reframe = item.effects.len();
+        item.effects.push(find_effect("auto_reframe").expect("auto_reframe").instance());
+        let s = p.sequence(seq).expect("sequence");
+        let to_doc = |it| filmcraft_render::layer_matrix(&p, s, it, (64, 36), None, Tick::ZERO);
+        let drawn = Vec2::new(26.0, 24.0);
+        let pen = with_new_mask(&item, reframe);
+        let Some(to_clip) = to_doc(&pen).inverse() else { panic!("no inverse") };
+        let vertex = to_clip.apply(drawn);
+        let mut masked = item.clone();
+        masked.effects[reframe].masks.push(Mask::new("Mask (1)", MaskPath::rect(vertex.x, vertex.y, 1.0, 1.0)));
+        let shown = to_doc(&masked).apply(vertex);
+        assert!((shown.x - drawn.x).abs() < 1e-6 && (shown.y - drawn.y).abs() < 1e-6, "drawn at {drawn:?}, shown at {shown:?}");
     }
 }

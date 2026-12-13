@@ -17,6 +17,7 @@ craft = { workspace = true, features = [
     "automation",
     "platform",
     "platform-clipboard",
+    "platform-diagnostics",
     "window",
     "theme-store",
     "font-manager",
@@ -73,7 +74,7 @@ cpu-time = "1"
 
 [dev-dependencies]
 craft = { workspace = true, features = ["ui-testing"] }
-filmcraft-speech = { workspace = true }
+craft-asr = { workspace = true }
 pollster = "1"
 filmcraft-audio-dsp = { workspace = true, features = ["test-util"] }
 filmcraft-codecs = { workspace = true }
@@ -98,6 +99,8 @@ toml = "1"
 # The updater downloads and installs through `getrandom`, which has no wasm support. The file panels the frame
 # pumps (`craft::dialogs`) are native only.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+# Connected displays, to choose where Full Screen on Monitor opens (Apache-2.0).
+display-info = "0.5.10"
 # Agents in the open window (`automation-agents`): the agent link (control server, token, connection file), the
 # launcher's switch and the Agents page of Settings (desktop only; the web build has no control server).
 craft = { workspace = true, features = ["update", "dialogs", "automation-agents"] }

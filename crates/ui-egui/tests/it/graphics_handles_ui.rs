@@ -435,7 +435,7 @@ fn new_project_without_a_sequence_clears_the_ime_edit() {
     d.ok("ui.type", json!({"text": "x"}));
     d.frames(2);
     assert!(d.harness.state().ui.gfx_edit.is_some());
-    d.exec("file.newProject", json!({"name": "Fresh"}));
+    d.exec("file.newProject", json!({"name": "Fresh", "force": true}));
     d.frames(3);
     assert!(d.harness.state().ui.gfx_edit.is_none(), "the replaced document has no edit target");
 }
@@ -452,7 +452,7 @@ fn reopening_the_project_with_the_same_ids_ends_the_text_edit() {
     d.frames(2);
     assert!(d.harness.state().ui.gfx_edit.is_some());
     d.exec("file.saveCopy", json!({"path": copy.to_string_lossy()}));
-    d.app().session.execute("file.open", json!({"path": copy.to_string_lossy()})).expect("the copy opens");
+    d.app().session.execute("file.open", json!({"path": copy.to_string_lossy(), "force": true})).expect("the copy opens");
     d.frames(3);
     assert!(d.harness.state().ui.gfx_edit.is_none(), "the reopened document has no edit target");
     let before = layer_texts(&mut d, clip);

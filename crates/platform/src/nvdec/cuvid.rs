@@ -15,6 +15,9 @@ use super::ffi::{
 use crate::biplanar::{Biplanar, Geometry, to_frame};
 use crate::nvenc::device::Device;
 
+#[cfg(test)]
+mod vulkan_probe;
+
 const MAX_SURFACES: u32 = 64;
 const MAX_FRAME_BYTES: usize = 256 * 1024 * 1024;
 const MAX_PACKET_BYTES: usize = 64 * 1024 * 1024;
@@ -53,7 +56,7 @@ impl Api {
         }
     }
 }
-fn status(code: i32, operation: &str) -> Result<(), String> {
+pub(super) fn status(code: i32, operation: &str) -> Result<(), String> {
     if code == 0 { Ok(()) } else { Err(format!("{operation} failed ({code})")) }
 }
 
@@ -116,6 +119,7 @@ struct State {
     surfaces: u32,
     mapped: Cell<Option<u64>>,
     pending: Vec<CUVIDPARSERDISPINFO>,
+    vulkan: super::vulkan::Transfer,
     ready: Vec<(i64, VideoFrame)>,
     error: Option<String>,
 }
@@ -201,6 +205,14 @@ impl State {
         Ok(())
     }
     fn map_picture(&mut self, info: &CUVIDPARSERDISPINFO) -> Result<(), String> {
+        // Both resident and CPU-backed pictures occupy this queue. Check its budget before
+        // mapping or copying, regardless of which output path is available for this picture.
+        let picture_bytes = picture_bytes(self.coded, self.geometry.bits)?;
+        if self.ready.len() >= MAX_SURFACES as usize
+            || self.ready.len().checked_add(1).and_then(|n| n.checked_mul(picture_bytes)).is_none_or(|n| n > MAX_READY_BYTES)
+        {
+            return Err("NVDEC output queue exceeds its memory limit".into());
+        }
         // SAFETY: this C struct contains integers and nullable pointers only.
         let mut proc: CUVIDPROCPARAMS = unsafe { std::mem::zeroed() };
         proc.progressive_frame = 1;
@@ -211,7 +223,12 @@ impl State {
         status(unsafe { (self.api.map)(self.decoder, info.picture_index, &mut address, &mut pitch, &mut proc) }, "cuvidMapVideoFrame64")?;
         self.mapped.set(Some(address));
         let mapped = Mapped { api: self.api, decoder: self.decoder, address, outstanding: &self.mapped, active: true };
-        let frame = self.readback(address, pitch);
+        let resident = if self.codec == cudaVideoCodec_H264 && filmcraft_frame::wants_resident_nv12() {
+            super::vulkan::receive(&mut self.vulkan, address, pitch, self.coded, self.geometry)
+        } else {
+            None
+        };
+        let frame = resident.map_or_else(|| self.readback(address, pitch), Ok);
         mapped.unmap()?;
         let frame = frame?;
         self.ready.try_reserve(1).map_err(|e| format!("NVDEC output allocation failed: {e}"))?;
@@ -223,12 +240,6 @@ impl State {
             return Err("NVDEC returned a null mapped address".into());
         }
         let (luma_size, total) = mapped_layout(self.coded, self.geometry.bits, pitch)?;
-        let picture_bytes = picture_bytes(self.coded, self.geometry.bits)?;
-        if self.ready.len() >= MAX_SURFACES as usize
-            || self.ready.len().checked_add(1).and_then(|n| n.checked_mul(picture_bytes)).is_none_or(|n| n > MAX_READY_BYTES)
-        {
-            return Err("NVDEC output queue exceeds its memory limit".into());
-        }
         address.checked_add(u64::try_from(total).map_err(|_| "NVDEC mapped size overflows")?).ok_or("NVDEC mapped address overflows")?;
         let mut host = Vec::new();
         host.try_reserve_exact(total).map_err(|e| format!("NVDEC readback allocation failed: {e}"))?;
@@ -249,7 +260,7 @@ pub(super) fn picture_bytes(coded: (u32, u32), bits: u32) -> Result<usize, Strin
         .ok_or_else(|| "NVDEC output size overflows".into())
 }
 
-fn mapped_layout(coded: (u32, u32), bits: u32, pitch: u32) -> Result<(usize, usize), String> {
+pub(super) fn mapped_layout(coded: (u32, u32), bits: u32, pitch: u32) -> Result<(usize, usize), String> {
     let row_bytes = coded.0.checked_mul(if bits == 10 { 2 } else { 1 }).ok_or("NVDEC row size overflows")?;
     if pitch < row_bytes || pitch == 0 || coded.1 == 0 || !coded.1.is_multiple_of(2) || !matches!(bits, 8 | 10) {
         return Err("NVDEC reported an invalid mapped pitch or size".into());
@@ -389,6 +400,7 @@ impl Session {
             surfaces: 0,
             mapped: Cell::new(None),
             pending: Vec::new(),
+            vulkan: super::vulkan::Transfer::default(),
             ready: Vec::new(),
             error: None,
         })))
@@ -616,7 +628,7 @@ mod tests {
         is_send::<Session>();
     }
 
-    // These stubs must never be called: the callback tests stop before driver access.
+    // Driver stand-ins return a sentinel error if a test reaches them.
     unsafe extern "C" fn test_caps(_: *mut CUVIDDECODECAPS) -> i32 {
         999
     }
@@ -663,10 +675,29 @@ mod tests {
             surfaces: 0,
             mapped: Cell::new(None),
             pending: Vec::new(),
+            vulkan: crate::nvdec::vulkan::Transfer::default(),
             ready: Vec::new(),
             error: None,
         }
     }
+
+    #[test]
+    fn output_queue_budget_is_checked_before_mapping_a_picture() {
+        let picture = CUVIDPARSERDISPINFO { picture_index: 0, progressive_frame: 1, top_field_first: 0, repeat_first_field: 0, timestamp: 0 };
+        for (coded, bits, limit) in [((640, 368), 8, MAX_SURFACES as usize), ((8192, 8192), 8, 4), ((8192, 8192), 10, 2)] {
+            let mut state = test_state();
+            state.coded = coded;
+            state.geometry.bits = bits;
+            // These stand-ins keep the test small. Admission uses the coded dimensions of the
+            // decoder, independent of how any picture currently in the queue is represented.
+            state.ready.resize_with(limit, || (0, VideoFrame::rgba8(1, 1, vec![0; 4])));
+            assert_eq!(state.map_picture(&picture).unwrap_err(), "NVDEC output queue exceeds its memory limit");
+            assert_eq!(state.ready.len(), limit);
+            state.ready.truncate(limit - 1);
+            assert_eq!(state.map_picture(&picture).unwrap_err(), "cuvidMapVideoFrame64 failed (999)", "a picture within the budget reaches the driver");
+        }
+    }
+
     #[test]
     fn callback_panics_and_hostile_metadata_do_not_escape() {
         let mut state = test_state();

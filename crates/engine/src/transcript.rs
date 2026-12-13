@@ -19,10 +19,10 @@ use std::sync::Arc;
 
 use serde_json::{Value, json};
 
+use craft_asr::transcribe::{self as asr, Options, SpeechError, Transcriber};
 use filmcraft_edit as edit;
 use filmcraft_edit::transcript::{self as tx, CaptionRules, SeqWord};
 use filmcraft_project::{CaptionFormat, CaptionTrack, ClipId, ItemId, ItemKind, Project, TrackId, Transcript};
-use filmcraft_speech::{Options, SpeechError, Transcriber};
 use filmcraft_time::{TICKS_PER_SECOND, Tick, TimeRange};
 
 use crate::commands::{CommandSpec, always, bad, bool_p, f64_p, has_seq, str_p, u64_p};
@@ -42,7 +42,31 @@ pub fn models_dir() -> Option<std::path::PathBuf> {
 
 /// Whether this build can transcribe with Whisper (feature `whisper`).
 pub fn speech_available() -> bool {
-    filmcraft_speech::available()
+    asr::available()
+}
+
+/// A recogniser's transcript as FilmCraft saves it. craft-asr's [`asr::Transcript`] has the same
+/// fields and serialized form as [`Transcript`]; FilmCraft keeps its own type for the project file
+/// and its FilmCraft-only lookups, and converts here, where a [`Transcriber`] hands one over.
+pub fn from_asr(t: asr::Transcript) -> Transcript {
+    use filmcraft_project::transcript::{Speaker, Word};
+    Transcript {
+        language: t.language,
+        source: t.source,
+        speakers: t.speakers.into_iter().map(|sp| Speaker { name: sp.name }).collect(),
+        words: t.words.into_iter().map(|w| Word { text: w.text, start: w.start, end: w.end, speaker: w.speaker, confidence: w.confidence }).collect(),
+    }
+}
+
+/// [`from_asr`] the other way: a saved transcript as a recogniser's, for a [`asr::FixedTranscriber`]
+/// (tests, demos and agents that bring their own transcript).
+pub fn to_asr(t: Transcript) -> asr::Transcript {
+    asr::Transcript {
+        language: t.language,
+        source: t.source,
+        speakers: t.speakers.into_iter().map(|sp| asr::Speaker { name: sp.name }).collect(),
+        words: t.words.into_iter().map(|w| asr::Word { text: w.text, start: w.start, end: w.end, speaker: w.speaker, confidence: w.confidence }).collect(),
+    }
 }
 
 /// The words of the active sequence's transcript. Clips of a subclip read the transcript of the
@@ -94,24 +118,74 @@ fn ids_p(p: &Value, k: &str) -> Option<Vec<ItemId>> {
 /// Items to transcribe: `items` / `item`, else the Project panel selection, else the media of the
 /// active sequence's enabled audio clips. Subclips resolve to their media; duplicates are removed.
 fn targets(s: &Session, p: &Value) -> Vec<ItemId> {
-    let mut raw = ids_p(p, "items").or_else(|| u64_p(p, "item").map(|i| vec![ItemId(i)])).unwrap_or_default();
-    if raw.is_empty() {
-        raw = s.state.project_selection.clone();
-    }
-    if raw.is_empty()
-        && let Some(q) = s.active_sequence()
-    {
-        raw = q.audio_tracks.iter().flat_map(|t| t.items.iter()).filter(|it| it.enabled).map(|it| it.item).collect();
-    }
-    let mut out = Vec::new();
-    for i in raw {
-        if let Some(m) = media_item(s, i)
-            && !out.contains(&m)
-        {
-            out.push(m);
+    let media = |raw: Vec<ItemId>| {
+        let mut out = Vec::new();
+        for i in raw {
+            if let Some(m) = media_item(s, i)
+                && !out.contains(&m)
+            {
+                out.push(m);
+            }
         }
+        out
+    };
+    if let Some(asked) = ids_p(p, "items").or_else(|| u64_p(p, "item").map(|i| vec![ItemId(i)])).filter(|asked| !asked.is_empty()) {
+        return media(asked);
     }
-    out
+    // a selection with no media in it (the sequence, selected to open it) reads the open sequence, as no selection does
+    let selected = media(s.state.project_selection.clone());
+    if !selected.is_empty() {
+        return selected;
+    }
+    s.active_sequence()
+        .map(|q| media(q.audio_tracks.iter().flat_map(|t| t.items.iter()).filter(|it| it.enabled).map(|it| it.item).collect()))
+        .unwrap_or_default()
+}
+
+/// The longest media item `transcript.generate` reads. 6 hours of mono 16 kHz audio is about
+/// 1.4 GB here; while Whisper analyses it, the padded copy (about 1.4 GB), the power spectrum
+/// (about 1.7 GB) and the mel spectrogram (about 0.7 GB) are alive too, so the peak is near 5 GB.
+/// Those buffers are reserved fallibly, so a refusal is an error, but a system that
+/// over-commits memory may not refuse.
+const MAX_TRANSCRIBE_SECONDS: i64 = 6 * 3600;
+/// How much audio is decoded at a time. The whole of a long recording in one read is over the
+/// media layer's per-buffer limit (`MAX_AUDIO_BUFFER_BYTES`: a 70-minute stereo file at 16 kHz
+/// already is), so it is read in pieces and downmixed as it goes.
+const AUDIO_CHUNK_SECONDS: i64 = 300;
+const MAX_AUDIO_CHUNK_BYTES: u64 = 64 * 1024 * 1024;
+
+fn audio_chunk_frames(rate: i64, source_rate: u32, channels: u32) -> Option<i64> {
+    audio_chunk_frames_with_usize_limit(rate, source_rate, channels, usize::MAX as u64)
+}
+
+fn audio_chunk_frames_with_usize_limit(rate: i64, source_rate: u32, channels: u32, usize_limit: u64) -> Option<i64> {
+    if channels > filmcraft_media::MAX_AUDIO_CHANNELS {
+        return None;
+    }
+    let channels = channels.max(1);
+    let bytes_per_frame = u64::from(channels).saturating_mul(std::mem::size_of::<f32>() as u64);
+    let max_frames = MAX_AUDIO_CHUNK_BYTES / bytes_per_frame;
+    // Decoders may add two interpolation samples to the source window.
+    let source_frame_budget = max_frames.checked_sub(2)?;
+    let source_rate =
+        if source_rate == 0 || source_rate > filmcraft_media::MAX_AUDIO_SAMPLE_RATE { filmcraft_media::MAX_AUDIO_SAMPLE_RATE } else { source_rate };
+    let rate = u32::try_from(rate).ok()?;
+    if rate == 0 {
+        return None;
+    }
+    let source_limited = (u128::from(source_frame_budget) * u128::from(rate) / u128::from(source_rate)).min(i64::MAX as u128) as i64;
+    let output_limited = i64::try_from(max_frames).unwrap_or(i64::MAX);
+    // resample_source_frames checks `frames * source_rate + output_rate - 1` in usize.
+    let arithmetic_limited = (u128::from(usize_limit).saturating_sub(u128::from(rate - 1)) / u128::from(source_rate)).min(i64::MAX as u128) as i64;
+    let mut frames = AUDIO_CHUNK_SECONDS.saturating_mul(i64::from(rate)).min(output_limited).min(source_limited).min(arithmetic_limited);
+    while frames > 0 {
+        let source_frames = filmcraft_media::resample_source_frames(frames as usize, source_rate, rate).ok()?.saturating_add(2);
+        if u64::try_from(source_frames).ok()?.saturating_mul(bytes_per_frame) <= MAX_AUDIO_CHUNK_BYTES {
+            return Some(frames);
+        }
+        frames -= 1;
+    }
+    None
 }
 
 /// Which audio of the primary stream `transcript.generate` hears (`channel`).
@@ -187,6 +261,25 @@ fn in_out_clips(s: &Session, seq: TimeRange) -> Vec<(ItemId, TimeRange, &filmcra
         .collect()
 }
 
+/// Items to transcribe over `span`: `transcript.generate`'s, and so the ones `transcript.plan` plans.
+fn span_targets(s: &Session, p: &Value, span: Span) -> Vec<ItemId> {
+    let explicit = p.get("items").is_some() || p.get("item").is_some();
+    match span {
+        // In to Out reads the sequence, so without `items` it takes the media of the clips there
+        // rather than the Project panel selection.
+        Span::InOut(seq) if !explicit => {
+            let mut v: Vec<ItemId> = Vec::new();
+            for (m, _, _) in in_out_clips(s, seq) {
+                if !v.contains(&m) {
+                    v.push(m);
+                }
+            }
+            v
+        }
+        _ => targets(s, p),
+    }
+}
+
 /// Sorted, merged media ranges of `item` to transcribe for `span` (empty: nothing to transcribe).
 fn media_ranges(s: &Session, item: ItemId, span: Span) -> Vec<TimeRange> {
     let Some(ItemKind::Media(m)) = s.project.item(item).map(|i| &i.kind) else { return Vec::new() };
@@ -217,60 +310,162 @@ fn media_ranges(s: &Session, item: ItemId, span: Span) -> Vec<TimeRange> {
 /// The mono signal of `channel` from a decoded buffer (None: no such channel).
 fn pick_channel(channels: &[Vec<f32>], channel: Channel) -> Option<Vec<f32>> {
     match channel {
-        Channel::Mix => Some(filmcraft_speech::downmix(channels)),
+        Channel::Mix => Some(asr::downmix(channels)),
         Channel::One(i) => channels.get(i).cloned(),
     }
 }
 
-/// Mono 16 kHz audio of the media range `range` of an item, and the media time of its first
-/// sample. `Ok(None)`: the item has no audio; an error: it has no channel `channel`.
+/// An item's audio source, checked before the recogniser is loaded: what [`read_audio`] reads.
+struct AudioSource {
+    name: String,
+    src: filmcraft_media::SharedSource,
+    /// Output frames per read.
+    chunk: i64,
+    /// Identity of the file that supplies this source's audio (proxy when selected).
+    identity: String,
+}
+
+/// Puts back a deferral flagged before this read: it is not this read's, and whoever set it still
+/// has to retry.
+struct KeepEarlierDeferral(bool);
+
+impl Drop for KeepEarlierDeferral {
+    fn drop(&mut self) {
+        if self.0 {
+            filmcraft_media::pending::mark();
+        }
+    }
+}
+
+/// Whether a media request since the last check was deferred while the host was still fetching
+/// the file's bytes (the web build). The flag stays set, so the caller still retries.
+fn still_loading() -> bool {
+    let deferred = filmcraft_media::pending::take();
+    if deferred {
+        filmcraft_media::pending::mark();
+    }
+    deferred
+}
+
+/// The source of an item's audio for `channel`: `Ok(None)` when it has no audio, `Err` when its
+/// audio cannot be read (offline, still loading, an unusable format, no such channel, or `ranges`
+/// together longer than [`MAX_TRANSCRIBE_SECONDS`]). Only the file's own audio is returned, never
+/// the offline slate's silence or a deferred read, so whatever is transcribed from it may be cached.
 ///
 /// One channel is read from the original media, never a proxy: a proxy may carry fewer channels
-/// (a stereo proxy of a six-channel recording), so its channel `n` is not the original's. When
-/// the original can't be read (offline, missing or unreadable) that is an error: the pool would
-/// hand back its slate, whose silence would replace the transcript. A file whose picture alone
-/// fails to decode is still read. A read the host defers while still fetching the file's bytes is
-/// refused by the caller, which checks the pending flag after this read. The mix reads the source
-/// the monitors play, as before.
-fn item_audio(s: &Session, item: ItemId, range: TimeRange, channel: Channel) -> Result<Option<(Vec<f32>, Tick)>> {
-    let Some(ItemKind::Media(m)) = s.project.item(item).map(|i| &i.kind) else { return Ok(None) };
+/// (a stereo proxy of a six-channel recording), so its channel `n` is not the original's. A file
+/// whose picture alone fails to decode is still read. The mix reads the source the monitors play.
+fn audio_source(s: &Session, item: ItemId, channel: Channel, ranges: &[TimeRange]) -> std::result::Result<Option<AudioSource>, String> {
+    let Some(project_item) = s.project.item(item) else { return Ok(None) };
+    let ItemKind::Media(m) = &project_item.kind else { return Ok(None) };
+    let name = project_item.name.clone();
+    let original_unreadable = || format!("{name}: the original media can't be read, and one channel is read from the original, not a proxy");
+    if m.offline {
+        return Err(match channel {
+            Channel::Mix => format!("{name}: media is offline"),
+            Channel::One(_) => original_unreadable(),
+        });
+    }
+    let _earlier = KeepEarlierDeferral(filmcraft_media::pending::take());
     let src = match channel {
         Channel::Mix => s.source(item),
         Channel::One(_) => {
             let src = s.media.full_res_source(&s.project, item, &*s.services);
-            let unreadable = || {
-                bad("transcript.generate", format!("item {}: the original media can't be read, and one channel is read from the original, not a proxy", item.0))
-            };
-            if m.offline {
-                return Err(unreadable());
-            }
             match s.media.offline_status(item) {
                 None => src,
                 // "Unreadable" is also recorded when only the picture fails to decode, and the
                 // pool's source still reads the file's audio then. So open the original again:
                 // if it opens, read its audio; if not, the pool's source is the silent slate.
                 Some(st) if st.reason == filmcraft_render::offline::OfflineReason::Unreadable => {
-                    let filmcraft_project::MediaRef::File { path } = &m.media else { return Err(unreadable()) };
+                    let filmcraft_project::MediaRef::File { path } = &m.media else { return Err(original_unreadable()) };
                     let fresh = s.media.follow(path).ok().and_then(|file| s.media.open_file(&file, &*s.services).ok());
-                    Some(fresh.ok_or_else(unreadable)?)
+                    Some(fresh.ok_or_else(original_unreadable)?)
                 }
-                Some(_) => return Err(unreadable()),
+                Some(_) => return Err(original_unreadable()),
             }
         }
     };
+    if still_loading() {
+        return Err(format!("{name}: media is still loading"));
+    }
     let Some(src) = src else { return Ok(None) };
+    // The recorded status may belong to the missing original even when resolve selected a live
+    // proxy. Only the resolved source tells us whether this read would return the silent slate.
+    if src.is_offline_slate() {
+        let detail = s.media.offline_status(item).map_or_else(|| "offline fallback source".to_string(), |offline| offline.error);
+        return Err(format!("{name}: media is offline: {detail}"));
+    }
     if !src.info().has_audio() {
         return Ok(None);
     }
-    let sr = filmcraft_speech::SAMPLE_RATE;
-    let first = range.start.to_units_floor(sr as i64).max(0);
-    let len = (range.end().to_units_floor(sr as i64) - first).max(0) as usize;
-    let Ok(buf) = src.audio(first, len, sr) else { return Ok(None) };
-    let mono = pick_channel(&buf.channels, channel).ok_or_else(|| {
-        let n = buf.channels.len();
-        bad("transcript.generate", format!("item {} has {n} audio channel{} (channels count from 0)", item.0, if n == 1 { "" } else { "s" }))
-    })?;
-    Ok(Some((mono, Tick::from_units(first, sr as i64))))
+    let rate = i64::from(asr::SAMPLE_RATE);
+    let len = ranges.iter().map(|r| (r.end().to_units_floor(rate) - r.start.to_units_floor(rate).max(0)).max(0)).fold(0i64, i64::saturating_add);
+    if len > MAX_TRANSCRIBE_SECONDS.saturating_mul(rate) {
+        return Err(format!("{name}: longer than {} hours, too long to transcribe in one go", MAX_TRANSCRIBE_SECONDS / 3600));
+    }
+    let audio_info = src.audio_info();
+    let channels = audio_info.map_or(1, |audio| audio.channels);
+    if let Channel::One(i) = channel
+        && i >= channels as usize
+    {
+        return Err(no_such_channel(&name, channels as usize));
+    }
+    let source_rate = audio_info.map_or(filmcraft_media::MAX_AUDIO_SAMPLE_RATE, |audio| audio.sample_rate);
+    let chunk =
+        audio_chunk_frames(rate, source_rate, channels).ok_or_else(|| format!("{name}: invalid audio format ({source_rate} Hz, {channels} channels)"))?;
+    // The source can be a proxy, and its audio may itself come from the original when the proxy
+    // has fewer channels. Use the pool's resolved audio path for every channel selection.
+    let path = s.media.audio_source_path(&s.project, item, &*s.services);
+    let identity = path.map_or_else(
+        || format!("item:{}", item.0),
+        |path| {
+            let meta = std::fs::metadata(&path).ok();
+            let size = meta.as_ref().map_or(0, std::fs::Metadata::len);
+            let modified =
+                meta.and_then(|m| m.modified().ok()).and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |time| time.as_nanos());
+            format!("{path}|{size}|{modified}")
+        },
+    );
+    Ok(Some(AudioSource { name, src, chunk, identity }))
+}
+
+#[cfg(test)]
+pub(crate) fn test_audio_source_identity(s: &Session, item: ItemId) -> std::result::Result<Option<String>, String> {
+    let ranges = media_ranges(s, item, Span::Whole);
+    audio_source(s, item, Channel::Mix, &ranges).map(|source| source.map(|source| source.identity))
+}
+
+fn no_such_channel(name: &str, n: usize) -> String {
+    format!("{name} has {n} audio channel{} (channels count from 0)", if n == 1 { "" } else { "s" })
+}
+
+/// Mono 16 kHz audio of `channel` over the media range `range` of a checked source, read in
+/// pieces, and the media time of its first sample. `Err` when a read fails or was deferred.
+fn read_audio(a: &AudioSource, range: TimeRange, channel: Channel) -> std::result::Result<(Vec<f32>, Tick), String> {
+    let AudioSource { name, src, chunk, .. } = a;
+    let chunk = *chunk;
+    let sr = asr::SAMPLE_RATE;
+    let rate = i64::from(sr);
+    let first = range.start.to_units_floor(rate).max(0);
+    let end = range.end().to_units_floor(rate).max(first);
+    let _earlier = KeepEarlierDeferral(filmcraft_media::pending::take());
+    let mut out: Vec<f32> = Vec::new();
+    out.try_reserve_exact(usize::try_from(end - first).unwrap_or(0)).map_err(|e| format!("{name}: not enough memory for its audio ({e})"))?;
+    let mut start = first;
+    while start < end {
+        let frames = usize::try_from(chunk.min(end - start)).unwrap_or(0);
+        if frames == 0 {
+            break;
+        }
+        let buf = src.audio(start, frames, sr).map_err(|e| format!("{name}: cannot read its audio: {e}"))?;
+        out.extend(pick_channel(&buf.channels, channel).ok_or_else(|| no_such_channel(name, buf.channels.len()))?);
+        start = start.saturating_add(chunk);
+    }
+    // A read made while the host was still fetching the bytes may be incomplete.
+    if still_loading() {
+        return Err(format!("{name}: media is still loading"));
+    }
+    Ok((out, Tick::from_units(first, rate)))
 }
 
 fn speech_err(e: SpeechError) -> EngineError {
@@ -285,7 +480,7 @@ fn model_id(s: &Session, p: &Value) -> Result<String> {
     }
     // Settings ▸ Media Analysis & Transcription ▸ Speech model
     let model = str_p(p, "model").unwrap_or(&s.prefs.media_analysis.whisper_model);
-    if filmcraft_speech::models::find(model).is_none() {
+    if asr::models::find(model).is_none() {
         return Err(speech_err(SpeechError::UnknownModel(model.into())));
     }
     Ok(model.to_string())
@@ -296,11 +491,64 @@ fn transcriber(s: &Session, model: &str) -> Result<Arc<dyn Transcriber>> {
     if let Some(t) = &s.transcriber {
         return Ok(t.clone());
     }
-    if !filmcraft_speech::available() {
+    if !asr::available() {
         return Err(EngineError::Other(NO_SPEECH.into()));
     }
     let dir = models_dir().ok_or_else(|| EngineError::Other("no data directory for speech models".into()))?;
-    filmcraft_speech::load(&dir, model).map_err(speech_err)
+    asr::load(&dir, model).map_err(|e| load_error(&dir, e))
+}
+
+/// Catalogue models whose files all had the right size but failed their checksums when loaded:
+/// a damaged file. The size check Transcribe makes before offering the download
+/// ([`model_status`]) counts them as missing, so the download notice comes up and the download replaces
+/// the damaged file. A finished download or a removal clears the mark.
+static DAMAGED: std::sync::Mutex<Vec<&'static str>> = std::sync::Mutex::new(Vec::new());
+
+/// Marks or clears model `id` as damaged. A change bumps [`models_generation`], so an open
+/// Settings page shows the model as incomplete (or complete again) at once.
+pub(crate) fn set_damaged(id: &'static str, damaged: bool) {
+    let mut list = DAMAGED.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let changed = list.contains(&id) != damaged;
+    list.retain(|d| *d != id);
+    if damaged {
+        list.push(id);
+    }
+    drop(list);
+    if changed {
+        models_changed();
+    }
+}
+
+/// After `transcript.removeModel` tried to delete model `m` from `dir`: the models on disk may
+/// have changed, even after a partial failure. The damage mark goes unless every file is still
+/// there by size, as when the removal failed before deleting anything; then the next Transcribe
+/// still offers the repair download.
+pub(crate) fn removal_done(dir: &std::path::Path, m: &'static asr::models::ModelInfo, removed: bool) {
+    models_changed();
+    if removed || !crate::speech_models::present(dir, m).1 {
+        set_damaged(m.id, false);
+    }
+}
+
+pub(crate) fn damaged(id: &str) -> bool {
+    DAMAGED.lock().unwrap_or_else(std::sync::PoisonError::into_inner).contains(&id)
+}
+
+/// Why a catalogue model in `dir` could not be loaded. Every file there by size but the model
+/// still not installed means a checksum failed: the model is marked damaged (see [`DAMAGED`]).
+pub(crate) fn load_error(dir: &std::path::Path, e: SpeechError) -> EngineError {
+    let SpeechError::NotInstalled(id) = e else { return speech_err(e) };
+    // every file at its size, following links as loading does: a linked file that fails its checksum
+    // is damaged too, or Transcribe ([`model_ready`]) would count it ready and never offer the download
+    if let Some(m) = asr::models::find(&id).filter(|m| files_at_size(dir, m)) {
+        set_damaged(m.id, true);
+        return EngineError::Other(format!(
+            "a file of the speech model `{id}` is damaged (its checksum does not match): Transcribe again to download it again, or run transcript.downloadModel"
+        ));
+    }
+    EngineError::Other(format!(
+        "the speech model `{id}` is not downloaded: Transcribe in the Text panel offers to download it, or run transcript.downloadModel"
+    ))
 }
 
 /// The media cache folder transcripts are kept in, when Settings ▸ Media Analysis &
@@ -327,9 +575,11 @@ fn current_identity(s: &Session, item: ItemId) -> Option<filmcraft_project::Medi
 }
 
 /// Whether the active audio source can use the original file's transcript cache. An attached
-/// proxy can have different audio, so neither reuse nor populate that cache while proxies are on.
+/// proxy can have different audio, so neither reuse nor populate that cache while proxies are on
+/// and a proxy is read. A stale proxy is not read: the mix reads the original again, so the cache
+/// holds for it too.
 fn may_use_cache(s: &Session, item: ItemId) -> bool {
-    !(s.media.use_proxies() && s.project.item(item).and_then(|it| it.as_media()).is_some_and(|m| m.proxy.is_some()))
+    !(s.media.use_proxies() && s.project.item(item).and_then(|it| it.as_media()).is_some_and(|m| m.proxy.is_some() && !m.proxy_is_stale()))
 }
 
 /// What a cached transcript of `item` must match: the file's identity ([`current_identity`]), the
@@ -347,48 +597,191 @@ fn cache_key(s: &Session, item: ItemId, model: &str, opts: &Options) -> Option<c
     })
 }
 
+fn options(s: &Session, p: &Value) -> Options {
+    let ma = &s.prefs.media_analysis;
+    let default_language = if ma.language_auto_detect { None } else { Some(ma.default_language.clone()) };
+    Options {
+        language: match str_p(p, "language") {
+            Some(language) => Some(language).filter(|language| !language.is_empty() && *language != "auto").map(str::to_string),
+            None => default_language,
+        },
+        diarize: bool_p(p, "diarize").unwrap_or(ma.speaker_labeling != "off"),
+        max_speakers: u64_p(p, "maxSpeakers").map(|n| n.clamp(1, 32) as usize).unwrap_or(Options::default().max_speakers),
+    }
+}
+
+fn available_memory(s: &Session) -> Option<u64> {
+    let free = (s.memory_probe?)()?;
+    Some(free.saturating_sub(u64::from(s.prefs.memory.ram_reserved_gb).saturating_mul(1 << 30)))
+}
+
+fn requested_part_seconds(p: &Value, command: &str) -> Result<u64> {
+    match p.get("partSeconds") {
+        None => Ok(0),
+        Some(value) => value
+            .as_u64()
+            .filter(|seconds| matches!(*seconds, 0 | crate::transcript_long::PART_SECONDS))
+            .ok_or_else(|| bad(command, format!("`partSeconds` must be 0 (automatic) or {}", crate::transcript_long::PART_SECONDS))),
+    }
+}
+
+fn store_key(source: &AudioSource, model: &str, opts: &Options, range: TimeRange, channel: Channel) -> String {
+    let language = opts.language.as_deref().unwrap_or("");
+    let speakers = if opts.diarize { format!("d{}", opts.max_speakers) } else { "-".into() };
+    let channel = match channel {
+        Channel::Mix => "mix".to_string(),
+        Channel::One(index) => format!("channel-{index}"),
+    };
+    crate::transcript_long::key(&[&source.identity, model, language, &speakers, &channel, &range.start.0.to_string(), &range.end().0.to_string()])
+}
+
+fn plan_cmd(s: &mut Session, p: &Value) -> Result<Value> {
+    let channel = channel_p(p)?;
+    let span = span_p(s, p)?;
+    let model = model_id(s, p)?;
+    let opts = options(s, p);
+    let part_seconds = requested_part_seconds(p, "transcript.plan")?;
+    let available = available_memory(s);
+    let items = span_targets(s, p, span);
+    let selected_item_count = items.len();
+    let mut reports = Vec::new();
+    let mut errors = Vec::new();
+    let mut longest: Option<(f64, Value)> = None;
+    for item in items {
+        let ranges = media_ranges(s, item, span);
+        let source = match audio_source(s, item, channel, &ranges) {
+            Ok(Some(source)) => source,
+            Ok(None) => continue,
+            Err(reason) => {
+                errors.push(json!({"item": item.0, "reason": reason}));
+                continue;
+            }
+        };
+        for range in ranges {
+            let rate = i64::from(asr::SAMPLE_RATE);
+            let start = range.start.to_units_floor(rate).max(0);
+            let end = range.end().to_units_floor(rate).max(start);
+            let samples = u64::try_from(end.saturating_sub(start)).unwrap_or(0);
+            let key = store_key(&source, &model, &opts, range, channel);
+            let resumed = crate::transcript_long::Store::open(&key).and_then(|store| store.done_samples(samples));
+            let plan = crate::transcript_long::plan(samples, &model, available, resumed, part_seconds);
+            let report = json!({
+                "item": item.0, "durationSeconds": plan.duration_seconds, "needBytes": plan.need_bytes,
+                "availableBytes": plan.available_bytes, "partSeconds": plan.part_seconds, "parts": plan.parts,
+                "recommended": plan.recommended.name(), "reasonCode": plan.reason,
+                "resume": plan.resume.map(|(done,total)| json!({"doneSeconds": done, "totalSeconds": total})),
+                "askUser": plan.ask_user, "model": model
+            });
+            if longest.as_ref().is_none_or(|(duration, _)| plan.duration_seconds > *duration) {
+                longest = Some((plan.duration_seconds, report.clone()));
+            }
+            reports.push(report);
+        }
+    }
+    let mut out = longest.map_or_else(|| json!({"askUser": false}), |(_, report)| report);
+    if let Some(object) = out.as_object_mut() {
+        object.insert("items".into(), json!(reports));
+        object.insert("errors".into(), json!(errors));
+        object.insert("selectedItemCount".into(), json!(selected_item_count));
+    }
+    Ok(out)
+}
+
+enum PartsError {
+    Read(String),
+    Speech(SpeechError),
+}
+
+struct CompletedParts {
+    transcript: Transcript,
+    stores: Vec<crate::transcript_long::Store>,
+}
+
+fn transcribe_in_parts(
+    source: &AudioSource,
+    range: TimeRange,
+    channel: Channel,
+    key: &str,
+    transcriber: &dyn Transcriber,
+    opts: &Options,
+    part_seconds: u64,
+) -> std::result::Result<CompletedParts, PartsError> {
+    use crate::transcript_long::{CUT_SEARCH_SECONDS, Store, cut_point, merge_part};
+    let rate = u64::from(asr::SAMPLE_RATE);
+    let ticks_per_sample = TICKS_PER_SECOND / i64::from(asr::SAMPLE_RATE);
+    let first_sample = u64::try_from(range.start.to_units_floor(i64::from(asr::SAMPLE_RATE)).max(0)).unwrap_or(0);
+    let last_sample = u64::try_from(range.end().to_units_floor(i64::from(asr::SAMPLE_RATE)).max(0)).unwrap_or(first_sample);
+    let total = last_sample.saturating_sub(first_sample);
+    let store = Store::open(key);
+    let (mut all, mut start, mut language) = match store.as_ref().and_then(|store| store.load(total)) {
+        Some(resumed) => (resumed.transcript, resumed.next_start, resumed.language),
+        None => (Transcript::default(), 0, String::new()),
+    };
+    let part = part_seconds.saturating_mul(rate).max(1);
+    while start < total {
+        let span = total.saturating_sub(start).min(part);
+        let absolute_start = first_sample.saturating_add(start);
+        let absolute_end = absolute_start.saturating_add(span);
+        let read_range = TimeRange::from_bounds(
+            Tick(i64::try_from(absolute_start).unwrap_or(i64::MAX).saturating_mul(ticks_per_sample)),
+            Tick(i64::try_from(absolute_end).unwrap_or(i64::MAX).saturating_mul(ticks_per_sample)),
+        );
+        let audio = read_audio(source, read_range, channel).map_err(PartsError::Read)?.0;
+        let cut = if start.saturating_add(span) < total && span > CUT_SEARCH_SECONDS.saturating_mul(rate) { cut_point(&audio) } else { audio.len() };
+        let piece = audio.get(..cut).unwrap_or(&audio);
+        let mut options = opts.clone();
+        if options.language.is_none() && !language.is_empty() {
+            options.language = Some(language.clone());
+        }
+        let transcript = from_asr(transcriber.transcribe(piece, &options, &mut |_, _| true).map_err(PartsError::Speech)?);
+        if language.is_empty() {
+            language = transcript.language.clone();
+        }
+        let consumed = u64::try_from(cut).unwrap_or(0).max(1);
+        let end = start.saturating_add(consumed).min(total);
+        let mut shifted = Transcript::default();
+        merge_part(&mut shifted, transcript, absolute_start);
+        if let Some(store) = &store
+            && let Err(error) = store.save_part(total, &language, start, end, &shifted)
+        {
+            log::warn!("transcript.generate: cannot save part for resuming: {error}");
+        }
+        merge_part(&mut all, shifted, 0);
+        start = end;
+    }
+    if all.language.is_empty() {
+        all.language = language;
+    }
+    Ok(CompletedParts { transcript: all, stores: store.into_iter().collect() })
+}
+
 fn generate(s: &mut Session, p: &Value) -> Result<Value> {
     let channel = channel_p(p)?;
     let span = span_p(s, p)?;
-    let merge = bool_p(p, "merge").unwrap_or(false);
-    let explicit = p.get("items").is_some() || p.get("item").is_some();
-    let items = match span {
-        // In to Out reads the sequence, so without `items` it takes the media of the clips there
-        // rather than the Project panel selection.
-        Span::InOut(seq) if !explicit => {
-            let mut v: Vec<ItemId> = Vec::new();
-            for (m, _, _) in in_out_clips(s, seq) {
-                if !v.contains(&m) {
-                    v.push(m);
-                }
-            }
-            v
-        }
-        _ => targets(s, p),
+    let requested_part_seconds = requested_part_seconds(p, "transcript.generate")?;
+    let requested_mode = match str_p(p, "mode") {
+        None | Some("auto") => None,
+        Some(mode) => Some(crate::transcript_long::Mode::parse(mode).ok_or_else(|| bad("transcript.generate", "`mode` is auto, whole or segmented"))?),
     };
+    let available = available_memory(s);
+    crate::transcript_long::cleanup_old();
+    let merge = bool_p(p, "merge").unwrap_or(false);
+    let items = span_targets(s, p, span);
     if items.is_empty() {
         return Err(bad("transcript.generate", "nothing to transcribe (pass `items`, select clips, or open a sequence with audio)"));
     }
     let model = model_id(s, p)?;
     // Settings ▸ Media Analysis & Transcription: language (or auto-detect) and speaker labelling
-    let ma = &s.prefs.media_analysis;
-    let default_language = if ma.language_auto_detect { None } else { Some(ma.default_language.clone()) };
-    let opts = Options {
-        language: match str_p(p, "language") {
-            Some(l) => Some(l).filter(|l| !l.is_empty() && *l != "auto").map(str::to_string),
-            None => default_language,
-        },
-        diarize: bool_p(p, "diarize").unwrap_or(ma.speaker_labeling != "off"),
-        max_speakers: u64_p(p, "maxSpeakers").map(|n| n.clamp(1, 32) as usize).unwrap_or(Options::default().max_speakers),
-    };
+    let opts = options(s, p);
     // Only a whole-item mix that replaces the transcript is the file's transcript; a channel, a
     // range or a merge neither reuses the media cache nor stores in it.
     let cache = transcript_cache(s).filter(|_| matches!(span, Span::Whole) && channel == Channel::Mix && !merge);
     // Loaded at the first item the cache doesn't have, so reusing never loads the model.
     let mut t: Option<Arc<dyn Transcriber>> = None;
-    let mut done: Vec<(ItemId, Transcript, Vec<TimeRange>)> = Vec::new();
+    let mut done: Vec<(ItemId, Transcript, Vec<TimeRange>, Vec<crate::transcript_long::Store>)> = Vec::new();
     let mut skipped = Vec::new();
     let mut cached = Vec::new();
+    let mut unreadable: Vec<String> = Vec::new();
     'items: for item in items {
         let ranges = media_ranges(s, item, span);
         let key = cache.as_ref().filter(|_| may_use_cache(s, item)).and_then(|_| cache_key(s, item, &model, &opts));
@@ -396,16 +789,28 @@ fn generate(s: &mut Session, p: &Value) -> Result<Value> {
             && let Some(tr) = crate::transcript_cache::load(dir, key)
         {
             cached.push(item.0);
-            done.push((item, tr, ranges));
+            done.push((item, tr, ranges, Vec::new()));
             continue;
         }
-        // The recogniser is loaded before the audio is decoded, so a model that fails to load
-        // fails before a long recording is read. (One channel is read from the original, which
-        // `item_audio` checks itself.)
-        if channel == Channel::Mix && !s.source(item).is_some_and(|src| src.info().has_audio()) {
+        if ranges.is_empty() {
             skipped.push(item.0);
             continue;
         }
+        let source = match audio_source(s, item, channel, &ranges) {
+            Ok(Some(source)) => source,
+            Ok(None) => {
+                skipped.push(item.0);
+                continue;
+            }
+            Err(e) => {
+                log::warn!("transcript.generate: {e}");
+                skipped.push(item.0);
+                unreadable.push(e);
+                continue;
+            }
+        };
+        // The recogniser is loaded before the audio is decoded, so a model that fails to load
+        // fails before a long recording is read.
         let rec = match &t {
             Some(t) => t.clone(),
             None => t.insert(transcriber(s, &model)?).clone(),
@@ -413,69 +818,85 @@ fn generate(s: &mut Session, p: &Value) -> Result<Value> {
         // Without `merge` the result replaces the transcript; with it, the words outside the
         // transcribed ranges stay.
         let mut out = if merge { s.project.transcripts.get(&item).map(|t| (**t).clone()).unwrap_or_default() } else { Transcript::default() };
-        let mut heard = false;
-        // Whether every read came from the file itself: neither the offline slate's silence nor a
-        // read the host deferred while still fetching the file's bytes (the web build).
-        let mut from_file = true;
+        let mut stores = Vec::new();
         for &range in &ranges {
-            // A deferral flagged before this read is not this read's: it neither refuses this read
-            // nor counts as one, and it is set again for whoever set it.
-            let earlier = filmcraft_media::pending::take();
-            let read = item_audio(s, item, range, channel);
-            let deferred = filmcraft_media::pending::take();
-            if earlier || deferred {
-                filmcraft_media::pending::mark();
-            }
-            // A read the host deferred while still fetching the file's bytes (the web build) got the
-            // pool's stand-in, not the file's audio. A channel, a range or a merge would splice it into
-            // the transcript or replace it, so refuse; the caller retries once the bytes are here. (A
-            // whole-file mix is kept as before, and not cached: `from_file` below.)
-            if deferred && (channel != Channel::Mix || !matches!(span, Span::Whole) || merge) {
-                return Err(bad("transcript.generate", format!("item {}: the media is still loading; transcribe it again once it has loaded", item.0)));
-            }
-            let Some((audio, offset)) = read? else {
-                skipped.push(item.0);
-                continue 'items;
+            let rate = i64::from(asr::SAMPLE_RATE);
+            let first = range.start.to_units_floor(rate).max(0);
+            let last = range.end().to_units_floor(rate).max(first);
+            let samples = u64::try_from(last.saturating_sub(first)).unwrap_or(0);
+            let key = store_key(&source, &model, &opts, range, channel);
+            let resumed = crate::transcript_long::Store::open(&key).and_then(|store| store.done_samples(samples));
+            let plan = crate::transcript_long::plan(samples, &model, available, resumed, requested_part_seconds);
+            let mode = requested_mode.unwrap_or(plan.recommended);
+            let (mut tr, offset) = match mode {
+                crate::transcript_long::Mode::Segmented => match transcribe_in_parts(&source, range, channel, &key, rec.as_ref(), &opts, plan.part_seconds) {
+                    Ok(parts) => {
+                        stores.extend(parts.stores);
+                        (parts.transcript, Tick::ZERO)
+                    }
+                    Err(PartsError::Speech(error)) => return Err(speech_err(error)),
+                    Err(PartsError::Read(error)) => {
+                        log::warn!("transcript.generate: {error}");
+                        skipped.push(item.0);
+                        unreadable.push(error);
+                        continue 'items;
+                    }
+                },
+                crate::transcript_long::Mode::Whole => {
+                    if let Some(store) = crate::transcript_long::Store::open(&key) {
+                        // A successful whole-item retry supersedes any older partial run; keep
+                        // that store until the project edit below commits.
+                        stores.push(store);
+                    }
+                    let (audio, offset) = match read_audio(&source, range, channel) {
+                        Ok(read) => read,
+                        Err(error) => {
+                            log::warn!("transcript.generate: {error}");
+                            skipped.push(item.0);
+                            unreadable.push(error);
+                            continue 'items;
+                        }
+                    };
+                    (from_asr(rec.transcribe(&audio, &opts, &mut |_, _| true).map_err(speech_err)?), offset)
+                }
             };
-            from_file &= !deferred && s.media.offline_status(item).is_none();
-            let mut tr = rec.transcribe(&audio, &opts, &mut |_, _| true).map_err(speech_err)?;
             tr.normalize();
             if matches!(span, Span::Whole) && !merge {
                 out = tr;
             } else {
-                for w in &mut tr.words {
-                    w.start += offset;
-                    w.end += offset;
+                if mode == crate::transcript_long::Mode::Whole {
+                    for word in &mut tr.words {
+                        word.start += offset;
+                        word.end += offset;
+                    }
                 }
                 out.splice(range, &tr).map_err(|e| bad("transcript.generate", format!("item {}: {e}", item.0)))?;
             }
-            heard = true;
         }
-        if !heard {
-            skipped.push(item.0);
-            continue;
-        }
-        // Stored only if the audio came from the file itself, and the file still is what the key
-        // says after decoding (a cheap guard: the fingerprint covers the size and both ends, not
-        // every byte).
+        // The audio came from the file itself (`audio_source` and `read_audio` refuse the offline
+        // slate and deferred reads). Stored only if the file still is what the key says after
+        // decoding (a cheap guard: the fingerprint covers the size and both ends, not every byte).
         if let (Some(dir), Some(key)) = (&cache, &key)
-            && from_file
             && current_identity(s, item) == Some(key.identity)
             && let Err(e) = crate::transcript_cache::store(dir, key, &out)
         {
             // The transcript is still used; only the next project has to transcribe it again.
             log::warn!("could not cache the transcript of item {}: {e}", item.0);
         }
-        done.push((item, out, ranges));
+        done.push((item, out, ranges, stores));
     }
     if done.is_empty() {
+        // say why a clip with audio could not be read, not that there was no audio
+        if let Some(e) = unreadable.first() {
+            return Err(EngineError::Other(e.clone()));
+        }
         let msg =
             if matches!(span, Span::Whole) { "none of the clips has audio to transcribe" } else { "none of the clips has audio in the range to transcribe" };
         return Err(EngineError::Other(msg.into()));
     }
     let report: Vec<Value> = done
         .iter()
-        .map(|(i, t, ranges)| {
+        .map(|(i, t, ranges, _)| {
             let mut v = json!({"item": i.0, "words": t.words.len(), "speakers": t.speakers.len(), "language": t.language, "source": t.source});
             if !matches!(span, Span::Whole) {
                 v["ranges"] = ranges.iter().map(|r| range_json(*r)).collect();
@@ -483,14 +904,18 @@ fn generate(s: &mut Session, p: &Value) -> Result<Value> {
             v
         })
         .collect();
-    let done: Vec<(ItemId, Transcript)> = done.into_iter().map(|(i, t, _)| (i, t)).collect();
+    let stores: Vec<_> = done.iter_mut().flat_map(|(_, _, _, stores)| std::mem::take(stores)).collect();
+    let done: Vec<(ItemId, Transcript)> = done.into_iter().map(|(i, t, _, _)| (i, t)).collect();
     s.edit("Transcribe", move |pr, _| {
         for (i, t) in done {
             pr.transcripts.insert(i, Arc::new(t));
         }
         Ok(())
     })?;
-    Ok(json!({"items": report, "skipped": skipped, "cached": cached}))
+    for store in stores {
+        store.remove();
+    }
+    Ok(json!({"items": report, "skipped": skipped, "cached": cached, "errors": unreadable}))
 }
 
 /// Enabled audio placements, including media inside nested sequences, without recursive walks.
@@ -594,13 +1019,23 @@ fn inspect(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 fn search(s: &mut Session, p: &Value) -> Result<Value> {
+    match p.get("scope") {
+        Some(Value::String(scope)) if scope == "project" => return crate::transcript_search::run(s, p),
+        None => {}
+        Some(Value::String(scope)) if scope == "sequence" => {}
+        _ => return Err(bad("transcript.search", "`scope` must be sequence or project")),
+    }
     let q = str_p(p, "query").ok_or_else(|| bad("transcript.search", "`query` is required"))?;
+    let limit = crate::transcript_search::limit_p(p)?;
     let words = sequence_words(s);
-    let hits: Vec<Value> = tx::search(&words, q)
+    let found = tx::search(&words, q);
+    let incomplete = limit.is_some_and(|n| found.len() > n);
+    let hits: Vec<Value> = found
         .into_iter()
+        .take(limit.unwrap_or(usize::MAX))
         .map(|r| json!({"from": r.start, "to": r.end - 1, "start": words[r.start].start.0, "end": words[r.end - 1].end.0}))
         .collect();
-    Ok(json!({"matches": hits}))
+    Ok(json!({"matches": hits, "incomplete": incomplete}))
 }
 
 /// Timeline range of the words `from..=to` (frame-snapped outward).
@@ -738,33 +1173,227 @@ fn create_captions(s: &mut Session, p: &Value) -> Result<Value> {
 fn models(_: &mut Session, _: &Value) -> Result<Value> {
     let dir = models_dir();
     Ok(json!({
-        "available": filmcraft_speech::available(),
-        "default": filmcraft_speech::models::DEFAULT_MODEL,
+        "available": asr::available(),
+        "default": asr::models::DEFAULT_MODEL,
         "dir": dir.as_ref().map(|d| d.to_string_lossy().to_string()),
-        "models": filmcraft_speech::models::catalogue().iter().map(|m| json!({
+        "models": asr::models::catalogue().iter().map(|m| json!({
             "id": m.id, "name": m.name, "multilingual": m.multilingual, "description": m.description,
-            "license": m.license, "source": m.source, "size": m.size(),
-            "installed": dir.as_ref().is_some_and(|d| filmcraft_speech::models::installed(d, m)),
+            "license": m.license, "licences": crate::speech_models::licences(m), "source": m.source, "size": m.size(),
+            "installed": dir.as_ref().is_some_and(|d| asr::models::installed(d, m)),
         })).collect::<Vec<_>>(),
     }))
 }
 
+/// Catalogue models with a download job still running in this process, including one that was
+/// cancelled and is still stopping: a second download of the same model would write the same
+/// `.part` files.
+static DOWNLOADING: std::sync::Mutex<Vec<&'static str>> = std::sync::Mutex::new(Vec::new());
+
+/// Whether a download of model `id` is still running (or still stopping after Cancel).
+pub fn downloading(id: &str) -> bool {
+    DOWNLOADING.lock().unwrap_or_else(std::sync::PoisonError::into_inner).contains(&id)
+}
+
+/// Marks a model as downloading until dropped, so a panicking or cancelled worker frees it too.
+/// Public so UI tests can hold one; nothing else should need it.
+pub struct InFlight(&'static str);
+
+impl InFlight {
+    /// Mark `id` as downloading; None when it already is.
+    pub fn start(id: &'static str) -> Option<Self> {
+        let mut list = DOWNLOADING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if list.contains(&id) {
+            return None;
+        }
+        list.push(id);
+        Some(InFlight(id))
+    }
+}
+
+impl Drop for InFlight {
+    fn drop(&mut self) {
+        DOWNLOADING.lock().unwrap_or_else(std::sync::PoisonError::into_inner).retain(|id| *id != self.0);
+        models_changed();
+    }
+}
+
+/// Bumped when a download ends (done, failed or cancelled) or a model is removed.
+static MODELS_GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn models_changed() {
+    MODELS_GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Changes whenever the speech models on disk may have changed (a download ended, a model was
+/// removed, by any frontend or automation), so a UI can tell when to look at the disk again.
+pub fn models_generation() -> u64 {
+    MODELS_GENERATION.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// What `transcript.removeModel` would delete for model `id`: the bytes of its files and partial
+/// downloads, and whether anything is there at all.
+pub fn model_leftovers(id: &str) -> Option<(u64, bool)> {
+    let m = asr::models::find(id)?;
+    Some(crate::speech_models::leftovers(&models_dir()?, m))
+}
+
+/// A transcription command with its targets resolved now: `transcript.generate` with the items it
+/// would transcribe at this moment named, for `transcript.generate` and `sequence.transcribe`.
+/// Run later (after a download), it transcribes the clips asked for, whatever is selected by then.
+/// None: the command is not a transcription, or there is nothing to transcribe.
+pub fn pinned_transcription(s: &Session, command: &str, p: &Value) -> Option<(String, Value)> {
+    let params = match command {
+        "transcript.generate" => {
+            let items: Vec<u64> = targets(s, p).into_iter().map(|i| i.0).collect();
+            if items.is_empty() {
+                return None;
+            }
+            let mut q = p.clone();
+            if !q.is_object() {
+                q = json!({});
+            }
+            q.as_object_mut()?.remove("item");
+            q["items"] = json!(items);
+            q
+        }
+        "sequence.transcribe" => crate::sequence_extras::transcribe_params(s, p).ok()?,
+        _ => return None,
+    };
+    Some(("transcript.generate".into(), params))
+}
+
+/// Model `id`'s bytes on disk (files of the right size, not checksummed) and whether every file
+/// is there, for showing in Settings. None for an id outside the catalogue or without a data
+/// directory.
+pub fn model_status(id: &str) -> Option<(&'static asr::models::ModelInfo, u64, bool)> {
+    let m = asr::models::find(id)?;
+    let (bytes, complete) = present_in(&models_dir()?, m);
+    Some((m, bytes, complete))
+}
+
+/// [`asr::models::present`], except that a model found damaged is not complete.
+pub(crate) fn present_in(dir: &std::path::Path, m: &'static asr::models::ModelInfo) -> (u64, bool) {
+    let (bytes, complete) = crate::speech_models::present(dir, m);
+    (bytes, complete && !damaged(m.id))
+}
+
+/// Whether every file of `m` is in `dir` at its size, following symbolic links as loading does.
+/// Not checksummed: loading checks every file's SHA-256.
+pub(crate) fn files_at_size(dir: &std::path::Path, m: &asr::models::ModelInfo) -> bool {
+    let d = asr::models::model_dir(dir, m);
+    m.files.iter().all(|f| std::fs::metadata(d.join(f.name)).is_ok_and(|md| md.is_file() && md.len() == f.size))
+}
+
+/// Whether `m` in `dir` can be loaded without a download, as far as a size check tells: every file
+/// at its size, following links as loading does ([`files_at_size`]), and not found damaged. Unlike
+/// [`present_in`] (what Settings shows), a linked file counts: the engine loads it.
+pub(crate) fn ready_in(dir: &std::path::Path, m: &asr::models::ModelInfo) -> bool {
+    !damaged(m.id) && files_at_size(dir, m)
+}
+
+/// What Transcribe checks before it asks to download a model: model `id` (the one Settings names
+/// when None), and whether it can be loaded without a download ([`ready_in`]). None when a host
+/// installed its own recogniser, for an id outside the catalogue, or without a data directory.
+/// Cheap enough for a click handler.
+pub fn model_ready(s: &Session, id: Option<&str>) -> Option<(&'static asr::models::ModelInfo, bool)> {
+    if s.transcriber.is_some() {
+        return None;
+    }
+    let m = asr::models::find(id.unwrap_or(&s.prefs.media_analysis.whisper_model))?;
+    Some((m, ready_in(&models_dir()?, m)))
+}
+
+/// A catalogue speech model by id.
+pub fn find_model(id: &str) -> Option<&'static asr::models::ModelInfo> {
+    asr::models::find(id)
+}
+
+/// The speech model `transcript.generate` will use (Settings ▸ Media Analysis & Transcription ▸
+/// Speech model), and whether it is downloaded. None when no transcriber needs one (a host
+/// installed its own) or the setting names no catalogue model.
+pub fn selected_model(s: &Session) -> Option<(&'static asr::models::ModelInfo, bool)> {
+    if s.transcriber.is_some() {
+        return None;
+    }
+    let m = asr::models::find(&s.prefs.media_analysis.whisper_model)?;
+    let installed = models_dir().is_some_and(|d| asr::models::installed(&d, m));
+    Some((m, installed))
+}
+
 /// Download a catalogue model into `<data dir>/models` (feature `speech-download`). Hosts show
-/// the size, source and licence (`transcript.models`) and ask before running this.
-fn download_model(_: &mut Session, p: &Value) -> Result<Value> {
-    let id = str_p(p, "model").unwrap_or(filmcraft_speech::models::DEFAULT_MODEL);
-    let m = filmcraft_speech::models::find(id).ok_or_else(|| speech_err(SpeechError::UnknownModel(id.into())))?;
+/// the size, source and licence (`transcript.models`) and ask before running this. With
+/// `"wait": false` it runs as a background job (progress, cancel) and returns its id; by default
+/// it finishes before returning, as it always did.
+fn download_model(s: &mut Session, p: &Value) -> Result<Value> {
+    let cmd = "transcript.downloadModel";
+    let id = str_p(p, "model").unwrap_or(asr::models::DEFAULT_MODEL);
+    let m = asr::models::find(id).ok_or_else(|| speech_err(SpeechError::UnknownModel(id.into())))?;
+    // first, so a cancelled download that is still stopping is never joined by a second one
+    let Some(in_flight) = InFlight::start(m.id) else {
+        return Err(bad(cmd, format!("the previous download of {} is still stopping; try again in a moment", m.name)));
+    };
     let dir = models_dir().ok_or_else(|| EngineError::Other("no data directory for speech models".into()))?;
-    #[cfg(feature = "speech-download")]
-    {
-        filmcraft_speech::models::download(&dir, m, &mut |_, _, _| true).map_err(speech_err)?;
-        Ok(json!({"model": m.id, "dir": filmcraft_speech::models::model_dir(&dir, m).to_string_lossy()}))
+    let wait = p.get("wait").and_then(Value::as_bool).unwrap_or(true);
+    // checking what is there hashes up to 1 GB: here only when the caller waits anyway (agents,
+    // the CLI) or this build can't download; the app's download checks in its job, where the
+    // download skips every file already there
+    if (wait || !cfg!(feature = "speech-download")) && asr::models::installed(&dir, m) {
+        set_damaged(m.id, false);
+        return Ok(json!({"model": m.id, "job": null, "installed": true, "dir": asr::models::model_dir(&dir, m).to_string_lossy()}));
     }
-    #[cfg(not(feature = "speech-download"))]
-    {
-        let _ = (m, dir);
-        Err(EngineError::Other("model downloads are not available in this build (built without the `speech-download` feature)".into()))
+    if !cfg!(feature = "speech-download") {
+        return Err(bad(cmd, "model downloads are not available in this build (built without the `speech-download` feature)"));
     }
+    // the total is unknown (0) until the job has counted what is missing
+    let job = crate::narration::new_job(s, format!("Downloading {}", m.name));
+    let (prog, res) = (job.progress.clone(), job.result.clone());
+    let target = asr::models::model_dir(&dir, m).to_string_lossy().to_string();
+    let job_id = crate::narration::spawn(s, job, wait, "filmcraft-speech-download", move || {
+        let _in_flight = in_flight;
+        let t0 = web_time::Instant::now();
+        let r = fetch_model(&dir, m, &prog);
+        if r.is_ok() {
+            // every file was checked as it was written: a damaged one is replaced
+            set_damaged(m.id, false);
+        }
+        crate::narration::finish(&prog, &res, r.map(|()| format!("{} installed", m.name)), t0);
+    })?;
+    if wait {
+        // the job ran here: report its outcome as the command's
+        let failed = s.jobs.iter().find(|j| j.id == job_id).and_then(|j| j.progress.error.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone());
+        if let Some(e) = failed {
+            return Err(EngineError::Other(e));
+        }
+        return Ok(json!({"model": m.id, "job": job_id, "installed": true, "dir": target}));
+    }
+    Ok(json!({"model": m.id, "job": job_id, "installed": false, "dir": target}))
+}
+
+/// Delete a downloaded catalogue model (default: the one Settings ▸ Speech model names). Refused
+/// while it is downloading. Only the catalogue's own files go.
+fn remove_model(s: &mut Session, p: &Value) -> Result<Value> {
+    let cmd = "transcript.removeModel";
+    let id = str_p(p, "model").unwrap_or(&s.prefs.media_analysis.whisper_model).to_string();
+    let m = asr::models::find(&id).ok_or_else(|| speech_err(SpeechError::UnknownModel(id.clone())))?;
+    // reserved like a download, so none can start between this check and the removal
+    let Some(_reserved) = InFlight::start(m.id) else {
+        return Err(bad(cmd, format!("{} is still downloading; cancel it and wait for it to stop first", m.name)));
+    };
+    let dir = models_dir().ok_or_else(|| EngineError::Other("no data directory for speech models".into()))?;
+    let r = crate::speech_models::remove(&dir, m);
+    removal_done(&dir, m, r.is_ok());
+    let bytes = r.map_err(|e| EngineError::Other(format!("could not remove {}: {e}", m.name)))?;
+    Ok(json!({"model": m.id, "bytes": bytes}))
+}
+
+#[cfg(feature = "speech-download")]
+fn fetch_model(dir: &std::path::Path, m: &'static asr::models::ModelInfo, prog: &filmcraft_export::Progress) -> std::result::Result<(), String> {
+    crate::speech_models::fetch(dir, m, prog)
+}
+
+#[cfg(not(feature = "speech-download"))]
+fn fetch_model(_: &std::path::Path, _: &'static asr::models::ModelInfo, _: &filmcraft_export::Progress) -> std::result::Result<(), String> {
+    Err("model downloads are not available in this build (built without the `speech-download` feature)".into())
 }
 
 pub fn commands() -> Vec<CommandSpec> {
@@ -773,10 +1402,19 @@ pub fn commands() -> Vec<CommandSpec> {
             "transcript.generate",
             "Transcribe…",
             &["Sequence", "Transcript"],
-            r#"{"items":[id]?,"model":"whisper-base"?,"language":"en|auto"?,"diarize":bool?,"maxSpeakers":n?,"channel":n|"mix"?,"range":{"start":tick,"end":tick}?,"inOut":bool?,"merge":bool?}"#,
+            r#"{"items":[id]?,"model":"whisper-base"?,"language":"en|auto"?,"diarize":bool?,"maxSpeakers":n?,"channel":n|"mix"?,"range":{"start":tick,"end":tick}?,"inOut":bool?,"merge":bool?,"mode":"auto|whole|segmented"?,"partSeconds":0|600?}"#,
             can_transcribe,
             generate,
             true,
+        ),
+        spec(
+            "transcript.plan",
+            "Plan Transcription",
+            &[],
+            r#"{"items":[id]?,"model":str?,"language":str?,"diarize":bool?,"maxSpeakers":n?,"channel":n|"mix"?,"range":{"start":tick,"end":tick}?,"inOut":bool?,"partSeconds":0|600?}"#,
+            can_transcribe,
+            plan_cmd,
+            false,
         ),
         spec(
             "transcript.set",
@@ -789,9 +1427,19 @@ pub fn commands() -> Vec<CommandSpec> {
         ),
         spec("transcript.delete", "Delete Transcript", &["Sequence", "Transcript"], r#"{"items":[id]?}"#, has_transcripts, delete, true),
         spec("transcript.inspect", "Inspect Transcript", &[], r#"{"paragraphGapSeconds":f?}"#, always, inspect, false),
-        spec("transcript.search", "Search Transcript", &[], r#"{"query":str}"#, always, search, false),
+        spec("transcript.search", "Search Transcript", &[], r#"{"query":str,"scope":"sequence|project"?,"limit":1..500?}"#, always, search, false),
+        spec(
+            "transcript.openSearchResult",
+            "Open Transcript Search Result",
+            &[],
+            r#"{"item":id,"from":word,"to":word}"#,
+            always,
+            crate::transcript_search::open,
+            false,
+        ),
         spec("transcript.models", "List Speech Models", &[], "{}", always, models, false),
-        spec("transcript.downloadModel", "Download Speech Model", &[], r#"{"model":"whisper-base"?}"#, can_download, download_model, true),
+        spec("transcript.downloadModel", "Download Speech Model", &[], r#"{"model":"whisper-base"?,"wait":bool=true}"#, can_download, download_model, false),
+        spec("transcript.removeModel", "Remove Speech Model", &[], r#"{"model":"whisper-base"?}"#, always, remove_model, false),
         spec("transcript.select", "Mark Selected Text", &[], r#"{"from":word,"to":word?}"#, has_transcript, select, true),
         spec("transcript.extract", "Extract Selected Text", &[], r#"{"from":word,"to":word?}"#, has_transcript, |s, p| extract_or_lift(s, p, true), true),
         spec("transcript.lift", "Lift Selected Text", &[], r#"{"from":word,"to":word?}"#, has_transcript, |s, p| extract_or_lift(s, p, false), true),
@@ -813,6 +1461,15 @@ pub fn commands() -> Vec<CommandSpec> {
             remove_pauses,
             true,
         ),
+        spec(
+            "transcript.export",
+            "Export Transcript…",
+            &["File", "Export"],
+            r#"{"path":str,"format":"txt|docx|hwpx"? (default: from the extension, else txt),"timecodes":bool=false,"speakers":bool=true,"paragraphGapSeconds":f=1.5,"replace":bool=true (false: an existing file is an error)}"#,
+            has_transcript,
+            crate::transcript_export::export,
+            true,
+        ),
         spec("transcript.removeFillers", "Remove Filler Words", &["Sequence", "Transcript"], r#"{"fillers":[str]?}"#, has_transcript, remove_fillers, true),
         spec(
             "transcript.createCaptions",
@@ -824,4 +1481,92 @@ pub fn commands() -> Vec<CommandSpec> {
             true,
         ),
     ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{MAX_AUDIO_CHUNK_BYTES, audio_chunk_frames, audio_chunk_frames_with_usize_limit};
+    use filmcraft_media::MediaSource as _;
+
+    #[test]
+    fn audio_chunks_fit_the_buffer_budget_for_wide_sources() {
+        for channels in [0, 32, filmcraft_media::MAX_AUDIO_CHANNELS] {
+            let frames = audio_chunk_frames(16_000, 16_000, channels).unwrap();
+            let bytes_per_frame = u64::from(channels.max(1)) * std::mem::size_of::<f32>() as u64;
+            let bytes = u64::try_from(frames).unwrap().saturating_mul(bytes_per_frame);
+            assert!(frames > 0, "channels={channels}");
+            assert!(bytes <= MAX_AUDIO_CHUNK_BYTES, "channels={channels}, bytes={bytes}");
+        }
+        assert!(audio_chunk_frames(16_000, 16_000, u32::MAX).is_none(), "unrepresentable channel counts are refused safely");
+    }
+
+    #[test]
+    fn high_sample_rate_audio_chunks_fit_the_source_buffer_budget() {
+        for (source_rate, channels) in [(384_000, 32), (384_000, filmcraft_media::MAX_AUDIO_CHANNELS), (0, 2), (384_001, 2)] {
+            let output_frames = audio_chunk_frames(16_000, source_rate, channels).unwrap() as usize;
+            let effective_source_rate =
+                if source_rate == 0 || source_rate > filmcraft_media::MAX_AUDIO_SAMPLE_RATE { filmcraft_media::MAX_AUDIO_SAMPLE_RATE } else { source_rate };
+            let source_frames = filmcraft_media::resample_source_frames(output_frames, effective_source_rate, 16_000).unwrap() + 2;
+            let source_bytes = source_frames * channels.max(1) as usize * std::mem::size_of::<f32>();
+            assert!(source_bytes <= MAX_AUDIO_CHUNK_BYTES as usize, "rate={source_rate}, channels={channels}, source window uses {source_bytes} bytes");
+        }
+    }
+
+    #[test]
+    fn audio_chunks_keep_resampling_arithmetic_within_32_bit_usize() {
+        let frames = audio_chunk_frames_with_usize_limit(16_000, 48_000, 2, u64::from(u32::MAX)).unwrap() as u64;
+        let resample_product = frames * 48_000 + 15_999;
+        assert!(resample_product <= u64::from(u32::MAX), "frames={frames}, checked arithmetic={resample_product}");
+    }
+
+    struct MismatchedAudioSource {
+        original: filmcraft_media::MediaInfo,
+        proxy: filmcraft_media::MediaInfo,
+    }
+
+    impl filmcraft_media::MediaSource for MismatchedAudioSource {
+        fn info(&self) -> &filmcraft_media::MediaInfo {
+            &self.original
+        }
+
+        fn video_frame(&self, _req: filmcraft_media::FrameRequest) -> filmcraft_media::Result<std::sync::Arc<filmcraft_frame::VideoFrame>> {
+            Err(filmcraft_media::MediaError::NoStream("video"))
+        }
+
+        fn audio(&self, _start: i64, frames: usize, sample_rate: u32) -> filmcraft_media::Result<filmcraft_frame::AudioBuffer> {
+            let actual = self.proxy.audio().ok_or(filmcraft_media::MediaError::NoStream("audio"))?;
+            let source_frames = filmcraft_media::resample_source_frames(frames, actual.sample_rate, sample_rate)?.saturating_add(2);
+            filmcraft_media::validate_audio_buffer_shape(actual.channels as usize, source_frames)?;
+            filmcraft_media::validate_audio_buffer_shape(actual.channels as usize, frames)?;
+            Ok(filmcraft_frame::AudioBuffer::silence(sample_rate, actual.channels as usize, frames))
+        }
+
+        fn audio_info(&self) -> Option<&filmcraft_media::AudioStreamInfo> {
+            self.proxy.audio()
+        }
+    }
+
+    fn audio_info(sample_rate: u32, channels: u32) -> filmcraft_media::MediaInfo {
+        filmcraft_media::MediaInfo {
+            name: "test".into(),
+            kind: filmcraft_media::MediaKind::AudioOnly,
+            duration: filmcraft_time::Tick::ZERO,
+            video: None,
+            audio_streams: vec![filmcraft_media::AudioStreamInfo { sample_rate, channels, codec: "pcm".into(), bits_per_sample: Some(32) }],
+            container: "test".into(),
+            start_timecode: None,
+            drop_frame_timecode: false,
+            file_size: None,
+        }
+    }
+
+    #[test]
+    fn chunk_sizing_uses_the_active_proxy_audio_dimensions() {
+        let source = MismatchedAudioSource { original: audio_info(48_000, 2), proxy: audio_info(192_000, 8) };
+        let audio = source.audio_info().unwrap();
+        let frames = audio_chunk_frames(16_000, audio.sample_rate, audio.channels).unwrap() as usize;
+        let decoded = source.audio(0, frames, 16_000).unwrap();
+        assert_eq!(decoded.channels.len(), 8);
+        assert_eq!(decoded.channels[0].len(), frames);
+    }
 }

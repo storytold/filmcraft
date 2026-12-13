@@ -1,7 +1,7 @@
 //! Keyboard shortcuts: defaults, presets, conflicts, panel scope, twins, files.
 
 use super::*;
-use crate::shortcuts::{CommandInfo, Shortcuts};
+use crate::shortcuts::{CommandInfo, DroppedKey, Shortcuts};
 use craft::keymap::{Active, Chord, CommandRef, Lookup, Platform, Trigger};
 use serde_json::json;
 
@@ -558,5 +558,227 @@ fn default_keymaps_have_no_conflicts_on_any_platform() {
     let mac = s.shortcuts.keymap_for(Platform::Mac);
     for (cmd, keys) in [("multicam.cutToCamera9", "Ctrl+9"), ("markers.addRange", "Ctrl+Shift+M"), ("graphics.newText", "Cmd+T")] {
         assert!(mac.bindings(&CommandRef::new(cmd)).iter().any(|b| b.trigger.portable() == norm(keys)), "{cmd} {keys} on macOS");
+    }
+}
+
+/// `shortcuts`, with the Export command the frontend registers.
+fn with_export(mut s: Shortcuts) -> Shortcuts {
+    s.register_external(vec![CommandInfo::new("mode.export", "Export", &["File", "Export"], Some("Cmd+M"))]);
+    s
+}
+
+/// A set in which `(command, keys)` each have exactly these keys, as craft-keymap text named `name`.
+fn set_json(name: &str, keys: &[(&str, &[&str])]) -> String {
+    let mut overrides = craft::keymap::Overrides::new();
+    for (command, keys) in keys {
+        overrides.insert(CommandRef::new(*command).key(), keys.iter().map(|k| norm(k)).collect::<Vec<_>>());
+    }
+    let mut profiles = craft::keymap::Profiles::default();
+    let builtins = [(crate::shortcuts::DEFAULT_PRESET, craft::keymap::Overrides::new())];
+    profiles.save_as(name, overrides, &builtins).unwrap();
+    profiles.export(name, &builtins).unwrap()
+}
+
+/// `profiles.json` in `dir` with `sets`, the last of them in use.
+fn write_profiles(dir: &std::path::Path, sets: &[(&str, &[(&str, &[&str])])]) {
+    let builtins = [(crate::shortcuts::DEFAULT_PRESET, craft::keymap::Overrides::new())];
+    let mut profiles = craft::keymap::Profiles::default();
+    for (name, keys) in sets {
+        profiles.import(&set_json(name, keys), &builtins).unwrap();
+        profiles.select(name, &builtins).unwrap();
+    }
+    std::fs::create_dir_all(dir.join("Keyboard Shortcuts")).unwrap();
+    std::fs::write(dir.join("Keyboard Shortcuts").join("profiles.json"), serde_json::to_vec(&profiles).unwrap()).unwrap();
+}
+
+fn lost(set: &str, command: &str, keys: &str, runs: &str) -> DroppedKey {
+    DroppedKey { set: set.into(), command: command.into(), keys: norm(keys), panel: None, runs: runs.into() }
+}
+
+/// #1737: the files of a FilmCraft from before the defaults left `⌃M` out off macOS have it and Export's `⌘M`, one key
+/// there. Export keeps it, as does any other Command key; the keys the user chose stay; and it is told once.
+#[test]
+fn old_files_leave_ctrl_m_to_export_off_macos() {
+    for platform in [Platform::Windows, Platform::Linux] {
+        let dir = temp_dir(&format!("ctrl-m-{platform:?}"));
+        let folder = dir.join("Keyboard Shortcuts");
+        std::fs::create_dir_all(&folder).unwrap();
+        let active = json!({"format": "filmcraft-keyboard-shortcuts", "version": 1, "name": "FilmCraft Default", "modified": true, "bindings": [
+            {"command": "markers.addRangeInOut", "keys": "Ctrl+M"}, {"command": "markers.addRangeInOut", "keys": "Cmd+Alt+F9"}, {"command": "mode.export", "keys": "Cmd+M"},
+            {"command": "markers.addRange", "keys": "Ctrl+Shift+M"}, {"command": "markers.goPrev", "keys": "Cmd+Shift+M"},
+            {"command": "edit.undo", "keys": "Cmd+Alt+Z"}]});
+        std::fs::write(folder.join("active.json"), serde_json::to_vec(&active).unwrap()).unwrap();
+        let start = || {
+            let mut s = Shortcuts::for_platform(platform);
+            s.set_dir(&dir);
+            with_export(s)
+        };
+        let check = |s: &Shortcuts| {
+            assert_eq!(runs(s, "Cmd+M", None, platform).as_deref(), Some("mode.export"));
+            assert_eq!(s.for_command("markers.addRangeInOut"), [(norm("Cmd+Alt+F9"), None)], "its other key stays");
+            assert_eq!(runs(s, "Cmd+Shift+M", None, platform).as_deref(), Some("markers.goPrev"));
+            assert!(s.for_command("markers.addRange").is_empty());
+            assert_eq!(s.primary("edit.undo"), Some(norm("Cmd+Alt+Z")));
+        };
+        let mut s = start();
+        check(&s);
+        let told = s.take_dropped();
+        let set = told[0].set.clone();
+        assert_eq!(told.len(), 2, "{told:?}");
+        assert!(told.contains(&lost(&set, "markers.addRangeInOut", "Ctrl+M", "mode.export")), "{told:?}");
+        assert!(told.contains(&lost(&set, "markers.addRange", "Ctrl+Shift+M", "markers.goPrev")), "{told:?}");
+        assert!(s.take_dropped().is_empty());
+
+        let mut again = start();
+        check(&again);
+        assert!(again.take_dropped().is_empty(), "the saved sets no longer have it");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+/// A `profiles.json` an earlier version migrated with the key is cleaned once the frontend's Export is known, in the
+/// sets that are not in use too, and the set in use stays the same.
+#[test]
+fn saved_sets_leave_ctrl_m_to_export_off_macos() {
+    let dir = temp_dir("ctrl-m-profiles");
+    write_profiles(&dir, &[("Theirs", &[("markers.addRangeInOut", &["Ctrl+M"])]), ("Mine", &[("edit.undo", &["Cmd+Alt+Z"])])]);
+    let mut s = Shortcuts::for_platform(Platform::Windows);
+    s.set_dir(&dir);
+    let mut s = with_export(s);
+    assert_eq!(s.primary("edit.undo"), Some(norm("Cmd+Alt+Z")), "Mine stays the set in use");
+    assert_eq!(s.take_dropped(), [lost("Theirs", "markers.addRangeInOut", "Ctrl+M", "mode.export")]);
+
+    let mut t = Shortcuts::for_platform(Platform::Windows);
+    t.set_dir(&dir);
+    let mut t = with_export(t);
+    assert!(t.take_dropped().is_empty(), "the cleaned set was saved");
+    assert_eq!(t.primary("edit.undo"), Some(norm("Cmd+Alt+Z")));
+    t.load_preset("Theirs").unwrap();
+    assert_eq!(runs(&t, "Cmd+M", None, Platform::Windows).as_deref(), Some("mode.export"));
+    assert!(t.for_command("markers.addRangeInOut").is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Telling the first keys leaves the ones after them pending, and asking for more than there are is fine.
+#[test]
+fn take_dropped_first_leaves_later_keys_pending() {
+    let dir = temp_dir("ctrl-m-first");
+    write_profiles(&dir, &[("Theirs", &[("markers.addRangeInOut", &["Ctrl+M"])])]);
+    let mut s = Shortcuts::for_platform(Platform::Windows);
+    s.set_dir(&dir);
+    let mut s = with_export(s);
+    let first = lost("Theirs", "markers.addRangeInOut", "Ctrl+M", "mode.export");
+    assert_eq!(s.dropped(), std::slice::from_ref(&first));
+    assert!(s.take_dropped_first(0).is_empty());
+    assert_eq!(s.dropped(), std::slice::from_ref(&first));
+    assert_eq!(s.take_dropped_first(5), [first]);
+    assert!(s.dropped().is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// macOS has both keys, so a set there keeps them, and its file is the same on the next start.
+#[test]
+fn saved_sets_keep_control_keys_on_macos() {
+    let dir = temp_dir("ctrl-m-mac");
+    write_profiles(&dir, &[("Mine", &[("markers.addRangeInOut", &["Ctrl+M"]), ("mode.export", &["Cmd+M"])])]);
+    let mut s = Shortcuts::for_platform(Platform::Mac);
+    s.set_dir(&dir);
+    let mut s = with_export(s);
+    assert!(s.take_dropped().is_empty());
+    assert_eq!(runs(&s, "Ctrl+M", None, Platform::Mac).as_deref(), Some("markers.addRangeInOut"));
+    assert_eq!(runs(&s, "Cmd+M", None, Platform::Mac).as_deref(), Some("mode.export"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Only a built-in Control key that is another command's key gives way: two commands the user put on one key, a Control
+/// key of the user's own, and `⌃M` in a set whose Export has another key stay as they are.
+#[test]
+fn saved_sets_keep_the_keys_the_user_chose() {
+    let own: [&[(&str, &[&str])]; 3] = [
+        &[("markers.addRangeInOut", &["Cmd+M"])],
+        &[("sequence.addEdit", &["Ctrl+M"])],
+        &[("markers.addRangeInOut", &["Ctrl+M"]), ("mode.export", &["Cmd+E"])],
+    ];
+    for (i, keys) in own.into_iter().enumerate() {
+        let dir = temp_dir(&format!("ctrl-m-own-{i}"));
+        write_profiles(&dir, &[("Mine", keys)]);
+        let mut s = Shortcuts::for_platform(Platform::Windows);
+        s.set_dir(&dir);
+        let mut s = with_export(s);
+        assert!(s.take_dropped().is_empty(), "{keys:?}");
+        for (command, keys) in keys {
+            assert_eq!(s.primary(command), Some(norm(keys[0])), "{command}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+/// Only the Control key leaves: a Command key the user put on the same command stays, though it is one key with the
+/// Control one off macOS.
+#[test]
+fn only_the_control_key_leaves_a_command_that_also_has_the_command_key() {
+    let text = set_json("Mine", &[("markers.addRangeInOut", &["Ctrl+M", "Cmd+M"])]);
+    for platform in [Platform::Windows, Platform::Linux] {
+        let s = with_export(Shortcuts::for_platform(platform));
+        let (cleaned, dropped) = s.set_text(&text).unwrap();
+        assert_eq!(dropped, [lost("Mine", "markers.addRangeInOut", "Ctrl+M", "mode.export")], "{platform:?}");
+        let mut profiles = craft::keymap::Profiles::default();
+        profiles.import(&cleaned, &[]).unwrap();
+        let (_, overrides) = profiles.sets().iter().find(|(n, _)| n.as_str() == "Mine").unwrap();
+        let keys = overrides.get(&CommandRef::new("markers.addRangeInOut").key()).unwrap().to_vec();
+        assert_eq!(keys, [norm("Cmd+M")], "{platform:?}");
+    }
+}
+
+/// `shortcuts.import` takes the key out of a set it reads, of this version or an earlier one, and answers with it; the
+/// dialog's own import reads a text without it.
+#[test]
+fn an_imported_set_leaves_ctrl_m_to_export_and_says_so() {
+    let dir = temp_dir("ctrl-m-import");
+    let old = json!({"format": "filmcraft-keyboard-shortcuts", "name": "Mine",
+        "bindings": [{"command": "markers.addRangeInOut", "keys": "Ctrl+M"}, {"command": "mode.export", "keys": "Cmd+M"}]})
+    .to_string();
+    let new = set_json("Mine", &[("markers.addRangeInOut", &["Ctrl+M"])]);
+    for (i, text) in [old, new].into_iter().enumerate() {
+        let path = dir.join(format!("{i}.json"));
+        std::fs::write(&path, &text).unwrap();
+        let mut s = Session { shortcuts: with_export(Shortcuts::for_platform(Platform::Windows)), ..Session::default() };
+        let (cleaned, dropped) = s.shortcuts.set_text(&text).unwrap();
+        assert_eq!(dropped, [lost("Mine", "markers.addRangeInOut", "Ctrl+M", "mode.export")], "{i}");
+        assert!(s.shortcuts.dropped().is_empty(), "the dialog tells these itself");
+
+        let answer = s.execute("shortcuts.import", json!({"path": path})).unwrap();
+        let expected = json!([{"set": "Mine", "command": "markers.addRangeInOut", "keys": norm("Ctrl+M"), "panel": null, "runs": "mode.export"}]);
+        assert_eq!(answer["dropped"], expected, "{i}");
+        assert_eq!(runs(&s.shortcuts, "Cmd+M", None, Platform::Windows).as_deref(), Some("mode.export"));
+        assert_eq!(s.shortcuts.take_dropped().len(), 1, "and the frontend can tell");
+
+        // nothing to take out of the cleaned text, which comes back as it is
+        let again = s.shortcuts.set_text(&cleaned).unwrap();
+        assert_eq!(again, (cleaned, Vec::new()), "{i}");
+    }
+    let mut s = Session { shortcuts: with_export(Shortcuts::for_platform(Platform::Mac)), ..Session::default() };
+    let answer = s.execute("shortcuts.import", json!({"path": dir.join("1.json")})).unwrap();
+    assert_eq!(answer["dropped"], json!([]), "macOS has both keys");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Off macOS a Control key in a built-in set's table leaves a Command key alone, as in the defaults: the Premiere set's
+/// `⌃M` and `⌃⇧M` had taken Export's key and Go to Previous Marker's (#1737).
+#[test]
+fn builtin_sets_leave_command_keys_alone_off_macos() {
+    for platform in [Platform::Mac, Platform::Windows, Platform::Linux] {
+        let mut s = with_export(Shortcuts::for_platform(platform));
+        s.load_preset("Premiere Pro Compatible").unwrap();
+        for (keys, command) in [("Cmd+M", "mode.export"), ("Cmd+Shift+M", "markers.goPrev"), ("Cmd+T", "graphics.newText")] {
+            assert_eq!(runs(&s, keys, None, platform).as_deref(), Some(command), "{platform:?}");
+        }
+        s.load_preset("Final Cut Pro Compatible").unwrap();
+        assert_eq!(runs(&s, "Cmd+R", None, platform).as_deref(), Some("clip.speedDuration"), "{platform:?}");
+        for name in crate::shortcuts::BUILTIN_PRESETS {
+            s.load_preset(name).unwrap();
+            let clashes: Vec<_> = s.keymap_for(platform).conflicts().into_iter().filter(|c| c.kind == craft::keymap::ConflictKind::Clash).collect();
+            assert!(clashes.is_empty(), "{platform:?} {name}: {:?}", clashes.first().map(|c| (&c.a.0.id, &c.b.0.id)));
+        }
     }
 }

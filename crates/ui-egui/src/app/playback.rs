@@ -4,6 +4,7 @@ use super::{AUDIO_RETRY_S, AUDIO_STALL_S, FilmcraftApp, Tick, json, panels, shut
 use crate::state;
 #[cfg(test)]
 use filmcraft_engine::Session;
+use filmcraft_project::marked_end;
 
 impl FilmcraftApp {
     // ---------------------------------------------------------------- playback
@@ -178,8 +179,11 @@ impl FilmcraftApp {
     /// Give the scrub output's device back before playback opens its own stream (#2633). The scrub
     /// stream lingers for a few seconds after the last grain, and a device that takes one stream
     /// at a time (a raw ALSA `hw:` device, an exclusive-mode output) would refuse playback's.
-    fn release_scrub_output(&mut self) {
+    /// A stream still opening can outlast the release's wait, so its grain ends first: its first
+    /// callback must not sound over playback.
+    pub(crate) fn release_scrub_output(&mut self) {
         if let Some(out) = self.scrub_out.as_mut() {
+            self.scrub.end_grain();
             out.release();
             self.scrub.device_stopped();
         }
@@ -350,7 +354,7 @@ impl FilmcraftApp {
                 .map(|(first, last)| (rate.tick_of(first), rate.tick_of(last.saturating_add(1))))
                 .unwrap_or((Tick::ZERO, dur))
         } else if looping {
-            (seq.and_then(|q| q.mark_in).unwrap_or(Tick::ZERO), seq.and_then(|q| q.mark_out).map(|o| o + rate.frame_duration()).unwrap_or(dur))
+            (seq.and_then(|q| q.mark_in).unwrap_or(Tick::ZERO), marked_end(seq.and_then(|q| q.mark_out), rate).unwrap_or(dur))
         } else {
             (Tick::ZERO, dur)
         };
