@@ -522,10 +522,48 @@ fn a_dnx_or_prores_first_frame_being_fetched_fails_the_open() {
         assert!(pending::take(), "{what}: the deferred read is left for the caller to retry");
         let source = open_reader("clip.mov", fetching, &crate::reader_openers(), &[]).expect("open once the frame is there");
         assert_eq!(info(&*source), desktop, "{what}: the retried open");
+        let oversized = Arc::new(NeverFetched { bytes: with_first_sample_size(&bytes, crate::MAX_SAMPLE_BYTES as u32 + 1), at });
+        let source = open_reader("clip.mov", oversized, &crate::reader_openers(), &[]).expect("a first frame over the size limit isn't waited for");
+        assert!(!pending::take(), "{what}: nothing is left to retry");
+        assert!(info(&*source).is_some_and(|unread| Some(unread) != desktop), "{what}: over the size limit, opened with the entry's defaults");
         let damaged = Arc::new(FetchingOnce::failing(bytes, at, || std::io::Error::other("a damaged disk")));
         let source = open_reader("clip.mov", damaged, &crate::reader_openers(), &[]).expect("a first frame that can't be read doesn't fail the open");
         assert!(info(&*source).is_some_and(|unread| Some(unread) != desktop), "{what}: opened with the entry's defaults");
     }
+}
+
+/// The web reader for a file of `bytes` followed by more than the size limit, which reads as zeros.
+/// The first frame, at `at`, is always still being fetched, as one too large for the reader to hold
+/// whole is.
+struct NeverFetched {
+    bytes: Arc<[u8]>,
+    at: u64,
+}
+
+impl filmcraft_media::reader::ByteReader for NeverFetched {
+    fn len(&self) -> u64 {
+        self.bytes.len() + crate::MAX_SAMPLE_BYTES + 1
+    }
+    fn read_at(&self, offset: u64, buf: &mut [u8]) -> std::io::Result<()> {
+        if offset == self.at {
+            return Err(filmcraft_media::pending::would_block());
+        }
+        buf.fill(0);
+        let held = usize::try_from(offset).ok().and_then(|from| self.bytes.get(from..)).unwrap_or_default();
+        let n = held.len().min(buf.len());
+        buf[..n].copy_from_slice(&held[..n]);
+        Ok(())
+    }
+}
+
+/// `movie` with its sample table giving the first sample `size` bytes, whatever the file holds.
+fn with_first_sample_size(movie: &[u8], size: u32) -> Arc<[u8]> {
+    let mut movie = movie.to_vec();
+    let at = movie.windows(4).position(|w| w == b"stsz").expect("a sample table");
+    // after the version and flags, one size that every sample shares, or 0 and a size per sample
+    let field = if movie[at + 8..at + 12] == [0; 4] { at + 16 } else { at + 8 };
+    movie[field..field + 4].copy_from_slice(&size.to_be_bytes());
+    movie.into()
 }
 
 /// [`prores_mov`] with its sample entry retyped `icod`: an Apple Intermediate Codec MOV as far as

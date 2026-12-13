@@ -365,9 +365,13 @@ impl Mp4Source {
                 (info.width, info.height) = (info.height, info.width);
                 info.par = (info.par.1, info.par.0);
             }
+            // A first frame over the size limit isn't read, as for its colour: the web reader can't
+            // hold one that large whole, so waiting for its bytes would never end. It keeps the
+            // entry's defaults.
+            let first_frame = || if first_sample_size > crate::MAX_SAMPLE_BYTES { Ok(None) } else { crate::unless_fetching(first_sample()) };
             if matches!(entry.codec, CodecConfig::Dnx { .. }) {
                 // the sample entry doesn't say which VC-3 compression ID it is: read the first frame header
-                if let Some(h) = crate::unless_fetching(first_sample())?.and_then(|d| craft_video::dnx::probe(&d).ok()) {
+                if let Some(h) = first_frame()?.and_then(|d| craft_video::dnx::probe(&d).ok()) {
                     info.codec = craft_video::dnx::cid_name(h.cid);
                     let sub = match h.chroma {
                         craft_video::dnx::ChromaFormat::Yuv420 => "YUV 4:2:0",
@@ -380,7 +384,7 @@ impl Mp4Source {
             }
             if matches!(entry.codec, CodecConfig::ProRes { .. }) {
                 // a 4444 fourcc doesn't mean the frames carry alpha (alpha_channel_type does): read the first frame header
-                if let Some(h) = crate::unless_fetching(first_sample())?.and_then(|d| craft_video::prores::probe(&d).ok()) {
+                if let Some(h) = first_frame()?.and_then(|d| craft_video::prores::probe(&d).ok()) {
                     info.has_alpha = h.alpha != craft_video::prores::AlphaType::None;
                     let sub = match h.chroma {
                         craft_video::prores::ChromaFormat::Yuv422 => "4:2:2 10-bit",
