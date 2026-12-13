@@ -1541,6 +1541,13 @@ fn hdr_av1_validation_uses_the_effective_encoder_not_machine_capability() {
     // SDR asked for keeps the software path: no HDR is promised, so nothing is rejected.
     let sdr = ExportSettings { sdr: true, ..software };
     assert!(sdr.validate().is_ok(), "{:?}", sdr.validate().err());
+    // CRF with those same settings (non-square pixels, SDR) is the software encoder's too: the
+    // hardware encoder is not the effective one, so CRF must be accepted here, not rejected
+    // merely because a hardware encoder exists on this machine.
+    let sdr_crf = ExportSettings { bitrate_mode: BitrateMode::Crf, ..sdr };
+    assert!(sdr_crf.validate().is_ok(), "{:?}", sdr_crf.validate().err());
+    let offered = sdr_crf.summary(1440, 1080, FrameRate::FPS_24, 48_000, FrameRate::FPS_24.tick_of(1)).video;
+    assert!(offered.contains("AV1 Main (software encoder)") && offered.contains("CRF"), "{offered}");
 
     HARDWARE.store(false, Ordering::SeqCst);
     HDR.store(false, Ordering::SeqCst);

@@ -572,7 +572,12 @@ fn video_section(ui: &mut egui::Ui, s: &mut ExportSettings, seq_w: u32, seq_h: u
                     .map(|m| {
                         let reason = match m {
                             BitrateMode::Vbr2Pass if hevc => Some(tl!("Hardware encoders support neither two-pass encoding nor constant quality mode")),
-                            BitrateMode::Crf if f == Format::Hevc || (f == Format::Av1 && filmcraft_engine::export::hardware_available(f)) => {
+                            BitrateMode::Crf
+                                if f == Format::Hevc
+                                    || (f == Format::Av1
+                                        && filmcraft_engine::export::hardware_available(f)
+                                        && !s.pixel_aspect.is_some_and(|(n, d)| n != d)) =>
+                            {
                                 Some(tl!("Hardware encoders support neither two-pass encoding nor constant quality mode"))
                             }
                             BitrateMode::Cqp if !hw_rate_control => Some(tl!("Constant QP needs a hardware encoder that takes these settings")),

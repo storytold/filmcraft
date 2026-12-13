@@ -580,7 +580,11 @@ impl ExportSettings {
             if self.format == Format::Hevc {
                 return Err(ExportError::Unsupported("H.265 export has no CRF mode: choose CBR, VBR or CQP".into()));
             }
-            if self.format == Format::Av1 && crate::hardware_available(Format::Av1) {
+            // CRF is the software AV1 encoder's mode: reject it only where the hardware encoder
+            // is the effective one (present, and the settings are ones it takes apart from the
+            // mode itself — non-square pixels are the software encoder's, as in
+            // `av1_uses_hardware`). A CRF setting must never reach a hardware factory.
+            if self.format == Format::Av1 && crate::hardware_available(Format::Av1) && !self.pixel_aspect.is_some_and(|(n, d)| n != d) {
                 return Err(ExportError::Unsupported("Hardware AV1 export has no CRF mode: choose CBR or VBR (1 pass)".into()));
             }
             if !self.crf.is_finite() || !(0.0..=51.0).contains(&self.crf) {
