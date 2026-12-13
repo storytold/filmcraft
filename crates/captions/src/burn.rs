@@ -126,8 +126,9 @@ pub fn render_caption(c: &Caption, style: &CaptionStyle, w: usize, h: usize) -> 
     let pad_x = (px * 0.3).round();
     let side = w as f32 * 0.05;
     // past the default 90 %, a left- or right-aligned line also has to leave room for the side
-    // inset and its box; up to 90 % it wraps where it always did
-    let room = if wrap_at > 0.9 && align != CaptionAlign::Center { (w as f32 - side - 2.0 * pad_x).max(w as f32 * 0.9) } else { f32::MAX };
+    // inset and its box, even when that is less than 90 % (a large size on a portrait frame); up to
+    // 90 % it wraps where it always did
+    let room = if wrap_at > 0.9 && align != CaptionAlign::Center { (w as f32 - side - 2.0 * pad_x).max(1.0) } else { f32::MAX };
     let max_w = (w as f32 * wrap_at).min(room);
     let ts = caption_style(&style.font, &style.font_style, px);
     let mut lines: Vec<String> = Vec::new();
@@ -662,6 +663,17 @@ mod tests {
             let o = render_caption(&cap(&text), &st, 640, 360).unwrap();
             let lines = (o.h as f32 / px) as usize;
             assert_eq!(lines, want, "{align:?}: {} px tall", o.h);
+        }
+    }
+
+    #[test]
+    fn wide_aligned_lines_wrap_inside_a_narrow_portrait_frame() {
+        // a large size on a portrait frame leaves less room than the 90 % default once the side
+        // inset and both pads are taken off: each word fits, so the wrap has to break between them
+        for align in [CaptionAlign::Left, CaptionAlign::Right] {
+            let st = CaptionStyle { size: 240.0, max_width: 1.0, align, ..Default::default() };
+            let render = |s: &str| render_caption(&cap(s), &st, 1080, 1920).unwrap();
+            assert!(render("Hi Hi") == render("Hi\nHi"), "{align:?}: the wrap breaks where the typed line break does");
         }
     }
 
