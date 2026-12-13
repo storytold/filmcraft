@@ -1242,6 +1242,41 @@ pub fn probe() -> &'static Result<String, String> {
 mod tests {
     use super::*;
 
+    /// `read_segments` over synthetic segments: pins the `size`/`bit_offset` semantics
+    /// (data is `size` bytes at `buf + bit_offset/8` for byte-aligned offsets; other
+    /// offsets, bad statuses and missing buffers are errors, not misreads).
+    #[test]
+    fn read_segments_honours_offset_status_and_buffer() {
+        fn seg(data: &[u8], size: u32, bit_offset: u32, status: u32, next: *mut ffi::VACodedBufferSegment) -> *mut ffi::VACodedBufferSegment {
+            let buf = Box::leak(data.to_vec().into_boxed_slice()).as_mut_ptr().cast::<c_void>();
+            Box::leak(Box::new(ffi::VACodedBufferSegment {
+                size,
+                bit_offset,
+                status,
+                reserved: 0,
+                buf,
+                next: next.cast::<c_void>(),
+                va_reserved: [0; ffi::VA_PADDING_LOW],
+            }))
+        }
+        let null = std::ptr::null_mut();
+        // SAFETY: the segments and buffers are leaked synthetics that outlive every call;
+        // `read_segments` only reads them.
+        unsafe {
+            let tail = seg(&[0xEE, 1, 2, 3], 3, 8, 0, null);
+            let head = seg(&[9, 8, 7], 3, 0, 0, tail);
+            assert_eq!(read_segments(head).unwrap(), vec![9, 8, 7, 1, 2, 3], "size bytes at buf + bit_offset/8, segments concatenated");
+            let odd = seg(&[1, 2, 3], 3, 4, 0, null);
+            assert!(read_segments(odd).is_err(), "a non-byte-aligned offset is rejected");
+            let bad = seg(&[1], 1, 0, ffi::VA_CODED_BUF_STATUS_FRAME_SIZE_OVERFLOW, null);
+            assert!(read_segments(bad).is_err(), "an overflow status is rejected");
+            let mut missing = seg(&[1, 2], 2, 0, 0, null);
+            (*missing).buf = std::ptr::null_mut();
+            assert!(read_segments(missing).is_err(), "a missing buffer with nonzero size is rejected");
+            let _ = &mut missing;
+        }
+    }
+
     /// The DMABUF export describes a decoded surface's planes and hands over its objects: the first
     /// half of the zero-copy path, checked on the real driver. Skips without one (and without
     /// `vaExportSurfaceHandle`).
