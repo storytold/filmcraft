@@ -403,3 +403,15 @@ fn reset_appearance_saves_and_drops_a_pending_pick() {
     assert!(d.draft().is_null(), "OK closes");
     assert_eq!(shown(&mut d), ModeChoice::Dark, "the default appearance, not the discarded Light");
 }
+
+#[test]
+fn preferences_sidebar_keeps_the_clicked_page() {
+    let mut d = Driver::demo();
+    d.harness.ctx.set_missing_glyph_policy(egui::MissingGlyphPolicy::Tofu);
+    d.menu("app.settings.general");
+    for (label, page) in [("Audio", "audio"), ("General", "general")] {
+        d.harness.get_by_role_and_label(egui::accesskit::Role::ListItem, label).click();
+        d.frames(4);
+        assert_eq!(d.draft()["page"], page);
+    }
+}
