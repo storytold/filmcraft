@@ -8,7 +8,6 @@ use std::sync::mpsc::channel;
 use crate::support::{Drive, demo_session, driver, start};
 use craft::host::{Picked, ScriptedFiles};
 use craft::window::system::NoWindows;
-use egui_kittest::Harness;
 use filmcraft_engine::Session;
 use filmcraft_ui_egui::state::Mode;
 use filmcraft_ui_egui::{
@@ -28,7 +27,7 @@ impl Driver {
         let (tx, rx) = channel();
         let app = FilmcraftApp::new(session, &egui::Context::default()).with_control(rx);
         let host_files = asked.clone();
-        let mut builder = Harness::builder().with_size(egui::vec2(1600.0, 980.0)).with_max_steps(10_000);
+        let mut builder = crate::support::harness().with_size(egui::vec2(1600.0, 980.0)).with_max_steps(10_000);
         if std::env::var_os("FILMCRAFT_UI_SNAPSHOT_DIR").is_some() {
             builder = builder.wgpu();
         }
@@ -140,16 +139,24 @@ fn marker_csv_menu_exports_sequence_review_notes() {
     let entry = menu.as_array().unwrap().iter().find(|i| i["id"] == "markers.exportCsv").unwrap();
     assert_eq!(entry["path"], json!(["Markers"]));
     assert_eq!(entry["enabled"], true);
-    d.ok("ui.click", json!({"id":"menu.Markers"}));
-    d.frames(3);
-    let elements = d.ok("ui.elements", json!({"prefix":"menu.markers.exportCsv"}));
-    assert!(!elements.as_array().unwrap().is_empty(), "the menu command has an automation id");
+    // macOS shows the menus in the system menu bar, not in the window
+    let in_window = !cfg!(target_os = "macos");
+    if in_window {
+        d.ok("ui.click", json!({"id":"menu.Markers"}));
+        d.frames(3);
+        let elements = d.ok("ui.elements", json!({"prefix":"menu.markers.exportCsv"}));
+        assert!(!elements.as_array().unwrap().is_empty(), "the menu command has an automation id");
+    }
     if let Some(dir) = std::env::var_os("FILMCRAFT_UI_SNAPSHOT_DIR") {
         let dir = std::path::PathBuf::from(dir);
         std::fs::create_dir_all(&dir).unwrap();
         d.harness.render().unwrap().save(dir.join("marker-csv-menu.png")).unwrap();
     }
-    d.ok("ui.click", json!({"id":"menu.markers.exportCsv"}));
+    if in_window {
+        d.ok("ui.click", json!({"id":"menu.markers.exportCsv"}));
+    } else {
+        d.ok("ui.menu.invoke", json!({"id":"markers.exportCsv"}));
+    }
     d.frames(3);
     let request = asked.requests().last().cloned().unwrap();
     let suggested = request.file_name.unwrap();

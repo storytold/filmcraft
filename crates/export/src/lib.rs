@@ -19,6 +19,7 @@ mod aac_out;
 mod audio_out;
 mod job;
 mod mix_store;
+mod mkv_out;
 mod mp3_out;
 mod mxf_out;
 mod pace;
@@ -29,9 +30,9 @@ mod raster;
 pub mod settings;
 pub mod still;
 pub use audio_out::LoudnessReport;
-pub use job::{Exporter, Step, stepped};
+pub use job::{Exporter, Step, stepped, timecode_track_supported};
 pub use mxf_out::opatom_audio_paths;
-pub use pcm::{image_sequence_path, write_aiff, write_wav};
+pub use pcm::{PcmContainer, encode, header, image_sequence_path, write_aiff, write_wav};
 pub use pipeline::limit_rgba8;
 pub use presets::{ExportPreset, builtin_presets};
 pub use settings::*;
@@ -108,6 +109,9 @@ pub struct Progress {
     pub finished: AtomicBool,
     pub status: Mutex<String>,
     pub error: Mutex<Option<String>>,
+    /// What a job that failed or was cancelled still has to report about the work it finished
+    /// first (a finished job reports in its [`Report`]).
+    pub warnings: Mutex<Vec<String>>,
     /// What loudness normalization measured (when it ran).
     pub loudness: Mutex<Option<LoudnessReport>>,
     /// Readings of `done` over time, for [`Progress::eta`].
@@ -115,6 +119,8 @@ pub struct Progress {
     /// The export is rendered to a staging file: it is finished once that file has the
     /// destination's name, not when the encoder is done ([`export`]).
     staged: AtomicBool,
+    /// The "Done" status a staged export's encoder reported, shown once the file is renamed.
+    staged_status: Mutex<Option<String>>,
     /// A time left that `Progress::eta` reports as is, for a stand-in job held for a capture.
     held_eta: Mutex<Option<std::time::Duration>>,
 }
@@ -157,13 +163,23 @@ impl Progress {
         *self.status.lock().unwrap_or_else(PoisonError::into_inner) = s.into();
     }
 
-    /// The export is done: finished, with how long it took (held back while the output is still
-    /// a staging file).
-    fn set_done(&self, secs: f64) {
-        if !self.staged.load(Ordering::Relaxed) {
+    /// The export is done: finished, with its "Done" status (both held back while the output is
+    /// still a staging file, until [`Progress::finish_staged`]).
+    fn set_done(&self, status: String) {
+        if self.staged.load(Ordering::Relaxed) {
+            *self.staged_status.lock().unwrap_or_else(PoisonError::into_inner) = Some(status);
+        } else {
             self.finished.store(true, Ordering::Relaxed);
-            self.set_status(format!("Done in {secs:.1}s"));
+            self.set_status(status);
         }
+    }
+
+    /// A staged export has taken its destination's name: finished, with the status its encoder
+    /// reported, or how long it took.
+    fn finish_staged(&self, secs: f64) {
+        let status = self.staged_status.lock().unwrap_or_else(PoisonError::into_inner).take();
+        self.finished.store(true, Ordering::Relaxed);
+        self.set_status(status.unwrap_or_else(|| format!("Done in {secs:.1}s")));
     }
 }
 
@@ -175,12 +191,18 @@ pub struct Report {
     pub bytes: u64,
     pub render_fps: f64,
     /// Further files written besides `path` (MXF OP-Atom audio files).
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub extra_files: Vec<String>,
     /// The video encoder that ran: the hardware encoder's name ("NVENC", "VideoToolbox"), or
     /// "software" for FilmCraft's own. `None` for exports without one (audio, image sequences, GIF).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub encoder: Option<String>,
+    /// A stable identifier of the encoder that wrote the stream: "software", "nvenc",
+    /// "videotoolbox", "media_foundation". A consumer compares this; `encoder` is the
+    /// readable text. An image sequence, and every report that is not an export, leaves it
+    /// empty.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub encoder_id: String,
     /// What the user should know about how the export ran: hardware encoding asked for, but the
     /// software encoder ran instead (and why, when the hardware encoder said).
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -189,6 +211,9 @@ pub struct Report {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod encoder_name_tests;
 
 #[cfg(test)]
 mod settings_tests;
@@ -204,3 +229,6 @@ mod determinism_tests;
 
 #[cfg(test)]
 mod hdr_tests;
+
+#[cfg(test)]
+mod ten_bit_tests;

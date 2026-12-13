@@ -230,18 +230,18 @@ fn speed_duration(d: &mut Driver, f: &Forms, menu: &str, key: &str) {
 fn transcribe(d: &mut Driver, _: &Forms, menu: &str, key: &str) {
     // Auto is omitted by the form, leaving the engine to use the user's language preference.
     struct RecordingTranscriber(Arc<std::sync::Mutex<Vec<Option<String>>>>);
-    impl filmcraft_speech::Transcriber for RecordingTranscriber {
+    impl craft_asr::transcribe::Transcriber for RecordingTranscriber {
         fn id(&self) -> String {
             "test".into()
         }
         fn transcribe(
             &self,
             _: &[f32],
-            options: &filmcraft_speech::Options,
-            _: filmcraft_speech::ProgressFn<'_>,
-        ) -> Result<filmcraft_project::Transcript, filmcraft_speech::SpeechError> {
+            options: &craft_asr::transcribe::Options,
+            _: craft_asr::transcribe::ProgressFn<'_>,
+        ) -> Result<craft_asr::transcribe::Transcript, craft_asr::transcribe::SpeechError> {
             self.0.lock().unwrap().push(options.language.clone());
-            Ok(filmcraft_project::Transcript::default())
+            Ok(craft_asr::transcribe::Transcript::default())
         }
     }
     let languages = Arc::new(std::sync::Mutex::new(Vec::new()));
@@ -253,7 +253,15 @@ fn transcribe(d: &mut Driver, _: &Forms, menu: &str, key: &str) {
     assert!(d.dialog_open(key));
     d.ok("ui.dialog.set", json!({"dialog": "top", "field": "language", "value": "auto"}));
     d.ok("ui.dialog.confirm", json!({"dialog": "top"}));
-    d.frames(3);
+    // the app transcribes in the background (#2517): its result is stored when the job finishes
+    for _ in 0..400 {
+        d.frames(1);
+        if filmcraft_engine::transcript::running_job(&d.app().session).is_none() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    d.frames(1);
     assert!(d.app().session.project.transcripts.len() > before_transcripts);
     let observed = languages.lock().unwrap();
     assert!(!observed.is_empty() && observed.iter().all(|language| language.as_deref() == Some("fr")));
@@ -570,9 +578,16 @@ fn the_clip_menu_shows_user_label_names_untranslated() {
     assert_eq!(renamed[0]["label"], json!("Music"), "the user's name, as typed: {renamed}");
     let built_in = d.ok("ui.elements", json!({"prefix": "timeline.clipMenu.label.Blue"}));
     assert_eq!(built_in[0]["label"], json!(blue), "a built-in name is translated: {built_in}");
-    // the "Roles" preset names label Blue "Music": a name FilmCraft ships is still translated
+    // "Music" typed on Blue under the default preset is the user's name, though the "Roles" preset
+    // gives Blue that name
     let blue_key = filmcraft_engine::settings::label_id(Label::Blue);
     d.app().session.prefs.labels.colors.get_mut(&blue_key).unwrap().name = "Music".into();
+    d.frames(3);
+    let typed = d.ok("ui.elements", json!({"prefix": "timeline.clipMenu.label.Blue"}));
+    assert_eq!(typed[0]["label"], json!("Music"), "typed under another preset, as typed: {typed}");
+    // with the "Roles" preset selected, its name for Blue is one FilmCraft ships, so it is translated
+    let roles = filmcraft_engine::settings::LabelPreset::builtins().into_iter().find(|p| p.name == "Roles").expect("the Roles preset ships");
+    roles.apply(&mut d.app().session.prefs.labels);
     d.frames(3);
     let preset = d.ok("ui.elements", json!({"prefix": "timeline.clipMenu.label.Blue"}));
     assert_eq!(preset[0]["label"], json!(music), "a preset's name is translated: {preset}");

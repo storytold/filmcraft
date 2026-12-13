@@ -5,6 +5,7 @@ use super::{
     Arc, ExportError, Exporter, FrameRate, IntoParallelIterator, ItemId, Ordering, ParallelIterator, PoisonError, Progress, Project, Report, Result,
     SourceProvider, Step, Tick, TimeRange, Write, aac_out, audio_out, mp3_out, pcm, pipeline, stepped,
 };
+use filmcraft_project::marked_end;
 
 /// The range to export (settings → In/Out → whole sequence).
 pub fn export_range(project: &Project, seq: ItemId, settings: &ExportSettings) -> Result<TimeRange> {
@@ -17,10 +18,8 @@ pub fn export_range(project: &Project, seq: ItemId, settings: &ExportSettings) -
     let fd = q.settings.frame_rate.frame_duration();
     let a = q.mark_in.unwrap_or(Tick::ZERO);
     let minimum_end = a.0.checked_add(fd.0).ok_or_else(|| ExportError::Unsupported("export In point overflows the time range".into()))?;
-    let b = match q.mark_out {
-        Some(out) => out.0.checked_add(fd.0).ok_or_else(|| ExportError::Unsupported("export Out point overflows the time range".into()))?,
-        None => q.duration().0,
-    };
+    // `check_bounds` keeps the Out mark and one frame each within `Tick::MAX`, so their sum fits.
+    let b = marked_end(q.mark_out, q.settings.frame_rate).unwrap_or_else(|| q.export_end(a)).0;
     let duration = b.max(minimum_end).checked_sub(a.0).ok_or_else(|| ExportError::Unsupported("export range duration overflows".into()))?;
     let range = TimeRange::new(a, Tick(duration));
     validate_range(range)?;
@@ -136,7 +135,7 @@ pub fn export(project: &Arc<Project>, seq: ItemId, settings: &ExportSettings, so
     }
     report.path = settings.path.clone();
     if !settings.part_of_batch {
-        progress.set_done(report.seconds);
+        progress.finish_staged(report.seconds);
     }
     Ok(report)
 }
@@ -152,6 +151,7 @@ struct StagingGuard<'a> {
 impl Drop for StagingGuard<'_> {
     fn drop(&mut self) {
         self.progress.staged.store(false, Ordering::Relaxed);
+        self.progress.staged_status.lock().unwrap_or_else(PoisonError::into_inner).take();
         if self.armed {
             let _ = std::fs::remove_file(&self.path);
         }
@@ -382,7 +382,7 @@ fn export_here(project: &Arc<Project>, seq: ItemId, settings: &ExportSettings, s
     };
     let secs = t0.elapsed().as_secs_f64();
     if !settings.part_of_batch {
-        progress.set_done(secs);
+        progress.set_done(format!("Done in {secs:.1}s"));
     }
     // an image sequence writes numbered stills, never `settings.path` itself: report its first
     // still, the name `file.import` and `probe --image-sequence` take for the sequence (#4009)

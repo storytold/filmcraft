@@ -76,6 +76,7 @@ use enabled::{
 pub(crate) use file::item_range;
 use file::{bin_from_selection, close_project, offline_file, sequence_from_clip};
 use replace::{Replace, replace_with};
+pub(crate) use subclip::FILE_TC;
 pub use subclip::subclip_defaults;
 use subclip::{audio_channels, edit_subclip, make_subclip, modify_timecode};
 pub(crate) use video_options::add_frame_hold;

@@ -249,6 +249,37 @@ fn sequence_settings_video_display_format() {
     }
 }
 
+/// The display format is not in any picture, so changing it, and undoing and redoing that, leaves
+/// the render revision (what frame caches are keyed on) where it was. A change of the picture
+/// moves it, also when the same edit changes the format.
+#[test]
+fn a_display_format_change_keeps_the_render_revision() {
+    let mut s = demo();
+    let (render, revision) = (s.render_revision(), s.revision);
+    s.execute("sequence.settings", json!({"videoDisplay": "frames"})).unwrap();
+    assert_eq!(s.render_revision(), render, "format");
+    assert!(s.undo().is_some());
+    assert_eq!(s.render_revision(), render, "undo");
+    assert!(s.redo().is_some());
+    assert_eq!(s.render_revision(), render, "redo");
+    assert!(s.revision > revision, "each is still a change of the project");
+    s.execute("sequence.settings", json!({"videoDisplay": "feet35", "width": 1280})).unwrap();
+    let resized = s.render_revision();
+    assert!(resized > render, "format and frame size in one edit");
+    assert!(s.undo().is_some());
+    assert!(s.render_revision() > resized, "undoing it changes the picture back");
+    let before_redo = s.render_revision();
+    s.redo().unwrap();
+    assert!(s.render_revision() > before_redo, "redoing the resize also changes the picture");
+
+    s.execute("sequence.settings", json!({"videoDisplay": "frames"})).unwrap();
+    let id = s.state.active_sequence.unwrap();
+    std::sync::Arc::make_mut(&mut s.project).sequence_mut(id).unwrap().settings.width = 640;
+    let changed = s.render_revision();
+    s.undo().unwrap();
+    assert!(s.render_revision() > changed, "the live snapshot changed since the format edit");
+}
+
 #[test]
 fn sequence_settings_timecode_render_quality_and_colour() {
     let mut s = demo();
@@ -1084,6 +1115,39 @@ fn ripple_trim_to_playhead_q_w() {
     assert_eq!(c2.2, end2 - rate.tick_of(6), "its head (6 frames) was removed");
     assert_eq!(s.active_sequence().unwrap().duration(), d1 - rate.tick_of(6));
     assert_eq!(s.playhead(), start2, "playhead parks on the new edit");
+}
+
+/// The active sequence's markers named in `names`, as (name, start), in time order.
+fn marker_times(s: &Session, names: &[&str]) -> Vec<(String, Tick)> {
+    s.active_sequence().unwrap().markers.iter().filter(|m| names.contains(&m.name.as_str())).map(|m| (m.name.clone(), m.start)).collect()
+}
+
+/// With Ripple Sequence Markers on, Q and W move later markers back with the clips, as Extract
+/// does, and the markers in the removed range go with it.
+#[test]
+fn ripple_trim_to_playhead_ripples_sequence_markers() {
+    for next in [true, false] {
+        let mut s = demo_unlocked();
+        s.state.ripple_sequence_markers = true;
+        let rate = s.sequence_rate();
+        let (_, start, end) = v1(&s)[1];
+        let ph = start + rate.tick_of(6);
+        // the removed range touches the playhead: it starts there (W) or ends there (Q), and lies
+        // within the clip, so these three are before it, inside it and after it
+        let inside = if next { ph } else { ph - rate.tick_of(1) };
+        for (name, t) in [("before", start - rate.tick_of(1)), ("inside", inside), ("after", end + rate.tick_of(5))] {
+            s.execute("markers.add", json!({"time": t.0, "name": name})).unwrap();
+        }
+        s.execute("playhead.set", json!({"time": ph.0})).unwrap();
+        let r = s.execute(if next { "trim.rippleNext" } else { "trim.ripplePrevious" }, json!({})).unwrap();
+        let removed = Tick(r["range"][1].as_i64().unwrap()) - Tick(r["range"][0].as_i64().unwrap());
+        assert!(removed > Tick::ZERO, "next = {next}: something was removed");
+        assert_eq!(
+            marker_times(&s, &["before", "inside", "after"]),
+            vec![("before".to_string(), start - rate.tick_of(1)), ("after".to_string(), end + rate.tick_of(5) - removed)],
+            "next = {next}: the later marker moves back by the removed length and the one inside it goes"
+        );
+    }
 }
 
 #[test]

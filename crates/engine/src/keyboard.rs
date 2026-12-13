@@ -705,7 +705,8 @@ fn set_poster(s: &mut Session, p: &Value, clear: bool) -> Result<Value> {
     if matches!(it.kind, ItemKind::AdjustmentLayer { .. }) {
         return Err(EngineError::Other("adjustment layers have no poster frame".into()));
     }
-    let snapped = it.frame_rate().snap(t);
+    // a subclip's frames are those of the media its chain of subclips ends in
+    let snapped = s.project.item_rate(item).snap(t);
     s.edit(if clear { "Clear Poster Frame" } else { "Set Poster Frame" }, |pr, _| {
         let it = pr.item_mut(item).ok_or_else(|| bad("clip.setPosterFrame", "no such item"))?;
         if clear {

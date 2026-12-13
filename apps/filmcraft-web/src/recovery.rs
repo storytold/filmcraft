@@ -15,7 +15,7 @@ use filmcraft_engine::Session;
 use serde_json::{Value, json};
 
 use crate::opfs;
-use craft::platform::autosave::{Autosave as Timer, AutosaveDoc};
+use craft::platform::autosave::{Autosave as Timer, AutosaveDoc, AutosaveDue};
 
 const SNAPSHOT: &str = "recovery/snapshot.fcproj";
 const META: &str = "recovery/meta.json";
@@ -32,16 +32,29 @@ enum Outcome {
 pub struct Autosave {
     policy: Timer,
     outcomes: Rc<RefCell<Vec<Outcome>>>,
+    /// A snapshot write has started this session.
+    started: bool,
 }
 
 impl Default for Autosave {
     /// Default policy with a monotonic host clock, so hidden-tab logic never uses a stale egui input time.
     fn default() -> Self {
-        Self { policy: Timer::new(Some(web_time::Duration::from_secs(5))), outcomes: Rc::default() }
+        Self { policy: Timer::new(Some(web_time::Duration::from_secs(5))), outcomes: Rc::default(), started: false }
     }
 }
 
 impl Autosave {
+    /// What to write now for `doc`. The timer's clock starts at its first call (page load) and paces the writes; the
+    /// session's first unsaved changes are written at once instead of waiting for that first interval to end.
+    fn due(&mut self, now: web_time::Instant, doc: AutosaveDoc) -> AutosaveDue {
+        if doc.dirty && !self.started {
+            self.policy.autosave_now();
+        }
+        let due = self.policy.due(now, [doc]);
+        self.started |= !due.save.is_empty();
+        due
+    }
+
     /// Called every frame.
     pub fn tick(&mut self, s: &Session, ctx: &egui::Context) {
         if !opfs::available() {
@@ -56,7 +69,7 @@ impl Autosave {
                 Outcome::Clean { ok } => self.policy.discarded(0, if ok { Ok(()) } else { Err("OPFS write failed".into()) }),
             }
         }
-        let due = self.policy.due(now, [AutosaveDoc { id: 0, revision: s.revision, dirty: s.revision != s.saved_revision }]);
+        let due = self.due(now, AutosaveDoc { id: 0, revision: s.revision, dirty: s.revision != s.saved_revision });
         if !due.save.is_empty() {
             let revision = s.revision;
             // Snapshot and meta both have to land; either failing retries the pair.
@@ -147,4 +160,25 @@ pub async fn restore_media() -> usize {
         crate::fs::register_blob(&name, f.into());
     }
     n
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use web_time::{Duration, Instant};
+
+    /// The first unsaved change is written at once, not when the interval that started at page load ends; later
+    /// changes wait for the interval.
+    #[test]
+    fn first_dirty_revision_is_written_at_once() {
+        let mut autosave = Autosave::default();
+        let load = Instant::now();
+        let doc = |revision: u64| AutosaveDoc { id: 0, revision, dirty: revision != 0 };
+        assert!(autosave.due(load, doc(0)).save.is_empty(), "a clean project writes nothing");
+        let edit = load + Duration::from_secs(1);
+        assert_eq!(autosave.due(edit, doc(1)).save, vec![0], "the first change is written at once");
+        autosave.policy.finished(0, 1, Ok(()));
+        assert!(autosave.due(edit + Duration::from_secs(1), doc(2)).save.is_empty(), "the next one waits for the interval");
+        assert_eq!(autosave.due(edit + Duration::from_secs(5), doc(2)).save, vec![0]);
+    }
 }

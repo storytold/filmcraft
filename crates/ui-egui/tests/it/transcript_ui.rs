@@ -5,6 +5,7 @@
 //! `transcript-*.png` there; without it no GPU is needed.
 
 use crate::support::{Drive, Launch, builder, demo_session, driver, save_snapshot, with_snapshots};
+use egui_kittest::kittest::Queryable as _;
 use serde_json::{Value, json};
 
 driver!(Driver);
@@ -16,6 +17,22 @@ impl Driver {
     fn snapshot(&mut self, name: &str) {
         save_snapshot(self, 2, &format!("transcript-{name}.png"));
     }
+}
+
+fn show_transcript_with_words(d: &mut Driver) {
+    d.ok("ui.set", json!({"workspace": "Captions and Graphics"}));
+    d.frames(2);
+    d.ok("ui.click", json!({"id": "text.tab.Transcript"}));
+    d.frames(3);
+    let probe = demo_session();
+    let a = probe.active_sequence().unwrap().audio_tracks[0].items[0].clone();
+    let words = ["Hello", "world."]
+        .iter()
+        .enumerate()
+        .map(|(i, w)| json!({"text": w, "start": a.source_in.0 + (i as i64 * filmcraft_time::TICKS_PER_SECOND / 2), "end": a.source_in.0 + (i as i64 * filmcraft_time::TICKS_PER_SECOND / 2) + 1000, "speaker": 0}))
+        .collect::<Vec<_>>();
+    d.ok("engine.execute", json!({"command": "transcript.set", "params": {"item": a.item.0, "transcript": {"language": "en", "words": words}}}));
+    d.frames(3);
 }
 
 #[test]
@@ -38,6 +55,14 @@ fn transcript_tab_selects_and_extracts_words() {
         .collect();
     d.ok("engine.execute", json!({"command": "transcript.set", "params": {"item": a.item.0, "transcript": {"language": "en", "words": words}}}));
     d.frames(3);
+    let export = d
+        .ok("ui.elements", json!({"prefix": "text.transcript.export"}))
+        .as_array()
+        .and_then(|items| items.iter().find(|item| item["id"] == "text.transcript.export"))
+        .cloned()
+        .expect("Export Transcript toolbar button");
+    assert_ne!(export["label"], "transcript.export", "the toolbar uses the command title");
+    assert!(export["rect"][2].as_f64().is_some_and(|width| width < 60.0), "the command renders as an icon-sized button: {export}");
     let ids = d.ids("text.transcript.word.");
     assert_eq!(ids.len(), 4, "{ids:?}");
     d.snapshot("words");
@@ -50,6 +75,64 @@ fn transcript_tab_selects_and_extracts_words() {
     let left: Vec<&str> = r["words"].as_array().unwrap().iter().filter_map(|w| w["text"].as_str()).collect();
     assert_eq!(left, ["Hello", "there", "friend."]);
     assert_eq!(d.ids("text.transcript.word.").len(), 3);
+}
+
+/// The Transcript toolbar's Remove Pauses action applies the same edit as the engine command.
+#[test]
+fn transcript_toolbar_removes_pauses() {
+    let mut d = Driver::demo();
+    d.ok("ui.set", json!({"workspace": "Captions and Graphics"}));
+    d.frames(2);
+    d.ok("ui.click", json!({"id": "text.tab.Transcript"}));
+    d.frames(3);
+    let probe = demo_session();
+    let item = probe.active_sequence().unwrap().audio_tracks[0].items[0].clone();
+    let tk = |s: f64| item.source_in.0 + (s * filmcraft_time::TICKS_PER_SECOND as f64) as i64;
+    let words = json!([
+        {"text": "Hello", "start": tk(0.5), "end": tk(0.9)},
+        {"text": "there.", "start": tk(3.0), "end": tk(3.4)}
+    ]);
+    d.ok("engine.execute", json!({"command": "transcript.set", "params": {"item": item.item.0, "transcript": {"language": "en", "words": words}}}));
+    d.frames(3);
+    let gap = |d: &mut Driver| {
+        let r = d.ok("engine.execute", json!({"command": "transcript.inspect", "params": {}}));
+        let words = r["words"].as_array().unwrap();
+        words[1]["start"].as_f64().unwrap() - words[0]["end"].as_f64().unwrap()
+    };
+    let before = gap(&mut d);
+    assert!(before > 2.0, "the fixture starts with a long gap: {before}");
+    assert!(d.ids("text.transcript.removePauses").iter().any(|id| id == "text.transcript.removePauses"), "the toolbar offers Remove Pauses");
+    let _ = d.harness.get_by_role_and_label(egui::accesskit::Role::Button, "Remove Pauses");
+    d.ok("ui.click", json!({"id": "text.transcript.removePauses"}));
+    d.frames(3);
+    let after = gap(&mut d);
+    assert!(after < before / 2.0, "the pause was removed: {before} -> {after}");
+}
+
+/// #5614: Remove Pauses and Create captions both remain available in a narrow Text panel.
+#[test]
+fn transcript_toolbar_keeps_captions_and_remove_pauses_in_a_narrow_panel() {
+    let mut d = Driver::demo();
+    d.ok("ui.set", json!({"workspace": "Captions and Graphics"}));
+    d.frames(2);
+    d.ok("ui.click", json!({"id": "text.tab.Transcript"}));
+    d.frames(3);
+    let probe = demo_session();
+    let item = probe.active_sequence().unwrap().audio_tracks[0].items[0].clone();
+    let tk = |s: f64| item.source_in.0 + (s * filmcraft_time::TICKS_PER_SECOND as f64) as i64;
+    let words = json!([
+        {"text": "Hello", "start": tk(0.5), "end": tk(0.9)},
+        {"text": "there.", "start": tk(3.0), "end": tk(3.4)}
+    ]);
+    d.ok("engine.execute", json!({"command": "transcript.set", "params": {"item": item.item.0, "transcript": {"language": "en", "words": words}}}));
+    d.frames(3);
+    d.harness.set_size(egui::vec2(737.0, 980.0));
+    d.frames(3);
+    let panel = d.expect_rect("panel.Text");
+    assert!((panel[2] - 230.0).abs() < 1.0, "the test uses a 230 pt Text panel: {panel:?}");
+    let ids = d.ids("text.transcript.");
+    assert!(ids.iter().any(|id| id == "text.transcript.removePauses"), "Remove Pauses must remain reachable at 230 pt: {ids:?}");
+    assert!(ids.iter().any(|id| id == "text.transcript.createCaptions"), "Create captions must remain reachable at 230 pt: {ids:?}");
 }
 
 /// A transcript selection belongs to its sequence: showing another sequence drops it, so Extract and Lift never take
@@ -128,4 +211,16 @@ fn long_transcript_runs_only_the_paragraphs_in_view() {
         }
     }
     assert!(headings(&mut d).contains(&last), "scrolling to the end brings the last paragraph in");
+}
+
+/// An agent's `engine.execute` without a `path` gets the engine's error; the menu opens the dialog.
+#[test]
+fn transcript_export_without_a_path_errors_for_agents_and_opens_the_dialog_from_the_menu() {
+    let mut d = Driver::demo();
+    show_transcript_with_words(&mut d);
+    let v = d.call("engine.execute", json!({"command": "transcript.export", "params": {}}));
+    assert_eq!(v["ok"], json!(false), "{v}");
+    assert!(d.ids("transcriptExport.ok").is_empty(), "no dialog for an agent call");
+    let opened = d.ok("ui.menu.invoke", json!({"id": "transcript.export", "params": {}}));
+    assert_eq!(opened["dialog"], "transcriptExport", "the menu command opens the export dialog: {opened}");
 }

@@ -140,17 +140,54 @@ fn a_linked_clip_gets_its_anchor_from_the_real_size_of_the_media() {
     let mut t = Session::default();
     t.execute("file.open", json!({"path": path})).unwrap();
     assert_eq!(*t.project, *s.project);
-    // undo: Link Media takes the real size and the anchor back together, then the import itself
+    // one undo step takes the import back with the real size and the anchor it gave its clip
     let linked = s.project.clone();
-    s.execute("edit.undo", json!({})).unwrap();
-    let clip = first_clip(&s, seq);
-    assert_eq!(s.project.source_size(clip.item), Some((3840, 2160)), "the size the document declared");
-    assert!(motion_point(&clip, "anchor").x.is_nan());
     s.execute("edit.undo", json!({})).unwrap();
     assert_eq!(*s.project, *before);
     s.execute("edit.redo", json!({})).unwrap();
-    s.execute("edit.redo", json!({})).unwrap();
     assert_eq!(*s.project, *linked);
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// A document is one undo step however many media files it links. With a step per file, one that
+/// links more files than the history holds could not be undone, and it pushed out earlier edits.
+#[test]
+fn an_import_that_links_more_files_than_the_history_holds_is_one_undo_step() {
+    let d = tmp_dir("ix-undo");
+    let mut edl = String::from("TITLE: Cut\nFCM: NON-DROP FRAME\n\n");
+    for n in 1..=5 {
+        // shot5.mov is missing
+        if n < 5 {
+            make_movie(&d.join(format!("shot{n}.mov")), DemoScene::OceanSunset, 64, 36, 24);
+        }
+        edl += &format!("{n:03}  AX       V     C        00:00:00:00 00:00:01:00 01:00:0{}:00 01:00:0{n}:00\n", n - 1);
+        edl += &format!("* FROM CLIP NAME: shot{n}.mov\n* SOURCE FILE: shot{n}.mov\n");
+    }
+    let doc = d.join("cut.edl");
+    std::fs::write(&doc, edl).unwrap();
+    let mut s = Session::default();
+    s.history.limit = 3;
+    s.execute("file.newBin", json!({"name": "Mine"})).unwrap();
+    let before = s.project.clone();
+    let (r, seq) = import(&mut s, &doc);
+    assert_eq!((r["linkedMedia"].as_u64(), r["offlineMedia"].as_array().map(Vec::len)), (Some(4), Some(1)), "{r}");
+    let imported = s.project.clone();
+
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(*s.project, *before, "one undo takes the import back");
+    s.execute("edit.redo", json!({})).unwrap();
+    // the missing shot's anchor is still "auto" (NaN != NaN, so compare what is written)
+    assert_eq!(filmcraft_format::encode(&s.project, false), filmcraft_format::encode(&imported, false), "one redo brings it back");
+    let clips: Vec<ItemId> = s.project.sequence(seq).unwrap().video_tracks[0].items.iter().map(|c| c.item).collect();
+    for (n, &item) in (1..).zip(&clips) {
+        s.media.source_for(&s.project, item, &*s.services);
+        assert_eq!(s.media.offline_status(item).is_none(), n < 5, "shot{n}.mov plays after the redo unless it is missing");
+    }
+    assert_eq!(clips.len(), 5);
+
+    s.execute("edit.undo", json!({})).unwrap();
+    s.execute("edit.undo", json!({})).unwrap();
+    assert!(s.project.root.children.is_empty(), "the edit made before the import can still be undone");
     let _ = std::fs::remove_dir_all(&d);
 }
 

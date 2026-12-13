@@ -259,6 +259,15 @@ pub struct BlobReader {
     size: u64,
 }
 
+/// Bytes of blob `id` held in the chunk cache now: what a deferred read can serve.
+fn cached_bytes(id: u32, size: u64) -> u64 {
+    FS.with(|fs| {
+        let fs = fs.borrow();
+        let cached: u64 = fs.chunks.iter().filter(|((i, _), _)| *i == id).map(|(_, (d, _))| d.len() as u64).sum();
+        cached.min(size)
+    })
+}
+
 impl ByteReader for BlobReader {
     fn len(&self) -> u64 {
         self.size
@@ -284,7 +293,7 @@ impl ByteReader for BlobReader {
             for c in missing.iter().copied().chain(c1 + 1..=(c1 + READ_AHEAD).min(last)) {
                 request(self.id, c);
             }
-            return Err(filmcraft_media::pending::would_block());
+            return Err(filmcraft_media::pending::would_block_with_request(cached_bytes(self.id, self.size), missing[0]));
         }
         let complete = FS.with(|fs| {
             let mut fs = fs.borrow_mut();
@@ -303,7 +312,8 @@ impl ByteReader for BlobReader {
             true
         });
         if !complete {
-            return Err(filmcraft_media::pending::would_block());
+            let missing = FS.with(|fs| (c0..=c1).find(|c| !fs.borrow().chunks.contains_key(&(self.id, *c)))).unwrap_or(c0);
+            return Err(filmcraft_media::pending::would_block_with_request(cached_bytes(self.id, self.size), missing));
         }
         // read-ahead for sequential access
         for c in c1 + 1..=(c1 + READ_AHEAD).min(last) {

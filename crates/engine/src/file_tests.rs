@@ -94,6 +94,20 @@ fn project_is_named_after_its_file() {
     let _ = std::fs::remove_dir_all(&d);
 }
 
+/// A Save As that cannot write its file leaves the project's name as it was.
+#[test]
+fn failed_save_as_keeps_the_project_name() {
+    let d = temp_dir("name-failed");
+    let mut s = demo();
+    let (name, root) = (s.project.name.clone(), s.project.root.name.clone());
+    let missing = d.join("no such folder").join("Renamed.fcproj").to_string_lossy().to_string();
+    assert!(s.execute("file.saveAs", json!({"path": missing})).is_err());
+    assert_eq!(s.project.name, name);
+    assert_eq!(s.project.root.name, root);
+    assert_eq!(s.path, None);
+    let _ = std::fs::remove_dir_all(&d);
+}
+
 /// A bounded read refuses an oversize file before its bytes are read (audit: FilmCraft F1).
 #[test]
 fn bounded_read_refuses_a_file_over_the_limit() {
@@ -119,6 +133,111 @@ fn new_project_answers_with_its_name_and_revision() {
     assert_eq!(s.project.name, "Trailer");
     let r = s.execute("file.newProject", json!({})).unwrap();
     assert_eq!(r["name"], "Untitled", "the default name");
+}
+
+/// `file.newProject` with a `path` starts a project that is saved there.
+#[test]
+fn new_project_with_a_path_starts_saved() {
+    let d = temp_dir("new-path");
+    let path = d.join("Trailer v1.2.fcproj").to_string_lossy().to_string();
+    let mut s = demo();
+    let r = s.execute("file.newProject", json!({"path": path, "name": "Ignored"})).unwrap();
+    assert_eq!((&r["name"], &r["path"]), (&json!("Trailer v1.2"), &json!(path)), "named after its file");
+    assert_eq!(s.path.as_deref(), Some(path.as_str()));
+    assert!(!s.is_dirty());
+    assert_eq!(s.project.sequences().count(), 0);
+    assert_eq!(s.prefs.general.recent_projects, std::slice::from_ref(&path));
+    // The file opens as the project it made.
+    let made = s.project.clone();
+    s.execute("file.newBin", json!({"name": "Footage"})).unwrap();
+    s.execute("file.save", json!({})).unwrap();
+    s.execute("file.newProject", json!({})).unwrap();
+    assert!(s.path.is_none());
+    s.execute("file.open", json!({"path": path})).unwrap();
+    assert_eq!((s.project.name.as_str(), s.project.root.children.len()), (made.name.as_str(), made.root.children.len() + 1));
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// A `path` that is taken or has no folder keeps the open project and what is on disk.
+#[test]
+fn new_project_at_a_path_it_cannot_use_changes_nothing() {
+    let (mut s, d) = snapshot_session("new-refused");
+    s.execute("file.openDemoProject", json!({})).unwrap();
+    s.execute("sequence.addEdit", json!({"seconds": 1.0})).unwrap();
+    let taken = d.join("taken.fcproj");
+    std::fs::write(&taken, b"keep me").unwrap();
+    std::fs::create_dir_all(d.join("folder.fcproj")).unwrap();
+    let before = (s.document_epoch, s.revision);
+    for (path, why) in [(taken.clone(), "already exists"), (d.join("folder.fcproj"), "already exists"), (d.join("missing/new.fcproj"), "no folder")] {
+        for force in [false, true] {
+            let e = s.execute("file.newProject", json!({"path": path, "force": force})).unwrap_err().to_string();
+            assert!(e.contains(why), "{e}");
+            assert_eq!(((s.document_epoch, s.revision), s.project.name.as_str()), (before, DEMO));
+            assert!(s.is_dirty() && s.path.is_none());
+        }
+    }
+    assert_eq!(std::fs::read(&taken).unwrap(), b"keep me");
+    assert!(!d.join("missing").exists(), "no folder is made");
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// The disk, with one folder that goes away as soon as it has been found to be there.
+struct GoneOnceListed(std::path::PathBuf);
+
+impl Services for GoneOnceListed {
+    fn read_file(&self, path: &str) -> std::io::Result<Vec<u8>> {
+        FsServices.read_file(path)
+    }
+    fn write_file(&self, path: &str, data: &[u8]) -> std::io::Result<()> {
+        FsServices.write_file(path, data)
+    }
+    fn write_file_new(&self, path: &str, data: &[u8]) -> std::io::Result<()> {
+        FsServices.write_file_new(path, data)
+    }
+    fn write_file_new_in_folder(&self, path: &str, data: &[u8]) -> std::io::Result<()> {
+        FsServices.write_file_new_in_folder(path, data)
+    }
+    fn file_size(&self, path: &str) -> std::io::Result<u64> {
+        FsServices.file_size(path)
+    }
+    fn list_dir(&self, dir: &str) -> Option<std::io::Result<Vec<String>>> {
+        let listed = FsServices.list_dir(dir);
+        if std::path::Path::new(dir) == self.0 {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+        listed
+    }
+}
+
+/// A folder that goes away between the check and the write isn't made again.
+#[test]
+fn new_project_in_a_folder_that_just_went_changes_nothing() {
+    let d = temp_dir("new-gone");
+    let folder = d.join("card");
+    std::fs::create_dir(&folder).unwrap();
+    let mut s = Session::new(std::sync::Arc::new(GoneOnceListed(folder.clone())));
+    s.execute("file.openDemoProject", json!({})).unwrap();
+    let before = (s.document_epoch, s.revision);
+    let e = s.execute("file.newProject", json!({"path": folder.join("new.fcproj"), "force": true})).unwrap_err().to_string();
+    assert!(e.contains("no folder") && e.contains("card"), "{e}");
+    assert_eq!(((s.document_epoch, s.revision), s.project.name.as_str()), (before, DEMO));
+    assert!(s.path.is_none() && !folder.exists(), "no folder is made");
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// An unsaved project's previews don't move into the folder of the project that replaces it.
+#[test]
+fn new_project_with_a_path_leaves_the_old_previews() {
+    let (mut s, d) = snapshot_session("new-previews");
+    let old = s.previews.dir().unwrap();
+    std::fs::create_dir_all(&old).unwrap();
+    let name = "0123456789abcdef0123456789abcdef-0-10.mov";
+    std::fs::write(old.join(name), b"preview").unwrap();
+    s.previews.set_dir(Some(old.clone()));
+    s.execute("file.newProject", json!({"path": d.join("new.fcproj")})).unwrap();
+    assert_ne!(s.previews.dir().unwrap(), old);
+    assert!(old.join(name).exists() && !s.previews.dir().unwrap().join(name).exists());
+    let _ = std::fs::remove_dir_all(&d);
 }
 
 /// Media paths are stored relative to the project file, so the project and the media beside it
@@ -277,5 +396,409 @@ fn open_demo_project_clears_saved_path_so_save_does_not_overwrite() {
         reopen.project.root.children.iter().any(|e| matches!(e, filmcraft_project::BinEntry::Bin(b) if b.name == "ORIGINAL")),
         "original.fcproj still has the ORIGINAL bin"
     );
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// The Demo Project's name, which its auto-save versions are named after.
+const DEMO: &str = "FilmCraft – Demo Project";
+
+fn snapshot_session(tag: &str) -> (Session, std::path::PathBuf) {
+    let d = std::env::temp_dir().join(format!("fc-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).unwrap();
+    let mut s = Session::default();
+    s.start_autosave(crate::autosave::AutosaveConfig::new(&d)).unwrap();
+    (s, d)
+}
+
+fn listed_auto_saves(s: &mut Session, name: &str) -> Vec<String> {
+    let r = s.execute("file.listAutoSaves", json!({"name": name})).unwrap();
+    r["files"].as_array().unwrap().iter().map(|f| f.as_str().unwrap().to_string()).collect()
+}
+
+#[test]
+fn new_project_snapshots_a_dirty_never_saved_project_first() {
+    let (mut s, _d) = snapshot_session("snap-new");
+    s.execute("file.openDemoProject", json!({})).unwrap();
+    s.execute("sequence.addEdit", json!({"seconds": 1.0})).unwrap();
+    assert!(s.is_dirty());
+    let before = (*s.project).clone();
+    let r = s.execute("file.newProject", json!({"name": "Next"})).unwrap();
+    let snap = r["snapshot"].as_str().expect("returns the snapshot path").to_string();
+    assert_eq!(listed_auto_saves(&mut s, DEMO), vec![snap.clone()]);
+    let restored = filmcraft_format::decode(&std::fs::read(&snap).unwrap()).unwrap();
+    assert_eq!(restored.project, before, "the snapshot holds the replaced project");
+    assert_eq!(s.project.name, "Next");
+}
+
+#[test]
+fn new_project_and_open_write_nothing_for_a_clean_project() {
+    let (mut s, d) = snapshot_session("snap-clean");
+    let r = s.execute("file.newProject", json!({"name": "A"})).unwrap();
+    assert!(r["snapshot"].is_null());
+    let path = d.join("p.fcproj").to_string_lossy().to_string();
+    s.execute("file.saveAs", json!({"path": path})).unwrap();
+    assert!(!s.is_dirty());
+    let r = s.execute("file.open", json!({"path": path})).unwrap();
+    assert!(r["snapshot"].is_null());
+    assert!(listed_auto_saves(&mut s, "A").is_empty());
+}
+
+#[test]
+fn open_snapshots_a_dirty_project_first() {
+    let (mut s, d) = snapshot_session("snap-open");
+    let other = d.join("other.fcproj").to_string_lossy().to_string();
+    s.execute("file.saveAs", json!({"path": other})).unwrap();
+    s.execute("file.openDemoProject", json!({})).unwrap();
+    s.execute("sequence.addEdit", json!({"seconds": 1.0})).unwrap();
+    assert!(s.is_dirty());
+    let before = (*s.project).clone();
+    let r = s.execute("file.open", json!({"path": other})).unwrap();
+    let snap = r["snapshot"].as_str().expect("snapshot path").to_string();
+    assert_eq!(listed_auto_saves(&mut s, DEMO).len(), 1);
+    let restored = filmcraft_format::decode(&std::fs::read(&snap).unwrap()).unwrap();
+    assert_eq!(restored.project, before);
+}
+
+#[test]
+fn a_replaced_saved_project_is_listed_from_its_own_directory() {
+    let (mut s, d) = snapshot_session("snap-dir");
+    let elsewhere = d.join("elsewhere");
+    std::fs::create_dir_all(&elsewhere).unwrap();
+    let path = elsewhere.join("film.fcproj").to_string_lossy().to_string();
+    s.execute("file.openDemoProject", json!({})).unwrap();
+    s.execute("file.saveAs", json!({"path": path})).unwrap();
+    s.execute("sequence.addEdit", json!({"seconds": 1.0})).unwrap();
+    let r = s.execute("file.newProject", json!({"name": "Next"})).unwrap();
+    let snap = std::path::PathBuf::from(r["snapshot"].as_str().unwrap());
+    assert!(snap.starts_with(&elsewhere), "beside the replaced project: {snap:?}");
+    let listed = s.execute("file.listAutoSaves", json!({"name": "film", "dir": snap.parent().unwrap()})).unwrap();
+    assert_eq!(listed["files"].as_array().unwrap().len(), 1, "{listed}");
+}
+
+#[test]
+fn a_folder_that_snapshots_keep_going_to_stays_listed() {
+    let (mut s, d) = snapshot_session("snap-dir-limit");
+    // Replaces an edited project saved in folder `n`; returns the folder its snapshot went to.
+    let replace = |s: &mut Session, n: usize| {
+        let dir = d.join(format!("folder{n}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        s.execute("file.saveAs", json!({"path": dir.join("film.fcproj").to_string_lossy()})).unwrap();
+        s.execute("file.newBin", json!({"name": "Edit"})).unwrap();
+        let r = s.execute("file.newProject", json!({"name": "Next"})).unwrap();
+        std::path::PathBuf::from(r["snapshot"].as_str().unwrap()).parent().unwrap().to_path_buf()
+    };
+    let list = |s: &mut Session, dir: &std::path::Path| s.execute("file.listAutoSaves", json!({"name": "film", "dir": dir}));
+    let dirs: Vec<_> = (0..16).map(|n| replace(&mut s, n)).collect();
+    assert_eq!(replace(&mut s, 0), dirs[0], "the first folder again");
+    replace(&mut s, 16);
+    assert_eq!(s.snapshot_dirs.len(), 16, "still limited");
+    assert!(!list(&mut s, &dirs[0]).unwrap()["files"].as_array().unwrap().is_empty(), "the folder just used again is still listed");
+    assert!(list(&mut s, &dirs[1]).is_err(), "the folder left longest is the one dropped");
+}
+
+#[test]
+fn snapshots_in_the_same_second_keep_each_other() {
+    let (mut s, _d) = snapshot_session("snap-twice");
+    let mut taken = std::collections::BTreeSet::new();
+    for n in 0..3 {
+        s.execute("file.openDemoProject", json!({})).unwrap();
+        s.execute("sequence.addEdit", json!({"seconds": 1.0 + f64::from(n)})).unwrap();
+        let r = s.execute("file.newProject", json!({"name": "Same"})).unwrap();
+        taken.insert(r["snapshot"].as_str().unwrap().to_string());
+    }
+    assert_eq!(taken.len(), 3, "each replacement keeps its own version: {taken:?}");
+    assert_eq!(listed_auto_saves(&mut s, DEMO).len(), 3);
+}
+
+#[test]
+fn a_one_version_limit_still_keeps_the_latest_snapshot() {
+    let (mut s, _d) = snapshot_session("snap-one");
+    s.prefs.auto_save.max_versions = 1;
+    for n in 0..3 {
+        s.execute("file.openDemoProject", json!({})).unwrap();
+        s.execute("sequence.addEdit", json!({"seconds": 1.0 + f64::from(n)})).unwrap();
+        let r = s.execute("file.newProject", json!({"name": "Same"})).unwrap();
+        let snap = r["snapshot"].as_str().unwrap();
+        assert!(std::path::Path::new(snap).exists(), "snapshot {n} survives its own rotation: {snap}");
+    }
+}
+
+#[test]
+fn opening_the_only_retained_version_is_not_rotated_away() {
+    let (mut s, _d) = snapshot_session("snap-open-self");
+    s.prefs.auto_save.max_versions = 1;
+    s.execute("file.openDemoProject", json!({})).unwrap();
+    s.execute("sequence.addEdit", json!({"seconds": 1.0})).unwrap();
+    let first = s.execute("file.newProject", json!({"name": "A"})).unwrap()["snapshot"].as_str().unwrap().to_string();
+    s.execute("file.openDemoProject", json!({})).unwrap();
+    s.execute("sequence.addEdit", json!({"seconds": 2.0})).unwrap();
+    // the dirty project is replaced by the one retained version, which the new snapshot would rotate away
+    let r = s.execute("file.open", json!({"path": first}));
+    assert!(r.is_ok(), "{r:?}");
+    assert_eq!(s.project.name, DEMO);
+    assert!(s.is_dirty(), "the opened version was rotated away: nothing backs it, so it stays unsaved");
+    assert!(s.execute("file.open", json!({"path": "/nonexistent/x.fcproj"})).is_err());
+}
+
+/// A version dated far in the future sorts as the newest, so with a one-version limit every snapshot is
+/// rotated away as soon as it is written: the replacement is refused rather than leaving no copy.
+#[test]
+fn a_snapshot_that_cannot_be_kept_refuses_the_replacement() {
+    let (mut s, d) = snapshot_session("snap-overflow");
+    s.prefs.auto_save.max_versions = 1;
+    s.execute("file.openDemoProject", json!({})).unwrap();
+    s.execute("sequence.addEdit", json!({"seconds": 1.0})).unwrap();
+    let dir = d.join(filmcraft_format::autosave::AUTO_SAVE_DIR);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join(format!("{DEMO}-2026-01-01_00-00-00-9223372036854775807.fcproj")), b"x").unwrap();
+    let e = s.execute("file.newProject", json!({"name": "Next"})).unwrap_err().to_string();
+    assert!(e.contains("force"), "{e}");
+    assert_eq!(s.project.name, DEMO, "the dirty project is kept");
+    assert!(s.is_dirty());
+    s.execute("file.newProject", json!({"name": "Next", "force": true})).unwrap();
+    assert_eq!(s.project.name, "Next", "force replaces it anyway");
+}
+
+#[test]
+fn a_dirty_project_with_nowhere_to_keep_a_copy_is_not_discarded_silently() {
+    let mut s = Session::default();
+    assert!(s.persistence.is_none() && s.path.is_none());
+    s.execute("file.openDemoProject", json!({})).unwrap();
+    s.execute("sequence.addEdit", json!({"seconds": 1.0})).unwrap();
+    let e = s.execute("file.newProject", json!({"name": "Next"})).unwrap_err().to_string();
+    assert!(e.contains("force"), "{e}");
+    assert_eq!(s.project.name, DEMO, "refused: the project is kept");
+    assert!(s.is_dirty());
+    let d = std::env::temp_dir().join(format!("fc-nowhere-{}", std::process::id()));
+    std::fs::create_dir_all(&d).unwrap();
+    let other = d.join("o.fcproj").to_string_lossy().to_string();
+    let mut t = Session::default();
+    t.execute("file.saveAs", json!({"path": other})).unwrap();
+    assert!(s.execute("file.open", json!({"path": other})).unwrap_err().to_string().contains("force"));
+    // dropping the changes on purpose
+    let r = s.execute("file.newProject", json!({"name": "Next", "force": true})).unwrap();
+    assert!(r["snapshot"].is_null());
+    assert_eq!(s.project.name, "Next");
+    // a clean session is replaced without ceremony
+    s.execute("file.newProject", json!({"name": "Again"})).unwrap();
+}
+
+#[test]
+fn import_replace_does_not_drop_unsaved_changes_that_cannot_be_kept() {
+    let mut s = Session::default();
+    s.execute("file.openDemoProject", json!({})).unwrap();
+    s.execute("sequence.addEdit", json!({"seconds": 1.0})).unwrap();
+    let e = s.execute("file.import", json!({"paths": ["/nonexistent/clip.mp4"], "replace": true})).unwrap_err().to_string();
+    assert!(e.contains("force"), "{e}");
+    assert_eq!(s.project.name, DEMO);
+    assert!(s.is_dirty());
+}
+
+#[test]
+fn a_snapshot_keeps_document_relative_media_pointing_at_the_original_files() {
+    let (mut s, d) = snapshot_session("snap-relative");
+    let films = d.join("films");
+    std::fs::create_dir_all(&films).unwrap();
+    s.execute("file.openDemoProject", json!({})).unwrap();
+    let id = *s.project.items.iter().find(|(_, i)| i.as_media().is_some()).map(|(id, _)| id).unwrap();
+    let relative = "media/clip.mp4";
+    let mut p = (*s.project).clone();
+    p.items.get_mut(&id).and_then(|i| i.as_media_mut()).unwrap().media = filmcraft_project::MediaRef::File { path: relative.into() };
+    let cut = films.join("cut.fcproj").to_string_lossy().to_string();
+    std::fs::write(&cut, filmcraft_format::encode(&p, false)).unwrap();
+    s.execute("file.open", json!({"path": cut})).unwrap();
+    s.execute("sequence.addEdit", json!({"seconds": 1.0})).unwrap();
+    let snap = s.execute("file.newProject", json!({"name": "Next"})).unwrap()["snapshot"].as_str().unwrap().to_string();
+    let restored = filmcraft_format::decode(&std::fs::read(&snap).unwrap()).unwrap().project;
+    let want = films.join(relative).to_string_lossy().to_string();
+    let Some(filmcraft_project::MediaRef::File { path }) = restored.items.get(&id).and_then(|i| i.as_media()).map(|m| m.media.clone()) else {
+        panic!("file media")
+    };
+    // read the way a document's stored paths are read: relative to the snapshot's own folder
+    let read = crate::doc_path::resolve(&path, Some(std::path::Path::new(&snap))).unwrap();
+    assert_eq!(std::path::Path::new(&read), std::path::Path::new(&want), "the snapshot names the original file, not one beside the auto-save");
+}
+
+#[test]
+fn a_one_version_limit_keeps_the_snapshot_with_the_auto_save_worker_running() {
+    let (mut s, _d) = snapshot_session("snap-worker");
+    s.prefs.auto_save.max_versions = 1;
+    for n in 0..20 {
+        s.execute("file.openDemoProject", json!({})).unwrap();
+        s.execute("sequence.addEdit", json!({"seconds": 1.0 + f64::from(n)})).unwrap();
+        // the worker writes (and rotates) in the same folder right before the replacement
+        let _ = s.execute("file.autoSaveNow", json!({}));
+        let snap = s.execute("file.newProject", json!({"name": "Same"})).unwrap()["snapshot"].as_str().unwrap().to_string();
+        assert!(std::path::Path::new(&snap).exists(), "round {n}: the snapshot {snap} survives the worker's rotation");
+    }
+}
+
+#[test]
+fn the_demo_project_does_not_replace_unsaved_changes_silently() {
+    let mut s = Session::default();
+    s.execute("file.openDemoProject", json!({})).unwrap();
+    s.execute("sequence.addEdit", json!({"seconds": 1.0})).unwrap();
+    let before = (*s.project).clone();
+    // nowhere to keep a copy: refused with the structured kind, nothing replaced
+    let e = s.execute("file.openDemoProject", json!({})).unwrap_err();
+    assert!(matches!(e, crate::EngineError::UnsavedChanges(_)), "{e:?}");
+    assert_eq!(*s.project, before);
+    // with an auto-save location the project is snapshotted first
+    let (mut t, _d) = snapshot_session("snap-demo");
+    t.execute("file.openDemoProject", json!({})).unwrap();
+    t.execute("sequence.addEdit", json!({"seconds": 1.0})).unwrap();
+    let edited = (*t.project).clone();
+    let snap = t.execute("file.openDemoProject", json!({})).unwrap()["snapshot"].as_str().expect("snapshot path").to_string();
+    assert_eq!(filmcraft_format::decode(&std::fs::read(&snap).unwrap()).unwrap().project, edited);
+    // dropping the changes on purpose
+    s.execute("file.openDemoProject", json!({"force": true})).unwrap();
+}
+
+#[test]
+fn list_auto_saves_lists_only_auto_save_folders() {
+    let (mut s, d) = snapshot_session("snap-list-dir");
+    let elsewhere = d.join("not-an-auto-save-folder");
+    std::fs::create_dir_all(&elsewhere).unwrap();
+    std::fs::write(elsewhere.join("secret-2026-01-01_00-00-00-1767225600.fcproj"), b"x").unwrap();
+    let e = s.execute("file.listAutoSaves", json!({"name": "secret", "dir": elsewhere})).unwrap_err().to_string();
+    assert!(e.contains("auto-save folder"), "{e}");
+    // the current project's own folder and the one a snapshot went to are fine
+    s.execute("file.listAutoSaves", json!({})).unwrap();
+    s.execute("file.openDemoProject", json!({})).unwrap();
+    s.execute("sequence.addEdit", json!({"seconds": 1.0})).unwrap();
+    let snap = std::path::PathBuf::from(s.execute("file.newProject", json!({"name": "Next"})).unwrap()["snapshot"].as_str().unwrap());
+    s.execute("file.listAutoSaves", json!({"name": DEMO, "dir": snap.parent().unwrap()})).unwrap();
+}
+
+/// Codex P1 on #3621: the snapshot and the auto-save worker name versions `<project>-<second>`; in the
+/// same second the later writer used to replace the other's only copy.
+#[test]
+fn a_snapshot_and_an_auto_save_in_the_same_second_both_survive() {
+    let (mut s, _d) = snapshot_session("snap-vs-worker");
+    s.execute("file.openDemoProject", json!({})).unwrap();
+    s.execute("sequence.addEdit", json!({"seconds": 1.0})).unwrap();
+    let replaced = (*s.project).clone();
+    // a project of the same name, so both write `FilmCraft Demo-<second>`
+    let snap = s.execute("file.newProject", json!({"name": DEMO})).unwrap()["snapshot"].as_str().unwrap().to_string();
+    s.execute("file.newSequence", json!({"name": "S", "width": 1280, "height": 720, "fps": 24})).unwrap();
+    let worker = s.execute("file.autoSaveNow", json!({})).unwrap()["path"].as_str().expect("the worker wrote a version").to_string();
+    assert_ne!(snap, worker, "two writers, two files");
+    assert_eq!(filmcraft_format::decode(&std::fs::read(&snap).unwrap()).unwrap().project, replaced, "the snapshot keeps the replaced project");
+    assert_ne!(filmcraft_format::decode(&std::fs::read(&worker).unwrap()).unwrap().project, replaced);
+    assert_eq!(listed_auto_saves(&mut s, DEMO).len(), 2);
+}
+
+/// #5449: an agent's `file.open` of the project that is already open used to reload it from disk and
+/// throw its unsaved edits away. They are kept as an auto-save version first.
+#[test]
+fn reopening_the_open_project_keeps_its_unsaved_edits() {
+    let (mut s, d) = snapshot_session("snap-reopen");
+    let path = d.join("film.fcproj").to_string_lossy().to_string();
+    s.execute("file.openDemoProject", json!({})).unwrap();
+    s.execute("file.saveAs", json!({"path": path})).unwrap();
+    s.execute("sequence.addEdit", json!({"seconds": 1.0})).unwrap();
+    let edited = (*s.project).clone();
+    let r = s.execute("file.open", json!({"path": path})).unwrap();
+    assert!(!s.is_dirty(), "the saved file is open again");
+    assert_ne!(*s.project, edited, "the edit is not in the saved file");
+    let snap = r["snapshot"].as_str().expect("the edits were kept").to_string();
+    assert!(listed_auto_saves(&mut s, "film").contains(&snap), "listed with the project's versions");
+    assert!(s.drain_events().iter().any(|e| matches!(e, Event::Toast { message, .. } if message.contains("auto-save"))), "the user is told");
+    let back = filmcraft_format::decode(&std::fs::read(&snap).unwrap()).unwrap().project;
+    assert_eq!(back, edited, "the snapshot holds the edit");
+}
+
+/// `file.import` with `replace` answers with the replaced project's snapshot, like New and Open do.
+#[test]
+fn import_replace_reports_the_snapshot_of_the_replaced_project() {
+    let (mut s, d) = snapshot_session("snap-import");
+    let still = d.join("still.png");
+    image::RgbaImage::from_pixel(16, 9, image::Rgba([255, 0, 0, 255])).save(&still).unwrap();
+    s.execute("file.openDemoProject", json!({})).unwrap();
+    s.execute("sequence.addEdit", json!({"seconds": 1.0})).unwrap();
+    let r = s.execute("file.import", json!({"paths": [still.to_string_lossy()], "replace": true})).unwrap();
+    assert_eq!(r["items"].as_array().map(Vec::len), Some(1), "{r}");
+    let snap = r["snapshot"].as_str().expect("the replaced project's copy").to_string();
+    assert!(listed_auto_saves(&mut s, DEMO).contains(&snap));
+}
+
+#[test]
+fn demo_open_lasts_until_another_project_or_a_file_replaces_the_demo() {
+    let d = temp_dir("demo-open");
+    let mut s = Session::default();
+    assert!(!s.demo_open(), "the empty project is not the demo");
+    s.execute("file.openDemoProject", json!({})).unwrap();
+    s.execute("file.newBin", json!({"name": "Edited"})).unwrap();
+    assert!(s.demo_open(), "an edit keeps the demo the open project");
+    s.execute("file.closeProject", json!({"force": true})).unwrap();
+    assert!(!s.demo_open(), "closed");
+    s.execute("file.openDemoProject", json!({})).unwrap();
+    s.execute("file.newProject", json!({"name": "Other"})).unwrap();
+    assert!(!s.demo_open(), "a new project replaced it");
+    s.execute("file.openDemoProject", json!({})).unwrap();
+    s.execute("file.saveAs", json!({"path": d.join("cut.fcproj").to_string_lossy()})).unwrap();
+    assert!(!s.demo_open(), "saved, it is that file's project");
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// A one-second silent mono WAV, a file any launch can be asked to open.
+fn silent_wav(dir: &std::path::Path) -> String {
+    let data = vec![0u8; 16_000];
+    let mut b = Vec::new();
+    b.extend_from_slice(b"RIFF");
+    b.extend_from_slice(&(36 + data.len() as u32).to_le_bytes());
+    b.extend_from_slice(b"WAVEfmt ");
+    for v in [16u32, 0x0001_0001, 8000, 16_000, 0x0010_0002] {
+        b.extend_from_slice(&v.to_le_bytes());
+    }
+    b.extend_from_slice(b"data");
+    b.extend_from_slice(&(data.len() as u32).to_le_bytes());
+    b.extend_from_slice(&data);
+    let path = dir.join("silence.wav");
+    std::fs::write(&path, b).unwrap();
+    path.to_string_lossy().to_string()
+}
+
+#[test]
+fn opening_a_file_at_launch_does_not_mark_the_project_edited() {
+    let wav = silent_wav(&temp_dir("startup-import"));
+    // a clean project (the demo, or an empty one) stays clean, with the file imported
+    for mut s in [demo(), Session::default()] {
+        assert!(!s.is_dirty());
+        let before = s.project.items.len();
+        s.import_startup_media(std::slice::from_ref(&wav)).unwrap();
+        assert!(s.project.items.len() > before, "the file is imported");
+        assert!(!s.is_dirty(), "opening a file just to look at it is not an edit");
+    }
+    // a project opened from a file has the import only in memory: closing still asks to save
+    let mut s = demo();
+    let saved = temp_dir("startup-import-saved").join("saved.fcproj").to_string_lossy().to_string();
+    s.execute("file.saveAs", json!({"path": saved})).unwrap();
+    assert!(!s.is_dirty());
+    s.import_startup_media(std::slice::from_ref(&wav)).unwrap();
+    assert!(s.is_dirty(), "the import is not in the saved file");
+    // unsaved changes stay unsaved, and a plain import is still an edit
+    let mut s = demo();
+    s.execute("sequence.addEdit", json!({"seconds": 1.0})).unwrap();
+    s.import_startup_media(std::slice::from_ref(&wav)).unwrap();
+    assert!(s.is_dirty());
+    let mut s = demo();
+    s.execute("file.import", json!({"paths": [wav]})).unwrap();
+    assert!(s.is_dirty());
+}
+
+/// The auto-save worker hears that the launch import left the project clean: it keeps no changed
+/// snapshot to journal, which a crash before the first poll would offer to recover.
+#[test]
+fn opening_a_file_at_launch_tells_auto_save_the_project_is_clean() {
+    let d = temp_dir("startup-import-autosave");
+    let wav = silent_wav(&d);
+    let mut s = Session::default();
+    s.start_autosave(crate::autosave::AutosaveConfig::new(d.join("data"))).unwrap();
+    s.import_startup_media(std::slice::from_ref(&wav)).unwrap();
+    let sent = s.persistence.as_ref().and_then(|p| p.last_sent.clone()).unwrap();
+    assert_eq!(sent.revision, sent.saved_revision, "the worker was last told the project is clean");
+    s.shutdown();
     let _ = std::fs::remove_dir_all(&d);
 }

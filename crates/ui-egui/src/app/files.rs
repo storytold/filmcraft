@@ -68,9 +68,10 @@ fn import_picked(app: &mut FilmcraftApp, picked: Picked, bin: Option<Value>) {
 }
 
 /// Runs `command` with the first picked path as `path`, sending an error to the status line.
-fn run_on_first(app: &mut FilmcraftApp, picked: &Picked, command: &str) {
+fn run_on_first(app: &mut FilmcraftApp, picked: &Picked, command: &str, mut params: Value) {
     let Some(path) = picked_paths(picked).into_iter().next() else { return };
-    let r = app.session.execute(command, json!({"path": path})).map_err(|e| e.to_string());
+    params["path"] = json!(path);
+    let r = app.session.execute(command, params).map_err(|e| e.to_string());
     report(app, r);
 }
 
@@ -81,7 +82,7 @@ impl FilmcraftApp {
     /// save path (its file service saves through `Files::save`). There the file is written at once to
     /// `dir` in the in-memory file table, under the suggested name, and the web app hands each file
     /// written there to the browser's download or the hosting page, once.
-    fn pick_save(
+    pub(crate) fn pick_save(
         &mut self,
         ctx: &egui::Context,
         request: PickRequest,
@@ -99,10 +100,13 @@ impl FilmcraftApp {
     }
 
     /// A relink pick's answer by reference (the browser's): the file goes through the window intake,
-    /// which relinks it with the pending relink hint.
+    /// which relinks it with the pick's relink hint, now bound to the file that answered.
     pub(crate) fn relink_handles(&mut self, handles: Vec<FileHandle>) {
-        if self.intake.is_none() {
-            self.pending_relink = None;
+        let hint = self.pending_relink.take();
+        if self.intake.is_some()
+            && let (Some(handle), Some((command, params))) = (handles.first(), hint)
+        {
+            self.relink_pick = Some((handle.key, command, params));
         }
         forward_handles(self, handles);
     }
@@ -119,7 +123,8 @@ impl FilmcraftApp {
                     .iter()
                     .chain(filmcraft_media::AUDIO_EXTENSIONS)
                     .chain(filmcraft_media::STILL_EXTENSIONS)
-                    .chain(&["srt", "vtt", "scc", "edl", "xml", "fcpxml", "otio", "aaf", "omf", "prfpset", "fcproj"])
+                    .chain(&filmcraft_engine::interchange::EXTENSIONS)
+                    .chain(&["srt", "vtt", "scc", "prfpset", "fcproj"])
                     .copied()
                     .collect();
                 let bin = params.get("bin").cloned();
@@ -132,10 +137,14 @@ impl FilmcraftApp {
                     move |app, handles| import_handles(app, handles, handle_bin),
                 )
             }
-            // File ▸ Import with Image Sequence: choose the first numbered still
+            // File or Project panel ▸ Import Image Sequence: choose the first numbered still.
             "file.importImageSequence" => {
+                let bin = params.get("bin").cloned();
                 let request = PickRequest::open("import").filter(tl!("Media"), filmcraft_media::STILL_EXTENSIONS);
-                self.pick(request, |app, picked| run_on_first(app, &picked, "file.importImageSequence"))
+                self.pick(request, move |app, picked| {
+                    let bin = bin.unwrap_or_else(|| json!(app.import_bin().0));
+                    run_on_first(app, &picked, "file.importImageSequence", json!({"bin": bin}));
+                })
             }
             "file.saveAs" | "file.save" | "file.saveCopy" => {
                 let suggested =
@@ -162,7 +171,7 @@ impl FilmcraftApp {
                     request,
                     move |app, picked| {
                         let Some(path) = picked_paths(&picked).into_iter().next() else { return };
-                        let r = match panels::save_prompts::ask_before_open(app, &ctx, &path, false) {
+                        let r = match panels::save_prompts::ask_before_open(app, &ctx, &path, false, Vec::new()) {
                             Some(asked) => asked,
                             None => app.session.execute("file.open", json!({"path": path})).map_err(|e| e.to_string()),
                         };
@@ -175,11 +184,16 @@ impl FilmcraftApp {
             "graphics.newFromFile" => {
                 let exts: Vec<&str> = filmcraft_media::STILL_EXTENSIONS.iter().chain(filmcraft_media::VIDEO_EXTENSIONS).copied().collect();
                 let request = PickRequest::open("import").filter(tl!("Media"), &exts);
-                self.pick(request, |app, picked| run_on_first(app, &picked, "graphics.newFromFile"))
+                self.pick(request, |app, picked| run_on_first(app, &picked, "graphics.newFromFile", json!({})))
             }
             "captions.import" => {
                 let request = PickRequest::open("captions").filter(tl!("Captions"), &["srt", "vtt", "scc", "mcc", "stl", "ttml", "dfxp", "xml"]);
-                self.pick(request, |app, picked| run_on_first(app, &picked, "captions.import"))
+                self.pick(request, |app, picked| {
+                    if let Some(path) = picked_paths(&picked).into_iter().next() {
+                        let r = panels::caption_import::import(app, &path);
+                        report(app, r);
+                    }
+                })
             }
             _ => match EXPORT_SAVE_DIALOGS.iter().find(|(c, ..)| *c == id) {
                 Some(&(_, filter, ext)) => self.export_save_dialog(ctx, id, filter, ext, params),
@@ -252,5 +266,21 @@ mod tests {
         assert_eq!(app.take_pending_import(8), None, "a dropped file is no pick");
         assert_eq!(app.take_pending_import(7), Some(filmcraft_project::BinId(bin)));
         assert_eq!(app.take_pending_import(7), None, "taken once");
+    }
+
+    /// A Locate pick's relink hint belongs to the file that answers the pick: a file dropped while the pick is open
+    /// imports (its batch leaves the hint alone), and the answer relinks once.
+    #[test]
+    fn locate_hint_relinks_only_the_file_that_answered() {
+        let (_intake, sender) = FileIntake::new(Wake::new(|| {}));
+        let mut app = FilmcraftApp::new(filmcraft_engine::Session::default(), &egui::Context::default()).with_intake(sender);
+        app.pending_relink = Some(("media.relink".into(), json!({"item": 3})));
+        assert_eq!(app.take_relink_pick(8), None, "a drop while the pick is open is no answer");
+        assert!(app.pending_relink.is_some(), "the open pick keeps its hint");
+        app.relink_handles(vec![FileHandle { name: "clip.mp4".into(), size: 1, key: 7 }]);
+        assert_eq!(app.pending_relink, None, "the pick is answered");
+        assert_eq!(app.take_relink_pick(8), None, "another file of the same or a later batch imports");
+        assert_eq!(app.take_relink_pick(7), Some(("media.relink".into(), json!({"item": 3}))));
+        assert_eq!(app.take_relink_pick(7), None, "taken once");
     }
 }
