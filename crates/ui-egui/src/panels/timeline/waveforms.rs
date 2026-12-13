@@ -330,9 +330,15 @@ fn grid_peaks(sr: u32, samples: i64, mut read: impl FnMut(i64, usize) -> Option<
 /// Min/max peaks (one per 256 samples at 48 kHz) of audio stream `stream` of `src`, `dur` long, and whether the
 /// sound was read to its end.
 fn source_peaks(src: &dyn filmcraft_media::MediaSource, stream: usize, dur: Tick) -> (Vec<(f32, f32)>, bool) {
+    first_peaks(src, stream, dur, MAX_PEAKS)
+}
+
+/// [`source_peaks`], at most `limit` of them: a longer sound is not read to its end.
+fn first_peaks(src: &dyn filmcraft_media::MediaSource, stream: usize, dur: Tick, limit: usize) -> (Vec<(f32, f32)>, bool) {
     let sr = 48_000u32;
+    let wanted = dur.to_units_floor(sr as i64).max(0);
     // clamp in i64 before narrowing, and saturate so the limit itself fits a 32-bit usize
-    let total = dur.to_units_floor(sr as i64).max(0).min(MAX_PEAKS.saturating_mul(256) as i64) as usize;
+    let total = wanted.min(limit.saturating_mul(256) as i64) as usize;
     let mut out = Vec::with_capacity((total / 256 + 1).min(INITIAL_PEAKS));
     let chunk = 48_000 * 4;
     let mut s = 0usize;
@@ -350,7 +356,7 @@ fn source_peaks(src: &dyn filmcraft_media::MediaSource, stream: usize, dur: Tick
         }
         s += n;
     }
-    (out, true)
+    (out, total as i64 == wanted)
 }
 
 /// The peaks of a file's sound: those the media cache holds for `request` (unless `reuse` is off), else those `read`
@@ -441,6 +447,7 @@ mod tests {
         assert!(whole);
         let (second, _) = source_peaks(&src, 1, Tick(TICKS_PER_SECOND));
         assert!(!first.is_empty() && first.len() == second.len());
+        assert_eq!(first_peaks(&src, 0, Tick(TICKS_PER_SECOND), 4), (first[..4].to_vec(), false), "a sound over the limit is not read whole");
         assert!(first.iter().all(|&(_, hi)| (hi - 0.1).abs() < 1e-6), "stream 0 is the quiet one");
         assert!(second.iter().all(|&(_, hi)| (hi - 0.5).abs() < 1e-6), "stream 1 is its own audio, not stream 0 again");
         assert_eq!(source_peaks(&src, 2, Tick(TICKS_PER_SECOND)), (Vec::new(), false), "a missing stream has no peaks, and was not read whole");
@@ -456,7 +463,7 @@ mod tests {
         let request = filmcraft_engine::peak_cache::Request {
             cache: dir.path().join("Media Cache"),
             path: path.to_string_lossy().into_owned(),
-            read_as: None,
+            read_as: filmcraft_engine::Services::file_stamp(&filmcraft_engine::FsServices, &path.to_string_lossy()).unwrap().unwrap(),
             stream: 0,
             duration: 48,
         };

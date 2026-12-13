@@ -47,9 +47,9 @@ pub struct Request {
     pub cache: PathBuf,
     /// The file that supplies the sound.
     pub path: String,
-    /// The stamp the project read the file with; a file that has changed since is not cached until
+    /// The stamp of the file whose sound is read; a file that has changed since is not cached until
     /// the project reads it again, as its open source still has the old sound.
-    pub read_as: Option<FileStamp>,
+    pub read_as: FileStamp,
     pub stream: usize,
     pub duration: i64,
 }
@@ -60,7 +60,7 @@ impl Request {
     pub fn key(&self, services: &dyn Services) -> Option<Key> {
         let file = services.reader(&self.path)?.ok()?;
         let stamp = FileStamp::new(file.len(), file.modified()?);
-        if self.read_as.is_some_and(|read| read != stamp) {
+        if self.read_as != stamp {
             return None;
         }
         let identity = crate::relink::identity_of_reader(&*file).ok()?;
@@ -70,17 +70,21 @@ impl Request {
 
 impl Session {
     /// Where the peaks of audio stream `stream` of `item` may be cached: `None` without a media
-    /// cache folder, and for an item whose sound is not read from its own original file (a
-    /// generator, a nested sequence, offline media, or one that plays a proxy).
+    /// cache folder, for a file without a modification time, and for an item whose sound is not read
+    /// from its own original file (a generator, a nested sequence, offline media, or one that plays
+    /// a proxy).
     pub fn peak_request(&self, item: ItemId, stream: usize) -> Option<Request> {
         let cache = self.media_cache_dir()?;
         let (_, media, _) = self.project.resolve_media(item)?;
-        let MediaRef::File { .. } = &media.media else { return None };
+        let MediaRef::File { path: named } = &media.media else { return None };
         if media.offline || (self.media.use_proxies() && media.proxy.is_some() && !media.proxy_is_stale()) {
             return None;
         }
         let path = self.media.audio_source_path(&self.project, item, &*self.services)?;
-        let read_as = media.last_read.as_ref().and_then(|read| read.stamp);
+        // a project from an older build does not say what it read: the watcher's last look at the file, else one now
+        let recorded = media.last_read.as_ref().and_then(|read| read.stamp);
+        let seen = || self.media_stamps.get(named).and_then(|seen| seen.stamp);
+        let read_as = recorded.or_else(seen).or_else(|| self.services.file_stamp(&path).ok().flatten())?;
         Some(Request { cache, path, read_as, stream, duration: media.duration().0 })
     }
 }
@@ -139,11 +143,17 @@ mod tests {
     fn request(dir: &Path, bytes: &[u8]) -> Request {
         let path = dir.join("voice.wav");
         std::fs::write(&path, bytes).unwrap();
-        Request { cache: dir.join("Media Cache"), path: path.to_string_lossy().into_owned(), read_as: None, stream: 0, duration: 48 }
+        let path = path.to_string_lossy().into_owned();
+        Request { cache: dir.join("Media Cache"), read_as: stamp(&path), path, stream: 0, duration: 48 }
     }
 
+    fn stamp(path: &str) -> FileStamp {
+        crate::FsServices.file_stamp(path).unwrap().expect("the file system keeps times")
+    }
+
+    /// The key of the file as it is now, for a source opened now.
     fn key(r: &Request) -> Key {
-        r.key(&crate::FsServices).expect("a readable file has a key")
+        Request { read_as: stamp(&r.path), ..r.clone() }.key(&crate::FsServices).expect("a readable file has a key")
     }
 
     fn entry(cache: &Path) -> PathBuf {
@@ -194,9 +204,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let r = request(dir.path(), b"a recording");
         let now = key(&r).stamp;
-        assert!(Request { read_as: Some(now), ..r.clone() }.key(&crate::FsServices).is_some());
+        assert!(Request { read_as: now, ..r.clone() }.key(&crate::FsServices).is_some());
         let old = FileStamp { modified: now.modified - 1, ..now };
-        assert_eq!(Request { read_as: Some(old), ..r }.key(&crate::FsServices), None);
+        assert_eq!(Request { read_as: old, ..r }.key(&crate::FsServices), None);
     }
 
     #[test]
@@ -236,6 +246,24 @@ mod tests {
         assert!(request.cache.starts_with(dir.path()));
         std::sync::Arc::make_mut(&mut s.project).item_mut(item).unwrap().as_media_mut().unwrap().offline = true;
         assert_eq!(s.peak_request(item, 0), None, "offline media plays silence");
+    }
+
+    /// An item of an older project has no record of its file's read: the file as it is when its sound is asked for counts,
+    /// so one replaced before the sound is read never gets the old sound's peaks.
+    #[test]
+    fn a_file_replaced_under_an_item_with_no_record_has_no_key() {
+        use serde_json::json;
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = Session { prefs_path: Some(dir.path().join("data").join("preferences.json")), ..Session::default() };
+        let path = dir.path().join("tone.wav");
+        std::fs::write(&path, crate::voiceover::write_wav_f32(&[0.25; 4_800], 48_000)).unwrap();
+        let item = ItemId(s.execute("file.import", json!({"paths": [path.to_string_lossy()]})).unwrap()["items"][0].as_u64().unwrap());
+        std::sync::Arc::make_mut(&mut s.project).item_mut(item).unwrap().as_media_mut().unwrap().last_read = None;
+        s.media_stamps.clear();
+        let request = s.peak_request(item, 0).expect("it can be cached all the same");
+        assert!(request.key(&*s.services).is_some());
+        std::fs::write(&path, crate::voiceover::write_wav_f32(&[0.5; 9_600], 48_000)).unwrap();
+        assert_eq!(request.key(&*s.services), None);
     }
 
     /// Media Cache ▸ Delete… removes the waveforms with everything else.
