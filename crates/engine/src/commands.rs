@@ -102,7 +102,19 @@ pub fn command_specs() -> &'static [CommandSpec] {
 }
 
 pub fn find(id: &str) -> Option<&'static CommandSpec> {
-    command_specs().iter().find(|c| c.id == id)
+    use std::collections::HashMap;
+    // The input hook and the menu bar ask about every command on every pass.
+    // Index only the immutable definitions. Enablement still reads the live session.
+    static BY_ID: OnceLock<HashMap<&'static str, &'static CommandSpec>> = OnceLock::new();
+    let index = BY_ID.get_or_init(|| {
+        let specs = command_specs();
+        let mut map = HashMap::with_capacity(specs.len());
+        for spec in specs {
+            map.entry(spec.id).or_insert(spec);
+        }
+        map
+    });
+    index.get(id).copied()
 }
 
 // ---------- enablement ----------
@@ -1119,6 +1131,8 @@ fn import_source(
     record: filmcraft_project::FileRecord,
     bin: Option<filmcraft_project::BinId>,
 ) -> Result<ItemId> {
+    // A file whose picture FilmCraft can't show is not brought in to show only the slate.
+    let src = crate::dolby_vision::showable(src)?;
     let mut info = src.info().clone();
     // the reel the file names (a QuickTime timecode track's source name) is the clip's Tape Name
     let reel = src.reel();
@@ -5941,4 +5955,18 @@ fn auto_save_dir(s: &Session) -> std::path::PathBuf {
 
 fn auto_save_name(s: &Session) -> String {
     s.path.as_deref().and_then(|p| std::path::Path::new(p).file_stem()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| s.project.name.clone())
+}
+
+#[cfg(test)]
+mod lookup_tests {
+    use super::{command_specs, find};
+
+    #[test]
+    fn indexed_commands_match_the_first_registry_entry() {
+        for spec in command_specs() {
+            let first = command_specs().iter().find(|c| c.id == spec.id);
+            assert!(find(spec.id).zip(first).is_some_and(|(actual, expected)| std::ptr::eq(actual, expected)), "{}", spec.id);
+        }
+        assert!(find("not.a.registered.command").is_none());
+    }
 }

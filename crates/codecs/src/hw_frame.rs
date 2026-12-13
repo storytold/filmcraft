@@ -119,7 +119,7 @@ pub(crate) fn vp9_color(width: u32, height: u32, color_space: u8, full_range: bo
 /// AV1 colour as our decoder reports it. (Shared with `Av1Decoder`.)
 pub(crate) fn av1_color(width: u32, height: u32, matrix_coefficients: u8, transfer: u8, primaries: u8, full_range: bool) -> ColorInfo {
     let mut color = ColorInfo::REC709;
-    color.matrix = filmcraft_color::Matrix::from_code(matrix_coefficients).unwrap_or_else(|| filmcraft_frame::default_matrix(width, height));
+    color.matrix = crate::stream_color::matrix_from_code(matrix_coefficients).unwrap_or_else(|| filmcraft_frame::default_matrix(width, height));
     if let Some(t) = Transfer::from_code(transfer) {
         color.transfer = t;
     }

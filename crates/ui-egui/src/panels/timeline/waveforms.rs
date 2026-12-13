@@ -227,6 +227,7 @@ pub(super) fn paint(cx: &ContentPainterCx<'_>, face: &ClipFace, visible: Rect, i
     let fill = face.fill.0;
     let col = Color32::from_rgb(fill.r() / 2, fill.g() / 2, fill.b() / 2);
     let gain = waveform_display_gain(peaks.max, it.gain_db);
+    let volume = crate::panels::timeline_volume::waveform_gain(it);
     let mut mesh = egui::Mesh::default();
     let dur_px = body.width().max(1.0);
     for x in (shown.min.x.floor() as i32)..(shown.max.x.ceil() as i32) {
@@ -240,7 +241,7 @@ pub(super) fn paint(cx: &ContentPainterCx<'_>, face: &ClipFace, visible: Rect, i
         for (a, b) in peaks.list.iter().skip(s0).take(s1 - s0) {
             m = m.max(a.abs()).max(b.abs());
         }
-        m *= crate::panels::timeline_volume::gain_at(it, t0);
+        m *= volume(t0);
         let h = if dynamic {
             let db = 20.0 * (m * gain).max(1e-5).log10();
             ((db + 48.0) / 48.0).clamp(0.0, 1.0) * area.height()

@@ -81,6 +81,17 @@ fn av1(config_obus: &[u8]) -> Option<ColorCodes> {
     Some(ColorCodes { primaries: c.color_primaries, transfer: c.transfer_characteristics, matrix: c.matrix_coefficients, full_range: Some(c.color_range) })
 }
 
+/// Match the decoder's BT.2020 approximation for constant luminance.
+pub(crate) fn matrix_from_code(code: u8) -> Option<Matrix> {
+    if code == 10 { Some(Matrix::Bt2020Ncl) } else { Matrix::from_code(code) }
+}
+
+// Resolve the value and its provenance together. A lower-priority exact tag
+// cannot make an approximation selected from the container exact.
+fn selected_matrix(sources: &[ColorCodes]) -> Option<(Matrix, bool)> {
+    sources.iter().find_map(|s| matrix_from_code(s.matrix).map(|matrix| (matrix, s.matrix == 10)))
+}
+
 /// Colour from the code points a file signals, most authoritative first (the container's colour
 /// box, then the bitstream's): the matrix, transfer, primaries and range each come from the first
 /// source that signals a value we know. What no source signals keeps the defaults: the matrix by
@@ -88,7 +99,7 @@ fn av1(config_obus: &[u8]) -> Option<ColorCodes> {
 /// transfer and primaries, limited range.
 pub fn resolve(width: u32, height: u32, sources: &[ColorCodes]) -> ColorInfo {
     let mut c = ColorInfo { matrix: filmcraft_frame::default_matrix(width, height), ..ColorInfo::REC709 };
-    if let Some(m) = sources.iter().find_map(|s| Matrix::from_code(s.matrix)) {
+    if let Some((m, _)) = selected_matrix(sources) {
         c.matrix = m;
     }
     if let Some(t) = sources.iter().find_map(|s| Transfer::from_code(s.transfer)) {
@@ -103,11 +114,10 @@ pub fn resolve(width: u32, height: u32, sources: &[ColorCodes]) -> ColorInfo {
     c
 }
 
-/// Which values [`resolve`] takes from its defaults for `sources`: those no source signals with a
-/// code point FilmCraft knows.
+/// Which fields are defaults or approximations in the resolved colour.
 pub fn assumed(sources: &[ColorCodes]) -> ColorAssumed {
     ColorAssumed {
-        matrix: !sources.iter().any(|s| Matrix::from_code(s.matrix).is_some()),
+        matrix: selected_matrix(sources).is_none_or(|(_, approximate)| approximate),
         transfer: !sources.iter().any(|s| Transfer::from_code(s.transfer).is_some()),
         primaries: !sources.iter().any(|s| primaries_from_code(s.primaries).is_some()),
     }
