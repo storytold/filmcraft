@@ -201,15 +201,15 @@ fn a_later_sequence_frame_change_refreshes_the_original_and_stales_its_saved_pro
     let media = |s: &Session, id| s.project.item(id).unwrap().as_media().unwrap().clone();
     let initial = media(&s, item);
     let still_record = media(&s, still).last_read.unwrap();
-    assert!(still_record.sequence_stamp.is_none());
+    assert!(still_record.sequence_stamp_v2.is_none());
     assert_eq!(red_at(&s, item, 2), 30, "warm the original's later frame");
     let (_, origin) = s.media.open_copy(&s.project, item, &*s.services, s.media.last_change()).unwrap();
     assert_eq!(initial.last_read.as_ref(), Some(&origin));
-    assert!(origin.sequence_stamp.is_some(), "the proxy job records the whole sequence observation");
+    assert!(origin.sequence_stamp_v2.is_some(), "the proxy job records the whole sequence observation");
     let proxy_ref = filmcraft_project::MediaRef::File { path: proxy.to_string_lossy().into_owned() };
     let mut legacy = initial.clone();
     let mut first_only = origin.clone();
-    first_only.sequence_stamp = None;
+    first_only.sequence_stamp_v2 = None;
     legacy.last_read = Some(first_only.clone());
     legacy.attach_proxy(proxy_ref.clone(), Some(first_only));
     assert!(legacy.proxy_is_stale(), "older first-frame records cannot prove a sequence proxy current");
@@ -233,7 +233,7 @@ fn a_later_sequence_frame_change_refreshes_the_original_and_stales_its_saved_pro
     assert_eq!((refreshed.info.frame_rate(), refreshed.info.duration), (initial.info.frame_rate(), initial.info.duration));
     assert_eq!(refreshed.identity, initial.identity, "the first-frame content identity is unchanged");
     let newer = refreshed.last_read.as_ref().unwrap();
-    assert_ne!(newer.sequence_stamp, origin.sequence_stamp);
+    assert_ne!(newer.sequence_stamp_v2, origin.sequence_stamp_v2);
     assert_eq!(media(&s, still).last_read.as_ref(), Some(&still_record));
     assert!(refreshed.proxy_is_stale());
     assert_eq!(red_at(&s, item, 2), 200, "playback with proxies enabled reads the replaced original frame");
@@ -329,16 +329,16 @@ fn a_sequence_with_unreadable_metadata_refreshes_readable_frames() {
     let paths = write_frames(dir.path(), "shot_", &[1, 2, 3], "bmp");
     write_stamped_frame(&paths[2], 30, 20);
     let saved_origin = crate::media_pool::read_sequence_record(&paths[0], &FsServices).unwrap();
-    assert!(saved_origin.sequence_stamp.is_some());
+    assert!(saved_origin.sequence_stamp_v2.is_some());
 
     let services = Arc::new(UnstampedFrame::new(&paths[1], true));
     let mut s = Session::new(services.clone());
     s.execute("prefs.set", json!({"key": "media.enableProxies", "value": true})).unwrap();
     let item = item_of(&s.execute("file.import", json!({"paths": [paths[0]], "imageSequence": true})).unwrap());
     let media = |s: &Session| s.project.item(item).unwrap().as_media().unwrap().clone();
-    assert!(media(&s).last_read.unwrap().sequence_stamp.is_none(), "only complete provenance is recorded");
+    assert!(media(&s).last_read.unwrap().sequence_stamp_v2.is_none(), "only complete provenance is recorded");
     let (_, partial_copy) = s.media.open_copy(&s.project, item, &*s.services, s.media.last_change()).unwrap();
-    assert!(partial_copy.sequence_stamp.is_none(), "a proxy job cannot get partial provenance either");
+    assert!(partial_copy.sequence_stamp.is_none() && partial_copy.sequence_stamp_v2.is_none(), "a proxy job cannot prove a partial sequence");
     let proxy_path = dir.path().join("proxy.png");
     write_stamped_frame(proxy_path.to_str().unwrap(), 70, 5);
     let proxy = filmcraft_project::MediaRef::File { path: proxy_path.to_string_lossy().into_owned() };
@@ -354,23 +354,23 @@ fn a_sequence_with_unreadable_metadata_refreshes_readable_frames() {
     let refresh = |s: &mut Session| s.execute("media.refreshChanged", json!({})).unwrap()["refreshed"].clone();
     assert_eq!(refresh(&mut s), json!([item.0]), "the import baseline includes the readable later frame");
     assert_eq!(red_at(&s, item, 2), 200);
-    assert!(media(&s).last_read.unwrap().sequence_stamp.is_none());
+    assert!(media(&s).last_read.unwrap().sequence_stamp_v2.is_none());
     assert_eq!(refresh(&mut s), json!([]), "an unchanged partial observation does not churn");
 
     std::fs::remove_file(&paths[1]).unwrap();
     assert_eq!(refresh(&mut s), json!([item.0]), "a missing frame differs from a listed frame without a stamp");
-    assert!(media(&s).last_read.unwrap().sequence_stamp.is_some(), "a known gap has complete provenance");
+    assert!(media(&s).last_read.unwrap().sequence_stamp_v2.is_some(), "a known gap has complete provenance");
     assert!(media(&s).proxy_is_stale());
     assert_eq!(red_at(&s, item, 1), 10, "a gap holds the previous frame");
 
     write_stamped_frame(&paths[1], 50, 40);
     assert_eq!(refresh(&mut s), json!([item.0]), "a recreated frame is present even before its stamp is readable");
-    assert!(media(&s).last_read.unwrap().sequence_stamp.is_none());
+    assert!(media(&s).last_read.unwrap().sequence_stamp_v2.is_none());
     assert_eq!(red_at(&s, item, 1), 50);
     services.unstamped.store(false, Ordering::Relaxed);
     assert_eq!(refresh(&mut s), json!([item.0]), "recovering the stamp changes the observation");
     let complete = media(&s).last_read.unwrap();
-    assert!(complete.sequence_stamp.is_some());
+    assert!(complete.sequence_stamp_v2.is_some());
     assert_eq!(refresh(&mut s), json!([]));
     Arc::make_mut(&mut s.project).item_mut(item).unwrap().as_media_mut().unwrap().attach_proxy(proxy, Some(complete));
     assert!(!media(&s).proxy_is_stale());
@@ -411,7 +411,7 @@ fn reopening_a_sequence_does_not_accept_older_proxy_proof_after_a_partial_look()
     s.execute("prefs.set", json!({"key": "media.enableProxies", "value": true})).unwrap();
     let item = item_of(&s.execute("file.import", json!({"paths": [paths[0]], "imageSequence": true})).unwrap());
     let origin = s.project.item(item).unwrap().as_media().unwrap().last_read.clone().unwrap();
-    assert!(origin.sequence_stamp.is_some());
+    assert!(origin.sequence_stamp_v2.is_some());
     let proxy_path = dir.path().join("proxy.png");
     write_stamped_frame(proxy_path.to_str().unwrap(), 70, 5);
     let proxy = filmcraft_project::MediaRef::File { path: proxy_path.to_string_lossy().into_owned() };
@@ -434,7 +434,7 @@ fn reopening_a_sequence_does_not_accept_older_proxy_proof_after_a_partial_look()
     reopened.land_reads(vec![(path, origin.clone(), crate::media_watch::Made::Asked(asked))]);
     let media = reopened.project.item(item).unwrap().as_media().unwrap();
     assert_eq!(media.proxy_made_from.as_ref(), Some(&origin), "saved complete provenance is preserved");
-    assert!(media.last_read.as_ref().unwrap().sequence_stamp.is_none(), "reopening records no partial sequence stamp");
+    assert!(media.last_read.as_ref().unwrap().sequence_stamp_v2.is_none(), "reopening records no partial sequence stamp");
     assert!(media.proxy_is_stale(), "the older complete read cannot make the proxy current");
     assert_eq!(red_at(&reopened, item, 0), 10);
     crate::proxies_tests::reads_landed(&mut reopened);
@@ -461,7 +461,7 @@ fn save_proxied_sequence(s: &mut Session, first: &str, document: &Path) -> (Item
     let item = item_of(&s.execute("file.importImageSequence", json!({"path": first, "fps": 25})).unwrap());
     let media = Arc::make_mut(&mut s.project).item_mut(item).unwrap().as_media_mut().unwrap();
     let origin = media.last_read.clone().unwrap();
-    assert!(origin.sequence_stamp.is_some());
+    assert!(origin.sequence_stamp_v2.is_some());
     let proxy_path = document.with_file_name("proxy.png");
     write_stamped_frame(proxy_path.to_str().unwrap(), 70, 5);
     let proxy = filmcraft_project::MediaRef::File { path: proxy_path.to_string_lossy().into_owned() };
@@ -484,7 +484,7 @@ fn a_grown_sequence_reopens_at_its_new_duration_in_either_verification_order() {
 
     write_frames(dir.path(), "shot_", &[4], "bmp");
     let four_frames = crate::media_pool::read_sequence_record(&paths[0], &FsServices).unwrap();
-    assert_ne!(origin.sequence_stamp, four_frames.sequence_stamp);
+    assert_ne!(origin.sequence_stamp_v2, four_frames.sequence_stamp_v2);
     // A prior session could save the newer verification record with the old installed info.
     let mixed = dir.path().join("mixed.fcproj");
     Arc::make_mut(&mut s.project).item_mut(item).unwrap().as_media_mut().unwrap().last_read = Some(four_frames.clone());
@@ -526,7 +526,7 @@ fn the_first_watch_reconciles_a_cached_partial_sequence_after_verification() {
     let mut reopened = Session::new(services);
     reopened.execute("file.open", json!({"path": document})).unwrap();
     crate::proxies_tests::reads_landed(&mut reopened);
-    let stamp = |s: &Session| s.project.item(item).unwrap().as_media().unwrap().last_read.as_ref().unwrap().sequence_stamp;
+    let stamp = |s: &Session| s.project.item(item).unwrap().as_media().unwrap().last_read.as_ref().unwrap().sequence_stamp_v2;
     assert!(stamp(&reopened).is_none());
     assert_eq!(red_at(&reopened, item, 2), 30);
     write_stamped_frame(&paths[2], 200, 20);
@@ -562,19 +562,19 @@ fn a_present_untimed_first_frame_does_not_hide_later_edits() {
     let mut s = Session::new(services.clone());
     let item = item_of(&s.execute("file.importImageSequence", json!({"path": paths[0]})).unwrap());
     let record = |s: &Session| s.project.item(item).unwrap().as_media().unwrap().last_read.clone().unwrap();
-    assert!(record(&s).stamp.is_none() && record(&s).sequence_stamp.is_none());
+    assert!(record(&s).stamp.is_none() && record(&s).sequence_stamp_v2.is_none());
     assert_eq!(refresh_without_polling_reads(&mut s), json!([]), "the import observed an untimed first slot");
     assert_eq!(red_at(&s, item, 2), 30);
     write_stamped_frame(&paths[2], 200, 20);
     assert_eq!(refresh_without_polling_reads(&mut s), json!([item.0]));
     assert_eq!(red_at(&s, item, 2), 200);
-    assert!(record(&s).sequence_stamp.is_none());
+    assert!(record(&s).sequence_stamp_v2.is_none());
     std::fs::remove_file(&paths[0]).unwrap();
     assert_eq!(refresh_without_polling_reads(&mut s), json!([]), "an absent first frame cannot open a sequence");
     write_stamped_frame(&paths[0], 10, 30);
     services.unstamped.store(false, Ordering::Relaxed);
     assert_eq!(refresh_without_polling_reads(&mut s), json!([item.0]));
-    assert!(record(&s).sequence_stamp.is_some());
+    assert!(record(&s).sequence_stamp_v2.is_some());
     assert_eq!(refresh_without_polling_reads(&mut s), json!([]));
 }
 
@@ -634,6 +634,205 @@ fn a_second_import_cannot_advance_another_items_installed_sequence() {
     assert_eq!(info(&s, first).duration, FrameRate::FPS_25.tick_of(4));
     assert_eq!(info(&s, second).duration, FrameRate::FPS_30.tick_of(4));
     assert_eq!(refresh_without_polling_reads(&mut s), json!([]));
+}
+
+/// A case-sensitive listing backed by two actual BMPs even on a case-insensitive host.
+struct CaseDistinctSequenceNames;
+
+impl CaseDistinctSequenceNames {
+    fn backing(path: &str) -> std::path::PathBuf {
+        let path = Path::new(path);
+        match path.file_name().and_then(|name| name.to_str()) {
+            Some("shot_0003.BMP") => path.with_file_name("upper-frame.bmp"),
+            Some("shot_0003.bmp") => path.with_file_name("lower-frame.bmp"),
+            _ => path.to_owned(),
+        }
+    }
+}
+
+impl Services for CaseDistinctSequenceNames {
+    fn read_file(&self, path: &str) -> std::io::Result<Vec<u8>> {
+        FsServices.read_file(&Self::backing(path).to_string_lossy())
+    }
+
+    fn write_file(&self, path: &str, bytes: &[u8]) -> std::io::Result<()> {
+        FsServices.write_file(path, bytes)
+    }
+
+    fn reader(&self, path: &str) -> Option<std::io::Result<filmcraft_media::SharedReader>> {
+        FsServices.reader(&Self::backing(path).to_string_lossy())
+    }
+
+    fn file_size(&self, path: &str) -> std::io::Result<u64> {
+        FsServices.file_size(&Self::backing(path).to_string_lossy())
+    }
+
+    fn file_stamp(&self, path: &str) -> std::io::Result<Option<filmcraft_project::FileStamp>> {
+        FsServices.file_stamp(&Self::backing(path).to_string_lossy())
+    }
+
+    fn list_dir(&self, path: &str) -> Option<std::io::Result<Vec<String>>> {
+        FsServices.list_dir(path).map(|listing| {
+            listing.map(|names| {
+                names
+                    .into_iter()
+                    .map(|name| match name.as_str() {
+                        "upper-frame.bmp" => "shot_0003.BMP".into(),
+                        "lower-frame.bmp" => "shot_0003.bmp".into(),
+                        _ => name,
+                    })
+                    .collect()
+            })
+        })
+    }
+
+    fn file_loader(&self) -> Option<filmcraft_media::sequence::FrameLoader> {
+        Some(Arc::new(|path: &str| CaseDistinctSequenceNames.read_file(path)))
+    }
+}
+
+fn v1_sequence_stamp(first: &str, services: &dyn Services) -> filmcraft_project::ImageSequenceStamp {
+    let frames = crate::media_pool::image_sequence_frames(first, services).unwrap();
+    let digest = frames.iter().fold(0, |digest, path| match path {
+        None => crate::relink::fingerprint(digest, &[], &[]),
+        Some(path) => {
+            let stamp = services.file_stamp(path).unwrap().unwrap();
+            crate::relink::fingerprint(digest, &stamp.size.to_le_bytes(), &stamp.modified.to_le_bytes())
+        }
+    });
+    filmcraft_project::ImageSequenceStamp(digest)
+}
+
+#[test]
+fn the_chosen_case_distinct_frame_invalidates_proxy_proof_even_with_equal_metadata() {
+    let dir = tempfile::tempdir().unwrap();
+    let old_root = dir.path().join("source");
+    let new_root = dir.path().join("relocated");
+    std::fs::create_dir(&old_root).unwrap();
+    let paths = write_frames(&old_root, "shot_", &[1, 2], "bmp");
+    let upper = old_root.join("upper-frame.bmp");
+    let lower = old_root.join("lower-frame.bmp");
+    write_stamped_frame(upper.to_str().unwrap(), 120, 20);
+    write_stamped_frame(lower.to_str().unwrap(), 200, 20);
+    let attributes = |path: &Path| FsServices.file_stamp(path.to_str().unwrap()).unwrap().unwrap();
+    assert_eq!(attributes(&upper), attributes(&lower), "same size and modification time");
+    assert_ne!(std::fs::read(&upper).unwrap(), std::fs::read(&lower).unwrap(), "different frame pixels");
+
+    let services = Arc::new(CaseDistinctSequenceNames);
+    let mut s = Session::new(services.clone());
+    let (item, origin) = save_proxied_sequence(&mut s, &paths[0], &old_root.join("original-v2.fcproj"));
+    assert!(origin.sequence_stamp.is_none() && origin.current_sequence_stamp().is_some());
+    let v1 = v1_sequence_stamp(&paths[0], &*services);
+    let legacy_origin = filmcraft_project::FileRecord { sequence_stamp: Some(v1), sequence_stamp_v2: None, ..origin.clone() };
+    let current_project = s.project.clone();
+    let clip = Arc::make_mut(&mut s.project).item_mut(item).unwrap().as_media_mut().unwrap();
+    clip.last_read = Some(legacy_origin.clone());
+    clip.proxy_made_from = Some(legacy_origin.clone());
+    let v1_document = old_root.join("legacy-v1.fcproj");
+    s.execute("file.saveAs", json!({"path": v1_document})).unwrap();
+    s.project = current_project;
+
+    let mut legacy = Session::new(services.clone());
+    legacy.execute("prefs.set", json!({"key": "media.enableProxies", "value": true})).unwrap();
+    legacy.execute("file.open", json!({"path": v1_document})).unwrap();
+    crate::proxies_tests::reads_landed(&mut legacy);
+    let media = |s: &Session| s.project.item(item).unwrap().as_media().unwrap().clone();
+    let old = media(&legacy);
+    assert!(old.proxy.is_some() && old.proxy_is_stale(), "keep the legacy attachment without selecting it");
+    assert_eq!(old.proxy_made_from.as_ref(), Some(&legacy_origin));
+    assert_eq!(old.last_read.as_ref(), Some(&origin), "a new complete read produces v2 but does not upgrade the old proxy");
+    assert_eq!(red_at(&legacy, item, 2), 120, "the uppercase name originally wins");
+    drop(legacy);
+
+    assert!(!media(&s).proxy_is_stale());
+    assert_eq!(refresh_without_polling_reads(&mut s), json!([]));
+    std::fs::remove_file(&upper).unwrap();
+    assert_eq!(v1_sequence_stamp(&paths[0], &*services), v1, "the old digest cannot detect the alternate");
+    assert_eq!(refresh_without_polling_reads(&mut s), json!([item.0]));
+    let switched = media(&s);
+    assert_ne!(switched.last_read.as_ref().unwrap().current_sequence_stamp(), origin.current_sequence_stamp());
+    assert!(switched.proxy_is_stale());
+    assert_eq!(red_at(&s, item, 2), 200, "the refreshed original uses the other name");
+    assert_eq!(refresh_without_polling_reads(&mut s), json!([]));
+
+    let mut previously_saved = Session::new(services.clone());
+    previously_saved.execute("prefs.set", json!({"key": "media.enableProxies", "value": true})).unwrap();
+    previously_saved.execute("file.open", json!({"path": old_root.join("original-v2.fcproj")})).unwrap();
+    crate::proxies_tests::reads_landed(&mut previously_saved);
+    assert!(media(&previously_saved).proxy_is_stale(), "reopen rejects the proxy for the removed name before any watcher look");
+    assert_eq!(red_at(&previously_saved, item, 2), 200);
+    drop(previously_saved);
+
+    let new_proxy = old_root.join("replacement-proxy.png");
+    write_stamped_frame(new_proxy.to_str().unwrap(), 80, 5);
+    let current_origin = switched.last_read.unwrap();
+    crate::proxies::attach(&mut s, &[(item, new_proxy.to_string_lossy().into_owned())], true).unwrap();
+    assert_eq!(media(&s).proxy_made_from.as_ref(), Some(&current_origin), "manual attachment records the observed v2");
+    assert_eq!(red_at(&s, item, 0), 80);
+    s.execute("file.saveAs", json!({"path": old_root.join("replacement-v2.fcproj")})).unwrap();
+    drop(s);
+
+    // Move the whole folder with its existing file stamps. Neither media path can fall back
+    // to the saved location after the move.
+    let last_frame_stamp = attributes(&lower);
+    std::fs::rename(&old_root, &new_root).unwrap();
+    assert!(!old_root.exists());
+    assert_eq!(attributes(&new_root.join("lower-frame.bmp")), last_frame_stamp);
+
+    let mut relocated = Session::new(services);
+    relocated.execute("prefs.set", json!({"key": "media.enableProxies", "value": true})).unwrap();
+    relocated.execute("file.open", json!({"path": new_root.join("replacement-v2.fcproj")})).unwrap();
+    crate::proxies_tests::reads_landed(&mut relocated);
+    let moved = media(&relocated);
+    let original_at_new_root = moved.last_read.as_ref().unwrap();
+    assert_ne!(original_at_new_root.file, current_origin.file, "the verification read did move");
+    assert_eq!(original_at_new_root.current_sequence_stamp(), current_origin.current_sequence_stamp());
+    assert_eq!(moved.proxy_made_from.as_ref(), Some(&current_origin));
+    assert!(!moved.proxy_is_stale());
+    assert_eq!(red_at(&relocated, item, 0), 80);
+    assert_eq!(refresh_without_polling_reads(&mut relocated), json!([item.0]));
+    assert_eq!(refresh_without_polling_reads(&mut relocated), json!([]));
+}
+
+#[test]
+fn manual_sequence_attachment_without_current_proof_stays_stale_and_is_not_collected() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = write_frames(dir.path(), "shot_", &[1, 2], "bmp");
+    let ordinary = dir.path().join("still.png");
+    let proxy = dir.path().join("proxy.png");
+    write_stamped_frame(ordinary.to_str().unwrap(), 10, 10);
+    write_stamped_frame(proxy.to_str().unwrap(), 60, 20);
+    let mut s = Session::default();
+    let sequence = item_of(&s.execute("file.importImageSequence", json!({"path": paths[0]})).unwrap());
+    let still = item_of(&s.execute("file.import", json!({"paths": [ordinary]})).unwrap());
+    let proxy_path = proxy.to_string_lossy().into_owned();
+    Arc::make_mut(&mut s.project)
+        .item_mut(still)
+        .unwrap()
+        .as_media_mut()
+        .unwrap()
+        .attach_proxy(filmcraft_project::MediaRef::File { path: proxy_path.clone() }, None);
+
+    for legacy_or_incomplete in [Some(filmcraft_project::ImageSequenceStamp(33)), None] {
+        let seq = Arc::make_mut(&mut s.project).item_mut(sequence).unwrap().as_media_mut().unwrap();
+        let record = seq.last_read.as_mut().unwrap();
+        record.sequence_stamp = legacy_or_incomplete;
+        record.sequence_stamp_v2 = None;
+        crate::proxies::attach(&mut s, &[(sequence, proxy_path.clone())], true).unwrap();
+        let seq = s.project.item(sequence).unwrap().as_media().unwrap();
+        assert!(seq.proxy.is_some() && seq.proxy_is_stale());
+        assert!(seq.proxy_made_from.is_none(), "manual attach does not emit a legacy or incomplete proof");
+        let plan = |s: &mut Session, proxies| {
+            s.execute(
+                "file.projectManager",
+                json!({"destination": dir.path().join("collect"), "dryRun": true, "excludeUnused": false, "includeProxies": proxies}),
+            )
+            .unwrap()["resultBytes"]
+                .as_u64()
+                .unwrap()
+        };
+        assert_eq!(plan(&mut s, true) - plan(&mut s, false), std::fs::metadata(&proxy).unwrap().len(), "only the ordinary no-origin proxy is collected");
+    }
 }
 
 #[test]

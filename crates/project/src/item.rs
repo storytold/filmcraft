@@ -131,7 +131,7 @@ impl FileStamp {
     }
 }
 
-/// Ordered size and modification-time fingerprint of an image sequence's frame slots.
+/// A fingerprint of an image sequence's ordered frame slots. The record field names its version.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct ImageSequenceStamp(#[serde(with = "hex")] pub u64);
@@ -154,13 +154,22 @@ pub struct FileRecord {
     /// file wouldn't open).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub identity: Option<MediaIdentity>,
-    /// An image sequence's frame slots at the time its first frame was read. Absent for a
-    /// single file, an older record, or when any present frame could not be stamped.
+    /// Legacy sequence fingerprint. Retained when reading and saving old records, but the
+    /// digest lacks the selected filenames and cannot establish proxy freshness.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sequence_stamp: Option<ImageSequenceStamp>,
+    /// Complete ordered slot states, selected relative basenames, sizes and modification times.
+    /// Absent for a single file or when a present sequence frame could not be stamped.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sequence_stamp_v2: Option<ImageSequenceStamp>,
 }
 
 impl FileRecord {
+    /// Current sequence proof, if the record carries one version and that version is current.
+    pub fn current_sequence_stamp(&self) -> Option<ImageSequenceStamp> {
+        self.sequence_stamp_v2.filter(|_| self.sequence_stamp.is_none())
+    }
+
     /// Whether the two records prove that `now` holds the bytes this record describes: both
     /// identities are known and equal, and so are both stamps where both are known, wherever the
     /// two files are. Anything short of that is no proof:
@@ -170,14 +179,15 @@ impl FileRecord {
     ///   MiB, so a file written over in the middle keeps it, and a copy, a hard link or a moved
     ///   file carries that edit along under another name;
     /// - **an identity unknown** on either side;
-    /// - **a differing sequence observation**, even when its first frame stayed the same.
+    /// - **a differing or legacy sequence observation**, even when its first frame stayed the same.
     ///
     /// So a copy that didn't keep its modification time (`cp` without `-p`) is no proof either. The
-    /// file's name plays no part: a link or a move changes it, not the bytes.
+    /// absolute path plays no part: a directory move can preserve the original and its slots.
     pub fn describes(&self, now: &FileRecord) -> bool {
         let same_identity = matches!((self.identity, now.identity), (Some(then), Some(now)) if then == now);
         let written_over = matches!((self.stamp, now.stamp), (Some(then), Some(now)) if then != now);
-        same_identity && !written_over && self.sequence_stamp == now.sequence_stamp
+        let same_sequence = self.sequence_stamp.is_none() && now.sequence_stamp.is_none() && self.sequence_stamp_v2 == now.sequence_stamp_v2;
+        same_identity && !written_over && same_sequence
     }
 }
 
@@ -241,20 +251,20 @@ impl MediaClip {
             return Some(Cow::Borrowed(read));
         }
         let MediaRef::File { path } = &self.media else { return None };
-        Some(Cow::Owned(FileRecord { file: path.clone(), stamp: None, identity: self.identity, sequence_stamp: None }))
+        Some(Cow::Owned(FileRecord { file: path.clone(), stamp: None, identity: self.identity, sequence_stamp: None, sequence_stamp_v2: None }))
     }
     /// Whether the attached proxy is stale: the records don't prove it was made from the file the
     /// item records now ([`FileRecord::describes`]), so its pictures may not be the ones export
     /// renders. Decided from the project alone; nothing is read. An older proxy without any
-    /// provenance stays usable for a single file. A sequence needs proof of all its frame slots,
-    /// so a sequence proxy recorded with only the first frame is stale.
+    /// provenance stays usable for a single file. A sequence needs current proof of all its
+    /// frame slots, including the chosen name in each present slot.
     pub fn proxy_is_stale(&self) -> bool {
         if self.proxy.is_none() {
             return false;
         }
         let is_sequence = self.info.kind == filmcraft_media::MediaKind::ImageSequence;
         let Some(origin) = &self.proxy_made_from else { return is_sequence };
-        (is_sequence && origin.sequence_stamp.is_none()) || !self.original().is_some_and(|now| origin.describes(&now))
+        (is_sequence && origin.current_sequence_stamp().is_none()) || !self.original().is_some_and(|now| origin.describes(&now))
     }
     /// Attach `proxy`, made from `origin` (None: not known).
     pub fn attach_proxy(&mut self, proxy: MediaRef, origin: Option<FileRecord>) {

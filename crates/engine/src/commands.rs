@@ -1081,6 +1081,7 @@ pub fn import_bytes(s: &mut Session, path: &str, bytes: std::sync::Arc<[u8]>, bi
         stamp: None,
         identity: Some(crate::relink::identity_of_bytes(&bytes)),
         sequence_stamp: None,
+        sequence_stamp_v2: None,
     };
     let src = s.media.open_bytes(&name, bytes)?;
     import_source(s, path, name, src, record, bin)

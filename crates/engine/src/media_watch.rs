@@ -93,7 +93,7 @@ enum SequenceLook {
 
 impl SequenceLook {
     fn proves(self, record: &FileRecord) -> bool {
-        matches!(self, Self::Observed(sequence, first) if first == record.stamp && sequence.complete_stamp() == record.sequence_stamp)
+        matches!(self, Self::Observed(sequence, first) if first == record.stamp && sequence.complete_stamp() == record.current_sequence_stamp())
     }
 }
 
@@ -323,7 +323,10 @@ fn due_reads(p: &Project, pool: &MediaPool, services: &dyn Services, items: &[It
         {
             continue;
         }
-        due.insert(path.clone(), Due { path, file, stat: FileRecord { file: spelled, stamp: now, identity: None, sequence_stamp: None } });
+        due.insert(
+            path.clone(),
+            Due { path, file, stat: FileRecord { file: spelled, stamp: now, identity: None, sequence_stamp: None, sequence_stamp_v2: None } },
+        );
     }
     due.into_values().collect()
 }
@@ -488,9 +491,12 @@ impl Session {
                         if items.iter().any(|(id, media)| match look {
                             SequenceLook::Observed(slots, _) => {
                                 !seen.installed_sequences.get(id).is_some_and(|installed| installed.slots == slots && installed.info == media.info)
-                                    || media.last_read.as_ref().is_some_and(|read| read.sequence_stamp != slots.complete_stamp())
+                                    || media
+                                        .last_read
+                                        .as_ref()
+                                        .is_some_and(|read| read.sequence_stamp.is_some() || read.sequence_stamp_v2 != slots.complete_stamp())
                             }
-                            SequenceLook::Unavailable(_) => media.last_read.as_ref().is_some_and(|read| read.sequence_stamp.is_some()),
+                            SequenceLook::Unavailable(_) => media.last_read.as_ref().is_some_and(|read| read.current_sequence_stamp().is_some()),
                             SequenceLook::Missing => false,
                         }) {
                             changed.insert(path.clone(), Observation::Sequence(check));
@@ -576,7 +582,13 @@ impl Session {
                 }
                 Err(_) => {
                     failed.insert(path.clone());
-                    let record = FileRecord { file: crate::doc_path::spelled_out(&file), stamp: observed.first_stamp(), identity: None, sequence_stamp: None };
+                    let record = FileRecord {
+                        file: crate::doc_path::spelled_out(&file),
+                        stamp: observed.first_stamp(),
+                        identity: None,
+                        sequence_stamp: None,
+                        sequence_stamp_v2: None,
+                    };
                     if path.sequence {
                         // The source did not open. A successful earlier scan alone cannot
                         // reconfirm a proxy or become the baseline of that source.
@@ -716,7 +728,7 @@ impl Session {
             // A delayed verification cannot supply complete proof contradicted by a newer
             // look. Until the first look, the normal awaited-read rules still apply.
             if path.sequence
-                && read.sequence_stamp.is_some()
+                && read.current_sequence_stamp().is_some()
                 && let Made::Asked(asked) = made
                 && self
                     .media_stamps
@@ -724,7 +736,7 @@ impl Session {
                     .and_then(|seen| seen.sequence_check)
                     .is_some_and(|check| check.read_requests >= asked && !check.look.proves(&read))
             {
-                read.sequence_stamp = None;
+                read.sequence_stamp_v2 = None;
             }
             let Entry::Occupied(mut awaited) = self.pending_reads.awaited.entry(path) else { continue };
             let record = awaited.get().record.clone();

@@ -100,6 +100,11 @@ fn untimed(read: &FileRecord) -> Option<&'static str> {
 /// from that file but the read can't prove a copy unchanged ([`untimed`]), and `Err(None)` where
 /// it wasn't, or the file can't be read.
 fn read_before_copy(m: &MediaClip, file: &str, services: &dyn crate::Services) -> std::result::Result<Option<FileRecord>, Option<&'static str>> {
+    // Collect Files copies only the first frame. It cannot carry a proxy for the entire
+    // sequence, even if an older attachment has no recorded origin.
+    if m.info.kind == MediaKind::ImageSequence {
+        return Err(None);
+    }
     let Some(origin) = &m.proxy_made_from else { return Ok(None) };
     let pre = crate::media_pool::read_record(file, services, Identify::IfReadable).map_err(|_| None)?;
     if !origin.describes(&pre) {

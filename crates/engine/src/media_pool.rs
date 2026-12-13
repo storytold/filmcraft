@@ -127,7 +127,7 @@ impl Input {
             Identify::Required => Some(identity.map_err(io_error)?),
             Identify::IfReadable => identity.ok(),
         };
-        Ok(FileRecord { file: self.file.clone(), stamp, identity, sequence_stamp: None })
+        Ok(FileRecord { file: self.file.clone(), stamp, identity, sequence_stamp: None, sequence_stamp_v2: None })
     }
 
     /// All of these bytes, refusing a file longer than `max` or than memory addresses.
@@ -388,35 +388,41 @@ impl ImageSequenceObservation {
     }
 }
 
-/// Observe the exact frame slots used by the sequence loader, including those after a frame
-/// whose metadata is unavailable. Preserve the saved fingerprint for completely stamped sequences.
+/// Observe the exact slots used by the sequence loader, including those after an unstamped
+/// frame. Use relative basenames, preserving case so a same-metadata alternate is distinguishable.
 pub(crate) fn observe_image_sequence(frames: &[Option<String>], first: Option<FileStamp>, services: &dyn Services) -> Option<ImageSequenceObservation> {
     if frames.is_empty() {
         return None;
     }
-    let mut fingerprint = 0;
+    use crate::relink::fingerprint;
+    let mut digest = 0;
     let mut complete = first.is_some();
     for (index, frame) in frames.iter().enumerate() {
-        fingerprint = match frame {
-            None => crate::relink::fingerprint(fingerprint, &[], &[]),
-            Some(path) => match if index == 0 { first } else { services.file_stamp(path).ok().flatten() } {
-                Some(stamp) => crate::relink::fingerprint(fingerprint, &stamp.size.to_le_bytes(), &stamp.modified.to_le_bytes()),
-                None => {
-                    complete = false;
-                    // A listed frame without a stamp is distinct from a gap and a stamped frame.
-                    crate::relink::fingerprint(fingerprint, &[1], &[])
-                }
-            },
+        let Some(path) = frame else {
+            digest = fingerprint(digest, &[0], &[]);
+            continue;
         };
+        let name = path.rsplit(['/', '\\']).next().unwrap_or(path).as_bytes();
+        let stamp = if index == 0 { first } else { services.file_stamp(path).ok().flatten() };
+        match stamp {
+            Some(stamp) => {
+                digest = fingerprint(digest, &[1], name);
+                digest = fingerprint(digest, &stamp.size.to_le_bytes(), &stamp.modified.to_le_bytes());
+            }
+            None => {
+                complete = false;
+                digest = fingerprint(digest, &[2], name);
+            }
+        }
     }
-    Some(ImageSequenceObservation { fingerprint, complete })
+    Some(ImageSequenceObservation { fingerprint: digest, complete })
 }
 
 /// Verify a saved sequence proxy's provenance without opening a decoder.
 pub(crate) fn read_sequence_record(first: &str, services: &dyn Services) -> Result<FileRecord, MediaError> {
     let frames = image_sequence_frames(first, services)?;
     let mut record = read_record(first, services, Identify::IfReadable)?;
-    record.sequence_stamp = observe_image_sequence(&frames, record.stamp, services).and_then(ImageSequenceObservation::complete_stamp);
+    record.sequence_stamp_v2 = observe_image_sequence(&frames, record.stamp, services).and_then(ImageSequenceObservation::complete_stamp);
     Ok(record)
 }
 
@@ -434,7 +440,7 @@ pub(crate) fn open_observed_image_sequence(
     let max = if services.file_loader().is_none() { WHOLE_READ_MAX } else { u64::MAX };
     let (mut record, bytes) = (input.record(identify)?, input.whole(max)?);
     let observation = observe_image_sequence(&frames, record.stamp, services);
-    record.sequence_stamp = observation.and_then(ImageSequenceObservation::complete_stamp);
+    record.sequence_stamp_v2 = observation.and_then(ImageSequenceObservation::complete_stamp);
     #[cfg(test)]
     run_seam(&AFTER_SEQUENCE_READ);
     Ok((image_sequence_source(first, frames, services, rate, name, Some(bytes))?, record, observation))

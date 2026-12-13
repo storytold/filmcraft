@@ -654,7 +654,7 @@ pub(crate) fn unchanged_since_start(p: &Project, out: &JobOutput, started: &[(It
     let Some((clip, now, _)) = media_path(p, out.item) else { return false };
     now == *path
         && clip.info.duration == *dur
-        && (clip.info.kind != filmcraft_media::MediaKind::ImageSequence || out.origin.sequence_stamp.is_some())
+        && (clip.info.kind != filmcraft_media::MediaKind::ImageSequence || out.origin.current_sequence_stamp().is_some())
         && clip.original().is_some_and(|record| out.origin.describes(&record))
 }
 
@@ -694,7 +694,7 @@ pub fn attach(s: &mut Session, pairs: &[(ItemId, String)], force: bool) -> Resul
 /// [`attach`] of `proxies`: each item, the proxy's file, and the job output it is when a job made
 /// it. A generated proxy is checked against the length of the copy it was encoded from, in place of
 /// the stored duration, and records what that copy read; one attached by hand records its item's
-/// record of its original.
+/// record of its original. A sequence without current proof can be attached but stays stale.
 fn attach_checked(s: &mut Session, proxies: &[(ItemId, &str, Option<&JobOutput>)], force: bool) -> Result<Value> {
     if !force {
         for (i, p, made) in proxies {
@@ -707,7 +707,8 @@ fn attach_checked(s: &mut Session, proxies: &[(ItemId, &str, Option<&JobOutput>)
         .iter()
         .map(|(i, _, made)| {
             let (clip, ..) = media_path(&s.project, *i).ok_or_else(|| bad("media.attachProxies", format!("item {} is not file media", i.0)))?;
-            Ok(made.map_or_else(|| clip.original().map(std::borrow::Cow::into_owned), |o| Some(o.origin.clone())))
+            let origin = made.map_or_else(|| clip.original().map(std::borrow::Cow::into_owned), |o| Some(o.origin.clone()));
+            Ok(origin.filter(|record| clip.info.kind != filmcraft_media::MediaKind::ImageSequence || record.current_sequence_stamp().is_some()))
         })
         .collect::<Result<Vec<_>>>()?;
     s.edit("Attach Proxies", |proj, _| {
