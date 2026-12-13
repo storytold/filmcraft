@@ -803,6 +803,7 @@ fn manual_sequence_attachment_without_current_proof_stays_stale_and_is_not_colle
     write_stamped_frame(ordinary.to_str().unwrap(), 10, 10);
     write_stamped_frame(proxy.to_str().unwrap(), 60, 20);
     let mut s = Session::default();
+    s.execute("file.newSequence", json!({"name": "Collect Files", "video": 1, "audio": 0})).unwrap();
     let sequence = item_of(&s.execute("file.importImageSequence", json!({"path": paths[0]})).unwrap());
     let still = item_of(&s.execute("file.import", json!({"paths": [ordinary]})).unwrap());
     let proxy_path = proxy.to_string_lossy().into_owned();
