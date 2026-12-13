@@ -40,8 +40,9 @@ include!(concat!(env!("OUT_DIR"), "/craft_fonts.rs"));
 mod craft_wasm_tests {
     use super::*;
 
-    /// The web build embeds the UI font, Noto Sans Thai and Noto Sans Devanagari, so those names
-    /// draw in a browser that has neither script (#3374, the Devanagari follow-up of #3702).
+    /// The web build embeds the UI font, Noto Sans Thai, Noto Sans Devanagari and Noto Sans Georgian,
+    /// so those names and the Georgian interface draw in a browser without those scripts (#3374,
+    /// the Devanagari follow-up of #3702).
     /// Skipped without craft-fonts.
     #[test]
     fn web_build_embeds_the_ui_font_and_the_script_fallbacks() {
@@ -52,12 +53,14 @@ mod craft_wasm_tests {
         assert!(CRAFT_WASM_FACES.contains(&("BIZ UDPGothic", "Regular")), "{CRAFT_WASM_FACES:?}");
         assert!(CRAFT_WASM_FACES.contains(&("Noto Sans Thai", "Regular")), "{CRAFT_WASM_FACES:?}");
         assert!(CRAFT_WASM_FACES.contains(&("Noto Sans Devanagari", "Regular")), "{CRAFT_WASM_FACES:?}");
+        assert!(CRAFT_WASM_FACES.contains(&("Noto Sans Georgian", "Regular")), "{CRAFT_WASM_FACES:?}");
         // every listed face is a real craft-fonts entry, and the script tag is the one install selects
         for (family, style) in CRAFT_WASM_FACES {
             assert!(CRAFT_FONTS.iter().any(|f| f.family == *family && f.style == *style), "{family} {style}");
         }
         assert!(CRAFT_FONTS.iter().any(|f| f.family == "Noto Sans Thai" && f.scripts.contains(&"Thai")));
         assert!(CRAFT_FONTS.iter().any(|f| f.family == "Noto Sans Devanagari" && f.scripts.contains(&"Deva")));
+        assert!(CRAFT_FONTS.iter().any(|f| f.family == "Noto Sans Georgian" && f.scripts.contains(&"Geor")));
     }
 }
 
