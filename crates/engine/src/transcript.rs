@@ -73,7 +73,7 @@ pub fn to_asr(t: Transcript) -> asr::Transcript {
 /// subclip's media item, where `transcript.generate` and `transcript.set` store it.
 pub fn sequence_words(s: &Session) -> Vec<SeqWord> {
     match s.active_sequence() {
-        Some(q) => tx::sequence_words(q, &s.project.transcripts, |item| media_item(s, item)),
+        Some(q) => tx::sequence_words_with_nested(q, &s.project.transcripts, |item| media_item(s, item), |item| s.project.sequence(item)),
         None => Vec::new(),
     }
 }
@@ -115,31 +115,43 @@ fn ids_p(p: &Value, k: &str) -> Option<Vec<ItemId>> {
     p.get(k).and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_u64).map(ItemId).collect())
 }
 
-/// Items to transcribe: `items` / `item`, else the Project panel selection, else the media of the
-/// active sequence's enabled audio clips. Subclips resolve to their media; duplicates are removed.
-fn targets(s: &Session, p: &Value) -> Vec<ItemId> {
-    let media = |raw: Vec<ItemId>| {
-        let mut out = Vec::new();
-        for i in raw {
-            if let Some(m) = media_item(s, i)
-                && !out.contains(&m)
-            {
-                out.push(m);
-            }
+fn push_media_target(s: &Session, id: ItemId, out: &mut Vec<ItemId>, seen_seqs: &mut HashSet<ItemId>, require_audio: bool) {
+    if let Some(m) = media_item(s, id) {
+        if (!require_audio || s.project.item(m).is_some_and(|it| it.has_audio())) && !out.contains(&m) {
+            out.push(m);
         }
-        out
-    };
-    if let Some(asked) = ids_p(p, "items").or_else(|| u64_p(p, "item").map(|i| vec![ItemId(i)])).filter(|asked| !asked.is_empty()) {
-        return media(asked);
+    } else if let Some(q) = s.project.sequence(id)
+        && seen_seqs.insert(id)
+    {
+        for it in q.audio_tracks.iter().flat_map(|t| t.items.iter()).filter(|it| it.enabled) {
+            push_media_target(s, it.item, out, seen_seqs, require_audio);
+        }
     }
-    // a selection with no media in it (the sequence, selected to open it) reads the open sequence, as no selection does
-    let selected = media(s.state.project_selection.clone());
-    if !selected.is_empty() {
-        return selected;
+}
+
+/// Items to transcribe: `items` / `item`, else the Project panel selection, else the media of the
+/// active sequence's enabled audio clips. Subclips and sequences (including nested sequences) resolve
+/// to their audio-clip media; duplicates are removed.
+fn targets(s: &Session, p: &Value) -> Vec<ItemId> {
+    let mut out = Vec::new();
+    let mut seen_seqs = HashSet::new();
+    if let Some(explicit) = ids_p(p, "items").or_else(|| u64_p(p, "item").map(|i| vec![ItemId(i)])).filter(|asked| !asked.is_empty()) {
+        for i in explicit {
+            push_media_target(s, i, &mut out, &mut seen_seqs, false);
+        }
+        return out;
     }
-    s.active_sequence()
-        .map(|q| media(q.audio_tracks.iter().flat_map(|t| t.items.iter()).filter(|it| it.enabled).map(|it| it.item).collect()))
-        .unwrap_or_default()
+    for i in &s.state.project_selection {
+        push_media_target(s, *i, &mut out, &mut seen_seqs, true);
+    }
+    if out.is_empty()
+        && let Some(q) = s.active_sequence()
+    {
+        for it in q.audio_tracks.iter().flat_map(|t| t.items.iter()).filter(|it| it.enabled) {
+            push_media_target(s, it.item, &mut out, &mut seen_seqs, true);
+        }
+    }
+    out
 }
 
 /// The longest media item `transcript.generate` reads. 6 hours of mono 16 kHz audio is about

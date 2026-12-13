@@ -69,7 +69,7 @@ fn show_tab(app: &mut FilmcraftApp) {
 /// model: asks to download it first. From `engine.execute` the command goes on to the engine, which says the model is
 /// missing.
 pub(crate) fn route(app: &mut FilmcraftApp, id: &str, params: &Value, menu: bool) -> Option<Result<Value, String>> {
-    if !menu || id != "transcript.generate" || !request(app, id, params.clone()) {
+    if !menu || id != "transcript.generate" || params.get("dialog").and_then(Value::as_bool) == Some(true) || !request(app, id, params.clone()) {
         return None;
     }
     let model = app.ui.speech_download.as_ref().map(|d| d.model.clone());
