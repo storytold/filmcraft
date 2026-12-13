@@ -3472,7 +3472,9 @@
 	Main (8-bit; Main 10 for HDR sequences)	Main (8 bitar; Main 10 för HDR-sekvenser)
 	Encoder	Kodare
 	Hardware (H.265 has no software encoder)	Hårdvara (H.265 saknar programvarukodare)
-	Hardware (AV1 has no software encoder)	Hårdvara (AV1 saknar programvarukodare)
+	Software AV1	Software AV1
+	Hardware (software AV1 fallback)	Hardware (software AV1 fallback)
+	Software AV1 supports up to 4096 pixels per dimension and 2304 superblocks.	Software AV1 supports up to 4096 pixels per dimension and 2304 superblocks.
 	Text Properties	Textegenskaper
 	Text Box Height	Textrutans höjd
 	Paragraph Text	Stycketext
@@ -3625,7 +3627,6 @@
 	No matching text.	Ingen text matchar.
 	Set Playhead	Ställ in spelmarkören
 	H.265 (HEVC) needs a hardware encoder (NVENC on NVIDIA GPUs, VideoToolbox on macOS); none was found on this machine, and FilmCraft has no software H.265 encoder yet. Choose H.264 or ProRes instead.	H.265 (HEVC) kräver en hårdvarukodare (NVENC på NVIDIA-grafikkort, VideoToolbox på macOS). Ingen hittades på den här datorn, och FilmCraft har ännu ingen programvarukodare för H.265. Välj H.264 eller ProRes i stället.
-	AV1 needs a hardware encoder; none was found on this machine, and FilmCraft has no software AV1 encoder yet.	AV1 kräver en hårdvarukodare. Ingen hittades på den här datorn, och FilmCraft har ännu ingen programvarukodare för AV1.
 	Checking for updates…	Söker efter uppdateringar…
 	Could not check for updates:\n{error}	Det gick inte att söka efter uppdateringar:\n{error}
 	FilmCraft {version} is currently the newest version available.	FilmCraft {version} är den senaste tillgängliga versionen.

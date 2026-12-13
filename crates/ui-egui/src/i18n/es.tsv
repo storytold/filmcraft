@@ -3502,7 +3502,9 @@
 	Main (8-bit; Main 10 for HDR sequences)	Main (8 bits; Main 10 para secuencias HDR)
 	Encoder	Codificador
 	Hardware (H.265 has no software encoder)	Hardware (H.265 no tiene codificador por software)
-	Hardware (AV1 has no software encoder)	Hardware (AV1 no tiene codificador por software)
+	Software AV1	Software AV1
+	Hardware (software AV1 fallback)	Hardware (software AV1 fallback)
+	Software AV1 supports up to 4096 pixels per dimension and 2304 superblocks.	Software AV1 supports up to 4096 pixels per dimension and 2304 superblocks.
 	Text Properties	Propiedades de texto
 	Text Box Height	Altura del cuadro de texto
 	Paragraph Text	Texto de párrafo
@@ -3676,7 +3678,6 @@
 	Flash Cue Point	Punto de referencia Flash
 	Invalid duration: {error}	Duración no válida: {error}
 	H.265 (HEVC) needs a hardware encoder (NVENC on NVIDIA GPUs, VideoToolbox on macOS); none was found on this machine, and FilmCraft has no software H.265 encoder yet. Choose H.264 or ProRes instead.	H.265 (HEVC) necesita un codificador por hardware (NVENC en GPU NVIDIA, VideoToolbox en macOS); no se encontró ninguno en este equipo y FilmCraft aún no tiene un codificador H.265 por software. Elija H.264 o ProRes.
-	AV1 needs a hardware encoder; none was found on this machine, and FilmCraft has no software AV1 encoder yet.	AV1 necesita un codificador por hardware; no se encontró ninguno en este equipo y FilmCraft aún no tiene un codificador AV1 por software.
 	Enter a positive duration within the supported speed range.	Introduce una duración positiva dentro del rango de velocidad admitido.
 	Show Video Names	Mostrar nombres de vídeo
 	Show Audio Names	Mostrar nombres de audio

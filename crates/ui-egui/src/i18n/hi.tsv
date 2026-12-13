@@ -93,7 +93,9 @@
 	AV1 1920×1080, VBR 1 pass, 14 Mbps target, AAC 320 kbps	AV1 1920×1080, VBR 1 पास, 14 Mbps लक्ष्य, AAC 320 kbps
 	AV1 2160p 4K Ultra HD	AV1 2160p 4K अल्ट्रा HD
 	AV1 3840×2160, VBR 1 pass, 35 Mbps target, AAC 320 kbps	AV1 3840×2160, VBR 1 पास, 35 Mbps लक्ष्य, AAC 320 kbps
-	AV1 needs a hardware encoder; none was found on this machine, and FilmCraft has no software AV1 encoder yet.	AV1 को हार्डवेयर एन्कोडर चाहिए; इस मशीन पर कोई नहीं मिला, और FilmCraft में अभी सॉफ़्टवेयर AV1 एन्कोडर नहीं है।
+	Software AV1	Software AV1
+	Hardware (software AV1 fallback)	Hardware (software AV1 fallback)
+	Software AV1 supports up to 4096 pixels per dimension and 2304 superblocks.	Software AV1 supports up to 4096 pixels per dimension and 2304 superblocks.
 	About	के बारे में
 	About FilmCraft	FilmCraft के बारे में
 	Accent Color	एक्सेंट रंग
@@ -1494,7 +1496,6 @@
 	Hard Mix	सख़्त मिक्स
 	Hard Mono	सख़्त मोनो
 	Hard Sun	सख़्त सूरज
-	Hardware (AV1 has no software encoder)	हार्डवेयर (AV1 है नहीं सॉफ़्टवेयर एन्कोडर)
 	Hardware (H.265 has no software encoder)	हार्डवेयर (H.265 है नहीं सॉफ़्टवेयर एन्कोडर)
 	Hardware decoding	हार्डवेयर डिकोडिंग
 	Hardware decoding: Auto uses the system's video decoder (VideoToolbox on macOS, Media Foundation on Windows, VA-API for H.264 and HEVC on Linux) for the streams it supports, and FilmCraft's own decoder for everything else or if the hardware fails. Media that is already open keeps its decoder until it is reopened.	हार्डवेयर डिकोडिंग: ऑटो समर्थित स्ट्रीम के लिए सिस्टम का वीडियो डिकोडर इस्तेमाल करता है (macOS पर VideoToolbox, Windows पर Media Foundation, Linux पर H.264 और HEVC के लिए VA-API), और बाकी के लिए या हार्डवेयर विफल होने पर FilmCraft का अपना डिकोडर। पहले से खुला मीडिया दोबारा खोले जाने तक अपना डिकोडर रखता है।

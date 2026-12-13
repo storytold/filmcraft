@@ -3468,7 +3468,9 @@
 	Main (8-bit; Main 10 for HDR sequences)	Main (8-bit; Main 10 dla sekwencji HDR)
 	Encoder	Koder
 	Hardware (H.265 has no software encoder)	Sprzętowy (H.265 nie ma kodera programowego)
-	Hardware (AV1 has no software encoder)	Sprzętowy (AV1 nie ma kodera programowego)
+	Software AV1	Software AV1
+	Hardware (software AV1 fallback)	Hardware (software AV1 fallback)
+	Software AV1 supports up to 4096 pixels per dimension and 2304 superblocks.	Software AV1 supports up to 4096 pixels per dimension and 2304 superblocks.
 	Text Properties	Właściwości tekstu
 	Text Box Height	Wysokość pola tekstowego
 	Paragraph Text	Tekst akapitowy
@@ -3624,7 +3626,6 @@
 	No matching text.	Brak pasującego tekstu.
 	Set Playhead	Ustaw głowicę
 	H.265 (HEVC) needs a hardware encoder (NVENC on NVIDIA GPUs, VideoToolbox on macOS); none was found on this machine, and FilmCraft has no software H.265 encoder yet. Choose H.264 or ProRes instead.	H.265 (HEVC) wymaga sprzętowego kodera (NVENC na kartach NVIDIA, VideoToolbox w macOS); na tym komputerze nie znaleziono żadnego, a FilmCraft nie ma jeszcze programowego kodera H.265. Wybierz H.264 lub ProRes.
-	AV1 needs a hardware encoder; none was found on this machine, and FilmCraft has no software AV1 encoder yet.	AV1 wymaga sprzętowego kodera; na tym komputerze nie znaleziono żadnego, a FilmCraft nie ma jeszcze programowego kodera AV1.
 
 # Export: H.264 High 10 and all-intra (#1221).
 	High 10	High 10

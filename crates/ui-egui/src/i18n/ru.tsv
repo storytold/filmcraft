@@ -3469,7 +3469,9 @@
 	Main (8-bit; Main 10 for HDR sequences)	Основной (8 бит; Основной 10 для HDR-последовательностей)
 	Encoder	Кодировщик
 	Hardware (H.265 has no software encoder)	Аппаратный (у H.265 нет программного кодировщика)
-	Hardware (AV1 has no software encoder)	Аппаратный (у AV1 нет программного кодировщика)
+	Software AV1	Software AV1
+	Hardware (software AV1 fallback)	Hardware (software AV1 fallback)
+	Software AV1 supports up to 4096 pixels per dimension and 2304 superblocks.	Software AV1 supports up to 4096 pixels per dimension and 2304 superblocks.
 	Text Properties	Свойства текста
 	Text Box Height	Высота текстового поля
 	Paragraph Text	Текст абзаца
@@ -3672,7 +3674,6 @@
 # The strings the missing-translations report listed for ru (#1674).
 	1 frame ({seconds} s)	1 кадр ({seconds} с)
 	1/2	1/2
-	AV1 needs a hardware encoder; none was found on this machine, and FilmCraft has no software AV1 encoder yet.	Для AV1 требуется аппаратный кодировщик; на этом компьютере он не найден, а программного кодировщика AV1 в FilmCraft пока нет.
 	Add Track	Добавить дорожку
 	Audio Names	Имена аудио
 	Audio output failed: playing without sound (check Settings > Audio Hardware)	Ошибка аудиовыхода: воспроизведение без звука (проверьте Настройки > Аудиооборудование)
