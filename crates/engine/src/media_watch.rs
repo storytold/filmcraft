@@ -165,16 +165,30 @@ pub struct Seen {
 }
 
 impl Seen {
-    /// Whether the installed source info or proxy proof needs a new sequence open.
-    fn sequence_needs_reopen(&self, look: SequenceLook, items: &[(ItemId, &MediaClip)]) -> bool {
-        items.iter().any(|(id, media)| match look {
+    /// Record the sequence look and decide whether to reopen the source.
+    fn note_sequence_check(&mut self, check: SequenceCheck, items: &[(ItemId, &MediaClip)], project: &Project, retry_failed_sequences: bool) -> bool {
+        let look = check.look;
+        self.installed_sequences.retain(|id, _| project.items.contains_key(id));
+        if self.failed_sequence == Some(look) {
+            // Metadata still describes a failed open and cannot prove a proxy.
+            self.sequence_check = Some(SequenceCheck { look: SequenceLook::Unavailable(look.first_stamp()), ..check });
+            return retry_failed_sequences;
+        }
+
+        self.failed_sequence = None;
+        let reopen = items.iter().any(|(id, media)| match look {
             SequenceLook::Observed(slots, _) => {
                 !self.installed_sequences.get(id).is_some_and(|installed| installed.matches(slots, &media.info))
                     || media.last_read.as_ref().is_some_and(|read| read.sequence_stamp.is_some() || read.sequence_stamp_v2 != slots.complete_stamp())
             }
             SequenceLook::Unavailable(_) => media.last_read.as_ref().is_some_and(|read| read.current_sequence_stamp().is_some()),
             SequenceLook::Missing => false,
-        })
+        });
+        if matches!(look, SequenceLook::Unavailable(_)) {
+            self.installed_sequences.clear();
+        }
+        self.sequence_check = Some(check);
+        reopen
     }
 }
 
@@ -527,25 +541,10 @@ impl Session {
             let mut seen = before.remove(&path).unwrap_or_default();
             let stamp = match observation {
                 Some(Observation::Sequence(check)) => {
-                    let look = check.look;
-                    if let Some(items) = sequences.get(&path) {
-                        seen.installed_sequences.retain(|id, _| self.project.items.contains_key(id));
-                        if seen.failed_sequence == Some(look) {
-                            // Metadata still describes a failed open and cannot prove a proxy.
-                            seen.sequence_check = Some(SequenceCheck { look: SequenceLook::Unavailable(look.first_stamp()), ..check });
-                            if retry_failed_sequences {
-                                changed.insert(path.clone(), Observation::Sequence(check));
-                            }
-                        } else {
-                            seen.failed_sequence = None;
-                            if seen.sequence_needs_reopen(look, items) {
-                                changed.insert(path.clone(), Observation::Sequence(check));
-                            }
-                            if matches!(look, SequenceLook::Unavailable(_)) {
-                                seen.installed_sequences.clear();
-                            }
-                            seen.sequence_check = Some(check);
-                        }
+                    if let Some(items) = sequences.get(&path)
+                        && seen.note_sequence_check(check, items, &self.project, retry_failed_sequences)
+                    {
+                        changed.insert(path.clone(), Observation::Sequence(check));
                     }
                     None
                 }
