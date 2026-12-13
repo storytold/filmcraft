@@ -107,6 +107,13 @@ fn settings(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which) {
                 }
             });
         }
+        // keyed as the resolution submenus are, so the control channel opens it by name
+        let head = format!("{}.settings.cpuPreview", monitor_view::prefix(which));
+        Menu::submenu_row_keyed(ui, tl!("CPU Preview"), head, true, None, |ui, _| {
+            for (key, mode) in monitor_view::CPU_PREVIEW_NAMES {
+                view_row(app, ui, which, &format!("cpuPreview.{key}"), crate::i18n::t(mode.label()), view.cpu_preview == mode, false);
+            }
+        });
         view_row(app, ui, which, "highQualityPlayback", tl!("High Quality Playback"), view.high_quality, true);
         Divider::horizontal().show(ui);
         view_row(app, ui, which, "showRulers", tl!("Show Rulers"), view.show_rulers, true);
@@ -231,6 +238,7 @@ fn timecode(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which, strip: &Str
         .large()
         .automation_key(format!("{prefix}.timecode"))
         .show(ui);
+    super::time_display::menu(app, ui, &field.response, &format!("{prefix}.timecode"));
     if let Some(time) = field.edit.events.landed() {
         // Source's clock keeps its own anchor and would put the old time back: it stops first, as Source's other
         // seeks do

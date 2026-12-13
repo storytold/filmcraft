@@ -326,6 +326,59 @@ mod tests {
         assert_eq!(again.project, loaded.project, "assigned uids are stable across saves");
     }
 
+    /// A Warp Stabilizer analysis saved with its effect opens again unchanged, at the shared schema
+    /// version (the optional field needs no schema step of its own), and a file without it still opens.
+    #[test]
+    fn warp_stabilizer_analysis_round_trips_without_a_schema_step() {
+        use filmcraft_project::TrackMethod;
+        use filmcraft_project::effect::{StabilizerAnalysis, pack_steps};
+        use filmcraft_project::{ItemKind, SequenceSettings, TrackKind};
+        use filmcraft_time::{FrameRate, Tick, TimeRange};
+        let mut p = Project::new("Stabilized");
+        let rate = FrameRate::FPS_25;
+        let seq = p.new_sequence("Sequence 01", SequenceSettings::default(), 1, 1, None);
+        let graphic = p.add_item("Graphic", filmcraft_project::Label::Rose, ItemKind::Graphic { width: 1920, height: 1080, rate }, None);
+        let mut item = p.make_track_item(graphic, TrackKind::Video, Tick::ZERO, TimeRange::new(Tick::ZERO, rate.tick_of(100)), rate).unwrap();
+        let mut fx = filmcraft_project::find_effect("warp_stabilizer").expect("Warp Stabilizer is a built-in effect").instance();
+        let steps = pack_steps(&[[1.0, -2.0, 0.01, 0.0], [0.5, 0.25, -0.02, 0.001]]);
+        let analysis = StabilizerAnalysis {
+            clip: 42,
+            fps: 25.0,
+            width: 480,
+            height: 270,
+            method: TrackMethod::Position,
+            detailed: false,
+            identity: filmcraft_project::effect::steps_identity(&steps),
+            steps,
+        };
+        fx.analysis = Some(analysis.clone());
+        item.effects.push(fx);
+        p.sequence_mut(seq).unwrap().video_tracks[0].items = vec![item];
+        let bytes = encode(&p, false);
+        let loaded = decode(&bytes).expect("a project with an analysis opens");
+        assert_eq!(loaded.schema_version, SCHEMA_VERSION);
+        assert!(!loaded.migrated());
+        let fx = loaded.project.sequence(seq).unwrap().video_tracks[0].items[0].effects.iter().find(|e| e.effect == "warp_stabilizer").unwrap();
+        assert_eq!(fx.analysis.as_ref(), Some(&analysis));
+        // a file written without the field (an older build) opens with no analysis
+        let mut doc: Value = serde_json::from_slice(&bytes).unwrap();
+        assert!(serde_json::to_string(&doc).unwrap().contains("\"analysis\""), "the analysis is written with the effect");
+        fn strip(v: &mut Value) {
+            match v {
+                Value::Object(o) => {
+                    o.remove("analysis");
+                    o.values_mut().for_each(strip);
+                }
+                Value::Array(a) => a.iter_mut().for_each(strip),
+                _ => {}
+            }
+        }
+        strip(&mut doc);
+        let older = decode(&serde_json::to_vec(&doc).unwrap()).expect("a file without analyses opens");
+        let fx = older.project.sequence(seq).unwrap().video_tracks[0].items[0].effects.iter().find(|e| e.effect == "warp_stabilizer").unwrap();
+        assert!(fx.analysis.is_none());
+    }
+
     #[test]
     fn roundtrip_current() {
         let p = Project::new("Round Trip");

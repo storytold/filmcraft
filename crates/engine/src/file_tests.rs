@@ -135,6 +135,111 @@ fn new_project_answers_with_its_name_and_revision() {
     assert_eq!(r["name"], "Untitled", "the default name");
 }
 
+/// `file.newProject` with a `path` starts a project that is saved there.
+#[test]
+fn new_project_with_a_path_starts_saved() {
+    let d = temp_dir("new-path");
+    let path = d.join("Trailer v1.2.fcproj").to_string_lossy().to_string();
+    let mut s = demo();
+    let r = s.execute("file.newProject", json!({"path": path, "name": "Ignored"})).unwrap();
+    assert_eq!((&r["name"], &r["path"]), (&json!("Trailer v1.2"), &json!(path)), "named after its file");
+    assert_eq!(s.path.as_deref(), Some(path.as_str()));
+    assert!(!s.is_dirty());
+    assert_eq!(s.project.sequences().count(), 0);
+    assert_eq!(s.prefs.general.recent_projects, std::slice::from_ref(&path));
+    // The file opens as the project it made.
+    let made = s.project.clone();
+    s.execute("file.newBin", json!({"name": "Footage"})).unwrap();
+    s.execute("file.save", json!({})).unwrap();
+    s.execute("file.newProject", json!({})).unwrap();
+    assert!(s.path.is_none());
+    s.execute("file.open", json!({"path": path})).unwrap();
+    assert_eq!((s.project.name.as_str(), s.project.root.children.len()), (made.name.as_str(), made.root.children.len() + 1));
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// A `path` that is taken or has no folder keeps the open project and what is on disk.
+#[test]
+fn new_project_at_a_path_it_cannot_use_changes_nothing() {
+    let (mut s, d) = snapshot_session("new-refused");
+    s.execute("file.openDemoProject", json!({})).unwrap();
+    s.execute("sequence.addEdit", json!({"seconds": 1.0})).unwrap();
+    let taken = d.join("taken.fcproj");
+    std::fs::write(&taken, b"keep me").unwrap();
+    std::fs::create_dir_all(d.join("folder.fcproj")).unwrap();
+    let before = (s.document_epoch, s.revision);
+    for (path, why) in [(taken.clone(), "already exists"), (d.join("folder.fcproj"), "already exists"), (d.join("missing/new.fcproj"), "no folder")] {
+        for force in [false, true] {
+            let e = s.execute("file.newProject", json!({"path": path, "force": force})).unwrap_err().to_string();
+            assert!(e.contains(why), "{e}");
+            assert_eq!(((s.document_epoch, s.revision), s.project.name.as_str()), (before, DEMO));
+            assert!(s.is_dirty() && s.path.is_none());
+        }
+    }
+    assert_eq!(std::fs::read(&taken).unwrap(), b"keep me");
+    assert!(!d.join("missing").exists(), "no folder is made");
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// The disk, with one folder that goes away as soon as it has been found to be there.
+struct GoneOnceListed(std::path::PathBuf);
+
+impl Services for GoneOnceListed {
+    fn read_file(&self, path: &str) -> std::io::Result<Vec<u8>> {
+        FsServices.read_file(path)
+    }
+    fn write_file(&self, path: &str, data: &[u8]) -> std::io::Result<()> {
+        FsServices.write_file(path, data)
+    }
+    fn write_file_new(&self, path: &str, data: &[u8]) -> std::io::Result<()> {
+        FsServices.write_file_new(path, data)
+    }
+    fn write_file_new_in_folder(&self, path: &str, data: &[u8]) -> std::io::Result<()> {
+        FsServices.write_file_new_in_folder(path, data)
+    }
+    fn file_size(&self, path: &str) -> std::io::Result<u64> {
+        FsServices.file_size(path)
+    }
+    fn list_dir(&self, dir: &str) -> Option<std::io::Result<Vec<String>>> {
+        let listed = FsServices.list_dir(dir);
+        if std::path::Path::new(dir) == self.0 {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+        listed
+    }
+}
+
+/// A folder that goes away between the check and the write isn't made again.
+#[test]
+fn new_project_in_a_folder_that_just_went_changes_nothing() {
+    let d = temp_dir("new-gone");
+    let folder = d.join("card");
+    std::fs::create_dir(&folder).unwrap();
+    let mut s = Session::new(std::sync::Arc::new(GoneOnceListed(folder.clone())));
+    s.execute("file.openDemoProject", json!({})).unwrap();
+    let before = (s.document_epoch, s.revision);
+    let e = s.execute("file.newProject", json!({"path": folder.join("new.fcproj"), "force": true})).unwrap_err().to_string();
+    assert!(e.contains("no folder") && e.contains("card"), "{e}");
+    assert_eq!(((s.document_epoch, s.revision), s.project.name.as_str()), (before, DEMO));
+    assert!(s.path.is_none() && !folder.exists(), "no folder is made");
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// An unsaved project's previews don't move into the folder of the project that replaces it.
+#[test]
+fn new_project_with_a_path_leaves_the_old_previews() {
+    let (mut s, d) = snapshot_session("new-previews");
+    let old = s.previews.dir().unwrap();
+    std::fs::create_dir_all(&old).unwrap();
+    let name = "0123456789abcdef0123456789abcdef-0-10.mov";
+    std::fs::write(old.join(name), b"preview").unwrap();
+    s.previews.set_dir(Some(old.clone()));
+    s.execute("file.newProject", json!({"path": d.join("new.fcproj")})).unwrap();
+    assert_ne!(s.previews.dir().unwrap(), old);
+    assert!(old.join(name).exists() && !s.previews.dir().unwrap().join(name).exists());
+    let _ = std::fs::remove_dir_all(&d);
+}
+
 /// Media paths are stored relative to the project file, so the project and the media beside it
 /// keep working when the folder moves to another drive, share or machine (#3067). Files from
 /// older builds hold absolute paths and open the same as before.
@@ -634,5 +739,66 @@ fn demo_open_lasts_until_another_project_or_a_file_replaces_the_demo() {
     s.execute("file.openDemoProject", json!({})).unwrap();
     s.execute("file.saveAs", json!({"path": d.join("cut.fcproj").to_string_lossy()})).unwrap();
     assert!(!s.demo_open(), "saved, it is that file's project");
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// A one-second silent mono WAV, a file any launch can be asked to open.
+fn silent_wav(dir: &std::path::Path) -> String {
+    let data = vec![0u8; 16_000];
+    let mut b = Vec::new();
+    b.extend_from_slice(b"RIFF");
+    b.extend_from_slice(&(36 + data.len() as u32).to_le_bytes());
+    b.extend_from_slice(b"WAVEfmt ");
+    for v in [16u32, 0x0001_0001, 8000, 16_000, 0x0010_0002] {
+        b.extend_from_slice(&v.to_le_bytes());
+    }
+    b.extend_from_slice(b"data");
+    b.extend_from_slice(&(data.len() as u32).to_le_bytes());
+    b.extend_from_slice(&data);
+    let path = dir.join("silence.wav");
+    std::fs::write(&path, b).unwrap();
+    path.to_string_lossy().to_string()
+}
+
+#[test]
+fn opening_a_file_at_launch_does_not_mark_the_project_edited() {
+    let wav = silent_wav(&temp_dir("startup-import"));
+    // a clean project (the demo, or an empty one) stays clean, with the file imported
+    for mut s in [demo(), Session::default()] {
+        assert!(!s.is_dirty());
+        let before = s.project.items.len();
+        s.import_startup_media(std::slice::from_ref(&wav)).unwrap();
+        assert!(s.project.items.len() > before, "the file is imported");
+        assert!(!s.is_dirty(), "opening a file just to look at it is not an edit");
+    }
+    // a project opened from a file has the import only in memory: closing still asks to save
+    let mut s = demo();
+    let saved = temp_dir("startup-import-saved").join("saved.fcproj").to_string_lossy().to_string();
+    s.execute("file.saveAs", json!({"path": saved})).unwrap();
+    assert!(!s.is_dirty());
+    s.import_startup_media(std::slice::from_ref(&wav)).unwrap();
+    assert!(s.is_dirty(), "the import is not in the saved file");
+    // unsaved changes stay unsaved, and a plain import is still an edit
+    let mut s = demo();
+    s.execute("sequence.addEdit", json!({"seconds": 1.0})).unwrap();
+    s.import_startup_media(std::slice::from_ref(&wav)).unwrap();
+    assert!(s.is_dirty());
+    let mut s = demo();
+    s.execute("file.import", json!({"paths": [wav]})).unwrap();
+    assert!(s.is_dirty());
+}
+
+/// The auto-save worker hears that the launch import left the project clean: it keeps no changed
+/// snapshot to journal, which a crash before the first poll would offer to recover.
+#[test]
+fn opening_a_file_at_launch_tells_auto_save_the_project_is_clean() {
+    let d = temp_dir("startup-import-autosave");
+    let wav = silent_wav(&d);
+    let mut s = Session::default();
+    s.start_autosave(crate::autosave::AutosaveConfig::new(d.join("data"))).unwrap();
+    s.import_startup_media(std::slice::from_ref(&wav)).unwrap();
+    let sent = s.persistence.as_ref().and_then(|p| p.last_sent.clone()).unwrap();
+    assert_eq!(sent.revision, sent.saved_revision, "the worker was last told the project is clean");
+    s.shutdown();
     let _ = std::fs::remove_dir_all(&d);
 }

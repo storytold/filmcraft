@@ -625,7 +625,7 @@ pub fn commit(s: &mut Session) -> Value {
         TrimKind::Trim => "Dynamic Trim",
     };
     // the step records the trim kind's id, whichever command commits it
-    s.history.undo.push((label.to_string(), d.before, Some(kind.history_origin().to_string())));
+    s.history.undo.push((label.to_string(), d.before, Some(kind.history_origin().to_string()), None));
     if s.history.undo.len() > s.history.limit {
         s.history.undo.remove(0);
     }
