@@ -741,9 +741,15 @@ mod tests {
             profile_present.push(r.bit()?);
             level_present.push(r.bit()?);
         }
-        for i in (0..max_sub).rev() {
-            if profile_present[i] == 1 {
+        // reserved_zero_2bits pairs fill up to eight sub-layers (none when max_sub == 0).
+        if max_sub > 0 {
+            for _ in max_sub..8 {
                 r.skip(2)?;
+            }
+        }
+        for i in 0..max_sub {
+            if profile_present[i] == 1 {
+                r.skip(88)?; // sub-layer profile_tier_level minus the level_idc byte
             }
             if level_present[i] == 1 {
                 r.skip(8)?;
@@ -766,7 +772,16 @@ mod tests {
         let sps = raise_sps_dpb(&unhex(SPS));
         let sps_count = Sps::parse(&filmcraft_bitstream::unescape_rbsp(sps.get(2..).unwrap())).unwrap().max_dec_pic_buffering;
         let floor = sps_dpb_values(&sps).and_then(|v| v.into_iter().max()).unwrap_or(4).max(4);
-        for fixture in [VPS, "40010c01ffff016000000300b000000300000300b72c0c000003000400000300f3a0"] {
+        // The Intel fixture has two sub-layers, so the walk must skip the reserved
+        // pairs and each present sub-layer profile (88 bits) to reach the values:
+        // the original signals [0, 0], and the raise must cover the SPS floor.
+        let ihd = unhex(VPS_IHD);
+        assert_eq!(
+            independent_vps_dpb(&filmcraft_bitstream::unescape_rbsp(ihd.get(2..).unwrap())),
+            Some(vec![0, 0]),
+            "independent walk reads the Intel VPS signalled values"
+        );
+        for fixture in [VPS, VPS_IHD, "40010c01ffff016000000300b000000300000300b72c0c000003000400000300f3a0"] {
             let vps = unhex(fixture);
             let raised = raise_vps_dpb(&vps, floor);
             let values = independent_vps_dpb(&filmcraft_bitstream::unescape_rbsp(raised.get(2..).unwrap())).expect("raised VPS walks independently");

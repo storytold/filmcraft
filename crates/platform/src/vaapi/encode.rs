@@ -138,6 +138,10 @@ pub struct VaEncoder {
     recon_next: usize,
     sets: ParamSets,
     hevc_config: Option<HevcConfig>,
+    /// A submitted picture failed to synchronise: the context is unusable, and further
+    /// pictures are rejected instead of retaining more buffers that nothing drains
+    /// until a sync succeeds or the encoder is dropped.
+    failed_sync: bool,
 }
 
 impl VaEncoder {
@@ -184,11 +188,18 @@ impl VaEncoder {
                 // trial below then fails on it).
                 node_cfg.rc = RcMode::Cqp;
             }
-            if !Self::trial_encodes(display, &node_cfg) {
+            if !Self::trial_encodes(display.node(), &node_cfg) {
                 why = format!("/dev/dri/renderD{}: cannot encode a trial picture", display.node());
                 continue;
             }
-            match EncSession::new_on_display(display.clone(), node_cfg.profile.va_profile(), node_cfg.rc.va_value(), node_cfg.profile.bits(), (w, h)) {
+            // The export session gets its own display handle on this node, never the
+            // cached shared one the decoder uses: encoder cleanup (which can stall in
+            // an untimed driver destroy on a background worker) then runs on a handle
+            // decoder setup never touches.
+            match Display::open_node(display.node())
+                .map(Arc::new)
+                .and_then(|d| EncSession::new_on_display(d, node_cfg.profile.va_profile(), node_cfg.rc.va_value(), node_cfg.profile.bits(), (w, h)))
+            {
                 Ok(session) => {
                     return Ok(Self {
                         session,
@@ -199,6 +210,7 @@ impl VaEncoder {
                         recon_next: 0,
                         sets: ParamSets::default(),
                         hevc_config: None,
+                        failed_sync: false,
                     });
                 }
                 Err(e) => {
@@ -210,12 +222,16 @@ impl VaEncoder {
         Err(why)
     }
 
-    /// Whether a minimal encoder for `cfg` on `display` encodes one small picture: the
-    /// per-node trial behind [`new`](Self::new)'s node selection.
-    fn trial_encodes(display: &Arc<Display>, cfg: &Config) -> bool {
+    /// Whether a minimal encoder for `cfg` on render node `node` encodes one small
+    /// picture: the per-node trial behind [`new`](Self::new)'s node selection. It runs
+    /// on its own fresh display handle (see [`new`](Self::new)).
+    fn trial_encodes(node: u32, cfg: &Config) -> bool {
         // 320x240, not a token size: some drivers refuse tiny encode surfaces.
         let (w, h) = (320u32, 240u32);
-        let Ok(session) = EncSession::new_on_display(display.clone(), cfg.profile.va_profile(), cfg.rc.va_value(), cfg.profile.bits(), (w, h)) else {
+        let Ok(display) = Display::open_node(node).map(Arc::new) else {
+            return false;
+        };
+        let Ok(session) = EncSession::new_on_display(display, cfg.profile.va_profile(), cfg.rc.va_value(), cfg.profile.bits(), (w, h)) else {
             return false;
         };
         let mut trial = Self {
@@ -227,6 +243,7 @@ impl VaEncoder {
             recon_next: 0,
             sets: ParamSets::default(),
             hevc_config: None,
+            failed_sync: false,
         };
         if cfg.profile.bits() == 8 {
             let rgba = vec![128u8; (w * h * 4) as usize];
@@ -255,6 +272,13 @@ impl VaEncoder {
         self.cfg.profile
     }
 
+    /// Reject further pictures once a submitted picture has failed to synchronise:
+    /// every retry would retain another coded buffer (and its parameter buffers) that
+    /// nothing drains, and the context state after a timeout is not trusted.
+    fn ensure_usable(failed_sync: bool) -> Result<(), String> {
+        if failed_sync { Err("VA-API encoder: a submitted picture failed to synchronise; this encoder is unusable".into()) } else { Ok(()) }
+    }
+
     /// Encode one biplanar picture (`sample_bytes` 1 for NV12, 2 for P010 rows) and return its
     /// packet: length-prefixed slice NAL units (parameter sets and access unit delimiters
     /// removed, into [`parameter_sets`](Self::parameter_sets)) and whether it is an IDR.
@@ -266,6 +290,7 @@ impl VaEncoder {
         chroma_stride: usize,
         sample_bytes: usize,
     ) -> Result<(Vec<u8>, bool), String> {
+        Self::ensure_usable(self.failed_sync)?;
         let idr = self.frame == 0 || self.since_idr >= self.cfg.keyint;
         let since = if idr { 0 } else { self.since_idr };
         self.session.write(luma, luma_stride, chroma, chroma_stride, sample_bytes)?;
@@ -276,6 +301,7 @@ impl VaEncoder {
     /// `vaPutImage`, so no colour conversion runs on the CPU. Returns the same packet as
     /// [`encode_biplanar`](Self::encode_biplanar).
     pub fn encode_rgba(&mut self, rgba: &[u8], stride: usize) -> Result<(Vec<u8>, bool), String> {
+        Self::ensure_usable(self.failed_sync)?;
         if self.cfg.profile.bits() != 8 {
             return Err("RGBA pictures are 8-bit (use encode_biplanar for 10-bit)".into());
         }
@@ -320,6 +346,11 @@ impl VaEncoder {
         self.session.defer_destroy(coded);
         if synced.is_ok() {
             self.session.queue_pending_destroy();
+        } else if begun_ok {
+            // The picture was submitted but never synchronised: reject every later
+            // picture instead of retaining another undrained buffer set per call.
+            // (Failures before submission — buffer fills, begin — do not latch this.)
+            self.failed_sync = true;
         }
         let annexb = result?;
         let packet = packet_from_annexb(&annexb, self.cfg.profile.hevc(), &mut self.sets)?;
@@ -1375,6 +1406,13 @@ mod tests {
         // An SEI alone is not a picture, even though SEI rides along in a real packet.
         let sei_only = [0, 0, 0, 1, 0x06, 0x05, 0x01, 0x02];
         assert!(packet_from_annexb(&sei_only, false, &mut ParamSets::default()).is_err());
+    }
+
+    #[test]
+    fn a_failed_sync_latches_the_encoder_unusable() {
+        assert!(VaEncoder::ensure_usable(false).is_ok());
+        let err = VaEncoder::ensure_usable(true).unwrap_err();
+        assert!(err.contains("unusable"), "the rejection names the latch: {err}");
     }
 
     #[test]

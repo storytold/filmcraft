@@ -1211,12 +1211,23 @@ struct DeferredTeardown {
     rgba_image: Option<VAImage>,
 }
 
-/// Teardowns queued for the cleanup worker. Ownership stays here until a worker thread
-/// runs them, so a failed thread spawn retains them for the next attempt instead of
-/// dropping the IDs.
-static DEFERRED_TEARDOWNS: std::sync::Mutex<Vec<DeferredTeardown>> = std::sync::Mutex::new(Vec::new());
-static DEFERRED_TEARDOWNS_CV: std::sync::Condvar = std::sync::Condvar::new();
-static CLEANUP_WORKER_STARTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// One render node's cleanup queue: its worker's sender (once spawned) and the
+/// teardowns retained while no worker could be started. Ownership stays in `retained`
+/// until a worker runs an item, so a failed spawn never drops the IDs.
+struct DisplayCleanup {
+    tx: Option<std::sync::mpsc::Sender<DeferredTeardown>>,
+    retained: Vec<DeferredTeardown>,
+}
+
+/// Cleanup workers, one per render node. A stalled destroy on one node's display then
+/// blocks only that node's reclamation — another node keeps freeing its buffers —
+/// while FIFO order within a node still destroys a session's buffers before its
+/// context. Workers are daemon threads for the life of the process (a handful of
+/// render nodes at most); the map lock is held across each spawn attempt, so a
+/// concurrent deferral always sees the spawn result and can retry a transient
+/// failure itself instead of skipping its own attempt.
+static CLEANUP_WORKERS: std::sync::LazyLock<Mutex<std::collections::HashMap<u32, DisplayCleanup>>> =
+    std::sync::LazyLock::new(|| Mutex::new(std::collections::HashMap::new()));
 
 fn run_teardown(mut item: DeferredTeardown) {
     let (api, dpy) = (item.display.api, item.display.dpy);
@@ -1247,36 +1258,48 @@ fn run_teardown(mut item: DeferredTeardown) {
     }
 }
 
-/// Queue a teardown for the cleanup worker, starting the worker if needed. Bounded: a
-/// mutex push, a notify, and at most one spawn attempt. If the spawn fails the item stays
-/// queued (ownership retained) and the next deferral retries.
+/// Queue a teardown for its node's cleanup worker, starting that worker if needed.
+/// Bounded: the map lock, at most one spawn attempt, and channel sends. If the spawn
+/// fails the item stays retained (ownership kept) and the next deferral to this node
+/// retries; the lock is held across the attempt, so no concurrent deferral can miss
+/// a failed start.
 fn defer_teardown(item: DeferredTeardown) {
-    {
-        let mut queue = DEFERRED_TEARDOWNS.lock().unwrap_or_else(|e| e.into_inner());
-        queue.push(item);
+    let node = item.display.node();
+    let mut workers = CLEANUP_WORKERS.lock().unwrap_or_else(|e| e.into_inner());
+    let entry = workers.entry(node).or_insert(DisplayCleanup { tx: None, retained: Vec::new() });
+    if entry.tx.is_none() {
+        let (tx, rx) = std::sync::mpsc::channel::<DeferredTeardown>();
+        match std::thread::Builder::new().name(format!("vaapi-cleanup-{node}")).spawn(move || {
+            while let Ok(item) = rx.recv() {
+                run_teardown(item);
+            }
+        }) {
+            Ok(_) => entry.tx = Some(tx),
+            Err(_) => {
+                entry.retained.push(item);
+                return;
+            }
+        }
     }
-    DEFERRED_TEARDOWNS_CV.notify_one();
-    if !CLEANUP_WORKER_STARTED.swap(true, std::sync::atomic::Ordering::SeqCst)
-        && std::thread::Builder::new()
-            .name("vaapi-buffer-cleanup".into())
-            .spawn(|| {
-                loop {
-                    let item = {
-                        let mut queue = DEFERRED_TEARDOWNS.lock().unwrap_or_else(|e| e.into_inner());
-                        loop {
-                            if !queue.is_empty() {
-                                break queue.remove(0);
-                            }
-                            queue = DEFERRED_TEARDOWNS_CV.wait(queue).unwrap_or_else(|e| e.into_inner());
-                        }
-                    };
-                    run_teardown(item);
-                }
-            })
-            .is_err()
-    {
-        CLEANUP_WORKER_STARTED.store(false, std::sync::atomic::Ordering::SeqCst);
+    // Send everything retained while no worker ran (oldest first), then this item. A
+    // broken channel (the worker thread died) retains the failed item and everything
+    // behind it for the next spawn retry instead of dropping the IDs.
+    let mut pending: std::collections::VecDeque<DeferredTeardown> = entry.retained.drain(..).collect();
+    pending.push_back(item);
+    let Some(tx) = entry.tx.take() else {
+        // Unreachable after the spawn check above; retain rather than drop, anyway.
+        entry.retained.extend(pending);
+        return;
+    };
+    while let Some(it) = pending.pop_front() {
+        if let Err(e) = tx.send(it) {
+            let mut rest = vec![e.0];
+            rest.extend(pending);
+            entry.retained = rest;
+            return;
+        }
     }
+    entry.tx = Some(tx);
 }
 
 impl Drop for EncSession {
