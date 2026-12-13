@@ -724,11 +724,22 @@ mod tests {
         struct FakeFetcher {
             bytes: Vec<u8>,
             requested: Mutex<Vec<&'static str>>,
+            pending: Mutex<Vec<FetchDone>>,
+        }
+        impl FakeFetcher {
+            fn deliver_all(&self) {
+                let pending = std::mem::take(&mut *self.pending.lock().expect("lock pending"));
+                for done in pending {
+                    done(Ok(self.bytes.clone()));
+                }
+            }
         }
         impl FontFetcher for FakeFetcher {
             fn fetch(&self, url: &'static str, _integrity: &'static str, done: FetchDone) {
                 self.requested.lock().expect("lock requested").push(url);
-                done(Ok(self.bytes.clone()));
+                // Queue completion instead of calling `done` synchronously inside `font_for`, where
+                // egui holds its fonts lock (the browser's fetch resolves asynchronously between frames).
+                self.pending.lock().expect("lock pending").push(done);
             }
             fn now(&self) -> f64 {
                 0.0
@@ -739,7 +750,7 @@ mod tests {
         }
 
         let no_system: Arc<dyn egui::FontProvider> = Arc::new(|_: &egui::FallbackRequest<'_>| -> Option<egui::FontInsert> { None });
-        let fetcher = Arc::new(FakeFetcher { bytes, requested: Mutex::new(Vec::new()) });
+        let fetcher = Arc::new(FakeFetcher { bytes, requested: Mutex::new(Vec::new()), pending: Mutex::new(Vec::new()) });
         let source = FontSource { craft: &[], served, system: Some(no_system), fetcher: Some(Arc::clone(&fetcher) as Arc<dyn FontFetcher>) };
 
         // First verify the stack maps Hindi characters to the served Devanagari face.
@@ -747,11 +758,14 @@ mod tests {
         let downloads = stack.downloads_for(&FontRef::proportional(), 'न');
         assert!(downloads.iter().any(|f| f.url == URL), "expected {URL} in {downloads:?}");
 
-        // Then verify installing with the fetcher downloads and renders all of "नमस्ते दुनिया".
+        // Then verify installing with the fetcher queues the download and renders all of
+        // "नमस्ते दुनिया" once delivered between frames.
         let ctx = egui::Context::default();
         source.fonts(&I18nScripts, "en").install(&ctx);
-        let undrawn = undrawn(&ctx, HINDI);
+        let _ = undrawn(&ctx, HINDI);
         assert!(fetcher.requested.lock().expect("lock requested").contains(&URL), "expected {URL} to be fetched");
+        fetcher.deliver_all();
+        let undrawn = undrawn(&ctx, HINDI);
         assert!(undrawn.is_empty(), "undrawn: {undrawn:?}");
     }
 
