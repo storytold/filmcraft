@@ -166,41 +166,46 @@ impl VaEncoder {
             cfg.level = Some(cfg.level.unwrap_or(0).max(required));
         }
         let cfg = Config { qp: cfg.qp.min(51), keyint: cfg.keyint.max(1), ..cfg };
-        // Try each render node in turn, and keep the first that creates a session *and*
-        // encodes a trial picture: a driver that opens a context it cannot encode on must
-        // not shadow a later node that can.
+        // Try each render node in turn, and keep the first that encodes a trial picture: a
+        // driver that opens a context it cannot encode on must not shadow a later node that
+        // can. The trial runs before the export session is created, so a failed trial leaves
+        // only its own (off-caller-thread) teardown behind — no second session on this
+        // display exists yet whose synchronous destruction could wait on the driver mutex
+        // the cleanup holds.
         let mut why = "no VA-API display".to_string();
         for display in all_displays() {
-            let mut session = match EncSession::new_on_display(display.clone(), cfg.profile.va_profile(), cfg.rc.va_value(), cfg.profile.bits(), (w, h)) {
-                Ok(s) => s,
-                Err(e) => {
-                    why = format!("/dev/dri/renderD{}: {e}", display.node());
-                    continue;
-                }
-            };
             let mut node_cfg = cfg.clone();
-            if node_cfg.rc != RcMode::Cqp && session.vendor().contains("Intel") {
+            if node_cfg.rc != RcMode::Cqp && display.vendor().contains("Intel") {
                 // Intel's media driver corrupts sample values in CBR/VBR encode (measured on HEVC:
                 // solid gray encodes to magenta, primaries shift; CQP is exact at both sizes, and
                 // Mesa radeonsi is correct in every mode). Encode Intel in CQP at the requested QP
                 // instead: bitrate targeting is lost, the picture is not. If that session cannot
-                // be made, this node is unusable rather than silently corrupting colours.
-                match EncSession::new_on_display(display.clone(), node_cfg.profile.va_profile(), RcMode::Cqp.va_value(), node_cfg.profile.bits(), (w, h)) {
-                    Ok(cqp) => {
-                        session = cqp;
-                        node_cfg.rc = RcMode::Cqp;
-                    }
-                    Err(e) => {
-                        why = format!("/dev/dri/renderD{}: Intel CQP session: {e}", display.node());
-                        continue;
-                    }
-                }
+                // be made, this node is unusable rather than silently corrupting colours (the
+                // trial below then fails on it).
+                node_cfg.rc = RcMode::Cqp;
             }
             if !Self::trial_encodes(display, &node_cfg) {
                 why = format!("/dev/dri/renderD{}: cannot encode a trial picture", display.node());
                 continue;
             }
-            return Ok(Self { session, cfg: node_cfg, frame: 0, since_idr: 0, prev: None, recon_next: 0, sets: ParamSets::default(), hevc_config: None });
+            match EncSession::new_on_display(display.clone(), node_cfg.profile.va_profile(), node_cfg.rc.va_value(), node_cfg.profile.bits(), (w, h)) {
+                Ok(session) => {
+                    return Ok(Self {
+                        session,
+                        cfg: node_cfg,
+                        frame: 0,
+                        since_idr: 0,
+                        prev: None,
+                        recon_next: 0,
+                        sets: ParamSets::default(),
+                        hevc_config: None,
+                    });
+                }
+                Err(e) => {
+                    why = format!("/dev/dri/renderD{}: {e}", display.node());
+                    continue;
+                }
+            }
         }
         Err(why)
     }
