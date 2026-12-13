@@ -53,6 +53,17 @@ fn transcribing_runs_in_the_background_with_progress_and_cancel() {
     // the click returns at once: the panel shows the progress while it runs
     assert!(d.has("text.transcribing.progress"), "the progress shows");
     assert!(d.app().session.project.transcripts.is_empty());
+    // The panel receives the source separately from the step it translates.
+    let mut stage = None;
+    for _ in 0..200 {
+        stage = d.app().session.transcribe_jobs.first().and_then(|job| job.stage());
+        if stage.as_ref().is_some_and(|(_, step)| step == "Transcribing") {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(matches!(stage, Some((name, step)) if !name.is_empty() && step == "Transcribing"));
+    d.frames(1);
     // Cancel stops it, and nothing is stored
     d.click("text.transcribing.cancel");
     for _ in 0..200 {

@@ -948,7 +948,7 @@ fn generate(s: &mut Session, p: &Value) -> Result<Value> {
     // panic reaches the caller as it always did
     if bool_p(p, "wait").unwrap_or(true) {
         let t = t.load().map_err(EngineError::Other)?;
-        let (fresh, failed) = run_transcription(&work, t.as_ref(), &opts, &filmcraft_export::Progress::default())?;
+        let (fresh, failed) = run_transcription(&work, t.as_ref(), &opts, &filmcraft_export::Progress::default(), |_, _| {})?;
         for (item, e) in failed {
             skipped.push(item);
             unreadable.push(e);
@@ -970,23 +970,32 @@ fn generate(s: &mut Session, p: &Value) -> Result<Value> {
     let (prog, res, out) = (job.progress.clone(), job.result.clone(), results.clone());
     let id = job.id;
     let reused = !done.is_empty();
-    s.transcribe_jobs.push(PendingTranscribe { job: id, epoch: s.document_epoch, results, bases: done_bases, cached: done, cache, keys });
+    let stage = Arc::new(std::sync::Mutex::new(None));
+    s.transcribe_jobs.push(PendingTranscribe { stage: stage.clone(), job: id, epoch: s.document_epoch, results, bases: done_bases, cached: done, cache, keys });
     crate::narration::spawn(s, job, false, "filmcraft-transcribe", move || {
         let t0 = web_time::Instant::now();
         // the model loads here, in the job: a failure ends the job with its reason
         *lock(&prog.status) = "Loading the speech model".into();
-        let r = t.load().and_then(|t| run_transcription(&work, t.as_ref(), &opts, &prog).map_err(|e| e.to_string())).and_then(|(fresh, failed)| {
-            if fresh.is_empty() && !reused {
-                return Err(failed.first().map_or_else(|| none_msg.to_string(), |(_, e)| e.clone()));
-            }
-            let words: usize = fresh.iter().map(|d| d.transcript.words.len()).sum();
-            *lock(&out) = Some(fresh);
-            Ok(match failed.as_slice() {
-                [] => format!("Transcribed {words} word(s)"),
-                [(_, e)] => format!("Transcribed {words} word(s); {e}"),
-                [(_, e), ..] => format!("Transcribed {words} word(s); the audio of {} clips could not be read ({e}, …)", failed.len()),
+        let r = t
+            .load()
+            .and_then(|t| {
+                run_transcription(&work, t.as_ref(), &opts, &prog, |name, step| {
+                    *lock(&stage) = Some((name.to_owned(), step.to_owned()));
+                })
+                .map_err(|e| e.to_string())
             })
-        });
+            .and_then(|(fresh, failed)| {
+                if fresh.is_empty() && !reused {
+                    return Err(failed.first().map_or_else(|| none_msg.to_string(), |(_, e)| e.clone()));
+                }
+                let words: usize = fresh.iter().map(|d| d.transcript.words.len()).sum();
+                *lock(&out) = Some(fresh);
+                Ok(match failed.as_slice() {
+                    [] => format!("Transcribed {words} word(s)"),
+                    [(_, e)] => format!("Transcribed {words} word(s); {e}"),
+                    [(_, e), ..] => format!("Transcribed {words} word(s); the audio of {} clips could not be read ({e}, …)", failed.len()),
+                })
+            });
         crate::narration::finish(&prog, &res, r, t0);
     })?;
     Ok(json!({"job": id, "skipped": skipped, "cached": cached, "errors": unreadable}))
@@ -1006,6 +1015,8 @@ struct Recognised {
     /// Its saved parts ([`crate::transcript_long`]), removed once the transcript is stored.
     stores: Vec<crate::transcript_long::Store>,
 }
+
+type PendingStage = Arc<std::sync::Mutex<Option<(String, String)>>>;
 
 type PendingResults = Arc<std::sync::Mutex<Option<Vec<Recognised>>>>;
 
@@ -1099,6 +1110,7 @@ fn store_in_cache(s: &Session, dir: Option<&std::path::Path>, keys: &[(ItemId, c
 
 /// A background transcription whose transcripts are stored when it finishes ([`poll`]).
 pub struct PendingTranscribe {
+    stage: PendingStage,
     pub job: u64,
     /// `Session::document_epoch` when it started: another project opened meanwhile gets nothing.
     epoch: u64,
@@ -1111,6 +1123,14 @@ pub struct PendingTranscribe {
     keys: Vec<(ItemId, crate::transcript_cache::Key)>,
 }
 
+impl PendingTranscribe {
+    /// Source name and recogniser step for the UI, kept separate for translation.
+    /// No source has started while the model loads.
+    pub fn stage(&self) -> Option<(String, String)> {
+        lock(&self.stage).clone()
+    }
+}
+
 /// Transcribe every clip of `work` in turn, reporting progress and stopping on cancel. Returns the
 /// transcripts, and the items whose audio could not be read with the reason ([`read_audio`]).
 fn run_transcription(
@@ -1118,6 +1138,7 @@ fn run_transcription(
     t: &dyn Transcriber,
     opts: &Options,
     prog: &filmcraft_export::Progress,
+    mut stage: impl FnMut(&str, &str),
 ) -> Result<(Vec<Recognised>, Vec<(u64, String)>)> {
     use std::sync::atomic::Ordering;
     let mut done = Vec::new();
@@ -1134,11 +1155,13 @@ fn run_transcription(
                 return Err(stopped());
             }
             let name = if count == 1 { w.source.name.clone() } else { format!("{} ({}/{count})", w.source.name, n + 1) };
+            stage(&name, "reading the audio");
             *lock(&prog.status) = format!("Reading the audio of {name}");
             let mut progress = |f: f32, what: &str| {
                 let f = if f.is_finite() { f.clamp(0.0, 1.0) } else { 0.0 };
                 let fraction = (n as f64 + f64::from(f)) / count as f64;
                 prog.done.store(base + (fraction * PROGRESS_STEPS as f64) as u64, Ordering::Relaxed);
+                stage(&name, what);
                 *lock(&prog.status) = format!("{name}: {what}");
                 !stop()
             };
@@ -1984,7 +2007,7 @@ mod tests {
                     basis: Basis { media: None, revision: 0, transcript: None, transcript_revision: 0 },
                     key: None,
                 };
-                let r = run_transcription(&[work], &recogniser, &craft_asr::transcribe::Options::default(), &progress);
+                let r = run_transcription(&[work], &recogniser, &craft_asr::transcribe::Options::default(), &progress, |_, _| {});
                 assert!(r.is_err_and(|e| e.to_string().contains("stopped")), "{mode:?}, {seconds} s");
                 assert_eq!(src.reads.load(Ordering::SeqCst), 1, "no further read ({mode:?}, {seconds} s)");
                 assert_eq!(recogniser.0.load(Ordering::SeqCst), 0, "no recognition ({mode:?}, {seconds} s)");

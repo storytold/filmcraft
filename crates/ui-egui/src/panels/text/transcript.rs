@@ -44,7 +44,24 @@ fn transcribing(app: &mut FilmcraftApp, ui: &mut egui::Ui, id: u64) {
     use std::sync::atomic::Ordering;
     let Some(job) = app.session.jobs.iter().find(|j| j.id == id) else { return };
     let (done, total) = (job.progress.done.load(Ordering::Relaxed), job.progress.total.load(Ordering::Relaxed));
-    let status = job.progress.status.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
+    let status = match app.session.transcribe_jobs.iter().find(|pending| pending.job == id).and_then(|pending| pending.stage()) {
+        None => tl!("Loading the speech model").to_owned(),
+        Some((name, step)) if step == "reading the audio" => tlf!("Reading the audio of {name}", name),
+        Some((name, step)) => {
+            let action = match step.as_str() {
+                "Analysing audio" => tl!("Analysing audio"),
+                "Labelling speakers" => tl!("Labelling speakers"),
+                "Done" => tl!("Done"),
+                "Transcribing" => tl!("Transcribing"),
+                other => other,
+            };
+            if let Some(percent) = step.strip_prefix("Transcribing ").and_then(|s| s.strip_suffix('%')) {
+                tlf!("{name}: Transcribing {percent}%", name, percent)
+            } else {
+                tlf!("{name}: {action}", name, action)
+            }
+        }
+    };
     let stopping = job.progress.cancel.load(Ordering::Relaxed);
     let fraction = if total > 0 { (done as f32 / total as f32).clamp(0.0, 1.0) } else { 0.0 };
     let shown = Notice::new(Tone::Neutral, status)
