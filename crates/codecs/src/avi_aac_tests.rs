@@ -76,6 +76,22 @@ fn aac_chunks_play_as_their_access_units() {
     }
 }
 
+/// ADTS frames after an empty or damaged first chunk name the stream's configuration: it plays,
+/// all but the bad chunk and the next one's overlap with it exactly as the units back to back.
+#[test]
+fn adts_frames_are_found_past_a_bad_first_chunk() {
+    let (asc, units) = aac(48_000);
+    let want = continuous(&asc, 48_000, &units);
+    for (case, first) in [("empty", Vec::new()), ("damaged", vec![0xA5; 300])] {
+        let mut chunks = adts(&asc, &units);
+        chunks[0] = first;
+        let src = avi(0xFF, 48_000, 2, &[], &chunks);
+        assert_eq!(described(&src), ("AAC".into(), 48_000, 2), "{case} first chunk");
+        let got = src.audio(0, want[0].len(), 48_000).unwrap().channels;
+        assert!(got.iter().zip(&want).all(|(g, w)| g[2 * 1024..] == w[2 * 1024..]), "{case} first chunk");
+    }
+}
+
 /// HE-AAC plays at its output rate, twice its core's, each access unit 2048 samples there.
 #[test]
 fn he_aac_plays_at_its_output_rate() {

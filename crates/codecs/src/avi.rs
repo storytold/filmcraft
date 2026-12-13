@@ -263,8 +263,8 @@ fn audio_codec(file: &AviFile, bytes: &crate::Src, s: usize, st: &Stream, w: &Wa
 /// stereo). craft-media hands on the fields of a WAVE_FORMAT_EXTENSIBLE or HEAACWAVEINFO header
 /// ahead of the configuration, and those can read as another configuration, which decodes to noise.
 fn aac_codec(file: &AviFile, bytes: &crate::Src, s: usize, st: &Stream, config: &[u8], w: &WaveFormat) -> crate::Result<Option<(ACodec, String)>> {
-    // the first chunks tell ADTS frames from raw access units, and HE-AAC with implicit
-    // signalling from AAC-LC
+    // the first chunks tell ADTS frames from raw access units (an empty or damaged chunk before
+    // the first frame hides none), and HE-AAC with implicit signalling from AAC-LC
     let mut units = Vec::new();
     for (k, c) in st.chunks.iter().enumerate().take(8) {
         match file.read_chunk_range(bytes, s, k, 0, (c.size as usize).min(crate::audio::MAX_AAC_PROBE_UNIT)) {
@@ -274,7 +274,7 @@ fn aac_codec(file: &AviFile, bytes: &crate::Src, s: usize, st: &Stream, config: 
             Err(_) => {}
         }
     }
-    let framed = units.first().and_then(|u| adts_split(u)).map(|(asc, _)| asc);
+    let framed = units.iter().find_map(|u| adts_split(u)).map(|(asc, _)| asc);
     let adts = framed.is_some();
     let asc = framed.unwrap_or_else(|| config.to_vec());
     let payloads = units.iter().filter_map(|u| if adts { adts_split(u).map(|(_, p)| p) } else { Some(u.as_slice()) });
