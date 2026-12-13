@@ -1663,6 +1663,11 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// What the test sources say they are: a 16×8 picture with no sound of its own.
+    fn matte_info() -> MediaInfo {
+        GeneratorSource::new(filmcraft_media::Generator::ColorMatte { color: [0.0; 4] }, 16, 8, Default::default(), filmcraft_time::Tick(100)).info().clone()
+    }
+
     /// A file whose first frame decodes and whose later frames need a decoder FilmCraft lacks.
     struct PartlyDecodable(MediaInfo);
     impl MediaSource for PartlyDecodable {
@@ -1685,14 +1690,11 @@ mod tests {
     /// item says why; decodable frames, damaged ones and the sound are left alone.
     #[test]
     fn undecodable_frames_show_the_unreadable_slate() {
-        let info = GeneratorSource::new(filmcraft_media::Generator::ColorMatte { color: [0.0; 4] }, 16, 8, Default::default(), filmcraft_time::Tick(100))
-            .info()
-            .clone();
         let pool = MediaPool::default();
         let item = ItemId(1);
-        pool.insert_file(item, "/media/cam/a.mov", Arc::new(PartlyDecodable(info)));
+        pool.insert_file(item, "/media/cam/a.mov", Arc::new(PartlyDecodable(matte_info())));
         let src = pool.cached(item).unwrap();
-        let at = |t| src.video_frame(FrameRequest { time: filmcraft_time::Tick(t), scale: 1.0 });
+        let at = |t| frame_at(&src, t);
         assert_eq!(at(0).unwrap().to_rgba8(), vec![7; 16]);
         assert!(matches!(at(1), Err(MediaError::Decode(_))));
         assert!(pool.offline_status(item).is_none(), "nothing unsupported yet");
@@ -1744,14 +1746,15 @@ mod tests {
     }
 
     fn flaky() -> (MediaPool, ItemId, Arc<Flaky>) {
-        let info = GeneratorSource::new(filmcraft_media::Generator::ColorMatte { color: [0.0; 4] }, 16, 8, Default::default(), filmcraft_time::Tick(100))
-            .info()
-            .clone();
-        (MediaPool::default(), ItemId(1), Arc::new(Flaky(info, Default::default())))
+        (MediaPool::default(), ItemId(1), Arc::new(Flaky(matte_info(), Default::default())))
     }
 
     fn frame(src: &SharedSource) -> filmcraft_media::Result<Arc<VideoFrame>> {
-        src.video_frame(FrameRequest { time: filmcraft_time::Tick(0), scale: 1.0 })
+        frame_at(src, 0)
+    }
+
+    fn frame_at(src: &SharedSource, t: i64) -> filmcraft_media::Result<Arc<VideoFrame>> {
+        src.video_frame(FrameRequest { time: filmcraft_time::Tick(t), scale: 1.0 })
     }
 
     fn is_slate(r: &filmcraft_media::Result<Arc<VideoFrame>>, name: &str) -> bool {
