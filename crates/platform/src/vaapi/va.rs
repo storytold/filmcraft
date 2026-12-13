@@ -1178,15 +1178,28 @@ impl EncSession {
         }
     }
 
-    /// Destroy every retained coded buffer (called after a successful sync).
-    pub fn drain_pending_destroy(&self) {
+    /// Hand every retained buffer to the cleanup worker for destruction (called after a
+    /// successful sync, when their encodings are known complete). Destroying them here
+    /// would still be an untimed driver call on the caller thread — it can wait on the
+    /// driver mutex a concurrent cleanup holds — so the worker destroys them instead;
+    /// `vaDestroyBuffer` needs only the display, which the queued item retains.
+    pub fn queue_pending_destroy(&self) {
         let pending: Vec<ffi::VABufferID> = match self.pending_destroy.lock() {
             Ok(mut pending) => pending.drain(..).collect(),
             Err(_) => Vec::new(),
         };
-        for id in pending {
-            self.destroy_buffer(id);
+        if pending.is_empty() {
+            return;
         }
+        defer_teardown(DeferredTeardown {
+            display: self.display.clone(),
+            buffers: pending,
+            context: ffi::VA_INVALID_ID,
+            surfaces: Vec::new(),
+            config: ffi::VA_INVALID_ID,
+            image: None,
+            rgba_image: None,
+        });
     }
 
     /// The coded bitstream of `coded` (after [`sync_coded`](Self::sync_coded)) as Annex B
