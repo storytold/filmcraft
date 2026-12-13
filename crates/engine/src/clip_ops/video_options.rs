@@ -166,8 +166,28 @@ fn deinterlace_opened(s: &Session, item: &TrackItem) -> Option<filmcraft_media::
 /// The notes to show for the Deinterlace instance `effect_index` of `item` in the active sequence
 /// ([`filmcraft_render::deinterlace::instance_notes`], with the opened original when it is needed).
 pub fn deinterlace_instance_notes(s: &Session, item: &TrackItem, effect_index: usize) -> Vec<filmcraft_render::deinterlace::Note> {
+    instance_notes_with(s, item, effect_index, deinterlace_opened(s, item))
+}
+
+/// [`deinterlace_instance_notes`] from an original that is already open: never opens a file, for the
+/// Effect Controls, which are drawn on the UI thread. Until the viewer or a render has opened the
+/// original, the notes are those without the media's field order.
+pub fn deinterlace_instance_notes_cached(s: &Session, item: &TrackItem, effect_index: usize) -> Vec<filmcraft_render::deinterlace::Note> {
+    // the pool caches an original under the media an item resolves to (a subclip's parent)
+    let opened = filmcraft_render::deinterlace::needs_opened_info(&s.project, item)
+        .then(|| s.project.resolve_media(item.item).and_then(|(media, _, _)| s.media.cached(media)))
+        .flatten();
+    instance_notes_with(s, item, effect_index, opened)
+}
+
+fn instance_notes_with(
+    s: &Session,
+    item: &TrackItem,
+    effect_index: usize,
+    opened: Option<filmcraft_media::SharedSource>,
+) -> Vec<filmcraft_render::deinterlace::Note> {
     let Some(q) = s.active_sequence() else { return Vec::new() };
-    filmcraft_render::deinterlace::instance_notes(&s.project, q, item, effect_index, deinterlace_opened(s, item).as_ref().map(|o| o.info()))
+    filmcraft_render::deinterlace::instance_notes(&s.project, q, item, effect_index, opened.as_ref().map(|o| o.info()))
 }
 
 /// What the deinterlacing source stage does for `clip` in the active sequence, for the results of the

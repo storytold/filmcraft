@@ -431,23 +431,26 @@ fn field_options_report_what_the_stage_does() {
     assert!(notes(&r).is_empty(), "{:?}", notes(&r));
 }
 
+/// A source that reports `info` in place of its inner source's, which it plays.
+struct Reporting(filmcraft_media::MediaInfo, filmcraft_media::SharedSource);
+
+impl filmcraft_media::MediaSource for Reporting {
+    fn info(&self) -> &filmcraft_media::MediaInfo {
+        &self.0
+    }
+    fn video_frame(&self, req: filmcraft_media::FrameRequest) -> filmcraft_media::Result<std::sync::Arc<filmcraft_frame::VideoFrame>> {
+        self.1.video_frame(req)
+    }
+    fn audio(&self, start: i64, frames: usize, rate: u32) -> filmcraft_media::Result<filmcraft_frame::AudioBuffer> {
+        self.1.audio(start, frames, rate)
+    }
+}
+
 /// A project saved before field orders were recorded has none; the file still says it. The status
 /// asks the file (and only for Auto with nothing recorded), so the order isn't guessed.
 #[test]
 fn field_options_status_asks_the_file_when_the_project_records_no_order() {
-    use filmcraft_media::{FieldOrder, FrameRequest, MediaInfo, MediaSource, SharedSource};
-    struct Reporting(MediaInfo, SharedSource);
-    impl MediaSource for Reporting {
-        fn info(&self) -> &MediaInfo {
-            &self.0
-        }
-        fn video_frame(&self, req: FrameRequest) -> filmcraft_media::Result<std::sync::Arc<filmcraft_frame::VideoFrame>> {
-            self.1.video_frame(req)
-        }
-        fn audio(&self, start: i64, frames: usize, rate: u32) -> filmcraft_media::Result<filmcraft_frame::AudioBuffer> {
-            self.1.audio(start, frames, rate)
-        }
-    }
+    use filmcraft_media::FieldOrder;
     let mut s = demo();
     let clip = first_v1_clip(&s);
     s.execute("timeline.select", json!({"clips": [clip]})).unwrap();
@@ -490,4 +493,35 @@ fn a_mask_cannot_be_added_to_deinterlace() {
     let err = s.execute("masks.add", json!({"clip": clip, "effect": "deinterlace", "shape": "ellipse"})).unwrap_err();
     assert!(err.to_string().contains("Deinterlace has no masks"), "{err}");
     assert_eq!(masks(&s), 0, "no mask was added");
+}
+
+/// The Effect Controls are drawn on the UI thread: their notes use the original only when it is
+/// already open, and never open a file to ask it for its field order.
+#[test]
+fn deinterlace_notes_for_the_effect_controls_open_nothing() {
+    use filmcraft_media::FieldOrder;
+    use filmcraft_render::deinterlace::{Field, Note};
+    let mut s = demo();
+    let clip = first_v1_clip(&s);
+    s.execute("effects.apply", json!({"clips": [clip], "effect": "Deinterlace"})).unwrap();
+    let item = s.active_sequence().unwrap().video_tracks[0].items[0].clone();
+    // a project saved before field orders were recorded: Auto, and the project records none
+    assert!(filmcraft_render::deinterlace::needs_opened_info(&s.project, &item));
+    let at = item.effects.iter().position(|e| e.effect == "deinterlace").expect("the effect");
+    // applying the effect asked the file (the commands do); forget it, as on a project just loaded
+    s.media.clear();
+    let opened = |s: &Session| s.media.cached(item.item).is_some();
+    assert!(!opened(&s));
+
+    let without = crate::clip_ops::deinterlace_instance_notes_cached(&s, &item, at);
+    assert!(!without.iter().any(|n| matches!(n, Note::OrderFromMedia(_) | Note::OrderFromMediaReversed { .. })), "{without:?}");
+    assert!(!opened(&s), "the notes for the Effect Controls opened the file");
+
+    let original = s.media.full_res_source(&s.project, item.item, &*s.services).unwrap();
+    let mut info = original.info().clone();
+    info.video.as_mut().unwrap().field_order = Some(FieldOrder::LowerFirst);
+    s.media.insert(item.item, std::sync::Arc::new(Reporting(info, original)));
+    let cached = crate::clip_ops::deinterlace_instance_notes_cached(&s, &item, at);
+    assert_eq!(cached, crate::clip_ops::deinterlace_instance_notes(&s, &item, at));
+    assert!(cached.contains(&Note::OrderFromMedia(Field::Lower)), "{cached:?}");
 }

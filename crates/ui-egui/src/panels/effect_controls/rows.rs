@@ -162,7 +162,7 @@ pub(crate) fn graph_key(clip: ClipId, idx: usize, pid: &str) -> String {
 /// What the Deinterlace instance `idx` of the clip `it` does (not nothing, so the user is told rather
 /// than left to guess).
 fn deinterlace_notes(app: &FilmcraftApp, it: &TrackItem, idx: usize) -> Vec<filmcraft_render::deinterlace::Note> {
-    filmcraft_engine::clip_ops::deinterlace_instance_notes(&app.session, it, idx)
+    filmcraft_engine::clip_ops::deinterlace_instance_notes_cached(&app.session, it, idx)
 }
 
 /// A note of Deinterlace's status, translated.
