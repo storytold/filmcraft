@@ -374,32 +374,49 @@ fn image_sequence_source(
     Ok(Arc::new(filmcraft_media::sequence::ImageSequenceSource::with_rate(name, frames, rate, loader)?))
 }
 
-/// Stamp the exact frame slots used by the sequence loader. Each gap consumes a slot. Stamping
-/// a present frame requires its size and time, so an unreadable stamp cannot prove a proxy
-/// current. The first frame's stamp comes from the same open as its recorded identity.
-pub(crate) fn image_sequence_stamp(
-    frames: &[Option<String>],
-    first: Option<FileStamp>,
-    services: &dyn Services,
-) -> Option<filmcraft_project::ImageSequenceStamp> {
+/// Ephemeral watcher state. An unstamped present frame still occupies a slot.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ImageSequenceObservation {
+    fingerprint: u64,
+    complete: bool,
+}
+
+impl ImageSequenceObservation {
+    /// Only a complete observation can be attached to a file record as proxy provenance.
+    pub(crate) fn complete_stamp(self) -> Option<filmcraft_project::ImageSequenceStamp> {
+        self.complete.then_some(filmcraft_project::ImageSequenceStamp(self.fingerprint))
+    }
+}
+
+/// Observe the exact frame slots used by the sequence loader, including those after a frame
+/// whose metadata is unavailable. Preserve the saved fingerprint for completely stamped sequences.
+pub(crate) fn observe_image_sequence(frames: &[Option<String>], first: Option<FileStamp>, services: &dyn Services) -> Option<ImageSequenceObservation> {
+    if frames.is_empty() {
+        return None;
+    }
     let mut fingerprint = 0;
+    let mut complete = first.is_some();
     for (index, frame) in frames.iter().enumerate() {
         fingerprint = match frame {
             None => crate::relink::fingerprint(fingerprint, &[], &[]),
-            Some(path) => {
-                let stamp = if index == 0 { first } else { services.file_stamp(path).ok().flatten() }?;
-                crate::relink::fingerprint(fingerprint, &stamp.size.to_le_bytes(), &stamp.modified.to_le_bytes())
-            }
+            Some(path) => match if index == 0 { first } else { services.file_stamp(path).ok().flatten() } {
+                Some(stamp) => crate::relink::fingerprint(fingerprint, &stamp.size.to_le_bytes(), &stamp.modified.to_le_bytes()),
+                None => {
+                    complete = false;
+                    // A listed frame without a stamp is distinct from a gap and a stamped frame.
+                    crate::relink::fingerprint(fingerprint, &[1], &[])
+                }
+            },
         };
     }
-    (first.is_some() && !frames.is_empty()).then_some(filmcraft_project::ImageSequenceStamp(fingerprint))
+    Some(ImageSequenceObservation { fingerprint, complete })
 }
 
 /// Verify a saved sequence proxy's provenance without opening a decoder.
 pub(crate) fn read_sequence_record(first: &str, services: &dyn Services) -> Result<FileRecord, MediaError> {
     let frames = image_sequence_frames(first, services)?;
     let mut record = read_record(first, services, Identify::IfReadable)?;
-    record.sequence_stamp = image_sequence_stamp(&frames, record.stamp, services);
+    record.sequence_stamp = observe_image_sequence(&frames, record.stamp, services).and_then(ImageSequenceObservation::complete_stamp);
     Ok(record)
 }
 
@@ -411,15 +428,16 @@ pub(crate) fn open_observed_image_sequence(
     rate: ImageSequenceRate,
     name: &str,
     identify: Identify,
-) -> Result<(SharedSource, FileRecord), MediaError> {
+) -> Result<(SharedSource, FileRecord, Option<ImageSequenceObservation>), MediaError> {
     // The first frame is decoded from the read the record describes (#5863).
     let input = Input::open(first, services)?;
     let max = if services.file_loader().is_none() { WHOLE_READ_MAX } else { u64::MAX };
     let (mut record, bytes) = (input.record(identify)?, input.whole(max)?);
-    record.sequence_stamp = image_sequence_stamp(&frames, record.stamp, services);
+    let observation = observe_image_sequence(&frames, record.stamp, services);
+    record.sequence_stamp = observation.and_then(ImageSequenceObservation::complete_stamp);
     #[cfg(test)]
     run_seam(&AFTER_SEQUENCE_READ);
-    Ok((image_sequence_source(first, frames, services, rate, name, Some(bytes))?, record))
+    Ok((image_sequence_source(first, frames, services, rate, name, Some(bytes))?, record, observation))
 }
 
 /// The rate media `m`, an image sequence, plays at. The stored native rate is the effective playback
@@ -994,7 +1012,8 @@ impl MediaPool {
     ) -> Result<(SharedSource, FileRecord), MediaError> {
         if m.info.kind == filmcraft_media::MediaKind::ImageSequence {
             let frames = image_sequence_frames(file, services)?;
-            return open_observed_image_sequence(file, frames, services, sequence_rate(m), name, identify);
+            let (source, record, _) = open_observed_image_sequence(file, frames, services, sequence_rate(m), name, identify)?;
+            return Ok((source, record));
         }
         self.open_file_recorded(file, services, identify)
     }

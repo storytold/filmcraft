@@ -2,14 +2,17 @@
 //! missing frames, the indeterminate media timebase, timeline placement and project reopen.
 
 use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, SystemTime};
 
 use filmcraft_media::{FrameRequest, MediaKind};
 use filmcraft_project::{ClipId, ItemId};
 use filmcraft_time::FrameRate;
 use serde_json::{Value, json};
 
-use crate::Session;
 use crate::media_test_util::tmp_dir;
+use crate::{FsServices, Services, Session};
 
 #[test]
 fn import_accepts_uppercase_extensions() {
@@ -178,7 +181,7 @@ fn a_later_sequence_frame_change_refreshes_the_original_and_stales_its_saved_pro
     let dir = tempfile::tempdir().unwrap();
     let paths = write_frames(dir.path(), "shot_", &[1, 2, 3], "bmp");
     let modified = |path| std::fs::metadata(path).unwrap().modified().unwrap();
-    let set_modified = |path, seconds| {
+    let set_modified = |path, seconds: u64| {
         let mtime = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000 + seconds);
         std::fs::File::options().write(true).open(path).unwrap().set_modified(mtime).unwrap();
     };
@@ -248,6 +251,175 @@ fn a_later_sequence_frame_change_refreshes_the_original_and_stales_its_saved_pro
     assert_eq!(media(&reopened, still).last_read.as_ref(), Some(&still_record));
     assert!(restored.proxy_is_stale());
     assert_eq!(red_at(&reopened, item, 2), 200);
+}
+
+/// Reads genuine generated frames but can withhold one listed frame's metadata.
+struct UnstampedFrame {
+    path: String,
+    unstamped: AtomicBool,
+}
+
+impl Services for UnstampedFrame {
+    fn read_file(&self, path: &str) -> std::io::Result<Vec<u8>> {
+        FsServices.read_file(path)
+    }
+
+    fn write_file(&self, path: &str, bytes: &[u8]) -> std::io::Result<()> {
+        FsServices.write_file(path, bytes)
+    }
+
+    fn file_size(&self, path: &str) -> std::io::Result<u64> {
+        FsServices.file_size(path)
+    }
+
+    fn file_stamp(&self, path: &str) -> std::io::Result<Option<filmcraft_project::FileStamp>> {
+        if Path::new(path) == Path::new(&self.path) && self.unstamped.load(Ordering::Relaxed) {
+            return Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, "synthetic unavailable frame stamp"));
+        }
+        FsServices.file_stamp(path)
+    }
+
+    fn reader(&self, path: &str) -> Option<std::io::Result<filmcraft_media::SharedReader>> {
+        FsServices.reader(path)
+    }
+
+    fn list_dir(&self, path: &str) -> Option<std::io::Result<Vec<String>>> {
+        FsServices.list_dir(path)
+    }
+
+    fn file_loader(&self) -> Option<filmcraft_media::sequence::FrameLoader> {
+        FsServices.file_loader()
+    }
+}
+
+fn write_stamped_frame(path: &str, red: u8, seconds: u64) {
+    image::RgbaImage::from_pixel(32, 18, image::Rgba([red, 99, 7, 255])).save(path).unwrap();
+    let time = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_100_000 + seconds);
+    std::fs::File::options().write(true).open(path).unwrap().set_modified(time).unwrap();
+}
+
+#[test]
+fn a_sequence_with_unreadable_metadata_refreshes_readable_frames() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = write_frames(dir.path(), "shot_", &[1, 2, 3], "bmp");
+    write_stamped_frame(&paths[2], 30, 20);
+    let saved_origin = crate::media_pool::read_sequence_record(&paths[0], &FsServices).unwrap();
+    assert!(saved_origin.sequence_stamp.is_some());
+
+    let services = Arc::new(UnstampedFrame { path: paths[1].clone(), unstamped: AtomicBool::new(true) });
+    let mut s = Session::new(services.clone());
+    s.execute("prefs.set", json!({"key": "media.enableProxies", "value": true})).unwrap();
+    let item = item_of(&s.execute("file.import", json!({"paths": [paths[0]], "imageSequence": true})).unwrap());
+    let media = |s: &Session| s.project.item(item).unwrap().as_media().unwrap().clone();
+    assert!(media(&s).last_read.unwrap().sequence_stamp.is_none(), "only complete provenance is recorded");
+    let (_, partial_copy) = s.media.open_copy(&s.project, item, &*s.services, s.media.last_change()).unwrap();
+    assert!(partial_copy.sequence_stamp.is_none(), "a proxy job cannot get partial provenance either");
+    let proxy_path = dir.path().join("proxy.png");
+    write_stamped_frame(proxy_path.to_str().unwrap(), 70, 5);
+    let proxy = filmcraft_project::MediaRef::File { path: proxy_path.to_string_lossy().into_owned() };
+    let mut partial = media(&s);
+    partial.attach_proxy(proxy.clone(), Some(partial_copy));
+    assert!(partial.proxy_is_stale(), "two incomplete records cannot prove a proxy current");
+    Arc::make_mut(&mut s.project).item_mut(item).unwrap().as_media_mut().unwrap().attach_proxy(proxy.clone(), Some(saved_origin));
+    assert!(s.media.use_proxies() && media(&s).proxy_is_stale());
+    assert_eq!(red_at(&s, item, 0), 10, "unproven proxy falls back to the original");
+    assert_eq!(red_at(&s, item, 2), 30, "load the original before the first watcher scan");
+
+    write_stamped_frame(&paths[2], 200, 30);
+    let refresh = |s: &mut Session| s.execute("media.refreshChanged", json!({})).unwrap()["refreshed"].clone();
+    assert_eq!(refresh(&mut s), json!([item.0]), "the import baseline includes the readable later frame");
+    assert_eq!(red_at(&s, item, 2), 200);
+    assert!(media(&s).last_read.unwrap().sequence_stamp.is_none());
+    assert_eq!(refresh(&mut s), json!([]), "an unchanged partial observation does not churn");
+
+    std::fs::remove_file(&paths[1]).unwrap();
+    assert_eq!(refresh(&mut s), json!([item.0]), "a missing frame differs from a listed frame without a stamp");
+    assert!(media(&s).last_read.unwrap().sequence_stamp.is_some(), "a known gap has complete provenance");
+    assert!(media(&s).proxy_is_stale());
+    assert_eq!(red_at(&s, item, 1), 10, "a gap holds the previous frame");
+
+    write_stamped_frame(&paths[1], 50, 40);
+    assert_eq!(refresh(&mut s), json!([item.0]), "a recreated frame is present even before its stamp is readable");
+    assert!(media(&s).last_read.unwrap().sequence_stamp.is_none());
+    assert_eq!(red_at(&s, item, 1), 50);
+    services.unstamped.store(false, Ordering::Relaxed);
+    assert_eq!(refresh(&mut s), json!([item.0]), "recovering the stamp changes the observation");
+    let complete = media(&s).last_read.unwrap();
+    assert!(complete.sequence_stamp.is_some());
+    assert_eq!(refresh(&mut s), json!([]));
+    Arc::make_mut(&mut s.project).item_mut(item).unwrap().as_media_mut().unwrap().attach_proxy(proxy, Some(complete));
+    assert!(!media(&s).proxy_is_stale());
+    assert_eq!(red_at(&s, item, 0), 70, "the proxy can play with matching complete provenance");
+}
+
+#[test]
+fn an_older_background_scan_cannot_replace_the_refreshed_partial_sequence_baseline() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = write_frames(dir.path(), "shot_", &[1, 2, 3], "bmp");
+    write_stamped_frame(&paths[2], 30, 20);
+    let services = Arc::new(UnstampedFrame { path: paths[1].clone(), unstamped: AtomicBool::new(true) });
+    let mut s = Session::new(services);
+    let item = item_of(&s.execute("file.import", json!({"paths": [paths[0]], "imageSequence": true})).unwrap());
+    let refresh = |s: &mut Session| s.execute("media.refreshChanged", json!({})).unwrap()["refreshed"].clone();
+    assert_eq!(refresh(&mut s), json!([]));
+
+    write_stamped_frame(&paths[2], 120, 30);
+    s.start_media_scan();
+    let scan = s.media_scan.as_ref().expect("background scan started");
+    let start = std::time::Instant::now();
+    while !scan.is_ready() {
+        assert!(start.elapsed() < Duration::from_secs(10), "background scan did not finish");
+        std::thread::yield_now();
+    }
+
+    write_stamped_frame(&paths[2], 130, 40);
+    assert_eq!(refresh(&mut s), json!([item.0]));
+    assert_eq!(s.poll_media_scan().unwrap().unwrap()["refreshed"], json!([]), "older sequence observations were superseded");
+    assert_eq!(red_at(&s, item, 2), 130, "keep the synchronously refreshed source");
+
+    write_stamped_frame(&paths[2], 120, 30);
+    assert_eq!(refresh(&mut s), json!([item.0]), "a real return to the older sequence state must still be seen");
+    assert_eq!(red_at(&s, item, 2), 120);
+    assert_eq!(refresh(&mut s), json!([]));
+}
+
+#[test]
+fn reopening_a_sequence_does_not_accept_older_proxy_proof_after_a_partial_look() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = write_frames(dir.path(), "shot_", &[1, 2, 3], "bmp");
+    let services = Arc::new(UnstampedFrame { path: paths[1].clone(), unstamped: AtomicBool::new(false) });
+    let mut s = Session::new(services.clone());
+    s.execute("prefs.set", json!({"key": "media.enableProxies", "value": true})).unwrap();
+    let item = item_of(&s.execute("file.import", json!({"paths": [paths[0]], "imageSequence": true})).unwrap());
+    let origin = s.project.item(item).unwrap().as_media().unwrap().last_read.clone().unwrap();
+    assert!(origin.sequence_stamp.is_some());
+    let proxy_path = dir.path().join("proxy.png");
+    write_stamped_frame(proxy_path.to_str().unwrap(), 70, 5);
+    let proxy = filmcraft_project::MediaRef::File { path: proxy_path.to_string_lossy().into_owned() };
+    Arc::make_mut(&mut s.project).item_mut(item).unwrap().as_media_mut().unwrap().attach_proxy(proxy, Some(origin.clone()));
+    assert_eq!(red_at(&s, item, 0), 70);
+    let saved = dir.path().join("complete-proxy.fcproj");
+    s.execute("file.saveAs", json!({"path": saved})).unwrap();
+
+    let mut reopened = Session::new(services.clone());
+    reopened.execute("prefs.set", json!({"key": "media.enableProxies", "value": true})).unwrap();
+    reopened.execute("file.open", json!({"path": saved})).unwrap();
+    assert!(!reopened.pending_reads.is_empty(), "reopen has a proxy provenance read to land");
+    let asked = reopened.pending_reads.asked.load(Ordering::Acquire);
+    let path = crate::media_watch::MediaPath::of(reopened.project.item(item).unwrap().as_media().unwrap()).unwrap();
+
+    services.unstamped.store(true, Ordering::Relaxed);
+    // Take a watcher look before polling any jobs. Then deliver the complete record the
+    // background read could have captured before the stamp error appeared.
+    assert_eq!(crate::media_watch::refresh_changed(&mut reopened, &json!({})).unwrap()["refreshed"], json!([]));
+    reopened.land_reads(vec![(path, origin.clone(), crate::media_watch::Made::Asked(asked))]);
+    let media = reopened.project.item(item).unwrap().as_media().unwrap();
+    assert_eq!(media.proxy_made_from.as_ref(), Some(&origin), "saved complete provenance is preserved");
+    assert!(media.last_read.as_ref().unwrap().sequence_stamp.is_none(), "reopening records no partial sequence stamp");
+    assert!(media.proxy_is_stale(), "the older complete read cannot make the proxy current");
+    assert_eq!(red_at(&reopened, item, 0), 10);
+    crate::proxies_tests::reads_landed(&mut reopened);
+    assert_eq!(reopened.execute("media.refreshChanged", json!({})).unwrap()["refreshed"], json!([]));
 }
 
 #[test]

@@ -1115,8 +1115,13 @@ fn import_image_sequence_at_rate(
         None => ImageSequenceRate::MetadataOr(crate::settings::timebase_rate(&s.prefs.media.indeterminate_timebase)),
     };
     let frame_count = frames.len();
-    let (src, record) = crate::media_pool::open_observed_image_sequence(path, frames, &*s.services, rate, &name, crate::media_pool::Identify::Required)?;
+    let (src, record, sequence) =
+        crate::media_pool::open_observed_image_sequence(path, frames, &*s.services, rate, &name, crate::media_pool::Identify::Required)?;
+    let first = record.stamp;
     let id = import_source(s, path, name, src, record, bin)?;
+    if let (Some(first), Some(sequence)) = (first, sequence) {
+        s.note_sequence_observation(id, first, sequence);
+    }
     Ok((id, frame_count, missing))
 }
 
