@@ -435,6 +435,8 @@ mod tests {
             let key = (ItemId(1), Tick(frame), THUMBNAIL_WIDTH);
             assert_eq!(thumbs.trim_head(&ctx, key, old), Some(picture));
             assert_eq!(thumbs.wanted.take(), vec![old]);
+            // each loop is one pass: the pump forgets what the pass saw
+            thumbs.seen.borrow_mut().clear();
         }
         let committed = (ItemId(1), Tick(120), THUMBNAIL_WIDTH);
         assert_eq!(thumbs.want(&ctx, committed), None);
