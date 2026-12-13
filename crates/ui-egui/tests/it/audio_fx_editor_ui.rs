@@ -69,7 +69,7 @@ fn truthy(v: &Value) -> bool {
 
 #[test]
 fn compressor_band_disclosure_keeps_its_keyboard_focus_and_other_groups() {
-    use egui_kittest::kittest::{By, NodeT as _, Queryable as _};
+    use egui_kittest::kittest::{By, Queryable as _};
 
     let mut d = Driver::demo();
     d.audio_clip_with("multiband_compressor");
