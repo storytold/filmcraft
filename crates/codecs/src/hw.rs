@@ -210,11 +210,22 @@ impl StreamInfo {
         }
     }
 
-    /// The (NAL type, id) a parameter set answers to, for retaining sets by identity;
+    /// The (NAL type, id, layer) a parameter set answers to, for retaining sets by
+    /// identity (the HEVC layer matters: decoders ignore non-base layers, so a layer-1
+    /// PPS must never evict the retained layer-0 PPS with the same id);
     /// `None` for non-parameter NAL units and non-NAL streams.
-    pub fn parameter_set_key(&self, nal: &[u8]) -> Option<(u8, u32)> {
+    pub fn parameter_set_key(&self, nal: &[u8]) -> Option<(u8, u32, u32)> {
         match self {
             Self::Nal(i) => i.parameter_set_key(nal),
+            Self::Frame(_) => None,
+        }
+    }
+
+    /// The NAL unit type of `nal` under this stream's codec, for grouping sets the
+    /// identity key does not cover (H.264 SPS extensions).
+    pub fn nal_kind(&self, nal: &[u8]) -> Option<u8> {
+        match self {
+            Self::Nal(i) => nal.first().map(|&h| i.nal_type(h)),
             Self::Frame(_) => None,
         }
     }
@@ -285,7 +296,7 @@ impl NalStreamInfo {
         })
     }
 
-    pub fn parameter_set_key(&self, nal: &[u8]) -> Option<(u8, u32)> {
+    pub fn parameter_set_key(&self, nal: &[u8]) -> Option<(u8, u32, u32)> {
         type H264Pps = craft_video::h264::decode::params::Pps;
         type H264Sps = craft_video::h264::decode::params::Sps;
         type HevcPps = craft_video::hevc::decode::params::Pps;
@@ -313,7 +324,13 @@ impl NalStreamInfo {
             (NalCodec::Hevc, 34) => param_rbsp(nal, 2).and_then(|r| HevcPps::parse(&r).ok())?.id,
             _ => return None,
         };
-        Some((ty, id))
+        // nuh_layer_id: HEVC packs it across the two header bytes (1 + 6 + 6 bits);
+        // H.264 has no layers.
+        let layer = match self.codec {
+            NalCodec::Hevc => u32::from(((nal.first()? & 1) << 5) | (nal.get(1)? >> 3)),
+            NalCodec::H264 => 0,
+        };
+        Some((ty, id, layer))
     }
 
     fn parameters_changed(&self, sample: &[u8]) -> bool {
@@ -951,7 +968,10 @@ mod tests {
             sample.extend_from_slice(nal);
             assert!(!info.parameters_changed(&sample), "the Replay in-band {name} is not a change");
             assert_eq!(info.parameter_sets_in(&sample), vec![nal.clone()], "the in-band {name} is an active set");
-            assert_eq!(info.parameter_set_key(nal), Some((if name == "SPS" { 33 } else { 34 }, 0)), "the in-band {name} key");
+            assert_eq!(info.parameter_set_key(nal), Some((if name == "SPS" { 33 } else { 34 }, 0, 0)), "the in-band {name} key");
+            let mut layer1 = nal.clone();
+            layer1[1] |= 0x08; // nuh_layer_id 1 (HEVC header bytes 0-1)
+            assert_eq!(info.parameter_set_key(&layer1), Some((if name == "SPS" { 33 } else { 34 }, 0, 1)), "layer distinguishes the {name} key");
         }
     }
 
