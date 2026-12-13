@@ -1,3 +1,4 @@
+@id	language.name	繁體中文（台灣）
 # Traditional Chinese (Taiwan) catalog. Columns, separated by a TAB: context <TAB> source <TAB> translation
 #
 # Context is empty for a plain UI string; otherwise it disambiguates the source text.
@@ -150,7 +151,6 @@
 	Go to Previous Caption Segment	移至上一個字幕片段
 	Go to Previous Marker	移至上一個標記
 	Go to Split	移至剪輯點
-	Graphics and Titles	圖形與標題
 	Graphics…	圖形…
 	Green	綠色
 	Group	群組
@@ -430,7 +430,7 @@
 	Are you sure you want to discard your changes to '{file}'?	確定要捨棄對「{file}」所做的變更嗎？
 	Yes	是
 	No	否
-	Add media to your project. Drop files anywhere in the window, or choose a source below.	將媒體新增至專案。將檔案拖放到視窗任意位置，或選擇下方的來源。
+	Add media to your project. Drop files or folders anywhere in the window, or choose a source below.	將媒體新增至專案。將檔案或資料夾拖放到視窗任意位置，或選擇下方的來源。
 	Browse files…	瀏覽檔案…
 	Movies, audio and stills from disk	從磁碟匯入影片、音訊與靜態影像
 	Demo footage	示範素材
@@ -2771,8 +2771,6 @@
 	Ignore Audio	忽略音訊
 	Ignore Video	忽略視訊
 	Apply a cut at each detected cut point	在每個偵測到的剪輯點套用切開剪輯
-	Create a subclip for each detected cut point	為每個偵測到的剪輯點建立子片段
-	Generate clip markers at each detected cut point	在每個偵測到的剪輯點建立片段標記
 	Sensitivity:	靈敏度：
 	Normalize Mix Track to:	將混音軌道正規化至：
 	Disabled clips	已停用的片段
@@ -3378,8 +3376,8 @@
 	Commits	提交次數
 	% of all commits	佔所有提交的百分比
 	Lines +/−	新增／刪除行數
-	Audio output failed: playing without sound (check Settings ▸ Audio Hardware)	音訊輸出失敗：正在無聲播放（請檢查「設定 ▸ 音訊硬體」）
-	Audio output is not responding: playing without sound (check Settings ▸ Audio Hardware)	音訊輸出沒有回應：正在無聲播放（請檢查「設定 ▸ 音訊硬體」）
+	Audio output failed: playing without sound (check Settings > Audio Hardware)	音訊輸出失敗：正在無聲播放（請檢查「設定 ▸ 音訊硬體」）
+	Audio output is not responding: playing without sound (check Settings > Audio Hardware)	音訊輸出沒有回應：正在無聲播放（請檢查「設定 ▸ 音訊硬體」）
 	Clip Speed / Duration	片段速度／持續時間
 	Speed:	速度：
 	Reverse Speed	反向播放速度
@@ -3468,8 +3466,6 @@
 	New Sequence	新增序列
 	Tracks	軌道
 	tracks	軌道
-	No font supporting {language} is available.	沒有支援{language}的可用字型。
-	No font supporting {language} is available; using English.	沒有支援{language}的可用字型；將使用英語。
 	1 file	1 個檔案
 	Active	目前
 	Appearance Mode	外觀模式

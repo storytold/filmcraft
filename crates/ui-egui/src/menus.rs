@@ -586,7 +586,7 @@ fn set_language(app: &mut FilmcraftApp, ctx: &egui::Context, code: &str, pref: &
         let status = app.ui.status.clone();
         return Err(match saved {
             Ok(_) => status,
-            Err(e) => format!("{status} The language preference could not be saved: {e}"),
+            Err(e) => tlf!("{status} The language preference could not be saved: {e}", status, e),
         });
     }
     if let Err(e) = saved {

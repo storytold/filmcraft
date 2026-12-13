@@ -140,6 +140,8 @@ fn properties_volume_accessible_name_uses_the_audio_context() {
     d.exec("timeline.select", json!({"clips": [pair.audio]}));
 
     let ctx = d.harness.ctx.clone();
+    // AccessKit exposes the label even on headless runners without Chinese fonts.
+    ctx.set_missing_glyph_policy(egui::MissingGlyphPolicy::Tofu);
     let previous = i18n::lang();
     d.harness.state_mut().ui.language = "zh-tw".to_owned();
     i18n::set_lang(&ctx, i18n::code_lang("zh-tw").expect("Traditional Chinese is offered"));

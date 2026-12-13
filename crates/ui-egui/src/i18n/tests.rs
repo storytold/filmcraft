@@ -274,6 +274,7 @@ fn traditional_chinese_switches_and_persists_when_the_fonts_can_draw_it() {
     let _english = English::hold();
     let source = crate::appearance::FontSource::default();
     if !covers_traditional_chinese(&source.fonts(&I18nScripts, "zh-tw").stack()) {
+        eprintln!("skipped the switch: no craft or system face draws Traditional Chinese here");
         return;
     }
     let ctx = installed(&source);

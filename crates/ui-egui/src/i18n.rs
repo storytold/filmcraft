@@ -290,10 +290,9 @@ pub fn apply_language(app: &mut crate::FilmcraftApp, ctx: &egui::Context, code: 
     let wanted_code = self::code(wanted);
     let fonts = app.font_source.fonts(&I18nScripts, wanted_code);
     let covered = if wanted_code == "zh-tw" {
-        let stack = fonts.stack();
-        let covered = covers_traditional_chinese(&stack);
+        let covered = covers_traditional_chinese(&fonts.stack());
         if covered {
-            stack.install(ctx);
+            fonts.install(ctx);
         } else {
             app.font_source.fonts(&I18nScripts, "en").install(ctx);
         }
@@ -329,7 +328,8 @@ fn refusal(code: &str) -> &'static str {
     match code {
         "ja" => tl!("no Japanese font is installed on this system; the interface stays in English"),
         "zh-cn" => tl!("no Chinese font is installed on this system; the interface stays in English"),
-        "zh-tw" => in_english(|| tl!("No Traditional Chinese font is available; using English.")),
+        // The previous language may differ and the requested glyphs are unavailable. Use the fallback language.
+        "zh-tw" => "No Traditional Chinese font is available; using English.",
         "ko" => tl!("no Korean font is installed on this system; the interface stays in English"),
         "hi" => tl!("no Hindi font is installed on this system; the interface stays in English"),
         _ => tl!("the installed fonts cannot draw this language; the interface stays in English"),
