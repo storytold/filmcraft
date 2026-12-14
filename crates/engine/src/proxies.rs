@@ -940,7 +940,7 @@ pub fn commands() -> Vec<CommandSpec> {
             label: "Reconnect Full Resolution Media…",
             menu: &["Clip", "Proxy"],
             shortcut: None,
-            params: r#"{"item":id,"path":str}"#,
+            params: r#"{"item":id,"path":str,"force":bool=false}"#,
             enabled: has_file_media,
             run: |s, p| {
                 let item = u64_p(p, "item").map(ItemId).ok_or_else(|| bad("media.reconnectFullRes", "need `item`"))?;

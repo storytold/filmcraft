@@ -15,6 +15,8 @@ fn a_doc_names_its_keys_or_is_not_checked() {
         (r#"{"path":str} | {"back":true}"#, Some(&["path", "back"])),
         (r#"{"format":"srt|vtt"? (default: from the extension),"track":id?}"#, Some(&["format", "track"])),
         (r#"{"params":{param:value}?,"reverse":bool?}"#, Some(&["params", "reverse"])),
+        // a key inside a nested value is not one of the command's own
+        (r#"{"cameras":[{"angle":n,"name":str?}]?,"audio":str?}"#, Some(&["cameras", "audio"])),
         (r#"{"effect":"gaussian_blur|Gaussian Blur|…"}"#, Some(&["effect"])),
         (r#"{"preset":str?,"wait":bool?, …settings params}"#, None),
         (r#"{"clips":[id]?} (explicit clips work without a selection)"#, None),
@@ -38,6 +40,9 @@ fn unknown_params_by_the_params_doc() {
         ("timecode for time", "timeline.razor", json!({"timecode": "00:00:01:00"}), none),
         ("not a time form", "timeline.razor", json!({"secs": 3.5}), &["secs"]),
         ("a whole-doc alternative", "effects.select", json!({"none": true}), none),
+        // `name` is a key of each camera, not of the command, so it doesn't hide the typo
+        ("a nested key at the top", "multicam.editCameras", json!({"audoi": "all", "name": "Wide"}), &["audoi", "name"]),
+        ("nested keys in place", "multicam.editCameras", json!({"cameras": [{"angle": 0, "name": "Wide"}], "audio": "all"}), none),
         ("clip for clips", "clip.enable", json!({"clip": 1}), none),
         ("wait", "file.newBin", json!({"name": "x", "wait": true}), none),
         ("an open doc isn't checked", "export.quick", json!({"anything": 1}), none),
@@ -65,9 +70,24 @@ fn unknown_params_by_the_params_doc() {
         // vertical text has no paragraph box: `graphics.newText` applies `box` only when not vertical
         ("box on vertical text", "graphics.newVerticalText", json!({"text": "A", "box": [10, 10]}), &["box"]),
         ("template", "file.newProjectFromTemplate", json!({"template": "t", "force": true}), none),
+        ("one path", "file.import", json!({"path": "a.wav"}), none),
+        ("keyframe value", "effects.addKeyframe", json!({"clip": 1, "effect": "motion", "param": "scale", "time": 0, "value": 40.0}), none),
+        ("reconnect", "media.reconnectFullRes", json!({"item": 1, "path": "a.mov", "force": true}), none),
+        ("a new drag", "masks.translate", json!({"delta": [3, 1], "merge": "drag-1", "begin": true}), none),
     ];
     for (what, id, params, want) in rows {
         assert_eq!(unknown_params(id, &params), *want, "{what}: {id} {params}");
+    }
+}
+
+/// `timeline.razor` documents `time`; `time_p` also reads `frame`, `seconds` and `timecode`.
+#[test]
+fn every_time_form_is_taken_and_a_typo_is_not() {
+    for key in ["time", "frame", "seconds", "timecode"] {
+        assert_eq!(unknown_params("timeline.razor", &json!({key: 1})), Vec::<String>::new(), "{key}");
+    }
+    for key in ["tme", "secnds", "timecod", "fram"] {
+        assert_eq!(unknown_params("timeline.razor", &json!({key: 1})), [key], "{key}");
     }
 }
 
