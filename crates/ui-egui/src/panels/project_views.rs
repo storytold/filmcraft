@@ -542,9 +542,9 @@ fn label_node(app: &FilmcraftApp, id: ItemId) -> Node {
 }
 
 /// The rows of a bin's context menu in the panel keyed `prefix`.
-pub(crate) fn bin_nodes(prefix: &str, bin: u64) -> Vec<Node> {
+pub(crate) fn bin_nodes(prefix: &str, bin: u64, modular: bool) -> Vec<Node> {
     let k = |part: &str| format!("{prefix}.binMenu.{part}");
-    vec![
+    let mut rows = vec![
         row("projectPanel.openBin", json!({"bin": bin, "how": "inPlace"}), "Open in Place", k("inPlace")),
         row("projectPanel.openBin", json!({"bin": bin, "how": "newTab"}), "Open in New Tab", k("newTab")),
         row("projectPanel.openBin", json!({"bin": bin, "how": "newWindow"}), "Open in New Window", k("newWindow")),
@@ -553,7 +553,14 @@ pub(crate) fn bin_nodes(prefix: &str, bin: u64) -> Vec<Node> {
         row("file.newBin", json!({"parent": bin}), "New Bin", k("newBin")),
         Node::Separator,
         row("project.delete", json!({"items": [bin]}), "Clear", k("clear")),
-    ]
+    ];
+    if modular {
+        rows.push(Node::Separator);
+        rows.push(row("project.saveBin", json!({"bin":bin}), "Save Bin", k("save")));
+        let confirm = row("project.discardBin", json!({"bin":bin}), "Discard Changes to This Bin", k("confirmDiscard"));
+        rows.push(Node::submenu(I18N.t(lang(), "Discard Bin Changes").to_string(), vec![confirm]).keyed(k("discard")));
+    }
+    rows
 }
 
 /// The rows of a search bin's context menu in the panel keyed `prefix`: a search bin lists its matches under its

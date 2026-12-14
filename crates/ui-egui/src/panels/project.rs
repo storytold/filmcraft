@@ -968,7 +968,7 @@ fn show_menu(app: &mut FilmcraftApp, ui: &mut egui::Ui, panel: Panel, response: 
         MenuTarget::Entry(ProjectKey::Bin(b)) if app.session.project.search_bins.iter().any(|sb| sb.id.0 == *b) => {
             crate::panels::project_views::search_bin_nodes(&prefix, *b)
         }
-        MenuTarget::Entry(ProjectKey::Bin(b)) => crate::panels::project_views::bin_nodes(&prefix, *b),
+        MenuTarget::Entry(ProjectKey::Bin(b)) => crate::panels::project_views::bin_nodes(&prefix, *b, app.session.is_enabled("project.saveBin")),
         MenuTarget::Entry(ProjectKey::Item(i)) => {
             let selected: Vec<u64> = app.session.state.project_selection.iter().map(|s| s.0).collect();
             let targets = if selected.contains(i) { selected } else { vec![*i] };
