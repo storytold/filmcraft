@@ -325,7 +325,7 @@ fn stretch_wipe_custom_angle_survives_direction_changes() {
     d.click(direction);
     d.click("effectControls.transition.param.direction.option.4");
     d.click(angle);
-    d.ok("ui.key", json!({"key": "Ctrl+A"}));
+    d.ok("ui.key", json!({"key": "Cmd+A"}));
     d.ok("ui.type", json!({"text": "37.5"}));
     d.ok("ui.key", json!({"key": "Enter"}));
     d.frames(3);
