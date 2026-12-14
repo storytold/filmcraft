@@ -189,7 +189,8 @@ pub(super) fn note_text(note: filmcraft_render::deinterlace::Note) -> String {
         Note::NotUsed => tl!("Only the first enabled Deinterlace effect on a clip is used; this one has no effect.").to_string(),
         Note::FlickerRemovalNotApplied => tl!("Flicker Removal is not applied yet.").to_string(),
         Note::ProxyShownOriginalMissing => {
-            tl!("Not deinterlaced in the monitors: the original media is missing, so its proxy is shown as it is. Export reads the original.").to_string()
+            tl!("Not deinterlaced in the monitors: the original media is missing or unreadable, so its proxy is shown as it is. Export needs the original.")
+                .to_string()
         }
     }
 }
