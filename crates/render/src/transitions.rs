@@ -616,6 +616,11 @@ pub(crate) fn zoom_frame(img: &Image, cx: f32, cy: f32, k: f32, n: usize, at: im
 pub(crate) fn mix_frames(w: usize, h: usize, a: Option<Image>, b: Option<Image>, k: f32) -> Image {
     match (a, b) {
         (Some(mut a), Some(b)) => {
+            // a failed side allocation comes back empty; fail like a failed single output did
+            // instead of returning one side unmixed
+            if a.w != b.w || a.h != b.h || a.px.len() != b.px.len() {
+                return Image::new(0, 0);
+            }
             // the per-channel arithmetic of `mix`, so the pixels match a per-pixel mix exactly
             a.px.par_chunks_mut(4096).zip(b.px.par_chunks(4096)).for_each(|(pa, pb)| {
                 for (va, vb) in pa.iter_mut().zip(pb) {
