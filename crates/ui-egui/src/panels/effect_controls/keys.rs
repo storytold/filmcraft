@@ -97,7 +97,7 @@ fn keyframe_disabled(it: &TrackItem, k: &KeyframeRef, ph: Tick) -> bool {
 // without keeping the project snapshots alive or writing selection into the project.
 #[derive(Default)]
 pub(crate) struct KeyMoves {
-    revision: u64,
+    current: Weak<Project>,
     steps: Vec<KeyMove>,
 }
 
@@ -110,20 +110,39 @@ struct KeyMove {
 
 impl KeyMoves {
     fn restore(&mut self, session: &filmcraft_engine::Session, selected: &mut Vec<KeyframeRef>) {
-        if self.revision == session.revision {
+        let current = Arc::as_ptr(&session.project);
+        if self.steps.is_empty() || self.current.as_ptr() == current {
             return;
         }
-        self.revision = session.revision;
         self.steps.retain(|m| m.before.strong_count() > 0 && m.after.strong_count() > 0);
-        let current = Arc::as_ptr(&session.project);
-        // Match both ends of the history step and the unchanged selection. In particular,
-        // undoing a different edit or clearing the selection must not reselect keys.
+        let previous = std::mem::take(&mut self.current);
+        if self.steps.is_empty() {
+            return;
+        }
+        self.current = Arc::downgrade(&session.project);
+
+        // A History panel jump can cross several moves between frames. Undo pushes the
+        // snapshots it leaves onto redo in traversal order, and redo does the reverse.
+        // Start at the actual previous snapshot so an unrelated edit can't replay a move.
+        for stack in [&session.history.undo, &session.history.redo] {
+            let Some(index) = stack.iter().rposition(|s| Arc::as_ptr(&s.1) == previous.as_ptr()) else { continue };
+            let mut from = &stack[index].1;
+            for to in stack[index + 1..].iter().map(|s| &s.1).chain([&session.project]) {
+                self.remap(from, to, selected);
+                from = to;
+            }
+            break;
+        }
+    }
+
+    fn remap(&self, from: &Arc<Project>, to: &Arc<Project>, selected: &mut Vec<KeyframeRef>) {
+        let (from, to) = (Arc::as_ptr(from), Arc::as_ptr(to));
         for m in self.steps.iter().rev() {
-            if current == m.before.as_ptr() && session.history.redo.last().is_some_and(|s| Arc::as_ptr(&s.1) == m.after.as_ptr()) && *selected == m.moved {
+            if from == m.after.as_ptr() && to == m.before.as_ptr() && *selected == m.moved {
                 selected.clone_from(&m.original);
                 break;
             }
-            if current == m.after.as_ptr() && session.history.undo.last().is_some_and(|s| Arc::as_ptr(&s.1) == m.before.as_ptr()) && *selected == m.original {
+            if from == m.before.as_ptr() && to == m.after.as_ptr() && *selected == m.original {
                 selected.clone_from(&m.moved);
                 break;
             }
@@ -204,9 +223,10 @@ pub(crate) fn apply(app: &mut FilmcraftApp, keys: &KeyEvents, refs: &[KeyframeRe
                         && selection != app.ui.keyframe_selection
                         && let Some(step) = app.session.history.undo.last()
                     {
+                        app.key_moves.current = Arc::downgrade(&app.session.project);
                         app.key_moves.steps.push(KeyMove {
                             before: Arc::downgrade(&step.1),
-                            after: Arc::downgrade(&app.session.project),
+                            after: app.key_moves.current.clone(),
                             original: std::mem::take(&mut app.ui.keyframe_selection),
                             moved: selection.clone(),
                         });
