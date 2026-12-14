@@ -389,10 +389,15 @@ impl MxfSource {
             let avail = vorder.len() as i64 - vfirst;
             vcount = t.duration.map_or(avail, |d| d.min(avail)).max(0);
             let rate = if t.edit_rate.is_valid() { FrameRate::new(t.edit_rate.num as i64, t.edit_rate.den as i64) } else { FrameRate::FPS_25 };
-            // MPEG-2 (D-10 / IMX, XDCAM): the sequence header of the first picture
-            let mpeg = (t.codec == Codec::Mpeg2)
-                .then(|| file.read_sample(&bytes, vi, 0).ok())
-                .flatten()
+            // MPEG-2 (D-10 / IMX, XDCAM): the sequence header of the first picture. A picture still being fetched
+            // (`WouldBlock`) fails the open, so that it is opened again once the bytes are there, instead of
+            // opening without its codec, size and field order. One that can't be read says nothing.
+            let first_picture = match (t.codec == Codec::Mpeg2).then(|| file.read_sample(&bytes, vi, 0)) {
+                Some(Err(craft_media::mxf::Error::Io(e))) if e.kind() == std::io::ErrorKind::WouldBlock => return Err(CodecError::Container(e.to_string())),
+                Some(r) => r.ok(),
+                None => None,
+            };
+            let mpeg = first_picture
                 .and_then(|s| Some((craft_video::mpeg2::probe(&s)?, craft_video::mpeg2::scan_access_unit(&s), crate::video::mpeg2_sequence_header(&s)?)));
             let dng_probe = (t.codec == Codec::CinemaDng).then(|| probe_cinema_dng(&file, &bytes, vi, name));
             let (w, h) = match (&mpeg, &dng_probe) {
@@ -860,6 +865,33 @@ mod tests {
         let samples = [craft_media::mxf::Sample { offset: 0, size: 100, pts: 0, key: true, b_picture: false }];
         let e = avc_order_from_samples(&Failing, &samples, AVC_ORDER_HEAD).unwrap_err();
         assert!(matches!(e, CodecError::Container(ref m) if m.contains("disk gone")), "{e}");
+    }
+
+    /// An MPEG-2 file whose first picture is still being fetched fails the open (the caller opens it again
+    /// once the bytes are there), instead of opening unsupported and without a field order.
+    #[test]
+    fn mpeg2_mxf_waits_for_its_first_picture() {
+        use filmcraft_media::FieldOrder;
+        let Some(bytes) = crate::tests::fixture(
+            "mxf_mpeg2_fetch.mxf",
+            &["-f", "lavfi", "-i", "testsrc2=size=352x288:rate=25", "-t", "1", "-c:v", "mpeg2video", "-bf", "2", "-an"],
+        ) else {
+            return;
+        };
+        let whole = MxfSource::open("x.mxf", bytes.clone()).expect("open");
+        let info = whole.info().video.as_ref().expect("video");
+        assert!(info.codec.starts_with("MPEG-2"), "{}", info.codec);
+        let vi = whole.file().track_of_kind(TrackKind::Picture).expect("a picture track");
+        let at = whole.file().tracks[vi].samples[0].offset;
+
+        let reader = Arc::new(crate::tests::FetchingOnce::new(bytes, at));
+        let _ = filmcraft_media::pending::take();
+        assert!(MxfSource::open_reader("x.mxf", reader.clone()).is_err(), "opened while its first picture was being fetched");
+        assert!(filmcraft_media::pending::take(), "the deferred read is left for the caller to retry");
+        let source = MxfSource::open_reader("x.mxf", reader).expect("open");
+        let video = source.info().video.as_ref().expect("video");
+        assert!(video.codec.starts_with("MPEG-2") && !video.codec.contains("unsupported"), "{}", video.codec);
+        assert_eq!(video.field_order, Some(FieldOrder::Progressive));
     }
 }
 
