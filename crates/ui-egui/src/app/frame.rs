@@ -84,7 +84,7 @@ impl FilmcraftApp {
         let job = self.running_job();
         // asked every frame though shown once a second: each call is also a reading of the job's speed
         let eta = job.as_ref().and_then(|job| job.progress.eta());
-        let speed = crate::jobs::render_speed_suffix(job.as_ref().and_then(|job| job.progress.render_fps()));
+        let speed = job.as_ref().and_then(|job| job.progress.render_fps());
         let mut cancel_job = false;
         let mut surface_clicked = false;
         let screen = if self.ui.fullscreen_program { ScreenMode::FullScreen } else { ScreenMode::Standard };
@@ -118,7 +118,21 @@ impl FilmcraftApp {
                             } else {
                                 tl!("Exporting").to_string()
                             };
-                            let progress = StatusProgress::new(format!("{verb}…{speed}"), Some(fraction))
+                            if job.progress.tracks_video_frames() {
+                                use craft::ui::contract::{Props as _, Show as _};
+                                use craft::ui::display::{Shade, Text};
+                                use craft::ui::style::TypeRole;
+
+                                // Reserve the rate from the first frame, before there is a reading.
+                                let rate = |fps: f64| tlf!("{fps} fps", fps = format!("{fps:.1}"));
+                                Text::new(speed.map(rate).unwrap_or_default())
+                                    .role(TypeRole::Mono)
+                                    .shade(Shade::Muted)
+                                    .sample(rate(8888.8))
+                                    .automation_key("status.job.speed")
+                                    .show(ui);
+                            }
+                            let progress = StatusProgress::new(format!("{verb}…"), Some(fraction))
                                 .remaining(eta)
                                 .cancel(tl!("Cancel").to_string())
                                 .automation_key("status.job");

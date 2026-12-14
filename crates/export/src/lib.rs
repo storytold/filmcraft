@@ -165,6 +165,11 @@ impl Progress {
         self.render_fps_at(web_time::Instant::now())
     }
 
+    /// Whether the job counts video frames, even before the first speed sample is ready.
+    pub fn tracks_video_frames(&self) -> bool {
+        self.video_export.load(Ordering::Relaxed)
+    }
+
     /// Track video frames as the unit of work for a standalone export.
     pub fn track_video_frames(&self, total: u64) {
         self.total.store(total, Ordering::Relaxed);
@@ -173,7 +178,7 @@ impl Progress {
 
     fn render_fps_at(&self, now: web_time::Instant) -> Option<f64> {
         let done = self.done.load(Ordering::Relaxed);
-        if !self.video_export.load(Ordering::Relaxed) || self.finished.load(Ordering::Relaxed) || done >= self.total.load(Ordering::Relaxed) {
+        if !self.tracks_video_frames() || self.finished.load(Ordering::Relaxed) || done >= self.total.load(Ordering::Relaxed) {
             return None;
         }
         let mut pace = self.pace.lock().unwrap_or_else(PoisonError::into_inner);
@@ -197,7 +202,9 @@ mod render_rate_tests {
         progress.total.store(120, Ordering::Relaxed);
         assert_eq!(progress.render_fps_at(start), None);
 
+        assert!(!progress.tracks_video_frames());
         progress.track_video_frames(120);
+        assert!(progress.tracks_video_frames());
         assert_eq!(progress.render_fps_at(start), None);
         progress.done.store(15, Ordering::Relaxed);
         assert_eq!(progress.render_fps_at(start + Duration::from_millis(500)), None);
