@@ -1083,7 +1083,13 @@ fn write_saved_curves(e: &mut shared::EffectInstance) -> bool {
         (true, false) => shared_keys("brightness").into_iter().map(|k| shared::Keyframe { value: new(k.value.as_f64().unwrap_or(bv), cv), ..k }).collect(),
         (false, true) => shared_keys("contrast").into_iter().map(|k| shared::Keyframe { value: new(bv, k.value.as_f64().unwrap_or(cv)), ..k }).collect(),
         (true, true) => {
-            let linear = |p: &film::Param| p.keyframes.split_last().is_none_or(|(_, rest)| rest.iter().all(|k| k.interp == film::Interpolation::Linear));
+            // every segment straight: the keys it leaves linear, and the last key not easing in
+            use film::Interpolation as I;
+            let linear = |p: &film::Param| {
+                p.keyframes
+                    .split_last()
+                    .is_none_or(|(last, rest)| rest.iter().all(|k| k.interp == I::Linear) && matches!(last.interp, I::Linear | I::Hold | I::EaseOut))
+            };
             exact = linear(&b) && linear(&c);
             let mut times: Vec<Tick> = b.keyframes.iter().chain(&c.keyframes).map(|k| k.time).collect();
             times.sort_unstable();

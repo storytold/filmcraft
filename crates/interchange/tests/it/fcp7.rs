@@ -492,7 +492,9 @@ fn proc_amp_levels_survive_xml_round_trips() {
 #[test]
 fn export_warns_for_a_saved_proc_amp_it_matches_at_keyframes_only() {
     let r = FrameRate::FPS_29_97;
-    let warned = |interp: filmcraft_project::Interpolation| {
+    use filmcraft_project::Interpolation as I;
+    // the warning, with key `key` of both parameters set to `interp` and the others linear
+    let warned = |key: usize, interp: I| {
         let (mut p, s) = rich_project();
         let first = p.sequence(s).unwrap().video_tracks[0].items[0].id;
         let (_, it) = p.sequence_mut(s).unwrap().find_item_mut(first).unwrap();
@@ -501,14 +503,17 @@ fn export_warns_for_a_saved_proc_amp_it_matches_at_keyframes_only() {
         for (id, keys) in [("brightness", [(10, -30.0), (30, 40.0)]), ("contrast", [(20, 60.0), (40, 180.0)])] {
             let p = e.params.get_mut(id).unwrap();
             p.keyframes = keys.iter().map(|&(f, v)| Keyframe::new(r.tick_of(f), ParamValue::Float(v))).collect();
-            p.keyframes[0].interp = interp;
+            p.keyframes[key].interp = interp;
         }
         it.effects.push(e);
         let (_, rep) = export(&p, s, Format::Fcp7Xml, &ExportOptions::default()).unwrap();
         rep.warnings().any(|w| w.message.contains("ProcAmp"))
     };
-    assert!(!warned(filmcraft_project::Interpolation::Linear));
-    assert!(warned(filmcraft_project::Interpolation::Hold));
+    assert!(!warned(0, I::Linear));
+    assert!(warned(0, I::Hold));
+    // a last key that eases in bends the segment that leads to it
+    assert!(warned(1, I::EaseIn));
+    assert!(!warned(1, I::Hold), "nothing leaves the last key");
 }
 
 #[test]
