@@ -434,6 +434,83 @@ fn vr_projection_pan_direction_survives_xml_round_trips() {
     }
 }
 
+/// #6386: FCP7 XML and FCPXML hold the reference's ProcAmp curves. A ProcAmp saved before FilmCraft
+/// took them (no `reference_curves` flag), with Brightness and Contrast static or keyframed at
+/// different times, comes back drawing the same levels, and so does a new one. FCPXML carries
+/// static values only.
+#[test]
+fn proc_amp_levels_survive_xml_round_trips() {
+    let r = FrameRate::FPS_29_97;
+    let (mut p, s) = rich_project();
+    let first = p.sequence(s).unwrap().video_tracks[0].items[0].id;
+    let (_, it) = p.sequence_mut(s).unwrap().find_item_mut(first).unwrap();
+    let proc_amp = |brightness: Param, contrast: Param, reference: bool| {
+        let mut e = filmcraft_project::find_effect("proc_amp").unwrap().instance();
+        e.params.insert("brightness".into(), brightness);
+        e.params.insert("contrast".into(), contrast);
+        if !reference {
+            e.params.remove("reference_curves");
+        }
+        e
+    };
+    let fixed = |v: f64| Param::new(ParamValue::Float(v));
+    let keyed = |keys: [(i64, f64); 2]| {
+        let mut p = fixed(keys[0].1);
+        p.keyframes = keys.iter().map(|&(f, v)| Keyframe::new(r.tick_of(f), ParamValue::Float(v))).collect();
+        p
+    };
+    it.effects.extend([
+        proc_amp(fixed(20.0), fixed(120.0), false),
+        proc_amp(fixed(20.0), fixed(120.0), true),
+        proc_amp(keyed([(10, -30.0), (30, 40.0)]), keyed([(20, 60.0), (40, 180.0)]), false),
+    ]);
+    let before: Vec<_> = it.effects.iter().filter(|e| e.effect == "proc_amp").cloned().collect();
+    // the encoded level `v` an instance draws at media time `t`
+    let level = |e: &filmcraft_project::EffectInstance, v: f64, t: Tick, keyed: bool| {
+        let at = |id: &str| if keyed { e.f64_at(id, t) } else { e.param(id).unwrap().value.as_f64().unwrap() } / 100.0;
+        let (b, c) = (at("brightness"), at("contrast"));
+        if e.param("reference_curves").and_then(|p| p.value.as_bool()) == Some(true) { v * c + b } else { (v - 0.5) * c + 0.5 + 0.4 * b }
+    };
+    for (format, keyed) in [(Format::Fcp7Xml, true), (Format::Fcpxml, false)] {
+        let (imp, text, _) = roundtrip(&p, s, format, &ExportOptions::default());
+        let q = imp.project.sequence(only_seq(&imp)).unwrap();
+        let after: Vec<_> = q.video_tracks[0].items[0].effects.iter().filter(|e| e.effect == "proc_amp").collect();
+        assert_eq!(after.len(), 3, "{format:?}: {text}");
+        for (i, (a, b)) in before.iter().zip(after).enumerate() {
+            for f in [0, 10, 15, 20, 25, 30, 40, 50] {
+                for v in [0.0, 0.25, 0.5, 1.0] {
+                    let (a, b) = (level(a, v, r.tick_of(f), keyed), level(b, v, r.tick_of(f), keyed));
+                    assert!((a - b).abs() < 1e-6, "{format:?} ProcAmp {i} frame {f} level {v}: {a} became {b}");
+                }
+            }
+        }
+    }
+}
+
+/// #6386: a saved ProcAmp with Brightness and Contrast both keyframed and a key that isn't linear
+/// matches the reference's curves at its keyframes only, and the export says so.
+#[test]
+fn export_warns_for_a_saved_proc_amp_it_matches_at_keyframes_only() {
+    let r = FrameRate::FPS_29_97;
+    let warned = |interp: filmcraft_project::Interpolation| {
+        let (mut p, s) = rich_project();
+        let first = p.sequence(s).unwrap().video_tracks[0].items[0].id;
+        let (_, it) = p.sequence_mut(s).unwrap().find_item_mut(first).unwrap();
+        let mut e = filmcraft_project::find_effect("proc_amp").unwrap().instance();
+        e.params.remove("reference_curves");
+        for (id, keys) in [("brightness", [(10, -30.0), (30, 40.0)]), ("contrast", [(20, 60.0), (40, 180.0)])] {
+            let p = e.params.get_mut(id).unwrap();
+            p.keyframes = keys.iter().map(|&(f, v)| Keyframe::new(r.tick_of(f), ParamValue::Float(v))).collect();
+            p.keyframes[0].interp = interp;
+        }
+        it.effects.push(e);
+        let (_, rep) = export(&p, s, Format::Fcp7Xml, &ExportOptions::default()).unwrap();
+        rep.warnings().any(|w| w.message.contains("ProcAmp"))
+    };
+    assert!(!warned(filmcraft_project::Interpolation::Linear));
+    assert!(warned(filmcraft_project::Interpolation::Hold));
+}
+
 #[test]
 fn version_5_and_generators() {
     let (mut p, s) = rich_project();
