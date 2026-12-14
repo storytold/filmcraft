@@ -22,7 +22,7 @@ struct U {
     q3: vec4<f32>,   // gamut matrix row 1, tone-mapping source peak cd/m²
     q4: vec4<f32>,   // gamut matrix row 2, tone-mapping target peak cd/m²
     q5: vec4<f32>,   // desaturation luma weights, desaturation on
-    q6: vec4<f32>,   // HLG OOTF exponent (system gamma − 1), unused
+    q6: vec4<f32>,   // HLG OOTF exponent (system gamma − 1), effect-source window origin x, y, 1 when Cr is the second channel of tex2
 };
 
 @group(0) @binding(0) var<uniform> u: U;
@@ -205,10 +205,16 @@ fn sample(p: vec2<f32>) -> vec4<f32> {
         return load4(tex0, p);
     }
     let cs = u.p2.z;
-    let yc = load4(tex0, p).r * cs;
+    // u.q6.w: 0 planar (one plane per texture), 1 biplanar (Cb and Cr are the red and green of one
+    // texture), 2 packed (A, Y', Cb, Cr are the four channels of one texture, bound four times)
+    let chroma_mode = u.q6.w;
+    let t0 = load4(tex0, p);
     let cp = p * u.src.zw / u.src.xy;
-    let cb = load4(tex1, cp).r * cs;
-    let cr = load4(tex2, cp).r * cs;
+    let t1 = load4(tex1, cp);
+    let t2 = load4(tex2, cp);
+    let yc = select(t0.r, t0.g, chroma_mode > 1.5) * cs;
+    let cb = select(t1.r, t1.b, chroma_mode > 1.5) * cs;
+    let cr = select(select(t2.r, t2.g, chroma_mode > 0.5), t2.a, chroma_mode > 1.5) * cs;
     let y = (yc - u.p1.x) / u.p1.y;
     let b = (cb - u.p1.z) / u.p1.w;
     let r = (cr - u.p1.z) / u.p1.w;

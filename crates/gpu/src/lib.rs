@@ -43,6 +43,7 @@ pub mod export_renderer;
 pub mod fx;
 pub mod lut;
 pub mod mask;
+mod surface;
 mod transition;
 pub use export_renderer::ExportRenderer;
 pub use lut::GpuLut;
@@ -88,6 +89,8 @@ pub struct GpuCompositor {
     /// Staging buffer of [`render_export_rgba8_prepared`](Self::render_export_rgba8_prepared).
     output_readback_buf: Option<(wgpu::Buffer, u64)>,
     uploads: HashMap<(usize, u32, u32), Uploaded>,
+    /// Decoded pictures sampled where the decoder left them.
+    surfaces: surface::Wrapper,
     clock: u64,
     dummy: wgpu::TextureView,
     /// The effect stage (None on devices without compute shaders or storage textures: layers
@@ -274,7 +277,7 @@ pub fn prepare_frame(f: &VideoFrame) -> Option<Prepared> {
         PixelData::Yuv16 { planes, bits, alpha, .. } => {
             Some(Prepared { planes: planes.iter().chain(alpha.as_ref()).map(|p| codes_to_f16_bytes(p, *bits)).collect() })
         }
-        PixelData::Rgba8(_) | PixelData::Yuv8 { .. } => None,
+        PixelData::Rgba8(_) | PixelData::Yuv8 { .. } | PixelData::Surface(_) => None,
     }
 }
 
@@ -540,6 +543,7 @@ impl GpuCompositor {
             accum_readback_buf: None,
             output_readback_buf: None,
             uploads: HashMap::new(),
+            surfaces: surface::Wrapper::new(),
             clock: 0,
             dummy,
             fx,
@@ -615,6 +619,7 @@ impl GpuCompositor {
             PixelData::RgbaF32(d) => Arc::as_ptr(d) as *const u8 as usize,
             PixelData::Yuv8 { planes, .. } => Arc::as_ptr(&planes[0]) as *const u8 as usize,
             PixelData::Yuv16 { planes, .. } => Arc::as_ptr(&planes[0]) as *const u8 as usize,
+            PixelData::Surface(s) => s.id(),
         };
         let key = (id, f.width, f.height);
         self.clock += 1;
@@ -625,7 +630,58 @@ impl GpuCompositor {
         let (w, h) = (f.width, f.height);
         let d0 = self.dummy.clone();
         let dummy = || d0.clone();
-        let up = match &f.data {
+        // a decoded picture is sampled where the decoder left it; one that cannot be wrapped is
+        // read out and uploaded like any planar frame
+        let mut in_place = None;
+        let data = match &f.data {
+            PixelData::Surface(s) => match self.surfaces.wrap(&self.device, s) {
+                Some(textures) => {
+                    let view = |t: &wgpu::Texture| t.create_view(&Default::default());
+                    // the sample is code / 65535 with the code in the high bits of 16
+                    let high = 1u32 << (16 - s.bits.min(16));
+                    let up = match textures.as_slice() {
+                        [y, uv] => {
+                            let (cw, ch) = (w.div_ceil(2), h.div_ceil(1 << s.chroma.shifts().1));
+                            let uv_view = view(uv);
+                            Some(Uploaded {
+                                views: [view(y), uv_view.clone(), uv_view, dummy()],
+                                kind: 3,
+                                code_scale: if s.bits > 8 { 65535.0 / high as f32 } else { 255.0 },
+                                alpha_scale: 0.0,
+                                chroma: (cw, ch),
+                                last_used: self.clock,
+                                _pixels: f.data.clone(),
+                            })
+                        }
+                        [packed] => {
+                            let v = view(packed);
+                            Some(Uploaded {
+                                views: [v.clone(), v.clone(), v.clone(), v],
+                                kind: 4,
+                                code_scale: 65535.0 / high as f32,
+                                // alpha as the samples' full 16-bit range scaled like the colour
+                                alpha_scale: 65535.0 / (((1u32 << s.bits) - 1) * high) as f32,
+                                chroma: (w, h),
+                                last_used: self.clock,
+                                _pixels: f.data.clone(),
+                            })
+                        }
+                        _ => None,
+                    };
+                    match up {
+                        Some(up) => {
+                            in_place = Some(up);
+                            &f.data
+                        }
+                        None => s.cpu(),
+                    }
+                }
+                None => s.cpu(),
+            },
+            other => other,
+        };
+        let up = if let Some(up) = in_place { up } else { match data {
+            PixelData::Surface(_) => return key,
             PixelData::Rgba8(d) => {
                 let v = self.plane_texture(w, h, wgpu::TextureFormat::Rgba8UnormSrgb, d, 4);
                 Uploaded {
@@ -716,7 +772,7 @@ impl GpuCompositor {
                     _pixels: f.data.clone(),
                 }
             }
-        };
+        } };
         self.uploads.insert(key, up);
         self.evict_uploads();
         key
@@ -739,6 +795,7 @@ impl GpuCompositor {
         let code_levels = match &f.data {
             PixelData::Yuv8 { .. } => 256.0,
             PixelData::Yuv16 { bits, .. } => (*bits as f32).exp2(),
+            PixelData::Surface(s) => (s.bits as f32).exp2(),
             _ => 1.0,
         };
         Some(SrcInfo {
@@ -771,7 +828,13 @@ impl GpuCompositor {
     fn uniforms(src: &SrcInfo, m: &filmcraft_geom::Affine, opacity: f32, blend: Blend, out: (u32, u32)) -> [f32; UNIFORM_FLOATS] {
         let (kr, kb) = src.color.matrix.kr_kb();
         let bits_scale = src.code_levels / 256.0; // 2^(bits - 8), independent of texture encoding
-        let (yo, ys, co, cs) = match (src.color.range, src.kind) {
+        // kind 3: Y'CbCr in a luma texture and one interleaved CbCr texture, drawn as kind 2
+        let (kind, biplanar) = match src.kind {
+            3 => (2, 1.0),
+            4 => (2, 2.0),
+            k => (k, 0.0),
+        };
+        let (yo, ys, co, cs) = match (src.color.range, kind) {
             (Range::Limited, 2) => (16.0 * bits_scale, 219.0 * bits_scale, 128.0 * bits_scale, 224.0 * bits_scale),
             (Range::Full, 2) => (0.0, src.code_levels - 1.0, src.code_levels / 2.0, src.code_levels - 1.0),
             _ => (0.0, 1.0, 0.0, 1.0),
@@ -831,7 +894,7 @@ impl GpuCompositor {
             src.chroma.0 as f32,
             src.chroma.1 as f32,
             opacity,
-            src.kind as f32,
+            kind as f32,
             taps,
             transfer,
             yo,
@@ -850,6 +913,8 @@ impl GpuCompositor {
         let mut u = [0.0; UNIFORM_FLOATS];
         u[..28].copy_from_slice(&base);
         u[28..].copy_from_slice(&q);
+        // q6.w: Cr is the second channel of the chroma texture
+        u[55] = biplanar;
         u
     }
 
@@ -952,7 +1017,7 @@ impl GpuCompositor {
                 input: None,
             });
             // HDR / wide-gamut Y'CbCr: the planner's input transform, in the shader (#965)
-            let src = SrcInfo { input: l.input.as_ref().filter(|_| src.kind == 2).and_then(|t| t.gpu_params()), ..src };
+            let src = SrcInfo { input: l.input.as_ref().filter(|_| matches!(src.kind, 2..=4)).and_then(|t| t.gpu_params()), ..src };
             let views = self.uploads.get(k).map_or_else(|| std::array::from_fn(|_| self.dummy.clone()), |up| up.views.clone());
             let job = match &l.fx {
                 Some(lfx) => {
@@ -1657,7 +1722,7 @@ pub(crate) fn copy_mapped(src: &[u8], line: &mut Vec<u8>) {
     line.extend_from_slice(src);
 }
 
-/// Shader source: kind (0 RGBA8 sRGB, 1 linear premultiplied RGBA, 2 YUV), sampling scales, dimensions, color.
+/// Shader source: kind (0 RGBA8 sRGB, 1 linear premultiplied RGBA, 2 YUV, 3 YUV with interleaved chroma, 4 packed A, Y', Cb, Cr), sampling scales, dimensions, color.
 struct SrcInfo {
     kind: u32,
     /// Texture sample -> code units: 255 for R8Unorm, 2^bits for R16Float, 65535 for R16Unorm.

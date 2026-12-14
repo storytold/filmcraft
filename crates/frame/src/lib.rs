@@ -9,7 +9,7 @@
 
 pub mod pool;
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use filmcraft_color::{ColorInfo, DecodeTable, Matrix, Range, linear_to_srgb_u8, normalize_c, normalize_y, srgb_u8_to_linear_table, to_linear, ycbcr_to_rgb};
 use filmcraft_time::Tick;
@@ -56,6 +56,123 @@ pub enum PixelData {
     Yuv8 { planes: [Arc<Vec<u8>>; 3], chroma: Chroma, alpha: Option<Arc<Vec<u8>>> },
     /// 9–16-bit planar Y'CbCr stored in u16 (`bits` significant bits).
     Yuv16 { planes: [Arc<Vec<u16>>; 3], chroma: Chroma, bits: u32, alpha: Option<Arc<Vec<u16>>> },
+    /// A decoded picture still in the platform decoder's own memory (a VideoToolbox pixel buffer):
+    /// the GPU compositor samples it where it lies, and everything else reads planar Y'CbCr through
+    /// [`PixelData::resolved`], which copies it out once.
+    Surface(Surface),
+}
+
+/// The platform side of a [`Surface`].
+pub trait SurfaceSource: Send + Sync {
+    /// The picture as planar `Yuv8` / `Yuv16` (what the platform's copying path produces).
+    fn read(&self) -> Result<PixelData, String>;
+    /// The platform's handle to the picture (`CVPixelBufferRef` on macOS), valid while `self` lives.
+    fn native_handle(&self) -> *const std::ffi::c_void;
+    /// Whether the sample values are in the high bits of 16-bit words (P010 / P210 style).
+    fn high_bit_justified(&self) -> bool;
+}
+
+/// A decoded picture the CPU has not read: see [`PixelData::Surface`]. Clones share the picture
+/// and its one CPU copy.
+#[derive(Clone)]
+pub struct Surface {
+    source: Arc<dyn SurfaceSource>,
+    cpu: Arc<OnceLock<PixelData>>,
+    pub chroma: Chroma,
+    pub bits: u32,
+    pub size: (u32, u32),
+    /// One packed plane of 16-bit A, Y', Cb, Cr per pixel (4:4:4 with an alpha plane) instead of a
+    /// luma plane and an interleaved chroma plane.
+    pub packed_alpha: bool,
+}
+
+impl std::fmt::Debug for Surface {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Surface({}x{} {} {}-bit)", self.size.0, self.size.1, self.chroma.label(), self.bits)
+    }
+}
+
+impl Surface {
+    pub fn new(source: Arc<dyn SurfaceSource>, chroma: Chroma, bits: u32, size: (u32, u32)) -> Self {
+        Self { source, cpu: Arc::new(OnceLock::new()), chroma, bits, size, packed_alpha: false }
+    }
+
+    /// A picture of packed A, Y', Cb, Cr samples (see [`Surface::packed_alpha`]).
+    pub fn with_packed_alpha(mut self) -> Self {
+        self.packed_alpha = true;
+        self
+    }
+
+    pub fn source(&self) -> &Arc<dyn SurfaceSource> {
+        &self.source
+    }
+
+    /// Identity of the picture (clones share it).
+    pub fn id(&self) -> usize {
+        Arc::as_ptr(&self.source) as *const () as usize
+    }
+
+    /// Bytes of the picture's planes.
+    pub fn byte_size(&self) -> usize {
+        let (w, h) = (self.size.0 as usize, self.size.1 as usize);
+        let (sx, sy) = self.chroma.shifts();
+        let luma = w * h;
+        let chroma = 2 * w.div_ceil(1 << sx) * h.div_ceil(1 << sy);
+        let alpha = if self.packed_alpha { luma } else { 0 };
+        (luma + chroma + alpha) * if self.bits > 8 { 2 } else { 1 }
+    }
+
+    /// The picture as planar Y'CbCr, read out on first use. A picture the platform will not give
+    /// up reads as zeros of the right shape, and says so in the log.
+    pub fn cpu(&self) -> &PixelData {
+        self.cpu.get_or_init(|| {
+            self.source.read().unwrap_or_else(|why| {
+                log::error!("a decoded picture could not be read back: {why}");
+                let (w, h) = (self.size.0 as usize, self.size.1 as usize);
+                let (sx, sy) = self.chroma.shifts();
+                let c = w.div_ceil(1 << sx) * h.div_ceil(1 << sy);
+                if self.bits > 8 {
+                    let alpha = self.packed_alpha.then(|| Arc::new(vec![0; w * h]));
+                    PixelData::Yuv16 { planes: [Arc::new(vec![0; w * h]), Arc::new(vec![0; c]), Arc::new(vec![0; c])], chroma: self.chroma, bits: self.bits, alpha }
+                } else {
+                    PixelData::Yuv8 { planes: [Arc::new(vec![0; w * h]), Arc::new(vec![0; c]), Arc::new(vec![0; c])], chroma: self.chroma, alpha: None }
+                }
+            })
+        })
+    }
+}
+
+impl PixelData {
+    /// Planar or surface Y'CbCr (any bit depth, with or without alpha).
+    pub fn is_yuv(&self) -> bool {
+        matches!(self, PixelData::Yuv8 { .. } | PixelData::Yuv16 { .. } | PixelData::Surface(_))
+    }
+
+    /// Y'CbCr without an alpha plane (a decoded surface has none).
+    pub fn is_opaque_yuv(&self) -> bool {
+        match self {
+            PixelData::Yuv8 { alpha: None, .. } | PixelData::Yuv16 { alpha: None, .. } => true,
+            PixelData::Surface(s) => !s.packed_alpha,
+            _ => false,
+        }
+    }
+
+    /// 8-bit Y'CbCr without an alpha plane.
+    pub fn is_opaque_yuv8(&self) -> bool {
+        match self {
+            PixelData::Yuv8 { alpha: None, .. } => true,
+            PixelData::Surface(s) => s.bits == 8 && !s.packed_alpha,
+            _ => false,
+        }
+    }
+
+    /// The pixels as a CPU image: `self`, or a [`Surface`]'s planar copy.
+    pub fn resolved(&self) -> &PixelData {
+        match self {
+            PixelData::Surface(s) => s.cpu(),
+            other => other,
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -125,6 +242,7 @@ impl VideoFrame {
             PixelData::RgbaF32(_) => "RGBA 32-bit float".into(),
             PixelData::Yuv8 { chroma, .. } => format!("YUV {} 8-bit", chroma.label()),
             PixelData::Yuv16 { chroma, bits, .. } => format!("YUV {} {bits}-bit", chroma.label()),
+            PixelData::Surface(s) => format!("YUV {} {}-bit", s.chroma.label(), s.bits),
         }
     }
 
@@ -135,6 +253,7 @@ impl VideoFrame {
             PixelData::RgbaF32(d) => d.len() * 4,
             PixelData::Yuv8 { planes, alpha, .. } => planes.iter().map(|p| p.len()).sum::<usize>() + alpha.as_ref().map_or(0, |a| a.len()),
             PixelData::Yuv16 { planes, alpha, .. } => (planes.iter().map(|p| p.len()).sum::<usize>() + alpha.as_ref().map_or(0, |a| a.len())) * 2,
+            PixelData::Surface(s) => s.byte_size(),
         }
     }
 
@@ -149,7 +268,7 @@ impl VideoFrame {
         }
         let (w, h) = (self.width as usize, self.height as usize);
         let (ow, oh) = ((w / n).max(1), (h / n).max(1));
-        let data = match &self.data {
+        let data = match self.data.resolved() {
             PixelData::Yuv8 { planes, chroma, alpha } => {
                 let (sx, sy) = chroma.shifts();
                 let (cw, ch) = (w.div_ceil(1 << sx), h.div_ceil(1 << sy));
@@ -179,7 +298,7 @@ impl VideoFrame {
                     alpha: alpha.as_ref().map(|a| Arc::new(box_plane(a, w, h, ow, oh, n))),
                 }
             }
-            PixelData::Rgba8(_) | PixelData::RgbaF32(_) => return None,
+            PixelData::Rgba8(_) | PixelData::RgbaF32(_) | PixelData::Surface(_) => return None,
         };
         Some(VideoFrame { width: ow as u32, height: oh as u32, data, color: self.color, par: self.par, pts: self.pts })
     }
@@ -190,9 +309,9 @@ impl VideoFrame {
     /// region, or one covering the whole frame, leaves the frame as it is.
     pub fn cropped(&self, region: Region) -> VideoFrame {
         let (w, h) = (self.width as usize, self.height as usize);
-        let (sx, sy) = match &self.data {
+        let (sx, sy) = match self.data.resolved() {
             PixelData::Yuv8 { chroma, .. } | PixelData::Yuv16 { chroma, .. } => chroma.shifts(),
-            PixelData::Rgba8(_) | PixelData::RgbaF32(_) => (0, 0),
+            PixelData::Rgba8(_) | PixelData::RgbaF32(_) | PixelData::Surface(_) => (0, 0),
         };
         let (mx, my) = ((1usize << sx) - 1, (1usize << sy) - 1);
         let (x, y) = (region.x.min(w) & !mx, region.y.min(h) & !my);
@@ -203,7 +322,7 @@ impl VideoFrame {
         let chroma_rect = |cw: usize, ch: usize| {
             (r.x >> sx, r.y >> sy, r.w.div_ceil(1 << sx).min(cw - (r.x >> sx).min(cw)), r.h.div_ceil(1 << sy).min(ch - (r.y >> sy).min(ch)))
         };
-        let data = match &self.data {
+        let data = match self.data.resolved() {
             PixelData::Rgba8(d) => PixelData::Rgba8(Arc::new(crop_plane(d, w, h, 4, r))),
             PixelData::RgbaF32(d) => PixelData::RgbaF32(Arc::new(crop_plane(d, w, h, 4, r))),
             PixelData::Yuv8 { planes, chroma, alpha } => {
@@ -235,6 +354,7 @@ impl VideoFrame {
                     alpha: alpha.as_ref().map(|a| Arc::new(crop_plane(a, w, h, 1, r))),
                 }
             }
+            PixelData::Surface(_) => return self.clone(),
         };
         VideoFrame { width: r.w as u32, height: r.h as u32, data, color: self.color, par: self.par, pts: self.pts }
     }
@@ -249,7 +369,7 @@ impl VideoFrame {
             return self.clone();
         }
         let (w, h) = (self.width as usize, self.height as usize);
-        let data = match &self.data {
+        let data = match self.data.resolved() {
             PixelData::Rgba8(d) => PixelData::Rgba8(Arc::new(rotate_plane(d, w, h, 4, q))),
             PixelData::RgbaF32(d) => PixelData::RgbaF32(Arc::new(rotate_plane(d, w, h, 4, q))),
             PixelData::Yuv8 { planes, chroma, alpha } => {
@@ -269,6 +389,7 @@ impl VideoFrame {
                     alpha: alpha.as_ref().map(|a| Arc::new(rotate_plane(a, w, h, 1, q))),
                 }
             }
+            PixelData::Surface(_) => return self.clone(),
         };
         let (width, height, par) = if q % 2 == 1 { (self.height, self.width, (self.par.1, self.par.0)) } else { (self.width, self.height, self.par) };
         VideoFrame { width, height, data, color: self.color, par, pts: self.pts }
@@ -324,7 +445,7 @@ impl VideoFrame {
     /// code pair as the float conversion does (at full size already as bytes); G' goes through the
     /// table of its quantised signal.
     pub fn to_opaque_srgb8(&self, n: usize) -> Option<Vec<u8>> {
-        let PixelData::Yuv8 { planes, chroma, alpha: None } = &self.data else { return None };
+        let PixelData::Yuv8 { planes, chroma, alpha: None } = self.data.resolved() else { return None };
         let (w, h) = (self.width as usize, self.height as usize);
         let (sx, sy) = chroma.shifts();
         let (cw, ch) = (w.div_ceil(1 << sx), h.div_ceil(1 << sy));
@@ -397,7 +518,7 @@ impl VideoFrame {
             return;
         }
         let n = n.min(w.max(h)).max(1);
-        if let PixelData::RgbaF32(d) = &self.data
+        if let PixelData::RgbaF32(d) = self.data.resolved()
             && n == 1
         {
             for (ry, row) in out.chunks_exact_mut(r.w * 4).enumerate() {
@@ -418,7 +539,7 @@ impl VideoFrame {
             None => lin[(v.clamp(0.0, 1.0) * 4095.0 + 0.5) as usize],
         };
         let inv = 1.0 / (n as f32 * n as f32);
-        match &self.data {
+        match self.data.resolved() {
             PixelData::RgbaF32(d) => {
                 out.par_chunks_mut(r.w * 4).enumerate().for_each(|(ry, row)| {
                     let oy = r.y + ry;
@@ -620,6 +741,7 @@ impl VideoFrame {
                     }
                 });
             }
+            PixelData::Surface(_) => {}
         }
     }
 
@@ -633,7 +755,7 @@ impl VideoFrame {
         let (w, h) = (self.width as usize, self.height as usize);
         let px = w.checked_mul(h)?;
         // the first and last x of non-transparent pixels in source row `y`
-        let extent: Box<dyn Fn(usize) -> Option<(usize, usize)> + Sync + '_> = match &self.data {
+        let extent: Box<dyn Fn(usize) -> Option<(usize, usize)> + Sync + '_> = match self.data.resolved() {
             PixelData::Yuv8 { alpha: Some(a), .. } if a.len() == px => Box::new(move |y| row_extent(&a[y * w..(y + 1) * w], |v| *v != 0)),
             PixelData::Yuv16 { alpha: Some(a), .. } if a.len() == px => Box::new(move |y| row_extent(&a[y * w..(y + 1) * w], |v| *v != 0)),
             PixelData::Rgba8(d) if d.len() == px.checked_mul(4)? => {
@@ -663,7 +785,7 @@ impl VideoFrame {
     /// Convert to straight-alpha sRGB RGBA8 for display (fast paths for 8-bit sources).
     pub fn to_rgba8(&self) -> Vec<u8> {
         let (w, h) = (self.width as usize, self.height as usize);
-        match &self.data {
+        match self.data.resolved() {
             PixelData::Rgba8(d) => d.as_ref().clone(),
             PixelData::Yuv8 { planes, chroma, alpha: None }
                 if matches!(self.color.transfer, filmcraft_color::Transfer::Bt709 | filmcraft_color::Transfer::Srgb) =>
@@ -709,7 +831,7 @@ impl VideoFrame {
 
     /// Luma plane (8-bit, for scopes/thumbnails analysis).
     pub fn luma8(&self) -> Vec<u8> {
-        match &self.data {
+        match self.data.resolved() {
             PixelData::Yuv8 { planes, .. } => planes[0].as_ref().clone(),
             _ => self.to_rgba8().as_chunks::<4>().0.iter().map(|p| (0.2126 * p[0] as f32 + 0.7152 * p[1] as f32 + 0.0722 * p[2] as f32) as u8).collect(),
         }

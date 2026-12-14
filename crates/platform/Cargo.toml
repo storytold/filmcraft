@@ -41,6 +41,9 @@ objc2-core-foundation = "0.3.2"
 objc2-core-media = "0.3.2"
 objc2-core-video = "0.3.2"
 objc2-video-toolbox = "0.3.2"
+# metal_surface: a decoded pixel buffer's planes as wgpu textures over the same memory
+objc2-metal = { version = "0.3", default-features = false, features = ["std", "MTLPixelFormat", "MTLResource", "MTLTexture", "MTLTypes"] }
+wgpu = { version = "30", default-features = false, features = ["metal"] }
 # display_color: tag the window's Metal layer with the colour space FilmCraft draws in
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSApplication", "NSResponder", "NSWindow", "NSView", "NSColorSpace", "objc2-quartz-core", "objc2-core-graphics"] }

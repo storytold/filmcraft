@@ -445,7 +445,7 @@ impl MpegSource {
                 color = frame.color;
                 codec = if v.kind == VKind::H264 { "H.264".into() } else { "HEVC".into() };
                 rate = None;
-                pixel_format = match &frame.data {
+                pixel_format = match frame.data.resolved() {
                     filmcraft_frame::PixelData::Yuv8 { chroma, .. } => format!("YUV {} 8-bit", chroma_name(*chroma)),
                     filmcraft_frame::PixelData::Yuv16 { chroma, bits, .. } => format!("YUV {} {bits}-bit", chroma_name(*chroma)),
                     _ => String::new(),

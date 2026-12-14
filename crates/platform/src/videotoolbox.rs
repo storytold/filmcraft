@@ -21,15 +21,16 @@ use std::ptr::NonNull;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use filmcraft_codecs::hw::{NalCodec, NalStreamInfo};
+use filmcraft_codecs::video::ProResHardwareKind;
 use filmcraft_codecs::{CodecError, DecodedFrame, Result, VideoDecoder};
-use filmcraft_frame::{Chroma, PixelData, VideoFrame, pool};
+use filmcraft_frame::{Chroma, PixelData, Surface, SurfaceSource, VideoFrame, pool};
 use objc2_core_foundation::{CFBoolean, CFDictionary, CFNumber, CFRetained, CFString, CFType};
 use objc2_core_media::{
     CMBlockBuffer, CMFormatDescription, CMSampleBuffer, CMSampleTimingInfo, CMTime, CMTimeFlags, CMVideoFormatDescriptionCreate,
     CMVideoFormatDescriptionCreateFromH264ParameterSets, CMVideoFormatDescriptionCreateFromHEVCParameterSets, kCMBlockBufferAssureMemoryNowFlag,
 };
 use objc2_core_video::{
-    CVImageBuffer, CVPixelBufferGetBaseAddressOfPlane, CVPixelBufferGetBytesPerRowOfPlane, CVPixelBufferGetHeight, CVPixelBufferGetHeightOfPlane,
+    CVImageBuffer, CVPixelBufferGetBaseAddress, CVPixelBufferGetBaseAddressOfPlane, CVPixelBufferGetBytesPerRow, CVPixelBufferGetBytesPerRowOfPlane, CVPixelBufferGetHeight, CVPixelBufferGetHeightOfPlane,
     CVPixelBufferGetPixelFormatType, CVPixelBufferGetPlaneCount, CVPixelBufferGetWidth, CVPixelBufferGetWidthOfPlane, CVPixelBufferLockBaseAddress,
     CVPixelBufferLockFlags, CVPixelBufferUnlockBaseAddress, kCVPixelBufferPixelFormatTypeKey,
 };
@@ -48,6 +49,8 @@ const NV16_VIDEO: u32 = u32::from_be_bytes(*b"422v");
 const NV16_FULL: u32 = u32::from_be_bytes(*b"422f");
 const P210_VIDEO: u32 = u32::from_be_bytes(*b"x422");
 const P210_FULL: u32 = u32::from_be_bytes(*b"xf22");
+/// Packed 16-bit A, Y', Cb, Cr per pixel (`kCVPixelFormatType_4444AYpCbCr16`).
+const AYUV16: u32 = u32::from_be_bytes(*b"y416");
 /// H.264 and HEVC parameter parsing both enforce a maximum decoded-picture
 /// buffer and reorder depth of 16 pictures.
 const MAX_REORDER_DEPTH: usize = 16;
@@ -71,6 +74,8 @@ struct Layout {
     bits: u32,
     color: filmcraft_color::ColorInfo,
     par: (u32, u32),
+    /// One plane of packed 16-bit A, Y', Cb, Cr (`y416`, ProRes 4444 with alpha) instead of two planes.
+    packed: bool,
 }
 
 /// One output-callback result.
@@ -144,7 +149,11 @@ unsafe extern "C-unwind" fn output_callback(
         // SAFETY: VideoToolbox passes a valid image buffer that stays alive for the duration of
         // the callback; we only borrow it here.
         let pb = unsafe { image.as_ref() };
-        match copy_out(pb, &shared.layout) {
+        let frame = match surface_frame(pb, &shared.layout) {
+            Some(frame) => Ok(frame),
+            None => copy_out(pb, &shared.layout),
+        };
+        match frame {
             Ok(frame) => Output::Frame(DecodedFrame { pts, frame, draft: false }),
             Err(e) => Output::Failed(e),
         }
@@ -197,6 +206,15 @@ fn plane<'l>(pb: &CVImageBuffer, _lock: &'l Locked<'_>, i: usize) -> std::result
 /// Copy a decoded biplanar buffer into a planar frame (deinterleaving chroma, cropping to the
 /// output rectangle, shifting 10-bit samples down from the high bits).
 fn copy_out(pb: &CVImageBuffer, l: &Layout) -> std::result::Result<VideoFrame, String> {
+    let data = read_planes(pb, l)?;
+    Ok(VideoFrame { width: l.crop.2, height: l.crop.3, data, color: l.color, par: l.par, pts: filmcraft_time::Tick::ZERO })
+}
+
+/// [`copy_out`]'s pixels.
+fn read_planes(pb: &CVImageBuffer, l: &Layout) -> std::result::Result<PixelData, String> {
+    if l.packed {
+        return read_packed(pb, l);
+    }
     let fmt = CVPixelBufferGetPixelFormatType(pb);
     if fmt != l.pixel_format || CVPixelBufferGetPlaneCount(pb) != 2 {
         return Err(format!("unexpected decoded pixel format {fmt:#x}"));
@@ -254,7 +272,112 @@ fn copy_out(pb: &CVImageBuffer, l: &Layout) -> std::result::Result<VideoFrame, S
         PixelData::Yuv16 { planes: [Arc::new(yp), Arc::new(u), Arc::new(v)], chroma: l.chroma, bits: l.bits, alpha: None }
     };
     drop(lock);
-    Ok(VideoFrame { width: w as u32, height: h as u32, data, color: l.color, par: l.par, pts: filmcraft_time::Tick::ZERO })
+    Ok(data)
+}
+
+/// A packed `y416` buffer (16-bit A, Y', Cb, Cr per pixel, the samples in the high bits) as planar
+/// Y'CbCr 4:4:4 of `l.bits` bits with its alpha plane at the same depth.
+fn read_packed(pb: &CVImageBuffer, l: &Layout) -> std::result::Result<PixelData, String> {
+    let (cx, cy, w, h) = l.crop;
+    let (bw, bh) = (CVPixelBufferGetWidth(pb) as u32, CVPixelBufferGetHeight(pb) as u32);
+    let (ox, oy) = if (bw, bh) == (w, h) {
+        (0, 0)
+    } else if (bw, bh) == l.coded && cx + w <= bw && cy + h <= bh {
+        (cx as usize, cy as usize)
+    } else {
+        return Err(format!("decoded picture is {bw}x{bh}, expected {w}x{h}"));
+    };
+    if CVPixelBufferGetPixelFormatType(pb) != AYUV16 {
+        return Err("unexpected decoded pixel format".into());
+    }
+    // SAFETY: `pb` is a valid pixel buffer for the duration of this call.
+    if unsafe { CVPixelBufferLockBaseAddress(pb, CVPixelBufferLockFlags::ReadOnly) } != 0 {
+        return Err("cannot lock the decoded picture".into());
+    }
+    let lock = Locked(pb);
+    let base = CVPixelBufferGetBaseAddress(pb) as *const u8;
+    let stride = CVPixelBufferGetBytesPerRow(pb);
+    let (w, h) = (w as usize, h as usize);
+    if base.is_null() || stride < (ox + w) * 8 || CVPixelBufferGetHeight(pb) < oy + h {
+        return Err("decoded picture is smaller than the picture".into());
+    }
+    // SAFETY: the base address is locked while `lock` lives, and CoreVideo maps `bytes_per_row *
+    // height` bytes from it; the slice is not used after `drop(lock)`.
+    let data = unsafe { std::slice::from_raw_parts(base, stride * CVPixelBufferGetHeight(pb)) };
+    let shift = 16 - l.bits;
+    let (mut a, mut y) = (pool::take_u16(w * h), pool::take_u16(w * h));
+    let (mut cb, mut cr) = (pool::take_u16(w * h), pool::take_u16(w * h));
+    for row in 0..h {
+        let start = (oy + row) * stride + ox * 8;
+        let line = data.get(start..start + w * 8).ok_or("plane row out of range")?;
+        for px in line.as_chunks::<8>().0 {
+            let v = |i: usize| u16::from_ne_bytes([px[2 * i], px[2 * i + 1]]) >> shift;
+            a.push(v(0));
+            y.push(v(1));
+            cb.push(v(2));
+            cr.push(v(3));
+        }
+    }
+    drop(lock);
+    Ok(PixelData::Yuv16 { planes: [Arc::new(y), Arc::new(cb), Arc::new(cr)], chroma: Chroma::C444, bits: l.bits, alpha: Some(Arc::new(a)) })
+}
+
+/// Whether the output callback hands the decoded buffer on as a [`PixelData::Surface`] (for a
+/// GPU compositor that samples it where it lies) instead of copying it into planar CPU memory.
+/// Off until [`set_surface_frames`] turns it on; `FILMCRAFT_SURFACE_FRAMES=0` keeps it off.
+static SURFACE_FRAMES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Hand decoded pictures on as surfaces (see [`SURFACE_FRAMES`]). Every consumer that reads planes
+/// copies a surface out on first use, so this only moves where the copy happens.
+pub fn set_surface_frames(on: bool) {
+    let off = std::env::var("FILMCRAFT_SURFACE_FRAMES").is_ok_and(|v| v == "0");
+    SURFACE_FRAMES.store(on && !off, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// A decoded pixel buffer kept as it is: the GPU wraps it, the CPU reads it back on demand.
+struct VtPicture {
+    buffer: CFRetained<CVImageBuffer>,
+    layout: Layout,
+}
+
+// SAFETY: a CVPixelBuffer is a reference-counted CoreVideo object that may be retained, released
+// and read from any thread; `Layout` is plain data.
+unsafe impl Send for VtPicture {}
+// SAFETY: as above, and nothing here mutates the buffer.
+unsafe impl Sync for VtPicture {}
+
+impl SurfaceSource for VtPicture {
+    fn read(&self) -> std::result::Result<PixelData, String> {
+        read_planes(&self.buffer, &self.layout)
+    }
+
+    fn native_handle(&self) -> *const c_void {
+        CFRetained::as_ptr(&self.buffer).as_ptr() as *const c_void
+    }
+
+    fn high_bit_justified(&self) -> bool {
+        self.layout.bits > 8
+    }
+}
+
+/// The picture as a surface frame, when it is the whole output rectangle of its buffer (a buffer
+/// that must be cropped is copied out instead: its texture would not be the picture).
+fn surface_frame(pb: &CVImageBuffer, l: &Layout) -> Option<VideoFrame> {
+    if !SURFACE_FRAMES.load(std::sync::atomic::Ordering::Relaxed) {
+        return None;
+    }
+    let (_, _, w, h) = l.crop;
+    if (CVPixelBufferGetWidth(pb) as u32, CVPixelBufferGetHeight(pb) as u32) != (w, h)
+        || CVPixelBufferGetPixelFormatType(pb) != l.pixel_format
+        || CVPixelBufferGetPlaneCount(pb) != if l.packed { 0 } else { 2 }
+    {
+        return None;
+    }
+    // SAFETY: `pb` is a live pixel buffer (the callback's, borrowed); this takes its own reference.
+    let buffer = unsafe { CFRetained::retain(NonNull::from(pb)) };
+    let surface = Surface::new(Arc::new(VtPicture { buffer, layout: l.clone() }), l.chroma, l.bits, (w, h));
+    let surface = if l.packed { surface.with_packed_alpha() } else { surface };
+    Some(VideoFrame { width: w, height: h, data: PixelData::Surface(surface), color: l.color, par: l.par, pts: filmcraft_time::Tick::ZERO })
 }
 
 /// The layout for a stream, or why VideoToolbox is not used for it.
@@ -282,7 +405,7 @@ fn layout(info: &NalStreamInfo) -> std::result::Result<Layout, String> {
     if w == 0 || h == 0 || w > 8192 || h > 8192 || cx.saturating_add(w) > info.coded.0 || cy.saturating_add(h) > info.coded.1 {
         return Err(format!("picture size {w}x{h}"));
     }
-    Ok(Layout { pixel_format, coded: info.coded, crop: info.crop, chroma, bits: info.bit_depth_luma, color: info.color, par: info.par })
+    Ok(Layout { pixel_format, coded: info.coded, crop: info.crop, chroma, bits: info.bit_depth_luma, color: info.color, par: info.par, packed: false })
 }
 
 impl Session {
@@ -587,10 +710,12 @@ impl VideoDecoder for VtDecoder {
 
 /// The ProRes 422 flavours VideoToolbox decodes in hardware: Proxy, LT, 422 and HQ.
 const PRORES_422: [[u8; 4]; 4] = [*b"apco", *b"apcs", *b"apcn", *b"apch"];
+/// ProRes 4444 and 4444 XQ: taken when the frame has an alpha plane.
+const PRORES_4444: [[u8; 4]; 2] = [*b"ap4h", *b"ap4x"];
 
 /// Whether VideoToolbox reports a hardware decoder for the ProRes flavour `fourcc` (`apcn`...).
 pub fn prores_hardware_available(fourcc: [u8; 4]) -> bool {
-    PRORES_422.contains(&fourcc)
+    (PRORES_422.contains(&fourcc) || PRORES_4444.contains(&fourcc))
         // SAFETY: a pure query with no pointer arguments.
         && unsafe { objc2_video_toolbox::VTIsHardwareDecodeSupported(u32::from_be_bytes(fourcc)) }
 }
@@ -605,7 +730,7 @@ pub struct VtProResDecoder {
     fourcc: [u8; 4],
     /// The session and the picture size it was made for; `None` before the first sample and when
     /// the size changed.
-    session: Option<(Session, (u32, u32))>,
+    session: Option<(Session, (u32, u32), ProResHardwareKind)>,
     failures: u32,
     /// Hardware is no longer tried: every sample goes to the software decoder.
     software_only: bool,
@@ -624,8 +749,8 @@ impl VtProResDecoder {
         Ok(Self { fourcc, session: None, failures: 0, software_only: false, software })
     }
 
-    fn session_for(&mut self, size: (u32, u32), color: filmcraft_color::ColorInfo) -> std::result::Result<&Session, String> {
-        if self.session.as_ref().is_none_or(|(_, s)| *s != size) {
+    fn session_for(&mut self, size: (u32, u32), kind: ProResHardwareKind, color: filmcraft_color::ColorInfo) -> std::result::Result<&Session, String> {
+        if self.session.as_ref().is_none_or(|(_, s, k)| (*s, *k) != (size, kind)) {
             let (w, h) = size;
             if w == 0 || h == 0 || w > 8192 || h > 8192 {
                 return Err(format!("picture size {w}x{h}"));
@@ -639,16 +764,20 @@ impl VtProResDecoder {
             let format = unsafe { CFRetained::from_raw(fd) };
             // VideoToolbox pads the buffer to whole macroblocks: the picture is cropped out of it.
             let coded = (w.next_multiple_of(16), h.next_multiple_of(16));
-            let layout = Layout { pixel_format: P210_VIDEO, coded, crop: (0, 0, w, h), chroma: Chroma::C422, bits: 10, color, par: (1, 1) };
-            self.session = Some((Session::with_format(format, layout)?, size));
+            let layout = match kind {
+                ProResHardwareKind::Yuv422 => Layout { pixel_format: P210_VIDEO, coded, crop: (0, 0, w, h), chroma: Chroma::C422, bits: 10, color, par: (1, 1), packed: false },
+                // 4:4:4 is decoded at 12 bits, as the software decoder does
+                ProResHardwareKind::Yuv444Alpha => Layout { pixel_format: AYUV16, coded, crop: (0, 0, w, h), chroma: Chroma::C444, bits: 12, color, par: (1, 1), packed: true },
+            };
+            self.session = Some((Session::with_format(format, layout)?, size, kind));
             filmcraft_codecs::hw::note_hw_session();
         }
-        self.session.as_ref().map(|(s, _)| s).ok_or_else(|| "no VideoToolbox session".to_string())
+        self.session.as_ref().map(|(s, _, _)| s).ok_or_else(|| "no VideoToolbox session".to_string())
     }
 
     fn hardware(&mut self, sample: &[u8], pts: i64) -> std::result::Result<DecodedFrame, String> {
-        let header = filmcraft_codecs::video::prores_422_header(sample).ok_or("not a progressive 4:2:2 frame without alpha")?;
-        let session = self.session_for((header.width, header.height), header.color)?;
+        let (header, kind) = filmcraft_codecs::video::prores_hardware_header(sample).ok_or("not a progressive 4:2:2 frame without alpha or 4:4:4 frame with alpha")?;
+        let session = self.session_for((header.width, header.height), kind, header.color)?;
         session.submit(sample, pts)?;
         session.wait();
         let mut frame = None;

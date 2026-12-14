@@ -827,6 +827,39 @@ pub struct ProRes422Header {
     pub color: filmcraft_color::ColorInfo,
 }
 
+/// What a hardware ProRes decoder can be asked for: progressive 4:2:2 without alpha, or progressive
+/// 4:4:4 with an alpha plane (the flavours the media engine decodes into 10-bit biplanar and packed
+/// AYUV pictures).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProResHardwareKind {
+    Yuv422,
+    Yuv444Alpha,
+}
+
+/// The picture a hardware ProRes decoder is to return, from the frame header: see
+/// [`ProResHardwareKind`]. `None` for what hardware decoding is not used for (4:4:4 without alpha,
+/// two fields, a frame that does not parse).
+pub fn prores_hardware_header(sample: &[u8]) -> Option<(ProRes422Header, ProResHardwareKind)> {
+    use craft_video::prores::{AlphaType, ChromaFormat, FrameHeader, Interlace};
+    let (h, _, _) = FrameHeader::parse(sample).ok()?;
+    if h.interlace != Interlace::Progressive {
+        return None;
+    }
+    let kind = match (h.chroma, h.alpha != AlphaType::None) {
+        (ChromaFormat::Yuv422, false) => ProResHardwareKind::Yuv422,
+        (ChromaFormat::Yuv444, true) => ProResHardwareKind::Yuv444Alpha,
+        _ => return None,
+    };
+    let mut color = filmcraft_color::ColorInfo::REC709;
+    if let Some(m) = filmcraft_color::Matrix::from_code(h.color.matrix) {
+        color.matrix = m;
+    }
+    if let Some(t) = filmcraft_color::Transfer::from_code(h.color.transfer) {
+        color.transfer = t;
+    }
+    Some((ProRes422Header { width: u32::from(h.width), height: u32::from(h.height), color }, kind))
+}
+
 /// See [`ProRes422Header`].
 pub fn prores_422_header(sample: &[u8]) -> Option<ProRes422Header> {
     use craft_video::prores::{AlphaType, ChromaFormat, FrameHeader, Interlace};

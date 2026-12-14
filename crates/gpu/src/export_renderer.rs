@@ -101,6 +101,9 @@ impl ExportRenderer {
     /// The off-screen device, or `None` when this host has no usable adapter or this build no
     /// wgpu backend.
     pub fn new() -> Option<Self> {
+        // an export composes on the GPU: decoded pictures are sampled where the decoder left them
+        #[cfg(target_os = "macos")]
+        filmcraft_platform::videotoolbox::set_surface_frames(true);
         // `None` is kept too: a machine without an adapter does not search again on every export
         static SHARED: std::sync::OnceLock<Option<(wgpu::Instance, wgpu::Device, wgpu::Queue)>> = std::sync::OnceLock::new();
         let (instance, device, queue) = SHARED

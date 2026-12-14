@@ -551,3 +551,35 @@ fn a_yuv8_picture_with_short_planes_converts_without_panicking() {
     assert!(row(3)[16..].iter().all(|v| *v == 0.0), "the rest of that row is transparent: {:?}", row(3));
     assert!((4..8).all(|y| row(y).iter().all(|v| *v == 0.0)), "rows without luma are transparent");
 }
+
+/// A surface whose pixels are read out once, however many consumers ask.
+struct CountingSource(std::sync::atomic::AtomicUsize);
+
+impl SurfaceSource for CountingSource {
+    fn read(&self) -> Result<PixelData, String> {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Ok(PixelData::Yuv16 { planes: [Arc::new(vec![64; 16]), Arc::new(vec![512; 8]), Arc::new(vec![512; 8])], chroma: Chroma::C422, bits: 10, alpha: None })
+    }
+    fn native_handle(&self) -> *const std::ffi::c_void {
+        std::ptr::null()
+    }
+    fn high_bit_justified(&self) -> bool {
+        true
+    }
+}
+
+#[test]
+fn a_surface_frame_is_read_out_once_and_counts_its_planes() {
+    let source = Arc::new(CountingSource(Default::default()));
+    let surface = Surface::new(source.clone(), Chroma::C422, 10, (4, 4));
+    let frame = VideoFrame { width: 4, height: 4, data: PixelData::Surface(surface), color: ColorInfo::SRGB_FULL, par: (1, 1), pts: Tick::ZERO };
+    assert_eq!(frame.byte_size(), (16 + 8 + 8) * 2, "what the planes would hold");
+    assert_eq!(frame.format_label(), "YUV 4:2:2 10-bit");
+    assert_eq!(source.0.load(std::sync::atomic::Ordering::SeqCst), 0, "sizing a frame does not read it");
+    let cropped = frame.cropped(Region { x: 0, y: 0, w: 2, h: 2 });
+    assert_eq!((cropped.width, cropped.height), (2, 2));
+    let _ = frame.clone().to_linear_f32();
+    let _ = frame.rotated(2);
+    assert_eq!(source.0.load(std::sync::atomic::Ordering::SeqCst), 1, "clones share the one read-out");
+    assert!(frame.data.is_opaque_yuv() && frame.data.is_yuv() && !frame.data.is_opaque_yuv8());
+}

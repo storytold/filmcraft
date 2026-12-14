@@ -208,8 +208,11 @@ pub(crate) fn set_alpha(frame: &mut VideoFrame, a: &VideoFrame) {
         return;
     }
     let n = frame.width as usize * frame.height as usize;
+    if let PixelData::Surface(surface) = &frame.data {
+        frame.data = surface.cpu().clone();
+    }
     // alpha codes as 16-bit with their depth, so every pairing converts through one path
-    let (codes, abits): (Vec<u16>, u32) = match &a.data {
+    let (codes, abits): (Vec<u16>, u32) = match a.data.resolved() {
         PixelData::Yuv8 { planes, .. } => (planes[0].iter().map(|&v| v as u16).collect(), 8),
         PixelData::Yuv16 { planes, bits, .. } => (planes[0].to_vec(), (*bits).clamp(1, 16)),
         _ => return,
@@ -233,7 +236,7 @@ pub(crate) fn set_alpha(frame: &mut VideoFrame, a: &VideoFrame) {
                 p[3] = rescale(v, 8) as u8;
             }
         }
-        PixelData::RgbaF32(_) => {}
+        PixelData::RgbaF32(_) | PixelData::Surface(_) => {}
     }
 }
 

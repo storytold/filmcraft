@@ -54,6 +54,9 @@ pub mod thread_priority;
 pub mod vaapi;
 #[cfg(target_os = "macos")]
 #[allow(unsafe_code)]
+pub mod metal_surface;
+#[cfg(target_os = "macos")]
+#[allow(unsafe_code)]
 pub mod videotoolbox;
 #[cfg(target_os = "macos")]
 #[allow(unsafe_code)]

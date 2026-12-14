@@ -138,6 +138,7 @@ pub fn recycle(frame: Arc<VideoFrame>) {
         PixelData::RgbaF32(_) => {}
         PixelData::Yuv8 { planes, alpha, .. } => planes.into_iter().chain(alpha).for_each(|p| give(&U8, p)),
         PixelData::Yuv16 { planes, alpha, .. } => planes.into_iter().chain(alpha).for_each(|p| give(&U16, p)),
+        PixelData::Surface(_) => {}
     }
 }
 

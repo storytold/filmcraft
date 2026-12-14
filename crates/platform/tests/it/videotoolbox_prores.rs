@@ -29,7 +29,7 @@ fn stream(ff: &std::path::Path, name: &str, profile: &str, pix_fmt: &str) -> Str
 }
 
 fn planes(f: &filmcraft_frame::VideoFrame) -> [&[u16]; 3] {
-    match &f.data {
+    match f.data.resolved() {
         PixelData::Yuv16 { planes, .. } => [planes[0].as_slice(), planes[1].as_slice(), planes[2].as_slice()],
         _ => panic!("expected 16-bit planes"),
     }
@@ -84,8 +84,83 @@ fn a_frame_the_hardware_does_not_take_is_decoded_in_software() {
 }
 
 #[test]
-fn only_the_422_flavours_are_offered_to_the_hardware() {
+fn a_4444_stream_without_alpha_is_offered_to_the_hardware_and_decodes_in_software() {
+    // the hardware takes 4:2:2 and 4:4:4 with alpha; a 4:4:4 picture without alpha is the decoder's
+    // to refuse per picture, and the stream still decodes (software), whatever the factory offers
     let ff = filmcraft_testkit::require_ffmpeg!();
     let s = stream(&ff, "prores_4444.mov", "4", "yuv444p10le");
-    assert!(filmcraft_platform::videotoolbox_prores_factory(&s.entry).is_none());
+    let Some(Ok(mut dec)) = filmcraft_platform::videotoolbox_prores_factory(&s.entry) else {
+        eprintln!("SKIPPED: no VideoToolbox ProRes decoder");
+        return;
+    };
+    assert_eq!(decode_all(dec.as_mut(), &s.samples).len(), s.samples.len());
+}
+
+#[test]
+fn a_surface_frame_reads_back_as_the_copied_frame() {
+    let ff = filmcraft_testkit::require_ffmpeg!();
+    let s = stream(&ff, "prores_surface.mov", "3", "yuv422p10le");
+    let Some(Ok(mut copied)) = filmcraft_platform::videotoolbox_prores_factory(&s.entry) else {
+        eprintln!("SKIPPED: no VideoToolbox ProRes decoder");
+        return;
+    };
+    let a = decode_all(copied.as_mut(), &s.samples);
+    filmcraft_platform::videotoolbox::set_surface_frames(true);
+    let Some(Ok(mut surfaces)) = filmcraft_platform::videotoolbox_prores_factory(&s.entry) else { return };
+    let b = decode_all(surfaces.as_mut(), &s.samples);
+    filmcraft_platform::videotoolbox::set_surface_frames(false);
+    assert_eq!(a.len(), b.len());
+    for (x, y) in a.iter().zip(&b) {
+        assert!(matches!(y.frame.data, PixelData::Surface(_)) || matches!(x.frame.data, PixelData::Surface(_)), "one side kept the decoder's buffer");
+        assert_eq!(x.frame.byte_size(), y.frame.byte_size(), "a surface counts what its planes would");
+        let (px, py) = (planes(&x.frame), planes(&y.frame));
+        for p in 0..3 {
+            assert_eq!(px[p], py[p], "plane {p} of a surface frame is the copied plane");
+        }
+    }
+}
+
+fn alpha_planes(f: &filmcraft_frame::VideoFrame) -> (&[u16], u32) {
+    match f.data.resolved() {
+        PixelData::Yuv16 { alpha: Some(a), bits, .. } => (a.as_slice(), *bits),
+        _ => panic!("expected 16-bit planes with alpha"),
+    }
+}
+
+#[test]
+fn prores_4444_with_alpha_matches_the_software_decoder_within_rounding() {
+    let ff = filmcraft_testkit::require_ffmpeg!();
+    // a picture with a horizontal alpha ramp, so alpha is neither constant nor opaque
+    let args: Vec<String> = [
+        "-f", "lavfi", "-i", "testsrc2=size=320x192:rate=24:duration=1", "-vf", "format=rgba,geq=r='r(X,Y)':g='g(X,Y)':b='b(X,Y)':a='255*X/W'", "-c:v", "prores_ks",
+        "-profile:v", "4444", "-pix_fmt", "yuva444p12le", "-vendor", "apl0",
+    ]
+    .iter()
+    .map(|s| (*s).to_string())
+    .collect();
+    let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+    let s = read_stream(&fixture(&ff, "prores_4444_alpha.mov", &refs).expect("ffmpeg made the 4444 fixture"));
+    let Some(Ok(mut hw)) = filmcraft_platform::videotoolbox_prores_factory(&s.entry) else {
+        eprintln!("SKIPPED: no VideoToolbox ProRes decoder");
+        return;
+    };
+    let mut sw = filmcraft_codecs::software_video_decoder(&s.entry).unwrap();
+    let (a, b) = (decode_all(hw.as_mut(), &s.samples), decode_all(sw.as_mut(), &s.samples));
+    assert_eq!(a.len(), 24);
+    assert_eq!(hw.name(), "VideoToolbox ProRes", "stayed in hardware");
+    for (x, y) in a.iter().zip(&b) {
+        let ((ax, bx), (ay, by)) = (alpha_planes(&x.frame), alpha_planes(&y.frame));
+        assert_eq!((x.frame.width, x.frame.height), (y.frame.width, y.frame.height));
+        assert_eq!(bx, by, "bit depth");
+        let (px, py) = (planes(&x.frame), planes(&y.frame));
+        for p in 0..3 {
+            assert_eq!(px[p].len(), py[p].len());
+            let worst = px[p].iter().zip(py[p]).map(|(u, v)| (i32::from(*u) - i32::from(*v)).abs()).max().unwrap();
+            eprintln!("plane {p} worst {worst}");
+            assert!(worst <= MAX_DIFF * 4, "plane {p} differs by {worst}");
+        }
+        let worst = ax.iter().zip(ay).map(|(u, v)| (i32::from(*u) - i32::from(*v)).abs()).max().unwrap();
+        eprintln!("alpha worst {worst}");
+        assert!(worst <= MAX_DIFF, "alpha differs by {worst}");
+    }
 }
