@@ -3257,6 +3257,19 @@ fn always_deinterlace_shows_the_proxy_when_the_original_is_missing() {
     assert_eq!(width(export.stage_source(item)), ("original", W));
     assert!(export.stage_source(item).is_some_and(|source| matches!(source, StageSource::Original(src) if src.is_offline_slate())), "the slate");
 
+    // what a frame reports as drawn offline is the same for the clip whose stage is bypassed as for one that shows its
+    // proxy over the missing original without a stage
+    let reported = |s: &Session| {
+        let (_, offline) = s.try_render_program_with_offline_at(1.0, Tick::ZERO).unwrap();
+        offline.iter().map(|m| (m.item, m.status)).collect::<Vec<_>>()
+    };
+    let bypassed = reported(&s);
+    field_options(&mut s, "none");
+    let ordinary = reported(&s);
+    field_options(&mut s, "alwaysDeinterlace");
+    assert_eq!(bypassed, vec![(item.0, "missing")], "the missing original is reported");
+    assert_eq!(bypassed, ordinary, "a bypassed clip is reported as an ordinarily proxied one with a missing original");
+
     let status = s.execute("clip.fieldOptions", json!({"clips": [clip], "processing": "alwaysDeinterlace"})).unwrap();
     assert_eq!(status["status"][0]["bypassed"], json!(true), "{status}");
     let notes = status["status"][0]["notes"].as_array().unwrap();
