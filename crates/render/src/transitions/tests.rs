@@ -620,6 +620,51 @@ fn long_directional_blur_smears_a_thin_line_without_gaps() {
     assert!(lo >= 0.5 * hi, "the smear has gaps: darkest {lo}, brightest {hi}");
 }
 
+/// A smooth 256 × 256 frame for comparing two ways of blurring it.
+fn smooth_frame() -> Image {
+    paint(256, 256, |x, y| [0.5 + 0.4 * (x / 9.0).sin() * (y / 13.0).cos(), 0.5 + 0.4 * ((x + y) / 17.0).sin(), 0.3, 1.0])
+}
+
+/// Mean absolute difference over the disc of radius 90 about the frame centre, where every
+/// sample of the zooms and turns below stays inside the frame.
+fn disc_mean_abs(a: &Image, b: &Image) -> f32 {
+    let (mut sum, mut count) = (0.0f32, 0usize);
+    for y in 0..a.h {
+        for x in 0..a.w {
+            if (x as f32 + 0.5 - 128.0).hypot(y as f32 + 0.5 - 128.0) < 90.0 {
+                let (p, q) = (a.get(x, y), b.get(x, y));
+                sum += (0..4).map(|k| (p[k] - q[k]).abs()).sum::<f32>() / 4.0;
+                count += 1;
+            }
+        }
+    }
+    sum / count as f32
+}
+
+/// #6334: a long zoom blur in two passes matches a zoom blur sampled densely in one.
+#[test]
+fn two_pass_zoom_blur_matches_a_dense_one() {
+    let img = smooth_frame();
+    let (c, k) = (128.0, 0.5);
+    let two = zoom_frame(&img, c, c, k, 100, |x, y| (x, y));
+    let dense = paint(256, 256, |x, y| zoom_blur(&img, x, y, c, c, k, 400));
+    let off = disc_mean_abs(&two, &dense);
+    assert!(off < 1.0 / 255.0, "two passes differ from the dense zoom by {off}");
+    assert!(disc_mean_abs(&img, &dense) > 10.0 * off, "the zoom barely changed the frame");
+}
+
+/// #6334: a long spin blur in two passes matches a spin blur sampled densely in one.
+#[test]
+fn two_pass_spin_blur_matches_a_dense_one() {
+    let img = smooth_frame();
+    let (c, ang) = (128.0, 0.8);
+    let two = spin_frame(&img, c, c, ang, 100, |x, y| (x, y));
+    let dense = paint(256, 256, |x, y| spin_blur(&img, x, y, c, c, ang, 400));
+    let off = disc_mean_abs(&two, &dense);
+    assert!(off < 1.0 / 255.0, "two passes differ from the dense spin by {off}");
+    assert!(disc_mean_abs(&img, &dense) > 10.0 * off, "the spin barely changed the frame");
+}
+
 /// `cargo test --release -p filmcraft-render --lib lens_blur_frame_time -- --ignored --nocapture`
 #[test]
 #[ignore]

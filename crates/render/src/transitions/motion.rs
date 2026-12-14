@@ -593,7 +593,7 @@ pub(super) fn apply(id: &str, t: &Tx) -> Option<Image> {
             };
             let a = (k < 1.0).then(|| sample(t.a, za, ra));
             let b = (k > 0.0).then(|| sample(t.b, zb, rb));
-            mix_frames(t.w, t.h, a.as_ref(), b.as_ref(), k)
+            mix_frames(t.w, t.h, a, b, k)
         }
         "motion_tween" => {
             let s = t.frac("scale");

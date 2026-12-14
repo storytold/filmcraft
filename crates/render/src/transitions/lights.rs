@@ -85,7 +85,7 @@ pub(super) fn apply(id: &str, t: &Tx) -> Option<Image> {
             let s = |img: &Image, z: f32| zoom_frame(img, cx, cy, blur, n, |x, y| ((x - cx) / z + cx, (y - cy) / z + cy));
             let a = (k < 1.0).then(|| s(t.a, za));
             let b = (k > 0.0).then(|| s(t.b, zb));
-            mix_frames(t.w, t.h, a.as_ref(), b.as_ref(), k)
+            mix_frames(t.w, t.h, a, b, k)
         }
         "directional_blur_transition" => {
             let (dx, dy) = angle_dir(t.num("angle"));
@@ -94,7 +94,7 @@ pub(super) fn apply(id: &str, t: &Tx) -> Option<Image> {
             let shift = len * 0.5;
             let a = (k < 1.0).then(|| line_frame(t.a, dx * len, dy * len, n, |x, y| (x - dx * shift * p, y - dy * shift * p)));
             let b = (k > 0.0).then(|| line_frame(t.b, dx * len, dy * len, n, |x, y| (x + dx * shift * (1.0 - p), y + dy * shift * (1.0 - p))));
-            mix_frames(t.w, t.h, a.as_ref(), b.as_ref(), k)
+            mix_frames(t.w, t.h, a, b, k)
         }
         "flare" => {
             let col = t.color("color");
@@ -191,7 +191,7 @@ pub(super) fn apply(id: &str, t: &Tx) -> Option<Image> {
             };
             let a = (k < 1.0).then(|| spun(t.a, ra));
             let b = (k > 0.0).then(|| spun(t.b, rb));
-            mix_frames(t.w, t.h, a.as_ref(), b.as_ref(), k)
+            mix_frames(t.w, t.h, a, b, k)
         }
         "ray" => {
             let (cx, cy) = t.center();

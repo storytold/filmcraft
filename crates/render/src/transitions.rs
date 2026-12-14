@@ -461,11 +461,38 @@ pub(crate) fn spin_frame(img: &Image, cx: f32, cy: f32, ang: f32, n: usize, at: 
     }
     let (s, m, step) = passes(farthest_corner(img, cx, cy) * ang.abs() + 1.0);
     let (a1, a2) = ((s - 1) as f32 * step * ang, ((m - 1) * s) as f32 * step * ang);
-    let first = paint(img.w, img.h, |x, y| spin_blur(img, x, y, cx, cy, a1, s));
+    // the turn of each sample is the same for every pixel: work its sine and cosine out once
+    let (t1, t2) = (spin_turns(a1, s), spin_turns(a2, m));
+    let first = paint(img.w, img.h, |x, y| spin_blur_with(img, x, y, cx, cy, &t1));
     paint(img.w, img.h, |x, y| {
         let (u, v) = at(x, y);
-        spin_blur(&first, u, v, cx, cy, a2, m)
+        spin_blur_with(&first, u, v, cx, cy, &t2)
     })
+}
+
+/// The (sine, cosine) of each of the `n` sample turns [`spin_blur`] takes over `ang` radians
+/// (empty: no blur), for [`spin_blur_with`].
+fn spin_turns(ang: f32, n: usize) -> Vec<(f32, f32)> {
+    if n <= 1 || ang.abs() < 1e-4 {
+        return Vec::new();
+    }
+    (0..n).map(|i| ((i as f32 / (n - 1) as f32 - 0.5) * ang).sin_cos()).collect()
+}
+
+/// [`spin_blur`] with its sample turns from [`spin_turns`].
+fn spin_blur_with(img: &Image, x: f32, y: f32, cx: f32, cy: f32, turns: &[(f32, f32)]) -> [f32; 4] {
+    if turns.is_empty() {
+        return img.sample_bilinear_clamped(x, y);
+    }
+    let (rx, ry) = (x - cx, y - cy);
+    let mut acc = [0.0; 4];
+    for &(s, c) in turns {
+        let p = img.sample_bilinear_clamped(cx + rx * c - ry * s, cy + rx * s + ry * c);
+        for k in 0..4 {
+            acc[k] += p[k];
+        }
+    }
+    scale4(acc, 1.0 / turns.len() as f32)
 }
 
 /// Zoom blur towards (cx, cy) with `n` samples at the scales `ratio^i` about the centre, each
@@ -511,13 +538,22 @@ pub(crate) fn zoom_frame(img: &Image, cx: f32, cy: f32, k: f32, n: usize, at: im
     })
 }
 
-/// Mix the A-side and B-side frames by `k`; a missing side (no weight at this `k`) counts as
-/// transparent, as the per-pixel transitions treat it.
-pub(crate) fn mix_frames(w: usize, h: usize, a: Option<&Image>, b: Option<&Image>, k: f32) -> Image {
-    paint(w, h, |x, y| {
-        let at = |img: Option<&Image>| img.map_or([0.0; 4], |i| i.get_clamped(x as isize, y as isize));
-        mix(at(a), at(b), k)
-    })
+/// Mix the A-side and B-side frames by `k`, in A's buffer. A side is missing when it has no
+/// weight at this `k` (A at k = 1, B at k = 0), so the other side is the result as it is.
+pub(crate) fn mix_frames(w: usize, h: usize, a: Option<Image>, b: Option<Image>, k: f32) -> Image {
+    match (a, b) {
+        (Some(mut a), Some(b)) => {
+            // the per-channel arithmetic of `mix`, so the pixels match a per-pixel mix exactly
+            a.px.par_chunks_mut(4096).zip(b.px.par_chunks(4096)).for_each(|(pa, pb)| {
+                for (va, vb) in pa.iter_mut().zip(pb) {
+                    *va += (vb - *va) * k;
+                }
+            });
+            a
+        }
+        (Some(only), None) | (None, Some(only)) => only,
+        (None, None) => Image::new(w, h),
+    }
 }
 /// Gaussian-blurred copy (σ in pixels).
 pub(crate) fn blurred(img: &Image, sigma: f32) -> Image {
