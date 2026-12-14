@@ -246,6 +246,44 @@ fn merging_a_range_keeps_the_words_outside_it_in_one_undo_step_and_survives_reop
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// In the background (`wait: false`, the app's Transcribe) one channel of a range, merged into
+/// the transcript, is stored when the job finishes, as one undo step, and is the transcript the
+/// same call gives when it waits.
+#[test]
+fn a_background_transcription_of_a_channel_in_a_range_merges_as_a_waiting_one_does() {
+    let dir = tmp_dir("transcribe-background-merge");
+    let (mut s, item) = session(&dir);
+    let old: Vec<Value> = (0..8)
+        .map(|k| json!({"text": format!("old{k}"), "start": seconds_tick(k as f64 * 0.25).0, "end": seconds_tick(k as f64 * 0.25 + 0.2).0, "speaker": 0}))
+        .collect();
+    s.execute("transcript.set", json!({"item": item.0, "transcript": {"language": "en", "speakers": [{"name": "Ann"}], "words": old}})).unwrap();
+    let range = TimeRange::from_bounds(seconds_tick(0.5), seconds_tick(1.5));
+    let p = json!({"items": [item.0], "channel": 1, "range": {"start": range.start.0, "end": range.end().0}, "merge": true});
+    generate(&mut s, p.clone());
+    let waited = transcript(&s, item);
+    s.execute("edit.undo", json!({})).unwrap();
+    let before = transcript(&s, item);
+    assert_ne!(waited, before, "the waiting call changed the transcript");
+    let undo = s.history.undo.len();
+
+    let mut background = p;
+    background["wait"] = json!(false);
+    let r = generate(&mut s, background);
+    assert!(r["job"].is_u64(), "a background job: {r}");
+    for _ in 0..1000 {
+        if filmcraft_engine::transcript::running_job(&s).is_none() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        // a headless session stores a finished job before its next command
+        let _ = s.execute("transcript.inspect", json!({}));
+    }
+    assert!(filmcraft_engine::transcript::running_job(&s).is_none(), "the job finished");
+    assert_eq!(transcript(&s, item), waited, "the background result is the waiting call's");
+    assert_eq!(s.history.undo.len(), undo + 1, "stored as one undo step");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn in_to_out_transcribes_the_media_the_marks_show() {
     let dir = tmp_dir("transcribe-in-out");
@@ -283,5 +321,55 @@ fn in_to_out_transcribes_the_media_the_marks_show() {
     })
     .unwrap();
     assert!(s.execute("transcript.generate", json!({"inOut": true})).is_err(), "In to Out needs a mark");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `transcript.plan` plans the items `transcript.generate` transcribes: for In to Out, the media
+/// of the clips between the marks, not the Project panel selection.
+#[test]
+fn in_to_out_is_planned_for_the_media_it_transcribes() {
+    let dir = tmp_dir("plan-in-out");
+    let (mut s, shown) = session(&dir);
+    s.transcriber = None;
+    s.execute("file.newSequenceFromClip", json!({"items": [shown.0]})).unwrap();
+    let other = write_two_channel_wav(&dir.join("other.wav"));
+    let other = s.execute("file.import", json!({"paths": [other]})).unwrap()["items"][0].as_u64().unwrap();
+    s.transcriber = Some(Arc::new(Ears));
+    s.edit_sequence("Mark", |q, _, _| {
+        q.mark_in = Some(Tick::ZERO);
+        q.mark_out = Some(seconds_tick(1.0));
+        Ok(())
+    })
+    .unwrap();
+    s.state.project_selection = vec![ItemId(other)];
+
+    let items = |r: &Value| r["items"].as_array().unwrap().iter().map(|i| i["item"].as_u64().unwrap()).collect::<Vec<_>>();
+    for (p, expected) in [(json!({"inOut": true}), shown.0), (json!({"inOut": true, "items": [shown.0]}), shown.0), (json!({}), other)] {
+        let plan = s.execute("transcript.plan", p.clone()).unwrap();
+        let made = generate(&mut s, p.clone());
+        assert_eq!(items(&plan), [expected], "{p}: {plan}");
+        assert_eq!(items(&plan), items(&made), "{p}: planned and transcribed");
+        assert_eq!(plan["selectedItemCount"], 1, "{p}: {plan}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A Project panel selection with no media in it (the sequence itself, selected to open it) is not
+/// something to transcribe, so `transcript.generate` reads the open sequence as it does with
+/// nothing selected, and `transcript.plan` plans the same items.
+#[test]
+fn a_selected_sequence_transcribes_the_open_sequence() {
+    let dir = tmp_dir("selected-sequence");
+    let (mut s, shown) = session(&dir);
+    s.transcriber = None;
+    let seq = s.execute("file.newSequenceFromClip", json!({"items": [shown.0]})).unwrap()["sequence"].as_u64().unwrap();
+    s.transcriber = Some(Arc::new(Ears));
+    s.state.project_selection = vec![ItemId(seq)];
+
+    let items = |r: &Value| r["items"].as_array().unwrap().iter().map(|i| i["item"].as_u64().unwrap()).collect::<Vec<_>>();
+    let plan = s.execute("transcript.plan", json!({})).unwrap();
+    let made = generate(&mut s, json!({}));
+    assert_eq!(items(&plan), [shown.0], "the open sequence's media: {plan}");
+    assert_eq!(items(&plan), items(&made), "planned and transcribed");
     let _ = std::fs::remove_dir_all(&dir);
 }

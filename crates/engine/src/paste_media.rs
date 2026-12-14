@@ -57,10 +57,8 @@ fn paste_media(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(EngineError::NoSequence);
     }
     let insert = bool_p(p, "insert").unwrap_or(false);
-    let n0 = s.history.undo.len();
-    let r = import_and_place(s, &paths, u64_p(p, "bin").map(BinId), place, insert);
-    crate::clip_ops::collapse_history(s, n0, if insert { "Paste Insert" } else { "Paste" });
-    let mut result = r?;
+    let label = if insert { "Paste Insert" } else { "Paste" };
+    let mut result = s.one_undo_step(label, |s| import_and_place(s, &paths, u64_p(p, "bin").map(BinId), place, insert))?;
     if !skipped.is_empty() {
         result["errors"] = json!(skipped);
     }

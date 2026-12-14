@@ -303,9 +303,15 @@ fn parse_money(rest: &str, lang: Lang) -> Option<(Vec<String>, usize)> {
     let skip = symbol.len_utf8();
     let (value, digits, used, minor, had_minor) = parse_amount(rest.get(skip..)?, lang)?;
     if digits > MAX_CARDINAL_DIGITS || has_leading_zero(&value, digits) {
-        // Oversized amounts: every digit, unit-free, no overflow.
-        let all = rest.get(skip..skip + used)?.chars().filter(char::is_ascii_digit).collect::<String>();
-        let (words, _) = digit_run_as_words(&all);
+        // Oversized amounts: every digit, unit-free, no overflow. The decimal point is spoken, so
+        // the fraction's digits are not read as more digits of the whole amount.
+        let amount = rest.get(skip..skip + used)?;
+        let (whole, frac) = amount.split_once('.').unwrap_or((amount, ""));
+        let (mut words, _) = digit_run_as_words(&whole.chars().filter(char::is_ascii_digit).collect::<String>());
+        if !frac.is_empty() {
+            words.push("point".into());
+            words.extend(digit_run_as_words(frac).0);
+        }
         return Some((words, used + skip));
     }
     let (unit, sub) = money_units(symbol, lang);
@@ -477,7 +483,8 @@ fn parse_time(rest: &str) -> Option<(Vec<Token>, usize)> {
     let mut tokens = time_words(hour, minute);
     let after = rest.get(used..)?;
     for (lit, letter_pair) in [("am", ['a', 'm']), ("pm", ['p', 'm'])] {
-        if after.get(..2).is_some_and(|s| s.eq_ignore_ascii_case(lit)) {
+        // only as a whole word: in "3:30amazing" the letters begin the next word
+        if after.get(..2).is_some_and(|s| s.eq_ignore_ascii_case(lit)) && !peek(after, 2).is_some_and(char::is_alphanumeric) {
             for letter in letter_pair {
                 // Uppercase "A" so it is read as a letter name, not the article.
                 let letter = if letter == 'a' { 'A' } else { letter };

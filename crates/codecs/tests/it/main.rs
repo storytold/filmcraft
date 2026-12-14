@@ -1,6 +1,7 @@
 mod aac_channels_oracle;
 mod ac3_mp4_layout;
 mod adts_file;
+mod avi_aspect_oracle;
 mod common;
 mod draft_decoders;
 mod eac3_oracle;
@@ -10,6 +11,7 @@ mod h264_high_oracle;
 mod matroska_audio_oracle;
 mod media_oracle;
 mod mkv_mp1_oracle;
+mod mp4_cut_oracle;
 mod mp4_oracle;
 mod mp4_rtmd;
 mod mpeg_oracle;

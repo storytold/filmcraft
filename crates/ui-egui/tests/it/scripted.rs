@@ -81,6 +81,8 @@ fn apply_effect_appears_in_effect_controls() {
     let seq = d.sequence();
     let fx: Vec<String> = track_clips(&seq, 0)[0]["effects"].as_array().unwrap().iter().filter_map(|e| e["effect"].as_str().map(str::to_string)).collect();
     assert!(fx.iter().any(|e| e == "gaussian_blur"), "{fx:?}");
+    // a window tall enough for the panel to show the clip's own effects and the one under them
+    d.harness.set_size(egui::vec2(1600.0, 1200.0));
     d.ok("ui.panel.show", json!({"panel": "Effect Controls"}));
     d.frames(3);
     let ids = d.element_ids("effectControls.effect.");
@@ -106,6 +108,8 @@ fn spanish_search_finds_effects_and_presets_with_stable_automation_ids() {
     let clip = track_clips(&d.sequence(), 0)[0]["clip"].as_u64().unwrap();
     d.exec("timeline.select", json!({"clips": [clip]}));
     d.exec("effects.apply", json!({"effect": "gaussian_blur"}));
+    // a window tall enough for the panel to show the clip's own effects and the one under them
+    d.harness.set_size(egui::vec2(1600.0, 1200.0));
     d.ok("ui.panel.show", json!({"panel": "Effect Controls"}));
     d.frames(3);
     assert!(d.element_ids("effectControls.effect.").contains(&"effectControls.effect.gaussian_blur".to_string()));

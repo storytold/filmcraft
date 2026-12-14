@@ -48,6 +48,7 @@ pub use mp4::Mp4Source;
 pub use mpeg::MpegSource;
 pub use mxf::MxfSource;
 pub use ogg::OggSource;
+pub use stream_color::{ColorCodes, MAX_SAMPLE_BYTES, base_layer_color};
 pub use video::{DecodedFrame, Hidden, VideoDecoder, VideoDecoderFactory};
 pub use y4m::Y4mSource;
 
@@ -197,6 +198,8 @@ pub fn open_bytes(name: &str, bytes: Arc<[u8]>) -> std::result::Result<filmcraft
     filmcraft_media::open_bytes(name, bytes, &openers())
 }
 
+#[cfg(test)]
+mod aac_pce_tests;
 #[cfg(test)]
 mod audio_timing_tests;
 #[cfg(test)]

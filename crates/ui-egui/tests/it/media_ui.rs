@@ -39,7 +39,9 @@ pub(super) fn make_movie(path: &Path, scene: DemoScene, w: u32, h: u32, frames: 
         markers: vec![],
         offline: false,
         proxy: None,
+        proxy_made_from: None,
         identity: None,
+        last_read: None,
     };
     let mut p = Project::new("fixture");
     let item = p.add_item("scene", Label::Iris, ItemKind::Media(Box::new(clip)), None);
@@ -131,7 +133,9 @@ fn source_transport_steps_every_frame_at_a_fractional_tick_rate() {
             markers: vec![],
             offline: false,
             proxy: None,
+            proxy_made_from: None,
             identity: None,
+            last_read: None,
         })),
         None,
     );
@@ -174,7 +178,9 @@ fn source_menu_steps_use_ordinals_for_explicit_targets_and_focus() {
                 markers: vec![],
                 offline: false,
                 proxy: None,
+                proxy_made_from: None,
                 identity: None,
+                last_read: None,
             })),
             None,
         );
@@ -250,7 +256,9 @@ fn zero_tick_frame_duration_source() -> (Driver, Tick) {
             markers: vec![],
             offline: false,
             proxy: None,
+            proxy_made_from: None,
             identity: None,
+            last_read: None,
         })),
         None,
     );
@@ -438,6 +446,37 @@ fn link_media_with_a_missing_file_and_a_missing_proxy_lists_only_the_file() {
     let link = inspect["dialogs"].as_array().and_then(|dialogs| dialogs.iter().find(|dialog| dialog["key"] == "linkMedia")).expect("Link Media is open");
     let rows: Vec<u64> = link["fields"]["rows"].as_array().unwrap().iter().map(|row| row["item"].as_u64().unwrap()).collect();
     assert_eq!(rows, [clips[1].item], "only the missing file's row: {link}");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// File ▸ Link Media… with every media file online and one clip's proxy out of date (its movie replaced on disk and
+/// read again, so the proxy was made from a file that is gone) has no row to list: it opens no dialog, and the status line
+/// counts that proxy as out of date, not missing, since making it again is the fix, not attaching it.
+#[test]
+fn link_media_with_only_a_proxy_out_of_date_opens_no_dialog_and_says_so() {
+    let root = tmp_dir("link-proxy-stale");
+    let (project, clips) = proxied_clips(&root, 2);
+    let mut s = Session::default();
+    s.project = project;
+    // The watcher remembers the files, then reads the replaced one again.
+    s.execute("media.refreshChanged", json!({})).unwrap();
+    let other = root.join("Other.mov");
+    make_movie(&other, DemoScene::CityNight, 48, 28, 2);
+    std::fs::copy(&other, &clips[0].media).unwrap();
+    let later = std::time::SystemTime::now() + std::time::Duration::from_secs(2);
+    std::fs::File::options().write(true).open(&clips[0].media).unwrap().set_modified(later).unwrap();
+    assert_eq!(s.execute("media.refreshChanged", json!({})).unwrap()["refreshed"], json!([clips[0].item]));
+    let mut d = Driver::new(s);
+    let ctx = d.harness.ctx.clone();
+    let result = filmcraft_ui_egui::panels::media_dialogs::route(d.app(), &ctx, "media.linkMedia", &json!({})).expect("Link Media's route").unwrap();
+    let dialogs = craft::ui::shell::WindowDialogs::of(&ctx, &craft::ui::runtime::env::WindowKey::main()).with(|host| host.open_dialogs());
+    assert!(dialogs.iter().all(|dialog| dialog.key.as_deref() != Some("linkMedia")), "no Link Media dialog without a row to list");
+    let stale: Vec<u64> = result["missing"].as_array().unwrap().iter().filter(|m| m["status"] == "proxyStale").map(|m| m["item"].as_u64().unwrap()).collect();
+    assert_eq!(stale, [clips[0].item], "media.linkMedia lists the clip whose proxy is out of date");
+    let status = d.app().ui.status.clone();
+    let counts: Vec<usize> = status.split(|c: char| !c.is_ascii_digit()).filter_map(|n| n.parse().ok()).collect();
+    assert_eq!(counts, [1], "the status counts the out-of-date proxy alone: {status}");
+    assert!(status.contains("out of date") && !status.contains("missing"), "an out-of-date proxy is not called missing: {status}");
     let _ = std::fs::remove_dir_all(&root);
 }
 
