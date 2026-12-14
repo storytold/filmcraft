@@ -432,16 +432,20 @@ impl InputTransform {
     /// The stages after the table ([`Self::apply`]) as plain numbers for a shader that decodes
     /// the signal through `table` itself (sampled at the 256 codes of an 8-bit RGB frame, as the
     /// CPU decodes such a frame), so any curve, an embedded profile's included; `curve` is then
-    /// [`GpuCurve::Linear`]. `None` for the camera-gamut compression, which a shader does not do.
+    /// [`GpuCurve::Linear`]. The shader filters the decoded texels before these stages, where the
+    /// CPU runs them per source pixel and then resamples, so only stages that filtering leaves
+    /// (nearly) alone qualify: the matrix, and the desaturation, which changes only colours
+    /// outside the working gamut and scales with the light. `None` for the HLG OOTF and tone
+    /// mapping, which bend the light itself, and for the camera-gamut compression.
     pub fn gpu_params_after_table(&self) -> Option<GpuInputParams> {
-        if self.compress {
+        if self.compress || self.hlg.is_some() || self.tone.is_some() {
             return None;
         }
         Some(GpuInputParams {
             curve: GpuCurve::Linear,
-            hlg: self.hlg.map(|(ootf, k)| (ootf.weights(), k, ootf.exponent())),
+            hlg: None,
             matrix: (!self.identity_matrix).then_some(self.matrix),
-            tone: self.tone.as_ref().and_then(SdrToneMap::gpu_params),
+            tone: None,
             desaturate: self.desaturate,
         })
     }

@@ -618,10 +618,11 @@ fn hdr_input_gpu_matches_cpu() {
 }
 
 /// An 8-bit still read through its embedded colour profile (Adobe RGB, Display P3) or an Interpret
-/// Footage colour space (P3, PQ) goes up as its stored codes, and the shader decodes them through
-/// the input transform's table and runs the stages after it (matrix to Rec. 709, desaturation,
-/// tone mapping) as the CPU does, within 2 codes of 8 bits; the texture and the table stay cached
-/// from frame to frame.
+/// Footage colour space (P3) goes up as its stored codes, and the shader decodes them through the
+/// input transform's table and runs the stages after it (matrix to Rec. 709, desaturation) as the
+/// CPU does, within 2 codes of 8 bits; the texture and the table stay cached from frame to frame.
+/// Stages that bend the light (an HLG OOTF, PQ tone mapping) would come out of the shader's
+/// filtering differently from the CPU's, which runs them before resampling: those stay on the CPU.
 #[test]
 fn rgba8_codes_through_an_input_transform_match_cpu() {
     use craft_cms::Builtin;
@@ -657,8 +658,10 @@ fn rgba8_codes_through_an_input_transform_match_cpu() {
         ("Adobe RGB profile", profile(Builtin::AdobeRgbCompat)),
         ("Display P3 profile", profile(Builtin::DisplayP3)),
         ("P3 override", Arc::new(InputTransform::new(ColorSpace::P3D65, Range::Full, &pipe, None))),
-        ("PQ override", Arc::new(InputTransform::new(ColorSpace::Rec2100Pq, Range::Full, &pipe, None))),
     ];
+    for cs in [ColorSpace::Rec2100Hlg, ColorSpace::Rec2100Pq] {
+        assert!(InputTransform::new(cs, Range::Full, &pipe, None).gpu_params_after_table().is_none(), "{cs:?} stays on the CPU");
+    }
     for (name, t) in cases {
         assert!(t.gpu_params_after_table().is_some(), "{name}");
         let layer = PlanLayer { input: Some(t.clone()), ..PlanLayer::new(frame.clone(), Affine::IDENTITY, 1.0, Blend::Normal) };
