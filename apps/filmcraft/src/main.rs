@@ -55,20 +55,32 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
-/// Print `text` (stdout, or stderr for an error). A Windows release build has no console
-/// (`windows_subsystem = "windows"`), so there it is also shown in a message box: otherwise `--help`
-/// would print nothing and a bad option would quit without a word.
+/// Print `text` (stdout, or stderr for an error). A Windows release build has no console of its own
+/// (`windows_subsystem = "windows"`): there the text goes to the redirected stream or the console
+/// the program was started from, and only with neither (started from Explorer) to a message box,
+/// so `--help` in a script never waits for a click and a bad option never quits without a word.
 fn tell(text: &str, error: bool) {
+    #[cfg(all(target_os = "windows", not(debug_assertions)))]
+    let reached = text_reaches_a_console(error);
     if error {
         eprint!("{text}");
     } else {
         print!("{text}");
     }
     #[cfg(all(target_os = "windows", not(debug_assertions)))]
-    {
+    if !reached {
         let level = if error { rfd::MessageLevel::Error } else { rfd::MessageLevel::Info };
         let _ = rfd::MessageDialog::new().set_level(level).set_title(filmcraft_ui_egui::os_window::name()).set_description(text).show();
     }
+}
+
+/// Whether text printed to stdout (stderr for an error) will be seen: the stream is redirected to a
+/// file or pipe, or the process attached to its parent's console (a command prompt or terminal).
+#[cfg(all(target_os = "windows", not(debug_assertions)))]
+fn text_reaches_a_console(error: bool) -> bool {
+    use std::os::windows::io::AsRawHandle;
+    let redirected = if error { !std::io::stderr().as_raw_handle().is_null() } else { !std::io::stdout().as_raw_handle().is_null() };
+    redirected || winsafe::AttachConsole(winsafe::PidParent::Parent).is_ok()
 }
 
 /// The exact version this build reports: the prepared nightly identity, or the workspace version.
