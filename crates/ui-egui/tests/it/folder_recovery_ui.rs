@@ -1,7 +1,6 @@
 use crate::support::{Drive, Launch, builder, driver};
 use filmcraft_engine::Session;
 use filmcraft_format::project_folder::{self as storage, ROOT};
-use filmcraft_ui_egui::FilmcraftApp;
 use serde_json::json;
 driver! { Driver; const CLICK_SETTLE: usize = 3; }
 
