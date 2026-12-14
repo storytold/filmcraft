@@ -65,32 +65,20 @@ pub fn set_on_write(f: impl Fn(&str, &[u8]) + 'static) {
     FS.with(|fs| fs.borrow_mut().on_write = Some(Rc::new(f)));
 }
 
-/// A bounded label for a JS error: its `name` when it is a short identifier (a `DOMException`
-/// name such as `QuotaExceededError`), else a fixed label. Never the message, which can repeat a path.
-pub fn js_error_label(e: &wasm_bindgen::JsValue) -> String {
+/// The diagnostic for a failed browser call: `op` and the JS error's bounded name
+/// ([`crate::diag::js_failure`]), never its message, which can repeat a file name or path.
+pub fn js_failure(op: &str, e: &wasm_bindgen::JsValue) -> String {
     let name = js_sys::Reflect::get(e, &"name".into()).ok().and_then(|n| n.as_string());
-    crate::diag::bounded_label(name.as_deref())
+    crate::diag::js_failure(op, name.as_deref())
 }
 
 /// Register a browser `File` (or named `Blob`) at an unused virtual path; collisions get numbered names.
 /// Name + size do not identify content: replacing an occupied path changes every project item referencing it.
 pub fn register_blob(name: &str, blob: web_sys::Blob) -> String {
     let size = blob.size() as u64;
-    let clean: String = name.chars().map(|c| if c == '/' || c == '\\' { '_' } else { c }).collect();
     FS.with(|fs| {
         let mut fs = fs.borrow_mut();
-        let (stem, ext) = match clean.rfind('.') {
-            Some(i) if i > 0 => (clean[..i].to_string(), clean[i..].to_string()),
-            _ => (clean.clone(), String::new()),
-        };
-        let mut n = 1;
-        let path = loop {
-            let p = if n == 1 { format!("/files/{clean}") } else { format!("/files/{stem} ({n}){ext}") };
-            if !fs.entries.contains_key(&p) {
-                break p;
-            }
-            n += 1;
-        };
+        let path = crate::names::virtual_path(name, |p| fs.entries.contains_key(p));
         let id = fs.next_id;
         fs.next_id += 1;
         fs.blobs.insert(id, blob);
@@ -141,7 +129,7 @@ pub fn blob(path: &str) -> Option<web_sys::Blob> {
             Entry::Mem(b) => match bytes_to_blob(b, "application/octet-stream") {
                 Ok(blob) => Some(blob),
                 Err(e) => {
-                    log::warn!("creating a blob from memory failed: {}", js_error_label(&e));
+                    log::warn!("{}", js_failure("creating a blob from memory", &e));
                     None
                 }
             },

@@ -26,6 +26,7 @@ pub mod fs;
 pub mod host;
 pub mod hostmode;
 pub mod import;
+pub mod names;
 pub mod opfs;
 pub mod recovery;
 pub mod webcodecs;

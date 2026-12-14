@@ -173,7 +173,7 @@ pub async fn probe() {
         let p = match call(&vd, "isConfigSupported", &[&cfg]).and_then(|p| p.dyn_into::<js_sys::Promise>()) {
             Ok(p) => p,
             Err(e) => {
-                log::warn!("WebCodecs isConfigSupported({family}): {e:?}");
+                log::warn!("{}", crate::fs::js_failure(&format!("WebCodecs isConfigSupported({family})"), &e));
                 continue;
             }
         };
@@ -332,7 +332,7 @@ fn to_rgba(frame: &JsValue) -> Option<VideoFrame> {
             canvas.set_height(h);
         }
         if let Err(e) = call(ctx, "drawImage", &[frame, &0.into(), &0.into(), &w.into(), &h.into()]) {
-            log::debug!("WebCodecs frame readback failed: {e:?}");
+            log::debug!("{}", crate::fs::js_failure("WebCodecs frame readback", &e));
             return None;
         }
         let img = ctx.get_image_data(0.0, 0.0, w as f64, h as f64).ok()?;
@@ -384,7 +384,7 @@ impl Session {
                     }
                 };
                 if let Err(e) = call(&frame, "close", &[]) {
-                    log::debug!("WebCodecs frame close failed: {e:?}");
+                    log::debug!("{}", crate::fs::js_failure("WebCodecs frame close", &e));
                 }
                 copies.set(copies.get().saturating_sub(1));
                 TRANSFERS.with(|s| {
@@ -460,7 +460,7 @@ impl Drop for Session {
         self.alive.set(false);
         self.generation.set(self.generation.get().wrapping_add(1));
         if let Err(e) = call(&self.decoder, "close", &[]) {
-            log::warn!("WebCodecs decoder close failed: {e:?}");
+            log::warn!("{}", crate::fs::js_failure("WebCodecs decoder close", &e));
         }
     }
 }
@@ -524,7 +524,7 @@ impl WcSource {
                 if !s.needs_key || s.next > 0 {
                     s.generation.set(s.generation.get().wrapping_add(1));
                     if let Err(e) = call(&s.decoder, "reset", &[]) {
-                        log::debug!("WebCodecs decoder reset failed: {e:?}");
+                        log::debug!("{}", crate::fs::js_failure("WebCodecs decoder reset", &e));
                     }
                     if s.configure(&self.config).is_err() {
                         return Drive::Failed;
