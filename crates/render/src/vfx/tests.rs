@@ -517,6 +517,22 @@ fn four_color_gradient_points_default_to_the_old_positions_and_move() {
     assert!(a[0] - b[0] > 0.3, "the pixel at the moved point loses Color 3's red to Color 4 (blue): {a:?} {b:?}");
 }
 
+/// New Lens Flares start at (0.3, 0.3) of the frame (#6370); a saved instance whose centre is
+/// still unresolved keeps rendering at the frame centre.
+#[test]
+fn unresolved_lens_flare_centre_keeps_the_frame_centre() {
+    let (w, h) = (40usize, 24usize);
+    let base = Image::filled(w, h, [0.0, 0.0, 0.0, 1.0]);
+    let at = |x: f64, y: f64| {
+        let mut e = inst("lens_flare");
+        set(&mut e, "center", ParamValue::Vec2(Vec2::new(x, y)));
+        run("lens_flare", &e, &base, &cx())
+    };
+    let unresolved = run("lens_flare", &inst("lens_flare"), &base, &cx());
+    assert!(max_diff(&unresolved, &at(w as f64 / 2.0, h as f64 / 2.0)) < 1e-5, "unresolved centre renders at the frame centre");
+    assert!(max_diff(&unresolved, &at(0.3 * w as f64, 0.3 * h as f64)) > 0.01, "and not at the new default");
+}
+
 #[test]
 fn keyers_known_values() {
     // Ultra Key: pure green screen → transparent, grey foreground → opaque

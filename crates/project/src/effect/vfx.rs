@@ -71,6 +71,7 @@ pub fn auto_point(effect: &str, param: &str) -> Option<(f64, f64)> {
         ("checkerboard", "anchor") => (0.0, 0.0),
         ("write_on", "brush") => (0.5, 0.5),
         ("volumetric_rays", "center") => (0.5, 0.25),
+        ("lens_flare", "center") => (0.3, 0.3),
         ("four_color_gradient", "p1") => (0.25, 0.25),
         ("four_color_gradient", "p2") => (0.75, 0.25),
         ("four_color_gradient", "p3") => (0.25, 0.75),
@@ -1303,6 +1304,14 @@ mod tests {
         assert_eq!((v("upper_left").x, v("upper_left").y), (0.0, 0.0));
         assert_eq!((v("lower_right").x, v("lower_right").y), (1920.0, 1080.0));
         assert_eq!((v("upper_right").x, v("upper_right").y), (1920.0, 0.0));
+    }
+
+    #[test]
+    fn lens_flare_centre_resolves_to_three_tenths_of_the_frame() {
+        let mut e = find_effect("lens_flare").unwrap().instance();
+        crate::resolve_auto_points(&mut e, (1920, 1080), (1920, 1080));
+        let c = e.param("center").unwrap().value.as_vec2().unwrap();
+        assert_eq!((c.x, c.y), (576.0, 324.0));
     }
 
     #[test]
