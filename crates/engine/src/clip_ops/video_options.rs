@@ -198,7 +198,8 @@ fn instance_notes_with(
 pub fn deinterlace_status(s: &Session, clip: ClipId) -> Option<Value> {
     let q = s.active_sequence()?;
     let (_, item) = q.find_item(clip)?;
-    let mut st = filmcraft_render::deinterlace::status(&s.project, q, item, deinterlace_opened(s, item).as_ref().map(|o| o.info()));
+    let opened = deinterlace_opened(s, item);
+    let mut st = filmcraft_render::deinterlace::status(&s.project, q, item, opened.as_ref().map(|o| o.info()));
     // the original is missing and its proxy is what the monitors show: the stage doesn't run there
     let mut proxy_unknown = false;
     if st.active {
