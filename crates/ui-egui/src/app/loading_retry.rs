@@ -159,7 +159,8 @@ impl FilmcraftApp {
     pub(crate) fn cancel_attach_retries(&mut self, items: Option<&[u64]>) {
         let named = |retry: &LoadingRetry| -> bool {
             let named = |v: Option<&Value>| v.and_then(Value::as_u64);
-            let mut ids: Vec<u64> = retry.params.get("items").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_u64).collect()).unwrap_or_default();
+            let mut ids: Vec<u64> =
+                retry.params.get("items").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_u64).collect()).unwrap_or_default();
             ids.extend(named(retry.params.get("item")));
             ids.iter().any(|i| items.is_none_or(|items| items.contains(i)))
         };

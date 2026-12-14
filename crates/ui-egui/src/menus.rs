@@ -309,12 +309,8 @@ pub fn invoke_with_paste(
 ) -> Result<Value, String> {
     // A detach takes back any proxy whose attach is still loading: the file arriving later must not
     // attach it again.
-    let detached = (id == "media.detachProxies").then(|| {
-        params
-            .get("items")
-            .and_then(Value::as_array)
-            .map(|items| items.iter().filter_map(Value::as_u64).collect::<Vec<u64>>())
-    });
+    let detached = (id == "media.detachProxies")
+        .then(|| params.get("items").and_then(Value::as_array).map(|items| items.iter().filter_map(Value::as_u64).collect::<Vec<u64>>()));
     let r = route(app, ctx, id, params, pasted);
     if r.is_ok()
         && let Some(items) = detached
