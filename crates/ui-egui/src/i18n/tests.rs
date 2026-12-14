@@ -838,6 +838,69 @@ fn failed_hindi_preference_write_keeps_its_status() {
     assert!(app.ui.status.starts_with(saved_prefix), "{}", app.ui.status);
 }
 
+/// A refused Hebrew switch must not change the chosen language or its saved preference.
+#[test]
+fn hebrew_without_a_font_keeps_the_previous_language() {
+    let _english = English::hold();
+    let source = without_cjk_source();
+    let ctx = installed(&source);
+    let mut app = App::new(english_session(), &ctx).with_font_source(source.clone());
+    switch(&mut app, &ctx, "app.language.french");
+    assert!(!crate::appearance::covers_language(&ctx, "he"), "the premise: no face draws Hebrew");
+    let result = crate::menus::invoke(&mut app, &ctx, "app.language.hebrew", serde_json::json!({}));
+    let message = result.unwrap_err();
+    assert_eq!(message, t("no Hebrew font is installed on this system; the interface language is unchanged"));
+    assert_eq!((app.ui.language.as_str(), lang()), ("fr", code_lang("fr").unwrap()));
+    assert_eq!(app.session.prefs.general.interface_language, "fr");
+    assert_only_checked(&app, "app.language.french");
+    assert!(!ctx.global_style().right_to_left);
+
+    // Simulate a new process whose saved Hebrew preference outlived its Hebrew font.
+    set_lang(&ctx, Lang::EN);
+    let mut session = english_session();
+    session.prefs.general.interface_language = "he".into();
+    let restarted_ctx = installed(&source);
+    let mut restarted = App::new(session, &restarted_ctx).with_font_source(source);
+    restarted.apply_prefs(&restarted_ctx);
+    assert_eq!((restarted.ui.language.as_str(), lang()), ("en", Lang::EN));
+    assert_eq!(restarted.session.prefs.general.interface_language, "he");
+    assert!(restarted.ui.status.contains("Hebrew font"), "{}", restarted.ui.status);
+    assert!(!restarted_ctx.global_style().right_to_left);
+}
+
+/// Check a real preference-file reload and first application of the saved language, not just the
+/// code stored by the constructor. The positive path needs a Hebrew-capable build or system face.
+#[test]
+fn hebrew_saved_language_is_applied_after_restart() {
+    let _english = English::hold();
+    let ctx = with_build_fonts();
+    if !crate::appearance::covers_language(&ctx, "he") {
+        eprintln!("skipped: no craft or system face draws Hebrew here");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("preferences.json");
+    let mut app = App::new(english_session(), &ctx);
+    app.session.prefs_path = Some(path.clone());
+    assert_eq!(switch(&mut app, &ctx, "app.language.hebrew"), serde_json::json!("he"));
+    assert!(ctx.global_style().right_to_left);
+    let prefs = filmcraft_engine::settings::Preferences::load(&path);
+    assert_eq!(prefs.general.interface_language, "he");
+    drop(app);
+
+    let restarted_ctx = with_build_fonts();
+    set_lang(&restarted_ctx, Lang::EN);
+    let mut session = english_session();
+    session.prefs = prefs;
+    let mut restarted = App::new(session, &restarted_ctx);
+    restarted.apply_prefs(&restarted_ctx);
+    assert_eq!((restarted.ui.language.as_str(), lang()), ("he", code_lang("he").unwrap()));
+    assert_only_checked(&restarted, "app.language.hebrew");
+    assert!(restarted_ctx.global_style().right_to_left);
+    switch(&mut restarted, &restarted_ctx, "app.language.english");
+    assert!(!restarted_ctx.global_style().right_to_left);
+}
+
 /// Japanese is refused, and the interface stays English, while no installed face draws it (no
 /// craft Japanese face, no system face); where the build's fonts draw it, it switches.
 #[test]

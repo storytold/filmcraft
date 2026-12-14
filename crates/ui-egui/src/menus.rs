@@ -580,6 +580,9 @@ fn set_language(app: &mut FilmcraftApp, ctx: &egui::Context, code: &str, pref: &
                 tl!("no Hindi font is installed on this system (for example Nirmala UI or Noto Sans Devanagari); the interface language is unchanged");
             return Err(message.into());
         }
+        if code == "he" {
+            return Err(tl!("no Hebrew font is installed on this system; the interface language is unchanged").into());
+        }
         return Err(format!("no installed font covers the language `{code}`; the interface stays in English"));
     }
     // The preference is updated in memory before it is written, so a failed write (read-only

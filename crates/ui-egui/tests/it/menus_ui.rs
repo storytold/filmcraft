@@ -662,6 +662,31 @@ fn the_menus_follow_the_mode_tabs_and_the_title_sits_between_them_and_the_end() 
     assert!(title.left() >= help.right() && title.right() <= discord.left(), "the title {title:?} lies between Help {help:?} and Discord {discord:?}");
 }
 
+/// Exercise the actual in-window menu bar under the frame's RootEnv, not only the egui style flag.
+#[test]
+#[cfg(not(target_os = "macos"))]
+fn hebrew_menu_order_mirrors_and_english_restores_it() {
+    use crate::support::{Launch, in_browser_dir};
+    let dir = tempfile::tempdir().unwrap();
+    let mut session = in_browser_dir(demo_session(), dir.path());
+    session.prefs.general.interface_language = "en".into();
+    let mut d = Driver::open(session, builder());
+    if !filmcraft_ui_egui::appearance::covers_language(&d.harness.ctx, "he") {
+        eprintln!("skipped: no craft or system face draws Hebrew here");
+        return;
+    }
+    let file_x = |d: &mut Driver| d.expect_rect("menu.File")[0];
+    let help_x = |d: &mut Driver| d.expect_rect("menu.Help")[0];
+    assert!(file_x(&mut d) < help_x(&mut d), "English File precedes Help");
+    d.ok("ui.menu.invoke", json!({"id": "app.language.hebrew"}));
+    d.frames(4);
+    assert_eq!(d.app().ui.language, "he");
+    assert!(file_x(&mut d) > help_x(&mut d), "Hebrew File is to the right of Help");
+    d.ok("ui.menu.invoke", json!({"id": "app.language.english"}));
+    d.frames(4);
+    assert!(file_x(&mut d) < help_x(&mut d), "English direction returns");
+}
+
 /// Undo and Copy invoked as menu commands while a text field has the keyboard (the Project search) go to the field,
 /// whatever panel has focus: the project's last edit stays and the selected clips are not copied.
 #[test]
