@@ -3842,3 +3842,67 @@
 	Tint:	גוון:
 	White Balance	איזון לבן
 	White balance:	איזון לבן:
+
+# Existing Craft-I18n Hebrew Script rows (source-verified sync; 2026-12-14)
+	Add Another Candle	הוספת טייק נוסף
+	Add Script Mark	הוספת סימון בתסריט
+	Add a mark at the Source playhead; cues the selected candle's source if needed	הוספת סימון במיקום סמן הניגון של המקור; טעינת המקור של הטייק שנבחר לפי הצורך
+	Add or edit Page on the selected line	הוספה או עריכה של מספר העמוד בשורה שנבחרה
+	Add or edit Scene on the selected line	הוספה או עריכה של הסצנה בשורה שנבחרה
+	Cancel relink	ביטול קישור מחדש
+	Candle Color	צבע הטייק
+	Candle color	צבע הטייק
+	Cannot read script as UTF-8 text: {error}	לא ניתן לקרוא את התסריט כטקסט UTF-8: {error}
+	Cannot read script: {error}	לא ניתן לקרוא את התסריט: {error}
+	Choose a script	בחירת תסריט
+	Choose linked take ({count})	בחירת טייק מקושר ({count})
+	Clear Offscreen	ביטול סימון מחוץ לפריים
+	Confirm Same Footage and Relink	אישור שזהו אותו חומר מצולם וקישור מחדש
+	Delete Line	מחיקת שורה
+	Delete Mark	מחיקת סימון
+	Edit Line	עריכת שורה
+	Find in Project	חיפוש בפרויקט
+	Find in Script	חיפוש בתסריט
+	Import Text…	ייבוא טקסט…
+	Insert Line Below	הוספת שורה מתחת
+	Jump to {caption} label	מעבר לתווית {caption}
+	Left margin	שוליים שמאליים
+	Line {current} of {total}	שורה {current} מתוך {total}
+	Mark Offscreen	סימון מחוץ לפריים
+	Mark or clear the selected candle rows as off-screen	סימון או ביטול סימון מחוץ לפריים בשורות הטייק שנבחרו
+	Move Left	הזזה שמאלה
+	Move Right	הזזה ימינה
+	Next match (Enter)	התוצאה הבאה (Enter)
+	No matches	לא נמצאו תוצאות
+	Pasted text exceeds the 4 MiB limit.	הטקסט שהודבק חורג מהמגבלה של 4 MiB.
+	Plain text .txt supported.	קובצי טקסט פשוט מסוג .txt נתמכים.
+	Plain-text script	תסריט בטקסט פשוט
+	Previous match (Shift+Enter)	התוצאה הקודמת (Shift+Enter)
+	Reattach this candle's source first.	יש לחבר מחדש תחילה את המקור של קו טייק זה.
+	Rebind to Selected Project Clip	קישור מחדש לקליפ שנבחר בפרויקט
+	Reconnect every matching candle in all scripts. Matching footage keeps its marks; other replacements require review.	חיבור מחדש של כל קווי הטייק התואמים בכל התסריטים. אם חומר הגלם זהה, הסמנים נשמרים; החלפות אחרות מחייבות בדיקה.
+	Reconnected {count} Script candle(s)	קווי טייק שחוברו מחדש בתסריט: {count}
+	Relink canceled; Script marks were preserved.	הקישור מחדש בוטל; הסימונים בתסריט נשמרו.
+	Replace and Clear Marks	החלפה ומחיקת סימונים
+	Replace matching candles and clear their marks?	להחליף את קווי הטייק התואמים ולמחוק את הסמנים שלהם?
+	Replace take?	להחליף את הטייק?
+	Review Script marks	בדיקת הסימונים בתסריט
+	Script	תסריט
+	Script help	עזרה בחלון התסריט
+	Script section copied	קטע התסריט הועתק
+	Script settings	הגדרות התסריט
+	Script text exceeds the 4 MiB import limit	טקסט התסריט חורג ממגבלת הייבוא של 4 MiB
+	Script text needs room for five leading setup lines	נדרש מקום לחמש שורות הכנה בתחילת טקסט התסריט
+	Search text	חיפוש טקסט
+	Select one available media clip, subclip, or multicamera source in Project first.	יש לבחור תחילה בפרויקט קליפ מדיה זמין, קליפ משנה או מקור מרובה מצלמות.
+	Set selected candle rows to the current color; right-click for palette	החלת הצבע הנוכחי על שורות הטייק שנבחרו; לחיצה ימנית לפתיחת לוח הצבעים
+	Show line numbers	הצגת מספרי שורות
+	Show row colors	הצגת צבעי שורות
+	Text size	גודל הטקסט
+	This replacement could be different footage. Old script marks would point to the wrong frames.	הקובץ החלופי עשוי להכיל חומר מצולם אחר. הסימונים הישנים בתסריט יצביעו על פריימים שגויים.
+	This updates every matching candle in all scripts.	פעולה זו תעדכן את כל קווי הטייק התואמים בכל התסריטים.
+	Thumbnail size	גודל התמונה הממוזערת
+	Untitled Script	תסריט ללא שם
+	Wrap margin	שוליים לגלישת שורות
+	{current} of {count}	{current} מתוך {count}
+	{n} Script-linked clip(s) still need review. Select each remaining source to relink.	נותרו {n} קליפים המקושרים לתסריט שדורשים בדיקה. יש לבחור כל מקור שנותר כדי לקשר אותו מחדש.

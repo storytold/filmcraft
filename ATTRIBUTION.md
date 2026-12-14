@@ -20,7 +20,7 @@ iconography, images or other Adobe assets; open licences only; every asset attri
 | `crates/ui-egui/src/i18n/zh-tw.tsv` | FilmCraft contributors | Original work: AI-assisted Taiwan Traditional Chinese interface translations | MIT OR Apache-2.0 |
 | `crates/ui-egui/src/i18n/cs.tsv` | FilmCraft contributors | Original work: AI-assisted Czech interface translations; not yet proofread by a native speaker | MIT OR Apache-2.0 |
 | `crates/ui-egui/src/i18n/fr.tsv` | FilmCraft contributors | Original work: clean-room French interface translations | MIT OR Apache-2.0 |
-| `crates/ui-egui/src/i18n/he.tsv` | FilmCraft contributors | Original work: AI-assisted clean-room Hebrew interface translations, not yet native-reviewed | MIT OR Apache-2.0 |
+| `crates/ui-egui/src/i18n/he.tsv` | FilmCraft and Craft-I18n contributors (@hrb9, @nocturney; original credits retained) | Original work: AI-assisted clean-room Hebrew interface translations, not yet native-reviewed; 62 existing Hebrew Script rows synced unchanged from [Craft-I18n](https://github.com/storytold/craft-i18n/blob/77115ea683cd5139d01c4596d59420fe5ee24745/ATTRIBUTION.md) | MIT OR Apache-2.0 |
 | `crates/ui-egui/src/i18n/pl.tsv` | FilmCraft contributors | Original work: clean-room Polish interface translations | MIT OR Apache-2.0 |
 | `crates/ui-egui/src/i18n/pt-br.tsv` | FilmCraft contributors | Original work: clean-room Brazilian Portuguese interface translations | MIT OR Apache-2.0 |
 | `crates/ui-egui/src/i18n/bs.tsv` | FilmCraft contributors | Original work: AI-assisted clean-room Bosnian interface translations, not yet native-reviewed | MIT OR Apache-2.0 |

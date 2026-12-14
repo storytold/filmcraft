@@ -1,7 +1,7 @@
 asset:        he.tsv
 title:        Hebrew interface translation catalog
-author:       FilmCraft contributors
-source:       original work
+author:       FilmCraft and Craft-I18n contributors (@hrb9, @nocturney; original credits retained)
+source:       original work; 62 existing Hebrew Script rows synced unchanged from https://github.com/storytold/craft-i18n/blob/77115ea683cd5139d01c4596d59420fe5ee24745/locales/he/filmcraft.tsv (shared attribution: https://github.com/storytold/craft-i18n/blob/77115ea683cd5139d01c4596d59420fe5ee24745/ATTRIBUTION.md)
 license:      MIT OR Apache-2.0
 license-file: LICENSE-MIT and LICENSE-APACHE
 added:        2026-11-26 by hrb9
