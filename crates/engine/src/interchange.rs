@@ -111,8 +111,12 @@ pub fn import(s: &mut Session, path: &str, bytes: &[u8], format: Format, bin: Op
     // being fetched fails the whole import, which the caller repeats once they are there: the files
     // already opened are kept for that next attempt. The sequence is then imported once, and its
     // source timecode is rebased on the file's header as for a file that was there at once.
-    let mut opened = match s.interchange_preflight.take() {
-        Some(p) if p.document == path && p.epoch == s.document_epoch => p.opened,
+    // Only a file that opened stays open across attempts: a file that was missing or still loading
+    // is looked for again, so one supplied before the next attempt is linked then.
+    let mut opened: HashMap<String, Opened> = match s.interchange_preflight.take() {
+        Some(p) if p.document == path && p.epoch == s.document_epoch => {
+            p.opened.into_iter().filter(|(_, opened)| matches!(opened, Opened::File(..))).collect()
+        }
         _ => HashMap::new(),
     };
     let mut paths = Vec::new();

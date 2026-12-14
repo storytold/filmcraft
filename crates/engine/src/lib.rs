@@ -1046,6 +1046,19 @@ impl Session {
 
     /// The open project is the demo project, saved nowhere yet: no other document was installed since
     /// `file.openDemoProject`, and Save As has not given it a file (from then on it is that file's project).
+    /// A different project document was installed: work started for the old one must not touch
+    /// the new one, and the media an interchange import opened for the old one is released.
+    pub(crate) fn replaced_document(&mut self) {
+        self.document_epoch = self.document_epoch.wrapping_add(1);
+        self.interchange_preflight = None;
+    }
+
+    /// Drop the media an interchange import opened, when that import is abandoned: its sources
+    /// would otherwise stay allocated until another interchange import or the session's end.
+    pub fn abandon_interchange_preflight(&mut self) {
+        self.interchange_preflight = None;
+    }
+
     pub fn demo_open(&self) -> bool {
         self.demo_epoch == Some(self.document_epoch) && self.path.is_none()
     }

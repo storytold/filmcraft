@@ -307,7 +307,21 @@ pub fn invoke_with_paste(
     params: Value,
     pasted: Option<craft::ui::runtime::commands::ClipContent>,
 ) -> Result<Value, String> {
-    route(app, ctx, id, params, pasted)
+    // A detach takes back any proxy whose attach is still loading: the file arriving later must not
+    // attach it again.
+    let detached = (id == "media.detachProxies").then(|| {
+        params
+            .get("items")
+            .and_then(Value::as_array)
+            .map(|items| items.iter().filter_map(Value::as_u64).collect::<Vec<u64>>())
+    });
+    let r = route(app, ctx, id, params, pasted);
+    if r.is_ok()
+        && let Some(items) = detached
+    {
+        app.cancel_attach_retries(items.as_deref());
+    }
+    r
 }
 
 /// The key a focused text field takes for the Edit command `id`, which [`route`] hands it: Undo, Redo, Cut and

@@ -1830,7 +1830,7 @@ fn build() -> Vec<CommandSpec> {
             let (p, seq) = crate::demo::demo_project(&s.media);
             s.project = std::sync::Arc::new(p);
             s.project_instance = std::sync::Arc::new(());
-            s.document_epoch = s.document_epoch.wrapping_add(1);
+            s.replaced_document();
             s.demo_epoch = Some(s.document_epoch);
             s.history = Default::default();
             s.history.limit = 200;
@@ -5831,7 +5831,7 @@ fn new_project(s: &mut Session, p: &Value) -> Result<Value> {
     } else {
         s.project = std::sync::Arc::new(project);
         s.project_instance = std::sync::Arc::new(());
-        s.document_epoch = s.document_epoch.wrapping_add(1);
+        s.replaced_document();
         s.history = Default::default();
         s.history.limit = 200;
         s.state = crate::Session::default().state;
@@ -5869,7 +5869,7 @@ pub(crate) fn install_project(s: &mut Session, mut proj: filmcraft_project::Proj
     crate::still_migration::migrate_legacy_still_sizes(&mut proj, &s.media, &*s.services);
     s.project = std::sync::Arc::new(proj);
     s.project_instance = std::sync::Arc::new(());
-    s.document_epoch = s.document_epoch.wrapping_add(1);
+    s.replaced_document();
     s.history = Default::default();
     s.history.limit = 200;
     // The new pool opens every file anew: what is there now is what the project reads. Reads

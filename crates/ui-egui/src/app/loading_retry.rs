@@ -153,6 +153,23 @@ impl FilmcraftApp {
     pub fn loading_retries_queued(&self) -> usize {
         self.loading_retries.len()
     }
+
+    /// A detach ran on `items` (`None`: every item): a proxy attach still waiting for its file is
+    /// answered and dropped, so it does not attach the proxy the user detached.
+    pub(crate) fn cancel_attach_retries(&mut self, items: Option<&[u64]>) {
+        let named = |retry: &LoadingRetry| -> bool {
+            let named = |v: Option<&Value>| v.and_then(Value::as_u64);
+            let mut ids: Vec<u64> = retry.params.get("items").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_u64).collect()).unwrap_or_default();
+            ids.extend(named(retry.params.get("item")));
+            ids.iter().any(|i| items.is_none_or(|items| items.contains(i)))
+        };
+        let (dropped, kept): (Vec<_>, Vec<_>) =
+            std::mem::take(&mut self.loading_retries).into_iter().partition(|r| r.command == "media.attachProxies" && named(r));
+        self.loading_retries = kept;
+        for r in dropped {
+            self.answer_loading(r, Err(tl!("Not attached: the proxy was detached meanwhile").to_string()));
+        }
+    }
 }
 
 #[cfg(test)]

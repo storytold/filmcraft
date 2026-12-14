@@ -187,9 +187,19 @@ fn instance_notes_with(
     open_proxy: bool,
 ) -> Vec<filmcraft_render::deinterlace::Note> {
     let Some(q) = s.active_sequence() else { return Vec::new() };
-    // the original is missing and its proxy is what the monitors show: the stage doesn't run there
-    let proxy_shown = s.media.proxy_standing_in(&s.project, item.item, &*s.services, open_proxy).is_some();
+    // the original is missing or damaged and its proxy is what the monitors show: the stage doesn't
+    // run there. The renderer asks the same question ([`filmcraft_engine::media_pool::MediaPool::monitor_bypass`]).
+    let proxy_shown = s.media.monitor_bypass(&s.project, item.item, &*s.services, open_proxy).is_some();
     filmcraft_render::deinterlace::instance_notes(&s.project, q, item, effect_index, opened.as_ref().map(|o| o.info()), proxy_shown)
+}
+
+/// Whether the original of `item` was resolved (or is recorded offline) without opening it again:
+/// a deferred open's temporary slate says nothing, and the monitors may have read it since.
+fn original_is_known(s: &Session, item: filmcraft_project::ItemId, opened: Option<&filmcraft_media::SharedSource>) -> bool {
+    use filmcraft_media::MediaSource;
+    opened.is_some_and(|o| !o.is_offline_slate())
+        || s.media.offline_status(item).is_some()
+        || s.media.cached_original(&s.project, item).is_some_and(|c| !c.is_offline_slate())
 }
 
 /// What the deinterlacing source stage does for `clip` in the active sequence, for the results of the
@@ -200,15 +210,12 @@ pub fn deinterlace_status(s: &Session, clip: ClipId) -> Option<Value> {
     let (_, item) = q.find_item(clip)?;
     let opened = deinterlace_opened(s, item);
     let mut st = filmcraft_render::deinterlace::status(&s.project, q, item, opened.as_ref().map(|o| o.info()));
-    // the original is missing and its proxy is what the monitors show: the stage doesn't run there
+    // the original is missing or damaged and its proxy is what the monitors show: no stage there
     let mut proxy_unknown = false;
     if st.active {
-        if s.media.proxy_standing_in(&s.project, item.item, &*s.services, true).is_some() {
+        if s.media.monitor_bypass(&s.project, item.item, &*s.services, true).is_some() {
             st.bypassed_for_proxy();
-        } else if opened.is_none()
-            && s.media.offline_status(item.item).is_none()
-            && s.media.has_current_proxy(&s.project, item.item)
-        {
+        } else if s.media.has_current_proxy(&s.project, item.item) && !original_is_known(s, item.item, opened.as_ref()) {
             // the original was never read here, and reading it to answer would open a file for a
             // note: whether the proxy stands in stays unknown until the monitors read it
             proxy_unknown = true;
