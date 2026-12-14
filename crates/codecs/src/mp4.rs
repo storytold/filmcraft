@@ -383,6 +383,14 @@ impl Mp4Source {
                     info.has_alpha = h.alpha;
                 }
             }
+            if matches!(entry.codec, CodecConfig::Unknown { fourcc, .. } if fourcc.0 == *b"png ")
+                && let Some(s0) = t.samples.first()
+                && let Ok(d) = filmcraft_media::reader::read_range(&*bytes.0, s0.offset, s0.size as usize)
+                && let Ok(r) = filmcraft_media::still::decode_raster("png", &d)
+            {
+                info.has_alpha = r.has_alpha;
+                info.pixel_format = if r.has_alpha { "RGBA 8-bit".into() } else { "RGB 8-bit".into() };
+            }
             if matches!(entry.codec, CodecConfig::ProRes { .. }) {
                 // a 4444 fourcc doesn't mean the frames carry alpha (alpha_channel_type does): read the first frame header
                 let s0 = &t.samples[0];
@@ -808,6 +816,7 @@ pub(crate) fn codec_label(c: &CodecConfig) -> String {
         ),
         CodecConfig::Hevc(_) => "HEVC".into(),
         CodecConfig::Vp9(c) => format!("VP9 (Profile {})", c.profile),
+        CodecConfig::Unknown { fourcc, .. } if fourcc.0 == *b"png " => "PNG".into(),
         CodecConfig::Unknown { fourcc, .. } if fourcc.0 == *b"vp08" => "VP8".into(),
         CodecConfig::Unknown { fourcc, .. } if fourcc.0 == *b"raw " => "Uncompressed RGB".into(),
         CodecConfig::Unknown { fourcc, .. } if fourcc.0 == *b"2vuy" => "Uncompressed YUV 4:2:2".into(),
@@ -910,6 +919,7 @@ fn pixfmt_label(c: &CodecConfig) -> String {
         CodecConfig::ProRes { fourcc } if fourcc.0[2] == b'4' => "YUV 4:4:4 12-bit".into(),
         CodecConfig::ProRes { .. } => "YUV 4:2:2 10-bit".into(),
         CodecConfig::Jpeg { .. } => "YUV 4:2:x 8-bit".into(),
+        CodecConfig::Unknown { fourcc, .. } if fourcc.0 == *b"png " => "RGBA 8-bit".into(),
         _ => String::new(),
     }
 }
