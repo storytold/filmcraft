@@ -363,7 +363,7 @@ pub(crate) fn template_controls(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip:
                         }
                         ControlKind::Slider => {
                             let mut value = current.and_then(|value| value.as_f64()).unwrap_or(0.0);
-                            let range = control.min.unwrap_or(0.0)..=control.max.unwrap_or(100.0);
+                            let range = slider_range(control.min, control.max);
                             let row = Field::new(label.clone())
                                 .show(ui, |ui, _| Slider::new(Bind::bound(&mut value), range.clone()).label(label.clone()).automation_key(id.clone()).show(ui));
                             if let Some(out) = row.inner {
@@ -598,3 +598,30 @@ pub(crate) fn responsive_position(app: &mut FilmcraftApp, ui: &mut egui::Ui, cli
 
 mod template_dialogs;
 pub(crate) use template_dialogs::route;
+
+/// The range a template slider shows: a clip saved with `min > max` (or a number that is not finite) must not reach
+/// the slider's clamp, which panics on a reversed range.
+fn slider_range(min: Option<f64>, max: Option<f64>) -> std::ops::RangeInclusive<f64> {
+    let finite = |v: Option<f64>, default: f64| v.filter(|v| v.is_finite()).unwrap_or(default);
+    let (lo, hi) = (finite(min, 0.0), finite(max, 100.0));
+    if lo <= hi { lo..=hi } else { hi..=lo }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::slider_range;
+
+    /// A reversed or non-finite saved range becomes one the slider's clamp accepts.
+    #[test]
+    fn a_reversed_slider_range_is_normalized() {
+        for (min, max) in
+            [(Some(10.0), Some(0.0)), (Some(f64::NAN), Some(-5.0)), (Some(1e9), None), (None, Some(-1.0)), (Some(f64::INFINITY), Some(f64::NEG_INFINITY))]
+        {
+            let r = slider_range(min, max);
+            assert!(r.start() <= r.end(), "{min:?} {max:?} -> {r:?}");
+            let _ = 5.0f64.clamp(*r.start(), *r.end());
+        }
+        assert_eq!(slider_range(Some(10.0), Some(0.0)), 0.0..=10.0);
+        assert_eq!(slider_range(None, None), 0.0..=100.0);
+    }
+}
