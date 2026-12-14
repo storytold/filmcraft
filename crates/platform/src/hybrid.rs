@@ -222,6 +222,36 @@ impl HybridDecoder {
         self.info.parameters_changed(sample)
     }
 
+    /// Whether `sample` is a leading (RASL) picture carrying parameter sets that
+    /// differ from the sets currently effective (adopted, else configured).
+    /// NVDEC, Media Foundation and VideoToolbox skip such access units without
+    /// feeding them to the hardware — their sets never take effect there —
+    /// while the tracker would adopt them, desyncing the replay seed from the
+    /// hardware tables. Byte-identical repeats are harmless (adopting them
+    /// changes nothing), and VA-API processes sets even on skipped leading
+    /// pictures, but falling back only when the sets differ keeps every
+    /// backend correct.
+    fn leading_sets_may_desync(&self, sample: &[u8]) -> bool {
+        let StreamInfo::Nal(info) = &self.info else { return false };
+        if info.codec != filmcraft_codecs::hw::NalCodec::Hevc || !info.nal_types(sample).iter().any(|t| matches!(t, 8 | 9)) {
+            return false;
+        }
+        fn trimmed(b: &[u8]) -> &[u8] {
+            let end = b.iter().rposition(|&x| x != 0).map_or(0, |i| i + 1);
+            b.get(..end).unwrap_or_default()
+        }
+        self.info.parameter_sets_in(sample).iter().any(|set| {
+            let key = self.info.parameter_set_key(set);
+            let expected = key
+                .and_then(|key| self.active_sets.iter().find(|old| self.info.parameter_set_key(old) == Some(key)))
+                .or_else(|| key.and_then(|key| info.parameter_sets.iter().find(|old| self.info.parameter_set_key(old) == Some(key))));
+            match expected {
+                Some(old) => trimmed(old) != trimmed(set),
+                None => !self.active_sets.iter().any(|old| trimmed(old) == trimmed(set)),
+            }
+        })
+    }
+
     /// Retain freshly accepted parameter sets by (type, id): each new set replaces the
     /// retained set with the same key and leaves the others (a PPS accepted earlier
     /// survives a later SPS-only sample).
@@ -370,6 +400,9 @@ impl HybridDecoder {
                     if let Some(sw) = self.sw.as_mut() {
                         Self::retain_replay(&mut frames, sw.flush())?;
                         sw.reset();
+                        // A reset decoder forgets draft mode (it rebuilds its inner
+                        // decoder with draft off); restore it, as at fallback start.
+                        sw.set_draft(self.draft);
                     }
                     if let Some(seed) = self.configured_seed()
                         && let Some(sw) = self.sw.as_mut()
@@ -417,6 +450,9 @@ impl VideoDecoder for HybridDecoder {
         }
         if self.guard_reorder && self.info.reorder_grew(sample) {
             return self.fall_back(CodecError::Decode("in-band reorder depth exceeds the configured depth".into()));
+        }
+        if self.leading_sets_may_desync(sample) {
+            return self.fall_back(CodecError::Decode("leading picture carries parameter sets a skipping backend would not feed".into()));
         }
         let sets = self.info.parameter_sets_in(sample);
         if !sets.is_empty() {
