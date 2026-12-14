@@ -214,7 +214,11 @@ fn transition_plan(app: &FilmcraftApp, seq: &Sequence, effect: &str, l: &Landing
     // Hit-test the existing span before inferring the nearest edge. A custom
     // transition can extend past the middle of a short clip.
     let track = seq.track(TrackId(l.track.0))?;
-    let mut hits = track.transitions.iter().filter(|tr| (tr.from == Some(l.clip) || tr.to == Some(l.clip)) && tr.range().contains(at));
+    // Picture-only multicam cuts can split the audio under a single fade.
+    // The fade still names only its first or last piece.
+    let mut hits = track.transitions.iter().filter(|tr| {
+        tr.range().contains(at) && (tr.from == Some(l.clip) || tr.to == Some(l.clip) || track.multicam_fade_span(tr).is_some_and(|span| span.contains(at)))
+    });
     if let Some(tr) = hits.next() {
         if hits.next().is_some() {
             return None;
