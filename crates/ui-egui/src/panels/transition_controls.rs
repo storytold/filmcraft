@@ -13,7 +13,7 @@
 
 use craft::behavior::Axis;
 use craft::behavior::dock::SplitSize;
-use craft::behavior::{EditEvent, Mixed};
+use craft::behavior::{EditEvent, IconId, Mixed};
 use craft::timeline::{
     ClipId as TimelineClipId, ClipInfo, FollowMode, TimeFormat, TimeRange, TimeView, TrackId as TimelineTrackId,
     ui::{
@@ -21,7 +21,7 @@ use craft::timeline::{
         TransitionKind, TransitionLane,
     },
 };
-use craft::ui::buttons::Button;
+use craft::ui::buttons::{Button, IconButton};
 use craft::ui::choice::Checkbox;
 use craft::ui::contract::overlay::Anchor;
 use craft::ui::contract::{Bind, Entry, LabelScheme, LeastWidth, Outcome as _, Props as _, Scroll, Show as _, ShowContainer as _, SizeLimits, Sizing};
@@ -207,10 +207,28 @@ fn fields(app: &mut FilmcraftApp, ui: &mut egui::Ui, id: TransitionId, key: &'st
         });
         Divider::horizontal().show(ui);
         for pd in def.map(|d| d.params.as_slice()).unwrap_or(&[]) {
-            let value = x.effect.params.get(pd.id).map_or(&pd.default, |p| &p.value);
-            Field::new(crate::i18n::t(pd.label).to_string()).show(ui, |ui, _| {
+            let value = x.effect.params.get(pd.id).map_or_else(|| x.effect.missing_value(pd), |p| &p.value);
+            let label = crate::i18n::t(pd.label);
+            let mut reset = false;
+            let mut field = Field::new(label.to_string());
+            if x.effect.effect == "flicker" && matches!(pd.id, "hold_frames" | "blend") {
+                field = field.trailing(|ui, _| {
+                    let name = format!("{} {label}", tl!("Reset"));
+                    reset = IconButton::new(IconId::new("reset"))
+                        .label(name.clone())
+                        .tooltip(name)
+                        .automation_key(format!("{key}.param.{}.reset", pd.id))
+                        .show(ui)
+                        .clicks
+                        > 0;
+                });
+            }
+            field.show(ui, |ui, _| {
                 super::effect_controls::values::show(app, ui, &super::effect_controls::values::ParamTarget::Transition { id, key }, pd, value);
             });
+            if reset && let Err(error) = app.session.execute("sequence.setTransition", json!({"transition": id.0, "params": {(pd.id): pd.default.as_f64()}})) {
+                app.ui.status = error.to_string();
+            }
             Divider::horizontal().show(ui);
         }
     });
@@ -241,7 +259,7 @@ fn timeline(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, id: Transitio
     let Some(x) = track.transitions.iter().find(|x| x.id == id) else { return };
     let Some((lo, cut, hi)) = trn::bounds(track, x) else { return };
     let rate = seq.settings.frame_rate.sane();
-    let format = TimeFormat::timecode(rate).drop_frame(seq.settings.drop_frame);
+    let format = TimeFormat::timecode(rate).drop_frame(seq.settings.drop_frame).display(seq.settings.display);
     let half = x.duration.max(rate.frame_duration()).max(Tick(1)).mul_ratio(3, 2);
     let view_range = TimeRange::from_bounds(cut - half, cut + half);
     let ends = match (x.from, x.to) {

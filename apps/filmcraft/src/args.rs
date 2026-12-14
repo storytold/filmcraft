@@ -21,8 +21,8 @@ Options:
   --data-dir <dir>   folder for auto-save, crash recovery and logs
                      (also: FILMCRAFT_DATA_DIR)
   --graphics <mode>  start with this graphics mode and keep it: default,
-                     dx12 (Windows), low-power (Linux),
-                     software (Windows, Linux);
+                     dx12 (Windows), opengl (64-bit Windows),
+                     low-power (Linux), software (Windows, Linux);
                      `--graphics default` undoes an automatic fallback
   --version          print the version and exit
   -h, --help         print this help and exit
@@ -93,7 +93,7 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Cli, String> {
             "--no-recover" => l.recover = Some(false),
             "--data-dir" => l.data_dir = Some(args.next().map(PathBuf::from).ok_or("--data-dir needs a folder")?),
             "--graphics" => {
-                let name = args.next().ok_or("--graphics needs a mode: default, dx12, low-power or software")?;
+                let name = args.next().ok_or_else(|| format!("--graphics needs a mode: {}", graphics_modes()))?;
                 l.graphics = Some(graphics_mode(&name.to_string_lossy())?);
             }
             // everything after `--` is a file, whatever it looks like
@@ -165,13 +165,16 @@ pub fn project_and_media(files: &[String]) -> (Option<String>, Vec<String>) {
     (project, media)
 }
 
+fn graphics_modes() -> String {
+    craft::gpu::startup::LADDER.iter().map(|m| m.name()).collect::<Vec<_>>().join(", ")
+}
+
 /// A `--graphics` value: one of this platform's modes.
 fn graphics_mode(name: &str) -> Result<craft::gpu::startup::Mode, String> {
     use craft::gpu::startup::{LADDER, Mode};
-    let here = || LADDER.iter().map(|m| m.name()).collect::<Vec<_>>().join(", ");
-    let mode = Mode::parse(name).ok_or_else(|| format!("--graphics needs one of {}, got `{name}`", here()))?;
+    let mode = Mode::parse(name).ok_or_else(|| format!("--graphics needs one of {}, got `{name}`", graphics_modes()))?;
     if !LADDER.contains(&mode) {
-        return Err(format!("--graphics {name} is not available on this platform (use one of {})", here()));
+        return Err(format!("--graphics {name} is not available on this platform (use one of {})", graphics_modes()));
     }
     Ok(mode)
 }
@@ -224,6 +227,15 @@ mod tests {
         match parse_args(args) {
             Ok(Cli::Run(l)) => l,
             other => panic!("{args:?} should start the app, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn missing_graphics_value_lists_the_modes_this_build_accepts() {
+        let error = parse_args(&["--graphics"]).unwrap_err();
+        for mode in craft::gpu::startup::LADDER {
+            assert!(error.contains(mode.name()), "{error}");
+            assert_eq!(launch(&["--graphics", mode.name()]).graphics, Some(*mode));
         }
     }
 

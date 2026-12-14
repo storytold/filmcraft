@@ -193,8 +193,10 @@ fn tc(t: Tick, rate: filmcraft_time::FrameRate, drop_frame: bool) -> String {
     format_time(t, rate, drop_frame, TimeDisplay::Timecode, 48000)
 }
 
-/// Every Metadata panel row of an item (Clip section, then File section).
-pub fn metadata_fields(p: &Project, id: ItemId) -> Vec<Field> {
+/// Every Metadata panel row of an item (Clip section, then File section). `translate` gives the
+/// words a value names that the panel translates, a Dolby Vision base layer's name; `String::from`
+/// keeps them English, as `metadata.get` reports them.
+pub fn metadata_fields(p: &Project, id: ItemId, translate: impl Fn(&'static str) -> String) -> Vec<Field> {
     let Some(it) = p.item(id) else { return Vec::new() };
     // A subclip has no media of its own: it shows the media its chain of subclips ends in, and that
     // media's timecode, as the Info panel and the Source monitor do.
@@ -233,6 +235,9 @@ pub fn metadata_fields(p: &Project, id: ItemId) -> Vec<Field> {
     if let Some(v) = media.and_then(|m| m.info.video.as_ref()) {
         add("Clip", "Video Info", format!("{} x {} ({:.4})", v.width, v.height, v.par.0 as f64 / v.par.1.max(1) as f64), false);
         add("Clip", "Video Codec", v.codec.clone(), false);
+        if let Some(dv) = &v.dolby_vision {
+            add("Clip", crate::dolby_vision::CAPTION, dv.label(&translate), false);
+        }
         let detected = filmcraft_color::ColorSpace::from_info(&v.color);
         let cs = media.and_then(|m| m.interpret.color_space).unwrap_or(detected);
         add("Clip", "Color Space", cs.label().to_string(), false);
@@ -286,7 +291,7 @@ fn format_bytes(b: u64) -> String {
 fn metadata_get(s: &mut Session, p: &Value) -> Result<Value> {
     let id = metadata_target(s, p).ok_or_else(|| bad("metadata.get", "no item: pass `item` or `clip`, or select one"))?;
     let it = s.project.item(id).ok_or_else(|| bad("metadata.get", "no such item"))?;
-    let fields = metadata_fields(&s.project, id);
+    let fields = metadata_fields(&s.project, id, String::from);
     Ok(json!({"item": id.0, "name": it.name, "fields": fields, "metadata": it.metadata}))
 }
 
@@ -325,7 +330,7 @@ fn metadata_set(s: &mut Session, p: &Value) -> Result<Value> {
         if k.eq_ignore_ascii_case("name") && v.trim().is_empty() {
             return Err(bad("metadata.set", "the name cannot be empty"));
         }
-        if metadata_fields(&s.project, id).iter().any(|f| f.name.eq_ignore_ascii_case(k) && !f.editable) {
+        if metadata_fields(&s.project, id, String::from).iter().any(|f| f.name.eq_ignore_ascii_case(k) && !f.editable) {
             return Err(bad("metadata.set", format!("`{k}` is read-only")));
         }
     }
