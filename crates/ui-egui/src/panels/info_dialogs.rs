@@ -31,6 +31,10 @@ impl FormOwner for ReadOnly {
 
 fn open_read_only(app: &mut FilmcraftApp, ctx: &egui::Context, command: &str, rows: Vec<Param>) {
     let Some((title, key, ok)): Option<(&'static str, &'static str, &'static str)> = super::menu_dialogs::meta(command) else { return };
+    show_report(app, ctx, title, key, ok, rows);
+}
+
+fn show_report(app: &mut FilmcraftApp, ctx: &egui::Context, title: &'static str, key: &'static str, ok: &'static str, rows: Vec<Param>) {
     let form = HostedParamDialog::new(ctx, key, DialogFields::new(), move |fields| {
         ParamDialog::new(key, title, rows.clone())
             .read_only(true)
@@ -74,7 +78,8 @@ pub(crate) fn proxy_results(app: &mut FilmcraftApp, ctx: &egui::Context, total: 
     announce(ctx, summary.clone(), Politeness::Polite);
     if !rows.is_empty() {
         rows.insert(0, Param::content_line("count", summary).full_width());
-        open_read_only(app, ctx, "media.attachProxies", rows);
+        // The picker already ran the command. This report only displays its results.
+        show_report(app, ctx, tl!("Attach Proxies"), "proxyResults", tl!("Close"), rows);
     }
 }
 
