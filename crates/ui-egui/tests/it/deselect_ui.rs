@@ -47,6 +47,9 @@ fn clicking_another_panel_ends_text_editing() {
 #[test]
 fn empty_monitor_space_deselects_layers_and_masks() {
     let mut d = Driver::demo();
+    // a window tall enough to leave empty space around the picture
+    d.harness.set_size(egui::vec2(1600.0, 1200.0));
+    d.frames(4);
     let pic = d.rect("program.picture");
     let panel = d.rect("panel.Program");
     // the empty space beside or above the picture, a few points away from it

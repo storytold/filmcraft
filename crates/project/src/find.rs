@@ -4,6 +4,10 @@
 //! A query is evaluated against the text of a column of a project item ([`column_text`]): the
 //! name, label, media type, frame rate, duration, video / audio info, file path, or any metadata
 //! field (Description, Scene, Shot, Log Note, Tape Name…). `All` searches every column.
+//!
+//! [`markers`] searches the markers of every sequence, media item and timeline clip.
+
+pub mod markers;
 
 use std::collections::HashSet;
 
@@ -142,7 +146,9 @@ pub fn column_text(p: &Project, it: &ProjectItem, column: &str) -> String {
         }
         "media duration" | "duration" => {
             let rate = p.item_rate(it.id);
-            filmcraft_time::format_timecode_frames(rate.frame_at(it.duration()), rate, false)
+            // in the media's own count, as the Project panel shows it
+            let drop_frame = media.is_some_and(|m| m.info.drop_frame_timecode);
+            filmcraft_time::format_timecode_frames(rate.frame_at(it.duration()), rate, drop_frame)
         }
         "video info" => media
             .and_then(|m| m.info.video.as_ref())
@@ -201,13 +207,18 @@ impl FindQuery {
 
     /// Matching items in Project panel order (bins depth-first, then items not in any bin).
     pub fn find(&self, p: &Project) -> Vec<ItemId> {
-        // Linear: a set of the binned items, not a scan of the order per item (search bins query this every frame).
-        let mut order = Vec::new();
-        p.root.all_items(&mut order);
-        let binned: HashSet<ItemId> = order.iter().copied().collect();
-        order.extend(p.items.keys().filter(|id| !binned.contains(id)).copied());
-        order.into_iter().filter(|id| p.item(*id).is_some_and(|it| self.matches(p, it))).collect()
+        panel_order(p).into_iter().filter(|id| p.item(*id).is_some_and(|it| self.matches(p, it))).collect()
     }
+}
+
+/// Every item in Project panel order: bins depth-first, then items not in any bin.
+fn panel_order(p: &Project) -> Vec<ItemId> {
+    let mut order = Vec::new();
+    p.root.all_items(&mut order);
+    // Linear: a set of the binned items, not a scan of the order per item (search bins query this every frame).
+    let binned: HashSet<ItemId> = order.iter().copied().collect();
+    order.extend(p.items.keys().filter(|id| !binned.contains(id)));
+    order
 }
 
 #[cfg(test)]

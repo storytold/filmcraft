@@ -87,16 +87,21 @@ pub const UI_COMMANDS: &[UiCommand] = &[
     uic!("view.interfaceZoomIn", "Increase Interface Zoom", ["View"], Some("Cmd+=")),
     uic!("view.interfaceZoomOut", "Decrease Interface Zoom", ["View"], Some("Cmd+-")),
     uic!("view.resetInterfaceZoom", "Reset Interface Zoom", ["View"], None),
+    uic!("view.playbackRes.auto", "Auto", ["View", "Playback Resolution"], None),
     uic!("view.playbackRes.full", "Full", ["View", "Playback Resolution"], None),
     uic!("view.playbackRes.half", "1/2", ["View", "Playback Resolution"], None),
     uic!("view.playbackRes.quarter", "1/4", ["View", "Playback Resolution"], None),
     uic!("view.playbackRes.eighth", "1/8", ["View", "Playback Resolution"], None),
     uic!("view.playbackRes.sixteenth", "1/16", ["View", "Playback Resolution"], None),
+    uic!("view.pausedRes.auto", "Auto", ["View", "Paused Resolution"], None),
     uic!("view.pausedRes.full", "Full", ["View", "Paused Resolution"], None),
     uic!("view.pausedRes.half", "1/2", ["View", "Paused Resolution"], None),
     uic!("view.pausedRes.quarter", "1/4", ["View", "Paused Resolution"], None),
     uic!("view.pausedRes.eighth", "1/8", ["View", "Paused Resolution"], None),
     uic!("view.pausedRes.sixteenth", "1/16", ["View", "Paused Resolution"], None),
+    uic!("view.cpuPreview.adaptive", "Adaptive", ["View", "CPU Preview"], None),
+    uic!("view.cpuPreview.performance", "Performance first", ["View", "CPU Preview"], None),
+    uic!("view.cpuPreview.accuracy", "Accuracy first", ["View", "CPU Preview"], None),
     uic!("view.highQualityPlayback", "High Quality Playback", ["View"], None),
     uic!("view.display.composite", "Composite Video", ["View", "Display Mode"], None),
     uic!("view.display.alpha", "Alpha", ["View", "Display Mode"], None),
@@ -197,6 +202,7 @@ pub const UI_COMMANDS: &[UiCommand] = &[
     uic!("help.github", "FilmCraft on GitHub", ["Help"], None),
     uic!("help.reportIssue", "Report an Issue…", ["Help"], None),
     uic!("help.revealLogFiles", "Reveal Log Files…", ["Help"], None),
+    uic!("help.systemInfo", "System Info…", ["Help"], None),
     uic!("help.systemCompatibilityReport", "System Compatibility Report…", ["Help"], None),
     uic!("app.checkForUpdates", "Check for Updates…", ["Help"], None),
     uic!("app.about", "About FilmCraft", ["Help"], None),
@@ -630,6 +636,20 @@ fn route_script_transport(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str,
     crate::panels::script::with_example_monitor(app, |preview| invoke_command(preview, ctx, id, params))
 }
 
+/// The interface's Transcribe runs in the background, with progress and Cancel in the Transcript tab; agents and
+/// scripts (`engine.execute`) keep waiting for it unless they ask otherwise.
+fn in_background(id: &str, params: &mut Value) {
+    if id != "transcript.generate" || params.get("wait").is_some() {
+        return;
+    }
+    if params.is_null() {
+        *params = json!({});
+    }
+    if let Some(m) = params.as_object_mut() {
+        m.insert("wait".into(), json!(false));
+    }
+}
+
 /// The commands that run while no project is open (the launch screen): starting or opening a project, adding media
 /// (which makes the empty project a project), the recent and recovered projects, and the app's settings, appearance,
 /// shortcuts, queries and help. Every other command acts on a project.
@@ -669,7 +689,9 @@ pub(crate) fn runs_without_project(id: &str) -> bool {
         "view.resetInterfaceZoom",
         "labels.",
     ];
-    FILE.contains(&id) || matches!(id, "mode.home" | "command.list" | "state.inspect" | "fonts.list") || PREFIXES.iter().any(|p| id.starts_with(p))
+    FILE.contains(&id)
+        || matches!(id, "mode.home" | "home.hideDemoProject" | "command.list" | "state.inspect" | "fonts.list")
+        || PREFIXES.iter().any(|p| id.starts_with(p))
 }
 
 fn route(
@@ -702,6 +724,7 @@ fn route_command(
     pasted: Option<craft::ui::runtime::commands::ClipContent>,
 ) -> Result<Value, String> {
     app.ui.script.sync_project(&app.session.project_instance, &app.session.state.script_tabs);
+    app.ui.project_panel.sync_project(&app.session.project_instance);
     if let Some(command) = export_preview_command(app, id, &params) {
         return crate::panels::export_mode::preview_command(app, command, &params);
     }
@@ -906,9 +929,14 @@ fn route_command(
         // the engine's counters plus playback, frame workers and UI timings
         return Ok(crate::perf::stats(app));
     }
-    // Close Project's and Quit's Save Project prompts are confirmations: `engine.execute` still gets them
-    if let Some(r) = crate::panels::save_prompts::route(app, ctx, id, &params) {
+    // Close Project's and Quit's Save Project prompts are confirmations: `engine.execute` still gets them. Demo
+    // Project's is only for the interface.
+    if let Some(r) = crate::panels::save_prompts::route(app, ctx, id, &params, menu) {
         return r;
+    }
+    // New Project's form asks for what a script passes.
+    if menu && id == "file.newProject" && params.as_object().is_none_or(|p| p.is_empty()) {
+        return crate::panels::new_project::open(app, ctx);
     }
     if let Some(r) = crate::panels::menu_commands::route(app, ctx, id, &params, menu) {
         if let Err(e) = &r {
@@ -922,6 +950,9 @@ fn route_command(
     // The dialogs answer only the menu (#1540): from `engine.execute` the command goes on to the
     // engine with the parameters given, and answers an error when it needs some. The UI commands
     // the menu-dialog route also carries (dynamic waveforms, reveal, …) answer either way.
+    if menu {
+        in_background(id, &mut params);
+    }
     // Transcribe without the speech model asks to download it first (G19)
     if let Some(r) = crate::panels::speech_model::route(app, id, &params, menu) {
         return r;
@@ -1214,6 +1245,12 @@ fn route_command(
         "captions.export" if menu && params.get("path").is_none() => {
             filmcraft_engine::find_command(id).map_or(Ok(()), |c| (c.enabled)(&app.session))?;
             return crate::panels::caption_export::open(app, ctx, &params);
+        }
+        // File ▸ Export ▸ Export Transcript… (and the Transcript tab's button) opens the transcript export settings;
+        // with a path it exports directly.
+        "transcript.export" if menu && params.get("path").is_none() => {
+            filmcraft_engine::find_command(id).map_or(Ok(()), |c| (c.enabled)(&app.session))?;
+            return crate::panels::transcript_export::open(app, ctx, &params);
         }
         // File ▸ Export ▸ Media… opens the Export mode, like ⌘M (#382); with a path it exports directly.
         "file.exportMedia" if menu && params.get("path").is_none() => {
