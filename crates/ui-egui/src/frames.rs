@@ -364,6 +364,9 @@ impl filmcraft_media::MediaSource for TimedSource {
     fn embedded_profile(&self) -> Option<Arc<filmcraft_media::profile::EmbeddedProfile>> {
         self.0.embedded_profile()
     }
+    fn frame_profile(&self, frame: &filmcraft_frame::VideoFrame) -> Option<Arc<filmcraft_media::profile::EmbeddedProfile>> {
+        self.0.frame_profile(frame)
+    }
     fn audio(&self, start: i64, frames: usize, sample_rate: u32) -> filmcraft_media::Result<filmcraft_frame::AudioBuffer> {
         self.0.audio(start, frames, sample_rate)
     }

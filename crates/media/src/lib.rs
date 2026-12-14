@@ -297,6 +297,15 @@ pub trait MediaSource: Send + Sync {
     fn embedded_profile(&self) -> Option<Arc<profile::EmbeddedProfile>> {
         None
     }
+    /// The colour profile `frame`, a picture this source returned, is converted with:
+    /// [`embedded_profile`](Self::embedded_profile), except for a picture a wrapper drew in place
+    /// of the file's (the offline slate), which has none. Decided by the picture itself, so a
+    /// request that got the slate and one that got the file's frame never swap profiles. Wrappers
+    /// that hand out the inner source's frames must pass it on.
+    fn frame_profile(&self, frame: &VideoFrame) -> Option<Arc<profile::EmbeddedProfile>> {
+        let _ = frame;
+        self.embedded_profile()
+    }
     /// Like [`audio`](Self::audio) for audio stream `stream` (an index into
     /// [`MediaInfo::audio_streams`]). Sources with a single audio stream need not override this:
     /// stream 0 is `audio`, any other index is [`MediaError::NoStream`].

@@ -30,11 +30,12 @@ pub fn source_space(project: &Project, item: ItemId, frame: &VideoFrame) -> Colo
     override_of(project, item).unwrap_or_else(|| ColorSpace::from_info(&frame.color))
 }
 
-/// The colour profile embedded in `src`'s pictures that frames of `item` are converted with
-/// ([`MediaSource::embedded_profile`]): none when Interpret Footage sets a colour space, which then
-/// reads the stored numbers alone (#5831).
-pub fn embedded_profile(project: &Project, item: ItemId, src: &dyn MediaSource) -> Option<Arc<EmbeddedProfile>> {
-    if override_of(project, item).is_some() { None } else { src.embedded_profile() }
+/// The colour profile embedded in `src`'s pictures that `frame`, one of them, of `item` is
+/// converted with ([`MediaSource::frame_profile`]): none for the offline slate drawn in place of
+/// the file's picture, and none when Interpret Footage sets a colour space, which then reads the
+/// stored numbers alone (#5831).
+pub fn embedded_profile(project: &Project, item: ItemId, src: &dyn MediaSource, frame: &VideoFrame) -> Option<Arc<EmbeddedProfile>> {
+    if override_of(project, item).is_some() { None } else { src.frame_profile(frame) }
 }
 
 /// `profile` when it applies to `frame`: the decoders' RGBA8 stills carry the stored numbers.

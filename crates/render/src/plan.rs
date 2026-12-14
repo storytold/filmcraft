@@ -615,7 +615,7 @@ fn push_item(sc: Scene, item: &TrackItem, extra_opacity: f32, blend: Option<Blen
         // media and other pipelines are converted on the CPU (below), and so are blended
         // in-between frames (Frame Blending / Optical Flow on speed-changed or rate-conformed clips)
         let pipe = &seq.settings.color;
-        let profile = crate::colorman::embedded_profile(project, item.item, src.as_ref());
+        let profile = crate::colorman::embedded_profile(project, item.item, src.as_ref(), &frame);
         let managed = crate::colorman::needs_management(pipe, cs, &frame, profile.as_deref());
         // (an 8-bit still read through its embedded colour profile too: its codes go up as they are)
         let input = if managed { crate::colorman::gpu_input(project, item.item, pipe, cs, &frame, profile.as_deref()) } else { None };
