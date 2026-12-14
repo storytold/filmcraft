@@ -19,6 +19,7 @@ iconography, images or other Adobe assets; open licences only; every asset attri
 | `crates/ui-egui/src/i18n/ko.tsv` | FilmCraft contributors | Original work: clean-room Korean interface translations | MIT OR Apache-2.0 |
 | `crates/ui-egui/src/i18n/zh-tw.tsv` | FilmCraft contributors | Original work: AI-assisted Taiwan Traditional Chinese interface translations | MIT OR Apache-2.0 |
 | `crates/ui-egui/src/i18n/cs.tsv` | FilmCraft contributors | Original work: AI-assisted Czech interface translations; not yet proofread by a native speaker | MIT OR Apache-2.0 |
+| `crates/ui-egui/src/i18n/sk.tsv` | Craft Slovak contributors and @lachyboy (AI-assisted) | [Craft Slovak catalogs](https://github.com/storytold/craft-i18n/tree/main/locales/sk) and original translations of local English labels | MIT OR Apache-2.0 |
 | `crates/ui-egui/src/i18n/fr.tsv` | FilmCraft contributors | Original work: clean-room French interface translations | MIT OR Apache-2.0 |
 | `crates/ui-egui/src/i18n/pl.tsv` | FilmCraft contributors | Original work: clean-room Polish interface translations | MIT OR Apache-2.0 |
 | `crates/ui-egui/src/i18n/pt-br.tsv` | FilmCraft contributors | Original work: clean-room Brazilian Portuguese interface translations | MIT OR Apache-2.0 |
