@@ -256,7 +256,7 @@ fn set_if_changed(d: &mut dyn AudioEffect, id: &str, v: f32) {
 }
 
 /// Copy every scalar project parameter (Float / Choice / Bool) to the DSP parameter of the
-/// same id. A parameter the saved instance lacks takes [`EffectInstance::missing_value`].
+/// same id.
 fn direct(d: &mut dyn AudioEffect, e: &EffectInstance, t: Tick) {
     let Some(def) = e.def() else { return };
     for p in &def.params {
