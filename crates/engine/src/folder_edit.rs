@@ -175,6 +175,35 @@ fn editor_save_publishes_only_changed_records_and_rejects_stale_or_damaged_proje
 }
 
 #[test]
+fn folder_manifest_case_alias_must_identify_the_published_file() {
+    use filmcraft_format::project_folder::{ROOT, pack};
+    use std::fs;
+
+    let temp = tempfile::tempdir().unwrap();
+    let source = temp.path().join("edit.fcproj");
+    fs::write(&source, include_bytes!("../../format/tests/fixtures/v1-edit.fcproj")).unwrap();
+    let folder = temp.path().join("folder");
+    pack(&source, &folder, filmcraft_format::atomic_write_new).unwrap();
+    let manifest = folder.join(ROOT);
+    let alias = folder.join("PROJECT.FCMOD");
+    let mut editor = Session::local_folder_editor();
+    let before = fs::read(&manifest).unwrap();
+    if alias.try_exists().unwrap() {
+        editor.execute("file.open", json!({"path": alias})).unwrap();
+        editor.execute("project.setNotes", json!({"text": "Case alias"})).unwrap();
+        editor.execute("file.save", json!({})).unwrap();
+        let mut reopened = Session::local_folder_editor();
+        reopened.execute("file.open", json!({"path": manifest})).unwrap();
+        assert_eq!(reopened.project.notes, "Case alias");
+    } else {
+        assert!(editor.execute("file.open", json!({"path": alias})).is_err());
+        fs::write(&alias, &before).unwrap();
+        assert!(editor.execute("file.open", json!({"path": alias})).is_err());
+        assert_eq!(fs::read(&manifest).unwrap(), before);
+    }
+}
+
+#[test]
 fn folder_autosave_keeps_the_manifest_and_recovers_a_detached_draft() {
     use filmcraft_format::project_folder::{ROOT, pack};
     use std::fs;
@@ -221,6 +250,25 @@ fn folder_autosave_keeps_the_manifest_and_recovers_a_detached_draft() {
     assert!(recovered.execute("file.recover", json!({})).is_err());
     assert!(candidate.dir.join("session.json").is_file());
     fs::remove_dir(correction).unwrap();
+    #[cfg(unix)]
+    {
+        // The worker has its own path. Let it write both files, then fail the
+        // foreground directory confirmation before the old copy can be retired.
+        let dir = &mut recovered.persistence.as_mut().unwrap().session_dir;
+        let real = std::mem::replace(dir, temp.path().join("missing-session"));
+        let result = recovered.execute("file.recover", json!({}));
+        recovered.persistence.as_mut().unwrap().session_dir = real.clone();
+        assert!(real.join("snapshot.fcproj").is_file() && real.join("session.json").is_file());
+        assert!(result.unwrap_err().to_string().contains("original recovery copy is retained"));
+        assert_eq!(recovered.recovery_candidates().len(), 1);
+        assert_eq!(crate::autosave::load_candidate(&candidate).unwrap().project.notes, "Draft survives a restart");
+        assert!(recovered.is_dirty() && recovered.path.is_none());
+        let rescue = temp.path().join("rescue.fcproj");
+        recovered.execute("file.saveAs", json!({"path": rescue})).unwrap();
+        let mut reopened = Session::default();
+        reopened.execute("file.open", json!({"path": rescue})).unwrap();
+        assert_eq!(reopened.project.notes, "Draft survives a restart");
+    }
     recovered.execute("file.recover", json!({})).unwrap();
     let media = recovered.project.item(filmcraft_project::ItemId(5)).unwrap().as_media().unwrap();
     assert_eq!(media.media, filmcraft_project::MediaRef::File { path: folder.join("camera").join("original.mov").to_str().unwrap().into() });

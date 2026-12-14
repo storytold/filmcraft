@@ -5925,6 +5925,13 @@ fn recover(s: &mut Session, id: Option<&str>) -> Result<Value> {
     if per.flush().map_err(preserve)? != Some(s.revision) {
         return Err(preserve("journal revision does not match the recovered project".into()));
     }
+    // The worker has published both files, but atomic_write only syncs directories
+    // best-effort. Confirm both the entries and their new session directory before
+    // retiring the last recoverable copy. Ordinary autosaves need no extra I/O.
+    #[cfg(unix)]
+    for dir in [&per.session_dir, &crate::autosave::recovery_root(&per.data_dir)] {
+        std::fs::File::open(dir).and_then(|file| file.sync_all()).map_err(|e| preserve(format!("syncing {}: {e}", dir.display())))?;
+    }
     crate::autosave::discard_candidate(&c).map_err(|e| {
         EngineError::Other(format!(
             "Recovered project is open and its new recovery copy is confirmed, but the old recovery folder could not be fully removed: {e}. The recovery candidate remains listed; some old files may already be gone. Save the project or use Save As before retrying; if the original recovery copy remains intact, running recovery again can overwrite unsaved edits."

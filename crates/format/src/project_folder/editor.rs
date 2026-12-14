@@ -125,10 +125,18 @@ impl FolderSnapshot {
     /// Open the folder whose manifest, named [`ROOT`], is at `path`, checking every record. Media
     /// paths in the project are as stored, relative to `path`.
     pub fn open(path: &Path) -> io::Result<(Self, Loaded)> {
+        let mut path = std::path::absolute(path)?;
         if path.file_name().is_none_or(|name| name != ROOT) {
-            return Err(invalid(format!("expected {ROOT}")));
+            // Saving always publishes ROOT. A case variant must name that very
+            // directory entry, never a distinct file or a link to the manifest.
+            if path.file_name().is_none_or(|name| !name.eq_ignore_ascii_case(ROOT))
+                || !path.symlink_metadata()?.is_file()
+                || path.canonicalize()? != path.with_file_name(ROOT).canonicalize()?
+            {
+                return Err(invalid(format!("expected {ROOT}")));
+            }
+            path.set_file_name(ROOT);
         }
-        let path = std::path::absolute(path)?;
         let folder = folder_of(&path)?;
         let bytes = read_member(&path, MANIFEST_LIMIT)?;
         let manifest: Manifest = serde_json::from_slice(&bytes)?;
