@@ -204,6 +204,23 @@ fn start_frames(tc: &Timecode, rate: FrameRate) -> i64 {
 
 /// [`avc_presentation_order`] over the first `cap` bytes of every picture, read lazily one at a
 /// time. A failed read is an error; `Ok(None)` means only that a slice header was unreadable.
+/// The picture order of an AVC track that has B pictures, read from its slice headers: `None`
+/// when the stream stores its pictures in display order.
+fn avc_picture_order(name: &str, r: &dyn filmcraft_media::ByteReader, t: &craft_media::mxf::EssenceTrack) -> crate::Result<Option<Vec<i64>>> {
+    // Only the slice headers are needed. The first picture of a stream has its parameter sets and
+    // SEI in front of the slice, so read a short head of every picture first and the long one only
+    // if some slice header does not fit.
+    let order = match avc_order_from_samples(r, &t.samples, AVC_ORDER_HEAD)? {
+        Some(o) => Some(o),
+        None if t.samples.iter().all(|s| s.size as usize <= AVC_ORDER_HEAD) => None,
+        None => avc_order_from_samples(r, &t.samples, AVC_ORDER_HEAD_MAX)?,
+    };
+    if order.is_none() {
+        log::warn!("{name}: B pictures without temporal offsets and unreadable picture order: using stored order");
+    }
+    Ok(order)
+}
+
 fn avc_order_from_samples(r: &dyn filmcraft_media::ByteReader, samples: &[craft_media::mxf::Sample], cap: usize) -> crate::Result<Option<Vec<i64>>> {
     let mut failed = None;
     let heads = samples.iter().map_while(|s| match filmcraft_media::reader::read_range(r, s.offset, (s.size as usize).min(cap)) {
@@ -365,25 +382,15 @@ impl MxfSource {
             let p = t.picture.clone().unwrap_or_default();
             vpts = t.samples.iter().map(|s| s.pts).collect();
             vorder = t.display_order.clone();
-            if t.needs_reorder && matches!(t.codec, Codec::Avc { .. }) {
-                // Only the slice headers are needed. The first picture of a stream has its
-                // parameter sets and SEI in front of the slice, so read a short head of every
-                // picture first and the long one only if some slice header does not fit.
-                let order = match avc_order_from_samples(&*bytes.0, &t.samples, AVC_ORDER_HEAD)? {
-                    Some(o) => Some(o),
-                    None if t.samples.iter().all(|s| s.size as usize <= AVC_ORDER_HEAD) => None,
-                    None => avc_order_from_samples(&*bytes.0, &t.samples, AVC_ORDER_HEAD_MAX)?,
-                };
-                match order {
-                    Some(pts) => {
-                        vorder = vec![0; pts.len()];
-                        for (s, &d) in pts.iter().enumerate() {
-                            vorder[d as usize] = s;
-                        }
-                        vpts = pts;
-                    }
-                    None => log::warn!("{name}: B pictures without temporal offsets and unreadable picture order: using stored order"),
+            if t.needs_reorder
+                && matches!(t.codec, Codec::Avc { .. })
+                && let Some(pts) = avc_picture_order(name, &*bytes.0, t)?
+            {
+                vorder = vec![0; pts.len()];
+                for (s, &d) in pts.iter().enumerate() {
+                    vorder[d as usize] = s;
                 }
+                vpts = pts;
             }
             vfirst = t.first_edit_unit().min(vorder.len() as i64);
             let avail = vorder.len() as i64 - vfirst;
