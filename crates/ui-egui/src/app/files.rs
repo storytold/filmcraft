@@ -1,4 +1,5 @@
 use craft::host::{FileHandle, PickRequest, Picked};
+use craft::ui::notices::{NoticeCenter, PostedNotice};
 
 use super::{EXPORT_SAVE_DIALOGS, FilmcraftApp, Value, json, panels};
 
@@ -225,20 +226,26 @@ impl FilmcraftApp {
             .suggested_extension(ext);
         let p = params.as_object().cloned().unwrap_or_default();
         let id = id.to_string();
+        let notice_ctx = ctx.clone();
         self.pick_save(ctx, request, "/exports", move |app, picked| {
             let Some(path) = picked_paths(&picked).into_iter().next() else { return };
-            let _ = export_to(app, &id, p, path);
+            let _ = export_to(app, &notice_ctx, &id, p, path);
         })
     }
 }
 
 /// Runs the export command `id` with `params` to `path`; the outcome goes to the status line.
-fn export_to(app: &mut FilmcraftApp, id: &str, mut params: serde_json::Map<String, Value>, path: String) -> Result<Value, String> {
+fn export_to(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, mut params: serde_json::Map<String, Value>, path: String) -> Result<Value, String> {
     params.insert("path".into(), json!(path));
     let r = app.session.execute(id, Value::Object(params)).map_err(|e| e.to_string());
     app.ui.status = match &r {
         Ok(result) if result.get("youtube_chapter_warning").and_then(Value::as_bool) == Some(true) => {
-            tlf!("Exported {path}. YouTube needs at least three chapters, starting at 00:00 and at least 10 seconds apart.", path)
+            let warning = tlf!("Exported {path}. YouTube needs at least three chapters, starting at 00:00 and at least 10 seconds apart.", path);
+            if !app.ui.show_status_bar {
+                let notice = PostedNotice::new(tl!("Chapters exported").to_owned()).message(warning.clone());
+                NoticeCenter::new().post(ctx, &notice, &[]);
+            }
+            warning
         }
         Ok(_) => tlf!("Exported {path}", path),
         Err(e) => e.clone(),

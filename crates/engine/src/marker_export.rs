@@ -352,6 +352,34 @@ mod tests {
     }
 
     #[test]
+    fn invalid_chapter_exports_do_not_write_and_allow_a_retry() {
+        let files = Arc::new(Files::default());
+        let mut s = session(files.clone());
+        let reject = |s: &mut Session, params, why: &str| {
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| s.execute(CHAPTERS_CMD, params)));
+            assert!(result.unwrap().unwrap_err().to_string().contains(why));
+            assert!(files.writes.lock().unwrap().is_empty());
+        };
+        for params in [json!({}), json!({"path": " "}), json!({"path": "bad\0.txt"})] {
+            reject(&mut s, params, "path");
+        }
+        let id = s.state.active_sequence.unwrap();
+        let set = |s: &mut Session, markers| {
+            Arc::make_mut(&mut s.project).sequence_mut(id).unwrap().markers = markers;
+        };
+        let path = json!({"path": "chapters.txt"});
+        set(&mut s, vec![marker(1, Tick(-1), Tick::ZERO, "Bad")]);
+        reject(&mut s, path.clone(), "negative start");
+        set(&mut s, vec![marker(1, Tick::ZERO, Tick::ZERO, ""); MAX_MARKERS + 1]);
+        reject(&mut s, path.clone(), "too many markers");
+        set(&mut s, vec![marker(1, Tick::ZERO, Tick::ZERO, &"x".repeat(MAX_BYTES))]);
+        reject(&mut s, path.clone(), "16 MiB");
+        set(&mut s, vec![marker(1, Tick::ZERO, Tick::ZERO, "Intro")]);
+        s.execute(CHAPTERS_CMD, path).unwrap();
+        assert_eq!(written(&files), "00:00 Intro\n");
+    }
+
+    #[test]
     fn hostile_parameters_and_damaged_timing_fail_before_writing() {
         let files = Arc::new(Files::default());
         let mut s = session(files.clone());

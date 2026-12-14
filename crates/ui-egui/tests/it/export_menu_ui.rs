@@ -8,6 +8,7 @@ use std::sync::mpsc::channel;
 use crate::support::{Drive, demo_session, driver, start};
 use craft::host::{Picked, ScriptedFiles};
 use craft::window::system::NoWindows;
+use egui_kittest::kittest::Queryable as _;
 use filmcraft_engine::Session;
 use filmcraft_ui_egui::state::Mode;
 use filmcraft_ui_egui::{
@@ -35,7 +36,10 @@ impl Driver {
             framework::install_headless_with(&cc.egui_ctx, Arc::new(NoWindows), HostServices { files: host_files, ..HostServices::headless() });
             app
         });
-        start(Driver { harness, tx, files: asked, save_to })
+        let mut d = start(Driver { harness, tx, files: asked, save_to });
+        // The menu path assertions use English labels on every host.
+        d.ok("ui.menu.invoke", json!({"id": "app.language.english"}));
+        d
     }
 
     fn answer_save(&mut self) {
@@ -186,6 +190,7 @@ fn chapter_marker_menu_saves_plain_text() {
     s.execute("markers.add", json!({"target":"program", "frame":0, "name":"Introduction"})).unwrap();
     let mut d = Driver::new(s, Some(dir.path().to_path_buf()), asked.clone());
 
+    d.app().ui.show_status_bar = false;
     let menu = d.ok("ui.menu.list", json!({}));
     let entry = menu.as_array().unwrap().iter().find(|i| i["id"] == "markers.exportChapters").unwrap();
     assert_eq!(entry["path"], json!(["Markers"]));
@@ -198,6 +203,9 @@ fn chapter_marker_menu_saves_plain_text() {
     d.answer_save();
     assert_eq!(std::fs::read_to_string(dir.path().join(suggested)).unwrap(), "00:00 Introduction\n");
     assert!(d.app().ui.status.contains("YouTube"));
+    d.frames(2);
+    assert!(!d.app().ui.show_status_bar);
+    assert!(d.harness.get_by_label_contains("YouTube needs").rect().is_positive());
 }
 
 #[test]
@@ -205,9 +213,9 @@ fn marker_csv_save_cancel_and_disabled_menu_leave_the_session_alone() {
     let asked = Arc::new(ScriptedFiles::held());
     let mut d = Driver::new(session(), None, asked.clone());
     let before = d.harness.state().session.project.clone();
-    assert_eq!(d.ok("ui.menu.invoke", json!({"id":"markers.exportCsv"})), Value::Null);
-    assert_eq!(*d.harness.state().session.project, *before);
+    assert_eq!(d.ok("ui.menu.invoke", json!({"id":"markers.exportCsv"}))["dialog"], "open");
     d.answer_save();
+    assert_eq!(*d.harness.state().session.project, *before);
     assert_eq!(asked.requests().len(), 1);
     let asked = Arc::new(ScriptedFiles::held());
     let mut d = Driver::new(Session::default(), None, asked.clone());
