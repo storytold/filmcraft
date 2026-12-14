@@ -703,6 +703,9 @@ fn motion_map<T: Sample>(planes: &Planes<'_, T>, g: Geo, keep: Field) -> Vec<f32
     let rl = g.row_len();
     let scale = if g.max > 0.0 { 1.0 / g.max } else { 1.0 };
     let (cur, pn) = (planes.cur, planes.prev.zip(planes.next));
+    // One readable neighbour still says whether the sample changed; only at both ends of a media
+    // file (or with neither neighbour readable) does the spatial comb stand alone.
+    let lone = planes.prev.or(planes.next).filter(|_| pn.is_none());
     m.par_chunks_mut(g.w).enumerate().for_each(|(y, row)| {
         if y % 2 == keep.parity() {
             return;
@@ -713,7 +716,9 @@ fn motion_map<T: Sample>(planes: &Planes<'_, T>, g: Geo, keep: Field) -> Vec<f32
         let same_field = |r: Option<usize>| &cur[r.unwrap_or(y) * rl..(r.unwrap_or(y) + 1) * rl];
         let (above, below) = (same_field(y.checked_sub(2)), same_field((y + 2 < g.h).then_some(y + 2)));
         // the other frames' rows, found once for the row
-        let around = pn.map(|(p, n)| (&p[y * rl..(y + 1) * rl], &n[y * rl..(y + 1) * rl], neighbours_of(p, g, y), neighbours_of(n, g, y)));
+        let around = pn
+            .map(|(p, n)| (&p[y * rl..(y + 1) * rl], &n[y * rl..(y + 1) * rl], neighbours_of(p, g, y), neighbours_of(n, g, y)));
+        let one = lone.map(|f| (&f[y * rl..(y + 1) * rl], neighbours_of(f, g, y)));
         for (x, o) in row.iter_mut().enumerate() {
             let mut best = 0.0f32;
             for c in 0..g.cost_ch {
@@ -728,6 +733,9 @@ fn motion_map<T: Sample>(planes: &Planes<'_, T>, g: Geo, keep: Field) -> Vec<f32
                     let kept_p = (pa[i].get() - up).abs().max((pb[i].get() - down).abs());
                     let kept_n = (na[i].get() - up).abs().max((nb[i].get() - down).abs());
                     m = m.max((pv - nv).abs().max((here - (pv + nv) / 2.0).abs()).max(kept_p).max(kept_n));
+                } else if let Some((r, (ra, rb))) = one {
+                    // The only reference: how far this sample is from it, and the kept rows from its own.
+                    m = m.max((r[i].get() - here).abs()).max((ra[i].get() - up).abs()).max((rb[i].get() - down).abs());
                 }
                 best = best.max(m);
             }
