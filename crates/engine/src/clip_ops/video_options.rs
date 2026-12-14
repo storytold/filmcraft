@@ -200,13 +200,24 @@ pub fn deinterlace_status(s: &Session, clip: ClipId) -> Option<Value> {
     let (_, item) = q.find_item(clip)?;
     let mut st = filmcraft_render::deinterlace::status(&s.project, q, item, deinterlace_opened(s, item).as_ref().map(|o| o.info()));
     // the original is missing and its proxy is what the monitors show: the stage doesn't run there
-    if st.active && s.media.proxy_standing_in(&s.project, item.item, &*s.services, true).is_some() {
-        st.bypassed_for_proxy();
+    let mut proxy_unknown = false;
+    if st.active {
+        if s.media.proxy_standing_in(&s.project, item.item, &*s.services, true).is_some() {
+            st.bypassed_for_proxy();
+        } else if opened.is_none()
+            && s.media.offline_status(item.item).is_none()
+            && s.media.has_current_proxy(&s.project, item.item)
+        {
+            // the original was never read here, and reading it to answer would open a file for a
+            // note: whether the proxy stands in stays unknown until the monitors read it
+            proxy_unknown = true;
+        }
     }
     Some(json!({
         "clip": clip.0,
         "active": st.active,
-        "bypassed": st.bypassed,
+        "bypassed": if proxy_unknown { Value::Null } else { json!(st.bypassed) },
+        "proxyUnknown": proxy_unknown,
         "source": st.origin.map(|o| match o {
             filmcraft_render::deinterlace::Origin::Effect => "effect",
             filmcraft_render::deinterlace::Origin::FieldOptions => "fieldOptions",
