@@ -4581,7 +4581,8 @@ fn reset_params(e: &mut filmcraft_project::EffectInstance, only: Option<&str>, f
     resolve_auto_points(&mut fresh, if d.intrinsic { frame } else { source }, source);
     let mut any = false;
     for (id, prm) in fresh.params {
-        if only.is_some_and(|o| o != id) {
+        // a hidden flag such as `reference_sign` is not a parameter: it stays as the instance has it
+        if only.is_some_and(|o| o != id) || d.param(&id).is_none() {
             continue;
         }
         any = true;

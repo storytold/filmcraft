@@ -89,16 +89,38 @@ impl EffectDef {
         self.params.iter().find(|p| p.id == id)
     }
     pub fn instance(&self) -> EffectInstance {
+        let mut params: BTreeMap<String, Param> = self.params.iter().map(|p| (p.id.to_string(), Param::new(p.default.clone()))).collect();
+        if !reference_sign_params(self.id).is_empty() {
+            params.insert(REFERENCE_SIGN.to_string(), Param::new(ParamValue::Bool(true)));
+        }
         EffectInstance {
             effect: self.id.to_string(),
             enabled: true,
-            params: self.params.iter().map(|p| (p.id.to_string(), Param::new(p.default.clone()))).collect(),
+            params,
             masks: Vec::new(),
             post_fader: false,
             essential: false,
             layer: None,
             analysis: None,
         }
+    }
+}
+
+/// Hidden per-instance flag, `true` on an instance made after its effect was changed to turn the
+/// same way as the reference. [`EffectDef::instance`] writes it on every new instance of the
+/// effects [`reference_sign_params`] names, so every path that builds an instance from the
+/// definition (Effects panel, `effects.apply`, Premiere preset and interchange import) gets it. An
+/// instance saved without it keeps the direction it was made with, so opening a saved project never
+/// changes its picture. It is not a declared parameter: Effect Controls and `effects.list` don't
+/// show it, `effects.setParam` and the keyframe commands refuse it, and Reset leaves it as it is.
+pub const REFERENCE_SIGN: &str = "reference_sign";
+
+/// The parameters whose sign [`REFERENCE_SIGN`] turns round, for the effects that carry it:
+/// VR Projection's Pan (#6340). Empty for every other effect.
+pub fn reference_sign_params(effect: &str) -> &'static [&'static str] {
+    match effect {
+        "vr_projection" => &["pan"],
+        _ => &[],
     }
 }
 
@@ -1026,7 +1048,10 @@ mod tests {
         for e in effect_defs() {
             assert!(ids.insert(e.id), "duplicate {}", e.id);
             let inst = e.instance();
-            assert_eq!(inst.params.len(), e.params.len());
+            // every declared parameter, and nothing else but the hidden reference-sign flag
+            assert!(e.params.iter().all(|p| inst.params.contains_key(p.id)), "{}", e.id);
+            let extra: Vec<&String> = inst.params.keys().filter(|k| e.param(k).is_none()).collect();
+            assert!(extra.iter().all(|k| k.as_str() == REFERENCE_SIGN), "{}: {extra:?}", e.id);
         }
         assert!(effect_defs().len() > 90);
         assert_eq!(find_effect_by_name("Gaussian Blur").unwrap().id, "gaussian_blur");
