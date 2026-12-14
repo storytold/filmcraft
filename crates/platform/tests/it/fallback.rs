@@ -170,12 +170,23 @@ fn changed_in_band_parameter_sets_switch_to_software() {
     let out = decode_all(&mut d, &same);
     assert!(d.is_hardware());
     assert_same("repeated SPS", &out, &decode_all(filmcraft_codecs::software_video_decoder(&s.entry).unwrap().as_mut(), &same));
-    // a different SPS (same values, another nal_ref_idc: a trailing zero byte is not a change) at
-    // the second sync sample: software
-    let mut changed_sps = sps.clone();
-    changed_sps[0] ^= 0x40;
+    // the same SPS values under another nal_ref_idc at the second sync sample: the
+    // semantic comparison sees the same decoding parameters (the header byte is not
+    // one), so it stays in "hardware" like the repeated SPS (a trailing zero byte is
+    // likewise not a change)
+    let mut ref_sps = sps.clone();
+    ref_sps[0] ^= 0x40;
     let k = (1..s.samples.len()).find(|&i| s.sync[i]).unwrap();
-    let changed: Vec<_> = s.samples.iter().enumerate().map(|(i, (x, p))| (if i == k { with_sps(&changed_sps, x) } else { x.clone() }, *p)).collect();
+    let ref_changed: Vec<_> = s.samples.iter().enumerate().map(|(i, (x, p))| (if i == k { with_sps(&ref_sps, x) } else { x.clone() }, *p)).collect();
+    let mut d = hybrid(&s, usize::MAX);
+    let out = decode_all(&mut d, &ref_changed);
+    assert!(d.is_hardware(), "nal_ref_idc-only SPS change: hardware");
+    assert_same("nal_ref_idc-only SPS change", &out, &decode_all(filmcraft_codecs::software_video_decoder(&s.entry).unwrap().as_mut(), &ref_changed));
+    // an SPS whose max_num_ref_frames was raised: a genuinely different SPS at the
+    // second sync sample switches to software (the session was sized from the
+    // configured SPS)
+    let raised_sps = raise_max_num_ref_frames(&sps);
+    let changed: Vec<_> = s.samples.iter().enumerate().map(|(i, (x, p))| (if i == k { with_sps(&raised_sps, x) } else { x.clone() }, *p)).collect();
     let mut d = hybrid(&s, usize::MAX);
     let out = decode_all(&mut d, &changed);
     assert!(!d.is_hardware(), "changed SPS: software");
@@ -395,6 +406,119 @@ fn bump_init_qp(pps: &[u8]) -> Option<Vec<u8>> {
     Some(out)
 }
 
+/// The H.264 SPS (1-byte NAL header included) with `max_num_ref_frames` raised by one
+/// (bit splice at its ue(v) code), so the in-band SPS differs semantically from the
+/// configured one while remaining decodable and not changing slice syntax.
+fn raise_max_num_ref_frames(sps: &[u8]) -> Vec<u8> {
+    fn unescape(rbsp: &[u8]) -> Vec<u8> {
+        let mut out = Vec::with_capacity(rbsp.len());
+        let mut i = 0;
+        while i < rbsp.len() {
+            if rbsp.get(i..i + 3) == Some(&[0, 0, 3]) {
+                out.extend_from_slice(&[0, 0]);
+                i += 3;
+            } else {
+                out.push(rbsp[i]);
+                i += 1;
+            }
+        }
+        out
+    }
+    fn escape(rbsp: &[u8]) -> Vec<u8> {
+        let mut out = Vec::with_capacity(rbsp.len() + 4);
+        let mut zeros = 0;
+        for &b in rbsp {
+            if zeros >= 2 && b <= 3 {
+                out.push(3);
+                zeros = 0;
+            }
+            out.push(b);
+            zeros = if b == 0 { zeros + 1 } else { 0 };
+        }
+        out
+    }
+    struct Bits<'a> {
+        data: &'a [u8],
+        pos: usize,
+    }
+    impl Bits<'_> {
+        fn bit(&mut self) -> Option<u32> {
+            let b = (self.data.get(self.pos / 8)? >> (7 - self.pos % 8)) & 1;
+            self.pos += 1;
+            Some(u32::from(b))
+        }
+        fn skip(&mut self, n: usize) -> Option<()> {
+            for _ in 0..n {
+                self.bit()?;
+            }
+            Some(())
+        }
+        fn ue(&mut self) -> Option<u32> {
+            let mut zeros = 0usize;
+            while self.bit()? == 0 {
+                zeros += 1;
+                if zeros > 31 {
+                    return None;
+                }
+            }
+            let mut v = 1u32;
+            for _ in 0..zeros {
+                v = (v << 1) | self.bit()?;
+            }
+            Some(v - 1)
+        }
+        fn se(&mut self) -> Option<i64> {
+            let k = self.ue()? as i64;
+            Some(if k % 2 == 1 { (k + 1) / 2 } else { -k / 2 })
+        }
+    }
+    let rbsp = unescape(sps.get(1..).expect("an SPS NAL"));
+    let mut r = Bits { data: &rbsp, pos: 0 };
+    r.skip(24).expect("profile, constraint flags and level");
+    r.ue().expect("sps id");
+    let chroma = r.ue().expect("chroma format");
+    if chroma == 3 {
+        r.bit().expect("separate colour plane flag");
+    }
+    r.ue().expect("bit depth luma");
+    r.ue().expect("bit depth chroma");
+    r.bit().expect("qpprime flag");
+    assert_eq!(r.bit().expect("scaling matrix present flag"), 0, "fixture SPS has no scaling lists");
+    r.ue().expect("log2 max frame num");
+    match r.ue().expect("pic order cnt type") {
+        0 => {
+            r.ue().expect("log2 max poc lsb");
+        }
+        1 => {
+            r.bit().expect("delta poc always zero flag");
+            r.se().expect("offset for non ref pic");
+            r.se().expect("offset for top to bottom field");
+            let cycle = r.ue().expect("ref frames in poc cycle") as usize;
+            for _ in 0..cycle {
+                r.se().expect("poc cycle offset");
+            }
+        }
+        _ => {}
+    }
+    let start = r.pos;
+    let value = r.ue().expect("max_num_ref_frames") + 1;
+    let len = r.pos - start;
+    let code = format!("{:b}", value + 1);
+    let mut ue: Vec<bool> = vec![false; code.len() - 1];
+    ue.extend(code.bytes().map(|b| b == b'1'));
+    let mut bits: Vec<bool> = (0..rbsp.len() * 8).map(|i| rbsp[i / 8] >> (7 - i % 8) & 1 == 1).collect();
+    bits.splice(start..start + len, ue);
+    let mut packed = vec![0u8; bits.len().div_ceil(8)];
+    for (i, &b) in bits.iter().enumerate() {
+        if b {
+            packed[i / 8] |= 1 << (7 - i % 8);
+        }
+    }
+    let mut out = sps[..1].to_vec();
+    out.extend(escape(&packed));
+    out
+}
+
 #[test]
 fn cra_pruning_keeps_the_snapshot_for_fallback_replay() {
     let ff = filmcraft_testkit::require_ffmpeg!();
@@ -571,8 +695,19 @@ fn a_flush_reloading_headers_replays_with_the_configured_sets() {
     assert!(!d.is_hardware(), "fell back at the injected failure");
     out.extend(d.flush());
     let restart = crafted[k].1;
-    let (reference, rejected) = decode_lenient(filmcraft_codecs::software_video_decoder(&entry2).unwrap().as_mut(), &crafted[..=fail_at]);
+    // Reference through the same flush boundary: a fresh software decoder flushed and
+    // reset where the stand-in backend reloads its headers (configured sets restored,
+    // state dropped). Decoding the whole crafted stream without that boundary would
+    // retain the in-band PPS across the flush and could accept a replay that does
+    // the same.
+    let mut reference_decoder = filmcraft_codecs::software_video_decoder(&entry2).unwrap();
+    let (mut reference, rejected) = decode_lenient(reference_decoder.as_mut(), &crafted[..k]);
     assert!(rejected.is_empty(), "the software decoder accepts the crafted stream: {rejected:?}");
+    reference_decoder.flush();
+    reference_decoder.reset();
+    let (mut tail, rejected) = decode_lenient(reference_decoder.as_mut(), &crafted[k..=fail_at]);
+    assert!(rejected.is_empty(), "the software decoder accepts the crafted stream: {rejected:?}");
+    reference.append(&mut tail);
     let from_restart = |v: &[DecodedFrame]| v.iter().position(|f| f.pts >= restart).unwrap_or(v.len());
     assert_same("flush replay with the configured sets", &out[from_restart(&out)..], &reference[from_restart(&reference)..]);
 }
