@@ -1405,7 +1405,9 @@ impl FrameServer {
             spacing: (lead, stride, step, dir),
             grace: (!preroll && dir > 0).then_some(grace),
             ahead,
-            scan: ahead.saturating_add(buffer),
+            // preroll asks only for the frames it waits for; once the clock runs, the scan goes past
+            // ready frames to keep the decoder busy
+            scan: if preroll { ahead } else { ahead.saturating_add(buffer) },
         });
         let (target, rev, cur) = (key.target, key.revision, key.frame);
         // the jobs kept reach as far as the frames asked for
@@ -1565,18 +1567,22 @@ impl FrameServer {
                 shown: false,
             });
         }
-        self.drop_paused_prefetch(key.target, key.frame..key.frame.saturating_add(n));
+        self.drop_paused_prefetch(key, n);
     }
 
-    /// Drop the queued jobs of [`Self::prefetch_paused`] for `target` outside `keep` (the
-    /// playhead moved). Only its own jobs: one another request shares (a monitor's frame, a
-    /// comparison view's reference) took that request's priority and is not prefetch any more.
-    fn drop_paused_prefetch(&self, target: Target, keep: std::ops::Range<i64>) {
+    /// Drop the queued jobs of [`Self::prefetch_paused`] for `key`'s target other than the `n`
+    /// frames from `key`, at its resolution, revision and draft setting: the playhead moved,
+    /// Playback Resolution or draft decoding changed, or the project did. Only its own jobs: one
+    /// another request shares (a monitor's frame, a comparison view's reference) took that
+    /// request's priority and is not prefetch any more.
+    fn drop_paused_prefetch(&self, key: FrameKey, n: i64) {
+        let keep = key.frame..key.frame.saturating_add(n);
+        let current = |k: &FrameKey| k.size == key.size && k.revision == key.revision && k.draft == key.draft && keep.contains(&k.frame);
         self.shared
             .queue
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .retain(|j| !(j.prefetch && j.prio >= PAUSED_PREFETCH_PRIORITY && j.key.target == target) || keep.contains(&j.key.frame));
+            .retain(|j| !(j.prefetch && j.prio >= PAUSED_PREFETCH_PRIORITY && j.key.target == key.target) || current(&j.key));
     }
 
     /// The estimate playback paces on, from the recent frame jobs' source phase (ms, oldest
@@ -2773,7 +2779,7 @@ mod tests {
         ask(100, 0, false, 1);
         ask(410, 0, false, 1);
         // the playhead moved to 500: the prefetch's frames before it go
-        server.drop_paused_prefetch(target, 500..520);
+        server.drop_paused_prefetch(FrameKey { target, frame: 500, size: 500, revision: 0, draft: false }, 20);
         let queued: Vec<i64> = server.shared.queue.lock().unwrap().iter().map(|j| j.key.frame).collect();
         assert!(queued.contains(&100), "another request's frame stays: {queued:?}");
         assert!(queued.contains(&410), "a frame another request shares stays: {queued:?}");
@@ -2952,6 +2958,49 @@ mod tests {
         server.prefetch_paused(shown, key, filmcraft_time::FrameRate { num: 960, den: 1 }, 0.5, &project);
         let n = server.shared.queue.lock().unwrap().len() as i64;
         assert_eq!(n, start_buffer_frames(960.0).min((PlanCache::BUDGET / 2 / bytes) as i64), "no more frames than fit at the picture's own size");
+    }
+
+    #[test]
+    fn preroll_asks_only_for_the_frames_it_waits_for() {
+        use super::{FrameKey, FrameServer, Rgba, start_frames_within};
+        use std::sync::Arc;
+        let s = filmcraft_engine::Session::default();
+        let server = FrameServer::new(s.media.clone(), s.services.clone(), s.previews.clone(), 1);
+        server.shared.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        let project = Arc::new(filmcraft_project::Project::new("Frames"));
+        let rate = filmcraft_time::FrameRate { num: 960, den: 1 };
+        let key = FrameKey { target: Target::Sequence(ItemId(7)), frame: 500, size: 500, revision: 0, draft: false };
+        // the paused prefetch already decoded the start buffer
+        let (bytes, budget) = (4, server.cache_usage().1);
+        let n = start_frames_within(960.0, bytes, budget / 10 * 8);
+        for f in 500..500 + n {
+            server.shared.done.lock().unwrap().insert(FrameKey { frame: f, ..key }, Arc::new(Rgba { w: 1, h: 1, px: vec![0; bytes] }));
+        }
+        server.schedule_playback(key, rate, 0.5, &project, 1.0, true);
+        let queued: Vec<i64> = server.shared.queue.lock().unwrap().iter().map(|j| j.key.frame).collect();
+        assert!(queued.iter().all(|f| (500..500 + n).contains(f)), "preroll waits for frames 500..{}, asked for {queued:?}", 500 + n);
+    }
+
+    #[test]
+    fn a_paused_prefetch_drops_its_jobs_for_another_resolution() {
+        use super::{FrameKey, FrameServer, Rgba};
+        use std::sync::Arc;
+        let s = filmcraft_engine::Session::default();
+        let server = FrameServer::new(s.media.clone(), s.services.clone(), s.previews.clone(), 1);
+        server.shared.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        let project = Arc::new(filmcraft_project::Project::new("Frames"));
+        let rate = filmcraft_time::FrameRate { num: 960, den: 1 };
+        let shown = FrameKey { target: Target::Sequence(ItemId(7)), frame: 500, size: 250, revision: 0, draft: false };
+        server.shared.done.lock().unwrap().insert(shown, Arc::new(Rgba { w: 1, h: 1, px: vec![0; 4] }));
+        // paused on the same frame: the prefetch at Half, then at Full after Playback Resolution
+        // changed (the playhead did not move)
+        let half = FrameKey { size: 500, ..shown };
+        let full = FrameKey { size: 1000, ..shown };
+        server.prefetch_paused(shown, half, rate, 0.5, &project);
+        assert!(server.shared.queue.lock().unwrap().iter().any(|j| j.key.size == 500));
+        server.prefetch_paused(shown, full, rate, 1.0, &project);
+        let sizes: Vec<u32> = server.shared.queue.lock().unwrap().iter().map(|j| j.key.size).collect();
+        assert!(!sizes.is_empty() && sizes.iter().all(|&s| s == 1000), "only the current resolution's jobs stay: {sizes:?}");
     }
 
     #[test]
