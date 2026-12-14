@@ -260,6 +260,26 @@ fn paste_and_remove_attributes_take_single_parameters() {
     assert_eq!(clip(&s, b.id.0), before);
 }
 
+/// A paste onto several clips is one undo step, and one redo brings all of it back.
+#[test]
+fn paste_attributes_onto_several_clips_is_one_undo_step() {
+    let mut s = demo();
+    copied_look(&mut s);
+    let targets = [v1(&s)[1].id.0, v1(&s)[2].id.0];
+    select(&mut s, &targets);
+    let clips = |s: &Session| targets.map(|c| clip(s, c));
+    let before = clips(&s);
+    s.execute("edit.pasteAttributes", json!({"motion": ["rotation"], "opacity": ["masks"], "effects": false})).unwrap();
+    let pasted = clips(&s);
+    for it in &pasted {
+        assert_eq!((f64_param(it, "motion", "rotation"), it.effect("opacity").unwrap().masks.len()), (30.0, 1));
+    }
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(clips(&s), before, "one undo takes it off every clip");
+    s.execute("edit.redo", json!({})).unwrap();
+    assert_eq!(clips(&s), pasted, "one redo puts it back on every clip");
+}
+
 /// The label and the markers of the copied clip are pasted only when asked for.
 #[test]
 fn paste_attributes_takes_the_label_and_markers_when_asked() {

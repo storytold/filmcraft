@@ -223,6 +223,33 @@ fn paste_attributes_lists_only_what_was_copied() {
     assert!(d.harness.query_by_role_and_label(Role::CheckBox, "Video").is_none(), "no picture was copied");
 }
 
+/// A copied clip without masks offers none, so pasting all that is listed leaves the other clip's masks as they are.
+/// One with masks offers them, and pasting them replaces the other clip's.
+#[test]
+fn paste_attributes_leaves_masks_alone_unless_some_were_copied() {
+    let mut d = Driver::demo();
+    let (source, target) = (d.v1(0).id.0, d.v1(2).id.0);
+    d.exec("effects.setParam", json!({"clip": source, "effect": "opacity", "param": "opacity", "value": 25.0}));
+    for _ in 0..2 {
+        d.exec("masks.add", json!({"clip": target, "effect": "opacity", "shape": "ellipse"}));
+    }
+    let opacity = |d: &mut Driver| {
+        let effect = d.v1(2).effect("opacity").unwrap().clone();
+        (effect.param("opacity").unwrap().value.as_f64().unwrap(), effect.masks.len())
+    };
+    copy_and_open(&mut d, source, target);
+    d.ok("ui.dialog.confirm", json!({"dialog": "top"}));
+    d.frames(3);
+    assert_eq!(opacity(&mut d), (25.0, 2), "the opacity is pasted and the masks stay");
+
+    d.exec("masks.add", json!({"clip": source, "effect": "opacity", "shape": "ellipse"}));
+    copy_and_open(&mut d, source, target);
+    assert_eq!(d.dialog_fields("pasteAttributes")["opacityMasks"], true, "the copied clip has a mask now");
+    d.ok("ui.dialog.confirm", json!({"dialog": "top"}));
+    d.frames(3);
+    assert_eq!(opacity(&mut d).1, 1, "the copied mask replaces them");
+}
+
 #[test]
 fn paste_attributes_stays_away_until_the_next_copy() {
     let mut d = Driver::demo();
