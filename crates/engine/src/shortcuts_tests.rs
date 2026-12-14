@@ -519,6 +519,8 @@ fn commands_that_open_dialogs_can_be_bound() {
         "file.saveAsTemplate",
         "markers.addFlashCue",
         "file.newColorMatte",
+        // a note in its parameter text must keep every top-level piece optional or defaulted
+        "file.projectSettings.general",
         // media_dialogs::route, minus the ones that relink a file picked in a native dialog
         // (media.attachProxies, media.reconnectFullRes) and media.linkMedia (a dialog the app
         // opens but does not edit the project, so it is not a bindable action)
@@ -781,4 +783,41 @@ fn builtin_sets_leave_command_keys_alone_off_macos() {
             assert!(clashes.is_empty(), "{platform:?} {name}: {:?}", clashes.first().map(|c| (&c.a.0.id, &c.b.0.id)));
         }
     }
+}
+
+/// #6234: the unshifted Windows chord must not dispatch Clear All.
+#[test]
+fn premiere_marker_shortcuts_clear_one_or_all_and_undo() {
+    for (platform, one, all) in [(Platform::Windows, "Cmd+Alt+M", "Cmd+Alt+Shift+M"), (Platform::Mac, "Alt+M", "Cmd+Alt+M")] {
+        let mut s = Session { shortcuts: Shortcuts::for_platform(platform), ..Session::default() };
+        s.execute("file.newSequence", json!({"fps": 25, "width": 640, "height": 360})).unwrap();
+        s.shortcuts.load_preset(crate::shortcuts::PREMIERE_PRESET).unwrap();
+        for time in [0, filmcraft_time::TICKS_PER_SECOND] {
+            s.execute("markers.add", json!({"time": time, "target": "program"})).unwrap();
+        }
+        let original = s.active_sequence().unwrap().markers.clone();
+        assert_eq!(original.len(), 2);
+        for (keys, remaining) in [(one, 1), (all, 0)] {
+            let command = runs(&s.shortcuts, keys, Some("Timeline"), platform).unwrap();
+            s.execute(&command, json!({"target": "program"})).unwrap();
+            assert_eq!(s.active_sequence().unwrap().markers, original[2 - remaining..], "{platform:?} {keys}");
+            s.undo().unwrap();
+            assert_eq!(s.active_sequence().unwrap().markers, original);
+        }
+    }
+}
+
+#[test]
+fn premiere_marker_shortcuts_leave_saved_windows_bindings_alone() {
+    let dir = temp_dir("marker-keys");
+    write_profiles(&dir, &[("Mine", &[("markers.clearCurrent", &["Alt+M"]), ("markers.clearAll", &["Cmd+Alt+M"])])]);
+    let mut s = Shortcuts::for_platform(Platform::Windows);
+    s.set_dir(&dir);
+    for (name, expected) in
+        [(crate::shortcuts::PREMIERE_PRESET, "markers.clearCurrent"), (crate::shortcuts::DEFAULT_PRESET, "markers.clearCurrent"), ("Mine", "markers.clearAll")]
+    {
+        s.load_preset(name).unwrap();
+        assert_eq!(runs(&s, "Cmd+Alt+M", Some("Timeline"), Platform::Windows).as_deref(), Some(expected), "{name}");
+    }
+    let _ = std::fs::remove_dir_all(dir);
 }

@@ -309,6 +309,71 @@ fn find_dialog_and_search_bins() {
 }
 
 #[test]
+fn project_settings_video_display_updates_the_timeline() {
+    let mut d = Driver::new();
+    let before = d.find_element("timeline.timecode").unwrap()["value"].clone();
+    let session = &d.app().session;
+    let frame = session.sequence_rate().frame_at(session.playhead());
+    d.menu("file.projectSettings.general");
+    d.ok("ui.dialog.set", json!({"dialog":"top", "field":"videoDisplay", "value":"Frames"}));
+    d.click("projectSettings.ok");
+    assert_eq!(d.find_element("timeline.timecode").unwrap()["value"], frame.to_string());
+    d.exec("edit.undo", json!({}));
+    d.frames(3);
+    assert_eq!(d.find_element("timeline.timecode").unwrap()["value"], before);
+    assert_eq!(d.app().session.project.settings.video_display, filmcraft_time::TimeDisplay::Timecode);
+}
+
+#[test]
+fn project_display_does_not_follow_a_switch_to_another_sequence() {
+    let mut d = Driver::new();
+    d.exec("sequence.settings", json!({"videoDisplay":"frames"}));
+    d.menu("file.projectSettings.general");
+    assert_eq!(d.dialogs()[0]["fields"]["videoDisplay"], "Frames");
+    d.ok("ui.dialog.set", json!({"dialog":"top", "field":"videoDisplay", "value":"Feet + Frames 35mm"}));
+    d.exec("file.newSequence", json!({"name":"Other"}));
+    let before = d.app().session.project.clone();
+    d.click("projectSettings.ok");
+    assert!(d.dialog_open());
+    assert_eq!(*d.app().session.project, *before);
+}
+
+#[test]
+fn project_display_rejects_a_reused_sequence_id_in_a_new_project() {
+    let mut d = Driver::new();
+    let replace = |d: &mut Driver| {
+        d.exec("file.newProject", json!({"force":true}));
+        d.exec("file.newSequence", json!({"name":"First"}));
+        d.app().session.state.active_sequence.expect("first sequence")
+    };
+    let original = replace(&mut d);
+    d.menu("file.projectSettings.general");
+    d.ok("ui.dialog.set", json!({"dialog":"top", "field":"videoDisplay", "value":"Frames"}));
+    assert_eq!(replace(&mut d), original);
+    let before = d.app().session.project.clone();
+    d.click("projectSettings.ok");
+    assert_eq!(*d.app().session.project, *before);
+    assert!(d.dialog_open());
+}
+
+#[test]
+fn project_display_rejects_a_reused_sequence_id_after_undo() {
+    let mut d = Driver::new();
+    d.exec("file.newSequence", json!({"name":"X"}));
+    let first = d.app().session.state.active_sequence.expect("first sequence");
+    d.menu("file.projectSettings.general");
+    d.ok("ui.dialog.set", json!({"dialog":"top", "field":"videoDisplay", "value":"Frames"}));
+    d.exec("edit.undo", json!({}));
+    d.exec("file.newSequence", json!({"name":"Y"}));
+    let second = d.app().session.state.active_sequence.expect("second sequence");
+    assert_eq!(first, second, "undo gives the next sequence the ID back");
+    let before = d.app().session.project.clone();
+    d.click("projectSettings.ok");
+    assert!(d.dialog_open());
+    assert_eq!(*d.app().session.project, *before);
+}
+
+#[test]
 fn project_settings_dialog() {
     let mut d = Driver::new();
     assert_eq!(d.menu("file.projectSettings.scratchDisks")["dialog"], "projectSettings");

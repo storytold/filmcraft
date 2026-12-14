@@ -60,6 +60,8 @@ pub const UI_COMMANDS: &[UiCommand] = &[
     uic!("app.language.hindi", "हिन्दी", ["Edit", "Language"], None),
     uic!("app.language.japanese", "日本語", ["Edit", "Language"], None),
     uic!("app.language.chinese", "简体中文", ["Edit", "Language"], None),
+    #[cfg(not(target_arch = "wasm32"))]
+    uic!("app.language.traditionalChinese", "繁體中文（台灣）", ["Edit", "Language"], None),
     uic!("app.language.korean", "한국어", ["Edit", "Language"], None),
     uic!("source.playback.toggle", "Source Play/Stop", [], None),
     uic!("source.playback.play", "Play Source", [], None),
@@ -87,16 +89,21 @@ pub const UI_COMMANDS: &[UiCommand] = &[
     uic!("view.interfaceZoomIn", "Increase Interface Zoom", ["View"], Some("Cmd+=")),
     uic!("view.interfaceZoomOut", "Decrease Interface Zoom", ["View"], Some("Cmd+-")),
     uic!("view.resetInterfaceZoom", "Reset Interface Zoom", ["View"], None),
+    uic!("view.playbackRes.auto", "Auto", ["View", "Playback Resolution"], None),
     uic!("view.playbackRes.full", "Full", ["View", "Playback Resolution"], None),
     uic!("view.playbackRes.half", "1/2", ["View", "Playback Resolution"], None),
     uic!("view.playbackRes.quarter", "1/4", ["View", "Playback Resolution"], None),
     uic!("view.playbackRes.eighth", "1/8", ["View", "Playback Resolution"], None),
     uic!("view.playbackRes.sixteenth", "1/16", ["View", "Playback Resolution"], None),
+    uic!("view.pausedRes.auto", "Auto", ["View", "Paused Resolution"], None),
     uic!("view.pausedRes.full", "Full", ["View", "Paused Resolution"], None),
     uic!("view.pausedRes.half", "1/2", ["View", "Paused Resolution"], None),
     uic!("view.pausedRes.quarter", "1/4", ["View", "Paused Resolution"], None),
     uic!("view.pausedRes.eighth", "1/8", ["View", "Paused Resolution"], None),
     uic!("view.pausedRes.sixteenth", "1/16", ["View", "Paused Resolution"], None),
+    uic!("view.cpuPreview.adaptive", "Adaptive", ["View", "CPU Preview"], None),
+    uic!("view.cpuPreview.performance", "Performance first", ["View", "CPU Preview"], None),
+    uic!("view.cpuPreview.accuracy", "Accuracy first", ["View", "CPU Preview"], None),
     uic!("view.highQualityPlayback", "High Quality Playback", ["View"], None),
     uic!("view.display.composite", "Composite Video", ["View", "Display Mode"], None),
     uic!("view.display.alpha", "Alpha", ["View", "Display Mode"], None),
@@ -221,13 +228,15 @@ pub const UI_COMMANDS: &[UiCommand] = &[
 ];
 
 /// The interface languages by their command ids, which scripts and saved shortcuts keep using.
-pub(crate) const LANGUAGE_IDS: [(&str, &str); 18] = [
+pub(crate) const LANGUAGE_IDS: &[(&str, &str)] = &[
     ("app.language.english", "en"),
     ("app.language.japanese", "ja"),
     ("app.language.spanish", "es"),
     ("app.language.portuguese", "pt-br"),
     ("app.language.ukrainian", "uk"),
     ("app.language.chinese", "zh-cn"),
+    #[cfg(not(target_arch = "wasm32"))]
+    ("app.language.traditionalChinese", "zh-tw"),
     ("app.language.german", "de"),
     ("app.language.russian", "ru"),
     ("app.language.french", "fr"),
@@ -562,7 +571,9 @@ pub(crate) fn command_states(app: &FilmcraftApp) -> craft::ui::runtime::commands
 
 /// The interface language `language`, saved as `pref` (`"system"` for Automatic).
 fn set_language(app: &mut FilmcraftApp, ctx: &egui::Context, code: &str, pref: &str) -> Result<Value, String> {
-    if !crate::appearance::covers_language(ctx, code) {
+    // The Taiwan face is selected with the new language, so coverage of the current fonts cannot
+    // decide whether it will work. Use the same installation and fallback as Settings.
+    if code != "zh-tw" && !crate::appearance::covers_language(ctx, code) {
         if code == "hi" {
             let message =
                 tl!("no Hindi font is installed on this system (for example Nirmala UI or Noto Sans Devanagari); the interface language is unchanged");
@@ -575,10 +586,17 @@ fn set_language(app: &mut FilmcraftApp, ctx: &egui::Context, code: &str, pref: &
     let saved = app.session.execute("prefs.set", json!({"key": "general.interfaceLanguage", "value": pref}));
     // Installs the fonts, the coverage fallback and the language.
     crate::i18n::apply_language(app, ctx, code);
+    ctx.request_repaint();
+    if code == "zh-tw" && app.ui.language != code {
+        let status = app.ui.status.clone();
+        return Err(match saved {
+            Ok(_) => status,
+            Err(e) => tlf!("{status} The language preference could not be saved: {e}", status, e),
+        });
+    }
     if let Err(e) = saved {
         app.ui.status = tlf!("The language changed but could not be saved: {e}", e);
     }
-    ctx.request_repaint();
     Ok(json!(app.ui.language))
 }
 
@@ -619,6 +637,20 @@ fn route_script_transport(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str,
     }
     let params = params.clone();
     crate::panels::script::with_example_monitor(app, |preview| invoke_command(preview, ctx, id, params))
+}
+
+/// The interface's Transcribe runs in the background, with progress and Cancel in the Transcript tab; agents and
+/// scripts (`engine.execute`) keep waiting for it unless they ask otherwise.
+fn in_background(id: &str, params: &mut Value) {
+    if id != "transcript.generate" || params.get("wait").is_some() {
+        return;
+    }
+    if params.is_null() {
+        *params = json!({});
+    }
+    if let Some(m) = params.as_object_mut() {
+        m.insert("wait".into(), json!(false));
+    }
 }
 
 /// The commands that run while no project is open (the launch screen): starting or opening a project, adding media
@@ -921,6 +953,9 @@ fn route_command(
     // The dialogs answer only the menu (#1540): from `engine.execute` the command goes on to the
     // engine with the parameters given, and answers an error when it needs some. The UI commands
     // the menu-dialog route also carries (dynamic waveforms, reveal, …) answer either way.
+    if menu {
+        in_background(id, &mut params);
+    }
     // Transcribe without the speech model asks to download it first (G19)
     if let Some(r) = crate::panels::speech_model::route(app, id, &params, menu) {
         return r;

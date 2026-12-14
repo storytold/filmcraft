@@ -20,10 +20,13 @@
 
 pub mod api;
 pub mod audio;
+pub mod diag;
+pub mod fonts;
 pub mod fs;
 pub mod host;
 pub mod hostmode;
 pub mod import;
+pub mod names;
 pub mod opfs;
 pub mod recovery;
 pub mod webcodecs;
@@ -226,6 +229,7 @@ pub async fn start(canvas_id: String) -> Result<(), JsValue> {
                     bridge.install();
                 }
                 webcodecs::install();
+                fonts::install_document_font_hook(ctx.clone());
                 let mut session = Session::new(Arc::new(fs::WebServices));
                 let mut toast = None;
                 if let Some((name, bytes)) = recovered {
@@ -242,7 +246,8 @@ pub async fn start(canvas_id: String) -> Result<(), JsValue> {
                 } else if demo {
                     let _ = session.execute("file.openDemoProject", json!({}));
                 }
-                let mut app = FilmcraftApp::new(session, &ctx);
+                let mut app = FilmcraftApp::new(session, &ctx)
+                    .with_font_source(filmcraft_ui_egui::appearance::FontSource::default().with_fetcher(Arc::new(fonts::BrowserFetcher)));
                 let wake = ctx.clone();
                 let (intake, sender) = craft::platform::open::FileIntake::new(craft::host::Wake::new(move || wake.request_repaint()));
                 let (tx, rx) = std::sync::mpsc::channel();

@@ -3,8 +3,10 @@
 use std::path::PathBuf;
 use std::process::Command;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use filmcraft_media::FrameRequest;
+use filmcraft_media::reader::{ByteReader, MemReader};
 use filmcraft_time::{TICKS_PER_SECOND, Tick};
 
 pub(crate) fn ffmpeg() -> Option<&'static str> {
@@ -317,6 +319,39 @@ fn matroska_reordered_video_without_default_duration_keeps_its_rate() {
 pub(crate) fn fixture_path(name: &str, args: &[&str]) -> Option<PathBuf> {
     fixture(name, args)?;
     Some(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/fixtures/codecs").join(name))
+}
+
+/// A reader that fails the first read starting at `at` with `WouldBlock`, marking it pending, and
+/// serves it afterwards: the web build's Blob reads while a chunk is being fetched. Or, made with
+/// [`FetchingOnce::failing`], with another error.
+pub(crate) struct FetchingOnce {
+    bytes: Arc<[u8]>,
+    at: u64,
+    fetched: AtomicBool,
+    error: fn() -> std::io::Error,
+}
+
+impl FetchingOnce {
+    pub(crate) fn new(bytes: Arc<[u8]>, at: u64) -> Self {
+        Self::failing(bytes, at, filmcraft_media::pending::would_block)
+    }
+
+    /// Fails the first read at `at` with what `error` makes.
+    pub(crate) fn failing(bytes: Arc<[u8]>, at: u64, error: fn() -> std::io::Error) -> Self {
+        Self { bytes, at, fetched: AtomicBool::new(false), error }
+    }
+}
+
+impl ByteReader for FetchingOnce {
+    fn len(&self) -> u64 {
+        self.bytes.len() as u64
+    }
+    fn read_at(&self, offset: u64, buf: &mut [u8]) -> std::io::Result<()> {
+        if offset == self.at && !self.fetched.swap(true, Ordering::Relaxed) {
+            return Err((self.error)());
+        }
+        MemReader(self.bytes.clone()).read_at(offset, buf)
+    }
 }
 
 /// ffmpeg's decode of `src` as raw planar video (the oracle).

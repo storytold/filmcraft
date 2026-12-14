@@ -51,6 +51,7 @@ type ThumbKey = (ItemId, Tick, u32);
 /// pass is shown; the painter draws what an earlier pump uploaded.
 #[derive(Default)]
 pub struct ThumbWants {
+    viewport: Option<(Tick, f64, f32, f32)>,
     wanted: RefCell<Vec<ThumbKey>>,
     seen: RefCell<std::collections::HashSet<ThumbKey>>,
     /// What the last pump found for each tile wanted before it: the texture, or `None` while the frame is decoded
@@ -150,6 +151,12 @@ impl DuplicateCache {
 /// per pass before the Timeline is shown. A second pass of a frame takes the wants of the first.
 pub(crate) fn pump(app: &mut FilmcraftApp, ctx: &egui::Context) {
     waveforms::pump_peaks(app, ctx);
+    let view = &app.ui.timeline;
+    let viewport = (view.time.start, view.time.points_per_second, view.v_scroll, view.a_scroll);
+    let moved = app.tl.thumbs.viewport.replace(viewport).is_some_and(|last| last != viewport);
+    if view.show_thumbnails && (moved || app.tl.preview.tip().is_some()) {
+        app.frames.defer_thumbnails();
+    }
     app.tl.thumbs.seen.get_mut().clear();
     let mut wanted = app.tl.thumbs.wanted.take();
     let mut shown = std::mem::take(&mut app.tl.thumbs.shown);
@@ -433,8 +440,12 @@ mod tests {
         thumbs.shown.insert(old, Some(picture));
         for frame in 1..=120 {
             let key = (ItemId(1), Tick(frame), THUMBNAIL_WIDTH);
-            assert_eq!(thumbs.trim_head(&ctx, key, old), Some(picture));
+            // Repeated requests in one pass share a tile. The next pass must request it again.
+            for _ in 0..2 {
+                assert_eq!(thumbs.trim_head(&ctx, key, old), Some(picture));
+            }
             assert_eq!(thumbs.wanted.take(), vec![old]);
+            thumbs.seen.get_mut().clear(); // Mirror pump at the pass boundary.
         }
         let committed = (ItemId(1), Tick(120), THUMBNAIL_WIDTH);
         assert_eq!(thumbs.want(&ctx, committed), None);
