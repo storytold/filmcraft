@@ -90,6 +90,46 @@ fn deterministic() {
 }
 
 #[test]
+fn earthquake_can_blend_without_moving_either_shot() {
+    let (a, b) = (frame_a(), frame_b());
+    let mut e = filmcraft_project::find_effect("earthquake").unwrap().instance();
+    e.params.get_mut("strength").unwrap().value = ParamValue::Float(0.0);
+    // Even with Shake and Motion Blur enabled, matching features must stay put.
+    for p in [0.25, 0.5, 0.75] {
+        assert_eq!(apply(&e, &a, &a, p), a);
+    }
+    assert_eq!(apply(&e, &a, &b, 0.25), a);
+    let middle = apply(&e, &a, &b, 0.5);
+    assert!(mean_abs(&middle, &a) > 0.01 && mean_abs(&middle, &b) > 0.01);
+
+    e.params.get_mut("dissolve_duration").unwrap().value = ParamValue::Float(100.0);
+    let early = apply(&e, &a, &b, 0.25);
+    assert!(mean_abs(&early, &a) > 0.01 && mean_abs(&early, &a) < mean_abs(&middle, &a));
+    assert_eq!(apply(&e, &a, &a, 0.25), a);
+
+    e.params.get_mut("dissolve_duration").unwrap().value = ParamValue::Float(0.0);
+    assert_eq!(apply(&e, &a, &b, 0.49), a);
+    assert_eq!(apply(&e, &a, &b, 0.5), b);
+}
+
+#[test]
+fn earthquake_without_the_new_controls_keeps_its_zoom_even_at_zero_shake() {
+    let (a, b) = (frame_a(), frame_b());
+    let mut e = filmcraft_project::find_effect("earthquake").unwrap().instance();
+    e.params.get_mut("shake").unwrap().value = ParamValue::Float(0.0);
+    let blend = apply(&e, &a, &b, 0.4);
+    let full = apply(&e, &a, &a, 0.5);
+    e.params.get_mut("strength").unwrap().value = ParamValue::Float(50.0);
+    let reduced = apply(&e, &a, &a, 0.5);
+    assert!(mean_abs(&reduced, &a) > 0.0 && mean_abs(&reduced, &a) < mean_abs(&full, &a));
+
+    e.params.remove("strength");
+    e.params.remove("dissolve_duration");
+    assert_eq!(apply(&e, &a, &a, 0.5), full);
+    assert_eq!(apply(&e, &a, &b, 0.4), blend);
+}
+
+#[test]
 fn halftone_wipe_reveals_separate_dots_before_they_merge() {
     let outgoing = Image::filled(W, H, [1.0, 0.0, 0.0, 1.0]);
     let incoming = Image::filled(W, H, [0.0, 0.0, 1.0, 1.0]);

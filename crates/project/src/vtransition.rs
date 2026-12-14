@@ -173,7 +173,19 @@ pub(crate) fn video_transition_defs() -> Vec<EffectDef> {
         ),
         // ---- Grunge & Distort ----
         tr("chaos", "Chaos", GRUNGE, m, vec![amount(60.0), seed()]),
-        tr("earthquake", "Earthquake", GRUNGE, m, vec![num("shake", "Shake", 40.0, 400.0, "px"), seed(), motion_blur()]),
+        tr(
+            "earthquake",
+            "Earthquake",
+            GRUNGE,
+            m,
+            vec![
+                num("shake", "Shake", 40.0, 400.0, "px"),
+                seed(),
+                motion_blur(),
+                num("strength", "Motion Strength", 100.0, 100.0, "%"),
+                num("dissolve_duration", "Dissolve Duration", 40.0, 100.0, "%"),
+            ],
+        ),
         tr("flicker", "Flicker", GRUNGE, m, vec![range("flickers", "Flickers", 8.0, 1.0, 40.0, ""), seed()]),
         tr("glass", "Glass", GRUNGE, m, vec![num("cell_size", "Shard Size", 90.0, 1000.0, "px"), num("refraction", "Refraction", 40.0, 400.0, "px"), seed()]),
         tr("glitch", "Glitch", GRUNGE, m, vec![amount(60.0), seed()]),
