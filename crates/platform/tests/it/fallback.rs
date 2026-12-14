@@ -694,20 +694,20 @@ fn a_flush_reloading_headers_replays_with_the_configured_sets() {
     out.extend(d.decode(&crafted[fail_at].0, crafted[fail_at].1).unwrap());
     assert!(!d.is_hardware(), "fell back at the injected failure");
     out.extend(d.flush());
-    let restart = crafted[k].1;
     // Reference through the same flush boundary: a fresh software decoder flushed and
     // reset where the stand-in backend reloads its headers (configured sets restored,
     // state dropped). Decoding the whole crafted stream without that boundary would
     // retain the in-band PPS across the flush and could accept a replay that does
-    // the same.
+    // the same. Compare *all* post-flush output, not only pictures from the restart
+    // sample's pts on: the restart is a CRA whose RASL pictures (earlier pts) the
+    // restarted decoder skips, and a replay that wrongly emits one must fail here
+    // instead of being sliced away.
     let mut reference_decoder = filmcraft_codecs::software_video_decoder(&entry2).unwrap();
-    let (mut reference, rejected) = decode_lenient(reference_decoder.as_mut(), &crafted[..k]);
+    let (_reference, rejected) = decode_lenient(reference_decoder.as_mut(), &crafted[..k]);
     assert!(rejected.is_empty(), "the software decoder accepts the crafted stream: {rejected:?}");
     reference_decoder.flush();
     reference_decoder.reset();
-    let (mut tail, rejected) = decode_lenient(reference_decoder.as_mut(), &crafted[k..=fail_at]);
+    let (tail, rejected) = decode_lenient(reference_decoder.as_mut(), &crafted[k..=fail_at]);
     assert!(rejected.is_empty(), "the software decoder accepts the crafted stream: {rejected:?}");
-    reference.append(&mut tail);
-    let from_restart = |v: &[DecodedFrame]| v.iter().position(|f| f.pts >= restart).unwrap_or(v.len());
-    assert_same("flush replay with the configured sets", &out[from_restart(&out)..], &reference[from_restart(&reference)..]);
+    assert_same("flush replay with the configured sets", &out, &tail);
 }
