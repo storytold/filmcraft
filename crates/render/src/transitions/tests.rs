@@ -129,7 +129,6 @@ fn earthquake_without_the_new_controls_keeps_its_zoom_even_at_zero_shake() {
     assert_eq!(apply(&e, &a, &b, 0.4), blend);
 }
 
-
 #[test]
 fn flicker_blend_eases_during_the_last_hold() {
     let a = Image::filled(2, 2, [1.0, 0.0, 0.0, 1.0]);
