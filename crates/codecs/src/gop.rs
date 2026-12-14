@@ -210,6 +210,9 @@ struct State {
     /// when a later disposable sample is skipped.
     out_max: i64,
     skipped: VecDeque<usize>,
+    /// Pictures this run's decoder kept back ([`VideoDecoder::take_hidden`]), newest
+    /// [`KEPT_BACK_HISTORY`]: it will not hand them out, so a request for one restarts the run.
+    kept_back: std::collections::BTreeSet<i64>,
     /// Decoded frames by presentation pts (bounded).
     frames: BTreeMap<i64, Arc<VideoFrame>>,
     /// The cached frames that were decoded in draft mode: served to draft requests only.
@@ -638,6 +641,9 @@ const RUN_AHEAD: usize = 8;
 /// at most a DPB (16 pictures) back.
 const MAX_REORDER: usize = 17;
 
+/// Kept-back pictures a run remembers ([`State`]'s `kept_back`): a GOP's worth at 960 fps.
+const KEPT_BACK_HISTORY: usize = 1024;
+
 /// Threads that run the caches' decoding (see [`isolated`]); `None` where none can be made.
 #[cfg(not(target_arch = "wasm32"))]
 fn decode_pool() -> Option<&'static rayon::ThreadPool> {
@@ -751,6 +757,7 @@ impl GopCache {
                 start: 0,
                 out_max: i64::MIN,
                 skipped: VecDeque::new(),
+                kept_back: Default::default(),
                 frames: BTreeMap::new(),
                 drafts: Default::default(),
                 raw: Default::default(),
@@ -1086,11 +1093,13 @@ impl GopCache {
         // Blending, Optical Flow) asks for it next, without playback hints, and a kept-back
         // picture would be decoded again from its sync sample. The next presented picture is
         // within a reorder window of samples.
+        // When no later sample says which picture that is (the clip's last samples), nothing more
+        // is kept back: it may be one decoded earlier.
         if let (Some(h), Some(lo)) = (hidden.as_mut(), shown_before)
             && run_ahead > 0
+            && let Some(next) = (i + 1..s.count().min(i + 1 + MAX_REORDER)).map(|k| s.pts(k)).filter(|&p| p > want_pts).min()
         {
-            let next = (i + 1..s.count().min(i + 1 + MAX_REORDER)).map(|k| s.pts(k)).filter(|&p| p > want_pts).min();
-            h.between.push((next.unwrap_or(want_pts), want_pts.saturating_add(want_pts - lo)));
+            h.between.push((next, want_pts.saturating_add(want_pts - lo)));
         }
         // with the lock held: see `isolated`
         let st = &mut *st;
@@ -1128,6 +1137,10 @@ impl GopCache {
         if let Some(&max) = hidden.iter().max() {
             st.out_max = st.out_max.max(max);
         }
+        st.kept_back.extend(hidden);
+        while st.kept_back.len() > KEPT_BACK_HISTORY {
+            st.kept_back.pop_first();
+        }
     }
 
     /// Decode (the lock held) until the frame with `want_pts` (sample `i`) is cached; return it.
@@ -1155,7 +1168,9 @@ impl GopCache {
         // Decoding on through a short stretch into the next GOP is cheaper than a restart, and
         // playback wants those frames anyway.
         let near = st.next <= key && key - st.next <= CONTINUE_THROUGH;
-        let continuing = running && (st.next > key || near) && (i >= st.next || st.waiting_for(i, want_pts));
+        // A run that kept the wanted picture back will not hand it out: restart it.
+        let continuing =
+            running && (st.next > key || near) && (i >= st.next || st.waiting_for(i, want_pts)) && !st.kept_back.contains(&want_pts);
         if !continuing {
             SEEKS.fetch_add(1, Ordering::Relaxed);
             key = random_access_at_or_before(s, key, |data| st.decoder.as_ref().and_then(|d| d.is_random_access(data)))?;
@@ -1168,6 +1183,7 @@ impl GopCache {
             st.start = key;
             st.out_max = i64::MIN;
             st.skipped.clear();
+            st.kept_back.clear();
         }
         let limit = (i.max(st.next) + 64).min(n);
         let late = late_before.unwrap_or(i64::MIN).min(want_pts);
@@ -1246,6 +1262,12 @@ impl GopCache {
             Self::note_hidden(st);
             keep(&mut mine, self.store_output(st, out, want_pts));
             st.next = usize::MAX;
+            // The decoder had kept the wanted picture back (it decides as pictures leave it, before
+            // this request's hints applied): decode it again from its sync sample, handing every
+            // picture out, rather than answer with the picture before it.
+            if st.cached(want_pts, draft).is_none() && st.kept_back.contains(&want_pts) {
+                return self.decode_until(st, s, i, want_pts, (late_before, None, 0), draft);
+            }
         }
         // nearest decoded frame at or before the wanted pts (robust to decoder pts quirks); a closer
         // frame of this decode beats an older cached one, and covers the cache having evicted it

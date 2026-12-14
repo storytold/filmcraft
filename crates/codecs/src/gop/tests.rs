@@ -28,6 +28,11 @@ struct Samples {
     pause: std::sync::Mutex<Option<Pause>>,
     /// This sample is corrupt: `true` makes reading it fail, `false` makes the decoder reject it.
     broken: Option<(usize, bool)>,
+    /// The last two samples are presented in the other order (a reorder at the clip's end).
+    swap_last: bool,
+    /// The decoder decides which pictures it keeps back when it is fed them, not when it hands
+    /// them out (like Media Foundation's readback, which decides as pictures leave the MFT).
+    decide_early: bool,
 }
 
 type Pause = (usize, std::sync::mpsc::SyncSender<()>, std::sync::mpsc::Receiver<()>);
@@ -46,6 +51,9 @@ struct Dec {
     /// pictures presented strictly inside are kept back (like the hardware decoders' readback)
     hide: Option<crate::Hidden>,
     hidden: Vec<i64>,
+    /// See [`Samples::decide_early`]: the pictures held now that were kept back when fed.
+    decide_early: bool,
+    early_hidden: std::collections::HashSet<i64>,
 }
 
 /// A picture whose pixel encodes its index (and, in blue, whether it is a draft picture).
@@ -62,6 +70,9 @@ impl VideoDecoder for Dec {
         }
         // like H.264 draft mode: only non-reference (odd) pictures are approximate
         self.held.push_back((pts, self.draft && sample[0] % 2 == 1));
+        if self.decide_early && self.hide.as_ref().is_some_and(|h| h.hides(pts)) {
+            self.early_hidden.insert(pts);
+        }
         let mut out = Vec::new();
         while self.held.len() > self.delay {
             let p = self.held.pop_front().expect("held");
@@ -85,6 +96,7 @@ impl VideoDecoder for Dec {
     fn reset(&mut self) {
         self.resets.fetch_add(1, Ordering::Relaxed);
         self.held.clear();
+        self.early_hidden.clear();
     }
     fn set_draft(&mut self, on: bool) {
         self.draft = on;
@@ -106,10 +118,8 @@ impl VideoDecoder for Dec {
 
 impl Dec {
     fn hand_out(&mut self, p: (i64, bool), out: &mut Vec<DecodedFrame>) {
-        match &self.hide {
-            Some(h) if h.hides(p.0) => self.hidden.push(p.0),
-            _ => out.push(picture(p)),
-        }
+        let hidden = if self.decide_early { self.early_hidden.remove(&p.0) } else { self.hide.as_ref().is_some_and(|h| h.hides(p.0)) };
+        if hidden { self.hidden.push(p.0) } else { out.push(picture(p)) }
     }
 }
 
@@ -118,14 +128,14 @@ impl VideoSamples for Samples {
         self.n
     }
     fn pts(&self, i: usize) -> i64 {
-        i as i64 * 1000
+        self.swapped(i) as i64 * 1000
     }
     fn sync_before(&self, i: usize) -> usize {
         if self.intra { i } else { i / self.gop * self.gop }
     }
     fn sample_at(&self, t: i64) -> Option<usize> {
         let i = (t / 1000) as usize;
-        (i < self.n).then_some(i)
+        (i < self.n).then(|| self.swapped(i))
     }
     fn read(&self, i: usize) -> crate::Result<Vec<u8>> {
         let pause = {
@@ -159,12 +169,38 @@ impl VideoSamples for Samples {
             decodes: self.decodes.clone(),
             hide: None,
             hidden: Vec::new(),
+            decide_early: self.decide_early,
+            early_hidden: Default::default(),
         }))
     }
 }
 
+impl Samples {
+    /// The presentation index of sample `i` (and its inverse): `i`, or with [`Self::swap_last`]
+    /// the last two the other way round.
+    fn swapped(&self, i: usize) -> usize {
+        match self.n.checked_sub(1) {
+            Some(last) if self.swap_last && last >= 1 && i == last => last - 1,
+            Some(last) if self.swap_last && last >= 1 && i == last - 1 => last,
+            _ => i,
+        }
+    }
+}
+
 fn samples(n: usize, gop: usize, delay: usize, intra: bool) -> Samples {
-    Samples { n, gop, delay, intra, cancel_on_read: None, resets: Default::default(), decodes: Default::default(), pause: Default::default(), broken: None }
+    Samples {
+        n,
+        gop,
+        delay,
+        intra,
+        cancel_on_read: None,
+        resets: Default::default(),
+        decodes: Default::default(),
+        pause: Default::default(),
+        broken: None,
+        swap_last: false,
+        decide_early: false,
+    }
 }
 
 fn index_of(f: &VideoFrame) -> usize {
@@ -496,6 +532,34 @@ fn a_failure_while_running_ahead_still_returns_the_requested_frame() {
         // and what the run ahead decoded before it stays usable
         assert_eq!(index_of(&c.frame(&s, 101_000).expect("frame")), 101, "unreadable {unreadable}");
     }
+}
+
+#[test]
+fn at_the_clip_end_running_ahead_keeps_nothing_back() {
+    // The last sample in decode order is not the last picture shown: the picture shown after
+    // the wanted one came earlier in decode order. With no later sample to say which picture
+    // comes next, nothing is kept back, and asking for that picture next does not seek.
+    let mut s = samples(40, 250, 2, false);
+    s.swap_last = true;
+    let c = GopCache::new(None);
+    // frame 38 (the last sample) is due, 30 was shown before
+    assert_eq!(index_of(&c.frame_late(&s, 38_000, Some(38_000), Some(30_000)).expect("frame")), 38);
+    let resets = s.resets.load(Ordering::Relaxed);
+    assert_eq!(index_of(&c.frame(&s, 39_000).expect("frame")), 39);
+    assert_eq!(s.resets.load(Ordering::Relaxed), resets, "the picture after it was handed out, not kept back");
+}
+
+#[test]
+fn a_picture_kept_back_before_the_request_is_decoded_again_not_replaced() {
+    // The decoder decided to keep pictures back as it was fed them (like Media Foundation's
+    // readback), so a later request without hints cannot get them handed out from that run. A
+    // request for one gets that picture, decoded again, never the picture before it.
+    let mut s = samples(40, 250, 2, false);
+    s.decide_early = true;
+    let c = GopCache::new(None);
+    // 32 due, 24 shown before: the run ahead keeps back the pictures up to 40, the stream's end
+    assert_eq!(index_of(&c.frame_late(&s, 32_000, Some(32_000), Some(24_000)).expect("frame")), 32);
+    assert_eq!(index_of(&c.frame(&s, 39_000).expect("frame")), 39, "the kept-back picture itself");
 }
 
 #[test]
