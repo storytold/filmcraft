@@ -127,7 +127,9 @@ pub(crate) fn aac_factory(_format: Format, sample_rate: u32, channels: u32, s: &
     )
 }
 
-/// ProRes 422 encoder (HQ unless the settings pick another flavour): encoded floats → 10-bit limited-range 4:2:2.
+/// ProRes 422/4444 encoder (HQ unless the settings pick another flavour): encoded floats or RGBA8
+/// → 10-bit limited-range 4:2:2 / 4:4:4 (+ alpha). Intra-only frames encode ahead in parallel on
+/// the render threads via [`VideoEncoder::prepare_ahead`].
 struct ProResEncoder {
     enc: craft_video::prores::Encoder,
     profile: craft_video::prores::Profile,
@@ -137,6 +139,40 @@ struct ProResEncoder {
     h: u32,
     rate: FrameRate,
     signal: ColorSignal,
+    ready: Arc<Mutex<std::collections::HashMap<u64, Vec<u8>>>>,
+}
+
+fn make_prores_config(profile: craft_video::prores::Profile, w: u32, h: u32, signal: ColorSignal, alpha: bool) -> craft_video::prores::EncoderConfig {
+    let mut cfg = craft_video::prores::EncoderConfig::new(profile, w, h);
+    if signal.is_hdr() {
+        cfg.color = craft_video::prores::ColorInfo { primaries: signal.primaries, transfer: signal.transfer, matrix: signal.matrix };
+    }
+    cfg.encode_alpha = alpha;
+    cfg
+}
+
+fn prores_encode_frame(
+    enc: &mut craft_video::prores::Encoder,
+    profile: craft_video::prores::Profile,
+    alpha: bool,
+    signal: ColorSignal,
+    f: &EncoderFrame,
+) -> Result<Vec<u8>> {
+    let chroma = profile.chroma();
+    let mut fr = craft_video::prores::Frame::new(f.width, f.height, chroma, 10, alpha).map_err(|e| ExportError::Encode(e.to_string()))?;
+    let (w, h) = (f.width as usize, f.height as usize);
+    timed(Stage::Convert, || match (chroma, f.hdr) {
+        (craft_video::prores::ChromaFormat::Yuv444, hdr) => {
+            let (kr, kb) = if hdr.is_some() { signal.kr_kb() } else { (0.2126, 0.0722) };
+            to_yuv444_10(f.rgba, hdr, w, h, Matrix::new(kr, kb), Planes444 { y: &mut fr.y, cb: &mut fr.cb, cr: &mut fr.cr, alpha: fr.alpha.as_deref_mut() })
+        }
+        (_, Some(rgb)) => {
+            let (kr, kb) = signal.kr_kb();
+            rgbf_to_yuv422_10(rgb, w, h, Matrix::new(kr, kb), &mut fr.y, &mut fr.cb, &mut fr.cr)
+        }
+        (_, None) => rgba_to_yuv422_10(f.rgba, w, h, &mut fr.y, &mut fr.cb, &mut fr.cr),
+    });
+    enc.encode(&fr).map_err(|e| ExportError::Encode(e.to_string()))
 }
 
 impl VideoEncoder for ProResEncoder {
@@ -149,25 +185,26 @@ impl VideoEncoder for ProResEncoder {
         self.rate.num as u32
     }
     fn encode(&mut self, f: &EncoderFrame) -> Result<Vec<EncodedPacket>> {
-        let chroma = self.profile.chroma();
-        let mut fr = craft_video::prores::Frame::new(f.width, f.height, chroma, 10, self.alpha).map_err(|e| ExportError::Encode(e.to_string()))?;
-        let (w, h) = (f.width as usize, f.height as usize);
-        timed(Stage::Convert, || match (chroma, f.hdr) {
-            (craft_video::prores::ChromaFormat::Yuv444, hdr) => {
-                let (kr, kb) = if hdr.is_some() { self.signal.kr_kb() } else { (0.2126, 0.0722) };
-                to_yuv444_10(f.rgba, hdr, w, h, Matrix::new(kr, kb), Planes444 { y: &mut fr.y, cb: &mut fr.cb, cr: &mut fr.cr, alpha: fr.alpha.as_deref_mut() })
-            }
-            (_, Some(rgb)) => {
-                let (kr, kb) = self.signal.kr_kb();
-                rgbf_to_yuv422_10(rgb, w, h, Matrix::new(kr, kb), &mut fr.y, &mut fr.cb, &mut fr.cr)
-            }
-            (_, None) => rgba_to_yuv422_10(f.rgba, w, h, &mut fr.y, &mut fr.cb, &mut fr.cr),
-        });
-        let data = self.enc.encode(&fr).map_err(|e| ExportError::Encode(e.to_string()))?;
+        let data = match self.ready.lock().unwrap_or_else(PoisonError::into_inner).remove(&f.index) {
+            Some(done) if (f.width, f.height) == (self.w, self.h) => done,
+            _ => prores_encode_frame(&mut self.enc, self.profile, self.alpha, self.signal, f)?,
+        };
         Ok(vec![EncodedPacket { data, key: true, duration: self.rate.den as u32, composition_offset: 0 }])
     }
     fn flush(&mut self) -> Result<Vec<EncodedPacket>> {
         Ok(Vec::new())
+    }
+    fn prepare_ahead(&self) -> Option<PrepareAhead> {
+        let (ready, profile, alpha, w, h, signal) = (self.ready.clone(), self.profile, self.alpha, self.w, self.h, self.signal);
+        Some(Arc::new(move |f: &EncoderFrame| {
+            if (f.width, f.height) != (w, h) {
+                return;
+            }
+            let mut enc = craft_video::prores::Encoder::with_config(make_prores_config(profile, w, h, signal, alpha));
+            if let Ok(data) = prores_encode_frame(&mut enc, profile, alpha, signal, f) {
+                ready.lock().unwrap_or_else(PoisonError::into_inner).insert(f.index, data);
+            }
+        }))
     }
 }
 
@@ -187,14 +224,9 @@ pub fn prores_profile(name: &str) -> craft_video::prores::Profile {
 pub(crate) fn prores_factory(format: Format, w: u32, h: u32, rate: FrameRate, s: &ExportSettings) -> Option<Result<Box<dyn VideoEncoder>>> {
     (format == Format::ProRes).then(|| {
         let profile = prores_profile(&s.prores_profile);
-        let mut cfg = craft_video::prores::EncoderConfig::new(profile, w, h);
-        if s.signal.is_hdr() {
-            cfg.color = craft_video::prores::ColorInfo { primaries: s.signal.primaries, transfer: s.signal.transfer, matrix: s.signal.matrix };
-        }
         let alpha = s.keeps_alpha();
-        cfg.encode_alpha = alpha;
-        let enc = craft_video::prores::Encoder::with_config(cfg);
-        Ok(Box::new(ProResEncoder { enc, profile, alpha, w, h, rate, signal: s.signal }) as Box<dyn VideoEncoder>)
+        let enc = craft_video::prores::Encoder::with_config(make_prores_config(profile, w, h, s.signal, alpha));
+        Ok(Box::new(ProResEncoder { enc, profile, alpha, w, h, rate, signal: s.signal, ready: Default::default() }) as Box<dyn VideoEncoder>)
     })
 }
 
