@@ -21,6 +21,8 @@ pub mod doc_path;
 pub mod dolby_vision;
 pub mod essential_sound;
 pub mod export_tools;
+#[cfg(not(target_arch = "wasm32"))]
+mod folder_edit;
 pub mod graphic_templates;
 pub mod graphics;
 pub mod interchange;
@@ -629,6 +631,10 @@ pub struct Session {
     pub demo_epoch: Option<u64>,
     pub saved_revision: u64,
     pub path: Option<String>,
+    #[cfg(not(target_arch = "wasm32"))]
+    project_folders: bool,
+    #[cfg(not(target_arch = "wasm32"))]
+    folder: Option<Box<folder_edit::OpenFolder>>,
     pub state: EditorState,
     pub media: Arc<MediaPool>,
     pub services: Arc<dyn Services>,
@@ -807,6 +813,16 @@ impl Default for Session {
 }
 
 impl Session {
+    /// Replacing a document invalidates all outstanding work and its backing revision.
+    fn begin_document(&mut self) {
+        self.project_instance = Arc::new(());
+        self.document_epoch = self.document_epoch.wrapping_add(1);
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.folder = None;
+        }
+    }
+
     pub fn new(services: Arc<dyn Services>) -> Self {
         Self {
             project: Arc::new(Project::new("Untitled")),
@@ -818,6 +834,10 @@ impl Session {
             demo_epoch: None,
             saved_revision: 1,
             path: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            project_folders: false,
+            #[cfg(not(target_arch = "wasm32"))]
+            folder: None,
             state: EditorState {
                 snapping: true,
                 linked_selection: true,
