@@ -265,6 +265,20 @@ recovery. Keep a separate backup for loss of the underlying volume.
 
 ### Earlier versions
 
+In a local folder opened with `--experimental-project-folders`, right-click in the Project
+panel and choose **Sequence Recovery**. Choose a saved version, click **Browse**, then
+select a sequence and click **Restore Copy**. FilmCraft adds an undoable copy named
+with “(Recovered)” in the original sequence’s current bin, or at the root if the
+original has been deleted. Review the copy and save to keep it. If a source or the
+LUT library has changed, use `rescue` to recover into a separate project instead.
+
+Use **Bin Backup Limits** in the same menu to allow or disable cleanup and set both
+limits. Applying limits leaves existing saves intact. Choose **Preview Backup Cleanup**
+to see how many saves would be retired and how many unused records would be deleted.
+Confirm only if you no longer need those saves. Cleanup runs in the background. If the
+history or limits change before cleanup begins, preview again. These limits apply to
+saved bin history, independently of Auto-Save files and crash recovery checkpoints.
+
 Every save keeps the version it replaces. To stop them piling up, a folder has a limit on its bin
 backups. A save makes one of each bin it changes: the bin as it was before. A save that changes no
 bin, only project settings for example, makes one of the root bin. The default limits are 2,000
