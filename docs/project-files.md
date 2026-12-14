@@ -139,7 +139,13 @@ manifest with this flag. Save publishes changed records and a new manifest toget
 Another writer changing the revision blocks the save. Save As switches to a standard
 `.fcproj`, and Save a Copy leaves the folder open. Use a destination outside the folder.
 
-Auto-save versions are full standard projects. The option to also save the current
+During editing, crash recovery writes a local checkpoint. The first checkpoint records
+every item. Later checkpoints append changed items, metadata and an index, periodically
+compacting into a new file. Recover through FilmCraft, keeping the whole recovery
+directory together. Its `snapshot.fcproj` is a versioned pointer for these sessions,
+so a previous build cannot open the draft.
+
+Periodic auto-save versions are full standard projects. The option to also save the current
 project never replaces a folder manifest. A recovered draft opens without a save path
 so it cannot overwrite a newer revision. This trial loads the whole project into memory
 and keeps the current project size limit. It does not enable shared editing.

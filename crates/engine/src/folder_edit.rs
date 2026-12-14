@@ -147,10 +147,14 @@ fn folder_autosave_keeps_the_manifest_and_recovers_a_detached_draft() {
             let media = p.item_mut(filmcraft_project::ItemId(5)).unwrap().as_media_mut().unwrap();
             media.media = filmcraft_project::MediaRef::File { path: folder.join("camera/original.mov").to_str().unwrap().into() };
             media.proxy = Some(filmcraft_project::MediaRef::File { path: folder.join("proxy/offline.mov").to_str().unwrap().into() });
-            media.interpret.raw = Some(json!({"exposure":0.5}));
+            media.interpret.raw = Some(filmcraft_media::raw::RawSettings { exposure: 0.5, ..Default::default() });
             Ok(())
         })
         .unwrap();
+    editor.sync_persistence();
+    let worker = editor.persistence.as_ref().unwrap();
+    worker.flush().unwrap();
+    let first = fs::metadata(worker.session_dir.join("checkpoint-1.bin")).unwrap().len();
     editor.execute("project.setNotes", json!({"text":"Draft survives a restart"})).unwrap();
     assert!(editor.execute("file.autoSaveNow", json!({})).unwrap()["path"].is_string());
     assert_eq!(fs::read(&path).unwrap(), previous);
@@ -161,6 +165,8 @@ fn folder_autosave_keeps_the_manifest_and_recovers_a_detached_draft() {
     recovered.start_autosave(crate::autosave::AutosaveConfig::new(&profile)).unwrap();
     let candidate = recovered.recovery_candidates()[0].clone();
     assert!(candidate.meta.clean_exit);
+    let total = fs::metadata(candidate.dir.join("checkpoint-1.bin")).unwrap().len();
+    assert!(total > first && total - first < first, "a notes edit reuses unchanged items");
     let correction = recovered.persistence.as_ref().unwrap().session_dir.join("snapshot.fcproj");
     fs::create_dir(&correction).unwrap();
     assert!(recovered.execute("file.recover", json!({})).is_err());
@@ -170,7 +176,7 @@ fn folder_autosave_keeps_the_manifest_and_recovers_a_detached_draft() {
     let media = recovered.project.item(filmcraft_project::ItemId(5)).unwrap().as_media().unwrap();
     assert_eq!(media.media, filmcraft_project::MediaRef::File { path: folder.join("camera/original.mov").to_str().unwrap().into() });
     assert_eq!(media.proxy, Some(filmcraft_project::MediaRef::File { path: folder.join("proxy/offline.mov").to_str().unwrap().into() }));
-    assert_eq!(media.interpret.raw, Some(json!({"exposure":0.5})));
+    assert_eq!(media.interpret.raw, Some(filmcraft_media::raw::RawSettings { exposure: 0.5, ..Default::default() }));
     assert!(!candidate.dir.exists());
     assert_eq!(recovered.project.notes, "Draft survives a restart");
     assert!(recovered.is_dirty());
