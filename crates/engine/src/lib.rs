@@ -368,12 +368,25 @@ fn publish_new(path: &std::path::Path, data: &[u8]) -> std::io::Result<()> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct UndoMark(Option<usize>);
 
+/// The exact live snapshot paired with a display-only edit, without retaining the project.
+#[derive(Clone, Debug)]
+pub struct DisplayPeer(std::sync::Weak<Project>);
+
+impl PartialEq for DisplayPeer {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.ptr_eq(&other.0)
+    }
+}
+
+/// Label, project snapshot, originating command, and the matching other snapshot for a display-only step.
+pub type HistoryStep = (String, Arc<Project>, Option<String>, Option<DisplayPeer>);
+
 /// What [`Session::roll_back`] returns to.
 struct Checkpoint {
     project: Arc<Project>,
     state: EditorState,
     undo: usize,
-    redo: Vec<(String, Arc<Project>, Option<String>)>,
+    redo: Vec<HistoryStep>,
 }
 
 /// Undo history of whole-project snapshots. Each step is its label, the project before (undo) or
@@ -381,8 +394,8 @@ struct Checkpoint {
 /// [`Session::execute`]); the History panel draws that command's icon.
 #[derive(Clone, Default)]
 pub struct History {
-    pub undo: Vec<(String, Arc<Project>, Option<String>)>,
-    pub redo: Vec<(String, Arc<Project>, Option<String>)>,
+    pub undo: Vec<HistoryStep>,
+    pub redo: Vec<HistoryStep>,
     /// Labels of all applied states, oldest first (History panel).
     pub limit: usize,
     /// Key of the last [`Session::edit_merged`] step: a continuous gesture (a fader drag) with the
@@ -603,6 +616,9 @@ pub struct Session {
     pub project_instance: Arc<()>,
     pub history: History,
     pub revision: u64,
+    /// How many of those revisions changed only a sequence's time display format, which no picture
+    /// or sound depends on; see [`Session::render_revision`].
+    pub display_only_revisions: u64,
     /// Bumped whenever the session installs a different project document (`file.newProject`,
     /// open/import/recovery/template). Frontends use it to discard UI state (text edits, IME
     /// owners) that belongs to the replaced document even if item ids are reused.
@@ -795,6 +811,7 @@ impl Session {
             project_instance: Arc::new(()),
             history: History { limit: 200, ..Default::default() },
             revision: 1,
+            display_only_revisions: 0,
             document_epoch: 0,
             demo_epoch: None,
             saved_revision: 1,
@@ -1270,25 +1287,34 @@ impl Session {
 
     /// Apply an undoable project edit. The closure gets a mutable copy; on error nothing changes.
     pub fn edit<R>(&mut self, label: &str, f: impl FnOnce(&mut Project, &mut EditorState) -> Result<R>) -> Result<R> {
+        self.edit_with_display_flag(label, |p, st| Ok((f(p, st)?, false)))
+    }
+
+    fn edit_with_display_flag<R>(&mut self, label: &str, f: impl FnOnce(&mut Project, &mut EditorState) -> Result<(R, bool)>) -> Result<R> {
         let mut p = (*self.project).clone();
         let mut st = self.state.clone();
-        let r = f(&mut p, &mut st)?;
+        let (r, display_only) = f(&mut p, &mut st)?;
         self.refuse_self_nesting(&p)?;
-        self.drop_orphan_transitions(&mut p);
+        // A counter change cannot orphan a transition. Keep the snapshot otherwise identical.
+        if !display_only {
+            self.drop_orphan_transitions(&mut p);
+        }
         let old = std::mem::replace(&mut self.project, Arc::new(p));
         self.note_transcript_changes(&old);
         // in `one_undo_step`, only the project from before its first edit is kept
         if self.history.one_step_from.is_none_or(|n| self.history.undo.len() <= n) {
-            self.history.undo.push((label.to_string(), old, self.command_origin.clone()));
+            self.history.undo.push((label.to_string(), old, self.command_origin.clone(), display_only.then(|| DisplayPeer(Arc::downgrade(&self.project)))));
             if self.history.undo.len() > self.history.limit {
                 self.history.undo.remove(0);
             }
+        } else if let Some(step) = self.history.undo.last_mut() {
+            step.3 = None; // The step includes several edits.
         }
         self.history.redo.clear();
         self.history.merge_key = None;
         self.state = st;
         self.drop_stale_gap();
-        self.bump();
+        self.bump_edit(display_only);
         Ok(r)
     }
 
@@ -1328,7 +1354,7 @@ impl Session {
         match (r, first) {
             (Ok(Ok(v)), Some((first, origin))) => {
                 self.history.undo.truncate(undo);
-                self.history.undo.push((label.to_string(), first, origin));
+                self.history.undo.push((label.to_string(), first, origin, None));
                 if self.history.undo.len() > limit {
                     self.history.undo.remove(0);
                 }
@@ -1418,7 +1444,7 @@ impl Session {
         let mut earliest = None;
         let mut n = 0;
         while self.undo_mark() != mark {
-            let Some((_, prev, _)) = self.history.undo.pop() else { break };
+            let Some((_, prev, _, _)) = self.history.undo.pop() else { break };
             earliest = Some(prev);
             n += 1;
         }
@@ -1486,30 +1512,35 @@ impl Session {
 
     pub fn undo(&mut self) -> Option<String> {
         self.close_held_pass();
-        let (label, prev, origin) = self.history.undo.pop()?;
-        self.history.merge_key = None;
-        let cur = std::mem::replace(&mut self.project, prev);
-        self.note_transcript_changes(&cur);
-        self.take_latest_reads();
-        self.fix_media_after_history_change(origin.as_deref(), &cur);
-        self.history.redo.push((label.clone(), cur, origin));
-        self.fix_state();
-        self.bump();
+        let step = self.history.undo.pop()?;
+        let inverse = self.restore_history_step(step);
+        let label = inverse.0.clone();
+        self.history.redo.push(inverse);
         Some(label)
     }
 
     pub fn redo(&mut self) -> Option<String> {
         self.close_held_pass();
-        let (label, next, origin) = self.history.redo.pop()?;
+        let step = self.history.redo.pop()?;
+        let inverse = self.restore_history_step(step);
+        let label = inverse.0.clone();
+        self.history.undo.push(inverse);
+        Some(label)
+    }
+
+    fn restore_history_step(&mut self, (label, snapshot, origin, display_peer): HistoryStep) -> HistoryStep {
         self.history.merge_key = None;
-        let cur = std::mem::replace(&mut self.project, next);
+        let cur = std::mem::replace(&mut self.project, snapshot);
         self.note_transcript_changes(&cur);
+        // A display-only step can reuse frames while both snapshots still match. A newer media
+        // read or an edit outside the history may have replaced either of them.
+        let restored = display_peer.filter(|peer| peer.0.as_ptr() == Arc::as_ptr(&cur)).map(|_| DisplayPeer(Arc::downgrade(&self.project)));
         self.take_latest_reads();
         self.fix_media_after_history_change(origin.as_deref(), &cur);
-        self.history.undo.push((label.clone(), cur, origin));
+        let restored = restored.filter(|peer| peer.0.as_ptr() == Arc::as_ptr(&self.project));
         self.fix_state();
-        self.bump();
-        Some(label)
+        self.bump_edit(restored.is_some());
+        (label, cur, origin, restored)
     }
 
     /// Count a change for every item whose transcript differs between `before` and the current
@@ -1603,6 +1634,20 @@ impl Session {
         self.events.push(Event::ProjectChanged { revision: self.revision });
     }
 
+    fn bump_edit(&mut self, display_only: bool) {
+        if display_only {
+            self.display_only_revisions += 1;
+        }
+        self.bump();
+    }
+
+    /// The revision of what the project renders: it moves with [`Session::revision`] except for a
+    /// change of only a sequence's time display format (Timecode, Feet + Frames, Frames), so frames
+    /// cached for a sequence stay valid when the format is changed, undone or redone.
+    pub fn render_revision(&self) -> u64 {
+        self.revision.saturating_sub(self.display_only_revisions)
+    }
+
     pub fn toast(&mut self, msg: impl Into<String>) {
         let message = msg.into();
         self.log.push(panels::Level::Info, "app", message.clone());
@@ -1670,6 +1715,11 @@ impl Session {
     /// The media source for an item (creating it on first use).
     pub fn source(&self, item: ItemId) -> Option<filmcraft_media::SharedSource> {
         self.media.source_for(&self.project, item, &*self.services)
+    }
+
+    /// [`Self::source`], with the identity of the file supplying its audio, from that one lookup.
+    pub fn source_and_audio_path(&self, item: ItemId) -> Option<(filmcraft_media::SharedSource, String)> {
+        self.media.source_and_audio_path(&self.project, item, &*self.services)
     }
 
     /// Render the active sequence at the playhead in its working colour space (HDR values kept;
