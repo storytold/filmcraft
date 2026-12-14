@@ -300,8 +300,14 @@ fn check_panel(panel: Option<&str>) -> std::result::Result<Option<&'static str>,
 /// The overrides of each built-in set: its table applied to the catalog's defaults, so listed
 /// commands get exactly the listed keys and a listed key is taken from whatever else had it.
 fn builtin_sets(catalog: &[CommandDef], platform: Platform) -> Vec<(&'static str, Overrides)> {
+    // The catalog already has the Windows marker shortcuts. Applying the Mac pair would
+    // give Ctrl+Alt+M to Clear All instead of Clear Selected Marker (#6234).
+    let mut premiere = presets::premiere();
+    if platform == Platform::Windows {
+        premiere.retain(|(id, _, _)| !matches!(*id, "markers.clearCurrent" | "markers.clearAll"));
+    }
     let tables: [(&'static str, Vec<Entry>); 3] =
-        [(PREMIERE_PRESET, presets::premiere()), (FCP_PRESET, presets::FINAL_CUT.to_vec()), (AVID_PRESET, presets::AVID.to_vec())];
+        [(PREMIERE_PRESET, premiere), (FCP_PRESET, presets::FINAL_CUT.to_vec()), (AVID_PRESET, presets::AVID.to_vec())];
     let mut sets = vec![(DEFAULT_PRESET, Overrides::new())];
     for (name, table) in tables {
         let mut km = Keymap::new(catalog.to_vec(), scopes(), platform);
