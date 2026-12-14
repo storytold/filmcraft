@@ -581,9 +581,12 @@ fn list(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 /// The parameter a keyframe / setParam command addresses: a mask parameter when `mask` is given.
+/// An effect's own parameter must be declared on its definition, so a hidden flag such as
+/// `reference_sign` can't be set or keyframed.
 pub(crate) fn target_param<'a>(e: &'a mut EffectInstance, p: &Value, pid: &str) -> Option<&'a mut filmcraft_project::Param> {
     match u64_p(p, "mask") {
         Some(mi) => e.masks.get_mut(mi as usize)?.param_mut(pid),
+        None if e.def().is_some_and(|d| d.param(pid).is_none()) => None,
         None => e.params.get_mut(pid),
     }
 }

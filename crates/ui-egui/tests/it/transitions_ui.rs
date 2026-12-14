@@ -25,7 +25,10 @@ struct Crossing {
 
 impl Driver {
     fn demo() -> Self {
-        let session = demo_session();
+        Self::with_session(demo_session())
+    }
+
+    fn with_session(session: filmcraft_engine::Session) -> Self {
         let (tx, rx) = channel();
         let app = FilmcraftApp::new(session, &egui::Context::default()).with_control(rx);
         let snapshots = std::env::var_os("FILMCRAFT_UI_SNAPSHOT_DIR").map(std::path::PathBuf::from);
@@ -232,6 +235,76 @@ fn set_transition_duration_and_alignment_menu() {
     // Reverse
     d.click("effectControls.transition.reverse");
     assert_eq!(d.transition(c.id).unwrap()["reverse"], json!(true));
+}
+
+#[test]
+fn flicker_resets_hold_and_blend_separately_in_both_editors() {
+    use filmcraft_engine::project::{EffectKind, vtransition::find_transition};
+    let mut session = demo_session();
+    let seq = std::sync::Arc::make_mut(&mut session.project).sequence_mut(session.state.active_sequence.unwrap()).unwrap();
+    let tr = seq.video_tracks.iter_mut().flat_map(|t| &mut t.transitions).find(|t| t.from.is_some() && t.to.is_some()).unwrap();
+    let id = tr.id.0;
+    tr.effect = find_transition("Flicker", EffectKind::VideoTransition).unwrap().instance();
+    tr.effect.params.remove("hold_frames");
+    tr.effect.params.remove("blend");
+    let mut d = Driver::with_session(session);
+    let tid = format!("timeline.transition.{id}");
+    d.click(&tid);
+    assert_eq!(d.value("effectControls.transition.param.hold_frames").unwrap().trim(), "1");
+    assert!(d.value("effectControls.transition.param.blend").unwrap().starts_with("100"));
+    assert!(d.transition(id).unwrap()["params"]["hold_frames"].is_null());
+    d.exec("sequence.setTransition", json!({"transition":id,"params":{"hold_frames":7,"blend":25,"seed":42}}));
+    d.frames(4);
+    d.click("effectControls.transition.param.hold_frames.reset");
+    let tr = d.transition(id).unwrap();
+    assert_eq!(tr["params"]["hold_frames"], json!({"Float":3.0}));
+    assert_eq!(tr["params"]["blend"], json!({"Float":25.0}));
+    d.ok("ui.click", json!({"id":tid,"button":"right"}));
+    d.frames(4);
+    d.click("timeline.transitionSettings.param.blend.reset");
+    let tr = d.transition(id).unwrap();
+    assert_eq!(tr["params"]["blend"], json!({"Float":60.0}));
+    assert_eq!(tr["params"]["hold_frames"], json!({"Float":3.0}));
+    assert_eq!(tr["params"]["seed"], json!({"Float":42.0}));
+    d.exec("edit.undo", json!({}));
+    assert_eq!(d.transition(id).unwrap()["params"]["blend"], json!({"Float":25.0}));
+}
+
+/// Fractional seeds in old projects must still identify the same pattern until deliberately edited.
+#[test]
+fn both_transition_editors_show_the_rendered_seed_and_commit_whole_numbers() {
+    use filmcraft_engine::project::{EffectKind, ParamValue, vtransition::find_transition};
+    let mut session = demo_session();
+    let seq = std::sync::Arc::make_mut(&mut session.project).sequence_mut(session.state.active_sequence.unwrap()).unwrap();
+    let tr = seq.video_tracks.iter_mut().flat_map(|t| &mut t.transitions).find(|t| t.from.is_some() && t.to.is_some()).unwrap();
+    let id = tr.id.0;
+    tr.effect = find_transition("Chaos", EffectKind::VideoTransition).unwrap().instance();
+    tr.effect.param_mut("seed").unwrap().value = ParamValue::Float(9.9);
+    let mut d = Driver::with_session(session);
+    let tid = format!("timeline.transition.{id}");
+    d.click(&tid);
+    let field = "effectControls.transition.param.seed";
+    assert_eq!(d.value(field).unwrap().trim(), "9");
+    assert_eq!(d.transition(id).unwrap()["params"]["seed"], json!({"Float": 9.9}));
+    for (key, typed, want) in [(field, "9.5", 10.0), ("timeline.transitionSettings.param.seed", "3.9", 4.0)] {
+        if key != field {
+            d.ok("ui.click", json!({"id":tid,"button":"right"}));
+            d.frames(4);
+        }
+        d.click(key);
+        d.ok("ui.key", json!({"key": "Ctrl+A"}));
+        d.frames(2);
+        d.ok("ui.type", json!({"text": typed}));
+        d.frames(2);
+        d.ok("ui.key", json!({"key": "Enter"}));
+        d.frames(4);
+        assert_eq!(d.transition(id).unwrap()["params"]["seed"], json!({"Float": want}));
+    }
+    d.exec("edit.undo", json!({}));
+    d.exec("edit.undo", json!({}));
+    d.frames(4);
+    assert_eq!(d.value(field).unwrap().trim(), "9");
+    assert_eq!(d.transition(id).unwrap()["params"]["seed"], json!({"Float": 9.9}));
 }
 
 /// A transition's own settings are in Effect Controls and change it (Push: Direction, Motion Blur).

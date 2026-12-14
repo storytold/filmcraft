@@ -609,7 +609,9 @@ fn patch_history(
             }
         }
     };
-    for (_, snap, _) in s.history.undo.iter_mut().chain(s.history.redo.iter_mut()) {
+    for (_, snap, _, display_peer) in s.history.undo.iter_mut().chain(s.history.redo.iter_mut()) {
+        // A patched snapshot may now differ from its peer by more than the time display.
+        *display_peer = None;
         patch(snap);
     }
 }
