@@ -599,7 +599,7 @@ fn build_effects() -> Vec<EffectDef> {
             "Unsharp Mask",
             BLUR,
             vec![
-                fs("amount", "Amount", 50.0, (0.0, 500.0), (0.0, 500.0), "", 0),
+                fs("amount", "Amount", 0.0, (0.0, 500.0), (0.0, 500.0), "", 0),
                 fs("radius", "Radius", 1.0, (0.1, 250.0), (0.1, 250.0), "", 1),
                 fs("threshold", "Threshold", 0.0, (0.0, 255.0), (0.0, 255.0), "", 0),
             ],
