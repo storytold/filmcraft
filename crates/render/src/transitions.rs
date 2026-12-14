@@ -39,6 +39,18 @@ pub mod wipe;
 #[cfg(test)]
 mod tests;
 
+/// Sample the seeded pattern at the first frame of each hold. The two
+/// moving sources are still decoded at the actual playhead time.
+pub(crate) fn flicker_progress(tr: &filmcraft_project::Transition, t: Tick, frame: Tick) -> f32 {
+    let hold = tr.effect.f64_at("hold_frames", Tick::ZERO).round().clamp(1.0, 10.0) as i64;
+    let elapsed = (t - tr.start).0;
+    if hold <= 1 || frame.0 <= 0 || elapsed <= 0 || elapsed >= tr.duration.0 {
+        return tr.progress(t) as f32;
+    }
+    let block = frame.0.saturating_mul(hold);
+    tr.progress(tr.start + Tick(elapsed - elapsed % block)) as f32
+}
+
 /// Render transition `e` at progress `p` (full-resolution parameters).
 pub fn apply(e: &EffectInstance, a: &Image, b: &Image, p: f32) -> Image {
     apply_scaled(e, a, b, p, 1.0)

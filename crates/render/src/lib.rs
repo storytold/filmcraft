@@ -282,7 +282,11 @@ fn seq_canvas(project: &Project, seq: &Sequence, t: Tick, opts: RenderOptions, s
             };
             let la = la.map(|l| l.0).unwrap_or_else(|| Image::new(w, h));
             let lb = lb.map(|l| l.0).unwrap_or_else(|| Image::new(w, h));
-            let p = tr.progress(t) as f32;
+            let p = if tr.effect.effect == "flicker" {
+                transitions::flicker_progress(tr, t, seq.settings.frame_rate.frame_duration())
+            } else {
+                tr.progress(t) as f32
+            };
             // Reverse plays the transition backwards (e.g. an iris closing on the outgoing clip)
             // while still going from A to B.
             let mixed = if tr.reverse {

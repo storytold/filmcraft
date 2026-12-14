@@ -79,8 +79,12 @@ pub(super) fn apply(id: &str, t: &Tx) -> Option<Image> {
             let j = (p * nf * 2.0).floor() as i32;
             let show_b = hash(j, 3, s) < smoothstep(0.1, 0.9, p);
             let gain = 1.0 + (hash(j, 5, s) - 0.5) * 1.2 * env;
+            // Blend is the share of the selected shot. Ease back to the
+            // original shot near the ends, where the pattern cannot flip.
+            let other = (1.0 - t.frac("blend").clamp(0.0, 1.0)) * smoothstep(0.0, 0.1, p.min(1.0 - p));
             paint(t.w, t.h, |x, y| {
                 let c = if show_b { t.pb(x, y) } else { t.pa(x, y) };
+                let c = if other == 0.0 { c } else { mix(c, if show_b { t.pa(x, y) } else { t.pb(x, y) }, other) };
                 [c[0] * gain, c[1] * gain, c[2] * gain, c[3]]
             })
         }
