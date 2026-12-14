@@ -127,11 +127,30 @@ fn legacy(id: &str, e: &EffectInstance, a: &Image, b: &Image, p: f32) -> Image {
                 _ => 1.0 - step(p, u),
             })
         }
-        "clock_wipe" | "radial_wipe" => masked(a, b, |u, v| {
-            let ang = ((u - 0.5) * aspect).atan2(-(v - 0.5)) / std::f32::consts::TAU;
-            let ang = ang.rem_euclid(1.0);
-            1.0 - step(p, ang)
-        }),
+        "clock_wipe" | "radial_wipe" => {
+            if id == "radial_wipe"
+                && let Some(ParamValue::Choice(corner @ 0..=3)) = e.param("direction").map(|param| &param.value)
+            {
+                // Use frame-relative coordinates so the ray crosses the opposite
+                // corner halfway through the sweep, regardless of the frame aspect.
+                let (sin, cos) = (p * std::f32::consts::FRAC_PI_2).sin_cos();
+                return masked(a, b, move |u, v| {
+                    let (x, y) = match corner {
+                        1 => (v, 1.0 - u),
+                        2 => (1.0 - u, 1.0 - v),
+                        3 => (1.0 - v, u),
+                        _ => (u, v),
+                    };
+                    step(0.0, x * sin - y * cos)
+                });
+            }
+            // Old radial wipes have no direction. Keep their original full turn.
+            masked(a, b, |u, v| {
+                let ang = ((u - 0.5) * aspect).atan2(-(v - 0.5)) / std::f32::consts::TAU;
+                let ang = ang.rem_euclid(1.0);
+                1.0 - step(p, ang)
+            })
+        }
         "venetian_blinds" => masked(a, b, |_, v| 1.0 - step(p, (v * 10.0).fract())),
         "checker_wipe" => masked(a, b, |u, v| {
             let cxv = (u * 8.0).floor() as i32 + (v * 8.0).floor() as i32;
