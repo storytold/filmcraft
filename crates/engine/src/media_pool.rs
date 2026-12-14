@@ -445,6 +445,9 @@ impl MediaPool {
 
     /// Cache a freshly replaced file, so resolving its RAW settings can reuse this open.
     pub(crate) fn insert_reopened_file(&self, item: ItemId, path: &str, src: SharedSource, raw: Option<RawSettings>) {
+        // The file at that path may be a replacement with another rate: the proxy cached beside the
+        // old one describes the old file, and the stage decisions (Field Rate) read its info.
+        self.proxies.write().unwrap_or_else(PoisonError::into_inner).remove(&item);
         self.cache_file(item, path, src, raw);
     }
 
@@ -729,14 +732,33 @@ impl MediaPool {
     /// `open`: open the proxy if it isn't open yet; without it only a proxy already open counts
     /// (for notes that never open a file).
     pub fn proxy_standing_in(&self, p: &Project, item: ItemId, services: &dyn Services, open: bool) -> Option<SharedSource> {
-        let (root, m, _) = p.resolve_media(item)?;
+        let (root, _, _) = p.resolve_media(item)?;
         self.offline_status(root)?;
+        self.proxy_in_use(p, item, services, open)
+    }
+
+    /// Whether `item` has a current proxy to show (proxies on, a proxy file): not whether the
+    /// monitors show it, which depends on the original.
+    pub fn has_current_proxy(&self, p: &Project, item: ItemId) -> bool {
+        p.resolve_media(item).is_some_and(|(_, m, _)| proxy_in_use(m, self.use_proxies()).is_some())
+    }
+
+    /// The item's current proxy, whether or not the pool recorded the original missing or unreadable:
+    /// the monitors show it once the original's damage is confirmed ([`Self::damaged`]).
+    pub fn proxy_in_use(&self, p: &Project, item: ItemId, services: &dyn Services, open: bool) -> Option<SharedSource> {
+        let (root, m, _) = p.resolve_media(item)?;
         let path = proxy_in_use(m, self.use_proxies())?;
         if open {
             return self.proxy_source(root, path, m, services);
         }
         let proxies = self.proxies.read().unwrap_or_else(PoisonError::into_inner);
         proxies.get(&root).filter(|(key, ..)| *key == format!("proxy:{path}")).map(|(_, src, _)| src.clone())
+    }
+
+    /// Whether [`DAMAGED_AFTER`] of `item`'s video frames failed in a row: the monitors draw the
+    /// unreadable slate, and a deinterlaced clip whose original is damaged shows its proxy.
+    pub fn damaged(&self, item: ItemId) -> bool {
+        self.failures.lock().unwrap_or_else(PoisonError::into_inner).get(&item).is_some_and(|n| *n >= DAMAGED_AFTER)
     }
 
     /// `src` (item `item`) as the monitors show it: once [`DAMAGED_AFTER`] of its video frames in a
@@ -1228,10 +1250,17 @@ impl filmcraft_render::SourceProvider for PoolProvider {
     /// the sign. Exports, previews and jobs read the original only.
     fn stage_source(&self, item: ItemId) -> Option<filmcraft_render::StageSource> {
         let original = self.source_at(item, true)?;
-        if !self.full_res
-            && let Some(proxy) = self.pool.proxy_standing_in(&self.project, item, &*self.services, true)
-        {
-            return Some(filmcraft_render::StageSource::Bypassed(proxy));
+        if !self.full_res {
+            if let Some(proxy) = self.pool.proxy_standing_in(&self.project, item, &*self.services, true) {
+                return Some(filmcraft_render::StageSource::Bypassed(proxy));
+            }
+            // A frame-time failure the monitor confirmed (a damaged file) is not in the offline
+            // record: its proxy stands in too, rather than the stage running on the bad frames.
+            if self.pool.damaged(item)
+                && let Some(proxy) = self.pool.proxy_in_use(&self.project, item, &*self.services, true)
+            {
+                return Some(filmcraft_render::StageSource::Bypassed(proxy));
+            }
         }
         Some(filmcraft_render::StageSource::Original(original))
     }
