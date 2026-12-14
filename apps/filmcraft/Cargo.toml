@@ -42,6 +42,10 @@ rfd = { workspace = true }
 cpal = { git = "https://github.com/storytold/cpal", rev = "46a1628163deed5c3304e042897cf061df6e6ab1" }
 chrono = { workspace = true, features = ["clock"] }
 
+[target.'cfg(all(target_os = "linux", target_pointer_width = "64"))'.dependencies]
+# Wait for the opt-in NVDEC Vulkan adapter before creating the window.
+pollster = "1"
+
 [target.'cfg(target_os = "macos")'.dependencies]
 # Files opened from Finder, and the Dock's Quit, arrive as Apple events.
 craft = { workspace = true, features = ["platform-apple-events"] }

@@ -13,6 +13,29 @@ use filmcraft_isobmff::SampleEntry;
 /// process-wide: one NVENC test at a time across every module of the binary.
 pub static NVENC_SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+/// AMD AMF's HEVC probe. AMF is compiled on Windows only, while the NVENC tests run on
+/// 64-bit Linux too (#1648), so the Linux build of these tests must not name the module.
+#[cfg(target_os = "windows")]
+pub fn amf_hevc_available() -> bool {
+    filmcraft_platform::amf::hevc_available()
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn amf_hevc_available() -> bool {
+    false
+}
+
+/// AMD AMF's HDR HEVC probe, or false where AMF is not compiled.
+#[cfg(target_os = "windows")]
+pub fn amf_hevc_hdr_available() -> bool {
+    filmcraft_platform::amf::hevc_hdr_available()
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn amf_hevc_hdr_available() -> bool {
+    false
+}
+
 /// The parity fixtures: (file, ffmpeg arguments). B-frames everywhere (reordering), a 360-line
 /// picture (coded 368: cropping), two GOPs or more (seeks), and an open-GOP HEVC stream (CRA with
 /// RASL pictures).

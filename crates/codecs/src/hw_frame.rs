@@ -4,7 +4,7 @@
 //! size and colour as the software decoder reports them (read from the bitstream the same way),
 //! random-access samples, and in-band changes of the stream's parameters.
 
-use filmcraft_color::{ColorInfo, Primaries, Transfer};
+use filmcraft_color::{ColorAssumed, ColorInfo, Primaries, Transfer};
 use filmcraft_isobmff::{CodecConfig, SampleEntry};
 
 use crate::video::primaries_from_code;
@@ -45,24 +45,27 @@ pub struct FrameStreamInfo {
     /// AV1: the sequence header's payload; VP9: none.
     sequence_header: Option<Vec<u8>>,
     /// Colour of the stream when it is known before the first picture (AV1: from the sequence
-    /// header).
+    /// header; VP9: from `vpcC`).
     pub color: Option<ColorInfo>,
+    /// Which of `color`'s values no tag in the file gives (they are the defaults).
+    pub color_assumed: ColorAssumed,
     /// VP9: transfer and primaries from the container (not in the bitstream).
     transfer: Option<Transfer>,
     primaries: Option<Primaries>,
 }
 
-/// The OBUs of a low-overhead AV1 sample: `(type, payload)`, stopping at the first malformed one.
-pub(crate) fn obus(data: &[u8]) -> Vec<(u8, &[u8])> {
-    let mut out = Vec::new();
+/// The OBUs of a low-overhead AV1 sample one at a time, `(type, payload)`, up to the first malformed
+/// one. A list of them could be many times a damaged sample's size.
+fn obus(data: &[u8]) -> impl Iterator<Item = (u8, &[u8])> {
     let mut pos = 0usize;
-    while let Some(&h) = data.get(pos) {
+    std::iter::from_fn(move || {
+        let h = *data.get(pos)?;
         let (obu_type, ext, has_size) = ((h >> 3) & 0xf, h & 4 != 0, h & 2 != 0);
         let mut p = pos + 1 + usize::from(ext);
         let size = if has_size {
             let (mut v, mut shift, mut n) = (0usize, 0u32, 0usize);
             loop {
-                let Some(&b) = data.get(p + n) else { return out };
+                let b = *data.get(p + n)?;
                 v |= usize::from(b & 0x7f).checked_shl(shift).unwrap_or(0);
                 n += 1;
                 if b & 0x80 == 0 || n >= 8 {
@@ -75,11 +78,15 @@ pub(crate) fn obus(data: &[u8]) -> Vec<(u8, &[u8])> {
         } else {
             data.len().saturating_sub(p)
         };
-        let Some(payload) = data.get(p..p.saturating_add(size)) else { return out };
-        out.push((obu_type, payload));
+        let payload = data.get(p..p.saturating_add(size))?;
         pos = p + size;
-    }
-    out
+        Some((obu_type, payload))
+    })
+}
+
+/// The payload of the first sequence header OBU (type 1) in `data`.
+pub(crate) fn sequence_header(data: &[u8]) -> Option<&[u8]> {
+    obus(data).find(|(t, _)| *t == 1).map(|(_, p)| p)
 }
 
 /// What an AV1 sequence header fixes about the pictures: profile, maximum size and the colour
@@ -87,6 +94,20 @@ pub(crate) fn obus(data: &[u8]) -> Vec<(u8, &[u8])> {
 fn av1_format(seq: &[u8]) -> Option<(u8, u32, u32, craft_video::av1::decode::ColorConfig)> {
     let h = craft_video::av1::decode::SequenceHeader::parse(seq).ok()?;
     Some((h.profile, h.max_frame_width, h.max_frame_height, h.color))
+}
+
+/// The colour `vpcC` describes before the first key frame (and which values it leaves to the
+/// defaults): `None` when it signals nothing FilmCraft knows, so no made-up hint is sent.
+fn vp9_entry_color(size: (u32, u32), c: &filmcraft_isobmff::VpcConfig) -> (Option<ColorInfo>, ColorAssumed) {
+    let codes = crate::stream_color::ColorCodes {
+        primaries: c.colour_primaries,
+        transfer: c.transfer_characteristics,
+        matrix: c.matrix_coefficients,
+        full_range: Some(c.full_range),
+    };
+    let assumed = crate::stream_color::assumed(&[codes]);
+    let known = !assumed.matrix || !assumed.transfer || !assumed.primaries;
+    (known.then(|| crate::stream_color::resolve(size.0, size.1, &[codes])), assumed)
 }
 
 /// VP9 colour as our decoder reports it: `color_space` and range from the bitstream, transfer and
@@ -119,7 +140,7 @@ pub(crate) fn vp9_color(width: u32, height: u32, color_space: u8, full_range: bo
 /// AV1 colour as our decoder reports it. (Shared with `Av1Decoder`.)
 pub(crate) fn av1_color(width: u32, height: u32, matrix_coefficients: u8, transfer: u8, primaries: u8, full_range: bool) -> ColorInfo {
     let mut color = ColorInfo::REC709;
-    color.matrix = filmcraft_color::Matrix::from_code(matrix_coefficients).unwrap_or_else(|| filmcraft_frame::default_matrix(width, height));
+    color.matrix = crate::stream_color::matrix_from_code(matrix_coefficients).unwrap_or_else(|| filmcraft_frame::default_matrix(width, height));
     if let Some(t) = Transfer::from_code(transfer) {
         color.transfer = t;
     }
@@ -148,6 +169,7 @@ impl FrameStreamInfo {
                     2 => (1, 0),
                     _ => (0, 0),
                 };
+                let (color, color_assumed) = vp9_entry_color(size, c);
                 Some(Ok(Self {
                     codec: FrameCodec::Vp9,
                     profile: c.profile,
@@ -157,7 +179,8 @@ impl FrameStreamInfo {
                     size,
                     config_obus: Vec::new(),
                     sequence_header: None,
-                    color: None,
+                    color,
+                    color_assumed,
                     transfer: Transfer::from_code(c.transfer_characteristics),
                     primaries: primaries_from_code(c.colour_primaries),
                 }))
@@ -168,8 +191,7 @@ impl FrameStreamInfo {
     }
 
     fn from_av1(c: &filmcraft_isobmff::Av1Config, entry_size: (u32, u32)) -> Result<Self> {
-        let seq =
-            obus(&c.config_obus).into_iter().find(|(t, _)| *t == 1).map(|(_, p)| p).ok_or_else(|| CodecError::Decode("av1C has no sequence header".into()))?;
+        let seq = sequence_header(&c.config_obus).ok_or_else(|| CodecError::Decode("av1C has no sequence header".into()))?;
         let h = craft_video::av1::decode::SequenceHeader::parse(seq).map_err(|e| CodecError::Decode(e.to_string()))?;
         let size = (h.max_frame_width, h.max_frame_height);
         if entry_size != (0, 0) && entry_size != size {
@@ -187,6 +209,12 @@ impl FrameStreamInfo {
             config_obus: c.config_obus.clone(),
             sequence_header: Some(seq.to_vec()),
             color: Some(av1_color(size.0, size.1, cc.matrix_coefficients, cc.transfer_characteristics, cc.color_primaries, cc.color_range)),
+            color_assumed: crate::stream_color::assumed(&[crate::stream_color::ColorCodes {
+                primaries: cc.color_primaries,
+                transfer: cc.transfer_characteristics,
+                matrix: cc.matrix_coefficients,
+                full_range: Some(cc.color_range),
+            }]),
             transfer: None,
             primaries: None,
         })
@@ -194,7 +222,7 @@ impl FrameStreamInfo {
 
     /// Whether `sample` has a sequence header OBU of its own (AV1).
     pub fn carries_sequence_header(&self, sample: &[u8]) -> bool {
-        self.codec == FrameCodec::Av1 && obus(sample).iter().any(|(t, _)| *t == 1)
+        self.codec == FrameCodec::Av1 && sequence_header(sample).is_some()
     }
 
     /// A description made by hand (tests of what a backend declines).
@@ -210,6 +238,7 @@ impl FrameStreamInfo {
             config_obus: Vec::new(),
             sequence_header: None,
             color: None,
+            color_assumed: ColorAssumed::ALL,
             transfer: None,
             primaries: None,
         }
@@ -239,7 +268,7 @@ impl FrameStreamInfo {
                 })
             }
             FrameCodec::Av1 => {
-                let seq = obus(sample).into_iter().find(|(t, _)| *t == 1).map(|(_, p)| p)?;
+                let seq = sequence_header(sample)?;
                 let h = craft_video::av1::decode::SequenceHeader::parse(seq).ok()?;
                 let cc = &h.color;
                 let size = (h.max_frame_width, h.max_frame_height);
@@ -258,7 +287,7 @@ impl FrameStreamInfo {
             // Only what the picture format depends on counts: encoders such as SVT-AV1 put a
             // provisional sequence header in `av1C` whose coding tool flags (CDEF, restoration,
             // warped motion…) differ from the in-band one, and decoders follow the in-band one.
-            FrameCodec::Av1 => obus(sample).into_iter().any(|(t, p)| t == 1 && self.sequence_header.as_deref().is_none_or(|s| av1_format(s) != av1_format(p))),
+            FrameCodec::Av1 => obus(sample).any(|(t, p)| t == 1 && self.sequence_header.as_deref().is_none_or(|s| av1_format(s) != av1_format(p))),
             FrameCodec::Vp9 => {
                 self.picture_params(sample).is_some_and(|p| p.size != self.size || p.bit_depth != self.bit_depth || p.subsampling != self.subsampling)
             }
@@ -290,6 +319,43 @@ mod tests {
             config_obus: AV1C.to_vec(),
         };
         FrameStreamInfo::from_av1(&c, (0, 0)).unwrap()
+    }
+
+    fn vp9_entry(c: filmcraft_isobmff::VpcConfig) -> filmcraft_isobmff::SampleEntry {
+        filmcraft_isobmff::SampleEntry::video(filmcraft_isobmff::FourCc(*b"vp09"), CodecConfig::Vp9(c), 640, 360)
+    }
+
+    #[test]
+    fn vp9_colour_comes_from_vpc_c_before_the_first_key_frame() {
+        let full = filmcraft_isobmff::VpcConfig {
+            profile: 0,
+            bit_depth: 8,
+            chroma_subsampling: 1,
+            full_range: true,
+            colour_primaries: 9,
+            transfer_characteristics: 16,
+            matrix_coefficients: 9,
+            ..Default::default()
+        };
+        let i = FrameStreamInfo::from_entry(&vp9_entry(full)).unwrap().unwrap();
+        assert_eq!(
+            i.color,
+            Some(ColorInfo {
+                matrix: filmcraft_color::Matrix::Bt2020Ncl,
+                transfer: Transfer::Pq,
+                primaries: Primaries::Bt2020,
+                range: filmcraft_color::Range::Full
+            })
+        );
+        assert_eq!(i.color_assumed, ColorAssumed::default());
+        // only the transfer: the matrix and primaries stay defaults and are marked assumed
+        let partial = filmcraft_isobmff::VpcConfig { transfer_characteristics: 16, ..Default::default() };
+        let i = FrameStreamInfo::from_entry(&vp9_entry(partial)).unwrap().unwrap();
+        assert_eq!(i.color.map(|c| c.transfer), Some(Transfer::Pq));
+        assert!(i.color_assumed.matrix && i.color_assumed.primaries);
+        // nothing signalled: no colour at all, rather than a made-up BT.709 one
+        let i = FrameStreamInfo::from_entry(&vp9_entry(filmcraft_isobmff::VpcConfig::default())).unwrap().unwrap();
+        assert_eq!(i.color, None);
     }
 
     #[test]

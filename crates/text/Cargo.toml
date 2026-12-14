@@ -11,6 +11,8 @@ workspace = true
 
 [dependencies]
 craft = { workspace = true, features = ["font-catalog"] }
+# The ServedFace type of the table `build.rs` writes for web builds.
+craft-fonts-build = { workspace = true }
 filmcraft-color = { workspace = true }
 # Font tables, glyph outlines and metrics (MIT OR Apache-2.0). Rasterisation is our own.
 skrifa = { version = "0.44", default-features = false, features = ["std"] }
@@ -22,6 +24,10 @@ unicode-bidi = "0.3.18"
 unicode-linebreak = "0.1.5"
 # UAX #29 extended grapheme clusters (MIT OR Apache-2.0).
 unicode-segmentation = "1.13"
+
+[build-dependencies]
+# Writes `craft_fonts_served.rs` for web builds (`Embed::serve`).
+craft-fonts-build = { workspace = true }
 
 [dev-dependencies]
 tempfile = "3.27"
