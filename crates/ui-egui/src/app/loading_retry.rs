@@ -24,7 +24,16 @@ pub(crate) struct LoadingRetry {
     document: Option<u64>,
     /// The status this command's wait put up, taken down when it is answered.
     status: Option<String>,
+    /// The loading error of the last attempt, the answer once the time is up.
+    last_error: Option<String>,
     then: Then,
+}
+
+/// The items a command names (`item`, `items`), for telling which queued requests a newer one replaces.
+fn named_items(params: &Value) -> Vec<u64> {
+    let one = params.get("item").and_then(Value::as_u64);
+    let many = params.get("items").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_u64);
+    one.into_iter().chain(many).collect()
 }
 
 impl FilmcraftApp {
@@ -48,12 +57,40 @@ impl FilmcraftApp {
 
     fn queue_loading(&mut self, command: &str, params: Value, in_document: bool, timeout: Duration, then: Then) {
         let document = in_document.then_some(self.session.document_epoch);
-        self.run_loading_attempt(LoadingRetry { command: command.to_owned(), params, deadline: Instant::now() + timeout, document, status: None, then });
+        if in_document {
+            let items = named_items(&params);
+            if !items.is_empty() {
+                // A newer request for the same items replaces an older one still waiting for its media, which then never runs.
+                let (replaced, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut self.loading_retries)
+                    .into_iter()
+                    .partition(|r| r.document.is_some() && r.command == command && named_items(&r.params).iter().any(|i| items.contains(i)));
+                self.loading_retries = kept;
+                for r in replaced {
+                    self.answer_loading(r, Err(tl!("Not done: a newer request for the same clip replaced it").to_string()));
+                }
+            }
+        }
+        self.run_loading_attempt(LoadingRetry {
+            command: command.to_owned(),
+            params,
+            deadline: Instant::now() + timeout,
+            document,
+            status: None,
+            last_error: None,
+            then,
+        });
     }
 
     fn run_loading_attempt(&mut self, mut retry: LoadingRetry) {
         if retry.document.is_some_and(|epoch| epoch != self.session.document_epoch) {
             self.answer_loading(retry, Err(tl!("Nothing attached: another project opened meanwhile").to_string()));
+            return;
+        }
+        // A retry whose time is up is answered with its last loading error before it runs: it changes nothing.
+        if Instant::now() >= retry.deadline
+            && let Some(error) = retry.last_error.take()
+        {
+            self.answer_loading(retry, Err(error));
             return;
         }
         // The pending flag is shared by every read on this thread: this attempt's reads are told
@@ -64,18 +101,27 @@ impl FilmcraftApp {
         filmcraft_media::pending::restore(earlier);
         match result {
             Err(e) if deferred && e.contains(filmcraft_engine::media_pool::STILL_LOADING) && Instant::now() < retry.deadline => {
-                let name = retry
-                    .params
-                    .get("path")
-                    .and_then(Value::as_str)
-                    .and_then(|p| std::path::Path::new(p).file_name())
-                    .map(|n| n.to_string_lossy().into_owned());
-                let status = match name {
-                    Some(name) => tlf!("Loading {name}…", name),
-                    None => tl!("Loading…").to_string(),
-                };
-                self.ui.status = status.clone();
-                retry.status = Some(status);
+                // The first deferral puts up the status. A later one never writes over a newer message.
+                if retry.status.is_none() {
+                    let name = retry
+                        .params
+                        .get("path")
+                        .and_then(Value::as_str)
+                        .and_then(|p| std::path::Path::new(p).file_name())
+                        .map(|n| n.to_string_lossy().into_owned());
+                    let status = match name {
+                        Some(name) => tlf!("Loading {name}…", name),
+                        None => tl!("Loading…").to_string(),
+                    };
+                    self.ui.status = status.clone();
+                    retry.status = Some(status);
+                }
+                // While the wait still owns the status, the status bar's eight-second expiry starts again:
+                // `status_text` stamps a message it has not seen.
+                if retry.status.as_deref() == Some(self.ui.status.as_str()) {
+                    self.status_seen.0.clear();
+                }
+                retry.last_error = Some(e);
                 self.loading_retries.push(retry);
             }
             result => self.answer_loading(retry, result),
@@ -260,7 +306,12 @@ mod tests {
         flag.store(true, Ordering::SeqCst);
         app.execute_when_loaded("file.mediaPropertiesFile", params.clone(), keep(&answers));
         app.ui.status = "Saved".into();
+        flag.store(true, Ordering::SeqCst);
         app.poll_loading_retries(&ctx);
+        assert_eq!(app.loading_retries_queued(), 1, "still waiting");
+        assert_eq!(app.ui.status, "Saved", "a later deferral keeps the newer message");
+        app.poll_loading_retries(&ctx);
+        assert_eq!(app.loading_retries_queued(), 0);
         assert_eq!(app.ui.status, "Saved");
 
         // never loaded: the error is the answer once the time is up, not after a count of frames
@@ -281,6 +332,85 @@ mod tests {
         let [Err(e)] = &answers[..] else { panic!("the error as it is: {answers:?}") };
         assert!(e.contains("still loading"), "{e}");
         assert!(app.ui.status.is_empty(), "{}", app.ui.status);
+    }
+
+    /// A retry whose time is up is answered with its last loading error before it runs, even when the bytes
+    /// are there by now: an expired attach or relink changes nothing.
+    #[test]
+    fn an_expired_retry_is_answered_before_it_runs() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, ctx, _flag, params) = loading_app(dir.path());
+        let answers: Arc<Mutex<Vec<Result<Value, String>>>> = Arc::default();
+        let _ = filmcraft_media::pending::take();
+        app.execute_in_document_when_loaded("file.mediaPropertiesFile", params, keep(&answers));
+        assert_eq!(app.loading_retries_queued(), 1);
+        app.loading_retries[0].deadline = web_time::Instant::now();
+        app.poll_loading_retries(&ctx);
+        assert_eq!(app.loading_retries_queued(), 0);
+        let answers = answers.lock().unwrap();
+        let [Err(e)] = &answers[..] else { panic!("the last loading error, not a run: {answers:?}") };
+        assert!(e.contains("still loading"), "{e}");
+        assert!(app.ui.status.is_empty(), "{}", app.ui.status);
+    }
+
+    /// The status bar clears a message eight seconds after it first showed it: a wait that owns the status
+    /// starts that time again at each attempt, so "Loading..." stays while the read waits. Other messages go.
+    #[test]
+    fn the_loading_status_stays_up_past_eight_seconds_while_the_read_waits() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, ctx, flag, params) = loading_app(dir.path());
+        let shown = |app: &mut FilmcraftApp, ctx: &egui::Context, t: f64| {
+            let mut text = String::new();
+            let _ = ctx.run_ui(egui::RawInput { time: Some(t), ..Default::default() }, |ui| text = app.status_text(ui));
+            text
+        };
+        let answers: Arc<Mutex<Vec<Result<Value, String>>>> = Arc::default();
+        let _ = filmcraft_media::pending::take();
+        app.execute_when_loaded("file.mediaPropertiesFile", params, keep(&answers));
+        assert_eq!(shown(&mut app, &ctx, 0.0), "Loading tone.wav…");
+        for t in [5.0, 10.0, 15.0, 20.0, 29.0] {
+            flag.store(true, Ordering::SeqCst);
+            app.poll_loading_retries(&ctx);
+            assert_eq!(app.loading_retries_queued(), 1);
+            assert_eq!(shown(&mut app, &ctx, t), "Loading tone.wav…", "at {t} s");
+        }
+
+        // another message keeps its eight seconds
+        app.ui.status = "Saved".into();
+        assert_eq!(shown(&mut app, &ctx, 30.0), "Saved");
+        let _ = shown(&mut app, &ctx, 39.0);
+        assert!(app.ui.status.is_empty(), "{}", app.ui.status);
+    }
+
+    /// A proxy attach still waiting for its header does not run after a newer attach to the same clip: the
+    /// newer request replaces it, and the newer proxy stays.
+    #[test]
+    fn a_newer_attach_is_not_replaced_by_an_older_one_still_loading() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, ctx, flag, params) = loading_app(dir.path());
+        let (a, b) = (dir.path().join("a.wav"), dir.path().join("b.wav"));
+        std::fs::write(&a, wav(4_800)).unwrap();
+        std::fs::write(&b, wav(4_800)).unwrap();
+        flag.store(false, Ordering::SeqCst);
+        app.session.execute("file.import", json!({"paths": [params["path"]]})).unwrap();
+        let item = app.session.project.items.iter().find(|(_, i)| i.as_media().is_some()).map(|(id, _)| id.0).expect("the imported clip");
+        let (a_answers, b_answers): (Arc<Mutex<Vec<Result<Value, String>>>>, Arc<Mutex<Vec<Result<Value, String>>>>) = Default::default();
+        let _ = filmcraft_media::pending::take();
+
+        flag.store(true, Ordering::SeqCst);
+        app.execute_in_document_when_loaded("media.attachProxies", json!({"item": item, "path": a.to_string_lossy()}), keep(&a_answers));
+        assert_eq!(app.loading_retries_queued(), 1);
+        app.execute_in_document_when_loaded("media.attachProxies", json!({"item": item, "path": b.to_string_lossy()}), keep(&b_answers));
+        assert!(matches!(&b_answers.lock().unwrap()[..], [Ok(_)]), "the newer attach applies at once: {:?}", b_answers.lock().unwrap());
+
+        app.poll_loading_retries(&ctx);
+        assert_eq!(app.loading_retries_queued(), 0);
+        let proxy = app.session.project.items.values().find_map(|i| i.as_media()).and_then(|m| m.proxy.clone());
+        let Some(filmcraft_project::MediaRef::File { path }) = proxy else { panic!("a proxy stays attached: {proxy:?}") };
+        assert!(path.ends_with("b.wav"), "the newer proxy stays: {path}");
+        let a_answers = a_answers.lock().unwrap();
+        let [Err(e)] = &a_answers[..] else { panic!("the older request is answered with an error: {a_answers:?}") };
+        assert!(e.contains("newer request"), "{e}");
     }
 
     /// An earlier deferral on the thread is put back whole, the bytes available and the chunk requested too.
