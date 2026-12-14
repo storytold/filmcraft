@@ -229,14 +229,11 @@ impl EffectInstance {
         self.params.get_mut(id)
     }
     /// Values for fields absent from a saved instance. Older Flicker transitions
-    /// sampled every frame and used only the shot chosen by the pattern; Dynamics
-    /// started with its compressor on and the expander at 2:1 (#6402).
+    /// sampled every frame and used only the shot chosen by the pattern.
     pub fn missing_value<'a>(&self, pd: &'a ParamDef) -> &'a ParamValue {
         match (self.effect.as_str(), pd.id) {
             ("flicker", "hold_frames") => &ParamValue::Float(1.0),
             ("flicker", "blend") => &ParamValue::Float(100.0),
-            ("dynamics_rack", "comp_on") => &ParamValue::Bool(true),
-            ("dynamics_rack", "exp_ratio") => &ParamValue::Float(2.0),
             _ => &pd.default,
         }
     }

@@ -18,6 +18,8 @@ const DET_HOLD_MS: f32 = 25.0;
 const DET_RELEASE_MS: f32 = 2.0;
 /// A peak within 1 dB of the held level renews the hold: the sampled peaks of a steady tone
 /// differ a little from one period to the next, and the lower ones must not let it run out.
+/// The price: on a slow fade, where each peak is less than 1 dB below the held one, the
+/// detector can read up to about 1 dB high.
 const DET_RENEW: f32 = 0.891;
 
 #[inline]
@@ -47,7 +49,7 @@ pub fn soft_clip(x: f32, t: f32) -> f32 {
 
 // --------------------------------------------------------------------------------- dynamics
 
-/// Premiere-style Dynamics: Auto Gate, Compressor, Expander and Limiter sections in series,
+/// Premiere-style Dynamics: Auto Gate, Expander, Compressor and Limiter sections in series,
 /// plus output gain. The sections share one stereo-linked level envelope: it rises to each peak
 /// at once, holds it for 25 ms and then falls, so a tone reads as its peak level and its zero
 /// crossings do not read as silence (#6402).

@@ -43,8 +43,7 @@ fn neutral(id: &str) -> Option<Vec<(&'static str, f32)>> {
     Some(match id {
         "graphic_eq_10" | "graphic_eq_20" | "graphic_eq_30" | "notch_filter" | "channel_mixer" | "stereo_expander" | "ambisonics_panner" | "loudness_meter"
         | "mute" | "mastering" | "fft_filter" => vec![],
-        "parametric_eq_full" => vec![],
-        "dynamics_rack" => vec![("comp_on", 0.0)],
+        "parametric_eq_full" | "dynamics_rack" => vec![],
         "multiband_compressor" => return None, // all-pass, not identity: see its own test
         "tube_compressor" => return None,      // saturation stage: near-identity at low level, tested separately
         "chorus_flanger" | "flanger" | "phaser" | "multitap_delay" | "distortion" | "guitar_suite" | "binauralizer" | "convolution_reverb" => {
@@ -109,6 +108,14 @@ fn neutral_settings_are_delayed_identity() {
         checked += 1;
     }
     assert!(checked >= 20);
+    // Dynamics with the expander switched on is still neutral at its 1:1 default ratio, even on
+    // a signal far under its −60 dB threshold.
+    let amp = crate::db_to_gain(-70.0);
+    let (ql, qr) = (noise(1, n, amp), noise(2, n, amp));
+    let mut e = fx("dynamics_rack", &[("exp_on", 1.0)]);
+    let (a, b) = run(e.as_mut(), &ql, &qr);
+    let worst = a.iter().zip(&ql).chain(b.iter().zip(&qr)).fold(0.0f32, |w, (y, x)| w.max((y - x).abs()));
+    assert!(worst < 1e-3 * amp, "dynamics_rack with the expander on: neutral output differs by {worst}");
 }
 
 #[test]
@@ -267,6 +274,23 @@ fn dynamics_gate_stays_open_through_a_tone_above_its_threshold() {
     }
     let closed = tone_db(g.as_mut(), 1000.0, db_to_gain(-60.0));
     assert!(closed < -60.0, "a −60 dBFS tone under the gate was only changed by {closed} dB");
+}
+
+/// #6402: the gate's hold and release run on a continuing signal. A loud tone keeps it open;
+/// when a quiet one follows, it closes once the detector's hold and the gate's release have
+/// run out.
+#[test]
+fn dynamics_gate_closes_after_a_loud_tone_gives_way_to_a_quiet_one() {
+    let mut g = fx("dynamics_rack", &[("comp_on", 0.0), ("gate_on", 1.0), ("gate_threshold", -50.0), ("gate_hold", 0.0)]);
+    let n = SR as usize;
+    let mut x = sine(1000.0, 1.0, SR as f64, n, 0.0);
+    x.extend(sine(1000.0, db_to_gain(-70.0) as f64, SR as f64, n, 0.0));
+    let (y, _) = run(g.as_mut(), &x, &x);
+    let head = db(tone_amplitude(&y[n / 2..n], 1000.0, SR as f64));
+    assert!(head.abs() < 0.5, "the loud head changed by {head} dB");
+    // half a second after the switch: well past the 25 ms detector hold and the 100 ms release
+    let tail = db(tone_amplitude(&y[n + n / 2..], 1000.0, SR as f64) / db_to_gain(-70.0) as f64);
+    assert!(tail < -40.0, "the quiet tail was only changed by {tail} dB");
 }
 
 #[test]
