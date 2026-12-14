@@ -359,11 +359,11 @@ impl AnalogDelay {
     pub const MAX_MS: f32 = 8000.0;
     pub const PARAMS: &'static [ParamSpec] = &[
         ParamSpec::choice("mode", "Mode", ANALOG_MODES, 0),
-        ParamSpec::new("dry", "Dry Out", 0.0, 100.0, 100.0, Unit::Percent),
-        ParamSpec::new("wet", "Wet Out", 0.0, 100.0, 40.0, Unit::Percent),
-        ParamSpec::log("delay", "Delay", 5.0, 8000.0, 250.0, Unit::Milliseconds),
-        ParamSpec::new("feedback", "Feedback", 0.0, 200.0, 40.0, Unit::Percent),
-        ParamSpec::new("trash", "Trash", 0.0, 200.0, 0.0, Unit::Percent),
+        ParamSpec::new("dry", "Dry Out", 0.0, 100.0, 70.0, Unit::Percent),
+        ParamSpec::new("wet", "Wet Out", 0.0, 100.0, 30.0, Unit::Percent),
+        ParamSpec::log("delay", "Delay", 5.0, 8000.0, 200.0, Unit::Milliseconds),
+        ParamSpec::new("feedback", "Feedback", 0.0, 200.0, 20.0, Unit::Percent),
+        ParamSpec::new("trash", "Trash", 0.0, 200.0, 25.0, Unit::Percent),
         ParamSpec::new("spread", "Spread", 0.0, 200.0, 0.0, Unit::Percent),
     ];
 
@@ -463,18 +463,18 @@ pub struct MultitapDelay {
 impl MultitapDelay {
     pub const MAX_MS: f32 = 4000.0;
     pub const PARAMS: &'static [ParamSpec] = &[
-        ParamSpec::log("delay1", "Delay 1", 1.0, 4000.0, 250.0, Unit::Milliseconds),
+        ParamSpec::log("delay1", "Delay 1", 1.0, 4000.0, 500.0, Unit::Milliseconds),
         ParamSpec::new("feedback1", "Feedback 1", 0.0, 95.0, 0.0, Unit::Percent),
         ParamSpec::new("level1", "Level 1", -96.0, 0.0, -6.0, Unit::Decibels),
-        ParamSpec::log("delay2", "Delay 2", 1.0, 4000.0, 500.0, Unit::Milliseconds),
+        ParamSpec::log("delay2", "Delay 2", 1.0, 4000.0, 800.0, Unit::Milliseconds),
         ParamSpec::new("feedback2", "Feedback 2", 0.0, 95.0, 0.0, Unit::Percent),
-        ParamSpec::new("level2", "Level 2", -96.0, 0.0, -9.0, Unit::Decibels),
-        ParamSpec::log("delay3", "Delay 3", 1.0, 4000.0, 750.0, Unit::Milliseconds),
+        ParamSpec::new("level2", "Level 2", -96.0, 0.0, -6.0, Unit::Decibels),
+        ParamSpec::log("delay3", "Delay 3", 1.0, 4000.0, 1200.0, Unit::Milliseconds),
         ParamSpec::new("feedback3", "Feedback 3", 0.0, 95.0, 0.0, Unit::Percent),
-        ParamSpec::new("level3", "Level 3", -96.0, 0.0, -12.0, Unit::Decibels),
-        ParamSpec::log("delay4", "Delay 4", 1.0, 4000.0, 1000.0, Unit::Milliseconds),
+        ParamSpec::new("level3", "Level 3", -96.0, 0.0, -6.0, Unit::Decibels),
+        ParamSpec::log("delay4", "Delay 4", 1.0, 4000.0, 1500.0, Unit::Milliseconds),
         ParamSpec::new("feedback4", "Feedback 4", 0.0, 95.0, 0.0, Unit::Percent),
-        ParamSpec::new("level4", "Level 4", -96.0, 0.0, -15.0, Unit::Decibels),
+        ParamSpec::new("level4", "Level 4", -96.0, 0.0, -6.0, Unit::Decibels),
         ParamSpec::new("mix", "Mix", 0.0, 100.0, 50.0, Unit::Percent),
     ];
 
