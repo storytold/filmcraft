@@ -1,7 +1,7 @@
 use super::common::media_root;
 use super::{
-    BTreeMap, ClipId, EngineError, FieldOptions, FieldProcessing, FrameRate, ParamValue, Result, Session, TICKS_PER_SECOND, Tick, TimeInterpolation, TrackItem,
-    Value, bad, bool_p, clips_p, edit, f64_p, json, parse_timecode, str_p, time_p,
+    BTreeMap, ClipId, EngineError, FieldOptions, FieldProcessing, FrameRate, ItemId, ParamValue, Result, Session, TICKS_PER_SECOND, Tick,
+    TimeInterpolation, TrackItem, Value, bad, bool_p, clips_p, edit, f64_p, json, parse_timecode, str_p, time_p,
 };
 
 // ---------------------------------------------------------------------------------------------
@@ -167,15 +167,12 @@ pub fn deinterlace_status(s: &Session, clip: ClipId) -> Option<Value> {
     let opened =
         filmcraft_render::deinterlace::needs_opened_info(&s.project, item).then(|| s.media.full_res_source(&s.project, item.item, &*s.services)).flatten();
     let mut st = filmcraft_render::deinterlace::status(&s.project, item, opened.as_ref().map(|o| o.info()));
-    // the original is missing and its proxy is what the monitors show: the stage doesn't run there
+    // the original is missing or damaged and its proxy is what the monitors show: no stage there
     let mut proxy_unknown = false;
     if st.active {
-        if s.media.proxy_standing_in(&s.project, item.item, &*s.services, true).is_some() {
+        if s.media.monitor_bypass(&s.project, item.item, &*s.services, true).is_some() {
             st.bypassed_for_proxy();
-        } else if opened.is_none()
-            && s.media.offline_status(item.item).is_none()
-            && s.media.has_current_proxy(&s.project, item.item)
-        {
+        } else if s.media.has_current_proxy(&s.project, item.item) && !original_is_known(s, item.item, opened.as_ref()) {
             // the original was never read here, and reading it to answer would open a file for a
             // note: whether the proxy stands in stays unknown until the monitors read it
             proxy_unknown = true;
@@ -193,6 +190,15 @@ pub fn deinterlace_status(s: &Session, clip: ClipId) -> Option<Value> {
         "fieldOrderAssumed": st.assumed,
         "notes": st.notes.iter().map(|n| n.text()).collect::<Vec<_>>(),
     }))
+}
+
+/// Whether the original of `item` was resolved (or is recorded offline) without opening it again:
+/// a deferred open's temporary slate says nothing, and the monitors may have read it since.
+fn original_is_known(s: &Session, item: ItemId, opened: Option<&filmcraft_media::SharedSource>) -> bool {
+    use filmcraft_media::MediaSource;
+    opened.is_some_and(|o| !o.is_offline_slate())
+        || s.media.offline_status(item).is_some()
+        || s.media.cached(item).is_some_and(|c| !c.is_offline_slate())
 }
 
 pub(super) fn field_options(s: &mut Session, p: &Value) -> Result<Value> {

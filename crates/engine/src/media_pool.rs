@@ -758,7 +758,20 @@ impl MediaPool {
     /// Whether [`DAMAGED_AFTER`] of `item`'s video frames failed in a row: the monitors draw the
     /// unreadable slate, and a deinterlaced clip whose original is damaged shows its proxy.
     pub fn damaged(&self, item: ItemId) -> bool {
-        self.failures.lock().unwrap_or_else(PoisonError::into_inner).get(&item).is_some_and(|n| *n >= DAMAGED_AFTER)
+        self.failures.lock().unwrap_or_else(PoisonError::into_inner).get(&item).is_some_and(|f| f.count >= DAMAGED_AFTER)
+    }
+
+    /// The proxy the monitors show for `item` in place of its original: the original is recorded
+    /// offline, or the monitor confirmed its frames damaged, and a proxy stands in. The renderer and
+    /// the status notes ask this one question, so they agree.
+    pub fn monitor_bypass(&self, p: &Project, item: ItemId, services: &dyn Services, open: bool) -> Option<SharedSource> {
+        if let Some(proxy) = self.proxy_standing_in(p, item, services, open) {
+            return Some(proxy);
+        }
+        if self.damaged(item) {
+            return self.proxy_in_use(p, item, services, open);
+        }
+        None
     }
 
     /// `src` (item `item`) as the monitors show it: once [`DAMAGED_AFTER`] of its video frames in a
@@ -1275,14 +1288,9 @@ impl filmcraft_render::SourceProvider for PoolProvider {
     fn stage_source(&self, item: ItemId) -> Option<filmcraft_render::StageSource> {
         let original = self.source_at(item, true)?;
         if !self.full_res {
-            if let Some(proxy) = self.pool.proxy_standing_in(&self.project, item, &*self.services, true) {
-                return Some(filmcraft_render::StageSource::Bypassed(proxy));
-            }
-            // A frame-time failure the monitor confirmed (a damaged file) is not in the offline
-            // record: its proxy stands in too, rather than the stage running on the bad frames.
-            if self.pool.damaged(item)
-                && let Some(proxy) = self.pool.proxy_in_use(&self.project, item, &*self.services, true)
-            {
+            // The original is missing or unreadable, or the monitor confirmed its frames damaged: its
+            // proxy stands in rather than the stage running on frames that can't be read.
+            if let Some(proxy) = self.pool.monitor_bypass(&self.project, item, &*self.services, true) {
                 return Some(filmcraft_render::StageSource::Bypassed(proxy));
             }
         }
@@ -1502,17 +1510,34 @@ impl MediaSource for UnsupportedAsSlate {
 /// in a row (an eighth of a second at 24 fps) mean the file itself is damaged.
 pub const DAMAGED_AFTER: u32 = 3;
 
-/// See [`MediaPool::monitor_source`]. Counts `Decode` / `Io` failures per item; a successful frame
-/// resets the count. Data still on its way (the web build's pending reads, see
-/// [`filmcraft_media::pending`]) neither counts nor resets, and cancellation, absent video and
-/// unsupported frames (already the slate, #762) pass through. So do optional reads
+/// The source whose video frames are failing for an item, and how many in a row. The original and
+/// its proxy count apart: a proxy that decodes keeps showing while the original stays damaged.
+#[derive(Clone, Copy)]
+struct FailingSource {
+    source: usize,
+    count: u32,
+}
+
+/// See [`MediaPool::monitor_source`]. Counts `Decode` / `Io` failures per source; a successful frame
+/// resets the count of the source that reads the frames, not of another source of the same item (a
+/// proxy's success leaves the original's count). Data still on its way (the web build's pending
+/// reads, see [`filmcraft_media::pending`]) neither counts nor resets, and cancellation, absent
+/// video and unsupported frames (already the slate, #762) pass through. So do optional reads
 /// ([`filmcraft_media::optional`]), whose failure the caller handles itself: they neither count,
 /// reset nor show the slate.
 struct DamagedAsSlate {
     inner: SharedSource,
     slate: SlateSource,
     item: ItemId,
-    failures: Arc<Mutex<HashMap<ItemId, u32>>>,
+    failures: Arc<Mutex<HashMap<ItemId, FailingSource>>>,
+}
+
+impl DamagedAsSlate {
+    /// What the wrapper counts against: the source it wraps, so the original and a proxy of the
+    /// same item keep separate runs of failures.
+    fn source_key(&self) -> usize {
+        Arc::as_ptr(&self.inner) as *const () as usize
+    }
 }
 
 impl MediaSource for DamagedAsSlate {
@@ -1525,15 +1550,23 @@ impl MediaSource for DamagedAsSlate {
             return r;
         }
         let mut failures = self.failures.lock().unwrap_or_else(PoisonError::into_inner);
+        let source = self.source_key();
         match r {
             Ok(f) => {
-                failures.remove(&self.item);
+                // Only a frame of the source that was failing clears the count: a proxy that decodes
+                // says nothing about the original's damaged frames.
+                if failures.get(&self.item).is_some_and(|f| f.source == source) {
+                    failures.remove(&self.item);
+                }
                 Ok(f)
             }
             Err(MediaError::Decode(_) | MediaError::Io(_)) if !filmcraft_media::pending::is_set() => {
-                let n = failures.entry(self.item).or_insert(0);
-                *n = n.saturating_add(1);
-                if *n >= DAMAGED_AFTER {
+                let failing = failures.entry(self.item).or_insert(FailingSource { source, count: 0 });
+                if failing.source != source {
+                    *failing = FailingSource { source, count: 0 };
+                }
+                failing.count = failing.count.saturating_add(1);
+                if failing.count >= DAMAGED_AFTER {
                     drop(failures);
                     return self.slate.video_frame(req);
                 }
@@ -1551,7 +1584,11 @@ impl MediaSource for DamagedAsSlate {
         }
         match r {
             Ok(f) => {
-                self.failures.lock().unwrap_or_else(PoisonError::into_inner).remove(&self.item);
+                let source = self.source_key();
+                let mut failures = self.failures.lock().unwrap_or_else(PoisonError::into_inner);
+                if failures.get(&self.item).is_some_and(|f| f.source == source) {
+                    failures.remove(&self.item);
+                }
                 Ok(f)
             }
             // failures are counted (and the slate drawn) as for any frame
