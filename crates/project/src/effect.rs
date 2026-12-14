@@ -116,9 +116,11 @@ impl EffectDef {
 pub const REFERENCE_SIGN: &str = "reference_sign";
 
 /// The parameters whose sign [`REFERENCE_SIGN`] turns round, for the effects that carry it:
-/// 3D Rotate's X and Y Rotation (#6331). Empty for every other effect.
+/// VR Projection's Pan (#6340) and 3D Rotate's X and Y Rotation (#6331). Empty for every other
+/// effect.
 pub fn reference_sign_params(effect: &str) -> &'static [&'static str] {
     match effect {
+        "vr_projection" => &["pan"],
         "rotate_3d" => &["rot_x", "rot_y"],
         _ => &[],
     }
