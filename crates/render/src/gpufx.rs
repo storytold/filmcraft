@@ -135,6 +135,17 @@ pub enum FxOp {
         amount: f32,
         threshold: f32,
     },
+    /// Drop shadow: offset alpha silhouette tinted to `color`, blurred with zero-edge box passes,
+    /// optionally composited beneath the original.
+    DropShadow {
+        dx: f32,
+        dy: f32,
+        color: [f32; 3],
+        opacity: f32,
+        rx: Vec<u32>,
+        ry: Vec<u32>,
+        only: bool,
+    },
     /// Crop / Edge Feather: alpha falloff `feather` px inside the rectangle (0: half-pixel AA).
     Crop {
         x0: f32,
@@ -245,6 +256,7 @@ pub const GPU_EFFECTS: &[&str] = &[
     "bokeh_blur",
     "sharpen",
     "unsharp_mask",
+    "drop_shadow",
     "crop",
     "edge_feather",
     "transform",
@@ -443,6 +455,17 @@ impl FxOp {
                 let r = f(e, "radius", cx) * cx.px_scale;
                 let (rx, ry) = gaussian_boxes(w, h, r, r);
                 FxOp::Unsharp { rx, ry, amount: f(e, "amount", cx) / 100.0, threshold: f(e, "threshold", cx) / 255.0 }
+            }
+            "drop_shadow" => {
+                let c = color(e, "color", cx);
+                let opacity = f(e, "opacity", cx) / 100.0;
+                let dir = (f(e, "direction", cx) as f64).to_radians();
+                let dist = f(e, "distance", cx) as f64 * cx.px_scale as f64;
+                let soft = f(e, "softness", cx) * cx.px_scale * 0.5;
+                let only = b(e, "only");
+                let (dx, dy) = ((dir.sin() * dist) as f32, (-dir.cos() * dist) as f32);
+                let (rx, ry) = if soft > 0.3 { gaussian_boxes(w, h, soft, soft) } else { (Vec::new(), Vec::new()) };
+                FxOp::DropShadow { dx, dy, color: dec([c[0], c[1], c[2]]), opacity, rx, ry, only }
             }
             "crop" => {
                 let l = f(e, "left", cx) / 100.0;
@@ -692,6 +715,7 @@ impl FxOp {
             FxOp::DirectionalBlur { dx, dy, .. } => fin(&[*dx, *dy]),
             FxOp::Bokeh { boost, threshold, sides, rot, rr, rings, .. } => fin(&[*boost, *threshold, *rot, *rr]) && *sides <= 8 && *rings <= 12,
             FxOp::Unsharp { amount, threshold, .. } => fin(&[*amount, *threshold]),
+            FxOp::DropShadow { dx, dy, color, opacity, .. } => fin(&[*dx, *dy, *opacity]) && fin(color),
             FxOp::Crop { x0, x1, y0, y1, feather } => fin(&[*x0, *x1, *y0, *y1, *feather]),
             FxOp::Resample(r) => {
                 r.rect[0] != u32::MAX
@@ -899,6 +923,21 @@ impl FxOp {
                 }
             }
             FxOp::Unsharp { rx, ry, amount, threshold } => crate::effects::unsharp_boxes(img, rx, ry, *amount, *threshold),
+            FxOp::DropShadow { dx, dy, color, opacity, rx, ry, only } => {
+                let mut sh = img.transformed(img.w, img.h, &Affine::translate(f64::from(*dx), f64::from(*dy)));
+                sh.px.par_chunks_mut(4).for_each(|p| {
+                    let a = p[3] * *opacity;
+                    p[0] = color[0] * a;
+                    p[1] = color[1] * a;
+                    p[2] = color[2] * a;
+                    p[3] = a;
+                });
+                crate::effects::box_blur(&mut sh, rx, ry, false);
+                if !only {
+                    crate::blend::composite(&mut sh, img, 1.0, crate::blend::Blend::Normal);
+                }
+                *img = sh;
+            }
             FxOp::Crop { x0, x1, y0, y1, feather } => crate::effects::crop_px(img, *x0, *x1, *y0, *y1, *feather),
             FxOp::Resample(r) => {
                 let out = match (&r.inv, r.rect[0]) {
