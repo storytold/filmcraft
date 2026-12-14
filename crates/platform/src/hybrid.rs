@@ -26,14 +26,38 @@ const EMITTED_MAX: usize = 4096;
 const REPLAY_OUTPUT_MAX: usize = 4096;
 
 /// A hardware decoder with a transparent software fallback.
+/// One entry of the fallback replay log.
+enum LogEntry {
+    /// A coded sample (possibly zero-length: a distinct type, so an empty sample
+    /// is never mistaken for a reload marker).
+    Sample(Vec<u8>, i64),
+    /// A header-reloading backend restarted at the next sample: replay drains
+    /// and resets the software decoder and feeds the configured sets here.
+    Reload(i64),
+}
+
+impl LogEntry {
+    fn pts(&self) -> i64 {
+        match self {
+            LogEntry::Sample(_, p) | LogEntry::Reload(p) => *p,
+        }
+    }
+    fn len(&self) -> usize {
+        match self {
+            LogEntry::Sample(s, _) => s.len(),
+            LogEntry::Reload(_) => 0,
+        }
+    }
+}
+
 pub struct HybridDecoder {
     hw: Option<Box<dyn VideoDecoder>>,
     sw: Option<Box<dyn VideoDecoder>>,
     entry: SampleEntry,
     info: StreamInfo,
     draft: bool,
-    /// Samples (and pts) since the last restart point; `None` once the bound was passed.
-    log: Option<Vec<(Vec<u8>, i64)>>,
+    /// Samples since the last restart point; `None` once the bound was passed.
+    log: Option<Vec<LogEntry>>,
     log_bytes: usize,
     /// Index in the log of the most recent restart point.
     last_irap: usize,
@@ -59,9 +83,16 @@ pub struct HybridDecoder {
     /// a later CRA prunes the log up to that boundary.
     cra_seed_sets: Vec<Vec<u8>>,
     /// A flush on a backend that reloads its headers happened and no sample has been
-    /// decoded since: the next remembered sample carries a reload marker in the log
-    /// (see `remember`), unless it restarts the log itself.
+    /// remembered since: the next remembered sample is where the reload takes
+    /// effect, unless it restarts the log itself (see `remember`).
     reload_pending: bool,
+    /// Log index of the first sample remembered after a reloading flush, set by
+    /// `remember` and consumed by `decode` only when the backend accepts that
+    /// sample (a distinct `Reload` entry is inserted there): the marker records
+    /// a restart the backend actually entered, never an anticipated one — a
+    /// backend that rejects the continuation sample before reloading (Media
+    /// Foundation after a drain) must keep continuous replay.
+    reload_at: Option<usize>,
     /// Fall back instead of accepting an in-band SPS whose reorder depth exceeds the
     /// configured one (backends that emit in decoding order and pace release by the
     /// configured depth, such as VideoToolbox).
@@ -94,6 +125,7 @@ impl HybridDecoder {
             seed_sets: Vec::new(),
             cra_seed_sets: Vec::new(),
             reload_pending: false,
+            reload_at: None,
             guard_reorder: false,
         }
     }
@@ -125,14 +157,15 @@ impl HybridDecoder {
 
     fn remember(&mut self, sample: &[u8], pts: i64) {
         // A header reload at the last flush takes effect with the first sample decoded
-        // after it (the backend prepends/restores the configured sets for that sample,
-        // entered whether the backend then accepts the sample or not). Record it in
-        // the replay log at that sample — unless the sample itself restarts the log,
-        // where the boundary snapshot (taken from the active sets the flush cleared)
-        // already says "configured" — so a software replay switches back to the
-        // configured sets at exactly the sample hardware did, even when the log
-        // retains samples from before the flush (a CRA restart). The marker is an
-        // empty sample; real samples are never empty (they carry length prefixes).
+        // after it (the backend prepends/restores the configured sets for that sample).
+        // Note its log index in `reload_at` — unless the sample itself restarts the
+        // log, where the boundary snapshot (taken from the active sets the flush
+        // cleared) already says "configured". `decode` inserts the `Reload` entry
+        // there only if the backend accepts the sample, so a replay switches back
+        // to the configured sets at exactly the sample hardware restarted at, even
+        // when the log retains samples from before the flush (a CRA restart), and
+        // a backend rejecting the continuation before reloading keeps continuous
+        // replay.
         let reload = std::mem::take(&mut self.reload_pending);
         let mut restarted = false;
         if self.info.is_irap(sample) {
@@ -142,7 +175,7 @@ impl HybridDecoder {
             match self.log.as_mut() {
                 Some(log) if cra => {
                     log.drain(..self.last_irap.min(log.len()));
-                    self.log_bytes = log.iter().map(|s| s.0.len()).sum();
+                    self.log_bytes = log.iter().map(LogEntry::len).sum();
                     // The retained CRA becomes the replay start: promote the snapshot
                     // taken at its boundary, then snapshot this CRA's boundary for the
                     // next prune. (Not the latest active sets: those may include updates
@@ -163,15 +196,30 @@ impl HybridDecoder {
             self.last_irap = self.log.as_ref().map_or(0, Vec::len);
         }
         let Some(log) = self.log.as_mut() else { return };
-        if reload && !restarted {
-            log.push((Vec::new(), pts));
-        }
         self.log_bytes = self.log_bytes.saturating_add(sample.len());
         if log.len() >= LOG_MAX_SAMPLES || self.log_bytes > LOG_MAX_BYTES {
             self.log = None;
             return;
         }
-        log.push((sample.to_vec(), pts));
+        log.push(LogEntry::Sample(sample.to_vec(), pts));
+        if reload && !restarted {
+            self.reload_at = Some(log.len() - 1);
+        }
+    }
+
+    /// Record the header reload at the sample `remember` noted, now that the backend
+    /// accepted it: insert the `Reload` entry there (shifting the restart index
+    /// when the marker lands at or before it).
+    fn record_reload(&mut self) {
+        let Some(at) = self.reload_at.take() else { return };
+        let Some(log) = self.log.as_mut() else { return };
+        if at <= log.len() {
+            let pts = log.get(at).map_or(0, LogEntry::pts);
+            log.insert(at, LogEntry::Reload(pts));
+            if at <= self.last_irap {
+                self.last_irap += 1;
+            }
+        }
     }
 
     fn note_emitted(&mut self, out: &[DecodedFrame]) {
@@ -302,6 +350,10 @@ impl HybridDecoder {
     /// (its call returned long ago), and if the failed sample itself is rejected its error is this
     /// call's, while the pictures replayed before it are kept for the next output.
     fn fall_back(&mut self, err: CodecError) -> Result<Vec<DecodedFrame>> {
+        // The backend never entered a noted reload run (the failing sample is
+        // replayed continuously, as a pre-restart rejection requires).
+        self.reload_at = None;
+        self.reload_pending = false;
         let Some(mut hw) = self.hw.take() else { return Err(err) };
         // A decoder still waiting for its first key frame never made its session (a lazily
         // started VP9 session its first key frame declined): the stream is declined at the
@@ -334,7 +386,7 @@ impl HybridDecoder {
         // them may have left the replay log at an IDR reset, and pictures after it (the
         // failing IDR included) must decode with the same sets hardware used.
         if let Some(seed) = self.active_seed() {
-            let pts = log.first().map(|&(_, p)| p).unwrap_or(0);
+            let pts = log.first().map_or(0, LogEntry::pts);
             if let Some(sw) = self.sw.as_mut() {
                 match sw.decode(&seed, pts) {
                     Ok(out) => Self::retain_replay(&mut frames, out)?,
@@ -344,35 +396,38 @@ impl HybridDecoder {
         }
         let mut rejected = None;
         let last = log.len().saturating_sub(1);
-        for (i, (s, p)) in log.iter().enumerate() {
-            if s.is_empty() {
-                // Header-reload marker (`remember`): hardware restarted at the next
-                // sample — configured sets restored, and stream state started over
-                // (a CRA there is the backend's first picture, its RASL pictures
-                // skipped). Reproduce the restart in the software decoder: drain
-                // the pictures decoded before the boundary (kept, in order), reset
-                // its state, then feed the configured sets. Feeding the sets alone
-                // would leave first-picture state from the retained pre-flush log
-                // and emit a leading picture hardware skipped.
-                if let Some(sw) = self.sw.as_mut() {
-                    Self::retain_replay(&mut frames, sw.flush())?;
-                    sw.reset();
-                }
-                if let Some(seed) = self.configured_seed()
-                    && let Some(sw) = self.sw.as_mut()
-                {
-                    match sw.decode(&seed, *p) {
-                        Ok(out) => Self::retain_replay(&mut frames, out)?,
-                        Err(e) => log::warn!("reloading the configured parameter sets during fallback replay: {e}"),
+        for (i, entry) in log.iter().enumerate() {
+            match entry {
+                LogEntry::Reload(p) => {
+                    // Header-reload marker: hardware restarted at the next sample —
+                    // configured sets restored, and stream state started over
+                    // (a CRA there is the backend's first picture, its RASL pictures
+                    // skipped). Reproduce the restart in the software decoder: drain
+                    // the pictures decoded before the boundary (kept, in order),
+                    // reset its state, then feed the configured sets. Feeding the
+                    // sets alone would leave first-picture state from the retained
+                    // pre-flush log and emit a leading picture hardware skipped.
+                    if let Some(sw) = self.sw.as_mut() {
+                        Self::retain_replay(&mut frames, sw.flush())?;
+                        sw.reset();
+                    }
+                    if let Some(seed) = self.configured_seed()
+                        && let Some(sw) = self.sw.as_mut()
+                    {
+                        match sw.decode(&seed, *p) {
+                            Ok(out) => Self::retain_replay(&mut frames, out)?,
+                            Err(e) => log::warn!("reloading the configured parameter sets during fallback replay: {e}"),
+                        }
                     }
                 }
-                continue;
-            }
-            let Some(sw) = self.sw.as_mut() else { break };
-            match sw.decode(s, *p) {
-                Ok(out) => Self::retain_replay(&mut frames, out)?,
-                Err(e) if i == last => rejected = Some(e),
-                Err(e) => log::warn!("software replay after the hardware decoder failed: {e}"),
+                LogEntry::Sample(s, p) => {
+                    let Some(sw) = self.sw.as_mut() else { break };
+                    match sw.decode(s, *p) {
+                        Ok(out) => Self::retain_replay(&mut frames, out)?,
+                        Err(e) if i == last => rejected = Some(e),
+                        Err(e) => log::warn!("software replay after the hardware decoder failed: {e}"),
+                    }
+                }
             }
         }
         self.log = Some(log);
@@ -431,6 +486,9 @@ impl VideoDecoder for HybridDecoder {
         };
         match hw.decode(sample, pts) {
             Ok(out) => {
+                // The backend accepted the sample: a reload noted by `remember`
+                // really happened at it, so record the marker now.
+                self.record_reload();
                 filmcraft_codecs::hw::note_hw_frames(out.len());
                 self.note_emitted(&out);
                 Ok(out)
@@ -490,6 +548,7 @@ impl VideoDecoder for HybridDecoder {
         self.seed_sets.clear();
         self.cra_seed_sets.clear();
         self.reload_pending = false;
+        self.reload_at = None;
     }
 
     fn name(&self) -> &str {
