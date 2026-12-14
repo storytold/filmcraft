@@ -794,8 +794,11 @@ fn a_clip_with_a_temporal_effect_gets_no_playback_hint() {
     let movie: SharedSource =
         Arc::new(GeneratorSource::new(Generator::ColorMatte { color: [1.0; 4] }, 4, 4, FrameRate::FPS_23_976, Tick(10 * TICKS_PER_SECOND)));
     let (prev, t) = (rate.tick_of(10), rate.tick_of(11));
-    let hint = |it: &filmcraft_project::TrackItem| filmcraft_media::cancel::with_playback_previous(Some((t, prev)), || previous_shown_media(it, t, &movie, rate));
-    let nested = |it: &filmcraft_project::TrackItem| filmcraft_media::cancel::with_playback_previous(Some((t, prev)), || in_nested(it, t, filmcraft_media::cancel::playback_previous));
+    let hint =
+        |it: &filmcraft_project::TrackItem| filmcraft_media::cancel::with_playback_previous(Some((t, prev)), || previous_shown_media(it, t, &movie, rate));
+    let nested = |it: &filmcraft_project::TrackItem| {
+        filmcraft_media::cancel::with_playback_previous(Some((t, prev)), || in_nested(it, t, filmcraft_media::cancel::playback_previous))
+    };
     assert!(hint(&it).is_some() && nested(&it).is_some(), "a clip without one gets the hint");
     let mut echo = filmcraft_project::find_effect("echo").unwrap().instance();
     it.effects.push(echo.clone());

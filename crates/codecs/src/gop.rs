@@ -1169,8 +1169,7 @@ impl GopCache {
         // playback wants those frames anyway.
         let near = st.next <= key && key - st.next <= CONTINUE_THROUGH;
         // A run that kept the wanted picture back will not hand it out: restart it.
-        let continuing =
-            running && (st.next > key || near) && (i >= st.next || st.waiting_for(i, want_pts)) && !st.kept_back.contains(&want_pts);
+        let continuing = running && (st.next > key || near) && (i >= st.next || st.waiting_for(i, want_pts)) && !st.kept_back.contains(&want_pts);
         if !continuing {
             SEEKS.fetch_add(1, Ordering::Relaxed);
             key = random_access_at_or_before(s, key, |data| st.decoder.as_ref().and_then(|d| d.is_random_access(data)))?;
