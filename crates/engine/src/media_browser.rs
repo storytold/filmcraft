@@ -575,6 +575,34 @@ struct Folder {
     subs: Vec<Folder>,
 }
 
+/// One diagnostic per kind of traversal limit, no matter how many descendants it leaves out.
+/// `omitted_subtrees` also lets the caller distinguish an incomplete empty scan from a complete
+/// folder that simply has no importable media.
+#[derive(Default)]
+struct FolderScanLimits {
+    depth_reported: bool,
+    folder_budget_reported: bool,
+    omitted_subtrees: usize,
+}
+
+impl FolderScanLimits {
+    fn depth(&mut self, path: &str, errors: &mut Vec<String>) {
+        self.omitted_subtrees = self.omitted_subtrees.saturating_add(1);
+        if !self.depth_reported {
+            errors.push(format!("{path}: deeper folders were not scanned because the folder import depth limit ({FOLDER_IMPORT_MAX_DEPTH}) was reached"));
+            self.depth_reported = true;
+        }
+    }
+
+    fn folder_budget(&mut self, path: &str, errors: &mut Vec<String>) {
+        self.omitted_subtrees = self.omitted_subtrees.saturating_add(1);
+        if !self.folder_budget_reported {
+            errors.push(format!("{path}: this folder subtree was not scanned because the shared {FOLDER_IMPORT_MAX_FOLDERS}-folder import limit was reached"));
+            self.folder_budget_reported = true;
+        }
+    }
+}
+
 /// Whether a folder import leaves `path` out: a Premiere project, which brings in all of its
 /// sequences. A job's folder holds the project and dozens of its auto-saves beside the media, so a
 /// folder import takes the media; a project chosen by itself imports.
@@ -599,9 +627,14 @@ fn walk_folder(
     budget: &mut usize,
     errors: &mut Vec<String>,
     skipped: &mut usize,
+    limits: &mut FolderScanLimits,
     include_projects: bool,
 ) -> Option<Folder> {
-    *budget = budget.checked_sub(1)?;
+    let Some(remaining) = budget.checked_sub(1) else {
+        limits.folder_budget(dir, errors);
+        return None;
+    };
+    *budget = remaining;
     let entries = match list(services, dir, "all") {
         Ok(entries) => entries,
         Err(e) => {
@@ -617,10 +650,12 @@ fn walk_folder(
             } else if include_projects || !crate::project_import::is_project_file(&e.path) {
                 folder.files.push(e.path);
             }
-        } else if depth < FOLDER_IMPORT_MAX_DEPTH
-            && let Some(sub) = walk_folder(services, &e.path, depth + 1, budget, errors, skipped, include_projects)
-        {
-            folder.subs.push(sub);
+        } else if depth < FOLDER_IMPORT_MAX_DEPTH {
+            if let Some(sub) = walk_folder(services, &e.path, depth + 1, budget, errors, skipped, limits, include_projects) {
+                folder.subs.push(sub);
+            }
+        } else {
+            limits.depth(&e.path, errors);
         }
     }
     (!folder.files.is_empty() || !folder.subs.is_empty()).then_some(folder)
@@ -688,6 +723,7 @@ fn import(s: &mut Session, p: &Value) -> Result<Value> {
     let mut folders = Vec::new();
     let mut empty = Vec::new();
     let mut walk_errors = Vec::new();
+    let mut scan_limits = FolderScanLimits::default();
     let mut budget = FOLDER_IMPORT_MAX_FOLDERS;
     for path in paths {
         let is_dir = matches!(s.services.list_entries(&path), Some(Ok(_))) && kind_of(&path).is_none();
@@ -714,9 +750,11 @@ fn import(s: &mut Session, p: &Value) -> Result<Value> {
             }
         } else {
             let mut skipped = 0;
-            match walk_folder(&*s.services, &path, 0, &mut budget, &mut walk_errors, &mut skipped, include_projects) {
+            let omitted_before = scan_limits.omitted_subtrees;
+            match walk_folder(&*s.services, &path, 0, &mut budget, &mut walk_errors, &mut skipped, &mut scan_limits, include_projects) {
                 Some(f) => folders.push(f),
-                None => empty.push(path.clone()),
+                None if scan_limits.omitted_subtrees == omitted_before => empty.push(path.clone()),
+                None => {}
             }
             if skipped > 0 {
                 walk_errors.push(skipped_message(&path, skipped));

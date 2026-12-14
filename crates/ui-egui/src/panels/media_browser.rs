@@ -168,7 +168,14 @@ fn listing(app: &FilmcraftApp, ctx: &egui::Context, dir: &str, filter: &str) -> 
 
 fn exec(app: &mut FilmcraftApp, ctx: &egui::Context, cmd: &str, p: Value) -> Option<Value> {
     match crate::menus::invoke(app, ctx, cmd, p) {
-        Ok(v) => Some(v),
+        Ok(v) => {
+            if cmd == "mediaBrowser.import"
+                && let Some(errors) = v["errors"].as_array().filter(|errors| !errors.is_empty())
+            {
+                app.ui.status = errors.iter().filter_map(Value::as_str).collect::<Vec<_>>().join("; ");
+            }
+            Some(v)
+        }
         Err(e) => {
             app.ui.status = e;
             None

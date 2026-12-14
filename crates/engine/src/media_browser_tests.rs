@@ -897,6 +897,88 @@ fn importing_a_folder_reports_a_sub_folder_it_cannot_list() {
     assert!(errors.iter().any(|e| e.as_str().unwrap().starts_with("/Shoot/Locked: ")), "{r}");
 }
 
+/// A depth-limited scan reports the omitted path while preserving reachable media and one undo step.
+#[test]
+fn importing_a_folder_reports_a_depth_limited_subtree_and_keeps_partial_media() {
+    let mut fs = FakeFs::default();
+    fs.dirs.extend(["/Shoot", "/Shoot/Locked"].map(String::from));
+    fs.denied.push("/Shoot/Locked".into());
+    let wav = filmcraft_media::wav::write_wav16(&[0.0; 4800], 2, 48_000);
+    fs.files.lock().unwrap().insert("/Shoot/slate.wav".into(), wav.clone());
+    let mut path = "/Shoot".to_string();
+    for _ in 0..40 {
+        path.push_str("/d");
+        fs.dirs.push(path.clone());
+    }
+    fs.files.lock().unwrap().insert(format!("{path}/unreached.wav"), wav);
+
+    let mut s = Session::new(Arc::new(fs));
+    s.history.limit = 2;
+    s.edit("Older", |p, _| {
+        p.name = "Older".into();
+        Ok(())
+    })
+    .unwrap();
+    s.edit("Newer", |p, _| {
+        p.root.name = "Newer".into();
+        Ok(())
+    })
+    .unwrap();
+    let before = s.project.clone();
+
+    let r = s.execute("mediaBrowser.import", json!({"paths": ["/Shoot"], "imageSequence": false})).unwrap();
+    assert_eq!(r["items"].as_array().unwrap().len(), 1, "reachable media still imports: {r}");
+    assert_eq!(r["errors"].as_array().unwrap().len(), 2, "one bounded limit diagnostic plus the existing unreadable-folder error: {r}");
+    let warning = r["errors"][0].as_str().unwrap();
+    assert!(warning.contains("/Shoot/d") && warning.contains("depth limit"), "the omitted path and reason are reported: {warning}");
+    assert!(r["errors"][1].as_str().unwrap().starts_with("/Shoot/Locked: "), "the unrelated unreadable-folder error remains after the scan warning: {r}");
+    check_one_undo_step(&mut s, &before, "Import Shoot");
+}
+
+/// Reaching the folder budget exactly is complete; a further reachable folder is reported instead
+/// of being confused with an empty folder.
+#[test]
+fn importing_a_folder_reports_only_an_omitted_budget_subtree() {
+    let run = |extra_folder: bool| {
+        let mut fs = FakeFs::default();
+        fs.dirs.push("/Budget".into());
+        let children = if extra_folder { 4096 } else { 4095 };
+        fs.dirs.extend((0..children).map(|i| format!("/Budget/d{i:04}")));
+        let mut s = Session::new(Arc::new(fs));
+        s.execute("mediaBrowser.import", json!({"paths": ["/Budget"], "imageSequence": false}))
+    };
+
+    let at_limit = run(false).unwrap_err().to_string();
+    assert!(at_limit.contains("/Budget: no media files"), "a complete empty folder keeps its existing result: {at_limit}");
+    assert!(!at_limit.contains("folder import limit"), "no warning when nothing was omitted: {at_limit}");
+
+    let over_limit = run(true).unwrap_err().to_string();
+    assert!(over_limit.contains("/Budget/d4095") && over_limit.contains("folder import limit"), "the skipped subtree and reason are reported: {over_limit}");
+    assert!(!over_limit.contains("no media files"), "an incomplete empty scan is not called genuinely empty: {over_limit}");
+}
+
+/// The folder budget is shared by selected roots; a later root is named without dropping a
+/// successful earlier import or reporting the later root as genuinely empty.
+#[test]
+fn importing_multiple_folders_reports_the_root_skipped_by_the_shared_budget() {
+    let mut fs = FakeFs::default();
+    fs.dirs.push("/Budget".into());
+    fs.dirs.extend((0..4095).map(|i| format!("/Budget/d{i:04}")));
+    fs.dirs.push("/Second".into());
+    let wav = filmcraft_media::wav::write_wav16(&[0.0; 4800], 2, 48_000);
+    let files = fs.files.get_mut().unwrap();
+    files.insert("/Budget/kept.wav".into(), wav.clone());
+    files.insert("/Second/omitted.wav".into(), wav);
+    let mut s = Session::new(Arc::new(fs));
+
+    let r = s.execute("mediaBrowser.import", json!({"paths": ["/Budget", "/Second"], "imageSequence": false})).unwrap();
+    assert_eq!(r["items"].as_array().unwrap().len(), 1, "the first root's media imports: {r}");
+    assert_eq!(r["errors"].as_array().unwrap().len(), 1, "one bounded limit warning: {r}");
+    let warning = r["errors"][0].as_str().unwrap();
+    assert!(warning.contains("/Second") && warning.contains("folder import limit"), "the later omitted root is named: {warning}");
+    assert!(!warning.contains("no media files"), "the omitted root is not described as empty: {warning}");
+}
+
 /// A job's folder holds Premiere's project and its auto-saves beside the media: importing the folder
 /// takes the media and says the projects were left out, instead of importing each one's sequences.
 #[test]

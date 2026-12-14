@@ -622,6 +622,18 @@ fn media_dir(tag: &str) -> std::path::PathBuf {
     dir
 }
 
+fn make_depth_limited_folder(path: &std::path::Path) {
+    std::fs::create_dir_all(path).unwrap();
+    let wav = filmcraft_media::wav::write_wav16(&[0.0; 4800], 2, 48_000);
+    std::fs::write(path.join("kept.wav"), wav.clone()).unwrap();
+    let mut nested = path.to_path_buf();
+    for _ in 0..40 {
+        nested.push("d");
+    }
+    std::fs::create_dir_all(&nested).unwrap();
+    std::fs::write(nested.join("unreached.wav"), wav).unwrap();
+}
+
 fn scripted_driver(session: Session) -> (Driver, std::sync::Arc<craft::host::ScriptedFiles>) {
     use std::sync::Arc;
     let files = Arc::new(craft::host::ScriptedFiles::held());
@@ -834,6 +846,71 @@ fn media_browser_navigation_import_and_columns() {
     d.frames(3);
     assert!(!d.has("mediaBrowser.entry.b-roll.wav") && d.has("mediaBrowser.entry.Selects"));
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[derive(Debug)]
+struct OsFolder(std::path::PathBuf);
+
+impl egui::DroppedFile for OsFolder {
+    fn path(&self) -> &std::path::Path {
+        &self.0
+    }
+
+    fn bytes(&self) -> Result<Vec<u8>, String> {
+        std::fs::read(&self.0).map_err(|e| e.to_string())
+    }
+}
+
+/// Media Browser entry imports and OS folder drops surface the same bounded traversal warning once.
+#[test]
+fn folder_scan_limit_is_visible_for_media_browser_import_and_os_drop() {
+    let root = media_dir("scan-limit-status");
+    let browser = root.join("Browser");
+    let tree = root.join("Tree");
+    let dropped = root.join("Dropped");
+    make_depth_limited_folder(&browser);
+    make_depth_limited_folder(&tree);
+    make_depth_limited_folder(&dropped);
+
+    let mut d = Driver::demo();
+    d.ok("ui.set", json!({"workspace": "Editing"}));
+    d.ok("ui.panel.show", json!({"panel": "MediaBrowser"}));
+    d.exec("mediaBrowser.navigate", json!({"path": root.to_string_lossy()}));
+    d.wait_for("mediaBrowser.entry.Browser");
+    let before = d.app().session.project.items.len();
+    let entry = d.rect("mediaBrowser.entry.Browser");
+    d.ok("ui.click", json!({"x": entry[0] + entry[2] / 2.0, "y": entry[1] + entry[3] / 2.0, "button": "right"}));
+    d.frames(2);
+    d.click("mediaBrowser.entryMenu.import");
+    d.frames(2);
+    let browser_status = d.app().ui.status.clone();
+    assert!(browser_status.contains("depth limit") && browser_status.contains("Browser"), "Media Browser shows the path and reason: {browser_status}");
+    assert_eq!(browser_status.matches("depth limit").count(), 1, "one warning per omitted-limit kind: {browser_status}");
+    let after_browser = d.app().session.project.items.len();
+    assert!(after_browser > before, "reachable media imports despite the warning");
+
+    d.exec("mediaBrowser.favorite", json!({"path": tree.to_string_lossy()}));
+    d.wait_for(&format!("mediaBrowser.tree.favorites.{}", tree.file_name().unwrap().to_string_lossy()));
+    let favorite = d.rect(&format!("mediaBrowser.tree.favorites.{}", tree.file_name().unwrap().to_string_lossy()));
+    d.ok("ui.click", json!({"x": favorite[0] + favorite[2] / 2.0, "y": favorite[1] + favorite[3] / 2.0, "button": "right"}));
+    d.frames(2);
+    d.click("mediaBrowser.treeMenu.import");
+    d.frames(2);
+    let tree_status = d.app().ui.status.clone();
+    assert!(tree_status.contains("depth limit") && tree_status.contains("Tree"), "the tree import shows the path and reason: {tree_status}");
+    assert_eq!(tree_status.matches("depth limit").count(), 1, "one tree warning per omitted-limit kind: {tree_status}");
+    let after_tree = d.app().session.project.items.len();
+    assert!(after_tree > after_browser, "reachable tree media imports despite the warning");
+
+    d.harness.input_mut().dropped_files.push(std::sync::Arc::new(OsFolder(dropped.clone())));
+    d.frames(1);
+    d.harness.input_mut().dropped_files.clear();
+    d.frames(1);
+    let drop_status = d.app().ui.status.clone();
+    assert!(drop_status.contains("depth limit") && drop_status.contains("Dropped"), "OS drop shows the path and reason: {drop_status}");
+    assert_eq!(drop_status.matches("depth limit").count(), 1, "the existing drop consumer shows it once: {drop_status}");
+    assert!(d.app().session.project.items.len() > after_tree, "reachable dropped media also imports");
+    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
