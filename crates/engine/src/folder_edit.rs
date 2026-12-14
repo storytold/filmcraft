@@ -15,6 +15,52 @@ pub(crate) fn is_manifest(path: &str) -> bool {
     Path::new(path).extension().is_some_and(|ext| ext.eq_ignore_ascii_case("fcmod"))
 }
 
+impl OpenFolder {
+    // Keep the resolved spelling on both sides for unchanged files. The writer will
+    // retain their original on-disk paths. Only convert paths we actually publish.
+    fn for_save<'a>(&self, current: &'a Project, manifest: &Path, pool: &crate::MediaPool) -> std::borrow::Cow<'a, Project> {
+        use filmcraft_project::MediaRef;
+        let mut out = std::borrow::Cow::Borrowed(current);
+        for (id, item) in &current.items {
+            let Some(media) = item.as_media() else { continue };
+            let old = self.project.item(*id).and_then(|i| i.as_media());
+            let mut store = |file: &MediaRef, proxy: bool| {
+                let MediaRef::File { path } = file else { return };
+                let (stored, absolute) = crate::doc_path::store_with_absolute(path, manifest, |p| pool.follow(p));
+                if stored == *path && absolute.is_none() {
+                    return;
+                }
+                let p = out.to_mut();
+                if let Some(m) = p.item_mut(*id).and_then(|i| i.as_media_mut()) {
+                    let value = MediaRef::File { path: stored };
+                    if proxy {
+                        m.proxy = Some(value);
+                    } else {
+                        m.media = value;
+                    }
+                }
+                if absolute.is_some() {
+                    let entry = p.saved_media_paths.entry(*id).or_default();
+                    if proxy {
+                        entry.proxy = absolute;
+                    } else {
+                        entry.media = absolute;
+                    }
+                }
+            };
+            if old.is_none_or(|m| m.media != media.media) {
+                store(&media.media, false);
+            }
+            if let Some(proxy) = &media.proxy
+                && old.and_then(|m| m.proxy.as_ref()) != Some(proxy)
+            {
+                store(proxy, true);
+            }
+        }
+        out
+    }
+}
+
 impl Session {
     /// A desktop editor explicitly allowed to read and publish local project folders.
     pub fn local_folder_editor() -> Self {
@@ -30,7 +76,9 @@ impl Session {
         let start = web_time::Instant::now();
         let view = self.project_view();
         let folder = self.folder.as_mut().ok_or_else(|| EngineError::Other("Open the project folder before saving it".into()))?;
-        let saved = folder.snapshot.save(&folder.project, &folder.view, &self.project, &view).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
+        let doc = std::path::absolute(path).map_err(|e| EngineError::Other(e.to_string()))?;
+        let stored = folder.for_save(&self.project, &doc, &self.media);
+        let saved = folder.snapshot.save(&folder.project, &folder.view, &stored, &view).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
         folder.project = self.project.clone();
         folder.view = view;
         self.saved_revision = self.revision;
@@ -184,4 +232,52 @@ fn folder_autosave_keeps_the_manifest_and_recovers_a_detached_draft() {
     assert!(recovered.path.is_none());
     assert_eq!(fs::read(&path).unwrap(), previous);
     recovered.shutdown();
+}
+
+#[test]
+fn folder_relink_keeps_relative_paths_and_independent_fallbacks_after_a_move() {
+    use filmcraft_format::project_folder::{ROOT, pack};
+    use filmcraft_project::{ItemId, MediaRef};
+    use std::fs;
+    let temp = tempfile::tempdir().unwrap();
+    let source = temp.path().join("edit.fcproj");
+    fs::write(&source, include_bytes!("../../format/tests/fixtures/v1-edit.fcproj")).unwrap();
+    let folder = temp.path().join("original");
+    pack(&source, &folder, filmcraft_format::atomic_write_new).unwrap();
+    let path = folder.join(ROOT);
+    let id = ItemId(5);
+    let file = |dir: &Path, name: &str| MediaRef::File { path: dir.join(name).to_str().unwrap().into() };
+    let mut s = Session::local_folder_editor();
+    s.execute("file.open", json!({"path":path})).unwrap();
+    s.edit("Relink both paths", |p, _| {
+        let m = p.item_mut(id).unwrap().as_media_mut().unwrap();
+        m.media = file(&folder, "first.mov");
+        m.proxy = Some(file(&folder, "proxy.mov"));
+        Ok(())
+    })
+    .unwrap();
+    s.execute("file.save", json!({})).unwrap();
+    s.edit("Replace only the original", |p, _| {
+        p.item_mut(id).unwrap().as_media_mut().unwrap().media = file(&folder, "second.mov");
+        Ok(())
+    })
+    .unwrap();
+    s.execute("file.save", json!({})).unwrap();
+    assert_eq!(s.execute("file.save", json!({})).unwrap()["bytes"], 0);
+    let (_, saved) = FolderSnapshot::open(&path).unwrap();
+    let m = saved.project.item(id).unwrap().as_media().unwrap();
+    assert_eq!(m.media, MediaRef::File { path: "second.mov".into() });
+    assert_eq!(m.proxy, Some(MediaRef::File { path: "proxy.mov".into() }));
+    let paths = &saved.project.saved_media_paths[&id];
+    assert_eq!(paths.media.as_deref(), folder.join("second.mov").to_str());
+    assert_eq!(paths.proxy.as_deref(), folder.join("proxy.mov").to_str());
+    drop(s);
+    let moved = temp.path().join("moved");
+    fs::rename(folder, &moved).unwrap();
+    let mut reopened = Session::local_folder_editor();
+    reopened.execute("file.open", json!({"path":moved.join(ROOT)})).unwrap();
+    let m = reopened.project.item(id).unwrap().as_media().unwrap();
+    assert_eq!(m.media, file(&moved, "second.mov"));
+    assert_eq!(m.proxy, Some(file(&moved, "proxy.mov")));
+    assert_eq!(reopened.execute("file.save", json!({})).unwrap()["bytes"], 0);
 }

@@ -593,7 +593,7 @@ fn app_creator(
         // share can take a while, and other launches never use the answer
         let at_startup = session.prefs.general.at_startup.clone();
         let recent = (project.is_none() && media.is_empty() && !startup_flag && at_startup == "openMostRecent")
-            .then(|| session.prefs.general.recent_projects.iter().find(|p| std::path::Path::new(p).exists()).cloned())
+            .then(|| args::recent_project(&session.prefs.general.recent_projects, project_folders))
             .flatten();
         let start = args::startup(project.as_deref(), !media.is_empty(), demo, startup_flag, &at_startup, recent.as_deref());
         let mut open_error = None;

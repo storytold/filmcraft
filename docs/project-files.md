@@ -145,7 +145,8 @@ compacting into a new file. Recover through FilmCraft, keeping the whole recover
 directory together. Its `snapshot.fcproj` is a versioned pointer for these sessions,
 so a previous build cannot open the draft.
 
-Periodic auto-save versions are full standard projects. The option to also save the current
+By default, periodic auto-save versions are full standard projects inside the folder’s
+`Auto-Save` directory. Allow space for those versions when copying a folder. The option to also save the current
 project never replaces a folder manifest. A recovered draft opens without a save path
 so it cannot overwrite a newer revision. This trial loads the whole project into memory
 and keeps the current project size limit. It does not enable shared editing.
@@ -165,7 +166,7 @@ Each bin and project item (including each sequence) has its own JSON record. The
 lowercase SHA-256 digest of its contents. A separate record retains the project envelope,
 view, and item inventory. Bin order, unfiled items and extension fields survive conversion.
 The converter also carries camera RAW settings at `interpret.raw` through pack and unpack.
-Preserving those settings on a subsequent editor Save is tracked in #1078.
+The experimental folder editor keeps those settings when saving changed items.
 Packing an older supported standard project applies the ordinary in-memory schema migrations.
 
 The converter rebases relative original-media and proxy paths against each destination
@@ -385,6 +386,11 @@ Preferences are stored in `<data dir>/preferences.json`. The `prefs.*` commands 
 
 ## Crash recovery
 
+For all sessions, a full recovery volume triggers a warning and slows automatic journal retries
+from two seconds up to one minute. An explicit flush still tries immediately.
+In `file.autoSaveStatus`, `status.lastBytes` counts the most recent write. For a folder
+checkpoint it counts the bytes appended, not the total size of all recovery records.
+
 Premiere's auto-save can lose up to one interval of work. FilmCraft also keeps a **recovery journal**:
 
 - Whenever the project has unsaved changes, a snapshot is written to
@@ -404,8 +410,9 @@ Premiere's auto-save can lose up to one interval of work. FilmCraft also keeps a
   panel and an error notification; `file.autoSaveStatus` reports `running: false`. Edits remain in
   the open project. Use **File ▸ Save** or **Save As** to save them; the worker is not restarted
   automatically. Ordinary write errors are reported without treating a live worker as stopped.
-- Recovering loads the snapshot as an **unsaved** project with its original path, so Save writes
-  over the original file. The recovered state goes into the new session's own journal before the old
+- Recovering loads an **unsaved** project. A standard snapshot retains its original path,
+  so Save writes over the original file. A folder draft opens without a path and asks
+  for a new destination. The recovered state goes into the new session's own journal before the old
   journal is deleted. Both the replacement snapshot and its metadata must be successfully written
   for that recovered revision. If journaling is disabled, writing fails, or the worker cannot
   confirm the write, recovery reports an error and retains the original candidate. The recovered

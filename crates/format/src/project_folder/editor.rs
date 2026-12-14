@@ -260,17 +260,17 @@ impl FolderSnapshot {
     /// a file that is the same one in `before` and `after`. For another, the stored path can be the
     /// file it was relinked from.
     fn media_path_after(&self, before: &Project, after: &Project, id: ItemId) -> Option<SavedMediaPaths> {
-        if let Some(paths) = after.saved_media_paths.get(&id) {
-            return Some(paths.clone());
-        }
-        let mut saved = self.saved_media_paths.get(&id)?.clone();
-        let [old, new] = [before, after].map(|project| project.item(id).and_then(ProjectItem::as_media));
-        let (old, new) = (old?, new?);
-        if old.media != new.media {
-            saved.media = None;
-        }
-        if old.proxy != new.proxy {
-            saved.proxy = None;
+        let mut saved = after.saved_media_paths.get(&id).cloned().unwrap_or_default();
+        // A relink can replace just one side. Retain the other side's fallback.
+        if let Some(previous) = self.saved_media_paths.get(&id)
+            && let [Some(old), Some(new)] = [before, after].map(|project| project.item(id).and_then(ProjectItem::as_media))
+        {
+            if saved.media.is_none() && old.media == new.media {
+                saved.media.clone_from(&previous.media);
+            }
+            if saved.proxy.is_none() && old.proxy == new.proxy {
+                saved.proxy.clone_from(&previous.proxy);
+            }
         }
         (saved != SavedMediaPaths::default()).then_some(saved)
     }

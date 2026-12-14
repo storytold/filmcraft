@@ -153,6 +153,17 @@ pub fn is_project(path: &str) -> bool {
     Path::new(path).extension().is_some_and(|e| e.eq_ignore_ascii_case("fcproj") || e.eq_ignore_ascii_case("fcmod"))
 }
 
+/// An experimental project must not prevent a normal launch from reopening a standard one.
+pub fn recent_project(paths: &[String], project_folders: bool) -> Option<String> {
+    paths
+        .iter()
+        .find(|p| {
+            let path = Path::new(p);
+            (project_folders || !path.extension().is_some_and(|e| e.eq_ignore_ascii_case("fcmod"))) && path.exists()
+        })
+        .cloned()
+}
+
 /// `path` made absolute against the working directory, so a project or media file named relative
 /// to a terminal's folder is still found once the app runs from another one (Recent Projects, the
 /// media paths saved in the project). Unlike `canonicalize`, `std::path::absolute` keeps symlinks
@@ -231,7 +242,6 @@ mod tests {
         }
     }
 
-    /// #5526: the demo opens only when asked for; Open Most Recent with nothing to reopen is Home.
     #[test]
     fn project_manifest_is_never_imported_as_media() {
         let args = launch(&["--experimental-project-folders", "cut/project.fcmod", "clip.mov"]);
@@ -240,6 +250,22 @@ mod tests {
         assert!(!launch(&["cut/project.fcmod"]).project_folders);
     }
 
+    #[test]
+    fn recent_manifest_does_not_block_a_normal_launch() {
+        let root = std::env::temp_dir().join(format!("filmcraft-recent-{}", std::process::id()));
+        std::fs::create_dir(&root).unwrap();
+        let manifest = root.join("project.FCMOD");
+        let standard = root.join("cut.fcproj");
+        std::fs::write(&manifest, []).unwrap();
+        std::fs::write(&standard, []).unwrap();
+        let paths = [manifest.to_string_lossy().into_owned(), standard.to_string_lossy().into_owned()];
+        assert_eq!(recent_project(&paths, false), Some(paths[1].clone()));
+        assert_eq!(recent_project(&paths, true), Some(paths[0].clone()));
+        assert_eq!(recent_project(&paths[..1], false), None);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// #5526: the demo opens only when asked for; Open Most Recent with nothing to reopen is Home.
     #[test]
     fn the_demo_opens_only_when_asked_for() {
         let startup = |project, demo, startup_flag, at_startup, recent| startup(project, false, demo, startup_flag, at_startup, recent);
