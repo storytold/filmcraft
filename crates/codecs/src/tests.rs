@@ -322,16 +322,23 @@ pub(crate) fn fixture_path(name: &str, args: &[&str]) -> Option<PathBuf> {
 }
 
 /// A reader that fails the first read starting at `at` with `WouldBlock`, marking it pending, and
-/// serves it afterwards: the web build's Blob reads while a chunk is being fetched.
+/// serves it afterwards: the web build's Blob reads while a chunk is being fetched. Or, made with
+/// [`FetchingOnce::failing`], with another error.
 pub(crate) struct FetchingOnce {
     bytes: Arc<[u8]>,
     at: u64,
     fetched: AtomicBool,
+    error: fn() -> std::io::Error,
 }
 
 impl FetchingOnce {
     pub(crate) fn new(bytes: Arc<[u8]>, at: u64) -> Self {
-        Self { bytes, at, fetched: AtomicBool::new(false) }
+        Self::failing(bytes, at, filmcraft_media::pending::would_block)
+    }
+
+    /// Fails the first read at `at` with what `error` makes.
+    pub(crate) fn failing(bytes: Arc<[u8]>, at: u64, error: fn() -> std::io::Error) -> Self {
+        Self { bytes, at, fetched: AtomicBool::new(false), error }
     }
 }
 
@@ -341,7 +348,7 @@ impl ByteReader for FetchingOnce {
     }
     fn read_at(&self, offset: u64, buf: &mut [u8]) -> std::io::Result<()> {
         if offset == self.at && !self.fetched.swap(true, Ordering::Relaxed) {
-            return Err(filmcraft_media::pending::would_block());
+            return Err((self.error)());
         }
         MemReader(self.bytes.clone()).read_at(offset, buf)
     }

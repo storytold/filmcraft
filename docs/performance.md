@@ -977,7 +977,7 @@ pass; after, the UI pass with the scopes open costs what it costs without them.
    are published about two rows after they are reconstructed, so a reference chain advances a few
    rows behind its predecessor and the pool already has more pictures in flight than cores
    (craft-libs `crates/video/src/h264/decode/README.md`, "Threading model").
-5. **Draft decoding** (Settings ▸ Playback ▸ Draft decoding, off by default; `perf.stats`
+5. **Draft decoding** (Settings ▸ Playback ▸ Draft decoding, off by default, and off on CPU monitors set to CPU Preview ▸ Accuracy first; `perf.stats`
    `playback.draftDecode`, `decode.draftFrames`, `decode.h264Threads`): while the Program monitor
    plays at 1/2 or 1/4, H.264 non-reference pictures skip deblocking (no other picture can change),
    and draft plans hand the GPU box-decimated Y'CbCr planes at the drawn size. Draft frames carry
