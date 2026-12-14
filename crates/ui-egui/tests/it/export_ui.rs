@@ -805,6 +805,8 @@ fn a_remembered_work_area_falls_back_on_a_sequence_without_one() {
 #[test]
 fn quick_export_shares_the_folder_but_not_the_range() {
     let mut d = Driver::new("quickfolder");
+    d.exec("markers.markIn", json!({"seconds": 0.0}));
+    d.exec("markers.markOut", json!({"seconds": 0.2}));
     let folder = d.dir.join("quick-folder");
     std::fs::create_dir_all(&folder).unwrap();
     d.app().session.prefs.export.location = folder.to_string_lossy().to_string();
@@ -813,7 +815,7 @@ fn quick_export_shares_the_folder_but_not_the_range() {
     assert_eq!(Path::new(&path).parent().unwrap(), folder, "{path}");
     let other = d.dir.join("other");
     std::fs::create_dir_all(&other).unwrap();
-    d.ok("ui.set", json!({"export": {"quickPath": other.join("q.mp4").to_string_lossy()}}));
+    d.ok("ui.set", json!({"export": {"quickPreset": "Waveform Audio 48 kHz 16-bit", "quickPath": other.join("q.wav").to_string_lossy()}}));
     d.frames(2);
     d.click("quickExport.go");
     assert_eq!(d.app().session.prefs.export.location, other.to_string_lossy());
