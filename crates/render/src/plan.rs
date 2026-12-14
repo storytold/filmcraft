@@ -604,6 +604,25 @@ fn push_item(sc: Scene, item: &TrackItem, extra_opacity: f32, blend: Option<Blen
         let lin = ((motion.a * motion.a + motion.b * motion.b).sqrt()).max((motion.c * motion.c + motion.d * motion.d).sqrt());
         let want = (lin * opts.scale as f64).clamp(1.0 / 64.0, 1.0) as f32;
         let time = crate::video_source_time(item, t, src.info().frame_rate());
+        // A blended in-between frame is built on the CPU, with its partner: reconstructing the
+        // current picture (and its neighbours, if it is deinterlaced) here would be thrown away.
+        if crate::media_interpolation(item, t, &src, seq.settings.frame_rate).is_some() {
+            let tc = filmcraft_time::format_time(
+                t,
+                seq.settings.frame_rate,
+                seq.settings.drop_frame,
+                filmcraft_time::TimeDisplay::Timecode,
+                48_000,
+            );
+            let layer = crate::item_layer(project, seq, item, t, opts, sources, &tc);
+            match layer {
+                Some((img, op2, _)) => {
+                    out.push(PlanLayer::new(cpu_frame(img), Affine::IDENTITY, op2 * extra_opacity, bl));
+                    return true;
+                }
+                None => return false,
+            }
+        }
         // The GPU turns the frame as decoded, the container's display rotation folded into the
         // layer's matrix or its effect stage: turning a 4K frame on the CPU is too slow to play (#3467).
         // Deinterlacing reads the picture's planes on the CPU: a picture resident on the device only without it
