@@ -1,7 +1,7 @@
 //! Opt-in native editor backing. A standard session never opens a folder directly.
 use crate::{EngineError, Result, Session};
 use filmcraft_format::project_folder::FolderSnapshot;
-use filmcraft_project::{Project, ProjectView};
+use filmcraft_project::{BinId, Project, ProjectView};
 use serde_json::{Value, json};
 use std::{path::Path, sync::Arc};
 
@@ -85,6 +85,125 @@ impl Session {
         self.loaded_schema = filmcraft_format::SCHEMA_VERSION;
         self.note_recent_project();
         Ok(json!({"path":path,"bytes":saved.bytes,"ms":start.elapsed().as_secs_f64()*1000.0,"backup":null,"folderRevision":saved.revision}))
+    }
+}
+
+mod scope;
+#[cfg(test)]
+mod tests;
+
+pub(crate) fn available(s: &Session) -> std::result::Result<(), String> {
+    s.folder.as_ref().map(|_| ()).ok_or_else(|| "open a local project folder first".into())
+}
+
+fn bin_id(p: &Value, saved: &Project, working: &Project) -> Result<BinId> {
+    let id = BinId(p.get("bin").and_then(Value::as_u64).ok_or_else(|| EngineError::Other("expected a numeric bin id".into()))?);
+    if saved.root.find_bin(id).is_none() && working.root.find_bin(id).is_none() {
+        return Err(EngineError::Other(format!("unknown bin {}", id.0)));
+    }
+    Ok(id)
+}
+
+fn rebased_history(history: &[crate::HistoryStep], saved: &Project, id: BinId, current: &Arc<Project>) -> Result<Vec<crate::HistoryStep>> {
+    let mut result = Vec::new();
+    let mut newer = current.clone();
+    for (label, previous, origin, _) in history.iter().rev() {
+        let rebased = if scope::status(previous, saved).bins.contains(&id) { Arc::new(scope::project_bin(previous, saved, id)?) } else { previous.clone() };
+        if scope::status(&newer, &rebased).dirty() {
+            newer = rebased;
+            result.push((label.clone(), newer.clone(), origin.clone(), None));
+        }
+    }
+    result.reverse();
+    Ok(result)
+}
+
+fn io_error(e: std::io::Error) -> EngineError {
+    EngineError::Other(e.to_string())
+}
+
+impl Session {
+    fn open_folder(&self) -> Result<&OpenFolder> {
+        self.folder.as_deref().ok_or_else(|| EngineError::Other("Open a project folder first".into()))
+    }
+
+    pub(crate) fn bin_status(&mut self, _: &Value) -> Result<Value> {
+        let status = scope::status(&self.open_folder()?.project, &self.project);
+        Ok(json!({"dirtyBins":status.bins,"projectSettingsDirty":status.settings,"unfiledItemsDirty":status.unfiled}))
+    }
+
+    pub(crate) fn refresh_folder_dirty(&mut self) {
+        if let Some(folder) = &self.folder {
+            if self.project.next_id < folder.project.next_id {
+                Arc::make_mut(&mut self.project).next_id = folder.project.next_id;
+            }
+            if !scope::status(&folder.project, &self.project).dirty() {
+                self.saved_revision = self.revision;
+            }
+        }
+    }
+
+    pub(crate) fn save_bin(&mut self, p: &Value) -> Result<Value> {
+        let folder = self.folder.as_mut().ok_or_else(|| EngineError::Other("Open a project folder first".into()))?;
+        let id = bin_id(p, &folder.project, &self.project)?;
+        let partial = Arc::new(scope::project_bin(&folder.project, &self.project, id)?);
+        let remaining = scope::status(&partial, &self.project).dirty();
+        let mut view = folder.view.clone();
+        view.open_sequences.retain(|id| partial.sequence(*id).is_some());
+        view.active_sequence = view.active_sequence.filter(|id| partial.sequence(*id).is_some());
+        view.sequences.retain(|id, _| partial.sequence(*id).is_some());
+        view.playheads.retain(|id, _| partial.sequence(*id).is_some());
+        // Do not publish a partial save while the rest of the edit is unprotected.
+        if remaining
+            && let Some(worker) = &self.persistence
+            && self.prefs.auto_save.recovery_journal
+        {
+            worker.replace_draft(Some(self.project.clone()), self.media.clone(), self.revision, self.path.clone()).map_err(io_error)?;
+        }
+        let saved = folder.snapshot.save(&folder.project, &folder.view, &partial, &view).map_err(io_error)?;
+        folder.project = partial;
+        folder.view = view;
+        if !remaining {
+            self.saved_revision = self.revision;
+        }
+        Ok(json!({"bin":id,"bytes":saved.bytes,"folderRevision":saved.revision}))
+    }
+
+    pub(crate) fn discard_bin(&mut self, p: &Value) -> Result<Value> {
+        let folder = self.open_folder()?;
+        let id = bin_id(p, &folder.project, &self.project)?;
+        if !scope::status(&folder.project, &self.project).bins.contains(&id) {
+            folder.snapshot.while_current(|| Ok(())).map_err(io_error)?;
+            return Ok(json!({"bin":id,"discarded":false,"folderRevision":folder.snapshot.revision()}));
+        }
+        let next = Arc::new(scope::project_bin(&self.project, &folder.project, id)?);
+        let remaining = scope::status(&folder.project, &next).dirty();
+        let rev = folder.snapshot.revision().to_owned();
+        // Validate this revision before interpreting an old undo step against it.
+        let (undo, redo) = folder
+            .snapshot
+            .while_current(|| {
+                let undo = rebased_history(&self.history.undo, &folder.project, id, &next).map_err(|e| std::io::Error::other(e.to_string()))?;
+                let redo = rebased_history(&self.history.redo, &folder.project, id, &next).map_err(|e| std::io::Error::other(e.to_string()))?;
+                if let Some(worker) = &self.persistence {
+                    worker.replace_draft(remaining.then(|| next.clone()), self.media.clone(), self.revision + 1, self.path.clone())?;
+                }
+                Ok((undo, redo))
+            })
+            .map_err(io_error)?;
+        let old = std::mem::replace(&mut self.project, next);
+        self.history.undo = undo;
+        self.history.redo = redo;
+        self.history.merge_key = None;
+        self.note_transcript_changes(&old);
+        self.take_latest_reads();
+        self.fix_media_after_history_change(None, &old);
+        self.fix_state();
+        self.bump();
+        if !remaining {
+            self.saved_revision = self.revision;
+        }
+        Ok(json!({"bin":id,"discarded":true,"folderRevision":rev}))
     }
 }
 

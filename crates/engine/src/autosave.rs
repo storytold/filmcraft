@@ -811,6 +811,8 @@ struct Snapshot {
 enum Msg {
     /// The project has unsaved changes at this revision.
     Dirty(Snapshot),
+    #[cfg(not(target_arch = "wasm32"))]
+    ReplaceDraft(Option<Snapshot>, Sender<io::Result<()>>),
     /// Nothing unsaved (just saved / opened): drop the journal.
     Clean,
     Prefs(AutoSavePrefs),
@@ -981,6 +983,15 @@ impl Persistence {
 
     pub(crate) fn is_running(&self) -> bool {
         !self.failure.reported.load(Ordering::Acquire) && self.thread.as_ref().is_some_and(|t| !t.is_finished())
+    }
+
+    /// A timed-out discard must not take effect later. Wait for the actual publication.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn replace_draft(&self, project: Option<Arc<Project>>, media: Arc<crate::MediaPool>, revision: u64, path: Option<String>) -> io::Result<()> {
+        let (tx, rx) = channel();
+        let snapshot = project.map(|project| Snapshot { project, media, revision, path });
+        self.tx.send(Msg::ReplaceDraft(snapshot, tx)).map_err(|_| io::Error::other(self.stopped_error()))?;
+        rx.recv().map_err(|_| io::Error::other(self.stopped_error()))?
     }
 
     /// Write any pending journal now and return its confirmed revision (`None` when clean).
@@ -1189,6 +1200,11 @@ impl Worker {
                     self.last_change = now;
                     self.latest = Some(s);
                 }
+                #[cfg(not(target_arch = "wasm32"))]
+                Some(Msg::ReplaceDraft(snapshot, reply)) => {
+                    let result = self.replace_draft(snapshot);
+                    let _ = reply.send(result);
+                }
                 Some(Msg::Clean) => {
                     self.latest = None;
                     self.first_pending = None;
@@ -1214,7 +1230,7 @@ impl Worker {
                         None => Ok(None),
                         Some(_) if !self.prefs.recovery_journal => Err("recovery journal is disabled".to_string()),
                         Some(s) if s.revision == self.journaled => Ok(Some(self.journaled)),
-                        Some(_) => self.write_journal().map(Some),
+                        Some(_) => self.write_journal(false).map(Some),
                     };
                     let _ = ack.send(result);
                 }
@@ -1224,7 +1240,7 @@ impl Worker {
             let now = Instant::now();
             if self.journal_due().is_some_and(|d| d <= now) {
                 // The worker reports write failures through its event channel.
-                let _ = self.write_journal();
+                let _ = self.write_journal(false);
             }
             if self.prefs.enabled && self.next_autosave <= now {
                 if self.latest.as_ref().is_some_and(|s| s.revision != self.autosaved) {
@@ -1240,7 +1256,7 @@ impl Worker {
         let _ = self.events.send(WorkerEvent::Error(e));
     }
 
-    fn write_journal(&mut self) -> Result<u64, String> {
+    fn write_journal(&mut self, decision: bool) -> Result<u64, String> {
         let Some(s) = &self.latest else { return Err("no unsaved recovery state to write".into()) };
         let unix = unix_now();
         let mut meta = self.meta.clone();
@@ -1276,7 +1292,16 @@ impl Worker {
         })()
         .and_then(|bytes| {
             meta.bytes = bytes;
-            filmcraft_format::atomic_write(&self.session_dir.join(META), &serde_json::to_vec_pretty(&meta)?)?;
+            let metadata =
+                serde_json::to_vec_pretty(&meta).map_err(io::Error::other).and_then(|b| filmcraft_format::atomic_write(&self.session_dir.join(META), &b));
+            if let Err(e) = metadata {
+                // The durable checkpoint already reflects the bin decision. Reporting a
+                // rollback here would bring a discarded edit back after the next change.
+                if !decision {
+                    return Err(e);
+                }
+                self.error(format!("Bin decision saved, but recovery details were not updated: {e}"));
+            }
             Ok(bytes)
         });
         let write_ms = start.elapsed().as_secs_f64() * 1000.0 - serialize_ms;
@@ -1299,6 +1324,26 @@ impl Worker {
                 Err(message)
             }
         }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn replace_draft(&mut self, snapshot: Option<Snapshot>) -> io::Result<()> {
+        if snapshot.is_none() || !self.prefs.recovery_journal {
+            match fs::remove_file(self.session_dir.join(SNAPSHOT)) {
+                Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+                _ => {}
+            }
+            self.latest = snapshot;
+            self.first_pending = None;
+            self.clear_journal();
+            return Ok(());
+        }
+        let previous = std::mem::replace(&mut self.latest, snapshot);
+        if let Err(e) = self.write_journal(true) {
+            self.latest = previous;
+            return Err(io::Error::other(e));
+        }
+        Ok(())
     }
 
     fn clear_journal(&mut self) {
