@@ -325,7 +325,9 @@ fn builtin_sets(catalog: &[CommandDef], platform: Platform) -> Vec<(&'static str
             // deletion key and the Timeline's track-height shortcuts. Assign only in
             // the Timeline so Script's Clear and the bare zoom keys still work.
             if name == RESOLVE_PRESET && panel == "Timeline" {
-                let _ = km.assign(&CommandRef::new(id), b, Policy::Steal);
+                if let Err(error) = km.assign(&CommandRef::new(id), b, Policy::Steal) {
+                    log::warn!("keyboard preset {name} could not assign {keys} to {id} in {panel}: {error}");
+                }
                 continue;
             }
             match grouped.iter_mut().find(|g| g.0 == id) {

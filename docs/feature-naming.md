@@ -47,6 +47,8 @@ them, and their old/new-name aliases are gone because the label is the name agai
 On 2026-12-14 we chose **Edit (A B T, F9 F10)** for the preset based on
 [the Edit page shortcuts](https://documents.blackmagicdesign.com/UserManuals/DaVinci-Resolve-20-Editors-Guide.pdf).
 The label uses the existing Edit menu term and the tool and source edit keys themselves.
+The Timeline deletion keys follow the [Resolve 21.1 Reference Manual, chapter 43, pp. 909–910](https://documents.blackmagicdesign.com/UserManuals/DaVinciResolveReferenceManual.pdf#page=909)
+as agreed in [#6107](https://github.com/storytold/filmcraft/issues/6107#resolve-edit-page-decision).
 The [keyboard guide](keyboard.md) explains compatibility and differences.
 
 ## Remaining validation gates

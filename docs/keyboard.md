@@ -41,7 +41,8 @@ before switching. Choose **FilmCraft Default** to restore the usual shortcuts.
 T selects FilmCraft's Ripple Edit tool. Roll, Slip and Slide remain separate tools.
 The two deletion shortcuts above apply when the Timeline has focus. See the
 [agreed key mapping](https://github.com/storytold/filmcraft/issues/6090#issuecomment-7685393612)
-and “Resolve Edit page decision” in [#6107](https://github.com/storytold/filmcraft/issues/6107).
+and the [Edit page decision in #6107](https://github.com/storytold/filmcraft/issues/6107#resolve-edit-page-decision),
+which follows the [DaVinci Resolve 21.1 Reference Manual, chapter 43, pp. 909–910](https://documents.blackmagicdesign.com/UserManuals/DaVinciResolveReferenceManual.pdf#page=909).
 Other panels keep their own shortcuts. Undo restores the clips and their positions.
 On keyboards that use the function row for system controls, you may need Fn for F9 and F10.
 
