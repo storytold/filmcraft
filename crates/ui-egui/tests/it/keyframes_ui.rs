@@ -161,6 +161,33 @@ fn select_all_in_effect_controls_selects_its_keyframes_not_the_clips() {
     assert!(d.ok("ui.inspect", json!({}))["selection"].as_array().map_or(0, Vec::len) > clips.as_array().map_or(0, Vec::len));
 }
 
+/// #5979: the forward Delete key is also Project ▸ Clear, application-wide. In 0.21.1, Delete with
+/// Effect Controls focused ran that Clear, removing the sequence still selected in the Project panel
+/// instead of the keyframes. Delete and Backspace in Effect Controls leave the Project panel's items alone.
+#[test]
+fn delete_in_effect_controls_keeps_the_sequence_selected_in_project() {
+    let (mut d, clip) = Driver::demo();
+    three_keyframes_first_easing_in(&mut d, &clip);
+    let seq = d.harness.state().session.state.active_sequence.unwrap();
+    d.exec("project.select", json!({"items": [seq.0]}));
+    d.ok("ui.set", json!({"focused": "EffectControls"}));
+    d.ok("ui.key", json!({"key": "Cmd+A"}));
+    d.frames(2);
+    assert!(d.harness.state().session.state.project_selection.contains(&seq), "the sequence is still selected in Project");
+    for key in ["Delete", "Backspace"] {
+        d.ok("ui.key", json!({"key": key}));
+        d.frames(2);
+        let s = &d.harness.state().session;
+        assert!(s.project.item(seq).is_some(), "{key} in Effect Controls removed the sequence selected in Project");
+        assert_eq!(s.state.active_sequence, Some(seq), "{key} in Effect Controls closed the open sequence");
+    }
+    // The same key with the Project panel focused is its Clear, so the Delete press above reached the keymap.
+    d.ok("ui.set", json!({"focused": "Project"}));
+    d.ok("ui.key", json!({"key": "Delete"}));
+    d.frames(2);
+    assert!(d.harness.state().session.project.item(seq).is_none(), "Delete in the Project panel clears the selected sequence");
+}
+
 fn lane_keys(d: &mut Driver, clip: &Clip, specs: &[(&str, f64)]) -> Vec<filmcraft_ui_egui::state::KeyframeRef> {
     specs
         .iter()
