@@ -25,7 +25,10 @@ struct Crossing {
 
 impl Driver {
     fn demo() -> Self {
-        let session = demo_session();
+        Self::with_session(demo_session())
+    }
+
+    fn with_session(session: filmcraft_engine::Session) -> Self {
         let (tx, rx) = channel();
         let app = FilmcraftApp::new(session, &egui::Context::default()).with_control(rx);
         let snapshots = std::env::var_os("FILMCRAFT_UI_SNAPSHOT_DIR").map(std::path::PathBuf::from);
@@ -232,6 +235,43 @@ fn set_transition_duration_and_alignment_menu() {
     // Reverse
     d.click("effectControls.transition.reverse");
     assert_eq!(d.transition(c.id).unwrap()["reverse"], json!(true));
+}
+
+/// Fractional seeds in old projects must still identify the same pattern until deliberately edited.
+#[test]
+fn both_transition_editors_show_the_rendered_seed_and_commit_whole_numbers() {
+    use filmcraft_engine::project::{EffectKind, ParamValue, vtransition::find_transition};
+    let mut session = demo_session();
+    let seq = std::sync::Arc::make_mut(&mut session.project).sequence_mut(session.state.active_sequence.unwrap()).unwrap();
+    let tr = seq.video_tracks.iter_mut().flat_map(|t| &mut t.transitions).find(|t| t.from.is_some() && t.to.is_some()).unwrap();
+    let id = tr.id.0;
+    tr.effect = find_transition("Chaos", EffectKind::VideoTransition).unwrap().instance();
+    tr.effect.param_mut("seed").unwrap().value = ParamValue::Float(9.9);
+    let mut d = Driver::with_session(session);
+    let tid = format!("timeline.transition.{id}");
+    d.click(&tid);
+    let field = "effectControls.transition.param.seed";
+    assert_eq!(d.value(field).unwrap().trim(), "9");
+    assert_eq!(d.transition(id).unwrap()["params"]["seed"], json!({"Float": 9.9}));
+    for (key, typed, want) in [(field, "9.5", 10.0), ("timeline.transitionSettings.param.seed", "3.9", 4.0)] {
+        if key != field {
+            d.ok("ui.click", json!({"id":tid,"button":"right"}));
+            d.frames(4);
+        }
+        d.click(key);
+        d.ok("ui.key", json!({"key": "Ctrl+A"}));
+        d.frames(2);
+        d.ok("ui.type", json!({"text": typed}));
+        d.frames(2);
+        d.ok("ui.key", json!({"key": "Enter"}));
+        d.frames(4);
+        assert_eq!(d.transition(id).unwrap()["params"]["seed"], json!({"Float": want}));
+    }
+    d.exec("edit.undo", json!({}));
+    d.exec("edit.undo", json!({}));
+    d.frames(4);
+    assert_eq!(d.value(field).unwrap().trim(), "9");
+    assert_eq!(d.transition(id).unwrap()["params"]["seed"], json!({"Float": 9.9}));
 }
 
 /// A transition's own settings are in Effect Controls and change it (Push: Direction, Motion Blur).
