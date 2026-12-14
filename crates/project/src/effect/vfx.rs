@@ -71,10 +71,10 @@ pub fn auto_point(effect: &str, param: &str) -> Option<(f64, f64)> {
         ("checkerboard", "anchor") => (0.0, 0.0),
         ("write_on", "brush") => (0.5, 0.5),
         ("volumetric_rays", "center") => (0.5, 0.25),
-        ("four_color_gradient", "p1") => (0.25, 0.25),
-        ("four_color_gradient", "p2") => (0.75, 0.25),
-        ("four_color_gradient", "p3") => (0.25, 0.75),
-        ("four_color_gradient", "p4") => (0.75, 0.75),
+        ("four_color_gradient", "p1") => (0.1, 0.1),
+        ("four_color_gradient", "p2") => (0.9, 0.1),
+        ("four_color_gradient", "p3") => (0.1, 0.9),
+        ("four_color_gradient", "p4") => (0.9, 0.9),
         _ => return None,
     })
 }
@@ -333,8 +333,8 @@ pub(super) fn defs() -> Vec<EffectDef> {
             vec![
                 ch("shape", "Shape", &["Circle", "Square"], 0),
                 pt("center", "Center", f64::NAN, f64::NAN),
-                fs("magnification", "Magnification", 200.0, (100.0, 600.0), (100.0, 600.0), "", 1),
-                px("size", "Size", 100.0, 4000.0, 600.0),
+                fs("magnification", "Magnification", 150.0, (100.0, 600.0), (100.0, 600.0), "", 1),
+                px("size", "Size", 270.0, 4000.0, 600.0),
                 px("feather", "Feather", 0.0, 1000.0, 200.0),
                 pct("opacity", "Opacity", 100.0),
                 ch("mode", "Blending Mode", SIMPLE_BLEND, 0),
@@ -402,9 +402,9 @@ pub(super) fn defs() -> Vec<EffectDef> {
             GENERATE,
             vec![
                 pt("start", "Gradient Start", f64::NAN, f64::NAN),
-                col("start_color", "Start Color", [0.0, 0.0, 0.0, 1.0]),
+                col("start_color", "Start Color", [1.0, 1.0, 1.0, 1.0]),
                 pt("end", "Gradient End", f64::NAN, f64::NAN),
-                col("end_color", "End Color", [1.0, 1.0, 1.0, 1.0]),
+                col("end_color", "End Color", [0.0, 0.0, 0.0, 1.0]),
                 ch("shape", "Gradient Shape", &["Linear", "Radial", "Reflected", "Diamond"], 0),
                 pct("scatter", "Gradient Scatter", 0.0),
                 pct("midpoint", "Midpoint", 50.0),
@@ -1306,11 +1306,11 @@ mod tests {
     }
 
     #[test]
-    fn four_color_gradient_points_resolve_to_the_quarter_positions() {
+    fn four_color_gradient_points_resolve_to_the_inner_tenth_positions() {
         let mut e = find_effect("four_color_gradient").unwrap().instance();
         crate::resolve_auto_points(&mut e, (1920, 1080), (1920, 1080));
         let v = |k: &str| e.param(k).unwrap().value.as_vec2().unwrap();
-        for (k, x, y) in [("p1", 480.0, 270.0), ("p2", 1440.0, 270.0), ("p3", 480.0, 810.0), ("p4", 1440.0, 810.0)] {
+        for (k, x, y) in [("p1", 192.0, 108.0), ("p2", 1728.0, 108.0), ("p3", 192.0, 972.0), ("p4", 1728.0, 972.0)] {
             assert_eq!((v(k).x, v(k).y), (x, y), "{k}");
         }
     }

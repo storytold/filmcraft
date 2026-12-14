@@ -372,7 +372,10 @@ fn corner_pin_maps_corners() {
 #[test]
 fn magnify_and_spherize_enlarge_the_centre() {
     let img = picture(60, 60);
-    let o = run("magnify", &inst("magnify"), &img, &cx());
+    let mut e = inst("magnify");
+    setf(&mut e, "magnification", 200.0);
+    setf(&mut e, "size", 100.0);
+    let o = run("magnify", &e, &img, &cx());
     // 200 %: the pixel 10 px right of centre shows the source 5 px right of centre
     let a = o.get(40, 30);
     let b = img.sample_bilinear(35.25, 30.5);
@@ -655,6 +658,8 @@ fn generators_known_values() {
     let mut e = inst("gradient");
     set(&mut e, "start", ParamValue::Vec2(Vec2::new(20.0, 0.0)));
     set(&mut e, "end", ParamValue::Vec2(Vec2::new(20.0, 20.0)));
+    set(&mut e, "start_color", ParamValue::Color([0.0, 0.0, 0.0, 1.0]));
+    set(&mut e, "end_color", ParamValue::Color([1.0, 1.0, 1.0, 1.0]));
     let o = run("gradient", &e, &img, &cx());
     assert!(enc_px(&o, 20, 0)[0] < 0.05 && enc_px(&o, 20, 19)[0] > 0.95 && close(enc_px(&o, 20, 10)[0], 0.525, 0.03));
     // Checkerboard: alternating cells
