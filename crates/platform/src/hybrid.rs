@@ -58,6 +58,10 @@ pub struct HybridDecoder {
     /// The snapshot taken at the most recent CRA boundary, promoted to `seed_sets` when
     /// a later CRA prunes the log up to that boundary.
     cra_seed_sets: Vec<Vec<u8>>,
+    /// A flush on a backend that reloads its headers happened and no sample has been
+    /// decoded since: the next remembered sample carries a reload marker in the log
+    /// (see `remember`), unless it restarts the log itself.
+    reload_pending: bool,
     /// Fall back instead of accepting an in-band SPS whose reorder depth exceeds the
     /// configured one (backends that emit in decoding order and pace release by the
     /// configured depth, such as VideoToolbox).
@@ -89,6 +93,7 @@ impl HybridDecoder {
             active_sets: Vec::new(),
             seed_sets: Vec::new(),
             cra_seed_sets: Vec::new(),
+            reload_pending: false,
             guard_reorder: false,
         }
     }
@@ -119,6 +124,17 @@ impl HybridDecoder {
     }
 
     fn remember(&mut self, sample: &[u8], pts: i64) {
+        // A header reload at the last flush takes effect with the first sample decoded
+        // after it (the backend prepends/restores the configured sets for that sample,
+        // entered whether the backend then accepts the sample or not). Record it in
+        // the replay log at that sample — unless the sample itself restarts the log,
+        // where the boundary snapshot (taken from the active sets the flush cleared)
+        // already says "configured" — so a software replay switches back to the
+        // configured sets at exactly the sample hardware did, even when the log
+        // retains samples from before the flush (a CRA restart). The marker is an
+        // empty sample; real samples are never empty (they carry length prefixes).
+        let reload = std::mem::take(&mut self.reload_pending);
+        let mut restarted = false;
         if self.info.is_irap(sample) {
             // An HEVC CRA keeps the previous restart point: replaying from the CRA itself would
             // treat it as a first picture and drop its RASL pictures, which the hardware decodes.
@@ -135,6 +151,7 @@ impl HybridDecoder {
                     self.cra_seed_sets = self.active_sets.clone();
                 }
                 _ => {
+                    restarted = true;
                     self.log = Some(Vec::new());
                     self.log_bytes = 0;
                     // Snapshot the sets active at this restart point (this sample's own
@@ -146,6 +163,9 @@ impl HybridDecoder {
             self.last_irap = self.log.as_ref().map_or(0, Vec::len);
         }
         let Some(log) = self.log.as_mut() else { return };
+        if reload && !restarted {
+            log.push((Vec::new(), pts));
+        }
         self.log_bytes = self.log_bytes.saturating_add(sample.len());
         if log.len() >= LOG_MAX_SAMPLES || self.log_bytes > LOG_MAX_BYTES {
             self.log = None;
@@ -237,6 +257,22 @@ impl HybridDecoder {
         Some(seed)
     }
 
+    /// A length-prefixed sample carrying only the configured (sample-entry) parameter
+    /// sets: fed to the software decoder at a header-reload marker in the replay log,
+    /// where hardware switched back to the configured sets at a backend flush.
+    fn configured_seed(&self) -> Option<Vec<u8>> {
+        let StreamInfo::Nal(info) = &self.info else { return None };
+        if info.parameter_sets.is_empty() || !(1..=4).contains(&info.length_size) {
+            return None;
+        }
+        let mut seed = Vec::new();
+        for set in &info.parameter_sets {
+            seed.extend_from_slice(&(set.len() as u32).to_be_bytes()[4 - info.length_size..]);
+            seed.extend_from_slice(set);
+        }
+        Some(seed)
+    }
+
     /// Software output after a fallback: pictures already returned are dropped, carried hardware
     /// pictures are merged in presentation order (a software picture replaces the carried one with
     /// the same pts).
@@ -309,6 +345,20 @@ impl HybridDecoder {
         let mut rejected = None;
         let last = log.len().saturating_sub(1);
         for (i, (s, p)) in log.iter().enumerate() {
+            if s.is_empty() {
+                // Header-reload marker (`remember`): hardware restarted from the
+                // configured sets at the next sample; switch the software decoder
+                // back to them before decoding it.
+                if let Some(seed) = self.configured_seed()
+                    && let Some(sw) = self.sw.as_mut()
+                {
+                    match sw.decode(&seed, *p) {
+                        Ok(out) => Self::retain_replay(&mut frames, out)?,
+                        Err(e) => log::warn!("reloading the configured parameter sets during fallback replay: {e}"),
+                    }
+                }
+                continue;
+            }
             let Some(sw) = self.sw.as_mut() else { break };
             match sw.decode(s, *p) {
                 Ok(out) => Self::retain_replay(&mut frames, out)?,
@@ -384,12 +434,15 @@ impl VideoDecoder for HybridDecoder {
         if let Some(hw) = self.hw.as_mut() {
             // A backend whose flush reloads the configured parameter sets (NVDEC, Media
             // Foundation) forgets the sets it adopted in band at the flush; the tracker
-            // drops them too, so the next restart point snapshots the configured sets,
-            // like a fresh decoder's.
+            // drops its *active* sets too, so the next restart point snapshots the
+            // configured sets, like a fresh decoder's. The seed snapshots stay: the
+            // replay log still starts at the last restart point, and a fallback from
+            // it must seed with the sets hardware used there. The reload itself is
+            // recorded in the log with the next sample (`remember`), so a replay that
+            // retains pre-flush samples switches sets at the same boundary hardware did.
             if hw.flush_reloads_headers() {
                 self.active_sets.clear();
-                self.seed_sets.clear();
-                self.cra_seed_sets.clear();
+                self.reload_pending = true;
             }
             let out = hw.flush();
             filmcraft_codecs::hw::note_hw_frames(out.len());
@@ -427,6 +480,7 @@ impl VideoDecoder for HybridDecoder {
         self.active_sets.clear();
         self.seed_sets.clear();
         self.cra_seed_sets.clear();
+        self.reload_pending = false;
     }
 
     fn name(&self) -> &str {
