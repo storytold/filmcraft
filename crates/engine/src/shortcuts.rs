@@ -321,6 +321,13 @@ fn builtin_sets(catalog: &[CommandDef], platform: Platform) -> Vec<(&'static str
                 continue;
             }
             let Some(b) = binding(keys, panel_opt(panel)) else { continue };
+            // The runtime also tries the other deletion key, preferring panel bindings.
+            // Bind both at the same scope without replacing Clear in Script or the
+            // application-wide Backspace and Shift+Delete bindings.
+            if name == RESOLVE_PRESET && matches!(id, "edit.clear" | "edit.rippleDelete") {
+                let _ = km.assign(&CommandRef::new(id), b, Policy::Steal);
+                continue;
+            }
             match grouped.iter_mut().find(|g| g.0 == id) {
                 Some(g) => {
                     if !g.1.contains(&b) {

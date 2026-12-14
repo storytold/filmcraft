@@ -407,9 +407,10 @@ pub const FINAL_CUT: &[Entry] = &[
     ("sequence.renderInToOut", "Ctrl+Shift+R", ""),
 ];
 
-/// Edit page shortcuts for editors coming from DaVinci Resolve (#4957). T uses FilmCraft's
-/// ripple tool. Keep the default panel-specific deletion bindings until #6090 settles them.
+/// Edit page shortcuts for editors coming from DaVinci Resolve (#4957). T uses FilmCraft's ripple tool.
 pub const RESOLVE: &[Entry] = &[
+    ("edit.clear", "Backspace", "Timeline"),
+    ("edit.rippleDelete", "Delete", "Timeline"),
     ("tool.selection", "A", ""),
     ("tool.razor", "B", ""),
     ("tool.ripple", "T", ""),

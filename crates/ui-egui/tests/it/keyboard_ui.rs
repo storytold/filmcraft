@@ -106,6 +106,28 @@ fn edit_preset_routes_tools_after_frontend_registration() {
     assert_eq!(d.app().ui.tool, Tool::Ripple);
 }
 
+#[test]
+fn edit_preset_routes_timeline_delete_keys_and_undo() {
+    let mut d = Driver::new();
+    d.exec("shortcuts.loadPreset", json!({"name":filmcraft_engine::shortcuts::RESOLVE_PRESET}));
+    d.exec("file.newSequence", json!({"fps":25,"video":1,"audio":0}));
+    let item = d.exec("file.newColorMatte", json!({"seconds":1,"color":"#408080"}))["item"].clone();
+    for second in 0..3 {
+        d.exec("timeline.place", json!({"item":item,"track":"V1","seconds":second}));
+    }
+    let clips = |d: &Driver| d.app().session.active_sequence().unwrap().video_tracks[0].items.iter().map(|c| (c.id.0, c.start)).collect::<Vec<_>>();
+    let before = clips(&d);
+    assert_eq!(before.len(), 3);
+    for (key, last) in [("Backspace", before[2].1), ("Delete", before[1].1)] {
+        d.exec("timeline.select", json!({"clips":[before[1].0]}));
+        d.focus("Timeline");
+        d.key(key);
+        assert_eq!(clips(&d), [before[0], (before[2].0, last)], "{key}");
+        d.key("Cmd+Z");
+        assert_eq!(clips(&d), before);
+    }
+}
+
 /// Picks `path` through the open Keyboard Shortcuts dialog's Import: the item opens the host's file pick, which
 /// `ui.pick` answers. The Import item has no documented id, so it is found by its label.
 fn import_through_the_dialog(d: &mut Driver, path: &std::path::Path) {

@@ -34,9 +34,13 @@ before switching. Choose **FilmCraft Default** to restore the usual shortcuts.
 | Clear In, Out, both | Alt+I, Alt+O, Alt+X | Option+I, Option+O, Option+X |
 | Trim backward, forward | Comma, period | Comma, period |
 | Toggle snapping, fit sequence | N, Shift+Z | N, Shift+Z |
+| Clear selected Timeline clips and leave a gap | Backspace | Delete (⌫) |
+| Ripple delete selected Timeline clips and close the gap | Delete | Forward Delete (⌦) or Fn+Delete |
 
 T selects FilmCraft's Ripple Edit tool. Roll, Slip and Slide remain separate tools.
-The default Delete and Backspace shortcuts still depend on the focused panel.
+The two deletion shortcuts above apply when the Timeline has focus, following the
+[Edit page decision](https://github.com/storytold/filmcraft/issues/6107#resolve-edit-page-decision).
+Other panels keep their own shortcuts. Undo restores the clips and their positions.
 On keyboards that use the function row for system controls, you may need Fn for F9 and F10.
 
 ## Keyboard-only commands (M3.12)
