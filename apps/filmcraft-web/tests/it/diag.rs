@@ -1,10 +1,11 @@
-//! Native tests for the pure diagnostics helpers (the crate itself is wasm32-only): the web
+//! The pure diagnostics helpers, run natively (the crate itself is wasm32-only): the web
 //! diagnostics never repeat a user file name, a virtual path or a browser exception message, while
 //! keeping the operation, the offset and a safe error name.
-#[path = "../src/diag.rs"]
-mod diag;
 
-use diag::{bounded_label, io_failure, js_failure};
+#[path = "../../src/diag.rs"]
+mod rules;
+
+use rules::{bounded_label, io_failure, js_failure};
 
 #[test]
 fn error_labels_are_bounded() {

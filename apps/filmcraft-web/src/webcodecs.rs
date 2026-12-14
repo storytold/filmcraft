@@ -335,7 +335,13 @@ fn to_rgba(frame: &JsValue) -> Option<VideoFrame> {
             log::debug!("{}", crate::fs::js_failure("WebCodecs frame readback", &e));
             return None;
         }
-        let img = ctx.get_image_data(0.0, 0.0, w as f64, h as f64).ok()?;
+        let img = match ctx.get_image_data(0.0, 0.0, w as f64, h as f64) {
+            Ok(img) => img,
+            Err(e) => {
+                log::debug!("{}", crate::fs::js_failure("WebCodecs frame pixel read", &e));
+                return None;
+            }
+        };
         Some(VideoFrame::rgba8(w, h, img.data().0))
     })
 }

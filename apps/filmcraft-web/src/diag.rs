@@ -1,6 +1,6 @@
 //! Pure helpers that keep user file names, storage paths and browser exception messages out of
 //! emitted diagnostics: a message names the operation (and an offset where it helps) and a bounded
-//! error category. No browser types, so `tests/diag.rs` runs them natively.
+//! error category. No browser types, so `tests/it/diag.rs` runs them natively.
 
 /// A JS error's `name` when it is a short identifier ending in `Error` (a `DOMException` name such
 /// as `QuotaExceededError`, or a built-in such as `TypeError`), else a fixed label.
