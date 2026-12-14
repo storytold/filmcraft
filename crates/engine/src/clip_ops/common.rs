@@ -117,7 +117,7 @@ pub(crate) fn collapse_history(s: &mut Session, n0: usize, label: &str) {
     if s.history.undo.len() > n0 {
         let (first, origin) = (s.history.undo[n0].1.clone(), s.history.undo[n0].2.clone());
         s.history.undo.truncate(n0);
-        s.history.undo.push((label.to_string(), first, origin));
+        s.history.undo.push((label.to_string(), first, origin, None));
     }
 }
 

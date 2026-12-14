@@ -67,17 +67,29 @@ fn prepare_picture(app: &mut FilmcraftApp, ctx: &egui::Context, which: Which, mv
     // Frames render at the resolution's fraction of the frame size, and the monitor scales them to
     // fit. Capping at the on-screen size made Full, 1/2 and often 1/4 render the same frame on a
     // small monitor, so the setting did nothing (#1420).
-    let scale = quantize_scale(res.scale());
     let frame = rate.frame_at(time);
     let rev = match target {
         Target::Item(i) => app.item_revision(i),
-        _ => app.session.revision,
+        _ => app.session.render_revision(),
     };
-    let size_key = (scale * 1000.0) as u32;
     let channel = display.is_channel();
     // the GPU compositor's output is opaque, so the Transparency Grid takes the CPU frames
     let grid = mv.transparency_grid && !channel;
-    let use_gpu = which == Which::Program && app.gpu.is_some() && !channel && !grid && !crate::panels::menu_commands::software_renderer(app);
+    let use_gpu = monitor_view::uses_gpu_compositor(app, which, mv);
+    let res = monitor_view::compositor_resolution(res, use_gpu);
+    // A timeline scrub stops the clock. Track only drags that change the
+    // requested picture, leaving unrelated pointer gestures at paused quality.
+    let dragging = !playing && ctx.input(|i| i.pointer.primary_down() && i.pointer.is_decidedly_dragging());
+    let rt = runtime_mut(app, which);
+    let previous = rt.last_picture.replace((frame, rev));
+    rt.editing_picture = dragging && (rt.editing_picture || previous.is_some_and(|last| last != (frame, rev)));
+    let editing = rt.editing_picture;
+    let auto = res == crate::state::PlaybackRes::Auto && !mv.high_quality;
+    let meter = if which == Which::Program { &mut app.playback.meter } else { &mut app.source_playback.clock.meter };
+    let pressure = editing || (auto && playing && mv.cpu_preview == craft_preview_policy::Mode::Adaptive && meter.adaptive_pressure());
+    let limit = mv.cpu_preview.scale_limit(auto, playing || editing, pressure);
+    let scale = quantize_scale(res.scale().min(limit as f32));
+    let size_key = (scale * 1000.0) as u32;
     // render previews are opaque, so the grid and Display Mode ▸ Alpha take live renders
     let live = grid || display == DisplayMode::Alpha;
     let cpu_target = target;
@@ -93,7 +105,11 @@ fn prepare_picture(app: &mut FilmcraftApp, ctx: &egui::Context, which: Which, mv
         (_, t) => t,
     };
     // Draft decoding (opt-in): only while playing at 1/2 resolution or lower.
-    let draft = crate::frames::draft_playback(playing, scale, app.session.prefs.playback.draft_decode);
+    let draft = crate::frames::draft_playback(
+        playing,
+        scale,
+        app.session.prefs.playback.draft_decode && (use_gpu || mv.cpu_preview != craft_preview_policy::Mode::Accuracy),
+    );
     let key = FrameKey { target, frame, size: size_key, revision: rev, draft };
     let project = app.session.project.clone();
     let speed = if which == Which::Program { app.playback.speed } else { app.source_playback.clock.speed };
@@ -104,6 +120,9 @@ fn prepare_picture(app: &mut FilmcraftApp, ctx: &egui::Context, which: Which, mv
         app.frames.schedule_playback(key, rate, scale, &project, speed, preroll);
         if preroll {
             app.playback.preroll_ready = app.frames.preroll_ready(key, app.playback.speed, rate.frame_at(duration) - 1);
+            if app.playback.preroll_ready {
+                ctx.request_repaint();
+            }
         }
     } else {
         app.frames.request(key, rate.tick_of(frame), scale, &project, 0);

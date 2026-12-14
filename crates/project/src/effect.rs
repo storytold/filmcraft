@@ -206,8 +206,17 @@ impl EffectInstance {
     pub fn param_mut(&mut self, id: &str) -> Option<&mut Param> {
         self.params.get_mut(id)
     }
+    /// Values for fields absent from a saved instance. Older Flicker transitions
+    /// sampled every frame and used only the shot chosen by the pattern.
+    pub fn missing_value<'a>(&self, pd: &'a ParamDef) -> &'a ParamValue {
+        match (self.effect.as_str(), pd.id) {
+            ("flicker", "hold_frames") => &ParamValue::Float(1.0),
+            ("flicker", "blend") => &ParamValue::Float(100.0),
+            _ => &pd.default,
+        }
+    }
     pub fn f64_at(&self, id: &str, t: filmcraft_time::Tick) -> f64 {
-        self.params.get(id).map(|p| p.f64_at(t)).or_else(|| self.def().and_then(|d| d.param(id)).and_then(|p| p.default.as_f64())).unwrap_or(0.0)
+        self.params.get(id).map(|p| p.f64_at(t)).or_else(|| self.def().and_then(|d| d.param(id)).and_then(|p| self.missing_value(p).as_f64())).unwrap_or(0.0)
     }
     pub fn vec2_at(&self, id: &str, t: filmcraft_time::Tick) -> Vec2 {
         self.params.get(id).map(|p| p.vec2_at(t)).unwrap_or_default()
@@ -798,7 +807,6 @@ fn build_effects() -> Vec<EffectDef> {
                 grp(f("pedestal", "Pedestal", 10.0, 0.0, 100.0, ""), "Matte Generation"),
                 grp(f("choke", "Choke", 0.0, 0.0, 100.0, ""), "Matte Cleanup"),
                 grp(f("soften", "Soften", 0.0, 0.0, 100.0, ""), "Matte Cleanup"),
-                grp(f("spill", "Spill", 50.0, 0.0, 100.0, ""), "Spill Suppression"),
             ],
         ),
         video(
