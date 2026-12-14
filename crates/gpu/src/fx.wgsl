@@ -731,6 +731,9 @@ fn pixel(op: u32, p: vec2<i32>) -> vec4<f32> {
         case OP_SHADOW_OVER: {
             let sh = ld(p);
             let orig = textureLoad(aux, p, 0);
+            if orig.a <= 0.0 {
+                return sh;
+            }
             let inv = 1.0 - orig.a;
             return vec4(orig.rgb + sh.rgb * inv, orig.a + sh.a * inv);
         }

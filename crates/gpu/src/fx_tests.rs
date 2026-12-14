@@ -562,6 +562,10 @@ fn gpu_effect_chains_match_cpu() {
     let frame = VideoFrame::rgba_f32(w, h, px.clone());
     let chains: Vec<Vec<EffectInstance>> = vec![
         vec![
+            effect("unsharp_mask", &[("amount", fl(200.0)), ("radius", fl(3.0))]),
+            effect("drop_shadow", &[("opacity", fl(75.0)), ("direction", fl(135.0)), ("distance", fl(8.0)), ("softness", fl(8.0))]),
+        ],
+        vec![
             effect("brightness_contrast", &[("brightness", fl(20.0)), ("contrast", fl(30.0))]),
             effect("gaussian_blur", &[("blurriness", fl(8.0))]),
             effect("tint", &[("amount", fl(50.0))]),
