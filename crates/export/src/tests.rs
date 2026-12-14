@@ -275,6 +275,31 @@ fn mp4_and_mov_export_only_requested_chapters_inside_the_range() {
         let want = if include_chapters { expected.as_slice() } else { &[] };
         assert_eq!(movie.read_chapters(bytes.as_slice()).unwrap(), want, "{name}");
     }
+
+    // A one-frame 24 fps movie lasts 41 ms: the writer drops a chapter starting at or after that, so
+    // the 41.2 ms marker (41 ms once floored to the movie timescale) must be reported, the 40 ms one not.
+    let one_frame = Some(TimeRange::from_bounds(Tick::ZERO, rate.tick_of(1)));
+    for (start, kept) in [(TICKS_PER_SECOND * 40 / 1000, true), (TICKS_PER_SECOND * 412 / 10_000, false)] {
+        let mut marker = chapter(1, 0, "Late", MarkerKind::Chapter);
+        marker.start = Tick(start);
+        let mut project = project.as_ref().clone();
+        project.sequence_mut(seq).unwrap().markers = vec![marker];
+        let path = tmp(&format!("one-frame-{start}.mov"));
+        let settings = ExportSettings {
+            format: Format::Mjpeg,
+            path: path.clone(),
+            multiplexer: Multiplexer::Mov,
+            range: one_frame,
+            include_audio: false,
+            ..Default::default()
+        };
+        let report = export(&Arc::new(project), seq, &settings, &sources, &Progress::default()).unwrap();
+        let bytes = std::fs::read(path).unwrap();
+        let movie = filmcraft_isobmff::open(bytes.as_slice()).unwrap();
+        assert_eq!(movie.duration, 41, "{start}");
+        assert_eq!(movie.read_chapters(bytes.as_slice()).unwrap().len(), usize::from(kept), "{start}");
+        assert_eq!(report.warnings.iter().any(|w| w.starts_with("Chapter markers")), !kept, "{start}");
+    }
 }
 
 /// ProRes 4444 / 4444 XQ export (#342): 4:4:4 frames under the `ap4h` / `ap4x` codes, and with

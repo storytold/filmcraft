@@ -79,6 +79,9 @@ use crate::{
     Result, Stage, VideoEncoder, audio_factories, export_range, frame_span, note_stage, take_hw_encode_decline, timed, video_factories,
 };
 
+/// The report line for chapter markers the MP4/MOV format or the writer could not keep as requested.
+const CHAPTERS_ADJUSTED: &str = "Chapter markers were shortened or omitted to fit the MP4/MOV chapter format";
+
 /// Output frames per interleaved group: the video packets of these frames, then the audio up to
 /// their end, form one chunk of each track. Fixed (not the batch size, which follows the core
 /// count) so the file layout is the same on every machine.
@@ -187,6 +190,8 @@ pub struct Exporter {
     first_pass: bool,
     /// For the report: the software encoder ran where a hardware one was asked for ([`software_fallback`]).
     warnings: Vec<String>,
+    /// The chapters handed to the MP4/MOV writer, which drops those starting at or after the final movie duration when it finishes.
+    chapters: Vec<Chapter>,
     /// Encoded video packets not written yet (the current [`INTERLEAVE`] group).
     queued: Vec<EncodedPacket>,
     /// Created after the first group was encoded (encoders may finalise their codec config then).
@@ -369,6 +374,7 @@ impl Exporter {
             measured,
             first_pass: two_pass,
             warnings,
+            chapters: Vec::new(),
             queued: Vec::new(),
             mux: None,
             mxf: None,
@@ -523,6 +529,20 @@ impl Exporter {
             .collect())
     }
 
+    /// The writer keeps only chapters that start before the movie duration, which it knows once every track is written (the longest
+    /// track, audio included). Read that duration back from the finished file and report chapters the writer left out.
+    fn warn_if_writer_dropped_chapters(&mut self, file: &mut Out) {
+        if self.chapters.is_empty() || self.warnings.iter().any(|w| w == CHAPTERS_ADJUSTED) {
+            return;
+        }
+        let Ok(source) = filmcraft_isobmff::ReadSeekSource::new(&mut *file) else { return };
+        let Ok(movie) = filmcraft_isobmff::open(source) else { return };
+        // the writer's own rule (`Mp4Writer::finish`): `normalize_chapters` against the movie duration
+        if filmcraft_isobmff::chapters::normalize_chapters(&self.chapters, Some(movie.duration)) != self.chapters {
+            self.warnings.push(CHAPTERS_ADJUSTED.into());
+        }
+    }
+
     /// Create the muxer and its tracks (after the first batch was encoded).
     fn open_mux(&mut self) -> Result<()> {
         if self.settings.effective_multiplexer() == crate::Multiplexer::Mkv {
@@ -564,8 +584,9 @@ impl Exporter {
         let chapters = self.chapters(opts.movie_timescale)?;
         opts.chapters = filmcraft_isobmff::chapters::normalize_chapters(&chapters, None);
         if opts.chapters != chapters {
-            self.warnings.push("Chapter markers were shortened or omitted to fit the MP4/MOV chapter format".into());
+            self.warnings.push(CHAPTERS_ADJUSTED.into());
         }
+        self.chapters = opts.chapters.clone();
         let mut mux = Mp4Writer::new(file, opts).map_err(|e| ExportError::Io(e.to_string()))?;
         let mut vcfg = TrackConfig::new(self.venc.sample_entry(), self.venc.timescale());
         vcfg.media_start = self.venc.media_start();
@@ -677,7 +698,8 @@ impl Exporter {
                     let mux = self.mux.take().ok_or_else(|| ExportError::Encode("internal: the container writer was not created".into()))?;
                     // Upload services and progressive players need the MP4 metadata before media.
                     // The muxer relocates data in bounded chunks and adjusts every sample offset.
-                    let w = if self.brand == Brand::Mp4 { mux.finish_faststart() } else { mux.finish() }.map_err(|e| ExportError::Io(e.to_string()))?;
+                    let mut w = if self.brand == Brand::Mp4 { mux.finish_faststart() } else { mux.finish() }.map_err(|e| ExportError::Io(e.to_string()))?;
+                    self.warn_if_writer_dropped_chapters(&mut w);
                     (w.finish(&self.settings)?, Vec::new())
                 }
             },
