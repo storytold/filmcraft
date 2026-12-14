@@ -41,6 +41,29 @@ fn mean_abs(a: &Image, b: &Image) -> f32 {
 }
 
 #[test]
+fn glitch_interval_changes_the_pattern_without_retiming_the_cut() {
+    let (a, b) = (frame_a(), frame_b());
+    let mut e = filmcraft_project::find_effect("glitch").unwrap().instance();
+    let mut old = e.clone();
+    old.params.remove("pattern_interval");
+    for i in 0..=60 {
+        let p = i as f32 / 60.0;
+        assert_eq!(apply(&old, &a, &b, p), apply(&e, &a, &b, p));
+    }
+    let mut sample = |interval, p| {
+        e.param_mut("pattern_interval").unwrap().value = ParamValue::Float(interval);
+        apply(&e, &a, &b, p)
+    };
+    // At halfway, 190% and 200% are in the same interval. At 100%
+    // and 50% the same playhead position has advanced to different patterns.
+    assert_eq!(sample(190.0, 0.5), sample(200.0, 0.5));
+    assert!(mean_abs(&sample(200.0, 0.5), &sample(100.0, 0.5)) > 1e-4);
+    assert!(mean_abs(&sample(50.0, 0.5), &sample(100.0, 0.5)) > 1e-4);
+    assert_eq!(sample(25.0, 0.0), a);
+    assert_eq!(sample(400.0, 1.0), b);
+}
+
+#[test]
 fn endpoints_are_exact_outgoing_and_incoming() {
     let (a, b) = (frame_a(), frame_b());
     for d in transitions() {

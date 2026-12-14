@@ -117,7 +117,10 @@ pub(super) fn apply(id: &str, t: &Tx) -> Option<Image> {
         }
         "glitch" => {
             let amt = t.frac("amount");
-            let frame = (p * 24.0).floor() as u32;
+            // The original edit has 24 pattern intervals. Scale only the
+            // pattern clock so source motion and the damage envelope stay live.
+            let interval = t.frac("pattern_interval").clamp(0.25, 4.0);
+            let frame = (p * 24.0 / interval).floor() as u32;
             paint(t.w, t.h, |x, y| {
                 let band_h = h / (6.0 + 18.0 * hash(frame as i32, 0, s));
                 let band = (y / band_h.max(1.0)).floor() as i32;
