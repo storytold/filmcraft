@@ -43,8 +43,9 @@ pub(crate) fn mix(session: &Session, seq_id: ItemId, device_rate: u32, speed: f6
 ///
 ///   timeline_end = start − (cursor − start) × abs_speed
 ///
-/// So as device time advances, the timeline retreats. Each call slices `actual_in` frames from a
-/// forward-rendered cache ending at `timeline_end`, reverses them, and resamples into `buf`.
+/// So as device time advances, the timeline retreats. Each output frame is interpolated from a
+/// forward-rendered cache at a fractional timeline position derived from its absolute device
+/// frame, so the fractional position carries across callbacks and block sizes do not matter.
 ///
 /// **Caching**: the inner `mix` is called once per `WINDOW`-frame window rather than once per
 /// output block.  Stateful effects (denoise, speech enhance) pay their pre-roll cost once per
@@ -52,10 +53,7 @@ pub(crate) fn mix(session: &Session, seq_id: ItemId, device_rate: u32, speed: f6
 ///
 /// At 1× reverse: each output block reads `block` frames from the cache, flips them.
 /// At 2× reverse: each output block reads `2 × block` frames, flips, resamples to `block` frames.
-fn reverse_wrap(
-    mut mix: impl FnMut(i64, &mut [f32], usize) + Send + 'static,
-    abs_speed: f64,
-) -> impl FnMut(i64, &mut [f32], usize) + Send {
+fn reverse_wrap(mut mix: impl FnMut(i64, &mut [f32], usize) + Send + 'static, abs_speed: f64) -> impl FnMut(i64, &mut [f32], usize) + Send {
     // Forward-render this many timeline frames per window to amortise pre-roll cost.
     // Must be >> worst-case effect pre-roll (e.g. speech_enhance requests ~14 400 frames at 48 kHz).
     const WINDOW: usize = 32_768;
@@ -84,82 +82,57 @@ fn reverse_wrap(
                 cursor
             }
         };
-        // Map increasing device cursor → decreasing timeline position.
+        // Map increasing device cursor → decreasing timeline position. Output frame `k` (counted
+        // from `s`) plays fractional timeline position `s − 1 − k × abs_speed`. Every frame's
+        // position comes from its absolute index, never from per-call lengths or ratios, so the
+        // output does not depend on how the device splits playback into callbacks.
         let device_elapsed = cursor.saturating_sub(s);
-        let timeline_retreat = (device_elapsed as f64 * abs_speed).round() as i64;
-        let timeline_end = s.saturating_sub(timeline_retreat);
-        if timeline_end <= 0 {
+        let position = |k: usize| s as f64 - 1.0 - (device_elapsed as f64 + k as f64) * abs_speed;
+        let newest = position(0);
+        let oldest = position(out_frames - 1);
+        if newest < 0.0 {
             // Reached or passed the start of the timeline.
             buf.fill(0.0);
             return;
         }
-        // Derive read_start from the same absolute cursor mapping as timeline_end so both
-        // boundaries use round(), avoiding a one-frame overlap at non-half fractional speeds.
-        let next_elapsed = device_elapsed.saturating_add(out_frames as i64);
-        let read_start = s.saturating_sub((next_elapsed as f64 * abs_speed).round() as i64).max(0);
-        let actual_in = (timeline_end - read_start).max(0) as usize;
-        if actual_in == 0 {
-            buf.fill(0.0);
-            return;
-        }
+        // Interpolation reads floor(position) and the frame after it, so the needed range
+        // includes the neighbour on the far side of this block's seam.
+        let need_start = (oldest.floor() as i64).max(0);
+        let need_end = newest.floor() as i64 + 2;
 
-        // Refill the forward-rendered cache when it no longer covers [read_start, timeline_end).
+        // Refill the forward-rendered cache when it no longer covers [need_start, need_end).
         // Each refill renders WINDOW frames in one mixer call, paying pre-roll cost once and
         // then serving many successive reverse output blocks from the same rendered data.
         let cache_end = cache_start + cache_frames as i64;
-        if ch != cache_ch || cache_frames == 0 || read_start < cache_start || timeline_end > cache_end {
-            let window_frames = WINDOW.max(actual_in);
-            let new_start = timeline_end.saturating_sub(window_frames as i64).max(0);
-            let new_frames = (timeline_end - new_start) as usize;
+        if ch != cache_ch || cache_frames == 0 || need_start < cache_start || need_end > cache_end {
+            let window_frames = WINDOW.max((need_end - need_start) as usize);
+            let new_start = need_end.saturating_sub(window_frames as i64).max(0);
+            let new_frames = (need_end - new_start) as usize;
             cache.resize(new_frames * ch, 0.0);
             cache.fill(0.0);
-            if new_frames > 0 {
-                mix(new_start, &mut cache, ch);
-            }
+            mix(new_start, &mut cache, ch);
             cache_start = new_start;
             cache_frames = new_frames;
             cache_ch = ch;
         }
 
-        // Slice [read_start, read_start + actual_in) from the cache and reverse it.
-        let frame_offset = (read_start - cache_start) as usize;
-        let copy_frames = actual_in.min(cache_frames.saturating_sub(frame_offset));
-        if copy_frames == 0 {
-            buf.fill(0.0);
-            return;
-        }
-        let mut fwd = cache[frame_offset * ch..(frame_offset + copy_frames) * ch].to_vec();
-        // Reverse the frame order of `fwd` in-place.
-        for i in 0..(copy_frames / 2) {
-            let j = copy_frames - 1 - i;
-            for c in 0..ch {
-                fwd.swap(i * ch + c, j * ch + c);
+        for (k, frame) in buf.chunks_exact_mut(ch).enumerate() {
+            let pos = position(k);
+            if pos < 0.0 {
+                // Past the start of the timeline: silence rather than stretching what is left.
+                frame.fill(0.0);
+                continue;
+            }
+            let lo = pos.floor();
+            let t = (pos - lo) as f32;
+            let lo = (lo as i64 - cache_start) as usize;
+            let hi = lo + 1;
+            for (c, out) in frame.iter_mut().enumerate() {
+                let s0 = cache[lo * ch + c];
+                let s1 = cache.get(hi * ch + c).copied().unwrap_or(s0);
+                *out = s0 + (s1 - s0) * t;
             }
         }
-        // Resample the available reversed frames at the requested speed, then pad with silence.
-        // Near timeline zero copy_frames < actual_in; pad with silence rather than stretching.
-        let available_out = ((copy_frames as f64 / abs_speed).round() as usize).min(out_frames);
-        if available_out == 0 {
-            buf.fill(0.0);
-            return;
-        }
-        if copy_frames == available_out {
-            buf[..available_out * ch].copy_from_slice(&fwd);
-        } else {
-            let scale = copy_frames as f64 / available_out.max(1) as f64;
-            for i in 0..available_out {
-                let src = i as f64 * scale;
-                let lo = src as usize;
-                let hi = (lo + 1).min(copy_frames - 1);
-                let t = (src - lo as f64) as f32;
-                for c in 0..ch {
-                    let s0 = fwd[lo * ch + c];
-                    let s1 = fwd[hi * ch + c];
-                    buf[i * ch + c] = s0 + (s1 - s0) * t;
-                }
-            }
-        }
-        buf[available_out * ch..].fill(0.0);
     }
 }
 
@@ -449,9 +422,7 @@ mod tests {
         assert!(buf2.iter().all(|x| x.is_finite()), "2x reverse second call must be finite");
         // At 2× reverse speed the second block starts 2×block earlier on the timeline than the first.
         // The ramp encodes position, so buf2 samples should be strictly less than buf1 samples.
-        assert!(buf2[0] < buf1[0],
-            "2x reverse: second call must read earlier on timeline; buf2[0]={} buf1[0]={}",
-            buf2[0], buf1[0]);
+        assert!(buf2[0] < buf1[0], "2x reverse: second call must read earlier on timeline; buf2[0]={} buf1[0]={}", buf2[0], buf1[0]);
     }
 
     /// Checks that adjacent reverse-playback blocks share a seam that is no larger than one
@@ -477,8 +448,38 @@ mod tests {
         // The last sample of block 1 and the first sample of block 2 must be adjacent on the
         // timeline (differ by one sample step). A discontinuity larger than ~0.1 would be audible.
         let seam = (buf1[block - 1] - buf2[0]).abs();
-        assert!(seam < 0.1,
-            "click at block seam: |buf1[-1] - buf2[0]| = {seam:.6}; max expected ~0.058 for 440 Hz at 48 kHz");
+        assert!(seam < 0.1, "click at block seam: |buf1[-1] - buf2[0]| = {seam:.6}; max expected ~0.058 for 440 Hz at 48 kHz");
+    }
+
+    /// Slow reverse must not depend on how the device splits playback into callbacks: the
+    /// fractional source position carries across seams and the seam's neighbour sample is used.
+    #[test]
+    fn reverse_wrap_slow_output_is_independent_of_callback_sizes() {
+        let ramp_mix = |start: i64, buf: &mut [f32], ch: usize| {
+            for (i, frame) in buf.chunks_exact_mut(ch).enumerate() {
+                frame.fill((start + i as i64) as f32 / 10_000.0);
+            }
+        };
+        let start_cursor = 10_000i64;
+        let play = |sizes: &[usize]| {
+            let mut rev = reverse_wrap(ramp_mix, 0.5);
+            let mut out = Vec::new();
+            let mut cursor = start_cursor;
+            for &n in sizes {
+                let mut buf = vec![0.0f32; n];
+                rev(cursor, &mut buf, 1);
+                out.extend(buf);
+                cursor += n as i64;
+            }
+            out
+        };
+        let whole = play(&[2048]);
+        assert_eq!(play(&[1023, 1025]), whole, "uneven callbacks changed the output");
+        assert_eq!(play(&[1024, 1024]), whole, "even callbacks changed the output");
+        // The source is far from its start, so every frame keeps retreating: no repeated sample
+        // at a seam and no early silence.
+        assert!(whole.windows(2).all(|w| w[1] < w[0]), "reverse output must strictly retreat");
+        assert!(whole[whole.len() - 1] > 0.5, "output fell silent while the source still had audio");
     }
 
     #[test]
