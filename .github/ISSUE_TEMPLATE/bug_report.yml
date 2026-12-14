@@ -1,27 +1,47 @@
 name: Bug report
-description: Report a reproducible problem in FilmCraft.
+description: Tell us what went wrong in FilmCraft.
 labels: [bug]
 body:
   - type: markdown
     attributes:
       value: |
-        Please report one problem per issue and search existing issues first.
+        **All fields below are optional.** A short description of what went wrong helps, even if it only happened once.
+
+        Please keep each report to one problem. If you can, check for an existing issue first.
         For security vulnerabilities, follow [SECURITY.md](https://github.com/storytold/filmcraft/blob/main/SECURITY.md) instead of posting sensitive details here.
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behavior
+      description: If you saw an error message, you can paste it here.
+      placeholder: "Optional. What happened, and how often?"
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: If you remember, which panel, tool, menu item, or command were you using?
+      placeholder: |
+        Optional. Share any steps you remember.
+        1. Open a project.
+        2. Drag a clip onto the timeline.
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+      placeholder: "Optional. What did you expect to happen?"
   - type: textarea
     id: environment
     attributes:
       label: FilmCraft version and system information
       description: |
-        In FilmCraft, choose Help > System Info, click Copy, and paste the report here.
-        If FilmCraft cannot start or you are reporting a browser bug, enter the FilmCraft version or commit if known,
-        your operating system and exact version, and the browser and version for web reports.
-      placeholder: "FilmCraft 0.21.1, Windows 11 24H2 (x64)"
-    validations:
-      required: true
+        You can paste a report from Help > System Info > Copy.
+        If FilmCraft won’t start or you’re using the web app, share any versions you know for FilmCraft, your operating system, or your browser.
+      placeholder: "Optional. For example, FilmCraft 0.21.1, Windows 11 24H2 (x64)"
   - type: dropdown
     id: build
     attributes:
       label: Installation type
+      description: Optional. Skip this if you’re unsure.
       options:
         - Official installer
         - Portable archive or AppImage
@@ -29,39 +49,15 @@ body:
         - Web app
         - Built from source
         - Other or unknown
-    validations:
-      required: true
-  - type: textarea
-    id: steps
-    attributes:
-      label: Steps to reproduce
-      description: Start from opening a project. Include the panel, tool, menu item, or command used.
-      placeholder: |
-        1. Open or create...
-        2. Select...
-        3. Observe...
-    validations:
-      required: true
-  - type: textarea
-    id: expected
-    attributes:
-      label: Expected behavior
-    validations:
-      required: true
-  - type: textarea
-    id: actual
-    attributes:
-      label: Actual behavior
-      description: Include any error message and whether it happens every time.
-    validations:
-      required: true
   - type: textarea
     id: document
     attributes:
       label: Media, sequence, export, and hardware details
-      description: If relevant, include container/codec, resolution, frame rate, bit depth/HDR, sequence settings, export preset, GPU/driver, and hardware decoding or encoding settings.
+      placeholder: "Optional."
+      description: Any details you know about the file, sequence, export preset, or graphics hardware can help.
   - type: textarea
     id: evidence
     attributes:
       label: Screenshots, logs, or a minimal sample
-      description: Optional. Remove secrets, personal paths, and private project or media content. Attach only files you have permission to share; do not attach malicious files.
+      placeholder: "Optional."
+      description: Remove secrets, personal paths, and private project or media content. Attach only files you have permission to share. Do not attach malicious files.

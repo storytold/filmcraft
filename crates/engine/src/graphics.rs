@@ -749,16 +749,21 @@ fn arrange_layer(s: &mut Session, p: &Value, to: Value) -> Result<Value> {
     Ok(json!({"clip": clip.0, "layer": dest}))
 }
 
+/// Avoid looking up each clip id in the sequence again. Both navigation
+/// commands ask whether a graphic exists on every input and menu pass.
+fn graphic_positions<'a>(s: &'a Session, q: &'a Sequence) -> impl Iterator<Item = (Tick, usize, ClipId)> + 'a {
+    q.video_tracks.iter().enumerate().flat_map(move |(ti, tr)| {
+        tr.items.iter().filter_map(move |it| {
+            let item = s.project.item(it.item)?;
+            matches!(item.kind, ItemKind::Graphic { .. }).then_some((it.start, ti, it.id))
+        })
+    })
+}
+
 /// Graphic clips of the active sequence in timeline order (start, then track bottom → top).
 fn graphic_clips(s: &Session) -> Vec<(Tick, usize, ClipId)> {
     let Some(q) = s.active_sequence() else { return Vec::new() };
-    let mut v: Vec<(Tick, usize, ClipId)> = q
-        .video_tracks
-        .iter()
-        .enumerate()
-        .flat_map(|(ti, tr)| tr.items.iter().map(move |it| (it.start, ti, it.id)))
-        .filter(|(_, _, c)| is_graphic(s, q, *c))
-        .collect();
+    let mut v: Vec<_> = graphic_positions(s, q).collect();
     v.sort();
     v
 }
@@ -814,7 +819,7 @@ fn has_three_layers(s: &Session) -> std::result::Result<(), String> {
 
 fn has_graphics_in_seq(s: &Session) -> std::result::Result<(), String> {
     has_seq(s)?;
-    if graphic_clips(s).is_empty() { Err("the sequence has no graphics".into()) } else { Ok(()) }
+    if s.active_sequence().is_some_and(|q| graphic_positions(s, q).next().is_some()) { Ok(()) } else { Err("the sequence has no graphics".into()) }
 }
 
 const ALIGN_PARAMS: &str = r#"{"clip":id?,"layers":[n]? (default: the selected layers; selected video clips move by Motion Position)}"#;
