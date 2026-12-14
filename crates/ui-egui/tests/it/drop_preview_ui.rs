@@ -65,6 +65,25 @@ impl Driver {
         self.frames(4);
         shown
     }
+    /// Drag from `from` over the clip area of the track row labelled `track`, measure the drop
+    /// preview on that row while the button is still down, then drop.
+    fn previewed_width(&mut self, from: egui::Pos2, track: &str) -> f32 {
+        let row = self.rect(&format!("timeline.track.{track}.target"));
+        let panel = self.rect("panel.Timeline");
+        let to = egui::pos2(panel.min.x + self.harness.state().ui.timeline.header_w + 60.0, row.center().y);
+        let button = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+        self.send(egui::Event::PointerMoved(from));
+        self.send(button(from, true));
+        for k in 1..=12 {
+            self.send(egui::Event::PointerMoved(from.lerp(to, k as f32 / 12.0)));
+        }
+        self.frames(2);
+        let width = self.rect(&format!("timeline.dropPreview.{track}")).width();
+        self.snapshot(&format!("drop-preview-marked-over-{track}"));
+        self.send(button(to, false));
+        self.frames(4);
+        width
+    }
     fn snapshot(&mut self, name: &str) {
         save_snapshot(self, 0, &format!("{name}.png"));
     }
@@ -161,4 +180,37 @@ fn a_sequence_dropped_unnested_on_v2_previews_the_tracks_its_clips_land_on() {
     assert!(filled.len() > 2, "the demo sequence spans several tracks: {filled:?}");
     assert!(!filled.contains("timeline.dropPreview.V1"), "nothing lands below the drop track: {filled:?}");
     assert_eq!(shown, filled, "the previewed rows are the rows the clips land on");
+}
+
+/// A Project item with In and Out marks is placed as its marked part, so its preview is as long as
+/// that part, not as long as the whole file.
+#[test]
+fn an_item_with_in_and_out_marks_previews_the_part_the_drop_places() {
+    let drag = |marked: bool| {
+        let mut d = Driver::demo();
+        let (item, from) = d.footage_item(true, true).expect("the demo has a clip with picture and sound");
+        let full = d.harness.state().session.project.item(item).unwrap().duration().0;
+        // zoomed out until the whole file is about 300 px long, so no preview is cut off by the view
+        let time = &mut d.harness.state_mut().ui.timeline.time;
+        (time.points_per_second, time.start) = (300.0 * filmcraft_time::TICKS_PER_SECOND as f64 / full as f64, filmcraft_time::Tick::ZERO);
+        d.frames(2);
+        if marked {
+            d.ok("engine.execute", json!({"command": "project.setMarks", "params": {"item": item.0, "in": full / 4, "out": full / 2}}));
+            d.frames(2);
+        }
+        // the preview is measured before the drop and the clip read from the project after it: the
+        // Timeline may zoom when the first clip lands, so the placed clip's pixels are no measure
+        let previewed = d.previewed_width(from, "A1");
+        let q = d.harness.state().session.active_sequence().unwrap();
+        let placed = q.audio_tracks[0].items.iter().find(|c| c.item == item).expect("the drop placed the clip on A1").duration;
+        (previewed, placed.0 as f32)
+    };
+    let (whole_preview, whole_clip) = drag(false);
+    let (marked_preview, marked_clip) = drag(true);
+    let (previewed, placed) = (marked_preview / whole_preview, marked_clip / whole_clip);
+    assert!(placed < 0.5, "the marks place a part of the file: {placed} of its length");
+    assert!(
+        (previewed - placed).abs() < 0.05,
+        "the preview shrinks to the marked part as the placed clip does: preview {marked_preview} px of {whole_preview} px, clip {placed} of the file"
+    );
 }
