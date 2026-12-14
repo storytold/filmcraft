@@ -108,6 +108,79 @@ fn frame_ticks((num, den): (i64, i64)) -> i64 {
     254_016_000_000 * den / num
 }
 
+#[test]
+fn mosaic_transition_keeps_inactive_values_and_resets_density_alone() {
+    let mut d = Driver::demo();
+    let cut = d.crossing();
+    let clip = d.transition(cut.id).unwrap()["from"].clone();
+    let applied = d.exec("sequence.applyVideoTransition", json!({"effect":"Mosaic", "clip":clip, "edge":"out"}));
+    let id = applied["transition"].as_u64().unwrap();
+    let tid = format!("timeline.transition.{id}");
+    d.frames(4);
+    d.click(&tid);
+    let field = |name| format!("effectControls.transition.param.{name}");
+    assert!(d.find(&field("block_size")).is_some());
+    assert!(d.find(&field("tile_count")).is_none());
+    d.exec(
+        "sequence.setTransition",
+        json!({"transition":id,"params":{
+            "grid":"Tile Count","tile_count":25.8,"tile_shape":"Hexagon","wipe":"Linear",
+            "tint_variation":35,"outline_opacity":42
+        }}),
+    );
+    d.frames(4);
+    assert!(d.find(&field("block_size")).is_none());
+    assert!(d.find(&field("direction")).is_some());
+    assert!(d.find(&field("center.x")).is_none());
+    assert!(d.find("effectControls.transition.randomizeColors").is_none());
+    let params = |d: &mut Driver| d.transition(id).unwrap()["params"].clone();
+    let before = params(&mut d);
+    assert_eq!(before["tile_count"], json!({"Float":26.0}));
+    d.click("effectControls.transition.resetCount");
+    let mut expected = before.clone();
+    expected["tile_count"] = json!({"Float":8.0});
+    assert_eq!(params(&mut d), expected);
+    d.exec("edit.undo", json!({}));
+    assert_eq!(params(&mut d), before);
+    // Start between 8-bit steps so a random 8-bit colour always differs.
+    d.exec(
+        "sequence.setTransition",
+        json!({"transition":id,"params":{
+            "wipe":"Radial","tint_amount":55,"outline_width":12,
+            "tint_color":[0.5,1,1],"outline_color":[0,0.5,0]
+        }}),
+    );
+    d.frames(4);
+    assert!(d.find(&field("direction")).is_none());
+    assert!(d.find(&field("center.x")).is_some());
+    let saved = params(&mut d);
+    assert_eq!(saved["tint_variation"], json!({"Float":35.0}));
+    assert_eq!(saved["outline_opacity"], json!({"Float":42.0}));
+    d.click("effectControls.transition.randomizeColors");
+    let recolored = params(&mut d);
+    assert_ne!(recolored["tint_color"], saved["tint_color"]);
+    assert_ne!(recolored["outline_color"], saved["outline_color"]);
+    d.exec("edit.undo", json!({}));
+    assert_eq!(params(&mut d), saved);
+    d.ok("ui.click", json!({"id":tid,"button":"right"}));
+    d.frames(5);
+    assert!(d.find("timeline.transitionSettings.param.tile_count").is_some());
+    assert!(d.find("timeline.transitionSettings.param.center.y").is_some());
+    assert!(d.find("timeline.transitionSettings.param.direction").is_none());
+    let x = "timeline.transitionSettings.param.center.x";
+    let y = "timeline.transitionSettings.param.center.y";
+    let height = d.harness.state().session.active_sequence().unwrap().settings.height;
+    d.click(x);
+    d.ok("ui.key", json!({"key":"A","ctrl":true}));
+    d.frames(2);
+    d.ok("ui.type", json!({"text":"72"}));
+    d.frames(2);
+    d.ok("ui.key", json!({"key":"Enter"}));
+    d.frames(3);
+    assert_eq!(d.value(x).unwrap().trim().parse::<f64>().unwrap(), 72.0);
+    assert_eq!(d.value(y).unwrap().trim().parse::<f64>().unwrap(), f64::from(height) / 2.0);
+}
+
 /// Clicking a transition selects it (and only it) and opens it in Effect Controls; Delete removes
 /// it, leaving its clips; undo brings it back.
 #[test]

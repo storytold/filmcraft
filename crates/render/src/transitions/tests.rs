@@ -90,6 +90,50 @@ fn deterministic() {
 }
 
 #[test]
+fn mosaic_tile_grid_scales_and_keeps_the_pixel_grid_compatible() {
+    let mut e = filmcraft_project::find_effect("mosaic_transition").unwrap().instance();
+    let (a, b) = (frame_a(), frame_b());
+    let pixels = apply(&e, &a, &b, 0.5);
+    let mut old = e.clone();
+    old.params.retain(|k, _| matches!(k.as_str(), "block_size" | "dissolve"));
+    assert_eq!(apply(&old, &a, &b, 0.5), pixels);
+    e.param_mut("grid").unwrap().value = ParamValue::Choice(1);
+    e.param_mut("dissolve").unwrap().value = ParamValue::Bool(false);
+    for count in [1, 8, 100] {
+        e.param_mut("tile_count").unwrap().value = ParamValue::Float(count as f64);
+        for w in [400, 200] {
+            let ramp = paint(w, 20, |x, _| [x / w as f32, 0.0, 0.0, 1.0]);
+            let m = apply_scaled(&e, &ramp, &ramp, 0.5, w as f32 / 400.0);
+            let changes = (1..w).filter(|&x| m.get(x, 4) != m.get(x - 1, 4)).count();
+            assert_eq!(changes + 1, count, "width {w}");
+        }
+    }
+}
+
+#[test]
+fn mosaic_wipes_follow_the_selected_side_or_origin() {
+    let mut e = filmcraft_project::find_effect("mosaic_transition").unwrap().instance();
+    let a = Image::filled(160, 90, [1.0, 0.0, 0.0, 1.0]);
+    let b = Image::filled(160, 90, [0.0, 0.0, 1.0, 1.0]);
+    e.param_mut("grid").unwrap().value = ParamValue::Choice(1);
+    e.param_mut("wipe").unwrap().value = ParamValue::Choice(1);
+    let west = apply(&e, &a, &b, 0.5);
+    assert_eq!(west.get(10, 45), b.get(10, 45));
+    assert_eq!(west.get(150, 45), a.get(150, 45));
+    e.param_mut("direction").unwrap().value = ParamValue::Choice(1);
+    let east = apply(&e, &a, &b, 0.5);
+    assert_eq!(east.get(10, 45), a.get(10, 45));
+    e.param_mut("wipe").unwrap().value = ParamValue::Choice(2);
+    e.param_mut("tile_shape").unwrap().value = ParamValue::Choice(1);
+    e.param_mut("center").unwrap().value = ParamValue::Vec2(Vec2::new(10.0, 10.0));
+    let radial = apply(&e, &a, &b, 0.4);
+    assert_eq!(radial.get(10, 10), b.get(10, 10));
+    assert_eq!(radial.get(145, 80), a.get(145, 80));
+    assert_eq!(apply(&e, &a, &b, 0.0), a);
+    assert_eq!(apply(&e, &a, &b, 1.0), b);
+}
+
+#[test]
 fn halftone_wipe_reveals_separate_dots_before_they_merge() {
     let outgoing = Image::filled(W, H, [1.0, 0.0, 0.0, 1.0]);
     let incoming = Image::filled(W, H, [0.0, 0.0, 1.0, 1.0]);
@@ -178,6 +222,17 @@ fn every_parameter_changes_the_picture() {
         for pd in &d.params {
             let Some(v) = changed(pd) else { continue };
             let mut base = base.clone();
+            if d.id == "mosaic_transition" && !matches!(pd.id, "grid" | "block_size" | "dissolve") {
+                base.param_mut("grid").unwrap().value = ParamValue::Choice(1);
+                match pd.id {
+                    "direction" | "variation" | "overlap" => base.param_mut("wipe").unwrap().value = ParamValue::Choice(1),
+                    "center" => base.param_mut("wipe").unwrap().value = ParamValue::Choice(2),
+                    "tint_color" | "tint_variation" => base.param_mut("tint_amount").unwrap().value = ParamValue::Float(65.0),
+                    "outline_opacity" | "outline_color" => base.param_mut("outline_width").unwrap().value = ParamValue::Float(20.0),
+                    "light_angle" | "light_strength" => base.param_mut("relief").unwrap().value = ParamValue::Float(80.0),
+                    _ => {}
+                }
+            }
             if pd.id == "border_color"
                 && let Some(bw) = base.params.get_mut("border_width")
             {
@@ -208,6 +263,10 @@ fn directions_differ() {
         let mut renders = Vec::new();
         for dir in 0..4 {
             let mut e = d.instance();
+            if d.id == "mosaic_transition" {
+                e.param_mut("grid").unwrap().value = ParamValue::Choice(1);
+                e.param_mut("wipe").unwrap().value = ParamValue::Choice(1);
+            }
             e.params.get_mut("direction").unwrap().value = ParamValue::Choice(dir);
             renders.push(apply(&e, &a, &b, 0.4));
         }
