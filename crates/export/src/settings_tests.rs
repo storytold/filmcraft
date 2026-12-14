@@ -752,6 +752,29 @@ fn dnxhr_size_estimate_agrees_with_the_encoder_on_a_padded_raster() {
     assert_eq!(settings.estimate_bytes(width, height, rate, 48_000, range.duration), 2 * u64::from(encoder.frame_size()));
 }
 
+#[test]
+fn dnxhr_estimate_keeps_video_when_the_range_cannot_be_counted() {
+    let duration = Tick(TICKS_PER_SECOND);
+    let range = TimeRange::new(Tick::MAX, duration);
+    let mut settings = ExportSettings { format: Format::DnxHr, dnx_profile: "lb".into(), range: Some(range), include_audio: false, ..Default::default() };
+    let estimate = |s: &ExportSettings| s.estimate_bytes(1920, 1080, FrameRate::FPS_24, 48_000, duration);
+    let lb = estimate(&settings);
+    assert!(lb > 0);
+    settings.dnx_profile = "sq".into();
+    assert!(estimate(&settings) > lb);
+    assert_eq!(settings.estimate_bytes(1920, 1080, FrameRate::FPS_24, 48_000, Tick::ZERO), 0);
+}
+
+#[test]
+fn dnxhr_estimate_keeps_video_and_audio_for_an_unsupported_raster() {
+    let mut settings = ExportSettings { format: Format::DnxHr, frame_size: Some((16_386, 1080)), include_audio: false, ..Default::default() };
+    let estimate = |s: &ExportSettings| s.estimate_bytes(1920, 1080, FrameRate::FPS_24, 48_000, Tick(TICKS_PER_SECOND));
+    let video = estimate(&settings);
+    assert!(video > 0);
+    settings.include_audio = true;
+    assert!(estimate(&settings) > video);
+}
+
 /// Decode the first second of an MP3 export with the media pool's decoder: (sample rate, planar
 /// samples).
 fn decode_mp3(path: &str) -> (u32, Vec<Vec<f32>>) {

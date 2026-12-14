@@ -761,11 +761,41 @@ impl ExportSettings {
         let secs = range.duration.seconds().max(0.0);
         let fps = r.rate.num as f64 / r.rate.den as f64;
         let px = r.width as f64 * r.height as f64;
+        let audio_bps = if self.has_audio() || self.format.is_audio_only() {
+            let pcm = r.sample_rate as f64 * r.channels as f64 * f64::from(self.audio.sample_format().bits());
+            match self.audio_codec() {
+                AudioCodec::Aac => self.audio.bitrate_kbps as f64 * 1000.0,
+                AudioCodec::Mp3 => self.mp3_stream(seq_sr).2 as f64 * 1000.0,
+                // typical of music and dialogue; noise compresses less, silence far more
+                AudioCodec::Flac => pcm * 0.6,
+                _ => pcm,
+            }
+        } else {
+            0.0
+        };
         let video_bps = match self.video_format() {
             Format::Aac | Format::Mp3 => 0.0,
             Format::H264 | Format::Hevc | Format::Av1 => r.target_kbps as f64 * 1000.0,
             Format::ProRes => crate::prores_profile(&self.prores_profile).nominal_mbps_1080p30() * 1e6 * px / (1920.0 * 1080.0) * fps / 29.97,
-            Format::DnxHr => 0.0, // Count the padded encoded frames below.
+            Format::DnxHr => {
+                use craft_video::dnx::{Encoder, Profile};
+                let profile = crate::dnx_profile(&self.dnx_profile);
+                if crate::validate_range(range).is_ok()
+                    && let Ok(encoder) = Encoder::new(profile, r.width, r.height)
+                {
+                    let (first, end) = crate::frame_span(r.rate, range);
+                    let frames = end.saturating_sub(first) as u64;
+                    let video = frames.saturating_mul(u64::from(encoder.frame_size()));
+                    return video.saturating_add((audio_bps * secs / 8.0).round() as u64);
+                }
+                // While the range or raster is invalid, keep the nominal 1080p29.97 estimate.
+                let mbps = match profile {
+                    Profile::Lb => 45.0,
+                    Profile::Sq => 145.0,
+                    _ => 220.0,
+                };
+                mbps * 1e6 * px / (1920.0 * 1080.0) * fps / 29.97
+            }
             Format::Apv => {
                 let bpp = match crate::apv_profile(&self.apv_profile) {
                     craft_video::apv::Profile::P422_12 => 3.6,
@@ -792,31 +822,7 @@ impl ExportSettings {
             Format::Gif => px * 0.6 * 8.0 * fps,
             Format::Wav | Format::Aiff | Format::Flac | Format::MxfOp1a | Format::MxfOpAtom => 0.0,
         };
-        let audio_bps = if self.has_audio() || self.format.is_audio_only() {
-            let pcm = r.sample_rate as f64 * r.channels as f64 * f64::from(self.audio.sample_format().bits());
-            match self.audio_codec() {
-                AudioCodec::Aac => self.audio.bitrate_kbps as f64 * 1000.0,
-                AudioCodec::Mp3 => self.mp3_stream(seq_sr).2 as f64 * 1000.0,
-                // typical of music and dialogue; noise compresses less, silence far more
-                AudioCodec::Flac => pcm * 0.6,
-                _ => pcm,
-            }
-        } else {
-            0.0
-        };
-        let bitrate_bytes = ((video_bps + audio_bps) * secs / 8.0).round() as u64;
-        if self.video_format() != Format::DnxHr {
-            return bitrate_bytes;
-        }
-        if crate::validate_range(range).is_err() {
-            return bitrate_bytes;
-        }
-        let (first, end) = crate::frame_span(r.rate, range);
-        let frames = end.saturating_sub(first) as u64;
-        let profile = crate::dnx_profile(&self.dnx_profile);
-        let encoded_bytes =
-            craft_video::dnx::Encoder::new(profile, r.width, r.height).map_or(0, |encoder| frames.saturating_mul(u64::from(encoder.frame_size())));
-        bitrate_bytes.saturating_add(encoded_bytes)
+        ((video_bps + audio_bps) * secs / 8.0).round() as u64
     }
 }
 
