@@ -424,6 +424,121 @@ fn window_frame(d: &mut Driver, events: Vec<egui::Event>) {
     d.frames(1);
 }
 
+fn key_event(key: egui::Key, pressed: bool, modifiers: egui::Modifiers) -> egui::Event {
+    egui::Event::Key { key, physical_key: None, pressed, repeat: false, modifiers }
+}
+
+fn click_in(d: &mut Driver, undock: bool, at: egui::Pos2) {
+    let button = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+    if undock {
+        WINDOW.with(|w| w.borrow_mut().focused = true);
+        window_frame(d, vec![egui::Event::PointerMoved(at)]);
+        window_frame(d, vec![button(true)]);
+        window_frame(d, vec![button(false)]);
+    } else {
+        d.harness.input_mut().events.push(egui::Event::PointerMoved(at));
+        d.frames(1);
+        d.harness.input_mut().events.push(button(true));
+        d.frames(1);
+        d.harness.input_mut().events.push(button(false));
+        d.frames(1);
+    }
+    d.frames(2);
+}
+
+/// Presses or releases `key` in the main window, or in the floating one when `undock`.
+fn tap_key(d: &mut Driver, undock: bool, key: egui::Key, pressed: bool) {
+    let event = key_event(key, pressed, egui::Modifiers::NONE);
+    if undock {
+        window_frame(d, vec![event]);
+    } else {
+        d.harness.input_mut().events.push(event);
+        d.frames(1);
+    }
+}
+
+/// Taps `key` in the Timeline (in its own window when `undock`) and checks the effect of its one command.
+fn assert_key(d: &mut Driver, undock: bool, key: egui::Key) {
+    d.harness.state_mut().stop();
+    let rate = d.app().session.sequence_rate();
+    let middle = rate.tick_of(12);
+    d.harness.state_mut().session.set_playhead(middle);
+    d.frames(2);
+    // K must stop a running playback, so it has one to stop.
+    if key == egui::Key::K {
+        d.harness.state_mut().play(1.0);
+    }
+    let playing = d.app().playback.playing;
+    let before = d.app().session.playhead();
+    tap_key(d, undock, key, true);
+    // The press queues its command in the pass; the app drains it at the next frame's input hook.
+    d.frames(1);
+    let (after_playing, speed) = (d.app().playback.playing, d.app().playback.speed);
+    let after = d.app().session.playhead();
+    tap_key(d, undock, key, false);
+    d.frames(2);
+    match key {
+        egui::Key::J => assert_eq!(speed, -1.0, "J shuttles left"),
+        egui::Key::K => assert!(!after_playing, "K stops playback"),
+        egui::Key::L => assert_eq!(speed, 1.0, "L shuttles right"),
+        egui::Key::Space => assert_eq!(after_playing, !playing, "Space toggles playback once"),
+        egui::Key::ArrowLeft => assert_eq!(after.0, before.0 - rate.frame_duration().0, "Left steps back exactly one frame"),
+        egui::Key::ArrowRight => assert_eq!(after.0, before.0 + rate.frame_duration().0, "Right steps forward exactly one frame"),
+        _ => unreachable!(),
+    }
+}
+
+/// Keys pressed in a floating Timeline run their commands, once: the dock hands over the keys
+/// nothing in the window took, and the app runs them as the main window's. Docked before
+/// undocking, floating and after redocking behave alike; a text field keeps its own keys.
+#[test]
+fn floating_timeline_keys_run_their_commands_once() {
+    let keys = [egui::Key::J, egui::Key::K, egui::Key::L, egui::Key::Space, egui::Key::ArrowLeft, egui::Key::ArrowRight];
+    let mut d = Driver::new(5);
+    let main = d
+        .app()
+        .session
+        .project
+        .items
+        .values()
+        .find(|item| matches!(item.kind, filmcraft_project::ItemKind::Sequence(_)) && item.duration().0 > 0)
+        .map(|item| item.id.0)
+        .expect("the demo sequence");
+    d.ok("engine.execute", json!({"command": "sequence.open", "params": {"item": main}}));
+    d.ok("ui.set", json!({"focused": "Timeline"}));
+    d.frames(2);
+    for key in keys {
+        assert_key(&mut d, false, key);
+    }
+    d.float("Timeline", [900.0, 120.0, 680.0, 420.0]);
+    // A press in the tracks focuses the floating Timeline. The window leaves the arrow keys over
+    // (nothing there takes them); they must still step the playhead.
+    let tracks = rect(&d.element("timeline.tracks")).center();
+    click_in(&mut d, true, tracks);
+    for key in keys {
+        assert_key(&mut d, true, key);
+    }
+    d.ok("ui.menu.invoke", json!({"id": "window.panel.dock", "params": {"panel": "Timeline"}}));
+    d.frames(4);
+    d.ok("ui.set", json!({"focused": "Timeline"}));
+    d.frames(2);
+    for key in keys {
+        assert_key(&mut d, false, key);
+    }
+    // A text field in a floating panel keeps its keys: typing never toggles a shortcut.
+    d.float("Project", [900.0, 120.0, 680.0, 420.0]);
+    d.frames(3);
+    let search = rect(&d.element("project.search")).center();
+    click_in(&mut d, true, search);
+    let snap = d.app().session.state.snapping;
+    window_frame(&mut d, vec![key_event(egui::Key::S, true, egui::Modifiers::NONE)]);
+    window_frame(&mut d, vec![egui::Event::Text("s".to_owned())]);
+    window_frame(&mut d, vec![key_event(egui::Key::S, false, egui::Modifiers::NONE)]);
+    d.frames(2);
+    assert_eq!(d.element("project.search")["value"], json!("s"), "the floating search field typed the key");
+    assert_eq!(d.app().session.state.snapping, snap, "S is not a shortcut while a text field has the keys");
+}
+
 /// `ui.screenshot {panel}` of a panel floated into its own OS window finds the panel there, as `ui.elements` does,
 /// rather than refusing it for not being in the main window.
 #[test]
