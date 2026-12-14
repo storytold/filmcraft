@@ -534,8 +534,9 @@ pub fn auto_align(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
     affine_warp(img, &Affine::translate(dx.round(), dy.round()));
 }
 
-/// Mosaic (and Mosaic (Legacy)): solid blocks; Softness blends towards a smooth interpolation of
-/// the block colours.
+/// Mosaic (and Mosaic (Legacy)): solid blocks, each the average of its pixels, or with Sharp
+/// Colors the colour at the block's centre; Softness blends towards a smooth interpolation of the
+/// block colours.
 pub fn mosaic(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
     let bx = fv(e, "horizontal", cx).max(1.0) as usize;
     let by = fv(e, "vertical", cx).max(1.0) as usize;
@@ -545,24 +546,52 @@ pub fn mosaic(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
     let bh = (h as f32 / by as f32).max(1.0);
     let (nx, ny) = ((w as f32 / bw).ceil() as usize, (h as f32 / bh).ceil() as usize);
     let mut small = Image::new(nx.max(1), ny.max(1));
-    for j in 0..small.h {
-        for i in 0..small.w {
-            let p = img.sample_bilinear_clamped((i as f32 + 0.5) * bw, (j as f32 + 0.5) * bh);
-            let k = (j * small.w + i) * 4;
-            small.px[k..k + 4].copy_from_slice(&p);
+    let (sw, sh) = (small.w, small.h);
+    // tile index as in the original Mosaic (pixel x belongs to tile floor(x / bw))
+    let tile_x = |x: usize| ((x as f32 / bw) as usize).min(sw - 1);
+    let tile_y = |y: usize| ((y as f32 / bh) as usize).min(sh - 1);
+    let centre = |i: usize, j: usize| img.sample_bilinear_clamped((i as f32 + 0.5) * bw, (j as f32 + 0.5) * bh);
+    if bv(e, "sharp") {
+        for j in 0..sh {
+            for i in 0..sw {
+                let k = (j * sw + i) * 4;
+                small.px[k..k + 4].copy_from_slice(&centre(i, j));
+            }
         }
+    } else {
+        // the mean of the block's pixels as stored (premultiplied), one pass over the picture; the
+        // pixel rows of a tile row are contiguous, so each tile row sums its own rows in order
+        let tx: Vec<usize> = (0..w).map(tile_x).collect();
+        let ty: Vec<usize> = (0..h).map(tile_y).collect();
+        let src = &img.px;
+        small.px.par_chunks_mut(sw * 4).enumerate().for_each(|(j, out)| {
+            let rows = ty.partition_point(|&t| t < j)..ty.partition_point(|&t| t <= j);
+            let mut sum = vec![[0.0f64; 4]; sw];
+            let mut count = vec![0u64; sw];
+            for row in src.chunks_exact(w * 4).take(rows.end).skip(rows.start) {
+                for (&i, p) in tx.iter().zip(row.as_chunks::<4>().0) {
+                    if let (Some(s), Some(n)) = (sum.get_mut(i), count.get_mut(i)) {
+                        *n += 1;
+                        s.iter_mut().zip(p).for_each(|(s, &v)| *s += f64::from(v));
+                    }
+                }
+            }
+            for (i, ((o, s), &n)) in out.as_chunks_mut::<4>().0.iter_mut().zip(&sum).zip(&count).enumerate() {
+                // a float-rounded extra tile holds no pixels: its centre sample keeps Softness smooth
+                let p = if n == 0 { centre(i, j) } else { [0, 1, 2, 3].map(|k| (s[k] / n as f64) as f32) };
+                *o = p;
+            }
+        });
     }
     img.px.par_chunks_mut(w * 4).enumerate().for_each(|(y, row)| {
         for x in 0..w {
             let (u, v) = ((x as f32 + 0.5) / bw, (y as f32 + 0.5) / bh);
-            // tile index as in the original Mosaic (pixel x belongs to tile floor(x / bw))
-            let (ti, tj) = ((x as f32 / bw) as usize, (y as f32 / bh) as usize);
-            let sharp = small.get(ti.min(small.w - 1), tj.min(small.h - 1));
+            let tile = small.get(tile_x(x), tile_y(y));
             let p = if soft > 0.0 {
                 let sm = small.sample_bilinear_clamped(u, v);
-                [0, 1, 2, 3].map(|k| sharp[k] + (sm[k] - sharp[k]) * soft)
+                [0, 1, 2, 3].map(|k| tile[k] + (sm[k] - tile[k]) * soft)
             } else {
-                sharp
+                tile
             };
             row[x * 4..x * 4 + 4].copy_from_slice(&p);
         }
