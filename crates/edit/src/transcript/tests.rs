@@ -238,7 +238,7 @@ fn fillers_are_found_with_phrases_and_removed() {
 /// has no time of its own to remove.
 #[test]
 fn a_filler_too_short_for_a_frame_takes_the_time_to_the_next_word() {
-    let w = sequence_words(&whole(), &transcripts());
+    let w = sequence_words(&whole(), &transcripts(), Some);
     let um = find_fillers(&w, &["um".to_string()]);
     assert_eq!(um, vec![4..5]);
     let next = R.snap(w[5].start);
@@ -282,7 +282,7 @@ fn a_filler_too_short_for_a_frame_stays_in_its_clip() {
     // media 0 – 4 s at 0 s, then media 4 – 8 s at 6 s, with something else between
     q.audio_tracks[0].items.push(clip(100, 0.0, 4.0, 0.0));
     q.audio_tracks[0].items.push(clip(101, 6.0, 4.0, 4.0));
-    let w = sequence_words(&q, &transcripts());
+    let w = sequence_words(&q, &transcripts(), Some);
     let um = find_fillers(&w, &["um".to_string()]);
     assert_eq!(um, vec![4..5]);
     assert_ne!(w[4].clip, w[5].clip, "the next word is in the other clip");
@@ -298,7 +298,7 @@ fn a_filler_too_short_for_a_frame_stays_in_its_clip() {
 #[test]
 fn a_filler_too_short_for_a_frame_keeps_to_whole_frames_of_its_clip() {
     let words_of = |q: &Sequence| {
-        let w = sequence_words(q, &transcripts());
+        let w = sequence_words(q, &transcripts(), Some);
         assert_eq!(find_fillers(&w, &["um".to_string()]), vec![4..5]);
         w
     };
