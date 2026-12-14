@@ -1510,6 +1510,29 @@ fn toggle_animation_creates_a_parameter_missing_from_an_older_instance() {
     assert!(rot.is_animated(), "the stopwatch is on");
 }
 
+/// A parameter an older instance lacks starts animating from the value it renders with
+/// (`missing_value`), not the newer default: Camera Blur saved before its default became 25 keys 0.
+#[test]
+fn toggle_animation_starts_a_missing_parameter_from_its_rendered_value() {
+    let mut s = crate::Session::default();
+    s.execute("file.openDemoProject", serde_json::json!({})).unwrap();
+    let seq = s.state.active_sequence.unwrap();
+    let clip = s.active_sequence().unwrap().video_tracks[0].items[0].id;
+    s.execute("effects.apply", serde_json::json!({"clips": [clip.0], "effect": "camera_blur"})).unwrap();
+    {
+        let p = std::sync::Arc::make_mut(&mut s.project);
+        let q = p.sequence_mut(seq).unwrap();
+        let (_, it) = q.find_item_mut(clip).unwrap();
+        let e = it.effects.iter_mut().find(|e| e.effect == "camera_blur").unwrap();
+        e.params.remove("percent");
+    }
+    s.execute("effects.toggleAnimation", serde_json::json!({"clip": clip.0, "effect": "camera_blur", "param": "percent"})).unwrap();
+    let it = s.active_sequence().unwrap().find_item(clip).unwrap().1.clone();
+    let prm = it.effect("camera_blur").unwrap().param("percent").unwrap().clone();
+    assert!(prm.is_animated(), "the stopwatch is on");
+    assert!(prm.keyframes.iter().all(|k| k.value.as_f64() == Some(0.0)), "keyed at the rendered 0, not the new default: {:?}", prm.keyframes);
+}
+
 /// Transform's Anchor Point and Position are centred in the clip's own picture (on apply and on reset), so Scale grows it
 /// from its centre (they used to be centred in the sequence frame, off to the side of a smaller picture).
 #[test]
