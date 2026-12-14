@@ -287,7 +287,7 @@ impl Note {
             Note::OrderProgressive(f) => format!("Field order: {} (the media says it is progressive).", f.label()),
             Note::FlickerRemovalNotApplied => "Flicker Removal is not applied yet.".into(),
             Note::ProxyShownOriginalMissing => {
-                "Not deinterlaced in the monitors: the original media is missing, so its proxy is shown as it is. Export reads the original."
+                "Not deinterlaced in the monitors: the original media is missing or unreadable, so its proxy is shown as it is. Export needs the original."
                     .into()
             }
         }
