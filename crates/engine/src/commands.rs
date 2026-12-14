@@ -1829,8 +1829,7 @@ fn build() -> Vec<CommandSpec> {
             let snapshot = snapshot_if_dirty(s, bool_p(p, "force").unwrap_or(false))?;
             let (p, seq) = crate::demo::demo_project(&s.media);
             s.project = std::sync::Arc::new(p);
-            s.project_instance = std::sync::Arc::new(());
-            s.document_epoch = s.document_epoch.wrapping_add(1);
+            s.begin_document();
             s.demo_epoch = Some(s.document_epoch);
             s.history = Default::default();
             s.history.limit = 200;
@@ -5675,6 +5674,13 @@ fn name_project(p: &mut filmcraft_project::Project, name: String) {
 
 fn write_project(s: &mut Session, path: &str, adopt: bool) -> Result<Value> {
     let t0 = web_time::Instant::now();
+    #[cfg(not(target_arch = "wasm32"))]
+    if crate::folder_edit::is_manifest(path) {
+        if adopt && s.path.as_deref() == Some(path) {
+            return s.save_folder(path);
+        }
+        return Err(EngineError::Other("Save a standard copy as .fcproj, outside the project folder".into()));
+    }
     // Save As renames the project after its new file (not an edit: no undo step, not dirty).
     let mut renamed_from = None;
     if adopt
@@ -5714,6 +5720,10 @@ fn write_project(s: &mut Session, path: &str, adopt: bool) -> Result<Value> {
         return Err(e);
     }
     if adopt {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            s.folder = None;
+        }
         s.path = Some(path.to_string());
         s.previews_follow_path();
         s.note_recent_project();
@@ -5732,6 +5742,10 @@ fn parent_folder(path: &str) -> String {
 /// that exists. The open project stays until that file is written.
 fn new_project(s: &mut Session, p: &Value) -> Result<Value> {
     let path = str_p(p, "path").map(str::to_string);
+    #[cfg(not(target_arch = "wasm32"))]
+    if path.as_deref().is_some_and(crate::folder_edit::is_manifest) {
+        return Err(bad("file.newProject", "create a standard .fcproj first"));
+    }
     let name = match &path {
         Some(path) => project_name_for(path).ok_or_else(|| bad("file.newProject", "`path` needs a file name"))?,
         None => str_p(p, "name").unwrap_or("Untitled").to_string(),
@@ -5766,8 +5780,7 @@ fn new_project(s: &mut Session, p: &Value) -> Result<Value> {
         s.note_recent_project();
     } else {
         s.project = std::sync::Arc::new(project);
-        s.project_instance = std::sync::Arc::new(());
-        s.document_epoch = s.document_epoch.wrapping_add(1);
+        s.begin_document();
         s.history = Default::default();
         s.history.limit = 200;
         s.state = crate::Session::default().state;
@@ -5788,7 +5801,11 @@ fn schema_backup_path(path: &str, schema: u32) -> String {
 }
 
 /// Make `proj` the session's project (fresh history, media pool and editor state).
-pub(crate) fn install_project(s: &mut Session, mut proj: filmcraft_project::Project, path: Option<String>, clean: bool) {
+pub(crate) fn install_project(s: &mut Session, proj: Project, path: Option<String>, clean: bool) {
+    install_with_migration(s, proj, path, clean, |_| {});
+}
+
+fn install_with_migration(s: &mut Session, mut proj: Project, path: Option<String>, clean: bool, before_change: impl FnOnce(&Project)) {
     // analyses of the project that was open must not outlive it
     filmcraft_render::vfx::clear_stabilizer_cache();
     // Stored paths become the files they name at load; what cannot be followed keeps its stored
@@ -5802,10 +5819,9 @@ pub(crate) fn install_project(s: &mut Session, mut proj: filmcraft_project::Proj
     s.media.add_stored(&proj, path.as_deref());
     // Projects saved before stills applied EXIF Orientation keep a portrait still's
     // unturned size and the anchors baked from it (#4613).
-    crate::still_migration::migrate_legacy_still_sizes(&mut proj, &s.media, &*s.services);
+    crate::still_migration::migrate_legacy_still_sizes(&mut proj, &s.media, &*s.services, before_change);
     s.project = std::sync::Arc::new(proj);
-    s.project_instance = std::sync::Arc::new(());
-    s.document_epoch = s.document_epoch.wrapping_add(1);
+    s.begin_document();
     s.history = Default::default();
     s.history.limit = 200;
     // The new pool opens every file anew: what is there now is what the project reads. Reads
@@ -5835,7 +5851,26 @@ pub(crate) fn install_project(s: &mut Session, mut proj: filmcraft_project::Proj
 }
 
 fn open_project(s: &mut Session, path: &str, discard: bool) -> Result<Value> {
+    #[cfg(not(target_arch = "wasm32"))]
+    if crate::folder_edit::is_manifest(path) {
+        if !s.project_folders {
+            return Err(EngineError::Other("Opening a project folder requires --experimental-project-folders".into()));
+        }
+        let (folder, loaded) =
+            filmcraft_format::project_folder::FolderSnapshot::open(std::path::Path::new(path)).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
+        // Compare against resolved media paths, but never treat an in-memory repair
+        // as published. Only a project needing migration requires a separate baseline.
+        let mut baseline = None;
+        let mut result = install_loaded(s, path, discard, loaded, |p| baseline = Some(p.clone()))?;
+        result["folderRevision"] = json!(folder.revision());
+        s.attach_folder(folder, baseline);
+        return Ok(result);
+    }
     let loaded = crate::project_import::read(&*s.services, path)?;
+    install_loaded(s, path, discard, loaded, |_| {})
+}
+
+fn install_loaded(s: &mut Session, path: &str, discard: bool, loaded: filmcraft_format::Loaded, before_change: impl FnOnce(&Project)) -> Result<Value> {
     let (from, migrated) = (loaded.schema_version, loaded.migrated());
     // after the target is read, so rotating the versions cannot remove what is being opened (#3621)
     let snapshot = snapshot_if_dirty(s, discard)?;
@@ -5843,7 +5878,7 @@ fn open_project(s: &mut Session, path: &str, discard: bool) -> Result<Value> {
     // and it stays unsaved
     let backed = snapshot.is_none() || s.services.file_size(path).is_ok();
     crate::masks::discard_jobs(s);
-    install_project(s, loaded.project, Some(path.to_string()), backed);
+    install_with_migration(s, loaded.project, Some(path.to_string()), backed, before_change);
     if let Some(view) = loaded.view {
         s.restore_project_view(view);
     }
@@ -5871,6 +5906,12 @@ fn recover(s: &mut Session, id: Option<&str>) -> Result<Value> {
     let saved_at = per.local_time(c.meta.saved_unix);
     let loaded = crate::autosave::load_candidate(&c).map_err(EngineError::Other)?;
     install_project(s, loaded.project, c.meta.project_path.clone(), false);
+    // Resolve media against the source first. Recovery owns no live folder revision.
+    #[cfg(not(target_arch = "wasm32"))]
+    if s.path.as_deref().is_some_and(crate::folder_edit::is_manifest) {
+        s.path = None;
+        s.previews.reset_temp();
+    }
     if let Some(seq) = s.state.active_sequence {
         s.events.push(crate::Event::OpenSequence(seq));
     }
@@ -5886,6 +5927,13 @@ fn recover(s: &mut Session, id: Option<&str>) -> Result<Value> {
     if per.flush().map_err(preserve)? != Some(s.revision) {
         return Err(preserve("journal revision does not match the recovered project".into()));
     }
+    // The worker has published both files, but atomic_write only syncs directories
+    // best-effort. Confirm both the entries and their new session directory before
+    // retiring the last recoverable copy. Ordinary autosaves need no extra I/O.
+    #[cfg(unix)]
+    for dir in [&per.session_dir, &crate::autosave::recovery_root(&per.data_dir)] {
+        std::fs::File::open(dir).and_then(|file| file.sync_all()).map_err(|e| preserve(format!("syncing {}: {e}", dir.display())))?;
+    }
     crate::autosave::discard_candidate(&c).map_err(|e| {
         EngineError::Other(format!(
             "Recovered project is open and its new recovery copy is confirmed, but the old recovery folder could not be fully removed: {e}. The recovery candidate remains listed; some old files may already be gone. Save the project or use Save As before retrying; if the original recovery copy remains intact, running recovery again can overwrite unsaved edits."
@@ -5893,7 +5941,7 @@ fn recover(s: &mut Session, id: Option<&str>) -> Result<Value> {
     })?;
     per.candidates.remove(idx);
     s.toast(format!("Recovered unsaved changes to {} from {saved_at}", c.meta.project_name));
-    Ok(json!({"id": c.id, "name": c.meta.project_name, "path": c.meta.project_path, "savedAt": saved_at, "revision": c.meta.revision}))
+    Ok(json!({"id": c.id, "name": c.meta.project_name, "path": s.path, "savedAt": saved_at, "revision": c.meta.revision}))
 }
 
 /// Before a dirty project is replaced, write it to the auto-save versions synchronously (also when it was
