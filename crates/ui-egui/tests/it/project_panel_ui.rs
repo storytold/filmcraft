@@ -867,9 +867,11 @@ fn folder_scan_limit_is_visible_for_media_browser_import_and_os_drop() {
     let root = media_dir("scan-limit-status");
     let browser = root.join("Browser");
     let tree = root.join("Tree");
+    let menu = root.join("Menu");
     let dropped = root.join("Dropped");
     make_depth_limited_folder(&browser);
     make_depth_limited_folder(&tree);
+    make_depth_limited_folder(&menu);
     make_depth_limited_folder(&dropped);
 
     let mut d = Driver::demo();
@@ -901,6 +903,19 @@ fn folder_scan_limit_is_visible_for_media_browser_import_and_os_drop() {
     assert_eq!(tree_status.matches("depth limit").count(), 1, "one tree warning per omitted-limit kind: {tree_status}");
     let after_tree = d.app().session.project.items.len();
     assert!(after_tree > after_browser, "reachable tree media imports despite the warning");
+
+    d.exec("mediaBrowser.navigate", json!({"path": root.to_string_lossy()}));
+    d.wait_for("mediaBrowser.entry.Menu");
+    d.click("mediaBrowser.entry.Menu");
+    d.frames(2);
+    d.click("panel.menu.MediaBrowser");
+    d.click("mediaBrowser.menu.import");
+    d.frames(2);
+    let menu_status = d.app().ui.status.clone();
+    assert!(menu_status.contains("depth limit") && menu_status.contains("Menu"), "panel-menu Import shows the path and reason: {menu_status}");
+    assert_eq!(menu_status.matches("depth limit").count(), 1, "one panel-menu warning per omitted-limit kind: {menu_status}");
+    let after_menu = d.app().session.project.items.len();
+    assert!(after_menu > after_tree, "reachable panel-menu media imports despite the warning");
 
     d.harness.input_mut().dropped_files.push(std::sync::Arc::new(OsFolder(dropped.clone())));
     d.frames(1);
