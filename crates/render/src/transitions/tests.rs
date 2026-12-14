@@ -74,6 +74,41 @@ fn flicker_holds_whole_frames_relative_to_the_start() {
 }
 
 #[test]
+fn flicker_blend_still_works_when_the_hold_spans_the_transition() {
+    let a = Image::filled(2, 2, [1.0, 0.0, 0.0, 1.0]);
+    let b = Image::filled(2, 2, [0.0, 0.0, 1.0, 1.0]);
+    let mut tr = timed_flicker(filmcraft_project::find_effect("flicker").unwrap().instance());
+    tr.duration = Tick(100);
+    tr.effect.param_mut("hold_frames").unwrap().value = ParamValue::Float(10.0);
+    for reverse in [false, true] {
+        tr.reverse = reverse;
+        let at = |i: i64| apply_timed(&tr, &a, &b, tr.start + Tick(i * 10), Tick(10), 1.0);
+        assert_eq!(at(0), a);
+        assert_eq!(at(10), b);
+        let [red, _, blue, _] = at(5).get(0, 0);
+        assert!((red / (red + blue) - 0.6).abs() < 1e-5);
+    }
+}
+
+#[test]
+fn flicker_blend_eases_during_the_last_hold() {
+    let a = Image::filled(2, 2, [1.0, 0.0, 0.0, 1.0]);
+    let b = Image::filled(2, 2, [0.0, 0.0, 1.0, 1.0]);
+    let mut tr = timed_flicker(filmcraft_project::find_effect("flicker").unwrap().instance());
+    tr.effect.param_mut("hold_frames").unwrap().value = ParamValue::Float(10.0);
+    for reverse in [false, true] {
+        tr.reverse = reverse;
+        let share = |i: i64| {
+            let [red, _, blue, _] = apply_timed(&tr, &a, &b, tr.start + Tick(i * 10), Tick(10), 1.0).get(0, 0);
+            red.min(blue) / (red + blue)
+        };
+        assert!((share(50) - 0.4).abs() < 1e-5);
+        assert!((share(57) - 0.2).abs() < 1e-5);
+        assert!(share(59) < 0.04);
+    }
+}
+
+#[test]
 fn flicker_blends_opposite_shots_and_preserves_old_instances() {
     let a = Image::filled(2, 2, [1.0, 0.0, 0.0, 1.0]);
     let b = Image::filled(2, 2, [0.0, 0.0, 1.0, 1.0]);
@@ -249,15 +284,15 @@ fn every_parameter_changes_the_picture() {
                     c.value = ParamValue::Color([0.0, 1.0, 0.0, 1.0]);
                 }
             }
-            // Hold Frames affects the timeline sample time, before pixel evaluation.
+            // Hold Frames requires the timeline frame duration.
             let render = |effect: &EffectInstance, p: f32| {
-                let progress = if d.id == "flicker" {
+                if d.id == "flicker" {
                     let tr = timed_flicker(effect.clone());
-                    flicker_progress(&tr, tr.start + Tick((p * tr.duration.0 as f32).round() as i64), Tick(10))
+                    let t = tr.start + Tick((p * tr.duration.0 as f32).round() as i64);
+                    apply_timed(&tr, &a, &b, t, Tick(10), 1.0)
                 } else {
-                    p
-                };
-                apply(effect, &a, &b, progress)
+                    apply(effect, &a, &b, p)
+                }
             };
             let differs = [0.2, 0.35, 0.5, 0.65, 0.8].iter().any(|&p| mean_abs(&render(&base, p), &render(&e, p)) > 1e-4);
             if !differs {
