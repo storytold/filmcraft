@@ -2173,6 +2173,7 @@
 	No export preset named `{name}`	אין הגדרת ייצוא קבועה מראש בשם `{name}`
 	No Fields (Progressive Scan)	ללא שדות (סריקה פרוגרסיבית)
 	no GPU adapter: the CPU compositor is used	אין מתאם GPU: נעשה שימוש במשלב ה-CPU
+	no Hebrew font is installed on this system; the interface language is unchanged	לא מותקן גופן עברי במערכת זו; שפת הממשק נותרה ללא שינוי
 	no Hebrew font is installed on this system; the interface stays in English	לא מותקן גופן עברי במערכת זו; הממשק נשאר באנגלית
 	no Japanese font is installed on this system; the interface stays in English	לא מותקן גופן יפני במערכת זו; הממשק נשאר באנגלית
 	no Korean font is installed on this system; the interface stays in English	לא מותקן גופן קוריאני במערכת זו; הממשק נשאר באנגלית

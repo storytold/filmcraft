@@ -884,7 +884,7 @@ fn hebrew_saved_language_is_applied_after_restart() {
     app.session.prefs_path = Some(path.clone());
     assert_eq!(switch(&mut app, &ctx, "app.language.hebrew"), serde_json::json!("he"));
     assert!(ctx.global_style().right_to_left);
-    let prefs = filmcraft_engine::settings::Preferences::load(&path);
+    let prefs = filmcraft_engine::autosave::Preferences::load(&path);
     assert_eq!(prefs.general.interface_language, "he");
     drop(app);
 
