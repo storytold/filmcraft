@@ -324,7 +324,14 @@ fn colours_survive_vaapi_hevc_encoding() {
             pixel_aspect: None,
             level: None,
         };
-        let mut enc = VaEncoder::new(cfg).unwrap();
+        // Dave's rule: no silent CQP substitution in VaEncoder::new. On an Intel-only
+        // setup it refuses CBR/VBR with the intel-cqp-required report; this colours
+        // check then opts into CQP explicitly, like the export factory does.
+        let mut enc = match VaEncoder::new(cfg.clone()) {
+            Ok(enc) => enc,
+            Err(why) if cfg.rc != RcMode::Cqp && why.contains("intel-cqp-required") => VaEncoder::new(Config { rc: RcMode::Cqp, ..cfg }).unwrap(),
+            Err(why) => panic!("{why}"),
+        };
         eprintln!("vendor: {}", enc.vendor());
         let (packet, key) = enc.encode_biplanar(&luma, w as usize, &chroma, w as usize, 1).unwrap();
         assert!(key && !packet.is_empty(), "an IDR packet");
@@ -407,7 +414,14 @@ fn colours_survive_vaapi_rgba_pictures() {
             pixel_aspect: None,
             level: None,
         };
-        let mut enc = VaEncoder::new(cfg).unwrap();
+        // Dave's rule: no silent CQP substitution in VaEncoder::new. On an Intel-only
+        // setup it refuses CBR/VBR with the intel-cqp-required report; this colours
+        // check then opts into CQP explicitly, like the export factory does.
+        let mut enc = match VaEncoder::new(cfg.clone()) {
+            Ok(enc) => enc,
+            Err(why) if cfg.rc != RcMode::Cqp && why.contains("intel-cqp-required") => VaEncoder::new(Config { rc: RcMode::Cqp, ..cfg }).unwrap(),
+            Err(why) => panic!("{why}"),
+        };
         eprintln!("vendor: {}", enc.vendor());
         let (packet, key) = enc.encode_rgba(&rgba, (w * 4) as usize).unwrap();
         assert!(key && !packet.is_empty(), "an IDR packet");
