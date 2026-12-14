@@ -730,11 +730,72 @@ pub struct VtProResDecoder {
     fourcc: [u8; 4],
     /// The session and the picture size it was made for; `None` before the first sample and when
     /// the size changed.
-    session: Option<(Session, (u32, u32), ProResHardwareKind)>,
+    session: Option<(Pooled, (u32, u32), ProResHardwareKind)>,
     failures: u32,
     /// Hardware is no longer tried: every sample goes to the software decoder.
     software_only: bool,
     software: Box<dyn VideoDecoder>,
+}
+
+/// What a ProRes session was made for. Two sessions with the same key decode the same samples
+/// to the same pictures, so one can stand in for the other.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct ProResKey {
+    fourcc: [u8; 4],
+    size: (u32, u32),
+    kind: ProResHardwareKind,
+    color: filmcraft_color::ColorInfo,
+}
+
+/// Idle ProRes sessions, kept for the next decoder that asks for the same key. A stream's decoder
+/// lives only as long as its frames stay cached, and a timeline of short clips (captions, overlays)
+/// opens a decoder for a few frames each: creating and invalidating a session cost 12% of the
+/// render threads' busy time on a 2000-frame cut. Every ProRes frame stands alone, so a session
+/// carries nothing from one stream to the next.
+static PRORES_POOL: Mutex<Vec<(ProResKey, Session)>> = Mutex::new(Vec::new());
+
+/// Most idle sessions kept (an export draws on as many threads as it has cores).
+const PRORES_POOL_MAX: usize = 32;
+
+/// A ProRes session that goes back to [`PRORES_POOL`] when its decoder is done with it.
+struct Pooled {
+    session: Option<Session>,
+    key: ProResKey,
+    /// Cleared after a failed decode: such a session is invalidated, not reused.
+    healthy: bool,
+}
+
+impl Pooled {
+    fn get(&self) -> &Session {
+        self.session.as_ref().expect("a pooled session is present until it is dropped")
+    }
+}
+
+impl Drop for Pooled {
+    fn drop(&mut self) {
+        let Some(session) = self.session.take() else { return };
+        if !self.healthy || std::env::var_os("FILMCRAFT_PRORES_SESSION_POOL").is_some_and(|v| v == "0") {
+            return;
+        }
+        // pictures a failed or abandoned decode left behind belong to no one
+        drop(session.take());
+        let mut pool = PRORES_POOL.lock().unwrap_or_else(PoisonError::into_inner);
+        if pool.len() < PRORES_POOL_MAX {
+            pool.push((self.key, session));
+        }
+    }
+}
+
+/// How many idle ProRes sessions for pictures of `size` the pool holds (for tests).
+pub fn pooled_prores_sessions(size: (u32, u32)) -> usize {
+    PRORES_POOL.lock().unwrap_or_else(PoisonError::into_inner).iter().filter(|(k, _)| k.size == size).count()
+}
+
+/// An idle session for `key`, if the pool has one.
+fn pooled_session(key: &ProResKey) -> Option<Session> {
+    let mut pool = PRORES_POOL.lock().unwrap_or_else(PoisonError::into_inner);
+    let at = pool.iter().rposition(|(k, _)| k == key)?;
+    Some(pool.swap_remove(at).1)
 }
 
 /// Consecutive samples VideoToolbox may fail before a decoder stays on the software path.
@@ -750,33 +811,48 @@ impl VtProResDecoder {
     }
 
     fn session_for(&mut self, size: (u32, u32), kind: ProResHardwareKind, color: filmcraft_color::ColorInfo) -> std::result::Result<&Session, String> {
-        if self.session.as_ref().is_none_or(|(_, s, k)| (*s, *k) != (size, kind)) {
+        let key = ProResKey { fourcc: self.fourcc, size, kind, color };
+        if self.session.as_ref().is_none_or(|(p, _, _)| p.key != key) {
             let (w, h) = size;
             if w == 0 || h == 0 || w > 8192 || h > 8192 {
                 return Err(format!("picture size {w}x{h}"));
             }
-            let mut out: *const CMFormatDescription = std::ptr::null();
-            // SAFETY: a plain query-free constructor; `out` is a valid pointer for the result.
-            let status = unsafe { CMVideoFormatDescriptionCreate(None, u32::from_be_bytes(self.fourcc), w as i32, h as i32, None, NonNull::from(&mut out)) };
-            let fd =
-                NonNull::new(out as *mut CMFormatDescription).filter(|_| status == 0).ok_or_else(|| format!("ProRes format description failed ({status})"))?;
-            // SAFETY: a "Create" function returns the description retained (+1).
-            let format = unsafe { CFRetained::from_raw(fd) };
-            // VideoToolbox pads the buffer to whole macroblocks: the picture is cropped out of it.
-            let coded = (w.next_multiple_of(16), h.next_multiple_of(16));
-            let layout = match kind {
-                ProResHardwareKind::Yuv422 => Layout { pixel_format: P210_VIDEO, coded, crop: (0, 0, w, h), chroma: Chroma::C422, bits: 10, color, par: (1, 1), packed: false },
-                // 4:4:4 is decoded at 12 bits, as the software decoder does
-                ProResHardwareKind::Yuv444Alpha => Layout { pixel_format: AYUV16, coded, crop: (0, 0, w, h), chroma: Chroma::C444, bits: 12, color, par: (1, 1), packed: true },
+            let session = match pooled_session(&key) {
+                Some(session) => session,
+                None => {
+                    let mut out: *const CMFormatDescription = std::ptr::null();
+                    // SAFETY: a plain query-free constructor; `out` is a valid pointer for the result.
+                    let status =
+                        unsafe { CMVideoFormatDescriptionCreate(None, u32::from_be_bytes(self.fourcc), w as i32, h as i32, None, NonNull::from(&mut out)) };
+                    let fd = NonNull::new(out as *mut CMFormatDescription)
+                        .filter(|_| status == 0)
+                        .ok_or_else(|| format!("ProRes format description failed ({status})"))?;
+                    // SAFETY: a "Create" function returns the description retained (+1).
+                    let format = unsafe { CFRetained::from_raw(fd) };
+                    // VideoToolbox pads the buffer to whole macroblocks: the picture is cropped out of it.
+                    let coded = (w.next_multiple_of(16), h.next_multiple_of(16));
+                    let layout = match kind {
+                        ProResHardwareKind::Yuv422 => {
+                            Layout { pixel_format: P210_VIDEO, coded, crop: (0, 0, w, h), chroma: Chroma::C422, bits: 10, color, par: (1, 1), packed: false }
+                        }
+                        // 4:4:4 is decoded at 12 bits, as the software decoder does
+                        ProResHardwareKind::Yuv444Alpha => {
+                            Layout { pixel_format: AYUV16, coded, crop: (0, 0, w, h), chroma: Chroma::C444, bits: 12, color, par: (1, 1), packed: true }
+                        }
+                    };
+                    let session = Session::with_format(format, layout)?;
+                    filmcraft_codecs::hw::note_hw_session();
+                    session
+                }
             };
-            self.session = Some((Session::with_format(format, layout)?, size, kind));
-            filmcraft_codecs::hw::note_hw_session();
+            self.session = Some((Pooled { session: Some(session), key, healthy: true }, size, kind));
         }
-        self.session.as_ref().map(|(s, _, _)| s).ok_or_else(|| "no VideoToolbox session".to_string())
+        self.session.as_ref().map(|(p, _, _)| p.get()).ok_or_else(|| "no VideoToolbox session".to_string())
     }
 
     fn hardware(&mut self, sample: &[u8], pts: i64) -> std::result::Result<DecodedFrame, String> {
-        let (header, kind) = filmcraft_codecs::video::prores_hardware_header(sample).ok_or("not a progressive 4:2:2 frame without alpha or 4:4:4 frame with alpha")?;
+        let (header, kind) =
+            filmcraft_codecs::video::prores_hardware_header(sample).ok_or("not a progressive 4:2:2 frame without alpha or 4:4:4 frame with alpha")?;
         let session = self.session_for((header.width, header.height), kind, header.color)?;
         session.submit(sample, pts)?;
         session.wait();
@@ -802,6 +878,9 @@ impl VideoDecoder for VtProResDecoder {
                 }
                 Err(why) => {
                     self.failures += 1;
+                    if let Some((p, _, _)) = self.session.as_mut() {
+                        p.healthy = false;
+                    }
                     self.session = None;
                     if self.failures >= PRORES_FAILURES_BEFORE_SOFTWARE {
                         log::warn!("VideoToolbox ProRes decoding stopped for this stream: {why}");

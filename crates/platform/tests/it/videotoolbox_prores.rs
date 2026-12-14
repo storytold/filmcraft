@@ -164,3 +164,36 @@ fn prores_4444_with_alpha_matches_the_software_decoder_within_rounding() {
         assert!(worst <= MAX_DIFF, "alpha differs by {worst}");
     }
 }
+
+#[test]
+fn a_session_goes_back_to_the_pool_and_decodes_the_next_stream_alike() {
+    let ff = filmcraft_testkit::require_ffmpeg!();
+    // a picture size no other test uses, so the pool's count for it is this test's alone
+    let args: Vec<String> =
+        ["-f", "lavfi", "-i", "testsrc2=size=352x208:rate=24:duration=1", "-c:v", "prores_ks", "-profile:v", "3", "-pix_fmt", "yuv422p10le", "-vendor", "apl0"]
+            .iter()
+            .map(|s| (*s).to_string())
+            .collect();
+    let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+    let s = read_stream(&fixture(&ff, "prores_pool.mov", &refs).expect("ffmpeg made the ProRes fixture"));
+    let Some(Ok(mut first)) = filmcraft_platform::videotoolbox_prores_factory(&s.entry) else {
+        eprintln!("SKIPPED: no VideoToolbox ProRes decoder");
+        return;
+    };
+    assert_eq!(filmcraft_platform::videotoolbox::pooled_prores_sessions((352, 208)), 0);
+    let a = decode_all(first.as_mut(), &s.samples);
+    assert_eq!(filmcraft_platform::videotoolbox::pooled_prores_sessions((352, 208)), 0, "a decoder in use holds its session");
+    drop(first);
+    assert_eq!(filmcraft_platform::videotoolbox::pooled_prores_sessions((352, 208)), 1, "a finished decoder hands its session back");
+    let Some(Ok(mut second)) = filmcraft_platform::videotoolbox_prores_factory(&s.entry) else { return };
+    let b = decode_all(second.as_mut(), &s.samples);
+    assert_eq!(filmcraft_platform::videotoolbox::pooled_prores_sessions((352, 208)), 0, "the next decoder took it");
+    assert_eq!(a.len(), b.len());
+    for (x, y) in a.iter().zip(&b) {
+        assert_eq!(x.pts, y.pts);
+        let (px, py) = (planes(&x.frame), planes(&y.frame));
+        for p in 0..3 {
+            assert_eq!(px[p], py[p], "plane {p} from a reused session equals the one from a new session");
+        }
+    }
+}
