@@ -321,10 +321,10 @@ fn builtin_sets(catalog: &[CommandDef], platform: Platform) -> Vec<(&'static str
                 continue;
             }
             let Some(b) = binding(keys, panel_opt(panel)) else { continue };
-            // The runtime also tries the other deletion key, preferring panel bindings.
-            // Bind both at the same scope without replacing Clear in Script or the
-            // application-wide Backspace and Shift+Delete bindings.
-            if name == RESOLVE_PRESET && matches!(id, "edit.clear" | "edit.rippleDelete") {
+            // Panel bindings win over application shortcuts, including the alternative
+            // deletion key and the Timeline's track-height shortcuts. Assign only in
+            // the Timeline so Script's Clear and the bare zoom keys still work.
+            if name == RESOLVE_PRESET && panel == "Timeline" {
                 let _ = km.assign(&CommandRef::new(id), b, Policy::Steal);
                 continue;
             }

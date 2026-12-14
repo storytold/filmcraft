@@ -107,6 +107,22 @@ fn edit_preset_routes_tools_after_frontend_registration() {
 }
 
 #[test]
+fn edit_preset_zooms_without_changing_video_track_height() {
+    let mut d = Driver::new();
+    d.exec("shortcuts.loadPreset", json!({"name": filmcraft_engine::shortcuts::RESOLVE_PRESET}));
+    d.focus("Timeline");
+    let before = d.app().ui.timeline.time.points_per_second;
+    let height = d.app().ui.timeline.video_track_h;
+    d.key("Cmd+=");
+    let zoomed = d.app().ui.timeline.time.points_per_second;
+    assert!(zoomed > before);
+    assert_eq!(d.app().ui.timeline.video_track_h, height);
+    d.key("Cmd+-");
+    assert!(d.app().ui.timeline.time.points_per_second < zoomed);
+    assert_eq!(d.app().ui.timeline.video_track_h, height);
+}
+
+#[test]
 fn edit_preset_routes_timeline_delete_keys_and_undo() {
     let mut d = Driver::new();
     d.exec("shortcuts.loadPreset", json!({"name":filmcraft_engine::shortcuts::RESOLVE_PRESET}));

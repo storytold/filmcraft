@@ -34,6 +34,7 @@ before switching. Choose **FilmCraft Default** to restore the usual shortcuts.
 | Clear In, Out, both | Alt+I, Alt+O, Alt+X | Option+I, Option+O, Option+X |
 | Trim backward, forward | Comma, period | Comma, period |
 | Toggle snapping, fit sequence | N, Shift+Z | N, Shift+Z |
+| Zoom Timeline in, out | Ctrl+=, Ctrl+- | Command+=, Command+- |
 | Clear selected Timeline clips and leave a gap | Backspace | Delete (⌫) |
 | Ripple delete selected Timeline clips and close the gap | Delete | Forward Delete (⌦) or Fn+Delete |
 

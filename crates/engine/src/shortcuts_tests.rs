@@ -165,6 +165,28 @@ fn edit_preset_switches_tools_and_source_edits_and_preserves_other_panels() {
 }
 
 #[test]
+fn edit_preset_zooms_the_timeline_instead_of_resizing_tracks() {
+    for platform in [Platform::Windows, Platform::Linux, Platform::Mac] {
+        let mut s = Session { shortcuts: Shortcuts::for_platform(platform), ..Session::default() };
+        s.shortcuts.register_external(vec![
+            CommandInfo::new("view.zoomIn", "Zoom In", &["View"], Some("=")),
+            CommandInfo::new("view.zoomOut", "Zoom Out", &["View"], Some("-")),
+            CommandInfo::new("timeline.increaseVideoHeight", "Increase Video Tracks Height", &[], None),
+            CommandInfo::new("timeline.decreaseVideoHeight", "Decrease Video Tracks Height", &[], None),
+        ]);
+        let command = |s: &Session, key| runs(&s.shortcuts, key, Some("Timeline"), platform);
+        s.execute("shortcuts.loadPreset", json!({"name":shortcuts::RESOLVE_PRESET})).unwrap();
+        assert_eq!(command(&s, "Cmd+=").as_deref(), Some("view.zoomIn"));
+        assert_eq!(command(&s, "Cmd+-").as_deref(), Some("view.zoomOut"));
+        assert_eq!(command(&s, "=").as_deref(), Some("view.zoomIn"));
+        assert_eq!(command(&s, "-").as_deref(), Some("view.zoomOut"));
+        s.execute("shortcuts.loadPreset", json!({"name":shortcuts::DEFAULT_PRESET})).unwrap();
+        assert_eq!(command(&s, "Cmd+=").as_deref(), Some("timeline.increaseVideoHeight"));
+        assert_eq!(command(&s, "Cmd+-").as_deref(), Some("timeline.decreaseVideoHeight"));
+    }
+}
+
+#[test]
 fn edit_preset_clears_or_ripples_the_middle_clip_and_undo_restores_it() {
     for platform in [Platform::Windows, Platform::Linux, Platform::Mac] {
         let mut s = Session { shortcuts: Shortcuts::for_platform(platform), ..Session::default() };
