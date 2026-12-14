@@ -726,7 +726,13 @@ impl ServerHandler for FilmcraftMcp {
         {
             let params = a.get("params").cloned().filter(Value::is_object).unwrap_or_else(|| json!({}));
             if crate::long_job::is_long(id, &params) {
-                return Ok(self.run_long(id, params, &context).await.into());
+                // the same warning `command_run` gives, beside the job's result (#4599)
+                let warning = filmcraft_engine::unknown_params_warning(id, &params);
+                let mut r = self.run_long(id, params, &context).await;
+                if let Some(w) = warning {
+                    r.content.push(Content::text(format!("warning: {w}")));
+                }
+                return Ok(r.into());
             }
         }
         let tcc = rmcp::handler::server::tool::ToolCallContext::new(self, request, context);

@@ -91,6 +91,20 @@ fn every_time_form_is_taken_and_a_typo_is_not() {
     }
 }
 
+/// Keys read by a helper shared by several commands are taken by each of them: every mask edit
+/// goes through `edit_mask` (`time`, `merge`, `begin`), every keyframe edit through `keyframe_op`
+/// (`mask`, `merge`, `begin`).
+#[test]
+fn keys_a_shared_helper_reads_are_taken() {
+    let masks = ["masks.set", "masks.moveVertex", "masks.translate", "masks.addVertex", "masks.removeVertex", "masks.toggleVertexSmooth", "masks.roundCorners"];
+    for id in masks {
+        assert_eq!(unknown_params(id, &json!({"time": 0, "merge": "drag-1", "begin": true})), Vec::<String>::new(), "{id}");
+    }
+    for id in ["effects.addKeyframe", "effects.deleteKeyframe", "effects.moveKeyframe", "effects.setKeyframe", "effects.setInterpolation"] {
+        assert_eq!(unknown_params(id, &json!({"mask": 0, "merge": true, "begin": true})), Vec::<String>::new(), "{id}");
+    }
+}
+
 #[test]
 fn the_warning_names_the_keys_and_what_the_command_takes() {
     assert_eq!(unknown_params_warning("file.newBin", &json!({"name": "x"})), None);
