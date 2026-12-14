@@ -917,6 +917,7 @@ fn folder_scan_limit_is_visible_for_media_browser_import_and_os_drop() {
     let after_menu = d.app().session.project.items.len();
     assert!(after_menu > after_tree, "reachable panel-menu media imports despite the warning");
 
+    let before_drop = d.app().session.project.items.len();
     d.harness.input_mut().dropped_files.push(std::sync::Arc::new(OsFolder(dropped.clone())));
     d.frames(1);
     d.harness.input_mut().dropped_files.clear();
@@ -924,7 +925,8 @@ fn folder_scan_limit_is_visible_for_media_browser_import_and_os_drop() {
     let drop_status = d.app().ui.status.clone();
     assert!(drop_status.contains("depth limit") && drop_status.contains("Dropped"), "OS drop shows the path and reason: {drop_status}");
     assert_eq!(drop_status.matches("depth limit").count(), 1, "the existing drop consumer shows it once: {drop_status}");
-    assert!(d.app().session.project.items.len() > after_tree, "reachable dropped media also imports");
+    let after_drop = d.app().session.project.items.len();
+    assert_eq!(after_drop, before_drop + 1, "OS drop imports its one reachable media file despite the warning");
     let _ = std::fs::remove_dir_all(&root);
 }
 
