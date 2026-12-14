@@ -242,7 +242,7 @@ fn relink_file(f: web_sys::File, command: String, mut params: Value) {
                 }
             }
             // A header still being fetched is retried on a later frame, once its bytes have arrived.
-            w.app.execute_when_loaded(&command, params, |app, r| match r {
+            w.app.execute_in_document_when_loaded(&command, params, |app, r| match r {
                 Ok(v) => {
                     if let Some(n) = v.get("relinked").and_then(Value::as_array).map(Vec::len) {
                         app.status(format!("Linked {n} clip(s)"));

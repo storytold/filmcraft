@@ -3,12 +3,12 @@
 use std::time::Duration;
 
 use serde_json::Value;
+use web_time::Instant;
 
 use crate::FilmcraftApp;
 
-/// How many frames' tries a command gets before its error is reported as it is (about half a
-/// minute at one try per 50 ms).
-pub const LOADING_RETRY_ATTEMPTS: u32 = 600;
+/// How long a command is tried again before its error is reported as it is.
+pub const LOADING_RETRY_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// What to do with a command's final result.
 type Then = Box<dyn FnOnce(&mut FilmcraftApp, Result<Value, String>) + Send>;
@@ -17,7 +17,13 @@ type Then = Box<dyn FnOnce(&mut FilmcraftApp, Result<Value, String>) + Send>;
 pub(crate) struct LoadingRetry {
     command: String,
     params: Value,
-    attempts: u32,
+    /// When the command stops being tried again.
+    deadline: Instant,
+    /// The `Session::document_epoch` the command was asked in, for a command that names items of that
+    /// document: another project opened meanwhile drops it.
+    document: Option<u64>,
+    /// The status this command's wait put up, taken down when it is answered.
+    status: Option<String>,
     then: Then,
 }
 
@@ -26,35 +32,62 @@ impl FilmcraftApp {
     /// by this run), it runs again on a later frame instead of reporting the error; `then` gets the
     /// final result. Other errors and successes reach `then` at once.
     pub fn execute_when_loaded(&mut self, command: &str, params: Value, then: impl FnOnce(&mut FilmcraftApp, Result<Value, String>) + Send + 'static) {
-        self.run_loading_attempt(LoadingRetry { command: command.to_owned(), params, attempts: 0, then: Box::new(then) });
+        self.queue_loading(command, params, false, LOADING_RETRY_TIMEOUT, Box::new(then));
+    }
+
+    /// [`Self::execute_when_loaded`] for a command that names items of the open document: when another
+    /// project is opened while it waits, it is not run, and `then` gets an error.
+    pub fn execute_in_document_when_loaded(
+        &mut self,
+        command: &str,
+        params: Value,
+        then: impl FnOnce(&mut FilmcraftApp, Result<Value, String>) + Send + 'static,
+    ) {
+        self.queue_loading(command, params, true, LOADING_RETRY_TIMEOUT, Box::new(then));
+    }
+
+    fn queue_loading(&mut self, command: &str, params: Value, in_document: bool, timeout: Duration, then: Then) {
+        let document = in_document.then_some(self.session.document_epoch);
+        self.run_loading_attempt(LoadingRetry { command: command.to_owned(), params, deadline: Instant::now() + timeout, document, status: None, then });
     }
 
     fn run_loading_attempt(&mut self, mut retry: LoadingRetry) {
+        if retry.document.is_some_and(|epoch| epoch != self.session.document_epoch) {
+            self.answer_loading(retry, Err(tl!("Nothing attached: another project opened meanwhile").to_string()));
+            return;
+        }
         // The pending flag is shared by every read on this thread: this attempt's reads are told
-        // apart from another operation's, whose flag is put back.
-        let earlier = filmcraft_media::pending::take();
+        // apart from another operation's, whose state is put back as it was.
+        let earlier = filmcraft_media::pending::save();
         let result = self.session.execute(&retry.command, retry.params.clone()).map_err(|e| e.to_string());
         let deferred = filmcraft_media::pending::take();
-        if earlier {
-            filmcraft_media::pending::mark();
-        }
+        filmcraft_media::pending::restore(earlier);
         match result {
-            Err(e) if deferred && e.contains(filmcraft_engine::media_pool::STILL_LOADING) && retry.attempts < LOADING_RETRY_ATTEMPTS => {
-                retry.attempts += 1;
+            Err(e) if deferred && e.contains(filmcraft_engine::media_pool::STILL_LOADING) && Instant::now() < retry.deadline => {
                 let name = retry
                     .params
                     .get("path")
                     .and_then(Value::as_str)
                     .and_then(|p| std::path::Path::new(p).file_name())
                     .map(|n| n.to_string_lossy().into_owned());
-                self.ui.status = match name {
+                let status = match name {
                     Some(name) => tlf!("Loading {name}…", name),
                     None => tl!("Loading…").to_string(),
                 };
+                self.ui.status = status.clone();
+                retry.status = Some(status);
                 self.loading_retries.push(retry);
             }
-            result => (retry.then)(self, result),
+            result => self.answer_loading(retry, result),
         }
+    }
+
+    /// Gives a command its final result, after taking down the status its wait put up.
+    fn answer_loading(&mut self, retry: LoadingRetry, result: Result<Value, String>) {
+        if retry.status.as_ref().is_some_and(|status| *status == self.ui.status) {
+            self.ui.status.clear();
+        }
+        (retry.then)(self, result);
     }
 
     /// Runs the queued retries once each (called every frame next to `poll_native_dialog`).
@@ -169,5 +202,101 @@ mod tests {
         app.execute_when_loaded("file.mediaPropertiesFile", json!({"path": dir.path().join("none.wav").to_string_lossy()}), keep(&answers));
         assert!(matches!(&answers.lock().unwrap()[..], [Err(_)]));
         assert_eq!(app.loading_retries_queued(), 0);
+    }
+
+    /// An app whose first read of `tone.wav` is still loading, `flag` set while it is, and that file.
+    fn loading_app(dir: &std::path::Path) -> (FilmcraftApp, egui::Context, Arc<AtomicBool>, serde_json::Value) {
+        let file = dir.join("tone.wav");
+        std::fs::write(&file, wav(4_800)).unwrap();
+        let ctx = egui::Context::default();
+        let flag = Arc::new(AtomicBool::new(true));
+        let app = FilmcraftApp::new(Session::new(Arc::new(LoadingOnce(flag.clone()))), &ctx);
+        (app, ctx, flag, json!({"path": file.to_string_lossy()}))
+    }
+
+    fn keep(answers: &Arc<Mutex<Vec<Result<Value, String>>>>) -> impl FnOnce(&mut FilmcraftApp, Result<Value, String>) + Send + 'static {
+        let answers = answers.clone();
+        move |_, r| answers.lock().unwrap().push(r)
+    }
+
+    /// A command that names items of the document is not run in another project opened while it waited:
+    /// it is answered with an error and reads nothing.
+    #[test]
+    fn a_retry_queued_before_another_project_opened_does_not_run() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, ctx, flag, params) = loading_app(dir.path());
+        let answers: Arc<Mutex<Vec<Result<Value, String>>>> = Arc::default();
+        let _ = filmcraft_media::pending::take();
+        app.execute_in_document_when_loaded("file.mediaPropertiesFile", params, keep(&answers));
+        assert_eq!(app.loading_retries_queued(), 1);
+        assert!(app.ui.status.starts_with("Loading"), "{}", app.ui.status);
+
+        flag.store(true, Ordering::SeqCst);
+        app.session.document_epoch += 1;
+        app.poll_loading_retries(&ctx);
+        assert_eq!(app.loading_retries_queued(), 0);
+        let answers = answers.lock().unwrap();
+        let [Err(e)] = &answers[..] else { panic!("one error: {answers:?}") };
+        assert!(e.contains("another project opened"), "{e}");
+        assert!(flag.load(Ordering::SeqCst), "the command was not run: the file was not read");
+        assert!(app.ui.status.is_empty(), "the wait's status is taken down: {}", app.ui.status);
+    }
+
+    /// The wait's status goes when the command is answered, and a command still loading at its deadline
+    /// is answered with the error as it is.
+    #[test]
+    fn the_loading_status_is_taken_down_and_the_wait_ends_at_its_deadline() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, ctx, flag, params) = loading_app(dir.path());
+        let answers: Arc<Mutex<Vec<Result<Value, String>>>> = Arc::default();
+        let _ = filmcraft_media::pending::take();
+        app.execute_when_loaded("file.mediaPropertiesFile", params.clone(), keep(&answers));
+        assert_eq!(app.ui.status, "Loading tone.wav…");
+        app.poll_loading_retries(&ctx);
+        assert!(matches!(&answers.lock().unwrap()[..], [Ok(_)]));
+        assert!(app.ui.status.is_empty(), "the answer takes the status down: {}", app.ui.status);
+
+        // another message that came meanwhile stays
+        flag.store(true, Ordering::SeqCst);
+        app.execute_when_loaded("file.mediaPropertiesFile", params.clone(), keep(&answers));
+        app.ui.status = "Saved".into();
+        app.poll_loading_retries(&ctx);
+        assert_eq!(app.ui.status, "Saved");
+
+        // never loaded: the error is the answer once the time is up, not after a count of frames
+        flag.store(true, Ordering::SeqCst);
+        let answers: Arc<Mutex<Vec<Result<Value, String>>>> = Arc::default();
+        app.execute_when_loaded("file.mediaPropertiesFile", params, keep(&answers));
+        assert_eq!(app.loading_retries_queued(), 1);
+        for _ in 0..3 {
+            flag.store(true, Ordering::SeqCst);
+            app.poll_loading_retries(&ctx);
+            assert!(answers.lock().unwrap().is_empty() && app.loading_retries_queued() == 1, "still waiting before the deadline");
+        }
+        app.loading_retries[0].deadline = web_time::Instant::now();
+        flag.store(true, Ordering::SeqCst);
+        app.poll_loading_retries(&ctx);
+        assert_eq!(app.loading_retries_queued(), 0);
+        let answers = answers.lock().unwrap();
+        let [Err(e)] = &answers[..] else { panic!("the error as it is: {answers:?}") };
+        assert!(e.contains("still loading"), "{e}");
+        assert!(app.ui.status.is_empty(), "{}", app.ui.status);
+    }
+
+    /// An earlier deferral on the thread is put back whole, the bytes available and the chunk requested too.
+    #[test]
+    fn a_retry_leaves_an_earlier_deferral_as_it_was() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, ctx, flag, params) = loading_app(dir.path());
+        let answers: Arc<Mutex<Vec<Result<Value, String>>>> = Arc::default();
+        let _ = filmcraft_media::pending::take();
+        let _ = filmcraft_media::pending::would_block_with_request(5, 7);
+        app.execute_when_loaded("file.mediaPropertiesFile", params, keep(&answers));
+        assert_eq!(app.loading_retries_queued(), 1);
+        assert!(!flag.load(Ordering::SeqCst), "the file's read deferred");
+        app.poll_loading_retries(&ctx);
+        assert!(filmcraft_media::pending::is_set());
+        assert_eq!((filmcraft_media::pending::available_bytes(), filmcraft_media::pending::requested_chunk()), (Some(5), Some(7)));
+        let _ = filmcraft_media::pending::take();
     }
 }

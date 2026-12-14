@@ -141,7 +141,7 @@ pub fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, params: &Val
                     Picked::Paths(paths) => {
                         let paths: Vec<String> = paths.iter().map(|p| p.to_string_lossy().into_owned()).collect();
                         // a proxy header still being fetched (the browser) is retried once it is there
-                        app.execute_when_loaded("media.attachProxies", json!({"items": items, "paths": paths, "byName": true}), |app, r| {
+                        app.execute_in_document_when_loaded("media.attachProxies", json!({"items": items, "paths": paths, "byName": true}), |app, r| {
                             if let Err(e) = r {
                                 app.ui.status = e;
                             }
@@ -176,7 +176,7 @@ pub fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, params: &Val
                             app.pending_relink = None;
                             if let Some(path) = paths.first() {
                                 // a proxy header still being fetched (the browser) is retried once it is there
-                                app.execute_when_loaded(&command, json!({"item": item.0, "path": path.to_string_lossy()}), |app, r| {
+                                app.execute_in_document_when_loaded(&command, json!({"item": item.0, "path": path.to_string_lossy()}), |app, r| {
                                     if let Err(e) = r {
                                         app.ui.status = e;
                                     }
