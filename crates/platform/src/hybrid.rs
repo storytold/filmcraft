@@ -165,14 +165,17 @@ impl HybridDecoder {
                     active.push(set);
                 }
                 None => {
-                    // Unkeyed sets (H.264 SPS extensions): skip byte-identical repeats and
-                    // keep only the latest per NAL type, so the collection cannot grow
-                    // without bound on a long decode.
+                    // Unkeyed sets (an HEVC PPS whose RBSP does not parse, H.264 SPS
+                    // extensions): skip byte-identical repeats and keep only the latest
+                    // unkeyed set per NAL type, so the collection cannot grow without
+                    // bound on a long decode. Keyed sets keep their identity: an
+                    // unparsable layer-1 PPS must never evict the layer-0 PPS (or any
+                    // other keyed set) the slices are decoded with.
                     if active.contains(&set) {
                         continue;
                     }
                     if let Some(kind) = info.nal_kind(&set) {
-                        active.retain(|old| info.nal_kind(old) != Some(kind));
+                        active.retain(|old| !(info.parameter_set_key(old).is_none() && info.nal_kind(old) == Some(kind)));
                     }
                     active.push(set);
                 }
@@ -434,6 +437,20 @@ mod tests {
         let pps0_layer1 = unhex("4409e077c089");
         HybridDecoder::adopt(&mut active, vec![pps0_layer1.clone()], &info);
         assert!(active.contains(&pps0) && active.contains(&pps0_layer1), "both layers retained: {active:02x?}");
+        // An unparsable PPS (truncated RBSP: no key) replaces only earlier unkeyed PPS
+        // sets; the keyed layer-0 and layer-1 PPSs and the SPS stay.
+        let broken_pps = unhex("4401");
+        HybridDecoder::adopt(&mut active, vec![broken_pps.clone()], &info);
+        assert!(
+            active.contains(&pps0) && active.contains(&pps0_layer1) && active.contains(&broken_pps),
+            "an unkeyed PPS must not evict keyed sets: {active:02x?}"
+        );
+        let broken_pps2 = unhex("4401ff");
+        HybridDecoder::adopt(&mut active, vec![broken_pps2.clone()], &info);
+        assert!(
+            active.contains(&pps0) && active.contains(&pps0_layer1) && active.contains(&broken_pps2) && !active.contains(&broken_pps),
+            "the latest unkeyed PPS replaces the earlier one: {active:02x?}"
+        );
     }
 
     #[test]
