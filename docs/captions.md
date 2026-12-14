@@ -56,9 +56,10 @@ captions or no caption track (empty packets only), and the option without `capti
 refused. MCC is written at 29.97 fps, so both need 29.97 fps video (the sequence's, or
 the export's frame rate) and are refused otherwise, and they cover at most 24 hours. On the desktop
 the file is written as it is made, not held in memory; in the browser it is built in memory.
-A ranged sidecar has packets only on the exported frames, so a caption that starts at the first
-exported frame, or less than its loading time after it, has no frames before it to load in
-(CEA-608 loads two characters a frame). The first caption is then painted on from its start frame
+A ranged sidecar pads only the exported frames: it starts at the first exported frame, and after
+the last one it has at most the clear of a caption still on screen there. So a caption that starts
+at the first exported frame, or less than its loading time after it, has no frames before it to
+load in (CEA-608 loads two characters a frame). The first caption is then painted on from its start frame
 instead, so its text shows a few frames after that frame rather than up to about a second late; a
 sparse sidecar loads it in the frames before the range.
 
