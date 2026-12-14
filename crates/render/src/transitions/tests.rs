@@ -111,6 +111,24 @@ fn mosaic_tile_grid_scales_and_keeps_the_pixel_grid_compatible() {
 }
 
 #[test]
+fn mosaic_radial_origin_falls_back_per_axis_after_scaling() {
+    let mut e = filmcraft_project::find_effect("mosaic_transition").unwrap().instance();
+    e.param_mut("grid").unwrap().value = ParamValue::Choice(1);
+    e.param_mut("wipe").unwrap().value = ParamValue::Choice(2);
+    let (a, b) = (frame_a(), frame_b());
+    let mut render = |x, y, scale| {
+        e.param_mut("center").unwrap().value = ParamValue::Vec2(Vec2::new(x, y));
+        apply_scaled(&e, &a, &b, 0.4, scale)
+    };
+    let bad_x = render(1e300, 10.0, 1.0);
+    assert!(bad_x.px.iter().all(|v| v.is_finite()));
+    assert_eq!(bad_x, render(W as f64 / 2.0, 10.0, 1.0));
+    assert_eq!(render(8.0, -3e38, 2.0), render(8.0, H as f64 / 4.0, 2.0));
+    // Both coordinates fit individually, but their distance may overflow.
+    assert!(render(3e38, -3e38, 1.0).px.iter().all(|v| v.is_finite()));
+}
+
+#[test]
 fn mosaic_wipes_follow_the_selected_side_or_origin() {
     let mut e = filmcraft_project::find_effect("mosaic_transition").unwrap().instance();
     let a = Image::filled(160, 90, [1.0, 0.0, 0.0, 1.0]);

@@ -45,6 +45,9 @@ fn reveal(t: &Tx) -> impl Fn(f32, f32, f32) -> f32 {
     move |x, y, random| {
         let rank = match wipe {
             1 => 0.5 + dx * (x / w - 0.5) + dy * (y / h - 0.5),
+            // At this distance every cell is as far as the farthest corner
+            // to f32 precision. Avoid dividing two overflowing lengths.
+            2 if radius.is_infinite() => 1.0,
             2 => (x - cx).hypot(y - cy) / radius,
             _ if dissolve => return smoothstep(random, random + 0.3, 1.3 * p),
             _ => return p,
