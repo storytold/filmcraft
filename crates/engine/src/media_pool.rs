@@ -280,7 +280,7 @@ pub struct MediaPool {
     offline: Arc<RwLock<HashMap<ItemId, Option<OfflineStatus>>>>,
     use_proxies: AtomicBool,
     /// Per item: video frames that failed in a row in the monitors (see [`Self::monitor_source`]).
-    failures: Arc<Mutex<HashMap<ItemId, u32>>>,
+    failures: Arc<Mutex<HashMap<ItemId, FailingSource>>>,
     /// Openers tried before the built-in ones (MP4/MOV + codecs register here).
     pub openers: RwLock<Vec<Opener>>,
     /// Media and proxy paths that came from a document, with that document's path (see

@@ -560,8 +560,7 @@ fn motion_map<T: Sample>(planes: &Planes<'_, T>, g: Geo, keep: Field) -> Vec<f32
         let same_field = |r: Option<usize>| &cur[r.unwrap_or(y) * rl..(r.unwrap_or(y) + 1) * rl];
         let (above, below) = (same_field(y.checked_sub(2)), same_field((y + 2 < g.h).then_some(y + 2)));
         // the other frames' rows, found once for the row
-        let around = pn
-            .map(|(p, n)| (&p[y * rl..(y + 1) * rl], &n[y * rl..(y + 1) * rl], neighbours_of(p, g, y), neighbours_of(n, g, y)));
+        let around = pn.map(|(p, n)| (&p[y * rl..(y + 1) * rl], &n[y * rl..(y + 1) * rl], neighbours_of(p, g, y), neighbours_of(n, g, y)));
         let one = lone.map(|f| (&f[y * rl..(y + 1) * rl], neighbours_of(f, g, y)));
         for (x, o) in row.iter_mut().enumerate() {
             let mut best = 0.0f32;

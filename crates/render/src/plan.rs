@@ -607,13 +607,7 @@ fn push_item(sc: Scene, item: &TrackItem, extra_opacity: f32, blend: Option<Blen
         // A blended in-between frame is built on the CPU, with its partner: reconstructing the
         // current picture (and its neighbours, if it is deinterlaced) here would be thrown away.
         if crate::media_interpolation(item, t, &src, seq.settings.frame_rate).is_some() {
-            let tc = filmcraft_time::format_time(
-                t,
-                seq.settings.frame_rate,
-                seq.settings.drop_frame,
-                filmcraft_time::TimeDisplay::Timecode,
-                48_000,
-            );
+            let tc = filmcraft_time::format_time(t, seq.settings.frame_rate, seq.settings.drop_frame, filmcraft_time::TimeDisplay::Timecode, 48_000);
             let layer = crate::item_layer(project, seq, item, t, opts, sources, &tc);
             match layer {
                 Some((img, op2, _)) => {

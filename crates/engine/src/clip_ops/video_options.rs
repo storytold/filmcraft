@@ -195,7 +195,6 @@ pub fn deinterlace_status(s: &Session, clip: ClipId) -> Option<Value> {
 /// Whether the original of `item` was resolved (or is recorded offline) without opening it again:
 /// a deferred open's temporary slate says nothing, and the monitors may have read it since.
 fn original_is_known(s: &Session, item: ItemId, opened: Option<&filmcraft_media::SharedSource>) -> bool {
-    use filmcraft_media::MediaSource;
     opened.is_some_and(|o| !o.is_offline_slate()) || s.media.offline_status(item).is_some() || s.media.cached(item).is_some_and(|c| !c.is_offline_slate())
 }
 

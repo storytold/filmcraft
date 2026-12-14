@@ -40,11 +40,7 @@ pub fn read<R>(f: impl FnOnce() -> R) -> R {
         }
     }
     // `was_pending` is evaluated before `save` clears the caller's deferral.
-    let _restore = Restore {
-        active: ACTIVE.with(|a| a.replace(true)),
-        was_pending: crate::pending::is_set(),
-        deferral: Some(crate::pending::save()),
-    };
+    let _restore = Restore { active: ACTIVE.with(|a| a.replace(true)), was_pending: crate::pending::is_set(), deferral: Some(crate::pending::save()) };
     f()
 }
 
