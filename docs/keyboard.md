@@ -38,8 +38,9 @@ before switching. Choose **FilmCraft Default** to restore the usual shortcuts.
 | Ripple delete selected Timeline clips and close the gap | Delete | Forward Delete (⌦) or Fn+Delete |
 
 T selects FilmCraft's Ripple Edit tool. Roll, Slip and Slide remain separate tools.
-The two deletion shortcuts above apply when the Timeline has focus, following the
-[Edit page decision](https://github.com/storytold/filmcraft/issues/6107#resolve-edit-page-decision).
+The two deletion shortcuts above apply when the Timeline has focus. See the
+[agreed key mapping](https://github.com/storytold/filmcraft/issues/6090#issuecomment-7685393612)
+and “Resolve Edit page decision” in [#6107](https://github.com/storytold/filmcraft/issues/6107).
 Other panels keep their own shortcuts. Undo restores the clips and their positions.
 On keyboards that use the function row for system controls, you may need Fn for F9 and F10.
 
