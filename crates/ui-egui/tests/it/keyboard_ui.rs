@@ -82,9 +82,28 @@ fn premiere_table_has_no_dangling_ids_or_new_conflicts() {
     for (id, keys, panel) in presets::premiere() {
         assert!(known(id), "Premiere table: `{id}` ({keys} {panel}) is not a command");
     }
+    for (id, keys, panel) in presets::RESOLVE {
+        assert!(known(id), "Edit table: `{id}` ({keys} {panel}) is not a command");
+    }
     for (id, _, _) in presets::FILMCRAFT_PANEL.iter().chain(presets::PREMIERE_PANEL) {
         assert!(known(id), "panel table: `{id}` is not a command");
     }
+}
+
+/// The tool commands arrive from the frontend after the engine has built its preset catalog.
+#[test]
+fn edit_preset_routes_tools_after_frontend_registration() {
+    use filmcraft_ui_egui::state::Tool;
+    let mut d = Driver::new();
+    d.exec("shortcuts.loadPreset", json!({"name": filmcraft_engine::shortcuts::RESOLVE_PRESET}));
+    d.focus("Timeline");
+    for (key, tool) in [("B", Tool::Razor), ("T", Tool::Ripple), ("A", Tool::Selection)] {
+        d.key(key);
+        assert_eq!(d.app().ui.tool, tool, "{key}");
+    }
+    d.exec("shortcuts.loadPreset", json!({"name": filmcraft_engine::shortcuts::DEFAULT_PRESET}));
+    d.key("B");
+    assert_eq!(d.app().ui.tool, Tool::Ripple);
 }
 
 /// Picks `path` through the open Keyboard Shortcuts dialog's Import: the item opens the host's file pick, which

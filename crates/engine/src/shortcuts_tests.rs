@@ -133,6 +133,36 @@ fn compat_presets_map_other_editors() {
 }
 
 #[test]
+fn edit_preset_switches_tools_and_source_edits_without_changing_delete_keys() {
+    for platform in [Platform::Windows, Platform::Linux, Platform::Mac] {
+        let mut s = Session { shortcuts: Shortcuts::for_platform(platform), ..Session::default() };
+        with_ui_commands(&mut s);
+        let deletes = |s: &Session| {
+            ["Timeline", "Project"]
+                .map(|panel| ["Backspace", "Delete", "Shift+Backspace", "Shift+Delete"].map(|key| runs(&s.shortcuts, key, Some(panel), platform)))
+        };
+        let original = deletes(&s);
+        s.execute("shortcuts.loadPreset", json!({"name":"Edit (A B T, F9 F10)"})).unwrap();
+        for (key, id) in [
+            ("F9", "source.insert"),
+            ("F10", "source.overwrite"),
+            ("B", "tool.razor"),
+            ("F", "sequence.matchFrame"),
+            ("D", "clip.enable"),
+            ("Cmd+B", "sequence.addEdit"),
+            ("Alt+X", "markers.clearInOut"),
+            (",", "trim.backward"),
+            (".", "trim.forward"),
+        ] {
+            assert_eq!(runs(&s.shortcuts, key, Some("Timeline"), platform).as_deref(), Some(id), "{platform:?} {key}");
+        }
+        assert_eq!(deletes(&s), original);
+        s.execute("shortcuts.loadPreset", json!({"name":"FilmCraft Default"})).unwrap();
+        assert_eq!(runs(&s.shortcuts, ",", Some("Timeline"), platform).as_deref(), Some("source.insert"));
+    }
+}
+
+#[test]
 fn custom_presets_persist_export_and_import() {
     let dir = temp_dir("presets");
     let mut s = Session::default();
