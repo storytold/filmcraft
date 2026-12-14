@@ -21,8 +21,9 @@ impl Session {
         Self { project_folders: true, ..Self::default() }
     }
 
-    pub(crate) fn attach_folder(&mut self, snapshot: FolderSnapshot) {
-        self.folder = Some(Box::new(OpenFolder { snapshot, project: self.project.clone(), view: self.project_view() }));
+    pub(crate) fn attach_folder(&mut self, snapshot: FolderSnapshot, baseline: Option<Project>) {
+        self.folder =
+            Some(Box::new(OpenFolder { snapshot, project: baseline.map(Arc::new).unwrap_or_else(|| self.project.clone()), view: self.project_view() }));
     }
 
     pub(crate) fn save_folder(&mut self, path: &str) -> Result<Value> {

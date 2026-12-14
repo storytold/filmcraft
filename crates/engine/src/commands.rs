@@ -5799,7 +5799,11 @@ fn schema_backup_path(path: &str, schema: u32) -> String {
 }
 
 /// Make `proj` the session's project (fresh history, media pool and editor state).
-pub(crate) fn install_project(s: &mut Session, mut proj: filmcraft_project::Project, path: Option<String>, clean: bool) {
+pub(crate) fn install_project(s: &mut Session, proj: Project, path: Option<String>, clean: bool) {
+    install_with_migration(s, proj, path, clean, |_| {});
+}
+
+fn install_with_migration(s: &mut Session, mut proj: Project, path: Option<String>, clean: bool, before_change: impl FnOnce(&Project)) {
     // analyses of the project that was open must not outlive it
     filmcraft_render::vfx::clear_stabilizer_cache();
     // Stored paths become the files they name at load; what cannot be followed keeps its stored
@@ -5813,7 +5817,7 @@ pub(crate) fn install_project(s: &mut Session, mut proj: filmcraft_project::Proj
     s.media.add_stored(&proj, path.as_deref());
     // Projects saved before stills applied EXIF Orientation keep a portrait still's
     // unturned size and the anchors baked from it (#4613).
-    crate::still_migration::migrate_legacy_still_sizes(&mut proj, &s.media, &*s.services);
+    crate::still_migration::migrate_legacy_still_sizes(&mut proj, &s.media, &*s.services, before_change);
     s.project = std::sync::Arc::new(proj);
     s.begin_document();
     s.history = Default::default();
@@ -5852,16 +5856,19 @@ fn open_project(s: &mut Session, path: &str, discard: bool) -> Result<Value> {
         }
         let (folder, loaded) =
             filmcraft_format::project_folder::FolderSnapshot::open(std::path::Path::new(path)).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
-        let mut result = install_loaded(s, path, discard, loaded)?;
+        // Compare against resolved media paths, but never treat an in-memory repair
+        // as published. Only a project needing migration requires a separate baseline.
+        let mut baseline = None;
+        let mut result = install_loaded(s, path, discard, loaded, |p| baseline = Some(p.clone()))?;
         result["folderRevision"] = json!(folder.revision());
-        s.attach_folder(folder);
+        s.attach_folder(folder, baseline);
         return Ok(result);
     }
     let loaded = crate::project_import::read(&*s.services, path)?;
-    install_loaded(s, path, discard, loaded)
+    install_loaded(s, path, discard, loaded, |_| {})
 }
 
-fn install_loaded(s: &mut Session, path: &str, discard: bool, loaded: filmcraft_format::Loaded) -> Result<Value> {
+fn install_loaded(s: &mut Session, path: &str, discard: bool, loaded: filmcraft_format::Loaded, before_change: impl FnOnce(&Project)) -> Result<Value> {
     let (from, migrated) = (loaded.schema_version, loaded.migrated());
     // after the target is read, so rotating the versions cannot remove what is being opened (#3621)
     let snapshot = snapshot_if_dirty(s, discard)?;
@@ -5869,7 +5876,7 @@ fn install_loaded(s: &mut Session, path: &str, discard: bool, loaded: filmcraft_
     // and it stays unsaved
     let backed = snapshot.is_none() || s.services.file_size(path).is_ok();
     crate::masks::discard_jobs(s);
-    install_project(s, loaded.project, Some(path.to_string()), backed);
+    install_with_migration(s, loaded.project, Some(path.to_string()), backed, before_change);
     if let Some(view) = loaded.view {
         s.restore_project_view(view);
     }

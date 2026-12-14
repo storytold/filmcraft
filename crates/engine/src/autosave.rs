@@ -729,6 +729,35 @@ pub fn scan_candidates(data_dir: &Path, skip: Option<&Path>) -> Vec<RecoveryCand
 #[cfg(not(target_arch = "wasm32"))]
 const CHECKPOINT: &[u8] = b"FilmCraft checkpoint 1\n";
 
+#[cfg(not(target_arch = "wasm32"))]
+fn publish_pointer(path: &Path, pointer: &[u8], confirm: impl FnOnce() -> io::Result<()>) -> io::Result<()> {
+    filmcraft_format::atomic_write_no_follow(path, pointer)?;
+    // A rename alone cannot authorize deleting the last recoverable generation.
+    confirm()
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn failed_pointer_sync_keeps_both_checkpoint_generations() {
+    use filmcraft_format::project_folder::{CheckpointStore, load_checkpoint};
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let path = dir.join(SNAPSHOT);
+    let write = |name: &str, confirm: fn() -> io::Result<()>| {
+        // Starting a new store forces a new file, just like compaction.
+        CheckpointStore::new(dir)
+            .write(&Arc::new(filmcraft_project::Project::new(name)), |checkpoint| publish_pointer(&path, &serde_json::to_vec(checkpoint)?, confirm))
+    };
+    let read = || serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    write("Previous", || Ok(())).unwrap();
+    let previous = read();
+    assert!(write("New", || Err(io::Error::other("directory sync failed"))).is_err());
+    assert_eq!(load_checkpoint(dir, &previous).unwrap().project.name, "Previous");
+    assert_eq!(load_checkpoint(dir, &read()).unwrap().project.name, "New");
+    write("Retry", || Ok(())).unwrap();
+    assert!(load_checkpoint(dir, &previous).is_err());
+}
+
 /// Load a candidate's snapshot.
 pub fn load_candidate(c: &RecoveryCandidate) -> Result<filmcraft_format::Loaded, String> {
     let b = filmcraft_media::reader::read_regular_file_bounded(&c.dir.join(SNAPSHOT), filmcraft_format::MAX_PROJECT_BYTES)
@@ -1231,7 +1260,11 @@ impl Worker {
                 let written = store.write(&s.project, |checkpoint| {
                     let mut pointer = CHECKPOINT.to_vec();
                     serde_json::to_writer(&mut pointer, checkpoint)?;
-                    filmcraft_format::atomic_write_no_follow(&path, &pointer)
+                    publish_pointer(&path, &pointer, || {
+                        #[cfg(unix)]
+                        File::open(&self.session_dir)?.sync_all()?;
+                        Ok(())
+                    })
                 })?;
                 return Ok(written as usize);
             }
