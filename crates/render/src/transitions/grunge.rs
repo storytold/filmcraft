@@ -57,12 +57,20 @@ pub(super) fn apply(id: &str, t: &Tx, pattern: f32) -> Option<Image> {
             })
         }
         "earthquake" => {
+            // Old edits use full motion (including zoom at zero Shake) and a 30–70% dissolve.
+            let strength = t.frac("strength").clamp(0.0, 1.0);
+            let half = t.frac("dissolve_duration").clamp(0.0, 1.0) * 0.5;
+            let dissolve = |q| smoothstep(0.5 - half, 0.5 + half, q);
+            if strength == 0.0 {
+                let weight = dissolve(p);
+                return Some(paint(t.w, t.h, |x, y| ab(t, x, y, weight)));
+            }
             let shake = t.px("shake");
             let (sh, n) = shutter(t, 0.03);
             let rot = 0.04 * shake / w.max(1.0) * 10.0;
             paint(t.w, t.h, |x, y| {
                 temporal(x, y, p, sh, n, &|x, y, q| {
-                    let e = bell(q);
+                    let e = bell(q) * strength;
                     let ox = (vnoise(q * 45.0, 0.5, s) - 0.5) * 2.0 * shake * e;
                     let oy = (vnoise(q * 45.0, 7.5, s + 1) - 0.5) * 2.0 * shake * e;
                     let r = (vnoise(q * 30.0, 3.5, s + 2) - 0.5) * rot * e;
@@ -70,7 +78,7 @@ pub(super) fn apply(id: &str, t: &Tx, pattern: f32) -> Option<Image> {
                     let (sn, cs) = r.sin_cos();
                     let (ux, uy) = ((x - w / 2.0) / zoom, (y - h / 2.0) / zoom);
                     let (sx, sy) = (ux * cs - uy * sn + w / 2.0 - ox, ux * sn + uy * cs + h / 2.0 - oy);
-                    ab(t, sx, sy, mid_mix(q))
+                    ab(t, sx, sy, dissolve(q))
                 })
             })
         }
