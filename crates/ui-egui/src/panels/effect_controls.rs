@@ -73,20 +73,27 @@ pub(crate) fn effect_time_now(it: &TrackItem, ph: Tick) -> Tick {
     it.effect_time_at(ph.clamp(it.start, (it.end() - Tick(1)).max(it.start)))
 }
 
-/// Edit ▸ Select All (⌘A) with Effect Controls focused selects every keyframe the panel shows
-/// instead of the Timeline's clips (#1241). False when the panel is not focused or shows none.
+/// Select All in Effect Controls selects editable keys. If every key is inactive, the panel
+/// still consumes the shortcut so the Timeline keeps its clip selection (#1241, #6247).
 pub(crate) fn select_all_keyframes(app: &mut FilmcraftApp) -> bool {
     if app.ui.focused != crate::dock::PanelKind::EffectControls {
         return false;
     }
     let mut keys = Vec::new();
+    let mut has_inactive_keys = false;
     let ph = app.session.playhead();
     for (clip, it, _) in selected_clips(app) {
         let mt = effect_time_now(&it, ph);
         for (effect, e) in it.effects.iter().enumerate() {
             let key = |param: &str, mask, time| KeyframeRef { clip: clip.0, effect, param: param.to_string(), mask, time };
-            // not a disabled row's (Scale Width while Uniform Scale is on)
-            for (param, p) in e.params.iter().filter(|(param, _)| !keys::uniform_scale_ignores(&it, e, param, mt)) {
+            for (param, p) in &e.params {
+                if p.keyframes.is_empty() {
+                    continue;
+                }
+                if keys::param_disabled(&it, e, param, mt) {
+                    has_inactive_keys = true;
+                    continue;
+                }
                 keys.extend(p.keyframes.iter().map(|kf| key(param, None, kf.time)));
             }
             for (m, mask) in e.masks.iter().enumerate() {
@@ -96,7 +103,7 @@ pub(crate) fn select_all_keyframes(app: &mut FilmcraftApp) -> bool {
             }
         }
     }
-    if keys.is_empty() {
+    if keys.is_empty() && !has_inactive_keys {
         return false;
     }
     app.ui.keyframe_selection = keys;
