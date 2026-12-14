@@ -934,6 +934,8 @@ mod tests {
             interlaced: false,
             profile_idc: 77,
             color: filmcraft_color::ColorInfo::REC709,
+            color_assumed: filmcraft_color::ColorAssumed::default(),
+            hint_color: None,
             par: (1, 1),
             reorder: 0,
         });
@@ -996,6 +998,8 @@ mod tests {
             interlaced: false,
             profile_idc: 77,
             color: filmcraft_color::ColorInfo::REC709,
+            color_assumed: filmcraft_color::ColorAssumed::default(),
+            hint_color: None,
             par: (1, 1),
             reorder: 0,
         });
