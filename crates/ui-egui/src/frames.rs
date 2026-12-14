@@ -170,7 +170,7 @@ struct Shared {
     /// frames: compositing, CPU effects. Frames cannot be ready sooner than this after they are
     /// started, and the workers can finish at most `workers / cost` of them per second.
     render_cost: Mutex<f64>,
-    /// The decoders' recent time per sample ([`source_bound`]).
+    /// How busy the decoders were recently ([`source_bound`]).
     pace: Mutex<DecoderPace>,
     workers: usize,
     /// Always-on counters for `perf.stats`.
@@ -852,19 +852,22 @@ pub fn source_cannot_keep_up(source_cost: f64, fps: f64) -> bool {
 }
 
 /// Whether playback is bound by its source ([`SOURCE_BOUND_AHEAD`]): a job waits longer for its
-/// source picture than a frame lasts (`job_cost`, see [`FrameServer::source_estimate`]) *and* the
-/// decoders' own time per sample (`sample_cost`, measured over the last moments of decoding) does
-/// not say they keep up.
+/// source picture than a frame lasts (`job_cost`, see [`FrameServer::source_estimate`]) *and* how
+/// busy the decoders were over the last moments of decoding (`busy`, the share of the time spent
+/// decoding, [`DecoderPace`]) does not say they keep up.
 ///
 /// A job's wait is not the decoder's pace: a sequential or pipelined decoder (a long-GOP stream at
 /// 960 fps, the Windows hardware decoder's readback ring) answers one request only after decoding
 /// the pictures before it, which the next jobs then find decoded. Treating that wait as the cost of
 /// a frame put a decoder that keeps up into the short source-bound queue, whose jobs then all came
-/// in late. Without a measured pace (`None`) the job cost decides alone.
-pub fn source_bound(job_cost: f64, sample_cost: Option<f64>, fps: f64) -> bool {
+/// in late. Decoders that keep up idle part of the time; busy all of it, they are what playback
+/// waits for, however many samples each frame takes (a 960 fps source on a 30 fps timeline decodes
+/// 32 a frame). Decoding for other sources only makes them busier, so it can only leave the job
+/// cost's verdict standing. Without a measured pace (`None`) the job cost decides alone.
+pub fn source_bound(job_cost: f64, busy: Option<f64>, fps: f64) -> bool {
     // the decoders must keep up with a margin: at the limit, any hiccup is never caught up
     const MARGIN: f64 = 1.05;
-    source_cannot_keep_up(job_cost, fps) && !sample_cost.is_some_and(|c| !source_cannot_keep_up(c * MARGIN, fps))
+    source_cannot_keep_up(job_cost, fps) && !busy.is_some_and(|b| b * MARGIN < 1.0)
 }
 
 /// Seconds of frames playback keeps asked for beyond one picture's latency while the source keeps
@@ -888,7 +891,7 @@ pub fn playback_ahead(speed: f64, fps: f64, latency: Option<f64>) -> i64 {
     base.max(frames.ceil().min(MAX_AHEAD as f64) as i64)
 }
 
-/// The decoders' mean time per sample (s) over a recent window ([`DecoderPace::update`]).
+/// The share of a recent window the decoders spent decoding ([`DecoderPace::update`]).
 #[derive(Default)]
 struct DecoderPace {
     /// Start of the window: when, and the decode counters then (samples, ns).
@@ -906,7 +909,8 @@ impl DecoderPace {
     const MIN_SAMPLES: u64 = 8;
 
     /// Advance the window with the counters `now` (samples decoded, ns spent decoding:
-    /// [`filmcraft_engine::perf::decoder_time`]); the current per-sample time if fresh.
+    /// [`filmcraft_engine::perf::decoder_time`]); the share of the window the decoders spent
+    /// decoding, if fresh (above 1 when several decode at once).
     /// A window longer than [`Self::FRESH`] spans a pause (nothing updated it): it starts over
     /// without a result, so samples decoded before the pause do not pass for the pace now.
     fn update(&mut self, at: Instant, now: (u64, u64)) -> Option<f64> {
@@ -915,7 +919,7 @@ impl DecoderPace {
             Some((t0, s0)) if at.duration_since(t0) >= Self::WINDOW => {
                 let (samples, ns) = (now.0.saturating_sub(s0.0), now.1.saturating_sub(s0.1));
                 if samples >= Self::MIN_SAMPLES {
-                    self.last = Some((at, ns as f64 / 1e9 / samples as f64));
+                    self.last = Some((at, ns as f64 / 1e9 / at.duration_since(t0).as_secs_f64()));
                 }
                 self.since = Some((at, now));
             }
@@ -1380,8 +1384,8 @@ impl FrameServer {
         // the frames the monitor shows per second: below 1x that is fewer than the frame rate
         let shown_fps = rate.as_f64() * speed.abs() / step as f64;
         let estimate = self.source_estimate_now(key.target);
-        let sample_cost = self.shared.pace.lock().unwrap_or_else(PoisonError::into_inner).update(Instant::now(), filmcraft_engine::perf::decoder_time());
-        let source_bound = !preroll && source_bound(estimate.map_or(0.0, |(cost, _)| cost), sample_cost, shown_fps);
+        let busy = self.shared.pace.lock().unwrap_or_else(PoisonError::into_inner).update(Instant::now(), filmcraft_engine::perf::decoder_time());
+        let source_bound = !preroll && source_bound(estimate.map_or(0.0, |(cost, _)| cost), busy, shown_fps);
         let buffer = self.start_frames(&key, shown_fps);
         let ahead = if preroll {
             (buffer - 1).max(0)
@@ -2669,16 +2673,31 @@ mod tests {
     fn a_decoder_that_keeps_up_is_not_source_bound_however_long_a_job_waits() {
         use super::source_bound;
         // 960 fps: a job waits 4 ms for its picture (the decoder hands it out after the pictures
-        // before it), but the decoder takes 0.85 ms a sample: it keeps up
-        assert!(!source_bound(0.004, Some(0.000_85), 960.0));
-        // within 5 % of its limit (1 ms a sample, 0.96 s of decoding a second) there is no
-        // margin left: source-bound
-        assert!(source_bound(0.004, Some(0.001), 960.0));
+        // before it), but the decoders are busy 82 % of the time (0.85 ms a sample): they keep up
+        assert!(!source_bound(0.004, Some(0.82), 960.0));
+        // within 5 % of the limit (busy 96 % of the time) there is no margin left: source-bound
+        assert!(source_bound(0.004, Some(0.96), 960.0));
         // no measured pace: the job cost decides, as before
         assert!(source_bound(0.004, None, 960.0));
-        // a slow decoder at an ordinary rate stays source-bound, a fast one never was
-        assert!(source_bound(0.030, Some(0.030), 50.0));
+        // a decoder busy all the time at an ordinary rate stays source-bound, a fast one never was
+        assert!(source_bound(0.030, Some(1.0), 50.0));
         assert!(!source_bound(0.012, None, 50.0));
+    }
+
+    #[test]
+    fn decoders_decoding_more_samples_than_frames_shown_do_not_pass_for_keeping_up() {
+        use super::{DecoderPace, source_bound};
+        use std::time::{Duration, Instant};
+        // A 960 fps source on a 30 fps timeline: 32 samples decoded per frame shown, 2 ms each, so
+        // 64 ms of decoding per 33 ms frame. Per sample that looks fast (2 ms x 30 fps), but the
+        // decoders cannot keep up: the measure is how busy they are, whatever a frame needs.
+        let t0 = Instant::now();
+        let mut p = DecoderPace::default();
+        p.update(t0, (0, 0));
+        let (samples, ms) = (288u64, 576u64); // 0.3 s of 960 samples a second, 2 ms each
+        let busy = p.update(t0 + Duration::from_millis(300), (samples, ms * 1_000_000)).expect("a measurement");
+        assert!(busy > 1.0, "{busy}");
+        assert!(source_bound(0.040, Some(busy), 30.0), "the job cost's verdict stands");
     }
 
     #[test]
@@ -2711,9 +2730,9 @@ mod tests {
         assert_eq!(p.update(t0, at(0, 0)), None);
         // too short a window: nothing yet
         assert_eq!(p.update(t0 + Duration::from_millis(100), at(100, 90)), None);
-        // 300 samples in 270 ms of decoding: 0.9 ms a sample
+        // 270 ms of decoding (300 samples) in a 300 ms window: busy 90 % of the time
         let c = p.update(t0 + Duration::from_millis(300), at(300, 270)).expect("a measurement");
-        assert!((c - 0.0009).abs() < 1e-9, "{c}");
+        assert!((c - 0.9).abs() < 1e-9, "{c}");
         // a window with too few samples keeps the last result while it is fresh
         assert_eq!(p.update(t0 + Duration::from_millis(600), at(302, 272)), Some(c));
         // and drops it once it is old
@@ -2966,7 +2985,7 @@ mod tests {
         assert_eq!(p.update(resumed, at(50, 500)), None, "the samples before the pause are not the pace now");
         // the window started over at the resume: the playback after it is measured
         let c = p.update(resumed + Duration::from_millis(300), at(350, 770)).expect("a measurement");
-        assert!((c - 0.0009).abs() < 1e-9, "{c}");
+        assert!((c - 0.9).abs() < 1e-9, "{c}");
     }
 
     #[test]
