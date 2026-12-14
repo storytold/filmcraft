@@ -8,7 +8,10 @@
 //! the chain ahead of its output.
 
 use std::collections::HashMap;
-use std::sync::{Mutex, OnceLock};
+use std::hash::{Hash, Hasher};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
+
+use filmcraft_media::{MediaSource, SharedSource};
 
 use filmcraft_audio_dsp::AudioEffect;
 use filmcraft_project::{EffectInstance, TrackItem};
@@ -49,6 +52,8 @@ pub(crate) fn mapping(id: &str) -> Option<Mapping> {
                 d.set_param("ceiling", f(e, "max", t));
                 d.set_param("input_gain", f(e, "boost", t).max(0.0));
                 d.set_param("release", f(e, "release", t));
+                set_if_changed(d, "lookahead", f(e, "lookahead", t)); // #905
+                set_if_changed(d, "link", f(e, "link", t));
             },
         },
         "delay" => Mapping {
@@ -310,7 +315,25 @@ struct Chain {
     next_out: i64,
 }
 
-type Key = (u64, u64, u32, usize);
+/// Retain the allocation identity without keeping the media source itself alive.
+#[derive(Clone)]
+struct SourceIdentity(Weak<dyn MediaSource>);
+
+impl PartialEq for SourceIdentity {
+    fn eq(&self, other: &Self) -> bool {
+        Weak::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Eq for SourceIdentity {}
+
+impl Hash for SourceIdentity {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.0.as_ptr().cast::<()>().hash(state);
+    }
+}
+
+type Key = (u64, u64, u32, usize, Option<SourceIdentity>);
 
 fn cache() -> &'static Mutex<HashMap<Key, Vec<Chain>>> {
     static C: OnceLock<Mutex<HashMap<Key, Vec<Chain>>>> = OnceLock::new();
@@ -355,8 +378,19 @@ fn run(chain: &mut Chain, item: &TrackItem, in0: i64, input: &mut [Vec<f32>], sr
 /// raw planar audio (2 channels, or 6 on a 5.1 track) for timeline samples `[x0, x0 + len)`
 /// (silence outside the clip).
 pub fn process(item: &TrackItem, a0: i64, n: usize, sr: u32, read: &dyn Fn(i64, usize) -> Vec<Vec<f32>>) -> Vec<Vec<f32>> {
+    process_for_source(item, a0, n, sr, read, None)
+}
+
+pub(crate) fn process_for_source(
+    item: &TrackItem,
+    a0: i64,
+    n: usize,
+    sr: u32,
+    read: &dyn Fn(i64, usize) -> Vec<Vec<f32>>,
+    source: Option<&SharedSource>,
+) -> Vec<Vec<f32>> {
     let width = read(a0, 0).len().max(1);
-    let key = (item.id.0, structure_hash(item), sr, width);
+    let key = (item.id.0, structure_hash(item), sr, width, source.map(|s| SourceIdentity(Arc::downgrade(s))));
     let taken = {
         let mut c = cache().lock().unwrap_or_else(|e| e.into_inner());
         c.get_mut(&key).and_then(|v| v.iter().position(|ch| ch.next_out == a0).map(|i| v.swap_remove(i)))
@@ -449,6 +483,41 @@ mod tests {
     }
 
     #[test]
+    fn zero_compressor_times_reach_the_processor_across_block_sizes() {
+        use filmcraft_project::ParamValue;
+        for id in ["multiband_compressor", "tube_compressor"] {
+            let mut inst = filmcraft_project::find_effect(id).unwrap().instance();
+            let mut times = Vec::new();
+            for p in &inst.def().unwrap().params {
+                if p.id != "lim_release" && (p.id.ends_with("attack") || p.id.ends_with("release")) {
+                    let ParamKind::Float { min, max, soft_min, soft_max, .. } = p.kind else { panic!("{}", p.id) };
+                    let typed = 0.0_f64.clamp(min, max);
+                    assert_eq!(typed.clamp(soft_min, soft_max), 0.0, "{id}.{}", p.id);
+                    inst.param_mut(p.id).unwrap().value = ParamValue::Float(typed);
+                    times.push(p.id);
+                }
+            }
+            for rate in [44100, 96000] {
+                let process = |block| {
+                    let mut fx = configured(&inst, Tick::ZERO, rate).unwrap();
+                    for &time in &times {
+                        assert_eq!(fx.param(time), Some(0.0), "{id}.{time}");
+                    }
+                    let mut samples = vec![0.01; 4096];
+                    samples[100..2100].fill(0.9);
+                    let mut right = samples.clone();
+                    for (l, r) in samples.chunks_mut(block).zip(right.chunks_mut(block)) {
+                        fx.process(&mut [l, r]);
+                    }
+                    assert!(samples.iter().all(|x| x.is_finite()));
+                    samples
+                };
+                assert_eq!(process(4096), process(37));
+            }
+        }
+    }
+
+    #[test]
     fn editor_curves_follow_project_parameters() {
         let def = filmcraft_project::find_effect("graphic_eq").unwrap();
         let mut inst = def.instance();
@@ -460,6 +529,28 @@ mod tests {
         assert!((fx.transfer_db(0, 0.0).unwrap() + 10.0).abs() < 1e-3, "−20 dB threshold, 2:1");
         assert_eq!(latency("fft_filter", 48000), 2048);
         assert_eq!(latency("amplify", 48000), 0);
+    }
+
+    #[test]
+    fn hard_limiter_link_controls_the_quiet_channel() {
+        let clip = filmcraft_project::find_effect("hard_limiter").unwrap().instance();
+        for link in [None, Some(false), Some(true)] {
+            let mut e = clip.clone();
+            if let Some(linked) = link {
+                e.param_mut("link").unwrap().value = filmcraft_project::ParamValue::Bool(linked);
+            } else {
+                e.params.remove("link");
+            }
+            let mut fx = configured(&e, Tick::ZERO, 48000).unwrap();
+            let delay = fx.latency();
+            let mut left = vec![0.0; delay * 3];
+            let mut right = vec![0.1; left.len()];
+            left[delay] = 2.0;
+            fx.process(&mut [&mut left, &mut right]);
+            assert!(left[delay * 2] > 0.0 && left[delay * 2] <= 1.0);
+            let gain = if link == Some(false) { 1.0 } else { left[delay * 2] / 2.0 };
+            assert!((right[delay * 2] - 0.1 * gain).abs() < 1e-5);
+        }
     }
 
     #[test]

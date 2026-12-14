@@ -5,10 +5,11 @@
 use filmcraft_media::DemoScene;
 use filmcraft_project::ItemId;
 use filmcraft_render::offline::{OfflineReason, slate_rgba8};
+use filmcraft_time::FrameRate;
 use serde_json::json;
 
 use crate::Session;
-use crate::media_test_util::{frame_rgba, make_movie, psnr, session_with, tmp_dir};
+use crate::media_test_util::{frame_rgba, make_movie, make_movie_at, psnr, session_with, tmp_dir};
 use crate::relink::{apply_remap, derive_remap};
 
 const W: u32 = 160;
@@ -108,6 +109,42 @@ fn auto_relink_by_prefix_and_by_folder_search() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+// An EDL line with no `* SOURCE FILE:` names its file by clip name only. Imported away from the
+// file, the clip is missing like any file that isn't found: the folder search and Relink Others
+// find it, and opening the project asks for it. It was made offline, which all three skip.
+#[test]
+fn edl_clips_named_only_by_clip_name_are_missing_not_made_offline() {
+    let root = tmp_dir("relink-edl-reel");
+    let media = root.join("Media");
+    std::fs::create_dir_all(&media).unwrap();
+    make_movie(&media.join("a.mov"), DemoScene::Aurora, W, H, 24);
+    make_movie(&media.join("b.mov"), DemoScene::CityNight, W, H, 24);
+    let edit = root.join("Edit");
+    std::fs::create_dir_all(&edit).unwrap();
+    let edl = "TITLE: CUT\nFCM: NON-DROP FRAME\n\n\
+        001  A        V     C        00:00:00:00 00:00:00:12 01:00:00:00 01:00:00:12\n* FROM CLIP NAME: a.mov\n\n\
+        002  B        V     C        00:00:00:00 00:00:00:12 01:00:00:12 01:00:01:00\n* FROM CLIP NAME: b.mov\n";
+    std::fs::write(edit.join("cut.edl"), edl).unwrap();
+    let mut s = Session::default();
+    s.execute("file.import", json!({"paths": [edit.join("cut.edl").to_string_lossy()]})).unwrap();
+    let m = s.execute("media.findMissing", json!({})).unwrap();
+    let statuses: Vec<&str> = m["missing"].as_array().unwrap().iter().map(|r| r["status"].as_str().unwrap()).collect();
+    assert_eq!(statuses, ["missing", "missing"], "{m}");
+    let path = root.join("p.fcproj").to_string_lossy().into_owned();
+    s.execute("file.saveAs", json!({"path": path})).unwrap();
+    assert!(open(&path).offline.prompt, "opening the project asks for the missing files");
+
+    // The EDL gives neither a duration nor a picture size, so those checks are off.
+    let checks = json!({"duration": false, "metadata": false});
+    let r = s.execute("media.autoRelink", json!({"folder": media.to_string_lossy(), "match": checks})).unwrap();
+    assert_eq!(r["relinked"].as_array().unwrap().len(), 2, "{r}");
+    let mut s = open(&path);
+    let (item, name) = (m["missing"][0]["item"].as_u64().unwrap(), m["missing"][0]["fileName"].as_str().unwrap());
+    let r = s.execute("media.relink", json!({"item": item, "path": media.join(name).to_string_lossy(), "match": checks})).unwrap();
+    assert_eq!(r["remaining"], json!([]), "relinking one finds the other in its folder: {r}");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 #[test]
 fn fingerprint_mismatch_is_refused_unless_forced() {
     let root = tmp_dir("relink-mismatch");
@@ -126,6 +163,158 @@ fn fingerprint_mismatch_is_refused_unless_forced() {
     assert_eq!(r["relinked"].as_array().unwrap().len(), 1);
     assert_eq!(r["remaining"], json!([items[1].0]));
     let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn script_marks_follow_same_file_relink_but_block_unverified_forced_replacement() {
+    let root = tmp_dir("relink-script-marks");
+    let (path, items) = saved_project(&root);
+    let mut s = open(&path);
+    let script = s.execute("script.importText", json!({"name":"Script","text":"a line"})).unwrap()["item"].as_u64().unwrap();
+    let line = s.project.item(ItemId(script)).unwrap().as_script().unwrap().lines[0].id.0;
+    let take = s.execute("script.addTake", json!({"item":script,"source":items[0].0,"startLine":line,"endLine":line})).unwrap()["take"].as_u64().unwrap();
+    s.execute("script.addMark", json!({"item":script,"take":take,"line":line,"sourceTime":0})).unwrap();
+    s.execute("file.save", json!({"path":path})).unwrap();
+
+    let moved = root.join("Moved");
+    std::fs::rename(root.join("Media"), &moved).unwrap();
+    let mut s = open(&path);
+    let same = moved.join("a.mov").to_string_lossy().into_owned();
+    s.execute("media.relink", json!({"item":items[0].0,"path":same,"relinkOthers":false})).unwrap();
+    let script_take =
+        |session: &Session| session.project.item(ItemId(script)).unwrap().as_script().unwrap().take(filmcraft_project::ScriptTakeId(take)).unwrap().clone();
+    assert_eq!(script_take(&s).marks[0].source_time.0, 0);
+    assert_eq!(script_take(&s).source_identity, s.project.item(items[0]).unwrap().as_media().unwrap().identity);
+
+    let other = root.join("Other");
+    std::fs::create_dir_all(&other).unwrap();
+    make_movie(&other.join("a.mov"), DemoScene::Dunes, W, H, 12);
+    let replacement = other.join("a.mov").to_string_lossy().into_owned();
+    let err = s.execute("media.relink", json!({"item":items[0].0,"path":replacement,"force":true,"relinkOthers":false})).unwrap_err().to_string();
+    assert!(err.contains(crate::relink::SCRIPT_MARKS_RELINK_REVIEW), "{err}");
+    assert_eq!(script_take(&s).marks.len(), 1);
+    assert_eq!(s.project.item(items[0]).unwrap().as_media().unwrap().media, filmcraft_project::MediaRef::File { path: same });
+
+    // The command accepts a user's explicit same-footage assertion. The engine cannot infer
+    // visual equivalence from bytes; the UI requires a separate review before sending it.
+    s.execute("media.relink", json!({"item":items[0].0,"path":replacement,"force":true,"confirmScriptSameFootage":true,"relinkOthers":false})).unwrap();
+    assert_eq!(script_take(&s).marks.len(), 1);
+    assert_eq!(script_take(&s).source_identity, s.project.item(items[0]).unwrap().as_media().unwrap().identity);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn confirming_one_script_relink_does_not_confirm_automatically_found_sources() {
+    let root = tmp_dir("relink-script-review-each-source");
+    let (path, items) = saved_project(&root);
+    let mut s = open(&path);
+    let script = s.execute("script.importText", json!({"name":"Script","text":"A\nB"})).unwrap()["item"].as_u64().unwrap();
+    let lines: Vec<u64> = s.project.item(ItemId(script)).unwrap().as_script().unwrap().lines.iter().map(|line| line.id.0).collect();
+    let takes: Vec<u64> = items
+        .iter()
+        .zip(&lines)
+        .map(|(source, line)| {
+            let take = s.execute("script.addTake", json!({"item":script,"source":source.0,"startLine":line,"endLine":line})).unwrap()["take"].as_u64().unwrap();
+            s.execute("script.addMark", json!({"item":script,"take":take,"line":line,"sourceTime":0})).unwrap();
+            take
+        })
+        .collect();
+    {
+        let project = std::sync::Arc::make_mut(&mut s.project);
+        let doc = project.item_mut(ItemId(script)).unwrap().as_script_mut().unwrap();
+        for take in &takes {
+            doc.take_mut(filmcraft_project::ScriptTakeId(*take)).unwrap().source_identity = None;
+        }
+        // An older project can have no stored identity for an automatically matched clip.
+        project.item_mut(items[1]).unwrap().as_media_mut().unwrap().identity = None;
+    }
+    s.execute("file.save", json!({"path":path})).unwrap();
+    drop(s);
+
+    let moved = root.join("Moved");
+    std::fs::rename(root.join("Media"), &moved).unwrap();
+    let mut s = open(&path);
+    let result = s
+        .execute(
+            "media.relink",
+            json!({
+                "item":items[0].0,
+                "path":moved.join("a.mov").to_string_lossy(),
+                "relinkOthers":true,
+                "confirmScriptSameFootage":true
+            }),
+        )
+        .unwrap();
+    assert_eq!(result["relinked"].as_array().unwrap().len(), 1, "{result}");
+    assert_eq!(result["remaining"], json!([items[1].0]));
+    assert_eq!(result["needsReview"][0]["item"], items[1].0);
+    let second = s.project.item(ItemId(script)).unwrap().as_script().unwrap().take(filmcraft_project::ScriptTakeId(takes[1])).unwrap();
+    assert_eq!(second.source_identity, None);
+    assert_eq!(second.marks.len(), 1);
+
+    s.execute(
+        "media.relink",
+        json!({
+            "item":items[1].0,
+            "path":moved.join("b.mov").to_string_lossy(),
+            "relinkOthers":false,
+            "confirmScriptSameFootage":true
+        }),
+    )
+    .unwrap();
+    let second = s.project.item(ItemId(script)).unwrap().as_script().unwrap().take(filmcraft_project::ScriptTakeId(takes[1])).unwrap();
+    assert!(second.source_identity.is_some());
+    assert_eq!(second.marks.len(), 1);
+    drop(s);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn auto_relink_reports_script_review_without_blocking_other_sources() {
+    for folder_search in [false, true] {
+        let root = tmp_dir("auto-relink-script-review");
+        let (path, items) = saved_project(&root);
+        let mut s = open(&path);
+        let script = s.execute("script.importText", json!({"name":"Script","text":"Line"})).unwrap()["item"].as_u64().unwrap();
+        let line = s.project.item(ItemId(script)).unwrap().as_script().unwrap().lines[0].id.0;
+        let take = s.execute("script.addTake", json!({"item":script,"source":items[0].0,"startLine":line,"endLine":line})).unwrap()["take"].as_u64().unwrap();
+        s.execute("script.addMark", json!({"item":script,"take":take,"line":line,"sourceTime":0})).unwrap();
+        let take_id = filmcraft_project::ScriptTakeId(take);
+        let project = std::sync::Arc::make_mut(&mut s.project);
+        project.item_mut(items[0]).unwrap().as_media_mut().unwrap().identity = None;
+        project.item_mut(ItemId(script)).unwrap().as_script_mut().unwrap().take_mut(take_id).unwrap().source_identity = None;
+        s.execute("file.save", json!({"path":path})).unwrap();
+        drop(s);
+        let moved = root.join("Moved");
+        std::fs::rename(root.join("Media"), &moved).unwrap();
+        let mut s = open(&path);
+        let original = s.project.item(ItemId(script)).unwrap().as_script().unwrap().take(take_id).unwrap().clone();
+        let params = if folder_search {
+            json!({"folder":moved.to_string_lossy()})
+        } else {
+            json!({"from":root.join("Media").to_string_lossy(),"to":moved.to_string_lossy()})
+        };
+        let result = s.execute("media.autoRelink", params).unwrap();
+        assert_eq!(result["relinked"].as_array().unwrap().len(), 1, "{result}");
+        assert_eq!(result["relinked"][0]["item"], items[1].0);
+        assert_eq!(result["needsReview"].as_array().unwrap().len(), 1);
+        assert_eq!(result["needsReview"][0]["item"], items[0].0);
+        assert_eq!(result["failed"], json!([]));
+        assert_eq!(result["remaining"], json!([items[0].0]));
+        assert_eq!(s.project.item(ItemId(script)).unwrap().as_script().unwrap().take(take_id).unwrap(), &original);
+        let path_for = |session: &Session| {
+            let filmcraft_project::MediaRef::File { path } = &session.project.item(items[1]).unwrap().as_media().unwrap().media else {
+                panic!("relinked media must remain file-based");
+            };
+            std::path::PathBuf::from(path)
+        };
+        s.execute("edit.undo", json!({})).unwrap();
+        assert_eq!(path_for(&s), root.join("Media").join("b.mov"));
+        s.execute("edit.redo", json!({})).unwrap();
+        assert_eq!(path_for(&s), moved.join("b.mov"));
+        drop(s);
+        let _ = std::fs::remove_dir_all(root);
+    }
 }
 
 #[test]
@@ -435,6 +624,29 @@ fn make_offline_delete_only_removes_the_media_the_item_was_linked_to() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// Make Offline lets go of the source the pool holds for each of its items at the moment the flag
+/// moves, before any view asks for a slate: the command may go on to delete the file itself (an
+/// open handle would stop that on Windows), and the file may change unseen while its media is
+/// offline, so a source held across the flag change is one no later online read would trust.
+#[test]
+fn make_offline_lets_go_of_the_sources_of_its_items_at_once() {
+    let root = tmp_dir("make-offline-let-go");
+    let (a, b) = (root.join("a.mov"), root.join("b.mov"));
+    make_movie(&a, DemoScene::Aurora, W, H, 12);
+    make_movie(&b, DemoScene::CityNight, W, H, 12);
+    let (mut s, items, _) = session_with(&[&a, &b]);
+    assert!(
+        s.media.cached(items[0]).is_some() && s.media.cached(items[1]).is_some(),
+        "the premise: an import leaves the pool holding the file it opened for each item"
+    );
+    s.execute("media.makeOffline", json!({"items": [items[0].0, items[1].0]})).unwrap();
+    assert!(
+        s.media.cached(items[0]).is_none() && s.media.cached(items[1]).is_none(),
+        "the flag change let go of both sources, before any view asks for either slate"
+    );
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 #[test]
 fn new_offline_file_keeps_only_the_file_name() {
     let mut s = Session::default();
@@ -483,4 +695,149 @@ fn offline_all_is_saved_and_reopening_does_not_ask_again() {
     s.execute("file.save", json!({})).unwrap();
     assert!(open(&path).offline.prompt, "newly missing media asks again");
     let _ = std::fs::remove_dir_all(&root);
+}
+
+/// The first video clip of the active sequence: (its media item, its source in-point).
+fn first_clip(s: &Session) -> (ItemId, filmcraft_time::Tick) {
+    let seq = s.project.sequence(s.state.active_sequence.unwrap()).unwrap();
+    let ti = &seq.video_tracks[0].items[0];
+    (ti.item, ti.source_in)
+}
+
+// An EDL's source times are timecodes. Imported next to its media, a clip lands on the file's
+// own time. Imported elsewhere and relinked with Align Timecode, it kept the timecode as media
+// time, so it showed the file's last frame.
+#[test]
+fn edl_media_relinked_with_align_timecode_lands_where_import_puts_it() {
+    // The EDL is read at 24 fps. Its file runs at 24 fps, or at 25, where each timecode counts in
+    // its own file's frames.
+    for (fps, rate) in [(24, FrameRate::FPS_24), (25, FrameRate::FPS_25)] {
+        edl_media_relinked_at(fps, rate);
+    }
+}
+
+/// `A001.mxf` in `media`, `scale` times the tests' size, 2 s at `fps` from 01:00:00:00.
+fn edl_media(media: &std::path::Path, scale: u32, fps: i64, rate: FrameRate) -> std::path::PathBuf {
+    std::fs::create_dir_all(media).unwrap();
+    let file = media.join("A001.mxf");
+    make_movie_at(&file, DemoScene::Aurora, scale * W, scale * H, rate, 2 * fps, 3600 * fps);
+    file
+}
+
+/// An EDL cutting in at 01:00:01:00, one second into `A001.mxf`, written to `dir` and imported into
+/// a new session reading files through `services`; with what the import answered.
+fn import_edl(dir: &std::path::Path, services: std::sync::Arc<dyn crate::Services>) -> (Session, serde_json::Value) {
+    let edl = "TITLE: CUT\nFCM: NON-DROP FRAME\n\n001  A001     V     C        01:00:01:00 01:00:01:12 01:00:00:00 01:00:00:12\n* FROM CLIP NAME: A001.mxf\n";
+    std::fs::create_dir_all(dir).unwrap();
+    std::fs::write(dir.join("cut.edl"), edl).unwrap();
+    let mut s = Session { services, ..Session::default() };
+    let r = s.execute("file.import", json!({"paths": [dir.join("cut.edl").to_string_lossy()]})).unwrap();
+    (s, r)
+}
+
+fn edl_media_relinked_at(fps: i64, rate: FrameRate) {
+    let root = tmp_dir(&format!("relink-edl-timecode-{fps}"));
+    let media = root.join("Media");
+    let file = edl_media(&media, 1, fps, rate);
+    let import = |dir: &std::path::Path| import_edl(dir, std::sync::Arc::new(crate::FsServices)).0;
+
+    let mut next_to_media = import(&media);
+    assert_eq!(first_clip(&next_to_media).1, FrameRate::FPS_24.tick_of(24), "one second into the {fps} fps file");
+
+    let mut s = import(&root.join("Edit"));
+    let (item, _) = first_clip(&s);
+    let m = s.execute("media.findMissing", json!({})).unwrap();
+    assert_eq!(m["missing"][0]["item"], json!(item.0), "setup: the media is not next to the EDL: {m}");
+    // The EDL gives neither a duration nor a picture size, so those checks are off.
+    let r = s
+        .execute(
+            "media.relink",
+            json!({"item": item.0, "path": file.to_string_lossy(), "alignTimecode": true, "match": {"duration": false, "metadata": false}}),
+        )
+        .unwrap();
+    assert_eq!(r["remaining"], json!([]), "{r}");
+    assert_eq!(first_clip(&s).1, first_clip(&next_to_media).1, "{fps} fps");
+    assert_eq!(frame_rgba(&mut s, 6, 1.0).2, frame_rgba(&mut next_to_media, 6, 1.0).2, "same picture at {fps} fps");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// The file system, with reads of a file's first MiB, where its identity starts, still loading (the
+/// browser fetching them); every other read is served.
+struct IdentityLoading;
+
+impl crate::Services for IdentityLoading {
+    fn read_file(&self, path: &str) -> std::io::Result<Vec<u8>> {
+        crate::FsServices.read_file(path)
+    }
+    fn write_file(&self, path: &str, data: &[u8]) -> std::io::Result<()> {
+        crate::FsServices.write_file(path, data)
+    }
+    fn reader(&self, path: &str) -> Option<std::io::Result<filmcraft_media::SharedReader>> {
+        let opened = crate::FsServices.reader(path)?;
+        Some(opened.map(|r| std::sync::Arc::new(HeadLoading(r)) as filmcraft_media::SharedReader))
+    }
+}
+
+struct HeadLoading(filmcraft_media::SharedReader);
+
+impl filmcraft_media::ByteReader for HeadLoading {
+    fn len(&self) -> u64 {
+        self.0.len()
+    }
+    fn read_at(&self, offset: u64, buf: &mut [u8]) -> std::io::Result<()> {
+        if offset == 0 && buf.len() == crate::relink::FINGERPRINT_SPAN {
+            return Err(filmcraft_media::pending::would_block());
+        }
+        self.0.read_at(offset, buf)
+    }
+    fn modified(&self) -> Option<std::time::SystemTime> {
+        self.0.modified()
+    }
+}
+
+/// An EDL's media file whose identity is still loading when the EDL is imported (the browser) is
+/// linked as one whose identity reads: online, with its own info, and the EDL's timecode on the
+/// file's own time. Its identity is unknown until the file is next read.
+#[test]
+fn edl_media_whose_identity_is_still_loading_is_linked() {
+    let root = tempfile::tempdir().unwrap();
+    let media = root.path().join("Media");
+    let file = edl_media(&media, 4, 24, FrameRate::FPS_24);
+    let size = std::fs::metadata(&file).unwrap().len();
+    assert!(size > 2 * crate::relink::FINGERPRINT_SPAN as u64, "the identity reads a whole first MiB: {size} bytes");
+    let _ = filmcraft_media::pending::take();
+    let (s, r) = import_edl(&media, std::sync::Arc::new(IdentityLoading));
+    assert!(filmcraft_media::pending::take(), "the identity's read was still loading");
+    let document = &r["documents"][0];
+    assert_eq!((&document["linkedMedia"], &document["offlineMedia"]), (&json!(1), &json!([])), "{r}");
+    let (item, source_in) = first_clip(&s);
+    assert_eq!(source_in, FrameRate::FPS_24.tick_of(24), "one second into the file, on its own time");
+    let m = s.project.item(item).unwrap().as_media().unwrap();
+    assert!(!m.offline, "online");
+    assert_eq!(m.info.video.as_ref().map(|v| v.width), Some(4 * W), "the file's own info");
+    assert_eq!(m.identity, None, "its identity unknown");
+    assert_eq!(m.last_read.as_ref().map(|read| read.identity), Some(None), "in its record too");
+}
+
+/// An interchange import's read of a media file is the latest at its path too: the list imported
+/// again once its file was written over, a history change makes the proxy of the clip imported
+/// before stale.
+#[test]
+fn an_edl_imported_again_over_its_file_written_over_is_the_latest_read_of_it() {
+    let root = tempfile::tempdir().unwrap();
+    let media = root.path().join("Media");
+    let file = edl_media(&media, 1, 24, FrameRate::FPS_24);
+    let (mut s, _) = import_edl(&media, std::sync::Arc::new(crate::FsServices));
+    let (item, _) = first_clip(&s);
+    let proxy = media.join("proxy.mov");
+    make_movie_at(&proxy, DemoScene::Plasma, W / 4, H / 4, FrameRate::FPS_24, 48, 3600 * 24);
+    s.execute("media.attachProxies", json!({"item": item.0, "path": proxy.to_string_lossy()})).unwrap();
+    let stale = |s: &mut Session| s.execute("media.status", json!({"item": item.0})).unwrap()[0]["proxy"]["stale"].as_bool().unwrap();
+    assert!(!stale(&mut s));
+    let other = root.path().join("other.mxf");
+    make_movie_at(&other, DemoScene::CityNight, W, H, FrameRate::FPS_24, 48, 3600 * 24);
+    std::fs::rename(&other, &file).unwrap();
+    s.execute("file.import", json!({"paths": [media.join("cut.edl").to_string_lossy()]})).unwrap();
+    s.undo().unwrap();
+    assert!(stale(&mut s), "the list imported again read another file at the clip's path");
 }

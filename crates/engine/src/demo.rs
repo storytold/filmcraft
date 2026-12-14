@@ -36,7 +36,9 @@ pub fn add_generator(p: &mut Project, pool: &MediaPool, src: GeneratorSource, na
         markers: vec![],
         offline: false,
         proxy: None,
+        proxy_made_from: None,
         identity: None,
+        last_read: None,
     };
     let key = crate::media_pool::media_key(&clip);
     let id = p.add_item(name, label, ItemKind::Media(Box::new(clip)), bin);
@@ -208,6 +210,9 @@ fn build_demo(pool: &MediaPool) -> Option<(Project, ItemId)> {
             .enumerate()
     {
         s.markers.push(Marker {
+            url: String::new(),
+            author: String::new(),
+            custom_color: None,
             id: MarkerId(800_000 + i as u64),
             start: r.snap(Tick::from_seconds_f64(*sec)),
             duration: Tick::ZERO,

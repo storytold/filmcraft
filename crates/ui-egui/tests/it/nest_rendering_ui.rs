@@ -1,69 +1,11 @@
 //! Headless UI test of how nested sequences are shown in the Timeline: the waveform on a nest's
 //! sound clip.
 
-use std::sync::mpsc::{Sender, channel};
-
-use egui_kittest::Harness;
-use filmcraft_engine::Session;
+use crate::support::{Drive, Launch, driver};
 use filmcraft_engine::project::ItemId;
-use filmcraft_ui_egui::FilmcraftApp;
-use filmcraft_ui_egui::control::ControlRequest;
-use serde_json::{Value, json};
+use serde_json::json;
 
-struct Driver {
-    harness: Harness<'static, FilmcraftApp>,
-    tx: Sender<ControlRequest>,
-}
-
-impl Driver {
-    fn new() -> Self {
-        let mut s = Session::default();
-        s.execute("file.openDemoProject", json!({})).unwrap();
-        let (tx, rx) = channel();
-        let app = FilmcraftApp::new(s).with_control(rx);
-        let harness = Harness::builder().with_size(egui::vec2(1600.0, 980.0)).with_max_steps(10_000).build_eframe(move |_cc| app);
-        let mut d = Driver { harness, tx };
-        d.frames(4);
-        d
-    }
-
-    fn frames(&mut self, n: usize) {
-        for _ in 0..n {
-            // the control channel's clicks and keys enter through the input hook
-            let ctx = self.harness.ctx.clone();
-            let mut raw = std::mem::take(self.harness.input_mut());
-            eframe::App::raw_input_hook(self.harness.state_mut(), &ctx, &mut raw);
-            *self.harness.input_mut() = raw;
-            self.harness.step();
-        }
-    }
-
-    fn call(&mut self, method: &str, params: Value) -> Value {
-        let (req, reply) = ControlRequest::new(method, params.clone());
-        self.tx.send(req).unwrap();
-        for _ in 0..600 {
-            self.frames(1);
-            if let Ok(v) = reply.try_recv() {
-                return v;
-            }
-        }
-        panic!("no reply to {method} {params}");
-    }
-
-    fn ok(&mut self, method: &str, params: Value) -> Value {
-        let v = self.call(method, params.clone());
-        assert_eq!(v["ok"], json!(true), "{method} {params} failed: {v}");
-        v["result"].clone()
-    }
-
-    fn exec(&mut self, command: &str, params: Value) -> Value {
-        self.ok("engine.execute", json!({"command": command, "params": params}))
-    }
-
-    fn app(&mut self) -> &mut FilmcraftApp {
-        self.harness.state_mut()
-    }
-}
+driver!(Driver);
 
 impl Driver {
     /// The cached waveform peaks of `item`, once `ready` accepts them (they are made in the
@@ -72,8 +14,8 @@ impl Driver {
         let t0 = std::time::Instant::now();
         while t0.elapsed().as_secs() < 120 {
             self.frames(1);
-            let got = self.app().tl.peaks.lock().unwrap().get(&(ItemId(item), 0)).cloned();
-            if let Some(p) = got.filter(|p| ready(p)) {
+            let got = self.app().tl.peaks.get((ItemId(item), 0));
+            if let Some(p) = got.filter(|p| ready(p.as_slice())) {
                 return p.to_vec();
             }
             std::thread::sleep(std::time::Duration::from_millis(10));
@@ -90,7 +32,7 @@ fn loudest(peaks: &[(f32, f32)]) -> f32 {
 /// made in the background and made again when the sequence's sound changes.
 #[test]
 fn the_sound_clip_of_a_nest_gets_a_waveform_of_its_sequence() {
-    let mut d = Driver::new();
+    let mut d = Driver::demo();
     let outer = d.app().session.state.active_sequence.unwrap().0;
     let clip = d.app().session.active_sequence().unwrap().video_tracks[0].items[1].clone();
     d.exec("timeline.select", json!({"clips": [clip.id.0]}));
@@ -108,4 +50,18 @@ fn the_sound_clip_of_a_nest_gets_a_waveform_of_its_sequence() {
     d.exec("sequence.open", json!({"item": outer}));
     let quiet = d.peaks_when(nested, |p| loudest(p) < 0.001);
     assert_eq!(quiet.len(), peaks.len());
+}
+
+/// The Source monitor's waveform of a sound clip arrives with the Timeline closed: the monitor
+/// builds and empties the peak queue itself rather than waiting for the Timeline to draw.
+#[test]
+fn the_source_waveform_arrives_with_the_timeline_closed() {
+    let mut d = Driver::demo();
+    let sound = d.app().session.project.items.values().find(|i| i.has_audio() && !i.has_video()).map(|i| i.id.0).expect("a sound clip in the demo");
+    d.ok("ui.menu.invoke", json!({"id": "window.closePanel", "params": {"panel": "Timeline"}}));
+    d.frames(2);
+    assert!(d.element("panel.Timeline").is_none(), "the Timeline is closed");
+    d.exec("source.open", json!({"item": sound}));
+    let peaks = d.peaks_when(sound, |p| !p.is_empty());
+    assert!(!peaks.is_empty());
 }

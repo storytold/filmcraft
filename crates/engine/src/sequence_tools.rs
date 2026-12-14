@@ -32,7 +32,9 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use filmcraft_edit as edit;
 use filmcraft_media::MediaKind;
-use filmcraft_project::{AudioChannels, ClipId, ItemId, Label, Marker, MarkerId, MarkerKind, Project, Sequence, SplitMarks, TrackId, TrackItem, TrackKind};
+use filmcraft_project::{
+    AudioChannels, ClipId, ItemId, Label, Marker, MarkerId, MarkerKind, Project, Sequence, SplitMarks, TrackId, TrackItem, TrackKind, marked_end,
+};
 use filmcraft_time::{FrameRate, Tick, TimeRange};
 use serde_json::{Value, json};
 
@@ -53,11 +55,11 @@ fn spec(
     enabled: Enabled,
     run: Run,
 ) -> CommandSpec {
-    CommandSpec { id, label, menu, shortcut, params, enabled, run, journal: true }
+    CommandSpec { id, label, menu, shortcut, params, enabled, run, journal: true, named: crate::commands::NamedKeys::NONE }
 }
 
 fn query(id: &'static str, label: &'static str, params: &'static str, run: Run) -> CommandSpec {
-    CommandSpec { id, label, menu: &[], shortcut: None, params, enabled: always, run, journal: false }
+    CommandSpec { id, label, menu: &[], shortcut: None, params, enabled: always, run, journal: false, named: crate::commands::NamedKeys::NONE }
 }
 
 /// Insert this module's commands into the registry after their anchors, so the menus list them in
@@ -198,7 +200,7 @@ fn groups() -> Vec<(&'static str, Vec<CommandSpec>)> {
                     "Add Range Marker",
                     &["Markers"],
                     Some("Ctrl+Shift+M"),
-                    r#"{"time":ticks?,"durationFrames":i64=1s,"duration":ticks?,"name":str?,"comment":str?,"color":label?}"#,
+                    r#"{"time":ticks?,"durationFrames":i64=1s,"duration":ticks?,"name":str?,"comment":str?,"color":label_or_hex?,"author":str?}"#,
                     has_seq,
                     add_range_marker,
                 ),
@@ -207,7 +209,7 @@ fn groups() -> Vec<(&'static str, Vec<CommandSpec>)> {
                     "Add Range Marker to In and Out",
                     &["Markers"],
                     Some("Ctrl+M"),
-                    r#"{"name":str?,"comment":str?,"color":label?}"#,
+                    r#"{"name":str?,"comment":str?,"color":label_or_hex?,"author":str?}"#,
                     has_in_and_out,
                     add_range_marker_in_out,
                 ),
@@ -218,9 +220,18 @@ fn groups() -> Vec<(&'static str, Vec<CommandSpec>)> {
             vec![
                 spec("markers.showAllMarkerColors", "Show All Marker Colors", &["Markers"], None, "{}", has_hidden_colors, |s, _| {
                     s.state.hidden_marker_colors.clear();
+                    s.state.hidden_custom_marker_colors.clear();
                     Ok(json!({"hidden": []}))
                 }),
-                spec("markers.filterColors", "Marker Colour Filter", &[], None, r#"{"hidden":[label]}|{"color":label,"visible":bool?}"#, always, filter_colors),
+                spec(
+                    "markers.filterColors",
+                    "Marker Colour Filter",
+                    &[],
+                    None,
+                    r#"{"hidden":[label_or_hex]}|{"color":label_or_hex,"visible":bool?}"#,
+                    always,
+                    filter_colors,
+                ),
             ],
         ),
         (
@@ -231,7 +242,7 @@ fn groups() -> Vec<(&'static str, Vec<CommandSpec>)> {
                     "Add Chapter Marker…",
                     &["Markers"],
                     None,
-                    r#"{"time":ticks?,"name":str?,"comment":str?,"color":label?}"#,
+                    r#"{"time":ticks?,"name":str?,"comment":str?,"color":label_or_hex?,"author":str?}"#,
                     has_seq,
                     |s, p| {
                         let t = sequence_time_p(s, p, "", "markers.addChapter")?.unwrap_or(s.playhead());
@@ -289,7 +300,7 @@ fn has_split(s: &Session) -> std::result::Result<(), String> {
     if program || source { Ok(()) } else { Err("there are no split points".into()) }
 }
 fn has_hidden_colors(s: &Session) -> std::result::Result<(), String> {
-    if s.state.hidden_marker_colors.is_empty() { Err("all marker colours are shown".into()) } else { Ok(()) }
+    if s.state.hidden_marker_colors.is_empty() && s.state.hidden_custom_marker_colors.is_empty() { Err("all marker colours are shown".into()) } else { Ok(()) }
 }
 
 // ---------- selection follows playhead ----------
@@ -553,9 +564,8 @@ fn make_subsequence(s: &mut Session, p: &Value) -> Result<Value> {
     let q = s.active_sequence().ok_or(EngineError::NoSequence)?.clone();
     let seq_name = s.project.item(seq_id).map(|i| i.name.clone()).unwrap_or_default();
     let sel = with_links(s, &s.state.selection);
-    let fd = q.settings.frame_rate.frame_duration();
     let range = (q.mark_in.is_some() || q.mark_out.is_some())
-        .then(|| TimeRange::from_bounds(q.mark_in.unwrap_or(Tick::ZERO), q.mark_out.map(|o| o + fd).unwrap_or(q.duration())))
+        .then(|| TimeRange::from_bounds(q.mark_in.unwrap_or(Tick::ZERO), marked_end(q.mark_out, q.settings.frame_rate).unwrap_or(q.duration())))
         .filter(|r| r.duration > Tick::ZERO);
     if sel.is_empty() && range.is_none() {
         return Err(EngineError::Other("select clips or mark In and Out first".into()));
@@ -1071,20 +1081,32 @@ fn go_to_split(s: &mut Session, p: &Value, side: Side) -> Result<Value> {
 }
 
 /// Source ranges for Insert / Overwrite with split points: (video range, audio range). Equal when
-/// the source has no split points. `full` is the range the ordinary In/Out give.
-pub(crate) fn split_source_ranges(s: &Session, item: ItemId, full: TimeRange) -> (TimeRange, TimeRange) {
-    let Some(pi) = s.project.item(item) else { return (full, full) };
+/// the source has no split points. `full` is the range the ordinary In/Out give. A split point the
+/// Source monitor doesn't show is an error.
+pub(crate) fn split_source_ranges(s: &Session, item: ItemId, full: TimeRange) -> Result<(TimeRange, TimeRange)> {
+    let Some(pi) = s.project.item(item) else { return Ok((full, full)) };
     let sp = pi.split;
     if sp.is_empty() {
-        return (full, full);
+        return Ok((full, full));
     }
-    let fd = pi.frame_rate().frame_duration();
+    // A split point can be typed at any time, and a subclip can start restricting trims after its
+    // points were set: past what the Source monitor shows there is no frame of the item to place.
+    // A subclip that doesn't restrict trims shows its movie, so the bound is the Source ruler, not
+    // the ordinary In/Out.
+    if let Some(view) = crate::clip_ops::source_view(s, item)
+        && [sp.video_in, sp.video_out, sp.audio_in, sp.audio_out].into_iter().flatten().any(|t| !view.contains(t))
+    {
+        return Err(EngineError::Other("a split point is outside the Source clip".into()));
+    }
+    // an Out point takes in its whole frame: a subclip's is a frame of the media its chain ends in
+    let rate = s.project.item_rate(item);
+    let fd = rate.frame_duration();
     let range = |i: Option<Tick>, o: Option<Tick>| {
         let a = i.unwrap_or(full.start);
-        let b = o.map(|o| o + fd).unwrap_or(full.end());
+        let b = marked_end(o, rate).unwrap_or(full.end());
         TimeRange::from_bounds(a, b.max(a + fd))
     };
-    (range(sp.video_in, sp.video_out), range(sp.audio_in, sp.audio_out))
+    Ok((range(sp.video_in, sp.video_out), range(sp.audio_in, sp.audio_out)))
 }
 
 // ---------- markers ----------
@@ -1117,10 +1139,11 @@ struct MarkerInput<'a> {
 fn add_marker(s: &mut Session, input: MarkerInput<'_>) -> Result<MarkerId> {
     let MarkerInput { cmd, label, start, duration, kind, name, params } = input;
     let comment = str_p(params, "comment").unwrap_or("").to_string();
-    let color = marker_color_p(params, cmd)?.unwrap_or(Label::Green);
+    let (color, custom_color) = marker_color_p(params, cmd)?.unwrap_or((Label::Green, None));
+    let author = crate::commands::marker_author_p(params, cmd)?.unwrap_or_default();
     s.edit_sequence(label, |q, ctx, _| {
         let id = MarkerId(ctx.alloc());
-        q.markers.push(Marker { id, start, duration, name, comment, kind, color });
+        q.markers.push(Marker { url: String::new(), author, custom_color, id, start, duration, name, comment, kind, color });
         q.markers.sort_by_key(|m| m.start);
         Ok(id)
     })
@@ -1149,8 +1172,10 @@ fn add_range_marker(s: &mut Session, p: &Value) -> Result<Value> {
 /// Markers ▸ Add Range Marker to In and Out: a marker spanning the sequence In to Out (inclusive).
 fn add_range_marker_in_out(s: &mut Session, p: &Value) -> Result<Value> {
     let q = s.active_sequence().ok_or(EngineError::NoSequence)?;
-    let (Some(i), Some(o)) = (q.mark_in, q.mark_out) else { return Err(EngineError::Other("mark an In and an Out point first".into())) };
-    let dur = o + q.settings.frame_rate.frame_duration() - i;
+    let (Some(i), Some(end)) = (q.mark_in, marked_end(q.mark_out, q.settings.frame_rate)) else {
+        return Err(EngineError::Other("mark an In and an Out point first".into()));
+    };
+    let dur = end - i;
     let name = str_p(p, "name").unwrap_or("").to_string();
     let id = add_marker(
         s,
@@ -1160,23 +1185,52 @@ fn add_range_marker_in_out(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 fn filter_colors(s: &mut Session, p: &Value) -> Result<Value> {
-    if let Some(a) = p.get("hidden").and_then(Value::as_array) {
-        let mut v = Vec::new();
-        for x in a {
-            let n = x.as_str().unwrap_or_default();
-            v.push(Label::from_name(n).ok_or_else(|| bad("markers.filterColors", format!("unknown colour `{n}`")))?);
+    let id = "markers.filterColors";
+    let parse = |v: &Value| -> Result<(Label, Option<filmcraft_project::HexColor>)> {
+        crate::commands::marker_color_p(&json!({"color":v}), id)?.ok_or_else(|| bad(id, "need a color"))
+    };
+    if let Some(value) = p.get("hidden") {
+        let a = value.as_array().filter(|a| a.len() <= 80).ok_or_else(|| bad(id, "hidden must contain at most 80 colors"))?;
+        let mut presets = Vec::new();
+        let mut custom = Vec::new();
+        for v in a {
+            let (preset, hex) = parse(v)?;
+            if let Some(hex) = hex {
+                if !custom.contains(&hex) {
+                    custom.push(hex);
+                }
+            } else if !presets.contains(&preset) {
+                presets.push(preset);
+            }
         }
-        s.state.hidden_marker_colors = v;
-    } else if let Some(n) = str_p(p, "color") {
-        let c = Label::from_name(n).ok_or_else(|| bad("markers.filterColors", format!("unknown colour `{n}`")))?;
-        let hidden = s.state.hidden_marker_colors.contains(&c);
-        let visible = bool_p(p, "visible").unwrap_or(hidden);
-        s.state.hidden_marker_colors.retain(|x| *x != c);
-        if !visible {
-            s.state.hidden_marker_colors.push(c);
+        if custom.len() > 64 {
+            return Err(bad(id, "too many custom color filters"));
+        }
+        s.state.hidden_marker_colors = presets;
+        s.state.hidden_custom_marker_colors = custom;
+    } else if let Some(value) = p.get("color") {
+        let (preset, hex) = parse(value)?;
+        let visible = p.get("visible").map(|v| v.as_bool().ok_or_else(|| bad(id, "visible must be a boolean"))).transpose()?;
+        if let Some(hex) = hex {
+            let visible = visible.unwrap_or(s.state.hidden_custom_marker_colors.contains(&hex));
+            s.state.hidden_custom_marker_colors.retain(|c| *c != hex);
+            if !visible {
+                if s.state.hidden_custom_marker_colors.len() >= 64 {
+                    return Err(bad(id, "too many custom color filters"));
+                }
+                s.state.hidden_custom_marker_colors.push(hex);
+            }
+        } else {
+            let visible = visible.unwrap_or(s.state.hidden_marker_colors.contains(&preset));
+            s.state.hidden_marker_colors.retain(|c| *c != preset);
+            if !visible {
+                s.state.hidden_marker_colors.push(preset);
+            }
         }
     } else {
-        return Err(bad("markers.filterColors", "need `hidden` or `color`"));
+        return Err(bad(id, "need hidden or color"));
     }
-    Ok(json!({"hidden": s.state.hidden_marker_colors.iter().map(|c| c.name()).collect::<Vec<_>>()}))
+    Ok(
+        json!({"hidden":s.state.hidden_marker_colors.iter().map(|c|c.name().to_owned()).chain(s.state.hidden_custom_marker_colors.iter().map(|c|c.hex())).collect::<Vec<_>>()}),
+    )
 }

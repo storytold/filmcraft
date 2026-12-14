@@ -1,6 +1,6 @@
 use serde_json::json;
 
-use crate::Session;
+use crate::{Services, Session};
 use filmcraft_color::{Lut, Lut3d};
 use filmcraft_project::{ClipId, ParamValue};
 
@@ -193,6 +193,110 @@ fn interpret_footage_and_sequence_colour_settings() {
     let spaces = s.execute("color.spaces", json!({})).unwrap();
     assert_eq!(spaces["colorSpaces"].as_array().unwrap().len(), filmcraft_color::ColorSpace::ALL.len());
     assert!(s.execute("sequence.colorSettings", json!({"workingSpace": "xyz"})).is_err());
+    // the HLG to SDR choice: a wrong type or name is refused and keeps the stored choice
+    let hlg = |s: &Session| s.active_sequence().unwrap().settings.color.hlg_sdr;
+    assert_eq!(s.execute("sequence.colorSettings", json!({"hlgSdr": "bt2446"})).unwrap()["hlgSdr"], "bt2446");
+    for bad in [json!({"hlgSdr": 2446}), json!({"hlgSdr": "nope"})] {
+        assert!(s.execute("sequence.colorSettings", bad.clone()).is_err(), "{bad}");
+        assert!(s.execute("sequence.settings", bad.clone()).is_err(), "{bad}");
+        assert_eq!(hlg(&s), filmcraft_color::HlgSdr::Bt2446, "{bad}");
+    }
+    s.execute("sequence.colorSettings", json!({"hlgSdr": null})).unwrap();
+    assert_eq!(hlg(&s), filmcraft_color::HlgSdr::Bt2446, "null leaves it unchanged");
+    s.execute("sequence.settings", json!({"hlgSdr": "ootf"})).unwrap();
+    assert_eq!(hlg(&s), filmcraft_color::HlgSdr::Ootf);
+}
+
+/// Interpret Footage on a subclip goes to the media its chain of subclips ends in: a subclip of
+/// a subclip reaches it as the movie itself and a direct subclip do.
+#[test]
+fn interpret_footage_through_a_subclip_of_a_subclip_reaches_its_media() {
+    let (mut s, media, direct, nested) = crate::media_test_util::subclip_chain(10, 90);
+    for item in [direct, nested] {
+        let r = s.execute("clip.interpretFootage", json!({"items": [item.0], "pixelAspect": [2, 1]})).unwrap();
+        assert_eq!(r["items"], json!([media.0]), "{item:?} stands for the media its chain ends in");
+        assert_eq!(r["pixelAspect"], json!([2, 1]));
+    }
+}
+
+/// An MXF of `pipeline`'s working space exported by us: a 6-frame 320x180 DNxHR colour matte.
+fn export_mxf(path: &std::path::Path, pipeline: filmcraft_color::ColorPipeline) {
+    use filmcraft_media::generators::GeneratorSource;
+    use filmcraft_media::{Generator, MediaSource};
+    use filmcraft_project::{ItemId, ItemKind, Label, MediaClip, MediaRef, Project, SequenceSettings, TrackKind};
+    use filmcraft_time::{FrameRate, Tick, TimeRange};
+    let rate = FrameRate::FPS_25;
+    let dur = rate.tick_of(6);
+    let matte = Generator::ColorMatte { color: [0.5, 0.5, 0.5, 1.0] };
+    let src = GeneratorSource::new(matte.clone(), 320, 180, rate, dur);
+    let clip = MediaClip {
+        media: MediaRef::Generator(matte),
+        info: src.info().clone(),
+        interpret: Default::default(),
+        mark_in: None,
+        mark_out: None,
+        markers: vec![],
+        offline: false,
+        proxy: None,
+        proxy_made_from: None,
+        identity: None,
+        last_read: None,
+    };
+    let mut p = Project::new("fixture");
+    let item = p.add_item("matte", Label::Iris, ItemKind::Media(Box::new(clip)), None);
+    let settings = SequenceSettings { width: 320, height: 180, frame_rate: rate, color: pipeline, ..Default::default() };
+    let seq = p.new_sequence("s", settings, 1, 0, None);
+    let v = p.make_track_item(item, TrackKind::Video, Tick::ZERO, TimeRange::new(Tick::ZERO, dur), rate).unwrap();
+    p.sequence_mut(seq).unwrap().video_tracks[0].items.push(v);
+    let settings = filmcraft_export::ExportSettings {
+        format: filmcraft_export::Format::MxfOp1a,
+        path: path.to_string_lossy().into_owned(),
+        include_audio: false,
+        ..Default::default()
+    };
+    let shared: filmcraft_media::SharedSource = std::sync::Arc::new(src);
+    let provider = move |id: ItemId| (id == item).then(|| shared.clone());
+    filmcraft_export::export(&std::sync::Arc::new(p), seq, &settings, &provider, &Default::default()).unwrap();
+}
+
+/// An MXF says its colour with the picture descriptor's labels. HLG and PQ MXFs we export read
+/// back as HLG and PQ, not Rec. 709, and so does an ffmpeg-made HLG MXF when ffmpeg is installed.
+#[test]
+fn mxf_colour_labels_are_read() {
+    use filmcraft_color::{ColorPipeline, WorkingSpace};
+    let dir = crate::media_test_util::tmp_dir("mxf-colour");
+    let mut files = Vec::new();
+    for (working, want) in [(WorkingSpace::Rec2100Hlg, "rec2100-hlg"), (WorkingSpace::Rec2100Pq, "rec2100-pq"), (WorkingSpace::Rec709, "rec709")] {
+        let path = dir.join(format!("{want}.mxf"));
+        export_mxf(&path, ColorPipeline { working, ..ColorPipeline::REC709 });
+        files.push((path, want));
+    }
+    if let Some(ff) = filmcraft_testkit::oracle::ffmpeg_or_skip("mxf colour labels") {
+        if filmcraft_testkit::oracle::ffmpeg_has_encoder(&ff, "dnxhd") {
+            let path = dir.join("ffmpeg-hlg.mxf");
+            let out = std::process::Command::new(&ff)
+                .args(["-y", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc2=size=1920x1080:rate=25:duration=0.2"])
+                // newer ffmpeg labels the file with its frames' colour, not the options below
+                .args(["-vf", "setparams=color_primaries=bt2020:color_trc=arib-std-b67:colorspace=bt2020nc"])
+                .args(["-c:v", "dnxhd", "-profile:v", "dnxhr_hqx", "-pix_fmt", "yuv422p10le"])
+                .args(["-color_primaries", "bt2020", "-color_trc", "arib-std-b67", "-colorspace", "bt2020nc"])
+                .arg(&path)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "ffmpeg HLG DNxHR MXF: {}", String::from_utf8_lossy(&out.stderr));
+            files.push((path, "rec2100-hlg"));
+        } else {
+            filmcraft_testkit::oracle::skip("mxf colour labels", "this ffmpeg has no dnxhd encoder");
+        }
+    }
+    for (path, want) in files {
+        let mut s = Session::default();
+        let r = s.execute("file.import", json!({"paths": [path.to_string_lossy()]})).unwrap();
+        let info = s.execute("media.colorInfo", json!({"item": r["items"][0]})).unwrap();
+        assert_eq!(info["detected"], want, "{}: {info}", path.display());
+        assert_eq!(info["hdr"], want != "rec709", "{}: {info}", path.display());
+    }
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -203,7 +307,7 @@ fn lumetri_presets_list_apply_and_thumbnails() {
     assert_eq!(r["folders"], json!(["Cinematic", "Film Emulation", "Monochrome", "Technical"]));
     let mono = s.execute("lumetri.presets", json!({"folder": "monochrome"})).unwrap();
     assert!(mono["presets"].as_array().unwrap().iter().all(|p| p["folder"] == "Monochrome"));
-    // apply: one undo step adding a configured Lumetri Color at the end of the clip's effects
+    // apply: one undo step adding a configured Color Grading at the end of the clip's effects
     let before = s.active_sequence().unwrap().find_item(clip).unwrap().1.effects.len();
     let r = s.execute("lumetri.applyPreset", json!({"name": "Neutral Mono"})).unwrap();
     assert_eq!(r["clips"], 1);
@@ -243,7 +347,7 @@ fn hdr_lumetri_and_mastering_metadata_through_commands() {
         assert!((m1[k] / m0[k] - 2.0).abs() < 0.08, "channel {k}: {m0:?} → {m1:?}");
     }
     assert!(up.px.as_chunks::<4>().0.iter().any(|p| p[1] > 1.2), "values above reference white survive");
-    // HDR White / HDR Specular / HDR Range are ordinary Lumetri parameters
+    // HDR White / HDR Specular / HDR Range are ordinary Color Grading parameters
     s.execute("effects.setParam", json!({"clip": clip.0, "effect": idx, "param": "hdr_white", "value": 2000.0})).unwrap();
     s.execute("effects.setParam", json!({"clip": clip.0, "effect": idx, "param": "hdr_specular", "value": -50.0})).unwrap();
     s.execute("effects.setParam", json!({"clip": clip.0, "effect": idx, "param": "curves_hdr_range", "value": 4000.0})).unwrap();
@@ -253,4 +357,212 @@ fn hdr_lumetri_and_mastering_metadata_through_commands() {
     let item = it.item;
     let r = s.execute("media.colorInfo", json!({"item": item.0})).unwrap();
     assert!(r["hdrMetadata"].is_null() && r["toneMapPeakNits"].is_null(), "{r}");
+}
+
+/// Records the files a session writes, and has no others.
+#[derive(Default)]
+struct WrittenFiles(std::sync::Mutex<std::collections::BTreeMap<String, Vec<u8>>>);
+
+impl Services for WrittenFiles {
+    fn read_file(&self, path: &str) -> std::io::Result<Vec<u8>> {
+        self.0.lock().unwrap().get(path).cloned().ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, path.to_string()))
+    }
+    fn write_file(&self, path: &str, data: &[u8]) -> std::io::Result<()> {
+        self.0.lock().unwrap().insert(path.into(), data.to_vec());
+        Ok(())
+    }
+}
+
+#[test]
+fn preset_thumbnails_are_written_through_the_host_and_no_wider_than_the_presets() {
+    let files = std::sync::Arc::new(WrittenFiles::default());
+    let mut s = Session::new(files.clone());
+    s.execute("file.openDemoProject", json!({})).unwrap();
+    // The PNG goes through `Services`, not straight to the disk.
+    let path = "/virtual/lumetri-grid.png";
+    s.execute("lumetri.presetThumbnails", json!({"folder": "Technical", "width": 64, "path": path})).unwrap();
+    assert!(files.read_file(path).unwrap().starts_with(b"\x89PNG"));
+    assert!(!std::path::Path::new(path).exists());
+    // Asking for more columns than there are presets lays them out in one row.
+    let n = filmcraft_render::lumetri_presets::presets().len();
+    let r = s.execute("lumetri.presetThumbnails", json!({"width": 16, "columns": 32})).unwrap();
+    assert_eq!(r["columns"].as_u64(), Some(n as u64));
+    assert_eq!(r["width"].as_u64(), Some((n * (16 + 4) + 4) as u64));
+}
+
+/// Output options that put BT.709 in the H.264 SPS (VUI) and the MP4 `colr` box. `setparams` only
+/// retags frames, and FFmpeg 4.1's libx264 then writes no VUI colour description at all.
+const TAGGED_BT709: [&str; 10] = [
+    "-color_primaries",
+    "bt709",
+    "-color_trc",
+    "bt709",
+    "-colorspace",
+    "bt709",
+    "-x264-params",
+    "colorprim=bt709:transfer=bt709:colormatrix=bt709",
+    "-movflags",
+    "+write_colr",
+];
+
+/// `media.colorInfo` says which `metadata` values no tag in the file gave. An untagged ffmpeg H.264
+/// file and one tagged BT.709 give the same `metadata`; `assumed` tells them apart.
+#[test]
+fn color_info_says_which_values_no_tag_gave() {
+    let Some(ffmpeg) = filmcraft_testkit::oracle::ffmpeg_or_skip("color_info_assumed") else { return };
+    let dir = filmcraft_testkit::fixtures_dir("engine/color-assumed");
+    let make = |name: &str, filter: &[&str]| {
+        filmcraft_testkit::fixtures::generate(&dir.join(name), |tmp| {
+            std::process::Command::new(&ffmpeg)
+                .args(["-y", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc2=size=1920x1080:rate=25:duration=0.2"])
+                .args(filter)
+                .args(["-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p"])
+                .arg(tmp)
+                .status()
+                .is_ok_and(|s| s.success())
+        })
+    };
+    let skip = |name: &str| filmcraft_testkit::oracle::skip("color_info_assumed", &format!("ffmpeg could not write {name}"));
+    let Some(untagged) = make("untagged.mp4", &[]) else { return skip("untagged.mp4") };
+    let Some(tagged) = make("tagged-vui.mp4", &TAGGED_BT709) else { return skip("tagged-vui.mp4") };
+    let mut s = Session::default();
+    let mut info = |path: &std::path::Path| {
+        let r = s.execute("file.import", json!({"paths": [path.to_string_lossy()]})).unwrap();
+        s.execute("media.colorInfo", json!({"item": r["items"][0]})).unwrap()
+    };
+    let (untagged, tagged) = (info(&untagged), info(&tagged));
+    assert_eq!(untagged["metadata"], tagged["metadata"], "the same values for decoding");
+    assert_eq!(untagged["assumed"], json!({"matrix": true, "transfer": true, "primaries": true}), "{untagged}");
+    assert_eq!(tagged["assumed"], json!({"matrix": false, "transfer": false, "primaries": false}), "{tagged}");
+    // generated media doesn't say
+    let mut s = demo();
+    let clip = pick_clip(&mut s);
+    let item = s.active_sequence().unwrap().find_item(clip).unwrap().1.item;
+    assert_eq!(s.execute("media.colorInfo", json!({"item": item.0})).unwrap()["assumed"], serde_json::Value::Null);
+}
+
+/// Linear premultiplied pixels to encoded RGB (sRGB transfer), for comparing renders as the
+/// viewer sees them.
+fn encoded(img: &filmcraft_render::Image) -> Vec<[f32; 3]> {
+    use filmcraft_color::linear_to_srgb;
+    img.px.as_chunks::<4>().0.iter().map(|p| [p[0], p[1], p[2]].map(|v| linear_to_srgb(v.clamp(0.0, 1.0)))).collect()
+}
+
+#[test]
+fn export_cube_gives_the_render_when_applied_to_the_ungraded_frame() {
+    let mut s = demo();
+    let clip = pick_clip(&mut s);
+    s.execute("effects.apply", json!({"clips": [clip.0], "effect": "lumetri"})).unwrap();
+    for (param, value) in [("exposure", 0.5), ("contrast", 20.0), ("saturation", 140.0), ("temperature", 25.0), ("vignette_amount", -2.0), ("sharpen", 50.0)] {
+        s.execute("effects.setParam", json!({"clip": clip.0, "effect": "lumetri", "param": param, "value": value})).unwrap();
+    }
+    let undo = s.history.undo.len();
+    let path = tmp("grade.cube");
+    let r = s.execute("lumetri.exportCube", json!({"path": path, "size": 33})).unwrap();
+    assert_eq!((r["clip"].as_u64(), r["size"].as_u64()), (Some(clip.0), Some(33)), "{r}");
+    assert_eq!(r["leftOut"], json!(["Vignette", "Sharpen"]), "what a LUT cannot hold is named");
+    assert_eq!(s.history.undo.len(), undo, "exporting changes nothing in the project");
+    let lut = Lut3d::parse_cube(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    assert_eq!(lut.size, 33);
+    // the render without the vignette and sharpen, and the ungraded render the table is applied to
+    let render = |s: &mut Session, edit: &dyn Fn(&mut filmcraft_project::EffectInstance)| {
+        s.edit_sequence("probe", |q, _, _| {
+            let (_, it) = q.find_item_mut(clip).unwrap();
+            edit(it.effects.iter_mut().find(|e| e.effect == "lumetri").unwrap());
+            Ok(())
+        })
+        .unwrap();
+        s.render_program(0.125).unwrap()
+    };
+    let graded = render(&mut s, &|e| {
+        for k in ["vignette_amount", "sharpen"] {
+            e.params.get_mut(k).unwrap().value = ParamValue::Float(0.0);
+        }
+    });
+    let plain = render(&mut s, &|e| e.enabled = false);
+    let (want, base) = (encoded(&graded), encoded(&plain));
+    assert!(want.iter().zip(&base).any(|(a, b)| (a[0] - b[0]).abs() > 0.05), "the grade changes the picture");
+    let (mut sum, mut worst) = (0.0f32, 0.0f32);
+    for (w, b) in want.iter().zip(&base) {
+        let got = lut.apply(*b);
+        for k in 0..3 {
+            let d = (w[k] - got[k]).abs();
+            sum += d;
+            worst = worst.max(d);
+        }
+    }
+    let mean_err = sum / (want.len() * 3) as f32;
+    assert!(mean_err < 1.5 / 255.0 && worst < 12.0 / 255.0, "mean {mean_err}, worst {worst}");
+    std::fs::remove_file(&path).ok();
+}
+
+#[test]
+fn export_cube_exports_an_apply_match_result_and_refuses_what_it_cannot() {
+    let mut s = demo();
+    let clip = pick_clip(&mut s);
+    let path = tmp("nolumetri.cube");
+    // no Color Grading on the clip: nothing to export, and the command does not add one
+    assert!(s.execute("lumetri.exportCube", json!({"path": path})).is_err());
+    assert!(s.execute("lumetri.exportCube", json!({"clip": clip.0, "path": path})).is_err());
+    assert!(!std::path::Path::new(&path).exists());
+    // a malformed `clip` is an error, not the selection's clip
+    assert!(s.execute("lumetri.exportCube", json!({"clip": "x", "path": path})).is_err());
+    let q = s.active_sequence().unwrap();
+    let other = q.video_tracks[0].items.iter().rfind(|i| i.id != clip).unwrap();
+    let reference = other.start + filmcraft_time::Tick(other.duration.0 / 2);
+    s.execute("lumetri.applyMatch", json!({"referenceTime": reference.0})).unwrap();
+    let path = tmp("match.cube");
+    let r = s.execute("lumetri.exportCube", json!({"path": path, "size": 17})).unwrap();
+    assert_eq!(r["leftOut"], json!([]), "{r}");
+    let lut = Lut3d::parse_cube(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    let grey = lut.apply([0.5, 0.5, 0.5]);
+    assert!((0..3).any(|k| (grey[k] - 0.5).abs() > 0.002), "the match grades: {grey:?}");
+    // a Color Grading that is switched off is not a grade to export
+    let set_enabled = |s: &mut Session, on: bool| {
+        s.edit_sequence("toggle", |q, _, _| {
+            let (_, it) = q.find_item_mut(clip).unwrap();
+            it.effects.iter_mut().for_each(|e| e.enabled = on);
+            Ok(())
+        })
+        .unwrap();
+    };
+    set_enabled(&mut s, false);
+    assert!(s.execute("lumetri.exportCube", json!({"clip": clip.0, "path": path})).is_err());
+    set_enabled(&mut s, true);
+    // hostile parameters
+    for params in
+        [json!({"path": path, "size": 1}), json!({"path": path, "size": 66}), json!({"path": path, "size": -3}), json!({"path": path, "size": 4.5}), json!({})]
+    {
+        assert!(s.execute("lumetri.exportCube", params.clone()).is_err(), "{params}");
+    }
+    assert!(s.execute("lumetri.exportCube", json!({"path": "/nonexistent-dir/x.cube"})).is_err());
+    // a wide-gamut sequence grades in another pipeline: refused, not wrong
+    s.execute("sequence.colorSettings", json!({"wideGamut": true})).unwrap();
+    assert!(s.execute("lumetri.exportCube", json!({"path": path})).is_err());
+    std::fs::remove_file(&path).ok();
+}
+
+#[test]
+fn export_cube_goes_through_the_host_and_refuses_a_masked_lumetri() {
+    use filmcraft_project::{Mask, MaskPath};
+    let files = std::sync::Arc::new(WrittenFiles::default());
+    let mut s = Session::new(files.clone());
+    s.execute("file.openDemoProject", json!({})).unwrap();
+    let clip = pick_clip(&mut s);
+    s.execute("effects.apply", json!({"clips": [clip.0], "effect": "lumetri"})).unwrap();
+    s.execute("effects.setParam", json!({"clip": clip.0, "effect": "lumetri", "param": "exposure", "value": 0.5})).unwrap();
+    let path = "/virtual/grade.cube";
+    s.execute("lumetri.exportCube", json!({"path": path, "size": 9})).unwrap();
+    assert!(files.read_file(path).unwrap().starts_with(b"TITLE"));
+    assert!(!std::path::Path::new(path).exists());
+    // a LUT has no spatial input: a masked Color Grading is an error, not a whole-frame grade
+    s.edit_sequence("mask", |q, _, _| {
+        let (_, it) = q.find_item_mut(clip).unwrap();
+        it.effects.iter_mut().filter(|e| e.effect == "lumetri").for_each(|e| e.masks.push(Mask::new("m", MaskPath::rect(0.0, 0.0, 100.0, 100.0))));
+        Ok(())
+    })
+    .unwrap();
+    let other = "/virtual/masked.cube";
+    assert!(s.execute("lumetri.exportCube", json!({"path": other})).is_err());
+    assert!(files.read_file(other).is_err());
 }

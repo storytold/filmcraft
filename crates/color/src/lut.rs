@@ -62,6 +62,7 @@ impl Lut3d {
 
     /// Sample a colour transform on a `size³` grid over 0..1.
     pub fn from_fn(size: usize, f: impl Fn([f32; 3]) -> [f32; 3]) -> Self {
+        let size = size.max(2);
         let n = (size - 1) as f32;
         let mut data = Vec::with_capacity(size * size * size);
         for b in 0..size {
@@ -530,6 +531,16 @@ mod tests {
     }
 
     #[test]
+    fn zero_size_lut_construction_does_not_panic() {
+        let from_fn = std::panic::catch_unwind(|| Lut3d::from_fn(0, |c| c));
+        let identity = std::panic::catch_unwind(|| Lut3d::identity(0));
+        assert!(from_fn.is_ok());
+        assert!(identity.is_ok());
+        assert_eq!(from_fn.unwrap().size, 2);
+        assert_eq!(identity.unwrap().size, 2);
+    }
+
+    #[test]
     fn tetrahedral_matches_brute_force() {
         let mut s = 12345u64;
         let mut rnd = || {
@@ -670,6 +681,29 @@ mod tests {
         assert!(matches!(r, Ok(Err(_))), "huge mesh must be rejected without panicking");
         let mesh257 = (0..257).map(|i| i.to_string()).collect::<Vec<_>>().join(" ") + "\n";
         assert!(Lut::parse_3dl(&mesh257).is_err());
+    }
+
+    #[test]
+    fn combined_cube_keeps_stage_domains_through_export() {
+        // The per-channel domain belongs to the shaper. Its output feeds a
+        // red/blue swap with a separate 0..2 input range.
+        let text = concat!(
+            "LUT_1D_SIZE 3\nDOMAIN_MAX 1 2 4\nLUT_3D_SIZE 2\nLUT_3D_INPUT_RANGE 0 2\n",
+            "0 0 0\n0.5 0.5 0.5\n2 2 2\n",
+            "0 0 0\n0 0 1\n0 1 0\n0 1 1\n1 0 0\n1 0 1\n1 1 0\n1 1 1\n",
+        );
+        let lut = Lut::parse_cube(text).unwrap();
+        let cube = Lut::parse_cube(&lut.to_cube()).unwrap();
+        let baked = Lut::parse_3dl(&lut.to_3dl().unwrap()).unwrap();
+
+        // The first sample reaches [1.25, 0.5, 0.125] after the shaper.
+        // Both samples fall on nodes of the baked grid, leaving only 12-bit rounding.
+        for (input, expected) in [([0.75, 1.0, 0.5], [0.0625, 0.25, 0.625]), ([1.0, 0.0, 1.0], [0.125, 0.0, 1.0])] {
+            assert_eq!(lut.apply(input), expected);
+            assert_eq!(cube.apply(input), expected);
+            let actual = baked.apply(input);
+            assert!((0..3).all(|i| (actual[i] - expected[i]).abs() <= 0.5 / 4095.0 + 1e-6), "{input:?}: {actual:?}");
+        }
     }
 
     #[test]
