@@ -151,13 +151,14 @@ pub const STILL_LOADING: &str = "media data is still loading";
 
 /// Runs `f` (an open or a read of media) and says whether one of its own reads was deferred
 /// (`filmcraft_media::pending`): the bytes are still being fetched. When one was, the pending flag
-/// stays set, so whoever retries sees it. A flag set before `f` is put back either way.
+/// stays set, so whoever retries sees it. The deferral state set before `f` is put back as it was
+/// when `f` deferred nothing.
 pub(crate) fn deferring<T>(f: impl FnOnce() -> T) -> (T, bool) {
-    let earlier = filmcraft_media::pending::take();
+    let earlier = filmcraft_media::pending::save();
     let r = f();
     let deferred = filmcraft_media::pending::is_set();
-    if earlier && !deferred {
-        filmcraft_media::pending::mark();
+    if !deferred {
+        filmcraft_media::pending::restore(earlier);
     }
     (r, deferred)
 }
@@ -1865,5 +1866,23 @@ mod tests {
         let st = s.media.offline_status(item).unwrap();
         assert_eq!(st.reason, OfflineReason::Unreadable);
         assert!(st.error.contains("H.264") && st.error.contains("chroma_format_idc 3"), "{}", st.error);
+    }
+
+    /// `deferring` leaves the deferral state set before it as it found it when its own work deferred
+    /// nothing, the bytes available and the chunk requested included; a deferral of its own replaces it.
+    #[test]
+    fn deferring_puts_back_an_earlier_deferral_whole() {
+        use filmcraft_media::pending;
+        let _ = pending::take();
+        let _ = pending::would_block_with_request(5, 7);
+        let (_, deferred) = deferring(|| ());
+        assert!(!deferred);
+        assert!(pending::is_set());
+        assert_eq!((pending::available_bytes(), pending::requested_chunk()), (Some(5), Some(7)), "the earlier deferral, whole");
+
+        let (_, deferred) = deferring(|| pending::would_block_with(9));
+        assert!(deferred);
+        assert_eq!((pending::available_bytes(), pending::requested_chunk()), (Some(9), None), "its own deferral replaces it");
+        let _ = pending::take();
     }
 }
