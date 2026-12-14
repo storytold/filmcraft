@@ -1284,6 +1284,7 @@ impl VaEncoder {
         bw.bit(false); // sps_temporal_mvp_enabled_flag
         bw.bit(true); // strong_intra_smoothing_enabled_flag
         bw.bit(true); // vui_parameters_present_flag
+        bw.bit(true); // aspect_ratio_info_present_flag
         bw.u(1, 8);
         bw.bit(false);
         bw.bit(false);
@@ -1577,6 +1578,7 @@ mod tests {
         assert!(!r.flag(), "sps_temporal_mvp_enabled_flag");
         assert!(r.flag(), "strong_intra_smoothing_enabled_flag");
         assert!(r.flag(), "vui_parameters_present_flag");
+        assert!(r.flag(), "aspect_ratio_info_present_flag");
         assert_eq!(r.bits(8), 1, "aspect_ratio_idc");
         assert!(!r.flag(), "overscan_info_present_flag");
         assert!(!r.flag(), "video_signal_type_present_flag");
