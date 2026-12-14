@@ -180,7 +180,7 @@ fn steps(op: &FxOp, w: u32, h: u32) -> Vec<Step> {
         FxOp::ColorPass { key, sim, reverse } => out.push(step(OP_COLOR_PASS, [*reverse as u32, 0, 0, 0], &[key[0], key[1], key[2], *sim])),
         FxOp::Gamma { g } => out.push(step(OP_GAMMA, [0; 4], &[*g])),
         FxOp::Levels { ib, iw, ob, ow, g } => out.push(step(OP_LEVELS, [0; 4], &[*ib, *iw, *ob, *ow, *g])),
-        FxOp::Extract { lo, hi, soft, invert } => out.push(step(OP_EXTRACT, [*invert as u32, 0, 0, 0], &[*lo, *hi, *soft])),
+        FxOp::Extract { lo, hi, soft, invert, rec601 } => out.push(step(OP_EXTRACT, [*invert as u32, *rec601 as u32, 0, 0], &[*lo, *hi, *soft])),
         FxOp::Invert { channel: 4, blend } => out.push(step(OP_INVERT_ALPHA, [0; 4], &[*blend])),
         FxOp::Invert { channel, blend } => out.push(step(OP_INVERT, [*channel, 0, 0, 0], &[*blend])),
         FxOp::Posterize { n } => out.push(step(OP_POSTERIZE, [0; 4], &[*n])),

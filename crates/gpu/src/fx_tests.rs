@@ -179,6 +179,8 @@ fn cases() -> Vec<(&'static str, Vec<(&'static str, ParamValue)>, bool)> {
         ("extract", vec![], true),
         ("extract", vec![("invert", ParamValue::Bool(true))], true),
         ("extract", vec![("black", fl(40.0)), ("white", fl(200.0)), ("softness", fl(30.0))], true),
+        // an instance saved before Extract took the reference's brightness (#6388)
+        ("extract", vec![("black", fl(40.0)), ("white", fl(200.0)), ("softness", fl(30.0)), ("reference_luma", ParamValue::Bool(false))], true),
         ("extract", vec![("black", fl(90.0)), ("white", fl(160.0)), ("invert", ParamValue::Bool(true))], true),
         ("extract", vec![("black", fl(90.0)), ("white", fl(160.0)), ("softness", fl(1.0))], true),
         ("extract", vec![("black", fl(40.0)), ("white", fl(200.0)), ("softness", fl(100.0))], true),

@@ -96,6 +96,9 @@ pub enum FxOp {
         hi: f32,
         soft: f32,
         invert: bool,
+        /// Brightness as Rec.601 luma on encoded values ([`reference_luma`]); `false` for an
+        /// instance saved before Extract took it (#6388).
+        rec601: bool,
     },
     Invert {
         channel: u32,
@@ -384,6 +387,7 @@ impl FxOp {
                     // CPU/GPU transfer-function rounding and introduces unwanted grey edges.
                     soft: if softness <= 0.0 { 0.0 } else { softness / 100.0 * 0.2 + 1e-4 },
                     invert: b(e, "invert"),
+                    rec601: filmcraft_project::effect::uses_reference_luma(e),
                 }
             }
             "invert" => FxOp::Invert { channel: choice(e, "channel"), blend: f(e, "blend", cx) / 100.0 },
@@ -848,10 +852,10 @@ impl FxOp {
                 let (ib, iw, ob, ow, g) = (*ib, *iw, *ob, *ow, *g);
                 img.map_rgb(|c, _, _| dec(enc(c).map(|v| ob + (((v - ib) / (iw - ib)).clamp(0.0, 1.0)).powf(g) * (ow - ob))));
             }
-            FxOp::Extract { lo, hi, soft, invert } => {
-                let (lo, hi, soft, inv) = (*lo, *hi, *soft, *invert);
+            FxOp::Extract { lo, hi, soft, invert, rec601 } => {
+                let (lo, hi, soft, inv, rec601) = (*lo, *hi, *soft, *invert, *rec601);
                 img.map_rgb(|c, _, _| {
-                    let l = linear_to_srgb(luma709(c[0], c[1], c[2]).max(0.0));
+                    let l = if rec601 { reference_luma(enc(c)) } else { linear_to_srgb(luma709(c[0], c[1], c[2]).max(0.0)) };
                     let inside = if soft <= 0.0 {
                         // Match the feathered function's limiting value at the cutoffs.
                         if l > lo && l < hi { 1.0 } else { 0.0 }
@@ -1136,6 +1140,13 @@ pub fn lumetri_vignette_aspect(aspect: f32, vround: f32) -> f32 {
         return 1.0;
     }
     aspect.powf(vround.clamp(-1.0, 1.0))
+}
+
+/// Brightness as Extract and Luma Key measure it on new instances (#6388), as the reference
+/// does: Rec.601 luma on encoded (display) values, 0.299 R' + 0.587 G' + 0.114 B'.
+#[inline]
+pub(crate) fn reference_luma(e: [f32; 3]) -> f32 {
+    0.299 * e[0] + 0.587 * e[1] + 0.114 * e[2]
 }
 
 /// sRGB encoding that keeps values above 1 (super-whites) instead of clamping them.

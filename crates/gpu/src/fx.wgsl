@@ -493,7 +493,12 @@ fn color_op(op: u32, c: vec3<f32>) -> vec3<f32> {
         }
         case OP_EXTRACT: {
             let lo = u.p0.x; let hi = u.p0.y; let soft = u.p0.z;
-            let l = linear_to_srgb1(max(luma709(c), 0.0));
+            // new instances: Rec.601 luma on encoded values, as the reference (#6388)
+            var l = linear_to_srgb1(max(luma709(c), 0.0));
+            if u.i1.y != 0u {
+                let e = enc(c);
+                l = 0.299 * e.x + 0.587 * e.y + 0.114 * e.z;
+            }
             // Hard cutoffs avoid both division by zero and an artificial narrow fade
             // that amplifies transfer-function rounding relative to the CPU reference.
             var inside = select(0.0, 1.0, l > lo && l < hi);
