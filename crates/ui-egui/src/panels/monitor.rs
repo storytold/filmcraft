@@ -68,10 +68,11 @@ fn prefetch_playback_start(
     mv: &crate::state::MonitorView,
     key: FrameKey,
     rate: filmcraft_time::FrameRate,
+    draft_allowed: bool,
     project: &std::sync::Arc<filmcraft_project::Project>,
 ) {
     let play_scale = quantize_scale(mv.effective_res(true).scale());
-    let play_draft = crate::frames::draft_playback(true, play_scale, app.session.prefs.playback.draft_decode);
+    let play_draft = crate::frames::draft_playback(true, play_scale, draft_allowed);
     let play_key = FrameKey { size: (play_scale * 1000.0) as u32, draft: play_draft, ..key };
     app.frames.prefetch_paused(key, play_key, rate, play_scale, project);
 }
@@ -128,11 +129,8 @@ fn prepare_picture(app: &mut FilmcraftApp, ctx: &egui::Context, which: Which, mv
         (_, t) => t,
     };
     // Draft decoding (opt-in): only while playing at 1/2 resolution or lower.
-    let draft = crate::frames::draft_playback(
-        playing,
-        scale,
-        app.session.prefs.playback.draft_decode && (use_gpu || mv.cpu_preview != craft_preview_policy::Mode::Accuracy),
-    );
+    let draft_allowed = crate::frames::draft_allowed(app.session.prefs.playback.draft_decode, use_gpu, mv.cpu_preview == craft_preview_policy::Mode::Accuracy);
+    let draft = crate::frames::draft_playback(playing, scale, draft_allowed);
     let key = FrameKey { target, frame, size: size_key, revision: rev, draft };
     let project = app.session.project.clone();
     let speed = if which == Which::Program { app.playback.speed } else { app.source_playback.clock.speed };
@@ -149,7 +147,7 @@ fn prepare_picture(app: &mut FilmcraftApp, ctx: &egui::Context, which: Which, mv
         }
     } else {
         app.frames.request(key, rate.tick_of(frame), scale, &project, 0);
-        prefetch_playback_start(app, mv, key, rate, &project);
+        prefetch_playback_start(app, mv, key, rate, draft_allowed, &project);
     }
     let asked = asked_before(app, prefix, key, playing);
     let tex_name = if channel {

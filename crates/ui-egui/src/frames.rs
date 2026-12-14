@@ -77,6 +77,14 @@ pub fn draft_playback(playing: bool, scale: f32, enabled: bool) -> bool {
     enabled && playing && scale <= 0.5
 }
 
+/// Whether a monitor may play with draft decoding at all ([`draft_playback`]'s `enabled`): the
+/// preference is on, and the monitor renders on the GPU or its CPU preview is not in Accuracy
+/// mode. Playback and the paused prefetch of its first frames ask the same, so the frames
+/// prefetched are the ones playback asks for.
+pub fn draft_allowed(preference: bool, gpu: bool, cpu_accuracy: bool) -> bool {
+    preference && (gpu || !cpu_accuracy)
+}
+
 /// A rendered frame as sRGB RGBA8: the color is the picture over black and the fourth byte is
 /// its alpha ([`filmcraft_render::Image::over_black_with_alpha_rgba8`]).
 pub struct Rgba {
@@ -1537,7 +1545,9 @@ impl FrameServer {
         let ready = |bytes: Option<usize>, budget: usize, has: &dyn Fn(&FrameKey) -> bool| {
             // not cached yet: the buffer's size is not known, so it is not ready either
             let Some(bytes) = bytes else { return false };
-            preroll_frames(key.frame, step, start_frames_within(fps, bytes, budget)).filter(|f| *f >= 0 && *f <= last).all(|f| has(&FrameKey { frame: f, ..key }))
+            preroll_frames(key.frame, step, start_frames_within(fps, bytes, budget))
+                .filter(|f| *f >= 0 && *f <= last)
+                .all(|f| has(&FrameKey { frame: f, ..key }))
         };
         match key.target {
             Target::SequencePlan(..) => {
@@ -3018,6 +3028,18 @@ mod tests {
         server.prefetch_paused(shown, full, rate, 1.0, &project);
         let sizes: Vec<u32> = server.shared.queue.lock().unwrap().iter().map(|j| j.key.size).collect();
         assert!(!sizes.is_empty() && sizes.iter().all(|&s| s == 1000), "only the current resolution's jobs stay: {sizes:?}");
+    }
+
+    #[test]
+    fn a_cpu_monitor_in_accuracy_mode_plays_without_draft_decoding() {
+        use super::{draft_allowed, draft_playback};
+        // the preference on, playing at Half: GPU and CPU Performance mode play with drafts
+        assert!(draft_playback(true, 0.5, draft_allowed(true, true, true)));
+        assert!(draft_playback(true, 0.5, draft_allowed(true, false, false)));
+        // a CPU monitor in Accuracy mode does not, so its paused prefetch must not ask for drafts
+        assert!(!draft_playback(true, 0.5, draft_allowed(true, false, true)));
+        // and nothing does with the preference off
+        assert!(!draft_allowed(false, true, false));
     }
 
     #[test]
