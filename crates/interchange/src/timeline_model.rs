@@ -1005,6 +1005,7 @@ fn export_shared(
     crate::warn_marker_metadata_loss(project, seq, report);
     let mut project = to_project(project, seq).map_err(|e| crate::Error::Other(e.to_string()))?;
     write_reference_signs(&mut project);
+    warn_saved_luma(&project, report);
     let catalog = FilmCatalog;
     let shared_opts = craft_timeline::ExportOptions {
         relative_to: opts.relative_to.as_deref(),
@@ -1041,6 +1042,23 @@ fn write_reference_signs(project: &mut shared::Project) {
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+/// Warn once per Extract or Luma Key saved before #6388 (no `film::effect::REFERENCE_LUMA` flag): it
+/// measures brightness on linear Rec.709 values, which FCP7 XML and FCPXML can't say, and
+/// [`read_reference_luma`] reads it back with the reference's Rec.601 luma on encoded values.
+fn warn_saved_luma(project: &shared::Project, report: &mut crate::Report) {
+    for item in project.items.values() {
+        let shared::ItemKind::Sequence(seq) = &item.kind else { continue };
+        for e in seq.video_tracks.iter().flat_map(|track| &track.items).flat_map(|it| &it.effects) {
+            let flagged = matches!(e.params.get(film::effect::REFERENCE_LUMA).map(|p| &p.value), Some(shared::ParamValue::Bool(true)));
+            if film::effect::takes_reference_luma(&e.effect) && !flagged {
+                report.warn(
+                    "An Extract or Luma Key from an older project measures brightness differently from the reference; it will key differently when read back.",
+                );
             }
         }
     }
