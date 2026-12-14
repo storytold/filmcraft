@@ -397,10 +397,127 @@ pub(crate) fn disc_blur_with(img: &Image, x: f32, y: f32, offsets: &[(f32, f32)]
     }
     scale4(acc, 1.0 / offsets.len() as f32)
 }
-/// Sample count for a blur of extent `len` pixels.
+/// Sample count for a blur of extent `len` pixels: about one sample per 2 px, not capped. The
+/// `*_frame` blurs take a count above [`MAX_TAPS`] as the sign to sample in two passes.
 #[inline]
 pub(crate) fn taps(len: f32) -> usize {
-    ((len.abs() * 0.5).ceil() as usize).clamp(1, 40)
+    ((len.abs() * 0.5).ceil() as usize).max(1)
+}
+
+/// Most samples one pixel of a blur transition takes in one pass. More taps than this would
+/// cost too much per pixel, and capping the count spread the samples so far apart on a long blur
+/// that thin detail repeated in stripes (#6334), so a longer blur samples the frame twice:
+/// a short blur first, then a sparse one over that result, together about one sample per pixel.
+const MAX_TAPS: usize = 40;
+/// Most samples each of the two passes takes, which bounds the cost of extreme settings.
+const MAX_PASS_TAPS: usize = 64;
+
+/// Split a blur of about `n` evenly spaced samples into two passes: `s` samples one step apart,
+/// then `m` samples `s` steps apart, which together take `s × m` evenly spaced samples. Returns
+/// `(s, m, step)`, `step` being the fraction of the whole extent between neighbouring samples.
+fn passes(n: f32) -> (usize, usize, f32) {
+    let cap = (MAX_PASS_TAPS * MAX_PASS_TAPS) as f32;
+    let n = if n.is_finite() { n.clamp(2.0, cap) } else { 2.0 };
+    let s = (n.sqrt().ceil() as usize).clamp(1, MAX_PASS_TAPS);
+    let m = ((n / s as f32).ceil() as usize).clamp(1, MAX_PASS_TAPS);
+    (s, m, 1.0 / (s * m).saturating_sub(1).max(1) as f32)
+}
+
+/// Distance from (cx, cy) to the frame corner farthest from it.
+fn farthest_corner(img: &Image, cx: f32, cy: f32) -> f32 {
+    let (w, h) = (img.w as f32, img.h as f32);
+    cx.abs().max((w - cx).abs()).hypot(cy.abs().max((h - cy).abs()))
+}
+
+/// [`line_blur`] of `img` with half-extent (dx, dy) and `n` samples, centred for each output
+/// pixel on `at(x, y)`. Above [`MAX_TAPS`] it blurs in two passes about 1 px apart instead.
+pub(crate) fn line_frame(img: &Image, dx: f32, dy: f32, n: usize, at: impl Fn(f32, f32) -> (f32, f32) + Sync) -> Image {
+    if n <= MAX_TAPS {
+        return paint(img.w, img.h, |x, y| {
+            let (u, v) = at(x, y);
+            line_blur(img, u, v, dx, dy, n)
+        });
+    }
+    // the whole extent is 2 × the half-extent, at about one sample per pixel
+    let (s, m, step) = passes(2.0 * dx.hypot(dy) + 1.0);
+    // half-extents of the two passes as fractions of (dx, dy), whose extent is 2
+    let (h1, h2) = ((s - 1) as f32 * step, ((m - 1) * s) as f32 * step);
+    let first = paint(img.w, img.h, |x, y| line_blur(img, x, y, dx * h1, dy * h1, s));
+    paint(img.w, img.h, |x, y| {
+        let (u, v) = at(x, y);
+        line_blur(&first, u, v, dx * h2, dy * h2, m)
+    })
+}
+
+/// [`spin_blur`] of `img` about (cx, cy) over `ang` radians with `n` samples, at `at(x, y)` for
+/// each output pixel. Above [`MAX_TAPS`] it turns in two passes, the samples at most about 1 px
+/// apart at the farthest corner. Turns about one centre add up, so the passes combine exactly.
+pub(crate) fn spin_frame(img: &Image, cx: f32, cy: f32, ang: f32, n: usize, at: impl Fn(f32, f32) -> (f32, f32) + Sync) -> Image {
+    if n <= MAX_TAPS {
+        return paint(img.w, img.h, |x, y| {
+            let (u, v) = at(x, y);
+            spin_blur(img, u, v, cx, cy, ang, n)
+        });
+    }
+    let (s, m, step) = passes(farthest_corner(img, cx, cy) * ang.abs() + 1.0);
+    let (a1, a2) = ((s - 1) as f32 * step * ang, ((m - 1) * s) as f32 * step * ang);
+    let first = paint(img.w, img.h, |x, y| spin_blur(img, x, y, cx, cy, a1, s));
+    paint(img.w, img.h, |x, y| {
+        let (u, v) = at(x, y);
+        spin_blur(&first, u, v, cx, cy, a2, m)
+    })
+}
+
+/// Zoom blur towards (cx, cy) with `n` samples at the scales `ratio^i` about the centre, each
+/// weighted by its scale. Spaced and weighted like this, the samples cover the streak evenly,
+/// as the evenly spaced samples of [`zoom_blur`] do, and two of these blurs combine into one.
+fn zoom_blur_geometric(img: &Image, x: f32, y: f32, cx: f32, cy: f32, ratio: f32, n: usize) -> [f32; 4] {
+    let (mut acc, mut scale, mut total) = ([0.0; 4], 1.0f32, 0.0f32);
+    for _ in 0..n {
+        let p = img.sample_bilinear_clamped(cx + (x - cx) * scale, cy + (y - cy) * scale);
+        for k in 0..4 {
+            acc[k] += p[k] * scale;
+        }
+        total += scale;
+        scale *= ratio;
+    }
+    scale4(acc, 1.0 / total.max(f32::MIN_POSITIVE))
+}
+
+/// [`zoom_blur`] of `img` towards (cx, cy) by `k` with `n` samples, at `at(x, y)` for each output
+/// pixel. Above [`MAX_TAPS`] it zooms in two passes, the samples at most about 1 px apart at the
+/// farthest corner. Zooms about one centre multiply, so the passes space their samples by a
+/// constant ratio (see [`zoom_blur_geometric`]) to combine exactly.
+pub(crate) fn zoom_frame(img: &Image, cx: f32, cy: f32, k: f32, n: usize, at: impl Fn(f32, f32) -> (f32, f32) + Sync) -> Image {
+    // a zoom all the way into the centre (k near 1) has no constant ratio; keep the old sampling
+    let geometric = k > 0.0 && k < 0.99;
+    if n <= MAX_TAPS || !geometric {
+        let n = n.min(MAX_TAPS);
+        return paint(img.w, img.h, |x, y| {
+            let (u, v) = at(x, y);
+            zoom_blur(img, u, v, cx, cy, k, n)
+        });
+    }
+    // the streak runs over the scales 1 down to 1 - k; at the farthest corner neighbouring
+    // samples are about far × ln(1 / (1 - k)) / (samples - 1) pixels apart
+    let span = -(1.0 - k).ln();
+    let (s, m, step) = passes(farthest_corner(img, cx, cy) * span + 1.0);
+    let ratio = (1.0 - k).powf(step);
+    let ratio2 = ratio.powi(i32::try_from(s).unwrap_or(i32::MAX));
+    let first = paint(img.w, img.h, |x, y| zoom_blur_geometric(img, x, y, cx, cy, ratio, s));
+    paint(img.w, img.h, |x, y| {
+        let (u, v) = at(x, y);
+        zoom_blur_geometric(&first, u, v, cx, cy, ratio2, m)
+    })
+}
+
+/// Mix the A-side and B-side frames by `k`; a missing side (no weight at this `k`) counts as
+/// transparent, as the per-pixel transitions treat it.
+pub(crate) fn mix_frames(w: usize, h: usize, a: Option<&Image>, b: Option<&Image>, k: f32) -> Image {
+    paint(w, h, |x, y| {
+        let at = |img: Option<&Image>| img.map_or([0.0; 4], |i| i.get_clamped(x as isize, y as isize));
+        mix(at(a), at(b), k)
+    })
 }
 /// Gaussian-blurred copy (σ in pixels).
 pub(crate) fn blurred(img: &Image, sigma: f32) -> Image {
