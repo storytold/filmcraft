@@ -170,6 +170,14 @@ fn validate_loaded(mut loaded: Loaded) -> Result<Loaded, FormatError> {
             }
             filmcraft_project::ItemKind::Sequence(sequence) => {
                 let sequence = std::sync::Arc::make_mut(sequence);
+                // Old Hard Limiters always shared gain. Materialize the switch so it can also be edited.
+                let tracks = sequence.audio_tracks.iter_mut().chain(&mut sequence.submix_tracks);
+                let effects = tracks.flat_map(|track| track.effects.iter_mut().chain(track.items.iter_mut().flat_map(|clip| &mut clip.effects)));
+                for fx in effects.chain(&mut sequence.master_effects) {
+                    if fx.effect == "hard_limiter" && !fx.params.contains_key("link") {
+                        fx.params.insert("link".into(), filmcraft_project::Param::new(filmcraft_project::ParamValue::Bool(true)));
+                    }
+                }
                 for clip in sequence.audio_tracks.iter_mut().flat_map(|t| t.items.iter_mut()) {
                     if clip.audio_stream >= max {
                         log::warn!("sequence `{name}`: clip `{}` uses audio stream {}, reset to 0", clip.name, clip.audio_stream);
@@ -300,6 +308,65 @@ mod tests {
         assert_eq!(loaded.project.sequence(seq).unwrap().video_tracks[0].items.len(), 3);
     }
 
+    #[test]
+    fn legacy_limiter_link_is_editable_on_every_mixer_strip_after_reopen() {
+        use filmcraft_project::{ParamValue, SequenceSettings, Track, TrackId, TrackKind};
+
+        let mut p = Project::new("Limiter inserts");
+        let seq = p.new_sequence("Mix", SequenceSettings::default(), 1, 1, None);
+        let submix = Track::new(TrackId(p.alloc_id()), TrackKind::Audio, "Submix".into());
+        let mix = p.sequence_mut(seq).unwrap();
+        mix.submix_tracks.push(submix);
+        let mut legacy = filmcraft_project::find_effect("hard_limiter").unwrap().instance();
+        legacy.params.remove("link");
+        for id in mix.strip_ids() {
+            mix.with_strip_mut(id, |track| track.effects.push(legacy.clone())).unwrap();
+        }
+
+        let mut reopened = decode(&encode(&p, false)).unwrap().project;
+        let mix = reopened.sequence_mut(seq).unwrap();
+        for id in mix.strip_ids() {
+            mix.with_strip_mut(id, |track| {
+                let link = track.effects[0].param_mut("link").expect("editable Link Channels");
+                assert_eq!(link.value, ParamValue::Bool(true));
+                link.value = ParamValue::Bool(false);
+            })
+            .unwrap();
+        }
+        let saved = decode(&encode(&reopened, false)).unwrap();
+        let mix = saved.project.sequence(seq).unwrap();
+        for id in mix.strip_ids() {
+            assert_eq!(mix.strip(id).unwrap().effects[0].param("link").unwrap().value, ParamValue::Bool(false));
+        }
+    }
+
+    #[test]
+    fn limiter_link_is_per_clip_and_legacy_clips_open_linked() {
+        use filmcraft_project::{ParamValue, SequenceSettings, TrackKind};
+        use filmcraft_time::{FrameRate, Tick, TimeRange};
+
+        let mut p = Project::new("Limiter");
+        let rate = FrameRate::FPS_25;
+        let source = p.new_sequence("Source", SequenceSettings::default(), 1, 1, None);
+        let seq = p.new_sequence("Mix", SequenceSettings::default(), 1, 1, None);
+        for i in 0..3 {
+            let mut clip = p.make_track_item(source, TrackKind::Audio, rate.tick_of(i * 25), TimeRange::new(Tick::ZERO, rate.tick_of(25)), rate).unwrap();
+            let mut fx = filmcraft_project::find_effect("hard_limiter").unwrap().instance();
+            if i == 0 {
+                fx.params.remove("link");
+            } else if i == 1 {
+                fx.param_mut("link").unwrap().value = ParamValue::Bool(false);
+            }
+            clip.effects.push(fx);
+            p.sequence_mut(seq).unwrap().audio_tracks[0].items.push(clip);
+        }
+        let loaded = decode(&encode(&p, false)).unwrap();
+        let clips = &loaded.project.sequence(seq).unwrap().audio_tracks[0].items;
+        for (i, clip) in clips.iter().enumerate() {
+            assert_eq!(clip.effect("hard_limiter").unwrap().param("link").unwrap().value, ParamValue::Bool(i != 1));
+        }
+    }
+
     /// Opening a project written before graphic layers had uids assigns stable, unique identities
     /// without a schema upgrade. The old file still opens, and its two byte-identical layers (same
     /// geometry, different text) can no longer be confused after a reorder.
@@ -324,6 +391,59 @@ mod tests {
         assert_ne!(uids[0], uids[1], "identical geometry and different text still get distinct identities");
         let again = decode(&encode(&loaded.project, false)).expect("the upgraded project round-trips");
         assert_eq!(again.project, loaded.project, "assigned uids are stable across saves");
+    }
+
+    /// A Warp Stabilizer analysis saved with its effect opens again unchanged, at the shared schema
+    /// version (the optional field needs no schema step of its own), and a file without it still opens.
+    #[test]
+    fn warp_stabilizer_analysis_round_trips_without_a_schema_step() {
+        use filmcraft_project::TrackMethod;
+        use filmcraft_project::effect::{StabilizerAnalysis, pack_steps};
+        use filmcraft_project::{ItemKind, SequenceSettings, TrackKind};
+        use filmcraft_time::{FrameRate, Tick, TimeRange};
+        let mut p = Project::new("Stabilized");
+        let rate = FrameRate::FPS_25;
+        let seq = p.new_sequence("Sequence 01", SequenceSettings::default(), 1, 1, None);
+        let graphic = p.add_item("Graphic", filmcraft_project::Label::Rose, ItemKind::Graphic { width: 1920, height: 1080, rate }, None);
+        let mut item = p.make_track_item(graphic, TrackKind::Video, Tick::ZERO, TimeRange::new(Tick::ZERO, rate.tick_of(100)), rate).unwrap();
+        let mut fx = filmcraft_project::find_effect("warp_stabilizer").expect("Warp Stabilizer is a built-in effect").instance();
+        let steps = pack_steps(&[[1.0, -2.0, 0.01, 0.0], [0.5, 0.25, -0.02, 0.001]]);
+        let analysis = StabilizerAnalysis {
+            clip: 42,
+            fps: 25.0,
+            width: 480,
+            height: 270,
+            method: TrackMethod::Position,
+            detailed: false,
+            identity: filmcraft_project::effect::steps_identity(&steps),
+            steps,
+        };
+        fx.analysis = Some(analysis.clone());
+        item.effects.push(fx);
+        p.sequence_mut(seq).unwrap().video_tracks[0].items = vec![item];
+        let bytes = encode(&p, false);
+        let loaded = decode(&bytes).expect("a project with an analysis opens");
+        assert_eq!(loaded.schema_version, SCHEMA_VERSION);
+        assert!(!loaded.migrated());
+        let fx = loaded.project.sequence(seq).unwrap().video_tracks[0].items[0].effects.iter().find(|e| e.effect == "warp_stabilizer").unwrap();
+        assert_eq!(fx.analysis.as_ref(), Some(&analysis));
+        // a file written without the field (an older build) opens with no analysis
+        let mut doc: Value = serde_json::from_slice(&bytes).unwrap();
+        assert!(serde_json::to_string(&doc).unwrap().contains("\"analysis\""), "the analysis is written with the effect");
+        fn strip(v: &mut Value) {
+            match v {
+                Value::Object(o) => {
+                    o.remove("analysis");
+                    o.values_mut().for_each(strip);
+                }
+                Value::Array(a) => a.iter_mut().for_each(strip),
+                _ => {}
+            }
+        }
+        strip(&mut doc);
+        let older = decode(&serde_json::to_vec(&doc).unwrap()).expect("a file without analyses opens");
+        let fx = older.project.sequence(seq).unwrap().video_tracks[0].items[0].effects.iter().find(|e| e.effect == "warp_stabilizer").unwrap();
+        assert!(fx.analysis.is_none());
     }
 
     #[test]

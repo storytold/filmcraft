@@ -34,6 +34,12 @@ pub struct GeneralPrefs {
     pub show_export_range_warning: bool,
     /// Most recently opened / saved projects (newest first; not shown in the dialog).
     pub recent_projects: Vec<String>,
+    /// Home's Demo project card is hidden (`home.hideDemoProject`). Kept for good: nothing in the app's UI shows the
+    /// card again, and it survives a General reset. It is an ordinary preference key, so `prefs.set` can write it
+    /// back to `false`, and a reset of all settings (`prefs.reset` with no category) restores the default.
+    pub hide_demo_project: bool,
+    /// The folder the New Project dialog last created a project in; empty before the first (not shown in the dialog).
+    pub new_project_folder: String,
 }
 
 impl Default for GeneralPrefs {
@@ -57,6 +63,8 @@ impl Default for GeneralPrefs {
             show_mask_tracker_preview: true,
             show_export_range_warning: true,
             recent_projects: Vec::new(),
+            hide_demo_project: false,
+            new_project_folder: String::new(),
         }
     }
 }
@@ -401,7 +409,7 @@ impl Default for TimelinePrefs {
             still_image_duration: 5.0,
             still_image_unit: "seconds".into(),
             auto_scroll: "pageScroll".into(),
-            mouse_scrolling: "vertical".into(),
+            mouse_scrolling: if cfg!(target_os = "windows") { "horizontal" } else { "vertical" }.into(),
             mono_media_tracks: "useFile".into(),
             stereo_media_tracks: "useFile".into(),
             surround_media_tracks: "useFile".into(),

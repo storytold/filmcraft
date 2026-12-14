@@ -99,17 +99,20 @@ fn checkbox_edits_apply_on_ok_and_not_on_cancel() {
     assert_eq!(d.pref("timeline.autoScroll"), "pageScroll");
     assert_eq!(d.pref("playback.stepManyFrames"), 9, "other pages untouched");
 
-    // the recent-projects list outlives a reset of General
+    // the recent-projects list and Home's hidden Demo project card outlive a reset of General
     d.app().session.prefs.general.recent_projects = vec!["/projects/Interview.fcproj".into()];
     d.menu("app.settings.general");
     let recent = d.draft()["values"]["general"]["recentProjects"].clone();
     assert_eq!(recent, json!(["/projects/Interview.fcproj"]), "the premise: a recent project to keep");
+    // hidden with the dialog open: its draft still says shown
+    d.exec("home.hideDemoProject", json!({}));
     d.shot("general");
     d.edit(json!({"general.showToolTips": false}));
     d.click("settings.reset");
     assert_eq!(d.draft()["values"]["general"]["recentProjects"], recent);
     assert_eq!(d.draft()["values"]["general"]["showToolTips"], true, "the page's other values are back to the defaults");
-    d.click("settings.cancel");
+    d.click("settings.ok");
+    assert_eq!(d.pref("general.hideDemoProject"), true);
 
     // ui.set rejects unknown keys
     d.menu("app.settings.trim");
@@ -399,4 +402,16 @@ fn reset_appearance_saves_and_drops_a_pending_pick() {
     d.click("settings.ok");
     assert!(d.draft().is_null(), "OK closes");
     assert_eq!(shown(&mut d), ModeChoice::Dark, "the default appearance, not the discarded Light");
+}
+
+#[test]
+fn preferences_sidebar_keeps_the_clicked_page() {
+    let mut d = Driver::demo();
+    d.harness.ctx.set_missing_glyph_policy(egui::MissingGlyphPolicy::Tofu);
+    d.menu("app.settings.general");
+    for (label, page) in [("Audio", "audio"), ("General", "general")] {
+        d.harness.get_by_role_and_label(egui::accesskit::Role::ListItem, label).click();
+        d.frames(4);
+        assert_eq!(d.draft()["page"], page);
+    }
 }

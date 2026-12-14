@@ -74,7 +74,7 @@ fn to_effect(effect: &film::EffectInstance) -> Result<shared::EffectInstance, se
         })
         .collect::<Result<_, serde_json::Error>>()?;
     // Shared OTIO emits extension fields after the shared fields; retain FilmCraft's effect-only data.
-    let ext = serde_json::json!({"masks": effect.masks, "post_fader": effect.post_fader, "essential": effect.essential, "layer": effect.layer});
+    let ext = serde_json::json!({"masks": effect.masks, "post_fader": effect.post_fader, "essential": effect.essential, "layer": effect.layer, "analysis": effect.analysis});
     Ok(shared::EffectInstance { effect: effect.effect.clone(), enabled: effect.enabled, params, ext: Some(serde_json::to_string(&ext)?) })
 }
 
@@ -108,6 +108,7 @@ fn from_effect(effect: &shared::EffectInstance) -> Result<film::EffectInstance, 
         post_fader: ext.get("post_fader").and_then(serde_json::Value::as_bool).unwrap_or(false),
         essential: ext.get("essential").and_then(serde_json::Value::as_bool).unwrap_or(false),
         layer: ext.get("layer").and_then(|v| serde_json::from_value(v.clone()).ok()),
+        analysis: ext.get("analysis").and_then(|v| serde_json::from_value(v.clone()).ok()),
     })
 }
 
@@ -1394,6 +1395,7 @@ mod tests {
             post_fader: false,
             essential: false,
             layer: None,
+            analysis: None,
         };
         effect.post_fader = true;
         let mut param = film::Param::new(film::ParamValue::Curve(vec![[0.25, 0.75]]));
@@ -1658,14 +1660,14 @@ mod tests {
         assert_eq!((new_clip.start, new_clip.duration, new_clip.source_in), (old_clip.start, old_clip.duration, old_clip.source_in));
     }
     #[test]
-    fn shared_fcp7_reader_matches_legacy_plain_clip_timing() {
+    fn fcp7_import_preserves_plain_clip_timing() {
         let doc = r#"<xmeml version="4"><sequence id="s"><name>S</name><rate><timebase>24</timebase></rate><media><video><track><clipitem id="c"><name>A</name><start>0</start><end>48</end><in>12</in><out>60</out><file id="f"><name>a.mov</name><pathurl>file:///tmp/a.mov</pathurl><media><video/></media></file></clipitem></track></video></media></sequence></xmeml>"#;
-        let opts = crate::ImportOptions::default();
-        let old = crate::fcp7::import(doc, &opts, &mut crate::Report::default()).unwrap();
-        let new = import_fcp7(doc, &opts, &mut crate::Report::default()).unwrap();
-        let old_clip = &old.project.sequence(old.sequences[0]).unwrap().video_tracks[0].items[0];
-        let new_clip = &new.project.sequence(new.sequences[0]).unwrap().video_tracks[0].items[0];
-        assert_eq!((new_clip.start, new_clip.duration, new_clip.source_in), (old_clip.start, old_clip.duration, old_clip.source_in));
+        let imported = import_fcp7(doc, &crate::ImportOptions::default(), &mut crate::Report::default()).unwrap();
+        let clip = &imported.project.sequence(imported.sequences[0]).unwrap().video_tracks[0].items[0];
+        let rate = filmcraft_time::FrameRate::FPS_24;
+        assert_eq!(clip.start, Tick::ZERO);
+        assert_eq!(clip.duration, rate.tick_of(48));
+        assert_eq!(clip.source_in, rate.tick_of(12));
     }
     #[test]
     fn exported_metadata_keeps_legacy_settings_and_media_info() {
