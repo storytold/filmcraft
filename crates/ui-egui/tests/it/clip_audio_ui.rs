@@ -283,6 +283,23 @@ fn a_shift_drag_moves_the_volume_of_every_selected_clip() {
     assert!(alone[0] < before[0] - 1.0 && alone[1..] == before[1..], "{before:?} to {alone:?}");
 }
 
+/// A selected clip on a locked track keeps its level: the Shift drag moves the other selected clips without it.
+#[test]
+fn a_shift_drag_leaves_a_selected_clip_on_a_locked_track_alone() {
+    let (mut d, clips) = Driver::three_clips();
+    d.exec("effects.setParam", json!({"clip": clips[1], "effect": "volume", "param": "level", "value": -9.0}));
+    d.exec("timeline.setTrack", json!({"track": "A2", "locked": true}));
+    d.frames(2);
+    assert!(d.selected().contains(&clips[1]), "premise: the clip on the locked track is still selected");
+    let levels = |d: &Driver| clips.map(|c| d.level(c).0);
+    let before = levels(&d);
+    d.shift_drag(clips[0], 0.75, -10.0);
+    let after = levels(&d);
+    let by = after[0] - before[0];
+    assert!(by < -1.0 && (after[2] - before[2] - by).abs() < 1e-6, "the unlocked clips move together: {before:?} to {after:?}");
+    assert_eq!(after[1], before[1], "the locked track's clip stays");
+}
+
 /// Clips with volume keyframes move at the playhead, wherever the line was grabbed: the keyframe on the playhead, or
 /// the two around it. A clip the playhead is not on moves as a whole.
 #[test]
