@@ -39,6 +39,30 @@ pub mod wipe;
 #[cfg(test)]
 mod tests;
 
+/// Sample the seeded pattern at the first frame of each hold. The two
+/// moving sources are still decoded at the actual playhead time.
+pub(crate) fn flicker_progress(tr: &filmcraft_project::Transition, t: Tick, frame: Tick) -> f32 {
+    let hold = tr.effect.f64_at("hold_frames", Tick::ZERO).round().clamp(1.0, 10.0) as i64;
+    let elapsed = (t - tr.start).0;
+    if hold <= 1 || frame.0 <= 0 || elapsed <= 0 || elapsed >= tr.duration.0 {
+        return tr.progress(t) as f32;
+    }
+    let block = frame.0.saturating_mul(hold);
+    tr.progress(tr.start + Tick(elapsed - elapsed % block)) as f32
+}
+
+/// Only the seeded pattern holds. Endpoints and envelopes follow live time.
+pub(crate) fn apply_timed(tr: &filmcraft_project::Transition, a: &Image, b: &Image, t: Tick, frame: Tick, scale: f32) -> Image {
+    let p = tr.progress(t) as f32;
+    let pattern = (tr.effect.effect == "flicker").then(|| flicker_progress(tr, t, frame));
+    // Play both clocks backwards and swap inputs so the cut still goes from A to B.
+    if tr.reverse {
+        apply_with_pattern(&tr.effect, b, a, 1.0 - p, pattern.map(|v| 1.0 - v), scale)
+    } else {
+        apply_with_pattern(&tr.effect, a, b, p, pattern, scale)
+    }
+}
+
 /// Render transition `e` at progress `p` (full-resolution parameters).
 pub fn apply(e: &EffectInstance, a: &Image, b: &Image, p: f32) -> Image {
     apply_scaled(e, a, b, p, 1.0)
@@ -47,6 +71,10 @@ pub fn apply(e: &EffectInstance, a: &Image, b: &Image, p: f32) -> Image {
 /// Render transition `e` at progress `p`; `scale` converts pixel parameters (border width, blur
 /// length, centre) from sequence pixels to working-image pixels (½ for half-resolution playback).
 pub fn apply_scaled(e: &EffectInstance, a: &Image, b: &Image, p: f32, scale: f32) -> Image {
+    apply_with_pattern(e, a, b, p, None, scale)
+}
+
+fn apply_with_pattern(e: &EffectInstance, a: &Image, b: &Image, p: f32, pattern: Option<f32>, scale: f32) -> Image {
     let p = if p.is_finite() { p.clamp(0.0, 1.0) } else { 0.0 };
     if a.w == 0 || a.h == 0 || (a.w, a.h) != (b.w, b.h) {
         return if p < 0.5 { a.clone() } else { b.clone() };
@@ -66,7 +94,7 @@ pub fn apply_scaled(e: &EffectInstance, a: &Image, b: &Image, p: f32, scale: f32
         .or_else(|| wipe::apply(id, &t))
         .or_else(|| motion::apply(id, &t))
         .or_else(|| lights::apply(id, &t))
-        .or_else(|| grunge::apply(id, &t))
+        .or_else(|| grunge::apply(id, &t, pattern.unwrap_or(p)))
         .or_else(|| special::apply(id, &t))
         .unwrap_or_else(|| paint(t.w, t.h, |x, y| mix(t.sa(x, y), t.sb(x, y), p)))
 }
