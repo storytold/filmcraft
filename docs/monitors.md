@@ -9,8 +9,9 @@ focused monitor (Program by default). Code: `crates/ui-egui/src/panels/monitor.r
 
 | Command | Menu | Effect |
 |---|---|---|
-| `view.playbackRes.<full\|half\|quarter\|eighth\|sixteenth>` | View ▸ Playback Resolution | render scale while playing |
-| `view.pausedRes.<…>` | View ▸ Paused Resolution | render scale while stopped (default Full) |
+| `view.playbackRes.<auto\|full\|half\|quarter\|eighth\|sixteenth>` | View ▸ Playback Resolution | render scale while playing; `auto` lets the CPU Preview mode pick the scale (a manual fraction always stays in effect) |
+| `view.pausedRes.<…>` | View ▸ Paused Resolution | render scale while stopped (default Full); `auto` follows the CPU Preview mode while a scrub drags the picture |
+| `view.cpuPreview.<adaptive\|performance\|accuracy>` | View ▸ CPU Preview | how the CPU renderer trades picture size for speed while `auto` resolution plays or scrubs: Adaptive lowers the scale under load, Performance first caps it at 1/4, Accuracy first keeps it at full scale and turns off Draft decoding on CPU monitors |
 | `view.highQualityPlayback` | View ▸ High Quality Playback | play at the paused resolution when it is higher |
 | `view.display.<composite\|alpha\|red\|green\|blue>` | View ▸ Display Mode | composite, or one channel as greyscale (colour channels premultiplied). The channel modes render on the CPU instead of the GPU compositor, and Alpha renders the sequence live instead of using render previews (they are flattened over black), so playback in them is slower |
 | `view.display.multicam` | Display Mode ▸ Multi-Camera | the Program's multi-camera view (`multicam.toggleView`) |
@@ -52,8 +53,9 @@ marked range; Program keeps its separate loop setting.
 
 Normal forward playback has sound. With Source focused, L plays forward and J backward; pressing
 the same key again doubles the speed up to 8×, K stops, Shuttle Slow Right/Left play at ¼ speed,
-and the left/right frame-step keys step the Source playhead. As in Program, shuttle speeds other
-than normal forward play without sound, and backward playback stops on the first frame. Source
+and the left/right frame-step keys step the Source playhead. Source shuttle speeds other than
+normal forward play without sound, and backward playback stops on the first frame. Program
+shuttle plays sound from 0.5× to 4× in either direction; its ¼× and 8× speeds are silent. Source
 sequences are not yet supported and report an explanatory error. A failed audio device leaves
 the picture advancing with a status message; a decoding error stops Source.
 

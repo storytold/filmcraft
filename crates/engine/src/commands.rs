@@ -102,7 +102,19 @@ pub fn command_specs() -> &'static [CommandSpec] {
 }
 
 pub fn find(id: &str) -> Option<&'static CommandSpec> {
-    command_specs().iter().find(|c| c.id == id)
+    use std::collections::HashMap;
+    // The input hook and the menu bar ask about every command on every pass.
+    // Index only the immutable definitions. Enablement still reads the live session.
+    static BY_ID: OnceLock<HashMap<&'static str, &'static CommandSpec>> = OnceLock::new();
+    let index = BY_ID.get_or_init(|| {
+        let specs = command_specs();
+        let mut map = HashMap::with_capacity(specs.len());
+        for spec in specs {
+            map.entry(spec.id).or_insert(spec);
+        }
+        map
+    });
+    index.get(id).copied()
 }
 
 // ---------- enablement ----------
@@ -1119,6 +1131,8 @@ fn import_source(
     record: filmcraft_project::FileRecord,
     bin: Option<filmcraft_project::BinId>,
 ) -> Result<ItemId> {
+    // A file whose picture FilmCraft can't show is not brought in to show only the slate.
+    let src = crate::dolby_vision::showable(src)?;
     let mut info = src.info().clone();
     // the reel the file names (a QuickTime timecode track's source name) is the clip's Tape Name
     let reel = src.reel();
@@ -2427,17 +2441,12 @@ fn build() -> Vec<CommandSpec> {
             let ids = s.edit("Duplicate", |p, st| {
                 let mut out = Vec::new();
                 for id in sel {
-                    if let Some(it) = p.item(id).cloned() {
-                        let bin = p.root.parent_of(id);
-                        // the copy's tracks, clips and markers get ids of their own: shared ones
-                        // let a selection or edit meant for one reach the other
-                        let mut kind = it.kind;
-                        kind.reassign_ids(&mut || p.alloc_id());
-                        let nid = p.add_item(&format!("{} Copy", it.name), it.label, kind, bin);
-                        if let Some(copy) = p.item_mut(nid) {
-                            copy.custom_label_color = it.custom_label_color;
-                        }
-                        out.push(nid);
+                    if let Some(copy) = p.duplicate_item(id) {
+                        copy.name.push_str(" Copy");
+                        // in Freeform view the copy gets a card of its own, not one on top of its
+                        // source's or in its source's stack
+                        copy.metadata.retain(|k, _| !crate::project_panel::is_freeform_key(k));
+                        out.push(copy.id);
                     }
                 }
                 st.project_selection = out.clone();
@@ -3018,11 +3027,15 @@ fn build() -> Vec<CommandSpec> {
                 }
                 let scale_motion = bool_p(p, "scaleMotion").unwrap_or(false);
                 let p = p.clone();
-                let scaled = s.edit("Sequence Settings", |pr, _| {
+                let scaled = s.edit_with_display_flag("Sequence Settings", |pr, _| {
+                    let mut renamed = false;
                     if let Some(n) = str_p(&p, "name") {
-                        pr.item_mut(id).ok_or(EngineError::NoSequence)?.name = n.to_string();
+                        let item = pr.item_mut(id).ok_or(EngineError::NoSequence)?;
+                        renamed = item.name != n;
+                        item.name = n.to_string();
                     }
                     let q = pr.sequence_mut(id).ok_or(EngineError::NoSequence)?;
+                    let mut previous = q.settings.clone();
                     let old_size = (q.settings.width, q.settings.height);
                     if let Some(w) = checked_u32_p(&p, "width", CMD)? {
                         q.settings.width = w;
@@ -3064,7 +3077,10 @@ fn build() -> Vec<CommandSpec> {
                     q.settings.working_space = q.settings.color.working.label().into();
                     q.settings.validate().map_err(|e| bad(CMD, e))?;
                     let new_size = (q.settings.width, q.settings.height);
-                    Ok(if scale_motion { edit::frame_size::scale_motion(q, old_size, new_size) } else { 0 })
+                    let scaled = if scale_motion { edit::frame_size::scale_motion(q, old_size, new_size) } else { 0 };
+                    let display_changed = previous.display != q.settings.display;
+                    previous.display = q.settings.display;
+                    Ok((scaled, display_changed && !renamed && scaled == 0 && previous == q.settings))
                 })?;
                 Ok(json!({"scaledClips": scaled}))
             }
@@ -4456,10 +4472,11 @@ fn build() -> Vec<CommandSpec> {
             ))
         }),
         query!("project.inspect", "Inspect Project", "{}", |s, _| Ok(crate::commands::inspect_project(s))),
-        query!("sequence.inspect", "Inspect Sequence", r#"{"item":id?}"#, |s, p| {
+        query!("sequence.inspect", "Inspect Sequence", r#"{"item":id?,"from":ticks|time?,"to":ticks|time?}"#, |s, p| {
             let id = item_p(p, "item").or(s.state.active_sequence).ok_or(EngineError::NoSequence)?;
             let q = s.project.sequence(id).ok_or(EngineError::NoSequence)?;
-            Ok(inspect_sequence(s, id, q))
+            let window = inspect_window(p, q)?;
+            Ok(inspect_sequence(s, id, q, window))
         }),
         query!("state.inspect", "Inspect Editor State", "{}", |s, _| Ok(serde_json::to_value(&s.state).unwrap_or_default())),
         query!(
@@ -5178,6 +5195,8 @@ fn set_transition_params(e: &mut filmcraft_project::EffectInstance, params: &Val
         };
         let val = match (&pd.kind, val) {
             (K::Choice(opts), V::Choice(c)) if c as usize >= opts.len() => return Err(bad(cmd, format!("`{k}` must be < {}", opts.len()))),
+            // Seeds and frame holds are discrete. Other zero-decimal controls can still have meaningful fractions.
+            (K::Float { min, max, .. }, V::Float(f)) if k == "seed" || (e.effect == "flicker" && k == "hold_frames") => V::Float(f.round().clamp(*min, *max)),
             (K::Float { min, max, .. }, V::Float(f)) => V::Float(f.clamp(*min, *max)),
             (_, v) => v,
         };
@@ -5576,20 +5595,42 @@ pub fn inspect_project(s: &Session) -> Value {
     })
 }
 
-pub fn inspect_sequence(s: &Session, id: ItemId, q: &filmcraft_project::Sequence) -> Value {
+/// The `from`/`to` span a `sequence.inspect` call is limited to (ticks or time objects; an open end
+/// reaches the start of the sequence or the end of time), or `None` for the whole sequence.
+fn inspect_window(p: &Value, q: &filmcraft_project::Sequence) -> Result<Option<(Tick, Tick)>> {
+    let (rate, df) = (q.settings.frame_rate, q.settings.drop_frame);
+    let from = tick_or_time_p(p, "from", rate, df, "sequence.inspect")?;
+    let to = tick_or_time_p(p, "to", rate, df, "sequence.inspect")?;
+    if from.is_none() && to.is_none() {
+        return Ok(None);
+    }
+    let (from, to) = (from.unwrap_or(Tick::ZERO), to.unwrap_or(Tick(i64::MAX)));
+    if from >= to {
+        return Err(bad("sequence.inspect", "`from` must be before `to`"));
+    }
+    Ok(Some((from, to)))
+}
+
+/// Whether `start`..`start + duration` touches the window; a zero-length span (a point marker) counts at its start.
+fn in_window(window: Option<(Tick, Tick)>, start: Tick, duration: Tick) -> bool {
+    window.is_none_or(|(from, to)| start < to && start.0.saturating_add(duration.0.max(1)) > from.0)
+}
+
+/// The sequence as JSON; with a `window`, only the clips, transitions and markers that touch it.
+pub fn inspect_sequence(s: &Session, id: ItemId, q: &filmcraft_project::Sequence, window: Option<(Tick, Tick)>) -> Value {
     let rate = q.settings.frame_rate;
     let tr = |t: &filmcraft_project::Track| {
         json!({
             "id": t.id.0, "name": t.name, "locked": t.locked, "syncLock": t.sync_lock, "enabled": t.enabled, "muted": t.muted, "solo": t.solo,
             "label": t.label.map(|l| l.name()),
-            "items": t.items.iter().map(|i| json!({
+            "items": t.items.iter().filter(|i| in_window(window, i.start, i.duration)).map(|i| json!({
                 "clip": i.id.0, "item": i.item.0, "name": i.name, "start": i.start.0, "duration": i.duration.0,
                 "startFrame": rate.frame_at(i.start), "durationFrames": rate.frame_at(i.duration), "sourceIn": i.source_in.0, "speed": i.speed, "reverse": i.reverse, "maintainPitch": i.maintain_pitch,
                 "end": i.end().0, "endFrame": rate.frame_at(i.end()), "sourceOut": i.source_out().0, "gainDb": i.gain_db,
                 "enabled": i.enabled, "link": i.link, "label": i.label.name(), "customLabelColor": i.custom_label_color,
                 "effects": i.effects.iter().map(|e| json!({"effect": e.effect, "enabled": e.enabled, "masks": e.masks.len(), "params": e.params.iter().map(|(k, p)| (k.clone(), json!({"value": format!("{:?}", p.value), "keyframes": p.keyframes.len()}))).collect::<serde_json::Map<_, _>>()})).collect::<Vec<_>>(),
             })).collect::<Vec<_>>(),
-            "transitions": t.transitions.iter().map(|x| json!({"id": x.id.0, "effect": x.effect.effect, "start": x.start.0, "duration": x.duration.0, "from": x.from.map(|c| c.0), "to": x.to.map(|c| c.0), "reverse": x.reverse, "align": filmcraft_edit::transitions::bounds(t, x).map(|b| filmcraft_edit::transitions::alignment(x, b.1, rate.frame_duration()).id()), "params": x.effect.params.iter().map(|(k, v)| (k.clone(), serde_json::to_value(&v.value).unwrap_or_default())).collect::<serde_json::Map<_, _>>()})).collect::<Vec<_>>(),
+            "transitions": t.transitions.iter().filter(|x| in_window(window, x.start, x.duration)).map(|x| json!({"id": x.id.0, "effect": x.effect.effect, "start": x.start.0, "duration": x.duration.0, "from": x.from.map(|c| c.0), "to": x.to.map(|c| c.0), "reverse": x.reverse, "align": filmcraft_edit::transitions::bounds(t, x).map(|b| filmcraft_edit::transitions::alignment(x, b.1, rate.frame_duration()).id()), "params": x.effect.params.iter().map(|(k, v)| (k.clone(), serde_json::to_value(&v.value).unwrap_or_default())).collect::<serde_json::Map<_, _>>()})).collect::<Vec<_>>(),
         })
     };
     // the frames export renders, a partial last frame included
@@ -5604,7 +5645,8 @@ pub fn inspect_sequence(s: &Session, id: ItemId, q: &filmcraft_project::Sequence
         "in": q.mark_in.map(|t| t.0),
         "out": q.mark_out.map(|t| t.0),
         "split": q.split,
-        "markers": q.markers.iter().map(|m| json!({"id": m.id.0, "start": m.start.0, "duration": m.duration.0, "kind": format!("{:?}", m.kind), "name": m.name, "comment": m.comment, "color": m.color_value(), "author": m.author, "url": m.url})).collect::<Vec<_>>(),
+        "window": window.map(|(from, to)| json!({"from": from.0, "to": to.0})),
+        "markers": q.markers.iter().filter(|m| in_window(window, m.start, m.duration)).map(|m| json!({"id": m.id.0, "start": m.start.0, "duration": m.duration.0, "kind": format!("{:?}", m.kind), "name": m.name, "comment": m.comment, "color": m.color_value(), "author": m.author, "url": m.url})).collect::<Vec<_>>(),
         "video": q.video_tracks.iter().map(tr).collect::<Vec<_>>(),
         "audio": q.audio_tracks.iter().map(tr).collect::<Vec<_>>(),
         "selection": s.state.selection.iter().map(|c| c.0).collect::<Vec<_>>(),
@@ -5945,4 +5987,18 @@ fn auto_save_dir(s: &Session) -> std::path::PathBuf {
 
 fn auto_save_name(s: &Session) -> String {
     s.path.as_deref().and_then(|p| std::path::Path::new(p).file_stem()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| s.project.name.clone())
+}
+
+#[cfg(test)]
+mod lookup_tests {
+    use super::{command_specs, find};
+
+    #[test]
+    fn indexed_commands_match_the_first_registry_entry() {
+        for spec in command_specs() {
+            let first = command_specs().iter().find(|c| c.id == spec.id);
+            assert!(find(spec.id).zip(first).is_some_and(|(actual, expected)| std::ptr::eq(actual, expected)), "{}", spec.id);
+        }
+        assert!(find("not.a.registered.command").is_none());
+    }
 }

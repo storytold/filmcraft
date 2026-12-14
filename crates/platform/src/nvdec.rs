@@ -11,6 +11,8 @@
 #[allow(unsafe_code)]
 pub mod cuvid;
 pub mod ffi;
+#[allow(unsafe_code)]
+pub mod vulkan;
 
 #[cfg(test)]
 mod abi_tests;

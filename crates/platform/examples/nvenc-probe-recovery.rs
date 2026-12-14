@@ -13,10 +13,13 @@
 //! GPU takes 12 encoder sessions and refuses the 13th with `NV_ENC_ERR_OUT_OF_MEMORY` (21), which
 //! is the driver saying there is no encoder session left.
 
+#[cfg(any(target_os = "windows", all(target_os = "linux", target_pointer_width = "64")))]
 use std::time::{Duration, Instant};
 
+#[cfg(any(target_os = "windows", all(target_os = "linux", target_pointer_width = "64")))]
 use filmcraft_platform::nvenc::{Config, Nvenc, Profile};
 
+#[cfg(any(target_os = "windows", all(target_os = "linux", target_pointer_width = "64")))]
 fn hevc_config() -> Config {
     Config {
         width: 640,
@@ -38,6 +41,7 @@ fn hevc_config() -> Config {
     }
 }
 
+#[cfg(any(target_os = "windows", all(target_os = "linux", target_pointer_width = "64")))]
 fn main() {
     if !filmcraft_platform::nvenc::available() {
         println!("no NVIDIA driver here: NVENC's probe cannot fail this way, so there is nothing to show");
@@ -89,3 +93,7 @@ fn main() {
     assert!(again, "the probe must be asked again once the GPU is free: a failure must not be permanent");
     println!("so the answer recovers: a transient failure is not cached for the rest of the process");
 }
+
+/// NVENC is only built on Windows and 64-bit Linux, so elsewhere there is nothing to probe.
+#[cfg(not(any(target_os = "windows", all(target_os = "linux", target_pointer_width = "64"))))]
+fn main() {}

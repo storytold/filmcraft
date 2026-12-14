@@ -212,53 +212,6 @@ fn clean_aperture(c: CleanAperture, (w, h): (u32, u32)) -> Option<Region> {
     (!r.is_full(w as usize, h as usize)).then_some(r)
 }
 
-/// Colour of a video sample entry. The `colr` box (`nclx` / `nclc`) wins, except that a bitstream
-/// signalling full range beats a box saying limited (#4476). What the box leaves unspecified, or
-/// all of it when there is none (ffmpeg writes MP4 without `colr` by default), comes from the
-/// stream's own description: `vpcC` / `apvC`, or the SPS VUI in `avcC` / `hvcC`
-/// and the sequence header in `av1C`. The rest defaults by frame size, and the second value says
-/// which values did.
-fn color_from(entry: &filmcraft_isobmff::SampleEntry, w: u32, h: u32) -> (ColorInfo, filmcraft_color::ColorAssumed) {
-    use crate::stream_color::ColorCodes;
-    use filmcraft_isobmff::ColorInfo as Colr;
-    let colr = match entry.video.as_ref().and_then(|v| v.color.as_ref()) {
-        Some(Colr::Nclx { primaries, transfer, matrix, full_range }) => {
-            Some(ColorCodes::from_wide((*primaries).into(), (*transfer).into(), (*matrix).into(), Some(*full_range)))
-        }
-        // QuickTime `nclc` has no range flag
-        Some(Colr::Nclc { primaries, transfer, matrix }) => Some(ColorCodes::from_wide((*primaries).into(), (*transfer).into(), (*matrix).into(), None)),
-        // an ICC profile, or no `colr`: no code points
-        _ => None,
-    };
-    let stream = match &entry.codec {
-        CodecConfig::Vp9(v) => Some(ColorCodes {
-            primaries: v.colour_primaries,
-            transfer: v.transfer_characteristics,
-            matrix: v.matrix_coefficients,
-            full_range: Some(v.full_range),
-        }),
-        CodecConfig::Apv(a) if a.color_description_present => Some(ColorCodes {
-            primaries: a.color_primaries,
-            transfer: a.transfer_characteristics,
-            matrix: a.matrix_coefficients,
-            full_range: Some(a.full_range),
-        }),
-        CodecConfig::Apv(_) => None,
-        codec => crate::stream_color::from_codec_config(codec),
-    };
-    // A bitstream that says full range wins over a `colr` box that says limited (#4476): the decoders
-    // output what the bitstream signals, and ffmpeg and Premiere Pro show such files as full range.
-    // Some Android phones write this combination (`nclx` limited, VUI full range); taking the box's range
-    // stretched their pictures a second time and crushed everything below code 16. A VUI can only
-    // say full range when it signals the range at all (`video_signal_type_present_flag`).
-    let colr = match (colr, stream) {
-        (Some(c), Some(s)) if c.full_range == Some(false) && s.full_range == Some(true) => Some(ColorCodes { full_range: None, ..c }),
-        (c, _) => c,
-    };
-    let sources: Vec<ColorCodes> = [colr, stream].into_iter().flatten().collect();
-    (crate::stream_color::resolve(w, h, &sources), crate::stream_color::assumed(&sources))
-}
-
 /// First bytes of a Sony `rtmd` sample needed for the start-timecode block (`frames` is last).
 const RTMD_HEADER_LEN: usize = 0x12;
 
@@ -334,9 +287,12 @@ impl Mp4Source {
         let rotation = vtrack.and_then(|i| file.tracks[i].display_rotation()).unwrap_or(0);
         // the clean aperture ('clap') cut from every frame, before the rotation
         let mut aperture = None;
-        let video = vtrack.map(|i| {
+        let video = vtrack.and_then(|i| -> Option<crate::Result<VideoStreamInfo>> {
             let t = &file.tracks[i];
-            let entry = &t.entries[0];
+            // The description the track's samples name for their decoder, not the first in the
+            // file: a track can carry a description its samples never use, and the first entry
+            // can belong to samples that are never decoded (`playable` gives a non-empty list).
+            let entry = t.decoded_entry()?;
             let vp = entry.video.clone().unwrap_or_default();
             let (w, h) = (if vp.width > 0 { vp.width as u32 } else { t.width }, if vp.height > 0 { vp.height as u32 } else { t.height });
             // H.264 and HEVC say their own output size (frame cropping / conformance window), which
@@ -349,16 +305,47 @@ impl Mp4Source {
             let (w, h) = aperture.map_or((w, h), |r| (r.w as u32, r.h as u32));
             // A rate that rounds to zero (one sample per huge duration) can't be divided by.
             let rate = nominal_rate(t.timescale, &t.samples).unwrap_or_default();
-            let assumed;
-            (color, assumed) = color_from(entry, w, h);
-            if entry
-                .video
-                .as_ref()
-                .is_some_and(|v| matches!(v.color, Some(filmcraft_isobmff::ColorInfo::Nclx { .. } | filmcraft_isobmff::ColorInfo::Nclc { .. })))
-            {
+            let (assumed, explicit);
+            // `playable` gives a track with a first sample; a damaged table (see `samples_held`)
+            // can still run it past the file, which reads empty and so states no colour
+            let first_sample_size = u64::from(t.samples[0].size);
+            let first_sample = || {
+                let s0 = &t.samples[0];
+                filmcraft_media::reader::read_range(&*bytes.0, s0.offset, s0.size as usize)
+            };
+            (color, assumed, explicit) = match crate::stream_color::from_track(entry, w, h, first_sample_size, first_sample) {
+                Ok(c) => c,
+                Err(e) => return Some(Err(e)),
+            };
+            if explicit {
                 explicit_color = Some(color);
             }
             let bitrate = (t.samples.iter().map(|s| s.size as u64).sum::<u64>() * 8 * t.timescale as u64).checked_div(t.duration);
+            // A track's samples each name the description they follow, and a track can switch
+            // between descriptions part-way: when the descriptions its samples name describe
+            // Dolby Vision differently (some name a configuration and some none, or the
+            // configurations differ in profile or in what their base layer shows as) no one
+            // configuration says what every frame is, and the source makes one decoder per track:
+            // say so. Descriptions that agree on those describe each other's frames well enough
+            // and play as they always did. Samples the file was cut short of don't count: none of
+            // them is ever decoded.
+            let dolby_vision_switches = t.has_mixed_descriptions() && {
+                // what the clip's information and the refusal read from a configuration
+                let configuration = |e: &filmcraft_isobmff::SampleEntry| {
+                    e.video.as_ref().and_then(|v| v.dolby_vision.as_ref()).map(|dv| {
+                        let s = dv.summary();
+                        (s.profile, s.base_layer())
+                    })
+                };
+                let configurations: Vec<_> = t.entries.iter().map(configuration).collect();
+                // A sample whose index names no entry (0, or past the last) is read from the first
+                // entry, as decoded_entry() resolves it: a sample left unnamed here would hide a
+                // switch behind it.
+                let held = held.get(i).and_then(|&n| t.samples.get(..n)).unwrap_or_default();
+                let mut named =
+                    held.iter().filter_map(|s| s.description_index.checked_sub(1).and_then(|i| configurations.get(i as usize)).or(configurations.first()));
+                named.next().is_some_and(|first| named.any(|c| c != first))
+            };
             let mut info = VideoStreamInfo {
                 width: w,
                 height: h,
@@ -372,6 +359,10 @@ impl Mp4Source {
                 bitrate,
                 hdr: entry.video.as_ref().and_then(|v| hdr_metadata(v.mastering_display.as_ref(), v.content_light)),
                 color_assumed: Some(assumed),
+                // From the named description of the track played, not the first video track the
+                // file lists: a fragmented file can declare tracks whose samples never come
+                dolby_vision: entry.video.as_ref().and_then(|v| v.dolby_vision.as_ref()).map(filmcraft_isobmff::DolbyVisionConfig::summary),
+                dolby_vision_switches,
             };
             if rotation % 2 == 1 {
                 (info.width, info.height) = (info.height, info.width);
@@ -406,8 +397,9 @@ impl Mp4Source {
                     info.pixel_format = format!("{} {sub}", if info.has_alpha { "YUVA" } else { "YUV" });
                 }
             }
-            info
+            Some(Ok(info))
         });
+        let video = video.transpose()?;
         // one entry per playable audio track (`playable` guarantees a sample description); a track
         // that somehow has none is dropped so `audio_streams` and `audios` stay index-aligned
         let (atracks, audio_streams): (Vec<usize>, Vec<AudioStreamInfo>) =
@@ -510,6 +502,11 @@ impl Mp4Source {
         })
     }
 
+    /// The track of the file whose video this source plays, if any.
+    pub fn video_track(&self) -> Option<usize> {
+        self.vtrack
+    }
+
     fn read(&self, track: usize, i: usize) -> crate::Result<Vec<u8>> {
         self.file.read_sample(&self.bytes, track, i).map_err(|e| CodecError::Container(e.to_string()))
     }
@@ -603,7 +600,10 @@ impl VideoSamples for Mp4Video<'_> {
         Some(u64::from(self.src.file.tracks.get(self.track)?.samples.get(i)?.size))
     }
     fn make_decoder(&self) -> crate::Result<Box<dyn VideoDecoder>> {
-        make_video_decoder(&self.src.file.tracks[self.track].entries[0])
+        // Made from the same description the information is read from: the one the samples name
+        let track = &self.src.file.tracks[self.track];
+        let entry = track.decoded_entry().ok_or_else(|| CodecError::Container("video track without a sample description".into()))?;
+        make_video_decoder(entry)
     }
 }
 
