@@ -91,18 +91,68 @@ fn every_time_form_is_taken_and_a_typo_is_not() {
     }
 }
 
-/// Keys read by a helper shared by several commands are taken by each of them: every mask edit
-/// goes through `edit_mask` (`time`, `merge`, `begin`), every keyframe edit through `keyframe_op`
-/// (`mask`, `merge`, `begin`).
+/// A key a command reads is taken, even when the command reads it through a helper it shares with
+/// others: `edit_mask` reads `time`, `merge` and `begin` for every mask edit, `keyframe_op` reads
+/// `mask`, `merge` and `begin` for every keyframe edit, `caption_ids` takes `caption` or
+/// `captions`, `layers_p` falls back to `layer`, `strip_p` takes `track` for `strip`, and `angle_p`
+/// reads `pageRelative`. A few commands read a second spelling themselves.
 #[test]
 fn keys_a_shared_helper_reads_are_taken() {
     let masks = ["masks.set", "masks.moveVertex", "masks.translate", "masks.addVertex", "masks.removeVertex", "masks.toggleVertexSmooth", "masks.roundCorners"];
-    for id in masks {
-        assert_eq!(unknown_params(id, &json!({"time": 0, "merge": "drag-1", "begin": true})), Vec::<String>::new(), "{id}");
+    let keyframes = ["effects.addKeyframe", "effects.deleteKeyframe", "effects.moveKeyframe", "effects.setKeyframe", "effects.setInterpolation"];
+    let captions =
+        ["captions.merge", "captions.setText", "captions.setTimes", "captions.trim", "captions.move", "captions.duplicate", "captions.delete", "captions.goTo"];
+    let layers = [
+        "graphics.align",
+        "graphics.alignFrame.left",
+        "graphics.alignGroup.top",
+        "graphics.alignSelection.vcenter",
+        "graphics.distribute",
+        "graphics.distributeHorizontally",
+        "graphics.distributeSpaceVertically",
+        "graphics.moveLayers",
+    ];
+    let strips = [
+        "mixer.setStrip",
+        "mixer.setValue",
+        "mixer.touch",
+        "mixer.release",
+        "mixer.deleteSubmix",
+        "mixer.addInsert",
+        "mixer.removeInsert",
+        "mixer.setInsert",
+        "mixer.addSend",
+        "mixer.setSend",
+        "mixer.removeSend",
+        "mixer.setKeyframe",
+        "mixer.deleteKeyframe",
+        "mixer.moveKeyframe",
+        "mixer.clearLane",
+        "mixer.writeAutomation",
+    ];
+    let cases: [(&[&str], Value); 11] = [
+        (&masks, json!({"time": 0, "merge": "drag-1", "begin": true})),
+        (&keyframes, json!({"mask": 0, "merge": true, "begin": true})),
+        (&["effects.setInterpolation"], json!({"time": 0})),
+        (&captions, json!({"caption": 1})),
+        (&captions, json!({"captions": [1]})),
+        (&layers, json!({"layer": 0})),
+        (&strips, json!({"track": "A1"})),
+        (&["multicam.switchAngle", "multicam.cut", "multicam.cutToCamera"], json!({"camera": 1, "pageRelative": true})),
+        (&["sequence.removeTransition"], json!({"transition": 1})),
+        (&["timeline.rateStretch"], json!({"deltaFrames": 2})),
+        (&["markers.addFlashCue"], json!({"durationFrames": 2})),
+    ];
+    let mut warned = Vec::new();
+    for (ids, params) in cases {
+        for id in ids {
+            let unknown = unknown_params(id, &params);
+            if !unknown.is_empty() {
+                warned.push(format!("{id} {unknown:?}"));
+            }
+        }
     }
-    for id in ["effects.addKeyframe", "effects.deleteKeyframe", "effects.moveKeyframe", "effects.setKeyframe", "effects.setInterpolation"] {
-        assert_eq!(unknown_params(id, &json!({"mask": 0, "merge": true, "begin": true})), Vec::<String>::new(), "{id}");
-    }
+    assert_eq!(warned, Vec::<String>::new());
 }
 
 #[test]

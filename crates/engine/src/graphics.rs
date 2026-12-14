@@ -822,7 +822,7 @@ fn has_graphics_in_seq(s: &Session) -> std::result::Result<(), String> {
     if s.active_sequence().is_some_and(|q| graphic_positions(s, q).next().is_some()) { Ok(()) } else { Err("the sequence has no graphics".into()) }
 }
 
-const ALIGN_PARAMS: &str = r#"{"clip":id?,"layers":[n]? (default: the selected layers; selected video clips move by Motion Position)}"#;
+const ALIGN_PARAMS: &str = r#"{"clip":id?,"layers":[n]? (default: the selected layers; selected video clips move by Motion Position),"layer":n|name?}"#;
 
 macro_rules! align_cmd {
     ($id:literal, $label:literal, $menu:expr, $how:literal, $mode:expr, $en:expr) => {
@@ -1177,7 +1177,7 @@ pub fn commands() -> Vec<CommandSpec> {
             "Move Graphic Layers",
             &[],
             None,
-            r#"{"clip":id?,"layers":[n]? (default: the selected layers),"delta":[dx,dy] (graphic pixels)}"#,
+            r#"{"clip":id?,"layers":[n]? (default: the selected layers),"layer":n|name?,"delta":[dx,dy] (graphic pixels)}"#,
             has_graphic,
             |s, p| {
                 // #2186: several selected layers dragged together on the Program monitor move as one
@@ -1231,7 +1231,7 @@ pub fn commands() -> Vec<CommandSpec> {
             "Align Layers",
             &[],
             None,
-            r#"{"clip":id?,"layers":[n]?,"align":"left|hcenter|right|top|vcenter|bottom","to":"frame|group|selection"="frame" (frame: each layer; group: the layers' union; one layer always aligns to the frame)}"#,
+            r#"{"clip":id?,"layers":[n]?,"layer":n|name?,"align":"left|hcenter|right|top|vcenter|bottom","to":"frame|group|selection"="frame" (frame: each layer; group: the layers' union; one layer always aligns to the frame)}"#,
             has_graphic,
             |s, p| {
                 let how = str_p(p, "align").ok_or_else(|| bad("graphics.align", "need `align`"))?.to_string();
@@ -1248,7 +1248,7 @@ pub fn commands() -> Vec<CommandSpec> {
             "Distribute Layers",
             &[],
             None,
-            r#"{"clip":id?,"layers":[n] (3 or more)?,"axis":"horizontal|vertical","space":bool=false (equal gaps instead of equal centre spacing)}"#,
+            r#"{"clip":id?,"layers":[n] (3 or more)?,"layer":n|name?,"axis":"horizontal|vertical","space":bool=false (equal gaps instead of equal centre spacing)}"#,
             has_graphic,
             |s, p| {
                 let vertical = str_p(p, "axis") == Some("vertical");
