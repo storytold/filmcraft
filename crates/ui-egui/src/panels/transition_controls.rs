@@ -139,6 +139,7 @@ pub(super) fn popup(app: &mut FilmcraftApp, ui: &mut egui::Ui, id: TransitionId,
 
 /// The settings of transition `id`, each applied as it changes, with the automation keys under `key`.
 fn fields(app: &mut FilmcraftApp, ui: &mut egui::Ui, id: TransitionId, key: &'static str) {
+    use filmcraft_project::{ParamValue::Choice, vtransition::STRETCH_CUSTOM};
     let Some((x, align, max_frames)) = lookup(app, id) else { return };
     let Some(seq) = app.session.active_sequence() else { return };
     let (rate, drop_frame) = (seq.settings.frame_rate.sane(), seq.settings.drop_frame);
@@ -207,6 +208,9 @@ fn fields(app: &mut FilmcraftApp, ui: &mut egui::Ui, id: TransitionId, key: &'st
         });
         Divider::horizontal().show(ui);
         for pd in def.map(|d| d.params.as_slice()).unwrap_or(&[]) {
+            if x.effect.effect == "stretch_wipe" && pd.id == "angle" && !matches!(x.effect.param("direction").map(|p| &p.value), Some(Choice(STRETCH_CUSTOM))) {
+                continue;
+            }
             let value = x.effect.params.get(pd.id).map_or(&pd.default, |p| &p.value);
             Field::new(crate::i18n::t(pd.label).to_string()).show(ui, |ui, _| {
                 super::effect_controls::values::show(app, ui, &super::effect_controls::values::ParamTarget::Transition { id, key }, pd, value);

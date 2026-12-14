@@ -183,6 +183,9 @@ fn every_parameter_changes_the_picture() {
             {
                 bw.value = ParamValue::Float(6.0);
             }
+            if d.id == "stretch_wipe" && pd.id == "angle" {
+                base.param_mut("direction").unwrap().value = ParamValue::Choice(4);
+            }
             let base = base;
             let mut e = base.clone();
             e.params.get_mut(pd.id).unwrap().value = v;
@@ -243,6 +246,32 @@ fn linear_wipe_reveals_from_the_trailing_side() {
     let m = apply(&e, &a, &b, 0.5);
     assert_eq!(m.get(2, 10), b.get(2, 10));
     assert_eq!(m.get(W - 3, 10), a.get(W - 3, 10));
+}
+
+#[test]
+fn stretch_wipe_custom_angle_keeps_the_four_stored_directions() {
+    let (a, b) = (frame_a(), frame_b());
+    let mut e = filmcraft_project::find_effect("stretch_wipe").unwrap().instance();
+    e.param_mut("stretch").unwrap().value = ParamValue::Float(5.0);
+    let mut old = e.clone();
+    old.params.remove("angle");
+    for (dir, degrees) in [(0, 180.0), (1, 270.0), (2, 0.0), (3, 90.0)] {
+        old.param_mut("direction").unwrap().value = ParamValue::Choice(dir);
+        let expected = apply(&old, &a, &b, 0.4);
+        e.param_mut("direction").unwrap().value = ParamValue::Choice(dir);
+        e.param_mut("angle").unwrap().value = ParamValue::Float(45.0);
+        assert_eq!(apply(&e, &a, &b, 0.4).px, expected.px);
+        e.param_mut("direction").unwrap().value = ParamValue::Choice(4);
+        e.param_mut("angle").unwrap().value = ParamValue::Float(degrees);
+        assert!(mean_abs(&apply(&e, &a, &b, 0.4), &expected) < 1e-5, "{degrees}°");
+    }
+    // A diagonal cuts across both the top and bottom of the frame.
+    e.param_mut("angle").unwrap().value = ParamValue::Float(45.0);
+    let mid = apply(&e, &a, &b, 0.5);
+    for x in [W / 2 - 10, W / 2 + 10] {
+        assert_eq!(mid.get(x, 2), a.get(x, 2));
+        assert_eq!(mid.get(x, H - 3), b.get(x, H - 3));
+    }
 }
 
 #[test]
