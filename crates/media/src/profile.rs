@@ -76,18 +76,24 @@ impl EmbeddedProfile {
             let o = eval(c)?;
             Some((0..3).map(|i| o[i] * cols[j][i]).sum::<f32>() / norms[j])
         };
-        let mut values = Vec::with_capacity(TABLE);
-        for i in 0..TABLE {
-            let v = i as f32 / (TABLE - 1) as f32;
-            let r = curve(0, v)?;
-            if i.is_multiple_of(64) && (1..3).any(|j| curve(j, v).is_none_or(|x| (x - r).abs() > TOLERANCE)) {
-                return None;
-            }
-            values.push(r);
-        }
+        // the shared curve is red's; green and blue are checked against it below
+        let values = (0..TABLE).map(|i| curve(0, i as f32 / (TABLE - 1) as f32)).collect::<Option<Vec<f32>>>()?;
         let decode = DecodeTable { lo: 0.0, hi: 1.0, values };
         let to_rec709 = [0, 1, 2].map(|i| [cols[0][i], cols[1][i], cols[2][i]]);
         let p = EmbeddedProfile::new(decode, to_rec709);
+        // each primary at every code of an 8-bit channel (the stills read through a profile are
+        // RGBA8), through the shared table and the matrix as the renderer reads it, against the
+        // exact conversion: a channel whose curve strays from red's between coarser probes fails
+        for j in 0..3 {
+            for code in 0..=255u8 {
+                let mut c = [0.0f32; 3];
+                c[j] = f32::from(code) / 255.0;
+                let want = eval(c)?;
+                if p.convert(c).iter().zip(want).any(|(g, w)| (g - w).abs() > TOLERANCE) {
+                    return None;
+                }
+            }
+        }
         // a profile with a colour table (or anything else) between curve and matrix is not this
         for c in [[0.8f32, 0.3, 0.1], [0.2, 0.6, 0.9], [0.5, 0.5, 0.2], [0.05, 0.9, 0.4]] {
             let want = eval(c)?;
@@ -101,5 +107,47 @@ impl EmbeddedProfile {
     /// One stored colour (0..1) → linear Rec. 709.
     pub fn convert(&self, c: [f32; 3]) -> [f32; 3] {
         filmcraft_color::spaces::apply3(&self.to_rec709, c.map(|v| self.decode.lookup(v)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use craft_cms::{Builtin, Curve, Profile};
+
+    /// An ICC profile with Adobe RGB's primaries and the tone curves `trc` (4096-sample tables).
+    fn profile_with(trc: [Vec<f32>; 3]) -> Vec<u8> {
+        let adobe = Builtin::AdobeRgbCompat.profile();
+        let [r, g, b] = trc.map(|t| Curve::from_table(t).expect("a valid table"));
+        Profile::matrix_shaper(adobe.white_point, adobe.matrix.expect("a matrix/TRC profile"), [r, g, b]).expect("a profile").to_bytes().to_vec()
+    }
+
+    fn gamma(v: f32) -> f32 {
+        v.powf(2.2)
+    }
+
+    fn table(f: impl Fn(f32) -> f32) -> Vec<f32> {
+        (0..TABLE).map(|i| f(i as f32 / (TABLE - 1) as f32)).collect()
+    }
+
+    /// The same curve tabulated for the three channels reads as one shared curve.
+    #[test]
+    fn three_equal_tabulated_curves_are_accepted() {
+        let p = EmbeddedProfile::from_icc(&profile_with([table(gamma), table(gamma), table(gamma)])).expect("a matrix/shaper profile");
+        assert!((p.decode.lookup(118.0 / 255.0) - gamma(118.0 / 255.0)).abs() < TOLERANCE);
+    }
+
+    /// #5921 review: a monotone green curve that leaves red's only around code 118, between the
+    /// points a coarser check would probe, is not one shared curve: the profile keeps today's
+    /// reading instead of decoding that green with red's curve.
+    #[test]
+    fn a_green_curve_differing_at_one_code_is_not_a_shared_curve() {
+        let at = 118.0 / 255.0;
+        let bump = |v: f32| 0.004 * (1.0 - (v - at).abs() / 0.005).max(0.0);
+        let green = table(|v| gamma(v) + bump(v));
+        assert!(green.windows(2).all(|w| w[1] >= w[0]), "the green curve stays monotone");
+        // it matches red's at every 64th sample of the table and at the mixed-colour probes
+        assert!((0..TABLE).step_by(64).all(|i| bump(i as f32 / (TABLE - 1) as f32) == 0.0));
+        assert!(EmbeddedProfile::from_icc(&profile_with([table(gamma), green, table(gamma)])).is_none());
     }
 }
