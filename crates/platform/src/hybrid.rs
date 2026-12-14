@@ -306,9 +306,18 @@ impl HybridDecoder {
         let last = log.len().saturating_sub(1);
         for (i, (s, p)) in log.iter().enumerate() {
             if s.is_empty() {
-                // Header-reload marker (`remember`): hardware restarted from the
-                // configured sets at the next sample; switch the software decoder
-                // back to them before decoding it.
+                // Header-reload marker (`remember`): hardware restarted at the next
+                // sample — configured sets restored, and stream state started over
+                // (a CRA there is the backend's first picture, its RASL pictures
+                // skipped). Reproduce the restart in the software decoder: drain
+                // the pictures decoded before the boundary (kept, in order), reset
+                // its state, then feed the configured sets. Feeding the sets alone
+                // would leave first-picture state from the retained pre-flush log
+                // and emit a leading picture hardware skipped.
+                if let Some(sw) = self.sw.as_mut() {
+                    Self::retain_replay(&mut frames, sw.flush())?;
+                    sw.reset();
+                }
                 if let Some(seed) = self.configured_seed()
                     && let Some(sw) = self.sw.as_mut()
                 {
