@@ -2920,7 +2920,7 @@ fn build() -> Vec<CommandSpec> {
             "Edit Transition Settings",
             [],
             None,
-            r#"{"transition":id,"params":{param:value}?,"reverse":bool?,"reset":bool?,"duration":ticks?|"frames":n?,"align":"center"|"start"|"end"?|"start":ticks?,"merge":bool?,"begin":bool?}"#,
+            r#"{"transition":id,"effect":"transition id or name"?,"params":{param:value}?,"reverse":bool?,"reset":bool?,"duration":ticks?|"frames":n?,"align":"center"|"start"|"end"?|"start":ticks?,"merge":bool?,"begin":bool?}"#,
             has_seq,
             set_transition
         ),
@@ -5377,7 +5377,8 @@ fn close_gap(s: &mut Session, tr: TrackId, t: Tick) -> Result<()> {
 }
 
 /// `sequence.setTransition`: edit an applied transition (Effect Controls, the Timeline): its
-/// settings, Reverse, and where it sits. `duration` / `frames` resize it the way its alignment
+/// settings, Reverse, and where it sits. `effect` replaces the effect with fresh defaults on
+/// the existing span. `duration` / `frames` resize it the way its alignment
 /// says (Center at Cut and Custom Start: both ends; Start at Cut: the end; End at Cut: the
 /// beginning), `align` re-aligns it on its cut, `start` moves it (dragging it over the cut; with
 /// `duration`, dragging one edge). One undo step; with `merge`, a drag's steps share one.
@@ -5391,6 +5392,18 @@ fn set_transition(s: &mut Session, p: &Value) -> Result<Value> {
     let found = q.all_tracks().find_map(|tr| tr.transitions.iter().find(|x| x.id == tid).map(|x| (tr, x)));
     let (track, cur) = found.ok_or_else(|| bad(CMD, format!("no transition {id}")))?;
     let mut cur = cur.clone();
+    if let Some(name) = str_p(p, "effect") {
+        if track.locked {
+            return Err(edit::EditError::Locked.into());
+        }
+        let kind = match track.kind {
+            TrackKind::Video => filmcraft_project::EffectKind::VideoTransition,
+            TrackKind::Audio => filmcraft_project::EffectKind::AudioTransition,
+        };
+        let def = filmcraft_project::vtransition::find_transition(name, kind).ok_or_else(|| bad(CMD, format!("unknown transition `{name}` for this track")))?;
+        cur.effect = def.instance();
+        cur.reverse = false;
+    }
     let (lo, cut, hi) = edit::transitions::bounds(track, &cur).ok_or_else(|| bad(CMD, "the transition's clips are gone"))?;
     // times outside the clips it joins are refused before any frame arithmetic (hostile input)
     let room = Tick(hi.0.saturating_sub(lo.0));
