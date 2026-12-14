@@ -594,7 +594,7 @@ impl AudioOut for CpalOut {
 /// How long the scrub stream stays open after the last grain. A run of scrubs — the usual way of
 /// scrubbing — then never pays the open again, and the device goes back to the desktop when the
 /// user stops.
-const SCRUB_KEEP: Duration = Duration::from_secs(5);
+const SCRUB_KEEP: Duration = Duration::from_secs(filmcraft_ui_egui::scrub::KEEP_S);
 
 /// How long [`ScrubOut::release`] waits for the scrub thread to close its stream. Dropping an open
 /// stream takes a few milliseconds (2.5-22 ms measured on WASAPI); a stream that is still opening
