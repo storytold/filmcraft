@@ -807,6 +807,18 @@ mod tests {
         let raised = raise_vps_dpb(&vps, 4);
         let raised_rbsp = filmcraft_bitstream::unescape_rbsp(raised.get(2..).unwrap());
         assert_eq!(values(&raised_rbsp), Some(vec![4]), "the rewrite raises it to 4 at the same field");
+        // Not the production walker judging its own rewrite: the independent walk must
+        // agree, and a VPS raised to the raised SPS's floor (read with the strict
+        // parser) must cover it, since sps_max_dec_pic_buffering_minus1 may not exceed
+        // the VPS value for the same sub-layer.
+        assert_eq!(independent_vps_dpb(&raised_rbsp), Some(vec![4]), "the independent walk finds the raised value at the same field");
+        let raised_sps = raise_sps_dpb(&unhex(SPS));
+        let sps_count = Sps::parse(&filmcraft_bitstream::unescape_rbsp(raised_sps.get(2..).unwrap())).expect("raised SPS parses").max_dec_pic_buffering;
+        let floor = sps_dpb_values(&raised_sps).and_then(|v| v.into_iter().max()).unwrap_or(4).max(4);
+        let raised_full_rbsp = filmcraft_bitstream::unescape_rbsp(raise_vps_dpb(&vps, floor).get(2..).unwrap());
+        let independent = independent_vps_dpb(&raised_full_rbsp).expect("raised VPS walks independently");
+        assert_eq!(independent, vec![floor], "the independent walk reads the floor value");
+        assert!(independent.iter().all(|&v| v + 1 >= sps_count), "the raised VPS covers the raised SPS: {independent:?} vs {sps_count}");
         let before = craft_video::hevc::decode::params::Vps::parse(&rbsp).expect("fixture parses");
         let after = craft_video::hevc::decode::params::Vps::parse(&raised_rbsp).expect("raised parses");
         assert_eq!(
