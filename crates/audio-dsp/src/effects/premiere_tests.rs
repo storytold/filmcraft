@@ -245,6 +245,30 @@ fn dynamics_rack_sections() {
     assert!(ys.iter().all(|v| v.abs() <= db_to_gain(-6.0) + 1e-6));
 }
 
+/// #6402: the expander reads the tone's level, not each sample's, so a tone far above its
+/// threshold passes unchanged while one below it is still pushed down.
+#[test]
+fn dynamics_expander_leaves_tones_above_its_threshold_alone() {
+    let mut e = fx("dynamics_rack", &[("comp_on", 0.0), ("exp_on", 1.0), ("exp_threshold", -60.0), ("exp_ratio", 2.0)]);
+    let loud = tone_db(e.as_mut(), 1000.0, 1.0);
+    assert!(loud.abs() < 0.5, "a 0 dBFS tone through the expander changed by {loud} dB");
+    let quiet = tone_db(e.as_mut(), 1000.0, db_to_gain(-70.0));
+    assert!(quiet < -5.0, "a −70 dBFS tone under the −60 dB threshold was only changed by {quiet} dB");
+}
+
+/// #6402: with no hold of its own and a short release, the gate stays open for a tone above
+/// its threshold through the tone's zero crossings, and still closes on one below it.
+#[test]
+fn dynamics_gate_stays_open_through_a_tone_above_its_threshold() {
+    let mut g = fx("dynamics_rack", &[("comp_on", 0.0), ("gate_on", 1.0), ("gate_threshold", -50.0), ("gate_hold", 0.0), ("gate_release", 5.0)]);
+    for amp in [0.0, -42.0] {
+        let open = tone_db(g.as_mut(), 1000.0, db_to_gain(amp));
+        assert!(open.abs() < 0.5, "a {amp} dBFS tone over the −50 dB gate changed by {open} dB");
+    }
+    let closed = tone_db(g.as_mut(), 1000.0, db_to_gain(-60.0));
+    assert!(closed < -60.0, "a −60 dBFS tone under the gate was only changed by {closed} dB");
+}
+
 #[test]
 fn multiband_crossovers_sum_flat_and_bands_compress_independently() {
     let mut e = fx("multiband_compressor", &[("b1_ratio", 1.0), ("b2_ratio", 1.0), ("b3_ratio", 1.0), ("b4_ratio", 1.0)]);

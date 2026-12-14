@@ -11,6 +11,14 @@ use crate::{AudioEffect, ParamSpec, ParamValues, Smoothed, Unit, block_len, db_t
 const GATE_RANGE: f32 = 80.0;
 /// Most expander attenuation (dB).
 const EXP_RANGE: f32 = 60.0;
+/// How long the Dynamics level detector holds a peak: one period of a 20 Hz tone's rectified
+/// wave, so a steady tone down to 20 Hz reads as its peak level between its peaks.
+const DET_HOLD_MS: f32 = 25.0;
+/// How fast the Dynamics level detector falls once the hold has run out (time constant).
+const DET_RELEASE_MS: f32 = 2.0;
+/// A peak within 1 dB of the held level renews the hold: the sampled peaks of a steady tone
+/// differ a little from one period to the next, and the lower ones must not let it run out.
+const DET_RENEW: f32 = 0.891;
 
 #[inline]
 fn smooth(env: &mut f32, target: f32, att: f32, rel: f32) {
@@ -39,11 +47,19 @@ pub fn soft_clip(x: f32, t: f32) -> f32 {
 
 // --------------------------------------------------------------------------------- dynamics
 
-/// Premiere-style Dynamics: Auto Gate, Compressor, Expander and Limiter sections in series
-/// (stereo-linked peak detection), plus output gain.
+/// Premiere-style Dynamics: Auto Gate, Compressor, Expander and Limiter sections in series,
+/// plus output gain. The sections share one stereo-linked level envelope: it rises to each peak
+/// at once, holds it for 25 ms and then falls, so a tone reads as its peak level and its zero
+/// crossings do not read as silence (#6402).
 pub struct DynamicsRack {
     pv: ParamValues,
     sr: f32,
+    /// Detector level (linear peak), samples left in its hold, the hold length and the release
+    /// coefficient.
+    det: f32,
+    det_hold: u32,
+    det_hold_len: u32,
+    det_rel: f32,
     gate_env: f32,
     gate_hold: u32,
     exp_env: f32,
@@ -83,6 +99,10 @@ impl DynamicsRack {
         let mut s = DynamicsRack {
             pv: ParamValues::new(Self::PARAMS),
             sr: sample_rate,
+            det: 0.0,
+            det_hold: 0,
+            det_hold_len: (DET_HOLD_MS * 0.001 * sample_rate) as u32,
+            det_rel: coef(DET_RELEASE_MS, sample_rate),
             gate_env: 0.0,
             gate_hold: 0,
             exp_env: 0.0,
@@ -156,6 +176,8 @@ impl AudioEffect for DynamicsRack {
         (band == 0).then(|| input_db + self.static_gain(input_db) + self.pv.v("output") + self.makeup_db())
     }
     fn reset(&mut self) {
+        self.det = 0.0;
+        self.det_hold = 0;
         self.gate_env = 0.0;
         self.gate_hold = 0;
         self.exp_env = 0.0;
@@ -174,8 +196,20 @@ impl AudioEffect for DynamicsRack {
         let ceiling = db_to_gain(lt);
         let c = self.c;
         for i in 0..n {
-            let peak = channels.iter().fold(0.0f32, |a, ch| a.max(ch[i].abs()));
-            let mut l = lin_db(peak);
+            // (a non-finite sample is left out: held, it would read as an endless overload)
+            let peak = channels.iter().map(|ch| ch[i].abs()).filter(|v| v.is_finite()).fold(0.0f32, f32::max);
+            if peak >= self.det * DET_RENEW {
+                self.det = self.det.max(peak);
+                self.det_hold = self.det_hold_len;
+            } else if self.det_hold > 0 {
+                self.det_hold -= 1;
+            } else {
+                self.det = (self.det * self.det_rel).max(peak);
+                if self.det < 1e-10 {
+                    self.det = 0.0;
+                }
+            }
+            let mut l = lin_db(self.det);
             let mut g = 0.0f32;
             if gate_on {
                 let target = if l < gt { -GATE_RANGE } else { 0.0 };
