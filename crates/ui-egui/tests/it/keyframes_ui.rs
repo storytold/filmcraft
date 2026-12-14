@@ -101,6 +101,45 @@ impl Driver {
     }
 }
 
+#[test]
+fn legacy_blur_keeps_distinct_typed_strengths_above_3000() {
+    let (mut d, clip) = Driver::demo();
+    let effect = "gaussian_blur_legacy";
+    let field = "effectControls.gaussian_blur_legacy.blurriness";
+    d.exec("effects.apply", json!({"clips": [clip.id], "effect": effect}));
+    let start = d.seek(0.0);
+    d.exec("effects.toggleAnimation", json!({"clip": clip.id, "effect": effect, "param": "blurriness", "time": start}));
+    for (time, value) in [(start, 25), (d.seek(2.0), 100)] {
+        d.exec("effects.setParam", json!({"clip": clip.id, "effect": effect, "param": "blurriness", "time": time, "value": value}));
+    }
+    d.reveal(field);
+    let check = |d: &Driver, expected| {
+        let p = d.parameter(&clip, effect, "blurriness");
+        assert_eq!(p.keyframes.len(), 2);
+        assert_eq!(p.keyframes[0].value.as_f64(), Some(25.0));
+        assert_eq!(p.keyframes[1].value.as_f64(), Some(expected));
+    };
+    check(&d, 100.0);
+    for (text, expected) in [("3001", 3001.0), ("9999", 9999.0), ("-1", 0.0)] {
+        d.click(field);
+        d.ok("ui.key", json!({"key": "A", "ctrl": true}));
+        d.frames(2);
+        d.ok("ui.type", json!({"text": text}));
+        d.frames(2);
+        d.ok("ui.key", json!({"key": "Enter"}));
+        d.frames(3);
+        check(&d, expected);
+    }
+    for expected in [9999.0, 3001.0, 100.0] {
+        d.exec("edit.undo", json!({}));
+        check(&d, expected);
+    }
+    for expected in [3001.0, 9999.0, 0.0] {
+        d.exec("edit.redo", json!({}));
+        check(&d, expected);
+    }
+}
+
 /// Cycle length stays visible while inactive. Its field and keys become editable together.
 #[test]
 fn cycle_length_follows_cycle_evolution_without_losing_keys() {

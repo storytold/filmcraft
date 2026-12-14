@@ -40,6 +40,160 @@ fn mean_abs(a: &Image, b: &Image) -> f32 {
     a.px.iter().zip(&b.px).map(|(x, y)| (x - y).abs()).sum::<f32>() / a.px.len() as f32
 }
 
+fn timed_flicker(effect: EffectInstance) -> filmcraft_project::Transition {
+    filmcraft_project::Transition {
+        id: filmcraft_project::TransitionId(1),
+        effect,
+        start: Tick(137),
+        duration: Tick(600),
+        from: None,
+        to: None,
+        align: Default::default(),
+        reverse: false,
+    }
+}
+
+#[test]
+fn flicker_holds_whole_frames_relative_to_the_start() {
+    let mut tr = timed_flicker(filmcraft_project::find_effect("flicker").unwrap().instance());
+    let frame = Tick(10);
+    for frames in [60, 83] {
+        tr.duration = Tick(frames * frame.0);
+        for hold in [1, 3, 10] {
+            tr.effect.param_mut("hold_frames").unwrap().value = ParamValue::Float(hold as f64);
+            for i in 0..frames {
+                let p = flicker_progress(&tr, tr.start + Tick(i * frame.0), frame);
+                assert_eq!(p, (i - i % hold) as f32 / frames as f32);
+            }
+            assert_eq!(flicker_progress(&tr, tr.start + tr.duration, frame), 1.0);
+        }
+    }
+    tr.effect.params.remove("hold_frames");
+    let t = tr.start + Tick(17);
+    assert_eq!(flicker_progress(&tr, t, frame), tr.progress(t) as f32);
+}
+
+#[test]
+fn flicker_blend_still_works_when_the_hold_spans_the_transition() {
+    let a = Image::filled(2, 2, [1.0, 0.0, 0.0, 1.0]);
+    let b = Image::filled(2, 2, [0.0, 0.0, 1.0, 1.0]);
+    let mut tr = timed_flicker(filmcraft_project::find_effect("flicker").unwrap().instance());
+    tr.duration = Tick(100);
+    tr.effect.param_mut("hold_frames").unwrap().value = ParamValue::Float(10.0);
+    for reverse in [false, true] {
+        tr.reverse = reverse;
+        let at = |i: i64| apply_timed(&tr, &a, &b, tr.start + Tick(i * 10), Tick(10), 1.0);
+        assert_eq!(at(0), a);
+        assert_eq!(at(10), b);
+        let [red, _, blue, _] = at(5).get(0, 0);
+        assert!((red / (red + blue) - 0.6).abs() < 1e-5);
+    }
+}
+#[test]
+fn earthquake_can_blend_without_moving_either_shot() {
+    let (a, b) = (frame_a(), frame_b());
+    let mut e = filmcraft_project::find_effect("earthquake").unwrap().instance();
+    e.params.get_mut("strength").unwrap().value = ParamValue::Float(0.0);
+    // Even with Shake and Motion Blur enabled, matching features must stay put.
+    for p in [0.25, 0.5, 0.75] {
+        assert_eq!(apply(&e, &a, &a, p), a);
+    }
+    assert_eq!(apply(&e, &a, &b, 0.25), a);
+    let middle = apply(&e, &a, &b, 0.5);
+    assert!(mean_abs(&middle, &a) > 0.01 && mean_abs(&middle, &b) > 0.01);
+
+    e.params.get_mut("dissolve_duration").unwrap().value = ParamValue::Float(100.0);
+    let early = apply(&e, &a, &b, 0.25);
+    assert!(mean_abs(&early, &a) > 0.01 && mean_abs(&early, &a) < mean_abs(&middle, &a));
+    assert_eq!(apply(&e, &a, &a, 0.25), a);
+
+    e.params.get_mut("dissolve_duration").unwrap().value = ParamValue::Float(0.0);
+    assert_eq!(apply(&e, &a, &b, 0.49), a);
+    assert_eq!(apply(&e, &a, &b, 0.5), b);
+}
+
+#[test]
+fn earthquake_without_the_new_controls_keeps_its_zoom_even_at_zero_shake() {
+    let (a, b) = (frame_a(), frame_b());
+    let mut e = filmcraft_project::find_effect("earthquake").unwrap().instance();
+    e.params.get_mut("shake").unwrap().value = ParamValue::Float(0.0);
+    let blend = apply(&e, &a, &b, 0.4);
+    let full = apply(&e, &a, &a, 0.5);
+    e.params.get_mut("strength").unwrap().value = ParamValue::Float(50.0);
+    let reduced = apply(&e, &a, &a, 0.5);
+    assert!(mean_abs(&reduced, &a) > 0.0 && mean_abs(&reduced, &a) < mean_abs(&full, &a));
+
+    e.params.remove("strength");
+    e.params.remove("dissolve_duration");
+    assert_eq!(apply(&e, &a, &a, 0.5), full);
+    assert_eq!(apply(&e, &a, &b, 0.4), blend);
+}
+
+#[test]
+fn flicker_blend_eases_during_the_last_hold() {
+    let a = Image::filled(2, 2, [1.0, 0.0, 0.0, 1.0]);
+    let b = Image::filled(2, 2, [0.0, 0.0, 1.0, 1.0]);
+    let mut tr = timed_flicker(filmcraft_project::find_effect("flicker").unwrap().instance());
+    tr.effect.param_mut("hold_frames").unwrap().value = ParamValue::Float(10.0);
+    for reverse in [false, true] {
+        tr.reverse = reverse;
+        let share = |i: i64| {
+            let [red, _, blue, _] = apply_timed(&tr, &a, &b, tr.start + Tick(i * 10), Tick(10), 1.0).get(0, 0);
+            red.min(blue) / (red + blue)
+        };
+        assert!((share(50) - 0.4).abs() < 1e-5);
+        assert!((share(57) - 0.2).abs() < 1e-5);
+        assert!(share(59) < 0.04);
+    }
+}
+
+#[test]
+fn flicker_blends_opposite_shots_and_preserves_old_instances() {
+    let a = Image::filled(2, 2, [1.0, 0.0, 0.0, 1.0]);
+    let b = Image::filled(2, 2, [0.0, 0.0, 1.0, 1.0]);
+    let mut e = filmcraft_project::find_effect("flicker").unwrap().instance();
+    let mut old = e.clone();
+    old.params.remove("hold_frames");
+    old.params.remove("blend");
+    for p in [0.25, 0.5, 0.75] {
+        let sample = |e: &EffectInstance| apply(e, &a, &b, p).get(0, 0);
+        e.param_mut("blend").unwrap().value = ParamValue::Float(100.0);
+        let selected = sample(&e);
+        assert_eq!(selected, sample(&old));
+        assert_ne!(selected[0] == 0.0, selected[2] == 0.0);
+        e.param_mut("blend").unwrap().value = ParamValue::Float(0.0);
+        let opposite = sample(&e);
+        assert_eq!(opposite, [selected[2], 0.0, selected[0], 1.0]);
+        e.param_mut("blend").unwrap().value = ParamValue::Float(60.0);
+        let mixed = sample(&e);
+        assert!(mixed[0] > 0.0 && mixed[2] > 0.0);
+        assert!((mixed[0] - (selected[0] * 0.6 + opposite[0] * 0.4)).abs() < 1e-6);
+    }
+}
+
+#[test]
+fn glitch_interval_changes_the_pattern_without_retiming_the_cut() {
+    let (a, b) = (frame_a(), frame_b());
+    let mut e = filmcraft_project::find_effect("glitch").unwrap().instance();
+    let mut old = e.clone();
+    old.params.remove("pattern_interval");
+    for i in 0..=60 {
+        let p = i as f32 / 60.0;
+        assert_eq!(apply(&old, &a, &b, p), apply(&e, &a, &b, p));
+    }
+    let mut sample = |interval, p| {
+        e.param_mut("pattern_interval").unwrap().value = ParamValue::Float(interval);
+        apply(&e, &a, &b, p)
+    };
+    // At halfway, 190% and 200% are in the same interval. At 100%
+    // and 50% the same playhead position has advanced to different patterns.
+    assert_eq!(sample(190.0, 0.5), sample(200.0, 0.5));
+    assert!(mean_abs(&sample(200.0, 0.5), &sample(100.0, 0.5)) > 1e-4);
+    assert!(mean_abs(&sample(50.0, 0.5), &sample(100.0, 0.5)) > 1e-4);
+    assert_eq!(sample(25.0, 0.0), a);
+    assert_eq!(sample(400.0, 1.0), b);
+}
+
 #[test]
 fn endpoints_are_exact_outgoing_and_incoming() {
     let (a, b) = (frame_a(), frame_b());
@@ -192,7 +346,17 @@ fn every_parameter_changes_the_picture() {
                     c.value = ParamValue::Color([0.0, 1.0, 0.0, 1.0]);
                 }
             }
-            let differs = [0.2, 0.35, 0.5, 0.65, 0.8].iter().any(|&p| mean_abs(&apply(&base, &a, &b, p), &apply(&e, &a, &b, p)) > 1e-4);
+            // Hold Frames requires the timeline frame duration.
+            let render = |effect: &EffectInstance, p: f32| {
+                if d.id == "flicker" {
+                    let tr = timed_flicker(effect.clone());
+                    let t = tr.start + Tick((p * tr.duration.0 as f32).round() as i64);
+                    apply_timed(&tr, &a, &b, t, Tick(10), 1.0)
+                } else {
+                    apply(effect, &a, &b, p)
+                }
+            };
+            let differs = [0.2, 0.35, 0.5, 0.65, 0.8].iter().any(|&p| mean_abs(&render(&base, p), &render(&e, p)) > 1e-4);
             if !differs {
                 failures.push(format!("{}.{}", d.id, pd.id));
             }
