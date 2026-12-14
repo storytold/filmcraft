@@ -971,9 +971,28 @@ fn import_shared(text: &str, opts: &crate::ImportOptions, report: &mut crate::Re
 
 /// Convert a shared reader's result into FilmCraft's model, reporting what it has no place for.
 fn into_film(imported: craft_timeline::Imported, report: &mut crate::Report) -> crate::Result<crate::Imported> {
-    let project = from_project(&imported.project).map_err(|e| crate::Error::Other(e.to_string()))?;
+    let mut project = from_project(&imported.project).map_err(|e| crate::Error::Other(e.to_string()))?;
+    read_reference_layer_none(&mut project);
     report_surround71(&imported.project, report);
     Ok(crate::Imported { project, sequences: imported.sequences.into_iter().map(|id| film::ItemId(id.0)).collect() })
+}
+
+/// FCP7 XML, FCPXML and Premiere projects hold the reference's Compound Blur, which leaves the clip
+/// unblurred with the Blur Layer None, so every instance read from them carries
+/// `film::effect::REFERENCE_LAYER_NONE`. The flag is not written: these formats carry declared
+/// parameters only, and none can say "blur by the clip's own luminance", so an instance saved
+/// before the change comes back unblurred. OTIO keeps the whole instance and does not come here.
+fn read_reference_layer_none(project: &mut film::Project) {
+    for item in project.items.values_mut() {
+        let film::ItemKind::Sequence(seq) = &mut item.kind else { continue };
+        for track in std::sync::Arc::make_mut(seq).all_tracks_mut() {
+            for e in track.items.iter_mut().flat_map(|it| it.effects.iter_mut()) {
+                if film::effect::carries_reference_layer_none(&e.effect) {
+                    e.params.insert(film::effect::REFERENCE_LAYER_NONE.to_string(), film::Param::new(film::ParamValue::Bool(true)));
+                }
+            }
+        }
+    }
 }
 
 /// Read a Premiere Pro project (gzip or plain XML bytes) with `craft-prproj` into FilmCraft's model.
