@@ -1428,6 +1428,7 @@ fn run_job(sh: &Shared, job: &Job, pool: &Arc<MediaPool>, services: &Arc<dyn Ser
     // A job whose media bytes were still loading (web) rendered with missing layers: like a
     // cancelled one, its result is not cached (the caller retries it).
     let _ = filmcraft_media::pending::take();
+    let _ = filmcraft_media::optional::take_deferred();
     let mut loading = false;
     let preview = filmcraft_media::cancel::with_cancel(&job.cancel, || {
         filmcraft_media::cancel::with_catch_up(job.catch_up, || {
@@ -1435,7 +1436,10 @@ fn run_job(sh: &Shared, job: &Job, pool: &Arc<MediaPool>, services: &Arc<dyn Ser
                 filmcraft_media::cancel::with_background(is_background(job), || {
                     if let Target::SequencePlan(seq, caps) = job.key.target {
                         let (plan, pv) = plan_job(job, seq, caps, pool, services, previews);
-                        loading = filmcraft_media::pending::take();
+                        // An optional read (a deinterlacer's neighbour) that wanted bytes still on
+                        // their way drew a spatial fallback: the frame is shown but not cached, so
+                        // it is drawn again once the bytes arrive.
+                        loading = filmcraft_media::pending::take() || filmcraft_media::optional::take_deferred();
                         if !job.cancel.load(Ordering::Relaxed) && !loading {
                             // Convert texels for upload here, not on the UI thread when the frame is shown.
                             let prepared = filmcraft_gpu::prepare_with(&plan, sh.raw16.load(Ordering::Relaxed));
@@ -1444,7 +1448,7 @@ fn run_job(sh: &Shared, job: &Job, pool: &Arc<MediaPool>, services: &Arc<dyn Ser
                         pv
                     } else {
                         let (img, pv) = render_job(job, pool, services, previews);
-                        loading = filmcraft_media::pending::take();
+                        loading = filmcraft_media::pending::take() || filmcraft_media::optional::take_deferred();
                         if !job.cancel.load(Ordering::Relaxed) && !loading {
                             sh.done.lock().unwrap_or_else(PoisonError::into_inner).insert(job.key, Arc::new(img));
                         }
