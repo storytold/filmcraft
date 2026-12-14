@@ -1213,25 +1213,24 @@ pub struct SlateSource {
     info: MediaInfo,
     name: String,
     reason: OfflineReason,
-    /// The pictures drawn, one per size, most recent last ([`SLATE_SIZES`] at most): every frame
-    /// handed out shares one's pixels, which tells a slate frame from the file's ([`Self::drew`]).
-    drawn: Mutex<Vec<Arc<VideoFrame>>>,
+    last: Mutex<Option<Arc<VideoFrame>>>,
+    /// The pixels of every picture drawn that a frame still holds: each frame handed out shares
+    /// one's, which tells a slate frame from the file's ([`Self::drew`]). Weak, so they are freed
+    /// with the last frame; a dead entry keeps its address from being reused until it is dropped.
+    drawn: Mutex<Vec<Weak<Vec<u8>>>>,
 }
-
-/// The slate pictures a [`SlateSource`] keeps (one per frame size asked for).
-const SLATE_SIZES: usize = 8;
 
 impl SlateSource {
     pub fn new(info: MediaInfo, name: &str, reason: OfflineReason) -> Self {
-        Self { info, name: name.to_string(), reason, drawn: Mutex::new(Vec::new()) }
+        Self { info, name: name.to_string(), reason, last: Mutex::new(None), drawn: Mutex::new(Vec::new()) }
     }
     pub fn reason(&self) -> OfflineReason {
         self.reason
     }
-    /// Whether `frame` is one this slate drew (it shares the pixels of a picture still kept).
+    /// Whether `frame` is one this slate drew (it shares the pixels of a picture drawn).
     pub fn drew(&self, frame: &VideoFrame) -> bool {
         let PixelData::Rgba8(px) = &frame.data else { return false };
-        self.drawn.lock().unwrap_or_else(PoisonError::into_inner).iter().any(|f| matches!(&f.data, PixelData::Rgba8(d) if Arc::ptr_eq(d, px)))
+        self.drawn.lock().unwrap_or_else(PoisonError::into_inner).iter().any(|d| std::ptr::eq(d.as_ptr(), Arc::as_ptr(px)))
     }
 }
 
@@ -1246,18 +1245,21 @@ impl MediaSource for SlateSource {
         let v = self.info.video.as_ref().ok_or(MediaError::NoStream("video"))?;
         let s = req.scale.clamp(1.0 / 64.0, 1.0);
         let (w, h) = (((v.width as f32 * s).round() as u32).max(2), ((v.height as f32 * s).round() as u32).max(2));
-        let mut drawn = self.drawn.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(i) = drawn.iter().position(|f| f.width == w && f.height == h) {
-            let f = drawn.remove(i);
-            drawn.push(f.clone());
-            return Ok(Arc::new((*f).clone().with_pts(req.time)));
+        let mut last = self.last.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(f) = last.as_ref()
+            && f.width == w
+            && f.height == h
+        {
+            return Ok(Arc::new((**f).clone().with_pts(req.time)));
         }
         let px = filmcraft_render::offline::slate_rgba8(w as usize, h as usize, &self.name, self.reason);
         let f = Arc::new(VideoFrame::rgba8(w, h, px));
-        if drawn.len() >= SLATE_SIZES {
-            drawn.remove(0);
+        if let PixelData::Rgba8(px) = &f.data {
+            let mut drawn = self.drawn.lock().unwrap_or_else(PoisonError::into_inner);
+            drawn.retain(|d| d.strong_count() > 0);
+            drawn.push(Arc::downgrade(px));
         }
-        drawn.push(f.clone());
+        *last = Some(f.clone());
         Ok(Arc::new((*f).clone().with_pts(req.time)))
     }
     fn audio(&self, _start: i64, frames: usize, sample_rate: u32) -> filmcraft_media::Result<AudioBuffer> {
@@ -1810,8 +1812,14 @@ mod tests {
         assert!(src.frame_profile(&file).is_some(), "a file frame held from before the slate");
         let again = src.video_frame(at(0)).unwrap();
         assert!(src.frame_profile(&again).is_some(), "a file frame read after the slate");
-        let smaller = src.video_frame(FrameRequest { time: filmcraft_time::Tick(3), scale: 0.5 }).unwrap();
-        assert!(src.frame_profile(&smaller).is_none() && src.frame_profile(&slate).is_none(), "a slate of each size");
+        // a slate frame still held is told apart after many other sizes were drawn, and only the
+        // last picture is kept besides what frames hold
+        let sizes: Vec<_> = (1..=12).map(|k| src.video_frame(FrameRequest { time: filmcraft_time::Tick(3), scale: k as f32 / 16.0 }).unwrap()).collect();
+        assert!(sizes.iter().chain([&slate]).all(|f| src.frame_profile(f).is_none()), "a slate of each size");
+        let PixelData::Rgba8(px) = &sizes[0].data else { unreachable!() };
+        let first = Arc::downgrade(px);
+        drop(sizes);
+        assert_eq!(first.strong_count(), 0, "a slate picture no frame holds is freed");
         // a damaged file in the monitors
         let (pool, item, flaky) = flaky();
         let mon = pool.monitor_source(item, Arc::new(Profiled(flaky.clone())));
