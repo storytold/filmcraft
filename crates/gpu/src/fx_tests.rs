@@ -790,6 +790,37 @@ fn lumetri_unsupported_sections_fall_back() {
     assert!(op.as_ref().is_some_and(|o| !o.gpu_ok()));
 }
 
+#[test]
+fn lumetri_narrow_domain_lut_matches_cpu_and_respects_device_limit() {
+    let Some((dev, q)) = device() else {
+        eprintln!("no GPU adapter; skipping");
+        return;
+    };
+    let mut proj = filmcraft_project::Project::new("narrow-lut");
+    let cube = "LUT_3D_SIZE 2\nDOMAIN_MIN -5e-7 -5e-7 -5e-7\nDOMAIN_MAX 0.0 0.0 0.0\n\
+                0 0 0\n1 0 0\n0 1 0\n1 1 0\n0 0 1\n1 0 1\n0 1 1\n1 1 1\n";
+    proj.luts.push(filmcraft_project::ProjectLut { id: "narrow".into(), name: "Narrow".into(), source_path: None, format: "cube".into(), text: cube.into() });
+    let mut cx_proj = cx(Tick::ZERO, 1.0);
+    cx_proj.project = Some(&proj);
+    let e = effect(
+        "lumetri",
+        &[("input_lut", ParamValue::Text("lib:narrow".into())), ("creative_on", ParamValue::Bool(false)), ("vignette_on", ParamValue::Bool(false))],
+    );
+    let op = FxOp::eval(&e, &cx_proj, 4, 4).expect("narrow lut op");
+    assert!(op.gpu_ok());
+    let lfx = LayerFx { size: (4, 4), decimation: 1, turns: 0, ops: vec![op.clone()] };
+    assert!(crate::fx::fits_device(&lfx, 4096));
+    assert!(!crate::fx::fits_device(&lfx, 2));
+
+    let black = [0.0, 0.0, 0.0, 1.0].repeat(16);
+    let frame = VideoFrame::rgba_f32(4, 4, black.clone());
+    let cpu = filmcraft_render::plan::effect_image(&frame, &lfx);
+    let mut c = GpuCompositor::new(&dev, &q);
+    let (_, _, gpu) = c.effect_image(&frame, &lfx).expect("gpu narrow lut");
+    let (worst, flips) = compare(&cpu.px, &gpu);
+    assert!(worst <= EXACT && flips == 0.0, "narrow domain LUT diverged: worst={worst} flips={flips}");
+}
+
 /// Layers with effect chains in a composited plan — YUV and RGBA sources, a decimated working
 /// image, rotated / scaled placement, partial opacity and alpha, blend modes — match the CPU plan
 /// executor.

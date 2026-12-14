@@ -1173,14 +1173,17 @@ impl FxOp {
     }
 }
 
-/// Whether `lut` is a pure 3D cube that fits in a 2D packed GPU texture (`N² × N ≤ 8192`).
+/// Whether `lut` is a pure 3D cube with valid positive finite domain widths (2 ≤ N ≤ 256).
 fn gpu_lut_ok(lut: &Lut) -> bool {
     lut.shaper.is_none()
         && lut.cube.as_ref().is_some_and(|c| {
-            c.size >= 2
-                && c.size.saturating_mul(c.size) <= 8192
+            (2..=256).contains(&c.size)
                 && c.data.len() == c.size * c.size * c.size
                 && c.domain_min.iter().chain(&c.domain_max).all(|v| v.is_finite())
+                && (0..3).all(|k| {
+                    let w = c.domain_max[k] - c.domain_min[k];
+                    w > 0.0 && (1.0 / w).is_finite()
+                })
         })
 }
 

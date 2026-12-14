@@ -122,15 +122,40 @@ fn step(code: u32, i1: [u32; 4], p: &[f32]) -> Step {
     Step { run: false, code, i1, p: q, combine: false, unsharp_blur: false, kernel: Vec::new(), lut: None }
 }
 
+/// 2D tiled layout `(cols, width, height)` for an `n³` 3D LUT packed into `cols × rows` slices.
+/// Keeps even a 65³ cube at `585 × 520` and a 256³ cube at `4096 × 4096`.
+fn lut_grid(n: u32) -> Option<(u32, u32, u32)> {
+    if n < 2 {
+        return None;
+    }
+    let cols = (f64::from(n).sqrt().ceil() as u32).max(1);
+    let rows = n.div_ceil(cols);
+    Some((cols, cols.checked_mul(n)?, rows.checked_mul(n)?))
+}
+
+/// Whether `fx` (working image and any packed 3D LUTs) fits within `max_side`.
+pub(crate) fn fits_device(fx: &LayerFx, max_side: u32) -> bool {
+    if fx.size.0.max(fx.size.1) > max_side {
+        return false;
+    }
+    fx.ops.iter().all(|op| match op {
+        FxOp::Lumetri { input_lut, look_lut, .. } => [input_lut.as_deref(), look_lut.as_deref()]
+            .into_iter()
+            .flatten()
+            .all(|lut| lut.cube.as_ref().and_then(|c| u32::try_from(c.size).ok().and_then(lut_grid)).is_some_and(|(_, w, h)| w <= max_side && h <= max_side)),
+        _ => true,
+    })
+}
+
 fn lut3d_texture(device: &wgpu::Device, queue: &wgpu::Queue, lut: &Lut) -> Option<wgpu::TextureView> {
     let cube = lut.cube.as_ref()?;
     let n = u32::try_from(cube.size).ok()?;
-    let width = n.checked_mul(n)?;
+    let (cols, width, height) = lut_grid(n)?;
     let max_side = device.limits().max_texture_dimension_2d;
-    if width == 0 || width > max_side || n > max_side {
+    if width > max_side || height > max_side {
         return None;
     }
-    let size = wgpu::Extent3d { width, height: n, depth_or_array_layers: 1 };
+    let size = wgpu::Extent3d { width, height, depth_or_array_layers: 1 };
     let t = device.create_texture(&wgpu::TextureDescriptor {
         label: Some("filmcraft-fx-lut3d"),
         size,
@@ -141,23 +166,41 @@ fn lut3d_texture(device: &wgpu::Device, queue: &wgpu::Queue, lut: &Lut) -> Optio
         usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
         view_formats: &[],
     });
-    let mut bytes = Vec::with_capacity(cube.data.len() * 16);
-    for c in &cube.data {
-        bytes.extend_from_slice(&c[0].to_le_bytes());
-        bytes.extend_from_slice(&c[1].to_le_bytes());
-        bytes.extend_from_slice(&c[2].to_le_bytes());
-        bytes.extend_from_slice(&1.0f32.to_le_bytes());
+    let (nu, colsu, wu, hu) = (n as usize, cols as usize, width as usize, height as usize);
+    let mut bytes = vec![0u8; wu.checked_mul(hu)?.checked_mul(16)?];
+    for b in 0..nu {
+        let bx = (b % colsu) * nu;
+        let by = (b / colsu) * nu;
+        for g in 0..nu {
+            let row_start = (by + g) * wu + bx;
+            for r in 0..nu {
+                let c = cube.at(r, g, b);
+                let dst = (row_start + r) * 16;
+                if let Some(slot) = bytes.get_mut(dst..dst + 16) {
+                    slot[0..4].copy_from_slice(&c[0].to_le_bytes());
+                    slot[4..8].copy_from_slice(&c[1].to_le_bytes());
+                    slot[8..12].copy_from_slice(&c[2].to_le_bytes());
+                    slot[12..16].copy_from_slice(&1.0f32.to_le_bytes());
+                }
+            }
+        }
     }
-    queue.write_texture(t.as_image_copy(), &bytes, wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(width * 16), rows_per_image: Some(n) }, size);
+    queue.write_texture(
+        t.as_image_copy(),
+        &bytes,
+        wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(width * 16), rows_per_image: Some(height) },
+        size,
+    );
     Some(t.create_view(&Default::default()))
 }
 
 fn lut_step(lut: &Arc<Lut>, intensity: f32) -> Option<Step> {
     let cube = lut.cube.as_ref()?;
     let n = u32::try_from(cube.size).ok()?;
+    let (cols, _, _) = lut_grid(n)?;
     let mut s = step(
         OP_LUT3D,
-        [n, 0, 0, 0],
+        [n, cols, 0, 0],
         &[
             intensity,
             0.0,
