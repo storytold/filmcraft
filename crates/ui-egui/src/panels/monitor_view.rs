@@ -93,6 +93,25 @@ pub fn view_mut(app: &mut FilmcraftApp, w: Which) -> &mut MonitorView {
     if w == Which::Program { &mut app.ui.program } else { &mut app.ui.source }
 }
 
+/// Whether this view sends its picture to the GPU compositor, even if the plan later renders on the CPU.
+pub(crate) fn uses_gpu_compositor(app: &FilmcraftApp, which: Which, view: &MonitorView) -> bool {
+    which == Which::Program
+        && app.gpu.is_some()
+        && !view.display_mode().is_some_and(DisplayMode::is_channel)
+        && !view.transparency_grid
+        && !crate::panels::menu_commands::software_renderer(app)
+}
+
+/// Auto adapts on the CPU monitor path. A GPU-bound picture requests Full.
+pub(crate) fn compositor_resolution(requested: PlaybackRes, use_gpu: bool) -> PlaybackRes {
+    if use_gpu && requested == PlaybackRes::Auto { PlaybackRes::Full } else { requested }
+}
+
+/// Name the requested option and disclose its fixed resolution on the GPU.
+pub(crate) fn resolution_choice_label(requested: PlaybackRes, use_gpu: bool) -> &'static str {
+    if compositor_resolution(requested, use_gpu) != requested { tl!("Auto (Full on GPU)") } else { crate::i18n::t(requested.label()) }
+}
+
 /// Convert the monitor's guides to canvas guides in their existing order.
 pub(crate) fn canvas_guides(guides: &[Guide]) -> Vec<craft::ui::canvas::Guide> {
     guides
@@ -632,6 +651,25 @@ impl FormOwner for ChooseDisplay {
                 Accepted::Refused(tl!("The connected displays changed. Choose again.").into())
             }
             Err(ChooseError::Failed(error)) => Accepted::Refused(error),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn auto_discloses_full_only_on_the_gpu_compositor_path() {
+        crate::i18n::in_english(|| {
+            assert_eq!(resolution_choice_label(PlaybackRes::Auto, true), "Auto (Full on GPU)");
+            assert_eq!(resolution_choice_label(PlaybackRes::Auto, false), "Auto");
+        });
+        assert_eq!(compositor_resolution(PlaybackRes::Auto, true), PlaybackRes::Full);
+        assert_eq!(compositor_resolution(PlaybackRes::Auto, false), PlaybackRes::Auto);
+        for manual in PlaybackRes::ALL.into_iter().filter(|res| *res != PlaybackRes::Auto) {
+            assert_eq!(compositor_resolution(manual, true), manual);
+            assert_eq!(compositor_resolution(manual, false), manual);
         }
     }
 }

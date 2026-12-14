@@ -75,7 +75,8 @@ fn prepare_picture(app: &mut FilmcraftApp, ctx: &egui::Context, which: Which, mv
     let channel = display.is_channel();
     // the GPU compositor's output is opaque, so the Transparency Grid takes the CPU frames
     let grid = mv.transparency_grid && !channel;
-    let use_gpu = which == Which::Program && app.gpu.is_some() && !channel && !grid && !crate::panels::menu_commands::software_renderer(app);
+    let use_gpu = monitor_view::uses_gpu_compositor(app, which, mv);
+    let res = monitor_view::compositor_resolution(res, use_gpu);
     // A timeline scrub stops the clock. Track only drags that change the
     // requested picture, leaving unrelated pointer gestures at paused quality.
     let dragging = !playing && ctx.input(|i| i.pointer.primary_down() && i.pointer.is_decidedly_dragging());
@@ -83,7 +84,7 @@ fn prepare_picture(app: &mut FilmcraftApp, ctx: &egui::Context, which: Which, mv
     let previous = rt.last_picture.replace((frame, rev));
     rt.editing_picture = dragging && (rt.editing_picture || previous.is_some_and(|last| last != (frame, rev)));
     let editing = rt.editing_picture;
-    let auto = res == crate::state::PlaybackRes::Auto && !use_gpu && !mv.high_quality;
+    let auto = res == crate::state::PlaybackRes::Auto && !mv.high_quality;
     let meter = if which == Which::Program { &mut app.playback.meter } else { &mut app.source_playback.clock.meter };
     let pressure = editing || (auto && playing && mv.cpu_preview == craft_preview_policy::Mode::Adaptive && meter.adaptive_pressure());
     let limit = mv.cpu_preview.scale_limit(auto, playing || editing, pressure);
