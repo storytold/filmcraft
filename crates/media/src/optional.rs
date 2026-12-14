@@ -12,6 +12,7 @@ use std::cell::Cell;
 
 thread_local! {
     static ACTIVE: Cell<bool> = const { Cell::new(false) };
+    static DEFERRED: Cell<bool> = const { Cell::new(false) };
 }
 
 /// Run `f` as an optional read on this thread: the previous state comes back afterwards, also when
@@ -21,6 +22,7 @@ pub fn read<R>(f: impl FnOnce() -> R) -> R {
     struct Restore {
         active: bool,
         deferral: Option<crate::pending::Saved>,
+        was_pending: bool,
     }
     impl Drop for Restore {
         fn drop(&mut self) {
@@ -28,17 +30,38 @@ pub fn read<R>(f: impl FnOnce() -> R) -> R {
             // a read the caller goes without is not the caller's to wait for: what it deferred is dropped,
             // and a deferral of the caller's own from before the scope is kept
             if let Some(s) = self.deferral.take() {
+                // The scope deferred: what it drew is not the final picture, even though the wait is
+                // not the caller's to retry.
+                if crate::pending::is_set() && !self.was_pending {
+                    DEFERRED.with(|d| d.set(true));
+                }
                 crate::pending::restore(s);
             }
         }
     }
-    let _restore = Restore { active: ACTIVE.with(|a| a.replace(true)), deferral: Some(crate::pending::save()) };
+    // `was_pending` is evaluated before `save` clears the caller's deferral.
+    let _restore = Restore {
+        active: ACTIVE.with(|a| a.replace(true)),
+        was_pending: crate::pending::is_set(),
+        deferral: Some(crate::pending::save()),
+    };
     f()
 }
 
 /// Whether the code running now is inside [`read`].
 pub fn is_active() -> bool {
     ACTIVE.with(Cell::get)
+}
+
+/// Whether an optional read since the last [`take_deferred`] wanted bytes that were still on their
+/// way, and so the picture drawn with its fallback is not final.
+pub fn is_deferred() -> bool {
+    DEFERRED.with(Cell::get)
+}
+
+/// Return and clear [`is_deferred`].
+pub fn take_deferred() -> bool {
+    DEFERRED.with(|d| d.replace(false))
 }
 
 #[cfg(test)]
@@ -57,6 +80,26 @@ mod tests {
         let r = std::panic::catch_unwind(|| read(|| panic!("boom")));
         assert!(r.is_err());
         assert!(!is_active());
+    }
+
+    #[test]
+    fn a_deferral_inside_is_noted_though_dropped() {
+        use crate::pending;
+        assert!(!is_deferred());
+        read(|| {
+            let _ = pending::would_block();
+        });
+        assert!(!pending::is_set(), "the optional read's deferral is dropped");
+        assert!(take_deferred(), "but the frame it helped draw is not final");
+        assert!(!take_deferred());
+
+        // a caller's own deferral was already known: the read adds nothing
+        let _ = pending::would_block();
+        read(|| {
+            let _ = pending::would_block();
+        });
+        assert!(!is_deferred());
+        assert!(pending::take());
     }
 
     #[test]
