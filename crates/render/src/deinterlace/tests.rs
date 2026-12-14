@@ -141,6 +141,17 @@ fn motion_adaptive_rebuilds_a_row_that_only_the_kept_field_shows_moving() {
     assert!(luma(&out)[7 * W + 11] > 100, "rebuilt from the rows around it: {}", luma(&out)[7 * W + 11]);
 }
 
+/// A picture that moved before and stopped: the frames before and after are as combed as this one, so
+/// nothing changes between them, but the comb is there and is rebuilt, not woven.
+#[test]
+fn motion_adaptive_rebuilds_a_combed_frame_repeated_around_it() {
+    let c = interlaced(W, H, 10, 6);
+    let out = deinterlace(&c, Some(&c), Some(&c), settings(Method::MotionAdaptive, Field::Upper));
+    let rows = 2..H / 2 - 2;
+    assert!(comb(&c, rows.clone()) > 5.0, "setup: the frame is combed: {}", comb(&c, rows.clone()));
+    assert!(comb(&out, rows.clone()) < comb(&c, rows) / 4.0, "rebuilt, not woven: {}", comb(&out, 2..H / 2 - 2));
+}
+
 #[test]
 fn motion_adaptive_threshold_zero_equals_edge_interpolation() {
     let f = interlaced(W, H, 10, 6);

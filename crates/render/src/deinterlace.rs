@@ -285,7 +285,8 @@ impl Note {
             Note::OrderProgressive(f) => format!("Field order: {} (the media says it is progressive).", f.label()),
             Note::FlickerRemovalNotApplied => "Flicker Removal is not applied yet.".into(),
             Note::ProxyShownOriginalMissing => {
-                "Not deinterlaced in the monitors: the original media is missing, so its proxy is shown as it is. Export reads the original.".into()
+                "Not deinterlaced in the monitors: the original media is missing, so its proxy is shown as it is. Export reads the original."
+                    .into()
             }
         }
     }
@@ -531,9 +532,11 @@ fn rebuild<T: Sample>(planes: &Planes<'_, T>, g: Geo, mode: Mode, keep: Field, a
 }
 
 /// Motion at every sample of the missing rows, as a share of the format's full scale (0 on kept
-/// rows): with the frames before and after, the change of the missing row across them, its
-/// distance from their mean, and the change of the kept rows above and below against those
-/// frames; without them, the comb of the current frame.
+/// rows): the larger of two measures. The temporal one, with the frames before and after, is the
+/// change of the missing row across them, its distance from their mean, and the change of the kept
+/// rows above and below against those frames. The spatial one is the comb of the current frame
+/// ([`comb_at`]), which a picture that moved before and stopped (the frames before and after as
+/// combed as this one) still shows.
 fn motion_map<T: Sample>(planes: &Planes<'_, T>, g: Geo, keep: Field) -> Vec<f32> {
     let mut m = vec![0.0f32; g.w * g.h];
     if g.w == 0 || g.h == 0 {
@@ -548,31 +551,41 @@ fn motion_map<T: Sample>(planes: &Planes<'_, T>, g: Geo, keep: Field) -> Vec<f32
         }
         let (a, b) = neighbours_of(cur, g, y);
         let src = &cur[y * rl..(y + 1) * rl];
+        // the rows of the missing row's own field above and below it, the row itself where there is none
+        let same_field = |r: Option<usize>| &cur[r.unwrap_or(y) * rl..(r.unwrap_or(y) + 1) * rl];
+        let (above, below) = (same_field(y.checked_sub(2)), same_field((y + 2 < g.h).then_some(y + 2)));
+        // the other frames' rows, found once for the row
+        let around = pn.map(|(p, n)| (&p[y * rl..(y + 1) * rl], &n[y * rl..(y + 1) * rl], neighbours_of(p, g, y), neighbours_of(n, g, y)));
         for (x, o) in row.iter_mut().enumerate() {
             let mut best = 0.0f32;
             for c in 0..g.cost_ch {
                 let i = x * g.ch + c;
                 let (up, down, here) = (a[i].get(), b[i].get(), src[i].get());
-                let m = match pn {
-                    // same-field evidence across frames: the missing row in the frames before and after, and the
-                    // kept rows above and below against theirs in those frames. A line that is the same in all
-                    // three pictures is still, however it looks against its neighbours in the picture.
-                    Some((p, n)) => {
-                        let (pv, nv) = (p[y * rl + i].get(), n[y * rl + i].get());
-                        let ((pa, pb), (na, nb)) = (neighbours_of(p, g, y), neighbours_of(n, g, y));
-                        let kept_p = (pa[i].get() - up).abs().max((pb[i].get() - down).abs());
-                        let kept_n = (na[i].get() - up).abs().max((nb[i].get() - down).abs());
-                        (pv - nv).abs().max((here - (pv + nv) / 2.0).abs()).max(kept_p).max(kept_n)
-                    }
-                    // no temporal evidence: the spatial comb
-                    None => ((here - (up + down) / 2.0).abs() - (up - down).abs()).max(0.0),
-                };
+                let mut m = comb_at(here, up, down, above[i].get(), below[i].get());
+                // same-field evidence across frames: the missing row in the frames before and after, and the
+                // kept rows above and below against theirs in those frames. A line that is the same in all
+                // three pictures is still, however it looks against its neighbours in the picture.
+                if let Some((p, n, (pa, pb), (na, nb))) = around {
+                    let (pv, nv) = (p[i].get(), n[i].get());
+                    let kept_p = (pa[i].get() - up).abs().max((pb[i].get() - down).abs());
+                    let kept_n = (na[i].get() - up).abs().max((nb[i].get() - down).abs());
+                    m = m.max((pv - nv).abs().max((here - (pv + nv) / 2.0).abs()).max(kept_p).max(kept_n));
+                }
                 best = best.max(m);
             }
             *o = best * scale;
         }
     });
     m
+}
+
+/// The comb of a missing row's sample `here` between the kept rows `up` and `down`: the field's own
+/// rows `above` and `below` it (two rows away) lie on the same side of those, as the teeth of a comb
+/// do. How far it is, the least of the four distances; 0 when any of them is on the other side or
+/// level, as for a single line (its field neighbours do not stand out) or an edge.
+fn comb_at(here: f32, up: f32, down: f32, above: f32, below: f32) -> f32 {
+    let d = [here - up, here - down, above - up, below - down];
+    if d.iter().all(|v| *v > 0.0) || d.iter().all(|v| *v < 0.0) { d.iter().map(|v| v.abs()).fold(f32::MAX, f32::min) } else { 0.0 }
 }
 
 /// How much of a sample is rebuilt for a motion `m` and a threshold `s` (both shares of full scale):
