@@ -2437,17 +2437,12 @@ fn build() -> Vec<CommandSpec> {
             let ids = s.edit("Duplicate", |p, st| {
                 let mut out = Vec::new();
                 for id in sel {
-                    if let Some(it) = p.item(id).cloned() {
-                        let bin = p.root.parent_of(id);
-                        // the copy's tracks, clips and markers get ids of their own: shared ones
-                        // let a selection or edit meant for one reach the other
-                        let mut kind = it.kind;
-                        kind.reassign_ids(&mut || p.alloc_id());
-                        let nid = p.add_item(&format!("{} Copy", it.name), it.label, kind, bin);
-                        if let Some(copy) = p.item_mut(nid) {
-                            copy.custom_label_color = it.custom_label_color;
-                        }
-                        out.push(nid);
+                    if let Some(copy) = p.duplicate_item(id) {
+                        copy.name.push_str(" Copy");
+                        // in Freeform view the copy gets a card of its own, not one on top of its
+                        // source's or in its source's stack
+                        copy.metadata.retain(|k, _| !crate::project_panel::is_freeform_key(k));
+                        out.push(copy.id);
                     }
                 }
                 st.project_selection = out.clone();
@@ -3028,11 +3023,15 @@ fn build() -> Vec<CommandSpec> {
                 }
                 let scale_motion = bool_p(p, "scaleMotion").unwrap_or(false);
                 let p = p.clone();
-                let scaled = s.edit("Sequence Settings", |pr, _| {
+                let scaled = s.edit_with_display_flag("Sequence Settings", |pr, _| {
+                    let mut renamed = false;
                     if let Some(n) = str_p(&p, "name") {
-                        pr.item_mut(id).ok_or(EngineError::NoSequence)?.name = n.to_string();
+                        let item = pr.item_mut(id).ok_or(EngineError::NoSequence)?;
+                        renamed = item.name != n;
+                        item.name = n.to_string();
                     }
                     let q = pr.sequence_mut(id).ok_or(EngineError::NoSequence)?;
+                    let mut previous = q.settings.clone();
                     let old_size = (q.settings.width, q.settings.height);
                     if let Some(w) = checked_u32_p(&p, "width", CMD)? {
                         q.settings.width = w;
@@ -3074,7 +3073,10 @@ fn build() -> Vec<CommandSpec> {
                     q.settings.working_space = q.settings.color.working.label().into();
                     q.settings.validate().map_err(|e| bad(CMD, e))?;
                     let new_size = (q.settings.width, q.settings.height);
-                    Ok(if scale_motion { edit::frame_size::scale_motion(q, old_size, new_size) } else { 0 })
+                    let scaled = if scale_motion { edit::frame_size::scale_motion(q, old_size, new_size) } else { 0 };
+                    let display_changed = previous.display != q.settings.display;
+                    previous.display = q.settings.display;
+                    Ok((scaled, display_changed && !renamed && scaled == 0 && previous == q.settings))
                 })?;
                 Ok(json!({"scaledClips": scaled}))
             }
