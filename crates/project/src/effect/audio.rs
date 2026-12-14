@@ -248,6 +248,7 @@ pub(super) fn defs() -> Vec<EffectDef> {
                 db("boost", "Input Boost", 0.0, -30.0, 30.0),
                 db_ms_lookahead(),
                 fs("release", "Release Time", 100.0, (1.0, 1000.0), (1.0, 1000.0), "ms", 0),
+                b("link", "Link Channels", true),
             ],
         ),
         audio("multiband_compressor", "Multiband Compressor", A_AMP, multiband()),
