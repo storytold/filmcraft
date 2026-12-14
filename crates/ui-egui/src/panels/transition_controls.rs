@@ -13,7 +13,7 @@
 
 use craft::behavior::Axis;
 use craft::behavior::dock::SplitSize;
-use craft::behavior::{EditEvent, Mixed};
+use craft::behavior::{EditEvent, IconId, Mixed};
 use craft::timeline::{
     ClipId as TimelineClipId, ClipInfo, FollowMode, TimeFormat, TimeRange, TimeView, TrackId as TimelineTrackId,
     ui::{
@@ -21,7 +21,7 @@ use craft::timeline::{
         TransitionKind, TransitionLane,
     },
 };
-use craft::ui::buttons::Button;
+use craft::ui::buttons::{Button, IconButton};
 use craft::ui::choice::Checkbox;
 use craft::ui::contract::overlay::Anchor;
 use craft::ui::contract::{Bind, Entry, LabelScheme, LeastWidth, Outcome as _, Props as _, Scroll, Show as _, ShowContainer as _, SizeLimits, Sizing};
@@ -266,7 +266,7 @@ fn fields(app: &mut FilmcraftApp, ui: &mut egui::Ui, id: TransitionId, key: &'st
             if x.effect.effect == "mosaic_transition" && !mosaic_row(&x, pd.id) {
                 continue;
             }
-            let value = x.effect.params.get(pd.id).map_or(&pd.default, |p| &p.value);
+            let value = x.effect.params.get(pd.id).map_or_else(|| x.effect.missing_value(pd), |p| &p.value);
             // A radial origin follows the frame centre until explicitly edited. Both
             // coordinates must be finite when the user changes just one axis.
             let midpoint;
@@ -281,9 +281,27 @@ fn fields(app: &mut FilmcraftApp, ui: &mut egui::Ui, id: TransitionId, key: &'st
             } else {
                 value
             };
-            Field::new(crate::i18n::t(pd.label).to_string()).show(ui, |ui, _| {
+            let label = crate::i18n::t(pd.label);
+            let mut reset = false;
+            let mut field = Field::new(label.to_string());
+            if x.effect.effect == "flicker" && matches!(pd.id, "hold_frames" | "blend") {
+                field = field.trailing(|ui, _| {
+                    let name = format!("{} {label}", tl!("Reset"));
+                    reset = IconButton::new(IconId::new("reset"))
+                        .label(name.clone())
+                        .tooltip(name)
+                        .automation_key(format!("{key}.param.{}.reset", pd.id))
+                        .show(ui)
+                        .clicks
+                        > 0;
+                });
+            }
+            field.show(ui, |ui, _| {
                 super::effect_controls::values::show(app, ui, &super::effect_controls::values::ParamTarget::Transition { id, key }, pd, value);
             });
+            if reset && let Err(error) = app.session.execute("sequence.setTransition", json!({"transition": id.0, "params": {(pd.id): pd.default.as_f64()}})) {
+                app.ui.status = error.to_string();
+            }
             if pd.id == "tile_count" && mosaic_tiles(&x) {
                 tile_actions(app, ui, &x, key);
             }

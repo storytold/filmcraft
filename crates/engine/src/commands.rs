@@ -5194,8 +5194,8 @@ fn set_transition_params(e: &mut filmcraft_project::EffectInstance, params: &Val
         };
         let val = match (&pd.kind, val) {
             (K::Choice(opts), V::Choice(c)) if c as usize >= opts.len() => return Err(bad(cmd, format!("`{k}` must be < {}", opts.len()))),
-            // Seeds are discrete. Other zero-decimal controls can still have meaningful fractions.
-            (K::Float { min, max, .. }, V::Float(f)) if k == "seed" => V::Float(f.round().clamp(*min, *max)),
+            // Seeds and frame holds are discrete. Other zero-decimal controls can still have meaningful fractions.
+            (K::Float { min, max, .. }, V::Float(f)) if k == "seed" || (e.effect == "flicker" && k == "hold_frames") => V::Float(f.round().clamp(*min, *max)),
             (K::Float { min, max, .. }, V::Float(f)) => V::Float(f.clamp(*min, *max)),
             (_, v) => v,
         };

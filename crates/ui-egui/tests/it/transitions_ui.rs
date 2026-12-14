@@ -310,6 +310,39 @@ fn set_transition_duration_and_alignment_menu() {
     assert_eq!(d.transition(c.id).unwrap()["reverse"], json!(true));
 }
 
+#[test]
+fn flicker_resets_hold_and_blend_separately_in_both_editors() {
+    use filmcraft_engine::project::{EffectKind, vtransition::find_transition};
+    let mut session = demo_session();
+    let seq = std::sync::Arc::make_mut(&mut session.project).sequence_mut(session.state.active_sequence.unwrap()).unwrap();
+    let tr = seq.video_tracks.iter_mut().flat_map(|t| &mut t.transitions).find(|t| t.from.is_some() && t.to.is_some()).unwrap();
+    let id = tr.id.0;
+    tr.effect = find_transition("Flicker", EffectKind::VideoTransition).unwrap().instance();
+    tr.effect.params.remove("hold_frames");
+    tr.effect.params.remove("blend");
+    let mut d = Driver::with_session(session);
+    let tid = format!("timeline.transition.{id}");
+    d.click(&tid);
+    assert_eq!(d.value("effectControls.transition.param.hold_frames").unwrap().trim(), "1");
+    assert!(d.value("effectControls.transition.param.blend").unwrap().starts_with("100"));
+    assert!(d.transition(id).unwrap()["params"]["hold_frames"].is_null());
+    d.exec("sequence.setTransition", json!({"transition":id,"params":{"hold_frames":7,"blend":25,"seed":42}}));
+    d.frames(4);
+    d.click("effectControls.transition.param.hold_frames.reset");
+    let tr = d.transition(id).unwrap();
+    assert_eq!(tr["params"]["hold_frames"], json!({"Float":3.0}));
+    assert_eq!(tr["params"]["blend"], json!({"Float":25.0}));
+    d.ok("ui.click", json!({"id":tid,"button":"right"}));
+    d.frames(4);
+    d.click("timeline.transitionSettings.param.blend.reset");
+    let tr = d.transition(id).unwrap();
+    assert_eq!(tr["params"]["blend"], json!({"Float":60.0}));
+    assert_eq!(tr["params"]["hold_frames"], json!({"Float":3.0}));
+    assert_eq!(tr["params"]["seed"], json!({"Float":42.0}));
+    d.exec("edit.undo", json!({}));
+    assert_eq!(d.transition(id).unwrap()["params"]["blend"], json!({"Float":25.0}));
+}
+
 /// Fractional seeds in old projects must still identify the same pattern until deliberately edited.
 #[test]
 fn both_transition_editors_show_the_rendered_seed_and_commit_whole_numbers() {
