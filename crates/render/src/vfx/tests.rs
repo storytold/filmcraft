@@ -312,8 +312,8 @@ fn channel_mix_swaps_channels() {
     assert!(close(p[0], 0.1, 2e-3) && close(p[1], 0.4, 2e-3) && close(p[2], 0.8, 2e-3), "{p:?}");
 }
 
-/// Mosaic fills a block with the average of its pixels, so a thin line away from the block's
-/// centre still tints it; Sharp Colors takes the centre colour instead (#6264).
+/// Mosaic fills a block with the average of its pixels' sRGB-encoded colours, so a thin line away
+/// from the block's centre still tints it; Sharp Colors takes the centre colour instead (#6264).
 #[test]
 fn mosaic_averages_blocks_unless_sharp_colors() {
     let (bg, line) = ([0.0, 0.05, 0.5, 1.0], [0.9, 0.3, 0.02, 1.0]);
@@ -322,7 +322,8 @@ fn mosaic_averages_blocks_unless_sharp_colors() {
         img.px[(y * 20 + 1) * 4..(y * 20 + 2) * 4].copy_from_slice(&line);
     }
     // two 10 × 10 blocks; the line is in the left one, far from its centre
-    let mean: Vec<f32> = (0..4).map(|k| (0..100).map(|i| img.get(i % 10, i / 10)[k]).sum::<f32>() / 100.0).collect();
+    let encoded: Vec<[f32; 3]> = (0..100).map(|i| enc(Image::unpremul(img.get(i % 10, i / 10)))).collect();
+    let mean = dec([0, 1, 2].map(|k| encoded.iter().map(|c| c[k]).sum::<f32>() / 100.0));
     for id in ["mosaic", "mosaic_legacy"] {
         let mut e = inst(id);
         setf(&mut e, "horizontal", 2.0);

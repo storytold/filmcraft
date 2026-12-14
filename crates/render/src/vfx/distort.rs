@@ -1,5 +1,6 @@
 //! Distort and Transform effects (geometry).
 
+use filmcraft_color::{linear_to_srgb, srgb_to_linear};
 use filmcraft_project::EffectInstance;
 use rayon::prelude::*;
 
@@ -534,14 +535,17 @@ pub fn auto_align(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
     affine_warp(img, &Affine::translate(dx.round(), dy.round()));
 }
 
-/// Mosaic (and Mosaic (Legacy)): solid blocks, each the average of its pixels, or with Sharp
-/// Colors the colour at the block's centre; Softness blends towards a smooth interpolation of the
-/// block colours.
+/// Mosaic (and Mosaic (Legacy)): solid blocks, each the average of its pixels' sRGB-encoded
+/// colours, or with Sharp Colors the colour at the block's centre; Softness blends towards a
+/// smooth interpolation of the block colours.
 pub fn mosaic(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
     let bx = fv(e, "horizontal", cx).max(1.0) as usize;
     let by = fv(e, "vertical", cx).max(1.0) as usize;
     let soft = (fv(e, "softness", cx) / 100.0).clamp(0.0, 1.0);
     let (w, h) = (img.w, img.h);
+    if w == 0 || h == 0 {
+        return;
+    }
     let bw = (w as f32 / bx as f32).max(1.0);
     let bh = (h as f32 / by as f32).max(1.0);
     let (nx, ny) = ((w as f32 / bw).ceil() as usize, (h as f32 / bh).ceil() as usize);
@@ -559,17 +563,27 @@ pub fn mosaic(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
             }
         }
     } else {
-        // the mean of the block's pixels as stored (premultiplied), one pass over the picture; the
-        // pixel rows of a tile row are contiguous, so each tile row sums its own rows in order
+        // the mean of the block's sRGB-encoded colours, weighted by alpha, and its mean alpha. The
+        // pixels are encoded in parallel, then summed in one pass: the pixel rows of a tile row are
+        // contiguous, so each tile row sums its own rows in order.
+        let encoded: Vec<[f32; 4]> = img
+            .px
+            .as_chunks::<4>()
+            .0
+            .par_iter()
+            .map(|p| {
+                let c = Image::unpremul(*p);
+                [linear_to_srgb(c[0]) * p[3], linear_to_srgb(c[1]) * p[3], linear_to_srgb(c[2]) * p[3], p[3]]
+            })
+            .collect();
         let tx: Vec<usize> = (0..w).map(tile_x).collect();
         let ty: Vec<usize> = (0..h).map(tile_y).collect();
-        let src = &img.px;
         small.px.par_chunks_mut(sw * 4).enumerate().for_each(|(j, out)| {
             let rows = ty.partition_point(|&t| t < j)..ty.partition_point(|&t| t <= j);
             let mut sum = vec![[0.0f64; 4]; sw];
             let mut count = vec![0u64; sw];
-            for row in src.chunks_exact(w * 4).take(rows.end).skip(rows.start) {
-                for (&i, p) in tx.iter().zip(row.as_chunks::<4>().0) {
+            for row in encoded.chunks_exact(w).take(rows.end).skip(rows.start) {
+                for (&i, p) in tx.iter().zip(row) {
                     if let (Some(s), Some(n)) = (sum.get_mut(i), count.get_mut(i)) {
                         *n += 1;
                         s.iter_mut().zip(p).for_each(|(s, &v)| *s += f64::from(v));
@@ -577,9 +591,16 @@ pub fn mosaic(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
                 }
             }
             for (i, ((o, s), &n)) in out.as_chunks_mut::<4>().0.iter_mut().zip(&sum).zip(&count).enumerate() {
-                // a float-rounded extra tile holds no pixels: its centre sample keeps Softness smooth
-                let p = if n == 0 { centre(i, j) } else { [0, 1, 2, 3].map(|k| (s[k] / n as f64) as f32) };
-                *o = p;
+                *o = if n == 0 {
+                    // a float-rounded extra tile holds no pixels: its centre sample keeps Softness smooth
+                    centre(i, j)
+                } else if s[3] <= 1e-12 {
+                    [0.0; 4]
+                } else {
+                    let a = (s[3] / n as f64) as f32;
+                    let c = [0, 1, 2].map(|k| srgb_to_linear((s[k] / s[3]) as f32) * a);
+                    [c[0], c[1], c[2], a]
+                };
             }
         });
     }
