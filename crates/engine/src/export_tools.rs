@@ -510,10 +510,21 @@ fn output_path(s: &Session, p: &Value, seq: ItemId, settings: &ExportSettings, s
 /// Returns what `captions.export` reports for the file: `path`, `format`, `captions` and `warnings`
 /// (what the format could not hold as it is).
 fn write_sidecar(s: &Session, project: &Project, seq: ItemId, settings: &ExportSettings) -> Result<Option<Value>> {
-    let Some(kind) = settings.caption_sidecar.as_deref() else { return Ok(None) };
+    let Some(kind) = settings.caption_sidecar.as_deref() else {
+        if settings.caption_sidecar_every_frame {
+            return Err(bad("export", "captionSidecarEveryFrame pads an MCC sidecar: set captionSidecar to mcc"));
+        }
+        return Ok(None);
+    };
     let q = project.sequence(seq).ok_or(EngineError::NoSequence)?;
-    let Some(track) = q.caption_tracks.first() else { return Ok(None) };
-    let format = filmcraft_captions::Format::from_name(kind).ok_or_else(|| bad("export", format!("caption sidecar `{kind}`: srt | vtt")))?;
+    // A packet on every frame is asked for a continuous stream, so the MCC is written with or
+    // without a caption track (empty packets only, then); a sparse sidecar needs captions.
+    let track = q.caption_tracks.first();
+    if track.is_none() && !settings.caption_sidecar_every_frame {
+        return Ok(None);
+    }
+    let format = filmcraft_captions::Format::from_name(kind)
+        .ok_or_else(|| bad("export", format!("caption sidecar `{kind}`: srt | vtt | scc | mcc | stl | ttml | dfxp")))?;
     let range = filmcraft_export::export_range(project, seq, settings).map_err(|e| EngineError::Other(e.to_string()))?;
     let mut opts = filmcraft_captions::write_options(
         q.settings.drop_frame,
@@ -543,7 +554,7 @@ fn write_sidecar(s: &Session, project: &Project, seq: ItemId, settings: &ExportS
         None if timecoded => Tick::ZERO,
         None => range.start,
     };
-    let mut doc = filmcraft_captions::document_from_track(track, offset);
+    let mut doc = track.map_or_else(filmcraft_captions::Document::default, |track| filmcraft_captions::document_from_track(track, offset));
     if timecoded {
         doc.start_timecode = crate::captions::start_label(q);
         if every_frame.is_some() {

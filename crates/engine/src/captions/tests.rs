@@ -663,6 +663,8 @@ fn mcc_sidecar_has_a_packet_on_every_exported_frame_on_request() {
     assert!(err.to_string().contains("for MCC"), "{err}");
     let err = export(&mut s, "pal", json!({"captionSidecar": "mcc", "captionSidecarEveryFrame": true, "fps": 25})).unwrap_err();
     assert!(err.to_string().contains("needs 29.97 fps video"), "{err}");
+    let err = export(&mut s, "none", json!({"captionSidecarEveryFrame": true})).unwrap_err();
+    assert!(err.to_string().contains("set captionSidecar to mcc"), "{err}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -711,6 +713,44 @@ fn every_frame_mcc_sidecar_of_a_range_pads_the_exported_frames_with_master_time_
     let caption = read(&sparse);
     assert_eq!(caption.len(), 1, "{caption:?}");
     assert_eq!(read(&padded), caption, "padding keeps the caption's time codes");
+}
+
+/// An every-frame MCC sidecar is a continuous stream for a frame-wrapped MXF even with no captions:
+/// with no caption track and with one empty track the export writes the same MCC, one empty
+/// packet per exported frame labelled with its master time code (#5757 review).
+#[test]
+fn every_frame_mcc_sidecar_is_written_with_no_caption_track_or_an_empty_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let rate = filmcraft_captions::mcc::RATE;
+    let (in_frame, out_frame) = (300, 600); // 01:00:10;00 up to 01:00:20;00
+    let export = |empty_track: bool| {
+        let mut s = Session::default();
+        s.execute("file.newSequence", json!({"name": "Master", "fps": 29.97, "video": 1, "audio": 0})).unwrap();
+        s.edit_sequence("Timing", |q, _, _| {
+            q.settings.drop_frame = true;
+            q.start_timecode = 107_892; // 01:00:00;00
+            Ok(())
+        })
+        .unwrap();
+        if empty_track {
+            s.execute("captions.newTrack", json!({})).unwrap();
+        }
+        let name = if empty_track { "empty" } else { "none" };
+        let out = dir.path().join(format!("{name}.wav")).to_string_lossy().to_string();
+        let p = json!({"format": "wav", "path": out, "wait": true, "range": "custom", "startTime": rate.tick_of(in_frame).0,
+            "endTime": rate.tick_of(out_frame).0, "captionSidecar": "mcc", "captionSidecarEveryFrame": true});
+        let r = s.execute("file.exportMedia", p).unwrap();
+        let mcc = dir.path().join(format!("{name}.mcc"));
+        assert!(mcc.exists(), "{name}: the MCC is written: {r}");
+        std::fs::read(mcc).unwrap()
+    };
+    let (none, empty) = (export(false), export(true));
+    let exported: Vec<i64> = (107_892 + in_frame..107_892 + out_frame).collect();
+    for (name, bytes) in [("no track", &none), ("an empty track", &empty)] {
+        assert_eq!(mcc_label_frames(bytes), exported, "{name}: one packet per exported frame, master time codes");
+        assert!(filmcraft_captions::parse(bytes, filmcraft_captions::Format::Mcc).unwrap().cues.is_empty(), "{name}: no captions");
+    }
+    assert_eq!(mcc_label_frames(&none), mcc_label_frames(&empty), "an empty track makes no difference");
 }
 
 /// A caption at the In point of a ranged MCC sidecar with a packet on every frame: the file has no
