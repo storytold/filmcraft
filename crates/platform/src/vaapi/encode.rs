@@ -355,18 +355,26 @@ impl VaEncoder {
         // The coded buffer is destroyed only after a successful sync: destroying a
         // still-pending coded buffer can block untimed in the driver's feedback
         // collection (Mesa's destroy path), past the bound sync_coded promises, and its
-        // safety contract requires a synchronised encoding. On the error paths the buffer
-        // is retained for destruction after a later picture synchronises (or at session
-        // teardown) instead of being leaked to the context destroy.
+        // safety contract requires a synchronised encoding. So every outcome below
+        // retains the coded buffer before returning — no failure path can lose it:
+        // synchronised, it is handed to the cleanup worker with this picture's other
+        // buffers; unsynchronised (a fill/begin/render/end failure, or a sync timeout
+        // — after which nothing maps it: sync_coded returns the timeout boundedly),
+        // it is retained until a later picture synchronises, or the cleanup worker
+        // synchronises it boundedly at teardown before destroying it. Either way it
+        // is released by an explicit destroy, never leaked to the context destroy.
         let synced = rendered.and(ended).and_then(|()| self.session.sync_coded(coded, input));
         let result = match &synced {
             Ok(()) => self.session.read_coded(coded),
             Err(e) => Err(e.clone()),
         };
-        self.session.defer_destroy(coded);
         if synced.is_ok() {
+            self.session.defer_destroy(coded);
             self.session.queue_pending_destroy();
-        } else if begun_ok {
+        } else {
+            self.session.defer_unsynced_coded(coded);
+        }
+        if synced.is_err() && begun_ok {
             // The picture was submitted but never synchronised: reject every later
             // picture instead of retaining another undrained buffer set per call.
             // (Failures before submission — buffer fills, begin — do not latch this.)

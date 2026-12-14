@@ -861,8 +861,13 @@ pub struct EncSession {
     rgba_image: Option<VAImage>,
     size: (u32, u32),
     bits: u32,
-    /// Coded buffers whose encoding did not synchronise, destroyed after a later sync.
+    /// Buffers (parameter buffers of begun pictures, and coded buffers whose encoding
+    /// synchronised) destroyed by the cleanup worker.
     pending_destroy: std::sync::Mutex<Vec<ffi::VABufferID>>,
+    /// Coded buffers whose encoding never synchronised. The cleanup worker synchronises
+    /// each one boundedly before destroying it, so no destroy collects outstanding
+    /// feedback untimed on any thread.
+    pending_unsynced_coded: std::sync::Mutex<Vec<ffi::VABufferID>>,
 }
 
 impl EncSession {
@@ -940,6 +945,7 @@ impl EncSession {
             size,
             bits,
             pending_destroy: std::sync::Mutex::new(Vec::new()),
+            pending_unsynced_coded: std::sync::Mutex::new(Vec::new()),
         };
         s.surfaces = s.display.create_surfaces(rt_format, size, 3)?;
         let (w, h) = (c_int::try_from(size.0).map_err(|_| "picture too wide")?, c_int::try_from(size.1).map_err(|_| "picture too tall")?);
@@ -1180,31 +1186,49 @@ impl EncSession {
         Err("vaSyncBuffer: timed out waiting for the encoding".into())
     }
 
-    /// Retain a coded buffer whose encoding did not synchronise, for destruction after a
-    /// later picture synchronises (by then its feedback has long been collected), rather
-    /// than destroying it now and risking an untimed block in the driver's destroy path.
+    /// Retain a buffer for destruction by the cleanup worker (never on the caller
+    /// thread: an untimed `vaDestroyBuffer` there could wait on the driver mutex a
+    /// concurrent cleanup holds, past every bound the trial promises).
     pub fn defer_destroy(&self, coded: ffi::VABufferID) {
         if let Ok(mut pending) = self.pending_destroy.lock() {
             pending.push(coded);
         }
     }
 
+    /// Retain a coded buffer whose encoding did not synchronise. It is destroyed only
+    /// after a synchronisation: a later picture's successful sync on this context (the
+    /// worker then destroys it with the other retained buffers), or — if the session
+    /// ends first — a bounded sync by the cleanup worker itself before the destroy.
+    /// Destroying it unsynchronised could block untimed in the driver's feedback
+    /// collection (Mesa's destroy path), and libva requires the client to destroy
+    /// coded buffers itself: context teardown does not release them.
+    pub fn defer_unsynced_coded(&self, coded: ffi::VABufferID) {
+        if let Ok(mut pending) = self.pending_unsynced_coded.lock() {
+            pending.push(coded);
+        }
+    }
+
     /// Hand every retained buffer to the cleanup worker for destruction (called after a
-    /// successful sync, when their encodings are known complete). Destroying them here
+    /// successful sync, when their encodings are known complete — a later picture's
+    /// sync on this context completes the earlier ones too). Destroying them here
     /// would still be an untimed driver call on the caller thread — it can wait on the
     /// driver mutex a concurrent cleanup holds — so the worker destroys them instead;
     /// `vaDestroyBuffer` needs only the display, which the queued item retains.
     pub fn queue_pending_destroy(&self) {
-        let pending: Vec<ffi::VABufferID> = match self.pending_destroy.lock() {
+        let mut pending: Vec<ffi::VABufferID> = match self.pending_destroy.lock() {
             Ok(mut pending) => pending.drain(..).collect(),
             Err(_) => Vec::new(),
         };
+        if let Ok(mut unsynced) = self.pending_unsynced_coded.lock() {
+            pending.append(&mut unsynced);
+        }
         if pending.is_empty() {
             return;
         }
         defer_teardown(DeferredTeardown {
             display: self.display.clone(),
             buffers: pending,
+            sync_first: Vec::new(),
             context: ffi::VA_INVALID_ID,
             surfaces: Vec::new(),
             config: ffi::VA_INVALID_ID,
@@ -1306,6 +1330,9 @@ unsafe fn read_segments(head: *const ffi::VACodedBufferSegment) -> Result<Vec<u8
 struct DeferredTeardown {
     display: Arc<Display>,
     buffers: Vec<ffi::VABufferID>,
+    /// Coded buffers whose encoding never synchronised: the worker synchronises each
+    /// boundedly, then destroys it, before the buffers above.
+    sync_first: Vec<ffi::VABufferID>,
     context: ffi::VAContextID,
     surfaces: Vec<VASurfaceID>,
     config: ffi::VAConfigID,
@@ -1331,11 +1358,41 @@ struct DisplayCleanup {
 static CLEANUP_WORKERS: std::sync::LazyLock<Mutex<std::collections::HashMap<u32, DisplayCleanup>>> =
     std::sync::LazyLock::new(|| Mutex::new(std::collections::HashMap::new()));
 
+/// Poll `vaSyncBuffer` for `coded` with the same finite bound as
+/// [`EncSession::sync_coded`], ignoring the outcome. On the cleanup worker nothing
+/// counts the time but the queue behind this item (a stalled driver delays only this
+/// node's reclamation), and a buffer whose sync still times out is destroyed anyway:
+/// retaining it forever would leak it to the context destroy that follows.
+fn sync_bounded(api: &Api, dpy: ffi::VADisplay, coded: ffi::VABufferID) {
+    let Some(sync) = api.sync_buffer else { return };
+    for _ in 0..30 {
+        // SAFETY: `coded` is a live coded buffer of a session on this display.
+        let st = unsafe { sync(dpy, coded, 100_000_000) };
+        if st != ffi::VA_STATUS_ERROR_TIMEDOUT {
+            return;
+        }
+    }
+}
+
 fn run_teardown(mut item: DeferredTeardown) {
     let (api, dpy) = (item.display.api, item.display.dpy);
+    // Unsynchronised coded buffers first: synchronise boundedly (collecting the
+    // feedback a destroy would otherwise collect untimed), then destroy. Destroying
+    // them here — not at the context destroy below — is what releases them: libva
+    // requires the client to call `vaDestroyBuffer`.
+    for id in &item.sync_first {
+        if *id != ffi::VA_INVALID_ID {
+            sync_bounded(api, dpy, *id);
+        }
+    }
     // SAFETY: each object was made on this display by the dropped session and is destroyed
     // once, here; the display `Arc` keeps the display initialised until they are gone.
     unsafe {
+        for id in &item.sync_first {
+            if *id != ffi::VA_INVALID_ID {
+                (api.destroy_buffer)(dpy, *id);
+            }
+        }
         for id in &item.buffers {
             if *id != ffi::VA_INVALID_ID {
                 (api.destroy_buffer)(dpy, *id);
@@ -1417,9 +1474,16 @@ impl Drop for EncSession {
             Ok(mut pending) => pending.drain(..).collect(),
             Err(_) => Vec::new(),
         };
+        // Coded buffers that never synchronised travel separately: the worker
+        // synchronises each boundedly before destroying it (see `run_teardown`).
+        let unsynced: Vec<ffi::VABufferID> = match self.pending_unsynced_coded.lock() {
+            Ok(mut pending) => pending.drain(..).collect(),
+            Err(_) => Vec::new(),
+        };
         defer_teardown(DeferredTeardown {
             display: self.display.clone(),
             buffers: pending,
+            sync_first: unsynced,
             context: std::mem::replace(&mut self.context, ffi::VA_INVALID_ID),
             surfaces: std::mem::take(&mut self.surfaces),
             config: std::mem::replace(&mut self.config, ffi::VA_INVALID_ID),
