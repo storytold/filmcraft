@@ -331,14 +331,11 @@ fn has_footage(s: &Session) -> std::result::Result<(), String> {
 }
 
 /// Media items addressed by `items`, else the Project panel selection, else the media of the
-/// selected timeline clips. A subclip stands for its master clip, whose footage it shows, as in
-/// Premiere.
+/// selected timeline clips. A subclip stands for the media its chain of subclips ends in, whose
+/// footage it shows, as in Premiere.
 pub(crate) fn footage_targets(s: &Session, p: &Value) -> Vec<ItemId> {
     let media = |i: &ItemId| s.project.item(*i).is_some_and(|it| matches!(it.kind, ItemKind::Media(_)));
-    let footage = |i: ItemId| match s.project.item(i).map(|it| &it.kind) {
-        Some(ItemKind::Subclip { parent, .. }) => Some(*parent).filter(media),
-        _ => Some(i).filter(media),
-    };
+    let footage = |i: ItemId| s.project.resolve_media(i).map(|(root, _, _)| root);
     let unique = |items: Vec<ItemId>| {
         let mut v: Vec<ItemId> = Vec::with_capacity(items.len());
         for i in items {
@@ -438,7 +435,7 @@ fn color_info(s: &mut Session, p: &Value) -> Result<Value> {
         "detected": detected.map(|c| c.id()),
         "detectedLabel": detected.map(|c| c.label()),
         "metadata": m.info.video.as_ref().map(|v| json!({"transfer": format!("{:?}", v.color.transfer), "primaries": format!("{:?}", v.color.primaries), "matrix": format!("{:?}", v.color.matrix), "range": format!("{:?}", v.color.range)})),
-        // which `metadata` values no tag in the file gave (FilmCraft's defaults); null when unknown
+        // Defaulted or approximated metadata, including matrix 10 treated as BT.2020 NCL. Null when unknown.
         "assumed": m.info.video.as_ref().and_then(|v| v.color_assumed),
         "override": m.interpret.color_space.map(|c| c.id()),
         "effective": effective.map(|c| c.id()),
@@ -539,7 +536,8 @@ fn apply_match(s: &mut Session, p: &Value) -> Result<Value> {
     let current =
         filmcraft_render::render_clip(&probe, seq_id, clip, t, opts, &provider).ok_or_else(|| bad("lumetri.applyMatch", "the clip has no picture"))?;
     let reference = filmcraft_render::render_sequence(&s.project, seq_id, reference_t, opts, &provider);
-    let m = filmcraft_render::color_match::solve(&current, &reference, &base, skin);
+    // the grade as the preview shows it at the playhead: keyframed settings (curves) at that time
+    let m = filmcraft_render::color_match::solve(&current, &reference, &base, it.effect_time_at(t), skin);
     let v2 = |a: [f32; 2]| ParamValue::Vec2(filmcraft_geom::Vec2::new(a[0] as f64, a[1] as f64));
     let values = [
         ("wheel_shadows", v2(m.shadows)),

@@ -8,7 +8,7 @@ use super::{Deserialize, FrameRate, Serialize, Tick};
 #[serde(rename_all = "camelCase", default)]
 pub struct GeneralPrefs {
     /// Interface language (persisted independently of projects): `en`, `ja`, `es`, `pt-br`, `uk`,
-    /// `zh-cn`, `de`, `ru`, `fr`, `id`, `it`, `ko`, `cs`, `pl`, `sv`, `tr`, or `system` (the default: the operating system's preferred language when the
+    /// `zh-cn`, `de`, `ru`, `fr`, `id`, `it`, `ko`, `cs`, `pl`, `sv`, `tr`, `bs`, native `zh-tw`, or `system` (the default: the operating system's preferred language when the
     /// interface has it, otherwise English).
     pub interface_language: String,
     /// "At Startup": `showHome` (the Home page with no project open), `openMostRecent`, `emptyProject`.
@@ -32,6 +32,12 @@ pub struct GeneralPrefs {
     pub show_mask_tracker_preview: bool,
     /// Most recently opened / saved projects (newest first; not shown in the dialog).
     pub recent_projects: Vec<String>,
+    /// Home's Demo project card is hidden (`home.hideDemoProject`). Kept for good: nothing in the app's UI shows the
+    /// card again, and it survives a General reset. It is an ordinary preference key, so `prefs.set` can write it
+    /// back to `false`, and a reset of all settings (`prefs.reset` with no category) restores the default.
+    pub hide_demo_project: bool,
+    /// The folder the New Project dialog last created a project in; empty before the first (not shown in the dialog).
+    pub new_project_folder: String,
 }
 
 impl Default for GeneralPrefs {
@@ -54,6 +60,8 @@ impl Default for GeneralPrefs {
             show_project_bin_in_tab: true,
             show_mask_tracker_preview: true,
             recent_projects: Vec::new(),
+            hide_demo_project: false,
+            new_project_folder: String::new(),
         }
     }
 }
@@ -398,7 +406,7 @@ impl Default for TimelinePrefs {
             still_image_duration: 5.0,
             still_image_unit: "seconds".into(),
             auto_scroll: "pageScroll".into(),
-            mouse_scrolling: "vertical".into(),
+            mouse_scrolling: if cfg!(target_os = "windows") { "horizontal" } else { "vertical" }.into(),
             mono_media_tracks: "useFile".into(),
             stereo_media_tracks: "useFile".into(),
             surround_media_tracks: "useFile".into(),

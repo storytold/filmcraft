@@ -115,6 +115,8 @@ fn agent() -> ureq::Agent {
                 .build(),
         )
         .timeout_connect(Some(std::time::Duration::from_secs(30)))
+        // a stalled connection ends the download instead of hanging it: the worker only sees Cancel between reads
+        .timeout_per_read(Some(std::time::Duration::from_secs(60)))
         .build()
         .into()
 }

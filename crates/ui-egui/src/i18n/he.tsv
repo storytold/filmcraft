@@ -1,3 +1,4 @@
+@id	language.name	עברית
 # Hebrew (he) catalog. Columns, separated by a TAB:  context <TAB> source <TAB> translation
 #
 #   context  empty          a plain UI string; `source` is the English text in the code (`tl!("…")`,
@@ -2185,7 +2186,7 @@
 	No model credits were built into this copy.	לא נכללו קרדיטים למודלים בעותק זה.
 	No Motion	ללא תנועה
 	No multi-camera clip at the playhead	אין קליפ מרובה-מצלמות במיקום סמן הניגון
-	No plugins are installed. Changes will take effect the next time you start FilmCraft.	לא מותקנים תוספים. השינויים ייכנסו לתוקף בפעם הבאה שתפעיל את FilmCraft.
+	No plugins are installed. Changes will take effect the next time you start FilmCraft.	לא מותקנים תוספים. השינויים ייכנסו לתוקף בהפעלה הבאה של FilmCraft.
 	No presets folder: the app has no data directory	אין תיקיית ערכות: ליישום אין תיקיית נתונים
 	No save dialog is available; run the command with a `path`.	תיבת דו-שיח לשמירה אינה זמינה; יש להפעיל את הפקודה עם `path`.
 	No saved colors	אין צבעים שמורים
@@ -3809,3 +3810,35 @@
 	✔ matches	✔ תואם
 	✔ same file	✔ אותו קובץ
 	✖ different file	✖ קובץ שונה
+	 stops	 עצירות
+	AV1 1080p Full HD	AV1 1080p Full HD
+	AV1 1920×1080, VBR 1 pass, 14 Mbps target, AAC 320 kbps	AV1 1920×1080, VBR מעבר אחד, יעד 14 Mbps, AAC 320 kbps
+	AV1 2160p 4K Ultra HD	AV1 2160p 4K Ultra HD
+	AV1 3840×2160, VBR 1 pass, 35 Mbps target, AAC 320 kbps	AV1 3840×2160, VBR מעבר אחד, יעד 35 Mbps, AAC 320 kbps
+	As Shot	כבצילום
+	As shot: {temperature} K, tint {tint}	כבצילום: {temperature} K, גוון {tint}
+	CQP (constant quantizer)	CQP (קוונטיזציה קבועה)
+	Decode Quality	איכות פענוח
+	Demosaic:	פענוח מוזאיקה:
+	Enable hardware two-pass / multipass rate control	הפעלת בקרת קצב בחומרה בשני מעברים / במעברים מרובים
+	Enable lookahead frame analysis	הפעלת ניתוח פריימים מקדים (Lookahead)
+	Enable spatial adaptive quantization	הפעלת קוונטיזציה מרחבית מסתגלת
+	Exposure:	חשיפה:
+	Eyedropper: the clip's effects changed; arm it again	טפטפת: האפקטים של הקליפ השתנו; יש להפעיל אותה מחדש
+	Fast (bilinear)	מהיר (דו-ליניארי)
+	High (gradient-corrected)	גבוה (עם תיקון גרדיאנט)
+	Highlights: clipped (highlight recovery is not available yet)	אזורים בהירים: קטומים (שחזור אזורים בהירים עדיין אינו זמין)
+	Import Captions…	ייבוא כתוביות…
+	Lookahead	ניתוח מקדים (Lookahead)
+	Multipass	מעברים מרובים
+	Output color space: scene-linear Rec. 709	מרחב צבעי פלט: Rec. 709 ליניארי לסצנה
+	Quantizer (QP)	רמת קוונטיזציה (QP)
+	Reset to As Shot	איפוס לכבצילום
+	Set Playhead	הגדרת סמן ניגון
+	Spatial AQ	קוונטיזציה מרחבית מסתגלת (AQ)
+	Synchronized {n} clip group(s). {skipped} clip(s) left in place because their audio did not match.	סונכרנו {n} קבוצות קליפים. {skipped} קליפים נשארו במקומם כי השמע שלהם לא תאם.
+	Temperature:	טמפרטורה:
+	The clip's effects changed while the LUT was chosen; the LUT was not set.	האפקטים של הקליפ השתנו בזמן בחירת ה-LUT; ה-LUT לא הוגדר.
+	Tint:	גוון:
+	White Balance	איזון לבן
+	White balance:	איזון לבן:

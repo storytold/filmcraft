@@ -34,30 +34,56 @@ pub struct CraftFont {
     pub bytes: &'static [u8],
 }
 
+pub use craft_fonts_build::ServedFace;
+
 include!(concat!(env!("OUT_DIR"), "/craft_fonts.rs"));
+
+/// The craft-fonts faces the web build's interface font stack fetches on demand from `fonts/ui/`
+/// when text needs them (empty unless built with `CRAFT_FONTS_DIR`).
+#[cfg(target_arch = "wasm32")]
+pub static SERVED_FONTS: &[ServedFace] = include!(concat!(env!("OUT_DIR"), "/craft_fonts_served.rs"));
+
+#[cfg(test)]
+#[path = "../build/served_faces.rs"]
+mod served_faces_rules;
 
 #[cfg(test)]
 mod craft_wasm_tests {
     use super::*;
 
-    /// The web build embeds the UI font, Noto Sans Thai and Noto Sans Devanagari, so those names
-    /// draw in a browser that has neither script (#3374, the Devanagari follow-up of #3702).
+    /// The web build embeds BIZ UDPGothic Regular and serves Devanagari, any other Indic faces,
+    /// and the other small script fallbacks on demand under `fonts/ui/`.
     /// Skipped without craft-fonts.
     #[test]
-    fn web_build_embeds_the_ui_font_and_the_script_fallbacks() {
+    fn web_build_embeds_the_ui_font_and_serves_script_fallbacks() {
         if CRAFT_FONTS.is_empty() {
             eprintln!("skipped: built without craft-fonts");
             return;
         }
         assert!(CRAFT_WASM_FACES.contains(&("BIZ UDPGothic", "Regular")), "{CRAFT_WASM_FACES:?}");
-        assert!(CRAFT_WASM_FACES.contains(&("Noto Sans Thai", "Regular")), "{CRAFT_WASM_FACES:?}");
-        assert!(CRAFT_WASM_FACES.contains(&("Noto Sans Devanagari", "Regular")), "{CRAFT_WASM_FACES:?}");
-        // every listed face is a real craft-fonts entry, and the script tag is the one install selects
         for (family, style) in CRAFT_WASM_FACES {
             assert!(CRAFT_FONTS.iter().any(|f| f.family == *family && f.style == *style), "{family} {style}");
         }
-        assert!(CRAFT_FONTS.iter().any(|f| f.family == "Noto Sans Thai" && f.scripts.contains(&"Thai")));
-        assert!(CRAFT_FONTS.iter().any(|f| f.family == "Noto Sans Devanagari" && f.scripts.contains(&"Deva")));
+        assert!(CRAFT_WASM_SERVED_FACES.contains(&("Noto Sans Devanagari", "Regular")), "{CRAFT_WASM_SERVED_FACES:?}");
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            for (family, style) in CRAFT_WASM_SERVED_FACES {
+                assert!(CRAFT_FONTS.iter().any(|f| f.family == *family && f.style == *style), "{family} {style}");
+            }
+            assert!(CRAFT_FONTS.iter().any(|f| f.family == "Noto Sans Devanagari" && f.scripts.contains(&"Deva")));
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            for (family, style) in CRAFT_WASM_SERVED_FACES {
+                assert!(SERVED_FONTS.iter().any(|f| f.family == *family && f.style == *style), "{family} {style}");
+            }
+            assert!(SERVED_FONTS.iter().any(|f| f.family == "Noto Sans Devanagari" && f.scripts.contains(&"Deva")));
+        }
+        for font in CRAFT_FONTS {
+            let expected = served_faces_rules::is_served_face(font.family, font.style, font.scripts);
+            let actual = CRAFT_WASM_SERVED_FACES.contains(&(font.family, font.style));
+            assert_eq!(actual, expected, "{} {}", font.family, font.style);
+        }
     }
 }
 
@@ -407,6 +433,101 @@ fn push(db: &mut Db, info: FaceInfo) -> FaceId {
     id
 }
 
+static GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Monotonic counter incremented whenever new font faces are added to the database.
+/// Layout and raster caches include this in their keys so newly registered fonts take effect.
+pub fn generation() -> u64 {
+    GENERATION.load(std::sync::atomic::Ordering::Acquire)
+}
+
+/// Callback invoked when [`fallback_for`] finds no registered face covering a character.
+type MissingCharHook = Box<dyn Fn(char) + Send + Sync>;
+
+fn missing_char_hook() -> &'static OnceLock<MissingCharHook> {
+    static HOOK: OnceLock<MissingCharHook> = OnceLock::new();
+    &HOOK
+}
+
+/// Register a callback invoked when [`fallback_for`] finds no registered face covering a character
+/// (used by the web build to trigger on-demand downloads of served fallback fonts).
+pub fn set_missing_char_hook(hook: impl Fn(char) + Send + Sync + 'static) {
+    let _ = missing_char_hook().set(Box::new(hook));
+}
+
+/// Per-face retry state with exponential backoff for on-demand font fetches.
+/// Keeps requests deduplicated while in flight, suppresses re-fetching once loaded,
+/// and retries failed faces after `2s, 4s, 8s, ...` capped at `600s`.
+#[derive(Debug)]
+pub struct FetchRetry<K> {
+    states: std::collections::HashMap<K, FetchState>,
+}
+
+#[derive(Debug, Clone, Copy)]
+enum FetchState {
+    InFlight { attempts: u32 },
+    Loaded,
+    Failed { attempts: u32, retry_at: f64 },
+}
+
+impl<K> Default for FetchRetry<K> {
+    fn default() -> Self {
+        Self { states: std::collections::HashMap::new() }
+    }
+}
+
+impl<K: Eq + std::hash::Hash> FetchRetry<K> {
+    /// Initial retry delay after a failed fetch (seconds).
+    pub const RETRY_FIRST_SECS: f64 = 2.0;
+    /// Maximum retry delay after repeated failures (seconds).
+    pub const RETRY_MAX_SECS: f64 = 600.0;
+    const MAX_DOUBLINGS: u32 = 16;
+
+    /// Returns `true` and marks `key` as in flight if it should be fetched at time `now` (seconds).
+    /// Returns `false` if already in flight, already loaded, or waiting for its retry backoff.
+    pub fn begin(&mut self, key: K, now: f64) -> bool {
+        let attempts = match self.states.get(&key) {
+            Some(FetchState::InFlight { .. } | FetchState::Loaded) => return false,
+            Some(FetchState::Failed { retry_at, .. }) if now < *retry_at => return false,
+            Some(FetchState::Failed { attempts, .. }) => *attempts,
+            None => 0,
+        };
+        self.states.insert(key, FetchState::InFlight { attempts });
+        true
+    }
+
+    /// Mark `key` as successfully loaded so it is not requested again.
+    pub fn finish_ok(&mut self, key: K) {
+        self.states.insert(key, FetchState::Loaded);
+    }
+
+    /// Record a failed fetch for `key` at time `now` (seconds) and return the backoff delay before
+    /// the next retry is allowed.
+    pub fn finish_err(&mut self, key: K, now: f64) -> f64 {
+        let prev = match self.states.get(&key) {
+            Some(FetchState::InFlight { attempts } | FetchState::Failed { attempts, .. }) => *attempts,
+            _ => 0,
+        };
+        let attempts = prev.saturating_add(1);
+        let exp = i32::try_from(attempts.saturating_sub(1).min(Self::MAX_DOUBLINGS)).unwrap_or(0);
+        let delay = (Self::RETRY_FIRST_SECS * 2f64.powi(exp)).min(Self::RETRY_MAX_SECS);
+        self.states.insert(key, FetchState::Failed { attempts, retry_at: now + delay });
+        delay
+    }
+}
+
+/// Whether any face in the font file bytes covers every character of `text`.
+pub fn bytes_cover_text(bytes: &[u8], text: &str) -> bool {
+    for index in 0..64u32 {
+        let Ok(font) = FontRef::from_index(bytes, index) else { break };
+        let charmap = font.charmap();
+        if text.chars().all(|c| charmap.map(c).is_some_and(|g| g.to_u32() != 0)) {
+            return true;
+        }
+    }
+    false
+}
+
 /// Add faces from a source (skipping family+style pairs already present). Returns how many were
 /// added.
 pub fn add_source(src: &dyn FontSource) -> usize {
@@ -420,6 +541,9 @@ pub fn add_source(src: &dyn FontSource) -> usize {
             n += 1;
         }
     }
+    if n > 0 {
+        GENERATION.fetch_add(1, std::sync::atomic::Ordering::Release);
+    }
     n
 }
 
@@ -428,7 +552,11 @@ pub fn add_font_data(data: Vec<u8>) -> Vec<FaceId> {
     let data = Arc::new(data);
     let names = read_faces_bytes(&data);
     let mut d = db().write().unwrap_or_else(PoisonError::into_inner);
-    names.into_iter().map(|n| push(&mut d, info_from(n, FaceData::Shared(data.clone()), "user"))).collect()
+    let ids: Vec<FaceId> = names.into_iter().map(|n| push(&mut d, info_from(n, FaceData::Shared(data.clone()), "user"))).collect();
+    if !ids.is_empty() {
+        GENERATION.fetch_add(1, std::sync::atomic::Ordering::Release);
+    }
+    ids
 }
 
 /// Scan the system font folders once (native only; a no-op on wasm). Returns the number of faces
@@ -592,6 +720,9 @@ pub fn fallback_for(c: char, prefer: FaceId) -> FaceId {
             return f.id;
         }
     }
+    if let Some(hook) = missing_char_hook().get() {
+        hook(c);
+    }
     prefer
 }
 
@@ -733,5 +864,69 @@ mod tests {
         assert!(f.data().is_some());
         assert!(f.bytes.get().is_some());
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn fetch_retry_deduplicates_in_flight_and_backs_off_after_failure() {
+        let mut retry = FetchRetry::default();
+        let hindi = "fonts/ui/noto-sans-devanagari/NotoSansDevanagari-Regular.ttf";
+        let thai = "fonts/ui/noto-sans-thai/NotoSansThai.ttf";
+
+        // Deduplicated while in flight.
+        assert!(retry.begin(hindi, 0.0));
+        assert!(!retry.begin(hindi, 0.5));
+        assert!(retry.begin(thai, 0.5));
+        assert!(!retry.begin(thai, 0.6));
+
+        // First failure waits 2s before retry.
+        assert_eq!(retry.finish_err(hindi, 1.0), 2.0);
+        assert!(!retry.begin(hindi, 2.9));
+        assert!(retry.begin(hindi, 3.0));
+        assert!(!retry.begin(hindi, 3.1));
+
+        // Recovery succeeds and prevents further fetches.
+        retry.finish_ok(hindi);
+        assert!(!retry.begin(hindi, 100.0));
+
+        // Thai backs off cleanly (2s, 4s, ... capped at 600s) then recovers.
+        assert_eq!(retry.finish_err(thai, 1.0), 2.0);
+        assert!(!retry.begin(thai, 2.5));
+        assert!(retry.begin(thai, 3.0));
+        assert_eq!(retry.finish_err(thai, 3.0), 4.0);
+        assert!(!retry.begin(thai, 6.9));
+        assert!(retry.begin(thai, 7.0));
+        retry.finish_ok(thai);
+        assert!(!retry.begin(thai, 1000.0));
+    }
+
+    #[test]
+    fn adding_a_font_source_bumps_generation_and_invalidates_layout_cache() {
+        let before = generation();
+        let style = crate::TextStyle { family: "Inter".into(), size: 24.0, ..Default::default() };
+        let para = crate::ParagraphStyle::default();
+        let first = crate::layout("नमस्ते दुनिया", &style, &para);
+
+        // Register a unique face name so `add_source` adds an entry and bumps `generation()`.
+        let unique = format!("TestGenBump-{}", std::process::id());
+        struct OneFace(String);
+        impl FontSource for OneFace {
+            fn faces(&self) -> Vec<FaceInfo> {
+                vec![FaceInfo {
+                    family: self.0.clone(),
+                    style: "Regular".into(),
+                    weight: 400,
+                    italic: false,
+                    index: 0,
+                    data: FaceData::Static(INTER_REGULAR),
+                    origin: "test",
+                }]
+            }
+        }
+        assert_eq!(add_source(&OneFace(unique)), 1);
+        assert!(generation() > before, "expected generation to bump after add_source");
+
+        // The unchanged text produces a fresh Arc<Layout> instead of reusing the pre-registration entry.
+        let second = crate::layout("नमस्ते दुनिया", &style, &para);
+        assert!(!Arc::ptr_eq(&first, &second), "expected layout cache miss after font registration");
     }
 }

@@ -44,7 +44,7 @@ impl Out {
             return Ok(Out::File(std::io::BufWriter::new(file)));
         }
         let f = std::fs::OpenOptions::new()
-            .read(settings.format.is_mp4_with(settings.multiplexer))
+            .read(settings.format.is_mp4_with(settings.effective_multiplexer()))
             .write(true)
             .create(true)
             .truncate(true)

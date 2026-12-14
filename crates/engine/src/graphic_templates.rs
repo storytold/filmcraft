@@ -330,24 +330,18 @@ fn set_controls(s: &mut Session, clip: ClipId, values: &serde_json::Map<String, 
     Ok(n)
 }
 
-/// Keep only the first of the undo steps made since `before`, under `label`.
-fn fold_undo(s: &mut Session, before: usize, label: &str) {
-    if s.history.undo.len() > before + 1 {
-        s.history.undo.truncate(before + 1);
-    }
-    if let Some(e) = s.history.undo.get_mut(before) {
-        e.0 = label.to_string();
-    }
+fn apply_template(s: &mut Session, p: &Value) -> Result<Value> {
+    // a value may be wrong after the template was placed
+    s.one_undo_step_or_none("Apply Graphics Template", |s| place_template(s, p))
 }
 
-fn apply_template(s: &mut Session, p: &Value) -> Result<Value> {
+fn place_template(s: &mut Session, p: &Value) -> Result<Value> {
     let key = str_p(p, "template").or_else(|| str_p(p, "id")).or_else(|| str_p(p, "name")).ok_or_else(|| bad("graphics.template.apply", "need `template`"))?;
     let entry = find_template(s, key)?;
     let t = entry.template;
     register_fonts(&t);
     let (w, h) = s.active_sequence().map(|q| (q.settings.width, q.settings.height)).ok_or(EngineError::NoSequence)?;
     let (layers, meta) = t.instantiate((w, h));
-    let before = s.history.undo.len();
     let dur = t.duration;
     let clip = place_video_clip(s, "graphics.template.apply", &t.name, p, "Apply Graphics Template", layers, move |pr, (w, h, rate)| {
         let src = crate::graphics::graphic_source(pr, w, h, rate);
@@ -360,15 +354,8 @@ fn apply_template(s: &mut Session, p: &Value) -> Result<Value> {
         Ok(())
     })?;
     if let Some(vals) = p.get("values").and_then(Value::as_object) {
-        let vals = vals.clone();
-        if let Err(e) = set_controls(s, clip, &vals, None) {
-            // undo the whole apply
-            fold_undo(s, before, "Apply Graphics Template");
-            let _ = s.execute("edit.undo", json!({}));
-            return Err(e);
-        }
+        set_controls(s, clip, vals, None)?;
     }
-    fold_undo(s, before, "Apply Graphics Template");
     s.state.graphic_layers.clear();
     Ok(json!({"clip": clip.0, "template": t.id, "name": t.name, "controls": t.controls.iter().map(control_json).collect::<Vec<_>>()}))
 }
@@ -550,7 +537,8 @@ fn export_template(s: &mut Session, p: &Value) -> Result<Value> {
     // the clip's layers keep the uids the template refers to
     if base_uids.contains(&0) {
         let uids: Vec<u64> = t.layers.iter().map(layer_uid).collect();
-        let before = s.history.undo.len();
+        // bookkeeping, not an edit the user undoes: it leaves no step, and a full history loses none to it
+        let (steps, limit) = (s.history.undo.len(), std::mem::replace(&mut s.history.limit, usize::MAX));
         let _ = s.edit_sequence("Export Graphics Template", move |q, _, _| {
             let (_, it) = q.find_item_mut(clip).ok_or(filmcraft_edit::EditError::NoItem(clip))?;
             for (ei, uid) in layer_indices(&it.effects).into_iter().zip(uids) {
@@ -558,10 +546,8 @@ fn export_template(s: &mut Session, p: &Value) -> Result<Value> {
             }
             Ok(())
         });
-        // bookkeeping, not an edit the user undoes
-        if s.history.undo.len() > before {
-            s.history.undo.pop();
-        }
+        s.history.limit = limit;
+        s.history.undo.truncate(steps);
     }
     Ok(json!({"path": path, "id": t.id, "name": t.name, "controls": t.controls.iter().map(control_json).collect::<Vec<_>>(), "fonts": t.resources.fonts.len()}))
 }
@@ -946,6 +932,10 @@ fn caption_runs(text: &str) -> (String, Vec<filmcraft_project::StyleRun>) {
 }
 
 fn upgrade_caption(s: &mut Session, p: &Value) -> Result<Value> {
+    s.one_undo_step("Upgrade Caption to Graphic", |s| upgrade_captions(s, p))
+}
+
+fn upgrade_captions(s: &mut Session, p: &Value) -> Result<Value> {
     let seq = s.active_sequence().ok_or(EngineError::NoSequence)?;
     let (w, h) = (seq.settings.width, seq.settings.height);
     let ids: Vec<ClipId> = match p.get("captions").and_then(Value::as_array) {
@@ -968,7 +958,6 @@ fn upgrade_caption(s: &mut Session, p: &Value) -> Result<Value> {
     if jobs.is_empty() {
         return Err(bad("graphics.upgradeCaption", "no such captions"));
     }
-    let before = s.history.undo.len();
     let mut clips = Vec::new();
     for (c, st) in &jobs {
         let k = h as f64 / 1080.0;
@@ -1026,7 +1015,6 @@ fn upgrade_caption(s: &mut Session, p: &Value) -> Result<Value> {
         st.caption_selection.clear();
         Ok(())
     })?;
-    fold_undo(s, before, "Upgrade Caption to Graphic");
     Ok(json!({"clips": clips, "upgraded": jobs.len()}))
 }
 
@@ -1053,9 +1041,11 @@ fn upgrade_to_source(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"clip": clip.0, "item": item.0}))
 }
 
-/// After a `graphics.*` command: copy an edited instance of a source graphic to the shared
-/// layers and every other instance (in the same undo step).
-pub fn sync_source_graphics(s: &mut Session) {
+/// After an edit command: copy the edited instance of a source graphic to the shared layers and
+/// every other instance (in the same undo step). `edited` is the clip the command touched, when
+/// it names one: another instance that already differs from the master must not be mistaken for
+/// it, and the edited clip already holds the new layers in place.
+pub fn sync_source_graphics(s: &mut Session, edited: Option<ClipId>) {
     if s.project.source_graphics.is_empty() {
         return;
     }
@@ -1064,22 +1054,36 @@ pub fn sync_source_graphics(s: &mut Session) {
     for item in items {
         let master = p.source_graphics[&item].clone();
         let layers_of = |t: &TrackItem| t.effects.iter().filter(|e| graphic::is_layer(e)).cloned().collect::<Vec<_>>();
-        // the first instance that differs from the master is the edited one
+        let differs = |t: &TrackItem| layers_of(t) != master.layers || t.graphic.as_deref().cloned() != master.meta;
+        let snapshot = |t: &TrackItem| SourceGraphic { layers: layers_of(t), meta: t.graphic.as_deref().cloned() };
         let mut changed: Option<SourceGraphic> = None;
-        for q in p.sequences() {
-            if let ItemKind::Sequence(sq) = &q.kind {
-                for tr in &sq.video_tracks {
-                    for t in tr.items.iter().filter(|t| t.item == item) {
-                        let l = layers_of(t);
-                        let m = t.graphic.as_deref().cloned();
-                        if l != master.layers || m != master.meta {
-                            changed = Some(SourceGraphic { layers: l, meta: m });
+        if let Some(clip) = edited {
+            // the clip the command named decides the new layers, even when another instance
+            // differs from the master for an unrelated, earlier edit. One that matches the master
+            // wasn't edited (the command may only have selected it): the others keep their own.
+            if let Some(t) = p.sequences().find_map(|q| match &q.kind {
+                ItemKind::Sequence(sq) => sq.find_item(clip).map(|(_, t)| t),
+                _ => None,
+            }) && t.item == item
+                && differs(t)
+            {
+                changed = Some(snapshot(t));
+            }
+        } else {
+            // no clip named: the first instance that differs from the master is the edited one
+            for q in p.sequences() {
+                if let ItemKind::Sequence(sq) = &q.kind {
+                    for tr in &sq.video_tracks {
+                        for t in tr.items.iter().filter(|t| t.item == item) {
+                            if differs(t) {
+                                changed = Some(snapshot(t));
+                            }
                         }
                     }
                 }
-            }
-            if changed.is_some() {
-                break;
+                if changed.is_some() {
+                    break;
+                }
             }
         }
         let Some(new) = changed else { continue };
@@ -1088,6 +1092,11 @@ pub fn sync_source_graphics(s: &mut Session) {
             if let Some(sq) = p.sequence_mut(id) {
                 for tr in &mut sq.video_tracks {
                     for t in tr.items.iter_mut().filter(|t| t.item == item) {
+                        // the edited clip already has these layers where the command put them;
+                        // rebuilding would move the effects that sit after them
+                        if edited == Some(t.id) {
+                            continue;
+                        }
                         let mut fx: Vec<EffectInstance> = t.effects.iter().filter(|e| !graphic::is_layer(e)).cloned().collect();
                         let at = fx.iter().position(|e| !e.def().is_some_and(|d| d.intrinsic)).unwrap_or(fx.len());
                         for (k, l) in new.layers.iter().enumerate() {
@@ -1287,10 +1296,8 @@ pub fn commands() -> Vec<CommandSpec> {
                 }
                 // a drag's values fold into one step; a standalone change is its own
                 let merge = gesture_merge(s, p, "graphics.template.set", clip);
-                let before = s.history.undo.len();
-                let n = set_controls(s, clip, &vals, merge.as_deref());
-                fold_undo(s, before, "Change Template Property");
-                Ok(json!({"clip": clip.0, "set": n?}))
+                let n = s.one_undo_step("Change Template Property", |s| set_controls(s, clip, &vals, merge.as_deref()))?;
+                Ok(json!({"clip": clip.0, "set": n}))
             },
         ),
         query("graphics.template.controls", "List Template Properties", r#"{"clip":id?}"#, template_controls),

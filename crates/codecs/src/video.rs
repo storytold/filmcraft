@@ -58,22 +58,27 @@ pub trait VideoDecoder: Send {
 /// workers already decode different files in parallel.
 const BACKGROUND_H264_THREADS: usize = 2;
 
-/// NAL unit headers of a length-prefixed (avcC / hvcC) sample: the first two bytes of each unit.
-fn nal_headers(sample: &[u8], length_size: usize) -> impl Iterator<Item = (u8, u8)> + '_ {
-    let mut pos = 0usize;
+/// The NAL units of a length-prefixed (avcC / hvcC) sample one at a time, empty ones too, up to the
+/// first that is cut short. For looking something up: [`filmcraft_bitstream::length_prefixed_nals`],
+/// which the decoders need, lists all of them first, and the list of a damaged sample's empty units
+/// is many times the sample's size.
+pub(crate) fn nals(sample: &[u8], length_size: usize) -> impl Iterator<Item = &[u8]> {
+    let mut rest = sample;
     std::iter::from_fn(move || {
-        if length_size == 0 || length_size > 4 || pos + length_size > sample.len() {
+        if !(1..=4).contains(&length_size) {
             return None;
         }
-        let len = sample[pos..pos + length_size].iter().fold(0usize, |a, &b| (a << 8) | b as usize);
-        pos += length_size;
-        if len == 0 || pos + len > sample.len() {
-            return None;
-        }
-        let h = (sample[pos], if len > 1 { sample[pos + 1] } else { 0 });
-        pos += len;
-        Some(h)
+        let (prefix, after) = rest.split_at_checked(length_size)?;
+        let (nal, next) = after.split_at_checked(prefix.iter().fold(0usize, |a, &b| (a << 8) | usize::from(b)))?;
+        rest = next;
+        Some(nal)
     })
+}
+
+/// NAL unit headers of a length-prefixed (avcC / hvcC) sample: the first two bytes of each unit, up
+/// to the first empty one.
+fn nal_headers(sample: &[u8], length_size: usize) -> impl Iterator<Item = (u8, u8)> + '_ {
+    nals(sample, length_size).map_while(|n| Some((*n.first()?, n.get(1).copied().unwrap_or(0))))
 }
 
 /// H.264 (7.4.1): every coded slice (NAL types 1-5) of the access unit has nal_ref_idc 0.
@@ -148,7 +153,7 @@ pub fn vui_color(width: u32, height: u32, primaries: u8, matrix: u8, transfer: u
     if let Some(p) = primaries_from_code(primaries) {
         color.primaries = p;
     }
-    if let Some(m) = filmcraft_color::Matrix::from_code(matrix) {
+    if let Some(m) = crate::stream_color::matrix_from_code(matrix) {
         color.matrix = m;
     }
     if let Some(t) = filmcraft_color::Transfer::from_code(transfer) {
@@ -508,15 +513,8 @@ pub struct Vp9Decoder {
 
 /// Colour primaries from an ISO/IEC 23091-2 code.
 pub(crate) fn primaries_from_code(c: u8) -> Option<filmcraft_color::Primaries> {
-    use filmcraft_color::Primaries;
-    match c {
-        1 => Some(Primaries::Bt709),
-        5 => Some(Primaries::Bt601_625),
-        6 => Some(Primaries::Bt601_525),
-        9 => Some(Primaries::Bt2020),
-        12 => Some(Primaries::P3D65),
-        _ => None,
-    }
+    // FilmCraft has historically let the next source supply primaries for code 7.
+    if c == 7 { None } else { filmcraft_color::Primaries::from_code(c) }
 }
 
 impl Vp9Decoder {
@@ -777,12 +775,17 @@ impl VideoDecoder for ProResDecoder {
             craft_video::prores::ChromaFormat::Yuv422 => filmcraft_frame::Chroma::C422,
             craft_video::prores::ChromaFormat::Yuv444 => filmcraft_frame::Chroma::C444,
         };
-        let mut color = filmcraft_color::ColorInfo::REC709;
-        if let Some(m) = filmcraft_color::Matrix::from_code(f.color.matrix) {
+        // A header that leaves the matrix unspecified gets the one the stream info assumes for
+        // the frame's size (BT.601 for SD), as H.264, HEVC, MPEG-2 and APV frames do.
+        let mut color = filmcraft_color::ColorInfo { matrix: filmcraft_frame::default_matrix(f.width, f.height), ..filmcraft_color::ColorInfo::REC709 };
+        if let Some(m) = crate::stream_color::matrix_from_code(f.color.matrix) {
             color.matrix = m;
         }
         if let Some(t) = filmcraft_color::Transfer::from_code(f.color.transfer) {
             color.transfer = t;
+        }
+        if let Some(p) = primaries_from_code(f.color.primaries) {
+            color.primaries = p;
         }
         let frame = VideoFrame {
             width: f.width,
@@ -829,7 +832,7 @@ pub fn apv_to_video_frame(f: craft_video::apv::Frame) -> VideoFrame {
         }
     };
     let mut color = filmcraft_color::ColorInfo { matrix: filmcraft_frame::default_matrix(f.width, f.height), ..filmcraft_color::ColorInfo::REC709 };
-    if let Some(m) = filmcraft_color::Matrix::from_code(f.color.matrix) {
+    if let Some(m) = crate::stream_color::matrix_from_code(f.color.matrix) {
         color.matrix = m;
     }
     if let Some(t) = filmcraft_color::Transfer::from_code(f.color.transfer) {
@@ -995,7 +998,7 @@ pub fn mpeg2_to_video_frame(p: craft_video::mpeg2::Picture) -> VideoFrame {
         color.primaries = if info.height == 576 || info.height == 608 { filmcraft_color::Primaries::Bt601_625 } else { filmcraft_color::Primaries::Bt601_525 };
     }
     if let Some((prim, transfer, matrix)) = info.colour {
-        if let Some(m) = filmcraft_color::Matrix::from_code(matrix) {
+        if let Some(m) = crate::stream_color::matrix_from_code(matrix) {
             color.matrix = m;
         }
         if let Some(t) = filmcraft_color::Transfer::from_code(transfer) {
@@ -1327,6 +1330,61 @@ mod prores_resource_tests {
         // 1,120,000,000 bytes is beyond the old ceiling and must fail before allocation.
         let too_large = header(14_000, 10_000);
         assert!(matches!(decode_prores_frame(&too_large), Err(craft_video::prores::Error::Invalid("frame dimensions exceed the decoder memory limit"))));
+    }
+}
+
+#[cfg(test)]
+mod prores_color_tests {
+    use super::*;
+    use filmcraft_color::Matrix;
+
+    /// One black ProRes 422 HQ frame of `w`×`h` whose header signals the matrix `matrix` (ITU-T
+    /// H.273 code point; 2 is unspecified) and leaves primaries and transfer unspecified.
+    fn frame(w: u32, h: u32, matrix: u8) -> Vec<u8> {
+        frame_with(w, h, craft_video::prores::ColorInfo { primaries: 2, transfer: 2, matrix })
+    }
+
+    /// One black ProRes 422 HQ frame of `w`×`h` whose header signals `color`.
+    fn frame_with(w: u32, h: u32, color: craft_video::prores::ColorInfo) -> Vec<u8> {
+        use craft_video::prores::{ChromaFormat, Encoder, EncoderConfig, Frame, Profile};
+        let picture = Frame::new(w, h, ChromaFormat::Yuv422, 10, false).expect("valid ProRes test frame");
+        let mut cfg = EncoderConfig::new(Profile::Hq, w, h);
+        cfg.color = color;
+        Encoder::with_config(cfg).encode(&picture).expect("encode")
+    }
+
+    /// The primaries a frame header states reach the frame (#5882): without a container colour
+    /// tag they are all the renderer has to tell BT.2020 or P3 D65 SDR from Rec. 709.
+    #[test]
+    fn stated_primaries_are_kept() {
+        use craft_video::prores::ColorInfo;
+        use filmcraft_color::Primaries;
+        for (primaries, want) in [(9, Primaries::Bt2020), (12, Primaries::P3D65), (1, Primaries::Bt709), (2, Primaries::Bt709)] {
+            let decoded = ProResDecoder.decode(&frame_with(1280, 720, ColorInfo { primaries, transfer: 1, matrix: 1 }), 0).expect("decode");
+            let color = decoded.first().map(|d| d.frame.color).expect("one frame");
+            assert_eq!(color.primaries, want, "primaries code {primaries}");
+        }
+    }
+
+    /// A frame header that leaves the matrix unspecified (ffmpeg's `prores_ks` without colour
+    /// options) gets the matrix the stream info assumes for the frame's size, so an SD frame is
+    /// BT.601 like its stream (#5709). A matrix the header states is kept at any size.
+    #[test]
+    fn unspecified_matrix_follows_the_frame_size() {
+        for (w, h, code, want) in [
+            (720, 480, 2, Matrix::Bt601),
+            (720, 576, 2, Matrix::Bt601),
+            (1280, 720, 2, Matrix::Bt709),
+            (720, 480, 1, Matrix::Bt709),
+            (1280, 720, 6, Matrix::Bt601),
+        ] {
+            let decoded = ProResDecoder.decode(&frame(w, h, code), 0).expect("decode");
+            let color = decoded.first().map(|d| d.frame.color).expect("one frame");
+            assert_eq!(color.matrix, want, "{w}x{h}, matrix code {code}");
+            if code == 2 {
+                assert_eq!(color.matrix, crate::stream_color::resolve(w, h, &[]).matrix, "{w}x{h}: the frame agrees with the stream info");
+            }
+        }
     }
 }
 

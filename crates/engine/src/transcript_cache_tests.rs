@@ -242,6 +242,70 @@ fn a_transcript_made_from_proxy_audio_is_not_cached() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A stale proxy is not read: the monitors and this whole-item mix read the original again. So a
+/// transcript made with proxies on while the proxy is stale is the file's own audio: unlike a
+/// current proxy's ([`a_transcript_made_from_proxy_audio_is_not_cached`]) it may be cached under
+/// the file's identity and reused.
+#[test]
+fn a_transcript_made_while_a_proxy_is_stale_is_cached() {
+    use filmcraft_media::DemoScene;
+    let dir = tmp_dir("transcript-cache-stale-proxy");
+    let cache = dir.join("cache");
+    let original = dir.join("a.mov");
+    crate::media_test_util::make_movie(&original, DemoScene::Aurora, 64, 36, 48);
+    let proxy = dir.join("a-proxy.mov");
+    crate::media_test_util::make_movie(&proxy, DemoScene::Plasma, 32, 18, 48);
+    let replacement = dir.join("b.mov");
+    crate::media_test_util::make_movie(&replacement, DemoScene::CityNight, 48, 28, 48);
+    let (mut s, rec) = project(&cache, "whisper-base");
+    let item = import(&mut s, &original.to_string_lossy());
+    s.execute("media.refreshChanged", json!({})).unwrap();
+    s.execute("media.attachProxies", json!({"item": item.0, "path": proxy.to_string_lossy()})).unwrap();
+    s.execute("media.toggleProxies", json!({"enabled": true})).unwrap();
+    // The original is replaced on disk and read again: the proxy is stale and stands down.
+    std::fs::copy(&replacement, &original).unwrap();
+    assert_eq!(s.execute("media.refreshChanged", json!({})).unwrap()["refreshed"], json!([item.0]));
+    assert!(s.execute("media.status", json!({"item": item.0})).unwrap()[0]["proxy"]["stale"].as_bool().unwrap(), "the proxy is stale");
+    let r = generate(&mut s, item, json!({}));
+    assert_eq!((rec.runs.load(Ordering::SeqCst), r["cached"].clone()), (1, json!([])), "transcribed once, from the file it reads now");
+    assert_eq!(entries(&cache).len(), 1, "the original's own audio may fill the cache");
+    let r = generate(&mut s, item, json!({}));
+    assert_eq!((rec.runs.load(Ordering::SeqCst), r["cached"].clone()), (1, json!([item.0])), "the cached transcript is reused while the proxy stays stale");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A file written over by one that won't open, behind an item with a proxy: the proxy is stale and
+/// the item reads the source the project opened on the old file, so the new bytes it reads through
+/// that file's index are cached under no identity
+/// ([`a_changed_file_is_cached_only_once_the_project_reopens_it`] on the watcher's other path).
+#[test]
+fn a_file_replaced_by_one_that_wont_open_is_not_cached_from_the_old_decoder() {
+    use filmcraft_media::DemoScene;
+    let dir = tmp_dir("transcript-cache-unreadable-replacement");
+    let cache = dir.join("cache");
+    let original = dir.join("a.mov");
+    crate::media_test_util::make_movie(&original, DemoScene::Aurora, 64, 36, 48);
+    let proxy = dir.join("a-proxy.mov");
+    crate::media_test_util::make_movie(&proxy, DemoScene::Plasma, 32, 18, 48);
+    let (mut s, _) = project(&cache, "whisper-base");
+    let item = import(&mut s, &original.to_string_lossy());
+    s.execute("media.refreshChanged", json!({})).unwrap();
+    s.execute("media.attachProxies", json!({"item": item.0, "path": proxy.to_string_lossy()})).unwrap();
+    // The same bytes with the movie's index box renamed to a free box: it no longer opens, and the
+    // samples sit where the decoder opened on the old file looks for them.
+    let mut bytes = std::fs::read(&original).unwrap();
+    let at = bytes.windows(4).position(|w| w == b"moov").unwrap();
+    bytes[at..at + 4].copy_from_slice(b"free");
+    std::fs::write(&original, &bytes).unwrap();
+    let later = std::time::SystemTime::now() + std::time::Duration::from_secs(2);
+    std::fs::File::options().write(true).open(&original).unwrap().set_modified(later).unwrap();
+    assert_eq!(s.execute("media.refreshChanged", json!({})).unwrap()["refreshed"], json!([]), "the file won't open");
+    assert!(s.execute("media.status", json!({"item": item.0})).unwrap()[0]["proxy"]["stale"].as_bool().unwrap(), "the proxy is stale");
+    let _ = s.execute("transcript.generate", json!({"items": [item.0]}));
+    assert!(entries(&cache).is_empty(), "cached under an identity the audio did not come from");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A file that went missing while the project used it plays the offline slate's silence until the
 /// item is refreshed, even once the file is back. A transcript of that silence is kept in the
 /// project, never stored under the file's identity for other projects to reuse.
