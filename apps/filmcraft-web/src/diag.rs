@@ -2,12 +2,41 @@
 //! emitted diagnostics: a message names the operation (and an offset where it helps) and a bounded
 //! error category. No browser types, so `tests/it/diag.rs` runs them natively.
 
-/// A JS error's `name` when it is a short identifier ending in `Error` (a `DOMException` name such
-/// as `QuotaExceededError`, or a built-in such as `TypeError`), else a fixed label.
+/// The error categories the logged browser operations (Blob creation, OPFS, WebCodecs, canvas
+/// readback) reject with: JavaScript's built-in error types and the standard `DOMException` names.
+const KNOWN_ERRORS: &[&str] = &[
+    // JavaScript built-ins
+    "Error",
+    "TypeError",
+    "RangeError",
+    "SyntaxError",
+    "ReferenceError",
+    // DOMException names
+    "AbortError",
+    "DataError",
+    "EncodingError",
+    "IndexSizeError",
+    "InvalidModificationError",
+    "InvalidStateError",
+    "NoModificationAllowedError",
+    "NotAllowedError",
+    "NotFoundError",
+    "NotReadableError",
+    "NotSupportedError",
+    "OperationError",
+    "QuotaExceededError",
+    "SecurityError",
+    "TimeoutError",
+    "TypeMismatchError",
+    "UnknownError",
+];
+
+/// A JS error's `name` when it is one of the standard categories in [`KNOWN_ERRORS`], else a fixed
+/// label: a custom name is never echoed, however harmless it looks.
 pub fn bounded_label(name: Option<&str>) -> &str {
     match name {
-        Some(n) if n.len() <= 48 && n.ends_with("Error") && n.chars().all(|c| c.is_ascii_alphanumeric()) => n,
-        _ => "unknown",
+        Some(n) => KNOWN_ERRORS.iter().copied().find(|k| *k == n).unwrap_or("unknown"),
+        None => "unknown",
     }
 }
 

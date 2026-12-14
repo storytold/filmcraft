@@ -13,6 +13,13 @@ fn error_labels_are_bounded() {
     assert_eq!(bounded_label(Some("/files/holiday.mp4")), "unknown");
     assert_eq!(bounded_label(Some(&"A".repeat(100))), "unknown");
     assert_eq!(bounded_label(None), "unknown");
+    // only the standard categories are named; an identifier-like custom name is not
+    for name in ["NotFoundError", "InvalidStateError", "NotSupportedError", "TypeError", "RangeError", "Error"] {
+        assert_eq!(bounded_label(Some(name)), name);
+    }
+    for name in ["WidgetError", "PreviewTileError", "notfounderror", "MyCustomFailure"] {
+        assert_eq!(bounded_label(Some(name)), "unknown", "{name}");
+    }
 }
 
 /// The blob's file keeps the user's name (picks, drops and Locate register `File.name()`); what
