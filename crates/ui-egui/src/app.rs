@@ -491,6 +491,8 @@ impl FilmcraftApp {
             self.ui_error = Some(craft::platform::logs::crash::take_last().or(raised).unwrap_or_else(|| "unknown error".into()));
             self.playback.playing = false;
         }
+        let displayed = self.gpu.as_ref().filter(|g| !g.broken.load(std::sync::atomic::Ordering::Relaxed)).and_then(|g| g.last_key);
+        self.frames.finish_plan_pass(displayed);
         // Leaving Lined Script leaves Help's practice; its session goes once no example shows in Source either.
         if !ctx.will_discard() {
             if !self.ui.script.shown_in(ctx.cumulative_pass_nr()) {
