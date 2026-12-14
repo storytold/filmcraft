@@ -215,13 +215,15 @@ pub fn shows_media(project: &Project, item: &TrackItem) -> bool {
 /// Motion Adaptive also reads the frames before and after `time` from the same source.
 pub fn fetch_unturned(src: &SharedSource, time: Tick, want: f32, stage: Option<&Stage>) -> MediaResult<(Arc<VideoFrame>, u8)> {
     let Some(stage) = stage else { return src.video_frame_unturned(FrameRequest { time, scale: want }) };
-    // all of the reads, the neighbours too: a turned neighbour would not fit the current frame
-    filmcraft_media::coded::read(|| {
+    let settings = stage.settings(Some(src.info()));
+    // the reads, the neighbours too (a turned neighbour would not fit the current frame); the work on
+    // the rows needs none of the read scope
+    let (cur, turns, prev, next) = filmcraft_media::coded::read(|| {
         let (cur, turns) = src.video_frame_unturned(FrameRequest { time, scale: 1.0 })?;
-        let settings = stage.settings(Some(src.info()));
         let (prev, next) = if settings.method == Method::MotionAdaptive { neighbours(src, time) } else { (None, None) };
-        Ok((Arc::new(deinterlace(&cur, prev.as_deref(), next.as_deref(), settings)), turns))
-    })
+        MediaResult::Ok((cur, turns, prev, next))
+    })?;
+    Ok((Arc::new(deinterlace(&cur, prev.as_deref(), next.as_deref(), settings)), turns))
 }
 
 /// [`fetch_unturned`] with the display rotation applied: the upright frame.
