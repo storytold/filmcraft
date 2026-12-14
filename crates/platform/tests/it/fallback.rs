@@ -72,6 +72,40 @@ impl VideoDecoder for Reloading {
     }
 }
 
+/// Like [`Reloading`], but after a flush it rejects the next sample outright (as
+/// Media Foundation does with a dependent picture after a drain, before reloading
+/// any headers): the hybrid falls back and must replay continuously, with no
+/// restart at the flush boundary.
+struct RejectingReload {
+    inner: Box<dyn VideoDecoder>,
+    reject_next: bool,
+}
+
+impl VideoDecoder for RejectingReload {
+    fn decode(&mut self, sample: &[u8], pts: i64) -> Result<Vec<DecodedFrame>> {
+        if self.reject_next {
+            self.reject_next = false;
+            return Err(filmcraft_codecs::CodecError::Decode("drained: restarts only at an IDR picture (test)".into()));
+        }
+        self.inner.decode(sample, pts)
+    }
+    fn flush(&mut self) -> Vec<DecodedFrame> {
+        self.reject_next = true;
+        let out = self.inner.flush();
+        self.inner.reset();
+        out
+    }
+    fn reset(&mut self) {
+        self.inner.reset();
+    }
+    fn flush_reloads_headers(&self) -> bool {
+        true
+    }
+    fn name(&self) -> &str {
+        "stand-in hardware"
+    }
+}
+
 fn hybrid(s: &Stream, fail_after: usize) -> HybridDecoder {
     let info = NalStreamInfo::from_entry(&s.entry).unwrap().unwrap();
     let inner = filmcraft_codecs::software_video_decoder(&s.entry).unwrap();
@@ -666,4 +700,53 @@ fn a_flush_reloading_headers_replays_with_the_configured_sets() {
     let (tail, rejected) = decode_lenient(reference_decoder.as_mut(), &crafted[k..=fail_at]);
     assert!(rejected.is_empty(), "the software decoder accepts the crafted stream: {rejected:?}");
     assert_same("flush replay with the configured sets", &out, &tail);
+}
+
+/// A backend that rejects the first sample after a reloading flush — before it
+/// reloads anything, as Media Foundation does with a dependent picture after a
+/// drain — never entered the new run, so the fallback replay must stay
+/// continuous: no marker, no decoder restart at the flush boundary.
+#[test]
+fn a_rejected_continuation_after_a_reloading_flush_replays_continuously() {
+    let ff = filmcraft_testkit::require_ffmpeg!();
+    let Some(path) = named(&ff, "hevc_main.mp4") else { return };
+    let s = read_stream(&path);
+    let info = NalStreamInfo::from_entry(&s.entry).unwrap().unwrap();
+    let pps = info.parameter_sets.iter().find(|n| info.nal_type(n[0]) == 34).expect("fixture PPS").clone();
+    let bumped = bump_init_qp(&pps).expect("fixture PPS init_qp can be raised");
+    let k = (1..s.samples.len()).find(|&i| s.sync[i]).expect("a second sync sample");
+    let mut entry2 = s.entry.clone();
+    if let filmcraft_isobmff::CodecConfig::Hevc(cfg) = &mut entry2.codec {
+        for array in &mut cfg.arrays {
+            if array.nal_type == 34 {
+                array.nalus = vec![bumped.clone()];
+            }
+        }
+    }
+    let info2 = NalStreamInfo::from_entry(&entry2).unwrap().unwrap();
+    let set_of = |ty: u8| info.parameter_sets.iter().find(|n| info.nal_type(n[0]) == ty).cloned().expect("fixture parameter set");
+    let mut crafted: Vec<(Vec<u8>, i64)> = s.samples.clone();
+    let mut first = strip_parameter_sets(&info, &s.samples[0].0);
+    for set in [&pps, &set_of(33), &set_of(32)] {
+        first = prepend_nal(&info, set, &first);
+    }
+    crafted[0].0 = first;
+    let end = (k + 4).min(s.samples.len());
+    let inner = filmcraft_codecs::software_video_decoder(&entry2).unwrap();
+    let mut d = HybridDecoder::new(Box::new(RejectingReload { inner, reject_next: false }), entry2.clone(), info2);
+    let mut out = Vec::new();
+    for (sample, pts) in &crafted[..k] {
+        out.extend(d.decode(sample, *pts).unwrap());
+    }
+    assert!(d.is_hardware(), "hardware before the flush");
+    out.extend(d.flush());
+    out.extend(d.decode(&crafted[k].0, crafted[k].1).unwrap());
+    assert!(!d.is_hardware(), "rejected continuation fell back");
+    for (sample, pts) in &crafted[k + 1..end] {
+        out.extend(d.decode(sample, *pts).unwrap());
+    }
+    out.extend(d.flush());
+    let (reference, rejected) = decode_lenient(filmcraft_codecs::software_video_decoder(&entry2).unwrap().as_mut(), &crafted[..end]);
+    assert!(rejected.is_empty(), "the software decoder accepts the crafted stream: {rejected:?}");
+    assert_same("continuous replay after a rejected continuation", &out, &reference);
 }
