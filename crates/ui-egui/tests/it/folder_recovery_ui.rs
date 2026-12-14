@@ -58,6 +58,13 @@ fn folder_recovery_ui_restores_a_copy_and_limits_do_not_delete_backups() {
     d.click("backupCleanup.cancel");
     assert!(d.app().session.jobs.is_empty());
     assert_eq!(std::fs::read(folder.join(ROOT)).unwrap(), manifest);
+    d.menu("project.previewCleanup");
+    d.wait_for("backupCleanup.confirm");
+    d.click("backupCleanup.confirm");
+    d.click("backupCleanup.ok");
+    d.wait_until("confirmed cleanup finishes", |d| d.app().session.jobs.iter().any(|j| j.progress.finished.load(std::sync::atomic::Ordering::Acquire)));
+    assert!(d.app().session.jobs.last().unwrap().result.lock().unwrap().as_ref().unwrap().is_ok());
+    assert_eq!(std::fs::read(folder.join(ROOT)).unwrap(), manifest);
     d.exec("file.open", json!({"path":path}));
     d.frames(3);
     d.click("openProject.dontSave");

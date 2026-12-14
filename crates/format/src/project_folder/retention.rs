@@ -413,6 +413,38 @@ pub(super) fn changed_bins(before: &Project, old: &Manifest, new: &Manifest) -> 
     bins
 }
 
+/// Count newly retired versions and unique records without changing the catalog.
+/// A confirmation covers only this exact plan.
+pub fn preview_cleanup(folder: &Path, expected: &str) -> io::Result<Option<(usize, usize, String)>> {
+    revisions::read_base(folder, expected)?;
+    let catalog = Catalog::read(folder)?;
+    let Some(plan) = Plan::new(folder, &catalog)? else { return Ok(None) };
+    if plan.head != expected {
+        return Err(invalid("project changed during preview"));
+    }
+    Ok(Some((plan.retiring, plan.garbage.len(), plan.token(&catalog)?)))
+}
+
+/// Apply a confirmed preview on a worker, refusing any changed deletion set.
+pub fn clean_up_confirmed(folder: &Path, token: &str, cancel: &std::sync::atomic::AtomicBool) -> io::Result<usize> {
+    clean_up_with(folder, Some((token, cancel)), |record| fs::remove_file(record))
+}
+
+/// Update the displayed policy only if neither the project nor its settings changed.
+pub fn configure_retention(folder: &Path, expected: &str, previous: RetentionPolicy, policy: RetentionPolicy) -> io::Result<()> {
+    let _guard = revisions::writer(folder)?;
+    revisions::read_base(folder, expected)?;
+    let mut catalog = Catalog::read(folder)?;
+    if catalog.policy != previous {
+        return Err(invalid("backup limits changed, reopen settings"));
+    }
+    if policy.max_bin_backups == 0 || policy.versions_per_bin == 0 {
+        return Err(invalid("keep at least one backup"));
+    }
+    catalog.policy = policy;
+    catalog.write(folder)
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::{FolderSnapshot, history, pack};
@@ -514,36 +546,4 @@ mod tests {
         let count = |bin: u64| made[&bin] - catalog.discounted[&bin];
         assert_eq!((count(1), count(2)), (2, 1), "nothing more is due");
     }
-}
-
-/// Count newly retired versions and unique records without changing the catalog.
-/// A confirmation covers only this exact plan.
-pub fn preview_cleanup(folder: &Path, expected: &str) -> io::Result<Option<(usize, usize, String)>> {
-    revisions::read_base(folder, expected)?;
-    let catalog = Catalog::read(folder)?;
-    let Some(plan) = Plan::new(folder, &catalog)? else { return Ok(None) };
-    if plan.head != expected {
-        return Err(invalid("project changed during preview"));
-    }
-    Ok(Some((plan.retiring, plan.garbage.len(), plan.token(&catalog)?)))
-}
-
-/// Apply a confirmed preview on a worker, refusing any changed deletion set.
-pub fn clean_up_confirmed(folder: &Path, token: &str, cancel: &std::sync::atomic::AtomicBool) -> io::Result<usize> {
-    clean_up_with(folder, Some((token, cancel)), |record| fs::remove_file(record))
-}
-
-/// Update the displayed policy only if neither the project nor its settings changed.
-pub fn configure_retention(folder: &Path, expected: &str, previous: RetentionPolicy, policy: RetentionPolicy) -> io::Result<()> {
-    let _guard = revisions::writer(folder)?;
-    revisions::read_base(folder, expected)?;
-    let mut catalog = Catalog::read(folder)?;
-    if catalog.policy != previous {
-        return Err(invalid("backup limits changed, reopen settings"));
-    }
-    if policy.max_bin_backups == 0 || policy.versions_per_bin == 0 {
-        return Err(invalid("keep at least one backup"));
-    }
-    catalog.policy = policy;
-    catalog.write(folder)
 }
