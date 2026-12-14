@@ -222,6 +222,9 @@ struct State {
     /// used the decoder since it was made: it is given up as soon as another background request
     /// is done, whatever the caches' recency.
     background: bool,
+    /// The chroma format the decoder outputs (YUV pictures), as the last decoded frame had it: a display
+    /// rotation widens 4:2:2 to 4:4:4, and [`GopCache::coded`] turns that back.
+    raw_chroma: Option<filmcraft_frame::Chroma>,
 }
 
 impl State {
@@ -715,6 +718,7 @@ impl GopCache {
                 last_used: Instant::now(),
                 pin: i64::MIN,
                 background: false,
+                raw_chroma: None,
             }),
             pool: pool.clone(),
         });
@@ -764,6 +768,9 @@ impl GopCache {
     /// Returns the stored picture as a request would take it, which the caller keeps even when
     /// the cache evicts it again to meet the budget.
     fn store(&self, st: &mut State, pts: i64, f: VideoFrame, draft: bool) -> Taken {
+        if let Some(chroma) = yuv_chroma(&f) {
+            st.raw_chroma = Some(chroma);
+        }
         if self.crop.is_none() && self.rotation == 0 {
             let frame = self.store_finished(st, pts, self.finish(f), draft);
             return Taken { pts, frame, raw: false };
@@ -969,6 +976,20 @@ impl GopCache {
         r
     }
 
+    /// `f`, a finished frame turned back, in the chroma format the decoder outputs: a quarter turn widened 4:2:2 to
+    /// 4:4:4 by repeating each chroma sample, so taking every second column back is exact. A neighbour that came raw
+    /// and this one then have one format, as a deinterlacer needs.
+    fn in_raw_chroma(&self, f: Arc<VideoFrame>) -> Arc<VideoFrame> {
+        use filmcraft_frame::Chroma;
+        if self.rotation.is_multiple_of(2) || yuv_chroma(&f) != Some(Chroma::C444) {
+            return f;
+        }
+        if self.shared.state.lock().unwrap_or_else(PoisonError::into_inner).raw_chroma != Some(Chroma::C422) {
+            return f;
+        }
+        Arc::new(narrowed_to_422(&f))
+    }
+
     /// `t`'s picture for [`filmcraft_media::coded`]: the container's clean aperture cut, its display rotation left to
     /// the caller. A raw frame is cropped only; a finished one (cropped and turned already, e.g. by an upright request
     /// before) is turned back, which is exact (4:2:2 turned a quarter came back as 4:4:4, its rows intact). Nothing is
@@ -979,13 +1000,13 @@ impl GopCache {
             match t.frame.cpu_pixels() {
                 Ok(f) => f,
                 // the recovered frame is a finished one
-                Err(err) => return self.recover_cpu(&t, s, target, &err).map(|f| back(&f)),
+                Err(err) => return self.recover_cpu(&t, s, target, &err).map(|f| self.in_raw_chroma(back(&f))),
             }
         } else {
             VideoFrame::clone(&t.frame)
         };
         if !t.raw {
-            return Ok(back(&cpu));
+            return Ok(self.in_raw_chroma(back(&cpu)));
         }
         Ok(Arc::new(match self.crop {
             Some(r) => cpu.cropped(r),
@@ -1231,6 +1252,37 @@ impl GopCache {
             (None, None) => Err(CodecError::Decode("frame not produced".into())),
         }
     }
+}
+
+/// The chroma format of a planar Y'CbCr frame.
+fn yuv_chroma(f: &VideoFrame) -> Option<filmcraft_frame::Chroma> {
+    match &f.data {
+        filmcraft_frame::PixelData::Yuv8 { chroma, .. } | filmcraft_frame::PixelData::Yuv16 { chroma, .. } => Some(*chroma),
+        _ => None,
+    }
+}
+
+/// The 4:4:4 frame `f` whose chroma repeats each sample over two columns, as 4:2:2.
+fn narrowed_to_422(f: &VideoFrame) -> VideoFrame {
+    use filmcraft_frame::{Chroma, PixelData};
+    let (w, h) = (f.width as usize, f.height as usize);
+    fn narrow<T: Copy>(p: &[T], w: usize, h: usize) -> Arc<Vec<T>> {
+        let cw = w.div_ceil(2);
+        Arc::new((0..h).flat_map(|y| (0..cw).map(move |x| p[y * w + 2 * x])).collect())
+    }
+    let data = match &f.data {
+        PixelData::Yuv8 { planes, alpha, .. } => {
+            PixelData::Yuv8 { planes: [planes[0].clone(), narrow(&planes[1], w, h), narrow(&planes[2], w, h)], chroma: Chroma::C422, alpha: alpha.clone() }
+        }
+        PixelData::Yuv16 { planes, bits, alpha, .. } => PixelData::Yuv16 {
+            planes: [planes[0].clone(), narrow(&planes[1], w, h), narrow(&planes[2], w, h)],
+            chroma: Chroma::C422,
+            bits: *bits,
+            alpha: alpha.clone(),
+        },
+        other => other.clone(),
+    };
+    VideoFrame { data, ..f.clone() }
 }
 
 #[cfg(test)]

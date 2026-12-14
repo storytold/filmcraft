@@ -1038,6 +1038,89 @@ fn coded_reads_are_cropped_but_not_turned() {
     }
 }
 
+/// Samples whose pictures are 4:2:2 `w`×`h` Y'CbCr (even `w`): the index in the first luma sample, each chroma sample
+/// telling its column and row.
+struct Wide422(Samples, usize, usize);
+struct Dec422(Box<dyn VideoDecoder>, usize, usize);
+impl VideoDecoder for Dec422 {
+    fn decode(&mut self, sample: &[u8], pts: i64) -> crate::Result<Vec<DecodedFrame>> {
+        let (w, h) = (self.1, self.2);
+        Ok(self.0.decode(sample, pts)?.into_iter().map(|d| yuv422(d, w, h)).collect())
+    }
+    fn flush(&mut self) -> Vec<DecodedFrame> {
+        let (w, h) = (self.1, self.2);
+        self.0.flush().into_iter().map(|d| yuv422(d, w, h)).collect()
+    }
+    fn reset(&mut self) {
+        self.0.reset()
+    }
+    fn name(&self) -> &str {
+        "yuv422"
+    }
+    fn intra_only(&self) -> bool {
+        self.0.intra_only()
+    }
+}
+/// The chroma sample at column `x`, row `y` of the 4:2:2 test pictures.
+fn chroma_code(x: usize, y: usize) -> u8 {
+    (10 + 3 * x + 40 * y) as u8
+}
+fn yuv422(d: DecodedFrame, w: usize, h: usize) -> DecodedFrame {
+    let mut luma = vec![128u8; w * h];
+    luma[0] = index_of(&d.frame) as u8;
+    let chroma: Vec<u8> = (0..h).flat_map(|y| (0..w / 2).map(move |x| chroma_code(x, y))).collect();
+    let data = filmcraft_frame::PixelData::Yuv8 {
+        planes: [Arc::new(luma), Arc::new(chroma.clone()), Arc::new(chroma)],
+        chroma: filmcraft_frame::Chroma::C422,
+        alpha: None,
+    };
+    DecodedFrame { frame: VideoFrame { width: w as u32, height: h as u32, data, color: d.frame.color, par: (1, 1), pts: d.frame.pts }, ..d }
+}
+impl VideoSamples for Wide422 {
+    fn count(&self) -> usize {
+        self.0.count()
+    }
+    fn pts(&self, i: usize) -> i64 {
+        self.0.pts(i)
+    }
+    fn sync_before(&self, i: usize) -> usize {
+        self.0.sync_before(i)
+    }
+    fn sample_at(&self, t: i64) -> Option<usize> {
+        self.0.sample_at(t)
+    }
+    fn read(&self, i: usize) -> crate::Result<Vec<u8>> {
+        self.0.read(i)
+    }
+    fn make_decoder(&self) -> crate::Result<Box<dyn VideoDecoder>> {
+        Ok(Box::new(Dec422(self.0.make_decoder()?, self.1, self.2)))
+    }
+}
+
+/// A deinterlacer that reads a neighbour taken raw and one finished in the cache by an upright request needs both in
+/// one chroma format: a quarter turn widens 4:2:2 to 4:4:4 (repeating each chroma sample), and the coded read of the
+/// finished one narrows it back, exactly.
+#[test]
+fn coded_reads_of_422_come_in_one_chroma_format() {
+    use filmcraft_frame::{Chroma, PixelData};
+    for turns in [1u8, 3] {
+        let s = Wide422(samples(30, 30, 0, false), 4, 2);
+        let c = GopCache::new(None).with_rotation(turns);
+        // frame 2 is finished in the cache (turned, so 4:4:4) by an upright request; frame 4 stays raw
+        let upright = c.frame(&s, 2_000).expect("frame");
+        assert!(matches!(upright.data, PixelData::Yuv8 { chroma: Chroma::C444, .. }), "setup: the turn widened the chroma");
+        let coded: Vec<_> =
+            [4usize, 2].iter().map(|&i| filmcraft_media::coded::read(|| c.frame_late_unturned(&s, i as i64 * 1000, None)).expect("frame").0).collect();
+        for (f, i) in coded.iter().zip([4usize, 2]) {
+            let PixelData::Yuv8 { planes, chroma, .. } = &f.data else { panic!("YUV") };
+            assert_eq!((*chroma, (f.width, f.height)), (Chroma::C422, (4, 2)), "turns {turns} frame {i}");
+            let want: Vec<u8> = (0..2).flat_map(|y| (0..2).map(move |x| chroma_code(x, y))).collect();
+            assert_eq!((planes[1].as_slice(), planes[2].as_slice()), (&want[..], &want[..]), "turns {turns} frame {i}: the chroma as decoded");
+            assert_eq!(planes[0][0], i as u8, "turns {turns} frame {i}");
+        }
+    }
+}
+
 /// #3467: a raw frame decoded as a draft is still a draft once finished, and no exact request is
 /// served it.
 #[test]
