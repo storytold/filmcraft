@@ -68,6 +68,9 @@ struct Uploaded {
 }
 
 pub struct GpuCompositor {
+    /// Run a layer's effects on the part of it the output shows (see [`fx::visible_window`]); off
+    /// only in the tests that compare the two.
+    fx_windows: bool,
     device: wgpu::Device,
     queue: wgpu::Queue,
     layer_pipeline: wgpu::RenderPipeline,
@@ -552,6 +555,7 @@ impl GpuCompositor {
             clock: 0,
             dummy,
             fx,
+            fx_windows: true,
             transition: transition::TransitionStage::new(device),
             transition_inputs: [None, None],
             transition_result: None,
@@ -802,14 +806,24 @@ impl GpuCompositor {
     }
 
     /// The uniforms drawing `frame` onto `fx`'s working image: box-decimated, then turned.
-    fn fx_source_uniforms(src: &SrcInfo, frame: &VideoFrame, fx: &filmcraft_render::plan::LayerFx) -> [f32; UNIFORM_FLOATS] {
+    fn fx_source_uniforms(
+        src: &SrcInfo,
+        frame: &VideoFrame,
+        fx: &filmcraft_render::plan::LayerFx,
+        win: Option<&fx::Window>,
+    ) -> [f32; UNIFORM_FLOATS] {
         let n = fx.decimation.max(1) as f64;
         let m = filmcraft_geom::Affine::scale(1.0 / n, 1.0 / n).then_apply(&filmcraft_render::plan::quarter_turns(
             fx.turns,
             frame.width as f64,
             frame.height as f64,
         ));
-        let mut su = Self::uniforms(src, &m, 1.0, Blend::Normal, (fx.size.0.max(1), fx.size.1.max(1)));
+        let mut su = Self::uniforms(src, &m, 1.0, Blend::Normal, (win.map_or(fx.size.0, |wn| wn.out_w).max(1), win.map_or(fx.size.1, |wn| wn.out_h).max(1)));
+        // (a windowed working image starts at the window's origin of the whole one: the pixel's
+        // place there is the window's pixel plus that, in the free slots of q6)
+        let (ox, oy) = win.map_or((0, 0), |wn| (wn.x, wn.y));
+        su[53] = ox as f32;
+        su[54] = oy as f32;
         // Effect sources use the working pixel center, avoiding interpolated vertex coordinates.
         su[26] = n as f32;
         su[27] = (fx.turns % 4) as f32;
@@ -1002,10 +1016,12 @@ impl GpuCompositor {
             // HDR / wide-gamut Y'CbCr: the planner's input transform, in the shader (#965)
             let src = SrcInfo { input: l.input.as_ref().filter(|_| matches!(src.kind, 2 | 3)).and_then(|t| t.gpu_params()), ..src };
             let views = self.uploads.get(k).map_or_else(|| std::array::from_fn(|_| self.dummy.clone()), |up| up.views.clone());
+            // the part of the working image the output shows, when the effects can run on that alone
+            let win = l.fx.as_ref().filter(|_| self.fx_windows).and_then(|lfx| fx::visible_window(lfx, &l.matrix, (w, h)));
             let job = match &l.fx {
                 Some(lfx) => {
                     // the source drawn onto the working image (box-decimated by n, as the CPU decodes)
-                    let su = Self::fx_source_uniforms(&src, &l.frame, lfx);
+                    let su = Self::fx_source_uniforms(&src, &l.frame, lfx, win.as_ref().filter(|wn| !wn.from_whole));
                     let sbuf = self.uniform_buffer(&su);
                     let sbg = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
                         label: Some("fx-source"),
@@ -1018,8 +1034,16 @@ impl GpuCompositor {
                             wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(&views[3]) },
                         ],
                     });
+                    let wfx;
+                    let (jfx, jwin) = match &win {
+                        Some(wn) => {
+                            wfx = filmcraft_render::plan::LayerFx { size: (wn.out_w, wn.out_h), ..(**lfx).clone() };
+                            (&wfx, *wn)
+                        }
+                        None => (&**lfx, fx::Window::whole(lfx.size)),
+                    };
                     match self.fx.as_mut() {
-                        Some(f) => f.job(&self.device, &self.queue, lfx, sbg, &self.dummy),
+                        Some(f) => f.job(&self.device, &self.queue, jfx, jwin, sbg, &self.dummy),
                         None => None,
                     }
                 }
@@ -1028,9 +1052,12 @@ impl GpuCompositor {
             // what the layer draws: the effect result (linear premultiplied RGBA) or the frame
             let (u, tex) = match &job {
                 Some(j) => {
-                    let s =
-                        SrcInfo { kind: 1, code_scale: 1.0, code_levels: 1.0, alpha: 0.0, chroma: l.size(), size: l.size(), color: l.frame.color, input: None };
-                    (Self::uniforms(&s, &l.matrix, l.opacity, l.blend, (w, h)), [j.result.clone(), self.dummy.clone(), self.dummy.clone(), self.dummy.clone()])
+                    let (size, matrix) = match &win {
+                        Some(wn) => ((wn.out_w, wn.out_h), l.matrix.then_apply(&filmcraft_geom::Affine::translate(wn.x as f64, wn.y as f64))),
+                        None => (l.size(), l.matrix),
+                    };
+                    let s = SrcInfo { kind: 1, code_scale: 1.0, code_levels: 1.0, alpha: 0.0, chroma: size, size, color: l.frame.color, input: None };
+                    (Self::uniforms(&s, &matrix, l.opacity, l.blend, (w, h)), [j.result.clone(), self.dummy.clone(), self.dummy.clone(), self.dummy.clone()])
                 }
                 None => {
                     // (a layer with effects only gets here if its job failed, which the CPU
@@ -1311,7 +1338,7 @@ impl GpuCompositor {
             ],
         });
         let lfx = filmcraft_render::plan::LayerFx { size: (w, h), decimation: 1, turns: 0, ops: ops.to_vec() };
-        let job = self.fx.as_mut()?.job(&self.device, &self.queue, &lfx, sbg, &self.dummy)?;
+        let job = self.fx.as_mut()?.job(&self.device, &self.queue, &lfx, fx::Window::whole(lfx.size), sbg, &self.dummy)?;
         let buf = self.uniform_buffer(&Self::uniforms(&rgba, &identity, 1.0, Blend::Normal, (w, h)));
         let bg = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("adjust-result"),
@@ -1359,7 +1386,7 @@ impl GpuCompositor {
         let src = self.src_info(frame, key)?;
         let views = self.uploads.get(&key)?.views.clone();
         let (w, h) = (fx.size.0.max(1), fx.size.1.max(1));
-        let su = Self::fx_source_uniforms(&src, frame, fx);
+        let su = Self::fx_source_uniforms(&src, frame, fx, None);
         let sbuf = self.uniform_buffer(&su);
         let sbg = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("fx-source"),
@@ -1374,7 +1401,7 @@ impl GpuCompositor {
         });
         let stage = self.fx.as_mut()?;
         stage.begin_frame();
-        let Some(job) = stage.job(&self.device, &self.queue, fx, sbg, &self.dummy) else {
+        let Some(job) = stage.job(&self.device, &self.queue, fx, fx::Window::whole(fx.size), sbg, &self.dummy) else {
             stage.end_frame();
             return None;
         };

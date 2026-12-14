@@ -60,6 +60,84 @@ const OP_THREE_WAY: u32 = 36;
 
 type Target = (wgpu::Texture, wgpu::TextureView);
 
+/// Where a layer's working image sits in the whole picture its effects work on. A layer that
+/// shows only part of its picture runs its effects on that part (and the margin they read
+/// around it): the image the passes see is `out_w`×`out_h` and starts at (`x`, `y`) of the
+/// `width`×`height` picture, and an effect that depends on where a pixel lies in the picture
+/// (a crop, a vignette) reads that.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Window {
+    pub x: u32,
+    pub y: u32,
+    pub out_w: u32,
+    pub out_h: u32,
+    pub width: u32,
+    pub height: u32,
+    /// The layer's first effect is a resample of the whole image (its motion): the source is drawn
+    /// whole and that pass reads it and writes the window.
+    pub from_whole: bool,
+}
+
+impl Window {
+    /// The whole picture.
+    pub(crate) fn whole(size: (u32, u32)) -> Self {
+        let (w, h) = (size.0.max(1), size.1.max(1));
+        Self { x: 0, y: 0, out_w: w, out_h: h, width: w, height: h, from_whole: false }
+    }
+
+    fn words(self) -> [u32; 4] {
+        [self.x, self.y, self.width, self.height]
+    }
+}
+
+/// How far (in working pixels) an op reads around the pixel it writes, None when the effects of
+/// the layer cannot run on a part of the image: only ops that work on each pixel alone, or on
+/// its place in the picture, (a reach other than 0 is for ops that read a bounded neighbourhood).
+fn reach(op: &FxOp) -> Option<u32> {
+    use FxOp::*;
+    match op {
+        BrightnessContrast { .. } | ProcAmp { .. } | Tint { .. } | BlackWhite | ColorBalance { .. } | ThreeWay { .. } | LeaveColor { .. }
+        | ChangeToColor { .. } | ColorPass { .. } | Gamma { .. } | Levels { .. } | Extract { .. } | Invert { .. } | Posterize { .. } | AscCdl { .. }
+        | ChannelMix { .. } | ColorReplace { .. } | AlphaAdjust { .. } | Vignette { .. } | VideoLimiter { .. } | Lumetri { .. } | Crop { .. } => Some(0),
+        _ => None,
+    }
+}
+
+/// The part of a layer's working image the `out`-sized output shows through `matrix`, with the
+/// reach of its effects around it (the origin on a 4-pixel grid),
+/// when running the effects on that part alone costs clearly less than on the whole image.
+pub(crate) fn visible_window(fx: &LayerFx, matrix: &filmcraft_geom::Affine, out: (u32, u32)) -> Option<Window> {
+    let mut margin = 2u32;
+    // (a leading Resample reads the whole image; it is the one op allowed to)
+    let from_whole = matches!(fx.ops.first(), Some(FxOp::Resample(_)));
+    for op in fx.ops.iter().skip(from_whole as usize) {
+        margin = margin.checked_add(reach(op)?)?;
+    }
+    let (fw, fh) = (fx.size.0.max(1), fx.size.1.max(1));
+    let inv = matrix.inverse()?;
+    let corners = [(0.0, 0.0), (out.0 as f64, 0.0), (0.0, out.1 as f64), (out.0 as f64, out.1 as f64)]
+        .map(|(x, y)| (inv.a * x + inv.c * y + inv.e, inv.b * x + inv.d * y + inv.f));
+    if corners.iter().any(|c| !c.0.is_finite() || !c.1.is_finite()) {
+        return None;
+    }
+    let lo = |v: f64, hi: u32| ((v - margin as f64).floor().max(0.0).min(hi as f64) as u32) / 4 * 4;
+    let hi = |v: f64, hi: u32| ((v + margin as f64).ceil().max(0.0).min(hi as f64) as u32).div_ceil(4).saturating_mul(4).min(hi);
+    let (x0, x1) = (
+        lo(corners.iter().map(|c| c.0).fold(f64::INFINITY, f64::min), fw),
+        hi(corners.iter().map(|c| c.0).fold(f64::NEG_INFINITY, f64::max), fw),
+    );
+    let (y0, y1) = (
+        lo(corners.iter().map(|c| c.1).fold(f64::INFINITY, f64::min), fh),
+        hi(corners.iter().map(|c| c.1).fold(f64::NEG_INFINITY, f64::max), fh),
+    );
+    if x1 <= x0 || y1 <= y0 {
+        return None;
+    }
+    let (ow, oh) = (x1 - x0, y1 - y0);
+    // not worth a window unless it leaves out a fifth of the image
+    ((ow as u64 * oh as u64) * 5 < (fw as u64 * fh as u64) * 4).then_some(Window { x: x0, y: y0, out_w: ow, out_h: oh, width: fw, height: fh, from_whole })
+}
+
 pub(crate) struct FxStage {
     px: wgpu::ComputePipeline,
     run: wgpu::ComputePipeline,
@@ -469,10 +547,13 @@ impl FxStage {
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         fx: &LayerFx,
+        window: Window,
         source_bg: wgpu::BindGroup,
         dummy: &wgpu::TextureView,
     ) -> Option<FxJob> {
         let (w, h) = (fx.size.0.max(1), fx.size.1.max(1));
+        // the whole picture's size where the first pass reads it (a windowed leading Resample)
+        let whole = window.from_whole.then_some((window.width, window.height));
         let max = device.limits().max_texture_dimension_2d;
         if w > max || h > max {
             return None;
@@ -481,6 +562,12 @@ impl FxStage {
         let n = if all.iter().any(|s| s.combine) { 3 } else { 2 };
         let targets = self.targets(device, (w, h), n);
         let views: Vec<wgpu::TextureView> = targets.iter().map(|t| t.1.clone()).collect();
+        // (pooled apart from the window-sized ones: sizes differ, so it is its own texture)
+        let whole_target = match whole {
+            Some(sz) if sz.0 <= max && sz.1 <= max && sz.0 < 65536 && sz.1 < 65536 => Some(self.targets(device, sz, 1).remove(0)),
+            Some(_) => return None,
+            None => None,
+        };
         let mut dispatches = Vec::with_capacity(all.len());
         let mut cur = 0usize;
         // Unsharp: the image its blur started from (kept while its blur passes run)
@@ -498,8 +585,14 @@ impl FxStage {
                 (_, _, Some(k)) => k,
                 _ => dummy,
             };
-            let mut bytes = Vec::with_capacity(128);
-            for v in [s.code, w, h, 0].iter().chain(&s.i1) {
+            // the first pass of a window cut from the whole image reads that, and writes the window
+            let from_whole = whole_target.is_some() && dispatches.is_empty();
+            let (rw, rh, packed) = match (from_whole, whole) {
+                (true, Some(sz)) => (sz.0, sz.1, w | (h << 16)),
+                _ => (w, h, 0),
+            };
+            let mut bytes = Vec::with_capacity(144);
+            for v in [s.code, rw, rh, packed].iter().chain(&s.i1).chain(&window.words()) {
                 bytes.extend_from_slice(&v.to_le_bytes());
             }
             for v in &s.p {
@@ -517,7 +610,13 @@ impl FxStage {
                 layout: &self.bgl,
                 entries: &[
                     wgpu::BindGroupEntry { binding: 0, resource: buf.as_entire_binding() },
-                    wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(views.get(cur)?) },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::TextureView(match (&whole_target, from_whole) {
+                            (Some(t), true) => &t.1,
+                            _ => views.get(cur)?,
+                        }),
+                    },
                     wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(views.get(dst)?) },
                     wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(aux) },
                 ],
@@ -536,7 +635,7 @@ impl FxStage {
         }
         Some(FxJob {
             source_bg,
-            source_target: views.first()?.clone(),
+            source_target: whole_target.as_ref().map_or_else(|| views.first().cloned(), |t| Some(t.1.clone()))?,
             dispatches,
             result: views.get(cur)?.clone(),
             result_texture: targets.get(cur)?.0.clone(),
