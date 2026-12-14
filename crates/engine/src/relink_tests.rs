@@ -819,8 +819,35 @@ fn edl_media_whose_identity_is_still_loading_is_linked() {
     assert_eq!(m.last_read.as_ref().map(|read| read.identity), Some(None), "in its record too");
 }
 
-/// The file system, whose first read of a file with the extension `.0` is still loading (the
-/// browser fetching it): the read says so, and the next ones are served.
+/// A candidate file whose header is still being fetched (the browser) is no mismatch: the relink says
+/// it is still loading, whatever words the reader's own error uses, with the pending flag left set, so
+/// its caller runs it again once the bytes are there. Once they are, the file relinks.
+#[test]
+fn relinking_to_a_file_still_loading_says_so() {
+    let root = tmp_dir("relink-still-loading");
+    let (a, moved) = (root.join("a.mov"), root.join("Moved").join("a.mov"));
+    make_movie(&a, DemoScene::Aurora, W, H, 12);
+    std::fs::create_dir_all(moved.parent().unwrap()).unwrap();
+    std::fs::copy(&a, &moved).unwrap();
+    let (mut s, items, _) = session_with(&[&a]);
+    s.services = std::sync::Arc::new(OpenLoadingOnce::worded(".mov"));
+    let params = json!({"item": items[0].0, "path": moved.to_string_lossy()});
+
+    let _ = filmcraft_media::pending::take();
+    let first = s.execute("media.relink", params.clone());
+    assert!(filmcraft_media::pending::take(), "the candidate's read was still loading: {first:?}");
+    let error = first.expect_err("not relinked yet").to_string();
+    assert!(error.contains(crate::media_pool::STILL_LOADING) && !error.contains("doesn't match"), "{error}");
+
+    s.execute("media.relink", params).unwrap();
+    let relinked = s.project.item(items[0]).unwrap().as_media().unwrap().media.clone();
+    assert!(matches!(relinked, filmcraft_project::MediaRef::File { path } if path == moved.to_string_lossy()), "relinked once it has loaded");
+    assert!(!filmcraft_media::pending::take(), "nothing was left loading");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// The file system, whose first read of a file ending in the extension it is made with (`.mxf`) is
+/// still loading (the browser fetching it): the read says so, and the next ones are served.
 pub(crate) struct OpenLoadingOnce(pub(crate) &'static str, std::sync::Arc<std::sync::atomic::AtomicBool>, bool);
 
 impl OpenLoadingOnce {
