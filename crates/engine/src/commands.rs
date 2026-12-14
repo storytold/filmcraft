@@ -5530,7 +5530,9 @@ fn write_project(s: &mut Session, path: &str, adopt: bool) -> Result<Value> {
         s.saved_revision = s.revision;
         s.loaded_schema = filmcraft_format::SCHEMA_VERSION;
     }
-    Ok(json!({"path": path, "bytes": bytes.len(), "ms": t0.elapsed().as_secs_f64() * 1000.0, "backup": backup}))
+    // The undo steps go beside the file, so reopening the project gives them back (#history).
+    let history = crate::history_file::save(s, path).err();
+    Ok(json!({"path": path, "bytes": bytes.len(), "ms": t0.elapsed().as_secs_f64() * 1000.0, "backup": backup, "historyWarning": history}))
 }
 
 fn schema_backup_path(path: &str, schema: u32) -> String {
@@ -5587,12 +5589,18 @@ fn open_project(s: &mut Session, path: &str) -> Result<Value> {
         s.events.push(crate::Event::OpenSequence(seq));
     }
     s.note_recent_project();
+    let (undo, redo) = crate::history_file::load(s, path);
+    let restored = undo.len();
+    s.history.undo = undo;
+    s.history.redo = redo;
+    s.history.merge_key = None;
+    s.history.merge_at = None;
     s.loaded_schema = from;
     if migrated {
         s.toast(format!("Upgraded project from schema v{from} to v{}; the original is kept as a backup when you save", filmcraft_format::SCHEMA_VERSION));
     }
     let missing = crate::relink::on_open(s);
-    Ok(json!({"path": path, "schemaVersion": from, "migrated": migrated, "missingMedia": missing}))
+    Ok(json!({"path": path, "schemaVersion": from, "migrated": migrated, "missingMedia": missing, "historySteps": restored}))
 }
 
 /// Load a recovery candidate (newest when `id` is None) as the current, unsaved project.

@@ -22,6 +22,7 @@ pub mod essential_sound;
 pub mod export_tools;
 pub mod graphic_templates;
 pub mod graphics;
+pub mod history_file;
 pub mod interchange;
 pub mod keyboard;
 mod keyframe_move;
@@ -696,7 +697,7 @@ impl Session {
         Self {
             project: Arc::new(Project::new("Untitled")),
             project_instance: Arc::new(()),
-            history: History { limit: 200, ..Default::default() },
+            history: History { limit: 100, ..Default::default() },
             revision: 1,
             document_epoch: 0,
             saved_revision: 1,
