@@ -529,6 +529,40 @@ fn a_rename_that_cannot_be_saved_changes_nothing() {
     let _ = std::fs::remove_dir_all(&data);
 }
 
+/// Save as New and delete the file cannot take are undone as rename is: the failed workspace does not appear or
+/// become current, the one that failed to delete is still there and in use with its layout, and the file on disk
+/// (and so the next start) is as it was.
+#[test]
+fn save_as_new_and_delete_that_cannot_be_saved_change_nothing() {
+    let data = data_dir("save-delete-fail");
+    let mut d = Driver::launch(&data);
+    d.menu("window.workspace.saveAs", json!({"name": "Mine"}));
+    let on_disk = saved_file(&data);
+    let menu = d.workspaces_menu();
+    let layout = d.app().ui.dock.clone();
+    // a folder where the save writes its temporary file
+    std::fs::create_dir_all(data.join("workspaces.json.tmp")).unwrap();
+    d.menu_err("window.workspace.saveAs", json!({"name": "Failed"}));
+    assert_eq!(d.workspace(), "Mine");
+    assert_eq!(d.workspaces_menu(), menu);
+    assert!(d.app().ui.dock == layout, "the layout in use is untouched");
+    d.menu_err("window.workspace.delete", json!({"name": "Mine"}));
+    assert_eq!(d.workspace(), "Mine");
+    assert_eq!(d.workspaces_menu(), menu);
+    assert!(d.app().ui.dock == layout, "the layout in use is untouched");
+    assert_eq!(saved_file(&data), on_disk, "nothing reached the file");
+    drop(d);
+    // after a restart: Mine is saved and in use, Failed was never saved
+    std::fs::remove_dir_all(data.join("workspaces.json.tmp")).unwrap();
+    let mut d = Driver::launch(&data);
+    assert_eq!(d.workspace(), "Mine");
+    assert!(d.workspaces_menu().iter().any(|(name, _)| name == "Mine"));
+    assert!(!d.workspaces_menu().iter().any(|(name, _)| name == "Failed"));
+    d.menu("window.workspace.delete", json!({"name": "Mine"}));
+    assert!(!d.workspaces_menu().iter().any(|(name, _)| name == "Mine"));
+    let _ = std::fs::remove_dir_all(&data);
+}
+
 /// A named Save as New never replaces a workspace: not one of another case the set's save would replace
 /// (`édit suite` over `Édit Suite`), nor one whose menu command a new name would share (`CutRoom` beside `Cut Room`).
 #[test]

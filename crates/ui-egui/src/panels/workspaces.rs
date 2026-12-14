@@ -105,14 +105,36 @@ fn new_name(app: &FilmcraftApp, name: &str, replace: bool) -> Result<String, Str
     Ok(name.to_string())
 }
 
+/// What a workspace change touches, to put back when `workspaces.json` cannot take the change.
+struct Undo {
+    workspaces: craft::behavior::dock::WorkspaceSet<PanelKind>,
+    workspace: String,
+    live: std::sync::Arc<dock::Workspace>,
+    layout: dock::Layout,
+}
+
+impl Undo {
+    fn take(app: &FilmcraftApp) -> Self {
+        Self { workspaces: app.workspaces.clone(), workspace: app.ui.workspace.clone(), live: app.dock_live.clone(), layout: app.ui.dock.clone() }
+    }
+
+    fn restore(self, app: &mut FilmcraftApp) {
+        (app.workspaces, app.ui.workspace, app.dock_live, app.ui.dock) = (self.workspaces, self.workspace, self.live, self.layout);
+    }
+}
+
 /// Save the layout in use under a new name and make it the current workspace.
 fn save_new(app: &mut FilmcraftApp, name: &str, keeps: WorkspaceKeeps, replace: bool) -> Result<Value, String> {
     let name = new_name(app, name, replace)?;
     app.sync_live();
+    let undo = Undo::take(app);
     let live = (*app.dock_live).clone();
     app.workspaces.save(&name, live, WorkspaceChrome::default(), keeps).map_err(|e| refusal(&e))?;
     app.ui.workspace = name.clone();
-    app.set_workspaces()?;
+    if let Err(e) = app.set_workspaces() {
+        undo.restore(app);
+        return Err(e);
+    }
     Ok(json!({"saved": name, "workspace": name}))
 }
 
@@ -146,6 +168,7 @@ fn remove(app: &mut FilmcraftApp, id: &str) -> Result<Value, String> {
     let was_current = app.workspaces.current == id;
     let builtin = is_builtin(&name);
     app.sync_live();
+    let undo = Undo::take(app);
     let live = std::sync::Arc::make_mut(&mut app.dock_live);
     if builtin {
         app.workspaces.restore_original(id, live).map_err(|_| format!("`{name}` is a built-in workspace and can't be deleted"))?;
@@ -155,7 +178,10 @@ fn remove(app: &mut FilmcraftApp, id: &str) -> Result<Value, String> {
     if was_current {
         app.show_current_workspace();
     }
-    app.set_workspaces()?;
+    if let Err(e) = app.set_workspaces() {
+        undo.restore(app);
+        return Err(e);
+    }
     Ok(if builtin { json!({"restored": name}) } else { json!({"deleted": name}) })
 }
 
