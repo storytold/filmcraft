@@ -323,14 +323,46 @@ fn the_timeline_comes_back_as_it_was_set_up() {
     drop(d);
 
     // a damaged or edited file never gives a Timeline that cannot be used
-    for text in ["not json", r#"{"split": 7.0, "headerWidth": -3.0, "videoTrackHeight": 1e9, "audioTrackHeight": null}"#, r#"{"split": "x"}"#] {
+    let damaged = [
+        "not json",
+        r#"{"split": 7.0, "headerWidth": -3.0, "videoTrackHeight": 1e9, "audioTrackHeight": null}"#,
+        r#"{"videoTrackHeight": 1e9, "audioTrackHeight": 1.0}"#,
+        r#"{"split": "x"}"#,
+    ];
+    for text in damaged {
         std::fs::write(data.join("timeline.json"), text).unwrap();
         let mut d = Driver::launch(&data);
         d.frames(3);
         let tv = &d.app().ui.timeline;
         assert!((0.0..=1.0).contains(&tv.split) && (100.0..=1000.0).contains(&tv.header_w), "{text}: {} {}", tv.split, tv.header_w);
-        assert!((8.0..=600.0).contains(&tv.video_track_h) && (8.0..=600.0).contains(&tv.audio_track_h), "{text}");
+        // no taller or lower than the track height commands go
+        let heights = 24.0..=240.0;
+        assert!(heights.contains(&tv.video_track_h) && heights.contains(&tv.audio_track_h), "{text}: {} {}", tv.video_track_h, tv.audio_track_h);
     }
+    let _ = std::fs::remove_dir_all(&data);
+}
+
+/// A project's own track heights win over the setup kept beside the preferences: after a restart the Timeline opens
+/// with the heights last used, and opening the project shows the heights it was saved with.
+#[test]
+fn a_projects_own_track_heights_win_over_the_kept_setup() {
+    let data = data_dir("timeline-project");
+    let path = data.join("own.fcproj").to_string_lossy().to_string();
+    let heights = |d: &mut Driver| (d.app().ui.timeline.video_track_h, d.app().ui.timeline.audio_track_h);
+    let mut d = Driver::launch(&data);
+    d.ok("ui.set", json!({"timeline": {"videoTrackHeight": 96.0, "audioTrackHeight": 72.0}}));
+    d.frames(3);
+    d.exec("file.saveAs", json!({"path": path}));
+    d.ok("ui.set", json!({"timeline": {"videoTrackHeight": 44.0, "audioTrackHeight": 40.0}}));
+    d.frames(3);
+    drop(d);
+
+    let mut d = Driver::launch(&data);
+    d.frames(3);
+    assert_eq!(heights(&mut d), (44.0, 40.0), "premise: the heights last used come back");
+    d.exec("file.open", json!({"path": path}));
+    d.frames(3);
+    assert_eq!(heights(&mut d), (96.0, 72.0), "the project's own heights");
     let _ = std::fs::remove_dir_all(&data);
 }
 

@@ -275,14 +275,16 @@ impl TimelineSetup {
     /// The setup in `path`, the default when there is none. The file is not trusted: a number out of range is brought
     /// into it, and a file that does not read gives the default.
     pub fn load(path: &std::path::Path) -> Self {
+        // the heights the track height commands keep to
+        use crate::panels::keyboard::{MAX_TRACK_H, MIN_TRACK_H};
         let read: Self = std::fs::read(path).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default();
         let d = Self::default();
         let within = |x: f32, or: f32, lo: f32, hi: f32| if x.is_finite() { x.clamp(lo, hi) } else { or };
         Self {
             split: within(read.split, d.split, 0.05, 0.95),
             header_width: within(read.header_width, d.header_width, 120.0, 800.0),
-            video_track_height: within(read.video_track_height, d.video_track_height, 8.0, 600.0),
-            audio_track_height: within(read.audio_track_height, d.audio_track_height, 8.0, 600.0),
+            video_track_height: within(read.video_track_height, d.video_track_height, MIN_TRACK_H, MAX_TRACK_H),
+            audio_track_height: within(read.audio_track_height, d.audio_track_height, MIN_TRACK_H, MAX_TRACK_H),
             ..read
         }
     }
