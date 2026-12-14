@@ -8,6 +8,18 @@ use filmcraft_project::marked_end;
 
 pub(crate) const RANGES: [(&str, &str); 4] = [("entire", "Entire Source"), ("inOut", "Source In/Out"), ("workArea", "Work Area"), ("custom", "Custom")];
 
+/// What the preview column showed beside its picture last frame: the buttons at its foot and the details under the
+/// picture. The picture takes the height they leave, so a tall (vertical) frame never pushes them out of the column.
+#[derive(Clone, Copy, Default)]
+struct ColumnRoom {
+    footer: f32,
+    details: f32,
+}
+
+fn column_room_id() -> egui::Id {
+    egui::Id::unique("filmcraft.export.previewColumnRoom")
+}
+
 /// First and last visible frames in the export range; invalid ranges still clamp safely.
 pub(crate) fn preview_bounds(app: &FilmcraftApp) -> Option<(i64, i64)> {
     let q = app.session.active_sequence()?;
@@ -160,6 +172,12 @@ pub(super) fn preview_column(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq_id: 
     };
     let send = std::cell::Cell::new(false);
     let go = std::cell::Cell::new(false);
+    let last: ColumnRoom = ui.ctx().data(|d| d.get_temp(column_room_id())).unwrap_or_default();
+    let room = std::cell::Cell::new(last);
+    let column_height = ui.available_height();
+    let gap = ui.spacing().item_spacing.y;
+    // A column with no bounded height (a scroll) has nothing to keep in view: the picture then fills its width.
+    let picture_room = if column_height.is_finite() { column_height - last.footer - last.details - 2.0 * gap } else { f32::INFINITY };
     let app = std::cell::RefCell::new(app);
     // Send to Queue and Export stay at the column's foot, under whatever the details take, as production's.
     Stack::new()
@@ -170,6 +188,7 @@ pub(super) fn preview_column(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq_id: 
             let place = |overrides: &mut craft::ui::runtime::env::Overrides| {
                 overrides.values.set(craft::ui::buttons::ControlPlace::PageCommit);
             };
+            let top = ui.cursor().top();
             craft::ui::runtime::env::with_env(ui, place, |ui| {
                 Row::new().fill_width().align(RowAlign::End).show(ui, |ui, _| {
                     send.set(clicked(
@@ -190,10 +209,17 @@ pub(super) fn preview_column(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq_id: 
                     ));
                 });
             });
+            room.set(ColumnRoom { footer: ui.min_rect().bottom() - top, ..room.get() });
         })
         .show(ui, |ui, _| {
-            preview_details(&mut app.borrow_mut(), ui, &q, texture, video, locked);
+            let details = preview_details(&mut app.borrow_mut(), ui, &q, texture, video, locked, picture_room);
+            room.set(ColumnRoom { details, ..room.get() });
         });
+    let room = room.get();
+    if (room.footer - last.footer).abs() > 0.5 || (room.details - last.details).abs() > 0.5 {
+        ui.ctx().data_mut(|d| d.insert_temp(column_room_id(), room));
+        ui.ctx().request_repaint();
+    }
     let app = app.into_inner();
     if go.get() {
         if let Some(progress) = running {
@@ -220,7 +246,8 @@ pub(super) fn preview_column(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq_id: 
     }
 }
 
-/// The preview column's picture, transport, range, scaling, summary and estimate.
+/// The preview column's picture, transport, range, scaling, summary and estimate. The picture is at most
+/// `picture_room` high; returns the height of what is under it.
 fn preview_details(
     app: &mut FilmcraftApp,
     ui: &mut egui::Ui,
@@ -228,7 +255,8 @@ fn preview_details(
     texture: Option<egui::TextureId>,
     video: bool,
     locked: bool,
-) {
+    picture_room: f32,
+) -> f32 {
     use craft::behavior::ColumnWidth;
     use craft::theme::variant::Tone;
     use craft::ui::contract::Pad;
@@ -265,7 +293,19 @@ fn preview_details(
     .automation_key("export.preview");
     // An audio-only export names itself in the middle of the black picture.
     let picture = if video { picture } else { picture.placeholder(tl!("Audio only")) };
-    picture.show(ui);
+    // The picture fills the column's width unless that makes it taller than the room left: then it is as high as the
+    // room, at its own shape, in the middle of the column (a vertical frame).
+    let full_width = ui.available_width();
+    let natural = full_width * f32::from(height) / f32::from(width);
+    let least = ui.spacing().interact_size.y * 4.0;
+    let high = picture_room.max(least);
+    if natural > high {
+        let narrow = high * f32::from(width) / f32::from(height);
+        ui.vertical_centered(|ui| ui.allocate_ui(vec2(narrow, high), |ui| picture.show(ui)));
+    } else {
+        picture.show(ui);
+    }
+    let below = ui.cursor().top();
     preview_transport(app, ui);
 
     let ex = &mut app.ui.export;
@@ -359,6 +399,7 @@ fn preview_details(
         });
     });
     Text::new(tlf!("Estimated file size: {size}", size = format_bytes(sum.estimated_bytes))).shade(Shade::Muted).automation_key("export.estimate").show(ui);
+    ui.min_rect().bottom() - below
 }
 
 /// The export range in sequence ticks (for the summary).

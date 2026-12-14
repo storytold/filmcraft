@@ -693,3 +693,23 @@ fn the_export_range_follows_the_sequence_marks() {
     d.frames(2);
     assert_eq!(d.app().ui.export.range, "inOut");
 }
+
+/// A vertical sequence's preview fits the column: the Export button and the summary stay inside the window and below
+/// the picture, as they do for a landscape one.
+#[test]
+fn a_vertical_sequence_keeps_the_export_button_in_view() {
+    let mut d = Driver::new("vertical");
+    d.exec("sequence.settings", json!({"width": 1080, "height": 1920}));
+    d.ok("ui.set", json!({"mode": "export"}));
+    d.frames(4);
+    let window = d.ok("ui.inspect", json!({}))["ui"]["window"].clone();
+    let picture = d.expect_rect("export.preview");
+    let button = d.expect_rect("export.button");
+    let estimate = d.expect_rect("export.estimate");
+    let window_bottom = window["height"].as_f64().unwrap_or(980.0);
+    assert!(button[1] + button[3] <= window_bottom, "Export button {button:?} below the window ({window_bottom})");
+    assert!(estimate[1] + estimate[3] <= button[1], "estimate {estimate:?} hidden behind the buttons {button:?}");
+    assert!(picture[1] + picture[3] <= estimate[1], "picture {picture:?} over the summary {estimate:?}");
+    assert!(picture[3] > picture[2], "the picture keeps its vertical shape: {picture:?}");
+    d.snapshot("export-vertical");
+}
