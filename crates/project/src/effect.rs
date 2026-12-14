@@ -212,6 +212,9 @@ impl EffectInstance {
         match (self.effect.as_str(), pd.id) {
             ("flicker", "hold_frames") => &ParamValue::Float(1.0),
             ("flicker", "blend") => &ParamValue::Float(100.0),
+            // Saved before the defaults moved to 0 and 150: an absent field keeps the old look.
+            ("twirl_legacy", "angle") => &ParamValue::Float(50.0),
+            ("magnify_legacy", "magnification") => &ParamValue::Float(200.0),
             _ => &pd.default,
         }
     }

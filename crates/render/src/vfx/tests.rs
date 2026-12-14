@@ -2072,3 +2072,19 @@ fn lengths_past_the_picture_keep_their_fade_and_weighting() {
     let (glint_32, glint_320) = (total(&render("glint", 32.0)), total(&render("glint", 320.0)));
     assert!((glint_32 - glint_320).abs() > 0.01 * glint_32.abs(), "glint weighting follows the requested length: {glint_32} vs {glint_320}");
 }
+
+#[test]
+fn saved_legacy_twirl_and_magnify_without_the_field_keep_their_old_look() {
+    let img = picture(40, 28);
+    let c = cx();
+    for (id, field, old) in [("twirl_legacy", "angle", 50.0), ("magnify_legacy", "magnification", 200.0)] {
+        let mut absent = inst(id);
+        absent.params.remove(field);
+        let mut explicit = inst(id);
+        setf(&mut explicit, field, old);
+        let fresh = inst(id);
+        let a = run(id, &absent, &img, &c);
+        assert_eq!(a.px, run(id, &explicit, &img, &c).px, "{id}: absent {field} must render like {old}");
+        assert!(max_diff(&a, &run(id, &fresh, &img, &c)) > 1e-4, "{id}: new defaults must differ from the old look");
+    }
+}
