@@ -397,6 +397,43 @@ fn grading_keeps_its_interchange_name() {
     assert_eq!(filmcraft_project::find_effect("lumetri").unwrap().name, "Color Grading");
 }
 
+/// #6340: FCP7 XML and FCPXML hold the reference's Pan direction. A VR Projection saved before
+/// FilmCraft took it (no `reference_sign` flag, Pan keyframed) and a new one both come back turned
+/// the way they were. FCPXML carries static values only.
+#[test]
+fn vr_projection_pan_direction_survives_xml_round_trips() {
+    let r = FrameRate::FPS_29_97;
+    let (mut p, s) = rich_project();
+    let first = p.sequence(s).unwrap().video_tracks[0].items[0].id;
+    let (_, it) = p.sequence_mut(s).unwrap().find_item_mut(first).unwrap();
+    let mut old = filmcraft_project::find_effect("vr_projection").unwrap().instance();
+    old.params.remove("reference_sign");
+    let mut pan = Param::new(ParamValue::Float(30.0));
+    pan.keyframes = vec![Keyframe::new(r.tick_of(10), ParamValue::Float(0.0)), Keyframe::new(r.tick_of(40), ParamValue::Float(90.0))];
+    old.params.insert("pan".into(), pan);
+    let mut new = filmcraft_project::find_effect("vr_projection").unwrap().instance();
+    new.params.insert("pan".into(), Param::new(ParamValue::Float(60.0)));
+    it.effects.extend([old, new]);
+    let before: Vec<_> = it.effects.iter().filter(|e| e.effect == "vr_projection").cloned().collect();
+    // the Pan an instance shows at media time `t`, in the reference's direction
+    let shown = |e: &filmcraft_project::EffectInstance, t: Tick, keyed: bool| {
+        let pan = if keyed { e.f64_at("pan", t) } else { e.param("pan").unwrap().value.as_f64().unwrap() };
+        if e.param("reference_sign").and_then(|p| p.value.as_bool()) == Some(true) { pan } else { -pan }
+    };
+    for (format, keyed) in [(Format::Fcp7Xml, true), (Format::Fcpxml, false)] {
+        let (imp, text, _) = roundtrip(&p, s, format, &ExportOptions::default());
+        let q = imp.project.sequence(only_seq(&imp)).unwrap();
+        let after: Vec<_> = q.video_tracks[0].items[0].effects.iter().filter(|e| e.effect == "vr_projection").collect();
+        assert_eq!(after.len(), 2, "{format:?}: {text}");
+        for (a, b) in before.iter().zip(after) {
+            for f in [10, 25, 40] {
+                let (a, b) = (shown(a, r.tick_of(f), keyed), shown(b, r.tick_of(f), keyed));
+                assert!((a - b).abs() < 1e-6, "{format:?} frame {f}: {a} became {b}");
+            }
+        }
+    }
+}
+
 #[test]
 fn version_5_and_generators() {
     let (mut p, s) = rich_project();
