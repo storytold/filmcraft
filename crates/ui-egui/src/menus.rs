@@ -831,6 +831,11 @@ fn route_command(
         ctx.request_repaint();
         return Ok(Value::Null);
     }
+    // Export keeps the last Edit panel's focus for the return trip. With no
+    // text field taking Select All, don't pass it on to that hidden panel.
+    if !app.engine_call && app.ui.mode == Mode::Export && id == "edit.selectAll" {
+        return Ok(Value::Null);
+    }
     // Select All / Deselect All act on the Project panel's items when it has focus (#168), only
     // what the shown bin lists (#456). Here and not in the key handling: on macOS the native menu
     // takes Cmd+A once Select All is enabled (a sequence is open) and sends the id here (#1752).

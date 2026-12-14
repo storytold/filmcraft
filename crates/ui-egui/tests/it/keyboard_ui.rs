@@ -123,6 +123,37 @@ fn edit_preset_zooms_without_changing_video_track_height() {
 }
 
 #[test]
+fn export_select_all_leaves_the_hidden_timeline_alone() {
+    use filmcraft_ui_egui::state::Mode;
+
+    let mut d = Driver::new();
+    d.exec("file.newSequence", json!({"fps":30,"video":1,"audio":1}));
+    let item = d.exec("file.newColorMatte", json!({"seconds":1,"color":"#408080"}))["item"].clone();
+    for second in 0..3 {
+        d.exec("timeline.place", json!({"item":item,"track":"V1","seconds":second}));
+    }
+    let selected = d.app().session.active_sequence().unwrap().video_tracks[0].items[1].id;
+    d.exec("timeline.select", json!({"clips":[selected.0]}));
+    d.focus("Timeline");
+    d.key("Cmd+M");
+    assert_eq!(d.app().ui.mode, Mode::Export);
+    assert_eq!(d.app().session.state.selection, vec![selected]);
+    d.key("Cmd+A");
+    assert_eq!(d.app().session.state.selection, vec![selected]);
+
+    d.click("export.fileName");
+    d.key("Cmd+A");
+    d.ok("ui.type", json!({"text":"New name"}));
+    d.frames(2);
+    assert_eq!(d.app().ui.export.file_name, "New name");
+    d.click("header.mode.edit");
+    assert_eq!(d.app().ui.mode, Mode::Edit);
+    assert_eq!(d.app().session.state.selection, vec![selected]);
+    d.key("Cmd+A");
+    assert_eq!(d.app().session.state.selection.len(), 3);
+}
+
+#[test]
 fn edit_preset_routes_timeline_delete_keys_and_undo() {
     let mut d = Driver::new();
     d.exec("shortcuts.loadPreset", json!({"name":filmcraft_engine::shortcuts::RESOLVE_PRESET}));
