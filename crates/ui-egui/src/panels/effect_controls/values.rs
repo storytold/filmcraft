@@ -65,7 +65,7 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, target: &ParamTarg
         (None, ParamTarget::Transition { key, .. }) => format!("{key}.param.{}", pd.id),
         _ => format!("effectControls.{pkey}"),
     };
-    let label = crate::i18n::t(pd.label).to_owned();
+    let label = super::rows::param_label(pd);
     let text_key = match target {
         ParamTarget::Effect { idx, .. } if effect.as_ref().is_some_and(|(name, _)| name == filmcraft_project::graphic::TEXT_LAYER) => {
             format!("effectControls.text.{idx}.{}", pd.id)
