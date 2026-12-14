@@ -1528,11 +1528,28 @@ impl FrameServer {
     }
 
     /// Whether playback can start at `key` (a sequence at `rate`): the next
-    /// [`Self::start_frames`] frames (up to `last`) are ready.
+    /// [`Self::start_frames`] frames (up to `last`) are ready. The count comes from `key`'s own
+    /// frame and the frames are checked in one look at its cache: read apart, a worker caching
+    /// `key` in between made six frames (the count while it is not cached) pass for the buffer.
     pub fn preroll_ready(&self, key: FrameKey, rate: filmcraft_time::FrameRate, speed: f64, last: i64) -> bool {
         let step = preroll_step(speed);
-        let frames = self.start_frames(&key, rate.as_f64() * speed.abs() / step.abs() as f64);
-        preroll_frames(key.frame, step, frames).filter(|f| *f >= 0 && *f <= last).all(|f| self.is_ready(&FrameKey { frame: f, ..key }))
+        let fps = rate.as_f64() * speed.abs() / step.abs() as f64;
+        let ready = |bytes: Option<usize>, budget: usize, has: &dyn Fn(&FrameKey) -> bool| {
+            // not cached yet: the buffer's size is not known, so it is not ready either
+            let Some(bytes) = bytes else { return false };
+            preroll_frames(key.frame, step, start_frames_within(fps, bytes, budget)).filter(|f| *f >= 0 && *f <= last).all(|f| has(&FrameKey { frame: f, ..key }))
+        };
+        match key.target {
+            Target::SequencePlan(..) => {
+                let g = self.shared.plans.lock().unwrap_or_else(PoisonError::into_inner);
+                ready(g.map.get(&key).map(|(_, _, b)| *b), PlanCache::BUDGET, &|k| g.map.contains_key(k))
+            }
+            _ => {
+                let c = self.shared.done.lock().unwrap_or_else(PoisonError::into_inner);
+                // the image cache evicts down to 80 % of its budget once over it
+                ready(c.map.get(&key).map(|(v, _)| v.px.len()), c.budget / 10 * 8, &|k| c.map.contains_key(k))
+            }
+        }
     }
 
     /// While paused on `shown` (a sequence at `rate`), once its frame is ready: decode the first
