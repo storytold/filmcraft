@@ -34,6 +34,14 @@ enum Opened {
     Unopened,
 }
 
+/// The document media opened by an import that waited for a file still loading (the web build): its next
+/// attempt at the same document reuses them instead of reading every file again. Kept only between those attempts.
+pub(crate) struct Preflight {
+    document: String,
+    epoch: u64,
+    opened: HashMap<String, Opened>,
+}
+
 fn is_file_media(item: &filmcraft_project::ProjectItem) -> bool {
     matches!(&item.kind, ItemKind::Media(m) if matches!(m.media, MediaRef::File { .. }))
 }
@@ -100,10 +108,13 @@ pub fn import(s: &mut Session, path: &str, bytes: &[u8], format: Format, bin: Op
     }
     crate::doc_path::absolutize(&mut fragment.project, Some(path), crate::doc_path::FindMedia::of(s));
     // Open the document's media before anything is written or changed: a file whose bytes are still
-    // being fetched fails the whole import, which the caller repeats once they are there. The
-    // sequence is then imported once, and its source timecode is rebased on the file's header as
-    // for a file that was there at once.
-    let mut opened: HashMap<String, Opened> = HashMap::new();
+    // being fetched fails the whole import, which the caller repeats once they are there: the files
+    // already opened are kept for that next attempt. The sequence is then imported once, and its
+    // source timecode is rebased on the file's header as for a file that was there at once.
+    let mut opened = match s.interchange_preflight.take() {
+        Some(p) if p.document == path && p.epoch == s.document_epoch => p.opened,
+        _ => HashMap::new(),
+    };
     let mut paths = Vec::new();
     for (id, item) in &fragment.project.items {
         if let ItemKind::Media(m) = &item.kind
@@ -116,6 +127,9 @@ pub fn import(s: &mut Session, path: &str, bytes: &[u8], format: Format, bin: Op
     }
     s.media.add_stored_paths(paths.iter().cloned(), Some(path));
     for mpath in paths {
+        if opened.contains_key(&mpath) {
+            continue;
+        }
         let outcome = match s.media.follow(&mpath) {
             Ok(file) => {
                 // Only a file that won't open is offline: one whose identity is still loading (the
@@ -123,7 +137,10 @@ pub fn import(s: &mut Session, path: &str, bytes: &[u8], format: Format, bin: Op
                 let (r, deferred) = crate::media_pool::deferring(|| s.media.open_file_recorded(&file, &*s.services, crate::media_pool::Identify::IfReadable));
                 match r {
                     Ok((src, record)) => Opened::File(src, record),
-                    Err(_) if deferred => return Err(EngineError::Other(format!("{mpath}: {}", crate::media_pool::STILL_LOADING))),
+                    Err(_) if deferred => {
+                        s.interchange_preflight = Some(Preflight { document: path.to_owned(), epoch: s.document_epoch, opened });
+                        return Err(EngineError::Other(format!("{mpath}: {}", crate::media_pool::STILL_LOADING)));
+                    }
                     Err(_) => Opened::Unopened,
                 }
             }

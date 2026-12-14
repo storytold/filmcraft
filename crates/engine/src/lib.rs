@@ -609,6 +609,9 @@ pub struct Session {
     pub document_epoch: u64,
     /// The `document_epoch` the demo project (`file.openDemoProject`) was installed at; see [`Session::demo_open`].
     pub demo_epoch: Option<u64>,
+    /// The media an interchange import opened while it waited for another file still loading (the web
+    /// build), kept for its next attempt at the same document.
+    pub(crate) interchange_preflight: Option<crate::interchange::Preflight>,
     pub saved_revision: u64,
     pub path: Option<String>,
     pub state: EditorState,
@@ -797,6 +800,7 @@ impl Session {
             revision: 1,
             document_epoch: 0,
             demo_epoch: None,
+            interchange_preflight: None,
             saved_revision: 1,
             path: None,
             state: EditorState {
