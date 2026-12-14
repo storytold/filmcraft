@@ -597,10 +597,10 @@ impl FxOp {
 
                 let curves_on = on(e, "curves_on");
                 let has_curves = curves_on && {
-                    ["curve_luma", "curve_red", "curve_green", "curve_blue"].iter().any(|id| curve_param(e, id).is_some_and(|c| !is_identity_curve(&c)))
+                    ["curve_luma", "curve_red", "curve_green", "curve_blue"].iter().any(|id| curve_param(e, id, cx).is_some_and(|c| !is_identity_curve(&c)))
                         || ["hue_vs_sat", "hue_vs_hue", "hue_vs_luma", "luma_vs_sat", "sat_vs_sat"]
                             .iter()
-                            .any(|id| curve_param(e, id).is_some_and(|c| !c.is_empty()))
+                            .any(|id| curve_param(e, id, cx).is_some_and(|c| !c.is_empty()))
                 };
 
                 let wheels_on = on(e, "wheels_on");
@@ -1229,6 +1229,7 @@ mod tests {
         let cx = FxCtx {
             t: Tick::ZERO,
             px_scale: 1.0,
+            mask_scale: 1.0,
             seconds: 0.0,
             timecode: "",
             clip_name: "",
@@ -1278,6 +1279,7 @@ mod tests {
         let cx = FxCtx {
             t: Tick::ZERO,
             px_scale: 1.0,
+            mask_scale: 1.0,
             seconds: 0.0,
             timecode: "",
             clip_name: "",
