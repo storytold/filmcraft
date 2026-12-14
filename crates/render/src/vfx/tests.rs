@@ -943,6 +943,57 @@ fn bokeh_and_focus_blur() {
     assert!((0..4).all(|k| close(a[k], b[k], 1e-4)));
 }
 
+/// Issue #6257: at length 1000 (2000 working px) and direction 90° the blur was sampled only 64
+/// times, so every 2000/63 px the taps landed back on the stripe and 12 periodic bright stripes
+/// reappeared on a blurred image. With one tap per pixel the stripe smears into one low-intensity
+/// band instead. Direction 90° shifts only horizontally (dy = 0), so row 170 keeps the stripes at
+/// x = 173..=180 and x = 421..=428 and nothing vertical moves.
+#[test]
+fn directional_blur_long_length_no_periodic_stripes() {
+    let w = 640;
+    let h = 360;
+    let mut img = solid(w, h, [0.0, 0.0, 0.0]);
+    // two white vertical stripes, as in the report
+    for (x0, x1) in [(173, 180), (421, 428)] {
+        for x in x0..=x1 {
+            for y in 68..=291 {
+                img.px[((y * w + x) * 4)..(y * w + x) * 4 + 4].copy_from_slice(&[1.0, 1.0, 1.0, 1.0]);
+            }
+        }
+    }
+    let mut e = inst("directional_blur");
+    setf(&mut e, "direction", 90.0);
+    setf(&mut e, "length", 1000.0);
+    let o = run("directional_blur", &e, &img, &cx());
+    let row = |img: &Image, y: usize| (0..w).map(|x| enc_px(img, x, y)[0]).collect::<Vec<f32>>();
+    let a = row(&img, 170);
+    let b = row(&o, 170);
+    let stripe = &b[173..181];
+    let band = &b[181..251];
+    let gap = &b[250..400];
+    let max_of = |r: &[f32]| r.iter().copied().fold(0.0, f32::max);
+    let min_of = |r: &[f32]| r.iter().copied().fold(1.0, f32::min);
+    let mean = |r: &[f32]| r.iter().sum::<f32>() / r.len() as f32;
+    // The stripe is no longer a bright line once a 1000 px blur has run over it, and the smear
+    // keeps going past it rather than stopping at every ~31 px (what the 64-tap cap did): the
+    // smeared band holds some level, but well below a bright stripe's.
+    let s = max_of(stripe);
+    assert!(s < 0.5, "bright stripe survives: {s:.3}");
+    let g = mean(gap);
+    let bmean = mean(band);
+    let gmin = min_of(gap);
+    // No black gap: both regions carry the smear. The old 64-tap cap left the gap near zero
+    // while re-brightening at the next aliasing stripe.
+    assert!(bmean > 0.01, "smear missing near the stripe: band {bmean:.4}");
+    assert!(g > 0.01, "black gap between periodic stripes: gap mean {g:.4}");
+    assert!(gmin > 0.01, "black gap between periodic stripes: gap min {gmin:.4}");
+    assert!(bmean < g * 10.0 && g < bmean * 10.0, "periodic band, not a smear: band {bmean:.4} vs gap {g:.4}");
+    // The input row has the stripe bright and the gap dark, so this row shows only what the blur
+    // did to it (row 170 lies inside both stripes' y range, so nothing vertical is in play).
+    assert!(max_of(&a[173..181]) > 0.99);
+    assert!(max_of(&a[250..400]) < 1e-6);
+}
+
 /// Bokeh Blur gathers through a kernel of whole-pixel weights (`bokeh_kernel`). It must give what
 /// the mean of the bilinear taps it replaced gave (that gather, kept here), at the image's edges
 /// too, for every shape, rotation and radius, and radii larger than the image (3e9: offsets past

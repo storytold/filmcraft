@@ -14,7 +14,7 @@ use filmcraft_geom::Affine;
 use filmcraft_project::EffectInstance;
 use rayon::prelude::*;
 
-use crate::effects::{FxCtx, b, choice, color, dec, enc, f, gaussian_boxes, grade_space, lift_scale, on, point, text};
+use crate::effects::{FxCtx, b, choice, color, dec, directional_steps, enc, f, gaussian_boxes, grade_space, lift_scale, on, point, text};
 use crate::image::Image;
 
 /// A bilinear resample of the working image through an affine map (`Image::transformed` at a
@@ -405,7 +405,7 @@ impl FxOp {
                 if len < 0.5 {
                     FxOp::DirectionalBlur { dx: 0.0, dy: 0.0, steps: 0 }
                 } else {
-                    let steps = (len.ceil() as usize).clamp(2, 64) as u32;
+                    let steps = directional_steps(len) as u32;
                     FxOp::DirectionalBlur { dx: (dir.sin() as f32) * len, dy: (-dir.cos() as f32) * len, steps }
                 }
             }
