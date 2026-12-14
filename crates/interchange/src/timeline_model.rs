@@ -1023,6 +1023,7 @@ fn export_shared(
     crate::warn_marker_metadata_loss(project, seq, report);
     let mut project = to_project(project, seq).map_err(|e| crate::Error::Other(e.to_string()))?;
     write_reference_signs(&mut project);
+    warn_saved_layer_none(&project, report);
     let catalog = FilmCatalog;
     let shared_opts = craft_timeline::ExportOptions {
         relative_to: opts.relative_to.as_deref(),
@@ -1059,6 +1060,24 @@ fn write_reference_signs(project: &mut shared::Project) {
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+/// Warn once per Compound Blur saved before #6378 (no `film::effect::REFERENCE_LAYER_NONE` flag)
+/// whose Blur Layer is None: it blurs the clip by its own luminance, which FCP7 XML and FCPXML
+/// can't say, and [`read_reference_layer_none`] reads it back unblurred.
+fn warn_saved_layer_none(project: &shared::Project, report: &mut crate::Report) {
+    for item in project.items.values() {
+        let shared::ItemKind::Sequence(seq) = &item.kind else { continue };
+        for e in seq.video_tracks.iter().flat_map(|track| &track.items).flat_map(|it| &it.effects) {
+            let flagged = matches!(e.params.get(film::effect::REFERENCE_LAYER_NONE).map(|p| &p.value), Some(shared::ParamValue::Bool(true)));
+            let layer_none = e.params.get("layer").is_none_or(|p| matches!(p.value, shared::ParamValue::Choice(0)));
+            if film::effect::carries_reference_layer_none(&e.effect) && !flagged && layer_none {
+                report.warn(
+                    "A Compound Blur from an older project blurs the clip by its own brightness when Blur Layer is None. This format can't hold that, so it will come back unblurred.",
+                );
             }
         }
     }
