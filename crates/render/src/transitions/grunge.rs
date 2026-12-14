@@ -154,12 +154,15 @@ pub(super) fn apply(id: &str, t: &Tx, pattern: f32) -> Option<Image> {
             let n = t.num("segments").round().clamp(2.0, 32.0);
             let zoom = 1.0 + t.frac("zoom") * env;
             let seg = TAU / n;
+            // Move the sampled detail inside the wedges, keeping their common tip fixed.
+            let (cx, cy) = t.center();
+            let turn = p * PI * 0.5 - t.num("rotation").rem_euclid(360.0).to_radians();
             paint(t.w, t.h, |x, y| {
                 let (rx, ry) = (x - w / 2.0, y - h / 2.0);
                 let r = (rx * rx + ry * ry).sqrt() / zoom;
-                let th = ry.atan2(rx) + p * PI * 0.5;
+                let th = ry.atan2(rx) + turn;
                 let a = (th.rem_euclid(seg) - seg / 2.0).abs();
-                let (kx, ky) = (w / 2.0 + r * a.cos(), h / 2.0 + r * a.sin());
+                let (kx, ky) = (cx + r * a.cos(), cy + r * a.sin());
                 let kal = ab(t, kx, ky, k);
                 let plain = ab(t, x, y, k);
                 mix(plain, kal, smoothstep(0.0, 0.6, env))

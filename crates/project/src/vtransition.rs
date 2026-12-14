@@ -206,7 +206,13 @@ pub(crate) fn video_transition_defs() -> Vec<EffectDef> {
                 seed(),
             ],
         ),
-        tr("kaleidoscope", "Kaleidoscope", GRUNGE, m, vec![range("segments", "Segments", 6.0, 2.0, 32.0, ""), num("zoom", "Zoom", 30.0, 100.0, "%")]),
+        tr(
+            "kaleidoscope",
+            "Kaleidoscope",
+            GRUNGE,
+            m,
+            vec![range("segments", "Segments", 6.0, 2.0, 32.0, ""), num("zoom", "Zoom", 30.0, 100.0, "%"), centre(), angle("rotation", "Rotation", 0.0)],
+        ),
         tr(
             "liquid_distortion",
             "Liquid Distortion",

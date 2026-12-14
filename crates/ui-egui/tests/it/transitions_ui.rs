@@ -334,6 +334,40 @@ fn transition_settings_in_effect_controls() {
     assert_eq!(d.transition(id).unwrap()["params"]["direction"], want, "Reset puts Push's own defaults back");
 }
 
+#[test]
+fn kaleidoscope_edits_one_center_axis_at_a_time_in_both_editors() {
+    use filmcraft_engine::project::{EffectKind, vtransition::find_transition};
+    let mut session = demo_session();
+    let seq = std::sync::Arc::make_mut(&mut session.project).sequence_mut(session.state.active_sequence.unwrap()).unwrap();
+    let mid_y = f64::from(seq.settings.height) / 2.0;
+    let tr = seq.video_tracks.iter_mut().flat_map(|t| &mut t.transitions).find(|t| t.from.is_some() && t.to.is_some()).unwrap();
+    let id = tr.id.0;
+    tr.effect = find_transition("kaleidoscope", EffectKind::VideoTransition).unwrap().instance();
+    tr.effect.params.remove("center");
+    tr.effect.params.remove("rotation");
+    let mut d = Driver::with_session(session);
+    let tid = format!("timeline.transition.{id}");
+    d.click(&tid);
+    let type_number = |d: &mut Driver, key: &str, text: &str| {
+        d.click(key);
+        d.ok("ui.key", json!({"key": "Ctrl+A"}));
+        d.ok("ui.type", json!({"text": text}));
+        d.ok("ui.key", json!({"key": "Enter"}));
+        d.frames(3);
+    };
+    type_number(&mut d, "effectControls.transition.param.center.x", "145");
+    let point = |d: &mut Driver| d.transition(id).unwrap()["params"]["center"]["Vec2"].clone();
+    assert_eq!(point(&mut d), json!({"x":145.0, "y":mid_y}));
+    d.ok("ui.click", json!({"id":tid,"button":"right"}));
+    d.frames(4);
+    type_number(&mut d, "timeline.transitionSettings.param.center.y", "93");
+    assert_eq!(point(&mut d), json!({"x":145.0, "y":93.0}));
+    type_number(&mut d, "timeline.transitionSettings.param.rotation", "17.5");
+    assert_eq!(d.transition(id).unwrap()["params"]["rotation"], json!({"Float":17.5}));
+    d.exec("edit.undo", json!({}));
+    assert_eq!(point(&mut d), json!({"x":145.0, "y":93.0}));
+}
+
 /// A right-click on a transition in the Timeline selects it and opens its settings in a popup. They edit it as Effect
 /// Controls does, in one undo step, and Escape closes the popup.
 #[test]
