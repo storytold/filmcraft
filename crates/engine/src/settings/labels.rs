@@ -97,6 +97,11 @@ impl LabelPrefs {
     pub fn name(&self, l: Label) -> String {
         self.colors.get(&label_id(l)).map(|c| c.name.trim()).filter(|n| !n.is_empty()).unwrap_or(l.name()).to_string()
     }
+    /// Whether label `l`'s name is one FilmCraft ships (so it is shown translated): its built-in
+    /// name, or the name the selected built-in preset gives it ([`is_shipped_label_name`]).
+    pub fn is_shipped_name(&self, l: Label) -> bool {
+        is_shipped_label_name(l, &self.name(l), &self.preset)
+    }
     /// The label a new media item of `kind` gets.
     pub fn for_media(&self, kind: filmcraft_media::MediaKind, has_video: bool, has_audio: bool) -> Label {
         use filmcraft_media::MediaKind as K;
@@ -200,15 +205,16 @@ const BUILTIN_LABEL_PRESETS: [(&str, [(&str, &str); 16]); 2] = [
     ),
 ];
 
-/// Whether `name` is a name FilmCraft ships for label `l`: its built-in name, or the name a
-/// built-in preset gives it ("Music" for label 9 in "Roles"). A shipped name has a translation; a
-/// name the user typed is shown as typed (#5569).
-pub fn is_shipped_label_name(l: Label, name: &str) -> bool {
+/// Whether `name` is a name FilmCraft ships for label `l` while the preset `preset` is selected: its
+/// built-in name, or the name that built-in preset gives it ("Music" for label 9 in "Roles"). A
+/// shipped name has a translation; a name the user typed is shown as typed (#5569). Only the
+/// selected preset counts, so "Music" typed on label 9 under another preset stays as typed.
+pub fn is_shipped_label_name(l: Label, name: &str, preset: &str) -> bool {
     name == l.name()
         || Label::ALL
             .iter()
             .position(|x| *x == l)
-            .is_some_and(|i| BUILTIN_LABEL_PRESETS.iter().any(|(_, labels)| labels.get(i).is_some_and(|(n, _)| *n == name)))
+            .is_some_and(|i| BUILTIN_LABEL_PRESETS.iter().any(|(p, labels)| p.eq_ignore_ascii_case(preset) && labels.get(i).is_some_and(|(n, _)| *n == name)))
 }
 
 /// Whether `name` is a built-in preset's (any case): built-ins can't be deleted or replaced.

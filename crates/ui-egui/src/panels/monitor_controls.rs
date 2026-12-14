@@ -10,6 +10,7 @@ use craft::ui::display::{Divider, Shade, Text};
 use craft::ui::menu::{Menu, MenuItem};
 use craft::ui::pickers::Select;
 use craft::ui::text::FieldLook;
+use filmcraft_project::marked_end;
 use serde_json::json;
 
 use crate::FilmcraftApp;
@@ -60,6 +61,7 @@ fn view_row(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which, key: &str, 
 fn settings(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which) {
     let prefix = monitor_view::prefix(which);
     let view = monitor_view::view(app, which).clone();
+    let use_gpu = monitor_view::uses_gpu_compositor(app, which, &view);
     let button = IconButton::new(IconId::new("wrench")).label(tl!("Settings")).automation_key(format!("{prefix}.settings")).show(ui);
     Menu::new(tl!("Settings")).opened_by(&button.response, Trigger::Click).show(ui, |ui, _| {
         view_row(app, ui, which, "display.composite", tl!("Composite Video"), view.display_mode() == Some(crate::state::DisplayMode::Composite), false);
@@ -102,13 +104,49 @@ fn settings(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which) {
             let head = format!("{}.settings.{group}", monitor_view::prefix(which));
             Menu::submenu_row_keyed(ui, label, head, true, None, |ui, _| {
                 for (key, resolution) in monitor_view::RES_NAMES {
-                    view_row(app, ui, which, &format!("{group}.{key}"), crate::i18n::t(resolution.label()), current == resolution, false);
+                    view_row(
+                        app,
+                        ui,
+                        which,
+                        &format!("{group}.{key}"),
+                        monitor_view::resolution_choice_label(resolution, use_gpu),
+                        current == resolution,
+                        false,
+                    );
                 }
             });
         }
+        // keyed as the resolution submenus are, so the control channel opens it by name
+        let head = format!("{}.settings.cpuPreview", monitor_view::prefix(which));
+        Menu::submenu_row_keyed(ui, tl!("CPU Preview"), head, true, None, |ui, _| {
+            for (key, mode) in monitor_view::CPU_PREVIEW_NAMES {
+                view_row(app, ui, which, &format!("cpuPreview.{key}"), crate::i18n::t(mode.label()), view.cpu_preview == mode, false);
+            }
+        });
         view_row(app, ui, which, "highQualityPlayback", tl!("High Quality Playback"), view.high_quality, true);
         Divider::horizontal().show(ui);
         view_row(app, ui, which, "showRulers", tl!("Show Rulers"), view.show_rulers, true);
+        Menu::submenu_row(ui, tl!("Centering Grid"), |ui, _| {
+            view_row(app, ui, which, "centerGrid", tl!("Centering Grid"), view.center_grid, true);
+            Divider::horizontal().show(ui);
+            for (key, pattern) in crate::panels::monitor_view::CENTER_GRID_NAMES {
+                view_row(
+                    app,
+                    ui,
+                    which,
+                    &format!("centerGrid.{key}"),
+                    crate::i18n::t(pattern.label()),
+                    view.center_grid && view.center_grid_pattern == pattern,
+                    false,
+                );
+            }
+        });
+        let item = SettingsItem { key: "monitorFullScreen", label: tl!("Full Screen on Monitor"), checked: false, toggle: false };
+        menu_command(app, ui, which, item, "view.monitorFullScreen", json!({"monitor": prefix}));
+        if which == Which::Program {
+            let item = SettingsItem { key: "restoreProgramMonitor", label: tl!("Restore Program Monitor"), checked: false, toggle: false };
+            menu_command(app, ui, which, item, "view.restoreProgramMonitor", json!({"monitor": prefix}));
+        }
         view_row(app, ui, which, "showGuides", tl!("Show Guides"), view.show_guides, true);
         if !view.guides.is_empty() {
             view_row(app, ui, which, "lockGuides", tl!("Lock Guides"), view.lock_guides, true);
@@ -186,8 +224,10 @@ fn choices(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which, source_drag:
     if source_drag {
         super::source_drag::buttons(app, ui);
     }
-    let resolution = monitor_view::view(app, which).res;
-    let entries: Vec<_> = PlaybackRes::ALL.into_iter().map(|r| Entry::new(r, crate::i18n::t(r.label()).to_string())).collect();
+    let view = monitor_view::view(app, which);
+    let resolution = view.res;
+    let use_gpu = monitor_view::uses_gpu_compositor(app, which, view);
+    let entries: Vec<_> = PlaybackRes::ALL.into_iter().map(|r| Entry::new(r, monitor_view::resolution_choice_label(r, use_gpu).to_string())).collect();
     if let Some(pick) = Select::new(tl!("Select Playback Resolution"), Bind::given(resolution), &entries)
         .automation_key(format!("{prefix}.resolution"))
         .show(ui)
@@ -209,6 +249,7 @@ fn timecode(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which, strip: &Str
         .large()
         .automation_key(format!("{prefix}.timecode"))
         .show(ui);
+    super::time_display::menu(app, ui, &field.response, &format!("{prefix}.timecode"));
     if let Some(time) = field.edit.events.landed() {
         // Source's clock keeps its own anchor and would put the old time back: it stops first, as Source's other
         // seeks do
@@ -228,7 +269,7 @@ fn timecode(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which, strip: &Str
 /// The duration at the strip's end: in the current time's face and size (the large timecode's role), muted beside its
 /// accent, as production wrote it.
 fn duration(ui: &mut egui::Ui, strip: &StripCtx) {
-    let end = strip.mark_out.map(|out| out + strip.rate.frame_duration()).unwrap_or(strip.end);
+    let end = marked_end(strip.mark_out, strip.rate).unwrap_or(strip.end);
     let start = strip.mark_in.unwrap_or(strip.origin);
     Text::new(craft::timeline::format_time(end - start, &strip.format)).role(TypeRole::BodyLarge).shade(Shade::Muted).show(ui);
 }

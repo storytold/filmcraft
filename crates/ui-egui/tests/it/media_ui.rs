@@ -1,6 +1,6 @@
 //! Headless UI tests of media management: the Link Media dialog opening for a project whose media
-//! moved (search a folder, link, the others follow), Project panel offline / proxy badges, the
-//! monitors' Toggle Proxies button, Create Proxies and Project Manager dialogs.
+//! moved (search a folder, link, the others follow) and not for missing proxies alone, Project panel
+//! offline / proxy badges, the monitors' Toggle Proxies button, Create Proxies and Project Manager dialogs.
 //!
 //! Set `FILMCRAFT_UI_SNAPSHOT_DIR=<dir>` to also render the window offscreen with wgpu and write PNGs
 //! there (`media-*.png`).
@@ -39,7 +39,9 @@ pub(super) fn make_movie(path: &Path, scene: DemoScene, w: u32, h: u32, frames: 
         markers: vec![],
         offline: false,
         proxy: None,
+        proxy_made_from: None,
         identity: None,
+        last_read: None,
     };
     let mut p = Project::new("fixture");
     let item = p.add_item("scene", Label::Iris, ItemKind::Media(Box::new(clip)), None);
@@ -131,7 +133,9 @@ fn source_transport_steps_every_frame_at_a_fractional_tick_rate() {
             markers: vec![],
             offline: false,
             proxy: None,
+            proxy_made_from: None,
             identity: None,
+            last_read: None,
         })),
         None,
     );
@@ -174,7 +178,9 @@ fn source_menu_steps_use_ordinals_for_explicit_targets_and_focus() {
                 markers: vec![],
                 offline: false,
                 proxy: None,
+                proxy_made_from: None,
                 identity: None,
+                last_read: None,
             })),
             None,
         );
@@ -250,7 +256,9 @@ fn zero_tick_frame_duration_source() -> (Driver, Tick) {
             markers: vec![],
             offline: false,
             proxy: None,
+            proxy_made_from: None,
             identity: None,
+            last_read: None,
         })),
         None,
     );
@@ -349,6 +357,126 @@ fn link_media_dialog_relinks_moved_media() {
     );
     let st = d.exec("media.status", json!({}));
     assert!(st.as_array().unwrap().iter().all(|m| m["status"] == "online"), "{st}");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// A clip with a proxy attached: its project item, its media file and its proxy file.
+struct Proxied {
+    item: u64,
+    media: PathBuf,
+    proxy: PathBuf,
+}
+
+/// A project of `n` clips in `root`, each with a proxy attached (a copy of its movie in `root/Proxies`). The session
+/// that built it is gone, so no decoder holds the files and a test can delete them on every platform.
+fn proxied_clips(root: &Path, n: usize) -> (Arc<Project>, Vec<Proxied>) {
+    let proxies = root.join("Proxies");
+    std::fs::create_dir_all(&proxies).unwrap();
+    let names: Vec<String> = (0..n).map(|k| format!("Clip {k}.mov")).collect();
+    for name in &names {
+        make_movie(&root.join(name), DemoScene::OceanSunset, 64, 36, 2);
+        std::fs::copy(root.join(name), proxies.join(name)).unwrap();
+    }
+    let paths = |dir: &Path| names.iter().map(|name| dir.join(name).to_string_lossy().into_owned()).collect::<Vec<_>>();
+    let mut s = Session::default();
+    let r = s.execute("file.import", json!({"paths": paths(root)})).unwrap();
+    let items: Vec<u64> = r["items"].as_array().unwrap().iter().map(|v| v.as_u64().unwrap()).collect();
+    s.execute("media.attachProxies", json!({"items": items, "paths": paths(&proxies)})).unwrap();
+    let project = Arc::clone(&s.project);
+    drop(s);
+    let file = |media: &MediaRef| match media {
+        MediaRef::File { path } => PathBuf::from(path),
+        other => panic!("not a file: {other:?}"),
+    };
+    let clips = items
+        .into_iter()
+        .map(|item| {
+            let media = project.item(filmcraft_engine::project::ItemId(item)).and_then(|i| i.as_media()).expect("an imported clip");
+            Proxied { item, media: file(&media.media), proxy: file(media.proxy.as_ref().expect("a proxy attached")) }
+        })
+        .collect();
+    (project, clips)
+}
+
+/// File ▸ Link Media… with every media file online and only proxy files gone has no row to list: it opens no dialog and
+/// says in the status line how many proxy files are missing, while automation still lists them.
+#[test]
+fn link_media_with_only_proxies_missing_opens_no_dialog_and_counts_them() {
+    let root = tmp_dir("link-proxies");
+    let (project, clips) = proxied_clips(&root, 3);
+    let gone = &clips[..2];
+    for clip in gone {
+        std::fs::remove_file(&clip.proxy).unwrap();
+    }
+    let mut s = Session::default();
+    s.project = project;
+    let mut d = Driver::new(s);
+    // The route itself, not the control channel: a dialog opened empty closes within the same frame, so only the
+    // window's dialogs right after the route show whether it opened.
+    let ctx = d.harness.ctx.clone();
+    let result = filmcraft_ui_egui::panels::media_dialogs::route(d.app(), &ctx, "media.linkMedia", &json!({})).expect("Link Media's route").unwrap();
+    let dialogs = craft::ui::shell::WindowDialogs::of(&ctx, &craft::ui::runtime::env::WindowKey::main()).with(|host| host.open_dialogs());
+    assert!(dialogs.iter().all(|dialog| dialog.key.as_deref() != Some("linkMedia")), "no Link Media dialog without a row to list");
+    let mut listed: Vec<u64> =
+        result["missing"].as_array().unwrap().iter().filter(|m| m["status"] == "proxyMissing").map(|m| m["item"].as_u64().unwrap()).collect();
+    listed.sort_unstable();
+    let mut deleted: Vec<u64> = gone.iter().map(|clip| clip.item).collect();
+    deleted.sort_unstable();
+    assert_eq!(listed, deleted, "media.linkMedia lists the clips whose proxy is missing");
+    let status = d.app().ui.status.clone();
+    let counts: Vec<usize> = status.split(|c: char| !c.is_ascii_digit()).filter_map(|n| n.parse().ok()).collect();
+    assert_eq!(counts, [gone.len()], "the status counts the missing proxy files: {status}");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// With a media file missing as well, File ▸ Link Media… opens and lists that file alone: a clip whose media is online
+/// has nothing to link, whatever its proxy.
+#[test]
+fn link_media_with_a_missing_file_and_a_missing_proxy_lists_only_the_file() {
+    let root = tmp_dir("link-file-and-proxy");
+    let (project, clips) = proxied_clips(&root, 2);
+    std::fs::remove_file(&clips[0].proxy).unwrap();
+    std::fs::remove_file(&clips[1].media).unwrap();
+    let mut s = Session::default();
+    s.project = project;
+    let mut d = Driver::new(s);
+    d.ok("ui.menu.invoke", json!({"id": "media.linkMedia"}));
+    d.frames(3);
+    let inspect = d.ok("ui.inspect", json!({}));
+    let link = inspect["dialogs"].as_array().and_then(|dialogs| dialogs.iter().find(|dialog| dialog["key"] == "linkMedia")).expect("Link Media is open");
+    let rows: Vec<u64> = link["fields"]["rows"].as_array().unwrap().iter().map(|row| row["item"].as_u64().unwrap()).collect();
+    assert_eq!(rows, [clips[1].item], "only the missing file's row: {link}");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// File ▸ Link Media… with every media file online and one clip's proxy out of date (its movie replaced on disk and
+/// read again, so the proxy was made from a file that is gone) has no row to list: it opens no dialog, and the status line
+/// counts that proxy as out of date, not missing, since making it again is the fix, not attaching it.
+#[test]
+fn link_media_with_only_a_proxy_out_of_date_opens_no_dialog_and_says_so() {
+    let root = tmp_dir("link-proxy-stale");
+    let (project, clips) = proxied_clips(&root, 2);
+    let mut s = Session::default();
+    s.project = project;
+    // The watcher remembers the files, then reads the replaced one again.
+    s.execute("media.refreshChanged", json!({})).unwrap();
+    let other = root.join("Other.mov");
+    make_movie(&other, DemoScene::CityNight, 48, 28, 2);
+    std::fs::copy(&other, &clips[0].media).unwrap();
+    let later = std::time::SystemTime::now() + std::time::Duration::from_secs(2);
+    std::fs::File::options().write(true).open(&clips[0].media).unwrap().set_modified(later).unwrap();
+    assert_eq!(s.execute("media.refreshChanged", json!({})).unwrap()["refreshed"], json!([clips[0].item]));
+    let mut d = Driver::new(s);
+    let ctx = d.harness.ctx.clone();
+    let result = filmcraft_ui_egui::panels::media_dialogs::route(d.app(), &ctx, "media.linkMedia", &json!({})).expect("Link Media's route").unwrap();
+    let dialogs = craft::ui::shell::WindowDialogs::of(&ctx, &craft::ui::runtime::env::WindowKey::main()).with(|host| host.open_dialogs());
+    assert!(dialogs.iter().all(|dialog| dialog.key.as_deref() != Some("linkMedia")), "no Link Media dialog without a row to list");
+    let stale: Vec<u64> = result["missing"].as_array().unwrap().iter().filter(|m| m["status"] == "proxyStale").map(|m| m["item"].as_u64().unwrap()).collect();
+    assert_eq!(stale, [clips[0].item], "media.linkMedia lists the clip whose proxy is out of date");
+    let status = d.app().ui.status.clone();
+    let counts: Vec<usize> = status.split(|c: char| !c.is_ascii_digit()).filter_map(|n| n.parse().ok()).collect();
+    assert_eq!(counts, [1], "the status counts the out-of-date proxy alone: {status}");
+    assert!(status.contains("out of date") && !status.contains("missing"), "an out-of-date proxy is not called missing: {status}");
     let _ = std::fs::remove_dir_all(&root);
 }
 

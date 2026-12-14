@@ -56,10 +56,13 @@ pub fn still(name: &str, bytes: &[u8]) -> Result<StillSource> {
             bitrate: None,
             hdr: None,
             color_assumed: None,
+            dolby_vision: None,
+            dolby_vision_switches: false,
         }),
         audio_streams: Vec::new(),
         container: "Image".into(),
         start_timecode: None,
+        drop_frame_timecode: false,
         file_size: Some(bytes.len() as u64),
     };
     Ok(StillSource { info, frame: Arc::new(frame), orientation: Orientation::NoTransforms })

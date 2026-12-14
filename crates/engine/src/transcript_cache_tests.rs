@@ -9,8 +9,8 @@ use serde_json::{Value, json};
 
 use crate::Session;
 use crate::media_test_util::tmp_dir;
+use craft_asr::transcribe::{Options, ProgressFn, SpeechError, Transcriber};
 use filmcraft_project::{ItemId, Transcript, Word};
-use filmcraft_speech::{Options, ProgressFn, SpeechError, Transcriber};
 use filmcraft_time::Tick;
 
 /// A recogniser that counts its runs and hears "Hello there." in any audio.
@@ -23,12 +23,12 @@ impl Transcriber for Counting {
     fn id(&self) -> String {
         self.id.clone()
     }
-    fn transcribe(&self, _: &[f32], opts: &Options, _: ProgressFn) -> Result<Transcript, SpeechError> {
+    fn transcribe(&self, _: &[f32], opts: &Options, _: ProgressFn) -> Result<craft_asr::transcribe::Transcript, SpeechError> {
         self.runs.fetch_add(1, Ordering::SeqCst);
         let sec = Tick::from_seconds_f64;
         let mut t = Transcript { language: opts.language.clone().unwrap_or_else(|| "en".into()), source: self.id.clone(), ..Default::default() };
         t.words = vec![Word::new("Hello", sec(0.2), sec(0.5)), Word::new("there.", sec(0.6), sec(1.0))];
-        Ok(t)
+        Ok(crate::transcript::to_asr(t))
     }
 }
 
@@ -242,6 +242,70 @@ fn a_transcript_made_from_proxy_audio_is_not_cached() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A stale proxy is not read: the monitors and this whole-item mix read the original again. So a
+/// transcript made with proxies on while the proxy is stale is the file's own audio: unlike a
+/// current proxy's ([`a_transcript_made_from_proxy_audio_is_not_cached`]) it may be cached under
+/// the file's identity and reused.
+#[test]
+fn a_transcript_made_while_a_proxy_is_stale_is_cached() {
+    use filmcraft_media::DemoScene;
+    let dir = tmp_dir("transcript-cache-stale-proxy");
+    let cache = dir.join("cache");
+    let original = dir.join("a.mov");
+    crate::media_test_util::make_movie(&original, DemoScene::Aurora, 64, 36, 48);
+    let proxy = dir.join("a-proxy.mov");
+    crate::media_test_util::make_movie(&proxy, DemoScene::Plasma, 32, 18, 48);
+    let replacement = dir.join("b.mov");
+    crate::media_test_util::make_movie(&replacement, DemoScene::CityNight, 48, 28, 48);
+    let (mut s, rec) = project(&cache, "whisper-base");
+    let item = import(&mut s, &original.to_string_lossy());
+    s.execute("media.refreshChanged", json!({})).unwrap();
+    s.execute("media.attachProxies", json!({"item": item.0, "path": proxy.to_string_lossy()})).unwrap();
+    s.execute("media.toggleProxies", json!({"enabled": true})).unwrap();
+    // The original is replaced on disk and read again: the proxy is stale and stands down.
+    std::fs::copy(&replacement, &original).unwrap();
+    assert_eq!(s.execute("media.refreshChanged", json!({})).unwrap()["refreshed"], json!([item.0]));
+    assert!(s.execute("media.status", json!({"item": item.0})).unwrap()[0]["proxy"]["stale"].as_bool().unwrap(), "the proxy is stale");
+    let r = generate(&mut s, item, json!({}));
+    assert_eq!((rec.runs.load(Ordering::SeqCst), r["cached"].clone()), (1, json!([])), "transcribed once, from the file it reads now");
+    assert_eq!(entries(&cache).len(), 1, "the original's own audio may fill the cache");
+    let r = generate(&mut s, item, json!({}));
+    assert_eq!((rec.runs.load(Ordering::SeqCst), r["cached"].clone()), (1, json!([item.0])), "the cached transcript is reused while the proxy stays stale");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A file written over by one that won't open, behind an item with a proxy: the proxy is stale and
+/// the item reads the source the project opened on the old file, so the new bytes it reads through
+/// that file's index are cached under no identity
+/// ([`a_changed_file_is_cached_only_once_the_project_reopens_it`] on the watcher's other path).
+#[test]
+fn a_file_replaced_by_one_that_wont_open_is_not_cached_from_the_old_decoder() {
+    use filmcraft_media::DemoScene;
+    let dir = tmp_dir("transcript-cache-unreadable-replacement");
+    let cache = dir.join("cache");
+    let original = dir.join("a.mov");
+    crate::media_test_util::make_movie(&original, DemoScene::Aurora, 64, 36, 48);
+    let proxy = dir.join("a-proxy.mov");
+    crate::media_test_util::make_movie(&proxy, DemoScene::Plasma, 32, 18, 48);
+    let (mut s, _) = project(&cache, "whisper-base");
+    let item = import(&mut s, &original.to_string_lossy());
+    s.execute("media.refreshChanged", json!({})).unwrap();
+    s.execute("media.attachProxies", json!({"item": item.0, "path": proxy.to_string_lossy()})).unwrap();
+    // The same bytes with the movie's index box renamed to a free box: it no longer opens, and the
+    // samples sit where the decoder opened on the old file looks for them.
+    let mut bytes = std::fs::read(&original).unwrap();
+    let at = bytes.windows(4).position(|w| w == b"moov").unwrap();
+    bytes[at..at + 4].copy_from_slice(b"free");
+    std::fs::write(&original, &bytes).unwrap();
+    let later = std::time::SystemTime::now() + std::time::Duration::from_secs(2);
+    std::fs::File::options().write(true).open(&original).unwrap().set_modified(later).unwrap();
+    assert_eq!(s.execute("media.refreshChanged", json!({})).unwrap()["refreshed"], json!([]), "the file won't open");
+    assert!(s.execute("media.status", json!({"item": item.0})).unwrap()[0]["proxy"]["stale"].as_bool().unwrap(), "the proxy is stale");
+    let _ = s.execute("transcript.generate", json!({"items": [item.0]}));
+    assert!(entries(&cache).is_empty(), "cached under an identity the audio did not come from");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A file that went missing while the project used it plays the offline slate's silence until the
 /// item is refreshed, even once the file is back. A transcript of that silence is kept in the
 /// project, never stored under the file's identity for other projects to reuse.
@@ -259,9 +323,11 @@ fn a_transcript_of_the_offline_slate_is_not_cached_when_the_file_returns() {
     assert!(s.source(item).is_some());
     assert!(s.media.offline_status(item).is_some(), "the pool opened the slate");
     std::fs::rename(&away, &file).unwrap();
-    let r = generate(&mut s, item, json!({}));
-    assert_eq!((rec.runs.load(Ordering::SeqCst), r["cached"].clone()), (1, json!([])));
-    assert!(s.project.transcripts.contains_key(&item), "the project keeps its transcript");
+    // The slate's silence is refused, not transcribed: the item is offline until it is refreshed.
+    let e = s.execute("transcript.generate", json!({"items": [item.0]})).unwrap_err();
+    assert!(e.to_string().contains("offline"), "{e}");
+    assert_eq!(rec.runs.load(Ordering::SeqCst), 0);
+    assert!(!s.project.transcripts.contains_key(&item));
     assert!(entries(&cache).is_empty(), "the slate's silence was cached under the file's identity");
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -283,8 +349,9 @@ impl filmcraft_media::MediaSource for Deferred {
     }
 }
 
-/// Audio read while the host was still fetching the file is not stored, and the deferral stays
-/// flagged for the caller that retries; the same file read in full is stored.
+/// Audio read while the host was still fetching the file is refused (it may be incomplete) and not
+/// stored, and the deferral stays flagged for the caller that retries; the same file read in full
+/// is stored.
 #[test]
 fn a_transcript_of_a_deferred_read_is_not_cached() {
     let dir = tmp_dir("transcript-cache-deferred");
@@ -294,13 +361,57 @@ fn a_transcript_of_a_deferred_read_is_not_cached() {
     let item = import(&mut s, &file);
     let src = s.source(item).unwrap();
     s.media.insert_keyed(item, String::new(), Arc::new(Deferred(src)));
-    generate(&mut s, item, json!({}));
+    let e = s.execute("transcript.generate", json!({"items": [item.0]})).unwrap_err();
+    assert!(e.to_string().contains("still loading"), "{e}");
     assert!(filmcraft_media::pending::take(), "the deferral is still flagged for the caller");
-    assert_eq!(rec.runs.load(Ordering::SeqCst), 1);
+    assert_eq!(rec.runs.load(Ordering::SeqCst), 0);
+    assert!(!s.project.transcripts.contains_key(&item));
     assert!(entries(&cache).is_empty(), "a deferred read's transcript was cached");
     s.media.remove(item);
     generate(&mut s, item, json!({}));
     assert_eq!(entries(&cache).len(), 1, "the file read in full is cached");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A channel, a range or a merge read while the host is still fetching the file is refused: the
+/// pool's stand-in would otherwise be spliced into the transcript or replace it. The transcript
+/// stays as it was and the deferral stays flagged for the caller that retries.
+#[test]
+fn a_deferred_read_refuses_a_channel_range_or_merge() {
+    let dir = tmp_dir("transcript-deferred-partial");
+    let file = write_wav(&dir.join("Take.wav"), 440.0);
+    let (mut s, _) = project(&dir.join("cache"), "whisper-base");
+    let item = import(&mut s, &file);
+    generate(&mut s, item, json!({}));
+    let before = s.project.transcripts.get(&item).cloned().unwrap();
+    let src = s.source(item).unwrap();
+    s.media.insert_keyed(item, String::new(), Arc::new(Deferred(src)));
+    for extra in [json!({"channel": 0}), json!({"range": {"start": 0, "end": Tick::from_seconds_f64(1.0).0}}), json!({"merge": true})] {
+        let mut p = json!({"items": [item.0]});
+        p.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        let r = s.execute("transcript.generate", p);
+        assert!(r.is_err(), "{extra} transcribed a deferred read: {r:?}");
+        assert!(filmcraft_media::pending::take(), "{extra}: the deferral is still flagged for the caller");
+        assert!(Arc::ptr_eq(&before, s.project.transcripts.get(&item).unwrap()), "{extra} changed the transcript");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A deferral flagged before the run belongs to whoever set it: a channel of a readable file is
+/// still transcribed, and the earlier flag is left set for its caller.
+#[test]
+fn an_earlier_deferral_neither_refuses_a_readable_channel_nor_is_lost() {
+    let dir = tmp_dir("transcript-earlier-pending");
+    let file = write_wav(&dir.join("Take.wav"), 440.0);
+    let (mut s, rec) = project(&dir.join("cache"), "whisper-base");
+    let item = import(&mut s, &file);
+    filmcraft_media::pending::mark();
+    let r = s.execute("transcript.generate", json!({"items": [item.0], "channel": 0}));
+    let r = r.unwrap_or_else(|e| panic!("an earlier deferral refused a readable channel: {e}"));
+    assert_eq!(r["items"][0]["item"], json!(item.0), "{r}");
+    assert_eq!(rec.runs.load(Ordering::SeqCst), 1);
+    assert!(s.project.transcripts.get(&item).is_some_and(|t| !t.words.is_empty()), "{r}");
+    assert!(filmcraft_media::pending::take(), "the earlier deferral is still flagged for its caller");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -325,10 +436,15 @@ impl Transcriber for Oversized {
     fn id(&self) -> String {
         "whisper-base".into()
     }
-    fn transcribe(&self, _: &[f32], _: &Options, _: ProgressFn) -> Result<Transcript, SpeechError> {
+    fn transcribe(&self, _: &[f32], _: &Options, _: ProgressFn) -> Result<craft_asr::transcribe::Transcript, SpeechError> {
         let text = "a".repeat(crate::transcript_cache::MAX_ENTRY_BYTES as usize + 1);
         let sec = Tick::from_seconds_f64;
-        Ok(Transcript { language: "en".into(), source: self.id(), words: vec![Word::new(text, sec(0.2), sec(0.5))], ..Default::default() })
+        Ok(crate::transcript::to_asr(Transcript {
+            language: "en".into(),
+            source: self.id(),
+            words: vec![Word::new(text, sec(0.2), sec(0.5))],
+            ..Default::default()
+        }))
     }
 }
 
@@ -370,5 +486,31 @@ fn a_transcript_too_large_for_the_cache_is_kept_in_the_project() {
     let kept = s.project.transcripts.get(&item).expect("the project keeps its transcript");
     assert!(kept.words[0].text.len() as u64 > crate::transcript_cache::MAX_ENTRY_BYTES);
     assert!(entries(&cache).is_empty(), "an entry the reader refuses was written");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A transcript of one channel, of a range or merged into the existing one is not the file's
+/// transcript: it neither comes from the media cache nor goes into it.
+#[test]
+fn a_channel_range_or_merge_neither_reuses_nor_fills_the_cache() {
+    let dir = tmp_dir("transcript-cache-partial");
+    let cache = dir.join("cache");
+    let file = write_wav(&dir.join("Take.wav"), 440.0);
+    let (mut s, rec) = project(&cache, "whisper-base");
+    let item = import(&mut s, &file);
+    let partial = [json!({"channel": 0}), json!({"range": {"start": 0, "end": Tick::from_seconds_f64(1.0).0}}), json!({"merge": true})];
+    for extra in &partial {
+        generate(&mut s, item, extra.clone());
+        assert!(entries(&cache).is_empty(), "{extra} was cached");
+    }
+    // the whole file goes in; a channel, a range or a merge after that still runs the recogniser
+    let r = generate(&mut s, item, json!({}));
+    assert_eq!((r["cached"].clone(), entries(&cache).len()), (json!([]), 1));
+    for extra in &partial {
+        let before = rec.runs.load(Ordering::SeqCst);
+        let r = generate(&mut s, item, extra.clone());
+        assert_eq!(r["cached"], json!([]), "{extra} came from the cache");
+        assert!(rec.runs.load(Ordering::SeqCst) > before, "{extra} did not run the recogniser");
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }

@@ -104,7 +104,22 @@ pub fn output_size(seq: &Sequence, scale: f32) -> (usize, usize) {
 /// to those bytes ([`VideoFrame::to_opaque_srgb8`]), without the float picture in between.
 pub fn render_sequence_rgba8(project: &Project, seq_id: ItemId, t: Tick, opts: RenderOptions, sources: &dyn SourceProvider) -> (usize, usize, Vec<u8>) {
     let Some(seq) = project.sequence(seq_id) else { return (1, 1, Image::new(1, 1).over_black_with_alpha_rgba8()) };
+    monitor_bytes(seq_canvas(project, seq, t, opts, sources, None))
+}
+
+/// Like [`render_sequence_rgba8`] for an interactive frame worker. A cancelled
+/// decode can leave an empty or partial canvas. Do not allocate a full-size
+/// float image or convert that canvas into pixels the worker would discard.
+pub fn try_monitor_rgba8(project: &Project, seq_id: ItemId, t: Tick, opts: RenderOptions, sources: &dyn SourceProvider) -> Option<(usize, usize, Vec<u8>)> {
+    if filmcraft_media::cancel::cancelled() {
+        return None;
+    }
+    let Some(seq) = project.sequence(seq_id) else { return Some((1, 1, Image::new(1, 1).over_black_with_alpha_rgba8())) };
     let canvas = seq_canvas(project, seq, t, opts, sources, None);
+    (!filmcraft_media::cancel::cancelled()).then(|| monitor_bytes(canvas))
+}
+
+fn monitor_bytes(canvas: Canvas) -> (usize, usize, Vec<u8>) {
     if let Some(px) = canvas.frame.as_ref().and_then(|(f, n)| f.to_opaque_srgb8(*n)) {
         return (canvas.w, canvas.h, px);
     }
@@ -512,6 +527,48 @@ pub fn motion_matrix(seq: &Sequence, item: &TrackItem, src: (u32, u32), src_par:
     ))
 }
 
+/// Where a render with effects places the clip's own pixels: [`motion_matrix`], with Auto Reframe's
+/// cover on the sequence's aspect ([`reframe_cover`]). Source pixels to sequence pixels. Overlays
+/// drawn on those pixels (mask outlines, Corner Pin's corners) and clicks on the picture use it;
+/// Motion's own box keeps [`motion_matrix`]. An adjustment layer's frame renders through Motion
+/// alone, with no cover.
+pub fn layer_matrix(project: &Project, seq: &Sequence, item: &TrackItem, src: (u32, u32), src_par: Option<(u32, u32)>, mt: Tick) -> Affine {
+    let motion = motion_matrix(seq, item, src, src_par, mt);
+    if is_adjustment(project, item) { motion } else { reframe_cover(seq, item, src, motion) }
+}
+
+/// The placement of a clip whose Auto Reframe follows the sequence's aspect
+/// ([`vfx::reframes_to_sequence`]), for rendering with effects: `motion` ([`motion_matrix`]) scaled
+/// up about the source's centre, just enough for the picture to cover the whole frame and never
+/// below Motion's own scale. The effect puts the subject at that centre, so it lands where
+/// Position puts it, as after Fill Frame. Every frame corner is mapped back into the source, so
+/// Rotation, Position, a non-uniform Scale and pixel aspects are all counted. The effect then picks
+/// the window that shows. Other clips, and a frame centre off the picture, keep `motion`.
+pub(crate) fn reframe_cover(seq: &Sequence, item: &TrackItem, src: (u32, u32), motion: Affine) -> Affine {
+    if !vfx::reframes_to_sequence(item) {
+        return motion;
+    }
+    let Some(inv) = motion.inverse() else { return motion };
+    let (sw, sh) = (seq.settings.width as f64, seq.settings.height as f64);
+    let (w, h) = (src.0 as f64, src.1 as f64);
+    let c = inv.apply(Vec2::new(sw / 2.0, sh / 2.0));
+    if !(c.x > 0.0 && c.x < w && c.y > 0.0 && c.y < h) {
+        return motion;
+    }
+    // scaled by k about the centre m, a corner mapped back to q lands at m + (q − m) / k: inside
+    // the source when k is at least the share of the half width (or height) it needs
+    let m = Vec2::new(w / 2.0, h / 2.0);
+    let mut k: f64 = 1.0;
+    for corner in [Vec2::new(0.0, 0.0), Vec2::new(sw, 0.0), Vec2::new(0.0, sh), Vec2::new(sw, sh)] {
+        let q = inv.apply(corner);
+        k = k.max((q.x - m.x).abs() / m.x).max((q.y - m.y).abs() / m.y);
+    }
+    if !k.is_finite() || k <= 1.0 {
+        return motion;
+    }
+    motion.then_apply(&Affine::translate(m.x, m.y).then_apply(&Affine::scale(k, k)).then_apply(&Affine::translate(-m.x, -m.y)))
+}
+
 /// Render one track item's layer at timeline time `t` into a canvas-sized image.
 /// Returns (layer, opacity, blend).
 pub(crate) fn item_layer(
@@ -561,6 +618,7 @@ pub(crate) fn item_layer_ex(
     let mt = item.effect_time_at(t);
     let src_size = source_size(project, item.item)?;
     let motion = motion_matrix(seq, item, src_size, source_par(project, item.item), mt);
+    let motion = if opts.effects { reframe_cover(seq, item, src_size, motion) } else { motion };
     // How many output pixels one source pixel covers → request a reduced frame when possible.
     let lin = ((motion.a * motion.a + motion.b * motion.b).sqrt()).max((motion.c * motion.c + motion.d * motion.d).sqrt());
     let want = (lin * opts.scale as f64).clamp(1.0 / 64.0, 1.0) as f32;
@@ -881,3 +939,24 @@ mod region_tests;
 #[cfg(test)]
 #[path = "par_tests.rs"]
 mod par_tests;
+
+#[cfg(test)]
+mod monitor_tests {
+    use super::*;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    #[test]
+    fn cancelled_monitor_frames_have_no_bytes_and_retries_match_the_reference() {
+        let mut project = Project::new("Monitor");
+        let settings = filmcraft_project::SequenceSettings { width: 64, height: 36, ..Default::default() };
+        let seq = project.new_sequence("Test", settings, 1, 1, None);
+        let sources = SourceMap::default();
+        let opts = RenderOptions::default();
+        let expected = render_sequence_rgba8(&project, seq, Tick::ZERO, opts, &sources);
+        let cancel = Arc::new(AtomicBool::new(true));
+        let render = || filmcraft_media::cancel::with_cancel(&cancel, || try_monitor_rgba8(&project, seq, Tick::ZERO, opts, &sources));
+        assert!(render().is_none());
+        cancel.store(false, Ordering::Relaxed);
+        assert_eq!(render(), Some(expected));
+    }
+}

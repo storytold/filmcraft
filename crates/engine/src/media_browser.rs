@@ -14,13 +14,16 @@
 //! | `mediaBrowser.settings` | file types, view (list / thumbnails), columns (Edit Columns…) and their widths, Import as Image Sequence, Hover Scrub, thumbnail size |
 //! | `mediaBrowser.import` | Import (the selection or `paths`; a folder becomes a bin, its sub-folders bins inside it; Project ▸ Ingest settings apply) |
 //! | `mediaBrowser.openInSource` | Open In Source Monitor (Shift+O) |
-//! | `mediaBrowser.probe` | a file's media properties (frame rate, duration, video / audio info), cached |
+//! | `mediaBrowser.probe` | a file's media properties (frame rate, duration, video / audio info), cached; a deferred (still loading) probe is retried with a backoff |
 //!
 //! Navigation history and the selection are session state ([`BrowserState`]); Favorites, recent
 //! directories and the view settings are preferences ([`MediaBrowserPrefs`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
+
+use web_time::Instant;
 
 use filmcraft_media::MediaInfo;
 use filmcraft_project::ItemId;
@@ -78,7 +81,7 @@ pub const DEFAULT_COLUMNS: [&str; 5] = ["Name", "Frame Rate", "Media Duration", 
 /// interchange document `file.import` reads ([`crate::interchange::EXTENSIONS`], AAF and OMF
 /// included). Avid Log Exchange (`.ale`) is left out: FilmCraft writes it (File ▸ Export) but,
 /// like Premiere, does not read it (#1292).
-const PROJECT_EXTENSIONS: [&str; 8] = ["fcproj", "edl", "xml", "fcpxml", "otio", "aaf", "omf", "omfi"];
+const PROJECT_EXTENSIONS: [&str; 9] = ["fcproj", "edl", "xml", "fcpxml", "otio", "aaf", "omf", "omfi", "prproj"];
 const CAPTION_EXTENSIONS: [&str; 3] = ["srt", "vtt", "scc"];
 const RECENT_MAX: usize = 10;
 
@@ -120,6 +123,85 @@ impl Default for MediaBrowserPrefs {
     }
 }
 
+/// How long after the first deferral a probe is retried, and the longest it ever waits: the
+/// delay doubles per deferral, so a web Media Browser does not retry a loading file every repaint.
+const PROBE_RETRY_MIN: Duration = Duration::from_millis(100);
+const PROBE_RETRY_MAX: Duration = Duration::from_secs(2);
+/// Deferrals without progress before a pending probe is marked exhausted: at the capped
+/// backoff, about a minute. For readers that report missing chunks, each newly reached chunk is
+/// progress and a repeated chunk is a stall. Other readers use their available-byte count.
+/// Exhausted probes are not retried until Refresh clears the probe caches.
+const PROBE_RETRY_ATTEMPTS_MAX: u32 = 30;
+
+/// A probe whose read the host deferred (the web `BlobReader` is still fetching the bytes): its
+/// result is not cached as a miss, and it is tried again once the backoff has passed.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PendingProbe {
+    /// Deferrals without progress so far: each doubles the wait, up to [`PROBE_RETRY_MAX`].
+    pub attempts: u32,
+    /// Earliest time of the next attempt (`None` = now, or no attempt when exhausted).
+    pub retry_at: Option<Instant>,
+    /// The retry cap was reached: no attempt until Refresh clears the probe caches.
+    pub exhausted: bool,
+    /// The highest byte count reported by readers that cannot identify the unavailable range.
+    last_available: Option<u64>,
+    /// Requested unavailable chunk intervals; a repeated chunk is not progress when the cache
+    /// evicts and refetches the same ranges. Adjacent requests merge to keep sequential scans small.
+    requested_ranges: BTreeMap<u64, u64>,
+}
+
+impl PendingProbe {
+    /// Record a requested chunk, returning whether it is new. Consecutive chunks merge into one
+    /// interval so scanning a large file does not keep one allocation per chunk.
+    fn record_requested_chunk(&mut self, chunk: u64) -> bool {
+        let previous = self.requested_ranges.range(..=chunk).next_back().map(|(&start, &end)| (start, end));
+        if previous.is_some_and(|(_, end)| chunk <= end) {
+            return false;
+        }
+        let next = self.requested_ranges.range(chunk..).next().map(|(&start, &end)| (start, end));
+        if next.is_some_and(|(start, _)| start == chunk) {
+            return false;
+        }
+        let joins_previous = previous.and_then(|(_, end)| end.checked_add(1)) == Some(chunk);
+        let joins_next = chunk.checked_add(1).is_some_and(|next_chunk| next.is_some_and(|(start, _)| start == next_chunk));
+        let start = if joins_previous { previous.map_or(chunk, |(start, _)| start) } else { chunk };
+        let end = if joins_next { next.map_or(chunk, |(_, end)| end) } else { chunk };
+        if joins_previous && let Some((old_start, _)) = previous {
+            self.requested_ranges.remove(&old_start);
+        }
+        if joins_next && let Some((old_start, _)) = next {
+            self.requested_ranges.remove(&old_start);
+        }
+        self.requested_ranges.insert(start, end);
+        true
+    }
+
+    /// Record one more deferral and schedule the next attempt. A newly requested chunk is
+    /// progress, including a range below an earlier high-water mark; a repeated chunk is a stall,
+    /// even if the cache is refilling. Readers without range information use available bytes.
+    fn defer(&mut self, now: Instant, available: Option<u64>, requested_chunk: Option<u64>) {
+        let progressed = if let Some(chunk) = requested_chunk {
+            self.record_requested_chunk(chunk)
+        } else {
+            matches!((available, self.last_available), (Some(a), Some(b)) if a > b)
+        };
+        if let Some(a) = available {
+            self.last_available = Some(self.last_available.map_or(a, |b| b.max(a)));
+        }
+        self.attempts = if progressed { 0 } else { self.attempts.saturating_add(1) };
+        // capped, so a file that takes long is retried at PROBE_RETRY_MAX intervals for as long
+        // as the data takes to arrive, and never on every repaint
+        let doublings = self.attempts.saturating_sub(1).min(8);
+        let delay = PROBE_RETRY_MIN.saturating_mul(1u32 << doublings).min(PROBE_RETRY_MAX);
+        self.retry_at = now.checked_add(delay);
+    }
+
+    /// Whether the next attempt may run at `now`.
+    fn due(&self, now: Instant) -> bool {
+        self.retry_at.is_none_or(|t| now >= t)
+    }
+}
+
 /// The least Thumbnails view tile size (`thumbnailSize`, points).
 pub const THUMBNAIL_SIZE_MIN: f32 = 60.0;
 /// The largest Thumbnails view tile size.
@@ -141,11 +223,23 @@ pub struct BrowserState {
     /// Probed media properties by path (None = not a readable media file).
     #[serde(skip)]
     pub probes: BTreeMap<String, Option<MediaInfo>>,
+    /// Probes the host deferred, by path: not in [`Self::probes`] yet, retried with backoff, and
+    /// kept as exhausted once the retry cap is reached.
+    #[serde(skip)]
+    pub pending_probes: BTreeMap<String, PendingProbe>,
     /// Paths [`probe_background`] is probing, and the results its threads hand back.
     #[serde(skip)]
     pub probing: BTreeSet<String>,
     #[serde(skip)]
     pub probe_results: Arc<Mutex<Vec<(String, Option<MediaInfo>)>>>,
+}
+
+impl BrowserState {
+    /// Refresh: drop every cached and deferred probe, so paths given up on are tried again.
+    pub fn clear_probes(&mut self) {
+        self.probes.clear();
+        self.pending_probes.clear();
+    }
 }
 
 /// A listed entry with what the browser shows about it.
@@ -183,6 +277,12 @@ pub fn kind_of(name: &str) -> Option<&'static str> {
     } else {
         None
     }
+}
+
+/// Whether a name is a project, timeline document or caption file, which is never a frame of an image
+/// sequence.
+pub(crate) fn is_document(name: &str) -> bool {
+    matches!(kind_of(name), Some("project" | "caption"))
 }
 
 /// Does a file of `kind` and extension pass the file-type filter?
@@ -475,10 +575,32 @@ struct Folder {
     subs: Vec<Folder>,
 }
 
+/// Whether a folder import leaves `path` out: a Premiere project, which brings in all of its
+/// sequences. A job's folder holds the project and dozens of its auto-saves beside the media, so a
+/// folder import takes the media; a project chosen by itself imports.
+fn skipped_in_folder(path: &str) -> bool {
+    ext_of(path) == "prproj"
+}
+
+/// The message for a folder import that left `n` files out ([`skipped_in_folder`]).
+fn skipped_message(dir: &str, n: usize) -> String {
+    let projects = if n == 1 { "1 Premiere project".into() } else { format!("{n} Premiere projects") };
+    format!("{dir}: {projects} in the folder not imported (choose a project file to import it)")
+}
+
 /// The files the browser shows in `dir` and its sub-folders, as a tree; `None` when the tree
 /// holds none (or `budget` folders were walked already). A folder that cannot be listed is added
-/// to `errors` rather than silently left out of the import.
-fn walk_folder(services: &dyn Services, dir: &str, depth: usize, budget: &mut usize, errors: &mut Vec<String>, include_projects: bool) -> Option<Folder> {
+/// to `errors` rather than silently left out of the import, and `skipped` counts the files left
+/// out ([`skipped_in_folder`]).
+fn walk_folder(
+    services: &dyn Services,
+    dir: &str,
+    depth: usize,
+    budget: &mut usize,
+    errors: &mut Vec<String>,
+    skipped: &mut usize,
+    include_projects: bool,
+) -> Option<Folder> {
     *budget = budget.checked_sub(1)?;
     let entries = match list(services, dir, "all") {
         Ok(entries) => entries,
@@ -490,11 +612,13 @@ fn walk_folder(services: &dyn Services, dir: &str, depth: usize, budget: &mut us
     let mut folder = Folder { name: base_name(dir), files: Vec::new(), subs: Vec::new() };
     for e in entries {
         if !e.is_dir {
-            if include_projects || !crate::project_import::is_project_file(&e.path) {
+            if skipped_in_folder(&e.path) {
+                *skipped += 1;
+            } else if include_projects || !crate::project_import::is_project_file(&e.path) {
                 folder.files.push(e.path);
             }
         } else if depth < FOLDER_IMPORT_MAX_DEPTH
-            && let Some(sub) = walk_folder(services, &e.path, depth + 1, budget, errors, include_projects)
+            && let Some(sub) = walk_folder(services, &e.path, depth + 1, budget, errors, skipped, include_projects)
         {
             folder.subs.push(sub);
         }
@@ -547,13 +671,16 @@ fn import_folder(s: &mut Session, folder: &Folder, parent: Option<u64>, out: &mu
 
 /// `mediaBrowser.import {paths?, bin?, imageSequence?}`: imports files. A folder becomes a bin
 /// named after it (in `bin`) holding its files, and each sub-folder a bin inside that, as in
-/// Premiere; the result then also lists the new `bins`. Import as Image Sequence takes the first
-/// file instead. `includeProjects: false` is used by drags, which carry media clips.
+/// Premiere; the result then also lists the new `bins`. Premiere projects in a folder are left out
+/// and counted in `errors`; a project given by itself imports. Import as Image Sequence takes the first
+/// image instead, and any project, timeline document or caption file given with it imports as
+/// itself. `includeProjects: false` is used by drags, which carry media clips.
 fn import(s: &mut Session, p: &Value) -> Result<Value> {
     let paths = paths_p(s, p);
     if paths.is_empty() {
         return Err(bad("mediaBrowser.import", "select files in the Media Browser"));
     }
+    let label = crate::commands::import_label(&paths);
     let seq = bool_p(p, "imageSequence").unwrap_or(s.prefs.media_browser.import_as_image_sequence);
     let bin = u64_p(p, "bin");
     let include_projects = bool_p(p, "includeProjects").unwrap_or(true);
@@ -569,23 +696,38 @@ fn import(s: &mut Session, p: &Value) -> Result<Value> {
                 files.push(path);
             }
         } else if seq {
-            // an image sequence: the folder's frames
+            // an image sequence: the folder's frames, not a document or an unnumbered image beside them
             match list(&*s.services, &path, "all") {
-                Ok(entries) => files.extend(
-                    entries.into_iter().filter(|e| !e.is_dir && (include_projects || !crate::project_import::is_project_file(&e.path))).map(|e| e.path),
-                ),
+                Ok(entries) => {
+                    let skipped = entries.iter().filter(|e| !e.is_dir && skipped_in_folder(&e.path)).count();
+                    if skipped > 0 {
+                        walk_errors.push(skipped_message(&path, skipped));
+                    }
+                    let numbered = |e: &Entry| !e.is_dir && filmcraft_media::sequence::Numbered::parse(&e.path).is_some();
+                    let frames: Vec<String> = entries.into_iter().filter(numbered).map(|e| e.path).collect();
+                    if frames.is_empty() {
+                        walk_errors.push(format!("{path}: no numbered images"));
+                    }
+                    files.extend(frames);
+                }
                 Err(_) => files.push(path),
             }
         } else {
-            match walk_folder(&*s.services, &path, 0, &mut budget, &mut walk_errors, include_projects) {
+            let mut skipped = 0;
+            match walk_folder(&*s.services, &path, 0, &mut budget, &mut walk_errors, &mut skipped, include_projects) {
                 Some(f) => folders.push(f),
-                None => empty.push(path),
+                None => empty.push(path.clone()),
+            }
+            if skipped > 0 {
+                walk_errors.push(skipped_message(&path, skipped));
             }
         }
     }
-    // an image sequence imports from its first selected frame only
+    // an image sequence imports from its first selected frame only; the documents selected with it
+    // import as they are
     if seq {
-        files.truncate(1);
+        let mut framed = false;
+        files.retain(|f| is_document(f) || !std::mem::replace(&mut framed, true));
     }
     // folders without media, or with sub-folders that could not be listed: reported alongside
     // whatever did import, not silently skipped
@@ -598,7 +740,8 @@ fn import(s: &mut Session, p: &Value) -> Result<Value> {
         if let Some(b) = bin {
             q["bin"] = json!(b);
         }
-        return match s.execute("file.import", q) {
+        // named after what was chosen: for an image sequence, `files` holds a frame of the folder
+        return match s.one_undo_step(&label, |s| s.execute("file.import", q)) {
             Ok(r) if folder_errors.is_empty() => Ok(r),
             // `file.import`'s result keeps its shape (an Ingest result stays an object); the folder
             // errors are added to its `errors`
@@ -619,13 +762,15 @@ fn import(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let mut out = serde_json::Map::new();
     merge_import(&mut out, json!({"items": [], "errors": folder_errors, "bins": []}));
-    if !files.is_empty() {
-        import_into(s, &files, bin, &mut out);
-    }
-    for f in &folders {
-        import_folder(s, f, bin, &mut out)?;
-    }
-    Ok(Value::Object(out))
+    s.one_undo_step(&label, |s| {
+        if !files.is_empty() {
+            import_into(s, &files, bin, &mut out);
+        }
+        for f in &folders {
+            import_folder(s, f, bin, &mut out)?;
+        }
+        Ok(Value::Object(out))
+    })
 }
 
 /// The project item that already references a file. Items loaded from a project file carry stored
@@ -665,22 +810,95 @@ fn open_in_source(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"item": item.0}))
 }
 
-/// Media properties of a file (cached per path). Only the container's index is read; a format
-/// without a streaming reader is read whole only when small (see [`MediaPool::probe_file`]), so
-/// browsing a folder of large AVI or WAV files doesn't read all of them (#157).
+/// Media properties of a file (cached per path, except a probe the host deferred). Only the
+/// container's index is read; a format without a streaming reader is read whole only when small
+/// (see [`MediaPool::probe_file`]), so browsing a folder of large AVI or WAV files doesn't read
+/// all of them (#157).
+///
+/// A probe the host defers (the web's `Blob` reads are asynchronous) is not cached as a miss: it
+/// is kept in [`BrowserState::pending_probes`] and retried with a backoff, so the web Media
+/// Browser does not re-probe a loading file on every repaint. Once the retry cap is reached it is
+/// kept as exhausted (a definitive no answer) until Refresh clears the probe caches.
 ///
 /// [`MediaPool::probe_file`]: crate::media_pool::MediaPool::probe_file
 pub fn probe(s: &mut Session, path: &str) -> Option<MediaInfo> {
+    probe_at(s, path, Instant::now())
+}
+
+/// [`probe`] at `now`: a deferred probe waits out its backoff instead of being retried on every
+/// call (the web Media Browser probes on every repaint), and one that reached the retry cap is
+/// not read again until Refresh.
+pub(crate) fn probe_at(s: &mut Session, path: &str, now: Instant) -> Option<MediaInfo> {
     if let Some(v) = s.browser.probes.get(path) {
         return v.clone();
     }
+    if let Some(p) = s.browser.pending_probes.get(path) {
+        // Exhausted is a definitive no answer, given up; otherwise it is not due before its
+        // backoff. Neither reads the file again.
+        if p.exhausted || !p.due(now) {
+            return None;
+        }
+    }
+    // The pending flag is shared by every read on this thread: take it so only this probe's
+    // reads are attributed to it, and put back a flag left by another operation's on every
+    // return path.
+    let stale = filmcraft_media::pending::take();
     let info = if kind_of(path).is_some_and(|k| matches!(k, "video" | "audio" | "image")) {
         s.media.probe_file(path, &*s.services).ok().map(|src| src.info().clone())
     } else {
         None
     };
+    if filmcraft_media::pending::is_set() {
+        // Still fetching: no answer yet, so nothing is cached as a miss; the next attempt is
+        // scheduled after the backoff. This probe's flag is consumed, and a flag taken from
+        // another operation is put back. The reader's missing chunk distinguishes new ranges
+        // from cache refills; available bytes remain a fallback for readers without range data.
+        let available = filmcraft_media::pending::available_bytes();
+        let requested_chunk = filmcraft_media::pending::requested_chunk();
+        let _ = filmcraft_media::pending::take();
+        if stale {
+            filmcraft_media::pending::mark();
+        }
+        let attempts = {
+            let p = s.browser.pending_probes.entry(path.to_string()).or_default();
+            p.defer(now, available, requested_chunk);
+            p.attempts
+        };
+        if attempts >= PROBE_RETRY_ATTEMPTS_MAX {
+            // Retried long enough: keep the path marked exhausted instead of dropping it, so
+            // the next repaint does not restart the retry cycle. Refresh clears the caches.
+            if let Some(p) = s.browser.pending_probes.get_mut(path) {
+                p.exhausted = true;
+                p.retry_at = None;
+            }
+        }
+        return None;
+    }
+    if stale {
+        filmcraft_media::pending::mark();
+    }
+    s.browser.pending_probes.remove(path);
     s.browser.probes.insert(path.to_string(), info.clone());
     info
+}
+
+/// How long until the next retry of a deferred probe, when one is waiting: the web Media Browser
+/// asks for a repaint then instead of polling, and arriving data repaints as well, so the retry
+/// runs once it is due. `None` when no probe is deferred, and also when every deferred probe is
+/// already due (there is nothing to wait for: the next probe call retries them, or they are not
+/// shown).
+pub fn probe_retry_in(s: &Session) -> Option<Duration> {
+    let now = Instant::now();
+    // A due probe is either retried this pass or not shown; leaving it out keeps a stale entry
+    // from asking for an immediate repaint over and over.
+    s.browser
+        .pending_probes
+        .values()
+        .filter(|p| !p.exhausted)
+        .filter_map(|p| p.retry_at)
+        .map(|t| t.saturating_duration_since(now))
+        .filter(|d| !d.is_zero())
+        .min()
 }
 
 /// At most this many [`probe_background`] threads at once.
@@ -689,15 +907,21 @@ const PROBE_THREADS: usize = 4;
 /// [`probe`] without blocking: an unknown file is probed on a background thread and `None` is
 /// returned until its result is in (big files take seconds to open).
 pub fn probe_background(s: &mut Session, path: &str) -> Option<Option<MediaInfo>> {
-    let done = std::mem::take(&mut *s.browser.probe_results.lock().unwrap_or_else(PoisonError::into_inner));
-    for (p, info) in done {
-        s.browser.probing.remove(&p);
-        s.browser.probes.insert(p, info);
-    }
+    collect_probes(s);
     if let Some(v) = s.browser.probes.get(path) {
         return Some(v.clone());
     }
-    if cfg!(target_arch = "wasm32") || !kind_of(path).is_some_and(|k| matches!(k, "video" | "audio" | "image")) {
+    if cfg!(target_arch = "wasm32") {
+        let info = probe(s, path);
+        // A deferred read has no answer yet: None asks the caller to come back later. An
+        // exhausted probe has given up, so it answers now (no info) and the caller stops
+        // scheduling retries for it.
+        return match s.browser.pending_probes.get(path) {
+            Some(p) if !p.exhausted => None,
+            _ => Some(info),
+        };
+    }
+    if !kind_of(path).is_some_and(|k| matches!(k, "video" | "audio" | "image")) {
         return Some(probe(s, path));
     }
     if s.browser.probing.contains(path) || s.browser.probing.len() >= PROBE_THREADS {
@@ -715,6 +939,27 @@ pub fn probe_background(s: &mut Session, path: &str) -> Option<Option<MediaInfo>
     } else {
         Some(probe(s, path))
     }
+}
+
+/// Caches the results the [`probe_background`] threads have handed back.
+fn collect_probes(s: &mut Session) {
+    let done = std::mem::take(&mut *s.browser.probe_results.lock().unwrap_or_else(PoisonError::into_inner));
+    for (p, info) in done {
+        s.browser.probing.remove(&p);
+        s.browser.probes.insert(p, info);
+    }
+}
+
+/// Drops what is cached for `path`, so the next [`probe_background`] reads the file as it is now.
+/// `false` while an earlier probe of it is still running, as its result may describe an older file:
+/// call again later.
+pub fn forget_probe(s: &mut Session, path: &str) -> bool {
+    collect_probes(s);
+    if s.browser.probing.contains(path) {
+        return false;
+    }
+    s.browser.probes.remove(path);
+    true
 }
 
 /// The text of a list column for an entry (`probe`: its media properties, when known).
@@ -746,7 +991,8 @@ pub fn column_text(e: &Entry, column: &str, probe: Option<&MediaInfo>) -> String
     }
 }
 
-fn format_size(b: u64) -> String {
+/// A byte count as the file lists show it (`2.4 MB`).
+pub fn format_size(b: u64) -> String {
     match b {
         b if b >= 1 << 30 => format!("{:.2} GB", b as f64 / (1u64 << 30) as f64),
         b if b >= 1 << 20 => format!("{:.1} MB", b as f64 / (1u64 << 20) as f64),
@@ -787,7 +1033,10 @@ pub fn format_date(secs: u64) -> String {
 fn probe_cmd(s: &mut Session, p: &Value) -> Result<Value> {
     let path = str_p(p, "path").ok_or_else(|| bad("mediaBrowser.probe", "need `path`"))?.to_string();
     let info = probe(s, &path);
-    Ok(json!({"path": path, "media": info.is_some(), "info": info}))
+    let state = s.browser.pending_probes.get(&path);
+    let pending = state.is_some_and(|p| !p.exhausted);
+    let exhausted = state.is_some_and(|p| p.exhausted);
+    Ok(json!({"path": path, "media": info.is_some(), "pending": pending, "exhausted": exhausted, "info": info}))
 }
 
 pub(crate) fn commands() -> Vec<CommandSpec> {
@@ -867,6 +1116,18 @@ pub fn std_list_entries(dir: &str) -> std::io::Result<Vec<DirEntry>> {
             }
         })
         .collect())
+}
+
+/// One file's entry through `std::fs` (the desktop host), following links as a listing does.
+pub fn std_file_entry(path: &str) -> std::io::Result<DirEntry> {
+    let md = std::fs::metadata(path)?;
+    let name = std::path::Path::new(path).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    Ok(DirEntry {
+        name,
+        is_dir: md.is_dir(),
+        size: md.is_file().then_some(md.len()),
+        modified: md.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs()),
+    })
 }
 
 /// Drives and network locations of the desktop host.

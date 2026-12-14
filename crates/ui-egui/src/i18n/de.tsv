@@ -758,6 +758,7 @@
 	Camera Angle Metadata	Kamerawinkel-Metadaten
 	Move source clips to Processed Clips bin	Quellclips in die Ablage „Verarbeitete Clips“ verschieben
 	Synchronized {n} clip group(s)	{n} Clipgruppe(n) synchronisiert
+	Synchronized {n} clip group(s). {skipped} clip(s) left in place because their audio did not match.	{n} Clipgruppe(n) synchronisiert. {skipped} Clip(s) bleiben, wo sie sind, weil ihr Audio nicht übereinstimmte.
 	Merged clip created	Zusammengeführter Clip erstellt
 	Multi-camera source sequence with {n} camera(s)	Mehrkamera-Quellsequenz mit {n} Kamera(s)
 	No multi-camera clip at the playhead	Kein Mehrkamera-Clip an der Abspielposition

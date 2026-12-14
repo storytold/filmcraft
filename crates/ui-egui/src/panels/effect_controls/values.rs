@@ -35,6 +35,8 @@ pub(crate) enum ParamTarget {
     Transition {
         /// The transition.
         id: TransitionId,
+        /// What its automation keys begin with.
+        key: &'static str,
     },
 }
 
@@ -60,9 +62,10 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, target: &ParamTarg
     };
     let key = match (&effect, target) {
         (Some((effect, _)), _) => format!("effectControls.{effect}.{pkey}"),
-        _ => format!("effectControls.transition.param.{}", pd.id),
+        (None, ParamTarget::Transition { key, .. }) => format!("{key}.param.{}", pd.id),
+        _ => format!("effectControls.{pkey}"),
     };
-    let label = crate::i18n::t(pd.label).to_owned();
+    let label = super::rows::param_label(pd);
     let text_key = match target {
         ParamTarget::Effect { idx, .. } if effect.as_ref().is_some_and(|(name, _)| name == filmcraft_project::graphic::TEXT_LAYER) => {
             format!("effectControls.text.{idx}.{}", pd.id)
@@ -71,7 +74,10 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, target: &ParamTarg
     };
     match (&pd.kind, value) {
         (ParamKind::Float { min, max, soft_min, soft_max, unit, decimals }, ParamValue::Float(v)) => {
-            let events = NumberField::new(label, Bind::given(Some(*v)))
+            // Older transitions can store a fractional seed. Show the integer the renderer
+            // samples (including its f32 conversion) without rewriting the saved edit.
+            let shown = if matches!(target, ParamTarget::Transition { .. }) && pd.id == "seed" { f64::from((*v as f32).max(0.0).trunc()) } else { *v };
+            let events = NumberField::new(label, Bind::given(Some(shown)))
                 .range(*min..=*max)
                 .step(10_f64.powi(-i32::from(*decimals)))
                 .scrub_step(((soft_max - soft_min) / 400.0).max(0.01))
@@ -262,7 +268,7 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, target: &ParamTarg
 fn apply(app: &mut FilmcraftApp, target: &ParamTarget, param: &str, events: EditEvents<Value>, before: Value) {
     let (command, key) = match target {
         ParamTarget::Effect { clip, idx, .. } => ("effects.setParam", format!("param:{}:{idx}:{param}", clip.0)),
-        ParamTarget::Transition { id } => ("sequence.setTransition", format!("transition:{}", id.0)),
+        ParamTarget::Transition { id, .. } => ("sequence.setTransition", format!("transition:{}", id.0)),
     };
     for event in events {
         let value = event.value().cloned().unwrap_or_else(|| before.clone());
@@ -274,7 +280,7 @@ fn apply(app: &mut FilmcraftApp, target: &ParamTarget, param: &str, events: Edit
                 }
                 p
             }
-            ParamTarget::Transition { id } => json!({"transition": id.0, "params": {(param): value}}),
+            ParamTarget::Transition { id, .. } => json!({"transition": id.0, "params": {(param): value}}),
         };
         if let Err(err) = crate::value_edit::run(app, &event, command, params, &key) {
             app.ui.status = err;
