@@ -19,7 +19,7 @@ pub(crate) fn host(ctx: &egui::Context) -> craft::ui::shell::WindowDialogs {
 /// then the accented OK at the window's end edge (Sequence Settings, Add Tracks, Set Transition Duration, Export Frame,
 /// Keyboard Shortcuts), where the root's footer (`appearance::root_env`) stands at the start as production's other
 /// dialogs did.
-const END_FOOTERS: &[&str] = &["sequenceSettings", "addTracks", "transitionDuration", "exportFrame", "shortcuts"];
+const END_FOOTERS: &[&str] = &["sequenceSettings", "addTracks", "transitionDuration", "exportFrame", "shortcuts", "captions"];
 
 /// The look of a prompt production drew as one of its small egui windows rather than a message box (the error window,
 /// the failed-link notice): the form dialogs' title bar and footer.
@@ -33,7 +33,7 @@ pub(crate) const MODAL_SHADE: u8 = 100;
 
 /// The hosted dialogs production showed as egui modals, which dimmed the window behind them: the window-close Save
 /// Project, revert and recovery questions, Clip Mismatch, Marker Properties and the Project Colors manager.
-const SHADED: &[&str] = &["quit", "revert", "recovery", "clipMismatch", "markerProperties", "palette"];
+const SHADED: &[&str] = &["quit", "revert", "recovery", "clipMismatch", "markerProperties", "palette", "captions"];
 
 /// Gives the main window's dialog host the looks of the dialogs that stand apart from the root's.
 fn dialog_looks(ctx: &egui::Context) {
@@ -141,6 +141,7 @@ pub fn show(app: &mut FilmcraftApp, ctx: &egui::Context) {
     super::recovery::poll(app, ctx);
     super::audio_fx_editor::poll(app, ctx);
     super::voiceover::poll(app, ctx);
+    super::caption_dialog::poll(app, ctx);
     super::project_dialogs::pump(app, ctx);
     super::media_browser::columns::pump(app, ctx);
     super::export_mode::presets::poll(app, ctx);

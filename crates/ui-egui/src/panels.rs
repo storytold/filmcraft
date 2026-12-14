@@ -3,6 +3,7 @@
 
 pub(crate) mod about;
 pub mod audio_fx_editor;
+pub mod caption_dialog;
 pub mod caption_export;
 pub mod caption_import;
 pub(crate) mod chooser;
