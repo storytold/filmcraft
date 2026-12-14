@@ -483,6 +483,20 @@ mod tests {
     }
 
     #[test]
+    fn editor_curves_follow_project_parameters() {
+        let def = filmcraft_project::find_effect("graphic_eq").unwrap();
+        let mut inst = def.instance();
+        inst.param_mut("b6").unwrap().value = filmcraft_project::ParamValue::Float(9.0);
+        let fx = configured(&inst, Tick::ZERO, 48000).unwrap();
+        assert!((fx.response_db(1000.0).unwrap() - 9.0).abs() < 1.0);
+        let def = filmcraft_project::find_effect("dynamics_rack").unwrap();
+        let fx = configured(&def.instance(), Tick::ZERO, 48000).unwrap();
+        assert!((fx.transfer_db(0, 0.0).unwrap() + 10.0).abs() < 1e-3, "−20 dB threshold, 2:1");
+        assert_eq!(latency("fft_filter", 48000), 2048);
+        assert_eq!(latency("amplify", 48000), 0);
+    }
+
+    #[test]
     fn hard_limiter_link_controls_the_quiet_channel() {
         let clip = filmcraft_project::find_effect("hard_limiter").unwrap().instance();
         for link in [None, Some(false), Some(true)] {
@@ -502,20 +516,6 @@ mod tests {
             let gain = if link == Some(false) { 1.0 } else { left[delay * 2] / 2.0 };
             assert!((right[delay * 2] - 0.1 * gain).abs() < 1e-5);
         }
-    }
-
-    #[test]
-    fn editor_curves_follow_project_parameters() {
-        let def = filmcraft_project::find_effect("graphic_eq").unwrap();
-        let mut inst = def.instance();
-        inst.param_mut("b6").unwrap().value = filmcraft_project::ParamValue::Float(9.0);
-        let fx = configured(&inst, Tick::ZERO, 48000).unwrap();
-        assert!((fx.response_db(1000.0).unwrap() - 9.0).abs() < 1.0);
-        let def = filmcraft_project::find_effect("dynamics_rack").unwrap();
-        let fx = configured(&def.instance(), Tick::ZERO, 48000).unwrap();
-        assert!((fx.transfer_db(0, 0.0).unwrap() + 10.0).abs() < 1e-3, "−20 dB threshold, 2:1");
-        assert_eq!(latency("fft_filter", 48000), 2048);
-        assert_eq!(latency("amplify", 48000), 0);
     }
 
     #[test]

@@ -171,11 +171,11 @@ fn validate_loaded(mut loaded: Loaded) -> Result<Loaded, FormatError> {
             filmcraft_project::ItemKind::Sequence(sequence) => {
                 let sequence = std::sync::Arc::make_mut(sequence);
                 // Old Hard Limiters always shared gain. Materialize the switch so it can also be edited.
-                for track in &mut sequence.audio_tracks {
-                    for fx in track.effects.iter_mut().chain(track.items.iter_mut().flat_map(|clip| &mut clip.effects)) {
-                        if fx.effect == "hard_limiter" && !fx.params.contains_key("link") {
-                            fx.params.insert("link".into(), filmcraft_project::Param::new(filmcraft_project::ParamValue::Bool(true)));
-                        }
+                let tracks = sequence.audio_tracks.iter_mut().chain(&mut sequence.submix_tracks);
+                let effects = tracks.flat_map(|track| track.effects.iter_mut().chain(track.items.iter_mut().flat_map(|clip| &mut clip.effects)));
+                for fx in effects.chain(&mut sequence.master_effects) {
+                    if fx.effect == "hard_limiter" && !fx.params.contains_key("link") {
+                        fx.params.insert("link".into(), filmcraft_project::Param::new(filmcraft_project::ParamValue::Bool(true)));
                     }
                 }
                 for clip in sequence.audio_tracks.iter_mut().flat_map(|t| t.items.iter_mut()) {
@@ -306,6 +306,38 @@ mod tests {
         assert!(p.sequence(seq).unwrap().check().is_err(), "the sequence breaks the editor's invariants");
         let loaded = decode(&encode(&p, false)).unwrap_or_else(|e| panic!("a project that opened before is refused: {e}"));
         assert_eq!(loaded.project.sequence(seq).unwrap().video_tracks[0].items.len(), 3);
+    }
+
+    #[test]
+    fn legacy_limiter_link_is_editable_on_every_mixer_strip_after_reopen() {
+        use filmcraft_project::{ParamValue, SequenceSettings, Track, TrackId, TrackKind};
+
+        let mut p = Project::new("Limiter inserts");
+        let seq = p.new_sequence("Mix", SequenceSettings::default(), 1, 1, None);
+        let submix = Track::new(TrackId(p.alloc_id()), TrackKind::Audio, "Submix".into());
+        let mix = p.sequence_mut(seq).unwrap();
+        mix.submix_tracks.push(submix);
+        let mut legacy = filmcraft_project::find_effect("hard_limiter").unwrap().instance();
+        legacy.params.remove("link");
+        for id in mix.strip_ids() {
+            mix.with_strip_mut(id, |track| track.effects.push(legacy.clone())).unwrap();
+        }
+
+        let mut reopened = decode(&encode(&p, false)).unwrap().project;
+        let mix = reopened.sequence_mut(seq).unwrap();
+        for id in mix.strip_ids() {
+            mix.with_strip_mut(id, |track| {
+                let link = track.effects[0].param_mut("link").expect("editable Link Channels");
+                assert_eq!(link.value, ParamValue::Bool(true));
+                link.value = ParamValue::Bool(false);
+            })
+            .unwrap();
+        }
+        let saved = decode(&encode(&reopened, false)).unwrap();
+        let mix = saved.project.sequence(seq).unwrap();
+        for id in mix.strip_ids() {
+            assert_eq!(mix.strip(id).unwrap().effects[0].param("link").unwrap().value, ParamValue::Bool(false));
+        }
     }
 
     #[test]
