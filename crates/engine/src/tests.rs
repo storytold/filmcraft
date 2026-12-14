@@ -968,6 +968,28 @@ fn every_video_transition_applies_via_command() {
 }
 
 #[test]
+fn transition_seed_is_integral_on_apply_and_edit_without_rounding_amount() {
+    let mut s = demo();
+    let cut = s.active_sequence().unwrap().video_tracks[0].items[2].start;
+    s.execute("playhead.set", json!({"time": cut.0})).unwrap();
+    let r = s.execute("sequence.applyVideoTransition", json!({"effect": "Chaos", "params": {"seed": 9.9, "amount": 17.25}})).unwrap();
+    let id = r["transition"].as_u64().unwrap();
+    let values = |s: &Session| {
+        let tr = s.active_sequence().unwrap().video_tracks[0].transitions.iter().find(|tr| tr.id.0 == id).unwrap();
+        (tr.effect.f64_at("seed", Tick::ZERO), tr.effect.f64_at("amount", Tick::ZERO))
+    };
+    assert_eq!(values(&s), (10.0, 17.25));
+    for (input, expected) in [(8.49, 8.0), (9.5, 10.0), (-1.0, 0.0), (12345.0, 9999.0)] {
+        s.execute("sequence.setTransition", json!({"transition": id, "params": {"seed": input}})).unwrap();
+        assert_eq!(values(&s), (expected, 17.25));
+    }
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(values(&s), (0.0, 17.25));
+    s.execute("edit.redo", json!({})).unwrap();
+    assert_eq!(values(&s), (9999.0, 17.25));
+}
+
+#[test]
 fn transition_params_and_reverse_via_commands() {
     let mut s = demo();
     let cut = s.active_sequence().unwrap().video_tracks[0].items[2].start;
