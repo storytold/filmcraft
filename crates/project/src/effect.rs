@@ -89,10 +89,14 @@ impl EffectDef {
         self.params.iter().find(|p| p.id == id)
     }
     pub fn instance(&self) -> EffectInstance {
+        let mut params: BTreeMap<String, Param> = self.params.iter().map(|p| (p.id.to_string(), Param::new(p.default.clone()))).collect();
+        if takes_reference_sign(self.id) {
+            params.insert(REFERENCE_SIGN.to_string(), Param::new(ParamValue::Bool(true)));
+        }
         EffectInstance {
             effect: self.id.to_string(),
             enabled: true,
-            params: self.params.iter().map(|p| (p.id.to_string(), Param::new(p.default.clone()))).collect(),
+            params,
             masks: Vec::new(),
             post_fader: false,
             essential: false,
@@ -100,6 +104,18 @@ impl EffectDef {
             analysis: None,
         }
     }
+}
+
+/// Hidden per-instance flag, `true` on an instance made after its effect was changed to turn the
+/// same way as the reference. [`EffectDef::instance`] writes it on every new instance of the
+/// effects [`takes_reference_sign`] names. An instance saved without it keeps the direction it was
+/// made with, so opening a saved project never changes its picture. It is not a declared
+/// parameter: Effect Controls, `effects.list`, preset import and Reset never show or set it.
+pub const REFERENCE_SIGN: &str = "reference_sign";
+
+/// Effects whose new instances carry [`REFERENCE_SIGN`]: 3D Rotate's X and Y Rotation (#6331).
+fn takes_reference_sign(effect: &str) -> bool {
+    matches!(effect, "rotate_3d")
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -1026,7 +1042,10 @@ mod tests {
         for e in effect_defs() {
             assert!(ids.insert(e.id), "duplicate {}", e.id);
             let inst = e.instance();
-            assert_eq!(inst.params.len(), e.params.len());
+            // every declared parameter, and nothing else but the hidden reference-sign flag
+            assert!(e.params.iter().all(|p| inst.params.contains_key(p.id)), "{}", e.id);
+            let extra: Vec<&String> = inst.params.keys().filter(|k| e.param(k).is_none()).collect();
+            assert!(extra.iter().all(|k| k.as_str() == REFERENCE_SIGN), "{}: {extra:?}", e.id);
         }
         assert!(effect_defs().len() > 90);
         assert_eq!(find_effect_by_name("Gaussian Blur").unwrap().id, "gaussian_blur");
