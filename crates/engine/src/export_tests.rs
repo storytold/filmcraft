@@ -168,6 +168,23 @@ fn each_job_reports_the_kind_that_started_it() {
 }
 
 #[test]
+fn dnxhr_estimate_uses_the_same_in_point_as_the_export() {
+    let mut s = demo();
+    let seq = s.state.active_sequence.unwrap();
+    std::sync::Arc::make_mut(&mut s.project).sequence_mut(seq).unwrap().settings.frame_rate = filmcraft_time::FrameRate::FPS_24;
+    s.execute("markers.markIn", json!({"frame": 1})).unwrap();
+    s.execute("markers.markOut", json!({"frame": 24})).unwrap();
+    let mut params = json!({"format": "dnxhr", "fps": 30, "audio": false});
+    let implicit = s.execute("export.resolve", params.clone()).unwrap();
+    params["range"] = json!("inOut");
+    let explicit = s.execute("export.resolve", params).unwrap();
+    assert_eq!(implicit["range"], explicit["range"]);
+    assert_eq!(implicit["frames"], 31);
+    assert!(explicit["summary"]["estimated_bytes"].as_u64().unwrap() > 0);
+    assert_eq!(implicit["summary"]["estimated_bytes"], explicit["summary"]["estimated_bytes"]);
+}
+
+#[test]
 fn single_frame_in_out_warning_follows_the_selected_range() {
     let mut s = demo();
     for rate in [filmcraft_time::FrameRate::FPS_25, filmcraft_time::FrameRate::FPS_23_976] {

@@ -752,8 +752,13 @@ impl ExportSettings {
 
     /// Estimated output size in bytes for `duration` of a sequence (`seq_w`×`seq_h` at `seq_rate`).
     pub fn estimate_bytes(&self, seq_w: u32, seq_h: u32, seq_rate: FrameRate, seq_sr: u32, duration: Tick) -> u64 {
+        let range = TimeRange::new(self.range.map_or(Tick::ZERO, |range| range.start), duration);
+        self.estimate_range_bytes(seq_w, seq_h, seq_rate, seq_sr, range)
+    }
+
+    fn estimate_range_bytes(&self, seq_w: u32, seq_h: u32, seq_rate: FrameRate, seq_sr: u32, range: TimeRange) -> u64 {
         let r = self.resolve(seq_w, seq_h, seq_rate, seq_sr);
-        let secs = duration.seconds().max(0.0);
+        let secs = range.duration.seconds().max(0.0);
         let fps = r.rate.num as f64 / r.rate.den as f64;
         let px = r.width as f64 * r.height as f64;
         let video_bps = match self.video_format() {
@@ -803,15 +808,14 @@ impl ExportSettings {
         if self.video_format() != Format::DnxHr {
             return bitrate_bytes;
         }
-        let range = TimeRange::new(self.range.map_or(Tick::ZERO, |range| range.start), duration);
         if crate::validate_range(range).is_err() {
             return bitrate_bytes;
         }
         let (first, end) = crate::frame_span(r.rate, range);
         let frames = end.saturating_sub(first) as u64;
         let profile = crate::dnx_profile(&self.dnx_profile);
-        let encoded_bytes = craft_video::dnx::Encoder::new(profile, r.width, r.height)
-            .map_or(0, |encoder| frames.saturating_mul(u64::from(encoder.frame_size())));
+        let encoded_bytes =
+            craft_video::dnx::Encoder::new(profile, r.width, r.height).map_or(0, |encoder| frames.saturating_mul(u64::from(encoder.frame_size())));
         bitrate_bytes.saturating_add(encoded_bytes)
     }
 }
@@ -829,6 +833,13 @@ pub struct Summary {
 impl ExportSettings {
     /// Summary lines for a sequence of `seq_w`×`seq_h` at `seq_rate` / `seq_sr` exporting `duration`.
     pub fn summary(&self, seq_w: u32, seq_h: u32, seq_rate: FrameRate, seq_sr: u32, duration: Tick) -> Summary {
+        let range = TimeRange::new(self.range.map_or(Tick::ZERO, |range| range.start), duration);
+        self.summary_for_range(seq_w, seq_h, seq_rate, seq_sr, range)
+    }
+
+    /// Summarize the resolved export interval. Its start can come from sequence marks even when
+    /// the settings have no explicit range, and can fall between output frames.
+    pub fn summary_for_range(&self, seq_w: u32, seq_h: u32, seq_rate: FrameRate, seq_sr: u32, range: TimeRange) -> Summary {
         let r = self.resolve(seq_w, seq_h, seq_rate, seq_sr);
         let mbps = |k: u32| format!("{:.2} Mbps", k as f64 / 1000.0);
         let video = if !self.has_video() {
@@ -935,7 +946,7 @@ impl ExportSettings {
             _ => "",
         };
         let format = if container.is_empty() { self.format.label().to_string() } else { format!("{} ({container})", self.format.label()) };
-        let estimated_bytes = self.estimate_bytes(seq_w, seq_h, seq_rate, seq_sr, duration);
+        let estimated_bytes = self.estimate_range_bytes(seq_w, seq_h, seq_rate, seq_sr, range);
         Summary { format, video, audio, estimated_bytes, estimated_size: format_bytes(estimated_bytes) }
     }
 }
