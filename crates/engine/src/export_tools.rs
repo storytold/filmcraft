@@ -21,13 +21,14 @@
 //! `export.resolve`, `export.queue.{add,list,start,stop,cancel,retry,remove,move,clear}`,
 //! `export.quick`; `file.exportMedia` uses the same settings builder.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use filmcraft_export::presets::{DEFAULT_PRESET, preset_key};
 use filmcraft_export::{BitrateMode, ExportPreset, ExportSettings, Format, GpuRendering, HardwareEncoding};
-use filmcraft_project::{ItemId, Project};
+use filmcraft_project::{ItemId, ItemKind, MediaRef, Project};
 use filmcraft_time::{FrameRate, Tick, TimeRange};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -559,6 +560,14 @@ pub fn spawn_export(
         let services = s.services.clone();
         settings.sink = Some(filmcraft_export::OutputSink(Arc::new(move |path: &str, data: Vec<u8>| services.write_file(path, &data))));
     }
+    // A queued item renders a snapshot of the project: media imported since then counts too.
+    let written = if s.services.export_in_memory() { HashSet::new() } else { written_files(&project, seq, &settings) };
+    if let Some(name) = media_at(&project, &written).or_else(|| media_at(&s.project, &written)) {
+        return Err(EngineError::Other(format!(
+            "exporting to {} would write over the media of “{name}” in this project, footage the export reads. Choose another file.",
+            settings.path
+        )));
+    }
     if let Some(dir) = Path::new(&settings.path).parent().filter(|d| !d.as_os_str().is_empty() && !s.services.export_in_memory()) {
         let _ = std::fs::create_dir_all(dir);
     }
@@ -596,6 +605,107 @@ pub fn spawn_export(
         std::thread::Builder::new().name("filmcraft-export".into()).spawn(run).map_err(|e| EngineError::Other(e.to_string()))?;
     }
     Ok((id, sidecar))
+}
+
+/// The files an export of `seq` writes, as they resolve now (#2793): the destination; for an
+/// image sequence the numbered stills instead, never the destination itself
+/// ([`filmcraft_export::image_sequence_path`], counted the way the export counts its frames); for
+/// MXF OP-Atom with audio the `_A<n>` audio files too ([`filmcraft_export::opatom_audio_paths`]). Each path is
+/// the exporter's own, resolved canonically, so a case-insensitive file system matches it to
+/// media named in other case and a link is followed to its target. Files that don't exist yet
+/// can't be media and are left out.
+fn written_files(project: &Project, seq: ItemId, settings: &ExportSettings) -> HashSet<PathBuf> {
+    // resolved as they are named, so a long sequence's names are never all held at once
+    let mut written = HashSet::new();
+    let mut add = |path: String| written.extend(std::fs::canonicalize(path).ok());
+    if settings.format.is_image_sequence() {
+        if let Some(q) = project.sequence(seq)
+            && let Ok(range) = filmcraft_export::export_range(project, seq, settings)
+        {
+            let r = settings.resolve(q.settings.width, q.settings.height, q.settings.frame_rate, q.settings.sample_rate);
+            let (f0, f1) = filmcraft_export::frame_span(r.rate, range);
+            let count = u64::try_from(f1.saturating_sub(f0)).unwrap_or(0);
+            let frame = |i: u64| filmcraft_export::image_sequence_path(&settings.path, i, count);
+            // Only stills that exist can be media. Where the folder can be listed, each entry whose
+            // name ends in a still number of this export stands for the still of that number, and
+            // the export's own name for it is resolved: the file system decides whether that name
+            // is the entry, in other case or Unicode spelling. So a long range costs nothing more
+            // than the folder holds. A folder that doesn't exist holds no stills; one that can't be
+            // listed has each still checked by name.
+            let dest = Path::new(&settings.path);
+            let dir = dest.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
+            let stem_len = |p: &Path| p.file_stem().map_or(0, |s| s.len());
+            // every still of this export is numbered this wide
+            let width = stem_len(Path::new(&frame(0))).saturating_sub(stem_len(dest));
+            match std::fs::read_dir(dir) {
+                Ok(entries) => {
+                    let mut seen = HashSet::new();
+                    for entry in entries.flatten() {
+                        let path = entry.path();
+                        let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else { continue };
+                        let Some(number) = stem.len().checked_sub(width).and_then(|at| stem.get(at..)) else { continue };
+                        if !number.bytes().all(|b| b.is_ascii_digit()) {
+                            continue;
+                        }
+                        if let Ok(i) = number.parse::<u64>()
+                            && i < count
+                            && seen.insert(i)
+                        {
+                            add(frame(i));
+                        }
+                    }
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(_) => (0..count).for_each(|i| add(frame(i))),
+            }
+        }
+    } else {
+        add(settings.path.clone());
+        // a video-only OP-Atom export writes no audio files
+        if settings.format == Format::MxfOpAtom
+            && settings.has_audio()
+            && let Some(q) = project.sequence(seq)
+        {
+            let r = settings.resolve(q.settings.width, q.settings.height, q.settings.frame_rate, q.settings.sample_rate);
+            filmcraft_export::opatom_audio_paths(&settings.path, r.channels as usize).into_iter().for_each(&mut add);
+        }
+    }
+    written
+}
+
+/// The name of the project item whose media or proxy file is one of `written` (canonical paths
+/// from [`written_files`]), if any (#2793). An imported image sequence stores only its first
+/// frame, but every file its numbering takes in, from that number on, is a frame of it: that is
+/// decided from the stored path, so it holds when the first frame is gone or the folder can't be
+/// listed. Where the folder can be listed, each frame also counts as the file it resolves to, so a
+/// frame that links elsewhere protects its target.
+fn media_at(project: &Project, written: &HashSet<PathBuf>) -> Option<String> {
+    if written.is_empty() {
+        return None;
+    }
+    project.items.values().find_map(|item| {
+        let ItemKind::Media(m) = &item.kind else { return None };
+        fn file(f: &MediaRef) -> Option<&str> {
+            match f {
+                MediaRef::File { path } => Some(path.as_str()),
+                _ => None,
+            }
+        }
+        let is_file = std::iter::once(&m.media).chain(m.proxy.as_ref()).filter_map(file).any(|f| std::fs::canonicalize(f).is_ok_and(|p| written.contains(&p)));
+        let is_frame = || {
+            let Some(first) = file(&m.media).filter(|_| m.info.kind == filmcraft_media::MediaKind::ImageSequence) else { return false };
+            let Some(n) = filmcraft_media::sequence::Numbered::parse(first) else { return false };
+            let Ok(dir) = std::fs::canonicalize(if n.dir.is_empty() { "." } else { n.dir.as_str() }) else { return false };
+            let in_sequence = |name: &str| n.number_of(name).is_some_and(|k| k >= n.number);
+            written.iter().any(|w| w.parent() == Some(dir.as_path()) && w.file_name().and_then(|f| f.to_str()).is_some_and(in_sequence))
+                || std::fs::read_dir(&dir)
+                    .into_iter()
+                    .flatten()
+                    .flatten()
+                    .any(|e| e.file_name().to_str().is_some_and(in_sequence) && std::fs::canonicalize(e.path()).is_ok_and(|p| written.contains(&p)))
+        };
+        (is_file || is_frame()).then(|| item.name.clone())
+    })
 }
 
 /// Last-resort guard for a background job body (export, previews, proxies, …): a panic marks the
