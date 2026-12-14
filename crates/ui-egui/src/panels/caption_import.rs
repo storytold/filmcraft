@@ -15,8 +15,9 @@ use serde_json::{Value, json};
 pub struct ImportWarnings {
     pub path: String,
     pub warnings: Vec<String>,
-    /// The caption files File ▸ Import… or a drop brought in while the dialog is up (each path and
-    /// its warnings, clean files too, so that names stay distinct); empty for File ▸ Import ▸ Captions….
+    /// The caption files File ▸ Import…, a drop or an OS open brought in while the dialog is up (each
+    /// path and its warnings, clean files too, so that names stay distinct); empty for File ▸ Import ▸
+    /// Captions….
     #[serde(skip)]
     pub files: Vec<(String, Vec<String>)>,
 }
@@ -35,7 +36,9 @@ pub fn import(app: &mut FilmcraftApp, path: &str) -> Result<Value, String> {
 /// Caption files that `file.import` or `mediaBrowser.import` read (their `documents`): the warnings
 /// of those that have any open the dialog, each line naming its file when there are several.
 /// `documents` also holds other reports (presets, timelines); only caption reports, the ones with a
-/// `captions` count, are read here. A dialog that is still open keeps its warnings, and these join them.
+/// `captions` count, are read here. A dialog that is still open keeps its warnings, and these join
+/// them; a clean file joins too, without a warning, so that a name it shares is told apart. Clean
+/// files alone open nothing.
 pub fn show_documents(app: &mut FilmcraftApp, result: &Value) {
     let batch: Vec<(String, Vec<String>)> = result["documents"]
         .as_array()
@@ -47,7 +50,30 @@ pub fn show_documents(app: &mut FilmcraftApp, result: &Value) {
             (d["path"].as_str().unwrap_or_default().to_string(), warnings)
         })
         .collect();
-    if batch.iter().all(|(_, warnings)| warnings.is_empty()) {
+    match app.caption_import_drain.as_mut() {
+        Some(drain) => drain.extend(batch),
+        None => show_files(app, batch),
+    }
+}
+
+/// Runs `imports` (several imports in one pass, such as the files the OS asked to open) and lists
+/// the caption files they all read once they are done, as one [`show_documents`] would.
+pub(crate) fn collect_documents(app: &mut FilmcraftApp, imports: impl FnOnce(&mut FilmcraftApp)) {
+    let outer = app.caption_import_drain.replace(Vec::new());
+    imports(app);
+    let batch = app.caption_import_drain.take().unwrap_or_default();
+    match outer {
+        Some(mut drain) => {
+            drain.extend(batch);
+            app.caption_import_drain = Some(drain);
+        }
+        None => show_files(app, batch),
+    }
+}
+
+fn show_files(app: &mut FilmcraftApp, batch: Vec<(String, Vec<String>)>) {
+    let clean = batch.iter().all(|(_, warnings)| warnings.is_empty());
+    if batch.is_empty() || clean && app.ui.caption_import_warnings.is_none() {
         return;
     }
     let mut files = match app.ui.caption_import_warnings.take() {

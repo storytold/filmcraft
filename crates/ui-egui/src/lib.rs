@@ -263,6 +263,9 @@ pub struct FilmcraftApp {
     pub(crate) os_requests: Option<std::rc::Rc<craft::platform::open::FileIntake>>,
     /// The files of each request to open some, waiting for the save prompt's answer.
     pub(crate) os_files: std::collections::VecDeque<Vec<std::path::PathBuf>>,
+    /// While a pass imports the files the OS asked to open: each caption file those imports read and its
+    /// warnings, listed once the pass is done (`panels::caption_import::collect_documents`).
+    pub(crate) caption_import_drain: Option<Vec<(String, Vec<String>)>>,
     /// The last frame of a Quit the OS asked for: the one its close request arrives in.
     pub(crate) quit_frame: Option<u64>,
     /// Where the app colour editor gets its system panel from.

@@ -45,12 +45,16 @@ impl FilmcraftApp {
         if quitting && !self.os_files.is_empty() {
             ctx.request_repaint(); // they open once it's over, if the app stays
         }
-        while !quitting
-            && self.save_prompt.is_none()
-            && let Some(paths) = self.os_files.pop_front()
-        {
-            self.open_from_os(ctx, &paths);
-        }
+        // the caption files of every request in this pass are listed together, so that two of the same name are told
+        // apart in whichever order they came
+        panels::caption_import::collect_documents(self, |app| {
+            while !quitting
+                && app.save_prompt.is_none()
+                && let Some(paths) = app.os_files.pop_front()
+            {
+                app.open_from_os(ctx, &paths);
+            }
+        });
     }
 
     /// Open the first project in `paths` as Home's Recent list does, and import the media beside it. A project that

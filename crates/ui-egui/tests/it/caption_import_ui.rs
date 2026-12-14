@@ -238,6 +238,32 @@ fn caption_files_imported_or_dropped_list_what_was_skipped() {
     assert_eq!(listed, named, "both batches' warnings, each after its file's name");
     d.close_warnings("two batches");
 
+    // a warned and a clean file of the same name, opened from the OS in one pass, in either order:
+    // the warnings still say which en.srt they are about
+    let a_named: Vec<String> = a_warnings.iter().map(|w| format!("{a_name}: {w}")).collect();
+    for (first, second, order) in [(&a_en, &c_en, "warned first"), (&c_en, &a_en, "clean first")] {
+        d.os.open(vec![first.clone()]);
+        d.os.open(vec![second.clone()]);
+        d.frames(3);
+        assert_eq!(d.warnings(), a_named, "one pass, {order}");
+        d.close_warnings(order);
+    }
+
+    // a clean file imported while the dialog is up joins it without a warning, and tells the names apart
+    d.os.open(vec![a_en.clone()]);
+    d.frames(3);
+    assert_eq!(d.warnings(), a_warnings, "a/en.srt alone, as for one file");
+    d.os.open(vec![c_en.clone()]);
+    d.frames(3);
+    assert_eq!(d.warnings(), a_named, "the clean c/en.srt came in while the dialog was up");
+    d.close_warnings("clean file while the dialog is up");
+
+    // clean files alone, in one pass, open nothing
+    d.os.open(vec![clean.clone()]);
+    d.os.open(vec![c_en.clone()]);
+    d.frames(3);
+    assert!(d.warning_ids().is_empty() && d.warnings().is_empty(), "clean files from the OS: no dialog");
+
     // a preset file's report sits in `documents` too, with warnings of its own: not caption ones
     let preset = dir.path().join("mixed.prfpset");
     std::fs::write(&preset, MIXED_PRESET).unwrap();
@@ -252,7 +278,7 @@ fn caption_files_imported_or_dropped_list_what_was_skipped() {
     // a file read as it is: no dialog, by either way in
     d.import_media(&[&clean]);
     d.drop_file(&clean);
-    assert_eq!(d.tracks(), 13, "{} caption tracks", d.tracks());
+    assert_eq!(d.tracks(), 21, "{} caption tracks", d.tracks());
     assert!(d.warning_ids().is_empty() && d.warnings().is_empty(), "no warnings, no dialog");
 }
 
