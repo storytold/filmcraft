@@ -647,9 +647,9 @@ fn build_effects() -> Vec<EffectDef> {
             "Extract",
             ADJUST,
             vec![
-                fs("black", "Black Input Level", 0.0, (0.0, 255.0), (0.0, 255.0), "", 0),
-                fs("white", "White Input Level", 255.0, (0.0, 255.0), (0.0, 255.0), "", 0),
-                f("softness", "Softness", 0.0, 0.0, 100.0, ""),
+                fs("black", "Black Input Level", 64.0, (0.0, 255.0), (0.0, 255.0), "", 0),
+                fs("white", "White Input Level", 192.0, (0.0, 255.0), (0.0, 255.0), "", 0),
+                f("softness", "Softness", 25.0, 0.0, 100.0, ""),
                 b("invert", "Invert", false),
             ],
         ),
@@ -834,7 +834,7 @@ fn build_effects() -> Vec<EffectDef> {
             "luma_key",
             "Luma Key",
             KEYING,
-            vec![f("threshold", "Threshold", 0.0, 0.0, 100.0, "%"), f("cutoff", "Cutoff", 0.0, 0.0, 100.0, "%"), b("invert", "Key Out Brights", false)],
+            vec![f("threshold", "Threshold", 100.0, 0.0, 100.0, "%"), f("cutoff", "Cutoff", 0.0, 0.0, 100.0, "%"), b("invert", "Key Out Brights", false)],
         ),
         video(
             "four_color_gradient",
