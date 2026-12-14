@@ -1640,14 +1640,14 @@ mod tests {
         assert_eq!(track("Surround51"), film::AudioChannels::Surround51);
     }
     #[test]
-    fn shared_reader_matches_legacy_plain_clip_timing() {
+    fn otio_import_preserves_plain_clip_timing() {
         let doc = r#"{"OTIO_SCHEMA":"Timeline.1","name":"T","tracks":{"OTIO_SCHEMA":"Stack.1","children":[{"OTIO_SCHEMA":"Track.1","kind":"Video","children":[{"OTIO_SCHEMA":"Clip.2","name":"A","source_range":{"OTIO_SCHEMA":"TimeRange.1","start_time":{"OTIO_SCHEMA":"RationalTime.1","rate":24,"value":12},"duration":{"OTIO_SCHEMA":"RationalTime.1","rate":24,"value":48}},"media_references":{"DEFAULT_MEDIA":{"OTIO_SCHEMA":"ExternalReference.1","target_url":"file:///tmp/a.mov"}},"active_media_reference_key":"DEFAULT_MEDIA"}]}]}}"#;
-        let opts = crate::ImportOptions::default();
-        let old = crate::otio::import(doc, &opts, &mut crate::Report::default()).unwrap();
-        let new = import_otio(doc, &opts, &mut crate::Report::default()).unwrap();
-        let old_clip = &old.project.sequence(old.sequences[0]).unwrap().video_tracks[0].items[0];
-        let new_clip = &new.project.sequence(new.sequences[0]).unwrap().video_tracks[0].items[0];
-        assert_eq!((new_clip.start, new_clip.duration, new_clip.source_in), (old_clip.start, old_clip.duration, old_clip.source_in));
+        let imported = import_otio(doc, &crate::ImportOptions::default(), &mut crate::Report::default()).unwrap();
+        let clip = &imported.project.sequence(imported.sequences[0]).unwrap().video_tracks[0].items[0];
+        let rate = filmcraft_time::FrameRate::FPS_24;
+        assert_eq!(clip.start, Tick::ZERO);
+        assert_eq!(clip.duration, rate.tick_of(48));
+        assert_eq!(clip.source_in, rate.tick_of(12));
     }
     #[test]
     fn shared_fcpxml_reader_matches_legacy_plain_clip_timing() {
