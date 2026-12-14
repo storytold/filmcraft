@@ -260,7 +260,7 @@ fn set_if_changed(d: &mut dyn AudioEffect, id: &str, v: f32) {
 fn direct(d: &mut dyn AudioEffect, e: &EffectInstance, t: Tick) {
     let Some(def) = e.def() else { return };
     for p in &def.params {
-        let v = e.params.get(p.id).map_or_else(|| p.default.as_f64().unwrap_or(0.0), |q| q.scalar_at(t));
+        let v = e.params.get(p.id).map_or_else(|| e.missing_value(p).as_f64().unwrap_or(0.0), |q| q.scalar_at(t));
         // sanitise like the DSP would, so unchanged values compare equal
         let v = d.params().iter().find(|s| s.id == p.id).map_or(v as f32, |s| s.sanitize(v as f32));
         set_if_changed(d, p.id, v);
@@ -515,6 +515,23 @@ mod tests {
                 assert_eq!(process(4096), process(37));
             }
         }
+    }
+
+    #[test]
+    fn saved_compressor_without_threshold_and_ratio_keeps_old_settings() {
+        let level = |inst: &EffectInstance| {
+            let mut fx = configured(inst, Tick::ZERO, 48000).unwrap();
+            let mut l: Vec<f32> = (0..48000).map(|i| 0.5 * (i as f32 * 0.1).sin()).collect();
+            let mut r = l.clone();
+            fx.process(&mut [&mut l, &mut r]);
+            l[24000..].iter().fold(0.0_f32, |m, v| m.max(v.abs()))
+        };
+        let new = filmcraft_project::find_effect("single_band_compressor").unwrap().instance();
+        let mut saved = new.clone();
+        saved.params.remove("threshold");
+        saved.params.remove("ratio");
+        assert!(level(&new) > 0.45, "a new compressor leaves the signal alone");
+        assert!(level(&saved) < level(&new) * 0.8, "a saved one without the fields still compresses");
     }
 
     #[test]
