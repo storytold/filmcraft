@@ -177,6 +177,9 @@ pub struct PeakCache {
     lane: Lane<PeakKey, PeakJobResult>,
     /// The items whose sound is read again whatever the media cache holds (Generate Audio Waveform).
     anew: HashSet<ItemId>,
+    /// The keys of those items whose sound has been read again since: their later reads take the media cache, which
+    /// that read filled.
+    read_anew: HashSet<PeakKey>,
 }
 
 impl PeakCache {
@@ -192,20 +195,38 @@ impl PeakCache {
         self.failed.get(&key).is_some_and(|bound| bound.as_ref() == Some(identity))
     }
 
+    /// Whether a read of `key` may take its peaks from the media cache: not while the read Generate Audio Waveform
+    /// asked for is still to be made.
+    fn reuses(&self, key: PeakKey) -> bool {
+        !self.anew.contains(&key.0) || self.read_anew.contains(&key)
+    }
+
+    /// Takes the finished jobs into the cache, those of the keys `keep` names; the others' results are dropped.
+    fn take_finished(&mut self, keep: impl Fn(PeakKey) -> bool) {
+        let PeakCache { shown, made_from, failed, partial, lane, anew, read_anew, .. } = self;
+        let Some(queue) = lane.existing() else { return };
+        while let Some(done) = queue.try_recv() {
+            if keep(done.key) {
+                // a read that failed or waits for its data has not read the sound anew
+                if anew.contains(&done.key.0) && matches!(done.result, PeakJobResult::Made(_)) {
+                    read_anew.insert(done.key);
+                }
+                take(shown, made_from, failed, partial, done.key, done.result);
+            }
+        }
+    }
+
     /// Drops one item's peaks, and the jobs still making them: those waiting or running, and those that finished but
     /// were not taken yet, which the next pump would otherwise put back on show. Its peaks are then made from its
     /// sound, not from the media cache.
     pub fn forget(&mut self, item: ItemId) {
-        let PeakCache { shown, made_from, seen, failed, partial, lane, anew } = self;
-        anew.insert(item);
-        if let Some(queue) = lane.existing() {
+        self.anew.insert(item);
+        self.read_anew.retain(|key| key.0 != item);
+        if let Some(queue) = self.lane.existing() {
             queue.reprioritize(|key, priority| (key.0 != item).then_some(priority));
-            while let Some(done) = queue.try_recv() {
-                if done.key.0 != item {
-                    take(shown, made_from, failed, partial, done.key, done.result);
-                }
-            }
         }
+        self.take_finished(|key| key.0 != item);
+        let PeakCache { shown, made_from, seen, failed, partial, .. } = self;
         shown.retain(|key, _| key.0 != item);
         made_from.remove(&item);
         seen.get_mut().unwrap_or_else(|e| e.into_inner()).remove(&item);
@@ -259,7 +280,7 @@ impl PeakCache {
         let resume = retained_resume(&self.partial, key, &identity);
         // the offline slate's silence is not the file's sound
         let request = if src.is_offline_slate() { None } else { app.session.peak_request(item, stream, &src) };
-        let (reuse, services) = (!self.anew.contains(&item), app.session.services.clone());
+        let (reuse, services) = (self.reuses(key), app.session.services.clone());
         queue.submit(key, Priority::VISIBLE, move |_| {
             let _wake = wake;
             let read = || source_peaks_outcome_from(&*src, stream, dur, resume);
@@ -319,14 +340,12 @@ impl PeakCache {
 
 /// Takes the finished peak jobs into the cache; once per pass before the Timeline is shown (`clips::pump`).
 pub(super) fn pump_peaks(app: &mut FilmcraftApp, ctx: &egui::Context) {
-    let PeakCache { shown, made_from, failed, partial, lane, .. } = &mut app.tl.peaks;
-    let Some(queue) = lane.ready(ctx) else { return };
+    let peaks = &mut app.tl.peaks;
+    let Some(_queue) = peaks.lane.ready(ctx) else { return };
     // without threads (wasm32) the queue runs nothing by itself: one job a pass
     #[cfg(target_arch = "wasm32")]
-    queue.run_inline(1);
-    while let Some(done) = queue.try_recv() {
-        take(shown, made_from, failed, partial, done.key, done.result);
-    }
+    _queue.run_inline(1);
+    peaks.take_finished(|_| true);
 }
 
 /// What a peak job ended with: peaks to cache; a retryable read that must not settle
@@ -943,6 +962,32 @@ mod tests {
         }
         assert!(cache.get(old).is_none(), "the forgotten item's finished result is gone");
         assert!(cache.get(other).is_some(), "another item's result is kept");
+    }
+
+    /// Generate Audio Waveform reads a sound anew once. When that read has made its peaks, later reads of it take the
+    /// media cache again; a read that only waits for its data, and a stream of the item not read yet, do not count.
+    #[test]
+    fn a_sound_read_anew_once_is_taken_from_the_media_cache_again() {
+        let ctx = egui::Context::default();
+        craft::host::Host::builder(craft::host::AppInfo { id: "filmcraft", name: "FilmCraft", version: "0" })
+            .jobs(Arc::new(craft::host::InlineJobs))
+            .install(&ctx);
+        let mut cache = PeakCache::default();
+        let (key, other_stream) = ((ItemId(7), 0), (ItemId(7), 1));
+        let finish = |cache: &mut PeakCache, result: PeakJobResult| {
+            cache.lane.ready(&ctx).expect("a queue on the context's host").submit(key, Priority::VISIBLE, move |_| result);
+            cache.take_finished(|_| true);
+        };
+        assert!(cache.reuses(key), "an item nobody asked to read anew takes the media cache");
+        cache.forget(key.0);
+        assert!(!cache.reuses(key) && !cache.reuses(other_stream), "Generate Audio Waveform reads every stream of the item anew");
+        finish(&mut cache, PeakJobResult::Retry { identity: ScanIdentity::for_test("voice.wav"), peaks: Vec::new(), next: 0 });
+        assert!(!cache.reuses(key), "a read that waits for its data has not read the sound anew yet");
+        finish(&mut cache, PeakJobResult::Made(Made { list: vec![(-0.5, 0.5)], from: None, identity: None }));
+        assert!(cache.reuses(key), "the sound was read anew: the next read of it takes the media cache again");
+        assert!(!cache.reuses(other_stream), "a stream that was not read yet is still read anew");
+        cache.forget(key.0);
+        assert!(!cache.reuses(key), "asking again reads it again");
     }
 
     /// A deferral mark left by an earlier scan on this (reused) worker thread must not
