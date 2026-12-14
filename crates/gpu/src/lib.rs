@@ -960,7 +960,7 @@ impl GpuCompositor {
             .iter()
             .map(|l| {
                 let lfx = l.fx.as_ref()?;
-                if self.fx.is_some() && fx::fits_device(lfx, max_side) {
+                if self.fx.is_some() && lfx.size.0.max(lfx.size.1) <= max_side {
                     return None;
                 }
                 let img = filmcraft_render::plan::effect_image(&l.frame, lfx);

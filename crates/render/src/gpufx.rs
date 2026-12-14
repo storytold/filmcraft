@@ -1173,11 +1173,12 @@ impl FxOp {
     }
 }
 
-/// Whether `lut` is a pure 3D cube with valid positive finite domain widths (2 ≤ N ≤ 256).
+/// Whether `lut` is a pure 3D cube with valid positive finite domain widths (2 ≤ N ≤ 129;
+/// tiled 2D layout is at most 1548 × 1419, fitting inside wgpu's 2048 texture dimension floor).
 fn gpu_lut_ok(lut: &Lut) -> bool {
     lut.shaper.is_none()
         && lut.cube.as_ref().is_some_and(|c| {
-            (2..=256).contains(&c.size)
+            (2..=129).contains(&c.size)
                 && c.data.len() == c.size * c.size * c.size
                 && c.domain_min.iter().chain(&c.domain_max).all(|v| v.is_finite())
                 && (0..3).all(|k| {

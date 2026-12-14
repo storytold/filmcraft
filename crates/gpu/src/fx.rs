@@ -123,7 +123,7 @@ fn step(code: u32, i1: [u32; 4], p: &[f32]) -> Step {
 }
 
 /// 2D tiled layout `(cols, width, height)` for an `n³` 3D LUT packed into `cols × rows` slices.
-/// Keeps even a 65³ cube at `585 × 520` and a 256³ cube at `4096 × 4096`.
+/// Keeps a 65³ cube at `585 × 520` and a 129³ cube at `1548 × 1419` (within wgpu's 2048 floor).
 fn lut_grid(n: u32) -> Option<(u32, u32, u32)> {
     if n < 2 {
         return None;
@@ -131,20 +131,6 @@ fn lut_grid(n: u32) -> Option<(u32, u32, u32)> {
     let cols = (f64::from(n).sqrt().ceil() as u32).max(1);
     let rows = n.div_ceil(cols);
     Some((cols, cols.checked_mul(n)?, rows.checked_mul(n)?))
-}
-
-/// Whether `fx` (working image and any packed 3D LUTs) fits within `max_side`.
-pub(crate) fn fits_device(fx: &LayerFx, max_side: u32) -> bool {
-    if fx.size.0.max(fx.size.1) > max_side {
-        return false;
-    }
-    fx.ops.iter().all(|op| match op {
-        FxOp::Lumetri { input_lut, look_lut, .. } => [input_lut.as_deref(), look_lut.as_deref()]
-            .into_iter()
-            .flatten()
-            .all(|lut| lut.cube.as_ref().and_then(|c| u32::try_from(c.size).ok().and_then(lut_grid)).is_some_and(|(_, w, h)| w <= max_side && h <= max_side)),
-        _ => true,
-    })
 }
 
 fn lut3d_texture(device: &wgpu::Device, queue: &wgpu::Queue, lut: &Lut) -> Option<wgpu::TextureView> {

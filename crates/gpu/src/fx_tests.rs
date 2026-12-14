@@ -791,7 +791,7 @@ fn lumetri_unsupported_sections_fall_back() {
 }
 
 #[test]
-fn lumetri_narrow_domain_lut_matches_cpu_and_respects_device_limit() {
+fn lumetri_narrow_domain_lut_matches_cpu() {
     let Some((dev, q)) = device() else {
         eprintln!("no GPU adapter; skipping");
         return;
@@ -808,12 +808,10 @@ fn lumetri_narrow_domain_lut_matches_cpu_and_respects_device_limit() {
     );
     let op = FxOp::eval(&e, &cx_proj, 4, 4).expect("narrow lut op");
     assert!(op.gpu_ok());
-    let lfx = LayerFx { size: (4, 4), decimation: 1, turns: 0, ops: vec![op.clone()] };
-    assert!(crate::fx::fits_device(&lfx, 4096));
-    assert!(!crate::fx::fits_device(&lfx, 2));
+    let lfx = LayerFx { size: (4, 4), decimation: 1, turns: 0, ops: vec![op] };
 
     let black = [0.0, 0.0, 0.0, 1.0].repeat(16);
-    let frame = VideoFrame::rgba_f32(4, 4, black.clone());
+    let frame = VideoFrame::rgba_f32(4, 4, black);
     let cpu = filmcraft_render::plan::effect_image(&frame, &lfx);
     let mut c = GpuCompositor::new(&dev, &q);
     let (_, _, gpu) = c.effect_image(&frame, &lfx).expect("gpu narrow lut");
