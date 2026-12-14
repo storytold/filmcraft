@@ -36,7 +36,7 @@ impl AudioOut for Device {
 /// Checks that `shuttle_mix_rate` returns the expected mix rate for forward and reverse speeds,
 /// and that forward shuttle playback opens the audio device and keeps it as the master clock.
 #[test]
-fn forward_shuttle_playback_keeps_audio_enabled() {
+fn shuttle_speeds_keep_audio_enabled() {
     assert_eq!(shuttle_mix_rate(48_000, 1.0), Some(48_000));
     assert_eq!(shuttle_mix_rate(48_000, 2.0), Some(24_000));
     assert_eq!(shuttle_mix_rate(48_000, 4.0), Some(12_000));

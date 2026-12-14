@@ -19,13 +19,14 @@ const FRAME_MARGIN: i128 = 1 << 20;
 ///
 /// * **Forward** (`speed > 0`): the mixer renders at a reduced sample rate so the device plays
 ///   back faster; pitch correction is applied when the preference is set.
-/// * **Reverse** (`speed < 0`): the device runs at `device_rate`; a `reverse_wrap` closure reads
-///   blocks forward from the timeline, flips their frame order, and resamples to the output buffer.
+/// * **Reverse** (`speed < 0`): the device runs at `device_rate`; `reverse_wrap` interpolates each
+///   output frame from a forward-rendered cache at a position that retreats `abs(speed)` timeline
+///   frames per device frame. Pitch follows speed; the pitch preference does not apply.
 pub(crate) fn mix(session: &Session, seq_id: ItemId, device_rate: u32, speed: f64) -> Option<(u32, Mixer)> {
     let rate = super::shuttle_mix_rate(device_rate, speed)?;
     if speed < 0.0 {
-        // Reverse playback: device runs at `rate` == `device_rate`; the mixer reads blocks
-        // backward from the timeline and flips them so the device hears the audio in reverse.
+        // Reverse playback: device runs at `rate` == `device_rate`; `reverse_wrap` walks the
+        // timeline backward from the playhead, interpolating each frame from a forward render.
         let inner = super::playback_mix(session, seq_id, rate);
         return Some((rate, Box::new(reverse_wrap(inner, speed.abs()))));
     }
@@ -39,23 +40,25 @@ pub(crate) fn mix(session: &Session, seq_id: ItemId, device_rate: u32, speed: f6
 ///
 /// The `fill` closure from `play_ahead` calls this with a *device-frame cursor* that starts at the
 /// current timeline position and increases monotonically (device always consumes frames in order).
-/// We record the cursor on the first call (`start`) and derive the timeline read position from it:
+/// We record the cursor on the first call (`start`). Device frame `k` after it plays the
+/// fractional timeline position
 ///
-///   timeline_end = start − (cursor − start) × abs_speed
+///   start − 1 − k × abs_speed
 ///
-/// So as device time advances, the timeline retreats. Each output frame is interpolated from a
-/// forward-rendered cache at a fractional timeline position derived from its absolute device
-/// frame, so the fractional position carries across callbacks and block sizes do not matter.
+/// linearly interpolated between the two timeline frames around it. So as device time advances,
+/// the timeline retreats, and the fractional position carries across callbacks: with a mixer
+/// that keeps no state between calls, the output does not depend on how playback is split into
+/// callbacks. A stateful effect chain can still differ, because where a cache refill starts
+/// depends on the callback that triggered it.
 ///
-/// **Caching**: the inner `mix` is called once per `WINDOW`-frame window rather than once per
-/// output block.  Stateful effects (denoise, speech enhance) pay their pre-roll cost once per
-/// window instead of once per block, keeping reverse playback from underrunning.
-///
-/// At 1× reverse: each output block reads `block` frames from the cache, flips them.
-/// At 2× reverse: each output block reads `2 × block` frames, flips, resamples to `block` frames.
+/// **Caching**: the inner `mix` renders `WINDOW` timeline frames per call rather than one output
+/// block's worth, so a run of output blocks is served from one render. Each refill starts earlier
+/// on the timeline than the last, so a stateful effect chain restarts with its full pre-roll on
+/// every refill; effects whose pre-roll exceeds the window (reverb, delays, dereverb, denoise)
+/// pay more than the window they return.
 fn reverse_wrap(mut mix: impl FnMut(i64, &mut [f32], usize) + Send + 'static, abs_speed: f64) -> impl FnMut(i64, &mut [f32], usize) + Send {
-    // Forward-render this many timeline frames per window to amortise pre-roll cost.
-    // Must be >> worst-case effect pre-roll (e.g. speech_enhance requests ~14 400 frames at 48 kHz).
+    // Forward-render this many timeline frames per refill (about 0.68 s at 48 kHz). Larger than
+    // speech enhance's pre-roll, but smaller than denoise, dereverb, reverb and delay pre-rolls.
     const WINDOW: usize = 32_768;
 
     let mut start: Option<i64> = None;
@@ -556,8 +559,8 @@ mod tests {
         assert!(buf2[0] < buf1[0], "2x reverse: second call must read earlier on timeline; buf2[0]={} buf1[0]={}", buf2[0], buf1[0]);
     }
 
-    /// Checks that adjacent reverse-playback blocks share a seam that is no larger than one
-    /// sample step of the source signal — i.e., no audible click at block boundaries.
+    /// Checks that adjacent reverse-playback blocks join like neighbouring source frames: the
+    /// seam is no larger than the sine's largest one-frame step, so there is no click.
     #[test]
     fn reverse_wrap_block_seams_are_continuous() {
         let sr = 48_000u32;
@@ -577,9 +580,10 @@ mod tests {
         rev(start_cursor, &mut buf1, 1);
         rev(start_cursor + block as i64, &mut buf2, 1);
         // The last sample of block 1 and the first sample of block 2 must be adjacent on the
-        // timeline (differ by one sample step). A discontinuity larger than ~0.1 would be audible.
+        // timeline, so they differ by no more than one frame's step of the sine.
         let seam = (buf1[block - 1] - buf2[0]).abs();
-        assert!(seam < 0.1, "click at block seam: |buf1[-1] - buf2[0]| = {seam:.6}; max expected ~0.058 for 440 Hz at 48 kHz");
+        let max_step = (std::f64::consts::TAU * hz / f64::from(sr)) as f32;
+        assert!(seam <= max_step + 1e-6, "click at block seam: |buf1[-1] - buf2[0]| = {seam:.6}, one-frame step is at most {max_step:.6}");
     }
 
     /// Slow reverse must not depend on how the device splits playback into callbacks: the
@@ -628,7 +632,7 @@ mod tests {
         };
         let start_cursor: i64 = sr as i64 * 10; // 10 seconds in
         let mut rev = reverse_wrap(ramp_mix, 1.0);
-        // First call: timeline reads [start-block, start], reversed → first sample ≈ start/sr.
+        // First call plays timeline frames start-1 down to start-block, so buf1[0] ≈ start/sr.
         let mut buf1 = vec![0.0f32; block];
         rev(start_cursor, &mut buf1, 1);
         // Second call: cursor advances by block; timeline retreats by block.
