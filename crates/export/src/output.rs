@@ -43,13 +43,10 @@ impl Out {
             let file = file.try_clone().map_err(|e| ExportError::Io(e.to_string()))?;
             return Ok(Out::File(std::io::BufWriter::new(file)));
         }
-        let f = std::fs::OpenOptions::new()
-            .read(settings.format.is_mp4_with(settings.effective_multiplexer()))
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .open(path)
-            .map_err(|e| ExportError::Io(format!("{path}: {e}")))?;
+        // Readable as well: MP4 faststart moves the movie header ahead of the media, and an MP4/MOV export reads
+        // the finished movie back to report chapter markers its writer dropped.
+        let f =
+            std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(true).open(path).map_err(|e| ExportError::Io(format!("{path}: {e}")))?;
         Ok(Out::File(std::io::BufWriter::new(f)))
     }
 

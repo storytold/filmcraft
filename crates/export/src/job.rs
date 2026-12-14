@@ -535,8 +535,16 @@ impl Exporter {
         if self.chapters.is_empty() || self.warnings.iter().any(|w| w == CHAPTERS_ADJUSTED) {
             return;
         }
-        let Ok(source) = filmcraft_isobmff::ReadSeekSource::new(&mut *file) else { return };
-        let Ok(movie) = filmcraft_isobmff::open(source) else { return };
+        let movie = filmcraft_isobmff::ReadSeekSource::new(&mut *file)
+            .map_err(|e| e.to_string())
+            .and_then(|source| filmcraft_isobmff::open(source).map_err(|e| e.to_string()));
+        let movie = match movie {
+            Ok(movie) => movie,
+            Err(e) => {
+                log::warn!("chapter markers not checked against the finished movie: {e}");
+                return;
+            }
+        };
         // the writer's own rule (`Mp4Writer::finish`): `normalize_chapters` against the movie duration
         if filmcraft_isobmff::chapters::normalize_chapters(&self.chapters, Some(movie.duration)) != self.chapters {
             self.warnings.push(CHAPTERS_ADJUSTED.into());
