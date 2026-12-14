@@ -109,12 +109,16 @@ struct KeyMove {
 }
 
 impl KeyMoves {
+    fn discard_expired(&mut self) {
+        self.steps.retain(|m| m.before.strong_count() > 0 && m.after.strong_count() > 0);
+    }
+
     fn restore(&mut self, session: &filmcraft_engine::Session, selected: &mut Vec<KeyframeRef>) {
         let current = Arc::as_ptr(&session.project);
         if self.steps.is_empty() || self.current.as_ptr() == current {
             return;
         }
-        self.steps.retain(|m| m.before.strong_count() > 0 && m.after.strong_count() > 0);
+        self.discard_expired();
         let previous = std::mem::take(&mut self.current);
         if self.steps.is_empty() {
             return;
@@ -223,6 +227,8 @@ pub(crate) fn apply(app: &mut FilmcraftApp, keys: &KeyEvents, refs: &[KeyframeRe
                         && selection != app.ui.keyframe_selection
                         && let Some(step) = app.session.history.undo.last()
                     {
+                        // Consecutive nudges can evict history without ever leaving restore's fast path.
+                        app.key_moves.discard_expired();
                         app.key_moves.current = Arc::downgrade(&app.session.project);
                         app.key_moves.steps.push(KeyMove {
                             before: Arc::downgrade(&step.1),
@@ -296,4 +302,31 @@ pub(crate) fn uniform_scale_ignores(it: &TrackItem, e: &EffectInstance, param: &
         return value.and_then(|v| v.as_bool()).unwrap_or(false);
     }
     uniform.and_then(|p| p.value.as_bool()).unwrap_or(e.effect == "motion")
+}
+
+#[test]
+fn consecutive_nudges_release_selections_evicted_from_history() {
+    let mut session = filmcraft_engine::Session::default();
+    session.execute("file.openDemoProject", json!({})).unwrap();
+    let clip = session.active_sequence().unwrap().video_tracks[0].items[0].id;
+    session.execute("timeline.select", json!({"clips": [clip.0]})).unwrap();
+    let frame = session.sequence_rate().frame_duration();
+    let key = session.execute("effects.addKeyframe", json!({"clip": clip.0, "effect": "motion", "param": "scale", "time": frame.0})).unwrap();
+    let time = Tick(key["mediaTime"].as_i64().unwrap());
+    let it = session.active_sequence().unwrap().find_item(clip).unwrap().1;
+    let effect = it.effects.iter().position(|e| e.effect == "motion").unwrap();
+    session.history.undo.clear();
+    session.history.limit = 2;
+    let mut app = FilmcraftApp::new(session, &egui::Context::default());
+    app.ui.keyframe_selection.push(KeyframeRef { clip: clip.0, effect, param: "scale".into(), mask: None, time });
+    let mut events = KeyEvents::default();
+    for delta in [frame, -frame, frame, -frame] {
+        events.delta = Some(EditEvent::set(craft::behavior::Mixed::Same(Tick::ZERO), delta, "Nudge".into(), None));
+        apply(&mut app, &events, &[], false);
+    }
+    assert_eq!(app.session.history.undo.len(), 2);
+    assert_eq!(app.key_moves.steps.len(), app.session.history.undo.len());
+    app.session.undo().unwrap();
+    prune(&mut app, &[clip]);
+    assert_eq!(app.ui.keyframe_selection[0].time, time + frame);
 }
