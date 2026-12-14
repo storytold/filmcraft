@@ -12,11 +12,11 @@
 //!   prefix → the new one) and applies it to every other missing file, checking each one.
 //! - **Search.** [`search`] walks a folder for files named like the missing ones.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use filmcraft_media::MediaInfo;
-use filmcraft_project::{FileRecord, ItemId, ItemKind, MediaIdentity, MediaRef, Project};
+use filmcraft_project::{ClipId, FileRecord, ItemId, ItemKind, MediaIdentity, MediaRef, Project};
 use filmcraft_time::Tick;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -281,7 +281,7 @@ pub fn check_candidate(s: &Session, item: ItemId, path: &str, o: &MatchOptions) 
         }
     };
     if c.problems.is_empty() {
-        match s.media.open_input(path, input) {
+        match s.media.open_input(path, input).and_then(crate::dolby_vision::showable) {
             Ok(src) => {
                 let info = src.info().clone();
                 let fd = m.info.frame_rate().frame_duration();
@@ -372,6 +372,29 @@ fn needs_script_review(s: &Session, media: ItemId, identity: Option<MediaIdentit
     s.project.items.values().filter_map(|item| item.as_script()).any(|doc| doc.unverified_marked_takes(&users, identity) > 0)
 }
 
+/// The Warp Stabilizer effects of clips that read one of `changed`'s media items: the footage
+/// behind them changes, so their analyses no longer describe what renders.
+fn stabilizer_clips(s: &Session, changed: &BTreeSet<ItemId>) -> Vec<(ItemId, ClipId, usize)> {
+    let mut out = Vec::new();
+    for item in s.project.items.values() {
+        let ItemKind::Sequence(seq) = &item.kind else { continue };
+        for track in seq.all_tracks() {
+            for it in &track.items {
+                let Some((root, _, _)) = s.project.resolve_media(it.item) else { continue };
+                if !changed.contains(&root) {
+                    continue;
+                }
+                for (i, e) in it.effects.iter().enumerate() {
+                    if e.effect == "warp_stabilizer" {
+                        out.push((item.id, it.id, i));
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
 /// Apply planned relinks as one undo step.
 fn apply(s: &mut Session, plans: Vec<Plan>, align_timecode: bool, confirmed_item: Option<ItemId>, label: &str) -> Result<Vec<Value>> {
     // A Script take, like a sequence clip, refers to a Project item. Resolve all subclips
@@ -397,6 +420,10 @@ fn apply(s: &mut Session, plans: Vec<Plan>, align_timecode: bool, confirmed_item
     let rows: Vec<Value> = plans.iter().map(|p| json!({"item": p.item.0, "path": p.cand.path})).collect();
     let sources: Vec<(ItemId, String, filmcraft_media::SharedSource)> =
         plans.iter().filter_map(|p| p.cand.source.clone().map(|src| (p.item, p.cand.path.clone(), src))).collect();
+    // Invalidate the stored analyses inside the same edit, so undo/redo cannot bring back a path
+    // that belongs to the old footage.
+    let changed: BTreeSet<ItemId> = plans.iter().map(|p| p.item).collect();
+    let stabilizers = stabilizer_clips(s, &changed);
     s.edit(label, |proj, _| {
         for (p, (users, identity)) in plans.iter().zip(&script_sources) {
             let Some(m) = proj.item_mut(p.item).and_then(|i| i.as_media_mut()) else { continue };
@@ -444,8 +471,22 @@ fn apply(s: &mut Session, plans: Vec<Plan>, align_timecode: bool, confirmed_item
                 proj.resolve_placed_auto_points(|_| true, |source| source.id == p.item);
             }
         }
+        for (seq, clip, effect) in &stabilizers {
+            if let Some(q) = proj.sequence_mut(*seq)
+                && let Some((_, it)) = q.find_item_mut(*clip)
+                && let Some(e) = it.effects.get_mut(*effect)
+            {
+                crate::stabilizer::clear_analysis(e);
+            }
+        }
         Ok(())
     })?;
+    // Stop analyses still running for those clips (their result can no longer be stored) and drop
+    // the render caches; a failed relink returns before this, leaving them untouched.
+    for (_, clip, effect) in &stabilizers {
+        crate::stabilizer::cancel(s, *clip, *effect);
+    }
+    filmcraft_render::vfx::clear_stabilizer_cache();
     for p in &plans {
         s.media.allow(&p.cand.path);
     }
@@ -513,10 +554,13 @@ pub fn relink(s: &mut Session, p: &Value) -> Result<Value> {
     if c.source.is_none() {
         // Forced past a failed check: the file was never opened for its properties, so do it now
         // and let the item take the new file's own info instead of keeping the old file's, and
-        // what that open read as its record.
-        let Ok((src, record)) = s.media.open_file_recorded(&path, &*s.services, crate::media_pool::Identify::IfReadable) else {
-            return Err(EngineError::Other(format!("{path} can't be opened")));
-        };
+        // what that open read as its record. A file FilmCraft can't show is refused as the check
+        // refuses it, saying why.
+        let (src, record) = s
+            .media
+            .open_file_recorded(&path, &*s.services, crate::media_pool::Identify::IfReadable)
+            .and_then(|(src, record)| Ok((crate::dolby_vision::showable(src)?, record)))
+            .map_err(|e| EngineError::Other(format!("{path} can't be opened: {e}")))?;
         c.info = Some(src.info().clone());
         c.source = Some(src);
         c.record = Some(record);
@@ -917,9 +961,12 @@ fn offline_all(s: &mut Session, _: &Value) -> Result<Value> {
     Ok(json!({"offline": s.offline.missing.iter().map(|i| i.0).collect::<Vec<_>>()}))
 }
 
-/// After a project opens: find missing files and ask for them. Returns how many items miss a
-/// file (`missingMedia`): a proxy out of date is no missing file, and one whose original is being
-/// read anew is out of date only until the read lands.
+/// After a project opens: find missing files and ask for them. Returns `file.open`'s
+/// `missingMedia`: how many items `media.findMissing` lists ([`refresh`]), whatever their status
+/// (`missing`, `offline` for media made offline on purpose, `proxyMissing`), except those listed
+/// only for a proxy out of date (`proxyStale`): that is no file missing, and one whose original is
+/// being read anew is out of date only until the read lands. The prompt and its message count only
+/// the `missing` ones.
 pub fn on_open(s: &mut Session) -> usize {
     let list = refresh(s);
     let refused: Vec<String> =

@@ -846,6 +846,93 @@ fn fades_follow_a_non_ripple_speed_change() {
     fx.seq.check().unwrap();
 }
 
+#[test]
+fn shortening_edits_fit_fades_on_each_affected_track() {
+    #[derive(Clone, Copy, Debug)]
+    enum Edit {
+        Ripple,
+        Roll,
+        Slide,
+        Stretch(Edge),
+        RippleSpeed,
+    }
+
+    for (edit, expected) in [
+        (Edit::Ripple, [(0, 10), (10, 3), (13, 8)]),
+        (Edit::Roll, [(0, 15), (15, 3), (18, 8)]),
+        (Edit::Slide, [(0, 15), (15, 8), (23, 3)]),
+        (Edit::Stretch(Edge::In), [(0, 10), (15, 3), (18, 8)]),
+        (Edit::Stretch(Edge::Out), [(0, 10), (10, 3), (18, 8)]),
+        (Edit::RippleSpeed, [(0, 10), (10, 3), (13, 8)]),
+    ] {
+        for linked in [false, true] {
+            let mut fx = Fx::new();
+            let tracks = [fx.v(0), fx.a(0)];
+            let tracks = if linked { &tracks[..] } else { &tracks[..1] };
+            let mut items = Vec::new();
+            for &track in tracks {
+                let clips = [fx.put(track, 0, 10, 10), fx.put(track, 10, 8, 10), fx.put(track, 18, 8, 10)];
+                let effect = filmcraft_project::find_effect(if track == fx.a(0) { "constant_power" } else { "cross_dissolve" }).unwrap();
+                for (clip, start) in [(clips[1], 10), (clips[2], 18)] {
+                    for (start, from, to) in [(start, None, Some(clip)), (start + 2, Some(clip), None)] {
+                        fx.next += 1;
+                        fx.seq.track_mut(track).unwrap().transitions.push(Transition {
+                            id: TransitionId(fx.next),
+                            effect: effect.instance(),
+                            start: f(start),
+                            duration: f(6),
+                            from,
+                            to,
+                            align: Default::default(),
+                            reverse: false,
+                        });
+                    }
+                }
+                items.push(clips);
+            }
+            if linked {
+                for (video, audio) in items[0].into_iter().zip(items[1]) {
+                    for clip in [video, audio] {
+                        fx.seq.find_item_mut(clip).unwrap().1.link = Some(video.0);
+                    }
+                }
+            }
+            let middle: Vec<_> = items.iter().map(|clips| clips[1]).collect();
+            let ctx = &mut Fx::ctx(&mut fx.next);
+            match edit {
+                Edit::Ripple if linked => assert_eq!(ripple_trim_group(&mut fx.seq, &middle, Edge::Out, -f(5), ctx).unwrap(), -f(5)),
+                Edit::Ripple => assert_eq!(trim(&mut fx.seq, middle[0], Edge::Out, TrimMode::Ripple, -f(5), ctx).unwrap(), -f(5)),
+                Edit::Roll => {
+                    for &[left, right, _] in &items {
+                        assert_eq!(roll(&mut fx.seq, left, right, f(5), ctx).unwrap(), f(5));
+                    }
+                }
+                Edit::Slide => assert_eq!(slide_items(&mut fx.seq, &middle, f(5), ctx).unwrap(), f(5)),
+                Edit::Stretch(edge) => {
+                    let delta = if edge == Edge::In { f(5) } else { -f(5) };
+                    rate_stretch_items(&mut fx.seq, &middle, edge, delta, ctx).unwrap();
+                }
+                Edit::RippleSpeed => set_speed_group(&mut fx.seq, &middle, 8.0 / 3.0, false, true, ctx).unwrap(),
+            }
+
+            for (&track, &[_, middle, next]) in tracks.iter().zip(&items) {
+                assert_eq!(fx.spans(track), expected, "{edit:?}, linked={linked}");
+                let track = fx.seq.track(track).unwrap();
+                assert_eq!(track.transitions.len(), 4, "{edit:?}, linked={linked}");
+                for clip in [middle, next] {
+                    let item = track.item(clip).unwrap();
+                    let fade_in = track.transitions.iter().find(|t| t.to == Some(clip)).unwrap();
+                    let fade_out = track.transitions.iter().find(|t| t.from == Some(clip)).unwrap();
+                    let duration = item.duration.min(f(6));
+                    assert_eq!((fade_in.start, fade_in.duration), (item.start, duration), "fade in after {edit:?}, linked={linked}");
+                    assert_eq!((fade_out.end(), fade_out.duration), (item.end(), duration), "fade out after {edit:?}, linked={linked}");
+                }
+            }
+            fx.seq.check().unwrap();
+        }
+    }
+}
+
 /// A regular trim or a non-ripple speed change that shortens one of the two clips of a transition
 /// keeps the transition within them, and its stored alignment follows where it now sits on the cut.
 #[test]
@@ -985,6 +1072,114 @@ fn rate_stretch_and_speed() {
 }
 
 #[test]
+fn speed_change_with_ripple_moves_sync_locked_captions() {
+    use filmcraft_project::{Caption, CaptionFormat, CaptionTrack};
+    for speed in [2.0, 0.5] {
+        let mut fx = Fx::new();
+        let v1 = fx.v(0);
+        let a = fx.put(v1, 0, 10, 0);
+        let later = fx.put(v1, 10, 10, 0);
+        let mut tr = CaptionTrack::new(TrackId(900), "c".into(), CaptionFormat::Subtitle);
+        tr.captions.push(Caption { id: ClipId(1), start: f(12), duration: f(2), text: "x".into(), speaker: None, cue_id: None, settings: String::new() });
+        fx.seq.caption_tracks.push(tr);
+        let mut n = fx.next;
+        set_speed(&mut fx.seq, a, speed, false, true, &mut Fx::ctx(&mut n)).unwrap();
+        let clip_moved = fx.seq.find_item(later).unwrap().1.start - f(10);
+        assert_ne!(clip_moved, Tick::ZERO);
+        let caption_moved = fx.seq.find_caption(ClipId(1)).unwrap().1.start - f(12);
+        assert_eq!(caption_moved, clip_moved, "speed {speed}: the caption did not move with the later clip");
+    }
+}
+
+#[test]
+fn speed_change_with_ripple_retimes_the_captions_over_the_clip() {
+    // a 10-frame clip with two-frame captions at 0, 3, 6 and 8, and one at 12 after the clip:
+    // the speed change plays the same material faster or slower, so the captions over the clip
+    // are retimed with it (none is deleted) and the later one moves with the later clips
+    use filmcraft_project::{Caption, CaptionFormat, CaptionTrack};
+    let half = |n: i64| Tick(f(n).0 / 2);
+    for (speed, expected) in [
+        (2.0, vec![(f(0), half(2)), (half(3), half(2)), (f(3), half(2)), (f(4), half(2)), (f(7), f(2))]),
+        (0.5, vec![(f(0), f(4)), (f(6), f(4)), (f(12), f(4)), (f(16), f(4)), (f(22), f(2))]),
+    ] {
+        let mut fx = Fx::new();
+        let v1 = fx.v(0);
+        let a = fx.put(v1, 0, 10, 0);
+        fx.put(v1, 10, 10, 0);
+        let mut tr = CaptionTrack::new(TrackId(900), "c".into(), CaptionFormat::Subtitle);
+        for (i, start) in [0, 3, 6, 8, 12].into_iter().enumerate() {
+            tr.captions.push(Caption {
+                id: ClipId(1 + i as u64),
+                start: f(start),
+                duration: f(2),
+                text: "x".into(),
+                speaker: None,
+                cue_id: None,
+                settings: String::new(),
+            });
+        }
+        fx.seq.caption_tracks.push(tr);
+        let mut n = fx.next;
+        set_speed(&mut fx.seq, a, speed, false, true, &mut Fx::ctx(&mut n)).unwrap();
+        let got: Vec<(Tick, Tick)> = fx.seq.caption_tracks[0].captions.iter().map(|c| (c.start, c.duration)).collect();
+        assert_eq!(got, expected, "speed {speed}");
+    }
+}
+
+#[test]
+fn linked_speed_change_retimes_each_caption_with_its_own_clip() {
+    // a split edit: picture [0,10), its sound [0,14), later clips after both, and a caption at
+    // [12,14) over the sound only. At 2x the sound plays in [0,7) and at 0.5x in [0,28), so the
+    // caption is retimed to [6,7) or [24,28) with it, whichever member of the group comes first.
+    use filmcraft_project::{Caption, CaptionFormat, CaptionTrack};
+    for (speed, order, expected) in [(2.0, false, (f(6), f(1))), (2.0, true, (f(6), f(1))), (0.5, false, (f(24), f(4))), (0.5, true, (f(24), f(4)))] {
+        let mut fx = Fx::new();
+        let (v1, a1) = (fx.v(0), fx.a(0));
+        let a = fx.put(v1, 0, 10, 0);
+        fx.put(v1, 10, 10, 0);
+        let sound = fx.put(a1, 0, 14, 0);
+        fx.put(a1, 14, 10, 0);
+        let mut tr = CaptionTrack::new(TrackId(900), "c".into(), CaptionFormat::Subtitle);
+        tr.captions.push(Caption { id: ClipId(1), start: f(12), duration: f(2), text: "x".into(), speaker: None, cue_id: None, settings: String::new() });
+        fx.seq.caption_tracks.push(tr);
+        let group = if order { [sound, a] } else { [a, sound] };
+        let mut n = fx.next;
+        set_speed_group(&mut fx.seq, &group, speed, false, true, &mut Fx::ctx(&mut n)).unwrap();
+        let c = fx.seq.find_caption(ClipId(1)).unwrap().1;
+        assert_eq!((c.start, c.duration), expected, "speed {speed}, sound first: {order}");
+    }
+    // the sound starts 10 frames before the picture: sound [0,50), picture [10,60), captions at
+    // [0,8), [8,12) and [12,20). At 0.5x the sound plays in [0,100), and the captions stay in
+    // order with it, none lost
+    for order in [false, true] {
+        let mut fx = Fx::new();
+        let (v1, a1) = (fx.v(0), fx.a(0));
+        let a = fx.put(v1, 10, 50, 0);
+        fx.put(v1, 60, 10, 0);
+        let sound = fx.put(a1, 0, 50, 0);
+        fx.put(a1, 50, 10, 0);
+        let mut tr = CaptionTrack::new(TrackId(900), "c".into(), CaptionFormat::Subtitle);
+        for (i, (start, len)) in [(0, 8), (8, 4), (12, 8)].into_iter().enumerate() {
+            tr.captions.push(Caption {
+                id: ClipId(1 + i as u64),
+                start: f(start),
+                duration: f(len),
+                text: "x".into(),
+                speaker: None,
+                cue_id: None,
+                settings: String::new(),
+            });
+        }
+        fx.seq.caption_tracks.push(tr);
+        let group = if order { [sound, a] } else { [a, sound] };
+        let mut n = fx.next;
+        set_speed_group(&mut fx.seq, &group, 0.5, false, true, &mut Fx::ctx(&mut n)).unwrap();
+        let got: Vec<(Tick, Tick)> = fx.seq.caption_tracks[0].captions.iter().map(|c| (c.start, c.duration)).collect();
+        assert_eq!(got, vec![(f(0), f(16)), (f(16), f(8)), (f(24), f(16))], "sound first: {order}");
+    }
+}
+
+#[test]
 fn linked_rate_stretch_uses_the_tighter_neighbour() {
     // picture and sound are 60 frames; a later clip on A1 starts at 70, so the sound has only 10
     // frames of room. Stretching the pair +20 must not leave the picture at 80f / 0.75x and the
@@ -1005,6 +1200,75 @@ fn linked_rate_stretch_uses_the_tighter_neighbour() {
     assert!((p.speed - s.speed).abs() < 1e-12);
     assert_eq!(fx.spans(a1), vec![(0, 70), (70, 10)]);
     fx.seq.check().unwrap();
+}
+
+#[test]
+fn clamped_rate_stretch_keeps_multicam_fade_continuity() {
+    let mut fx = Fx::new();
+    let (video, audio) = (fx.v(0), fx.a(0));
+    let picture = fx.put(video, 0, 8, 0);
+    let first = fx.put(audio, 0, 8, 0);
+    let second = fx.put(audio, 8, 6, 0);
+    let picture_item = fx.seq.find_item_mut(picture).unwrap().1;
+    picture_item.link = Some(first.0);
+    picture_item.speed = -1.25;
+    picture_item.reverse = true;
+
+    let track = fx.seq.track_mut(audio).unwrap();
+    let first_item = track.item_mut(first).unwrap();
+    first_item.link = Some(first.0);
+    first_item.multicam = Some(filmcraft_project::MulticamSel { enabled: true, angle: 0 });
+    first_item.duration += Tick(1);
+    first_item.speed = 0.7;
+    let (cut, source_cut) = (first_item.end(), first_item.source_out());
+    assert_ne!(source_cut.0 as f64 / first_item.duration.0 as f64, first_item.speed, "the rounded source span must distinguish a rewrite");
+    let second_item = track.item_mut(second).unwrap();
+    second_item.multicam = Some(filmcraft_project::MulticamSel { enabled: true, angle: 1 });
+    second_item.start = cut;
+    second_item.source_in = source_cut;
+    second_item.speed = 0.7;
+    let span = TimeRange::from_bounds(Tick::ZERO, second_item.end());
+    track.transitions.push(Transition {
+        id: TransitionId(1),
+        effect: filmcraft_project::find_effect("constant_power").unwrap().instance(),
+        start: Tick::ZERO,
+        duration: f(18),
+        from: None,
+        to: Some(first),
+        align: Default::default(),
+        reverse: false,
+    });
+    assert_eq!(track.multicam_fade_span(&track.transitions[0]), Some(span));
+    fx.seq.check().unwrap();
+    let before = fx.seq.clone();
+
+    for (edge, delta) in [(Edge::In, -f(3)), (Edge::Out, f(3))] {
+        for (clips, expected_speed) in [(&[first][..], 0.7), (&[first, picture][..], 1.25)] {
+            let mut next = fx.next;
+            let actual_speed = rate_stretch_items(&mut fx.seq, clips, edge, delta, &mut Fx::ctx(&mut next)).unwrap();
+            let track = fx.seq.track(audio).unwrap();
+            assert_eq!(track.multicam_fade_span(&track.transitions[0]), Some(span), "the gain ramp must cross the cut");
+            assert_eq!(actual_speed, expected_speed, "report the last writable clip's rate magnitude");
+            assert_eq!(fx.seq, before, "no timing, direction, or stored fade change");
+            assert_eq!(next, fx.next);
+        }
+    }
+}
+
+#[test]
+fn zero_delta_rate_stretch_still_checks_missing_and_locked_clips() {
+    let mut fx = Fx::new();
+    let track = fx.v(0);
+    let clip = fx.put(track, 0, 8, 0);
+    fx.seq.track_mut(track).unwrap().locked = true;
+    let missing = ClipId(999);
+    let before = fx.seq.clone();
+    let mut next = fx.next;
+    let ctx = &mut Fx::ctx(&mut next);
+    assert!(matches!(rate_stretch_items(&mut fx.seq, &[clip, missing], Edge::Out, Tick::ZERO, ctx), Err(EditError::NoItem(id)) if id == missing));
+    assert_eq!(rate_stretch_items(&mut fx.seq, &[clip], Edge::Out, Tick::ZERO, ctx), Err(EditError::Locked));
+    assert_eq!(fx.seq, before);
+    assert_eq!(next, fx.next);
 }
 
 #[test]

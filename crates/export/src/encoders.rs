@@ -127,7 +127,7 @@ pub(crate) fn aac_factory(_format: Format, sample_rate: u32, channels: u32, s: &
     )
 }
 
-/// ProRes 422 encoder (HQ unless the settings pick another flavour): sRGB/709 RGBA8 → 10-bit limited-range BT.709 4:2:2.
+/// ProRes 422 encoder (HQ unless the settings pick another flavour): encoded floats → 10-bit limited-range 4:2:2.
 struct ProResEncoder {
     enc: craft_video::prores::Encoder,
     profile: craft_video::prores::Profile,
@@ -209,7 +209,7 @@ pub fn dnx_profile(name: &str) -> craft_video::dnx::Profile {
     }
 }
 
-/// DNxHR encoder (RGBA8 or HDR floats → BT.709 / BT.2020 limited-range 4:2:2; 8-bit for
+/// DNxHR encoder (RGBA8 or encoded floats → BT.709 / BT.2020 limited-range 4:2:2; 8-bit for
 /// LB/SQ/HQ, 10-bit for HQX).
 struct DnxEncoder {
     enc: craft_video::dnx::Encoder,
@@ -487,11 +487,18 @@ impl VideoEncoder for H264Encoder {
     }
 }
 
-/// Slices per H.264 picture: one per four macroblock rows. The encoder's default follows the core
-/// count, which would make the stream (and every decoded picture) depend on the machine; this is
-/// what it picks on a machine with enough cores.
+/// The most slices a picture may have. Hardware H.264 decoders reached through FFmpeg's DXVA2 and
+/// D3D11VA paths keep at most 32 slices per picture and drop the rest, which shows as a green or
+/// rainbow band at the bottom of the frame (#5668).
+pub(crate) const H264_MAX_SLICES: usize = 32;
+
+/// Slices per H.264 picture: one per four macroblock rows, at most [`H264_MAX_SLICES`]. The
+/// encoder's default follows the core count, which would make the stream (and every decoded
+/// picture) depend on the machine; this is what it picks on a machine with enough cores. From
+/// 2048 lines up the cap leaves fewer slices, so less slice-level parallelism (frame-level
+/// parallelism is #3198).
 pub(crate) fn h264_slices(height: u32) -> usize {
-    (height.div_ceil(16) as usize).div_ceil(4).max(1)
+    (height.div_ceil(16) as usize).div_ceil(4).clamp(1, H264_MAX_SLICES)
 }
 
 pub(crate) fn h264_factory(format: Format, w: u32, h: u32, rate: FrameRate, s: &ExportSettings) -> Option<Result<Box<dyn VideoEncoder>>> {

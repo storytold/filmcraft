@@ -71,7 +71,7 @@ pub fn input_transform(cs: ColorSpace, range: Range, pipe: &ColorPipeline, peak_
 }
 
 /// The input transform of a frame the GPU compositor can colour manage itself (#965), on a plain
-/// pipeline, whose working → monitor transform is the identity: a Y'CbCr frame of
+/// pipeline, whose working → monitor transform is the identity: a Y'CbCr frame (planar or NV12) of
 /// display-referred HDR or wide-gamut media (PQ, HLG, BT.2020, P3), and an RGBA8 frame read
 /// through its source's embedded colour profile (`profile`, see [`embedded_profile`]) or an
 /// Interpret Footage colour space, whose codes the shader decodes through the transform's table.
@@ -93,7 +93,7 @@ pub fn gpu_input(
             let t = rgb_transform(project, item, pipe, cs, frame, profile);
             t.gpu_params_after_table().map(|_| t)
         }
-        filmcraft_frame::PixelData::Yuv8 { .. } | filmcraft_frame::PixelData::Yuv16 { .. } => {
+        filmcraft_frame::PixelData::Yuv8 { .. } | filmcraft_frame::PixelData::Yuv16 { .. } | filmcraft_frame::PixelData::Nv12(_) => {
             let t = input_transform(cs, frame.color.range, pipe, source_peak_nits(project, item));
             t.gpu_params().map(|_| t)
         }

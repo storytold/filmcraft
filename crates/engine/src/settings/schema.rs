@@ -192,7 +192,8 @@ const TIMECODE: &[(&str, &str)] = &[("useMediaSource", "Use Media Source"), ("ge
 
 const FRAME_COUNT: &[(&str, &str)] = &[("startAt0", "Start at 0"), ("startAt1", "Start at 1"), ("timecodeConversion", "Timecode Conversion")];
 
-const SCALING: &[(&str, &str)] = &[("none", "None"), ("scaleToFrameSize", "Scale to frame size"), ("setToFrameSize", "Set to frame size")];
+const SCALING: &[(&str, &str)] =
+    &[("fitOversized", "Fit oversized media"), ("none", "None"), ("scaleToFrameSize", "Scale to frame size"), ("setToFrameSize", "Set to frame size")];
 
 /// Settings ▸ Media ▸ Find media ([`crate::doc_path::FindMedia`]).
 const FIND_MEDIA: &[(&str, &str)] = &[("relativeFirst", "Relative to the project first"), ("savedLocationFirst", "At its saved location first")];
@@ -255,6 +256,8 @@ pub(super) static CATEGORIES: &[Category] = &[
                     ("hi", "हिन्दी"),
                     ("ja", "日本語"),
                     ("zh-cn", "简体中文"),
+                    #[cfg(not(target_arch = "wasm32"))]
+                    ("zh-tw", "繁體中文（台灣）"),
                     ("ko", "한국어"),
                 ]),
                 true,
@@ -758,6 +761,14 @@ pub fn migrate(v: &mut Value) {
         // pre/postroll; v2 stores them as reals, which serde reads either way.
         m.insert("version".into(), json!(2));
     }
+    if ver < 3 {
+        // Audio during scrubbing was on by default, and every file holds every setting, so an "on" in an older one
+        // says nothing about what its user chose: it goes off once, and stays as they set it after that.
+        if let Some(audio) = m.get_mut("audio").and_then(Value::as_object_mut) {
+            audio.remove("scrubAudio");
+        }
+        m.insert("version".into(), json!(3));
+    }
     // Files from before appearance modes had one Color Theme: keep showing it, as a fixed Dark or
     // Light mode, instead of switching established users to another theme or to Auto.
     if let Some(a) = m.get_mut("appearance").and_then(Value::as_object_mut)
@@ -783,17 +794,20 @@ impl crate::autosave::Preferences {
     pub fn category_value(&self, id: &str) -> Option<Value> {
         self.to_value().get(id).cloned()
     }
-    /// Reset one category to its defaults (`recentProjects` survives a General reset).
+    /// Reset one category to its defaults (`recentProjects`, `hideDemoProject` and `newProjectFolder` survive a
+    /// General reset).
     pub fn reset_category(&mut self, id: &str) -> std::result::Result<(), String> {
         if category(id).is_none() {
             return Err(format!("unknown settings category `{id}`"));
         }
         let mut v = self.to_value();
         let d = Self::default().to_value();
-        let keep = self.general.recent_projects.clone();
+        let (recent, hide_demo) = (self.general.recent_projects.clone(), self.general.hide_demo_project);
+        let folder = self.general.new_project_folder.clone();
         v[id] = d[id].clone();
         *self = serde_json::from_value(v).map_err(|e| e.to_string())?;
-        self.general.recent_projects = keep;
+        (self.general.recent_projects, self.general.new_project_folder) = (recent, folder);
+        self.general.hide_demo_project = hide_demo;
         Ok(())
     }
     /// Remember a project as the most recent one.

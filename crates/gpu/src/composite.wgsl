@@ -11,12 +11,12 @@ struct U {
     m0: vec4<f32>,   // a b c d
     m1: vec4<f32>,   // e f out_w out_h
     src: vec4<f32>,  // src_w src_h chroma_w chroma_h
-    p0: vec4<f32>,   // opacity, kind (0 rgba8 srgb straight, 1 rgba16f premul linear, 2 yuv, 3 rgba8 codes straight), taps, transfer (0 srgb, 1 linear, 2 pq, 3 hlg)
+    p0: vec4<f32>,   // opacity, kind (0 rgba8 srgb straight, 1 rgba16f premul linear, 2 yuv, 3 nv12, 4 rgba8 codes straight), taps, transfer (0 srgb, 1 linear, 2 pq, 3 hlg)
     p1: vec4<f32>,   // y_off y_scale c_off c_scale (code units)
     p2: vec4<f32>,   // kr kb code_scale footprint
     p3: vec4<f32>,   // blend mode, alpha-plane scale (0: none), effect-source integer decimation, effect-source quarter turns
     // Colour management of HDR / wide-gamut Y'CbCr (`filmcraft_color::InputTransform`, #965) and
-    // of RGBA8 codes (kind 3: the curve is the table in tex1, the stages from q0.z on apply):
+    // of RGBA8 codes (kind 4: the curve is the table in tex1, the stages from q0.z on apply):
     q0: vec4<f32>,   // on, curve (0 sdr, 1 linear, 2 pq, 3 hlg), HLG OOTF scale (0: none), reference white cd/m²
     q1: vec4<f32>,   // HLG OOTF luma weights, gamut matrix on
     q2: vec4<f32>,   // gamut matrix row 0, tone mapping (0 off, 1 BT.2390, 2 BT.2446 A)
@@ -28,7 +28,7 @@ struct U {
 
 @group(0) @binding(0) var<uniform> u: U;
 @group(0) @binding(1) var tex0: texture_2d<f32>;
-// Kind 3: the input transform's decode table at the 256 codes (256 × 1).
+// Kind 4: the input transform's decode table at the 256 codes (256 × 1).
 @group(0) @binding(2) var tex1: texture_2d<f32>;
 @group(0) @binding(3) var tex2: texture_2d<f32>;
 // The accumulator under the layer (blend modes other than Normal / Dissolve only).
@@ -87,7 +87,7 @@ fn decode_codes(i: vec2<i32>) -> vec4<f32> {
     return vec4(lin * t.a, t.a);
 }
 
-// `load4` of kind 3: each texel decoded before the filtering, as an sRGB texture's are.
+// `load4` of kind 4: each texel decoded before the filtering, as an sRGB texture's are.
 fn load4_codes(p: vec2<f32>) -> vec4<f32> {
     let k = taps(p, vec2<i32>(textureDimensions(tex0)));
     let a = decode_codes(k.i0);
@@ -241,7 +241,7 @@ fn sample(p: vec2<f32>) -> vec4<f32> {
     if kind == 1u {
         return load4(tex0, p);
     }
-    if kind == 3u {
+    if kind == 4u {
         // RGBA8 codes through the input transform: the table per texel, then the other stages on
         // the bilinear sample, straight alpha. (The CPU runs them per source pixel, or per pixel of
         // a box-decimated picture, then resamples; supersampling taps here each run them, as for
@@ -253,8 +253,12 @@ fn sample(p: vec2<f32>) -> vec4<f32> {
     let cs = u.p2.z;
     let yc = load4(tex0, p).r * cs;
     let cp = p * u.src.zw / u.src.xy;
-    let cb = load4(tex1, cp).r * cs;
-    let cr = load4(tex2, cp).r * cs;
+    let chroma = load4(tex1, cp);
+    let cb = chroma.r * cs;
+    var cr = chroma.g * cs;
+    if kind == 2u {
+        cr = load4(tex2, cp).r * cs;
+    }
     let y = (yc - u.p1.x) / u.p1.y;
     let b = (cb - u.p1.z) / u.p1.w;
     let r = (cr - u.p1.z) / u.p1.w;

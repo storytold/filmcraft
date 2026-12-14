@@ -4,7 +4,9 @@
 use std::sync::mpsc::channel;
 
 use crate::support::{Drive, build, builder, demo_session, driver, start};
+use filmcraft_engine::Session;
 use filmcraft_engine::shortcut_presets as presets;
+use filmcraft_engine::shortcuts::Shortcuts;
 use filmcraft_ui_egui::FilmcraftApp;
 use filmcraft_ui_egui::control::ControlRequest;
 use serde_json::{Value, json};
@@ -23,10 +25,14 @@ impl Driver {
     /// The demo with a host file service whose picks stay open until `ui.pick` answers them, as a user with the file
     /// dialog on screen.
     fn picking() -> Self {
+        Self::picking_on(demo_session())
+    }
+
+    /// [`Self::picking`] on `s`.
+    fn picking_on(s: Session) -> Self {
         use craft::host::ScriptedFiles;
         use craft::window::system::NoWindows;
         use filmcraft_ui_egui::framework::{HostServices, install_headless_with};
-        let s = demo_session();
         let (tx, rx) = channel();
         let services = HostServices { files: std::sync::Arc::new(ScriptedFiles::held()), ..HostServices::headless() };
         let harness = builder().build_eframe(move |cc| {
@@ -50,6 +56,13 @@ impl Driver {
         self.harness.state()
     }
 
+    /// Whether a text of the window has `text` in it.
+    fn shows(&self, text: &str) -> bool {
+        use egui_kittest::kittest::{By, Queryable as _};
+        let has = |words: Option<String>| words.is_some_and(|words| words.contains(text));
+        self.harness.query_all(By::new().predicate(|a| has(a.value()) || has(a.label()))).next().is_some()
+    }
+
     /// The screen point `{x, y}` on clip `clip` in the Timeline.
     fn clip_point(&mut self, clip: u64) -> Value {
         self.ok("ui.timeline.locate", json!({"clip": clip}))
@@ -69,8 +82,65 @@ fn premiere_table_has_no_dangling_ids_or_new_conflicts() {
     for (id, keys, panel) in presets::premiere() {
         assert!(known(id), "Premiere table: `{id}` ({keys} {panel}) is not a command");
     }
+    for (id, keys, panel) in presets::RESOLVE {
+        assert!(known(id), "Edit table: `{id}` ({keys} {panel}) is not a command");
+    }
     for (id, _, _) in presets::FILMCRAFT_PANEL.iter().chain(presets::PREMIERE_PANEL) {
         assert!(known(id), "panel table: `{id}` is not a command");
+    }
+}
+
+/// The tool commands arrive from the frontend after the engine has built its preset catalog.
+#[test]
+fn edit_preset_routes_tools_after_frontend_registration() {
+    use filmcraft_ui_egui::state::Tool;
+    let mut d = Driver::new();
+    d.exec("shortcuts.loadPreset", json!({"name": filmcraft_engine::shortcuts::RESOLVE_PRESET}));
+    d.focus("Timeline");
+    for (key, tool) in [("B", Tool::Razor), ("T", Tool::Ripple), ("A", Tool::Selection)] {
+        d.key(key);
+        assert_eq!(d.app().ui.tool, tool, "{key}");
+    }
+    d.exec("shortcuts.loadPreset", json!({"name": filmcraft_engine::shortcuts::DEFAULT_PRESET}));
+    d.key("B");
+    assert_eq!(d.app().ui.tool, Tool::Ripple);
+}
+
+#[test]
+fn edit_preset_zooms_without_changing_video_track_height() {
+    let mut d = Driver::new();
+    d.exec("shortcuts.loadPreset", json!({"name": filmcraft_engine::shortcuts::RESOLVE_PRESET}));
+    d.focus("Timeline");
+    let before = d.app().ui.timeline.time.points_per_second;
+    let height = d.app().ui.timeline.video_track_h;
+    d.key("Cmd+=");
+    let zoomed = d.app().ui.timeline.time.points_per_second;
+    assert!(zoomed > before);
+    assert_eq!(d.app().ui.timeline.video_track_h, height);
+    d.key("Cmd+-");
+    assert!(d.app().ui.timeline.time.points_per_second < zoomed);
+    assert_eq!(d.app().ui.timeline.video_track_h, height);
+}
+
+#[test]
+fn edit_preset_routes_timeline_delete_keys_and_undo() {
+    let mut d = Driver::new();
+    d.exec("shortcuts.loadPreset", json!({"name":filmcraft_engine::shortcuts::RESOLVE_PRESET}));
+    d.exec("file.newSequence", json!({"fps":25,"video":1,"audio":0}));
+    let item = d.exec("file.newColorMatte", json!({"seconds":1,"color":"#408080"}))["item"].clone();
+    for second in 0..3 {
+        d.exec("timeline.place", json!({"item":item,"track":"V1","seconds":second}));
+    }
+    let clips = |d: &Driver| d.app().session.active_sequence().unwrap().video_tracks[0].items.iter().map(|c| (c.id.0, c.start)).collect::<Vec<_>>();
+    let before = clips(&d);
+    assert_eq!(before.len(), 3);
+    for (key, last) in [("Backspace", before[2].1), ("Delete", before[1].1)] {
+        d.exec("timeline.select", json!({"clips":[before[1].0]}));
+        d.focus("Timeline");
+        d.key(key);
+        assert_eq!(clips(&d), [before[0], (before[2].0, last)], "{key}");
+        d.key("Cmd+Z");
+        assert_eq!(clips(&d), before);
     }
 }
 
@@ -115,6 +185,81 @@ fn importing_an_old_preset_and_a_premiere_file_through_the_dialog() {
     import_through_the_dialog(&mut d, &kys);
     let _ = std::fs::remove_dir_all(&dir);
     assert_eq!(d.app().session.shortcuts.revision(), before, "a file that is no shortcut set changes nothing");
+}
+
+/// The demo with the shortcuts as on Windows, whichever system the tests run on, and its data in `dir`.
+fn windows_session(dir: &std::path::Path) -> Session {
+    let mut s = demo_session();
+    s.shortcuts = Shortcuts::for_platform(craft::keymap::Platform::Windows);
+    s.shortcuts.set_dir(dir);
+    s
+}
+
+/// A preset file an earlier FilmCraft wrote, named `name`: Range Marker's and Export's keys are one key off macOS.
+fn old_preset(name: &str) -> String {
+    json!({"format": "filmcraft-keyboard-shortcuts", "version": 1, "name": name, "modified": true,
+        "bindings": [{"command": "markers.addRangeInOut", "keys": "Ctrl+M"}, {"command": "mode.export", "keys": "Cmd+M"}]})
+    .to_string()
+}
+
+/// What the app says about [`old_preset`]'s key, after the set's name.
+fn lost_key() -> String {
+    let keys = craft::keymap::Trigger::parse("Ctrl+M").unwrap().display(craft::keymap::Platform::current());
+    format!(": {keys} now runs Export, not Add Range Marker")
+}
+
+/// #1737: an earlier version's shortcut file has Range Marker on Export's key. The app starts with the key on Export
+/// and says in a notice which command lost it; closing the notice ends it, and the next start has nothing to say.
+#[test]
+fn a_key_taken_out_of_an_old_shortcut_file_is_told_once() {
+    let dir = std::env::temp_dir().join(format!("filmcraft-keyboard-notice-{}", std::process::id()));
+    let folder = dir.join("Keyboard Shortcuts");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("active.json"), old_preset("FilmCraft Default")).unwrap();
+    let notices = |d: &mut Driver| d.ok("ui.elements", json!({"prefix": "shortcuts.notice"})).as_array().unwrap().len();
+
+    let mut d = Driver::picking_on(windows_session(&dir));
+    assert!(notices(&mut d) > 0, "the notice is up");
+    assert!(d.shows(&lost_key()), "and names the key and both commands");
+    assert!(d.app().session.shortcuts.for_command("markers.addRangeInOut").is_empty());
+    d.ok("ui.click", json!({"id": "shortcuts.notice.close"}));
+    d.frames(6);
+    assert_eq!(notices(&mut d), 0, "closed");
+
+    let mut again = Driver::picking_on(windows_session(&dir));
+    assert_eq!(notices(&mut again), 0, "told once");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The dialog's Import of such a file says the same in the dialog, OK puts the set in force without the key, and Cancel
+/// leaves no set and no notice behind.
+#[test]
+fn importing_a_set_with_exports_key_twice_says_which_command_lost_it() {
+    let dir = std::env::temp_dir().join(format!("filmcraft-keyboard-import-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("old.json");
+    std::fs::write(&file, old_preset("Old Set")).unwrap();
+    let mut d = Driver::picking_on(windows_session(&dir));
+    for end in ["shortcuts.cancel", "shortcuts.ok"] {
+        d.ok("ui.menu.invoke", json!({"id": "help.shortcuts"}));
+        d.frames(3);
+        import_through_the_dialog(&mut d, &file);
+        assert!(d.shows(&format!("Old Set{}", lost_key())), "the dialog says which command lost the key");
+        d.ok("ui.click", json!({"id": end}));
+        d.frames(3);
+        let sets = d.exec("shortcuts.presets", json!({}))["custom"].to_string();
+        assert_eq!(sets.contains("Old Set"), end == "shortcuts.ok", "{end}: {sets}");
+        assert_eq!(d.ok("ui.elements", json!({"prefix": "shortcuts.notice"})), json!([]), "{end}: told in the dialog only");
+    }
+    assert!(d.app().session.shortcuts.for_command("markers.addRangeInOut").is_empty());
+    assert_eq!(d.app().session.shortcuts.for_command("mode.export").len(), 1);
+
+    // "Old Set" is taken now: the dialog stores the file's set as "Old Set 2" and the message names that one.
+    d.ok("ui.menu.invoke", json!({"id": "help.shortcuts"}));
+    d.frames(3);
+    import_through_the_dialog(&mut d, &file);
+    assert!(d.shows(&format!("Old Set 2{}", lost_key())), "the message names the set the dialog stores");
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]

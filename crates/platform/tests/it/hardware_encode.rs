@@ -121,6 +121,18 @@ fn rgba_input_refuses_what_does_not_fit() {
 /// asked-for frame count, release its sessions and start clean again.
 #[test]
 fn rate_conversion_and_cancel_then_export_again() {
+    // in a process of its own: the session and declined counts are process-wide, and tests running beside this
+    // one open sessions and decline on purpose (#5630)
+    const ALONE: &str = "FILMCRAFT_TEST_ALONE";
+    if std::env::var_os(ALONE).is_none() {
+        let status = std::process::Command::new(std::env::current_exe().expect("the test binary"))
+            .args(["hardware_encode::rate_conversion_and_cancel_then_export_again", "--exact", "--nocapture"])
+            .env(ALONE, "1")
+            .status()
+            .expect("run the test alone");
+        assert!(status.success(), "the test failed in its own process (output above)");
+        return;
+    }
     filmcraft_platform::register();
     let probe = ExportSettings { include_audio: false, ..hardware_settings() };
     if hardware(&probe, W, H).is_none() {
@@ -165,6 +177,7 @@ fn rate_conversion_and_cancel_then_export_again() {
     let after = hw_encode_stats();
     assert!(after.sessions >= before.sessions + 2, "both exports opened a hardware session");
     assert_eq!(after.declined, before.declined, "nothing was declined to the software encoder");
+    assert_eq!(report.encoder.as_deref(), Some("VideoToolbox"), "nothing was declined to the software encoder: {:?}", report.warnings);
 }
 
 #[test]

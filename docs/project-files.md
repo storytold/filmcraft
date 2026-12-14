@@ -132,10 +132,29 @@ Reading it partially and saving it back would silently drop whatever the newer v
 
 ## Developer project-folder converter
 
+For a local trial, start the desktop editor with
+`filmcraft --experimental-project-folders edit-folder/project.fcmod` after packing a copy
+as shown below. File → Open (All files) and the `file.open` command accept the same
+manifest with this flag. Save publishes changed records and a new manifest together.
+Another writer changing the revision blocks the save. Save As switches to a standard
+`.fcproj`, and Save a Copy leaves the folder open. Use a destination outside the folder.
+
+During editing, crash recovery writes a local checkpoint. The first checkpoint records
+every item. Later checkpoints append changed items, metadata and an index, periodically
+compacting into a new file. Recover through FilmCraft, keeping the whole recovery
+directory together. Its `snapshot.fcproj` is a versioned pointer for these sessions,
+so a previous build cannot open the draft.
+
+By default, periodic auto-save versions are full standard projects inside the folder’s
+`Auto-Save` directory. Allow space for those versions when copying a folder. The option to also save the current
+project never replaces a folder manifest. A recovered draft opens without a save path
+so it cannot overwrite a newer revision. This trial loads the whole project into memory
+and keeps the current project size limit. It does not enable shared editing.
+
 Use the native `project_folder` example to split a saved project into a new directory or
 rebuild a standard project file from that directory. Both destination parents must exist.
 The example is a command-line wrapper around `filmcraft_format::project_folder`, which is
-built for native targets only. The editor doesn't use project folders yet.
+built for native targets only.
 
 ```sh
 cargo run -p filmcraft-format --example project_folder -- pack edit.fcproj edit-folder
@@ -147,7 +166,7 @@ Each bin and project item (including each sequence) has its own JSON record. The
 lowercase SHA-256 digest of its contents. A separate record retains the project envelope,
 view, and item inventory. Bin order, unfiled items and extension fields survive conversion.
 The converter also carries camera RAW settings at `interpret.raw` through pack and unpack.
-Preserving those settings on a subsequent editor Save is tracked in #1078.
+The experimental folder editor keeps those settings when saving changed items.
 Packing an older supported standard project applies the ordinary in-memory schema migrations.
 
 The converter rebases relative original-media and proxy paths against each destination
@@ -244,6 +263,31 @@ history chain, envelope and required item payloads must still be readable. Unrel
 and items can be missing. This command leaves the damaged folder available for further
 recovery. Keep a separate backup for loss of the underlying volume.
 
+### Earlier versions
+
+Every save keeps the version it replaces. To stop them piling up, a folder has a limit on its bin
+backups. A save makes one of each bin it changes: the bin as it was before. A save that changes no
+bin, only project settings for example, makes one of the root bin. The default limits are 2,000
+backups of all bins together and 2,000 of any one bin. `set_retention_policy` changes them or turns
+cleanup off.
+
+`clean_up` (or `project_folder clean-up FOLDER`) brings a folder past a limit down to 90% of
+it. It retires the oldest versions, and deletes the records that only they use. A version that
+backs up several bins stays while any of them is within its own limit, so another of them can
+keep more than that. `history` leaves retired versions out, and `rescue` and `restore-copy`
+refuse them. These always stay, and don't count:
+
+- the live version, and those kept with `keep_version`
+- the cuts that moved sequences can be recovered from
+- what a move that is only half saved relies on (`TransferSave::pending_sources`)
+
+`recovery-retention.json` in the folder holds the limits and which versions are retired. It is
+written before any record is deleted, so a cleanup that was interrupted can be finished by the
+next. One runs beside an editor: it takes the writer lock for moments at a time, and a save waits
+up to a second for that. If the live version is damaged, or a version that should stay has records
+missing, nothing is deleted, as an older version may be the only whole one. Manifests of retired
+versions stay in the folder.
+
 ## Saving is atomic
 
 Every write of a project file, auto-save, recovery snapshot or preferences file goes through
@@ -254,8 +298,14 @@ Every write of a project file, auto-save, recovery snapshot or preferences file 
 3. rename it over the target (an atomic replace on every supported OS);
 4. `fsync` the directory so the rename itself is durable.
 
-A crash, `kill -9` or power cut at any point leaves either the complete old file or the complete new
-one. If a step fails, the temp file is removed and the old file is untouched.
+When both file and directory sync complete successfully on a filesystem that supports durable sync,
+a crash, `kill -9` or power cut after the save leaves either the complete old file or the complete
+new one. Some writable network filesystems, including some macOS SMB shares, support atomic
+replacement but explicitly do not support durable file sync. FilmCraft still performs the atomic
+rename there so an ordinary save is not refused, but the filesystem cannot guarantee which bytes
+survive a sudden power loss. Failures before the rename remove the temp file and leave the old file
+untouched. A directory-sync failure after the rename is treated as best-effort: the new file remains
+published, and the old file is no longer present at the target path.
 
 An auto-save is always a new file, so it is renamed to its name only if nothing has that name yet.
 exFAT on macOS can't do that in one step: there FilmCraft first claims the name with an empty file,
@@ -265,21 +315,32 @@ Atomic writes keep the file whole, but they don't merge: of two sessions that op
 the one that saves last replaces what the other saved. `filmcraft-cli --save` runs take turns on a lock
 to avoid that ([agents.md](agents.md)); the desktop app and `mcp` sessions don't.
 
+A save through a symbolic link follows it. The file the link points to is replaced, with the temp file
+in that file's folder, and the link stays as it was. A link to a file that doesn't exist is an error,
+and nothing is written.
+
 ## Commands
 
 | Id | Menu | |
 |---|---|---|
+| `file.newProject {name?, path?, force?}` | File ▸ New ▸ Project… (⌥⌘N) | start an empty project; with `path`, saved there as a new file it is named after |
 | `file.save {path?}` | File ▸ Save (⌘S) | write to the project's path (or `path`) |
 | `file.saveAs {path}` | File ▸ Save As… (⇧⌘S) | write and adopt the new path |
 | `file.saveCopy {path}` | File ▸ Save a Copy… (⌥⌘S) | write a copy; the project keeps its path and unsaved state |
 | `file.revert` | File ▸ Revert | reload the last saved version, discarding changes |
 | `file.open {path}` | File ▸ Open Project… (⌘O) | returns `{schemaVersion, migrated}` |
 
+In the UI, New Project (File ▸ New ▸ Project… and Home's card) opens a window that asks for a name and a folder,
+and Create saves the project there. It starts in the folder the last project was created in, or in Documents, and
+never replaces a file. In the web app, it asks only for a name and the project starts unsaved. Importing media with
+no project open starts an unsaved one too.
+
 In the UI, Save / Save As / Save a Copy without a `path` show a file dialog.
 Open Project… shows one too. In the desktop app, when the current project has unsaved changes, it
 then asks *"Save changes to 'X' before closing?"* with **Cancel**, **Don't Save** and **Save**, and
-the chosen project opens after Save or Don't Save. File ▸ Open Recent, and Home's Recent list and its
-New Project and Demo project cards, ask the same way.
+the chosen project opens after Save or Don't Save. File ▸ Open Recent and Home's Recent list ask the
+same way. So do New Project's Create, where **Cancel** goes back to its window, and Demo Project, from File ▸ New,
+Home's card and the empty Timeline. A script's `engine.execute` isn't asked: see the copy below.
 
 ## Auto Save
 
@@ -325,6 +386,11 @@ Preferences are stored in `<data dir>/preferences.json`. The `prefs.*` commands 
 
 ## Crash recovery
 
+For all sessions, a full recovery volume triggers a warning and slows automatic journal retries
+from two seconds up to one minute. An explicit flush still tries immediately.
+In `file.autoSaveStatus`, `status.lastBytes` counts the most recent write. For a folder
+checkpoint it counts the bytes appended, not the total size of all recovery records.
+
 Premiere's auto-save can lose up to one interval of work. FilmCraft also keeps a **recovery journal**:
 
 - Whenever the project has unsaved changes, a snapshot is written to
@@ -344,8 +410,9 @@ Premiere's auto-save can lose up to one interval of work. FilmCraft also keeps a
   panel and an error notification; `file.autoSaveStatus` reports `running: false`. Edits remain in
   the open project. Use **File ▸ Save** or **Save As** to save them; the worker is not restarted
   automatically. Ordinary write errors are reported without treating a live worker as stopped.
-- Recovering loads the snapshot as an **unsaved** project with its original path, so Save writes
-  over the original file. The recovered state goes into the new session's own journal before the old
+- Recovering loads an **unsaved** project. A standard snapshot retains its original path,
+  so Save writes over the original file. A folder draft opens without a path and asks
+  for a new destination. The recovered state goes into the new session's own journal before the old
   journal is deleted. Both the replacement snapshot and its metadata must be successfully written
   for that recovered revision. If journaling is disabled, writing fails, or the worker cannot
   confirm the write, recovery reports an error and retains the original candidate. The recovered
@@ -437,7 +504,7 @@ opens the dialog on a page.
 | Color | stored only (display colour management, EDR monitoring, HDR graphics white) |
 | Graphics | new text layers: smart quotes, ligatures, default font |
 | Labels | the 16 label names and colours (timeline, Project panel, Edit ▸ Label), label defaults for imported movies / video / audio / stills and new sequences, Label Color Presets: JSON files (`{"name", "labels": [16 × {"name", "color": "#rrggbb"}]}`) in `<data dir>/Label Presets`, built in: "Default" (the labels FilmCraft ships with), "Bright" (16 saturated hues) and "Roles" (B-Roll, Footage, Dialogue… named so the label defaults land on matching roles) (`labels.presets`, `labels.importPreset {path}`, `labels.exportPreset {path}`, `labels.deletePreset {name}`; `labels.preset` is the selected one) |
-| Media | Indeterminate Media Timebase (frame rate of stills), Default Media Scaling (Scale to / Set to frame size when a clip of another size is edited in), Enable proxies, Find media (which saved path of a media file a project tries first: relative to the project, the default, or the saved location; see Stored paths) |
+| Media | Indeterminate Media Timebase (frame rate of stills), Default Media Scaling (Fit oversized media reduces Motion Scale to fit the whole picture by default, preserving aspect ratio and leaving smaller sources at native size. None, Scale to frame size and Set to frame size are also available), Enable proxies, Find media (which saved path of a media file a project tries first: relative to the project, the default, or the saved location; see Stored paths) |
 | Media Analysis & Transcription | auto-transcribe imported clips (scope "all imported"), speech model, default language / auto-detect, speaker labelling (defaults of `transcript.generate`) |
 | Media Cache | location (`<data dir>/Media Cache` by default; unsaved projects' render previews live there), automatic deletion (older than N days / beyond N GB), Delete… (`mediaCache.clean {all?}`, `mediaCache.info`) |
 | Memory | frame cache budget of the monitors and thumbnails |
@@ -494,7 +561,10 @@ are recorded as this build reads their files.
 - **Opening a project** checks every file (`media.findMissing`). Missing items don't stop the open.
   They render the **offline slate** (`crates/render/src/offline.rs`, our own design: a red striped
   field, a warning triangle, "MEDIA NOT FOUND", the file name and a hint), their audio is silent,
-  and the app opens the **Link Media** dialog. `file.open` returns `missingMedia`.
+  and the app opens the **Link Media** dialog. `file.open` returns `missingMedia`: how many items
+  `media.findMissing` lists, `missing`, `offline` (made offline on purpose) and `proxyMissing`
+  alike, leaving out only those listed for a proxy out of date (`proxyStale`). The prompt and its
+  message count only the `missing` ones.
 - **Make Offline** (`media.makeOffline {items?, deleteFiles?}`) sets `MediaClip::offline`. The clip
   then shows "MEDIA SET OFFLINE" even though the file exists, until it is linked again. Files are
   deleted only with `deleteFiles: true`.
@@ -593,6 +663,11 @@ Proxies go to `<media folder>/Proxies/<name>_Proxy.<ext>`, or to the chosen fold
 in `jobs.list`. `Session::poll_persistence`, which the app calls every frame, attaches finished
 proxies.
 
+A proxy can be traced to its source without the project. When the source has a start timecode,
+the proxy has a timecode track that starts at the same timecode (drop-frame when the source's
+is), with the clip's Tape Name as its reel. Mono, stereo and 5.1 sources keep their channels; other channel counts become stereo. Ingest
+transcodes and Project Manager transcodes do the same.
+
 With proxies enabled, monitors, thumbnails and playback read the proxy. The proxy source reports
 the original's size. The compositor derives its pixel scale from the frame it gets, so Motion and
 pixel-size effect parameters (blur radii…) give the same picture at the proxy's resolution. A
@@ -617,8 +692,8 @@ from the project alone. Anything short of that proof is **stale**:
 - **An unknown identity** on either side proves nothing: an interchange import whose identity was
   still loading, a file that won't open as media, an item that records no identity at all. The
   identity is taken at the next whole read of the file (a change the watcher reads, a relink, the
-  project opened with a proxy on the item); the browser keeps no stamps, so there only a relink
-  reads it again.
+  project opened with a proxy on the item); the browser keeps no stamps, so there a file read
+  before its bytes have loaded keeps its identity unknown until a relink reads it again.
 
 So a copy of the original is the file the proxy was made from only when it kept the original's
 time, as a Finder copy, `cp -p` and a folder moved whole do: a moved project, a link to such a copy
@@ -634,34 +709,48 @@ store times coarsely), and so is a proxy whose item's record has no identity. Th
 play the original, as export does, until Create Proxies makes a new proxy, which is always safe.
 
 **What can't be seen:** a file written over at the same size with its modification time set back,
-or another file with the same identity and stamp. Telling those apart would mean reading every
-byte.
+or another file with the same identity and stamp, or, while Collect Files copies an original,
+another file with the same identity there only during the copy. Telling those apart would mean
+reading every byte.
 
 A change is seen when FilmCraft reads the file anew: the media watcher reading a changed file again
 (Settings ▸ Media ▸ Automatically refresh growing files, or `media.refreshChanged`), a relink,
 Reconnect Full Resolution Media, and, for an item with a proxy, an import that finds a missing file
-again and opening the project. Opening a project reads no file's content: it starts a job that
-reads whole each file a proxy's record needs, once however many items name it: one at a new path (a
-moved project's), with another stamp, or whose record has no identity, whether automatic refresh is
-on or off. Until that read lands, each item on the file records only what a stat of it tells, with
-no identity, so its proxy proves nothing and the original plays; a copied original written over
-before the project opens there is so seen before its proxy is read. Other items keep their records,
-at no read: what a project saved of each
-file is the last read of it where the item's path still reaches that file, or no file, and the
-watcher's first look compares the file with it, so a file changed since the save, or replaced after
-the project opens, is read then. At a new path (a moved project) the first look only remembers the
-file, so a project whose copies didn't keep their times isn't read whole there. Each look of the
-watcher compares the file at a path with the stamp the last look saw, and with what each item on
-the path records of the file its latest read names (an import, a link, a project's saved record):
-a file changed since an item read it is read again for it, at the first look too, and though a
-read made for another item came after the change. A path with no read yet is only remembered. A
-path the project stopped naming keeps its read and drops its stamp; an item that names it again
-records that read (a history change gives every item the latest read at its path), so one written
-over while no item named the path is read when the item comes back to it. The file of media made
-offline isn't looked at, but keeps the stamp it was last seen with, so a change made meanwhile is
-read at the first look after the media comes back (an undo of Make Offline), and a proxy made from
-the file before is then stale; meanwhile such media still takes the reads made for every item on
-its file, as when the watcher reads it for other media there.
+again and opening the project. Opening a project reads no file's content: it starts a job that reads
+whole each file a proxy's record needs, once however many items name it: one at a new path (a moved
+project's), with another stamp, or whose record has no identity, whether automatic refresh is on or
+off. Where files have no modification times (the browser) a look at a file can't show it unchanged,
+so there every file a proxy was made from is read so. Until that read lands, each item on the file
+records only what a stat of it tells, with no identity, so its proxy proves nothing and the original
+plays; a copied original written over before the project opens there is so seen before its proxy is
+read. A file read so again before the first read lands (an import that finds it once it was missing)
+awaits only the newer read: the older lands nowhere, whichever finishes first. A proxy job's own
+copy of the file, opened after the read was asked for, is that read when it read the file the stat
+names, at its stamp: it lands as the read would, and the job's proxy is checked against it, so a job
+that finishes first attaches its proxy. The path then still awaits the read asked for
+last: one that read another file than the copy did, or a file whose order against the copy can't
+be known (another identity at the copy's own stamp), replaces the copy's record, and the proxy is
+out of date again rather than current for a file FilmCraft hasn't read. A read asked for just as
+the copy opens counts as asked after it, even if the copy opened the very file that read is for: to
+be safe, the job then says the clip changed, and its proxy stays on disk, not attached. A read anew
+that can't read the file (in the
+browser, its bytes still loading) tells no more than the stat, so the path still awaits a read, and
+such a copy made once the file opens lands as it. Other items keep their records, at no read: what a
+project saved of each file is the last read of it where the item's path still reaches that file, or
+no file, and the watcher's first look compares the file with it, so a file changed since the save,
+or replaced after the project opens, is read then. At a new path (a moved project) the first look
+only remembers the file, so a project whose copies didn't keep their times isn't read whole there.
+Each look of the watcher compares the file at a path with the stamp the last look saw, and with what
+each item on the path records of the file its latest read names (an import, a link, a project's
+saved record): a file changed since an item read it is read again for it, at the first look too, and
+though a read made for another item came after the change. A path with no read yet is only
+remembered. A path the project stopped naming keeps its read and drops its stamp; an item that names
+it again records that read (a history change gives every item the latest read at its path), so one
+written over while no item named the path is read when the item comes back to it. The file of media
+made offline isn't looked at, but keeps the stamp it was last seen with, so a change made meanwhile
+is read at the first look after the media comes back (an undo of Make Offline), and a proxy made
+from the file before is then stale; meanwhile such media still takes the reads made for every item
+on its file, as when the watcher reads it for other media there.
 **With automatic refresh off, a file replaced on disk is seen only on those occasions**: until then
 the item's record, the monitors' decoder and the proxy all still describe the file as it was read. A
 changed file that won't open (refused, or not media FilmCraft reads) is recorded by the stamp the
@@ -695,27 +784,34 @@ original's status. Its badge and the List view's Proxy column read **Out of date
 now.
 
 A proxy job opens a copy of the file of its own, and its proxy records what that copy read: the
-stamp the open file had and its identity, read through the copy's own reader. So no file put at the
-path in its place (renamed over it, or saved by replacing it) before or after the open changes what
-it was made from. That covers replacing the file at its path only: a write into the open file
-itself, in place, still changes what the job reads, while its record keeps the stamp the file had at
-the open; once FilmCraft reads the file again, the new stamp makes the proxy stale. The copy's
-reader, reopened after the pool of open files closed it, reaches only the file it opened on unix
-(its device and inode). On Windows it can compare the file's length alone, as `std` exposes no
-stable file identity there, so a file at least as long put at the path while the job runs can be
-read in its place. A file that won't open as it is now makes no proxy: the job never reads the
-monitors' source instead, which may hold the file as it was.
+stamp the open file had and its identity, read through the copy's own reader. So, for media of one
+file, no file put at the path in its place (renamed over it, or saved by replacing it) before or
+after the open changes what it was made from. An image sequence records its first frame, read before
+the sequence opens it, and the sequence reads its later frames by their paths as it goes, so a frame
+put in another's place while the job runs is read without its record showing it. That covers
+replacing the file at its path only: a write into the open file itself, in place, still changes what
+the job reads, while its record keeps the stamp the file had at the open; once FilmCraft reads the
+file again, the new stamp makes the proxy stale. The copy's reader, reopened after the pool of open
+files closed it, reaches only the file it opened on unix (its device and inode). On Windows it can
+compare the file's length alone, as `std` exposes no stable file identity there, so a file at least
+as long put at the path while the job runs can be read in its place. A file that won't open as it is
+now makes no proxy: the job never reads the monitors' source instead, which may hold the file as it
+was.
 
 A job's output goes into the project only if, when the job ends, its item names the path and length
 it named when the job started, and the records prove that the copy the output was encoded from is
 the file the item records; each output is checked against its own copy, so a job that read one
 item's file twice never takes one output for the other. Proxies and ingest transcodes alike: an
-output whose item records no identity is refused, and so is one whose item's record is older than
-the file the job read (a file changed since FilmCraft last read it, until the watcher or another
-read reads it anew). An original that went missing while the job ran was not read since, so its
-record still proves the copy: its proxy attaches and stands in for it, and its transcode is linked
-in its place. Proxies written without attaching them (`attach: false`) are the job's whole product,
-so no change to their originals refuses them.
+output whose item records no identity is refused (unless a proxy job's own copy is the read anew the
+item awaits, above), and so is one whose item's record is older than the file the job read (a file
+changed since FilmCraft last read it, until the watcher or another read reads it anew). A
+transcode's copy is never taken for that read: linked, the transcode is the clip's own file, which
+no later read corrects, so a transcode that finishes while a read anew of its item's file is still
+on its way is refused as changed, and its output stays on disk. An original that went missing while the
+job ran was not read since, so its record still proves the copy: its proxy attaches and stands in
+for it, and its transcode is linked in its place. Proxies written without attaching them
+(`attach: false`) are the job's whole product: no change to their originals refuses them, and with
+nothing to prove, their copies stand in for no read.
 
 A proxy attached by hand records its item's record of its original; attached while the original
 is missing, that is the record of its last read, or what the project saved of it (above), so a
@@ -728,17 +824,19 @@ that copy shows by its stamp. Otherwise the proxy keeps what it was made from, a
 new file: Reconnect to the item's own path, written over since FilmCraft last read it, compares the
 file it opened, not the records from before.
 
-Collect Files copies each original whole. It lists a proxy that records what it was made from,
-and Calculate counts it, only when a read of the original as it is on disk, whatever the project
-last read of it, proves the proxy was made from that file. The job takes the proxy along only when
-the original is still that read once it is copied, its modification time known both times, and the
-copy is that file: an edit of the source during the copy, even one its identity can't see, or a
-time that can't be read, leaves the proxy behind, and the job's result (`jobs.list`) and the Events
-log say how many proxies stayed behind and why. The proxy's copy then records the original's copy
-as what it was made from, so it is current there. A proxy not listed is left behind, and the
-collected item has none. A proxy attached by an older build records nothing it was made from: it
-is copied along
-with an original copied whole, as it was, and still records nothing.
+Collect Files copies each original whole. It lists a proxy that records what it was made from, and
+Calculate counts it, only when a read of the original as it is on disk, whatever the project last
+read of it, proves the proxy was made from that file, its modification time known. The job takes the
+proxy along only when the original is still that read once it is copied, its modification time known
+again, and the copy is that file: an edit of the source during the copy, even one its identity can't
+see, or a time that can't be read, before the copy or after it, leaves the proxy behind, and the
+job's result (`jobs.list`) and the Events log say how many proxies stayed behind and why. The copy
+itself has a time of its own, so it is compared with the read before it by identity: a file of the
+same identity put in the original's place only while it is copied, and put back before the read
+after, is copied unseen, as above. The proxy's copy then records the original's copy as what it was
+made from, so it is current there. A proxy not listed is left behind, and the collected item has
+none. A proxy attached by an older build records nothing it was made from: it is copied along with
+an original copied whole, as it was, and still records nothing.
 
 **Cost.** These numbers are from `proxy_playback_perf_4k`, an ignored test: `RAYON_NUM_THREADS=1
 cargo test --release -p filmcraft-engine proxy_playback_perf_4k -- --ignored --nocapture`. It plays a

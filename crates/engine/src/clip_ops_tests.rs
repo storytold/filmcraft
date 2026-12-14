@@ -317,6 +317,68 @@ fn duplicate_lands_in_the_bin_of_its_source() {
 }
 
 #[test]
+fn duplicate_copies_an_items_metadata_and_split_marks_but_not_its_freeform_card() {
+    use crate::project_panel::{ARRANGEMENT_PREFIX, FREEFORM_POS, FREEFORM_STACK, is_freeform_key};
+    let mut s = demo();
+    let ocean = item_named(&s, "Ocean_Sunset.mp4");
+    s.execute("metadata.set", json!({"item": ocean.0, "fields": {"Tape Name": "A001", "Scene": "12", "Take": "3", "Lens": "35mm"}})).unwrap();
+    s.execute("edit.label", json!({"items": [ocean.0], "label": "#12ABCD"})).unwrap();
+    let source = std::sync::Arc::make_mut(&mut s.project).item_mut(ocean).unwrap();
+    source.metadata.insert(crate::keyboard::POSTER_FRAME_KEY.into(), TICKS_PER_SECOND.to_string());
+    source.metadata.insert(FREEFORM_POS.into(), "40,40".into());
+    source.metadata.insert(FREEFORM_STACK.into(), ocean.0.to_string());
+    source.metadata.insert(format!("{ARRANGEMENT_PREFIX}Selects"), "80,80".into());
+    source.split.audio_in = Some(Tick(TICKS_PER_SECOND));
+    let before = source.clone();
+
+    s.execute("project.select", json!({"items": [ocean.0]})).unwrap();
+    let copy = ItemId(s.execute("edit.duplicate", json!({})).unwrap()["items"][0].as_u64().unwrap());
+    let dup = s.project.item(copy).unwrap().clone();
+    assert_eq!(s.project.item(ocean), Some(&before), "the source is untouched");
+
+    let mut logged = before.metadata.clone();
+    logged.retain(|k, _| !is_freeform_key(k));
+    assert!(logged.len() < before.metadata.len(), "the source has a Freeform card");
+    assert_eq!(dup.metadata, logged, "log, custom and poster frame fields go with the copy; its Freeform card is its own");
+    assert!(!dup.split.is_empty() && dup.split == before.split, "split marks go with the copy");
+    assert_ne!(dup.id, before.id);
+    assert!(dup.created > before.created, "the copy is created after its source");
+    assert_eq!(dup.name, format!("{} Copy", before.name));
+    // whatever else an item carries (label, colour, content, a field added later) goes with the copy too
+    let unchanged =
+        filmcraft_project::ProjectItem { id: before.id, created: before.created, name: before.name.clone(), metadata: before.metadata.clone(), ..dup };
+    assert_eq!(unchanged, before, "the copy differs from its source only in its id, creation order, name and Freeform card");
+
+    s.execute("edit.undo", json!({})).unwrap();
+    assert!(s.project.item(copy).is_none(), "one undo step removes the copy");
+    assert_eq!(s.project.item(ocean), Some(&before));
+}
+
+#[test]
+fn a_duplicates_edl_events_carry_its_tape_name_as_their_reel() {
+    let mut s = demo();
+    let r = s.execute("file.newOfflineFile", json!({"fileName": "A001_C003.mov", "tapeName": "A001", "seconds": 4.0, "audio": false})).unwrap();
+    let source = ItemId(r["item"].as_u64().unwrap());
+    s.execute("project.select", json!({"items": [source.0]})).unwrap();
+    let copy = ItemId(s.execute("edit.duplicate", json!({})).unwrap()["items"][0].as_u64().unwrap());
+    // an EDL holds one video track, so the copy gets a sequence of its own
+    s.execute("file.newSequenceFromClip", json!({"items": [copy.0]})).unwrap();
+    let dir = tmp_dir("duplicate-edl-reel");
+    let path = dir.join("cut.edl");
+    s.execute("file.exportEdl", json!({"path": path.to_string_lossy()})).unwrap();
+    let edl = std::fs::read_to_string(&path).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+
+    // the reel is the second word of the event line above the copy's clip name comment
+    let lines: Vec<&str> = edl.lines().collect();
+    let name = &s.project.item(copy).unwrap().name;
+    let comment = lines.iter().position(|l| l.ends_with(&format!("FROM CLIP NAME: {name}"))).unwrap_or_else(|| panic!("no event of the copy:\n{edl}"));
+    let event = lines[..comment].iter().rev().find(|l| l.split_whitespace().next().is_some_and(|n| n.bytes().all(|b| b.is_ascii_digit()))).unwrap();
+    let tape = &s.project.item(source).unwrap().metadata["Tape Name"];
+    assert_eq!(event.split_whitespace().nth(1), Some(tape.as_str()), "the copy's reel is its source's Tape Name:\n{edl}");
+}
+
+#[test]
 fn a_selection_left_from_a_closed_sequence_copy_never_clears_a_clip_from_the_original() {
     // both copy the active sequence into a new item and leave the copy open
     let duplicate = |s: &mut Session| {
@@ -1248,6 +1310,84 @@ fn a_cyclic_subclip_chain_has_no_media_duration() {
     let Some(ItemKind::Subclip { parent, .. }) = std::sync::Arc::make_mut(&mut s.project).item_mut(sub).map(|i| &mut i.kind) else { panic!() };
     *parent = sub;
     assert_eq!(crate::media_duration(&s.project, &s.media, sub), None);
+}
+
+/// Add Edit at the playhead cuts on a frame, since the playhead sits on one. Asked for a time
+/// between frames, `sequence.addEdit` and `sequence.addEditAllTracks` cut on the nearest frame too:
+/// at 23.976 fps 3.5 s is frame 83.916, so the cut lands on frame 84 instead of leaving a clip that
+/// ends partway through frame 83.
+#[test]
+fn add_edit_between_frames_cuts_on_the_nearest_frame() {
+    let mut s = Session::default();
+    s.execute("file.newSequence", json!({"name": "Add Edit", "width": 640, "height": 360, "fps": 23.976})).unwrap();
+    let media = json!({"name": "Ten seconds", "video": true, "audio": false, "width": 640, "height": 360, "fps": 23.976, "seconds": 10});
+    let item = s.execute("file.newOfflineFile", media).unwrap()["item"].as_u64().unwrap();
+    s.execute("timeline.place", json!({"item": item, "track": "V1", "frame": 0})).unwrap();
+    let clip = v1(&s)[0].id;
+    let frame_84 = s.sequence_rate().tick_of(84);
+    // the targeted tracks, a selected clip under the cut, and every track
+    for (command, selection) in [("sequence.addEdit", vec![]), ("sequence.addEdit", vec![clip]), ("sequence.addEditAllTracks", vec![])] {
+        for params in [json!({"seconds": 3.5}), json!({"time": Tick::from_seconds_f64(3.5).0})] {
+            s.state.selection = selection.clone();
+            let r = s.execute(command, params.clone()).unwrap();
+            assert_eq!(r["cuts"], json!(1), "{command} {params}");
+            let parts = v1(&s);
+            assert_eq!((parts[0].end(), parts[1].start, parts[1].source_in), (frame_84, frame_84, frame_84), "{command} {params}: the cut is on a frame");
+            s.execute("edit.undo", json!({})).unwrap();
+        }
+    }
+}
+
+/// Add Edit on a clip whose own edge is between frames (an earlier cut at frame 83.75 here) leaves
+/// the clip whole when the cut would split off less than a frame, before or after it. One frame
+/// further in, it cuts.
+#[test]
+fn add_edit_never_leaves_a_piece_shorter_than_a_frame() {
+    let mut s = Session::default();
+    s.execute("file.newSequence", json!({"name": "Add Edit", "width": 640, "height": 360, "fps": 23.976})).unwrap();
+    let media = json!({"name": "Ten seconds", "video": true, "audio": false, "width": 640, "height": 360, "fps": 23.976, "seconds": 10});
+    let item = s.execute("file.newOfflineFile", media).unwrap()["item"].as_u64().unwrap();
+    s.execute("timeline.place", json!({"item": item, "track": "V1", "frame": 0})).unwrap();
+    let frame = s.sequence_rate().tick_of(1).0;
+    let at = |hundredths: i64| frame * hundredths / 100;
+    let edge = Tick(at(8375));
+    s.edit_sequence("Cut", |q, ctx, _| Ok(filmcraft_edit::razor(q, &[], edge, ctx))).unwrap();
+    let (left, right) = (v1(&s)[0].id, v1(&s)[1].id);
+    for (command, select) in [("sequence.addEdit", true), ("sequence.addEdit", false), ("sequence.addEditAllTracks", false)] {
+        // 83.6 cuts on frame 84, 0.25 of a frame into the right piece; 83.4 on frame 83, 0.75 of a
+        // frame before the end of the left one
+        for (time, under, cuts) in [(8360, right, 0), (8340, left, 0), (8460, right, 1), (8240, left, 1)] {
+            s.state.selection = if select { vec![under] } else { vec![] };
+            let r = s.execute(command, json!({"time": at(time)})).unwrap();
+            let lengths: Vec<i64> = v1(&s).iter().map(|i| i.duration.0).collect();
+            assert!(lengths.iter().all(|d| *d >= frame), "{command}, selected {select}, at {time}: {lengths:?}");
+            assert_eq!((r["cuts"].as_i64(), lengths.len()), (Some(cuts), 2 + cuts as usize), "{command}, selected {select}, at {time}");
+            s.execute("edit.undo", json!({})).unwrap();
+        }
+    }
+}
+
+/// Audio may be cut finer than a frame, so Add Edit still cuts an audio clip next to an edge that is
+/// between frames, where it leaves a video clip whole.
+#[test]
+fn add_edit_still_cuts_audio_next_to_an_edge_between_frames() {
+    let mut s = Session::default();
+    s.execute("file.newSequence", json!({"name": "Add Edit", "width": 640, "height": 360, "fps": 23.976})).unwrap();
+    let media = json!({"name": "Ten seconds", "video": false, "audio": true, "fps": 23.976, "seconds": 10});
+    let item = s.execute("file.newOfflineFile", media).unwrap()["item"].as_u64().unwrap();
+    s.execute("timeline.place", json!({"item": item, "track": "A1", "frame": 0})).unwrap();
+    let frame = s.sequence_rate().tick_of(1).0;
+    let edge = Tick(frame * 8375 / 100);
+    s.edit_sequence("Cut", |q, ctx, _| Ok(filmcraft_edit::razor(q, &[], edge, ctx))).unwrap();
+    let a1 = |s: &Session| s.active_sequence().unwrap().audio_tracks[0].items.clone();
+    let right = a1(&s)[1].id;
+    for (command, select) in [("sequence.addEdit", true), ("sequence.addEdit", false), ("sequence.addEditAllTracks", false)] {
+        s.state.selection = if select { vec![right] } else { vec![] };
+        let r = s.execute(command, json!({"time": frame * 8360 / 100})).unwrap();
+        let starts: Vec<Tick> = a1(&s).iter().map(|i| i.start).collect();
+        assert_eq!((r["cuts"].as_i64(), starts), (Some(1), vec![Tick(0), edge, s.sequence_rate().tick_of(84)]), "{command}, selected {select}");
+        s.execute("edit.undo", json!({})).unwrap();
+    }
 }
 
 /// #164: Add Edit with a clip selected cut every targeted track. Like Premiere it now cuts only
