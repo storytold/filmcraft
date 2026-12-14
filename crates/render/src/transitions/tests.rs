@@ -665,6 +665,20 @@ fn two_pass_spin_blur_matches_a_dense_one() {
     assert!(disc_mean_abs(&img, &dense) > 10.0 * off, "the spin barely changed the frame");
 }
 
+/// #6334: at the frame edge a long two-pass line blur matches a dense one-pass blur of the
+/// source. Its first pass once stopped at the edge, and the second pass smeared the blurred edge
+/// pixels outwards into a bright band.
+#[test]
+fn two_pass_line_blur_matches_a_dense_one_at_the_edge() {
+    let img = paint(512, 4, |x, _| if x as usize == 1 { [1.0; 4] } else { [0.0, 0.0, 0.0, 1.0] });
+    let two = line_frame(&img, 200.0, 0.0, 200, |x, y| (x - 50.0, y));
+    let dense = paint(512, 4, |x, y| line_blur(&img, x - 50.0, y, 200.0, 0.0, 401));
+    for x in 0..4 {
+        let (got, want) = (two.get(x, 2)[0], dense.get(x, 2)[0]);
+        assert!(want > 0.0 && (got - want).abs() <= 0.25 * want, "x {x}: two passes {got}, dense {want}");
+    }
+}
+
 /// `cargo test --release -p filmcraft-render --lib lens_blur_frame_time -- --ignored --nocapture`
 #[test]
 #[ignore]
