@@ -90,7 +90,7 @@ impl EffectDef {
     }
     pub fn instance(&self) -> EffectInstance {
         let mut params: BTreeMap<String, Param> = self.params.iter().map(|p| (p.id.to_string(), Param::new(p.default.clone()))).collect();
-        if takes_reference_sign(self.id) {
+        if !reference_sign_params(self.id).is_empty() {
             params.insert(REFERENCE_SIGN.to_string(), Param::new(ParamValue::Bool(true)));
         }
         EffectInstance {
@@ -108,14 +108,20 @@ impl EffectDef {
 
 /// Hidden per-instance flag, `true` on an instance made after its effect was changed to turn the
 /// same way as the reference. [`EffectDef::instance`] writes it on every new instance of the
-/// effects [`takes_reference_sign`] names. An instance saved without it keeps the direction it was
-/// made with, so opening a saved project never changes its picture. It is not a declared
-/// parameter: Effect Controls, `effects.list`, preset import and Reset never show or set it.
+/// effects [`reference_sign_params`] names, so every path that builds an instance from the
+/// definition (Effects panel, `effects.apply`, Premiere preset and interchange import) gets it. An
+/// instance saved without it keeps the direction it was made with, so opening a saved project never
+/// changes its picture. It is not a declared parameter: Effect Controls and `effects.list` don't
+/// show it, `effects.setParam` and the keyframe commands refuse it, and Reset leaves it as it is.
 pub const REFERENCE_SIGN: &str = "reference_sign";
 
-/// Effects whose new instances carry [`REFERENCE_SIGN`]: 3D Rotate's X and Y Rotation (#6331).
-fn takes_reference_sign(effect: &str) -> bool {
-    matches!(effect, "rotate_3d")
+/// The parameters whose sign [`REFERENCE_SIGN`] turns round, for the effects that carry it:
+/// 3D Rotate's X and Y Rotation (#6331). Empty for every other effect.
+pub fn reference_sign_params(effect: &str) -> &'static [&'static str] {
+    match effect {
+        "rotate_3d" => &["rot_x", "rot_y"],
+        _ => &[],
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
