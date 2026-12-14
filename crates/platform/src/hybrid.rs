@@ -379,6 +379,15 @@ impl VideoDecoder for HybridDecoder {
 
     fn flush(&mut self) -> Vec<DecodedFrame> {
         if let Some(hw) = self.hw.as_mut() {
+            // A backend whose flush reloads the configured parameter sets (NVDEC, Media
+            // Foundation) forgets the sets it adopted in band at the flush; the tracker
+            // drops them too, so the next restart point snapshots the configured sets,
+            // like a fresh decoder's.
+            if hw.flush_reloads_headers() {
+                self.active_sets.clear();
+                self.seed_sets.clear();
+                self.cra_seed_sets.clear();
+            }
             let out = hw.flush();
             filmcraft_codecs::hw::note_hw_frames(out.len());
             self.note_emitted(&out);
@@ -407,17 +416,14 @@ impl VideoDecoder for HybridDecoder {
         // run against them would fall back to software for the rest of the run.
         self.vp9_baseline_pending =
             self.vp9_baseline_deferred && matches!(&self.info, StreamInfo::Frame(i) if i.codec == filmcraft_codecs::hw::FrameCodec::Vp9);
-        // The tracker follows the backend's own reset policy: a backend that keeps its
-        // in-band sets across a seek (VA-API) keeps the tracker in step with them; one
-        // that rebuilds from the configured sets (VideoToolbox) clears it.
-        if self.hw.as_ref().is_some_and(|hw| hw.parameter_sets_survive_reset()) {
-            self.seed_sets = self.active_sets.clone();
-            self.cra_seed_sets = self.seed_sets.clone();
-        } else {
-            self.active_sets.clear();
-            self.seed_sets.clear();
-            self.cra_seed_sets.clear();
-        }
+        // The tracker follows the backend reset: every backend forgets its in-band sets
+        // at a seek and decodes from the configured ones, exactly like a fresh decoder,
+        // so the adopted sets go too. (Retaining them here while the backend restored
+        // the configured tables would seed a later software replay with sets no decoder
+        // used after the seek.)
+        self.active_sets.clear();
+        self.seed_sets.clear();
+        self.cra_seed_sets.clear();
     }
 
     fn name(&self) -> &str {
