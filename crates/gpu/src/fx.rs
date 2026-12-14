@@ -162,7 +162,7 @@ fn steps(op: &FxOp, w: u32, h: u32) -> Vec<Step> {
     let mut out = Vec::new();
     match op {
         FxOp::BrightnessContrast { br, co } => out.push(step(OP_BRIGHTNESS_CONTRAST, [0; 4], &[*br, *co])),
-        FxOp::ProcAmp { br, co, hue, sat } => out.push(step(OP_PROC_AMP, [0; 4], &[*br, *co, *hue, *sat])),
+        FxOp::ProcAmp { br, co, hue, sat, pivot } => out.push(step(OP_PROC_AMP, [0; 4], &[*br, *co, *hue, *sat, *pivot])),
         FxOp::Tint { black, white, amount } => {
             out.push(step(OP_TINT, [0; 4], &[black[0], black[1], black[2], *amount, white[0], white[1], white[2]]));
         }

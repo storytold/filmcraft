@@ -403,11 +403,11 @@ fn color_op(op: u32, c: vec3<f32>) -> vec3<f32> {
             return dec((enc(c) - 0.5) * co + 0.5 + br);
         }
         case OP_PROC_AMP: {
-            let br = u.p0.x; let co = u.p0.y; let hue = u.p0.z; let sat = u.p0.w;
+            let br = u.p0.x; let co = u.p0.y; let hue = u.p0.z; let sat = u.p0.w; let pivot = u.p1.x;
             var hsl = rgb_to_hsl(enc(c));
             hsl.x = fract_euclid(hsl.x + hue);
             hsl.y = clamp(hsl.y * sat, 0.0, 1.0);
-            return dec((hsl_to_rgb(hsl.x, hsl.y, hsl.z) - 0.5) * co + 0.5 + br);
+            return dec((hsl_to_rgb(hsl.x, hsl.y, hsl.z) - pivot) * co + pivot + br);
         }
         case OP_TINT: {
             let bl = u.p0.xyz; let wh = u.p1.xyz; let amt = u.p0.w;

@@ -96,6 +96,40 @@ fn every_video_effect_applies_by_id_and_name_and_renders() {
     }
 }
 
+/// #6386: the hidden `reference_curves` flag is not a parameter. `effects.setParam` refuses it on a
+/// new ProcAmp, and Reset keeps an instance saved before the change without it, so its keyframed
+/// Brightness keeps the old curve after the reset as before.
+#[test]
+fn reset_and_set_param_leave_the_reference_curves_alone() {
+    let mut s = demo();
+    let clip = first_v1_clip(&s);
+    let r = s.execute("effects.apply", json!({"clips": [clip], "effect": "proc_amp"})).unwrap();
+    let idx = r["applied"][0]["index"].as_u64().unwrap() as usize;
+    assert!(s.execute("effects.setParam", json!({"clip": clip, "effect": idx, "param": "reference_curves", "value": false})).is_err());
+    let flag = |s: &Session| s.active_sequence().unwrap().find_item(ClipId(clip)).unwrap().1.effects[idx].params.get("reference_curves").cloned();
+    assert_eq!(flag(&s).map(|p| p.value), Some(ParamValue::Bool(true)));
+    // an instance saved before the change: no flag, Brightness keyframed
+    let keys = s
+        .edit_sequence("Old ProcAmp", |q, _, _| {
+            let (_, it) = q.find_item_mut(ClipId(clip)).unwrap();
+            let start = it.source_in;
+            let e = &mut it.effects[idx];
+            e.params.remove("reference_curves");
+            let brightness = e.params.get_mut("brightness").unwrap();
+            brightness.keyframes = vec![
+                filmcraft_project::Keyframe::new(start, ParamValue::Float(0.0)),
+                filmcraft_project::Keyframe::new(start + filmcraft_time::Tick::from_seconds_f64(1.0), ParamValue::Float(20.0)),
+            ];
+            Ok(brightness.keyframes.iter().map(|k| k.time).collect::<Vec<_>>())
+        })
+        .unwrap();
+    s.execute("effects.reset", json!({"clip": clip, "index": idx})).unwrap();
+    assert!(flag(&s).is_none(), "Reset gave the saved instance the new curves");
+    let it = s.active_sequence().unwrap().find_item(ClipId(clip)).unwrap().1.clone();
+    let kept: Vec<_> = it.effects[idx].params["brightness"].keyframes.iter().map(|k| k.time).collect();
+    assert!(keys.iter().all(|t| kept.contains(t)), "{keys:?} not in {kept:?}");
+}
+
 /// #1545: `effects.apply` reports each instance it added (clip, index, effect id), like
 /// `timeline.place` reports its clips, so agents need no `sequence_inspect` round trip.
 #[test]

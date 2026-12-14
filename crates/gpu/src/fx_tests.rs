@@ -120,6 +120,18 @@ fn cases() -> Vec<(&'static str, Vec<(&'static str, ParamValue)>, bool)> {
         ("brightness_contrast", vec![("brightness", fl(-20.0)), ("contrast", fl(900.0))], false),
         ("proc_amp", vec![("brightness", fl(10.0)), ("contrast", fl(130.0)), ("hue", fl(200.0)), ("saturation", fl(150.0))], false),
         ("proc_amp", vec![("hue", fl(-400.0)), ("saturation", fl(0.0))], false),
+        // an instance saved before #6386: the old curves
+        (
+            "proc_amp",
+            vec![
+                ("brightness", fl(10.0)),
+                ("contrast", fl(130.0)),
+                ("hue", fl(200.0)),
+                ("saturation", fl(150.0)),
+                ("reference_curves", ParamValue::Bool(false)),
+            ],
+            false,
+        ),
         ("tint", vec![], false),
         ("tint", vec![("black", col(0.2, 0.1, 0.5)), ("white", col(1.0, 0.9, 0.3)), ("amount", fl(60.0))], false),
         ("black_white", vec![], false),
