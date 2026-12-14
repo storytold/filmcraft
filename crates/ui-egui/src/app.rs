@@ -51,6 +51,7 @@ impl FilmcraftApp {
             edit_marks: Default::default(),
             key_moves: Default::default(),
             line_grabs: Default::default(),
+            volumes_drag: None,
             corner_drag: None,
             holds: Default::default(),
             pending_relink: None,

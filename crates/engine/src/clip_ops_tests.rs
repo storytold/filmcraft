@@ -1699,3 +1699,38 @@ fn insert_frame_hold_segment_seconds_is_a_length_not_a_time() {
     assert_eq!(seg.start, t, "the segment starts at the playhead");
     assert_eq!(seg.duration, rate.snap_nearest(Tick(TICKS_PER_SECOND)), "and lasts the `seconds` asked for");
 }
+
+/// `effects.setVolumes` sets the levels of several clips as one undo step, a gesture's updates joined, and changes
+/// nothing when one of them cannot be set.
+#[test]
+fn volumes_of_several_clips_are_one_step() {
+    let mut s = Session::default();
+    s.execute("file.openDemoProject", json!({})).unwrap();
+    let clips: Vec<u64> = s.active_sequence().unwrap().audio_tracks.iter().flat_map(|t| &t.items).map(|i| i.id.0).take(2).collect();
+    s.execute("effects.setParam", json!({"clip": clips[1], "effect": "volume", "param": "level", "value": -1.0, "keyframe": true})).unwrap();
+    let level = |s: &Session, c: u64| {
+        let p = s.active_sequence().unwrap().find_item(ClipId(c)).unwrap().1.effect("volume").unwrap().param("level").unwrap().clone();
+        p.keyframes.first().map_or(p.value.clone(), |k| k.value.clone()).as_f64().unwrap()
+    };
+    let at = s.active_sequence().unwrap().find_item(ClipId(clips[1])).unwrap().1.effect("volume").unwrap().param("level").unwrap().keyframes[0].time.0;
+    let (before, steps) = (level(&s, clips[0]), s.history.undo.len());
+    for db in [-3.0, -6.0] {
+        let levels = json!([{"clip": clips[0], "value": db}, {"clip": clips[1], "mediaTime": at, "value": db - 1.0}]);
+        s.execute("effects.setVolumes", json!({"levels": levels, "merge": "drag"})).unwrap();
+    }
+    assert_eq!((level(&s, clips[0]), level(&s, clips[1])), (-6.0, -7.0));
+    assert_eq!(s.history.undo.len(), steps + 1);
+    for wrong in [
+        json!({"clip": clips[1], "value": -2.0}),
+        json!({"clip": clips[1], "mediaTime": at + 1, "value": -2.0}),
+        json!({"clip": clips[1], "mediaTime": at, "value": 900.0}),
+        json!({"clip": u32::MAX, "value": -2.0}),
+        json!({"clip": clips[1], "mediaTime": at}),
+    ] {
+        let levels = json!([{"clip": clips[0], "value": -2.0}, wrong]);
+        assert!(s.execute("effects.setVolumes", json!({"levels": levels})).is_err(), "{wrong}");
+    }
+    assert_eq!(level(&s, clips[0]), -6.0, "a refused call changes no clip");
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!((level(&s, clips[0]), level(&s, clips[1])), (before, -1.0));
+}
