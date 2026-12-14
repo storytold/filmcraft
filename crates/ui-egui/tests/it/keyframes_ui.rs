@@ -712,6 +712,97 @@ fn the_zoom_bar_zooms_and_scrolls_the_keyframes() {
     assert!((d.key_x(&ids[0]) - first).abs() < 1.0);
 }
 
+/// A scrub in Effect Controls belongs to the selected clip. Once the held pointer reaches the
+/// clip's first frame, dragging farther left keeps the blue playhead there instead of seeking into
+/// earlier sequence time where that clip does not exist.
+#[test]
+fn the_effect_controls_playhead_stops_at_the_clip_start() {
+    let (mut d, _) = Driver::demo();
+    let second = d.exec("sequence.inspect", json!({}))["video"][0]["items"][1].clone();
+    let clip = second["clip"].as_u64().unwrap();
+    let start = second["start"].as_i64().unwrap();
+    assert!(start > 0, "the test clip starts after sequence zero");
+    d.exec("timeline.select", json!({"clips": [clip]}));
+    d.frames(4);
+
+    let ruler = d.rect("effectControls.ruler");
+    let from = egui::pos2((ruler[0] + ruler[2] * 0.5) as f32, (ruler[1] + ruler[3] * 0.5) as f32);
+    let past_left = egui::pos2((ruler[0] - ruler[2]) as f32, from.y);
+    d.press_drag(from, past_left, egui::Modifiers::NONE);
+    assert_eq!(d.playhead(), start, "a held scrub cannot move before the selected clip");
+    d.release(past_left, egui::Modifiers::NONE);
+    assert_eq!(d.playhead(), start, "releasing outside keeps the playhead at the clip start");
+}
+
+/// An empty keyframe lane is the destination picker for a keyframe paste. It must not install an
+/// overlay that consumes the native blue-playhead drag in that same lane.
+#[test]
+fn clicking_a_keyframe_lane_sets_the_paste_time_without_blocking_playhead_drag() {
+    let (mut d, _, ids) = scale_keys(&[1.0, 2.0]);
+    let key = d.rect(&ids[0]);
+    d.ok("ui.click", json!({"x": key[0] + key[2] / 2.0, "y": key[1] + key[3] / 2.0}));
+    d.frames(3);
+    assert!(!d.harness.state().ui.keyframe_selection.is_empty());
+    let lane = d.rect("effectControls.motion.scale.lane");
+    let y = (lane[1] + lane[3] * 0.5) as f32;
+    let right = egui::pos2((lane[0] + lane[2] * 0.7) as f32, y);
+    d.ok("ui.click", json!({"x": right.x, "y": right.y}));
+    d.frames(3);
+    let at_right = d.playhead();
+    assert!(at_right > 0, "an empty lane click selects a nonzero keyframe paste time");
+    assert!(d.harness.state().ui.keyframe_selection.is_empty(), "the empty lane clears the selected key and still sets the paste time");
+
+    let left = egui::pos2((lane[0] + lane[2] * 0.35) as f32, y);
+    d.press_drag(right, left, egui::Modifiers::NONE);
+    assert!(d.playhead() < at_right, "the lane's native blue playhead still drags after a paste-target click");
+    d.release(left, egui::Modifiers::NONE);
+}
+
+/// Graph keys and handles own their gestures even when they line up with the blue playhead.
+#[test]
+fn dragging_a_graph_key_overlapping_the_playhead_does_not_scrub() {
+    let (mut d, clip, ids) = scale_keys(&[1.0, 2.0]);
+    let at = d.seek(1.0);
+    let effect = d
+        .harness
+        .state()
+        .session
+        .active_sequence()
+        .unwrap()
+        .find_item(ClipId(clip.id))
+        .unwrap()
+        .1
+        .effects
+        .iter()
+        .position(|effect| effect.effect == "motion")
+        .unwrap();
+    d.harness.state_mut().ui.expanded_fx.push(format!("graph:{}:{effect}:scale", clip.id));
+    d.frames(4);
+    let id = ids[0].replacen("effectControls.motion.scale.keyframe.", "effectControls.scale.graph.keyframe.", 1);
+    d.reveal(&id);
+    let from = center(d.rect(&id));
+    let to = from + egui::vec2(36.0, -12.0);
+    d.press_drag(from, to, egui::Modifiers::NONE);
+    assert_eq!(d.playhead(), at, "dragging the overlapping graph key leaves the playhead parked");
+    d.release(to, egui::Modifiers::NONE);
+    assert_eq!(d.playhead(), at);
+}
+
+/// A diamond has pointer priority over the blue playhead when both occupy the same x coordinate:
+/// moving that diamond must not also scrub the sequence or treat the release as an empty-lane click.
+#[test]
+fn dragging_a_keyframe_overlapping_the_playhead_does_not_scrub() {
+    let (mut d, clip, ids) = scale_keys(&[1.0]);
+    let at = d.seek(1.0);
+    let from = center(d.rect(&ids[0]));
+    let to = from + egui::vec2(36.0, 0.0);
+    d.press_drag(from, to, egui::Modifiers::NONE);
+    assert_eq!(d.playhead(), at, "dragging the overlapping diamond leaves the playhead parked");
+    d.release(to, egui::Modifiers::NONE);
+    assert_eq!(d.playhead(), at, "the key release is not treated as an empty-lane paste-position click");
+    assert_ne!(d.scale(&clip).0, vec![Tick::from_seconds_f64(1.0).0], "the keyframe itself moved");
+}
+
 /// #1533: with the keyframe area in use, Zoom In and Zoom Out zoom it, about the playhead, and leave the Timeline alone.
 #[test]
 fn zoom_in_and_out_zoom_the_keyframes_about_the_playhead() {
