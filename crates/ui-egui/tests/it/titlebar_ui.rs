@@ -115,8 +115,9 @@ fn the_quit_prompt_shades_the_workspace_and_cancel_restores_it() {
     assert_ne!(before, Some(egui::Color32::from_black_alpha(100)));
 
     d.harness.input_mut().viewports.entry(egui::ViewportId::ROOT).or_default().events.push(egui::ViewportEvent::Close);
-    d.frames(3);
+    d.frames(1);
     assert!(d.sent(&egui::ViewportCommand::CancelClose), "the dirty window stays open for the decision");
+    d.frames(2);
     let dialogs = d.ok("ui.inspect", json!({}))["dialogs"].clone();
     assert!(dialogs.as_array().unwrap().iter().any(|dialog| dialog["key"] == "quit"), "the save prompt asks: {dialogs}");
     for label in ["Save", "Don't Save", "Cancel"] {
