@@ -24,6 +24,10 @@ struct Recorder {
     ids: Vec<ffi::VASurfaceID>,
     decoded: Vec<bool>,
     pictures: usize,
+    /// `pic_init_qp_minus26` of every HEVC picture submitted, in submission order.
+    hevc_qps: Vec<i8>,
+    /// `chroma_qp_index_offset` of every H.264 picture submitted.
+    h264_chroma_qp_offsets: Vec<i8>,
     frame: VideoFrame,
 }
 
@@ -31,7 +35,14 @@ impl Recorder {
     fn new(count: usize) -> Self {
         let g = Geometry { crop: (0, 0, 2, 2), bits: 8, color: Default::default(), par: (1, 1) };
         let frame = biplanar::to_frame(&Biplanar { luma: &[128; 4], chroma: &[128; 2], stride: 2, chroma_stride: 2, rows: 2 }, &g).unwrap();
-        Self { ids: (0..count as u32).map(|i| 0x100 + i).collect(), decoded: vec![false; count], pictures: 0, frame }
+        Self {
+            ids: (0..count as u32).map(|i| 0x100 + i).collect(),
+            decoded: vec![false; count],
+            pictures: 0,
+            hevc_qps: Vec::new(),
+            h264_chroma_qp_offsets: Vec::new(),
+            frame,
+        }
     }
 }
 
@@ -86,6 +97,7 @@ impl Accel for Recorder {
         }
         self.decoded[target] = true;
         self.pictures += 1;
+        self.hevc_qps.push(pic.init_qp_minus26);
         Ok(())
     }
 
@@ -125,6 +137,7 @@ impl Accel for Recorder {
         }
         self.decoded[target] = true;
         self.pictures += 1;
+        self.h264_chroma_qp_offsets.push(pic.chroma_qp_index_offset);
         Ok(())
     }
 
@@ -340,6 +353,226 @@ fn hevc_output_order_and_buffers_match_the_software_decoder() {
             assert_eq!(run_hevc(&mut f, &s.samples[k..end]), run_software(sw.as_mut(), &s.samples[k..end]), "{name} from sample {k}");
         }
     }
+}
+
+fn unescape_rbsp(rbsp: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(rbsp.len());
+    let mut i = 0;
+    while i < rbsp.len() {
+        if rbsp.get(i..i + 3) == Some(&[0, 0, 3]) {
+            out.extend_from_slice(&[0, 0]);
+            i += 3;
+        } else {
+            out.push(rbsp[i]);
+            i += 1;
+        }
+    }
+    out
+}
+
+fn escape_rbsp(rbsp: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(rbsp.len() + 4);
+    let mut zeros = 0;
+    for &b in rbsp {
+        if zeros >= 2 && b <= 3 {
+            out.push(3);
+            zeros = 0;
+        }
+        out.push(b);
+        zeros = if b == 0 { zeros + 1 } else { 0 };
+    }
+    out
+}
+
+struct BitReader<'a> {
+    data: &'a [u8],
+    pos: usize,
+}
+
+impl BitReader<'_> {
+    fn bit(&mut self) -> Option<u32> {
+        let b = (self.data.get(self.pos / 8)? >> (7 - self.pos % 8)) & 1;
+        self.pos += 1;
+        Some(u32::from(b))
+    }
+    fn skip(&mut self, n: usize) -> Option<()> {
+        for _ in 0..n {
+            self.bit()?;
+        }
+        Some(())
+    }
+    fn ue(&mut self) -> Option<u32> {
+        let mut zeros = 0usize;
+        while self.bit()? == 0 {
+            zeros += 1;
+            if zeros > 31 {
+                return None;
+            }
+        }
+        let mut v = 1u32;
+        for _ in 0..zeros {
+            v = (v << 1) | self.bit()?;
+        }
+        Some(v - 1)
+    }
+    fn se(&mut self) -> Option<i64> {
+        let k = self.ue()? as i64;
+        Some(if k % 2 == 1 { (k + 1) / 2 } else { -k / 2 })
+    }
+}
+
+/// The HEVC `pps` (2-byte NAL header included) with `init_qp_minus26` raised by one.
+fn bump_hevc_pps(pps: &[u8]) -> Vec<u8> {
+    let rbsp = unescape_rbsp(pps.get(2..).expect("a PPS NAL"));
+    let mut r = BitReader { data: &rbsp, pos: 0 };
+    r.ue().expect("pps id");
+    r.ue().expect("sps id");
+    r.bit().expect("dependent slices flag");
+    r.bit().expect("output flag present flag");
+    r.skip(3).expect("extra slice header bits");
+    r.bit().expect("sign data hiding flag");
+    r.bit().expect("cabac init present flag");
+    r.ue().expect("num ref idx l0");
+    r.ue().expect("num ref idx l1");
+    let start = r.pos;
+    let value = r.se().expect("init_qp_minus26") + 1;
+    let len = r.pos - start;
+    let k2 = if value > 0 {
+        2 * value - 1
+    } else if value < 0 {
+        -2 * value
+    } else {
+        0
+    } as u32;
+    let code = format!("{:b}", k2 + 1);
+    let mut ue: Vec<bool> = vec![false; code.len() - 1];
+    ue.extend(code.bytes().map(|b| b == b'1'));
+    let mut bits: Vec<bool> = (0..rbsp.len() * 8).map(|i| rbsp[i / 8] >> (7 - i % 8) & 1 == 1).collect();
+    bits.splice(start..start + len, ue);
+    let mut packed = vec![0u8; bits.len().div_ceil(8)];
+    for (i, &b) in bits.iter().enumerate() {
+        if b {
+            packed[i / 8] |= 1 << (7 - i % 8);
+        }
+    }
+    let mut out = pps[..2].to_vec();
+    out.extend(escape_rbsp(&packed));
+    out
+}
+
+/// The H.264 `pps` (1-byte NAL header included) with `chroma_qp_index_offset` raised by
+/// one (bit splice at its se(v) code; the value is reported in the picture parameters and
+/// does not change slice-header parsing, unlike the flag bits before it).
+fn bump_h264_pps_chroma_offset(pps: &[u8]) -> Vec<u8> {
+    let rbsp = unescape_rbsp(pps.get(1..).expect("a PPS NAL"));
+    let mut r = BitReader { data: &rbsp, pos: 0 };
+    r.ue().expect("pps id");
+    r.ue().expect("sps id");
+    r.bit().expect("entropy coding mode flag");
+    r.bit().expect("bottom field pic order present flag");
+    assert_eq!(r.ue().expect("num slice groups"), 0, "fixture PPS has one slice group");
+    r.ue().expect("num ref idx l0");
+    r.ue().expect("num ref idx l1");
+    r.bit().expect("weighted pred flag");
+    r.skip(2).expect("weighted bipred idc");
+    r.se().expect("pic_init_qp_minus26");
+    r.se().expect("pic_init_qs_minus26");
+    let start = r.pos;
+    let value = r.se().expect("chroma_qp_index_offset") + 1;
+    let len = r.pos - start;
+    let k2 = if value > 0 {
+        2 * value - 1
+    } else if value < 0 {
+        -2 * value
+    } else {
+        0
+    } as u32;
+    let code = format!("{:b}", k2 + 1);
+    let mut ue: Vec<bool> = vec![false; code.len() - 1];
+    ue.extend(code.bytes().map(|b| b == b'1'));
+    let mut bits: Vec<bool> = (0..rbsp.len() * 8).map(|i| rbsp[i / 8] >> (7 - i % 8) & 1 == 1).collect();
+    bits.splice(start..start + len, ue);
+    let mut packed = vec![0u8; bits.len().div_ceil(8)];
+    for (i, &b) in bits.iter().enumerate() {
+        if b {
+            packed[i / 8] |= 1 << (7 - i % 8);
+        }
+    }
+    let mut out = pps[..1].to_vec();
+    out.extend(escape_rbsp(&packed));
+    out
+}
+
+fn strip_sets(info: &NalStreamInfo, sample: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    for nal in info.nals(sample) {
+        if !info.is_parameter_set(info.nal_type(nal[0])) {
+            out.extend_from_slice(&(nal.len() as u32).to_be_bytes()[4 - info.length_size..]);
+            out.extend_from_slice(nal);
+        }
+    }
+    out
+}
+
+fn with_nal_prefix(info: &NalStreamInfo, nal: &[u8], sample: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    out.extend_from_slice(&(nal.len() as u32).to_be_bytes()[4 - info.length_size..]);
+    out.extend_from_slice(nal);
+    out.extend_from_slice(sample);
+    out
+}
+
+/// A seek must restore the configured PPS table: a picture submitted after `reset` that
+/// relies on the sample entry's PPS (no in-band sets on the seek target) gets the
+/// configured `init_qp`, not an in-band replacement accepted before the seek.
+#[test]
+fn hevc_reset_restores_the_configured_pps() {
+    let ff = filmcraft_testkit::require_ffmpeg!();
+    let (name, pix_fmt, params) = HEVC_STREAMS[0];
+    let Some(path) = hevc_fixture(&ff, name, pix_fmt, params) else { return };
+    let s = read_stream(&path);
+    let info = NalStreamInfo::from_entry(&s.entry).unwrap().unwrap();
+    let pps = info.parameter_sets.iter().find(|n| info.nal_type(n[0]) == 34).expect("fixture PPS").clone();
+    let bumped = bump_hevc_pps(&pps);
+    let mut f = hevc_front(&s);
+    f.decode(&s.samples[0].0, s.samples[0].1).unwrap();
+    let configured = *f.accel().hevc_qps.last().expect("the first picture was submitted");
+    let with_bumped = with_nal_prefix(&info, &bumped, &s.samples[1].0);
+    f.decode(&with_bumped, s.samples[1].1).unwrap();
+    assert_eq!(*f.accel().hevc_qps.last().unwrap(), configured + 1, "the in-band PPS took effect");
+    f.reset();
+    let k = (1..s.samples.len()).find(|&i| s.sync[i]).expect("a second sync sample");
+    let bare = strip_sets(&info, &s.samples[k].0);
+    let before = f.accel().hevc_qps.len();
+    f.decode(&bare, s.samples[k].1).unwrap();
+    assert!(f.accel().hevc_qps.len() > before, "the seek target was submitted");
+    assert_eq!(*f.accel().hevc_qps.last().unwrap(), configured, "after a seek the configured PPS applies again");
+}
+
+/// The H.264 twin of [`hevc_reset_restores_the_configured_pps`], told apart by the
+/// `chroma_qp_index_offset` the picture parameters carry.
+#[test]
+fn h264_reset_restores_the_configured_pps() {
+    let ff = filmcraft_testkit::require_ffmpeg!();
+    let (name, profile, params) = STREAMS[0];
+    let Some(path) = fixture(&ff, name, profile, params) else { return };
+    let s = read_stream(&path);
+    let info = NalStreamInfo::from_entry(&s.entry).unwrap().unwrap();
+    let pps = info.parameter_sets.iter().find(|n| info.nal_type(n[0]) == 8).expect("fixture PPS").clone();
+    let bumped = bump_h264_pps_chroma_offset(&pps);
+    let mut f = front(&s);
+    f.decode(&s.samples[0].0, s.samples[0].1).unwrap();
+    let configured = *f.accel().h264_chroma_qp_offsets.last().expect("the first picture was submitted");
+    let with_bumped = with_nal_prefix(&info, &bumped, &s.samples[1].0);
+    f.decode(&with_bumped, s.samples[1].1).unwrap();
+    assert_eq!(*f.accel().h264_chroma_qp_offsets.last().unwrap(), configured + 1, "the in-band PPS took effect");
+    f.reset();
+    let k = (1..s.samples.len()).find(|&i| s.sync[i]).expect("a second sync sample");
+    let bare = strip_sets(&info, &s.samples[k].0);
+    let before = f.accel().h264_chroma_qp_offsets.len();
+    f.decode(&bare, s.samples[k].1).unwrap();
+    assert!(f.accel().h264_chroma_qp_offsets.len() > before, "the seek target was submitted");
+    assert_eq!(*f.accel().h264_chroma_qp_offsets.last().unwrap(), configured, "after a seek the configured PPS applies again");
 }
 
 /// Damaged HEVC samples give errors, never a panic.

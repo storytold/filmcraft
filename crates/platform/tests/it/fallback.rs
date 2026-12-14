@@ -39,6 +39,39 @@ impl VideoDecoder for Failing {
     }
 }
 
+/// Like [`Failing`], but its `flush` also forgets the parameter sets accepted in band
+/// (the inner decoder restarts from the configured ones), as an NVDEC or Media
+/// Foundation session does when it clears its primed/headers state at a flush.
+struct Reloading {
+    inner: Box<dyn VideoDecoder>,
+    fail_after: usize,
+    fed: usize,
+}
+
+impl VideoDecoder for Reloading {
+    fn decode(&mut self, sample: &[u8], pts: i64) -> Result<Vec<DecodedFrame>> {
+        self.fed += 1;
+        if self.fed > self.fail_after {
+            return Err(filmcraft_codecs::CodecError::Decode("session invalidated (test)".into()));
+        }
+        self.inner.decode(sample, pts)
+    }
+    fn flush(&mut self) -> Vec<DecodedFrame> {
+        let out = self.inner.flush();
+        self.inner.reset();
+        out
+    }
+    fn reset(&mut self) {
+        self.inner.reset();
+    }
+    fn flush_reloads_headers(&self) -> bool {
+        true
+    }
+    fn name(&self) -> &str {
+        "stand-in hardware"
+    }
+}
+
 fn hybrid(s: &Stream, fail_after: usize) -> HybridDecoder {
     let info = NalStreamInfo::from_entry(&s.entry).unwrap().unwrap();
     let inner = filmcraft_codecs::software_video_decoder(&s.entry).unwrap();
@@ -503,4 +536,123 @@ fn cra_pruning_keeps_the_snapshot_for_fallback_replay() {
     let out = decode_all(&mut d, &crafted);
     assert!(!d.is_hardware(), "fell back after the second CRA");
     assert_same("CRA snapshot seeding", &out, &reference);
+}
+
+fn strip_parameter_sets(info: &NalStreamInfo, sample: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    for nal in info.nals(sample) {
+        if !info.is_parameter_set(info.nal_type(nal[0])) {
+            out.extend_from_slice(&(nal.len() as u32).to_be_bytes()[4 - info.length_size..]);
+            out.extend_from_slice(nal);
+        }
+    }
+    out
+}
+
+fn prepend_nal(info: &NalStreamInfo, nal: &[u8], sample: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    out.extend_from_slice(&(nal.len() as u32).to_be_bytes()[4 - info.length_size..]);
+    out.extend_from_slice(nal);
+    out.extend_from_slice(sample);
+    out
+}
+
+/// A backward seek must restart from the configured parameter sets, exactly like a fresh
+/// decoder: the seek target relies on the sample entry's PPS even though an in-band PPS
+/// with a different `init_qp` was adopted earlier in the stream, and a later hardware
+/// failure replays from the seek target with the configured sets (not the adopted ones).
+#[test]
+fn a_seek_after_adopting_a_pps_replays_with_the_configured_sets() {
+    let ff = filmcraft_testkit::require_ffmpeg!();
+    let Some(path) = named(&ff, "hevc_main.mp4") else { return };
+    let s = read_stream(&path);
+    let info = NalStreamInfo::from_entry(&s.entry).unwrap().unwrap();
+    let pps = info.parameter_sets.iter().find(|n| info.nal_type(n[0]) == 34).expect("fixture PPS").clone();
+    let bumped = bump_init_qp(&pps).expect("fixture PPS init_qp can be raised");
+    let k = (1..s.samples.len()).find(|&i| s.sync[i]).expect("a second sync sample");
+    // The first IDR relies on the configured PPS; the next sample carries the bumped one.
+    let mut crafted: Vec<(Vec<u8>, i64)> = s.samples.clone();
+    crafted[0].0 = strip_parameter_sets(&info, &s.samples[0].0);
+    crafted[1].0 = prepend_nal(&info, &bumped, &s.samples[1].0);
+    let end = k.min(7);
+    let fail_at = end - 1;
+    // Two pre-seek feeds, then post-seek samples 0..fail_at succeed; fail_at fails.
+    let inner = filmcraft_codecs::software_video_decoder(&s.entry).unwrap();
+    let mut d = HybridDecoder::new(Box::new(Failing { inner, fail_after: 2 + fail_at, fed: 0 }), s.entry.clone(), info);
+    for (sample, pts) in &crafted[..2] {
+        d.decode(sample, *pts).unwrap();
+    }
+    assert!(d.is_hardware(), "the bumped PPS was adopted without a fallback");
+    d.reset();
+    let mut out = Vec::new();
+    for (sample, pts) in &crafted[..fail_at] {
+        out.extend(d.decode(sample, *pts).unwrap());
+        assert!(d.is_hardware(), "hardware still active after the seek");
+    }
+    out.extend(d.decode(&crafted[fail_at].0, crafted[fail_at].1).unwrap());
+    assert!(!d.is_hardware(), "fell back at the injected failure");
+    for (sample, pts) in &crafted[fail_at + 1..end] {
+        out.extend(d.decode(sample, *pts).unwrap());
+    }
+    out.extend(d.flush());
+    let (reference, rejected) = decode_lenient(filmcraft_codecs::software_video_decoder(&s.entry).unwrap().as_mut(), &crafted[..end]);
+    assert!(rejected.is_empty(), "the software decoder accepts the crafted stream: {rejected:?}");
+    assert_same("seek replay with the configured sets", &out, &reference);
+}
+
+/// A flush that reloads the configured headers (NVDEC, Media Foundation) must also drop
+/// the adopted sets from the tracker: the restart point after the flush snapshots the
+/// configured sets, so a later failure replays them, not the pre-flush in-band ones.
+#[test]
+fn a_flush_reloading_headers_replays_with_the_configured_sets() {
+    let ff = filmcraft_testkit::require_ffmpeg!();
+    let Some(path) = named(&ff, "hevc_main.mp4") else { return };
+    let s = read_stream(&path);
+    let info = NalStreamInfo::from_entry(&s.entry).unwrap().unwrap();
+    let pps = info.parameter_sets.iter().find(|n| info.nal_type(n[0]) == 34).expect("fixture PPS").clone();
+    let bumped = bump_init_qp(&pps).expect("fixture PPS init_qp can be raised");
+    let k = (1..s.samples.len()).find(|&i| s.sync[i]).expect("a second sync sample");
+    // The sample entry's PPS is the bumped one; the first IDR carries the original PPS
+    // in band (the CRA test's crafting), and the second sync sample relies on the
+    // configured (bumped) one, which a reloading flush prepends again.
+    let mut entry2 = s.entry.clone();
+    if let filmcraft_isobmff::CodecConfig::Hevc(cfg) = &mut entry2.codec {
+        for array in &mut cfg.arrays {
+            if array.nal_type == 34 {
+                array.nalus = vec![bumped.clone()];
+            }
+        }
+    }
+    let info2 = NalStreamInfo::from_entry(&entry2).unwrap().unwrap();
+    let set_of = |ty: u8| info.parameter_sets.iter().find(|n| info.nal_type(n[0]) == ty).cloned().expect("fixture parameter set");
+    let mut crafted: Vec<(Vec<u8>, i64)> = s.samples.clone();
+    let mut first = strip_parameter_sets(&info, &s.samples[0].0);
+    for set in [&pps, &set_of(33), &set_of(32)] {
+        first = prepend_nal(&info, set, &first);
+    }
+    crafted[0].0 = first;
+    crafted[k].0 = strip_parameter_sets(&info, &s.samples[k].0);
+    let fail_at = k + 2;
+    assert!(fail_at < s.samples.len(), "the fixture continues past the failure point");
+    let inner = filmcraft_codecs::software_video_decoder(&entry2).unwrap();
+    let mut d = HybridDecoder::new(Box::new(Reloading { inner, fail_after: fail_at, fed: 0 }), entry2.clone(), info2);
+    for (i, (sample, pts)) in crafted[..k].iter().enumerate() {
+        d.decode(sample, *pts).unwrap_or_else(|e| panic!("phase 1 sample {i}: {e}"));
+    }
+    assert!(d.is_hardware(), "the bumped PPS was adopted without a fallback");
+    d.flush();
+    assert!(d.is_hardware(), "still hardware after the flush");
+    let mut out = Vec::new();
+    for (sample, pts) in &crafted[k..fail_at] {
+        out.extend(d.decode(sample, *pts).unwrap());
+        assert!(d.is_hardware(), "hardware still active after the flush");
+    }
+    out.extend(d.decode(&crafted[fail_at].0, crafted[fail_at].1).unwrap());
+    assert!(!d.is_hardware(), "fell back at the injected failure");
+    out.extend(d.flush());
+    let restart = crafted[k].1;
+    let (reference, rejected) = decode_lenient(filmcraft_codecs::software_video_decoder(&entry2).unwrap().as_mut(), &crafted[..=fail_at]);
+    assert!(rejected.is_empty(), "the software decoder accepts the crafted stream: {rejected:?}");
+    let from_restart = |v: &[DecodedFrame]| v.iter().position(|f| f.pts >= restart).unwrap_or(v.len());
+    assert_same("flush replay with the configured sets", &out[from_restart(&out)..], &reference[from_restart(&reference)..]);
 }

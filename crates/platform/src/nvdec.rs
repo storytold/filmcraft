@@ -111,6 +111,11 @@ impl VideoDecoder for NvDecoder {
         self.session.reset();
     }
 
+    fn flush_reloads_headers(&self) -> bool {
+        // flush clears `primed`, so the next decode prepends the configured sets again.
+        true
+    }
+
     fn name(&self) -> &str {
         self.name
     }
