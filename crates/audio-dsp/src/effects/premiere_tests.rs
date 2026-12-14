@@ -222,7 +222,7 @@ fn fft_filter_applies_its_curve() {
 #[test]
 fn dynamics_rack_sections() {
     // Compressor: −6 dBFS sine (peak), −20 dB threshold, 4:1 → ≈ −16.5 dB peak.
-    let mut e = fx("dynamics_rack", &[("comp_threshold", -20.0), ("comp_ratio", 4.0), ("comp_attack", 0.1), ("comp_release", 3000.0)]);
+    let mut e = fx("dynamics_rack", &[("comp_on", 1.0), ("comp_threshold", -20.0), ("comp_ratio", 4.0), ("comp_attack", 0.1), ("comp_release", 3000.0)]);
     let want = e.transfer_db(0, -6.0).unwrap();
     assert!((want + 16.5).abs() < 1e-4);
     let n = SR as usize;

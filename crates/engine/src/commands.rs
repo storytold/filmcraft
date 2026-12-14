@@ -4140,13 +4140,15 @@ fn build() -> Vec<CommandSpec> {
                         _ => None,
                     }
                     .ok_or_else(|| bad("effects.toggleAnimation", "no such effect"))?;
-                    // a parameter an older instance lacks (added to the effect later) starts from its
-                    // default, as the UI shows it, without touching an existing one
+                    // a parameter an older instance lacks (added to the effect later) starts from the
+                    // value it has there (`missing_value`), as the UI shows it, without touching an
+                    // existing one
                     if p.get("mask").is_none_or(Value::is_null)
                         && !e.params.contains_key(&pid)
                         && let Some(d) = e.def().and_then(|d| d.param(&pid))
                     {
-                        e.params.insert(pid.clone(), filmcraft_project::Param::new(d.default.clone()));
+                        let v = e.missing_value(d).clone();
+                        e.params.insert(pid.clone(), filmcraft_project::Param::new(v));
                     }
                     let prm = crate::masks::target_param(e, p, &pid).ok_or_else(|| bad("effects.toggleAnimation", "no such param"))?;
                     prm.toggle_animation(mt);

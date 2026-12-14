@@ -128,7 +128,7 @@ fn dynamics() -> Vec<ParamDef> {
     v.extend(group(
         "Compressor",
         vec![
-            b("comp_on", "Compressor", true),
+            b("comp_on", "Compressor", false),
             db("comp_threshold", "Threshold", -20.0, -60.0, 0.0),
             num("comp_ratio", "Ratio", 2.0, 1.0, 30.0, ":1", 1),
             ms("comp_attack", "Attack", 10.0, 0.1, 300.0),
@@ -139,7 +139,7 @@ fn dynamics() -> Vec<ParamDef> {
     ));
     v.extend(group(
         "Expander",
-        vec![b("exp_on", "Expander", false), db("exp_threshold", "Threshold", -60.0, -80.0, 0.0), num("exp_ratio", "Ratio", 2.0, 1.0, 30.0, ":1", 1)],
+        vec![b("exp_on", "Expander", false), db("exp_threshold", "Threshold", -60.0, -80.0, 0.0), num("exp_ratio", "Ratio", 1.0, 1.0, 30.0, ":1", 1)],
     ));
     v.extend(group(
         "Limiter",

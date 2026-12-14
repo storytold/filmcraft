@@ -256,11 +256,11 @@ fn set_if_changed(d: &mut dyn AudioEffect, id: &str, v: f32) {
 }
 
 /// Copy every scalar project parameter (Float / Choice / Bool) to the DSP parameter of the
-/// same id.
+/// same id. A parameter the saved instance lacks takes [`EffectInstance::missing_value`].
 fn direct(d: &mut dyn AudioEffect, e: &EffectInstance, t: Tick) {
     let Some(def) = e.def() else { return };
     for p in &def.params {
-        let v = e.params.get(p.id).map_or_else(|| p.default.as_f64().unwrap_or(0.0), |q| q.scalar_at(t));
+        let v = e.params.get(p.id).map_or_else(|| e.missing_value(p).as_f64().unwrap_or(0.0), |q| q.scalar_at(t));
         // sanitise like the DSP would, so unchanged values compare equal
         let v = d.params().iter().find(|s| s.id == p.id).map_or(v as f32, |s| s.sanitize(v as f32));
         set_if_changed(d, p.id, v);
@@ -525,8 +525,19 @@ mod tests {
         let fx = configured(&inst, Tick::ZERO, 48000).unwrap();
         assert!((fx.response_db(1000.0).unwrap() - 9.0).abs() < 1.0);
         let def = filmcraft_project::find_effect("dynamics_rack").unwrap();
-        let fx = configured(&def.instance(), Tick::ZERO, 48000).unwrap();
+        let mut inst = def.instance();
+        inst.param_mut("comp_on").unwrap().value = filmcraft_project::ParamValue::Bool(true);
+        let fx = configured(&inst, Tick::ZERO, 48000).unwrap();
         assert!((fx.transfer_db(0, 0.0).unwrap() + 10.0).abs() < 1e-3, "−20 dB threshold, 2:1");
+        // #6402: a saved Dynamics without these fields keeps the compressor on and the
+        // expander at 2:1, as it was made
+        let mut old = def.instance();
+        old.params.remove("comp_on");
+        old.params.remove("exp_ratio");
+        old.param_mut("exp_on").unwrap().value = filmcraft_project::ParamValue::Bool(true);
+        let fx = configured(&old, Tick::ZERO, 48000).unwrap();
+        assert!((fx.transfer_db(0, 0.0).unwrap() + 10.0).abs() < 1e-3, "the compressor stays on");
+        assert!(fx.transfer_db(0, -70.0).unwrap() < -75.0, "the expander keeps its ratio");
         assert_eq!(latency("fft_filter", 48000), 2048);
         assert_eq!(latency("amplify", 48000), 0);
     }
