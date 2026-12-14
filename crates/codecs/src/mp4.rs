@@ -385,11 +385,17 @@ impl Mp4Source {
             }
             if matches!(entry.codec, CodecConfig::Unknown { fourcc, .. } if fourcc.0 == *b"png ")
                 && let Some(s0) = t.samples.first()
-                && let Ok(d) = filmcraft_media::reader::read_range(&*bytes.0, s0.offset, s0.size as usize)
-                && let Ok(r) = filmcraft_media::still::decode_raster("png", &d)
             {
-                info.has_alpha = r.has_alpha;
-                info.pixel_format = if r.has_alpha { "RGBA 8-bit".into() } else { "RGB 8-bit".into() };
+                match filmcraft_media::reader::read_range(&*bytes.0, s0.offset, s0.size as usize) {
+                    Ok(d) => {
+                        if let Ok(r) = filmcraft_media::still::decode_raster("png", &d) {
+                            info.has_alpha = r.has_alpha;
+                            info.pixel_format = if r.has_alpha { "RGBA 8-bit".into() } else { "RGB 8-bit".into() };
+                        }
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => return Some(Err(CodecError::Container(e.to_string()))),
+                    Err(_) => {}
+                }
             }
             if matches!(entry.codec, CodecConfig::ProRes { .. }) {
                 // a 4444 fourcc doesn't mean the frames carry alpha (alpha_channel_type does): read the first frame header
