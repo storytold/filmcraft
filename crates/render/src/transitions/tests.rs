@@ -172,6 +172,55 @@ fn flicker_blends_opposite_shots_and_preserves_old_instances() {
 }
 
 #[test]
+fn legacy_wipe_controls_keep_old_instances_and_scale_the_border() {
+    let (a, b) = (frame_a(), frame_b());
+    for id in ["clock_wipe_legacy", "push_legacy"] {
+        let mut e = filmcraft_project::find_effect(id).unwrap().instance();
+        let mut old = e.clone();
+        old.params.retain(|k, _| id == "push_legacy" && k == "direction");
+        for p in [0.0, 0.25, 0.5, 0.75, 1.0] {
+            assert_eq!(apply(&old, &a, &b, p), apply(&e, &a, &b, p), "{id} at {p}");
+        }
+        let green = [0.0, 1.0, 0.0, 1.0];
+        e.param_mut("border_color").unwrap().value = ParamValue::Color(green);
+        e.param_mut("border_width").unwrap().value = ParamValue::Float(12.0);
+        let saved = serde_json::to_string(&e).unwrap();
+        let reopened = serde_json::from_str(&saved).unwrap();
+        let full = apply(&reopened, &a, &b, 0.5);
+        let half = apply_scaled(&e, &a, &b, 0.5, 0.5);
+        // The incoming half is on the right for Clock and left for Push.
+        let at = |im: &Image, i| im.get(if id == "push_legacy" { W / 2 + i } else { W / 2 - 1 - i }, H / 4);
+        assert_eq!(at(&full, 8), green);
+        assert_eq!(at(&half, 3), green);
+        assert_ne!(at(&half, 8), green);
+        assert_eq!(apply(&e, &a, &b, 0.0), a);
+        assert_eq!(apply(&e, &a, &b, 1.0), b);
+    }
+}
+
+#[test]
+fn legacy_clock_starts_at_each_compass_point_and_can_trim_the_sweep() {
+    let mut e = filmcraft_project::find_effect("clock_wipe_legacy").unwrap().instance();
+    let (a, b) = (frame_a(), frame_b());
+    let quarter = apply(&e, &a, &b, 0.25);
+    let half = apply(&e, &a, &b, 0.5);
+    e.param_mut("start").unwrap().value = ParamValue::Float(25.0);
+    e.param_mut("end").unwrap().value = ParamValue::Float(75.0);
+    assert_eq!(apply(&e, &a, &b, 0.0), quarter);
+    assert_eq!(apply(&e, &a, &b, 0.5), half);
+    for direction in 0..8 {
+        e.param_mut("direction").unwrap().value = ParamValue::Choice(direction);
+        let out = apply(&e, &a, &b, 0.0);
+        for (offset, source) in [(1.0, &b), (-1.0, &a)] {
+            let (dx, dy) = ((direction as f32 + offset) * std::f32::consts::FRAC_PI_4).sin_cos();
+            let x = (W as f32 * 0.5 + 20.0 * dx) as usize;
+            let y = (H as f32 * 0.5 - 20.0 * dy) as usize;
+            assert_eq!(out.get(x, y), source.get(x, y), "direction {direction}");
+        }
+    }
+}
+
+#[test]
 fn glitch_interval_changes_the_pattern_without_retiming_the_cut() {
     let (a, b) = (frame_a(), frame_b());
     let mut e = filmcraft_project::find_effect("glitch").unwrap().instance();
