@@ -132,10 +132,22 @@ Reading it partially and saving it back would silently drop whatever the newer v
 
 ## Developer project-folder converter
 
+For a local trial, start the desktop editor with
+`filmcraft --experimental-project-folders edit-folder/project.fcmod` after packing a copy
+as shown below. File → Open (All files) and the `file.open` command accept the same
+manifest with this flag. Save publishes changed records and a new manifest together.
+Another writer changing the revision blocks the save. Save As switches to a standard
+`.fcproj`, and Save a Copy leaves the folder open. Use a destination outside the folder.
+
+Auto-save versions are full standard projects. The option to also save the current
+project never replaces a folder manifest. A recovered draft opens without a save path
+so it cannot overwrite a newer revision. This trial loads the whole project into memory
+and keeps the current project size limit. It does not enable shared editing.
+
 Use the native `project_folder` example to split a saved project into a new directory or
 rebuild a standard project file from that directory. Both destination parents must exist.
 The example is a command-line wrapper around `filmcraft_format::project_folder`, which is
-built for native targets only. The editor doesn't use project folders yet.
+built for native targets only.
 
 ```sh
 cargo run -p filmcraft-format --example project_folder -- pack edit.fcproj edit-folder

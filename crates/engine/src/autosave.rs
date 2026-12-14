@@ -1235,8 +1235,11 @@ impl Worker {
             Ok(path) => {
                 self.autosaved = s.revision;
                 let _ = self.events.send(WorkerEvent::AutoSaved { path: path.clone(), revision: s.revision, unix, serialize_ms, write_ms, bytes: bytes.len() });
+                // An ordinary version is a complete .fcproj. Only a checked folder
+                // revision can replace the manifest.
                 if self.prefs.save_current_project
                     && let Some(p) = &s.path
+                    && !std::path::Path::new(p).extension().is_some_and(|ext| ext.eq_ignore_ascii_case("fcmod"))
                 {
                     let stored = crate::doc_path::project_for_document(&s.project, Some(p.as_str()), |x| s.media.follow(x));
                     match filmcraft_format::atomic_write(Path::new(p), &filmcraft_format::encode(&stored, false)) {

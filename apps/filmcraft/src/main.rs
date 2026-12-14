@@ -531,7 +531,7 @@ fn app_creator(
     session_notice: Option<SessionNotice>,
     os_requests: OsRequests,
 ) -> eframe::AppCreator<'static> {
-    let Launch { control, control_input_only, mut files, demo, startup_flag, recover, data_dir, graphics: _ } = launch;
+    let Launch { control, control_input_only, mut files, demo, project_folders, startup_flag, recover, data_dir, graphics: _ } = launch;
     Box::new(move |cc| {
         let wake = cc.egui_ctx.clone();
         let (files_service, panels): (craft::dialogs::service::FileService, craft::dialogs::service::FilePanels) =
@@ -573,7 +573,7 @@ fn app_creator(
                 filmcraft_platform::display_color::tag_windows_srgb();
             }),
         );
-        let mut session = Session::default();
+        let mut session = if project_folders { Session::local_folder_editor() } else { Session::default() };
         if let Some(dir) = data_dir.clone().or_else(default_data_dir) {
             let mut cfg = AutosaveConfig::new(dir);
             cfg.local_offset = local_offset;

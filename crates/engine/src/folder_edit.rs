@@ -1,0 +1,180 @@
+//! Opt-in native editor backing. A standard session never opens a folder directly.
+use crate::{EngineError, Result, Session};
+use filmcraft_format::project_folder::FolderSnapshot;
+use filmcraft_project::{Project, ProjectView};
+use serde_json::{Value, json};
+use std::{path::Path, sync::Arc};
+
+pub(crate) struct OpenFolder {
+    snapshot: FolderSnapshot,
+    project: Arc<Project>,
+    view: ProjectView,
+}
+
+pub(crate) fn is_manifest(path: &str) -> bool {
+    Path::new(path).extension().is_some_and(|ext| ext.eq_ignore_ascii_case("fcmod"))
+}
+
+impl Session {
+    /// A desktop editor explicitly allowed to read and publish local project folders.
+    pub fn local_folder_editor() -> Self {
+        Self { project_folders: true, ..Self::default() }
+    }
+
+    pub(crate) fn attach_folder(&mut self, snapshot: FolderSnapshot) {
+        self.folder = Some(Box::new(OpenFolder { snapshot, project: self.project.clone(), view: self.project_view() }));
+    }
+
+    pub(crate) fn save_folder(&mut self, path: &str) -> Result<Value> {
+        let start = web_time::Instant::now();
+        let view = self.project_view();
+        let folder = self.folder.as_mut().ok_or_else(|| EngineError::Other("Open the project folder before saving it".into()))?;
+        let saved = folder.snapshot.save(&folder.project, &folder.view, &self.project, &view).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
+        folder.project = self.project.clone();
+        folder.view = view;
+        self.saved_revision = self.revision;
+        self.loaded_schema = filmcraft_format::SCHEMA_VERSION;
+        self.note_recent_project();
+        Ok(json!({"path":path,"bytes":saved.bytes,"ms":start.elapsed().as_secs_f64()*1000.0,"backup":null,"folderRevision":saved.revision}))
+    }
+}
+
+#[test]
+fn editor_save_publishes_only_changed_records_and_rejects_stale_or_damaged_projects() {
+    use filmcraft_format::project_folder::{ROOT, pack, unpack};
+    use filmcraft_project::BinEntry;
+    use std::fs;
+
+    let temp = tempfile::tempdir().unwrap();
+    let source = temp.path().join("edit.fcproj");
+    let fixture = include_bytes!("../../format/tests/fixtures/v1-edit.fcproj");
+    let project = filmcraft_format::decode(fixture).unwrap().project;
+    fs::write(&source, filmcraft_format::encode(&project, false)).unwrap();
+    let folder = temp.path().join("folder");
+    pack(&source, &folder, filmcraft_format::atomic_write_new).unwrap();
+    let path = folder.join(ROOT);
+    let manifest = || serde_json::from_slice::<Value>(&fs::read(&path).unwrap()).unwrap();
+
+    let mut first = Session::local_folder_editor();
+    let open = first.execute("file.open", json!({"path": path})).unwrap();
+    assert!(Session::default().execute("file.open", json!({"path": path})).is_err());
+    let mut stale = Session::local_folder_editor();
+    stale.execute("file.open", json!({"path": path})).unwrap();
+    let noop = first.execute("file.save", json!({})).unwrap();
+    assert_eq!(noop["folderRevision"], open["folderRevision"]);
+    assert_eq!(noop["bytes"], 0);
+    let before = manifest();
+
+    let bin = first
+        .project
+        .root
+        .children
+        .iter()
+        .find_map(|entry| match entry {
+            BinEntry::Bin(bin) => Some(bin.id),
+            _ => None,
+        })
+        .unwrap();
+    first.execute("project.renameBin", json!({"bin":bin, "name":"Camera originals"})).unwrap();
+    first.execute("file.projectSettings.general", json!({"titleSafe":[15,12]})).unwrap();
+    first.execute("file.save", json!({})).unwrap();
+    let saved = manifest();
+    assert_eq!(saved["items"], before["items"]);
+    let changes = saved["bins"].as_array().unwrap().iter().zip(before["bins"].as_array().unwrap()).filter(|(a, b)| a != b).count();
+    assert_eq!(changes, 1);
+    assert_ne!(saved["envelope"], before["envelope"]);
+
+    stale.execute("project.setNotes", json!({"text":"Unsaved edits in the stale editor"})).unwrap();
+    assert!(stale.execute("file.save", json!({})).unwrap_err().to_string().contains("stale project revision"));
+    assert!(stale.is_dirty());
+    assert_eq!(manifest(), saved);
+
+    first.execute("project.setNotes", json!({"text":"Settings-only save"})).unwrap();
+    first.execute("file.save", json!({})).unwrap();
+    let settings_only = manifest();
+    assert_ne!(settings_only["envelope"], saved["envelope"]);
+    assert_eq!(settings_only["bins"], saved["bins"]);
+    assert_eq!(settings_only["items"], saved["items"]);
+
+    let copy = temp.path().join("reopened.fcproj");
+    unpack(&folder, &copy).unwrap();
+    let loaded = filmcraft_format::decode(&fs::read(copy).unwrap()).unwrap();
+    assert_eq!(loaded.project.settings.title_safe, (15.0, 12.0));
+    assert_eq!(loaded.project.notes, "Settings-only save");
+    assert_eq!(loaded.project.root.find_bin(bin).unwrap().name, "Camera originals");
+
+    let mut reopened = Session::local_folder_editor();
+    reopened.execute("file.open", json!({"path":path})).unwrap();
+    assert_eq!(reopened.project.notes, "Settings-only save");
+    assert_eq!(reopened.project.root.find_bin(bin).unwrap().name, "Camera originals");
+    assert!(reopened.execute("file.saveCopy", json!({"path":path})).is_err());
+    let standard = temp.path().join("standard.fcproj");
+    reopened.execute("file.saveAs", json!({"path":standard})).unwrap();
+    reopened.execute("project.setNotes", json!({"text":"Independent copy"})).unwrap();
+    reopened.execute("file.save", json!({})).unwrap();
+    let mut normal = Session::default();
+    normal.execute("file.open", json!({"path":standard})).unwrap();
+    assert_eq!(normal.project.notes, "Independent copy");
+    assert_eq!(manifest(), settings_only);
+
+    let payload = folder.join(settings_only["items"][0][1].as_str().unwrap());
+    fs::write(payload, b"corrupt record").unwrap();
+    first.execute("project.setNotes", json!({"text":"This save must fail"})).unwrap();
+    assert!(first.execute("file.save", json!({})).is_err());
+    assert!(first.is_dirty());
+    assert_eq!(manifest(), settings_only);
+}
+
+#[test]
+fn folder_autosave_keeps_the_manifest_and_recovers_a_detached_draft() {
+    use filmcraft_format::project_folder::{ROOT, pack};
+    use std::fs;
+
+    let temp = tempfile::tempdir().unwrap();
+    let source = temp.path().join("edit.fcproj");
+    fs::write(&source, include_bytes!("../../format/tests/fixtures/v1-edit.fcproj")).unwrap();
+    let folder = temp.path().join("folder");
+    pack(&source, &folder, filmcraft_format::atomic_write_new).unwrap();
+    let path = folder.join(ROOT);
+    let previous = fs::read(&path).unwrap();
+    let profile = temp.path().join("profile");
+    let mut editor = Session::local_folder_editor();
+    editor.start_autosave(crate::autosave::AutosaveConfig::new(&profile)).unwrap();
+    editor.execute("file.open", json!({"path":path})).unwrap();
+    editor.execute("prefs.set", json!({"key":"autoSave.saveCurrentProject","value":true})).unwrap();
+    editor
+        .edit("Set offline originals and proxies", |p, _| {
+            let media = p.item_mut(filmcraft_project::ItemId(5)).unwrap().as_media_mut().unwrap();
+            media.media = filmcraft_project::MediaRef::File { path: folder.join("camera/original.mov").to_str().unwrap().into() };
+            media.proxy = Some(filmcraft_project::MediaRef::File { path: folder.join("proxy/offline.mov").to_str().unwrap().into() });
+            media.interpret.raw = Some(json!({"exposure":0.5}));
+            Ok(())
+        })
+        .unwrap();
+    editor.execute("project.setNotes", json!({"text":"Draft survives a restart"})).unwrap();
+    assert!(editor.execute("file.autoSaveNow", json!({})).unwrap()["path"].is_string());
+    assert_eq!(fs::read(&path).unwrap(), previous);
+    assert!(editor.is_dirty());
+    editor.shutdown();
+
+    let mut recovered = Session::local_folder_editor();
+    recovered.start_autosave(crate::autosave::AutosaveConfig::new(&profile)).unwrap();
+    let candidate = recovered.recovery_candidates()[0].clone();
+    assert!(candidate.meta.clean_exit);
+    let correction = recovered.persistence.as_ref().unwrap().session_dir.join("snapshot.fcproj");
+    fs::create_dir(&correction).unwrap();
+    assert!(recovered.execute("file.recover", json!({})).is_err());
+    assert!(candidate.dir.join("session.json").is_file());
+    fs::remove_dir(correction).unwrap();
+    recovered.execute("file.recover", json!({})).unwrap();
+    let media = recovered.project.item(filmcraft_project::ItemId(5)).unwrap().as_media().unwrap();
+    assert_eq!(media.media, filmcraft_project::MediaRef::File { path: folder.join("camera/original.mov").to_str().unwrap().into() });
+    assert_eq!(media.proxy, Some(filmcraft_project::MediaRef::File { path: folder.join("proxy/offline.mov").to_str().unwrap().into() }));
+    assert_eq!(media.interpret.raw, Some(json!({"exposure":0.5})));
+    assert!(!candidate.dir.exists());
+    assert_eq!(recovered.project.notes, "Draft survives a restart");
+    assert!(recovered.is_dirty());
+    assert!(recovered.path.is_none());
+    assert_eq!(fs::read(&path).unwrap(), previous);
+    recovered.shutdown();
+}

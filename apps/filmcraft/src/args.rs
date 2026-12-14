@@ -14,6 +14,7 @@ Options:
                      64 random hex characters; see docs/control-protocol.md)
   --control-input-only  accept widget input only from the control server
                      (requires --control or FILMCRAFT_CONTROL_PORT)
+  --experimental-project-folders  allow opening a project.fcmod manifest
   --demo             open the demo project
   --empty            start with an empty project
   --recover          recover the newest unsaved changes without asking
@@ -44,6 +45,7 @@ pub struct Launch {
     /// A project and / or media files to open.
     pub files: Vec<String>,
     pub demo: bool,
+    pub project_folders: bool,
     /// `--demo` / `--empty` given: skip Settings ▸ General ▸ At Startup.
     pub startup_flag: bool,
     pub recover: Option<bool>,
@@ -68,6 +70,7 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Cli, String> {
         control_input_only: false,
         files: Vec::new(),
         demo: false,
+        project_folders: false,
         startup_flag: false,
         recover: None,
         data_dir: None,
@@ -86,6 +89,7 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Cli, String> {
                 l.control.port = Some(port.parse().map_err(|_| format!("--control needs a port number, got `{port}`"))?);
                 l.control.sources.port = Some(Source::Flag);
             }
+            "--experimental-project-folders" => l.project_folders = true,
             "--demo" => (l.demo, l.startup_flag) = (true, true),
             "--control-input-only" => l.control_input_only = true,
             "--empty" => (l.demo, l.startup_flag) = (false, true),
@@ -146,7 +150,7 @@ fn resolve_control_with(launch: &mut Launch, token_var: &str, resolve: impl Fn(C
 /// Whether a launch file is a FilmCraft project. The extension's case does not matter: Windows file
 /// associations and the Linux MIME glob start the app for `CUT.FCPROJ` too (#850).
 pub fn is_project(path: &str) -> bool {
-    Path::new(path).extension().is_some_and(|e| e.eq_ignore_ascii_case("fcproj"))
+    Path::new(path).extension().is_some_and(|e| e.eq_ignore_ascii_case("fcproj") || e.eq_ignore_ascii_case("fcmod"))
 }
 
 /// `path` made absolute against the working directory, so a project or media file named relative
@@ -229,6 +233,14 @@ mod tests {
 
     /// #5526: the demo opens only when asked for; Open Most Recent with nothing to reopen is Home.
     #[test]
+    fn project_manifest_is_never_imported_as_media() {
+        let args = launch(&["--experimental-project-folders", "cut/project.fcmod", "clip.mov"]);
+        assert!(args.project_folders);
+        assert_eq!(project_and_media(&args.files), (Some(absolute("cut/project.fcmod")), vec![absolute("clip.mov")]));
+        assert!(!launch(&["cut/project.fcmod"]).project_folders);
+    }
+
+    #[test]
     fn the_demo_opens_only_when_asked_for() {
         let startup = |project, demo, startup_flag, at_startup, recent| startup(project, false, demo, startup_flag, at_startup, recent);
         assert_eq!(startup(None, true, false, "showHome", None), Startup::Home, "Show Home is the Home screen, not the demo");
@@ -290,6 +302,7 @@ mod tests {
                 control_input_only: false,
                 files: vec![],
                 demo: false,
+                project_folders: false,
                 startup_flag: false,
                 recover: None,
                 data_dir: None,
