@@ -150,11 +150,21 @@ fn cycle_length_follows_cycle_evolution_without_losing_keys() {
     assert_eq!(d.parameter(&clip, effect, "cycle").value.as_bool(), Some(false));
     assert_eq!(state(&d), (Some(3.0), 1));
 
-    // Select All still reaches the neighbouring seed key, leaving the dormant length alone.
-    d.exec("effects.addKeyframe", json!({"clip": clip.id, "effect": effect, "param": "seed"}));
-    d.ok("ui.set", json!({"focused": "EffectControls"}));
-    d.ok("ui.key", json!({"key": "Cmd+A"}));
+    // Even when the only keys are inactive, Select All must not spread to the Timeline.
+    d.exec("timeline.select", json!({"clips": [clip.id]}));
     d.frames(3);
+    let clips = d.ok("ui.inspect", json!({}))["selection"].clone();
+    let select_all = |d: &mut Driver| {
+        d.ok("ui.set", json!({"focused": "EffectControls"}));
+        d.ok("ui.key", json!({"key": "Cmd+A"}));
+        d.frames(3);
+    };
+    select_all(&mut d);
+    assert_eq!(d.ok("ui.inspect", json!({}))["selection"], clips);
+    assert!(d.harness.state().ui.keyframe_selection.is_empty());
+
+    d.exec("effects.addKeyframe", json!({"clip": clip.id, "effect": effect, "param": "seed"}));
+    select_all(&mut d);
     let selected = &d.harness.state().ui.keyframe_selection;
     assert_eq!(selected.len(), 1);
     assert_eq!(selected[0].param, "seed");
