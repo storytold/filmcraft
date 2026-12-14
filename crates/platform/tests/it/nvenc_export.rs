@@ -144,3 +144,23 @@ fn what_nvenc_does_not_take_goes_to_the_software_encoder() {
     // the decoded file of a declined export is fine
     assert_eq!(decode(&tmp("odd.mp4")).len(), 24);
 }
+
+/// #1582: an export that fails on its own, here on a full disk, drops its NVENC encoder with pictures
+/// still in flight. That used to free buffers the driver was still encoding into and crash the process.
+#[cfg(target_os = "linux")]
+#[test]
+fn an_export_that_fails_drops_its_encoder_without_crashing() {
+    let _one = crate::common::NVENC_SERIAL.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    filmcraft_platform::register();
+    if !filmcraft_platform::nvenc::available() {
+        eprintln!("SKIPPED: no NVENC");
+        return;
+    }
+    let (p, seq, m) = project(1280, 720, 72);
+    let before = hw_encode_stats();
+    let result = export(&p, seq, &settings("/dev/full".into(), HardwareEncoding::Auto), &m, &Progress::default());
+    let after = hw_encode_stats();
+    assert!(result.is_err(), "an export to /dev/full succeeded");
+    assert_eq!(after.sessions - before.sessions, 1, "the export did not go through NVENC");
+    eprintln!("{} pictures through NVENC before: {}", after.frames - before.frames, result.unwrap_err());
+}
