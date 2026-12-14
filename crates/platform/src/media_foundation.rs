@@ -386,6 +386,11 @@ impl VideoDecoder for MfDecoder {
         self.name
     }
 
+    fn flush_reloads_headers(&self) -> bool {
+        // flush sets `need_headers`, so the next decode prepends the configured sets again.
+        true
+    }
+
     fn is_random_access(&self, sample: &[u8]) -> Option<bool> {
         self.info.is_random_access(sample)
     }
