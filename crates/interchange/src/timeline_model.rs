@@ -973,6 +973,7 @@ fn import_shared(text: &str, opts: &crate::ImportOptions, report: &mut crate::Re
 fn into_film(imported: craft_timeline::Imported, report: &mut crate::Report) -> crate::Result<crate::Imported> {
     let mut project = from_project(&imported.project).map_err(|e| crate::Error::Other(e.to_string()))?;
     read_reference_signs(&mut project);
+    read_reference_luma(&mut project);
     report_surround71(&imported.project, report);
     Ok(crate::Imported { project, sequences: imported.sequences.into_iter().map(|id| film::ItemId(id.0)).collect() })
 }
@@ -1054,6 +1055,23 @@ fn read_reference_signs(project: &mut film::Project) {
             for e in track.items.iter_mut().flat_map(|it| it.effects.iter_mut()) {
                 if !film::effect::reference_sign_params(&e.effect).is_empty() {
                     e.params.insert(film::effect::REFERENCE_SIGN.to_string(), film::Param::new(film::ParamValue::Bool(true)));
+                }
+            }
+        }
+    }
+}
+
+/// FCP7 XML, FCPXML and Premiere projects hold the reference's Extract and Luma Key, which measure
+/// brightness as Rec.601 luma on encoded values, so every one read from them carries
+/// `film::effect::REFERENCE_LUMA`. The flag is not written: these formats carry declared parameters
+/// only. OTIO keeps the whole instance and does not come here.
+fn read_reference_luma(project: &mut film::Project) {
+    for item in project.items.values_mut() {
+        let film::ItemKind::Sequence(seq) = &mut item.kind else { continue };
+        for track in std::sync::Arc::make_mut(seq).all_tracks_mut() {
+            for e in track.items.iter_mut().flat_map(|it| it.effects.iter_mut()) {
+                if film::effect::takes_reference_luma(&e.effect) {
+                    e.params.insert(film::effect::REFERENCE_LUMA.to_string(), film::Param::new(film::ParamValue::Bool(true)));
                 }
             }
         }

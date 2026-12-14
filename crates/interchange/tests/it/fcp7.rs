@@ -434,6 +434,31 @@ fn vr_projection_pan_direction_survives_xml_round_trips() {
     }
 }
 
+/// #6388: FCP7 XML and FCPXML hold the reference's Extract and Luma Key, which measure brightness
+/// as Rec.601 luma, so every one read from them carries the `reference_luma` flag, one saved
+/// before the change (no flag) included.
+#[test]
+fn extract_and_luma_key_from_xml_take_the_reference_luma() {
+    let (mut p, s) = rich_project();
+    let first = p.sequence(s).unwrap().video_tracks[0].items[0].id;
+    let (_, it) = p.sequence_mut(s).unwrap().find_item_mut(first).unwrap();
+    for id in ["extract", "luma_key"] {
+        let new = filmcraft_project::find_effect(id).unwrap().instance();
+        let mut saved = new.clone();
+        saved.params.remove("reference_luma");
+        it.effects.extend([saved, new]);
+    }
+    for format in [Format::Fcp7Xml, Format::Fcpxml] {
+        let (imp, text, _) = roundtrip(&p, s, format, &ExportOptions::default());
+        let q = imp.project.sequence(only_seq(&imp)).unwrap();
+        let after: Vec<_> = q.video_tracks[0].items[0].effects.iter().filter(|e| matches!(e.effect.as_str(), "extract" | "luma_key")).collect();
+        assert_eq!(after.len(), 4, "{format:?}: {text}");
+        for e in after {
+            assert_eq!(e.param("reference_luma").map(|p| &p.value), Some(&ParamValue::Bool(true)), "{format:?}: {e:?}");
+        }
+    }
+}
+
 #[test]
 fn version_5_and_generators() {
     let (mut p, s) = rich_project();
