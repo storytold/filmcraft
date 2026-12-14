@@ -384,6 +384,29 @@ fn push_moves_frames_by_the_eased_distance() {
 }
 
 #[test]
+fn liquid_distortion_can_retime_the_blend_without_retiming_the_warp() {
+    let (a, b) = (frame_a(), frame_b());
+    let mut e = filmcraft_project::find_effect("liquid_distortion").unwrap().instance();
+    let mut old = e.clone();
+    old.params.remove("dissolve_duration");
+    for i in 0..=30 {
+        let p = i as f32 / 30.0;
+        assert_eq!(apply(&old, &a, &b, p), apply(&e, &a, &b, p));
+    }
+    e.param_mut("dissolve_duration").unwrap().value = ParamValue::Float(100.0);
+    for p in [5.0 / 30.0, 25.0 / 30.0] {
+        let full = apply(&e, &a, &b, p);
+        assert!(mean_abs(&full, &apply(&old, &a, &b, p)) > 0.01);
+        // When both inputs are the same, the warp alone determines the result.
+        assert!(mean_abs(&apply(&old, &a, &a, p), &apply(&e, &a, &a, p)) < 1e-6);
+    }
+    e.param_mut("amount").unwrap().value = ParamValue::Float(0.0);
+    e.param_mut("dissolve_duration").unwrap().value = ParamValue::Float(0.0);
+    assert!(mean_abs(&apply(&e, &a, &b, 0.49), &a) < 1e-6);
+    assert!(mean_abs(&apply(&e, &a, &b, 0.5), &b) < 1e-6);
+}
+
+#[test]
 fn modern_and_legacy_ids_are_distinct_renders() {
     let (a, b) = (frame_a(), frame_b());
     for (modern, legacy) in [("push", "push_legacy"), ("clock_wipe", "clock_wipe_legacy"), ("cross_zoom", "cross_zoom_legacy"), ("whip", "whip_legacy")] {

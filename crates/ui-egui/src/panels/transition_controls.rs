@@ -211,7 +211,7 @@ fn fields(app: &mut FilmcraftApp, ui: &mut egui::Ui, id: TransitionId, key: &'st
             let label = crate::i18n::t(pd.label);
             let mut reset = false;
             let mut field = Field::new(label.to_string());
-            if x.effect.effect == "flicker" && matches!(pd.id, "hold_frames" | "blend") {
+            if matches!((x.effect.effect.as_str(), pd.id), ("flicker", "hold_frames" | "blend") | ("liquid_distortion", "dissolve_duration")) {
                 field = field.trailing(|ui, _| {
                     let name = format!("{} {label}", tl!("Reset"));
                     reset = IconButton::new(IconId::new("reset"))
