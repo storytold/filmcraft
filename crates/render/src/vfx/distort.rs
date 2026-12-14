@@ -334,15 +334,8 @@ pub(crate) fn transform_samples(im: &Image, e: &EffectInstance, cx: &FxCtx) -> u
 pub fn transform_fx(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
     let n = transform_samples(img, e, cx);
     motion_blurred(img, n, |im, k| {
-        let Placed { m, opacity: op, .. } = transform_at(im, e, cx, k);
-        affine_warp(im, &m);
-        if op < 1.0 - 1e-5 {
-            im.px.par_chunks_mut(4).for_each(|p| {
-                for v in p.iter_mut() {
-                    *v *= op;
-                }
-            });
-        }
+        let Placed { m, opacity, .. } = transform_at(im, e, cx, k);
+        (m, opacity)
     });
 }
 
@@ -357,45 +350,89 @@ pub fn grow(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
 
 /// Accumulate `n` renders of `f(img, k)` for k in −0.5..0.5 (motion blur). The renders are made
 /// a few at a time and summed in order, so many samples do not hold many pictures.
-fn motion_blurred(img: &mut Image, n: usize, f: impl Fn(&mut Image, f64) + Sync) {
+///
+/// `placed` gives where the picture is at a time and how opaque. Each sample is warped straight from the one source
+/// picture: nothing is copied only to be replaced, and a sample that stays in place is the source itself.
+fn motion_blurred(img: &mut Image, n: usize, placed: impl Fn(&Image, f64) -> (Affine, f32) + Sync) {
     /// Pictures alive at once.
     const BATCH: usize = 8;
+    let dimmed = |opacity: f32| opacity < 1.0 - 1e-5;
     if n <= 1 {
-        f(img, 0.0);
+        let (m, opacity) = placed(img, 0.0);
+        affine_warp(img, &m);
+        if dimmed(opacity) {
+            img.px.par_iter_mut().for_each(|v| *v *= opacity);
+        }
         return;
     }
-    let src = img.clone();
     let mut sum = vec![0.0f32; img.px.len()];
-    for first in (0..n).step_by(BATCH) {
-        let parts: Vec<Image> = (first..(first + BATCH).min(n))
-            .into_par_iter()
-            .map(|i| {
-                let mut c = src.clone();
-                f(&mut c, i as f64 / (n - 1) as f64 - 0.5);
-                c
-            })
-            .collect();
-        for part in &parts {
-            sum.par_iter_mut().zip(part.px.par_iter()).for_each(|(s, v)| *s += *v);
+    {
+        let src = &*img;
+        for first in (0..n).step_by(BATCH) {
+            let parts: Vec<(Option<Image>, f32)> = (first..(first + BATCH).min(n))
+                .into_par_iter()
+                .map(|i| {
+                    let (m, opacity) = placed(src, i as f64 / (n - 1) as f64 - 0.5);
+                    ((!m.is_identity()).then(|| src.transformed(src.w, src.h, &m)), opacity)
+                })
+                .collect();
+            for (part, opacity) in &parts {
+                let px = &part.as_ref().unwrap_or(src).px;
+                if dimmed(*opacity) {
+                    sum.par_iter_mut().zip(px.par_iter()).for_each(|(s, v)| *s += *v * *opacity);
+                } else {
+                    sum.par_iter_mut().zip(px.par_iter()).for_each(|(s, v)| *s += *v);
+                }
+            }
         }
     }
     let inv = 1.0 / n as f32;
     img.px.par_iter_mut().zip(sum.par_iter()).for_each(|(v, s)| *v = *s * inv);
 }
 
+/// The motion-blur samples a picture of `w` × `h` takes that `at` places at a share of the shutter's time, −0.5 (open)
+/// to 0.5 (close): one a pixel of the way its fastest corner goes over a whole shutter at the speed of the fastest
+/// piece, so the samples read as one smear and not as copies of the picture. One where it does not move.
+fn placed_samples(w: usize, h: usize, at: impl Fn(f64) -> Affine) -> usize {
+    const PIECES: usize = crate::transitions::SHUTTER_PIECES;
+    let (w, h) = (w as f64, h as f64);
+    let corners = |k: f64| {
+        let m = at(k);
+        [Vec2::new(0.0, 0.0), Vec2::new(w, 0.0), Vec2::new(0.0, h), Vec2::new(w, h)].map(|c| m.apply(c))
+    };
+    let (mut from, mut fastest) = (corners(-0.5), 0.0f64);
+    for i in 1..=PIECES {
+        let to = corners(i as f64 / PIECES as f64 - 0.5);
+        fastest = from.iter().zip(&to).map(|(a, b)| (b.x - a.x).hypot(b.y - a.y)).fold(fastest, f64::max);
+        from = to;
+    }
+    let travel = fastest * PIECES as f64;
+    if travel < 1e-3 { 1 } else { crate::transitions::samples_for(travel as f32) }
+}
+
+/// Where Move has a picture of `w` × `h` at `k` of the shutter's time, `progress` of the way through a clip of
+/// `clip_frames` frames. Motion Blur is the share of a frame the shutter is open for: 50 % is 180°.
+fn move_at(w: usize, h: usize, e: &EffectInstance, cx: &FxCtx, (progress, clip_frames): (f64, f64), k: f64) -> Affine {
+    let (a, b) = (offv(e, "from", cx), offv(e, "to", cx));
+    let shutter = if clip_frames > 0.0 { fv(e, "motion_blur", cx).max(0.0) as f64 / 100.0 / clip_frames.max(1.0) } else { 0.0 };
+    let q = ease(chv(e, "easing"), progress + k * shutter);
+    crate::vfx::placement(Vec2::new(w as f64 / 2.0, h as f64 / 2.0), a + (b - a) * q, 1.0, 0.0)
+}
+
+/// The motion-blur samples Move takes of a picture the size of `im` (its pixels are not read), `clip` being how far
+/// through its clip the frame is, 0 to 1, and the clip's length in frames (0 where it is not known: no blur).
+pub(crate) fn move_samples(im: &Image, e: &EffectInstance, cx: &FxCtx, clip: (f64, f64)) -> usize {
+    if fv(e, "motion_blur", cx) <= 0.0 || clip.1 <= 0.0 {
+        return 1;
+    }
+    placed_samples(im.w, im.h, |k| move_at(im.w, im.h, e, cx, clip, k))
+}
+
 /// Move: the layer slides from Offset From to Offset To across the clip.
 pub fn move_fx(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
-    let p = clip_progress(cx);
-    let kind = chv(e, "easing");
-    let (a, b) = (offv(e, "from", cx), offv(e, "to", cx));
-    let blur = fv(e, "motion_blur", cx) as f64 / 100.0;
-    let span = cx.env.map_or(0.0, |env| 1.0 / (env.frame_rate() * env.clip_seconds()).max(1.0));
-    let c = Vec2::new(img.w as f64 / 2.0, img.h as f64 / 2.0);
-    let n = if blur > 0.0 && span > 0.0 { 5 } else { 1 };
-    motion_blurred(img, n, |im, k| {
-        let q = ease(kind, p + k * blur * span);
-        place(im, c, a + (b - a) * q, 1.0, 0.0);
-    });
+    let clip = (clip_progress(cx), cx.env.map_or(0.0, |env| env.frame_rate() * env.clip_seconds()));
+    let n = move_samples(img, e, cx, clip);
+    motion_blurred(img, n, |im, k| (move_at(im.w, im.h, e, cx, clip, k), 1.0));
 }
 
 /// Spin: rotates by Rotation Amount across the clip.
@@ -421,8 +458,9 @@ pub fn wiggle(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
     place(img, c, Vec2::new(ox, oy), sc.max(1e-3), rot);
 }
 
-/// Camera Shake: layered smooth noise on position, rotation and zoom, with optional motion blur.
-pub fn camera_shake(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
+/// Where Camera Shake has a picture of `w` × `h` at `k` of the shutter's time, at `fps` frames a second. Motion Blur
+/// is the share of a frame the shutter is open for.
+fn camera_shake_at(w: usize, h: usize, e: &EffectInstance, cx: &FxCtx, fps: f64, k: f64) -> Affine {
     let freq = fv(e, "frequency", cx) as f64;
     let seed = fv(e, "seed", cx).max(0.0) as u64;
     let amt = (fv(e, "amount", cx) * cx.px_scale) as f64;
@@ -430,7 +468,6 @@ pub fn camera_shake(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
     let zoom = fv(e, "zoom", cx) as f64 / 100.0;
     let octaves = fv(e, "complexity", cx).clamp(1.0, 6.0) as usize;
     let blur = fv(e, "motion_blur", cx) as f64 / 100.0;
-    let fps = cx.env.map_or(30.0, |env| env.frame_rate());
     let shake = |t: f64, ch: u64| -> f64 {
         let (mut s, mut a, mut f, mut norm) = (0.0, 1.0, 1.0, 0.0);
         for o in 0..octaves {
@@ -441,16 +478,27 @@ pub fn camera_shake(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
         }
         s / norm * 1.6
     };
-    let c = Vec2::new(img.w as f64 / 2.0, img.h as f64 / 2.0);
-    let t0 = cx.seconds;
-    let n = if blur > 0.0 { 5 } else { 1 };
-    motion_blurred(img, n, |im, k| {
-        let t = t0 + k * blur / fps;
-        let off = Vec2::new(shake(t, 0) * amt, shake(t, 1) * amt);
-        // zoom in a little with the shake so edges stay covered
-        let s = 1.0 + zoom * (0.5 + 0.5 * shake(t, 3));
-        place(im, c, off, s, shake(t, 2) * rot);
-    });
+    let t = cx.seconds + k * blur / fps;
+    let off = Vec2::new(shake(t, 0) * amt, shake(t, 1) * amt);
+    // zoom in a little with the shake so edges stay covered
+    let s = 1.0 + zoom * (0.5 + 0.5 * shake(t, 3));
+    crate::vfx::placement(Vec2::new(w as f64 / 2.0, h as f64 / 2.0), off, s, shake(t, 2) * rot)
+}
+
+/// The motion-blur samples Camera Shake takes of a picture the size of `im` (its pixels are not read) at `fps` frames
+/// a second.
+pub(crate) fn camera_shake_samples(im: &Image, e: &EffectInstance, cx: &FxCtx, fps: f64) -> usize {
+    if fv(e, "motion_blur", cx) <= 0.0 {
+        return 1;
+    }
+    placed_samples(im.w, im.h, |k| camera_shake_at(im.w, im.h, e, cx, fps, k))
+}
+
+/// Camera Shake: layered smooth noise on position, rotation and zoom, with optional motion blur.
+pub fn camera_shake(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
+    let fps = cx.env.map_or(30.0, |env| env.frame_rate());
+    let n = camera_shake_samples(img, e, cx, fps);
+    motion_blurred(img, n, |im, k| (camera_shake_at(im.w, im.h, e, cx, fps, k), 1.0));
 }
 
 /// Spacer: insets the layer inside margins (scaled to fit), with rounded corners and an optional

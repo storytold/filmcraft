@@ -1101,3 +1101,46 @@ fn turning_cards_blur_more_in_a_shorter_transition() {
         assert!(short > long * 1.5, "{id}: 9 frames differ from sharp by {short}, 36 frames by {long}");
     }
 }
+
+/// The lit pixels of row `y` between the first and the last, two in from each end, as (pixels from first to last,
+/// darkest, mean): a smear has no dark pixel in it, a row of copies has.
+fn smear(img: &Image, y: usize) -> (usize, f32, f32) {
+    let (first, last, run) = lit_run(img, y, 1e-4);
+    if last - first < 5 {
+        return (last - first, 1.0, 1.0);
+    }
+    let inner = &run[2..run.len() - 2];
+    (last - first, inner.iter().copied().fold(f32::INFINITY, f32::min), inner.iter().sum::<f32>() / inner.len() as f32)
+}
+
+#[test]
+fn a_timed_block_motion_is_one_smear_not_copies() {
+    // One lane of six blocks along x. A block crosses the frame in under half of the transition, so in one shutter of
+    // an 18 frame transition it goes tens of pixels.
+    let (column, black) = column_frames(480, 8, 100);
+    let mut e = filmcraft_project::find_effect("block_motion").unwrap().instance();
+    e.params.get_mut("motion_blur").unwrap().value = ParamValue::Float(50.0);
+    e.params.get_mut("direction").unwrap().value = ParamValue::Choice(1);
+    let mut longest = 0;
+    for step in 1..18 {
+        let p = step as f32 / 18.0;
+        let (length, darkest, mean) = smear(&apply_timed(&e, &column, &black, p, 1.0, Some(18.0)), 4);
+        longest = longest.max(length);
+        assert!(darkest > mean * 0.1, "at {p}: gaps inside a smear of {length} px: darkest {darkest}, mean {mean}");
+    }
+    assert!(longest >= 20, "the column never went far in one shutter: {longest} px at most");
+}
+
+#[test]
+fn a_timed_motion_camera_blurs_more_in_a_shorter_transition() {
+    let (a, b) = (frame_a(), frame_b());
+    let def = filmcraft_project::find_effect("motion_camera").unwrap();
+    let (mut sharp, mut blurred) = (def.instance(), def.instance());
+    sharp.params.get_mut("motion_blur").unwrap().value = ParamValue::Float(0.0);
+    blurred.params.get_mut("motion_blur").unwrap().value = ParamValue::Float(50.0);
+    let still = apply_timed(&sharp, &a, &b, 0.4, 1.0, Some(9.0));
+    let blur = |frames: f32| mean_abs(&apply_timed(&blurred, &a, &b, 0.4, 1.0, Some(frames)), &still);
+    let (short, long) = (blur(9.0), blur(36.0));
+    assert!(long > 0.0, "no blur at 36 frames");
+    assert!(short > long * 1.5, "9 frames differ from sharp by {short}, 36 frames by {long}");
+}

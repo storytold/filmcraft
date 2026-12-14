@@ -502,15 +502,18 @@ fn a_nest_with_a_blurred_transition_is_marked_for_rendering() {
     assert_eq!(blurred.need, Need::Render);
 }
 
+/// Block Motion and Motion Camera draw a real shutter like the other transitions, so their samples count too. (Block
+/// Motion took four copies at most and Motion Camera blurred each picture once, whatever the shutter.)
 #[test]
-fn a_transition_that_takes_few_blur_samples_is_not_marked_for_them() {
+fn block_motion_and_motion_camera_are_marked_for_their_blur_samples() {
     let seg = |effect, blur| {
         let (p, seq) = with_transition(effect, Some(blur));
-        segment_at(&video_segments(&p, seq), 45).unwrap().cost_ms
+        segment_at(&video_segments(&p, seq), 45).unwrap().clone()
     };
-    // Block Motion takes four samples at most and Motion Camera blurs each picture once, whatever the shutter.
     for effect in ["block_motion", "motion_camera"] {
-        assert_eq!(seg(effect, 50.0), seg(effect, 0.0), "{effect}");
+        let (sharp, blurred) = (seg(effect, 0.0), seg(effect, 50.0));
+        assert!(blurred.cost_ms > sharp.cost_ms, "{effect}: blurred {} ms, sharp {} ms", blurred.cost_ms, sharp.cost_ms);
+        assert_eq!(blurred.need, Need::Render, "{effect}");
     }
 }
 
@@ -578,4 +581,67 @@ fn a_transform_on_a_small_picture_is_measured_at_its_own_size() {
     // 160 degrees over 48 frames, half a frame of shutter: a corner 1100 px out smears 32 px, one 184 px out 5
     let (small, full) = (cost(320, 180), cost(1920, 1080));
     assert!(full > small + 50.0, "full size {full} ms, small {small} ms");
+}
+
+/// One clip of 48 frames with `effect` on it, its Motion Blur at `blur` percent.
+fn with_blurred_fx(effect: &str, blur: f64) -> (Project, ItemId) {
+    let (mut p, _, ocean, seq) = setup();
+    let a = place(&mut p, seq, 0, ocean, 0, 48);
+    add_fx(&mut p, seq, a, effect);
+    let q = p.sequence_mut(seq).unwrap();
+    let (_, it) = q.find_item_mut(a).unwrap();
+    it.effect_mut(effect).unwrap().params.get_mut("motion_blur").unwrap().value = ParamValue::Float(blur);
+    (p, seq)
+}
+
+#[test]
+fn previews_drawn_with_the_copies_of_four_more_blurs_are_not_reused() {
+    // The hashes these segments had while Block Motion, Motion Camera, Move and Camera Shake drew their blur as a
+    // few copies of the picture: a preview file with one of the first four names holds that look.
+    const BLOCK_MOTION_AT_50: &str = "8c1e69a689cb243d5f8f4767b94dec09";
+    const MOTION_CAMERA_AT_50: &str = "71c044f51e4c6c5177006f5b4e162a91";
+    const MOVE_AT_50: &str = "830d347c7738fc2fe8c7eac0cf7b03e3";
+    const CAMERA_SHAKE_AT_50: &str = "38b2c49d51d9fb3305fbed4ec77a8874";
+    const BLOCK_MOTION_AT_0: &str = "215bc960ce7b90249c6a2e4d9cf44708";
+    const MOVE_AT_0: &str = "4de2e5bf9abb36062c2d987312a56384";
+    const CAMERA_SHAKE_AT_0: &str = "6078b3c4bfadd5b56ce132578e89eedb";
+    let hash = |(p, seq): (Project, ItemId), f: i64| by_frame(&video_segments(&p, seq), f);
+    assert_ne!(hash(with_transition("block_motion", Some(50.0)), 45), BLOCK_MOTION_AT_50, "a blurred Block Motion");
+    assert_ne!(hash(with_transition("motion_camera", Some(50.0)), 45), MOTION_CAMERA_AT_50, "a blurred Motion Camera");
+    assert_ne!(hash(with_blurred_fx("move", 50.0), 10), MOVE_AT_50, "a blurred Move");
+    assert_ne!(hash(with_blurred_fx("camera_shake", 50.0), 10), CAMERA_SHAKE_AT_50, "a blurred Camera Shake");
+    assert_eq!(hash(with_transition("block_motion", Some(0.0)), 45), BLOCK_MOTION_AT_0, "a Block Motion without blur draws as before");
+    assert_eq!(hash(with_blurred_fx("move", 0.0), 10), MOVE_AT_0, "a Move without blur draws as before");
+    assert_eq!(hash(with_blurred_fx("camera_shake", 0.0), 10), CAMERA_SHAKE_AT_0, "a Camera Shake without blur draws as before");
+}
+
+#[test]
+fn a_fast_blurred_move_is_marked_for_rendering() {
+    let cost = |blur: f64, pixels: f64| {
+        let (mut p, seq) = with_blurred_fx("move", blur);
+        let it = &mut p.sequence_mut(seq).unwrap().video_tracks[0].items[0];
+        let e = it.effect_mut("move").unwrap();
+        e.params.get_mut("from").unwrap().value = ParamValue::Vec2(filmcraft_geom::Vec2::new(-pixels, 0.0));
+        e.params.get_mut("easing").unwrap().value = ParamValue::Choice(0);
+        segment_at(&video_segments(&p, seq), 10).unwrap().clone()
+    };
+    // 48 frames with half a frame of shutter: 150 pixels of smear, and 2
+    let (fast, slow, off) = (cost(50.0, 14_400.0), cost(50.0, 192.0), cost(0.0, 14_400.0));
+    assert!(fast.cost_ms > off.cost_ms * 5.0, "fast {} ms, no blur {} ms", fast.cost_ms, off.cost_ms);
+    assert_eq!(fast.need, Need::Render);
+    assert_eq!(slow.cost_ms, off.cost_ms, "a slow move takes no more samples than the estimate holds");
+}
+
+#[test]
+fn a_hard_blurred_camera_shake_is_marked_for_its_samples() {
+    let cost = |blur: f64| {
+        let (mut p, seq) = with_blurred_fx("camera_shake", blur);
+        let it = &mut p.sequence_mut(seq).unwrap().video_tracks[0].items[0];
+        let e = it.effect_mut("camera_shake").unwrap();
+        e.params.get_mut("amount").unwrap().value = ParamValue::Float(400.0);
+        e.params.get_mut("frequency").unwrap().value = ParamValue::Float(12.0);
+        segment_at(&video_segments(&p, seq), 10).unwrap().cost_ms
+    };
+    let (blurred, off) = (cost(100.0), cost(0.0));
+    assert!(blurred > off, "blurred {blurred} ms, no blur {off} ms");
 }

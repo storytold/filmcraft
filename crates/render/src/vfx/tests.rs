@@ -2321,3 +2321,66 @@ fn transform_shutter_sees_a_flash_far_shorter_than_a_frame() {
     let nudged = flash("position", [128.0, 128.49, 128.0].map(|x| ParamValue::Vec2(filmcraft_geom::Vec2::new(x, 16.0))));
     assert!(nudged > 0.8, "the same for less than half a pixel: {nudged}");
 }
+
+/// A white column one pixel wide at `x0` on opaque black.
+fn column(w: usize, h: usize, x0: usize) -> Image {
+    let mut img = Image::new(w, h);
+    for (i, px) in img.px.chunks_mut(4).enumerate() {
+        let v = if i % w == x0 { 1.0 } else { 0.0 };
+        px.copy_from_slice(&[v, v, v, 1.0]);
+    }
+    img
+}
+
+/// The lit pixels of row `y`, where the picture's sides do not cut them: (pixels from the first to the last, the
+/// darkest and the mean of those two in from each end). A smear has no dark pixel in it, a row of copies has.
+fn smear(out: &Image, y: usize) -> Option<(usize, f32, f32)> {
+    let lit: Vec<usize> = (0..out.w).filter(|&x| out.get(x, y)[0] > 1e-4).collect();
+    let (first, last) = (*lit.first()?, *lit.last()?);
+    if first == 0 || last + 1 == out.w || last - first < 5 {
+        return None;
+    }
+    let inner: Vec<f32> = (first + 2..=last - 2).map(|x| out.get(x, y)[0]).collect();
+    Some((last - first, inner.iter().copied().fold(f32::INFINITY, f32::min), inner.iter().sum::<f32>() / inner.len() as f32))
+}
+
+#[test]
+fn move_blur_draws_one_smear() {
+    // 768 px over a clip of 24 frames is 32 px a frame: Motion Blur 50, half a frame, smears the column over 16 px.
+    let mut e = inst("move");
+    set(&mut e, "from", ParamValue::Vec2(filmcraft_geom::Vec2::new(-384.0, 0.0)));
+    set(&mut e, "to", ParamValue::Vec2(filmcraft_geom::Vec2::new(384.0, 0.0)));
+    set(&mut e, "easing", ParamValue::Choice(0));
+    setf(&mut e, "motion_blur", 50.0);
+    let env = ClipEnv { w: 256, h: 32, fps: 24.0, secs: 1.0, now: 0.5, key: 1, seq: (256, 32), pic: |_, _, _| [0.0; 3] };
+    let cx = FxCtx { seconds: 0.5, env: Some(&env), ..cx() };
+    let out = run("move", &e, &column(256, 32, 128), &cx);
+    let (length, darkest, mean) = smear(&out, 16).expect("the column stays in the picture");
+    assert!((14..=18).contains(&length), "the smear is {length} px long");
+    assert!(darkest > mean * 0.5, "gaps inside the smear: darkest {darkest}, mean {mean}");
+}
+
+#[test]
+fn camera_shake_blur_draws_one_smear() {
+    // A hard shake goes tens of pixels in one frame: what it covers while the shutter is open is one streak.
+    let mut e = inst("camera_shake");
+    setf(&mut e, "amount", 40.0);
+    setf(&mut e, "rotation", 0.0);
+    setf(&mut e, "zoom", 0.0);
+    setf(&mut e, "frequency", 8.0);
+    setf(&mut e, "motion_blur", 100.0);
+    let img = column(256, 256, 128);
+    let mut longest = 0;
+    for frame in 0..24 {
+        let seconds = f64::from(frame) / 24.0;
+        let cx = FxCtx { t: Tick::from_seconds_f64(seconds), seconds, ..cx() };
+        let Some((length, darkest, mean)) = smear(&run("camera_shake", &e, &img, &cx), 128) else { continue };
+        // a few copies under a pixel apart leave no dark pixel between them
+        if length < 12 {
+            continue;
+        }
+        longest = longest.max(length);
+        assert!(darkest > mean * 0.1, "frame {frame}: gaps inside a smear of {length} px: darkest {darkest}, mean {mean}");
+    }
+    assert!(longest >= 12, "the shake never went far in one shutter: {longest} px at most");
+}

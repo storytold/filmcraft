@@ -1,5 +1,5 @@
 // image = width, height, progress, shader kind (0 Push, 1 Halftone Wipe).
-// style = direction and blur for Push, spacing, radius and half-edge width for Halftone.
+// style = direction, nothing, shutter and sample count for Push; spacing, radius and half-edge width for Halftone.
 struct Params { image: vec4<f32>, style: vec4<f32> }
 @group(0) @binding(0) var a: texture_2d<f32>;
 @group(0) @binding(1) var b: texture_2d<f32>;

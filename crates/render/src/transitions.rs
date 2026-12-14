@@ -171,8 +171,7 @@ pub(crate) fn blur_at(t: &Tx) -> (f32, usize) {
         "slice" => motion::slice_blur(t),
         "earthquake" => grunge::earthquake_blur(t),
         "block_motion" => motion::block_motion_blur(t),
-        // a zoom blur of each picture, not a shutter
-        "motion_camera" => (0.0, 1),
+        "motion_camera" => motion::motion_camera_blur(t),
         _ if t.e.def().is_some_and(|d| d.param("motion_blur").is_some()) => shutter(t, 0.1),
         _ => (0.0, 1),
     }
@@ -784,6 +783,13 @@ pub(crate) fn temporal(x: f32, y: f32, p: f32, shutter: f32, n: usize, f: &(impl
         }
     }
     scale4(acc, 1.0 / n as f32)
+}
+/// The times, in progress, of `n` motion-blur samples spread over `shutter` around `p`: the ones [`temporal`] takes.
+pub(crate) fn sample_times(p: f32, shutter: f32, n: usize) -> Vec<f32> {
+    if n <= 1 || shutter <= 1e-5 {
+        return vec![p];
+    }
+    (0..n).map(|i| (p + (i as f32 / (n - 1) as f32 - 0.5) * shutter).clamp(0.0, 1.0)).collect()
 }
 /// Motion-blur settings from the `motion_blur` param: (shutter in progress units, samples).
 ///
