@@ -31,7 +31,7 @@ fn split(t: &Tx, x: f32, y: f32, d: f32, k: f32) -> [f32; 4] {
     [r[0], c[1], b[2], c[3].max(r[3]).max(b[3])]
 }
 
-pub(super) fn apply(id: &str, t: &Tx) -> Option<Image> {
+pub(super) fn apply(id: &str, t: &Tx, pattern: f32) -> Option<Image> {
     let p = t.p;
     let (w, h) = (t.wf, t.hf);
     let env = bell(p);
@@ -84,11 +84,14 @@ pub(super) fn apply(id: &str, t: &Tx) -> Option<Image> {
         }
         "flicker" => {
             let nf = t.num("flickers").round().clamp(1.0, 40.0);
-            let j = (p * nf * 2.0).floor() as i32;
-            let show_b = hash(j, 3, s) < smoothstep(0.1, 0.9, p);
+            let j = (pattern * nf * 2.0).floor() as i32;
+            let show_b = hash(j, 3, s) < smoothstep(0.1, 0.9, pattern);
             let gain = 1.0 + (hash(j, 5, s) - 0.5) * 1.2 * env;
+            // Ease the other shot out at the ends even inside a long hold.
+            let other = (1.0 - t.frac("blend").clamp(0.0, 1.0)) * smoothstep(0.0, 0.1, p.min(1.0 - p));
             paint(t.w, t.h, |x, y| {
                 let c = if show_b { t.pb(x, y) } else { t.pa(x, y) };
+                let c = if other == 0.0 { c } else { mix(c, if show_b { t.pa(x, y) } else { t.pb(x, y) }, other) };
                 [c[0] * gain, c[1] * gain, c[2] * gain, c[3]]
             })
         }
@@ -125,7 +128,10 @@ pub(super) fn apply(id: &str, t: &Tx) -> Option<Image> {
         }
         "glitch" => {
             let amt = t.frac("amount");
-            let frame = (p * 24.0).floor() as u32;
+            // The original edit has 24 pattern intervals. Scale only the
+            // pattern clock so source motion and the damage envelope stay live.
+            let interval = t.frac("pattern_interval").clamp(0.25, 4.0);
+            let frame = (p * 24.0 / interval).floor() as u32;
             paint(t.w, t.h, |x, y| {
                 let band_h = h / (6.0 + 18.0 * hash(frame as i32, 0, s));
                 let band = (y / band_h.max(1.0)).floor() as i32;
