@@ -36,9 +36,9 @@ pub struct SeqWord {
     /// The track item it is heard through, and the media item whose transcript holds the word
     /// (for a clip of a subclip, the subclip's media item).
     pub clip: ClipId,
+    pub item: ItemId,
     /// The sequence time that track item covers.
     pub clip_range: TimeRange,
-    pub item: ItemId,
     /// Index of the word in that media item's transcript.
     pub index: usize,
     /// Audio track index (0 = A1).

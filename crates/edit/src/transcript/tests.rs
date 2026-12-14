@@ -519,6 +519,7 @@ fn indexed_word_lookup_bounds_work_after_a_long_transcript() {
                 start: Tick(start),
                 end: Tick(start + 2),
                 clip: ClipId(1),
+                clip_range: TimeRange::from_bounds(Tick::ZERO, Tick(4 * WORDS as i64 + 200)),
                 item: MEDIA,
                 index,
                 track: 0,
