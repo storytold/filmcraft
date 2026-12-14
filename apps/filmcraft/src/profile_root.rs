@@ -3,7 +3,7 @@
 use std::ffi::OsString;
 use std::path::PathBuf;
 
-use craft_nightly::AppProfileSpec;
+use craft::nightly::AppProfileSpec;
 
 pub const APP_ID: &str = "filmcraft";
 pub const DISPLAY_NAME: &str = "FilmCraft";
@@ -105,7 +105,7 @@ mod tests {
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicU64, Ordering};
 
-    use craft_nightly::{ProfileError, validate_and_prepare_root};
+    use craft::nightly::{ProfileError, validate_and_prepare_root};
 
     use super::{
         APP_ID, DISPLAY_NAME, FOLDER_ONLY_ENTRIES, FORBIDDEN_ENV_VARS, PORTABLE_MARKERS, STABLE_DIR_NAMES, app_profile_spec_with_env, extra_forbidden_roots,
@@ -141,8 +141,8 @@ mod tests {
         let tmp = TempDir::new();
         let root = tmp.root.join("not-a-directory");
         std::fs::write(&root, b"an ordinary file").unwrap();
-        let argv = craft_nightly::launch_arguments(&root, &[]);
-        let result = crate::launch_profile::prepare_launch(craft_nightly::BuildFlavor::NightlyV1, argv);
+        let argv = craft::nightly::launch_arguments(&root, &[]);
+        let result = crate::launch_profile::prepare_launch(craft::nightly::BuildFlavor::NightlyV1, argv);
         assert!(matches!(result, Err(ProfileError::NotADirectory(_))));
         assert_eq!(std::fs::read(&root).unwrap(), b"an ordinary file");
     }

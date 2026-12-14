@@ -1,8 +1,9 @@
 # filmcraft-interchange
 
 Timeline interchange for FilmCraft: CMX 3600 EDL, Final Cut Pro 7 XML (xmeml), FCPXML,
-OpenTimelineIO, AAF and OMF import and export, plus Avid ALE. Layer L2: no file I/O; media
-references are strings and audio essence is supplied by the caller (the engine).
+OpenTimelineIO, AAF and OMF import and export, plus Avid ALE, and Premiere Pro project (`.prproj`)
+import through craft-libs' `craft-prproj`. Layer L2: no file I/O; media references are strings and
+audio essence is supplied by the caller (the engine).
 
 ## Specifications
 
@@ -23,7 +24,8 @@ read off files it exports, never from the application itself.
 | WAVE / AIFF | Microsoft RIFF WAVE; Apple AIFF 1.3 | — | embedded and separate audio files |
 | FCPXML | Apple [FCPXML Document Type Definition](https://developer.apple.com/documentation/professional-video-applications/document-type-definition) | 1.10 (2021) | standalone `video` asset references, source selection and clip timing |
 
-The other formats' editions are listed in the module docs (`edl`, `fcp7`, `fcpxml`, `otio`, `ale`).
+Final Cut Pro 7 XML (`xmeml` versions 4 and 5) is read and written by `craft_timeline::fcp7`.
+The other formats' editions are listed in the module docs (`edl`, `fcpxml`, `otio`, `ale`).
 
 **Invariant — Unicode media URLs:** file URL prefix probes must not panic when their byte boundary
 falls inside a UTF-8 character. Timeline importers use the shared converter; `tests/it/file_urls.rs`

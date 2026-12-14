@@ -1,3 +1,4 @@
+@id	language.name	Русский
 # Russian (ru) catalog. Columns separated by TAB: context <TAB> source <TAB> translation
 # Empty context is a plain UI string. Escapes: \n, \t, \\; preserve placeholders and trailing …
 # Full interface coverage: every string of the reference catalog is translated into Russian with
@@ -561,6 +562,7 @@
 	Create a caption track or import a caption file.	Создание дорожки субтитров или импорт файла субтитров.
 	Create new caption track	Создать новую дорожку субтитров
 	Import captions file…	Импортировать файл субтитров…
+	Import Captions…	Импортировать файл субтитров…
 	New {format} track	Новая дорожка {format}
 	Add caption at playhead	Добавить субтитр в позиции курсора
 	Split caption at playhead	Разделить субтитр в позиции курсора
@@ -710,6 +712,7 @@
 	Camera Angle Metadata	Метаданные угла камеры
 	Move source clips to Processed Clips bin	Перемещать исходные клипы в корзину Processed Clips
 	Synchronized {n} clip group(s)	Синхронизировано групп клипов: {n}
+	Synchronized {n} clip group(s). {skipped} clip(s) left in place because their audio did not match.	Синхронизировано групп клипов: {n}. Оставлено на месте клипов, чьё аудио не совпало: {skipped}.
 	Merged clip created	Объединённый клип создан
 	Multi-camera source sequence with {n} camera(s)	Мультикамерная последовательность источника, камер: {n}
 	No multi-camera clip at the playhead	В позиции курсора воспроизведения нет мультикамерного клипа
@@ -3740,9 +3743,25 @@
 	H.264 High 10 Intra	H.264 High 10 Intra
 	H.264 High 10 (10-bit 4:2:0) at the sequence's size, constant quality CRF 16, AAC 320 kbps; a 10-bit master	H.264 High 10 (10 бит 4:2:0) в размере последовательности, постоянное качество CRF 16, AAC 320 кбит/с; 10-битный мастер
 	H.264 High 10 Intra (10-bit 4:2:0, every frame a keyframe), CRF 12, AAC 320 kbps; an edit-friendly intermediate	H.264 High 10 Intra (10 бит 4:2:0, каждый кадр ключевой), CRF 12, AAC 320 кбит/с; промежуточный файл, удобный для монтажа
+
+# Advanced Rate Control (CQP, multipass, AQ, lookahead)
+	CQP (constant quantizer)	CQP (постоянный квантователь)
+	Quantizer (QP)	Квантователь (QP)
+	Multipass	Многопроходный режим
+	Spatial AQ	Пространственное AQ
+	Lookahead	Lookahead
+	Enable hardware two-pass / multipass rate control	Включить аппаратный двухпроходный / многопроходный контроль битрейта
+	Enable spatial adaptive quantization	Включить пространственную адаптивную квантизацию
+	Enable lookahead frame analysis	Включить анализ кадров lookahead
 	List Color Grading Presets	Список пресетов грейдинга
 	Apply Color Grading Preset	Применить пресет грейдинга
 	Color Grading Preset Thumbnails	Миниатюры пресетов грейдинга
 	Toggle Color Grading Section	Переключить раздел грейдинга
 	Color Grading Section	Раздел грейдинга
 	Read Video Scopes	Считать данные видеоскопов
+
+# Export: AV1 presets
+	AV1 1080p Full HD	AV1 1080p Full HD
+	AV1 2160p 4K Ultra HD	AV1 2160p 4K Ultra HD
+	AV1 1920×1080, VBR 1 pass, 14 Mbps target, AAC 320 kbps	AV1 1920×1080, VBR 1 проход, целевой 14 Мбит/с, AAC 320 кбит/с
+	AV1 3840×2160, VBR 1 pass, 35 Mbps target, AAC 320 kbps	AV1 3840×2160, VBR 1 проход, целевой 35 Мбит/с, AAC 320 кбит/с

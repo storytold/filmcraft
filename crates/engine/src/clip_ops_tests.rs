@@ -317,6 +317,94 @@ fn duplicate_lands_in_the_bin_of_its_source() {
 }
 
 #[test]
+fn duplicate_copies_an_items_metadata_and_split_marks_but_not_its_freeform_card() {
+    use crate::project_panel::{ARRANGEMENT_PREFIX, FREEFORM_POS, FREEFORM_STACK, is_freeform_key};
+    let mut s = demo();
+    let ocean = item_named(&s, "Ocean_Sunset.mp4");
+    s.execute("metadata.set", json!({"item": ocean.0, "fields": {"Tape Name": "A001", "Scene": "12", "Take": "3", "Lens": "35mm"}})).unwrap();
+    s.execute("edit.label", json!({"items": [ocean.0], "label": "#12ABCD"})).unwrap();
+    let source = std::sync::Arc::make_mut(&mut s.project).item_mut(ocean).unwrap();
+    source.metadata.insert(crate::keyboard::POSTER_FRAME_KEY.into(), TICKS_PER_SECOND.to_string());
+    source.metadata.insert(FREEFORM_POS.into(), "40,40".into());
+    source.metadata.insert(FREEFORM_STACK.into(), ocean.0.to_string());
+    source.metadata.insert(format!("{ARRANGEMENT_PREFIX}Selects"), "80,80".into());
+    source.split.audio_in = Some(Tick(TICKS_PER_SECOND));
+    let before = source.clone();
+
+    s.execute("project.select", json!({"items": [ocean.0]})).unwrap();
+    let copy = ItemId(s.execute("edit.duplicate", json!({})).unwrap()["items"][0].as_u64().unwrap());
+    let dup = s.project.item(copy).unwrap().clone();
+    assert_eq!(s.project.item(ocean), Some(&before), "the source is untouched");
+
+    let mut logged = before.metadata.clone();
+    logged.retain(|k, _| !is_freeform_key(k));
+    assert!(logged.len() < before.metadata.len(), "the source has a Freeform card");
+    assert_eq!(dup.metadata, logged, "log, custom and poster frame fields go with the copy; its Freeform card is its own");
+    assert!(!dup.split.is_empty() && dup.split == before.split, "split marks go with the copy");
+    assert_ne!(dup.id, before.id);
+    assert!(dup.created > before.created, "the copy is created after its source");
+    assert_eq!(dup.name, format!("{} Copy", before.name));
+    // whatever else an item carries (label, colour, content, a field added later) goes with the copy too
+    let unchanged =
+        filmcraft_project::ProjectItem { id: before.id, created: before.created, name: before.name.clone(), metadata: before.metadata.clone(), ..dup };
+    assert_eq!(unchanged, before, "the copy differs from its source only in its id, creation order, name and Freeform card");
+
+    s.execute("edit.undo", json!({})).unwrap();
+    assert!(s.project.item(copy).is_none(), "one undo step removes the copy");
+    assert_eq!(s.project.item(ocean), Some(&before));
+}
+
+#[test]
+fn a_duplicates_edl_events_carry_its_tape_name_as_their_reel() {
+    let mut s = demo();
+    let r = s.execute("file.newOfflineFile", json!({"fileName": "A001_C003.mov", "tapeName": "A001", "seconds": 4.0, "audio": false})).unwrap();
+    let source = ItemId(r["item"].as_u64().unwrap());
+    s.execute("project.select", json!({"items": [source.0]})).unwrap();
+    let copy = ItemId(s.execute("edit.duplicate", json!({})).unwrap()["items"][0].as_u64().unwrap());
+    // an EDL holds one video track, so the copy gets a sequence of its own
+    s.execute("file.newSequenceFromClip", json!({"items": [copy.0]})).unwrap();
+    let dir = tmp_dir("duplicate-edl-reel");
+    let path = dir.join("cut.edl");
+    s.execute("file.exportEdl", json!({"path": path.to_string_lossy()})).unwrap();
+    let edl = std::fs::read_to_string(&path).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+
+    // the reel is the second word of the event line above the copy's clip name comment
+    let lines: Vec<&str> = edl.lines().collect();
+    let name = &s.project.item(copy).unwrap().name;
+    let comment = lines.iter().position(|l| l.ends_with(&format!("FROM CLIP NAME: {name}"))).unwrap_or_else(|| panic!("no event of the copy:\n{edl}"));
+    let event = lines[..comment].iter().rev().find(|l| l.split_whitespace().next().is_some_and(|n| n.bytes().all(|b| b.is_ascii_digit()))).unwrap();
+    let tape = &s.project.item(source).unwrap().metadata["Tape Name"];
+    assert_eq!(event.split_whitespace().nth(1), Some(tape.as_str()), "the copy's reel is its source's Tape Name:\n{edl}");
+}
+
+#[test]
+fn a_selection_left_from_a_closed_sequence_copy_never_clears_a_clip_from_the_original() {
+    // both copy the active sequence into a new item and leave the copy open
+    let duplicate = |s: &mut Session| {
+        s.execute("project.select", json!({"items": [s.state.active_sequence.unwrap().0]})).unwrap();
+        let copy = s.execute("edit.duplicate", json!({})).unwrap()["items"][0].as_u64().unwrap();
+        s.execute("sequence.open", json!({"item": copy})).unwrap();
+        ItemId(copy)
+    };
+    let simplify = |s: &mut Session| ItemId(s.execute("sequence.simplify", json!({})).unwrap()["sequence"].as_u64().unwrap());
+    for (name, make_copy) in [("Duplicate", &duplicate as &dyn Fn(&mut Session) -> ItemId), ("Simplify Sequence", &simplify)] {
+        let mut s = demo();
+        let original = s.state.active_sequence.unwrap();
+        let copy = make_copy(&mut s);
+        assert_eq!(s.state.active_sequence, Some(copy), "{name}: the copy is open");
+        let clip = s.active_sequence().unwrap().video_tracks[0].items[0].id;
+        s.state.selection = vec![clip];
+        s.execute("sequence.close", json!({"item": copy.0})).unwrap();
+        assert_eq!(s.state.active_sequence, Some(original), "{name}: closing the copy goes back to the original");
+
+        let before = s.project.sequence(original).unwrap().clone();
+        let _ = s.execute("edit.clear", json!({}));
+        assert_eq!(s.project.sequence(original), Some(&before), "{name}: Clear acted on the original through a clip of the copy");
+    }
+}
+
+#[test]
 fn consolidate_keeps_counting_leaders_with_distinct_source_rates() {
     let mut s = Session::default();
     s.execute("file.newProject", json!({"name": "Leader rates"})).unwrap();
@@ -442,6 +530,24 @@ fn make_and_edit_subclips() {
     let r = s.execute("clip.makeSubclip", json!({"name": "Shot 2", "restrictTrims": false})).unwrap();
     let ItemKind::Subclip { parent, range, .. } = s.project.item(ItemId(r["item"].as_u64().unwrap())).unwrap().kind.clone() else { panic!() };
     assert_eq!((parent, range.start, range.end()), (tl.item, tl.source_in, tl.source_out()));
+}
+
+/// Convert to Master on a subclip of a subclip turns it into a master clip of the media its chain
+/// ends in: the same frames, picture and marks as converting where the chain starts.
+#[test]
+fn converting_a_subclip_of_a_subclip_to_master_gives_a_master_clip_of_its_media() {
+    let (mut s, media, _direct, nested) = crate::media_test_util::subclip_chain(10, 90);
+    let range = match s.project.item(nested).unwrap().kind.clone() {
+        ItemKind::Subclip { range, .. } => range,
+        _ => panic!("the fixture makes a subclip"),
+    };
+    s.execute("clip.editSubclip", json!({"item": nested.0, "convertToMaster": true})).unwrap();
+    let it = s.project.item(nested).unwrap();
+    let m = it.as_media().expect("now a master clip of the media the chain ends in");
+    let fd = s.project.item_rate(media).frame_duration();
+    assert_eq!((m.mark_in, m.mark_out), (Some(range.start), Some(range.end() - fd)));
+    assert_eq!(m.frame_rate(), s.project.item_rate(media), "the media's own frames");
+    assert_eq!(s.project.source_size(nested), s.project.source_size(media), "the media's own picture");
 }
 
 #[test]
@@ -591,6 +697,31 @@ fn frame_hold_options_add_frame_hold_and_hold_segment() {
     s.execute("playhead.set", json!({"seconds": 999.0})).unwrap();
     s.state.selection.clear();
     assert!(s.execute("clip.insertFrameHoldSegment", json!({})).is_err(), "no clip under the playhead");
+}
+
+/// With Ripple Sequence Markers on, Insert Frame Hold Segment moves the markers at and after the
+/// playhead by the segment's length, like every other insert; a marker before it stays.
+#[test]
+fn insert_frame_hold_segment_ripples_sequence_markers() {
+    let mut s = demo();
+    s.state.ripple_sequence_markers = true;
+    let rate = s.sequence_rate();
+    let c = v1(&s)[0].clone();
+    let t = c.start + rate.tick_of(12);
+    let marks = [("before", t - rate.tick_of(1)), ("at", t), ("later", t + rate.tick_of(5))];
+    for (name, at) in marks {
+        s.execute("markers.add", json!({"time": at.0, "name": name})).unwrap();
+    }
+    s.execute("playhead.set", json!({"time": t.0})).unwrap();
+    select(&mut s, &[c.id.0]);
+    let r = s.execute("clip.insertFrameHoldSegment", json!({})).unwrap();
+    let len = clip(&s, r["clip"].as_u64().unwrap()).duration;
+    let q = s.active_sequence().unwrap();
+    for (name, was) in marks {
+        let now = q.markers.iter().find(|m| m.name == name).map(|m| m.start);
+        let want = if was < t { was } else { was + len };
+        assert_eq!(now, Some(want), "marker {name} keeps its place on the material");
+    }
 }
 
 #[test]
@@ -1345,7 +1476,8 @@ fn document_epoch_changes_with_the_project_not_with_edits() {
     s.execute("file.newBin", serde_json::json!({"name": "B"})).unwrap();
     assert_eq!(g(&s), last, "an edit");
     for (cmd, p) in [
-        ("file.openDemoProject", serde_json::json!({})),
+        // the bin above is an unsaved change, with nowhere to keep a copy
+        ("file.openDemoProject", serde_json::json!({"force": true})),
         ("file.newProject", serde_json::json!({"name": "N"})),
         ("file.closeProject", serde_json::json!({"force": true})),
     ] {
@@ -1470,4 +1602,22 @@ fn rename_takes_several_clips() {
     // the same name again changes nothing and records nothing
     s.execute("clip.rename", json!({"clips": ids, "name": "Both"})).unwrap();
     assert_eq!(s.history.undo.len(), undo);
+}
+
+/// Insert Frame Hold Segment's `seconds` sets the segment's length; with no `time` the segment
+/// still goes at the playhead. The time parser also reads `seconds` as a time, which put a 1 s
+/// segment at 0:00:01 instead.
+#[test]
+fn insert_frame_hold_segment_seconds_is_a_length_not_a_time() {
+    let mut s = demo();
+    let rate = s.sequence_rate();
+    let c = v1(&s)[0].clone();
+    let t = c.start + rate.tick_of(12);
+    assert_ne!(t, Tick(TICKS_PER_SECOND), "the playhead is not where `seconds` would put it");
+    s.execute("playhead.set", json!({"time": t.0})).unwrap();
+    select(&mut s, &[c.id.0]);
+    let r = s.execute("clip.insertFrameHoldSegment", json!({"seconds": 1.0})).unwrap();
+    let seg = clip(&s, r["clip"].as_u64().unwrap());
+    assert_eq!(seg.start, t, "the segment starts at the playhead");
+    assert_eq!(seg.duration, rate.snap_nearest(Tick(TICKS_PER_SECOND)), "and lasts the `seconds` asked for");
 }

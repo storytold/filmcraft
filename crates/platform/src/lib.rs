@@ -7,7 +7,7 @@
 //! Windows; NVDEC ([`nvdec`], NVIDIA's driver) and VA-API ([`vaapi`]) on Linux for H.264 and HEVC; on other systems (and on
 //! Linux with neither) registration does nothing and reports [`Availability::Unavailable`]. It also registers a
 //! hardware H.264 encoder factory (`filmcraft_export::register_encoder`) that only acts when an
-//! export asks for it (`ExportSettings::hardware_encoding` = `Auto`), see [`hardware_encode`]; on
+//! export asks for it (`ExportSettings::hardware_encoding` = `Auto`), see `hardware_encode`; on
 //! macOS and on Windows (NVENC, [`nvenc`]) it also makes the H.265 export format available, and on Windows
 //! (Main 10) lets HDR sequences export as HDR H.265.
 //!
@@ -36,13 +36,13 @@ pub mod amf;
 mod annexb;
 #[cfg_attr(not(any(target_os = "windows", target_os = "linux")), allow(dead_code))]
 mod biplanar;
-pub mod cursor;
 pub mod display_color;
 #[cfg(target_os = "macos")]
 pub mod hardware_encode;
 pub mod hybrid;
 #[cfg(target_os = "windows")]
 pub mod media_foundation;
+pub mod memory;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub mod nvdec;
 #[cfg(any(target_os = "windows", all(target_os = "linux", target_pointer_width = "64")))]
@@ -60,6 +60,7 @@ pub mod videotoolbox;
 pub mod videotoolbox_encode;
 
 pub use hybrid::HybridDecoder;
+pub use memory::total_physical_memory;
 
 /// What [`register`] made available.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -70,10 +71,20 @@ pub enum Availability {
     Unavailable(&'static str),
 }
 
-/// Register the platform's hardware video decoders (call once at startup; repeated calls are
-/// harmless). Streams they do not take, and every stream while hardware decoding is Off, keep
-/// using FilmCraft's own decoders.
+/// Register the platform's hardware video decoders and scale the default GOP frame budget
+/// with physical RAM (call once at startup; repeated calls are harmless). Streams they do not
+/// take, and every stream while hardware decoding is Off, keep using FilmCraft's own decoders.
 pub fn register() -> Availability {
+    static MEM_BUDGET_INIT: std::sync::Once = std::sync::Once::new();
+    MEM_BUDGET_INIT.call_once(|| {
+        if let Some(total_bytes) = memory::total_physical_memory() {
+            let budget = memory::default_frame_budget_for_ram(total_bytes);
+            let gib = total_bytes as f64 / (1024.0 * 1024.0 * 1024.0);
+            log::info!("System RAM: {:.1} GiB, configured GOP frame budget: {} MB", gib, budget >> 20);
+            filmcraft_codecs::set_frame_budget(budget);
+        }
+    });
+
     #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
     {
         filmcraft_export::register_encoder(nvenc::export::factory);
@@ -104,8 +115,13 @@ pub fn register() -> Availability {
         // HDR sequences export as HEVC Main 10 (PQ / HLG) only where an encoder has a 10-bit encoder
         filmcraft_export::register_hdr_probe(filmcraft_export::Format::Hevc, nvenc::hevc_hdr_available);
         filmcraft_export::register_hdr_probe(filmcraft_export::Format::Hevc, amf::hevc_hdr_available);
+        filmcraft_export::register_format_probe(filmcraft_export::Format::Av1, nvenc::av1_available);
+        filmcraft_export::register_hdr_probe(filmcraft_export::Format::Av1, nvenc::av1_hdr_available);
+        filmcraft_export::register_cqp_probe(filmcraft_export::Format::H264, nvenc::available);
+        filmcraft_export::register_cqp_probe(filmcraft_export::Format::Hevc, nvenc::hevc_available);
         nvenc::warm_hevc_probe();
         amf::warm_hevc_probe();
+        nvenc::warm_av1_probe();
     }
     #[cfg(target_os = "windows")]
     {
@@ -150,6 +166,23 @@ pub fn register() -> Availability {
                 available = Availability::Available("NVDEC");
             }
             Err(why) => log::info!("no NVDEC hardware decoding: {why}"),
+        }
+        // NVENC's H.264 encoder factory is already registered above for 64-bit Linux; what is missing is
+        // H.265. The format is available where a small HEVC session opens, and HDR sequences export
+        // as HEVC Main 10 (PQ / HLG) only where NVENC has a 10-bit encoder; elsewhere they are
+        // tone-mapped to SDR, as on macOS.
+        //
+        // The probe is deliberately **not** warmed here, as it is on Windows. Warming starts a
+        // thread that opens a hardware session, and the CLI is short-lived: a fast export finishes
+        // and the process exits while the probe is still inside the driver, whose exit handler then
+        // waits on a join that the probe cannot reach because it is on a driver mutex. Measured by
+        // @tydude001 on Linux with an NVIDIA GPU, `filmcraft-cli --test cli` hung in 21 of 45 runs
+        // with the thread started and in 0 of 45 without it. Whoever answers that properly should
+        // join the probe before shutdown rather than not starting it.
+        #[cfg(target_pointer_width = "64")]
+        {
+            filmcraft_export::register_format_probe(filmcraft_export::Format::Hevc, nvenc::hevc_available);
+            filmcraft_export::register_hdr_probe(filmcraft_export::Format::Hevc, nvenc::hevc_hdr_available);
         }
         available
     }
