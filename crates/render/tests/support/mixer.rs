@@ -65,6 +65,7 @@ impl Rig {
                 }],
                 container: "test".into(),
                 start_timecode: None,
+                drop_frame_timecode: false,
                 file_size: None,
             };
             let id = p.add_item(
@@ -79,7 +80,9 @@ impl Rig {
                     markers: vec![],
                     offline: false,
                     proxy: None,
+                    proxy_made_from: None,
                     identity: None,
+                    last_read: None,
                 })),
                 None,
             );

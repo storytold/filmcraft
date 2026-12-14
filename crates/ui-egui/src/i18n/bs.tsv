@@ -735,6 +735,7 @@
 	Camera Angle Metadata	Metapodaci ugla kamere
 	Move source clips to Processed Clips bin	Premjesti izvorne klipove u korpu Obrađeni klipovi
 	Synchronized {n} clip group(s)	Sinhronizovano grupa klipova: {n}
+	Synchronized {n} clip group(s). {skipped} clip(s) left in place because their audio did not match.	Sinhronizovano grupa klipova: {n}. Klipova ostavljenih na mjestu jer im se zvuk nije podudarao: {skipped}.
 	Merged clip created	Spojeni klip je kreiran
 	Multi-camera source sequence with {n} camera(s)	Izvorna sekvenca s više kamera s kamerama: {n}
 	No multi-camera clip at the playhead	Nema klipa s više kamera na glavi za reprodukciju

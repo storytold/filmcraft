@@ -1,3 +1,5 @@
+use std::borrow::Cow;
+
 use super::HexColor;
 use super::ScriptDocument;
 use super::label::Label;
@@ -74,10 +76,22 @@ pub struct MediaClip {
     pub offline: bool,
     /// Proxy media, if attached.
     pub proxy: Option<MediaRef>,
+    /// The original the proxy was made from ([`Self::attach_proxy`]): the item's record of its
+    /// original ([`Self::original`]) when the proxy was attached by hand, what a proxy job's own
+    /// copy of the file read when a job made it. None for proxies attached by older builds, which
+    /// are never stale.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proxy_made_from: Option<FileRecord>,
     /// Size and content fingerprint of the file when it was imported (or last linked); relinking
     /// checks a candidate against it. None for generators and projects from older builds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub identity: Option<MediaIdentity>,
+    /// The item's record of its original: the last read FilmCraft made of its file, whole (at
+    /// import, a relink, the media watcher reading a changed file again, and, for an item with a
+    /// proxy, opening the project where its record no longer describes the file). None for
+    /// generators, and for projects from older builds until a read of this build.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_read: Option<FileRecord>,
 }
 
 /// What a media file looked like when it was linked: its size plus a fast content fingerprint
@@ -87,18 +101,111 @@ pub struct MediaClip {
 pub struct MediaIdentity {
     pub size: u64,
     /// Hex-encoded in JSON (`"9f3c…"`), so the value survives JavaScript readers.
-    #[serde(with = "hex_u64")]
+    #[serde(with = "hex")]
     pub fingerprint: u64,
 }
 
-mod hex_u64 {
-    use serde::{Deserialize, Deserializer, Serializer};
-    pub fn serialize<S: Serializer>(v: &u64, s: S) -> Result<S::Ok, S::Error> {
-        s.serialize_str(&format!("{v:016x}"))
+/// A file's size and modification time. Two looks at one file with the same stamp saw the same
+/// bytes, as far as anything short of reading all of them can tell: the media watcher reads a file
+/// again when its stamp moves.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct FileStamp {
+    pub size: u64,
+    /// Nanoseconds from 1970, negative before it: every time a file system can hold, so no two
+    /// times read as one, and none as no time at all. Hex-encoded in JSON, as
+    /// [`MediaIdentity::fingerprint`] is.
+    #[serde(with = "hex")]
+    pub modified: i128,
+}
+
+impl FileStamp {
+    /// The stamp of a file of `size` bytes last modified at `modified`.
+    pub fn new(size: u64, modified: std::time::SystemTime) -> Self {
+        // u64 seconds times 10⁹ stays far inside i128, so neither side overflows or rounds
+        let nanos = |d: std::time::Duration| i128::from(d.as_secs()) * 1_000_000_000 + i128::from(d.subsec_nanos());
+        let modified = match modified.duration_since(std::time::UNIX_EPOCH) {
+            Ok(after) => nanos(after),
+            Err(before) => -nanos(before.duration()),
+        };
+        Self { size, modified }
     }
-    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<u64, D::Error> {
+}
+
+/// What one read of a media file found: which file it was, its stamp and its identity, all three
+/// from that read. A part the read couldn't take is unknown, never one kept from another read. An
+/// item's record of its original ([`MediaClip::last_read`]) and the original its proxy was made
+/// from ([`MediaClip::proxy_made_from`]) are each one, and the proxy is current only when the
+/// first proves the second ([`Self::describes`]).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileRecord {
+    /// The file the read opened: the path to its final file, symbolic links resolved, where the
+    /// host has that spelling, else the path as opened. Opening a project reads a file anew when
+    /// its item's path no longer reaches this file.
+    pub file: String,
+    /// Its stamp; None where the host keeps no modification time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stamp: Option<FileStamp>,
+    /// Its identity; None where the read couldn't take one (the bytes were still loading, or the
+    /// file wouldn't open).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub identity: Option<MediaIdentity>,
+}
+
+impl FileRecord {
+    /// Whether the two records prove that `now` holds the bytes this record describes: both
+    /// identities are known and equal, and so are both stamps where both are known, wherever the
+    /// two files are. Anything short of that is no proof:
+    /// - **another identity**, whatever the stamps say (another file may have the same size and
+    ///   time);
+    /// - **another stamp**, whatever the identities say: an identity reads only the first and last
+    ///   MiB, so a file written over in the middle keeps it, and a copy, a hard link or a moved
+    ///   file carries that edit along under another name;
+    /// - **an identity unknown** on either side.
+    ///
+    /// So a copy that didn't keep its modification time (`cp` without `-p`) is no proof either. The
+    /// file's name plays no part: a link or a move changes it, not the bytes.
+    pub fn describes(&self, now: &FileRecord) -> bool {
+        let same_identity = matches!((self.identity, now.identity), (Some(then), Some(now)) if then == now);
+        let written_over = matches!((self.stamp, now.stamp), (Some(then), Some(now)) if then != now);
+        same_identity && !written_over
+    }
+}
+
+/// Integers as hex strings in JSON, at least 16 digits, with a `-` before a negative one's
+/// magnitude: a value that fits a `u64` reads the same whichever type wrote it.
+mod hex {
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    pub trait Hex: Sized {
+        fn to_hex(&self) -> String;
+        fn from_hex(s: &str) -> Result<Self, std::num::ParseIntError>;
+    }
+
+    impl Hex for u64 {
+        fn to_hex(&self) -> String {
+            format!("{self:016x}")
+        }
+        fn from_hex(s: &str) -> Result<Self, std::num::ParseIntError> {
+            Self::from_str_radix(s, 16)
+        }
+    }
+
+    impl Hex for i128 {
+        fn to_hex(&self) -> String {
+            let sign = if *self < 0 { "-" } else { "" };
+            format!("{sign}{:016x}", self.unsigned_abs())
+        }
+        fn from_hex(s: &str) -> Result<Self, std::num::ParseIntError> {
+            Self::from_str_radix(s, 16)
+        }
+    }
+
+    pub fn serialize<T: Hex, S: Serializer>(v: &T, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(&v.to_hex())
+    }
+    pub fn deserialize<'de, T: Hex, D: Deserializer<'de>>(d: D) -> Result<T, D::Error> {
         let s = String::deserialize(d)?;
-        u64::from_str_radix(&s, 16).map_err(serde::de::Error::custom)
+        T::from_hex(&s).map_err(serde::de::Error::custom)
     }
 }
 
@@ -115,6 +222,36 @@ impl MediaClip {
     pub fn duration(&self) -> Tick {
         self.info.duration
     }
+    /// The item's record of its original: its last read ([`Self::last_read`]). Before any read of
+    /// this build reached it (its file missing since an older build saved the project), what the
+    /// project saved of the file instead: the path the item names and the identity import or a
+    /// link took, its stamp unknown. None for an item that names no file.
+    pub fn original(&self) -> Option<Cow<'_, FileRecord>> {
+        if let Some(read) = &self.last_read {
+            return Some(Cow::Borrowed(read));
+        }
+        let MediaRef::File { path } = &self.media else { return None };
+        Some(Cow::Owned(FileRecord { file: path.clone(), stamp: None, identity: self.identity }))
+    }
+    /// Whether the attached proxy is stale: the records don't prove it was made from the file the
+    /// item records now ([`FileRecord::describes`]), so its pictures may not be the ones export
+    /// renders. Decided from the project alone; nothing is read. A proxy attached by an older
+    /// build records nothing it was made from, and is never stale: it plays as it did in the build
+    /// that attached it.
+    pub fn proxy_is_stale(&self) -> bool {
+        let (Some(_), Some(origin)) = (&self.proxy, &self.proxy_made_from) else { return false };
+        !self.original().is_some_and(|now| origin.describes(&now))
+    }
+    /// Attach `proxy`, made from `origin` (None: not known).
+    pub fn attach_proxy(&mut self, proxy: MediaRef, origin: Option<FileRecord>) {
+        self.proxy = Some(proxy);
+        self.proxy_made_from = origin;
+    }
+    /// Detach the proxy (returned), and forget what it was made from.
+    pub fn detach_proxy(&mut self) -> Option<MediaRef> {
+        self.proxy_made_from = None;
+        self.proxy.take()
+    }
     /// The file's own timecode at its first frame, as a time at [`MediaClip::frame_rate`]: what a
     /// media time adds to read as the file's timecode. Zero for a file without one.
     pub fn timecode_start(&self) -> Tick {
@@ -123,7 +260,7 @@ impl MediaClip {
     /// What the clip's media shows and plays depends on of the clip ([`MediaContent`]). Every
     /// field is named, so a new one has to be put in or left out here.
     pub fn content(&self) -> MediaContent<'_> {
-        let MediaClip { media, info, interpret, mark_in: _, mark_out: _, markers: _, offline, proxy: _, identity } = self;
+        let MediaClip { media, info, interpret, mark_in: _, mark_out: _, markers: _, offline, proxy: _, proxy_made_from: _, identity, last_read: _ } = self;
         MediaContent { media, info, interpret, offline: *offline, identity: identity.as_ref() }
     }
 }

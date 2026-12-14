@@ -100,6 +100,7 @@ fn apply_one(app: &mut FilmcraftApp, ctx: &egui::Context, edit: &TimelineEdit) {
         TimelineEdit::Select { change, unlinked, .. } => select(app, change, *unlinked),
         TimelineEdit::ContextMenu { .. } | TimelineEdit::RulerMenu { .. } | TimelineEdit::MarkerMenu { .. } => super::menus::request(app, edit),
         TimelineEdit::OpenClip(clip) => open_clip(app, *clip),
+        TimelineEdit::OpenEditPoint(point) => open_clip(app, point.clip),
         TimelineEdit::MasterVolume(event) => master_volume(app, event),
         TimelineEdit::TrackAction { track, action, .. } => match action.0 {
             "voiceover" | "voiceover.settings" => crate::panels::voiceover::on_action(app, ctx, TrackId(track.0), *action),

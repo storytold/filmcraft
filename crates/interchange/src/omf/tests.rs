@@ -26,6 +26,7 @@ fn project() -> (Project, ItemId) {
         }],
         container: String::new(),
         start_timecode: None,
+        drop_frame_timecode: false,
         file_size: None,
     };
     let a = p.add_item(
@@ -40,7 +41,9 @@ fn project() -> (Project, ItemId) {
             markers: vec![],
             offline: false,
             proxy: None,
+            proxy_made_from: None,
             identity: None,
+            last_read: None,
         })),
         None,
     );
