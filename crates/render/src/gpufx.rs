@@ -9,7 +9,9 @@
 //! op to the GPU when [`FxOp::gpu_ok`] says the shader covers it (finite numbers, no minifying
 //! resample), otherwise the clip is rendered on the CPU as before.
 
-use filmcraft_color::{hsl_to_rgb, linear_to_srgb, luma709, rgb_to_hsl};
+use std::sync::Arc;
+
+use filmcraft_color::{Lut, hsl_to_rgb, linear_to_srgb, luma709, rgb_to_hsl};
 use filmcraft_geom::Affine;
 use filmcraft_project::EffectInstance;
 use rayon::prelude::*;
@@ -217,6 +219,9 @@ pub enum FxOp {
         vround: f32,
         vfeather: f32,
         aspect: f32,
+        input_lut: Option<Arc<Lut>>,
+        look_lut: Option<Arc<Lut>>,
+        look_intensity: f32,
         gpu_capable: bool,
     },
 }
@@ -590,9 +595,10 @@ impl FxOp {
                 let (basic_on, creative_on, vignette_on) = (on(e, "basic_on"), on(e, "creative_on"), on(e, "vignette_on"));
                 let gs = grade_space(e, cx, "hdr_white");
                 let is_hdr = gs.is_hdr();
-                let has_input_lut = basic_on && !text(e, "input_lut").is_empty();
-                let has_look_lut = creative_on && !text(e, "look_lut").is_empty();
-                let look = if creative_on && !has_look_lut { choice(e, "look") } else { 0 };
+                let input_lut = if basic_on { crate::luts::resolve(cx.project, text(e, "input_lut")) } else { None };
+                let look_lut = if creative_on { crate::luts::resolve(cx.project, text(e, "look_lut")) } else { None };
+                let look_intensity = f(e, "look_intensity", cx) / 100.0;
+                let look = if creative_on && look_lut.is_none() { choice(e, "look") } else { 0 };
                 let sharpen = if creative_on { f(e, "sharpen", cx) / 100.0 } else { 0.0 };
 
                 let curves_on = on(e, "curves_on");
@@ -612,8 +618,9 @@ impl FxOp {
                 };
 
                 let hsl_on = b(e, "hsl_on");
+                let luts_ok = input_lut.as_deref().is_none_or(gpu_lut_ok) && look_lut.as_deref().is_none_or(gpu_lut_ok);
 
-                let gpu_capable = !is_hdr && !has_input_lut && !has_look_lut && look == 0 && sharpen.abs() <= 1e-3 && !has_curves && !has_wheels && !hsl_on;
+                let gpu_capable = !is_hdr && luts_ok && look == 0 && sharpen.abs() <= 1e-3 && !has_curves && !has_wheels && !hsl_on;
 
                 let bf = |id: &str| if basic_on { f(e, id, cx) } else { 0.0 };
                 let temp = bf("temperature") / 100.0;
@@ -656,6 +663,9 @@ impl FxOp {
                     vround,
                     vfeather,
                     aspect,
+                    input_lut,
+                    look_lut,
+                    look_intensity,
                     gpu_capable,
                 }
             }
@@ -706,10 +716,31 @@ impl FxOp {
             FxOp::AlphaAdjust { opacity, .. } => opacity.is_finite(),
             FxOp::Vignette { amount, midpoint, roundness, feather, target } => fin(&[*amount, *midpoint, *roundness, *feather]) && fin(target),
             FxOp::VideoLimiter { max, comp, axis, warning_color, .. } => *axis <= 3 && max.is_finite() && comp.is_finite() && fin(warning_color),
-            FxOp::Lumetri { gains, exposure, contrast, hl, sh, wh, bl, sat, faded, vib, st, ht, va, vmid, vround, vfeather, aspect, gpu_capable, .. } => {
+            FxOp::Lumetri {
+                gains,
+                exposure,
+                contrast,
+                hl,
+                sh,
+                wh,
+                bl,
+                sat,
+                faded,
+                vib,
+                st,
+                ht,
+                va,
+                vmid,
+                vround,
+                vfeather,
+                aspect,
+                look_intensity,
+                gpu_capable,
+                ..
+            } => {
                 *gpu_capable
                     && fin(gains)
-                    && fin(&[*exposure, *contrast, *hl, *sh, *wh, *bl, *sat, *faded, *vib])
+                    && fin(&[*exposure, *contrast, *hl, *sh, *wh, *bl, *sat, *faded, *vib, *look_intensity])
                     && fin(st)
                     && fin(ht)
                     && fin(&[*va, *vmid, *vround, *vfeather, *aspect])
@@ -1062,14 +1093,21 @@ impl FxOp {
                 vround,
                 vfeather,
                 aspect,
+                input_lut,
+                look_lut,
+                look_intensity,
                 ..
             } => {
                 let gains = *gains;
                 let (exposure, contrast, hl, sh, wh, bl, sat) = (*exposure, *contrast, *hl, *sh, *wh, *bl, *sat);
                 let (creative_on, faded, vib, st, ht) = (*creative_on, *faded, *vib, *st, *ht);
-                let (vignette_on, va, vmid, vround, vfeather, aspect) = (*vignette_on, *va, *vmid, *vround, *vfeather, *aspect);
+                let (vignette_on, va, vmid, vround, vfeather, aspect, look_k) = (*vignette_on, *va, *vmid, *vround, *vfeather, *aspect, *look_intensity);
                 let (w, h) = (img.w as f32, img.h as f32);
                 img.map_rgb(|c, x, y| {
+                    let c = match input_lut {
+                        Some(l) => dec(l.apply(enc(c).map(|q| q.clamp(0.0, 1.0)))),
+                        None => c,
+                    };
                     // white balance + exposure in linear light
                     let lin = [c[0] * gains[0] * exposure, c[1] * gains[1] * exposure, c[2] * gains[2] * exposure];
                     let mut v = enc(lin);
@@ -1120,11 +1158,30 @@ impl FxOp {
                         let k = 1.0 + va * 0.2 * e2;
                         v = v.map(|q| if va < 0.0 { q * k.max(0.0) } else { q + (1.0 - q) * (k - 1.0) });
                     }
-                    dec(v)
+                    let out = dec(v);
+                    match look_lut {
+                        Some(l) => {
+                            let ve = enc(out);
+                            let lk = l.apply(ve.map(|q| q.clamp(0.0, 1.0)));
+                            dec([ve[0] + (lk[0] - ve[0]) * look_k, ve[1] + (lk[1] - ve[1]) * look_k, ve[2] + (lk[2] - ve[2]) * look_k])
+                        }
+                        None => out,
+                    }
                 });
             }
         }
     }
+}
+
+/// Whether `lut` is a pure 3D cube that fits in a 2D packed GPU texture (`N² × N ≤ 8192`).
+fn gpu_lut_ok(lut: &Lut) -> bool {
+    lut.shaper.is_none()
+        && lut.cube.as_ref().is_some_and(|c| {
+            c.size >= 2
+                && c.size.saturating_mul(c.size) <= 8192
+                && c.data.len() == c.size * c.size * c.size
+                && c.domain_min.iter().chain(&c.domain_max).all(|v| v.is_finite())
+        })
 }
 
 /// Horizontal scale of the Color Grading vignette's coordinates for a Roundness of `vround`

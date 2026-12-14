@@ -13,7 +13,9 @@
 //! radius costs O(1) per pixel like on the CPU (radii are capped by `gaussian_boxes`).
 
 use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, Weak};
 
+use filmcraft_color::Lut;
 use filmcraft_render::gpufx::FxOp;
 use filmcraft_render::plan::LayerFx;
 
@@ -57,6 +59,7 @@ const OP_BOKEH_BOOST: u32 = 33;
 const OP_BOKEH: u32 = 34;
 const OP_BOKEH_UP: u32 = 35;
 const OP_THREE_WAY: u32 = 36;
+const OP_LUT3D: u32 = 39;
 
 type Target = (wgpu::Texture, wgpu::TextureView);
 
@@ -68,6 +71,8 @@ pub(crate) struct FxStage {
     source: wgpu::RenderPipeline,
     pool: HashMap<(u32, u32), Vec<Target>>,
     used: HashSet<(u32, u32)>,
+    /// Cached 2D-packed 3D LUT textures keyed by `Arc::as_ptr`, evicted once dropped.
+    luts: HashMap<usize, (Weak<Lut>, wgpu::TextureView)>,
     /// Open [`begin_frame`](Self::begin_frame)s.
     frames: u32,
     /// Working textures created so far (a steady stream of frames creates none).
@@ -105,6 +110,8 @@ struct Step {
     /// Bokeh Blur's gather: its kernel (`filmcraft_render::vfx::bokeh_kernel`), read as the aux
     /// texture.
     kernel: Vec<(i32, i32, f32)>,
+    /// 3D LUT for `OP_LUT3D`, packed as an `(N*N) x N` texture and read as the aux texture.
+    lut: Option<Arc<Lut>>,
 }
 
 fn step(code: u32, i1: [u32; 4], p: &[f32]) -> Step {
@@ -112,7 +119,62 @@ fn step(code: u32, i1: [u32; 4], p: &[f32]) -> Step {
     for (d, s) in q.iter_mut().zip(p) {
         *d = *s;
     }
-    Step { run: false, code, i1, p: q, combine: false, unsharp_blur: false, kernel: Vec::new() }
+    Step { run: false, code, i1, p: q, combine: false, unsharp_blur: false, kernel: Vec::new(), lut: None }
+}
+
+fn lut3d_texture(device: &wgpu::Device, queue: &wgpu::Queue, lut: &Lut) -> Option<wgpu::TextureView> {
+    let cube = lut.cube.as_ref()?;
+    let n = u32::try_from(cube.size).ok()?;
+    let width = n.checked_mul(n)?;
+    let max_side = device.limits().max_texture_dimension_2d;
+    if width == 0 || width > max_side || n > max_side {
+        return None;
+    }
+    let size = wgpu::Extent3d { width, height: n, depth_or_array_layers: 1 };
+    let t = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("filmcraft-fx-lut3d"),
+        size,
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba32Float,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+    let mut bytes = Vec::with_capacity(cube.data.len() * 16);
+    for c in &cube.data {
+        bytes.extend_from_slice(&c[0].to_le_bytes());
+        bytes.extend_from_slice(&c[1].to_le_bytes());
+        bytes.extend_from_slice(&c[2].to_le_bytes());
+        bytes.extend_from_slice(&1.0f32.to_le_bytes());
+    }
+    queue.write_texture(t.as_image_copy(), &bytes, wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(width * 16), rows_per_image: Some(n) }, size);
+    Some(t.create_view(&Default::default()))
+}
+
+fn lut_step(lut: &Arc<Lut>, intensity: f32) -> Option<Step> {
+    let cube = lut.cube.as_ref()?;
+    let n = u32::try_from(cube.size).ok()?;
+    let mut s = step(
+        OP_LUT3D,
+        [n, 0, 0, 0],
+        &[
+            intensity,
+            0.0,
+            0.0,
+            0.0,
+            cube.domain_min[0],
+            cube.domain_min[1],
+            cube.domain_min[2],
+            0.0,
+            cube.domain_max[0],
+            cube.domain_max[1],
+            cube.domain_max[2],
+            0.0,
+        ],
+    );
+    s.lut = Some(Arc::clone(lut));
+    Some(s)
 }
 
 /// Texels a row of a kernel texture holds.
@@ -282,8 +344,16 @@ fn steps(op: &FxOp, w: u32, h: u32) -> Vec<Step> {
             vround,
             vfeather,
             aspect,
+            input_lut,
+            look_lut,
+            look_intensity,
             ..
         } => {
+            if let Some(lut) = input_lut
+                && let Some(s) = lut_step(lut, 1.0)
+            {
+                out.push(s);
+            }
             let ge = [gains[0] * exposure, gains[1] * exposure, gains[2] * exposure];
             let b0 = -bl * 0.15;
             let w0 = 1.0 - wh * 0.15;
@@ -320,6 +390,11 @@ fn steps(op: &FxOp, w: u32, h: u32) -> Vec<Step> {
                 0.0,
             ];
             out.push(step(OP_LUMETRI, [*creative_on as u32, *vignette_on as u32, 0, 0], &p));
+            if let Some(lut) = look_lut
+                && let Some(s) = lut_step(lut, *look_intensity)
+            {
+                out.push(s);
+            }
         }
     }
     out
@@ -404,7 +479,17 @@ impl FxStage {
             multiview_mask: None,
             cache: None,
         });
-        Self { px: compute("fx_px"), run: compute("fx_run"), bgl, source, pool: HashMap::new(), used: HashSet::new(), frames: 0, created: 0 }
+        Self {
+            px: compute("fx_px"),
+            run: compute("fx_run"),
+            bgl,
+            source,
+            pool: HashMap::new(),
+            used: HashSet::new(),
+            luts: HashMap::new(),
+            frames: 0,
+            created: 0,
+        }
     }
 
     /// Start a frame: pooled textures of sizes no layer uses by [`end_frame`](Self::end_frame)
@@ -422,6 +507,7 @@ impl FxStage {
         if self.frames == 0 {
             let used = &self.used;
             self.pool.retain(|k, _| used.contains(k));
+            self.luts.retain(|_, (w, _)| w.strong_count() > 0);
         }
     }
 
@@ -460,6 +546,18 @@ impl FxStage {
         v.iter().take(n).cloned().collect()
     }
 
+    fn lut_view(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, lut: &Arc<Lut>) -> Option<wgpu::TextureView> {
+        let key = Arc::as_ptr(lut) as usize;
+        if let Some((weak, view)) = self.luts.get(&key)
+            && weak.upgrade().is_some_and(|alive| Arc::ptr_eq(&alive, lut))
+        {
+            return Some(view.clone());
+        }
+        let view = lut3d_texture(device, queue, lut)?;
+        self.luts.insert(key, (Arc::downgrade(lut), view.clone()));
+        Some(view)
+    }
+
     /// Prepare the passes of `fx`, whose source draw uses `source_bg` (a layer bind group whose
     /// uniforms map the frame onto the working image). None when the working image does not fit
     /// in a texture (the layer is then drawn without its effects — never larger than the source
@@ -493,9 +591,14 @@ impl FxStage {
             let keep = if s.unsharp_blur || s.combine { orig } else { None };
             let dst = (0..n).find(|k| *k != cur && Some(*k) != keep)?;
             let kernel = (!s.kernel.is_empty()).then(|| kernel_texture(device, queue, &s.kernel));
-            let aux = match (s.combine, orig, &kernel) {
-                (true, Some(o), _) => views.get(o)?,
-                (_, _, Some(k)) => k,
+            let lut_view = match &s.lut {
+                Some(lut) => Some(self.lut_view(device, queue, lut)?),
+                None => None,
+            };
+            let aux = match (s.combine, orig, &kernel, &lut_view) {
+                (true, Some(o), _, _) => views.get(o)?,
+                (_, _, Some(k), _) => k,
+                (_, _, _, Some(l)) => l,
                 _ => dummy,
             };
             let mut bytes = Vec::with_capacity(128);

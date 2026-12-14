@@ -309,6 +309,28 @@ fn cases() -> Vec<(&'static str, Vec<(&'static str, ParamValue)>, bool)> {
         (
             "lumetri",
             vec![
+                ("input_lut", ParamValue::Text("builtin:slog3-sgamut3cine-to-rec709".into())),
+                ("exposure", fl(0.3)),
+                ("contrast", fl(10.0)),
+                ("creative_on", ParamValue::Bool(false)),
+                ("vignette_on", ParamValue::Bool(false)),
+            ],
+            false,
+        ),
+        (
+            "lumetri",
+            vec![
+                ("input_lut", ParamValue::Text("builtin:slog3-sgamut3cine-to-rec709".into())),
+                ("look_lut", ParamValue::Text("builtin:look-teal-orange".into())),
+                ("look_intensity", fl(65.0)),
+                ("saturation", fl(110.0)),
+                ("vignette_on", ParamValue::Bool(false)),
+            ],
+            false,
+        ),
+        (
+            "lumetri",
+            vec![
                 ("basic_on", ParamValue::Bool(false)),
                 ("creative_on", ParamValue::Bool(false)),
                 ("vignette_amount", fl(-3.0)),
@@ -706,15 +728,29 @@ fn lumetri_unsupported_sections_fall_back() {
     let op = FxOp::eval(&e, &cx(Tick::ZERO, 1.0), w, h);
     assert!(op.as_ref().is_some_and(|o| !o.gpu_ok()));
 
-    // input_lut alone
-    let e = effect("lumetri", &[("input_lut", ParamValue::Text("test.cube".into()))]);
+    // pure 3D LUTs stay on the GPU (#1677)
+    let e = effect("lumetri", &[("input_lut", ParamValue::Text("builtin:slog3-sgamut3cine-to-rec709".into()))]);
     let op = FxOp::eval(&e, &cx(Tick::ZERO, 1.0), w, h);
-    assert!(op.as_ref().is_some_and(|o| !o.gpu_ok()));
+    assert!(op.as_ref().is_some_and(FxOp::gpu_ok), "3D input_lut must run on GPU");
 
-    // look_lut
-    let e = effect("lumetri", &[("look_lut", ParamValue::Text("look.cube".into()))]);
+    let e = effect("lumetri", &[("look_lut", ParamValue::Text("builtin:look-teal-orange".into()))]);
     let op = FxOp::eval(&e, &cx(Tick::ZERO, 1.0), w, h);
-    assert!(op.as_ref().is_some_and(|o| !o.gpu_ok()));
+    assert!(op.as_ref().is_some_and(FxOp::gpu_ok), "3D look_lut must run on GPU");
+
+    // 1D-shaper / non-3D LUT still falls back to CPU
+    let mut proj = filmcraft_project::Project::new("lut-1d");
+    proj.luts.push(filmcraft_project::ProjectLut {
+        id: "shaper".into(),
+        name: "1D".into(),
+        source_path: None,
+        format: "cube".into(),
+        text: "LUT_1D_SIZE 2\n0.0 0.0 0.0\n1.0 1.0 1.0\n".into(),
+    });
+    let mut cx_proj = cx(Tick::ZERO, 1.0);
+    cx_proj.project = Some(&proj);
+    let e = effect("lumetri", &[("input_lut", ParamValue::Text("lib:shaper".into()))]);
+    let op = FxOp::eval(&e, &cx_proj, w, h);
+    assert!(op.as_ref().is_some_and(|o| !o.gpu_ok()), "1D LUT without 3D cube must fall back to CPU");
 
     // look > 0
     let e = effect("lumetri", &[("look", ch(1))]);
