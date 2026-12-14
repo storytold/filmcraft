@@ -571,7 +571,9 @@ fn end_to_end_pq_sequence_and_source_item_apply_single_roll_off_only() {
             markers: vec![],
             offline: false,
             proxy: None,
+            proxy_made_from: None,
             identity: None,
+            last_read: None,
         })),
         None,
     );
@@ -789,7 +791,9 @@ fn source_and_program_wide_gamut_sdr_preserve_p3_red_and_bt2020_green_through_pr
                 markers: vec![],
                 offline: false,
                 proxy: None,
+                proxy_made_from: None,
                 identity: None,
+                last_read: None,
             })),
             None,
         );

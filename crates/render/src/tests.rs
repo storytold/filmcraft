@@ -770,7 +770,9 @@ fn add_solid_clip(p: &mut Project, map: &mut SourceMap, name: &str, rgb: [u8; 3]
             markers: vec![],
             offline: false,
             proxy: None,
+            proxy_made_from: None,
             identity: None,
+            last_read: None,
         })),
         None,
     );
@@ -897,7 +899,9 @@ fn hdr_graphics_white_scales_graphics_and_color_mattes_only_in_hdr_sequences() {
             markers: vec![],
             offline: false,
             proxy: None,
+            proxy_made_from: None,
             identity: None,
+            last_read: None,
         })),
         None,
     );
@@ -1080,7 +1084,9 @@ fn hdr_graphic_converts_srgb_primaries_to_working_space_matching_color_matte() {
                     markers: vec![],
                     offline: false,
                     proxy: None,
+                    proxy_made_from: None,
                     identity: None,
+                    last_read: None,
                 })),
                 None,
             );

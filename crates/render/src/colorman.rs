@@ -111,6 +111,16 @@ pub fn to_hdr_display(img: &mut Image, pipe: &ColorPipeline, headroom: Option<f3
     img.map_rgb(|c, _, _| o.apply(c));
 }
 
+/// Convert a premultiplied linear working-space [`Image`] between working gamuts (`from` → `to`),
+/// leaving alpha untouched. No-op when `from == to`.
+pub fn convert_working_gamut(img: &mut Image, from: filmcraft_color::Gamut, to: filmcraft_color::Gamut) {
+    if from == to || img.w == 0 || img.h == 0 {
+        return;
+    }
+    let m = filmcraft_color::spaces::to_f32(&filmcraft_color::spaces::gamut_matrix(from, to));
+    img.map_rgb(|c, _, _| filmcraft_color::spaces::apply3(&m, c));
+}
+
 /// Working colour pipeline for displaying a standalone source item on an HDR / wide-gamut monitor
 /// without forcing SDR Rec. 709 tone mapping or gamut clipping.
 pub fn hdr_source_pipeline(cs: ColorSpace) -> ColorPipeline {

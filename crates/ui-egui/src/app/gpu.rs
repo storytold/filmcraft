@@ -186,12 +186,7 @@ impl FilmcraftApp {
     }
 
     /// Composite a plan into the linear `Rgba16Float` accumulator for direct HDR display presentation.
-    pub fn gpu_present_hdr(
-        &mut self,
-        key: FrameKey,
-        plan: &frames::GpuPlan,
-        content: filmcraft_color::DisplayContent,
-    ) -> Option<(eframe::wgpu::TextureView, (u32, u32))> {
+    pub fn gpu_present_hdr(&mut self, key: FrameKey, plan: &frames::GpuPlan) -> Option<(eframe::wgpu::TextureView, (u32, u32))> {
         if self.gpu.as_ref()?.broken.load(std::sync::atomic::Ordering::Relaxed) {
             self.disable_gpu("device error");
             return None;
@@ -200,7 +195,7 @@ impl FilmcraftApp {
         if g.program_hdr_key == Some(key)
             && let Some(view) = g.program_hdr_view.clone()
         {
-            g.program_hdr_content = content;
+            g.program_hdr_content = plan.content;
             return Some((view, g.program_hdr_size));
         }
         if plan_side(&plan.plan) > g.max_texture as usize {
@@ -221,7 +216,7 @@ impl FilmcraftApp {
         g.program_hdr_view = Some(view.clone());
         g.program_hdr_key = Some(key);
         g.program_hdr_size = size;
-        g.program_hdr_content = content;
+        g.program_hdr_content = plan.content;
         Some((view, size))
     }
 

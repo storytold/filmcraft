@@ -390,10 +390,12 @@ impl filmcraft_render::SourceProvider for JobProvider {
     }
 }
 
-/// A GPU frame plan with its layers' texel conversions already done (off the UI thread).
+/// A GPU frame plan with its layers' texel conversions already done (off the UI thread) and the
+/// [`filmcraft_color::DisplayContent`] classification of the project snapshot that produced it.
 pub struct GpuPlan {
     pub plan: filmcraft_render::plan::FramePlan,
     pub prepared: filmcraft_gpu::PreparedPlan,
+    pub content: filmcraft_color::DisplayContent,
 }
 
 impl GpuPlan {
@@ -1816,7 +1818,7 @@ fn execute_job(sh: &Shared, job: &Job, pool: &Arc<MediaPool>, services: &Arc<dyn
                 if !job.cancel.load(Ordering::Acquire) {
                     let mut plans = sh.plans.lock().unwrap_or_else(PoisonError::into_inner);
                     if sh.hdr_graphics_white.load(Ordering::Acquire) == white_snap {
-                        plans.insert(job.key, GpuPlan { plan, prepared });
+                        plans.insert(job.key, GpuPlan { plan, prepared, content: filmcraft_color::DisplayContent::Sdr });
                     }
                 }
             }
@@ -1836,7 +1838,11 @@ fn execute_job(sh: &Shared, job: &Job, pool: &Arc<MediaPool>, services: &Arc<dyn
                 let prepared = filmcraft_gpu::prepare_with(&plan, sh.raw16.load(Ordering::Relaxed));
                 let _in_flight = sh.in_flight.lock().unwrap_or_else(PoisonError::into_inner);
                 if !job.cancel.load(Ordering::Acquire) {
-                    sh.plans.lock().unwrap_or_else(PoisonError::into_inner).insert(job.key, GpuPlan { plan, prepared });
+                    let content = job
+                        .project
+                        .sequence(seq)
+                        .map_or(filmcraft_color::DisplayContent::Sdr, |s| filmcraft_color::DisplayContent::from_pipeline(&s.settings.color));
+                    sh.plans.lock().unwrap_or_else(PoisonError::into_inner).insert(job.key, GpuPlan { plan, prepared, content });
                 }
             }
             (pv, loading)
@@ -2673,7 +2679,9 @@ mod tests {
                 markers: vec![],
                 offline: false,
                 proxy: None,
+                proxy_made_from: None,
                 identity: None,
+                last_read: None,
             })),
             None,
         );
@@ -2949,7 +2957,9 @@ mod tests {
                 markers: vec![],
                 offline: false,
                 proxy: None,
+                proxy_made_from: None,
                 identity: None,
+                last_read: None,
             })),
             None,
         );
@@ -3068,7 +3078,9 @@ mod tests {
                 markers: vec![],
                 offline: false,
                 proxy: None,
+                proxy_made_from: None,
                 identity: None,
+                last_read: None,
             })),
             None,
         );
@@ -3253,7 +3265,9 @@ mod tests {
                 markers: vec![],
                 offline: false,
                 proxy: None,
+                proxy_made_from: None,
                 identity: None,
+                last_read: None,
             })),
             None,
         );
@@ -3356,7 +3370,9 @@ mod tests {
                 markers: vec![],
                 offline: false,
                 proxy: None,
+                proxy_made_from: None,
                 identity: None,
+                last_read: None,
             })),
             None,
         );
@@ -3414,5 +3430,62 @@ mod tests {
             s.video_tracks[1].items.push(b);
         }
         assert!(!has_hdr_working(&p, cyc, p.sequence(cyc).unwrap(), None, 0, &mut HashMap::new()));
+    }
+
+    #[test]
+    fn gpu_plan_retains_content_classification_across_sequence_color_changes() {
+        use super::{FrameKey, FrameServer, Job, execute_job};
+        use filmcraft_color::{ColorPipeline, DisplayContent};
+        use filmcraft_project::{Project, SequenceSettings};
+        use filmcraft_render::plan::DeviceCaps;
+        use filmcraft_time::{FrameRate, Tick};
+        use std::sync::{Arc, atomic::AtomicBool};
+
+        let s = filmcraft_engine::Session::default();
+        let mut p = Project::new("PlanContentSnapshot");
+        let seq = p.new_sequence(
+            "s",
+            SequenceSettings {
+                width: 32,
+                height: 18,
+                frame_rate: FrameRate::FPS_24,
+                color: ColorPipeline { wide_gamut: true, ..ColorPipeline::REC709 },
+                ..Default::default()
+            },
+            1,
+            0,
+            None,
+        );
+        let server = FrameServer::new(s.media.clone(), s.services.clone(), s.previews.clone(), 0);
+        let target = Target::SequencePlanHdr(seq, DeviceCaps::ALL, super::hdr_graphics_white_key(203.0));
+
+        // Revision 0 renders with `wide_gamut: true` -> cached GpuPlan carries WideGamutSdr.
+        let key_rev0 = FrameKey { target, frame: 0, size: 1000, revision: 0, draft: false };
+        let job_rev0 = Job {
+            key: key_rev0,
+            queued: web_time::Instant::now(),
+            cancel: Arc::new(AtomicBool::new(false)),
+            prefetch: false,
+            catch_up: None,
+            time: Tick::ZERO,
+            scale: 1.0,
+            project: Arc::new(p.clone()),
+            prio: 0,
+            view: 0,
+        };
+        execute_job(&server.shared, &job_rev0, &server.pool, &server.services, &server.previews);
+
+        // Mutate the sequence to `wide_gamut: false` (revision 1) before revision 1's plan exists:
+        // fallback lookup still retrieves revision 0's cached plan with WideGamutSdr intact.
+        p.sequence_mut(seq).unwrap().settings.color.wide_gamut = false;
+        let cached_rev0 = server.get_plan(&key_rev0).expect("rev 0 plan cached");
+        assert_eq!(cached_rev0.content, DisplayContent::WideGamutSdr);
+
+        // Once revision 1 finishes, its plan carries DisplayContent::Sdr while rev 0 keeps WideGamutSdr.
+        let key_rev1 = FrameKey { revision: 1, ..key_rev0 };
+        let job_rev1 = Job { key: key_rev1, project: Arc::new(p), ..job_rev0 };
+        execute_job(&server.shared, &job_rev1, &server.pool, &server.services, &server.previews);
+        assert_eq!(server.get_plan(&key_rev1).expect("rev 1 plan cached").content, DisplayContent::Sdr);
+        assert_eq!(server.get_plan(&key_rev0).expect("rev 0 plan still cached").content, DisplayContent::WideGamutSdr);
     }
 }

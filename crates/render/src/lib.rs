@@ -798,7 +798,7 @@ pub(crate) fn base_layer(
         }
         ItemKind::Sequence(nested) => {
             let sub = RenderOptions { scale: want, effects: opts.effects, depth: opts.depth + 1, captions: false, working_output: true, ..opts };
-            match item.multicam_angle(nested) {
+            let mut img = match item.multicam_angle(nested) {
                 // a multi-camera clip shows its angle's track only (nothing for an audio-only angle)
                 Some(angle) => match nested.angle_video_track_index(angle) {
                     Some(ti) => render_seq_tracks(project, nested, ft, sub, sources, Some(ti)),
@@ -810,7 +810,9 @@ pub(crate) fn base_layer(
                 // A nested sequence shows its captions wherever it is nested, as part of its
                 // picture (Premiere does the same), whether or not the outer sequence shows its own.
                 None => render_seq(project, nested, ft, RenderOptions { captions: true, ..sub }, sources),
-            }
+            };
+            colorman::convert_working_gamut(&mut img, nested.settings.color.working_gamut(), seq.settings.color.working_gamut());
+            img
         }
         ItemKind::AdjustmentLayer { .. } => return None,
         ItemKind::Script(_) => return None,
