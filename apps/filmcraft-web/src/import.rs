@@ -97,6 +97,8 @@ async fn import_path(path: String, bin: u64) -> Result<Value, String> {
         }
         return r;
     }
+    // The import is abandoned: the media the engine opened for it belongs to no document work.
+    on_ui(|w, _| w.app.session.abandon_interchange_preflight()).await;
     Err(format!("{path}: timed out loading the file"))
 }
 
