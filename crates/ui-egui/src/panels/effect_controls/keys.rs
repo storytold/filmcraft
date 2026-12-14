@@ -90,7 +90,7 @@ fn keyframe_exists(it: &TrackItem, k: &KeyframeRef) -> bool {
 }
 
 fn keyframe_disabled(it: &TrackItem, k: &KeyframeRef, ph: Tick) -> bool {
-    k.mask.is_none() && it.effects.get(k.effect).is_some_and(|e| uniform_scale_ignores(it, e, &k.param, super::effect_time_now(it, ph)))
+    k.mask.is_none() && it.effects.get(k.effect).is_some_and(|e| param_disabled(it, e, &k.param, super::effect_time_now(it, ph)))
 }
 
 // A key's time is part of its identity. Keep both sets of references for each move,
@@ -282,6 +282,14 @@ pub(crate) fn key_menu(app: &mut FilmcraftApp, ui: &mut egui::Ui, opener: &egui:
             }
         }
     });
+}
+
+/// Keep value editing, key selection and keyframe gestures in sync for inactive parameters.
+pub(crate) fn param_disabled(it: &TrackItem, e: &EffectInstance, param: &str, mt: Tick) -> bool {
+    if e.effect == "turbulent_displace" && param == "cycle_revs" {
+        return !e.param("cycle").and_then(|p| p.value.as_bool()).unwrap_or(false);
+    }
+    uniform_scale_ignores(it, e, param, mt)
 }
 
 /// Whether Scale Width is ignored, using the same Uniform Scale value as the renderer.
