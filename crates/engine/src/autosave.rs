@@ -296,7 +296,7 @@ pub struct MediaPrefs {
     pub timecode: String,
     /// "Frame Count": `startAt0` | `startAt1` | `timecodeConversion`.
     pub frame_count: String,
-    /// "Default Media Scaling": `none` | `scaleToFrameSize` | `setToFrameSize`.
+    /// "Default Media Scaling": `fitOversized` | `none` | `scaleToFrameSize` | `setToFrameSize`.
     pub default_media_scaling: String,
     pub write_xmp_id: bool,
     pub validate_content_credentials: bool,
@@ -326,7 +326,7 @@ impl Default for MediaPrefs {
             indeterminate_timebase: "29.97df".into(),
             timecode: "useMediaSource".into(),
             frame_count: "startAt0".into(),
-            default_media_scaling: "none".into(),
+            default_media_scaling: "fitOversized".into(),
             write_xmp_id: false,
             validate_content_credentials: true,
             write_clip_markers_to_xmp: false,
@@ -408,7 +408,7 @@ impl Default for AudioPrefs {
             switch_to_touch_after_write: true,
             mixdown_type: "frontRear".into(),
             sum_to_mono_in_source: true,
-            scrub_audio: true,
+            scrub_audio: false,
             maintain_pitch_shuttling: true,
             mute_input_during_recording: false,
             generate_waveforms_on_import: true,

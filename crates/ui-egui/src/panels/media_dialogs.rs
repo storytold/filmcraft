@@ -392,7 +392,9 @@ struct FramePreview {
 impl ThumbDecoder for FramePreview {
     fn decode(&self, request: &DecodeRequest, cancel: &Cancel) -> Result<DecodedThumb, ThumbError> {
         let path = request.key.path.to_string_lossy();
-        let source = self.media.open_file(&path, &*self.services).map_err(|e| ThumbError::Failed(e.to_string()))?;
+        // A candidate whose picture FilmCraft can't show says why, as linking to it does.
+        let source =
+            self.media.open_file(&path, &*self.services).and_then(filmcraft_engine::dolby_vision::showable).map_err(|e| ThumbError::Failed(e.to_string()))?;
         if cancel.is_cancelled() {
             return Err(ThumbError::Cancelled);
         }

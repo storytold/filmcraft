@@ -12,7 +12,7 @@
 //!   `{id, label, path, shortcut, enabled, checked?, params?}`
 //! - `ui.inspect`: UI state, keyboard focus and the open dialogs
 //! - `ui.elements {prefix?}`: the keyed nodes of the window's access tree, `{id, rect, label}`
-//! - `ui.set {tool?, workspace?, mode?, theme?, focused?, playbackRes?, timeline?:{pps,scroll}, …}`;
+//! - `ui.set {tool?, workspace?, mode?, theme?, focused?, playbackRes?, cpuPreview?, timeline?:{pps,scroll}, …}`;
 //!   the hold keys go to `control_holds::set`
 //! - `ui.panel.show {panel}` / `ui.panel.close {panel}`, `ui.docking`, `perf.stats`
 //! - `ui.click`, `ui.move`, `ui.wheel`, `ui.key`, `ui.release`, `ui.type`, `ui.ime`, `ui.drop`,
@@ -410,6 +410,9 @@ fn handle_ui_set(app: &mut FilmcraftApp, ctx: &egui::Context, p: &Value) -> Resu
         app.ui.focused = f;
         app.dock_focus = Some(f);
     }
+    if let Some(name) = s("cpuPreview") {
+        app.ui.program.cpu_preview = crate::panels::monitor_view::cpu_preview_named(name).ok_or_else(|| format!("unknown CPU preview mode `{name}`"))?;
+    }
     if let Some(r) = s("playbackRes") {
         app.ui.program.res =
             PlaybackRes::ALL.into_iter().find(|x| x.label().eq_ignore_ascii_case(r) || format!("{x:?}").eq_ignore_ascii_case(r)).unwrap_or(app.ui.program.res);
@@ -800,6 +803,8 @@ pub fn inspect(app: &FilmcraftApp, ctx: &egui::Context) -> Value {
         "window": [size.x, size.y],
         "pixelsPerPoint": ctx.pixels_per_point(),
         "fps": app.fps,
+        "frameNumber": ctx.cumulative_frame_nr(),
+        "passNumber": ctx.cumulative_pass_nr(),
         "keyboardFocus": keyboard_focus(ctx),
         "input": {"mode": if app.control_input_only { "controlOnly" } else { "interactive" },
             "nativeWindowFocused": app.native_window_focused, "effectiveWindowFocused": ctx.input(|input| input.focused)},
