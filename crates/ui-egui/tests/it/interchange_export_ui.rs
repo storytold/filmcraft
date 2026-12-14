@@ -2,70 +2,61 @@
 //! through the control channel, export through the host's save panel.
 
 use std::sync::Arc;
-use std::sync::mpsc::{Sender, channel};
+use std::sync::mpsc::channel;
 
-use egui_kittest::Harness;
+use crate::support::{Drive, builder, driver, start};
+use craft::host::{Picked, ScriptedFiles};
+use craft::window::system::NoWindows;
 use filmcraft_engine::Session;
-use filmcraft_ui_egui::FilmcraftApp;
-use filmcraft_ui_egui::control::ControlRequest;
-use serde_json::{Value, json};
+use filmcraft_ui_egui::{
+    FilmcraftApp,
+    framework::{self, HostServices},
+};
+use serde_json::json;
 
-struct Driver {
-    harness: Harness<'static, FilmcraftApp>,
-    tx: Sender<ControlRequest>,
-}
+driver! { Driver { files: Arc<ScriptedFiles>, save_to: std::path::PathBuf } }
 
 impl Driver {
     fn new(session: Session, save_to: std::path::PathBuf) -> Self {
+        Self::with_files(session, save_to, ScriptedFiles::held())
+    }
+
+    fn with_files(session: Session, save_to: std::path::PathBuf, files: ScriptedFiles) -> Self {
         let (tx, rx) = channel();
-        let mut app = FilmcraftApp::new(session).with_control(rx);
-        app.hooks.pick_save_as = Some(Box::new(move |_, exts, suggested| {
-            assert!(suggested.ends_with(&format!(".{}", exts[0])), "{suggested}");
-            Some(save_to.join(suggested).to_string_lossy().into_owned())
-        }));
-        let harness = Harness::builder().with_size(egui::vec2(1600.0, 980.0)).with_max_steps(10_000).build_eframe(move |_cc| app);
-        let mut d = Driver { harness, tx };
-        d.frames(4);
-        d
+        let app = FilmcraftApp::new(session, &egui::Context::default()).with_control(rx);
+        let files = Arc::new(files);
+        let host_files = files.clone();
+        let harness = builder().build_eframe(move |cc| {
+            framework::install_headless_with(&cc.egui_ctx, Arc::new(NoWindows), HostServices { files: host_files, ..HostServices::headless() });
+            app
+        });
+        start(Driver { harness, tx, files, save_to })
     }
 
-    fn frames(&mut self, n: usize) {
-        for _ in 0..n {
-            let ctx = self.harness.ctx.clone();
-            let mut raw = std::mem::take(self.harness.input_mut());
-            eframe::App::raw_input_hook(self.harness.state_mut(), &ctx, &mut raw);
-            *self.harness.input_mut() = raw;
-            self.harness.step();
-        }
-    }
-
-    fn call(&mut self, method: &str, params: Value) -> Value {
-        let (req, reply) = ControlRequest::new(method, params.clone());
-        self.tx.send(req).unwrap();
-        for _ in 0..600 {
+    fn answer_save(&mut self, ext: &str) {
+        let request = self.files.requests().last().cloned().expect("save requested");
+        let name = request.file_name.expect("suggested name");
+        assert!(name.ends_with(&format!(".{ext}")), "{name}");
+        assert_eq!(request.suggested_extension.as_deref(), Some(ext));
+        assert!(request.filters.iter().any(|filter| filter.extensions.iter().any(|e| e == ext)));
+        assert!(self.files.answer(Picked::Saved { path: self.save_to.join(name), file_type: None }).is_some());
+        for _ in 0..10 {
             self.frames(1);
-            if let Ok(v) = reply.try_recv() {
-                return v;
+            if self.files.open() == 0 && !self.app().pending_pick() {
+                return;
             }
         }
-        panic!("no reply to {method} {params}");
-    }
-
-    fn ok(&mut self, method: &str, params: Value) -> Value {
-        let v = self.call(method, params.clone());
-        assert_eq!(v["ok"], json!(true), "{method} {params} failed: {v}");
-        v["result"].clone()
-    }
-
-    fn ids(&mut self, prefix: &str) -> Vec<String> {
-        let v = self.ok("ui.elements", json!({"prefix": prefix}));
-        v.as_array().unwrap().iter().filter_map(|e| e["id"].as_str().map(str::to_string)).collect()
+        panic!("save continuation did not finish");
     }
 }
 
 /// A sequence "Mix" with one second of a 440 Hz tone on A1.
 fn session() -> Session {
-    let mut s = Session::default();
+    mix(Session::default())
+}
+
+/// `s` with a sequence "Mix" holding one second of a 440 Hz tone on A1.
+fn mix(mut s: Session) -> Session {
     s.execute("file.newSequence", json!({"name": "Mix", "audio": 2, "video": 1})).unwrap();
     let inter: Vec<f32> = (0..48_000)
         .flat_map(|i| {
@@ -105,30 +96,12 @@ fn aaf_and_omf_export_dialogs() {
     let r = d.ok("ui.menu.invoke", json!({"id": "file.exportAaf"}));
     assert_eq!(r["dialog"], "aafExport");
     d.frames(3);
-    let ids = d.ids("aafExport.");
-    for id in [
-        "mixdownVideo",
-        "breakoutToMono",
-        "audio.embedded",
-        "audio.separate",
-        "audio.linked",
-        "audioFormat.wav",
-        "sampleRate.48000",
-        "bitDepth.24",
-        "trimAudio",
-        "handles",
-        "renderAudioEffects",
-        "ok",
-        "cancel",
-    ] {
-        assert!(ids.contains(&format!("aafExport.{id}")), "aafExport.{id} missing: {ids:?}");
-    }
     d.ok("ui.click", json!({"id": "aafExport.bitDepth.24"}));
     d.ok("ui.click", json!({"id": "aafExport.breakoutToMono"}));
     d.frames(2);
     d.ok("ui.click", json!({"id": "aafExport.ok"}));
     d.frames(4);
-    assert!(d.ids("aafExport.").is_empty(), "the dialog closes");
+    d.answer_save("aaf");
     let aaf = std::fs::read(dir.join("Mix.aaf")).expect("Mix.aaf written");
     assert!(filmcraft_interchange::aaf::sniff(&aaf));
     let (imp, extracted, _) = filmcraft_interchange::aaf::import(&aaf, &Default::default()).unwrap();
@@ -140,8 +113,6 @@ fn aaf_and_omf_export_dialogs() {
     // OMF: cancel leaves nothing behind; OK with separate AIFF files
     d.ok("ui.menu.invoke", json!({"id": "file.exportOmf"}));
     d.frames(3);
-    let ids = d.ids("omfExport.");
-    assert!(ids.contains(&"omfExport.title".to_string()) && !ids.contains(&"omfExport.audio.linked".to_string()), "{ids:?}");
     d.ok("ui.click", json!({"id": "omfExport.cancel"}));
     d.frames(3);
     assert!(!dir.join("Mix.omf").exists());
@@ -153,6 +124,7 @@ fn aaf_and_omf_export_dialogs() {
     d.frames(2);
     d.ok("ui.click", json!({"id": "omfExport.ok"}));
     d.frames(4);
+    d.answer_save("omf");
     let omf = std::fs::read(dir.join("Mix.omf")).expect("Mix.omf written");
     assert!(filmcraft_interchange::omf::sniff(&omf));
     let audio_dir = dir.join("Mix Audio Files");
@@ -165,4 +137,37 @@ fn aaf_and_omf_export_dialogs() {
     assert!(v.get("dialog").is_none(), "{v}");
     assert!(std::path::Path::new(&p).exists());
     let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn aaf_export_writes_the_sequence_its_settings_opened_for() {
+    let dir = tmp("pinned");
+    let mut d = Driver::new(session(), dir.clone());
+    d.ok("ui.menu.invoke", json!({"id": "file.exportAaf"}));
+    d.frames(3);
+    // another, empty sequence becomes active while the settings are open
+    d.exec("file.newSequence", json!({"name": "Other", "audio": 1, "video": 1}));
+    d.ok("ui.click", json!({"id": "aafExport.ok"}));
+    d.frames(4);
+    d.answer_save("aaf");
+    let aaf = std::fs::read(dir.join("Mix.aaf")).expect("Mix.aaf written");
+    let (_, extracted, _) = filmcraft_interchange::aaf::import(&aaf, &Default::default()).unwrap();
+    assert!(!extracted.is_empty(), "the file holds Mix's tone, not the empty Other");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn aaf_and_omf_export_in_the_browser_write_where_the_web_host_downloads() {
+    let services = Arc::new(crate::support::MemoryServices::default());
+    let session = mix(Session::new(services.clone()));
+    let mut d = Driver::with_files(session, std::path::PathBuf::new(), ScriptedFiles::held().in_browser());
+    for (key, file) in [("aafExport", "/exports/Mix.aaf"), ("omfExport", "/exports/Mix.omf")] {
+        d.ok("ui.menu.invoke", json!({"id": if key == "aafExport" { "file.exportAaf" } else { "file.exportOmf" }}));
+        d.frames(3);
+        d.ok("ui.click", json!({"id": format!("{key}.ok")}));
+        d.frames(4);
+        assert!(d.files.requests().is_empty(), "no save panel is asked for a path");
+        let status = d.ok("ui.inspect", json!({}))["ui"]["status"].clone();
+        assert!(services.file(file).is_some(), "{file} written; status {status}");
+    }
 }

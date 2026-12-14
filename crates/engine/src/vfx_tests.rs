@@ -1,7 +1,7 @@
 //! M5.11: every video effect is listed with its folder and badges, applies by id or name through
 //! `effects.apply` (undoable), takes parameters through `effects.setParam`, and renders.
 
-use filmcraft_project::{EffectKind, effect_defs};
+use filmcraft_project::{ClipId, EffectKind, ParamValue, effect_defs};
 use serde_json::{Value, json};
 
 use crate::Session;
@@ -186,4 +186,109 @@ fn set_param_refuses_values_outside_the_range() {
     s.execute("effects.setParam", json!({"clip": clip, "effect": "levels", "param": "gamma", "value": 110})).unwrap();
     s.execute("effects.setParam", json!({"clip": clip, "effect": "opacity", "param": "opacity", "value": 100})).unwrap();
     s.execute("effects.setParam", json!({"clip": clip, "effect": "opacity", "param": "opacity", "value": 0})).unwrap();
+}
+
+/// #3455: a transition's requested duration can be longer than the clips around its cut can
+/// hold (a crossfade next to a few-frames clip). The preview clamps it to what the cut
+/// supports — the same invariant `edit::transitions::set_span` keeps when a transition is
+/// resized: a centered crossfade spends half its length on each side of the cut, a fade to
+/// or from nothing spends it all on its one side.
+#[test]
+fn transition_duration_is_clamped_to_what_the_cut_supports() {
+    use crate::commands::preview_transition;
+    use filmcraft_project::TrackKind;
+    use filmcraft_time::Tick;
+
+    let mut s = demo();
+    let sid = s.state.active_sequence.unwrap();
+    let frame = s.sequence_rate().tick_of(1);
+    let track = s.active_sequence().unwrap().video_tracks[0].id;
+    let clips: Vec<_> = s.active_sequence().unwrap().video_tracks[0].items.iter().map(|c| c.id).collect();
+    assert!(clips.len() >= 2, "the demo project needs at least two V1 clips for this test");
+    let (first_start, second_end) = {
+        let items = &mut std::sync::Arc::make_mut(&mut s.project).sequence_mut(sid).unwrap().track_mut(track).unwrap().items;
+        items[0].duration = frame.mul_ratio(3, 1);
+        let cut = items[0].end();
+        items[1].start = cut;
+        (items[0].start, items[1].end())
+    };
+
+    // Crossfade at the cut between the 3-frame clip and its neighbour: the short side
+    // caps a centered transition at 2 x 3 frames.
+    let (_, planned) = preview_transition(&s, &json!({"effect": "cross_dissolve", "clip": clips[1].0, "edge": "in", "frames": 999}), TrackKind::Video).unwrap();
+    assert_eq!(planned.duration, frame.mul_ratio(6, 1), "clamped to twice the short side of the cut");
+    assert!(planned.start >= first_start && planned.start + planned.duration <= second_end, "the clamped transition stays inside the clips");
+
+    // The same cut with a request that fits is untouched.
+    let (_, planned) = preview_transition(&s, &json!({"effect": "cross_dissolve", "clip": clips[1].0, "edge": "in", "frames": 4}), TrackKind::Video).unwrap();
+    assert_eq!(planned.duration, frame.mul_ratio(4, 1));
+
+    // A fade to nothing on the last clip's out edge can be at most that clip's own length.
+    let (last, last_duration) = {
+        let items = &s.active_sequence().unwrap().track(track).unwrap().items;
+        (items.last().unwrap().id, items.last().unwrap().duration)
+    };
+    let (_, planned) = preview_transition(&s, &json!({"effect": "cross_dissolve", "clip": last.0, "edge": "out", "frames": 9999}), TrackKind::Video).unwrap();
+    assert_eq!(planned.duration, last_duration, "a one-sided fade is clamped to its clip");
+    let items = s.active_sequence().unwrap().track(track).unwrap().items.clone();
+    let last = items.last().unwrap();
+    assert_eq!(planned.start + planned.duration, last.end());
+
+    // A cut whose clips are shorter than a frame is refused instead of creating a
+    // zero-length transition.
+    let items = &mut std::sync::Arc::make_mut(&mut s.project).sequence_mut(sid).unwrap().track_mut(track).unwrap().items;
+    items[1].duration = Tick(0);
+    let err =
+        preview_transition(&s, &json!({"effect": "cross_dissolve", "clip": clips[1].0, "edge": "in", "frames": 5}), TrackKind::Video).unwrap_err().to_string();
+    assert!(err.contains("no room for a transition"), "{err}");
+}
+
+/// Warp Stabilizer is button-driven: applying it analyse nothing, the Stabilize command runs the
+/// analysis, and touching any other parameter stops it and clears the flag (the button is needed
+/// again). Stop clears the flag in one step.
+#[test]
+fn warp_stabilizer_is_button_driven_and_parameter_changes_stop_it() {
+    let mut s = demo();
+    let clip = first_v1_clip(&s);
+    s.execute("effects.apply", json!({"clips": [clip], "effect": "warp_stabilizer"})).unwrap();
+    let idx = s.active_sequence().unwrap().find_item(ClipId(clip)).unwrap().1.effects.iter().position(|e| e.effect == "warp_stabilizer").unwrap();
+    let flag = |s: &Session| {
+        s.active_sequence()
+            .and_then(|q| q.find_item(ClipId(clip)))
+            .and_then(|(_, it)| it.effects[idx].params.get("stabilize").map(|p| matches!(p.value, ParamValue::Bool(true))))
+            .unwrap_or(false)
+    };
+    let analysis = |s: &Session| s.active_sequence().and_then(|q| q.find_item(ClipId(clip))).and_then(|(_, it)| it.effects[idx].analysis.clone());
+    assert!(!flag(&s), "applying the effect does not analyse anything");
+    assert!(analysis(&s).is_none());
+    // the Stabilize button (wait: the test needs the result now) analyses and keeps the flag on
+    let r = s.execute("effects.stabilize", json!({"clip": clip, "effect": idx, "wait": true})).unwrap();
+    assert_eq!(r["effect"], idx);
+    assert!(r["frames"].as_u64().unwrap() > 0);
+    assert!(flag(&s));
+    // the finished analysis is saved in the effect, tied to the clip it describes
+    let saved = analysis(&s).expect("the analysis is stored in the project");
+    assert!(!saved.steps.is_empty());
+    assert!(saved.width > 0 && saved.height > 0);
+    let item = s.active_sequence().unwrap().find_item(ClipId(clip)).unwrap().1.clone();
+    assert_eq!(saved.clip, filmcraft_render::vfx::clip_key(&item));
+    // it survives a project round trip (reopening on this or another computer)
+    let bytes = filmcraft_format::encode(&s.project, false);
+    let back = filmcraft_format::decode(&bytes).unwrap().project;
+    let reopened = back.sequence(s.state.active_sequence.unwrap()).unwrap().find_item(ClipId(clip)).unwrap().1.effects[idx].analysis.clone();
+    assert_eq!(reopened, Some(saved), "the saved analysis is written to the project file");
+    // touching any other parameter stops it, clears the flag and drops the analysis
+    s.execute("effects.setParam", json!({"clip": clip, "effect": idx, "param": "smoothness", "value": 60.0})).unwrap();
+    assert!(!flag(&s));
+    assert!(analysis(&s).is_none());
+    // the button can start it again; Stop clears the flag and the analysis
+    s.execute("effects.stabilize", json!({"clip": clip, "effect": idx, "wait": true})).unwrap();
+    assert!(flag(&s));
+    assert!(analysis(&s).is_some());
+    s.execute("effects.stopStabilize", json!({"clip": clip, "effect": idx})).unwrap();
+    assert!(!flag(&s));
+    assert!(analysis(&s).is_none());
+    // not a Warp Stabilizer effect
+    s.execute("effects.apply", json!({"clips": [clip], "effect": "gaussian_blur"})).unwrap();
+    assert!(s.execute("effects.stabilize", json!({"clip": clip, "effect": "gaussian_blur", "wait": true})).is_err());
 }

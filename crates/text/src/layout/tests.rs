@@ -164,8 +164,9 @@ fn vertical_text_stacks_characters_in_columns() {
     let one = layout("abcdef", &st(40.0), &p);
     assert!(one.bounds[3] - one.bounds[1] > 3.0 * (one.bounds[2] - one.bounds[0]), "{:?}", one.bounds);
     // hit testing finds the character in the second column
-    let (x, b, _) = l.caret(4);
-    assert_eq!(l.hit(x + 1.0, b - 5.0), 4);
+    // (the upper half of a cell puts the caret before it, the lower half after it)
+    let (x, b, line) = l.caret(4);
+    assert_eq!(l.hit(x + 1.0, b - l.lines[line].ascent + 1.0), 4);
     // differs from horizontal layout in the cache
     let h = layout("abc\nde", &st(40.0), &ParagraphStyle::default());
     assert_eq!(h.lines.len(), 2);
@@ -186,6 +187,62 @@ fn vertical_underline_runs_down_the_column() {
     let rich = layout_rich("A", &st(60.0), &runs, &ParagraphStyle { vertical: true, ..Default::default() });
     assert_eq!(rich.underlines.len(), 1);
     assert_eq!(rich.underline_runs, vec![1]);
+}
+
+/// A vertical cell reports the direction of its own letter: an Arabic letter is a right-to-left run,
+/// a Latin one left to right, an empty line one empty left-to-right run.
+#[test]
+fn vertical_cells_keep_their_bidi_direction() {
+    let v = layout("a\u{627}\n", &st(60.0), &ParagraphStyle { vertical: true, ..Default::default() });
+    let runs: Vec<_> = v.lines.iter().map(|l| l.runs.clone()).collect();
+    assert_eq!(runs.first(), Some(&vec![(0..1, false)]), "{runs:?}");
+    assert_eq!(runs.get(1), Some(&vec![(1..3, true)]), "{runs:?}");
+    let empty = v.lines.last().map(|l| (l.range.clone(), l.runs.clone()));
+    assert_eq!(empty, Some((4..4, vec![(4..4, false)])), "{runs:?}");
+}
+
+#[test]
+fn strikethrough_crosses_the_glyphs() {
+    let s = TextStyle { strikethrough: true, ..st(60.0) };
+    let l = layout("Hx", &s, &ParagraphStyle::default());
+    assert_eq!(l.underlines.len(), 1);
+    let [x0, y0, x1, y1] = l.underlines[0];
+    let line = &l.lines[0];
+    assert!((x0 - line.x).abs() < 0.01 && (x1 - line.x - line.width).abs() < 0.01, "spans the line");
+    // above the baseline (y down) and below the x-height
+    let xh = fonts::face(fonts::resolve(&s.family, &s.style).face).metrics(60.0).x_height;
+    assert!(y1 < line.baseline && y0 > line.baseline - xh, "{y0} {y1} baseline {} x-height {xh}", line.baseline);
+    assert!(y1 - y0 > 0.5, "has a thickness");
+    // with underline: two strips, the underline below the baseline
+    let both = layout("Hx", &TextStyle { underline: true, ..s.clone() }, &ParagraphStyle::default());
+    assert_eq!(both.underlines.len(), 2);
+    assert!(both.underlines[0][1] > line.baseline && both.underlines[1][3] < line.baseline);
+    // vertical: a tall strip through the middle of the cell
+    let v = layout("A", &s, &ParagraphStyle { vertical: true, ..Default::default() });
+    let [vx0, vy0, vx1, vy1] = v.underlines[0];
+    let vl = &v.lines[0];
+    assert!(vy1 - vy0 > vx1 - vx0, "vertical strikethrough is a tall strip");
+    assert!(((vx0 + vx1) / 2.0 - (vl.x + vl.width / 2.0)).abs() < 0.5, "centred on the cell");
+}
+
+#[test]
+fn style_runs_strike_through_only_their_range() {
+    let base = st(40.0);
+    let runs = [StyleRun { range: 3..5, style: TextStyle { strikethrough: true, ..base.clone() } }];
+    let l = layout_rich("ab cd ef", &base, &runs, &ParagraphStyle::default());
+    assert_eq!(l.underlines.len(), 1, "only the struck-through run");
+    assert_eq!(l.underline_runs, vec![1]);
+    let u = l.underlines[0];
+    assert!(u[0] >= l.caret(3).0 - 0.01 && u[2] <= l.caret(5).0 + 0.01, "{u:?}");
+    assert!(u[3] < l.lines[0].baseline, "above the baseline");
+    let v = layout_rich(
+        "ab",
+        &base,
+        &[StyleRun { range: 0..1, style: TextStyle { strikethrough: true, ..base.clone() } }],
+        &ParagraphStyle { vertical: true, ..Default::default() },
+    );
+    assert_eq!(v.underlines.len(), 1);
+    assert_eq!(v.underline_runs, vec![1]);
 }
 
 #[test]
@@ -342,4 +399,13 @@ fn empty_text_has_a_caret() {
     assert_eq!(l.lines.len(), 1);
     assert_eq!(l.caret(0).0, 0.0);
     assert!(l.bounds[3] > l.bounds[1]);
+}
+
+#[test]
+fn a_click_on_the_lower_half_of_a_vertical_cell_puts_the_caret_after_it() {
+    let l = layout("A", &st(60.0), &ParagraphStyle { vertical: true, ..Default::default() });
+    let line = &l.lines[0];
+    let (x, middle) = (line.x + line.width / 2.0, line.baseline + (line.descent - line.ascent) / 2.0);
+    assert!(l.hit(x, middle + 2.0) > l.hit(x, middle - 2.0));
+    assert_eq!(l.hit(x, middle + 2.0), line.range.end);
 }
