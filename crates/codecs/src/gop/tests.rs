@@ -1372,3 +1372,13 @@ fn bench_4k_multi_clip_scrub_across_ram_tiers() {
         drop(c);
     }
 }
+
+#[test]
+fn a_reduced_frame_cuts_the_clean_aperture_at_its_own_scale() {
+    // 1920x1080 stored picture, aperture {16, 8, 1888, 1064}: at level 2 the frame is 480x270,
+    // and the aperture is {4, 2, 472, 266} there, not the full-size rectangle on a quarter picture.
+    let full = Region { x: 16, y: 8, w: 1888, h: 1064 };
+    assert_eq!(level_crop(full, 0), full);
+    assert_eq!(level_crop(full, 1), Region { x: 8, y: 4, w: 944, h: 532 });
+    assert_eq!(level_crop(full, 2), Region { x: 4, y: 2, w: 472, h: 266 });
+}

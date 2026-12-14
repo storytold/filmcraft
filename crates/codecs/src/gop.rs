@@ -5,7 +5,7 @@
 //! for the next frames therefore hit the cache or continue the running decoder without re-seeking.
 
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicU8, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError, Weak};
 use std::time::Duration;
 
@@ -221,6 +221,10 @@ fn decode_start(s: &dyn VideoSamples, i: usize) -> usize {
 
 struct State {
     decoder: Option<Box<dyn VideoDecoder>>,
+    /// The scale level this cache's frames are unpacked at (see [`GopCache::set_level`]). The
+    /// decoder's own level, the frames it made and this number change together, under this lock.
+    /// [`Shared::level`] mirrors it for the paths that run without the lock.
+    level: u8,
     /// The decoder only produces intra pictures: frames decode independently and in parallel.
     intra: bool,
     /// Idle decoders for parallel intra decoding.
@@ -420,6 +424,10 @@ struct Pool {
 struct Shared {
     state: Mutex<State>,
     pool: Arc<Pool>,
+    /// The scale level this cache's frames are unpacked at (see [`GopCache::set_level`]). It only
+    /// mirrors [`State::level`], written under the state lock, for the paths that run without the
+    /// lock (a nested request's private decoder, and the crop applied to a frame off the lock).
+    level: AtomicU8,
 }
 
 impl Drop for Shared {
@@ -721,6 +729,17 @@ fn random_access_at_or_before(s: &dyn VideoSamples, mut key: usize, mut is_ra: i
     Ok(key)
 }
 
+/// The container's clean aperture is in stored full-size picture coordinates, and a frame unpacked
+/// at a `level` (see [`GopCache::set_level`]) is 1/(1 << level) that size: the aperture moves and
+/// shrinks with it, or it would cut a preview at the wrong place.
+fn level_crop(r: Region, level: u8) -> Region {
+    if level == 0 {
+        return r;
+    }
+    let div = 1usize << level.min(4);
+    Region { x: r.x / div, y: r.y / div, w: r.w.div_ceil(div), h: r.h.div_ceil(div) }
+}
+
 impl GopCache {
     pub fn new(explicit_color: Option<ColorInfo>) -> Self {
         CACHES_MADE.fetch_add(1, Ordering::Relaxed);
@@ -734,6 +753,7 @@ impl GopCache {
         let shared = Arc::new(Shared {
             state: Mutex::new(State {
                 decoder: None,
+                level: 0,
                 intra: false,
                 spare: Vec::new(),
                 next: usize::MAX,
@@ -748,9 +768,38 @@ impl GopCache {
                 background: false,
             }),
             pool: pool.clone(),
+            level: AtomicU8::new(0),
         });
         pool.register(&shared);
         Self { shared, explicit_color, rotation: 0, crop: None, budget: None }
+    }
+
+    /// The scale level the frames taken from now on are unpacked at (0 = full size; see
+    /// `filmcraft_media::raw::scale_level`). The frames cached at another level are dropped when it
+    /// changes: they are another size, and the decoder has to unpack the rest at this one.
+    ///
+    /// A source serves whatever requests it: the monitor asks for a preview at 1/4 while playing,
+    /// and the same source answers an export at full size. Setting the level per request is
+    /// therefore correct but not free — flipping it back and forth throws the cached frames away
+    /// and decodes the GOP again.
+    pub fn set_level(&self, level: u8) {
+        let level = level.min(4);
+        // The comparison, the drop of the frames and the decoders' new level happen under one
+        // lock: two requests at different scales can no longer leave the stored level saying one
+        // thing and the decoder answering with another.
+        let mut st = self.shared.state.lock().unwrap_or_else(PoisonError::into_inner);
+        if st.level == level {
+            return;
+        }
+        st.level = level;
+        self.shared.level.store(level, Ordering::Relaxed);
+        st.release_frames(&self.shared.pool, || true);
+        if let Some(d) = st.decoder.as_mut() {
+            d.set_scale(level);
+        }
+        for d in st.spare.iter_mut() {
+            d.set_scale(level);
+        }
     }
 
     /// Turn every decoded frame clockwise by `quarter_turns` × 90° (the container's display
@@ -772,7 +821,7 @@ impl GopCache {
     fn finish(&self, f: VideoFrame) -> VideoFrame {
         let mut f = self.colored(f);
         if let Some(r) = self.crop {
-            f = f.cropped(r);
+            f = f.cropped(level_crop(r, self.shared.level.load(Ordering::Relaxed)));
         }
         if self.rotation != 0 { f.rotated(self.rotation) } else { f }
     }
@@ -1000,7 +1049,8 @@ impl GopCache {
             released.extend(st.release_decoder(&self.shared.pool));
         }
         if st.decoder.is_none() {
-            let d = s.make_decoder()?;
+            let mut d = s.make_decoder()?;
+            d.set_scale(st.level);
             st.intra = d.intra_only();
             st.decoder = Some(d);
             st.next = usize::MAX;
@@ -1109,6 +1159,7 @@ impl GopCache {
     /// without touching the shared state.
     fn private_frame(&self, s: &dyn VideoSamples, i: usize, want_pts: i64, n: usize) -> crate::Result<Arc<VideoFrame>> {
         let mut d = s.make_decoder()?;
+        d.set_scale(self.shared.level.load(Ordering::Relaxed));
         let mut next = usize::MAX;
         let out = Self::decode_to(s, d.as_mut(), &mut next, i, want_pts, n)?;
         let f = out
@@ -1165,12 +1216,14 @@ impl GopCache {
     /// decode different frames of the same source at once.
     fn intra_frame(&self, st: std::sync::MutexGuard<'_, State>, s: &dyn VideoSamples, i: usize, want_pts: i64) -> crate::Result<Taken> {
         let mut st = st;
+        let level = st.level;
         let spare = st.spare.pop();
         drop(st);
         let mut dec = match spare {
             Some(d) => d,
             None => s.make_decoder()?,
         };
+        dec.set_scale(level);
         let res = s.read(i).and_then(|data| {
             DECODED.fetch_add(1, Ordering::Relaxed);
             timed(|| dec.decode(&data, want_pts))

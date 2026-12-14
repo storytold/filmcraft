@@ -604,6 +604,9 @@ impl MediaSource for Mp4Source {
     }
 
     fn video_frame(&self, req: FrameRequest) -> Result<Arc<VideoFrame>, MediaError> {
+        // The preview asks for 1/4 while playing: a decoder that can unpack smaller does it, and
+        // one that cannot (the hardware 4:2:2 path decides after decoding) ignores the level.
+        self.video.set_level(filmcraft_media::raw::scale_level(req.scale));
         let f = self.video_at(req.time.max(Tick::ZERO))?;
         Ok(f)
     }
@@ -611,6 +614,7 @@ impl MediaSource for Mp4Source {
     /// The frame as decoded, with the display matrix's rotation left to the caller (#3467). The
     /// time lookup is `video_at`'s.
     fn video_frame_unturned(&self, req: FrameRequest) -> Result<(Arc<VideoFrame>, u8), MediaError> {
+        self.video.set_level(filmcraft_media::raw::scale_level(req.scale));
         let ti = self.vtrack.ok_or_else(|| CodecError::Unsupported("no video".into()))?;
         let t = req.time.max(Tick::ZERO);
         let ts = self.file.tracks[ti].timescale as i64;
