@@ -111,6 +111,25 @@ fn mosaic_tile_grid_scales_and_keeps_the_pixel_grid_compatible() {
 }
 
 #[test]
+fn mosaic_relief_wraps_angles_before_subtracting() {
+    let mut e = filmcraft_project::find_effect("mosaic_transition").unwrap().instance();
+    e.param_mut("grid").unwrap().value = ParamValue::Choice(1);
+    e.param_mut("relief").unwrap().value = ParamValue::Float(100.0);
+    e.param_mut("light_strength").unwrap().value = ParamValue::Float(100.0);
+    let (a, b) = (frame_a(), frame_b());
+    let mut render = |light, rotation| {
+        e.param_mut("light_angle").unwrap().value = ParamValue::Float(light);
+        e.param_mut("tile_rotation").unwrap().value = ParamValue::Float(rotation);
+        apply(&e, &a, &b, 0.5)
+    };
+    for light in [3e38, -3e38] {
+        assert!(render(light, -light).px.iter().all(|v| v.is_finite()));
+    }
+    assert_eq!(render(405.0, -405.0), render(45.0, -45.0));
+    assert_ne!(render(45.0, -45.0), render(-45.0, -45.0));
+}
+
+#[test]
 fn mosaic_radial_origin_falls_back_per_axis_after_scaling() {
     let mut e = filmcraft_project::find_effect("mosaic_transition").unwrap().instance();
     e.param_mut("grid").unwrap().value = ParamValue::Choice(1);

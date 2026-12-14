@@ -65,11 +65,14 @@ fn colour(pixel: [f32; 4], rgb: [f32; 4], amount: f32) -> [f32; 4] {
 pub(super) fn apply(t: &Tx) -> Image {
     let pitch = t.wf / t.num("tile_count").round().clamp(1.0, 100.0);
     let hex = t.choice("tile_shape") == 1;
-    let (sin, cos) = t.num("tile_rotation").to_radians().sin_cos();
+    // Two finite angles can overflow when subtracted before wrapping.
+    let rotation = t.num("tile_rotation") % 360.0;
+    let light_angle = t.num("light_angle") % 360.0;
+    let (sin, cos) = rotation.to_radians().sin_cos();
     let (cx, cy) = (t.wf * 0.5, t.hf * 0.5);
     let distortion = t.frac("distortion") * 0.5;
     let rounding = t.frac("rounding");
-    let (ly, lx) = (t.num("light_angle") - t.num("tile_rotation")).to_radians().sin_cos();
+    let (ly, lx) = (light_angle - rotation).to_radians().sin_cos();
     let relief = t.frac("relief") * t.frac("light_strength");
     let tint = t.color("tint_color");
     let amount = t.frac("tint_amount");
