@@ -105,7 +105,8 @@ const SQUARE: f32 = 0.0;
 
 pub(super) fn preview_column(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq_id: filmcraft_engine::project::ItemId) {
     use craft::ui::buttons::Button;
-    use craft::ui::contract::{LeastWidth, Props as _, RowAlign, Show as _, ShowContainer as _, clicked};
+    use craft::ui::choice::Checkbox;
+    use craft::ui::contract::{Bind, LeastWidth, Props as _, RowAlign, Show as _, ShowContainer as _, clicked};
     use craft::ui::layout_components::{Row, Stack};
     use craft::ui::style::Variant;
 
@@ -160,11 +161,23 @@ pub(super) fn preview_column(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq_id: 
     };
     let send = std::cell::Cell::new(false);
     let go = std::cell::Cell::new(false);
+    // the progress window is a preference, and the status bar's bar is what it does without it: say so here, where the
+    // export starts, with the switch (#1192)
+    let windowed = std::cell::Cell::new(None);
+    let window_pref = app.session.prefs.general.show_progress_window;
     let app = std::cell::RefCell::new(app);
     // Send to Queue and Export stay at the column's foot, under whatever the details take, as production's.
     Stack::new()
         .fill()
         .footer(|ui, _| {
+            windowed.set(
+                Checkbox::new(Bind::given(window_pref))
+                    .label(tl!("Show a progress window while exporting or rendering"))
+                    .automation_key("export.progressWindow")
+                    .show(ui)
+                    .value()
+                    .copied(),
+            );
             // Production's page buttons: 30 px round-ended, Send to Queue outlined and Export the solid accent, 122 and 104
             // px wide.
             let place = |overrides: &mut craft::ui::runtime::env::Overrides| {
@@ -195,6 +208,11 @@ pub(super) fn preview_column(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq_id: 
             preview_details(&mut app.borrow_mut(), ui, &q, texture, video, locked);
         });
     let app = app.into_inner();
+    if let Some(on) = windowed.get()
+        && let Err(e) = app.session.execute("prefs.set", json!({"key": "general.showProgressWindow", "value": on}))
+    {
+        app.ui.status = e.to_string();
+    }
     if go.get() {
         if let Some(progress) = running {
             // Cancel of an export that has finished meanwhile does nothing; it never starts another one.
