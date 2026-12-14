@@ -36,7 +36,7 @@ pub(crate) fn import(s: &mut Session, path: &str, bin: Option<BinId>) -> Result<
             return Err(EngineError::Other(format!("{path}: media path {media_path} has a different access context in the current project")));
         }
     }
-    crate::still_migration::migrate_legacy_still_sizes(&mut source, &source_media, &*s.services);
+    crate::still_migration::migrate_legacy_still_sizes(&mut source, &source_media, &*s.services, |_| {});
 
     let first = ItemId(s.project.next_id);
     let sequences = source.sequences().map(|item| item.id).collect();

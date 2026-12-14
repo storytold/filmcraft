@@ -930,6 +930,42 @@ fn vr_rotate_sphere_pans_exactly() {
     assert_eq!((o.w, o.h), (64, 32));
 }
 
+/// #6340: a new VR Projection moves the picture left for a positive Pan, as the reference does, on
+/// every frame of an animated Pan; an instance saved without the `reference_sign` flag keeps
+/// moving it right, and so does VR Rotate Sphere.
+#[test]
+fn vr_projection_pan_turns_like_the_reference_on_new_instances_only() {
+    // a bright column on black, away from the wrap so a quarter turn either way stays inside
+    let mut img = solid(64, 32, [0.0, 0.0, 0.0]);
+    for y in 0..32 {
+        for x in 23..26 {
+            img.px[(y * 64 + x) * 4..(y * 64 + x) * 4 + 4].copy_from_slice(&[1.0, 1.0, 1.0, 1.0]);
+        }
+    }
+    let centre = |o: &Image| {
+        let (sum, mass) = (0..64).map(|x| (x as f32 * o.get(x, 16)[0], o.get(x, 16)[0])).fold((0.0, 0.0), |a, b| (a.0 + b.0, a.1 + b.1));
+        sum / mass
+    };
+    let before = centre(&img);
+    // Pan keyframed from 0° to 90° over one second
+    let animate = |e: &mut EffectInstance| {
+        let p = e.params.get_mut("pan").unwrap();
+        p.keyframes = vec![Keyframe::new(Tick::ZERO, ParamValue::Float(0.0)), Keyframe::new(Tick::from_seconds_f64(1.0), ParamValue::Float(90.0))];
+    };
+    let mut new = inst("vr_projection");
+    animate(&mut new);
+    let mut saved = new.clone();
+    saved.params.remove("reference_sign");
+    let mut sphere = inst("vr_rotate_sphere");
+    animate(&mut sphere);
+    for s in [0.5, 1.0] {
+        let c = FxCtx { t: Tick::from_seconds_f64(s), seconds: s, ..cx() };
+        let (new, saved, sphere) = (centre(&run("vr", &new, &img, &c)), centre(&run("vr", &saved, &img, &c)), centre(&run("vr", &sphere, &img, &c)));
+        assert!(new < before && before < saved, "at {s} s: new {new}, before {before}, saved {saved}");
+        assert!(sphere > before, "at {s} s: sphere {sphere}, before {before}");
+    }
+}
+
 #[test]
 fn bokeh_and_focus_blur() {
     let mut img = solid(48, 48, [0.0, 0.0, 0.0]);
