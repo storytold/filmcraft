@@ -242,12 +242,10 @@ impl Pipeline {
         } else {
             None
         };
-        // An H.265 export composites on the GPU even with GPU Rendering unticked (Off, the
-        // default): H.265 has no software encoder, so the export is a hardware export whatever
-        // the toggle says, and rendering every frame on the CPU first would defeat it. Other
-        // formats keep the unticked CPU renderer unless GPU Rendering is ticked.
-        let hardware_export = settings.format == Format::Hevc;
-        let renderer = if settings.gpu_rendering == GpuRendering::Off && !hardware_export {
+        // GPU Rendering Off keeps the CPU reference renderer for every format, H.265
+        // included: hardware encoding and GPU compositing are separate choices, and a
+        // hardware encoder takes the CPU-composited pictures just as well.
+        let renderer = if settings.gpu_rendering == GpuRendering::Off {
             None
         } else {
             // Four renderers: as fast as one per worker (measured on 16 threads, where more only

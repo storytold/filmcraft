@@ -260,6 +260,21 @@ fn config(format: Format, w: u32, h: u32, rate: FrameRate, s: &ExportSettings) -
     })
 }
 
+/// Open the encoder, honouring the requested rate-control mode. `VaEncoder::new` never
+/// substitutes CQP silently: on an Intel-only machine it reports
+/// [`INTEL_NEEDS_CQP`](super::INTEL_NEEDS_CQP), and only then does this factory — the
+/// caller — explicitly opt into CQP (logged, so the lost bitrate targeting is visible).
+fn new_encoder(cfg: Config) -> std::result::Result<VaEncoder, String> {
+    match VaEncoder::new(cfg.clone()) {
+        Ok(enc) => Ok(enc),
+        Err(why) if cfg.rc != RcMode::Cqp && why.starts_with(super::INTEL_NEEDS_CQP) => {
+            log::warn!("VA-API: {why}; retrying with explicitly requested CQP");
+            VaEncoder::new(Config { rc: RcMode::Cqp, ..cfg })
+        }
+        Err(why) => Err(why),
+    }
+}
+
 /// The Export encoder factory (see the module documentation).
 pub fn factory(format: Format, w: u32, h: u32, rate: FrameRate, s: &ExportSettings) -> Option<Result<Box<dyn VideoEncoder>>> {
     if format == Format::Hevc {
@@ -278,7 +293,7 @@ pub fn factory(format: Format, w: u32, h: u32, rate: FrameRate, s: &ExportSettin
         Ok(c) => c,
         Err(why) => return declined(&why),
     };
-    match VaEncoder::new(cfg) {
+    match new_encoder(cfg) {
         Ok(enc) => {
             filmcraft_export::note_hw_encode_session();
             Some(Ok(Box::new(VaapiEncoder {
@@ -315,7 +330,7 @@ fn hevc_factory(w: u32, h: u32, rate: FrameRate, s: &ExportSettings) -> Option<R
         Ok(c) => c,
         Err(why) => return declined(&why),
     };
-    match VaEncoder::new(cfg) {
+    match new_encoder(cfg) {
         Ok(enc) => {
             filmcraft_export::note_hw_encode_session();
             Some(Ok(Box::new(VaapiEncoder {
