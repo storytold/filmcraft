@@ -265,23 +265,116 @@ pub struct Limiter {
     /// Per-channel delay line (ring), length `look + det_delay + 1`.
     delay: Vec<Vec<f32>>,
     wpos: usize,
+    gains: Vec<LimiterGain>,
+    // Per-channel detector peaks, then their gain envelopes for the current sample.
+    levels: Vec<f32>,
+    link_mix: Smoothed,
+    /// After the ramp shortens: the longer windows the sliding minimum keeps, each until the
+    /// requests made with it have aged out (window, until sample), so a request already in it
+    /// stays until its peak has left the delay line.
+    holds: Vec<(u64, u64)>,
+    t: u64,
+    gr_meter: f32,
+}
+
+/// One gain envelope. Linked channels feed the same peak into each envelope.
+struct LimiterGain {
     /// Gain requests wait here for `look + 1 - ramp` samples, so the ramp starts `ramp` samples
     /// before the peak leaves the delay line, whatever the look-ahead (empty at the longest).
     lag: Vec<f32>,
     lag_pos: usize,
     /// Monotonic deque for the sliding minimum: (sample index, gain).
     minq: VecDeque<(u64, f32)>,
-    /// After the ramp shortens: the longer windows the sliding minimum keeps, each until the
-    /// requests made with it have aged out (window, until sample), so a request already in it
-    /// stays until its peak has left the delay line.
-    holds: Vec<(u64, u64)>,
     /// Box filter ring (the look-ahead ramp) and running sum.
     box_ring: Vec<f32>,
     box_pos: usize,
     box_sum: f64,
     rel_state: f32,
-    t: u64,
-    gr_meter: f32,
+}
+
+impl LimiterGain {
+    fn new(look: usize) -> Self {
+        Self {
+            lag: Vec::new(),
+            lag_pos: 0,
+            minq: VecDeque::with_capacity(look + 2),
+            box_ring: vec![1.0; look + 1],
+            box_pos: 0,
+            box_sum: (look + 1) as f64,
+            rel_state: 1.0,
+        }
+    }
+
+    fn resize(&mut self, look: usize, ramp: usize, t: u64) {
+        let g = if self.box_ring.is_empty() { self.rel_state } else { (self.box_sum / self.box_ring.len() as f64) as f32 };
+        self.box_ring = vec![g; ramp];
+        self.box_pos = 0;
+        self.box_sum = g as f64 * ramp as f64;
+        let waiting: Vec<f32> = (0..self.lag.len()).map(|i| self.lag[(self.lag_pos + i) % self.lag.len()]).collect();
+        let len = look + 1 - ramp;
+        let (release_now, keep) = waiting.split_at(waiting.len().saturating_sub(len));
+        if let Some(m) = release_now.iter().copied().reduce(f32::min) {
+            self.minq.retain(|&(_, v)| v < m);
+            self.minq.push_back((t, m));
+        }
+        let mut lag = vec![1.0; len];
+        let start = len - keep.len();
+        lag[start..].copy_from_slice(keep);
+        self.lag = lag;
+        self.lag_pos = 0;
+    }
+
+    fn reset(&mut self) {
+        self.lag.iter_mut().for_each(|v| *v = 1.0);
+        self.lag_pos = 0;
+        self.minq.clear();
+        self.box_ring.iter_mut().for_each(|v| *v = 1.0);
+        self.box_pos = 0;
+        self.box_sum = self.box_ring.len() as f64;
+        self.rel_state = 1.0;
+    }
+
+    fn tick(&mut self, det: f32, ceiling: f32, rel: f32, t: u64, window: u64) -> f32 {
+        let greq = if det > ceiling { ceiling / det } else { 1.0 };
+        // A request waits for the part of the delay line beyond the ramp.
+        let greq = if self.lag.is_empty() {
+            greq
+        } else {
+            let waited = self.lag[self.lag_pos];
+            self.lag[self.lag_pos] = greq;
+            self.lag_pos = (self.lag_pos + 1) % self.lag.len();
+            waited
+        };
+        // Sliding minimum over the last `window` values.
+        while let Some(&(_, v)) = self.minq.back() {
+            if v >= greq {
+                self.minq.pop_back();
+            } else {
+                break;
+            }
+        }
+        self.minq.push_back((t, greq));
+        while let Some(&(idx, _)) = self.minq.front() {
+            if idx + window <= t {
+                self.minq.pop_front();
+            } else {
+                break;
+            }
+        }
+        let m = self.minq.front().map_or(1.0, |&(_, v)| v);
+        // Release.
+        self.rel_state = if m < self.rel_state { m } else { self.rel_state + (m - self.rel_state) * (1.0 - rel) };
+        // Moving average over the look-ahead ramp.
+        self.box_sum += self.rel_state as f64 - self.box_ring[self.box_pos] as f64;
+        self.box_ring[self.box_pos] = self.rel_state;
+        self.box_pos = (self.box_pos + 1) % self.box_ring.len();
+        let g = (self.box_sum / self.box_ring.len() as f64) as f32;
+        // Periodically re-sum to cancel floating-point drift.
+        if (t + 1).is_multiple_of(65536) {
+            self.box_sum = self.box_ring.iter().map(|&v| v as f64).sum();
+        }
+        g
+    }
 }
 
 impl Limiter {
@@ -291,6 +384,7 @@ impl Limiter {
         ParamSpec::log("release", "Release", 1.0, 1000.0, 60.0, Unit::Milliseconds),
         ParamSpec::new("lookahead", "Look-Ahead", 0.0, Self::MAX_LOOKAHEAD_MS, 5.0, Unit::Milliseconds),
         ParamSpec::toggle("true_peak", "True Peak", true),
+        ParamSpec::toggle("link", "Link Channels", true),
     ];
     /// The longest look-ahead, and the delay the limiter always imposes: latency never depends on
     /// a parameter (the mixer compensates it once), so `lookahead` changes only how long before a
@@ -316,14 +410,10 @@ impl Limiter {
             interp: vec![Interpolator::default(); channels],
             delay: vec![vec![0.0; dlen]; channels],
             wpos: 0,
-            lag: Vec::new(),
-            lag_pos: 0,
-            minq: VecDeque::with_capacity(look + 2),
+            levels: vec![0.0; channels],
+            link_mix: Smoothed::with_ms(1.0, sample_rate, 5.0),
+            gains: (0..channels).map(|_| LimiterGain::new(look)).collect(),
             holds: Vec::new(),
-            box_ring: vec![1.0; look + 1],
-            box_pos: 0,
-            box_sum: (look + 1) as f64,
-            rel_state: 1.0,
             t: 0,
             gr_meter: 0.0,
         };
@@ -348,6 +438,10 @@ impl Limiter {
         self.ceiling = db_to_gain(self.pv.v("ceiling"));
         self.rel = coef(self.pv.v("release"), self.sr);
         self.true_peak = self.pv.on("true_peak");
+        self.link_mix.set(if self.pv.on("link") { 1.0 } else { 0.0 });
+        if snap || self.t == 0 {
+            self.link_mix.snap();
+        }
         // The moving average is as long as the look-ahead, and gain requests wait for the rest
         // of the delay line first. Resized to the new ramp without losing anything: the requests
         // waiting in the lag ring stay (the oldest ones a shorter ring cannot hold are released
@@ -356,10 +450,10 @@ impl Limiter {
         // out), and the moving average is refilled with its current output, so the gain does not
         // step.
         let ramp = self.ramp();
-        if ramp != self.box_ring.len() {
+        if ramp != self.gains[0].box_ring.len() {
             // only a shorter ramp holds the one it replaces, for as long as that ramp's requests
             // can still be in the sliding minimum (a longer one renews nothing)
-            let old = self.box_ring.len() as u64;
+            let old = self.gains[0].box_ring.len() as u64;
             if (ramp as u64) < old {
                 let (t, until) = (self.t, self.t + old);
                 // expired holds go, and so does any no longer and no later than this one; each
@@ -367,22 +461,9 @@ impl Limiter {
                 self.holds.retain(|&(w, u)| u > t && !(w <= old && u <= until));
                 self.holds.push((old, until));
             }
-            let g = if self.box_ring.is_empty() { self.rel_state } else { (self.box_sum / self.box_ring.len() as f64) as f32 };
-            self.box_ring = vec![g; ramp];
-            self.box_pos = 0;
-            self.box_sum = g as f64 * ramp as f64;
-            let waiting: Vec<f32> = (0..self.lag.len()).map(|i| self.lag[(self.lag_pos + i) % self.lag.len()]).collect();
-            let len = self.look + 1 - ramp;
-            let (release_now, keep) = waiting.split_at(waiting.len().saturating_sub(len));
-            if let Some(m) = release_now.iter().copied().reduce(f32::min) {
-                self.minq.retain(|&(_, v)| v < m);
-                self.minq.push_back((self.t, m));
+            for gain in &mut self.gains {
+                gain.resize(self.look, ramp, self.t);
             }
-            let mut lag = vec![1.0; len];
-            let start = len - keep.len();
-            lag[start..].copy_from_slice(keep);
-            self.lag = lag;
-            self.lag_pos = 0;
         }
         if snap {
             self.in_gain.snap();
@@ -402,16 +483,12 @@ impl AudioEffect for Limiter {
     }
     fn reset(&mut self) {
         self.in_gain.snap();
+        self.link_mix.snap();
         self.interp.iter_mut().for_each(Interpolator::reset);
         self.delay.iter_mut().for_each(|d| d.iter_mut().for_each(|v| *v = 0.0));
         self.wpos = 0;
-        self.lag.iter_mut().for_each(|v| *v = 1.0);
-        self.lag_pos = 0;
-        self.minq.clear();
-        self.box_ring.iter_mut().for_each(|v| *v = 1.0);
-        self.box_pos = 0;
-        self.box_sum = self.box_ring.len() as f64;
-        self.rel_state = 1.0;
+        self.holds.clear();
+        self.gains.iter_mut().for_each(LimiterGain::reset);
         self.t = 0;
         self.holds.clear();
         self.gr_meter = 0.0;
@@ -421,66 +498,39 @@ impl AudioEffect for Limiter {
         let nch = channels.len().min(self.delay.len());
         let dlen = self.delay[0].len();
         // the ramp: a request is held this long, and the moving average is this long
-        let window = self.box_ring.len() as u64;
+        let window = self.gains[0].box_ring.len() as u64;
+        let linked = self.pv.on("link");
         let mut last_g = None;
         for i in 0..n {
             let g_in = self.in_gain.tick();
             let det_pos = (self.wpos + dlen - self.det_delay) % dlen;
             let out_pos = (self.wpos + 1) % dlen; // oldest = look + det_delay samples ago
+            let held = window.max(self.held_window());
             let mut det = 0.0f32;
             for ch in 0..nch {
                 let x = channels[ch][i] * g_in;
                 self.delay[ch][self.wpos] = x;
                 let aligned = self.delay[ch][det_pos].abs();
                 let tp = if self.true_peak { self.interp[ch].push_peak(&self.bank, x) } else { 0.0 };
-                det = det.max(aligned.max(tp));
+                self.levels[ch] = aligned.max(tp);
+                det = det.max(self.levels[ch]);
             }
-            let greq = if det > self.ceiling { self.ceiling / det } else { 1.0 };
-            // A request waits for the part of the delay line beyond the ramp.
-            let greq = if self.lag.is_empty() {
-                greq
-            } else {
-                let waited = self.lag[self.lag_pos];
-                self.lag[self.lag_pos] = greq;
-                self.lag_pos = (self.lag_pos + 1) % self.lag.len();
-                waited
-            };
-            // Sliding minimum over the last `window` values.
-            while let Some(&(_, v)) = self.minq.back() {
-                if v >= greq {
-                    self.minq.pop_back();
-                } else {
-                    break;
-                }
+            // Keep pending reductions across mode changes. Blend toward the most restrictive
+            // gain so a running switch never increases a channel above its own envelope.
+            let mut reduction = 1.0_f32;
+            for (level, gain) in self.levels[..nch].iter_mut().zip(&mut self.gains) {
+                *level = gain.tick(if linked { det } else { *level }, self.ceiling, self.rel, self.t, held);
+                reduction = reduction.min(*level);
             }
-            self.minq.push_back((self.t, greq));
-            let window = window.max(self.held_window());
-            while let Some(&(idx, _)) = self.minq.front() {
-                if idx + window <= self.t {
-                    self.minq.pop_front();
-                } else {
-                    break;
-                }
-            }
-            let m = self.minq.front().map_or(1.0, |&(_, v)| v);
-            // Release.
-            self.rel_state = if m < self.rel_state { m } else { self.rel_state + (m - self.rel_state) * (1.0 - self.rel) };
-            // Moving average over the look-ahead ramp.
-            self.box_sum += self.rel_state as f64 - self.box_ring[self.box_pos] as f64;
-            self.box_ring[self.box_pos] = self.rel_state;
-            self.box_pos = (self.box_pos + 1) % self.box_ring.len();
-            let g = (self.box_sum / self.box_ring.len() as f64) as f32;
+            let mix = self.link_mix.tick();
             for ch in 0..nch {
+                let g = if mix == 1.0 { reduction } else { self.levels[ch] + mix * (reduction - self.levels[ch]) };
                 let y = self.delay[ch][out_pos] * g;
                 channels[ch][i] = y.clamp(-self.ceiling, self.ceiling);
             }
             self.wpos = (self.wpos + 1) % dlen;
             self.t += 1;
-            // Periodically re-sum to cancel floating-point drift.
-            if self.t.is_multiple_of(65536) {
-                self.box_sum = self.box_ring.iter().map(|&v| v as f64).sum();
-            }
-            last_g = Some(g);
+            last_g = Some(reduction);
         }
         if let Some(g) = last_g {
             self.gr_meter = lin_db(g);
@@ -495,6 +545,59 @@ mod tests {
     use crate::testutil::*;
 
     const SR: f32 = 48000.0;
+
+    #[test]
+    fn relinking_a_running_limiter_ramps_the_quieter_channel() {
+        let mut fx = Limiter::new(SR, 2);
+        assert!(fx.set_param("true_peak", 0.0));
+        assert!(fx.set_param("link", 0.0));
+        fx.reset();
+        let n = fx.latency() * 2;
+        let (mut left, mut right) = (vec![2.0; n], vec![0.1; n]);
+        fx.process(&mut [&mut left, &mut right]);
+        let before = right[n - 1];
+        assert_eq!(before, 0.1);
+
+        assert!(fx.set_param("link", 1.0));
+        left.fill(2.0);
+        right.fill(0.1);
+        fx.process(&mut [&mut left, &mut right]);
+        let after = right[n - 1];
+        assert!(after < before);
+        assert!((after / 0.1 - left[n - 1] / 2.0).abs() < 1e-5);
+        assert!(left.iter().all(|&v| v <= fx.ceiling));
+        let jump = (before - after) / 10.0;
+        assert!((right[0] - before).abs() < jump);
+        assert!(right.windows(2).all(|w| (w[1] - w[0]).abs() < jump));
+    }
+
+    #[test]
+    fn unlinked_limiter_matches_two_mono_limiters_without_moving_the_peak() {
+        for rate in [44100.0, 96000.0] {
+            let mut fx = Limiter::new(rate, 2);
+            let latency = fx.latency();
+            let mut left = vec![0.0; latency * 4];
+            let right = vec![0.05; left.len()];
+            left[latency] = 2.0;
+            let peak = 2 * latency;
+            let (mut l, mut r) = (left.clone(), right.clone());
+            fx.process(&mut [&mut l, &mut r]);
+            assert!(r[peak] < right[peak] * 0.6);
+            assert!((l[peak] / 2.0 - r[peak] / 0.05).abs() < 1e-5);
+
+            assert!(fx.set_param("link", 0.0));
+            fx.reset();
+            assert_eq!(fx.latency(), latency);
+            let (mut l, mut r) = (left.clone(), right.clone());
+            for (a, b) in l.chunks_mut(79).zip(r.chunks_mut(79)) {
+                fx.process(&mut [a, b]);
+            }
+            for (mut input, output) in [(left, l), (right, r)] {
+                Limiter::new(rate, 1).process(&mut [&mut input]);
+                assert_eq!(output, input);
+            }
+        }
+    }
 
     #[test]
     fn compressor_static_curve() {

@@ -261,11 +261,75 @@ fn selected_keyframes_move_together_and_undo_as_one_edit() {
         assert_eq!(new.param, old.param);
     }
     assert_eq!(d.harness.state().session.history.undo.len(), undo + 1);
+    let moved = selected.clone();
     let after = serde_json::to_value(&d.harness.state().session.project).unwrap();
     d.exec("edit.undo", json!({}));
+    d.frames(3);
+    assert_eq!(d.harness.state().ui.keyframe_selection, keys);
     assert_eq!(serde_json::to_value(&d.harness.state().session.project).unwrap(), before);
     d.exec("edit.redo", json!({}));
+    d.frames(3);
+    assert_eq!(d.harness.state().ui.keyframe_selection, moved);
     assert_eq!(serde_json::to_value(&d.harness.state().session.project).unwrap(), after);
+
+    d.app().ui.keyframe_selection.clear();
+    d.exec("edit.undo", json!({}));
+    d.frames(3);
+    assert!(d.harness.state().ui.keyframe_selection.is_empty(), "undo respects a later deselection");
+}
+
+#[test]
+fn redoing_rotation_keeps_the_explicitly_selected_scale_key() {
+    let (mut d, clip) = Driver::demo();
+    let keys = lane_keys(&mut d, &clip, &[("scale", 1.0), ("scale", 2.0), ("rotation", 1.5)]);
+    select_keys(&mut d, &keys[..1]);
+    let (first, second) = (key_id(&mut d, &keys[0]), key_id(&mut d, &keys[1]));
+    let (from, to) = (center(d.rect(&first)), center(d.rect(&second)));
+    d.gesture(from, to, egui::Modifiers::NONE, None);
+    assert_eq!(d.harness.state().ui.keyframe_selection, keys[1..2]);
+
+    d.exec("edit.undo", json!({}));
+    d.frames(3);
+    assert_eq!(d.harness.state().ui.keyframe_selection, keys[..1]);
+    // The restored second key has the same identity as the moved first key.
+    select_keys(&mut d, &keys[1..2]);
+    d.exec("edit.undo", json!({}));
+    d.frames(3);
+    assert!(d.parameter(&clip, "motion", "rotation").keyframes.is_empty());
+    assert_eq!(d.harness.state().ui.keyframe_selection, keys[1..2]);
+    d.exec("edit.redo", json!({}));
+    d.frames(3);
+    assert_eq!(d.harness.state().ui.keyframe_selection, keys[1..2]);
+}
+
+#[test]
+fn jumping_over_two_moves_in_history_keeps_the_same_keys_selected() {
+    let (mut d, clip) = Driver::demo();
+    let keys = lane_keys(&mut d, &clip, &[("scale", 1.0), ("scale", 2.0)]);
+    select_keys(&mut d, &keys);
+    let mut moved = keys.clone();
+    for _ in 0..2 {
+        let (first, second) = (key_id(&mut d, &moved[0]), key_id(&mut d, &moved[1]));
+        let from = center(d.rect(&second));
+        let to = from + egui::vec2(half_gap(&mut d, &first, &second), 0.0);
+        d.gesture(from, to, egui::Modifiers::NONE, None);
+        let selected = &d.harness.state().ui.keyframe_selection;
+        assert_eq!(selected.len(), keys.len());
+        assert!(selected[0].time > moved[0].time);
+        moved.clone_from(selected);
+    }
+
+    // The History panel executes every step of a jump before the next frame.
+    for _ in 0..2 {
+        d.app().session.undo().unwrap();
+    }
+    d.frames(3);
+    assert_eq!(d.harness.state().ui.keyframe_selection, keys);
+    for _ in 0..2 {
+        d.app().session.redo().unwrap();
+    }
+    d.frames(3);
+    assert_eq!(d.harness.state().ui.keyframe_selection, moved);
 }
 
 /// Alt-drag duplicates the selected keyframes as in Premiere: the originals stay, the drop

@@ -104,6 +104,12 @@ pub struct GpuCompositor {
     /// the effect stage declining it. Planning with this device's caps keeps the second at zero.
     pub gpu_adjustments: u64,
     pub cpu_adjustments: u64,
+    /// Reused source textures and actual plane writes (one frame can have several planes).
+    pub upload_hits: u64,
+    pub plane_uploads: u64,
+    // Completed staging transfers, excluding row padding and CPU format conversion.
+    readbacks: std::sync::atomic::AtomicU64,
+    readback_bytes: std::sync::atomic::AtomicU64,
     /// Total bytes uploaded (stats).
     pub uploaded_bytes: u64,
     /// Layers drawn straight from a decoder's device-resident NV12 planes (stats).
@@ -359,6 +365,11 @@ fn fs_export(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
 
 impl GpuCompositor {
     pub fn new(device: &wgpu::Device, queue: &wgpu::Queue) -> Self {
+        Self::with_fx_source(device, queue, include_str!("fx.wgsl"))
+    }
+
+    /// Builds the effect stage from `fx_source`, so a test can give it a shader that won't compile.
+    fn with_fx_source(device: &wgpu::Device, queue: &wgpu::Queue, fx_source: &str) -> Self {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("filmcraft-composite"),
             source: wgpu::ShaderSource::Wgsl(include_str!("composite.wgsl").into()),
@@ -515,23 +526,11 @@ impl GpuCompositor {
             view_formats: &[],
         });
         let dummy = dummy_tex.create_view(&Default::default());
-        // The effect stage's pipelines can still be invalid on a device that passes the limits
-        // check (Rgba32Float is not renderable everywhere, e.g. software Vulkan/GL). Validation
-        // errors would panic, so they are captured: without the stage, effects render on the CPU.
-        let fx = fx::FxStage::supported(device)
-            .then(|| {
-                let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
-                let stage = fx::FxStage::new(device, &shader, &layer_bgl);
-                match poll_now(scope.pop()) {
-                    Some(None) => Some(stage),
-                    Some(Some(e)) => {
-                        log::warn!("GPU effects unavailable on this device, rendering them on the CPU: {e}");
-                        None
-                    }
-                    None => None,
-                }
-            })
-            .flatten();
+        // The effect stage's pipelines can still fail on a device that passes the limits check:
+        // Rgba32Float is not renderable everywhere (e.g. software Vulkan/GL), and the backend's
+        // shader compiler can reject them. Those errors would panic, so they are captured: without
+        // the stage, effects render on the CPU.
+        let fx = fx::FxStage::supported(device).then(|| capture_fx_errors(device, || fx::FxStage::new(device, fx_source, &shader, &layer_bgl))).flatten();
         Self {
             device: device.clone(),
             queue: queue.clone(),
@@ -560,6 +559,10 @@ impl GpuCompositor {
             cpu_transitions: 0,
             gpu_adjustments: 0,
             cpu_adjustments: 0,
+            upload_hits: 0,
+            plane_uploads: 0,
+            readbacks: Default::default(),
+            readback_bytes: Default::default(),
             uploaded_bytes: 0,
             resident_layers: 0,
             raw16: device.features().contains(wgpu::Features::TEXTURE_FORMAT_16BIT_NORM),
@@ -615,8 +618,21 @@ impl GpuCompositor {
             wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(w * bpp), rows_per_image: Some(h) },
             wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
         );
+        self.plane_uploads += 1;
         self.uploaded_bytes += bytes.len() as u64;
         t.create_view(&Default::default())
+    }
+
+    /// Completed compositor readbacks and their unpadded GPU payload in bytes.
+    pub fn readback_stats(&self) -> (u64, u64) {
+        use std::sync::atomic::Ordering::Relaxed;
+        (self.readbacks.load(Relaxed), self.readback_bytes.load(Relaxed))
+    }
+
+    fn note_readback(&self, width: u32, height: u32, pixel_bytes: u64) {
+        use std::sync::atomic::Ordering::Relaxed;
+        self.readbacks.fetch_add(1, Relaxed);
+        self.readback_bytes.fetch_add(u64::from(width) * u64::from(height) * pixel_bytes, Relaxed);
     }
 
     /// Upload (or reuse) the textures of a frame, using `prep` when it was converted beforehand.
@@ -631,6 +647,7 @@ impl GpuCompositor {
         let key = (id, f.width, f.height);
         self.clock += 1;
         if let Some(u) = self.uploads.get_mut(&key) {
+            self.upload_hits += 1;
             u.last_used = self.clock;
             return key;
         }
@@ -1393,6 +1410,7 @@ impl GpuCompositor {
         }
         drop(data);
         buf.unmap();
+        self.note_readback(w, h, 16);
         Some((w, h, out))
     }
 
@@ -1471,6 +1489,7 @@ impl GpuCompositor {
             return None;
         }
         buf.unmap();
+        self.note_readback(w, h, 8);
         self.accum_readback_buf = Some((buf, capacity));
         export_renderer::timing::add_convert(t.elapsed());
         Some((w, h, out))
@@ -1594,6 +1613,7 @@ impl GpuCompositor {
             return None;
         }
         buf.unmap();
+        self.note_readback(w, h, 4);
         self.output_readback_buf = Some((buf, capacity));
         export_renderer::timing::add_convert(t.elapsed());
         Some((w, h, out))
@@ -1629,6 +1649,7 @@ impl GpuCompositor {
         }
         drop(data);
         buf.unmap();
+        self.note_readback(*w, *h, 4);
         Some((*w, *h, out))
     }
 }
@@ -1713,6 +1734,28 @@ struct SrcInfo {
 
 /// Floats in a layer's uniform block (`U` in `composite.wgsl`: 14 vec4).
 const UNIFORM_FLOATS: usize = 56;
+
+/// The effect stage from `build`, or `None` with the reason logged if wgpu reported an error while
+/// building it. A scope only takes errors of its own kind, and wgpu reports a shader the backend's
+/// compiler rejects as an internal error (though its text says "Validation Error").
+fn capture_fx_errors(device: &wgpu::Device, build: impl FnOnce() -> fx::FxStage) -> Option<fx::FxStage> {
+    let internal = device.push_error_scope(wgpu::ErrorFilter::Internal);
+    let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
+    let stage = build();
+    let mut usable = true;
+    // wgpu panics unless scopes pop innermost first
+    for popped in [poll_now(validation.pop()), poll_now(internal.pop())] {
+        match popped {
+            Some(None) => {}
+            Some(Some(e)) => {
+                log::warn!("GPU effects unavailable on this device, rendering them on the CPU: {e}");
+                usable = false;
+            }
+            None => usable = false,
+        }
+    }
+    usable.then_some(stage)
+}
 
 /// Poll a future once: wgpu's native error scopes resolve immediately. `None` if it is still
 /// pending (then the caller assumes the worst).
