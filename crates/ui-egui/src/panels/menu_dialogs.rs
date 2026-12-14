@@ -17,6 +17,7 @@ pub(crate) fn meta(command: &str) -> Option<(&'static str, &'static str, &'stati
         "edit.find" => (tl!("Find"), "find", tl!("Find")),
         "file.newSearchBin" => (tl!("Create Search Bin"), "searchBin", tl!("OK")),
         "project.settings" => (tl!("Project Settings"), "projectSettings", tl!("OK")),
+        "media.attachProxies" => (tl!("Attach Proxies"), "proxyResults", tl!("Close")),
         "file.mediaProperties" => (tl!("Properties"), "properties", tl!("Close")),
         "clip.editOffline" => (tl!("Edit Offline File"), "editOffline", tl!("OK")),
         "clip.sourceSettings" => (tl!("Source Settings"), "sourceSettings", tl!("OK")),

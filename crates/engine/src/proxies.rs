@@ -361,6 +361,11 @@ fn proxy_base(stem: &str) -> Option<&str> {
 /// clip is left without a file, or two files of one name (`Scene_Proxy.mov` and `.mp4`) fit the
 /// same two clips.
 pub fn match_by_name(originals: &[(ItemId, String)], paths: &[String]) -> std::result::Result<Vec<(ItemId, String)>, String> {
+    let files = complete_matching(originals, paths)?;
+    Ok(originals.iter().zip(files).map(|((item, _), f)| (*item, paths[f].clone())).collect())
+}
+
+fn complete_matching(originals: &[(ItemId, String)], paths: &[String]) -> std::result::Result<Vec<usize>, String> {
     if originals.len() != paths.len() {
         return Err(format!("select one proxy file for each clip: {} clips, {} files", originals.len(), paths.len()));
     }
@@ -414,12 +419,75 @@ pub fn match_by_name(originals: &[(ItemId, String)], paths: &[String]) -> std::r
     if let Some(o) = chosen.iter().position(Option::is_none) {
         return Err(format!("more than one selected file matches {}", names[o]));
     }
-    originals
+    chosen.into_iter().enumerate().map(|(o, f)| f.ok_or_else(|| no_match(o))).collect()
+}
+
+/// Keep complete pairings, including names like Scene and Scene_Proxy. For an incomplete
+/// pick, never guess between clips. Prefer an unnumbered proxy to numbered copies.
+fn partial_matching(originals: &[(ItemId, String)], paths: &[String]) -> Vec<std::result::Result<usize, &'static str>> {
+    if let Ok(files) = complete_matching(originals, paths) {
+        return files.into_iter().map(Ok).collect();
+    }
+    let mut index = std::collections::HashMap::new();
+    let names: Vec<_> = originals.iter().map(|(_, path)| folded_stem(path)).collect();
+    for (i, name) in names.iter().enumerate() {
+        if let Some(name) = name {
+            index.entry(name.as_str()).and_modify(|entry| *entry = None).or_insert(Some(i));
+        }
+    }
+    let mut candidates = vec![Vec::new(); originals.len()];
+    for (f, path) in paths.iter().enumerate() {
+        let Some(stem) = folded_stem(path) else { continue };
+        let own = index.get(stem.as_str());
+        let proxy = proxy_base(&stem).and_then(|base| index.get(base));
+        match (own, proxy) {
+            (Some(Some(i)), None) => candidates[*i].push((f, false)),
+            (None, Some(Some(i))) => candidates[*i].push((f, !stem.ends_with("_proxy"))),
+            _ => {}
+        }
+    }
+    names
         .iter()
-        .zip(chosen)
-        .enumerate()
-        .map(|(o, ((item, _), f))| f.and_then(|f| paths.get(f)).map(|path| (*item, path.clone())).ok_or_else(|| no_match(o)))
+        .zip(candidates)
+        .map(|(name, files)| {
+            let name = name.as_ref().ok_or("no file name")?;
+            if index.get(name.as_str()) == Some(&None) {
+                return Err("multiple clips share this name");
+            }
+            let mut preferred = files.iter().filter(|(_, numbered)| !numbered);
+            match (preferred.next(), preferred.next()) {
+                (Some((f, _)), None) => Ok(*f),
+                (None, _) if files.len() == 1 => Ok(files[0].0),
+                (None, _) => Err(if files.is_empty() { "no unique matching file" } else { "multiple numbered proxies" }),
+                _ => Err("multiple matching files"),
+            }
+        })
         .collect()
+}
+
+fn attach_partial(s: &mut Session, originals: &[(ItemId, String)], paths: &[String]) -> Result<Value> {
+    let mut pairs = Vec::new();
+    let mut skipped = Vec::new();
+    let mut used = vec![false; paths.len()];
+    for ((item, source), candidate) in originals.iter().zip(partial_matching(originals, paths)) {
+        match candidate {
+            Ok(f) => {
+                let path = &paths[f];
+                if let Err(error) = check_proxy(s, *item, path, None) {
+                    skipped.push(json!({"item":item.0, "source":source, "path":path, "reason":error.to_string()}));
+                } else {
+                    used[f] = true;
+                    pairs.push((*item, path.clone()));
+                }
+            }
+            Err(reason) => skipped.push(json!({"item":item.0, "source":source, "reason":reason})),
+        }
+    }
+    // Each accepted pair has already passed check_proxy. Commit once without probing again.
+    let mut result = if pairs.is_empty() { json!({"attached":[]}) } else { attach(s, &pairs, true)? };
+    result["skipped"] = Value::Array(skipped);
+    result["unused"] = json!(paths.iter().zip(used).filter_map(|(path, used)| (!used).then_some(path)).collect::<Vec<_>>());
+    Ok(result)
 }
 
 fn media_path(p: &Project, item: ItemId) -> Option<(MediaClip, String, String)> {
@@ -913,49 +981,57 @@ pub fn commands() -> Vec<CommandSpec> {
             label: "Attach Proxies…",
             menu: &["Clip", "Proxy"],
             shortcut: None,
-            params: r#"{"item":id,"path":str}|{"items":[id],"paths":[str],"byName":bool=false},"force":bool=false"#,
+            params: r#"{"item":id,"path":str}|{"items":[id],"paths":[str],"byName":bool=false,"partial":bool=false},"force":bool=false"#,
             enabled: has_file_media,
             run: |s, p| {
-                let pairs: Vec<(ItemId, String)> = if p.get("items").is_some() || p.get("paths").is_some() {
+                let partial = bool_p(p, "partial").unwrap_or(false);
+                let by_name = bool_p(p, "byName").unwrap_or(false);
+                let force = bool_p(p, "force").unwrap_or(false);
+                if partial && (!by_name || force || p.get("items").is_none()) {
+                    return Err(bad("media.attachProxies", "partial requires a byName batch without force"));
+                }
+                let (items, paths) = if p.get("items").is_some() || p.get("paths").is_some() {
                     let items = p.get("items").and_then(Value::as_array).ok_or_else(|| bad("media.attachProxies", "`items` must be an array"))?;
                     let paths = p.get("paths").and_then(Value::as_array).ok_or_else(|| bad("media.attachProxies", "`paths` must be an array"))?;
-                    if items.is_empty() || items.len() != paths.len() {
-                        return Err(bad("media.attachProxies", "`items` and `paths` must have the same non-zero length"));
+                    if items.is_empty() || paths.is_empty() || (!partial && items.len() != paths.len()) {
+                        return Err(bad("media.attachProxies", "select clips and proxy files in equal numbers unless using partial matching"));
                     }
-                    items
+                    let items = items
                         .iter()
-                        .zip(paths)
-                        .map(|(item, path)| {
-                            let item = item.as_u64().ok_or_else(|| bad("media.attachProxies", "each item must be an id"))?;
-                            let path = path
-                                .as_str()
-                                .filter(|path| !path.is_empty())
-                                .ok_or_else(|| bad("media.attachProxies", "each path must be a non-empty string"))?;
-                            Ok((ItemId(item), path.to_string()))
+                        .map(|item| item.as_u64().map(ItemId).ok_or_else(|| bad("media.attachProxies", "each item must be an id")))
+                        .collect::<Result<Vec<_>>>()?;
+                    let paths = paths
+                        .iter()
+                        .map(|path| {
+                            path.as_str()
+                                .filter(|p| !p.is_empty())
+                                .map(str::to_owned)
+                                .ok_or_else(|| bad("media.attachProxies", "each path must be a non-empty string"))
                         })
-                        .collect::<Result<Vec<_>>>()?
+                        .collect::<Result<Vec<_>>>()?;
+                    (items, paths)
                 } else {
-                    vec![(
-                        u64_p(p, "item").map(ItemId).ok_or_else(|| bad("media.attachProxies", "need `item`"))?,
-                        str_p(p, "path").filter(|path| !path.is_empty()).ok_or_else(|| bad("media.attachProxies", "need non-empty `path`"))?.to_string(),
-                    )]
+                    let item = u64_p(p, "item").map(ItemId).ok_or_else(|| bad("media.attachProxies", "need `item`"))?;
+                    let path = str_p(p, "path").filter(|path| !path.is_empty()).ok_or_else(|| bad("media.attachProxies", "need non-empty `path`"))?;
+                    (vec![item], vec![path.to_string()])
                 };
-                // `byName`: the paths come in any order (a multi-file pick) and pair with the items by name.
-                let pairs = if bool_p(p, "byName").unwrap_or(false) {
-                    let originals = pairs
-                        .iter()
-                        .map(|(item, _)| {
-                            media_path(&s.project, *item)
-                                .map(|(_, path, _)| (*item, path))
+                let pairs = if by_name {
+                    let originals = items
+                        .into_iter()
+                        .map(|item| {
+                            media_path(&s.project, item)
+                                .map(|(_, path, _)| (item, path))
                                 .ok_or_else(|| bad("media.attachProxies", format!("item {} is not file media", item.0)))
                         })
                         .collect::<Result<Vec<_>>>()?;
-                    let paths: Vec<String> = pairs.into_iter().map(|(_, path)| path).collect();
+                    if partial {
+                        return attach_partial(s, &originals, &paths);
+                    }
                     match_by_name(&originals, &paths).map_err(|e| bad("media.attachProxies", e))?
                 } else {
-                    pairs
+                    items.into_iter().zip(paths).collect()
                 };
-                attach(s, &pairs, bool_p(p, "force").unwrap_or(false))
+                attach(s, &pairs, force)
             },
             journal: true,
             named: crate::commands::NamedKeys::NONE,

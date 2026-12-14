@@ -47,6 +47,37 @@ fn string(value: &Value) -> String {
     value.as_str().map(str::to_owned).unwrap_or_else(|| if value.is_null() { String::new() } else { value.to_string() })
 }
 
+/// Report every skipped source and unused file in the same scrollable form as Properties.
+pub(crate) fn proxy_results(app: &mut FilmcraftApp, ctx: &egui::Context, total: usize, result: Result<Value, String>) {
+    let mut rows = Vec::new();
+    let summary = match result {
+        Ok(report) => {
+            let count = report["attached"].as_array().map_or(0, Vec::len);
+            for (i, entry) in report["skipped"].as_array().into_iter().flatten().enumerate() {
+                let source = string(&entry["source"]);
+                let reason = string(&entry["reason"]);
+                let line = tlf!("Unchanged: {source} — {reason}", source, reason);
+                rows.push(Param::content_line(format!("source.{i}"), line).full_width());
+            }
+            for (i, path) in report["unused"].as_array().into_iter().flatten().enumerate() {
+                let line = tlf!("Unused proxy: {path}", path = string(path));
+                rows.push(Param::content_line(format!("unused.{i}"), line).full_width());
+            }
+            tlf!("Attached proxies to {count} of {total} clips", count, total)
+        }
+        Err(error) => {
+            rows.push(Param::content_line("error", error).full_width());
+            tl!("No proxies attached").to_string()
+        }
+    };
+    app.ui.status.clone_from(&summary);
+    announce(ctx, summary.clone(), Politeness::Polite);
+    if !rows.is_empty() {
+        rows.insert(0, Param::content_line("count", summary).full_width());
+        open_read_only(app, ctx, "media.attachProxies", rows);
+    }
+}
+
 /// Open the Properties dialog for `info`.
 pub(crate) fn open_properties(app: &mut FilmcraftApp, ctx: &egui::Context, info: &Value) {
     let mut rows = Vec::new();
