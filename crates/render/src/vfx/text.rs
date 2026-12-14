@@ -64,10 +64,23 @@ pub(crate) fn draw_text(img: &mut Image, text: &str, look: TextLook<'_>) {
     paint_mask(img, &m, x0, y0, crate::graphics::premul_linear(color), 1.0);
 }
 
+/// Simple Text's anchor. New instances get their bottom-centre position when they are applied
+/// (`resolve_auto_points`); a point still unset here (absent or NaN) comes from a project saved
+/// before that default existed and keeps the old frame centre.
+fn simple_text_position(e: &EffectInstance, cx: &FxCtx, img: &Image) -> Vec2 {
+    match e.param("position").map(|p| p.vec2_at(cx.t)) {
+        Some(v) => Vec2::new(
+            if v.x.is_nan() { img.w as f64 / 2.0 } else { v.x * cx.px_scale as f64 },
+            if v.y.is_nan() { img.h as f64 / 2.0 } else { v.y * cx.px_scale as f64 },
+        ),
+        None => Vec2::new(img.w as f64 / 2.0, img.h as f64 / 2.0),
+    }
+}
+
 /// Simple Text: a single block of text burned into the clip.
 pub fn simple_text(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
     let text = tv(e, "text");
-    let pos = pv(e, "position", cx, img);
+    let pos = simple_text_position(e, cx, img);
     let size = (fv(e, "size", cx) * cx.px_scale).max(2.0);
     let family = ["Inter", "JetBrains Mono"][chv(e, "font").min(1) as usize];
     let color = cv(e, "color", cx);

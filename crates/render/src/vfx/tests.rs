@@ -1993,6 +1993,24 @@ mod hostile_work {
     }
 
     #[test]
+    fn a_saved_simple_text_without_position_or_box_keeps_its_centred_look() {
+        let img = solid(160, 90, [0.1, 0.1, 0.1]);
+        let mut explicit = inst("simple_text");
+        set(&mut explicit, "position", ParamValue::Vec2(Vec2::new(80.0, 45.0)));
+        setf(&mut explicit, "bg_opacity", 0.0);
+        // a project saved before position and box existed stores neither, nor an unresolved point
+        let mut saved = inst("simple_text");
+        saved.params.remove("position");
+        saved.params.remove("bg_opacity");
+        let mut unresolved = inst("simple_text");
+        setf(&mut unresolved, "bg_opacity", 0.0);
+        let expected = run("simple_text", &explicit, &img, &cx());
+        assert_ne!(expected, img, "the text is drawn");
+        assert_eq!(run("simple_text", &saved, &img, &cx()), expected);
+        assert_eq!(run("simple_text", &unresolved, &img, &cx()), expected);
+    }
+
+    #[test]
     fn write_on_with_a_long_off_canvas_path_is_bounded() {
         use filmcraft_project::{Interpolation, Keyframe};
         let mut e = inst("write_on");

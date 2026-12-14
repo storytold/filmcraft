@@ -207,11 +207,15 @@ impl EffectInstance {
         self.params.get_mut(id)
     }
     /// Values for fields absent from a saved instance. Older Flicker transitions
-    /// sampled every frame and used only the shot chosen by the pattern.
+    /// sampled every frame and used only the shot chosen by the pattern. Clone, Burn-in and Simple
+    /// Text defaults changed for new instances; saved ones without the field keep the old look.
     pub fn missing_value<'a>(&self, pd: &'a ParamDef) -> &'a ParamValue {
         match (self.effect.as_str(), pd.id) {
             ("flicker", "hold_frames") => &ParamValue::Float(1.0),
             ("flicker", "blend") => &ParamValue::Float(100.0),
+            ("clone", "columns") => &ParamValue::Float(2.0),
+            ("metadata_burnin", "opacity") => &ParamValue::Float(60.0),
+            ("simple_text", "bg_opacity") => &ParamValue::Float(0.0),
             _ => &pd.default,
         }
     }

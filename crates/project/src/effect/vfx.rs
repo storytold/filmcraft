@@ -70,6 +70,7 @@ pub fn auto_point(effect: &str, param: &str) -> Option<(f64, f64)> {
         ("lightning", "end") => (0.9, 0.9),
         ("checkerboard", "anchor") => (0.0, 0.0),
         ("write_on", "brush") => (0.5, 0.5),
+        ("simple_text", "position") => (0.5, 0.88),
         ("volumetric_rays", "center") => (0.5, 0.25),
         ("four_color_gradient", "p1") => (0.25, 0.25),
         ("four_color_gradient", "p2") => (0.75, 0.25),
@@ -776,7 +777,7 @@ pub(super) fn defs() -> Vec<EffectDef> {
             "Clone",
             UTILITY,
             vec![
-                fs("columns", "Columns", 2.0, (1.0, 16.0), (1.0, 16.0), "", 0),
+                fs("columns", "Columns", 1.0, (1.0, 16.0), (1.0, 16.0), "", 0),
                 fs("rows", "Rows", 1.0, (1.0, 16.0), (1.0, 16.0), "", 0),
                 px("gap", "Gap", 0.0, 1000.0, 100.0),
                 b("mirror", "Mirror Alternate", false),
@@ -806,7 +807,7 @@ pub(super) fn defs() -> Vec<EffectDef> {
                 ch("alignment", "Alignment", &["Bottom Center", "Bottom Left", "Bottom Right", "Top Center", "Top Left", "Top Right", "Custom"], 0),
                 fs("size", "Size", 6.0, (1.0, 100.0), (1.0, 30.0), "%", 1),
                 col("color", "Text Color", [1.0, 1.0, 1.0, 1.0]),
-                pct("opacity", "Background Opacity", 60.0),
+                pct("opacity", "Background Opacity", 40.0),
                 txt("prefix", "Prefix"),
             ],
         ),
@@ -1113,7 +1114,7 @@ pub(super) fn extend_core(v: &mut [EffectDef]) {
                 ch("font", "Font", &["Inter", "JetBrains Mono"], 0),
                 ch("alignment", "Alignment", &["Left", "Center", "Right"], 1),
                 col("color", "Color", [1.0, 1.0, 1.0, 1.0]),
-                pct("bg_opacity", "Background Opacity", 0.0),
+                pct("bg_opacity", "Background Opacity", 40.0),
             ]),
             _ => {}
         }
