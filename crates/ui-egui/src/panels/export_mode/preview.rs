@@ -1,4 +1,4 @@
-use super::{CUSTOM, ExportUi, FilmcraftApp, FrameKey, Scaling, Target, Tick, Value, export_params, format_bytes, is_export_busy, json, output_path};
+use super::{CUSTOM, ExportUi, FilmcraftApp, FrameKey, Scaling, Target, Tick, Value, are_settings_locked, export_params, format_bytes, json, output_path};
 use egui::{Rect, vec2};
 use filmcraft_project::marked_end;
 
@@ -114,7 +114,7 @@ pub(super) fn preview_column(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq_id: 
     let video = app.ui.export.settings.has_video();
     let texture = if video {
         let frame = rate.frame_at(app.session.playhead());
-        let key = FrameKey { target: Target::Sequence(seq_id), frame, size: 500, revision: app.session.revision, draft: false };
+        let key = FrameKey { target: Target::Sequence(seq_id), frame, size: 500, revision: app.session.render_revision(), draft: false };
         let project = app.session.project.clone();
         if app.playback.playing {
             app.frames.schedule_playback(key, rate, 0.5, &project, app.playback.speed, app.playback.preroll.is_some());
@@ -146,7 +146,7 @@ pub(super) fn preview_column(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq_id: 
         app.playback.preroll_ready = true;
         None
     };
-    let busy = is_export_busy(app);
+    let locked = are_settings_locked(app);
     let queue_active = app.session.export_queue.is_active();
     // The export the button cancels: the click acts on the job its label was drawn for, not one looked up again.
     let running = crate::jobs::running_export(app).map(|job| std::sync::Arc::clone(&job.progress));
@@ -176,7 +176,7 @@ pub(super) fn preview_column(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq_id: 
                         &Button::new(tl!("Send to Queue"))
                             .variant(craft::ui::buttons::PILL_OUTLINE)
                             .least_width(LeastWidth::Points(122))
-                            .enabled(!busy)
+                            .enabled(!locked)
                             .automation_key("export.sendToQueue")
                             .show(ui),
                     ));
@@ -192,7 +192,7 @@ pub(super) fn preview_column(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq_id: 
             });
         })
         .show(ui, |ui, _| {
-            preview_details(&mut app.borrow_mut(), ui, &q, texture, video, busy);
+            preview_details(&mut app.borrow_mut(), ui, &q, texture, video, locked);
         });
     let app = app.into_inner();
     if go.get() {
@@ -211,7 +211,7 @@ pub(super) fn preview_column(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq_id: 
             }
         }
     }
-    if send.get() {
+    if send.get() && !locked {
         let mut p = export_params(app);
         if app.ui.export.preset != CUSTOM {
             p["preset"] = json!(app.ui.export.preset);
@@ -233,7 +233,7 @@ fn preview_details(
     q: &filmcraft_engine::project::Sequence,
     texture: Option<egui::TextureId>,
     video: bool,
-    busy: bool,
+    locked: bool,
 ) {
     use craft::behavior::ColumnWidth;
     use craft::theme::variant::Tone;
@@ -284,7 +284,7 @@ fn preview_details(
     // The range's length follows its select on the same row, as production's.
     Row::new().wrap(true).show(ui, |ui, _| {
         Text::new(tl!("Range")).show(ui);
-        if let Some(i) = Select::new(tl!("Range"), Bind::given(current), &entries).enabled(!busy).automation_key("export.range").show(ui).value().copied() {
+        if let Some(i) = Select::new(tl!("Range"), Bind::given(current), &entries).enabled(!locked).automation_key("export.range").show(ui).value().copied() {
             ex.range = RANGES[i].0.into();
         }
         if ex.range == "custom" {
@@ -293,14 +293,14 @@ fn preview_details(
                 .range(0.0..=86_400.0)
                 .unit("s")
                 .fixed_decimals(2)
-                .enabled(!busy)
+                .enabled(!locked)
                 .automation_key("export.range.start")
                 .show(ui);
             NumberField::new(tl!("End"), Bind::bound(&mut end))
                 .range(0.0..=86_400.0)
                 .unit("s")
                 .fixed_decimals(2)
-                .enabled(!busy)
+                .enabled(!locked)
                 .automation_key("export.range.end")
                 .show(ui);
             // An emptied field keeps the last time.
@@ -334,7 +334,7 @@ fn preview_details(
         Row::new().show(ui, |ui, _| {
             Text::new(tl!("Scaling")).show(ui);
             if let Some(i) =
-                Select::new(tl!("Scaling"), Bind::given(current), &entries).enabled(!busy).automation_key("export.scaling").show(ui).value().copied()
+                Select::new(tl!("Scaling"), Bind::given(current), &entries).enabled(!locked).automation_key("export.scaling").show(ui).value().copied()
             {
                 ex.settings.scaling = options[i].0;
             }

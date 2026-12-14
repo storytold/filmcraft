@@ -24,8 +24,9 @@ use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
+use filmcraft_codecs::MAX_SAMPLE_BYTES;
 use filmcraft_frame::{AudioBuffer, VideoFrame};
-use filmcraft_isobmff::{CodecConfig, Mp4File, TrackKind};
+use filmcraft_isobmff::{CodecConfig, Mp4File};
 use filmcraft_media::{FrameRequest, MediaError, MediaInfo, MediaSource, SharedReader, SharedSource};
 use filmcraft_time::Tick;
 use serde_json::json;
@@ -55,9 +56,6 @@ const CACHE_FRAMES: usize = 40;
 const MAX_QUEUE: u32 = 24;
 /// A session that delivered nothing for this long may be restarted by another request.
 const STALE_MS: f64 = 2000.0;
-/// Largest compressed sample handed to the decoder. An 8K intra frame at a high bit rate is a few
-/// megabytes; a larger `stsz` entry is damage, not a picture, and must not drive the allocation.
-const MAX_SAMPLE_BYTES: u64 = 64 << 20;
 
 /// Bytes of the sample at `offset`..`offset + size` in a source of `len` bytes: refused before any
 /// buffer is allocated when the sample lies outside the source or exceeds [`MAX_SAMPLE_BYTES`].
@@ -225,16 +223,21 @@ pub fn reader_opener(name: &str, head: &[u8], reader: &SharedReader) -> Option<R
     if !filmcraft_codecs::mp4::sniff(head) {
         return None;
     }
-    let inner: SharedSource = match filmcraft_codecs::Mp4Source::open_reader(name, reader.clone()) {
-        Ok(s) => Arc::new(s),
+    let inner = match filmcraft_codecs::Mp4Source::open_reader(name, reader.clone()) {
+        Ok(s) => s,
         Err(e) => return Some(Err(e.into())),
     };
+    // the track Mp4Source plays: it passes over one the file was cut short of
+    let played = inner.video_track();
+    let inner: SharedSource = Arc::new(inner);
     let file = match filmcraft_isobmff::open(ReaderSrc(reader.clone())) {
         Ok(f) => f,
         Err(_) => return Some(Ok(inner)),
     };
-    let Some(track) = file.tracks.iter().position(|t| t.kind == TrackKind::Video && !t.samples.is_empty()) else { return Some(Ok(inner)) };
-    let Some(entry) = file.tracks[track].entries.first() else { return Some(Ok(inner)) };
+    let Some(track) = played else { return Some(Ok(inner)) };
+    // the description the samples name for their decoder, as Mp4Source makes its decoder from —
+    // not necessarily the first in the file
+    let Some(entry) = file.tracks.get(track).and_then(|t| t.decoded_entry()) else { return Some(Ok(inner)) };
     let fourcc = entry.format.to_string();
     let Some((family, codec, description)) = codec_string(&entry.codec, &fourcc) else { return Some(Ok(inner)) };
     if !SUPPORTED.with(|s| s.borrow().contains(&family)) {
