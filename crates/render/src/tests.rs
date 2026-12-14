@@ -785,6 +785,29 @@ fn a_reversed_clip_gets_no_playback_hint() {
 }
 
 #[test]
+fn a_clip_with_a_temporal_effect_gets_no_playback_hint() {
+    // Echo (and the other effects that read frames at other times) asks for the pictures between
+    // the frames playback shows: keeping those back would decode their GOP again for every echo.
+    let (mut p, red, _, _, _) = setup();
+    let rate = FrameRate::FPS_23_976;
+    let mut it = p.make_track_item(red, TrackKind::Video, Tick::ZERO, TimeRange::new(Tick::ZERO, rate.tick_of(48)), rate).unwrap();
+    let movie: SharedSource =
+        Arc::new(GeneratorSource::new(Generator::ColorMatte { color: [1.0; 4] }, 4, 4, FrameRate::FPS_23_976, Tick(10 * TICKS_PER_SECOND)));
+    let (prev, t) = (rate.tick_of(10), rate.tick_of(11));
+    let hint = |it: &filmcraft_project::TrackItem| filmcraft_media::cancel::with_playback_previous(Some((t, prev)), || previous_shown_media(it, t, &movie, rate));
+    let nested = |it: &filmcraft_project::TrackItem| filmcraft_media::cancel::with_playback_previous(Some((t, prev)), || in_nested(it, t, filmcraft_media::cancel::playback_previous));
+    assert!(hint(&it).is_some() && nested(&it).is_some(), "a clip without one gets the hint");
+    let mut echo = filmcraft_project::find_effect("echo").unwrap().instance();
+    it.effects.push(echo.clone());
+    assert_eq!(hint(&it), None, "a clip with Echo");
+    assert_eq!(nested(&it), None, "a nested sequence with Echo");
+    // a disabled one reads no other frame
+    echo.enabled = false;
+    *it.effects.last_mut().unwrap() = echo;
+    assert!(hint(&it).is_some());
+}
+
+#[test]
 fn in_between_frames_stay_inside_the_source_range() {
     // the later frame of a Frame Blending / Optical Flow pair never comes from the clip's source
     // out on: a reversed clip starts just before it, and a forward one can end next to it (#3948)

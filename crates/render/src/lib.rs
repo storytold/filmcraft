@@ -743,7 +743,7 @@ fn media_frame(
 /// a later picture before `t`, and the pictures before that one are the ones it shows next.
 pub(crate) fn previous_shown_media(item: &TrackItem, t: Tick, src: &SharedSource, seq_rate: filmcraft_time::FrameRate) -> Option<Tick> {
     let (now, prev) = filmcraft_media::cancel::playback_previous()?;
-    if now != t || prev >= t || item.reverse {
+    if now != t || prev >= t || item.reverse || reads_other_frames(item) {
         return None;
     }
     let rate = src.info().frame_rate();
@@ -759,9 +759,17 @@ pub(crate) fn previous_shown_media(item: &TrackItem, t: Tick, src: &SharedSource
 /// for `t`).
 pub(crate) fn in_nested<R>(item: &TrackItem, t: Tick, f: impl FnOnce() -> R) -> R {
     let hint = filmcraft_media::cancel::playback_previous()
-        .filter(|&(now, prev)| now == t && prev < t)
+        .filter(|&(now, prev)| now == t && prev < t && !reads_other_frames(item))
         .map(|(_, prev)| (item.source_time_at(t), item.source_time_at(prev)));
     filmcraft_media::cancel::with_playback_previous(hint, f)
+}
+
+/// Whether an enabled effect of `item` reads its frames at other times ([`vfx::is_temporal`]:
+/// Echo, Posterize Time…): it asks for the pictures between those playback shows, so the
+/// playback hint, which lets the decoder keep them back, would only make each of those requests
+/// decode its GOP again.
+fn reads_other_frames(item: &TrackItem) -> bool {
+    item.effects.iter().any(|e| e.enabled && vfx::is_temporal(&e.effect))
 }
 
 pub(crate) fn video_source_time(item: &TrackItem, t: Tick, media_rate: filmcraft_time::FrameRate) -> Tick {
