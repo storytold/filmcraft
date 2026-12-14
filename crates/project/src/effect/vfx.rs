@@ -1087,6 +1087,7 @@ pub(super) fn extend_core(v: &mut [EffectDef]) {
                 grp(f("mid_point", "Mid Point", 50.0, 0.0, 100.0, ""), "Matte Cleanup"),
                 grp(f("desaturate", "Desaturate", 25.0, 0.0, 100.0, ""), "Spill Suppression"),
                 grp(f("range", "Range", 50.0, 0.0, 100.0, ""), "Spill Suppression"),
+                grp(f("spill", "Spill", 50.0, 0.0, 100.0, ""), "Spill Suppression"),
                 grp(f("spill_luma", "Luma", 50.0, 0.0, 100.0, ""), "Spill Suppression"),
                 grp(fs("cc_saturation", "Saturation", 100.0, (0.0, 200.0), (0.0, 200.0), "", 1), "Color Correction"),
                 grp(ang("cc_hue", "Hue", 0.0), "Color Correction"),

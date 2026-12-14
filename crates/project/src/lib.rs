@@ -252,12 +252,35 @@ impl Project {
 
     /// Add an item to a bin (root when None / not found).
     pub fn add_item(&mut self, name: &str, label: Label, kind: ItemKind, bin: Option<BinId>) -> ItemId {
-        let id = ItemId(self.alloc_id());
-        let created = id.0;
-        self.items.insert(
+        self.insert_new_item(bin, |id| ProjectItem {
             id,
-            ProjectItem { id, name: name.into(), label, custom_label_color: None, kind, metadata: BTreeMap::new(), created, split: SplitMarks::default() },
-        );
+            name: name.into(),
+            label,
+            custom_label_color: None,
+            kind,
+            metadata: BTreeMap::new(),
+            created: id.0,
+            split: SplitMarks::default(),
+        })
+    }
+
+    /// Copy item `id` whole into the bin that holds it: its content, name, label, metadata, split
+    /// marks and every other field. Only its id, its place in the creation order and the ids inside
+    /// it ([`ItemKind::reassign_ids`]) are its own: an id shared with the source would let a
+    /// selection or edit meant for one reach the other. None when the project has no item `id`.
+    pub fn duplicate_item(&mut self, id: ItemId) -> Option<&mut ProjectItem> {
+        let mut copy = self.items.get(&id)?.clone();
+        copy.kind.reassign_ids(&mut || self.alloc_id());
+        let bin = self.root.parent_of(id);
+        let copy_id = self.insert_new_item(bin, |id| ProjectItem { id, created: id.0, ..copy });
+        self.items.get_mut(&copy_id)
+    }
+
+    /// Give a new item the next id, build it with `make` and file it in `bin` (the root when None
+    /// or not found).
+    fn insert_new_item(&mut self, bin: Option<BinId>, make: impl FnOnce(ItemId) -> ProjectItem) -> ItemId {
+        let id = ItemId(self.alloc_id());
+        self.items.insert(id, make(id));
         if let Some(b) = bin.and_then(|b| self.root.find_bin_mut(b)) {
             b.children.push(BinEntry::Item(id));
         } else {

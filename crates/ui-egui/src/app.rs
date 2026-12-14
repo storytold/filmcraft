@@ -49,6 +49,7 @@ impl FilmcraftApp {
             script_practice: None,
             fired: Vec::new(),
             edit_marks: Default::default(),
+            key_moves: Default::default(),
             line_grabs: Default::default(),
             corner_drag: None,
             holds: Default::default(),
@@ -421,6 +422,13 @@ impl FilmcraftApp {
         self.ui_clock = self.ui_clock.max(ctx.input(|i| i.time));
         // a native file dialog's answer first, so the panels draw what it chose (#260)
         self.poll_native_dialog(ctx);
+        // A monitor sets its scrub flag only while it paints a picture. Drop it once the drag has
+        // ended, so a monitor that stopped painting (hidden, no picture) cannot hold thumbnails back.
+        if !ctx.input(|i| i.pointer.primary_down()) {
+            for monitor in &mut self.ui.monitors {
+                monitor.editing_picture = false;
+            }
+        }
         self.logic_theme(ctx);
         let (now, dt) = self.logic_clock(ctx);
         panels::meters::step(self, ctx, dt);
@@ -506,8 +514,10 @@ impl FilmcraftApp {
         // Only the web renders queued frames in the UI pass (`pump`): poll for them there. Native
         // workers wake the UI when a frame is done, so a backlog (thumbnails after launch, slow
         // effects) doesn't run empty passes at 60 Hz beside them (#1142, #1606).
-        if cfg!(target_arch = "wasm32") && self.frames.queue_len() > 0 {
-            ctx.request_repaint_after(std::time::Duration::from_millis(16));
+        if cfg!(target_arch = "wasm32")
+            && let Some(delay) = self.frames.pump_delay()
+        {
+            ctx.request_repaint_after(delay);
         }
         // Answers the input waiters and issues the screenshots of the pass.
         self.control_after_pass(&ctx);

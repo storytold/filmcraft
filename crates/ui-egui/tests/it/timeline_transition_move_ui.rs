@@ -13,9 +13,13 @@ crate::support::driver!(pub(super) Driver);
 
 impl Driver {
     pub(super) fn pointer(&mut self, pos: Pos2, pressed: Option<bool>) {
+        self.pointer_with_modifiers(pos, pressed, Modifiers::NONE);
+    }
+
+    fn pointer_with_modifiers(&mut self, pos: Pos2, pressed: Option<bool>, modifiers: Modifiers) {
         self.harness.input_mut().events.push(Event::PointerMoved(pos));
         if let Some(pressed) = pressed {
-            self.harness.input_mut().events.push(Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
+            self.harness.input_mut().events.push(Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers });
         }
         self.frames(1);
     }
@@ -117,10 +121,11 @@ fn option_drag_copies_show_a_ghost_transition_with_the_copy() {
     let a_rect = d.rect(&format!("timeline.clip.{}", a0.id.0));
     let tr_rect = d.rect(&format!("timeline.transition.{}", tr0.id.0));
     let y = a_rect.center().y;
-    // hold Option for the whole drag, as the real drag does
-    d.harness.input_mut().events.push(Event::ModifiersChanged(Modifiers { alt: true, ..Default::default() }));
+    // The button events carry their own modifiers, including on release.
+    let option = Modifiers { alt: true, ..Default::default() };
+    d.harness.input_mut().events.push(Event::ModifiersChanged(option));
     let x0 = a_rect.left() + 110.0; // clear of the fade band and the edge zones
-    d.pointer(pos2(x0, y), Some(true));
+    d.pointer_with_modifiers(pos2(x0, y), Some(true), option);
     for i in 1..=6 {
         d.pointer(pos2(x0 + 20.0 * i as f32, y), None);
     }
@@ -128,7 +133,7 @@ fn option_drag_copies_show_a_ghost_transition_with_the_copy() {
     let ghost = d.rect(&format!("timeline.transition.{}.copy", tr0.id.0));
     assert_eq!(d.rect(&format!("timeline.transition.{}", tr0.id.0)), tr_rect, "the original transition stays at home");
     assert!((ghost.min.x - tr_rect.min.x) > 60.0, "ghost {ghost:?} did not follow the copy from {tr_rect:?}");
-    d.pointer(pos2(x0 + 140.0, y), Some(false));
+    d.pointer_with_modifiers(pos2(x0 + 140.0, y), Some(false), option);
     d.harness.input_mut().events.push(Event::ModifiersChanged(Modifiers::NONE));
     d.frames(1);
     let q1 = d.sequence();
