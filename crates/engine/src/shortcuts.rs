@@ -307,6 +307,11 @@ fn builtin_sets(catalog: &[CommandDef], platform: Platform) -> Vec<(&'static str
         let mut km = Keymap::new(catalog.to_vec(), scopes(), platform);
         let mut grouped: Vec<(&str, Vec<Binding>)> = Vec::new();
         for (id, keys, panel) in table {
+            // Keep the catalog's Windows shortcuts. The Mac pair would bind Ctrl+Alt+M
+            // to Clear All instead of Clear Selected Marker (#6234).
+            if name == PREMIERE_PRESET && platform == Platform::Windows && matches!(id, "markers.clearCurrent" | "markers.clearAll") {
+                continue;
+            }
             if km.bindable(&CommandRef::new(id)).is_none() {
                 continue;
             }

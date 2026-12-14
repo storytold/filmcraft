@@ -798,7 +798,6 @@ fn build_effects() -> Vec<EffectDef> {
                 grp(f("pedestal", "Pedestal", 10.0, 0.0, 100.0, ""), "Matte Generation"),
                 grp(f("choke", "Choke", 0.0, 0.0, 100.0, ""), "Matte Cleanup"),
                 grp(f("soften", "Soften", 0.0, 0.0, 100.0, ""), "Matte Cleanup"),
-                grp(f("spill", "Spill", 50.0, 0.0, 100.0, ""), "Spill Suppression"),
             ],
         ),
         video(
