@@ -179,7 +179,10 @@ pub(super) fn show(app: &mut FilmcraftApp, ui: &mut Ui, current_dir: &str) {
         let Some(path) = row.path.as_ref() else { return };
         let fav = app.session.prefs.media_browser.favorites.contains(path);
         let label = if fav { tl!("Remove from Favorites") } else { tl!("Add to Favorites") };
-        let mut entries = vec![Entry::new("favorite", label).full_key("mediaBrowser.treeMenu.favorite"), Entry::new("import", tl!("Import"))];
+        let mut entries = vec![
+            Entry::new("favorite", label).full_key("mediaBrowser.treeMenu.favorite"),
+            Entry::new("import", tl!("Import")).full_key("mediaBrowser.treeMenu.import"),
+        ];
         if row.section == "recent" {
             entries.push(Entry::new("clear", tl!("Clear Recent Directories")));
         }
