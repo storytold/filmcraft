@@ -1472,7 +1472,11 @@ impl Session {
         self.state = to.state;
         // a new revision all the same, so nothing cached for the edits taken back is reused
         self.bump();
-        if to.clean {
+        // a saved session is saved again, unless the auto-save worker was sent an edit taken back:
+        // it may have written that to the project file, so the session stays modified and the
+        // project as it is now gets saved over it
+        let sent_since = self.persistence.as_ref().and_then(|p| p.last_sent.as_ref()).is_some_and(|sent| sent.revision > to.revision);
+        if to.clean && !sent_since {
             self.saved_revision = self.revision;
         }
     }

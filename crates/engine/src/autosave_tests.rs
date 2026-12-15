@@ -553,3 +553,27 @@ fn concurrent_writers_of_one_name_each_keep_their_version() {
     assert!(stray.is_empty(), "no staging files left: {stray:?}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A refused group that ran a command inside it sent that command's edit to the auto-save
+/// worker, which may write it to the project file. Taken back, the session stays modified so the
+/// project as it is now is saved over it; with no worker, the saved session is saved again (#6504).
+#[test]
+fn a_refused_group_whose_edit_reached_auto_save_stays_modified() {
+    let d = temp_dir("refused-group-autosave");
+    for with_worker in [true, false] {
+        let mut s = demo();
+        if with_worker {
+            start(&mut s, &d.join("data"));
+        }
+        s.execute("file.saveAs", json!({"path": d.join("p.fcproj").to_string_lossy()})).unwrap();
+        assert!(!s.is_dirty());
+        let r = s.edit_group("Refused", |s| {
+            s.execute("file.newBin", json!({"name": "Temporary"}))?;
+            Err::<(), _>(EngineError::Other("refused".into()))
+        });
+        assert!(r.is_err());
+        assert_eq!(s.is_dirty(), with_worker, "with the auto-save worker: {with_worker}");
+        s.shutdown();
+    }
+    let _ = std::fs::remove_dir_all(&d);
+}
