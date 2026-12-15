@@ -198,6 +198,181 @@ fn paste_attributes_with_scaled_keyframes_and_remove_attributes() {
     assert_eq!(f64_param(&clip(&s, aud[3].id.0), "volume", "level"), -3.0);
 }
 
+/// Two clips of V1, the first turned, scaled with keyframes and blended, copied; the second selected.
+fn copied_look(s: &mut Session) -> (TrackItem, TrackItem) {
+    let (a, b) = (v1(s)[0].id.0, v1(s)[2].id.0);
+    for (effect, param, value) in [
+        ("motion", "position", json!([100.0, 200.0])),
+        ("motion", "rotation", json!(30.0)),
+        ("opacity", "opacity", json!(40.0)),
+        ("opacity", "blend", json!(2)),
+    ] {
+        s.execute("effects.setParam", json!({"clip": a, "effect": effect, "param": param, "value": value})).unwrap();
+    }
+    s.execute("masks.add", json!({"clip": a, "effect": "opacity", "shape": "ellipse"})).unwrap();
+    let (seq, from) = (s.state.active_sequence.unwrap(), clip(s, a));
+    let mut p = (*s.project).clone();
+    let scale = p.sequence_mut(seq).unwrap().find_item_mut(ClipId(a)).unwrap().1.effect_mut("motion").unwrap().param_mut("scale").unwrap();
+    scale.put_keyframe(from.source_in, filmcraft_project::ParamValue::Float(100.0));
+    scale.put_keyframe(from.source_out(), filmcraft_project::ParamValue::Float(200.0));
+    s.project = std::sync::Arc::new(p);
+    select(s, &[a]);
+    s.execute("edit.copy", json!({})).unwrap();
+    select(s, &[b]);
+    (clip(s, a), clip(s, b))
+}
+
+/// Motion and Opacity also take a list of their parameters: only those are pasted or removed.
+#[test]
+fn paste_and_remove_attributes_take_single_parameters() {
+    let mut s = demo();
+    let (a, b) = copied_look(&mut s);
+    let only = |motion: serde_json::Value, opacity: serde_json::Value| json!({"motion": motion, "opacity": opacity, "effects": false});
+
+    s.execute("edit.pasteAttributes", only(json!(["scale"]), json!(["blend"]))).unwrap();
+    let got = clip(&s, b.id.0);
+    let param = |it: &TrackItem, effect: &str, id: &str| it.effect(effect).unwrap().param(id).unwrap().clone();
+    assert_eq!(param(&got, "motion", "scale").keyframes.len(), 2);
+    assert_eq!(param(&got, "motion", "scale").keyframes[1].time, got.source_out(), "fitted to the clip");
+    assert_eq!(param(&got, "opacity", "blend"), param(&a, "opacity", "blend"));
+    for (effect, id) in [("motion", "position"), ("motion", "rotation"), ("opacity", "opacity")] {
+        assert_eq!(param(&got, effect, id), param(&b, effect, id), "{effect} {id} left alone");
+    }
+    assert!(got.effect("opacity").unwrap().masks.is_empty(), "the masks were not asked for");
+
+    s.execute("edit.pasteAttributes", only(json!(["position"]), json!(["masks"]))).unwrap();
+    let got = clip(&s, b.id.0);
+    assert_eq!(param(&got, "motion", "position"), param(&a, "motion", "position"));
+    assert_eq!(got.effect("opacity").unwrap().masks.len(), 1);
+    assert_eq!(f64_param(&got, "opacity", "opacity"), 100.0);
+
+    s.execute("edit.removeAttributes", only(json!(["position"]), json!(["masks"]))).unwrap();
+    let got = clip(&s, b.id.0);
+    assert_eq!(param(&got, "motion", "position"), param(&b, "motion", "position"));
+    assert_eq!(param(&got, "motion", "scale").keyframes.len(), 2, "scale was not asked for");
+    assert!(got.effect("opacity").unwrap().masks.is_empty());
+
+    let before = clip(&s, b.id.0);
+    for id in ["edit.pasteAttributes", "edit.removeAttributes"] {
+        let e = s.execute(id, only(json!(["postion"]), json!(false))).unwrap_err().to_string();
+        assert!(e.contains("postion"), "names the parameter it does not know: {e}");
+    }
+    assert_eq!(clip(&s, b.id.0), before);
+}
+
+/// A paste onto several clips is one undo step, and one redo brings all of it back.
+#[test]
+fn paste_attributes_onto_several_clips_is_one_undo_step() {
+    let mut s = demo();
+    copied_look(&mut s);
+    let targets = [v1(&s)[1].id.0, v1(&s)[2].id.0];
+    select(&mut s, &targets);
+    let clips = |s: &Session| targets.map(|c| clip(s, c));
+    let before = clips(&s);
+    s.execute("edit.pasteAttributes", json!({"motion": ["rotation"], "opacity": ["masks"], "effects": false})).unwrap();
+    let pasted = clips(&s);
+    for it in &pasted {
+        assert_eq!((f64_param(it, "motion", "rotation"), it.effect("opacity").unwrap().masks.len()), (30.0, 1));
+    }
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(clips(&s), before, "one undo takes it off every clip");
+    s.execute("edit.redo", json!({})).unwrap();
+    assert_eq!(clips(&s), pasted, "one redo puts it back on every clip");
+}
+
+/// The label and the markers of the copied clip are pasted only when asked for.
+#[test]
+fn paste_attributes_takes_the_label_and_markers_when_asked() {
+    let mut s = demo();
+    let (a, b) = (v1(&s)[0].id.0, v1(&s)[2].id.0);
+    select(&mut s, &[a]);
+    s.execute("edit.label.rose", json!({})).unwrap();
+    let (seq, from) = (s.state.active_sequence.unwrap(), clip(&s, a));
+    let mut p = (*s.project).clone();
+    let id = filmcraft_project::MarkerId(p.alloc_id());
+    p.sequence_mut(seq).unwrap().find_item_mut(ClipId(a)).unwrap().1.markers.push(filmcraft_project::Marker {
+        url: String::new(),
+        author: String::new(),
+        custom_color: None,
+        id,
+        start: from.source_in + Tick(TICKS_PER_SECOND),
+        duration: Tick(0),
+        name: "Beat".into(),
+        comment: String::new(),
+        kind: Default::default(),
+        color: Label::Rose,
+    });
+    s.project = std::sync::Arc::new(p);
+    s.execute("edit.copy", json!({})).unwrap();
+    select(&mut s, &[b]);
+    let before = clip(&s, b);
+    s.execute("edit.pasteAttributes", json!({})).unwrap();
+    assert_eq!((clip(&s, b).label, clip(&s, b).markers.len()), (before.label, 0), "off unless asked");
+    for _ in 0..2 {
+        s.execute("edit.pasteAttributes", json!({"label": true, "markers": true, "effects": false, "scaleTimes": false})).unwrap();
+        let got = clip(&s, b);
+        assert_eq!(got.label, Label::Rose);
+        assert_eq!(got.markers.len(), 1, "pasting again does not double them");
+        assert_eq!(got.markers[0].start, got.source_in + Tick(TICKS_PER_SECOND), "at the same distance from the clip's start");
+        assert_ne!(got.markers[0].id, id, "a marker of its own");
+    }
+    s.execute("edit.removeAttributes", json!({})).unwrap();
+    assert_eq!(clip(&s, b).markers.len(), 1, "off unless asked");
+    s.execute("edit.removeAttributes", json!({"markers": true})).unwrap();
+    assert!(clip(&s, b).markers.is_empty());
+}
+
+/// Markers at one place that differ in anything are all pasted, and a second paste adds none of them again.
+#[test]
+fn paste_attributes_keeps_markers_that_share_a_name_and_a_time() {
+    let mut s = demo();
+    let (a, b) = (v1(&s)[0].id.0, v1(&s)[2].id.0);
+    let (seq, from) = (s.state.active_sequence.unwrap(), clip(&s, a));
+    let mut p = (*s.project).clone();
+    for comment in ["first take", "second take"] {
+        let id = filmcraft_project::MarkerId(p.alloc_id());
+        p.sequence_mut(seq).unwrap().find_item_mut(ClipId(a)).unwrap().1.markers.push(filmcraft_project::Marker {
+            url: String::new(),
+            author: String::new(),
+            custom_color: None,
+            id,
+            start: from.source_in,
+            duration: Tick(0),
+            name: String::new(),
+            comment: comment.into(),
+            kind: Default::default(),
+            color: Label::Rose,
+        });
+    }
+    s.project = std::sync::Arc::new(p);
+    select(&mut s, &[a]);
+    s.execute("edit.copy", json!({})).unwrap();
+    select(&mut s, &[b]);
+    for _ in 0..2 {
+        s.execute("edit.pasteAttributes", json!({"markers": true, "effects": false})).unwrap();
+        let comments: Vec<String> = clip(&s, b).markers.iter().map(|m| m.comment.clone()).collect();
+        assert_eq!(comments, ["first take", "second take"]);
+    }
+}
+
+/// The attributes chosen for a copied clip last until the next copy or cut.
+#[test]
+fn a_copy_forgets_the_attributes_chosen_for_the_last_one() {
+    let mut s = demo();
+    let (a, b) = (v1(&s)[0].id.0, v1(&s)[2].id.0);
+    for id in ["edit.copy", "edit.cut"] {
+        select(&mut s, &[a]);
+        s.execute("edit.copy", json!({})).unwrap();
+        s.state.attribute_choice = Some(json!({"motion": ["scale"]}));
+        select(&mut s, &[b]);
+        s.execute("edit.pasteAttributes", json!({"motion": ["scale"]})).unwrap();
+        assert!(s.state.attribute_choice.is_some(), "a paste keeps it");
+        select(&mut s, &[a]);
+        s.execute(id, json!({})).unwrap();
+        assert_eq!(s.state.attribute_choice, None, "{id}");
+    }
+}
+
 #[test]
 fn remove_unused_and_consolidate_duplicates() {
     let mut s = demo();
@@ -1312,6 +1487,84 @@ fn a_cyclic_subclip_chain_has_no_media_duration() {
     assert_eq!(crate::media_duration(&s.project, &s.media, sub), None);
 }
 
+/// Add Edit at the playhead cuts on a frame, since the playhead sits on one. Asked for a time
+/// between frames, `sequence.addEdit` and `sequence.addEditAllTracks` cut on the nearest frame too:
+/// at 23.976 fps 3.5 s is frame 83.916, so the cut lands on frame 84 instead of leaving a clip that
+/// ends partway through frame 83.
+#[test]
+fn add_edit_between_frames_cuts_on_the_nearest_frame() {
+    let mut s = Session::default();
+    s.execute("file.newSequence", json!({"name": "Add Edit", "width": 640, "height": 360, "fps": 23.976})).unwrap();
+    let media = json!({"name": "Ten seconds", "video": true, "audio": false, "width": 640, "height": 360, "fps": 23.976, "seconds": 10});
+    let item = s.execute("file.newOfflineFile", media).unwrap()["item"].as_u64().unwrap();
+    s.execute("timeline.place", json!({"item": item, "track": "V1", "frame": 0})).unwrap();
+    let clip = v1(&s)[0].id;
+    let frame_84 = s.sequence_rate().tick_of(84);
+    // the targeted tracks, a selected clip under the cut, and every track
+    for (command, selection) in [("sequence.addEdit", vec![]), ("sequence.addEdit", vec![clip]), ("sequence.addEditAllTracks", vec![])] {
+        for params in [json!({"seconds": 3.5}), json!({"time": Tick::from_seconds_f64(3.5).0})] {
+            s.state.selection = selection.clone();
+            let r = s.execute(command, params.clone()).unwrap();
+            assert_eq!(r["cuts"], json!(1), "{command} {params}");
+            let parts = v1(&s);
+            assert_eq!((parts[0].end(), parts[1].start, parts[1].source_in), (frame_84, frame_84, frame_84), "{command} {params}: the cut is on a frame");
+            s.execute("edit.undo", json!({})).unwrap();
+        }
+    }
+}
+
+/// Add Edit on a clip whose own edge is between frames (an earlier cut at frame 83.75 here) leaves
+/// the clip whole when the cut would split off less than a frame, before or after it. One frame
+/// further in, it cuts.
+#[test]
+fn add_edit_never_leaves_a_piece_shorter_than_a_frame() {
+    let mut s = Session::default();
+    s.execute("file.newSequence", json!({"name": "Add Edit", "width": 640, "height": 360, "fps": 23.976})).unwrap();
+    let media = json!({"name": "Ten seconds", "video": true, "audio": false, "width": 640, "height": 360, "fps": 23.976, "seconds": 10});
+    let item = s.execute("file.newOfflineFile", media).unwrap()["item"].as_u64().unwrap();
+    s.execute("timeline.place", json!({"item": item, "track": "V1", "frame": 0})).unwrap();
+    let frame = s.sequence_rate().tick_of(1).0;
+    let at = |hundredths: i64| frame * hundredths / 100;
+    let edge = Tick(at(8375));
+    s.edit_sequence("Cut", |q, ctx, _| Ok(filmcraft_edit::razor(q, &[], edge, ctx))).unwrap();
+    let (left, right) = (v1(&s)[0].id, v1(&s)[1].id);
+    for (command, select) in [("sequence.addEdit", true), ("sequence.addEdit", false), ("sequence.addEditAllTracks", false)] {
+        // 83.6 cuts on frame 84, 0.25 of a frame into the right piece; 83.4 on frame 83, 0.75 of a
+        // frame before the end of the left one
+        for (time, under, cuts) in [(8360, right, 0), (8340, left, 0), (8460, right, 1), (8240, left, 1)] {
+            s.state.selection = if select { vec![under] } else { vec![] };
+            let r = s.execute(command, json!({"time": at(time)})).unwrap();
+            let lengths: Vec<i64> = v1(&s).iter().map(|i| i.duration.0).collect();
+            assert!(lengths.iter().all(|d| *d >= frame), "{command}, selected {select}, at {time}: {lengths:?}");
+            assert_eq!((r["cuts"].as_i64(), lengths.len()), (Some(cuts), 2 + cuts as usize), "{command}, selected {select}, at {time}");
+            s.execute("edit.undo", json!({})).unwrap();
+        }
+    }
+}
+
+/// Audio may be cut finer than a frame, so Add Edit still cuts an audio clip next to an edge that is
+/// between frames, where it leaves a video clip whole.
+#[test]
+fn add_edit_still_cuts_audio_next_to_an_edge_between_frames() {
+    let mut s = Session::default();
+    s.execute("file.newSequence", json!({"name": "Add Edit", "width": 640, "height": 360, "fps": 23.976})).unwrap();
+    let media = json!({"name": "Ten seconds", "video": false, "audio": true, "fps": 23.976, "seconds": 10});
+    let item = s.execute("file.newOfflineFile", media).unwrap()["item"].as_u64().unwrap();
+    s.execute("timeline.place", json!({"item": item, "track": "A1", "frame": 0})).unwrap();
+    let frame = s.sequence_rate().tick_of(1).0;
+    let edge = Tick(frame * 8375 / 100);
+    s.edit_sequence("Cut", |q, ctx, _| Ok(filmcraft_edit::razor(q, &[], edge, ctx))).unwrap();
+    let a1 = |s: &Session| s.active_sequence().unwrap().audio_tracks[0].items.clone();
+    let right = a1(&s)[1].id;
+    for (command, select) in [("sequence.addEdit", true), ("sequence.addEdit", false), ("sequence.addEditAllTracks", false)] {
+        s.state.selection = if select { vec![right] } else { vec![] };
+        let r = s.execute(command, json!({"time": frame * 8360 / 100})).unwrap();
+        let starts: Vec<Tick> = a1(&s).iter().map(|i| i.start).collect();
+        assert_eq!((r["cuts"].as_i64(), starts), (Some(1), vec![Tick(0), edge, s.sequence_rate().tick_of(84)]), "{command}, selected {select}");
+        s.execute("edit.undo", json!({})).unwrap();
+    }
+}
+
 /// #164: Add Edit with a clip selected cut every targeted track. Like Premiere it now cuts only
 /// the selected clips under the playhead; with nothing selected there, the targeted tracks.
 #[test]
@@ -1510,6 +1763,29 @@ fn toggle_animation_creates_a_parameter_missing_from_an_older_instance() {
     assert!(rot.is_animated(), "the stopwatch is on");
 }
 
+/// A parameter an older instance lacks starts animating from the value it renders with
+/// (`missing_value`), not the newer default: Camera Blur saved before its default became 25 keys 0.
+#[test]
+fn toggle_animation_starts_a_missing_parameter_from_its_rendered_value() {
+    let mut s = crate::Session::default();
+    s.execute("file.openDemoProject", serde_json::json!({})).unwrap();
+    let seq = s.state.active_sequence.unwrap();
+    let clip = s.active_sequence().unwrap().video_tracks[0].items[0].id;
+    s.execute("effects.apply", serde_json::json!({"clips": [clip.0], "effect": "camera_blur"})).unwrap();
+    {
+        let p = std::sync::Arc::make_mut(&mut s.project);
+        let q = p.sequence_mut(seq).unwrap();
+        let (_, it) = q.find_item_mut(clip).unwrap();
+        let e = it.effects.iter_mut().find(|e| e.effect == "camera_blur").unwrap();
+        e.params.remove("percent");
+    }
+    s.execute("effects.toggleAnimation", serde_json::json!({"clip": clip.0, "effect": "camera_blur", "param": "percent"})).unwrap();
+    let it = s.active_sequence().unwrap().find_item(clip).unwrap().1.clone();
+    let prm = it.effect("camera_blur").unwrap().param("percent").unwrap().clone();
+    assert!(prm.is_animated(), "the stopwatch is on");
+    assert!(prm.keyframes.iter().all(|k| k.value.as_f64() == Some(0.0)), "keyed at the rendered 0, not the new default: {:?}", prm.keyframes);
+}
+
 /// Transform's Anchor Point and Position are centred in the clip's own picture (on apply and on reset), so Scale grows it
 /// from its centre (they used to be centred in the sequence frame, off to the side of a smaller picture).
 #[test]
@@ -1620,4 +1896,39 @@ fn insert_frame_hold_segment_seconds_is_a_length_not_a_time() {
     let seg = clip(&s, r["clip"].as_u64().unwrap());
     assert_eq!(seg.start, t, "the segment starts at the playhead");
     assert_eq!(seg.duration, rate.snap_nearest(Tick(TICKS_PER_SECOND)), "and lasts the `seconds` asked for");
+}
+
+/// `effects.setVolumes` sets the levels of several clips as one undo step, a gesture's updates joined, and changes
+/// nothing when one of them cannot be set.
+#[test]
+fn volumes_of_several_clips_are_one_step() {
+    let mut s = Session::default();
+    s.execute("file.openDemoProject", json!({})).unwrap();
+    let clips: Vec<u64> = s.active_sequence().unwrap().audio_tracks.iter().flat_map(|t| &t.items).map(|i| i.id.0).take(2).collect();
+    s.execute("effects.setParam", json!({"clip": clips[1], "effect": "volume", "param": "level", "value": -1.0, "keyframe": true})).unwrap();
+    let level = |s: &Session, c: u64| {
+        let p = s.active_sequence().unwrap().find_item(ClipId(c)).unwrap().1.effect("volume").unwrap().param("level").unwrap().clone();
+        p.keyframes.first().map_or(p.value.clone(), |k| k.value.clone()).as_f64().unwrap()
+    };
+    let at = s.active_sequence().unwrap().find_item(ClipId(clips[1])).unwrap().1.effect("volume").unwrap().param("level").unwrap().keyframes[0].time.0;
+    let (before, steps) = (level(&s, clips[0]), s.history.undo.len());
+    for db in [-3.0, -6.0] {
+        let levels = json!([{"clip": clips[0], "value": db}, {"clip": clips[1], "mediaTime": at, "value": db - 1.0}]);
+        s.execute("effects.setVolumes", json!({"levels": levels, "merge": "drag"})).unwrap();
+    }
+    assert_eq!((level(&s, clips[0]), level(&s, clips[1])), (-6.0, -7.0));
+    assert_eq!(s.history.undo.len(), steps + 1);
+    for wrong in [
+        json!({"clip": clips[1], "value": -2.0}),
+        json!({"clip": clips[1], "mediaTime": at + 1, "value": -2.0}),
+        json!({"clip": clips[1], "mediaTime": at, "value": 900.0}),
+        json!({"clip": u32::MAX, "value": -2.0}),
+        json!({"clip": clips[1], "mediaTime": at}),
+    ] {
+        let levels = json!([{"clip": clips[0], "value": -2.0}, wrong]);
+        assert!(s.execute("effects.setVolumes", json!({"levels": levels})).is_err(), "{wrong}");
+    }
+    assert_eq!(level(&s, clips[0]), -6.0, "a refused call changes no clip");
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!((level(&s, clips[0]), level(&s, clips[1])), (before, -1.0));
 }

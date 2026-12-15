@@ -29,7 +29,7 @@ use crate::{MediaPool, Services};
 /// so no undo step is created. The file behind a still is only probed for the size and
 /// orientation its decoder reports ([`MediaPool::still_geometry`]): installing a project
 /// never decodes a picture for this, and the pool retains no source for the still.
-pub fn migrate_legacy_still_sizes(p: &mut Project, pool: &MediaPool, services: &dyn Services) {
+pub fn migrate_legacy_still_sizes(p: &mut Project, pool: &MediaPool, services: &dyn Services, before_change: impl FnOnce(&Project)) {
     let legacy: Vec<(ItemId, Orientation)> = p
         .items
         .iter()
@@ -48,6 +48,9 @@ pub fn migrate_legacy_still_sizes(p: &mut Project, pool: &MediaPool, services: &
             (transposing && (w, h) == (stored.1, stored.0)).then_some((*id, orientation))
         })
         .collect();
+    if !legacy.is_empty() {
+        before_change(p);
+    }
     for (id, orientation) in legacy {
         let stored = p.item(id).and_then(|i| i.as_media()).and_then(|m| m.info.video.as_ref()).map(|v| (v.width, v.height));
         if let Some(v) = p.item_mut(id).and_then(|i| i.as_media_mut()).and_then(|m| m.info.video.as_mut()) {

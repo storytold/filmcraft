@@ -89,16 +89,40 @@ impl EffectDef {
         self.params.iter().find(|p| p.id == id)
     }
     pub fn instance(&self) -> EffectInstance {
+        let mut params: BTreeMap<String, Param> = self.params.iter().map(|p| (p.id.to_string(), Param::new(p.default.clone()))).collect();
+        if !reference_sign_params(self.id).is_empty() {
+            params.insert(REFERENCE_SIGN.to_string(), Param::new(ParamValue::Bool(true)));
+        }
         EffectInstance {
             effect: self.id.to_string(),
             enabled: true,
-            params: self.params.iter().map(|p| (p.id.to_string(), Param::new(p.default.clone()))).collect(),
+            params,
             masks: Vec::new(),
             post_fader: false,
             essential: false,
             layer: None,
             analysis: None,
         }
+    }
+}
+
+/// Hidden per-instance flag, `true` on an instance made after its effect was changed to turn the
+/// same way as the reference. [`EffectDef::instance`] writes it on every new instance of the
+/// effects [`reference_sign_params`] names, so every path that builds an instance from the
+/// definition (Effects panel, `effects.apply`, Premiere preset and interchange import) gets it. An
+/// instance saved without it keeps the direction it was made with, so opening a saved project never
+/// changes its picture. It is not a declared parameter: Effect Controls and `effects.list` don't
+/// show it, `effects.setParam` and the keyframe commands refuse it, and Reset leaves it as it is.
+pub const REFERENCE_SIGN: &str = "reference_sign";
+
+/// The parameters whose sign [`REFERENCE_SIGN`] turns round, for the effects that carry it:
+/// VR Projection's Pan (#6340) and 3D Rotate's X and Y Rotation (#6331). Empty for every other
+/// effect.
+pub fn reference_sign_params(effect: &str) -> &'static [&'static str] {
+    match effect {
+        "vr_projection" => &["pan"],
+        "rotate_3d" => &["rot_x", "rot_y"],
+        _ => &[],
     }
 }
 
@@ -206,8 +230,20 @@ impl EffectInstance {
     pub fn param_mut(&mut self, id: &str) -> Option<&mut Param> {
         self.params.get_mut(id)
     }
+    /// Values for fields absent from a saved instance. Older Flicker transitions
+    /// sampled every frame and used only the shot chosen by the pattern.
+    pub fn missing_value<'a>(&self, pd: &'a ParamDef) -> &'a ParamValue {
+        match (self.effect.as_str(), pd.id) {
+            ("flicker", "hold_frames") => &ParamValue::Float(1.0),
+            ("flicker", "blend") => &ParamValue::Float(100.0),
+            // Camera Blur and Edge Feather started at 0 before #6374; a saved instance without the field keeps that
+            ("camera_blur", "percent") => &ParamValue::Float(0.0),
+            ("edge_feather", "amount") => &ParamValue::Float(0.0),
+            _ => &pd.default,
+        }
+    }
     pub fn f64_at(&self, id: &str, t: filmcraft_time::Tick) -> f64 {
-        self.params.get(id).map(|p| p.f64_at(t)).or_else(|| self.def().and_then(|d| d.param(id)).and_then(|p| p.default.as_f64())).unwrap_or(0.0)
+        self.params.get(id).map(|p| p.f64_at(t)).or_else(|| self.def().and_then(|d| d.param(id)).and_then(|p| self.missing_value(p).as_f64())).unwrap_or(0.0)
     }
     pub fn vec2_at(&self, id: &str, t: filmcraft_time::Tick) -> Vec2 {
         self.params.get(id).map(|p| p.vec2_at(t)).unwrap_or_default()
@@ -595,7 +631,7 @@ fn build_effects() -> Vec<EffectDef> {
                 fs("threshold", "Threshold", 0.0, (0.0, 255.0), (0.0, 255.0), "", 0),
             ],
         ),
-        video("camera_blur", "Camera Blur", vfx::LEGACY, vec![f("percent", "Percent Blur", 0.0, 0.0, 100.0, "")]),
+        video("camera_blur", "Camera Blur", vfx::LEGACY, vec![f("percent", "Percent Blur", 25.0, 0.0, 100.0, "")]),
         video("black_white", "Black & White", IMAGE_CONTROL, vec![]),
         video(
             "color_pass",
@@ -701,7 +737,7 @@ fn build_effects() -> Vec<EffectDef> {
         ),
         video("horizontal_flip", "Horizontal Flip", TRANSFORM, vec![]),
         video("vertical_flip", "Vertical Flip", TRANSFORM, vec![]),
-        video("edge_feather", "Edge Feather", vfx::LEGACY, vec![fs("amount", "Amount", 0.0, (0.0, 100.0), (0.0, 100.0), "", 0)]),
+        video("edge_feather", "Edge Feather", vfx::LEGACY, vec![fs("amount", "Amount", 4.0, (0.0, 100.0), (0.0, 100.0), "", 0)]),
         video(
             "transform",
             "Transform",
@@ -1017,7 +1053,10 @@ mod tests {
         for e in effect_defs() {
             assert!(ids.insert(e.id), "duplicate {}", e.id);
             let inst = e.instance();
-            assert_eq!(inst.params.len(), e.params.len());
+            // every declared parameter, and nothing else but the hidden reference-sign flag
+            assert!(e.params.iter().all(|p| inst.params.contains_key(p.id)), "{}", e.id);
+            let extra: Vec<&String> = inst.params.keys().filter(|k| e.param(k).is_none()).collect();
+            assert!(extra.iter().all(|k| k.as_str() == REFERENCE_SIGN), "{}: {extra:?}", e.id);
         }
         assert!(effect_defs().len() > 90);
         assert_eq!(find_effect_by_name("Gaussian Blur").unwrap().id, "gaussian_blur");
