@@ -342,6 +342,26 @@ fn new_sequence_from_a_clip_takes_its_interpreted_frame_rate() {
     assert_eq!(s.active_sequence().unwrap().settings.frame_rate, FrameRate::new(48, 1));
 }
 
+/// The subclip placed in the sequence made from it has its master clip's size, so Set to Frame Size has nothing to
+/// scale: a portrait 1080 x 1920 picture fills a portrait frame at 100 %, not at the 56 % that fits the 1920 x 1080
+/// an item with no picture of its own would have.
+#[test]
+fn a_subclip_in_its_own_sequence_is_not_scaled_to_a_default_sized_picture() {
+    let mut s = Session::default();
+    s.prefs.media.default_media_scaling = "setToFrameSize".into();
+    s.execute("file.newSequence", json!({"name":"Subclip test","fps":24})).unwrap();
+    let parent =
+        s.execute("file.newOfflineFile", json!({"name":"Portrait","fps":24,"seconds":10,"width":1080,"height":1920})).unwrap()["item"].as_u64().unwrap();
+    let sub = s.execute("clip.makeSubclip", json!({"item":parent,"startFrame":10,"endFrame":60})).unwrap()["item"].as_u64().unwrap();
+    for item in [parent, sub] {
+        s.execute("file.newSequence", json!({"fromItem": item})).unwrap();
+        let q = s.active_sequence().unwrap();
+        assert_eq!((q.settings.width, q.settings.height), (1080, 1920), "item {item}");
+        let (_, placed) = q.find_item(q.video_tracks[0].items[0].id).unwrap();
+        assert_eq!(placed.effect("motion").unwrap().params["scale"].value, filmcraft_project::ParamValue::Float(100.0), "item {item}");
+    }
+}
+
 #[test]
 fn subclip_audio_can_be_placed_on_an_audio_track() {
     for video in [false, true] {
