@@ -48,6 +48,16 @@ pub const DIR_OPTS: &[&str] = &["From North", "From East", "From South", "From W
 const STRETCH_DIRECTIONS: &[&str] = &[DIR_OPTS[0], DIR_OPTS[1], DIR_OPTS[2], DIR_OPTS[3], "Custom"];
 /// Direction index that enables Stretch Wipe's angle.
 pub const STRETCH_CUSTOM: u32 = 4;
+/// Only an explicit perspective style opts a Plateau Wipe into projection.
+/// Earlier projects and presets have no style field.
+pub fn plateau_lift(effect: &crate::EffectInstance) -> bool {
+    matches!(effect.param("style").map(|p| &p.value), Some(crate::ParamValue::Choice(1)))
+}
+
+/// These fields keep their original IDs, units and defaults in the stepped style.
+pub fn plateau_step_field(id: &str) -> bool {
+    matches!(id, "angle" | "plateaus" | "feather" | "border_width" | "border_color" | "antialias")
+}
 pub const AA_OPTS: &[&str] = &["Off", "Low", "Medium", "High"];
 pub const AXIS_OPTS: &[&str] = &["Horizontal", "Vertical"];
 pub const CORNER_OPTS: &[&str] = &["Top Left", "Top Right", "Bottom Right", "Bottom Left"];
@@ -381,7 +391,25 @@ pub(crate) fn video_transition_defs() -> Vec<EffectDef> {
             "Plateau Wipe",
             WIPE,
             m,
-            with(vec![angle("angle", "Wipe Angle", 90.0), range("plateaus", "Plateaus", 5.0, 1.0, 64.0, ""), feather(4.0)], border()),
+            with(
+                vec![
+                    ch("style", "Style", &["Stepped", "Perspective"], 1),
+                    num("lift_a", "Lift A", 100.0, 100.0, "%"),
+                    num("lift_b", "Lift B", 50.0, 100.0, "%"),
+                    angle("lift_angle", "Angle", 30.0),
+                    angle("animate_angle", "Animate Angle", 30.0),
+                    b("reverse_angle", "Reverse Angle", false),
+                    num("wipe_feather", "Wipe Feather", 50.0, 100.0, "%"),
+                    colour("tint", "Color", [0.0, 0.0, 0.0, 1.0]),
+                    num("colorize", "Colorize", 0.0, 100.0, "%"),
+                    b("blur_enabled", "Motion Blur", true),
+                    num("motion_blur", "Blur Amount", 60.0, 100.0, "%"),
+                    angle("angle", "Wipe Angle", 90.0),
+                    range("plateaus", "Plateaus", 5.0, 1.0, 64.0, ""),
+                    feather(4.0),
+                ],
+                border(),
+            ),
         ),
         tr("radial_wipe", "Radial Wipe", WIPE, m, with(vec![ch("corner", "Corner", CORNER_OPTS, 0), feather(0.0)], border())),
         tr("soft_wipe", "Soft Wipe", WIPE, m, vec![angle("angle", "Wipe Angle", 90.0), feather(300.0)]),
