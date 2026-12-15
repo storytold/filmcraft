@@ -881,6 +881,77 @@ fn a_proxy_is_made_from_its_file_whatever_the_project_stores_of_it() {
     }
 }
 
+/// The proxy `item` has attached, if any.
+fn proxy_of(s: &Session, item: ItemId) -> Option<MediaRef> {
+    s.project.item(item).unwrap().as_media().unwrap().proxy.clone()
+}
+
+/// Whether `text` names `item` and says it has no video.
+fn says_no_video(s: &Session, item: ItemId, text: &str) -> bool {
+    text.contains(&s.project.item(item).unwrap().name) && text.contains("no video")
+}
+
+/// A project can describe a file as a movie after a sound file has replaced it: a read anew records
+/// the file but keeps what the project stored of it. Here the sound file's item stores the movie's
+/// description, and keeps its file and its record of it. Create Proxies makes a proxy of the file an
+/// item opens, so it skips that item and says why, and the movie beside it gets its proxy. A proxy
+/// attached by hand is still checked against what the project stores of its item: a sound file of
+/// its stored length is refused as the proxy of either item.
+#[test]
+fn create_proxies_skips_an_item_whose_file_has_no_video_and_proxies_the_rest() {
+    let root = temp_root("proxy-file-without-video");
+    let (movie_file, sound_file) = (root.join("a.mov"), root.join("b.wav"));
+    make_movie(&movie_file, DemoScene::Aurora, W, H, 12);
+    crate::media_test_util::write_wav(&sound_file, 1.0);
+    let mut s = Session::default();
+    let r = s.execute("file.import", json!({"paths": [movie_file.to_string_lossy(), sound_file.to_string_lossy()]})).unwrap();
+    let [movie, sound] = [0, 1].map(|k| ItemId(r["items"][k].as_u64().unwrap_or_else(|| panic!("{r}"))));
+    let described = s.project.item(movie).unwrap().as_media().unwrap().info.clone();
+    std::sync::Arc::make_mut(&mut s.project).item_mut(sound).unwrap().as_media_mut().unwrap().info = described.clone();
+    let r = s.execute("media.createProxies", json!({"items": [movie.0, sound.0], "preset": "prores_proxy_half", "wait": true})).unwrap();
+    let outputs = r["outputs"].as_array().unwrap_or_else(|| panic!("{r}"));
+    let made = outputs.iter().find(|o| o["item"] == json!(movie.0)).and_then(|o| o["path"].as_str()).unwrap_or_else(|| panic!("{r}"));
+    assert_eq!(proxy_of(&s, movie), Some(MediaRef::File { path: made.to_string() }), "the movie gets its proxy: {r}");
+    assert_eq!(proxy_of(&s, sound), None, "the sound file gets none: {r}");
+    assert!(outputs.iter().all(|o| o["item"] != json!(sound.0)), "no proxy of the sound file is made: {r}");
+    let skipped = r["skipped"].as_array().unwrap_or_else(|| panic!("{r}"));
+    let said = skipped.iter().any(|k| k["item"] == json!(sound.0) && k["reason"].as_str().is_some_and(|why| says_no_video(&s, sound, why)));
+    assert!(said, "the sound file's item is skipped, and the reason says it has no video: {r}");
+    let same_length = root.join("same length.wav");
+    crate::media_test_util::write_wav(&same_length, described.duration.seconds() as f32);
+    for item in [movie, sound] {
+        let attached = proxy_of(&s, item);
+        let e = s.execute("media.attachProxies", json!({"item": item.0, "path": same_length.to_string_lossy()})).unwrap_err().to_string();
+        assert!(e.contains("no video"), "{e}");
+        assert_eq!(proxy_of(&s, item), attached, "the item keeps its proxy");
+    }
+}
+
+/// A movie written over by a sound file that the watcher hasn't read (automatic refresh off): the
+/// monitors still hold the movie, so Create Proxies takes the item, but the copy its job opens is
+/// the sound file. The job makes no proxy of it and says why, and the other movie gets its proxy.
+#[test]
+fn a_proxy_job_makes_nothing_of_a_copy_without_video_and_proxies_the_rest() {
+    let root = temp_root("proxy-copy-without-video");
+    let (a, b) = (root.join("a.mov"), root.join("b.mov"));
+    make_movie(&a, DemoScene::Aurora, W, H, 12);
+    make_movie(&b, DemoScene::CityNight, W, H, 12);
+    let (mut s, items, _) = session_with(&[&a, &b]);
+    assert!(s.source(items[0]).is_some_and(|src| src.info().video.is_some()), "the monitors hold the movie");
+    crate::media_test_util::write_wav(&a, 1.0);
+    let r = s.execute("media.createProxies", json!({"items": [items[0].0, items[1].0], "wait": true})).unwrap();
+    assert_eq!(r["skipped"], json!([]), "the premise: Create Proxies takes the item as the monitors show it: {r}");
+    let output = |k: usize| PathBuf::from(r["outputs"][k]["path"].as_str().unwrap_or_else(|| panic!("{r}")));
+    let job = r["job"].as_u64().unwrap_or_else(|| panic!("{r}"));
+    let listed = s.execute("jobs.list", json!({})).unwrap();
+    let result = &listed.as_array().unwrap().iter().find(|j| j["id"] == json!(job)).unwrap_or_else(|| panic!("{listed}"))["result"];
+    let warned = result["warnings"].as_array().is_some_and(|w| w.iter().any(|w| w.as_str().is_some_and(|w| says_no_video(&s, items[0], w))));
+    assert!(warned, "the job says why the first item has no proxy: {result}");
+    assert!(!output(0).exists(), "nothing is written of the sound file");
+    assert_eq!(proxy_of(&s, items[0]), None);
+    assert_eq!(proxy_of(&s, items[1]), Some(MediaRef::File { path: output(1).to_string_lossy().into_owned() }), "the other movie gets its proxy");
+}
+
 /// An output made from a file the item no longer is (another length stored, or the file written
 /// over and read again while the job ran) is not applied.
 #[test]

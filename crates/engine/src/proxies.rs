@@ -446,8 +446,15 @@ fn items_param(s: &Session, p: &Value) -> Vec<ItemId> {
     }
 }
 
+/// Why an item gets no proxy when the file it opens has no video, whatever the project stores of it.
+fn no_video_in_file(name: &str) -> String {
+    format!("{name}: its file has no video to proxy")
+}
+
 /// Start a background transcode job over `work` (item, output path, preset). Returns the job id.
-fn start_job(s: &mut Session, label: String, work: Vec<(ItemId, ReservedOutput, &'static Preset)>, on_done: OnDone, wait: bool) -> Result<u64> {
+/// `proxies`: the outputs are proxies, which stand in for an item's pictures, so an item whose copy
+/// has none gets none, and the job goes on to the others (a transcode of sound alone is sound).
+fn start_job(s: &mut Session, label: String, work: Vec<(ItemId, ReservedOutput, &'static Preset)>, proxies: bool, on_done: OnDone, wait: bool) -> Result<u64> {
     let mut tasks = Vec::new();
     let mut total = 0;
     let mut started_from = Vec::new();
@@ -509,6 +516,13 @@ fn start_job(s: &mut Session, label: String, work: Vec<(ItemId, ReservedOutput, 
                     break;
                 }
             };
+            // a copy without video gets no proxy, though Create Proxies took its item: the file can
+            // have been written over since the monitors opened it. The output dropped here takes
+            // its reserved file with it
+            if proxies && src.info().video.is_none() {
+                warnings.push(no_video_in_file(&name));
+                continue;
+            }
             // the length of the file actually transcoded: the stored one may be an older read of it
             let duration = src.info().duration;
             match transcode_with_file(&source, src, None, Dest { path: &out, file: output.file() }, pr, &prog) {
@@ -765,6 +779,12 @@ pub fn create(s: &mut Session, p: &Value) -> Result<Value> {
                 continue;
             }
         };
+        // a proxy is made of the file the item opens, which can have no video though the project
+        // stores some: a read anew of a replaced file keeps the description of the one before
+        if s.media.full_res_source(&s.project, i, &*s.services).is_some_and(|src| src.info().video.is_none()) {
+            skipped.push(json!({"item": i.0, "reason": no_video_in_file(&name)}));
+            continue;
+        }
         let stem = Path::new(&path).file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or(name);
         let output = reserve_unique_path(&proxy_dir(&path, dest.as_deref()), &stem, "_Proxy", pr.extension, &taken)?;
         let out = output.path().to_string_lossy().into_owned();
@@ -778,7 +798,7 @@ pub fn create(s: &mut Session, p: &Value) -> Result<Value> {
     let n = work.len();
     let label = format!("Create Proxies ({n} clip{})", if n == 1 { "" } else { "s" });
     let attach = bool_p(p, "attach").unwrap_or(true);
-    let job = start_job(s, label, work, if attach { OnDone::AttachProxies } else { OnDone::Nothing }, bool_p(p, "wait").unwrap_or(false))?;
+    let job = start_job(s, label, work, true, if attach { OnDone::AttachProxies } else { OnDone::Nothing }, bool_p(p, "wait").unwrap_or(false))?;
     Ok(json!({"job": job, "preset": pr.id, "outputs": outputs, "skipped": skipped}))
 }
 
@@ -894,7 +914,7 @@ pub fn ingest(s: &mut Session, items: &[ItemId]) -> Result<Value> {
                 work.push((i, output, pr));
             }
             if !work.is_empty() {
-                let id = start_job(s, format!("Ingest: transcode {} clip(s)", work.len()), work, OnDone::ReplaceMedia, false)?;
+                let id = start_job(s, format!("Ingest: transcode {} clip(s)", work.len()), work, false, OnDone::ReplaceMedia, false)?;
                 job = json!({"job": id});
             }
         }
