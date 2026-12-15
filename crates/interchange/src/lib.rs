@@ -483,6 +483,25 @@ pub(crate) fn bound_start_timecodes(imported: &mut Imported, report: &mut Report
     }
 }
 
+/// The warning for each Non-Additive Dissolve saved with its earlier fades that an export writes.
+const SAVED_BRIGHTER_WARN: &str = "A Non-Additive Dissolve from an older project fades each clip before keeping the brighter one; it keeps the brighter clip throughout when this file is read back.";
+
+/// EDL, FCP7 XML, FCPXML and AAF name a Non-Additive Dissolve without how it compares, and one read
+/// back from them keeps the brighter clip throughout (`filmcraft_project::effect::REFERENCE_BRIGHTER`).
+/// Warn once for each transition on the exported `tracks` saved before that change (no flag), whose
+/// picture changes.
+fn warn_saved_brighter<'a>(tracks: impl IntoIterator<Item = &'a filmcraft_project::Track>, report: &mut Report) {
+    let saved = tracks
+        .into_iter()
+        .flat_map(|t| &t.transitions)
+        .filter(|t| {
+            filmcraft_project::effect::has_reference_brighter(&t.effect.effect)
+                && !matches!(t.effect.param(filmcraft_project::effect::REFERENCE_BRIGHTER).map(|p| &p.value), Some(ParamValue::Bool(true)))
+        })
+        .count();
+    report.push_n(Level::Warning, SAVED_BRIGHTER_WARN, u32::try_from(saved).unwrap_or(u32::MAX));
+}
+
 fn decode_text(bytes: &[u8]) -> String {
     // UTF-8 (with or without BOM); fall back to Latin-1 for old EDLs.
     let b = bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(bytes);

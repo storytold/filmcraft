@@ -795,6 +795,7 @@ pub(crate) fn export(p: &Project, seq_id: ItemId, opts: &ExportOptions, report: 
         }
     }
 
+    crate::warn_saved_brighter(tracks.iter().map(|&(kind, idx, _)| &seq.tracks(kind)[idx]), report);
     for (kind, idx, ch) in tracks {
         let context = TrackExport { kind, index: idx, channel: ch, track: &seq.tracks(kind)[idx], rate };
         events.extend(track_events(&mut x, &context, report));
