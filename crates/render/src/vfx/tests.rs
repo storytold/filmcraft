@@ -719,18 +719,6 @@ fn color_pass_selects_by_the_largest_channel_difference_on_new_instances_only() 
     // the saved instance keeps the two near reds just outside the limit and greys the darker patch
     let o = run("color_pass", &saved, &img, &cx());
     assert!(kept(&o, 0) && kept(&o, 2) && kept(&o, 3) && !kept(&o, 4), "saved: {:?}", (0..6).map(|x| enc_px(&o, x, 0)).collect::<Vec<_>>());
-    // a super-white red greys as the clipped red does
-    set(&mut new, "reverse", ParamValue::Bool(false));
-    let o = run("color_pass", &new, &super_white_red(), &cx());
-    let (hot, red) = (enc_px(&o, 0, 0), enc_px(&o, 1, 0));
-    assert!((0..3).all(|k| close(hot[k], red[k], 1e-4)), "super-white {hot:?}, red {red:?}");
-}
-
-/// Two patches: a super-white red (linear 1.6, 0, 0) and the red it clips to (1, 0, 0).
-fn super_white_red() -> Image {
-    let mut img = Image::new(2, 1);
-    img.px.copy_from_slice(&[1.6, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 1.0]);
-    img
 }
 
 /// #6385: a new Color Replace selects as Color Pass does. Without Solid Colors it paints the
@@ -757,11 +745,6 @@ fn color_replace_keeps_the_pixels_brightness_on_new_instances() {
             assert!((0..3).all(|k| close(p[k], want[k], 1.0 / 255.0)), "patch {x} {c:?} (solid {solid}): {p:?}, want {want:?}");
         }
     }
-    // a super-white red is replaced as the clipped red is: no brighter than the replace colour
-    set(&mut e, "solid", ParamValue::Bool(false));
-    let o = run("color_replace", &e, &super_white_red(), &cx());
-    let (hot, red) = (enc_px(&o, 0, 0), enc_px(&o, 1, 0));
-    assert!((0..3).all(|k| close(hot[k], red[k], 1e-4)), "super-white {hot:?}, red {red:?}");
 }
 
 #[test]

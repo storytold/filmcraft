@@ -225,16 +225,13 @@ fn luma709(c: vec3<f32>) -> f32 {
     return 0.2126 * c.x + 0.7152 * c.y + 0.0722 * c.z;
 }
 
-// Rec.601 luma of a display-encoded colour, clamped to 0..1 first (`gpufx::luma601`).
+// Rec.601 luma of a display-encoded colour (`gpufx::luma601`).
 fn luma601(e: vec3<f32>) -> f32 {
-    let v = clamp(e, vec3(0.0), vec3(1.0));
-    return 0.299 * v.x + 0.587 * v.y + 0.114 * v.z;
+    return 0.299 * e.x + 0.587 * e.y + 0.114 * e.z;
 }
 
 // Color Pass and Color Replace on a new instance (`gpufx::reference_selects`): no channel of the
 // display colour `e` more than `limit` 8-bit steps from `key`, both rounded half up to whole steps.
-// Colours that came from 8-bit values land on their own step, so ties stay exact; a float source
-// halfway between two steps can still round either way.
 fn reference_selects(e: vec3<f32>, key: vec3<f32>, limit: f32) -> bool {
     let q = floor(clamp(e, vec3(0.0), vec3(1.0)) * 255.0 + 0.5);
     let k = floor(clamp(key, vec3(0.0), vec3(1.0)) * 255.0 + 0.5);

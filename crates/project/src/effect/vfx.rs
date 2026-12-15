@@ -437,8 +437,7 @@ pub(super) fn defs() -> Vec<EffectDef> {
             "Color Replace",
             IMAGE_CONTROL,
             vec![
-                // as Color Pass's: up to 127.5, a limit of 255 steps on new instances (#6385)
-                f("similarity", "Similarity", 10.0, 0.0, 127.5, ""),
+                pct("similarity", "Similarity", 10.0),
                 b("solid", "Solid Colors", false),
                 col("target", "Target Color", [1.0, 0.0, 0.0, 1.0]),
                 col("replace", "Replace Color", [0.0, 0.0, 1.0, 1.0]),

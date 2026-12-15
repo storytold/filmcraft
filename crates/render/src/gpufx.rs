@@ -37,13 +37,11 @@ pub enum FxOp {
         br: f32,
         co: f32,
     },
-    /// After the hue and saturation step, on encoded values: `(v - pivot) · co + pivot + br`.
     ProcAmp {
         br: f32,
         co: f32,
         hue: f32,
         sat: f32,
-        pivot: f32,
     },
     Tint {
         black: [f32; 3],
@@ -104,9 +102,6 @@ pub enum FxOp {
         hi: f32,
         soft: f32,
         invert: bool,
-        /// Brightness as Rec.601 luma on encoded values ([`reference_luma`]); `false` for an
-        /// instance saved before Extract took it (#6388).
-        rec601: bool,
     },
     Invert {
         channel: u32,
@@ -278,22 +273,19 @@ pub const GPU_EFFECTS: &[&str] = &[
 ];
 
 /// Color Pass and Color Replace on a new instance ([`REFERENCE_SELECTION`], #6385): whether the
-/// display colour `v` is within `limit` 8-bit steps of `key` in every channel, a difference equal
-/// to the limit included. Both are taken in whole 8-bit steps (clamped to 0..1, rounded half up,
-/// as the shader does), so a colour that came from 8-bit values lands on its own step despite
-/// float error and ties stay exact. A float source halfway between two steps can still round
-/// either way.
+/// display colour `v` is within `limit` 8-bit steps of `key` in every channel. Both are taken in
+/// whole 8-bit steps (clamped to 0..1, rounded half up, as the shader does), so float error can't
+/// move a colour across the limit, and a difference equal to it is selected.
 #[inline]
 fn reference_selects(v: [f32; 3], key: [f32; 3], limit: f32) -> bool {
     let q = |x: f32| (x.clamp(0.0, 1.0) * 255.0 + 0.5).floor();
     (0..3).all(|k| (q(v[k]) - q(key[k])).abs() <= limit)
 }
 
-/// [`reference_luma`] of a display-encoded colour clamped to 0..1 first, so a super-white channel
-/// doesn't push the grey or the replace colour's brightness past white.
+/// Rec.601 luma of a display-encoded colour.
 #[inline]
 fn luma601(v: [f32; 3]) -> f32 {
-    reference_luma(v.map(|x| x.clamp(0.0, 1.0)))
+    0.299 * v[0] + 0.587 * v[1] + 0.114 * v[2]
 }
 
 /// `Image::transformed` without the mip path: the destination rectangle it writes and the inverse.
@@ -333,20 +325,12 @@ impl FxOp {
         }
         Some(match e.effect.as_str() {
             "brightness_contrast" => FxOp::BrightnessContrast { br: f(e, "brightness", cx) / 100.0 * 0.4, co: 1.0 + f(e, "contrast", cx) / 100.0 },
-            "proc_amp" => {
-                // As the reference (#6386): Contrast scales from black, then Brightness adds its
-                // percentage of full scale. An instance saved before that keeps the old curves:
-                // Contrast about mid-grey and Brightness at 0.4 of its percentage.
-                let reference = b(e, filmcraft_project::effect::REFERENCE_CURVES);
-                let (br, pivot) = if reference { (1.0, 0.0) } else { (0.4, 0.5) };
-                FxOp::ProcAmp {
-                    br: f(e, "brightness", cx) / 100.0 * br,
-                    co: f(e, "contrast", cx) / 100.0,
-                    hue: f(e, "hue", cx) / 360.0,
-                    sat: f(e, "saturation", cx) / 100.0,
-                    pivot,
-                }
-            }
+            "proc_amp" => FxOp::ProcAmp {
+                br: f(e, "brightness", cx) / 100.0 * 0.4,
+                co: f(e, "contrast", cx) / 100.0,
+                hue: f(e, "hue", cx) / 360.0,
+                sat: f(e, "saturation", cx) / 100.0,
+            },
             "tint" => {
                 let (bl, wh) = (color(e, "black", cx), color(e, "white", cx));
                 FxOp::Tint { black: [bl[0], bl[1], bl[2]], white: [wh[0], wh[1], wh[2]], amount: f(e, "amount", cx) / 100.0 }
@@ -428,7 +412,6 @@ impl FxOp {
                     // CPU/GPU transfer-function rounding and introduces unwanted grey edges.
                     soft: if softness <= 0.0 { 0.0 } else { softness / 100.0 * 0.2 + 1e-4 },
                     invert: b(e, "invert"),
-                    rec601: filmcraft_project::effect::uses_reference_luma(e),
                 }
             }
             "invert" => FxOp::Invert { channel: choice(e, "channel"), blend: f(e, "blend", cx) / 100.0 },
@@ -722,7 +705,7 @@ impl FxOp {
         let fin = |v: &[f32]| v.iter().all(|x| x.is_finite());
         match self {
             FxOp::BrightnessContrast { br, co } => fin(&[*br, *co]),
-            FxOp::ProcAmp { br, co, hue, sat, pivot } => fin(&[*br, *co, *hue, *sat, *pivot]),
+            FxOp::ProcAmp { br, co, hue, sat } => fin(&[*br, *co, *hue, *sat]),
             FxOp::Tint { black, white, amount } => fin(black) && fin(white) && amount.is_finite(),
             FxOp::BlackWhite | FxOp::HFlip | FxOp::VFlip => true,
             FxOp::ColorBalance { sh, md, hi, .. } => fin(sh) && fin(md) && fin(hi),
@@ -777,15 +760,15 @@ impl FxOp {
                     dec(c.map(|v| (v - 0.5) * co + 0.5 + br))
                 });
             }
-            FxOp::ProcAmp { br, co, hue, sat, pivot } => {
-                let (br, co, hue, sat, pivot) = (*br, *co, *hue, *sat, *pivot);
+            FxOp::ProcAmp { br, co, hue, sat } => {
+                let (br, co, hue, sat) = (*br, *co, *hue, *sat);
                 img.map_rgb(|c, _, _| {
                     let c = enc(c);
                     let mut hsl = rgb_to_hsl(c[0], c[1], c[2]);
                     hsl[0] = (hsl[0] + hue).rem_euclid(1.0);
                     hsl[1] = (hsl[1] * sat).clamp(0.0, 1.0);
                     let c = hsl_to_rgb(hsl[0], hsl[1], hsl[2]);
-                    dec(c.map(|v| (v - pivot) * co + pivot + br))
+                    dec(c.map(|v| (v - 0.5) * co + 0.5 + br))
                 });
             }
             FxOp::Tint { black: bl, white: wh, amount } => {
@@ -902,10 +885,10 @@ impl FxOp {
                 let (ib, iw, ob, ow, g) = (*ib, *iw, *ob, *ow, *g);
                 img.map_rgb(|c, _, _| dec(enc(c).map(|v| ob + (((v - ib) / (iw - ib)).clamp(0.0, 1.0)).powf(g) * (ow - ob))));
             }
-            FxOp::Extract { lo, hi, soft, invert, rec601 } => {
-                let (lo, hi, soft, inv, rec601) = (*lo, *hi, *soft, *invert, *rec601);
+            FxOp::Extract { lo, hi, soft, invert } => {
+                let (lo, hi, soft, inv) = (*lo, *hi, *soft, *invert);
                 img.map_rgb(|c, _, _| {
-                    let l = if rec601 { reference_luma(enc(c)) } else { linear_to_srgb(luma709(c[0], c[1], c[2]).max(0.0)) };
+                    let l = linear_to_srgb(luma709(c[0], c[1], c[2]).max(0.0));
                     let inside = if soft <= 0.0 {
                         // Match the feathered function's limiting value at the cutoffs.
                         if l > lo && l < hi { 1.0 } else { 0.0 }
@@ -1203,13 +1186,6 @@ pub fn lumetri_vignette_aspect(aspect: f32, vround: f32) -> f32 {
     aspect.powf(vround.clamp(-1.0, 1.0))
 }
 
-/// Brightness as Extract and Luma Key measure it on new instances (#6388), as the reference
-/// does: Rec.601 luma on encoded (display) values, 0.299 R' + 0.587 G' + 0.114 B'.
-#[inline]
-pub(crate) fn reference_luma(e: [f32; 3]) -> f32 {
-    0.299 * e[0] + 0.587 * e[1] + 0.114 * e[2]
-}
-
 /// sRGB encoding that keeps values above 1 (super-whites) instead of clamping them.
 #[inline]
 fn linear_to_enc(v: f32) -> f32 {
@@ -1371,59 +1347,5 @@ mod tests {
         e.params.get_mut("shutter_override").unwrap().value = ParamValue::Bool(false);
         e.params.get_mut("shutter_angle").unwrap().value = ParamValue::Float(360.0);
         assert!(on_gpu(&e), "the angle counts only with the override");
-    }
-
-    /// #6386: a new ProcAmp follows the reference's curves on encoded values: Brightness adds its
-    /// percentage of full scale, Contrast scales from black, and together Contrast comes first. An
-    /// instance saved without the `reference_curves` flag keeps the old curves.
-    #[test]
-    fn proc_amp_follows_the_reference_curves_on_new_instances_only() {
-        let cx = FxCtx {
-            t: Tick::ZERO,
-            px_scale: 1.0,
-            mask_scale: 1.0,
-            seconds: 0.0,
-            timecode: "",
-            clip_name: "",
-            project: None,
-            env: None,
-            frame_rate: 24.0,
-            working: filmcraft_color::WorkingSpace::Rec709,
-        };
-        let proc_amp = |settings: &[(&str, f64)], reference: bool| {
-            let mut e = find_effect("proc_amp").unwrap().instance();
-            for (key, value) in settings {
-                e.params.get_mut(*key).unwrap().value = ParamValue::Float(*value);
-            }
-            if !reference {
-                e.params.remove(filmcraft_project::effect::REFERENCE_CURVES);
-            }
-            e
-        };
-        // the 8-bit grey `v` comes out as which 8-bit grey
-        let grey = |e: &EffectInstance, v: u8| {
-            let c = filmcraft_color::srgb_to_linear(f32::from(v) / 255.0);
-            let mut img = Image { w: 1, h: 1, px: vec![c, c, c, 1.0] };
-            FxOp::eval(e, &cx, 1, 1).unwrap().apply(&mut img);
-            (filmcraft_color::linear_to_srgb(img.px[0]) * 255.0).round() as i32
-        };
-        let (b20, c120) = (&[("brightness", 20.0)][..], &[("contrast", 120.0)][..]);
-        let all = &[("brightness", 20.0), ("contrast", 120.0), ("hue", 30.0), ("saturation", 150.0)][..];
-        // grey ramp, input → output: the reference's for a new instance, today's for a saved one
-        let cases: [(&str, &[(&str, f64)], bool, &[(u8, i32)]); 5] = [
-            ("new Brightness 20", b20, true, &[(0, 51), (64, 115), (128, 179), (191, 242), (223, 255)]),
-            ("new Contrast 120", c120, true, &[(0, 0), (32, 38), (64, 77), (128, 154), (191, 229), (223, 255)]),
-            // together Contrast comes first, then Brightness
-            ("new all four", all, true, &[(0, 51), (32, 89), (64, 128), (96, 166), (128, 205), (159, 242)]),
-            ("saved Brightness 20", b20, false, &[(0, 20), (32, 52), (64, 85), (128, 149), (191, 211), (223, 243)]),
-            ("saved Contrast 120", c120, false, &[(0, 0), (32, 13), (64, 51), (128, 128), (191, 204), (223, 242)]),
-        ];
-        for (what, settings, reference, ramp) in cases {
-            let e = proc_amp(settings, reference);
-            for &(v, want) in ramp {
-                let got = grey(&e, v);
-                assert!((got - want).abs() <= 3, "{what}: {v} → {got}, the table has {want}");
-            }
-        }
     }
 }
