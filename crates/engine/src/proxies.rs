@@ -913,7 +913,7 @@ pub fn commands() -> Vec<CommandSpec> {
             label: "Attach Proxies…",
             menu: &["Clip", "Proxy"],
             shortcut: None,
-            params: r#"{"item":id,"path":str}|{"items":[id],"paths":[str],"byName":bool=false},"force":bool=false"#,
+            params: r#"{"item":id,"path":str,"force":bool=false}|{"items":[id],"paths":[str],"byName":bool=false,"force":bool=false}"#,
             enabled: has_file_media,
             run: |s, p| {
                 let pairs: Vec<(ItemId, String)> = if p.get("items").is_some() || p.get("paths").is_some() {

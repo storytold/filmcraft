@@ -19,7 +19,15 @@ fn a_doc_names_its_keys_or_is_not_checked() {
         (r#"{"cameras":[{"angle":n,"name":str?}]?,"audio":str?}"#, Some(&["cameras", "audio"])),
         (r#"{"effect":"gaussian_blur|Gaussian Blur|…"}"#, Some(&["effect"])),
         (r#"{"preset":str?,"wait":bool?, …settings params}"#, None),
-        (r#"{"clips":[id]?} (explicit clips work without a selection)"#, None),
+        (r#"{…settings params, "path":str?}"#, None),
+        // `…` in a value's place stands for the value
+        (r#"{"caption":id?,"start":…,"end":…}"#, Some(&["caption", "start", "end"])),
+        // a note after the doc is not a key, and prose without parentheses is not a doc
+        (r#"{"clips":[id]?} (explicit clips work without a selection)"#, Some(&["clips"])),
+        (r#"{} (opens a dialog (agents use another command))"#, Some(&[])),
+        (r#"{"clips":[id]?} (unclosed"#, None),
+        (r#"{"a":str} (note) {"b":str}"#, None),
+        (r#"{"a":str} + match options"#, None),
         ("as graphics.template.export", None),
         (r#"{"a":str"#, None),
     ];
@@ -46,6 +54,8 @@ fn unknown_params_by_the_params_doc() {
         ("clip for clips", "clip.enable", json!({"clip": 1}), none),
         ("wait", "file.newBin", json!({"name": "x", "wait": true}), none),
         ("an open doc isn't checked", "export.quick", json!({"anything": 1}), none),
+        ("a doc with `…` values", "captions.setTimes", json!({"caption": 1, "startTme": 0}), &["startTme"]),
+        ("a doc with a note after it", "edit.clear", json!({"clip": 1, "rippel": true}), &["rippel"]),
         ("params that aren't an object", "file.newBin", json!("x"), none),
         ("an unknown command", "no.such.command", json!({"x": 1}), none),
         // keys their docs used to leave out, though the commands read them
@@ -124,7 +134,7 @@ fn keys_a_shared_helper_reads_are_taken() {
         "mixer.clearLane",
         "mixer.writeAutomation",
     ];
-    let cases: [(&[&str], Value); 31] = [
+    let cases: [(&[&str], Value); 32] = [
         (&masks, json!({"time": 0, "merge": "drag-1", "begin": true})),
         (&keyframes, json!({"mask": 0, "merge": true, "begin": true})),
         (&["effects.setInterpolation"], json!({"time": 0})),
@@ -158,6 +168,8 @@ fn keys_a_shared_helper_reads_are_taken() {
         (&["media.reconnectFullRes", "media.replaceFootage"], json!({"confirmScriptSameFootage": true, "alignTimecode": true})),
         (&["media.replaceFootage"], json!({"match": {"fileName": true}})),
         (&["graphics.newText", "graphics.newShape", "graphics.newRectangle"], json!({"frame": 1, "timecode": "00:00:01:00"})),
+        // docs the parser could not read before, so these commands were not checked at all
+        (&["graphics.newFromFile"], json!({"frame": 1, "seconds": 1.0, "timecode": "00:00:01:00"})),
     ];
     let mut warned = Vec::new();
     for (ids, params) in cases {
@@ -204,11 +216,12 @@ fn the_warning_names_the_keys_and_what_the_command_takes() {
     );
 }
 
-/// Almost every command is checked: a parser change that stops reading most docs would
-/// silence the warning everywhere.
+/// Every command is checked except the few whose doc is open on purpose, so a doc the parser
+/// can't read fails here instead of silently turning the check off for that command.
 #[test]
-fn most_params_docs_are_checked() {
-    let specs = command_specs();
-    let checked = specs.iter().filter(|s| doc_keys(s.params).is_some()).count();
-    assert!(checked * 100 >= specs.len() * 95, "{checked} of {} params docs parse", specs.len());
+fn every_command_is_checked_but_the_open_ones() {
+    // these take any flat export setting (`…settings params`) on top of their own keys
+    let open = ["export.presets.save", "export.resolve", "export.queue.add", "export.quick"];
+    let unchecked: Vec<&str> = command_specs().iter().filter(|s| doc_keys(s.params).is_none()).map(|s| s.id).collect();
+    assert_eq!(unchecked, open);
 }

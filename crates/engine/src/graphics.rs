@@ -911,7 +911,7 @@ fn menu_commands() -> Vec<CommandSpec> {
             "From file…",
             &["Graphics", "New Layer"],
             None,
-            r#"{"path":str,"time":ticks?,"track":index?} (imports the image or video and places it above the clips at the playhead)"#,
+            r#"{"path":str,"time|frame|seconds|timecode":ticks?,"track":index?} (imports the image or video and places it above the clips at the playhead)"#,
             has_seq,
             |s, p| {
                 let path = str_p(p, "path").ok_or_else(|| bad("graphics.newFromFile", "need `path`"))?.to_string();

@@ -3,10 +3,11 @@
 
 use serde_json::Value;
 
-/// The keys a params doc names, or `None` when the doc isn't only `{..}` objects joined by `|`
-/// (prose after it, or an open `…` such as `…settings params`): such a command isn't checked.
-/// A key is a quoted name followed by `:` (or `?:`) at the object's top level; `"a|b":` names
-/// two, and `"a":x|"b":y` names both.
+/// The keys a params doc names, or `None` when the doc isn't only `{..}` objects joined by `|`,
+/// optionally followed by a note in parentheses (prose, or an open `…` where a key would start,
+/// such as `…settings params`): such a command isn't checked. A key is a quoted name followed by
+/// `:` (or `?:`) at the object's top level; `"a|b":` names two, and `"a":x|"b":y` names both. A
+/// `…` in a value's place (`"start":…`) stands for the value and keeps the doc checked.
 pub fn doc_keys(doc: &str) -> Option<Vec<&str>> {
     let bytes = doc.as_bytes();
     let (mut keys, mut depth, mut objects, mut i) = (Vec::new(), 0usize, 0usize, 0usize);
@@ -26,6 +27,8 @@ pub fn doc_keys(doc: &str) -> Option<Vec<&str>> {
                 }
                 i = end;
             }
+            // a note after the last object: `{..} (what the command does)`
+            b'(' if depth == 0 && objects > 0 => return note_closes(doc.get(i..)?).then_some(keys),
             b'{' | b'[' | b'(' => {
                 if depth == 0 {
                     if c != b'{' {
@@ -37,12 +40,30 @@ pub fn doc_keys(doc: &str) -> Option<Vec<&str>> {
             }
             b'}' | b']' | b')' => depth = depth.checked_sub(1)?,
             _ if depth == 0 && c != b'|' && !c.is_ascii_whitespace() => return None,
-            _ if depth == 1 && doc.get(i..).is_some_and(|rest| rest.starts_with('…')) => return None,
+            _ if depth == 1 && doc.get(i..).is_some_and(|rest| rest.starts_with('…')) && !doc.get(..i)?.trim_end().ends_with(':') => return None,
             _ => {}
         }
         i += 1;
     }
     (depth == 0 && objects > 0).then_some(keys)
+}
+
+/// Does `rest`, which starts with `(`, hold one balanced note and nothing after it?
+fn note_closes(rest: &str) -> bool {
+    let mut depth = 0usize;
+    for (i, c) in rest.char_indices() {
+        match c {
+            '(' => depth += 1,
+            ')' => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    return rest.get(i + 1..).is_some_and(|after| after.trim().is_empty());
+                }
+            }
+            _ => {}
+        }
+    }
+    false
 }
 
 /// Does a command whose doc names `doc` take `key`? Only the doc's own keys, and `wait`, which
