@@ -36,17 +36,6 @@ fn f(e: &EffectInstance, id: &str, mt: Tick) -> f32 {
 // (audio-dsp/effects/channel.rs) before returning samples from a fresh chain.
 const GAIN_PREROLL_S: f64 = 0.020;
 
-/// Whether the hidden `reference_dynamics` flag (#6491) is on: a new instance, not one saved
-/// before it (which keeps its old dynamics).
-fn reference_on(e: &EffectInstance) -> bool {
-    e.params.get(filmcraft_project::effect::REFERENCE_DYNAMICS).and_then(|p| p.value.as_bool()).unwrap_or(false)
-}
-
-/// [`reference_on`] as the DSP's `reference_mode` parameter.
-fn reference_mode(e: &EffectInstance) -> f32 {
-    if reference_on(e) { 1.0 } else { 0.0 }
-}
-
 pub(crate) fn mapping(id: &str) -> Option<Mapping> {
     Some(match id {
         "amplify" => Mapping { dsp: "amplify", preroll: |_, _| GAIN_PREROLL_S, apply: |d, e, t| ignore(d.set_param("gain", f(e, "gain", t))) },
@@ -69,7 +58,6 @@ pub(crate) fn mapping(id: &str) -> Option<Mapping> {
                 d.set_param("release", f(e, "release", t));
                 set_if_changed(d, "lookahead", f(e, "lookahead", t)); // #905
                 set_if_changed(d, "link", f(e, "link", t));
-                set_if_changed(d, "reference_mode", reference_mode(e));
             },
         },
         "delay" => Mapping {
@@ -156,7 +144,6 @@ pub(crate) fn mapping(id: &str) -> Option<Mapping> {
                     set_if_changed(d, id, f(e, id, t));
                 }
                 set_if_changed(d, "makeup", f(e, "output", t));
-                set_if_changed(d, "reference_mode", reference_mode(e));
             },
         },
         "bass" => Mapping { dsp: "parametric_eq", preroll: |_, _| 0.05, apply: |d, e, t| shelf(d, 1.0, 200.0, f(e, "boost", t)) },
@@ -282,26 +269,12 @@ fn direct(d: &mut dyn AudioEffect, e: &EffectInstance, t: Tick) {
         let v = d.params().iter().find(|s| s.id == p.id).map_or(v as f32, |s| s.sanitize(v as f32));
         set_if_changed(d, p.id, v);
     }
-    // not a declared parameter: the hidden flag reaches the DSPs that know it
-    if d.param("reference_mode").is_some() {
-        set_if_changed(d, "reference_mode", reference_mode(e));
-    }
-}
-
-/// The mapping for one instance. A new Tube-modeled Compressor (with `reference_dynamics`)
-/// renders exactly like a new Single-band Compressor, as the reference's two do (#6491); one saved
-/// without the flag keeps the tube DSP.
-pub(crate) fn mapping_for(e: &EffectInstance) -> Option<Mapping> {
-    if e.effect == "tube_compressor" && reference_on(e) {
-        return mapping("single_band_compressor");
-    }
-    mapping(&e.effect)
 }
 
 /// A DSP instance configured like the project effect `e` at media time `t` (for the graphical
 /// effect editors: [`AudioEffect::response_db`] / [`AudioEffect::transfer_db`]).
 pub fn configured(e: &EffectInstance, t: Tick, sample_rate: u32) -> Option<Box<dyn AudioEffect>> {
-    let m = mapping_for(e)?;
+    let m = mapping(&e.effect)?;
     let mut d = filmcraft_audio_dsp::create_effect(m.dsp, sample_rate as f32, 2)?;
     (m.apply)(d.as_mut(), e, t);
     Some(d)
@@ -331,7 +304,7 @@ fn band(d: &mut dyn AudioEffect, kind: f32, freq: f32, q: f32) {
 
 /// The item's enabled, DSP-backed audio effects in rack order.
 fn active(item: &TrackItem) -> Vec<(&EffectInstance, Mapping)> {
-    item.effects.iter().filter(|e| e.enabled && !e.def().is_some_and(|d| d.intrinsic)).filter_map(|e| mapping_for(e).map(|m| (e, m))).collect()
+    item.effects.iter().filter(|e| e.enabled && !e.def().is_some_and(|d| d.intrinsic)).filter_map(|e| mapping(&e.effect).map(|m| (e, m))).collect()
 }
 
 /// Whether the item has audio effects that change its signal.
@@ -518,9 +491,6 @@ mod tests {
         use filmcraft_project::ParamValue;
         for id in ["multiband_compressor", "tube_compressor"] {
             let mut inst = filmcraft_project::find_effect(id).unwrap().instance();
-            // the tube DSP: a Tube-modeled Compressor saved before #6491 (a new one renders as the
-            // Single-band Compressor)
-            inst.params.remove(filmcraft_project::effect::REFERENCE_DYNAMICS);
             let mut times = Vec::new();
             for p in &inst.def().unwrap().params {
                 if p.id != "lim_release" && (p.id.ends_with("attack") || p.id.ends_with("release")) {
@@ -566,89 +536,6 @@ mod tests {
         assert!((fx.transfer_db(0, 0.0).unwrap() + 10.0).abs() < 1e-3, "−20 dB threshold, 2:1");
         assert_eq!(latency("fft_filter", 48000), 2048);
         assert_eq!(latency("amplify", 48000), 0);
-    }
-
-    /// #6491: a new Dynamics, Single-band Compressor or Hard Limiter runs with the reference
-    /// timing; one saved before (no `reference_dynamics` flag) keeps the timing it was made with.
-    #[test]
-    fn reference_dynamics_flag_reaches_the_compressors() {
-        use filmcraft_project::ParamValue;
-        let render = |e: &EffectInstance| {
-            let mut fx = configured(e, Tick::ZERO, 48000).unwrap();
-            let mut l: Vec<f32> = (0..24000).map(|n| if (6000..12000).contains(&n) { 0.95 } else { 0.02 } * (n as f32 * 0.13).sin()).collect();
-            let mut r = l.clone();
-            for (a, b) in l.chunks_mut(512).zip(r.chunks_mut(512)) {
-                fx.process(&mut [a, b]);
-            }
-            l
-        };
-        let with = |id: &str, params: &[(&str, ParamValue)]| {
-            let mut e = filmcraft_project::find_effect(id).unwrap().instance();
-            for (p, v) in params {
-                e.param_mut(p).unwrap().value = v.clone();
-            }
-            e
-        };
-        for new in [
-            with("dynamics_rack", &[("comp_on", ParamValue::Bool(true)), ("comp_ratio", ParamValue::Float(4.0))]),
-            with("single_band_compressor", &[]),
-            with("hard_limiter", &[("max", ParamValue::Float(-6.0))]),
-        ] {
-            let mut saved = new.clone();
-            saved.params.remove(filmcraft_project::effect::REFERENCE_DYNAMICS);
-            assert_ne!(render(&new), render(&saved), "{}: a new and a saved instance sound the same", new.effect);
-        }
-        // Dynamics Processing shares the DSP compressor and keeps its own timing, flag or not
-        let dp = filmcraft_project::find_effect("dynamics").unwrap().instance();
-        let mut flagged = dp.clone();
-        flagged.params.insert(filmcraft_project::effect::REFERENCE_DYNAMICS.into(), filmcraft_project::Param::new(ParamValue::Bool(true)));
-        assert_eq!(render(&dp), render(&flagged));
-    }
-
-    /// #6491: a new Tube-modeled Compressor renders through the DSP compressor; its attack and
-    /// release reach the processor as set at both ends of their ranges (0 and the maximum), not
-    /// clamped to narrower ones.
-    #[test]
-    fn new_tube_compressor_times_reach_the_processor_at_both_ends() {
-        let def = filmcraft_project::find_effect("tube_compressor").unwrap();
-        for id in ["attack", "release"] {
-            let ParamKind::Float { min, max, .. } = def.param(id).unwrap().kind else { panic!("{id}") };
-            for v in [min, max] {
-                let mut e = def.instance();
-                e.param_mut(id).unwrap().value = filmcraft_project::ParamValue::Float(v);
-                let fx = configured(&e, Tick::ZERO, 48000).unwrap();
-                assert_eq!(fx.param(id), Some(v as f32), "{id} {v}");
-            }
-        }
-    }
-
-    /// #6491: the reference's Tube-modeled and Single-band compressors are one engine, so a new
-    /// Tube-modeled Compressor renders sample for sample like a new Single-band Compressor with the
-    /// same settings; one saved without the flag keeps its own tube sound.
-    #[test]
-    fn new_tube_compressor_renders_like_single_band() {
-        use filmcraft_project::ParamValue;
-        let set = |id: &str| {
-            let mut e = filmcraft_project::find_effect(id).unwrap().instance();
-            for (p, v) in [("threshold", -24.0), ("ratio", 3.0), ("attack", 5.0), ("release", 200.0), ("output", 2.0)] {
-                e.param_mut(p).unwrap().value = ParamValue::Float(v);
-            }
-            e
-        };
-        let render = |e: &EffectInstance| {
-            let mut fx = configured(e, Tick::ZERO, 48000).unwrap();
-            let mut l: Vec<f32> = (0..24000).map(|n| if (6000..12000).contains(&n) { 0.9 } else { 0.05 } * (n as f32 * 0.13).sin()).collect();
-            let mut r = l.clone();
-            for (a, b) in l.chunks_mut(512).zip(r.chunks_mut(512)) {
-                fx.process(&mut [a, b]);
-            }
-            l
-        };
-        let (tube, single) = (set("tube_compressor"), set("single_band_compressor"));
-        assert_eq!(render(&tube), render(&single), "a new tube instance renders as the single-band one");
-        let mut saved = tube.clone();
-        saved.params.remove(filmcraft_project::effect::REFERENCE_DYNAMICS);
-        assert_ne!(render(&saved), render(&single), "a saved tube instance keeps the tube DSP");
     }
 
     #[test]

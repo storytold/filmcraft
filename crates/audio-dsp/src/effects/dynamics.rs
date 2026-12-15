@@ -27,69 +27,6 @@ pub fn expander_curve(x: f32, threshold: f32, ratio: f32, range: f32) -> f32 {
 
 // ---------------------------------------------------------------------------------------------
 
-/// Reference timing (#6491), fitted to the reference compressor's output on a 1 kHz burst at
-/// three attack/release settings (2/300, 10/100 and 50/30 ms): its level is the stereo-linked
-/// peak, taken at once and falling with a [`REF_DETECTOR_RELEASE_MS`] time constant; its gain
-/// moves as a one-pole in linear gain, down with `attack` × [`REF_ATTACK_SCALE`] and up with
-/// `release` × [`REF_RELEASE_SCALE`]. The time constants are taken to scale with the settings, as
-/// the three measured points do (the release's tail is exactly `release` / 2 at all three). Fit
-/// error, gain in dB over the bursts: 0.12 (10/100), 0.20 (2/300) and 0.65 (50/30: the reference
-/// starts a short release more slowly than one pole does).
-pub(crate) const REF_ATTACK_SCALE: f32 = 0.6;
-/// See [`REF_ATTACK_SCALE`].
-pub(crate) const REF_RELEASE_SCALE: f32 = 0.5;
-/// See [`REF_ATTACK_SCALE`].
-pub(crate) const REF_DETECTOR_RELEASE_MS: f32 = 2.3;
-/// Reference limiter timing (#6491): the reference's limiters recover as a one-pole in dB, the
-/// Dynamics limiter with 0.64 × its Release (fitted at 10, 50 and 300 ms; error 0.05 dB) and the
-/// Hard Limiter with 0.6 × (fitted at 100 ms, the one setting measured; error 0.04 dB). The time
-/// constants are taken to scale with the setting.
-pub(crate) const REF_RACK_LIMITER_RELEASE_SCALE: f32 = 0.64;
-/// See [`REF_RACK_LIMITER_RELEASE_SCALE`].
-const REF_HARD_LIMITER_RELEASE_SCALE: f32 = 0.6;
-
-/// Level detector and gain of a compressor with the reference timing (see [`REF_ATTACK_SCALE`]).
-/// Real-time safe: two numbers of state.
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct RefCompressor {
-    /// Detected level (linear peak).
-    level: f32,
-    /// Smoothed gain (linear, ≤ 1 for a compressor).
-    pub(crate) gain: f32,
-}
-
-impl Default for RefCompressor {
-    fn default() -> Self {
-        RefCompressor { level: 0.0, gain: 1.0 }
-    }
-}
-
-impl RefCompressor {
-    /// The level (dB) for this sample's stereo-linked peak; `det_rel` is the coefficient of
-    /// [`REF_DETECTOR_RELEASE_MS`]. A non-finite sample is left out.
-    pub(crate) fn detect(&mut self, peak: f32, det_rel: f32) -> f32 {
-        if peak.is_finite() {
-            self.level = if peak >= self.level { peak } else { det_rel * self.level + (1.0 - det_rel) * peak };
-        }
-        if self.level < 1e-10 {
-            self.level = 0.0;
-        }
-        lin_db(self.level)
-    }
-
-    /// Move the gain toward `target_db` (attack when it falls, release when it rises) and return
-    /// it (linear).
-    pub(crate) fn smooth(&mut self, target_db: f32, att: f32, rel: f32) -> f32 {
-        let t = db_to_gain(target_db);
-        let c = if t < self.gain { att } else { rel };
-        self.gain = c * self.gain + (1.0 - c) * t;
-        if !self.gain.is_finite() || self.gain < 0.0 {
-            self.gain = 1.0;
-        }
-        self.gain
-    }
-}
-
 /// Feed-forward compressor (peak or RMS detector, soft knee, attack/release, make-up gain).
 pub struct Compressor {
     pv: ParamValues,
@@ -107,10 +44,6 @@ pub struct Compressor {
     /// Smoothed gain reduction (dB, ≤ 0).
     env: f32,
     gr_meter: f32,
-    /// Reference timing (#6491): on, its state and its attack, release and detector coefficients.
-    reference: bool,
-    rc: RefCompressor,
-    ref_c: [f32; 3],
 }
 
 impl Compressor {
@@ -118,14 +51,10 @@ impl Compressor {
         ParamSpec::new("threshold", "Threshold", -60.0, 0.0, -20.0, Unit::Decibels),
         ParamSpec::new("ratio", "Ratio", 1.0, 30.0, 4.0, Unit::Ratio),
         ParamSpec::new("knee", "Knee", 0.0, 24.0, 6.0, Unit::Decibels),
-        // linear, from 0: they cover the Single-band's and the Tube-modeled Compressor's ranges
-        // (0–500 and 0–5000 ms; a new Tube instance renders through this DSP, #6491)
-        ParamSpec::new("attack", "Attack", 0.0, 500.0, 10.0, Unit::Milliseconds),
-        ParamSpec::new("release", "Release", 0.0, 5000.0, 100.0, Unit::Milliseconds),
+        ParamSpec::log("attack", "Attack", 0.01, 300.0, 10.0, Unit::Milliseconds),
+        ParamSpec::log("release", "Release", 1.0, 3000.0, 100.0, Unit::Milliseconds),
         ParamSpec::new("makeup", "Make-up Gain", -40.0, 40.0, 0.0, Unit::Decibels),
         ParamSpec::choice("detector", "Detector", &["Peak", "RMS"], 0),
-        // hidden: set by the project's `reference_dynamics` flag (#6491), never shown
-        ParamSpec::toggle("reference_mode", "Reference Timing", false),
     ];
 
     pub fn new(sample_rate: f32, _channels: usize) -> Self {
@@ -143,9 +72,6 @@ impl Compressor {
             ms: 0.0,
             env: 0.0,
             gr_meter: 0.0,
-            reference: false,
-            rc: RefCompressor::default(),
-            ref_c: [0.0; 3],
         };
         s.apply_params(true);
         s
@@ -158,19 +84,6 @@ impl Compressor {
         self.att = coef(self.pv.v("attack"), self.sr);
         self.rel = coef(self.pv.v("release"), self.sr);
         self.rms = self.pv.idx("detector") == 1;
-        let reference = self.pv.on("reference_mode");
-        // a switch of mode carries the current gain over, so the gain does not step
-        if reference && !self.reference {
-            self.rc.gain = db_to_gain(self.env);
-        } else if !reference && self.reference {
-            self.env = lin_db(self.rc.gain);
-        }
-        self.reference = reference;
-        self.ref_c = [
-            coef(REF_ATTACK_SCALE * self.pv.v("attack"), self.sr),
-            coef(REF_RELEASE_SCALE * self.pv.v("release"), self.sr),
-            coef(REF_DETECTOR_RELEASE_MS, self.sr),
-        ];
         self.makeup.set(db_to_gain(self.pv.v("makeup")));
         if snap {
             self.makeup.snap();
@@ -198,7 +111,6 @@ impl AudioEffect for Compressor {
         self.ms = 0.0;
         self.env = 0.0;
         self.gr_meter = 0.0;
-        self.rc = RefCompressor::default();
     }
     fn process(&mut self, channels: &mut [&mut [f32]]) {
         let n = block_len(channels);
@@ -209,14 +121,6 @@ impl AudioEffect for Compressor {
                 let x = ch[i];
                 peak = peak.max(x.abs());
                 sq = sq.max(x * x);
-            }
-            if self.reference {
-                let level_db = self.rc.detect(peak, self.ref_c[2]);
-                let g = self.rc.smooth(self.curve(level_db) - level_db, self.ref_c[0], self.ref_c[1]) * self.makeup.tick();
-                for ch in channels.iter_mut() {
-                    ch[i] *= g;
-                }
-                continue;
             }
             let level_db = if self.rms {
                 self.ms = self.rms_coef * self.ms + (1.0 - self.rms_coef) * sq;
@@ -238,7 +142,7 @@ impl AudioEffect for Compressor {
                 ch[i] *= g;
             }
         }
-        self.gr_meter = if self.reference { lin_db(self.rc.gain) } else { self.env };
+        self.gr_meter = self.env;
     }
 }
 
@@ -352,8 +256,6 @@ pub struct Limiter {
     in_gain: Smoothed,
     ceiling: f32,
     rel: f32,
-    /// Reference timing (#6491): release as a one-pole in dB, with the fitted scale.
-    db_release: bool,
     true_peak: bool,
     /// Look-ahead (samples) and detector alignment delay.
     look: usize,
@@ -432,9 +334,7 @@ impl LimiterGain {
         self.rel_state = 1.0;
     }
 
-    /// `db_release`: release as a one-pole in dB (the reference timing, #6491) instead of in
-    /// linear gain.
-    fn tick(&mut self, det: f32, ceiling: f32, rel: f32, db_release: bool, t: u64, window: u64) -> f32 {
+    fn tick(&mut self, det: f32, ceiling: f32, rel: f32, t: u64, window: u64) -> f32 {
         let greq = if det > ceiling { ceiling / det } else { 1.0 };
         // A request waits for the part of the delay line beyond the ramp.
         let greq = if self.lag.is_empty() {
@@ -463,15 +363,7 @@ impl LimiterGain {
         }
         let m = self.minq.front().map_or(1.0, |&(_, v)| v);
         // Release.
-        self.rel_state = if m < self.rel_state {
-            m
-        } else if db_release {
-            // a one-pole on the gain in dB, from `lin_db`'s −200 dB floor at worst (a gain of 0
-            // after an infinite sample must not hold it at silence)
-            if m == self.rel_state { m } else { db_to_gain(rel * lin_db(self.rel_state) + (1.0 - rel) * lin_db(m)).min(m) }
-        } else {
-            self.rel_state + (m - self.rel_state) * (1.0 - rel)
-        };
+        self.rel_state = if m < self.rel_state { m } else { self.rel_state + (m - self.rel_state) * (1.0 - rel) };
         // Moving average over the look-ahead ramp.
         self.box_sum += self.rel_state as f64 - self.box_ring[self.box_pos] as f64;
         self.box_ring[self.box_pos] = self.rel_state;
@@ -493,8 +385,6 @@ impl Limiter {
         ParamSpec::new("lookahead", "Look-Ahead", 0.0, Self::MAX_LOOKAHEAD_MS, 5.0, Unit::Milliseconds),
         ParamSpec::toggle("true_peak", "True Peak", true),
         ParamSpec::toggle("link", "Link Channels", true),
-        // hidden: set by the project's `reference_dynamics` flag (#6491), never shown
-        ParamSpec::toggle("reference_mode", "Reference Timing", false),
     ];
     /// The longest look-ahead, and the delay the limiter always imposes: latency never depends on
     /// a parameter (the mixer compensates it once), so `lookahead` changes only how long before a
@@ -513,7 +403,6 @@ impl Limiter {
             in_gain: Smoothed::with_ms(1.0, sample_rate, 20.0),
             ceiling: 1.0,
             rel: 0.0,
-            db_release: false,
             true_peak: true,
             look,
             det_delay,
@@ -547,9 +436,7 @@ impl Limiter {
     fn apply_params(&mut self, snap: bool) {
         self.in_gain.set(db_to_gain(self.pv.v("input_gain")));
         self.ceiling = db_to_gain(self.pv.v("ceiling"));
-        self.db_release = self.pv.on("reference_mode");
-        let scale = if self.db_release { REF_HARD_LIMITER_RELEASE_SCALE } else { 1.0 };
-        self.rel = coef(scale * self.pv.v("release"), self.sr);
+        self.rel = coef(self.pv.v("release"), self.sr);
         self.true_peak = self.pv.on("true_peak");
         self.link_mix.set(if self.pv.on("link") { 1.0 } else { 0.0 });
         if snap || self.t == 0 {
@@ -632,7 +519,7 @@ impl AudioEffect for Limiter {
             // gain so a running switch never increases a channel above its own envelope.
             let mut reduction = 1.0_f32;
             for (level, gain) in self.levels[..nch].iter_mut().zip(&mut self.gains) {
-                *level = gain.tick(if linked { det } else { *level }, self.ceiling, self.rel, self.db_release, self.t, held);
+                *level = gain.tick(if linked { det } else { *level }, self.ceiling, self.rel, self.t, held);
                 reduction = reduction.min(*level);
             }
             let mix = self.link_mix.tick();

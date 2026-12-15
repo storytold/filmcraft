@@ -598,7 +598,7 @@ fn lane_p(s: &Session, p: &Value, strip: TrackId, cmd: &str) -> Result<String> {
     let seq = active_seq(s)?;
     let tr = seq.strip(strip).ok_or_else(|| bad(cmd, "no such strip"))?;
     let ok = match parse_fx_lane(&lane) {
-        // a declared parameter only: a hidden flag such as `reference_dynamics` has no lane
+        // a declared parameter only: a hidden flag such as `reference_sign` has no lane
         Some((slot, param)) => tr
             .effects
             .get(slot)
