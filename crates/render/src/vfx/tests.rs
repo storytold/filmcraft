@@ -1906,6 +1906,119 @@ mod pipeline {
         }
     }
 
+    /// A 64 x 36 movie of one picture on black: a pure red disc left of centre and, as far right,
+    /// a grey disc of the same Rec. 709 luminance. In Rec. 709 they weigh the same as subjects;
+    /// converted to BT.2020 primaries the red one weighs less.
+    struct RedAndGrey {
+        info: filmcraft_media::MediaInfo,
+        frame: Arc<filmcraft_frame::VideoFrame>,
+    }
+
+    impl MediaSource for RedAndGrey {
+        fn info(&self) -> &filmcraft_media::MediaInfo {
+            &self.info
+        }
+        fn video_frame(&self, _req: filmcraft_media::FrameRequest) -> filmcraft_media::Result<Arc<filmcraft_frame::VideoFrame>> {
+            Ok(self.frame.clone())
+        }
+        fn audio(&self, _start: i64, frames: usize, sample_rate: u32) -> filmcraft_media::Result<filmcraft_frame::AudioBuffer> {
+            Ok(filmcraft_frame::AudioBuffer::silence(sample_rate, 2, frames))
+        }
+    }
+
+    fn red_and_grey() -> RedAndGrey {
+        let (w, h) = (64u32, 36u32);
+        // sRGB code of a grey whose linear value is red's luminance weight, 0.2126
+        let grey = (filmcraft_color::linear_to_srgb(0.2126) * 255.0).round() as u8;
+        let px: Vec<u8> = (0..w * h)
+            .flat_map(|i| {
+                let (x, y) = ((i % w) as f32 + 0.5, (i / w) as f32 + 0.5);
+                if (x - 18.0).hypot(y - 18.0) < 7.0 {
+                    [255, 0, 0, 255]
+                } else if (x - 46.0).hypot(y - 18.0) < 7.0 {
+                    [grey, grey, grey, 255]
+                } else {
+                    [0, 0, 0, 255]
+                }
+            })
+            .collect();
+        let info = filmcraft_media::MediaInfo {
+            name: "red-and-grey".into(),
+            kind: filmcraft_media::MediaKind::Movie,
+            duration: Tick(10 * TICKS_PER_SECOND),
+            video: Some(filmcraft_media::VideoStreamInfo {
+                width: w,
+                height: h,
+                frame_rate: FrameRate::FPS_24,
+                par: (1, 1),
+                codec: "test".into(),
+                pixel_format: "RGBA 8-bit".into(),
+                color: filmcraft_color::ColorInfo::SRGB_FULL,
+                has_alpha: false,
+                bitrate: None,
+                hdr: None,
+                color_assumed: None,
+                dolby_vision: None,
+                dolby_vision_switches: false,
+            }),
+            audio_streams: Vec::new(),
+            container: "test".into(),
+            start_timecode: None,
+            drop_frame_timecode: false,
+            file_size: None,
+        };
+        RedAndGrey { info, frame: Arc::new(filmcraft_frame::VideoFrame::rgba8(w, h, px)) }
+    }
+
+    #[test]
+    fn a_clip_in_two_sequences_is_framed_the_same_whichever_renders_first() {
+        // One clip, Auto Reframe in a Rec. 709 sequence and in a wide-gamut one: each frames it
+        // as it does alone, whichever renders first. `frames` gives each project its own clip
+        // length, so their clips don't share a key with each other's.
+        let r = FrameRate::FPS_24;
+        let frames = |length: i64, wide_first: bool| {
+            let mut p = Project::new("orders");
+            let mut map = SourceMap::default();
+            let clip = p.add_item(
+                "red-and-grey",
+                Label::Iris,
+                ItemKind::Media(Box::new(MediaClip {
+                    media: MediaRef::File { path: "red-and-grey.mov".into() },
+                    info: red_and_grey().info,
+                    interpret: Default::default(),
+                    mark_in: None,
+                    mark_out: None,
+                    markers: vec![],
+                    offline: false,
+                    proxy: None,
+                    proxy_made_from: None,
+                    identity: None,
+                    last_read: None,
+                })),
+                None,
+            );
+            map.0.insert(clip, Arc::new(red_and_grey()) as SharedSource);
+            let sequence = |p: &mut Project, wide: bool| {
+                let color = filmcraft_color::ColorPipeline { wide_gamut: wide, ..filmcraft_color::ColorPipeline::REC709 };
+                let seq = p.new_sequence("s", SequenceSettings { width: 36, height: 64, frame_rate: r, color, ..Default::default() }, 1, 0, None);
+                let mut ti = p.make_track_item(clip, TrackKind::Video, Tick::ZERO, TimeRange::new(Tick::ZERO, r.tick_of(length)), r).unwrap();
+                ti.scale_to_frame = true;
+                ti.effects.insert(0, inst("auto_reframe"));
+                p.sequence_mut(seq).unwrap().video_tracks[0].items.push(ti);
+                seq
+            };
+            let (rec709, wide) = (sequence(&mut p, false), sequence(&mut p, true));
+            let order = if wide_first { [wide, rec709] } else { [rec709, wide] };
+            order.map(|seq| render_sequence(&p, seq, r.tick_of(12), RenderOptions::default(), &map))
+        };
+        let [wide_alone, _] = frames(61, true);
+        let [_, wide_after] = frames(62, false);
+        assert!(max_diff(&wide_alone, &wide_after) < 1e-6, "the wide-gamut sequence framed it as the Rec. 709 one did");
+        let [rec709_alone, _] = frames(63, false);
+        let [_, rec709_after] = frames(64, true);
+        assert!(max_diff(&rec709_alone, &rec709_after) < 1e-6, "the Rec. 709 sequence framed it as the wide-gamut one did");
+    }
+
     #[test]
     fn auto_reframe_zooms_the_layer_only_as_far_as_the_frame_needs() {
         enum Want {
