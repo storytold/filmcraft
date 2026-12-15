@@ -31,6 +31,7 @@ pub(crate) fn enabled(app: &FilmcraftApp, id: &str) -> Result<(), String> {
 pub(crate) fn checked(app: &FilmcraftApp, id: &str) -> Option<bool> {
     match id {
         "view.dynamicAudioWaveforms" => Some(app.ui.extras.dynamic_waveforms),
+        "view.boostQuietWaveforms" => Some(app.session.prefs.timeline.boost_quiet_waveforms),
         "mixer.meterInputOnly" => Some(app.ui.mixer_meter_input_only),
         _ => None,
     }
@@ -97,6 +98,12 @@ pub(crate) fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, param
         "view.dynamicAudioWaveforms" => {
             app.ui.extras.dynamic_waveforms = params.get("on").and_then(Value::as_bool).unwrap_or(!app.ui.extras.dynamic_waveforms);
             Some(Ok(json!({"dynamicAudioWaveforms": app.ui.extras.dynamic_waveforms})))
+        }
+        "view.boostQuietWaveforms" => {
+            let mut prefs = app.session.prefs.clone();
+            let on = params.get("on").and_then(Value::as_bool).unwrap_or(!prefs.timeline.boost_quiet_waveforms);
+            prefs.timeline.boost_quiet_waveforms = on;
+            Some(app.session.set_prefs(prefs).map(|()| json!({"boostQuietWaveforms": on})).map_err(|e| format!("saving preferences: {e}")))
         }
         "help.revealLogFiles" => Some(write_session_log(app).map(|path| {
             let s = path.to_string_lossy().to_string();

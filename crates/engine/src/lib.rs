@@ -21,6 +21,10 @@ pub mod doc_path;
 pub mod dolby_vision;
 pub mod essential_sound;
 pub mod export_tools;
+#[cfg(not(target_arch = "wasm32"))]
+mod folder_edit;
+#[cfg(not(target_arch = "wasm32"))]
+mod folder_recovery;
 pub mod graphic_templates;
 pub mod graphics;
 pub mod interchange;
@@ -508,6 +512,13 @@ pub struct EditorState {
     /// Timeline clipboard (serialized track items with their relative track index).
     #[serde(skip)]
     pub clipboard: Vec<(TrackKind, usize, filmcraft_project::TrackItem)>,
+    /// Goes up with every copy or cut that replaces the clipboard, so a window can tell that one came while it was open.
+    #[serde(skip)]
+    pub clipboard_copies: u64,
+    /// The Paste Attributes parameters kept for the clips on the clipboard ("Don't show until next copy"): the next
+    /// pastes use them without asking. Copying or cutting forgets them.
+    #[serde(skip)]
+    pub attribute_choice: Option<serde_json::Value>,
     pub default_video_transition: String,
     pub default_audio_transition: String,
     /// Selected edit points (trim mode).
@@ -630,6 +641,10 @@ pub struct Session {
     pub(crate) interchange_preflight: Option<crate::interchange::Preflight>,
     pub saved_revision: u64,
     pub path: Option<String>,
+    #[cfg(not(target_arch = "wasm32"))]
+    project_folders: bool,
+    #[cfg(not(target_arch = "wasm32"))]
+    folder: Option<Box<folder_edit::OpenFolder>>,
     pub state: EditorState,
     pub media: Arc<MediaPool>,
     pub services: Arc<dyn Services>,
@@ -808,6 +823,17 @@ impl Default for Session {
 }
 
 impl Session {
+    /// Replacing a document invalidates all outstanding work and its backing revision.
+    fn begin_document(&mut self) {
+        self.project_instance = Arc::new(());
+        self.document_epoch = self.document_epoch.wrapping_add(1);
+        self.interchange_preflight = None;
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.folder = None;
+        }
+    }
+
     pub fn new(services: Arc<dyn Services>) -> Self {
         Self {
             project: Arc::new(Project::new("Untitled")),
@@ -820,6 +846,10 @@ impl Session {
             interchange_preflight: None,
             saved_revision: 1,
             path: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            project_folders: false,
+            #[cfg(not(target_arch = "wasm32"))]
+            folder: None,
             state: EditorState {
                 snapping: true,
                 linked_selection: true,
@@ -1046,13 +1076,6 @@ impl Session {
 
     /// The open project is the demo project, saved nowhere yet: no other document was installed since
     /// `file.openDemoProject`, and Save As has not given it a file (from then on it is that file's project).
-    /// A different project document was installed: work started for the old one must not touch
-    /// the new one, and the media an interchange import opened for the old one is released.
-    pub(crate) fn replaced_document(&mut self) {
-        self.document_epoch = self.document_epoch.wrapping_add(1);
-        self.interchange_preflight = None;
-    }
-
     /// Drop the media an interchange import opened, when that import is abandoned: its sources
     /// would otherwise stay allocated until another interchange import or the session's end.
     pub fn abandon_interchange_preflight(&mut self) {
@@ -1872,6 +1895,8 @@ mod individual_selection_tests;
 mod interchange_auto_points_tests;
 #[cfg(test)]
 mod interchange_bin_tests;
+#[cfg(test)]
+mod job_spawn_tests;
 #[cfg(test)]
 mod keyboard_tests;
 #[cfg(test)]

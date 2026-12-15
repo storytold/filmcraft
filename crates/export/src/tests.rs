@@ -77,6 +77,55 @@ fn mjpeg_mov_roundtrip() {
     }
 }
 
+/// A red picture and a -6 dB tone that both start at 0.5 s on the timeline (black and silence
+/// before), for checking where an export puts the picture relative to the sound.
+fn project_starting_at_half_a_second() -> (Arc<Project>, ItemId, SourceMap) {
+    let (base, _, m) = project();
+    let mut p = (*base).clone();
+    let r = FrameRate::FPS_24;
+    let half = Tick(TICKS_PER_SECOND / 2);
+    let mut ids = p.items.values().filter(|i| matches!(i.kind, ItemKind::Media(_))).map(|i| (i.id, i.name.clone())).collect::<Vec<_>>();
+    ids.sort();
+    let (red, tone) = (ids[0].0, ids[1].0);
+    let seq = p.new_sequence("late", SequenceSettings { width: 320, height: 180, frame_rate: r, ..Default::default() }, 1, 1, None);
+    let v = p.make_track_item(red, TrackKind::Video, half, TimeRange::new(Tick::ZERO, r.tick_of(24)), r).unwrap();
+    let a = p.make_track_item(tone, TrackKind::Audio, half, TimeRange::new(Tick::ZERO, r.tick_of(24)), r).unwrap();
+    p.sequence_mut(seq).unwrap().video_tracks[0].items.push(v);
+    p.sequence_mut(seq).unwrap().audio_tracks[0].items.push(a);
+    (Arc::new(p), seq, m)
+}
+
+/// Exported picture and sound stay in step when the range does not start on an output frame
+/// (EXP-2): the first frame shows the picture of the frame the range starts in, so the sound has
+/// to start at that frame's time too, not at the range start, or it leads by up to a frame. Also
+/// at an output rate other than the sequence's.
+#[test]
+fn sound_starts_with_the_first_frame_of_an_unaligned_range() {
+    let (p, seq, m) = project_starting_at_half_a_second();
+    for (rate, start) in [(None, 0.04), (Some(FrameRate::FPS_29_97), 0.06), (None, 0.0)] {
+        let path = tmp(&format!("sync-{start}.mov"));
+        let mut s = ExportSettings { format: Format::Mjpeg, path: path.clone(), scale: 0.25, frame_rate: rate, ..Default::default() };
+        s.range = Some(TimeRange::new(Tick::from_seconds_f64(start), Tick::from_seconds_f64(1.0)));
+        export(&p, seq, &s, &m, &Progress::default()).unwrap();
+        let bytes: Arc<[u8]> = std::fs::read(&path).unwrap().into();
+        let src = filmcraft_codecs::open_bytes("sync.mov", bytes).unwrap();
+        let out_rate = rate.unwrap_or(FrameRate::FPS_24);
+        // the first frame that shows the red picture, in seconds of the exported file
+        let picture = (0..40)
+            .map(|k| out_rate.tick_of(k))
+            .find(|&t| src.video_frame(FrameRequest::full(t)).unwrap().to_rgba8()[0] > 128)
+            .expect("the picture never starts")
+            .seconds();
+        let a = src.audio(0, 48_000, 48_000).unwrap();
+        let first = a.channels.first().unwrap().iter().position(|x| x.abs() > 0.1).expect("the sound never starts");
+        let sound = first as f64 / 48_000.0;
+        let frame = out_rate.frame_duration().seconds();
+        // the picture can only start on a frame: the sound starts within that frame, never before it
+        assert!(sound >= picture - 0.002 && sound < picture + frame, "range start {start}: sound at {sound:.4} s, picture at {picture:.4} s");
+        let _ = std::fs::remove_file(&path);
+    }
+}
+
 /// The export result says which encoder wrote the file, so a file the hardware encoder
 /// declined - and the software encoder took instead - is visible (#3952).
 #[test]

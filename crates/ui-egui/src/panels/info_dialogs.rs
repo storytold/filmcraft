@@ -182,6 +182,7 @@ fn compose(head: &str, os: &str, rest: &str) -> String {
 }
 
 /// What the report says when the native details are missing.
+#[cfg(not(target_arch = "wasm32"))]
 fn without_details(fallback: &str) -> String {
     format!("{fallback}\nOS details: could not be collected")
 }
