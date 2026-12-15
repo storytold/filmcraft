@@ -586,4 +586,59 @@ mod tests {
         let second = raw_channels(&it, &ramp, 100, 100, 48_000, 2);
         assert!((second[0][0] - whole[0][100]).abs() < 1e-4, "block 2 starts at {}, the whole read has {} there", second[0][0], whole[0][100]);
     }
+
+    /// A fast clip with Maintain Audio Pitch and a deep, slow-ringing DeHummer: the effect warm-up
+    /// reads seconds of history, which must not turn the stretch into a varispeed (a pitch change)
+    /// just because the history plus a short request is a long span of source.
+    #[test]
+    fn a_deep_dehummer_pre_roll_on_a_fast_clip_keeps_the_pitch() {
+        use filmcraft_project::ParamValue::{Choice, Float};
+        let sr = 48_000_u32;
+        let tone = |m: i64, len: usize| {
+            let ch: Vec<f32> = (m..m + len as i64).map(|i| (0.5 * (std::f64::consts::TAU * 125.0 * (i % 48_000) as f64 / 48_000.0).sin()) as f32).collect();
+            Some(AudioBuffer { sample_rate: 48_000, channels: vec![ch] })
+        };
+        let mut it = item(100.0);
+        it.id = filmcraft_project::ClipId(6466_001);
+        it.duration = Tick::from_seconds_f64(30.0);
+        it.source_in = Tick::ZERO;
+        it.maintain_pitch = true;
+        let plain = it.clone();
+        let mut inst = filmcraft_project::find_effect("dehummer").expect("dehummer").instance();
+        inst.param_mut("freq").expect("freq").value = Choice(1);
+        inst.param_mut("q").expect("q").value = Float(100.0);
+        inst.param_mut("harmonics").expect("harmonics").value = Float(1.0);
+        inst.param_mut("gain").expect("gain").value = Float(-60.0);
+        it.effects.push(inst);
+        let (a0, n) = (9 * i64::from(sr), sr as usize / 10);
+        let crossings = |b: &[Vec<f32>]| b[0].windows(2).filter(|w| w[0] <= 0.0 && w[1] > 0.0).count();
+        let want = crossings(&effected(&plain, &tone, a0, n, sr, 2, None));
+        let got = crossings(&effected(&it, &tone, a0, n, sr, 2, None));
+        assert!((10..=15).contains(&want), "the plain stretch keeps 125 Hz: {want} crossings");
+        assert!(got.abs_diff(want) <= 2, "{got} positive zero crossings with the DeHummer vs {want} without");
+    }
+
+    /// A long read cut into chunks joins as one stretch: the chunks continue the grain chain, so the
+    /// samples equal those of one read that is short enough to take whole.
+    #[test]
+    fn chunked_reads_of_a_fast_stretched_clip_join_seamlessly() {
+        let sr = 48_000_u32;
+        let tone = |m: i64, len: usize| {
+            let ch: Vec<f32> = (m..m + len as i64).map(|i| (0.5 * (std::f64::consts::TAU * 125.0 * (i % 48_000) as f64 / 48_000.0).sin()) as f32).collect();
+            Some(AudioBuffer { sample_rate: 48_000, channels: vec![ch] })
+        };
+        let mut it = item(100.0);
+        it.id = filmcraft_project::ClipId(6466_002);
+        it.duration = Tick::from_seconds_f64(30.0);
+        it.maintain_pitch = true;
+        let (x0, len) = (5 * i64::from(sr), 2 * sr as usize);
+        let whole = raw_channels(&it, &tone, x0, len, sr, 2);
+        let mut other = it.clone();
+        other.id = filmcraft_project::ClipId(6466_003);
+        let chunked = crate::audio_fx::read_chunked(&other, x0, len, sr, &|a, l| raw_channels(&other, &tone, a, l, sr, 2));
+        let worst = whole[0].iter().zip(&chunked[0]).map(|(a, b)| (a - b).abs()).fold(0.0_f32, f32::max);
+        eprintln!("worst chunk-vs-whole difference {worst}");
+        assert_eq!(chunked[0].len(), len);
+        assert!(worst < 1e-3, "chunked read differs from the whole read by {worst}");
+    }
 }

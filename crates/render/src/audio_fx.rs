@@ -394,6 +394,46 @@ pub fn process(item: &TrackItem, a0: i64, n: usize, sr: u32, read: &dyn Fn(i64, 
     process_for_source(item, a0, n, sr, read, None)
 }
 
+/// Largest source span (samples) one chunk of a long read asks for: well inside the stretcher's
+/// single-read limit, which falls back to varispeed (a pitch change) beyond it.
+const CHUNK_SOURCE_SPAN: i64 = 1 << 22;
+
+/// `read(x0, len)` in consecutive chunks whose source span stays bounded however fast the clip
+/// plays. The stretcher continues its grain chain from where the previous read ended, so the chunks
+/// join as one continuous stretch (a single long read at high speed would not fit one stretch).
+pub(crate) fn read_chunked(item: &TrackItem, x0: i64, len: usize, sr: u32, read: &dyn Fn(i64, usize) -> Vec<Vec<f32>>) -> Vec<Vec<f32>> {
+    // fastest source samples per timeline sample over the request (sampled, so ramps count)
+    let src_at = |x: i64| item.source_time_at(Tick::from_units(x, sr as i64)).to_units_floor(sr as i64);
+    let steps = 64_i64;
+    let end = x0.saturating_add(len as i64);
+    let mut rate = 1.0_f64;
+    for i in 0..steps {
+        let (a, b) = (x0 + (end - x0) * i / steps, x0 + (end - x0) * (i + 1) / steps);
+        if b > a {
+            rate = rate.max((src_at(b) - src_at(a)).abs() as f64 / (b - a) as f64);
+        }
+    }
+    let chunk = ((CHUNK_SOURCE_SPAN as f64 / (rate * 1.25 + 1.0)) as usize).max(4096);
+    if len <= chunk {
+        return read(x0, len);
+    }
+    let mut out: Vec<Vec<f32>> = Vec::new();
+    let mut done = 0usize;
+    while done < len {
+        let m = chunk.min(len - done);
+        let part = read(x0 + done as i64, m);
+        if out.is_empty() {
+            out = part;
+        } else {
+            for (o, p) in out.iter_mut().zip(part) {
+                o.extend(p);
+            }
+        }
+        done += m;
+    }
+    out
+}
+
 pub(crate) fn process_for_source(
     item: &TrackItem,
     a0: i64,
@@ -427,7 +467,7 @@ pub(crate) fn process_for_source(
             let latency = fx.iter().map(|d| d.latency()).sum::<usize>();
             let chain = Chain { fx, latency, next_out: a0 - pre as i64 };
             let x0 = a0 - pre as i64;
-            (chain, read(x0 + latency as i64, pre + n), pre)
+            (chain, read_chunked(item, x0 + latency as i64, pre + n, sr, read), pre)
         }
     };
     let in0 = chain.next_out + chain.latency as i64;
