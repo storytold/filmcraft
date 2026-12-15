@@ -17,7 +17,7 @@ use filmcraft_export::{BitrateMode, ExportSettings, Format, HardwareEncoding, Pr
 use filmcraft_media::generators::GeneratorSource;
 use filmcraft_media::{DemoScene, FrameRequest, Generator, MediaSource};
 use filmcraft_platform::nvenc::{available as nvenc_available, hevc_available as nvenc_hevc_available};
-use filmcraft_platform::vaapi::encode::{h264_available, hevc_available, hevc_hdr_available};
+use filmcraft_platform::vaapi::encode::{Profile, h264_available, hevc_available, hevc_hdr_available};
 use filmcraft_project::{ItemKind, Label, MediaClip, MediaRef, Project, SequenceSettings, TrackKind};
 use filmcraft_render::SourceMap;
 use filmcraft_time::{FrameRate, Tick, TimeRange};
@@ -73,10 +73,12 @@ fn tmp(name: &str) -> (tempfile::TempDir, String) {
 
 /// Rate-control mode for the export tests: Intel-only setups refuse CBR/VBR
 /// with `intel-cqp-required` (the export path passes that through), so those
-/// run explicit CQP; machines that honour VBR keep testing VBR.
-fn export_bitrate_mode() -> BitrateMode {
+/// run explicit CQP; machines that honour VBR keep testing VBR. Probe the
+/// profile the export uses: a mixed-GPU system can honour VBR on one node for
+/// H.264 while only an Intel node encodes HEVC.
+fn export_bitrate_mode(profile: Profile) -> BitrateMode {
     use filmcraft_platform::vaapi::encode::{Config, RcMode, VaEncoder};
-    let cfg = Config { width: 320, height: 240, rc: RcMode::Vbr, ..Default::default() };
+    let cfg = Config { width: 320, height: 240, rc: RcMode::Vbr, profile, ..Default::default() };
     match VaEncoder::new(cfg) {
         Err(why) if why.contains("intel-cqp-required") => BitrateMode::Cqp,
         _ => BitrateMode::Vbr1Pass,
@@ -175,7 +177,7 @@ fn hevc_exports_through_vaapi() {
         path: path.clone(),
         include_audio: false,
         bitrate_kbps: 10_000,
-        bitrate_mode: export_bitrate_mode(),
+        bitrate_mode: export_bitrate_mode(Profile::HevcMain),
         ..Default::default()
     };
     let before = hw_encode_stats();
@@ -216,7 +218,7 @@ fn h264_exports_through_vaapi_when_hardware_is_asked() {
         path: path.clone(),
         include_audio: false,
         bitrate_kbps: 10_000,
-        bitrate_mode: export_bitrate_mode(),
+        bitrate_mode: export_bitrate_mode(Profile::H264High),
         hardware_encoding: HardwareEncoding::Auto,
         ..Default::default()
     };
@@ -264,7 +266,7 @@ fn hdr_sequences_export_as_main_10_through_vaapi() {
         path: path.clone(),
         include_audio: false,
         bitrate_kbps: 10_000,
-        bitrate_mode: export_bitrate_mode(),
+        bitrate_mode: export_bitrate_mode(Profile::HevcMain10),
         ..Default::default()
     };
     let before = hw_encode_stats();
