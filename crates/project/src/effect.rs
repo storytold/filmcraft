@@ -93,6 +93,9 @@ impl EffectDef {
         if !reference_sign_params(self.id).is_empty() {
             params.insert(REFERENCE_SIGN.to_string(), Param::new(ParamValue::Bool(true)));
         }
+        if carries_reference_selection(self.id) {
+            params.insert(REFERENCE_SELECTION.to_string(), Param::new(ParamValue::Bool(true)));
+        }
         EffectInstance {
             effect: self.id.to_string(),
             enabled: true,
@@ -124,6 +127,20 @@ pub fn reference_sign_params(effect: &str) -> &'static [&'static str] {
         "rotate_3d" => &["rot_x", "rot_y"],
         _ => &[],
     }
+}
+
+/// Hidden per-instance flag, `true` on a Color Pass or Color Replace made after they were changed
+/// to select colours as the reference does (#6385): a pixel is selected when no channel of its
+/// display colour, in 8-bit steps, is more than 2 × Similarity from the key, with no feathering;
+/// Color Pass greys the rest to their Rec.601 luma, and Color Replace without Solid Colors paints
+/// the replace colour at the pixel's Rec.601 brightness. Like [`REFERENCE_SIGN`],
+/// [`EffectDef::instance`] writes it, an instance saved without it keeps the selection it was made
+/// with, and it is not a declared parameter.
+pub const REFERENCE_SELECTION: &str = "reference_selection";
+
+/// Whether new instances of `effect` carry [`REFERENCE_SELECTION`]: Color Pass and Color Replace.
+pub fn carries_reference_selection(effect: &str) -> bool {
+    matches!(effect, "color_pass" | "color_replace")
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -1061,7 +1078,7 @@ mod tests {
             // every declared parameter, and nothing else but the hidden reference-sign flag
             assert!(e.params.iter().all(|p| inst.params.contains_key(p.id)), "{}", e.id);
             let extra: Vec<&String> = inst.params.keys().filter(|k| e.param(k).is_none()).collect();
-            assert!(extra.iter().all(|k| k.as_str() == REFERENCE_SIGN), "{}: {extra:?}", e.id);
+            assert!(extra.iter().all(|k| [REFERENCE_SIGN, REFERENCE_SELECTION].contains(&k.as_str())), "{}: {extra:?}", e.id);
         }
         assert!(effect_defs().len() > 90);
         assert_eq!(find_effect_by_name("Gaussian Blur").unwrap().id, "gaussian_blur");

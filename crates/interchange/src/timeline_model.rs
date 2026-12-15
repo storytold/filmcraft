@@ -973,6 +973,7 @@ fn import_shared(text: &str, opts: &crate::ImportOptions, report: &mut crate::Re
 fn into_film(imported: craft_timeline::Imported, report: &mut crate::Report) -> crate::Result<crate::Imported> {
     let mut project = from_project(&imported.project).map_err(|e| crate::Error::Other(e.to_string()))?;
     read_reference_signs(&mut project);
+    read_reference_selection(&mut project);
     report_surround71(&imported.project, report);
     Ok(crate::Imported { project, sequences: imported.sequences.into_iter().map(|id| film::ItemId(id.0)).collect() })
 }
@@ -1004,6 +1005,7 @@ fn export_shared(
     crate::warn_marker_metadata_loss(project, seq, report);
     let mut project = to_project(project, seq).map_err(|e| crate::Error::Other(e.to_string()))?;
     write_reference_signs(&mut project);
+    warn_saved_selection(&project, report);
     let catalog = FilmCatalog;
     let shared_opts = craft_timeline::ExportOptions {
         relative_to: opts.relative_to.as_deref(),
@@ -1039,6 +1041,36 @@ fn write_reference_signs(project: &mut shared::Project) {
                             *x = -*x;
                         }
                     }
+                }
+            }
+        }
+    }
+}
+
+/// Warn about a Color Pass or Color Replace saved before #6385 (no
+/// `film::effect::REFERENCE_SELECTION` flag): FCP7 XML and FCPXML hold the reference's selection,
+/// so [`read_reference_selection`] reads it back selecting other colours.
+fn warn_saved_selection(project: &shared::Project, report: &mut crate::Report) {
+    for item in project.items.values() {
+        let shared::ItemKind::Sequence(seq) = &item.kind else { continue };
+        for e in seq.video_tracks.iter().flat_map(|track| &track.items).flat_map(|it| &it.effects) {
+            let flagged = matches!(e.params.get(film::effect::REFERENCE_SELECTION).map(|p| &p.value), Some(shared::ParamValue::Bool(true)));
+            if film::effect::carries_reference_selection(&e.effect) && !flagged {
+                report.warn("A Color Pass or Color Replace from an older project selects colours the earlier way; it will select differently when read back.");
+            }
+        }
+    }
+}
+
+/// FCP7 XML, FCPXML and Premiere projects hold the reference's colour selection, so every Color
+/// Pass and Color Replace read from them carries `film::effect::REFERENCE_SELECTION`.
+fn read_reference_selection(project: &mut film::Project) {
+    for item in project.items.values_mut() {
+        let film::ItemKind::Sequence(seq) = &mut item.kind else { continue };
+        for track in std::sync::Arc::make_mut(seq).all_tracks_mut() {
+            for e in track.items.iter_mut().flat_map(|it| it.effects.iter_mut()) {
+                if film::effect::carries_reference_selection(&e.effect) {
+                    e.params.insert(film::effect::REFERENCE_SELECTION.to_string(), film::Param::new(film::ParamValue::Bool(true)));
                 }
             }
         }

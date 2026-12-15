@@ -624,7 +624,10 @@ fn keyers_known_values() {
 
 #[test]
 fn colour_replace_and_cineon() {
-    let o = run("color_replace", &inst("color_replace"), &solid(2, 2, [1.0, 0.0, 0.0]), &cx());
+    // an instance saved before #6385 (no `reference_selection` flag) paints the flat replace colour
+    let mut saved = inst("color_replace");
+    saved.params.remove("reference_selection");
+    let o = run("color_replace", &saved, &solid(2, 2, [1.0, 0.0, 0.0]), &cx());
     let p = enc_px(&o, 0, 0);
     assert!(p[2] > 0.9 && p[0] < 0.1, "{p:?}");
     // Cineon: code 685 → white, 95 → black; log→lin→log round trip
@@ -643,6 +646,91 @@ fn colour_replace_and_cineon() {
         let l = color::cineon_value(v, &color::CineonParams { mode: 0, black: b, white: w, ib: 0.0, iw: 1.0, gamma: 1.7, roll: 0.0 });
         let back = color::cineon_value(l, &color::CineonParams { mode: 1, black: b, white: w, ib: 0.0, iw: 1.0, gamma: 1.7, roll: 0.0 });
         assert!(close(back, v, 2e-3), "{v} → {l} → {back}");
+    }
+}
+
+/// One row of patches, 8-bit display colours, with their alphas (premultiplied in the image).
+fn patches(cs: &[([f32; 3], f32)]) -> Image {
+    let mut img = Image::new(cs.len(), 1);
+    for (x, (c, a)) in cs.iter().enumerate() {
+        let l = dec(c.map(|v| v / 255.0));
+        img.px[x * 4..x * 4 + 4].copy_from_slice(&[l[0] * a, l[1] * a, l[2] * a, *a]);
+    }
+    img
+}
+
+/// Rec.601 luma of an 8-bit display colour, 0..1.
+fn y601(c: [f32; 3]) -> f32 {
+    (0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2]) / 255.0
+}
+
+/// #6385: a new Color Pass keeps exactly the colours whose largest channel difference from the
+/// key, on 8-bit display values, is at most 2 × Similarity, and greys the others to the Rec.601
+/// luma of their display values; Reverse greys the kept side instead. Alpha is unchanged. An
+/// instance saved before (no `reference_selection` flag) keeps its round, wider selection.
+#[test]
+fn color_pass_selects_by_the_largest_channel_difference_on_new_instances_only() {
+    // key (200, 120, 60) at Similarity 10: at most 20 in every channel
+    // (patch, alpha, kept by a new instance)
+    let cs: [([f32; 3], f32, bool); 6] = [
+        ([200.0, 120.0, 60.0], 1.0, true),
+        ([220.0, 120.0, 60.0], 1.0, true),  // on the limit: kept
+        ([221.0, 120.0, 60.0], 1.0, false), // just outside
+        ([175.0, 120.0, 60.0], 1.0, false), // red alone decides
+        ([180.0, 100.0, 40.0], 0.5, true),  // darker by 20 in every channel, half transparent
+        ([60.0, 120.0, 200.0], 1.0, false),
+    ];
+    let img = patches(&cs.map(|(c, a, _)| (c, a)));
+    let mut new = inst("color_pass");
+    set(&mut new, "color", ParamValue::Color([200.0 / 255.0, 120.0 / 255.0, 60.0 / 255.0, 1.0]));
+    let mut saved = new.clone();
+    saved.params.remove("reference_selection");
+    let kept = |o: &Image, x: usize| {
+        let p = enc_px(o, x, 0);
+        (0..3).all(|k| close(p[k], cs[x].0[k] / 255.0, 1e-3))
+    };
+    for reverse in [false, true] {
+        set(&mut new, "reverse", ParamValue::Bool(reverse));
+        let o = run("color_pass", &new, &img, &cx());
+        for (x, (c, a, inside)) in cs.iter().enumerate() {
+            let p = enc_px(&o, x, 0);
+            assert!(close(p[3], *a, 1e-6), "patch {x}: alpha {}", p[3]);
+            if inside != &reverse {
+                assert!(kept(&o, x), "patch {x} {c:?} (reverse {reverse}) should be kept: {p:?}");
+            } else {
+                let y = y601(*c);
+                assert!((0..3).all(|k| close(p[k], y, 1.0 / 255.0)), "patch {x} {c:?} (reverse {reverse}) should be grey {y}: {p:?}");
+            }
+        }
+    }
+    // the saved instance keeps the two near reds just outside the limit and greys the darker patch
+    let o = run("color_pass", &saved, &img, &cx());
+    assert!(kept(&o, 0) && kept(&o, 2) && kept(&o, 3) && !kept(&o, 4), "saved: {:?}", (0..6).map(|x| enc_px(&o, x, 0)).collect::<Vec<_>>());
+}
+
+/// #6385: a new Color Replace selects as Color Pass does. Without Solid Colors it paints the
+/// replace colour at the selected pixel's Rec.601 brightness, with Solid Colors the replace colour
+/// itself; other pixels and alpha are unchanged.
+#[test]
+fn color_replace_keeps_the_pixels_brightness_on_new_instances() {
+    // red to blue at Similarity 10: at most 20 in every channel from (255, 0, 0)
+    let cs: [([f32; 3], f32, bool); 4] =
+        [([255.0, 0.0, 0.0], 1.0, true), ([240.0, 15.0, 10.0], 0.5, true), ([230.0, 0.0, 0.0], 1.0, false), ([0.0, 200.0, 0.0], 1.0, false)];
+    let img = patches(&cs.map(|(c, a, _)| (c, a)));
+    let mut e = inst("color_replace");
+    for solid in [false, true] {
+        set(&mut e, "solid", ParamValue::Bool(solid));
+        let o = run("color_replace", &e, &img, &cx());
+        for (x, (c, a, inside)) in cs.iter().enumerate() {
+            let p = enc_px(&o, x, 0);
+            assert!(close(p[3], *a, 1e-6), "patch {x}: alpha {}", p[3]);
+            let want = match (inside, solid) {
+                (false, _) => c.map(|v| v / 255.0),
+                (true, false) => [0.0, 0.0, y601(*c)],
+                (true, true) => [0.0, 0.0, 1.0],
+            };
+            assert!((0..3).all(|k| close(p[k], want[k], 1.0 / 255.0)), "patch {x} {c:?} (solid {solid}): {p:?}, want {want:?}");
+        }
     }
 }
 
