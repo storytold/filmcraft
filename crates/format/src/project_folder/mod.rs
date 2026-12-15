@@ -25,8 +25,10 @@ mod revisions;
 pub use checkpoint::{Checkpoint, CheckpointStore, load_checkpoint};
 pub use editor::{Departure, DepartureCut, FolderSnapshot, SaveResult, TransferSave};
 pub use moves::{BinCopy, MoveBackup};
-pub use recovery::{history, move_backups, rescue, restore_copy};
-pub use retention::{RetentionPolicy, clean_up, keep_version, retention_policy, set_retention_policy};
+pub use recovery::{editor_cut, historical_sequences, history, move_backups, recovered_item, recovery_versions, rescue, restore_copy};
+pub use retention::{
+    CleanupOutcome, RetentionPolicy, clean_up, clean_up_confirmed, configure_retention, keep_version, preview_cleanup, retention_policy, set_retention_policy,
+};
 pub use revisions::{checkout, publish, save, save_records, save_with};
 
 /// The manifest file inside a project folder. Publishing it commits a conversion or revision.

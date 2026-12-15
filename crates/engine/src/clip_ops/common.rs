@@ -189,18 +189,24 @@ pub(super) fn remove_items(p: &mut Project, ids: &[ItemId]) {
     }
 }
 
-/// Keyframe times of an effect instance shifted / scaled from clip `from` to clip `to` (media time).
-pub(super) fn retime_effect(e: &mut filmcraft_project::EffectInstance, from: &TrackItem, to: &TrackItem, scale: bool) {
+/// Where a media time of `from` falls in `to`: at the same distance from the clip's start, or with `scale` at the same
+/// part of its length.
+pub(super) fn retimed(from: &TrackItem, to: &TrackItem, scale: bool) -> impl Fn(Tick) -> Tick {
     let (f0, f1) = (from.source_in, from.source_out());
     let (t0, t1) = (to.source_in, to.source_out());
-    let map = |k: Tick| -> Tick {
+    move |k| {
         if scale && f1 > f0 {
             let r = (k - f0).0 as f64 / (f1 - f0).0 as f64;
             t0 + Tick((r * (t1 - t0).0 as f64).round() as i64)
         } else {
             t0 + (k - f0)
         }
-    };
+    }
+}
+
+/// Keyframe times of an effect instance shifted / scaled from clip `from` to clip `to` (media time).
+pub(super) fn retime_effect(e: &mut filmcraft_project::EffectInstance, from: &TrackItem, to: &TrackItem, scale: bool) {
+    let map = retimed(from, to, scale);
     for p in e.params.values_mut() {
         for k in &mut p.keyframes {
             k.time = map(k.time);

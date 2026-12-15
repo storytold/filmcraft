@@ -225,6 +225,80 @@ pub struct TimelineView {
     pub track_lanes: std::collections::BTreeMap<u64, String>,
 }
 
+/// How the user set the Timeline up, whatever the project: kept in [`TimelineSetup::FILE`] beside the preferences, so it
+/// comes back at the next start. A sequence's own zoom, scroll and track heights are saved with its project; the heights
+/// here are the last used, which a sequence without its own opens with.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct TimelineSetup {
+    pub split: f32,
+    pub header_width: f32,
+    pub video_track_height: f32,
+    pub audio_track_height: f32,
+    pub show_thumbnails: bool,
+    pub thumbnail_mode: craft::timeline::ui::ThumbnailMode,
+    pub show_waveforms: bool,
+    pub show_video_names: bool,
+    pub show_audio_names: bool,
+    pub dynamic_waveforms: bool,
+}
+
+impl Default for TimelineSetup {
+    fn default() -> Self {
+        Self::of(&TimelineView::default(), &Default::default())
+    }
+}
+
+impl TimelineSetup {
+    pub const FILE: &str = "timeline.json";
+
+    pub fn of(v: &TimelineView, extras: &crate::panels::menu_commands::Extras) -> Self {
+        Self {
+            split: v.split,
+            header_width: v.header_w,
+            video_track_height: v.video_track_h,
+            audio_track_height: v.audio_track_h,
+            show_thumbnails: v.show_thumbnails,
+            thumbnail_mode: v.thumbnail_mode,
+            show_waveforms: v.show_waveforms,
+            show_video_names: v.show_video_names,
+            show_audio_names: v.show_audio_names,
+            dynamic_waveforms: extras.dynamic_waveforms,
+        }
+    }
+
+    pub fn show(&self, v: &mut TimelineView, extras: &mut crate::panels::menu_commands::Extras) {
+        (v.split, v.header_w) = (self.split, self.header_width);
+        (v.video_track_h, v.audio_track_h) = (self.video_track_height, self.audio_track_height);
+        (v.show_thumbnails, v.thumbnail_mode, v.show_waveforms) = (self.show_thumbnails, self.thumbnail_mode, self.show_waveforms);
+        (v.show_video_names, v.show_audio_names) = (self.show_video_names, self.show_audio_names);
+        extras.dynamic_waveforms = self.dynamic_waveforms;
+    }
+
+    /// The setup in `path`, the default when there is none. The file is not trusted: a number out of range is brought
+    /// into it, and a file that does not read gives the default.
+    pub fn load(path: &std::path::Path) -> Self {
+        // the heights the track height commands keep to
+        use crate::panels::keyboard::{MAX_TRACK_H, MIN_TRACK_H};
+        let read: Self = std::fs::read(path).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default();
+        let d = Self::default();
+        let within = |x: f32, or: f32, lo: f32, hi: f32| if x.is_finite() { x.clamp(lo, hi) } else { or };
+        Self {
+            split: within(read.split, d.split, 0.05, 0.95),
+            header_width: within(read.header_width, d.header_width, 120.0, 800.0),
+            video_track_height: within(read.video_track_height, d.video_track_height, MIN_TRACK_H, MAX_TRACK_H),
+            audio_track_height: within(read.audio_track_height, d.audio_track_height, MIN_TRACK_H, MAX_TRACK_H),
+            ..read
+        }
+    }
+
+    pub fn save(&self, path: &std::path::Path) -> std::io::Result<()> {
+        let tmp = path.with_extension("json.tmp");
+        std::fs::write(&tmp, serde_json::to_vec(self).map_err(std::io::Error::other)?)?;
+        std::fs::rename(tmp, path)
+    }
+}
+
 /// The view of a timeline nothing was saved for: the start, at 40 points a second.
 fn time_default() -> craft::timeline::TimeView {
     craft::timeline::TimeView::new(filmcraft_time::Tick::ZERO, 40.0)

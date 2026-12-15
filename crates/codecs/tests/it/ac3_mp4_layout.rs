@@ -6,9 +6,11 @@ use crate::common;
 
 use std::fs;
 use std::io::Cursor;
+use std::sync::Arc;
 
 use common::*;
-use filmcraft_isobmff::{Brand, CodecConfig, Mp4Writer, TrackConfig, WriteSample, WriterOptions};
+use filmcraft_isobmff::{Brand, CodecConfig, FourCc, Mp4Writer, SampleEntry, TrackConfig, WriteSample, WriterOptions};
+use filmcraft_media::MediaSource;
 
 const RATE: u32 = 48_000;
 
@@ -92,4 +94,41 @@ fn missing_descriptor_falls_back_to_a_primary_frame() {
     let out = rewrap(&test_file(&ff, "ac3"), "fallback");
     let src = filmcraft_codecs::open_bytes("fallback-ac3.mp4", out.into()).unwrap();
     assert_eq!(src.info().audio().unwrap().channels, 6);
+}
+
+/// A damaged `stsz` can give a track's first packet up to 4 GiB. Without a descriptor, the open
+/// reads that packet's syncframe header for the layout: it asks for one syncframe at the largest
+/// (4096 bytes, E-AC-3), not for everything up to the end of the file.
+#[test]
+fn a_first_packet_sized_past_the_file_is_probed_from_one_syncframe() {
+    const MAX_SYNCFRAME: usize = 4096;
+    // an AC-3 syncframe (ATSC A/52 §5.4): sync word, CRC, 48 kHz at 384 kb/s (1536 bytes), bsid
+    // 8, then 3/2 channels with LFE (5.1) where the sample entry says stereo
+    let mut frame = vec![0u8; 1536];
+    frame[..7].copy_from_slice(&[0x0B, 0x77, 0, 0, 0x1C, 0x40, 0xE1]);
+    let header = craft_audio::ac3::parse_header(&frame).unwrap();
+    let entry = SampleEntry::audio(FourCc(*b"ac-3"), CodecConfig::Ac3 { dac3: Vec::new() }, 2, f64::from(RATE), 16);
+    let mut mux = Mp4Writer::new(Cursor::new(Vec::new()), WriterOptions::new(Brand::Mp4)).unwrap();
+    // a second track between the packets puts each packet in a chunk of its own: the packets after
+    // the damaged one keep their place in the file, so the track still plays
+    let tracks = [0, 1].map(|_| mux.add_track(TrackConfig::new(entry.clone(), RATE)).unwrap());
+    for k in 0..4 {
+        // packets of differing sizes, so that `stsz` lists each one
+        for &t in &tracks {
+            mux.write_sample(t, WriteSample { data: &frame[..frame.len() - k], duration: 1536, composition_offset: 0, is_sync: true }).unwrap();
+        }
+    }
+    let mut file = mux.finish().unwrap().into_inner();
+    let first = filmcraft_isobmff::open(file.as_slice()).unwrap().tracks[0].samples[0].offset;
+    assert!(file.len() as u64 - first > MAX_SYNCFRAME as u64, "the file must go on past one syncframe after the first packet");
+    // the first track's `stsz`: version and flags, sample size 0 (a table follows), sample count,
+    // then the first packet's size
+    let at = file.windows(4).position(|x| x == b"stsz").unwrap() + 16;
+    file[at..at + 4].copy_from_slice(&u32::MAX.to_be_bytes());
+    let reader = Arc::new(RecordingReader::new(file.into()));
+    let src = filmcraft_codecs::Mp4Source::open_reader("damaged-stsz.mp4", reader.clone()).unwrap();
+    let audio = &src.info().audio_streams[0];
+    assert_eq!((audio.sample_rate, audio.channels), (header.sample_rate, header.channels() as u32), "the layout the first syncframe states");
+    let probe = reader.reads().into_iter().filter(|&(offset, _)| offset == first).map(|(_, n)| n).max();
+    assert!(probe.is_some_and(|n| n <= MAX_SYNCFRAME), "the read of the first packet: {probe:?} bytes");
 }
