@@ -522,6 +522,25 @@ mod tests {
     }
 
     #[test]
+    fn dynamics_keeps_its_compressor_time_limits() {
+        // a saved Dynamics instance with times past the compressor's range renders as it did
+        // at the range's ends: attack up to 300 ms, release up to 3000 ms
+        use filmcraft_project::ParamValue;
+        let render = |attack: f64, release: f64| {
+            let mut inst = filmcraft_project::find_effect("dynamics").unwrap().instance();
+            inst.param_mut("attack").unwrap().value = ParamValue::Float(attack);
+            inst.param_mut("release").unwrap().value = ParamValue::Float(release);
+            let mut fx = configured(&inst, Tick::ZERO, 48000).unwrap();
+            let mut l = vec![0.01_f32; 48000];
+            l[1000..24000].fill(0.9);
+            let mut r = l.clone();
+            fx.process(&mut [&mut l, &mut r]);
+            l
+        };
+        assert_eq!(render(500.0, 5000.0), render(300.0, 3000.0));
+    }
+
+    #[test]
     fn editor_curves_follow_project_parameters() {
         let def = filmcraft_project::find_effect("graphic_eq").unwrap();
         let mut inst = def.instance();
