@@ -1050,15 +1050,18 @@ fn golden_fingerprints() {
     let (a, b) = (frame_a(), frame_b());
     let mut lines = Vec::new();
     for d in transitions() {
-        let e = d.instance();
+        let mut e = d.instance();
+        // Keep the original Film Roll fingerprints on the single pass that produced them.
+        if d.id == "film_roll" {
+            e.params.clear();
+        }
         for p in [0.25f32, 0.5, 0.75] {
             lines.push(format!("{} {p:.2} {}", d.id, fingerprint(&apply(&e, &a, &b, p))));
         }
         if d.id == "film_roll" {
-            let mut old = e;
-            old.params.clear();
+            let strip = d.instance();
             for p in [0.25f32, 0.5, 0.75] {
-                lines.push(format!("film_roll_single {p:.2} {}", fingerprint(&apply(&old, &a, &b, p))));
+                lines.push(format!("film_roll_strip {p:.2} {}", fingerprint(&apply(&strip, &a, &b, p))));
             }
         }
     }
