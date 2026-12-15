@@ -2,7 +2,7 @@ use super::output::OutputSink;
 use super::run::validate_range;
 use super::{
     Arc, AudioCodec, AudioSettings, BitrateMode, Deserialize, ExportEffects, ExportError, ExportMetadata, ExrCompression, FieldOrder, FrameRate, GpuRendering,
-    H264Profile, HardwareEncoding, Multiplexer, MxfVideoCodec, Result, SampleEntry, Scaling, Serialize, Tick, TimeRange,
+    H264Profile, HardwareEncoding, Multiplexer, MxfVideoCodec, Result, SampleEntry, Scaling, Serialize, Tick, TimeRange, UncompressedPixelFormat,
 };
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -83,6 +83,12 @@ pub enum Format {
     /// audio channel ([`opatom_audio_paths`](crate::opatom_audio_paths)).
     #[serde(rename = "mxf-opatom", alias = "MxfOpAtom")]
     MxfOpAtom,
+    /// QuickTime, uncompressed video ([`ExportSettings::uncompressed_pixel_format`]: 8-bit 4:2:2
+    /// `2vuy`, 10-bit 4:2:2 `v210`, or 24-bit RGB `raw `) + PCM. All three use an 8-bit SDR render.
+    /// The sample entry's `colr` box signals limited-range BT.709 for `2vuy` and
+    /// `v210`, or full-range sRGB for RGB24.
+    #[serde(rename = "uncompressed", alias = "Uncompressed")]
+    Uncompressed,
 }
 
 impl Format {
@@ -98,6 +104,10 @@ impl Format {
             "mxf" | "mxfop1a" | "op1a" => Format::MxfOp1a,
             "mxfopatom" | "opatom" | "mxfatom" | "avidmxf" => Format::MxfOpAtom,
             "mjpeg" | "motionjpeg" | "jpeg" => Format::Mjpeg,
+            // `v210` is deliberately not an alias: it names a pixel layout, and `from_name` cannot
+            // set one, so it would silently export 8-bit `2vuy`. Ask for `uncompressed` with
+            // `uncompressedPixelFormat` instead.
+            "uncompressed" | "rawvideo" | "2vuy" | "uyvy" => Format::Uncompressed,
             "png" | "pngsequence" => Format::PngSequence,
             "tif" | "tiff" | "tiffsequence" => Format::TiffSequence,
             "bmp" | "bmpsequence" => Format::BmpSequence,
@@ -126,6 +136,7 @@ impl Format {
             Format::DnxHr => "dnxhr",
             Format::Apv => "apv",
             Format::Mjpeg => "mjpeg",
+            Format::Uncompressed => "uncompressed",
             Format::PngSequence => "png",
             Format::TiffSequence => "tiff",
             Format::BmpSequence => "bmp",
@@ -147,7 +158,7 @@ impl Format {
         match self {
             Format::H264 | Format::Hevc | Format::Av1 => "mp4",
             Format::WebmAv1 => "webm",
-            Format::ProRes | Format::DnxHr | Format::Apv | Format::Mjpeg => "mov",
+            Format::ProRes | Format::DnxHr | Format::Apv | Format::Mjpeg | Format::Uncompressed => "mov",
             Format::PngSequence => "png",
             Format::TiffSequence => "tif",
             Format::BmpSequence => "bmp",
@@ -174,6 +185,7 @@ impl Format {
             Format::DnxHr => "Avid DNxHR",
             Format::Apv => "APV",
             Format::Mjpeg => "QuickTime (Motion JPEG)",
+            Format::Uncompressed => "QuickTime (Uncompressed)",
             Format::PngSequence => "PNG",
             Format::TiffSequence => "TIFF",
             Format::BmpSequence => "BMP",
@@ -232,7 +244,7 @@ impl Format {
         }
         self == Format::Av1 || (self.is_h26x() && mux == Multiplexer::Mp4)
     }
-    pub const ALL: [Format; 23] = [
+    pub const ALL: [Format; 24] = [
         Format::H264,
         Format::Hevc,
         Format::Av1,
@@ -241,6 +253,7 @@ impl Format {
         Format::DnxHr,
         Format::Apv,
         Format::Mjpeg,
+        Format::Uncompressed,
         Format::PngSequence,
         Format::TiffSequence,
         Format::BmpSequence,
@@ -303,6 +316,9 @@ pub struct ExportSettings {
     /// DNxHR profile: `lb`, `sq`, `hq` or `hqx` (empty = HQ).
     #[serde(default)]
     pub dnx_profile: String,
+    /// Uncompressed QuickTime pixel layout ([`Format::Uncompressed`]).
+    #[serde(default)]
+    pub uncompressed_pixel_format: UncompressedPixelFormat,
     /// APV profile: `422-10`, `422-12`, `444-10` or `444-12` (empty = `422-10`).
     #[serde(default)]
     pub apv_profile: String,
@@ -383,6 +399,9 @@ pub struct ExportSettings {
     pub multiplexer: Multiplexer,
     /// Captions ▸ Create Sidecar File: `srt` or `vtt` next to the output (written by the engine).
     pub caption_sidecar: Option<String>,
+    /// An MCC sidecar has a packet on every frame of the export, as SDI and frame-wrapped MXF
+    /// carry them, rather than only on the frames with caption data (needs 29.97 fps output).
+    pub caption_sidecar_every_frame: bool,
     pub effects: ExportEffects,
     pub metadata: ExportMetadata,
     /// QuickTime and MP4 movies: write a timecode track (`tmcd`) that starts at the sequence's
@@ -475,6 +494,7 @@ impl Default for ExportSettings {
             prores_profile: String::new(),
             dnx_profile: String::new(),
             apv_profile: String::new(),
+            uncompressed_pixel_format: UncompressedPixelFormat::default(),
             mxf_video_codec: MxfVideoCodec::default(),
             sdr: false,
             alpha: false,
@@ -503,6 +523,7 @@ impl Default for ExportSettings {
             audio: AudioSettings::default(),
             multiplexer: Multiplexer::Mp4,
             caption_sidecar: None,
+            caption_sidecar_every_frame: false,
             effects: ExportEffects::default(),
             metadata: ExportMetadata::default(),
             timecode_track: false,

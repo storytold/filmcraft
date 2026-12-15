@@ -42,12 +42,12 @@ fn tone_db(e: &mut dyn AudioEffect, freq: f64, amp: f32) -> f64 {
 fn neutral(id: &str) -> Option<Vec<(&'static str, f32)>> {
     Some(match id {
         "graphic_eq_10" | "graphic_eq_20" | "graphic_eq_30" | "notch_filter" | "channel_mixer" | "stereo_expander" | "ambisonics_panner" | "loudness_meter"
-        | "mute" | "mastering" | "fft_filter" => vec![],
+        | "mute" | "mastering" | "fft_filter" | "guitar_suite" => vec![],
         "parametric_eq_full" => vec![],
         "dynamics_rack" => vec![("comp_on", 0.0)],
         "multiband_compressor" => return None, // all-pass, not identity: see its own test
         "tube_compressor" => return None,      // saturation stage: near-identity at low level, tested separately
-        "chorus_flanger" | "flanger" | "phaser" | "multitap_delay" | "distortion" | "guitar_suite" | "binauralizer" | "convolution_reverb" => {
+        "chorus_flanger" | "flanger" | "phaser" | "multitap_delay" | "distortion" | "binauralizer" | "convolution_reverb" => {
             vec![("mix", 0.0)]
         }
         "analog_delay" => vec![("wet", 0.0), ("dry", 100.0)],
@@ -381,6 +381,36 @@ fn convolution_reverb_impulses() {
     let (l, _) = run(a.as_mut(), &imp, &imp);
     let rt = rt60(&l[a.latency()..]);
     assert!((rt - 0.76).abs() < 0.25, "scaled RT60 {rt}");
+}
+
+#[test]
+fn guitar_suite_starts_with_every_module_off() {
+    // A new instance has Compressor 0 %, Distortion 0 % and Amplifier None (#6467): it renders
+    // exactly what those settings render, whatever the level of the input.
+    let l = noise(3, 24000, 0.5);
+    let r = noise(4, 24000, 0.5);
+    let mut fresh = fx("guitar_suite", &[]);
+    let mut off = fx("guitar_suite", &[("compressor", 0.0), ("distortion", 0.0), ("amp", 0.0), ("filter", 0.0)]);
+    assert!(run(fresh.as_mut(), &l, &r) == run(off.as_mut(), &l, &r), "defaults leave a module on");
+}
+
+#[test]
+fn guitar_suite_distortion_resumes_without_a_click_after_its_bypass() {
+    // Distortion turned off, then on again during silence, without a reset (as automation does):
+    // the bypass must not leave stale DC-blocker history that comes out as a jump (#6467 review).
+    let mut e = fx("guitar_suite", &[("distortion", 1.0)]);
+    let n = SR as usize;
+    let dc = vec![0.5f32; n];
+    let quiet = vec![0.0f32; n];
+    run(e.as_mut(), &dc, &quiet);
+    assert!(e.set_param("distortion", 0.0));
+    run(e.as_mut(), &dc[..n / 50], &quiet[..n / 50]);
+    let (bypassed, _) = run(e.as_mut(), &quiet, &quiet);
+    assert!(bypassed.iter().all(|v| *v == 0.0), "the bypassed second stays silent");
+    assert!(e.set_param("distortion", 1.0));
+    let (resumed, _) = run(e.as_mut(), &quiet[..64], &quiet[..64]);
+    let jump = resumed.iter().fold(0.0f32, |a, v| a.max(v.abs()));
+    assert!(jump < 1e-4, "silence after resuming distortion jumps to {jump}");
 }
 
 #[test]
