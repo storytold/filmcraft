@@ -137,7 +137,7 @@ fn rolling(t: &Tx) -> Image {
     let strength = bell(t.p);
     // A small lead per pass carries the join farther by the cut for each
     // additional roll. The lead falls away towards the two clean endpoints.
-    let travel = 0.5 * (1.0 - (PI * t.p).cos()) + 0.05 * strength;
+    let travel = smoothstep(0.0, 1.0, t.p) + 0.05 * (PI * t.p).sin().powi(2);
     let phase = passes * travel;
     let curvature = amplitude * strength;
     // Bend along the roll as well as across it. In normalized coordinates

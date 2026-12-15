@@ -413,6 +413,11 @@ fn roll_3d_curvature_moves_the_join_without_changing_source_order() {
         });
         assert!(positions[0] > positions[1] && positions[1] > positions[2], "p={p}, distances={positions:?}");
     }
+    // The incoming shot covers both inset rails before the outgoing one returns.
+    let full = apply(&e, &a, &b, 16. / 30.);
+    for x in [2, W - 3] {
+        assert_eq!(full.get(x, H / 2), b.get(x, H / 2));
+    }
 }
 
 #[test]
