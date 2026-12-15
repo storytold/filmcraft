@@ -45,6 +45,7 @@ pub fn export(project: &Project, sequence: ItemId, opts: &OmfOptions) -> Result<
     media.audio_only = true;
     media.mixdown_video = None;
     let doc = comp::from_project(project, sequence, &name, &media, comp::Nests::Rendered, &mut report)?;
+    crate::warn_saved_fades(project.sequence(sequence).into_iter().flat_map(|q| &q.audio_tracks), &mut report);
     if !doc.compositions[0].markers.is_empty() {
         report.info("sequence markers are not written to OMF");
     }

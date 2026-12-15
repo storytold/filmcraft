@@ -50,6 +50,25 @@ use serde::{Deserialize, Serialize};
 pub use common::{file_url_to_path, path_to_file_url, resolve_path};
 pub use comp::ExtractedMedia;
 
+/// The warning for each Exponential Fade saved with FilmCraft's earlier curve that an export writes.
+const SAVED_FADE_WARN: &str =
+    "An Exponential Fade from an older project uses FilmCraft's earlier curve; it gets the current curve when this file is read back.";
+
+/// EDL, FCP7 XML, AAF and OMF name an Exponential Fade without its curve, and one read back from
+/// them gets the current curve (`filmcraft_project::effect::REFERENCE_FADE`). Warn once for each
+/// transition on the exported `tracks` saved before that curve (no flag), whose sound changes.
+fn warn_saved_fades<'a>(tracks: impl IntoIterator<Item = &'a filmcraft_project::Track>, report: &mut Report) {
+    let saved = tracks
+        .into_iter()
+        .flat_map(|t| &t.transitions)
+        .filter(|t| {
+            filmcraft_project::effect::has_reference_fade(&t.effect.effect)
+                && !matches!(t.effect.param(filmcraft_project::effect::REFERENCE_FADE).map(|p| &p.value), Some(ParamValue::Bool(true)))
+        })
+        .count();
+    report.push_n(Level::Warning, SAVED_FADE_WARN, u32::try_from(saved).unwrap_or(u32::MAX));
+}
+
 /// Warn once when an export cannot carry exact marker metadata, including nested/source markers.
 fn warn_marker_metadata_loss(project: &Project, sequence: ItemId, report: &mut Report) {
     if !project.custom_colors.is_empty() {

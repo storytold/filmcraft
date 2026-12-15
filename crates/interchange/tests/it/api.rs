@@ -113,6 +113,32 @@ fn review_unused_saved_palette_warns_for_lossy_exports() {
     assert!(!report.mentions("palette"), "OTIO preserves the palette: {report}");
 }
 
+/// #6468: EDL, FCP7 XML, AAF and OMF name an Exponential Fade without its curve, and one read back
+/// gets the current curve. Exporting a fade saved with the earlier curve warns once per saved fade;
+/// a new fade doesn't, and neither does FCPXML, which writes no audio transitions.
+#[test]
+fn exporting_a_saved_exponential_fade_warns() {
+    let warnings = |format: Format, saved: bool| {
+        let r = FrameRate::FPS_25;
+        let mut p = Project::new("Fades");
+        let m = media(&mut p, "/m/music.wav", false, true, r);
+        let s = sequence(&mut p, "Main", r, false);
+        let a = clip(&mut p, s, TrackKind::Audio, 0, m, 0..50, 0);
+        let b = clip(&mut p, s, TrackKind::Audio, 0, m, 50..100, 100);
+        transition(&mut p, s, (TrackKind::Audio, 0), "exponential_fade", (Some(a), Some(b)), 40..60, TransitionAlign::CenterAtCut);
+        if saved {
+            p.sequence_mut(s).unwrap().audio_tracks[0].transitions[0].effect.params.remove("reference_fade");
+        }
+        let (_, report) = export(&p, s, format, &ExportOptions::default()).unwrap();
+        report.warnings().filter(|w| w.message.contains("Exponential Fade")).map(|w| w.count).sum::<u32>()
+    };
+    for format in [Format::Edl, Format::Fcp7Xml, Format::Aaf, Format::Omf] {
+        assert_eq!(warnings(format, false), 0, "{format:?}: a new fade keeps its curve");
+        assert_eq!(warnings(format, true), 1, "{format:?}: a saved fade warns once");
+    }
+    assert_eq!(warnings(Format::Fcpxml, true), 0, "FCPXML writes no audio transition to warn about");
+}
+
 #[test]
 fn review_palette_import_fills_missing_names_at_capacity_without_orphans() {
     use filmcraft_project::HexColor;

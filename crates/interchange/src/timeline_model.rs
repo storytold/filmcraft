@@ -1005,7 +1005,6 @@ fn export_shared(
     crate::warn_marker_metadata_loss(project, seq, report);
     let mut project = to_project(project, seq).map_err(|e| crate::Error::Other(e.to_string()))?;
     write_reference_signs(&mut project);
-    warn_saved_fades(&project, report);
     let catalog = FilmCatalog;
     let shared_opts = craft_timeline::ExportOptions {
         relative_to: opts.relative_to.as_deref(),
@@ -1042,25 +1041,6 @@ fn write_reference_signs(project: &mut shared::Project) {
                         }
                     }
                 }
-            }
-        }
-    }
-}
-
-/// What [`warn_saved_fades`] reports for each saved Exponential Fade.
-const SAVED_FADE_WARN: &str =
-    "An Exponential Fade from an older project uses FilmCraft's earlier curve; it will fade along the reference's curve when read back.";
-
-/// FCP7 XML and FCPXML name a transition only, and a file read back gets the reference's
-/// Exponential Fade (`film::effect::REFERENCE_FADE`). Warn once for each transition saved before
-/// FilmCraft took that curve (no flag), whose sound changes on the way back.
-fn warn_saved_fades(project: &shared::Project, report: &mut crate::Report) {
-    for item in project.items.values() {
-        let shared::ItemKind::Sequence(seq) = &item.kind else { continue };
-        for tr in seq.video_tracks.iter().chain(&seq.audio_tracks).flat_map(|t| &t.transitions) {
-            let flagged = matches!(tr.effect.params.get(film::effect::REFERENCE_FADE).map(|p| &p.value), Some(shared::ParamValue::Bool(true)));
-            if film::effect::has_reference_fade(&tr.effect.effect) && !flagged {
-                report.warn(SAVED_FADE_WARN);
             }
         }
     }
@@ -1362,6 +1342,7 @@ pub(crate) fn import_fcp7(text: &str, opts: &crate::ImportOptions, report: &mut 
     import_shared(text, opts, report, craft_timeline::fcp7::import_with_report_limit)
 }
 pub(crate) fn export_fcp7(project: &film::Project, seq: film::ItemId, opts: &crate::ExportOptions, report: &mut crate::Report) -> crate::Result<String> {
+    crate::warn_saved_fades(project.sequence(seq).into_iter().flat_map(film::Sequence::all_tracks), report);
     export_shared(project, seq, opts, Default::default(), report, craft_timeline::fcp7::export_with_report_limit)
 }
 
