@@ -813,3 +813,25 @@ fn single_click_on_a_rolling_cut_selects_both_sides_without_opening_trim_mode() 
     assert_eq!(d.span(right), (b.0 + frame, b.1));
     assert!(!d.app().session.trimming());
 }
+
+#[test]
+fn double_click_caption_edges_and_body_open_captions_without_trim() {
+    for position in ["in", "body", "out"] {
+        let mut d = Driver::demo_snap_off();
+        let (_, _, sec) = dunes_cut(&d);
+        let id = add_caption(&mut d, sec, 3.0);
+        let [x, y, w, h] = caption_rect(&mut d, id);
+        d.harness.state_mut().ui.text_tab = "Transcript".into();
+        let offset = match position {
+            "in" => 2.0,
+            "out" => w - 2.0,
+            _ => w / 2.0,
+        };
+        let at = pos2(x + offset, y + h / 2.0);
+        d.drag(at, at, 1);
+        assert!(!d.app().session.trimming());
+        d.drag(at, at, 1);
+        assert_eq!(d.app().ui.text_tab, "Captions", "{position}");
+        assert!(!d.app().session.trimming());
+    }
+}

@@ -146,6 +146,13 @@ fn committed<T>(event: &EditEvent<T>) -> Option<&T> {
 }
 
 fn select_edit_point(app: &mut FilmcraftApp, point: &craft::timeline::EditPointInfo, add: bool, open: bool) {
+    // Captions share the timeline edge hit targets, but have no A/V trim edit point.
+    if app.session.active_sequence().is_some_and(|seq| is_caption(seq, point.clip.0)) {
+        if open {
+            open_clip(app, point.clip);
+        }
+        return;
+    }
     let kind = match point.kind {
         TrimKind::Ripple => "ripple",
         TrimKind::Roll => "roll",
