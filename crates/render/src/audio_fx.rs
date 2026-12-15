@@ -28,6 +28,13 @@ pub(crate) struct Mapping {
 
 fn ignore(_: bool) {}
 
+/// Whether a Vocal Enhancer carries the hidden `reference_voicing` flag (#6468).
+fn voicing_flag(e: &EffectInstance) -> bool {
+    e.param(filmcraft_project::effect::REFERENCE_VOICING).and_then(|p| p.value.as_bool()).unwrap_or(false)
+}
+
+const FITTED_VOICING_PREROLL_S: f64 = 1.8;
+
 fn f(e: &EffectInstance, id: &str, mt: Tick) -> f32 {
     e.f64_at(id, mt) as f32
 }
@@ -200,6 +207,17 @@ pub(crate) fn mapping(id: &str) -> Option<Mapping> {
         "surround_reverb" => {
             Mapping { dsp: "surround_reverb", preroll: |e, t| (e.f64_at("decay", t) + e.f64_at("predelay", t) / 1000.0).clamp(0.12, 8.0), apply: direct }
         }
+        // The hidden `reference_voicing` flag (#6468) picks the fitted voicings; a saved instance has none.
+        "vocal_enhancer" => Mapping {
+            dsp: "vocal_enhancer",
+            // The fitted voicings release for up to 348 ms: five of those, so a clip cut in mid-signal
+            // starts with the gain it would have had.
+            preroll: |e, _| if voicing_flag(e) { FITTED_VOICING_PREROLL_S } else { direct_preroll(&e.effect) },
+            apply: |d, e, t| {
+                direct(d, e, t);
+                set_if_changed(d, "fitted", f32::from(voicing_flag(e)));
+            },
+        },
         _ => {
             let &(_, dsp, _) = DIRECT.iter().find(|(p, _, _)| *p == id)?;
             Mapping { dsp, preroll: |e, _| direct_preroll(&e.effect), apply: direct }
@@ -456,6 +474,28 @@ mod tests {
             assert!(l.iter().chain(&r).all(|v| v.is_finite()), "{}", d.id);
         }
         assert_eq!(filmcraft_project::effect::PREMIERE_AUDIO_EFFECTS.len(), 53);
+    }
+
+    /// #6468: a new Vocal Enhancer carries the hidden `reference_voicing` flag and gets the fitted
+    /// voicings; an instance saved without it sounds bit-for-bit like the plain DSP effect.
+    #[test]
+    fn vocal_enhancer_flag_picks_the_voicings_and_a_saved_instance_keeps_its_sound() {
+        let new = filmcraft_project::find_effect("vocal_enhancer").unwrap().instance();
+        assert!(new.param(filmcraft_project::effect::REFERENCE_VOICING).and_then(|p| p.value.as_bool()).unwrap_or(false));
+        let mut saved = new.clone();
+        saved.params.remove(filmcraft_project::effect::REFERENCE_VOICING);
+        let x: Vec<f32> = (0..9600).map(|i| 0.4 * (i as f32 * 0.07).sin() + 0.2 * (i as f32 * 0.013).sin()).collect();
+        let through = |mut d: Box<dyn AudioEffect>| {
+            let (mut l, mut r) = (x.clone(), x.clone());
+            d.process(&mut [&mut l, &mut r]);
+            l
+        };
+        let from_instance = |e: &EffectInstance| through(configured(e, Tick::ZERO, 48000).unwrap());
+        let plain = through(filmcraft_audio_dsp::create_effect("vocal_enhancer", 48000.0, 2).unwrap());
+        assert_eq!(from_instance(&saved), plain, "a saved instance keeps the old voicing");
+        let preroll = |e: &EffectInstance| (mapping("vocal_enhancer").unwrap().preroll)(e, Tick::ZERO);
+        assert!(preroll(&new) >= 5.0 * 0.348 && preroll(&saved) < 0.5, "{} and {}", preroll(&new), preroll(&saved));
+        assert_ne!(from_instance(&new), plain, "a new instance gets the fitted voicing");
     }
 
     #[test]

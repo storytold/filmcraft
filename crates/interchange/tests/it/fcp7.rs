@@ -907,3 +907,38 @@ fn a_huge_link_group_does_not_write_quadratic_links() {
     assert_eq!(text.matches("<linkclipref>").count(), 64 * 64);
     assert!(rep.has_warnings(), "{rep}");
 }
+
+/// #6468: FCP7 XML and FCPXML hold the reference's voicings. A new Vocal Enhancer exports without a
+/// warning; one saved before FilmCraft took them (no `reference_voicing` flag) warns that it will
+/// sound different when read back, in both formats (it sits on the unlinked audio clip A2, which
+/// FCPXML writes too). Every one read back is flagged.
+#[test]
+fn vocal_enhancer_from_xml_gets_the_reference_voicings() {
+    let (mut p, s) = rich_project();
+    let a1 = p.sequence(s).unwrap().audio_tracks[0].items[0].id;
+    let a2 = p.sequence(s).unwrap().audio_tracks[1].items[0].id;
+    let mut old = filmcraft_project::find_effect("vocal_enhancer").unwrap().instance();
+    old.params.remove("reference_voicing");
+    old.params.insert("mode".into(), Param::new(ParamValue::Choice(2)));
+    let new = filmcraft_project::find_effect("vocal_enhancer").unwrap().instance();
+    let warned = |p: &Project, format: Format| {
+        let (_, rep) = export(p, s, format, &ExportOptions::default()).expect("export");
+        rep.warnings().any(|w| w.message.contains("Vocal Enhancer"))
+    };
+    p.sequence_mut(s).unwrap().find_item_mut(a1).unwrap().1.effects.push(new.clone());
+    p.sequence_mut(s).unwrap().find_item_mut(a2).unwrap().1.effects.push(new);
+    for format in [Format::Fcp7Xml, Format::Fcpxml] {
+        assert!(!warned(&p, format), "{format:?}: a new instance exports without the warning");
+    }
+    p.sequence_mut(s).unwrap().find_item_mut(a2).unwrap().1.effects.push(old);
+    for format in [Format::Fcp7Xml, Format::Fcpxml] {
+        assert!(warned(&p, format), "{format:?}: a saved instance warns");
+        let (imp, text, _) = roundtrip(&p, s, format, &ExportOptions::default());
+        let q = imp.project.sequence(only_seq(&imp)).unwrap();
+        let read: Vec<_> = q.audio_tracks.iter().flat_map(|t| &t.items).flat_map(|it| &it.effects).filter(|e| e.effect == "vocal_enhancer").collect();
+        assert!(read.len() >= 2, "{format:?}: {text}");
+        for e in read {
+            assert_eq!(e.param("reference_voicing").map(|p| &p.value), Some(&ParamValue::Bool(true)), "{format:?}: read back flagged");
+        }
+    }
+}

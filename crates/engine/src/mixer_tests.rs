@@ -120,6 +120,30 @@ fn submixes_sends_and_inserts() {
     assert!(a1(&s).effects.is_empty());
 }
 
+/// #6468: the hidden `reference_voicing` flag on a new Vocal Enhancer insert is not a parameter:
+/// `mixer.inspect` doesn't list it, and `mixer.setInsert`, `mixer.setValue`, `mixer.setKeyframe` and
+/// `clipMixer.set` all refuse it.
+#[test]
+fn vocal_enhancer_insert_flag_is_not_a_parameter() {
+    let mut s = demo();
+    s.execute("mixer.addInsert", json!({"strip": "A1", "effect": "vocal_enhancer"})).unwrap();
+    let flag = |s: &Session| a1(s).effects[0].params.get("reference_voicing").map(|p| p.value.clone());
+    assert_eq!(flag(&s), Some(ParamValue::Bool(true)));
+    assert!(s.execute("mixer.setInsert", json!({"strip": "A1", "slot": 0, "params": {"reference_voicing": false}})).is_err());
+    for cmd in ["mixer.setValue", "mixer.setKeyframe"] {
+        let r = s.execute(cmd, json!({"strip": "A1", "lane": "fx.0.reference_voicing", "value": 0.0, "time": 0}));
+        assert!(r.is_err(), "{cmd} took the flag");
+    }
+    let clip = s.active_sequence().unwrap().audio_tracks[0].items[0].id.0;
+    s.execute("effects.apply", json!({"clips": [clip], "effect": "vocal_enhancer"})).unwrap();
+    assert!(s.execute("clipMixer.set", json!({"clip": clip, "effect": "vocal_enhancer", "param": "reference_voicing", "value": 0.0})).is_err());
+    assert_eq!(flag(&s), Some(ParamValue::Bool(true)));
+    s.execute("mixer.setInsert", json!({"strip": "A1", "slot": 0, "params": {"mode": 1}})).unwrap();
+    let r = s.execute("mixer.inspect", json!({})).unwrap();
+    let params = &r["strips"][0]["inserts"][0]["params"];
+    assert!(params.get("mode").is_some() && params.get("reference_voicing").is_none(), "{r}");
+}
+
 #[test]
 fn keyframes_by_command_and_pen_edits() {
     let mut s = demo();

@@ -973,6 +973,7 @@ fn import_shared(text: &str, opts: &crate::ImportOptions, report: &mut crate::Re
 fn into_film(imported: craft_timeline::Imported, report: &mut crate::Report) -> crate::Result<crate::Imported> {
     let mut project = from_project(&imported.project).map_err(|e| crate::Error::Other(e.to_string()))?;
     read_reference_signs(&mut project);
+    read_reference_voicing(&mut project);
     report_surround71(&imported.project, report);
     Ok(crate::Imported { project, sequences: imported.sequences.into_iter().map(|id| film::ItemId(id.0)).collect() })
 }
@@ -1004,6 +1005,7 @@ fn export_shared(
     crate::warn_marker_metadata_loss(project, seq, report);
     let mut project = to_project(project, seq).map_err(|e| crate::Error::Other(e.to_string()))?;
     write_reference_signs(&mut project);
+    warn_saved_voicing(&project, report);
     let catalog = FilmCatalog;
     let shared_opts = craft_timeline::ExportOptions {
         relative_to: opts.relative_to.as_deref(),
@@ -1039,6 +1041,36 @@ fn write_reference_signs(project: &mut shared::Project) {
                             *x = -*x;
                         }
                     }
+                }
+            }
+        }
+    }
+}
+
+/// Warn about a Vocal Enhancer saved before #6468 (no `film::effect::REFERENCE_VOICING` flag):
+/// FCP7 XML and FCPXML write the effect, and [`read_reference_voicing`] reads it back with the reference's
+/// voicings, which sound different from the ones it was saved with.
+fn warn_saved_voicing(project: &shared::Project, report: &mut crate::Report) {
+    for item in project.items.values() {
+        let shared::ItemKind::Sequence(seq) = &item.kind else { continue };
+        for e in seq.audio_tracks.iter().flat_map(|track| &track.items).flat_map(|it| &it.effects) {
+            let flagged = matches!(e.params.get(film::effect::REFERENCE_VOICING).map(|p| &p.value), Some(shared::ParamValue::Bool(true)));
+            if film::effect::carries_reference_voicing(&e.effect) && !flagged {
+                report.warn("A Vocal Enhancer from an older project keeps its earlier voicings; it will sound different when read back.");
+            }
+        }
+    }
+}
+
+/// FCP7 XML, FCPXML and Premiere projects hold the reference's Vocal Enhancer, so every one read
+/// from them carries `film::effect::REFERENCE_VOICING`.
+fn read_reference_voicing(project: &mut film::Project) {
+    for item in project.items.values_mut() {
+        let film::ItemKind::Sequence(seq) = &mut item.kind else { continue };
+        for track in std::sync::Arc::make_mut(seq).all_tracks_mut() {
+            for e in track.items.iter_mut().flat_map(|it| it.effects.iter_mut()) {
+                if film::effect::carries_reference_voicing(&e.effect) {
+                    e.params.insert(film::effect::REFERENCE_VOICING.to_string(), film::Param::new(film::ParamValue::Bool(true)));
                 }
             }
         }

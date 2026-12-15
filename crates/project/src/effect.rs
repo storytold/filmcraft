@@ -93,6 +93,9 @@ impl EffectDef {
         if !reference_sign_params(self.id).is_empty() {
             params.insert(REFERENCE_SIGN.to_string(), Param::new(ParamValue::Bool(true)));
         }
+        if carries_reference_voicing(self.id) {
+            params.insert(REFERENCE_VOICING.to_string(), Param::new(ParamValue::Bool(true)));
+        }
         EffectInstance {
             effect: self.id.to_string(),
             enabled: true,
@@ -124,6 +127,17 @@ pub fn reference_sign_params(effect: &str) -> &'static [&'static str] {
         "rotate_3d" => &["rot_x", "rot_y"],
         _ => &[],
     }
+}
+
+/// Hidden per-instance flag, `true` on a Vocal Enhancer made after its voicings were fitted to
+/// measurements of the reference (#6468): a level-dependent equaliser and compressor instead of one
+/// fixed curve. Like [`REFERENCE_SIGN`], [`EffectDef::instance`] writes it, an instance saved without
+/// it keeps the voicing it was made with, and it is not a declared parameter.
+pub const REFERENCE_VOICING: &str = "reference_voicing";
+
+/// Whether new instances of `effect` carry [`REFERENCE_VOICING`]: the Vocal Enhancer.
+pub fn carries_reference_voicing(effect: &str) -> bool {
+    effect == "vocal_enhancer"
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -228,6 +242,14 @@ impl EffectInstance {
         self.params.get(id)
     }
     pub fn param_mut(&mut self, id: &str) -> Option<&mut Param> {
+        self.params.get_mut(id)
+    }
+    /// Like [`Self::param_mut`], but `None` for a hidden flag such as [`REFERENCE_STEREO`]: an
+    /// effect that has a definition only hands out the parameters it declares.
+    pub fn declared_param_mut(&mut self, id: &str) -> Option<&mut Param> {
+        if self.def().is_some_and(|d| d.param(id).is_none()) {
+            return None;
+        }
         self.params.get_mut(id)
     }
     /// Values for fields absent from a saved instance. Older Flicker transitions
@@ -1058,14 +1080,22 @@ mod tests {
         for e in effect_defs() {
             assert!(ids.insert(e.id), "duplicate {}", e.id);
             let inst = e.instance();
-            // every declared parameter, and nothing else but the hidden reference-sign flag
+            // every declared parameter, and nothing else but the hidden reference flags
             assert!(e.params.iter().all(|p| inst.params.contains_key(p.id)), "{}", e.id);
             let extra: Vec<&String> = inst.params.keys().filter(|k| e.param(k).is_none()).collect();
-            assert!(extra.iter().all(|k| k.as_str() == REFERENCE_SIGN), "{}: {extra:?}", e.id);
+            assert!(extra.iter().all(|k| [REFERENCE_SIGN, REFERENCE_VOICING].contains(&k.as_str())), "{}: {extra:?}", e.id);
         }
         assert!(effect_defs().len() > 90);
         assert_eq!(find_effect_by_name("Gaussian Blur").unwrap().id, "gaussian_blur");
         assert_eq!(intrinsic_video().len(), 3);
+    }
+
+    #[test]
+    fn only_a_new_vocal_enhancer_carries_the_reference_voicing_flag() {
+        for e in effect_defs() {
+            assert_eq!(e.instance().params.contains_key(REFERENCE_VOICING), e.id == "vocal_enhancer", "{}", e.id);
+        }
+        assert!(find_effect("vocal_enhancer").unwrap().param(REFERENCE_VOICING).is_none(), "the flag is not a declared parameter");
     }
 
     #[test]
