@@ -495,7 +495,15 @@ impl PlanCache {
         }
     }
 
+    fn clear_on_screen(&mut self) {
+        if !self.on_screen.is_empty() {
+            self.on_screen.clear();
+            self.evict();
+        }
+    }
+
     fn play(&mut self, at: FrameKey, dir: i64, ahead: i64, preroll: Option<i64>) {
+        self.on_screen.clear();
         self.playing.retain(|p| !(p.at.target == at.target && p.at.size == at.size));
         self.playing.push_front(Playing { at, dir, ahead, preroll, when: Instant::now() });
         self.playing.truncate(PLAYING_MONITORS);
@@ -1270,8 +1278,15 @@ impl FrameServer {
         let plan_cached = {
             let mut plans = self.shared.plans.lock().unwrap_or_else(PoisonError::into_inner);
             plans.drop_stopped(now);
-            if shown && !prefetch && matches!(key.target, Target::SequencePlan(..) | Target::SequencePlanHdr(..)) {
-                plans.show(key);
+            if shown && !prefetch {
+                match key.target {
+                    Target::SequencePlan(..) | Target::SequencePlanHdr(..) => plans.show(key),
+                    // Primary Program monitor (`view == 0`) switched to an image target (e.g.
+                    // Display Mode ▸ Alpha, Transparency Grid, Software CPU): release stale plan
+                    // protection without letting Reference/Trim/Source monitors displace it.
+                    Target::Sequence(_) | Target::SequenceLive(_) if view == 0 => plans.clear_on_screen(),
+                    _ => {}
+                }
             }
             plans.map.contains_key(&key)
         };
@@ -1414,7 +1429,14 @@ impl FrameServer {
         // Preroll keeps exactly the frames `preroll_ready` waits for, or it could never be ready.
         let waiting = preroll.then_some(preroll_step(speed));
         self.shared.done.lock().unwrap_or_else(PoisonError::into_inner).play(key, dir, span, waiting);
-        self.shared.plans.lock().unwrap_or_else(PoisonError::into_inner).play(key, dir, span, waiting);
+        {
+            let mut plans = self.shared.plans.lock().unwrap_or_else(PoisonError::into_inner);
+            match key.target {
+                Target::SequencePlan(..) | Target::SequencePlanHdr(..) => plans.play(key, dir, span, waiting),
+                Target::Sequence(_) | Target::SequenceLive(_) => plans.clear_on_screen(),
+                _ => {}
+            }
+        }
         let behind = if source_bound { self.plan_lookback(key.target, rate.as_f64()) } else { 0 };
         let wanted = |k: &FrameKey, behind| keeps_playback_job(k.frame - cur, dir, span, behind);
         // Queued jobs of an older revision are dropped, but one already rendering a frame still
@@ -3923,13 +3945,54 @@ mod tests {
         assert!(plans.bytes <= plans.budget, "stopped playback must return PlanCache within budget: {} <= {}", plans.bytes, plans.budget);
         drop(plans);
 
-        // Paused on-screen HDR Program plan larger than PlanCache.budget survives insert until
-        // pushed out of ON_SCREEN_KEPT.
+        // Paused on-screen HDR Program plan larger than PlanCache.budget survives insert, cannot be
+        // displaced by other monitors (Reference / Source / Trim), and loses protection immediately
+        // when Program (`view == 0`) switches to an image target such as `SequenceLive` (Alpha).
         let paused_key = FrameKey { target, frame: 50, size: 1000, revision: 1, draft: false };
         server.shared.plans.lock().unwrap().budget = one_bytes / 2;
         server.request(paused_key, filmcraft_time::Tick::ZERO, 1.0, &p, 0);
         server.shared.plans.lock().unwrap().insert(paused_key, make_plan());
         assert!(server.is_ready(&paused_key), "paused on-screen HDR plan exceeding budget must stay cached");
+        for i in 0..8i64 {
+            // Reference monitor (`request_shown`, SHARED_VIEW) and Source monitor (`ItemHdr`) must
+            // neither displace nor clear Program's visible paused plan.
+            server.request_shown(
+                FrameKey { target: Target::Sequence(seq), frame: i, size: 1000, revision: 1, draft: false },
+                filmcraft_time::Tick::ZERO,
+                1.0,
+                &p,
+                3,
+            );
+            server.request(
+                FrameKey {
+                    target: Target::ItemHdr(filmcraft_project::ItemId(9), super::hdr_graphics_white_key(203.0)),
+                    frame: i,
+                    size: 1000,
+                    revision: 1,
+                    draft: false,
+                },
+                filmcraft_time::Tick::ZERO,
+                1.0,
+                &p,
+                0,
+            );
+        }
+        assert!(server.is_ready(&paused_key), "other monitors must not displace or evict Program's visible paused plan");
+        // Switching Program (`prio = 0`, `view = 0`) to `SequenceLive` (Alpha / Transparency Grid)
+        // immediately drops plan protection and evicts over-budget plans.
+        server.request(
+            FrameKey { target: Target::SequenceLive(seq), frame: 50, size: 1000, revision: 1, draft: false },
+            filmcraft_time::Tick::ZERO,
+            1.0,
+            &p,
+            0,
+        );
+        assert!(!server.is_ready(&paused_key), "switching Program to SequenceLive must release paused plan protection");
+
+        // Re-verify ON_SCREEN_KEPT rotation for sequential paused plan requests.
+        server.request(paused_key, filmcraft_time::Tick::ZERO, 1.0, &p, 0);
+        server.shared.plans.lock().unwrap().insert(paused_key, make_plan());
+        assert!(server.is_ready(&paused_key), "paused on-screen HDR plan protected again");
         for offset in 1..=(super::ON_SCREEN_KEPT as i64) {
             let newer = FrameKey { frame: 50 + offset, ..paused_key };
             server.request(newer, filmcraft_time::Tick::ZERO, 1.0, &p, 0);
