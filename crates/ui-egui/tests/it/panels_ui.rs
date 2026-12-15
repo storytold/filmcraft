@@ -104,7 +104,8 @@ fn every_panel_opens_from_the_window_menu() {
 #[test]
 fn panel_menu_maximize_restores_and_an_empty_dock_reopens() {
     use filmcraft_ui_egui::dock::PanelKind;
-    let mut d = Driver::demo();
+    let dir = tempfile::tempdir().unwrap();
+    let mut d = Driver::open(crate::support::in_browser_dir(crate::support::demo_session(), dir.path()), crate::support::builder());
     let layout = d.app().ui.dock.clone();
     d.click("panel.menu.Program");
     assert_eq!(d.label("panel.menu.Program.maximize"), "Maximize Frame");

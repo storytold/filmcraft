@@ -26,7 +26,7 @@ pub mod transitions;
 
 use std::collections::{HashMap, HashSet};
 
-use filmcraft_project::{ClipId, ItemId, Sequence, Track, TrackId, TrackItem, Transition, TransitionAlign, TransitionId};
+use filmcraft_project::{ClipId, ItemId, Sequence, Track, TrackId, TrackItem, TrackKind, Transition, TransitionAlign, TransitionId};
 use filmcraft_time::{Tick, TimeRange};
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -210,25 +210,35 @@ fn transition_anchor(track: &Track, tr: &Transition) -> Option<Tick> {
 }
 
 /// Keep transitions on their edit points after an edit moved cuts (ripple trim, roll, slide, ripple
-/// speed change): each transition shifts by as much as its anchor clip edge moved. A transition
-/// between two clips stays within them, whether its cut moved or one of the clips got shorter
-/// ([`keep_within_clips`]).
+/// speed change). Fades on resized clips are placed on the new edge. Other transitions shift
+/// with their anchor, and a transition between two clips also stays within them ([`keep_within_clips`]).
 fn transitions_follow_cuts(before: &Sequence, after: &mut Sequence) {
     let frame = after.settings.frame_rate.frame_duration();
     for track in after.all_tracks_mut() {
         let Some(old) = before.track(track.id) else { continue };
-        let shifts: Vec<(Tick, Option<(Tick, Tick, Tick)>)> = track
+        let shifts: Vec<_> = track
             .transitions
             .iter()
             .map(|tr| {
+                if let Some(clip) = fade_clip(tr)
+                    && let (Some(prior), Some(edge)) = (old.item(clip), fade_edge(track, clip))
+                    && prior.duration != edge.range.duration
+                {
+                    return (Tick::ZERO, None, Some(edge));
+                }
                 let d = match (transition_anchor(old, tr), transition_anchor(track, tr)) {
                     (Some(a), Some(b)) => b - a,
                     _ => Tick::ZERO,
                 };
-                (d, clips_span(track, tr))
+                (d, clips_span(track, tr), None)
             })
             .collect();
-        for (tr, (d, within)) in track.transitions.iter_mut().zip(shifts) {
+        for (tr, (d, within, fade_edge)) in track.transitions.iter_mut().zip(shifts) {
+            if let Some(edge) = fade_edge {
+                // Speed/Duration may already have fitted this fade. Use the final edge once.
+                place_edge_fade(tr, &edge);
+                continue;
+            }
             tr.start += d;
             if let Some(span) = within {
                 keep_within_clips(tr, span, frame);
@@ -263,22 +273,40 @@ fn keep_within_clips(tr: &mut Transition, (lo, cut, hi): (Tick, Tick, Tick), fra
     };
 }
 
+fn fade_clip(tr: &Transition) -> Option<ClipId> {
+    match (tr.from, tr.to) {
+        (None, Some(clip)) | (Some(clip), None) => Some(clip),
+        _ => None,
+    }
+}
+
+struct FadeEdge {
+    range: TimeRange,
+    keep_duration: bool,
+}
+
+fn fade_edge(track: &Track, clip: ClipId) -> Option<FadeEdge> {
+    let item = track.item(clip)?;
+    // Track::multicam_fade_span bounds the rendered audio even when a break
+    // leaves only the anchor piece. Keep the requested duration so it can regrow.
+    Some(FadeEdge { range: item.range(), keep_duration: track.kind == TrackKind::Audio && item.multicam.is_some() })
+}
+
+fn place_edge_fade(tr: &mut Transition, edge: &FadeEdge) {
+    if !edge.keep_duration {
+        tr.duration = tr.duration.min(edge.range.duration);
+    }
+    tr.start = if tr.from.is_none() { edge.range.start } else { edge.range.end() - tr.duration };
+}
+
 /// Keep a clip's one-sided transitions (a fade in from nothing, a fade out to nothing) on its edges
-/// after a regular trim moved them, no longer than the clip (#374). Transitions between two clips
-/// are left alone: a regular trim cannot move their cut.
+/// after a regular trim moved them (#374). Ordinary fades fit within the clip. Transitions between
+/// two clips are left alone: a regular trim cannot move their cut.
 fn fades_follow_edges(track: &mut Track, clip: ClipId) {
-    let Some((start, end, len)) = track.item(clip).map(|i| (i.start, i.end(), i.duration)) else { return };
+    let Some(edge) = fade_edge(track, clip) else { return };
     for tr in &mut track.transitions {
-        match (tr.from, tr.to) {
-            (None, Some(to)) if to == clip => {
-                tr.duration = tr.duration.min(len);
-                tr.start = start;
-            }
-            (Some(from), None) if from == clip => {
-                tr.duration = tr.duration.min(len);
-                tr.start = end - tr.duration;
-            }
-            _ => {}
+        if fade_clip(tr) == Some(clip) {
+            place_edge_fade(tr, &edge);
         }
     }
 }
@@ -1232,9 +1260,9 @@ pub fn rate_stretch_items(seq: &mut Sequence, clips: &[ClipId], edge: Edge, delt
             Err(e) => return Err(e),
         }
     }
-    if open.is_empty() {
+    let Some(&last) = open.last() else {
         return Err(EditError::Locked);
-    }
+    };
     let clips = open.as_slice();
     let mut d = delta;
     for c in clips {
@@ -1245,6 +1273,10 @@ pub fn rate_stretch_items(seq: &mut Sequence, clips: &[ClipId], edge: Edge, delt
             d = x;
         }
     }
+    if d == Tick::ZERO {
+        // Recomputing from rounded source ticks can change the rate without moving either edge.
+        return seq.find_item(last).map(|(_, it)| it.speed.abs()).ok_or(EditError::NoItem(last));
+    }
     let mut speed = 1.0;
     for c in clips {
         let (_, it) = seq.find_item(*c).ok_or(EditError::NoItem(*c))?;
@@ -1254,12 +1286,13 @@ pub fn rate_stretch_items(seq: &mut Sequence, clips: &[ClipId], edge: Edge, delt
             Edge::In => it.duration - d,
         };
         speed = src_len.0 as f64 / new_dur.0 as f64;
-        let (_, it) = seq.find_item_mut(*c).ok_or(EditError::NoItem(*c))?;
+        let (tid, it) = seq.find_item_mut(*c).ok_or(EditError::NoItem(*c))?;
         if edge == Edge::In {
             it.start += d;
         }
         it.duration = new_dur;
         it.speed = speed;
+        fades_follow_edges(track_mut(seq, tid)?, *c);
     }
     Ok(speed)
 }

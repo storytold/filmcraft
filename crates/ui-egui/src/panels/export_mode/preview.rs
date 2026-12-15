@@ -114,7 +114,7 @@ pub(super) fn preview_column(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq_id: 
     let video = app.ui.export.settings.has_video();
     let texture = if video {
         let frame = rate.frame_at(app.session.playhead());
-        let key = FrameKey { target: Target::Sequence(seq_id), frame, size: 500, revision: app.session.revision, draft: false };
+        let key = FrameKey { target: Target::Sequence(seq_id), frame, size: 500, revision: app.session.render_revision(), draft: false };
         let project = app.session.project.clone();
         if app.playback.playing {
             app.frames.schedule_playback(key, rate, 0.5, &project, app.playback.speed, app.playback.preroll.is_some());
