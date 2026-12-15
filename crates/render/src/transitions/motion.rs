@@ -134,34 +134,35 @@ fn rolling(t: &Tx) -> Image {
     let passes = 2.0 * t.num("rolls").round().clamp(1.0, 3.0) - 1.0;
     let amplitude = t.num("amplitude").clamp(-200.0, 200.0) / 200.0;
     let edge = t.choice("edge_behavior");
-    let (sh, n) = if t.flag("blur_enabled") { shutter(t, 0.1) } else { (0.0, 1) };
-    paint(t.w, t.h, |x, y| {
+    let e = smoothstep(0.0, 1.0, t.p);
+    // Each extra roll visits A once more before ending on B. Give
+    // repeated passes a slight lead at the cut, zero at either end.
+    let phase = passes * e + 0.06 * (passes - 1.0) * e * (1.0 - e);
+    let strength = bell(t.p);
+    let strip = paint(t.w, t.h, |x, y| {
         let (x, y) = (x - w * 0.5, y - h * 0.5);
         let along = x * dx + y * dy;
         let across = y * dx - x * dy;
-        let bow = amplitude * (1.0 - (2.0 * along / span).powi(2));
-        temporal(x, y, t.p, sh, n, &|_, _, q| {
-            let e = smoothstep(0.0, 1.0, q);
-            // Each extra roll visits A once more before ending on B. Give
-            // repeated passes a slight lead at the cut, zero at either end.
-            let phase = passes * e + 0.06 * (passes - 1.0) * e * (1.0 - e);
-            let tile = (phase + 0.5 - along / span).floor();
-            let src = if tile as i32 % 2 == 0 { t.a } else { t.b };
-            let u = along - (phase - tile) * span;
-            let bend = bow * bell(q);
-            let v = if bend >= 0.0 { across * (1.0 + bend) } else { across / (1.0 - bend) };
-            let sx = w * 0.5 + dx * u - dy * v;
-            let sy = h * 0.5 + dy * u + dx * v;
-            match edge {
-                0 => src.sample_bilinear_clamped(sx.rem_euclid(w), sy.rem_euclid(h)),
-                1 => {
-                    let reflect = |p: f32, size: f32| size - (p.rem_euclid(2.0 * size) - size).abs();
-                    src.sample_bilinear_clamped(reflect(sx, w), reflect(sy, h))
-                }
-                _ => src.sample_bilinear(sx, sy),
+        let bend = amplitude * strength * (1.0 - (2.0 * along / span).powi(2));
+        let tile = (phase + 0.5 - along / span).floor();
+        let src = if tile as i32 % 2 == 0 { t.a } else { t.b };
+        let u = along - (phase - tile) * span;
+        let v = if bend >= 0.0 { across * (1.0 + bend) } else { across / (1.0 - bend) };
+        let sx = w * 0.5 + dx * u - dy * v;
+        let sy = h * 0.5 + dy * u + dx * v;
+        match edge {
+            0 => src.sample_bilinear_clamped(sx.rem_euclid(w), sy.rem_euclid(h)),
+            1 => {
+                let reflect = |p: f32, size: f32| size - (p.rem_euclid(2.0 * size) - size).abs();
+                src.sample_bilinear_clamped(reflect(sx, w), reflect(sy, h))
             }
-        })
-    })
+            _ => src.sample_bilinear(sx, sy),
+        }
+    });
+    // At full speed, sparse shutter samples produce several distinct copies
+    // of thin edges. Integrate along the travel direction like Whip.
+    let length = t.frac("motion_blur").clamp(0.0, 1.0) * span * passes * strength * 0.02;
+    if t.flag("blur_enabled") && length >= 0.75 { line_frame(&strip, dx * length, dy * length, super::taps(2.0 * length), |x, y| (x, y)) } else { strip }
 }
 
 pub(super) fn apply(id: &str, t: &Tx) -> Option<Image> {

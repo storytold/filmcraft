@@ -386,6 +386,15 @@ fn roll_3d_revisits_both_shots_and_keeps_the_old_cube() {
 }
 
 #[test]
+fn roll_3d_blurs_a_moving_rail_without_separate_copies() {
+    let e = filmcraft_project::find_effect("roll_3d").unwrap().instance();
+    let rail = paint(640, 16, |x, _| [if (160.0..161.0).contains(&x) { 1.0 } else { 0.0 }, 0., 0., 1.]);
+    let frame = apply(&e, &rail, &rail, 0.5);
+    let lit: Vec<usize> = (0..640).filter(|&x| frame.get(x, 8)[0] > 1e-4).collect();
+    assert!(lit.len() > 2 && lit.windows(2).all(|pair| pair[1] == pair[0] + 1), "{lit:?}");
+}
+
+#[test]
 fn roll_3d_bends_across_the_join_and_can_expose_a_lower_track() {
     let mut e = filmcraft_project::find_effect("roll_3d").unwrap().instance();
     let a = paint(W, H, |x, _| [1., x / W as f32, 0., 1.]);
