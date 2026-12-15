@@ -976,7 +976,7 @@ fn narrow_notch_settles_on_a_cold_clip_seek() {
     check_cold_notch_seek(650_019_001, 120.0, 48_000);
 }
 
-/// Near Nyquist the pole takes longer to settle than its low-frequency approximation.
+/// A cold seek near Nyquist should preserve the steady-state cut at a lower sample rate.
 #[test]
 fn narrow_notch_settles_near_nyquist_on_a_cold_clip_seek() {
     check_cold_notch_seek(650_019_003, 15_000.0, 32_000);
