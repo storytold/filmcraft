@@ -546,10 +546,17 @@ fn save_as_new_and_delete_that_cannot_be_saved_change_nothing() {
     assert_eq!(d.workspace(), "Mine");
     assert_eq!(d.workspaces_menu(), menu);
     assert!(d.app().ui.dock == layout, "the layout in use is untouched");
+    // a maximized, focused panel stays so when the delete fails
+    d.app().ui.keys.maximized = Some(PanelKind::Timeline);
+    d.app().ui.focused = PanelKind::Timeline;
+    d.frames(3);
     d.menu_err("window.workspace.delete", json!({"name": "Mine"}));
+    d.frames(3);
     assert_eq!(d.workspace(), "Mine");
     assert_eq!(d.workspaces_menu(), menu);
     assert!(d.app().ui.dock == layout, "the layout in use is untouched");
+    assert_eq!(d.app().ui.keys.maximized, Some(PanelKind::Timeline), "the maximized panel stays maximized");
+    assert_eq!(d.app().ui.focused, PanelKind::Timeline, "the panel keeps the focus");
     assert_eq!(saved_file(&data), on_disk, "nothing reached the file");
     drop(d);
     // after a restart: Mine is saved and in use, Failed was never saved

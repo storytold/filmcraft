@@ -175,12 +175,13 @@ fn remove(app: &mut FilmcraftApp, id: &str) -> Result<Value, String> {
     } else {
         app.workspaces.delete_live(id, live).map_err(|e| refusal(&e))?;
     }
-    if was_current {
-        app.show_current_workspace();
-    }
     if let Err(e) = app.set_workspaces() {
         undo.restore(app);
         return Err(e);
+    }
+    // only now: showing the workspace clears the maximized panel and the focus, which a failed save must leave be
+    if was_current {
+        app.show_current_workspace();
     }
     Ok(if builtin { json!({"restored": name}) } else { json!({"deleted": name}) })
 }
