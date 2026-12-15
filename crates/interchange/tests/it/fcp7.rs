@@ -908,6 +908,27 @@ fn a_huge_link_group_does_not_write_quadratic_links() {
     assert!(rep.has_warnings(), "{rep}");
 }
 
+#[test]
+fn fcpxml_warns_when_a_smooth_fft_filter_will_reopen_as_linear() {
+    let (mut project, seq) = rich_project();
+    let clip = project.sequence(seq).unwrap().audio_tracks[1].items[0].id;
+    let effect = filmcraft_project::find_effect("fft_filter").unwrap().instance();
+    let effects = &mut project.sequence_mut(seq).unwrap().find_item_mut(clip).unwrap().1.effects;
+    let index = effects.len();
+    effects.push(effect);
+
+    for (format, interp, reopens_as) in [(Format::Fcpxml, 1, 0), (Format::Fcpxml, 0, 0), (Format::Fcp7Xml, 1, 1)] {
+        let (_, item) = project.sequence_mut(seq).unwrap().find_item_mut(clip).unwrap();
+        item.effects[index].param_mut("interp").unwrap().value = ParamValue::Choice(interp);
+        let (xml, report) = export(&project, seq, format, &ExportOptions::default()).unwrap();
+        assert_eq!(report.warnings().any(|w| w.message.contains("Smooth FFT Filter")), interp != reopens_as, "{format:?}: {report}");
+        let (imported, _) = import(&xml, format, None).unwrap();
+        let reopened = imported.project.sequence(only_seq(&imported)).unwrap();
+        let fft = reopened.audio_tracks.iter().flat_map(|t| &t.items).flat_map(|i| &i.effects).find(|e| e.effect == "fft_filter").unwrap();
+        assert_eq!(fft.param("interp").unwrap().value, ParamValue::Choice(reopens_as), "{format:?}");
+    }
+}
+
 /// #6503: FCP7 XML comes from a reference that keeps a Convolution Reverb's channels apart, so a
 /// reverb read from it carries the `reference_stereo` flag, whether or not the one written had it.
 /// Exporting one without the flag (it sums to mono) says the file cannot keep that; one with it

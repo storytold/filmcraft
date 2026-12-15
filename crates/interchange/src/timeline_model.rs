@@ -1384,6 +1384,16 @@ pub(crate) fn import_fcpxml(text: &str, opts: &crate::ImportOptions, report: &mu
     Ok(imported)
 }
 pub(crate) fn export_fcpxml(project: &film::Project, seq: film::ItemId, opts: &crate::ExportOptions, report: &mut crate::Report) -> crate::Result<String> {
+    // The pinned FCPXML writer carries static numeric filter controls only. It omits the
+    // interpolation choice, even when the FFT Filter already uses the new spline.
+    let smooth_fft = written_sequences(project, seq).into_iter().filter_map(|id| project.sequence(id)).any(|q| {
+        q.all_tracks().flat_map(|t| &t.items).flat_map(|it| &it.effects).filter(|e| e.effect == "fft_filter").any(|e| {
+            e.param("interp").is_some_and(|p| p.value == film::ParamValue::Choice(1) || p.keyframes.iter().any(|key| key.value == film::ParamValue::Choice(1)))
+        })
+    });
+    if smooth_fft {
+        report.warn("FCPXML omits the Smooth FFT Filter interpolation. Use a FilmCraft project or OTIO to keep a Smooth curve.");
+    }
     let version = match opts.fcpxml_version {
         crate::FcpxmlVersion::V1_9 => craft_timeline::FcpxmlVersion::V1_9,
         crate::FcpxmlVersion::V1_10 => craft_timeline::FcpxmlVersion::V1_10,
