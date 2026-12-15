@@ -72,6 +72,9 @@ fn colour(id: &'static str, label: &'static str, c: [f32; 4]) -> ParamDef {
 fn angle(id: &'static str, label: &'static str, def: f64) -> ParamDef {
     fixed(ang(id, label, def))
 }
+fn exposure() -> ParamDef {
+    num("exposure", "Exposure", 25.0, 100.0, "")
+}
 fn centre() -> ParamDef {
     fixed(pt("center", "Center", f64::NAN, f64::NAN))
 }
@@ -257,8 +260,14 @@ pub(crate) fn video_transition_defs() -> Vec<EffectDef> {
         // ---- Lights & Blurs ----
         tr("burn_chroma", "Burn Chroma", LIGHTS, m, vec![amount(80.0), dissolve_duration()]),
         tr("chroma_leak", "Chroma Leak", LIGHTS, m, vec![amount(70.0), seed(), dissolve_duration()]),
-        tr("cross_zoom", "Cross Zoom", LIGHTS, m, vec![centre(), num("strength", "Zoom Strength", 60.0, 100.0, "%")]),
-        tr("directional_blur_transition", "Directional Blur", LIGHTS, m, vec![angle("angle", "Angle", 90.0), num("blur", "Blur Length", 160.0, 1000.0, "px")]),
+        tr("cross_zoom", "Cross Zoom", LIGHTS, m, vec![centre(), num("strength", "Zoom Strength", 60.0, 100.0, "%"), exposure()]),
+        tr(
+            "directional_blur_transition",
+            "Directional Blur",
+            LIGHTS,
+            m,
+            vec![angle("angle", "Angle", 90.0), num("blur", "Blur Length", 160.0, 1000.0, "px"), exposure()],
+        ),
         tr("flare", "Flare", LIGHTS, m, vec![colour("color", "Color", [1.0, 0.8, 0.55, 1.0]), amount(80.0), angle("angle", "Angle", 20.0)]),
         tr("flash", "Flash", LIGHTS, m, vec![colour("color", "Color", [1.0, 1.0, 1.0, 1.0]), num("intensity", "Intensity", 100.0, 100.0, "%")]),
         tr("glow", "Glow", LIGHTS, m, vec![num("radius", "Radius", 40.0, 400.0, "px"), num("intensity", "Intensity", 80.0, 100.0, "%")]),

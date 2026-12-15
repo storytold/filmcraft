@@ -238,6 +238,36 @@ fn set_transition_duration_and_alignment_menu() {
 }
 
 #[test]
+fn old_blur_transitions_show_zero_exposure_until_reset_in_either_editor() {
+    use filmcraft_engine::project::{EffectKind, vtransition::find_transition};
+    for (name, motion, panel) in [("Cross Zoom", "strength", "effectControls.transition"), ("Directional Blur", "blur", "timeline.transitionSettings")] {
+        let mut session = demo_session();
+        let seq = std::sync::Arc::make_mut(&mut session.project).sequence_mut(session.state.active_sequence.unwrap()).unwrap();
+        let tr = seq.video_tracks.iter_mut().flat_map(|t| &mut t.transitions).find(|t| t.from.is_some() && t.to.is_some()).unwrap();
+        let id = tr.id.0;
+        tr.effect = find_transition(name, EffectKind::VideoTransition).unwrap().instance();
+        tr.effect.params.remove("exposure");
+        let mut d = Driver::with_session(session);
+        d.exec("sequence.setTransition", json!({"transition":id,"params":{(motion):0}}));
+        let tid = format!("timeline.transition.{id}");
+        d.click(&tid);
+        if panel == "timeline.transitionSettings" {
+            d.ok("ui.click", json!({"id":tid,"button":"right"}));
+            d.frames(4);
+        }
+        let field = format!("{panel}.param.exposure");
+        assert!(d.value(&field).unwrap().trim().starts_with('0'));
+        assert!(d.transition(id).unwrap()["params"]["exposure"].is_null());
+        d.click(&format!("{field}.reset"));
+        let tr = d.transition(id).unwrap();
+        assert_eq!(tr["params"]["exposure"], json!({"Float":25.0}));
+        assert_eq!(tr["params"][motion], json!({"Float":0.0}));
+        d.exec("edit.undo", json!({}));
+        assert!(d.transition(id).unwrap()["params"]["exposure"].is_null());
+    }
+}
+
+#[test]
 fn flicker_resets_hold_and_blend_separately_in_both_editors() {
     use filmcraft_engine::project::{EffectKind, vtransition::find_transition};
     let mut session = demo_session();

@@ -3,6 +3,8 @@
 
 use std::f32::consts::PI;
 
+use rayon::prelude::*;
+
 use super::dissolve::perceptual_luma;
 use super::wipe::angle_dir;
 use super::{
@@ -40,7 +42,7 @@ pub(super) fn apply(id: &str, t: &Tx) -> Option<Image> {
         mid_mix(p)
     };
     let env = bell(p);
-    Some(match id {
+    let mut image = match id {
         "burn_chroma" => {
             let amt = t.frac("amount");
             let hue = p * PI * 2.0;
@@ -259,5 +261,21 @@ pub(super) fn apply(id: &str, t: &Tx) -> Option<Image> {
             })
         }
         _ => return None,
-    })
+    };
+    if matches!(id, "cross_zoom" | "directional_blur_transition") {
+        // Up to one stop at the edit. Apply to premultiplied linear RGB after mixing so
+        // exposure also works with no blur and leaves opacity and sampling unchanged.
+        let stops = t.frac("exposure").clamp(0.0, 1.0) * env;
+        if stops > 0.0 {
+            let gain = stops.exp2();
+            image.px.par_chunks_mut(4096).for_each(|chunk| {
+                for pixel in chunk.chunks_exact_mut(4) {
+                    pixel[0] *= gain;
+                    pixel[1] *= gain;
+                    pixel[2] *= gain;
+                }
+            });
+        }
+    }
+    Some(image)
 }

@@ -799,6 +799,37 @@ fn disc_blur_with_shared_offsets_is_bit_identical() {
     }
 }
 
+#[test]
+fn blur_exposure_is_independent_of_motion_and_preserves_old_edits() {
+    let (a, b) = (frame_a(), frame_b());
+    let flat = Image::filled(W, H, [0.125, 0.25, 0.0625, 0.5]);
+    for (id, motion) in [("cross_zoom", "strength"), ("directional_blur_transition", "blur")] {
+        let mut e = filmcraft_project::find_effect(id).unwrap().instance();
+        assert_eq!(e.f64_at("exposure", Tick::ZERO), 25.0);
+        let mut old = e.clone();
+        old.params.remove("exposure");
+        assert_eq!(old.f64_at("exposure", Tick::ZERO), 0.0);
+        let mut off = e.clone();
+        off.param_mut("exposure").unwrap().value = ParamValue::Float(0.0);
+        for p in [0.25, 0.5, 0.75] {
+            assert_eq!(apply(&old, &a, &b, p), apply(&off, &a, &b, p));
+        }
+
+        // Even with no motion, exposure ramps up to the edit and back down, preserving alpha.
+        e.param_mut(motion).unwrap().value = ParamValue::Float(0.0);
+        let mid = apply(&e, &flat, &flat, 0.5).get(0, 0);
+        let early = apply(&e, &flat, &flat, 0.25).get(0, 0);
+        assert!(early[0] > 0.125 && mid[0] > early[0]);
+        assert_eq!(apply(&e, &flat, &flat, 0.75).get(0, 0), early);
+        e.param_mut("exposure").unwrap().value = ParamValue::Float(100.0);
+        let high = apply(&e, &flat, &flat, 0.5).get(0, 0);
+        assert!(high[0] > mid[0]);
+        assert_eq!(high, [0.25, 0.5, 0.125, 0.5]);
+        assert_eq!(apply(&e, &a, &b, 0.0), a);
+        assert_eq!(apply(&e, &a, &b, 1.0), b);
+    }
+}
+
 /// #6334: a long Directional Blur smears a thin line evenly. With its samples capped at 40, a
 /// 400 px streak sampled every 10 px or so and left copies of the line with dark gaps between.
 #[test]

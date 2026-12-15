@@ -238,6 +238,8 @@ impl EffectInstance {
             ("flicker", "blend") => &ParamValue::Float(100.0),
             // Before Direction was available this transition always turned about the centre.
             ("radial_wipe_legacy", "direction") => &ParamValue::Choice(4),
+            // Existing blur transitions never brightened the pictures.
+            ("cross_zoom" | "directional_blur_transition", "exposure") => &ParamValue::Float(0.0),
             // Camera Blur and Edge Feather started at 0 before #6374; a saved instance without the field keeps that
             ("camera_blur", "percent") => &ParamValue::Float(0.0),
             ("edge_feather", "amount") => &ParamValue::Float(0.0),
