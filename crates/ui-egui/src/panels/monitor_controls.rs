@@ -270,29 +270,57 @@ fn timecode(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which, strip: &Str
 /// The duration at the strip's end: in the current time's face and size (the large timecode's role), muted beside its
 /// accent, as production wrote it.
 fn duration(ui: &mut egui::Ui, strip: &StripCtx) {
-    let end = marked_end(strip.mark_out, strip.rate).unwrap_or(strip.end);
-    let start = strip.mark_in.unwrap_or(strip.origin);
-    Text::new(craft::timeline::format_time(end - start, &strip.format)).role(TypeRole::BodyLarge).shade(Shade::Muted).show(ui);
+    duration_text(strip).show(ui);
 }
 
-/// Keep the status in the time readout row. A narrow monitor still distinguishes the two
-/// states without colour and exposes the full text on hover and to assistive technology.
+fn duration_text(strip: &StripCtx) -> Text {
+    let end = marked_end(strip.mark_out, strip.rate).unwrap_or(strip.end);
+    let start = strip.mark_in.unwrap_or(strip.origin);
+    Text::new(craft::timeline::format_time(end - start, &strip.format)).role(TypeRole::BodyLarge).shade(Shade::Muted)
+}
+
+/// The playback status badge: its words, or in the compact form a mark that says the same without colour. Either way
+/// the translated status is the tooltip.
 fn playback_status(compact: bool, dropped: bool) -> craft::ui::display::Badge {
-    use craft::theme::variant::{Emphasis, Tone};
+    use craft::theme::variant::Emphasis;
     use craft::ui::display::Badge;
     use craft::ui::style::Variant;
 
-    let (label, mark, tone) = if dropped { (tl!("Dropping frames"), "!", Tone::Warn) } else { (tl!("Playing in time"), "●", Tone::Good) };
-    let badge = if compact { Badge::new(mark).description(label.to_string()).tooltip(label) } else { Badge::new(label).tooltip(label) };
-    badge.variant(Variant::look(Emphasis::Soft, tone))
+    let (label, mark, tone) = status_label(dropped);
+    Badge::new(if compact { mark } else { label }).tooltip(label).variant(Variant::look(Emphasis::Soft, tone))
+}
+
+/// The translated status, its compact mark and its tone.
+fn status_label(dropped: bool) -> (&'static str, &'static str, craft::theme::variant::Tone) {
+    use craft::theme::variant::Tone;
+    if dropped { (tl!("Dropping frames"), "!", Tone::Warn) } else { (tl!("Playing in time"), "●", Tone::Good) }
+}
+
+/// The width the status slot needs: that of the wider of the two statuses in the form shown, so the slot keeps its
+/// size through Play, drops and Stop and a long translation is not cut.
+fn status_width(ui: &egui::Ui, compact: bool) -> f32 {
+    [false, true].into_iter().map(|dropped| playback_status(compact, dropped).measure_in(ui, craft::behavior::Proposal::Ideal).x).fold(0.0, f32::max)
+}
+
+/// Whether the words of the status fit the first line of the bar, beside the time field `field` wide and the
+/// duration, in a bar `room` wide.
+fn status_fits(ui: &egui::Ui, room: f32, field: f32, strip: &StripCtx) -> bool {
+    let env = craft::ui::runtime::env::Env::of(ui);
+    let tokens = env.tokens.tokens();
+    let duration = duration_text(strip).measure_in(ui, craft::behavior::Proposal::Ideal).x;
+    let needed = field + tokens.space.gap.item + status_width(ui, false) + tokens.space.gap.item + duration + 2.0 * tokens.space.pad.regular;
+    room >= needed
 }
 
 /// The controls `Bar` of `which` over the time strip `strip`: the current time at the start, the duration at the end
-/// and the view choices between them, on a centred line of their own when the three do not fit one line. It stands
-/// close under the picture and over the strip, as production's controls row did, so the picture keeps its height.
+/// and the view choices between them, on a centred line of their own when the three do not fit one line. The Program
+/// bar also holds the playback status in a slot after the current time, in words where they fit beside the time and the
+/// duration and as a mark otherwise. It stands close under the picture and over the strip, as production's controls
+/// row did, so the picture keeps its height.
 pub(crate) fn controls(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which, strip: &StripCtx) {
     // Use the whole bar width, including during the bar's group measurement pass.
-    let compact = ui.available_width() < 600.0;
+    let room = ui.available_width();
+    let mut compact = false;
     let mut slot = None;
     Bar::new(tl!("Monitor controls"), BarKind::Options).under_picture().show_middle_drops(ui, |ui, group| match group {
         BarGroup::Start => {
@@ -300,8 +328,8 @@ pub(crate) fn controls(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which, 
             if which == Which::Program {
                 // Keep the row the same size through Play, drops and Stop. Reflowing the
                 // bar on Stop costs a layout pass while the audio meters are settling.
-                let width = if compact { field.y } else { field.x };
-                slot = Some(craft::ui::layout::place_in_flow(ui, egui::vec2(width, field.y)));
+                compact = !status_fits(ui, room, field.x, strip);
+                slot = Some(craft::ui::layout::place_in_flow(ui, egui::vec2(status_width(ui, compact), field.y)));
             }
         }
         BarGroup::Middle => choices(app, ui, which, which == Which::Source),
@@ -310,6 +338,11 @@ pub(crate) fn controls(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which, 
     if let Some(rect) = slot
         && app.program_playing()
     {
-        playback_status(compact, app.playback.meter.counts().1 > 0).show_at(ui, rect);
+        let dropped = app.playback.meter.counts().1 > 0;
+        let badge = playback_status(compact, dropped).show_at(ui, rect);
+        if compact {
+            // the mark is all it draws; the accessible name is the status
+            ui.ctx().accesskit_node_builder(badge.id, |node| node.set_label(status_label(dropped).0.to_owned()));
+        }
     }
 }

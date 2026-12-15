@@ -84,10 +84,7 @@ fn a_playback_hold_shows_the_program_monitor_playing() {
     use egui_kittest::kittest::{By, NodeT as _, Queryable as _};
     use serde_json::json;
     fn badge(d: &Driver) -> bool {
-        d.harness.query_all(By::new()).any(|n| {
-            let node = n.accesskit_node();
-            [node.label(), node.description()].into_iter().flatten().any(|l| l.starts_with("Playing in time") || l.starts_with("Dropping frames"))
-        })
+        d.harness.query_all(By::new()).any(|n| n.accesskit_node().label().is_some_and(|l| l.starts_with("Playing in time") || l.starts_with("Dropping frames")))
     }
     fn play_pressed(d: &Driver) -> bool {
         let play = d.harness.get(By::new().predicate(|n| n.author_id() == Some("program.transport.playback.toggle")));
@@ -125,25 +122,35 @@ fn program_playback_status_stays_below_the_picture() {
             let [_, y, _, h] = d.element("program.picture").unwrap();
             let [x, _, w, _] = d.element("panel.Program").unwrap();
             let [left, top, field_width, height] = d.element("program.timecode").unwrap();
-            let badge = d
-                .harness
-                .query_all(By::new())
-                .find(|n| {
-                    let node = n.accesskit_node();
-                    node.label().is_some_and(|l| l.starts_with(status)) || node.description().as_deref() == Some(status)
-                })
-                .expect(status);
-            if width == 960.0 {
-                assert_eq!(badge.accesskit_node().description().as_deref(), Some(status));
-            } else {
-                assert!(badge.accesskit_node().label().unwrap().starts_with(status));
-            }
+            let badge = d.harness.query_all(By::new()).find(|n| n.accesskit_node().label().is_some_and(|l| l.starts_with(status))).expect(status);
             let badge = badge.rect();
             assert!(badge.top() >= y + h, "{status} at {badge:?} covers the picture ending at {}", y + h);
             assert!((top..=top + height).contains(&badge.center().y));
             assert!(badge.left() >= left + field_width && badge.right() <= x + w);
         }
     }
+}
+
+/// The status slot is as wide as the status words need, whatever the time field's width: a short display format
+/// (frames) leaves the slot as wide as the default one does, so the words are not cut.
+#[test]
+fn program_playback_status_slot_does_not_follow_the_time_field() {
+    use crate::support::{Drive as _, Launch as _};
+    use egui_kittest::kittest::{By, NodeT as _, Queryable as _};
+
+    let mut d = Driver::demo();
+    d.frames(3);
+    d.ok("ui.set", json!({"playback": {"hold": true}}));
+    d.harness.set_size(egui::vec2(2200.0, 900.0));
+    d.harness.state_mut().playback.meter.dropped = 1;
+    let mut widths = Vec::new();
+    for display in ["timecode", "frames"] {
+        d.exec("sequence.settings", json!({"videoDisplay": display}));
+        d.frames(3);
+        let badge = d.harness.query_all(By::new()).find(|n| n.accesskit_node().label().is_some_and(|l| l.starts_with("Dropping frames"))).expect(display);
+        widths.push(badge.rect().width());
+    }
+    assert!((widths[0] - widths[1]).abs() < 0.5, "the slot follows the time field: {widths:?}");
 }
 
 /// Control: a device that plays keeps driving the clock (0.1 s of audio per poll).
