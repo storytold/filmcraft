@@ -705,6 +705,10 @@ fn set_poster(s: &mut Session, p: &Value, clear: bool) -> Result<Value> {
     if matches!(it.kind, ItemKind::AdjustmentLayer { .. }) {
         return Err(EngineError::Other("adjustment layers have no poster frame".into()));
     }
+    // only a Clear that names no item clears the Source monitor or Project panel clip's poster
+    if clear && p.get("item").is_some_and(|v| !v.is_u64()) {
+        return Err(bad("clip.clearPosterFrame", "`item` must be an integer item id"));
+    }
     // a subclip's frames are those of the media its chain of subclips ends in
     let snapped = s.project.item_rate(item).snap(t);
     s.edit(if clear { "Clear Poster Frame" } else { "Set Poster Frame" }, |pr, _| {
@@ -829,13 +833,7 @@ pub fn commands() -> Vec<CommandSpec> {
             export_frame,
         ),
         spec("clip.setPosterFrame", "Set Poster Frame", Some("Cmd+P"), r#"{"item":id?,"time":ticks?}"#, has_poster_target, |s, p| set_poster(s, p, false)),
-        spec("clip.clearPosterFrame", "Clear Poster Frame", Some("Alt+P"), r#"{"item":id?}"#, has_poster_target, |s, p| {
-            // only a call that names no item clears the Source monitor or Project panel clip's poster
-            if p.get("item").is_some_and(|v| !v.is_u64()) {
-                return Err(bad("clip.clearPosterFrame", "`item` must be an integer item id"));
-            }
-            set_poster(s, p, true)
-        }),
+        spec("clip.clearPosterFrame", "Clear Poster Frame", Some("Alt+P"), r#"{"item":id?}"#, has_poster_target, |s, p| set_poster(s, p, true)),
     ];
     v.extend(target_toggles());
     v
