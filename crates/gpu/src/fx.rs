@@ -57,6 +57,7 @@ const OP_BOKEH_BOOST: u32 = 33;
 const OP_BOKEH: u32 = 34;
 const OP_BOKEH_UP: u32 = 35;
 const OP_THREE_WAY: u32 = 36;
+const OP_VIGNETTE_MASK: u32 = 37;
 
 type Target = (wgpu::Texture, wgpu::TextureView);
 
@@ -257,6 +258,15 @@ fn steps(op: &FxOp, w: u32, h: u32) -> Vec<Step> {
         FxOp::Vignette { amount, midpoint, roundness, feather, target } => {
             if amount.abs() >= 1e-5 {
                 out.push(step(OP_VIGNETTE, [0; 4], &[*amount, *midpoint, *roundness, *feather, target[0], target[1], target[2]]));
+            }
+        }
+        FxOp::VignetteMask { center, axes, rotation, roundness, feather, amount, tint } => {
+            if *amount > 0.0 {
+                out.push(step(
+                    OP_VIGNETTE_MASK,
+                    [0; 4],
+                    &[center[0], center[1], axes[0], axes[1], rotation[0], rotation[1], *roundness, *feather, tint[0], tint[1], tint[2], *amount],
+                ));
             }
         }
         FxOp::VideoLimiter { max, comp, axis, warn, warning_color } => {

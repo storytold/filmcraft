@@ -96,6 +96,9 @@ impl EffectDef {
         if self.id == "convolution_reverb" {
             params.insert(REFERENCE_STEREO.to_string(), Param::new(ParamValue::Bool(true)));
         }
+        if self.id == "vignette" && self.param("width").is_some() {
+            params.insert(REFERENCE_VIGNETTE.to_string(), Param::new(ParamValue::Bool(true)));
+        }
         EffectInstance {
             effect: self.id.to_string(),
             enabled: true,
@@ -124,6 +127,10 @@ pub const REFERENCE_SIGN: &str = "reference_sign";
 /// it keeps the mono sum, so opening a saved project never changes its sound. Like
 /// [`REFERENCE_SIGN`] it is not a declared parameter and no command can set, keyframe or reset it.
 pub const REFERENCE_STEREO: &str = "reference_stereo";
+
+/// New standalone Vignettes use a mask with independent axes. Saved instances without this
+/// flag keep their original circular falloff and parameter definitions, including on Reset.
+pub const REFERENCE_VIGNETTE: &str = "reference_vignette";
 
 /// The parameters whose sign [`REFERENCE_SIGN`] turns round, for the effects that carry it:
 /// VR Projection's Pan (#6340) and 3D Rotate's X and Y Rotation (#6331). Empty for every other
@@ -232,6 +239,9 @@ pub fn unpack_steps(s: &str) -> Option<Vec<[f32; 4]>> {
 
 impl EffectInstance {
     pub fn def(&self) -> Option<&'static EffectDef> {
+        if self.effect == "vignette" && !self.param(REFERENCE_VIGNETTE).and_then(|p| p.value.as_bool()).unwrap_or(false) {
+            return Some(vfx::saved_vignette());
+        }
         find_effect(&self.effect)
     }
     pub fn param(&self, id: &str) -> Option<&Param> {
@@ -1108,7 +1118,7 @@ mod tests {
             // every declared parameter, and nothing else but the hidden reference flags
             assert!(e.params.iter().all(|p| inst.params.contains_key(p.id)), "{}", e.id);
             let extra: Vec<&String> = inst.params.keys().filter(|k| e.param(k).is_none()).collect();
-            assert!(extra.iter().all(|k| [REFERENCE_SIGN, REFERENCE_STEREO].contains(&k.as_str())), "{}: {extra:?}", e.id);
+            assert!(extra.iter().all(|k| [REFERENCE_SIGN, REFERENCE_STEREO, REFERENCE_VIGNETTE].contains(&k.as_str())), "{}: {extra:?}", e.id);
         }
         assert!(effect_defs().len() > 90);
         assert_eq!(find_effect_by_name("Gaussian Blur").unwrap().id, "gaussian_blur");

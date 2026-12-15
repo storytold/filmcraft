@@ -65,6 +65,24 @@ const LIGHT_GROUPS: [&str; 5] = ["Light 1", "Light 2", "Light 3", "Light 4", "Li
 fn pct(id: &'static str, label: &'static str, def: f64) -> ParamDef {
     f(id, label, def, 0.0, 100.0, "%")
 }
+
+pub(super) fn saved_vignette() -> &'static EffectDef {
+    static DEF: std::sync::OnceLock<EffectDef> = std::sync::OnceLock::new();
+    DEF.get_or_init(|| {
+        video(
+            "vignette",
+            "Vignette",
+            COLOR_CORR,
+            vec![
+                fs("amount", "Amount", -50.0, (-100.0, 100.0), (-100.0, 100.0), "", 1),
+                pct("midpoint", "Midpoint", 50.0),
+                fs("roundness", "Roundness", 0.0, (-100.0, 100.0), (-100.0, 100.0), "", 1),
+                pct("feather", "Feather", 50.0),
+                col("color", "Color", [0.0, 0.0, 0.0, 1.0]),
+            ],
+        )
+    })
+}
 fn px(id: &'static str, label: &'static str, def: f64, max: f64, soft: f64) -> ParamDef {
     fs(id, label, def, (0.0, max), (0.0, soft), "", 1)
 }
@@ -345,9 +363,13 @@ pub(super) fn defs() -> Vec<EffectDef> {
             "Vignette",
             COLOR_CORR,
             vec![
-                fs("amount", "Amount", -50.0, (-100.0, 100.0), (-100.0, 100.0), "", 1),
-                pct("midpoint", "Midpoint", 50.0),
-                fs("roundness", "Roundness", 0.0, (-100.0, 100.0), (-100.0, 100.0), "", 1),
+                pct("amount", "Amount", 100.0),
+                pct("width", "Width", 80.0),
+                pct("height", "Height", 80.0),
+                f("scale", "Scale", 100.0, 0.0, 200.0, "%"),
+                ang("angle", "Angle", 0.0),
+                pt("center", "Center", f64::NAN, f64::NAN),
+                pct("roundness", "Roundness", 100.0),
                 pct("feather", "Feather", 50.0),
                 col("color", "Color", [0.0, 0.0, 0.0, 1.0]),
             ],

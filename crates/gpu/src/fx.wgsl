@@ -55,6 +55,7 @@ const OP_BOKEH_BOOST: u32 = 33u;
 const OP_BOKEH: u32 = 34u;
 const OP_BOKEH_UP: u32 = 35u;
 const OP_THREE_WAY: u32 = 36u;
+const OP_VIGNETTE_MASK: u32 = 37u;
 
 fn size() -> vec2<i32> {
     return vec2<i32>(i32(u.i0.y), i32(u.i0.z));
@@ -798,6 +799,31 @@ fn pixel(op: u32, p: vec2<i32>) -> vec4<f32> {
             let ec = enc(c);
             let res = dec(ec + (tgt - ec) * (edge * abs(amt)));
             return vec4(res * a, a);
+        }
+        case OP_VIGNETTE_MASK: {
+            let o = ld(p);
+            if o.a <= 1e-6 {
+                return o;
+            }
+            let d = pc - u.p0.xy;
+            let cs = u.p1.xy;
+            let roundness = u.p1.z;
+            let rotated = vec2(dot(d, cs), dot(d, vec2(-cs.y, cs.x)));
+            let q = max(abs(rotated) / u.p0.zw - (1.0 - roundness), vec2(0.0));
+            let distance = length(q);
+            if distance <= roundness {
+                return o;
+            }
+            let outside = (1.0 - roundness / distance) * length(u.p0.zw * q);
+            let edge = smoothstep_fx(0.0, u.p1.w, outside) * u.p2.w;
+            let gain = powf(1.0 - edge, 0.45);
+            let c = o.rgb / o.a;
+            let shade = vec3(
+                srgb_to_linear1(linear_to_srgb1(c.r) * gain),
+                srgb_to_linear1(linear_to_srgb1(c.g) * gain),
+                srgb_to_linear1(linear_to_srgb1(c.b) * gain),
+            );
+            return vec4((shade + u.p2.xyz * edge) * o.a, o.a);
         }
         case OP_VIDEO_LIMITER: {
             let o = ld(p);

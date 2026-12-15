@@ -9,7 +9,7 @@
 //! op to the GPU when [`FxOp::gpu_ok`] says the shader covers it (finite numbers, no minifying
 //! resample), otherwise the clip is rendered on the CPU as before.
 
-use filmcraft_color::{hsl_to_rgb, linear_to_srgb, luma709, rgb_to_hsl};
+use filmcraft_color::{hsl_to_rgb, linear_to_srgb, luma709, rgb_to_hsl, srgb_to_linear};
 use filmcraft_geom::Affine;
 use filmcraft_project::EffectInstance;
 use rayon::prelude::*;
@@ -189,6 +189,15 @@ pub enum FxOp {
         roundness: f32,
         feather: f32,
         target: [f32; 3],
+    },
+    VignetteMask {
+        center: [f32; 2],
+        axes: [f32; 2],
+        rotation: [f32; 2],
+        roundness: f32,
+        feather: f32,
+        amount: f32,
+        tint: [f32; 3],
     },
     VideoLimiter {
         max: f32,
@@ -545,6 +554,21 @@ impl FxOp {
                 use crate::vfx::{bv, fv};
                 FxOp::AlphaAdjust { opacity: fv(e, "opacity", cx) / 100.0, ignore: bv(e, "ignore"), invert: bv(e, "invert"), mask_only: bv(e, "mask_only") }
             }
+            "vignette" if b(e, filmcraft_project::effect::REFERENCE_VIGNETTE) => {
+                let center = point(e, "center", cx, &Image { w, h, px: Vec::new() });
+                let scale = f(e, "scale", cx).clamp(0.0, 200.0) / 100.0;
+                let axis = |id| (f(e, id, cx).clamp(0.0, 100.0) / 100.0 * scale * w as f32 * 0.5).clamp(0.001, f32::MAX);
+                let (sin, cos) = f(e, "angle", cx).to_radians().sin_cos();
+                FxOp::VignetteMask {
+                    center: [center.x as f32, center.y as f32],
+                    axes: [axis("width"), axis("height")],
+                    rotation: [cos, sin],
+                    roundness: f(e, "roundness", cx).clamp(0.0, 100.0) / 100.0,
+                    feather: f(e, "feather", cx).clamp(0.0, 100.0) / 100.0 * w as f32 * 0.52,
+                    amount: f(e, "amount", cx).clamp(0.0, 100.0) / 100.0,
+                    tint: crate::vfx::lin(crate::vfx::cv(e, "color", cx)),
+                }
+            }
             "vignette" => {
                 use crate::vfx::{cv, fv};
                 let amt = fv(e, "amount", cx) / 100.0;
@@ -705,6 +729,9 @@ impl FxOp {
             FxOp::ColorReplace { sim, target, replace, replace_hsl, .. } => sim.is_finite() && fin(target) && fin(replace) && fin(replace_hsl),
             FxOp::AlphaAdjust { opacity, .. } => opacity.is_finite(),
             FxOp::Vignette { amount, midpoint, roundness, feather, target } => fin(&[*amount, *midpoint, *roundness, *feather]) && fin(target),
+            FxOp::VignetteMask { center, axes, rotation, roundness, feather, amount, tint } => {
+                fin(center) && fin(axes) && fin(rotation) && fin(&[*roundness, *feather, *amount]) && fin(tint)
+            }
             FxOp::VideoLimiter { max, comp, axis, warning_color, .. } => *axis <= 3 && max.is_finite() && comp.is_finite() && fin(warning_color),
             FxOp::Lumetri { gains, exposure, contrast, hl, sh, wh, bl, sat, faded, vib, st, ht, va, vmid, vround, vfeather, aspect, gpu_capable, .. } => {
                 *gpu_capable
@@ -1026,6 +1053,31 @@ impl FxOp {
                     let d = (nx.abs().powf(p) + ny.abs().powf(p)).powf(1.0 / p) / 2f32.powf(1.0 / p);
                     let edge = crate::vfx::smoothstep(mid - feather * 0.5, mid + feather * 0.5, d);
                     dec(crate::vfx::lerp3(enc(c), target, edge * amt.abs()))
+                });
+            }
+            FxOp::VignetteMask { center, axes, rotation, roundness, feather, amount, tint } => {
+                if *amount <= 0.0 || !self.gpu_ok() {
+                    return;
+                }
+                let [ax, ay] = *axes;
+                let [cos, sin] = *rotation;
+                let inset = 1.0 - roundness;
+                img.map_rgb(|c, x, y| {
+                    let dx = x as f32 + 0.5 - center[0];
+                    let dy = y as f32 + 0.5 - center[1];
+                    let qx = ((cos * dx + sin * dy).abs() / ax - inset).max(0.0);
+                    let qy = ((cos * dy - sin * dx).abs() / ay - inset).max(0.0);
+                    let distance = qx.hypot(qy);
+                    if distance <= *roundness {
+                        return c;
+                    }
+                    // Convert the distance outside the rounded rectangle to working pixels.
+                    // Feather stays equally wide on either axis as the contour moves inwards.
+                    let outside = (1.0 - roundness / distance) * (ax * qx).hypot(ay * qy);
+                    let edge = crate::vfx::smoothstep(0.0, *feather, outside) * amount;
+                    let gain = (1.0 - edge).powf(0.45);
+                    // A black mask scales encoded values. The tint contributes in linear light.
+                    [0, 1, 2].map(|i| srgb_to_linear(linear_to_srgb(c[i]) * gain) + tint[i] * edge)
                 });
             }
             FxOp::VideoLimiter { max, comp, axis, warn, warning_color } => {

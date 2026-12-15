@@ -39,7 +39,11 @@ fn cx(t: Tick, px_scale: f32) -> FxCtx<'static> {
 }
 
 fn effect(id: &str, params: &[(&str, ParamValue)]) -> EffectInstance {
-    let mut e = find_effect(id).unwrap_or_else(|| panic!("{id}")).instance();
+    let mut e = find_effect(if id == "saved_vignette" { "vignette" } else { id }).unwrap_or_else(|| panic!("{id}")).instance();
+    if id == "saved_vignette" {
+        e.params.remove(filmcraft_project::effect::REFERENCE_VIGNETTE);
+        e = e.def().unwrap().instance();
+    }
     for (k, v) in params {
         e.params.get_mut(*k).unwrap_or_else(|| panic!("{id}.{k}")).value = v.clone();
     }
@@ -253,13 +257,25 @@ fn cases() -> Vec<(&'static str, Vec<(&'static str, ParamValue)>, bool)> {
         ("alpha_adjust", vec![("ignore", ParamValue::Bool(true)), ("invert", ParamValue::Bool(true))], false),
         ("alpha_adjust", vec![("invert", ParamValue::Bool(true)), ("mask_only", ParamValue::Bool(true)), ("opacity", fl(150.0))], false),
         ("vignette", vec![], false),
-        ("vignette", vec![("amount", fl(-100.0)), ("midpoint", fl(50.0)), ("roundness", fl(0.0)), ("feather", fl(50.0))], false),
+        ("saved_vignette", vec![("amount", fl(-100.0)), ("midpoint", fl(50.0)), ("roundness", fl(0.0)), ("feather", fl(50.0))], false),
         (
-            "vignette",
+            "saved_vignette",
             vec![("amount", fl(-30.0)), ("midpoint", fl(20.0)), ("roundness", fl(-100.0)), ("feather", fl(0.0)), ("color", col(0.1, 0.4, 0.7))],
             false,
         ),
-        ("vignette", vec![("amount", fl(40.0)), ("midpoint", fl(90.0)), ("roundness", fl(100.0)), ("feather", fl(100.0))], false),
+        ("saved_vignette", vec![("amount", fl(40.0)), ("midpoint", fl(90.0)), ("roundness", fl(100.0)), ("feather", fl(100.0))], false),
+        (
+            "vignette",
+            vec![
+                ("width", fl(55.0)),
+                ("angle", fl(45.0)),
+                ("center", pt(20.0, 15.0)),
+                ("roundness", fl(50.0)),
+                ("amount", fl(65.0)),
+                ("color", col(0.8, 0.2, 0.5)),
+            ],
+            false,
+        ),
         ("video_limiter", vec![], false),
         ("video_limiter", vec![("axis", ch(0)), ("clip_level", ch(0)), ("compression", ch(0))], false),
         ("video_limiter", vec![("axis", ch(1)), ("clip_level", ch(9)), ("compression", ch(4))], false),
@@ -638,7 +654,8 @@ fn hostile_parameters_are_bounded() {
         effect("transform", &[("scale_height", fl(20.0))]),
         effect("crop", &[("left", fl(-300.0)), ("zoom", ParamValue::Bool(true))]),
         effect("vignette", &[("amount", fl(f64::NAN))]),
-        effect("vignette", &[("midpoint", fl(f64::INFINITY))]),
+        effect("saved_vignette", &[("midpoint", fl(f64::INFINITY))]),
+        effect("vignette", &[("center", pt(f64::INFINITY, 0.0))]),
         effect("vignette", &[("roundness", fl(f64::NAN))]),
         effect("vignette", &[("feather", fl(f64::NAN))]),
         effect("video_limiter", &[("clip_level", fl(f64::NAN))]),

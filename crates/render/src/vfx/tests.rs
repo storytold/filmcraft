@@ -368,6 +368,46 @@ fn video_limiter_clips_super_whites() {
 }
 
 #[test]
+fn vignette_new_profile_keeps_vertical_edge_centres_clear() {
+    let img = solid(160, 90, [0.6; 3]);
+    let mut effect = inst("vignette");
+    let base = img.get(80, 45)[0];
+    let vignette = |e: &EffectInstance| run("vignette", e, &img, &cx());
+    let default = vignette(&effect);
+    assert!(close(default.get(80, 0)[0], base, 1e-6) && close(default.get(80, 89)[0], base, 1e-6));
+    let side = default.get(158, 45)[0];
+    assert!(side < base && default.get(158, 0)[0] < side, "the sides and then the corners darken");
+
+    setf(&mut effect, "width", 55.0);
+    let narrow = vignette(&effect);
+    assert!(narrow.get(158, 45)[0] < side, "narrower width darkens the same side pixel more");
+    assert!(close(narrow.get(80, 0)[0], base, 1e-6), "width leaves the vertical axis alone");
+
+    setf(&mut effect, "feather", 0.0);
+    setf(&mut effect, "width", 80.0);
+    let circle = vignette(&effect);
+    setf(&mut effect, "roundness", 0.0);
+    let box_mask = vignette(&effect);
+    assert!(close(box_mask.get(137, 8)[0], base, 1e-6) && circle.get(137, 8)[0] < 1e-6, "roundness reaches the diagonals");
+    setf(&mut effect, "width", 55.0);
+    setf(&mut effect, "roundness", 100.0);
+    let narrow = vignette(&effect);
+    setf(&mut effect, "angle", 45.0);
+    let rotated = vignette(&effect);
+    assert!(narrow.get(130, 45)[0] < 1e-6 && close(rotated.get(130, 45)[0], base, 1e-6), "the short axis rotates about the centre");
+
+    effect.params.remove(filmcraft_project::effect::REFERENCE_VIGNETTE);
+    effect.params.remove("amount");
+    effect.params.remove("roundness");
+    effect.params.remove("feather");
+    assert!(effect.def().is_some_and(|d| d.param("midpoint").is_some() && d.param("width").is_none()));
+    let saved = vignette(&effect);
+    let restored = effect.def().unwrap().instance();
+    assert!(max_diff(&saved, &vignette(&restored)) < 1e-6, "omitted fields in a saved Vignette keep the old falloff");
+    assert!(saved.get(80, 0)[0] < base, "the saved model still darkens the vertical edge centres");
+}
+
+#[test]
 fn vignette_darkens_corners_only() {
     let img = solid(64, 36, [0.6, 0.6, 0.6]);
     let o = run("vignette", &inst("vignette"), &img, &cx());
