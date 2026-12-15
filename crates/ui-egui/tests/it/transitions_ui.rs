@@ -303,6 +303,32 @@ fn radial_blur_keeps_the_saved_angle_and_inactive_variation() {
 }
 
 #[test]
+fn ray_switching_styles_keeps_the_original_length_and_resets_only_feather() {
+    let (mut d, id) = transition_without_param("Ray", "style");
+    d.exec("sequence.setTransition", json!({"transition":id,"params":{"length":62}}));
+    d.click(&format!("timeline.transition.{id}"));
+    let length = "effectControls.transition.param.length";
+    let wipe = "effectControls.transition.param.ray_length";
+    assert!(d.find(length).is_some());
+    assert!(d.find(wipe).is_none());
+    d.click("effectControls.transition.param.style");
+    d.click("effectControls.transition.param.style.option.1");
+    assert!(d.find(length).is_none());
+    assert!(d.find(wipe).is_some());
+    d.exec("sequence.setTransition", json!({"transition":id,"params":{"ray_length":0,"wipe_feather":70,"reverse_direction":true}}));
+    d.click("effectControls.transition.param.wipe_feather.reset");
+    let tr = d.transition(id).unwrap();
+    assert_eq!(tr["params"]["wipe_feather"], json!({"Float":20.0}));
+    assert_eq!(tr["params"]["ray_length"], json!({"Float":0.0}));
+    assert_eq!(tr["params"]["reverse_direction"], json!({"Bool":true}));
+    d.exec("edit.undo", json!({}));
+    assert_eq!(d.transition(id).unwrap()["params"]["wipe_feather"], json!({"Float":70.0}));
+    d.click("effectControls.transition.param.style");
+    d.click("effectControls.transition.param.style.option.0");
+    assert_eq!(d.transition(id).unwrap()["params"]["length"], json!({"Float":62.0}));
+}
+
+#[test]
 fn phosphor_saved_decay_survives_luma_selection_and_feather_reset() {
     let (mut d, id) = transition_without_param("Phosphor", "style");
     d.exec("sequence.setTransition", json!({"transition":id,"params":{"decay":73}}));

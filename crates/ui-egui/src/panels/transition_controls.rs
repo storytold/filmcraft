@@ -220,6 +220,12 @@ fn fields(app: &mut FilmcraftApp, ui: &mut egui::Ui, id: TransitionId, key: &'st
             let inactive = x.effect.effect == "radial_blur"
                 && pd.id == "variation"
                 && !x.effect.param("slices").and_then(|p| p.value.as_f64()).is_some_and(|v| v.round() > 0.0);
+            if x.effect.effect == "ray" && !matches!(pd.id, "style" | "center") {
+                let wipe = matches!(x.effect.param("style").map(|p| &p.value), Some(Choice(1)));
+                if wipe == matches!(pd.id, "amount" | "length") {
+                    continue;
+                }
+            }
             if x.effect.effect == "phosphor" && pd.id != "style" {
                 let luma = matches!(x.effect.param("style").map(|p| &p.value), Some(Choice(1)));
                 if luma == matches!(pd.id, "color" | "decay") {
@@ -250,6 +256,7 @@ fn fields(app: &mut FilmcraftApp, ui: &mut egui::Ui, id: TransitionId, key: &'st
                         | ("glow", "intensity" | "highlights")
                         | ("light_leak", "spot_amount" | "spot_feather" | "light_duration" | "dissolve_duration")
                         | ("radial_blur", "blur_amount" | "turn_direction" | "slices" | "variation" | "dissolve_duration" | "exposure")
+                        | ("ray", "ray_length" | "softness" | "angle" | "wipe_feather" | "colorize" | "exposure")
                         | ("phosphor", "softness" | "feather" | "colorize")
                         | ("light_sweep", "sweep_width" | "wipe_feather" | "intensity")
                         | ("lens_blur", "edges" | "roundness" | "rotation" | "fringe" | "gain")

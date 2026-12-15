@@ -248,8 +248,8 @@ impl EffectInstance {
             ("glow", "glow_style") => &ParamValue::Choice(0),
             ("glow", "intensity") => &ParamValue::Float(80.0),
             ("glow", "dissolve_duration") => &ParamValue::Float(40.0),
-            // Only new radial transitions use independent turn, blur and light controls.
-            ("radial_blur", "style") => &ParamValue::Choice(0),
+            // Keep stored Blur Angle edits and the original Ray full-frame blend.
+            ("radial_blur" | "ray", "style") => &ParamValue::Choice(0),
             // Phosphor originally dissolved the whole picture with a decaying afterglow.
             ("phosphor", "style") => &ParamValue::Choice(0),
             // Light Sweep previously stored width in pixels and coupled it to the blend.

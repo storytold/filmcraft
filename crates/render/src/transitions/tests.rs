@@ -536,6 +536,47 @@ fn light_sweep_without_style_keeps_the_pixel_width_and_minimum_beam() {
 }
 
 #[test]
+fn ray_wipe_keeps_the_reveal_at_zero_length() {
+    let a = paint(W, H, |_, _| [1., 0., 0., 1.]);
+    let b = paint(W, H, |_, _| [0., 0., 1., 1.]);
+    let mut e = filmcraft_project::find_effect("ray").unwrap().instance();
+    for key in ["ray_length", "wipe_feather", "angle"] {
+        e.param_mut(key).unwrap().value = ParamValue::Float(0.);
+    }
+    for reverse in [false, true] {
+        e.param_mut("reverse_direction").unwrap().value = ParamValue::Bool(reverse);
+        for angle in [0., 45.] {
+            e.param_mut("angle").unwrap().value = ParamValue::Float(angle);
+            let f = apply(&e, &a, &b, 0.5);
+            for (x, y, incoming) in [(2, 3, angle == 45.), (W - 3, 3, false), (2, H - 4, true), (W - 3, H - 4, angle == 0.)] {
+                assert_eq!(f.get(x, y), if incoming ^ reverse { b.get(x, y) } else { a.get(x, y) });
+            }
+        }
+    }
+    e.param_mut("wipe_feather").unwrap().value = ParamValue::Float(50.);
+    let mid = apply(&e, &a, &b, 0.5).get(W / 2, H / 2);
+    assert!(mid[0] > 0.4 && mid[2] > 0.4 && mid[1] == 0.);
+}
+
+#[test]
+fn ray_edge_limits_spill_and_missing_style_retains_the_original_mix() {
+    let mut e = filmcraft_project::find_effect("ray").unwrap().instance();
+    let mark = paint(W, H, |x, y| if (x - 44.).abs() < 4. && (y - 24.).abs() < 4. { [1.; 4] } else { [0., 0., 0., 1.] });
+    let sun = apply(&e, &mark, &mark, 0.5);
+    e.param_mut("ray_type").unwrap().value = ParamValue::Choice(1);
+    let edge = apply(&e, &mark, &mark, 0.5);
+    assert!(sun.get(35, 19)[0] > edge.get(35, 19)[0] + 0.01);
+    let (a, b) = (frame_a(), frame_b());
+    e.param_mut("style").unwrap().value = ParamValue::Choice(0);
+    e.param_mut("length").unwrap().value = ParamValue::Float(12.);
+    let mut saved = e.clone();
+    saved.params.retain(|k, _| matches!(k.as_str(), "center" | "amount" | "length"));
+    for p in [0.25, 0.5, 0.75] {
+        assert_eq!(apply(&saved, &a, &b, p).px, apply(&e, &a, &b, p).px);
+    }
+}
+
+#[test]
 fn radial_blur_turns_each_picture_independently_of_blur_and_exposure() {
     let mut e = filmcraft_project::find_effect("radial_blur").unwrap().instance();
     let a = paint(W, H, |x, y| if (x - 98.).abs() < 4. && (y - 36.).abs() < 4. { [1., 0., 0., 1.] } else { [0., 0., 0., 1.] });
@@ -810,6 +851,9 @@ fn every_parameter_changes_the_picture() {
                 } else if pd.id == "variation" {
                     base.param_mut("slices").unwrap().value = ParamValue::Float(9.);
                 }
+            }
+            if d.id == "ray" && matches!(pd.id, "amount" | "length") {
+                base.param_mut("style").unwrap().value = ParamValue::Choice(0);
             }
             if d.id == "phosphor" && matches!(pd.id, "color" | "decay") {
                 base.param_mut("style").unwrap().value = ParamValue::Choice(0);

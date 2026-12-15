@@ -112,6 +112,55 @@ fn phosphor(t: &Tx) -> Image {
     mask
 }
 
+/// A directional reveal with optional light. Keep the mask in picture coordinates:
+/// reversing the wipe changes which side is incoming, never the underlying shots.
+fn ray_wipe(t: &Tx, env: f32) -> Image {
+    let (dx, dy) = angle_dir(t.num("angle"));
+    let sign = if t.flag("reverse_direction") { -1. } else { 1. };
+    let short = t.wf.min(t.hf);
+    let feather = short * 0.5 * t.frac("wipe_feather").clamp(0., 1.);
+    let travel = t.wf * dx.abs() + t.hf * dy.abs() + 2. * feather;
+    let distance = |x: f32, y: f32| sign * ((x - 0.5 * t.wf) * dx + (y - 0.5 * t.hf) * dy) - (t.p - 0.5) * travel;
+    let picture = paint(t.w, t.h, |x, y| base(t, x, y, 1. - smoothstep(-feather, feather, distance(x, y))));
+    let length = t.frac("ray_length").clamp(0., 1.);
+    if length == 0. {
+        return picture;
+    }
+
+    // Sun Rays spread local highlights outwards. Edge Rays confine the source
+    // of the light to the moving seam, even on a uniform image.
+    let sun = t.choice("ray_type") == 0;
+    let radius = (short * (0.01 + t.frac("softness").clamp(0., 1.) * 0.25)).max(1.);
+    let tint = t.frac("colorize").clamp(0., 1.);
+    let bright = paint(t.w, t.h, |x, y| {
+        let c = picture.get(x as usize, y as usize);
+        let seam = 1. - smoothstep(0., radius, distance(x, y).abs());
+        let highlight = if sun { (perceptual_luma(c) - 0.55).max(0.) } else { 0. };
+        let source = (seam + highlight).min(1.) * c[3];
+        // Let the dominant picture colour the light, with a warm core.
+        let rgb = mix(c, [1., 0.72, 0.38, 1.], tint);
+        [rgb[0] * source, rgb[1] * source, rgb[2] * source, source]
+    });
+    let (cx, cy) = t.center();
+    let gain = length * env * (2. * t.frac("exposure").clamp(0., 1.)).exp2();
+    let blend = t.choice("blend_mode");
+    paint(t.w, t.h, |x, y| {
+        let mut c = picture.get(x as usize, y as usize);
+        let light = zoom_blur(&bright, x, y, cx, cy, length, 24);
+        for i in 0..3 {
+            let v = light[i] * gain;
+            c[i] = match blend {
+                1 => c[i] + v,
+                2 => c[i].max(v),
+                // Screen above black, preserving HDR highlights.
+                _ => c[i] + (1. - c[i]).max(0.) * v.min(1.),
+            };
+        }
+        c[3] = c[3].max((light[3] * gain).min(1.));
+        c
+    })
+}
+
 fn light_sweep(t: &Tx) -> Image {
     let (dx, dy) = angle_dir(t.num("angle"));
     let sign = if t.flag("reverse_direction") { -1.0 } else { 1.0 };
@@ -424,6 +473,7 @@ pub(super) fn apply(id: &str, t: &Tx) -> Option<Image> {
             let b = (k > 0.0).then(|| spun(t.b, rb));
             mix_frames(t.w, t.h, a, b, k)
         }
+        "ray" if t.num("style") == 1.0 => ray_wipe(t, env),
         "ray" => {
             let (cx, cy) = t.center();
             let amt = t.frac("amount");
