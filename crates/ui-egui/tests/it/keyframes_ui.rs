@@ -101,6 +101,114 @@ impl Driver {
     }
 }
 
+#[test]
+fn legacy_blur_keeps_distinct_typed_strengths_above_3000() {
+    let (mut d, clip) = Driver::demo();
+    let effect = "gaussian_blur_legacy";
+    let field = "effectControls.gaussian_blur_legacy.blurriness";
+    d.exec("effects.apply", json!({"clips": [clip.id], "effect": effect}));
+    let start = d.seek(0.0);
+    d.exec("effects.toggleAnimation", json!({"clip": clip.id, "effect": effect, "param": "blurriness", "time": start}));
+    for (time, value) in [(start, 25), (d.seek(2.0), 100)] {
+        d.exec("effects.setParam", json!({"clip": clip.id, "effect": effect, "param": "blurriness", "time": time, "value": value}));
+    }
+    d.reveal(field);
+    let check = |d: &Driver, expected| {
+        let p = d.parameter(&clip, effect, "blurriness");
+        assert_eq!(p.keyframes.len(), 2);
+        assert_eq!(p.keyframes[0].value.as_f64(), Some(25.0));
+        assert_eq!(p.keyframes[1].value.as_f64(), Some(expected));
+    };
+    check(&d, 100.0);
+    for (text, expected) in [("3001", 3001.0), ("9999", 9999.0), ("-1", 0.0)] {
+        d.click(field);
+        d.ok("ui.key", json!({"key": "A", "ctrl": true}));
+        d.frames(2);
+        d.ok("ui.type", json!({"text": text}));
+        d.frames(2);
+        d.ok("ui.key", json!({"key": "Enter"}));
+        d.frames(3);
+        check(&d, expected);
+    }
+    for expected in [9999.0, 3001.0, 100.0] {
+        d.exec("edit.undo", json!({}));
+        check(&d, expected);
+    }
+    for expected in [3001.0, 9999.0, 0.0] {
+        d.exec("edit.redo", json!({}));
+        check(&d, expected);
+    }
+}
+
+/// Cycle length stays visible while inactive. Its field and keys become editable together.
+#[test]
+fn cycle_length_follows_cycle_evolution_without_losing_keys() {
+    let (mut d, clip) = Driver::demo();
+    let effect = "turbulent_displace";
+    let cycle = "effectControls.turbulent_displace.cycle";
+    let length = "effectControls.turbulent_displace.cycle_revs";
+    let stopwatch = "effectControls.turbulent_displace.cycle_revs.stopwatch";
+    d.exec("effects.apply", json!({"clips": [clip.id], "effect": effect}));
+    d.reveal(length);
+    let edit = |d: &mut Driver| {
+        d.click(length);
+        d.ok("ui.key", json!({"key": "A", "ctrl": true}));
+        d.frames(2);
+        d.ok("ui.type", json!({"text": "3"}));
+        d.frames(2);
+        d.ok("ui.key", json!({"key": "Enter"}));
+        d.frames(3);
+        d.click(stopwatch);
+    };
+    let state = |d: &Driver| {
+        let p = d.parameter(&clip, effect, "cycle_revs");
+        (p.value.as_f64(), p.keyframes.len())
+    };
+
+    let start = d.undo_len();
+    edit(&mut d);
+    assert_eq!(state(&d), (Some(1.0), 0));
+    assert_eq!(d.undo_len(), start);
+
+    d.click(cycle);
+    edit(&mut d);
+    assert_eq!(state(&d), (Some(3.0), 1));
+    d.click("effectControls.turbulent_displace.cycle.reset");
+    let after_reset = d.undo_len();
+    d.click("effectControls.turbulent_displace.cycle_revs.reset");
+    d.click(stopwatch);
+    assert_eq!(state(&d), (Some(3.0), 1));
+    assert_eq!(d.undo_len(), after_reset);
+
+    d.ok("ui.key", json!({"key": "Z", "ctrl": true}));
+    d.frames(3);
+    assert_eq!(d.parameter(&clip, effect, "cycle").value.as_bool(), Some(true));
+    assert_eq!(state(&d), (Some(3.0), 1));
+    d.exec("edit.redo", json!({}));
+    d.frames(3);
+    assert_eq!(d.parameter(&clip, effect, "cycle").value.as_bool(), Some(false));
+    assert_eq!(state(&d), (Some(3.0), 1));
+
+    // Even when the only keys are inactive, Select All must not spread to the Timeline.
+    d.exec("timeline.select", json!({"clips": [clip.id]}));
+    d.frames(3);
+    let clips = d.ok("ui.inspect", json!({}))["selection"].clone();
+    let select_all = |d: &mut Driver| {
+        d.ok("ui.set", json!({"focused": "EffectControls"}));
+        d.ok("ui.key", json!({"key": "Cmd+A"}));
+        d.frames(3);
+    };
+    select_all(&mut d);
+    assert_eq!(d.ok("ui.inspect", json!({}))["selection"], clips);
+    assert!(d.harness.state().ui.keyframe_selection.is_empty());
+
+    d.exec("effects.addKeyframe", json!({"clip": clip.id, "effect": effect, "param": "seed"}));
+    select_all(&mut d);
+    let selected = &d.harness.state().ui.keyframe_selection;
+    assert_eq!(selected.len(), 1);
+    assert_eq!(selected[0].param, "seed");
+}
+
 struct Clip {
     id: u64,
 }
@@ -159,6 +267,33 @@ fn select_all_in_effect_controls_selects_its_keyframes_not_the_clips() {
     d.ok("ui.key", json!({"key": "Cmd+A"}));
     d.frames(2);
     assert!(d.ok("ui.inspect", json!({}))["selection"].as_array().map_or(0, Vec::len) > clips.as_array().map_or(0, Vec::len));
+}
+
+/// #5979: the forward Delete key is also Project ▸ Clear, application-wide. In 0.21.1, Delete with
+/// Effect Controls focused ran that Clear, removing the sequence still selected in the Project panel
+/// instead of the keyframes. Delete and Backspace in Effect Controls leave the Project panel's items alone.
+#[test]
+fn delete_in_effect_controls_keeps_the_sequence_selected_in_project() {
+    let (mut d, clip) = Driver::demo();
+    three_keyframes_first_easing_in(&mut d, &clip);
+    let seq = d.harness.state().session.state.active_sequence.unwrap();
+    d.exec("project.select", json!({"items": [seq.0]}));
+    d.ok("ui.set", json!({"focused": "EffectControls"}));
+    d.ok("ui.key", json!({"key": "Cmd+A"}));
+    d.frames(2);
+    assert!(d.harness.state().session.state.project_selection.contains(&seq), "the sequence is still selected in Project");
+    for key in ["Delete", "Backspace"] {
+        d.ok("ui.key", json!({"key": key}));
+        d.frames(2);
+        let s = &d.harness.state().session;
+        assert!(s.project.item(seq).is_some(), "{key} in Effect Controls removed the sequence selected in Project");
+        assert_eq!(s.state.active_sequence, Some(seq), "{key} in Effect Controls closed the open sequence");
+    }
+    // The same key with the Project panel focused is its Clear, so the Delete press above reached the keymap.
+    d.ok("ui.set", json!({"focused": "Project"}));
+    d.ok("ui.key", json!({"key": "Delete"}));
+    d.frames(2);
+    assert!(d.harness.state().session.project.item(seq).is_none(), "Delete in the Project panel clears the selected sequence");
 }
 
 fn lane_keys(d: &mut Driver, clip: &Clip, specs: &[(&str, f64)]) -> Vec<filmcraft_ui_egui::state::KeyframeRef> {

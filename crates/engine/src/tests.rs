@@ -968,6 +968,101 @@ fn every_video_transition_applies_via_command() {
 }
 
 #[test]
+fn flicker_holds_whole_frames_and_blends_independently() {
+    let mut s = demo();
+    let cut = s.active_sequence().unwrap().video_tracks[0].items[2].start;
+    s.execute("playhead.set", json!({"time": cut.0})).unwrap();
+    let r = s.execute("sequence.applyVideoTransition", json!({"effect": "Flicker", "params": {"hold_frames": 2.5, "seed": 17}})).unwrap();
+    let id = r["transition"].as_u64().unwrap();
+    let values = |s: &Session| {
+        let tr = s.active_sequence().unwrap().video_tracks[0].transitions.iter().find(|tr| tr.id.0 == id).unwrap();
+        ["hold_frames", "blend", "seed"].map(|key| tr.effect.f64_at(key, Tick::ZERO))
+    };
+    assert_eq!(values(&s), [3.0, 60.0, 17.0]);
+    for (input, hold) in [(-1.0, 1.0), (5.9, 6.0), (12.0, 10.0)] {
+        s.execute("sequence.setTransition", json!({"transition": id, "params": {"hold_frames": input, "blend": 45.5}})).unwrap();
+        assert_eq!(values(&s), [hold, 45.5, 17.0]);
+    }
+    s.execute("sequence.setTransition", json!({"transition": id, "params": {"blend": 110}})).unwrap();
+    assert_eq!(values(&s), [10.0, 100.0, 17.0]);
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(values(&s), [10.0, 45.5, 17.0]);
+    s.execute("edit.redo", json!({})).unwrap();
+    assert_eq!(values(&s), [10.0, 100.0, 17.0]);
+}
+
+#[test]
+fn legacy_transition_edges_reset_and_undo_without_changing_the_cut() {
+    for (kind, direction) in [("clock_wipe_legacy", "Top Left"), ("push_legacy", "From East")] {
+        let mut s = demo();
+        let cut = s.active_sequence().unwrap().video_tracks[0].items[2].start;
+        s.execute("playhead.set", json!({"time": cut.0})).unwrap();
+        let r = s.execute("sequence.applyVideoTransition", json!({"effect": kind, "frames": 30})).unwrap();
+        let id = r["transition"].as_u64().unwrap();
+        let read = |s: &Session| s.active_sequence().unwrap().video_tracks[0].transitions.iter().find(|t| t.id.0 == id).unwrap().clone();
+        let original = read(&s);
+        let params = json!({"direction": direction, "border_width": 8, "antialias": "Medium"});
+        s.execute("sequence.setTransition", json!({"transition": id, "params": params, "reverse": true})).unwrap();
+        let edited = read(&s);
+        assert_ne!(edited.effect, original.effect);
+        assert_eq!(edited.effect.f64_at("border_width", Tick::ZERO), 8.0);
+        s.execute("sequence.setTransition", json!({"transition": id, "reset": true})).unwrap();
+        let reset = read(&s);
+        assert!(reset.reverse);
+        assert_eq!(reset.effect, original.effect);
+        assert_eq!((reset.start, reset.duration), (original.start, original.duration));
+        s.execute("edit.undo", json!({})).unwrap();
+        assert_eq!(read(&s).effect, edited.effect);
+        s.execute("edit.redo", json!({})).unwrap();
+        assert_eq!(read(&s).effect, original.effect);
+    }
+}
+
+#[test]
+fn transition_seed_is_integral_on_apply_and_edit_without_rounding_amount() {
+    let mut s = demo();
+    let cut = s.active_sequence().unwrap().video_tracks[0].items[2].start;
+    s.execute("playhead.set", json!({"time": cut.0})).unwrap();
+    let r = s.execute("sequence.applyVideoTransition", json!({"effect": "Chaos", "params": {"seed": 9.9, "amount": 17.25}})).unwrap();
+    let id = r["transition"].as_u64().unwrap();
+    let values = |s: &Session| {
+        let tr = s.active_sequence().unwrap().video_tracks[0].transitions.iter().find(|tr| tr.id.0 == id).unwrap();
+        (tr.effect.f64_at("seed", Tick::ZERO), tr.effect.f64_at("amount", Tick::ZERO))
+    };
+    assert_eq!(values(&s), (10.0, 17.25));
+    for (input, expected) in [(8.49, 8.0), (9.5, 10.0), (-1.0, 0.0), (12345.0, 9999.0)] {
+        s.execute("sequence.setTransition", json!({"transition": id, "params": {"seed": input}})).unwrap();
+        assert_eq!(values(&s), (expected, 17.25));
+    }
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(values(&s), (0.0, 17.25));
+    s.execute("edit.redo", json!({})).unwrap();
+    assert_eq!(values(&s), (9999.0, 17.25));
+}
+
+#[test]
+fn legacy_radial_direction_survives_reopen_and_reset_undo() {
+    let mut s = demo();
+    let cut = s.active_sequence().unwrap().video_tracks[0].items[2].start;
+    s.execute("playhead.set", json!({"time": cut.0})).unwrap();
+    let r = s.execute("sequence.applyVideoTransition", json!({"effect": "radial_wipe_legacy", "frames": 30, "reverse": true})).unwrap();
+    let id = r["transition"].as_u64().unwrap();
+    let read = |s: &Session| s.active_sequence().unwrap().video_tracks[0].transitions.iter().find(|t| t.id.0 == id).unwrap().clone();
+    let initial = read(&s);
+    s.execute("sequence.setTransition", json!({"transition": id, "params": {"direction": "Bottom Right"}})).unwrap();
+    let edited = read(&s);
+    assert_ne!(edited.effect, initial.effect);
+    let reopened: filmcraft_project::Transition = serde_json::from_str(&serde_json::to_string(&edited).unwrap()).unwrap();
+    assert_eq!(reopened, edited);
+    s.execute("sequence.setTransition", json!({"transition": id, "reset": true})).unwrap();
+    assert_eq!(read(&s), initial);
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(read(&s), edited);
+    s.execute("edit.redo", json!({})).unwrap();
+    assert_eq!(read(&s), initial);
+}
+
+#[test]
 fn transition_params_and_reverse_via_commands() {
     let mut s = demo();
     let cut = s.active_sequence().unwrap().video_tracks[0].items[2].start;

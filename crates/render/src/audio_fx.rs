@@ -32,9 +32,13 @@ fn f(e: &EffectInstance, id: &str, mt: Tick) -> f32 {
     e.f64_at(id, mt) as f32
 }
 
+// Both gain inserts start at unity. Run the Amplify smoother's 20 ms ramp
+// (audio-dsp/effects/channel.rs) before returning samples from a fresh chain.
+const GAIN_PREROLL_S: f64 = 0.020;
+
 pub(crate) fn mapping(id: &str) -> Option<Mapping> {
     Some(match id {
-        "amplify" => Mapping { dsp: "amplify", preroll: |_, _| 0.0, apply: |d, e, t| ignore(d.set_param("gain", f(e, "gain", t))) },
+        "amplify" => Mapping { dsp: "amplify", preroll: |_, _| GAIN_PREROLL_S, apply: |d, e, t| ignore(d.set_param("gain", f(e, "gain", t))) },
         "dynamics" => Mapping {
             dsp: "compressor",
             preroll: |e, t| (f(e, "release", t) as f64 / 1000.0 * 5.0).clamp(0.05, 3.0),
@@ -50,7 +54,7 @@ pub(crate) fn mapping(id: &str) -> Option<Mapping> {
             preroll: |e, t| (f(e, "release", t) as f64 / 1000.0 * 5.0).clamp(0.05, 2.0),
             apply: |d, e, t| {
                 d.set_param("ceiling", f(e, "max", t));
-                d.set_param("input_gain", f(e, "boost", t).max(0.0));
+                d.set_param("input_gain", f(e, "boost", t));
                 d.set_param("release", f(e, "release", t));
                 set_if_changed(d, "lookahead", f(e, "lookahead", t)); // #905
                 set_if_changed(d, "link", f(e, "link", t));
@@ -155,7 +159,7 @@ pub(crate) fn mapping(id: &str) -> Option<Mapping> {
         },
         "volume_a" => Mapping {
             dsp: "amplify",
-            preroll: |_, _| 0.0,
+            preroll: |_, _| GAIN_PREROLL_S,
             apply: |d, e, t| {
                 let bypass = e.f64_at("bypass", t) >= 0.5;
                 set_if_changed(d, "gain", if bypass { 0.0 } else { f(e, "level", t).clamp(-96.0, 24.0) });
