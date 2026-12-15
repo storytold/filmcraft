@@ -216,10 +216,10 @@ pub struct GuitarSuite {
 
 impl GuitarSuite {
     pub const PARAMS: &'static [ParamSpec] = &[
-        ParamSpec::new("compressor", "Compressor", 0.0, 100.0, 30.0, Unit::Percent),
-        ParamSpec::new("distortion", "Distortion", 0.0, 100.0, 40.0, Unit::Percent),
+        ParamSpec::new("compressor", "Compressor", 0.0, 100.0, 0.0, Unit::Percent),
+        ParamSpec::new("distortion", "Distortion", 0.0, 100.0, 0.0, Unit::Percent),
         ParamSpec::choice("dist_type", "Distortion Type", GS_DIST, 0),
-        ParamSpec::choice("amp", "Amplifier", GS_AMPS, 1),
+        ParamSpec::choice("amp", "Amplifier", GS_AMPS, 0),
         ParamSpec::choice("filter", "Filter", GS_FILTERS, 0),
         ParamSpec::log("filter_freq", "Filter Frequency", 100.0, 10000.0, 2000.0, Unit::Hertz),
         ParamSpec::new("filter_res", "Filter Resonance", 0.0, 100.0, 20.0, Unit::Percent),

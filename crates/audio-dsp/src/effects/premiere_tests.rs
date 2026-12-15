@@ -384,6 +384,17 @@ fn convolution_reverb_impulses() {
 }
 
 #[test]
+fn guitar_suite_starts_with_every_module_off() {
+    // A new instance has Compressor 0 %, Distortion 0 % and Amplifier None (#6467): it renders
+    // exactly what those settings render, whatever the level of the input.
+    let l = noise(3, 24000, 0.5);
+    let r = noise(4, 24000, 0.5);
+    let mut fresh = fx("guitar_suite", &[]);
+    let mut off = fx("guitar_suite", &[("compressor", 0.0), ("distortion", 0.0), ("amp", 0.0), ("filter", 0.0)]);
+    assert!(run(fresh.as_mut(), &l, &r) == run(off.as_mut(), &l, &r), "defaults leave a module on");
+}
+
+#[test]
 fn surround_reverb_tail_decays() {
     let mut e = fx("surround_reverb", &[("decay", 1.0), ("dry", 0.0), ("wet", 100.0)]);
     let n = (SR * 3.0) as usize;
