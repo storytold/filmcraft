@@ -70,6 +70,22 @@ fn pen_stays_visible_beside_the_last_shape_in_a_narrow_panel() {
     }
 }
 
+#[test]
+fn selecting_a_shape_while_tools_is_hidden_updates_its_slot() {
+    let mut d = Driver::demo();
+    d.app().ui.dock = Layout::new(Some(Node::tabs(vec![PanelKind::Timeline], 0)), Vec::new());
+    d.frames(4);
+    assert!(!d.has("panel.Tools"));
+    d.menu("tool.ellipse");
+    assert_eq!(d.app().ui.tool, Tool::Ellipse);
+    d.ok("ui.key", json!({"key":"P"}));
+    d.frames(3);
+    assert_eq!(d.app().ui.tool, Tool::Pen);
+    assert!(!d.has("panel.Tools"));
+    d.dock_tools(48.0);
+    assert!(d.has("tools.Pen") && d.has("tools.Ellipse"), "{:?}", d.ids("tools."));
+}
+
 /// In the built-in Editing workspace the panel has no more room after its tools than before them.
 #[test]
 fn the_tools_panel_opens_as_wide_as_its_tools() {
