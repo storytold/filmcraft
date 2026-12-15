@@ -447,7 +447,11 @@ impl PlanCache {
         }
         let selected = self.selected_oversized.take();
         self.presented = displayed.filter(|k| self.presented == Some(*k) || selected == Some(*k));
-        self.oversized.retain(|(k, _)| Some(*k) != displayed);
+        // The texture left from a seek can be a future preroll picture. Its newly
+        // prefetched plan must survive the presentation of the current frame.
+        if !self.playing.is_some_and(|p| p.preroll.is_some() && Some(p.at) != displayed) {
+            self.oversized.retain(|(k, _)| Some(*k) != displayed);
+        }
         self.trim_oversized(displayed);
     }
 
@@ -1150,7 +1154,8 @@ impl FrameServer {
                 if shown && scrub {
                     plans.show(key, None);
                 }
-                plans.presented == Some(key) || plans.contains(&key)
+                let upcoming = prefetch && plans.playing.is_some_and(|p| p.preroll.is_some());
+                (!upcoming && plans.presented == Some(key)) || plans.contains(&key)
             };
         if cached && !scrub {
             hit();
@@ -1323,7 +1328,7 @@ impl FrameServer {
         if matches!(key.target, Target::SequencePlan(..)) {
             let plans = self.shared.plans.lock().unwrap_or_else(PoisonError::into_inner);
             let count = if plans.limit_prefetch(key) { 2 } else { PREROLL_FRAMES as usize };
-            return frames.take(count).all(|k| plans.presented == Some(k) || plans.contains(&k));
+            return frames.take(count).all(|k| (k == key && plans.presented == Some(k)) || plans.contains(&k));
         }
         frames.all(|k| self.is_ready(&k))
     }
@@ -1968,6 +1973,30 @@ mod tests {
         assert!(fs.preroll_ready(program_plan(10), -2.0, 100));
         assert!(!fs.is_ready(&program_plan(6)));
         assert_eq!(fs.cache_entries().2, 2);
+    }
+
+    #[test]
+    fn preroll_prefetches_a_displayed_future_texture_before_replacing_it() {
+        let s = filmcraft_engine::Session::default();
+        let fs = super::FrameServer::new(s.media.clone(), s.services.clone(), s.previews.clone(), 0);
+        fs.shared.plans.lock().unwrap().budget = tiny_plan(1).bytes();
+        let (current, next) = (program_plan(10), program_plan(11));
+        let finish = |k| fs.shared.plans.lock().unwrap().insert(k, tiny_plan(2));
+        let select = |k| fs.monitor_plan(k, Lookback::backward(0), &[], None).unwrap().0;
+        fs.request(next, filmcraft_time::Tick::ZERO, 1.0, &s.project, 0);
+        fs.shared.queue.lock().unwrap().clear();
+        finish(next);
+        fs.finish_plan_pass(Some(select(next)));
+        fs.schedule_playback(current, filmcraft_time::FrameRate::FPS_24, 1.0, &s.project, 1.0, true);
+        assert!(fs.shared.queue.lock().unwrap().iter().any(|job| job.key == next));
+        finish(current);
+        assert!(!fs.preroll_ready(current, 1.0, 100), "displaying 10 will replace 11");
+        finish(next);
+        fs.finish_plan_pass(Some(next)); // Both jobs finished after the monitor's lookup.
+        assert!(fs.preroll_ready(current, 1.0, 100));
+        fs.schedule_playback(current, filmcraft_time::FrameRate::FPS_24, 1.0, &s.project, 1.0, true);
+        fs.finish_plan_pass(Some(select(current)));
+        assert!(fs.preroll_ready(current, 1.0, 100));
     }
 
     #[test]
