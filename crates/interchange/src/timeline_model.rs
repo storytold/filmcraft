@@ -973,7 +973,7 @@ fn import_shared(text: &str, opts: &crate::ImportOptions, report: &mut crate::Re
 fn into_film(imported: craft_timeline::Imported, report: &mut crate::Report) -> crate::Result<crate::Imported> {
     let mut project = from_project(&imported.project).map_err(|e| crate::Error::Other(e.to_string()))?;
     read_reference_signs(&mut project);
-    read_reference_curves(&mut project);
+    read_reference_fade(&mut project);
     report_surround71(&imported.project, report);
     Ok(crate::Imported { project, sequences: imported.sequences.into_iter().map(|id| film::ItemId(id.0)).collect() })
 }
@@ -1005,6 +1005,7 @@ fn export_shared(
     crate::warn_marker_metadata_loss(project, seq, report);
     let mut project = to_project(project, seq).map_err(|e| crate::Error::Other(e.to_string()))?;
     write_reference_signs(&mut project);
+    warn_saved_fades(&project, report);
     let catalog = FilmCatalog;
     let shared_opts = craft_timeline::ExportOptions {
         relative_to: opts.relative_to.as_deref(),
@@ -1046,6 +1047,25 @@ fn write_reference_signs(project: &mut shared::Project) {
     }
 }
 
+/// What [`warn_saved_fades`] reports for each saved Exponential Fade.
+const SAVED_FADE_WARN: &str =
+    "An Exponential Fade from an older project uses FilmCraft's earlier curve; it will fade along the reference's curve when read back.";
+
+/// FCP7 XML and FCPXML name a transition only, and a file read back gets the reference's
+/// Exponential Fade (`film::effect::REFERENCE_FADE`). Warn once for each transition saved before
+/// FilmCraft took that curve (no flag), whose sound changes on the way back.
+fn warn_saved_fades(project: &shared::Project, report: &mut crate::Report) {
+    for item in project.items.values() {
+        let shared::ItemKind::Sequence(seq) = &item.kind else { continue };
+        for tr in seq.video_tracks.iter().chain(&seq.audio_tracks).flat_map(|t| &t.transitions) {
+            let flagged = matches!(tr.effect.params.get(film::effect::REFERENCE_FADE).map(|p| &p.value), Some(shared::ParamValue::Bool(true)));
+            if film::effect::has_reference_fade(&tr.effect.effect) && !flagged {
+                report.warn(SAVED_FADE_WARN);
+            }
+        }
+    }
+}
+
 /// The other half of [`write_reference_signs`]: FCP7 XML, FCPXML and Premiere projects hold the
 /// reference's directions, so every instance read from them carries the flag.
 fn read_reference_signs(project: &mut film::Project) {
@@ -1062,15 +1082,15 @@ fn read_reference_signs(project: &mut film::Project) {
 }
 
 /// FCP7 XML, FCPXML and Premiere projects name the reference's transitions, so a transition read
-/// from them draws the reference's curve (`film::effect::REFERENCE_CURVE`). The shared readers
+/// from them draws the reference's curve (`film::effect::REFERENCE_FADE`). The shared readers
 /// build instances from the declared parameters only, without the hidden flag.
-fn read_reference_curves(project: &mut film::Project) {
+fn read_reference_fade(project: &mut film::Project) {
     for item in project.items.values_mut() {
         let film::ItemKind::Sequence(seq) = &mut item.kind else { continue };
         for track in std::sync::Arc::make_mut(seq).all_tracks_mut() {
             for e in track.transitions.iter_mut().map(|t| &mut t.effect) {
-                if film::effect::has_reference_curve(&e.effect) {
-                    e.params.insert(film::effect::REFERENCE_CURVE.to_string(), film::Param::new(film::ParamValue::Bool(true)));
+                if film::effect::has_reference_fade(&e.effect) {
+                    e.params.insert(film::effect::REFERENCE_FADE.to_string(), film::Param::new(film::ParamValue::Bool(true)));
                 }
             }
         }

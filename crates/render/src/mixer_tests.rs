@@ -447,7 +447,7 @@ fn audio_transition_curves() {
     let fresh = |id: &str| filmcraft_project::find_effect(id).unwrap().instance();
     let (power, gain, expo) = (fresh("constant_power"), fresh("constant_gain"), fresh("exponential_fade"));
     let mut saved_expo = expo.clone();
-    saved_expo.params.remove(filmcraft_project::effect::REFERENCE_CURVE);
+    saved_expo.params.remove(filmcraft_project::effect::REFERENCE_FADE);
     for i in 0..=20 {
         let p = i as f32 / 20.0;
         let (a, b) = audio_gains(&power, p);
@@ -467,14 +467,14 @@ fn audio_transition_curves() {
 }
 
 /// #6468: a new Exponential Fade is symmetric, the incoming side mirroring the outgoing one, so the
-/// sum dips deep in the middle. A saved one (no `reference_curve` flag) keeps its old curve, whose
+/// sum dips deep in the middle. A saved one (no `reference_fade` flag) keeps its old curve, whose
 /// incoming side rises almost at once.
 #[test]
 fn new_exponential_fades_are_symmetric_and_saved_ones_keep_their_curve() {
     use crate::transitions::audio_gains;
     let new = filmcraft_project::find_effect("exponential_fade").unwrap().instance();
     let mut saved = new.clone();
-    saved.params.remove(filmcraft_project::effect::REFERENCE_CURVE);
+    saved.params.remove(filmcraft_project::effect::REFERENCE_FADE);
     for i in 1..20 {
         let p = i as f32 / 20.0;
         let (a, b) = audio_gains(&new, p);

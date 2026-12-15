@@ -435,19 +435,37 @@ fn vr_projection_pan_direction_survives_xml_round_trips() {
 }
 
 /// #6468: FCP7 XML names the reference's transitions, so an Exponential Fade read from it draws the
-/// reference's symmetric curve (the hidden `reference_curve` flag), even one written from a saved,
+/// reference's symmetric curve (the hidden `reference_fade` flag), even one written from a saved,
 /// flagless instance: the file carries no parameter that tells the curves apart.
 #[test]
 fn imported_exponential_fades_draw_the_reference_curve() {
     let (mut p, s) = rich_project();
     let tr = &mut p.sequence_mut(s).unwrap().audio_tracks[1].transitions[0];
     tr.effect = filmcraft_project::find_effect("exponential_fade").unwrap().instance();
-    tr.effect.params.remove("reference_curve");
+    tr.effect.params.remove("reference_fade");
     let (imp, text, _) = roundtrip(&p, s, Format::Fcp7Xml, &ExportOptions::default());
     let q = imp.project.sequence(only_seq(&imp)).unwrap();
     let fade = q.audio_tracks.iter().flat_map(|t| &t.transitions).find(|t| t.effect.effect == "exponential_fade");
     let fade = fade.unwrap_or_else(|| panic!("no Exponential Fade came back: {text}"));
-    assert_eq!(fade.effect.param("reference_curve").and_then(|p| p.value.as_bool()), Some(true));
+    assert_eq!(fade.effect.param("reference_fade").and_then(|p| p.value.as_bool()), Some(true));
+}
+
+/// #6468: FCP7 XML can't carry the curve of an Exponential Fade saved before FilmCraft took the
+/// reference's, so exporting one warns once per saved fade; a new fade exports without a warning.
+#[test]
+fn exporting_a_saved_exponential_fade_warns() {
+    let warnings = |saved: bool| {
+        let (mut p, s) = rich_project();
+        let tr = &mut p.sequence_mut(s).unwrap().audio_tracks[1].transitions[0];
+        tr.effect = filmcraft_project::find_effect("exponential_fade").unwrap().instance();
+        if saved {
+            tr.effect.params.remove("reference_fade");
+        }
+        let (_, rep) = export(&p, s, Format::Fcp7Xml, &ExportOptions::default()).unwrap();
+        rep.warnings().filter(|w| w.message.contains("Exponential Fade")).map(|w| w.count).sum::<u32>()
+    };
+    assert_eq!(warnings(false), 0, "a new fade keeps its curve");
+    assert_eq!(warnings(true), 1, "a saved fade warns once");
 }
 
 /// #6331: FCP7 XML and FCPXML hold the reference's X and Y tilt. A 3D Rotate saved before

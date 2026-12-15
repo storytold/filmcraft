@@ -93,8 +93,8 @@ impl EffectDef {
         if !reference_sign_params(self.id).is_empty() {
             params.insert(REFERENCE_SIGN.to_string(), Param::new(ParamValue::Bool(true)));
         }
-        if has_reference_curve(self.id) {
-            params.insert(REFERENCE_CURVE.to_string(), Param::new(ParamValue::Bool(true)));
+        if has_reference_fade(self.id) {
+            params.insert(REFERENCE_FADE.to_string(), Param::new(ParamValue::Bool(true)));
         }
         EffectInstance {
             effect: self.id.to_string(),
@@ -131,15 +131,15 @@ pub fn reference_sign_params(effect: &str) -> &'static [&'static str] {
 
 /// Hidden per-instance flag, `true` on an instance made after its effect's curve was changed to
 /// match the reference: Exponential Fade's symmetric gains (#6468). [`EffectDef::instance`] writes
-/// it on every new instance of the effects [`has_reference_curve`] names, so every path that
+/// it on every new instance of the effects [`has_reference_fade`] names, so every path that
 /// builds an instance from the definition gets it. An instance saved without it keeps the curve it
 /// was made with, so opening a saved project never changes its sound. Like [`REFERENCE_SIGN`] it
 /// is not a declared parameter: no panel shows it, the parameter commands refuse it, and Reset
 /// leaves it as it is.
-pub const REFERENCE_CURVE: &str = "reference_curve";
+pub const REFERENCE_FADE: &str = "reference_fade";
 
-/// Whether new instances of `effect` carry [`REFERENCE_CURVE`].
-pub fn has_reference_curve(effect: &str) -> bool {
+/// Whether new instances of `effect` carry [`REFERENCE_FADE`].
+pub fn has_reference_fade(effect: &str) -> bool {
     effect == "exponential_fade"
 }
 
@@ -1078,7 +1078,7 @@ mod tests {
             // every declared parameter, and nothing else but the hidden reference flags
             assert!(e.params.iter().all(|p| inst.params.contains_key(p.id)), "{}", e.id);
             let extra: Vec<&String> = inst.params.keys().filter(|k| e.param(k).is_none()).collect();
-            assert!(extra.iter().all(|k| k.as_str() == REFERENCE_SIGN || k.as_str() == REFERENCE_CURVE), "{}: {extra:?}", e.id);
+            assert!(extra.iter().all(|k| k.as_str() == REFERENCE_SIGN || k.as_str() == REFERENCE_FADE), "{}: {extra:?}", e.id);
         }
         assert!(effect_defs().len() > 90);
         assert_eq!(find_effect_by_name("Gaussian Blur").unwrap().id, "gaussian_blur");

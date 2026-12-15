@@ -21,7 +21,7 @@
 //! Morph Cut morphs with dense optical flow ([`crate::flow`]) but has no face tracking, and the
 //! Smart Tools / Text transitions are procedural stand-ins (no content analysis, no typed text).
 
-use filmcraft_project::effect::REFERENCE_CURVE;
+use filmcraft_project::effect::REFERENCE_FADE;
 use filmcraft_project::{EffectInstance, ParamValue};
 use filmcraft_time::Tick;
 use rayon::prelude::*;
@@ -111,7 +111,7 @@ pub fn audio_gains(e: &EffectInstance, p: f32) -> (f32, f32) {
     match e.effect.as_str() {
         "constant_gain" => (1.0 - p, p),
         // Saved before #6468 (no flag): the incoming side rises at once.
-        "exponential_fade" if !matches!(e.param(REFERENCE_CURVE).map(|flag| &flag.value), Some(ParamValue::Bool(true))) => {
+        "exponential_fade" if !matches!(e.param(REFERENCE_FADE).map(|flag| &flag.value), Some(ParamValue::Bool(true))) => {
             ((1.0 - p).powi(3), 1.0 - (1.0 - p).powi(3))
         }
         "exponential_fade" => (exponential_fade_gain(p), exponential_fade_gain(1.0 - p)),
