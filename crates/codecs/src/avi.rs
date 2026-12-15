@@ -516,10 +516,21 @@ impl VideoSamples for AviVideo<'_> {
         self.src.read(self.stream, f.chunk)
     }
     fn make_decoder(&self) -> crate::Result<Box<dyn VideoDecoder>> {
+        self.decoder(make_video_decoder)
+    }
+    fn make_exact_decoder(&self) -> crate::Result<Box<dyn VideoDecoder>> {
+        self.decoder(crate::exact_video_decoder)
+    }
+}
+
+impl AviVideo<'_> {
+    /// The stream's decoder, with `registered` making the one that goes through the registered
+    /// factories ([`make_video_decoder`], or [`crate::exact_video_decoder`] for exact pictures).
+    fn decoder(&self, registered: fn(&SampleEntry) -> crate::Result<Box<dyn VideoDecoder>>) -> crate::Result<Box<dyn VideoDecoder>> {
         let v = self.src.info.video.as_ref().ok_or_else(|| CodecError::Unsupported("no video stream".into()))?;
         let (w, h) = (v.width.min(u32::from(u16::MAX)) as u16, v.height.min(u32::from(u16::MAX)) as u16);
         match &self.src.vcodec {
-            VCodec::Jpeg => make_video_decoder(&SampleEntry::jpeg(w, h)),
+            VCodec::Jpeg => registered(&SampleEntry::jpeg(w, h)),
             VCodec::H264 => Ok(Box::new(crate::video::H264Decoder::annexb())),
             VCodec::Hevc => Ok(Box::new(crate::video::HevcDecoder::annexb())),
             VCodec::Raw(f) => Ok(Box::new(RawVideoDecoder::new(*f, v.width, v.height, self.src.bottom_up)?)),

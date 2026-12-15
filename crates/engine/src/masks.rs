@@ -251,6 +251,16 @@ fn add(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 fn remove(s: &mut Session, p: &Value) -> Result<Value> {
+    // a mask that is named must be readable: an unreadable name never deletes the selected mask
+    if p.get("clip").is_some_and(|v| !v.is_u64()) {
+        return Err(bad("masks.remove", "`clip` must be an integer clip id"));
+    }
+    if p.get("effect").is_some_and(|v| !v.is_u64() && !v.is_string()) {
+        return Err(bad("masks.remove", "`effect` must be an effect index or id"));
+    }
+    if p.get("mask").is_some_and(|v| !v.is_u64()) {
+        return Err(bad("masks.remove", "`mask` must be a mask index"));
+    }
     let clip = target_clip(s, p)?;
     let sel = s.state.selected_mask;
     let eff = p.get("effect").cloned();
@@ -731,7 +741,7 @@ fn track(s: &mut Session, p: &Value) -> Result<Value> {
         run();
         poll(s);
     } else {
-        std::thread::Builder::new().name("filmcraft-mask-track".into()).spawn(run).map_err(|e| EngineError::Other(e.to_string()))?;
+        crate::export_tools::spawn_job(s, id, "filmcraft-mask-track", run)?;
     }
     let st = s.jobs.iter().find(|j| j.id == id).map(crate::Job::to_json).unwrap_or(Value::Null);
     Ok(json!({"job": id, "frames": steps, "status": st}))

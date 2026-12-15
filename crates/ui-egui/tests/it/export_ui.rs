@@ -192,6 +192,27 @@ fn a_format_shows_its_own_video_and_audio_rows() {
 }
 
 #[test]
+fn uncompressed_export_keeps_audio_toggle_and_shows_metadata() {
+    use egui::accesskit::{Role, Toggled};
+    use egui_kittest::kittest::{NodeT as _, Queryable as _};
+
+    let mut d = Driver::new("uncompressed-settings");
+    d.ok("ui.set", json!({"mode":"export", "export":{"settings":{"format":"uncompressed"}}}));
+    d.frames(4);
+    assert!(d.has("export.video.uncompressedPixelFormat"));
+    assert!(d.app().ui.export.settings.include_audio);
+    d.click("export.audio.include");
+    assert!(!d.app().ui.export.settings.include_audio);
+    let checkbox = d.harness.get_by_role_and_label(Role::CheckBox, "Export Audio");
+    assert_eq!(checkbox.accesskit_node().toggled(), Some(Toggled::False));
+    d.click("export.audio.include");
+    assert!(d.app().ui.export.settings.include_audio);
+    d.click("export.section.metadata");
+    assert!(d.has("export.metadata.title"));
+    d.snapshot("export-uncompressed");
+}
+
+#[test]
 fn preset_manager_search_favourite_save_apply() {
     let mut d = Driver::new("manager");
     d.ok("ui.set", json!({"mode": "export"}));

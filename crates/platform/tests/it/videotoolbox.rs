@@ -105,6 +105,33 @@ fn mid_stream_failure_continues_in_software() {
 }
 
 /// Run `f` on a thread; fail if it panics or takes longer than `limit`.
+/// A stream the factory turns down is reported with why: field-coded H.264, which this decoder
+/// leaves to the software decoder on every Mac. With the process's bounded list of causes full
+/// (other tests of this binary), the event is counted as omitted.
+#[test]
+fn a_declined_stream_is_reported_with_its_reason() {
+    let ff = filmcraft_testkit::require_ffmpeg!();
+    // a picture size no other fixture of this binary has
+    let (w, h) = (336, 192);
+    let src = format!("testsrc2=s={w}x{h}:r=24:d=1");
+    let args = ["-f", "lavfi", "-i", &src, "-c:v", "libx264", "-x264-params", "interlaced=1:keyint=12", "-pix_fmt", "yuv420p"];
+    let Some(path) = fixture(&ff, "vt_h264_interlaced.mp4", &args) else { return };
+    let s = read_stream(&path);
+    let reported = || {
+        let d = filmcraft_codecs::hw::hw_declines();
+        let mine = d.causes.iter().filter(|c| !c.mid_stream && c.backend == "VideoToolbox" && c.codec == s.entry.codec.name() && (c.width, c.height) == (w, h));
+        (mine.map(|c| (c.count, c.reason.clone())).collect::<Vec<_>>(), d.omitted)
+    };
+    let (listed, omitted) = reported();
+    let declined = filmcraft_codecs::hw::hw_stats().declined;
+    assert!(filmcraft_platform::videotoolbox_factory(&s.entry).is_none(), "left to the software decoder");
+    assert!(filmcraft_codecs::hw::hw_stats().declined > declined, "counted as before");
+    let (listed_after, omitted_after) = reported();
+    let count = |l: &[(u64, String)]| l.iter().map(|c| c.0).sum::<u64>();
+    assert!(count(&listed_after) > count(&listed) || omitted_after > omitted, "reported with its reason, or as omitted: {listed_after:?}");
+    assert!(listed_after.iter().all(|c| c.1.contains("field-coded")), "the decoder's own reason: {listed_after:?}");
+}
+
 fn bounded(what: &str, limit: Duration, f: impl FnOnce() + Send + 'static) {
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {

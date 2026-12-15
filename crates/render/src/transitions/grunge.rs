@@ -162,12 +162,15 @@ pub(super) fn apply(id: &str, t: &Tx, pattern: f32) -> Option<Image> {
             let n = t.num("segments").round().clamp(2.0, 32.0);
             let zoom = 1.0 + t.frac("zoom") * env;
             let seg = TAU / n;
+            // Move the sampled detail inside the wedges, keeping their common tip fixed.
+            let (cx, cy) = t.center();
+            let turn = p * PI * 0.5 - t.num("rotation").rem_euclid(360.0).to_radians();
             paint(t.w, t.h, |x, y| {
                 let (rx, ry) = (x - w / 2.0, y - h / 2.0);
                 let r = (rx * rx + ry * ry).sqrt() / zoom;
-                let th = ry.atan2(rx) + p * PI * 0.5;
+                let th = ry.atan2(rx) + turn;
                 let a = (th.rem_euclid(seg) - seg / 2.0).abs();
-                let (kx, ky) = (w / 2.0 + r * a.cos(), h / 2.0 + r * a.sin());
+                let (kx, ky) = (cx + r * a.cos(), cy + r * a.sin());
                 let kal = ab(t, kx, ky, k);
                 let plain = ab(t, x, y, k);
                 mix(plain, kal, smoothstep(0.0, 0.6, env))
@@ -209,6 +212,7 @@ pub(super) fn apply(id: &str, t: &Tx, pattern: f32) -> Option<Image> {
         }
         "vhs_damage" => {
             let amt = t.frac("amount");
+            let desaturation = t.frac("desaturation") * amt * env;
             let frame = (p * 30.0).floor() as u32;
             let band_y = h * (1.2 - 1.4 * p);
             paint(t.w, t.h, |x, y| {
@@ -220,7 +224,7 @@ pub(super) fn apply(id: &str, t: &Tx, pattern: f32) -> Option<Image> {
                 let grain = (hash(x as i32, y as i32, s + frame) - 0.5) * 0.25 * amt * env;
                 let band_noise = in_band * env * amt * 0.5 * hash(x as i32 / 3, row, frame);
                 let l = super::luma(c);
-                let desat = mix(c, [l, l, l, c[3]], 0.4 * amt * env);
+                let desat = mix(c, [l, l, l, c[3]], desaturation);
                 [desat[0] + grain + band_noise, desat[1] + grain + band_noise, desat[2] + grain + band_noise, desat[3]]
             })
         }
