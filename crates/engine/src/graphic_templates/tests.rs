@@ -219,6 +219,29 @@ fn reversed_slider_range_never_panics_template_set() {
     assert!((0.0..=10.0).contains(&size), "{size}");
 }
 
+/// A slider bounded on one side only keeps that bound and leaves the other side open: values on the open side are
+/// stored as set (and read back unchanged), a value past the bound stops at it.
+#[test]
+fn a_one_sided_slider_keeps_values_on_its_open_side() {
+    for (bound, at) in [("min", 200.0), ("max", -5.0)] {
+        let mut s = demo(&format!("gt-one-sided-{bound}"));
+        let c = clip_of(&s.execute("graphics.newText", json!({"text": "Hi"})).unwrap());
+        let mut control = json!({"layer": 0, "param": "rotation", "kind": "slider", "id": "turn"});
+        control[bound] = json!(at);
+        let r = s.execute("graphics.template.export", json!({"clip": c.0, "name": format!("One sided {bound}"), "controls": [control]})).unwrap();
+        let placed = clip_of(&s.execute("graphics.template.apply", json!({"template": r["path"]})).unwrap());
+        let mut set = |v: f64| {
+            s.execute("graphics.template.set", json!({"clip": placed.0, "control": "turn", "value": v})).unwrap();
+            s.execute("graphics.template.controls", json!({"clip": placed.0})).unwrap()["controls"][0]["value"].as_f64().unwrap()
+        };
+        // two values inside the bound, the second further from it
+        let open = if bound == "min" { 1.0 } else { -1.0 };
+        let (near, far) = (at + 10.0 * open, at + 60.0 * open);
+        assert_eq!((set(near), set(far)), (near, far), "{bound}: values on the open side round-trip");
+        assert_eq!(set(at - 50.0 * open), at, "{bound}: a value past the bound stops at it");
+    }
+}
+
 #[test]
 fn mogrt_files_are_never_read() {
     let mut s = demo("gt-mogrt");

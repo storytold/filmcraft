@@ -599,12 +599,23 @@ pub(crate) fn responsive_position(app: &mut FilmcraftApp, ui: &mut egui::Ui, cli
 mod template_dialogs;
 pub(crate) use template_dialogs::route;
 
-/// The range a template slider shows: a clip saved with `min > max` (or a number that is not finite) must not reach
-/// the slider's clamp, which panics on a reversed range.
+/// How wide a template slider is drawn on a side the control leaves unbounded: the width of the
+/// default range `0..=100` a control with no bounds at all shows.
+const SLIDER_SPAN: f64 = 100.0;
+
+/// The range a template slider shows, matching what `graphics.template.set` accepts: a clip saved with `min > max`
+/// (or a number that is not finite) must not reach the slider's clamp, which panics on a reversed range. A non-finite
+/// bound counts as missing (the engine drops it too); a finite bound stays on its own side, and a missing side is drawn
+/// [`SLIDER_SPAN`] away from it, so every position of the slider is a value the engine keeps.
 fn slider_range(min: Option<f64>, max: Option<f64>) -> std::ops::RangeInclusive<f64> {
-    let finite = |v: Option<f64>, default: f64| v.filter(|v| v.is_finite()).unwrap_or(default);
-    let (lo, hi) = (finite(min, 0.0), finite(max, 100.0));
-    if lo <= hi { lo..=hi } else { hi..=lo }
+    let finite = |v: Option<f64>| v.filter(|v| v.is_finite());
+    match (finite(min), finite(max)) {
+        (Some(lo), Some(hi)) if lo <= hi => lo..=hi,
+        (Some(lo), Some(hi)) => hi..=lo,
+        (Some(lo), None) => lo..=lo + SLIDER_SPAN,
+        (None, Some(hi)) => hi - SLIDER_SPAN..=hi,
+        (None, None) => 0.0..=SLIDER_SPAN,
+    }
 }
 
 #[cfg(test)]
@@ -623,5 +634,21 @@ mod tests {
         }
         assert_eq!(slider_range(Some(10.0), Some(0.0)), 0.0..=10.0);
         assert_eq!(slider_range(None, None), 0.0..=100.0);
+    }
+
+    /// A control bounded on one side only (or with the other bound not finite) keeps that bound at its own end of the
+    /// slider and has room on the other end; the engine leaves the missing side unbounded.
+    #[test]
+    fn a_one_sided_slider_range_keeps_its_bound_on_its_side() {
+        for (min, max) in [(Some(200.0), None), (Some(200.0), Some(f64::NAN)), (None, Some(-5.0)), (Some(f64::INFINITY), Some(-5.0))] {
+            let r = slider_range(min, max);
+            assert!(r.start() < r.end(), "{min:?} {max:?} -> {r:?}");
+            if let Some(lo) = min.filter(|v| v.is_finite()) {
+                assert_eq!(*r.start(), lo, "the minimum stays the low end: {r:?}");
+            }
+            if let Some(hi) = max.filter(|v| v.is_finite()) {
+                assert_eq!(*r.end(), hi, "the maximum stays the high end: {r:?}");
+            }
+        }
     }
 }
