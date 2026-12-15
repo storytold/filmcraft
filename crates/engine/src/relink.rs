@@ -467,8 +467,10 @@ fn apply(s: &mut Session, plans: Vec<Plan>, align_timecode: bool, confirmed_item
             if p.cand.info.is_some() {
                 // The item's size is now the file's own. Clips that came from an interchange import
                 // while the file was missing still have an "auto" (NaN) anchor waiting for it:
-                // centre it in the real picture. Points that are numbers are not touched.
-                proj.resolve_placed_auto_points(|_| true, |source| source.id == p.item);
+                // centre it in the real picture. Points that are numbers are not touched, and
+                // neither are points measured in the frame: one still "auto" in a saved project
+                // renders where it always did, which resolving it with today's default would move.
+                proj.resolve_placed_anchors(|source| source.id == p.item);
             }
         }
         for (seq, clip, effect) in &stabilizers {
