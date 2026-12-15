@@ -7,7 +7,7 @@
 use std::sync::Arc;
 
 use craft_video::apv::{RawAccessUnit, raw_access_units};
-use filmcraft_color::{ColorInfo, Matrix, Range, Transfer};
+use filmcraft_color::{ColorInfo, Range, Transfer};
 use filmcraft_frame::{AudioBuffer, VideoFrame};
 use filmcraft_media::{FrameRequest, MediaError, MediaInfo, MediaKind, MediaSource, SharedSource, VideoStreamInfo};
 use filmcraft_time::{FrameRate, Tick};
@@ -64,7 +64,7 @@ impl ApvSource {
         });
         let assumed = crate::stream_color::assumed(codes.as_slice());
         if fh.color_description_present {
-            if let Some(m) = Matrix::from_code(fh.color.matrix) {
+            if let Some(m) = crate::stream_color::matrix_from_code(fh.color.matrix) {
                 color.matrix = m;
             }
             if let Some(t) = Transfer::from_code(fh.color.transfer) {
@@ -103,6 +103,8 @@ impl ApvSource {
                 bitrate,
                 hdr: None,
                 color_assumed: Some(assumed),
+                dolby_vision: None,
+                dolby_vision_switches: false,
             }),
             audio_streams: Vec::new(),
             container: "APV".into(),

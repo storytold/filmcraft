@@ -2,7 +2,7 @@
 
 use std::sync::mpsc::channel;
 
-use crate::support::{Drive, build, builder, demo_session, driver, painted_texts, pointer_drag_path, start};
+use crate::support::{Drive, build, builder, demo_session, driver, painted_texts, pointer_drag_path, reveal_in_panel, start};
 use egui::accesskit::Role;
 use egui_kittest::kittest::Queryable;
 use filmcraft_ui_egui::FilmcraftApp;
@@ -211,4 +211,63 @@ fn escape_cancels_a_scrub_after_another_field_was_scrubbed() {
     pointer_drag_path(&mut d, outline, &[20.0, 45.0], 2, true);
     let after = (d.track(track)["style"]["outline"].as_f64(), d.app().session.history.undo.len());
     assert_eq!(after, before, "Escape cancels the outline drag after a size scrub");
+}
+
+/// The track style strip in a narrow Text panel (#3362 follow-up): the outline colour swatch stays inside the panel,
+/// and the "Align" and "Position" captions stay on the row of their buttons. 760 pt at 2× gives a 237 pt panel; 640 pt
+/// at 1× gives 199 pt, where the panel scrolls vertically; 1140 pt gives 357 pt, where the swatch also ran past the edge;
+/// 1600 pt, the default window, gives 503 pt, where "Position" ended the line above its buttons.
+#[test]
+fn caption_style_strip_keeps_its_groups_whole_in_a_narrow_panel() {
+    for (window, scale, expected) in [(760.0, 2.0, 237.0), (640.0, 1.0, 199.0), (1140.0, 1.0, 357.0), (1600.0, 1.0, 503.0)] {
+        let session = demo_session();
+        let (tx, rx) = channel();
+        let app = FilmcraftApp::new(session, &egui::Context::default()).with_control(rx);
+        let harness = build(builder().allow_missing_glyphs().with_size(egui::vec2(window, 980.0)).with_pixels_per_point(scale), app);
+        let mut d = start(Driver { harness, tx });
+        d.ok("ui.set", json!({"workspace": "Captions and Graphics"}));
+        let track = d.exec("captions.newTrack", json!({"format": "Subtitle"}))["track"].as_u64().unwrap();
+        d.exec("captions.add", json!({"track": track, "seconds": 1.0, "text": "Hello"}));
+        d.frames(2);
+        d.click("text.tab.Captions");
+        d.click("text.captions.style.outline");
+        d.frames(3);
+
+        let panel = d.expect_rect("panel.Text");
+        assert!((panel[2] - expected).abs() < 2.0, "the Text panel is {} pt wide at a {window} pt window, not {expected}", panel[2]);
+        let (left, right) = (panel[0], panel[0] + panel[2]);
+
+        reveal_in_panel(&mut d, "text.captions.style.outlineColor");
+        let swatch = d.expect_rect("text.captions.style.outlineColor");
+        assert!(
+            swatch[0] >= left && swatch[0] + swatch[2] <= right,
+            "at {expected} pt the outline colour swatch spans x {}–{}, past the panel's {left}–{right}",
+            swatch[0],
+            swatch[0] + swatch[2]
+        );
+
+        for (caption, first) in [("Align", "text.captions.style.align.left"), ("Position", "text.captions.style.anchor.top")] {
+            reveal_in_panel(&mut d, first);
+            let button = d.expect_rect(first);
+            let label = painted_texts(&d.harness)
+                .into_iter()
+                .filter(|t| t.galley.text() == caption)
+                .map(|t| t.visual_bounding_rect())
+                .find(|r| f64::from(r.center().x) >= left && f64::from(r.center().x) <= right)
+                .unwrap_or_else(|| panic!("no {caption} caption painted in the Text panel at {expected} pt"));
+            let cy = f64::from(label.center().y);
+            assert!(
+                cy >= button[1] && cy <= button[1] + button[3],
+                "at {expected} pt the {caption} caption (y {cy}) is not on the row of its first button (y {}–{})",
+                button[1],
+                button[1] + button[3]
+            );
+            assert!(
+                f64::from(label.max.x) <= button[0],
+                "at {expected} pt the {caption} caption ends at x {} after its first button starts at x {}",
+                label.max.x,
+                button[0]
+            );
+        }
+    }
 }

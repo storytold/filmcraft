@@ -121,10 +121,19 @@ pub fn apply_media_scaling(ti: &mut filmcraft_project::TrackItem, scaling: &str,
     }
     match scaling {
         "scaleToFrameSize" => ti.scale_to_frame = true,
-        "setToFrameSize" => {
+        "fitOversized" | "setToFrameSize" => {
             let fit = (frame.0 as f64 / src.0).min(frame.1 as f64 / src.1);
+            let percent = if scaling == "fitOversized" {
+                if fit >= 1.0 {
+                    return;
+                }
+                // Preserve the exact fit so rounding up cannot clip an edge.
+                fit * 100.0
+            } else {
+                (fit * 1000.0).round() / 10.0
+            };
             if let Some(m) = ti.effects.iter_mut().find(|e| e.effect == "motion") {
-                m.params.insert("scale".into(), filmcraft_project::Param::new(filmcraft_project::ParamValue::Float((fit * 1000.0).round() / 10.0)));
+                m.params.insert("scale".into(), filmcraft_project::Param::new(filmcraft_project::ParamValue::Float(percent)));
             }
         }
         _ => {}

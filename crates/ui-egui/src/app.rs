@@ -49,8 +49,10 @@ impl FilmcraftApp {
             script_practice: None,
             fired: Vec::new(),
             edit_marks: Default::default(),
+            key_moves: Default::default(),
             line_grabs: Default::default(),
             shown_only: Vec::new(),
+            volumes_drag: None,
             corner_drag: None,
             holds: Default::default(),
             pending_relink: None,
@@ -121,6 +123,7 @@ impl FilmcraftApp {
             dock_key_focus: None,
             dock_frame_input: false,
             dock_last_frame_input: false,
+            dock_forwarded_keys_frame: None,
             control_input_only: false,
             engine_call: false,
             native_window_focused: None,
@@ -146,6 +149,8 @@ impl FilmcraftApp {
             timeline_view_of: None,
             window_files: Vec::new(),
             timeline_view_last: None,
+            timeline_setup: None,
+            timeline_setup_unsaved: false,
             fps: 60.0,
             last_time: 0.0,
             tl: Default::default(),
@@ -422,6 +427,13 @@ impl FilmcraftApp {
         self.ui_clock = self.ui_clock.max(ctx.input(|i| i.time));
         // a native file dialog's answer first, so the panels draw what it chose (#260)
         self.poll_native_dialog(ctx);
+        // A monitor sets its scrub flag only while it paints a picture. Drop it once the drag has
+        // ended, so a monitor that stopped painting (hidden, no picture) cannot hold thumbnails back.
+        if !ctx.input(|i| i.pointer.primary_down()) {
+            for monitor in &mut self.ui.monitors {
+                monitor.editing_picture = false;
+            }
+        }
         self.logic_theme(ctx);
         let (now, dt) = self.logic_clock(ctx);
         panels::meters::step(self, ctx, dt);
@@ -468,6 +480,7 @@ impl FilmcraftApp {
             // Setup and fresh-input handling happen where `RawInput::events` are available. Pass 1+
             // has no new events and must not re-run a click, shortcut or drop.
             self.apply_prefs(&ctx);
+            self.keep_timeline_setup(ctx.input(|i| i.pointer.any_down()), false);
             self.sync_timeline_view();
             self.ui.script.sync_project(&self.session.project_instance, &self.session.state.script_tabs);
             self.ui.project_panel.sync_project(&self.session.project_instance);
@@ -507,8 +520,10 @@ impl FilmcraftApp {
         // Only the web renders queued frames in the UI pass (`pump`): poll for them there. Native
         // workers wake the UI when a frame is done, so a backlog (thumbnails after launch, slow
         // effects) doesn't run empty passes at 60 Hz beside them (#1142, #1606).
-        if cfg!(target_arch = "wasm32") && self.frames.queue_len() > 0 {
-            ctx.request_repaint_after(std::time::Duration::from_millis(16));
+        if cfg!(target_arch = "wasm32")
+            && let Some(delay) = self.frames.pump_delay()
+        {
+            ctx.request_repaint_after(delay);
         }
         // Answers the input waiters and issues the screenshots of the pass.
         self.control_after_pass(&ctx);
@@ -539,6 +554,7 @@ impl eframe::App for FilmcraftApp {
     fn on_exit(&mut self) {
         self.cancel_control();
         self.remember_layout();
+        self.keep_timeline_setup(false, true);
         // Flush the recovery journal and stop the auto-save worker; a session with nothing unsaved
         // removes its journal, one with unsaved changes keeps it for the next launch.
         self.session.shutdown();
