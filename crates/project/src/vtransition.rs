@@ -87,6 +87,9 @@ fn seed() -> ParamDef {
 fn amount(def: f64) -> ParamDef {
     num("amount", "Amount", def, 100.0, "%")
 }
+fn dissolve_duration() -> ParamDef {
+    num("dissolve_duration", "Dissolve Duration", 40.0, 100.0, "%")
+}
 fn feather(def: f64) -> ParamDef {
     fixed(fs("feather", "Feather", def, (0.0, 2000.0), (0.0, 500.0), "px", 0))
 }
@@ -186,13 +189,7 @@ pub(crate) fn video_transition_defs() -> Vec<EffectDef> {
             "Earthquake",
             GRUNGE,
             m,
-            vec![
-                num("shake", "Shake", 40.0, 400.0, "px"),
-                seed(),
-                motion_blur(),
-                num("strength", "Motion Strength", 100.0, 100.0, "%"),
-                num("dissolve_duration", "Dissolve Duration", 40.0, 100.0, "%"),
-            ],
+            vec![num("shake", "Shake", 40.0, 400.0, "px"), seed(), motion_blur(), num("strength", "Motion Strength", 100.0, 100.0, "%"), dissolve_duration()],
         ),
         tr(
             "flicker",
@@ -258,8 +255,8 @@ pub(crate) fn video_transition_defs() -> Vec<EffectDef> {
         ),
         tr("vr_spherical_blur", "VR Spherical Blur", IMMERSIVE, m, vec![num("blur", "Blur", 60.0, 400.0, "px")]),
         // ---- Lights & Blurs ----
-        tr("burn_chroma", "Burn Chroma", LIGHTS, m, vec![amount(80.0)]),
-        tr("chroma_leak", "Chroma Leak", LIGHTS, m, vec![amount(70.0), seed()]),
+        tr("burn_chroma", "Burn Chroma", LIGHTS, m, vec![amount(80.0), dissolve_duration()]),
+        tr("chroma_leak", "Chroma Leak", LIGHTS, m, vec![amount(70.0), seed(), dissolve_duration()]),
         tr("cross_zoom", "Cross Zoom", LIGHTS, m, vec![centre(), num("strength", "Zoom Strength", 60.0, 100.0, "%")]),
         tr("directional_blur_transition", "Directional Blur", LIGHTS, m, vec![angle("angle", "Angle", 90.0), num("blur", "Blur Length", 160.0, 1000.0, "px")]),
         tr("flare", "Flare", LIGHTS, m, vec![colour("color", "Color", [1.0, 0.8, 0.55, 1.0]), amount(80.0), angle("angle", "Angle", 20.0)]),

@@ -293,6 +293,33 @@ fn deterministic() {
 }
 
 #[test]
+fn chroma_dissolve_retimes_the_sources_independently_of_the_light() {
+    let (a, b) = (frame_a(), frame_b());
+    for id in ["burn_chroma", "chroma_leak"] {
+        let mut e = filmcraft_project::find_effect(id).unwrap().instance();
+        let mut old = e.clone();
+        old.params.remove("dissolve_duration");
+        assert_eq!(e.f64_at("dissolve_duration", Tick::ZERO), 40.0);
+
+        // Change only the opposite shot. Light is still visible outside the dissolve.
+        for (p, only) in [(7.0 / 30.0, &a), (22.0 / 30.0, &b)] {
+            let single = apply(&old, only, only, p);
+            assert_ne!(single, *only, "{id}");
+            assert_eq!(apply(&e, &a, &b, p), single, "{id}");
+            let mut full = e.clone();
+            full.param_mut("dissolve_duration").unwrap().value = ParamValue::Float(100.0);
+            assert!(mean_abs(&apply(&full, only, only, p), &single) < 1e-6, "{id}");
+            assert!(mean_abs(&apply(&full, &a, &b, p), &single) > 0.01, "{id}");
+        }
+        assert_eq!(apply(&e, &a, &b, 0.4), apply(&old, &a, &b, 0.4), "{id}");
+        e.param_mut("dissolve_duration").unwrap().value = ParamValue::Float(0.0);
+        e.param_mut("amount").unwrap().value = ParamValue::Float(0.0);
+        assert_eq!(apply(&e, &a, &b, 0.49), a, "{id}");
+        assert_eq!(apply(&e, &a, &b, 0.5), b, "{id}");
+    }
+}
+
+#[test]
 fn halftone_wipe_reveals_separate_dots_before_they_merge() {
     let outgoing = Image::filled(W, H, [1.0, 0.0, 0.0, 1.0]);
     let incoming = Image::filled(W, H, [0.0, 0.0, 1.0, 1.0]);

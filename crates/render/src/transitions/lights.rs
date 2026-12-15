@@ -32,7 +32,13 @@ fn base(t: &Tx, x: f32, y: f32, k: f32) -> [f32; 4] {
 pub(super) fn apply(id: &str, t: &Tx) -> Option<Image> {
     let p = t.p;
     let (w, h) = (t.wf, t.hf);
-    let k = mid_mix(p);
+    // Only the underlying pictures change timing. The burn and leak still follow the full envelope.
+    let k = if matches!(id, "burn_chroma" | "chroma_leak") {
+        let half = t.frac("dissolve_duration").clamp(0.0, 1.0) * 0.5;
+        smoothstep(0.5 - half, 0.5 + half, p)
+    } else {
+        mid_mix(p)
+    };
     let env = bell(p);
     Some(match id {
         "burn_chroma" => {
