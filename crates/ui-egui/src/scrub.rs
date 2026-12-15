@@ -196,7 +196,7 @@ impl FilmcraftApp {
         // The device can still call the previous mixer, even if this source has no audio.
         self.scrub.end_grain();
         let mix: Box<dyn FnMut(i64, &mut [f32], usize) + Send> = match sound {
-            Sound::Sequence(id) => Box::new(crate::playback_mix(&self.session, id, sr)),
+            Sound::Sequence(id) => Box::new(crate::audio::scrub_mix(&self.session, id, sr)),
             Sound::Source(id) => {
                 let failure = self.scrub.failure.clone();
                 let failed = move |e: String| *failure.lock().unwrap_or_else(PoisonError::into_inner) = Some(e);

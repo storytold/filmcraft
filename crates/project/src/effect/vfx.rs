@@ -596,7 +596,7 @@ pub(super) fn defs() -> Vec<EffectDef> {
             vec![
                 ang("angle", "Stroke Angle", 135.0),
                 fs("size", "Brush Size", 2.0, (0.0, 5.0), (0.0, 5.0), "", 1),
-                fs("length", "Stroke Length", 10.0, (0.0, 40.0), (0.0, 40.0), "", 0),
+                fs("length", "Stroke Length", 5.0, (0.0, 40.0), (0.0, 40.0), "", 0),
                 fs("density", "Stroke Density", 1.0, (0.0, 2.0), (0.0, 2.0), "", 2),
                 fs("randomness", "Stroke Randomness", 1.0, (0.0, 2.0), (0.0, 2.0), "", 2),
                 ch("surface", "Paint Surface", &["Paint On Original Image", "Paint On Transparent", "Paint On White", "Paint On Black"], 0),
@@ -956,7 +956,7 @@ pub(super) fn defs() -> Vec<EffectDef> {
             "Gaussian Blur (Legacy)",
             LEGACY,
             vec![
-                fs("blurriness", "Blurriness", 0.0, (0.0, 3000.0), (0.0, 100.0), "", 1),
+                fs("blurriness", "Blurriness", 0.0, (0.0, 10_000.0), (0.0, 100.0), "", 1),
                 ch("dimensions", "Blur Dimensions", &["Horizontal and Vertical", "Horizontal", "Vertical"], 0),
             ],
         ),
@@ -1087,6 +1087,7 @@ pub(super) fn extend_core(v: &mut [EffectDef]) {
                 grp(f("mid_point", "Mid Point", 50.0, 0.0, 100.0, ""), "Matte Cleanup"),
                 grp(f("desaturate", "Desaturate", 25.0, 0.0, 100.0, ""), "Spill Suppression"),
                 grp(f("range", "Range", 50.0, 0.0, 100.0, ""), "Spill Suppression"),
+                grp(f("spill", "Spill", 50.0, 0.0, 100.0, ""), "Spill Suppression"),
                 grp(f("spill_luma", "Luma", 50.0, 0.0, 100.0, ""), "Spill Suppression"),
                 grp(fs("cc_saturation", "Saturation", 100.0, (0.0, 200.0), (0.0, 200.0), "", 1), "Color Correction"),
                 grp(ang("cc_hue", "Hue", 0.0), "Color Correction"),

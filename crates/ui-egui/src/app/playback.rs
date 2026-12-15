@@ -287,7 +287,11 @@ impl FilmcraftApp {
             if self.playback.preroll_ready || now - since >= self.session.prefs.playback.start_wait() {
                 self.end_preroll(now);
             } else {
-                ctx.request_repaint();
+                // Native frame workers wake egui. Keep only a timeout wake
+                // while the first picture is pending. Web workers need a pump.
+                let remaining = (self.session.prefs.playback.start_wait() - (now - since)).clamp(0.0, 0.1);
+                let wait = if cfg!(target_arch = "wasm32") { remaining.min(0.016) } else { remaining };
+                ctx.request_repaint_after(std::time::Duration::from_secs_f64(wait));
                 return;
             }
         }

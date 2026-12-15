@@ -126,8 +126,14 @@ pub struct NalStreamInfo {
     pub interlaced: bool,
     /// H.264 `profile_idc` / HEVC `general_profile_idc`.
     pub profile_idc: u8,
-    /// Colour of every output picture, as the software decoder reports it.
+    /// Colour of every output picture, as the software decoder reports it (the bitstream's VUI).
     pub color: filmcraft_color::ColorInfo,
+    /// Which of `color`'s values the bitstream gives no tag for (they are the defaults).
+    pub color_assumed: filmcraft_color::ColorAssumed,
+    /// The colour the whole sample entry describes (its `colr` box over the bitstream's) and
+    /// which values no tag gives, for decoders that take container colour hints. `color` stays
+    /// the bitstream's: VideoToolbox picks its output pixel format (full or video range) from it.
+    pub hint_color: Option<(filmcraft_color::ColorInfo, filmcraft_color::ColorAssumed)>,
     /// Pixel aspect ratio, as the software decoder reports it.
     pub par: (u32, u32),
     /// Pictures that may precede a picture in decoding order and follow it in output order
@@ -231,13 +237,22 @@ fn read_sets(rec: &[u8], pos: &mut usize, count: usize, out: &mut Vec<Vec<u8>>) 
 }
 
 impl NalStreamInfo {
-    /// The stream info of an `avcC` / `hvcC` sample entry (`None` for other codecs).
+    /// The stream info of an `avcC` / `hvcC` sample entry (`None` for other codecs), with
+    /// `hint_color` the colour the whole entry describes (its `colr` box wins over the
+    /// bitstream's VUI, except a full-range VUI over a limited-range box, #4476).
     pub fn from_entry(e: &SampleEntry) -> Option<Result<Self>> {
         match &e.codec {
-            CodecConfig::Avc(a) => Some(Self::from_avcc(&a.to_bytes())),
-            CodecConfig::Hevc(c) => Some(Self::from_hvcc(&c.to_bytes())),
+            CodecConfig::Avc(a) => Some(Self::from_avcc(&a.to_bytes()).map(|i| i.with_hint_color(e))),
+            CodecConfig::Hevc(c) => Some(Self::from_hvcc(&c.to_bytes()).map(|i| i.with_hint_color(e))),
             _ => None,
         }
+    }
+
+    /// The colour `e` describes for decoders that take container hints: its `colr` box over the
+    /// bitstream's, with the values neither gives marked assumed.
+    fn with_hint_color(mut self, e: &SampleEntry) -> Self {
+        self.hint_color = Some(crate::stream_color::from_entry(e, self.crop.2, self.crop.3));
+        self
     }
 
     /// From an `avcC` (AVCDecoderConfigurationRecord) payload.
@@ -260,6 +275,12 @@ impl NalStreamInfo {
             .map_err(|e| CodecError::Decode(e.to_string()))?;
         let crop = sps.crop_rect();
         let vui = sps.vui.clone().unwrap_or_default();
+        let color_assumed = crate::stream_color::assumed(&[crate::stream_color::ColorCodes {
+            primaries: vui.colour_primaries,
+            transfer: vui.transfer_characteristics,
+            matrix: vui.matrix_coefficients,
+            full_range: Some(vui.full_range),
+        }]);
         Ok(Self {
             codec: NalCodec::H264,
             length_size: avcc_length_size(avcc),
@@ -273,6 +294,8 @@ impl NalStreamInfo {
             interlaced: !sps.frame_mbs_only,
             profile_idc: sps.profile_idc,
             color: vui_color(crop.2, crop.3, vui.colour_primaries, vui.matrix_coefficients, vui.transfer_characteristics, vui.full_range),
+            color_assumed,
+            hint_color: None,
             par: sar_par(vui.sar),
             // as the software decoder's DPB (`max_reorder`)
             reorder: sps.max_num_reorder_frames().min(sps.max_dpb_frames()),
@@ -306,6 +329,12 @@ impl NalStreamInfo {
             .map_err(|e| CodecError::Decode(e.to_string()))?;
         let crop = sps.crop_rect();
         let vui = sps.vui.clone().unwrap_or_default();
+        let color_assumed = crate::stream_color::assumed(&[crate::stream_color::ColorCodes {
+            primaries: vui.colour_primaries,
+            transfer: vui.transfer_characteristics,
+            matrix: vui.matrix_coefficients,
+            full_range: Some(vui.full_range),
+        }]);
         Ok(Self {
             codec: NalCodec::Hevc,
             length_size,
@@ -319,6 +348,8 @@ impl NalStreamInfo {
             interlaced: false,
             profile_idc: sps.ptl.profile_idc,
             color: vui_color(crop.2, crop.3, vui.colour_primaries, vui.matrix_coefficients, vui.transfer_characteristics, vui.full_range),
+            color_assumed,
+            hint_color: None,
             par: sar_par(vui.sar),
             reorder: sps.max_num_reorder as usize,
         })
@@ -430,6 +461,8 @@ mod tests {
             interlaced: false,
             profile_idc: 1,
             color: filmcraft_color::ColorInfo::REC709,
+            color_assumed: filmcraft_color::ColorAssumed::default(),
+            hint_color: None,
             par: (1, 1),
             reorder: 0,
         }

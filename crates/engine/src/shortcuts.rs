@@ -7,8 +7,8 @@
 //! one panel (panel shortcuts apply while that panel has focus and override application ones).
 //!
 //! Built-in sets: **FilmCraft Default** (each command's default plus the Premiere-default audit,
-//! see [`Shortcuts::audit`]), **Premiere Pro Compatible**, **Final Cut Pro Compatible** and
-//! **Avid Media Composer Compatible** ([`crate::shortcut_presets`]); each is the overrides that
+//! see [`Shortcuts::audit`]), **Premiere Pro Compatible**, **Final Cut Pro Compatible**,
+//! **Avid Media Composer Compatible** and the A/B/T edit preset ([`crate::shortcut_presets`]); each is the overrides that
 //! apply its table to the defaults.
 //!
 //! Files written by earlier versions (`active.json` and one `PresetFile` per custom set) are read
@@ -69,7 +69,8 @@ pub const DEFAULT_PRESET: &str = "FilmCraft Default";
 pub const PREMIERE_PRESET: &str = "Premiere Pro Compatible";
 pub const FCP_PRESET: &str = "Final Cut Pro Compatible";
 pub const AVID_PRESET: &str = "Avid Media Composer Compatible";
-pub const BUILTIN_PRESETS: [&str; 4] = [DEFAULT_PRESET, PREMIERE_PRESET, FCP_PRESET, AVID_PRESET];
+pub const RESOLVE_PRESET: &str = "Edit (A B T, F9 F10)";
+pub const BUILTIN_PRESETS: [&str; 5] = [DEFAULT_PRESET, PREMIERE_PRESET, FCP_PRESET, AVID_PRESET, RESOLVE_PRESET];
 
 /// The `format` tag of the per-set files earlier versions wrote.
 const FILE_FORMAT: &str = "filmcraft-keyboard-shortcuts";
@@ -300,17 +301,35 @@ fn check_panel(panel: Option<&str>) -> std::result::Result<Option<&'static str>,
 /// The overrides of each built-in set: its table applied to the catalog's defaults, so listed
 /// commands get exactly the listed keys and a listed key is taken from whatever else had it.
 fn builtin_sets(catalog: &[CommandDef], platform: Platform) -> Vec<(&'static str, Overrides)> {
-    let tables: [(&'static str, Vec<Entry>); 3] =
-        [(PREMIERE_PRESET, presets::premiere()), (FCP_PRESET, presets::FINAL_CUT.to_vec()), (AVID_PRESET, presets::AVID.to_vec())];
+    let tables: [(&'static str, Vec<Entry>); 4] = [
+        (PREMIERE_PRESET, presets::premiere()),
+        (FCP_PRESET, presets::FINAL_CUT.to_vec()),
+        (AVID_PRESET, presets::AVID.to_vec()),
+        (RESOLVE_PRESET, presets::RESOLVE.to_vec()),
+    ];
     let mut sets = vec![(DEFAULT_PRESET, Overrides::new())];
     for (name, table) in tables {
         let mut km = Keymap::new(catalog.to_vec(), scopes(), platform);
         let mut grouped: Vec<(&str, Vec<Binding>)> = Vec::new();
         for (id, keys, panel) in table {
+            // Keep the catalog's Windows shortcuts. The Mac pair would bind Ctrl+Alt+M
+            // to Clear All instead of Clear Selected Marker (#6234).
+            if name == PREMIERE_PRESET && platform == Platform::Windows && matches!(id, "markers.clearCurrent" | "markers.clearAll") {
+                continue;
+            }
             if km.bindable(&CommandRef::new(id)).is_none() {
                 continue;
             }
             let Some(b) = binding(keys, panel_opt(panel)) else { continue };
+            // Panel bindings win over application shortcuts, including the alternative
+            // deletion key and the Timeline's track-height shortcuts. Assign only in
+            // the Timeline so Script's Clear and the bare zoom keys still work.
+            if name == RESOLVE_PRESET && panel == "Timeline" {
+                if let Err(error) = km.assign(&CommandRef::new(id), b, Policy::Steal) {
+                    log::warn!("keyboard preset {name} could not assign {keys} to {id} in {panel}: {error}");
+                }
+                continue;
+            }
             match grouped.iter_mut().find(|g| g.0 == id) {
                 Some(g) => {
                     if !g.1.contains(&b) {

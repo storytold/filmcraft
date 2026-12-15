@@ -46,6 +46,21 @@ struct FileStamp {
 }
 
 impl FileStamp {
+    // SMB can deliver the final write timestamps just after a file is copied.
+    // Accept a new stamp only after checking the content again under a stable stamp.
+    fn confirm_open(&mut self, folder: &Path, hash: &str, remaining: &mut u64) -> io::Result<()> {
+        let path = folder.join(hash);
+        let current = Self::read(&path)?;
+        if *self != current {
+            super::read_payload(folder, hash, remaining)?;
+            if Self::read(&path)? != current {
+                return Err(invalid("project records changed during open"));
+            }
+            *self = current;
+        }
+        Ok(())
+    }
+
     fn read(path: &Path) -> io::Result<Self> {
         let metadata = fs::symlink_metadata(path)?;
         if !metadata.is_file() {
@@ -110,10 +125,18 @@ impl FolderSnapshot {
     /// Open the folder whose manifest, named [`ROOT`], is at `path`, checking every record. Media
     /// paths in the project are as stored, relative to `path`.
     pub fn open(path: &Path) -> io::Result<(Self, Loaded)> {
+        let mut path = std::path::absolute(path)?;
         if path.file_name().is_none_or(|name| name != ROOT) {
-            return Err(invalid(format!("expected {ROOT}")));
+            // Saving always publishes ROOT. A case variant must name that very
+            // directory entry, never a distinct file or a link to the manifest.
+            if path.file_name().is_none_or(|name| !name.eq_ignore_ascii_case(ROOT))
+                || !path.symlink_metadata()?.is_file()
+                || path.canonicalize()? != path.with_file_name(ROOT).canonicalize()?
+            {
+                return Err(invalid(format!("expected {ROOT}")));
+            }
+            path.set_file_name(ROOT);
         }
-        let path = std::path::absolute(path)?;
         let folder = folder_of(&path)?;
         let bytes = read_member(&path, MANIFEST_LIMIT)?;
         let manifest: Manifest = serde_json::from_slice(&bytes)?;
@@ -124,8 +147,12 @@ impl FolderSnapshot {
             files.insert(hash.clone(), FileStamp::read(&folder.join(hash))?);
         }
         let (_, loaded) = decode_at(folder, read_records(folder, &manifest)?, &path)?;
-        if files.iter().any(|(hash, stamp)| FileStamp::read(&folder.join(hash)).ok() != Some(*stamp)) {
-            return Err(invalid("project records changed during open"));
+        let mut remaining = MAX_PROJECT_BYTES;
+        for (hash, stamp) in &mut files {
+            stamp.confirm_open(folder, hash, &mut remaining)?;
+        }
+        if remaining != MAX_PROJECT_BYTES && read_member(&path, MANIFEST_LIMIT)? != bytes {
+            return Err(invalid("project revision changed during open"));
         }
         let saved_media_paths = loaded.project.saved_media_paths.clone();
         Ok((Self { revision: digest(&bytes), files, schema: loaded.schema_version, saved_media_paths, manifest: path }, loaded))
@@ -241,17 +268,17 @@ impl FolderSnapshot {
     /// a file that is the same one in `before` and `after`. For another, the stored path can be the
     /// file it was relinked from.
     fn media_path_after(&self, before: &Project, after: &Project, id: ItemId) -> Option<SavedMediaPaths> {
-        if let Some(paths) = after.saved_media_paths.get(&id) {
-            return Some(paths.clone());
-        }
-        let mut saved = self.saved_media_paths.get(&id)?.clone();
-        let [old, new] = [before, after].map(|project| project.item(id).and_then(ProjectItem::as_media));
-        let (old, new) = (old?, new?);
-        if old.media != new.media {
-            saved.media = None;
-        }
-        if old.proxy != new.proxy {
-            saved.proxy = None;
+        let mut saved = after.saved_media_paths.get(&id).cloned().unwrap_or_default();
+        // A relink can replace just one side. Retain the other side's fallback.
+        if let Some(previous) = self.saved_media_paths.get(&id)
+            && let [Some(old), Some(new)] = [before, after].map(|project| project.item(id).and_then(ProjectItem::as_media))
+        {
+            if saved.media.is_none() && old.media == new.media {
+                saved.media.clone_from(&previous.media);
+            }
+            if saved.proxy.is_none() && old.proxy == new.proxy {
+                saved.proxy.clone_from(&previous.proxy);
+            }
         }
         (saved != SavedMediaPaths::default()).then_some(saved)
     }
@@ -745,5 +772,32 @@ mod tests {
         let added = [copy(1, 10, 11), copy(2, 5, 10), copy(1, 20, 21), copy(1, 11, 12), copy(2, 10, 22), copy(1, 21, 22)];
         let expected = [copy(1, 5, 12), copy(1, 6, 22), copy(2, 5, 22)];
         assert_eq!(surviving_copies(&stored, &added, &bins.into()), expected);
+    }
+}
+
+#[cfg(test)]
+mod open_tests {
+    use super::*;
+
+    #[test]
+    fn recheck_changed_stamp_accepts_identical_bytes_and_refuses_damage() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = b"record";
+        let hash = digest(data);
+        let path = dir.path().join(&hash);
+        fs::write(&path, data).unwrap();
+        let mut stamp = FileStamp::read(&path).unwrap();
+        let mut remaining = 2 * data.len() as u64;
+        stamp.confirm_open(dir.path(), &hash, &mut remaining).unwrap();
+        assert_eq!(remaining, 2 * data.len() as u64);
+        stamp.modified = SystemTime::UNIX_EPOCH;
+        stamp.confirm_open(dir.path(), &hash, &mut remaining).unwrap();
+        assert_eq!(remaining, data.len() as u64);
+        assert!(stamp == FileStamp::read(&path).unwrap());
+        fs::write(&path, b"broken").unwrap();
+        stamp.modified = SystemTime::UNIX_EPOCH;
+        assert!(stamp.confirm_open(dir.path(), &hash, &mut remaining).is_err());
+        fs::remove_file(&path).unwrap();
+        assert!(stamp.confirm_open(dir.path(), &hash, &mut remaining).is_err());
     }
 }
