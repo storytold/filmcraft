@@ -151,6 +151,10 @@ fn rot(x: f32, y: f32, deg: f32) -> (f32, f32) {
     (x * c + y * s, -x * s + y * c)
 }
 
+fn round_iris(t: &Tx, st: WipeStyle, cx: f32, cy: f32) -> Image {
+    field_wipe(t, st, move |x, y| ((x - cx).powi(2) + (y - cy).powi(2)).sqrt())
+}
+
 pub(super) fn apply(id: &str, t: &Tx) -> Option<Image> {
     let st = WipeStyle::of(t);
     let (cx, cy) = t.center();
@@ -180,6 +184,24 @@ pub(super) fn apply(id: &str, t: &Tx) -> Option<Image> {
                 let (a, b) = (t.pa(x, y), t.pb(x, y));
                 std::array::from_fn(|i| a[i] * (1.0 - incoming) + b[i] * incoming)
             })
+        }
+        "radial_wipe" if matches!(t.e.param("style").map(|p| &p.value), Some(filmcraft_project::ParamValue::Choice(1))) => {
+            // Ease only the new iris. Keep the original fan and shared wipe clock intact.
+            let p = filmcraft_project::keyframe::cubic_bezier_y_for_x(0.4, 0.0, 0.8, 1.0, t.p as f64) as f32;
+            let iris = Tx { p, ..*t };
+            let roundness = t.frac("roundness").clamp(0.0, 1.0);
+            if roundness >= 1.0 {
+                round_iris(&iris, st, cx, cy)
+            } else {
+                // Rotate only the mask. Interpolate the square and circular distances
+                // so both shapes share the same radius along their principal axes.
+                let (s, c) = t.num("angle").to_radians().sin_cos();
+                field_wipe(&iris, st, move |x, y| {
+                    let (x, y) = (x - cx, y - cy);
+                    let square = (x * c + y * s).abs().max((y * c - x * s).abs());
+                    square + roundness * ((x * x + y * y).sqrt() - square)
+                })
+            }
         }
         "radial_wipe" => {
             let corner = t.choice("corner");
@@ -270,7 +292,7 @@ pub(super) fn apply(id: &str, t: &Tx) -> Option<Image> {
             })
         }
         // Legacy wipes rebuilt on the field engine (border / anti-aliasing / centre).
-        "iris_round" => field_wipe(t, st, move |x, y| ((x - cx).powi(2) + (y - cy).powi(2)).sqrt()),
+        "iris_round" => round_iris(t, st, cx, cy),
         "iris_box" => field_wipe(t, st, move |x, y| (x - cx).abs().max((y - cy).abs() * asp)),
         "iris_diamond" => field_wipe(t, st, move |x, y| (x - cx).abs() + (y - cy).abs() * asp),
         "iris_cross" => field_wipe(t, st, move |x, y| {

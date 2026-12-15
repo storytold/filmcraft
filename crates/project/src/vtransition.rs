@@ -383,7 +383,23 @@ pub(crate) fn video_transition_defs() -> Vec<EffectDef> {
             m,
             with(vec![angle("angle", "Wipe Angle", 90.0), range("plateaus", "Plateaus", 5.0, 1.0, 64.0, ""), feather(4.0)], border()),
         ),
-        tr("radial_wipe", "Radial Wipe", WIPE, m, with(vec![ch("corner", "Corner", CORNER_OPTS, 0), feather(0.0)], border())),
+        tr(
+            "radial_wipe",
+            "Radial Wipe",
+            WIPE,
+            m,
+            with(
+                vec![
+                    ch("style", "Style", &["Corner Sweep", "Iris"], 1),
+                    ch("corner", "Corner", CORNER_OPTS, 0),
+                    centre(),
+                    num("roundness", "Roundness", 100.0, 100.0, "%"),
+                    angle("angle", "Angle", 0.0),
+                    feather(0.0),
+                ],
+                border(),
+            ),
+        ),
         tr("soft_wipe", "Soft Wipe", WIPE, m, vec![angle("angle", "Wipe Angle", 90.0), feather(300.0)]),
         tr(
             "star_wipe",
