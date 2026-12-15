@@ -260,19 +260,13 @@ fn config(format: Format, w: u32, h: u32, rate: FrameRate, s: &ExportSettings) -
     })
 }
 
-/// Open the encoder, honouring the requested rate-control mode. `VaEncoder::new` never
-/// substitutes CQP silently: on an Intel-only machine it reports
-/// [`INTEL_NEEDS_CQP`](super::INTEL_NEEDS_CQP), and only then does this factory — the
-/// caller — explicitly opt into CQP (logged, so the lost bitrate targeting is visible).
-fn new_encoder(cfg: Config) -> std::result::Result<VaEncoder, String> {
-    match VaEncoder::new(cfg.clone()) {
-        Ok(enc) => Ok(enc),
-        Err(why) if cfg.rc != RcMode::Cqp && why.starts_with(super::INTEL_NEEDS_CQP) => {
-            log::warn!("VA-API: {why}; retrying with explicitly requested CQP");
-            VaEncoder::new(Config { rc: RcMode::Cqp, ..cfg })
-        }
-        Err(why) => Err(why),
-    }
+/// Open the encoder with `open`, passing any refusal through unchanged: the factory never
+/// retries with another rate-control mode on its own. An Intel-only machine asked for
+/// CBR/VBR reports [`INTEL_NEEDS_CQP`](super::INTEL_NEEDS_CQP); the H.264 path declines so
+/// the software encoder runs, and the HEVC path returns the error (with the CQP hint) so
+/// the user can choose constant QP explicitly.
+fn open_encoder<T>(cfg: Config, open: impl FnOnce(Config) -> std::result::Result<T, String>) -> std::result::Result<T, String> {
+    open(cfg)
 }
 
 /// The Export encoder factory (see the module documentation).
@@ -293,7 +287,7 @@ pub fn factory(format: Format, w: u32, h: u32, rate: FrameRate, s: &ExportSettin
         Ok(c) => c,
         Err(why) => return declined(&why),
     };
-    match new_encoder(cfg) {
+    match open_encoder(cfg, VaEncoder::new) {
         Ok(enc) => {
             filmcraft_export::note_hw_encode_session();
             Some(Ok(Box::new(VaapiEncoder {
@@ -330,7 +324,7 @@ fn hevc_factory(w: u32, h: u32, rate: FrameRate, s: &ExportSettings) -> Option<R
         Ok(c) => c,
         Err(why) => return declined(&why),
     };
-    match new_encoder(cfg) {
+    match open_encoder(cfg, VaEncoder::new) {
         Ok(enc) => {
             filmcraft_export::note_hw_encode_session();
             Some(Ok(Box::new(VaapiEncoder {
@@ -393,6 +387,23 @@ mod tests {
         // Heights that are not multiples of 8 are declined for HEVC.
         assert!(config(Format::Hevc, 1280, 722, FrameRate::FPS_24, &ok).is_err());
         assert!(config(Format::H264, 1280, 722, FrameRate::FPS_24, &ExportSettings { format: Format::H264, ..ok.clone() }).is_ok());
+    }
+
+    #[test]
+    fn intel_bitrate_refusal_is_passed_through_not_switched_to_cqp() {
+        use std::cell::RefCell;
+        let attempted = RefCell::new(Vec::new());
+        let try_open = |cfg: Config| -> std::result::Result<(), String> {
+            attempted.borrow_mut().push(cfg.rc);
+            if cfg.rc == RcMode::Cqp { Ok(()) } else { Err(format!("{}: Intel iHD driver corrupts colours in CBR/VBR", crate::vaapi::encode::INTEL_NEEDS_CQP)) }
+        };
+        for rc in [RcMode::Cbr, RcMode::Vbr] {
+            let err = open_encoder(Config { rc, ..Default::default() }, try_open).unwrap_err();
+            assert!(err.starts_with(crate::vaapi::encode::INTEL_NEEDS_CQP), "{rc:?}: {err}");
+        }
+        assert_eq!(&*attempted.borrow(), &[RcMode::Cbr, RcMode::Vbr], "the factory must not retry with CQP");
+        open_encoder(Config { rc: RcMode::Cqp, ..Default::default() }, try_open).expect("explicit CQP passes as asked");
+        assert_eq!(attempted.borrow().last(), Some(&RcMode::Cqp));
     }
 
     #[test]

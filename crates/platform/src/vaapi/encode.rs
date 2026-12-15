@@ -148,8 +148,9 @@ pub struct VaEncoder {
 /// could encode at all were Intel ones, whose driver corrupts sample values in CBR/VBR
 /// (measured on HEVC: solid gray encodes to magenta, primaries shift; CQP is exact, and
 /// Mesa radeonsi is correct in every mode). The encoder never silently substitutes CQP
-/// for the requested mode; a caller that wants the CQP fallback says so explicitly by
-/// retrying with `RcMode::Cqp` (the export factory does, with a log line).
+/// for the requested mode; a caller that wants CQP asks for it explicitly with
+/// `RcMode::Cqp` (the export paths pass this refusal through: H.264 falls back to the
+/// software encoder, HEVC reports the error so the user can choose CQP).
 pub(crate) const INTEL_NEEDS_CQP: &str = "intel-cqp-required";
 
 /// Whether this node must be skipped for `rc`: an Intel driver asked for CBR/VBR cannot
@@ -921,8 +922,10 @@ fn probe(profile: Profile, rc: RcMode) -> bool {
     let mut enc = match VaEncoder::new(cfg) {
         Ok(e) => e,
         Err(why) if rc != RcMode::Cqp && why.starts_with(INTEL_NEEDS_CQP) => {
-            // The factory's explicit CQP opt-in, mirrored so availability means
-            // "an encoder can be made", not "the requested mode works here".
+            // Availability asks whether an encoder can be made at all: an
+            // Intel-only machine can encode in CQP, so a CBR/VBR probe checks
+            // the CQP capability. Exporting CBR/VBR there still declines or
+            // reports the refusal instead of switching modes.
             return probe(profile, RcMode::Cqp);
         }
         Err(why) => {
@@ -1232,12 +1235,11 @@ impl VaEncoder {
         bw.u(0xffff, 16);
         profile_tier_level(&mut bw, profile, compat, tier, level);
         bw.bit(true);
-        bw.ue(0);
-        bw.ue(0);
-        bw.ue(0);
-        bw.ue(0);
-        bw.ue(0);
-        bw.ue(0);
+        for _ in 0..=1 {
+            bw.ue(4); // vps_max_dec_pic_buffering_minus1: covers the SPS DPB below
+            bw.ue(0); // vps_max_num_reorder_pics
+            bw.ue(0); // vps_max_latency_increase_plus1
+        }
         bw.u(0, 6);
         bw.ue(0);
         bw.bit(false);
@@ -1264,12 +1266,15 @@ impl VaEncoder {
         bw.ue(bits - 8);
         bw.ue(4);
         bw.bit(true);
-        bw.ue(0);
-        bw.ue(0);
-        bw.ue(0);
-        bw.ue(0);
-        bw.ue(0);
-        bw.ue(0);
+        for _ in 0..=1 {
+            // A buffer of five pictures, the same floor `raise_sps_dpb` applies to the
+            // driver's stored SPS: it covers the one-picture short-term RPS below (the
+            // reference-count bound) and keeps other decoders from reading a buffer of
+            // one (radeonsi's VCN decoder page-faults on that).
+            bw.ue(4); // sps_max_dec_pic_buffering_minus1
+            bw.ue(0); // sps_max_num_reorder_pics
+            bw.ue(0); // sps_max_latency_increase_plus1
+        }
         bw.ue(0);
         bw.ue(3);
         bw.ue(0);
@@ -1548,7 +1553,7 @@ mod tests {
         }
     }
 
-    fn walk_hevc_sps_head(r: &mut BR<'_>) {
+    fn walk_hevc_sps_head(r: &mut BR<'_>) -> Vec<u64> {
         assert_eq!(r.bits(4), 0, "sps_video_parameter_set_id");
         assert_eq!(r.bits(3), 1, "sps_max_sub_layers_minus1");
         assert!(r.flag(), "sps_temporal_id_nesting_flag");
@@ -1562,8 +1567,9 @@ mod tests {
         assert_eq!(r.ue(), 0, "bit_depth_chroma_minus8");
         assert_eq!(r.ue(), 4, "log2_max_pic_order_cnt_lsb_minus4");
         assert!(r.flag(), "sps_sub_layer_ordering_info_present_flag");
+        let mut dpb = Vec::new();
         for _ in 0..=1 {
-            assert_eq!(r.ue(), 0, "max_dec_pic_buffering_minus1");
+            dpb.push(r.ue());
             r.ue();
             r.ue();
         }
@@ -1575,10 +1581,15 @@ mod tests {
         assert!(!r.flag(), "sample_adaptive_offset_enabled_flag");
         assert!(!r.flag(), "pcm_enabled_flag");
         assert_eq!(r.ue(), 1, "num_short_term_ref_pic_sets");
-        assert_eq!(r.ue(), 1, "num_negative_pics[0] (the previous picture)");
-        assert_eq!(r.ue(), 0, "num_positive_pics[0]");
+        let negative = r.ue();
+        let positive = r.ue();
+        assert_eq!(negative, 1, "num_negative_pics[0] (the previous picture)");
+        assert_eq!(positive, 0, "num_positive_pics[0]");
+        let refs = negative + positive;
+        assert!(dpb.iter().all(|&v| refs <= v), "short-term RPS reference count {refs} exceeds sps_max_dec_pic_buffering_minus1 {dpb:?}");
         assert_eq!(r.ue(), 0, "delta_poc_s0_minus1[0][0]");
         assert!(r.flag(), "used_by_curr_pic_s0_flag[0][0]");
+        dpb
     }
 
     fn walk_hevc_sps_tail(r: &mut BR<'_>) {
@@ -1634,10 +1645,11 @@ mod tests {
         r.bits(16);
         ptl_skip(&mut r, 1);
         assert!(r.flag(), "vps_sub_layer_ordering_info_present_flag");
+        let mut vps_dpb = Vec::new();
         for _ in 0..=1 {
-            r.ue();
-            r.ue();
-            r.ue();
+            vps_dpb.push(r.ue());
+            assert_eq!(r.ue(), 0, "vps_max_num_reorder_pics");
+            assert_eq!(r.ue(), 0, "vps_max_latency_increase_plus1");
         }
         assert_eq!(r.bits(6), 0, "vps_max_layer_id");
         assert_eq!(r.ue(), 0, "vps_num_layer_sets_minus1");
@@ -1646,6 +1658,13 @@ mod tests {
         assert!(!r.flag(), "vps_timing_info_present_flag");
         assert!(!r.flag(), "vps_extension_flag");
         assert!(r.trailing_ok(), "rbsp_trailing_bits align after the extension flag");
+        // The VPS bound must cover the SPS DPB entry for the same sub-layer.
+        let sps = VaEncoder::hevc_sps(&cfg);
+        let sps_rbsp = filmcraft_bitstream::unescape_rbsp(&sps[6..]);
+        let mut sr = BR { data: &sps_rbsp, pos: 0 };
+        let sps_dpb = walk_hevc_sps_head(&mut sr);
+        assert_eq!(vps_dpb.len(), sps_dpb.len(), "one DPB entry per sub-layer");
+        assert!(vps_dpb.iter().zip(&sps_dpb).all(|(v, s)| v >= s), "VPS DPB {vps_dpb:?} must cover SPS DPB {sps_dpb:?}");
     }
 
     fn walk_h264_sps_head(r: &mut BR<'_>) {
