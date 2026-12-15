@@ -237,6 +237,274 @@ fn set_transition_duration_and_alignment_menu() {
     assert_eq!(d.transition(c.id).unwrap()["reverse"], json!(true));
 }
 
+fn transition_without_param(name: &str, missing: &str) -> (Driver, u64) {
+    use filmcraft_engine::project::{EffectKind, vtransition::find_transition};
+    let mut session = demo_session();
+    let seq = std::sync::Arc::make_mut(&mut session.project).sequence_mut(session.state.active_sequence.unwrap()).unwrap();
+    let tr = seq.video_tracks.iter_mut().flat_map(|t| &mut t.transitions).find(|t| t.from.is_some() && t.to.is_some()).unwrap();
+    let id = tr.id.0;
+    tr.effect = find_transition(name, EffectKind::VideoTransition).unwrap().instance();
+    tr.effect.params.remove(missing);
+    (Driver::with_session(session), id)
+}
+
+#[test]
+fn light_sweep_preserves_pixel_width_and_resets_relative_width_independently() {
+    let (mut d, id) = transition_without_param("Light Sweep", "style");
+    d.exec("sequence.setTransition", json!({"transition":id,"reverse":true,"params":{"width":235}}));
+    d.click(&format!("timeline.transition.{id}"));
+    assert!(d.find("effectControls.transition.param.width").is_some());
+    assert!(d.find("effectControls.transition.param.sweep_width").is_none());
+    d.click("effectControls.transition.param.style");
+    d.click("effectControls.transition.param.style.option.1");
+    assert!(d.find("effectControls.transition.param.width").is_none());
+    d.exec("sequence.setTransition", json!({"transition":id,"params":{"sweep_width":0,"wipe_feather":100,"reverse_direction":true}}));
+    d.click("effectControls.transition.param.sweep_width.reset");
+    let tr = d.transition(id).unwrap();
+    assert_eq!(tr["params"]["sweep_width"], json!({"Float":60.0}));
+    assert_eq!(tr["params"]["wipe_feather"], json!({"Float":100.0}));
+    assert_eq!(tr["params"]["width"], json!({"Float":235.0}));
+    d.exec("edit.undo", json!({}));
+    assert_eq!(d.transition(id).unwrap()["params"]["sweep_width"], json!({"Float":0.0}));
+    d.ok("ui.click", json!({"id":format!("timeline.transition.{id}"),"button":"right"}));
+    d.frames(4);
+    d.click("timeline.transitionSettings.param.wipe_feather.reset");
+    assert_eq!(d.transition(id).unwrap()["params"]["wipe_feather"], json!({"Float":4.0}));
+    d.click("timeline.transitionSettings.reset");
+    let reset = d.transition(id).unwrap();
+    assert_eq!(reset["params"]["reverse_direction"], json!({"Bool":false}));
+    assert_eq!(reset["reverse"], json!(true));
+}
+
+#[test]
+fn zoom_blur_saved_strength_survives_motion_edits_and_undo() {
+    let (mut d, id) = transition_without_param("Zoom Blur", "style");
+    d.exec("sequence.setTransition", json!({"transition":id,"params":{"strength":71}}));
+    d.click(&format!("timeline.transition.{id}"));
+    let prefix = "effectControls.transition.param";
+    assert!(d.find(&format!("{prefix}.strength")).is_some());
+    assert!(d.find(&format!("{prefix}.zoom_amount")).is_none());
+    d.click(&format!("{prefix}.style"));
+    d.click(&format!("{prefix}.style.option.1"));
+    assert!(d.find(&format!("{prefix}.strength")).is_none());
+    assert!(d.find(&format!("{prefix}.zoom_amount")).is_some());
+    d.exec("sequence.setTransition", json!({"transition":id,"params":{"zoom_direction":-80,"blur_amount":0,"edge_behavior":3}}));
+    d.click(&format!("{prefix}.zoom_direction.reset"));
+    let tr = d.transition(id).unwrap();
+    assert_eq!(tr["params"]["zoom_direction"], json!({"Float":100.0}));
+    assert_eq!(tr["params"]["blur_amount"], json!({"Float":0.0}));
+    assert_eq!(tr["params"]["edge_behavior"], json!({"Choice":3}));
+    d.exec("edit.undo", json!({}));
+    assert_eq!(d.transition(id).unwrap()["params"]["zoom_direction"], json!({"Float":-80.0}));
+    d.click(&format!("{prefix}.style"));
+    d.click(&format!("{prefix}.style.option.0"));
+    assert_eq!(d.transition(id).unwrap()["params"]["strength"], json!({"Float":71.0}));
+}
+
+#[test]
+fn radial_blur_keeps_the_saved_angle_and_inactive_variation() {
+    let (mut d, id) = transition_without_param("Radial Blur", "style");
+    d.exec("sequence.setTransition", json!({"transition":id,"params":{"angle":67}}));
+    d.click(&format!("timeline.transition.{id}"));
+    let prefix = "effectControls.transition.param";
+    assert!(d.find(&format!("{prefix}.angle")).is_some());
+    assert!(d.find(&format!("{prefix}.blur_amount")).is_none());
+    d.click(&format!("{prefix}.style"));
+    d.click(&format!("{prefix}.style.option.1"));
+    assert!(d.find(&format!("{prefix}.angle")).is_none());
+    d.exec("sequence.setTransition", json!({"transition":id,"params":{"slices":9,"variation":79,"exposure":0}}));
+    d.click(&format!("{prefix}.slices.reset"));
+    let tr = d.transition(id).unwrap();
+    assert_eq!(tr["params"]["slices"], json!({"Float":0.0}));
+    assert_eq!(tr["params"]["variation"], json!({"Float":79.0}));
+    assert!(d.find(&format!("{prefix}.variation.reset")).is_none());
+    d.exec("edit.undo", json!({}));
+    assert_eq!(d.transition(id).unwrap()["params"]["slices"], json!({"Float":9.0}));
+    d.click(&format!("{prefix}.variation.reset"));
+    let tr = d.transition(id).unwrap();
+    assert_eq!(tr["params"]["variation"], json!({"Float":25.0}));
+    assert_eq!(tr["params"]["exposure"], json!({"Float":0.0}));
+    assert_eq!(tr["params"]["angle"], json!({"Float":67.0}));
+}
+
+#[test]
+fn stripe_keeps_the_radial_center_and_original_count_when_changing_type() {
+    let (mut d, id) = transition_without_param("Stripe", "style");
+    d.exec("sequence.setTransition", json!({"transition":id,"params":{"stripes":7}}));
+    d.click(&format!("timeline.transition.{id}"));
+    let legacy = "effectControls.transition.param.stripes";
+    let angle = "effectControls.transition.param.lane_angle";
+    let center = "effectControls.transition.param.center.x";
+    assert!(d.find(legacy).is_some());
+    assert!(d.find(angle).is_none());
+    let select = |d: &mut Driver, n: u32| {
+        d.click("effectControls.transition.param.style");
+        d.click(&format!("effectControls.transition.param.style.option.{n}"));
+    };
+    select(&mut d, 2);
+    assert!(d.find(center).is_some());
+    assert!(d.find(angle).is_none());
+    for count in [7, 8] {
+        d.click("effectControls.transition.param.lanes");
+        d.ok("ui.key", json!({"key":"Ctrl+A"}));
+        d.ok("ui.type", json!({"text":count.to_string()}));
+        d.ok("ui.key", json!({"key":"Tab"}));
+        d.frames(3);
+        assert_eq!(d.transition(id).unwrap()["params"]["lanes"], json!({"Float":f64::from(count)}));
+    }
+    d.exec("sequence.setTransition", json!({"transition":id,"params":{"lanes":128,"thickness":-50}}));
+    assert_eq!(d.transition(id).unwrap()["params"]["lanes"], json!({"Float":128.0}));
+    assert_eq!(d.transition(id).unwrap()["params"]["thickness"], json!({"Float":-50.0}));
+    d.exec("sequence.setTransition", json!({"transition":id,"params":{"center":[125.,210.],"lanes":8.7}}));
+    assert_eq!(d.transition(id).unwrap()["params"]["lanes"], json!({"Float":9.0}));
+    select(&mut d, 1);
+    assert!(d.find(center).is_none());
+    assert!(d.find(angle).is_some());
+    assert!(d.find(legacy).is_none());
+    d.click("effectControls.transition.param.lanes.reset");
+    assert_eq!(d.transition(id).unwrap()["params"]["lanes"], json!({"Float":48.0}));
+    d.exec("edit.undo", json!({}));
+    select(&mut d, 2);
+    let tr = d.transition(id).unwrap();
+    assert_eq!(tr["params"]["center"]["Vec2"], json!({"x":125.0,"y":210.0}));
+    assert_eq!(tr["params"]["lanes"], json!({"Float":9.0}));
+    select(&mut d, 0);
+    assert_eq!(d.transition(id).unwrap()["params"]["stripes"], json!({"Float":7.0}));
+}
+
+#[test]
+fn solarize_keeps_the_saved_amount_across_style_and_gain_resets() {
+    let (mut d, id) = transition_without_param("Solarize", "style");
+    d.exec("sequence.setTransition", json!({"transition":id,"params":{"amount":62}}));
+    d.click(&format!("timeline.transition.{id}"));
+    let old = "effectControls.transition.param.amount";
+    let new = "effectControls.transition.param.glow_amount";
+    assert!(d.find(old).is_some());
+    assert!(d.find(new).is_none());
+    d.click("effectControls.transition.param.style");
+    d.click("effectControls.transition.param.style.option.1");
+    assert!(d.find(old).is_none());
+    assert!(d.find(new).is_some());
+    d.exec("sequence.setTransition", json!({"transition":id,"params":{"glow_amount":0,"red_gain":-45,"contrast":80}}));
+    d.click("effectControls.transition.param.red_gain.reset");
+    let tr = d.transition(id).unwrap();
+    assert_eq!(tr["params"]["red_gain"], json!({"Float":25.0}));
+    assert_eq!(tr["params"]["glow_amount"], json!({"Float":0.0}));
+    assert_eq!(tr["params"]["contrast"], json!({"Float":80.0}));
+    d.exec("edit.undo", json!({}));
+    assert_eq!(d.transition(id).unwrap()["params"]["red_gain"], json!({"Float":-45.0}));
+    d.click("effectControls.transition.param.style");
+    d.click("effectControls.transition.param.style.option.0");
+    assert_eq!(d.transition(id).unwrap()["params"]["amount"], json!({"Float":62.0}));
+}
+
+#[test]
+fn ray_switching_styles_keeps_the_original_length_and_resets_only_feather() {
+    let (mut d, id) = transition_without_param("Ray", "style");
+    d.exec("sequence.setTransition", json!({"transition":id,"params":{"length":62}}));
+    d.click(&format!("timeline.transition.{id}"));
+    let length = "effectControls.transition.param.length";
+    let wipe = "effectControls.transition.param.ray_length";
+    assert!(d.find(length).is_some());
+    assert!(d.find(wipe).is_none());
+    d.click("effectControls.transition.param.style");
+    d.click("effectControls.transition.param.style.option.1");
+    assert!(d.find(length).is_none());
+    assert!(d.find(wipe).is_some());
+    d.exec("sequence.setTransition", json!({"transition":id,"params":{"ray_length":0,"wipe_feather":70,"reverse_direction":true}}));
+    d.click("effectControls.transition.param.wipe_feather.reset");
+    let tr = d.transition(id).unwrap();
+    assert_eq!(tr["params"]["wipe_feather"], json!({"Float":20.0}));
+    assert_eq!(tr["params"]["ray_length"], json!({"Float":0.0}));
+    assert_eq!(tr["params"]["reverse_direction"], json!({"Bool":true}));
+    d.exec("edit.undo", json!({}));
+    assert_eq!(d.transition(id).unwrap()["params"]["wipe_feather"], json!({"Float":70.0}));
+    d.click("effectControls.transition.param.style");
+    d.click("effectControls.transition.param.style.option.0");
+    assert_eq!(d.transition(id).unwrap()["params"]["length"], json!({"Float":62.0}));
+}
+
+#[test]
+fn phosphor_saved_decay_survives_luma_selection_and_feather_reset() {
+    let (mut d, id) = transition_without_param("Phosphor", "style");
+    d.exec("sequence.setTransition", json!({"transition":id,"params":{"decay":73}}));
+    d.click(&format!("timeline.transition.{id}"));
+    let decay = "effectControls.transition.param.decay";
+    let source = "effectControls.transition.param.source";
+    assert!(d.find(decay).is_some());
+    assert!(d.find(source).is_none());
+    d.click("effectControls.transition.param.style");
+    d.click("effectControls.transition.param.style.option.1");
+    assert!(d.find(decay).is_none());
+    d.click(source);
+    d.click("effectControls.transition.param.source.option.2");
+    d.exec("sequence.setTransition", json!({"transition":id,"params":{"feather":84,"softness":20}}));
+    d.click("effectControls.transition.param.feather.reset");
+    let tr = d.transition(id).unwrap();
+    assert_eq!(tr["params"]["feather"], json!({"Float":25.0}));
+    assert_eq!(tr["params"]["source"], json!({"Choice":2}));
+    assert_eq!(tr["params"]["softness"], json!({"Float":20.0}));
+    d.exec("edit.undo", json!({}));
+    assert_eq!(d.transition(id).unwrap()["params"]["feather"], json!({"Float":84.0}));
+    d.click("effectControls.transition.param.style");
+    d.click("effectControls.transition.param.style.option.0");
+    assert!(d.find(decay).is_some());
+    assert_eq!(d.transition(id).unwrap()["params"]["decay"], json!({"Float":73.0}));
+}
+
+#[test]
+fn flash_ease_reset_keeps_the_other_timing_and_intensity() {
+    let (mut d, id) = transition_without_param("Flash", "ease_out");
+    d.exec("sequence.setTransition", json!({"transition":id,"params":{"intensity":0,"ease_in":32,"dissolve_duration":60}}));
+    d.click(&format!("timeline.transition.{id}"));
+    assert!(d.value("effectControls.transition.param.ease_out").unwrap().trim().starts_with('0'));
+    d.click("effectControls.transition.param.ease_out.reset");
+    let tr = d.transition(id).unwrap();
+    assert_eq!(tr["params"]["ease_out"], json!({"Float":80.0}));
+    assert_eq!(tr["params"]["ease_in"], json!({"Float":32.0}));
+    assert_eq!(tr["params"]["dissolve_duration"], json!({"Float":60.0}));
+    assert_eq!(tr["params"]["intensity"], json!({"Float":0.0}));
+    d.exec("edit.undo", json!({}));
+    assert!(d.transition(id).unwrap()["params"]["ease_out"].is_null());
+}
+
+#[test]
+fn chroma_duration_resets_without_resetting_the_light() {
+    let (mut d, id) = transition_without_param("Chroma Leak", "dissolve_duration");
+    d.exec("sequence.setTransition", json!({"transition":id,"params":{"amount":14,"seed":33,"dissolve_duration":100}}));
+    d.click(&format!("timeline.transition.{id}"));
+    d.click("effectControls.transition.param.dissolve_duration.reset");
+    let tr = d.transition(id).unwrap();
+    assert_eq!(tr["params"]["dissolve_duration"], json!({"Float":40.0}));
+    assert_eq!(tr["params"]["amount"], json!({"Float":14.0}));
+    assert_eq!(tr["params"]["seed"], json!({"Float":33.0}));
+    d.exec("edit.undo", json!({}));
+    assert_eq!(d.transition(id).unwrap()["params"]["dissolve_duration"], json!({"Float":100.0}));
+}
+
+#[test]
+fn old_blur_transitions_show_zero_exposure_until_reset_in_either_editor() {
+    for (name, motion, panel) in [("Cross Zoom", "strength", "effectControls.transition"), ("Directional Blur", "blur", "timeline.transitionSettings")] {
+        let (mut d, id) = transition_without_param(name, "exposure");
+        d.exec("sequence.setTransition", json!({"transition":id,"params":{(motion):0}}));
+        let tid = format!("timeline.transition.{id}");
+        d.click(&tid);
+        if panel == "timeline.transitionSettings" {
+            d.ok("ui.click", json!({"id":tid,"button":"right"}));
+            d.frames(4);
+        }
+        let field = format!("{panel}.param.exposure");
+        assert!(d.value(&field).unwrap().trim().starts_with('0'));
+        assert!(d.transition(id).unwrap()["params"]["exposure"].is_null());
+        d.click(&format!("{field}.reset"));
+        let tr = d.transition(id).unwrap();
+        assert_eq!(tr["params"]["exposure"], json!({"Float":25.0}));
+        assert_eq!(tr["params"][motion], json!({"Float":0.0}));
+        d.exec("edit.undo", json!({}));
+        assert!(d.transition(id).unwrap()["params"]["exposure"].is_null());
+    }
+}
+
 #[test]
 fn flicker_resets_hold_and_blend_separately_in_both_editors() {
     use filmcraft_engine::project::{EffectKind, vtransition::find_transition};

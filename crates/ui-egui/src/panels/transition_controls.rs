@@ -137,6 +137,28 @@ pub(super) fn popup(app: &mut FilmcraftApp, ui: &mut egui::Ui, id: TransitionId,
     open
 }
 
+/// Keep stored values in dormant controls when switching transition styles.
+fn visible_parameter(effect: &filmcraft_project::EffectInstance, id: &str) -> bool {
+    use filmcraft_project::ParamValue::Choice;
+    let style = match effect.param("style").map(|p| &p.value) {
+        Some(Choice(n)) => *n,
+        _ => 0,
+    };
+    match (effect.effect.as_str(), id) {
+        (_, "style") | ("radial_blur" | "ray" | "zoom_blur", "center") | ("stripe", "color") => true,
+        ("stripe", "center") => style == 2,
+        ("stripe", "lane_angle") => style == 1,
+        ("stripe", "stripes" | "angle") => style == 0,
+        ("stripe", _) => matches!(style, 1 | 2),
+        ("radial_blur", "angle") | ("ray", "amount" | "length") | ("solarize", "amount") | ("phosphor", "color" | "decay") => style != 1,
+        ("zoom_blur", "strength") => style != 1,
+        ("radial_blur" | "ray" | "solarize" | "phosphor" | "zoom_blur", _) => style == 1,
+        ("light_sweep", "width" | "amount") => style != 1,
+        ("light_sweep", "sweep_width" | "wipe_feather" | "intensity" | "reverse_direction") => style == 1,
+        _ => true,
+    }
+}
+
 /// The settings of transition `id`, each applied as it changes, with the automation keys under `key`.
 fn fields(app: &mut FilmcraftApp, ui: &mut egui::Ui, id: TransitionId, key: &'static str) {
     use filmcraft_project::{
@@ -218,6 +240,41 @@ fn fields(app: &mut FilmcraftApp, ui: &mut egui::Ui, id: TransitionId, key: &'st
             if plateau && pd.id != "style" && plateau_step_field(pd.id) == plateau_lift(&x.effect) {
                 continue;
             }
+            if !visible_parameter(&x.effect, pd.id) {
+                continue;
+            }
+            let inactive = x.effect.effect == "radial_blur"
+                && pd.id == "variation"
+                && !x.effect.param("slices").and_then(|p| p.value.as_f64()).is_some_and(|v| v.round() > 0.0);
+            let lighting_reset = !inactive
+                && matches!(
+                    (x.effect.effect.as_str(), pd.id),
+                    ("cross_zoom" | "directional_blur_transition", "exposure")
+                        | ("zoom_blur", "zoom_amount" | "zoom_direction" | "vertigo" | "blur_amount" | "aberration" | "exposure")
+                        | ("burn_chroma" | "chroma_leak" | "flare" | "flash" | "glow", "dissolve_duration")
+                        | ("glow", "intensity" | "highlights")
+                        | ("light_leak", "spot_amount" | "spot_feather" | "light_duration" | "dissolve_duration")
+                        | ("radial_blur", "blur_amount" | "turn_direction" | "slices" | "variation" | "dissolve_duration" | "exposure")
+                        | ("ray", "ray_length" | "softness" | "angle" | "wipe_feather" | "colorize" | "exposure")
+                        | (
+                            "solarize",
+                            "glow_amount"
+                                | "angle"
+                                | "length"
+                                | "thickness"
+                                | "red_gain"
+                                | "green_gain"
+                                | "blue_gain"
+                                | "contrast"
+                                | "desaturation"
+                                | "dissolve_duration"
+                        )
+                        | ("stripe", "lanes" | "lane_angle" | "timing_offset" | "length" | "thickness" | "edge_feather" | "colorize")
+                        | ("phosphor", "softness" | "feather" | "colorize")
+                        | ("light_sweep", "sweep_width" | "wipe_feather" | "intensity")
+                        | ("lens_blur", "edges" | "roundness" | "rotation" | "fringe" | "gain")
+                        | ("flash", "ease_in" | "ease_out")
+                );
             if x.effect.effect == "stretch_wipe" && pd.id == "angle" && !matches!(x.effect.param("direction").map(|p| &p.value), Some(Choice(STRETCH_CUSTOM))) {
                 continue;
             }
@@ -231,6 +288,7 @@ fn fields(app: &mut FilmcraftApp, ui: &mut egui::Ui, id: TransitionId, key: &'st
             if (x.effect.effect == "flicker" && matches!(pd.id, "hold_frames" | "blend"))
                 || (iris && matches!(pd.id, "center" | "roundness"))
                 || (plateau && matches!(pd.id, "lift_a" | "lift_b"))
+                || lighting_reset
             {
                 field = field.trailing(|ui, _| {
                     let name = format!("{} {label}", tl!("Reset"));
@@ -250,7 +308,7 @@ fn fields(app: &mut FilmcraftApp, ui: &mut egui::Ui, id: TransitionId, key: &'st
                     super::effect_controls::values::show(app, ui, &target, pd, value);
                 });
             };
-            if disabled || (iris && pd.id == "angle" && x.effect.f64_at("roundness", filmcraft_time::Tick::ZERO) >= 100.0) {
+            if disabled || inactive || (iris && pd.id == "angle" && x.effect.f64_at("roundness", filmcraft_time::Tick::ZERO) >= 100.0) {
                 ui.add_enabled_ui(false, draw);
             } else {
                 draw(ui);

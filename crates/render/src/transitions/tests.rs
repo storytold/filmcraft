@@ -349,6 +349,631 @@ fn midpoint_is_a_real_transition_and_sane() {
 }
 
 #[test]
+fn flare_components_and_underlying_dissolve_can_be_isolated() {
+    let (a, b) = (frame_a(), frame_b());
+    let mut e = filmcraft_project::find_effect("flare").unwrap().instance();
+    let lights = [("flash", 50.0), ("flare", 65.0), ("halo", 75.0), ("reflections", 60.0), ("fog", 45.0)];
+    for (id, value) in lights {
+        assert_eq!(e.f64_at(id, Tick::ZERO), value, "{id}");
+        e.param_mut(id).unwrap().value = ParamValue::Float(0.0);
+    }
+    assert_eq!(e.f64_at("dissolve_duration", Tick::ZERO), 45.0);
+    let neutral = apply(&e, &a, &b, 0.5);
+    assert!(mean_abs(&neutral, &a.clone().lerp(&b, 0.5)) < 1e-6);
+    let mut isolated = Vec::new();
+    for (id, _) in lights {
+        let mut only = e.clone();
+        only.param_mut(id).unwrap().value = ParamValue::Float(100.0);
+        let mid = apply(&only, &a, &b, 0.5);
+        assert!(mean_abs(&mid, &neutral) > 1e-4, "{id}");
+        assert!(isolated.iter().all(|previous| mean_abs(previous, &mid) > 1e-4), "{id}");
+        isolated.push(mid);
+    }
+    assert_eq!(apply(&e, &a, &b, 0.25), a);
+    e.param_mut("dissolve_duration").unwrap().value = ParamValue::Float(100.0);
+    assert!(mean_abs(&apply(&e, &a, &b, 0.25), &a) > 0.01);
+}
+
+#[test]
+fn new_flare_crosses_upwards_and_older_edits_keep_the_original_light() {
+    let dark = Image::filled(W, H, [0.0, 0.0, 0.0, 1.0]);
+    let mut e = filmcraft_project::find_effect("flare").unwrap().instance();
+    let peak = |e: &EffectInstance, p| {
+        let image = apply(e, &dark, &dark, p);
+        let i = image.px.as_chunks::<4>().0.iter().enumerate().max_by(|(_, a), (_, b)| a[0].total_cmp(&b[0])).unwrap().0;
+        (i % W, i / W)
+    };
+    let (x0, y0) = peak(&e, 0.3);
+    let (x1, y1) = peak(&e, 0.7);
+    assert!(x0 < x1 && y0 > y1);
+    e.params.clear();
+    assert_eq!(e.f64_at("angle", Tick::ZERO), 20.0);
+    assert_eq!(e.f64_at("dissolve_duration", Tick::ZERO), 40.0);
+    assert!(peak(&e, 0.3).1 < peak(&e, 0.7).1);
+    let mut explicit = e.def().unwrap().instance();
+    for (key, value) in [("angle", 20.0), ("dissolve_duration", 40.0), ("flash", 0.0), ("flare", 100.0), ("halo", 100.0), ("reflections", 100.0), ("fog", 0.0)]
+    {
+        explicit.param_mut(key).unwrap().value = ParamValue::Float(value);
+    }
+    let (a, b) = (frame_a(), frame_b());
+    for p in [0.2, 0.4, 0.5, 0.7] {
+        assert_eq!(apply(&e, &a, &b, p), apply(&explicit, &a, &b, p));
+    }
+}
+
+#[test]
+fn flash_easing_moves_the_peak_and_overlap_together() {
+    let (a, b) = (Image::filled(8, 4, [1.0, 0.0, 0.0, 1.0]), Image::filled(8, 4, [0.0, 0.0, 1.0, 1.0]));
+    let mut e = filmcraft_project::find_effect("flash").unwrap().instance();
+    let at = |e: &EffectInstance, frame: i32| apply(e, &a, &b, frame as f32 / 30.0).get(0, 0);
+    // Only the flash contributes green. With intensity off, inspect the shots underneath.
+    assert!(at(&e, 12)[1] > 0.8 && at(&e, 15)[1] < 0.1);
+    e.param_mut("intensity").unwrap().value = ParamValue::Float(0.0);
+    let early = at(&e, 11);
+    let late = at(&e, 12);
+    assert!(early[0] > early[2] && early[2] > 0.0);
+    assert!(late[2] > late[0] && late[0] > 0.0);
+    assert_eq!(at(&e, 15), b.get(0, 0));
+    e.param_mut("ease_out").unwrap().value = ParamValue::Float(50.0);
+    assert_eq!(at(&e, 12), a.get(0, 0));
+    e.param_mut("ease_out").unwrap().value = ParamValue::Float(80.0);
+    assert_eq!(at(&e, 12), late);
+    e.param_mut("dissolve_duration").unwrap().value = ParamValue::Float(0.0);
+    assert_eq!(at(&e, 11), a.get(0, 0));
+    assert_eq!(at(&e, 12), b.get(0, 0));
+
+    e.params.retain(|key, _| matches!(key.as_str(), "intensity" | "color"));
+    assert_eq!(at(&e, 12), a.get(0, 0));
+    assert!((at(&e, 15)[2] - 0.5).abs() < 1e-6);
+    e.param_mut("intensity").unwrap().value = ParamValue::Float(100.0);
+    assert_eq!(at(&e, 15), [1.0; 4]);
+}
+
+#[test]
+fn glow_screen_limits_the_light_and_can_isolate_highlights_before_blurring() {
+    let dark = Image::filled(W, H, [0.1, 0.1, 0.1, 1.0]);
+    let b = frame_b();
+    let mut e = filmcraft_project::find_effect("glow").unwrap().instance();
+    assert_eq!(apply(&e, &dark, &b, 7.0 / 30.0), dark);
+    assert_eq!(apply(&e, &dark, &b, 22.0 / 30.0), b);
+    let mid = |e: &EffectInstance, img: &Image| apply(e, img, img, 0.5);
+    let gentle = mid(&e, &dark).get(0, 0)[0];
+    let mut additive = e.clone();
+    additive.param_mut("glow_style").unwrap().value = ParamValue::Choice(0);
+    assert!(gentle > 0.1 && gentle < mid(&additive, &dark).get(0, 0)[0]);
+    e.param_mut("intensity").unwrap().value = ParamValue::Float(100.0);
+    assert!(mid(&e, &dark).get(0, 0)[0] > gentle);
+    e.param_mut("highlights").unwrap().value = ParamValue::Float(100.0);
+    assert_eq!(mid(&e, &dark), dark);
+    let spot = paint(W, H, |x, _| if x < 20.0 { [0.5; 4] } else { [0.0; 4] });
+    let halo = mid(&e, &spot).get(22, 10);
+    assert!(halo[3] > 0.0 && halo[3] < 0.5 && (halo[0] - halo[3]).abs() < 1e-6);
+    assert_eq!(mid(&e, &spot).get(W - 1, 10), [0.0; 4]);
+    e.param_mut("intensity").unwrap().value = ParamValue::Float(0.0);
+    assert!(mean_abs(&apply(&e, &dark, &b, 0.5), &dark.clone().lerp(&b, 0.5)) < 1e-6);
+    assert_eq!(apply(&e, &dark, &b, 0.35), dark);
+    e.param_mut("dissolve_duration").unwrap().value = ParamValue::Float(100.0);
+    assert!(mean_abs(&apply(&e, &dark, &b, 0.35), &dark) > 0.01);
+}
+
+#[test]
+fn glow_screen_never_darkens_hdr_highlights() {
+    let mut e = filmcraft_project::find_effect("glow").unwrap().instance();
+    for alpha in [1.0, 0.5] {
+        let source = Image::filled(28, 18, [2.0 * alpha, 0.2 * alpha, 1.3 * alpha, alpha]);
+        for intensity in [0.0, 20.0, 100.0] {
+            e.param_mut("intensity").unwrap().value = ParamValue::Float(intensity);
+            let pixel = apply(&e, &source, &source, 0.5).get(12, 8);
+            let before = source.get(12, 8);
+            assert!(pixel[0] >= before[0] && pixel[2] >= before[2], "{pixel:?} vs {before:?}");
+            if intensity > 0.0 {
+                assert!(pixel[1] > before[1]);
+            }
+        }
+    }
+}
+
+#[test]
+fn glow_saved_without_style_keeps_the_additive_envelope_and_original_mix() {
+    let (a, b) = (frame_a(), frame_b());
+    let mut e = filmcraft_project::find_effect("glow").unwrap().instance();
+    e.params.clear();
+    let mut old = e.def().unwrap().instance();
+    old.param_mut("glow_style").unwrap().value = ParamValue::Choice(0);
+    old.param_mut("intensity").unwrap().value = ParamValue::Float(80.0);
+    old.param_mut("dissolve_duration").unwrap().value = ParamValue::Float(40.0);
+    for p in [0.2, 0.4, 0.5, 0.7] {
+        assert_eq!(apply(&e, &a, &b, p), apply(&old, &a, &b, p));
+    }
+}
+
+#[test]
+fn light_leak_spot_has_its_own_position_strength_and_feather() {
+    let grey = Image::filled(W, H, [0.2, 0.2, 0.2, 1.0]);
+    let mid = |e: &EffectInstance| apply(e, &grey, &grey, 0.5);
+    let mut e = filmcraft_project::find_effect("light_leak").unwrap().instance();
+    let at = |i: &Image, x| i.get(x, H / 2)[0];
+    let fresh = mid(&e);
+    e.param_mut("spot_amount").unwrap().value = ParamValue::Float(0.0);
+    let plain = mid(&e);
+    assert!(at(&plain, W / 2) > at(&fresh, W / 2));
+    assert!(at(&plain, W / 2) > at(&grey, W / 2));
+    e.param_mut("spot_amount").unwrap().value = ParamValue::Float(100.0);
+    e.param_mut("spot_feather").unwrap().value = ParamValue::Float(0.0);
+    assert!(mid(&e) == plain);
+    e.param_mut("center").unwrap().value = ParamValue::Vec2(Vec2::new(20.0, H as f64 / 2.0));
+    e.param_mut("spot_feather").unwrap().value = ParamValue::Float(25.0);
+    let narrow = mid(&e);
+    e.param_mut("spot_feather").unwrap().value = ParamValue::Float(100.0);
+    let wide = mid(&e);
+    assert!(at(&narrow, 20) < at(&grey, 20));
+    assert!(at(&wide, 42) < at(&narrow, 42));
+    assert!(at(&narrow, W / 2) > at(&narrow, 20));
+    assert_eq!(wide.get(20, H / 2)[3], 1.0);
+    e.param_mut("amount").unwrap().value = ParamValue::Float(0.0);
+    assert!(at(&mid(&e), 20) < at(&grey, 20));
+}
+
+#[test]
+fn light_leak_timing_is_independent_and_saved_instances_keep_the_long_wash() {
+    let (a, b) = (frame_a(), frame_b());
+    let mut e = filmcraft_project::find_effect("light_leak").unwrap().instance();
+    let at = |e: &EffectInstance, p| apply(e, &a, &b, p);
+    let mut old = e.clone();
+    old.params.retain(|key, _| matches!(key.as_str(), "color" | "amount" | "seed"));
+    let late = 22.0 / 30.0;
+    assert!(mean_abs(&at(&e, late), &b) < mean_abs(&at(&old, late), &b) * 0.5);
+    e.param_mut("spot_amount").unwrap().value = ParamValue::Float(0.0);
+    e.param_mut("amount").unwrap().value = ParamValue::Float(0.0);
+    assert!(at(&e, 0.4) == a);
+    e.param_mut("dissolve_duration").unwrap().value = ParamValue::Float(100.0);
+    assert!(mean_abs(&at(&e, 0.4), &a) > 0.01);
+    let after: EffectInstance = serde_json::from_str(&serde_json::to_string(&old).unwrap()).unwrap();
+    for p in [0.3, 0.4, 0.5, 0.75] {
+        assert!(at(&after, p) == at(&old, p));
+    }
+}
+
+#[test]
+fn light_sweep_zero_width_is_a_hard_unlit_wipe_even_at_full_feather() {
+    let a = paint(W, H, |_, _| [1., 0., 0., 1.]);
+    let b = paint(W, H, |_, _| [0., 0., 1., 1.]);
+    let mut e = filmcraft_project::find_effect("light_sweep").unwrap().instance();
+    for (k, v) in [("sweep_width", 0.0), ("wipe_feather", 100.0), ("intensity", 100.0)] {
+        e.param_mut(k).unwrap().value = ParamValue::Float(v);
+    }
+    let frame = apply(&e, &a, &b, 0.5);
+    for y in 0..H {
+        for x in 0..W {
+            let pixel = frame.get(x, y);
+            assert!(pixel == a.get(x, y) || pixel == b.get(x, y), "unexpected light or blend at {x},{y}");
+        }
+    }
+    assert_eq!(frame.get(0, H - 1), b.get(0, H - 1));
+    assert_eq!(frame.get(W - 1, 0), a.get(W - 1, 0));
+
+    // The same numeric zero still lights the seam on a saved pixel-width edit.
+    e.params.remove("style");
+    e.param_mut("width").unwrap().value = ParamValue::Float(0.0);
+    assert!(apply(&e, &a, &b, 0.5).get(W / 2, H / 2)[1] > 0.1);
+}
+
+#[test]
+fn light_sweep_separates_beam_and_feather_and_reverses_without_mirroring() {
+    let a = paint(W, H, |_, _| [1., 0., 0., 1.]);
+    let b = paint(W, H, |_, _| [0., 0., 1., 1.]);
+    let mut e = filmcraft_project::find_effect("light_sweep").unwrap().instance();
+    let lit = apply(&e, &a, &b, 0.5);
+    e.param_mut("intensity").unwrap().value = ParamValue::Float(0.0);
+    let dim = apply(&e, &a, &b, 0.5);
+    assert!(lit.get(W / 2, H / 2)[1] > 0.1);
+    assert_eq!(dim.get(W / 2, H / 2)[1], 0.);
+    assert_eq!(dim.get(0, H / 2), b.get(0, H / 2));
+    assert_eq!(dim.get(W - 1, H / 2), a.get(W - 1, H / 2));
+    e.param_mut("wipe_feather").unwrap().value = ParamValue::Float(100.0);
+    let soft = apply(&e, &a, &b, 0.5);
+    assert!(mean_abs(&soft, &dim) > 0.01);
+    e.param_mut("sweep_width").unwrap().value = ParamValue::Float(15.0);
+    let narrow = apply(&e, &a, &b, 0.5);
+    assert!(mean_abs(&narrow, &soft) > 0.01);
+    e.param_mut("reverse_direction").unwrap().value = ParamValue::Bool(true);
+    let reversed = apply(&e, &a, &b, 0.5);
+    for (f, r) in narrow.px.as_chunks::<4>().0.iter().zip(reversed.px.as_chunks::<4>().0) {
+        assert!((f[0] - r[2]).abs() < 1e-5 && (f[2] - r[0]).abs() < 1e-5);
+    }
+}
+
+#[test]
+fn light_sweep_without_style_keeps_the_pixel_width_and_minimum_beam() {
+    let (a, b) = (frame_a(), frame_b());
+    let mut classic = filmcraft_project::find_effect("light_sweep").unwrap().instance();
+    classic.param_mut("style").unwrap().value = ParamValue::Choice(0);
+    classic.param_mut("angle").unwrap().value = ParamValue::Float(70.0);
+    classic.param_mut("width").unwrap().value = ParamValue::Float(0.0);
+    let mut old = classic.clone();
+    old.params.retain(|k, _| matches!(k.as_str(), "width" | "color" | "amount"));
+    for p in [0.25, 0.5, 0.75] {
+        let expected = apply(&classic, &a, &b, p);
+        assert_eq!(apply(&old, &a, &b, p).px, expected.px);
+        old.param_mut("width").unwrap().value = ParamValue::Float(2.0);
+        assert_eq!(apply(&old, &a, &b, p).px, expected.px);
+    }
+}
+
+#[test]
+fn stripe_reverses_the_lanes_and_staggers_them_even_without_cross_motion() {
+    let a = paint(W, H, |_, _| [1., 0., 0., 1.]);
+    let b = paint(W, H, |_, _| [0., 0., 1., 1.]);
+    let mut e = filmcraft_project::find_effect("stripe").unwrap().instance();
+    for key in ["lane_angle", "edge_feather", "colorize"] {
+        e.param_mut(key).unwrap().value = ParamValue::Float(0.);
+    }
+    for count in [7, 8] {
+        e.param_mut("lanes").unwrap().value = ParamValue::Float(count as f64);
+        for rev in [true, false] {
+            e.param_mut("reverse_direction").unwrap().value = ParamValue::Bool(rev);
+            for cross in [true, false] {
+                e.param_mut("cross_motion").unwrap().value = ParamValue::Bool(cross);
+                let f = apply(&e, &a, &b, 11. / 30.);
+                for i in 0..count {
+                    let x = (2 * i + 1) * W / (2 * count);
+                    let from_top = match (cross, count, rev) {
+                        (false, _, _) => rev,
+                        (true, 7, true) => i % 2 == 1,
+                        _ => i.is_multiple_of(2),
+                    };
+                    assert_eq!(f.get(x, 3)[2], if from_top { 1. } else { 0. });
+                    assert_eq!(f.get(x, H - 4)[2], if from_top { 0. } else { 1. });
+                }
+            }
+        }
+    }
+    e.param_mut("lanes").unwrap().value = ParamValue::Float(7.);
+    for offset in [-100., 100.] {
+        e.param_mut("timing_offset").unwrap().value = ParamValue::Float(offset);
+        let f = apply(&e, &a, &b, 11. / 30.);
+        for i in 0..7 {
+            let expected = if (i % 2 == 1) ^ (offset < 0.) { 1. } else { 0. };
+            for y in [1, H / 2, H - 2] {
+                assert_eq!(f.get((2 * i + 1) * W / 14, y)[2], expected);
+            }
+        }
+    }
+}
+
+#[test]
+fn stripe_signed_thickness_trades_width_between_neighbors_without_hiding_either() {
+    let a = paint(W, H, |_, _| [1., 0., 0., 1.]);
+    let b = paint(W, H, |_, _| [0., 0., 1., 1.]);
+    let mut e = filmcraft_project::find_effect("stripe").unwrap().instance();
+    e.param_mut("lanes").unwrap().value = ParamValue::Float(8.);
+    for id in ["lane_angle", "colorize", "edge_feather"] {
+        e.param_mut(id).unwrap().value = ParamValue::Float(0.);
+    }
+    for reverse in [false, true] {
+        e.param_mut("reverse_direction").unwrap().value = ParamValue::Bool(reverse);
+        for thickness in [-50., 0., 50.] {
+            e.param_mut("thickness").unwrap().value = ParamValue::Float(thickness);
+            let f = apply(&e, &a, &b, 11. / 30.);
+            let incoming = |y| (0..W).filter(|&x| f.get(x, y)[2] == 1.).count();
+            let (top, bottom) = (incoming(2), incoming(H - 3));
+            assert_eq!(top + bottom, W);
+            assert!(top > 0 && bottom > 0);
+            if thickness == 0. {
+                assert_eq!(top, bottom);
+            } else {
+                assert_eq!(top > bottom, reverse ^ (thickness < 0.));
+            }
+        }
+    }
+}
+
+#[test]
+fn stripe_tint_does_not_move_the_reveal() {
+    let mut e = filmcraft_project::find_effect("stripe").unwrap().instance();
+    let (a, b) = (frame_a(), frame_b());
+    e.param_mut("colorize").unwrap().value = ParamValue::Float(0.);
+    let plain = apply(&e, &a, &b, 0.3);
+    e.param_mut("colorize").unwrap().value = ParamValue::Float(0.01);
+    assert!(mean_abs(&plain, &apply(&e, &a, &b, 0.3)) < 0.0002);
+}
+
+#[test]
+fn stripe_radial_uses_the_center_and_older_edits_keep_the_stepped_edge() {
+    let (a, b) = (frame_a(), frame_b());
+    let mut e = filmcraft_project::find_effect("stripe").unwrap().instance();
+    e.param_mut("style").unwrap().value = ParamValue::Choice(2);
+    let mid = apply(&e, &a, &b, 0.5);
+    e.param_mut("center").unwrap().value = ParamValue::Vec2(Vec2::new(32., 20.));
+    assert!(mean_abs(&mid, &apply(&e, &a, &b, 0.5)) > 0.01);
+    e.param_mut("style").unwrap().value = ParamValue::Choice(0);
+    e.param_mut("stripes").unwrap().value = ParamValue::Float(5.);
+    let mut old = e.clone();
+    old.params.retain(|k, _| matches!(k.as_str(), "stripes" | "angle" | "color"));
+    for p in [0.25, 0.5, 0.75] {
+        assert_eq!(apply(&old, &a, &b, p).px, apply(&e, &a, &b, p).px);
+    }
+}
+
+#[test]
+fn solarize_glow_preserves_highlights_from_the_tone_curve_and_the_source() {
+    let mut e = filmcraft_project::find_effect("solarize").unwrap().instance();
+    e.param_mut("blue_gain").unwrap().value = ParamValue::Float(100.);
+    for alpha in [1., 0.5] {
+        for (red, p) in [(0.25, 0.5), (5., 0.2)] {
+            let source = Image::filled(28, 18, [red * alpha, 0.05 * alpha, 0.25 * alpha, alpha]);
+            e.param_mut("glow_amount").unwrap().value = ParamValue::Float(0.);
+            let unlit = apply(&e, &source, &source, p).get(12, 8);
+            assert!(unlit[0] > alpha);
+            for amount in [48., 100.] {
+                e.param_mut("glow_amount").unwrap().value = ParamValue::Float(amount);
+                let lit = apply(&e, &source, &source, p).get(12, 8);
+                assert!(lit[0] >= unlit[0] && lit[2] >= unlit[2], "{lit:?} vs {unlit:?}");
+                assert!(lit[1] > unlit[1]);
+            }
+        }
+    }
+}
+
+#[test]
+fn solarize_separates_tone_from_glow_and_fades_back_to_color() {
+    let mut e = filmcraft_project::find_effect("solarize").unwrap().instance();
+    let pair = paint(W, H, |x, _| if x < 20. { [0.8, 0.9, 0.8, 1.] } else { [0.12, 0.06, 0.09, 1.] });
+    e.param_mut("glow_amount").unwrap().value = ParamValue::Float(0.);
+    let toned = apply(&e, &pair, &pair, 0.5);
+    let warm = toned.get(30, 10);
+    assert!(warm[0] > warm[1] && warm[1] > warm[2]);
+    assert!(toned.get(5, 10)[0] < warm[0]);
+    e.param_mut("contrast").unwrap().value = ParamValue::Float(0.);
+    let low = apply(&e, &pair, &pair, 0.5);
+    e.param_mut("contrast").unwrap().value = ParamValue::Float(100.);
+    let high = apply(&e, &pair, &pair, 0.5);
+    assert!(low.get(5, 10)[0] < low.get(30, 10)[0]);
+    assert!(high.get(5, 10)[0] < low.get(5, 10)[0]);
+    e.param_mut("blue_gain").unwrap().value = ParamValue::Float(100.);
+    assert!(apply(&e, &pair, &pair, 0.5).get(30, 10)[2] > warm[2]);
+    e.param_mut("desaturation").unwrap().value = ParamValue::Float(100.);
+    for glow in [0., 48.] {
+        e.param_mut("glow_amount").unwrap().value = ParamValue::Float(glow);
+        let mid = apply(&e, &pair, &pair, 0.5).get(30, 10);
+        assert!((mid[0] - mid[1]).abs() < 1e-6 && (mid[1] - mid[2]).abs() < 1e-6);
+        let early = apply(&e, &pair, &pair, 0.25).get(30, 10);
+        assert!((early[0] - early[1]).abs() > 0.001);
+    }
+}
+
+#[test]
+fn solarize_duration_only_changes_the_mix_and_old_amount_survives() {
+    let (a, b) = (frame_a(), frame_b());
+    let mut e = filmcraft_project::find_effect("solarize").unwrap().instance();
+    e.param_mut("dissolve_duration").unwrap().value = ParamValue::Float(0.);
+    assert_eq!(apply(&e, &a, &b, 0.49).px, apply(&e, &a, &a, 0.49).px);
+    assert_eq!(apply(&e, &a, &b, 0.5).px, apply(&e, &b, &b, 0.5).px);
+    e.param_mut("dissolve_duration").unwrap().value = ParamValue::Float(100.);
+    assert_ne!(apply(&e, &a, &b, 0.25).px, apply(&e, &a, &a, 0.25).px);
+    e.param_mut("style").unwrap().value = ParamValue::Choice(0);
+    e.param_mut("amount").unwrap().value = ParamValue::Float(27.);
+    let mut old = e.clone();
+    old.params.retain(|k, _| k == "amount");
+    for p in [0.25, 0.5, 0.75] {
+        assert_eq!(apply(&old, &a, &b, p).px, apply(&e, &a, &b, p).px);
+    }
+}
+
+#[test]
+fn ray_wipe_keeps_the_reveal_at_zero_length() {
+    let a = paint(W, H, |_, _| [1., 0., 0., 1.]);
+    let b = paint(W, H, |_, _| [0., 0., 1., 1.]);
+    let mut e = filmcraft_project::find_effect("ray").unwrap().instance();
+    for key in ["ray_length", "wipe_feather", "angle"] {
+        e.param_mut(key).unwrap().value = ParamValue::Float(0.);
+    }
+    for reverse in [false, true] {
+        e.param_mut("reverse_direction").unwrap().value = ParamValue::Bool(reverse);
+        for angle in [0., 45.] {
+            e.param_mut("angle").unwrap().value = ParamValue::Float(angle);
+            let f = apply(&e, &a, &b, 0.5);
+            for (x, y, incoming) in [(2, 3, angle == 45.), (W - 3, 3, false), (2, H - 4, true), (W - 3, H - 4, angle == 0.)] {
+                assert_eq!(f.get(x, y), if incoming ^ reverse { b.get(x, y) } else { a.get(x, y) });
+            }
+        }
+    }
+    e.param_mut("wipe_feather").unwrap().value = ParamValue::Float(50.);
+    let mid = apply(&e, &a, &b, 0.5).get(W / 2, H / 2);
+    assert!(mid[0] > 0.4 && mid[2] > 0.4 && mid[1] == 0.);
+}
+
+#[test]
+fn ray_edge_limits_spill_and_missing_style_retains_the_original_mix() {
+    let mut e = filmcraft_project::find_effect("ray").unwrap().instance();
+    let mark = paint(W, H, |x, y| if (x - 44.).abs() < 4. && (y - 24.).abs() < 4. { [1.; 4] } else { [0., 0., 0., 1.] });
+    let sun = apply(&e, &mark, &mark, 0.5);
+    e.param_mut("ray_type").unwrap().value = ParamValue::Choice(1);
+    let edge = apply(&e, &mark, &mark, 0.5);
+    assert!(sun.get(35, 19)[0] > edge.get(35, 19)[0] + 0.01);
+    let (a, b) = (frame_a(), frame_b());
+    e.param_mut("style").unwrap().value = ParamValue::Choice(0);
+    e.param_mut("length").unwrap().value = ParamValue::Float(12.);
+    let mut saved = e.clone();
+    saved.params.retain(|k, _| matches!(k.as_str(), "center" | "amount" | "length"));
+    for p in [0.25, 0.5, 0.75] {
+        assert_eq!(apply(&saved, &a, &b, p).px, apply(&e, &a, &b, p).px);
+    }
+}
+
+#[test]
+fn zoom_blur_keeps_motion_streaks_curvature_and_exposure_independent() {
+    let a = paint(W, H, |x, _| [x / W as f32, 0., 0., 1.]);
+    let b = paint(W, H, |x, _| [0., x / W as f32, 0., 1.]);
+    let mut e = filmcraft_project::find_effect("zoom_blur").unwrap().instance();
+    for (id, expected) in [("zoom_amount", 50.), ("zoom_direction", 100.), ("vertigo", 40.), ("blur_amount", 75.), ("exposure", 25.)] {
+        assert_eq!(e.f64_at(id, Tick::ZERO), expected, "{id}");
+    }
+    for id in ["blur_amount", "vertigo", "exposure"] {
+        e.param_mut(id).unwrap().value = ParamValue::Float(0.);
+    }
+    let at = |e: &EffectInstance| apply(e, &a, &b, 0.5).get(88, 36);
+    let forward = at(&e);
+    e.param_mut("zoom_direction").unwrap().value = ParamValue::Float(0.);
+    let neutral = at(&e);
+    assert_eq!(neutral, mix(a.get(88, 36), b.get(88, 36), 0.5));
+    assert!(forward[0] < neutral[0] && forward[1] > neutral[1]);
+    e.param_mut("zoom_direction").unwrap().value = ParamValue::Float(-100.);
+    let reverse = at(&e);
+    assert!(reverse[0] > neutral[0] && reverse[1] < neutral[1]);
+    e.param_mut("zoom_amount").unwrap().value = ParamValue::Float(0.);
+    assert_eq!(at(&e), neutral);
+    e.param_mut("exposure").unwrap().value = ParamValue::Float(25.);
+    assert!(at(&e)[0] > neutral[0]);
+    e.param_mut("exposure").unwrap().value = ParamValue::Float(0.);
+    e.param_mut("vertigo").unwrap().value = ParamValue::Float(80.);
+    let curved = apply(&e, &a, &b, 0.5);
+    assert!((curved.get(88, 36)[0] - curved.get(88, 6)[0]).abs() > 0.001);
+    e.param_mut("vertigo").unwrap().value = ParamValue::Float(0.);
+    e.param_mut("blur_amount").unwrap().value = ParamValue::Float(75.);
+    let mark = paint(W, H, |x, _| if (86.0..90.0).contains(&x) { [1.; 4] } else { [0., 0., 0., 1.] });
+    let streak = apply(&e, &mark, &mark, 0.5);
+    assert!(streak.get(97, 36)[0] > 0. && streak.get(88, 36)[0] < 1.);
+    assert_eq!(streak.get(64, 36)[0], 0.);
+    e.param_mut("aberration").unwrap().value = ParamValue::Float(100.);
+    let fringed = apply(&e, &mark, &mark, 0.5);
+    assert_ne!(fringed.get(97, 36)[0], fringed.get(97, 36)[2]);
+    e.param_mut("blur_amount").unwrap().value = ParamValue::Float(0.);
+    assert_eq!(apply(&e, &mark, &mark, 0.5).px, mark.px);
+}
+
+#[test]
+fn zoom_blur_borders_reflect_tile_extend_or_reveal_lower_tracks() {
+    let a = paint(W, H, |_, _| [1., 0., 0., 1.]);
+    let b = paint(W, H, |x, _| [0., x / W as f32, 0., 1.]);
+    let mut e = filmcraft_project::find_effect("zoom_blur").unwrap().instance();
+    for id in ["vertigo", "blur_amount", "exposure"] {
+        e.param_mut(id).unwrap().value = ParamValue::Float(0.);
+    }
+    e.param_mut("zoom_amount").unwrap().value = ParamValue::Float(100.);
+    let mut edge = |mode| {
+        e.param_mut("edge_behavior").unwrap().value = ParamValue::Choice(mode);
+        let frame = apply(&e, &a, &b, 0.5);
+        assert_eq!(frame.get(64, 36)[3], 1.);
+        (frame.get(8, 36), frame.get(16, 36))
+    };
+    let (left, right) = edge(0);
+    assert!(left[1] > right[1]);
+    let (left, right) = edge(1);
+    assert!(left[1] < right[1]);
+    let (left, right) = edge(2);
+    assert_eq!(left, right);
+    assert_eq!(left[1], b.get(0, 36)[1] * 0.5);
+    let transparent = edge(3).0;
+    assert_eq!(over([0., 0., 1., 1.], transparent), [0.5, 0., 0.5, 1.]);
+}
+
+#[test]
+fn zoom_blur_center_sets_the_focus_even_with_zoom_off() {
+    let mut e = filmcraft_project::find_effect("zoom_blur").unwrap().instance();
+    for id in ["zoom_amount", "vertigo", "exposure"] {
+        e.param_mut(id).unwrap().value = ParamValue::Float(0.);
+    }
+    let a = paint(W, H, |x, _| if (30.0..34.0).contains(&x) { [1.; 4] } else { [0., 0., 0., 1.] });
+    let centered = apply(&e, &a, &a, 0.5);
+    e.param_mut("center").unwrap().value = ParamValue::Vec2(Vec2::new(32., 36.));
+    let shifted = apply(&e, &a, &a, 0.5);
+    assert!(centered.get(32, 36)[0] < 0.5);
+    assert!(shifted.get(32, 36)[0] > 0.99);
+    e.param_mut("center").unwrap().value = ParamValue::Vec2(Vec2::new(64., 72.));
+    assert_eq!(shifted.px, apply_scaled(&e, &a, &a, 0.5, 0.5).px);
+}
+
+#[test]
+fn zoom_blur_without_style_retains_classic_strength_and_center() {
+    let mut e = filmcraft_project::find_effect("zoom_blur").unwrap().instance();
+    e.param_mut("style").unwrap().value = ParamValue::Choice(0);
+    e.param_mut("strength").unwrap().value = ParamValue::Float(73.);
+    e.param_mut("center").unwrap().value = ParamValue::Vec2(Vec2::new(32., 47.));
+    let mut saved = e.clone();
+    saved.params.retain(|k, _| matches!(k.as_str(), "strength" | "center"));
+    let (a, b) = (frame_a(), frame_b());
+    for p in [0.15, 0.5, 0.8] {
+        assert_eq!(apply(&e, &a, &b, p).px, apply(&saved, &a, &b, p).px);
+    }
+}
+
+#[test]
+fn radial_blur_turns_each_picture_independently_of_blur_and_exposure() {
+    let mut e = filmcraft_project::find_effect("radial_blur").unwrap().instance();
+    let a = paint(W, H, |x, y| if (x - 98.).abs() < 4. && (y - 36.).abs() < 4. { [1., 0., 0., 1.] } else { [0., 0., 0., 1.] });
+    let b = paint(W, H, |x, y| {
+        let v = a.get(x as usize, y as usize);
+        [0., v[0], 0., 1.]
+    });
+    let moment = |img: &Image, ch: usize| img.px.as_chunks::<4>().0.iter().enumerate().map(|(i, c)| ((i / W) as f32 + 0.5 - 36.) * c[ch]).sum::<f32>();
+    // Both marks start on the right of centre. A positive moment means clockwise travel.
+    e.param_mut("blur_amount").unwrap().value = ParamValue::Float(10.);
+    for sign in [1., -1.] {
+        e.param_mut("turn_direction").unwrap().value = ParamValue::Float(100. * sign);
+        for cross in [false, true] {
+            e.param_mut("cross_motion").unwrap().value = ParamValue::Bool(cross);
+            let mid = apply(&e, &a, &b, 0.5);
+            assert!(moment(&mid, 0) * sign as f32 > 0.);
+            assert!(moment(&mid, 1) * sign as f32 * if cross { 1. } else { -1. } > 0.);
+        }
+    }
+    e.param_mut("turn_direction").unwrap().value = ParamValue::Float(0.);
+    e.param_mut("exposure").unwrap().value = ParamValue::Float(0.);
+    let blurred = apply(&e, &a, &a, 0.5);
+    assert_ne!(blurred, a);
+    e.param_mut("blur_amount").unwrap().value = ParamValue::Float(0.);
+    assert_eq!(apply(&e, &a, &a, 0.5), a);
+    assert_eq!(apply(&e, &a, &b, 0.15), a);
+    e.param_mut("dissolve_duration").unwrap().value = ParamValue::Float(100.);
+    assert_ne!(apply(&e, &a, &b, 0.15), a);
+    e.param_mut("exposure").unwrap().value = ParamValue::Float(25.);
+    let lifted = apply(&e, &a, &a, 0.5).get(98, 36);
+    assert!(lifted[0] > 1.);
+    assert_eq!(lifted[3], 1.);
+}
+
+#[test]
+fn radial_blur_ignores_inactive_variation_and_preserves_saved_angles() {
+    let (a, b) = (frame_a(), frame_b());
+    let mut e = filmcraft_project::find_effect("radial_blur").unwrap().instance();
+    let plain = apply(&e, &a, &b, 0.5);
+    e.param_mut("variation").unwrap().value = ParamValue::Float(93.);
+    assert_eq!(plain, apply(&e, &a, &b, 0.5));
+    e.param_mut("slices").unwrap().value = ParamValue::Float(9.);
+    assert_ne!(plain, apply(&e, &a, &b, 0.5));
+    e.param_mut("style").unwrap().value = ParamValue::Choice(0);
+    e.param_mut("angle").unwrap().value = ParamValue::Float(67.);
+    let mut old = e.clone();
+    old.params.retain(|k, _| matches!(k.as_str(), "angle" | "center"));
+    for p in [0.25, 0.5, 0.75] {
+        assert_eq!(apply(&e, &a, &b, p), apply(&old, &a, &b, p));
+    }
+}
+
+#[test]
+fn phosphor_follows_the_selected_highlights_instead_of_holding_a_whole_frame() {
+    let a = paint(W, H, |x, y| if (x - 32.).abs() < 13. && (y - 36.).abs() < 13. { [1., 1., 1., 1.] } else { [0.05, 0., 0., 1.] });
+    let b = paint(W, H, |x, y| if (x - 96.).abs() < 13. && (y - 36.).abs() < 13. { [1., 1., 1., 1.] } else { [0., 0., 0.05, 1.] });
+    let mut e = filmcraft_project::find_effect("phosphor").unwrap().instance();
+    let mid = apply(&e, &a, &b, 0.5);
+    assert_eq!(mid.get(64, 36), b.get(64, 36));
+    assert_eq!(mid.get(32, 36), a.get(32, 36));
+    assert!(mid.px.as_chunks::<4>().0.iter().any(|c| c[0] > c[1] + 0.1 && c[1] > 0.05), "lit contour");
+    for (source, inside) in [(0, [true, false]), (1, [false, true]), (2, [true, true])] {
+        e.param_mut("source").unwrap().value = ParamValue::Choice(source);
+        for rev in [false, true] {
+            e.param_mut("reverse_direction").unwrap().value = ParamValue::Bool(rev);
+            let image = apply(&e, &a, &b, 0.5);
+            for (x, island) in [(32, inside[0]), (96, inside[1]), (64, false)] {
+                let expected = if island != rev { &a } else { &b };
+                assert_eq!(image.get(x, 36), expected.get(x, 36), "source {source}, reverse {rev}, x {x}");
+            }
+        }
+    }
+}
+
+#[test]
 fn plateau_lift_preserves_old_steps_and_turns_from_below_to_the_left() {
     let mut e = filmcraft_project::find_effect("plateau_wipe").unwrap().instance();
     let (a, b) = (frame_a(), frame_b());
@@ -405,6 +1030,70 @@ fn plateau_does_not_extend_a_bright_border_into_the_image() {
 }
 
 #[test]
+fn phosphor_saved_without_style_keeps_the_afterglow() {
+    let (a, b) = (frame_a(), frame_b());
+    let mut classic = filmcraft_project::find_effect("phosphor").unwrap().instance();
+    classic.param_mut("style").unwrap().value = ParamValue::Choice(0);
+    let mut old = classic.clone();
+    old.params.retain(|k, _| matches!(k.as_str(), "color" | "decay"));
+    for p in [0.25, 0.5, 0.75] {
+        assert_eq!(apply(&classic, &a, &b, p).px, apply(&old, &a, &b, p).px);
+    }
+}
+
+#[test]
+fn lens_blur_gain_selects_blurred_highlights_without_lifting_a_flat_field() {
+    let mut e = filmcraft_project::find_effect("lens_blur").unwrap().instance();
+    let grey = Image::filled(W, H, [0.216, 0.216, 0.216, 1.0]);
+    let bright = Image::filled(W, H, [0.9, 0.9, 0.9, 1.0]);
+    let point = paint(W, H, |x, y| {
+        let v = if ((x - 64.0) / 9.0).powi(2) + ((y - 36.0) / 6.0).powi(2) < 1.0 { 0.95 } else { 0.0 };
+        [v, v, v, 1.0]
+    });
+    let at = |e: &EffectInstance, src: &Image| apply(e, src, src, 0.5);
+    let mut levels = Vec::new();
+    for gain in [0.0, 90.0, 100.0] {
+        e.param_mut("gain").unwrap().value = ParamValue::Float(gain);
+        e.param_mut("radius").unwrap().value = ParamValue::Float(0.0);
+        assert!(mean_abs(&at(&e, &point), &point) < 1e-6);
+        e.param_mut("radius").unwrap().value = ParamValue::Float(30.0);
+        assert!(mean_abs(&at(&e, &grey), &grey) < 1e-6);
+        assert!(mean_abs(&at(&e, &bright), &bright) < 1e-5);
+        let blur = at(&e, &point);
+        assert_eq!(blur.get(0, 0), [0., 0., 0., 1.]);
+        levels.push(blur.px.as_chunks::<4>().0.iter().map(|c| c[0]).sum::<f32>());
+    }
+    assert!(levels[0] > 0.0 && levels[0] < levels[1] && levels[1] < levels[2], "{levels:?}");
+    e.param_mut("fringe").unwrap().value = ParamValue::Float(0.);
+    let centre = at(&e, &point).get(64, 36)[0];
+    e.param_mut("fringe").unwrap().value = ParamValue::Float(100.);
+    assert!(at(&e, &point).get(64, 36)[0] < centre);
+}
+
+#[test]
+fn lens_blur_aperture_rounds_to_a_disc_and_preserves_the_saved_iris() {
+    let mut e = filmcraft_project::find_effect("lens_blur").unwrap().instance();
+    let (a, b) = (frame_a(), frame_b());
+    let at = |e: &EffectInstance| apply(e, &a, &b, 0.5);
+    let mut old = e.clone();
+    old.params.retain(|id, _| id == "radius");
+    let circle = at(&old);
+    e.param_mut("gain").unwrap().value = ParamValue::Float(0.);
+    e.param_mut("fringe").unwrap().value = ParamValue::Float(0.);
+    e.param_mut("edges").unwrap().value = ParamValue::Float(3.);
+    e.param_mut("roundness").unwrap().value = ParamValue::Float(0.);
+    let triangle = at(&e);
+    e.param_mut("rotation").unwrap().value = ParamValue::Float(0.);
+    assert!(mean_abs(&at(&e), &triangle) > 0.001);
+    e.param_mut("roundness").unwrap().value = ParamValue::Float(100.);
+    assert!(at(&e) == circle);
+    e.param_mut("edges").unwrap().value = ParamValue::Float(10.);
+    assert!(at(&e) == circle);
+    e.param_mut("fringe").unwrap().value = ParamValue::Float(100.);
+    assert!(mean_abs(&at(&e), &circle) > 0.001);
+}
+
+#[test]
 fn plateau_lifts_are_independent_and_colorize_only_tints_the_soft_edge() {
     let mut e = filmcraft_project::find_effect("plateau_wipe").unwrap().instance();
     let a = paint(W, H, |x, y| [x / W as f32, y / H as f32, 0.5, 1.]);
@@ -437,6 +1126,33 @@ fn deterministic() {
     for d in transitions() {
         let e = d.instance();
         assert_eq!(apply(&e, &a, &b, 0.37), apply(&e, &a, &b, 0.37), "{}", d.id);
+    }
+}
+
+#[test]
+fn chroma_dissolve_retimes_the_sources_independently_of_the_light() {
+    let (a, b) = (frame_a(), frame_b());
+    for id in ["burn_chroma", "chroma_leak"] {
+        let mut e = filmcraft_project::find_effect(id).unwrap().instance();
+        let mut old = e.clone();
+        old.params.remove("dissolve_duration");
+        assert_eq!(e.f64_at("dissolve_duration", Tick::ZERO), 40.0);
+
+        // Change only the opposite shot. Light is still visible outside the dissolve.
+        for (p, only) in [(7.0 / 30.0, &a), (22.0 / 30.0, &b)] {
+            let single = apply(&old, only, only, p);
+            assert_ne!(single, *only, "{id}");
+            assert_eq!(apply(&e, &a, &b, p), single, "{id}");
+            let mut full = e.clone();
+            full.param_mut("dissolve_duration").unwrap().value = ParamValue::Float(100.0);
+            assert!(mean_abs(&apply(&full, only, only, p), &single) < 1e-6, "{id}");
+            assert!(mean_abs(&apply(&full, &a, &b, p), &single) > 0.01, "{id}");
+        }
+        assert_eq!(apply(&e, &a, &b, 0.4), apply(&old, &a, &b, 0.4), "{id}");
+        e.param_mut("dissolve_duration").unwrap().value = ParamValue::Float(0.0);
+        e.param_mut("amount").unwrap().value = ParamValue::Float(0.0);
+        assert_eq!(apply(&e, &a, &b, 0.49), a, "{id}");
+        assert_eq!(apply(&e, &a, &b, 0.5), b, "{id}");
     }
 }
 
@@ -548,6 +1264,33 @@ fn every_parameter_changes_the_picture() {
         for pd in &d.params {
             let Some(v) = changed(pd) else { continue };
             let mut base = base.clone();
+            if d.id == "stripe" {
+                match pd.id {
+                    "stripes" | "angle" => base.param_mut("style").unwrap().value = ParamValue::Choice(0),
+                    "center" => base.param_mut("style").unwrap().value = ParamValue::Choice(2),
+                    "reverse_direction" => base.param_mut("lanes").unwrap().value = ParamValue::Float(7.),
+                    _ => {}
+                }
+            }
+            if d.id == "zoom_blur" && pd.id == "strength" {
+                base.param_mut("style").unwrap().value = ParamValue::Choice(0);
+            }
+            if d.id == "radial_blur" {
+                if pd.id == "angle" {
+                    base.param_mut("style").unwrap().value = ParamValue::Choice(0);
+                } else if pd.id == "variation" {
+                    base.param_mut("slices").unwrap().value = ParamValue::Float(9.);
+                }
+            }
+            if (d.id == "ray" && matches!(pd.id, "amount" | "length")) || (d.id == "solarize" && pd.id == "amount") {
+                base.param_mut("style").unwrap().value = ParamValue::Choice(0);
+            }
+            if d.id == "phosphor" && matches!(pd.id, "color" | "decay") {
+                base.param_mut("style").unwrap().value = ParamValue::Choice(0);
+            }
+            if d.id == "light_sweep" && matches!(pd.id, "width" | "amount") {
+                base.param_mut("style").unwrap().value = ParamValue::Choice(0);
+            }
             if d.id == "radial_wipe" {
                 if pd.id == "corner" {
                     base.param_mut("style").unwrap().value = ParamValue::Choice(0);
@@ -932,6 +1675,47 @@ fn golden_fingerprints() {
         return;
     }
     let want = std::fs::read_to_string(&path).expect("goldens.txt (bless with FILMCRAFT_BLESS=1)");
+    compare_fingerprints(&lines, &want);
+}
+
+/// Saved maps and expected fingerprints from FilmCraft a01561b0a4, using the
+/// procedural frame_a/frame_b pair. Blessing new defaults must not replace these.
+#[test]
+fn saved_lights_keep_their_original_fingerprints() {
+    use ParamValue::{Color, Float};
+    let center = || ParamValue::Vec2(Vec2::new(f64::NAN, f64::NAN));
+    let white = || Color([1.; 4]);
+    let saved: &[(&str, &[(&str, ParamValue)])] = &[
+        ("burn_chroma", &[("amount", Float(80.))]),
+        ("chroma_leak", &[("amount", Float(70.)), ("seed", Float(1.))]),
+        ("cross_zoom", &[("center", center()), ("strength", Float(60.))]),
+        ("directional_blur_transition", &[("angle", Float(90.)), ("blur", Float(160.))]),
+        ("flare", &[("color", Color([1., 0.8, 0.55, 1.])), ("amount", Float(80.)), ("angle", Float(20.))]),
+        ("flash", &[("color", white()), ("intensity", Float(100.))]),
+        ("glow", &[("radius", Float(40.)), ("intensity", Float(80.))]),
+        ("lens_blur", &[("radius", Float(30.))]),
+        ("light_leak", &[("color", Color([1., 0.55, 0.2, 1.])), ("amount", Float(80.)), ("seed", Float(1.))]),
+        ("light_sweep", &[("angle", Float(70.)), ("width", Float(160.)), ("color", Color([1., 0.97, 0.9, 1.])), ("amount", Float(80.))]),
+        ("phosphor", &[("color", Color([0.55, 1., 0.6, 1.])), ("decay", Float(50.))]),
+        ("radial_blur", &[("center", center()), ("angle", Float(40.))]),
+        ("ray", &[("center", center()), ("amount", Float(80.)), ("length", Float(50.))]),
+        ("solarize", &[("amount", Float(100.))]),
+        ("stripe", &[("stripes", Float(8.)), ("angle", Float(30.)), ("color", white())]),
+        ("zoom_blur", &[("center", center()), ("strength", Float(50.))]),
+    ];
+    let (a, b) = (frame_a(), frame_b());
+    let mut lines = Vec::new();
+    for &(id, params) in saved {
+        let mut e = filmcraft_project::find_effect(id).unwrap().instance();
+        e.params = params.iter().map(|(key, value)| ((*key).to_owned(), filmcraft_project::Param::new(value.clone()))).collect();
+        for p in [0.25f32, 0.5, 0.75] {
+            lines.push(format!("{id} {p:.2} {}", fingerprint(&apply(&e, &a, &b, p))));
+        }
+    }
+    compare_fingerprints(&lines, include_str!("goldens_saved_lights.txt"));
+}
+
+fn compare_fingerprints(lines: &[String], want: &str) {
     let want: std::collections::HashMap<(String, String), String> = want
         .lines()
         .filter_map(|l| {
@@ -940,7 +1724,7 @@ fn golden_fingerprints() {
         })
         .collect();
     let mut bad = Vec::new();
-    for l in &lines {
+    for l in lines {
         let mut it = l.split_whitespace();
         let (id, p, got) = (it.next().unwrap(), it.next().unwrap(), it.next().unwrap());
         let Some(exp) = want.get(&(id.to_string(), p.to_string())) else {
@@ -1032,6 +1816,37 @@ fn disc_blur_with_shared_offsets_is_bit_identical() {
                 assert_eq!(a.map(f32::to_bits), b.map(f32::to_bits), "r {r}, n {n}, at ({x}, {y})");
             }
         }
+    }
+}
+
+#[test]
+fn blur_exposure_is_independent_of_motion_and_preserves_old_edits() {
+    let (a, b) = (frame_a(), frame_b());
+    let flat = Image::filled(W, H, [0.125, 0.25, 0.0625, 0.5]);
+    for (id, motion) in [("cross_zoom", "strength"), ("directional_blur_transition", "blur")] {
+        let mut e = filmcraft_project::find_effect(id).unwrap().instance();
+        assert_eq!(e.f64_at("exposure", Tick::ZERO), 25.0);
+        let mut old = e.clone();
+        old.params.remove("exposure");
+        assert_eq!(old.f64_at("exposure", Tick::ZERO), 0.0);
+        let mut off = e.clone();
+        off.param_mut("exposure").unwrap().value = ParamValue::Float(0.0);
+        for p in [0.25, 0.5, 0.75] {
+            assert_eq!(apply(&old, &a, &b, p), apply(&off, &a, &b, p));
+        }
+
+        // Even with no motion, exposure ramps up to the edit and back down, preserving alpha.
+        e.param_mut(motion).unwrap().value = ParamValue::Float(0.0);
+        let mid = apply(&e, &flat, &flat, 0.5).get(0, 0);
+        let early = apply(&e, &flat, &flat, 0.25).get(0, 0);
+        assert!(early[0] > 0.125 && mid[0] > early[0]);
+        assert_eq!(apply(&e, &flat, &flat, 0.75).get(0, 0), early);
+        e.param_mut("exposure").unwrap().value = ParamValue::Float(100.0);
+        let high = apply(&e, &flat, &flat, 0.5).get(0, 0);
+        assert!(high[0] > mid[0]);
+        assert_eq!(high, [0.25, 0.5, 0.125, 0.5]);
+        assert_eq!(apply(&e, &a, &b, 0.0), a);
+        assert_eq!(apply(&e, &a, &b, 1.0), b);
     }
 }
 

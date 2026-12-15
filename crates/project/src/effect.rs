@@ -254,8 +254,36 @@ impl EffectInstance {
         match (self.effect.as_str(), pd.id) {
             ("flicker", "hold_frames") => &ParamValue::Float(1.0),
             ("flicker", "blend") => &ParamValue::Float(100.0),
+            // The original flare had a fixed dissolve and a single master Amount.
+            ("flare", "angle") => &ParamValue::Float(20.0),
+            ("flare", "dissolve_duration") => &ParamValue::Float(40.0),
+            ("flare", "flare" | "halo" | "reflections") => &ParamValue::Float(100.0),
+            ("flare", "flash" | "fog") => &ParamValue::Float(0.0),
+            // Previously Flash changed shots over 45–55% of the transition, with a linear clock.
+            ("flash", "ease_in" | "ease_out") => &ParamValue::Float(0.0),
+            ("flash", "dissolve_duration") => &ParamValue::Float(10.0),
+            // Older Glow projects added a blurred copy across the full edit.
+            ("glow", "glow_style") => &ParamValue::Choice(0),
+            ("glow", "intensity") => &ParamValue::Float(80.0),
+            ("glow", "dissolve_duration") => &ParamValue::Float(40.0),
+            // Stored transitions without Style use their original controls and renderer.
+            ("radial_blur" | "ray" | "solarize" | "stripe" | "zoom_blur", "style") => &ParamValue::Choice(0),
+            // Phosphor originally dissolved the whole picture with a decaying afterglow.
+            ("phosphor", "style") => &ParamValue::Choice(0),
+            // Light Sweep previously stored width in pixels and coupled it to the blend.
+            ("light_sweep", "style") => &ParamValue::Choice(0),
+            ("light_sweep", "angle") => &ParamValue::Float(70.0),
+            // The original leak covered the full edit with no dark spot.
+            ("light_leak", "spot_amount") => &ParamValue::Float(0.0),
+            ("light_leak", "light_duration") => &ParamValue::Float(100.0),
+            ("light_leak", "dissolve_duration") => &ParamValue::Float(40.0),
+            // Lens Blur used a filled disc without a highlight boost.
+            ("lens_blur", "roundness") => &ParamValue::Float(100.0),
+            ("lens_blur", "fringe" | "gain") => &ParamValue::Float(0.0),
             // Before Direction was available this transition always turned about the centre.
             ("radial_wipe_legacy", "direction") => &ParamValue::Choice(4),
+            // Existing blur transitions never brightened the pictures.
+            ("cross_zoom" | "directional_blur_transition", "exposure") => &ParamValue::Float(0.0),
             ("plateau_wipe", "style") => &ParamValue::Choice(0),
             // Camera Blur and Edge Feather started at 0 before #6374; a saved instance without the field keeps that
             ("camera_blur", "percent") => &ParamValue::Float(0.0),
