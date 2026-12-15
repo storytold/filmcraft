@@ -345,6 +345,70 @@ fn plateau_style_preserves_step_settings_and_resets_only_one_lift() {
 }
 
 #[test]
+fn film_roll_keeps_the_saved_gap_and_custom_sprockets_independent() {
+    use filmcraft_engine::project::{EffectKind, vtransition::find_transition};
+    let mut session = demo_session();
+    let seq = std::sync::Arc::make_mut(&mut session.project).sequence_mut(session.state.active_sequence.unwrap()).unwrap();
+    let tr = seq.video_tracks.iter_mut().flat_map(|t| &mut t.transitions).find(|t| t.from.is_some() && t.to.is_some()).unwrap();
+    let id = tr.id.0;
+    tr.effect = find_transition("film_roll", EffectKind::VideoTransition).unwrap().instance();
+    tr.effect.params.clear();
+    session.project = std::sync::Arc::new(filmcraft_format::decode(&filmcraft_format::encode(&session.project, false)).unwrap().project);
+    let mut d = Driver::with_session(session);
+    d.click(&format!("timeline.transition.{id}"));
+    let gap = "effectControls.transition.param.gap";
+    let rolls = "effectControls.transition.param.rolls";
+    let left = "effectControls.transition.param.left_sprockets";
+    assert!(d.find(gap).is_some() && d.find(rolls).is_none());
+    assert!(d.transition(id).unwrap()["params"]["film_type"].is_null());
+    d.exec("sequence.setTransition", json!({"transition":id,"params":{"gap":17},"reverse":true}));
+    d.exec("sequence.setTransition", json!({"transition":id,"reset":true}));
+    let saved = d.transition(id).unwrap();
+    assert_eq!(saved["params"]["film_type"], json!({"Choice":0}));
+    assert_eq!(saved["params"]["direction"], json!({"Choice":3}));
+    assert_eq!(saved["params"]["motion_blur"], json!({"Float":50.0}));
+    d.exec("edit.undo", json!({}));
+    assert!(d.transition(id).unwrap()["params"]["film_type"].is_null());
+    d.click("effectControls.transition.param.film_type");
+    d.click("effectControls.transition.param.film_type.option.2");
+    assert!(d.find(left).is_some() && d.find(gap).is_none());
+    d.exec("sequence.setTransition", json!({"transition":id,"params":{"rolls":2.6,"left_sprockets":99,"right_sprockets":-1}}));
+    d.exec("sequence.setTransition", json!({"transition":id,"params":{"film_type":3}}));
+    d.frames(3);
+    assert!(d.find(rolls).is_some() && d.find(left).is_none());
+    assert!(d.find("effectControls.transition.param.film_opacity").is_none());
+    assert!(d.find("effectControls.transition.param.sprocket_opacity").is_none());
+    d.exec("edit.undo", json!({}));
+    let custom = d.transition(id).unwrap();
+    assert_eq!(custom["params"]["left_sprockets"], json!({"Float":8.0}));
+    assert_eq!(custom["params"]["right_sprockets"], json!({"Float":0.0}));
+    assert_eq!(custom["params"]["rolls"], json!({"Float":3.0}));
+    assert_eq!(custom["params"]["gap"], json!({"Float":17.0}));
+    let session = &d.harness.state().session;
+    let reopened = filmcraft_format::decode(&filmcraft_format::encode(&session.project, false)).unwrap();
+    let seq = reopened.project.sequence(session.state.active_sequence.unwrap()).unwrap();
+    let effect = &seq.video_tracks.iter().flat_map(|t| &t.transitions).find(|t| t.id.0 == id).unwrap().effect;
+    assert_eq!(filmcraft_engine::project::vtransition::film_stock(effect), 2);
+    assert_eq!(effect.param("right_sprockets").unwrap().value.as_f64(), Some(0.));
+    d.frames(3);
+    d.click("effectControls.transition.param.left_sprockets.reset");
+    let params = &d.transition(id).unwrap()["params"];
+    assert_eq!(params["left_sprockets"], json!({"Float":1.0}));
+    assert_eq!(params["right_sprockets"], json!({"Float":0.0}));
+    d.click("effectControls.transition.param.film_type.reset");
+    let params = &d.transition(id).unwrap()["params"];
+    assert_eq!(params["film_type"], json!({"Choice":1}));
+    assert_eq!(params["rolls"], json!({"Float":3.0}));
+    assert_eq!(params["right_sprockets"], json!({"Float":0.0}));
+    d.exec("sequence.setTransition", json!({"transition":id,"reset":true}));
+    let reset = d.transition(id).unwrap();
+    assert_eq!(reset["params"]["film_type"], json!({"Choice":1}));
+    assert_eq!(reset["params"]["direction"], json!({"Choice":0}));
+    assert_eq!(reset["reverse"], true);
+    assert_eq!(reset["duration"], saved["duration"]);
+}
+
+#[test]
 fn stretch_wipe_custom_angle_survives_direction_changes() {
     use filmcraft_engine::project::{EffectKind, vtransition::find_transition};
     let mut session = demo_session();

@@ -6,6 +6,8 @@ use super::cards::{Card, V3, eye, focal_for};
 use super::{Tx, bell, ease_in, ease_in_out, ease_out, hash, line_frame, mix, mix_frames, over, paint, scale4, shutter, smoothstep, temporal, zoom_frame};
 use crate::image::Image;
 
+mod film_roll;
+
 /// One textured card in a 3D scene.
 #[derive(Clone, Copy)]
 pub(crate) struct Layer<'a> {
@@ -205,6 +207,7 @@ pub(super) fn apply(id: &str, t: &Tx) -> Option<Image> {
                 ]
             })
         }
+        "film_roll" if filmcraft_project::vtransition::film_stock(t.e) != 0 => film_roll::strip(t),
         "film_roll" => {
             let gap = t.px("gap");
             let gcol = t.color("gap_color");

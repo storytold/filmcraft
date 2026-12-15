@@ -221,6 +221,12 @@ fn fields(app: &mut FilmcraftApp, ui: &mut egui::Ui, id: TransitionId, key: &'st
             if x.effect.effect == "stretch_wipe" && pd.id == "angle" && !matches!(x.effect.param("direction").map(|p| &p.value), Some(Choice(STRETCH_CUSTOM))) {
                 continue;
             }
+            if x.effect.effect == "film_roll" {
+                use filmcraft_project::vtransition::{film_roll_field, film_stock};
+                if !film_roll_field(film_stock(&x.effect), pd.id) {
+                    continue;
+                }
+            }
             if radial && ((iris && pd.id == "corner") || (!iris && matches!(pd.id, "center" | "angle" | "roundness"))) {
                 continue;
             }
@@ -229,6 +235,8 @@ fn fields(app: &mut FilmcraftApp, ui: &mut egui::Ui, id: TransitionId, key: &'st
             let mut reset = false;
             let mut field = Field::new(label.to_string());
             if (x.effect.effect == "flicker" && matches!(pd.id, "hold_frames" | "blend"))
+                || (x.effect.effect == "film_roll"
+                    && matches!(pd.id, "film_type" | "rolls" | "left_sprockets" | "right_sprockets" | "film_opacity" | "sprocket_opacity"))
                 || (iris && matches!(pd.id, "center" | "roundness"))
                 || (plateau && matches!(pd.id, "lift_a" | "lift_b"))
             {
@@ -256,7 +264,13 @@ fn fields(app: &mut FilmcraftApp, ui: &mut egui::Ui, id: TransitionId, key: &'st
                 draw(ui);
             }
             if reset {
-                let default = if pd.id == "center" { json!(center) } else { json!(pd.default.as_f64()) };
+                let default = if pd.id == "center" {
+                    json!(center)
+                } else if let Choice(index) = &pd.default {
+                    json!(index)
+                } else {
+                    json!(pd.default.as_f64())
+                };
                 if let Err(error) = app.session.execute("sequence.setTransition", json!({"transition": id.0, "params": {(pd.id): default}})) {
                     app.ui.status = error.to_string();
                 }

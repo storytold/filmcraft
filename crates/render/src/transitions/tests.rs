@@ -548,6 +548,14 @@ fn every_parameter_changes_the_picture() {
         for pd in &d.params {
             let Some(v) = changed(pd) else { continue };
             let mut base = base.clone();
+            if d.id == "film_roll" {
+                let stock = match pd.id {
+                    "gap" | "gap_color" => 0,
+                    "left_sprockets" | "right_sprockets" | "film_color" => 2,
+                    _ => 1,
+                };
+                base.param_mut("film_type").unwrap().value = ParamValue::Choice(stock);
+            }
             if d.id == "radial_wipe" {
                 if pd.id == "corner" {
                     base.param_mut("style").unwrap().value = ParamValue::Choice(0);
@@ -597,6 +605,127 @@ fn every_parameter_changes_the_picture() {
         }
     }
     assert!(failures.is_empty(), "parameters with no visible effect: {failures:?}");
+}
+
+#[test]
+fn film_roll_starts_downward_and_saved_single_pass_keeps_its_gap() {
+    let fresh = filmcraft_project::find_effect("film_roll").unwrap().instance();
+    let mut old = fresh.clone();
+    old.params.retain(|k, _| matches!(k.as_str(), "direction" | "gap" | "gap_color" | "motion_blur"));
+    old.param_mut("direction").unwrap().value = ParamValue::Choice(3);
+    old.param_mut("motion_blur").unwrap().value = ParamValue::Float(50.);
+    let (a, b) = (frame_a(), frame_b());
+    assert!(mean_abs(&apply(&fresh, &a, &b, 0.4), &apply(&old, &a, &b, 0.4)) > 0.02, "still a single horizontal pass");
+    assert_eq!(fresh.param("direction").unwrap().value, ParamValue::Choice(0));
+    assert_eq!(fresh.param("rolls").unwrap().value, ParamValue::Float(10.));
+    let mut sparse = old.clone();
+    sparse.params.clear();
+    for p in [0.25, 0.5, 0.75] {
+        assert!(apply(&old, &a, &b, p) == apply(&sparse, &a, &b, p));
+    }
+}
+
+#[test]
+fn film_roll_custom_perforations_are_independent_and_reopen() {
+    let mut e = filmcraft_project::find_effect("film_roll").unwrap().instance();
+    e.param_mut("film_type").unwrap().value = ParamValue::Choice(2);
+    e.param_mut("motion_blur").unwrap().value = ParamValue::Float(0.);
+    // One entire cell runs from top to bottom at this sample.
+    e.param_mut("dolly").unwrap().value = ParamValue::Float(0.);
+    e.param_mut("rolls").unwrap().value = ParamValue::Float(8.);
+    let (a, b) = (frame_a(), frame_b());
+    let one = apply(&e, &a, &b, 0.5);
+    e.param_mut("left_sprockets").unwrap().value = ParamValue::Float(8.);
+    let reopened = serde_json::from_str(&serde_json::to_string(&e).unwrap()).unwrap();
+    let eight = apply(&reopened, &a, &b, 0.5);
+    let holes = |img: &Image, x| (0..H).filter(|&y| img.get(x, y)[3] < 0.5 && (y == 0 || img.get(x, y - 1)[3] >= 0.5)).count();
+    assert_eq!((holes(&one, 6), holes(&eight, 6), holes(&eight, W - 7)), (1, 8, 1));
+    for y in 0..H {
+        for x in W / 2..W {
+            assert_eq!(one.get(x, y), eight.get(x, y));
+        }
+    }
+    e.param_mut("right_sprockets").unwrap().value = ParamValue::Float(0.);
+    let left_only = apply(&e, &a, &b, 0.5);
+    assert_eq!((holes(&left_only, 6), holes(&left_only, W - 7)), (8, 0));
+    e.param_mut("sprocket_opacity").unwrap().value = ParamValue::Float(100.);
+    let closed = apply(&e, &a, &b, 0.5);
+    assert_eq!(holes(&closed, 6), 0);
+    e.param_mut("film_opacity").unwrap().value = ParamValue::Float(0.);
+    let clear = apply(&e, &a, &b, 0.5);
+    assert_eq!(clear.get(6, 4), [1.; 4]);
+    assert_eq!(clear.get(W - 7, 4), [0.; 4]);
+    e.param_mut("film_type").unwrap().value = ParamValue::Choice(3);
+    let none = apply(&e, &a, &b, 0.5);
+    assert_eq!(none.get(6, 4), [0.; 4]);
+    for img in [&eight, &clear, &none] {
+        assert_eq!(img.get(W / 2, H / 2), one.get(W / 2, H / 2));
+    }
+}
+
+#[test]
+fn film_roll_exposes_neighbouring_shots_and_the_backing_independently() {
+    let mut e = filmcraft_project::find_effect("film_roll").unwrap().instance();
+    e.param_mut("motion_blur").unwrap().value = ParamValue::Float(0.);
+    let a = paint(W, H, |_, _| [1., 0., 0., 1.]);
+    let b = paint(W, H, |_, _| [0., 0., 1., 1.]);
+    let before = apply(&e, &a, &b, 0.4);
+    let centre = before.get(W / 2, H / 2);
+    let lower = before.get(W / 2, 3 * H / 4);
+    assert!(centre[2] > centre[0] && lower[0] > lower[2] && lower[2] > 0.);
+    let at_cut = apply(&e, &a, &b, 0.5);
+    let backing = [0., 1., 0., 1.];
+    assert_eq!(over(backing, at_cut.get(0, H / 2)), backing);
+    for y in [H / 4, H / 2, H - 2] {
+        assert_eq!(over(backing, at_cut.get(W / 2, y)), b.get(0, 0));
+    }
+    // At this travel phase the opaque pictures are separated by two film bars.
+    for y in [3 * H / 8, 7 * H / 8] {
+        let bar = over(backing, at_cut.get(W / 2, y));
+        assert!(bar[1] > 0.09 && bar[1] < 0.11 && bar[2] == 0.);
+    }
+}
+
+#[test]
+fn film_roll_rotates_the_rails_independently_of_travel_direction() {
+    let mut e = filmcraft_project::find_effect("film_roll").unwrap().instance();
+    e.param_mut("film_type").unwrap().value = ParamValue::Choice(2);
+    for (id, value) in [("rolls", 1.), ("motion_blur", 0.), ("left_sprockets", 8.), ("right_sprockets", 0.)] {
+        e.param_mut(id).unwrap().value = ParamValue::Float(value);
+    }
+    let a = paint(W, H, |_, _| [1., 0., 0., 1.]);
+    let b = paint(W, H, |_, _| [0., 0., 1., 1.]);
+    for dir in 0..4 {
+        e.param_mut("direction").unwrap().value = ParamValue::Choice(dir);
+        let cut = apply(&e, &a, &b, 0.5);
+        let horizontal = dir == 1 || dir == 3;
+        let (first, second) = if horizontal { (cut.get(W / 4, H / 2), cut.get(3 * W / 4, H / 2)) } else { (cut.get(W / 2, H / 4), cut.get(W / 2, 3 * H / 4)) };
+        let b_first = dir == 0 || dir == 3;
+        assert_eq!(first, if b_first { b.get(0, 0) } else { a.get(0, 0) });
+        assert_eq!(second, if b_first { a.get(0, 0) } else { b.get(0, 0) });
+        if horizontal {
+            let holes = |y| (0..W).filter(|&x| cut.get(x, y)[3] < 0.5).count();
+            assert_eq!(holes(H / 4 + 1), 0);
+            assert!(holes(3 * H / 4 - 2) > 0);
+        }
+    }
+}
+
+#[test]
+fn film_roll_one_pass_is_downward_and_reverse_keeps_the_endpoints() {
+    let mut tr = timed_flicker(filmcraft_project::find_effect("film_roll").unwrap().instance());
+    for (id, value) in [("rolls", 1.), ("dolly", 0.), ("motion_blur", 0.)] {
+        tr.effect.param_mut(id).unwrap().value = ParamValue::Float(value);
+    }
+    let a = paint(97, 55, |_, y| [y / 55., 0., 0., 1.]);
+    let b = paint(97, 55, |_, _| [0., 0., 1., 1.]);
+    let early = apply(&tr.effect, &a, &b, 0.2).get(48, 27);
+    let later = apply(&tr.effect, &a, &b, 0.3).get(48, 27);
+    assert!(early[0] > later[0] && later[0] > 0. && early[2] == 0.);
+    tr.reverse = true;
+    let at = |i| apply_timed(&tr, &a, &b, tr.start + Tick(i), Tick(10), 0.5);
+    assert!(at(0) == a && at(600) == b);
+    assert!(at(150).get(48, 27)[0] > a.get(48, 27)[0]);
 }
 
 #[test]
@@ -924,6 +1053,13 @@ fn golden_fingerprints() {
         let e = d.instance();
         for p in [0.25f32, 0.5, 0.75] {
             lines.push(format!("{} {p:.2} {}", d.id, fingerprint(&apply(&e, &a, &b, p))));
+        }
+        if d.id == "film_roll" {
+            let mut old = e;
+            old.params.clear();
+            for p in [0.25f32, 0.5, 0.75] {
+                lines.push(format!("film_roll_single {p:.2} {}", fingerprint(&apply(&old, &a, &b, p))));
+            }
         }
     }
     let path = golden_path();
