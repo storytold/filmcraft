@@ -751,6 +751,73 @@ fn stretch_wipe_custom_angle_keeps_the_four_stored_directions() {
 }
 
 #[test]
+fn roll_keeps_sparse_wheels_and_stored_controls_on_reopen() {
+    let (a, b) = (frame_a(), frame_b());
+    let mut e = filmcraft_project::find_effect("roll").unwrap().instance();
+    assert_eq!(e.f64_at("motion_blur", Tick::ZERO), 30.);
+    assert_eq!(e.f64_at("rolls", Tick::ZERO), 2.);
+    let reopen = |e: &EffectInstance| serde_json::from_str::<EffectInstance>(&serde_json::to_string(e).unwrap()).unwrap();
+    let mut old = e.clone();
+    old.params.clear();
+    old = reopen(&old);
+    e.param_mut("style").unwrap().value = ParamValue::Choice(0);
+    e.param_mut("direction").unwrap().value = ParamValue::Choice(3);
+    e.param_mut("motion_blur").unwrap().value = ParamValue::Float(50.);
+    assert_eq!(apply(&old, &a, &b, 0.4).px, apply(&e, &a, &b, 0.4).px);
+    e.param_mut("direction").unwrap().value = ParamValue::Choice(2);
+    e.param_mut("motion_blur").unwrap().value = ParamValue::Float(17.);
+    let expected = apply(&e, &a, &b, 0.4);
+    e.params.remove("style");
+    e.params.remove("rolls");
+    assert_eq!(apply(&reopen(&e), &a, &b, 0.4).px, expected.px);
+}
+
+#[test]
+fn straight_roll_uses_all_four_edges_and_reverses_without_swapping_endpoints() {
+    let mut e = filmcraft_project::find_effect("roll").unwrap().instance();
+    let (a, b) = (Image::filled(32, 16, [1., 0., 0., 1.]), Image::filled(32, 16, [0., 0., 1., 1.]));
+    e.param_mut("motion_blur").unwrap().value = ParamValue::Float(0.);
+    e.param_mut("rolls").unwrap().value = ParamValue::Float(5.);
+    for (i, (x, y)) in [(16, 0), (31, 8), (16, 15), (0, 8)].into_iter().enumerate() {
+        e.param_mut("direction").unwrap().value = ParamValue::Choice(i as u32);
+        let m = apply(&e, &a, &b, 0.5);
+        // 11 passes at 7/8 progress puts A at the leading edge again.
+        assert_eq!(m.get(x, y), a.get(x, y));
+        assert_eq!(m.get(31 - x, 15 - y), b.get(x, y));
+        let mut tr = timed_flicker(e.clone());
+        tr.reverse = true;
+        let at = |p| apply_timed(&tr, &a, &b, tr.start + Tick(p), Tick(20), 1.);
+        assert_eq!(at(0).px, a.px);
+        assert_eq!(at(300).get(x, y), b.get(x, y));
+        assert_eq!(at(600).px, b.px);
+    }
+}
+
+#[test]
+fn roll_runs_down_in_straight_passes_even_with_no_extra_turns() {
+    let mut e = filmcraft_project::find_effect("roll").unwrap().instance();
+    let (a, b) = (Image::filled(65, 37, [1., 0., 0., 1.]), Image::filled(65, 37, [0., 0., 1., 1.]));
+    e.param_mut("motion_blur").unwrap().value = ParamValue::Float(0.);
+    let check = |e: &EffectInstance, offset: i32, incoming_above: bool| {
+        let m = apply(e, &a, &b, (15 + offset) as f32 / 30.);
+        for y in 0..m.h {
+            let left = m.get(0, y);
+            assert_eq!(left, m.get(m.w - 1, y), "tilted at {offset}, row {y}");
+            assert_eq!(left[3], 1.);
+        }
+        assert_eq!(m.get(0, 0)[2] > 0.5, incoming_above, "top at {offset}");
+        assert_eq!(m.get(0, m.h - 1)[2] > 0.5, !incoming_above, "bottom at {offset}");
+    };
+    for (offset, above) in [(-8, true), (-4, false), (0, true), (7, true)] {
+        check(&e, offset, above);
+    }
+    e.param_mut("rolls").unwrap().value = ParamValue::Float(0.);
+    check(&e, -4, true);
+    assert_eq!(apply(&e, &a, &b, 0.).px, a.px);
+    assert_eq!(apply(&e, &a, &b, 1.).px, b.px);
+}
+
+#[test]
 fn push_moves_frames_by_the_eased_distance() {
     let (a, b) = (frame_a(), frame_b());
     let mut e = filmcraft_project::find_effect("push").unwrap().instance();
@@ -927,6 +994,11 @@ fn golden_fingerprints() {
         }
     }
     let path = golden_path();
+    let mut wheel = filmcraft_project::find_effect("roll").unwrap().instance();
+    wheel.params.clear();
+    for p in [0.25f32, 0.5, 0.75] {
+        lines.push(format!("roll_wheel {p:.2} {}", fingerprint(&apply(&wheel, &a, &b, p))));
+    }
     if std::env::var_os("FILMCRAFT_BLESS").is_some() {
         std::fs::write(&path, lines.join("\n") + "\n").unwrap();
         return;

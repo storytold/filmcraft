@@ -103,6 +103,46 @@ fn scene<'a>(t: &Tx<'a>, focal: f32, blur: (f32, usize), build: impl Fn(f32) -> 
     })
 }
 
+/// Translate a repeating strip of alternating shots. Each extra roll adds a
+/// return to A and another pass to B, so even zero rolls travels one frame.
+fn straight_roll(t: &Tx) -> Image {
+    let (dx, dy) = t.dir();
+    let horizontal = dx != 0.0;
+    let span = if horizontal { t.w } else { t.h };
+    let passes = 1.0 + 2.0 * t.num("rolls").round().clamp(0.0, 5.0);
+    let (width, count) = shutter(t, 0.1);
+    let width = width.min(2.0 * t.p.min(1.0 - t.p));
+    // Split each shutter sample into a whole-pixel offset and a fraction
+    // once per frame. Interpolate across the join using the adjacent shot.
+    let offsets: Vec<_> = (0..count)
+        .map(|i| {
+            let q = t.p + width * (i as f32 / (count - 1).max(1) as f32 - 0.5);
+            // Accelerate from rest over the first fifth, then coast to the last frame.
+            let travel = smoothstep(0.0, 0.2, q) * ease_out(q);
+            let pos = (-(dx + dy) * travel * passes * span as f32).rem_euclid((2 * span) as f32);
+            (pos as usize, pos.fract())
+        })
+        .collect();
+    paint(t.w, t.h, |x, y| {
+        let (x, y) = (x as usize, y as usize);
+        let at = if horizontal { x } else { y };
+        let sample = |i: usize| {
+            let i = i % (2 * span);
+            let (src, pixel) = if i < span { (t.a, i) } else { (t.b, i - span) };
+            if horizontal { src.get(pixel, y) } else { src.get(x, pixel) }
+        };
+        let mut acc = [0.0; 4];
+        for &(offset, fraction) in &offsets {
+            let i = at + offset;
+            let c = mix(sample(i), sample(i + 1), fraction);
+            for k in 0..4 {
+                acc[k] += c[k];
+            }
+        }
+        scale4(acc, 1.0 / count as f32)
+    })
+}
+
 fn center3(t: &Tx) -> V3 {
     [t.wf / 2.0, t.hf / 2.0, 0.0]
 }
@@ -178,6 +218,7 @@ pub(super) fn apply(id: &str, t: &Tx) -> Option<Image> {
                 line_frame(&pushed, dx * len, dy * len, n, |x, y| (x, y))
             }
         }
+        "roll" if filmcraft_project::vtransition::straight_roll(t.e) => straight_roll(t),
         "roll" => {
             // A and B ride a big wheel whose hub sits below (or beside) the frame.
             let r = if horiz { h * 2.0 } else { w * 2.0 };

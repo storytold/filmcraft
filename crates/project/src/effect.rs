@@ -282,6 +282,10 @@ impl EffectInstance {
             ("guitar_suite", "distortion") => &ParamValue::Float(40.0),
             ("guitar_suite", "amp") => &ParamValue::Choice(1),
             ("loudness_radar", "target") => &ParamValue::Float(-23.0),
+            // Roll used a tilted wheel from the west before the straight strip was added.
+            ("roll", "style") => &ParamValue::Choice(0),
+            ("roll", "direction") if !crate::vtransition::straight_roll(self) => &ParamValue::Choice(3),
+            ("roll", "motion_blur") if !crate::vtransition::straight_roll(self) => &ParamValue::Float(50.0),
             // Only new Radial Wipes start as an iris. Earlier instances used their corner.
             ("radial_wipe", "style") => &ParamValue::Choice(0),
             _ => &pd.default,

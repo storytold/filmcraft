@@ -345,6 +345,65 @@ fn plateau_style_preserves_step_settings_and_resets_only_one_lift() {
 }
 
 #[test]
+fn roll_keeps_wheel_settings_and_resets_only_the_pass_count() {
+    use filmcraft_engine::project::{EffectKind, vtransition::find_transition};
+    let mut session = demo_session();
+    let seq = std::sync::Arc::make_mut(&mut session.project).sequence_mut(session.state.active_sequence.unwrap()).unwrap();
+    let tr = seq.video_tracks.iter_mut().flat_map(|t| &mut t.transitions).find(|t| t.from.is_some() && t.to.is_some()).unwrap();
+    let id = tr.id.0;
+    tr.effect = find_transition("roll", EffectKind::VideoTransition).unwrap().instance();
+    tr.effect.params.retain(|k, _| matches!(k.as_str(), "direction" | "motion_blur"));
+    let mut d = Driver::with_session(session);
+    d.click(&format!("timeline.transition.{id}"));
+    let style = "effectControls.transition.param.style";
+    let rolls = "effectControls.transition.param.rolls";
+    assert!(d.find(rolls).is_none());
+    assert!(d.transition(id).unwrap()["params"]["style"].is_null());
+    d.click(style);
+    d.click("effectControls.transition.param.style.option.1");
+    assert!(d.find(rolls).is_some());
+    d.exec("sequence.setTransition", json!({"transition":id,"params":{"rolls":5,"motion_blur":17}}));
+    d.frames(3);
+    d.click("effectControls.transition.param.rolls.reset");
+    let params = &d.transition(id).unwrap()["params"];
+    assert_eq!(params["rolls"], json!({"Float":2.0}));
+    assert_eq!(params["motion_blur"], json!({"Float":17.0}));
+    d.exec("edit.undo", json!({}));
+    d.click(style);
+    d.click("effectControls.transition.param.style.option.0");
+    assert!(d.find(rolls).is_none());
+    assert_eq!(d.transition(id).unwrap()["params"]["rolls"], json!({"Float":5.0}));
+    d.click("effectControls.transition.reset");
+    assert!(d.find(rolls).is_some());
+    let params = &d.transition(id).unwrap()["params"];
+    assert_eq!(params["rolls"], json!({"Float":2.0}));
+    assert_eq!(params["direction"], json!({"Choice":0}));
+    assert_eq!(params["motion_blur"], json!({"Float":30.0}));
+    d.exec("edit.undo", json!({}));
+    assert_eq!(d.transition(id).unwrap()["params"]["style"], json!({"Choice":0}));
+}
+
+#[test]
+fn roll_reopens_new_and_sparse_projects_without_changing_the_path() {
+    use filmcraft_engine::project::{EffectKind, vtransition::find_transition};
+    let mut session = demo_session();
+    let id = session.state.active_sequence.unwrap();
+    for sparse in [false, true] {
+        let seq = std::sync::Arc::make_mut(&mut session.project).sequence_mut(id).unwrap();
+        let tr = seq.video_tracks.iter_mut().flat_map(|t| &mut t.transitions).find(|t| t.from.is_some() && t.to.is_some()).unwrap();
+        tr.effect = find_transition("roll", EffectKind::VideoTransition).unwrap().instance();
+        if sparse {
+            tr.effect.params.clear();
+        }
+        let reopened = filmcraft_format::decode(&filmcraft_format::encode(&session.project, false)).unwrap();
+        let seq = reopened.project.sequence(id).unwrap();
+        let e = &seq.video_tracks.iter().flat_map(|t| &t.transitions).find(|t| t.effect.effect == "roll").unwrap().effect;
+        let values = ["style", "direction", "motion_blur"].map(|key| e.f64_at(key, Default::default()));
+        assert_eq!(values, if sparse { [0., 3., 50.] } else { [1., 0., 30.] });
+    }
+}
+
+#[test]
 fn stretch_wipe_custom_angle_survives_direction_changes() {
     use filmcraft_engine::project::{EffectKind, vtransition::find_transition};
     let mut session = demo_session();
