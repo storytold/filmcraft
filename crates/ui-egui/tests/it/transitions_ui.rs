@@ -339,6 +339,43 @@ fn both_transition_editors_show_the_rendered_seed_and_commit_whole_numbers() {
 }
 
 #[test]
+fn plateau_style_preserves_step_settings_and_resets_only_one_lift() {
+    use filmcraft_engine::project::{EffectKind, vtransition::find_transition};
+    let mut session = demo_session();
+    let seq = std::sync::Arc::make_mut(&mut session.project).sequence_mut(session.state.active_sequence.unwrap()).unwrap();
+    let tr = seq.video_tracks.iter_mut().flat_map(|t| &mut t.transitions).find(|t| t.from.is_some() && t.to.is_some()).unwrap();
+    let id = tr.id.0;
+    tr.effect = find_transition("plateau_wipe", EffectKind::VideoTransition).unwrap().instance();
+    tr.effect.params.retain(|k, _| filmcraft_engine::project::vtransition::plateau_step_field(k));
+    let mut d = Driver::with_session(session);
+    d.click(&format!("timeline.transition.{id}"));
+    let style = "effectControls.transition.param.style";
+    let steps = "effectControls.transition.param.plateaus";
+    let lift = "effectControls.transition.param.lift_a";
+    assert!(d.find(steps).is_some() && d.find(lift).is_none());
+    assert!(d.transition(id).unwrap()["params"]["style"].is_null());
+    d.exec("sequence.setTransition", json!({"transition":id,"params":{"plateaus":8}}));
+    d.click(style);
+    d.click("effectControls.transition.param.style.option.1");
+    assert!(d.find(lift).is_some() && d.find(steps).is_none());
+    d.exec("sequence.setTransition", json!({"transition":id,"params":{"lift_a":17,"lift_b":71,"motion_blur":37,"blur_enabled":false}}));
+    d.frames(3);
+    d.click("effectControls.transition.param.lift_a.reset");
+    let params = &d.transition(id).unwrap()["params"];
+    assert_eq!(params["lift_a"], json!({"Float":100.0}));
+    assert_eq!(params["lift_b"], json!({"Float":71.0}));
+    d.exec("edit.undo", json!({}));
+    d.click(style);
+    d.click("effectControls.transition.param.style.option.0");
+    assert!(d.find(steps).is_some() && d.find(lift).is_none());
+    let params = &d.transition(id).unwrap()["params"];
+    assert_eq!(params["plateaus"], json!({"Float":8.0}));
+    assert_eq!(params["lift_a"], json!({"Float":17.0}));
+    assert_eq!(params["motion_blur"], json!({"Float":37.0}));
+    assert_eq!(params["blur_enabled"], json!({"Bool":false}));
+}
+
+#[test]
 fn stretch_wipe_custom_angle_survives_direction_changes() {
     use filmcraft_engine::project::{EffectKind, vtransition::find_transition};
     let mut session = demo_session();

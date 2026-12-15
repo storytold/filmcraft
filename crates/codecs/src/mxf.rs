@@ -404,10 +404,7 @@ impl MxfSource {
                 // DNG DefaultScale is not applied: pixels are shown square
                 (1, 1)
             } else if p.aspect_ratio.is_valid() && w > 0 && h > 0 {
-                let n = p.aspect_ratio.num as u64 * h as u64;
-                let d = p.aspect_ratio.den as u64 * w as u64;
-                let g = gcd(n, d).max(1);
-                ((n / g) as u32, (d / g) as u32)
+                pixel_aspect((p.aspect_ratio.num as u64, p.aspect_ratio.den as u64), (w, h))
             } else {
                 (1, 1)
             };
@@ -703,6 +700,38 @@ pub fn reader_opener(name: &str, head: &[u8], reader: &filmcraft_media::SharedRe
         return None;
     }
     Some(MxfSource::open_reader(name, reader.clone()).map(|s| Arc::new(s) as SharedSource).map_err(Into::into))
+}
+
+/// The pixel aspect ratio that makes a `w` x `h` picture display at `display` (in lowest terms),
+/// or square pixels when the ratio does not fit 32 bits (a crafted descriptor).
+fn pixel_aspect(display: (u64, u64), (w, h): (u32, u32)) -> (u32, u32) {
+    let n = display.0.saturating_mul(u64::from(h));
+    let d = display.1.saturating_mul(u64::from(w));
+    let g = gcd(n, d).max(1);
+    match (u32::try_from(n / g), u32::try_from(d / g)) {
+        (Ok(n), Ok(d)) if n > 0 && d > 0 => (n, d),
+        _ => (1, 1),
+    }
+}
+
+#[cfg(test)]
+mod pixel_aspect_tests {
+    use super::pixel_aspect;
+
+    #[test]
+    fn a_ratio_beyond_32_bits_is_square_not_zero() {
+        // 1x65536 with an aspect of 65536/1 reduces to 2^32 : 1, which used to wrap its numerator to 0
+        assert_eq!(pixel_aspect((65536, 1), (1, 65536)), (1, 1));
+        // 3x64 with an aspect of 2147483647/1 reduces to a numerator above u32::MAX, which used to be cut
+        assert_eq!(pixel_aspect((2_147_483_647, 1), (3, 64)), (1, 1));
+        // a ratio that fits is kept in lowest terms: 16:9 shown on 1440x1080 is 4:3 pixels
+        assert_eq!(pixel_aspect((16, 9), (1440, 1080)), (4, 3));
+        // whatever the descriptor says, both sides are never zero
+        for display in [(1u64 << 32, 1), (u64::MAX, u64::MAX - 1), (1, 1 << 40)] {
+            let (n, d) = pixel_aspect(display, (u32::MAX, 1));
+            assert!(n > 0 && d > 0);
+        }
+    }
 }
 
 #[cfg(test)]
