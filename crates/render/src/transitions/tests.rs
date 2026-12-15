@@ -483,6 +483,14 @@ fn shape_flow_aperture_crops_each_source_over_lower_tracks() {
         for (actual, expected) in centre.iter().zip(source.get(W / 2, H / 2)) {
             assert!((actual - expected * centre[3]).abs() < 1e-5);
         }
+        // The aperture still spans both inset horizontal rails at the quarters,
+        // while the side rails and corners already show the backing.
+        for y in [5, H - 6] {
+            let expected = if p == 0.5 { [0.; 4] } else { source.get(W / 2, y) };
+            assert_eq!(mask.get(W / 2, y), expected, "rail at {p}, y {y}");
+        }
+        assert_eq!(mask.get(W - 5, H / 2), [0.; 4]);
+        assert_eq!(mask.get(4, 5), [0.; 4]);
         // A marker stays registered until the aperture closes over it.
         let marker = (W / 2 + 12, H / 2);
         let expected = if p == 0.5 { [0.0; 4] } else { source.get(marker.0, marker.1) };

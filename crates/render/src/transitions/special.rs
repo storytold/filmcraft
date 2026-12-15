@@ -42,7 +42,9 @@ fn aperture(t: &Tx, reverse: bool) -> Image {
     let distance = |x, y| shape_dist(shape, x - t.wf * 0.5, y - t.hf * 0.5);
     // Concave shapes can reach their greatest distance between the corners.
     let (_, cover) = super::wipe::field_range(t.wf, t.hf, &distance);
-    let open = (2.0 * t.p - 1.0).abs().powi(2);
+    // Half the radial travel at each quarter. Ease into the small handoff
+    // aperture so the edge slows before it changes direction at the cut.
+    let open = smoothstep(0.0, 1.0, (2.0 * t.p - 1.0).abs());
     let margin = (st.feather + st.aa) * 0.5;
     // Leave a small window at the handoff. In reverse only the outermost tips remain.
     let tip = cover * 0.025;
