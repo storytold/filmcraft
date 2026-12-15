@@ -282,6 +282,41 @@ fn minifies(m: &Affine, w: usize, h: usize) -> bool {
     !minify.is_finite() || minify >= 2.0 && w >= 4 && h >= 4
 }
 
+/// The one or two passes that make up a directional blur of `steps` dense taps spanning
+/// `(dx, dy)`.
+pub struct DirectionalBlurPasses {
+    passes: [(f32, f32, u32); 2],
+    len: usize,
+}
+
+impl DirectionalBlurPasses {
+    /// The passes, each `(dx, dy, steps)` along the blur direction; a `steps` below 2 is a no-op.
+    pub fn iter(&self) -> impl Iterator<Item = (f32, f32, u32)> + '_ {
+        self.passes[..self.len].iter().copied()
+    }
+}
+
+/// Split a directional blur spanning `(dx, dy)` into passes of about √`steps` taps each: a dense
+/// pass at about 1 px spacing, then a pass over the full length at the coarser spacing. The second
+/// pass's spacing equals the first pass's box width, so the two convolve into the same box over the
+/// whole length, and the cost per pixel drops from O(steps) to O(√steps). Blurs of 64 taps or
+/// fewer stay one pass, so they render exactly as before (issue #6257).
+pub fn directional_blur_passes(dx: f32, dy: f32, steps: u32) -> DirectionalBlurPasses {
+    let n = steps as usize;
+    if n <= 64 {
+        return DirectionalBlurPasses { passes: [(dx, dy, steps), (0.0, 0.0, 0)], len: 1 };
+    }
+    let len = dx.hypot(dy);
+    // `m` px spacing for the coarse pass; its taps then sit exactly `m` px apart.
+    let m = (n as f64).sqrt().round().max(1.0) as usize;
+    let k = (n as f64 / m as f64).round().max(2.0) as usize; // coarse-pass taps covering the length
+    let scale = |span: usize| if len > 0.0 { span as f32 / len } else { 0.0 };
+    // Dense pass: `m` px span at ~1 px spacing (`m + 1` taps); coarse pass: `(k - 1) * m` px span
+    // in `k` taps `m` px apart, so the dense boxes tile without gaps.
+    let (s1, s2) = (scale(m), scale((k - 1) * m));
+    DirectionalBlurPasses { passes: [(dx * s1, dy * s1, (m + 1) as u32), (dx * s2, dy * s2, k as u32)], len: 2 }
+}
+
 impl FxOp {
     /// A Three-Way Color Corrector with neutral controls (and any other op: false): it leaves the
     /// image untouched, HDR values included.
@@ -892,7 +927,11 @@ impl FxOp {
                 img.map_rgb(|c, _, _| dec(enc(c).map(|v| (v * n).round() / n)));
             }
             FxOp::Gaussian { rx, ry, repeat } => crate::effects::box_blur(img, rx, ry, *repeat),
-            FxOp::DirectionalBlur { dx, dy, steps } => crate::effects::directional_taps(img, *dx, *dy, *steps as usize),
+            FxOp::DirectionalBlur { dx, dy, steps } => {
+                for (px, py, n) in directional_blur_passes(*dx, *dy, *steps).iter() {
+                    crate::effects::directional_taps(img, px, py, n as usize);
+                }
+            }
             FxOp::Bokeh { levels, boost, threshold, sides, rot, rr, rings } => {
                 if *rings > 0 {
                     crate::vfx::bokeh(img, *levels, *boost, *threshold, *sides, *rot, *rr, *rings);

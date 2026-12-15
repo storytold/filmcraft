@@ -13,8 +13,9 @@ use rayon::prelude::*;
 
 use crate::image::Image;
 
-/// Upper bound on the directional-blur tap count (spacers then grow to `2 * len / (MAX - 1)` px,
-/// still smooth under bilinear sampling, and keeps hostile `length` values bounded).
+/// Upper bound on the dense directional-blur tap count (long blurs are split into two passes of
+/// about √count taps, so the real work stays far below this; the cap keeps hostile `length`
+/// values bounded).
 const MAX_DIRECTIONAL_STEPS: usize = 8192;
 
 /// Context for evaluating an effect at a time.
@@ -888,13 +889,14 @@ pub(crate) fn unsharp_boxes(img: &mut Image, rx: &[u32], ry: &[u32], amount: f32
     });
 }
 
-/// Number of taps for a directional blur of `len` pixels. The taps span the whole length, so
-/// `steps` taps give `2 * len / (steps - 1)` spacing; one tap per pixel plus one keeps that at
-/// 2 px (smooth under bilinear sampling). The cap only guards hostile values far beyond the
-/// image. Previously the count was clamped to 64, so long blurs sampled only 64 times and
-/// aliasing stripes appeared every `2 * len / 63` px (issue #6257).
+/// Dense tap count for a directional blur of `len` pixels: one tap per pixel. The taps span the
+/// whole length, so `steps` taps give `len / (steps - 1)` spacing; one per pixel keeps that at
+/// about 1 px (smooth under bilinear sampling). Clamping to the old minimum keeps every short
+/// blur bit-identical; the cap only guards hostile values far beyond the image. Previously the
+/// count was clamped to 64, so long blurs sampled only 64 times and aliasing stripes appeared
+/// every `len / 63` px (issue #6257).
 pub(crate) fn directional_steps(len: f32) -> usize {
-    (len.ceil() as usize).saturating_add(1).min(MAX_DIRECTIONAL_STEPS)
+    (len.ceil() as usize).clamp(2, MAX_DIRECTIONAL_STEPS)
 }
 
 /// Average of `steps` edge-clamped bilinear taps along (dx, dy), centred on each pixel (no-op

@@ -945,9 +945,10 @@ fn bokeh_and_focus_blur() {
 
 /// Issue #6257: at length 1000 (2000 working px) and direction 90° the blur was sampled only 64
 /// times, so every 2000/63 px the taps landed back on the stripe and 12 periodic bright stripes
-/// reappeared on a blurred image. With one tap per pixel the stripe smears into one low-intensity
-/// band instead. Direction 90° shifts only horizontally (dy = 0), so row 170 keeps the stripes at
-/// x = 173..=180 and x = 421..=428 and nothing vertical moves.
+/// reappeared on a blurred image. With one tap per pixel — split into two dense/coarse passes so
+/// the cost stays O(√len) — the stripe smears into one low-intensity band instead. Direction 90°
+/// shifts only horizontally (dy = 0), so row 170 keeps the stripes at x = 173..=180 and
+/// x = 421..=428 and nothing vertical moves.
 #[test]
 fn directional_blur_long_length_no_periodic_stripes() {
     let w = 640;
