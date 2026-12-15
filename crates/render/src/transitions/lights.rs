@@ -183,12 +183,11 @@ fn light_sweep(t: &Tx) -> Image {
     })
 }
 
-/// The mask moves along each lane without moving either source. Reversing the
-/// travel axis also reverses the lane order. With cross motion an even number
-/// of identical lanes is therefore symmetric unless the timing is offset.
+/// Reverse both mask axes without moving either source. At equal widths an
+/// even set of alternating lanes is symmetric when there is no timing offset.
 fn stripe_lanes(t: &Tx) -> Image {
     let radial = t.num("style") == 2.;
-    let n = t.num("lanes").round().clamp(1., 64.) as usize;
+    let n = t.num("lanes").round().clamp(1., 128.) as usize;
     let cross = t.flag("cross_motion");
     let reverse = t.flag("reverse_direction");
     let offset = t.frac("timing_offset").clamp(-1., 1.);
@@ -202,7 +201,8 @@ fn stripe_lanes(t: &Tx) -> Image {
     let colorize = t.frac("colorize").clamp(0., 1.);
     let feather = t.frac("edge_feather").clamp(0., 1.) * 0.1;
     let length = t.frac("length").clamp(0., 1.) * 0.35;
-    let thickness = t.frac("thickness").clamp(0., 1.) * 0.1;
+    // Shift the shared edge of each pair, keeping both lanes visible.
+    let bias = t.frac("thickness").clamp(-0.5, 0.5) * 1.6;
     // A change to the tint must not change how far the mask has travelled.
     paint(t.w, t.h, |x, y| {
         let (lane, position) = if radial {
@@ -212,8 +212,10 @@ fn stripe_lanes(t: &Tx) -> Image {
             let (u, v) = (x - t.wf * 0.5, y - t.hf * 0.5);
             (0.5 + (v * dx - u * dy) / across, 0.5 + (u * dx + v * dy) / along)
         };
-        let index = ((lane * n as f32) as usize).min(n - 1);
-        let first = (if reverse { n - 1 - index } else { index }).is_multiple_of(2);
+        let coordinate = (if reverse { 1. - lane } else { lane }) * n as f32;
+        let pair = (coordinate as usize / 2) * 2;
+        let index = (pair + usize::from(coordinate - pair as f32 >= 1. - bias)).min(n - 1);
+        let first = index.is_multiple_of(2);
         let position = if reverse ^ (cross && first) { 1. - position } else { position };
         let delay = if first == (offset > 0.) { stagger } else { 0. };
         let phase = ((t.p - delay) / (1. - stagger)).clamp(0., 1.);
@@ -225,7 +227,8 @@ fn stripe_lanes(t: &Tx) -> Image {
         }
         let d = phase * (1. + 2. * feather) - feather - position;
         let c = base(t, x, y, smoothstep(-feather, feather, d));
-        let strength = colorize * bell(phase) * (1. - smoothstep(thickness, thickness + length, d.abs()));
+        // The wash travels ahead of the incoming picture.
+        let strength = if d < 0. { colorize * bell(phase) * (1. - smoothstep(0., length, -d)) } else { 0. };
         mix(c, tint.map(|v| v * c[3]), strength)
     })
 }

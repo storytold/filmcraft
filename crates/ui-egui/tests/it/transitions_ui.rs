@@ -319,6 +319,17 @@ fn stripe_keeps_the_radial_center_and_original_count_when_changing_type() {
     select(&mut d, 2);
     assert!(d.find(center).is_some());
     assert!(d.find(angle).is_none());
+    for count in [7, 8] {
+        d.click("effectControls.transition.param.lanes");
+        d.ok("ui.key", json!({"key":"Ctrl+A"}));
+        d.ok("ui.type", json!({"text":count.to_string()}));
+        d.ok("ui.key", json!({"key":"Tab"}));
+        d.frames(3);
+        assert_eq!(d.transition(id).unwrap()["params"]["lanes"], json!({"Float":f64::from(count)}));
+    }
+    d.exec("sequence.setTransition", json!({"transition":id,"params":{"lanes":128,"thickness":-50}}));
+    assert_eq!(d.transition(id).unwrap()["params"]["lanes"], json!({"Float":128.0}));
+    assert_eq!(d.transition(id).unwrap()["params"]["thickness"], json!({"Float":-50.0}));
     d.exec("sequence.setTransition", json!({"transition":id,"params":{"center":[125.,210.],"lanes":8.7}}));
     assert_eq!(d.transition(id).unwrap()["params"]["lanes"], json!({"Float":9.0}));
     select(&mut d, 1);

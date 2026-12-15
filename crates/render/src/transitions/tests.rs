@@ -577,6 +577,33 @@ fn stripe_reverses_the_lanes_and_staggers_them_even_without_cross_motion() {
 }
 
 #[test]
+fn stripe_signed_thickness_trades_width_between_neighbors_without_hiding_either() {
+    let a = paint(W, H, |_, _| [1., 0., 0., 1.]);
+    let b = paint(W, H, |_, _| [0., 0., 1., 1.]);
+    let mut e = filmcraft_project::find_effect("stripe").unwrap().instance();
+    e.param_mut("lanes").unwrap().value = ParamValue::Float(8.);
+    for id in ["lane_angle", "colorize", "edge_feather"] {
+        e.param_mut(id).unwrap().value = ParamValue::Float(0.);
+    }
+    for reverse in [false, true] {
+        e.param_mut("reverse_direction").unwrap().value = ParamValue::Bool(reverse);
+        for thickness in [-50., 0., 50.] {
+            e.param_mut("thickness").unwrap().value = ParamValue::Float(thickness);
+            let f = apply(&e, &a, &b, 11. / 30.);
+            let incoming = |y| (0..W).filter(|&x| f.get(x, y)[2] == 1.).count();
+            let (top, bottom) = (incoming(2), incoming(H - 3));
+            assert_eq!(top + bottom, W);
+            assert!(top > 0 && bottom > 0);
+            if thickness == 0. {
+                assert_eq!(top, bottom);
+            } else {
+                assert_eq!(top > bottom, reverse ^ (thickness < 0.));
+            }
+        }
+    }
+}
+
+#[test]
 fn stripe_tint_does_not_move_the_reveal() {
     let mut e = filmcraft_project::find_effect("stripe").unwrap().instance();
     let (a, b) = (frame_a(), frame_b());
@@ -962,7 +989,6 @@ fn every_parameter_changes_the_picture() {
                 match pd.id {
                     "stripes" | "angle" => base.param_mut("style").unwrap().value = ParamValue::Choice(0),
                     "center" => base.param_mut("style").unwrap().value = ParamValue::Choice(2),
-                    // Reversing an even set of alternating lanes also reverses their order.
                     "reverse_direction" => base.param_mut("lanes").unwrap().value = ParamValue::Float(7.),
                     _ => {}
                 }

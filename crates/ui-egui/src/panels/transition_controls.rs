@@ -137,6 +137,27 @@ pub(super) fn popup(app: &mut FilmcraftApp, ui: &mut egui::Ui, id: TransitionId,
     open
 }
 
+/// Keep stored values in dormant controls when switching transition styles.
+fn visible_parameter(effect: &filmcraft_project::EffectInstance, id: &str) -> bool {
+    use filmcraft_project::ParamValue::Choice;
+    let style = match effect.param("style").map(|p| &p.value) {
+        Some(Choice(n)) => *n,
+        _ => 0,
+    };
+    match (effect.effect.as_str(), id) {
+        (_, "style") | ("radial_blur" | "ray", "center") | ("stripe", "color") => true,
+        ("stripe", "center") => style == 2,
+        ("stripe", "lane_angle") => style == 1,
+        ("stripe", "stripes" | "angle") => style == 0,
+        ("stripe", _) => matches!(style, 1 | 2),
+        ("radial_blur", "angle") | ("ray", "amount" | "length") | ("solarize", "amount") | ("phosphor", "color" | "decay") => style != 1,
+        ("radial_blur" | "ray" | "solarize" | "phosphor", _) => style == 1,
+        ("light_sweep", "width" | "amount") => style != 1,
+        ("light_sweep", "sweep_width" | "wipe_feather" | "intensity" | "reverse_direction") => style == 1,
+        _ => true,
+    }
+}
+
 /// The settings of transition `id`, each applied as it changes, with the automation keys under `key`.
 fn fields(app: &mut FilmcraftApp, ui: &mut egui::Ui, id: TransitionId, key: &'static str) {
     use filmcraft_project::{ParamValue::Choice, vtransition::STRETCH_CUSTOM};
@@ -211,60 +232,12 @@ fn fields(app: &mut FilmcraftApp, ui: &mut egui::Ui, id: TransitionId, key: &'st
             if x.effect.effect == "stretch_wipe" && pd.id == "angle" && !matches!(x.effect.param("direction").map(|p| &p.value), Some(Choice(STRETCH_CUSTOM))) {
                 continue;
             }
-            if x.effect.effect == "radial_blur" && !matches!(pd.id, "style" | "center") {
-                let motion = matches!(x.effect.param("style").map(|p| &p.value), Some(Choice(1)));
-                if motion == (pd.id == "angle") {
-                    continue;
-                }
+            if !visible_parameter(&x.effect, pd.id) {
+                continue;
             }
             let inactive = x.effect.effect == "radial_blur"
                 && pd.id == "variation"
                 && !x.effect.param("slices").and_then(|p| p.value.as_f64()).is_some_and(|v| v.round() > 0.0);
-            if x.effect.effect == "ray" && !matches!(pd.id, "style" | "center") {
-                let wipe = matches!(x.effect.param("style").map(|p| &p.value), Some(Choice(1)));
-                if wipe == matches!(pd.id, "amount" | "length") {
-                    continue;
-                }
-            }
-            if x.effect.effect == "stripe" {
-                let style = match x.effect.param("style").map(|p| &p.value) {
-                    Some(Choice(n)) => *n,
-                    _ => 0,
-                };
-                let visible = match pd.id {
-                    "style" | "color" => true,
-                    "angle" | "stripes" => style == 0,
-                    "lane_angle" => style == 1,
-                    "center" => style == 2,
-                    _ => style != 0,
-                };
-                if !visible {
-                    continue;
-                }
-            }
-            if x.effect.effect == "solarize" && pd.id != "style" {
-                let tonal = matches!(x.effect.param("style").map(|p| &p.value), Some(Choice(1)));
-                if tonal == (pd.id == "amount") {
-                    continue;
-                }
-            }
-            if x.effect.effect == "phosphor" && pd.id != "style" {
-                let luma = matches!(x.effect.param("style").map(|p| &p.value), Some(Choice(1)));
-                if luma == matches!(pd.id, "color" | "decay") {
-                    continue;
-                }
-            }
-            if x.effect.effect == "light_sweep" {
-                let relative = matches!(x.effect.param("style").map(|p| &p.value), Some(Choice(1)));
-                let visible = match pd.id {
-                    "width" | "amount" => !relative,
-                    "sweep_width" | "wipe_feather" | "intensity" | "reverse_direction" => relative,
-                    _ => true,
-                };
-                if !visible {
-                    continue;
-                }
-            }
             let value = x.effect.params.get(pd.id).map_or_else(|| x.effect.missing_value(pd), |p| &p.value);
             let label = crate::i18n::t(pd.label);
             let mut reset = false;
