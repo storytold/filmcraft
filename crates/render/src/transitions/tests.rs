@@ -564,6 +564,25 @@ fn changed(def: &filmcraft_project::ParamDef) -> Option<ParamValue> {
 }
 
 #[test]
+fn saved_burn_alpha_without_its_colour_keeps_the_old_orange() {
+    // #6369: new Burn Alphas start black; one stored without `burn_color` burns as it did before
+    let (a, b) = (frame_a(), frame_b());
+    let fresh = filmcraft_project::find_effect("burn_alpha").unwrap().instance();
+    let mut saved = fresh.clone();
+    saved.params.remove("burn_color");
+    let mut orange = fresh.clone();
+    orange.params.get_mut("burn_color").unwrap().value = ParamValue::Color([1.0, 0.45, 0.1, 1.0]);
+    for p in [0.35, 0.5, 0.65] {
+        let s = apply(&saved, &a, &b, p);
+        assert!(mean_abs(&s, &apply(&orange, &a, &b, p)) < 1e-6, "saved Burn Alpha at {p} doesn't burn orange");
+    }
+    assert!(
+        [0.35, 0.5, 0.65].iter().any(|&p| mean_abs(&apply(&fresh, &a, &b, p), &apply(&orange, &a, &b, p)) > 1e-4),
+        "a new Burn Alpha should not burn orange"
+    );
+}
+
+#[test]
 fn every_parameter_changes_the_picture() {
     let (a, b) = (frame_a(), frame_b());
     let mut failures = Vec::new();
@@ -582,6 +601,13 @@ fn every_parameter_changes_the_picture() {
         for pd in &d.params {
             let Some(v) = changed(pd) else { continue };
             let mut base = base.clone();
+            if d.id == "radial_wipe" {
+                if pd.id == "corner" {
+                    base.param_mut("style").unwrap().value = ParamValue::Choice(0);
+                } else if pd.id == "angle" {
+                    base.param_mut("roundness").unwrap().value = ParamValue::Float(0.);
+                }
+            }
             if pd.id == "border_color"
                 && let Some(bw) = base.params.get_mut("border_width")
             {
@@ -662,6 +688,87 @@ fn wipe_border_and_centre() {
     // half-resolution parameters scale with the image
     let half = apply_scaled(&def.instance(), &a, &b, 0.5, 0.5);
     assert!(half.px.iter().all(|v| v.is_finite()));
+}
+
+#[test]
+fn modern_radial_iris_reveals_the_centre_and_keeps_the_pictures_registered() {
+    let e = filmcraft_project::find_effect("radial_wipe").unwrap().instance();
+    let a = paint(W, H, |x, y| [x / W as f32, y / H as f32, 0., 1.]);
+    let b = paint(W, H, |x, y| [x / W as f32, y / H as f32, 1., 1.]);
+    for f in [7, 15, 22] {
+        let frame = apply(&e, &a, &b, f as f32 / 30.);
+        assert_eq!(frame.get(64, 36), b.get(64, 36), "centre at {f}");
+        for (x, y) in [(0, 0), (127, 0), (0, 71), (127, 71), (0, 36), (127, 36)] {
+            assert_eq!(frame.get(x, y), a.get(x, y), "outer edge at {f}");
+        }
+        let vertical = if f == 22 { &b } else { &a };
+        for y in [0, 71] {
+            assert_eq!(frame.get(64, y), vertical.get(64, y), "vertical edge at {f}");
+        }
+        for (px, source) in frame.px.as_chunks::<4>().0.iter().zip(a.px.as_chunks::<4>().0) {
+            // Feather coverage combines the same coordinates in floating point.
+            assert!((px[0] - source[0]).abs() <= f32::EPSILON && (px[1] - source[1]).abs() <= f32::EPSILON);
+        }
+    }
+    let mut tr = timed_flicker(e);
+    tr.reverse = true;
+    let closed = apply_timed(&tr, &a, &b, tr.start + Tick(300), Tick(20), 1.);
+    assert_eq!(closed.get(64, 36), a.get(64, 36));
+    assert_eq!(closed.get(0, 0), b.get(0, 0));
+}
+
+#[test]
+fn modern_radial_iris_starts_clean_just_outside_the_frame() {
+    let a = paint(1920, 480, |_, _| [1., 0., 0., 1.]);
+    let b = paint(1920, 480, |_, _| [0., 0., 1., 1.]);
+    let mut e = filmcraft_project::find_effect("radial_wipe").unwrap().instance();
+    e.param_mut("center").unwrap().value = ParamValue::Vec2(Vec2::new(980., -1.));
+    for roundness in [100., 40., 0.] {
+        e.param_mut("roundness").unwrap().value = ParamValue::Float(roundness);
+        let first = apply(&e, &a, &b, 0.001);
+        assert!(first == a, "roundness {roundness} started at {:?}", first.get(980, 0));
+        assert_eq!(apply(&e, &a, &b, 0.25).get(980, 0), b.get(980, 0));
+    }
+}
+
+#[test]
+fn modern_radial_iris_starts_clean_between_range_samples() {
+    // The centre is between adjacent samples in both dimensions on the 48-interval grid.
+    let a = paint(1152, 648, |_, _| [1., 0., 0., 1.]);
+    let b = paint(1152, 648, |_, _| [0., 0., 1., 1.]);
+    let mut e = filmcraft_project::find_effect("radial_wipe").unwrap().instance();
+    e.param_mut("center").unwrap().value = ParamValue::Vec2(Vec2::new(588., 331.));
+    for roundness in [100., 40., 0.] {
+        e.param_mut("roundness").unwrap().value = ParamValue::Float(roundness);
+        let first = apply(&e, &a, &b, 0.001);
+        assert!(first == a, "roundness {roundness} started at {:?}", first.get(588, 331));
+        assert_eq!(apply(&e, &a, &b, 0.25).get(588, 331), b.get(588, 331));
+    }
+}
+
+#[test]
+fn modern_radial_roundness_keeps_angle_and_older_corner_wipes() {
+    let mut e = filmcraft_project::find_effect("radial_wipe").unwrap().instance();
+    let (a, b) = (frame_a(), frame_b());
+    let at = |e: &EffectInstance| apply(e, &a, &b, 0.5);
+    let circle = at(&e);
+    e.param_mut("roundness").unwrap().value = ParamValue::Float(0.);
+    let square = at(&e);
+    e.param_mut("angle").unwrap().value = ParamValue::Float(47.);
+    assert!(mean_abs(&at(&e), &square) > 0.01);
+    e.param_mut("roundness").unwrap().value = ParamValue::Float(100.);
+    assert!(at(&e) == circle);
+    e.param_mut("center").unwrap().value = ParamValue::Vec2(Vec2::new(20., 10.));
+    assert_eq!(at(&e).get(20, 10), b.get(20, 10));
+    e.param_mut("style").unwrap().value = ParamValue::Choice(0);
+    for corner in 0..4 {
+        e.param_mut("corner").unwrap().value = ParamValue::Choice(corner);
+        let mut old = e.clone();
+        old.params.retain(|id, _| matches!(id.as_str(), "corner" | "feather" | "border_width" | "border_color" | "antialias"));
+        for p in [0.25, 0.5, 0.75] {
+            assert!(apply(&e, &a, &b, p) == apply(&old, &a, &b, p));
+        }
+    }
 }
 
 #[test]

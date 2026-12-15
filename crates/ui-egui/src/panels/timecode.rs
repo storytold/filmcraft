@@ -28,7 +28,8 @@ pub fn row_text(app: &FilmcraftApp, row: &TimecodeRow) -> TimecodeShown {
         marks: (Option<Tick>, Option<Tick>),
         /// Where a missing In and Out stand: the ends of the monitor's time ruler.
         span: (Tick, Tick),
-        media: Option<(Tick, FrameRate)>,
+        /// The media's own timecode there, its rate, and whether the media counts it drop-frame.
+        media: Option<(Tick, FrameRate, bool)>,
         sample_rate: i64,
     }
     let view = match source {
@@ -46,7 +47,7 @@ pub fn row_text(app: &FilmcraftApp, row: &TimecodeRow) -> TimecodeShown {
                 dur: it.duration(),
                 marks: (shown.mark_in, shown.mark_out),
                 span: (shown.start, shown.end),
-                media: Some((start + s.state.source_playhead, shown.rate)),
+                media: Some((start + s.state.source_playhead, shown.rate, media.is_some_and(|m| m.info.drop_frame_timecode))),
                 sample_rate: sr,
             }
         }),
@@ -55,7 +56,7 @@ pub fn row_text(app: &FilmcraftApp, row: &TimecodeRow) -> TimecodeShown {
             let media = q.video_tracks.iter().rev().find_map(|tr| tr.item_at(t).filter(|c| c.enabled)).and_then(|c| {
                 // a clip of a subclip plays the media its chain of subclips ends in, in that media's time
                 let (_, m, _) = s.project.resolve_media(c.item)?;
-                Some((m.timecode_start() + c.source_time_at(t), m.frame_rate()))
+                Some((m.timecode_start() + c.source_time_at(t), m.frame_rate(), m.info.drop_frame_timecode))
             });
             View {
                 name: s.state.active_sequence.and_then(|i| s.project.item(i)).map(|i| i.name.clone()).unwrap_or_default(),
@@ -81,7 +82,8 @@ pub fn row_text(app: &FilmcraftApp, row: &TimecodeRow) -> TimecodeShown {
     let (a, b) = (v.marks.0.unwrap_or(v.span.0), marked_end(v.marks.1, v.rate).unwrap_or(v.span.1));
     let value = match row.mode {
         TcMode::Current => fmt(v.t, v.rate, v.df),
-        TcMode::Media => v.media.map_or_else(|| "--:--:--:--".into(), |(t, r)| fmt(t, r, false)),
+        // the media's own timecode, counted as the media counts it (drop-frame when it does)
+        TcMode::Media => v.media.map_or_else(|| "--:--:--:--".into(), |(t, r, df)| fmt(t, r, df)),
         TcMode::Duration => fmt(v.dur, v.rate, v.df),
         TcMode::InOut => fmt((b - a).max(Tick::ZERO), v.rate, v.df),
         TcMode::Remaining => fmt((b - v.t).max(Tick::ZERO), v.rate, v.df),

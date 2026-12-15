@@ -409,3 +409,26 @@ fn a_click_on_the_lower_half_of_a_vertical_cell_puts_the_caret_after_it() {
     assert!(l.hit(x, middle + 2.0) > l.hit(x, middle - 2.0));
     assert_eq!(l.hit(x, middle + 2.0), line.range.end);
 }
+
+/// Every mandatory line break of UAX #14 starts a new line (CR LF as one), not only `\n`; the
+/// break characters are not drawn (they showed as missing-glyph boxes).
+#[test]
+fn unicode_mandatory_breaks_start_new_lines() {
+    let breaks = ["\n", "\r\n", "\r", "\u{0B}", "\u{0C}", "\u{85}", "\u{2028}", "\u{2029}"];
+    for vertical in [false, true] {
+        for b in breaks {
+            let text = format!("ab{b}cd");
+            let l = layout(&text, &st(30.0), &ParagraphStyle { vertical, ..Default::default() });
+            let lines: Vec<&str> = l.lines.iter().map(|ln| &text[ln.range.clone()]).collect();
+            if vertical {
+                // one cell per character, in two columns
+                assert_eq!(lines, ["a", "b", "c", "d"], "{b:?}");
+            } else {
+                assert_eq!(lines, ["ab", "cd"], "{b:?}");
+            }
+            assert!(l.glyphs.iter().all(|g| !b.contains(text[g.cluster..].chars().next().unwrap_or('x'))), "{b:?} is not drawn");
+        }
+    }
+    let l = layout("a\r\n\r\nb", &st(30.0), &ParagraphStyle::default());
+    assert_eq!(l.lines.len(), 3, "CR LF CR LF is two breaks, an empty line between");
+}

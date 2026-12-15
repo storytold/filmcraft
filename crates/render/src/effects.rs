@@ -378,6 +378,20 @@ pub fn apply(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
                 }
             });
         }
+        "fill" => {
+            let [r, g, b, alpha] = color(e, "color", cx);
+            let amount = alpha.clamp(0.0, 1.0) * (f(e, "opacity", cx) / 100.0).clamp(0.0, 1.0);
+            if amount > 0.0 {
+                // Mix in premultiplied linear light. A fill recolors existing coverage, including soft edges.
+                let fill = dec([r, g, b]);
+                img.px.par_chunks_mut(4).for_each(|p| {
+                    let coverage = p[3] * amount;
+                    for k in 0..3 {
+                        p[k] = p[k] * (1.0 - amount) + fill[k] * coverage;
+                    }
+                });
+            }
+        }
         "four_color_gradient" => {
             let cs = [color(e, "c1", cx), color(e, "c2", cx), color(e, "c3", cx), color(e, "c4", cx)];
             let op = f(e, "opacity", cx) / 100.0;

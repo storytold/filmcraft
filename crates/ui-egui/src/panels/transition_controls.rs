@@ -146,6 +146,9 @@ fn fields(app: &mut FilmcraftApp, ui: &mut egui::Ui, id: TransitionId, key: &'st
     let Some((x, align, max_frames)) = lookup(app, id) else { return };
     let Some(seq) = app.session.active_sequence() else { return };
     let (rate, drop_frame) = (seq.settings.frame_rate.sane(), seq.settings.drop_frame);
+    let center = [f64::from(seq.settings.width) * 0.5, f64::from(seq.settings.height) * 0.5];
+    let radial = x.effect.effect == "radial_wipe";
+    let iris = radial && matches!(x.effect.param("style").map(|p| &p.value), Some(Choice(1)));
     let def = x.effect.def();
     let one_sided = x.from.is_none() || x.to.is_none();
     FieldGroup::new(tl!("Transition settings")).labels(LabelScheme::Inspector).show(ui, |ui, _| {
@@ -218,6 +221,9 @@ fn fields(app: &mut FilmcraftApp, ui: &mut egui::Ui, id: TransitionId, key: &'st
             if x.effect.effect == "stretch_wipe" && pd.id == "angle" && !matches!(x.effect.param("direction").map(|p| &p.value), Some(Choice(STRETCH_CUSTOM))) {
                 continue;
             }
+            if radial && ((iris && pd.id == "corner") || (!iris && matches!(pd.id, "center" | "angle" | "roundness"))) {
+                continue;
+            }
             if x.effect.effect == "tv_power" && pd.id != "style" {
                 let retrace = matches!(x.effect.param("style").map(|p| &p.value), Some(Choice(1)));
                 if retrace == matches!(pd.id, "glow_color" | "line") {
@@ -229,6 +235,7 @@ fn fields(app: &mut FilmcraftApp, ui: &mut egui::Ui, id: TransitionId, key: &'st
             let mut reset = false;
             let mut field = Field::new(label.to_string());
             if (x.effect.effect == "flicker" && matches!(pd.id, "hold_frames" | "blend"))
+                || (iris && matches!(pd.id, "center" | "roundness"))
                 || (x.effect.effect == "tv_power" && matches!(pd.id, "range_start" | "range_end"))
                 || (plateau && matches!(pd.id, "lift_a" | "lift_b"))
             {
@@ -246,16 +253,20 @@ fn fields(app: &mut FilmcraftApp, ui: &mut egui::Ui, id: TransitionId, key: &'st
             let disabled = plateau && pd.id == "motion_blur" && matches!(x.effect.param("blur_enabled").map(|p| &p.value), Some(Bool(false)));
             let draw = |ui: &mut egui::Ui| {
                 field.show(ui, |ui, _| {
-                    super::effect_controls::values::show(app, ui, &super::effect_controls::values::ParamTarget::Transition { id, key }, pd, value);
+                    let target = super::effect_controls::values::ParamTarget::Transition { id, key, bound_center: iris };
+                    super::effect_controls::values::show(app, ui, &target, pd, value);
                 });
             };
-            if disabled {
+            if disabled || (iris && pd.id == "angle" && x.effect.f64_at("roundness", filmcraft_time::Tick::ZERO) >= 100.0) {
                 ui.add_enabled_ui(false, draw);
             } else {
                 draw(ui);
             }
-            if reset && let Err(error) = app.session.execute("sequence.setTransition", json!({"transition": id.0, "params": {(pd.id): pd.default.as_f64()}})) {
-                app.ui.status = error.to_string();
+            if reset {
+                let default = if pd.id == "center" { json!(center) } else { json!(pd.default.as_f64()) };
+                if let Err(error) = app.session.execute("sequence.setTransition", json!({"transition": id.0, "params": {(pd.id): default}})) {
+                    app.ui.status = error.to_string();
+                }
             }
             Divider::horizontal().show(ui);
         }

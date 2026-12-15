@@ -352,6 +352,27 @@ fn make_offline_shows_the_slate_until_relinked() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// An `item` / `items` that is given but is not an item id is refused: it never takes the Project
+/// panel's selection offline, nor deletes the selection's files.
+#[test]
+fn make_offline_refuses_an_unreadable_item_instead_of_using_the_selection() {
+    let root = tmp_dir("relink-offline-unreadable");
+    let (path, items) = saved_project(&root);
+    let mut s = open(&path);
+    s.execute("project.select", json!({"items": [items[0].0]})).unwrap();
+    let selected = items[0].0;
+    for bad in [json!({"item": [selected]}), json!({"item": selected.to_string()}), json!({"items": selected}), json!({"items": []})] {
+        let mut p = bad.clone();
+        p["deleteFiles"] = json!(true);
+        let e = s.execute("media.makeOffline", p).unwrap_err().to_string();
+        assert!(e.contains("`item"), "{bad}: the error names the key: {e}");
+        let st = s.execute("media.status", json!({"item": selected})).unwrap();
+        assert_ne!(st[0]["status"], json!("offline"), "{bad} took the selection offline");
+        assert!(root.join("Media/a.mov").exists(), "{bad} deleted the selection's media");
+    }
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 #[cfg(unix)]
 #[test]
 fn relink_search_does_not_follow_directory_symlinks() {

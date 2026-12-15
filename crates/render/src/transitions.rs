@@ -140,7 +140,7 @@ impl Tx<'_> {
         matches!(self.e.param("style").map(|p| &p.value), Some(ParamValue::Choice(1)))
     }
     fn value(&self, id: &str) -> Option<ParamValue> {
-        self.e.param(id).map(|p| p.value.clone()).or_else(|| self.e.def().and_then(|d| d.param(id)).map(|p| p.default.clone()))
+        self.e.param(id).map(|p| p.value.clone()).or_else(|| self.e.def().and_then(|d| d.param(id)).map(|p| self.e.missing_value(p).clone()))
     }
     /// A float parameter (definition default if the instance lacks it).
     pub fn num(&self, id: &str) -> f32 {

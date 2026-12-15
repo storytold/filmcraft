@@ -362,6 +362,20 @@ fn zero_fps_is_refused() {
 }
 
 #[test]
+fn vr_point_count_accepts_a_zero_based_index_or_display_name() {
+    let mut s = demo();
+    let clip = s.active_sequence().unwrap().video_tracks[0].items[1].id;
+    s.execute("effects.apply", json!({"clips":[clip.0],"effect":"vr_color_gradients"})).unwrap();
+    for (value, index, count) in [(json!(3), 3, 4), (json!("3"), 2, 3), (json!(0), 0, 1), (json!("8"), 7, 8)] {
+        let reply = s.execute("effects.setParam", json!({"clip":clip.0,"effect":"vr_color_gradients","param":"point_count","value":value})).unwrap();
+        assert_eq!(reply["value"], index);
+        let item = s.active_sequence().unwrap().find_item(clip).unwrap().1;
+        let effect = item.effects.iter().find(|e| e.effect == "vr_color_gradients").unwrap();
+        assert_eq!(effect.vr_gradient_point_count(), count);
+    }
+}
+
+#[test]
 fn effects_and_keyframes() {
     let mut s = demo();
     let c = s.active_sequence().unwrap().video_tracks[0].items[1].id.0;

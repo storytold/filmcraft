@@ -1885,6 +1885,8 @@ mod essential_sound_tests;
 #[cfg(test)]
 mod explicit_targets_tests;
 #[cfg(test)]
+mod export_routing_tests;
+#[cfg(test)]
 mod export_tests;
 #[cfg(test)]
 mod file_tests;
@@ -1998,6 +2000,8 @@ mod transcript_cache_tests;
 mod transcript_tests;
 #[cfg(test)]
 mod trim_tests;
+#[cfg(test)]
+mod unreadable_targets_tests;
 #[cfg(test)]
 mod vfx_tests;
 #[cfg(test)]
