@@ -95,23 +95,16 @@ fn every_time_form_is_taken_and_a_typo_is_not() {
 /// others: `edit_mask` reads `time`, `merge` and `begin` for every mask edit, `keyframe_op` reads
 /// `mask`, `merge` and `begin` for every keyframe edit, `caption_ids` takes `caption` or
 /// `captions`, `layers_p` falls back to `layer`, `strip_p` takes `track` for `strip`, and `angle_p`
-/// reads `pageRelative`. A few commands read a second spelling themselves.
+/// reads `pageRelative`. A few commands read a second spelling themselves. `layer` is not taken
+/// where it can never be used: commands that only run with two or three layers selected (the
+/// selection wins over `layer`), and `graphics.distribute`, which needs three layers.
 #[test]
 fn keys_a_shared_helper_reads_are_taken() {
     let masks = ["masks.set", "masks.moveVertex", "masks.translate", "masks.addVertex", "masks.removeVertex", "masks.toggleVertexSmooth", "masks.roundCorners"];
     let keyframes = ["effects.addKeyframe", "effects.deleteKeyframe", "effects.moveKeyframe", "effects.setKeyframe", "effects.setInterpolation"];
     let captions =
         ["captions.merge", "captions.setText", "captions.setTimes", "captions.trim", "captions.move", "captions.duplicate", "captions.delete", "captions.goTo"];
-    let layers = [
-        "graphics.align",
-        "graphics.alignFrame.left",
-        "graphics.alignGroup.top",
-        "graphics.alignSelection.vcenter",
-        "graphics.distribute",
-        "graphics.distributeHorizontally",
-        "graphics.distributeSpaceVertically",
-        "graphics.moveLayers",
-    ];
+    let layers = ["graphics.align", "graphics.alignFrame.left", "graphics.alignFrame.vcenter", "graphics.moveLayers"];
     let strips = [
         "mixer.setStrip",
         "mixer.setValue",
@@ -153,6 +146,9 @@ fn keys_a_shared_helper_reads_are_taken() {
         }
     }
     assert_eq!(warned, Vec::<String>::new());
+    for id in ["graphics.alignGroup.top", "graphics.alignSelection.left", "graphics.distribute", "graphics.distributeHorizontally"] {
+        assert_eq!(unknown_params(id, &json!({"layer": 0})), ["layer"], "{id}");
+    }
 }
 
 #[test]

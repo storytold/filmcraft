@@ -747,7 +747,7 @@ pub fn commands() -> Vec<CommandSpec> {
             "Edit Caption Text",
             &[],
             None,
-            r#"{"caption":id?|"captions":[id]?,"text":str?,"speaker":str|null?}"#,
+            r#"{"caption":id?|"captions":[id]? (the first only),"text":str?,"speaker":str|null?}"#,
             has_captions,
             |s, p| {
                 let id = one_caption(s, p, "captions.setText")?;
@@ -769,7 +769,7 @@ pub fn commands() -> Vec<CommandSpec> {
             "Set Caption In/Out",
             &[],
             None,
-            r#"{"caption":id?|"captions":[id]?,"startTime|startFrame|startSeconds|startTimecode":…,"endTime|endFrame|endSeconds|endTimecode":…}"#,
+            r#"{"caption":id?|"captions":[id]? (the first only),"startTime|startFrame|startSeconds|startTimecode":…,"endTime|endFrame|endSeconds|endTimecode":…}"#,
             has_captions,
             |s, p| {
                 let id = one_caption(s, p, "captions.setTimes")?;
@@ -790,7 +790,7 @@ pub fn commands() -> Vec<CommandSpec> {
             "Trim Caption",
             &[],
             None,
-            r#"{"caption":id|"captions":[id],"edge":"in|out","delta":ticks|"deltaFrames":i64}"#,
+            r#"{"caption":id|"captions":[id] (the first only),"edge":"in|out","delta":ticks|"deltaFrames":i64}"#,
             has_captions,
             |s, p| {
                 let id = one_caption(s, p, "captions.trim")?;
@@ -890,7 +890,7 @@ pub fn commands() -> Vec<CommandSpec> {
                 Ok(json!({"captions": s.state.caption_selection.iter().map(|c| c.0).collect::<Vec<_>>()}))
             },
         ),
-        spec("captions.goTo", "Go to Caption", &[], None, r#"{"caption":id|"captions":[id]}"#, has_captions, |s, p| {
+        spec("captions.goTo", "Go to Caption", &[], None, r#"{"caption":id|"captions":[id] (the first only)}"#, has_captions, |s, p| {
             let id = one_caption(s, p, "captions.goTo")?;
             let start = s.active_sequence().and_then(|q| q.find_caption(id)).map(|(_, c)| c.start).ok_or(EngineError::Edit(edit::EditError::NoItem(id)))?;
             s.set_playhead(start);
