@@ -91,6 +91,28 @@ fn direction() -> ParamDef {
 fn motion_blur() -> ParamDef {
     num("motion_blur", "Motion Blur", 50.0, 100.0, "%")
 }
+
+/// A Film Roll saved before #6363 only moved the two shots across a single gap.
+/// Only an explicit film type enables a repeating strip, including "None"
+/// (just the picture gates without film or perforations).
+pub fn film_stock(effect: &crate::EffectInstance) -> u32 {
+    match effect.param("film_type").map(|p| &p.value) {
+        Some(crate::ParamValue::Choice(stock @ 1..=3)) => *stock,
+        _ => 0,
+    }
+}
+
+/// The strip, like the original gap, uses the existing four stored direction indices.
+pub fn film_roll_field(stock: u32, id: &str) -> bool {
+    match id {
+        "film_type" | "direction" | "motion_blur" => true,
+        "gap" | "gap_color" => stock == 0,
+        "film_color" | "left_sprockets" | "right_sprockets" => stock == 2,
+        "film_opacity" | "sprocket_opacity" => matches!(stock, 1 | 2),
+        _ => stock != 0,
+    }
+}
+
 fn seed() -> ParamDef {
     range("seed", "Random Seed", 1.0, 0.0, 9999.0, "")
 }
@@ -304,7 +326,21 @@ pub(crate) fn video_transition_defs() -> Vec<EffectDef> {
             "Film Roll",
             SLIDE,
             m,
-            vec![direction(), num("gap", "Gap", 40.0, 400.0, "px"), colour("gap_color", "Gap Color", [0.03, 0.03, 0.03, 1.0]), motion_blur()],
+            vec![
+                ch("film_type", "Film Type", &["Single Pass", "35mm", "Custom", "None"], 1),
+                ch("direction", "Direction", DIR_OPTS, 0),
+                range("rolls", "Rolls", 10.0, 1.0, 30.0, ""),
+                num("dolly", "Dolly", 50.0, 100.0, ""),
+                num("roundness", "Frame Roundness", 25.0, 100.0, "%"),
+                colour("film_color", "Film Color", [0.0, 0.0, 0.0, 1.0]),
+                range("left_sprockets", "Left Sprockets", 1.0, 0.0, 8.0, ""),
+                range("right_sprockets", "Right Sprockets", 1.0, 0.0, 8.0, ""),
+                num("sprocket_opacity", "Sprocket Opacity", 0.0, 100.0, "%"),
+                num("film_opacity", "Film Opacity", 90.0, 100.0, "%"),
+                num("gap", "Gap", 40.0, 400.0, "px"),
+                colour("gap_color", "Gap Color", [0.03, 0.03, 0.03, 1.0]),
+                num("motion_blur", "Motion Blur", 25.0, 100.0, "%"),
+            ],
         ),
         tr("push", "Push", SLIDE, m, vec![direction(), motion_blur()]),
         tr("roll", "Roll", SLIDE, m, vec![direction(), motion_blur()]),

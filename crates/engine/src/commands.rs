@@ -5323,6 +5323,9 @@ fn set_transition_params(e: &mut filmcraft_project::EffectInstance, params: &Val
             _ => json_to_param(&pd.default, v).ok_or_else(|| bad(cmd, format!("`{k}`: value has the wrong type")))?,
         };
         let val = match (&pd.kind, val) {
+            (K::Float { min, max, .. }, V::Float(f)) if e.effect == "film_roll" && matches!(k.as_str(), "rolls" | "left_sprockets" | "right_sprockets") => {
+                V::Float(f.round().clamp(*min, *max))
+            }
             (K::Choice(opts), V::Choice(c)) if c as usize >= opts.len() => return Err(bad(cmd, format!("`{k}` must be < {}", opts.len()))),
             // Seeds and frame holds are discrete. Other zero-decimal controls can still have meaningful fractions.
             (K::Float { min, max, .. }, V::Float(f)) if k == "seed" || (e.effect == "flicker" && k == "hold_frames") => V::Float(f.round().clamp(*min, *max)),
@@ -5556,7 +5559,16 @@ fn set_transition(s: &mut Session, p: &Value) -> Result<Value> {
     if p.get("reset").and_then(Value::as_bool).unwrap_or(false)
         && let Some(def) = cur.effect.def()
     {
-        cur.effect = def.instance();
+        let mut fresh = def.instance();
+        if cur.effect.effect == "film_roll" && filmcraft_project::vtransition::film_stock(&cur.effect) == 0 {
+            // Reset an earlier project in its own style, retaining the old sparse defaults.
+            for pd in &def.params {
+                if let Some(p) = fresh.param_mut(pd.id) {
+                    p.value = cur.effect.missing_value(pd).clone();
+                }
+            }
+        }
+        cur.effect = fresh;
     }
     if let Some(params) = p.get("params") {
         set_transition_params(&mut cur.effect, params, CMD)?;
