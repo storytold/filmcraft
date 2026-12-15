@@ -587,24 +587,47 @@ fn lens_distortion_strength_matches_the_reference() {
 }
 
 /// #6510: the reference's Vertical Decentering moves the picture along x and its Horizontal
-/// Decentering along y: at Curvature 50 a positive value pulls the source of a point left of the
-/// centre further right (down), a negative one back, and the centre stays where it is.
+/// Decentering along y, at every Curvature (checked at 0, 50 and 100): at 50 a positive value pulls the
+/// source of a point left of the centre further on (right, down), a negative one back, the centre stays,
+/// and a point above the centre moves far less than one to its left.
 #[test]
 fn lens_distortion_decentering_moves_the_picture_like_the_reference() {
-    let mut e = inst("lens_distortion");
-    setf(&mut e, "curvature", 50.0);
-    let base = lens_source(&e, 480, 540);
-    for (id, sign) in [("v_decentering", 50.0), ("v_decentering", -50.0), ("h_decentering", 50.0), ("h_decentering", -50.0)] {
-        setf(&mut e, id, sign);
-        let (sx, sy) = lens_source(&e, 480, 540);
-        let (d, other) = if id == "v_decentering" { (sx - base.0, sy - base.1) } else { (sy - base.1, sx - base.0) };
-        assert!(d as f64 * sign.signum() > 100.0, "{id} {sign}: moved by {d}");
-        assert!(other.abs() < 20.0, "{id} {sign}: the other axis moved by {other}");
-        setf(&mut e, id, 0.0);
+    for curvature in [0.0, 50.0, 100.0] {
+        let mut e = inst("lens_distortion");
+        setf(&mut e, "curvature", curvature);
+        let base = lens_source(&e, 480, 540);
+        let above = lens_source(&e, 960, 300);
+        for (id, sign) in [("v_decentering", 50.0), ("v_decentering", -50.0), ("h_decentering", 50.0), ("h_decentering", -50.0)] {
+            setf(&mut e, id, sign);
+            let axis = |p: (f32, f32)| if id == "v_decentering" { (p.0, p.1) } else { (p.1, p.0) };
+            // along the decentred axis (first) and across it (second)
+            let (m, o) = axis(lens_source(&e, 480, 540));
+            let (m0, o0) = axis(base);
+            assert!((m - m0) as f64 * sign.signum() > 100.0, "{id} {sign} at {curvature}: moved by {}", m - m0);
+            assert!((o - o0).abs() < 20.0, "{id} {sign} at {curvature}: the other axis moved by {}", o - o0);
+            // 240 px above the centre the term is y² only: far less than what 480 px left of it gives (3x²),
+            // and not the 3y² the tangential model of lens calibration would have
+            let (m, _) = axis(lens_source(&e, 960, 300));
+            let (m0, _) = axis(above);
+            let (up, left) = ((m - m0) as f64 * sign.signum(), (axis(lens_source(&e, 480, 540)).0 - axis(base).0) as f64 * sign.signum());
+            assert!(up > 7.0 && up < 25.0 && up < left * 0.2, "{id} {sign} at {curvature}: above {up}, left {left}");
+            let (cx_, cy_) = lens_source(&e, 960, 540);
+            assert!((cx_ - 960.0).abs() < 3.0 && (cy_ - 540.0).abs() < 3.0, "the centre stays: {cx_}, {cy_}");
+            setf(&mut e, id, 0.0);
+        }
     }
-    setf(&mut e, "h_decentering", 50.0);
-    let (cx_, cy_) = lens_source(&e, 960, 540);
-    assert!((cx_ - 960.0).abs() < 3.0 && (cy_ - 540.0).abs() < 3.0, "the centre stays: {cx_}, {cy_}");
+}
+
+/// #6510: like the reference, a strong pincushion folds back: at Curvature -100 the grid line of source
+/// x 840 is at output x 823, and the lines of source x 720 are at both 606 and 212.
+#[test]
+fn lens_distortion_strong_pincushion_folds_like_the_reference() {
+    let mut e = inst("lens_distortion");
+    setf(&mut e, "curvature", -100.0);
+    for (x, src) in [(823, 840.0), (606, 720.0), (212, 720.0)] {
+        let (sx, _) = lens_source(&e, x, 545);
+        assert!((sx - src).abs() < 4.0, "-100: output {x} came from {sx}, the reference has {src}");
+    }
 }
 
 #[test]

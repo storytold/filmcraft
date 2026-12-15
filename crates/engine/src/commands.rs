@@ -4025,6 +4025,12 @@ fn build() -> Vec<CommandSpec> {
                         _ => None,
                     }
                     .ok_or_else(|| bad("effects.setParam", "no such effect on clip"))?;
+                    if !e.param_applies(&pid) {
+                        return Err(bad(
+                            "effects.setParam",
+                            format!("`{pid}` applies to new Lens Distortion instances only; this one was saved before it existed and ignores it"),
+                        ));
+                    }
                     // Warp Stabilizer runs only while its Stabilize flag is set: changing any other
                     // parameter stops the analysis (the caller cancels the job) and needs the
                     // Stabilize button again, as Premiere does.
@@ -4140,6 +4146,12 @@ fn build() -> Vec<CommandSpec> {
                         _ => None,
                     }
                     .ok_or_else(|| bad("effects.toggleAnimation", "no such effect"))?;
+                    if !e.param_applies(&pid) {
+                        return Err(bad(
+                            "effects.toggleAnimation",
+                            format!("`{pid}` applies to new Lens Distortion instances only; this one was saved before it existed and ignores it"),
+                        ));
+                    }
                     // a parameter an older instance lacks (added to the effect later) starts from the
                     // value it renders with (`missing_value`), without touching an existing one
                     if p.get("mask").is_none_or(Value::is_null)
@@ -4587,7 +4599,7 @@ fn reset_params(e: &mut filmcraft_project::EffectInstance, only: Option<&str>, f
     let mut any = false;
     for (id, prm) in fresh.params {
         // a hidden flag such as `reference_sign` is not a parameter: it stays as the instance has it
-        if only.is_some_and(|o| o != id) || d.param(&id).is_none() {
+        if only.is_some_and(|o| o != id) || d.param(&id).is_none() || !e.param_applies(&id) {
             continue;
         }
         any = true;

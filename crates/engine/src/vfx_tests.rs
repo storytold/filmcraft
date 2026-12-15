@@ -363,3 +363,32 @@ fn warp_stabilizer_is_button_driven_and_parameter_changes_stop_it() {
     s.execute("effects.apply", json!({"clips": [clip], "effect": "gaussian_blur"})).unwrap();
     assert!(s.execute("effects.stabilize", json!({"clip": clip, "effect": "gaussian_blur", "wait": true})).is_err());
 }
+
+/// #6510: Fill Alpha and Fill Color belong to the reference model. An instance saved before it
+/// (no flag, no Fill fields) refuses them in `effects.setParam` with a message saying so, and Reset
+/// does not add them; a new instance takes both.
+#[test]
+fn lens_distortion_fill_controls_are_for_new_instances_only() {
+    let mut s = demo();
+    let clip = first_v1_clip(&s);
+    let r = s.execute("effects.apply", json!({"clips": [clip], "effect": "lens_distortion"})).unwrap();
+    let idx = r["applied"][0]["index"].as_u64().unwrap() as usize;
+    s.execute("effects.setParam", json!({"clip": clip, "effect": idx, "param": "fill_alpha", "value": false})).unwrap();
+    let params = |s: &crate::Session| s.active_sequence().unwrap().find_item(ClipId(clip)).unwrap().1.effects[idx].params.clone();
+    assert_eq!(params(&s)["fill_alpha"].value, ParamValue::Bool(false));
+    s.edit_sequence("Old Lens Distortion", |q, _, _| {
+        let (_, it) = q.find_item_mut(ClipId(clip)).unwrap();
+        for k in ["reference_sign", "fill_alpha", "fill_color"] {
+            it.effects[idx].params.remove(k);
+        }
+        Ok(())
+    })
+    .unwrap();
+    for (param, value) in [("fill_alpha", json!(false)), ("fill_color", json!([0.0, 0.0, 1.0, 1.0]))] {
+        let err = s.execute("effects.setParam", json!({"clip": clip, "effect": idx, "param": param, "value": value})).unwrap_err();
+        assert!(err.to_string().contains("new Lens Distortion instances only"), "{err}");
+    }
+    s.execute("effects.reset", json!({"clip": clip, "index": idx})).unwrap();
+    let after = params(&s);
+    assert!(after.contains_key("curvature") && !after.contains_key("fill_alpha") && !after.contains_key("fill_color"), "{:?}", after.keys());
+}

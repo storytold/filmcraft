@@ -232,6 +232,15 @@ impl EffectInstance {
     pub fn param_mut(&mut self, id: &str) -> Option<&mut Param> {
         self.params.get_mut(id)
     }
+    /// Whether the hidden [`REFERENCE_SIGN`] flag is set.
+    pub fn has_reference_flag(&self) -> bool {
+        matches!(self.params.get(REFERENCE_SIGN).map(|p| &p.value), Some(ParamValue::Bool(true)))
+    }
+    /// Whether parameter `id` does anything on this instance. Lens Distortion's Fill Alpha and Fill
+    /// Color (#6510) belong to the reference model, so an instance saved before it (no flag) ignores them.
+    pub fn param_applies(&self, id: &str) -> bool {
+        !(self.effect == "lens_distortion" && matches!(id, "fill_alpha" | "fill_color") && !self.has_reference_flag())
+    }
     /// Values for fields absent from a saved instance. Older Flicker transitions
     /// sampled every frame and used only the shot chosen by the pattern.
     pub fn missing_value<'a>(&self, pd: &'a ParamDef) -> &'a ParamValue {
