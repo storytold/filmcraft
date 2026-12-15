@@ -346,17 +346,24 @@ pub const NOTCH_WIDTHS: &[&str] = &["Narrow", "Very Narrow", "Super Narrow"];
 const NOTCH_Q: [f32; 3] = [8.0, 20.0, 50.0];
 
 macro_rules! notch {
-    ($n:literal, $f:expr) => {
+    ($n:literal, $f:expr, $g:expr) => {
         [
-            ParamSpec::toggle(concat!("n", $n, "_on"), concat!("Notch ", $n, " On"), false),
+            ParamSpec::toggle(concat!("n", $n, "_on"), concat!("Notch ", $n, " On"), true),
             ParamSpec::log(concat!("n", $n, "_freq"), concat!("Notch ", $n, " Frequency"), 20.0, 20000.0, $f, Unit::Hertz),
-            ParamSpec::new(concat!("n", $n, "_gain"), concat!("Notch ", $n, " Gain"), -90.0, 0.0, -30.0, Unit::Decibels),
+            ParamSpec::new(concat!("n", $n, "_gain"), concat!("Notch ", $n, " Gain"), -90.0, 0.0, $g, Unit::Decibels),
         ]
     };
 }
 
-const NOTCH_BANDS: [ParamSpec; 18] =
-    flatten([notch!("1", 60.0), notch!("2", 120.0), notch!("3", 180.0), notch!("4", 240.0), notch!("5", 300.0), notch!("6", 360.0)]);
+// Defaults read from the reference's Notch Filter panel: all six on, at the odd harmonics of 60 Hz hum (#6500).
+const NOTCH_BANDS: [ParamSpec; 18] = flatten([
+    notch!("1", 60.0, -25.0),
+    notch!("2", 180.0, -18.0),
+    notch!("3", 300.0, -12.0),
+    notch!("4", 420.0, -8.0),
+    notch!("5", 540.0, -3.0),
+    notch!("6", 660.0, -2.0),
+]);
 const NOTCH_PARAMS: [ParamSpec; 19] = join(NOTCH_BANDS, [ParamSpec::choice("width", "Notch Width", NOTCH_WIDTHS, 0)]);
 
 const NOTCH_IDS: [[&str; 3]; 6] = [

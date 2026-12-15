@@ -241,6 +241,8 @@ impl EffectInstance {
             // Camera Blur and Edge Feather started at 0 before #6374; a saved instance without the field keeps that
             ("camera_blur", "percent") => &ParamValue::Float(0.0),
             ("edge_feather", "amount") => &ParamValue::Float(0.0),
+            // the Notch Filter's notches started off before #6500 (and it had no parameters before M7.7)
+            ("notch", "n1_on" | "n2_on" | "n3_on" | "n4_on" | "n5_on" | "n6_on") => &ParamValue::Bool(false),
             _ => &pd.default,
         }
     }

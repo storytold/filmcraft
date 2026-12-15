@@ -163,10 +163,16 @@ fn notch_filter() -> Vec<ParamDef> {
         ["n5_on", "n5_freq", "n5_gain"],
         ["n6_on", "n6_freq", "n6_gain"],
     ];
+    // #6500: defaults read from the reference's panel, all six on at the odd harmonics of 60 Hz hum
+    // (`EffectInstance::missing_value` keeps a saved instance without `n*_on` off)
+    let gains = [-25.0, -18.0, -12.0, -8.0, -3.0, -2.0];
     let mut v = Vec::new();
     for (k, i) in ids.iter().enumerate() {
         let name = ["Notch 1", "Notch 2", "Notch 3", "Notch 4", "Notch 5", "Notch 6"][k];
-        v.extend(group(name, vec![b(i[0], "On", false), hz(i[1], "Frequency", 60.0 * (k + 1) as f64, 20.0, 20000.0), db(i[2], "Gain", -30.0, -90.0, 0.0)]));
+        v.extend(group(
+            name,
+            vec![b(i[0], "On", true), hz(i[1], "Frequency", 60.0 * (2 * k + 1) as f64, 20.0, 20000.0), db(i[2], "Gain", gains[k], -90.0, 0.0)],
+        ));
     }
     v.push(ch("width", "Notch Width", &["Narrow", "Very Narrow", "Super Narrow"], 0));
     v

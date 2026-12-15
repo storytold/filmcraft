@@ -264,7 +264,7 @@ fn set_if_changed(d: &mut dyn AudioEffect, id: &str, v: f32) {
 fn direct(d: &mut dyn AudioEffect, e: &EffectInstance, t: Tick) {
     let Some(def) = e.def() else { return };
     for p in &def.params {
-        let v = e.params.get(p.id).map_or_else(|| p.default.as_f64().unwrap_or(0.0), |q| q.scalar_at(t));
+        let v = e.params.get(p.id).map_or_else(|| e.missing_value(p).as_f64().unwrap_or(0.0), |q| q.scalar_at(t));
         // sanitise like the DSP would, so unchanged values compare equal
         let v = d.params().iter().find(|s| s.id == p.id).map_or(v as f32, |s| s.sanitize(v as f32));
         set_if_changed(d, p.id, v);
@@ -576,5 +576,29 @@ mod tests {
         }
         assert!(resp("hp_on", Bool(true), Some(("hp_freq", Float(10000.0)))) < -20.0);
         assert!(resp("lp_on", Bool(true), Some(("lp_freq", Float(100.0)))) < -20.0);
+    }
+
+    /// Level change (dB) of a steady tone at `hz` through `e`, measured on the second half second.
+    fn tone_db(e: &EffectInstance, hz: f64) -> f64 {
+        let mut fx = configured(e, Tick::ZERO, 48000).unwrap();
+        let n = 48000;
+        let x: Vec<f32> = (0..n).map(|i| (0.25 * (std::f64::consts::TAU * hz * i as f64 / 48000.0).sin()) as f32).collect();
+        let (mut l, mut r) = (x.clone(), x.clone());
+        fx.process(&mut [&mut l, &mut r]);
+        let rms = |v: &[f32]| (v.iter().map(|s| f64::from(*s).powi(2)).sum::<f64>() / v.len() as f64).sqrt();
+        20.0 * (rms(&l[n / 2..]) / rms(&x[n / 2..])).log10()
+    }
+
+    /// #6500: a new Notch Filter starts with its notches on and cuts 60 Hz hum; an instance saved
+    /// before, without the on-fields, keeps passing it.
+    #[test]
+    fn new_notch_filter_cuts_hum_and_a_saved_one_does_not() {
+        let new = filmcraft_project::find_effect("notch").unwrap().instance();
+        let cut = tone_db(&new, 60.0);
+        assert!(cut < -10.0, "60 Hz through a new Notch Filter: {cut} dB");
+        let mut saved = new.clone();
+        saved.params.retain(|k, _| !k.ends_with("_on"));
+        let kept = tone_db(&saved, 60.0);
+        assert!(kept > cut + 10.0 && kept.abs() < 1.0, "60 Hz through a saved Notch Filter: {kept} dB");
     }
 }
