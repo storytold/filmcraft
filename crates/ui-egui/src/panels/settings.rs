@@ -18,7 +18,9 @@ use craft::theme::{Mode, ModeChoice, Rgba, Srgba, ThemeId};
 use craft::theme_store::SelectionChange;
 use craft::theme_store::ui::AppearancePage;
 use craft::ui::buttons::Button;
-use craft::ui::choice::{Checkbox, Swatch};
+#[cfg(not(target_arch = "wasm32"))]
+use craft::ui::choice::Checkbox;
+use craft::ui::choice::Swatch;
 use craft::ui::contract::{Bind, Entry, FieldLayout, Props as _, Show as _, ShowContainer as _};
 use craft::ui::display::Text;
 use craft::ui::layout_components::Grid;
