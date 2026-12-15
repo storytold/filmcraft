@@ -40,6 +40,13 @@ pub(crate) const REF_ATTACK_SCALE: f32 = 0.6;
 pub(crate) const REF_RELEASE_SCALE: f32 = 0.5;
 /// See [`REF_ATTACK_SCALE`].
 pub(crate) const REF_DETECTOR_RELEASE_MS: f32 = 2.3;
+/// Reference limiter timing (#6491): the reference's limiters recover as a one-pole in dB, the
+/// Dynamics limiter with 0.64 × its Release (fitted at 10, 50 and 300 ms; error 0.05 dB) and the
+/// Hard Limiter with 0.6 × (fitted at 100 ms, the one setting measured; error 0.04 dB). The time
+/// constants are taken to scale with the setting.
+pub(crate) const REF_RACK_LIMITER_RELEASE_SCALE: f32 = 0.64;
+/// See [`REF_RACK_LIMITER_RELEASE_SCALE`].
+const REF_HARD_LIMITER_RELEASE_SCALE: f32 = 0.6;
 
 /// Level detector and gain of a compressor with the reference timing (see [`REF_ATTACK_SCALE`]).
 /// Real-time safe: two numbers of state.
@@ -338,6 +345,8 @@ pub struct Limiter {
     in_gain: Smoothed,
     ceiling: f32,
     rel: f32,
+    /// Reference timing (#6491): release as a one-pole in dB, with the fitted scale.
+    db_release: bool,
     true_peak: bool,
     /// Look-ahead (samples) and detector alignment delay.
     look: usize,
@@ -416,7 +425,9 @@ impl LimiterGain {
         self.rel_state = 1.0;
     }
 
-    fn tick(&mut self, det: f32, ceiling: f32, rel: f32, t: u64, window: u64) -> f32 {
+    /// `db_release`: release as a one-pole in dB (the reference timing, #6491) instead of in
+    /// linear gain.
+    fn tick(&mut self, det: f32, ceiling: f32, rel: f32, db_release: bool, t: u64, window: u64) -> f32 {
         let greq = if det > ceiling { ceiling / det } else { 1.0 };
         // A request waits for the part of the delay line beyond the ramp.
         let greq = if self.lag.is_empty() {
@@ -445,7 +456,14 @@ impl LimiterGain {
         }
         let m = self.minq.front().map_or(1.0, |&(_, v)| v);
         // Release.
-        self.rel_state = if m < self.rel_state { m } else { self.rel_state + (m - self.rel_state) * (1.0 - rel) };
+        self.rel_state = if m < self.rel_state {
+            m
+        } else if db_release {
+            // geometric: a one-pole on the gain in dB
+            (self.rel_state.powf(rel) * m.powf(1.0 - rel)).min(m)
+        } else {
+            self.rel_state + (m - self.rel_state) * (1.0 - rel)
+        };
         // Moving average over the look-ahead ramp.
         self.box_sum += self.rel_state as f64 - self.box_ring[self.box_pos] as f64;
         self.box_ring[self.box_pos] = self.rel_state;
@@ -467,6 +485,8 @@ impl Limiter {
         ParamSpec::new("lookahead", "Look-Ahead", 0.0, Self::MAX_LOOKAHEAD_MS, 5.0, Unit::Milliseconds),
         ParamSpec::toggle("true_peak", "True Peak", true),
         ParamSpec::toggle("link", "Link Channels", true),
+        // hidden: set by the project's `reference_dynamics` flag (#6491), never shown
+        ParamSpec::toggle("reference_mode", "Reference Timing", false),
     ];
     /// The longest look-ahead, and the delay the limiter always imposes: latency never depends on
     /// a parameter (the mixer compensates it once), so `lookahead` changes only how long before a
@@ -485,6 +505,7 @@ impl Limiter {
             in_gain: Smoothed::with_ms(1.0, sample_rate, 20.0),
             ceiling: 1.0,
             rel: 0.0,
+            db_release: false,
             true_peak: true,
             look,
             det_delay,
@@ -518,7 +539,9 @@ impl Limiter {
     fn apply_params(&mut self, snap: bool) {
         self.in_gain.set(db_to_gain(self.pv.v("input_gain")));
         self.ceiling = db_to_gain(self.pv.v("ceiling"));
-        self.rel = coef(self.pv.v("release"), self.sr);
+        self.db_release = self.pv.on("reference_mode");
+        let scale = if self.db_release { REF_HARD_LIMITER_RELEASE_SCALE } else { 1.0 };
+        self.rel = coef(scale * self.pv.v("release"), self.sr);
         self.true_peak = self.pv.on("true_peak");
         self.link_mix.set(if self.pv.on("link") { 1.0 } else { 0.0 });
         if snap || self.t == 0 {
@@ -601,7 +624,7 @@ impl AudioEffect for Limiter {
             // gain so a running switch never increases a channel above its own envelope.
             let mut reduction = 1.0_f32;
             for (level, gain) in self.levels[..nch].iter_mut().zip(&mut self.gains) {
-                *level = gain.tick(if linked { det } else { *level }, self.ceiling, self.rel, self.t, held);
+                *level = gain.tick(if linked { det } else { *level }, self.ceiling, self.rel, self.db_release, self.t, held);
                 reduction = reduction.min(*level);
             }
             let mix = self.link_mix.tick();

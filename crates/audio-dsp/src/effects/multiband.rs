@@ -2,7 +2,9 @@
 //! Multiband Compressor (Linkwitz–Riley crossovers with all-pass phase compensation, so the
 //! bands sum to an all-pass) and the Tube-modeled Compressor.
 
-use super::dynamics::{REF_ATTACK_SCALE, REF_DETECTOR_RELEASE_MS, REF_RELEASE_SCALE, RefCompressor, compressor_curve, expander_curve};
+use super::dynamics::{
+    REF_ATTACK_SCALE, REF_DETECTOR_RELEASE_MS, REF_RACK_LIMITER_RELEASE_SCALE, REF_RELEASE_SCALE, RefCompressor, compressor_curve, expander_curve,
+};
 use super::util::{coef, lin_db};
 use crate::biquad::{Biquad, Coeffs, FilterType};
 use crate::{AudioEffect, ParamSpec, ParamValues, Smoothed, Unit, block_len, db_to_gain, param_plumbing};
@@ -140,7 +142,8 @@ impl DynamicsRack {
             coef(p.v("comp_attack"), sr),
             coef(p.v("comp_release"), sr),
             0.0,
-            coef(p.v("lim_release"), sr),
+            // the reference timing (#6491) releases the limiter in 0.64 × the time
+            coef(p.v("lim_release") * if p.on("reference_mode") { REF_RACK_LIMITER_RELEASE_SCALE } else { 1.0 }, sr),
         ];
         self.hold = (p.v("gate_hold") * 0.001 * sr) as u32;
         self.ref_c = [coef(REF_ATTACK_SCALE * p.v("comp_attack"), sr), coef(REF_RELEASE_SCALE * p.v("comp_release"), sr), coef(REF_DETECTOR_RELEASE_MS, sr)];

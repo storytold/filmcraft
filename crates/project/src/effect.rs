@@ -131,7 +131,7 @@ pub fn reference_sign_params(effect: &str) -> &'static [&'static str] {
 
 /// Hidden per-instance flag, `true` on an instance made after its compressor was changed to
 /// reach its curve with the reference's attack and release (#6491): the Dynamics rack's
-/// compressor section and the Single-band Compressor. [`EffectDef::instance`] writes it on every
+/// compressor and limiter sections, the Single-band Compressor and the Hard Limiter. [`EffectDef::instance`] writes it on every
 /// new instance of the effects [`has_reference_dynamics`] names. An instance saved without it
 /// keeps the compressor it was made with, so opening a saved project never changes its sound. Like
 /// [`REFERENCE_SIGN`] it is not a declared parameter.
@@ -139,7 +139,7 @@ pub const REFERENCE_DYNAMICS: &str = "reference_dynamics";
 
 /// Whether new instances of `effect` carry [`REFERENCE_DYNAMICS`].
 pub fn has_reference_dynamics(effect: &str) -> bool {
-    matches!(effect, "dynamics_rack" | "single_band_compressor")
+    matches!(effect, "dynamics_rack" | "single_band_compressor" | "hard_limiter")
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

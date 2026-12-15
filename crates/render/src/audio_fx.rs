@@ -65,6 +65,7 @@ pub(crate) fn mapping(id: &str) -> Option<Mapping> {
                 d.set_param("release", f(e, "release", t));
                 set_if_changed(d, "lookahead", f(e, "lookahead", t)); // #905
                 set_if_changed(d, "link", f(e, "link", t));
+                set_if_changed(d, "reference_mode", reference_mode(e));
             },
         },
         "delay" => Mapping {
@@ -550,11 +551,11 @@ mod tests {
         assert_eq!(latency("amplify", 48000), 0);
     }
 
-    /// #6491: a new Dynamics or Single-band Compressor runs its compressor with the reference
+    /// #6491: a new Dynamics, Single-band Compressor or Hard Limiter runs with the reference
     /// timing; one saved before (no `reference_dynamics` flag) keeps the timing it was made with.
     #[test]
     fn reference_dynamics_flag_reaches_the_compressors() {
-        for id in ["dynamics_rack", "single_band_compressor"] {
+        for id in ["dynamics_rack", "single_band_compressor", "hard_limiter"] {
             let new = filmcraft_project::find_effect(id).unwrap().instance();
             let mut saved = new.clone();
             saved.params.remove(filmcraft_project::effect::REFERENCE_DYNAMICS);

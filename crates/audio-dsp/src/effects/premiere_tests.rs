@@ -380,6 +380,40 @@ fn reference_compressor_recovers_after_a_burst_on_the_reference_time() {
     }
 }
 
+/// Gain (dB) of a −40 dBFS tone `after_ms` after a 200 ms 0 dBFS burst, through `e`.
+fn gain_after_burst(e: &mut dyn AudioEffect, after_ms: f32) -> f32 {
+    let (loud, quiet) = (SR as usize / 5, SR as usize / 2);
+    let mut x = sine(1000.0, 1.0, SR as f64, loud, 0.0);
+    x.extend(sine(1000.0, db_to_gain(-40.0) as f64, SR as f64, quiet, 0.0));
+    let lat = e.latency();
+    let (y, _) = run(e, &x, &x);
+    let at = loud + (after_ms * 0.001 * SR) as usize;
+    let peak = |s: &[f32]| s.iter().fold(0.0f32, |m, v| m.max(v.abs()));
+    gain_db(peak(&y[at + lat..at + lat + 240]) / peak(&x[at..at + 240]))
+}
+
+/// #6491: with the reference timing the Dynamics limiter (−6 dB, release 100 ms) recovers as a
+/// one-pole in dB with 0.64 × the release: 150 ms after a burst it is back within 1 dB, where the
+/// saved timing (100 ms) is still further down.
+#[test]
+fn reference_rack_limiter_releases_on_the_reference_time() {
+    let lim = |mode: f32| fx("dynamics_rack", &[("lim_on", 1.0), ("lim_threshold", -6.0), ("lim_release", 100.0), ("reference_mode", mode)]);
+    let (new, old) = (gain_after_burst(lim(1.0).as_mut(), 150.0), gain_after_burst(lim(0.0).as_mut(), 150.0));
+    assert!(new > -1.0, "still {new} dB down 150 ms after the burst");
+    assert!(old < -1.0, "the saved timing recovered as fast ({old} dB)");
+}
+
+/// #6491: with the reference timing the Hard Limiter (−6 dB, release 100 ms, look-ahead 7 ms)
+/// recovers as a one-pole in dB with 0.6 × the release: 130 ms after a burst it is back within
+/// 1 dB, where the saved timing (a one-pole in linear gain over the full 100 ms) is not.
+#[test]
+fn reference_hard_limiter_releases_on_the_reference_time() {
+    let lim = |mode: f32| fx("limiter", &[("ceiling", -6.0), ("release", 100.0), ("lookahead", 7.0), ("true_peak", 0.0), ("reference_mode", mode)]);
+    let (new, old) = (gain_after_burst(lim(1.0).as_mut(), 130.0), gain_after_burst(lim(0.0).as_mut(), 130.0));
+    assert!(new > -1.0, "still {new} dB down 130 ms after the burst");
+    assert!(old < -1.0, "the saved timing recovered as fast ({old} dB)");
+}
+
 #[test]
 fn multiband_crossovers_sum_flat_and_bands_compress_independently() {
     let mut e = fx("multiband_compressor", &[("b1_ratio", 1.0), ("b2_ratio", 1.0), ("b3_ratio", 1.0), ("b4_ratio", 1.0)]);
