@@ -74,6 +74,35 @@ fn flicker_holds_whole_frames_relative_to_the_start() {
 }
 
 #[test]
+fn vhs_desaturation_preserves_old_frames_and_adjusts_only_colour() {
+    let (a, b) = (frame_a(), frame_b());
+    let mut e = filmcraft_project::find_effect("vhs_damage").unwrap().instance();
+    let mut old = e.clone();
+    old.params.remove("desaturation");
+    assert_eq!(e.param("desaturation").unwrap().value, ParamValue::Float(40.0));
+    for p in [0.25, 0.5, 0.75] {
+        assert_eq!(apply(&old, &a, &b, p), apply(&e, &a, &b, p));
+    }
+
+    e.param_mut("desaturation").unwrap().value = ParamValue::Float(0.0);
+    let colour = apply(&e, &a, &b, 0.5);
+    e.param_mut("desaturation").unwrap().value = ParamValue::Float(100.0);
+    let muted = apply(&e, &a, &b, 0.5);
+    assert!(mean_abs(&colour, &muted) > 0.01);
+    for (src, dst) in colour.px.as_chunks::<4>().0.iter().zip(muted.px.as_chunks::<4>().0) {
+        assert!((luma(*src) - luma(*dst)).abs() < 1e-5);
+        assert_eq!(src[3], dst[3]);
+    }
+    e.param_mut("amount").unwrap().value = ParamValue::Float(100.0);
+    let grey = apply(&e, &a, &b, 0.5);
+    assert!(grey.px.as_chunks::<4>().0.iter().all(|[r, g, b, _]| (r - g).abs() < 1e-6 && (g - b).abs() < 1e-6));
+    e.param_mut("amount").unwrap().value = ParamValue::Float(0.0);
+    let clean = apply(&e, &a, &b, 0.5);
+    e.param_mut("desaturation").unwrap().value = ParamValue::Float(0.0);
+    assert_eq!(clean, apply(&e, &a, &b, 0.5));
+}
+
+#[test]
 fn flicker_blend_still_works_when_the_hold_spans_the_transition() {
     let a = Image::filled(2, 2, [1.0, 0.0, 0.0, 1.0]);
     let b = Image::filled(2, 2, [0.0, 0.0, 1.0, 1.0]);
