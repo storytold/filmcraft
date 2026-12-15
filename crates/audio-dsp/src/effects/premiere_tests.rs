@@ -293,6 +293,27 @@ fn dynamics_gate_closes_after_a_loud_tone_gives_way_to_a_quiet_one() {
     assert!(tail < -40.0, "the quiet tail was only changed by {tail} dB");
 }
 
+/// #6402: the compressor reads each sample's level, not the gate and expander's held one, so
+/// after a loud burst it lets go on its own release time, without waiting out that hold.
+#[test]
+fn dynamics_compressor_releases_on_its_own_time_after_a_burst() {
+    let mut e = fx("dynamics_rack", &[("comp_on", 1.0), ("comp_threshold", -20.0), ("comp_ratio", 2.0), ("comp_attack", 0.1), ("comp_release", 10.0)]);
+    let (loud, quiet) = (SR as usize / 5, SR as usize / 5);
+    let mut x = sine(1000.0, 1.0, SR as f64, loud, 0.0);
+    x.extend(sine(1000.0, db_to_gain(-40.0) as f64, SR as f64, quiet, 0.0));
+    let (y, _) = run(e.as_mut(), &x, &x);
+    let gain = |from_ms: usize, to_ms: usize| {
+        let (a, b) = (loud + from_ms * SR as usize / 1000, loud + to_ms * SR as usize / 1000);
+        let peak = |s: &[f32]| s.iter().fold(0.0f32, |m, v| m.max(v.abs()));
+        gain_db(peak(&y[a..b]) / peak(&x[a..b]))
+    };
+    let during = gain_db(y[loud - 48..loud].iter().fold(0.0f32, |m, v| m.max(v.abs())));
+    assert!(during < -8.0, "the burst was compressed only to {during} dB");
+    // 20 ms (two release time constants) after the burst most of the reduction has gone
+    let after = gain(20, 25);
+    assert!(after > -3.0, "20 ms after the burst the compressor still took {after} dB off");
+}
+
 #[test]
 fn multiband_crossovers_sum_flat_and_bands_compress_independently() {
     let mut e = fx("multiband_compressor", &[("b1_ratio", 1.0), ("b2_ratio", 1.0), ("b3_ratio", 1.0), ("b4_ratio", 1.0)]);

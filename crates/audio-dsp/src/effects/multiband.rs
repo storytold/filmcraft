@@ -11,8 +11,9 @@ use crate::{AudioEffect, ParamSpec, ParamValues, Smoothed, Unit, block_len, db_t
 const GATE_RANGE: f32 = 80.0;
 /// Most expander attenuation (dB).
 const EXP_RANGE: f32 = 60.0;
-/// How long the Dynamics level detector holds a peak: one period of a 20 Hz tone's rectified
-/// wave, so a steady tone down to 20 Hz reads as its peak level between its peaks.
+/// How long the level detector of the Dynamics gate and expander holds a peak: one period of a
+/// 20 Hz tone's rectified wave, so a steady tone down to 20 Hz reads as its peak level between
+/// its peaks.
 const DET_HOLD_MS: f32 = 25.0;
 /// How fast the Dynamics level detector falls once the hold has run out (time constant).
 const DET_RELEASE_MS: f32 = 2.0;
@@ -50,9 +51,10 @@ pub fn soft_clip(x: f32, t: f32) -> f32 {
 // --------------------------------------------------------------------------------- dynamics
 
 /// Premiere-style Dynamics: Auto Gate, Expander, Compressor and Limiter sections in series,
-/// plus output gain. The sections share one stereo-linked level envelope: it rises to each peak
-/// at once, holds it for 25 ms and then falls, so a tone reads as its peak level and its zero
-/// crossings do not read as silence (#6402).
+/// plus output gain, all stereo-linked. The gate and expander read a level envelope that rises
+/// to each peak at once, holds it for 25 ms and then falls, so a tone reads as its peak level
+/// and its zero crossings do not read as silence (#6402). The compressor and limiter read each
+/// sample's own peak, smoothed by their attack and release.
 pub struct DynamicsRack {
     pv: ParamValues,
     sr: f32,
@@ -198,20 +200,24 @@ impl AudioEffect for DynamicsRack {
         let ceiling = db_to_gain(lt);
         let c = self.c;
         for i in 0..n {
-            // (a non-finite sample is left out: held, it would read as an endless overload)
-            let peak = channels.iter().map(|ch| ch[i].abs()).filter(|v| v.is_finite()).fold(0.0f32, f32::max);
-            if peak >= self.det * DET_RENEW {
-                self.det = self.det.max(peak);
+            let peak = channels.iter().fold(0.0f32, |a, ch| a.max(ch[i].abs()));
+            // The gate and expander read the held level (a non-finite sample is left out of it:
+            // held, it would read as an endless overload)
+            let peak_det = if peak.is_finite() { peak } else { channels.iter().map(|ch| ch[i].abs()).filter(|v| v.is_finite()).fold(0.0f32, f32::max) };
+            if peak_det >= self.det * DET_RENEW {
+                self.det = self.det.max(peak_det);
                 self.det_hold = self.det_hold_len;
             } else if self.det_hold > 0 {
                 self.det_hold -= 1;
             } else {
-                self.det = (self.det * self.det_rel).max(peak);
+                self.det = (self.det * self.det_rel).max(peak_det);
                 if self.det < 1e-10 {
                     self.det = 0.0;
                 }
             }
             let mut l = lin_db(self.det);
+            // the compressor and limiter read the sample's own level, after the gate and expander
+            let mut l_peak = lin_db(peak);
             let mut g = 0.0f32;
             if gate_on {
                 let target = if l < gt { -GATE_RANGE } else { 0.0 };
@@ -225,21 +231,22 @@ impl AudioEffect for DynamicsRack {
                 }
                 g += self.gate_env;
                 l += self.gate_env;
+                l_peak += self.gate_env;
             }
             if exp_on {
                 let target = expander_curve(l, et, er, EXP_RANGE) - l;
                 smooth(&mut self.exp_env, target, c[2], c[3]);
                 g += self.exp_env;
-                l += self.exp_env;
+                l_peak += self.exp_env;
             }
             if comp_on {
-                let target = compressor_curve(l, ct, cr, 0.0) - l;
+                let target = compressor_curve(l_peak, ct, cr, 0.0) - l_peak;
                 smooth(&mut self.comp_env, target, c[4], c[5]);
                 g += self.comp_env;
-                l += self.comp_env;
+                l_peak += self.comp_env;
             }
             if lim_on {
-                let target = (lt - l).min(0.0);
+                let target = (lt - l_peak).min(0.0);
                 if target < self.lim_env {
                     self.lim_env = target;
                 } else {
