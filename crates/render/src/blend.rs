@@ -249,6 +249,17 @@ pub fn composite(dst: &mut Image, src: &Image, opacity: f32, mode: Blend) {
 /// the rectangle is visited; its pixels are mixed exactly as [`composite`] mixes them (the dissolve
 /// pattern follows the pixel's place in `dst`). The part of the rectangle outside `dst` is ignored.
 pub fn composite_at(dst: &mut Image, src: &Image, x0: usize, y0: usize, opacity: f32, mode: Blend) {
+    composite_region(dst, src, (x0, y0), opacity, mode, false);
+}
+
+/// Screen an emissive layer without reducing existing HDR highlights. Ordinary
+/// Screen layers keep the display-space blend, including its range limit.
+pub(crate) fn screen_light(dst: &mut Image, src: &Image, opacity: f32) {
+    debug_assert_eq!((dst.w, dst.h), (src.w, src.h));
+    composite_region(dst, src, (0, 0), opacity, Blend::Screen, true);
+}
+
+fn composite_region(dst: &mut Image, src: &Image, (x0, y0): (usize, usize), opacity: f32, mode: Blend, light_only: bool) {
     let (cw, ch) = (src.w.min(dst.w.saturating_sub(x0)), src.h.min(dst.h.saturating_sub(y0)));
     if cw == 0 || ch == 0 || src.px.len() != src.w * src.h * 4 {
         return;
@@ -284,7 +295,9 @@ pub fn composite_at(dst: &mut Image, src: &Image, x0: usize, y0: usize, opacity:
             let bl = blend_rgb(mode, cb, cs);
             for c in 0..3 {
                 let mixed = srgb_to_linear(bl[c].clamp(0.0, 1.0));
-                d[i + c] = sp[c] * (1.0 - da) + d[i + c] * (1.0 - sa) + sa * da * mixed;
+                let before = d[i + c];
+                let after = sp[c] * (1.0 - da) + before * (1.0 - sa) + sa * da * mixed;
+                d[i + c] = if light_only { after.max(before) } else { after };
             }
             d[i + 3] = sa + da - sa * da;
         }

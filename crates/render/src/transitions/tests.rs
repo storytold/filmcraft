@@ -631,6 +631,26 @@ fn stripe_radial_uses_the_center_and_older_edits_keep_the_stepped_edge() {
 }
 
 #[test]
+fn solarize_glow_preserves_highlights_from_the_tone_curve_and_the_source() {
+    let mut e = filmcraft_project::find_effect("solarize").unwrap().instance();
+    e.param_mut("blue_gain").unwrap().value = ParamValue::Float(100.);
+    for alpha in [1., 0.5] {
+        for (red, p) in [(0.25, 0.5), (5., 0.2)] {
+            let source = Image::filled(28, 18, [red * alpha, 0.05 * alpha, 0.25 * alpha, alpha]);
+            e.param_mut("glow_amount").unwrap().value = ParamValue::Float(0.);
+            let unlit = apply(&e, &source, &source, p).get(12, 8);
+            assert!(unlit[0] > alpha);
+            for amount in [48., 100.] {
+                e.param_mut("glow_amount").unwrap().value = ParamValue::Float(amount);
+                let lit = apply(&e, &source, &source, p).get(12, 8);
+                assert!(lit[0] >= unlit[0] && lit[2] >= unlit[2], "{lit:?} vs {unlit:?}");
+                assert!(lit[1] > unlit[1]);
+            }
+        }
+    }
+}
+
+#[test]
 fn solarize_separates_tone_from_glow_and_fades_back_to_color() {
     let mut e = filmcraft_project::find_effect("solarize").unwrap().instance();
     let pair = paint(W, H, |x, _| if x < 20. { [0.8, 0.9, 0.8, 1.] } else { [0.12, 0.06, 0.09, 1.] });
@@ -1392,6 +1412,47 @@ fn golden_fingerprints() {
         return;
     }
     let want = std::fs::read_to_string(&path).expect("goldens.txt (bless with FILMCRAFT_BLESS=1)");
+    compare_fingerprints(&lines, &want);
+}
+
+/// Saved maps and expected fingerprints from FilmCraft a01561b0a4, using the
+/// procedural frame_a/frame_b pair. Blessing new defaults must not replace these.
+#[test]
+fn saved_lights_keep_their_original_fingerprints() {
+    use ParamValue::{Color, Float};
+    let center = || ParamValue::Vec2(Vec2::new(f64::NAN, f64::NAN));
+    let white = || Color([1.; 4]);
+    let saved: &[(&str, &[(&str, ParamValue)])] = &[
+        ("burn_chroma", &[("amount", Float(80.))]),
+        ("chroma_leak", &[("amount", Float(70.)), ("seed", Float(1.))]),
+        ("cross_zoom", &[("center", center()), ("strength", Float(60.))]),
+        ("directional_blur_transition", &[("angle", Float(90.)), ("blur", Float(160.))]),
+        ("flare", &[("color", Color([1., 0.8, 0.55, 1.])), ("amount", Float(80.)), ("angle", Float(20.))]),
+        ("flash", &[("color", white()), ("intensity", Float(100.))]),
+        ("glow", &[("radius", Float(40.)), ("intensity", Float(80.))]),
+        ("lens_blur", &[("radius", Float(30.))]),
+        ("light_leak", &[("color", Color([1., 0.55, 0.2, 1.])), ("amount", Float(80.)), ("seed", Float(1.))]),
+        ("light_sweep", &[("angle", Float(70.)), ("width", Float(160.)), ("color", Color([1., 0.97, 0.9, 1.])), ("amount", Float(80.))]),
+        ("phosphor", &[("color", Color([0.55, 1., 0.6, 1.])), ("decay", Float(50.))]),
+        ("radial_blur", &[("center", center()), ("angle", Float(40.))]),
+        ("ray", &[("center", center()), ("amount", Float(80.)), ("length", Float(50.))]),
+        ("solarize", &[("amount", Float(100.))]),
+        ("stripe", &[("stripes", Float(8.)), ("angle", Float(30.)), ("color", white())]),
+        ("zoom_blur", &[("center", center()), ("strength", Float(50.))]),
+    ];
+    let (a, b) = (frame_a(), frame_b());
+    let mut lines = Vec::new();
+    for &(id, params) in saved {
+        let mut e = filmcraft_project::find_effect(id).unwrap().instance();
+        e.params = params.iter().map(|(key, value)| ((*key).to_owned(), filmcraft_project::Param::new(value.clone()))).collect();
+        for p in [0.25f32, 0.5, 0.75] {
+            lines.push(format!("{id} {p:.2} {}", fingerprint(&apply(&e, &a, &b, p))));
+        }
+    }
+    compare_fingerprints(&lines, include_str!("goldens_saved_lights.txt"));
+}
+
+fn compare_fingerprints(lines: &[String], want: &str) {
     let want: std::collections::HashMap<(String, String), String> = want
         .lines()
         .filter_map(|l| {
@@ -1400,7 +1461,7 @@ fn golden_fingerprints() {
         })
         .collect();
     let mut bad = Vec::new();
-    for l in &lines {
+    for l in lines {
         let mut it = l.split_whitespace();
         let (id, p, got) = (it.next().unwrap(), it.next().unwrap(), it.next().unwrap());
         let Some(exp) = want.get(&(id.to_string(), p.to_string())) else {
