@@ -101,15 +101,17 @@ platforms** G4, G9, G17; **performance** G16; **ecosystem** G11; **measurement**
 - **Have:** a graphics start-up fallback (#820): after two starts in a row that died within 15 s
   of launch without painting (a driver crash in wgpu instance / device creation; hangs, later
   crashes and concurrent instances don't count), the next launch moves on to DirectX 12 only
-  (Windows) or the integrated GPU (Linux, #2553), then a software adapter (WARP, lavapipe,
-  llvmpipe) with CPU compositing, and keeps the mode that works; a start-up error wgpu reports
+  (Windows) or the integrated GPU (Linux, #2553). On 64-bit Windows, FilmCraft then tries
+  hardware OpenGL (#525). The last fallback is a software adapter (WARP, lavapipe,
+  llvmpipe) with CPU compositing. FilmCraft keeps the mode that works. A start-up error wgpu reports
   moves on in the same process, and a wgpu panic before the app exists saves the next mode and
   starts FilmCraft again in it, once. A saved fallback that no longer works goes back to the
   default, and when every mode fails the message lists each one with its error (#4616, #2581). On
   Windows, each mode is first tested in a child process with a time limit, so a driver that hangs
   moves on instead of leaving FilmCraft with no window (#4617, #1061), and Intel Gen 9 to Gen 11
   graphics draw through DirectX 12 by default (#2139, #512). A fallback mode shows a notice with
-  Use Default Graphics; `--graphics default|dx12|low-power|software` picks a mode by hand. An
+  Use Default Graphics. `--graphics default|dx12|opengl|low-power|software` picks a mode by hand
+  where supported. Use `--graphics default` to retry hardware after a saved software fallback. An
   explicit `WGPU_BACKEND` stays in charge. On Windows, a GPU that Vulkan lists through two
   installed versions of one driver (GPUs on different driver packages) draws with the newer one
   instead of dying inside the stale one (`filmcraft_gpu::adapter`). On macOS, the one OS symbol
@@ -290,6 +292,9 @@ platforms** G4, G9, G17; **performance** G16; **ecosystem** G11; **measurement**
   explicit 128/255 alpha threshold; decoded synthetic animation tests cover moving transparent
   regions and clearing prior frames. Partial transparency remains a GIF limitation. See the
   [export README](../crates/export/README.md). No readiness estimate changes.
+- **Uncompressed QuickTime:** written as 8-bit 4:2:2 `2vuy`, 10-bit 4:2:2 `v210` or 24-bit RGB
+  `raw `. Export tone-maps HDR sequences to SDR. The `v210` writer packs 10-bit samples from an
+  8-bit SDR render, so it cannot preserve 10-bit source precision. Reading landed in #2415.
 - **Estimate:** 60–110 h. Doc: [file-format-parity.md](file-format-parity.md).
 
 ## G14. Localization: 2 of the 12 key languages missing (Arabic, Vietnamese)

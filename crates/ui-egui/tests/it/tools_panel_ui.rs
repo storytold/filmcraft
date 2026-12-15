@@ -4,8 +4,9 @@
 use crate::support::{Drive, Launch, builder, demo_session, driver, with_snapshots};
 use craft::behavior::dock::{Node, SplitSize};
 use craft::behavior::flow::Axis;
-use egui::Rect;
+use egui::{Event, Modifiers, PointerButton, Rect};
 use filmcraft_ui_egui::dock::{Layout, PanelKind};
+use filmcraft_ui_egui::state::Tool;
 use serde_json::json;
 use std::path::Path;
 
@@ -40,6 +41,49 @@ impl Driver {
         assert!(buttons.len() > 2, "the panel shows its tools: {ids:?}");
         buttons
     }
+}
+
+#[test]
+fn pen_stays_visible_beside_the_last_shape_in_a_narrow_panel() {
+    let mut d = Driver::demo();
+    d.dock_tools(48.0);
+    assert!(d.has("tools.Pen") && d.has("tools.Rectangle"), "{:?}", d.ids("tools."));
+    assert!(!d.has("tools.Ellipse"));
+
+    // Right-click the default shape, then hold the last-used one to switch back.
+    for (current, button, next) in [("Rectangle", PointerButton::Secondary, "Ellipse"), ("Ellipse", PointerButton::Primary, "Rectangle")] {
+        let pos = d.rect(&format!("tools.{current}")).center();
+        d.harness.event(Event::PointerMoved(pos));
+        d.frames(1);
+        for pressed in [true, false] {
+            d.harness.event(Event::PointerButton { pos, button, pressed, modifiers: Modifiers::NONE });
+            d.frames(if pressed && button == PointerButton::Primary { 45 } else { 3 });
+        }
+        assert!(!d.has("tools.select.Pen"));
+        d.click(&format!("tools.select.{next}"));
+        assert_eq!(d.app().ui.tool, if next == "Ellipse" { Tool::Ellipse } else { Tool::Rectangle });
+        d.ok("ui.key", json!({"key":"P"}));
+        d.frames(3);
+        assert_eq!(d.app().ui.tool, Tool::Pen);
+        assert!(d.has("tools.Pen") && d.has(&format!("tools.{next}")));
+        assert!(!d.has(&format!("tools.{current}")));
+    }
+}
+
+#[test]
+fn selecting_a_shape_while_tools_is_hidden_updates_its_slot() {
+    let mut d = Driver::demo();
+    d.app().ui.dock = Layout::new(Some(Node::tabs(vec![PanelKind::Timeline], 0)), Vec::new());
+    d.frames(4);
+    assert!(!d.has("panel.Tools"));
+    d.menu("tool.ellipse");
+    assert_eq!(d.app().ui.tool, Tool::Ellipse);
+    d.ok("ui.key", json!({"key":"P"}));
+    d.frames(3);
+    assert_eq!(d.app().ui.tool, Tool::Pen);
+    assert!(!d.has("panel.Tools"));
+    d.dock_tools(48.0);
+    assert!(d.has("tools.Pen") && d.has("tools.Ellipse"), "{:?}", d.ids("tools."));
 }
 
 /// In the built-in Editing workspace the panel has no more room after its tools than before them.

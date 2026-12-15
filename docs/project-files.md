@@ -132,10 +132,29 @@ Reading it partially and saving it back would silently drop whatever the newer v
 
 ## Developer project-folder converter
 
+For a local trial, start the desktop editor with
+`filmcraft --experimental-project-folders edit-folder/project.fcmod` after packing a copy
+as shown below. File → Open (All files) and the `file.open` command accept the same
+manifest with this flag. Save publishes changed records and a new manifest together.
+Another writer changing the revision blocks the save. Save As switches to a standard
+`.fcproj`, and Save a Copy leaves the folder open. Use a destination outside the folder.
+
+During editing, crash recovery writes a local checkpoint. The first checkpoint records
+every item. Later checkpoints append changed items, metadata and an index, periodically
+compacting into a new file. Recover through FilmCraft, keeping the whole recovery
+directory together. Its `snapshot.fcproj` is a versioned pointer for these sessions,
+so a previous build cannot open the draft.
+
+By default, periodic auto-save versions are full standard projects inside the folder’s
+`Auto-Save` directory. Allow space for those versions when copying a folder. The option to also save the current
+project never replaces a folder manifest. A recovered draft opens without a save path
+so it cannot overwrite a newer revision. This trial loads the whole project into memory
+and keeps the current project size limit. It does not enable shared editing.
+
 Use the native `project_folder` example to split a saved project into a new directory or
 rebuild a standard project file from that directory. Both destination parents must exist.
 The example is a command-line wrapper around `filmcraft_format::project_folder`, which is
-built for native targets only. The editor doesn't use project folders yet.
+built for native targets only.
 
 ```sh
 cargo run -p filmcraft-format --example project_folder -- pack edit.fcproj edit-folder
@@ -147,7 +166,7 @@ Each bin and project item (including each sequence) has its own JSON record. The
 lowercase SHA-256 digest of its contents. A separate record retains the project envelope,
 view, and item inventory. Bin order, unfiled items and extension fields survive conversion.
 The converter also carries camera RAW settings at `interpret.raw` through pack and unpack.
-Preserving those settings on a subsequent editor Save is tracked in #1078.
+The experimental folder editor keeps those settings when saving changed items.
 Packing an older supported standard project applies the ordinary in-memory schema migrations.
 
 The converter rebases relative original-media and proxy paths against each destination
@@ -245,6 +264,20 @@ and items can be missing. This command leaves the damaged folder available for f
 recovery. Keep a separate backup for loss of the underlying volume.
 
 ### Earlier versions
+
+In a local folder opened with `--experimental-project-folders`, right-click in the Project
+panel and choose **Sequence Recovery**. Choose a saved version, click **Browse**, then
+select a sequence and click **Restore Copy**. FilmCraft adds an undoable copy named
+with “(Recovered)” in the original sequence’s current bin, or at the root if the
+original has been deleted. Review the copy and save to keep it. If a source or the
+LUT library has changed, use `rescue` to recover into a separate project instead.
+
+Use **Bin Backup Limits** in the same menu to allow or disable cleanup and set both
+limits. Applying limits leaves existing saves intact. Choose **Preview Backup Cleanup**
+to see how many saves would be retired and how many unused records would be deleted.
+Confirm only if you no longer need those saves. Cleanup runs in the background. If the
+history or limits change before cleanup begins, preview again. These limits apply to
+saved bin history, independently of Auto-Save files and crash recovery checkpoints.
 
 Every save keeps the version it replaces. To stop them piling up, a folder has a limit on its bin
 backups. A save makes one of each bin it changes: the bin as it was before. A save that changes no
@@ -367,6 +400,11 @@ Preferences are stored in `<data dir>/preferences.json`. The `prefs.*` commands 
 
 ## Crash recovery
 
+For all sessions, a full recovery volume triggers a warning and slows automatic journal retries
+from two seconds up to one minute. An explicit flush still tries immediately.
+In `file.autoSaveStatus`, `status.lastBytes` counts the most recent write. For a folder
+checkpoint it counts the bytes appended, not the total size of all recovery records.
+
 Premiere's auto-save can lose up to one interval of work. FilmCraft also keeps a **recovery journal**:
 
 - Whenever the project has unsaved changes, a snapshot is written to
@@ -386,8 +424,9 @@ Premiere's auto-save can lose up to one interval of work. FilmCraft also keeps a
   panel and an error notification; `file.autoSaveStatus` reports `running: false`. Edits remain in
   the open project. Use **File ▸ Save** or **Save As** to save them; the worker is not restarted
   automatically. Ordinary write errors are reported without treating a live worker as stopped.
-- Recovering loads the snapshot as an **unsaved** project with its original path, so Save writes
-  over the original file. The recovered state goes into the new session's own journal before the old
+- Recovering loads an **unsaved** project. A standard snapshot retains its original path,
+  so Save writes over the original file. A folder draft opens without a path and asks
+  for a new destination. The recovered state goes into the new session's own journal before the old
   journal is deleted. Both the replacement snapshot and its metadata must be successfully written
   for that recovered revision. If journaling is disabled, writing fails, or the worker cannot
   confirm the write, recovery reports an error and retains the original candidate. The recovered
@@ -622,7 +661,7 @@ decoder for Apple Intermediate Codec video".
 | Command | Menu | |
 |---|---|---|
 | `media.createProxies {items?, preset?, destination?, attach?=true, wait?}` | Clip ▸ Proxy ▸ Create Proxies… | background job; attaches when done |
-| `media.attachProxies {item, path}` / `{items, paths, byName?}` | Attach Proxies… | duration within one frame and the same frame rate are required; size and aspect may differ. `items` and `paths` pair in order and must have the same non-zero length, with no empty path. With `byName: true` the paths come in any order and each pairs with the clip it is named for: the clip's file name, else `<name>_Proxy` or `<name>_Proxy <n>` (the names Create Proxies writes), extensions aside and ignoring case; refused when a clip is left without a file, two files of one name fit the same two clips, or two clips share a name. With several clips selected, Attach Proxies… asks for one file per clip and pairs them this way (the desktop app; in the browser one clip at a time). All or nothing, one undo step |
+| `media.attachProxies {item, path}` / `{items, paths, byName?, partial?}` | Attach Proxies… | duration within one frame and the same frame rate are required; size and aspect may differ. `items` and `paths` pair in order and must have the same non-zero length, with no empty path. With `byName: true` the paths come in any order and each pairs with the clip it is named for: the clip's file name, else `<name>_Proxy` or `<name>_Proxy <n>` (the names Create Proxies writes), extensions aside and ignoring case; refused when a clip is left without a file, two files of one name fit the same two clips, or two clips share a name. By default the batch is atomic. The desktop multi-clip picker sets `byName: true, partial: true` (without `force`), allowing unequal non-empty lists. It keeps complete pairings when possible, otherwise skips ambiguous matches and prefers a single unnumbered match over numbered copies. Only compatible matches attach, in one undo step. The result lists `attached` pairs, `skipped` sources with reasons and `unused` paths. The browser attaches one clip at a time. |
 | `media.detachProxies {items?}` | Detach Proxies | |
 | `media.reconnectFullRes {item, path}` | Reconnect Full Resolution Media… | link the full-resolution file of a clip that has a proxy |
 | `media.toggleProxies {enabled?}` | View ▸ Toggle Proxies, monitor button | Preferences ▸ Media ▸ `media.enableProxies` |

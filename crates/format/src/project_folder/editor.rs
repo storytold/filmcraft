@@ -125,10 +125,18 @@ impl FolderSnapshot {
     /// Open the folder whose manifest, named [`ROOT`], is at `path`, checking every record. Media
     /// paths in the project are as stored, relative to `path`.
     pub fn open(path: &Path) -> io::Result<(Self, Loaded)> {
+        let mut path = std::path::absolute(path)?;
         if path.file_name().is_none_or(|name| name != ROOT) {
-            return Err(invalid(format!("expected {ROOT}")));
+            // Saving always publishes ROOT. A case variant must name that very
+            // directory entry, never a distinct file or a link to the manifest.
+            if path.file_name().is_none_or(|name| !name.eq_ignore_ascii_case(ROOT))
+                || !path.symlink_metadata()?.is_file()
+                || path.canonicalize()? != path.with_file_name(ROOT).canonicalize()?
+            {
+                return Err(invalid(format!("expected {ROOT}")));
+            }
+            path.set_file_name(ROOT);
         }
-        let path = std::path::absolute(path)?;
         let folder = folder_of(&path)?;
         let bytes = read_member(&path, MANIFEST_LIMIT)?;
         let manifest: Manifest = serde_json::from_slice(&bytes)?;
@@ -148,6 +156,11 @@ impl FolderSnapshot {
         }
         let saved_media_paths = loaded.project.saved_media_paths.clone();
         Ok((Self { revision: digest(&bytes), files, schema: loaded.schema_version, saved_media_paths, manifest: path }, loaded))
+    }
+
+    /// Directory of the verified manifest, independent of the caller's current directory.
+    pub fn directory(&self) -> io::Result<&Path> {
+        folder_of(&self.manifest)
     }
 
     /// The digest of the revision last opened or saved.
@@ -260,17 +273,17 @@ impl FolderSnapshot {
     /// a file that is the same one in `before` and `after`. For another, the stored path can be the
     /// file it was relinked from.
     fn media_path_after(&self, before: &Project, after: &Project, id: ItemId) -> Option<SavedMediaPaths> {
-        if let Some(paths) = after.saved_media_paths.get(&id) {
-            return Some(paths.clone());
-        }
-        let mut saved = self.saved_media_paths.get(&id)?.clone();
-        let [old, new] = [before, after].map(|project| project.item(id).and_then(ProjectItem::as_media));
-        let (old, new) = (old?, new?);
-        if old.media != new.media {
-            saved.media = None;
-        }
-        if old.proxy != new.proxy {
-            saved.proxy = None;
+        let mut saved = after.saved_media_paths.get(&id).cloned().unwrap_or_default();
+        // A relink can replace just one side. Retain the other side's fallback.
+        if let Some(previous) = self.saved_media_paths.get(&id)
+            && let [Some(old), Some(new)] = [before, after].map(|project| project.item(id).and_then(ProjectItem::as_media))
+        {
+            if saved.media.is_none() && old.media == new.media {
+                saved.media.clone_from(&previous.media);
+            }
+            if saved.proxy.is_none() && old.proxy == new.proxy {
+                saved.proxy.clone_from(&previous.proxy);
+            }
         }
         (saved != SavedMediaPaths::default()).then_some(saved)
     }

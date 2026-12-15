@@ -312,6 +312,38 @@ fn channel_mix_swaps_channels() {
     assert!(close(p[0], 0.1, 2e-3) && close(p[1], 0.4, 2e-3) && close(p[2], 0.8, 2e-3), "{p:?}");
 }
 
+/// Mosaic fills a block with the average of its pixels' sRGB-encoded colours, so a thin line away
+/// from the block's centre still tints it; Sharp Colors takes the centre colour instead (#6264).
+#[test]
+fn mosaic_averages_blocks_unless_sharp_colors() {
+    let (bg, line) = ([0.0, 0.05, 0.5, 1.0], [0.9, 0.3, 0.02, 1.0]);
+    let mut img = Image::filled(20, 10, bg);
+    for y in 0..10 {
+        img.px[(y * 20 + 1) * 4..(y * 20 + 2) * 4].copy_from_slice(&line);
+    }
+    // two 10 × 10 blocks; the line is in the left one, far from its centre
+    let encoded: Vec<[f32; 3]> = (0..100).map(|i| enc(Image::unpremul(img.get(i % 10, i / 10)))).collect();
+    let mean = dec([0, 1, 2].map(|k| encoded.iter().map(|c| c[k]).sum::<f32>() / 100.0));
+    for id in ["mosaic", "mosaic_legacy"] {
+        let mut e = inst(id);
+        setf(&mut e, "horizontal", 2.0);
+        setf(&mut e, "vertical", 1.0);
+        let o = run(id, &e, &img, &cx());
+        for (x, y) in [(0, 0), (1, 5), (9, 9)] {
+            let p = o.get(x, y);
+            for k in 0..3 {
+                assert!(p[k] > bg[k].min(line[k]) && p[k] < bg[k].max(line[k]), "{id}: ({x}, {y}) {p:?} not between the colours");
+                assert!(close(p[k], mean[k], 1e-4), "{id}: ({x}, {y}) {p:?} is not the block mean {mean:?}");
+            }
+        }
+        assert!(o.get(15, 5).iter().zip(bg).all(|(a, b)| close(*a, b, 1e-5)), "{id}: the block without the line keeps its colour");
+
+        set(&mut e, "sharp", ParamValue::Bool(true));
+        let o = run(id, &e, &img, &cx());
+        assert!(o.get(1, 5).iter().zip(bg).all(|(a, b)| close(*a, b, 1e-5)), "{id}: Sharp Colors takes the centre colour");
+    }
+}
+
 #[test]
 fn video_limiter_clips_super_whites() {
     let img = Image::filled(4, 4, [3.0, 3.0, 3.0, 1.0]);
@@ -420,6 +452,34 @@ fn rotate_3d_z_matches_a_2d_rotation() {
     setf(&mut e, "rot_y", 180.0);
     set(&mut e, "hide_back", ParamValue::Bool(true));
     assert!(run("r", &e, &img, &cx()).px.iter().all(|v| *v == 0.0));
+}
+
+/// #6331: on a new 3D Rotate a positive Y Rotation makes the right edge recede (shorter than the
+/// left) and a positive X Rotation the top edge (narrower than the bottom), as the reference does,
+/// on every frame of an animated rotation; an instance saved without the `reference_sign` flag
+/// keeps the opposite tilt.
+#[test]
+fn rotate_3d_tilts_like_the_reference_on_new_instances_only() {
+    let img = solid(64, 48, [1.0, 1.0, 1.0]);
+    let col = |o: &Image, x: usize| (0..o.h).map(|y| o.get(x, y)[3]).sum::<f32>();
+    let row = |o: &Image, y: usize| (0..o.w).map(|x| o.get(x, y)[3]).sum::<f32>();
+    for axis in ["rot_y", "rot_x"] {
+        // the rotation keyframed from 0° to 30° over one second
+        let mut new = inst("rotate_3d");
+        new.params.get_mut(axis).unwrap().keyframes =
+            vec![Keyframe::new(Tick::ZERO, ParamValue::Float(0.0)), Keyframe::new(Tick::from_seconds_f64(1.0), ParamValue::Float(30.0))];
+        let mut saved = new.clone();
+        saved.params.remove("reference_sign");
+        // (the edge the reference sends away, the opposite edge): right and left, or top and bottom
+        let edges = |o: &Image| if axis == "rot_y" { (col(o, 53), col(o, 10)) } else { (row(o, 8), row(o, 39)) };
+        for s in [0.5, 1.0] {
+            let c = FxCtx { t: Tick::from_seconds_f64(s), seconds: s, ..cx() };
+            let (away, other) = edges(&run("rotate_3d", &new, &img, &c));
+            assert!(away < other, "{axis} at {s} s, new: {away} vs {other}");
+            let (away, other) = edges(&run("rotate_3d", &saved, &img, &c));
+            assert!(away > other, "{axis} at {s} s, saved: {away} vs {other}");
+        }
+    }
 }
 
 #[test]
@@ -683,6 +743,24 @@ fn generators_known_values() {
 }
 
 #[test]
+fn fill_preserves_coverage_across_disconnected_shapes_and_keyframes() {
+    // Two blue pixels with different coverage, separated by a transparent hole.
+    let mut img = Image::new(3, 1);
+    img.px.copy_from_slice(&[0., 0., 1., 1., 0., 0., 0., 0., 0., 0., 0.25, 0.25]);
+    let mut e = inst("fill");
+    set(&mut e, "color", ParamValue::Color([1., 0., 0., 1.]));
+    let opacity = |time, value| Keyframe::new(Tick(time), ParamValue::Float(value));
+    e.params.get_mut("opacity").unwrap().keyframes = vec![opacity(0, 0.), opacity(10, 100.)];
+    let saved: EffectInstance = serde_json::from_slice(&serde_json::to_vec(&e).unwrap()).unwrap();
+    let at = |time| run("fill", &saved, &img, &FxCtx { t: Tick(time), ..cx() });
+    assert_eq!(at(0).px, img.px);
+    let mid = at(5);
+    assert!((mid.px[0] - 0.5).abs() < 1e-6 && (mid.px[2] - 0.5).abs() < 1e-6);
+    assert_eq!(mid.px[11], img.px[11]);
+    assert_eq!(&at(10).px[..], &[1., 0., 0., 1., 0., 0., 0., 0., 0.25, 0., 0., 0.25]);
+}
+
+#[test]
 fn paint_bucket_fills_the_connected_region() {
     // left half red, right half blue; fill at the left
     let mut img = solid(10, 4, [1.0, 0.0, 0.0]);
@@ -882,6 +960,40 @@ fn clone_auto_align_and_rounded_crop() {
 }
 
 #[test]
+fn vr_gradient_count_preserves_saved_points_and_ignores_hidden_ones() {
+    let id = "vr_color_gradients";
+    let img = picture(96, 48);
+    let draw = |e: &EffectInstance| run(id, e, &img, &cx());
+    let mut e = inst(id);
+    let baseline = draw(&e);
+    assert_eq!(e.param("point_count").unwrap().value, ParamValue::Choice(2));
+    let mut old = e.clone();
+    old.params.retain(|key, _| {
+        matches!(
+            key.as_str(),
+            "frame_layout" | "blend" | "mode" | "opacity" | "c1" | "c2" | "c3" | "p1_lon" | "p1_lat" | "p2_lon" | "p2_lat" | "p3_lon" | "p3_lat"
+        )
+    });
+    assert_eq!(draw(&old).px, baseline.px);
+    set(&mut e, "point_count", ParamValue::Choice(0));
+    set(&mut e, "c1", ParamValue::Color([1., 0., 0., 1.]));
+    assert!(draw(&e).px.as_chunks::<4>().0.iter().all(|p| *p == [1., 0., 0., 1.]));
+    set(&mut e, "point_count", ParamValue::Choice(7));
+    let eight = draw(&e);
+    setf(&mut e, "p8_lon", -42.);
+    setf(&mut e, "p8_lat", 29.);
+    assert!(max_diff(&draw(&e), &eight) > 0.01);
+    set(&mut e, "point_count", ParamValue::Choice(6));
+    let seven = draw(&e);
+    set(&mut e, "c8", ParamValue::Color([0., 1., 0., 1.]));
+    assert_eq!(draw(&e).px, seven.px);
+    let mut saved: EffectInstance = serde_json::from_slice(&serde_json::to_vec(&e).unwrap()).unwrap();
+    set(&mut saved, "point_count", ParamValue::Choice(7));
+    assert!(max_diff(&draw(&saved), &seven) > 0.01);
+    assert_eq!(saved.param("p8_lon").unwrap().value, ParamValue::Float(-42.));
+}
+
+#[test]
 fn vr_rotate_sphere_pans_exactly() {
     let img = picture(64, 32);
     let mut e = inst("vr_rotate_sphere");
@@ -915,6 +1027,42 @@ fn vr_rotate_sphere_pans_exactly() {
     set(&mut e, "frame_layout", ParamValue::Choice(1));
     let o = run("vr", &e, &img, &cx());
     assert_eq!((o.w, o.h), (64, 32));
+}
+
+/// #6340: a new VR Projection moves the picture left for a positive Pan, as the reference does, on
+/// every frame of an animated Pan; an instance saved without the `reference_sign` flag keeps
+/// moving it right, and so does VR Rotate Sphere.
+#[test]
+fn vr_projection_pan_turns_like_the_reference_on_new_instances_only() {
+    // a bright column on black, away from the wrap so a quarter turn either way stays inside
+    let mut img = solid(64, 32, [0.0, 0.0, 0.0]);
+    for y in 0..32 {
+        for x in 23..26 {
+            img.px[(y * 64 + x) * 4..(y * 64 + x) * 4 + 4].copy_from_slice(&[1.0, 1.0, 1.0, 1.0]);
+        }
+    }
+    let centre = |o: &Image| {
+        let (sum, mass) = (0..64).map(|x| (x as f32 * o.get(x, 16)[0], o.get(x, 16)[0])).fold((0.0, 0.0), |a, b| (a.0 + b.0, a.1 + b.1));
+        sum / mass
+    };
+    let before = centre(&img);
+    // Pan keyframed from 0° to 90° over one second
+    let animate = |e: &mut EffectInstance| {
+        let p = e.params.get_mut("pan").unwrap();
+        p.keyframes = vec![Keyframe::new(Tick::ZERO, ParamValue::Float(0.0)), Keyframe::new(Tick::from_seconds_f64(1.0), ParamValue::Float(90.0))];
+    };
+    let mut new = inst("vr_projection");
+    animate(&mut new);
+    let mut saved = new.clone();
+    saved.params.remove("reference_sign");
+    let mut sphere = inst("vr_rotate_sphere");
+    animate(&mut sphere);
+    for s in [0.5, 1.0] {
+        let c = FxCtx { t: Tick::from_seconds_f64(s), seconds: s, ..cx() };
+        let (new, saved, sphere) = (centre(&run("vr", &new, &img, &c)), centre(&run("vr", &saved, &img, &c)), centre(&run("vr", &sphere, &img, &c)));
+        assert!(new < before && before < saved, "at {s} s: new {new}, before {before}, saved {saved}");
+        assert!(sphere > before, "at {s} s: sphere {sphere}, before {before}");
+    }
 }
 
 #[test]
@@ -2071,4 +2219,18 @@ fn lengths_past_the_picture_keep_their_fade_and_weighting() {
     assert!(shadow_320 < shadow_far, "the fade still follows the requested length: {shadow_320} vs {shadow_far}");
     let (glint_32, glint_320) = (total(&render("glint", 32.0)), total(&render("glint", 320.0)));
     assert!((glint_32 - glint_320).abs() > 0.01 * glint_32.abs(), "glint weighting follows the requested length: {glint_32} vs {glint_320}");
+}
+
+#[test]
+fn saved_camera_blur_and_edge_feather_without_the_field_keep_their_old_zero() {
+    let img = picture(48, 32);
+    for (id, k) in [("camera_blur", "percent"), ("edge_feather", "amount")] {
+        let mut saved = inst(id);
+        saved.params.remove(k);
+        let mut zero = inst(id);
+        setf(&mut zero, k, 0.0);
+        let fresh = inst(id);
+        assert_eq!(run(id, &saved, &img, &cx()), run(id, &zero, &img, &cx()), "{id}: a saved instance without `{k}` renders as 0");
+        assert!(max_diff(&run(id, &fresh, &img, &cx()), &img) > 1e-3, "{id}: a new instance changes the picture");
+    }
 }

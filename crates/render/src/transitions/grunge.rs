@@ -31,7 +31,7 @@ fn split(t: &Tx, x: f32, y: f32, d: f32, k: f32) -> [f32; 4] {
     [r[0], c[1], b[2], c[3].max(r[3]).max(b[3])]
 }
 
-pub(super) fn apply(id: &str, t: &Tx) -> Option<Image> {
+pub(super) fn apply(id: &str, t: &Tx, pattern: f32) -> Option<Image> {
     let p = t.p;
     let (w, h) = (t.wf, t.hf);
     let env = bell(p);
@@ -57,12 +57,20 @@ pub(super) fn apply(id: &str, t: &Tx) -> Option<Image> {
             })
         }
         "earthquake" => {
+            // Old edits use full motion (including zoom at zero Shake) and a 30–70% dissolve.
+            let strength = t.frac("strength").clamp(0.0, 1.0);
+            let half = t.frac("dissolve_duration").clamp(0.0, 1.0) * 0.5;
+            let dissolve = |q| smoothstep(0.5 - half, 0.5 + half, q);
+            if strength == 0.0 {
+                let weight = dissolve(p);
+                return Some(paint(t.w, t.h, |x, y| ab(t, x, y, weight)));
+            }
             let shake = t.px("shake");
             let (sh, n) = shutter(t, 0.03);
             let rot = 0.04 * shake / w.max(1.0) * 10.0;
             paint(t.w, t.h, |x, y| {
                 temporal(x, y, p, sh, n, &|x, y, q| {
-                    let e = bell(q);
+                    let e = bell(q) * strength;
                     let ox = (vnoise(q * 45.0, 0.5, s) - 0.5) * 2.0 * shake * e;
                     let oy = (vnoise(q * 45.0, 7.5, s + 1) - 0.5) * 2.0 * shake * e;
                     let r = (vnoise(q * 30.0, 3.5, s + 2) - 0.5) * rot * e;
@@ -70,17 +78,20 @@ pub(super) fn apply(id: &str, t: &Tx) -> Option<Image> {
                     let (sn, cs) = r.sin_cos();
                     let (ux, uy) = ((x - w / 2.0) / zoom, (y - h / 2.0) / zoom);
                     let (sx, sy) = (ux * cs - uy * sn + w / 2.0 - ox, ux * sn + uy * cs + h / 2.0 - oy);
-                    ab(t, sx, sy, mid_mix(q))
+                    ab(t, sx, sy, dissolve(q))
                 })
             })
         }
         "flicker" => {
             let nf = t.num("flickers").round().clamp(1.0, 40.0);
-            let j = (p * nf * 2.0).floor() as i32;
-            let show_b = hash(j, 3, s) < smoothstep(0.1, 0.9, p);
+            let j = (pattern * nf * 2.0).floor() as i32;
+            let show_b = hash(j, 3, s) < smoothstep(0.1, 0.9, pattern);
             let gain = 1.0 + (hash(j, 5, s) - 0.5) * 1.2 * env;
+            // Ease the other shot out at the ends even inside a long hold.
+            let other = (1.0 - t.frac("blend").clamp(0.0, 1.0)) * smoothstep(0.0, 0.1, p.min(1.0 - p));
             paint(t.w, t.h, |x, y| {
                 let c = if show_b { t.pb(x, y) } else { t.pa(x, y) };
+                let c = if other == 0.0 { c } else { mix(c, if show_b { t.pa(x, y) } else { t.pb(x, y) }, other) };
                 [c[0] * gain, c[1] * gain, c[2] * gain, c[3]]
             })
         }
@@ -117,7 +128,10 @@ pub(super) fn apply(id: &str, t: &Tx) -> Option<Image> {
         }
         "glitch" => {
             let amt = t.frac("amount");
-            let frame = (p * 24.0).floor() as u32;
+            // The original edit has 24 pattern intervals. Scale only the
+            // pattern clock so source motion and the damage envelope stay live.
+            let interval = t.frac("pattern_interval").clamp(0.25, 4.0);
+            let frame = (p * 24.0 / interval).floor() as u32;
             paint(t.w, t.h, |x, y| {
                 let band_h = h / (6.0 + 18.0 * hash(frame as i32, 0, s));
                 let band = (y / band_h.max(1.0)).floor() as i32;
@@ -148,12 +162,15 @@ pub(super) fn apply(id: &str, t: &Tx) -> Option<Image> {
             let n = t.num("segments").round().clamp(2.0, 32.0);
             let zoom = 1.0 + t.frac("zoom") * env;
             let seg = TAU / n;
+            // Move the sampled detail inside the wedges, keeping their common tip fixed.
+            let (cx, cy) = t.center();
+            let turn = p * PI * 0.5 - t.num("rotation").rem_euclid(360.0).to_radians();
             paint(t.w, t.h, |x, y| {
                 let (rx, ry) = (x - w / 2.0, y - h / 2.0);
                 let r = (rx * rx + ry * ry).sqrt() / zoom;
-                let th = ry.atan2(rx) + p * PI * 0.5;
+                let th = ry.atan2(rx) + turn;
                 let a = (th.rem_euclid(seg) - seg / 2.0).abs();
-                let (kx, ky) = (w / 2.0 + r * a.cos(), h / 2.0 + r * a.sin());
+                let (kx, ky) = (cx + r * a.cos(), cy + r * a.sin());
                 let kal = ab(t, kx, ky, k);
                 let plain = ab(t, x, y, k);
                 mix(plain, kal, smoothstep(0.0, 0.6, env))
@@ -195,6 +212,7 @@ pub(super) fn apply(id: &str, t: &Tx) -> Option<Image> {
         }
         "vhs_damage" => {
             let amt = t.frac("amount");
+            let desaturation = t.frac("desaturation") * amt * env;
             let frame = (p * 30.0).floor() as u32;
             let band_y = h * (1.2 - 1.4 * p);
             paint(t.w, t.h, |x, y| {
@@ -206,7 +224,7 @@ pub(super) fn apply(id: &str, t: &Tx) -> Option<Image> {
                 let grain = (hash(x as i32, y as i32, s + frame) - 0.5) * 0.25 * amt * env;
                 let band_noise = in_band * env * amt * 0.5 * hash(x as i32 / 3, row, frame);
                 let l = super::luma(c);
-                let desat = mix(c, [l, l, l, c[3]], 0.4 * amt * env);
+                let desat = mix(c, [l, l, l, c[3]], desaturation);
                 [desat[0] + grain + band_noise, desat[1] + grain + band_noise, desat[2] + grain + band_noise, desat[3]]
             })
         }
