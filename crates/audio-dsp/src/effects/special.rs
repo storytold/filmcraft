@@ -130,7 +130,7 @@ impl Distortion {
         ParamSpec::new("symmetry", "Asymmetry", -100.0, 100.0, 0.0, Unit::Percent),
         ParamSpec::log("tone", "Tone", 500.0, 20000.0, 20000.0, Unit::Hertz),
         ParamSpec::new("output", "Output Gain", -48.0, 12.0, 0.0, Unit::Decibels),
-        ParamSpec::new("mix", "Mix", 0.0, 100.0, 100.0, Unit::Percent),
+        ParamSpec::new("mix", "Mix", 0.0, 100.0, 0.0, Unit::Percent),
     ];
 
     pub fn new(sample_rate: f32, channels: usize) -> Self {

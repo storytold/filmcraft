@@ -113,7 +113,7 @@ pub struct ConvolutionReverb {
 impl ConvolutionReverb {
     pub const PARAMS: &'static [ParamSpec] = &[
         ParamSpec::choice("impulse", "Impulse", IMPULSES, 1),
-        ParamSpec::new("mix", "Mix", 0.0, 100.0, 30.0, Unit::Percent),
+        ParamSpec::new("mix", "Mix", 0.0, 100.0, 100.0, Unit::Percent),
         ParamSpec::new("room_size", "Room Size", 10.0, 100.0, 100.0, Unit::Percent),
         ParamSpec::log("damping_lf", "Damping LF", 10.0, 1000.0, 10.0, Unit::Hertz),
         ParamSpec::log("damping_hf", "Damping HF", 1000.0, 20000.0, 20000.0, Unit::Hertz),
@@ -688,7 +688,7 @@ mod tests {
         let touched = run(&mut ConvolutionReverb::new(48_000.0, 2), &x, &x, 512, &mut |fx, i| {
             fx.set_param("room_size", 100.0);
             fx.set_param("damping_hf", 20_000.0);
-            fx.set_param("mix", 30.0);
+            fx.set_param("mix", 100.0);
             assert!(!fx.xfade, "sample {i}");
         });
         assert!(plain.iter().zip(&touched).all(|(a, b)| a.to_bits() == b.to_bits()));

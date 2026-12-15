@@ -434,7 +434,7 @@ pub(super) fn defs() -> Vec<EffectDef> {
             A_REVERB,
             vec![
                 ch("impulse", "Impulse", &["Small Room", "Medium Room", "Large Hall", "Cathedral", "Plate", "Ambience", "Vocal Booth"], 1),
-                pct("mix", "Mix", 30.0, 0.0, 100.0),
+                pct("mix", "Mix", 100.0, 0.0, 100.0),
                 fixed(pct("room_size", "Room Size", 100.0, 10.0, 100.0)),
                 fixed(hz("damping_lf", "Damping LF", 10.0, 10.0, 1000.0)),
                 fixed(hz("damping_hf", "Damping HF", 20000.0, 1000.0, 20000.0)),
@@ -494,7 +494,7 @@ pub(super) fn defs() -> Vec<EffectDef> {
                 pct("symmetry", "Asymmetry", 0.0, -100.0, 100.0),
                 hz("tone", "Tone", 20000.0, 500.0, 20000.0),
                 db("output", "Output Gain", 0.0, -48.0, 12.0),
-                pct("mix", "Mix", 100.0, 0.0, 100.0),
+                pct("mix", "Mix", 0.0, 0.0, 100.0),
             ],
         ),
         audio("fill_left", "Fill Left with Right", A_SPECIAL, vec![]),
