@@ -72,9 +72,11 @@ pub(crate) fn wipe_px(st: &WipeStyle, a: [f32; 4], b: [f32; 4], d: f32) -> [f32;
     o
 }
 
+const FIELD_STEPS: usize = 48;
+
 /// Min/max of `field` over a coarse grid covering the frame (edges included).
 fn field_range(w: f32, h: f32, field: &(impl Fn(f32, f32) -> f32 + Sync)) -> (f32, f32) {
-    let n = 48;
+    let n = FIELD_STEPS;
     let (mut lo, mut hi) = (f32::INFINITY, f32::NEG_INFINITY);
     for j in 0..=n {
         for i in 0..=n {
@@ -90,7 +92,10 @@ fn field_range(w: f32, h: f32, field: &(impl Fn(f32, f32) -> f32 + Sync)) -> (f3
 
 /// The sweeping wipe: B where `field < T(p)` (field in pixels).
 pub(crate) fn field_wipe(t: &Tx, st: WipeStyle, field: impl Fn(f32, f32) -> f32 + Sync) -> Image {
-    let (lo, hi) = field_range(t.wf, t.hf, &field);
+    sweep(t, st, field_range(t.wf, t.hf, &field), field)
+}
+
+fn sweep(t: &Tx, st: WipeStyle, (lo, hi): (f32, f32), field: impl Fn(f32, f32) -> f32 + Sync) -> Image {
     let m = st.margin() + (hi - lo) * 0.01;
     let thr = lo - m + t.p * (hi - lo + 2.0 * m);
     paint(t.w, t.h, |x, y| wipe_px(&st, t.pa(x, y), t.pb(x, y), field(x, y) - thr))
@@ -150,6 +155,10 @@ pub(crate) fn star_dist(x: f32, y: f32, n: u32, inner: f32) -> f32 {
 fn rot(x: f32, y: f32, deg: f32) -> (f32, f32) {
     let (s, c) = deg.to_radians().sin_cos();
     (x * c + y * s, -x * s + y * c)
+}
+
+fn iris_radius(x: f32, y: f32) -> f32 {
+    (x.powi(2) + y.powi(2)).sqrt()
 }
 
 /// Tilt the picture about the axis parallel to the advancing boundary. The two
@@ -272,6 +281,34 @@ pub(super) fn apply(id: &str, t: &Tx) -> Option<Image> {
                 std::array::from_fn(|i| a[i] * (1.0 - incoming) + b[i] * incoming)
             })
         }
+        "radial_wipe" if matches!(t.e.param("style").map(|p| &p.value), Some(filmcraft_project::ParamValue::Choice(1))) => {
+            // Ease only the new iris. Keep the original fan and shared wipe clock intact.
+            let p = filmcraft_project::keyframe::cubic_bezier_y_for_x(0.4, 0.0, 0.8, 1.0, t.p as f64) as f32;
+            let iris = Tx { p, ..*t };
+            let roundness = t.frac("roundness").clamp(0.0, 1.0);
+            let (s, c) = t.num("angle").to_radians().sin_cos();
+            let field = |x, y| {
+                let (x, y) = (x - cx, y - cy);
+                let radius = iris_radius(x, y);
+                if roundness >= 1.0 {
+                    return radius;
+                }
+                // Rotate only the mask. Both shapes have the same radius along their axes.
+                let square = (x * c + y * s).abs().max((y * c - x * s).abs());
+                square + roundness * (radius - square)
+            };
+            let (sampled, hi) = field_range(t.wf, t.hf, &field);
+            // For a circle the nearest point on the frame gives the exact minimum.
+            // For a rotated square or its blend with a circle, distance changes by
+            // at most one per pixel. The closest grid sample is within half a cell
+            // diagonal of the true minimum, even when the centre is off screen.
+            let lo = if roundness >= 1.0 {
+                field(cx.clamp(0.0, t.wf), cy.clamp(0.0, t.hf))
+            } else {
+                (sampled - t.wf.hypot(t.hf) / (2.0 * FIELD_STEPS as f32)).max(0.0)
+            };
+            sweep(&iris, st, (lo, hi), field)
+        }
         "radial_wipe" => {
             let corner = t.choice("corner");
             let (ox, oy, a0) = match corner {
@@ -362,7 +399,7 @@ pub(super) fn apply(id: &str, t: &Tx) -> Option<Image> {
             })
         }
         // Legacy wipes rebuilt on the field engine (border / anti-aliasing / centre).
-        "iris_round" => field_wipe(t, st, move |x, y| ((x - cx).powi(2) + (y - cy).powi(2)).sqrt()),
+        "iris_round" => field_wipe(t, st, |x, y| iris_radius(x - cx, y - cy)),
         "iris_box" => field_wipe(t, st, move |x, y| (x - cx).abs().max((y - cy).abs() * asp)),
         "iris_diamond" => field_wipe(t, st, move |x, y| (x - cx).abs() + (y - cy).abs() * asp),
         "iris_cross" => field_wipe(t, st, move |x, y| {

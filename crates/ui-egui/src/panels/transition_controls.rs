@@ -168,6 +168,9 @@ fn fields(app: &mut FilmcraftApp, ui: &mut egui::Ui, id: TransitionId, key: &'st
     let Some((x, align, max_frames)) = lookup(app, id) else { return };
     let Some(seq) = app.session.active_sequence() else { return };
     let (rate, drop_frame) = (seq.settings.frame_rate.sane(), seq.settings.drop_frame);
+    let center = [f64::from(seq.settings.width) * 0.5, f64::from(seq.settings.height) * 0.5];
+    let radial = x.effect.effect == "radial_wipe";
+    let iris = radial && matches!(x.effect.param("style").map(|p| &p.value), Some(Choice(1)));
     let def = x.effect.def();
     let one_sided = x.from.is_none() || x.to.is_none();
     FieldGroup::new(tl!("Transition settings")).labels(LabelScheme::Inspector).show(ui, |ui, _| {
@@ -240,6 +243,9 @@ fn fields(app: &mut FilmcraftApp, ui: &mut egui::Ui, id: TransitionId, key: &'st
             if x.effect.effect == "stretch_wipe" && pd.id == "angle" && !matches!(x.effect.param("direction").map(|p| &p.value), Some(Choice(STRETCH_CUSTOM))) {
                 continue;
             }
+            if radial && ((iris && pd.id == "corner") || (!iris && matches!(pd.id, "center" | "angle" | "roundness"))) {
+                continue;
+            }
             if !visible_parameter(&x.effect, pd.id) {
                 continue;
             }
@@ -250,37 +256,38 @@ fn fields(app: &mut FilmcraftApp, ui: &mut egui::Ui, id: TransitionId, key: &'st
             let label = crate::i18n::t(pd.label);
             let mut reset = false;
             let mut field = Field::new(label.to_string());
-            if !inactive
-                && matches!(
-                    (x.effect.effect.as_str(), pd.id),
-                    ("flicker", "hold_frames" | "blend")
-                        | ("plateau_wipe", "lift_a" | "lift_b")
-                        | ("cross_zoom" | "directional_blur_transition", "exposure")
-                        | ("zoom_blur", "zoom_amount" | "zoom_direction" | "vertigo" | "blur_amount" | "aberration" | "exposure")
-                        | ("burn_chroma" | "chroma_leak" | "flare" | "flash" | "glow", "dissolve_duration")
-                        | ("glow", "intensity" | "highlights")
-                        | ("light_leak", "spot_amount" | "spot_feather" | "light_duration" | "dissolve_duration")
-                        | ("radial_blur", "blur_amount" | "turn_direction" | "slices" | "variation" | "dissolve_duration" | "exposure")
-                        | ("ray", "ray_length" | "softness" | "angle" | "wipe_feather" | "colorize" | "exposure")
-                        | (
-                            "solarize",
-                            "glow_amount"
-                                | "angle"
-                                | "length"
-                                | "thickness"
-                                | "red_gain"
-                                | "green_gain"
-                                | "blue_gain"
-                                | "contrast"
-                                | "desaturation"
-                                | "dissolve_duration"
-                        )
-                        | ("stripe", "lanes" | "lane_angle" | "timing_offset" | "length" | "thickness" | "edge_feather" | "colorize")
-                        | ("phosphor", "softness" | "feather" | "colorize")
-                        | ("light_sweep", "sweep_width" | "wipe_feather" | "intensity")
-                        | ("lens_blur", "edges" | "roundness" | "rotation" | "fringe" | "gain")
-                        | ("flash", "ease_in" | "ease_out")
-                )
+            if (iris && matches!(pd.id, "center" | "roundness"))
+                || (!inactive
+                    && matches!(
+                        (x.effect.effect.as_str(), pd.id),
+                        ("flicker", "hold_frames" | "blend")
+                            | ("plateau_wipe", "lift_a" | "lift_b")
+                            | ("cross_zoom" | "directional_blur_transition", "exposure")
+                            | ("zoom_blur", "zoom_amount" | "zoom_direction" | "vertigo" | "blur_amount" | "aberration" | "exposure")
+                            | ("burn_chroma" | "chroma_leak" | "flare" | "flash" | "glow", "dissolve_duration")
+                            | ("glow", "intensity" | "highlights")
+                            | ("light_leak", "spot_amount" | "spot_feather" | "light_duration" | "dissolve_duration")
+                            | ("radial_blur", "blur_amount" | "turn_direction" | "slices" | "variation" | "dissolve_duration" | "exposure")
+                            | ("ray", "ray_length" | "softness" | "angle" | "wipe_feather" | "colorize" | "exposure")
+                            | (
+                                "solarize",
+                                "glow_amount"
+                                    | "angle"
+                                    | "length"
+                                    | "thickness"
+                                    | "red_gain"
+                                    | "green_gain"
+                                    | "blue_gain"
+                                    | "contrast"
+                                    | "desaturation"
+                                    | "dissolve_duration"
+                            )
+                            | ("stripe", "lanes" | "lane_angle" | "timing_offset" | "length" | "thickness" | "edge_feather" | "colorize")
+                            | ("phosphor", "softness" | "feather" | "colorize")
+                            | ("light_sweep", "sweep_width" | "wipe_feather" | "intensity")
+                            | ("lens_blur", "edges" | "roundness" | "rotation" | "fringe" | "gain")
+                            | ("flash", "ease_in" | "ease_out")
+                    ))
             {
                 field = field.trailing(|ui, _| {
                     let name = format!("{} {label}", tl!("Reset"));
@@ -296,16 +303,20 @@ fn fields(app: &mut FilmcraftApp, ui: &mut egui::Ui, id: TransitionId, key: &'st
             let disabled = plateau && pd.id == "motion_blur" && matches!(x.effect.param("blur_enabled").map(|p| &p.value), Some(Bool(false)));
             let draw = |ui: &mut egui::Ui| {
                 field.show(ui, |ui, _| {
-                    super::effect_controls::values::show(app, ui, &super::effect_controls::values::ParamTarget::Transition { id, key }, pd, value);
+                    let target = super::effect_controls::values::ParamTarget::Transition { id, key, bound_center: iris };
+                    super::effect_controls::values::show(app, ui, &target, pd, value);
                 });
             };
-            if disabled || inactive {
+            if disabled || inactive || (iris && pd.id == "angle" && x.effect.f64_at("roundness", filmcraft_time::Tick::ZERO) >= 100.0) {
                 ui.add_enabled_ui(false, draw);
             } else {
                 draw(ui);
             }
-            if reset && let Err(error) = app.session.execute("sequence.setTransition", json!({"transition": id.0, "params": {(pd.id): pd.default.as_f64()}})) {
-                app.ui.status = error.to_string();
+            if reset {
+                let default = if pd.id == "center" { json!(center) } else { json!(pd.default.as_f64()) };
+                if let Err(error) = app.session.execute("sequence.setTransition", json!({"transition": id.0, "params": {(pd.id): default}})) {
+                    app.ui.status = error.to_string();
+                }
             }
             Divider::horizontal().show(ui);
         }

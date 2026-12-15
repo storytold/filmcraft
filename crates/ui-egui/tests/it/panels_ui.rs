@@ -565,6 +565,19 @@ fn info_shows_a_subclip_duration_at_its_media_rate() {
     assert_eq!(d.info_row("Duration"), Some(want), "Info reads the subclip's duration at the media's rate");
 }
 
+/// Info counts a drop-frame item's Duration drop-frame, as the Metadata panel's Media Duration does (#6419): 70 seconds
+/// at 29.97 is 2098 frames, `00;01;10;00` drop-frame and `00:01:09:28` non-drop.
+#[test]
+fn info_shows_a_drop_frame_items_duration_drop_frame() {
+    let mut d = Driver::demo();
+    d.ok("ui.menu.invoke", json!({"id":"window.panel.Info"}));
+    let item =
+        d.exec("file.newOfflineFile", json!({"fps": 29.97, "timecode": "00:00:00;00", "seconds": 70, "video": true, "audio": false}))["item"].as_u64().unwrap();
+    d.exec("project.select", json!({"items":[item]}));
+    d.frames(3);
+    assert_eq!(d.info_row("Duration").as_deref(), Some("00;01;10;00"));
+}
+
 /// The demo project with its first movie's video given a Dolby Vision configuration (an iPhone's
 /// 8.4) and that movie selected in the Project panel: the driver, and the label the configuration
 /// has in English.

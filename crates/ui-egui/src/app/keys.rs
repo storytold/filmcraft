@@ -95,6 +95,16 @@ impl FilmcraftApp {
         // `edit.clear` and delete the timeline clip. A transition shown in the panel is the exception: `edit.clear`
         // removes it, as it does from the Timeline, and Ripple Delete is consumed.
         if self.ui.focused == PanelKind::EffectControls && matches!(id, "edit.clear" | "edit.rippleDelete") {
+            // Holding Delete after removing keys must not also delete their effect.
+            if matches!(phase, FirePhase::Repeat) {
+                return true;
+            }
+            // Select All from a heading leaves focus outside the keyframe lane. Consume the
+            // press even if pruning drops every stale key, so it cannot remove the effect.
+            if !self.ui.keyframe_selection.is_empty() {
+                crate::panels::effect_controls::keys::delete_selection(self);
+                return true;
+            }
             // the clips the panel shows: the selected video clip and its linked audio clip
             let shown = crate::panels::effect_controls::selected_clips(self);
             let remove = match (&self.session.state.selected_effect, &self.session.state.selected_mask) {
