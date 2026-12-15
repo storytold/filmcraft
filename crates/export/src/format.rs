@@ -399,6 +399,7 @@ pub struct ExportSettings {
     /// An already-created primary output file. Internal callers use this to retain an exclusive
     /// reservation made while choosing an output name, rather than reopening that path later.
     /// MP4 video outputs require read and write access for fast-start finalization.
+    /// MOV accepts write-only handles, but reports a warning if it cannot verify chapter markers.
     #[serde(skip)]
     pub output_file: Option<Arc<std::fs::File>>,
 }

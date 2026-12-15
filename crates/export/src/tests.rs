@@ -290,6 +290,7 @@ fn mp4_and_mov_export_only_requested_chapters_inside_the_range() {
             path: path.clone(),
             multiplexer: Multiplexer::Mov,
             range: one_frame,
+            include_chapters: true,
             include_audio: false,
             ..Default::default()
         };
@@ -299,7 +300,48 @@ fn mp4_and_mov_export_only_requested_chapters_inside_the_range() {
         assert_eq!(movie.duration, 41, "{start}");
         assert_eq!(movie.read_chapters(bytes.as_slice()).unwrap().len(), usize::from(kept), "{start}");
         assert_eq!(report.warnings.iter().any(|w| w.starts_with("Chapter markers")), !kept, "{start}");
+        assert!(!report.warnings.iter().any(|w| w.contains("could not be verified")), "{start}");
     }
+
+    // A caller can reserve a MOV with a write-only handle. Keep the movie and report the failed check.
+    let mut project = Arc::unwrap_or_clone(project);
+    project.sequence_mut(seq).unwrap().markers = vec![chapter(1, 0, "Intro", MarkerKind::Chapter)];
+    let path = tmp("reserved-chapters.mov");
+    let settings = ExportSettings {
+        format: Format::Mjpeg,
+        output_file: Some(Arc::new(std::fs::File::create(&path).unwrap())),
+        path: path.clone(),
+        multiplexer: Multiplexer::Mov,
+        range: one_frame,
+        include_chapters: true,
+        include_audio: false,
+        ..Default::default()
+    };
+    let report = export(&Arc::new(project), seq, &settings, &sources, &Progress::default()).unwrap();
+    assert!(report.warnings.iter().any(|w| w.contains("could not be verified")));
+    let bytes = std::fs::read(path).unwrap();
+    let movie = filmcraft_isobmff::open(bytes.as_slice()).unwrap();
+    assert_eq!(movie.read_chapters(bytes.as_slice()).unwrap()[0].title, "Intro");
+}
+
+#[cfg(unix)]
+#[test]
+fn mov_without_chapters_can_overwrite_a_write_only_file() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let (project, seq, sources) = project();
+    let path = tmp("write-only.mov");
+    std::fs::File::create(&path).unwrap().set_permissions(std::fs::Permissions::from_mode(0o200)).unwrap();
+    let settings = ExportSettings {
+        format: Format::Mjpeg,
+        path: path.clone(),
+        range: Some(TimeRange::new(Tick::ZERO, FrameRate::FPS_24.tick_of(1))),
+        include_audio: false,
+        ..Default::default()
+    };
+    let report = export(&project, seq, &settings, &sources, &Progress::default()).unwrap();
+    assert!(report.bytes > 0);
+    std::fs::remove_file(path).unwrap();
 }
 
 /// ProRes 4444 / 4444 XQ export (#342): 4:4:4 frames under the `ap4h` / `ap4x` codes, and with

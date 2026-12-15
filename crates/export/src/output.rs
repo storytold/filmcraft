@@ -25,15 +25,23 @@ pub(crate) enum Out {
 
 impl Out {
     pub(crate) fn create(settings: &ExportSettings) -> Result<Out> {
+        Self::create_with_readback(settings, false)
+    }
+
+    pub(crate) fn create_with_readback(settings: &ExportSettings, read_back: bool) -> Result<Out> {
         if let Some(file) = &settings.output_file {
             let file = file.try_clone().map_err(|e| ExportError::Io(e.to_string()))?;
             return Ok(Out::File(std::io::BufWriter::new(file)));
         }
-        Out::create_path(settings, &settings.path)
+        Self::open_path(settings, &settings.path, read_back)
     }
 
     /// An output file at `path` (OP-Atom exports write several).
     pub(crate) fn create_path(settings: &ExportSettings, path: &str) -> Result<Out> {
+        Self::open_path(settings, path, false)
+    }
+
+    fn open_path(settings: &ExportSettings, path: &str, read_back: bool) -> Result<Out> {
         if settings.sink.is_some() {
             return Ok(Out::Mem(std::io::Cursor::new(Vec::new())));
         }
@@ -43,10 +51,13 @@ impl Out {
             let file = file.try_clone().map_err(|e| ExportError::Io(e.to_string()))?;
             return Ok(Out::File(std::io::BufWriter::new(file)));
         }
-        // Readable as well: MP4 faststart moves the movie header ahead of the media, and an MP4/MOV export reads
-        // the finished movie back to report chapter markers its writer dropped.
-        let f =
-            std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(true).open(path).map_err(|e| ExportError::Io(format!("{path}: {e}")))?;
+        let f = std::fs::OpenOptions::new()
+            .read(read_back)
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .open(path)
+            .map_err(|e| ExportError::Io(format!("{path}: {e}")))?;
         Ok(Out::File(std::io::BufWriter::new(f)))
     }
 

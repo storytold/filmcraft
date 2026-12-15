@@ -190,8 +190,8 @@ pub struct Exporter {
     first_pass: bool,
     /// For the report: the software encoder ran where a hardware one was asked for ([`software_fallback`]).
     warnings: Vec<String>,
-    /// The chapters handed to the MP4/MOV writer, which drops those starting at or after the final movie duration when it finishes.
-    chapters: Vec<Chapter>,
+    /// Chapters still to check against the final movie duration, unless an adjustment was already reported.
+    chapters_to_verify: Vec<Chapter>,
     /// Encoded video packets not written yet (the current [`INTERLEAVE`] group).
     queued: Vec<EncodedPacket>,
     /// Created after the first group was encoded (encoders may finalise their codec config then).
@@ -374,7 +374,7 @@ impl Exporter {
             measured,
             first_pass: two_pass,
             warnings,
-            chapters: Vec::new(),
+            chapters_to_verify: Vec::new(),
             queued: Vec::new(),
             mux: None,
             mxf: None,
@@ -532,7 +532,7 @@ impl Exporter {
     /// The writer keeps only chapters that start before the movie duration, which it knows once every track is written (the longest
     /// track, audio included). Read that duration back from the finished file and report chapters the writer left out.
     fn warn_if_writer_dropped_chapters(&mut self, file: &mut Out) {
-        if self.chapters.is_empty() || self.warnings.iter().any(|w| w == CHAPTERS_ADJUSTED) {
+        if self.chapters_to_verify.is_empty() {
             return;
         }
         let movie = filmcraft_isobmff::ReadSeekSource::new(&mut *file)
@@ -542,11 +542,12 @@ impl Exporter {
             Ok(movie) => movie,
             Err(e) => {
                 log::warn!("chapter markers not checked against the finished movie: {e}");
+                self.warnings.push("Chapter markers could not be verified in the exported movie".into());
                 return;
             }
         };
         // the writer's own rule (`Mp4Writer::finish`): `normalize_chapters` against the movie duration
-        if filmcraft_isobmff::chapters::normalize_chapters(&self.chapters, Some(movie.duration)) != self.chapters {
+        if filmcraft_isobmff::chapters::normalize_chapters(&self.chapters_to_verify, Some(movie.duration)) != self.chapters_to_verify {
             self.warnings.push(CHAPTERS_ADJUSTED.into());
         }
     }
@@ -586,15 +587,17 @@ impl Exporter {
             })?);
             return Ok(());
         }
-        let file = Out::create(&self.settings)?;
         let mut opts = WriterOptions::new(self.brand);
         opts.metadata = self.settings.metadata.udta();
         let chapters = self.chapters(opts.movie_timescale)?;
         opts.chapters = filmcraft_isobmff::chapters::normalize_chapters(&chapters, None);
         if opts.chapters != chapters {
             self.warnings.push(CHAPTERS_ADJUSTED.into());
+        } else {
+            self.chapters_to_verify = chapters;
         }
-        self.chapters = opts.chapters.clone();
+        // MP4 fast-start moves the header ahead of the media. MOV only needs reads for chapter verification.
+        let file = Out::create_with_readback(&self.settings, self.brand == Brand::Mp4 || !self.chapters_to_verify.is_empty())?;
         let mut mux = Mp4Writer::new(file, opts).map_err(|e| ExportError::Io(e.to_string()))?;
         let mut vcfg = TrackConfig::new(self.venc.sample_entry(), self.venc.timescale());
         vcfg.media_start = self.venc.media_start();
