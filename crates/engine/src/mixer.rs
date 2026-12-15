@@ -1446,7 +1446,7 @@ pub fn commands() -> Vec<CommandSpec> {
             label: "Audio Clip Mixer Automation Mode",
             menu: &[],
             shortcut: None,
-            params: r#"{"track":"A1"|id,"mode":"Off|Read|Latch|Touch|Write"}"#,
+            params: r#"{"strip|track":"A1"|id,"mode":"Off|Read|Latch|Touch|Write"}"#,
             enabled: has_seq,
             run: |s, p| {
                 let id = clip_track_p(s, p, "clipMixer.setMode")?;
@@ -1461,7 +1461,7 @@ pub fn commands() -> Vec<CommandSpec> {
             label: "Touch Clip Mixer Control",
             menu: &[],
             shortcut: None,
-            params: r#"{"track":"A1"|id,"lane":"volume|pan","value":f64,"time":ticks?}"#,
+            params: r#"{"strip|track":"A1"|id,"lane|param":"volume|pan","value":f64,"time":ticks?}"#,
             enabled: has_seq,
             run: |s, p| {
                 let id = clip_track_p(s, p, "clipMixer.touch")?;
@@ -1477,7 +1477,7 @@ pub fn commands() -> Vec<CommandSpec> {
             label: "Release Clip Mixer Control",
             menu: &[],
             shortcut: None,
-            params: r#"{"track":"A1"|id,"lane":"volume|pan","time":ticks?,"cancel":bool?}"#,
+            params: r#"{"strip|track":"A1"|id,"lane|param":"volume|pan","time":ticks?,"cancel":bool?}"#,
             enabled: has_seq,
             run: |s, p| {
                 let id = clip_track_p(s, p, "clipMixer.release")?;

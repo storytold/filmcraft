@@ -123,7 +123,7 @@ fn keys_a_shared_helper_reads_are_taken() {
         "mixer.clearLane",
         "mixer.writeAutomation",
     ];
-    let cases: [(&[&str], Value); 11] = [
+    let cases: [(&[&str], Value); 13] = [
         (&masks, json!({"time": 0, "merge": "drag-1", "begin": true})),
         (&keyframes, json!({"mask": 0, "merge": true, "begin": true})),
         (&["effects.setInterpolation"], json!({"time": 0})),
@@ -131,6 +131,8 @@ fn keys_a_shared_helper_reads_are_taken() {
         (&captions, json!({"captions": [1]})),
         (&layers, json!({"layer": 0})),
         (&strips, json!({"track": "A1"})),
+        (&["clipMixer.setMode", "clipMixer.touch", "clipMixer.release"], json!({"strip": "A1"})),
+        (&["clipMixer.touch", "clipMixer.release"], json!({"param": "pan"})),
         (&["multicam.switchAngle", "multicam.cut", "multicam.cutToCamera"], json!({"camera": 1, "pageRelative": true})),
         (&["sequence.removeTransition"], json!({"transition": 1})),
         (&["timeline.rateStretch"], json!({"deltaFrames": 2})),
