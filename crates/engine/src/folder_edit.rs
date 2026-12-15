@@ -113,7 +113,7 @@ fn rebased_history(history: &[crate::HistoryStep], saved: &Project, id: BinId, c
         // discard. Keep it intact so older unrelated edits can still be undone.
         let predates_parent = parent.is_some_and(|p| previous.root.find_bin(p).is_none()) && previous.root.find_bin(id).is_none();
         let rebased = if !predates_parent && scope::status(previous, saved).bins.contains(&id) {
-            Arc::new(scope::project_bin(previous, saved, id)?)
+            Arc::new(scope::project_bin(previous, saved, id, scope::Projection::History)?)
         } else {
             previous.clone()
         };
@@ -154,7 +154,7 @@ impl Session {
     pub(crate) fn save_bin(&mut self, p: &Value) -> Result<Value> {
         let folder = self.folder.as_mut().ok_or_else(|| EngineError::Other("Open a project folder first".into()))?;
         let id = bin_id(p, &folder.project, &self.project)?;
-        let partial = Arc::new(scope::project_bin(&folder.project, &self.project, id)?);
+        let partial = Arc::new(scope::project_bin(&folder.project, &self.project, id, scope::Projection::Save)?);
         let remaining = scope::status(&partial, &self.project).dirty();
         let mut view = folder.view.clone();
         view.open_sequences.retain(|id| partial.sequence(*id).is_some());
@@ -187,7 +187,17 @@ impl Session {
             folder.snapshot.while_current(|| Ok(())).map_err(io_error)?;
             return Ok(json!({"bin":id,"discarded":false,"folderRevision":folder.snapshot.revision()}));
         }
-        let next = Arc::new(scope::project_bin(&self.project, &folder.project, id)?);
+        let mut next = scope::project_bin(&self.project, &folder.project, id, scope::Projection::Discard)?;
+        // Journal exactly what we install. Only invalidate cached sources after
+        // the draft and history have both been accepted.
+        let mut refreshed = Vec::new();
+        for (item, read) in self.newer_reads(&next, |_| true) {
+            if let Some(media) = next.item_mut(item).and_then(|i| i.as_media_mut()) {
+                media.last_read = Some(read);
+                refreshed.push(item);
+            }
+        }
+        let next = Arc::new(next);
         let remaining = scope::status(&folder.project, &next).dirty();
         let rev = folder.snapshot.revision().to_owned();
         // Validate this revision before interpreting an old undo step against it.
@@ -207,7 +217,9 @@ impl Session {
         self.history.redo = redo;
         self.history.merge_key = None;
         self.note_transcript_changes(&old);
-        self.take_latest_reads();
+        for item in refreshed {
+            self.media.drop_sources(item, crate::OfflineChange::Keep);
+        }
         self.fix_media_after_history_change(None, &old);
         self.fix_state();
         self.bump();

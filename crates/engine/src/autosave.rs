@@ -730,10 +730,36 @@ pub fn scan_candidates(data_dir: &Path, skip: Option<&Path>) -> Vec<RecoveryCand
 const CHECKPOINT: &[u8] = b"FilmCraft checkpoint 1\n";
 
 #[cfg(not(target_arch = "wasm32"))]
-fn publish_pointer(path: &Path, pointer: &[u8], confirm: impl FnOnce() -> io::Result<()>) -> io::Result<()> {
+fn publish_pointer(path: &Path, pointer: &[u8], decision: bool, confirm: impl FnOnce() -> io::Result<()>) -> io::Result<()> {
+    // A failed bin decision leaves the original edit live. Preserve its
+    // pointer now, even if the process exits before the next journal retry.
+    let previous = if decision {
+        match filmcraft_media::reader::read_regular_file_bounded(path, filmcraft_format::MAX_PROJECT_BYTES) {
+            Ok(bytes) => Some(bytes),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+            Err(e) => return Err(e),
+        }
+    } else {
+        None
+    };
     filmcraft_format::atomic_write_no_follow(path, pointer)?;
-    // A rename alone cannot authorize deleting the last recoverable generation.
-    confirm()
+    let Err(error) = confirm() else { return Ok(()) };
+    if decision {
+        let rollback = match previous {
+            Some(bytes) => filmcraft_format::atomic_write_no_follow(path, &bytes),
+            None => fs::remove_file(path),
+        };
+        #[cfg(unix)]
+        let rollback = rollback.and_then(|_| {
+            let dir = path.parent().ok_or_else(|| io::Error::other("missing recovery directory"))?;
+            File::open(dir)?.sync_all()
+        });
+        if let Err(rollback) = rollback {
+            return Err(io::Error::other(format!("{error}. Could not confirm restoration of the recovery draft: {rollback}")));
+        }
+    }
+    // Failure keeps both generations in the store until the next successful write.
+    Err(error)
 }
 
 #[cfg(all(test, unix))]
@@ -746,7 +772,7 @@ fn failed_pointer_sync_keeps_both_checkpoint_generations() {
     let write = |name: &str, confirm: fn() -> io::Result<()>| {
         // Starting a new store forces a new file, just like compaction.
         CheckpointStore::new(dir)
-            .write(&Arc::new(filmcraft_project::Project::new(name)), |checkpoint| publish_pointer(&path, &serde_json::to_vec(checkpoint)?, confirm))
+            .write(&Arc::new(filmcraft_project::Project::new(name)), |checkpoint| publish_pointer(&path, &serde_json::to_vec(checkpoint)?, false, confirm))
     };
     let read = || serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
     write("Previous", || Ok(())).unwrap();
@@ -1289,7 +1315,7 @@ impl Worker {
                 let written = store.write(&s.project, |checkpoint| {
                     let mut pointer = CHECKPOINT.to_vec();
                     serde_json::to_writer(&mut pointer, checkpoint)?;
-                    publish_pointer(&path, &pointer, || {
+                    publish_pointer(&path, &pointer, decision, || {
                         #[cfg(test)]
                         if std::mem::take(&mut self.fail_next_pointer_sync) {
                             return Err(io::Error::other("injected pointer sync failure"));
@@ -1317,7 +1343,7 @@ impl Worker {
                 if !decision {
                     return Err(e);
                 }
-                self.error(format!("Bin decision saved, but recovery details were not updated: {e}"));
+                self.error(format!("Recovery draft written, but recovery details were not updated: {e}"));
             }
             Ok(bytes)
         });

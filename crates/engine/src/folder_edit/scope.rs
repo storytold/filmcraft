@@ -118,12 +118,21 @@ pub(super) fn saved_parent(saved: &Project, id: BinId) -> Option<BinId> {
     Index::new(&saved.root).bins.get(&id).and_then(|(_, parent)| *parent)
 }
 
-pub(super) fn project_bin(target: &Project, from: &Project, id: BinId) -> Result<Project> {
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Projection {
+    Save,
+    Discard,
+    History,
+}
+
+pub(super) fn project_bin(target: &Project, from: &Project, id: BinId, mode: Projection) -> Result<Project> {
     let old = Index::new(&target.root);
     let new = Index::new(&from.root);
     let dest = old.bins.get(&id).copied();
     let src = new.bins.get(&id).copied();
-    if dest.is_some() && src.is_some() && dest.map(|b| b.1) != src.map(|b| b.1) {
+    // History replaces the bin in place, preserving the parent at that undo
+    // step. Only a live decision needs both sides to agree on placement.
+    if mode != Projection::History && dest.is_some() && src.is_some() && dest.map(|b| b.1) != src.map(|b| b.1) {
         return Err(conflict("the bin was moved between parents"));
     }
     let dst_bin = dest.map(|b| b.0);
@@ -141,6 +150,9 @@ pub(super) fn project_bin(target: &Project, from: &Project, id: BinId) -> Result
     let old_children = dst_bin.into_iter().flat_map(members).filter(|m| matches!(m, Member::Bin(_))).collect::<BTreeSet<_>>();
     let new_children = src_bin.into_iter().flat_map(members).filter(|m| matches!(m, Member::Bin(_))).collect::<BTreeSet<_>>();
     for child in old_children.difference(&new_children) {
+        if mode == Projection::Discard {
+            return Err(conflict("discard the pending child bin first"));
+        }
         if let Member::Bin(k) = child
             && (new.bins.contains_key(k) || old.bins.get(k).is_some_and(|(b, _)| !b.children.is_empty()))
         {

@@ -263,9 +263,12 @@ fn failed_discard_pointer_sync_republishes_the_original_on_flush() {
     s.sync_persistence();
     let worker = s.persistence.as_ref().unwrap();
     assert_eq!(worker.flush().unwrap(), Some(s.revision));
+    let pointer = worker.session_dir.join("snapshot.fcproj");
+    let before = fs::read(&pointer).unwrap();
     worker.fail_next_pointer_sync();
     let err = s.execute("project.discardBin", json!({"bin":f.selects})).unwrap_err();
     assert!(err.to_string().contains("injected pointer sync failure"), "{err}");
+    assert_eq!(fs::read(pointer).unwrap(), before, "crash before the next flush");
     let worker = s.persistence.take().unwrap();
     assert_eq!(worker.flush().unwrap(), Some(s.revision));
     worker.simulate_crash();
@@ -304,4 +307,101 @@ fn discard_nested_bin_preserves_history_before_parent_creation() {
     }
     assert_eq!(frame(&s.project, f.cut), 24);
     assert_eq!(s.project.root.find_bin(child).unwrap().name, "Child");
+}
+
+#[test]
+fn discard_rename_after_saved_move_preserves_the_move_in_history() {
+    let dir = tempfile::tempdir().unwrap();
+    let f = Fixture::new(dir.path());
+    let mut s = f.open();
+    let root = s.project.root.id;
+    s.execute("project.moveToBin", json!({"items":[f.selects],"bin":root})).unwrap();
+    assert!(s.execute("project.discardBin", json!({"bin":f.selects})).is_err());
+    s.execute("file.save", json!({})).unwrap();
+    s.execute("project.renameBin", json!({"bin":f.selects,"name":"Unwanted"})).unwrap();
+    s.execute("project.discardBin", json!({"bin":f.selects})).unwrap();
+    assert!(!s.is_dirty());
+    for (cmd, parent) in [("edit.undo", f.cuts), ("edit.redo", root)] {
+        s.execute(cmd, json!({})).unwrap();
+        assert_eq!(scope::saved_parent(&s.project, f.selects), Some(parent));
+        assert_eq!(s.project.root.find_bin(f.selects).unwrap().name, "Selects");
+    }
+}
+
+#[test]
+fn discard_parent_does_not_remove_a_new_empty_child() {
+    let dir = tempfile::tempdir().unwrap();
+    let f = Fixture::new(dir.path());
+    let mut s = f.open();
+    let child = s.edit("Create child", |p, _| Ok(p.add_bin("Child", Some(f.cuts)))).unwrap();
+    s.execute("project.renameBin", json!({"bin":child,"name":"Interviews"})).unwrap();
+    let before = s.project.clone();
+    let undo = s.history.undo.len();
+    assert!(s.execute("project.discardBin", json!({"bin":f.cuts})).is_err());
+    assert_eq!(s.project, before);
+    assert_eq!(s.history.undo.len(), undo);
+    s.execute("project.discardBin", json!({"bin":child})).unwrap();
+    assert!(s.project.root.find_bin(child).is_none());
+    s.execute("project.renameBin", json!({"bin":f.cuts,"name":"Other"})).unwrap();
+    s.execute("project.discardBin", json!({"bin":f.cuts})).unwrap();
+    assert!(!s.is_dirty());
+}
+
+#[test]
+fn discard_keeps_refreshed_media_in_the_draft_and_dirty_status() {
+    let dir = tempfile::tempdir().unwrap();
+    let f = Fixture::new(dir.path());
+    let mut s = f.open();
+    let wav = dir.path().join("tone.wav");
+    fs::write(&wav, filmcraft_media::wav::write_wav16(&[0.1; 4800], 2, 48000)).unwrap();
+    let imported = s.execute("file.import", json!({"paths":[wav]})).unwrap();
+    let id = ItemId(imported["items"][0].as_u64().unwrap());
+    s.execute("project.moveToBin", json!({"items":[id],"bin":f.cuts})).unwrap();
+    s.execute("file.save", json!({})).unwrap();
+    drop(s);
+    let mut s = f.open();
+    let profile = dir.path().join("profile");
+    s.start_autosave(crate::autosave::AutosaveConfig::new(&profile)).unwrap();
+    s.execute("media.refreshChanged", json!({})).unwrap();
+    fs::write(&wav, filmcraft_media::wav::write_wav16(&[0.2; 9600], 2, 48000)).unwrap();
+    assert_eq!(s.execute("media.refreshChanged", json!({})).unwrap()["refreshed"], json!([id]));
+    let record = |p: &Project| p.item(id).unwrap().as_media().unwrap().last_read.clone().unwrap();
+    let updated = record(&s.project);
+    s.execute("project.renameBin", json!({"bin":f.cuts,"name":"Other"})).unwrap();
+    s.execute("project.discardBin", json!({"bin":f.cuts})).unwrap();
+    assert_eq!(record(&s.project), updated);
+    assert_eq!(status(&mut s)["dirtyBins"], json!([f.cuts]));
+    assert!(s.is_dirty());
+    s.persistence.take().unwrap().simulate_crash();
+    let mut recovered = Session::default();
+    recovered.start_autosave(crate::autosave::AutosaveConfig::new(&profile)).unwrap();
+    recovered.execute("file.recover", json!({})).unwrap();
+    assert_eq!(record(&recovered.project), updated);
+    assert_eq!(recovered.project.root.find_bin(f.cuts).unwrap().name, "Cuts");
+    recovered.shutdown();
+}
+
+#[test]
+fn recovery_warning_does_not_claim_a_rejected_bin_save_succeeded() {
+    let dir = tempfile::tempdir().unwrap();
+    let f = Fixture::new(dir.path());
+    let mut s = f.open();
+    let mut other = f.open();
+    trim(&mut other, f.cut, 7);
+    other.execute("file.save", json!({})).unwrap();
+    let mut cfg = crate::autosave::AutosaveConfig::new(dir.path().join("profile"));
+    cfg.journal_debounce = std::time::Duration::from_secs(60);
+    s.start_autosave(cfg).unwrap();
+    f.edit_both(&mut s);
+    let meta = s.persistence.as_ref().unwrap().session_dir.join("session.json");
+    if meta.exists() {
+        fs::remove_file(&meta).unwrap();
+    }
+    fs::create_dir(&meta).unwrap();
+    assert!(s.save_bin(&json!({"bin":f.cuts})).is_err());
+    let events = s.persistence.as_mut().unwrap().drain_events();
+    assert!(events.iter().any(|event| matches!(event,crate::autosave::WorkerEvent::Error(e) if e.starts_with("Recovery draft written"))));
+    assert_eq!(frame(&f.open().project, f.cut), 7);
+    fs::remove_dir(meta).unwrap();
+    s.shutdown();
 }
