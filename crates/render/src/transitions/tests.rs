@@ -511,6 +511,25 @@ fn changed(def: &filmcraft_project::ParamDef) -> Option<ParamValue> {
 }
 
 #[test]
+fn saved_burn_alpha_without_its_colour_keeps_the_old_orange() {
+    // #6369: new Burn Alphas start black; one stored without `burn_color` burns as it did before
+    let (a, b) = (frame_a(), frame_b());
+    let fresh = filmcraft_project::find_effect("burn_alpha").unwrap().instance();
+    let mut saved = fresh.clone();
+    saved.params.remove("burn_color");
+    let mut orange = fresh.clone();
+    orange.params.get_mut("burn_color").unwrap().value = ParamValue::Color([1.0, 0.45, 0.1, 1.0]);
+    for p in [0.35, 0.5, 0.65] {
+        let s = apply(&saved, &a, &b, p);
+        assert!(mean_abs(&s, &apply(&orange, &a, &b, p)) < 1e-6, "saved Burn Alpha at {p} doesn't burn orange");
+    }
+    assert!(
+        [0.35, 0.5, 0.65].iter().any(|&p| mean_abs(&apply(&fresh, &a, &b, p), &apply(&orange, &a, &b, p)) > 1e-4),
+        "a new Burn Alpha should not burn orange"
+    );
+}
+
+#[test]
 fn every_parameter_changes_the_picture() {
     let (a, b) = (frame_a(), frame_b());
     let mut failures = Vec::new();
