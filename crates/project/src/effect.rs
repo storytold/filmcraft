@@ -272,6 +272,11 @@ impl EffectInstance {
             // Camera Blur and Edge Feather started at 0 before #6374; a saved instance without the field keeps that
             ("camera_blur", "percent") => &ParamValue::Float(0.0),
             ("edge_feather", "amount") => &ParamValue::Float(0.0),
+            // Lighting Effects lights started at Major Radius 20, Angle 0° and Intensity 20, and the
+            // surface at Material 0, before #6370; an instance without the field keeps that
+            ("lighting_effects", "material") => &ParamValue::Float(0.0),
+            ("lighting_effects", id) if LIGHT_IDS.iter().any(|l| l[3] == id || l[6] == id) => &ParamValue::Float(20.0),
+            ("lighting_effects", id) if LIGHT_IDS.iter().any(|l| l[5] == id) => &ParamValue::Float(0.0),
             // Highpass and Lowpass started at 80 Hz and 8 kHz before #6406; a saved instance or preset without the cutoff keeps that
             ("highpass", "cutoff") => &ParamValue::Float(80.0),
             ("lowpass", "cutoff") => &ParamValue::Float(8000.0),
@@ -1095,6 +1100,22 @@ pub fn intrinsic_audio() -> Vec<EffectInstance> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #6370: new Lighting Effects lights start at the reference's size, angle and intensity, but an
+    /// instance that lacks those fields (a hand-written project or preset) keeps the earlier values.
+    #[test]
+    fn lighting_effects_without_the_fields_keep_the_earlier_lights() {
+        let t = filmcraft_time::Tick::ZERO;
+        let fresh = find_effect("lighting_effects").unwrap().instance();
+        let mut sparse = fresh.clone();
+        for id in ["l1_major", "l2_intensity", "l3_angle", "material"] {
+            sparse.params.remove(id);
+        }
+        for (id, old) in [("l1_major", 20.0), ("l2_intensity", 20.0), ("l3_angle", 0.0), ("material", 0.0)] {
+            assert_ne!(fresh.f64_at(id, t), old, "{id}: a new instance starts elsewhere");
+            assert_eq!(sparse.f64_at(id, t), old, "{id}: a missing field keeps the earlier value");
+        }
+    }
 
     /// #6406: new Highpass and Lowpass instances start at the reference cutoff, while an instance
     /// or preset saved without its cutoff keeps the cutoff it had before.
