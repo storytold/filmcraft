@@ -61,11 +61,8 @@ impl NamedKeys {
     pub fn is_none(self) -> bool {
         self.0 == 0
     }
-    /// The keys the parameter doc of a command declares as ids (`"clips":[id]`, `"item":id`). In a
-    /// key slot like `"clips|clip":[id]` only the first name counts: the others are spellings the
-    /// handler also reads, so naming them does not change which keys name targets.
+    /// The keys the parameter doc of a command declares as ids (`"clips":[id]`, `"item":id`).
     fn from_doc(doc: &str) -> NamedKeys {
-        let doc = first_names(doc);
         let has = |k: &str| doc.contains(k);
         let mut bits = 0;
         for (bit, doc_form) in [(1, "\"clips\":[id]"), (2, "\"clip\":id"), (4, "\"items\":[id]"), (8, "\"item\":id")] {
@@ -75,25 +72,6 @@ impl NamedKeys {
         }
         NamedKeys(bits)
     }
-}
-
-/// `doc` with each key slot `"a|b":` cut to its first name, `"a":`. A quoted text not followed by
-/// `:` (a value such as `"in|out"`) is kept as it is.
-fn first_names(doc: &str) -> String {
-    let mut out = String::with_capacity(doc.len());
-    let mut rest = doc;
-    while let Some(open) = rest.find('"') {
-        out.push_str(&rest[..=open]);
-        rest = &rest[open + 1..];
-        let Some(close) = rest.find('"') else { break };
-        let (name, after) = (&rest[..close], &rest[close + 1..]);
-        let slot = after.starts_with(':') || after.starts_with("?:");
-        out.push_str(if slot { name.split('|').next().unwrap_or(name) } else { name });
-        out.push('"');
-        rest = after;
-    }
-    out.push_str(rest);
-    out
 }
 
 /// Commands whose parameter doc names a target key that their `run` does not read: they act on
@@ -2271,7 +2249,7 @@ fn build() -> Vec<CommandSpec> {
             "Media…",
             ["File", "Export"],
             None,
-            r#"{"path":str,"preset":str?,"settings":ExportSettings?,"format":"h264|hevc|prores|dnxhr|apv|mjpeg|mxf-op1a|mxf-opatom|png|tiff|bmp|jpg|tga|dpx|exr|gif|wav|aiff|aac|mp3|flac"?,"audioCodec":"auto|aac|pcm|flac"?,"flacLevel":0..8=5,"width":u32?,"height":u32?,"fps":f64?,"bitrateKbps":u32?,"bitrateMode":"cbr|vbr1Pass|vbr2Pass|crf|cqp"?,"crf":0..51=23,"qp":0..51?,"multipass":bool?,"spatialAq":bool?,"lookahead":u32?,"hardwareEncoding":"off|auto"?,"scale":f32=1,"audio":bool=true,"quality":0..100,"burnCaptions":bool=false,"alpha":bool=false,"exrCompression":"none|rle|zips|zip"?,"captionSidecar":"srt|vtt"?,"loudnessLufs":f64?,"proresProfile":"proxy|lt|standard|hq|4444|4444xq"?,"dnxProfile":"lb|sq|hq|hqx"?,"apvProfile":"422-10|422-12|444-10|444-12|4444-10|4444-12|400-10"?,"h264Profile":"baseline|main|high|high10"?,"h264IntraOnly":bool=false,"mxfVideoCodec":"dnxhr|proRes|h264"?,"gpuRendering":"off|auto"?,"maxThreads":u32?,"maxBitrateKbps":u32?,"keyframeDistance":u32?,"sdr":bool?,"sequence":id?,"range":"entire|inOut|workArea|custom"?,"startSeconds|startFrame|startTime|startTimecode":f64?,"endSeconds|endFrame|endTime|endTimecode":f64?,"wait":bool=false}"#,
+            r#"{"path":str,"preset":str?,"settings":ExportSettings?,"format":"h264|hevc|prores|dnxhr|apv|mjpeg|mxf-op1a|mxf-opatom|png|tiff|bmp|jpg|tga|dpx|exr|gif|wav|aiff|aac|mp3|flac"?,"audioCodec":"auto|aac|pcm|flac"?,"flacLevel":0..8=5,"width":u32?,"height":u32?,"fps":f64?,"bitrateKbps":u32?,"bitrateMode":"cbr|vbr1Pass|vbr2Pass|crf|cqp"?,"crf":0..51=23,"qp":0..51?,"multipass":bool?,"spatialAq":bool?,"lookahead":u32?,"hardwareEncoding":"off|auto"?,"scale":f32=1,"audio":bool=true,"quality":0..100,"burnCaptions":bool=false,"alpha":bool=false,"exrCompression":"none|rle|zips|zip"?,"captionSidecar":"srt|vtt"?,"loudnessLufs":f64?,"proresProfile":"proxy|lt|standard|hq|4444|4444xq"?,"dnxProfile":"lb|sq|hq|hqx"?,"apvProfile":"422-10|422-12|444-10|444-12|4444-10|4444-12|400-10"?,"h264Profile":"baseline|main|high|high10"?,"h264IntraOnly":bool=false,"mxfVideoCodec":"dnxhr|proRes|h264"?,"gpuRendering":"off|auto"?,"maxThreads":u32?,"maxBitrateKbps":u32?,"keyframeDistance":u32?,"sdr":bool?,"sequence":id?,"range":"entire|inOut|workArea|custom"?,"startSeconds":f64?|"startFrame":i64?|"startTime":ticks?|"startTimecode":str?,"endSeconds":f64?|"endFrame":i64?|"endTime":ticks?|"endTimecode":str?,"wait":bool=false}"#,
             has_seq,
             crate::export_tools::export_media
         ),
@@ -2606,7 +2584,7 @@ fn build() -> Vec<CommandSpec> {
             "Speed/Duration…",
             ["Clip"],
             Some("Cmd+R"),
-            r#"{"clips|clip":[id]?,"speed":percent=100,"reverse":bool,"ripple":bool,"maintainPitch":bool? (Maintain Audio Pitch; unchanged when left out),"interpolation":"frameSampling|frameBlending|opticalFlow"?}"#,
+            r#"{"clips":[id]?|"clip":id?,"speed":percent=100,"reverse":bool,"ripple":bool,"maintainPitch":bool? (Maintain Audio Pitch; unchanged when left out),"interpolation":"frameSampling|frameBlending|opticalFlow"?}"#,
             has_selection,
             |s, p| {
                 let speed = f64_p(p, "speed").unwrap_or(100.0) / 100.0;
@@ -2663,7 +2641,7 @@ fn build() -> Vec<CommandSpec> {
         ),
         // Each clip flips on its own, as in Premiere (#484): with one enabled and one disabled clip
         // selected, Enable swaps them rather than first making both the same.
-        cmd!("clip.enable", "Enable", ["Clip"], Some("Shift+E"), r#"{"clips|clip":[id]?}"#, has_selection, |s, p| {
+        cmd!("clip.enable", "Enable", ["Clip"], Some("Shift+E"), r#"{"clips":[id]?|"clip":id?}"#, has_selection, |s, p| {
             // An Alt selection is already exact (#3031); explicit targets keep the linked behavior.
             let mut sel = if p.get("clips").is_some() || p.get("clip").is_some() { with_links(s, &clips_p(s, p)) } else { s.state.selection.clone() };
             // a clip named twice must still flip once
@@ -2679,7 +2657,7 @@ fn build() -> Vec<CommandSpec> {
             })?;
             Ok(Value::Null)
         }),
-        cmd!("clip.link", "Link", ["Clip"], Some("Cmd+L"), r#"{"clips|clip":[id]?}"#, has_selection, |s, p| {
+        cmd!("clip.link", "Link", ["Clip"], Some("Cmd+L"), r#"{"clips":[id]?|"clip":id?}"#, has_selection, |s, p| {
             let sel = clips_p(s, p);
             // Unlink when any selected clip is linked, as the menus say (#1103)
             let linked = link_unlinks(s, &sel);
@@ -2817,14 +2795,14 @@ fn build() -> Vec<CommandSpec> {
             "Add Frame Hold",
             ["Clip", "Video Options"],
             None,
-            r#"{"clips|clip":[id]?,"time|frame|seconds|timecode":ticks?}"#,
+            r#"{"clips":[id]?|"clip":id?,"time":ticks?|"frame":i64?|"seconds":f64?|"timecode":str?}"#,
             has_seq,
             |s, p| { crate::clip_ops::add_frame_hold(s, p) }
         ),
         cmd!("clip.nest", "Nest…", ["Clip"], None, r#"{"name":str?}"#, has_selection, |s, p| nest(s, p)),
         // Reveal in Project (clip context menu) and Reveal Sequence in Project (Timeline tab menu):
         // select the item in the Project panel and show it there
-        cmd!("clip.revealInProject", "Reveal in Project", [], None, r#"{"clip|clips":id?}"#, has_seq, |s, p| {
+        cmd!("clip.revealInProject", "Reveal in Project", [], None, r#"{"clip":id?|"clips":[id]?}"#, has_seq, |s, p| {
             let seq = s.active_sequence().ok_or(EngineError::NoSequence)?;
             let t = s.playhead();
             let tg = s.targeting().targeted;
@@ -2886,7 +2864,7 @@ fn build() -> Vec<CommandSpec> {
             s.state.open_sequences.insert(to, tab);
             Ok(json!({"index": to}))
         }),
-        cmd!("sequence.addEdit", "Add Edit", ["Sequence"], Some("Cmd+K"), r#"{"time|frame|seconds|timecode":ticks?}"#, has_seq, |s, p| {
+        cmd!("sequence.addEdit", "Add Edit", ["Sequence"], Some("Cmd+K"), r#"{"time":ticks?|"frame":i64?|"seconds":f64?|"timecode":str?}"#, has_seq, |s, p| {
             // a time between frames cuts on the nearest frame, as the playhead (always on one) does
             let t = s.sequence_rate().snap_nearest(time_p(s, p, "").unwrap_or(s.playhead()));
             // Like Premiere: selected clips under the playhead are cut, and only they (#164);
@@ -2907,7 +2885,7 @@ fn build() -> Vec<CommandSpec> {
             "Add Edit to All Tracks",
             ["Sequence"],
             Some("Cmd+Shift+K"),
-            r#"{"time|frame|seconds|timecode":ticks?}"#,
+            r#"{"time":ticks?|"frame":i64?|"seconds":f64?|"timecode":str?}"#,
             has_seq,
             |s, p| {
                 // a time between frames cuts on the nearest frame, as in sequence.addEdit
@@ -2986,21 +2964,29 @@ fn build() -> Vec<CommandSpec> {
             }
             remove_transitions(s, &ids, "Clear Transition")
         }),
-        cmd!("sequence.closeGap", "Close Gap", ["Sequence"], None, r#"{"track":"V1"|id?,"time|frame|seconds|timecode":ticks?}"#, has_seq, |s, p| {
-            // Shortcuts and menus have no parameters. That form closes the selected gap (#1135),
-            // or with none selected every gap between In and Out, as Premiere's Sequence ▸ Close
-            // Gap does (#1986); explicit requests keep their existing track/time validation.
-            if p.as_object().is_some_and(|p| p.is_empty()) {
-                return match s.state.gap_selection {
-                    Some(gap) => ripple_delete_gap(s, gap).map(|_| Value::Null),
-                    None => close_sequence_gaps(s),
-                };
+        cmd!(
+            "sequence.closeGap",
+            "Close Gap",
+            ["Sequence"],
+            None,
+            r#"{"track":"V1"|id?,"time":ticks?|"frame":i64?|"seconds":f64?|"timecode":str?}"#,
+            has_seq,
+            |s, p| {
+                // Shortcuts and menus have no parameters. That form closes the selected gap (#1135),
+                // or with none selected every gap between In and Out, as Premiere's Sequence ▸ Close
+                // Gap does (#1986); explicit requests keep their existing track/time validation.
+                if p.as_object().is_some_and(|p| p.is_empty()) {
+                    return match s.state.gap_selection {
+                        Some(gap) => ripple_delete_gap(s, gap).map(|_| Value::Null),
+                        None => close_sequence_gaps(s),
+                    };
+                }
+                let tr = track_p(s, p, "track", "sequence.closeGap")?.ok_or_else(|| bad("sequence.closeGap", "need `track`"))?;
+                let t = time_p(s, p, "").unwrap_or(s.playhead());
+                close_gap(s, tr, t)?;
+                Ok(Value::Null)
             }
-            let tr = track_p(s, p, "track", "sequence.closeGap")?.ok_or_else(|| bad("sequence.closeGap", "need `track`"))?;
-            let t = time_p(s, p, "").unwrap_or(s.playhead());
-            close_gap(s, tr, t)?;
-            Ok(Value::Null)
-        }),
+        ),
         cmd!("sequence.snap", "Snap in Timeline", ["Sequence"], Some("S"), r#"{"on":bool?}"#, always, |s, p| {
             s.state.snapping = bool_p(p, "on").unwrap_or(!s.state.snapping);
             Ok(json!({"snapping": s.state.snapping}))
@@ -3321,7 +3307,7 @@ fn build() -> Vec<CommandSpec> {
             "Add Marker",
             ["Markers"],
             Some("M"),
-            r#"{"target":"program|source","time|frame|seconds|timecode":ticks?,"name":str?,"comment":str?,"color":label_or_hex?,"author":str?,"durationFrames":i64?}"#,
+            r#"{"target":"program|source","time":ticks?|"frame":i64?|"seconds":f64?|"timecode":str? (on the program; a Source monitor marker takes only `time`),"name":str?,"comment":str?,"color":label_or_hex?,"author":str?,"durationFrames":i64?}"#,
             always,
             |s, p| {
                 if let Some(v) = crate::source_monitor::route(s, "markers.add", p)? {
@@ -3534,7 +3520,7 @@ fn build() -> Vec<CommandSpec> {
             "Place Clip",
             [],
             None,
-            r#"{"item":id|"items":[id] (back to back, one undo step),"track":"V1"|id|"A1" (sound only)|"new" (a video track after the last)?,"audioTrack":"A1"|id|"new"?,"time|timecode":ticks|"frame":i64|"seconds":f64,"insert":bool,"sourceIn":ticks|{"frame"|"seconds"|"timecode"}?,"duration":ticks|{"frame"|"seconds"|"timecode"}?,"video":bool=true,"audio":bool=true,"matchSequence":bool=false (an empty sequence first takes the clip's frame size and rate)}"#,
+            r#"{"item":id|"items":[id] (back to back, one undo step),"track":"V1"|id|"A1" (sound only)|"new" (a video track after the last)?,"audioTrack":"A1"|id|"new"?,"time":ticks|"timecode":str|"frame":i64|"seconds":f64,"insert":bool,"sourceIn":ticks|{"frame"|"seconds"|"timecode"}?,"duration":ticks|{"frame"|"seconds"|"timecode"}?,"video":bool=true,"audio":bool=true,"matchSequence":bool=false (an empty sequence first takes the clip's frame size and rate)}"#,
             has_seq,
             |s, p| {
                 let first = item_p(p, "item").or_else(|| p.get("items").and_then(Value::as_array).and_then(|a| a.first()).and_then(Value::as_u64).map(ItemId));
@@ -3598,7 +3584,7 @@ fn build() -> Vec<CommandSpec> {
             }
             Ok(json!({"selection": s.state.selection.iter().map(|c| c.0).collect::<Vec<_>>()}))
         }),
-        cmd!("timeline.selectGap", "Select Gap", [], None, r#"{"track":"V1"|id,"time|timecode":ticks|"frame":n|"seconds":f}"#, has_seq, select_gap),
+        cmd!("timeline.selectGap", "Select Gap", [], None, r#"{"track":"V1"|id,"time":ticks|"timecode":str|"frame":n|"seconds":f}"#, has_seq, select_gap),
         cmd!(
             "timeline.move",
             "Move Clips",
@@ -3823,7 +3809,7 @@ fn build() -> Vec<CommandSpec> {
                 Ok(json!({"speed": sp}))
             }
         ),
-        cmd!("timeline.razor", "Razor", [], None, r#"{"time|frame|seconds|timecode":ticks,"track":"V1"|id?,"clip":id?}"#, has_seq, |s, p| {
+        cmd!("timeline.razor", "Razor", [], None, r#"{"time":ticks|"frame":i64|"seconds":f64|"timecode":str,"track":"V1"|id?,"clip":id?}"#, has_seq, |s, p| {
             let t = time_p(s, p, "").unwrap_or(s.playhead());
             let tr = track_p(s, p, "track", "timeline.razor")?;
             let clip = clip_p(p, "clip");
@@ -4029,7 +4015,7 @@ fn build() -> Vec<CommandSpec> {
             "Set Effect Parameter",
             [],
             None,
-            r##"{"clip":id,"effect":"motion"|index,"param":str,"mask":n?,"value":num|[x,y]|"#rrggbb"|bool|path|"option name" (a choice takes its index or its name),"time|frame|seconds|timecode":ticks? (where the keyframe goes when the parameter is animated, kept there even outside the clip; default: the playhead, pinned to the clip; a parameter that is not animated gets a new static value whatever the time),"keyframe":bool? (true: write a keyframe at `time` and animate the parameter),"interp":"linear|bezier|autoBezier|continuousBezier|hold|easeIn|easeOut"? (new keys only),"merge":bool|key?,"begin":bool?}"##,
+            r##"{"clip":id,"effect":"motion"|index,"param":str,"mask":n?,"value":num|[x,y]|"#rrggbb"|bool|path|"option name" (a choice takes its index or its name),"time":ticks?|"frame":i64?|"seconds":f64?|"timecode":str? (where the keyframe goes when the parameter is animated, kept there even outside the clip; default: the playhead, pinned to the clip; a parameter that is not animated gets a new static value whatever the time),"keyframe":bool? (true: write a keyframe at `time` and animate the parameter),"interp":"linear|bezier|autoBezier|continuousBezier|hold|easeIn|easeOut"? (new keys only),"merge":bool|key?,"begin":bool?}"##,
             has_seq,
             |s, p| {
                 let c = clip_p(p, "clip").ok_or_else(|| bad("effects.setParam", "need `clip`"))?;
@@ -4297,7 +4283,7 @@ fn build() -> Vec<CommandSpec> {
             "Add/Remove Keyframe",
             [],
             None,
-            r#"{"clip":id,"effect":str|index,"param":str,"mask":n?,"time|frame|seconds|timecode":ticks?,"value":any?,"interp":"linear|bezier|autoBezier|continuousBezier|hold|easeIn|easeOut"?,"merge":bool?,"begin":bool?}"#,
+            r#"{"clip":id,"effect":str|index,"param":str,"mask":n?,"time":ticks?|"frame":i64?|"seconds":f64?|"timecode":str?,"value":any?,"interp":"linear|bezier|autoBezier|continuousBezier|hold|easeIn|easeOut"?,"merge":bool?,"begin":bool?}"#,
             has_seq,
             |s, p| { keyframe_op(s, p, "add") }
         ),

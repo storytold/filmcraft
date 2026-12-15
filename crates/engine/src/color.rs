@@ -46,7 +46,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
         ),
         query("color.spaces", "List Colour Spaces", "{}", spaces),
         query("lumetri.presets", "List Color Grading Presets", r#"{"folder":str?,"names":[str]?}"#, list_presets),
-        spec("lumetri.applyPreset", "Apply Color Grading Preset", &[], r#"{"name":str,"clips|clip":[id]?}"#, has_seq, apply_preset),
+        spec("lumetri.applyPreset", "Apply Color Grading Preset", &[], r#"{"name":str,"clips":[id]?|"clip":id?}"#, has_seq, apply_preset),
         query(
             "lumetri.presetThumbnails",
             "Color Grading Preset Thumbnails",
@@ -68,7 +68,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             "lumetri.applyMatch",
             "Apply Match",
             &[],
-            r#"{"clip":id?,"referenceTime|referenceSeconds":ticks?|"referenceFrame":n?|"referenceTimecode":str?,"faceDetection":bool=true}"#,
+            r#"{"clip":id?,"referenceTime":ticks?|"referenceSeconds":f64?|"referenceFrame":n?|"referenceTimecode":str?,"faceDetection":bool=true}"#,
             has_seq,
             apply_match,
         ),

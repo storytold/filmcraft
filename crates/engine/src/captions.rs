@@ -694,7 +694,7 @@ pub fn commands() -> Vec<CommandSpec> {
             "Add Caption at Playhead",
             &["Sequence", "Captions"],
             Some("Cmd+Alt+C"),
-            r#"{"track":id|"C1"?,"text":str?,"time|frame|timecode":ticks?,"seconds":f64?,"durationSeconds":f64=3}"#,
+            r#"{"track":id|"C1"?,"text":str?,"time":ticks?|"frame":i64?|"timecode":str?,"seconds":f64?,"durationSeconds":f64=3}"#,
             has_seq,
             |s, p| {
                 // a caption track is created when the sequence has none
@@ -717,22 +717,30 @@ pub fn commands() -> Vec<CommandSpec> {
                 Ok(json!({"caption": id.0}))
             },
         ),
-        spec("captions.split", "Split Caption", &[], None, r#"{"caption":id?,"time|frame|seconds|timecode":ticks?}"#, has_captions, |s, p| {
-            let t = time_p(s, p, "").unwrap_or(s.playhead());
-            let explicit = u64_p(p, "caption").map(ClipId);
-            let ids = s.edit_sequence("Split Caption", |q, ctx, st| {
-                let ids = match explicit {
-                    Some(c) => vec![edit::captions::split_caption(q, c, t, ctx)?],
-                    None => edit::captions::split_captions_at(q, &[], t, ctx),
-                };
-                if ids.is_empty() {
-                    return Err(edit::EditError::Nothing.into());
-                }
-                st.caption_selection = ids.clone();
-                Ok(ids)
-            })?;
-            Ok(json!({"captions": ids.iter().map(|c| c.0).collect::<Vec<_>>()}))
-        }),
+        spec(
+            "captions.split",
+            "Split Caption",
+            &[],
+            None,
+            r#"{"caption":id?,"time":ticks?|"frame":i64?|"seconds":f64?|"timecode":str?}"#,
+            has_captions,
+            |s, p| {
+                let t = time_p(s, p, "").unwrap_or(s.playhead());
+                let explicit = u64_p(p, "caption").map(ClipId);
+                let ids = s.edit_sequence("Split Caption", |q, ctx, st| {
+                    let ids = match explicit {
+                        Some(c) => vec![edit::captions::split_caption(q, c, t, ctx)?],
+                        None => edit::captions::split_captions_at(q, &[], t, ctx),
+                    };
+                    if ids.is_empty() {
+                        return Err(edit::EditError::Nothing.into());
+                    }
+                    st.caption_selection = ids.clone();
+                    Ok(ids)
+                })?;
+                Ok(json!({"captions": ids.iter().map(|c| c.0).collect::<Vec<_>>()}))
+            },
+        ),
         spec("captions.merge", "Merge Captions", &[], None, r#"{"captions":[id]?|"caption":id?}"#, has_captions, |s, p| {
             let ids = caption_ids(s, p);
             let id = s.edit_sequence("Merge Captions", |q, _, st| {
@@ -769,7 +777,7 @@ pub fn commands() -> Vec<CommandSpec> {
             "Set Caption In/Out",
             &[],
             None,
-            r#"{"caption":id?|"captions":[id]? (the first only),"startTime|startFrame|startSeconds|startTimecode":…,"endTime|endFrame|endSeconds|endTimecode":…}"#,
+            r#"{"caption":id?|"captions":[id]? (the first only),"startTime":ticks|"startFrame":i64|"startSeconds":f64|"startTimecode":str,"endTime":ticks|"endFrame":i64|"endSeconds":f64|"endTimecode":str}"#,
             has_captions,
             |s, p| {
                 let id = one_caption(s, p, "captions.setTimes")?;

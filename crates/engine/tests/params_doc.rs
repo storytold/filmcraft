@@ -22,6 +22,8 @@ fn a_doc_names_its_keys_or_is_not_checked() {
         (r#"{…settings params, "path":str?}"#, None),
         // `…` in a value's place stands for the value
         (r#"{"caption":id?,"start":…,"end":…}"#, Some(&["caption", "start", "end"])),
+        // each spelling a handler reads, with its own type
+        (r#"{"clips":[id]?|"clip":id?,"time":ticks?|"frame":i64?}"#, Some(&["clips", "clip", "time", "frame"])),
         // a note after the doc is not a key, and prose without parentheses is not a doc
         (r#"{"clips":[id]?} (explicit clips work without a selection)"#, Some(&["clips"])),
         (r#"{} (opens a dialog (agents use another command))"#, Some(&[])),
@@ -136,6 +138,7 @@ fn keys_a_shared_helper_reads_are_taken() {
     ];
     let cases: [(&[&str], Value); 32] = [
         (&masks, json!({"time": 0, "merge": "drag-1", "begin": true})),
+        (&masks, json!({"frame": 1, "seconds": 1.0, "timecode": "00:00:01:00"})),
         (&keyframes, json!({"mask": 0, "merge": true, "begin": true})),
         (&["effects.setInterpolation"], json!({"time": 0})),
         (&captions, json!({"caption": 1})),
@@ -166,7 +169,6 @@ fn keys_a_shared_helper_reads_are_taken() {
         // read through a copy of the params handed to another handler
         (&["file.exportEdl", "file.exportFcp7Xml", "file.exportFcpxml", "file.exportOtio"], json!({"sequence": 1})),
         (&["media.reconnectFullRes", "media.replaceFootage"], json!({"confirmScriptSameFootage": true, "alignTimecode": true})),
-        (&["media.replaceFootage"], json!({"match": {"fileName": true}})),
         (&["graphics.newText", "graphics.newShape", "graphics.newRectangle"], json!({"frame": 1, "timecode": "00:00:01:00"})),
         // docs the parser could not read before, so these commands were not checked at all
         (&["graphics.newFromFile"], json!({"frame": 1, "seconds": 1.0, "timecode": "00:00:01:00"})),
@@ -190,12 +192,14 @@ fn keys_a_shared_helper_reads_are_taken() {
 /// so a key the handler never reads still warns.
 #[test]
 fn a_spelling_the_doc_does_not_declare_warns() {
-    let rows: [(&str, Value, &str); 6] = [
+    let rows: [(&str, Value, &str); 7] = [
         ("media.search", json!({"items": [1]}), "items"),
         ("timeline.razor", json!({"clips": [1]}), "clips"),
         ("timeline.razor", json!({"frames": 30}), "frames"),
         ("timeline.razor", json!({"ticks": 123}), "ticks"),
         ("file.newBin", json!({"parentTime": 1}), "parentTime"),
+        // the replacement is forced, so the match options do nothing
+        ("media.replaceFootage", json!({"item": 1, "path": "a.mov", "match": {"fileName": true}}), "match"),
         ("project.editSearchBin", json!({"bin": 1, "opp": "matches"}), "opp"),
     ];
     for (id, params, key) in rows {

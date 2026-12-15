@@ -902,7 +902,7 @@ pub fn commands() -> Vec<CommandSpec> {
             label: "Create Proxies…",
             menu: &["Clip", "Proxy"],
             shortcut: None,
-            params: r#"{"items|item":[id]?,"preset":"prores_proxy_quarter|prores_proxy_half|prores_lt_half|h264_quarter|h264_half"?,"destination":str?,"attach":bool=true,"wait":bool=false}"#,
+            params: r#"{"items":[id]?|"item":id?,"preset":"prores_proxy_quarter|prores_proxy_half|prores_lt_half|h264_quarter|h264_half"?,"destination":str?,"attach":bool=true,"wait":bool=false}"#,
             enabled: has_file_media,
             run: create,
             journal: true,
@@ -965,7 +965,7 @@ pub fn commands() -> Vec<CommandSpec> {
             label: "Detach Proxies",
             menu: &["Clip", "Proxy"],
             shortcut: None,
-            params: r#"{"items|item":[id]?}"#,
+            params: r#"{"items":[id]?|"item":id?}"#,
             enabled: has_file_media,
             run: |s, p| {
                 let items = items_param(s, p);

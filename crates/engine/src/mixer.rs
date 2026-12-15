@@ -1335,7 +1335,7 @@ pub fn commands() -> Vec<CommandSpec> {
             label: "Inspect Audio Track Mixer",
             menu: &[],
             shortcut: None,
-            params: r#"{"time|frame|seconds|timecode":ticks?}"#,
+            params: r#"{"time":ticks?|"frame":i64?|"seconds":f64?|"timecode":str?}"#,
             enabled: always,
             run: inspect,
             journal: false,
@@ -1355,7 +1355,7 @@ pub fn commands() -> Vec<CommandSpec> {
             label: "Set Mixer Control",
             menu: &[],
             shortcut: None,
-            params: r#"{"strip|track":"A1"|"S1"|"Mix"|id,"lane":"volume|pan|mute|send.<i>.level|fx.<slot>.<param>","value":f64,"time|frame|seconds|timecode":ticks?}"#,
+            params: r#"{"strip|track":"A1"|"S1"|"Mix"|id,"lane":"volume|pan|mute|send.<i>.level|fx.<slot>.<param>","value":f64,"time":ticks?|"frame":i64?|"seconds":f64?|"timecode":str?}"#,
             enabled: has_seq,
             run: |s, p| {
                 let id = strip_p(s, p, "mixer.setValue")?;
@@ -1376,7 +1376,7 @@ pub fn commands() -> Vec<CommandSpec> {
             label: "Touch Mixer Control",
             menu: &[],
             shortcut: None,
-            params: r#"{"strip|track":"A1"|"S1"|"Mix"|id,"lane":"volume|pan|mute|send.<i>.level|fx.<slot>.<param>","value":f64,"time|frame|seconds|timecode":ticks?}"#,
+            params: r#"{"strip|track":"A1"|"S1"|"Mix"|id,"lane":"volume|pan|mute|send.<i>.level|fx.<slot>.<param>","value":f64,"time":ticks?|"frame":i64?|"seconds":f64?|"timecode":str?}"#,
             enabled: has_seq,
             run: |s, p| {
                 let id = strip_p(s, p, "mixer.touch")?;
@@ -1392,7 +1392,7 @@ pub fn commands() -> Vec<CommandSpec> {
             label: "Release Mixer Control",
             menu: &[],
             shortcut: None,
-            params: r#"{"strip|track":"A1"|"S1"|"Mix"|id,"lane":str?,"time|frame|seconds|timecode":ticks?,"cancel":bool?}"#,
+            params: r#"{"strip|track":"A1"|"S1"|"Mix"|id,"lane":str?,"time":ticks?|"frame":i64?|"seconds":f64?|"timecode":str?,"cancel":bool?}"#,
             enabled: has_seq,
             run: |s, p| {
                 let id = strip_p(s, p, "mixer.release")?;
@@ -1410,7 +1410,7 @@ pub fn commands() -> Vec<CommandSpec> {
             label: "Start Automation Pass",
             menu: &[],
             shortcut: None,
-            params: r#"{"time|frame|seconds|timecode":ticks?}"#,
+            params: r#"{"time":ticks?|"frame":i64?|"seconds":f64?|"timecode":str?}"#,
             enabled: not_recording,
             run: |s, p| {
                 let t = time_p(s, p, "").unwrap_or(s.playhead());
@@ -1423,7 +1423,7 @@ pub fn commands() -> Vec<CommandSpec> {
             label: "Write Automation",
             menu: &[],
             shortcut: None,
-            params: r#"{"time|frame|seconds|timecode":ticks?}"#,
+            params: r#"{"time":ticks?|"frame":i64?|"seconds":f64?|"timecode":str?}"#,
             enabled: has_seq,
             run: |s, p| {
                 let t = time_p(s, p, "").unwrap_or(s.playhead());
@@ -1436,7 +1436,7 @@ pub fn commands() -> Vec<CommandSpec> {
             label: "Audio Clip Mixer Adjust",
             menu: &[],
             shortcut: None,
-            params: r#"{"clip":id,"effect":"volume"|"panner","param":"level"|"balance","value":f64,"keyframe":bool?,"time|frame|seconds|timecode":ticks?,"merge":str|bool?,"begin":bool?}"#,
+            params: r#"{"clip":id,"effect":"volume"|"panner","param":"level"|"balance","value":f64,"keyframe":bool?,"time":ticks?|"frame":i64?|"seconds":f64?|"timecode":str?,"merge":str|bool?,"begin":bool?}"#,
             enabled: has_seq,
             run: clip_set,
             journal: true,
@@ -1461,7 +1461,7 @@ pub fn commands() -> Vec<CommandSpec> {
             label: "Touch Clip Mixer Control",
             menu: &[],
             shortcut: None,
-            params: r#"{"strip|track":"A1"|id,"lane|param":"volume|pan","value":f64,"time|frame|seconds|timecode":ticks?}"#,
+            params: r#"{"strip|track":"A1"|id,"lane|param":"volume|pan","value":f64,"time":ticks?|"frame":i64?|"seconds":f64?|"timecode":str?}"#,
             enabled: has_seq,
             run: |s, p| {
                 let id = clip_track_p(s, p, "clipMixer.touch")?;
@@ -1477,7 +1477,7 @@ pub fn commands() -> Vec<CommandSpec> {
             label: "Release Clip Mixer Control",
             menu: &[],
             shortcut: None,
-            params: r#"{"strip|track":"A1"|id,"lane|param":"volume|pan","time|frame|seconds|timecode":ticks?,"cancel":bool?}"#,
+            params: r#"{"strip|track":"A1"|id,"lane|param":"volume|pan","time":ticks?|"frame":i64?|"seconds":f64?|"timecode":str?,"cancel":bool?}"#,
             enabled: has_seq,
             run: |s, p| {
                 let id = clip_track_p(s, p, "clipMixer.release")?;
@@ -1585,7 +1585,7 @@ pub fn commands() -> Vec<CommandSpec> {
             label: "Add Track Keyframe",
             menu: &[],
             shortcut: None,
-            params: r#"{"strip|track":"A1"|"S1"|"Mix"|id,"lane":str?,"time|frame|seconds|timecode":ticks?,"value":f64,"keys":[[ticks,f64]]? (instead of time and value: several keyframes in one step),"merge":key?,"begin":bool?}"#,
+            params: r#"{"strip|track":"A1"|"S1"|"Mix"|id,"lane":str?,"time":ticks?|"frame":i64?|"seconds":f64?|"timecode":str?,"value":f64,"keys":[[ticks,f64]]? (instead of time and value: several keyframes in one step),"merge":key?,"begin":bool?}"#,
             enabled: has_seq,
             run: set_kf,
             journal: true,
@@ -1595,7 +1595,7 @@ pub fn commands() -> Vec<CommandSpec> {
             label: "Delete Track Keyframe",
             menu: &[],
             shortcut: None,
-            params: r#"{"strip|track":"A1"|"S1"|"Mix"|id,"lane":str?,"time|frame|seconds|timecode":ticks}"#,
+            params: r#"{"strip|track":"A1"|"S1"|"Mix"|id,"lane":str?,"time":ticks|"frame":i64|"seconds":f64|"timecode":str}"#,
             enabled: has_seq,
             run: delete_kf,
             journal: true,
@@ -1605,7 +1605,7 @@ pub fn commands() -> Vec<CommandSpec> {
             label: "Move Track Keyframe",
             menu: &[],
             shortcut: None,
-            params: r#"{"strip|track":"A1"|"S1"|"Mix"|id,"lane":str?,"time|frame|seconds|timecode":ticks,"newTime|newFrame|newSeconds|newTimecode":ticks?,"value":f64?,"merge":key?,"begin":bool?}"#,
+            params: r#"{"strip|track":"A1"|"S1"|"Mix"|id,"lane":str?,"time":ticks|"frame":i64|"seconds":f64|"timecode":str,"newTime":ticks?|"newFrame":i64?|"newSeconds":f64?|"newTimecode":str?,"value":f64?,"merge":key?,"begin":bool?}"#,
             enabled: has_seq,
             run: move_kf,
             journal: true,

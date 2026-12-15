@@ -885,7 +885,7 @@ pub fn commands() -> Vec<CommandSpec> {
             label: "Replace Footage…",
             menu: &[],
             shortcut: None,
-            params: r#"{"item":id,"path":str,"confirmScriptSameFootage":bool=false,"alignTimecode":bool=false,"match":{"fileName":bool,"extension":bool,"clipId":bool,"duration":bool,"mediaStart":bool,"metadata":bool}?}"#,
+            params: r#"{"item":id,"path":str,"confirmScriptSameFootage":bool=false,"alignTimecode":bool=false}"#,
             enabled: always,
             run: |s, p| {
                 let mut q = p.clone();
@@ -923,7 +923,7 @@ pub fn commands() -> Vec<CommandSpec> {
             label: "Make Offline…",
             menu: &["File"],
             shortcut: None,
-            params: r#"{"items|item":[id]?,"deleteFiles":bool=false}"#,
+            params: r#"{"items":[id]?|"item":id?,"deleteFiles":bool=false}"#,
             enabled: |s| {
                 let any = s
                     .state

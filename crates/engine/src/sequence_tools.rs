@@ -138,7 +138,7 @@ fn groups() -> Vec<(&'static str, Vec<CommandSpec>)> {
                     "Join Through Edits",
                     &[],
                     None,
-                    r#"{"clips|clip":[id]?,"cut":[id,id]?,"all":bool?}"#,
+                    r#"{"clips":[id]?|"clip":id?,"cut":[id,id]?,"all":bool?}"#,
                     has_through_edits,
                     join_through_edits,
                 ),
@@ -200,7 +200,7 @@ fn groups() -> Vec<(&'static str, Vec<CommandSpec>)> {
                     "Add Range Marker",
                     &["Markers"],
                     Some("Ctrl+Shift+M"),
-                    r#"{"time|frame|seconds|timecode":ticks?,"durationFrames":i64=1s,"duration":ticks?,"name":str?,"comment":str?,"color":label_or_hex?,"author":str?}"#,
+                    r#"{"time":ticks?|"frame":i64?|"seconds":f64?|"timecode":str?,"durationFrames":i64=1s,"duration":ticks?,"name":str?,"comment":str?,"color":label_or_hex?,"author":str?}"#,
                     has_seq,
                     add_range_marker,
                 ),
@@ -242,7 +242,7 @@ fn groups() -> Vec<(&'static str, Vec<CommandSpec>)> {
                     "Add Chapter Marker…",
                     &["Markers"],
                     None,
-                    r#"{"time|frame|seconds|timecode":ticks?,"name":str?,"comment":str?,"color":label_or_hex?,"author":str?}"#,
+                    r#"{"time":ticks?|"frame":i64?|"seconds":f64?|"timecode":str?,"name":str?,"comment":str?,"color":label_or_hex?,"author":str?}"#,
                     has_seq,
                     |s, p| {
                         let t = sequence_time_p(s, p, "", "markers.addChapter")?.unwrap_or(s.playhead());

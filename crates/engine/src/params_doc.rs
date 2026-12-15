@@ -68,7 +68,8 @@ fn note_closes(rest: &str) -> bool {
 
 /// Does a command whose doc names `doc` take `key`? Only the doc's own keys, and `wait`, which
 /// frontends add to long commands. Nothing is inferred: a handler that also reads another
-/// spelling (`clip` for `clips`, `frame` for `time`) says so in its doc as `"clips|clip":`.
+/// spelling (`clip` for `clips`, `frame` for `time`) names it in its doc with its own type, as
+/// `"clips":[id]?|"clip":id?`.
 fn takes(doc: &[&str], key: &str) -> bool {
     key == "wait" || doc.contains(&key)
 }
