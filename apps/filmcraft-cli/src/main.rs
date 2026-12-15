@@ -67,6 +67,12 @@ filmcraft-cli: drive FilmCraft from the shell (headless engine, or the open app)
 USAGE
   filmcraft-cli [OPTIONS] <SUBCOMMAND> [ARGS]
 
+MEMORY
+  --memory-limit <size>         most memory this process may hold (bytes, or a number with k, m, g;
+                                default 6g, or FILMCRAFT_MEMORY_LIMIT). Decoders, the frame cache,
+                                the frames drawn at once and GPU uploads are sized from it; a
+                                process that passes it anyway exits with status 87.
+
 SUBCOMMANDS
   exec <id> [key=value ...]     run one command; prints its result as JSON
   exec <id> '<json params>'     same, params as one JSON object
@@ -312,6 +318,26 @@ fn register_gpu_frame_renderer() {
     });
 }
 
+/// Put the process under one memory limit (`--memory-limit`, else `FILMCRAFT_MEMORY_LIMIT`, else
+/// 6 GiB): the decoded-frame cache, the decoders, the frames drawn at once and the GPU uploads are
+/// sized from it ([`filmcraft_frame::memory`]), and a guard thread ends the process with status
+/// 87 if its footprint passes the limit anyway.
+fn init_memory_limit(a: &Args) {
+    use filmcraft_frame::memory;
+    if let Some(v) = a.opt("--memory-limit") {
+        match memory::parse_size(v) {
+            Some(bytes) => {
+                memory::set_limit(bytes);
+            }
+            None => usage(format!("--memory-limit: `{v}` is not a size (bytes, or a number with k, m or g)")),
+        }
+    }
+    #[cfg(target_os = "macos")]
+    filmcraft_platform::footprint::install();
+    filmcraft_codecs::limit_frame_budget(usize::try_from(memory::cache_budget()).unwrap_or(usize::MAX));
+    memory::start_guard(std::time::Duration::from_millis(100));
+}
+
 fn register_hardware_decoders() -> filmcraft_platform::Availability {
     filmcraft_platform::register()
 }
@@ -358,6 +384,7 @@ async fn cli() {
     }
     register_hardware_decoders();
     register_gpu_frame_renderer();
+    init_memory_limit(&a);
     let Some(cmd) = a.pos(0) else { usage("missing subcommand") };
     match cmd {
         "help" | "-h" => out!("{HELP}"),
@@ -616,7 +643,7 @@ async fn cli_render(a: &Args) {
 
 async fn cli_mcp(a: &Args) {
     use filmcraft_automation::live;
-    if let Some(opt) = a.unknown_opt(&["--bridge", "--project", "--demo", "--data-dir", "--headless", "--when-closed"]) {
+    if let Some(opt) = a.unknown_opt(&["--bridge", "--project", "--demo", "--data-dir", "--headless", "--when-closed", "--memory-limit"]) {
         usage(format!("unknown mcp option `{opt}`"));
     }
     let when_closed = match (a.flag("--when-closed"), a.opt("--when-closed")) {

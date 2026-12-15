@@ -4081,6 +4081,7 @@ dependencies = [
  "filmcraft-codecs",
  "filmcraft-engine",
  "filmcraft-export",
+ "filmcraft-frame",
  "filmcraft-gpu",
  "filmcraft-media",
  "filmcraft-platform",
