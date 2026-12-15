@@ -118,29 +118,6 @@ fn settings_form(app: &mut FilmcraftApp, ui: &mut egui::Ui, id: TransitionId) {
     Stack::new().fill().scroll(Scroll::vertical()).show(ui, |ui, _| fields(app, ui, id, "effectControls.transition"));
 }
 
-fn name_of(x: &Transition) -> String {
-    x.effect.def().map_or(x.effect.effect.as_str(), |d| d.name).to_string()
-}
-
-/// The popup a right-click on a transition in the Timeline opens at `anchor`: its settings. Whether it stays open.
-pub(super) fn popup(app: &mut FilmcraftApp, ui: &mut egui::Ui, id: TransitionId, anchor: &Anchor) -> bool {
-    let Some((x, ..)) = lookup(app, id) else { return false };
-    let mut open = true;
-    let popover = Popover::new(tl!("Transition settings"), Bind::bound(&mut open))
-        .automation_key("timeline.transitionSettings")
-        .overlay(|overlay| overlay.anchor(anchor.clone()))
-        .least_width(LeastWidth::Popover);
-    let _ = popover.show(ui, |ui, _| {
-        Text::new(name_of(&x)).role(TypeRole::Title).show(ui);
-        if mosaic_tiles(&x) {
-            Stack::new().scroll(Scroll::vertical()).show(ui, |ui, _| fields(app, ui, id, "timeline.transitionSettings"));
-        } else {
-            fields(app, ui, id, "timeline.transitionSettings");
-        }
-    });
-    open
-}
-
 fn mosaic_tiles(x: &Transition) -> bool {
     x.effect.effect == "mosaic_transition" && matches!(x.effect.param("grid").map(|p| &p.value), Some(ParamValue::Choice(1)))
 }
@@ -190,6 +167,29 @@ fn tile_actions(app: &mut FilmcraftApp, ui: &mut egui::Ui, x: &Transition, key: 
         }
         set(params);
     }
+}
+
+fn name_of(x: &Transition) -> String {
+    x.effect.def().map_or(x.effect.effect.as_str(), |d| d.name).to_string()
+}
+
+/// The popup a right-click on a transition in the Timeline opens at `anchor`: its settings. Whether it stays open.
+pub(super) fn popup(app: &mut FilmcraftApp, ui: &mut egui::Ui, id: TransitionId, anchor: &Anchor) -> bool {
+    let Some((x, ..)) = lookup(app, id) else { return false };
+    let mut open = true;
+    let popover = Popover::new(tl!("Transition settings"), Bind::bound(&mut open))
+        .automation_key("timeline.transitionSettings")
+        .overlay(|overlay| overlay.anchor(anchor.clone()))
+        .least_width(LeastWidth::Popover);
+    let _ = popover.show(ui, |ui, _| {
+        Text::new(name_of(&x)).role(TypeRole::Title).show(ui);
+        if mosaic_tiles(&x) {
+            Stack::new().scroll(Scroll::vertical()).show(ui, |ui, _| fields(app, ui, id, "timeline.transitionSettings"));
+        } else {
+            fields(app, ui, id, "timeline.transitionSettings");
+        }
+    });
+    open
 }
 
 /// The settings of transition `id`, each applied as it changes, with the automation keys under `key`.
@@ -270,13 +270,13 @@ fn fields(app: &mut FilmcraftApp, ui: &mut egui::Ui, id: TransitionId, key: &'st
         Divider::horizontal().show(ui);
         let plateau = x.effect.effect == "plateau_wipe";
         for pd in def.map(|d| d.params.as_slice()).unwrap_or(&[]) {
-            if x.effect.effect == "mosaic_transition" && !mosaic_row(&x, pd.id) {
-                continue;
-            }
             if plateau && pd.id != "style" && plateau_step_field(pd.id) == plateau_lift(&x.effect) {
                 continue;
             }
             if x.effect.effect == "stretch_wipe" && pd.id == "angle" && !matches!(x.effect.param("direction").map(|p| &p.value), Some(Choice(STRETCH_CUSTOM))) {
+                continue;
+            }
+            if x.effect.effect == "mosaic_transition" && !mosaic_row(&x, pd.id) {
                 continue;
             }
             if radial && ((iris && pd.id == "corner") || (!iris && matches!(pd.id, "center" | "angle" | "roundness"))) {
