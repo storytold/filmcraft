@@ -183,6 +183,39 @@ fn light_sweep(t: &Tx) -> Image {
     })
 }
 
+/// Fold highlights back towards black in straight colour. Gain and contrast
+/// belong to the tone curve, so turning off the streak leaves the grade intact.
+fn solarize(t: &Tx, env: f32) -> Image {
+    let k = dissolve(t, t.p);
+    let gains = ["red_gain", "green_gain", "blue_gain"].map(|id| 1. + t.frac(id).clamp(-1., 1.));
+    let contrast = 1. + t.frac("contrast").clamp(0., 1.);
+    let gray = t.frac("desaturation").clamp(0., 1.);
+    let mut toned = paint(t.w, t.h, |x, y| {
+        let c = base(t, x, y, k);
+        let mut graded = c;
+        for i in 0..3 {
+            let v = (c[i] / c[3].max(1e-6)).clamp(0., 1.).sqrt();
+            let folded = 2. * v.min(1. - v);
+            graded[i] = ((folded - 0.5) * contrast + 0.5).clamp(0., 1.).powi(2) * gains[i] * c[3];
+        }
+        let y = luma(graded);
+        let neutral = [y, y, y, c[3]];
+        mix(c, mix(graded, neutral, gray), env)
+    });
+    let glow = env * t.frac("glow_amount").clamp(0., 1.);
+    if glow > 0. {
+        let (dx, dy) = angle_dir(t.num("angle"));
+        let len = t.frac("length").clamp(0., 1.) * t.hf * 0.15;
+        let sigma = t.frac("thickness").clamp(0., 1.) * t.hf * 0.05;
+        let mut light = line_frame(&toned, dx * len, dy * len, taps(len), |x, y| (x - dx * len, y - dy * len));
+        if sigma > 0. {
+            crate::effects::gaussian(&mut light, sigma, sigma, true);
+        }
+        crate::blend::composite(&mut toned, &light, glow, crate::blend::Blend::Screen);
+    }
+    toned
+}
+
 fn glow(t: &Tx, k: f32) -> Image {
     // Read through missing_value so absent Style selects the original additive treatment.
     let screen = t.num("glow_style") == 1.0;
@@ -495,6 +528,7 @@ pub(super) fn apply(id: &str, t: &Tx) -> Option<Image> {
                 [c[0] + r[0] * g, c[1] + r[1] * g, c[2] + r[2] * g, c[3].max(r[3] * g.min(1.0))]
             })
         }
+        "solarize" if t.num("style") == 1. => solarize(t, env),
         "solarize" => {
             let amt = t.frac("amount").clamp(0.0, 1.0) * env;
             paint(t.w, t.h, |x, y| {

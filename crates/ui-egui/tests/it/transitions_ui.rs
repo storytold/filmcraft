@@ -303,6 +303,32 @@ fn radial_blur_keeps_the_saved_angle_and_inactive_variation() {
 }
 
 #[test]
+fn solarize_keeps_the_saved_amount_across_style_and_gain_resets() {
+    let (mut d, id) = transition_without_param("Solarize", "style");
+    d.exec("sequence.setTransition", json!({"transition":id,"params":{"amount":62}}));
+    d.click(&format!("timeline.transition.{id}"));
+    let old = "effectControls.transition.param.amount";
+    let new = "effectControls.transition.param.glow_amount";
+    assert!(d.find(old).is_some());
+    assert!(d.find(new).is_none());
+    d.click("effectControls.transition.param.style");
+    d.click("effectControls.transition.param.style.option.1");
+    assert!(d.find(old).is_none());
+    assert!(d.find(new).is_some());
+    d.exec("sequence.setTransition", json!({"transition":id,"params":{"glow_amount":0,"red_gain":-45,"contrast":80}}));
+    d.click("effectControls.transition.param.red_gain.reset");
+    let tr = d.transition(id).unwrap();
+    assert_eq!(tr["params"]["red_gain"], json!({"Float":25.0}));
+    assert_eq!(tr["params"]["glow_amount"], json!({"Float":0.0}));
+    assert_eq!(tr["params"]["contrast"], json!({"Float":80.0}));
+    d.exec("edit.undo", json!({}));
+    assert_eq!(d.transition(id).unwrap()["params"]["red_gain"], json!({"Float":-45.0}));
+    d.click("effectControls.transition.param.style");
+    d.click("effectControls.transition.param.style.option.0");
+    assert_eq!(d.transition(id).unwrap()["params"]["amount"], json!({"Float":62.0}));
+}
+
+#[test]
 fn ray_switching_styles_keeps_the_original_length_and_resets_only_feather() {
     let (mut d, id) = transition_without_param("Ray", "style");
     d.exec("sequence.setTransition", json!({"transition":id,"params":{"length":62}}));

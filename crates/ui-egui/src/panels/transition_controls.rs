@@ -226,6 +226,12 @@ fn fields(app: &mut FilmcraftApp, ui: &mut egui::Ui, id: TransitionId, key: &'st
                     continue;
                 }
             }
+            if x.effect.effect == "solarize" && pd.id != "style" {
+                let tonal = matches!(x.effect.param("style").map(|p| &p.value), Some(Choice(1)));
+                if tonal == (pd.id == "amount") {
+                    continue;
+                }
+            }
             if x.effect.effect == "phosphor" && pd.id != "style" {
                 let luma = matches!(x.effect.param("style").map(|p| &p.value), Some(Choice(1)));
                 if luma == matches!(pd.id, "color" | "decay") {
@@ -257,6 +263,19 @@ fn fields(app: &mut FilmcraftApp, ui: &mut egui::Ui, id: TransitionId, key: &'st
                         | ("light_leak", "spot_amount" | "spot_feather" | "light_duration" | "dissolve_duration")
                         | ("radial_blur", "blur_amount" | "turn_direction" | "slices" | "variation" | "dissolve_duration" | "exposure")
                         | ("ray", "ray_length" | "softness" | "angle" | "wipe_feather" | "colorize" | "exposure")
+                        | (
+                            "solarize",
+                            "glow_amount"
+                                | "angle"
+                                | "length"
+                                | "thickness"
+                                | "red_gain"
+                                | "green_gain"
+                                | "blue_gain"
+                                | "contrast"
+                                | "desaturation"
+                                | "dissolve_duration"
+                        )
                         | ("phosphor", "softness" | "feather" | "colorize")
                         | ("light_sweep", "sweep_width" | "wipe_feather" | "intensity")
                         | ("lens_blur", "edges" | "roundness" | "rotation" | "fringe" | "gain")

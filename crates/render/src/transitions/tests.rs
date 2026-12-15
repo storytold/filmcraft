@@ -536,6 +536,51 @@ fn light_sweep_without_style_keeps_the_pixel_width_and_minimum_beam() {
 }
 
 #[test]
+fn solarize_separates_tone_from_glow_and_fades_back_to_color() {
+    let mut e = filmcraft_project::find_effect("solarize").unwrap().instance();
+    let pair = paint(W, H, |x, _| if x < 20. { [0.8, 0.9, 0.8, 1.] } else { [0.12, 0.06, 0.09, 1.] });
+    e.param_mut("glow_amount").unwrap().value = ParamValue::Float(0.);
+    let toned = apply(&e, &pair, &pair, 0.5);
+    let warm = toned.get(30, 10);
+    assert!(warm[0] > warm[1] && warm[1] > warm[2]);
+    assert!(toned.get(5, 10)[0] < warm[0]);
+    e.param_mut("contrast").unwrap().value = ParamValue::Float(0.);
+    let low = apply(&e, &pair, &pair, 0.5);
+    e.param_mut("contrast").unwrap().value = ParamValue::Float(100.);
+    let high = apply(&e, &pair, &pair, 0.5);
+    assert!(low.get(5, 10)[0] < low.get(30, 10)[0]);
+    assert!(high.get(5, 10)[0] < low.get(5, 10)[0]);
+    e.param_mut("blue_gain").unwrap().value = ParamValue::Float(100.);
+    assert!(apply(&e, &pair, &pair, 0.5).get(30, 10)[2] > warm[2]);
+    e.param_mut("desaturation").unwrap().value = ParamValue::Float(100.);
+    for glow in [0., 48.] {
+        e.param_mut("glow_amount").unwrap().value = ParamValue::Float(glow);
+        let mid = apply(&e, &pair, &pair, 0.5).get(30, 10);
+        assert!((mid[0] - mid[1]).abs() < 1e-6 && (mid[1] - mid[2]).abs() < 1e-6);
+        let early = apply(&e, &pair, &pair, 0.25).get(30, 10);
+        assert!((early[0] - early[1]).abs() > 0.001);
+    }
+}
+
+#[test]
+fn solarize_duration_only_changes_the_mix_and_old_amount_survives() {
+    let (a, b) = (frame_a(), frame_b());
+    let mut e = filmcraft_project::find_effect("solarize").unwrap().instance();
+    e.param_mut("dissolve_duration").unwrap().value = ParamValue::Float(0.);
+    assert_eq!(apply(&e, &a, &b, 0.49).px, apply(&e, &a, &a, 0.49).px);
+    assert_eq!(apply(&e, &a, &b, 0.5).px, apply(&e, &b, &b, 0.5).px);
+    e.param_mut("dissolve_duration").unwrap().value = ParamValue::Float(100.);
+    assert_ne!(apply(&e, &a, &b, 0.25).px, apply(&e, &a, &a, 0.25).px);
+    e.param_mut("style").unwrap().value = ParamValue::Choice(0);
+    e.param_mut("amount").unwrap().value = ParamValue::Float(27.);
+    let mut old = e.clone();
+    old.params.retain(|k, _| k == "amount");
+    for p in [0.25, 0.5, 0.75] {
+        assert_eq!(apply(&old, &a, &b, p).px, apply(&e, &a, &b, p).px);
+    }
+}
+
+#[test]
 fn ray_wipe_keeps_the_reveal_at_zero_length() {
     let a = paint(W, H, |_, _| [1., 0., 0., 1.]);
     let b = paint(W, H, |_, _| [0., 0., 1., 1.]);
@@ -852,7 +897,7 @@ fn every_parameter_changes_the_picture() {
                     base.param_mut("slices").unwrap().value = ParamValue::Float(9.);
                 }
             }
-            if d.id == "ray" && matches!(pd.id, "amount" | "length") {
+            if (d.id == "ray" && matches!(pd.id, "amount" | "length")) || (d.id == "solarize" && pd.id == "amount") {
                 base.param_mut("style").unwrap().value = ParamValue::Choice(0);
             }
             if d.id == "phosphor" && matches!(pd.id, "color" | "decay") {
