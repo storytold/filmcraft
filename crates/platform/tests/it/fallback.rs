@@ -775,6 +775,7 @@ fn a_rejected_continuation_after_a_reloading_flush_replays_continuously() {
     // Media Foundation rejects after a drain, before reloading any headers.
     let j = (1..s.samples.len()).find(|&i| !s.sync[i]).expect("a dependent sample");
     assert!(j < k, "the dependent sample precedes the second sync sample");
+    assert!(!info.is_irap(&crafted[j].0), "the rejected sample must not be an IRAP");
     let end = (k + 4).min(s.samples.len());
     let inner = filmcraft_codecs::software_video_decoder(&entry2).unwrap();
     let mut d = HybridDecoder::new(Box::new(RejectingReload { inner, reject_next: false }), entry2.clone(), info2);
@@ -846,6 +847,62 @@ fn a_rejected_idr_after_a_reloading_flush_keeps_the_adopted_seed() {
     let (reference, rejected) = decode_lenient(filmcraft_codecs::software_video_decoder(&entry2).unwrap().as_mut(), &[(seed, 0), (bare_idr, 999)]);
     assert!(rejected.is_empty(), "the software decoder accepts the seeded IDR: {rejected:?}");
     assert_same("rejected IDR replay with the adopted seed", &out, &reference);
+}
+
+/// A post-flush sample that repeats the sets adopted before the flush is
+/// accepted with the reload: hardware restarted from the configured sets and
+/// then adopted the repeated ones again, so they stay effective. A later
+/// bare IDR snapshots them, and a fallback there must replay with the
+/// repeated (adopted) PPS, not the configured one.
+#[test]
+fn a_repeated_adopted_pps_after_a_flush_stays_effective_for_a_later_fallback() {
+    let ff = filmcraft_testkit::require_ffmpeg!();
+    let Some(path) = named(&ff, "hevc_main.mp4") else { return };
+    let s = read_stream(&path);
+    let info = NalStreamInfo::from_entry(&s.entry).unwrap().unwrap();
+    let pps = info.parameter_sets.iter().find(|n| info.nal_type(n[0]) == 34).expect("fixture PPS").clone();
+    let bumped = bump_init_qp(&pps).expect("fixture PPS init_qp can be raised");
+    // The entry's PPS is the bumped one; the IDR carries the original PPS in
+    // band, so the tracker adopts the original as effective.
+    let mut entry2 = s.entry.clone();
+    if let filmcraft_isobmff::CodecConfig::Hevc(cfg) = &mut entry2.codec {
+        for array in &mut cfg.arrays {
+            if array.nal_type == 34 {
+                array.nalus = vec![bumped.clone()];
+            }
+        }
+    }
+    let info2 = NalStreamInfo::from_entry(&entry2).unwrap().unwrap();
+    let set_of = |ty: u8| info.parameter_sets.iter().find(|n| info.nal_type(n[0]) == ty).cloned().expect("fixture parameter set");
+    // The fixture's MP4 samples carry no sets in band (they live in the sample
+    // entry), so prepend the original sets to the IDR.
+    let mut first = strip_parameter_sets(&info, &s.samples[0].0);
+    for set in [&pps, &set_of(33), &set_of(32)] {
+        first = prepend_nal(&info, set, &first);
+    }
+    let bare_idr = strip_parameter_sets(&info, &s.samples[0].0);
+    let inner = filmcraft_codecs::software_video_decoder(&entry2).unwrap();
+    let mut d = HybridDecoder::new(Box::new(Reloading { inner, fail_after: 2, fed: 0 }), entry2.clone(), info2);
+    d.decode(&first, s.samples[0].1).unwrap();
+    assert!(d.is_hardware(), "hardware with the in-band PPS adopted");
+    d.flush();
+    // The accepted post-flush sample repeats the adopted sets: hardware
+    // reloads the configured ones, then adopts these again.
+    d.decode(&first, 1000).unwrap();
+    assert!(d.is_hardware(), "the accepted repeat stayed on hardware");
+    // A bare IDR restarts the log and snapshots the effective sets; the
+    // injected failure there falls back and must replay it with the
+    // repeated PPS.
+    let mut out = d.decode(&bare_idr, 2000).unwrap();
+    out.extend(d.flush());
+    assert!(!d.is_hardware(), "the bare IDR fell back");
+    // Reference: a fresh software decoder from the bumped entry decoding the
+    // accepted repeat (which adopts the original PPS in band) and then the
+    // bare IDR. The repeat's picture is the carried hardware frame the
+    // fallback output starts with.
+    let (reference, rejected) = decode_lenient(filmcraft_codecs::software_video_decoder(&entry2).unwrap().as_mut(), &[(first, 1000), (bare_idr, 2000)]);
+    assert!(rejected.is_empty(), "the software decoder accepts the crafted stream: {rejected:?}");
+    assert_same("bare IDR replay with the repeated adopted PPS", &out, &reference);
 }
 
 /// A leading picture carrying a changed PPS must fall back *before* adoption:
