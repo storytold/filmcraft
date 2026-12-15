@@ -144,6 +144,8 @@ pub fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, params: &Val
                         app.execute_in_document_when_loaded("media.attachProxies", json!({"items": items, "paths": paths, "byName": true}), |app, r| {
                             if let Err(e) = r {
                                 app.ui.status = e;
+                            } else if app.ui.status == crate::app::loading_retry::replaced_request_status() {
+                                app.ui.status.clear();
                             }
                         });
                     }
@@ -179,6 +181,8 @@ pub fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, params: &Val
                                 app.execute_in_document_when_loaded(&command, json!({"item": item.0, "path": path.to_string_lossy()}), |app, r| {
                                     if let Err(e) = r {
                                         app.ui.status = e;
+                                    } else if app.ui.status == crate::app::loading_retry::replaced_request_status() {
+                                        app.ui.status.clear();
                                     }
                                 });
                             }

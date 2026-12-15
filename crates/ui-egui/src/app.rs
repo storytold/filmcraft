@@ -104,6 +104,8 @@ impl FilmcraftApp {
             updates_rt: Default::default(),
             native_dialog: None,
             loading_retries: Vec::new(),
+            next_loading_id: 0,
+            status_owner: None,
             textures: HashMap::new(),
             thumb_used: HashMap::new(),
             #[cfg(not(target_arch = "wasm32"))]

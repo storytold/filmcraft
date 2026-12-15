@@ -79,7 +79,11 @@ async fn prewarm(path: &str, size: u64) {
 
 /// `file.import` one path, retried while its bytes are loading.
 async fn import_path(path: String, bin: u64) -> Result<Value, String> {
+    let epoch = on_ui(|w, _| w.app.session.document_epoch).await;
     for _ in 0..2000 {
+        if on_ui(|w, _| w.app.session.document_epoch).await != epoch {
+            return Err(format!("{path}: another project opened meanwhile"));
+        }
         let p = path.clone();
         let (r, pending) = on_ui(move |w, _| {
             let _ = filmcraft_media::pending::take();
@@ -94,6 +98,10 @@ async fn import_path(path: String, bin: u64) -> Result<Value, String> {
         if failed && pending {
             fs::idle().await;
             continue;
+        }
+        if failed {
+            // A terminal failure leaves no import to resume: release what it opened.
+            on_ui(|w, _| w.app.session.abandon_interchange_preflight()).await;
         }
         return r;
     }

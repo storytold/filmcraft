@@ -13,8 +13,15 @@ pub const LOADING_RETRY_TIMEOUT: Duration = Duration::from_secs(30);
 /// What to do with a command's final result.
 type Then = Box<dyn FnOnce(&mut FilmcraftApp, Result<Value, String>) + Send>;
 
+/// The error answer a waiting request gets when a newer request for the same clip replaces it.
+pub(crate) fn replaced_request_status() -> String {
+    tl!("Not done: a newer request for the same clip replaced it").to_string()
+}
+
 /// A command whose media was still loading: run again on a later frame (data arriving repaints).
 pub(crate) struct LoadingRetry {
+    /// The request's own identifier, which owns its status independently of the status text.
+    id: u64,
     command: String,
     params: Value,
     /// When the command stops being tried again.
@@ -66,11 +73,14 @@ impl FilmcraftApp {
                     .partition(|r| r.document.is_some() && r.command == command && named_items(&r.params).iter().any(|i| items.contains(i)));
                 self.loading_retries = kept;
                 for r in replaced {
-                    self.answer_loading(r, Err(tl!("Not done: a newer request for the same clip replaced it").to_string()));
+                    self.answer_loading(r, Err(replaced_request_status()));
                 }
             }
         }
+        let id = self.next_loading_id;
+        self.next_loading_id = self.next_loading_id.wrapping_add(1);
         self.run_loading_attempt(LoadingRetry {
+            id,
             command: command.to_owned(),
             params,
             deadline: Instant::now() + timeout,
@@ -114,11 +124,12 @@ impl FilmcraftApp {
                         None => tl!("Loading…").to_string(),
                     };
                     self.ui.status = status.clone();
+                    self.status_owner = Some(retry.id);
                     retry.status = Some(status);
                 }
                 // While the wait still owns the status, the status bar's eight-second expiry starts again:
                 // `status_text` stamps a message it has not seen.
-                if retry.status.as_deref() == Some(self.ui.status.as_str()) {
+                if self.status_owner == Some(retry.id) && retry.status.as_deref() == Some(self.ui.status.as_str()) {
                     self.status_seen.0.clear();
                 }
                 retry.last_error = Some(e);
@@ -130,8 +141,9 @@ impl FilmcraftApp {
 
     /// Gives a command its final result, after taking down the status its wait put up.
     fn answer_loading(&mut self, retry: LoadingRetry, result: Result<Value, String>) {
-        if retry.status.as_ref().is_some_and(|status| *status == self.ui.status) {
+        if self.status_owner == Some(retry.id) && retry.status.as_ref().is_some_and(|status| *status == self.ui.status) {
             self.ui.status.clear();
+            self.status_owner = None;
         }
         (retry.then)(self, result);
     }
