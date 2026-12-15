@@ -415,7 +415,10 @@ pub(crate) fn item_p(p: &Value, k: &str) -> Option<ItemId> {
 /// before and after (ticks) and the clips what is left of it now lives on as (none = removed; a
 /// clip a moved clip lands inside is split in two). With `copy: true` (Option-drag) the clips stay
 /// where they are and copies land at the destinations instead; the copies are selected and listed
-/// as `copied`. `captions` (caption ids) move with them by the same offset in the same undo step,
+/// as `copied`. `copied` keeps every copy in the order of `moves`, including a copy that a later
+/// copy overwrote. That copy is not in the sequence and not selected, so a caller that picks the
+/// surviving copies from `copied` checks that each id is still in the sequence.
+/// `captions` (caption ids) move with them by the same offset in the same undo step,
 /// and are listed as `captions` when they moved; if they cannot go that far (they would overlap
 /// captions that stay, or sit on a locked track) or an entry is not a caption, nothing moves. Not
 /// with `copy`, and not with `insert`, which already carries the sync-locked caption tracks.

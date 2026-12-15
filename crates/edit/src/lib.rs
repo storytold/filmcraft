@@ -641,7 +641,9 @@ pub fn unlink_lone_placed(seq: &mut Sequence, placed: &[ClipId]) -> Vec<ClipId> 
 /// they are (Option-drag). `moves`: (item, destination track, start of the copy). The copies get
 /// new ids; copies of linked clips are linked to each other, not to the originals, and the
 /// transitions that would travel with a move are copied with them. Returns the copies' ids in
-/// the order of `moves`.
+/// the order of `moves`. The list keeps a copy that a later copy overwrote, so an id in it can
+/// name a clip that is no longer in `seq`. Callers that select or edit the copies check
+/// `seq.find_item` first.
 pub fn copy_items(seq: &mut Sequence, moves: &[(ClipId, TrackId, Tick)], insert_mode: bool, ctx: &mut EditCtx) -> Result<Vec<ClipId>> {
     let mut work = seq.clone();
     let mut placed = Vec::new();

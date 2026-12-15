@@ -323,7 +323,15 @@ fn two_linked_sounds_onto_one_track(how: &str) {
     }
     let q = s.active_sequence().unwrap();
     assert_eq!(lone_links(q), Vec::<ClipId>::new(), "{how}: no clip keeps a link with no other member");
-    assert!(s.state.selection.iter().all(|c| q.find_item(*c).is_some()), "{how}: the selection names only clips in the sequence");
+    // the copy at `end` on A1 for a drag, the one clip of the new sequence for a paste
+    let survivors: Vec<ClipId> = if how == "drag" {
+        q.audio_tracks[0].items.iter().filter(|i| i.start == end).map(|i| i.id).collect()
+    } else {
+        q.audio_tracks[0].items.iter().map(|i| i.id).collect()
+    };
+    assert_eq!(survivors.len(), 1, "{how}: one copy survives the overwrite");
+    assert!(!sounds.contains(&survivors[0]), "{how}: the survivor is a new copy");
+    assert_eq!(s.state.selection, survivors, "{how}: the selection holds the surviving copy and nothing else");
     q.check().unwrap();
 }
 
@@ -356,5 +364,10 @@ fn linked_sounds_pasted_onto_fewer_tracks_keep_the_link_only_with_a_partner() {
         assert_eq!(pasted.len(), tracks, "{tracks} tracks: one sound survives on each track");
         assert_eq!(lone_links(q), Vec::<ClipId>::new(), "{tracks} tracks: no clip keeps a link with no other member");
         assert_eq!(pasted.iter().all(|i| i.link.is_some()), linked, "{tracks} tracks: linked only with a partner");
+        let mut selected = s.state.selection.clone();
+        selected.sort_by_key(|c| c.0);
+        let mut survivors: Vec<ClipId> = pasted.iter().map(|i| i.id).collect();
+        survivors.sort_by_key(|c| c.0);
+        assert_eq!(selected, survivors, "{tracks} tracks: the selection holds the surviving sounds and nothing else");
     }
 }
