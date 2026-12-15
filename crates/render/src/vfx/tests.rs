@@ -2077,3 +2077,33 @@ fn lengths_past_the_picture_keep_their_fade_and_weighting() {
     let (glint_32, glint_320) = (total(&render("glint", 32.0)), total(&render("glint", 320.0)));
     assert!((glint_32 - glint_320).abs() > 0.01 * glint_32.abs(), "glint weighting follows the requested length: {glint_32} vs {glint_320}");
 }
+
+/// Defaults that moved in #6372 apply to new instances only: a saved one (or a preset) that lacks
+/// the field renders like one that carries the value it had before.
+#[test]
+fn saved_gradient_and_magnify_without_the_field_keep_their_old_look() {
+    let img = picture(60, 60);
+    let c = cx();
+    let old: [(&str, Vec<(&str, ParamValue)>); 2] = [
+        ("gradient", vec![("start_color", ParamValue::Color([0.0, 0.0, 0.0, 1.0])), ("end_color", ParamValue::Color([1.0, 1.0, 1.0, 1.0]))]),
+        ("magnify", vec![("magnification", ParamValue::Float(200.0)), ("size", ParamValue::Float(100.0))]),
+    ];
+    for (id, fields) in old {
+        let mut absent = inst(id);
+        let mut explicit = inst(id);
+        if id == "gradient" {
+            for e in [&mut absent, &mut explicit] {
+                set(e, "start", ParamValue::Vec2(Vec2::new(30.0, 0.0)));
+                set(e, "end", ParamValue::Vec2(Vec2::new(30.0, 59.0)));
+            }
+        }
+        let fresh = absent.clone();
+        for (field, value) in fields {
+            absent.params.remove(field);
+            set(&mut explicit, field, value);
+        }
+        let a = run(id, &absent, &img, &c);
+        assert!(max_diff(&a, &run(id, &explicit, &img, &c)) < 1e-6, "{id}: absent fields render like the old defaults");
+        assert!(max_diff(&a, &run(id, &fresh, &img, &c)) > 1e-3, "{id}: new instances start somewhere else");
+    }
+}
