@@ -75,6 +75,9 @@ fn prepare_picture(app: &mut FilmcraftApp, ctx: &egui::Context, which: Which, mv
     let channel = display.is_channel();
     // the GPU compositor's output is opaque, so the Transparency Grid takes the CPU frames
     let grid = mv.transparency_grid && !channel;
+    if which == Which::Program {
+        app.disable_broken_gpu();
+    }
     let use_gpu = monitor_view::uses_gpu_compositor(app, which, mv);
     let res = monitor_view::compositor_resolution(res, use_gpu);
     // A timeline scrub stops the clock. Track only drags that change the
@@ -142,7 +145,13 @@ fn prepare_picture(app: &mut FilmcraftApp, ctx: &egui::Context, which: Which, mv
         let found = app.frames.monitor_plan(key, back, &asked, dir);
         match found {
             // a frame the GPU couldn't show (over its texture limit) is not on screen
-            Some((k, plan)) => app.gpu_present(k, &plan).map_or((None, None), |(id, _)| (Some(id), Some(k))),
+            Some((k, plan)) => match app.gpu_present(k, &plan) {
+                Some((id, _)) => (Some(id), Some(k)),
+                None => {
+                    ctx.request_repaint();
+                    (None, None)
+                }
+            },
             None => (app.gpu.as_ref().and_then(|g| g.texture), app.gpu.as_ref().and_then(|g| g.last_key)),
         }
     } else if grid {

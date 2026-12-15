@@ -483,6 +483,8 @@ impl FilmcraftApp {
             menu_model::sync(self, &ctx);
             self.scrub_audio(&ctx);
         }
+        // Recover even if the Program Monitor closed after the previous submission.
+        self.disable_broken_gpu();
         // A panic in one panel must not close the app (losing unsaved work) or leave a blank
         // window: catch it, keep the session, and say what happened.
         if let Err(payload) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.frame(ui))) {
@@ -491,8 +493,14 @@ impl FilmcraftApp {
             self.ui_error = Some(craft::platform::logs::crash::take_last().or(raised).unwrap_or_else(|| "unknown error".into()));
             self.playback.playing = false;
         }
-        let displayed = self.gpu.as_ref().filter(|g| !g.broken.load(std::sync::atomic::Ordering::Relaxed)).and_then(|g| g.last_key);
-        self.frames.finish_plan_pass(displayed);
+        if self.gpu.as_ref().is_some_and(|g| g.broken.load(std::sync::atomic::Ordering::Relaxed)) {
+            // The error arrived during this pass. Retire the texture before drawing the next one.
+            self.frames.clear_plan_handoff();
+            self.playback.preroll_ready = false;
+            ctx.request_repaint();
+        } else {
+            self.frames.finish_plan_pass(self.gpu.as_ref().and_then(|g| g.last_key));
+        }
         // Leaving Lined Script leaves Help's practice; its session goes once no example shows in Source either.
         if !ctx.will_discard() {
             if !self.ui.script.shown_in(ctx.cumulative_pass_nr()) {

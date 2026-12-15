@@ -52,6 +52,8 @@ impl FilmcraftApp {
     fn disable_gpu(&mut self, why: &str) {
         log::error!("GPU compositor disabled: {why}");
         self.frames.set_raw_16bit(false);
+        self.frames.clear_plan_handoff();
+        self.playback.preroll_ready = false;
         if let Some(g) = self.gpu.take()
             && let Some(id) = g.texture
         {
@@ -60,12 +62,16 @@ impl FilmcraftApp {
         self.ui.status = tl!("Graphics problem: switched to software compositing").into();
     }
 
+    /// A repaint can reuse a texture without ever entering `gpu_present`.
+    pub(crate) fn disable_broken_gpu(&mut self) {
+        if self.gpu.as_ref().is_some_and(|g| g.broken.load(std::sync::atomic::Ordering::Relaxed)) {
+            self.disable_gpu("device error");
+        }
+    }
+
     /// Composite a plan on the GPU and return the egui texture showing it.
     pub fn gpu_present(&mut self, key: FrameKey, plan: &frames::GpuPlan) -> Option<(egui::TextureId, (u32, u32))> {
-        if self.gpu.as_ref()?.broken.load(std::sync::atomic::Ordering::Relaxed) {
-            self.disable_gpu("device error");
-            return None;
-        }
+        self.disable_broken_gpu();
         let g = self.gpu.as_mut()?;
         if g.last_key == Some(key)
             && let Some(t) = g.texture

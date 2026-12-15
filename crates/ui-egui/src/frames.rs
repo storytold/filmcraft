@@ -406,6 +406,8 @@ struct PlanCache {
     playing: Option<Playing>,
     requested_this_pass: bool,
     oversized: Vec<(FrameKey, Arc<GpuPlan>)>,
+    /// A worker can replace the selected plan before the compositor acknowledges it.
+    selected_oversized: Option<FrameKey>,
     /// The compositor already owns this picture. Keep only the key across repaints.
     presented: Option<FrameKey>,
     map: HashMap<FrameKey, (Arc<GpuPlan>, u64, usize)>,
@@ -425,40 +427,58 @@ impl PlanCache {
         self.requested_this_pass = true;
         self.shown = Some(key);
         self.playing = playing;
-        self.trim_oversized();
+        self.trim_oversized(self.presented);
+    }
+
+    fn clear_handoff(&mut self) {
+        self.shown = None;
+        self.playing = None;
+        self.requested_this_pass = false;
+        self.selected_oversized = None;
+        self.presented = None;
+        self.oversized.clear();
     }
 
     fn finish_pass(&mut self, displayed: Option<FrameKey>) {
         if !std::mem::take(&mut self.requested_this_pass) {
             // The Program Monitor closed or switched away from the GPU path.
-            self.shown = None;
-            self.playing = None;
-            self.presented = None;
-            self.oversized.clear();
+            self.clear_handoff();
             return;
         }
-        self.presented = displayed.filter(|k| self.presented == Some(*k) || self.oversized.iter().any(|(key, _)| key == k));
+        let selected = self.selected_oversized.take();
+        self.presented = displayed.filter(|k| self.presented == Some(*k) || selected == Some(*k));
         self.oversized.retain(|(k, _)| Some(*k) != displayed);
+        self.trim_oversized(displayed);
     }
 
     fn limit_prefetch(&self, key: FrameKey) -> bool {
         self.presented == Some(key) || !self.oversized.is_empty()
     }
 
-    fn trim_oversized(&mut self) {
+    fn trim_oversized(&mut self, displayed: Option<FrameKey>) {
         if self.oversized.is_empty() {
             return;
         }
         let Some(play) = self.playing else {
-            self.oversized.retain(|(k, _)| Some(*k) == self.shown);
+            // While a drag keeps changing the revision, the monitor can show a completed
+            // earlier request for this same picture. Never move behind its displayed revision.
+            let newest = self.shown.and_then(|shown| {
+                self.oversized
+                    .iter()
+                    .map(|(k, _)| *k)
+                    .chain(displayed)
+                    .filter(|k| k.revision <= shown.revision && FrameKey { revision: k.revision, ..shown } == *k)
+                    .max_by_key(|k| k.revision)
+            });
+            self.oversized.retain(|(k, _)| Some(*k) == newest && Some(*k) != displayed);
             return;
         };
         // Slow playback can request only future frames. Keep the best picture due
         // and just the nearest upcoming one, never a whole queue of multi-GiB plans.
         let ahead = |k: &FrameKey| if play.dir > 0 { k.frame > play.at.frame } else { k.frame < play.at.frame };
         let keys = self.oversized.iter().map(|(k, _)| k);
-        let due = self.map.keys().chain(self.presented.iter()).filter(|k| !ahead(k));
-        let kept = play.kept(keys.chain(due));
+        // An unpresented LRU hit can still be evicted. Only the displayed picture can supersede a due fallback.
+        let kept = play.kept(keys.chain(displayed.iter().filter(|k| !ahead(k))));
         let next = kept.iter().filter(|k| ahead(k)).min_by_key(|k| k.frame.abs_diff(play.at.frame));
         self.oversized.retain(|(k, _)| Some(k) == next || (!ahead(k) && k.frame.abs_diff(play.at.frame) <= MAX_LOOKBACK as u64 && kept.contains(k)));
     }
@@ -484,7 +504,7 @@ impl PlanCache {
                 self.bytes -= old;
             }
             self.oversized.push((k, Arc::new(p)));
-            self.trim_oversized();
+            self.trim_oversized(self.presented);
             return;
         }
         self.bytes += b;
@@ -493,7 +513,13 @@ impl PlanCache {
         }
         if self.map.len() > Self::MAX || self.bytes > self.budget {
             let mut v: Vec<(u64, FrameKey, usize)> = self.map.iter().map(|(k, v)| (v.1, *k, v.2)).collect();
-            v.sort_unstable_by_key(|x| x.0);
+            // A late prefetch must not evict either picture counted as ready while the
+            // clock waits to start. Evict speculative results first, within the same budget.
+            let preroll = self.playing.filter(|p| self.limit_prefetch(p.at)).and_then(|play| play.preroll.map(|step| (play.at, step)));
+            v.sort_unstable_by_key(|(used, k, _)| {
+                let counted = preroll.is_some_and(|(at, step)| preroll_frames(at.frame, step).take(2).any(|frame| *k == FrameKey { frame, ..at }));
+                (counted, *used)
+            });
             for (_, k, b) in v {
                 if self.map.len() <= Self::MAX && self.bytes <= self.budget {
                     break;
@@ -992,6 +1018,11 @@ impl FrameServer {
         self.shared.plans.lock().unwrap_or_else(PoisonError::into_inner).finish_pass(displayed);
     }
 
+    /// Disabling the compositor invalidates even a request made earlier in this pass.
+    pub(crate) fn clear_plan_handoff(&self) {
+        self.shared.plans.lock().unwrap_or_else(PoisonError::into_inner).clear_handoff();
+    }
+
     pub fn get_plan(&self, k: &FrameKey) -> Option<Arc<GpuPlan>> {
         self.shared.plans.lock().unwrap_or_else(PoisonError::into_inner).get(k)
     }
@@ -1017,12 +1048,16 @@ impl FrameServer {
         let presented = plans.presented;
         let nearby = back.frames_before(key.frame).map(|frame| FrameKey { frame, ..key });
         let recent = dir.into_iter().flat_map(|d| recent_keys(key, d, PLAYING_RECENT_BACK, PLAYING_REVISION_LAG));
-        std::iter::once(key)
+        let found = std::iter::once(key)
             .chain(nearby)
             .chain(asked.iter().copied())
             .chain(recent)
             .take_while(|k| Some(*k) != presented)
-            .find_map(|k| plans.get(&k).map(|p| (k, p)))
+            .find_map(|k| plans.get(&k).map(|p| (k, p)));
+        if let Some((k, _)) = &found {
+            plans.selected_oversized = (!plans.map.contains_key(k)).then_some(*k);
+        }
+        found
     }
 
     /// While playing: the cached frame closest to `key.frame` on the side already played (within
@@ -1837,6 +1872,104 @@ mod tests {
         super::GpuPlan { prepared: filmcraft_gpu::prepare(&plan), plan }
     }
 
+    fn program_plan(frame: i64) -> FrameKey {
+        FrameKey { target: Target::SequencePlan(ItemId(1), filmcraft_render::plan::DeviceCaps::NONE), frame, size: 1000, revision: 1, draft: false }
+    }
+
+    #[test]
+    fn disabling_the_gpu_releases_a_pending_handoff_and_rejects_late_plans() {
+        let s = filmcraft_engine::Session::default();
+        let fs = super::FrameServer::new(s.media.clone(), s.services.clone(), s.previews.clone(), 0);
+        let key = program_plan(10);
+        let request = || fs.request(key, filmcraft_time::Tick::ZERO, 1.0, &s.project, 0);
+        let finish = || fs.shared.plans.lock().unwrap().insert(key, tiny_plan(2));
+        fs.shared.plans.lock().unwrap().budget = tiny_plan(1).bytes();
+        request();
+        fs.finish_plan_pass(None); // A healthy monitor waiting for its first picture.
+        finish();
+        let held = std::sync::Arc::downgrade(&fs.get_plan(&key).unwrap());
+        request();
+        fs.clear_plan_handoff();
+        assert!(held.upgrade().is_none());
+        finish();
+        assert!(!fs.is_ready(&key));
+        fs.finish_plan_pass(None);
+        finish();
+        assert!(!fs.is_ready(&key));
+    }
+
+    #[test]
+    fn paused_edits_keep_only_the_newest_usable_oversized_revision() {
+        let s = filmcraft_engine::Session::default();
+        let fs = super::FrameServer::new(s.media.clone(), s.services.clone(), s.previews.clone(), 0);
+        let key = |revision| FrameKey { revision, ..program_plan(10) };
+        let request = |k| fs.request(k, filmcraft_time::Tick::ZERO, 1.0, &s.project, 0);
+        let finish = |k| fs.shared.plans.lock().unwrap().insert(k, tiny_plan(2));
+        fs.shared.plans.lock().unwrap().budget = tiny_plan(1).bytes();
+        request(key(4));
+        finish(key(3));
+        finish(key(2));
+        finish(FrameKey { draft: true, ..key(4) });
+        let select = || fs.monitor_plan(key(4), Lookback::backward(0), &[key(3), key(2)], None).unwrap().0;
+        assert_eq!(select(), key(3));
+        assert_eq!(fs.cache_entries().2, 1);
+        finish(key(4));
+        assert_eq!(select(), key(4));
+        assert_eq!(fs.cache_entries().2, 1);
+        request(FrameKey { size: 500, ..key(4) });
+        assert_eq!(fs.cache_entries().2, 0);
+    }
+
+    #[test]
+    fn a_replaced_oversized_plan_can_still_be_presented_and_reused_on_seek() {
+        let s = filmcraft_engine::Session::default();
+        let fs = super::FrameServer::new(s.media.clone(), s.services.clone(), s.previews.clone(), 0);
+        fs.shared.plans.lock().unwrap().budget = tiny_plan(1).bytes();
+        fs.schedule_playback(program_plan(100), filmcraft_time::FrameRate::FPS_24, 1.0, &s.project, 1.0, false);
+        fs.shared.queue.lock().unwrap().clear();
+        fs.shared.plans.lock().unwrap().insert(program_plan(98), tiny_plan(2));
+        let (selected, plan) = fs.monitor_plan(program_plan(100), Lookback::backward(2), &[], Some(1)).unwrap();
+        assert_eq!(selected, program_plan(98));
+        fs.shared.plans.lock().unwrap().insert(program_plan(99), tiny_plan(2));
+        assert!(!fs.is_ready(&selected));
+        drop(plan);
+        fs.finish_plan_pass(Some(selected));
+        assert!(fs.is_ready(&program_plan(99)));
+        fs.request(selected, filmcraft_time::Tick::ZERO, 1.0, &s.project, 0);
+        assert_eq!(fs.pending_jobs(), 0, "the texture still shows 98");
+    }
+
+    #[test]
+    fn an_unpresented_lru_hit_cannot_displace_the_oversized_playback_fallback() {
+        let s = filmcraft_engine::Session::default();
+        let fs = super::FrameServer::new(s.media.clone(), s.services.clone(), s.previews.clone(), 0);
+        fs.schedule_playback(program_plan(100), filmcraft_time::FrameRate::FPS_24, 1.0, &s.project, 1.0, false);
+        let mut plans = fs.shared.plans.lock().unwrap();
+        plans.budget = tiny_plan(1).bytes();
+        plans.insert(program_plan(100), tiny_plan(1));
+        plans.insert(program_plan(99), tiny_plan(2));
+        plans.insert(program_plan(101), tiny_plan(1));
+        drop(plans);
+        let selected = fs.monitor_plan(program_plan(100), Lookback::backward(2), &[], Some(1)).unwrap().0;
+        assert_eq!(selected, program_plan(99));
+    }
+
+    #[test]
+    fn a_late_prefetch_cannot_evict_the_regular_picture_counted_for_oversized_preroll() {
+        let s = filmcraft_engine::Session::default();
+        let fs = super::FrameServer::new(s.media.clone(), s.services.clone(), s.previews.clone(), 0);
+        fs.shared.plans.lock().unwrap().budget = tiny_plan(1).bytes();
+        fs.schedule_playback(program_plan(10), filmcraft_time::FrameRate::FPS_24, 1.0, &s.project, -2.0, true);
+        let finish = |frame, width| fs.shared.plans.lock().unwrap().insert(program_plan(frame), tiny_plan(width));
+        finish(10, 2);
+        finish(8, 1);
+        assert!(fs.preroll_ready(program_plan(10), -2.0, 100));
+        finish(6, 1);
+        assert!(fs.preroll_ready(program_plan(10), -2.0, 100));
+        assert!(!fs.is_ready(&program_plan(6)));
+        assert_eq!(fs.cache_entries().2, 2);
+    }
+
     #[test]
     fn oversized_program_plan_survives_until_the_monitor_moves_on() {
         use super::{FrameServer, claim_job, run_job};
@@ -1873,6 +2006,7 @@ mod tests {
         assert!(fs.get_plan(&current).is_some());
         assert_eq!(fs.cache_entries().3, tiny_plan(1).bytes());
 
+        assert_eq!(fs.monitor_plan(current, Lookback::backward(0), &[], None).unwrap().0, current);
         fs.finish_plan_pass(Some(current));
         assert!(held.upgrade().is_none(), "presentation should release the plan");
         request(current);
@@ -1908,6 +2042,7 @@ mod tests {
         // its texture while the following picture is still pending.
         fs.request(next, Tick::ZERO, 1.0, &s.project, 0);
         fs.shared.plans.lock().unwrap().insert(next, tiny_plan(2));
+        assert_eq!(fs.monitor_plan(next, Lookback::backward(0), &[], None).unwrap().0, next);
         fs.finish_plan_pass(Some(next));
         let pending = FrameKey { frame: 3, ..key };
         assert!(fs.nearest_plan(pending, Lookback::backward(2)).is_none());
@@ -1970,6 +2105,7 @@ mod tests {
         assert!(fs.get_plan(&key(10)).is_some());
         assert!(fs.get_plan(&key(12)).is_some());
         assert!(fs.get_plan(&key(14)).is_none());
+        assert_eq!(fs.monitor_plan(key(10), Lookback::backward(0), &[], Some(1)).unwrap().0, key(10));
         fs.finish_plan_pass(Some(key(10)));
         assert!(fs.preroll_ready(key(10), 2.0, 100));
         fs.finish_plan_pass(None); // No GPU Program Monitor in this pass.
