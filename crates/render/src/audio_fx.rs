@@ -204,7 +204,7 @@ pub(crate) fn mapping(id: &str) -> Option<Mapping> {
         },
         "fft_filter" => Mapping {
             dsp: "fft_filter",
-            preroll: |_, _| 0.1,
+            preroll: |_, _| direct_preroll("fft_filter"),
             apply: |d, e, t| {
                 direct(d, e, t);
                 set_if_changed(d, filmcraft_project::effect::FFT_LINEAR_HZ, if e.uses_linear_fft_hz() { 1.0 } else { 0.0 });
