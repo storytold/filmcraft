@@ -99,6 +99,7 @@ pub(crate) fn strip(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which, ctx
                     .look(RulerLook::Monitor)
                     .in_out(marks)
                     .in_out_fixed(fixed)
+                    .in_out_body_movable(which != Which::Source || (ctx.mark_in.is_some() && ctx.mark_out.is_some()))
                     .automation_key(format!("{prefix}.scrubBar"))
                     .playhead_key(format!("{prefix}.playhead"))
                     .range_keys(format!("{prefix}.range.in"), format!("{prefix}.range.out"))

@@ -41,6 +41,10 @@ fn control_rect(h: &Harness<'static, FilmcraftApp>, id: &str) -> egui::Rect {
         nodes => panic!("expected one element for {id}, found {}", nodes.len()),
     }
 }
+fn has_control(h: &Harness<'static, FilmcraftApp>, id: &str) -> bool {
+    let tree = craft::ui::runtime::windows::WindowHost::of(&h.ctx).access_tree_view(egui::ViewportId::ROOT).expect("access tree");
+    !tree.find_key(id).is_empty()
+}
 
 fn drag(h: &mut Harness<'static, FilmcraftApp>, control: &str, audio: bool, change_marks: bool) {
     let from = control_rect(h, control).center();
@@ -196,6 +200,31 @@ fn range_handles_preview_then_commit_one_undo_step() {
         assert_eq!(h.state().session.project.to_json(), before);
         h.state_mut().session.execute("edit.redo", json!({})).unwrap();
         assert_eq!(marked_range(&h), changed);
+    }
+}
+#[test]
+fn source_range_body_seeks_until_both_marks_are_explicit() {
+    for marks in [
+        json!({"item":5,"in":null,"out":null}),
+        json!({"item":5,"in":Tick::from_seconds_f64(2.0).0,"out":null}),
+        json!({"item":5,"in":null,"out":Tick::from_seconds_f64(4.0).0}),
+    ] {
+        let mut h = harness(5);
+        h.state_mut().session.execute("project.setMarks", marks).unwrap();
+        step(&mut h);
+        let before = h.state().session.project.to_json();
+        let source_time = h.state().session.state.source_playhead;
+        assert!(has_control(&h, "source.range.in"), "the In endpoint remains available");
+        assert!(has_control(&h, "source.range.out"), "the Out endpoint remains available");
+        assert!(!has_control(&h, "source.range.body"), "an incomplete range must not advertise a movable body");
+        let from = control_rect(&h, "source.scrubBar").center();
+        let to = from + egui::vec2(35.0, 0.0);
+        pointer(&mut h, from, Some(true));
+        pointer(&mut h, to, None);
+        assert!(monitor::range_draft(h.state(), Which::Source).is_none(), "an incomplete range must not preview as a move");
+        pointer(&mut h, to, Some(false));
+        assert_eq!(h.state().session.project.to_json(), before, "body scrub must not create or move marks");
+        assert_ne!(h.state().session.state.source_playhead, source_time, "the body remains a source seek target");
     }
 }
 #[test]
