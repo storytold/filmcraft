@@ -62,12 +62,12 @@ pub fn export(project: &Project, sequence: ItemId, opts: &AafOptions) -> Result<
     let mut report = Report::default();
     crate::warn_marker_metadata_loss(project, sequence, &mut report);
     let name = opts.name.clone().or_else(|| project.item(sequence).map(|i| i.name.clone())).unwrap_or_else(|| "Sequence".into());
-    let doc = comp::from_project(project, sequence, &name, &opts.media, comp::Nests::Compositions, &mut report)?;
-    // what the writer writes: no video tracks under a video mixdown or audio only, and the
-    // composition writer's levels (`comp.rs` opens a nested composition while fewer than
-    // `MAX_NESTING` are open, the root being one)
+    let (doc, written) = comp::from_project(project, sequence, &name, &opts.media, comp::Nests::Compositions, &mut report)?;
+    // what the writer writes: the sequences whose compositions it built (so the depth limit and
+    // reuse of a shared sequence are the writer's own), and no video tracks under a video mixdown
+    // or audio only
     let video = !opts.media.audio_only && opts.media.mixdown_video.is_none();
-    let written = crate::written_sequences_in(project, sequence, comp::MAX_NESTING, video);
+    let written: Vec<_> = written.into_iter().filter_map(|id| project.sequence(id)).collect();
     crate::warn_saved_fades(written.iter().flat_map(|q| q.audio_tracks.iter().chain(if video { &q.video_tracks[..] } else { &[] })), &mut report);
     if video {
         crate::warn_saved_bars(written.iter().flat_map(|q| &q.video_tracks), &mut report);

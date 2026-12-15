@@ -53,33 +53,19 @@ pub use comp::ExtractedMedia;
 /// The sequences the XML writers (FCP7 XML, FCPXML) put in their file: `root` and each sequence a
 /// clip reaches (through subclips too), every sequence once however many clips use it. They write a
 /// nested child at any depth, so the visited set is the only limit. Bins and sequences no clip
-/// reaches are not written, so they are not here. AAF has its own limit: see `written_sequences_in`.
+/// reaches are not written, so they are not here. AAF has a depth limit and reuses a nested
+/// composition, so it takes the sequences its composition builder wrote instead (`comp::from_project`).
 fn written_sequences(project: &Project, root: ItemId) -> Vec<&Sequence> {
-    written_sequences_in(project, root, usize::MAX, true)
-}
-
-/// [`written_sequences`] for a writer that writes `levels` levels of sequences (`root` is the
-/// first) and, when `video` is false, writes no video tracks: it reaches nested sequences through
-/// audio clips only, and the video tracks of what it returns are not written.
-fn written_sequences_in(project: &Project, root: ItemId, levels: usize, video: bool) -> Vec<&Sequence> {
     let mut out = Vec::new();
     let mut seen = std::collections::BTreeSet::new();
-    let mut level = vec![root];
-    for _ in 0..levels {
-        let mut next = Vec::new();
-        for id in level {
-            if !seen.insert(id) {
-                continue;
-            }
-            let Some(seq) = project.sequence(id) else { continue };
-            out.push(seq);
-            let video_tracks = if video { &seq.video_tracks[..] } else { &[] };
-            next.extend(video_tracks.iter().chain(&seq.audio_tracks).flat_map(|t| &t.items).map(|c| common::base_item(project, c.item)));
+    let mut pending = vec![root];
+    while let Some(id) = pending.pop() {
+        if !seen.insert(id) {
+            continue;
         }
-        if next.is_empty() {
-            break;
-        }
-        level = next;
+        let Some(seq) = project.sequence(id) else { continue };
+        out.push(seq);
+        pending.extend(seq.all_tracks().flat_map(|t| &t.items).map(|c| common::base_item(project, c.item)));
     }
     out
 }

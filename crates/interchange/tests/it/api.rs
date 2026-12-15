@@ -310,6 +310,53 @@ fn aaf_warns_for_saved_transitions_only_down_to_the_nesting_level_it_writes() {
     assert_eq!(counts(16), (0, true), "one level deeper is a gap, with its own warning, and no transition to warn about");
 }
 
+/// #6468: a sequence two clips reach is written once, where the writer first reaches it. Reached
+/// first at the nesting limit its leaf is a gap, and the other clip reuses that composition, so the
+/// saved transition in the leaf is not written however short the other path is. The warnings
+/// follow what was written, in either clip order.
+#[test]
+fn aaf_saved_transition_warnings_follow_a_shared_sequence_written_once() {
+    use filmcraft_interchange::aaf::{self, AafOptions};
+    let r = FrameRate::FPS_25;
+    let count = |direct_first: bool| {
+        let mut p = Project::new("Shared");
+        let m = media(&mut p, "/m/take.mov", true, true, r);
+        let leaf = sequence(&mut p, "Leaf", r, false);
+        let v = clip(&mut p, leaf, TrackKind::Video, 0, m, 0..60, 0);
+        let w = clip(&mut p, leaf, TrackKind::Video, 0, m, 60..120, 100);
+        transition(&mut p, leaf, (TrackKind::Video, 0), "iris_cross", (Some(v), Some(w)), 50..70, TransitionAlign::CenterAtCut);
+        p.sequence_mut(leaf).unwrap().video_tracks[0].transitions[0].effect.params.remove("reference_bars");
+        let wrapper = sequence(&mut p, "Wrapper", r, false);
+        clip(&mut p, wrapper, TrackKind::Video, 0, leaf, 0..120, 0);
+        // the root (1 level) and 14 intermediates open: the wrapper is the 16th level, its leaf the 17th
+        let mut deep = wrapper;
+        for level in 0..14 {
+            let s = sequence(&mut p, &format!("Mid{level}"), r, false);
+            clip(&mut p, s, TrackKind::Video, 0, deep, 0..120, 0);
+            deep = s;
+        }
+        let root = sequence(&mut p, "Root", r, false);
+        let (first, second) = if direct_first { (wrapper, deep) } else { (deep, wrapper) };
+        clip(&mut p, root, TrackKind::Video, 0, first, 0..120, 0);
+        clip(&mut p, root, TrackKind::Video, 0, second, 0..120, 120);
+        let (bytes, report) = aaf::export(&p, root, &AafOptions::default()).unwrap();
+        let warned = report.warnings().filter(|w| w.message.contains("Iris Cross")).map(|w| w.count).sum::<u32>();
+        let (back, _, _) = aaf::import(&bytes, &filmcraft_interchange::ImportOptions::default()).unwrap();
+        let written = back
+            .project
+            .sequences()
+            .filter_map(|i| match &i.kind {
+                filmcraft_project::ItemKind::Sequence(q) => Some(q),
+                _ => None,
+            })
+            .flat_map(|q| q.video_tracks.iter().flat_map(|t| &t.transitions))
+            .count() as u32;
+        (warned, written, report.mentions("nested too deeply"))
+    };
+    assert_eq!(count(true), (1, 1, false), "the direct clip writes the leaf; nothing is cut off");
+    assert_eq!(count(false), (0, 0, true), "the leaf was cut off at the limit and the shared composition is reused: no transition, no warning");
+}
+
 #[test]
 fn review_palette_import_fills_missing_names_at_capacity_without_orphans() {
     use filmcraft_project::HexColor;

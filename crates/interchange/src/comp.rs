@@ -189,16 +189,37 @@ struct Exporter<'a> {
     nested: HashMap<ItemId, usize>,
     /// The sequences being written, outermost first.
     open: Vec<ItemId>,
+    /// The sequences whose contents became a composition, in the order built (the exported one
+    /// first). A sequence reached again reuses its composition, so it is here once.
+    written: Vec<ItemId>,
 }
 
-pub(crate) fn from_project(p: &Project, seq_id: ItemId, name: &str, media: &MediaOptions, nests: Nests, report: &mut Report) -> crate::Result<Document> {
+/// The document for `seq_id`, and the sequences whose contents it writes (see `Exporter::written`).
+pub(crate) fn from_project(
+    p: &Project,
+    seq_id: ItemId,
+    name: &str,
+    media: &MediaOptions,
+    nests: Nests,
+    report: &mut Report,
+) -> crate::Result<(Document, Vec<ItemId>)> {
     let seq = p.sequence(seq_id).ok_or(crate::Error::NoSequence(seq_id))?;
     let rate = seq.settings.frame_rate;
-    let mut ex =
-        Exporter { p, media, doc: Document::default(), memo: HashMap::new(), report, seq_rate: rate, nests, nested: HashMap::new(), open: vec![seq_id] };
+    let mut ex = Exporter {
+        p,
+        media,
+        doc: Document::default(),
+        memo: HashMap::new(),
+        report,
+        seq_rate: rate,
+        nests,
+        nested: HashMap::new(),
+        open: vec![seq_id],
+        written: vec![seq_id],
+    };
     let comp = ex.composition(seq, name, true);
     ex.doc.compositions.push(comp);
-    Ok(ex.doc)
+    Ok((ex.doc, ex.written))
 }
 
 impl Exporter<'_> {
@@ -348,6 +369,7 @@ impl Exporter<'_> {
                     return None;
                 }
                 self.open.push(item);
+                self.written.push(item);
                 let comp = self.composition(nested, name, false);
                 self.open.pop();
                 let i = self.doc.nested.len();
