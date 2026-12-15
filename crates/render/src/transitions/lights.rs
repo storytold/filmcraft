@@ -269,7 +269,7 @@ pub(super) fn apply(id: &str, t: &Tx) -> Option<Image> {
         if stops > 0.0 {
             let gain = stops.exp2();
             image.px.par_chunks_mut(4096).for_each(|chunk| {
-                for pixel in chunk.chunks_exact_mut(4) {
+                for pixel in chunk.as_chunks_mut::<4>().0 {
                     pixel[0] *= gain;
                     pixel[1] *= gain;
                     pixel[2] *= gain;
