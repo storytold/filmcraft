@@ -208,4 +208,7 @@ mod determinism_tests;
 mod hdr_tests;
 
 #[cfg(test)]
+mod uncompressed_tests;
+
+#[cfg(test)]
 mod ten_bit_tests;

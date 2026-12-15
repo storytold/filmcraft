@@ -340,3 +340,22 @@ fn the_display_format_menu_leaves_the_keyboard_as_it_was() {
         d.frames(2);
     }
 }
+
+/// The Media rows count a drop-frame source's timecode drop-frame, as the Slip Monitor does (#6419): frame 2 of a
+/// 29.97 source that starts at `00:00:59;28` is `00;01;00;02`, which reads `00:01:00:00` counted non-drop.
+#[test]
+fn the_media_rows_count_a_drop_frame_source_drop_frame() {
+    let mut session = demo_session();
+    session.execute("file.newSequence", json!({"fps": 29.97, "video": 1, "audio": 0})).unwrap();
+    let r = session.execute("file.newOfflineFile", json!({"fps": 29.97, "timecode": "00:00:59;28", "seconds": 10, "video": true, "audio": false})).unwrap();
+    let item = r["item"].as_u64().unwrap();
+    let mut app = FilmcraftApp::new(session, &egui::Context::default());
+    let rate = app.session.project.item_rate(ItemId(item));
+    app.session.execute("source.open", json!({"item": item})).unwrap();
+    app.session.execute("source.setPlayhead", json!({"time": rate.tick_of(2).0})).unwrap();
+    assert_eq!(reads(&app, TcSource::Source, TcMode::Media), "00;01;00;02");
+    let p = json!({"item": item, "track": "V1", "audio": false, "time": 0, "sourceIn": 0, "duration": rate.tick_of(30).0});
+    app.session.execute("timeline.place", p).unwrap();
+    app.session.execute("playhead.set", json!({"time": rate.tick_of(2).0})).unwrap();
+    assert_eq!(reads(&app, TcSource::Program, TcMode::Media), "00;01;00;02");
+}
