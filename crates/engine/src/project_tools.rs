@@ -183,7 +183,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             "Edit Offline…",
             &["Clip"],
             None,
-            r#"{"item":id?|"items":[id]?,"mediaName":str?,"tapeName":str?,"description":str?,"scene":str?,"shot":str?,"logNote":str?}"#,
+            r#"{"item":id?|"items":[id]? (the first offline one),"mediaName":str?,"tapeName":str?,"description":str?,"scene":str?,"shot":str?,"logNote":str?}"#,
             has_offline_selection,
             edit_offline,
         ),

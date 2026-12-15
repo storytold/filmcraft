@@ -4328,7 +4328,7 @@ fn build() -> Vec<CommandSpec> {
             "Keyframe Interpolation",
             [],
             None,
-            r#"{"clip":id,"effect":str|index,"param":str,"mask":n?,"mediaTime":ticks|"time":ticks,"interpolation":"linear|bezier|autoBezier|continuousBezier|hold|easeIn|easeOut","merge":bool?,"begin":bool?}|{"keyframes":[{"clip":id,"effect":index,"param":str,"mask":n?,"time":mediaTicks}],"interpolation":str}"#,
+            r#"{"clip":id,"effect":str|index,"param":str,"mask":n?,"mediaTime":ticks?|"time":ticks?|"frame":i64?|"seconds":f64?|"timecode":str? (the keyframe at mediaTime, else at that program time or the playhead),"interpolation":"linear|bezier|autoBezier|continuousBezier|hold|easeIn|easeOut","merge":bool?,"begin":bool?}|{"keyframes":[{"clip":id,"effect":index,"param":str,"mask":n?,"time":mediaTicks}],"interpolation":str}"#,
             has_seq,
             |s, p| if p.get("keyframes").is_some() { crate::keyframe_move::interpolate_many(s, p) } else { keyframe_op(s, p, "interp") }
         ),

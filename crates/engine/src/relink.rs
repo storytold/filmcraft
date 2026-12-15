@@ -901,7 +901,7 @@ pub fn commands() -> Vec<CommandSpec> {
             label: "Relink Moved Media",
             menu: &[],
             shortcut: None,
-            params: r#"{"from":str,"to":str,"match":{"fileName":bool,"extension":bool,"clipId":bool,"duration":bool,"mediaStart":bool,"metadata":bool}?,"relinkOthers":bool=true,"alignTimecode":bool=false}|{"folder":str,"match":{"fileName":bool,"extension":bool,"clipId":bool,"duration":bool,"mediaStart":bool,"metadata":bool}?,"relinkOthers":bool=true,"alignTimecode":bool=false}"#,
+            params: r#"{"from":str,"to":str,"match":{"fileName":bool,"extension":bool,"clipId":bool,"duration":bool,"mediaStart":bool,"metadata":bool}?,"alignTimecode":bool=false}|{"folder":str,"match":{"fileName":bool,"extension":bool,"clipId":bool,"duration":bool,"mediaStart":bool,"metadata":bool}?,"alignTimecode":bool=false}"#,
             enabled: always,
             run: auto_relink,
             journal: true,

@@ -77,3 +77,53 @@ fn named_targets_are_read_by_the_commands_that_declare_them() {
     }
     assert!(checked > 10, "the check ran against {checked} commands only");
 }
+
+/// The demo project saved to a folder of its own, so commands that write next to the project
+/// (`clip.extractAudio`) have somewhere to put their file.
+fn saved_demo(dir: &std::path::Path) -> (Session, ItemId) {
+    let (mut s, _, item) = demo();
+    s.execute("file.saveAs", json!({"path": dir.join("named.fcproj").to_string_lossy()})).unwrap();
+    (s, item)
+}
+
+/// The same check for project items: a command that documents `item` or `items` acts on the item
+/// it is given with nothing selected, as it acts on that item selected in the Project panel.
+#[test]
+fn named_items_are_read_by_the_commands_that_declare_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut checked, mut wrong) = (0, Vec::new());
+    for spec in command_specs() {
+        if spec.id.starts_with("file.") || spec.id.starts_with("export.") {
+            continue;
+        }
+        let (base, item) = saved_demo(dir.path());
+        let untouched = outcome(&base, Ok(Value::Null)).1;
+        let mut cases: Vec<(&str, Value)> = Vec::new();
+        if spec.named.contains(NamedKeys::ITEMS) && spec.params.contains("\"items\":[id]?") {
+            cases.push(("items", json!({"items": [item.0]})));
+        }
+        if spec.named.contains(NamedKeys::ITEM) && spec.params.contains("\"item\":id?") {
+            cases.push(("item", json!({"item": item.0})));
+        }
+        for (key, params) in cases {
+            let (mut selected, _) = saved_demo(dir.path());
+            selected.state.project_selection = vec![item];
+            let r = selected.execute(spec.id, json!({}));
+            let by_selection = outcome(&selected, r);
+            if !by_selection.0 || by_selection.1 == untouched {
+                continue;
+            }
+            let (mut named, _) = saved_demo(dir.path());
+            let r = named.execute(spec.id, params);
+            let by_name = outcome(&named, r);
+            if !by_name.0 {
+                wrong.push(format!("{}: `{key}` is documented but the command only acts on a selection", spec.id));
+            } else if by_name.1 == untouched {
+                wrong.push(format!("{}: `{key}` is documented but the command ignores it", spec.id));
+            }
+            checked += 1;
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    assert!(checked > 5, "the check ran against {checked} commands only");
+}
