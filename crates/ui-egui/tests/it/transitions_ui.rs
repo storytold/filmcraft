@@ -277,6 +277,34 @@ fn light_sweep_preserves_pixel_width_and_resets_relative_width_independently() {
 }
 
 #[test]
+fn phosphor_saved_decay_survives_luma_selection_and_feather_reset() {
+    let (mut d, id) = transition_without_param("Phosphor", "style");
+    d.exec("sequence.setTransition", json!({"transition":id,"params":{"decay":73}}));
+    d.click(&format!("timeline.transition.{id}"));
+    let decay = "effectControls.transition.param.decay";
+    let source = "effectControls.transition.param.source";
+    assert!(d.find(decay).is_some());
+    assert!(d.find(source).is_none());
+    d.click("effectControls.transition.param.style");
+    d.click("effectControls.transition.param.style.option.1");
+    assert!(d.find(decay).is_none());
+    d.click(source);
+    d.click("effectControls.transition.param.source.option.2");
+    d.exec("sequence.setTransition", json!({"transition":id,"params":{"feather":84,"softness":20}}));
+    d.click("effectControls.transition.param.feather.reset");
+    let tr = d.transition(id).unwrap();
+    assert_eq!(tr["params"]["feather"], json!({"Float":25.0}));
+    assert_eq!(tr["params"]["source"], json!({"Choice":2}));
+    assert_eq!(tr["params"]["softness"], json!({"Float":20.0}));
+    d.exec("edit.undo", json!({}));
+    assert_eq!(d.transition(id).unwrap()["params"]["feather"], json!({"Float":84.0}));
+    d.click("effectControls.transition.param.style");
+    d.click("effectControls.transition.param.style.option.0");
+    assert!(d.find(decay).is_some());
+    assert_eq!(d.transition(id).unwrap()["params"]["decay"], json!({"Float":73.0}));
+}
+
+#[test]
 fn flash_ease_reset_keeps_the_other_timing_and_intensity() {
     let (mut d, id) = transition_without_param("Flash", "ease_out");
     d.exec("sequence.setTransition", json!({"transition":id,"params":{"intensity":0,"ease_in":32,"dissolve_duration":60}}));

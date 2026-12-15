@@ -536,6 +536,40 @@ fn light_sweep_without_style_keeps_the_pixel_width_and_minimum_beam() {
 }
 
 #[test]
+fn phosphor_follows_the_selected_highlights_instead_of_holding_a_whole_frame() {
+    let a = paint(W, H, |x, y| if (x - 32.).abs() < 13. && (y - 36.).abs() < 13. { [1., 1., 1., 1.] } else { [0.05, 0., 0., 1.] });
+    let b = paint(W, H, |x, y| if (x - 96.).abs() < 13. && (y - 36.).abs() < 13. { [1., 1., 1., 1.] } else { [0., 0., 0.05, 1.] });
+    let mut e = filmcraft_project::find_effect("phosphor").unwrap().instance();
+    let mid = apply(&e, &a, &b, 0.5);
+    assert_eq!(mid.get(64, 36), b.get(64, 36));
+    assert_eq!(mid.get(32, 36), a.get(32, 36));
+    assert!(mid.px.as_chunks::<4>().0.iter().any(|c| c[0] > c[1] + 0.1 && c[1] > 0.05), "lit contour");
+    for (source, inside) in [(0, [true, false]), (1, [false, true]), (2, [true, true])] {
+        e.param_mut("source").unwrap().value = ParamValue::Choice(source);
+        for rev in [false, true] {
+            e.param_mut("reverse_direction").unwrap().value = ParamValue::Bool(rev);
+            let image = apply(&e, &a, &b, 0.5);
+            for (x, island) in [(32, inside[0]), (96, inside[1]), (64, false)] {
+                let expected = if island != rev { &a } else { &b };
+                assert_eq!(image.get(x, 36), expected.get(x, 36), "source {source}, reverse {rev}, x {x}");
+            }
+        }
+    }
+}
+
+#[test]
+fn phosphor_saved_without_style_keeps_the_afterglow() {
+    let (a, b) = (frame_a(), frame_b());
+    let mut classic = filmcraft_project::find_effect("phosphor").unwrap().instance();
+    classic.param_mut("style").unwrap().value = ParamValue::Choice(0);
+    let mut old = classic.clone();
+    old.params.retain(|k, _| matches!(k.as_str(), "color" | "decay"));
+    for p in [0.25, 0.5, 0.75] {
+        assert_eq!(apply(&classic, &a, &b, p).px, apply(&old, &a, &b, p).px);
+    }
+}
+
+#[test]
 fn lens_blur_gain_selects_blurred_highlights_without_lifting_a_flat_field() {
     let mut e = filmcraft_project::find_effect("lens_blur").unwrap().instance();
     let grey = Image::filled(W, H, [0.216, 0.216, 0.216, 1.0]);
@@ -716,6 +750,9 @@ fn every_parameter_changes_the_picture() {
                 && let Some(bw) = base.params.get_mut("border_width")
             {
                 bw.value = ParamValue::Float(6.0);
+            }
+            if d.id == "phosphor" && matches!(pd.id, "color" | "decay") {
+                base.param_mut("style").unwrap().value = ParamValue::Choice(0);
             }
             if d.id == "light_sweep" && matches!(pd.id, "width" | "amount") {
                 base.param_mut("style").unwrap().value = ParamValue::Choice(0);

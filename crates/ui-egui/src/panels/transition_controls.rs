@@ -211,6 +211,12 @@ fn fields(app: &mut FilmcraftApp, ui: &mut egui::Ui, id: TransitionId, key: &'st
             if x.effect.effect == "stretch_wipe" && pd.id == "angle" && !matches!(x.effect.param("direction").map(|p| &p.value), Some(Choice(STRETCH_CUSTOM))) {
                 continue;
             }
+            if x.effect.effect == "phosphor" && pd.id != "style" {
+                let luma = matches!(x.effect.param("style").map(|p| &p.value), Some(Choice(1)));
+                if luma == matches!(pd.id, "color" | "decay") {
+                    continue;
+                }
+            }
             if x.effect.effect == "light_sweep" {
                 let relative = matches!(x.effect.param("style").map(|p| &p.value), Some(Choice(1)));
                 let visible = match pd.id {
@@ -233,6 +239,7 @@ fn fields(app: &mut FilmcraftApp, ui: &mut egui::Ui, id: TransitionId, key: &'st
                     | ("burn_chroma" | "chroma_leak" | "flare" | "flash" | "glow", "dissolve_duration")
                     | ("glow", "intensity" | "highlights")
                     | ("light_leak", "spot_amount" | "spot_feather" | "light_duration" | "dissolve_duration")
+                    | ("phosphor", "softness" | "feather" | "colorize")
                     | ("light_sweep", "sweep_width" | "wipe_feather" | "intensity")
                     | ("lens_blur", "edges" | "roundness" | "rotation" | "fringe" | "gain")
                     | ("flash", "ease_in" | "ease_out")

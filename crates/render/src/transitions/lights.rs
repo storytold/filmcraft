@@ -36,6 +36,46 @@ fn dissolve(t: &Tx, p: f32) -> f32 {
     smoothstep(0.5 - half, 0.5 + half, p)
 }
 
+/// Sweep a threshold through the chosen brightness field. Blur the mask, never the shots.
+fn phosphor(t: &Tx) -> Image {
+    let source = t.choice("source");
+    let mut mask = paint(t.w, t.h, |x, y| {
+        let l = match source {
+            1 => perceptual_luma(t.pb(x, y)),
+            2 => perceptual_luma(t.pa(x, y)).max(perceptual_luma(t.pb(x, y))),
+            _ => perceptual_luma(t.pa(x, y)),
+        };
+        [l; 4]
+    });
+    let side = t.wf.min(t.hf);
+    let sigma = t.frac("softness").clamp(0.0, 1.0) * side * 0.03;
+    crate::effects::gaussian(&mut mask, sigma, sigma, true);
+    let reverse = t.flag("reverse_direction");
+    let edge = t.frac("feather").clamp(0.0, 1.0) * 0.35;
+    let threshold = t.p * (1.0 + 2.0 * edge) - edge;
+    let tint = t.color("tint");
+    let strength = t.frac("colorize").clamp(0.0, 1.0);
+    // Reuse the mask buffer for the result. Keep the texture stationary and tied to
+    // the frame size so a change in preview resolution does not change the pattern.
+    let frequency = 32.0 / side;
+    mask.px.par_chunks_mut(t.w * 4).enumerate().for_each(|(y, row)| {
+        for (x, px) in row.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            let (x, y) = (x as f32 + 0.5, y as f32 + 0.5);
+            let l = px[0].clamp(0.0, 1.0);
+            let noise = super::vnoise(x * frequency, y * frequency, 0) - 0.5;
+            let level = (l + noise * l * (1.0 - l) * 0.55).clamp(0.0, 1.0);
+            let k = smoothstep(-edge, edge, threshold - if reverse { 1.0 - level } else { level });
+            let mut c = base(t, x, y, k);
+            let rim = strength * 4.0 * k * (1.0 - k) * c[3];
+            for i in 0..3 {
+                c[i] += rim * tint[i];
+            }
+            *px = c;
+        }
+    });
+    mask
+}
+
 fn light_sweep(t: &Tx) -> Image {
     let (dx, dy) = angle_dir(t.num("angle"));
     let sign = if t.flag("reverse_direction") { -1.0 } else { 1.0 };
@@ -317,6 +357,7 @@ pub(super) fn apply(id: &str, t: &Tx) -> Option<Image> {
                 add_light(c, col, (-(d / (bw * 0.35)).powi(2)).exp() * amt * 2.0)
             })
         }
+        "phosphor" if t.num("style") == 1.0 => phosphor(t),
         "phosphor" => {
             let col = t.color("color");
             let decay = t.frac("decay").clamp(0.0, 1.0);
