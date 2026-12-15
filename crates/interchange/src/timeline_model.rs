@@ -973,7 +973,6 @@ fn import_shared(text: &str, opts: &crate::ImportOptions, report: &mut crate::Re
 fn into_film(imported: craft_timeline::Imported, report: &mut crate::Report) -> crate::Result<crate::Imported> {
     let mut project = from_project(&imported.project).map_err(|e| crate::Error::Other(e.to_string()))?;
     read_reference_signs(&mut project);
-    read_reference_twirl(&mut project);
     report_surround71(&imported.project, report);
     Ok(crate::Imported { project, sequences: imported.sequences.into_iter().map(|id| film::ItemId(id.0)).collect() })
 }
@@ -1003,6 +1002,7 @@ fn export_shared(
     export: SharedExport,
 ) -> crate::Result<String> {
     crate::warn_marker_metadata_loss(project, seq, report);
+    warn_mono_convolution_reverb(project, seq, report);
     warn_saved_twirls(project, seq, report);
     let mut project = to_project(project, seq).map_err(|e| crate::Error::Other(e.to_string()))?;
     write_reference_signs(&mut project);
@@ -1021,61 +1021,18 @@ fn export_shared(
     result.map_err(convert_error)
 }
 
-/// The sequences an export of `root` writes: `root` and the sequences reachable from it through
-/// clips and subclips, each once. The XML writers write a nested child at any depth, so the visited
-/// set is the only limit. A sequence nothing reaches is not among them. (Kept separate from the
-/// identical walks in other open changes until one of them merges.)
-fn twirl_export_sequences(project: &film::Project, root: film::ItemId) -> Vec<film::ItemId> {
-    let mut seen = std::collections::BTreeSet::from([root]);
-    let mut level = vec![root];
-    let mut out = Vec::new();
-    while !level.is_empty() {
-        let mut next = Vec::new();
-        for id in level {
-            let Some(item) = project.items.get(&id) else { continue };
-            match &item.kind {
-                film::ItemKind::Sequence(seq) => {
-                    out.push(id);
-                    next.extend(seq.all_tracks().flat_map(|t| t.items.iter().map(|c| c.item)).filter(|c| seen.insert(*c)));
-                }
-                film::ItemKind::Subclip { parent, .. } if seen.insert(*parent) => next.push(*parent),
-                _ => {}
-            }
-        }
-        level = next;
-    }
-    out
-}
-
 /// FCP7 XML and FCPXML carry declared parameters only, so a Twirl saved before
 /// `film::effect::REFERENCE_TWIRL` cannot be converted to the twist it has now. Say so once when a
 /// written sequence holds one; OTIO keeps the instance whole and does not come through here.
 fn warn_saved_twirls(project: &film::Project, root: film::ItemId, report: &mut crate::Report) {
-    let found = twirl_export_sequences(project, root).into_iter().filter_map(|id| project.items.get(&id)).any(|item| match &item.kind {
-        film::ItemKind::Sequence(seq) => seq
-            .all_tracks()
+    let found = written_sequences(project, root).into_iter().filter_map(|id| project.sequence(id)).any(|seq| {
+        seq.all_tracks()
             .flat_map(|t| &t.items)
             .flat_map(|c| &c.effects)
-            .any(|e| film::effect::takes_reference_twirl(&e.effect) && !e.params.contains_key(film::effect::REFERENCE_TWIRL)),
-        _ => false,
+            .any(|e| film::effect::takes_reference_twirl(&e.effect) && !e.params.contains_key(film::effect::REFERENCE_TWIRL))
     });
     if found {
         report.warn("A Twirl saved in an earlier version of FilmCraft turns differently once written to this format. Use a FilmCraft project or OTIO to keep how it looks.");
-    }
-}
-
-/// The other half of [`warn_saved_twirls`]: FCP7 XML, FCPXML and Premiere projects hold the
-/// reference's twist, so every Twirl read from them carries [`film::effect::REFERENCE_TWIRL`].
-fn read_reference_twirl(project: &mut film::Project) {
-    for item in project.items.values_mut() {
-        let film::ItemKind::Sequence(seq) = &mut item.kind else { continue };
-        for track in std::sync::Arc::make_mut(seq).all_tracks_mut() {
-            for e in track.items.iter_mut().flat_map(|it| it.effects.iter_mut()) {
-                if film::effect::takes_reference_twirl(&e.effect) {
-                    e.params.insert(film::effect::REFERENCE_TWIRL.to_string(), film::Param::new(film::ParamValue::Bool(true)));
-                }
-            }
-        }
     }
 }
 
@@ -1106,7 +1063,8 @@ fn write_reference_signs(project: &mut shared::Project) {
 }
 
 /// The other half of [`write_reference_signs`]: FCP7 XML, FCPXML and Premiere projects hold the
-/// reference's directions, so every instance read from them carries the flag.
+/// reference's directions, so the affected imports carry the matching flag. Twirl also gets its
+/// reference twist, and Convolution Reverb keeps its stereo channels apart.
 fn read_reference_signs(project: &mut film::Project) {
     for item in project.items.values_mut() {
         let film::ItemKind::Sequence(seq) = &mut item.kind else { continue };
@@ -1115,9 +1073,58 @@ fn read_reference_signs(project: &mut film::Project) {
                 if !film::effect::reference_sign_params(&e.effect).is_empty() {
                     e.params.insert(film::effect::REFERENCE_SIGN.to_string(), film::Param::new(film::ParamValue::Bool(true)));
                 }
+                // the reference keeps the channels of a Convolution Reverb apart (#6503)
+                if e.effect == "convolution_reverb" {
+                    e.params.insert(film::effect::REFERENCE_STEREO.to_string(), film::Param::new(film::ParamValue::Bool(true)));
+                }
+                if film::effect::takes_reference_twirl(&e.effect) {
+                    e.params.insert(film::effect::REFERENCE_TWIRL.to_string(), film::Param::new(film::ParamValue::Bool(true)));
+                }
             }
         }
     }
+}
+
+/// A Convolution Reverb saved before FilmCraft kept the channels apart (no `reference_stereo` flag)
+/// sums its input to mono. These formats have no place for the flag, and their readers keep the
+/// channels apart, so the reverb comes back different. One note covers all of them.
+fn warn_mono_convolution_reverb(project: &film::Project, seq: film::ItemId, report: &mut crate::Report) {
+    let mono = written_sequences(project, seq).into_iter().filter_map(|id| project.sequence(id)).any(|q| {
+        q.all_tracks().flat_map(|t| &t.items).flat_map(|it| &it.effects).any(|e| {
+            e.effect == "convolution_reverb" && !matches!(e.params.get(film::effect::REFERENCE_STEREO).map(|p| &p.value), Some(film::ParamValue::Bool(true)))
+        })
+    });
+    if mono {
+        report.warn("A Convolution Reverb in this project sums its input to mono. This format cannot keep that: the file's reader keeps the channels apart. Use a FilmCraft project or OTIO to retain the mono sum.");
+    }
+}
+
+/// `root` and every sequence its clips reach (nested sequence items, subclip parents), each once,
+/// in a stable order. A sequence no clip reaches is not written, so it is not listed. Cycle-safe
+/// through the visited set alone, with no depth cap: `to_project` writes a nested child at any depth.
+/// Same signature and semantics as `written_sequences` in PR #6488, so the two merge to one.
+fn written_sequences(project: &film::Project, root: film::ItemId) -> Vec<film::ItemId> {
+    let mut seen = std::collections::BTreeSet::new();
+    let mut out = Vec::new();
+    let mut level = vec![root];
+    while !level.is_empty() {
+        let mut next = Vec::new();
+        for id in level {
+            if !seen.insert(id) {
+                continue;
+            }
+            match project.items.get(&id).map(|i| &i.kind) {
+                Some(film::ItemKind::Sequence(q)) => {
+                    out.push(id);
+                    next.extend(q.all_tracks().flat_map(|t| t.items.iter().map(|c| c.item)));
+                }
+                Some(film::ItemKind::Subclip { parent, .. }) => next.push(*parent),
+                _ => {}
+            }
+        }
+        level = next;
+    }
+    out
 }
 
 /// Warn when a connected clip's `lane` is not an `i32`.

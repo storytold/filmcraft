@@ -743,6 +743,24 @@ fn generators_known_values() {
 }
 
 #[test]
+fn fill_preserves_coverage_across_disconnected_shapes_and_keyframes() {
+    // Two blue pixels with different coverage, separated by a transparent hole.
+    let mut img = Image::new(3, 1);
+    img.px.copy_from_slice(&[0., 0., 1., 1., 0., 0., 0., 0., 0., 0., 0.25, 0.25]);
+    let mut e = inst("fill");
+    set(&mut e, "color", ParamValue::Color([1., 0., 0., 1.]));
+    let opacity = |time, value| Keyframe::new(Tick(time), ParamValue::Float(value));
+    e.params.get_mut("opacity").unwrap().keyframes = vec![opacity(0, 0.), opacity(10, 100.)];
+    let saved: EffectInstance = serde_json::from_slice(&serde_json::to_vec(&e).unwrap()).unwrap();
+    let at = |time| run("fill", &saved, &img, &FxCtx { t: Tick(time), ..cx() });
+    assert_eq!(at(0).px, img.px);
+    let mid = at(5);
+    assert!((mid.px[0] - 0.5).abs() < 1e-6 && (mid.px[2] - 0.5).abs() < 1e-6);
+    assert_eq!(mid.px[11], img.px[11]);
+    assert_eq!(&at(10).px[..], &[1., 0., 0., 1., 0., 0., 0., 0., 0.25, 0., 0., 0.25]);
+}
+
+#[test]
 fn paint_bucket_fills_the_connected_region() {
     // left half red, right half blue; fill at the left
     let mut img = solid(10, 4, [1.0, 0.0, 0.0]);
@@ -939,6 +957,40 @@ fn clone_auto_align_and_rounded_crop() {
     let o = run("rounded_crop", &inst("rounded_crop"), &picture(100, 100), &cx());
     assert_eq!(o.get(0, 0)[3], 0.0);
     assert_eq!(o.get(50, 50)[3], 1.0);
+}
+
+#[test]
+fn vr_gradient_count_preserves_saved_points_and_ignores_hidden_ones() {
+    let id = "vr_color_gradients";
+    let img = picture(96, 48);
+    let draw = |e: &EffectInstance| run(id, e, &img, &cx());
+    let mut e = inst(id);
+    let baseline = draw(&e);
+    assert_eq!(e.param("point_count").unwrap().value, ParamValue::Choice(2));
+    let mut old = e.clone();
+    old.params.retain(|key, _| {
+        matches!(
+            key.as_str(),
+            "frame_layout" | "blend" | "mode" | "opacity" | "c1" | "c2" | "c3" | "p1_lon" | "p1_lat" | "p2_lon" | "p2_lat" | "p3_lon" | "p3_lat"
+        )
+    });
+    assert_eq!(draw(&old).px, baseline.px);
+    set(&mut e, "point_count", ParamValue::Choice(0));
+    set(&mut e, "c1", ParamValue::Color([1., 0., 0., 1.]));
+    assert!(draw(&e).px.as_chunks::<4>().0.iter().all(|p| *p == [1., 0., 0., 1.]));
+    set(&mut e, "point_count", ParamValue::Choice(7));
+    let eight = draw(&e);
+    setf(&mut e, "p8_lon", -42.);
+    setf(&mut e, "p8_lat", 29.);
+    assert!(max_diff(&draw(&e), &eight) > 0.01);
+    set(&mut e, "point_count", ParamValue::Choice(6));
+    let seven = draw(&e);
+    set(&mut e, "c8", ParamValue::Color([0., 1., 0., 1.]));
+    assert_eq!(draw(&e).px, seven.px);
+    let mut saved: EffectInstance = serde_json::from_slice(&serde_json::to_vec(&e).unwrap()).unwrap();
+    set(&mut saved, "point_count", ParamValue::Choice(7));
+    assert!(max_diff(&draw(&saved), &seven) > 0.01);
+    assert_eq!(saved.param("p8_lon").unwrap().value, ParamValue::Float(-42.));
 }
 
 #[test]

@@ -281,9 +281,17 @@ fn a_slip_far_past_the_media_stops_at_its_end_and_commits_that() {
 #[test]
 fn a_fast_slip_keeps_one_decode_per_picture_waiting() {
     let mut d = Driver::demo_snap_off();
+    // Timeline and Project thumbnails use the same queue as the Slip Monitor.
+    d.app_mut().ui.timeline.show_thumbnails = false;
+    d.exec("project.view.set", json!({"view": "list", "thumbnails": false}));
     let (_, at) = d.middle_clip();
     d.key(egui::Key::Y);
     d.press(at);
+    // Isolate the drag from startup jobs. With no workers, even a fast machine
+    // must replace obsolete requests instead of draining them between moves.
+    let s = &d.app().session;
+    let frames = filmcraft_ui_egui::frames::FrameServer::new(s.media.clone(), s.services.clone(), s.previews.clone(), 0);
+    d.app_mut().frames = std::sync::Arc::new(frames);
     // big jumps every frame: each refresh asks for new In and Out frames
     let mut most = 0;
     for i in 1..=60 {
@@ -293,6 +301,7 @@ fn a_fast_slip_keeps_one_decode_per_picture_waiting() {
     }
     // the newest position replaces the ones left behind in each picture's view: a handful of
     // jobs wait, never one per refresh
+    assert!(d.app().frames.stats().replaced > 0, "new drag positions replaced queued pictures");
     assert!(most <= 8, "at most a few frame jobs queued while dragging fast, saw {most}");
     d.release(at);
 }
