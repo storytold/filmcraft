@@ -64,6 +64,15 @@ fn glow(t: &Tx, k: f32) -> Image {
     crate::effects::gaussian(&mut light, sigma, sigma, true);
     if screen {
         crate::blend::composite(&mut base, &light, gain, crate::blend::Blend::Screen);
+        // Screen blends in display space and clamps its mixed channels. Glow must
+        // only add light, even above white. Rebuild the floor from the two inputs
+        // rather than keeping another full-resolution copy of the unlit image.
+        base.px.par_chunks_mut(4096).zip(t.a.px.par_chunks(4096)).zip(t.b.px.par_chunks(4096)).for_each(|((out, a), b)| {
+            for ((value, &a), &b) in out.iter_mut().zip(a).zip(b) {
+                let unlit = if k == 1.0 { b } else { a + (b - a) * k };
+                *value = value.max(unlit);
+            }
+        });
         return base;
     }
     let gain = gain * 2.0;

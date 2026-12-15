@@ -392,6 +392,23 @@ fn glow_screen_limits_the_light_and_can_isolate_highlights_before_blurring() {
 }
 
 #[test]
+fn glow_screen_never_darkens_hdr_highlights() {
+    let mut e = filmcraft_project::find_effect("glow").unwrap().instance();
+    for alpha in [1.0, 0.5] {
+        let source = Image::filled(28, 18, [2.0 * alpha, 0.2 * alpha, 1.3 * alpha, alpha]);
+        for intensity in [0.0, 20.0, 100.0] {
+            e.param_mut("intensity").unwrap().value = ParamValue::Float(intensity);
+            let pixel = apply(&e, &source, &source, 0.5).get(12, 8);
+            let before = source.get(12, 8);
+            assert!(pixel[0] >= before[0] && pixel[2] >= before[2], "{pixel:?} vs {before:?}");
+            if intensity > 0.0 {
+                assert!(pixel[1] > before[1]);
+            }
+        }
+    }
+}
+
+#[test]
 fn glow_saved_without_style_keeps_the_additive_envelope_and_original_mix() {
     let (a, b) = (frame_a(), frame_b());
     let mut e = filmcraft_project::find_effect("glow").unwrap().instance();
