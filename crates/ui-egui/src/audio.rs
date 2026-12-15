@@ -18,7 +18,8 @@ pub const AUDIO_RETRY_S: f64 = 2.0;
 /// so the device (which always runs at `device_rate`) plays the timeline back faster.
 ///
 /// For **reverse** speeds the mixer rate equals `device_rate`: the device still runs at its
-/// natural rate, and the reverse mixer walks the timeline backward at `abs(speed)`.
+/// natural rate, and the reverse mixer walks the timeline backward at `abs(speed)`. When the
+/// pitch is kept, `shuttle::mix` uses the forward rate for `abs(speed)` instead.
 ///
 /// Speeds outside 0.5×–4× in either direction (for example ¼× slow shuttle and 8×) stay silent.
 pub(crate) fn shuttle_mix_rate(device_rate: u32, speed: f64) -> Option<u32> {
