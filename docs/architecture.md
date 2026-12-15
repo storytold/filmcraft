@@ -263,6 +263,16 @@ file ──► codecs (MP4/MOV, MKV, audio)        demux + decode, GOP-aware see
   every frame of the GOP. Sequential playback reuses the decoder. Decoders implement
   `codecs::VideoDecoder`. `register_video_decoder` puts a factory in front of the built-in ones, so a
   hardware decoder can take precedence. The GOP cache never holds its lock while decoding.
+- **Exact pictures for what is written.** A factory registered with
+  `register_video_decoder_with_tolerance` makes decoders whose pictures may differ from ours by the
+  rounding their format leaves to decoders (#6446). The monitors use them like any registered
+  decoder. An export, a proxy, a render preview and an exported frame read their sources through
+  `filmcraft_render::ExactSources`, which marks each picture request
+  (`filmcraft_media::cancel::with_exact`): the GOP cache then decodes with `exact_video_decoder`,
+  and first drops such a decoder and every picture it cached when the source is the one a monitor
+  has open. The monitor gets its decoder back at its next decode. No factory is registered with a
+  tolerance today. The rule is about registered decoders: the web build's WebCodecs sources decode
+  outside the registry, as before.
 - **Hardware decoding.** The apps (desktop, CLI / headless MCP, bench) call
   `filmcraft_platform::register()` at startup, which on macOS registers a VideoToolbox factory for
   `avcC` / `hvcC` streams (8 / 10-bit, 4:2:0 and 4:2:2; elsewhere it does nothing), and on Windows a
