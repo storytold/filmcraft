@@ -66,7 +66,7 @@ pub fn note_hw_encode_declined_by(encoder: &str, why: &str) {
 
 /// Take the reason [`note_hw_encode_declined_by`] kept on this thread; the next walk does not
 /// inherit it.
-fn take_hw_encode_decline() -> Option<String> {
+pub(crate) fn take_hw_encode_decline() -> Option<String> {
     HW_DECLINE.take()
 }
 
