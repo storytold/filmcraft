@@ -654,35 +654,47 @@ fn style_wants(style: &str) -> (u16, bool) {
 /// Resolve a family + style name. Family matching is case-insensitive; a style that the family
 /// lacks picks the nearest weight and synthesises bold (≥ 600 requested, ≤ 500 found) or italic.
 pub fn resolve(family: &str, style: &str) -> Resolved {
-    if let Some(r) = resolve_in(family, style) {
-        return r;
-    }
-    if !system_scanned() && !family.is_empty() && !family.eq_ignore_ascii_case(DEFAULT_FAMILY) {
+    resolve_with(family, style, system_scanned(), || {
         scan_system();
-        if let Some(r) = resolve_in(family, style) {
+    })
+}
+
+fn resolve_with(family: &str, style: &str, scanned: bool, scan: impl FnOnce()) -> Resolved {
+    if let Some((r, exact)) = resolve_in(family, style) {
+        if exact || scanned || family.is_empty() {
+            return r;
+        }
+        // A bundled family may ship only a subset of weights while the system has more installed.
+        scan();
+        return resolve_in(family, style).map_or(r, |(r2, _)| r2);
+    }
+    if !scanned && !family.is_empty() && !family.eq_ignore_ascii_case(DEFAULT_FAMILY) {
+        scan();
+        if let Some((r, _)) = resolve_in(family, style) {
             return r;
         }
     }
-    let mut r = resolve_in(DEFAULT_FAMILY, style).unwrap_or(Resolved { face: 0, synth_bold: false, synth_italic: false, missing: true });
+    let mut r = resolve_in(DEFAULT_FAMILY, style).map_or(Resolved { face: 0, synth_bold: false, synth_italic: false, missing: true }, |(r, _)| r);
     r.missing = !family.is_empty() && !family.eq_ignore_ascii_case(DEFAULT_FAMILY);
     r
 }
 
-fn resolve_in(family: &str, style: &str) -> Option<Resolved> {
+fn resolve_in(family: &str, style: &str) -> Option<(Resolved, bool)> {
     let faces = all_faces();
     let fam: Vec<&Arc<Face>> = faces.iter().filter(|f| f.info.family.eq_ignore_ascii_case(family)).collect();
     if fam.is_empty() {
         return None;
     }
     if let Some(f) = fam.iter().find(|f| f.info.style.eq_ignore_ascii_case(style)) {
-        return Some(Resolved { face: f.id, synth_bold: false, synth_italic: false, missing: false });
+        return Some((Resolved { face: f.id, synth_bold: false, synth_italic: false, missing: false }, true));
     }
     let (w, it) = style_wants(style);
     let best = fam.iter().min_by_key(|f| {
         let italic_pen = if f.info.italic == it { 0 } else { 1000 };
         italic_pen + (f.info.weight as i32 - w as i32).unsigned_abs()
     })?;
-    Some(Resolved { face: best.id, synth_bold: w >= 600 && best.info.weight <= 500, synth_italic: it && !best.info.italic, missing: false })
+    let exact = best.info.italic == it && best.info.weight == w;
+    Some((Resolved { face: best.id, synth_bold: w >= 600 && best.info.weight <= 500, synth_italic: it && !best.info.italic, missing: false }, exact))
 }
 
 /// Whether a family name reads as a serif face (Noto Serif, Shippori Mincho, …), to pick a Mincho
@@ -749,6 +761,19 @@ mod tests {
         // Inter Bold Italic: nearest is Italic (400) → synth bold
         let bi = resolve("Inter", "Bold Italic");
         assert!(face(bi.face).info.italic && bi.synth_bold && !bi.synth_italic);
+    }
+
+    #[test]
+    fn bundled_family_scans_system_before_synthesising() {
+        // Exact bundled match must stay lazy and not scan.
+        let mut scanned = false;
+        let exact = resolve_with("Inter", "Bold", false, || scanned = true);
+        assert!(!scanned);
+        assert!(!exact.synth_bold);
+        // A missing style on a bundled family scans before falling back to synthetic weights.
+        let mut scanned = false;
+        let _ = resolve_with("Noto Serif", "Black Italic", false, || scanned = true);
+        assert!(scanned);
     }
 
     #[test]
