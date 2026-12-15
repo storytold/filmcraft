@@ -242,6 +242,7 @@ impl Readback {
         let staging = self.staging_for(gpu, &desc)?;
         let _gate = gpu.gate.lock().unwrap_or_else(PoisonError::into_inner);
         let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+        let started = std::time::Instant::now();
         // SAFETY: both textures belong to this device; the copy and the mapping happen under the
         // context gate. After a successful `Map` the memory at `pData` holds `RowPitch` bytes per
         // row for `Height` luma rows followed by `Height / 2` chroma rows (the NV12 / P010 staging
@@ -250,6 +251,7 @@ impl Readback {
             gpu.context.CopySubresourceRegion(staging, 0, 0, 0, 0, &tex, index, None);
             gpu.context.Map(staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped)).map_err(|e| format!("cannot map the decoded surface: {e}"))?;
         }
+        let copy_map = started.elapsed();
         let result = (|| {
             let stride = mapped.RowPitch as usize;
             let rows = desc.Height as usize;
@@ -258,6 +260,7 @@ impl Readback {
             if mapped.pData.is_null() || stride == 0 {
                 return Err("the decoded surface is not mapped".to_string());
             }
+            crate::transfers::decoded(desc.Width, desc.Height, mapped.RowPitch, format.bits(), copy_map);
             // SAFETY: see the `Map` call: `luma_len + chroma_len` bytes are mapped at `pData`.
             let all = unsafe { std::slice::from_raw_parts(mapped.pData as *const u8, luma_len + chroma_len) };
             let (luma, chroma) = all.split_at(luma_len);

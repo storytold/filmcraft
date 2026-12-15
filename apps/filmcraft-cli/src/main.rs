@@ -313,6 +313,8 @@ fn register_gpu_frame_renderer() {
 }
 
 fn register_hardware_decoders() -> filmcraft_platform::Availability {
+    #[cfg(any(target_os = "windows", all(target_os = "linux", target_pointer_width = "64")))]
+    filmcraft_engine::perf::register_video_counters(filmcraft_platform::transfers::counters);
     filmcraft_platform::register()
 }
 

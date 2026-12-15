@@ -589,11 +589,13 @@ impl Session {
         // writable block of `pitch * h * 3 / 2` bytes (NV12 or P010: luma rows then chroma rows, the pitch
         // in bytes), or `pitch * h` bytes (ABGR: packed rows only), that stays valid until
         // `UnlockInputBuffer`; the slice borrows it only inside `fill`.
-        let pitch = unsafe {
+        let (pitch, lock_time, fill_time) = unsafe {
             let mut l: NV_ENC_LOCK_INPUT_BUFFER = std::mem::zeroed();
             l.version = NV_ENC_LOCK_INPUT_BUFFER_VER;
             l.inputBuffer = input;
+            let started = std::time::Instant::now();
             let st = lock(self.enc, &mut l);
+            let lock_time = started.elapsed();
             if st != NV_ENC_SUCCESS || l.bufferDataPtr.is_null() || l.pitch == 0 {
                 return Err(status("locking an input buffer", st, self.enc, self.api));
             }
@@ -605,13 +607,16 @@ impl Session {
             }
             let rows = (l.pitch as usize).saturating_mul(h as usize);
             let len = if self.fmt == NV_ENC_BUFFER_FORMAT_ABGR { rows } else { rows.saturating_mul(3) / 2 };
+            let started = std::time::Instant::now();
             fill(Locked { data: std::slice::from_raw_parts_mut(l.bufferDataPtr.cast::<u8>(), len), pitch: l.pitch as usize });
+            let fill_time = started.elapsed();
             let st = unlock(self.enc, input);
             if st != NV_ENC_SUCCESS {
                 return Err(status("unlocking an input buffer", st, self.enc, self.api));
             }
-            l.pitch
+            (l.pitch, lock_time, fill_time)
         };
+        crate::transfers::encoded(u64::from(w) * self.bytes_per_sample as u64, pitch, h, self.fmt != NV_ENC_BUFFER_FORMAT_ABGR, lock_time, fill_time);
         // IDR pictures (every `gop` pictures from the first, in submission = display order) carry the SEI messages
         let idr = !self.sei_array.is_empty() && self.submitted.is_multiple_of(self.gop);
         self.submitted = self.submitted.saturating_add(1);

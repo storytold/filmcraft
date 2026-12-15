@@ -5,6 +5,20 @@ use serde_json::{Value, json};
 
 use crate::Session;
 
+type VideoCounters = fn() -> Vec<(&'static str, u64)>;
+static VIDEO_COUNTERS: std::sync::OnceLock<VideoCounters> = std::sync::OnceLock::new();
+
+/// The app or CLI supplies the platform counters alongside its hardware codecs.
+/// The engine itself has no dependency on the OS media layer.
+pub fn register_video_counters(read: VideoCounters) {
+    let _ = VIDEO_COUNTERS.set(read);
+}
+
+fn video_transfers() -> Option<serde_json::Map<String, Value>> {
+    let read = VIDEO_COUNTERS.get()?;
+    Some(read().into_iter().map(|(key, value)| (key.to_owned(), json!(value))).collect())
+}
+
 /// Decoder / GOP-cache counters since the process started (they only grow: diff two readings to
 /// measure an interval).
 pub fn decode_json() -> Value {
@@ -69,6 +83,7 @@ pub fn stats(s: &Session) -> Value {
     json!({
         "decode": decode_json(),
         "export": export_json(),
+        "videoTransfers": video_transfers(),
         "media": {"openSources": s.media.open_sources()},
         "jobs": {"total": s.jobs.len(), "running": running},
     })

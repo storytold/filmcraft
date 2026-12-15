@@ -41,11 +41,17 @@ fn software(s: &Stream) -> Box<dyn VideoDecoder> {
 fn parity(name: &str, s: &Stream) {
     let Some(mut hw) = hardware(s) else { return };
     let mut sw = software(s);
+    let counters = || filmcraft_platform::transfers::counters().into_iter().collect::<std::collections::BTreeMap<_, _>>();
+    let before = counters();
     let a = decode_all(hw.as_mut(), &s.samples);
+    let after = counters();
     let b = decode_all(sw.as_mut(), &s.samples);
     assert!(a.len() >= 40, "{name}: {} pictures", a.len());
     assert_same(name, &a, &b);
     assert!(hw.name().starts_with("Media Foundation"), "{name}: stayed in hardware ({})", hw.name());
+    // The test runner can be decoding other streams concurrently.
+    assert!(after["mfReadbacks"] - before["mfReadbacks"] >= a.len() as u64, "{name}: one mapped surface per hardware picture");
+    assert!(after["mfReadbackBytes"] > before["mfReadbackBytes"]);
 
     // reset + reseek to each later sync sample, decode a stretch, flush mid-stream
     let syncs: Vec<usize> = (1..s.samples.len()).filter(|&i| s.sync[i]).collect();
