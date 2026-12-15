@@ -104,29 +104,6 @@ fn bin_id(p: &Value, saved: &Project, working: &Project) -> Result<BinId> {
     Ok(id)
 }
 
-fn rebased_history(history: &[crate::HistoryStep], saved: &Project, id: BinId, current: &Arc<Project>) -> Result<Vec<crate::HistoryStep>> {
-    let mut result = Vec::new();
-    let mut newer = current.clone();
-    let parent = scope::saved_parent(saved, id);
-    for (label, previous, origin, _) in history.iter().rev() {
-        // Before this ID was allocated there was no bin to reset, even if
-        // its parent already existed. Inserting it would erase creation undo.
-        let predates_creation = previous.next_id <= id.0;
-        let predates_parent = parent.is_some_and(|p| previous.root.find_bin(p).is_none()) && previous.root.find_bin(id).is_none();
-        let rebased = if !predates_creation && !predates_parent && scope::status(previous, saved).bins.contains(&id) {
-            Arc::new(scope::project_bin(previous, saved, id, scope::Projection::History)?)
-        } else {
-            previous.clone()
-        };
-        if scope::status(&newer, &rebased).dirty() {
-            newer = rebased;
-            result.push((label.clone(), newer.clone(), origin.clone(), None));
-        }
-    }
-    result.reverse();
-    Ok(result)
-}
-
 fn io_error(e: std::io::Error) -> EngineError {
     EngineError::Other(e.to_string())
 }
@@ -152,23 +129,32 @@ impl Session {
         }
     }
 
+    /// Wait until the recovery journal, if it is on, holds every unsaved edit.
+    fn confirm_recovery_draft(&mut self) -> Result<()> {
+        self.sync_persistence();
+        let Some(worker) = self.persistence.as_ref().filter(|_| self.prefs.auto_save.recovery_journal && self.is_dirty()) else { return Ok(()) };
+        match worker.flush() {
+            Ok(Some(revision)) if revision == self.revision => Ok(()),
+            Ok(_) => Err(EngineError::Other("the recovery copy does not match the open project, so the bin was not saved".into())),
+            Err(e) => Err(EngineError::Other(format!("the other unsaved changes have no recovery copy, so the bin was not saved: {e}"))),
+        }
+    }
+
     pub(crate) fn save_bin(&mut self, p: &Value) -> Result<Value> {
-        let folder = self.folder.as_mut().ok_or_else(|| EngineError::Other("Open a project folder first".into()))?;
+        let folder = self.open_folder()?;
         let id = bin_id(p, &folder.project, &self.project)?;
-        let partial = Arc::new(scope::project_bin(&folder.project, &self.project, id, scope::Projection::Save)?);
+        let partial = Arc::new(scope::with_saved_bin(&folder.project, &self.project, id)?);
         let remaining = scope::status(&partial, &self.project).dirty();
+        // Do not publish a partial save while the rest of the edit is unprotected.
+        if remaining {
+            self.confirm_recovery_draft()?;
+        }
+        let folder = self.folder.as_mut().ok_or_else(|| EngineError::Other("Open a project folder first".into()))?;
         let mut view = folder.view.clone();
         view.open_sequences.retain(|id| partial.sequence(*id).is_some());
         view.active_sequence = view.active_sequence.filter(|id| partial.sequence(*id).is_some());
         view.sequences.retain(|id, _| partial.sequence(*id).is_some());
         view.playheads.retain(|id, _| partial.sequence(*id).is_some());
-        // Do not publish a partial save while the rest of the edit is unprotected.
-        if remaining
-            && let Some(worker) = &self.persistence
-            && self.prefs.auto_save.recovery_journal
-        {
-            worker.replace_draft(Some(self.project.clone()), self.media.clone(), self.revision, self.path.clone()).map_err(io_error)?;
-        }
         let path = self.path.as_deref().ok_or_else(|| EngineError::Other("Missing project folder path".into()))?;
         let doc = std::path::absolute(path).map_err(io_error)?;
         let stored = folder.for_save(&partial, &doc, &self.media);
@@ -179,64 +165,6 @@ impl Session {
             self.saved_revision = self.revision;
         }
         Ok(json!({"bin":id,"bytes":saved.bytes,"folderRevision":saved.revision}))
-    }
-
-    pub(crate) fn discard_bin(&mut self, p: &Value) -> Result<Value> {
-        let folder = self.open_folder()?;
-        let id = bin_id(p, &folder.project, &self.project)?;
-        if !scope::status(&folder.project, &self.project).bins.contains(&id) {
-            folder.snapshot.while_current(|| Ok(())).map_err(io_error)?;
-            return Ok(json!({"bin":id,"discarded":false,"folderRevision":folder.snapshot.revision()}));
-        }
-        let mut next = scope::project_bin(&self.project, &folder.project, id, scope::Projection::Discard)?;
-        // Journal exactly what we install. Only invalidate cached sources after
-        // the draft and history have both been accepted.
-        let mut refreshed = Vec::new();
-        for (item, read) in self.newer_reads(&next, |_| true) {
-            if let Some(media) = next.item_mut(item).and_then(|i| i.as_media_mut()) {
-                // Keep a refreshed file's metadata with the stamp that describes it.
-                // A relink to another file is itself an edit being discarded.
-                if let Some(current) = self.project.item(item).and_then(|i| i.as_media())
-                    && current.media == media.media
-                    && current.last_read.as_ref() == Some(&read)
-                {
-                    media.info = current.info.clone();
-                    media.identity = current.identity;
-                }
-                media.last_read = Some(read);
-                refreshed.push(item);
-            }
-        }
-        let next = Arc::new(next);
-        let remaining = scope::status(&folder.project, &next).dirty();
-        let rev = folder.snapshot.revision().to_owned();
-        // Validate this revision before interpreting an old undo step against it.
-        let (undo, redo) = folder
-            .snapshot
-            .while_current(|| {
-                let undo = rebased_history(&self.history.undo, &folder.project, id, &next).map_err(|e| std::io::Error::other(e.to_string()))?;
-                let redo = rebased_history(&self.history.redo, &folder.project, id, &next).map_err(|e| std::io::Error::other(e.to_string()))?;
-                if let Some(worker) = &self.persistence {
-                    worker.replace_draft(remaining.then(|| next.clone()), self.media.clone(), self.revision + 1, self.path.clone())?;
-                }
-                Ok((undo, redo))
-            })
-            .map_err(io_error)?;
-        let old = std::mem::replace(&mut self.project, next);
-        self.history.undo = undo;
-        self.history.redo = redo;
-        self.history.merge_key = None;
-        self.note_transcript_changes(&old);
-        for item in refreshed {
-            self.media.drop_sources(item, crate::OfflineChange::Keep);
-        }
-        self.fix_media_after_history_change(None, &old);
-        self.fix_state();
-        self.bump();
-        if !remaining {
-            self.saved_revision = self.revision;
-        }
-        Ok(json!({"bin":id,"discarded":true,"folderRevision":rev}))
     }
 }
 

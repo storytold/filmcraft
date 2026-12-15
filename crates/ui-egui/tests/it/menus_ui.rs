@@ -781,7 +781,7 @@ fn find_dialog_marker_colors_are_translated_and_search_by_their_stable_name() {
 
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
-fn modular_bin_commands_save_one_bin_and_require_confirmation_to_discard() {
+fn save_bin_in_a_project_folder_leaves_other_bins_and_open_timelines_alone() {
     use crate::support::Launch;
     use filmcraft_engine::Session;
     use filmcraft_format::project_folder::{ROOT, pack};
@@ -790,6 +790,9 @@ fn modular_bin_commands_save_one_bin_and_require_confirmation_to_discard() {
     let folder = dir.path().join("Production");
     let mut project = filmcraft_project::Project::new("Production");
     let bin = project.add_bin("Rushes", None);
+    let cut = project.new_sequence("Cut", Default::default(), 1, 1, Some(bin));
+    let child = project.add_bin("Rushes", Some(bin));
+    project.new_sequence("Alternate", Default::default(), 1, 1, Some(bin));
     let other = project.add_bin("Sound", None);
     std::fs::write(&file, filmcraft_format::encode(&project, false)).unwrap();
     pack(&file, &folder, filmcraft_format::atomic_write_new).unwrap();
@@ -806,6 +809,15 @@ fn modular_bin_commands_save_one_bin_and_require_confirmation_to_discard() {
         d.ok("ui.click", json!({"id":format!("project.bin.{}",bin.0),"button":"right"}));
         d.frames(2);
     };
+    assert_eq!(d.app().session.project.root, project.root);
+    d.ok("ui.menu.invoke", json!({"id":"projectPanel.openBin","params":{"bin":bin,"how":"newTab"}}));
+    d.exec("sequence.open", json!({"item":cut}));
+    d.exec("project.renameBin", json!({"bin":child,"name":"Child edit"}));
+    d.frames(3);
+    d.ok("ui.menu.invoke", json!({"id":"projectPanel.closeBinTab","params":{"tab":0}}));
+    d.frames(2);
+    assert!(d.app().ui.project_panel.tabs.is_empty());
+    assert_eq!(d.app().session.state.active_sequence, Some(cut));
     d.exec("project.renameBin", json!({"bin":bin,"name":"New rushes"}));
     d.exec("project.renameBin", json!({"bin":other,"name":"Mix"}));
     menu(&mut d);
@@ -813,17 +825,14 @@ fn modular_bin_commands_save_one_bin_and_require_confirmation_to_discard() {
     let saved = open();
     assert_eq!(saved.project.root.find_bin(bin).unwrap().name, "New rushes");
     assert_eq!(saved.project.root.find_bin(other).unwrap().name, "Sound");
-    d.exec("project.renameBin", json!({"bin":bin,"name":"Temporary"}));
-    menu(&mut d);
-    d.click("project.binMenu.discard");
-    assert_eq!(d.app().session.project.root.find_bin(bin).unwrap().name, "Temporary");
-    d.click("project.binMenu.confirmDiscard");
-    assert_eq!(d.app().session.project.root.find_bin(bin).unwrap().name, "New rushes");
+    assert_eq!(saved.project.root.find_bin(child).unwrap().name, "Rushes");
     assert_eq!(d.app().session.project.root.find_bin(other).unwrap().name, "Mix");
+    assert_eq!(d.app().session.project.root.find_bin(child).unwrap().name, "Child edit");
+    assert_eq!(d.app().session.state.active_sequence, Some(cut));
     d.exec("file.open", json!({"path":file}));
     d.frames(2);
     d.click("openProject.dontSave");
     menu(&mut d);
     assert!(d.has("project.binMenu.newTab"));
-    assert!(!d.has("project.binMenu.save") && !d.has("project.binMenu.discard"));
+    assert!(!d.has("project.binMenu.save"));
 }

@@ -664,12 +664,8 @@ impl Session {
 
     /// [`Self::take_latest_reads`] for the items whose paths `at` takes.
     fn take_reads(&mut self, at: impl Fn(&str) -> bool) {
-        let newer = self.newer_reads(&self.project, at);
-        self.take_records(newer);
-    }
-
-    pub(crate) fn newer_reads(&self, project: &Project, at: impl Fn(&str) -> bool) -> Vec<(ItemId, FileRecord)> {
-        project
+        let newer: Vec<(ItemId, FileRecord)> = self
+            .project
             .items
             .values()
             .filter_map(|it| {
@@ -681,7 +677,8 @@ impl Session {
                 let read = self.media_stamps.get(path)?.read.as_ref()?;
                 (m.last_read.as_ref() != Some(read)).then(|| (it.id, read.clone()))
             })
-            .collect()
+            .collect();
+        self.take_records(newer);
     }
 
     /// Each of `newer`'s items records its read, and lets go of the source the pool opened under

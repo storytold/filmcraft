@@ -4521,7 +4521,6 @@ fn build() -> Vec<CommandSpec> {
     v.extend([
         CommandSpec { enabled: crate::folder_edit::available, ..query!("project.binStatus", "Bin Save Status", "{}", Session::bin_status) },
         cmd!("project.saveBin", "Save Bin", [], None, r#"{"bin":id}"#, crate::folder_edit::available, Session::save_bin),
-        cmd!("project.discardBin", "Discard Bin Changes", [], None, r#"{"bin":id}"#, crate::folder_edit::available, Session::discard_bin),
     ]);
     v.extend(crate::voiceover::commands());
     v.extend(crate::narration::commands());

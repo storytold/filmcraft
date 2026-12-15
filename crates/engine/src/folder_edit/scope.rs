@@ -92,67 +92,53 @@ pub(super) fn status(before: &Project, after: &Project) -> Status {
 }
 
 fn conflict(reason: &str) -> EngineError {
-    EngineError::Other(format!("cannot apply this bin independently: {reason}"))
+    EngineError::Other(format!("cannot save this bin on its own: {reason}"))
 }
 
 fn direct_items(bin: Option<&Bin>) -> impl Iterator<Item = ItemId> + '_ {
     bin.into_iter().flat_map(members).filter_map(|m| if let Member::Item(id) = m { Some(id) } else { None })
 }
 
-fn copy_item(project: &mut Project, from: &Project, source: ItemId, dest: ItemId) {
-    fn copy_entry<T: Clone>(target: &mut BTreeMap<ItemId, T>, from: &BTreeMap<ItemId, T>, source: ItemId, dest: ItemId) {
-        if let Some(value) = from.get(&source) {
-            target.insert(dest, value.clone());
+fn copy_item(project: &mut Project, from: &Project, id: ItemId) {
+    fn copy_entry<T: Clone>(target: &mut BTreeMap<ItemId, T>, from: &BTreeMap<ItemId, T>, id: ItemId) {
+        if let Some(value) = from.get(&id) {
+            target.insert(id, value.clone());
         } else {
-            target.remove(&dest);
+            target.remove(&id);
         }
     }
-    copy_entry(&mut project.saved_media_paths, &from.saved_media_paths, source, dest);
-    copy_entry(&mut project.items, &from.items, source, dest);
-    copy_entry(&mut project.transcripts, &from.transcripts, source, dest);
-    copy_entry(&mut project.source_graphics, &from.source_graphics, source, dest);
-    copy_entry(&mut project.narrations, &from.narrations, source, dest);
+    copy_entry(&mut project.saved_media_paths, &from.saved_media_paths, id);
+    copy_entry(&mut project.items, &from.items, id);
+    copy_entry(&mut project.transcripts, &from.transcripts, id);
+    copy_entry(&mut project.source_graphics, &from.source_graphics, id);
+    copy_entry(&mut project.narrations, &from.narrations, id);
 }
 
-pub(super) fn saved_parent(saved: &Project, id: BinId) -> Option<BinId> {
-    Index::new(&saved.root).bins.get(&id).and_then(|(_, parent)| *parent)
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Projection {
-    Save,
-    Discard,
-    History,
-}
-
-pub(super) fn project_bin(target: &Project, from: &Project, id: BinId, mode: Projection) -> Result<Project> {
-    let old = Index::new(&target.root);
-    let new = Index::new(&from.root);
+/// `saved` with the bin `id` and its direct items as `working` has them. Bins inside it keep their
+/// saved contents.
+pub(super) fn with_saved_bin(saved: &Project, working: &Project, id: BinId) -> Result<Project> {
+    let old = Index::new(&saved.root);
+    let new = Index::new(&working.root);
     let dest = old.bins.get(&id).copied();
     let src = new.bins.get(&id).copied();
-    // History replaces the bin in place, preserving the parent at that undo
-    // step. Only a live decision needs both sides to agree on placement.
-    if mode != Projection::History && dest.is_some() && src.is_some() && dest.map(|b| b.1) != src.map(|b| b.1) {
+    if dest.is_some() && src.is_some() && dest.map(|b| b.1) != src.map(|b| b.1) {
         return Err(conflict("the bin was moved between parents"));
     }
     let dst_bin = dest.map(|b| b.0);
     let src_bin = src.map(|b| b.0);
-    let mut next = target.clone();
+    let mut next = saved.clone();
     let ids: BTreeSet<_> = direct_items(dst_bin).chain(direct_items(src_bin)).collect();
     for item in ids {
-        if (target.items.contains_key(&item) && !old.owners.get(&item).is_some_and(|bins| bins.len() == 1 && bins.contains(&id)))
-            || (from.items.contains_key(&item) && !new.owners.get(&item).is_some_and(|bins| bins.len() == 1 && bins.contains(&id)))
+        if (saved.items.contains_key(&item) && !old.owners.get(&item).is_some_and(|bins| bins.len() == 1 && bins.contains(&id)))
+            || (working.items.contains_key(&item) && !new.owners.get(&item).is_some_and(|bins| bins.len() == 1 && bins.contains(&id)))
         {
             return Err(conflict("an item was moved between bins or is shared with unfiled work"));
         }
-        copy_item(&mut next, from, item, item);
+        copy_item(&mut next, working, item);
     }
     let old_children = dst_bin.into_iter().flat_map(members).filter(|m| matches!(m, Member::Bin(_))).collect::<BTreeSet<_>>();
     let new_children = src_bin.into_iter().flat_map(members).filter(|m| matches!(m, Member::Bin(_))).collect::<BTreeSet<_>>();
     for child in old_children.difference(&new_children) {
-        if mode == Projection::Discard {
-            return Err(conflict("discard the pending child bin first"));
-        }
         if let Member::Bin(k) = child
             && (new.bins.contains_key(k) || old.bins.get(k).is_some_and(|(b, _)| !b.children.is_empty()))
         {
@@ -193,7 +179,7 @@ pub(super) fn project_bin(target: &Project, from: &Project, id: BinId, mode: Pro
             return Err(conflict("a required project item would be missing"));
         }
     }
-    if target.luts != from.luts {
+    if saved.luts != working.luts {
         for seq in next.sequences().filter_map(|item| item.as_sequence()) {
             let tracks = seq.all_tracks().chain(&seq.submix_tracks);
             let effects = tracks.flat_map(|track| track.effects.iter().chain(track.items.iter().flat_map(|clip| &clip.effects))).chain(&seq.master_effects);
@@ -204,7 +190,7 @@ pub(super) fn project_bin(target: &Project, from: &Project, id: BinId, mode: Pro
     if next.nest_cycle().is_some() {
         return Err(conflict("the combined timelines would form a cycle"));
     }
-    next.next_id = next.next_id.max(from.next_id).max(next.max_id().saturating_add(1));
+    next.next_id = next.next_id.max(working.next_id).max(next.max_id().saturating_add(1));
     if next.next_id > Project::MAX_NEXT_ID {
         return Err(conflict("project ID limit reached"));
     }

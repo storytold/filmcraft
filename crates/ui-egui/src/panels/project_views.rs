@@ -556,9 +556,7 @@ pub(crate) fn bin_nodes(prefix: &str, bin: u64, modular: bool) -> Vec<Node> {
     ];
     if modular {
         rows.push(Node::Separator);
-        rows.push(row("project.saveBin", json!({"bin":bin}), "Save Bin", k("save")));
-        let confirm = row("project.discardBin", json!({"bin":bin}), "Discard Changes to This Bin", k("confirmDiscard"));
-        rows.push(Node::submenu(I18N.t(lang(), "Discard Bin Changes").to_string(), vec![confirm]).keyed(k("discard")));
+        rows.push(row("project.saveBin", json!({"bin":bin}), "Save Bin (Excludes Sub-bins)", k("save")));
     }
     rows
 }

@@ -730,42 +730,10 @@ pub fn scan_candidates(data_dir: &Path, skip: Option<&Path>) -> Vec<RecoveryCand
 const CHECKPOINT: &[u8] = b"FilmCraft checkpoint 1\n";
 
 #[cfg(not(target_arch = "wasm32"))]
-fn publish_pointer(path: &Path, pointer: Option<&[u8]>, decision: bool, confirm: impl FnOnce() -> io::Result<()>) -> io::Result<()> {
-    // A failed bin decision leaves the original edit live. Preserve its
-    // pointer now, even if the process exits before the next journal retry.
-    let previous = if decision {
-        match filmcraft_media::reader::read_regular_file_bounded(path, filmcraft_format::MAX_PROJECT_BYTES) {
-            Ok(bytes) => Some(bytes),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => None,
-            Err(e) => return Err(e),
-        }
-    } else {
-        None
-    };
-    if let Some(bytes) = pointer {
-        filmcraft_format::atomic_write_no_follow(path, bytes)?;
-    } else if previous.is_some() {
-        fs::remove_file(path)?;
-    } else {
-        return Ok(());
-    }
-    let Err(error) = confirm() else { return Ok(()) };
-    if decision {
-        let rollback = match previous {
-            Some(bytes) => filmcraft_format::atomic_write_no_follow(path, &bytes),
-            None => fs::remove_file(path),
-        };
-        #[cfg(unix)]
-        let rollback = rollback.and_then(|_| {
-            let dir = path.parent().ok_or_else(|| io::Error::other("missing recovery directory"))?;
-            File::open(dir)?.sync_all()
-        });
-        if let Err(rollback) = rollback {
-            return Err(io::Error::other(format!("{error}. Could not confirm restoration of the recovery draft: {rollback}")));
-        }
-    }
-    // Failure keeps both generations in the store until the next successful write.
-    Err(error)
+fn publish_pointer(path: &Path, pointer: &[u8], confirm: impl FnOnce() -> io::Result<()>) -> io::Result<()> {
+    filmcraft_format::atomic_write_no_follow(path, pointer)?;
+    // A rename alone cannot authorize deleting the last recoverable generation.
+    confirm()
 }
 
 #[cfg(all(test, unix))]
@@ -777,9 +745,8 @@ fn failed_pointer_sync_keeps_both_checkpoint_generations() {
     let path = dir.join(SNAPSHOT);
     let write = |name: &str, confirm: fn() -> io::Result<()>| {
         // Starting a new store forces a new file, just like compaction.
-        CheckpointStore::new(dir).write(&Arc::new(filmcraft_project::Project::new(name)), |checkpoint| {
-            publish_pointer(&path, Some(&serde_json::to_vec(checkpoint)?), false, confirm)
-        })
+        CheckpointStore::new(dir)
+            .write(&Arc::new(filmcraft_project::Project::new(name)), |checkpoint| publish_pointer(&path, &serde_json::to_vec(checkpoint)?, confirm))
     };
     let read = || serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
     write("Previous", || Ok(())).unwrap();
@@ -842,12 +809,8 @@ struct Snapshot {
 }
 
 enum Msg {
-    #[cfg(all(test, not(target_arch = "wasm32")))]
-    FailNextPointerSync,
     /// The project has unsaved changes at this revision.
     Dirty(Snapshot),
-    #[cfg(not(target_arch = "wasm32"))]
-    ReplaceDraft(Option<Snapshot>, Sender<io::Result<()>>),
     /// Nothing unsaved (just saved / opened): drop the journal.
     Clean,
     Prefs(AutoSavePrefs),
@@ -954,8 +917,6 @@ impl Persistence {
         let (etx, events) = channel();
         let failure = Arc::new(WorkerFailure { reported: AtomicBool::new(false), events: etx.clone() });
         let mut w = Worker {
-            #[cfg(all(test, not(target_arch = "wasm32")))]
-            fail_next_pointer_sync: false,
             data_dir: cfg.data_dir.clone(),
             session_dir: session_dir.clone(),
             local_offset: cfg.local_offset,
@@ -995,11 +956,6 @@ impl Persistence {
         })
     }
 
-    #[cfg(all(test, not(target_arch = "wasm32")))]
-    pub(crate) fn fail_next_pointer_sync(&self) {
-        self.send(Msg::FailNextPointerSync);
-    }
-
     pub(crate) fn send_dirty(&self, project: Arc<Project>, media: Arc<crate::MediaPool>, revision: u64, path: Option<String>) {
         self.send(Msg::Dirty(Snapshot { project, media, revision, path }));
     }
@@ -1025,15 +981,6 @@ impl Persistence {
 
     pub(crate) fn is_running(&self) -> bool {
         !self.failure.reported.load(Ordering::Acquire) && self.thread.as_ref().is_some_and(|t| !t.is_finished())
-    }
-
-    /// A timed-out discard must not take effect later. Wait for the actual publication.
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn replace_draft(&self, project: Option<Arc<Project>>, media: Arc<crate::MediaPool>, revision: u64, path: Option<String>) -> io::Result<()> {
-        let (tx, rx) = channel();
-        let snapshot = project.map(|project| Snapshot { project, media, revision, path });
-        self.tx.send(Msg::ReplaceDraft(snapshot, tx)).map_err(|_| io::Error::other(self.stopped_error()))?;
-        rx.recv().map_err(|_| io::Error::other(self.stopped_error()))?
     }
 
     /// Write any pending journal now and return its confirmed revision (`None` when clean).
@@ -1186,8 +1133,6 @@ fn full_volume_retries_slow_down_without_hiding_a_different_error() {
 }
 
 struct Worker {
-    #[cfg(all(test, not(target_arch = "wasm32")))]
-    fail_next_pointer_sync: bool,
     data_dir: PathBuf,
     session_dir: PathBuf,
     local_offset: fn(i64) -> i32,
@@ -1238,18 +1183,11 @@ impl Worker {
                 },
             };
             match msg {
-                #[cfg(all(test, not(target_arch = "wasm32")))]
-                Some(Msg::FailNextPointerSync) => self.fail_next_pointer_sync = true,
                 Some(Msg::Dirty(s)) => {
                     let now = Instant::now();
                     self.first_pending.get_or_insert(now);
                     self.last_change = now;
                     self.latest = Some(s);
-                }
-                #[cfg(not(target_arch = "wasm32"))]
-                Some(Msg::ReplaceDraft(snapshot, reply)) => {
-                    let result = self.replace_draft(snapshot);
-                    let _ = reply.send(result);
                 }
                 Some(Msg::Clean) => {
                     self.latest = None;
@@ -1276,7 +1214,7 @@ impl Worker {
                         None => Ok(None),
                         Some(_) if !self.prefs.recovery_journal => Err("recovery journal is disabled".to_string()),
                         Some(s) if s.revision == self.journaled => Ok(Some(self.journaled)),
-                        Some(_) => self.write_journal(false).map(Some),
+                        Some(_) => self.write_journal().map(Some),
                     };
                     let _ = ack.send(result);
                 }
@@ -1286,7 +1224,7 @@ impl Worker {
             let now = Instant::now();
             if self.journal_due().is_some_and(|d| d <= now) {
                 // The worker reports write failures through its event channel.
-                let _ = self.write_journal(false);
+                let _ = self.write_journal();
             }
             if self.prefs.enabled && self.next_autosave <= now {
                 if self.latest.as_ref().is_some_and(|s| s.revision != self.autosaved) {
@@ -1302,7 +1240,7 @@ impl Worker {
         let _ = self.events.send(WorkerEvent::Error(e));
     }
 
-    fn write_journal(&mut self, decision: bool) -> Result<u64, String> {
+    fn write_journal(&mut self) -> Result<u64, String> {
         let Some(s) = &self.latest else { return Err("no unsaved recovery state to write".into()) };
         let unix = unix_now();
         let mut meta = self.meta.clone();
@@ -1322,11 +1260,7 @@ impl Worker {
                 let written = store.write(&s.project, |checkpoint| {
                     let mut pointer = CHECKPOINT.to_vec();
                     serde_json::to_writer(&mut pointer, checkpoint)?;
-                    publish_pointer(&path, Some(&pointer), decision, || {
-                        #[cfg(test)]
-                        if std::mem::take(&mut self.fail_next_pointer_sync) {
-                            return Err(io::Error::other("injected pointer sync failure"));
-                        }
+                    publish_pointer(&path, &pointer, || {
                         #[cfg(unix)]
                         File::open(&self.session_dir)?.sync_all()?;
                         Ok(())
@@ -1342,16 +1276,7 @@ impl Worker {
         })()
         .and_then(|bytes| {
             meta.bytes = bytes;
-            let metadata =
-                serde_json::to_vec_pretty(&meta).map_err(io::Error::other).and_then(|b| filmcraft_format::atomic_write(&self.session_dir.join(META), &b));
-            if let Err(e) = metadata {
-                // The durable checkpoint already reflects the bin decision. Reporting a
-                // rollback here would bring a discarded edit back after the next change.
-                if !decision {
-                    return Err(e);
-                }
-                self.error(format!("Recovery draft written, but recovery details were not updated: {e}"));
-            }
+            filmcraft_format::atomic_write(&self.session_dir.join(META), &serde_json::to_vec_pretty(&meta)?)?;
             Ok(bytes)
         });
         let write_ms = start.elapsed().as_secs_f64() * 1000.0 - serialize_ms;
@@ -1374,36 +1299,6 @@ impl Worker {
                 Err(message)
             }
         }
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
-    fn replace_draft(&mut self, snapshot: Option<Snapshot>) -> io::Result<()> {
-        if snapshot.is_none() || !self.prefs.recovery_journal {
-            // Deleting the final pointer commits the discard too. Confirm it before
-            // retiring any checkpoint records, so rollback can still recover them.
-            publish_pointer(&self.session_dir.join(SNAPSHOT), None, true, || {
-                #[cfg(test)]
-                if std::mem::take(&mut self.fail_next_pointer_sync) {
-                    return Err(io::Error::other("injected pointer sync failure"));
-                }
-                #[cfg(unix)]
-                File::open(&self.session_dir)?.sync_all()?;
-                Ok(())
-            })?;
-            self.latest = snapshot;
-            self.first_pending = None;
-            self.clear_journal();
-            return Ok(());
-        }
-        let previous = std::mem::replace(&mut self.latest, snapshot);
-        if let Err(e) = self.write_journal(true) {
-            self.latest = previous;
-            // The pointer rename can succeed before its directory sync fails. Neither
-            // generation is confirmed: Flush and the scheduled retry must republish.
-            self.journaled = 0;
-            return Err(io::Error::other(e));
-        }
-        Ok(())
     }
 
     fn clear_journal(&mut self) {
