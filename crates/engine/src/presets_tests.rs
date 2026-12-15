@@ -443,6 +443,40 @@ fn parse_prfpset_extracts_presets_cleanly() {
     assert_eq!(parsed.presets[0].effects[0].effect, "black_white");
 }
 
+/// The stable Premiere match name imports the renamed effect even when the component has no
+/// DisplayName. Older and current display names remain valid fallbacks, while a numeric near-match
+/// must stay unsupported.
+#[test]
+fn parse_prfpset_resolves_renamed_spacer_without_display_name() {
+    let xml_for = |match_name: &str, display_name: Option<&str>| {
+        let xml = SAMPLE_PRFPSET_XML.replace("Sample Black and White", "Sample Clip Inset").replace("ae.adbe black and white", match_name);
+        match display_name {
+            Some(display_name) => xml.replace("<Component Version=\"6\">", &format!("<Component Version=\"6\"><DisplayName>{display_name}</DisplayName>")),
+            None => xml,
+        }
+    };
+
+    let by_match_name = crate::presets::parse_file_detailed(xml_for("AE.ADBE Spacer", None).as_bytes()).expect("parse match-name preset");
+    assert_eq!(by_match_name.presets.len(), 1);
+    assert_eq!(by_match_name.presets[0].effects.len(), 1);
+    assert_eq!(by_match_name.presets[0].effects[0].effect, "spacer");
+    assert!(by_match_name.skipped.is_empty());
+
+    for display_name in ["Spacer", "Clip Inset"] {
+        let by_display_name =
+            crate::presets::parse_file_detailed(xml_for("AE.ADBE unknown spacer", Some(display_name)).as_bytes()).expect("parse display-name preset");
+        assert_eq!(by_display_name.presets.len(), 1, "display name `{display_name}` should remain supported");
+        assert_eq!(by_display_name.presets[0].effects.len(), 1);
+        assert_eq!(by_display_name.presets[0].effects[0].effect, "spacer");
+    }
+
+    let near_match = crate::presets::parse_file_detailed(xml_for("AE.ADBE Spacer2", None).as_bytes()).expect("parse near-match preset");
+    assert!(near_match.presets.is_empty(), "a normalized numeric near-match must not resolve to Spacer");
+    assert_eq!(near_match.skipped.len(), 1);
+    assert_eq!(near_match.skipped[0].effects.len(), 1);
+    assert_eq!(near_match.skipped[0].effects[0], "AE.ADBE Spacer2");
+}
+
 #[test]
 fn mixed_supported_and_unsupported_preset_reports_warning() {
     let xml = r#"<?xml version="1.0" encoding="UTF-8"?>
