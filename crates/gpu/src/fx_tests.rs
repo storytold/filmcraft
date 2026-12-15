@@ -296,6 +296,8 @@ fn cases() -> Vec<(&'static str, Vec<(&'static str, ParamValue)>, bool)> {
         // #6495: the reference-shaped tone stage across its range, and the older curves of grades
         // saved before it
         ("lumetri", vec![("faded_film", fl(80.0)), ("highlights", fl(60.0)), ("shadows", fl(-40.0)), ("exposure", fl(-0.7)), ("blacks", fl(30.0))], false),
+        // Faded Film on its own reaches the highlight fall without a preceding exposure reduction.
+        ("lumetri", vec![("faded_film", fl(100.0))], false),
         // super-whites (up to 1.6) through the gain and the pass-through above white
         ("lumetri", vec![("exposure", fl(-1.0)), ("highlights", fl(-30.0)), ("contrast", fl(20.0)), ("blacks", fl(-20.0))], false),
         ("lumetri", vec![("temperature", fl(60.0)), ("highlights", fl(40.0)), ("faded_film", fl(30.0)), ("whites", fl(-20.0))], false),

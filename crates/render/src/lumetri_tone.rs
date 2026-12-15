@@ -26,7 +26,8 @@
 //!   mid grey its signal rises by `0.235·f·(1 − 2·Yv)^(2.4477 − 0.996·f)` (`Yv = Y^(1/2.4)`), added
 //!   to every channel in display light; above mid grey it falls by
 //!   `0.2395·max(0, 2f − 1)·(2·Yv − 1)^1.507`, as a scale. Amounts up to 50 keep white; the
-//!   fall above 50 rests on the single measurement at 100.
+//!   fall above 50 rests on the single measurement at 100. Above white the fall stays at its
+//!   white-point value, so the excess signal passes through.
 //!
 //! Exposure, Contrast, Highlights and Shadows keep hues, as the reference does (a fully saturated
 //! colour keeps its value under Shadows): the curve moves the largest and the smallest channel and
@@ -235,7 +236,8 @@ impl Tone {
         let y = LUMA[0] * l[0] + LUMA[1] * l[1] + LUMA[2] * l[2];
         let yv = signal(y);
         let up = if yv < 0.5 { lift * pw(1.0 - 2.0 * yv, lift_p) } else { 0.0 };
-        let down = if yv > 0.5 { fall * pw(2.0 * yv - 1.0, fall_p) } else { 0.0 };
+        // Limit the fitted fall to its signal range. Keep the full luminance in the scale below.
+        let down = if yv > 0.5 { fall * pw(2.0 * yv.min(1.0) - 1.0, fall_p) } else { 0.0 };
         // `k·y` is `light(yv − down)`; subtracting the same expression where nothing is lifted
         // or lowered gives exactly 0, where `light(signal(y)) − y` leaves pow's rounding noise
         // (about 1e-4 of `y` on a GPU) in a channel that should stay at 0
@@ -344,6 +346,17 @@ mod tests {
         let older = graded(&grade("contrast", -50.0, true), &[grey(0.0)]);
         let new = graded(&grade("contrast", -50.0, false), &[grey(0.0)]);
         assert!(older[0][0] > 50.0 / 255.0 && new[0][0] < 0.5 / 255.0, "older {older:?}, new {new:?}");
+    }
+
+    #[test]
+    fn faded_film_keeps_the_excess_signal_above_white() {
+        let tone = super::Tone::new(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0);
+        let white = tone.apply(grey(1.0))[0];
+        assert!(white < 1.0, "Faded Film must still lower white");
+        for value in [1.2, 2.0, 4.0] {
+            let out = tone.apply(grey(value))[0];
+            assert!((out - white - (value - 1.0)).abs() < 1e-5, "white became {white}, {value} became {out}");
+        }
     }
 
     /// #6495: the stage doesn't throw away what lies outside 0…1. With Exposure −1 two superwhites

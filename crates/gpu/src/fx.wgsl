@@ -669,7 +669,8 @@ fn lumetri_tone(c0: vec3<f32>) -> vec3<f32> {
     }
     var down = 0.0;
     if yv > 0.5 {
-        down = fall * tone_pw(2.0 * yv - 1.0, fall_p);
+        // The fall stops growing at white. The scale below still uses the full signal.
+        down = fall * tone_pw(2.0 * min(yv, 1.0) - 1.0, fall_p);
     }
     // `k * y` is `tone_light(yv - down)` (see `Tone::apply`: the same argument gives exactly 0)
     var k = 1.0;
