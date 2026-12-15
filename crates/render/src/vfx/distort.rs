@@ -369,10 +369,11 @@ pub(super) fn move_fx(img: &mut Image, e: &EffectInstance, cx: &FxCtx, timing: C
         let delta = if mode == MotionMode::Destination {
             pv(e, "destination", cx, img) - start
         } else {
-            // FilmCraft convention for unitless Speed. Scale to the image height
-            // so the same movement survives changes in preview resolution.
+            // FilmCraft maps unitless Speed to hundredths of a frame diagonal
+            // per second. A turn or a change of preview scale keeps the same pace.
+            let diagonal = (img.w as f64).hypot(img.h as f64);
             let (s, c) = e.f64_at("direction", cx.t).to_radians().sin_cos();
-            Vec2::new(s, -c) * (img.h as f64 / 100.0)
+            Vec2::new(s, -c) * (diagonal / 100.0)
         };
         let span = e.f64_at("motion_blur", cx.t) / (100.0 * cx.frame_rate.max(1.0));
         motion_blurred(img, if span > 0.0 { 5 } else { 1 }, |im, k| {

@@ -1261,6 +1261,34 @@ fn transform_clock_rotation_sign_axis_and_destination() {
 }
 
 #[test]
+fn continuous_move_uses_a_consistent_frame_distance_in_every_direction() {
+    // The 80 x 60 test card has a diagonal of 100. Check actual displacement
+    // with a single bright marker, including a preview at half resolution.
+    let mut e = inst("move");
+    let shifted = |e: &EffectInstance, seconds: f64, scale: usize| {
+        let (w, h) = (80 * scale, 60 * scale);
+        let mut card = Image::new(w, h);
+        let mark = (h / 2 * w + w / 2) * 4;
+        card.px[mark..mark + 4].fill(1.);
+        let c = FxCtx { seconds, px_scale: scale as f32 / 2., ..cx() };
+        run("move", e, &card, &c)
+    };
+    filmcraft_project::resolve_auto_points(&mut e, (160, 120), (160, 120));
+    for scale in [1, 2] {
+        for (angle, x, y) in [(0., 40, 25), (90., 45, 30), (180., 40, 35), (270., 35, 30)] {
+            setf(&mut e, "direction", angle);
+            let frame = shifted(&e, 1., scale);
+            assert!(frame.get(x * scale, y * scale)[3] > 0.99, "angle {angle}, scale {scale}");
+        }
+    }
+    setf(&mut e, "direction", 0.);
+    let twice = shifted(&e, 2., 1);
+    assert!(twice.get(40, 20)[3] > 0.99);
+    setf(&mut e, "rate", 10.);
+    assert!(max_diff(&shifted(&e, 1., 1), &twice) < 1e-5);
+}
+
+#[test]
 fn transform_clock_move_direction_origin_and_preview_scale() {
     let mut e = inst("move");
     let up = transform_frame(&e, 180, 60);
