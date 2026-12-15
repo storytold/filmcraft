@@ -328,6 +328,18 @@ the second. `{"action":{"MoveFloating":{"panel":"Info","rect":[45,65,420,320]}}}
 repositions and resizes the floating group containing Info. Invalid actions leave the
 layout unchanged. Pointer gestures dispatch through this same catalog command.
 
+### Edit clip log fields together
+
+Use **Clip → Edit Metadata…** or right-click selected media clips or subclips in Project.
+Mixed fields show “mixed”. Leave an input blank to keep each clip’s value, or check
+Clear to remove it. Undo reverses the whole edit.
+
+`clip.editMetadata` accepts `{"items":[1,2],"fields":{"Scene":"42A","Take":""}}`.
+Omit `items` to use the Project selection. Omitted fields stay unchanged and an empty
+string removes a field. Use Description, Scene, Shot, Take, Log Note, Comment, Tape Name,
+Client or Camera Angle. Invalid clips or fields and more than 16 MiB of new values
+reject the entire edit. The result reports the number of changed clips in `changed`.
+
 ### Stored metadata field identity
 
 Project metadata keys are case-sensitive: `Scene` and `scene` retain independent values.
