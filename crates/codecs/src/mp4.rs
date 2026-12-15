@@ -386,7 +386,7 @@ impl Mp4Source {
             if matches!(entry.codec, CodecConfig::Unknown { fourcc, .. } if fourcc.0 == *b"png ")
                 && let Some(s0) = t.samples.first()
             {
-                match png_has_alpha(&*bytes.0, s0.offset, u64::from(s0.size)) {
+                match filmcraft_media::still::probe_png_has_alpha(&*bytes.0, s0.offset, u64::from(s0.size)) {
                     Ok(Some(has_alpha)) => {
                         info.has_alpha = has_alpha;
                         info.pixel_format = if has_alpha { "RGBA 8-bit".into() } else { "RGB 8-bit".into() };
@@ -928,74 +928,6 @@ fn pixfmt_label(c: &CodecConfig) -> String {
     }
 }
 
-/// Whether a PNG sample carries an alpha channel, from its header chunks alone (no pixel decode).
-fn png_has_alpha(reader: &dyn filmcraft_media::ByteReader, offset: u64, size: u64) -> std::io::Result<Option<bool>> {
-    const PNG_SIG: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
-    let limit = size.min(crate::stream_color::MAX_SAMPLE_BYTES);
-    if limit < 33 {
-        return Ok(None);
-    }
-    let mut buf = [0u8; 4096];
-    let mut win_start = 0u64;
-    let mut win_len = 0usize;
-    let mut fill = |pos: u64, need: usize, buf: &mut [u8; 4096]| -> std::io::Result<Option<usize>> {
-        if pos.checked_add(need as u64).is_none_or(|end| end > limit) {
-            return Ok(None);
-        }
-        let win_end = win_start + win_len as u64;
-        if pos < win_start || pos + need as u64 > win_end {
-            let Some(at) = offset.checked_add(pos) else {
-                return Ok(None);
-            };
-            let take = (limit - pos).min(buf.len() as u64) as usize;
-            let Some(dst) = buf.get_mut(..take) else {
-                return Ok(None);
-            };
-            reader.read_at(at, dst)?;
-            win_start = pos;
-            win_len = take;
-        }
-        Ok(Some((pos - win_start) as usize))
-    };
-
-    let Some(i) = fill(0, 33, &mut buf)? else {
-        return Ok(None);
-    };
-    let (Some(sig), Some(ihdr_len), Some(ihdr_tag), Some(&color_type)) = (buf.get(i..i + 8), buf.get(i + 8..i + 12), buf.get(i + 12..i + 16), buf.get(i + 25))
-    else {
-        return Ok(None);
-    };
-    if sig != PNG_SIG || ihdr_len != 13u32.to_be_bytes() || ihdr_tag != b"IHDR" {
-        return Ok(None);
-    }
-    match color_type {
-        4 | 6 => return Ok(Some(true)),
-        0 | 2 | 3 => {}
-        _ => return Ok(None),
-    }
-
-    let mut pos = 33u64;
-    while let Some(i) = fill(pos, 8, &mut buf)? {
-        let (Some(len_bytes), Some(tag)) = (buf.get(i..i + 4), buf.get(i + 4..i + 8)) else {
-            return Ok(None);
-        };
-        if tag == b"tRNS" {
-            return Ok(Some(true));
-        }
-        if tag == b"IDAT" || tag == b"IEND" {
-            return Ok(Some(false));
-        }
-        let Ok(len_arr) = <[u8; 4]>::try_from(len_bytes) else {
-            return Ok(None);
-        };
-        let Some(next) = pos.checked_add(12).and_then(|p| p.checked_add(u64::from(u32::from_be_bytes(len_arr)))) else {
-            return Ok(None);
-        };
-        pos = next;
-    }
-    Ok(None)
-}
-
 pub fn opener(name: &str, bytes: Arc<[u8]>) -> Option<Result<SharedSource, MediaError>> {
     if !sniff(&bytes) {
         return None;
@@ -1399,68 +1331,5 @@ mod nominal_rate_tests {
         // the near-median window is unchanged for ordinary stamps
         let rate = super::nominal_rate(90_000, &samples(&[2970, 2970, 3060, 2970, 2970, 3060]));
         assert_eq!(rate, Some(FrameRate::FPS_30));
-    }
-
-    fn png_stub(color_type: u8, extra_chunks: &[(&[u8; 4], &[u8])]) -> Vec<u8> {
-        let mut out = Vec::from(*b"\x89PNG\r\n\x1a\n");
-        let mut ihdr = [0u8; 13];
-        ihdr[3] = 1;
-        ihdr[7] = 1;
-        ihdr[8] = 8;
-        ihdr[9] = color_type;
-        for (tag, payload) in std::iter::once((b"IHDR", ihdr.as_slice())).chain(extra_chunks.iter().copied()) {
-            out.extend_from_slice(&(payload.len() as u32).to_be_bytes());
-            out.extend_from_slice(tag);
-            out.extend_from_slice(payload);
-            out.extend_from_slice(&[0u8; 4]);
-        }
-        out
-    }
-
-    #[test]
-    fn png_header_alpha_probe_handles_ihdr_trns_and_would_block() {
-        struct SliceReader<'a>(&'a [u8]);
-        impl filmcraft_media::ByteReader for SliceReader<'_> {
-            fn len(&self) -> u64 {
-                self.0.len() as u64
-            }
-            fn read_at(&self, offset: u64, buf: &mut [u8]) -> std::io::Result<()> {
-                let start = offset as usize;
-                let end = start + buf.len();
-                let slice = self.0.get(start..end).ok_or(std::io::ErrorKind::UnexpectedEof)?;
-                buf.copy_from_slice(slice);
-                Ok(())
-            }
-        }
-        struct PendingReader;
-        impl filmcraft_media::ByteReader for PendingReader {
-            fn len(&self) -> u64 {
-                64
-            }
-            fn read_at(&self, _offset: u64, _buf: &mut [u8]) -> std::io::Result<()> {
-                Err(std::io::Error::new(std::io::ErrorKind::WouldBlock, "pending"))
-            }
-        }
-
-        let rgba = png_stub(6, &[(b"IDAT", &[0u8; 4])]);
-        assert_eq!(super::png_has_alpha(&SliceReader(&rgba), 0, rgba.len() as u64).unwrap(), Some(true));
-        let rgb = png_stub(2, &[(b"sRGB", &[0]), (b"IDAT", &[0u8; 4])]);
-        assert_eq!(super::png_has_alpha(&SliceReader(&rgb), 0, rgb.len() as u64).unwrap(), Some(false));
-        let rgb_trns = png_stub(2, &[(b"tRNS", &[0u8; 6]), (b"IDAT", &[0u8; 4])]);
-        assert_eq!(super::png_has_alpha(&SliceReader(&rgb_trns), 0, rgb_trns.len() as u64).unwrap(), Some(true));
-        for count in [63usize, 64] {
-            let mut chunks: Vec<(&[u8; 4], &[u8])> = vec![(b"tEXt", b"k\0v"); count];
-            chunks.push((b"tRNS", &[0u8; 6]));
-            chunks.push((b"IDAT", &[0u8; 4]));
-            let many = png_stub(2, &chunks);
-            assert_eq!(super::png_has_alpha(&SliceReader(&many), 0, many.len() as u64).unwrap(), Some(true));
-        }
-        let large_ancillary = vec![0u8; 8192];
-        let after_large = png_stub(2, &[(b"iCCP", &large_ancillary), (b"tRNS", &[0u8; 6]), (b"IDAT", &[0u8; 4])]);
-        assert_eq!(super::png_has_alpha(&SliceReader(&after_large), 0, after_large.len() as u64).unwrap(), Some(true));
-        let bogus = [0u8; 64];
-        assert_eq!(super::png_has_alpha(&SliceReader(&bogus), 0, bogus.len() as u64).unwrap(), None);
-        let err = super::png_has_alpha(&PendingReader, 0, 64).unwrap_err();
-        assert_eq!(err.kind(), std::io::ErrorKind::WouldBlock);
     }
 }
