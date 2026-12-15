@@ -350,8 +350,9 @@ type FramedPackets = (Vec<Piece>, Vec<usize>, Vec<u32>, Option<craft_media::mpeg
 
 /// The packets of a framed audio stream (MPEG audio, AC-3, ADTS): every frame header found in the
 /// stream of chunks, and the samples each frame decodes to. Bytes that start no frame are skipped
-/// (resynchronisation), and so are the zeros a chunk that can't be read stands in as
-/// ([`extend_at_open`]). `None` when the chunks hold more bytes than are scanned at open; a chunk
+/// (resynchronisation), and so are bytes that only look like a header, one whose rate or length
+/// can't be read (damaged bytes can name a reserved rate), and the zeros a chunk that can't be read
+/// stands in as ([`extend_at_open`]). `None` when the chunks hold more bytes than are scanned at open; a chunk
 /// still being fetched fails it.
 fn split_frames(file: &AviFile, bytes: &crate::Src, s: usize, ts: &craft_media::mpegts::Codec) -> crate::Result<Option<FramedPackets>> {
     let Some(st) = file.streams.get(s) else { return Ok(Some(Default::default())) };
@@ -384,13 +385,12 @@ fn split_frames(file: &AviFile, bytes: &crate::Src, s: usize, ts: &craft_media::
             next += 1;
         }
         let Some(here) = win.get(pos - base..) else { break };
-        match craft_media::mpegts::frame_bytes(ts, here) {
-            Some(n) if pos + n <= total => {
-                let fi = craft_media::mpegts::frame_info(ts, here);
+        match craft_media::mpegts::frame_bytes(ts, here).zip(craft_media::mpegts::frame_info(ts, here)) {
+            Some((n, fi)) if pos + n <= total => {
                 if info.is_none() {
-                    info = fi;
+                    info = Some(fi);
                 }
-                let k = fi.map_or(0, |f| f.samples);
+                let k = fi.samples;
                 first.push(pieces.len());
                 let mut p = pos;
                 while p < pos + n {

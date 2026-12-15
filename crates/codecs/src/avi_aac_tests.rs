@@ -128,7 +128,8 @@ fn adts_frames_are_found_past_a_bad_first_chunk() {
 /// first chunks hold one frame each but the header times a chunk as two, or times the chunks by
 /// their bytes, or a later chunk is larger than one frame can be. Chunks that cut a header short
 /// hold the same frames: chunks smaller than a header, and a first frame cut after its first byte
-/// with the frames after it one a chunk, a header timing each chunk as one frame.
+/// with the frames after it one a chunk, a header timing each chunk as one frame. A damaged chunk
+/// among them whose bytes only look like a header (one naming a reserved rate) hides no frame.
 #[test]
 fn adts_frames_play_wherever_the_chunks_put_them() {
     let (asc, units) = aac(48_000);
@@ -137,9 +138,12 @@ fn adts_frames_play_wherever_the_chunks_put_them() {
     let (cut, tiny) = (cut_every(1000), cut_every(4));
     let first_cut = [vec![frames[0][..1].to_vec(), frames[0][1..].to_vec()], frames[1..].to_vec()].concat();
     let after_one_a_chunk = |n: usize, to: usize| [frames[..8].to_vec(), packed(&frames[8..to], n)].concat();
+    // an ADTS sync word and a 7-byte frame length, but sampling frequency index 15, which is reserved
+    let mut false_header = packed(&frames, 2);
+    false_header.insert(3, vec![0xFF, 0xF1, 0xFC, 0x80, 0x00, 0xE0, 0x00]);
     // in chunks of two that are no larger than one frame can be, only the header tells
     let fit = pairable(&frames);
-    let layouts: [(&str, AudioTiming, usize, Vec<Vec<u8>>, i64); 8] = [
+    let layouts: [(&str, AudioTiming, usize, Vec<Vec<u8>>, i64); 9] = [
         ("two a chunk", per_chunk(1024), 4, packed(&frames[..4], 2), 1024),
         ("two a chunk, one in the last", per_chunk(1024), frames.len(), packed(&frames, 2), 9 * 1024),
         ("cut every 1000 bytes", per_chunk(1024), frames.len(), cut, 9 * 1024),
@@ -148,6 +152,7 @@ fn adts_frames_play_wherever_the_chunks_put_them() {
         ("one a chunk, then two, the header timing a chunk as two", per_chunk(2048), fit, after_one_a_chunk(2, fit), 9 * 1024),
         ("one a chunk, then two, the header timing the chunks by their bytes", AudioTiming::Bytes, fit, after_one_a_chunk(2, fit), 9 * 1024),
         ("one a chunk, then eight", per_chunk(1024), frames.len(), after_one_a_chunk(8, frames.len()), 9 * 1024),
+        ("two a chunk, a damaged chunk among them that looks like a header", per_chunk(1024), frames.len(), false_header, 9 * 1024),
     ];
     for (layout, timing, n, chunks, second) in layouts {
         let (bytes, single) = (avi_timed(timing, 0xFF, 48_000, 2, &[], &chunks), avi_bytes(0xFF, 48_000, 2, &[], &frames[..n]));
