@@ -63,9 +63,14 @@ fn written_sequences(project: &Project, root: ItemId) -> Vec<&Sequence> {
         if !seen.insert(id) {
             continue;
         }
-        let Some(seq) = project.sequence(id) else { continue };
-        out.push(seq);
-        pending.extend(seq.all_tracks().flat_map(|t| &t.items).map(|c| common::base_item(project, c.item)));
+        match project.items.get(&id).map(|item| &item.kind) {
+            Some(filmcraft_project::ItemKind::Sequence(seq)) => {
+                out.push(seq.as_ref());
+                pending.extend(seq.all_tracks().flat_map(|t| &t.items).map(|c| c.item));
+            }
+            Some(filmcraft_project::ItemKind::Subclip { parent, .. }) => pending.push(*parent),
+            _ => {}
+        }
     }
     out
 }

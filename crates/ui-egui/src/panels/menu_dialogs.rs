@@ -5,6 +5,7 @@ use craft::ui::display::{Divider, Shade, Text};
 use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, HostedParamDialog, Param, ParamDialog, ParamKind, ParamResult};
 use craft::ui::runtime::env::UnitKind;
 use craft::ui::value_drag::SliderScale;
+use filmcraft_engine::panels::LOG_FIELDS;
 use filmcraft_project::{FindOp, Label, find::COLUMNS};
 use serde_json::{Value, json};
 
@@ -20,6 +21,7 @@ pub(crate) fn meta(command: &str) -> Option<(&'static str, &'static str, &'stati
         "file.mediaProperties" => (tl!("Properties"), "properties", tl!("Close")),
         "clip.editOffline" => (tl!("Edit Offline File"), "editOffline", tl!("OK")),
         "clip.sourceSettings" => (tl!("Source Settings"), "sourceSettings", tl!("OK")),
+        "clip.editMetadata" => (tl!("Edit Metadata"), "editMetadata", tl!("Apply")),
         "clip.updateMetadata" => (tl!("Update Metadata"), "updateMetadata", tl!("OK")),
         "clip.automateToSequence" => (tl!("Automate To Sequence"), "automate", tl!("OK")),
         "clip.sceneEditDetection" => (tl!("Scene Edit Detection"), "sceneDetect", tl!("Analyze")),
@@ -43,6 +45,7 @@ fn dialog_command(id: &str) -> Option<&'static str> {
         "file.mediaProperties" => "file.mediaProperties",
         "clip.editOffline" => "clip.editOffline",
         "clip.sourceSettings" => "clip.sourceSettings",
+        "clip.editMetadata" => "clip.editMetadata",
         "clip.updateMetadata" => "clip.updateMetadata",
         "clip.automateToSequence" => "clip.automateToSequence",
         "clip.sceneEditDetection" => "clip.sceneEditDetection",
@@ -95,6 +98,9 @@ pub fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, params: &Val
     let mut fields = DialogFields::new();
     if let Some(map) = values.as_object() {
         for (k, v) in map {
+            if cmd == "clip.editMetadata" && matches!(k.as_str(), "epoch" | "revision") {
+                continue;
+            }
             if k == "rows" || k == "bin" || k == "item" || k == "items" {
                 continue;
             }
@@ -163,6 +169,32 @@ fn defaults(app: &mut FilmcraftApp, cmd: &str, bin: Option<Option<u64>>) -> Resu
         "clip.sourceSettings" => {
             let info = s.execute("clip.sourceSettings", json!({})).map_err(|e| e.to_string())?;
             (source_settings_params(&info), info)
+        }
+        "clip.editMetadata" => {
+            let ids = &s.state.project_selection;
+            if ids.is_empty() {
+                return Err(tl!("Select clips in the Project panel.").to_string());
+            }
+            let mut info = json!({"count":ids.len()});
+            let mut values = json!({"items":ids,"epoch":s.document_epoch,"revision":s.revision});
+            let clips = ids
+                .iter()
+                .map(|id| {
+                    s.project
+                        .item(*id)
+                        .filter(|it| matches!(it.kind, filmcraft_project::ItemKind::Media(_) | filmcraft_project::ItemKind::Subclip { .. }))
+                        .ok_or_else(|| tl!("Select only media clips or subclips in Project.").to_string())
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            for key in LOG_FIELDS {
+                let mut entries = clips.iter().map(|it| it.metadata.get(key));
+                let first = entries.next().flatten();
+                info[key] = json!(entries.any(|v| v != first));
+                values[key] = json!("");
+                values[format!("clear{key}")] = json!(false);
+                info["current"][key] = json!(first);
+            }
+            (values, info)
         }
         "clip.updateMetadata" => (json!({}), json!({"count": s.state.project_selection.len().max(s.state.selection.len())})),
         "clip.automateToSequence" => (
@@ -363,6 +395,21 @@ fn params_for(cmd: &str, info: &Value, fields: &DialogFields) -> Vec<Param> {
         .iter()
         .map(|(k, l)| text(*k, l))
         .collect(),
+        "clip.editMetadata" => {
+            let mut rows = vec![
+                Param::content_line("count", tlf!("Editing {count} selected clips. Leave fields blank to keep existing values.", count = info["count"]))
+                    .full_width(),
+            ];
+            for key in LOG_FIELDS {
+                let name = crate::i18n::t(key).to_string();
+                let label = if info[key] == true { tlf!("{name} (mixed)", name) } else { name.clone() };
+                let clear = format!("clear{key}");
+                let hint = info["current"][key].as_str().filter(|_| info[key] != true).unwrap_or_default().to_string();
+                rows.push(text(key, &label).hint(hint).enabled_when(clear.clone(), false));
+                rows.push(check(&clear, &tlf!("Clear {name}", name)).beside_previous());
+            }
+            rows
+        }
         "clip.updateMetadata" => vec![
             Param::content_line("note", tlf!("Write the metadata of the selected clip(s) ({n}) to XMP files next to their media?", n = info["count"])),
             Param::custom("detail", "", |ui, _, _| {
@@ -504,6 +551,24 @@ impl FormOwner for MenuForm {
     fn accept(&mut self, app: &mut FilmcraftApp, ctx: &egui::Context, result: &ParamResult) -> Accepted {
         let fields = &result.fields;
         let mut p = serde_json::to_value(fields).unwrap_or_else(|_| json!({}));
+        if self.command == "clip.editMetadata" {
+            if self.carried["epoch"] != app.session.document_epoch || self.carried["revision"] != app.session.revision {
+                return Accepted::Refused(tl!("The project changed. Reopen Edit Metadata to review the current values.").into());
+            }
+            let mut edits = json!({});
+            for key in LOG_FIELDS {
+                let value = fields.text(key).unwrap_or_default();
+                if fields.bool(&format!("clear{key}")) == Some(true) {
+                    edits[key] = json!("");
+                } else if !value.is_empty() {
+                    edits[key] = json!(value);
+                }
+            }
+            if edits.as_object().is_none_or(|m| m.is_empty()) {
+                return Accepted::Close;
+            }
+            p = json!({"fields":edits});
+        }
         if self.command == "edit.find" {
             let timeline = fields.text("scope") == Some("timeline");
             p = if timeline {
@@ -549,7 +614,9 @@ impl FormOwner for MenuForm {
                 Accepted::KeepOpen(status)
             }
             Ok(None) => {
-                result.remember(ctx);
+                if self.command != "clip.editMetadata" {
+                    result.remember(ctx);
+                }
                 Accepted::Close
             }
             Err(e) => Accepted::Refused(e),
