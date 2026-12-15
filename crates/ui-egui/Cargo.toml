@@ -10,6 +10,7 @@ rust-version.workspace = true
 workspace = true
 
 [dependencies]
+craft-preview-policy = { workspace = true }
 # The framework, through its one facade at the workspace's one rev: each feature is a framework
 # crate the app reaches as `craft::<module>` (`behavior`, `host` and `theme` are always there).
 craft = { workspace = true, features = [
@@ -71,6 +72,10 @@ rustix = { version = "1", default-features = false, features = ["std", "time"] }
 # the same clocks on Windows (GetThreadTimes / GetProcessTimes behind a safe API; MIT OR Apache-2.0)
 [target.'cfg(windows)'.dependencies]
 cpu-time = "1"
+
+[target.'cfg(all(not(target_arch = "wasm32"), any(not(unix), target_vendor = "apple", target_os = "android")))'.dependencies]
+# Read the preferred tags before matching regional Chinese aliases.
+sys-locale = "0.3.2"
 
 [dev-dependencies]
 craft = { workspace = true, features = ["ui-testing"] }
