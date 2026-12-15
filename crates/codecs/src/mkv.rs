@@ -119,11 +119,7 @@ fn audio_starts(file: &MkvFile, bytes: &crate::Src, ti: usize, rate: i64, channe
         let flac = flac.filter(|d| d.flac_stream_info().is_some_and(|s| i64::from(s.sample_rate) == rate));
         let frames = |i: usize| {
             let Some(d) = &flac else { return Ok(None) };
-            match sample_head(file, bytes, ti, i, FLAC_HEADER_BYTES) {
-                Ok(head) => Ok(head.and_then(|h| d.flac_packet_frames(&h))),
-                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => Err(CodecError::Container(e.to_string())),
-                Err(_) => Ok(None),
-            }
+            crate::unless_fetching(sample_head(file, bytes, ti, i, FLAC_HEADER_BYTES)).map(|head| head.flatten().and_then(|h| d.flac_packet_frames(&h)))
         };
         let packets = t.samples.iter().enumerate().map(|(i, s)| -> crate::Result<PacketTime> {
             Ok(PacketTime { stamp: at(s.pts), stamped: own_stamp(s), samples: frames(i)?.and_then(|k| i64::try_from(k).ok()) })
@@ -145,11 +141,7 @@ fn audio_starts(file: &MkvFile, bytes: &crate::Src, ti: usize, rate: i64, channe
         };
         let block = |i: usize| {
             let Some(m) = &modes else { return Ok(None) };
-            match sample_head(file, bytes, ti, i, 1) {
-                Ok(head) => Ok(head.and_then(|h| h.first().and_then(|&first| m.blocksize(first)))),
-                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => Err(CodecError::Container(e.to_string())),
-                Err(_) => Ok(None),
-            }
+            crate::unless_fetching(sample_head(file, bytes, ti, i, 1)).map(|head| head.flatten().and_then(|h| h.first().and_then(|&first| m.blocksize(first))))
         };
         let blocks = (0..t.samples.len()).map(block).collect::<crate::Result<Vec<_>>>()?;
         let mut packets: Vec<PacketTime> =

@@ -32,9 +32,13 @@ fn f(e: &EffectInstance, id: &str, mt: Tick) -> f32 {
     e.f64_at(id, mt) as f32
 }
 
+// Both gain inserts start at unity. Run the Amplify smoother's 20 ms ramp
+// (audio-dsp/effects/channel.rs) before returning samples from a fresh chain.
+const GAIN_PREROLL_S: f64 = 0.020;
+
 pub(crate) fn mapping(id: &str) -> Option<Mapping> {
     Some(match id {
-        "amplify" => Mapping { dsp: "amplify", preroll: |_, _| 0.0, apply: |d, e, t| ignore(d.set_param("gain", f(e, "gain", t))) },
+        "amplify" => Mapping { dsp: "amplify", preroll: |_, _| GAIN_PREROLL_S, apply: |d, e, t| ignore(d.set_param("gain", f(e, "gain", t))) },
         "dynamics" => Mapping {
             dsp: "compressor",
             preroll: |e, t| (f(e, "release", t) as f64 / 1000.0 * 5.0).clamp(0.05, 3.0),
@@ -155,7 +159,7 @@ pub(crate) fn mapping(id: &str) -> Option<Mapping> {
         },
         "volume_a" => Mapping {
             dsp: "amplify",
-            preroll: |_, _| 0.0,
+            preroll: |_, _| GAIN_PREROLL_S,
             apply: |d, e, t| {
                 let bypass = e.f64_at("bypass", t) >= 0.5;
                 set_if_changed(d, "gain", if bypass { 0.0 } else { f(e, "level", t).clamp(-96.0, 24.0) });
@@ -191,7 +195,12 @@ pub(crate) fn mapping(id: &str) -> Option<Mapping> {
                 let rt = [0.45, 0.8, 1.9, 3.2, 1.6, 0.3, 0.2][(e.f64_at("impulse", t) as usize).min(6)];
                 (rt * 1.1 * e.f64_at("room_size", t) / 100.0 + e.f64_at("predelay", t) / 1000.0).clamp(0.12, 4.0)
             },
-            apply: direct,
+            apply: |d, e, t| {
+                direct(d, e, t);
+                // a new instance convolves each channel with its own impulse channel (#6503); one saved before keeps the mono sum
+                let stereo = matches!(e.param(filmcraft_project::effect::REFERENCE_STEREO).map(|p| &p.value), Some(filmcraft_project::ParamValue::Bool(true)));
+                set_if_changed(d, "stereo_in", if stereo { 1.0 } else { 0.0 });
+            },
         },
         "surround_reverb" => {
             Mapping { dsp: "surround_reverb", preroll: |e, t| (e.f64_at("decay", t) + e.f64_at("predelay", t) / 1000.0).clamp(0.12, 8.0), apply: direct }
@@ -260,7 +269,7 @@ fn set_if_changed(d: &mut dyn AudioEffect, id: &str, v: f32) {
 fn direct(d: &mut dyn AudioEffect, e: &EffectInstance, t: Tick) {
     let Some(def) = e.def() else { return };
     for p in &def.params {
-        let v = e.params.get(p.id).map_or_else(|| p.default.as_f64().unwrap_or(0.0), |q| q.scalar_at(t));
+        let v = e.params.get(p.id).map_or_else(|| e.missing_value(p).as_f64().unwrap_or(0.0), |q| q.scalar_at(t));
         // sanitise like the DSP would, so unchanged values compare equal
         let v = d.params().iter().find(|s| s.id == p.id).map_or(v as f32, |s| s.sanitize(v as f32));
         set_if_changed(d, p.id, v);
@@ -454,6 +463,35 @@ mod tests {
         assert_eq!(filmcraft_project::effect::PREMIERE_AUDIO_EFFECTS.len(), 53);
     }
 
+    /// #6503: a new Convolution Reverb keeps a left-only source out of the right channel; one
+    /// saved without the `reference_stereo` flag still hears the mono sum, as the DSP's own default.
+    #[test]
+    fn convolution_reverb_is_true_stereo_only_for_new_instances() {
+        let new = filmcraft_project::find_effect("convolution_reverb").unwrap().instance();
+        assert!(new.param(filmcraft_project::effect::REFERENCE_STEREO).is_some(), "a new instance has no flag");
+        let mut saved = new.clone();
+        saved.params.remove(filmcraft_project::effect::REFERENCE_STEREO);
+        let left: Vec<f32> = (0..24_000).map(|i| if i < 2_000 { ((i * 7919 % 1000) as f32 / 1000.0 - 0.5) * 0.5 } else { 0.0 }).collect();
+        let run = |e: &EffectInstance| {
+            let mut fx = configured(e, Tick::ZERO, 48000).unwrap();
+            let (mut l, mut r) = (left.clone(), vec![0.0f32; left.len()]);
+            fx.process(&mut [&mut l, &mut r]);
+            (l, r)
+        };
+        let energy = |x: &[f32]| x.iter().map(|&v| (v as f64) * (v as f64)).sum::<f64>();
+        let (nl, nr) = run(&new);
+        let (sl, sr) = run(&saved);
+        assert!(energy(&nr) < energy(&nl) * 1e-9, "the new instance leaked the left source to the right");
+        assert!(energy(&sr) > 1e-6, "the saved instance lost the mono sum");
+        assert!(energy(&nr) < energy(&sr) * 1e-6, "the saved instance does not spread to the right");
+        // the saved instance is the DSP's plain default
+        let mut plain = filmcraft_audio_dsp::create_effect("convolution_reverb", 48000.0, 2).unwrap();
+        plain.set_param("mix", 30.0);
+        let (mut pl, mut pr) = (left.clone(), vec![0.0f32; left.len()]);
+        plain.process(&mut [&mut pl, &mut pr]);
+        assert!(pl.iter().zip(&sl).chain(pr.iter().zip(&sr)).all(|(a, b)| a.to_bits() == b.to_bits()), "a saved instance changed");
+    }
+
     #[test]
     fn direct_mappings_match_dsp_parameters() {
         for &(pid, dsp, _) in DIRECT {
@@ -572,5 +610,36 @@ mod tests {
         }
         assert!(resp("hp_on", Bool(true), Some(("hp_freq", Float(10000.0)))) < -20.0);
         assert!(resp("lp_on", Bool(true), Some(("lp_freq", Float(100.0)))) < -20.0);
+    }
+
+    /// #6467: a GuitarSuite or Loudness Meter saved before the defaults moved, without those fields,
+    /// still sounds (and aims) like the old defaults, not the new neutral ones.
+    #[test]
+    fn saved_guitar_suite_and_loudness_meter_keep_the_old_defaults() {
+        use filmcraft_project::{Param, ParamValue};
+        let render = |e: &EffectInstance| {
+            let mut fx = configured(e, Tick::ZERO, 48000).unwrap();
+            let mut l: Vec<f32> = (0..9600).map(|i| 0.6 * (std::f32::consts::TAU * 220.0 * i as f32 / 48000.0).sin()).collect();
+            let mut r = l.clone();
+            fx.process(&mut [&mut l, &mut r]);
+            (l, fx.param("target"))
+        };
+        let new = filmcraft_project::find_effect("guitar_suite").unwrap().instance();
+        let mut saved = new.clone();
+        for id in ["compressor", "distortion", "amp"] {
+            saved.params.remove(id);
+        }
+        let mut explicit = new.clone();
+        explicit.params.insert("compressor".into(), Param::new(ParamValue::Float(30.0)));
+        explicit.params.insert("distortion".into(), Param::new(ParamValue::Float(40.0)));
+        explicit.params.insert("amp".into(), Param::new(ParamValue::Choice(1)));
+        let (kept, _) = render(&saved);
+        assert_eq!(kept, render(&explicit).0, "saved GuitarSuite renders like main's old defaults");
+        assert_ne!(kept, render(&new).0, "a new GuitarSuite is neutral, so differs from a saved one");
+        let meter = filmcraft_project::find_effect("loudness_radar").unwrap().instance();
+        let mut saved = meter.clone();
+        saved.params.remove("target");
+        assert_eq!(render(&saved).1, Some(-23.0));
+        assert_eq!(render(&meter).1, Some(-24.0));
     }
 }

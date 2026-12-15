@@ -444,7 +444,7 @@ pub(super) fn activate_commands(id: ItemId, kind: &ItemKind) -> Vec<(String, Val
 // ------------------------------------------------------------------------------------ menus
 
 /// A row running `command` with `params`, keyed `key`.
-fn row(command: &str, params: Value, label: &str, key: String) -> Node {
+pub(super) fn row(command: &str, params: Value, label: &str, key: String) -> Node {
     Node::from(Item::new(CommandRef::with_params(command, params), I18N.t(lang(), label).to_string()).key(key))
 }
 
@@ -476,6 +476,9 @@ pub(crate) fn item_nodes(app: &FilmcraftApp, id: ItemId, targets: &[u64]) -> Vec
     }
     if !script {
         nodes.push(row("file.newSequence", json!({"fromItem": id.0}), "New Sequence From Clip", k("newSequenceFromClip")));
+    }
+    if matches!(kind, ItemKind::Media(_) | ItemKind::Subclip { .. }) {
+        nodes.push(on_items(targets, "clip.editMetadata", json!({}), "Edit Metadata…", k("editMetadata")));
     }
     nodes.push(on_items(&one, "edit.duplicate", json!({}), "Duplicate", k("duplicate")));
     if !script {

@@ -41,6 +41,10 @@ fn control_rect(h: &Harness<'static, FilmcraftApp>, id: &str) -> egui::Rect {
         nodes => panic!("expected one element for {id}, found {}", nodes.len()),
     }
 }
+fn has_control(h: &Harness<'static, FilmcraftApp>, id: &str) -> bool {
+    let tree = craft::ui::runtime::windows::WindowHost::of(&h.ctx).access_tree_view(egui::ViewportId::ROOT).expect("access tree");
+    !tree.find_key(id).is_empty()
+}
 
 fn drag(h: &mut Harness<'static, FilmcraftApp>, control: &str, audio: bool, change_marks: bool) {
     let from = control_rect(h, control).center();
@@ -196,6 +200,43 @@ fn range_handles_preview_then_commit_one_undo_step() {
         assert_eq!(h.state().session.project.to_json(), before);
         h.state_mut().session.execute("edit.redo", json!({})).unwrap();
         assert_eq!(marked_range(&h), changed);
+    }
+}
+#[test]
+fn source_range_body_seeks_until_both_marks_are_explicit() {
+    let in_mark = Tick::from_seconds_f64(2.0);
+    let out_mark = Tick::from_seconds_f64(4.0);
+    for (marks, expected_marks) in [
+        (json!({"item":5,"in":null,"out":null}), (None, None)),
+        (json!({"item":5,"in":in_mark.0,"out":null}), (Some(in_mark), None)),
+        (json!({"item":5,"in":null,"out":out_mark.0}), (None, Some(out_mark))),
+    ] {
+        let mut h = marked_harness();
+        assert_eq!(h.state().session.state.source_item, Some(filmcraft_engine::project::ItemId(5)));
+        // Reuse the movable body's lane in this same view; incomplete ranges omit that automation key.
+        let body_y = control_rect(&h, "source.range.body").center().y;
+        h.state_mut().session.execute("project.setMarks", marks).unwrap();
+        step(&mut h);
+        let source = filmcraft_engine::clip_ops::source_view(&h.state().session, filmcraft_engine::project::ItemId(5)).unwrap();
+        assert_eq!((source.mark_in, source.mark_out), expected_marks, "use the selected source's stored marks");
+        let before = h.state().session.project.to_json();
+        let source_time = h.state().session.state.source_playhead;
+        assert!(has_control(&h, "source.range.in"), "the In endpoint remains available");
+        assert!(has_control(&h, "source.range.out"), "the Out endpoint remains available");
+        assert!(!has_control(&h, "source.range.body"), "an incomplete range must not advertise a movable body");
+        let in_x = control_rect(&h, "source.range.in").center().x;
+        let out_x = control_rect(&h, "source.range.out").center().x;
+        let span = (out_x - in_x).abs();
+        // Keep both pointer samples inside the visible range, including the narrower Out-only case.
+        let from = egui::pos2((in_x + out_x) / 2.0, body_y);
+        let to = from + egui::vec2(35.0_f32.min(span / 4.0), 0.0);
+        assert!(span > 8.0, "the incomplete range has a usable visible band");
+        pointer(&mut h, from, Some(true));
+        pointer(&mut h, to, None);
+        assert!(monitor::range_draft(h.state(), Which::Source).is_none(), "an incomplete range must not preview as a move");
+        pointer(&mut h, to, Some(false));
+        assert_eq!(h.state().session.project.to_json(), before, "body scrub must not create or move marks");
+        assert_ne!(h.state().session.state.source_playhead, source_time, "the body remains a source seek target");
     }
 }
 #[test]
