@@ -3,7 +3,9 @@
 use std::f32::consts::{FRAC_PI_2, PI};
 
 use super::cards::{Card, V3, eye, focal_for};
-use super::{Tx, bell, ease_in, ease_in_out, ease_out, hash, line_blur, mid_mix, mix, over, paint, scale4, shutter, smoothstep, temporal, zoom_blur};
+use super::{
+    Tx, bell, ease_in, ease_in_out, ease_out, hash, line_frame, mid_mix, mix, mix_frames, over, paint, scale4, shutter, smoothstep, temporal, zoom_frame,
+};
 use crate::image::Image;
 
 /// One textured card in a 3D scene.
@@ -175,7 +177,7 @@ pub(super) fn apply(id: &str, t: &Tx) -> Option<Image> {
                 pushed
             } else {
                 let n = super::taps(len * 2.0);
-                paint(t.w, t.h, |x, y| line_blur(&pushed, x, y, dx * len, dy * len, n))
+                line_frame(&pushed, dx * len, dy * len, n, |x, y| (x, y))
             }
         }
         "roll" => {
@@ -582,17 +584,16 @@ pub(super) fn apply(id: &str, t: &Tx) -> Option<Image> {
             let (zb, rb) = (1.0 + zoom * (1.0 - ease_out(((p - 0.3) / 0.7).clamp(0.0, 1.0))), -rot * (1.0 - ease_out(p)));
             let blur = mb * bell(p) * 0.35;
             let n = super::taps(blur * w * 0.3);
-            paint(t.w, t.h, |x, y| {
-                let sample = |img: &Image, z: f32, r: f32| {
-                    let (s, co) = (-r).sin_cos();
+            let sample = |img: &Image, z: f32, r: f32| {
+                let (s, co) = (-r).sin_cos();
+                zoom_frame(img, w / 2.0, h / 2.0, blur, n, |x, y| {
                     let (ux, uy) = ((x - w / 2.0) / z, (y - h / 2.0) / z);
-                    let (lx, ly) = (ux * co - uy * s + w / 2.0, ux * s + uy * co + h / 2.0);
-                    zoom_blur(img, lx, ly, w / 2.0, h / 2.0, blur, n)
-                };
-                let a = if k < 1.0 { sample(t.a, za, ra) } else { [0.0; 4] };
-                let b = if k > 0.0 { sample(t.b, zb, rb) } else { [0.0; 4] };
-                mix(a, b, k)
-            })
+                    (ux * co - uy * s + w / 2.0, ux * s + uy * co + h / 2.0)
+                })
+            };
+            let a = (k < 1.0).then(|| sample(t.a, za, ra));
+            let b = (k > 0.0).then(|| sample(t.b, zb, rb));
+            mix_frames(t.w, t.h, a, b, k)
         }
         "motion_tween" => {
             let s = t.frac("scale");

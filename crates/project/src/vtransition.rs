@@ -44,6 +44,10 @@ const WIPE: &[&str] = &["Video Transitions", "Wipe"];
 
 /// Direction choices (index 3, "From West", moves left → right).
 pub const DIR_OPTS: &[&str] = &["From North", "From East", "From South", "From West"];
+// Keep the four stored cardinal indices and leave every other transition's menu alone.
+const STRETCH_DIRECTIONS: &[&str] = &[DIR_OPTS[0], DIR_OPTS[1], DIR_OPTS[2], DIR_OPTS[3], "Custom"];
+/// Direction index that enables Stretch Wipe's angle.
+pub const STRETCH_CUSTOM: u32 = 4;
 pub const AA_OPTS: &[&str] = &["Off", "Low", "Medium", "High"];
 pub const AXIS_OPTS: &[&str] = &["Horizontal", "Vertical"];
 pub const CORNER_OPTS: &[&str] = &["Top Left", "Top Right", "Bottom Right", "Bottom Left"];
@@ -173,10 +177,39 @@ pub(crate) fn video_transition_defs() -> Vec<EffectDef> {
         ),
         // ---- Grunge & Distort ----
         tr("chaos", "Chaos", GRUNGE, m, vec![amount(60.0), seed()]),
-        tr("earthquake", "Earthquake", GRUNGE, m, vec![num("shake", "Shake", 40.0, 400.0, "px"), seed(), motion_blur()]),
-        tr("flicker", "Flicker", GRUNGE, m, vec![range("flickers", "Flickers", 8.0, 1.0, 40.0, ""), seed()]),
+        tr(
+            "earthquake",
+            "Earthquake",
+            GRUNGE,
+            m,
+            vec![
+                num("shake", "Shake", 40.0, 400.0, "px"),
+                seed(),
+                motion_blur(),
+                num("strength", "Motion Strength", 100.0, 100.0, "%"),
+                num("dissolve_duration", "Dissolve Duration", 40.0, 100.0, "%"),
+            ],
+        ),
+        tr(
+            "flicker",
+            "Flicker",
+            GRUNGE,
+            m,
+            vec![
+                range("flickers", "Flickers", 8.0, 1.0, 40.0, ""),
+                seed(),
+                range("hold_frames", "Hold Frames", 3.0, 1.0, 10.0, ""),
+                num("blend", "Blend", 60.0, 100.0, "%"),
+            ],
+        ),
         tr("glass", "Glass", GRUNGE, m, vec![num("cell_size", "Shard Size", 90.0, 1000.0, "px"), num("refraction", "Refraction", 40.0, 400.0, "px"), seed()]),
-        tr("glitch", "Glitch", GRUNGE, m, vec![amount(60.0), seed()]),
+        tr(
+            "glitch",
+            "Glitch",
+            GRUNGE,
+            m,
+            vec![amount(60.0), seed(), fixed(fs("pattern_interval", "Pattern Interval", 100.0, (25.0, 400.0), (25.0, 400.0), "%", 1))],
+        ),
         tr(
             "grunge",
             "Grunge",
@@ -358,7 +391,13 @@ pub(crate) fn video_transition_defs() -> Vec<EffectDef> {
                 border(),
             ),
         ),
-        tr("stretch_wipe", "Stretch Wipe", WIPE, m, vec![direction(), num("stretch", "Stretch", 200.0, 2000.0, "px")]),
+        tr(
+            "stretch_wipe",
+            "Stretch Wipe",
+            WIPE,
+            m,
+            vec![ch("direction", "Direction", STRETCH_DIRECTIONS, 3), angle("angle", "Wipe Angle", 0.0), num("stretch", "Stretch", 200.0, 2000.0, "px")],
+        ),
         // ---- Legacy ----
         tr("additive_dissolve_legacy", "Additive Dissolve (Legacy)", LEGACY_VIDEO_TRANSITIONS, A, vec![]),
         tr("barn_doors", "Barn Doors", LEGACY_VIDEO_TRANSITIONS, A, with(vec![ch("orientation", "Orientation", AXIS_OPTS, 1)], border())),

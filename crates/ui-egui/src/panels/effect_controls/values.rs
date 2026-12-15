@@ -74,7 +74,10 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, target: &ParamTarg
     };
     match (&pd.kind, value) {
         (ParamKind::Float { min, max, soft_min, soft_max, unit, decimals }, ParamValue::Float(v)) => {
-            let events = NumberField::new(label, Bind::given(Some(*v)))
+            // Older transitions can store a fractional seed. Show the integer the renderer
+            // samples (including its f32 conversion) without rewriting the saved edit.
+            let shown = if matches!(target, ParamTarget::Transition { .. }) && pd.id == "seed" { f64::from((*v as f32).max(0.0).trunc()) } else { *v };
+            let events = NumberField::new(label, Bind::given(Some(shown)))
                 .range(*min..=*max)
                 .step(10_f64.powi(-i32::from(*decimals)))
                 .scrub_step(((soft_max - soft_min) / 400.0).max(0.01))
