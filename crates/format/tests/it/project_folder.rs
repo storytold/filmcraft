@@ -1,12 +1,4 @@
-#[path = "../../examples/project_folder/converter.rs"]
-mod converter;
-
-use converter::{
-    ROOT, pack, records_from,
-    recovery::{history, rescue, restore_copy},
-    revisions::{checkout, save, save_with},
-    unpack,
-};
+use filmcraft_format::project_folder::{ROOT, checkout, history, pack, publish, records_from, rescue, restore_copy, save, save_records, save_with, unpack};
 use filmcraft_format::{SCHEMA_VERSION, atomic_write_new};
 use filmcraft_project::{ItemId, ItemKind, ProjectItem, Sequence};
 use serde_json::Value;
@@ -15,7 +7,7 @@ use std::collections::BTreeSet;
 use std::{fs, io, path::Path};
 use tempfile::tempdir;
 
-fn fixture(name: &str) -> Vec<u8> {
+pub(super) fn fixture(name: &str) -> Vec<u8> {
     fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures").join(name)).unwrap()
 }
 
@@ -40,7 +32,7 @@ fn legacy_roundtrips_match_ordinary_migration() {
     }
 }
 
-fn current() -> Value {
+pub(super) fn current() -> Value {
     let loaded = filmcraft_format::decode(&fixture("v1-edit.fcproj")).unwrap();
     let mut doc: Value = serde_json::from_slice(&filmcraft_format::encode(&loaded.project, false)).unwrap();
     doc["extra"] = json!({"unknown":[null,{}]});
@@ -290,7 +282,7 @@ fn editing_one_sequence_changes_only_its_record() {
     assert_eq!(cut, project["project"]["items"]["73"]);
 }
 
-fn write_doc(path: &Path, doc: &Value) {
+pub(super) fn write_doc(path: &Path, doc: &Value) {
     fs::write(path, serde_json::to_vec(doc).unwrap()).unwrap();
 }
 
@@ -352,7 +344,7 @@ fn trim_publishes_only_its_record_and_revision_metadata_and_rejects_a_stale_edit
     let mut writes = Vec::new();
     let next = save_with(&folder, &base, records_from(&edit, &folder).unwrap(), |path, bytes| {
         writes.push((path.file_name().unwrap().to_owned(), bytes.len()));
-        if path.ends_with(ROOT) { filmcraft_format::atomic_write(path, bytes) } else { atomic_write_new(path, bytes) }
+        publish(path, bytes)
     })
     .unwrap();
     let second: Value = serde_json::from_slice(&fs::read(folder.join(ROOT)).unwrap()).unwrap();
@@ -383,6 +375,115 @@ fn trim_publishes_only_its_record_and_revision_metadata_and_rejects_a_stale_edit
     assert_eq!(third["revision"]["item_edits"]["21"]["revision"], 2);
 }
 
+/// On exFAT, a crash while a save publishes a member leaves an empty file at its name.
+#[test]
+fn an_edit_saves_again_after_an_interrupted_save_left_an_empty_member() {
+    let tmp = tempdir().unwrap();
+    let src = tmp.path().join("src.fcproj");
+    let mut doc = current();
+    write_doc(&src, &doc);
+    let edit = tmp.path().join("edit.fcproj");
+    doc["project"]["items"]["21"]["name"] = json!("Another reel");
+    write_doc(&edit, &doc);
+    for archive in [false, true] {
+        let folder = tmp.path().join(format!("folder-{archive}"));
+        pack(&src, &folder, atomic_write_new).unwrap();
+        let base = checkout(&folder, &tmp.path().join(format!("base-{archive}.fcproj"))).unwrap();
+        let mut left = None;
+        let interrupted = save_with(&folder, &base, records_from(&edit, &folder).unwrap(), |path, bytes| {
+            if path.ends_with(&base) != archive {
+                return publish(path, bytes);
+            }
+            left = Some(path.to_owned());
+            fs::write(path, b"").unwrap();
+            Err(io::ErrorKind::Interrupted.into())
+        });
+        assert_eq!(interrupted.unwrap_err().kind(), io::ErrorKind::Interrupted);
+        assert_eq!(fs::read(left.unwrap()).unwrap(), b"");
+        assert_eq!(checkout(&folder, &tmp.path().join(format!("still-{archive}.fcproj"))).unwrap(), base);
+
+        let saved = save(&folder, &base, &edit).unwrap();
+        assert_ne!(saved, base);
+        let out = tmp.path().join(format!("out-{archive}.fcproj"));
+        assert_eq!(checkout(&folder, &out).unwrap(), saved);
+        assert_eq!(serde_json::from_slice::<Value>(&fs::read(out).unwrap()).unwrap(), doc);
+        // the revision it replaced can be read too
+        rescue(&folder, &base, 73, &tmp.path().join(format!("rescued-{archive}.fcproj"))).unwrap();
+    }
+}
+
+#[test]
+fn an_empty_record_of_the_live_revision_is_not_taken_for_an_interrupted_save() {
+    let tmp = tempdir().unwrap();
+    let src = tmp.path().join("src.fcproj");
+    let folder = tmp.path().join("folder");
+    write_doc(&src, &current());
+    pack(&src, &folder, atomic_write_new).unwrap();
+    let base = checkout(&folder, &tmp.path().join("base.fcproj")).unwrap();
+    let root = fs::read(folder.join(ROOT)).unwrap();
+    let manifest: Value = serde_json::from_slice(&root).unwrap();
+    let record = folder.join(manifest["envelope"].as_str().unwrap());
+    fs::write(&record, b"").unwrap();
+    assert!(save(&folder, &base, &src).unwrap_err().to_string().contains("SHA-256 mismatch"));
+    assert_eq!(fs::read(&record).unwrap(), b"");
+    assert_eq!(fs::read(folder.join(ROOT)).unwrap(), root);
+}
+
+#[test]
+fn records_in_memory_save_one_revision_after_another() {
+    let tmp = tempdir().unwrap();
+    let src = tmp.path().join("src.fcproj");
+    let folder = tmp.path().join("folder");
+    let edit = tmp.path().join("edit.fcproj");
+    let mut doc = current();
+    write_doc(&src, &doc);
+    pack(&src, &folder, atomic_write_new).unwrap();
+    let mut revision = checkout(&folder, &edit).unwrap();
+    // Each save replaces the live manifest, which a create-new write would refuse.
+    for (n, name) in ["First cut", "Second cut"].into_iter().enumerate() {
+        doc["project"]["items"]["21"]["name"] = json!(name);
+        write_doc(&edit, &doc);
+        let records = || records_from(&edit, &folder).unwrap();
+        let next = save_records(&folder, &revision, records()).unwrap();
+        assert_ne!(next, revision);
+        assert!(save_records(&folder, &revision, records()).unwrap_err().to_string().contains("stale"));
+        assert_eq!(save_records(&folder, &next, records()).unwrap(), next, "nothing changed");
+        let saved = tmp.path().join(format!("saved{n}.fcproj"));
+        assert_eq!(checkout(&folder, &saved).unwrap(), next);
+        assert_eq!(serde_json::from_slice::<Value>(&fs::read(saved).unwrap()).unwrap(), doc);
+        revision = next;
+    }
+}
+
+#[test]
+fn too_many_records_in_memory_are_refused_before_anything_is_written() {
+    let tmp = tempdir().unwrap();
+    let src = tmp.path().join("src.fcproj");
+    let folder = tmp.path().join("folder");
+    write_doc(&src, &current());
+    pack(&src, &folder, atomic_write_new).unwrap();
+    let base = checkout(&folder, &tmp.path().join("edit.fcproj")).unwrap();
+    let names = || {
+        let mut names: Vec<_> = fs::read_dir(&folder).unwrap().map(|e| e.unwrap().file_name()).collect();
+        names.sort();
+        names
+    };
+    let before = names();
+    // bins and items each within the limit of 100,000, and over it together
+    let records = || {
+        let mut records = records_from(&src, &folder).unwrap();
+        for id in 0..50_001 {
+            records.bins.insert(1_000_000 + id, json!({"id": 1_000_000 + id}));
+            records.items.insert(2_000_000 + id, json!({"id": 2_000_000 + id}));
+        }
+        records
+    };
+    let refused = save_with(&folder, &base, records(), |path, _| panic!("wrote {}", path.display()));
+    assert!(refused.unwrap_err().to_string().contains("too many project records"));
+    assert!(save_records(&folder, &base, records()).unwrap_err().to_string().contains("too many project records"));
+    assert_eq!(names(), before);
+}
+
 #[test]
 fn moving_a_sequence_survives_writer_death_at_each_publication_boundary() {
     // The subprocess exits without running any Rust destructors, including the writer guard.
@@ -398,11 +499,7 @@ fn moving_a_sequence_survives_writer_death_at_each_publication_boundary() {
             if count == stop {
                 std::process::exit(85)
             }
-            if path.ends_with(ROOT) {
-                filmcraft_format::atomic_write(path, bytes)?;
-            } else {
-                atomic_write_new(path, bytes)?;
-            }
+            publish(path, bytes)?;
             count += 1;
             if path.ends_with(ROOT) {
                 std::process::exit(86)

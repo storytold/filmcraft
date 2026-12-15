@@ -139,8 +139,8 @@ const {job} = await filmcraft.execute("file.exportMedia", {format: "h264", path:
 ## Browser test
 
 `apps/filmcraft-web/tests/smoke.mjs` drives headless Chrome over the DevTools protocol (Node ≥ 22,
-no npm packages): load, demo playback, import of a generated MP4, playback, H.264 export
-(download). It writes screenshots and `report.json`:
+no npm packages): load, a save in a page that hosts the app, demo playback, import of a generated
+MP4, playback, H.264 export (download). It writes screenshots and `report.json`:
 
 ```sh
 cargo xtask web --serve 8765 &

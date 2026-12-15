@@ -410,7 +410,11 @@ pub fn apply(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
             });
         }
         "vr_projection" | "vr_rotate_sphere" => {
-            let r = rotation(fv(e, "tilt", cx) as f64, fv(e, "pan", cx) as f64, fv(e, "roll", cx) as f64);
+            // A positive Pan turns VR Projection the other way than VR Rotate Sphere, as in the
+            // reference (#6340); instances saved before that keep the old direction.
+            let pan = fv(e, "pan", cx) as f64;
+            let pan = if e.effect == "vr_projection" && bv(e, filmcraft_project::effect::REFERENCE_SIGN) { -pan } else { pan };
+            let r = rotation(fv(e, "tilt", cx) as f64, pan, fv(e, "roll", cx) as f64);
             let fov = if e.effect == "vr_projection" { fv(e, "fov", cx) as f64 } else { 360.0 };
             let stretch = e.effect == "vr_projection" && bv(e, "stretch");
             let ident = (0..3).all(|i| (0..3).all(|j| (r[i][j] - if i == j { 1.0 } else { 0.0 }).abs() < 1e-12));

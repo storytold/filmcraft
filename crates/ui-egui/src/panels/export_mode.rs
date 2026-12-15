@@ -151,11 +151,17 @@ pub fn apply_preset(app: &mut FilmcraftApp, name: &str) -> bool {
     }
 }
 
+/// The name that will be used on disk, shared by the path and the settings preview.
+fn output_file_name(ex: &ExportUi) -> String {
+    // The user picks the folder in Location; the name must stay one component.
+    let name = filmcraft_engine::export_tools::file_safe(&ex.file_name);
+    format!("{name}.{}", ex.settings.extension())
+}
+
 /// Full output path of the current settings.
 pub fn output_path(ex: &ExportUi) -> String {
-    let name = if ex.file_name.trim().is_empty() { "Export" } else { ex.file_name.trim() };
     let dir = filmcraft_engine::export_tools::expand_home(ex.location.trim());
-    let file = format!("{name}.{}", ex.settings.extension());
+    let file = output_file_name(ex);
     if dir.is_empty() { file } else { std::path::Path::new(&dir).join(file).to_string_lossy().to_string() }
 }
 
@@ -173,7 +179,8 @@ pub fn export_params(app: &FilmcraftApp) -> Value {
 fn sync_sequence(app: &mut FilmcraftApp) {
     let Some(seq) = app.session.state.active_sequence else { return };
     if app.ui.export.for_sequence != Some(seq.0) || app.ui.export.file_name.is_empty() {
-        app.ui.export.file_name = app.session.project.item(seq).map(|i| i.name.clone()).unwrap_or_else(|| "Sequence".into());
+        app.ui.export.file_name =
+            filmcraft_engine::export_tools::file_safe(&app.session.project.item(seq).map(|i| i.name.clone()).unwrap_or_else(|| "Sequence".into()));
         app.ui.export.for_sequence = Some(seq.0);
     }
     if app.ui.export.location.is_empty() {
@@ -189,8 +196,16 @@ fn sync_sequence(app: &mut FilmcraftApp) {
     }
 }
 
+/// Export and Quick Export wait for the queue: two encodes at once would compete for the machine.
 pub(super) fn is_export_busy(app: &FilmcraftApp) -> bool {
     crate::jobs::running_export(app).is_some() || app.session.export_queue.is_active()
+}
+
+/// The settings, the range and Send to Queue lock only while an Export runs (#2670). A queued
+/// item keeps its own copy of the settings and the project, so more can be queued while the queue
+/// encodes (#4040).
+pub(super) fn are_settings_locked(app: &FilmcraftApp) -> bool {
+    crate::jobs::running_export(app).is_some()
 }
 
 pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
@@ -205,7 +220,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
         sync_sequence(app);
     }
     let before = settings_json(&app.ui.export.settings);
-    let busy = is_export_busy(app);
+    let locked = are_settings_locked(app);
     // Production's shares at a desktop window: a narrow Destinations sidebar, the preview column two fifths of the page.
     // In a narrow window the sidebar stays a dock column wide, as production's fixed sidebar did, so its queue
     // buttons keep their labels.
@@ -223,7 +238,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
         Stack::new().label(tl!("Destinations")).surface(SurfaceKind::Panel).pad(Pad::Regular).fill().show(ui, |ui, _| queue_column(app, ui));
         // The settings and the preview stand off their panes' edges as production's did (14 px): the control pad
         // inside the panel's own.
-        Panel::new(tl!("Media File")).enabled(!busy).show(ui, |ui, _| {
+        Panel::new(tl!("Media File")).enabled(!locked).show(ui, |ui, _| {
             if sequence.is_some() {
                 Stack::new().pad(Pad::Control).fill_width().show(ui, |ui, _| settings_column(app, ui));
             } else {
@@ -242,5 +257,42 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
         && app.session.export_presets.find(&app.ui.export.preset).is_none_or(|p| settings_json(&p.settings) != settings_json(&app.ui.export.settings))
     {
         app.ui.export.preset = CUSTOM.into();
+    }
+}
+
+#[cfg(test)]
+mod mkv_ui_tests {
+    use super::*;
+
+    /// Picking Matroska for each video format it supports names the output `.mkv`.
+    #[test]
+    fn choosing_matroska_names_the_file_mkv() {
+        for format in [Format::H264, Format::Av1, Format::ProRes] {
+            let ex = ExportUi {
+                settings: ExportSettings { format, multiplexer: Multiplexer::Mkv, ..Default::default() },
+                file_name: "Sequence".into(),
+                ..Default::default()
+            };
+            assert_eq!(ex.settings.effective_multiplexer(), Multiplexer::Mkv, "{format:?}");
+            assert!(output_path(&ex).ends_with("Sequence.mkv"), "{format:?}: {}", output_path(&ex));
+        }
+    }
+
+    #[test]
+    fn displayed_output_name_matches_the_output_path() {
+        let ex = ExportUi { file_name: "My edit?".into(), location: "/exports".into(), ..Default::default() };
+        let name = output_file_name(&ex);
+        assert_eq!(name, format!("My edit_.{}", ex.settings.extension()));
+        let path = output_path(&ex);
+        assert_eq!(std::path::Path::new(&path).file_name().and_then(|name| name.to_str()), Some(name.as_str()));
+    }
+
+    #[test]
+    fn output_path_keeps_a_project_supplied_name_inside_the_location() {
+        for name in ["../../outside", "/etc/passwd", r"..\..\outside", "..", "", "  "] {
+            let ex = ExportUi { file_name: name.into(), location: "/exports".into(), ..Default::default() };
+            let out = std::path::PathBuf::from(output_path(&ex));
+            assert_eq!(out.parent(), Some(std::path::Path::new("/exports")), "{name:?} became {out:?}");
+        }
     }
 }

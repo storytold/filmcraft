@@ -36,7 +36,13 @@ fn be32(b: &[u8]) -> u64 {
 async fn prewarm(path: &str, size: u64) {
     let head_len = size.min(64 << 10);
     fs::prefetch(path, 0, head_len).await;
-    let Ok(head) = fs::WebServices.read_range(path, 0, head_len as usize) else { return };
+    let head = match fs::WebServices.read_range(path, 0, head_len as usize) {
+        Ok(head) => head,
+        Err(e) => {
+            log::warn!("{}", crate::diag::io_failure("prewarm: reading the head", &e));
+            return;
+        }
+    };
     if filmcraft_codecs::mp4::sniff(&head) {
         // walk the top-level boxes to the `moov`
         let mut off = 0u64;
@@ -45,7 +51,13 @@ async fn prewarm(path: &str, size: u64) {
                 break;
             }
             fs::prefetch(path, off, off + 16).await;
-            let Ok(h) = fs::WebServices.read_range(path, off, 16) else { break };
+            let h = match fs::WebServices.read_range(path, off, 16) {
+                Ok(h) => h,
+                Err(e) => {
+                    log::warn!("{}", crate::diag::io_failure(&format!("prewarm: reading the box header at {off}"), &e));
+                    break;
+                }
+            };
             if h.len() < 8 {
                 break;
             }
@@ -156,10 +168,14 @@ pub async fn open_project_file(file: web_sys::File) -> Result<Value, String> {
 }
 
 /// Open a `.fcproj` handed over as bytes (a host's `filmcraft:open`) at a virtual `/projects/`
-/// path, like a picked or dropped project: into the file table, then `file.open`.
+/// path, like a picked or dropped project: into the file table, then `file.open`. Both wait for the
+/// UI thread, which hands over what was saved before first: that may be at the same path.
 pub async fn open_project_bytes(path: String, bytes: Vec<u8>) -> Result<Value, String> {
-    fs::put(&path, bytes);
-    on_ui(move |w, _| w.app.session.execute("file.open", json!({ "path": path })).map_err(|e| e.to_string())).await
+    on_ui(move |w, _| {
+        fs::put(&path, bytes);
+        w.app.session.execute("file.open", json!({ "path": path })).map_err(|e| e.to_string())
+    })
+    .await
 }
 
 /// Import a file handed over by a host (`filmcraft:open`): registered like a dropped file (a
@@ -185,20 +201,19 @@ pub async fn import_blob(name: String, blob: web_sys::Blob) {
 /// Resolve the browser-held files in an intake batch and import or relink them. Files that File ›
 /// Import picked (known by their handles) are all imported into the bin it asked for, projects too
 /// (into the current project); dropped projects open, and other dropped files import.
-pub fn take_dropped(app: &mut FilmcraftApp, files: Vec<craft::platform::open::DroppedFile>) {
-    let hint = app.take_pending_relink();
-    let mut files: Vec<_> = files
-        .into_iter()
-        .filter_map(|f| {
-            let handle = f.handle?;
-            let picked = app.take_pending_import(handle.key);
-            craft::platform::browser_files::take_file(&handle).map(|file| (file, picked))
-        })
-        .collect();
-    if let Some((command, params)) = hint
-        && !files.is_empty()
-    {
-        relink_file(files.remove(0).0, command, params);
+pub fn take_dropped(app: &mut FilmcraftApp, dropped: Vec<craft::platform::open::DroppedFile>) {
+    let mut files = Vec::new();
+    for f in dropped {
+        let Some(handle) = f.handle else { continue };
+        // Only the file that answered a Locate pick relinks; a file dropped meanwhile imports.
+        let relink = app.take_relink_pick(handle.key);
+        let picked = app.take_pending_import(handle.key);
+        match (craft::platform::browser_files::take_file(&handle), relink) {
+            (Some(file), Some((command, params))) => relink_file(file, command, params),
+            (Some(file), None) => files.push((file, picked)),
+            (None, Some(_)) => app.status(format!("{} could not be read; Locate it again", handle.name)),
+            (None, None) => {}
+        }
     }
     wasm_bindgen_futures::spawn_local(async move {
         let (projects, rest): (Vec<_>, Vec<_>) = files.into_iter().partition(|(f, picked)| picked.is_none() && crate::host::is_project(&f.name()));

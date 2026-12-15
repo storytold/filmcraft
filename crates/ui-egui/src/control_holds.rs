@@ -132,32 +132,38 @@ impl FilmcraftApp {
     }
 }
 
-/// Applies the capture keys in a `ui.set` request.
+/// One checked hold key's change, applied once every key of the request is checked.
+pub(crate) type Apply = Box<dyn FnOnce(&mut FilmcraftApp)>;
+
+/// Applies the capture keys in a `ui.set` request. Every key is checked before any is applied, so a request that one
+/// key refuses applies no hold.
 pub fn set(app: &mut FilmcraftApp, p: &Value) -> Result<(), String> {
+    let mut plan: Vec<Apply> = Vec::new();
     if let Some(v) = p.get("meters") {
-        set_meters(app, v)?;
+        plan.push(check_meters(app, v)?);
     }
     if let Some(v) = p.get("playback") {
-        set_playback(app, v)?;
+        plan.push(check_playback(app, v)?);
     }
     if let Some(v) = p.get("voiceover") {
-        set_voiceover(app, v)?;
+        plan.push(check_voiceover(app, v)?);
     }
     if let Some(v) = p.get("sourceWaveform") {
-        app.holds.source_waveform_pending = match v {
+        let pending = match v {
             Value::Null => false,
             Value::String(s) if s == "pending" => true,
             _ => return Err("`sourceWaveform` must be \"pending\" or null".into()),
         };
+        plan.push(Box::new(move |app| app.holds.source_waveform_pending = pending));
     }
     if let Some(v) = p.get("renderBar") {
-        set_render_bar(app, v)?;
+        plan.push(check_render_bar(v)?);
     }
     if let Some(v) = p.get("ttsHold") {
-        set_tts_hold(app, v)?;
+        plan.push(check_tts_hold(app, v)?);
     }
     if let Some(v) = p.get("holdPerf") {
-        app.holds.perf = if v.is_null() {
+        let perf = if v.is_null() {
             None
         } else {
             let fps = v.get("fps").and_then(Value::as_f64).ok_or("`holdPerf` needs numeric fps and integer queued")?;
@@ -165,41 +171,51 @@ pub fn set(app: &mut FilmcraftApp, p: &Value) -> Result<(), String> {
                 v.get("queued").and_then(Value::as_u64).and_then(|n| usize::try_from(n).ok()).ok_or("`holdPerf` needs numeric fps and integer queued")?;
             Some((fps as f32, queued))
         };
+        plan.push(Box::new(move |app| app.holds.perf = perf));
     }
     if let Some(v) = p.get("speechAvailable") {
-        app.holds.speech_available = match v {
+        let available = match v {
             Value::Null => None,
             Value::Bool(b) => Some(*b),
             _ => return Err("`speechAvailable` must be a boolean or null".into()),
         };
+        plan.push(Box::new(move |app| app.holds.speech_available = available));
     }
     if let Some(v) = p.get("projectName") {
-        app.holds.title_override = optional_string(v, "projectName")?;
+        let name = optional_string(v, "projectName")?;
+        plan.push(Box::new(move |app| app.holds.title_override = name));
     }
     if let Some(v) = p.get("prefsSetError") {
-        app.holds.prefs_set_error = optional_string(v, "prefsSetError")?;
+        let error = optional_string(v, "prefsSetError")?;
+        plan.push(Box::new(move |app| app.holds.prefs_set_error = error));
     }
     if let Some(v) = p.get("aboutCredits") {
-        app.holds.credits_empty = match v {
+        let empty = match v {
             Value::Null => false,
             Value::String(s) if s == "empty" => true,
             _ => return Err("`aboutCredits` must be \"empty\" or null".into()),
         };
+        plan.push(Box::new(move |app| app.holds.credits_empty = empty));
     }
     if let Some(v) = p.get("log") {
-        push_log(app, v)?;
+        plan.push(check_log(v)?);
     }
-    if let Some(v) = p.get("audio") {
-        set_audio(app, v)?;
-    }
+    let audio = p.get("audio").map(|v| check_audio(app, v)).transpose()?;
     if let Some(v) = p.get("colorPanel") {
-        set_color_panel(app, v)?;
+        plan.push(check_color_panel(v)?);
     }
     if let Some(v) = p.get("recoveryCandidates") {
-        set_recovery_candidates(app, v)?;
+        plan.push(check_recovery_candidates(app, v)?);
     }
     if let Some(v) = p.get("updater") {
-        crate::updates_ui::set_status(app, v)?;
+        plan.push(crate::updates_ui::check_status(v)?);
+    }
+    // Whether the output keeps a stand-in note shows only once it is asked to: ask before anything else changes.
+    if let Some(audio) = audio {
+        apply_audio(app, audio)?;
+    }
+    for apply in plan {
+        apply(app);
     }
     Ok(())
 }
@@ -214,9 +230,13 @@ fn number(v: &Value, key: &str, context: &str) -> Result<f64, String> {
 
 /// Holds strip meters and loudness from a `meters` request.
 pub fn set_meters(app: &mut FilmcraftApp, v: &Value) -> Result<(), String> {
+    check_meters(app, v)?(app);
+    Ok(())
+}
+
+fn check_meters(app: &FilmcraftApp, v: &Value) -> Result<Apply, String> {
     if v.is_null() {
-        release_meters(app);
-        return Ok(());
+        return Ok(Box::new(release_meters));
     }
     if !v.is_object() {
         return Err("`meters` must be an object or null".into());
@@ -247,9 +267,10 @@ pub fn set_meters(app: &mut FilmcraftApp, v: &Value) -> Result<(), String> {
             true_peak: number(l, "tp", "meters.loudness")?,
         });
     }
-    release_meters(app);
-    app.holds.meters = Some(hold);
-    Ok(())
+    Ok(Box::new(move |app| {
+        release_meters(app);
+        app.holds.meters = Some(hold);
+    }))
 }
 
 /// Ends a meter hold. The levels it pinned are dropped, so the meters start again from what plays,
@@ -262,10 +283,9 @@ fn release_meters(app: &mut FilmcraftApp) {
     }
 }
 
-fn set_playback(app: &mut FilmcraftApp, v: &Value) -> Result<(), String> {
+fn check_playback(app: &FilmcraftApp, v: &Value) -> Result<Apply, String> {
     if v.is_null() {
-        app.holds.playback = None;
-        return Ok(());
+        return Ok(Box::new(|app| app.holds.playback = None));
     }
     if !v.is_object() {
         return Err("`playback` must be an object or null".into());
@@ -274,22 +294,29 @@ fn set_playback(app: &mut FilmcraftApp, v: &Value) -> Result<(), String> {
     let recording = v.get("recording").map(|v| v.as_bool().ok_or("`playback.recording` must be a boolean")).transpose()?.unwrap_or(false);
     let frame = v.get("frame").map(|v| v.as_i64().ok_or("`playback.frame` must be an integer")).transpose()?;
     if !hold {
-        app.holds.playback = None;
-        return Ok(());
+        return Ok(Box::new(|app| app.holds.playback = None));
     }
-    if let Some(frame) = frame {
-        let rate = app.session.active_sequence().ok_or("`playback`: no active sequence")?.settings.frame_rate;
-        app.session.set_playhead(rate.tick_of(frame));
-    }
-    app.holds.playback = Some(PlaybackHold { recording });
-    Ok(())
+    let playhead = match frame {
+        Some(frame) => Some(app.session.active_sequence().ok_or("`playback`: no active sequence")?.settings.frame_rate.tick_of(frame)),
+        None => None,
+    };
+    Ok(Box::new(move |app| {
+        if let Some(playhead) = playhead {
+            app.session.set_playhead(playhead);
+        }
+        app.holds.playback = Some(PlaybackHold { recording });
+    }))
 }
 
 /// Holds a voice-over phase from a `voiceover` request.
 pub fn set_voiceover(app: &mut FilmcraftApp, v: &Value) -> Result<(), String> {
+    check_voiceover(app, v)?(app);
+    Ok(())
+}
+
+fn check_voiceover(app: &FilmcraftApp, v: &Value) -> Result<Apply, String> {
     if v.is_null() {
-        app.holds.voiceover = None;
-        return Ok(());
+        return Ok(Box::new(|app| app.holds.voiceover = None));
     }
     let hold = v.get("hold").ok_or("`voiceover` needs `hold` or null")?;
     let phase = match hold.get("phase").and_then(Value::as_str) {
@@ -301,14 +328,12 @@ pub fn set_voiceover(app: &mut FilmcraftApp, v: &Value) -> Result<(), String> {
     let name = hold.get("track").and_then(Value::as_str).ok_or("`voiceover.hold.track` must be a strip")?;
     let seq = app.session.active_sequence().ok_or("`voiceover`: no active sequence")?;
     let track = filmcraft_engine::mixer::strip_ref(seq, &Value::String(name.to_owned())).ok_or_else(|| format!("`voiceover.hold.track`: no strip `{name}`"))?;
-    app.holds.voiceover = Some(VoiceOverHold { phase, track });
-    Ok(())
+    Ok(Box::new(move |app| app.holds.voiceover = Some(VoiceOverHold { phase, track })))
 }
 
-fn set_render_bar(app: &mut FilmcraftApp, v: &Value) -> Result<(), String> {
+fn check_render_bar(v: &Value) -> Result<Apply, String> {
     if v.is_null() {
-        app.holds.render_bar = None;
-        return Ok(());
+        return Ok(Box::new(|app| app.holds.render_bar = None));
     }
     let spans = v.as_array().ok_or("`renderBar` must be a list or null")?;
     let mut bar = Vec::with_capacity(spans.len());
@@ -326,8 +351,7 @@ fn set_render_bar(app: &mut FilmcraftApp, v: &Value) -> Result<(), String> {
             state,
         });
     }
-    app.holds.render_bar = Some(bar);
-    Ok(())
+    Ok(Box::new(move |app| app.holds.render_bar = Some(bar)))
 }
 
 /// Constructs a stand-in job with held progress.
@@ -340,6 +364,11 @@ pub fn held_job(id: u64, label: &str, kind: JobKind, total: u64, done: u64) -> J
 
 /// Holds the text-to-speech download or synthesis job.
 pub fn set_tts_hold(app: &mut FilmcraftApp, v: &Value) -> Result<(), String> {
+    check_tts_hold(app, v)?(app);
+    Ok(())
+}
+
+fn check_tts_hold(app: &FilmcraftApp, v: &Value) -> Result<Apply, String> {
     let (download, synth) = if v.is_null() {
         (None, false)
     } else {
@@ -361,46 +390,53 @@ pub fn set_tts_hold(app: &mut FilmcraftApp, v: &Value) -> Result<(), String> {
     if (download.is_some() && real_download) || (synth && real_synth) {
         return Err("`ttsHold`: a real text-to-speech job is running; hold after it ends".into());
     }
-    app.session.jobs.retain(|j| Some(j.id) != held_download && Some(j.id) != held_synth);
-    if app.ui.tts.download_job.is_some_and(|job| Some(job) == held_download) {
-        app.ui.tts.download_job = None;
-    }
-    if app.ui.tts.pending.as_ref().is_some_and(|p| Some(p.job) == held_synth) {
-        app.ui.tts.pending = None;
-    }
-    app.holds.tts_download_job = None;
-    app.holds.tts_synth_job = None;
-    if let Some(fraction) = download {
-        let id = app.session.next_job_id();
-        app.holds.tts_download_job = Some(id);
-        app.session.jobs.push(held_job(id, tl!("Downloading natural voices"), JobKind::Other, 1_000_000, (fraction.clamp(0.0, 1.0) * 1_000_000.0) as u64));
-        app.ui.tts.download_job = Some(id);
-    }
-    if synth {
-        let id = app.session.next_job_id();
-        app.holds.tts_synth_job = Some(id);
-        app.session.jobs.push(held_job(id, tl!("Synthesizing speech"), JobKind::Other, 100, 40));
-        app.ui.tts.pending = Some(Pending { cmd: "tts.preview".into(), params: Value::Null, play: false, job: id });
-    }
-    Ok(())
+    Ok(Box::new(move |app| {
+        app.session.jobs.retain(|j| Some(j.id) != held_download && Some(j.id) != held_synth);
+        if app.ui.tts.download_job.is_some_and(|job| Some(job) == held_download) {
+            app.ui.tts.download_job = None;
+        }
+        if app.ui.tts.pending.as_ref().is_some_and(|p| Some(p.job) == held_synth) {
+            app.ui.tts.pending = None;
+        }
+        app.holds.tts_download_job = None;
+        app.holds.tts_synth_job = None;
+        if let Some(fraction) = download {
+            let id = app.session.next_job_id();
+            app.holds.tts_download_job = Some(id);
+            app.session.jobs.push(held_job(id, tl!("Downloading natural voices"), JobKind::Other, 1_000_000, (fraction.clamp(0.0, 1.0) * 1_000_000.0) as u64));
+            app.ui.tts.download_job = Some(id);
+        }
+        if synth {
+            let id = app.session.next_job_id();
+            app.holds.tts_synth_job = Some(id);
+            app.session.jobs.push(held_job(id, tl!("Synthesizing speech"), JobKind::Other, 100, 40));
+            app.ui.tts.pending = Some(Pending { cmd: "tts.preview".into(), params: Value::Null, play: false, job: id });
+        }
+    }))
 }
 
-fn push_log(app: &mut FilmcraftApp, v: &Value) -> Result<(), String> {
+fn check_log(v: &Value) -> Result<Apply, String> {
     let level =
         v.get("level").and_then(Value::as_str).and_then(filmcraft_engine::panels::Level::from_name).ok_or("`log.level` must be info, warning or error")?;
-    let source = v.get("source").and_then(Value::as_str).ok_or("`log.source` is missing")?;
-    let message = v.get("message").and_then(Value::as_str).ok_or("`log.message` is missing")?;
+    let source = v.get("source").and_then(Value::as_str).ok_or("`log.source` is missing")?.to_owned();
+    let message = v.get("message").and_then(Value::as_str).ok_or("`log.message` is missing")?.to_owned();
     let count = match v.get("count") {
         None | Some(Value::Null) => 1,
         Some(c) => c.as_u64().filter(|n| (1..=100_000).contains(n)).ok_or("`log.count` must be an integer from 1 to 100000")?,
     };
-    for _ in 0..count {
-        app.session.log.push(level, source, message);
-    }
-    Ok(())
+    Ok(Box::new(move |app| {
+        for _ in 0..count {
+            app.session.log.push(level, &source, &message);
+        }
+    }))
 }
 
-fn set_audio(app: &mut FilmcraftApp, v: &Value) -> Result<(), String> {
+/// A checked `audio` request: the stand-in note to hold (`None` ends it).
+struct AudioRequest {
+    note: Option<String>,
+}
+
+fn check_audio(app: &FilmcraftApp, v: &Value) -> Result<AudioRequest, String> {
     if !v.is_null() && !v.is_object() {
         return Err("`audio` must be an object with `simulate` or null".into());
     }
@@ -419,6 +455,15 @@ fn set_audio(app: &mut FilmcraftApp, v: &Value) -> Result<(), String> {
         }
         _ => return Err("`audio.simulate` must be \"noDevice\", \"fallback\" or null".into()),
     };
+    if app.audio.is_none() {
+        return Err("`audio`: no audio output to simulate".into());
+    }
+    Ok(AudioRequest { note })
+}
+
+/// Hands the output its stand-in note. An output that keeps none (the browser's) refuses it, and is left as it was.
+fn apply_audio(app: &mut FilmcraftApp, request: AudioRequest) -> Result<(), String> {
+    let AudioRequest { note } = request;
     let audio = app.audio.as_ref().ok_or("`audio`: no audio output to simulate")?;
     let before = audio.note();
     let holding = note.is_some();
@@ -451,9 +496,9 @@ impl craft::color_ui::PanelSession for StandIn {
     }
 }
 
-fn set_color_panel(app: &mut FilmcraftApp, v: &Value) -> Result<(), String> {
-    app.color_panel = match v {
-        Value::Null => return Ok(()),
+fn check_color_panel(v: &Value) -> Result<Apply, String> {
+    let source = match v {
+        Value::Null => return Ok(Box::new(|_| {})),
         Value::String(s) if s == "offered" => {
             ColorPanelSource::Scripted(Rc::new(RefCell::new(|color| Ok(Box::new(StandIn(Cell::new(color))) as Box<dyn craft::color_ui::PanelSession>))))
         }
@@ -461,13 +506,13 @@ fn set_color_panel(app: &mut FilmcraftApp, v: &Value) -> Result<(), String> {
         Value::String(s) if s == "none" => ColorPanelSource::Off,
         _ => return Err("`colorPanel` must be \"offered\", \"fail\", \"none\" or null".into()),
     };
-    Ok(())
+    Ok(Box::new(move |app| app.color_panel = source))
 }
 
 const SEED_PREFIX: &str = "hook-seed-";
 
-fn set_recovery_candidates(app: &mut FilmcraftApp, v: &Value) -> Result<(), String> {
-    let persistence = app.session.persistence.as_mut().ok_or("`recoveryCandidates`: this session keeps no recovery journal")?;
+fn check_recovery_candidates(app: &FilmcraftApp, v: &Value) -> Result<Apply, String> {
+    let persistence = app.session.persistence.as_ref().ok_or("`recoveryCandidates`: this session keeps no recovery journal")?;
     let list = if v.is_null() { &[][..] } else { v.as_array().ok_or("`recoveryCandidates` must be an array or null")?.as_slice() };
     let root = persistence.session_dir.parent().map(std::path::Path::to_path_buf).unwrap_or_default();
     let mut seeded = Vec::with_capacity(list.len());
@@ -476,9 +521,12 @@ fn set_recovery_candidates(app: &mut FilmcraftApp, v: &Value) -> Result<(), Stri
         let id = format!("{SEED_PREFIX}{i}");
         seeded.push(filmcraft_engine::autosave::RecoveryCandidate { dir: root.join(&id), id, meta });
     }
-    persistence.candidates.retain(|c| !c.id.starts_with(SEED_PREFIX));
-    persistence.candidates.extend(seeded);
-    Ok(())
+    Ok(Box::new(move |app| {
+        if let Some(persistence) = app.session.persistence.as_mut() {
+            persistence.candidates.retain(|c| !c.id.starts_with(SEED_PREFIX));
+            persistence.candidates.extend(seeded);
+        }
+    }))
 }
 
 /// Holds a stand-in job for `ui.debug.job`.
@@ -667,6 +715,47 @@ mod tests {
         let error = set(&mut app, &json!({"audio": {"simulate": "noDevice"}})).expect_err("no stand-in is held");
         assert!(error.contains("audio"), "{error}");
         set(&mut app, &json!({"audio": null})).unwrap();
+    }
+
+    /// A request one hold key refuses applies none of its other keys, whether the key is malformed or the output
+    /// refuses it.
+    #[test]
+    fn a_refused_hold_key_applies_no_hold_of_the_request() {
+        let mut app = FilmcraftApp::new(filmcraft_engine::Session::default(), &egui::Context::default());
+        let error = set(&mut app, &json!({"sourceWaveform": "pending", "projectName": "Held", "speechAvailable": 42})).expect_err("a malformed key");
+        assert!(error.contains("speechAvailable"), "{error}");
+        assert!(!app.holds.source_waveform_pending && app.holds.title_override.is_none(), "nothing is held");
+        app.audio = Some(Box::new(Silent));
+        let error =
+            set(&mut app, &json!({"projectName": "Held", "log": {"level": "info", "source": "test", "message": "held"}, "audio": {"simulate": "noDevice"}}))
+                .expect_err("no stand-in is held");
+        assert!(error.contains("audio"), "{error}");
+        assert!(app.holds.title_override.is_none(), "the project name is not held");
+        assert!(app.session.log.entries.iter().all(|entry| entry.message != "held"), "no event is logged");
+        set(&mut app, &json!({"sourceWaveform": "pending", "projectName": "Held"})).unwrap();
+        assert!(app.holds.source_waveform_pending && app.holds.title_override.as_deref() == Some("Held"));
+    }
+
+    /// The updater and log keys, a released playback hold and the single-key setters go through the same check
+    /// and apply.
+    #[test]
+    fn updater_log_and_single_key_setters_apply_once_checked() {
+        let mut app = FilmcraftApp::new(filmcraft_engine::Session::default(), &egui::Context::default());
+        let error = set(&mut app, &json!({"log": {"level": "info", "source": "test", "message": "held"}, "updater": {"status": "sideways"}}))
+            .expect_err("an unknown status");
+        assert!(error.contains("sideways"), "{error}");
+        assert!(app.session.log.entries.iter().all(|entry| entry.message != "held"), "no event is logged");
+        for updater in [json!({"status": "failed", "detail": "offline"}), json!({"available": {"version": "99.0.0"}}), Value::Null] {
+            set(&mut app, &json!({"updater": updater, "playback": {"hold": false}})).unwrap();
+        }
+        set(&mut app, &json!({"log": {"level": "info", "source": "test", "message": "held", "count": 2}})).unwrap();
+        assert_eq!(app.session.log.entries.iter().filter(|entry| entry.message == "held").map(|entry| entry.count).sum::<u32>(), 2);
+        assert!(app.holds.playback.is_none());
+        set_meters(&mut app, &Value::Null).unwrap();
+        set_voiceover(&mut app, &Value::Null).unwrap();
+        set_tts_hold(&mut app, &Value::Null).unwrap();
+        assert!(app.holds.meters.is_none() && app.holds.voiceover.is_none() && app.holds.tts_download_job.is_none());
+        assert!(set(&mut app, &json!({"audio": null})).expect_err("no output").contains("audio"));
     }
 
     fn held(app: &FilmcraftApp, key: &str) -> bool {

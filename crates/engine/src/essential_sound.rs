@@ -13,7 +13,7 @@
 //! | `essentialSound.set` | one setting by dotted key (`repair.noise.amount`), or several (`values`) |
 //! | `essentialSound.applyPreset` / `savePreset` / `deletePreset` | built-in and user presets |
 //! | `essentialSound.autoMatch` | measure integrated loudness (BS.1770, mono clips as one channel) and set the match gain to the target |
-//! | `essentialSound.generateDucking` | Volume keyframes that duck Music / Ambience under the trigger types |
+//! | `essentialSound.generateDucking` | Volume keyframes that duck Music / Ambience under the trigger types, replacing the clip's earlier ones (`replacedKeyframes` lists them) |
 
 use serde_json::{Value, json};
 
@@ -235,12 +235,23 @@ fn save_preset(s: &mut Session, p: &Value) -> Result<Value> {
     prefs.essential_sound.user_presets.push(UserSoundPreset { name: name.clone(), settings: st });
     s.set_prefs(prefs).map_err(|e| EngineError::Other(format!("saving preferences: {e}")))?;
     // the clips now show the saved preset
-    let _ = update(s, cmd, "Save Sound Preset", None, &clips, |_, e| {
+    if let Err(e) = update(s, cmd, "Save Sound Preset", None, &clips, |_, e| {
         if let Some(x) = e.as_mut().filter(|x| x.kind == kind) {
             x.preset = name.clone();
         }
         Ok(())
-    });
+    }) {
+        let category = match e {
+            EngineError::UnknownCommand(_) => "unknown_command",
+            EngineError::Disabled(..) => "disabled",
+            EngineError::BadParams { .. } => "bad_params",
+            EngineError::NoSequence => "no_sequence",
+            EngineError::Edit(_) => "edit",
+            EngineError::Media(_) => "media",
+            _ => "other",
+        };
+        log::warn!("{cmd}: relabel clips failed: {category}");
+    }
     Ok(json!({"name": name, "type": kind.label()}))
 }
 
@@ -415,11 +426,16 @@ fn generate_ducking(s: &mut Session, p: &Value) -> Result<Value> {
         };
         let kfs = filmcraft_audio_dsp::ducking::duck_keyframes(&abs, start_s, end_s, base, d.reduce_db, d.fade_s);
         let ticks: Vec<(Tick, f64)> = kfs.iter().map(|(t, v)| (Tick::from_seconds_f64(*t).clamp(it.start, it.end()), *v)).collect();
+        // the edit below replaces the clip's earlier level keyframes, as Premiere does, so list them
+        // (at their media time, as `effects.setKeyframe` takes it)
+        let replaced: Vec<Value> =
+            lvl.map(|p| p.keyframes.iter().map(|k| json!({"mediaTime": k.time.0, "levelDb": k.value.as_f64()})).collect()).unwrap_or_default();
         report.push(json!({
             "clip": it.id.0,
             "triggers": triggers.iter().map(|t| t.id.0).collect::<Vec<_>>(),
             "regions": abs.iter().map(|(a, b)| json!([a, b])).collect::<Vec<_>>(),
             "keyframes": ticks.iter().map(|(t, v)| json!({"time": t.0, "seconds": t.seconds(), "levelDb": v})).collect::<Vec<_>>(),
+            "replacedKeyframes": replaced,
         }));
         plans.push((it.id, ticks, base));
     }

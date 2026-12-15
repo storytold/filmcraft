@@ -140,6 +140,7 @@ impl Tool {
 /// Playback resolution (Premiere's Full / 1/2 / 1/4 / 1/8 / 1/16).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PlaybackRes {
+    Auto,
     Full,
     #[default]
     Half,
@@ -149,10 +150,11 @@ pub enum PlaybackRes {
 }
 
 impl PlaybackRes {
-    pub const ALL: [PlaybackRes; 5] = [PlaybackRes::Full, PlaybackRes::Half, PlaybackRes::Quarter, PlaybackRes::Eighth, PlaybackRes::Sixteenth];
+    pub const ALL: [PlaybackRes; 6] =
+        [PlaybackRes::Auto, PlaybackRes::Full, PlaybackRes::Half, PlaybackRes::Quarter, PlaybackRes::Eighth, PlaybackRes::Sixteenth];
     pub fn scale(self) -> f32 {
         match self {
-            PlaybackRes::Full => 1.0,
+            PlaybackRes::Auto | PlaybackRes::Full => 1.0,
             PlaybackRes::Half => 0.5,
             PlaybackRes::Quarter => 0.25,
             PlaybackRes::Eighth => 0.125,
@@ -161,6 +163,7 @@ impl PlaybackRes {
     }
     pub fn label(self) -> &'static str {
         match self {
+            PlaybackRes::Auto => "Auto",
             PlaybackRes::Full => "Full",
             PlaybackRes::Half => "1/2",
             PlaybackRes::Quarter => "1/4",
@@ -170,9 +173,12 @@ impl PlaybackRes {
     }
 }
 
-/// Header mode (Import / Edit / Export).
+/// Header mode: the Home page behind the house, or the Import / Edit / Export tabs of an open project.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Mode {
+    /// The start page: New Project, the demo, the recent projects. The launch screen while no project is open.
+    Home,
+    /// The open project's media sources.
     Import,
     #[default]
     Edit,
@@ -217,6 +223,80 @@ pub struct TimelineView {
     /// (`volume`, `pan`, `mute`, `send.<i>.level`, `fx.<slot>.<param>`).
     #[serde(default)]
     pub track_lanes: std::collections::BTreeMap<u64, String>,
+}
+
+/// How the user set the Timeline up, whatever the project: kept in [`TimelineSetup::FILE`] beside the preferences, so it
+/// comes back at the next start. A sequence's own zoom, scroll and track heights are saved with its project; the heights
+/// here are the last used, which a sequence without its own opens with.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct TimelineSetup {
+    pub split: f32,
+    pub header_width: f32,
+    pub video_track_height: f32,
+    pub audio_track_height: f32,
+    pub show_thumbnails: bool,
+    pub thumbnail_mode: craft::timeline::ui::ThumbnailMode,
+    pub show_waveforms: bool,
+    pub show_video_names: bool,
+    pub show_audio_names: bool,
+    pub dynamic_waveforms: bool,
+}
+
+impl Default for TimelineSetup {
+    fn default() -> Self {
+        Self::of(&TimelineView::default(), &Default::default())
+    }
+}
+
+impl TimelineSetup {
+    pub const FILE: &str = "timeline.json";
+
+    pub fn of(v: &TimelineView, extras: &crate::panels::menu_commands::Extras) -> Self {
+        Self {
+            split: v.split,
+            header_width: v.header_w,
+            video_track_height: v.video_track_h,
+            audio_track_height: v.audio_track_h,
+            show_thumbnails: v.show_thumbnails,
+            thumbnail_mode: v.thumbnail_mode,
+            show_waveforms: v.show_waveforms,
+            show_video_names: v.show_video_names,
+            show_audio_names: v.show_audio_names,
+            dynamic_waveforms: extras.dynamic_waveforms,
+        }
+    }
+
+    pub fn show(&self, v: &mut TimelineView, extras: &mut crate::panels::menu_commands::Extras) {
+        (v.split, v.header_w) = (self.split, self.header_width);
+        (v.video_track_h, v.audio_track_h) = (self.video_track_height, self.audio_track_height);
+        (v.show_thumbnails, v.thumbnail_mode, v.show_waveforms) = (self.show_thumbnails, self.thumbnail_mode, self.show_waveforms);
+        (v.show_video_names, v.show_audio_names) = (self.show_video_names, self.show_audio_names);
+        extras.dynamic_waveforms = self.dynamic_waveforms;
+    }
+
+    /// The setup in `path`, the default when there is none. The file is not trusted: a number out of range is brought
+    /// into it, and a file that does not read gives the default.
+    pub fn load(path: &std::path::Path) -> Self {
+        // the heights the track height commands keep to
+        use crate::panels::keyboard::{MAX_TRACK_H, MIN_TRACK_H};
+        let read: Self = std::fs::read(path).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default();
+        let d = Self::default();
+        let within = |x: f32, or: f32, lo: f32, hi: f32| if x.is_finite() { x.clamp(lo, hi) } else { or };
+        Self {
+            split: within(read.split, d.split, 0.05, 0.95),
+            header_width: within(read.header_width, d.header_width, 120.0, 800.0),
+            video_track_height: within(read.video_track_height, d.video_track_height, MIN_TRACK_H, MAX_TRACK_H),
+            audio_track_height: within(read.audio_track_height, d.audio_track_height, MIN_TRACK_H, MAX_TRACK_H),
+            ..read
+        }
+    }
+
+    pub fn save(&self, path: &std::path::Path) -> std::io::Result<()> {
+        let tmp = path.with_extension("json.tmp");
+        std::fs::write(&tmp, serde_json::to_vec(self).map_err(std::io::Error::other)?)?;
+        std::fs::rename(tmp, path)
+    }
 }
 
 /// The view of a timeline nothing was saved for: the start, at 40 points a second.
@@ -277,6 +357,33 @@ impl DisplayMode {
     }
 }
 
+/// Centering Grid pattern: the lines drawn over the picture to help place a subject.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum CenterGridPattern {
+    /// Rule of thirds plus the centre cross.
+    #[default]
+    Thirds,
+    /// Only the centre cross.
+    Cross,
+    /// Golden-ratio lines plus the centre cross.
+    GoldenRatio,
+    /// Both corner-to-corner diagonals plus the centre cross.
+    Diagonals,
+}
+
+impl CenterGridPattern {
+    pub const ALL: [CenterGridPattern; 4] = [CenterGridPattern::Thirds, CenterGridPattern::Cross, CenterGridPattern::GoldenRatio, CenterGridPattern::Diagonals];
+    pub fn label(self) -> &'static str {
+        match self {
+            CenterGridPattern::Thirds => "Rule of Thirds",
+            CenterGridPattern::Cross => "Centre Cross",
+            CenterGridPattern::GoldenRatio => "Golden Ratio",
+            CenterGridPattern::Diagonals => "Diagonals",
+        }
+    }
+}
+
 /// Monitor guide (frame pixels): `vertical` = a line at x = `position`.
 pub type Guide = filmcraft_engine::autosave::Guide;
 
@@ -289,6 +396,7 @@ pub struct MonitorView {
     pub paused_res: PlaybackRes,
     /// High Quality Playback: play at the paused resolution when it is higher.
     pub high_quality: bool,
+    pub cpu_preview: craft_preview_policy::Mode,
     /// Magnification: None = Fit, else the zoom factor (1.0 = 100%: one frame pixel per screen pixel).
     pub zoom: Option<f32>,
     /// Pan offset of a magnified picture from the centre (points).
@@ -297,6 +405,11 @@ pub struct MonitorView {
     /// length (start, end), set with the zoom bar under the ruler; None = all of it.
     pub time_zoom: Option<[f64; 2]>,
     pub safe_margins: bool,
+    /// Centering Grid: rule-of-thirds lines and a centre cross over the picture help place a
+    /// subject in the middle (or on a third) of the frame.
+    pub center_grid: bool,
+    /// Centering Grid pattern (rule of thirds, centre cross, golden ratio or diagonals).
+    pub center_grid_pattern: CenterGridPattern,
     /// Transparency Grid: a checkerboard behind the picture shows its transparent areas.
     pub transparency_grid: bool,
     pub show_transport: bool,
@@ -321,10 +434,13 @@ impl Default for MonitorView {
             res: PlaybackRes::Half,
             paused_res: PlaybackRes::Full,
             high_quality: false,
+            cpu_preview: Default::default(),
             zoom: None,
             pan: [0.0, 0.0],
             time_zoom: None,
             safe_margins: false,
+            center_grid: false,
+            center_grid_pattern: CenterGridPattern::Thirds,
             transparency_grid: false,
             show_transport: true,
             // Optional buttons (Loop, Go to Previous/Next Edit Point) are available from the editor
@@ -358,6 +474,8 @@ impl MonitorView {
 /// progress and the Source drag tool. Never saved (`MonitorView` keeps the saved fields).
 #[derive(Clone, Debug, Default)]
 pub struct MonitorRuntime {
+    pub(crate) last_picture: Option<(i64, u64)>,
+    pub(crate) editing_picture: bool,
     /// The picture's zoom and pan.
     pub view: craft::ui::dialog::FullWindowView,
     /// The In/Out range drag in progress.
@@ -369,6 +487,19 @@ pub struct MonitorRuntime {
     /// The marker whose menu is open on the ruler, and where the menu hangs: the strip reports the request in one
     /// pass only, and the menu shows each pass until it closes.
     pub marker_menu: Option<(u64, craft::ui::contract::overlay::Anchor)>,
+}
+
+/// One connected display offered by Full Screen on Monitor.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct MonitorChoice {
+    /// The display's index in the connected-monitors order (`ViewportCommand::SetMonitor`).
+    pub index: usize,
+    pub name: String,
+    pub width: u32,
+    pub height: u32,
+    pub x: i32,
+    pub y: i32,
+    pub primary: bool,
 }
 
 /// An In/Out range drag in progress on a monitor's ruler.
@@ -496,6 +627,10 @@ pub struct UiState {
     // Kept for readers not yet migrated: UiState::sync_dialog; remove when they migrate
     #[serde(default)]
     pub sync_dialog: Option<SyncDraft>,
+    /// The speech model download asked for by Transcribe without the model (G19), shown in the Text panel's Transcript
+    /// tab. Its job id is not serialized: it lives only in this run.
+    #[serde(default)]
+    pub speech_download: Option<SpeechDownload>,
     /// Open Text Properties dialog (the wrench in the Properties panel's Text section).
     // Kept for readers not yet migrated: UiState::text_props_dialog; remove when they migrate
     #[serde(default)]
@@ -561,6 +696,14 @@ pub struct UiState {
     /// ([`crate::links::show_failed`]).
     #[serde(default)]
     pub failed_link: Option<crate::links::FailedLink>,
+    /// What the last caption import skipped or changed (`captions.import`'s `warnings`), shown
+    /// until closed ([`crate::panels::caption_import::show_warnings`]). Not restored.
+    #[serde(skip_deserializing)]
+    pub caption_import_warnings: Option<crate::panels::caption_import::ImportWarnings>,
+    /// What the last caption export could not write as it is (`captions.export`'s `warnings`),
+    /// shown until closed ([`crate::panels::caption_export::show_warnings`]). Not restored.
+    #[serde(skip_deserializing)]
+    pub caption_export_warnings: Option<crate::panels::caption_export::ExportWarnings>,
     /// The colour parameter an armed eyedropper will fill with the next pixel clicked in the Program
     /// monitor (Esc or a click elsewhere disarms it). Never saved.
     #[serde(skip)]
@@ -577,7 +720,7 @@ pub struct UiState {
     /// Export mode: settings, preset, destination, range, the Preset Manager and Quick Export.
     #[serde(default)]
     pub export: crate::panels::export_mode::ExportUi,
-    /// Text panel: active tab ("Transcript" / "Captions" / "Graphics").
+    /// Text panel: active tab ("Transcript" / "Captions" / "Graphics" / "Search").
     #[serde(default = "captions_tab")]
     pub text_tab: String,
     /// Script panel: selected document, lined rows, take and in-progress text edits.
@@ -600,6 +743,9 @@ pub struct UiState {
     /// Effect Controls: the graph editor's value range per panel.
     #[serde(skip)]
     pub graph_ranges: std::collections::HashMap<String, craft::timeline::ui::GraphRange>,
+    /// Effect Controls: the keyframe area's zoom; `None` shows the whole clip.
+    #[serde(skip)]
+    pub keyframe_zoom: Option<crate::panels::effect_controls::zoom::KeyframeZoom>,
     /// Effect Controls: the mask path's selected vertices.
     #[serde(skip)]
     pub mask_vertices: craft::draw::ui::pen::PathSelection,
@@ -618,6 +764,9 @@ pub struct UiState {
     /// Text panel ▸ Transcript: search text.
     #[serde(default)]
     pub transcript_search: String,
+    /// Text panel ▸ Search: the project-wide source transcript query.
+    #[serde(default)]
+    pub project_transcript_query: String,
     /// Preferences ▸ Playback: play the rendered range when a preview render finishes.
     #[serde(default = "yes")]
     pub play_after_render: bool,
@@ -643,6 +792,9 @@ pub struct UiState {
     /// first the next time.
     #[serde(default)]
     pub caption_export_format: Option<String>,
+    /// Transcript export dialog's remembered choices.
+    #[serde(default)]
+    pub transcript_export: TranscriptExportChoice,
     /// On-monitor text editing (Type tool / double-click on a text layer).
     #[serde(default)]
     pub gfx_edit: Option<GfxEdit>,
@@ -749,6 +901,7 @@ impl Default for UiState {
             sequence_settings: SequenceSettingsDraft::default(),
             show_scopes: false,
             sync_dialog: None,
+            speech_download: None,
             text_props_dialog: None,
             transition_duration: TransitionDurationDraft::default(),
             tool: Tool::Selection,
@@ -773,6 +926,8 @@ impl Default for UiState {
             dark: true,
             status: String::new(),
             failed_link: None,
+            caption_import_warnings: None,
+            caption_export_warnings: None,
             eyedropper: None,
             keyframe_selection: Vec::new(),
             essential_sound_tab: "Edit".into(),
@@ -785,12 +940,14 @@ impl Default for UiState {
             transcript_sel_of: None,
             key_drag: filmcraft_time::Tick::ZERO,
             graph_ranges: Default::default(),
+            keyframe_zoom: None,
             mask_vertices: Default::default(),
             lumetri: LumetriView::default(),
             caption_track: None,
             caption_followed: None,
             graphics_search: String::new(),
             transcript_search: String::new(),
+            project_transcript_query: String::new(),
             play_after_render: true,
             mixer_fx_open: false,
             mixer_hidden: Vec::new(),
@@ -799,6 +956,7 @@ impl Default for UiState {
             clip_mixer_keyframes: Vec::new(),
             settings: None,
             caption_export_format: None,
+            transcript_export: TranscriptExportChoice::default(),
             gfx_edit: None,
             multicam_record: true,
             monitors: Default::default(),
@@ -1126,6 +1284,36 @@ impl Default for AddTracksDraft {
     }
 }
 
+/// The speech model download (G19): the model, the running download job, and the transcription to run once it is
+/// there.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SpeechDownload {
+    pub model: String,
+    #[serde(skip)]
+    pub job: Option<u64>,
+    pub then_command: String,
+    pub then_params: serde_json::Value,
+    pub error: String,
+    /// `error` is a failed download (worth retrying), not a refusal such as a build without downloads.
+    pub failed: bool,
+    /// The session's `document_epoch` when Transcribe was asked for: the transcription is not run in a project opened
+    /// since.
+    pub epoch: u64,
+    /// Another download of the model was running or stopping at the last poll: Download waits.
+    #[serde(skip)]
+    pub waited: bool,
+    /// That wait has ended: the notice says Download is available again, until it starts.
+    #[serde(skip)]
+    pub ready: bool,
+    /// Download (or Try Again) was pressed in this pass; the poll after the panels starts it.
+    #[serde(skip)]
+    pub start: bool,
+    /// Cancel was pressed in this pass; the poll after the panels stops the download and closes the notice.
+    #[serde(skip)]
+    pub cancel: bool,
+}
+
 /// The Audio Gain dialog (Clip ▸ Audio Gain…, G).
 // Kept for readers not yet migrated: state::AudioGainDraft; remove when they migrate
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -1157,5 +1345,20 @@ pub struct DeleteTracksDraft {
 impl Default for DeleteTracksDraft {
     fn default() -> Self {
         Self { video: false, video_target: "empty".into(), audio: false, audio_target: "empty".into(), captions: false, captions_target: "empty".into() }
+    }
+}
+
+/// The transcript export dialog's last format and label choices.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TranscriptExportChoice {
+    pub format: Option<String>,
+    pub timecodes: bool,
+    pub speakers: bool,
+}
+
+impl Default for TranscriptExportChoice {
+    fn default() -> Self {
+        Self { format: None, timecodes: false, speakers: true }
     }
 }

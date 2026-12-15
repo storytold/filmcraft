@@ -38,11 +38,12 @@ fn target_v1(s: &mut Session) {
 
 #[test]
 fn shortcut_tables_have_no_key_used_twice_in_one_scope() {
-    let tables: [(&str, Vec<presets::Entry>); 4] = [
+    let tables: [(&str, Vec<presets::Entry>); 5] = [
         ("Premiere", presets::premiere()),
         ("FilmCraft panels", presets::FILMCRAFT_PANEL.iter().chain(presets::PREMIERE_PANEL).copied().collect()),
         ("Final Cut", presets::FINAL_CUT.to_vec()),
         ("Avid", presets::AVID.to_vec()),
+        ("Resolve", presets::RESOLVE.to_vec()),
     ];
     for (name, table) in tables {
         let mut seen: std::collections::BTreeMap<(String, String), &str> = Default::default();
@@ -372,6 +373,22 @@ fn poster_frame_and_export_frame() {
     s.execute("file.exportFrame", json!({"path": dir.join("frame2.tiff").to_string_lossy(), "format": "tiff", "import": true})).unwrap();
     assert_eq!(s.project.items.len(), n + 1);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A poster frame lands on a frame of the media: a subclip's on its movie's frames, as the movie's
+/// own does at the same time, also through a subclip of a subclip.
+#[test]
+fn a_subclip_poster_frame_lands_on_the_frame_its_movie_takes() {
+    let (mut s, media, direct, nested) = crate::media_test_util::subclip_chain(10, 90);
+    let rate = s.project.item_rate(media);
+    assert_ne!(rate, filmcraft_time::FrameRate::default(), "the movie carries a rate of its own");
+    // a third of the way into media frame 40
+    let t = rate.tick_of(40) + Tick(rate.frame_duration().0 / 3);
+    let poster = |s: &mut Session, item: ItemId| s.execute("clip.setPosterFrame", json!({"item": item.0, "time": t.0})).unwrap()["posterFrame"].clone();
+    let movie = poster(&mut s, media);
+    for item in [direct, nested] {
+        assert_eq!(poster(&mut s, item), movie, "{item:?}");
+    }
 }
 
 #[test]

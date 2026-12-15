@@ -137,6 +137,7 @@ fn create_multicam_dialog_view_and_live_switching() {
     d.click("program.multicam.angle.1");
     // live switching: play, press 2 then 4, stop → one undo step with the recorded cuts
     let undo_before = d.app().session.history.undo.len();
+    d.app().audio = Some(super::playback_clock_ui::stepped_audio(2_000)); // one 24 fps frame per poll
     d.ok("ui.playback", json!({"action": "play"}));
     d.until("recording", |d| d.app().session.mcrec.active());
     // what the transport was doing at each step, for a failure's message
@@ -199,6 +200,52 @@ fn a_multicam_clip_is_labelled_by_its_angle_and_camera() {
 }
 
 #[test]
+fn replacing_a_multicam_audio_fade_across_picture_cuts_keeps_its_span() {
+    let (s, items) = session();
+    let mut d = super::timeline_transition_move_ui::zoomed(s);
+    d.exec("clip.createMulticam", json!({"items":items,"method":"in","audio":"switch"}));
+    let src = d.app().session.state.project_selection[0];
+    d.exec("source.open", json!({"item":src.0}));
+    d.exec("source.overwrite", json!({}));
+    let clip = d.sequence().audio_tracks[0].items[0].id;
+    for edge in ["in", "out"] {
+        d.exec("sequence.applyAudioTransition", json!({"clip":clip.0,"edge":edge,"frames":40,"effect":"constant_power"}));
+    }
+    d.exec("multicam.audioFollowsVideo", json!({"enabled":true}));
+    d.exec("multicam.recordStart", json!({"frame":0}));
+    for (frame, camera) in [(12, 2), (24, 3), (84, 1)] {
+        d.exec("multicam.cut", json!({"frame":frame,"camera":camera,"videoOnly":true}));
+    }
+    d.exec("multicam.recordStop", json!({"frame":96}));
+    d.app().set_workspace("Effects");
+    d.app().ui.effects_search = "Constant Gain".to_string();
+    d.frames(2);
+    let audio = &d.sequence().audio_tracks[0];
+    let before = d.app().session.project.to_json();
+    assert_eq!(audio.transitions.len(), 2);
+    for (index, fraction) in [(0, 0.5), (1, 0.5), (0, 0.1)] {
+        let fade = &audio.transitions[index];
+        let strip = d.rect(&format!("timeline.transition.{}", fade.id.0));
+        // Both midpoints are on non-anchor pieces. Also drop near the start on the anchor.
+        let target = egui::pos2(strip.left() + fraction * strip.width(), strip.center().y);
+        let from = d.rect("effects.item.constant_gain").center();
+        d.pointer(from, Some(true));
+        d.pointer(from + egui::vec2(0.0, 10.0), None);
+        d.pointer(target, None);
+        let preview = d.find_element("timeline.transitionDropPreview").unwrap();
+        let [left, _, width, _] = crate::support::rect_of(&preview);
+        assert!((left as f32 - strip.left()).abs() < 1.0 && (width as f32 - strip.width()).abs() < 1.0);
+        d.pointer(target, Some(false));
+        d.frames(1);
+        let mut expected = audio.transitions.clone();
+        expected[index].effect = filmcraft_project::find_effect("constant_gain").unwrap().instance();
+        assert_eq!(d.sequence().audio_tracks[0].transitions, expected);
+        d.exec("edit.undo", json!({}));
+        assert_eq!(d.app().session.project.to_json(), before);
+    }
+}
+
+#[test]
 fn a_stalled_frame_keeps_a_live_switching_pass_one_undo_step() {
     let (s, items) = session();
     let mut d = Driver::new(s);
@@ -210,6 +257,7 @@ fn a_stalled_frame_keeps_a_live_switching_pass_one_undo_step() {
     d.ok("ui.menu.invoke", json!({"id": "multicam.toggleView"}));
     d.frames(2);
     let undo_before = d.app().session.history.undo.len();
+    d.app().audio = Some(super::playback_clock_ui::stepped_audio(2_000)); // one 24 fps frame per poll
     d.ok("ui.playback", json!({"action": "play"}));
     d.until("recording", |d| d.app().session.mcrec.active());
     d.until("playhead past 0.3 s", |d| d.app().session.playhead() > FrameRate::FPS_24.tick_of(7));
@@ -279,6 +327,57 @@ fn synchronize_and_merge_dialogs() {
     assert!(!d.ids("merge.ok").is_empty());
     d.click("merge.cancel");
     assert!(d.ids("merge.ok").is_empty());
+}
+
+/// White noise from a fixed seed, `n` samples.
+fn noise(n: usize, seed: u64) -> Vec<f32> {
+    let mut x = seed;
+    (0..n)
+        .map(|_| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            ((x >> 40) as f32 / (1u64 << 24) as f32 - 0.5) * 0.6
+        })
+        .collect()
+}
+
+/// Synchronize by audio with a clip whose sound matches nothing: the status says how many clips
+/// it left in place, not only how many groups it synchronized.
+#[test]
+fn synchronize_says_how_many_clips_it_left_in_place() {
+    let dir = tmp_dir("multicam-sync-skipped");
+    let files: Vec<PathBuf> = [("rec.wav", noise(480_000, 7)), ("music.wav", noise(240_000, 99))]
+        .into_iter()
+        .map(|(name, samples)| {
+            let path = dir.join(name);
+            std::fs::write(&path, filmcraft_media::wav::write_wav16(&samples, 1, 48_000)).unwrap();
+            path
+        })
+        .collect();
+    let mut s = Session::default();
+    let r = s.execute("file.import", json!({"paths": files.iter().map(|f| f.to_string_lossy()).collect::<Vec<_>>()})).unwrap();
+    let items: Vec<u64> = r["items"].as_array().unwrap().iter().map(|v| v.as_u64().unwrap()).collect();
+    let mut p = (*s.project).clone();
+    let seq = p.new_sequence("Cut", SequenceSettings { frame_rate: FrameRate::FPS_24, ..Default::default() }, 1, 2, None);
+    s.project = Arc::new(p);
+    s.state.active_sequence = Some(seq);
+    s.state.open_sequences = vec![seq];
+    let mut d = Driver::new(s);
+    for (i, item) in items.into_iter().enumerate() {
+        d.exec("timeline.setTargeting", json!({"track": format!("A{}", i + 1), "sourcePatch": true}));
+        d.exec("source.open", json!({"item": item}));
+        d.exec("playhead.set", json!({"frame": 24 * i}));
+        d.exec("source.overwrite", json!({}));
+    }
+    let all: Vec<u64> = d.app().session.active_sequence().unwrap().all_tracks().flat_map(|t| t.items.iter().map(|i| i.id.0)).collect();
+    assert_eq!(all.len(), 2, "one clip on A1, one on A2");
+    d.exec("timeline.select", json!({"clips": all}));
+    d.ok("ui.menu.invoke", json!({"id": "clip.synchronize"}));
+    d.frames(3);
+    d.click("sync.ok");
+    assert!(d.ids("sync.ok").is_empty(), "{}", d.app().ui.status);
+    assert!(d.app().ui.status.contains("1 clip(s) left in place"), "{}", d.app().ui.status);
 }
 
 /// 20 colour-matte cameras in a multi-camera source sequence, edited into "Cut".

@@ -65,3 +65,29 @@ fn cinema_mode_shows_the_composite_and_keeps_the_saved_display() {
     d.cinema();
     assert!(!d.ids("program.compare").is_empty(), "and comes back");
 }
+
+/// Ctrl+` enters and leaves, in FilmCraft Default and in the Premiere preset.
+#[test]
+fn the_key_enters_and_leaves() {
+    let mut d = Driver::demo();
+    for preset in ["FilmCraft Default", "Premiere Pro Compatible"] {
+        d.exec("shortcuts.loadPreset", json!({"name": preset}));
+        for entered in [true, false] {
+            d.ok("ui.key", json!({"key": "Ctrl+`"}));
+            d.frames(2);
+            assert_eq!(d.harness.state().ui.fullscreen_program, entered, "{preset}");
+        }
+    }
+}
+
+/// The key was Toggle Full Screen's, so a shortcut set saved before may have given it to another command.
+#[test]
+fn a_saved_shortcut_on_the_key_keeps_it() {
+    let mut d = Driver::demo();
+    d.exec("shortcuts.set", json!({"command": "window.nextPanel", "keys": "Ctrl+`", "keepConflicts": true}));
+    d.harness.state_mut().ui.focused = PanelKind::Timeline;
+    d.ok("ui.key", json!({"key": "Ctrl+`"}));
+    d.frames(2);
+    assert!(!d.harness.state().ui.fullscreen_program);
+    assert_ne!(d.harness.state().ui.focused, PanelKind::Timeline, "the saved command runs");
+}
