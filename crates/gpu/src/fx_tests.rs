@@ -120,6 +120,18 @@ fn cases() -> Vec<(&'static str, Vec<(&'static str, ParamValue)>, bool)> {
         ("brightness_contrast", vec![("brightness", fl(-20.0)), ("contrast", fl(900.0))], false),
         ("proc_amp", vec![("brightness", fl(10.0)), ("contrast", fl(130.0)), ("hue", fl(200.0)), ("saturation", fl(150.0))], false),
         ("proc_amp", vec![("hue", fl(-400.0)), ("saturation", fl(0.0))], false),
+        // an instance saved before #6386: the old curves
+        (
+            "proc_amp",
+            vec![
+                ("brightness", fl(10.0)),
+                ("contrast", fl(130.0)),
+                ("hue", fl(200.0)),
+                ("saturation", fl(150.0)),
+                ("reference_curves", ParamValue::Bool(false)),
+            ],
+            false,
+        ),
         ("tint", vec![], false),
         ("tint", vec![("black", col(0.2, 0.1, 0.5)), ("white", col(1.0, 0.9, 0.3)), ("amount", fl(60.0))], false),
         ("black_white", vec![], false),
@@ -170,6 +182,8 @@ fn cases() -> Vec<(&'static str, Vec<(&'static str, ParamValue)>, bool)> {
         ("change_to_color", vec![("hue_tol", fl(30.0)), ("softness", fl(10.0)), ("to", col(0.9, 0.9, 0.1))], true),
         ("color_pass", vec![("similarity", fl(30.0))], true),
         ("color_pass", vec![("similarity", fl(45.0)), ("reverse", ParamValue::Bool(true)), ("color", col(0.2, 0.4, 0.9))], true),
+        // an instance saved before #6385 (its hidden flag off): the round, wider selection
+        ("color_pass", vec![("similarity", fl(30.0)), ("reference_selection", ParamValue::Bool(false))], true),
         ("gamma_correction", vec![("gamma", fl(5.0))], false),
         ("gamma_correction", vec![("gamma", fl(28.0))], false),
         ("gamma_correction", vec![("gamma", fl(0.0))], false),
@@ -179,6 +193,8 @@ fn cases() -> Vec<(&'static str, Vec<(&'static str, ParamValue)>, bool)> {
         ("extract", vec![], true),
         ("extract", vec![("invert", ParamValue::Bool(true))], true),
         ("extract", vec![("black", fl(40.0)), ("white", fl(200.0)), ("softness", fl(30.0))], true),
+        // an instance saved before Extract took the reference's brightness (#6388)
+        ("extract", vec![("black", fl(40.0)), ("white", fl(200.0)), ("softness", fl(30.0)), ("reference_luma", ParamValue::Bool(false))], true),
         ("extract", vec![("black", fl(90.0)), ("white", fl(160.0)), ("invert", ParamValue::Bool(true))], true),
         ("extract", vec![("black", fl(90.0)), ("white", fl(160.0)), ("softness", fl(1.0))], true),
         ("extract", vec![("black", fl(40.0)), ("white", fl(200.0)), ("softness", fl(100.0))], true),
@@ -249,6 +265,7 @@ fn cases() -> Vec<(&'static str, Vec<(&'static str, ParamValue)>, bool)> {
         ("color_replace", vec![("similarity", fl(40.0))], true),
         ("color_replace", vec![("similarity", fl(25.0)), ("solid", ParamValue::Bool(true)), ("target", col(0.3, 0.6, 0.2))], true),
         ("color_replace", vec![("similarity", fl(0.0))], true),
+        ("color_replace", vec![("similarity", fl(40.0)), ("reference_selection", ParamValue::Bool(false))], true),
         ("alpha_adjust", vec![("opacity", fl(60.0))], false),
         ("alpha_adjust", vec![("ignore", ParamValue::Bool(true)), ("invert", ParamValue::Bool(true))], false),
         ("alpha_adjust", vec![("invert", ParamValue::Bool(true)), ("mask_only", ParamValue::Bool(true)), ("opacity", fl(150.0))], false),

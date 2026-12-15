@@ -78,27 +78,26 @@ fn to_effect(effect: &film::EffectInstance) -> Result<shared::EffectInstance, se
     Ok(shared::EffectInstance { effect: effect.effect.clone(), enabled: effect.enabled, params, ext: Some(serde_json::to_string(&ext)?) })
 }
 
-fn from_effect(effect: &shared::EffectInstance) -> Result<film::EffectInstance, serde_json::Error> {
-    let params: std::collections::BTreeMap<String, film::Param> = effect
-        .params
+fn from_param(param: &shared::Param) -> Result<film::Param, serde_json::Error> {
+    let keyframes = param
+        .keyframes
         .iter()
-        .map(|(name, param)| {
-            let keyframes = param
-                .keyframes
-                .iter()
-                .map(|k| {
-                    Ok(film::Keyframe {
-                        time: Tick(k.time.0),
-                        value: from_value(&k.value)?,
-                        interp: from_interp(k.interp),
-                        out_influence: k.out_influence,
-                        in_influence: k.in_influence,
-                    })
-                })
-                .collect::<Result<Vec<_>, serde_json::Error>>()?;
-            Ok((name.clone(), film::Param { value: from_value(&param.value)?, keyframes }))
+        .map(|k| {
+            Ok(film::Keyframe {
+                time: Tick(k.time.0),
+                value: from_value(&k.value)?,
+                interp: from_interp(k.interp),
+                out_influence: k.out_influence,
+                in_influence: k.in_influence,
+            })
         })
-        .collect::<Result<_, serde_json::Error>>()?;
+        .collect::<Result<Vec<_>, serde_json::Error>>()?;
+    Ok(film::Param { value: from_value(&param.value)?, keyframes })
+}
+
+fn from_effect(effect: &shared::EffectInstance) -> Result<film::EffectInstance, serde_json::Error> {
+    let params: std::collections::BTreeMap<String, film::Param> =
+        effect.params.iter().map(|(name, param)| Ok((name.clone(), from_param(param)?))).collect::<Result<_, serde_json::Error>>()?;
     let ext: serde_json::Value = effect.ext.as_deref().and_then(|s| serde_json::from_str(s).ok()).unwrap_or_else(|| serde_json::json!({}));
     Ok(film::EffectInstance {
         effect: effect.effect.clone(),
@@ -973,6 +972,9 @@ fn import_shared(text: &str, opts: &crate::ImportOptions, report: &mut crate::Re
 fn into_film(imported: craft_timeline::Imported, report: &mut crate::Report) -> crate::Result<crate::Imported> {
     let mut project = from_project(&imported.project).map_err(|e| crate::Error::Other(e.to_string()))?;
     read_reference_signs(&mut project);
+    read_reference_curves(&mut project);
+    read_reference_luma(&mut project);
+    read_reference_selection(&mut project);
     report_surround71(&imported.project, report);
     Ok(crate::Imported { project, sequences: imported.sequences.into_iter().map(|id| film::ItemId(id.0)).collect() })
 }
@@ -1004,6 +1006,9 @@ fn export_shared(
     crate::warn_marker_metadata_loss(project, seq, report);
     let mut project = to_project(project, seq).map_err(|e| crate::Error::Other(e.to_string()))?;
     write_reference_signs(&mut project);
+    write_reference_curves(&mut project, report);
+    warn_saved_luma(&project, report);
+    warn_saved_selection(&project, report);
     let catalog = FilmCatalog;
     let shared_opts = craft_timeline::ExportOptions {
         relative_to: opts.relative_to.as_deref(),
@@ -1045,6 +1050,91 @@ fn write_reference_signs(project: &mut shared::Project) {
     }
 }
 
+/// FCP7 XML and FCPXML hold the reference's ProcAmp curves (`film::effect::REFERENCE_CURVES`): on
+/// encoded values `v·C/100 + B/100`, Contrast `C` and Brightness `B` in panel units. A ProcAmp saved
+/// before FilmCraft took them (no flag) draws `(v − 0.5)·C/100 + 0.5 + 0.4·B/100`, the same line as
+/// the reference's with Contrast `C` and Brightness `50 − C/2 + 0.4·B`, so it is written with that
+/// Brightness and shows the same picture. With one of the two keyframed, Brightness takes its
+/// keyframes; with both keyframed and linear, a keyframe at every time either has. Otherwise the
+/// picture between keyframes can differ, and the export says so. The flag itself is not written.
+fn write_reference_curves(project: &mut shared::Project, report: &mut crate::Report) {
+    for item in project.items.values_mut() {
+        let shared::ItemKind::Sequence(seq) = &mut item.kind else { continue };
+        for e in seq.video_tracks.iter_mut().flat_map(|track| track.items.iter_mut()).flat_map(|it| it.effects.iter_mut()) {
+            let flagged = matches!(e.params.get(film::effect::REFERENCE_CURVES).map(|p| &p.value), Some(shared::ParamValue::Bool(true)));
+            if film::effect::takes_reference_curves(&e.effect) && !flagged && !write_saved_curves(e) {
+                report.warn(
+                    "A ProcAmp from an older project has Brightness and Contrast keyframes that aren't all linear. Its Brightness was matched at each keyframe, so between keyframes it can look different when read back.",
+                );
+            }
+        }
+    }
+}
+
+/// Rewrite a saved ProcAmp's Brightness for the reference's curves ([`write_reference_curves`]);
+/// `false` when both parameters are keyframed and the result matches at the keyframes only.
+fn write_saved_curves(e: &mut shared::EffectInstance) -> bool {
+    let param =
+        |id: &str, default: f64| e.params.get(id).and_then(|p| from_param(p).ok()).unwrap_or_else(|| film::Param::new(film::ParamValue::Float(default)));
+    let (b, c) = (param("brightness", 0.0), param("contrast", 100.0));
+    let new = |b: f64, c: f64| shared::ParamValue::Float(50.0 - c / 2.0 + 0.4 * b);
+    let (bv, cv) = (b.value.as_f64().unwrap_or(0.0), c.value.as_f64().unwrap_or(100.0));
+    let shared_keys = |id: &str| e.params.get(id).map(|p| p.keyframes.clone()).unwrap_or_default();
+    let mut exact = true;
+    let keyframes = match (b.is_animated(), c.is_animated()) {
+        (false, false) => Vec::new(),
+        // the line is affine in the one keyframed value, so its keyframes and easing carry over
+        (true, false) => shared_keys("brightness").into_iter().map(|k| shared::Keyframe { value: new(k.value.as_f64().unwrap_or(bv), cv), ..k }).collect(),
+        (false, true) => shared_keys("contrast").into_iter().map(|k| shared::Keyframe { value: new(bv, k.value.as_f64().unwrap_or(cv)), ..k }).collect(),
+        (true, true) => {
+            // every segment straight: the keys it leaves linear, and the last key not easing in
+            use film::Interpolation as I;
+            let linear = |p: &film::Param| {
+                p.keyframes
+                    .split_last()
+                    .is_none_or(|(last, rest)| rest.iter().all(|k| k.interp == I::Linear) && matches!(last.interp, I::Linear | I::Hold | I::EaseOut))
+            };
+            exact = linear(&b) && linear(&c);
+            let mut times: Vec<Tick> = b.keyframes.iter().chain(&c.keyframes).map(|k| k.time).collect();
+            times.sort_unstable();
+            times.dedup();
+            times.into_iter().map(|t| shared::Keyframe::new(craft_timeline::time::Tick(t.0), new(b.f64_at(t), c.f64_at(t)))).collect()
+        }
+    };
+    e.params.insert("brightness".into(), shared::Param { value: new(bv, cv), keyframes });
+    exact
+}
+
+/// Warn about a Color Pass or Color Replace saved before #6385 (no
+/// `film::effect::REFERENCE_SELECTION` flag): FCP7 XML and FCPXML hold the reference's selection,
+/// so [`read_reference_selection`] reads it back selecting other colours.
+fn warn_saved_selection(project: &shared::Project, report: &mut crate::Report) {
+    for item in project.items.values() {
+        let shared::ItemKind::Sequence(seq) = &item.kind else { continue };
+        for e in seq.video_tracks.iter().flat_map(|track| &track.items).flat_map(|it| &it.effects) {
+            let flagged = matches!(e.params.get(film::effect::REFERENCE_SELECTION).map(|p| &p.value), Some(shared::ParamValue::Bool(true)));
+            if film::effect::carries_reference_selection(&e.effect) && !flagged {
+                report.warn("A Color Pass or Color Replace from an older project selects colours the earlier way; it will select differently when read back.");
+            }
+        }
+    }
+}
+
+/// FCP7 XML, FCPXML and Premiere projects hold the reference's colour selection, so every Color
+/// Pass and Color Replace read from them carries `film::effect::REFERENCE_SELECTION`.
+fn read_reference_selection(project: &mut film::Project) {
+    for item in project.items.values_mut() {
+        let film::ItemKind::Sequence(seq) = &mut item.kind else { continue };
+        for track in std::sync::Arc::make_mut(seq).all_tracks_mut() {
+            for e in track.items.iter_mut().flat_map(|it| it.effects.iter_mut()) {
+                if film::effect::carries_reference_selection(&e.effect) {
+                    e.params.insert(film::effect::REFERENCE_SELECTION.to_string(), film::Param::new(film::ParamValue::Bool(true)));
+                }
+            }
+        }
+    }
+}
+
 /// The other half of [`write_reference_signs`]: FCP7 XML, FCPXML and Premiere projects hold the
 /// reference's directions, so every instance read from them carries the flag.
 fn read_reference_signs(project: &mut film::Project) {
@@ -1054,6 +1144,55 @@ fn read_reference_signs(project: &mut film::Project) {
             for e in track.items.iter_mut().flat_map(|it| it.effects.iter_mut()) {
                 if !film::effect::reference_sign_params(&e.effect).is_empty() {
                     e.params.insert(film::effect::REFERENCE_SIGN.to_string(), film::Param::new(film::ParamValue::Bool(true)));
+                }
+            }
+        }
+    }
+}
+
+/// Warn once per Extract or Luma Key saved before #6388 (no `film::effect::REFERENCE_LUMA` flag): it
+/// measures brightness on linear Rec.709 values, which FCP7 XML and FCPXML can't say, and
+/// [`read_reference_luma`] reads it back with the reference's Rec.601 luma on encoded values.
+fn warn_saved_luma(project: &shared::Project, report: &mut crate::Report) {
+    for item in project.items.values() {
+        let shared::ItemKind::Sequence(seq) = &item.kind else { continue };
+        for e in seq.video_tracks.iter().flat_map(|track| &track.items).flat_map(|it| &it.effects) {
+            let flagged = matches!(e.params.get(film::effect::REFERENCE_LUMA).map(|p| &p.value), Some(shared::ParamValue::Bool(true)));
+            if film::effect::takes_reference_luma(&e.effect) && !flagged {
+                report.warn(
+                    "An Extract or Luma Key from an older project measures brightness differently from the reference; it will key differently when read back.",
+                );
+            }
+        }
+    }
+}
+
+/// FCP7 XML, FCPXML and Premiere projects hold the reference's Extract and Luma Key, which measure
+/// brightness as Rec.601 luma on encoded values, so every one read from them carries
+/// `film::effect::REFERENCE_LUMA`. The flag is not written: these formats carry declared parameters
+/// only. OTIO keeps the whole instance and does not come here.
+fn read_reference_luma(project: &mut film::Project) {
+    for item in project.items.values_mut() {
+        let film::ItemKind::Sequence(seq) = &mut item.kind else { continue };
+        for track in std::sync::Arc::make_mut(seq).all_tracks_mut() {
+            for e in track.items.iter_mut().flat_map(|it| it.effects.iter_mut()) {
+                if film::effect::takes_reference_luma(&e.effect) {
+                    e.params.insert(film::effect::REFERENCE_LUMA.to_string(), film::Param::new(film::ParamValue::Bool(true)));
+                }
+            }
+        }
+    }
+}
+
+/// The other half of [`write_reference_curves`]: FCP7 XML, FCPXML and Premiere projects hold the
+/// reference's ProcAmp curves, so every ProcAmp read from them carries the flag.
+fn read_reference_curves(project: &mut film::Project) {
+    for item in project.items.values_mut() {
+        let film::ItemKind::Sequence(seq) = &mut item.kind else { continue };
+        for track in std::sync::Arc::make_mut(seq).all_tracks_mut() {
+            for e in track.items.iter_mut().flat_map(|it| it.effects.iter_mut()) {
+                if film::effect::takes_reference_curves(&e.effect) {
+                    e.params.insert(film::effect::REFERENCE_CURVES.to_string(), film::Param::new(film::ParamValue::Bool(true)));
                 }
             }
         }

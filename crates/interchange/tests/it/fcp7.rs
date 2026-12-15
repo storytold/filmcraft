@@ -434,41 +434,53 @@ fn vr_projection_pan_direction_survives_xml_round_trips() {
     }
 }
 
-/// #6331: FCP7 XML and FCPXML hold the reference's X and Y tilt. A 3D Rotate saved before
-/// FilmCraft took it (no `reference_sign` flag, X Rotation keyframed) and a new one both come back
-/// tilted the way they were. FCPXML carries static values only.
+/// #6386: FCP7 XML and FCPXML hold the reference's ProcAmp curves. A ProcAmp saved before FilmCraft
+/// took them (no `reference_curves` flag), with Brightness and Contrast static or keyframed at
+/// different times, comes back drawing the same levels, and so does a new one. FCPXML carries
+/// static values only.
 #[test]
-fn rotate_3d_tilt_survives_xml_round_trips() {
+fn proc_amp_levels_survive_xml_round_trips() {
     let r = FrameRate::FPS_29_97;
     let (mut p, s) = rich_project();
     let first = p.sequence(s).unwrap().video_tracks[0].items[0].id;
     let (_, it) = p.sequence_mut(s).unwrap().find_item_mut(first).unwrap();
-    let mut old = filmcraft_project::find_effect("rotate_3d").unwrap().instance();
-    old.params.remove("reference_sign");
-    let mut x = Param::new(ParamValue::Float(30.0));
-    x.keyframes = vec![Keyframe::new(r.tick_of(10), ParamValue::Float(0.0)), Keyframe::new(r.tick_of(40), ParamValue::Float(45.0))];
-    old.params.insert("rot_x".into(), x);
-    old.params.insert("rot_y".into(), Param::new(ParamValue::Float(-20.0)));
-    let mut new = filmcraft_project::find_effect("rotate_3d").unwrap().instance();
-    new.params.insert("rot_x".into(), Param::new(ParamValue::Float(15.0)));
-    new.params.insert("rot_y".into(), Param::new(ParamValue::Float(25.0)));
-    it.effects.extend([old, new]);
-    let before: Vec<_> = it.effects.iter().filter(|e| e.effect == "rotate_3d").cloned().collect();
-    // the rotation an instance shows about `axis` at media time `t`, in the reference's direction
-    let shown = |e: &filmcraft_project::EffectInstance, axis: &str, t: Tick, keyed: bool| {
-        let v = if keyed { e.f64_at(axis, t) } else { e.param(axis).unwrap().value.as_f64().unwrap() };
-        if e.param("reference_sign").and_then(|p| p.value.as_bool()) == Some(true) { v } else { -v }
+    let proc_amp = |brightness: Param, contrast: Param, reference: bool| {
+        let mut e = filmcraft_project::find_effect("proc_amp").unwrap().instance();
+        e.params.insert("brightness".into(), brightness);
+        e.params.insert("contrast".into(), contrast);
+        if !reference {
+            e.params.remove("reference_curves");
+        }
+        e
+    };
+    let fixed = |v: f64| Param::new(ParamValue::Float(v));
+    let keyed = |keys: [(i64, f64); 2]| {
+        let mut p = fixed(keys[0].1);
+        p.keyframes = keys.iter().map(|&(f, v)| Keyframe::new(r.tick_of(f), ParamValue::Float(v))).collect();
+        p
+    };
+    it.effects.extend([
+        proc_amp(fixed(20.0), fixed(120.0), false),
+        proc_amp(fixed(20.0), fixed(120.0), true),
+        proc_amp(keyed([(10, -30.0), (30, 40.0)]), keyed([(20, 60.0), (40, 180.0)]), false),
+    ]);
+    let before: Vec<_> = it.effects.iter().filter(|e| e.effect == "proc_amp").cloned().collect();
+    // the encoded level `v` an instance draws at media time `t`
+    let level = |e: &filmcraft_project::EffectInstance, v: f64, t: Tick, keyed: bool| {
+        let at = |id: &str| if keyed { e.f64_at(id, t) } else { e.param(id).unwrap().value.as_f64().unwrap() } / 100.0;
+        let (b, c) = (at("brightness"), at("contrast"));
+        if e.param("reference_curves").and_then(|p| p.value.as_bool()) == Some(true) { v * c + b } else { (v - 0.5) * c + 0.5 + 0.4 * b }
     };
     for (format, keyed) in [(Format::Fcp7Xml, true), (Format::Fcpxml, false)] {
         let (imp, text, _) = roundtrip(&p, s, format, &ExportOptions::default());
         let q = imp.project.sequence(only_seq(&imp)).unwrap();
-        let after: Vec<_> = q.video_tracks[0].items[0].effects.iter().filter(|e| e.effect == "rotate_3d").collect();
-        assert_eq!(after.len(), 2, "{format:?}: {text}");
-        for (a, b) in before.iter().zip(after) {
-            for axis in ["rot_x", "rot_y"] {
-                for f in [10, 25, 40] {
-                    let (a, b) = (shown(a, axis, r.tick_of(f), keyed), shown(b, axis, r.tick_of(f), keyed));
-                    assert!((a - b).abs() < 1e-6, "{format:?} {axis} frame {f}: {a} became {b}");
+        let after: Vec<_> = q.video_tracks[0].items[0].effects.iter().filter(|e| e.effect == "proc_amp").collect();
+        assert_eq!(after.len(), 3, "{format:?}: {text}");
+        for (i, (a, b)) in before.iter().zip(after).enumerate() {
+            for f in [0, 10, 15, 20, 25, 30, 40, 50] {
+                for v in [0.0, 0.25, 0.5, 1.0] {
+                    let (a, b) = (level(a, v, r.tick_of(f), keyed), level(b, v, r.tick_of(f), keyed));
+                    assert!((a - b).abs() < 1e-6, "{format:?} ProcAmp {i} frame {f} level {v}: {a} became {b}");
                 }
             }
         }
