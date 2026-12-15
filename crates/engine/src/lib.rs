@@ -410,7 +410,7 @@ struct Checkpoint {
     revision: u64,
     /// The session had no unsaved changes.
     clean: bool,
-    dirty_sends: u64,
+    file_write_chances: u64,
 }
 
 /// Undo history of whole-project snapshots. Each step is its label, the project before (undo) or
@@ -657,9 +657,10 @@ pub struct Session {
     /// The `document_epoch` the demo project (`file.openDemoProject`) was installed at; see [`Session::demo_open`].
     pub demo_epoch: Option<u64>,
     pub saved_revision: u64,
-    /// How many changed snapshots went to the auto-save worker while it would also write them to
-    /// the project file.
-    dirty_sends: u64,
+    /// How many times the auto-save worker could write a changed snapshot to the project file: a
+    /// changed snapshot sent while it saves the project file, or a preference change that makes it
+    /// save the file while one may be waiting.
+    file_write_chances: u64,
     pub path: Option<String>,
     #[cfg(not(target_arch = "wasm32"))]
     project_folders: bool,
@@ -863,7 +864,7 @@ impl Session {
             document_epoch: 0,
             demo_epoch: None,
             saved_revision: 1,
-            dirty_sends: 0,
+            file_write_chances: 0,
             path: None,
             #[cfg(not(target_arch = "wasm32"))]
             project_folders: false,
@@ -997,7 +998,7 @@ impl Session {
         if dirty {
             p.send_dirty(self.project.clone(), self.media.clone(), self.revision, self.path.clone());
             if autosave::writes_project_file(&self.prefs.auto_save, self.path.as_deref()) {
-                self.dirty_sends += 1;
+                self.file_write_chances += 1;
             }
         } else {
             p.send_clean();
@@ -1070,6 +1071,11 @@ impl Session {
         }
         if let Some(w) = &self.persistence {
             w.set_prefs(self.prefs.auto_save.clone());
+            // the worker decides when it writes: a changed snapshot sent while it didn't save the
+            // project file may be written now
+            if self.is_dirty() && autosave::writes_project_file(&self.prefs.auto_save, self.path.as_deref()) {
+                self.file_write_chances += 1;
+            }
         }
         match &self.prefs_path {
             Some(path) => self.prefs.save(path),
@@ -1473,7 +1479,7 @@ impl Session {
             redo: self.history.redo.clone(),
             revision: self.revision,
             clean: !self.is_dirty(),
-            dirty_sends: self.dirty_sends,
+            file_write_chances: self.file_write_chances,
         }
     }
 
@@ -1497,10 +1503,10 @@ impl Session {
         self.state = to.state;
         // a new revision all the same, so nothing cached for the edits taken back is reused
         self.bump();
-        // a saved session is saved again, unless the auto-save worker was sent an edit taken back
-        // while it also saves the project file: it may have written that edit there, so the
-        // session stays modified and the project as it is now gets saved over it
-        if to.clean && self.dirty_sends == to.dirty_sends {
+        // a saved session is saved again, unless the auto-save worker could have written an edit
+        // taken back to the project file: then the session stays modified and the project as it
+        // is now gets saved over it
+        if to.clean && self.file_write_chances == to.file_write_chances {
             self.saved_revision = self.revision;
         }
     }

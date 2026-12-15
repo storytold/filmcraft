@@ -596,5 +596,18 @@ fn a_refused_group_whose_edit_reached_auto_save_stays_modified() {
     assert!(r.is_err());
     assert!(!s.is_dirty(), "only a clean project went to the worker");
     s.shutdown();
+    // the preference turned on after the edit was sent: the worker may write it all the same
+    let mut s = demo();
+    start(&mut s, &d.join("data-pref"));
+    s.execute("file.saveAs", json!({"path": d.join("pref.fcproj").to_string_lossy()})).unwrap();
+    let r = s.edit_group("Refused", |s| {
+        s.execute("file.newBin", json!({"name": "Temporary"}))?;
+        s.execute("prefs.set", json!({"key": "autoSave.saveCurrentProject", "value": true}))?;
+        s.execute("file.autoSaveNow", json!({}))?;
+        Err::<(), _>(EngineError::Other("refused".into()))
+    });
+    assert!(r.is_err());
+    assert!(s.is_dirty(), "the project file may hold the bin taken back");
+    s.shutdown();
     let _ = std::fs::remove_dir_all(&d);
 }
