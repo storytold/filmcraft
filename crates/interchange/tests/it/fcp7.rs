@@ -916,8 +916,7 @@ fn a_huge_link_group_does_not_write_quadratic_links() {
 #[test]
 fn export_warns_about_a_saved_equalizer_in_any_nested_sequence() {
     let r = FrameRate::FPS_29_97;
-    let eq_warned =
-        |rep: &filmcraft_interchange::Report| rep.warnings().any(|w| w.message.contains("saved before FilmCraft took the reference's filter shapes"));
+    let eq_warned = |rep: &filmcraft_interchange::Report| rep.warnings().any(|w| w.message.contains("previous filter shapes"));
     for depth in [0usize, 1, 17] {
         for (flagged, nested_here) in [(false, true), (true, true), (false, false)] {
             let mut p = Project::new("P");

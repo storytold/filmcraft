@@ -1087,15 +1087,15 @@ fn eq_export_sequences(project: &film::Project, seq: film::ItemId) -> Vec<film::
 }
 
 /// FCP7 XML and FCPXML carry no [`film::effect::REFERENCE_EQ`] flag, and the importers set it on
-/// every Highpass, Lowpass, Parametric Equalizer and Graphic Equalizer they read (#6500). One saved
-/// before then, without the flag, would sound different after the round trip: warn once.
+/// every Highpass, Lowpass, Parametric Equalizer and Graphic Equalizer they read (#6500).
+/// Unflagged effects, including Essential Sound inserts, can change sound on reimport.
 fn warn_eq_reimport(project: &film::Project, seq: film::ItemId, report: &mut crate::Report) {
-    let saved = eq_export_sequences(project, seq).into_iter().filter_map(|id| project.sequence(id)).any(|s| {
+    let previous_shapes = eq_export_sequences(project, seq).into_iter().filter_map(|id| project.sequence(id)).any(|s| {
         s.all_tracks().flat_map(|t| &t.items).flat_map(|it| &it.effects).any(|e| film::effect::reference_eq_effect(&e.effect) && !film::effect::reference_eq(e))
     });
-    if saved {
+    if previous_shapes {
         report.warn(
-            "A Highpass, Lowpass, Parametric Equalizer or Graphic Equalizer saved before FilmCraft took the reference's filter shapes will sound different when this file is imported again. Use a FilmCraft project or OTIO to keep its sound.",
+            "This export includes equalizers that use the previous filter shapes. Importing the file again may change their sound. Use a FilmCraft project or OTIO to keep the current sound.",
         );
     }
 }

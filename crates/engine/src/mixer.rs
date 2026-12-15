@@ -598,7 +598,9 @@ fn lane_p(s: &Session, p: &Value, strip: TrackId, cmd: &str) -> Result<String> {
     let seq = active_seq(s)?;
     let tr = seq.strip(strip).ok_or_else(|| bad(cmd, "no such strip"))?;
     let ok = match parse_fx_lane(&lane) {
-        Some((slot, param)) => tr.effects.get(slot).and_then(|e| e.param(param)).is_some_and(|p| p.value.as_f64().is_some()),
+        Some((slot, param)) => {
+            tr.effects.get(slot).is_some_and(|e| e.def().and_then(|d| d.param(param)).is_some() && e.param(param).is_some_and(|p| p.value.as_f64().is_some()))
+        }
         None => lane_info(&lane).is_some() && (parse_send_lane(&lane).is_none_or(|i| i < tr.mixer.sends.len())),
     };
     if !ok {
@@ -897,13 +899,9 @@ fn set_insert(s: &mut Session, p: &Value) -> Result<Value> {
             }
             if let Some(obj) = p.get("params").and_then(Value::as_object) {
                 for (k, v) in obj {
-                    // instances saved before a parameter existed get it from the definition
-                    if e.param(k).is_none()
-                        && let Some(d) = e.def().and_then(|d| d.param(k))
-                    {
-                        e.params.insert(k.clone(), filmcraft_project::Param::new(d.default.clone()));
-                    }
-                    let par = e.param_mut(k).ok_or_else(|| bad("mixer.setInsert", format!("no parameter `{k}`")))?;
+                    // The instance also stores compatibility flags. Only declared controls are editable.
+                    let d = e.def().and_then(|d| d.param(k)).ok_or_else(|| bad("mixer.setInsert", format!("no parameter `{k}`")))?;
+                    let par = e.params.entry(k.clone()).or_insert_with(|| filmcraft_project::Param::new(d.default.clone()));
                     par.value = match (&par.value, v) {
                         (ParamValue::Bool(_), Value::Bool(b)) => ParamValue::Bool(*b),
                         (ParamValue::Choice(_), v) => ParamValue::Choice(v.as_u64().unwrap_or(0) as u32),
