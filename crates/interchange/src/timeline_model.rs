@@ -1021,25 +1021,23 @@ fn export_shared(
 }
 
 /// The sequences an export of `root` writes: `root` and the sequences reachable from it through
-/// clips and subclips, each once, nested at most 16 levels deep. A sequence nothing reaches is not
-/// among them. (Kept separate from the identical walks in #6488 and #6507 until one of them merges.)
+/// clips and subclips, each once. The XML writers write a nested child at any depth, so the visited
+/// set is the only limit. A sequence nothing reaches is not among them. (Kept separate from the
+/// identical walks in #6488 and #6507 until one of them merges.)
 fn glow_export_sequences(project: &film::Project, root: film::ItemId) -> Vec<film::ItemId> {
-    const MAX_LEVELS: usize = 16;
     let mut seen = std::collections::BTreeSet::from([root]);
     let mut level = vec![root];
     let mut out = Vec::new();
-    for depth in 0..=MAX_LEVELS {
+    while !level.is_empty() {
         let mut next = Vec::new();
         for id in level {
             let Some(item) = project.items.get(&id) else { continue };
             match &item.kind {
                 film::ItemKind::Sequence(seq) => {
                     out.push(id);
-                    if depth < MAX_LEVELS {
-                        next.extend(seq.all_tracks().flat_map(|t| t.items.iter().map(|c| c.item)).filter(|c| seen.insert(*c)));
-                    }
+                    next.extend(seq.all_tracks().flat_map(|t| t.items.iter().map(|c| c.item)).filter(|c| seen.insert(*c)));
                 }
-                film::ItemKind::Subclip { parent, .. } if depth < MAX_LEVELS && seen.insert(*parent) => next.push(*parent),
+                film::ItemKind::Subclip { parent, .. } if seen.insert(*parent) => next.push(*parent),
                 _ => {}
             }
         }

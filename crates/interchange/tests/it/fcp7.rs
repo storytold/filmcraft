@@ -958,3 +958,29 @@ fn a_saved_glow_in_a_written_sequence_is_warned_about_once() {
     let (p, s) = build(Some(false), Some(false), Some(true));
     assert_eq!(warnings(&p, s), 0, "a new glow, and a saved one in an unused sequence");
 }
+
+/// #6370: the XML writers export a nested child at any depth, so the glow note follows them: a saved
+/// glow `links` sequences below the exported one is named once, whether that is 16 or 17 levels down.
+#[test]
+fn a_saved_glow_deep_in_a_nested_chain_is_warned_about() {
+    for links in [16usize, 17, 20] {
+        for format in [Format::Fcp7Xml, Format::Fcpxml] {
+            let r = FrameRate::FPS_24;
+            let mut p = Project::new("P");
+            let a = media(&mut p, "/m/a.mov", true, true, r);
+            let mut below = sequence(&mut p, "Leaf", r, false);
+            let c = clip(&mut p, below, TrackKind::Video, 0, a, 0..48, 0);
+            let mut e = filmcraft_project::find_effect("wonder_glow").unwrap().instance();
+            e.params.remove("reference_glow");
+            p.sequence_mut(below).unwrap().find_item_mut(c).unwrap().1.effects.push(e);
+            for level in (0..links).rev() {
+                let parent = sequence(&mut p, &format!("L{level}"), r, false);
+                clip(&mut p, parent, TrackKind::Video, 0, below, 0..48, 0);
+                below = parent;
+            }
+            let (_, rep) = export(&p, below, format, &ExportOptions::default()).unwrap();
+            let hits: Vec<_> = rep.warnings().filter(|w| w.message.contains("glow")).collect();
+            assert_eq!(hits.len(), 1, "{format:?} links {links}: {rep}");
+        }
+    }
+}
