@@ -39,6 +39,12 @@ use crate::settings;
 
 // ------------------------------------------------------------------ preferences
 
+/// Whether an auto-save also writes the project to its own file at `path`: only with "Auto Save
+/// also saves the current project(s)" on, and never over a project folder's manifest (`.fcmod`).
+pub(crate) fn writes_project_file(prefs: &AutoSavePrefs, path: Option<&str>) -> bool {
+    prefs.save_current_project && path.is_some_and(|p| !Path::new(p).extension().is_some_and(|ext| ext.eq_ignore_ascii_case("fcmod")))
+}
+
 /// Preferences ▸ Auto Save.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -1348,9 +1354,8 @@ impl Worker {
                 let _ = self.events.send(WorkerEvent::AutoSaved { path: path.clone(), revision: s.revision, unix, serialize_ms, write_ms, bytes: bytes.len() });
                 // An ordinary version is a complete .fcproj. Only a checked folder
                 // revision can replace the manifest.
-                if self.prefs.save_current_project
+                if writes_project_file(&self.prefs, s.path.as_deref())
                     && let Some(p) = &s.path
-                    && !std::path::Path::new(p).extension().is_some_and(|ext| ext.eq_ignore_ascii_case("fcmod"))
                 {
                     let stored = crate::doc_path::project_for_document(&s.project, Some(p.as_str()), |x| s.media.follow(x));
                     match filmcraft_format::atomic_write(Path::new(p), &filmcraft_format::encode(&stored, false)) {

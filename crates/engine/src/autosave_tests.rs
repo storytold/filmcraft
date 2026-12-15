@@ -555,25 +555,46 @@ fn concurrent_writers_of_one_name_each_keep_their_version() {
 }
 
 /// A refused group that ran a command inside it sent that command's edit to the auto-save
-/// worker, which may write it to the project file. Taken back, the session stays modified so the
-/// project as it is now is saved over it; with no worker, the saved session is saved again (#6504).
+/// worker. When the worker also saves the project file, it may have written the edit there:
+/// taken back, the session stays modified so the project as it is now is saved over it. Otherwise
+/// the saved session is saved again (#6504).
 #[test]
 fn a_refused_group_whose_edit_reached_auto_save_stays_modified() {
     let d = temp_dir("refused-group-autosave");
-    for with_worker in [true, false] {
-        let mut s = demo();
-        if with_worker {
-            start(&mut s, &d.join("data"));
-        }
-        s.execute("file.saveAs", json!({"path": d.join("p.fcproj").to_string_lossy()})).unwrap();
-        assert!(!s.is_dirty());
-        let r = s.edit_group("Refused", |s| {
-            s.execute("file.newBin", json!({"name": "Temporary"}))?;
-            Err::<(), _>(EngineError::Other("refused".into()))
-        });
-        assert!(r.is_err());
-        assert_eq!(s.is_dirty(), with_worker, "with the auto-save worker: {with_worker}");
-        s.shutdown();
-    }
+    // (auto-save worker running, it also saves the current project, the session stays modified)
+    let rows = [(true, true, true), (true, false, false), (false, false, false)];
+    let wrong: Vec<String> = rows
+        .into_iter()
+        .enumerate()
+        .filter_map(|(i, (worker, saves_project, modified))| {
+            let mut s = demo();
+            if worker {
+                start(&mut s, &d.join(format!("data-{i}")));
+                s.execute("prefs.set", json!({"key": "autoSave.saveCurrentProject", "value": saves_project})).unwrap();
+            }
+            s.execute("file.saveAs", json!({"path": d.join(format!("p{i}.fcproj")).to_string_lossy()})).unwrap();
+            let r = s.edit_group("Refused", |s| {
+                s.execute("file.newBin", json!({"name": "Temporary"}))?;
+                Err::<(), _>(EngineError::Other("refused".into()))
+            });
+            let got = s.is_dirty();
+            s.shutdown();
+            (r.is_ok() || got != modified).then(|| format!("worker {worker}, saves the project {saves_project}: modified {got}"))
+        })
+        .collect();
+    assert!(wrong.is_empty(), "{wrong:?}");
+    // a view change the worker was told about is no edit: it heard the project is still clean
+    let mut s = demo();
+    start(&mut s, &d.join("data-view"));
+    s.execute("prefs.set", json!({"key": "autoSave.saveCurrentProject", "value": true})).unwrap();
+    s.execute("file.saveAs", json!({"path": d.join("view.fcproj").to_string_lossy()})).unwrap();
+    let r = s.edit_group("Refused", |s| {
+        s.bump_view();
+        s.sync_persistence();
+        Err::<(), _>(EngineError::Other("refused".into()))
+    });
+    assert!(r.is_err());
+    assert!(!s.is_dirty(), "only a clean project went to the worker");
+    s.shutdown();
     let _ = std::fs::remove_dir_all(&d);
 }

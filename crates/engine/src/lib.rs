@@ -394,6 +394,7 @@ struct Checkpoint {
     revision: u64,
     /// The session had no unsaved changes.
     clean: bool,
+    dirty_sends: u64,
 }
 
 /// Undo history of whole-project snapshots. Each step is its label, the project before (undo) or
@@ -640,6 +641,9 @@ pub struct Session {
     /// The `document_epoch` the demo project (`file.openDemoProject`) was installed at; see [`Session::demo_open`].
     pub demo_epoch: Option<u64>,
     pub saved_revision: u64,
+    /// How many changed snapshots went to the auto-save worker while it would also write them to
+    /// the project file.
+    dirty_sends: u64,
     pub path: Option<String>,
     #[cfg(not(target_arch = "wasm32"))]
     project_folders: bool,
@@ -843,6 +847,7 @@ impl Session {
             document_epoch: 0,
             demo_epoch: None,
             saved_revision: 1,
+            dirty_sends: 0,
             path: None,
             #[cfg(not(target_arch = "wasm32"))]
             project_folders: false,
@@ -975,6 +980,9 @@ impl Session {
         }
         if dirty {
             p.send_dirty(self.project.clone(), self.media.clone(), self.revision, self.path.clone());
+            if autosave::writes_project_file(&self.prefs.auto_save, self.path.as_deref()) {
+                self.dirty_sends += 1;
+            }
         } else {
             p.send_clean();
         }
@@ -1449,6 +1457,7 @@ impl Session {
             redo: self.history.redo.clone(),
             revision: self.revision,
             clean: !self.is_dirty(),
+            dirty_sends: self.dirty_sends,
         }
     }
 
@@ -1472,11 +1481,10 @@ impl Session {
         self.state = to.state;
         // a new revision all the same, so nothing cached for the edits taken back is reused
         self.bump();
-        // a saved session is saved again, unless the auto-save worker was sent an edit taken back:
-        // it may have written that to the project file, so the session stays modified and the
-        // project as it is now gets saved over it
-        let sent_since = self.persistence.as_ref().and_then(|p| p.last_sent.as_ref()).is_some_and(|sent| sent.revision > to.revision);
-        if to.clean && !sent_since {
+        // a saved session is saved again, unless the auto-save worker was sent an edit taken back
+        // while it also saves the project file: it may have written that edit there, so the
+        // session stays modified and the project as it is now gets saved over it
+        if to.clean && self.dirty_sends == to.dirty_sends {
             self.saved_revision = self.revision;
         }
     }
