@@ -17,7 +17,7 @@ use crate::mask::{Mask, TrackMethod};
 pub use audio::{GEQ10_LABELS, GEQ20_LABELS, GEQ30_LABELS, PREMIERE_AUDIO_EFFECTS};
 
 mod vfx;
-pub use vfx::{EASINGS, ECHO_OPERATORS, FRAME_LAYOUTS, LIGHT_IDS, SIMPLE_BLEND, TRACK_CHOICES, auto_point, ultra_key_setting};
+pub use vfx::{EASINGS, ECHO_OPERATORS, FRAME_LAYOUTS, LIGHT_IDS, SIMPLE_BLEND, TRACK_CHOICES, VR_GRADIENT_POINTS, auto_point, ultra_key_setting};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum EffectKind {
@@ -270,11 +270,15 @@ impl EffectInstance {
             ("notch", "n5_freq") => &ParamValue::Float(300.0),
             ("notch", "n6_freq") => &ParamValue::Float(360.0),
             ("notch", "n1_gain" | "n2_gain" | "n3_gain" | "n4_gain" | "n5_gain" | "n6_gain") => &ParamValue::Float(-30.0),
+            // Burn Alpha burned orange before #6369; a saved transition without the colour keeps it
+            ("burn_alpha", "burn_color") => &ParamValue::Color([1.0, 0.45, 0.1, 1.0]),
             // GuitarSuite started with 30 % compressor, 40 % distortion and the Clean Combo before #6467, and the Loudness Meter aimed at −23 LUFS
             ("guitar_suite", "compressor") => &ParamValue::Float(30.0),
             ("guitar_suite", "distortion") => &ParamValue::Float(40.0),
             ("guitar_suite", "amp") => &ParamValue::Choice(1),
             ("loudness_radar", "target") => &ParamValue::Float(-23.0),
+            // Only new Radial Wipes start as an iris. Earlier instances used their corner.
+            ("radial_wipe", "style") => &ParamValue::Choice(0),
             _ => &pd.default,
         }
     }
@@ -917,6 +921,7 @@ fn build_effects() -> Vec<EffectDef> {
                 f("opacity", "Opacity", 100.0, 0.0, 100.0, "%"),
             ],
         ),
+        video("fill", "Fill", GENERATE, vec![col("color", "Color", [1.0, 0.0, 0.0, 1.0]), f("opacity", "Opacity", 100.0, 0.0, 100.0, "%")]),
         video(
             "ramp",
             "Ramp",
