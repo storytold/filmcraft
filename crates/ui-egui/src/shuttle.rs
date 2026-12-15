@@ -2,7 +2,8 @@
 //! modification. The program mix is read at the device rate and re-assembled from overlapping
 //! grains taken `speed` times as far apart as they are laid down; each grain is slid to where
 //! it best continues the previous one, so periodic sound (voice, tones) joins without a click or
-//! a flutter and keeps its pitch.
+//! a flutter and keeps its pitch. Reverse shuttle gets the same treatment by feeding WSOLA a
+//! time-reversed mix from `reverse_wrap`.
 
 use filmcraft_engine::Session;
 use filmcraft_project::ItemId;
@@ -19,11 +20,11 @@ const FRAME_MARGIN: i128 = 1 << 20;
 ///
 /// * **Forward** (`speed > 0`): the mixer renders at a reduced sample rate so the device plays
 ///   back faster; pitch correction is applied when the preference is set.
-/// * **Reverse** (`speed < 0`): without the preference, the device runs at `device_rate` and
-///   `reverse_wrap` interpolates each output frame from a forward-rendered cache at a position
-///   that retreats `abs(speed)` timeline frames per device frame, so pitch follows speed. With
-///   it, the timeline is mirrored around the playhead at 1× (pitch unchanged) and WSOLA plays
-///   that at `abs(speed)`, as forward does, at the forward mix rate for `abs(speed)`.
+/// * **Reverse** (`speed < 0`): with the preference set (and not at 1×), `reverse_wrap` mirrors
+///   the timeline around the playhead at 1×, which leaves the pitch alone, and WSOLA speeds that
+///   up exactly as it does forward, at the forward mix rate for `abs(speed)`. Otherwise the mixer
+///   rate is `device_rate` and `reverse_wrap` retreats `abs(speed)` timeline frames per device
+///   frame, so the pitch follows the speed.
 pub(crate) fn mix(session: &Session, seq_id: ItemId, device_rate: u32, speed: f64) -> Option<(u32, Mixer)> {
     let rate = super::shuttle_mix_rate(device_rate, speed)?;
     if speed < 0.0 {
@@ -35,8 +36,9 @@ pub(crate) fn mix(session: &Session, seq_id: ItemId, device_rate: u32, speed: f6
             // playhead, interpolating each frame from a forward render.
             return Some((rate, Box::new(reverse_wrap(inner, abs, None))));
         }
-        // WSOLA reads source frames a little before the cursor it is asked for, so the mirror
-        // point is the playhead itself rather than the first frame read.
+        // WSOLA reads source frames a little before the cursor it is asked for, so the mirror is
+        // fixed at the playhead, where `start_audio` also starts the cursor, rather than taken
+        // from the first frame read.
         let playhead = session.playhead().to_units_floor(i64::from(device_rate));
         let mirrored = reverse_wrap(inner, 1.0, Some(playhead));
         return Some((corrected_rate, Box::new(corrected(mirrored, device_rate, corrected_rate))));
@@ -49,9 +51,9 @@ pub(crate) fn mix(session: &Session, seq_id: ItemId, device_rate: u32, speed: f6
 
 /// Wraps a forward mixer so the device hears it playing backward.
 ///
-/// The `fill` closure from `play_ahead` calls this with a *device-frame cursor* that starts at the
-/// current timeline position and increases monotonically (device always consumes frames in order).
-/// We record the cursor on the first call (`start`), unless `mirror` gives it. Device frame `k`
+/// Without `mirror`, the `fill` closure from `play_ahead` calls this with a *device-frame cursor*
+/// that starts at the current timeline position and only moves forward (the device consumes
+/// frames in order), and the cursor of the first call is recorded as `start`. Device frame `k`
 /// after it plays the fractional timeline position
 ///
 ///   start − 1 − k × abs_speed
@@ -62,9 +64,9 @@ pub(crate) fn mix(session: &Session, seq_id: ItemId, device_rate: u32, speed: f6
 /// callbacks. A stateful effect chain can still differ, because where a cache refill starts
 /// depends on the callback that triggered it.
 ///
-/// With `mirror` set, `start` is that frame and stays fixed even when a cursor comes before it
-/// (frames there play the timeline after `start`): at 1× this is a plain time-reversal that a
-/// reader such as WSOLA may address freely.
+/// With `mirror` set, `start` is that timeline frame from the outset and never moves, even for a
+/// cursor before it (which plays the timeline after `start`). At 1× that makes the wrapper a
+/// plain time-reversal that WSOLA's source reader can address with its own cursor.
 ///
 /// **Caching**: the inner `mix` renders `WINDOW` timeline frames per call rather than one output
 /// block's worth, so a run of output blocks is served from one render. Each refill starts earlier
@@ -94,8 +96,8 @@ fn reverse_wrap(
             return;
         }
         let out_frames = buf.len() / ch;
-        // Record the cursor at the moment J is first pressed (= timeline position at that instant).
-        // Reset (and invalidate the cache) if cursor jumps backward, unless the mirror is fixed.
+        // Without a fixed mirror, record the first cursor (the timeline position when J was
+        // pressed), and start again (invalidating the cache) if the cursor ever jumps backward.
         let s = match start {
             Some(s) if cursor >= s || mirror.is_some() => s,
             _ => {
