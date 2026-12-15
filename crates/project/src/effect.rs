@@ -1014,12 +1014,15 @@ pub fn find_effect_by_name(name: &str) -> Option<&'static EffectDef> {
     legacy_id.and_then(find_effect).or_else(|| effect_defs().iter().find(|e| e.id == n || e.name.to_ascii_lowercase() == n))
 }
 
-/// Names a user may still type into the Effects panel search for an effect whose display label
-/// changed (`"Lumetri"` → Color Grading). Search terms only: never display labels, never written
-/// to a project or an interchange file.
+/// Names a user may type into the Effects panel search for an effect whose display label
+/// changed (`"Lumetri"` → Color Grading) or whose current reference name differs from the
+/// FilmCraft label (`"Color Mixer"` → Channel Mix, `"Motion Tile"` → Clone). Search terms
+/// only: never display labels, never written to a project or an interchange file.
 pub fn search_aliases(def: &EffectDef) -> &'static [&'static str] {
     match def.id {
         "lumetri" => &["Lumetri", "Lumetri Color", "Color Grade"],
+        "channel_mix" => &["Color Mixer"],
+        "clone" => &["Motion Tile"],
         _ => &[],
     }
 }
@@ -1123,5 +1126,33 @@ mod tests {
         }
         // and a file naming the old label still imports as the same effect
         assert_eq!(find_effect_by_name(interchange_name(lumetri)).unwrap().id, "lumetri");
+    }
+
+    #[test]
+    fn current_reference_names_are_search_aliases_only() {
+        // #6205: "Color Mixer" finds Channel Mix and "Motion Tile" finds Clone in the Effects
+        // panel, by search terms only — the ids, display labels and interchange names that
+        // saved projects and exports carry do not change.
+        let channel_mix = find_effect("channel_mix").unwrap();
+        assert_eq!(channel_mix.name, "Channel Mix");
+        assert_eq!(interchange_name(channel_mix), "Channel Mix");
+        assert_eq!(search_aliases(channel_mix), &["Color Mixer"]);
+        let clone = find_effect("clone").unwrap();
+        assert_eq!(clone.name, "Clone");
+        assert_eq!(interchange_name(clone), "Clone");
+        assert_eq!(search_aliases(clone), &["Motion Tile"]);
+        // An alias must never be another effect's name or alias, or a search would present
+        // that effect as this one's equivalent.
+        for def in effect_defs() {
+            for alias in search_aliases(def) {
+                let alias = alias.to_ascii_lowercase();
+                for other in effect_defs().iter().filter(|other| other.id != def.id) {
+                    assert_ne!(alias, other.name.to_ascii_lowercase(), "`{alias}` ({}) collides with {}", def.id, other.id);
+                    for other_alias in search_aliases(other) {
+                        assert_ne!(alias, other_alias.to_ascii_lowercase(), "`{alias}` ({}) collides with an alias of {}", def.id, other.id);
+                    }
+                }
+            }
+        }
     }
 }
