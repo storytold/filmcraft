@@ -74,6 +74,20 @@ fn clear_close_sequence_also_clears_file_close() {
 }
 
 #[test]
+fn the_edit_point_keys_are_bound_in_the_timeline_panel_as_well_as_application_wide() {
+    // #6310: a focused Timeline ruler leaves a move key to a command bound in a scope around it, and to no
+    // application-wide one, so Go to Next/Previous Edit Point also need Up and Down in the Timeline scope.
+    let s = Session::default();
+    for (command, keys) in [("playhead.nextEdit", "Down"), ("playhead.prevEdit", "Up")] {
+        let bound = s.shortcuts.for_command(command);
+        assert!(bound.contains(&(norm(keys), None)), "{command} lost its application-wide {keys}: {bound:?}");
+        assert!(bound.contains(&(norm(keys), Some("Timeline".into()))), "{command} has no Timeline-scoped {keys}: {bound:?}");
+        assert_eq!(runs(&s.shortcuts, keys, None, Platform::current()).as_deref(), Some(command));
+        assert_eq!(runs(&s.shortcuts, keys, Some("Timeline"), Platform::current()).as_deref(), Some(command));
+    }
+}
+
+#[test]
 fn clear_new_bin_frees_cmd_b_in_the_project_panel_too() {
     // #1333: New Bin has Cmd+B application-wide and again in the Project panel. The editor's Clear
     // sends panel Application, so only the first went; the Project panel kept Cmd+B.
