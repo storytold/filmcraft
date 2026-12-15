@@ -444,7 +444,7 @@ pub(super) fn activate_commands(id: ItemId, kind: &ItemKind) -> Vec<(String, Val
 // ------------------------------------------------------------------------------------ menus
 
 /// A row running `command` with `params`, keyed `key`.
-fn row(command: &str, params: Value, label: &str, key: String) -> Node {
+pub(super) fn row(command: &str, params: Value, label: &str, key: String) -> Node {
     Node::from(Item::new(CommandRef::with_params(command, params), I18N.t(lang(), label).to_string()).key(key))
 }
 

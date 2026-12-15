@@ -42,6 +42,9 @@ pub type PeakKey = (ItemId, usize);
 /// Session state of the Timeline.
 #[derive(Default)]
 pub struct TlState {
+    /// Retain only the last sequence's render spans, without keeping the project alive.
+    bar_project: std::sync::Weak<filmcraft_project::Project>,
+    bar: craft_preview_policy::snapshot::Snapshot<(ItemId, u64), filmcraft_engine::previews::BarSpan>,
     /// The active sequence's clip metadata and lazily sampled volume lines.
     clip_index: std::cell::RefCell<Option<std::sync::Arc<model::ClipIndex>>>,
     /// The cached waveform peaks.
@@ -72,6 +75,7 @@ impl TlState {
     /// Forget cached waveform peaks, duplicate markers and wanted thumbnails: they are keyed by item id, and ids repeat
     /// across projects (opening another project would otherwise show the old project's).
     pub fn reset_media_caches(&mut self) {
+        self.bar.clear();
         *self.clip_index.get_mut() = None;
         self.peaks.clear();
         self.duplicates.clear();
@@ -219,9 +223,20 @@ fn work_area_tip(seq: &Sequence) -> String {
 /// The render bar under the ruler: the engine's render state of each stretch of `seq` (or the one a control hold
 /// set), green for a rendered preview, yellow for one that should play in real time and red for one that needs
 /// rendering. A stretch that plays natively draws nothing.
-fn render_bar(app: &FilmcraftApp, seq: ItemId) -> Vec<RenderSpan> {
+fn render_bar(app: &mut FilmcraftApp, seq: ItemId) -> Vec<RenderSpan> {
     use filmcraft_engine::previews::BarState;
-    let bar = app.holds.render_bar.clone().unwrap_or_else(|| app.session.previews.bar(&app.session.project, seq));
+    let project = &app.session.project;
+    let owner = std::sync::Arc::downgrade(project);
+    if !app.tl.bar_project.ptr_eq(&owner) {
+        app.tl.bar.clear();
+        app.tl.bar_project = owner;
+    }
+    let previews = &app.session.previews;
+    let revision = previews.generation.load(std::sync::atomic::Ordering::Acquire);
+    let bar = match &app.holds.render_bar {
+        Some(held) => std::sync::Arc::from(held.as_slice()),
+        None => app.tl.bar.read((seq, revision), || previews.bar(project, seq)),
+    };
     bar.iter()
         .filter_map(|span| {
             let (state, tooltip) = match span.state {
@@ -253,6 +268,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     refit_after_first_clip(&mut app.ui.timeline, seq.duration().seconds() <= 0.0);
     let tip = app.tl.preview.tip();
     let palette = label_palette(app);
+    let render_bar = render_bar(app, seq_id);
     let storage = model::Storage::new(app, seq);
     let (output, (view, v_scroll, a_scroll)) = {
         let shared: &FilmcraftApp = app;
@@ -269,7 +285,6 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
         let mut split = UiSplitMarks::default();
         (split.video_in, split.video_out) = (seq.split.video_in, seq.split.video_out);
         (split.audio_in, split.audio_out) = (seq.split.audio_in, seq.split.audio_out);
-        let render_bar = render_bar(shared, seq_id);
         let nest_on = !shared.session.state.sequences_as_clips;
         // A sequence with no saved view is fitted when it is first shown.
         let fit = tv.fit_requested;
@@ -350,5 +365,8 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
         app.ui.status = craft::ui::runtime::env::Env::of(ui).words::<craft::timeline::ui::TimecodeWords>().message(error);
     }
     edits::apply(app, &ctx, output.edits);
+    if let Some(time) = output.toolbar.as_ref().and_then(|toolbar| menus::time_field(ui, response.rect, toolbar)) {
+        super::time_display::menu(app, ui, &time, "timeline.timecode");
+    }
     menus::show(app, ui, &response);
 }

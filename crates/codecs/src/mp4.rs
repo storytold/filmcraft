@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 
 use filmcraft_color::ColorInfo;
 use filmcraft_frame::{AudioBuffer, Region, VideoFrame};
-use filmcraft_isobmff::{ByteSource, CleanAperture, CodecConfig, Mp4File, Sample, TrackKind};
+use filmcraft_isobmff::{ByteSource, CleanAperture, CodecConfig, Mp4File, SONY_RTMD_TIMECODE_PREFIX_LEN, Sample, TrackKind, parse_sony_rtmd_timecode};
 use filmcraft_media::{AudioStreamInfo, FrameRequest, MediaError, MediaInfo, MediaKind, MediaSource, SharedSource, VideoStreamInfo};
 use filmcraft_time::{FrameRate, Tick};
 
@@ -212,33 +212,6 @@ fn clean_aperture(c: CleanAperture, (w, h): (u32, u32)) -> Option<Region> {
     (!r.is_full(w as usize, h as usize)).then_some(r)
 }
 
-/// First bytes of a Sony `rtmd` sample needed for the start-timecode block (`frames` is last).
-const RTMD_HEADER_LEN: usize = 0x12;
-
-/// Sony XAVC `rtmd` (real-time metadata) start timecode fields, read from the first sample: hours,
-/// minutes, seconds, a drop-frame flag and frames. Sony stores them as raw decimal bytes in the
-/// sample's fixed header. The layout is proprietary and undocumented, so it is reproduced here from
-/// real footage; it is the same block ffmpeg reports as the `timecode` tag of an `rtmd` stream.
-///
-/// Fields outside SMPTE bounds — including the labels drop-frame counting skips — are rejected
-/// (no fabricated start time from damaged metadata).
-fn rtmd_fields(sample: &[u8], rate: FrameRate) -> Option<(i64, i64, i64, i64, bool)> {
-    let f = sample.get(0x0d..0x12)?;
-    let (h, m, s) = (f[0] as i64, f[1] as i64, f[2] as i64);
-    let frames = f[4] as i64;
-    let drop = f[3] != 0;
-    let base = rate.timecode_base();
-    if h > 23 || m > 59 || s > 59 || frames >= base {
-        return None;
-    }
-    // Drop-frame counting skips the first `base / 15` frame labels of every minute except each
-    // tenth minute, so those labels never occur in valid footage (SMPTE ST 12-1).
-    if drop && rate.supports_drop_frame() && s == 0 && m % 10 != 0 && frames < base / 15 {
-        return None;
-    }
-    Some((h, m, s, frames, drop))
-}
-
 /// Start timecode from a Sony `rtmd` track as a frame count at `rate` (issue #460), and whether it
 /// counts drop-frame, used when the file has no `tmcd` track. `None` if there is no `rtmd` track or
 /// it has no usable first sample.
@@ -246,13 +219,15 @@ fn rtmd_fields(sample: &[u8], rate: FrameRate) -> Option<(i64, i64, i64, i64, bo
 fn rtmd_start_timecode(file: &Mp4File, bytes: &crate::Src, rate: FrameRate) -> Option<(i64, bool)> {
     let t = file.tracks.iter().find(|t| t.entries.first().is_some_and(|e| e.format.0 == *b"rtmd"))?;
     let s = t.samples.first()?;
-    if s.size < RTMD_HEADER_LEN as u32 {
+    if s.size < SONY_RTMD_TIMECODE_PREFIX_LEN as u32 {
         return None;
     }
-    let mut buf = [0u8; RTMD_HEADER_LEN];
+    let mut buf = [0u8; SONY_RTMD_TIMECODE_PREFIX_LEN];
     bytes.read_at(s.offset, &mut buf).ok()?;
-    let (h, m, s, f, drop) = rtmd_fields(&buf, rate)?;
-    Some((filmcraft_time::fields_to_frames(h, m, s, f, rate, drop), drop))
+    let base = u32::try_from(rate.timecode_base()).unwrap_or(u32::MAX);
+    let tc = parse_sony_rtmd_timecode(&buf, base, rate.supports_drop_frame())?;
+    let frames = filmcraft_time::fields_to_frames(tc.hours.into(), tc.minutes.into(), tc.seconds.into(), tc.frames.into(), rate, tc.drop_frame);
+    Some((frames, tc.drop_frame))
 }
 
 impl Mp4Source {
@@ -287,12 +262,12 @@ impl Mp4Source {
         let rotation = vtrack.and_then(|i| file.tracks[i].display_rotation()).unwrap_or(0);
         // the clean aperture ('clap') cut from every frame, before the rotation
         let mut aperture = None;
-        let video = vtrack.and_then(|i| -> Option<crate::Result<VideoStreamInfo>> {
+        let video = vtrack.map(|i| -> crate::Result<Option<VideoStreamInfo>> {
             let t = &file.tracks[i];
             // The description the track's samples name for their decoder, not the first in the
             // file: a track can carry a description its samples never use, and the first entry
             // can belong to samples that are never decoded (`playable` gives a non-empty list).
-            let entry = t.decoded_entry()?;
+            let Some(entry) = t.decoded_entry() else { return Ok(None) };
             let vp = entry.video.clone().unwrap_or_default();
             let (w, h) = (if vp.width > 0 { vp.width as u32 } else { t.width }, if vp.height > 0 { vp.height as u32 } else { t.height });
             // H.264 and HEVC say their own output size (frame cropping / conformance window), which
@@ -307,16 +282,13 @@ impl Mp4Source {
             let rate = nominal_rate(t.timescale, &t.samples).unwrap_or_default();
             let (assumed, explicit);
             // `playable` gives a track with a first sample; a damaged table (see `samples_held`)
-            // can still run it past the file, which reads empty and so states no colour
+            // can still run it past the file, which reads empty and so states nothing
             let first_sample_size = u64::from(t.samples[0].size);
             let first_sample = || {
                 let s0 = &t.samples[0];
                 filmcraft_media::reader::read_range(&*bytes.0, s0.offset, s0.size as usize)
             };
-            (color, assumed, explicit) = match crate::stream_color::from_track(entry, w, h, first_sample_size, first_sample) {
-                Ok(c) => c,
-                Err(e) => return Some(Err(e)),
-            };
+            (color, assumed, explicit) = crate::stream_color::from_track(entry, w, h, first_sample_size, first_sample)?;
             if explicit {
                 explicit_color = Some(color);
             }
@@ -368,11 +340,14 @@ impl Mp4Source {
                 (info.width, info.height) = (info.height, info.width);
                 info.par = (info.par.1, info.par.0);
             }
+            // A first frame over the size limit isn't read, as for its colour: a size that big in a
+            // table is damage, not a picture (see MAX_SAMPLE_BYTES), and the entry's defaults stay.
+            // One within it is small enough for the web reader to hold whole, so waiting while it is
+            // fetched ends.
+            let first_frame = || if first_sample_size > crate::MAX_SAMPLE_BYTES { Ok(None) } else { crate::unless_fetching(first_sample()) };
             if matches!(entry.codec, CodecConfig::Dnx { .. }) {
                 // the sample entry doesn't say which VC-3 compression ID it is: read the first frame header
-                let s0 = &t.samples[0];
-                if let Some(h) = filmcraft_media::reader::read_range(&*bytes.0, s0.offset, s0.size as usize).ok().and_then(|d| craft_video::dnx::probe(&d).ok())
-                {
+                if let Some(h) = first_frame()?.and_then(|d| craft_video::dnx::probe(&d).ok()) {
                     info.codec = craft_video::dnx::cid_name(h.cid);
                     let sub = match h.chroma {
                         craft_video::dnx::ChromaFormat::Yuv420 => "YUV 4:2:0",
@@ -385,10 +360,7 @@ impl Mp4Source {
             }
             if matches!(entry.codec, CodecConfig::ProRes { .. }) {
                 // a 4444 fourcc doesn't mean the frames carry alpha (alpha_channel_type does): read the first frame header
-                let s0 = &t.samples[0];
-                if let Some(h) =
-                    filmcraft_media::reader::read_range(&*bytes.0, s0.offset, s0.size as usize).ok().and_then(|d| craft_video::prores::probe(&d).ok())
-                {
+                if let Some(h) = first_frame()?.and_then(|d| craft_video::prores::probe(&d).ok()) {
                     info.has_alpha = h.alpha != craft_video::prores::AlphaType::None;
                     let sub = match h.chroma {
                         craft_video::prores::ChromaFormat::Yuv422 => "4:2:2 10-bit",
@@ -397,9 +369,9 @@ impl Mp4Source {
                     info.pixel_format = format!("{} {sub}", if info.has_alpha { "YUVA" } else { "YUV" });
                 }
             }
-            Some(Ok(info))
+            Ok(Some(info))
         });
-        let video = video.transpose()?;
+        let video = video.transpose()?.flatten();
         // one entry per playable audio track (`playable` guarantees a sample description); a track
         // that somehow has none is dropped so `audio_streams` and `audios` stay index-aligned
         let (atracks, audio_streams): (Vec<usize>, Vec<AudioStreamInfo>) =
@@ -707,6 +679,17 @@ impl MediaSource for Mp4Source {
     }
 }
 
+/// Most bytes read from an AC-3 or E-AC-3 track's first packet to find its layout: one syncframe
+/// at its largest (E-AC-3: 2048 16-bit words), whose header is all the probe parses.
+const MAX_AC3_SYNCFRAME: usize = 4096;
+
+/// The first `max` bytes of sample `s`: all of it when it is shorter, and no more than the file
+/// holds. For the probes at open, which parse only the start of a sample: a damaged `stsz` can give
+/// a sample up to 4 GiB, so each probe bounds the read by what it parses.
+fn sample_head(bytes: &crate::Src, s: &Sample, max: usize) -> std::io::Result<Vec<u8>> {
+    filmcraft_media::reader::read_range(&*bytes.0, s.offset, (s.size as usize).min(max))
+}
+
 /// Channel layout and sample rate metadata for AC-3 / E-AC-3 in ISO-BMFF. The sample-entry channel
 /// count is required to be two, but the real layout is in `dac3` / `dec3` (ETSI TS 102 366 Annex F).
 /// Without a usable descriptor, a primary syncframe header is a safe fallback.
@@ -719,7 +702,7 @@ fn ac3_stream_info(t: &filmcraft_isobmff::Track, bytes: &crate::Src) -> Option<(
     } {
         return Some((rate, channels));
     }
-    let data = t.samples.first().and_then(|s| filmcraft_media::reader::read_range(&*bytes.0, s.offset, s.size as usize).ok());
+    let data = t.samples.first().and_then(|s| sample_head(bytes, s, MAX_AC3_SYNCFRAME).ok());
     let h = craft_audio::ac3::parse_header(data.as_deref()?).ok()?;
     // A dependent E-AC-3 substream doesn't describe the full program; report only if the first
     // packet is the primary independent substream.
@@ -741,11 +724,7 @@ fn audio_stream_info(t: &filmcraft_isobmff::Track, bytes: &crate::Src) -> Option
             {
                 // HE-AAC plays at twice the core rate the AudioSpecificConfig starts with
                 // an AAC access unit is at most 6144 bits per channel: a hostile `stsz` can't make us read more
-                let units = t
-                    .samples
-                    .iter()
-                    .take(8)
-                    .filter_map(|x| filmcraft_media::reader::read_range(&*bytes.0, x.offset, (x.size as usize).min(MAX_AAC_PROBE_UNIT)).ok());
+                let units = t.samples.iter().take(8).filter_map(|x| sample_head(bytes, x, MAX_AAC_PROBE_UNIT).ok());
                 let units: Vec<Vec<u8>> = units.collect();
                 match crate::audio::aac_output_rate(&a.asc, units.iter().map(Vec::as_slice)) {
                     Some(r) => r,
@@ -777,7 +756,7 @@ fn audio_stream_info(t: &filmcraft_isobmff::Track, bytes: &crate::Src) -> Option
     let codec = match &entry.codec {
         // these entries name no layer (ffmpeg stores MP2 as `mp4a` + 0x6B): the first frame does
         CodecConfig::Mp3 => {
-            let head = t.samples.first().and_then(|s| filmcraft_media::reader::read_range(&*bytes.0, s.offset, (s.size as usize).min(4)).ok());
+            let head = t.samples.first().and_then(|s| sample_head(bytes, s, 4).ok());
             match head.as_deref().and_then(crate::audio::mpeg_audio_layer) {
                 Some(1 | 2) => "MPEG Audio".into(),
                 _ => codec_label(&entry.codec),

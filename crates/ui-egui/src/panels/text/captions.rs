@@ -8,8 +8,7 @@ use craft::font_manager::picker::FontPicker;
 use craft::timeline::{TimeFormat, ui::TimecodeField};
 use craft::ui::bars::{Bar, BarItem, BarItems, BarKind};
 use craft::ui::contract::{Bind, CollectionEvent, Entry, Pad, Props as _, Show as _, ShowCollection as _, ShowContainer as _};
-use craft::ui::display::Text;
-use craft::ui::layout_components::Stack;
+use craft::ui::layout_components::{Row, Stack};
 use craft::ui::list::{LeadAlign, LeadColumn, List, ListRow, RowEvent};
 use craft::ui::pickers::Select;
 use craft::ui::style::SurfaceKind;
@@ -409,9 +408,12 @@ fn style_strip(ui: &mut egui::Ui, tr: &filmcraft_project::CaptionTrack, menu: &S
             Entry::new(CaptionAlign::Center, tl!("C")).description(tl!("Align center")).full_key("text.captions.style.align.center"),
             Entry::new(CaptionAlign::Right, tl!("R")).description(tl!("Align right")).full_key("text.captions.style.align.right"),
         ];
-        Text::new(tl!("Align")).show(ui);
-        let align = craft::ui::choice::Segmented::new(tl!("Align"), Bind::given(st.align), &aligns).show(ui);
-        for event in &align.events {
+        // Each caption is its buttons' field, so the bar wraps the two as one member: a caption never ends a line
+        // whose next line starts with its buttons. No output when the bar has not shown the field this frame.
+        let align = craft::ui::form::Field::new(tl!("Align"))
+            .show(ui, |ui, _| craft::ui::choice::Segmented::new(tl!("Align"), Bind::given(st.align), &aligns).show(ui))
+            .inner;
+        for event in align.iter().flat_map(|out| &out.events) {
             if let EditEvent::Commit { after, .. } | EditEvent::Set { after, .. } = event {
                 let name = match after {
                     CaptionAlign::Left => "left",
@@ -426,9 +428,10 @@ fn style_strip(ui: &mut egui::Ui, tr: &filmcraft_project::CaptionTrack, menu: &S
             Entry::new(CaptionAnchor::Middle, tl!("M")).description(tl!("Position: middle")).full_key("text.captions.style.anchor.middle"),
             Entry::new(CaptionAnchor::Bottom, tl!("B")).description(tl!("Position: bottom")).full_key("text.captions.style.anchor.bottom"),
         ];
-        Text::new(tl!("Position")).show(ui);
-        let anchor = craft::ui::choice::Segmented::new(tl!("Position"), Bind::given(st.anchor), &anchors).show(ui);
-        for event in &anchor.events {
+        let anchor = craft::ui::form::Field::new(tl!("Position"))
+            .show(ui, |ui, _| craft::ui::choice::Segmented::new(tl!("Position"), Bind::given(st.anchor), &anchors).show(ui))
+            .inner;
+        for event in anchor.iter().flat_map(|out| &out.events) {
             if let EditEvent::Commit { after, .. } | EditEvent::Set { after, .. } = event {
                 let name = match after {
                     CaptionAnchor::Top => "top",
@@ -477,16 +480,21 @@ fn outline_controls(ui: &mut egui::Ui, tr: &filmcraft_project::CaptionTrack, act
     let [r, g, b, a] = st.outline_color;
     let channel = |v: u8| f32::from(v) / 255.0;
     let color = craft::theme::Srgba::new(channel(r), channel(g), channel(b), channel(a));
-    // The popover has no enabled prop of its own: the scope greys it out while there is no outline.
-    let picked = ui
-        .add_enabled_ui(enabled, |ui| {
-            craft::color_ui::ui::ColorPopover::new(tl!("Outline Color"), Bind::given(craft::color_ui::ui::PickedColor::rgb(color)))
-                .automation_key("text.captions.style.outlineColor")
-                .picker(|picker| picker.alpha(true).automation_key("text.captions.style.outlineColor.picker"))
-                .show(ui)
+    // The popover has no enabled prop of its own: the scope greys it out while there is no outline. An egui scope
+    // opens where the cursor is, which a wrapping bar does not measure, so a row holds it: the bar moves the row to
+    // a new line when the swatch does not fit the rest of this one. No output when the bar has not shown it.
+    let picked = Row::new()
+        .show(ui, |ui, _| {
+            ui.add_enabled_ui(enabled, |ui| {
+                craft::color_ui::ui::ColorPopover::new(tl!("Outline Color"), Bind::given(craft::color_ui::ui::PickedColor::rgb(color)))
+                    .automation_key("text.captions.style.outlineColor")
+                    .picker(|picker| picker.alpha(true).automation_key("text.captions.style.outlineColor.picker"))
+                    .show(ui)
+            })
+            .inner
         })
         .inner;
-    for event in &picked.events {
+    for event in picked.iter().flat_map(|out| &out.events) {
         if let EditEvent::Commit { after, .. } | EditEvent::Set { after, .. } = event {
             actions.push(("captions.setStyle".into(), json!({"track": track, "outlineColor": after.color.to_rgba().0})));
         }

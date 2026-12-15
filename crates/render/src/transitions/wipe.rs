@@ -233,7 +233,7 @@ pub(super) fn apply(id: &str, t: &Tx) -> Option<Image> {
             })
         }
         "stretch_wipe" => {
-            let (dx, dy) = t.dir();
+            let (dx, dy) = if t.choice("direction") == filmcraft_project::vtransition::STRETCH_CUSTOM { angle_dir(t.num("angle")) } else { t.dir() };
             let s_len = t.px("stretch").max(1.0);
             let (lo, hi) = field_range(w, h, &|x: f32, y: f32| x * dx + y * dy);
             let e = lo - s_len + t.p * (hi - lo + 2.0 * s_len);
