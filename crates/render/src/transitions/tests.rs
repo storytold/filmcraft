@@ -90,6 +90,59 @@ fn camera_dissolve_can_move_without_retiming_either_shot() {
 }
 
 #[test]
+fn tv_power_retrace_range_holds_a_look_not_the_source_frame() {
+    let (a, b) = (frame_a(), frame_b());
+    let mut e = transitions().find(|d| d.id == "tv_power").unwrap().instance();
+    let quarter = apply(&e, &a, &b, 0.25);
+    let late = apply(&e, &a, &b, 0.75);
+    assert_eq!(apply(&e, &a, &b, 0.0).px, a.px);
+    assert_eq!(apply(&e, &a, &b, 1.0).px, b.px);
+    assert!(quarter.get(W / 4, H / 2)[0] < 0.1, "the wide bar has already collapsed");
+    assert!(late.get(1, 1)[0] > 0.5, "pale surround");
+    assert!(late.get(W / 2, H / 2)[2] > late.get(W / 2, H / 2)[1]);
+    e.param_mut("range_start").unwrap().value = ParamValue::Float(25.0);
+    e.param_mut("range_end").unwrap().value = ParamValue::Float(75.0);
+    assert_eq!(apply(&e, &a, &b, 0.0).px, quarter.px);
+    assert_eq!(apply(&e, &a, &b, 1.0).px, late.px);
+    e.param_mut("range_start").unwrap().value = ParamValue::Float(75.0);
+    for p in [0.0, 0.45, 1.0] {
+        assert_eq!(apply(&e, &a, &b, p).px, late.px);
+        assert!(mean_abs(&apply(&e, &a, &a, p), &late) > 0.005);
+    }
+}
+
+#[test]
+fn tv_power_lights_and_saved_bar_are_independent() {
+    let (a, b) = (frame_a(), frame_b());
+    let mut e = transitions().find(|d| d.id == "tv_power").unwrap().instance();
+    let default = apply(&e, &a, &b, 0.25);
+    let dot = apply(&e, &a, &b, 0.5);
+    assert!(dot.get(W / 2, H / 2)[2] > 0.1);
+    assert_eq!(dot.get(W / 4, H / 2), [0., 0., 0., 1.]);
+    for (name, at) in [("burn_color", 0.25), ("ghost_color", 0.25), ("retrace_color", 0.25), ("footage_color", 0.75)] {
+        let mut edited = e.clone();
+        edited.param_mut(name).unwrap().value = ParamValue::Color([0., 1., 0., 1.]);
+        assert!(mean_abs(&apply(&e, &a, &b, at), &apply(&edited, &a, &b, at)) > 1e-6, "{name}");
+    }
+    for name in ["burn", "feedback", "rgb_circle"] {
+        let mut solo = e.clone();
+        solo.param_mut(name).unwrap().value = ParamValue::Float(0.0);
+        assert!(mean_abs(&default, &apply(&solo, &a, &b, 0.25)) > 1e-6, "{name}");
+        e.param_mut(name).unwrap().value = ParamValue::Float(0.0);
+    }
+    let cut = apply(&e, &a, &b, 0.5);
+    assert_eq!(cut, Image::filled(W, H, [0., 0., 0., 1.]));
+    assert!(mean_abs(&apply(&e, &a, &b, 0.75), &cut) > 0.1);
+    e.param_mut("style").unwrap().value = ParamValue::Choice(0);
+    e.param_mut("line").unwrap().value = ParamValue::Float(0.0);
+    let bar = apply(&e, &a, &b, 0.25);
+    assert!(bar.get(W / 4, H / 2)[0] > 0.1);
+    e.params.retain(|k, _| matches!(k.as_str(), "line" | "glow_color"));
+    e.param_mut("line").unwrap().value = ParamValue::Float(1.0);
+    assert_eq!(apply(&e, &a, &b, 0.25).px, bar.px);
+}
+
+#[test]
 fn flicker_holds_whole_frames_relative_to_the_start() {
     let mut tr = timed_flicker(filmcraft_project::find_effect("flicker").unwrap().instance());
     let frame = Tick(10);
@@ -570,6 +623,9 @@ fn every_parameter_changes_the_picture() {
                 if pd.id == "tint" {
                     base.param_mut("colorize").unwrap().value = ParamValue::Float(100.);
                 }
+            }
+            if d.id == "tv_power" && matches!(pd.id, "glow_color" | "line") {
+                base.param_mut("style").unwrap().value = ParamValue::Choice(0);
             }
             let base = base;
             let mut e = base.clone();

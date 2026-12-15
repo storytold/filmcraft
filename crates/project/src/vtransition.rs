@@ -250,7 +250,26 @@ pub(crate) fn video_transition_defs() -> Vec<EffectDef> {
             m,
             vec![num("amount", "Amount", 60.0, 500.0, "px"), num("scale", "Scale", 200.0, 2000.0, "px"), seed()],
         ),
-        tr("tv_power", "TV Power", GRUNGE, m, vec![colour("glow_color", "Glow Color", [0.85, 0.95, 1.0, 1.0]), num("line", "Line Thickness", 4.0, 50.0, "px")]),
+        tr(
+            "tv_power",
+            "TV Power",
+            GRUNGE,
+            m,
+            vec![
+                ch("style", "Style", &["Bar and Dot", "Retrace"], 1),
+                range("range_start", "Start", 0.0, 0.0, 100.0, "%"),
+                range("range_end", "End", 100.0, 0.0, 100.0, "%"),
+                range("burn", "Burn Intensity", 100.0, 0.0, 100.0, ""),
+                range("feedback", "Feedback Intensity", 100.0, 0.0, 100.0, ""),
+                range("rgb_circle", "RGB Circle Intensity", 50.0, 0.0, 100.0, ""),
+                colour("ghost_color", "Ghost Block Color", [1.0, 122.0 / 255.0, 166.0 / 255.0, 1.0]),
+                colour("retrace_color", "Retrace Color", [204.0 / 255.0, 148.0 / 255.0, 111.0 / 255.0, 1.0]),
+                colour("burn_color", "Burn Color", [179.0 / 255.0, 179.0 / 255.0, 1.0, 1.0]),
+                colour("footage_color", "Colorize Footage", [179.0 / 255.0, 97.0 / 255.0, 188.0 / 255.0, 1.0]),
+                colour("glow_color", "Glow Color", [0.85, 0.95, 1.0, 1.0]),
+                num("line", "Line Thickness", 4.0, 50.0, "px"),
+            ],
+        ),
         // Earlier projects used a fixed 40% desaturation at full Amount.
         tr("vhs_damage", "VHS Damage", GRUNGE, m, vec![amount(60.0), seed(), num("desaturation", "Desaturation", 40.0, 100.0, "%")]),
         // ---- Immersive Video (flat equirectangular approximations; see the render crate) ----

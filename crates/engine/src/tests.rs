@@ -1006,6 +1006,34 @@ fn flicker_holds_whole_frames_and_blends_independently() {
 }
 
 #[test]
+fn tv_power_timing_is_one_undoable_edit_even_when_the_handles_cross() {
+    let mut s = demo();
+    let cut = s.active_sequence().unwrap().video_tracks[0].items[2].start;
+    s.execute("playhead.set", json!({"time":cut.0})).unwrap();
+    let id = s.execute("sequence.applyVideoTransition", json!({"effect":"tv_power","frames":30})).unwrap()["transition"].as_u64().unwrap();
+    let read = |s: &Session| s.active_sequence().unwrap().video_tracks[0].transitions.iter().find(|t| t.id.0 == id).unwrap().clone();
+    let span = |s: &Session| ["range_start", "range_end"].map(|id| read(s).effect.f64_at(id, Tick::ZERO));
+    let edit = |s: &mut Session, params| {
+        s.execute("sequence.setTransition", json!({"transition":id,"params":params})).unwrap();
+    };
+    let initial = read(&s);
+    assert_eq!(span(&s), [0.0, 100.0]);
+    edit(&mut s, json!({"range_start":75,"range_end":75}));
+    edit(&mut s, json!({"range_end":25}));
+    assert_eq!(span(&s), [25.0, 25.0]);
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(span(&s), [75.0, 75.0]);
+    s.execute("edit.redo", json!({})).unwrap();
+    assert_eq!(span(&s), [25.0, 25.0]);
+    edit(&mut s, json!({"range_start":75}));
+    assert_eq!(span(&s), [75.0, 75.0]);
+    edit(&mut s, json!({"range_start":0}));
+    assert_eq!(span(&s), [0.0, 75.0]);
+    s.execute("sequence.setTransition", json!({"transition":id,"reset":true})).unwrap();
+    assert_eq!(read(&s), initial);
+}
+
+#[test]
 fn legacy_transition_edges_reset_and_undo_without_changing_the_cut() {
     for (kind, direction) in [("clock_wipe_legacy", "Top Left"), ("push_legacy", "From East")] {
         let mut s = demo();

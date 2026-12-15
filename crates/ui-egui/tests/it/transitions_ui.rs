@@ -709,3 +709,38 @@ fn radial_style_preserves_corner_and_resets_center_and_roundness_independently()
     assert_eq!(params["roundness"], json!({"Float":17.0}));
     assert_eq!(params["angle"], json!({"Float":47.0}));
 }
+
+#[test]
+fn tv_power_keeps_bar_controls_for_old_edits_and_resets_each_range_handle() {
+    use filmcraft_engine::project::{EffectKind, vtransition::find_transition};
+    let mut session = demo_session();
+    let seq = std::sync::Arc::make_mut(&mut session.project).sequence_mut(session.state.active_sequence.unwrap()).unwrap();
+    let tr = seq.video_tracks.iter_mut().flat_map(|t| &mut t.transitions).find(|t| t.from.is_some() && t.to.is_some()).unwrap();
+    let id = tr.id.0;
+    tr.effect = find_transition("tv_power", EffectKind::VideoTransition).unwrap().instance();
+    tr.effect.params.retain(|k, _| matches!(k.as_str(), "glow_color" | "line"));
+    let mut d = Driver::with_session(session);
+    let tid = format!("timeline.transition.{id}");
+    d.click(&tid);
+    let line = "effectControls.transition.param.line";
+    let start = "effectControls.transition.param.range_start";
+    assert!(d.find(line).is_some());
+    assert!(d.find(start).is_none());
+    d.click("effectControls.transition.param.style");
+    d.click("effectControls.transition.param.style.option.1");
+    assert!(d.find(line).is_none());
+    d.exec("sequence.setTransition", json!({"transition":id,"params":{"range_start":75,"range_end":75}}));
+    d.frames(3);
+    d.click("effectControls.transition.param.range_start.reset");
+    let span = |d: &mut Driver| {
+        let x = d.transition(id).unwrap();
+        ["range_start", "range_end"].map(|k| x["params"][k]["Float"].as_f64().unwrap())
+    };
+    assert_eq!(span(&mut d), [0.0, 75.0]);
+    d.exec("edit.undo", json!({}));
+    assert_eq!(span(&mut d), [75.0, 75.0]);
+    d.ok("ui.click", json!({"id":tid,"button":"right"}));
+    d.frames(4);
+    d.click("timeline.transitionSettings.param.range_end.reset");
+    assert_eq!(span(&mut d), [75.0, 100.0]);
+}
