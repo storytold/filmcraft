@@ -237,17 +237,35 @@ fn set_transition_duration_and_alignment_menu() {
     assert_eq!(d.transition(c.id).unwrap()["reverse"], json!(true));
 }
 
+fn transition_without_param(name: &str, missing: &str) -> (Driver, u64) {
+    use filmcraft_engine::project::{EffectKind, vtransition::find_transition};
+    let mut session = demo_session();
+    let seq = std::sync::Arc::make_mut(&mut session.project).sequence_mut(session.state.active_sequence.unwrap()).unwrap();
+    let tr = seq.video_tracks.iter_mut().flat_map(|t| &mut t.transitions).find(|t| t.from.is_some() && t.to.is_some()).unwrap();
+    let id = tr.id.0;
+    tr.effect = find_transition(name, EffectKind::VideoTransition).unwrap().instance();
+    tr.effect.params.remove(missing);
+    (Driver::with_session(session), id)
+}
+
+#[test]
+fn chroma_duration_resets_without_resetting_the_light() {
+    let (mut d, id) = transition_without_param("Chroma Leak", "dissolve_duration");
+    d.exec("sequence.setTransition", json!({"transition":id,"params":{"amount":14,"seed":33,"dissolve_duration":100}}));
+    d.click(&format!("timeline.transition.{id}"));
+    d.click("effectControls.transition.param.dissolve_duration.reset");
+    let tr = d.transition(id).unwrap();
+    assert_eq!(tr["params"]["dissolve_duration"], json!({"Float":40.0}));
+    assert_eq!(tr["params"]["amount"], json!({"Float":14.0}));
+    assert_eq!(tr["params"]["seed"], json!({"Float":33.0}));
+    d.exec("edit.undo", json!({}));
+    assert_eq!(d.transition(id).unwrap()["params"]["dissolve_duration"], json!({"Float":100.0}));
+}
+
 #[test]
 fn old_blur_transitions_show_zero_exposure_until_reset_in_either_editor() {
-    use filmcraft_engine::project::{EffectKind, vtransition::find_transition};
     for (name, motion, panel) in [("Cross Zoom", "strength", "effectControls.transition"), ("Directional Blur", "blur", "timeline.transitionSettings")] {
-        let mut session = demo_session();
-        let seq = std::sync::Arc::make_mut(&mut session.project).sequence_mut(session.state.active_sequence.unwrap()).unwrap();
-        let tr = seq.video_tracks.iter_mut().flat_map(|t| &mut t.transitions).find(|t| t.from.is_some() && t.to.is_some()).unwrap();
-        let id = tr.id.0;
-        tr.effect = find_transition(name, EffectKind::VideoTransition).unwrap().instance();
-        tr.effect.params.remove("exposure");
-        let mut d = Driver::with_session(session);
+        let (mut d, id) = transition_without_param(name, "exposure");
         d.exec("sequence.setTransition", json!({"transition":id,"params":{(motion):0}}));
         let tid = format!("timeline.transition.{id}");
         d.click(&tid);

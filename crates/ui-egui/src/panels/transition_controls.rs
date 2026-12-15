@@ -217,7 +217,9 @@ fn fields(app: &mut FilmcraftApp, ui: &mut egui::Ui, id: TransitionId, key: &'st
             let mut field = Field::new(label.to_string());
             if matches!(
                 (x.effect.effect.as_str(), pd.id),
-                ("flicker", "hold_frames" | "blend") | ("cross_zoom" | "directional_blur_transition", "exposure")
+                ("flicker", "hold_frames" | "blend")
+                    | ("cross_zoom" | "directional_blur_transition", "exposure")
+                    | ("burn_chroma" | "chroma_leak", "dissolve_duration")
             ) {
                 field = field.trailing(|ui, _| {
                     let name = format!("{} {label}", tl!("Reset"));
