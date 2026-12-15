@@ -934,6 +934,8 @@ pub trait LayoutExt {
     fn restore_timeline(&mut self);
     /// Add a panel as a tab next to `near` (else Project, Program or the first docked panel).
     fn open_near(&mut self, panel: PanelKind, near: PanelKind);
+    /// Open a side panel outside the Program monitor's tab group when a suitable group exists.
+    fn open_side_panel(&mut self, panel: PanelKind);
 }
 
 impl LayoutExt for Layout {
@@ -980,6 +982,48 @@ impl LayoutExt for Layout {
         // it (Text to Speech after Properties, Essential Graphics and Text): an anchored Open is a tab placed before none.
         let _ = self.apply(Action::open(panel, anchor));
     }
+
+    fn open_side_panel(&mut self, panel: PanelKind) {
+        let docked = Layout::new(self.root.clone(), Vec::new());
+        let program_group = self.root.as_ref().and_then(|root| {
+            let mut group = None;
+            fn find(node: &Node<PanelKind>, group: &mut Option<Vec<PanelKind>>) {
+                match node {
+                    Node::Tabs { panels, .. } if panels.contains(&PanelKind::Program) => *group = Some(panels.clone()),
+                    Node::Split { first, second, .. } => {
+                        find(first, group);
+                        find(second, group);
+                    }
+                    _ => {}
+                }
+            }
+            find(root, &mut group);
+            group
+        });
+        let anchor = [
+            PanelKind::Properties,
+            PanelKind::EssentialSound,
+            PanelKind::EssentialGraphics,
+            PanelKind::LumetriColor,
+            PanelKind::Project,
+            PanelKind::Source,
+            PanelKind::Effects,
+            PanelKind::Timeline,
+        ]
+        .into_iter()
+        .filter(|candidate| *candidate != panel && docked.contains(candidate))
+        .find(|candidate| !program_group.as_ref().is_some_and(|group| group.contains(candidate)));
+
+        if let Some(anchor) = anchor {
+            self.open_near(panel, anchor);
+        } else if let Some(root) = self.root.take() {
+            // With only Program available, preserve it as a visible region and give the new panel
+            // its own neighboring region instead of hiding the monitor behind a tab.
+            self.root = Some(vsplit(SplitSize::Ratio(0.7), root, tabs(&[panel], 0)));
+        } else {
+            self.open_near(panel, PanelKind::Project);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1015,6 +1059,37 @@ mod tests {
             assert_eq!(after[..after.len() - 1], before[..], "{w}: the group's tabs keep their order");
             assert_eq!(after.last(), Some(&PanelKind::TextToSpeech), "{w}: the opened panel is the group's last tab");
         }
+    }
+
+    #[test]
+    fn side_panels_open_outside_program_group_and_preserve_program_when_alone() {
+        fn same_group(node: &Node<PanelKind>, a: PanelKind, b: PanelKind) -> bool {
+            match node {
+                Node::Tabs { panels, .. } => panels.contains(&a) && panels.contains(&b),
+                Node::Split { first, second, .. } => same_group(first, a, b) || same_group(second, a, b),
+                _ => false,
+            }
+        }
+
+        for panel in [PanelKind::Properties, PanelKind::EssentialSound, PanelKind::EssentialGraphics, PanelKind::LumetriColor, PanelKind::TextToSpeech] {
+            let mut layout = Layout::new(Some(hsplit(SplitSize::Ratio(0.5), tabs(&[PanelKind::Program], 0), tabs(&[PanelKind::Project], 0))), Vec::new());
+            layout.open_side_panel(panel);
+            let root = layout.root.as_ref().unwrap();
+            assert!(!same_group(root, panel, PanelKind::Program), "{panel:?} must not replace Program in its tab group");
+            assert!(layout.contains(&PanelKind::Program));
+            assert!(layout.contains(&panel));
+        }
+
+        let mut same_group_anchor =
+            Layout::new(Some(hsplit(SplitSize::Ratio(0.5), tabs(&[PanelKind::Program, PanelKind::Properties], 0), tabs(&[PanelKind::Project], 0))), Vec::new());
+        same_group_anchor.open_side_panel(PanelKind::TextToSpeech);
+        assert!(!same_group(same_group_anchor.root.as_ref().unwrap(), PanelKind::TextToSpeech, PanelKind::Program));
+
+        let mut program_only = Layout::new(Some(tabs(&[PanelKind::Program], 0)), Vec::new());
+        program_only.open_side_panel(PanelKind::Properties);
+        assert!(program_only.contains(&PanelKind::Program));
+        assert!(program_only.contains(&PanelKind::Properties));
+        assert!(!same_group(program_only.root.as_ref().unwrap(), PanelKind::Program, PanelKind::Properties));
     }
 
     #[test]

@@ -209,6 +209,23 @@ fn tabs_containing(layout: &Layout, panel: PanelKind) -> Vec<PanelKind> {
 }
 
 #[test]
+fn reopening_program_side_panels_keeps_the_monitor_in_its_own_group() {
+    let mut app = FilmcraftApp::new(Session::default(), &egui::Context::default());
+    app.ui.dock = dock::workspace("Editing");
+    let ctx = context();
+    for panel in [PanelKind::Properties, PanelKind::LumetriColor, PanelKind::EssentialGraphics, PanelKind::EssentialSound, PanelKind::TextToSpeech] {
+        if app.ui.dock.contains(&panel) {
+            menus::invoke(&mut app, &ctx, "window.closePanel", json!({"panel": panel.id()})).unwrap();
+        }
+    }
+    for panel in [PanelKind::Properties, PanelKind::LumetriColor, PanelKind::EssentialGraphics, PanelKind::EssentialSound, PanelKind::TextToSpeech] {
+        app.show_panel(panel);
+        assert!(!same_group(&app.ui.dock, panel, PanelKind::Program), "{panel:?} must not replace the visible Program monitor");
+        assert!(app.ui.dock.contains(&PanelKind::Program));
+    }
+}
+
+#[test]
 fn docking_commands_reject_bad_geometry_and_targets_without_partial_changes() {
     let mut app = FilmcraftApp::new(Session::default(), &egui::Context::default());
     app.ui.dock = layout();

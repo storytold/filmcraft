@@ -130,26 +130,28 @@ impl FilmcraftApp {
             self.ui.dock.restore_timeline();
         }
         if !self.ui.dock.contains(&p) {
-            let near = match p {
-                // a side panel beside Properties (or Essential Sound), never over the Program monitor
-                PanelKind::TextToSpeech => [PanelKind::Properties, PanelKind::EssentialSound, PanelKind::EssentialGraphics]
-                    .into_iter()
-                    .find(|k| self.ui.dock.contains(k))
-                    .unwrap_or(PanelKind::Program),
-                PanelKind::LumetriColor | PanelKind::EssentialGraphics | PanelKind::EssentialSound | PanelKind::Properties => PanelKind::Program,
-                PanelKind::Source
-                | PanelKind::EffectControls
-                | PanelKind::AudioClipMixer
-                | PanelKind::Metadata
-                | PanelKind::LumetriScopes
-                | PanelKind::AudioTrackMixer
-                | PanelKind::Text
-                | PanelKind::Script
-                | PanelKind::ReferenceMonitor
-                | PanelKind::Timecode => PanelKind::Source,
-                _ => PanelKind::Project,
-            };
-            self.ui.dock.open_near(p, near);
+            let side_panel = matches!(
+                p,
+                PanelKind::TextToSpeech | PanelKind::LumetriColor | PanelKind::EssentialGraphics | PanelKind::EssentialSound | PanelKind::Properties
+            );
+            if side_panel {
+                self.ui.dock.open_side_panel(p);
+            } else {
+                let near = match p {
+                    PanelKind::Source
+                    | PanelKind::EffectControls
+                    | PanelKind::AudioClipMixer
+                    | PanelKind::Metadata
+                    | PanelKind::LumetriScopes
+                    | PanelKind::AudioTrackMixer
+                    | PanelKind::Text
+                    | PanelKind::Script
+                    | PanelKind::ReferenceMonitor
+                    | PanelKind::Timecode => PanelKind::Source,
+                    _ => PanelKind::Project,
+                };
+                self.ui.dock.open_near(p, near);
+            }
         }
         if let Some(rect) = refloat.filter(|r| r.iter().all(|v| v.is_finite())) {
             let rect = [rect[0], rect[1], rect[2].max(160.0), rect[3].max(120.0)];
