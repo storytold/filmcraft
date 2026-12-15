@@ -6,8 +6,8 @@ use serde_json::{Value, json};
 use std::{path::Path, sync::Arc};
 
 pub(crate) struct OpenFolder {
-    snapshot: FolderSnapshot,
-    project: Arc<Project>,
+    pub(super) snapshot: FolderSnapshot,
+    pub(super) project: Arc<Project>,
     view: ProjectView,
 }
 

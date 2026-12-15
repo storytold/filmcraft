@@ -23,6 +23,8 @@ pub mod essential_sound;
 pub mod export_tools;
 #[cfg(not(target_arch = "wasm32"))]
 mod folder_edit;
+#[cfg(not(target_arch = "wasm32"))]
+mod folder_recovery;
 pub mod graphic_templates;
 pub mod graphics;
 pub mod interchange;
@@ -1884,6 +1886,8 @@ mod individual_selection_tests;
 mod interchange_auto_points_tests;
 #[cfg(test)]
 mod interchange_bin_tests;
+#[cfg(test)]
+mod job_spawn_tests;
 #[cfg(test)]
 mod keyboard_tests;
 #[cfg(test)]

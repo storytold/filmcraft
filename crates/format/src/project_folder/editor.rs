@@ -158,6 +158,11 @@ impl FolderSnapshot {
         Ok((Self { revision: digest(&bytes), files, schema: loaded.schema_version, saved_media_paths, manifest: path }, loaded))
     }
 
+    /// Directory of the verified manifest, independent of the caller's current directory.
+    pub fn directory(&self) -> io::Result<&Path> {
+        folder_of(&self.manifest)
+    }
+
     /// The digest of the revision last opened or saved.
     pub fn revision(&self) -> &str {
         &self.revision

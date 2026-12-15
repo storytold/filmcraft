@@ -4511,6 +4511,44 @@ fn build() -> Vec<CommandSpec> {
     v.extend(crate::project_manager::commands());
     v.extend(crate::masks::commands());
     v.extend(crate::stabilizer::commands());
+    #[cfg(not(target_arch = "wasm32"))]
+    v.extend([
+        CommandSpec {
+            enabled: crate::folder_recovery::available,
+            ..query!("project.recoveryVersions", "Sequence Recovery…", r#"{"before":int?}"#, Session::recovery_versions)
+        },
+        CommandSpec {
+            enabled: crate::folder_recovery::available,
+            ..query!("project.recoverySequences", "List Saved Sequences", r#"{"revision":str}"#, Session::recovery_sequences)
+        },
+        cmd!(
+            "project.restoreSequenceCopy",
+            "Restore Copy",
+            [],
+            None,
+            r#"{"revision":str,"sequence":id}"#,
+            crate::folder_recovery::available,
+            Session::restore_sequence_copy
+        ),
+        CommandSpec {
+            enabled: crate::folder_recovery::available,
+            ..query!("project.recoveryRetention", "Bin Backup Limits…", "{}", Session::recovery_retention)
+        },
+        cmd!(
+            "project.configureRetention",
+            "Apply Backup Limits",
+            [],
+            None,
+            r#"{"previous":object,"policy":object}"#,
+            crate::folder_recovery::available,
+            Session::configure_retention
+        ),
+        CommandSpec {
+            enabled: crate::folder_recovery::available,
+            ..query!("project.previewCleanup", "Preview Backup Cleanup…", "{}", Session::preview_cleanup)
+        },
+        cmd!("project.cleanUpBackups", "Clean Up Backups", [], None, r#"{"confirmation":str}"#, crate::folder_recovery::available, Session::clean_up_backups),
+    ]);
     v.extend(crate::presets::commands());
     v.extend(crate::export_tools::commands());
     v.extend(crate::transcript::commands());

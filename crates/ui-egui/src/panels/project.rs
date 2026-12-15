@@ -964,7 +964,7 @@ fn show_menu(app: &mut FilmcraftApp, ui: &mut egui::Ui, panel: Panel, response: 
     let shown = shown_bin_of(app, panel);
     let bin = (shown != app.session.project.root.id).then_some(shown.0);
     let freeform = view_state(app, panel).is_some_and(|(view, ..)| view == BinView::Freeform);
-    let nodes: Vec<Node> = match &held.target {
+    let mut nodes: Vec<Node> = match &held.target {
         MenuTarget::Entry(ProjectKey::Bin(b)) if app.session.project.search_bins.iter().any(|sb| sb.id.0 == *b) => {
             crate::panels::project_views::search_bin_nodes(&prefix, *b)
         }
@@ -982,6 +982,16 @@ fn show_menu(app: &mut FilmcraftApp, ui: &mut egui::Ui, panel: Panel, response: 
         MenuTarget::Background => crate::panels::project_views::background_nodes(&prefix, bin),
         MenuTarget::NewItem => crate::panels::project_views::new_item_nodes(&prefix, bin),
     };
+    if app.session.is_enabled("project.recoveryVersions") && !matches!(held.target, MenuTarget::NewItem) {
+        nodes.push(Node::Separator);
+        for (command, label, key) in [
+            ("project.recoveryVersions", "Sequence Recovery…", "recovery"),
+            ("project.recoveryRetention", "Bin Backup Limits…", "limits"),
+            ("project.previewCleanup", "Preview Backup Cleanup…", "cleanup"),
+        ] {
+            nodes.push(super::project_views::row(command, json!({}), label, format!("{prefix}.backups.{key}")));
+        }
+    }
     let mut open = true;
     let shown_menu =
         Menu::context(tl!("Project"), response).anchor(held.anchor).open(Bind::bound(&mut open)).show(ui, |ui, _| craft::menu::context::rows(ui, &nodes));

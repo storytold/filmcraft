@@ -1,6 +1,6 @@
 //! Oracle-backed tests (skipped when ffmpeg is unavailable).
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -13,22 +13,75 @@ pub(crate) fn ffmpeg() -> Option<&'static str> {
     ["/opt/homebrew/bin/ffmpeg", "/usr/local/bin/ffmpeg", "/usr/bin/ffmpeg"].into_iter().find(|p| std::path::Path::new(p).exists())
 }
 
+/// The crate's fixture folder, which its integration tests share. `None` without ffmpeg: every
+/// test that uses it needs ffmpeg to finish, so one that can't run skips before the folder is
+/// created.
+fn dir() -> Option<PathBuf> {
+    ffmpeg()?;
+    Some(filmcraft_testkit::fixtures_dir("codecs"))
+}
+
 fn fixture(name: &str, args: &[&str]) -> Option<Arc<[u8]>> {
-    let ff = ffmpeg().or_else(|| {
-        eprintln!("ffmpeg not found; skipping");
-        None
-    })?;
-    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/fixtures/codecs");
-    std::fs::create_dir_all(&dir).ok()?;
-    let out = dir.join(name);
-    if !out.exists() {
-        let st = Command::new(ff).args(["-y", "-v", "error"]).args(args).arg(&out).status().ok()?;
-        if !st.success() {
-            eprintln!("fixture {name} failed; skipping");
-            return None;
-        }
-    }
-    Some(std::fs::read(out).ok()?.into())
+    Some(std::fs::read(fixture_path(name, args)?).ok()?.into())
+}
+
+/// Arguments ffmpeg opens its output for and then fails on: H.263 has no 100x100 picture size.
+const FAILING_FIXTURE: [&str; 6] = ["-f", "lavfi", "-i", "testsrc=s=100x100:d=1", "-c:v", "h263"];
+
+/// A test that reads a fixture while another test's ffmpeg is still making it finds no file or the
+/// whole file, never part of one.
+#[test]
+fn a_fixture_is_never_seen_half_made() {
+    let Some(dir) = dir() else { return };
+    let name = format!("half_made_probe_{}.wav", std::process::id());
+    let out = dir.join(&name);
+    let _ = std::fs::remove_file(&out);
+    let making = AtomicBool::new(true);
+    let (made, seen) = std::thread::scope(|s| {
+        let watcher = s.spawn(|| {
+            let mut seen = Vec::new();
+            while making.load(Ordering::Acquire) {
+                if let Ok(m) = std::fs::metadata(&out) {
+                    seen.push(m.len());
+                }
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            seen
+        });
+        // `-re` paces the encode at real time, so the file stays half-made long enough to be seen.
+        let made = fixture(&name, &["-re", "-f", "lavfi", "-i", "sine=sample_rate=48000:d=1", "-c:a", "pcm_s16le"]);
+        making.store(false, Ordering::Release);
+        (made, watcher.join().expect("watcher"))
+    });
+    let _ = std::fs::remove_file(&out);
+    let Some(made) = made else { return };
+    let mut partial: Vec<u64> = seen.into_iter().filter(|&len| len != made.len() as u64).collect();
+    partial.dedup();
+    assert!(partial.is_empty(), "the fixture was seen at {partial:?} bytes before it was whole ({} bytes)", made.len());
+}
+
+/// When ffmpeg fails the test skips, and nothing is left for a later run to take for the fixture.
+#[test]
+fn a_failed_fixture_leaves_no_file() {
+    let Some(dir) = dir() else { return };
+    let stem = format!("failed_probe_{}", std::process::id());
+    assert!(fixture(&format!("{stem}.avi"), &FAILING_FIXTURE).is_none());
+    let left: Vec<_> =
+        std::fs::read_dir(dir).expect("fixture folder").filter_map(|e| Some(e.ok()?.file_name())).filter(|n| n.to_string_lossy().starts_with(&stem)).collect();
+    assert!(left.is_empty(), "left {left:?}");
+}
+
+/// A whole fixture already in the folder is read as it is, without running ffmpeg again.
+#[test]
+fn a_whole_fixture_is_read_as_it_is() {
+    let Some(dir) = dir() else { return };
+    let name = format!("kept_probe_{}.avi", std::process::id());
+    let out = dir.join(&name);
+    std::fs::write(&out, b"made by an earlier run").expect("write");
+    // ffmpeg would fail on these, so only the file in the folder can answer.
+    let got = fixture(&name, &FAILING_FIXTURE);
+    let _ = std::fs::remove_file(&out);
+    assert_eq!(got.as_deref(), Some(&b"made by an earlier run"[..]));
 }
 
 #[test]
@@ -317,8 +370,13 @@ fn matroska_reordered_video_without_default_duration_keeps_its_rate() {
 /// Path of a fixture under `target/fixtures/codecs/`, generated with ffmpeg when missing
 /// (`None` when ffmpeg or the encoder is unavailable).
 pub(crate) fn fixture_path(name: &str, args: &[&str]) -> Option<PathBuf> {
-    fixture(name, args)?;
-    Some(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/fixtures/codecs").join(name))
+    let Some(ff) = ffmpeg() else {
+        eprintln!("ffmpeg not found; skipping");
+        return None;
+    };
+    // Tests in other processes may want the same fixture at once, so ffmpeg writes a file of its
+    // own that is published whole.
+    filmcraft_testkit::fixtures::generate_with_ffmpeg(Path::new(ff), &dir()?.join(name), args)
 }
 
 /// A reader that fails the first read starting at `at` with `WouldBlock`, marking it pending, and
@@ -354,6 +412,15 @@ impl ByteReader for FetchingOnce {
     }
 }
 
+/// An MP4 of one `entry` track holding the one sample `data`.
+pub(crate) fn one_sample_mp4(entry: filmcraft_isobmff::SampleEntry, data: &[u8]) -> Arc<[u8]> {
+    use filmcraft_isobmff::{Brand, Mp4Writer, TrackConfig, WriteSample, WriterOptions};
+    let mut mux = Mp4Writer::new(std::io::Cursor::new(Vec::new()), WriterOptions::new(Brand::Mp4)).expect("writer");
+    let t = mux.add_track(TrackConfig::new(entry, 30)).expect("track");
+    mux.write_sample(t, WriteSample { data, duration: 1, composition_offset: 0, is_sync: true }).expect("sample");
+    mux.finish().expect("finish").into_inner().into()
+}
+
 /// ffmpeg's decode of `src` as raw planar video (the oracle).
 pub(crate) fn reference_yuv(src: &std::path::Path, pix_fmt: &str) -> Option<Vec<u8>> {
     let name = format!("{}.{pix_fmt}.yuv", src.file_name()?.to_str()?);
@@ -374,7 +441,7 @@ pub(crate) fn yuv_bytes(f: &filmcraft_frame::VideoFrame) -> Vec<u8> {
 /// Random access into a VP9 file: frames requested out of order (seeks back and forth across key
 /// frames, then sequential playback) are sample-exact against ffmpeg's decode.
 fn check_vp9_seeks(name: &str, container: &str, pix_fmt: &str, extra: &[&str], frames: usize) {
-    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/fixtures/codecs");
+    let Some(dir) = dir() else { return };
     let log = dir.join(format!("{name}.passlog")).to_string_lossy().into_owned();
     let mut args = vec!["-f", "lavfi", "-i", "testsrc2=s=352x288:r=25,noise=alls=8:allf=t", "-frames:v"];
     let n = frames.to_string();
@@ -574,7 +641,7 @@ fn vp9_webm_alpha_layer_matches_libvpx() {
 #[test]
 fn vp8_webm_random_access_matches_libvpx() {
     let frames = 150usize;
-    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/fixtures/codecs");
+    let Some(dir) = dir() else { return };
     let path = dir.join("vp8_hidden_altref.webm");
     if !path.exists() {
         let Some(y4m) =
@@ -753,7 +820,7 @@ fn mkv_vp9_rgb() {
 /// interleaved f32 at 48 kHz: the reference for our Opus path.
 fn opus_reference(name: &str) -> Option<Vec<f32>> {
     let ff = ffmpeg()?;
-    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/fixtures/codecs");
+    let dir = dir()?;
     let out = dir.join(format!("{name}.ref.f32"));
     let st = Command::new(ff)
         .args(["-y", "-v", "error", "-c:a", "libopus", "-i"])

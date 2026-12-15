@@ -199,8 +199,74 @@ pub fn restore_copy(folder: &Path, expected: &str, historical: &str, sequence: u
     let copy = ProjectRecords { envelope: live.envelope.clone(), bins: live.bins.clone(), items: live.items.clone() };
     let project = decode_at(folder, copy, &root)?.1.project;
     let (mut recovered, deleted) = extract(folder, &at(folder, historical)?, sequence)?;
+    validate_sources(&recovered, &deleted, sequence, &live)?;
     let past = &recovered.envelope["project"];
-    let present = live.envelope.get_mut("project").filter(|value| value.is_object()).ok_or_else(|| invalid("missing current project metadata"))?;
+    let present = &mut live.envelope["project"];
+    let item: ProjectItem = serde_json::from_value(recovered.items.remove(&sequence).ok_or_else(|| invalid("missing selected sequence"))?)?;
+    // Hand out ids past every id the live project or this cut's history has used. The copy's
+    // tracks, clips, markers and the rest get fresh ids too, so it shares none with the live
+    // cut: commands find clips by id, and a shared id would act on both cuts.
+    let first = project.next_id.max(past["next_id"].as_u64().ok_or_else(|| invalid("missing historical id counter"))?);
+    let (item, next) = recovered_item(item, first)?;
+    let id = item.id.0;
+    live.items.insert(id, serde_json::to_value(&item)?);
+    present["items"].as_array_mut().ok_or_else(|| invalid("missing inventory"))?.push(json!(id));
+    present["next_id"] = json!(next);
+    for field in SIDECARS {
+        if let Some(value) = past[field].get(sequence.to_string()) {
+            present[field][id.to_string()] = value.clone();
+        }
+    }
+    let bin_id = project.root.parent_of(ItemId(sequence)).unwrap_or(project.root.id);
+    let bin = live.bins.get_mut(&bin_id.0).ok_or_else(|| invalid("missing destination bin"))?;
+    bin["children"].as_array_mut().ok_or_else(|| invalid("missing bin children"))?.push(json!({"Item":id}));
+    Ok((id, revisions::save_records(folder, expected, live)?))
+}
+
+/// Read just one page of retained saves, including the protected cuts saved by moves.
+pub fn recovery_versions(folder: &Path, before: Option<u64>) -> io::Result<Value> {
+    let catalog = Catalog::read(folder)?;
+    let mut versions = Vec::new();
+    let mut next = None;
+    walk(folder, |hash, m| {
+        let n = m.number();
+        if before.is_some_and(|b| n >= b) {
+            return Ok(false);
+        }
+        let moves = m.revision.as_ref().map_or(&[][..], |r| r.moves.as_slice());
+        let available = catalog.has(n, hash);
+        if available || !moves.is_empty() {
+            if versions.len() == 24 {
+                next = Some(n + 1);
+                return Ok(true);
+            }
+            versions.push(json!({"number":n,"revision":available.then_some(hash),"moves":moves}));
+        }
+        Ok(false)
+    })?;
+    Ok(json!({"versions":versions,"before":next}))
+}
+
+/// List the sequences as they were named in a saved revision, even if now deleted.
+pub fn historical_sequences(folder: &Path, revision: &str) -> io::Result<Vec<(u64, String)>> {
+    let m = at(folder, revision)?;
+    let mut remaining = MAX_PROJECT_BYTES;
+    let mut out = Vec::new();
+    for (id, hash) in m.items {
+        let raw = load_payload(folder, &hash, &mut remaining)?;
+        if raw["id"].as_u64() != Some(id) {
+            return Err(invalid("mismatched historical item"));
+        }
+        if raw["kind"].get("Sequence").is_some() {
+            out.push((id, raw["name"].as_str().ok_or_else(|| invalid("missing sequence name"))?.to_owned()));
+        }
+    }
+    Ok(out)
+}
+
+fn validate_sources(recovered: &ProjectRecords, deleted: &BTreeSet<u64>, sequence: u64, live: &ProjectRecords) -> io::Result<()> {
+    let past = &recovered.envelope["project"];
+    let present = &live.envelope["project"];
     let luts = |project: &Value| read::<Vec<ProjectLut>>(project.get("luts")).map(Option::unwrap_or_default);
     if luts(past)? != luts(present)? {
         return Err(invalid("project LUT library changed; use rescue to export the historical sequence"));
@@ -217,11 +283,38 @@ pub fn restore_copy(folder: &Path, expected: &str, historical: &str, sequence: u
             return Err(invalid(format!("dependency item {id} changed or is missing; use rescue to export the historical sequence")));
         }
     }
-    let mut item: ProjectItem = serde_json::from_value(recovered.items.remove(&sequence).ok_or_else(|| invalid("missing selected sequence"))?)?;
-    // Hand out ids past every id the live project or this cut's history has used. The copy's
-    // tracks, clips, markers and the rest get fresh ids too, so it shares none with the live
-    // cut: commands find clips by id, and a shared id would act on both cuts.
-    let first = project.next_id.max(past["next_id"].as_u64().ok_or_else(|| invalid("missing historical id counter"))?);
+    Ok(())
+}
+
+/// Prepare an undoable copy. On-disk paths and resolved editor paths are compared
+/// separately so an unsaved relink cannot silently change the recovered cut.
+pub fn editor_cut(folder: &Path, expected: &str, historical: &str, sequence: u64, baseline: &Project, working: &Project) -> io::Result<Project> {
+    let (_, head) = revisions::read_base(folder, expected)?;
+    check_manifest(&head)?;
+    let (records, deleted) = extract(folder, &at(folder, historical)?, sequence)?;
+    let mut budget = MAX_PROJECT_BYTES;
+    let envelope = load_payload(folder, &head.envelope, &mut budget)?;
+    let required: Vec<_> = head.items.into_iter().filter(|(id, _)| *id != sequence && (records.items.contains_key(id) || deleted.contains(id))).collect();
+    let items = super::load_group(folder, "item", &required, &mut budget)?;
+    validate_sources(&records, &deleted, sequence, &ProjectRecords { envelope, items, bins: BTreeMap::new() })?;
+    if baseline.luts != working.luts || deleted.iter().any(|id| working.items.contains_key(&ItemId(*id))) {
+        return Err(invalid("the working project has conflicting sources or LUTs"));
+    }
+    for id in records.items.keys().copied().filter(|id| *id != sequence).map(ItemId) {
+        if baseline.item(id).is_none()
+            || baseline.item(id) != working.item(id)
+            || baseline.transcripts.get(&id) != working.transcripts.get(&id)
+            || baseline.source_graphics.get(&id) != working.source_graphics.get(&id)
+            || baseline.narrations.get(&id) != working.narrations.get(&id)
+        {
+            return Err(invalid(format!("dependency item {} has unsaved changes", id.0)));
+        }
+    }
+    Ok(decode_at(folder, records, &folder.join(ROOT))?.1.project)
+}
+
+/// Allocate fresh identities throughout the recovered sequence for both editor and CLI.
+pub fn recovered_item(mut item: ProjectItem, first: u64) -> io::Result<(ProjectItem, u64)> {
     if first >= Project::MAX_NEXT_ID {
         return Err(invalid("project id limit reached"));
     }
@@ -238,16 +331,5 @@ pub fn restore_copy(folder: &Path, expected: &str, historical: &str, sequence: u
     item.id = ItemId(id);
     item.created = id;
     item.name = format!("{} (Recovered)", item.name);
-    live.items.insert(id, serde_json::to_value(&item)?);
-    present["items"].as_array_mut().ok_or_else(|| invalid("missing inventory"))?.push(json!(id));
-    present["next_id"] = json!(next);
-    for field in SIDECARS {
-        if let Some(value) = past[field].get(sequence.to_string()) {
-            present[field][id.to_string()] = value.clone();
-        }
-    }
-    let bin_id = project.root.parent_of(ItemId(sequence)).unwrap_or(project.root.id);
-    let bin = live.bins.get_mut(&bin_id.0).ok_or_else(|| invalid("missing destination bin"))?;
-    bin["children"].as_array_mut().ok_or_else(|| invalid("missing bin children"))?.push(json!({"Item":id}));
-    Ok((id, revisions::save_records(folder, expected, live)?))
+    Ok((item, next))
 }
