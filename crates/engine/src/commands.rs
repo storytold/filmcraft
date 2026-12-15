@@ -4058,11 +4058,11 @@ fn build() -> Vec<CommandSpec> {
                     if eff == json!("opacity") || eff == json!("motion") {
                         e.enabled = true;
                     }
-                    // instances saved before a parameter existed get it from the definition
+                    // start from the value the saved effect currently renders
                     if !e.params.contains_key(&pid)
                         && let Some(d) = e.def().and_then(|d| d.param(&pid))
                     {
-                        e.params.insert(pid.clone(), filmcraft_project::Param::new(d.default.clone()));
+                        e.params.insert(pid.clone(), filmcraft_project::Param::new(e.missing_value(d).clone()));
                     }
                     let (keyframes, v) = {
                         let prm = crate::masks::target_param(e, &pq, &pid).ok_or_else(|| bad("effects.setParam", format!("no param `{pid}`")))?;
@@ -4140,13 +4140,12 @@ fn build() -> Vec<CommandSpec> {
                         _ => None,
                     }
                     .ok_or_else(|| bad("effects.toggleAnimation", "no such effect"))?;
-                    // a parameter an older instance lacks (added to the effect later) starts from its
-                    // default, as the UI shows it, without touching an existing one
+                    // Turning animation on must not change the sound of an older instance.
                     if p.get("mask").is_none_or(Value::is_null)
                         && !e.params.contains_key(&pid)
                         && let Some(d) = e.def().and_then(|d| d.param(&pid))
                     {
-                        e.params.insert(pid.clone(), filmcraft_project::Param::new(d.default.clone()));
+                        e.params.insert(pid.clone(), filmcraft_project::Param::new(e.missing_value(d).clone()));
                     }
                     let prm = crate::masks::target_param(e, p, &pid).ok_or_else(|| bad("effects.toggleAnimation", "no such param"))?;
                     prm.toggle_animation(mt);
