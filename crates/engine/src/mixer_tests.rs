@@ -724,3 +724,37 @@ fn audio_transition_schema_lists_edge_params_and_reverse() {
         assert!(params.contains(key), "schema `{params}` is missing {key}");
     }
 }
+
+/// An automation pass doesn't start at the playhead when its time was given but can't be read
+/// (#4008): every wrong form is refused and starts no pass, `mixer.touch` and `mixer.inspect`
+/// refuse it too, and a `null` or absent time still means the playhead.
+#[test]
+fn a_given_but_unreadable_time_is_an_error_not_the_playhead() {
+    let mut s = demo();
+    set_mode(&mut s, "A1", "Touch");
+    let started: Vec<String> = [
+        json!({"time": "abc"}),
+        json!({"time": 1.5}),
+        json!({"time": true}),
+        json!({"seconds": "x"}),
+        json!({"timecode": "nope"}),
+        json!({"time": "abc", "frame": 3}),
+    ]
+    .into_iter()
+    .filter_map(|bad_time| {
+        let refused = s.execute("mixer.recordStart", bad_time.clone()).is_err() && !s.mixrec.active();
+        if s.mixrec.active() {
+            s.execute("mixer.recordStop", json!({})).unwrap();
+        }
+        (!refused).then(|| bad_time.to_string())
+    })
+    .collect();
+    assert!(started.is_empty(), "a time that can't be read started a pass: {started:?}");
+    assert!(s.execute("mixer.touch", json!({"strip": "A1", "lane": "volume", "value": -6.0, "time": "abc"})).is_err());
+    assert!(s.execute("mixer.inspect", json!({"time": "abc"})).is_err());
+    for p in [json!({"time": null}), json!({}), json!({"seconds": 0.5})] {
+        s.execute("mixer.recordStart", p.clone()).unwrap_or_else(|e| panic!("{p}: {e:?}"));
+        assert!(s.mixrec.active(), "{p}");
+        s.execute("mixer.recordStop", json!({})).unwrap();
+    }
+}
