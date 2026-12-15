@@ -249,6 +249,34 @@ fn transition_without_param(name: &str, missing: &str) -> (Driver, u64) {
 }
 
 #[test]
+fn light_sweep_preserves_pixel_width_and_resets_relative_width_independently() {
+    let (mut d, id) = transition_without_param("Light Sweep", "style");
+    d.exec("sequence.setTransition", json!({"transition":id,"reverse":true,"params":{"width":235}}));
+    d.click(&format!("timeline.transition.{id}"));
+    assert!(d.find("effectControls.transition.param.width").is_some());
+    assert!(d.find("effectControls.transition.param.sweep_width").is_none());
+    d.click("effectControls.transition.param.style");
+    d.click("effectControls.transition.param.style.option.1");
+    assert!(d.find("effectControls.transition.param.width").is_none());
+    d.exec("sequence.setTransition", json!({"transition":id,"params":{"sweep_width":0,"wipe_feather":100,"reverse_direction":true}}));
+    d.click("effectControls.transition.param.sweep_width.reset");
+    let tr = d.transition(id).unwrap();
+    assert_eq!(tr["params"]["sweep_width"], json!({"Float":60.0}));
+    assert_eq!(tr["params"]["wipe_feather"], json!({"Float":100.0}));
+    assert_eq!(tr["params"]["width"], json!({"Float":235.0}));
+    d.exec("edit.undo", json!({}));
+    assert_eq!(d.transition(id).unwrap()["params"]["sweep_width"], json!({"Float":0.0}));
+    d.ok("ui.click", json!({"id":format!("timeline.transition.{id}"),"button":"right"}));
+    d.frames(4);
+    d.click("timeline.transitionSettings.param.wipe_feather.reset");
+    assert_eq!(d.transition(id).unwrap()["params"]["wipe_feather"], json!({"Float":4.0}));
+    d.click("timeline.transitionSettings.reset");
+    let reset = d.transition(id).unwrap();
+    assert_eq!(reset["params"]["reverse_direction"], json!({"Bool":false}));
+    assert_eq!(reset["reverse"], json!(true));
+}
+
+#[test]
 fn flash_ease_reset_keeps_the_other_timing_and_intensity() {
     let (mut d, id) = transition_without_param("Flash", "ease_out");
     d.exec("sequence.setTransition", json!({"transition":id,"params":{"intensity":0,"ease_in":32,"dissolve_duration":60}}));

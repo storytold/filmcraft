@@ -36,6 +36,28 @@ fn dissolve(t: &Tx, p: f32) -> f32 {
     smoothstep(0.5 - half, 0.5 + half, p)
 }
 
+fn light_sweep(t: &Tx) -> Image {
+    let (dx, dy) = angle_dir(t.num("angle"));
+    let sign = if t.flag("reverse_direction") { -1.0 } else { 1.0 };
+    // Size the beam against the shorter side so preview and export use the same proportions.
+    // Feather selects the fraction of the beam occupied by the underlying blend.
+    let radius = t.wf.min(t.hf) * 0.5 * t.frac("sweep_width").clamp(0.0, 1.0);
+    let feather = radius * t.frac("wipe_feather").clamp(0.0, 1.0);
+    let travel = t.wf * dx.abs() + t.hf * dy.abs() + 2.0 * radius;
+    let offset = (t.p - 0.5) * travel;
+    let intensity = t.frac("intensity");
+    let color = t.color("color");
+    paint(t.w, t.h, |x, y| {
+        let d = sign * ((x - t.wf * 0.5) * dx + (y - t.hf * 0.5) * dy) - offset;
+        if radius == 0.0 {
+            return if d < 0.0 { t.pb(x, y) } else { t.pa(x, y) };
+        }
+        let picture = mix(t.pa(x, y), t.pb(x, y), 1.0 - smoothstep(-feather, feather, d));
+        let beam = 1.0 - smoothstep(0.0, radius, d.abs());
+        add_light(picture, color, beam * intensity)
+    })
+}
+
 fn glow(t: &Tx, k: f32) -> Image {
     // Read through missing_value so absent Style selects the original additive treatment.
     let screen = t.num("glow_style") == 1.0;
@@ -279,6 +301,7 @@ pub(super) fn apply(id: &str, t: &Tx) -> Option<Image> {
                 mix(a, b, k)
             })
         }
+        "light_sweep" if t.num("style") == 1.0 => light_sweep(t),
         "light_sweep" => {
             let (dx, dy) = angle_dir(t.num("angle"));
             let bw = t.px("width").max(2.0);

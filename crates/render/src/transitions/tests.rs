@@ -470,6 +470,72 @@ fn light_leak_timing_is_independent_and_saved_instances_keep_the_long_wash() {
 }
 
 #[test]
+fn light_sweep_zero_width_is_a_hard_unlit_wipe_even_at_full_feather() {
+    let a = paint(W, H, |_, _| [1., 0., 0., 1.]);
+    let b = paint(W, H, |_, _| [0., 0., 1., 1.]);
+    let mut e = filmcraft_project::find_effect("light_sweep").unwrap().instance();
+    for (k, v) in [("sweep_width", 0.0), ("wipe_feather", 100.0), ("intensity", 100.0)] {
+        e.param_mut(k).unwrap().value = ParamValue::Float(v);
+    }
+    let frame = apply(&e, &a, &b, 0.5);
+    for y in 0..H {
+        for x in 0..W {
+            let pixel = frame.get(x, y);
+            assert!(pixel == a.get(x, y) || pixel == b.get(x, y), "unexpected light or blend at {x},{y}");
+        }
+    }
+    assert_eq!(frame.get(0, H - 1), b.get(0, H - 1));
+    assert_eq!(frame.get(W - 1, 0), a.get(W - 1, 0));
+
+    // The same numeric zero still lights the seam on a saved pixel-width edit.
+    e.params.remove("style");
+    e.param_mut("width").unwrap().value = ParamValue::Float(0.0);
+    assert!(apply(&e, &a, &b, 0.5).get(W / 2, H / 2)[1] > 0.1);
+}
+
+#[test]
+fn light_sweep_separates_beam_and_feather_and_reverses_without_mirroring() {
+    let a = paint(W, H, |_, _| [1., 0., 0., 1.]);
+    let b = paint(W, H, |_, _| [0., 0., 1., 1.]);
+    let mut e = filmcraft_project::find_effect("light_sweep").unwrap().instance();
+    let lit = apply(&e, &a, &b, 0.5);
+    e.param_mut("intensity").unwrap().value = ParamValue::Float(0.0);
+    let dim = apply(&e, &a, &b, 0.5);
+    assert!(lit.get(W / 2, H / 2)[1] > 0.1);
+    assert_eq!(dim.get(W / 2, H / 2)[1], 0.);
+    assert_eq!(dim.get(0, H / 2), b.get(0, H / 2));
+    assert_eq!(dim.get(W - 1, H / 2), a.get(W - 1, H / 2));
+    e.param_mut("wipe_feather").unwrap().value = ParamValue::Float(100.0);
+    let soft = apply(&e, &a, &b, 0.5);
+    assert!(mean_abs(&soft, &dim) > 0.01);
+    e.param_mut("sweep_width").unwrap().value = ParamValue::Float(15.0);
+    let narrow = apply(&e, &a, &b, 0.5);
+    assert!(mean_abs(&narrow, &soft) > 0.01);
+    e.param_mut("reverse_direction").unwrap().value = ParamValue::Bool(true);
+    let reversed = apply(&e, &a, &b, 0.5);
+    for (f, r) in narrow.px.as_chunks::<4>().0.iter().zip(reversed.px.as_chunks::<4>().0) {
+        assert!((f[0] - r[2]).abs() < 1e-5 && (f[2] - r[0]).abs() < 1e-5);
+    }
+}
+
+#[test]
+fn light_sweep_without_style_keeps_the_pixel_width_and_minimum_beam() {
+    let (a, b) = (frame_a(), frame_b());
+    let mut classic = filmcraft_project::find_effect("light_sweep").unwrap().instance();
+    classic.param_mut("style").unwrap().value = ParamValue::Choice(0);
+    classic.param_mut("angle").unwrap().value = ParamValue::Float(70.0);
+    classic.param_mut("width").unwrap().value = ParamValue::Float(0.0);
+    let mut old = classic.clone();
+    old.params.retain(|k, _| matches!(k.as_str(), "width" | "color" | "amount"));
+    for p in [0.25, 0.5, 0.75] {
+        let expected = apply(&classic, &a, &b, p);
+        assert_eq!(apply(&old, &a, &b, p).px, expected.px);
+        old.param_mut("width").unwrap().value = ParamValue::Float(2.0);
+        assert_eq!(apply(&old, &a, &b, p).px, expected.px);
+    }
+}
+
+#[test]
 fn lens_blur_gain_selects_blurred_highlights_without_lifting_a_flat_field() {
     let mut e = filmcraft_project::find_effect("lens_blur").unwrap().instance();
     let grey = Image::filled(W, H, [0.216, 0.216, 0.216, 1.0]);
@@ -650,6 +716,9 @@ fn every_parameter_changes_the_picture() {
                 && let Some(bw) = base.params.get_mut("border_width")
             {
                 bw.value = ParamValue::Float(6.0);
+            }
+            if d.id == "light_sweep" && matches!(pd.id, "width" | "amount") {
+                base.param_mut("style").unwrap().value = ParamValue::Choice(0);
             }
             if d.id == "stretch_wipe" && pd.id == "angle" {
                 base.param_mut("direction").unwrap().value = ParamValue::Choice(4);
