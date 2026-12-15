@@ -244,6 +244,11 @@ impl EffectInstance {
             ("edge_feather", "amount") => &ParamValue::Float(0.0),
             // Burn Alpha burned orange before #6369; a saved transition without the colour keeps it
             ("burn_alpha", "burn_color") => &ParamValue::Color([1.0, 0.45, 0.1, 1.0]),
+            // GuitarSuite started with 30 % compressor, 40 % distortion and the Clean Combo before #6467, and the Loudness Meter aimed at −23 LUFS
+            ("guitar_suite", "compressor") => &ParamValue::Float(30.0),
+            ("guitar_suite", "distortion") => &ParamValue::Float(40.0),
+            ("guitar_suite", "amp") => &ParamValue::Choice(1),
+            ("loudness_radar", "target") => &ParamValue::Float(-23.0),
             _ => &pd.default,
         }
     }
