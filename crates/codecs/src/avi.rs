@@ -192,6 +192,18 @@ struct Probed {
     read: bool,
 }
 
+/// Where the bytes [`aac_codec`] reads at open, `stream`, may end once the first eight chunks are
+/// read (`None` before): past the last one's header, and past every ADTS frame that starts where
+/// one of them does, so that each is judged whole and HE-AAC's SBR data, late in a frame, is seen.
+fn probe_end(probed: &[Probed], stream: &[u8]) -> Option<usize> {
+    let last = probed.get(7)?;
+    let frames = probed.iter().take(8).filter(|c| c.size > 0).filter_map(|c| {
+        let h = craft_audio::aac::AdtsHeader::parse(stream.get(c.at..)?).ok()?;
+        Some(c.at.saturating_add(h.frame_length))
+    });
+    Some(frames.fold(last.at + ADTS_HEADER_MAX, usize::max))
+}
+
 /// AAC stream `s` as our decoder plays it, and its label. ADTS frames name their configuration in
 /// their headers. Otherwise it is `config`, the bytes after the format header `w`, when that
 /// describes the stream `w` declares: its core rate or twice that (HE-AAC), and its channels (or
@@ -204,13 +216,13 @@ fn aac_codec(file: &AviFile, bytes: &crate::Src, s: usize, st: &Stream, config: 
     // The first eight chunks tell ADTS frames from raw access units (an empty or damaged chunk
     // before the first frame hides none), HE-AAC with implicit signalling from AAC-LC, and whether
     // ADTS frames lie one a chunk. They are read as the one stream they hold: a frame, its header
-    // too, can run on into the chunks after the one it starts in, so past them the chunks the last
-    // one's header may run on into are read as well.
+    // too, can run on into the chunks after the one it starts in, which are read as far as
+    // [`probe_end`] says.
     let mut stream = Vec::new();
     let mut probed: Vec<Probed> = Vec::new();
     for (k, c) in st.chunks.iter().enumerate() {
         let room = AAC_PROBE_BYTES.saturating_sub(stream.len());
-        if room == 0 || probed.get(7).is_some_and(|last| stream.len() >= last.at + ADTS_HEADER_MAX) {
+        if room == 0 || probe_end(&probed, &stream).is_some_and(|end| stream.len() >= end) {
             break;
         }
         let (at, size) = (stream.len(), c.size as usize);
@@ -566,8 +578,16 @@ impl AviSource {
                 ACodec::Aac { rate, channels: n, frame, scan: true, .. } => {
                     (sample_rate, channels) = (*rate, *n);
                     match split_frames(&file, &bytes, s, &craft_media::mpegts::Codec::AacAdts)? {
-                        // each raw data block of a frame (1024 samples at the core rate) is a unit of `frame`
-                        Some((pieces, first, samples, _)) => (pieces, first, running_starts(samples.iter().map(|&k| i64::from(k / 1024) * frame))),
+                        // one raw data block a frame (1024 samples at the core rate), each a unit of `frame`
+                        Some((pieces, first, samples, _)) if samples.iter().all(|&k| k == 1024) => {
+                            (pieces, first, running_starts(samples.iter().map(|_| *frame)))
+                        }
+                        // the decoder takes one raw data block a packet: a frame of several would
+                        // play silent, so the stream is refused rather than played with gaps
+                        Some(_) => {
+                            (codec, label) = unsupported("AAC (unsupported: several raw data blocks a frame)".into());
+                            Default::default()
+                        }
                         // its frames cannot all be found: refused rather than played short
                         None => {
                             (codec, label) = unsupported("AAC (unsupported: ADTS frames past the scan limit)".into());

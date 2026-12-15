@@ -47,6 +47,14 @@ fn adts(asc: &[u8], units: &[Vec<u8>]) -> Vec<Vec<u8>> {
     units.iter().map(|u| [&cfg.header(u.len()).unwrap()[..], u].concat()).collect()
 }
 
+/// `units` as one ADTS frame of that many raw data blocks.
+fn adts_blocks(asc: &[u8], units: &[Vec<u8>]) -> Vec<u8> {
+    let mut frame = adts(asc, &[units.concat()]).remove(0);
+    // number_of_raw_data_blocks_in_frame, one less than the blocks
+    frame[6] = (frame[6] & !3) | (units.len() as u8 - 1);
+    frame
+}
+
 /// `units` joined `n` to a chunk (the last chunk takes what is left).
 fn packed(units: &[Vec<u8>], n: usize) -> Vec<Vec<u8>> {
     units.chunks(n).map(<[Vec<u8>]>::concat).collect()
@@ -151,9 +159,10 @@ fn adts_frames_play_wherever_the_chunks_put_them() {
     }
 }
 
-/// HE-AAC in ADTS frames (signalled by the SBR data in them) packed two to a chunk plays as the
-/// same frames one a chunk: each frame lasts 2048 samples at the output rate. ffmpeg's
-/// AudioToolbox encoder (macOS) makes the frames; the test is skipped without it.
+/// HE-AAC in ADTS frames (signalled by the SBR data in them) packed two to a chunk, or cut into
+/// chunks smaller than a header, plays as the same frames one a chunk: each frame lasts 2048
+/// samples at the output rate. ffmpeg's AudioToolbox encoder (macOS) makes the frames; the test is
+/// skipped without it.
 #[test]
 fn packed_he_aac_frames_play_at_their_output_rate() {
     let args =
@@ -172,16 +181,26 @@ fn packed_he_aac_frames_play_at_their_output_rate() {
     assert_eq!(described(&pairs), ("HE-AAC".into(), 48_000, 2));
     assert_eq!((pairs.info().duration, single.info().duration), (Tick::from_rational(n as i64, 1, 48_000), Tick::from_rational(n as i64, 1, 48_000)));
     assert!(pairs.audio(0, n, 48_000).unwrap().channels == single.audio(0, n, 48_000).unwrap().channels);
+    // cut every 4 bytes, from the sine's first frame: the encoder's first is near silent, with its
+    // SBR data early, while this one's lies past the first eight chunks of the cut
+    let (sine, m) = (&frames[1..], (frames.len() - 1) * 2048);
+    let whole = avi(0xFF, 48_000, 2, &[], sine);
+    let cut = avi(0xFF, 48_000, 2, &[], &sine.concat().chunks(4).map(<[u8]>::to_vec).collect::<Vec<_>>());
+    assert_eq!(described(&cut), ("HE-AAC".into(), 48_000, 2), "cut every 4 bytes");
+    assert!(cut.audio(0, m, 48_000).unwrap().channels == whole.audio(0, m, 48_000).unwrap().channels, "cut every 4 bytes");
 }
 
 /// A stream that cannot be timed without shortening it is listed unsupported and its reads are
 /// refused. Raw access units do not say where they end, so chunks the header times as two units or
 /// more, or chunks larger than one unit can be, cannot be split into theirs. ADTS frames that would
 /// have to be found past the scan limit (here an index listing one chunk over and over, as a
-/// hostile file can) are not found.
+/// hostile file can) are not found. Nor are ADTS frames of several raw data blocks played, which
+/// the decoder takes one a packet: they would play silent.
 #[test]
 fn aac_that_cannot_be_timed_is_refused() {
     let (asc, units) = aac(48_000);
+    let mut two_blocks = adts(&asc, &units);
+    two_blocks.splice(3..5, [adts_blocks(&asc, &units[3..5])]);
     let one_chunk_listed = |times: usize| {
         let mut b = avi_bytes(0xFF, 48_000, 2, &[], &[adts(&asc, &units).concat()]).to_vec();
         // hide the OpenDML index, so that the AVI 1.0 one is read, and list its first entry `times` times
@@ -201,6 +220,7 @@ fn aac_that_cannot_be_timed_is_refused() {
         ("raw, the header timing a chunk as two units", avi_timed(per_chunk(2048), 0xFF, 48_000, 2, &asc, &packed(&units[..pairable(&units)], 2))),
         ("raw, chunks larger than one unit can be", avi_bytes(0xFF, 48_000, 2, &asc, &packed(&units, 8))),
         ("ADTS past the scan limit", one_chunk_listed(64)),
+        ("ADTS, a frame of two raw data blocks", avi_bytes(0xFF, 48_000, 2, &[], &two_blocks)),
     ];
     for (case, bytes) in cases {
         let src = AviSource::open("aac.avi", bytes).unwrap();
