@@ -61,7 +61,9 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
                                 line(ui, tl!("Audio"), format!("{} Hz - {} ch - {}", audio.sample_rate, audio.channels, audio.codec));
                             }
                         }
-                        line(ui, tl!("Duration"), format_time(item.duration(), rate, false, super::time_display::current(app), 48000));
+                        // counted as the media counts its timecode, drop-frame when it does, as the Metadata panel's Media Duration
+                        let df = media.is_some_and(|m| m.info.drop_frame_timecode);
+                        line(ui, tl!("Duration"), format_time(item.duration(), rate, df, super::time_display::current(app), 48000));
                     }
                     if let Some(seq) = sequence {
                         if item.is_some() {
