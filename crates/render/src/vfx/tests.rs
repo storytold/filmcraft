@@ -834,6 +834,40 @@ fn glint_new_instances_have_long_and_short_arms() {
     assert!(max_diff(&plain, &run("glint", &tinted, &img, &quarter())) > 1e-4, "Colorize does something");
 }
 
+/// #6370: a red highlight gives Glint continuous red arms, and Edge Glow
+/// carries its colour into the dark pixels beside the boundary.
+#[test]
+fn new_glows_keep_highlight_colour_on_dark_pixels() {
+    let black = solid(96, 64, [0.0; 3]);
+    let mut point = black.clone();
+    let index = (32 * point.w + 32) * 4;
+    point.px[index] = 1.0;
+    let mut glint = inst("glint");
+    set(&mut glint, "rays", ParamValue::Choice(1));
+    set(&mut glint, "color", ParamValue::Color([1.0; 4]));
+    setf(&mut glint, "colorize", 0.0);
+    setf(&mut glint, "threshold", 0.0);
+    setf(&mut glint, "rotation", 0.0);
+    let arms = run("glint", &glint, &point, &quarter());
+    let streak: Vec<_> = (38..47).map(|x| arms.get(x, 32)).collect();
+    let solid_red_streak = streak.iter().all(|p| p[0] > 1e-5 && p[0] > p[1] && p[0] > p[2]);
+
+    let mut patch = black;
+    for y in 20..45 {
+        for x in 20..45 {
+            patch.px[(y * patch.w + x) * 4] = 1.0;
+        }
+    }
+    let mut edge = inst("edge_glow");
+    set(&mut edge, "color", ParamValue::Color([1.0; 4]));
+    setf(&mut edge, "threshold", 0.0);
+    setf(&mut edge, "width", 2.0);
+    setf(&mut edge, "radius", 0.0);
+    let outside = run("edge_glow", &edge, &patch, &quarter()).get(45, 32);
+    let red_edge = outside[0] > 0.0 && outside[0] > outside[1] && outside[0] > outside[2];
+    assert!(solid_red_streak && red_edge, "Glint's streak {streak:?}; Edge Glow's outside edge {outside:?}");
+}
+
 /// #6370: a new Wonder Glow adds a soft glow in linear light that leaves a mid grey below the
 /// white an instance saved before pushes it to, fades with distance from the disk, and grows
 /// faster than in proportion to Intensity, as the reference's does.

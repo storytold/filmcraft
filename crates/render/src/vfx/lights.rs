@@ -221,26 +221,42 @@ fn edge_glow_reference(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
     let hi = highlights(img, th, (EDGE_KNEE_TOP - th).max(1e-3));
     let (w, h) = (img.w, img.h);
     let l: Vec<f32> = hi.px.par_chunks(4).map(|p| luma([p[0], p[1], p[2]])).collect();
-    let mut edge = vec![0.0f32; w * h];
-    edge.par_chunks_mut(w.max(1)).enumerate().for_each(|(y, row)| {
-        let at = |x: isize, y: isize| l[y.clamp(0, h as isize - 1) as usize * w + x.clamp(0, w as isize - 1) as usize];
-        for (x, o) in row.iter_mut().enumerate() {
+    let mut light = Image::new(w, h);
+    light.px.par_chunks_mut(w.max(1) * 4).enumerate().for_each(|(y, row)| {
+        let index = |x: isize, y: isize| y.clamp(0, h as isize - 1) as usize * w + x.clamp(0, w as isize - 1) as usize;
+        let at = |x, y| l[index(x, y)];
+        for (x, pixel) in row.chunks_exact_mut(4).enumerate() {
             let (x, y) = (x as isize, y as isize);
             let gx = at(x + 1, y - 1) + 2.0 * at(x + 1, y) + at(x + 1, y + 1) - at(x - 1, y - 1) - 2.0 * at(x - 1, y) - at(x - 1, y + 1);
             let gy = at(x - 1, y + 1) + 2.0 * at(x, y + 1) + at(x + 1, y + 1) - at(x - 1, y - 1) - 2.0 * at(x, y - 1) - at(x + 1, y - 1);
-            *o = (gx * gx + gy * gy).sqrt() / 4.0 * cx.px_scale;
+            let v = (gx * gx + gy * gy).sqrt() / 4.0 * cx.px_scale;
+            if v == 0.0 {
+                continue;
+            }
+            let mut sample = index(x, y);
+            // The dark side of an edge gets its colour from the nearby highlight.
+            if l[sample] <= 1e-6 {
+                for dy in -1..=1 {
+                    for dx in -1..=1 {
+                        let neighbour = index(x + dx, y + dy);
+                        if l[neighbour] > l[sample] {
+                            sample = neighbour;
+                        }
+                    }
+                }
+            }
+            let source = &hi.px[sample * 4..sample * 4 + 3];
+            for (out, (&rgb, tint)) in pixel[..3].iter_mut().zip(source.iter().zip(col)) {
+                *out = v * (rgb / l[sample].max(1e-6)).clamp(0.0, 4.0) * tint;
+            }
+            pixel[3] = v.min(1.0);
         }
     });
     if width > 2.0 {
-        edge = blur_plane(&edge, w, h, 0.5 * width * cx.px_scale).into_iter().map(|v| v * width / 2.0).collect();
+        let spread = 0.5 * width * cx.px_scale;
+        gaussian(&mut light, spread, spread, false);
+        light.px.par_iter_mut().for_each(|p| *p *= width / 2.0);
     }
-    let mut light = Image::new(w, h);
-    light.px.par_chunks_mut(4).zip(hi.px.par_chunks(4)).enumerate().for_each(|(i, (p, s))| {
-        let ls = luma([s[0], s[1], s[2]]);
-        let chroma = |c: f32| if ls > 1e-6 { (c / ls).clamp(0.0, 4.0) } else { 1.0 };
-        let v = edge[i];
-        p.copy_from_slice(&[v * chroma(s[0]) * col[0], v * chroma(s[1]) * col[1], v * chroma(s[2]) * col[2], v.min(1.0)]);
-    });
     let light = blurred(&light, sigma);
     if bv(e, "only") {
         *img = Image::new(w, h);
@@ -280,7 +296,7 @@ fn streak(src: &Image, dir: (f32, f32), len: f32, reach: f32) -> Image {
 /// at even positions and of Length for the others. The gain is 0.0018 per half-resolution pixel of
 /// smear at Intensity 80 %, growing with Intensity^1.45, added in linear light, screened, times Color
 /// (Colorize works as on a saved Glint). A long arm takes at most 64 steps, so a very long Length
-/// costs no more, and the plane is softened by half the extra step so the streaks stay continuous.
+/// costs no more. Softening the highlights for the sampling interval keeps the streaks continuous.
 fn glint_reference(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
     let t0 = ho_knee(fv(e, "threshold", cx));
     let mut hi = highlights(img, t0, 1.0 - t0);
@@ -297,9 +313,8 @@ fn glint_reference(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
     let reach = (hi.w + hi.h) as f32;
     let step = (3.0f32).max(unit * 0.5).max(len_cross.max(len_glint).min(reach) / 64.0);
     let gain = 0.0018 * step * down / (2.0 * cx.px_scale) * (fv(e, "intensity", cx).clamp(0.0, 1000.0) / 80.0).powf(1.45);
-    let plane: Vec<f32> = hi.px.chunks(4).map(|p| (p[0] + p[1] + p[2]) / 3.0).collect();
-    let plane = blur_plane(&plane, hi.w, hi.h, (step - 3.0).max(0.0) * 0.5);
-    let plane = Image { w: hi.w, h: hi.h, px: plane.iter().flat_map(|&v| [v, 0.0, 0.0, 0.0]).collect() };
+    let soften = (step - 1.0) * 0.5;
+    gaussian(&mut hi, soften, soften, false);
     // arms alternate Cross Scale and Glint Scale around the circle; with 4 or 8 arms each line is symmetric,
     // with 2 or 6 its two halves differ in length
     let arms: Vec<((f32, f32), f32)> = (0..rays)
@@ -308,22 +323,26 @@ fn glint_reference(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
             ((a.cos(), -a.sin()), if i % 2 == 0 { len_cross } else { len_glint })
         })
         .collect();
-    let w = plane.w;
-    let mut light = Image::new(plane.w, plane.h);
+    let w = hi.w;
+    let mut light = Image::new(hi.w, hi.h);
     light.px.par_chunks_mut(w * 4).enumerate().for_each(|(y, row)| {
         for x in 0..w {
             let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
-            let mut sum = 0.0;
+            let mut sum = [0.0; 3];
             for &((ux, uy), len) in &arms {
                 let mut a = 0.0;
                 // past the picture's extent a longer streak adds nothing (its fall-off still uses `len`)
                 while a < len.min(reach) {
-                    sum += (1.0 - a / len) * plane.sample_bilinear(px - a * ux, py - a * uy)[0];
+                    let weight = 1.0 - a / len;
+                    let sample = hi.sample_bilinear(px - a * ux, py - a * uy);
+                    for (dst, src) in sum.iter_mut().zip(sample) {
+                        *dst += weight * src;
+                    }
                     a += step;
                 }
             }
-            let v = sum * gain;
-            row[x * 4..x * 4 + 4].copy_from_slice(&[v, v, v, v.min(1.0)]);
+            let [r, g, b] = sum.map(|v| v * gain);
+            row[x * 4..x * 4 + 4].copy_from_slice(&[r, g, b, r.max(g).max(b).min(1.0)]);
         }
     });
     let mut light = if down > 1.0 { light.transformed(fw, fh, &Affine::scale(fw as f64 / light.w as f64, fh as f64 / light.h as f64)) } else { light };
