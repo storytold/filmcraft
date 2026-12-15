@@ -264,7 +264,7 @@ fn set_if_changed(d: &mut dyn AudioEffect, id: &str, v: f32) {
 fn direct(d: &mut dyn AudioEffect, e: &EffectInstance, t: Tick) {
     let Some(def) = e.def() else { return };
     for p in &def.params {
-        let v = e.params.get(p.id).map_or_else(|| p.default.as_f64().unwrap_or(0.0), |q| q.scalar_at(t));
+        let v = e.params.get(p.id).map_or_else(|| e.missing_value(p).as_f64().unwrap_or(0.0), |q| q.scalar_at(t));
         // sanitise like the DSP would, so unchanged values compare equal
         let v = d.params().iter().find(|s| s.id == p.id).map_or(v as f32, |s| s.sanitize(v as f32));
         set_if_changed(d, p.id, v);
@@ -576,5 +576,56 @@ mod tests {
         }
         assert!(resp("hp_on", Bool(true), Some(("hp_freq", Float(10000.0)))) < -20.0);
         assert!(resp("lp_on", Bool(true), Some(("lp_freq", Float(100.0)))) < -20.0);
+    }
+
+    /// #6411: a Scientific Filter, Chorus/Flanger, Flanger or Phaser saved before the defaults moved,
+    /// without those fields, renders like one carrying the old values explicitly.
+    #[test]
+    fn saved_modulation_effects_keep_the_old_defaults() {
+        use filmcraft_project::{
+            Param,
+            ParamValue::{Bool, Float},
+        };
+        let old: [(&str, Vec<(&str, filmcraft_project::ParamValue)>); 4] = [
+            ("scientific_filter", vec![("order", Float(6.0)), ("cutoff", Float(1000.0)), ("gain", Float(0.0))]),
+            ("chorus_flanger", vec![("speed", Float(0.8)), ("width", Float(50.0)), ("intensity", Float(30.0)), ("transience", Float(0.0))]),
+            (
+                "flanger",
+                vec![
+                    ("initial_delay", Float(1.0)),
+                    ("final_delay", Float(5.0)),
+                    ("stereo_phasing", Float(90.0)),
+                    ("feedback", Float(50.0)),
+                    ("rate", Float(0.5)),
+                    ("sinusoidal", Bool(true)),
+                    ("mix", Float(50.0)),
+                ],
+            ),
+            (
+                "phaser",
+                vec![("stages", Float(4.0)), ("intensity", Float(100.0)), ("rate", Float(0.5)), ("phase_diff", Float(90.0)), ("upper_freq", Float(2500.0))],
+            ),
+        ];
+        let render = |e: &EffectInstance| {
+            let mut fx = configured(e, Tick::ZERO, 48000).unwrap();
+            let mut l: Vec<f32> = (0..24000)
+                .map(|i| (0.4 * (std::f32::consts::TAU * 330.0 * i as f32 / 48000.0).sin()) + 0.2 * (((i * 7919) % 1000) as f32 / 1000.0 - 0.5))
+                .collect();
+            let mut r = l.clone();
+            fx.process(&mut [&mut l, &mut r]);
+            l
+        };
+        for (id, fields) in old {
+            let new = filmcraft_project::find_effect(id).unwrap().instance();
+            let mut saved = new.clone();
+            let mut explicit = new.clone();
+            for (k, v) in fields {
+                saved.params.remove(k);
+                explicit.params.insert(k.into(), Param::new(v));
+            }
+            let kept = render(&saved);
+            assert_eq!(kept, render(&explicit), "{id}: a saved instance renders like main's old defaults");
+            assert_ne!(kept, render(&new), "{id}: a new instance uses the new defaults");
+        }
     }
 }
