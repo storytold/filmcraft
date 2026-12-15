@@ -93,6 +93,9 @@ impl EffectDef {
         if !reference_sign_params(self.id).is_empty() {
             params.insert(REFERENCE_SIGN.to_string(), Param::new(ParamValue::Bool(true)));
         }
+        if has_reference_model(self.id) {
+            params.insert(REFERENCE_MODEL.to_string(), Param::new(ParamValue::Bool(true)));
+        }
         EffectInstance {
             effect: self.id.to_string(),
             enabled: true,
@@ -124,6 +127,21 @@ pub fn reference_sign_params(effect: &str) -> &'static [&'static str] {
         "rotate_3d" => &["rot_x", "rot_y"],
         _ => &[],
     }
+}
+
+/// Hidden per-instance flag, `true` on an instance made after Chorus/Flanger (Chorus mode),
+/// Flanger, Phaser and Analog Delay were fitted to the reference's processing (#6411, #6342).
+/// [`EffectDef::instance`] writes it on every new instance of the effects [`has_reference_model`]
+/// names, so every path that builds an instance from the definition (Effects panel,
+/// `effects.apply`, preset and interchange import) gets it. An instance saved without it keeps the
+/// processing it was made with, so opening a saved project never changes its sound. Like
+/// [`REFERENCE_SIGN`] it is not a declared parameter: Effect Controls, `effects.list`, the mixer
+/// and the keyframe commands don't show or accept it, and Reset leaves it as it is.
+pub const REFERENCE_MODEL: &str = "reference_model";
+
+/// The audio effects that carry [`REFERENCE_MODEL`].
+pub fn has_reference_model(effect: &str) -> bool {
+    matches!(effect, "chorus_flanger" | "flanger" | "phaser" | "analog_delay")
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -228,6 +246,14 @@ impl EffectInstance {
         self.params.get(id)
     }
     pub fn param_mut(&mut self, id: &str) -> Option<&mut Param> {
+        self.params.get_mut(id)
+    }
+    /// Like [`Self::param_mut`], but `None` for a hidden flag such as [`REFERENCE_STEREO`]: an
+    /// effect that has a definition only hands out the parameters it declares.
+    pub fn declared_param_mut(&mut self, id: &str) -> Option<&mut Param> {
+        if self.def().is_some_and(|d| d.param(id).is_none()) {
+            return None;
+        }
         self.params.get_mut(id)
     }
     /// Values for fields absent from a saved instance. Older Flicker transitions
@@ -1058,14 +1084,34 @@ mod tests {
         for e in effect_defs() {
             assert!(ids.insert(e.id), "duplicate {}", e.id);
             let inst = e.instance();
-            // every declared parameter, and nothing else but the hidden reference-sign flag
+            // every declared parameter, and nothing else but the hidden reference flags
             assert!(e.params.iter().all(|p| inst.params.contains_key(p.id)), "{}", e.id);
             let extra: Vec<&String> = inst.params.keys().filter(|k| e.param(k).is_none()).collect();
-            assert!(extra.iter().all(|k| k.as_str() == REFERENCE_SIGN), "{}: {extra:?}", e.id);
+            assert!(extra.iter().all(|k| k.as_str() == REFERENCE_SIGN || k.as_str() == REFERENCE_MODEL), "{}: {extra:?}", e.id);
         }
         assert!(effect_defs().len() > 90);
         assert_eq!(find_effect_by_name("Gaussian Blur").unwrap().id, "gaussian_blur");
         assert_eq!(intrinsic_video().len(), 3);
+    }
+
+    /// #6411, #6342: a new instance of the four fitted audio effects carries the hidden flag, no
+    /// other effect does, and an instance saved without it stays without it through a round trip.
+    #[test]
+    fn new_instances_of_the_fitted_audio_effects_carry_the_reference_model_flag() {
+        for e in effect_defs() {
+            let inst = e.instance();
+            let flagged = inst.params.get(REFERENCE_MODEL).map(|p| p.value.clone());
+            assert_eq!(flagged, has_reference_model(e.id).then_some(ParamValue::Bool(true)), "{}", e.id);
+            assert!(e.param(REFERENCE_MODEL).is_none(), "{}: the flag is not a declared parameter", e.id);
+        }
+        for id in ["chorus_flanger", "flanger", "phaser", "analog_delay"] {
+            let mut saved = find_effect(id).unwrap().instance();
+            saved.params.remove(REFERENCE_MODEL);
+            let json = serde_json::to_string(&saved).unwrap();
+            assert!(!json.contains(REFERENCE_MODEL), "{id}: a saved instance gains no flag");
+            let loaded: EffectInstance = serde_json::from_str(&json).unwrap();
+            assert!(!loaded.params.contains_key(REFERENCE_MODEL), "{id}");
+        }
     }
 
     #[test]

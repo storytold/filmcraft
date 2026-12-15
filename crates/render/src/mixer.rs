@@ -493,7 +493,7 @@ impl<'a> Plan<'a> {
             s.width.hash(&mut h);
             for (side, v) in [(0u8, &s.pre), (1u8, &s.post)] {
                 for i in v.iter() {
-                    (side, i.slot, &i.effect.effect, i.map.dsp).hash(&mut h);
+                    (side, i.slot, &i.effect.effect, i.map.dsp, crate::audio_fx::uses_reference_model(&i.effect)).hash(&mut h);
                 }
             }
         }
@@ -565,9 +565,8 @@ struct GraphState {
 
 /// The graph's state, or None when its latency or compensation delays are past the limits above.
 fn build_state(plan: &Plan, sr: u32) -> Option<GraphState> {
-    let mk = |v: &[Insert], w: usize| -> Vec<Box<dyn AudioEffect>> {
-        v.iter().filter_map(|i| filmcraft_audio_dsp::create_effect(i.map.dsp, sr as f32, w)).collect()
-    };
+    let mk =
+        |v: &[Insert], w: usize| -> Vec<Box<dyn AudioEffect>> { v.iter().filter_map(|i| crate::audio_fx::new_dsp(&i.map, &i.effect, sr, w, 0.0)).collect() };
     let mut strips: Vec<StripState> = plan
         .strips
         .iter()
@@ -1034,4 +1033,29 @@ pub(crate) fn mix_graph_at(
         l.post_meters(&meters);
     }
     AudioBuffer { sample_rate: sr, channels: out.into_iter().map(|c| c[skip..].to_vec()).collect() }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use filmcraft_project::{Project, SequenceSettings};
+
+    /// #6411, #6342: a saved Flanger and a new one in the same slot run different DSP with
+    /// different latency, so they must not share a cached graph while playback is paused.
+    #[test]
+    fn the_graph_key_tells_a_saved_insert_from_a_new_one() {
+        let mut p = Project::new("p");
+        let id = p.new_sequence("s", SequenceSettings::default(), 0, 1, None);
+        let new = filmcraft_project::find_effect("flanger").unwrap().instance();
+        let mut saved = new.clone();
+        saved.params.remove(filmcraft_project::effect::REFERENCE_MODEL);
+        let mut key = |e: filmcraft_project::EffectInstance| {
+            let seq = p.sequence_mut(id).unwrap();
+            seq.audio_tracks[0].effects = vec![e];
+            Plan::build(seq, &HashMap::new()).structure_hash(48_000)
+        };
+        let (k_new, k_saved) = (key(new.clone()), key(saved));
+        assert_ne!(k_new, k_saved);
+        assert_eq!(k_new, key(new));
+    }
 }

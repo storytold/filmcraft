@@ -14,6 +14,7 @@ use std::sync::{Arc, Mutex, OnceLock, Weak};
 use filmcraft_media::{MediaSource, SharedSource};
 
 use filmcraft_audio_dsp::AudioEffect;
+use filmcraft_project::effect::{REFERENCE_MODEL, has_reference_model};
 use filmcraft_project::{EffectInstance, TrackItem};
 use filmcraft_time::Tick;
 
@@ -271,16 +272,43 @@ fn direct(d: &mut dyn AudioEffect, e: &EffectInstance, t: Tick) {
     }
 }
 
+/// Whether the instance carries the hidden [`REFERENCE_MODEL`] flag, so it runs the models fitted
+/// to the reference's processing. An instance saved before those models existed has no flag and
+/// keeps the processing it was made with.
+pub(crate) fn uses_reference_model(e: &EffectInstance) -> bool {
+    has_reference_model(&e.effect) && e.params.get(REFERENCE_MODEL).and_then(|p| p.value.as_bool()) == Some(true)
+}
+
+/// A new DSP instance for the project effect `e`, made for the model the instance asks for.
+/// `warmup_s` is how long before the clip's first sample the chain's first sample lies (negative:
+/// after it, when the render starts inside the clip), so the modulation's cycle starts at the
+/// clip's first sample however the render was cut. A mixer insert has no clip: its
+/// graph passes 0, so the cycle starts where the graph starts.
+pub(crate) fn new_dsp(m: &Mapping, e: &EffectInstance, sample_rate: u32, channels: usize, warmup_s: f64) -> Option<Box<dyn AudioEffect>> {
+    if !uses_reference_model(e) {
+        return filmcraft_audio_dsp::create_effect(m.dsp, sample_rate as f32, channels);
+    }
+    // the Flanger's model has its own latency, so it is its own DSP effect; the others take a
+    // model parameter
+    let dsp = if m.dsp == "flanger" { "flanger_reference" } else { m.dsp };
+    let mut d = filmcraft_audio_dsp::create_effect(dsp, sample_rate as f32, channels)?;
+    d.set_param("model", 1.0);
+    d.set_param("warmup", warmup_s as f32);
+    Some(d)
+}
+
 /// A DSP instance configured like the project effect `e` at media time `t` (for the graphical
 /// effect editors: [`AudioEffect::response_db`] / [`AudioEffect::transfer_db`]).
 pub fn configured(e: &EffectInstance, t: Tick, sample_rate: u32) -> Option<Box<dyn AudioEffect>> {
     let m = mapping(&e.effect)?;
-    let mut d = filmcraft_audio_dsp::create_effect(m.dsp, sample_rate as f32, 2)?;
+    let mut d = new_dsp(&m, e, sample_rate, 2, 0.0)?;
     (m.apply)(d.as_mut(), e, t);
     Some(d)
 }
 
-/// Processing latency (samples) of a project audio effect at `sample_rate`.
+/// Processing latency (samples) of a project audio effect at `sample_rate`, for an instance saved
+/// without the reference flag: the Flanger's reference model has its own latency, which [`configured`]
+/// and the render paths report through the DSP they build.
 pub fn latency(effect_id: &str, sample_rate: u32) -> usize {
     mapping(effect_id).and_then(|m| filmcraft_audio_dsp::create_effect(m.dsp, sample_rate as f32, 2)).map_or(0, |d| d.latency())
 }
@@ -350,6 +378,7 @@ fn structure_hash(item: &TrackItem) -> u64 {
     for (e, m) in active(item) {
         e.effect.hash(&mut h);
         m.dsp.hash(&mut h);
+        uses_reference_model(e).hash(&mut h);
     }
     h.finish()
 }
@@ -409,9 +438,12 @@ pub(crate) fn process_for_source(
             let mt = item.source_time_at(Tick::from_units(a0, sr as i64));
             let pre_s = act.iter().map(|(e, m)| (m.preroll)(e, mt)).fold(0.0, f64::max);
             let pre = (pre_s * sr as f64).ceil() as usize;
+            // the chain's first sample lies `pre` before `a0`, and `a0` may be mid-clip (a seek or an In/Out range)
+            let into_clip = (a0 - item.start.to_units_floor(sr as i64)).max(0) as f64;
+            let warmup_s = (pre as f64 - into_clip) / sr as f64;
             let mut fx: Vec<Box<dyn AudioEffect>> = Vec::new();
-            for (_, m) in &act {
-                if let Some(d) = filmcraft_audio_dsp::create_effect(m.dsp, sr as f32, width) {
+            for (e, m) in &act {
+                if let Some(d) = new_dsp(m, e, sr, width, warmup_s) {
                     fx.push(d);
                 }
             }
@@ -484,6 +516,37 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// #6411, #6342: the hidden flag picks the model fitted to the reference; an instance saved
+    /// without it gets the DSP it always had, with no latency and no warm-up.
+    #[test]
+    fn the_reference_flag_picks_the_model_and_a_saved_instance_keeps_the_classic_one() {
+        for id in ["chorus_flanger", "flanger", "phaser", "analog_delay"] {
+            let m = mapping(id).unwrap();
+            let new = filmcraft_project::find_effect(id).unwrap().instance();
+            assert!(uses_reference_model(&new), "{id}");
+            let d = new_dsp(&m, &new, 48000, 2, 0.12).unwrap();
+            if id == "flanger" {
+                assert_eq!(d.id(), "flanger_reference");
+                assert!(d.latency() > 0, "room for the early tap");
+            } else {
+                assert_eq!(d.id(), id);
+                assert_eq!(d.param("model"), Some(1.0), "{id}");
+                assert_eq!(d.latency(), 0, "{id}");
+            }
+            let mut saved = new.clone();
+            saved.params.remove(REFERENCE_MODEL);
+            assert!(!uses_reference_model(&saved));
+            let c = new_dsp(&m, &saved, 48000, 2, 0.12).unwrap();
+            assert_eq!(c.id(), id);
+            assert_eq!(c.latency(), 0, "{id}");
+            assert_ne!(c.param("model"), Some(1.0), "{id}");
+        }
+        // an effect with no model never takes the flag
+        let mut other = filmcraft_project::find_effect("treble").unwrap().instance();
+        other.params.insert(REFERENCE_MODEL.to_string(), filmcraft_project::Param::new(filmcraft_project::ParamValue::Bool(true)));
+        assert!(!uses_reference_model(&other));
     }
 
     #[test]

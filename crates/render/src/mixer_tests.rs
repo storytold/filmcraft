@@ -1058,3 +1058,44 @@ fn a_stretched_clip_aligns_on_the_channels_it_plays() {
     both.source_channels = vec![0, 1];
     assert!(stretched(&both, &ltc, 60_000, 4_800, 1024)[1].iter().any(|s| s.abs() > 0.5));
 }
+
+/// #6411, #6342: a Flanger on the reference model delays its dry path by a constant latency; at
+/// Mix 0 the sound is the input, and the graph reads ahead by that latency so it stays on its
+/// timeline sample, as an insert and as a clip effect.
+#[test]
+fn a_flanger_on_the_reference_model_at_mix_zero_stays_aligned() {
+    for on_clip in [false, true] {
+        let mut r = Rig::new(&[impulse]);
+        let mut fl = filmcraft_project::find_effect("flanger").unwrap().instance();
+        fl.param_mut("mix").unwrap().value = ParamValue::Float(0.0);
+        if on_clip {
+            r.track(0).items[0].effects.push(fl);
+        } else {
+            r.track(0).effects.push(fl);
+            assert!(graph_latency(r.p.sequence(r.seq).unwrap()) > 0, "the model's latency is reported");
+        }
+        let [l, _] = r.mix(9_000, 2_000);
+        let peak = l.iter().enumerate().fold((0usize, 0f32), |m, (i, &s)| if s.abs() > m.1 { (i, s.abs()) } else { m });
+        assert_eq!(peak.0 + 9_000, 10_000, "on clip {on_clip}: the impulse lands on its timeline sample");
+        assert!(peak.1 > 0.1, "on clip {on_clip}: {}", peak.1);
+    }
+}
+
+/// #6411, #6342: the modulation's cycle starts at the clip's first sample, so a window that starts
+/// inside the clip (a seek, or an In/Out range) sounds like the same window of a full render.
+#[test]
+fn a_window_inside_a_clip_matches_the_full_render_for_a_reference_phaser() {
+    let mut r = Rig::new(&[noise]);
+    let mut ph = filmcraft_project::find_effect("phaser").unwrap().instance();
+    ph.param_mut("rate").unwrap().value = ParamValue::Float(1.0);
+    ph.param_mut("mix").unwrap().value = ParamValue::Float(100.0);
+    r.track(0).items[0].effects.push(ph);
+    let whole = r.mix(0, SR as usize);
+    // off the full render's end, so no cached chain is continued
+    let start = 36_421usize;
+    let window = r.mix(start as i64, 1_600);
+    for (c, w) in window.iter().enumerate() {
+        let err = w.iter().zip(&whole[c][start..]).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
+        assert!(err < 2e-3, "channel {c}: {err}");
+    }
+}

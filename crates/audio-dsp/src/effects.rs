@@ -9,6 +9,7 @@ pub(crate) mod filters;
 pub(crate) mod modulation;
 pub(crate) mod multiband;
 pub(crate) mod pitch;
+pub(crate) mod reference_mod;
 pub(crate) mod restoration;
 pub(crate) mod reverbs;
 pub(crate) mod special;
@@ -24,7 +25,7 @@ pub(crate) use eq::{ParametricEq, SimpleEq};
 pub use essential::DeEsser;
 pub(crate) use essential::{DeReverb, SpeechEnhance, StereoWidth};
 pub(crate) use filters::{FftFilter, FullParametricEq, GraphicEq, NotchFilter, ScientificFilter};
-pub(crate) use modulation::{AnalogDelay, ChorusFlanger, Flanger, MultitapDelay, Phaser};
+pub(crate) use modulation::{AnalogDelay, ChorusFlanger, Flanger, MultitapDelay, Phaser, ReferenceFlanger};
 pub(crate) use multiband::{DynamicsRack, MultibandCompressor, TubeCompressor};
 pub use pitch::PitchShifter;
 pub(crate) use restoration::{DeHum, DeNoise};
@@ -130,6 +131,7 @@ static REGISTRY: &[EffectInfo] = &[
     entry!("tube_compressor", "Tube-modeled Compressor", Dynamics, TubeCompressor),
     entry!("chorus_flanger", "Chorus/Flanger", Modulation, ChorusFlanger),
     entry!("flanger", "Flanger", Modulation, Flanger),
+    entry!("flanger_reference", "Flanger (reference model)", Modulation, ReferenceFlanger),
     entry!("phaser", "Phaser", Modulation, Phaser),
     entry!("analog_delay", "Analog Delay", Time, AnalogDelay),
     entry!("multitap_delay", "Multitap Delay", Time, MultitapDelay),
@@ -222,9 +224,13 @@ mod tests {
         let src_l = noise(1, n, 0.7);
         let src_r = noise(2, n, 0.7);
         let change_at = 11111;
-        for e in effects() {
+        // each effect once as it is, and once on its reference model where it has one
+        for (e, reference) in effects().iter().flat_map(|e| [(e, false), (e, true)]).filter(|(e, r)| !r || e.params.iter().any(|p| p.id == "model")) {
             let run = |sizes: &mut dyn FnMut() -> usize| {
                 let mut fx = (e.create)(SR, 2);
+                if reference {
+                    fx.set_param("model", 1.0);
+                }
                 let (mut l, mut r) = (src_l.clone(), src_r.clone());
                 let mut pos = 0;
                 let mut changed = false;
@@ -279,10 +285,18 @@ mod tests {
         std::thread::scope(|scope| {
             for e in effects() {
                 scope.spawn(move || {
-                    for setting in [0.0f32, 1.0] {
+                    // the last two settings are the extremes with the reference model in Chorus mode
+                    for (setting, reference) in [(0.0f32, false), (1.0, false), (0.0, true), (1.0, true)] {
+                        if reference && !e.params.iter().any(|p| p.id == "model") {
+                            continue;
+                        }
                         let mut fx = (e.create)(SR, 2);
                         for p in e.params {
                             fx.set_param(p.id, if setting == 0.0 { p.min } else { p.max });
+                        }
+                        if reference {
+                            fx.set_param("model", 1.0);
+                            fx.set_param("mode", 0.0);
                         }
                         let mut l = noise(3, 24000, 4.0);
                         let mut r = noise(4, 24000, 4.0);
