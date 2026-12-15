@@ -310,19 +310,21 @@ be registered, under these rules.
   changes nothing for H.264, HEVC or any other exact format. Exports from the built-in encoder are
   byte-identical across machines (the 2026-10-06 addendum), which is why hardware encoding and GPU
   rendering are each opt-in per export. A decoder with a tolerance follows the same rule: an export
-  decodes such a format with the software decoder unless that export opted in, through a per-export
-  setting that is Off by default. Proxies and render previews are written through
-  `filmcraft_export::export` with settings of their own, so the same default applies to them.
-  Nothing on `main` lets an export choose its decoders apart from playback yet, so the PR that
-  registers the first such decoder adds that, with the two tests below.
+  decodes such a format with the software decoder. Proxies and render previews are written through
+  `filmcraft_export::export` with settings of their own, so the same holds for them. An export
+  can ask only through a per-export setting that is Off by default, and until that setting exists
+  no export uses such a decoder. Nothing on `main` lets an export choose its decoders apart from
+  playback yet, so that routing lands first, with the test below, and no such decoder is
+  registered before it.
 - **The export rule is tested by its routing, on every platform.** Equal bytes with Hardware
   decoding Auto and Off prove nothing on a machine where Auto never picks hardware. The routing
-  test therefore uses a controlled pair of decoders and needs no GPU: a stand-in registered as the
-  hardware decoder (`filmcraft_codecs::register_video_decoder`) whose samples differ from the
-  software decoder's by a known amount inside the tolerance. It shows that the stand-in is
-  available and is the decoder playback gets; that a default export, a proxy and a render preview
-  of that source carry the software decoder's samples, also when the source was already open and
-  playing through the stand-in; and that an export that opted in carries the stand-in's samples.
+  test therefore uses a controlled pair of decoders and needs no GPU: a stand-in registered as a
+  hardware decoder with a tolerance, whose samples differ from the software decoder's by a known
+  amount inside it. It shows that the stand-in is available and is the decoder playback gets, and
+  that a default export, a proxy and a render preview of that source carry the software decoder's
+  samples, also when the source was already open and playing through the stand-in. The PR that
+  adds the per-export setting adds the last case: an export that opted in carries the stand-in's
+  samples.
 - **The tolerance is still tested on real hardware.** The routing test does not replace the
   decoder's parity test, which decodes with the OS decoder and enforces the codec's figure wherever
   the hardware exists.
