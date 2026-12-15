@@ -937,6 +937,17 @@ fn vocal_enhancer_from_xml_gets_the_reference_voicings() {
         let q = imp.project.sequence(only_seq(&imp)).unwrap();
         let read: Vec<_> = q.audio_tracks.iter().flat_map(|t| &t.items).flat_map(|it| &it.effects).filter(|e| e.effect == "vocal_enhancer").collect();
         assert!(read.len() >= 2, "{format:?}: {text}");
+        // A2 alone has two Vocal Enhancers. FCPXML carries only float parameters on
+        // standard filters, so use the position on that clip to identify the saved effect.
+        let saved = q
+            .audio_tracks
+            .iter()
+            .flat_map(|t| &t.items)
+            .find_map(|it| it.effects.iter().filter(|e| e.effect == "vocal_enhancer").nth(1))
+            .unwrap_or_else(|| panic!("{format:?}: saved Vocal Enhancer missing: {text}"));
+        if matches!(format, Format::Fcp7Xml) {
+            assert_eq!(saved.param("mode").map(|p| &p.value), Some(&ParamValue::Choice(2)), "saved Music mode");
+        }
         for e in read {
             assert_eq!(e.param("reference_voicing").map(|p| &p.value), Some(&ParamValue::Bool(true)), "{format:?}: read back flagged");
         }

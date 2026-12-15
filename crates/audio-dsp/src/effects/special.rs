@@ -526,8 +526,6 @@ pub struct VocalEnhancer {
     st: Vec<[Biquad; 4]>,
     env: f32,
     fitted: Fitted,
-    /// The mode the fitted voicing was last set to.
-    built: usize,
 }
 
 impl VocalEnhancer {
@@ -541,7 +539,6 @@ impl VocalEnhancer {
             st: vec![[Biquad::new(); 4]; channels.max(1)],
             env: 0.0,
             fitted: Fitted::new(sample_rate as f64, channels.max(1)),
-            built: 0,
         };
         s.apply_params(true);
         s
@@ -560,12 +557,7 @@ impl VocalEnhancer {
             1 => [d(HighPass, 120.0, 0.707, 0.0), d(Peaking, 400.0, 1.0, -2.0), d(Peaking, 5000.0, 1.0, 3.0), d(HighShelf, 10000.0, 0.707, 2.0)],
             _ => [d(HighPass, 40.0, 0.707, 0.0), d(Peaking, 1500.0, 0.7, -4.0), d(Peaking, 3500.0, 1.0, -2.0), Coeffs::IDENTITY],
         };
-        let mode = self.pv.idx("mode").min(2);
-        if mode != self.built {
-            // New coefficients in place: no allocation, and the state carries over without a click.
-            self.built = mode;
-            self.fitted.set_voicing(mode);
-        }
+        self.fitted.set_voicing(self.pv.idx("mode").min(2));
     }
 }
 
@@ -725,11 +717,95 @@ impl Lane {
     }
 }
 
-/// A fitted voicing: equaliser, then the level-dependent stage(s). Deterministic, no look-ahead,
-/// so no latency. Everything is allocated once in [`Fitted::new`]; changing the voicing redesigns
-/// the coefficients in place and keeps the filter and follower state, so a change of Mode neither
-/// allocates nor clicks.
+/// Each mode has its own filters and per-channel state. A Mode edit crossfades their outputs,
+/// including the level-dependent stages. Only the audible paths run, with no allocation or
+/// look-ahead. Retargeting during a fade starts from the mix already playing.
 struct Fitted {
+    filters: [VoicingFilter; 3],
+    lanes: Vec<[Lane; 3]>,
+    mode: usize,
+    from: [f32; 3],
+    fade: Smoothed,
+    playing: bool,
+}
+
+impl Fitted {
+    fn new(sr: f64, channels: usize) -> Self {
+        Self {
+            filters: VOICINGS.map(|v| VoicingFilter::new(sr, v)),
+            lanes: vec![[Lane::new(); 3]; channels],
+            mode: 0,
+            from: [0.0; 3],
+            fade: sm(1.0, sr as f32),
+            playing: false,
+        }
+    }
+
+    fn weights(&self) -> [f32; 3] {
+        let t = self.fade.value();
+        let mut weights = self.from.map(|w| w * (1.0 - t));
+        weights[self.mode] += t;
+        weights
+    }
+
+    fn set_voicing(&mut self, mode: usize) {
+        if self.mode == mode {
+            return;
+        }
+        if self.playing {
+            self.from = self.weights();
+            if self.from[mode] == 0.0 {
+                // A silent path has no current history. Do not replay an old filter tail.
+                for lane in &mut self.lanes {
+                    lane[mode] = Lane::new();
+                }
+            }
+            self.fade.set(0.0);
+            self.fade.snap();
+            self.fade.set(1.0);
+        }
+        self.mode = mode;
+    }
+
+    fn reset(&mut self) {
+        self.lanes.fill([Lane::new(); 3]);
+        self.fade.snap();
+        self.playing = false;
+    }
+
+    fn response_db(&self, freq: f64) -> f64 {
+        self.filters[self.mode].response_db(freq)
+    }
+
+    fn process(&mut self, channels: &mut [&mut [f32]]) {
+        let n = block_len(channels);
+        self.playing |= n > 0;
+        let mut i = 0;
+        while i < n && self.fade.is_smoothing() {
+            let weights = self.weights();
+            for (out, lanes) in channels.iter_mut().zip(&mut self.lanes) {
+                let x = out[i];
+                let mut y = 0.0;
+                for (mode, weight) in weights.into_iter().enumerate() {
+                    if weight > 0.0 || mode == self.mode {
+                        y += weight * self.filters[mode].tick(&mut lanes[mode], x);
+                    }
+                }
+                out[i] = y;
+            }
+            self.fade.tick();
+            i += 1;
+        }
+        let filter = &self.filters[self.mode];
+        for (out, lanes) in channels.iter_mut().zip(&mut self.lanes) {
+            for x in &mut out[i..n] {
+                *x = filter.tick(&mut lanes[self.mode], *x);
+            }
+        }
+    }
+}
+
+struct VoicingFilter {
     v: Voicing,
     sr: f64,
     eq: [Coeffs; MAX_SECTIONS],
@@ -738,47 +814,22 @@ struct Fitted {
     /// sin, cos and alpha of the low shelf's corner.
     shelf_trig: (f64, f64, f64),
     rates: Rates,
-    lanes: Vec<Lane>,
 }
 
-impl Fitted {
-    fn new(sr: f64, channels: usize) -> Self {
-        let mut f = Fitted {
-            v: VOICINGS[0],
-            sr,
-            eq: [Coeffs::IDENTITY; MAX_SECTIONS],
-            mid_hp: [Coeffs::IDENTITY; 2],
-            low_lp: [Coeffs::IDENTITY; 2],
-            shelf_trig: (0.0, 1.0, 0.0),
-            rates: Rates { release: 0.0, smooth: 0.0 },
-            lanes: vec![Lane::new(); channels],
-        };
-        f.set_voicing(0);
-        f
-    }
-
-    /// Switch to `mode`'s voicing: new coefficients, the state stays.
-    fn set_voicing(&mut self, mode: usize) {
-        let (sr, v) = (self.sr, VOICINGS[mode.min(2)]);
+impl VoicingFilter {
+    fn new(sr: f64, v: Voicing) -> Self {
         let q = std::f64::consts::FRAC_1_SQRT_2;
-        self.v = v;
-        self.eq = [Coeffs::IDENTITY; MAX_SECTIONS];
-        for (c, &(k, f, q, g)) in self.eq.iter_mut().zip(v.eq) {
+        let mut eq = [Coeffs::IDENTITY; MAX_SECTIONS];
+        for (c, &(k, f, q, g)) in eq.iter_mut().zip(v.eq) {
             *c = Coeffs::design(k, sr, f, q, g);
         }
-        self.mid_hp = [Coeffs::design(FilterType::HighPass, sr, v.mid.above.unwrap_or(1.0), q, 0.0); 2];
-        self.low_lp = [Coeffs::design(FilterType::LowPass, sr, v.low.map_or(1.0, |l| l.below), q, 0.0); 2];
+        let mid_hp = [Coeffs::design(FilterType::HighPass, sr, v.mid.above.unwrap_or(1.0), q, 0.0); 2];
+        let low_lp = [Coeffs::design(FilterType::LowPass, sr, v.low.map_or(1.0, |l| l.below), q, 0.0); 2];
         let w0 = 2.0 * std::f64::consts::PI * v.low.map_or(1.0, |l| l.shelf).clamp(1.0, sr * 0.49) / sr;
         let (sn, cs) = w0.sin_cos();
-        self.shelf_trig = (sn, cs, sn / (2.0 * SHELF_Q));
-        self.rates = Rates { release: one_pole(v.release_ms, sr), smooth: one_pole(SMOOTH_MS, sr) };
-        for l in &mut self.lanes {
-            l.cut = f64::NAN; // redesign the shelf on the next sample
-        }
-    }
-
-    fn reset(&mut self) {
-        self.lanes.fill(Lane::new());
+        let shelf_trig = (sn, cs, sn / (2.0 * SHELF_Q));
+        let rates = Rates { release: one_pole(v.release_ms, sr), smooth: one_pole(SMOOTH_MS, sr) };
+        Self { v, sr, eq, mid_hp, low_lp, shelf_trig, rates }
     }
 
     /// The equaliser's response; the level-dependent stages are open (no reduction) at low levels.
@@ -802,46 +853,36 @@ impl Fitted {
         }
     }
 
-    /// Each channel has its own followers: the reference's stereo noise comes out with the two
-    /// channels reduced independently.
-    fn process(&mut self, channels: &mut [&mut [f32]]) {
-        let n = block_len(channels);
-        let nch = channels.len().min(self.lanes.len());
-        let sections = self.v.eq.len();
-        for ch in 0..nch {
-            let mut lane = self.lanes[ch];
-            for x in channels[ch][..n].iter_mut() {
-                let mut y = *x as f64;
-                for (c, st) in self.eq[..sections].iter().zip(&mut lane.eq) {
-                    y = st.tick(c, y);
-                }
-                let mut m = y;
-                if self.v.mid.above.is_some() {
-                    for (c, st) in self.mid_hp.iter().zip(&mut lane.mid_hp) {
-                        m = st.tick(c, m);
-                    }
-                }
-                let red = lane.mid.tick(&self.v.mid.curve, m.abs(), &self.rates);
-                if let Some(l) = &self.v.low {
-                    let mut d = y;
-                    for (c, st) in self.low_lp.iter().zip(&mut lane.low_lp) {
-                        d = st.tick(c, d);
-                    }
-                    let cut = lane.low.tick(&l.curve, d.abs(), &self.rates);
-                    if cut != lane.cut {
-                        lane.cut = cut;
-                        lane.shelf_c = self.shelf(cut);
-                    }
-                    y = lane.shelf.tick(&lane.shelf_c, y);
-                }
-                if red != lane.red {
-                    lane.red = red;
-                    lane.gain = 10f64.powf(-red / 20.0);
-                }
-                *x = (y * lane.gain) as f32;
-            }
-            self.lanes[ch] = lane;
+    #[inline]
+    fn tick(&self, lane: &mut Lane, x: f32) -> f32 {
+        let mut y = x as f64;
+        for (c, st) in self.eq[..self.v.eq.len()].iter().zip(&mut lane.eq) {
+            y = st.tick(c, y);
         }
+        let mut m = y;
+        if self.v.mid.above.is_some() {
+            for (c, st) in self.mid_hp.iter().zip(&mut lane.mid_hp) {
+                m = st.tick(c, m);
+            }
+        }
+        let red = lane.mid.tick(&self.v.mid.curve, m.abs(), &self.rates);
+        if let Some(l) = &self.v.low {
+            let mut d = y;
+            for (c, st) in self.low_lp.iter().zip(&mut lane.low_lp) {
+                d = st.tick(c, d);
+            }
+            let cut = lane.low.tick(&l.curve, d.abs(), &self.rates);
+            if cut != lane.cut {
+                lane.cut = cut;
+                lane.shelf_c = self.shelf(cut);
+            }
+            y = lane.shelf.tick(&lane.shelf_c, y);
+        }
+        if red != lane.red {
+            lane.red = red;
+            lane.gain = 10f64.powf(-red / 20.0);
+        }
+        (y * lane.gain) as f32
     }
 }
 

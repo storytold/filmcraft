@@ -527,6 +527,26 @@ fn fitted_voicings_are_deterministic_and_have_no_latency() {
     }
 }
 
+#[test]
+fn fitted_mode_changes_start_at_the_playing_signal_and_reach_the_new_voice() {
+    let x = sine(100.0, 0.4, SR as f64, SR as usize, 0.7);
+    let mut switched = fitted(0.0);
+    let (unchanged, _) = run(fitted(0.0).as_mut(), &x, &x);
+    let (target, _) = run(fitted(1.0).as_mut(), &x, &x);
+    let at = x.len() / 2;
+    run(switched.as_mut(), &x[..at], &x[..at]);
+    assert!(switched.set_param("mode", 1.0));
+    let (out, right) = run(switched.as_mut(), &x[at..], &x[at..]);
+    assert_eq!(out, right, "the channels fade together");
+    assert_eq!(out[0], unchanged[at], "no step at the switch");
+    let tail = &out[out.len() - 4800..];
+    let error = |other: &[f32]| tail.iter().zip(&other[other.len() - tail.len()..]).map(|(a, b)| (a - b).abs()).sum::<f32>();
+    assert!(error(&target) < 0.01 * error(&unchanged), "the new mode takes over");
+
+    switched.reset();
+    assert_eq!(run(switched.as_mut(), &x, &x).0, target, "reset starts directly in the selected mode");
+}
+
 /// The Vocal Enhancer's saved voicings as they were before #6468, frozen here: the three fixed
 /// equalisers and the 2:1 compression above -18 dB, for Male and Female.
 fn frozen_vocal_enhancer(mode: usize, l: &[f32], r: &[f32]) -> (Vec<f32>, Vec<f32>) {
