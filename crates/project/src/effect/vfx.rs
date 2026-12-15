@@ -437,7 +437,8 @@ pub(super) fn defs() -> Vec<EffectDef> {
             "Color Replace",
             IMAGE_CONTROL,
             vec![
-                pct("similarity", "Similarity", 10.0),
+                // as Color Pass's: up to 127.5, a limit of 255 steps on new instances (#6385)
+                f("similarity", "Similarity", 10.0, 0.0, 127.5, ""),
                 b("solid", "Solid Colors", false),
                 col("target", "Target Color", [1.0, 0.0, 0.0, 1.0]),
                 col("replace", "Replace Color", [0.0, 0.0, 1.0, 1.0]),
@@ -596,7 +597,7 @@ pub(super) fn defs() -> Vec<EffectDef> {
             vec![
                 ang("angle", "Stroke Angle", 135.0),
                 fs("size", "Brush Size", 2.0, (0.0, 5.0), (0.0, 5.0), "", 1),
-                fs("length", "Stroke Length", 10.0, (0.0, 40.0), (0.0, 40.0), "", 0),
+                fs("length", "Stroke Length", 5.0, (0.0, 40.0), (0.0, 40.0), "", 0),
                 fs("density", "Stroke Density", 1.0, (0.0, 2.0), (0.0, 2.0), "", 2),
                 fs("randomness", "Stroke Randomness", 1.0, (0.0, 2.0), (0.0, 2.0), "", 2),
                 ch("surface", "Paint Surface", &["Paint On Original Image", "Paint On Transparent", "Paint On White", "Paint On Black"], 0),

@@ -593,7 +593,7 @@ pub fn spawn_export(
     if wait || cfg!(target_arch = "wasm32") {
         run();
     } else {
-        std::thread::Builder::new().name("filmcraft-export".into()).spawn(run).map_err(|e| EngineError::Other(e.to_string()))?;
+        spawn_job(s, id, "filmcraft-export", run)?;
     }
     Ok((id, sidecar))
 }
@@ -608,16 +608,50 @@ pub(crate) fn guard_job(
 ) -> impl FnOnce() + Send + 'static {
     move || {
         if std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)).is_err() {
-            let msg = "internal error (see the crash log); the job was stopped".to_string();
-            *progress.error.lock().unwrap_or_else(|x| x.into_inner()) = Some(msg.clone());
-            // Release, as where a media job marks itself finished
-            progress.finished.store(true, Ordering::Release);
-            *result.lock().unwrap_or_else(|x| x.into_inner()) = Some(Err(msg));
+            fail_job(&progress, &result, "internal error (see the crash log); the job was stopped".to_string());
         }
         // the parts of a job (preview segments, proxies) share the renderers they kept; the job
         // is over, so free them (GPU devices and memory) instead of holding them idle
         filmcraft_export::release_idle_renderers();
     }
+}
+
+/// End a job that will never finish on its own as failed, saying why: its error, finished, and
+/// an `Err` result, so `jobs.list`, the header and the polls that wait on it all see it over.
+pub(crate) fn fail_job(progress: &filmcraft_export::Progress, result: &crate::narration::JobResult, msg: String) {
+    *progress.error.lock().unwrap_or_else(|x| x.into_inner()) = Some(msg.clone());
+    // Release, as where a media job marks itself finished: whoever sees it finished sees the error
+    progress.finished.store(true, Ordering::Release);
+    *result.lock().unwrap_or_else(|x| x.into_inner()) = Some(Err(msg));
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Set by a test: the next job thread started from this thread is refused, as the OS refuses
+    /// one at its thread limit.
+    pub(crate) static REFUSE_NEXT_SPAWN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Start the thread, named `name`, that runs the body of job `id`, the job listed last with that
+/// id. A thread that cannot start drops `run` unrun, so the job is failed here with the reason,
+/// which is also returned: otherwise it would show as running for good, and Cancel could not end
+/// it.
+pub(crate) fn spawn_job(s: &Session, id: u64, name: &str, run: impl FnOnce() + Send + 'static) -> Result<()> {
+    spawn_thread(name, run).map_err(|e| {
+        let msg = format!("could not start the job: {e}");
+        if let Some(job) = s.jobs.iter().rev().find(|j| j.id == id) {
+            fail_job(&job.progress, &job.result, msg.clone());
+        }
+        EngineError::Other(msg)
+    })
+}
+
+fn spawn_thread(name: &str, run: impl FnOnce() + Send + 'static) -> std::io::Result<()> {
+    #[cfg(test)]
+    if REFUSE_NEXT_SPAWN.take() {
+        return Err(std::io::ErrorKind::WouldBlock.into());
+    }
+    std::thread::Builder::new().name(name.into()).spawn(run).map(drop)
 }
 
 /// How many numbered stills an image-sequence export writes (`None`: not an image sequence, or no

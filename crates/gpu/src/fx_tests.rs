@@ -182,6 +182,8 @@ fn cases() -> Vec<(&'static str, Vec<(&'static str, ParamValue)>, bool)> {
         ("change_to_color", vec![("hue_tol", fl(30.0)), ("softness", fl(10.0)), ("to", col(0.9, 0.9, 0.1))], true),
         ("color_pass", vec![("similarity", fl(30.0))], true),
         ("color_pass", vec![("similarity", fl(45.0)), ("reverse", ParamValue::Bool(true)), ("color", col(0.2, 0.4, 0.9))], true),
+        // an instance saved before #6385 (its hidden flag off): the round, wider selection
+        ("color_pass", vec![("similarity", fl(30.0)), ("reference_selection", ParamValue::Bool(false))], true),
         ("gamma_correction", vec![("gamma", fl(5.0))], false),
         ("gamma_correction", vec![("gamma", fl(28.0))], false),
         ("gamma_correction", vec![("gamma", fl(0.0))], false),
@@ -263,6 +265,7 @@ fn cases() -> Vec<(&'static str, Vec<(&'static str, ParamValue)>, bool)> {
         ("color_replace", vec![("similarity", fl(40.0))], true),
         ("color_replace", vec![("similarity", fl(25.0)), ("solid", ParamValue::Bool(true)), ("target", col(0.3, 0.6, 0.2))], true),
         ("color_replace", vec![("similarity", fl(0.0))], true),
+        ("color_replace", vec![("similarity", fl(40.0)), ("reference_selection", ParamValue::Bool(false))], true),
         ("alpha_adjust", vec![("opacity", fl(60.0))], false),
         ("alpha_adjust", vec![("ignore", ParamValue::Bool(true)), ("invert", ParamValue::Bool(true))], false),
         ("alpha_adjust", vec![("invert", ParamValue::Bool(true)), ("mask_only", ParamValue::Bool(true)), ("opacity", fl(150.0))], false),

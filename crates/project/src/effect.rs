@@ -102,6 +102,9 @@ impl EffectDef {
         if takes_reference_luma(self.id) {
             params.insert(REFERENCE_LUMA.to_string(), Param::new(ParamValue::Bool(true)));
         }
+        if carries_reference_selection(self.id) {
+            params.insert(REFERENCE_SELECTION.to_string(), Param::new(ParamValue::Bool(true)));
+        }
         EffectInstance {
             effect: self.id.to_string(),
             enabled: true,
@@ -173,12 +176,28 @@ pub fn uses_reference_luma(e: &EffectInstance) -> bool {
 pub const REFERENCE_SIGN: &str = "reference_sign";
 
 /// The parameters whose sign [`REFERENCE_SIGN`] turns round, for the effects that carry it:
-/// VR Projection's Pan (#6340). Empty for every other effect.
+/// VR Projection's Pan (#6340) and 3D Rotate's X and Y Rotation (#6331). Empty for every other
+/// effect.
 pub fn reference_sign_params(effect: &str) -> &'static [&'static str] {
     match effect {
         "vr_projection" => &["pan"],
+        "rotate_3d" => &["rot_x", "rot_y"],
         _ => &[],
     }
+}
+
+/// Hidden per-instance flag, `true` on a Color Pass or Color Replace made after they were changed
+/// to select colours as the reference does (#6385): a pixel is selected when no channel of its
+/// display colour, in 8-bit steps, is more than 2 × Similarity from the key, with no feathering;
+/// Color Pass greys the rest to their Rec.601 luma, and Color Replace without Solid Colors paints
+/// the replace colour at the pixel's Rec.601 brightness. Like [`REFERENCE_SIGN`],
+/// [`EffectDef::instance`] writes it, an instance saved without it keeps the selection it was made
+/// with, and it is not a declared parameter.
+pub const REFERENCE_SELECTION: &str = "reference_selection";
+
+/// Whether new instances of `effect` carry [`REFERENCE_SELECTION`]: Color Pass and Color Replace.
+pub fn carries_reference_selection(effect: &str) -> bool {
+    matches!(effect, "color_pass" | "color_replace")
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -291,6 +310,11 @@ impl EffectInstance {
         match (self.effect.as_str(), pd.id) {
             ("flicker", "hold_frames") => &ParamValue::Float(1.0),
             ("flicker", "blend") => &ParamValue::Float(100.0),
+            // Before Direction was available this transition always turned about the centre.
+            ("radial_wipe_legacy", "direction") => &ParamValue::Choice(4),
+            // Camera Blur and Edge Feather started at 0 before #6374; a saved instance without the field keeps that
+            ("camera_blur", "percent") => &ParamValue::Float(0.0),
+            ("edge_feather", "amount") => &ParamValue::Float(0.0),
             _ => &pd.default,
         }
     }
@@ -683,13 +707,14 @@ fn build_effects() -> Vec<EffectDef> {
                 fs("threshold", "Threshold", 0.0, (0.0, 255.0), (0.0, 255.0), "", 0),
             ],
         ),
-        video("camera_blur", "Camera Blur", vfx::LEGACY, vec![f("percent", "Percent Blur", 0.0, 0.0, 100.0, "")]),
+        video("camera_blur", "Camera Blur", vfx::LEGACY, vec![f("percent", "Percent Blur", 25.0, 0.0, 100.0, "")]),
         video("black_white", "Black & White", IMAGE_CONTROL, vec![]),
         video(
             "color_pass",
             "Color Pass",
             IMAGE_CONTROL,
-            vec![col("color", "Color", [1.0, 0.0, 0.0, 1.0]), f("similarity", "Similarity", 10.0, 0.0, 100.0, ""), b("reverse", "Reverse", false)],
+            // Similarity up to 127.5: a limit of 255 steps on new instances, every colour (#6385)
+            vec![col("color", "Color", [1.0, 0.0, 0.0, 1.0]), f("similarity", "Similarity", 10.0, 0.0, 127.5, ""), b("reverse", "Reverse", false)],
         ),
         video("gamma_correction", "Gamma Correction", IMAGE_CONTROL, vec![fs("gamma", "Gamma", 10.0, (1.0, 28.0), (1.0, 28.0), "", 0)]),
         video(
@@ -763,8 +788,8 @@ fn build_effects() -> Vec<EffectDef> {
             vec![
                 col("color", "Strobe Color", [1.0, 1.0, 1.0, 1.0]),
                 f("blend", "Blend With Original", 0.0, 0.0, 100.0, "%"),
-                fs("duration", "Strobe Duration (secs)", 0.05, (0.0, 30.0), (0.0, 1.0), "", 2),
-                fs("period", "Strobe Period (secs)", 0.5, (0.0, 30.0), (0.0, 2.0), "", 2),
+                fs("duration", "Strobe Duration (secs)", 0.5, (0.0, 30.0), (0.0, 1.0), "", 2),
+                fs("period", "Strobe Period (secs)", 1.0, (0.0, 30.0), (0.0, 2.0), "", 2),
             ],
         ),
         video(
@@ -789,7 +814,7 @@ fn build_effects() -> Vec<EffectDef> {
         ),
         video("horizontal_flip", "Horizontal Flip", TRANSFORM, vec![]),
         video("vertical_flip", "Vertical Flip", TRANSFORM, vec![]),
-        video("edge_feather", "Edge Feather", vfx::LEGACY, vec![fs("amount", "Amount", 0.0, (0.0, 100.0), (0.0, 100.0), "", 0)]),
+        video("edge_feather", "Edge Feather", vfx::LEGACY, vec![fs("amount", "Amount", 4.0, (0.0, 100.0), (0.0, 100.0), "", 0)]),
         video(
             "transform",
             "Transform",
@@ -1066,12 +1091,15 @@ pub fn find_effect_by_name(name: &str) -> Option<&'static EffectDef> {
     legacy_id.and_then(find_effect).or_else(|| effect_defs().iter().find(|e| e.id == n || e.name.to_ascii_lowercase() == n))
 }
 
-/// Names a user may still type into the Effects panel search for an effect whose display label
-/// changed (`"Lumetri"` → Color Grading). Search terms only: never display labels, never written
-/// to a project or an interchange file.
+/// Names a user may type into the Effects panel search for an effect whose display label
+/// changed (`"Lumetri"` → Color Grading) or whose current reference name differs from the
+/// FilmCraft label (`"Color Mixer"` → Channel Mix, `"Motion Tile"` → Clone). Search terms
+/// only: never display labels, never written to a project or an interchange file.
 pub fn search_aliases(def: &EffectDef) -> &'static [&'static str] {
     match def.id {
         "lumetri" => &["Lumetri", "Lumetri Color", "Color Grade"],
+        "channel_mix" => &["Color Mixer"],
+        "clone" => &["Motion Tile"],
         _ => &[],
     }
 }
@@ -1109,7 +1137,7 @@ mod tests {
             assert!(e.params.iter().all(|p| inst.params.contains_key(p.id)), "{}", e.id);
             let extra: Vec<&String> = inst.params.keys().filter(|k| e.param(k).is_none()).collect();
             assert!(
-                extra.iter().all(|k| [REFERENCE_SIGN, REFERENCE_LAYER_NONE, REFERENCE_CURVES, REFERENCE_LUMA].contains(&k.as_str())),
+                extra.iter().all(|k| [REFERENCE_SIGN, REFERENCE_LAYER_NONE, REFERENCE_CURVES, REFERENCE_LUMA, REFERENCE_SELECTION].contains(&k.as_str())),
                 "{}: {extra:?}",
                 e.id
             );
@@ -1179,5 +1207,33 @@ mod tests {
         }
         // and a file naming the old label still imports as the same effect
         assert_eq!(find_effect_by_name(interchange_name(lumetri)).unwrap().id, "lumetri");
+    }
+
+    #[test]
+    fn current_reference_names_are_search_aliases_only() {
+        // #6205: "Color Mixer" finds Channel Mix and "Motion Tile" finds Clone in the Effects
+        // panel, by search terms only — the ids, display labels and interchange names that
+        // saved projects and exports carry do not change.
+        let channel_mix = find_effect("channel_mix").unwrap();
+        assert_eq!(channel_mix.name, "Channel Mix");
+        assert_eq!(interchange_name(channel_mix), "Channel Mix");
+        assert_eq!(search_aliases(channel_mix), &["Color Mixer"]);
+        let clone = find_effect("clone").unwrap();
+        assert_eq!(clone.name, "Clone");
+        assert_eq!(interchange_name(clone), "Clone");
+        assert_eq!(search_aliases(clone), &["Motion Tile"]);
+        // An alias must never be another effect's name or alias, or a search would present
+        // that effect as this one's equivalent.
+        for def in effect_defs() {
+            for alias in search_aliases(def) {
+                let alias = alias.to_ascii_lowercase();
+                for other in effect_defs().iter().filter(|other| other.id != def.id) {
+                    assert_ne!(alias, other.name.to_ascii_lowercase(), "`{alias}` ({}) collides with {}", def.id, other.id);
+                    for other_alias in search_aliases(other) {
+                        assert_ne!(alias, other_alias.to_ascii_lowercase(), "`{alias}` ({}) collides with an alias of {}", def.id, other.id);
+                    }
+                }
+            }
+        }
     }
 }

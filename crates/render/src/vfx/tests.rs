@@ -325,6 +325,38 @@ fn channel_mix_swaps_channels() {
     assert!(close(p[0], 0.1, 2e-3) && close(p[1], 0.4, 2e-3) && close(p[2], 0.8, 2e-3), "{p:?}");
 }
 
+/// Mosaic fills a block with the average of its pixels' sRGB-encoded colours, so a thin line away
+/// from the block's centre still tints it; Sharp Colors takes the centre colour instead (#6264).
+#[test]
+fn mosaic_averages_blocks_unless_sharp_colors() {
+    let (bg, line) = ([0.0, 0.05, 0.5, 1.0], [0.9, 0.3, 0.02, 1.0]);
+    let mut img = Image::filled(20, 10, bg);
+    for y in 0..10 {
+        img.px[(y * 20 + 1) * 4..(y * 20 + 2) * 4].copy_from_slice(&line);
+    }
+    // two 10 × 10 blocks; the line is in the left one, far from its centre
+    let encoded: Vec<[f32; 3]> = (0..100).map(|i| enc(Image::unpremul(img.get(i % 10, i / 10)))).collect();
+    let mean = dec([0, 1, 2].map(|k| encoded.iter().map(|c| c[k]).sum::<f32>() / 100.0));
+    for id in ["mosaic", "mosaic_legacy"] {
+        let mut e = inst(id);
+        setf(&mut e, "horizontal", 2.0);
+        setf(&mut e, "vertical", 1.0);
+        let o = run(id, &e, &img, &cx());
+        for (x, y) in [(0, 0), (1, 5), (9, 9)] {
+            let p = o.get(x, y);
+            for k in 0..3 {
+                assert!(p[k] > bg[k].min(line[k]) && p[k] < bg[k].max(line[k]), "{id}: ({x}, {y}) {p:?} not between the colours");
+                assert!(close(p[k], mean[k], 1e-4), "{id}: ({x}, {y}) {p:?} is not the block mean {mean:?}");
+            }
+        }
+        assert!(o.get(15, 5).iter().zip(bg).all(|(a, b)| close(*a, b, 1e-5)), "{id}: the block without the line keeps its colour");
+
+        set(&mut e, "sharp", ParamValue::Bool(true));
+        let o = run(id, &e, &img, &cx());
+        assert!(o.get(1, 5).iter().zip(bg).all(|(a, b)| close(*a, b, 1e-5)), "{id}: Sharp Colors takes the centre colour");
+    }
+}
+
 #[test]
 fn video_limiter_clips_super_whites() {
     let img = Image::filled(4, 4, [3.0, 3.0, 3.0, 1.0]);
@@ -433,6 +465,34 @@ fn rotate_3d_z_matches_a_2d_rotation() {
     setf(&mut e, "rot_y", 180.0);
     set(&mut e, "hide_back", ParamValue::Bool(true));
     assert!(run("r", &e, &img, &cx()).px.iter().all(|v| *v == 0.0));
+}
+
+/// #6331: on a new 3D Rotate a positive Y Rotation makes the right edge recede (shorter than the
+/// left) and a positive X Rotation the top edge (narrower than the bottom), as the reference does,
+/// on every frame of an animated rotation; an instance saved without the `reference_sign` flag
+/// keeps the opposite tilt.
+#[test]
+fn rotate_3d_tilts_like_the_reference_on_new_instances_only() {
+    let img = solid(64, 48, [1.0, 1.0, 1.0]);
+    let col = |o: &Image, x: usize| (0..o.h).map(|y| o.get(x, y)[3]).sum::<f32>();
+    let row = |o: &Image, y: usize| (0..o.w).map(|x| o.get(x, y)[3]).sum::<f32>();
+    for axis in ["rot_y", "rot_x"] {
+        // the rotation keyframed from 0° to 30° over one second
+        let mut new = inst("rotate_3d");
+        new.params.get_mut(axis).unwrap().keyframes =
+            vec![Keyframe::new(Tick::ZERO, ParamValue::Float(0.0)), Keyframe::new(Tick::from_seconds_f64(1.0), ParamValue::Float(30.0))];
+        let mut saved = new.clone();
+        saved.params.remove("reference_sign");
+        // (the edge the reference sends away, the opposite edge): right and left, or top and bottom
+        let edges = |o: &Image| if axis == "rot_y" { (col(o, 53), col(o, 10)) } else { (row(o, 8), row(o, 39)) };
+        for s in [0.5, 1.0] {
+            let c = FxCtx { t: Tick::from_seconds_f64(s), seconds: s, ..cx() };
+            let (away, other) = edges(&run("rotate_3d", &new, &img, &c));
+            assert!(away < other, "{axis} at {s} s, new: {away} vs {other}");
+            let (away, other) = edges(&run("rotate_3d", &saved, &img, &c));
+            assert!(away > other, "{axis} at {s} s, saved: {away} vs {other}");
+        }
+    }
 }
 
 #[test]
@@ -577,7 +637,10 @@ fn keyers_known_values() {
 
 #[test]
 fn colour_replace_and_cineon() {
-    let o = run("color_replace", &inst("color_replace"), &solid(2, 2, [1.0, 0.0, 0.0]), &cx());
+    // an instance saved before #6385 (no `reference_selection` flag) paints the flat replace colour
+    let mut saved = inst("color_replace");
+    saved.params.remove("reference_selection");
+    let o = run("color_replace", &saved, &solid(2, 2, [1.0, 0.0, 0.0]), &cx());
     let p = enc_px(&o, 0, 0);
     assert!(p[2] > 0.9 && p[0] < 0.1, "{p:?}");
     // Cineon: code 685 → white, 95 → black; log→lin→log round trip
@@ -597,6 +660,108 @@ fn colour_replace_and_cineon() {
         let back = color::cineon_value(l, &color::CineonParams { mode: 1, black: b, white: w, ib: 0.0, iw: 1.0, gamma: 1.7, roll: 0.0 });
         assert!(close(back, v, 2e-3), "{v} → {l} → {back}");
     }
+}
+
+/// One row of patches, 8-bit display colours, with their alphas (premultiplied in the image).
+fn patches(cs: &[([f32; 3], f32)]) -> Image {
+    let mut img = Image::new(cs.len(), 1);
+    for (x, (c, a)) in cs.iter().enumerate() {
+        let l = dec(c.map(|v| v / 255.0));
+        img.px[x * 4..x * 4 + 4].copy_from_slice(&[l[0] * a, l[1] * a, l[2] * a, *a]);
+    }
+    img
+}
+
+/// Rec.601 luma of an 8-bit display colour, 0..1.
+fn y601(c: [f32; 3]) -> f32 {
+    (0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2]) / 255.0
+}
+
+/// #6385: a new Color Pass keeps exactly the colours whose largest channel difference from the
+/// key, on 8-bit display values, is at most 2 × Similarity, and greys the others to the Rec.601
+/// luma of their display values; Reverse greys the kept side instead. Alpha is unchanged. An
+/// instance saved before (no `reference_selection` flag) keeps its round, wider selection.
+#[test]
+fn color_pass_selects_by_the_largest_channel_difference_on_new_instances_only() {
+    // key (200, 120, 60) at Similarity 10: at most 20 in every channel
+    // (patch, alpha, kept by a new instance)
+    let cs: [([f32; 3], f32, bool); 6] = [
+        ([200.0, 120.0, 60.0], 1.0, true),
+        ([220.0, 120.0, 60.0], 1.0, true),  // on the limit: kept
+        ([221.0, 120.0, 60.0], 1.0, false), // just outside
+        ([175.0, 120.0, 60.0], 1.0, false), // red alone decides
+        ([180.0, 100.0, 40.0], 0.5, true),  // darker by 20 in every channel, half transparent
+        ([60.0, 120.0, 200.0], 1.0, false),
+    ];
+    let img = patches(&cs.map(|(c, a, _)| (c, a)));
+    let mut new = inst("color_pass");
+    set(&mut new, "color", ParamValue::Color([200.0 / 255.0, 120.0 / 255.0, 60.0 / 255.0, 1.0]));
+    let mut saved = new.clone();
+    saved.params.remove("reference_selection");
+    let kept = |o: &Image, x: usize| {
+        let p = enc_px(o, x, 0);
+        (0..3).all(|k| close(p[k], cs[x].0[k] / 255.0, 1e-3))
+    };
+    for reverse in [false, true] {
+        set(&mut new, "reverse", ParamValue::Bool(reverse));
+        let o = run("color_pass", &new, &img, &cx());
+        for (x, (c, a, inside)) in cs.iter().enumerate() {
+            let p = enc_px(&o, x, 0);
+            assert!(close(p[3], *a, 1e-6), "patch {x}: alpha {}", p[3]);
+            if inside != &reverse {
+                assert!(kept(&o, x), "patch {x} {c:?} (reverse {reverse}) should be kept: {p:?}");
+            } else {
+                let y = y601(*c);
+                assert!((0..3).all(|k| close(p[k], y, 1.0 / 255.0)), "patch {x} {c:?} (reverse {reverse}) should be grey {y}: {p:?}");
+            }
+        }
+    }
+    // the saved instance keeps the two near reds just outside the limit and greys the darker patch
+    let o = run("color_pass", &saved, &img, &cx());
+    assert!(kept(&o, 0) && kept(&o, 2) && kept(&o, 3) && !kept(&o, 4), "saved: {:?}", (0..6).map(|x| enc_px(&o, x, 0)).collect::<Vec<_>>());
+    // a super-white red greys as the clipped red does
+    set(&mut new, "reverse", ParamValue::Bool(false));
+    let o = run("color_pass", &new, &super_white_red(), &cx());
+    let (hot, red) = (enc_px(&o, 0, 0), enc_px(&o, 1, 0));
+    assert!((0..3).all(|k| close(hot[k], red[k], 1e-4)), "super-white {hot:?}, red {red:?}");
+}
+
+/// Two patches: a super-white red (linear 1.6, 0, 0) and the red it clips to (1, 0, 0).
+fn super_white_red() -> Image {
+    let mut img = Image::new(2, 1);
+    img.px.copy_from_slice(&[1.6, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 1.0]);
+    img
+}
+
+/// #6385: a new Color Replace selects as Color Pass does. Without Solid Colors it paints the
+/// replace colour at the selected pixel's Rec.601 brightness, with Solid Colors the replace colour
+/// itself; other pixels and alpha are unchanged.
+#[test]
+fn color_replace_keeps_the_pixels_brightness_on_new_instances() {
+    // red to blue at Similarity 10: at most 20 in every channel from (255, 0, 0)
+    let cs: [([f32; 3], f32, bool); 4] =
+        [([255.0, 0.0, 0.0], 1.0, true), ([240.0, 15.0, 10.0], 0.5, true), ([230.0, 0.0, 0.0], 1.0, false), ([0.0, 200.0, 0.0], 1.0, false)];
+    let img = patches(&cs.map(|(c, a, _)| (c, a)));
+    let mut e = inst("color_replace");
+    for solid in [false, true] {
+        set(&mut e, "solid", ParamValue::Bool(solid));
+        let o = run("color_replace", &e, &img, &cx());
+        for (x, (c, a, inside)) in cs.iter().enumerate() {
+            let p = enc_px(&o, x, 0);
+            assert!(close(p[3], *a, 1e-6), "patch {x}: alpha {}", p[3]);
+            let want = match (inside, solid) {
+                (false, _) => c.map(|v| v / 255.0),
+                (true, false) => [0.0, 0.0, y601(*c)],
+                (true, true) => [0.0, 0.0, 1.0],
+            };
+            assert!((0..3).all(|k| close(p[k], want[k], 1.0 / 255.0)), "patch {x} {c:?} (solid {solid}): {p:?}, want {want:?}");
+        }
+    }
+    // a super-white red is replaced as the clipped red is: no brighter than the replace colour
+    set(&mut e, "solid", ParamValue::Bool(false));
+    let o = run("color_replace", &e, &super_white_red(), &cx());
+    let (hot, red) = (enc_px(&o, 0, 0), enc_px(&o, 1, 0));
+    assert!((0..3).all(|k| close(hot[k], red[k], 1e-4)), "super-white {hot:?}, red {red:?}");
 }
 
 #[test]
@@ -2120,4 +2285,18 @@ fn lengths_past_the_picture_keep_their_fade_and_weighting() {
     assert!(shadow_320 < shadow_far, "the fade still follows the requested length: {shadow_320} vs {shadow_far}");
     let (glint_32, glint_320) = (total(&render("glint", 32.0)), total(&render("glint", 320.0)));
     assert!((glint_32 - glint_320).abs() > 0.01 * glint_32.abs(), "glint weighting follows the requested length: {glint_32} vs {glint_320}");
+}
+
+#[test]
+fn saved_camera_blur_and_edge_feather_without_the_field_keep_their_old_zero() {
+    let img = picture(48, 32);
+    for (id, k) in [("camera_blur", "percent"), ("edge_feather", "amount")] {
+        let mut saved = inst(id);
+        saved.params.remove(k);
+        let mut zero = inst(id);
+        setf(&mut zero, k, 0.0);
+        let fresh = inst(id);
+        assert_eq!(run(id, &saved, &img, &cx()), run(id, &zero, &img, &cx()), "{id}: a saved instance without `{k}` renders as 0");
+        assert!(max_diff(&run(id, &fresh, &img, &cx()), &img) > 1e-3, "{id}: a new instance changes the picture");
+    }
 }

@@ -145,6 +145,7 @@ pub const UI_COMMANDS: &[UiCommand] = &[
     uic!("view.guideTemplates.delete", "Delete Guide Template", [], None),
     uic!("view.compare.setReference", "Set Comparison Reference", [], None),
     uic!("view.dynamicAudioWaveforms", "Dynamic Audio Waveforms", ["View"], None),
+    uic!("view.boostQuietWaveforms", "Boost Quiet Audio Waveforms", ["View"], None),
     uic!("multicam.toggleView", "Multi-Camera View", ["View"], Some("Shift+0")),
     uic!("multicam.recordToggle", "Multi-Camera Record On/Off Toggle", [], Some("0")),
     uic!("multicam.editCamerasDialog", "Edit Cameras…", [], None),
@@ -829,6 +830,11 @@ fn route_command(
         let chord = craft::keymap::Chord::new(craft::keymap::Mods::CMD, craft::keymap::Key::A);
         host.key_equivalent(host.key_window(), craft::ui::runtime::windows::KeyEquivalent::Tap(chord));
         ctx.request_repaint();
+        return Ok(Value::Null);
+    }
+    // Export keeps the last Edit panel's focus for the return trip. With no
+    // text field taking Select All, don't pass it on to that hidden panel.
+    if !app.engine_call && app.ui.mode == Mode::Export && id == "edit.selectAll" {
         return Ok(Value::Null);
     }
     // Select All / Deselect All act on the Project panel's items when it has focus (#168), only

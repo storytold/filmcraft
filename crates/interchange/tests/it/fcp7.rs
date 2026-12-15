@@ -618,6 +618,33 @@ fn export_warns_for_a_saved_extract_or_luma_key() {
     }
 }
 
+/// #6385: FCP7 XML holds the reference's colour selection, so a Color Pass or Color Replace read
+/// from it selects as the reference does (the `reference_selection` flag). Exporting one saved
+/// before FilmCraft took that rule (no flag) warns that it will select differently when read back.
+#[test]
+fn color_pass_and_replace_from_xml_select_like_the_reference() {
+    let (mut p, s) = rich_project();
+    let first = p.sequence(s).unwrap().video_tracks[0].items[0].id;
+    let mut old = filmcraft_project::find_effect("color_pass").unwrap().instance();
+    old.params.remove("reference_selection");
+    let new = filmcraft_project::find_effect("color_replace").unwrap().instance();
+    let warned = |p: &Project| {
+        let (_, rep) = export(p, s, Format::Fcp7Xml, &ExportOptions::default()).expect("export");
+        rep.warnings().any(|w| w.message.contains("Color Pass or Color Replace"))
+    };
+    p.sequence_mut(s).unwrap().find_item_mut(first).unwrap().1.effects.push(new);
+    assert!(!warned(&p), "a new instance exports without the warning");
+    p.sequence_mut(s).unwrap().find_item_mut(first).unwrap().1.effects.push(old);
+    assert!(warned(&p), "a saved instance warns");
+    let (imp, text, _) = roundtrip(&p, s, Format::Fcp7Xml, &ExportOptions::default());
+    let q = imp.project.sequence(only_seq(&imp)).unwrap();
+    let read: Vec<_> = q.video_tracks[0].items[0].effects.iter().filter(|e| matches!(e.effect.as_str(), "color_pass" | "color_replace")).collect();
+    assert_eq!(read.len(), 2, "{text}");
+    for e in read {
+        assert_eq!(e.param("reference_selection").map(|p| &p.value), Some(&ParamValue::Bool(true)), "{} read from FCP7 XML", e.effect);
+    }
+}
+
 #[test]
 fn version_5_and_generators() {
     let (mut p, s) = rich_project();

@@ -177,7 +177,9 @@ fn steps(op: &FxOp, w: u32, h: u32) -> Vec<Step> {
         )),
         FxOp::LeaveColor { amount, key_hue, tol, soft } => out.push(step(OP_LEAVE_COLOR, [0; 4], &[*amount, *key_hue, *tol, *soft])),
         FxOp::ChangeToColor { from_hue, to_hue, tol, soft } => out.push(step(OP_CHANGE_TO_COLOR, [0; 4], &[*from_hue, *to_hue, *tol, *soft])),
-        FxOp::ColorPass { key, sim, reverse } => out.push(step(OP_COLOR_PASS, [*reverse as u32, 0, 0, 0], &[key[0], key[1], key[2], *sim])),
+        FxOp::ColorPass { key, sim, reverse, reference } => {
+            out.push(step(OP_COLOR_PASS, [*reverse as u32, *reference as u32, 0, 0], &[key[0], key[1], key[2], *sim]))
+        }
         FxOp::Gamma { g } => out.push(step(OP_GAMMA, [0; 4], &[*g])),
         FxOp::Levels { ib, iw, ob, ow, g } => out.push(step(OP_LEVELS, [0; 4], &[*ib, *iw, *ob, *ow, *g])),
         FxOp::Extract { lo, hi, soft, invert, rec601 } => out.push(step(OP_EXTRACT, [*invert as u32, *rec601 as u32, 0, 0], &[*lo, *hi, *soft])),
@@ -248,8 +250,8 @@ fn steps(op: &FxOp, w: u32, h: u32) -> Vec<Step> {
             let p: Vec<f32> = m.iter().flatten().copied().collect();
             out.push(step(OP_CHANNEL_MIX, [0; 4], &p));
         }
-        FxOp::ColorReplace { sim, solid, target: t, replace: r, replace_hsl: h } => {
-            out.push(step(OP_COLOR_REPLACE, [*solid as u32, 0, 0, 0], &[t[0], t[1], t[2], *sim, r[0], r[1], r[2], 0.0, h[0], h[1], h[2]]))
+        FxOp::ColorReplace { sim, solid, reference, target: t, replace: r, replace_hsl: h } => {
+            out.push(step(OP_COLOR_REPLACE, [*solid as u32, *reference as u32, 0, 0], &[t[0], t[1], t[2], *sim, r[0], r[1], r[2], 0.0, h[0], h[1], h[2]]))
         }
         FxOp::AlphaAdjust { opacity, ignore, invert, mask_only } => {
             out.push(step(OP_ALPHA_ADJUST, [*ignore as u32, *invert as u32, *mask_only as u32, 0], &[*opacity]));

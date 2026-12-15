@@ -307,6 +307,43 @@ fn both_transition_editors_show_the_rendered_seed_and_commit_whole_numbers() {
     assert_eq!(d.transition(id).unwrap()["params"]["seed"], json!({"Float": 9.9}));
 }
 
+#[test]
+fn stretch_wipe_custom_angle_survives_direction_changes() {
+    use filmcraft_engine::project::{EffectKind, vtransition::find_transition};
+    let mut session = demo_session();
+    let seq = std::sync::Arc::make_mut(&mut session.project).sequence_mut(session.state.active_sequence.unwrap()).unwrap();
+    let tr = seq.video_tracks.iter_mut().flat_map(|t| &mut t.transitions).find(|t| t.from.is_some() && t.to.is_some()).unwrap();
+    let id = tr.id.0;
+    tr.effect = find_transition("stretch_wipe", EffectKind::VideoTransition).unwrap().instance();
+    tr.effect.params.remove("angle"); // Saved before custom directions.
+    let mut d = Driver::with_session(session);
+    let tid = format!("timeline.transition.{id}");
+    d.click(&tid);
+    let direction = "effectControls.transition.param.direction";
+    let angle = "effectControls.transition.param.angle";
+    assert!(d.find(angle).is_none());
+    d.click(direction);
+    d.click("effectControls.transition.param.direction.option.4");
+    d.click(angle);
+    d.ok("ui.key", json!({"key": "Cmd+A"}));
+    d.ok("ui.type", json!({"text": "37.5"}));
+    d.ok("ui.key", json!({"key": "Enter"}));
+    d.frames(3);
+    assert_eq!(d.transition(id).unwrap()["params"]["angle"], json!({"Float": 37.5}));
+    d.click(direction);
+    d.click("effectControls.transition.param.direction.option.0");
+    assert!(d.find(angle).is_none());
+    d.exec("edit.undo", json!({}));
+    assert!(d.find(angle).is_some());
+    assert_eq!(d.transition(id).unwrap()["params"]["angle"], json!({"Float": 37.5}));
+    d.ok("ui.click", json!({"id":tid,"button":"right"}));
+    d.frames(4);
+    assert!(d.find("timeline.transitionSettings.param.angle").is_some());
+    d.click("timeline.transitionSettings.reset");
+    assert!(d.find(angle).is_none());
+    assert_eq!(d.transition(id).unwrap()["params"]["direction"], json!({"Choice": 3}));
+}
+
 /// A transition's own settings are in Effect Controls and change it (Push: Direction, Motion Blur).
 #[test]
 fn transition_settings_in_effect_controls() {
@@ -332,6 +369,40 @@ fn transition_settings_in_effect_controls() {
     let def = filmcraft_engine::project::vtransition::find_transition("push", filmcraft_engine::project::EffectKind::VideoTransition).unwrap();
     let want = serde_json::to_value(&def.instance().params.get("direction").unwrap().value).unwrap();
     assert_eq!(d.transition(id).unwrap()["params"]["direction"], want, "Reset puts Push's own defaults back");
+}
+
+#[test]
+fn kaleidoscope_edits_one_center_axis_at_a_time_in_both_editors() {
+    use filmcraft_engine::project::{EffectKind, vtransition::find_transition};
+    let mut session = demo_session();
+    let seq = std::sync::Arc::make_mut(&mut session.project).sequence_mut(session.state.active_sequence.unwrap()).unwrap();
+    let mid_y = f64::from(seq.settings.height) / 2.0;
+    let tr = seq.video_tracks.iter_mut().flat_map(|t| &mut t.transitions).find(|t| t.from.is_some() && t.to.is_some()).unwrap();
+    let id = tr.id.0;
+    tr.effect = find_transition("kaleidoscope", EffectKind::VideoTransition).unwrap().instance();
+    tr.effect.params.remove("center");
+    tr.effect.params.remove("rotation");
+    let mut d = Driver::with_session(session);
+    let tid = format!("timeline.transition.{id}");
+    d.click(&tid);
+    let type_number = |d: &mut Driver, key: &str, text: &str| {
+        d.click(key);
+        d.ok("ui.key", json!({"key": "Ctrl+A"}));
+        d.ok("ui.type", json!({"text": text}));
+        d.ok("ui.key", json!({"key": "Enter"}));
+        d.frames(3);
+    };
+    type_number(&mut d, "effectControls.transition.param.center.x", "145");
+    let point = |d: &mut Driver| d.transition(id).unwrap()["params"]["center"]["Vec2"].clone();
+    assert_eq!(point(&mut d), json!({"x":145.0, "y":mid_y}));
+    d.ok("ui.click", json!({"id":tid,"button":"right"}));
+    d.frames(4);
+    type_number(&mut d, "timeline.transitionSettings.param.center.y", "93");
+    assert_eq!(point(&mut d), json!({"x":145.0, "y":93.0}));
+    type_number(&mut d, "timeline.transitionSettings.param.rotation", "17.5");
+    assert_eq!(d.transition(id).unwrap()["params"]["rotation"], json!({"Float":17.5}));
+    d.exec("edit.undo", json!({}));
+    assert_eq!(point(&mut d), json!({"x":145.0, "y":93.0}));
 }
 
 /// A right-click on a transition in the Timeline selects it and opens its settings in a popup. They edit it as Effect

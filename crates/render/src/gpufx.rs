@@ -12,6 +12,7 @@
 use filmcraft_color::{hsl_to_rgb, linear_to_srgb, luma709, rgb_to_hsl};
 use filmcraft_geom::Affine;
 use filmcraft_project::EffectInstance;
+use filmcraft_project::effect::REFERENCE_SELECTION;
 use rayon::prelude::*;
 
 use crate::effects::{FxCtx, b, choice, color, dec, enc, f, gaussian_boxes, grade_space, lift_scale, on, point, text};
@@ -78,10 +79,15 @@ pub enum FxOp {
         tol: f32,
         soft: f32,
     },
+    /// Color Pass. With `reference` (a new instance, [`REFERENCE_SELECTION`]) `sim` is the
+    /// largest channel difference kept, in 8-bit steps (2 × Similarity, see `reference_selects`),
+    /// and the rest turns to its Rec.601 luma; without it `sim` is Similarity / 100 and the colours
+    /// within an RGB distance of `sim` × 1.2 are kept, the rest turning to their Rec.709 luma.
     ColorPass {
         key: [f32; 3],
         sim: f32,
         reverse: bool,
+        reference: bool,
     },
     Gamma {
         g: f32,
@@ -174,10 +180,15 @@ pub enum FxOp {
     ChannelMix {
         m: [[f32; 4]; 3],
     },
-    /// Color Replace: `sim` already ×1.2; `replace_hsl` the HSL of the replacement colour.
+    /// Color Replace: `replace_hsl` the HSL of the replacement colour. With `reference` (a new
+    /// instance) `sim` is the largest channel difference replaced, in 8-bit steps, as Color Pass's,
+    /// and without `solid` the replacement colour is scaled by the pixel's Rec.601 luma; without
+    /// `reference` `sim` is an RGB distance (Similarity / 100 × 1.2) with a feathered edge, and the
+    /// replacement takes the pixel's HSL lightness.
     ColorReplace {
         sim: f32,
         solid: bool,
+        reference: bool,
         target: [f32; 3],
         replace: [f32; 3],
         replace_hsl: [f32; 3],
@@ -265,6 +276,25 @@ pub const GPU_EFFECTS: &[&str] = &[
     "video_limiter",
     "lumetri",
 ];
+
+/// Color Pass and Color Replace on a new instance ([`REFERENCE_SELECTION`], #6385): whether the
+/// display colour `v` is within `limit` 8-bit steps of `key` in every channel, a difference equal
+/// to the limit included. Both are taken in whole 8-bit steps (clamped to 0..1, rounded half up,
+/// as the shader does), so a colour that came from 8-bit values lands on its own step despite
+/// float error and ties stay exact. A float source halfway between two steps can still round
+/// either way.
+#[inline]
+fn reference_selects(v: [f32; 3], key: [f32; 3], limit: f32) -> bool {
+    let q = |x: f32| (x.clamp(0.0, 1.0) * 255.0 + 0.5).floor();
+    (0..3).all(|k| (q(v[k]) - q(key[k])).abs() <= limit)
+}
+
+/// [`reference_luma`] of a display-encoded colour clamped to 0..1 first, so a super-white channel
+/// doesn't push the grey or the replace colour's brightness past white.
+#[inline]
+fn luma601(v: [f32; 3]) -> f32 {
+    reference_luma(v.map(|x| x.clamp(0.0, 1.0)))
+}
 
 /// `Image::transformed` without the mip path: the destination rectangle it writes and the inverse.
 fn resample(w: usize, h: usize, m: &Affine, opacity: f32) -> Resample {
@@ -375,7 +405,8 @@ impl FxOp {
             }
             "color_pass" => {
                 let key = color(e, "color", cx);
-                FxOp::ColorPass { key: [key[0], key[1], key[2]], sim: f(e, "similarity", cx) / 100.0, reverse: b(e, "reverse") }
+                let (sim, reference) = (f(e, "similarity", cx), b(e, REFERENCE_SELECTION));
+                FxOp::ColorPass { key: [key[0], key[1], key[2]], sim: if reference { 2.0 * sim } else { sim / 100.0 }, reverse: b(e, "reverse"), reference }
             }
             "gamma_correction" => FxOp::Gamma { g: f(e, "gamma", cx) / 10.0 },
             "levels" => {
@@ -547,9 +578,11 @@ impl FxOp {
                 use crate::vfx::{bv, cv, fv};
                 let t = cv(e, "target", cx);
                 let r = cv(e, "replace", cx);
+                let (sim, reference) = (fv(e, "similarity", cx), bv(e, REFERENCE_SELECTION));
                 FxOp::ColorReplace {
-                    sim: fv(e, "similarity", cx) / 100.0 * 1.2,
+                    sim: if reference { 2.0 * sim } else { sim / 100.0 * 1.2 },
                     solid: bv(e, "solid"),
+                    reference,
                     target: [t[0], t[1], t[2]],
                     replace: [r[0], r[1], r[2]],
                     replace_hsl: rgb_to_hsl(r[0], r[1], r[2]),
@@ -840,7 +873,14 @@ impl FxOp {
                     dec(hsl_to_rgb(hsl[0], hsl[1], hsl[2]))
                 });
             }
-            FxOp::ColorPass { key, sim, reverse } => {
+            FxOp::ColorPass { key, sim, reverse, reference: true } => {
+                let (sim, rev) = (*sim, *reverse);
+                img.map_rgb(|c, _, _| {
+                    let ec = enc(c);
+                    if reference_selects(ec, *key, sim) != rev { c } else { dec([luma601(ec); 3]) }
+                });
+            }
+            FxOp::ColorPass { key, sim, reverse, reference: false } => {
                 let (sim, rev) = (*sim, *reverse);
                 img.map_rgb(|c, _, _| {
                     let ec = enc(c);
@@ -983,7 +1023,18 @@ impl FxOp {
                     dec([0, 1, 2].map(|k| (m[k][0] * v[0] + m[k][1] * v[1] + m[k][2] * v[2] + m[k][3]).clamp(0.0, 1.0)))
                 });
             }
-            FxOp::ColorReplace { sim, solid, target: t, replace: r, replace_hsl: rh } => {
+            FxOp::ColorReplace { sim, solid, reference: true, target: t, replace: r, .. } => {
+                let (sim, solid) = (*sim, *solid);
+                img.map_rgb(|c, _, _| {
+                    let v = enc(c);
+                    if !reference_selects(v, *t, sim) {
+                        return c;
+                    }
+                    let y = if solid { 1.0 } else { luma601(v) };
+                    dec([r[0] * y, r[1] * y, r[2] * y])
+                });
+            }
+            FxOp::ColorReplace { sim, solid, reference: false, target: t, replace: r, replace_hsl: rh } => {
                 let (sim, solid) = (*sim, *solid);
                 img.map_rgb(|c, _, _| {
                     let v = enc(c);
