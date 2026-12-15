@@ -487,6 +487,21 @@ fn modern_radial_iris_reveals_the_centre_and_keeps_the_pictures_registered() {
 }
 
 #[test]
+fn modern_radial_iris_starts_clean_between_range_samples() {
+    // The centre is between adjacent samples in both dimensions on the 48-interval grid.
+    let a = paint(1152, 648, |_, _| [1., 0., 0., 1.]);
+    let b = paint(1152, 648, |_, _| [0., 0., 1., 1.]);
+    let mut e = filmcraft_project::find_effect("radial_wipe").unwrap().instance();
+    e.param_mut("center").unwrap().value = ParamValue::Vec2(Vec2::new(588., 331.));
+    for roundness in [100., 40., 0.] {
+        e.param_mut("roundness").unwrap().value = ParamValue::Float(roundness);
+        let first = apply(&e, &a, &b, 0.001);
+        assert!(first == a, "roundness {roundness} started at {:?}", first.get(588, 331));
+        assert_eq!(apply(&e, &a, &b, 0.25).get(588, 331), b.get(588, 331));
+    }
+}
+
+#[test]
 fn modern_radial_roundness_keeps_angle_and_older_corner_wipes() {
     let mut e = filmcraft_project::find_effect("radial_wipe").unwrap().instance();
     let (a, b) = (frame_a(), frame_b());
