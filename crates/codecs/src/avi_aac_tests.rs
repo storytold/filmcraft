@@ -118,19 +118,25 @@ fn adts_frames_are_found_past_a_bad_first_chunk() {
 /// they play as the same frames one a chunk do: as long, the same from the start, and the same
 /// from a read inside a chunk's second frame on a fresh source. Every frame is also found when the
 /// first chunks hold one frame each but the header times a chunk as two, or times the chunks by
-/// their bytes, or a later chunk is larger than one frame can be.
+/// their bytes, or a later chunk is larger than one frame can be. Chunks that cut a header short
+/// hold the same frames: chunks smaller than a header, and a first frame cut after its first byte
+/// with the frames after it one a chunk, a header timing each chunk as one frame.
 #[test]
 fn adts_frames_play_wherever_the_chunks_put_them() {
     let (asc, units) = aac(48_000);
     let frames = adts(&asc, &units);
-    let cut: Vec<Vec<u8>> = frames.concat().chunks(1000).map(<[u8]>::to_vec).collect();
+    let cut_every = |n: usize| -> Vec<Vec<u8>> { frames.concat().chunks(n).map(<[u8]>::to_vec).collect() };
+    let (cut, tiny) = (cut_every(1000), cut_every(4));
+    let first_cut = [vec![frames[0][..1].to_vec(), frames[0][1..].to_vec()], frames[1..].to_vec()].concat();
     let after_one_a_chunk = |n: usize, to: usize| [frames[..8].to_vec(), packed(&frames[8..to], n)].concat();
     // in chunks of two that are no larger than one frame can be, only the header tells
     let fit = pairable(&frames);
-    let layouts: [(&str, AudioTiming, usize, Vec<Vec<u8>>, i64); 6] = [
+    let layouts: [(&str, AudioTiming, usize, Vec<Vec<u8>>, i64); 8] = [
         ("two a chunk", per_chunk(1024), 4, packed(&frames[..4], 2), 1024),
         ("two a chunk, one in the last", per_chunk(1024), frames.len(), packed(&frames, 2), 9 * 1024),
         ("cut every 1000 bytes", per_chunk(1024), frames.len(), cut, 9 * 1024),
+        ("cut every 4 bytes, less than a header", per_chunk(1024), frames.len(), tiny, 9 * 1024),
+        ("one a chunk, the first cut after its first byte", per_chunk(1024), frames.len(), first_cut, 9 * 1024),
         ("one a chunk, then two, the header timing a chunk as two", per_chunk(2048), fit, after_one_a_chunk(2, fit), 9 * 1024),
         ("one a chunk, then two, the header timing the chunks by their bytes", AudioTiming::Bytes, fit, after_one_a_chunk(2, fit), 9 * 1024),
         ("one a chunk, then eight", per_chunk(1024), frames.len(), after_one_a_chunk(8, frames.len()), 9 * 1024),
@@ -273,6 +279,29 @@ fn a_configuration_the_header_does_not_declare_is_not_played() {
         } else {
             assert_eq!((rate, n), (48_000, u32::from(channels)), "{case}: played as {codec}");
         }
+    }
+}
+
+/// A chunk the frame scan can't read costs only the ADTS frames in it: the frames packed in the
+/// chunks after it play as they do in the whole file, each from its own bytes, the first of them
+/// unprimed by the lost frame before it.
+#[test]
+fn adts_frames_after_a_chunk_that_cannot_be_read_play() {
+    let (asc, units) = aac(48_000);
+    let chunks = packed(&adts(&asc, &units), 2);
+    let bytes = avi_timed(per_chunk(2048), 0xFF, 48_000, 2, &[], &chunks);
+    let file = craft_media::avi::open(&crate::Src(Arc::new(filmcraft_media::reader::MemReader(bytes.clone())))).unwrap();
+    let want = continuous(&asc, 48_000, &units);
+    // past the chunks read to tell how the stream is stored, so the scan is the read that fails
+    let k = 10;
+    let reader = Arc::new(FetchingOnce::failing(bytes, file.streams[0].chunks[k].offset, || std::io::Error::other("unreadable")));
+    let src = AviSource::open_reader("aac.avi", reader).unwrap();
+    assert_eq!(described(&src).0, "AAC");
+    // the frames after the lost chunk start where its two would have
+    let (after, lost) = (2 * (k + 1) * 1024, 2 * 1024);
+    let got = src.audio((after - lost) as i64, 4 * 1024, 48_000).unwrap().channels;
+    for (g, w) in got.iter().zip(&want) {
+        assert!(g[1024..] == w[after + 1024..after + 4 * 1024], "the frames after the lost chunk are not their own");
     }
 }
 
