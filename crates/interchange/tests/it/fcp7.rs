@@ -933,6 +933,32 @@ fn convolution_reverb_read_from_xml_is_true_stereo() {
     }
 }
 
+#[test]
+fn vignette_xml_roundtrip_preserves_both_models() {
+    let (mut project, seq) = rich_project();
+    let clip = &mut project.sequence_mut(seq).unwrap().video_tracks[0].items[0];
+    let flag = filmcraft_project::effect::REFERENCE_VIGNETTE;
+    let mut modern = filmcraft_project::find_effect("vignette").unwrap().instance();
+    modern.param_mut("width").unwrap().value = ParamValue::Float(55.0);
+    let mut saved = modern.clone();
+    saved.params.remove(flag);
+    let mut saved = saved.def().unwrap().instance();
+    saved.param_mut("midpoint").unwrap().value = ParamValue::Float(33.0);
+    clip.effects.extend([saved, modern]);
+
+    for format in [Format::Fcp7Xml, Format::Fcpxml] {
+        let (imported, xml, _) = roundtrip(&project, seq, format, &ExportOptions::default());
+        let after = imported.project.sequence(only_seq(&imported)).unwrap();
+        let vignettes: Vec<_> = after.video_tracks[0].items[0].effects.iter().filter(|e| e.effect == "vignette").collect();
+        let [saved, modern] = vignettes.as_slice() else { panic!("{format:?}: {xml}") };
+        assert!(saved.param(flag).is_none());
+        assert_eq!(saved.f64_at("midpoint", Tick::ZERO), 33.0);
+        assert_eq!(modern.param(flag).and_then(|p| p.value.as_bool()), Some(true));
+        assert_eq!(modern.f64_at("width", Tick::ZERO), 55.0);
+        assert!(modern.vec2_at("center", Tick::ZERO).x.is_nan(), "auto centre remains auto in {format:?}");
+    }
+}
+
 /// #6503: the Convolution Reverb note covers every sequence the file writes: the exported one and
 /// each one its clips reach. A reverb inside a child placed on A1 of the parent comes back true
 /// stereo too, so it is named once however many clips use the child; a sequence no clip reaches is

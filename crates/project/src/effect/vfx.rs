@@ -66,7 +66,8 @@ fn pct(id: &'static str, label: &'static str, def: f64) -> ParamDef {
     f(id, label, def, 0.0, 100.0, "%")
 }
 
-pub(super) fn saved_vignette() -> &'static EffectDef {
+/// The legacy Vignette definition used by saved instances and interchange files.
+pub fn saved_vignette() -> &'static EffectDef {
     static DEF: std::sync::OnceLock<EffectDef> = std::sync::OnceLock::new();
     DEF.get_or_init(|| {
         video(
