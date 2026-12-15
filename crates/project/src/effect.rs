@@ -132,12 +132,14 @@ pub const REFERENCE_STEREO: &str = "reference_stereo";
 pub const FFT_LINEAR_HZ: &str = "fft_linear_hz";
 
 /// The parameters whose sign [`REFERENCE_SIGN`] turns round, for the effects that carry it:
-/// VR Projection's Pan (#6340) and 3D Rotate's X and Y Rotation (#6331). Empty for every other
-/// effect.
+/// VR Projection's Pan (#6340), 3D Rotate's X and Y Rotation (#6331) and Lens Distortion's
+/// Curvature (#6510). For Lens Distortion the flag also selects the reference's strength and
+/// decentering. Empty for every other effect.
 pub fn reference_sign_params(effect: &str) -> &'static [&'static str] {
     match effect {
         "vr_projection" => &["pan"],
         "rotate_3d" => &["rot_x", "rot_y"],
+        "lens_distortion" => &["curvature"],
         _ => &[],
     }
 }
@@ -246,6 +248,15 @@ impl EffectInstance {
     pub fn param_mut(&mut self, id: &str) -> Option<&mut Param> {
         self.params.get_mut(id)
     }
+    /// Whether the hidden [`REFERENCE_SIGN`] flag is set.
+    pub fn has_reference_flag(&self) -> bool {
+        matches!(self.params.get(REFERENCE_SIGN).map(|p| &p.value), Some(ParamValue::Bool(true)))
+    }
+    /// Whether parameter `id` does anything on this instance. Lens Distortion's Fill Alpha and Fill
+    /// Color (#6510) belong to the reference model, so an instance saved before it (no flag) ignores them.
+    pub fn param_applies(&self, id: &str) -> bool {
+        !(self.effect == "lens_distortion" && matches!(id, "fill_alpha" | "fill_color") && !self.has_reference_flag())
+    }
     /// Whether the Linear FFT Filter curve uses hertz rather than log frequency.
     pub fn uses_linear_fft_hz(&self) -> bool {
         self.param(FFT_LINEAR_HZ).and_then(|p| p.value.as_bool()) == Some(true)
@@ -272,6 +283,8 @@ impl EffectInstance {
             // Camera Blur and Edge Feather started at 0 before #6374; a saved instance without the field keeps that
             ("camera_blur", "percent") => &ParamValue::Float(0.0),
             ("edge_feather", "amount") => &ParamValue::Float(0.0),
+            // Lens Distortion saved before #6510 left the uncovered corners transparent
+            ("lens_distortion", "fill_alpha") => &ParamValue::Bool(false),
             // Lighting Effects lights started at Major Radius 20, Angle 0° and Intensity 20, and the
             // surface at Material 0, before #6370; an instance without the field keeps that
             ("lighting_effects", "material") => &ParamValue::Float(0.0),
@@ -816,6 +829,8 @@ fn build_effects() -> Vec<EffectDef> {
                 f("curvature", "Curvature", 0.0, -100.0, 100.0, ""),
                 f("v_decentering", "Vertical Decentering", 0.0, -100.0, 100.0, ""),
                 f("h_decentering", "Horizontal Decentering", 0.0, -100.0, 100.0, ""),
+                b("fill_alpha", "Fill Alpha", true),
+                col("fill_color", "Fill Color", [1.0, 1.0, 1.0, 1.0]),
             ],
         ),
         video(
