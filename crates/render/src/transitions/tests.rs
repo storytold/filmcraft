@@ -95,7 +95,7 @@ fn tv_power_lights_and_saved_bar_are_independent() {
         e.param_mut(name).unwrap().value = ParamValue::Float(0.0);
     }
     let cut = apply(&e, &a, &b, 0.5);
-    assert!(cut.px.chunks_exact(4).all(|c| c == [0., 0., 0., 1.]));
+    assert_eq!(cut, Image::filled(W, H, [0., 0., 0., 1.]));
     assert!(mean_abs(&apply(&e, &a, &b, 0.75), &cut) > 0.1);
     e.param_mut("style").unwrap().value = ParamValue::Choice(0);
     e.param_mut("line").unwrap().value = ParamValue::Float(0.0);
@@ -441,6 +441,9 @@ fn every_parameter_changes_the_picture() {
             }
             if d.id == "stretch_wipe" && pd.id == "angle" {
                 base.param_mut("direction").unwrap().value = ParamValue::Choice(4);
+            }
+            if d.id == "tv_power" && matches!(pd.id, "glow_color" | "line") {
+                base.param_mut("style").unwrap().value = ParamValue::Choice(0);
             }
             let base = base;
             let mut e = base.clone();
