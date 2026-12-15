@@ -819,6 +819,16 @@ fn color_key_negative_thin_grows_the_matte_on_new_instances() {
     assert_eq!(a, b, "a saved Color Key does not read Edge Thin");
 }
 
+#[test]
+fn color_key_edge_controls_stop_at_their_limits_before_scaling() {
+    let img = green_then_skin(64, 32);
+    let ctx = FxCtx { px_scale: 0.5, ..cx() };
+    let matte = |thin, feather| alphas(&run("color_key", &color_key_at(50.0, thin, feather, false), &img, &ctx));
+    assert_eq!(matte(8.0, 0.0), matte(5.0, 0.0));
+    assert_eq!(matte(-8.0, 0.0), matte(-5.0, 0.0));
+    assert_eq!(matte(0.0, 70.0), matte(0.0, 50.0));
+}
+
 /// #6388: Color Tolerance is a Euclidean distance in 8-bit RGB: a colour 40 from the key in one
 /// channel is keyed at Tolerance 50, a lighter one 30 off in every channel (about 52) and one 40
 /// off in two channels (about 57) are not, and Tolerance 100 keys them.
@@ -2330,6 +2340,14 @@ mod hostile_work {
         let o = run(id, e, &img, c);
         assert!(t.elapsed() < Duration::from_secs(20), "{id} took {:?}", t.elapsed());
         assert!(o.px.iter().all(|v| v.is_finite()), "{id}");
+    }
+
+    #[test]
+    fn color_key_out_of_range_edges_do_not_overflow_the_blur() {
+        let img = green_then_skin(64, 32);
+        let matte = |thin, feather| alphas(&run("color_key", &color_key_at(50.0, thin, feather, false), &img, &cx()));
+        assert_eq!(matte(0.0, 1e5), matte(0.0, 50.0));
+        assert_eq!(matte(f64::INFINITY, f64::INFINITY), matte(0.0, 0.0));
     }
 
     #[test]

@@ -547,14 +547,39 @@ fn vfx_distort() -> Scene {
 }
 
 /// M5.11 Keying: Ultra Key removing the bars' green over a demo background, with spill suppression.
-fn vfx_ultra_key() -> Scene {
+fn ultra_key_bars() -> (Builder, ClipId) {
     let mut b = Builder::new(2);
     let bg = b.demo(DemoScene::OceanSunset);
     let bars = b.media(Generator::BarsAndTone);
     b.place(0, bg, 0, 48);
     let top = b.place(1, bars, 0, 48);
     b.effect(top, "ultra_key", &[("key_color", ParamValue::Color([0.0, 0.75, 0.0, 1.0]))]);
+    (b, top)
+}
+
+/// M5.11 predates #6388. Test the original PNG against the matte and spill suppression
+/// of an Ultra Key saved then, which has no reference_key flag.
+fn vfx_ultra_key() -> Scene {
+    let (mut b, top) = ultra_key_bars();
+    b.clip(top).effect_mut("ultra_key").unwrap().params.remove(filmcraft_project::effect::REFERENCE_KEY);
     b.at(12)
+}
+
+/// In the new matte the green bar keys out, yellow and cyan are partially keyed (yellow is
+/// closer in chroma direction), and the neutral and opposite colours stay opaque.
+#[test]
+fn new_ultra_key_matte_on_colour_bars() {
+    let (mut b, top) = ultra_key_bars();
+    set(b.clip(top).effect_mut("ultra_key").unwrap(), &[("output", ParamValue::Choice(1))]);
+    let img = render_cpu(&b.at(12));
+    // The seven 75% bars occupy the central three quarters of the top of the picture.
+    let bars: [u8; 7] = std::array::from_fn(|i| {
+        let x = W / 8 + (2 * i as u32 + 1) * (3 * W / 4) / 14;
+        img.px[((H / 4 * W + x) * 4) as usize]
+    });
+    let [white, yellow, cyan, green, magenta, red, blue] = bars;
+    assert!(green < 2 && green < yellow && yellow < cyan && cyan < white, "matte: {bars:?}");
+    assert!([white, magenta, red, blue].into_iter().all(|a| a > 253), "matte: {bars:?}");
 }
 
 /// M5.11 Lights & Glows: Wonder Glow and Glint on a night city.
@@ -777,7 +802,9 @@ fn gpu_matches_cpu_on_golden_scenes() {
     };
     let mut c = filmcraft_gpu::GpuCompositor::new(&dev, &q);
     let mut failures = Vec::new();
-    for (name, _, make) in scenes() {
+    let mut parity = scenes();
+    parity.push(("vfx_ultra_key_new", "New Ultra Key on colour bars over footage", || ultra_key_bars().0.at(12)));
+    for (name, _, make) in parity {
         let s = make();
         let t = RATE.tick_of(s.frame);
         let cpu = render_cpu(&s);

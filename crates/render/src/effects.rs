@@ -577,17 +577,19 @@ fn reference_feather_sigma(f: f32) -> f32 {
 
 /// Minimum (`erode`) or maximum of `m` over a square of `(2 r + 1)` pixels, edges repeated.
 fn square_extreme(m: &mut [f32], w: usize, h: usize, r: usize, erode: bool) {
+    // A repeated edge cannot change the minimum or maximum beyond the last distinct pixel.
+    let (rx, ry) = (r.min(w - 1), r.min(h - 1));
     let pick = |a: f32, b: f32| if erode { a.min(b) } else { a.max(b) };
     let mut tmp = m.to_vec();
     tmp.par_chunks_mut(w).zip(m.par_chunks(w)).for_each(|(out, row)| {
         for (x, o) in out.iter_mut().enumerate() {
-            *o = (1..=r).fold(row[x], |v, d| pick(v, pick(row[x.saturating_sub(d)], row[(x + d).min(w - 1)])));
+            *o = (1..=rx).fold(row[x], |v, d| pick(v, pick(row[x.saturating_sub(d)], row[(x + d).min(w - 1)])));
         }
     });
     let tmp = &tmp;
     m.par_chunks_mut(w).enumerate().for_each(|(y, out)| {
         for (x, o) in out.iter_mut().enumerate() {
-            *o = (1..=r).fold(tmp[y * w + x], |v, d| pick(v, pick(tmp[y.saturating_sub(d) * w + x], tmp[(y + d).min(h - 1) * w + x])));
+            *o = (1..=ry).fold(tmp[y * w + x], |v, d| pick(v, pick(tmp[y.saturating_sub(d) * w + x], tmp[(y + d).min(h - 1) * w + x])));
         }
     });
 }
@@ -600,8 +602,14 @@ fn reference_color_key(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
     let kc = color(e, "color", cx);
     let key = [kc[0], kc[1], kc[2]].map(q8);
     let tol = f(e, "tolerance", cx).max(0.0);
-    let thin = f(e, "thin", cx).round();
-    let feather = f(e, "feather", cx).max(0.0);
+    // Stored values and interpolated keyframes can exceed the slider ranges. Apply the
+    // limits in source pixels before scaling to the working resolution.
+    let edge = |id, min, max| {
+        let v = f(e, id, cx);
+        if v.is_finite() { v.clamp(min, max) } else { 0.0 }
+    };
+    let thin = edge("thin", -5.0, 5.0).round();
+    let feather = edge("feather", 0.0, 50.0);
     let (w, h) = (img.w, img.h);
     let mut matte = vec![1.0f32; w * h];
     matte.par_iter_mut().zip(img.px.par_chunks(4)).for_each(|(m, p)| {
