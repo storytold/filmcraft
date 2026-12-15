@@ -134,13 +134,25 @@ pub(crate) fn canvas_controls(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     // Direct Selection owns the hit test and drags. Remember the part under the press so that a
     // small movement on release can't turn an insertion into a deletion or select another vertex.
     let press = ui.scope_id().with("mask-point-click");
-    let (down, up, click, mods) = ui.input(|i| (i.pointer.primary_pressed(), i.pointer.primary_released(), i.pointer.primary_clicked(), i.modifiers));
+    let (down, up, mods) = ui.input(|i| (i.pointer.primary_pressed(), i.pointer.primary_released(), i.modifiers));
+    type Press = (Option<BezierHit>, egui::Modifiers, bool);
     if down {
-        ui.ctx().data_mut(|d| d.insert_temp(press, (out.hover, mods)));
+        ui.ctx().data_mut(|d| d.insert_temp::<Press>(press, (out.hover, mods, false)));
+    }
+    // The overlay starts a drag at its own slop, which is shorter than egui's click distance and has no
+    // time limit: any edit the overlay raised during the press makes it a drag, whatever egui calls it.
+    let dragged = !out.edit.events.is_empty();
+    if dragged && !up {
+        ui.ctx().data_mut(|d| {
+            if let Some((hit, mods, _)) = d.get_temp::<Press>(press) {
+                d.insert_temp::<Press>(press, (hit, mods, true));
+            }
+        });
     }
     if up
-        && let Some((Some(hit), mods)) = ui.ctx().data_mut(|d| d.remove_temp::<(Option<BezierHit>, egui::Modifiers)>(press))
-        && click
+        && let Some((Some(hit), mods, was_dragged)) = ui.ctx().data_mut(|d| d.remove_temp::<Press>(press))
+        && !was_dragged
+        && !dragged
         && !mods.shift
         && mods.command != mods.alt
     {

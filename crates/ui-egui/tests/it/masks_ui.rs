@@ -494,4 +494,15 @@ fn mask_shortcuts_edit_a_closed_path_in_the_program_monitor() {
     d.ok("ui.drag", json!({"from":{"x":x, "y":y}, "to":{"x":x+16.0, "y":y+8.0}, "steps":6, "modifiers":{"command":true}}));
     d.frames(2);
     assert_eq!(vertices(&mut d).len(), original.len());
+
+    // A short drag, past the overlay's slop but inside egui's click distance, is still a drag.
+    for modifiers in [json!({"command": true}), json!({"alt": true})] {
+        let before = vertices(&mut d);
+        let (x, y) = d.center("program.mask.vertex.2");
+        d.ok("ui.drag", json!({"from":{"x":x, "y":y}, "to":{"x":x+4.5, "y":y}, "steps":3, "modifiers": modifiers}));
+        d.frames(2);
+        let after = vertices(&mut d);
+        assert_eq!(after.len(), before.len(), "a short modified drag keeps the vertex count");
+        assert_eq!(after[2]["out"], before[2]["out"], "a short modified drag does not convert the vertex");
+    }
 }
