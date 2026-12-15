@@ -38,6 +38,20 @@ writing them is `crates/format` (`filmcraft-format`); the engine's `file.*` comm
   and with it the real picture size; a file that merely comes back at its old path does not
   change it. `null` anywhere else is a damaged file.
 
+### Light Leaks in older projects
+
+New Light Leaks effects draw two animated washes, a drifting band and a diagonal streak.
+They start with muted violet and cyan, Intensity 100%, Direction 60°, Scale 100%, Speed 1
+and Screen blending. Set Speed to 0 to hold the pattern still.
+
+An effect saved with the older noise pattern keeps that look. Reset restores its original
+orange and pink colours, 70% intensity and 30° direction. To switch to the new look,
+remove the old effect and apply Light Leaks again.
+
+Use a FilmCraft project or OTIO to keep the older look when moving a sequence.
+FCP7 XML and FCPXML load Light Leaks with the new washes on reimport.
+FilmCraft warns on export when this will change a saved effect.
+
 ### Reuse work from another project
 
 Choose **File ▸ Import…** and select a `.fcproj`, or import it from the Media Browser.
