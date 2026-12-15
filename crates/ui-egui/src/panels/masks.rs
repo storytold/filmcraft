@@ -199,13 +199,10 @@ pub(crate) fn canvas_controls(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
             app.ui.status = err.to_string();
         }
     }
-    if let Some((_, knot, t)) = out.insert
-        && let Some(segment) = path.segments().get(knot.knot).copied()
-    {
-        let p = filmcraft_project::mask::cubic(segment[0], segment[1], segment[2], segment[3], t);
+    if let Some((_, knot, t)) = out.insert {
         let mut params = target.clone();
         params["after"] = json!(knot.knot);
-        params["at"] = json!([p.x, p.y]);
+        params["split"] = json!(t);
         if let Err(err) = app.session.execute("masks.addVertex", params) {
             app.ui.status = err.to_string();
         }
