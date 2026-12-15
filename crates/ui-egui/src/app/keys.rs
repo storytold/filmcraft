@@ -195,6 +195,27 @@ impl FilmcraftApp {
                 *params = json!({"clip": clip});
             }
         }
+        // Copy/Paste in Effect Controls act on the selected keyframes, not the clip (#6443):
+        // Copy remembers the selection; Paste duplicates it at the playhead (the first copied
+        // key lands on the playhead) through the same copy path as an Alt-drag in the lane,
+        // and the copies become the selection.
+        if self.ui.focused == PanelKind::EffectControls && id == "edit.copy" && !self.ui.keyframe_selection.is_empty() {
+            self.ui.keyframe_clipboard = self.ui.keyframe_selection.clone();
+            return true;
+        }
+        if self.ui.focused == PanelKind::EffectControls && matches!(id, "edit.paste" | "edit.pasteInsert") && !self.ui.keyframe_clipboard.is_empty() {
+            let first = self.ui.keyframe_clipboard.iter().map(|k| k.time).min().unwrap_or_default();
+            let delta = (self.session.playhead() - first).0;
+            match self.session.execute("effects.moveKeyframes", json!({"keyframes": self.ui.keyframe_clipboard, "delta": delta, "copy": true})) {
+                Ok(result) => {
+                    if let Ok(selection) = serde_json::from_value::<Vec<crate::state::KeyframeRef>>(result["keyframes"].clone()) {
+                        self.ui.keyframe_selection = selection;
+                    }
+                }
+                Err(e) => self.ui.status = e.to_string(),
+            }
+            return true;
+        }
         // Mark In/Out and the split marks go to the Source monitor when it has focus.
         if self.ui.focused == PanelKind::Source
             && (matches!(id, "markers.markIn" | "markers.markOut" | "markers.clearInOut")
@@ -333,5 +354,57 @@ mod tests {
             press(&mut app, &ctx, "edit.rippleDelete", if cut { FirePhase::Press } else { FirePhase::Repeat });
             assert!(present(&app, clip), "cut: {cut}");
         }
+    }
+
+    /// In Effect Controls, Copy/Paste act on the selected keyframes (#6443): Copy does not copy
+    /// the clip under them, Paste duplicates the keys at the playhead and selects the copies.
+    #[test]
+    fn copy_paste_in_effect_controls_act_on_selected_keyframes() {
+        let ctx = egui::Context::default();
+        let mut app = demo_app();
+        let clip = app.session.active_sequence().unwrap().video_tracks[0].items[0].id;
+        let it = app.session.active_sequence().unwrap().video_tracks[0].items[0].clone();
+        for frac in [0.25, 0.5] {
+            let t = it.start + filmcraft_time::Tick((it.duration.0 as f64 * frac) as i64);
+            app.session.execute("effects.addKeyframe", json!({"clip": clip.0, "effect": "motion", "param": "scale", "time": t.0})).unwrap();
+        }
+        app.session.execute("timeline.select", json!({"clips": [clip.0]})).unwrap();
+        let (ei, times) = {
+            let (_, it) = app.session.active_sequence().unwrap().find_item(clip).unwrap();
+            let ei = it.effects.iter().position(|e| e.effect == "motion").unwrap();
+            let times = it.effects[ei].params["scale"].keyframes.iter().map(|k| k.time).collect::<Vec<_>>();
+            (ei, times)
+        };
+        assert_eq!(times.len(), 2);
+        app.ui.focused = crate::dock::PanelKind::EffectControls;
+        app.ui.keyframe_selection =
+            times.iter().map(|&t| crate::state::KeyframeRef { clip: clip.0, effect: ei, param: "scale".into(), mask: None, time: t }).collect();
+        let items_before = app.session.active_sequence().unwrap().video_tracks[0].items.len();
+
+        press(&mut app, &ctx, "edit.copy", FirePhase::Press);
+        assert_eq!(app.ui.keyframe_clipboard, app.ui.keyframe_selection);
+        assert!(app.session.state.clipboard.is_empty(), "the clip must not be copied");
+
+        // Paste near the clip end: both keys are duplicated (placement clamps inside the clip),
+        // the originals stay, and the copies become the selection.
+        let target = it.end() - app.session.sequence_rate().frame_duration();
+        app.session.execute("playhead.set", json!({"time": target.0})).unwrap();
+        press(&mut app, &ctx, "edit.paste", FirePhase::Press);
+        let after = {
+            let (_, it) = app.session.active_sequence().unwrap().find_item(clip).unwrap();
+            let e = it.effects.iter().find(|e| e.effect == "motion").unwrap();
+            e.params["scale"].keyframes.iter().map(|k| k.time).collect::<Vec<_>>()
+        };
+        assert_eq!(after.len(), 4, "originals plus copies: {after:?}");
+        assert_eq!(after[..2], times[..], "originals unchanged");
+        assert_eq!((after[2] - after[0]).0, (after[3] - after[1]).0, "copies keep the spacing");
+        assert_eq!(app.ui.keyframe_selection.len(), 2);
+        assert_eq!(app.ui.keyframe_selection[0].time, after[2], "the copies become the selection");
+        assert_eq!(app.session.active_sequence().unwrap().video_tracks[0].items.len(), items_before, "no clip was pasted");
+
+        // Away from Effect Controls, Copy is the clip copy again.
+        app.ui.focused = crate::dock::PanelKind::Timeline;
+        press(&mut app, &ctx, "edit.copy", FirePhase::Press);
+        assert!(!app.session.state.clipboard.is_empty(), "timeline Copy copies clips");
     }
 }
