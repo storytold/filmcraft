@@ -952,6 +952,29 @@ fn a_proxy_job_makes_nothing_of_a_copy_without_video_and_proxies_the_rest() {
     assert_eq!(proxy_of(&s, items[1]), Some(MediaRef::File { path: output(1).to_string_lossy().into_owned() }), "the other movie gets its proxy");
 }
 
+/// Ingest's Transcode writes a movie file for each item it takes, so it takes an item by the file
+/// it opens: a sound file the project describes as a movie gets no transcode, and no sound is
+/// written under a movie file's name.
+#[test]
+fn ingest_transcode_takes_no_item_whose_file_has_no_video() {
+    let root = temp_root("ingest-transcode-without-video");
+    let (movie_file, sound_file) = (root.join("a.mov"), root.join("b.wav"));
+    make_movie(&movie_file, DemoScene::Aurora, W, H, 12);
+    crate::media_test_util::write_wav(&sound_file, 1.0);
+    let mut s = Session::default();
+    let r = s.execute("file.import", json!({"paths": [movie_file.to_string_lossy(), sound_file.to_string_lossy()]})).unwrap();
+    let [movie, sound] = [0, 1].map(|k| ItemId(r["items"][k].as_u64().unwrap_or_else(|| panic!("{r}"))));
+    let described = s.project.item(movie).unwrap().as_media().unwrap().info.clone();
+    std::sync::Arc::make_mut(&mut s.project).item_mut(sound).unwrap().as_media_mut().unwrap().info = described;
+    let dest = root.join("Ingested");
+    s.execute("project.ingestSettings", json!({"enabled": true, "action": "transcode", "destination": dest.to_string_lossy(), "preset": "prores_proxy_half"}))
+        .unwrap();
+    let r = crate::proxies::ingest(&mut s, &[sound]).unwrap();
+    assert_eq!(r["job"], json!(null), "no transcode is started of the sound file: {r}");
+    let written = std::fs::read_dir(&dest).map_or(0, |d| d.count());
+    assert_eq!(written, 0, "nothing is written for it");
+}
+
 /// An output made from a file the item no longer is (another length stored, or the file written
 /// over and read again while the job ran) is not applied.
 #[test]
