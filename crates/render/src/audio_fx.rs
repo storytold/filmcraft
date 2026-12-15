@@ -84,7 +84,13 @@ pub(crate) fn mapping(id: &str) -> Option<Mapping> {
         // Gain is the notch depth: the wet/dry amount that leaves 10^(gain/20) of the hum.
         "dehummer" => Mapping {
             dsp: "dehum",
-            preroll: |_, _| 0.2,
+            // a notch at f with quality Q rings in with time constant Q / (π·f): seven of them take
+            // it to about −60 dB, so a render that starts mid-clip removes the hum as fully as one
+            // that has played from the start
+            preroll: |e, t| {
+                let hz = if e.param("freq").and_then(|p| p.value_at(t).as_f64()).unwrap_or(1.0) >= 1.0 { 60.0 } else { 50.0 };
+                (7.0 * f(e, "q", t) as f64 / (std::f64::consts::PI * hz)).clamp(0.2, 3.0)
+            },
             apply: |d, e, t| {
                 d.set_param("frequency", e.param("freq").and_then(|p| p.value_at(t).as_f64()).unwrap_or(1.0) as f32);
                 d.set_param("amount", (1.0 - 10f32.powf(f(e, "gain", t).min(0.0) / 20.0)) * 100.0);
