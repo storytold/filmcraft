@@ -366,7 +366,7 @@ impl Mp4Source {
                         info.has_alpha = has_alpha;
                         info.pixel_format = if has_alpha { "RGBA 8-bit".into() } else { "RGB 8-bit".into() };
                     }
-                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => return Some(Err(CodecError::Container(e.to_string()))),
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => return Err(CodecError::Container(e.to_string())),
                     Ok(None) | Err(_) => {}
                 }
             }
