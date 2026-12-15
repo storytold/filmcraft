@@ -243,8 +243,8 @@ impl ExrCompression {
     }
 }
 
-/// Pixel layout of an uncompressed QuickTime movie ([`Format::Uncompressed`]). Every layout is
-/// lossless: the choice trades bytes against chroma resolution and bit depth.
+/// Pixel layout of an uncompressed QuickTime movie ([`Format::Uncompressed`]).
+/// The layouts differ in storage size, chroma resolution and sample depth.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum UncompressedPixelFormat {
@@ -252,8 +252,8 @@ pub enum UncompressedPixelFormat {
     /// pixel.
     #[default]
     Uyvy8,
-    /// 10-bit 4:2:2 (`v210`), the broadcast uncompressed format: 8 bytes for 6 pixels, and rows
-    /// padded to a multiple of 48 pixels (128 bytes).
+    /// 10-bit 4:2:2 (`v210`) from an 8-bit SDR render. Each group uses 16 bytes for 6 pixels.
+    /// Rows are padded to a multiple of 48 pixels (128 bytes).
     V210,
     /// 8-bit R, G, B with no chroma subsampling (`raw `), for graphics, keys and mattes.
     Rgb24,

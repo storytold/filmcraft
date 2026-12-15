@@ -293,7 +293,8 @@ platforms** G4, G9, G17; **performance** G16; **ecosystem** G11; **measurement**
   regions and clearing prior frames. Partial transparency remains a GIF limitation. See the
   [export README](../crates/export/README.md). No readiness estimate changes.
 - **Uncompressed QuickTime:** written as 8-bit 4:2:2 `2vuy`, 10-bit 4:2:2 `v210` or 24-bit RGB
-  `raw `. Export tone-maps HDR sequences to SDR. Reading landed in #2415.
+  `raw `. Export tone-maps HDR sequences to SDR. The `v210` writer packs 10-bit samples from an
+  8-bit SDR render, so it cannot preserve 10-bit source precision. Reading landed in #2415.
 - **Estimate:** 60–110 h. Doc: [file-format-parity.md](file-format-parity.md).
 
 ## G14. Localization: 2 of the 12 key languages missing (Arabic, Vietnamese)
