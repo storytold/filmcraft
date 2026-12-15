@@ -236,6 +236,11 @@ impl EffectInstance {
         match (self.effect.as_str(), pd.id) {
             ("flicker", "hold_frames") => &ParamValue::Float(1.0),
             ("flicker", "blend") => &ParamValue::Float(100.0),
+            // The original flare had a fixed dissolve and a single master Amount.
+            ("flare", "angle") => &ParamValue::Float(20.0),
+            ("flare", "dissolve_duration") => &ParamValue::Float(40.0),
+            ("flare", "flare" | "halo" | "reflections") => &ParamValue::Float(100.0),
+            ("flare", "flash" | "fog") => &ParamValue::Float(0.0),
             // Before Direction was available this transition always turned about the centre.
             ("radial_wipe_legacy", "direction") => &ParamValue::Choice(4),
             // Existing blur transitions never brightened the pictures.

@@ -107,6 +107,13 @@ pub(super) fn apply(id: &str, t: &Tx) -> Option<Image> {
         "flare" => {
             let col = t.color("color");
             let amt = t.frac("amount");
+            let half = t.frac("dissolve_duration").clamp(0.0, 1.0) * 0.5;
+            let k = smoothstep(0.5 - half, 0.5 + half, p);
+            let flash = t.frac("flash") * amt * env.powi(4);
+            let flare = t.frac("flare");
+            let halo = t.frac("halo");
+            let reflections = t.frac("reflections");
+            let fog = t.frac("fog");
             let (dx, dy) = angle_dir(t.num("angle") + 90.0);
             let diag = (w * w + h * h).sqrt();
             let (fx, fy) = (w / 2.0 + dx * diag * (p - 0.5) * 0.9, h / 2.0 + dy * diag * (p - 0.5) * 0.9);
@@ -117,11 +124,14 @@ pub(super) fn apply(id: &str, t: &Tx) -> Option<Image> {
                 // core, wide halo, anamorphic streak along the flare's axis, two ghosts mirrored through the centre
                 let along = rx * dx + ry * dy;
                 let across = -rx * dy + ry * dx;
-                let core = blob(x, y, fx, fy, unit * 0.06) * 3.0 + blob(x, y, fx, fy, unit * 0.35) * 0.6;
+                let core = blob(x, y, fx, fy, unit * 0.06) * 3.0 * flare + blob(x, y, fx, fy, unit * 0.35) * 0.6 * halo;
                 let streak = (-(across.abs() / (unit * 0.01))).exp() * (-(along.abs() / (diag * 0.35))).exp() * 1.5;
                 let (gx, gy) = (w - fx, h - fy);
                 let ghost = blob(x, y, gx, gy, unit * 0.08) * 0.4 + blob(x, y, (gx + fx) / 2.0, (gy + fy) / 2.0, unit * 0.05) * 0.3;
-                add_light(c, col, (core + streak + ghost) * amt * env)
+                // A broad tinted veil follows the moving light. The brief white wash covers the frame.
+                let veil = if fog > 0.0 { fog * blob(x, y, fx, fy, diag * 0.7) } else { 0.0 };
+                let lit = add_light(c, col, (core + streak * flare + ghost * reflections + veil) * amt * env);
+                if flash > 0.0 { add_light(lit, [1.0; 4], flash) } else { lit }
             })
         }
         "flash" => {

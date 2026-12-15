@@ -284,6 +284,59 @@ fn midpoint_is_a_real_transition_and_sane() {
 }
 
 #[test]
+fn flare_components_and_underlying_dissolve_can_be_isolated() {
+    let (a, b) = (frame_a(), frame_b());
+    let mut e = filmcraft_project::find_effect("flare").unwrap().instance();
+    let lights = [("flash", 50.0), ("flare", 65.0), ("halo", 75.0), ("reflections", 60.0), ("fog", 45.0)];
+    for (id, value) in lights {
+        assert_eq!(e.f64_at(id, Tick::ZERO), value, "{id}");
+        e.param_mut(id).unwrap().value = ParamValue::Float(0.0);
+    }
+    assert_eq!(e.f64_at("dissolve_duration", Tick::ZERO), 45.0);
+    let neutral = apply(&e, &a, &b, 0.5);
+    assert!(mean_abs(&neutral, &a.clone().lerp(&b, 0.5)) < 1e-6);
+    let mut isolated = Vec::new();
+    for (id, _) in lights {
+        let mut only = e.clone();
+        only.param_mut(id).unwrap().value = ParamValue::Float(100.0);
+        let mid = apply(&only, &a, &b, 0.5);
+        assert!(mean_abs(&mid, &neutral) > 1e-4, "{id}");
+        assert!(isolated.iter().all(|previous| mean_abs(previous, &mid) > 1e-4), "{id}");
+        isolated.push(mid);
+    }
+    assert_eq!(apply(&e, &a, &b, 0.25), a);
+    e.param_mut("dissolve_duration").unwrap().value = ParamValue::Float(100.0);
+    assert!(mean_abs(&apply(&e, &a, &b, 0.25), &a) > 0.01);
+}
+
+#[test]
+fn new_flare_crosses_upwards_and_older_edits_keep_the_original_light() {
+    let dark = Image::filled(W, H, [0.0, 0.0, 0.0, 1.0]);
+    let mut e = filmcraft_project::find_effect("flare").unwrap().instance();
+    let peak = |e: &EffectInstance, p| {
+        let image = apply(e, &dark, &dark, p);
+        let i = image.px.as_chunks::<4>().0.iter().enumerate().max_by(|(_, a), (_, b)| a[0].total_cmp(&b[0])).unwrap().0;
+        (i % W, i / W)
+    };
+    let (x0, y0) = peak(&e, 0.3);
+    let (x1, y1) = peak(&e, 0.7);
+    assert!(x0 < x1 && y0 > y1);
+    e.params.clear();
+    assert_eq!(e.f64_at("angle", Tick::ZERO), 20.0);
+    assert_eq!(e.f64_at("dissolve_duration", Tick::ZERO), 40.0);
+    assert!(peak(&e, 0.3).1 < peak(&e, 0.7).1);
+    let mut explicit = e.def().unwrap().instance();
+    for (key, value) in [("angle", 20.0), ("dissolve_duration", 40.0), ("flash", 0.0), ("flare", 100.0), ("halo", 100.0), ("reflections", 100.0), ("fog", 0.0)]
+    {
+        explicit.param_mut(key).unwrap().value = ParamValue::Float(value);
+    }
+    let (a, b) = (frame_a(), frame_b());
+    for p in [0.2, 0.4, 0.5, 0.7] {
+        assert_eq!(apply(&e, &a, &b, p), apply(&explicit, &a, &b, p));
+    }
+}
+
+#[test]
 fn deterministic() {
     let (a, b) = (frame_a(), frame_b());
     for d in transitions() {
