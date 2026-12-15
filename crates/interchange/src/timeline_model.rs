@@ -973,8 +973,27 @@ fn into_film(imported: craft_timeline::Imported, report: &mut crate::Report) -> 
     let mut project = from_project(&imported.project).map_err(|e| crate::Error::Other(e.to_string()))?;
     read_reference_signs(&mut project);
     read_reference_curves(&mut project);
+    read_reference_layer_none(&mut project);
     report_surround71(&imported.project, report);
     Ok(crate::Imported { project, sequences: imported.sequences.into_iter().map(|id| film::ItemId(id.0)).collect() })
+}
+
+/// FCP7 XML, FCPXML and Premiere projects hold the reference's Compound Blur, which leaves the clip
+/// unblurred with the Blur Layer None, so every instance read from them carries
+/// `film::effect::REFERENCE_LAYER_NONE`. The flag is not written: these formats carry declared
+/// parameters only, and none can say "blur by the clip's own luminance", so an instance saved
+/// before the change comes back unblurred. OTIO keeps the whole instance and does not come here.
+fn read_reference_layer_none(project: &mut film::Project) {
+    for item in project.items.values_mut() {
+        let film::ItemKind::Sequence(seq) = &mut item.kind else { continue };
+        for track in std::sync::Arc::make_mut(seq).all_tracks_mut() {
+            for e in track.items.iter_mut().flat_map(|it| it.effects.iter_mut()) {
+                if film::effect::carries_reference_layer_none(&e.effect) {
+                    e.params.insert(film::effect::REFERENCE_LAYER_NONE.to_string(), film::Param::new(film::ParamValue::Bool(true)));
+                }
+            }
+        }
+    }
 }
 
 /// Read a Premiere Pro project (gzip or plain XML bytes) with `craft-prproj` into FilmCraft's model.
@@ -1005,6 +1024,7 @@ fn export_shared(
     let mut project = to_project(project, seq).map_err(|e| crate::Error::Other(e.to_string()))?;
     write_reference_signs(&mut project);
     write_reference_curves(&mut project, report);
+    warn_saved_layer_none(&project, report);
     let catalog = FilmCatalog;
     let shared_opts = craft_timeline::ExportOptions {
         relative_to: opts.relative_to.as_deref(),
@@ -1046,21 +1066,6 @@ fn write_reference_signs(project: &mut shared::Project) {
     }
 }
 
-/// FCP7 XML and FCPXML hold the reference's ProcAmp curves (`film::effect::REFERENCE_CURVES`): on
-/// encoded values `v·C/100 + B/100`, Contrast `C` and Brightness `B` in panel units. A ProcAmp saved
-/// before FilmCraft took them (no flag) draws `(v − 0.5)·C/100 + 0.5 + 0.4·B/100`, the same line as
-/// the reference's with Contrast `C` and Brightness `50 − C/2 + 0.4·B`, so it is written with that
-/// Brightness and shows the same picture. With one of the two keyframed, Brightness takes its
-/// keyframes; with both keyframed and linear, a keyframe at every time either has. Otherwise the
-/// picture between keyframes can differ, and the export says so. The flag itself is not written.
-fn write_reference_curves(project: &mut shared::Project, report: &mut crate::Report) {
-    for item in project.items.values_mut() {
-        let shared::ItemKind::Sequence(seq) = &mut item.kind else { continue };
-        for e in seq.video_tracks.iter_mut().flat_map(|track| track.items.iter_mut()).flat_map(|it| it.effects.iter_mut()) {
-            let flagged = matches!(e.params.get(film::effect::REFERENCE_CURVES).map(|p| &p.value), Some(shared::ParamValue::Bool(true)));
-            if film::effect::takes_reference_curves(&e.effect) && !flagged && !write_saved_curves(e) {
-                report.warn(
-                    "A ProcAmp from an older project has Brightness and Contrast keyframes that aren't all linear. Its Brightness was matched at each keyframe, so between keyframes it can look different when read back.",
                 );
             }
         }
@@ -1099,6 +1104,18 @@ fn write_saved_curves(e: &mut shared::EffectInstance) -> bool {
     };
     e.params.insert("brightness".into(), shared::Param { value: new(bv, cv), keyframes });
     exact
+}
+
+                );
+            }
+        }
+    }
+}
+
+                );
+            }
+        }
+    }
 }
 
 /// The other half of [`write_reference_signs`]: FCP7 XML, FCPXML and Premiere projects hold the

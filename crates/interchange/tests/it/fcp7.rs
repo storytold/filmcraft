@@ -487,6 +487,38 @@ fn proc_amp_levels_survive_xml_round_trips() {
     }
 }
 
+/// A clip of `rich_project` with three Compound Blurs: one saved before #6378 (no
+/// `reference_layer_none` flag) with Blur Layer None, a new one, and a saved one blurred by a track.
+fn compound_blurs() -> (Project, filmcraft_project::ItemId) {
+    let (mut p, s) = rich_project();
+    let first = p.sequence(s).unwrap().video_tracks[0].items[0].id;
+    let (_, it) = p.sequence_mut(s).unwrap().find_item_mut(first).unwrap();
+    let new = filmcraft_project::find_effect("compound_blur").unwrap().instance();
+    let mut saved = new.clone();
+    saved.params.remove("reference_layer_none");
+    let mut by_track = saved.clone();
+    by_track.params.insert("layer".into(), Param::new(ParamValue::Choice(1)));
+    it.effects.extend([saved, new, by_track]);
+    (p, s)
+}
+
+/// #6378: FCP7 XML and FCPXML hold the reference's Compound Blur, which leaves the clip unblurred
+/// with the Blur Layer None, so every Compound Blur read from them carries the flag that renders it
+/// so, the one saved before the change included.
+#[test]
+fn compound_blur_from_xml_leaves_layer_none_unblurred() {
+    let (p, s) = compound_blurs();
+    for format in [Format::Fcp7Xml, Format::Fcpxml] {
+        let (imp, text, _) = roundtrip(&p, s, format, &ExportOptions::default());
+        let q = imp.project.sequence(only_seq(&imp)).unwrap();
+        let after: Vec<_> = q.video_tracks[0].items[0].effects.iter().filter(|e| e.effect == "compound_blur").collect();
+        assert_eq!(after.len(), 3, "{format:?}: {text}");
+        for e in after {
+            assert_eq!(e.param("reference_layer_none").map(|p| &p.value), Some(&ParamValue::Bool(true)), "{format:?}: {e:?}");
+        }
+    }
+}
+
 /// #6386: a saved ProcAmp with Brightness and Contrast both keyframed and a key that isn't linear
 /// matches the reference's curves at its keyframes only, and the export says so.
 #[test]
@@ -514,6 +546,18 @@ fn export_warns_for_a_saved_proc_amp_it_matches_at_keyframes_only() {
     // a last key that eases in bends the segment that leads to it
     assert!(warned(1, I::EaseIn));
     assert!(!warned(1, I::Hold), "nothing leaves the last key");
+}
+
+/// #6378: exporting a Compound Blur saved before the change with the Blur Layer None warns that it
+/// will come back unblurred; a new one, or one blurred by a track, comes back as it is.
+#[test]
+fn export_warns_for_a_saved_compound_blur_with_layer_none() {
+    let (p, s) = compound_blurs();
+    for format in [Format::Fcp7Xml, Format::Fcpxml] {
+        let (_, rep) = export(&p, s, format, &ExportOptions::default()).unwrap();
+        let warned: u32 = rep.warnings().filter(|w| w.message.contains("Compound Blur")).map(|w| w.count).sum();
+        assert_eq!(warned, 1, "{format:?}: {rep}");
+    }
 }
 
 #[test]
