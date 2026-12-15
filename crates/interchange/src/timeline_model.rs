@@ -1315,13 +1315,14 @@ pub(crate) fn import_fcpxml(text: &str, opts: &crate::ImportOptions, report: &mu
     apply_fcpxml_adjust_conform(text, &mut imported, report);
     Ok(imported)
 }
-/// The sequences an export of `root` writes: `root` and the sequences nested in it, each once, down to
-/// 16 levels of nesting. A sequence nothing reachable uses is not written.
+/// The sequences an export of `root` writes: `root` and the sequences nested in it, each once. The XML
+/// writers write a nested child at any depth, so the visited set is the only limit. A sequence nothing
+/// reachable uses is not written.
 fn lens_export_sequences(project: &film::Project, root: film::ItemId) -> Vec<&film::Sequence> {
     let mut seen = std::collections::BTreeSet::new();
     let mut out = Vec::new();
     let mut level = vec![root];
-    for _ in 0..=16 {
+    while !level.is_empty() {
         let mut next = Vec::new();
         for id in level {
             if !seen.insert(id) {

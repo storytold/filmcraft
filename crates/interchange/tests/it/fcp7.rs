@@ -541,6 +541,35 @@ fn saved_lens_distortion_exports_say_what_they_lose() {
     assert_eq!(lens.param("fill_alpha").and_then(|p| p.value.as_bool()), Some(false), "corners stay transparent: {text}");
 }
 
+/// #6510: the XML writers export a nested child at any depth, so the Lens Distortion note follows
+/// them: a saved lens `links` sequences below the exported one is named, whether that is 16 or 17.
+#[test]
+fn saved_lens_distortion_deep_in_a_nested_chain_warns() {
+    for links in [16usize, 17, 20] {
+        for format in [Format::Fcp7Xml, Format::Fcpxml] {
+            let r = FrameRate::FPS_29_97;
+            let mut p = Project::new("P");
+            let a = media(&mut p, "/m/a.mov", true, true, r);
+            let mut below = sequence(&mut p, "Leaf", r, true);
+            let c = clip(&mut p, below, TrackKind::Video, 0, a, 0..30, 0);
+            let mut e = filmcraft_project::find_effect("lens_distortion").unwrap().instance();
+            for k in ["reference_sign", "fill_alpha", "fill_color"] {
+                e.params.remove(k);
+            }
+            e.params.insert("curvature".into(), Param::new(ParamValue::Float(-50.0)));
+            p.sequence_mut(below).unwrap().find_item_mut(c).unwrap().1.effects.push(e);
+            for level in (0..links).rev() {
+                let parent = sequence(&mut p, &format!("L{level}"), r, true);
+                clip(&mut p, parent, TrackKind::Video, 0, below, 0..30, 0);
+                below = parent;
+            }
+            let (_, rep) = export(&p, below, format, &ExportOptions::default()).expect("export");
+            let n: u32 = rep.warnings().filter(|w| w.message.contains("picture differs")).map(|w| w.count).sum();
+            assert_eq!(n, 1, "{format:?} links {links}: {rep}");
+        }
+    }
+}
+
 /// #6331: FCP7 XML and FCPXML hold the reference's X and Y tilt. A 3D Rotate saved before
 /// FilmCraft took it (no `reference_sign` flag, X Rotation keyframed) and a new one both come back
 /// tilted the way they were. FCPXML carries static values only.
