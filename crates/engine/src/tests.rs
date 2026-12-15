@@ -1972,3 +1972,58 @@ fn negative_place_and_marker_times_are_refused() {
     s.execute("markers.add", json!({"frame": 0, "name": "start"})).unwrap();
     assert!(s.active_sequence().unwrap().markers.iter().any(|m| m.start == Tick::ZERO && m.name == "start"));
 }
+
+/// A refused command leaves the session as it found it. A saved project stays saved, its undo
+/// and redo history stay as they were, and when nothing was edited before the refusal the
+/// revision doesn't move either. Edits made before it are taken back, so the project is the
+/// saved one again (found on #6458: every refused `file.newSequence` marked it modified).
+#[test]
+fn a_refused_command_leaves_a_saved_project_saved() {
+    let mut s = Session::default();
+    s.execute("file.newSequence", json!({"name": "Test"})).unwrap();
+    let item = s.execute("file.newBarsAndTone", json!({"seconds": 20.0})).unwrap()["item"].as_u64().unwrap();
+    s.execute("file.newBin", json!({"name": "Undone"})).unwrap();
+    s.execute("edit.undo", json!({})).unwrap();
+    let path = crate::media_test_util::tmp_dir("refused-edit").join("p.fcproj");
+    s.execute("file.saveAs", json!({"path": path.to_string_lossy()})).unwrap();
+    assert!(!s.is_dirty() && !s.history.redo.is_empty(), "a saved project with a step to redo");
+    let template = s.execute("graphics.template.list", json!({"source": "builtin"})).unwrap()[0]["id"].as_str().unwrap().to_string();
+    // (command, parameters, whether it edits before it refuses)
+    let rows = [
+        ("file.newSequence", json!({"width": 0}), false),
+        ("file.newSequence", json!({"mix": "Quad"}), false),
+        ("file.newSequence", json!({"video": 257}), false),
+        ("file.newSequence", json!({"fps": 1001}), false),
+        ("timeline.place", json!({"item": item, "track": "new", "audioTrack": "A99", "time": 0}), true),
+        ("timeline.place", json!({"items": [item, 999_999], "track": "V1", "time": 0}), true),
+        ("graphics.template.apply", json!({"template": template, "values": {"noSuchProperty": "x"}}), true),
+    ];
+    let wrong: Vec<String> = rows
+        .into_iter()
+        .filter_map(|(cmd, params, edits)| {
+            let (project, undo, redo, revision) = (s.project.clone(), s.history.undo.len(), s.history.redo.len(), s.revision);
+            let mut why = Vec::new();
+            if s.execute(cmd, params.clone()).is_ok() {
+                why.push("not refused");
+            }
+            if s.is_dirty() {
+                why.push("marked modified");
+            }
+            if *s.project != *project {
+                why.push("project changed");
+            }
+            if (s.history.undo.len(), s.history.redo.len()) != (undo, redo) {
+                why.push("history changed");
+            }
+            if !edits && s.revision != revision {
+                why.push("revision moved");
+            }
+            (!why.is_empty()).then(|| format!("{cmd} {params}: {}", why.join(", ")))
+        })
+        .collect();
+    assert!(wrong.is_empty(), "{wrong:?}");
+    // a project with unsaved changes stays modified
+    s.execute("file.newBin", json!({"name": "Selects"})).unwrap();
+    assert!(s.execute("timeline.place", json!({"items": [item, 999_999], "track": "V1", "time": 0})).is_err());
+    assert!(s.is_dirty(), "the new bin is still not saved");
+}

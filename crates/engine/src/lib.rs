@@ -391,6 +391,9 @@ struct Checkpoint {
     state: EditorState,
     undo: usize,
     redo: Vec<HistoryStep>,
+    revision: u64,
+    /// The session had no unsaved changes.
+    clean: bool,
 }
 
 /// Undo history of whole-project snapshots. Each step is its label, the project before (undo) or
@@ -1439,21 +1442,39 @@ impl Session {
     }
 
     fn checkpoint(&self) -> Checkpoint {
-        Checkpoint { project: self.project.clone(), state: self.state.clone(), undo: self.history.undo.len(), redo: self.history.redo.clone() }
+        Checkpoint {
+            project: self.project.clone(),
+            state: self.state.clone(),
+            undo: self.history.undo.len(),
+            redo: self.history.redo.clone(),
+            revision: self.revision,
+            clean: !self.is_dirty(),
+        }
     }
 
     /// Take back the edits made since `to`, and their undo steps. No step from before it may have
-    /// left the history since.
+    /// left the history since. The session ends as modified as it was at `to`: a refusal doesn't
+    /// mark a saved project as changed.
     fn roll_back(&mut self, to: Checkpoint) {
         self.history.undo.truncate(to.undo);
         self.history.redo = to.redo;
+        // every edit moves the revision: when neither it nor the project moved, nothing was
+        // edited, and only the editor state is put back
+        if self.revision == to.revision && Arc::ptr_eq(&self.project, &to.project) {
+            self.state = to.state;
+            return;
+        }
         self.history.merge_key = None;
         let previous = std::mem::replace(&mut self.project, to.project);
         self.note_transcript_changes(&previous);
         self.take_latest_reads();
         self.fix_media_after_history_change(None, &previous);
         self.state = to.state;
+        // a new revision all the same, so nothing cached for the edits taken back is reused
         self.bump();
+        if to.clean {
+            self.saved_revision = self.revision;
+        }
     }
 
     /// Where the undo history stands now, for [`Session::revert_to`].
