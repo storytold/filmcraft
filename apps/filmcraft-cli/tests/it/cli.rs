@@ -1,6 +1,6 @@
 //! End-to-end tests of the CLI binary (headless backend).
 
-use std::io::Write;
+use std::io::{BufRead, Write};
 use std::process::{Command, Output, Stdio};
 
 use serde_json::{Value, json};
@@ -207,7 +207,7 @@ fn a_symlinked_project_keeps_its_lock_after_a_save() {
     let link = dir.join("link.fcproj");
     std::os::unix::fs::symlink(&proj, &link).unwrap();
     for name in ["name=first", "name=second"] {
-        let held = hold_lock(&dir, "link.fcproj");
+        let held = hold_lock(&dir, "p.fcproj");
         let mut child = start_waiting_run(&["--project", link.to_str().unwrap(), "--save", "exec", "file.newBin", name]);
         drop(held);
         assert!(child.wait().unwrap().success(), "{name}");
@@ -271,7 +271,7 @@ fn a_save_through_a_symlink_waits_for_a_save_through_the_real_path() {
     use std::os::unix::fs::symlink;
     let (dir, _) = lock_test_project("link-and-real");
     std::fs::create_dir_all(dir.join("links")).unwrap();
-    // fresh links for each run: a save through a link replaces it with a regular file (#4005)
+    // one run through a direct link and one through a chain of two links
     let direct = dir.join("links/direct.fcproj");
     symlink("../p.fcproj", &direct).unwrap();
     let (first, chained) = (dir.join("links/first.fcproj"), dir.join("chained.fcproj"));
@@ -317,6 +317,151 @@ fn a_link_sharing_a_lock_file_with_its_file_does_not_wait_on_itself() {
         std::thread::sleep(std::time::Duration::from_millis(10));
     };
     assert!(status.success());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Two links whose names match each other's targets in their first 200 bytes: each run takes the
+/// lock of its own file only, so the two can't each hold a lock the other is waiting for (#5968).
+#[cfg(unix)]
+#[test]
+fn runs_through_two_crossed_links_do_not_wait_on_each_other() {
+    let (dir, _) = lock_test_project("crossed");
+    let (a, b) = ("a".repeat(200), "b".repeat(200));
+    let (target_a, target_b) = (format!("{b}-target-a.fcproj"), format!("{a}-target-b.fcproj"));
+    for target in [&target_a, &target_b] {
+        json_out(&cli(&["--demo", "--save-as", dir.join(target).to_str().unwrap(), "exec", "file.newBin", "name=start"]));
+    }
+    let (link_a, link_b) = (dir.join(format!("{a}-link-a.fcproj")), dir.join(format!("{b}-link-b.fcproj")));
+    std::os::unix::fs::symlink(&target_a, &link_a).unwrap();
+    std::os::unix::fs::symlink(&target_b, &link_b).unwrap();
+    let held = hold_lock(&dir, &b);
+    let run = |link: &std::path::Path| {
+        let args = ["--project", link.to_str().unwrap(), "--save", "exec", "file.newBin", "name=crossed"];
+        crate::filmcraft_command().args(args).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap()
+    };
+    // with a lock of its own, the run through link b waits for that lock first and gets it first
+    let through_b = run(&link_b);
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    let through_a = run(&link_a);
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    drop(held);
+    let mut runs = [through_b, through_a];
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while !runs.iter_mut().all(|run| run.try_wait().unwrap().is_some()) {
+        if std::time::Instant::now() > deadline {
+            for run in &mut runs {
+                let _ = run.kill();
+            }
+            panic!("the two runs are waiting on each other");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    for run in &mut runs {
+        assert!(run.wait().unwrap().success());
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Two writers through one link, the second unable to write the lock file of the file the link
+/// points to (another user's). It must take turns with the first, or fail, and every edit a writer
+/// reports as saved must be in the project.
+#[cfg(unix)]
+#[test]
+fn two_writers_through_one_link_keep_every_saved_edit() {
+    use std::io::{BufRead, Read};
+    use std::os::unix::fs::PermissionsExt;
+    let (dir, proj) = lock_test_project("mixed-access");
+    let link = dir.join("team.fcproj");
+    std::os::unix::fs::symlink("p.fcproj", &link).unwrap();
+    let link = link.to_str().unwrap();
+    // The first writer takes the lock, reads the project and starts editing. Its results fill the
+    // pipe this test doesn't read yet, so it stops there with the lock held and its edits unsaved.
+    let names: Vec<String> = (0..2000).map(|i| format!("first-{i}")).collect();
+    let mut first = crate::filmcraft_command()
+        .args(["--project", link, "--save", "run", "-"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let script: String = names.iter().map(|name| format!("{}\n", json!({"id": "file.newBin", "params": {"name": name}}))).collect();
+    first.stdin.take().unwrap().write_all(script.as_bytes()).unwrap();
+    let mut results = std::io::BufReader::new(first.stdout.take().unwrap());
+    let mut line = String::new();
+    results.read_line(&mut line).unwrap();
+    assert!(line.contains("\"ok\":true"), "{line}");
+    let file_lock = dir.join(".p.fcproj.lock");
+    std::fs::set_permissions(&file_lock, std::fs::Permissions::from_mode(0o444)).unwrap();
+    // root writes it anyway, and then the second writer is no different from the first
+    let skip = std::fs::OpenOptions::new().write(true).open(&file_lock).is_ok();
+    let second = (!skip).then(|| {
+        crate::filmcraft_command()
+            .args(["--project", link, "--save", "exec", "file.newBin", "name=second-writer"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap()
+    });
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    let drain = std::thread::spawn(move || results.read_to_end(&mut Vec::new()));
+    let mut runs: Vec<_> = std::iter::once(first).chain(second).collect();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
+    while !runs.iter_mut().all(|run| run.try_wait().unwrap().is_some()) {
+        if std::time::Instant::now() > deadline {
+            for run in &mut runs {
+                let _ = run.kill();
+            }
+            panic!("the writers are still running");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    drain.join().unwrap().unwrap();
+    let saved: Vec<bool> = runs.iter_mut().map(|run| run.wait().unwrap().success()).collect();
+    let tree = json_out(&cli(&["--project", &proj, "inspect", "project"])).to_string();
+    let has = |name: &str| tree.contains(&format!("\"{name}\""));
+    assert!(saved[0], "the first writer failed");
+    let lost = names.iter().filter(|name| !has(name)).count();
+    assert_eq!(lost, 0, "the first writer reported {} edits saved and {lost} are missing", names.len());
+    if saved.get(1) == Some(&true) {
+        assert!(has("second-writer"), "the second writer reported its edit saved and it is missing");
+    }
+    let _ = std::fs::set_permissions(&file_lock, std::fs::Permissions::from_mode(0o644));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A lock file the run can't open at all may be held by another run, so the save stops before it
+/// reads the project, says so, and leaves the project as it was.
+#[cfg(unix)]
+#[test]
+fn a_lock_file_the_run_cannot_open_stops_the_save() {
+    use std::os::unix::fs::PermissionsExt;
+    let (dir, proj) = lock_test_project("unreadable-lock");
+    let file_lock = dir.join(".p.fcproj.lock");
+    std::fs::write(&file_lock, b"").unwrap();
+    std::fs::set_permissions(&file_lock, std::fs::Permissions::from_mode(0o000)).unwrap();
+    // root opens it anyway
+    if std::fs::File::open(&file_lock).is_err() {
+        let out = cli(&["--project", &proj, "--save", "exec", "file.newBin", "name=blocked"]);
+        assert_eq!(out.status.code(), Some(1), "{}", String::from_utf8_lossy(&out.stderr));
+        assert!(String::from_utf8_lossy(&out.stderr).contains("nothing was saved"));
+        let tree = json_out(&cli(&["--project", &proj, "inspect", "project"])).to_string();
+        assert!(!tree.contains("\"blocked\""));
+    }
+    let _ = std::fs::set_permissions(&file_lock, std::fs::Permissions::from_mode(0o644));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Any failure to open the lock file stops the save, not only a permission error: here the lock's
+/// path is a folder, which no user can open as a file.
+#[test]
+fn a_lock_path_that_is_a_folder_stops_the_save() {
+    let (dir, proj) = lock_test_project("folder-lock");
+    std::fs::create_dir(dir.join(".p.fcproj.lock")).unwrap();
+    let out = cli(&["--project", &proj, "--save", "exec", "file.newBin", "name=unlocked"]);
+    assert_eq!(out.status.code(), Some(1), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("nothing was saved"));
+    let tree = json_out(&cli(&["--project", &proj, "inspect", "project"])).to_string();
+    assert!(!tree.contains("\"unlocked\""));
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -485,6 +630,68 @@ fn single_frame_in_out_export_warns_in_json_and_stderr() {
         assert!(path.exists());
     }
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// A stand-in for the desktop app's control channel: every request gets `reply` as its result.
+fn fake_app(reply: Value) -> String {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap().to_string();
+    std::thread::spawn(move || {
+        for conn in listener.incoming().flatten() {
+            let reply = reply.clone();
+            std::thread::spawn(move || {
+                let mut w = conn.try_clone().unwrap();
+                for line in std::io::BufReader::new(conn).lines().map_while(Result::ok) {
+                    let req: Value = serde_json::from_str(&line).unwrap();
+                    if writeln!(w, "{}", json!({"id": req["id"], "ok": true, "result": reply})).is_err() {
+                        return;
+                    }
+                }
+            });
+        }
+    });
+    addr
+}
+
+/// `export --queue` judges only the items it queued. `export.queue.add` answers with the whole queue,
+/// and with `--bridge` the app's queue can hold items queued earlier: one that failed, drew offline
+/// media or wrote another file is not this export's, while the new item's own failure still counts.
+#[test]
+fn a_queued_export_reads_only_the_items_it_added() {
+    let offline = json!([{"item": 8, "name": "a.mp4", "path": "/m/a.mp4", "status": "missing", "error": ""}]);
+    let item = |id: u64, status: &str, path: &str, offline: &Value| json!({"id": id, "status": status, "path": path, "offlineMedia": offline});
+    let new = item(2, "done", "new.wav", &json!([]));
+    let cases = [
+        ("an older item failed", item(1, "failed", "earlier-item.wav", &json!([])), new.clone(), true, "exported new.wav in "),
+        ("an older item drew offline media", item(1, "done", "earlier-item.wav", &offline), new.clone(), true, "exported new.wav in "),
+        ("an older item wrote its file", item(1, "done", "earlier-item.wav", &json!([])), new.clone(), true, "exported new.wav in "),
+        ("the new item failed", item(1, "done", "earlier-item.wav", &json!([])), item(2, "failed", "new.wav", &json!([])), false, "queue: "),
+        (
+            "the new item drew offline media",
+            item(1, "done", "earlier-item.wav", &json!([])),
+            item(2, "done", "new.wav", &offline),
+            false,
+            "1 offline media item(s)",
+        ),
+    ];
+    let mut wrong = Vec::new();
+    for (name, older, new, ok, says) in cases {
+        let addr = fake_app(json!({"added": [2], "items": [older, new], "warnings": []}));
+        let o = cli(&["--bridge", &addr, "--compact", "export", "new.wav", "--format", "wav", "--queue"]);
+        let stderr = String::from_utf8_lossy(&o.stderr).to_string();
+        if o.status.success() != ok || !stderr.contains(says) || stderr.contains("earlier-item") {
+            wrong.push(format!("{name}: exit {:?}, stderr {stderr:?}", o.status.code()));
+        }
+    }
+    // nothing in `added`: a failure already in the app's queue is still not this call's, so the call
+    // succeeds and names only the file it was asked for
+    let addr = fake_app(json!({"added": [], "items": [item(1, "failed", "earlier-item.wav", &json!([]))], "warnings": []}));
+    let o = cli(&["--bridge", &addr, "--compact", "export", "new.wav", "--format", "wav", "--queue"]);
+    let stderr = String::from_utf8_lossy(&o.stderr).to_string();
+    if !o.status.success() || !stderr.contains("exported new.wav in ") || stderr.contains("earlier-item") {
+        wrong.push(format!("empty added: exit {:?}, stderr {stderr:?}", o.status.code()));
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
 /// #3952: an H.264 export that asks for hardware encoding and gets the software encoder says so, in

@@ -977,7 +977,7 @@ pass; after, the UI pass with the scopes open costs what it costs without them.
    are published about two rows after they are reconstructed, so a reference chain advances a few
    rows behind its predecessor and the pool already has more pictures in flight than cores
    (craft-libs `crates/video/src/h264/decode/README.md`, "Threading model").
-5. **Draft decoding** (Settings ▸ Playback ▸ Draft decoding, off by default; `perf.stats`
+5. **Draft decoding** (Settings ▸ Playback ▸ Draft decoding, off by default, and off on CPU monitors set to CPU Preview ▸ Accuracy first; `perf.stats`
    `playback.draftDecode`, `decode.draftFrames`, `decode.h264Threads`): while the Program monitor
    plays at 1/2 or 1/4, H.264 non-reference pictures skip deblocking (no other picture can change),
    and draft plans hand the GPU box-decimated Y'CbCr planes at the drawn size. Draft frames carry
@@ -1113,7 +1113,7 @@ Reported on Windows: the Timeline playhead felt laggy and jumped on every click 
 empty sequence too. The Timeline UI is not the cost (~3 ms a pass, below); the stalls were audio
 device opens on the UI thread.
 
-`ScrubAudio` plays a grain while the playhead moves with a button held (default on,
+`ScrubAudio` plays a grain while the playhead moves with a button held (on by default then,
 `audio.scrubAudio`), and `scrub_playhead` called `app.stop()` on every press. The press path runs
 twice in one drag, so the stream the first grain had just opened was torn down two frames later and
 opened again. `CpalOut::config` also listed `supported_output_configs()` on every open, even when

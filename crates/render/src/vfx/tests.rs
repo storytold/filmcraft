@@ -312,6 +312,38 @@ fn channel_mix_swaps_channels() {
     assert!(close(p[0], 0.1, 2e-3) && close(p[1], 0.4, 2e-3) && close(p[2], 0.8, 2e-3), "{p:?}");
 }
 
+/// Mosaic fills a block with the average of its pixels' sRGB-encoded colours, so a thin line away
+/// from the block's centre still tints it; Sharp Colors takes the centre colour instead (#6264).
+#[test]
+fn mosaic_averages_blocks_unless_sharp_colors() {
+    let (bg, line) = ([0.0, 0.05, 0.5, 1.0], [0.9, 0.3, 0.02, 1.0]);
+    let mut img = Image::filled(20, 10, bg);
+    for y in 0..10 {
+        img.px[(y * 20 + 1) * 4..(y * 20 + 2) * 4].copy_from_slice(&line);
+    }
+    // two 10 × 10 blocks; the line is in the left one, far from its centre
+    let encoded: Vec<[f32; 3]> = (0..100).map(|i| enc(Image::unpremul(img.get(i % 10, i / 10)))).collect();
+    let mean = dec([0, 1, 2].map(|k| encoded.iter().map(|c| c[k]).sum::<f32>() / 100.0));
+    for id in ["mosaic", "mosaic_legacy"] {
+        let mut e = inst(id);
+        setf(&mut e, "horizontal", 2.0);
+        setf(&mut e, "vertical", 1.0);
+        let o = run(id, &e, &img, &cx());
+        for (x, y) in [(0, 0), (1, 5), (9, 9)] {
+            let p = o.get(x, y);
+            for k in 0..3 {
+                assert!(p[k] > bg[k].min(line[k]) && p[k] < bg[k].max(line[k]), "{id}: ({x}, {y}) {p:?} not between the colours");
+                assert!(close(p[k], mean[k], 1e-4), "{id}: ({x}, {y}) {p:?} is not the block mean {mean:?}");
+            }
+        }
+        assert!(o.get(15, 5).iter().zip(bg).all(|(a, b)| close(*a, b, 1e-5)), "{id}: the block without the line keeps its colour");
+
+        set(&mut e, "sharp", ParamValue::Bool(true));
+        let o = run(id, &e, &img, &cx());
+        assert!(o.get(1, 5).iter().zip(bg).all(|(a, b)| close(*a, b, 1e-5)), "{id}: Sharp Colors takes the centre colour");
+    }
+}
+
 #[test]
 fn video_limiter_clips_super_whites() {
     let img = Image::filled(4, 4, [3.0, 3.0, 3.0, 1.0]);
@@ -420,6 +452,34 @@ fn rotate_3d_z_matches_a_2d_rotation() {
     setf(&mut e, "rot_y", 180.0);
     set(&mut e, "hide_back", ParamValue::Bool(true));
     assert!(run("r", &e, &img, &cx()).px.iter().all(|v| *v == 0.0));
+}
+
+/// #6331: on a new 3D Rotate a positive Y Rotation makes the right edge recede (shorter than the
+/// left) and a positive X Rotation the top edge (narrower than the bottom), as the reference does,
+/// on every frame of an animated rotation; an instance saved without the `reference_sign` flag
+/// keeps the opposite tilt.
+#[test]
+fn rotate_3d_tilts_like_the_reference_on_new_instances_only() {
+    let img = solid(64, 48, [1.0, 1.0, 1.0]);
+    let col = |o: &Image, x: usize| (0..o.h).map(|y| o.get(x, y)[3]).sum::<f32>();
+    let row = |o: &Image, y: usize| (0..o.w).map(|x| o.get(x, y)[3]).sum::<f32>();
+    for axis in ["rot_y", "rot_x"] {
+        // the rotation keyframed from 0° to 30° over one second
+        let mut new = inst("rotate_3d");
+        new.params.get_mut(axis).unwrap().keyframes =
+            vec![Keyframe::new(Tick::ZERO, ParamValue::Float(0.0)), Keyframe::new(Tick::from_seconds_f64(1.0), ParamValue::Float(30.0))];
+        let mut saved = new.clone();
+        saved.params.remove("reference_sign");
+        // (the edge the reference sends away, the opposite edge): right and left, or top and bottom
+        let edges = |o: &Image| if axis == "rot_y" { (col(o, 53), col(o, 10)) } else { (row(o, 8), row(o, 39)) };
+        for s in [0.5, 1.0] {
+            let c = FxCtx { t: Tick::from_seconds_f64(s), seconds: s, ..cx() };
+            let (away, other) = edges(&run("rotate_3d", &new, &img, &c));
+            assert!(away < other, "{axis} at {s} s, new: {away} vs {other}");
+            let (away, other) = edges(&run("rotate_3d", &saved, &img, &c));
+            assert!(away > other, "{axis} at {s} s, saved: {away} vs {other}");
+        }
+    }
 }
 
 #[test]
@@ -915,6 +975,42 @@ fn vr_rotate_sphere_pans_exactly() {
     set(&mut e, "frame_layout", ParamValue::Choice(1));
     let o = run("vr", &e, &img, &cx());
     assert_eq!((o.w, o.h), (64, 32));
+}
+
+/// #6340: a new VR Projection moves the picture left for a positive Pan, as the reference does, on
+/// every frame of an animated Pan; an instance saved without the `reference_sign` flag keeps
+/// moving it right, and so does VR Rotate Sphere.
+#[test]
+fn vr_projection_pan_turns_like_the_reference_on_new_instances_only() {
+    // a bright column on black, away from the wrap so a quarter turn either way stays inside
+    let mut img = solid(64, 32, [0.0, 0.0, 0.0]);
+    for y in 0..32 {
+        for x in 23..26 {
+            img.px[(y * 64 + x) * 4..(y * 64 + x) * 4 + 4].copy_from_slice(&[1.0, 1.0, 1.0, 1.0]);
+        }
+    }
+    let centre = |o: &Image| {
+        let (sum, mass) = (0..64).map(|x| (x as f32 * o.get(x, 16)[0], o.get(x, 16)[0])).fold((0.0, 0.0), |a, b| (a.0 + b.0, a.1 + b.1));
+        sum / mass
+    };
+    let before = centre(&img);
+    // Pan keyframed from 0° to 90° over one second
+    let animate = |e: &mut EffectInstance| {
+        let p = e.params.get_mut("pan").unwrap();
+        p.keyframes = vec![Keyframe::new(Tick::ZERO, ParamValue::Float(0.0)), Keyframe::new(Tick::from_seconds_f64(1.0), ParamValue::Float(90.0))];
+    };
+    let mut new = inst("vr_projection");
+    animate(&mut new);
+    let mut saved = new.clone();
+    saved.params.remove("reference_sign");
+    let mut sphere = inst("vr_rotate_sphere");
+    animate(&mut sphere);
+    for s in [0.5, 1.0] {
+        let c = FxCtx { t: Tick::from_seconds_f64(s), seconds: s, ..cx() };
+        let (new, saved, sphere) = (centre(&run("vr", &new, &img, &c)), centre(&run("vr", &saved, &img, &c)), centre(&run("vr", &sphere, &img, &c)));
+        assert!(new < before && before < saved, "at {s} s: new {new}, before {before}, saved {saved}");
+        assert!(sphere > before, "at {s} s: sphere {sphere}, before {before}");
+    }
 }
 
 #[test]
@@ -1470,6 +1566,114 @@ fn auto_reframe_follows_the_subject() {
     assert_eq!(img.px, raw.px);
 }
 
+/// Auto Reframe with a mask over the whole of a 160 x 90 layer (the mask itself is applied by the
+/// compositor; here it only marks the effect as masked).
+fn masked_reframe() -> EffectInstance {
+    let mut ar = inst("auto_reframe");
+    ar.masks.push(filmcraft_project::Mask::new("m", filmcraft_project::MaskPath::rect(0.0, 0.0, 160.0, 90.0)));
+    ar
+}
+
+/// The 160 x 90 layer of `pic`, 1:1 in a 90 x 160 frame, after `ar`.
+fn reframed_in_band(pic: fn(f64, f64, f64) -> [f32; 3], key: u64, ar: &EffectInstance) -> Image {
+    let env = ClipEnv { w: 160, h: 90, fps: 24.0, secs: 1.0, now: 0.5, key, seq: (90, 160), pic };
+    let mut img = env.render(0.5, 1.0);
+    crate::effects::apply(&mut img, ar, &FxCtx { seconds: 0.5, env: Some(&env), ..cx() });
+    img
+}
+
+/// Pixels brighter than 0.5.
+fn bright(img: &Image) -> usize {
+    (0..img.h).flat_map(|y| (0..img.w).map(move |x| (x, y))).filter(|&(x, y)| img.get(x, y)[0] > 0.5).count()
+}
+
+#[test]
+fn a_masked_auto_reframe_zooms_inside_a_layer_smaller_than_the_frame() {
+    // The cover skips a masked Auto Reframe on the sequence's aspect, so the effect zooms inside
+    // the layer, to the frame's height: 160 / 90. An unmasked one whose cover is declined (the
+    // frame's centre off the picture) keeps Reframe Zoom's own 100 %.
+    fn disc(x: f64, y: f64, _t: f64) -> [f32; 3] {
+        if (x - 110.0).hypot(y - 45.0) < 10.0 { [0.8; 3] } else { [0.2; 3] }
+    }
+    let width = |img: &Image| (0..160).filter(|&x| img.get(x, 45)[0] > 0.5).count();
+    let masked = width(&reframed_in_band(disc, 0xBEF1, &masked_reframe()));
+    assert!(masked > 30, "the disc, 20 px wide, is {masked} px wide");
+    let unmasked = width(&reframed_in_band(disc, 0xBEF2, &inst("auto_reframe")));
+    assert!((19..=21).contains(&unmasked), "unmasked, the disc is {unmasked} px wide");
+}
+
+#[test]
+fn a_masked_auto_reframe_follows_the_subject_up_and_down_too() {
+    // near the top of the layer: the window moves up to it, so it stays in view
+    fn high(x: f64, y: f64, _t: f64) -> [f32; 3] {
+        if (x - 80.0).hypot(y - 10.0) < 4.0 { [0.8; 3] } else { [0.2; 3] }
+    }
+    let img = reframed_in_band(high, 0xBEF3, &masked_reframe());
+    assert!(bright(&img) > 0, "the disc left the layer");
+}
+
+/// A [`ClipEnv`] placed in the frame by `at` instead of at its top left.
+struct Placed {
+    clip: ClipEnv,
+    at: Affine,
+}
+impl FxEnv for Placed {
+    fn frame(&self, dt: f64, upto: &EffectInstance) -> Option<Image> {
+        self.clip.frame(dt, upto)
+    }
+    fn source_frame(&self, dt: f64, scale: f32) -> Option<Image> {
+        self.clip.source_frame(dt, scale)
+    }
+    fn track(&self, index: usize) -> Option<Image> {
+        self.clip.track(index)
+    }
+    fn layer_to_output(&self) -> Affine {
+        self.at
+    }
+    fn clip_seconds(&self) -> f64 {
+        self.clip.clip_seconds()
+    }
+    fn clip_offset(&self) -> f64 {
+        self.clip.clip_offset()
+    }
+    fn frame_rate(&self) -> f64 {
+        self.clip.frame_rate()
+    }
+    fn media_timecode(&self) -> String {
+        self.clip.media_timecode()
+    }
+    fn file_name(&self) -> String {
+        self.clip.file_name()
+    }
+    fn sequence_name(&self) -> String {
+        self.clip.sequence_name()
+    }
+    fn sequence_size(&self) -> (u32, u32) {
+        self.clip.sequence_size()
+    }
+    fn source_size(&self) -> (u32, u32) {
+        self.clip.source_size()
+    }
+    fn clip_key(&self) -> u64 {
+        self.clip.clip_key()
+    }
+}
+
+#[test]
+fn a_masked_auto_reframe_keeps_the_subject_in_the_part_of_the_layer_that_shows() {
+    // A 160 x 90 layer moved down a 90 x 160 frame (its point (80, 45) at (45, 179)): only its
+    // rows 0 to 26 show, and a subject near its top must stay in them.
+    fn high(x: f64, y: f64, _t: f64) -> [f32; 3] {
+        if (x - 80.0).hypot(y - 20.0) < 4.0 { [0.8; 3] } else { [0.2; 3] }
+    }
+    let env =
+        Placed { clip: ClipEnv { w: 160, h: 90, fps: 24.0, secs: 1.0, now: 0.5, key: 0xBEF4, seq: (90, 160), pic: high }, at: Affine::translate(-35.0, 134.0) };
+    let mut img = env.clip.render(0.5, 1.0);
+    crate::effects::apply(&mut img, &masked_reframe(), &FxCtx { seconds: 0.5, env: Some(&env), ..cx() });
+    let shown = (0..26).flat_map(|y| (35..125).map(move |x| (x, y))).filter(|&(x, y)| img.get(x, y)[0] > 0.5).count();
+    assert!(shown > 0, "the disc is out of the rows that show");
+}
+
 // ------------------------------------------------------------------ through the compositor
 
 mod pipeline {
@@ -1610,6 +1814,95 @@ mod pipeline {
         for (s2f, scale, aspect) in [(true, 100.0, 0), (false, fill, 0), (false, fill, 1)] {
             let d = max_diff(&reframed(Setup { scale_to_frame: s2f, scale, aspect, ..Setup::default() }), &plain);
             assert!(d < 1e-3, "scale to frame {s2f}, scale {scale}, aspect {aspect}: {d}");
+        }
+    }
+
+    #[test]
+    fn layer_matrix_places_a_mask_where_the_render_applies_it() {
+        // A mask on an effect after Auto Reframe works on the layer, which the cover then scales
+        // into the frame: overlays draw it with `layer_matrix`, and Motion alone puts it elsewhere.
+        // Also with Position moved, where the cover scales about the clip's centre.
+        let r = FrameRate::FPS_24;
+        let frame = |invert: bool, position: Option<Vec2>| {
+            let mut p = Project::new("outline");
+            let mut map = SourceMap::default();
+            let clip = add(&mut p, &mut map, GeneratorSource::new(Generator::Demo(DemoScene::OceanSunset), 64, 36, r, Tick(10 * TICKS_PER_SECOND)));
+            let seq = p.new_sequence("s", SequenceSettings { width: 36, height: 64, frame_rate: r, ..Default::default() }, 1, 0, None);
+            let mut inv = inst("invert");
+            let mut mask = filmcraft_project::Mask::new("m", filmcraft_project::MaskPath::rect(34.0, 14.0, 40.0, 20.0));
+            mask.feather = Param::new(ParamValue::Float(0.0));
+            inv.masks.push(mask);
+            place(&mut p, seq, 0, clip, if invert { vec![inst("auto_reframe"), inv] } else { vec![inst("auto_reframe")] });
+            if let Some(at) = position {
+                let ti = &mut p.sequence_mut(seq).unwrap().video_tracks[0].items[0];
+                ti.effect_mut("motion").unwrap().params.get_mut("position").unwrap().value = ParamValue::Vec2(at);
+            }
+            let img = render_sequence(&p, seq, r.tick_of(12), RenderOptions::default(), &map);
+            let s = p.sequence(seq).unwrap();
+            let it = &s.video_tracks[0].items[0];
+            (img, crate::layer_matrix(&p, s, it, (64, 36), None, it.effect_time_at(r.tick_of(12))))
+        };
+        for position in [None, Some(Vec2::new(12.0, 32.0))] {
+            let ((plain, _), (inverted, m)) = (frame(false, position), frame(true, position));
+            let changed: Vec<(usize, usize)> = (0..64)
+                .flat_map(|y| (0..36).map(move |x| (x, y)))
+                .filter(|&(x, y)| (0..3).any(|c| (plain.get(x, y)[c] - inverted.get(x, y)[c]).abs() > 0.05))
+                .collect();
+            assert!(!changed.is_empty(), "{position:?}: the masked Invert shows");
+            let (x0, x1) = (changed.iter().map(|p| p.0).min().unwrap() as f64, changed.iter().map(|p| p.0).max().unwrap() as f64 + 1.0);
+            let (y0, y1) = (changed.iter().map(|p| p.1).min().unwrap() as f64, changed.iter().map(|p| p.1).max().unwrap() as f64 + 1.0);
+            let centre = m.apply(Vec2::new(37.0, 17.0));
+            assert!(
+                (centre.x - (x0 + x1) / 2.0).abs() < 1.0 && (centre.y - (y0 + y1) / 2.0).abs() < 1.0,
+                "{position:?}: drawn at {centre:?}, applied over x {x0}..{x1}, y {y0}..{y1}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_adjustment_layer_is_placed_by_motion_alone() {
+        // An adjustment layer renders inside its Motion frame, with no cover: a click outside
+        // that frame is not on it, even with Auto Reframe on the sequence's aspect.
+        let r = FrameRate::FPS_24;
+        let mut p = Project::new("adjust");
+        let a = p.add_item("Adjustment Layer", Label::Lavender, ItemKind::AdjustmentLayer { width: 18, height: 32, rate: r, duration: r.tick_of(48) }, None);
+        let seq = p.new_sequence("s", SequenceSettings { width: 36, height: 64, frame_rate: r, ..Default::default() }, 1, 0, None);
+        place(&mut p, seq, 0, a, vec![inst("auto_reframe")]);
+        p.sequence_mut(seq).unwrap().video_tracks[0].items[0].scale_to_frame = false;
+        let s = p.sequence(seq).unwrap();
+        let m = crate::layer_matrix(&p, s, &s.video_tracks[0].items[0], (18, 32), None, Tick::ZERO);
+        let on_layer = |x: f64, y: f64| {
+            let q = m.inverse().unwrap().apply(Vec2::new(x, y));
+            q.x >= 0.0 && q.y >= 0.0 && q.x <= 18.0 && q.y <= 32.0
+        };
+        assert!(on_layer(18.0, 32.0), "the frame's centre is on the layer");
+        assert!(!on_layer(2.0, 2.0), "a corner of the frame, outside the layer's 9..27 x 16..48, is on it");
+    }
+
+    #[test]
+    fn auto_reframe_puts_the_subject_where_position_says() {
+        // Auto Reframe moves the subject to the clip's centre. With Position 6 px right of the
+        // frame's centre, the reframed clip's centre stays 6 px right, as after Fill Frame; the
+        // zoom was about the point under the frame's centre, which moved it 6 x 1.78 px.
+        let r = FrameRate::FPS_24;
+        let mut p = Project::new("reframe");
+        let mut map = SourceMap::default();
+        let clip = add(&mut p, &mut map, GeneratorSource::new(Generator::Demo(DemoScene::OceanSunset), 64, 36, r, Tick(10 * TICKS_PER_SECOND)));
+        let seq = p.new_sequence("s", SequenceSettings { width: 36, height: 64, frame_rate: r, ..Default::default() }, 1, 0, None);
+        place(&mut p, seq, 0, clip, vec![inst("auto_reframe")]);
+        let ti = &mut p.sequence_mut(seq).unwrap().video_tracks[0].items[0];
+        ti.effect_mut("motion").unwrap().params.get_mut("position").unwrap().value = ParamValue::Vec2(Vec2::new(24.0, 32.0));
+        let s = p.sequence(seq).unwrap();
+        let it = &s.video_tracks[0].items[0];
+        let motion = crate::motion_matrix(s, it, (64, 36), None, it.source_in);
+        let cover = crate::reframe_cover(s, it, (64, 36), motion);
+        let centre = cover.apply(Vec2::new(32.0, 18.0));
+        assert!((centre.x - 24.0).abs() < 1e-6 && (centre.y - 32.0).abs() < 1e-6, "the clip's centre is at {centre:?}");
+        // and the picture still covers the frame
+        let inv = cover.inverse().unwrap();
+        for corner in [Vec2::new(0.0, 0.0), Vec2::new(36.0, 0.0), Vec2::new(0.0, 64.0), Vec2::new(36.0, 64.0)] {
+            let q = inv.apply(corner);
+            assert!((-1e-6..=64.0 + 1e-6).contains(&q.x) && (-1e-6..=36.0 + 1e-6).contains(&q.y), "corner {corner:?} maps to {q:?}");
         }
     }
 
@@ -1874,4 +2167,18 @@ fn lengths_past_the_picture_keep_their_fade_and_weighting() {
     assert!(shadow_320 < shadow_far, "the fade still follows the requested length: {shadow_320} vs {shadow_far}");
     let (glint_32, glint_320) = (total(&render("glint", 32.0)), total(&render("glint", 320.0)));
     assert!((glint_32 - glint_320).abs() > 0.01 * glint_32.abs(), "glint weighting follows the requested length: {glint_32} vs {glint_320}");
+}
+
+#[test]
+fn saved_camera_blur_and_edge_feather_without_the_field_keep_their_old_zero() {
+    let img = picture(48, 32);
+    for (id, k) in [("camera_blur", "percent"), ("edge_feather", "amount")] {
+        let mut saved = inst(id);
+        saved.params.remove(k);
+        let mut zero = inst(id);
+        setf(&mut zero, k, 0.0);
+        let fresh = inst(id);
+        assert_eq!(run(id, &saved, &img, &cx()), run(id, &zero, &img, &cx()), "{id}: a saved instance without `{k}` renders as 0");
+        assert!(max_diff(&run(id, &fresh, &img, &cx()), &img) > 1e-3, "{id}: a new instance changes the picture");
+    }
 }

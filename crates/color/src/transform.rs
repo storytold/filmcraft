@@ -47,14 +47,12 @@ pub const REFERENCE_WHITE_NITS: f64 = 203.0;
 /// OOTF) and the default mastering peak of PQ media without metadata.
 pub const HDR_PEAK_NITS: f64 = REFERENCE_PEAK_NITS;
 
-/// BT.2100's 1000 cd/m² reference display (γ = 1.2): its OOTF, which takes HLG media into HDR
-/// working spaces, and the exponent (1 − γ)/γ that undoes it in HLG exports.
-fn reference_display() -> &'static (Ootf, f32) {
-    static REFERENCE: OnceLock<(Ootf, f32)> = OnceLock::new();
-    REFERENCE.get_or_init(|| {
-        let gamma = hlg_system_gamma(REFERENCE_PEAK_NITS);
-        (Ootf::new(REFERENCE_PEAK_NITS), ((1.0 - gamma) / gamma) as f32)
-    })
+/// The OOTF of BT.2100's 1000 cd/m² reference display (γ = 1.2), which takes HLG media into HDR
+/// working spaces and, inverted, back out in HLG exports. Built once, so the per-pixel HLG export
+/// does not work out the system gamma per pixel.
+fn reference_display() -> &'static Ootf {
+    static REFERENCE: OnceLock<Ootf> = OnceLock::new();
+    REFERENCE.get_or_init(|| Ootf::new(REFERENCE_PEAK_NITS))
 }
 /// Source peak assumed when tone mapping log media: the curve's own peak, capped here so the
 /// BT.2390 knee starts above mid grey (≈ 45 cd/m², i.e. 0.22 in working units).
@@ -220,29 +218,28 @@ pub fn bt2446a(c: [f32; 3]) -> [f32; 3] {
     [r, g, b].map(|v| v.max(0.0).powf(2.4))
 }
 
-/// HLG display light (working units, BT.2020 primaries) re-rendered for the SDR display: the
-/// reference OOTF undone and the [`SDR_PEAK_NITS`] system gamma applied in one step,
-/// `sdr = c·k·(Y·k)^e` with `k` the working unit on the 1000 cd/m² scale, `Y` the display
-/// luminance with the OOTF's BT.2020 weights and `e` = γ_sdr/γ_ref − 1 (`Y·k` is `Ys^γ_ref`, so
-/// the composition is exact for every colour). The inverse of [`InputTransform`]'s
+/// HLG display light (working units, BT.2020 primaries) re-rendered for the SDR display:
+/// craft-libs' inverse OOTF of the 1000 cd/m² reference display, then craft-libs' [`Ootf::sdr`]
+/// of the 100 cd/m² SDR display. It runs both calls rather than one exponent folded from the two
+/// system gammas, so the OOTF and its rules (non-positive luminance gives black, non-finite
+/// channels give finite light) stay craft-libs' alone. The inverse of [`InputTransform`]'s
 /// `HlgSdr::Ootf` path on HLG media, so monitoring an HLG sequence matches putting its media
 /// straight into an SDR sequence.
 #[inline]
-fn hlg_display_to_sdr(c: [f32; 3], exponent: f32) -> [f32; 3] {
+fn hlg_display_to_sdr(c: [f32; 3]) -> [f32; 3] {
+    // working units (1.0 = reference white) are display light on the reference display's scale:
+    // k converts to the 1000 cd/m² scale its OOTF speaks.
     let k = (REFERENCE_WHITE_NITS / HDR_PEAK_NITS) as f32;
-    let [wr, wg, wb] = reference_display().0.weights();
-    let yd = (wr * c[0] + wg * c[1] + wb * c[2]).max(0.0) * k;
-    let g = if yd > 0.0 { k * yd.powf(exponent) } else { 0.0 };
-    c.map(|v| v * g)
+    Ootf::sdr().apply(reference_display().apply_inverse(c.map(|v| v * k)))
 }
 
 #[derive(Clone, Debug)]
 enum SdrToneMap {
     Bt2390(ToneMap),
     Bt2446A,
-    /// HLG working → SDR output (the exponent is γ_sdr/γ_ref − 1); input transforms never
-    /// hold it — there `HlgSdr::Ootf` rides on the OOTF stage itself.
-    HlgDisplay(f32),
+    /// HLG working → SDR output ([`hlg_display_to_sdr`]); input transforms never hold it —
+    /// there `HlgSdr::Ootf` rides on the OOTF stage itself.
+    HlgDisplay,
 }
 
 impl SdrToneMap {
@@ -250,7 +247,7 @@ impl SdrToneMap {
         match self {
             Self::Bt2390(t) => t.apply(c),
             Self::Bt2446A => bt2446a(c),
-            Self::HlgDisplay(e) => hlg_display_to_sdr(c, *e),
+            Self::HlgDisplay => hlg_display_to_sdr(c),
         }
     }
 
@@ -259,7 +256,7 @@ impl SdrToneMap {
             Self::Bt2390(t) => Some(GpuToneMap::Bt2390 { source_peak_nits: t.src_peak_nits as f32, target_peak_nits: t.dst_peak_nits as f32 }),
             Self::Bt2446A => Some(GpuToneMap::Bt2446A),
             // OutputTransform is CPU-only, and an input transform never holds this variant.
-            Self::HlgDisplay(_) => None,
+            Self::HlgDisplay => None,
         }
     }
 }
@@ -318,7 +315,7 @@ impl InputTransform {
         let sdr = src.is_hdr() && !pipe.working.is_hdr() && pipe.auto_tone_map;
         let ootf_sdr = sdr && curve == Curve::Hlg && pipe.hlg_sdr == crate::HlgSdr::Ootf;
         let hlg =
-            (curve == Curve::Hlg).then(|| if ootf_sdr { (Ootf::sdr(), 1.0) } else { (reference_display().0, (HDR_PEAK_NITS / REFERENCE_WHITE_NITS) as f32) });
+            (curve == Curve::Hlg).then(|| if ootf_sdr { (Ootf::sdr(), 1.0) } else { (*reference_display(), (HDR_PEAK_NITS / REFERENCE_WHITE_NITS) as f32) });
         let peak = match curve {
             Curve::Pq => src_peak_nits.unwrap_or(HDR_PEAK_NITS).clamp(REFERENCE_WHITE_NITS, 10_000.0),
             Curve::Hlg => HDR_PEAK_NITS,
@@ -476,7 +473,7 @@ impl OutputTransform {
         let tg = target.gamut();
         let tone = (pipe.working.is_hdr() && !target.is_hdr()).then(|| match pipe.working {
             crate::WorkingSpace::Rec2100Hlg => match pipe.hlg_sdr {
-                crate::HlgSdr::Ootf => SdrToneMap::HlgDisplay((hlg_system_gamma(SDR_PEAK_NITS) / hlg_system_gamma(REFERENCE_PEAK_NITS) - 1.0) as f32),
+                crate::HlgSdr::Ootf => SdrToneMap::HlgDisplay,
                 crate::HlgSdr::Bt2446 => SdrToneMap::Bt2446A,
             },
             _ => SdrToneMap::Bt2390(ToneMap::new(HDR_PEAK_NITS, REFERENCE_WHITE_NITS)),
@@ -507,14 +504,11 @@ impl OutputTransform {
         let l = self.apply(c);
         match self.target.curve() {
             Curve::Hlg => {
-                // inverse OOTF (BT.2100): display light (normalised to the 1000 cd/m² peak) → scene
+                // inverse OOTF (BT.2100): display light (normalised to the 1000 cd/m² peak) → scene;
+                // the signal is that display's, so light clips at its peak and at HLG 100 %
                 let k = (REFERENCE_WHITE_NITS / HDR_PEAK_NITS) as f32;
                 let fd = l.map(|v| (v * k).clamp(0.0, 1.0));
-                let (ootf, inverse_exponent) = reference_display();
-                let [wr, wg, wb] = ootf.weights();
-                let yd = (wr * fd[0] + wg * fd[1] + wb * fd[2]).max(1e-9);
-                let g = yd.powf(*inverse_exponent);
-                fd.map(|v| hlg_oetf((v * g).clamp(0.0, 1.0)))
+                reference_display().apply_inverse(fd).map(|v| hlg_oetf(v.clamp(0.0, 1.0)))
             }
             curve => l.map(|v| encode_channel(v as f64, curve, Range::Full).clamp(0.0, 1.0) as f32),
         }
@@ -539,6 +533,7 @@ pub fn domain_value(v: f64, range: Range, d: Domain) -> f64 {
 mod tests {
     use super::*;
     use crate::spaces::WorkingSpace;
+    use craft_color_transform::hlg::{SDR_PEAK_NITS, hlg_system_gamma};
 
     fn hdr(w: WorkingSpace) -> ColorPipeline {
         ColorPipeline { working: w, ..ColorPipeline::REC709 }
