@@ -54,7 +54,7 @@ use rayon::prelude::*;
 
 use crate::SourceProvider;
 use crate::audio::{pan_gains, track_input_at};
-use crate::audio_fx::{Mapping, mapping_for};
+use crate::audio_fx::{Mapping, mapping};
 
 /// Strip id of the Mix (master) track in [`LiveMix`] and commands.
 pub const MASTER: TrackId = filmcraft_project::mixer::MASTER_STRIP;
@@ -339,7 +339,7 @@ fn inserts<'a>(track: &'a Track, post: bool) -> Vec<Insert<'a>> {
         .enumerate()
         .take(filmcraft_project::mixer::MAX_INSERTS)
         .filter(|(_, e)| e.enabled && e.post_fader == post && !e.param("bypass").and_then(|p| p.value.as_bool()).unwrap_or(false))
-        .filter_map(|(slot, e)| mapping_for(e).map(|m| (slot, e, m)))
+        .filter_map(|(slot, e)| mapping(&e.effect).map(|m| (slot, e, m)))
         .map(|(slot, e, map)| {
             let effect = if reads { Cow::Borrowed(e) } else { Cow::Owned(strip_keyframes(e)) };
             Insert { slot, effect, map }
@@ -392,7 +392,7 @@ impl<'a> Plan<'a> {
                     .take(filmcraft_project::mixer::MAX_INSERTS)
                     .filter(|(_, e)| e.enabled && e.post_fader == post)
                     .filter_map(|(slot, e)| {
-                        mapping_for(e).map(|map| Insert { slot, effect: if reads { Cow::Borrowed(e) } else { Cow::Owned(strip_keyframes(e)) }, map })
+                        mapping(&e.effect).map(|map| Insert { slot, effect: if reads { Cow::Borrowed(e) } else { Cow::Owned(strip_keyframes(e)) }, map })
                     })
                     .collect()
             };
