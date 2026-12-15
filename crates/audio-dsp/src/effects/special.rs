@@ -887,7 +887,7 @@ pub struct LoudnessMeterFx {
 }
 
 impl LoudnessMeterFx {
-    pub const PARAMS: &'static [ParamSpec] = &[ParamSpec::new("target", "Target Loudness", -36.0, -5.0, -23.0, Unit::None)];
+    pub const PARAMS: &'static [ParamSpec] = &[ParamSpec::new("target", "Target Loudness", -36.0, -5.0, -24.0, Unit::None)];
 
     pub fn new(sample_rate: f32, channels: usize) -> Self {
         LoudnessMeterFx { pv: ParamValues::new(Self::PARAMS), meter: LoudnessMeter::new(sample_rate as f64, channels.clamp(1, 2)) }

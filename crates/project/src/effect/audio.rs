@@ -516,7 +516,7 @@ pub(super) fn defs() -> Vec<EffectDef> {
             ],
         ),
         audio("invert_a", "Invert", A_SPECIAL, vec![]),
-        audio("loudness_radar", "Loudness Meter", A_SPECIAL, vec![num("target", "Target Loudness", -23.0, -36.0, -5.0, "LUFS", 1)]),
+        audio("loudness_radar", "Loudness Meter", A_SPECIAL, vec![num("target", "Target Loudness", -24.0, -36.0, -5.0, "LUFS", 1)]),
         audio(
             "mastering",
             "Mastering",
