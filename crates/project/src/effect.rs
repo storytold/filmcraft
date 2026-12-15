@@ -93,6 +93,9 @@ impl EffectDef {
         if !reference_sign_params(self.id).is_empty() {
             params.insert(REFERENCE_SIGN.to_string(), Param::new(ParamValue::Bool(true)));
         }
+        if takes_reference_glow(self.id) {
+            params.insert(REFERENCE_GLOW.to_string(), Param::new(ParamValue::Bool(true)));
+        }
         EffectInstance {
             effect: self.id.to_string(),
             enabled: true,
@@ -112,7 +115,8 @@ impl EffectDef {
 /// definition (Effects panel, `effects.apply`, Premiere preset and interchange import) gets it. An
 /// instance saved without it keeps the direction it was made with, so opening a saved project never
 /// changes its picture. It is not a declared parameter: Effect Controls and `effects.list` don't
-/// show it, `effects.setParam` and the keyframe commands refuse it, and Reset leaves it as it is.
+/// show it, and `effects.setParam` and the keyframe commands refuse it. Resetting a whole effect adds it
+/// (the reset brings the new defaults); resetting one parameter leaves it as it is.
 pub const REFERENCE_SIGN: &str = "reference_sign";
 
 /// The parameters whose sign [`REFERENCE_SIGN`] turns round, for the effects that carry it:
@@ -124,6 +128,22 @@ pub fn reference_sign_params(effect: &str) -> &'static [&'static str] {
         "rotate_3d" => &["rot_x", "rot_y"],
         _ => &[],
     }
+}
+
+/// Hidden per-instance flag, `true` on an instance made after its effect's glow was changed to
+/// follow the reference (#6370): a soft highlight knee (Edge Glow's runs up to 1.86, the others' to full white), one blur and
+/// gains measured on the reference's frames. [`EffectDef::instance`] writes it on every new
+/// instance of the effects [`takes_reference_glow`] names. An instance saved without it keeps the
+/// glow it was made with, so opening a saved project never changes its picture. Like
+/// [`REFERENCE_SIGN`] it is not a declared parameter: Effect Controls and `effects.list` don't show
+/// it, and `effects.setParam` and the keyframe commands refuse it. Resetting a whole effect adds it
+/// (the reset brings the new defaults); resetting one parameter leaves it as it is.
+pub const REFERENCE_GLOW: &str = "reference_glow";
+
+/// Whether new instances of `effect` carry [`REFERENCE_GLOW`]: Wonder Glow, Edge Glow, Volumetric
+/// Rays and Lens Flare.
+pub fn takes_reference_glow(effect: &str) -> bool {
+    matches!(effect, "wonder_glow" | "edge_glow" | "volumetric_rays" | "lens_flare")
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -233,7 +253,18 @@ impl EffectInstance {
     /// Values for fields absent from a saved instance. Older Flicker transitions
     /// sampled every frame and used only the shot chosen by the pattern.
     pub fn missing_value<'a>(&self, pd: &'a ParamDef) -> &'a ParamValue {
+        // an instance without the flag was made before the glows' defaults moved (#6370)
+        let before_glow = !matches!(self.params.get(REFERENCE_GLOW).map(|p| &p.value), Some(ParamValue::Bool(true)));
         match (self.effect.as_str(), pd.id) {
+            ("wonder_glow", "threshold") if before_glow => &ParamValue::Float(60.0),
+            ("wonder_glow", "radius") if before_glow => &ParamValue::Float(25.0),
+            ("wonder_glow", "intensity") if before_glow => &ParamValue::Float(100.0),
+            ("edge_glow", "radius") if before_glow => &ParamValue::Float(10.0),
+            ("edge_glow", "intensity") if before_glow => &ParamValue::Float(150.0),
+            ("edge_glow", "color") if before_glow => &ParamValue::Color([0.3, 0.8, 1.0, 1.0]),
+            ("volumetric_rays", "length") if before_glow => &ParamValue::Float(50.0),
+            ("volumetric_rays", "intensity") if before_glow => &ParamValue::Float(100.0),
+            ("volumetric_rays", "color") if before_glow => &ParamValue::Color([1.0, 0.95, 0.8, 1.0]),
             ("flicker", "hold_frames") => &ParamValue::Float(1.0),
             ("flicker", "blend") => &ParamValue::Float(100.0),
             // Before Direction was available this transition always turned about the centre.
@@ -1058,10 +1089,10 @@ mod tests {
         for e in effect_defs() {
             assert!(ids.insert(e.id), "duplicate {}", e.id);
             let inst = e.instance();
-            // every declared parameter, and nothing else but the hidden reference-sign flag
+            // every declared parameter, and nothing else but the hidden reference-sign and glow flags
             assert!(e.params.iter().all(|p| inst.params.contains_key(p.id)), "{}", e.id);
             let extra: Vec<&String> = inst.params.keys().filter(|k| e.param(k).is_none()).collect();
-            assert!(extra.iter().all(|k| k.as_str() == REFERENCE_SIGN), "{}: {extra:?}", e.id);
+            assert!(extra.iter().all(|k| k.as_str() == REFERENCE_SIGN || k.as_str() == REFERENCE_GLOW), "{}: {extra:?}", e.id);
         }
         assert!(effect_defs().len() > 90);
         assert_eq!(find_effect_by_name("Gaussian Blur").unwrap().id, "gaussian_blur");

@@ -363,3 +363,26 @@ fn warp_stabilizer_is_button_driven_and_parameter_changes_stop_it() {
     s.execute("effects.apply", json!({"clips": [clip], "effect": "gaussian_blur"})).unwrap();
     assert!(s.execute("effects.stabilize", json!({"clip": clip, "effect": "gaussian_blur", "wait": true})).is_err());
 }
+
+/// #6370: Reset on a whole glow saved before the reference's glow (no `reference_glow` flag) gives
+/// the new defaults, so it also takes the new look; resetting one parameter leaves it as it was.
+#[test]
+fn reset_gives_a_saved_glow_the_new_look_with_the_new_defaults() {
+    let mut s = demo();
+    let clip = first_v1_clip(&s);
+    let r = s.execute("effects.apply", json!({"clips": [clip], "effect": "wonder_glow"})).unwrap();
+    let idx = r["applied"][0]["index"].as_u64().unwrap() as usize;
+    let flag =
+        |s: &crate::Session| s.active_sequence().unwrap().find_item(ClipId(clip)).unwrap().1.effects[idx].params.get("reference_glow").map(|p| p.value.clone());
+    assert_eq!(flag(&s), Some(ParamValue::Bool(true)));
+    s.edit_sequence("Old Wonder Glow", |q, _, _| {
+        let (_, it) = q.find_item_mut(ClipId(clip)).unwrap();
+        it.effects[idx].params.remove("reference_glow");
+        Ok(())
+    })
+    .unwrap();
+    s.execute("effects.resetParam", json!({"clip": clip, "effect": idx, "param": "radius"})).unwrap();
+    assert_eq!(flag(&s), None, "resetting one parameter kept the saved look");
+    s.execute("effects.reset", json!({"clip": clip, "index": idx})).unwrap();
+    assert_eq!(flag(&s), Some(ParamValue::Bool(true)), "a whole reset gives the new look");
+}

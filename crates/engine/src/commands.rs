@@ -4603,6 +4603,11 @@ fn reset_params(e: &mut filmcraft_project::EffectInstance, only: Option<&str>, f
     if any {
         crate::stabilizer::clear_analysis(e);
     }
+    // a whole-effect reset of a glow saved before the reference's glow gives the new defaults, so
+    // it also takes the new look (#6370); a reset of one parameter leaves the look as it was
+    if any && only.is_none() && filmcraft_project::effect::takes_reference_glow(&e.effect) {
+        e.params.insert(filmcraft_project::effect::REFERENCE_GLOW.to_string(), filmcraft_project::Param::new(filmcraft_project::ParamValue::Bool(true)));
+    }
     any
 }
 

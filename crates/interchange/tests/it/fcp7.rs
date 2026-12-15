@@ -907,3 +907,54 @@ fn a_huge_link_group_does_not_write_quadratic_links() {
     assert_eq!(text.matches("<linkclipref>").count(), 64 * 64);
     assert!(rep.has_warnings(), "{rep}");
 }
+
+/// #6370: FCP7 XML and FCPXML cannot convert the values of a glow saved before the reference's
+/// glow (no `reference_glow` flag), so it comes back with the current look. Say so, once, for a
+/// glow in the exported sequence and for one in a sequence nested in it; a new glow and a sequence
+/// nothing uses add nothing.
+#[test]
+fn a_saved_glow_in_a_written_sequence_is_warned_about_once() {
+    let r = FrameRate::FPS_24;
+    let glow = |saved: bool| {
+        let mut e = filmcraft_project::find_effect("wonder_glow").unwrap().instance();
+        if saved {
+            e.params.remove("reference_glow");
+        }
+        e
+    };
+    let build = |outer: Option<bool>, inner: Option<bool>, unused: Option<bool>| {
+        let mut p = Project::new("P");
+        let a = media(&mut p, "/m/a.mov", true, true, r);
+        let nest = sequence(&mut p, "Inner", r, false);
+        let c = clip(&mut p, nest, TrackKind::Video, 0, a, 0..48, 0);
+        let s = sequence(&mut p, "Outer", r, false);
+        let n = clip(&mut p, s, TrackKind::Video, 0, nest, 0..48, 0);
+        let lone = sequence(&mut p, "Lone", r, false);
+        let c2 = clip(&mut p, lone, TrackKind::Video, 0, a, 0..48, 0);
+        for (seq, id, saved) in [(nest, c, inner), (s, n, outer), (lone, c2, unused)] {
+            if let Some(saved) = saved {
+                let (_, it) = p.sequence_mut(seq).unwrap().find_item_mut(id).unwrap();
+                it.effects.push(glow(saved));
+            }
+        }
+        (p, s)
+    };
+    let warnings = |p: &Project, s| {
+        let mut n = 0;
+        for format in [Format::Fcp7Xml, Format::Fcpxml] {
+            let (_, rep) = export(p, s, format, &ExportOptions::default()).unwrap();
+            let hits: Vec<_> = rep.warnings().filter(|w| w.message.contains("glow")).collect();
+            assert!(hits.len() <= 1 && hits.iter().all(|w| w.count == 1), "{format:?}: {rep}");
+            n += hits.len();
+        }
+        n
+    };
+    let (p, s) = build(Some(true), None, None);
+    assert_eq!(warnings(&p, s), 2, "saved glow in the exported sequence");
+    let (p, s) = build(None, Some(true), None);
+    assert_eq!(warnings(&p, s), 2, "saved glow in a nested sequence");
+    let (p, s) = build(Some(true), Some(true), None);
+    assert_eq!(warnings(&p, s), 2, "saved glows in both: still one warning per export");
+    let (p, s) = build(Some(false), Some(false), Some(true));
+    assert_eq!(warnings(&p, s), 0, "a new glow, and a saved one in an unused sequence");
+}

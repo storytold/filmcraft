@@ -500,9 +500,10 @@ pub(super) fn defs() -> Vec<EffectDef> {
             vec![
                 pct("threshold", "Edge Threshold", 20.0),
                 px("width", "Edge Width", 2.0, 50.0, 10.0),
-                px("radius", "Glow Radius", 10.0, 500.0, 100.0),
-                fs("intensity", "Intensity", 150.0, (0.0, 1000.0), (0.0, 400.0), "%", 0),
-                col("color", "Glow Color", [0.3, 0.8, 1.0, 1.0]),
+                // the reference's defaults (Size 15, Intensity 80 %, untinted), #6370
+                px("radius", "Glow Radius", 15.0, 500.0, 100.0),
+                fs("intensity", "Intensity", 80.0, (0.0, 1000.0), (0.0, 400.0), "%", 0),
+                col("color", "Glow Color", [1.0, 1.0, 1.0, 1.0]),
                 b("only", "Glow Only", false),
             ],
         ),
@@ -554,9 +555,10 @@ pub(super) fn defs() -> Vec<EffectDef> {
             vec![
                 pt("center", "Source Point", f64::NAN, f64::NAN),
                 pct("threshold", "Threshold", 60.0),
-                fs("length", "Ray Length", 50.0, (0.0, 100.0), (0.0, 100.0), "%", 0),
-                fs("intensity", "Intensity", 100.0, (0.0, 1000.0), (0.0, 400.0), "%", 0),
-                col("color", "Ray Color", [1.0, 0.95, 0.8, 1.0]),
+                // the reference's defaults (Ray Length 75, Intensity 60 %, untinted), #6370
+                fs("length", "Ray Length", 75.0, (0.0, 100.0), (0.0, 100.0), "%", 0),
+                fs("intensity", "Intensity", 60.0, (0.0, 1000.0), (0.0, 400.0), "%", 0),
+                col("color", "Ray Color", [1.0, 1.0, 1.0, 1.0]),
                 b("only", "Rays Only", false),
             ],
         ),
@@ -565,9 +567,10 @@ pub(super) fn defs() -> Vec<EffectDef> {
             "Wonder Glow",
             LIGHTS,
             vec![
-                pct("threshold", "Threshold", 60.0),
-                px("radius", "Radius", 25.0, 1000.0, 200.0),
-                fs("intensity", "Intensity", 100.0, (0.0, 1000.0), (0.0, 400.0), "%", 0),
+                // the reference's defaults (Highlights Only 40, Size 50, Intensity 60 %), #6370
+                pct("threshold", "Threshold", 40.0),
+                px("radius", "Radius", 50.0, 1000.0, 200.0),
+                fs("intensity", "Intensity", 60.0, (0.0, 1000.0), (0.0, 400.0), "%", 0),
                 fs("saturation", "Saturation", 100.0, (0.0, 400.0), (0.0, 200.0), "%", 0),
                 b("use_color", "Use Glow Color", false),
                 col("color", "Glow Color", [1.0, 0.8, 0.5, 1.0]),

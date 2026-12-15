@@ -675,6 +675,125 @@ fn lights_add_light_around_highlights() {
     assert!(close(o.get(6, 0)[0], 1.0, 1e-4) && close(o.get(2, 0)[2], 1.0, 1e-4) && close(o.get(4, 0)[1], 1.0, 1e-4));
 }
 
+/// #6370: the high-contrast still the reference's glows were measured on, at a quarter of
+/// 1920 × 1080 (run with [`quarter`]): black, a disk of `disk` (r 15 at (200, 135)) and a flat
+/// 0.75 grey square (x 360..420, y 30..90), all sRGB.
+fn glow_still(disk: [f32; 3]) -> Image {
+    let mut img = solid(480, 270, [0.0; 3]);
+    let (d, g) = (dec(disk), dec([0.75; 3]));
+    for y in 0..270 {
+        for x in 0..480 {
+            let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
+            let c = if (px - 200.0).hypot(py - 135.0) < 15.0 {
+                d
+            } else if (360..420).contains(&x) && (30..90).contains(&y) {
+                g
+            } else {
+                continue;
+            };
+            img.px[(y * 480 + x) * 4..(y * 480 + x) * 4 + 4].copy_from_slice(&[c[0], c[1], c[2], 1.0]);
+        }
+    }
+    img
+}
+fn quarter() -> FxCtx<'static> {
+    FxCtx { px_scale: 0.25, mask_scale: 0.25, ..cx() }
+}
+/// An instance saved before #6370: no `reference_glow` flag, and the defaults it was made with.
+fn saved_glow(id: &str) -> EffectInstance {
+    let mut e = inst(id);
+    e.params.remove(filmcraft_project::effect::REFERENCE_GLOW);
+    let old: &[(&str, ParamValue)] = match id {
+        "wonder_glow" => &[("threshold", ParamValue::Float(60.0)), ("radius", ParamValue::Float(25.0)), ("intensity", ParamValue::Float(100.0))],
+        "edge_glow" => &[("radius", ParamValue::Float(10.0)), ("intensity", ParamValue::Float(150.0)), ("color", ParamValue::Color([0.3, 0.8, 1.0, 1.0]))],
+        "volumetric_rays" => {
+            &[("length", ParamValue::Float(50.0)), ("intensity", ParamValue::Float(100.0)), ("color", ParamValue::Color([1.0, 0.95, 0.8, 1.0]))]
+        }
+        _ => &[],
+    };
+    for (k, v) in old {
+        set(&mut e, k, v.clone());
+    }
+    e
+}
+
+/// #6370: a new Wonder Glow adds a soft glow in linear light that leaves a mid grey below the
+/// white an instance saved before pushes it to, fades with distance from the disk, and grows
+/// faster than in proportion to Intensity, as the reference's does.
+#[test]
+fn wonder_glow_new_instances_leave_mid_highlights_below_white() {
+    let img = glow_still([1.0; 3]);
+    let new = run("wonder_glow", &inst("wonder_glow"), &img, &quarter());
+    let old = run("wonder_glow", &saved_glow("wonder_glow"), &img, &quarter());
+    let (n, o) = (enc_px(&new, 390, 60)[1], enc_px(&old, 390, 60)[1]);
+    assert!(n < o && n < 1.0 - 1e-3, "the grey went to {n} (saved {o})");
+    let lift = |img: &Image, r: usize| img.get(200 + 15 + r, 135)[1];
+    assert!(lift(&new, 14) > 0.0 && lift(&new, 50) < 0.1 * lift(&new, 14), "{} then {}", lift(&new, 14), lift(&new, 50));
+    let mut strong = inst("wonder_glow");
+    setf(&mut strong, "intensity", 180.0);
+    let strong = run("wonder_glow", &strong, &img, &quarter());
+    assert!(lift(&strong, 14) > 3.0 * lift(&new, 14), "three times Intensity: {} against {}", lift(&strong, 14), lift(&new, 14));
+}
+
+/// #6370: a new Edge Glow keeps the colour of the edge it glows from, as the reference does with
+/// Colorize at 0, where an instance saved before tints it by its cyan Glow Color; its glow grows
+/// faster than in proportion to Intensity.
+#[test]
+fn edge_glow_new_instances_keep_the_edge_colour() {
+    let img = glow_still([1.0, 0.5, 0.5]);
+    let new = run("edge_glow", &inst("edge_glow"), &img, &quarter());
+    let old = run("edge_glow", &saved_glow("edge_glow"), &img, &quarter());
+    let g = new.get(200 + 15 + 3, 135);
+    assert!(g[0] > g[1] && g[0] > g[2], "new: glow beside the red disk {g:?}");
+    let o = old.get(200 + 15 + 1, 135);
+    assert!(o[2] > o[0], "saved: glow beside the red disk {o:?}");
+    let mut strong = inst("edge_glow");
+    setf(&mut strong, "intensity", 3.0 * 80.0);
+    let strong = run("edge_glow", &strong, &img, &quarter());
+    assert!(strong.get(200 + 15 + 3, 135)[0] > 3.0 * g[0], "three times Intensity: {:?} against {g:?}", strong.get(200 + 15 + 3, 135));
+}
+
+/// #6370: a new Volumetric Rays sums a streak behind each highlight that fades with the
+/// highlight's distance from the light, leaves a mid grey below white, and grows faster than in
+/// proportion to Intensity.
+#[test]
+fn volumetric_rays_new_instances_fade_and_leave_mid_highlights_below_white() {
+    let img = glow_still([1.0; 3]);
+    let centre = |mut e: EffectInstance| {
+        set(&mut e, "center", ParamValue::Vec2(Vec2::new(960.0, 540.0)));
+        e
+    };
+    let new = run("volumetric_rays", &centre(inst("volumetric_rays")), &img, &quarter());
+    let old = run("volumetric_rays", &centre(saved_glow("volumetric_rays")), &img, &quarter());
+    // the light is at (240, 135), the disk's centre 40 px to its left
+    let (near, far) = (|i: &Image| i.get(178, 135)[1], |i: &Image| i.get(120, 135)[1]);
+    assert!(near(&new) > 0.0 && far(&new) < 0.1 * near(&new), "streak behind the disk {} then {}", near(&new), far(&new));
+    let (n, o) = (enc_px(&new, 418, 32)[1], enc_px(&old, 418, 32)[1]);
+    assert!(n < o && n < 1.0 - 1e-3, "the grey went to {n} (saved {o})");
+    let mut strong = centre(inst("volumetric_rays"));
+    setf(&mut strong, "intensity", 180.0);
+    let strong = run("volumetric_rays", &strong, &img, &quarter());
+    assert!(near(&strong) > 4.0 * near(&new), "three times Intensity: {} against {}", near(&strong), near(&new));
+}
+
+/// #6370: a new Lens Flare leaves black far from the flare black, as the reference does; an
+/// instance saved before lifts the whole frame with a broad glow.
+#[test]
+fn lens_flare_new_instances_leave_far_black_alone() {
+    let img = solid(480, 270, [0.0; 3]);
+    let centre = |mut e: EffectInstance| {
+        set(&mut e, "center", ParamValue::Vec2(Vec2::new(240.0, 240.0)));
+        e
+    };
+    let mut saved = inst("lens_flare");
+    saved.params.remove(filmcraft_project::effect::REFERENCE_GLOW);
+    let new = run("lens_flare", &centre(inst("lens_flare")), &img, &quarter());
+    let old = run("lens_flare", &centre(saved), &img, &quarter());
+    let (n, o) = (new.get(470, 10)[0], old.get(470, 10)[0]);
+    assert!(o > 3e-3, "saved: the far corner at {o}");
+    assert!(n < 1e-3 && n < 0.1 * o, "new: the far corner at {n} (saved {o})");
+}
+
 #[test]
 fn long_shadow_and_stroke_geometry() {
     // a 4×4 opaque square at (4,4) on a transparent 24×24 layer
@@ -2180,5 +2299,30 @@ fn saved_camera_blur_and_edge_feather_without_the_field_keep_their_old_zero() {
         let fresh = inst(id);
         assert_eq!(run(id, &saved, &img, &cx()), run(id, &zero, &img, &cx()), "{id}: a saved instance without `{k}` renders as 0");
         assert!(max_diff(&run(id, &fresh, &img, &cx()), &img) > 1e-3, "{id}: a new instance changes the picture");
+    }
+}
+
+/// #6370: a saved glow that lacks fields renders like one that carries what main had as defaults;
+/// a new instance (flagged) starts somewhere else.
+#[test]
+fn saved_glows_without_the_fields_keep_their_old_defaults() {
+    let img = glow_still([1.0, 0.6, 0.4]);
+    let c = quarter();
+    let fields = [
+        ("wonder_glow", ["threshold", "radius", "intensity"].as_slice()),
+        ("edge_glow", ["radius", "intensity", "color"].as_slice()),
+        ("volumetric_rays", ["length", "intensity", "color"].as_slice()),
+    ];
+    for (id, fields) in fields {
+        let explicit = saved_glow(id);
+        let (mut absent, mut flagged) = (explicit.clone(), inst(id));
+        for k in fields {
+            absent.params.remove(*k);
+            flagged.params.remove(*k);
+        }
+        let a = run(id, &absent, &img, &c);
+        assert!(max_diff(&a, &run(id, &explicit, &img, &c)) < 1e-6, "{id}: absent fields render like main's defaults");
+        assert!(max_diff(&a, &run(id, &inst(id), &img, &c)) > 1e-3, "{id}: new instances start somewhere else");
+        assert!(max_diff(&run(id, &flagged, &img, &c), &run(id, &inst(id), &img, &c)) < 1e-6, "{id}: a new instance keeps the new defaults");
     }
 }

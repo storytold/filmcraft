@@ -1,6 +1,7 @@
 //! Lights & Glows (and the glow-like Legacy Alpha Glow, the procedural Lens Flare).
 
 use filmcraft_project::EffectInstance;
+use filmcraft_project::effect::REFERENCE_GLOW;
 use rayon::prelude::*;
 
 use super::{
@@ -13,6 +14,19 @@ fn blurred(src: &Image, sigma: f32) -> Image {
     let mut g = src.clone();
     gaussian(&mut g, sigma, sigma, false);
     g
+}
+
+/// Whether `e` follows the reference's glow ([`REFERENCE_GLOW`], #6370): a new instance does, one
+/// saved before keeps the glow it was made with.
+fn reference_glow(e: &EffectInstance) -> bool {
+    bv(e, REFERENCE_GLOW)
+}
+
+/// Knee onset (display luma) for a Highlights Only / Threshold of `ho` % on a [`reference_glow`]
+/// instance: the reference's soft knee runs from here up to full white. A line fitted to the
+/// levels measured on its frames at 20, 40 and 70 % (#6370).
+fn ho_knee(ho: f32) -> f32 {
+    (0.353 + 0.015 * (ho - 40.0)).clamp(0.0, 0.95)
 }
 
 /// Add `light` (premultiplied linear) to `img`: Add or Screen.
@@ -95,6 +109,9 @@ fn edges(img: &Image) -> Vec<f32> {
 
 /// Edge Glow: coloured glow along the picture's edges.
 pub fn edge_glow(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
+    if reference_glow(e) {
+        return edge_glow_reference(img, e, cx);
+    }
     let th = fv(e, "threshold", cx) / 100.0;
     let width = fv(e, "width", cx) * cx.px_scale;
     let r = fv(e, "radius", cx) * cx.px_scale * 0.5;
@@ -115,6 +132,51 @@ pub fn edge_glow(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
         *img = Image::new(img.w, img.h);
     }
     add_image(img, &light, [1.0; 3], false);
+}
+
+/// Top of the Edge Glow highlight knee (display luma), past white: fitted on the reference's frames
+/// at Highlights Only 20 (#6370). How it moves with the threshold isn't measured; it stays put.
+const EDGE_KNEE_TOP: f32 = 1.86;
+
+/// Edge Glow as the reference draws it (#6370): the Sobel edge of the highlights' linear luma
+/// (above a soft knee from Edge Threshold to past white), in the highlights' own colour times Glow
+/// Color, blurred by σ = 0.75 × Glow Radius (size), gain 3.25 × (Intensity / 80 %)^3.1 and screened in linear light. Edge Width thickens the
+/// edge line (2 px as measured). The edge measure is scaled by the working resolution, so preview
+/// and export glow alike.
+fn edge_glow_reference(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
+    let th = fv(e, "threshold", cx) / 100.0;
+    let width = fv(e, "width", cx).max(1.0);
+    let sigma = 0.75 * fv(e, "radius", cx) * cx.px_scale;
+    let gain = 3.25 * (fv(e, "intensity", cx).max(0.0) / 80.0).powf(3.1);
+    let col = lin(cv(e, "color", cx));
+    let hi = highlights(img, th, (EDGE_KNEE_TOP - th).max(1e-3));
+    let (w, h) = (img.w, img.h);
+    let l: Vec<f32> = hi.px.par_chunks(4).map(|p| luma([p[0], p[1], p[2]])).collect();
+    let mut edge = vec![0.0f32; w * h];
+    edge.par_chunks_mut(w.max(1)).enumerate().for_each(|(y, row)| {
+        let at = |x: isize, y: isize| l[y.clamp(0, h as isize - 1) as usize * w + x.clamp(0, w as isize - 1) as usize];
+        for (x, o) in row.iter_mut().enumerate() {
+            let (x, y) = (x as isize, y as isize);
+            let gx = at(x + 1, y - 1) + 2.0 * at(x + 1, y) + at(x + 1, y + 1) - at(x - 1, y - 1) - 2.0 * at(x - 1, y) - at(x - 1, y + 1);
+            let gy = at(x - 1, y + 1) + 2.0 * at(x, y + 1) + at(x + 1, y + 1) - at(x - 1, y - 1) - 2.0 * at(x, y - 1) - at(x + 1, y - 1);
+            *o = (gx * gx + gy * gy).sqrt() / 4.0 * cx.px_scale;
+        }
+    });
+    if width > 2.0 {
+        edge = blur_plane(&edge, w, h, 0.5 * width * cx.px_scale).into_iter().map(|v| v * width / 2.0).collect();
+    }
+    let mut light = Image::new(w, h);
+    light.px.par_chunks_mut(4).zip(hi.px.par_chunks(4)).enumerate().for_each(|(i, (p, s))| {
+        let ls = luma([s[0], s[1], s[2]]);
+        let chroma = |c: f32| if ls > 1e-6 { (c / ls).clamp(0.0, 4.0) } else { 1.0 };
+        let v = edge[i];
+        p.copy_from_slice(&[v * chroma(s[0]) * col[0], v * chroma(s[1]) * col[1], v * chroma(s[2]) * col[2], v.min(1.0)]);
+    });
+    let light = blurred(&light, sigma);
+    if bv(e, "only") {
+        *img = Image::new(w, h);
+    }
+    add_image(img, &light, [gain; 3], true);
 }
 
 /// Sum of `a^k · src(p − k·d)` for k = 0…len (an exponentially decaying streak), by doubling.
@@ -236,6 +298,9 @@ pub fn rgb_split(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
 
 /// Volumetric Rays: light shafts radiating from a source point (radial blur of the highlights).
 pub fn volumetric_rays(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
+    if reference_glow(e) {
+        return volumetric_rays_reference(img, e, cx);
+    }
     let c = pv(e, "center", cx, img);
     let len = fv(e, "length", cx) / 100.0;
     let inten = fv(e, "intensity", cx) / 100.0;
@@ -278,8 +343,68 @@ pub fn volumetric_rays(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
     add_image(img, &rays, col.map(|v| v * inten * 2.5), false);
 }
 
+/// Volumetric Rays as the reference draws them (#6370): each pixel sums the softened highlights
+/// (8 px blur, knee from [`ho_knee`] up to white) at `c + (p − c) / (1 + u)` for u = 0…0.99 in steps
+/// of 0.01, weighted `A · e^(−u/λ)`: a streak behind each highlight, away from the light, that
+/// fades with distance. A = 0.326 at Intensity 60 % and λ = 0.106 at Ray Length 75, fitted to the
+/// reference's frames and scaled as (Intensity / 60 %)² and (Ray Length / 75)^1.3; the sum is added
+/// in linear light, times Ray Color.
+fn volumetric_rays_reference(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
+    const DU: f32 = 0.01;
+    let c = pv(e, "center", cx, img);
+    let lambda = 0.106 * (fv(e, "length", cx).max(0.0) / 75.0).powf(1.3);
+    let amp = 0.326 * (fv(e, "intensity", cx).max(0.0) / 60.0).powi(2);
+    let col = lin(cv(e, "color", cx));
+    let only = bv(e, "only");
+    let t0 = ho_knee(fv(e, "threshold", cx));
+    let mut hi = highlights(img, t0, 1.0 - t0);
+    let (fw, fh) = (img.w, img.h);
+    let mut down = 1.0;
+    while hi.w > 960 {
+        hi = hi.downsample2();
+        down *= 2.0;
+    }
+    // The blur is at least what keeps the steps of the sum from showing as beads: two steps are
+    // up to r_max × DU apart (r_max, the farthest corner from the light in working pixels), so
+    // the streaks stay as smooth at UHD as at 1080p.
+    let r_max =
+        [(0.0, 0.0), (fw as f64, 0.0), (0.0, fh as f64), (fw as f64, fh as f64)].iter().map(|&(x, y)| (x - c.x).hypot(y - c.y)).fold(0.0, f64::max) as f32;
+    let sigma = (8.0 * cx.px_scale).max(r_max * DU / 1.5) / down as f32;
+    gaussian(&mut hi, sigma, sigma, false);
+    // the weights, up to where they no longer add anything visible (u < 1 as measured)
+    let weights: Vec<(f32, f32)> = if lambda > 1e-6 {
+        (0..100).map(|i| i as f32 * DU).map(|u| (u, (-u / lambda).exp())).take_while(|&(_, w)| w >= 1e-4).collect()
+    } else {
+        vec![(0.0, 1.0)]
+    };
+    let (ccx, ccy) = ((c.x / down) as f32, (c.y / down) as f32);
+    let src = hi.clone();
+    let w = hi.w;
+    hi.px.par_chunks_mut(w * 4).enumerate().for_each(|(y, row)| {
+        for x in 0..w {
+            let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
+            let mut acc = [0.0f32; 4];
+            for &(u, wgt) in &weights {
+                let s = src.sample_bilinear(ccx + (px - ccx) / (1.0 + u), ccy + (py - ccy) / (1.0 + u));
+                for k in 0..4 {
+                    acc[k] += s[k] * wgt;
+                }
+            }
+            row[x * 4..x * 4 + 4].copy_from_slice(&acc);
+        }
+    });
+    let rays = if down > 1.0 { hi.transformed(fw, fh, &Affine::scale(fw as f64 / hi.w as f64, fh as f64 / hi.h as f64)) } else { hi };
+    if only {
+        *img = Image::new(fw, fh);
+    }
+    add_image(img, &rays, col.map(|v| v * amp), false);
+}
+
 /// Wonder Glow: a rich multi-scale glow (three radii) with saturation and colour controls.
 pub fn wonder_glow(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
+    if reference_glow(e) {
+        return wonder_glow_reference(img, e, cx);
+    }
     let mut hi = highlights(img, fv(e, "threshold", cx) / 100.0, 0.15);
     saturate_image(&mut hi, fv(e, "saturation", cx) / 100.0);
     if bv(e, "use_color") {
@@ -293,6 +418,23 @@ pub fn wonder_glow(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
         acc.px.par_iter_mut().zip(p.px.par_iter()).for_each(|(a, b)| *a += b * wgt);
     }
     add_image(img, &acc, [inten * 1.5; 3], chv(e, "mode") == 1);
+}
+
+/// Wonder Glow as the reference draws it (#6370): the highlights above a soft knee from
+/// [`ho_knee`] up to white, one Gaussian of σ = 0.458 × Radius and a gain of
+/// 0.39 × (Intensity / 60 %)^3 × (Radius / 50)^1.8 (the reference's glow grows much faster than
+/// linearly with both), added (or screened) in linear light. Saturation and Glow Color work as before.
+fn wonder_glow_reference(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
+    let t0 = ho_knee(fv(e, "threshold", cx));
+    let mut hi = highlights(img, t0, 1.0 - t0);
+    saturate_image(&mut hi, fv(e, "saturation", cx) / 100.0);
+    if bv(e, "use_color") {
+        tint(&mut hi, lin(cv(e, "color", cx)), 1.0);
+    }
+    let radius = fv(e, "radius", cx).max(0.0);
+    let glow = blurred(&hi, 0.458 * radius * cx.px_scale);
+    let gain = 0.39 * (fv(e, "intensity", cx).max(0.0) / 60.0).powi(3) * (radius / 50.0).powf(1.8);
+    add_image(img, &glow, [gain; 3], chv(e, "mode") == 1);
 }
 
 /// Lens Flare (26.5 rebuild): core glow, halo, ghosts along the line through the frame centre and
@@ -309,6 +451,9 @@ pub fn lens_flare(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
     let (mx, my) = (w / 2.0, h / 2.0);
     let scale = w.max(h) * size;
     let core_k = [18.0, 26.0, 14.0, 22.0][lens.min(3) as usize];
+    // a broad glow that lifts the whole frame; the reference leaves black far from the flare black,
+    // so a new instance has none (#6370)
+    let broad = if reference_glow(e) { 0.0 } else { 0.08 };
     let ghost_list: Vec<(f64, f64, [f32; 3])> = (0..ghosts)
         .map(|i| {
             let t = 0.35 + i as f64 * 0.42 + hash01(i as i64, lens as i64, 0, 7) as f64 * 0.2;
@@ -322,7 +467,7 @@ pub fn lens_flare(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
         for x in 0..wi {
             let (px, py) = (x as f64 + 0.5, y as f64 + 0.5);
             let d = (px - c.x).hypot(py - c.y) / scale;
-            let core = 0.35 * (-d * core_k).exp() + 0.08 * (-d * 3.0).exp();
+            let core = 0.35 * (-d * core_k).exp() + broad * (-d * 3.0).exp();
             let mut add = [core as f32; 3];
             if lens == 1 || lens == 2 {
                 let ring = (1.0 - ((d - 0.12) / 0.012).abs()).max(0.0) * 0.08;
