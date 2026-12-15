@@ -237,6 +237,9 @@ fn fields(app: &mut FilmcraftApp, ui: &mut egui::Ui, id: TransitionId, key: &'st
         Divider::horizontal().show(ui);
         let plateau = x.effect.effect == "plateau_wipe";
         for pd in def.map(|d| d.params.as_slice()).unwrap_or(&[]) {
+            if plateau && pd.id != "style" && plateau_step_field(pd.id) == plateau_lift(&x.effect) {
+                continue;
+            }
             if !visible_parameter(&x.effect, pd.id) {
                 continue;
             }
@@ -272,9 +275,6 @@ fn fields(app: &mut FilmcraftApp, ui: &mut egui::Ui, id: TransitionId, key: &'st
                         | ("lens_blur", "edges" | "roundness" | "rotation" | "fringe" | "gain")
                         | ("flash", "ease_in" | "ease_out")
                 );
-            if plateau && pd.id != "style" && plateau_step_field(pd.id) == plateau_lift(&x.effect) {
-                continue;
-            }
             if x.effect.effect == "stretch_wipe" && pd.id == "angle" && !matches!(x.effect.param("direction").map(|p| &p.value), Some(Choice(STRETCH_CUSTOM))) {
                 continue;
             }
