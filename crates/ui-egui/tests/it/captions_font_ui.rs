@@ -266,6 +266,12 @@ fn caption_style_strip_keeps_its_groups_whole_in_a_narrow_panel() {
                 d.frames(3);
             }
             let button = d.expect_rect(first);
+            assert!(
+                button[1] + button[3] <= panel[1] + panel[3],
+                "at {expected} pt with the outline {on} the {caption} buttons (bottom y {}) are still below the Text panel (bottom y {}) after scrolling",
+                button[1] + button[3],
+                panel[1] + panel[3]
+            );
             let label = painted_texts(&d.harness)
                 .into_iter()
                 .filter(|t| t.galley.text() == caption)
