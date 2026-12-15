@@ -91,6 +91,20 @@ pub(super) fn apply(id: &str, t: &Tx) -> Option<Image> {
                 mix(t.sac(sx, sy), t.sbc(sx, sy), kk)
             })
         }
+        "non_additive_dissolve" if t.flag(filmcraft_project::effect::REFERENCE_BRIGHTER) => {
+            // #6357: per pixel, the brighter of the two unscaled pictures by luma, whichever clip
+            // that is, for the whole transition. Only the first and last `ENDS` of progress blend
+            // from A and into B, easing in, so both cuts stay continuous; a 30-frame transition
+            // shows the brighter picture on every frame but its first, which is exactly A.
+            const ENDS: f32 = 0.03;
+            let k = (p.min(1.0 - p) / ENDS).min(1.0).powi(2);
+            paint(t.w, t.h, |x, y| {
+                let (a, b) = (t.pa(x, y), t.pb(x, y));
+                let brighter = if luma(a) >= luma(b) { a } else { b };
+                if k < 1.0 { mix(if p < 0.5 { a } else { b }, brighter, k) } else { brighter }
+            })
+        }
+        // instances saved before #6357: each side fades before the comparison
         "non_additive_dissolve" => {
             let (ka, kb) = ((2.0 * (1.0 - p)).min(1.0), (2.0 * p).min(1.0));
             paint(t.w, t.h, |x, y| {

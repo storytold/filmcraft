@@ -171,6 +171,34 @@ fn flicker_blends_opposite_shots_and_preserves_old_instances() {
     }
 }
 
+/// #6357: a new Non-Additive Dissolve keeps, per pixel, the brighter of the two unscaled pictures
+/// by luma, whichever clip that is, through the transition, and never mixes channels (red and
+/// blue stay red, not magenta). One saved before the change (no `reference_brighter` flag) still
+/// fades each side before comparing, so the dimmer incoming clip takes over.
+#[test]
+fn non_additive_dissolve_keeps_the_brighter_clip_on_new_instances() {
+    let red = Image::filled(W, H, [0.8, 0.1, 0.1, 1.0]);
+    let blue = Image::filled(W, H, [0.1, 0.1, 0.8, 1.0]);
+    let new = filmcraft_project::find_effect("non_additive_dissolve").unwrap().instance();
+    let mut saved = new.clone();
+    saved.params.remove("reference_brighter");
+    let (fa, fb) = (frame_a(), frame_b());
+    for p in [0.25, 0.75] {
+        for (a, b) in [(&red, &blue), (&blue, &red)] {
+            assert_eq!(apply(&new, a, b, p).get(W / 2, H / 2), red.get(W / 2, H / 2), "p={p}: the brighter red clip gave way");
+        }
+        for (a, b) in [(&fa, &fb), (&fb, &fa)] {
+            let m = apply(&new, a, b, p);
+            let kept = m.px.chunks(4).zip(a.px.chunks(4).zip(b.px.chunks(4)));
+            for (i, (o, (pa, pb))) in kept.enumerate() {
+                let want = if luma([pa[0], pa[1], pa[2], pa[3]]) >= luma([pb[0], pb[1], pb[2], pb[3]]) { pa } else { pb };
+                assert_eq!(o, want, "p={p}, pixel {i}: not the brighter of the two");
+            }
+        }
+    }
+    assert_ne!(apply(&saved, &red, &blue, 0.75).get(W / 2, H / 2), red.get(W / 2, H / 2), "the saved dissolve no longer fades the outgoing clip");
+}
+
 #[test]
 fn legacy_wipe_controls_keep_old_instances_and_scale_the_border() {
     let (a, b) = (frame_a(), frame_b());

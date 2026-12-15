@@ -564,6 +564,33 @@ proptest! {
     }
 }
 
+/// #6357: FCP7 XML names the reference's transitions, so a Non-Additive Dissolve read from it keeps
+/// the brighter clip as the reference does (the hidden `reference_brighter` flag). Writing one
+/// saved before the change (no flag) warns once per instance: the file can't hold the fade before
+/// the comparison.
+#[test]
+fn non_additive_dissolve_reads_as_the_reference_and_warns_for_saved_ones() {
+    let (mut p, s) = rich_project();
+    let new = filmcraft_project::find_effect("non_additive_dissolve").unwrap().instance();
+    let mut saved = new.clone();
+    saved.params.remove("reference_brighter");
+    for tr in &mut p.sequence_mut(s).unwrap().video_tracks[0].transitions {
+        tr.effect = saved.clone();
+    }
+    let warned = |p: &Project| {
+        let (_, rep) = export(p, s, Format::Fcp7Xml, &ExportOptions::default()).unwrap();
+        rep.warnings().filter(|w| w.message.contains("Non-Additive Dissolve")).map(|w| w.count).sum::<u32>()
+    };
+    assert_eq!(warned(&p), 2);
+    let (imp, text, _) = roundtrip(&p, s, Format::Fcp7Xml, &ExportOptions::default());
+    let q = imp.project.sequence(only_seq(&imp)).unwrap();
+    let dissolves: Vec<_> = q.video_tracks.iter().flat_map(|t| &t.transitions).filter(|t| t.effect.effect == "non_additive_dissolve").collect();
+    assert_eq!(dissolves.len(), 2, "{text}");
+    assert!(dissolves.iter().all(|t| t.effect.param("reference_brighter").and_then(|p| p.value.as_bool()) == Some(true)), "{text}");
+    p.sequence_mut(s).unwrap().video_tracks[0].transitions[1].effect = new;
+    assert_eq!(warned(&p), 1, "a new Non-Additive Dissolve needs no warning");
+}
+
 #[test]
 fn a_master_clip_used_by_an_earlier_sequence_still_lands_in_its_bin() {
     // Premiere and other writers may put a stringout sequence ahead of the bins that hold its clips.
